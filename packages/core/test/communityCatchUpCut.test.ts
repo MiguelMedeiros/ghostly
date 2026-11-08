@@ -148,7 +148,7 @@ describe("a community catch-up cut after a live frame of an author whose missed 
     expect(await liveThenCut("member-closes", false)).toMatchObject({ missing: 0, once: true });
   });
 
-  it("a gap no member can fill (the store rolled past it) is asked for a few times, then no more", async () => {
+  it("a gap no member can fill (the store rolled past it) is not asked for again once the answer is over", async () => {
     const net = new Net();
     const alice = net.create("Alice");
     const bob = await net.admit(alice, "Bob");
@@ -164,15 +164,14 @@ describe("a community catch-up cut after a live frame of an author whose missed 
     await net.settle();
     for (let i = 0; i < 40; i++) { net.now += 500; await net.step(); }
     expect(bob.texts).toHaveLength(COMMUNITY_LIMITS.store);
-    // Nobody holds them: once the answer is over they are not counted as on their way (`settleGaps`), but still asked for.
+    // Nobody holds them: once the answer is over they are not counted as on their way (`settleGaps`), nor asked for:
+    // below the lowest the answer handed, they rolled out of Alice's store.
     expect(bob.session.missing(carol.session.myKey)).toBe(0);
     const handedToBob = () => net.sent.filter(x => x.to === "Bob" && x.frame.t === "group-msg").length;
     const counts: number[] = [];
     for (let r = 0; r < 8; r++) { const from = handedToBob(); await idleSyncs(net, bob, [alice], 1); counts.push(handedToBob() - from); }
-    // Carol's stored 128 again for the first syncs, then nothing: the gap is given up.
-    expect(counts[0]).toBeGreaterThan(0);
-    expect(counts.filter(n => n > 0).length).toBeLessThanOrEqual(3);
-    expect(counts.slice(-4)).toEqual([0, 0, 0, 0]);
+    // Carol's stored 128 went again on each of the next three syncs, dropped as duplicates (2026-11-08).
+    expect(counts).toEqual([0, 0, 0, 0, 0, 0, 0, 0]);
     // A frame of Carol's lost later, above the given-up gap, is still asked for.
     bob.online = false;
     await say(net, carol, "Carol later");

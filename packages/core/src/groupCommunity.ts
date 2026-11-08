@@ -696,10 +696,11 @@ export class CommunitySession {
   private readonly answering = new Map<string, number>();
   /**
    * Per member asked: what my sync said I have (`have`), the highest number its answer handed per author and commit
-   * (`top`), and whether anything of the answer came (`heard`). Once the answer is over (`settleGaps`), what it did
-   * not fill below those is nobody's to hand (a hint, never kept; a frame out of every store). In memory only.
+   * (`top`), the lowest, not live (`low`), and whether anything of the answer came (`heard`). Once the answer is over
+   * (`settleGaps`), what it did not fill below those is nobody's to hand (a hint, never kept; a frame out of every store).
+   * In memory only.
    */
-  private readonly answerOf = new Map<string, { have: Record<string, Record<string, number>>; top: Record<string, Record<string, number>>; heard: boolean }>();
+  private readonly answerOf = new Map<string, { have: Record<string, Record<string, number>>; top: Record<string, Record<string, number>>; low: Record<string, Record<string, number>>; heard: boolean }>();
   /** Author → `e:h16` → the number up to which a gap is gone (`settleGaps`), not on its way: `missing` leaves it out. In memory only. */
   private readonly gapsGone: Record<string, Record<string, number>> = {};
   /** The message frames given to `handle` that came live here (`CommunityIncomingMessage.live`): `passOn` marks them. */
@@ -1069,6 +1070,18 @@ export class CommunitySession {
       if ((this.answering.get(from) ?? 0) > now) continue;
       this.answerOf.delete(from);
       if (!answer.heard) continue;
+      // An answer hands every frame its member holds above my mark: below the lowest it handed of an author, what is
+      // still not here rolled out of its store, and my syncs stop asking for it (`haveOf`). A gap above it (an answer
+      // cut) is still asked for. Asked for
+      // until given up after `GAP_ASKS` syncs, each answer handed that member's whole store again: a member back after
+      // the store rolled was handed 256 frames 4 times by each member it synced with (3,840 with 4, 2026-11-08).
+      for (const [sender, byKey] of Object.entries(answer.low)) for (const [key, low] of Object.entries(byKey)) {
+        const entry = this.state.seen[sender]?.[key];
+        if (!entry || low - 1 <= (entry.floor ?? -1)) continue;
+        entry.floor = low - 1;
+        this.persistSoon();
+        changed = true;
+      }
       for (const marks of [answer.have, answer.top]) for (const [sender, byKey] of Object.entries(marks)) for (const [key, upTo] of Object.entries(byKey)) {
         if (!this.state.seen[sender]?.[key] || upTo <= (this.gapsGone[sender]?.[key] ?? -1)) continue;
         (this.gapsGone[sender] ??= {})[key] = upTo;
@@ -2238,6 +2251,8 @@ export class CommunitySession {
    * what was left of the first from its start: a member back after 256 messages was handed 288 (2026-10-14).
    */
   syncFrame(to?: string): CommunitySyncFrame {
+    // What the answers now over handed first: `have` below asks no more for what rolled out of their stores.
+    this.settleAnswers();
     if (to) { const now = this.hooks.clock?.() ?? Date.now(); this.asked.set(to, now); this.answering.set(to, now + ANSWER_WINDOW_MS); }
     const have: Record<string, Record<string, number>> = {};
     const recent = new Set(this.state.store.map(f => seenKey(f.e, f.h)));
@@ -2254,7 +2269,7 @@ export class CommunitySession {
     }
     if (to) {
       const open = this.answerOf.get(to);
-      this.answerOf.set(to, { have: Object.fromEntries(Object.entries(have).map(([sender, byKey]) => [sender, { ...byKey }])), top: open?.top ?? {}, heard: open?.heard ?? false });
+      this.answerOf.set(to, { have: Object.fromEntries(Object.entries(have).map(([sender, byKey]) => [sender, { ...byKey }])), top: open?.top ?? {}, low: open?.low ?? {}, heard: open?.heard ?? false });
     }
     const secrets = this.state.chain.slice(-COMMUNITY_LIMITS.window - 1).map(c => communityCommitHash(c)).filter(h => this.state.secrets[h]).map(shortHash);
     const loc: string[] = [];
@@ -2377,7 +2392,7 @@ export class CommunitySession {
     if (live) this.cameLive.add(input);
     // One I took already (from a second hub, or in a catch-up answer) is dropped before its signature is checked: it
     // would be dropped below whether the signature holds or not.
-    if (this.isDuplicate(raw)) { this.handedInAnswer(from, raw, now); return false; }
+    if (this.isDuplicate(raw)) { this.handedInAnswer(from, raw, now, live); return false; }
     // Signed by its author before anything else, so a frame no member wrote never takes a place among those waiting.
     if (!verify(fromBase64Url(raw.sig), messageSigned(raw), publicKeyFromZ32(raw.s))) return false;
     // Someone removed is heard no more, even for an epoch it was in (whose secret it still holds); one who left, for
@@ -2392,7 +2407,7 @@ export class CommunitySession {
     let pace = this.messagePace.get(raw.s);
     if (!pace) this.messagePace.set(raw.s, pace = new MessagePace());
     if (!pace.take(seenKey(raw.e, raw.h), raw.n, raw.c.length, this.hooks.clock?.() ?? Date.now())) return false;
-    this.handedInAnswer(from, raw, now);
+    this.handedInAnswer(from, raw, now, live);
     // From before I was let in: nothing for me to read, but its author may have reached nobody else yet (it wrote
     // before it heard of me, with no edge up, and I am its hub). Kept and passed on like any frame, never opened, so
     // the members it was written for get it; the store hands it to those only.
@@ -2507,12 +2522,19 @@ export class CommunitySession {
     entry.gap = [gap, asked === gap ? times + 1 : 1, now];
     return gap - 1;
   }
-  /** A frame (known to be its author's) from a member whose answer to my sync is open: the highest it handed (`settleGaps`). */
-  private handedInAnswer(from: string, f: { s: string; e: number; h: string; n: number }, now: number): void {
+  /**
+   * A frame (known to be its author's) from a member whose answer to my sync is open: the highest it handed, and the
+   * lowest unless it came `live` (newer than the answer's, it says nothing of what that member's store holds), for
+   * `settleGaps`.
+   */
+  private handedInAnswer(from: string, f: { s: string; e: number; h: string; n: number }, now: number, live: boolean): void {
     const answer = (this.answering.get(from) ?? 0) > now ? this.answerOf.get(from) : undefined;
     if (!answer) return;
     const byKey = (answer.top[f.s] ??= {}), key = seenKey(f.e, f.h);
     byKey[key] = Math.max(f.n, byKey[key] ?? -1);
+    if (live) return;
+    const low = (answer.low[f.s] ??= {});
+    low[key] = Math.min(f.n, low[key] ?? f.n);
   }
   private markSeen(f: CommunityMessageFrame): void {
     const bySender = (this.state.seen[f.s] ??= {});
