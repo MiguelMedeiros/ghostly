@@ -111,7 +111,7 @@ describe("--type", () => {
       // messages were lost across a crash or a trim.
       expect(lines.map((line) => (JSON.parse(line) as GhostlyEvent).type), JSON.stringify({ types, turns })).toEqual(["events.gap"]);
       expect(JSON.parse(readFileSync(got, "utf8"))).toMatchObject({ seq: gap.seq, type: "events.gap", from: 3, to: 9 });
-      expect(readFileSync(cursor, "utf8")).toBe(`${gap.seq}\n`);
+      expect(readFileSync(cursor, "utf8")).toBe(`${String(gap.seq).padStart(19, "0")}\n`);
     }
   });
 
@@ -280,7 +280,7 @@ describe("hooks", () => {
       await new Promise<void>((resolve) => bridge.listen(hookPort, "127.0.0.1", resolve));
       await handle.idle();
       expect(got).toEqual(events.map((event) => event.seq));
-      expect(readFileSync(cursor, "utf8").trim()).toBe(String(events[2].seq));
+      expect(readCursor(cursor)).toBe(events[2].seq);
       // Said once for the outage, and again when it is over; never "did not take".
       expect(said().match(/is not answering/g)).toHaveLength(1);
       expect(said()).toMatch(`ghostly: the webhook at http://127.0.0.1:${hookPort} is not answering: holding event ${events[0].seq}`);
@@ -315,7 +315,7 @@ describe("hooks", () => {
       await first.stop();
       expect(ranOn()).toBe(`${event.seq}\n`);
       expect(readFileSync(cursor, "utf8").trim()).toBe(String(event.seq - 1));
-      expect(readFileSync(mark, "utf8").trim()).toBe(String(event.seq));
+      expect(readCursor(mark)).toBe(event.seq);
       expect(said()).toContain(`ghostly: stopped while the webhook at http://127.0.0.1:${down} held event ${event.seq} (message.received) after --exec ran on it: the next start posts it, and does not run --exec on it again\n`);
       // Restarted with the webhook still down: the event is handed again, its hook is not run again.
       stderr.mockClear();
@@ -325,7 +325,7 @@ describe("hooks", () => {
       await second.stop();
       expect(ranOn()).toBe(`${event.seq}\n`);
       expect(said()).toContain(`ghostly: --exec ran on event ${event.seq} (message.received) before listen stopped: not run again\n`);
-      expect(readFileSync(mark, "utf8").trim()).toBe(String(event.seq));
+      expect(readCursor(mark)).toBe(event.seq);
       // The webhook back (on a port of its own: the stopped listens' tries go on in this process, a real one exited):
       // the held event is posted once, the next one runs its hook and is posted, and the mark is gone.
       await new Promise<void>((resolve) => bridge.listen(0, "127.0.0.1", resolve));
@@ -335,7 +335,7 @@ describe("hooks", () => {
       await third.idle();
       expect(got).toEqual([event.seq, next.seq]);
       expect(ranOn()).toBe(`${event.seq}\n${next.seq}\n`);
-      expect(readFileSync(cursor, "utf8").trim()).toBe(String(next.seq));
+      expect(readCursor(cursor)).toBe(next.seq);
       expect(existsSync(mark)).toBe(false);
       // A mark the cursor is past (a crash between the two writes) is removed, never read.
       writeFileSync(mark, `${next.seq}\n`);
@@ -368,7 +368,7 @@ describe("hooks", () => {
       await vi.waitFor(() => expect(said()).toMatch(`holding event ${event.seq}`));
       await junk.stop();
       expect(readFileSync(log, "utf8")).toBe(`${event.seq}\n`);
-      expect(readFileSync(`${cursor}.exec`, "utf8").trim()).toBe(String(event.seq));
+      expect(readCursor(`${cursor}.exec`)).toBe(event.seq);
       stderr.mockClear();
       const loose = eventHandler({ types: [], print: false, write: () => {}, retryMs: 10, stopMs: 200, exec: "true", webhook });
       loose(event);
@@ -390,7 +390,7 @@ describe("hooks", () => {
       await new Promise((resolve) => setTimeout(resolve, 100));
       await handle.stop();
       expect(readFileSync(log, "utf8")).toBe(`${event.seq}\n`);
-      expect(readFileSync(`${cursor}.exec`, "utf8").trim()).toBe(String(event.seq));
+      expect(readCursor(`${cursor}.exec`)).toBe(event.seq);
       expect(stderr.mock.calls.map(([text]) => String(text)).join("")).toContain(`held event ${event.seq} (message.received) after --exec ran on it: the next start posts it, and does not run --exec on it again\n`);
     } finally {
       stderr.mockRestore();
@@ -468,7 +468,7 @@ describe("hooks", () => {
         `ghostly: --exec exited 7 on event ${events[0].seq} (message.received)\n` +
         `ghostly: --exec was killed by SIGKILL on event ${events[1].seq} (chat.created)\n`);
       expect(readFileSync(ran, "utf8")).toBe(events.map((event) => `${event.seq}\n`).join(""));
-      expect(readFileSync(cursor, "utf8").trim()).toBe(String(events[2].seq));
+      expect(readCursor(cursor)).toBe(events[2].seq);
     }
   }, 10_000);
 
@@ -525,9 +525,9 @@ describe("hooks", () => {
       const [first, second, third] = [received("c1", "p", "one"), received("c1", "p", "two"), received("c1", "p", "three")];
       handle(first);
       await handle.idle();
-      expect(readFileSync(cursor, "utf8").trim()).toBe(String(first.seq));
-      // The folder stops taking files (as a full disk does).
-      chmodSync(dir, 0o500);
+      expect(readCursor(cursor)).toBe(first.seq);
+      // The file stops taking writes (the cursor is written in place: a folder that takes no new file no longer stops it).
+      chmodSync(cursor, 0o400);
       handle(second);
       handle(third);
       await handle.idle();
@@ -536,9 +536,9 @@ describe("hooks", () => {
       // The event that could not be kept was handed once; none after it, and no line per event on stderr.
       expect(lines.map((line) => (JSON.parse(line) as GhostlyEvent).seq)).toEqual([first.seq, second.seq]);
       expect(stderr).not.toHaveBeenCalled();
-      expect(readFileSync(cursor, "utf8").trim()).toBe(String(first.seq));
+      expect(readCursor(cursor)).toBe(first.seq);
     } finally {
-      chmodSync(dir, 0o700);
+      chmodSync(cursor, 0o600);
       stderr.mockRestore();
     }
   });
@@ -569,7 +569,7 @@ describe("hooks", () => {
       expect(said).toMatch(
         `ghostly: the webhook at http://127.0.0.1:${(bridge.address() as AddressInfo).port} answered 400: event ${event.seq} (message.received) passed, not taken (a 4xx or a redirect is not tried again)\n`);
       expect(said).not.toMatch("s3cret");
-      expect(readFileSync(cursor, "utf8").trim()).toBe(String(event.seq));
+      expect(readCursor(cursor)).toBe(event.seq);
     } finally {
       stderr.mockRestore();
       bridge.close();
@@ -603,7 +603,7 @@ describe("hooks", () => {
       await quick.stop();
       await quick.idle();
       expect(readFileSync(log, "utf8")).toBe(`${first.seq}\n`);
-      expect(readFileSync(cursor, "utf8").trim()).toBe(String(first.seq));
+      expect(readCursor(cursor)).toBe(first.seq);
       // Too long: ended with what it started (its sleep), said on stderr, the cursor where it was.
       const slow = eventHandler({ types: ["message.received"], print: false, write: () => {}, cursor, stopMs: 200, exec: `sleep 20 & echo $! > '${log}.child'; wait; echo done >> '${log}'` });
       const third = received("c1", "p", "three");
@@ -620,7 +620,7 @@ describe("hooks", () => {
       // later (on a busy runner, after this line).
       await vi.waitFor(() => expect(() => process.kill(child, 0)).toThrow(), { timeout: 5000 });
       expect(readFileSync(log, "utf8")).toBe(`${first.seq}\n`);
-      expect(readFileSync(cursor, "utf8").trim()).toBe(String(first.seq));
+      expect(readCursor(cursor)).toBe(first.seq);
       expect(stderr.mock.calls.map(([text]) => String(text)).join("")).toContain(`ghostly: stopped while --exec ran on event ${third.seq} (message.received): ended it, and the event is handed again at the next start\n`);
     } finally {
       stderr.mockRestore();
@@ -740,7 +740,7 @@ describe("listen with an allowlist and --turns", () => {
       groupMessage("g1", "plain", "no mention"), groupMessage("g2", "other", "@me", { mentioned: true }), groupMessage("g1", "asked", "@me help", { mentioned: true }),
     ];
     for (const event of events) handle(event);
-    await vi.waitFor(() => expect(readFileSync(cursor, "utf8").trim()).toBe(String(events.at(-1)!.seq)));
+    await vi.waitFor(() => expect(readCursor(cursor)).toBe(events.at(-1)!.seq));
     const turns = lines.map((line) => JSON.parse(line) as { type: string; messageId: string });
     const ok = turnRef("c1", "ok"), asked = turnRef("g1", "asked");
     expect(turns.map((t) => [t.type, t.messageId])).toEqual([["agent.turn", ok], ["agent.turn", asked]]);
@@ -781,7 +781,7 @@ describe("listen with an allowlist and --turns", () => {
       expect(paused).toBe(0);
       expect(handle.behind()).toBe(2);
     } finally { writeFileSync(gate, ""); }
-    await vi.waitFor(() => expect(readFileSync(cursor, "utf8").trim()).toBe(String(last.seq)));
+    await vi.waitFor(() => expect(readCursor(cursor)).toBe(last.seq));
     const ids = readFileSync(got, "utf8").trim().split("\n").map((line) => (JSON.parse(line) as { untrusted: { messageId: string } }).untrusted.messageId);
     expect(ids).toEqual(["first", "keyed", "second", "third"]);
   });
@@ -809,7 +809,7 @@ describe("listen with an allowlist and --turns", () => {
       expect(paused).toBe(0);
       expect(handle.behind()).toBeLessThanOrEqual(3);
     } finally { writeFileSync(gate, ""); }
-    await vi.waitFor(() => expect(readFileSync(cursor, "utf8").trim()).toBe(String(last.seq)));
+    await vi.waitFor(() => expect(readCursor(cursor)).toBe(last.seq));
     // One lookup per chat: c2's later events are decided by the key it brought back.
     expect(peerOf.mock.calls.map(([chat]) => chat)).toEqual(["c1", "c2"]);
     const ids = readFileSync(got, "utf8").trim().split("\n").map((line) => (JSON.parse(line) as { message: { id: string } }).message.id);
@@ -829,9 +829,9 @@ describe("listen with an allowlist and --turns", () => {
       });
       const events = [received("c1", "first", "one"), received("c1", "second", "two"), received("c1", "third", "three")];
       handle(events[0]);
-      await vi.waitFor(() => expect(readFileSync(cursor, "utf8").trim()).toBe(String(events[0].seq)));
+      await vi.waitFor(() => expect(readCursor(cursor)).toBe(events[0].seq));
       for (const event of events.slice(1)) handle(event);
-      await vi.waitFor(() => expect(readFileSync(cursor, "utf8").trim()).toBe(String(events[2].seq)));
+      await vi.waitFor(() => expect(readCursor(cursor)).toBe(events[2].seq));
       expect(lines.map((line) => (JSON.parse(line) as { seq: number }).seq)).toEqual(events.map((e) => e.seq));
       expect(stderr.mock.calls.map(([text]) => String(text)).join("")).toMatch(new RegExp(`event ${events[0].seq} .*output closed`));
     } finally { stderr.mockRestore(); }
@@ -848,7 +848,7 @@ describe("listen with an allowlist and --turns", () => {
       const handle = eventHandler({ types: [], cursor, print: true, retryMs: 1, write: (line) => lines.push(line), allow: new Allowlist(new Set(), new Set([KEY]), new Set(), peerOf) });
       handle({ ...received("c1", "a", "one"), seq: 7 });
       handle({ ...received("c1", "b", "two"), seq: 8 });
-      await vi.waitFor(() => expect(readFileSync(cursor, "utf8").trim()).toBe("8"));
+      await vi.waitFor(() => expect(readCursor(cursor)).toBe(8));
       expect(lines.map((line) => (JSON.parse(line) as { seq: number }).seq)).toEqual([7, 8]);
       // Its own lines: a hook an earlier test started may still write to this process's stderr.
       const said = stderr.mock.calls.map(([text]) => String(text)).filter((text) => text.startsWith("ghostly:"));
@@ -880,7 +880,7 @@ describe("listen with an allowlist and --turns", () => {
       expect(said()).toHaveLength(1);
       expect(said()[0]).toMatch(/could not look up the contact of chat c1 for --from \(The daemon did not answer.*\): holding event 7 \(message\.received\) until it answers/);
       up = true;
-      await vi.waitFor(() => expect(readFileSync(cursor, "utf8").trim()).toBe("10"), { timeout: 5000 });
+      await vi.waitFor(() => expect(readCursor(cursor)).toBe(10), { timeout: 5000 });
       expect(lines.map((line) => (JSON.parse(line) as { seq: number }).seq)).toEqual([7, 8, 9]);
       expect(said()).toHaveLength(1);
     } finally { stderr.mockRestore(); }
@@ -896,7 +896,7 @@ describe("listen with an allowlist and --turns", () => {
       const dropping = eventHandler({ types: [], cursor: none, print: true, retryMs: 1, write: (line) => lines.push(line), allow: new Allowlist(new Set(), new Set([KEY]), new Set(), (chat) => peers[chat]()) });
       dropping({ ...received("c1", "a", "one"), seq: 7 });
       dropping({ ...received("c2", "b", "two"), seq: 8 });
-      await vi.waitFor(() => expect(readFileSync(none, "utf8").trim()).toBe("8"));
+      await vi.waitFor(() => expect(readCursor(none)).toBe(8));
       expect(lines).toEqual([]);
       expect(stderr.mock.calls.map(([text]) => String(text)).filter((text) => text.startsWith("ghostly:"))).toEqual([]);
 
@@ -1175,7 +1175,7 @@ describe("listen with an allowlist and --turns", () => {
         expect(listen.stderr).toMatch(past);
         expect(Number(past.exec(listen.stderr)![1])).toBe((started.seq as number) - 1);
         expect(listen.stderr).not.toMatch("starting after it");
-        await vi.waitFor(() => expect(readFileSync(cursor, "utf8")).toBe(`${started.seq}\n`), { timeout: 10_000, interval: 100 });
+        await vi.waitFor(() => expect(readCursor(cursor)).toBe(started.seq), { timeout: 10_000, interval: 100 });
       } finally {
         await listen.stop();
       }
