@@ -2481,12 +2481,25 @@ export class Apps {
     // version not found yet): a file that changes does not pile up.
     const revocations = before || after ? [...(before ?? []), ...(after ?? [])] : null;
     // Each one read is kept beside the record too (`APP_REVOCATIONS_KEY`): the record keeps only those that stop one of
-    // these versions, and a file read later without one (moved, or serving part of the list) drops it from there.
-    const keptAlready = new Set(kept.map((r) => canonicalJson(r)));
-    if (revocations?.some((r) => !keptAlready.has(canonicalJson(r)))) {
-      const tx = (await openDb()).transaction(STORES.settings, "readwrite");
-      keepRevocations(tx.objectStore(STORES.settings), new Map([[app.ref, revocations]]));
-      await done(tx);
+    // these versions, and a file read later without one (moved, or serving part of the list) drops it from there. At
+    // most `REVOCATIONS_KEPT.each` of one app are kept, so of more read the ones a check before this one read and that
+    // were not kept are not added again: a file serving more is not written back, nor its kept ones turned over, at every
+    // check. One read here for the first time (its publisher added it since, wherever its file lists it) still is, in
+    // place of the one kept longest ago.
+    if (revocations) {
+      const keptIds = new Set(kept.map((r) => canonicalJson(r)));
+      const seen = new Set((first.revocations ?? []).map((r) => canonicalJson(r)));
+      const older: SignedAppRevocation[] = [];
+      const fresh: SignedAppRevocation[] = [];
+      for (const [id, r] of new Map(revocations.map((r) => [canonicalJson(r), r]))) {
+        if (!keptIds.has(id)) (seen.has(id) ? older : fresh).push(r);
+      }
+      const adds = [...older, ...kept, ...fresh].slice(-REVOCATIONS_KEPT.each).filter((r) => !keptIds.has(canonicalJson(r)));
+      if (adds.length) {
+        const tx = (await openDb()).transaction(STORES.settings, "readwrite");
+        keepRevocations(tx.objectStore(STORES.settings), new Map([[app.ref, adds]]));
+        await done(tx);
+      }
     }
     // A store's index carries some too: those that stop one of these are kept, as a store may drop them or be removed.
     const versions = this.versionsOf(app);
