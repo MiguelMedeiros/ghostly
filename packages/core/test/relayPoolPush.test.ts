@@ -1,0 +1,604 @@
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { Duplex } from "node:stream";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  createIdentity,
+  createLink,
+  createRelayPayload,
+  LinkSession,
+  RELAY_POLL_INTERVALS,
+  RelayPool,
+  type RelayPushDeliveryMeta,
+  type RelayWebSocketLike,
+  type SignedPacket,
+} from "../src";
+
+// covers: core.relay-client
+
+interface StartedPkarrRelay {
+  readonly port: number;
+  stats(): {
+    gets: number;
+    puts: number;
+    batchGets: number;
+    batchPuts: number;
+    cacheHits: number;
+    upstreamFetches: number;
+    pushEventsSent: number;
+    refused: number;
+    upstreamErrors: number;
+    cached: number;
+    subscribers: number;
+    subscribedKeys: number;
+    trackedIps: number;
+  };
+  clients(): Promise<number>;
+  close(options?: { stopMs?: number }): Promise<void>;
+}
+
+interface PkarrRelayModule {
+  startRelay(options?: {
+    port?: number;
+    host?: string;
+    upstreams?: string[];
+    origins?: string[];
+    limits?: Record<string, number>;
+    log?: (...args: unknown[]) => void;
+  }): Promise<StartedPkarrRelay>;
+}
+
+const pkarrRelayModulePath = new URL("../../../infra/services/pkarr-relay/relay.mjs", import.meta.url).href;
+const { startRelay } = (await import(/* @vite-ignore */ pkarrRelayModulePath)) as PkarrRelayModule;
+
+interface LegacyRelayHandle {
+  readonly url: string;
+  readonly stored: Map<string, Uint8Array>;
+  readonly getRequests: string[];
+  readonly putRequests: string[];
+  readonly subscribeHits: string[];
+  setSubscribeBehavior(subscribeStatus: number): void;
+  close(): Promise<void>;
+}
+
+const cleanups: Array<() => Promise<void> | void> = [];
+
+afterEach(async () => {
+  while (cleanups.length > 0) {
+    const fn = cleanups.pop()!;
+    await fn();
+  }
+});
+
+async function spawnPushRelay(limits?: Record<string, number>): Promise<{ url: string; relay: StartedPkarrRelay }> {
+  const relay = await startRelay({
+    port: 0,
+    host: "127.0.0.1",
+    limits: {
+      requestsPerMinute: 5_000,
+      connectsPerMinutePerIp: 500,
+      bytesPerSecondPerIp: 16 * 1024 * 1024,
+      burstBytesPerIp: 32 * 1024 * 1024,
+      ...limits,
+    },
+  });
+  cleanups.push(() => relay.close({ stopMs: 500 }));
+  return { url: `http://127.0.0.1:${relay.port}`, relay };
+}
+
+async function spawnLegacyRelay(initialSubscribeStatus = 404): Promise<LegacyRelayHandle> {
+  let subscribeStatus = initialSubscribeStatus;
+  const stored = new Map<string, Uint8Array>();
+  const getRequests: string[] = [];
+  const putRequests: string[] = [];
+  const subscribeHits: string[] = [];
+  const sockets = new Set<Duplex>();
+
+  const server: Server = createServer((req: IncomingMessage, res: ServerResponse) => {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (url.pathname === "/subscribe") {
+      subscribeHits.push(`HTTP ${url.pathname}${url.search}`);
+      res.writeHead(subscribeStatus, { "Content-Type": "text/plain" });
+      res.end("Not supported");
+      return;
+    }
+    if (url.pathname === "/batch") {
+      res.writeHead(404, { "Content-Type": "text/plain" });
+      res.end("Not found");
+      return;
+    }
+    const key = url.pathname.slice(1);
+    if (req.method === "PUT") {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        const bytes = new Uint8Array(Buffer.concat(chunks));
+        stored.set(key, bytes);
+        putRequests.push(key);
+        res.writeHead(204);
+        res.end();
+      });
+      return;
+    }
+    if (req.method === "GET") {
+      getRequests.push(key);
+      const hit = stored.get(key);
+      if (!hit) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Length": String(hit.byteLength) });
+      res.end(Buffer.from(hit));
+      return;
+    }
+    res.writeHead(405);
+    res.end();
+  });
+
+  server.on("connection", (sock) => {
+    sockets.add(sock);
+    sock.on("close", () => sockets.delete(sock));
+  });
+
+  server.on("upgrade", (req, socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    subscribeHits.push(`WS ${url.pathname}${url.search}`);
+    const reason = subscribeStatus === 426 ? "Upgrade Required" : "Not Found";
+    socket.write(`HTTP/1.1 ${subscribeStatus} ${reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`);
+    socket.end();
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => resolve());
+  });
+  const addr = server.address();
+  const port = typeof addr === "object" && addr ? addr.port : 0;
+
+  const handle: LegacyRelayHandle = {
+    url: `http://127.0.0.1:${port}`,
+    stored,
+    getRequests,
+    putRequests,
+    subscribeHits,
+    setSubscribeBehavior(next: number) {
+      subscribeStatus = next;
+    },
+    async close() {
+      for (const s of sockets) s.destroy();
+      sockets.clear();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+  cleanups.push(() => handle.close());
+  return handle;
+}
+
+async function waitFor(predicate: () => boolean | Promise<boolean>, timeoutMs = 2_000, stepMs = 5): Promise<void> {
+  const deadline = performance.now() + timeoutMs;
+  while (performance.now() < deadline) {
+    if (await predicate()) return;
+    await new Promise((r) => setTimeout(r, stepMs));
+  }
+  throw new Error(`Condition did not hold within ${timeoutMs} ms`);
+}
+
+describe("RelayPool live push integration with pkarr-relay", () => {
+  it("delivers verified peer records over live WebSocket push in <50 ms with zero HTTP GETs and updates monotonic cache", async () => {
+    const { url, relay } = await spawnPushRelay();
+    const alice = createIdentity();
+    const bob = createIdentity();
+
+    const poolA = new RelayPool({ relays: [url], requestsPerMinute: Infinity, log: () => {} });
+    const poolB = new RelayPool({ relays: [url], requestsPerMinute: Infinity, log: () => {} });
+    cleanups.push(() => poolA.close(), () => poolB.close());
+
+    const receivedAtA: Array<{ packet: SignedPacket; meta: RelayPushDeliveryMeta; latencyMs: number }> = [];
+    const receivedAtB: Array<{ packet: SignedPacket; latencyMs: number }> = [];
+    let publishStartedAt = 0;
+
+    poolA.subscribeKey(bob.pubKeyZ32, (packet, meta) => {
+      receivedAtA.push({ packet, meta, latencyMs: performance.now() - publishStartedAt });
+    });
+    poolB.subscribeKey(alice.pubKeyZ32, (packet) => {
+      receivedAtB.push({ packet, latencyMs: performance.now() - publishStartedAt });
+    });
+
+    await waitFor(() => poolA.isPushed(bob.pubKeyZ32) && poolB.isPushed(alice.pubKeyZ32));
+    expect(poolA.pushSupport(url)).toBe("ws");
+    expect(poolB.pushSupport(url)).toBe("ws");
+
+    publishStartedAt = performance.now();
+    await poolB.publish(bob, [{ label: "_msg", value: "ping-1" }]);
+    await waitFor(() => receivedAtA.length === 1);
+
+    expect(receivedAtA[0].latencyMs).toBeLessThan(50);
+    expect(receivedAtA[0].meta.relay).toBe(url);
+    expect(receivedAtA[0].meta.transport).toBe("ws");
+    expect(receivedAtA[0].packet.records).toEqual([{ label: "_msg", value: "ping-1", ttl: 300 }]);
+
+    // Cache and monotonic state are updated immediately with zero HTTP GETs.
+    const cachedBob = await poolA.resolve(bob.pubKeyZ32);
+    expect(cachedBob?.timestampMicros).toBe(receivedAtA[0].packet.timestampMicros);
+    expect(poolA.nextTimestamp(bob.pubKeyZ32) > receivedAtA[0].packet.timestampMicros).toBe(true);
+    expect(relay.stats().gets).toBe(0);
+    expect(relay.stats().batchGets).toBe(0);
+
+    // Reverse direction and sequential monotonic updates.
+    for (let i = 1; i <= 3; i++) {
+      publishStartedAt = performance.now();
+      await poolA.publish(alice, [{ label: "_msg", value: `pong-${i}` }]);
+      await waitFor(() => receivedAtB.length === i);
+      expect(receivedAtB[i - 1].latencyMs).toBeLessThan(50);
+      expect((await poolB.resolve(alice.pubKeyZ32))?.records[0]?.value).toBe(`pong-${i}`);
+    }
+    expect(relay.stats().gets).toBe(0);
+    expect(relay.stats().batchGets).toBe(0);
+  });
+
+  it("wires LinkSession automatically so two peers exchange Pkarr messages and RTC signals in <50 ms without waiting for poll intervals", async () => {
+    const { url } = await spawnPushRelay();
+    const { mine, invite } = createLink();
+
+    const poolA = new RelayPool({ relays: [url], requestsPerMinute: Infinity, log: () => {} });
+    const poolB = new RelayPool({ relays: [url], requestsPerMinute: Infinity, log: () => {} });
+    cleanups.push(() => poolA.close(), () => poolB.close());
+
+    const messagesAtB: string[] = [];
+    const signalsAtA: string[] = [];
+
+    const linkA = new LinkSession({
+      params: mine,
+      transport: poolA,
+      pollIntervals: RELAY_POLL_INTERVALS,
+      getServices: () => [{ id: "chat", type: "chat" }],
+      events: {
+        onRtcSignal: (sig) => signalsAtA.push(sig),
+      },
+    });
+    const linkB = new LinkSession({
+      params: invite,
+      transport: poolB,
+      pollIntervals: RELAY_POLL_INTERVALS,
+      getServices: () => [{ id: "chat", type: "chat" }],
+      events: {
+        onMessages: (msgs) => {
+          for (const m of msgs) messagesAtB.push(m.text);
+        },
+      },
+    });
+    cleanups.push(() => linkA.stop(false), () => linkB.stop(false));
+
+    linkA.start();
+    linkB.start();
+
+    await waitFor(() => poolA.isPushed(mine.peerPubKeyZ32) && poolB.isPushed(invite.peerPubKeyZ32));
+
+    const tMsg = performance.now();
+    expect(await linkA.sendMessage("instant over push")).toBeNull();
+    await waitFor(() => messagesAtB.includes("instant over push"), 500);
+    expect(performance.now() - tMsg).toBeLessThan(50);
+
+    const tSig = performance.now();
+    await linkB.setRtcSignal("rtc-answer-fast");
+    await waitFor(() => signalsAtA.includes("rtc-answer-fast"), 500);
+    expect(performance.now() - tSig).toBeLessThan(50);
+  });
+
+  it("reduces HTTP GET requests by >80% across 30 watched keys while delivering live updates immediately", async () => {
+    const KEYS_COUNT = 30;
+    const POLL_ROUNDS = 10;
+    const identities = Array.from({ length: KEYS_COUNT }, () => createIdentity());
+
+    // Baseline 1: standard single-GET polling without push.
+    const { url: baselineUrl, relay: baselineRelay } = await spawnPushRelay();
+    const baselineWriter = new RelayPool({ relays: [baselineUrl], push: false, requestsPerMinute: Infinity, log: () => {} });
+    const baselineReader = new RelayPool({
+      relays: [baselineUrl],
+      push: false,
+      batch: false,
+      freshReadMs: 0,
+      requestsPerMinute: Infinity,
+      log: () => {},
+    });
+    cleanups.push(() => baselineWriter.close(), () => baselineReader.close());
+
+    for (const id of identities) {
+      await baselineWriter.publish(id, [{ label: "_v", value: "v1" }]);
+    }
+    for (let round = 0; round < POLL_ROUNDS; round++) {
+      await Promise.all(identities.map((id) => baselineReader.resolve(id.pubKeyZ32, { background: true })));
+    }
+    const baselineHttpGets = baselineRelay.stats().gets + baselineRelay.stats().batchGets;
+    expect(baselineHttpGets).toBe(KEYS_COUNT * POLL_ROUNDS);
+
+    // Baseline 2: batch-GET polling without push (10 batch requests across 10 rounds).
+    const { url: batchOnlyUrl, relay: batchOnlyRelay } = await spawnPushRelay();
+    const batchWriter = new RelayPool({ relays: [batchOnlyUrl], push: false, requestsPerMinute: Infinity, log: () => {} });
+    const batchReader = new RelayPool({
+      relays: [batchOnlyUrl],
+      push: false,
+      batch: true,
+      freshReadMs: 0,
+      requestsPerMinute: Infinity,
+      log: () => {},
+    });
+    cleanups.push(() => batchWriter.close(), () => batchReader.close());
+
+    for (const id of identities) {
+      await batchWriter.publish(id, [{ label: "_v", value: "v1" }]);
+    }
+    for (let round = 0; round < POLL_ROUNDS; round++) {
+      await Promise.all(identities.map((id) => batchReader.resolve(id.pubKeyZ32, { background: true })));
+    }
+    const batchOnlyHttpReads = batchOnlyRelay.stats().gets + batchOnlyRelay.stats().batchGets;
+    expect(batchOnlyHttpReads).toBe(POLL_ROUNDS);
+
+    // Live Push pool: watches all 30 keys over 1 multiplexed WebSocket and coalesces polls.
+    const { url: pushUrl, relay: pushRelay } = await spawnPushRelay();
+    const pushWriter = new RelayPool({ relays: [pushUrl], push: false, requestsPerMinute: Infinity, log: () => {} });
+    const pushReader = new RelayPool({
+      relays: [pushUrl],
+      batch: false,
+      freshReadMs: 0,
+      requestsPerMinute: Infinity,
+      log: () => {},
+    });
+    cleanups.push(() => pushWriter.close(), () => pushReader.close());
+
+    // Start with half the keys already published and half empty so Round 1 exercises both snapshot hits and initial 404 reads.
+    for (let i = 0; i < KEYS_COUNT / 2; i++) {
+      await pushWriter.publish(identities[i], [{ label: "_v", value: "v1" }]);
+    }
+
+    const pushDelivered = new Map<string, string>();
+    for (const id of identities) {
+      pushReader.subscribeKey(id.pubKeyZ32, (packet) => {
+        pushDelivered.set(id.pubKeyZ32, packet.records[0]?.value ?? "");
+      });
+    }
+    await waitFor(() => identities.every((id) => pushReader.isPushed(id.pubKeyZ32)));
+    await waitFor(() => pushDelivered.size === KEYS_COUNT / 2);
+
+    for (let round = 0; round < POLL_ROUNDS; round++) {
+      if (round === 4) {
+        // Publish live updates across 10 keys mid-run; all arrive in <50 ms without waiting for polls.
+        const t0 = performance.now();
+        await Promise.all(identities.slice(15, 25).map((id) => pushWriter.publish(id, [{ label: "_v", value: "v2-live" }])));
+        await waitFor(() => identities.slice(15, 25).every((id) => pushDelivered.get(id.pubKeyZ32) === "v2-live"));
+        expect(performance.now() - t0).toBeLessThan(50);
+      }
+      await Promise.all(identities.map((id) => pushReader.resolve(id.pubKeyZ32, { background: true })));
+    }
+
+    const pushHttpGets = pushRelay.stats().gets + pushRelay.stats().batchGets;
+    // Only the 15 initially-empty keys required 1 initial GET in Round 1; Rounds 2..10 sent 0 GETs (15 vs 300 = 95% reduction).
+    expect(pushHttpGets).toBeLessThanOrEqual(KEYS_COUNT);
+    const reductionVsSingleGet = 1 - pushHttpGets / baselineHttpGets;
+    expect(reductionVsSingleGet).toBeGreaterThan(0.8);
+
+    // Also verify push + batch together achieves >80% reduction even compared to batch-only polling (1 batch vs 10 batches = 90% reduction).
+    const { url: comboUrl, relay: comboRelay } = await spawnPushRelay();
+    const comboReader = new RelayPool({
+      relays: [comboUrl],
+      batch: true,
+      freshReadMs: 0,
+      requestsPerMinute: Infinity,
+      log: () => {},
+    });
+    cleanups.push(() => comboReader.close());
+
+    for (const id of identities) {
+      comboReader.subscribeKey(id.pubKeyZ32, () => {});
+    }
+    await waitFor(() => identities.every((id) => comboReader.isPushed(id.pubKeyZ32)));
+    for (let round = 0; round < POLL_ROUNDS; round++) {
+      await Promise.all(identities.map((id) => comboReader.resolve(id.pubKeyZ32, { background: true })));
+    }
+    const comboHttpReads = comboRelay.stats().gets + comboRelay.stats().batchGets;
+    expect(comboHttpReads).toBeLessThanOrEqual(1);
+    expect(1 - comboHttpReads / batchOnlyHttpReads).toBeGreaterThan(0.8);
+  });
+
+  it("handles a mixed pool (1 push relay + 2 legacy 404/426 relays) with zero breaker strikes, live push, and safety-net fallback", async () => {
+    const legacy404 = await spawnLegacyRelay(404);
+    const legacy426 = await spawnLegacyRelay(426);
+    const { url: pushUrl } = await spawnPushRelay();
+
+    let breakerTrips = 0;
+    const pool = new RelayPool({
+      relays: [legacy404.url, pushUrl, legacy426.url],
+      pushPollIntervalMs: 120,
+      freshReadMs: 20,
+      requestsPerMinute: Infinity,
+      breaker: { onTrip: () => { breakerTrips++; } },
+      log: () => {},
+    });
+    const writer = new RelayPool({
+      relays: [legacy404.url, pushUrl, legacy426.url],
+      push: false,
+      requestsPerMinute: Infinity,
+      log: () => {},
+    });
+    cleanups.push(() => pool.close(), () => writer.close());
+
+    const target = createIdentity();
+    const pushedValues: string[] = [];
+    pool.subscribeKey(target.pubKeyZ32, (packet) => {
+      pushedValues.push(packet.records[0]?.value ?? "");
+    });
+
+    await waitFor(() =>
+      pool.isPushed(target.pubKeyZ32) &&
+      pool.pushSupport(legacy404.url) === "unsupported" &&
+      pool.pushSupport(legacy426.url) === "unsupported",
+    );
+    expect(pool.pushSupport(pushUrl)).toBe("ws");
+
+    // Zero circuit breaker strikes on any relay.
+    expect(breakerTrips).toBe(0);
+    expect(pool.discovery().relays.map((r) => r.state)).toEqual(["ok", "ok", "ok"]);
+
+    // Negative capability cache holds for 1h: subscribing 10 more keys never hits legacy /subscribe again.
+    const hits404AfterFirst = legacy404.subscribeHits.length;
+    const hits426AfterFirst = legacy426.subscribeHits.length;
+    for (let i = 0; i < 10; i++) {
+      pool.subscribeKey(createIdentity().pubKeyZ32, () => {});
+    }
+    await new Promise((r) => setTimeout(r, 40));
+    expect(legacy404.subscribeHits.length).toBe(hits404AfterFirst);
+    expect(legacy426.subscribeHits.length).toBe(hits426AfterFirst);
+
+    // Live push update through mixed pool arrives in <50 ms.
+    const t0 = performance.now();
+    await writer.publish(target, [{ label: "_v", value: "mixed-v1" }]);
+    await waitFor(() => pushedValues.includes("mixed-v1"));
+    expect(performance.now() - t0).toBeLessThan(50);
+    expect((await pool.resolve(target.pubKeyZ32))?.records[0]?.value).toBe("mixed-v1");
+
+    // Simulate an external peer publishing a newer record ONLY to legacy426 (next after pushUrl in readOrder).
+    const newerTs = pool.nextTimestamp(target.pubKeyZ32) + 1_000n;
+    const legacyOnlyPayload = createRelayPayload(target, [{ label: "_v", value: "legacy-only-v2" }], newerTs);
+    legacy426.stored.set(target.pubKeyZ32, legacyOnlyPayload);
+
+    // Within pushPollIntervalMs, resolve serves cached "mixed-v1" without hammering HTTP.
+    expect((await pool.resolve(target.pubKeyZ32))?.records[0]?.value).toBe("mixed-v1");
+
+    // Once the safety-net slow poll window (120 ms) elapses, resolve rotates past pushUrl to legacy426 and picks up v2.
+    await new Promise((r) => setTimeout(r, 140));
+    const refreshed = await pool.resolve(target.pubKeyZ32);
+    expect(refreshed?.records[0]?.value).toBe("legacy-only-v2");
+
+    // Next safety-net cycle rotates to legacy404 and picks up v3 written only there.
+    const newestTs = pool.nextTimestamp(target.pubKeyZ32) + 1_000n;
+    legacy404.stored.set(target.pubKeyZ32, createRelayPayload(target, [{ label: "_v", value: "legacy-only-v3" }], newestTs));
+    await new Promise((r) => setTimeout(r, 140));
+    expect((await pool.resolve(target.pubKeyZ32))?.records[0]?.value).toBe("legacy-only-v3");
+  });
+
+  it("falls back immediately to HTTP polling when the push WebSocket drops mid-session and resumes live push on reconnect", async () => {
+    const legacy = await spawnLegacyRelay(404);
+    const { url: pushUrl, relay: pushRelay } = await spawnPushRelay();
+
+    const activeSockets = new Set<WebSocket>();
+    let blockWs = false;
+    const pool = new RelayPool({
+      relays: [pushUrl, legacy.url],
+      freshReadMs: 0,
+      pushPollIntervalMs: 60_000,
+      pushReconnectBaseMs: 60,
+      pushReconnectMaxMs: 120,
+      requestsPerMinute: Infinity,
+      createWebSocket: (wsUrl) => {
+        if (blockWs) {
+          throw new Error("Simulated mid-session WebSocket outage");
+        }
+        const ws = new WebSocket(wsUrl);
+        activeSockets.add(ws);
+        ws.addEventListener("close", () => activeSockets.delete(ws));
+        return ws as unknown as RelayWebSocketLike;
+      },
+      log: () => {},
+    });
+    const writer = new RelayPool({
+      relays: [pushUrl, legacy.url],
+      push: false,
+      requestsPerMinute: Infinity,
+      log: () => {},
+    });
+    cleanups.push(() => pool.close(), () => writer.close());
+
+    const peer = createIdentity();
+    const pushed: string[] = [];
+    pool.subscribeKey(peer.pubKeyZ32, (packet) => {
+      pushed.push(packet.records[0]?.value ?? "");
+    });
+
+    await waitFor(() => pool.isPushed(peer.pubKeyZ32));
+
+    // Phase 1: live push works before drop.
+    await writer.publish(peer, [{ label: "_v", value: "before-drop" }]);
+    await waitFor(() => pushed.includes("before-drop"));
+    const getsBeforeDrop = pushRelay.stats().gets + legacy.getRequests.length;
+
+    // Phase 2: sever active WebSocket mid-session and block immediate WS creation (SSE also blocked by temporarily closing or holding).
+    // Close active WS while blocking new WS; blockWs throws, and since capability is already cached as "ws", connectWs schedules reconnect!
+    blockWs = true;
+    for (const ws of [...activeSockets]) ws.close(1000, "Simulated network drop");
+    await waitFor(() => !pool.isPushed(peer.pubKeyZ32));
+
+    // Publish while push WS is disconnected: resolve immediately falls back to HTTP GET without waiting 60s!
+    await writer.publish(peer, [{ label: "_v", value: "during-drop" }]);
+    const resolvedDuringDrop = await pool.resolve(peer.pubKeyZ32);
+    expect(resolvedDuringDrop?.records[0]?.value).toBe("during-drop");
+    expect(pushRelay.stats().gets + legacy.getRequests.length).toBeGreaterThan(getsBeforeDrop);
+
+    // Phase 3: restore WebSocket connectivity; subscriber reconnects automatically and resumes <50 ms live push.
+    blockWs = false;
+    await waitFor(() => pool.isPushed(peer.pubKeyZ32));
+
+    const tResume = performance.now();
+    await writer.publish(peer, [{ label: "_v", value: "after-reconnect" }]);
+    await waitFor(() => pushed.includes("after-reconnect"));
+    expect(performance.now() - tResume).toBeLessThan(50);
+    expect((await pool.resolve(peer.pubKeyZ32))?.records[0]?.value).toBe("after-reconnect");
+  });
+
+  it("supports SSE fallback (createWebSocket: null), dynamic setRelays(), networkChanged(), forget(), and close()", async () => {
+    const { url: relay1Url, relay: relay1 } = await spawnPushRelay();
+    const { url: relay2Url, relay: relay2 } = await spawnPushRelay();
+    const upgradableLegacy = await spawnLegacyRelay(404);
+
+    // 1. SSE-only mode (`createWebSocket: null`) against real pkarr-relay.
+    const ssePool = new RelayPool({
+      relays: [relay1Url],
+      createWebSocket: null,
+      requestsPerMinute: Infinity,
+      log: () => {},
+    });
+    const writer1 = new RelayPool({ relays: [relay1Url], push: false, requestsPerMinute: Infinity, log: () => {} });
+    const writer2 = new RelayPool({ relays: [relay2Url], push: false, requestsPerMinute: Infinity, log: () => {} });
+    cleanups.push(() => ssePool.close(), () => writer1.close(), () => writer2.close());
+
+    const target = createIdentity();
+    const sseUpdates: string[] = [];
+    const unsubTarget = ssePool.subscribeKey(target.pubKeyZ32, (packet, meta) => {
+      expect(meta.transport).toBe("sse");
+      sseUpdates.push(packet.records[0]?.value ?? "");
+    });
+
+    await waitFor(() => ssePool.isPushed(target.pubKeyZ32));
+    expect(ssePool.pushSupport(relay1Url)).toBe("sse");
+
+    const tSse = performance.now();
+    await writer1.publish(target, [{ label: "_v", value: "sse-live-1" }]);
+    await waitFor(() => sseUpdates.includes("sse-live-1"));
+    expect(performance.now() - tSse).toBeLessThan(50);
+
+    // 2. Dynamic setRelays(): switch ssePool from relay1 to relay2; relay1 stream closes and relay2 stream opens.
+    ssePool.setRelays([relay2Url]);
+    await waitFor(() => relay1.stats().subscribers === 0 && ssePool.pushSupport(relay2Url) === "sse" && ssePool.isPushed(target.pubKeyZ32));
+
+    await writer2.publish(target, [{ label: "_v", value: "sse-live-2" }]);
+    await waitFor(() => sseUpdates.includes("sse-live-2"));
+
+    // 3. networkChanged() clears cached "unsupported" state and re-probes immediately.
+    ssePool.setRelays([upgradableLegacy.url]);
+    await waitFor(() => ssePool.pushSupport(upgradableLegacy.url) === "unsupported");
+    const hitsBeforeNetworkChange = upgradableLegacy.subscribeHits.length;
+    ssePool.networkChanged();
+    expect(ssePool.pushSupport(upgradableLegacy.url)).toBe("unknown");
+    await waitFor(() => upgradableLegacy.subscribeHits.length > hitsBeforeNetworkChange);
+
+    // 4. Unsubscribe + forget() + close() release all resources cleanly.
+    ssePool.setRelays([relay2Url]);
+    await waitFor(() => relay2.stats().subscribers === 1);
+    unsubTarget();
+    ssePool.forget([target.pubKeyZ32]);
+    ssePool.close();
+    await waitFor(() => relay2.stats().subscribers === 0);
+    expect(ssePool.isPushed(target.pubKeyZ32)).toBe(false);
+  });
+});
