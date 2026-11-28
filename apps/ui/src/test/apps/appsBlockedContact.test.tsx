@@ -198,6 +198,22 @@ describe("Apps in a blocked contact's chat", () => {
     expect(opened).not.toHaveBeenCalled();
   });
 
+  // Its line asked to open it again with no Open again there, and nothing in the panel said the contact was blocked
+  // (bug hunt, 2026-11-28).
+  it("an app the watchdog stopped, with them blocked: its line says why there is no Open again, until the unblock", async () => {
+    fakeEngine.setState({ links: [linkView({ id: "link-1", peerPubKeyZ32: "peer", label: "Ana", ...LIVE, blocked: true } as never)] });
+    setChatApp("link-1", { ref: REF, title: "Chess", shown: true, wide: false, view: "chat", running: { stop: () => {} } as unknown as RunningApp, stopped: { why: "unresponsive" } });
+    renderApp(<ChatAppPanel linkId="link-1" sessionId="chat-1" contact={{ name: "Ana", named: true }} peerKey="peer" />);
+    const line = await screen.findByTestId("mini-app-stopped");
+    expect(line).toHaveTextContent("⁨Chess⁩ stopped responding and was closed, so your chats keep working. You blocked ⁨Ana⁩: unblock them to open it again.");
+    expect(screen.queryByTestId("mini-app-open-again")).toBeNull();
+
+    act(() => fakeEngine.update({ links: [linkView({ id: "link-1", peerPubKeyZ32: "peer", label: "Ana", ...LIVE } as never)] }));
+    expect(await screen.findByTestId("mini-app-open-again")).toBeInTheDocument();
+    expect(line).toHaveTextContent("Open it again, or tell its publisher if it keeps happening.");
+    expect(line).not.toHaveTextContent("blocked");
+  });
+
   it("unblocked, + → Apps opens apps with them again", async () => {
     const { user } = openChat(false);
     await user.click(await screen.findByTestId("composer-more"));
