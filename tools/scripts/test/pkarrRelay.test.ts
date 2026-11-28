@@ -837,6 +837,153 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
     expect((await fetch(`${proxyBase}/${id.pubKeyZ32}`, { method: "PUT", body: pOld.payload })).status).toBe(409);
   });
 
+  /** Two loopback upstreams in the relay's order; the first answers every PUT 500, so a put reaches only the second. */
+  async function upstreamsWhereFirstMissesPuts() {
+    const asked: string[] = [];
+    const make = (name: string, refusePut: boolean) => startMockUpstream(async (req, res, store) => {
+      const key = new URL(req.url ?? "/", "http://upstream").pathname.slice(1);
+      if (req.method === "PUT") {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(chunk as Buffer);
+        if (!refusePut) store.set(key, Buffer.concat(chunks));
+        res.writeHead(refusePut ? 500 : 204);
+        res.end();
+        return;
+      }
+      asked.push(name);
+      const packet = store.get(key);
+      res.writeHead(packet ? 200 : 404, packet ? { "Content-Type": "application/octet-stream" } : {});
+      res.end(packet);
+    });
+    const first = await make("first", true);
+    const second = await make("second", false);
+    closers.push(() => first.close(), () => second.close());
+    return { first, second, asked };
+  }
+
+  it("never serves an older packet than one it accepted when the first upstream missed the put (GET, NetworkOnly GET, Batch GET)", async () => {
+    const { first, second, asked } = await upstreamsWhereFirstMissesPuts();
+    const relay = await boot({ upstreams: [first.url, second.url], limits: { cacheTtlMs: 150, upstreamRefreshMs: 0 } });
+    const base = `http://127.0.0.1:${relay.port}`;
+    const id = createIdentity();
+    const tNew = BigInt(Date.now()) * 1000n;
+    const pNew = makePacket(id, "newer", tNew);
+    const pOld = makePacket(id, "older", tNew - 60_000_000n);
+    first.store.set(id.pubKeyZ32, pOld.payload);
+    const getSeq = async (query = "") => {
+      const res = await fetch(`${base}/${id.pubKeyZ32}${query}`);
+      expect(res.status).toBe(200);
+      return Buffer.from(await res.arrayBuffer()).readBigUInt64BE(64);
+    };
+    const batchSeq = async () => {
+      const res = await fetch(`${base}/batch`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ keys: [id.pubKeyZ32] }),
+      });
+      expect(res.status).toBe(200);
+      const { packets } = await res.json() as { packets: Record<string, string | null> };
+      return Buffer.from(packets[id.pubKeyZ32] ?? "", "base64").readBigUInt64BE(64);
+    };
+    const pastTtl = () => new Promise((r) => setTimeout(r, 250));
+
+    // The put reaches only the second upstream (the first answers 500), so the first still holds the older packet.
+    expect((await fetch(`${base}/${id.pubKeyZ32}`, { method: "PUT", body: pNew.payload })).status).toBe(204);
+    expect(second.store.get(id.pubKeyZ32)?.equals(pNew.payload)).toBe(true);
+
+    // NetworkOnly skips the cache: the first upstream's older answer is passed over for the second's.
+    expect(await getSeq("?policy=NetworkOnly")).toBe(tNew);
+    expect(asked).toEqual(["first", "second"]);
+
+    // After cacheTtlMs a plain GET asks the upstreams again in the same order, gets the accepted packet and caches it.
+    await pastTtl();
+    asked.length = 0;
+    expect(await getSeq()).toBe(tNew);
+    expect(await getSeq()).toBe(tNew);
+    expect(asked).toEqual(["first", "second"]);
+
+    // Batch GET shares the read path.
+    await pastTtl();
+    expect(await batchSeq()).toBe(tNew);
+
+    // Both upstreams now hold only the older packet (the second lost the newer one): the relay serves the packet it
+    // accepted, caches it again (the second read asks no upstream) and still refuses the older one.
+    second.store.set(id.pubKeyZ32, pOld.payload);
+    await pastTtl();
+    asked.length = 0;
+    expect(await getSeq()).toBe(tNew);
+    expect(await getSeq()).toBe(tNew);
+    expect(asked).toEqual(["first", "second"]);
+    await pastTtl();
+    expect(await batchSeq()).toBe(tNew);
+    expect((await fetch(`${base}/${id.pubKeyZ32}`, { method: "PUT", body: pOld.payload })).status).toBe(409);
+  });
+
+  it("answers no packet rather than an older one when every upstream holds an older packet and the accepted one's bytes were evicted", async () => {
+    const { first, second, asked } = await upstreamsWhereFirstMissesPuts();
+    // maxCacheEntries 4: the cache and the accepted packets' bytes hold four keys, the high-water marks 64.
+    const relay = await boot({
+      upstreams: [first.url, second.url],
+      limits: { maxCacheEntries: 4, upstreamBreakerThreshold: 100, upstreamRefreshMs: 0 },
+    });
+    const base = `http://127.0.0.1:${relay.port}`;
+    const id = createIdentity();
+    const tNew = BigInt(Date.now()) * 1000n;
+    const pNew = makePacket(id, "newer", tNew);
+    const pOld = makePacket(id, "older", tNew - 60_000_000n);
+    first.store.set(id.pubKeyZ32, pOld.payload);
+    expect((await fetch(`${base}/${id.pubKeyZ32}`, { method: "PUT", body: pNew.payload })).status).toBe(204);
+    second.store.set(id.pubKeyZ32, pOld.payload);
+    // Four more keys push the first one out of the cache and out of the kept bytes (its high-water mark stays).
+    const others = Array.from({ length: 4 }, (_, i) => makePacket(createIdentity(), `other-${i}`));
+    for (const p of others) {
+      expect((await fetch(`${base}/${p.key}`, { method: "PUT", body: p.payload })).status).toBe(204);
+    }
+
+    asked.length = 0;
+    expect((await fetch(`${base}/${id.pubKeyZ32}`)).status).toBe(502);
+    expect(asked).toEqual(["first", "second"]);
+    const batch = await fetch(`${base}/batch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ keys: [id.pubKeyZ32, others[3].key] }),
+    });
+    expect(batch.status).toBe(200);
+    const body = await batch.json() as { packets: Record<string, string | null>; errors?: Record<string, string> };
+    expect(body.packets[id.pubKeyZ32]).toBeUndefined();
+    expect(body.errors?.[id.pubKeyZ32]).toBe("upstream_unavailable");
+    expect(body.packets[others[3].key]).toBe(others[3].payload.toString("base64"));
+    expect((await fetch(`${base}/${id.pubKeyZ32}`, { method: "PUT", body: pOld.payload })).status).toBe(409);
+  });
+
+  it("background refresh asks the next upstream past an older packet, keeps the accepted one cached and never pushes the older", async () => {
+    const { first, second, asked } = await upstreamsWhereFirstMissesPuts();
+    const relay = await boot({ upstreams: [first.url, second.url], limits: { cacheTtlMs: 150, upstreamRefreshMs: 40 } });
+    const base = `http://127.0.0.1:${relay.port}`;
+    const id = createIdentity();
+    const tNew = BigInt(Date.now()) * 1000n;
+    const pNew = makePacket(id, "newer", tNew);
+    const pOld = makePacket(id, "older", tNew - 60_000_000n);
+    first.store.set(id.pubKeyZ32, pOld.payload);
+
+    const sub = await openWs(`ws://127.0.0.1:${relay.port}/subscribe?keys=${id.pubKeyZ32}&initial=0`);
+    closers.push(async () => sub.ws.close());
+    expect(await sub.nextMessage()).toMatchObject({ op: "subscribed", count: 1 });
+    expect((await fetch(`${base}/${id.pubKeyZ32}`, { method: "PUT", body: pNew.payload })).status).toBe(204);
+    expect(await sub.nextMessage()).toMatchObject({ op: "update", key: id.pubKeyZ32, seq: tNew.toString() });
+
+    // Each refresh finds the older packet on the first upstream and goes on to the second, over several cycles.
+    await waitFor(() => asked.filter((name) => name === "second").length >= 3, 3_000, "refreshes that reach the second upstream");
+    expect(asked[0]).toBe("first");
+
+    const res = await fetch(`${base}/${id.pubKeyZ32}`);
+    expect(res.status).toBe(200);
+    expect(Buffer.from(await res.arrayBuffer()).equals(pNew.payload)).toBe(true);
+    // No frame carried the older packet: the next message after the update is the answer to this ping.
+    sub.ws.send(JSON.stringify({ op: "ping" }));
+    expect(await sub.nextMessage()).toEqual({ op: "pong" });
+  });
+
   it("isolates upstream pool from batch floods via per-miss IP budget, bounded queue, negative 404 cache, and post-slot breaker check", async () => {
     // Part A: Address A floods NetworkOnly batches while Address B still gets fast answers.
     let slowUpstreamHits = 0;
