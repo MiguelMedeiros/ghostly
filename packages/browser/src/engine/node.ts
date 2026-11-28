@@ -1205,6 +1205,8 @@ export class GhostlyNode implements EngineImplementation {
   private readonly unresolvedQuoteOrder = new Map<string, Map<string, string>>();
   /** Scopes (`linkId` or `group:<id>`) whose full history of unresolved quotes is known in `unresolvedQuotes`. */
   private readonly quotesIndexed = new Set<string>();
+  /** Scopes whose unresolved quote count exceeded `UNRESOLVED_QUOTES_MAX`, evicting older entries. */
+  private readonly quotesOverflowed = new Set<string>();
   /** At most one wake-up per contact per `WAKE_INTERVAL_MS` (WISP 401 § Wake-up push). */
   private readonly wakeLimiter = new WakeLimiter();
   /** The push relay's last answer that was not a push service's status, until it forwards one (`EngineState.pushRelayRefused`). */
@@ -1938,6 +1940,7 @@ export class GhostlyNode implements EngineImplementation {
     while (order.size > UNRESOLVED_QUOTES_MAX) {
       const oldest = order.entries().next().value as [string, string] | undefined;
       if (!oldest) break;
+      this.quotesOverflowed.add(linkId);
       const [oldId, oldRef] = oldest;
       order.delete(oldId);
       const oldSet = byRef.get(oldRef);
@@ -1987,20 +1990,23 @@ export class GhostlyNode implements EngineImplementation {
 
   private persistUnresolvedQuotes(linkId: string): void {
     const serialized = this.serializeUnresolvedQuotes(linkId);
+    const overflowed = this.quotesOverflowed.has(linkId) ? true : undefined;
     if (linkId.startsWith("group:")) {
       const groupId = linkId.slice("group:".length);
       const group = this.groups.record(groupId);
       if (group) {
         if (serialized) group.unresolvedQuotes = serialized;
         else delete group.unresolvedQuotes;
+        if (overflowed) group.unresolvedQuotesOverflowed = true;
+        else delete group.unresolvedQuotesOverflowed;
         this.groups.saveGroupLight(groupId);
       }
       return;
     }
     const live = this.links.get(linkId);
     if (!live || live.stored.group) return;
-    live.stored = { ...live.stored, unresolvedQuotes: serialized };
-    void this.writeDeletions(linkId, { unresolvedQuotes: serialized }, true).catch(() => {});
+    live.stored = { ...live.stored, unresolvedQuotes: serialized, unresolvedQuotesOverflowed: overflowed };
+    void this.writeDeletions(linkId, { unresolvedQuotes: serialized, unresolvedQuotesOverflowed: overflowed }, true).catch(() => {});
   }
 
   private trackUnresolvedQuote(message: StoredMessage, persist = false): void {
@@ -2126,8 +2132,11 @@ export class GhostlyNode implements EngineImplementation {
     loaded: (groupId, history, partial) => {
       const chat = `group:${groupId}`;
       const group = this.groups.record(groupId);
+      if (group?.unresolvedQuotesOverflowed) this.quotesOverflowed.add(chat);
+      const wasOverflowed = this.quotesOverflowed.has(chat);
       this.hydrateUnresolvedQuotes(chat, group?.unresolvedQuotes);
       for (const m of history) this.trackUnresolvedQuote(m);
+      if (!wasOverflowed && this.quotesOverflowed.has(chat)) this.persistUnresolvedQuotes(chat);
       if (!partial || group?.quotesIndexed) this.quotesIndexed.add(chat);
       const note = partial ? latestReaction(history) : this.noteFromHistory(chat, history);
       if (note) {
@@ -2832,9 +2841,13 @@ export class GhostlyNode implements EngineImplementation {
       // rows, due cards, and the newest `UNRESOLVED_QUOTES_MAX` unresolved quotes without calling `getMessages`, then
       // marks `bootIndexed: 1` so subsequent boots read only the 256-row tip window plus persisted pending ids.
       const newestUnresolved: StoredMessage[] = [];
-      for (let i = messages.length - 1; i >= 0 && newestUnresolved.length < UNRESOLVED_QUOTES_MAX; i--) {
+      let quotesOverflow = !!stored.unresolvedQuotesOverflowed;
+      for (let i = messages.length - 1; i >= 0; i--) {
         const m = messages[i]!;
-        if (m.replyTo && m.replyTo.messageId === undefined) newestUnresolved.push(m);
+        if (m.replyTo && m.replyTo.messageId === undefined) {
+          if (newestUnresolved.length < UNRESOLVED_QUOTES_MAX) newestUnresolved.push(m);
+          else quotesOverflow = true;
+        }
       }
       for (
         let cursor = messages[0] ? { timestamp: messages[0].timestamp, id: messages[0].id } : undefined;
@@ -2846,13 +2859,15 @@ export class GhostlyNode implements EngineImplementation {
           if (isOutboxPending(m)) olderOutboxById.set(m.id, m);
           if (m.sender === "me" && m.edit?.pending) olderEditsById.set(m.id, m);
           if (cardDue(m)) olderCardsDue.add(m.id);
-          if (newestUnresolved.length < UNRESOLVED_QUOTES_MAX && m.replyTo && m.replyTo.messageId === undefined) {
-            newestUnresolved.push(m);
+          if (m.replyTo && m.replyTo.messageId === undefined) {
+            if (newestUnresolved.length < UNRESOLVED_QUOTES_MAX) newestUnresolved.push(m);
+            else quotesOverflow = true;
           }
         }
         const oldest = page.messages[0];
         cursor = page.more && oldest ? { timestamp: oldest.timestamp, id: oldest.id } : undefined;
       }
+      if (quotesOverflow) this.quotesOverflowed.add(stored.id);
       this.hydrateUnresolvedQuotes(stored.id, stored.unresolvedQuotes);
       for (let i = newestUnresolved.length - 1; i >= 0; i--) this.trackUnresolvedQuote(newestUnresolved[i]!);
       const allPendingEditIds = [
@@ -2878,11 +2893,18 @@ export class GhostlyNode implements EngineImplementation {
       const pendingOutbox = allPendingOutboxIds.length ? allPendingOutboxIds : undefined;
       const pendingCardsDue = allPendingCardIds.length ? allPendingCardIds : undefined;
       const unresolvedQuotes = this.serializeUnresolvedQuotes(stored.id);
-      stored = { ...stored, bootIndexed: 1, pendingEdits, pendingOutbox, pendingCardsDue, unresolvedQuotes };
-      await this.storage.patchLink(stored.id, { bootIndexed: 1, pendingEdits, pendingOutbox, pendingCardsDue, unresolvedQuotes }, true);
+      const unresolvedQuotesOverflowed = this.quotesOverflowed.has(stored.id) ? true : undefined;
+      stored = { ...stored, bootIndexed: 1, pendingEdits, pendingOutbox, pendingCardsDue, unresolvedQuotes, unresolvedQuotesOverflowed };
+      await this.storage.patchLink(stored.id, { bootIndexed: 1, pendingEdits, pendingOutbox, pendingCardsDue, unresolvedQuotes, unresolvedQuotesOverflowed }, true);
     } else {
+      if (stored.unresolvedQuotesOverflowed) this.quotesOverflowed.add(stored.id);
+      const wasOverflowed = this.quotesOverflowed.has(stored.id);
       this.hydrateUnresolvedQuotes(stored.id, stored.unresolvedQuotes);
       for (const message of messages) this.trackUnresolvedQuote(message);
+      if (!wasOverflowed && this.quotesOverflowed.has(stored.id)) {
+        stored = { ...stored, unresolvedQuotes: this.serializeUnresolvedQuotes(stored.id), unresolvedQuotesOverflowed: true };
+        await this.storage.patchLink(stored.id, { unresolvedQuotes: stored.unresolvedQuotes, unresolvedQuotesOverflowed: true }, true);
+      }
       if (more) {
         // Steady-state boot: point-read persisted `pendingOutbox`, `pendingEdits`, and `pendingCardsDue` ids outside the 256-row tip window.
         const missingOutbox = (stored.pendingOutbox ?? []).filter(id => !inTip.has(id));
@@ -4471,6 +4493,7 @@ export class GhostlyNode implements EngineImplementation {
     this.placedAt.delete(linkId);
     this.clearUnresolvedQuotes(linkId);
     this.quotesIndexed.delete(linkId);
+    this.quotesOverflowed.delete(linkId);
     this.reactionNotes.delete(linkId);
     this.reactionNotesBefore.delete(linkId);
     this.reactionNotesWhole.delete(linkId);
@@ -4685,6 +4708,7 @@ export class GhostlyNode implements EngineImplementation {
     this.placedAt.delete(linkId);
     this.clearUnresolvedQuotes(linkId);
     this.quotesIndexed.delete(linkId);
+    this.quotesOverflowed.delete(linkId);
     this.reactionNotes.delete(linkId);
     this.reactionNotesBefore.delete(linkId);
     this.reactionNotesWhole.delete(linkId);
@@ -4705,7 +4729,7 @@ export class GhostlyNode implements EngineImplementation {
     if (live.stored.wakeToken) void this.rotateWake().then(() => this.metaChanged());
     // Its apps' storage counts go once its rows have: the same invite joined again is a chat of the same id. So do the
     // search's texts once more: that chat joined in the same tick, a search before the rows went read and kept them.
-    void this.storage.deleteLink(linkId).finally(() => { this.chatSearch.forget(linkId); this.clearUnresolvedQuotes(linkId); this.quotesIndexed.delete(linkId); this.appShelf?.forgetScope(linkId); });
+    void this.storage.deleteLink(linkId).finally(() => { this.chatSearch.forget(linkId); this.clearUnresolvedQuotes(linkId); this.quotesIndexed.delete(linkId); this.quotesOverflowed.delete(linkId); this.appShelf?.forgetScope(linkId); });
     void this.desk.forgetLink(linkId);
     // Ecash the contact has not taken is kept: the Wallet page offers it back, now that its bubble is gone.
     this.awaitingSoon();
@@ -5771,7 +5795,7 @@ export class GhostlyNode implements EngineImplementation {
     await this.writeDeletions(linkId, { pendingCardsDue }, true);
   }
 
-  private writeDeletions(linkId: string, patch: Pick<Partial<StoredLink>, "removals" | "deletedIds" | "removedRefs" | "pendingEdits" | "pendingOutbox" | "pendingCardsDue" | "unresolvedQuotes">, relaxed = false): Promise<void> {
+  private writeDeletions(linkId: string, patch: Pick<Partial<StoredLink>, "removals" | "deletedIds" | "removedRefs" | "pendingEdits" | "pendingOutbox" | "pendingCardsDue" | "unresolvedQuotes" | "unresolvedQuotesOverflowed">, relaxed = false): Promise<void> {
     const waiting = this.deletionWrites.get(linkId);
     if (waiting) { Object.assign(waiting.patch, patch); waiting.relaxed &&= relaxed; return waiting.done; }
     const entry = { patch: { ...patch } as Partial<StoredLink>, relaxed, done: Promise.resolve() };
@@ -5904,22 +5928,32 @@ export class GhostlyNode implements EngineImplementation {
     // A member's reply in a group keeps the frame it came in to hand on (`StoredMessage.frame`), the line sealed in it: it
     // goes too, as the epoch's secret that opens it is in this profile. The reply's author still hands it on.
     const framed = (m: StoredMessage) => !!m.frame && m.sender !== "me";
-    const indexedBatches = await Promise.all([...removed.keys()].map(targetId => this.storage.findByReplyTo(linkId, targetId)));
+    const removedEntries = [...removed.entries()];
+    const indexedBatches = await Promise.all(removedEntries.map(([targetId]) => this.storage.findByReplyTo(linkId, targetId)));
     if (byRef.size && !this.quotesIndexed.has(linkId)) {
       // Unindexed scope (such as a group loaded with a 256-row window before its first quote sweep, or a direct unit call):
-      // page backward via `getMessagePage` until `UNRESOLVED_QUOTES_MAX` newest unresolved replies are collected, never calling `getMessages`.
+      // page backward via `getMessagePage` until `UNRESOLVED_QUOTES_MAX` newest unresolved replies are collected (noting
+      // overflow if a 501st unresolved reply exists), never calling `getMessages`.
       this.clearUnresolvedQuotes(linkId);
       const newestUnresolved: StoredMessage[] = [];
+      let overflowed = this.quotesOverflowed.has(linkId);
       for (let before: { timestamp: number; id: string } | undefined; ;) {
         const page = await this.storage.getMessagePage(linkId, { limit: CHAT_BOOT_WINDOW, before });
-        for (let i = page.messages.length - 1; i >= 0 && newestUnresolved.length < UNRESOLVED_QUOTES_MAX; i--) {
+        for (let i = page.messages.length - 1; i >= 0; i--) {
           const m = page.messages[i]!;
-          if (m.replyTo && m.replyTo.messageId === undefined) newestUnresolved.push(m);
+          if (m.replyTo && m.replyTo.messageId === undefined) {
+            if (newestUnresolved.length < UNRESOLVED_QUOTES_MAX) newestUnresolved.push(m);
+            else {
+              overflowed = true;
+              break;
+            }
+          }
         }
         const oldest = page.messages[0];
-        if (!page.more || !oldest || newestUnresolved.length >= UNRESOLVED_QUOTES_MAX) break;
+        if (!page.more || !oldest || overflowed) break;
         before = { timestamp: oldest.timestamp, id: oldest.id };
       }
+      if (overflowed) this.quotesOverflowed.add(linkId);
       for (let i = newestUnresolved.length - 1; i >= 0; i--) this.trackUnresolvedQuote(newestUnresolved[i]!);
       this.quotesIndexed.add(linkId);
       if (linkId.startsWith("group:")) {
@@ -5930,6 +5964,8 @@ export class GhostlyNode implements EngineImplementation {
           const serialized = this.serializeUnresolvedQuotes(linkId);
           if (serialized) group.unresolvedQuotes = serialized;
           else delete group.unresolvedQuotes;
+          if (this.quotesOverflowed.has(linkId)) group.unresolvedQuotesOverflowed = true;
+          else delete group.unresolvedQuotesOverflowed;
           this.groups.saveGroupLight(groupId);
         }
       } else {
@@ -5947,9 +5983,31 @@ export class GhostlyNode implements EngineImplementation {
     const unresolvedRows = unresolvedIds.size
       ? (await this.storage.getMessagesById(linkId, [...unresolvedIds])).filter((m): m is StoredMessage => !!m)
       : [];
+    const overflowRows: StoredMessage[] = [];
+    const needOverflowScan =
+      this.quotesOverflowed.has(linkId) &&
+      removedEntries.some(
+        ([, ref], idx) =>
+          ref !== undefined &&
+          !indexedBatches[idx]!.length &&
+          (!unresolvedMap?.get(ref)?.size || unresolvedMap.get(ref)!.size >= UNRESOLVED_QUOTES_MAX),
+      );
+    if (needOverflowScan) {
+      for (let before: { timestamp: number; id: string } | undefined; ;) {
+        const page = await this.storage.getMessagePage(linkId, { limit: CHAT_BOOT_WINDOW, before });
+        for (const m of page.messages) {
+          if (m.replyTo && m.replyTo.messageId === undefined && quoted(m.replyTo) !== undefined) {
+            overflowRows.push(m);
+          }
+        }
+        const oldest = page.messages[0];
+        if (!page.more || !oldest) break;
+        before = { timestamp: oldest.timestamp, id: oldest.id };
+      }
+    }
     const seen = new Set<string>();
     const candidates: StoredMessage[] = [];
-    for (const m of [...indexedBatches.flat(), ...unresolvedRows]) {
+    for (const m of [...indexedBatches.flat(), ...unresolvedRows, ...overflowRows]) {
       if (seen.has(m.id)) continue;
       seen.add(m.id);
       candidates.push(m);

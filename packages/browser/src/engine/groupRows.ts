@@ -38,7 +38,7 @@ const LIVE = ["seq", "seqEpoch", "seen", "sent", "owed", "alone", "provisional",
  * holds the ones noted since the record was written whole, and the list only grows: at load, the record's and the
  * row's together, so none an app from before noted in the record since is lost.
  */
-const LIGHT = ["pin", "removedIds", "removals", "hubs", "large", "unresolvedQuotes", "quotesIndexed"] as const;
+const LIGHT = ["pin", "removedIds", "removals", "hubs", "large", "unresolvedQuotes", "quotesIndexed", "unresolvedQuotesOverflowed"] as const;
 
 const topOf = (state: GroupState): string => state.chain[state.chain.length - 1]?.sig ?? "";
 
@@ -71,6 +71,7 @@ function lightOf(group: StoredGroup, kept: readonly string[]): GroupLight {
     ...(large?.length ? { large } : {}),
     ...(group.unresolvedQuotes && { unresolvedQuotes: group.unresolvedQuotes }),
     ...(group.quotesIndexed && { quotesIndexed: true }),
+    ...(group.unresolvedQuotesOverflowed && { unresolvedQuotesOverflowed: true }),
   };
 }
 
@@ -87,8 +88,8 @@ const markOf = (light: string): string => bytesToHex(sha256(utf8ToBytes(light)))
  */
 function marks(light: GroupLight, now: GroupLight, of: string): boolean {
   if (light.of === undefined || light.of === of) return true;
-  const { unresolvedQuotes: _quotes, quotesIndexed: _indexed, ...preQuotes } = now;
-  if (!light.unresolvedQuotes && !light.quotesIndexed && light.of === markOf(JSON.stringify(preQuotes))) return true;
+  const { unresolvedQuotes: _quotes, quotesIndexed: _indexed, unresolvedQuotesOverflowed: _overflow, ...preQuotes } = now;
+  if (!light.unresolvedQuotes && !light.quotesIndexed && !light.unresolvedQuotesOverflowed && light.of === markOf(JSON.stringify(preQuotes))) return true;
   // Before the members' edits were kept here: a row of this build always has them, `[]` for none.
   if (light.relayEdits) return false;
   const { relayEdits: _edits, ...before } = preQuotes;
@@ -168,6 +169,7 @@ export class GroupRows {
         if (fresh.large) group.large = [...new Set([...recorded, ...fresh.large])];
         if (fresh.unresolvedQuotes) group.unresolvedQuotes = fresh.unresolvedQuotes; else delete group.unresolvedQuotes;
         if (fresh.quotesIndexed) group.quotesIndexed = true; else delete group.quotesIndexed;
+        if (fresh.unresolvedQuotesOverflowed) group.unresolvedQuotesOverflowed = true; else delete group.unresolvedQuotesOverflowed;
       }
       const merged = { ...state };
       for (const field of LIVE) delete (merged as Partial<GroupState>)[field];

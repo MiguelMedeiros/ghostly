@@ -121,6 +121,8 @@ export interface StoredLink {
   pendingCardsDue?: string[];
   /** Bounded map (newest 500 replies) of unresolved incoming replies (`replyTo` without `messageId`), wire ref to quoting row ids. */
   unresolvedQuotes?: Record<string, string[]>;
+  /** Set once >500 unresolved incoming replies evicted older entries so `forgetQuotes` falls back to `getMessagePage` for missed refs. */
+  unresolvedQuotesOverflowed?: true;
   /**
    * The ids both sides know (`replyRef`) of the messages deleted for everyone, mine or the contact's, here or not, the
    * newest 500: a pin naming one shows as unpinned, the pin kept as it came and marked (`StoredPin.removed`), so no
@@ -302,6 +304,8 @@ export interface StoredGroup {
   unresolvedQuotes?: Record<string, string[]>;
   /** Set once `forgetQuotes` has indexed unresolved quotes across the group's older history (`GroupLight`). */
   quotesIndexed?: true;
+  /** Set once >500 unresolved incoming replies evicted older entries (`GroupLight`). */
+  unresolvedQuotesOverflowed?: true;
   /**
    * Where `state.seq` was raised to when `state` was last written whole (`engine/groupRows.ts`), in epoch `e`: the numbers
    * below `n` are this app's to send at, and the group's small row (`GroupLive`) says how far it went. An app from before
@@ -349,6 +353,7 @@ export interface GroupLight {
   relayEdits?: GroupEditFrame[];
   unresolvedQuotes?: Record<string, string[]>;
   quotesIndexed?: true;
+  unresolvedQuotesOverflowed?: true;
   of?: string;
 }
 

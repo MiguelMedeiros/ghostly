@@ -1472,4 +1472,193 @@ describe("state recovery across >1,024 / >2,000 rows without full-history scans"
       await node2.shutdown();
     }
   }, 45_000);
+
+  it("clears evicted oldest unresolved quotes past 500 on delete-for-everyone both live and after restart while keeping stored maps <55 KB", async () => {
+    const chatLiveId = "chat-overflow-live-700";
+    const chatRestartId = "chat-overflow-restart-700";
+    const chatSharedRefId = "chat-overflow-shared-700";
+    const LIVE_GONE = "L".repeat(22);
+    const GONE = "X".repeat(22);
+    const GROUP_GONE = "Y".repeat(22);
+    const SHARED_GONE = "Z".repeat(22);
+
+    await db.putSettings({ online: false, nick: "Me", relays: [], iceServers: [], mints: [], mintsInitialized: true });
+    for (const cid of [chatLiveId, chatRestartId, chatSharedRefId]) {
+      const inv = createLink();
+      await db.putLink({
+        ...inv.mine,
+        id: cid,
+        profile: "paired-chat/1",
+        participationSeed: createIdentity().seedB64,
+        createdAt: 1,
+        pairedPeerKey: createIdentity().pubKeyZ32,
+        peerTrust: { version: 1 },
+      });
+    }
+
+    const setupNode = new GhostlyNode(
+      { onState: vi.fn(), onMessages: vi.fn(), onMessageChanges: vi.fn(), onCallSignal: vi.fn() },
+      { transport: fixtureTransport as never, automaticWallets: false, nativeTransports: {}, singleDevice: true, apps: false },
+    );
+    await setupNode.start();
+    const { groupId } = await setupNode.createGroup({ name: "Overflow 700 Group", profile: "mesh" });
+    await setupNode.shutdown();
+
+    const baseTs = Date.now() - 1_800_000;
+    const groupLink = `group:${groupId}`;
+    const peerMember = createIdentity().pubKeyZ32;
+    const seedRows: StoredMessage[] = [];
+
+    for (let i = 0; i < 700; i++) {
+      const rWire = `rw${String(i).padStart(20, "0")}`;
+      const rTarget = i === 0 ? GONE : `rt${String(i).padStart(20, "0")}`;
+      seedRows.push({
+        linkId: chatRestartId,
+        id: `peer_${rWire}`,
+        wireId: rWire,
+        text: `restart reply ${i}`,
+        sender: "peer",
+        timestamp: baseTs + i * 10,
+        via: "datalink",
+        replyTo: { id: rTarget, snippet: i === 0 ? "the words they deleted" : `line ${i}`, from: "peer" },
+      });
+
+      const sWire = `sw${String(i).padStart(20, "0")}`;
+      seedRows.push({
+        linkId: chatSharedRefId,
+        id: `peer_${sWire}`,
+        wireId: sWire,
+        text: `shared reply ${i}`,
+        sender: "peer",
+        timestamp: baseTs + i * 10,
+        via: "datalink",
+        replyTo: { id: SHARED_GONE, snippet: "shared deleted words", from: "peer" },
+      });
+
+      const gTarget = i === 0 ? GROUP_GONE : `gt${String(i).padStart(20, "0")}`;
+      seedRows.push({
+        linkId: groupLink,
+        id: `${peerMember}:0:${i + 1}`,
+        text: `group reply ${i}`,
+        sender: "peer",
+        member: peerMember,
+        timestamp: baseTs + i * 10,
+        via: "datalink",
+        replyTo: { id: gTarget, snippet: i === 0 ? "group words they deleted" : `gline ${i}`, from: "peer" },
+      });
+    }
+
+    await transact([STORES.messages], (stores) => {
+      for (const r of seedRows) stores[STORES.messages].put(r);
+    });
+
+    const realStoreGetAll = IDBObjectStore.prototype.getAll;
+    const messageGetAllCalls: unknown[][] = [];
+    vi.spyOn(IDBObjectStore.prototype, "getAll").mockImplementation(function (this: IDBObjectStore, ...args) {
+      if (this.name === STORES.messages) messageGetAllCalls.push(args);
+      return realStoreGetAll.apply(this, args as [IDBKeyRange | IDBValidKey | null | undefined, number | undefined]);
+    });
+    const getMessagesSpy = vi.spyOn(db, "getMessages");
+
+    // 1. Live (without restart): receive 700 unresolved replies in `chatLiveId` (evicting row 0 quoting `LIVE_GONE`),
+    //    then `forgetQuotes` must still clear row 0's snippet via the overflow `getMessagePage` fallback!
+    const node1 = new GhostlyNode(
+      { onState: vi.fn(), onMessages: vi.fn(), onMessageChanges: vi.fn(), onCallSignal: vi.fn() },
+      { transport: fixtureTransport as never, automaticWallets: false, nativeTransports: {}, singleDevice: true, apps: false },
+    );
+    try {
+      await node1.start();
+      const internals1 = node1 as unknown as {
+        forgetQuotes(linkId: string, removed: ReadonlyMap<string, string>): Promise<string[]>;
+        storeMessage(message: StoredMessage): Promise<boolean>;
+      };
+      for (let i = 0; i < 700; i++) {
+        const lWire = `lw${String(i).padStart(20, "0")}`;
+        const lTarget = i === 0 ? LIVE_GONE : `lt${String(i).padStart(20, "0")}`;
+        await internals1.storeMessage({
+          linkId: chatLiveId,
+          id: `peer_${lWire}`,
+          wireId: lWire,
+          text: `live reply ${i}`,
+          sender: "peer",
+          timestamp: baseTs + i * 10,
+          via: "datalink",
+          replyTo: { id: lTarget, snippet: i === 0 ? "live deleted words" : `live ${i}`, from: "peer" },
+        });
+      }
+      const oldestLiveId = `peer_lw${String(0).padStart(20, "0")}`;
+      expect(await internals1.forgetQuotes(chatLiveId, new Map([[`peer_${LIVE_GONE}`, LIVE_GONE]]))).toEqual([oldestLiveId]);
+      expect((await db.getMessage(chatLiveId, oldestLiveId))?.replyTo).toMatchObject({
+        id: LIVE_GONE,
+        snippet: "",
+        messageId: `peer_${LIVE_GONE}`,
+      });
+
+      // Index the 700-reply group once before shutting down so Boot 2 exercises persisted `GroupLight.unresolvedQuotesOverflowed`.
+      await internals1.forgetQuotes(groupLink, new Map([["unused-ref", "unused-ref"]]));
+    } finally {
+      await node1.shutdown();
+    }
+
+    // Verify all stored maps stay strictly bounded at `UNRESOLVED_QUOTES_MAX` (<55 KB) with `unresolvedQuotesOverflowed: true`.
+    const linksAfter1 = new Map((await db.getLinks()).map((l) => [l.id, l]));
+    for (const cid of [chatLiveId, chatRestartId, chatSharedRefId]) {
+      const link = linksAfter1.get(cid)!;
+      expect(link.unresolvedQuotesOverflowed).toBe(true);
+      expect(Object.values(link.unresolvedQuotes ?? {}).flat()).toHaveLength(UNRESOLVED_QUOTES_MAX);
+      expect(JSON.stringify(link.unresolvedQuotes).length).toBeLessThan(55_000);
+    }
+    const liveAfter1 = (await db.getGroupLive()).get(groupId);
+    expect(liveAfter1?.came && "unresolvedQuotes" in liveAfter1.came).toBeFalsy();
+    const persistedGroupQuotes = (await db.getGroupLight()).get(groupId) ?? (await db.getGroups()).find((g) => g.id === groupId)!;
+    expect(persistedGroupQuotes.unresolvedQuotesOverflowed).toBe(true);
+    expect(Object.values(persistedGroupQuotes.unresolvedQuotes ?? {}).flat()).toHaveLength(UNRESOLVED_QUOTES_MAX);
+    expect(JSON.stringify(persistedGroupQuotes.unresolvedQuotes).length).toBeLessThan(55_000);
+
+    // 2. After restart: `forgetQuotes` clears evicted oldest replies (`GONE`, `GROUP_GONE`, and all 700 `SHARED_GONE` replies)!
+    const node2 = new GhostlyNode(
+      { onState: vi.fn(), onMessages: vi.fn(), onMessageChanges: vi.fn(), onCallSignal: vi.fn() },
+      { transport: fixtureTransport as never, automaticWallets: false, nativeTransports: {}, singleDevice: true, apps: false },
+    );
+    try {
+      await node2.start();
+      const internals2 = node2 as unknown as {
+        forgetQuotes(linkId: string, removed: ReadonlyMap<string, string>): Promise<string[]>;
+      };
+
+      const oldestRestartId = `peer_rw${String(0).padStart(20, "0")}`;
+      expect(await internals2.forgetQuotes(chatRestartId, new Map([[`peer_${GONE}`, GONE]]))).toEqual([oldestRestartId]);
+      expect((await db.getMessage(chatRestartId, oldestRestartId))?.replyTo).toMatchObject({
+        id: GONE,
+        snippet: "",
+        messageId: `peer_${GONE}`,
+      });
+
+      const oldestGroupId = `${peerMember}:0:1`;
+      expect(await internals2.forgetQuotes(groupLink, new Map([[GROUP_GONE, GROUP_GONE]]))).toEqual([oldestGroupId]);
+      expect((await db.getMessage(groupLink, oldestGroupId))?.replyTo).toMatchObject({
+        id: GROUP_GONE,
+        snippet: "",
+        messageId: GROUP_GONE,
+      });
+
+      const clearedShared = await internals2.forgetQuotes(chatSharedRefId, new Map([[`peer_${SHARED_GONE}`, SHARED_GONE]]));
+      expect(clearedShared).toHaveLength(700);
+      expect((await db.getMessage(chatSharedRefId, `peer_sw${String(0).padStart(20, "0")}`))?.replyTo).toMatchObject({
+        id: SHARED_GONE,
+        snippet: "",
+        messageId: `peer_${SHARED_GONE}`,
+      });
+      expect((await db.getMessage(chatSharedRefId, `peer_sw${String(699).padStart(20, "0")}`))?.replyTo).toMatchObject({
+        id: SHARED_GONE,
+        snippet: "",
+        messageId: `peer_${SHARED_GONE}`,
+      });
+
+      expect(messageGetAllCalls).toHaveLength(0);
+      expect(getMessagesSpy).not.toHaveBeenCalled();
+    } finally {
+      await node2.shutdown();
+    }
+  }, 60_000);
 });
