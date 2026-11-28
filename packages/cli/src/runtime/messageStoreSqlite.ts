@@ -136,6 +136,15 @@ const sortMessagesAsc = (a: StoredMessage, b: StoredMessage): number =>
 const sortMessagesDesc = (a: StoredMessage, b: StoredMessage): number => sortMessagesAsc(b, a);
 const sortMetaDesc = (a: CandidateMeta, b: CandidateMeta): number =>
   b.sort_ts - a.sort_ts || (b.id < a.id ? -1 : b.id > a.id ? 1 : 0);
+/**
+ * Ids are UTF-16 strings (`MessageCursor` orders them by code unit), but SQLite binds TEXT as UTF-8: a lone surrogate
+ * turns into U+FFFD (so `"x\uD800"` and `"x�"` would share a row), and BINARY collation orders by code point,
+ * which only disagrees with UTF-16 order when two non-ASCII ids meet (U+E000..U+FFFF against an astral character).
+ */
+const LONE_SURROGATE = /\p{Cs}/u;
+const NON_ASCII = /[\u0080-￿]/;
+const wellFormed = (...keys: string[]): boolean => keys.every((key) => !LONE_SURROGATE.test(key));
+const nonAscii = (id: string | undefined): boolean => id !== undefined && NON_ASCII.test(id);
 const codePointCount = (text: string): number => [...text].length;
 const ftsTrigramPhrase = (q: string): string => `"${q.replaceAll('"', '""')}"`;
 const ftsScopeToken = (linkId: string): string => createHash("sha256").update(linkId).digest("hex").slice(0, 12);
@@ -324,12 +333,13 @@ export class SqliteMessageStore {
 
   hasMessage(linkId: string, id: string): boolean {
     this.ensureReady();
-    return this.stmt("SELECT 1 FROM messages WHERE link_id = ? AND id = ?")
+    return wellFormed(linkId, id) && this.stmt("SELECT 1 FROM messages WHERE link_id = ? AND id = ?")
       .get(this.seal.linkCol(linkId), this.seal.idCol(linkId, id)) !== undefined;
   }
 
   getMessage(linkId: string, id: string): StoredMessage | undefined {
     this.ensureReady();
+    if (!wellFormed(linkId, id)) return undefined;
     const lCol = this.seal.linkCol(linkId), iCol = this.seal.idCol(linkId, id);
     const row = this.stmt("SELECT payload FROM messages WHERE link_id = ? AND id = ?").get(lCol, iCol) as { payload: Uint8Array } | undefined;
     return row ? this.seal.decodeRow(lCol, iCol, row.payload) : undefined;
@@ -339,8 +349,10 @@ export class SqliteMessageStore {
     this.ensureReady();
     if (!ids.length) return [];
     const lCol = this.seal.linkCol(linkId), out = new Array<StoredMessage | undefined>(ids.length);
+    if (!wellFormed(linkId)) return out;
     const positions = new Map<string, number[]>();
     ids.forEach((id, at) => {
+      if (!wellFormed(id)) return;
       const iCol = this.seal.idCol(linkId, id), list = positions.get(iCol);
       if (list) list.push(at); else positions.set(iCol, [at]);
     });
@@ -359,10 +371,11 @@ export class SqliteMessageStore {
 
   getMessages(linkId: string): StoredMessage[] {
     this.ensureReady();
+    if (!wellFormed(linkId)) return [];
     const lCol = this.seal.linkCol(linkId);
     const rows = this.stmt("SELECT id, payload FROM messages WHERE link_id = ? ORDER BY sort_ts ASC, id ASC").all(lCol) as { id: string; payload: Uint8Array }[];
     const messages = rows.map((row) => this.seal.decodeRow(lCol, row.id, row.payload));
-    if (this.sealed) messages.sort(sortMessagesAsc);
+    if (this.sealed || rows.some((row) => nonAscii(row.id))) messages.sort(sortMessagesAsc);
     if (this.keepLimit > 0) {
       if (messages.every((m) => Number.isFinite(m.timestamp))) {
         this.keptNewest.set(linkId, {
@@ -380,8 +393,9 @@ export class SqliteMessageStore {
     if (after !== undefined) return this.getMessagePageAfter(linkId, { limit, before, after });
     this.ensureReady();
     if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("limit: a whole number of messages, at least 1");
+    if (!wellFormed(linkId)) return { messages: [], more: false };
     const lCol = this.seal.linkCol(linkId);
-    if (this.sealed) return this.sealedMessagePage(lCol, limit, before);
+    if (this.sealed || nonAscii(before?.id)) return this.messagePageInJsOrder(lCol, limit, before);
     const want = limit + 1;
     const rows = (before === undefined
       ? this.stmt("SELECT id, payload FROM messages WHERE link_id = ? ORDER BY sort_ts DESC, id DESC LIMIT ?").all(lCol, want)
@@ -389,6 +403,8 @@ export class SqliteMessageStore {
         ? this.stmt("SELECT id, payload FROM messages WHERE link_id = ? AND sort_ts < ? ORDER BY sort_ts DESC, id DESC LIMIT ?").all(lCol, before.timestamp, want)
         : this.stmt("SELECT id, payload FROM messages WHERE link_id = ? AND (sort_ts, id) < (?, ?) ORDER BY sort_ts DESC, id DESC LIMIT ?").all(lCol, before.timestamp, before.id, want)
     ) as { id: string; payload: Uint8Array }[];
+    // An ASCII id sorts the same in UTF-8 and UTF-16, so the page only differs when one of its own ids is not ASCII.
+    if (rows.some((row) => nonAscii(row.id))) return this.messagePageInJsOrder(lCol, limit, before);
     return { messages: rows.slice(0, limit).map((row) => this.seal.decodeRow(lCol, row.id, row.payload)).reverse(), more: rows.length > limit };
   }
 
@@ -399,8 +415,9 @@ export class SqliteMessageStore {
     if (after.timestamp > upper || (after.timestamp === upper && (after.id === undefined || before?.id === undefined || after.id >= before.id))) {
       return { messages: [], more: false };
     }
+    if (!wellFormed(linkId)) return { messages: [], more: false };
     const lCol = this.seal.linkCol(linkId);
-    if (this.sealed) return this.sealedMessagePageAfter(lCol, limit, after, before);
+    if (this.sealed || nonAscii(after.id) || nonAscii(before?.id)) return this.messagePageAfterInJsOrder(lCol, limit, after, before);
     const where = ["link_id = ?"], args: (string | number)[] = [lCol];
     if (after.id === undefined) { where.push("sort_ts > ?"); args.push(after.timestamp); }
     else { where.push("(sort_ts, id) > (?, ?)"); args.push(after.timestamp, after.id); }
@@ -410,6 +427,7 @@ export class SqliteMessageStore {
     }
     args.push(limit + 1);
     const rows = this.stmt(`SELECT id, payload FROM messages WHERE ${where.join(" AND ")} ORDER BY sort_ts ASC, id ASC LIMIT ?`).all(...args) as { id: string; payload: Uint8Array }[];
+    if (rows.some((row) => nonAscii(row.id))) return this.messagePageAfterInJsOrder(lCol, limit, after, before);
     return { messages: rows.slice(0, limit).map((row) => this.seal.decodeRow(lCol, row.id, row.payload)), more: rows.length > limit };
   }
 
@@ -610,6 +628,7 @@ export class SqliteMessageStore {
 
   getChatSummary(linkId: string): ChatSummary | undefined {
     this.ensureReady();
+    if (!wellFormed(linkId)) return undefined;
     const row = this.stmt("SELECT * FROM chat_summaries WHERE link_id = ?").get(this.seal.linkCol(linkId)) as SummaryRow | undefined;
     return row ? this.decodeSummary(row) : undefined;
   }
@@ -686,6 +705,7 @@ export class SqliteMessageStore {
 
   deleteMessage(linkId: string, messageId: string): void {
     this.ensureReady();
+    if (!wellFormed(linkId, messageId)) return;
     this.keptNewest.delete(linkId);
     this.inTx(() => {
       const lCol = this.seal.linkCol(linkId), iCol = this.seal.idCol(linkId, messageId);
@@ -700,6 +720,7 @@ export class SqliteMessageStore {
 
   deleteMessagesForLink(linkId: string): void {
     this.ensureReady();
+    if (!wellFormed(linkId)) return;
     this.keptNewest.delete(linkId);
     this.inTx(() => {
       const lCol = this.seal.linkCol(linkId);
@@ -964,7 +985,10 @@ export class SqliteMessageStore {
 
   private writeBatch(messages: readonly StoredMessage[]): void {
     const dedup = new Map<string, StoredMessage>();
-    for (const m of messages) dedup.set(`${m.linkId.length}:${m.linkId}:${m.id}`, m);
+    for (const m of messages) {
+      if (!wellFormed(m.linkId, m.id)) throw new Error("A message id or chat id has a lone surrogate: the SQLite message store keeps well-formed UTF-16 ids only");
+      dedup.set(`${m.linkId.length}:${m.linkId}:${m.id}`, m);
+    }
 
     const findExisting = this.stmt("SELECT rowid, payload FROM messages WHERE link_id = ? AND id = ?");
     const insertRow = this.stmt(`INSERT INTO messages (link_id, scope_id, id, sort_ts, sender, file_id, payment_id, wire_id, reply_to, reply_ref, card_kind, frame_t, waiting_send, card_due, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
@@ -1069,7 +1093,8 @@ export class SqliteMessageStore {
     return { lastMessageAt: lastMessageAt ?? 0, lastSaidAt: lastSaidAt ?? 0, lastPeerAt: lastPeerAt ?? 0, lastMentionAt: lastMentionAt ?? 0 };
   }
 
-  private sealedMessagePage(linkCol: string, limit: number, before?: MessageCursor): MessagePage {
+  /** A page whose ties at one `sort_ts` are ordered in JS (UTF-16), as sealed id tags and non-ASCII ids need. */
+  private messagePageInJsOrder(linkCol: string, limit: number, before?: MessageCursor): MessagePage {
     const collected: StoredMessage[] = [];
     if (before?.id !== undefined) {
       const beforeId = before.id;
@@ -1092,7 +1117,7 @@ export class SqliteMessageStore {
     return { messages: merged.slice(0, limit).reverse(), more };
   }
 
-  private sealedMessagePageAfter(linkCol: string, limit: number, after: MessageCursor, before?: MessageCursor): MessagePage {
+  private messagePageAfterInJsOrder(linkCol: string, limit: number, after: MessageCursor, before?: MessageCursor): MessagePage {
     const withinBefore = (m: StoredMessage): boolean =>
       before === undefined || (before.id === undefined ? m.timestamp < before.timestamp : m.timestamp < before.timestamp || (m.timestamp === before.timestamp && m.id < before.id));
     const collected: StoredMessage[] = [];

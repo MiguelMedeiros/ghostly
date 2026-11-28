@@ -601,6 +601,52 @@ describe("importLegacyCliMessages non-destructive migration", () => {
   });
 });
 
+describe("SqliteMessageStore ids are UTF-16 strings, as in the browser store", () => {
+  const openBoth = async () => {
+    const dir = tempDir();
+    return [await openStore(join(dir, "plain.db")), await openStore(join(dir, "sealed.db"), { sealed: true, key: randomBytes(32) })];
+  };
+
+  it("refuses ids with a lone surrogate instead of folding them into the U+FFFD row", async () => {
+    for (const store of await openBoth()) {
+      const kept = makeMsg({ linkId: "chat�", id: "x�", text: "kept" });
+      store.putMessage(kept);
+      expect(() => store.putMessage(makeMsg({ linkId: "chat�", id: "x\uD800", text: "high" }))).toThrow(/lone surrogate/);
+      expect(() => store.putMessages([makeMsg({ linkId: "chat�", id: "x\uDC00", text: "low" })])).toThrow(/lone surrogate/);
+      expect(() => store.addMessage(makeMsg({ linkId: "chat\uD800", id: "y", text: "chat" }))).toThrow(/lone surrogate/);
+
+      expect(store.getMessages("chat�").map((m) => m.text)).toEqual(["kept"]);
+      expect(store.getMessage("chat�", "x\uD800")).toBeUndefined();
+      expect(store.hasMessage("chat�", "x\uDC00")).toBe(false);
+      expect(store.getMessagesById("chat�", ["x\uD800", "x�"]).map((m) => m?.text)).toEqual([undefined, "kept"]);
+      expect(store.getMessages("chat\uD800")).toEqual([]);
+      expect(store.getMessagePage("chat\uD800", { limit: 5 })).toEqual({ messages: [], more: false });
+      expect(store.getChatSummary("chat\uD800")).toBeUndefined();
+      store.deleteMessage("chat�", "x\uD800");
+      store.deleteMessagesForLink("chat\uDC00");
+      expect(store.getChatSummary("chat�")?.messageCount).toBe(1);
+    }
+  });
+
+  it("orders ties at one timestamp by UTF-16 code unit, astral ids before U+FFxx ones", async () => {
+    const ts = 1_700_000_000_000;
+    const ids = ["a", "０", "\u{1F600}", "b�", "b\u{1F600}"];
+    const asc = [...ids].sort();
+    expect(asc).toEqual(["a", "b\u{1F600}", "b�", "\u{1F600}", "０"]);
+    for (const store of await openBoth()) {
+      store.putMessages([...ids.map((id) => makeMsg({ linkId: "L", id, timestamp: ts })), makeMsg({ linkId: "L", id: "z", timestamp: ts + 1 })]);
+      expect(store.getMessages("L").map((m) => m.id)).toEqual([...asc, "z"]);
+      expect(store.getMessagePage("L", { limit: 2 })).toMatchObject({ messages: [{ id: "０" }, { id: "z" }], more: true });
+      for (let at = 1; at < asc.length; at++) {
+        expect(store.getMessagePage("L", { limit: 1, before: { timestamp: ts, id: asc[at]! } }).messages.map((m) => m.id)).toEqual([asc[at - 1]]);
+        expect(store.getMessagePageAfter("L", { limit: 1, after: { timestamp: ts, id: asc[at - 1]! } }).messages.map((m) => m.id)).toEqual([asc[at]]);
+      }
+      expect(store.getMessagePageAfter("L", { limit: 10, after: { timestamp: ts, id: "a" }, before: { timestamp: ts, id: "０" } }).messages.map((m) => m.id))
+        .toEqual(asc.slice(1, -1));
+    }
+  });
+});
+
 describe("SqliteMessageStore 50,000-message performance", () => {
   it("keeps rare, missing, and common-word trigram searches bounded (< 15ms) with exact scan/cursor parity at 50,000 rows", async () => {
     const dir = tempDir("ghostly-perf-50k-");
