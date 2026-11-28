@@ -15,7 +15,7 @@ import { fakeEngine } from "../fakeEngine";
 import { renderApp } from "../render";
 
 /*
- * Pair companion's refusals of what was typed (agents#9893): said in the app's language (errorText.ts, ghostly#9484),
+ * Pair companion's refusals of what was typed: said in the app's language (errorText.ts, #9484),
  * they still showed at the foot of the section. Each is said right under the field it is about, which is marked
  * invalid, points at it and takes the focus back; the engine's English stays behind the line's ⓘ.
  */
