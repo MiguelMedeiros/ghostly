@@ -6,7 +6,7 @@ import type { StoredMessage } from "@ghostly/browser/shared/types";
 import { Sidebar } from "../../components/Sidebar";
 import { UpdateProvider } from "../../contexts/UpdateContext";
 import { resetAppBadge, setAppBadgeTarget, useAppBadge } from "../../lib/appBadge";
-import { areSessionsHydrated } from "../../lib/sessionHydration";
+import { areSessionsHydrated, HYDRATION_TIMEOUT_MS } from "../../lib/sessionHydration";
 import { addMessage, isEngineBacked, loadSession, markEngineSession, saveSession, setStorageProfile as setProfile, updateSessionLabel } from "../../lib/storage";
 import { Chat } from "../../pages/Chat";
 import { linkView, fakeEngine } from "../fakeEngine";
@@ -563,6 +563,12 @@ describe("Sidebar & AppBadge: initial 1:1 hydration and search", () => {
     act(() => engine.update({ groupsLoaded: true, groups: [], links: [] }));
     await tick();
 
+    expect(areSessionsHydrated()).toBe(false);
+    expect(screen.getByTestId("chat-list")).toHaveAttribute("aria-busy", "true");
+    expect(screen.queryByText("No messages")).toBeNull();
+    expect(screen.queryByTestId("chat-row-name")).toBeNull();
+    expect(badgeCalls).toEqual([]);
+
     // `restoreChat` then publishes Ana's live link with `lastMessageAt` set before `messages` arrives.
     const linkAna = linkView({ id: LINK_A, peerPubKeyZ32: PEER_A, profile: "paired-chat/1", lastMessageAt: NOW - 1_000 } as never);
     act(() => engine.update({ groupsLoaded: true, groups: [], links: [linkAna] }));
@@ -571,6 +577,7 @@ describe("Sidebar & AppBadge: initial 1:1 hydration and search", () => {
     expect(areSessionsHydrated()).toBe(false);
     expect(screen.getByTestId("chat-list")).toHaveAttribute("aria-busy", "true");
     expect(screen.queryByText("No messages")).toBeNull();
+    expect(badgeCalls).toEqual([]);
 
     // Once Ana's history arrives, the list opens and latches with the real unread count and message preview.
     act(() => engine.messages(LINK_A, [
@@ -583,6 +590,49 @@ describe("Sidebar & AppBadge: initial 1:1 hydration and search", () => {
     expect(screen.getByTestId("chat-list")).not.toHaveAttribute("aria-busy");
     expect(screen.queryByText("No messages")).toBeNull();
     expect(screen.getByText("unread from ana")).toBeInTheDocument();
-    expect(badgeCalls[badgeCalls.length - 1]).toBe(1);
+    expect(badgeCalls).toEqual([1]);
   }, 15_000);
+
+  it("unblocks the chat list and app badge after HYDRATION_TIMEOUT_MS if a listed session never gets a live link", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { startSessionSync } = await import("@ghostly/browser/platform/sync");
+      saveSession({ id: "ana", profile: "paired-chat/1", mySeedB64: "c2VlZEE", peerPubKeyB64: PEER_A, encKeyB64: "a2V5QQ", label: "Ana", messages: [], createdAt: NOW - 100_000 });
+      localStorage.setItem("gb-sessions-imported", "1");
+
+      const badgeCalls: number[] = [];
+      resetAppBadge();
+      setAppBadgeTarget({
+        setAppBadge: async (count = 0) => { badgeCalls.push(count); },
+        clearAppBadge: async () => { badgeCalls.push(0); },
+      });
+
+      startSessionSync();
+      fakeEngine.update({ groupsLoaded: true, groups: [], links: [] });
+      renderApp(<UpdateProvider><AppIcon><Sidebar /></AppIcon></UpdateProvider>);
+      await tick();
+
+      expect(areSessionsHydrated()).toBe(false);
+      expect(screen.getByTestId("chat-list")).toHaveAttribute("aria-busy", "true");
+      expect(screen.queryByTestId("chat-row-name")).toBeNull();
+      expect(badgeCalls).toEqual([]);
+
+      // Still held before the fallback deadline elapses.
+      act(() => { vi.advanceTimersByTime(HYDRATION_TIMEOUT_MS - 500); });
+      expect(areSessionsHydrated()).toBe(false);
+      expect(screen.getByTestId("chat-list")).toHaveAttribute("aria-busy", "true");
+      expect(badgeCalls).toEqual([]);
+
+      // Once `HYDRATION_TIMEOUT_MS` elapses, the fallback timer latches hydration and wakes Sidebar + AppBadge without any engine event.
+      act(() => { vi.advanceTimersByTime(600); });
+      await tick();
+
+      expect(areSessionsHydrated()).toBe(true);
+      expect(screen.getByTestId("chat-list")).not.toHaveAttribute("aria-busy");
+      expect(screen.getByText("Ana")).toBeInTheDocument();
+      expect(badgeCalls).toEqual([0]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
