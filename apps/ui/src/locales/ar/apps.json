@@ -229,6 +229,7 @@
     "stoppedRemoved": "تم إيقاف {{title}}: أزال {{store}} هذا الإصدار",
     "stoppedRevoked": "تم إيقاف {{title}}: ألغى ناشره هذا الإصدار",
     "stoppedUnresponsive": "توقف {{title}} عن الاستجابة فأُغلق، لتبقى محادثاتك تعمل. افتحه من جديد، أو أخبر ناشره إن تكرر ذلك.",
+    "stoppedUnresponsiveBlocked": "توقف {{title}} عن الاستجابة فأُغلق، لتبقى محادثاتك تعمل. لقد حظرت {{name}}: ألغِ الحظر لتفتحه من جديد.",
     "with": "{{title}} مع {{name}}",
     "withName": "مع {{name}}",
     "withSharing": "{{title}} · تشارك ملفًا مع {{name}}"
