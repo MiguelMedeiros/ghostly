@@ -87,12 +87,15 @@ async function written<T>(linkId: string, write: () => Promise<T>): Promise<T> {
   try { return await write(); } finally { turn(-1); }
 }
 
-/** The newest rows of a whole history read (in `getMessages`' order), kept as its page would read them. */
-function keepPage(linkId: string, turn: number | undefined, messages: StoredMessage[]): void {
+/** The newest rows of a whole history or tip-page read (in `getMessages`' order), kept as its page would read them. */
+function keepPage(linkId: string, turn: number | undefined, messages: StoredMessage[], more = messages.length > keepLimit): void {
   // A row with no time is not in the time index the page reads: the page and the history would differ.
   if (writeTurns.get(linkId) !== turn || writesOn.has(linkId) || !messages.every(m => Number.isFinite(m.timestamp))) { keptNewest.delete(linkId); return; }
   // A copy, without the frames, as the engine's `messagePage` hands them: the engine keeps working on the rows it read.
-  keptNewest.set(linkId, { messages: structuredClone(messages.slice(-keepLimit).map(withoutFrame)), more: messages.length > keepLimit });
+  keptNewest.set(linkId, {
+    messages: structuredClone(messages.slice(-keepLimit).map(withoutFrame)),
+    more: more || messages.length > keepLimit,
+  });
 }
 
 /**
@@ -289,6 +292,7 @@ export const db: StoragePort = {
    */
   async getMessagePage(linkId: string, { limit, before, after }: MessagePageQuery): Promise<MessagePage> {
     if (after !== undefined) return db.getMessagePageAfter(linkId, { limit, before, after });
+    const turn = writeTurns.get(linkId);
     const range = IDBKeyRange.bound([linkId, -Infinity], [linkId, before?.timestamp ?? Infinity], false, !!before && before.id === undefined);
     // Messages of `before`'s time from it on are in the range but not before it: read past them.
     const kept = (m: StoredMessage) => !(before?.id !== undefined && m.timestamp === before.timestamp && m.id >= before.id);
@@ -296,7 +300,10 @@ export const db: StoragePort = {
       const newest = await newestMessages((await store(STORES.messages, "readonly")).index("byLinkTime"), range, want);
       const page = newest.filter(kept);
       if (page.length > limit || newest.length < want) {
-        return { messages: await openRows(STORES.messages, page.slice(0, limit).reverse()), more: page.length > limit };
+        const messages = await openRows(STORES.messages, page.slice(0, limit).reverse());
+        const more = page.length > limit;
+        if (keepLimit && !before && limit >= keepLimit) keepPage(linkId, turn, messages, more);
+        return { messages, more };
       }
       want += newest.length - page.length;
     }
