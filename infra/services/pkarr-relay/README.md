@@ -198,6 +198,7 @@ Every limit in `DEFAULT_LIMITS` can be overridden with `GHOSTLY_RELAY_<SCREAMING
 - IPv4 addresses are counted individually (including IPv4-mapped IPv6 forms like `::ffff:192.0.2.1`), and IPv6 addresses are grouped by `/64`.
 - Per-IP byte and message budgets are shared across all concurrent connections from the same address and persist across disconnects/reconnects so reconnect loops cannot mint fresh bursts. Every HTTP request and WebSocket frame incurs a minimum 64-byte charge.
 - Cache hits (including brief 404 negative-cache hits) cost zero upstream budget; every key that misses the cache or uses `NetworkOnly` charges the caller's per-IP `upstreamFetchesPerMinutePerIp` budget before entering the bounded `upstreamQueueMax` queue, and the circuit breaker is re-checked after taking a concurrency slot.
+- A Batch GET or Batch PUT holds at most `upstreamConcurrency` places in that queue at a time (for a PUT, split across the upstreams it writes to), so one request's 64 keys never fill it and other clients' lookups made meanwhile still find room.
 - A bounded per-key monotonic high-water mark (`seq` + payload SHA-256) outlives cache TTL expiry and packet cache eviction, and standalone mode does not expire stored records by TTL, preventing rollback to older signed packets.
 - When rate tables reach `trackedIps`, idle and under-limit entries are evicted first so newcomers cannot reset an at-limit address.
 - All rate windows, cache TTLs, and circuit-breaker cooldowns read a monotonic clock (`performance.now()`), remaining unaffected by NTP clock steps.

@@ -539,6 +539,18 @@ function createSemaphore (max, maxQueue) {
   }
 }
 
+/**
+ * Calls `fn` on each item with at most `limit` calls running at once. A batch request's keys go upstream through this,
+ * so one request holds at most its share of the shared upstream queue instead of every place in it.
+ */
+async function eachLimited (items, limit, fn) {
+  let next = 0
+  const worker = async () => {
+    while (next < items.length) await fn(items[next++])
+  }
+  await Promise.all(Array.from({ length: Math.min(Math.max(1, limit), items.length) }, worker))
+}
+
 /** Reads an HTTP response body up to `maxBytes` strictly, cancelling the stream if exceeded. */
 async function readBoundedResponse (response, maxBytes) {
   const cl = Number(response.headers.get('content-length'))
@@ -1455,7 +1467,8 @@ export function startRelay ({
           { 'Retry-After': String(upRate.retryAfterSec) },
         )
       }
-      await Promise.all(misses.map(async key => {
+      // Each miss waits on the upstreams one at a time, so upstreamConcurrency of them fill the running slots.
+      await eachLimited(misses, limits.upstreamConcurrency, async key => {
         const r = await fetchFromUpstreams(key, { networkOnly })
         if (r.status === 'ok') {
           resolvedCount++
@@ -1475,7 +1488,7 @@ export function startRelay ({
           errorCount++
           packets[key] = null
         }
-      }))
+      })
     }
 
     if (resolvedCount === 0 && errorCount > 0) {
@@ -1552,7 +1565,9 @@ export function startRelay ({
       }
     }
 
-    await Promise.all(validEntries.map(async ({ key, verified }) => {
+    // Each entry goes to every upstream at once, so an entry takes one running slot per upstream.
+    const putsAtOnce = Math.floor(limits.upstreamConcurrency / Math.max(1, breakers.length))
+    await eachLimited(validEntries, putsAtOnce, async ({ key, verified }) => {
       const upstream = await forwardPutToUpstreams(key, verified.payload)
       if (upstream.status === 'stale') {
         results[key] = { status: 'stale' }
@@ -1569,7 +1584,7 @@ export function startRelay ({
       }
       storeAndFanout(key, verified)
       results[key] = { status: 'ok', seq: verified.seq.toString() }
-    }))
+    })
     return answerJson(200, { results })
   }
 

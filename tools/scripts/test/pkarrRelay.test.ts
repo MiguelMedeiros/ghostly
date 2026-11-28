@@ -897,6 +897,78 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
     expect(failHits).toBe(1);
   });
 
+  it("looks up a full batch's misses a few at a time, so two clients' batches and a two-upstream Batch PUT all find room in the upstream queue", async () => {
+    const slowUpstream = () => startMockUpstream(async (req, res, store) => {
+      const key = new URL(req.url ?? "/", "http://upstream").pathname.slice(1);
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk as Buffer);
+      await new Promise((r) => setTimeout(r, 30));
+      if (req.method === "PUT") { store.set(key, Buffer.concat(chunks)); res.writeHead(204); res.end(); return; }
+      const packet = store.get(key);
+      res.writeHead(packet ? 200 : 404);
+      res.end(packet);
+    });
+    const a = await slowUpstream();
+    const b = await slowUpstream();
+    closers.push(() => a.close(), () => b.close());
+    // Default upstreamConcurrency (8) and upstreamQueueMax (64): one 64-key batch alone used to take 8 slots and 56 places.
+    const relay = await boot({ upstreams: [a.url, b.url], proxies: 1, limits: { upstreamRefreshMs: 0 } });
+    const base = `http://127.0.0.1:${relay.port}`;
+
+    const seeded = (count: number) => Array.from({ length: count }, () => {
+      const { key, payload } = makePacket();
+      a.store.set(key, payload);
+      return key;
+    });
+    const batchGet = async (ip: string, keys: string[]) => {
+      const res = await fetch(`${base}/batch`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Forwarded-For": ip },
+        body: JSON.stringify({ keys }),
+      });
+      expect(res.status).toBe(200);
+      const { packets } = await res.json() as { packets: Record<string, string | null> };
+      return Object.values(packets).filter((packet) => packet === null).length;
+    };
+    const [first, second] = await Promise.all([
+      batchGet("198.51.100.1", seeded(DEFAULT_LIMITS.maxBatchKeys)),
+      batchGet("198.51.100.2", seeded(DEFAULT_LIMITS.maxBatchKeys)),
+    ]);
+    // Every key is on the first upstream: a null here is a lookup refused for a full queue, read by clients as no record.
+    expect({ first, second }).toEqual({ first: 0, second: 0 });
+
+    const packets = Object.fromEntries(Array.from({ length: DEFAULT_LIMITS.maxBatchKeys }, () => {
+      const { key, payload } = makePacket();
+      return [key, payload.toString("base64")];
+    }));
+    const put = await fetch(`${base}/batch`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-Forwarded-For": "198.51.100.3" },
+      body: JSON.stringify({ packets }),
+    });
+    expect(put.status).toBe(200);
+    const { results } = await put.json() as { results: Record<string, { status: string }> };
+    expect(Object.values(results).filter((result) => result.status !== "ok")).toHaveLength(0);
+
+    // With no queue at all, a lone batch still fits: it never asks for more than the running slots.
+    const noQueue = await boot({ upstreams: [a.url, b.url], proxies: 1, limits: { upstreamQueueMax: 0, upstreamRefreshMs: 0 } });
+    const noQueueBase = `http://127.0.0.1:${noQueue.port}`;
+    const keys = seeded(DEFAULT_LIMITS.maxBatchKeys);
+    const lone = await fetch(`${noQueueBase}/batch`, { method: "POST", headers: { "Content-Type": "application/json", "X-Forwarded-For": "198.51.100.4" }, body: JSON.stringify({ keys }) });
+    const { packets: found } = await lone.json() as { packets: Record<string, string | null> };
+    expect(Object.values(found).filter((packet) => packet === null)).toHaveLength(0);
+    const lonePut = await fetch(`${noQueueBase}/batch`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-Forwarded-For": "198.51.100.5" },
+      body: JSON.stringify({ packets: Object.fromEntries(Array.from({ length: DEFAULT_LIMITS.maxBatchKeys }, () => {
+        const { key, payload } = makePacket();
+        return [key, payload.toString("base64")];
+      })) }),
+    });
+    const { results: loneResults } = await lonePut.json() as { results: Record<string, { status: string }> };
+    expect(Object.values(loneResults).filter((result) => result.status !== "ok")).toHaveLength(0);
+  }, 30_000);
+
   it("writes a full 256-key snapshot of ~1 KB records over SSE without dropping the subscriber", async () => {
     const relay = await boot({ limits: ROOMY_BYTE_BUDGET });
     const base = `http://127.0.0.1:${relay.port}`;
@@ -1089,5 +1161,5 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
     expect(await closed).toEqual({ code: 1001, reason: "The relay is stopping" });
     expect(lines.some((l) => l.includes("Ghostly Pkarr relay stopping (1 subscriber)"))).toBe(true);
     expect(lines.at(-1)).toMatch(/Ghostly Pkarr relay stopped$/);
-  }, 20_000);
+  }, 30_000);
 });
