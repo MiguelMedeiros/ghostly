@@ -72,7 +72,12 @@ export function ChatAppsDialog({ linkId, name, waiting, blocked = false, error: 
   const shared = (app: InstalledAppView) => (titles.get(sameTitle(app.title)) ?? 0) > 1;
   const stranger = (app: InstalledAppView) => app.unknownPublisher && !app.builtIn;
 
+  // Read when an open runs, not when the screen that asked it rendered: a built-in app's install screen confirmed after
+  // the block ("Allow and open") opens nothing with them.
+  const blockedNow = useRef(blocked);
+  blockedNow.current = blocked;
   const open = async (app: InstalledAppView) => {
+    if (blockedNow.current) return;
     setBusy(app.ref); setError(null);
     try {
       // Opened first: an app that cannot start here sends no card. Then the contact is told, with what to install.

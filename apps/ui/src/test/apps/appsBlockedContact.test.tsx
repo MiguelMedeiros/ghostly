@@ -87,6 +87,25 @@ describe("Apps in a blocked contact's chat", () => {
     expect(opened).not.toHaveBeenCalled();
   });
 
+  it("blocked with an app that comes with Ghostly on its install screen: Allow and open opens nothing with them", async () => {
+    const carried: AppPreview = { ...PREVIEW, ref: SNAKE.ref, digest: SNAKE.digest, from: SNAKE.url, carried: true, unknownPublisher: false,
+      manifest: { ...PREVIEW.manifest, name: "snake", title: "Snake", tagline: "Eat, grow." } };
+    let have = false;
+    fakeEngine.on("appList", () => (have ? [{ ...chess(), ref: SNAKE.ref, name: "snake", title: "Snake", digest: SNAKE.digest }] : []))
+      .on("appBuiltIns", () => (have ? [] : [SNAKE])).on("appPreview", () => carried)
+      .on("appInstall", () => { have = true; return { ...chess(), ref: SNAKE.ref, name: "snake", title: "Snake", digest: SNAKE.digest }; });
+    const { user, engine } = openChat(false);
+    await user.click(await screen.findByTestId("composer-more"));
+    await user.click(await screen.findByTestId("composer-apps"));
+    await user.click(await screen.findByTestId("chat-built-in-app-open"));
+    const confirm = await screen.findByTestId("app-install-confirm");
+    act(() => engine.update({ links: [linkView({ id: "link-1", peerPubKeyZ32: PEER, label: "Ana", ...LIVE, blocked: true } as never)] }));
+    await user.click(confirm);
+    await waitFor(() => expect(screen.queryByTestId("app-install")).not.toBeInTheDocument());
+    expect(opened).not.toHaveBeenCalled();
+    expect(within(screen.getByTestId("chat-apps")).getByTestId("chat-apps-waiting")).toHaveTextContent(BLOCKED_LINE);
+  });
+
   it("an app the Apps page opens in their chat does not open: + → Apps says why", async () => {
     openChat(true);
     await screen.findByTestId("composer-more");

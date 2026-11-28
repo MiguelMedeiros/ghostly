@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { memoryHost } from "../../lib/apps/memoryHost";
-import { stopAppsIn, stopRunningApps } from "../../lib/apps/open";
+import { CHAT_CLOSED, stopAppsIn, stopRunningApps } from "../../lib/apps/open";
 import { chatApp, registerAppSlot } from "../../lib/apps/running";
 import { webOpener } from "../../lib/apps/webOpener";
 import type { AppEntry } from "../../lib/platform";
@@ -24,14 +24,17 @@ vi.mock("../../lib/apps/broker", async (actual) => ({
 
 const entry = (ref: string, title: string, view: "chat" | "full"): AppEntry => ({ ref, digest: "d", version: "1.0.0", title, permissions: ["chat"], view, entry: "<p>app</p>" });
 const APPS: Record<string, AppEntry> = { "k/notes": entry("k/notes", "Notes", "chat"), "k/cinema": entry("k/cinema", "Cinema", "full") };
+/** Set: the next entry read waits until it is called (its files downloading). */
+let hold: Promise<void> | null = null;
 const open = webOpener({
-  apps: () => { const host = memoryHost("ghostly-app://localhost/", "ghostly-app://localhost/"); host.entry = async (ref) => APPS[ref]!; return host; },
+  apps: () => { const host = memoryHost("ghostly-app://localhost/", "ghostly-app://localhost/"); host.entry = async (ref) => { await hold; return APPS[ref]!; }; return host; },
   nameIn: () => "Bob", closeLabel: () => "Close",
 });
 const slot = (name: string) => ({ box: document.createElement("div"), sessionId: name, contact: { name, named: true } });
 
 beforeEach(() => {
   stopped.length = 0;
+  hold = null;
   registerAppSlot("link-bob", slot("Bob"));
   registerAppSlot("link-eve", slot("Eve"));
 });
@@ -57,5 +60,18 @@ describe("a blocked contact's apps on the web", () => {
     await open("k/cinema", null);
     stopAppsIn("link-bob");
     expect(stopped).toEqual(["Cinema link-bob"]);
+  });
+
+  it("an open on its way in their chat when they are blocked never starts; one in another chat does", async () => {
+    let release = () => {};
+    hold = new Promise<void>((resolve) => { release = resolve; });
+    const bob = open("k/notes", "link-bob");
+    const eve = open("k/notes", "link-eve");
+    stopAppsIn("link-bob");
+    release();
+    await expect(bob).rejects.toThrow(CHAT_CLOSED);
+    await eve;
+    expect(chatApp("link-bob")).toBeUndefined();
+    expect(chatApp("link-eve")?.ref).toBe("k/notes");
   });
 });
