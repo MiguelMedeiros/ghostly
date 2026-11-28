@@ -11102,10 +11102,11 @@ export class GhostlyNode implements EngineImplementation {
 
   /**
    * A group message first stored from a copy a member handed on without its author's whole signature: what the whole
-   * copy adds (mentions, a reply, a hop count) joins the stored row; the text and time stay as they were.
+   * copy adds (mentions, a reply, a hop count) joins the stored row; the text and time stay as they were. Resolves to the
+   * row as it is now when it had taken an edit (`GroupHost.completeMessage`).
    */
-  private async completeGroupMessage(message: StoredMessage): Promise<void> {
-    if (!(await db.hasMessage(message.linkId, message.id))) return this.storeMessage(message);
+  private async completeGroupMessage(message: StoredMessage): Promise<StoredMessage | void> {
+    if (!(await db.hasMessage(message.linkId, message.id))) { await this.storeMessage(message); return; }
     const whole = await this.resolveReply(message);
     // A file it announces (WISP 503) comes only with the whole copy, which also says what the row shows for it.
     const added: Partial<StoredMessage> = { ...(whole.mentions && { mentions: whole.mentions }), ...(whole.mentioned && { mentioned: true }),
@@ -11123,6 +11124,8 @@ export class GhostlyNode implements EngineImplementation {
     await this.messagesChanged(message.linkId, [message.id]);
     // Its "@" or its file is its group's view alone: a whole copy built every chat's and group's.
     this.historyChanged(message.linkId);
+    // Edited before: the group's "@" follows the row, which kept the edit's mentions.
+    if (patched.edit) return patched;
   }
 
   /**
