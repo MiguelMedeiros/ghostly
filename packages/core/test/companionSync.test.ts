@@ -533,43 +533,63 @@ describe("companion-sync/1 instant revocation and safety boundaries", () => {
       ).toEqual({ ok: false, error: "walletMainnetForbidden" });
     }
 
-    // Forbidden settings keys (wallets & secrets)
-    expect(
-      engine.appendDelta({
-        scope: "settings",
-        itemId: "wallet.cashu.mainnet",
-        revision: 1,
-        kind: "setting.set",
-        timestamp: 1,
-        payload: { enabled: true },
-      }),
-    ).toEqual({ ok: false, error: "walletMainnetForbidden" });
+    // Forbidden settings keys (wallets & secrets, with or without separators)
+    for (const walletSettingId of [
+      "wallet.cashu.mainnet",
+      "walletSeed",
+      "walletMnemonic",
+      "cashuProofs",
+      "mainnetKey",
+      "lightningNodeKey",
+    ]) {
+      expect(
+        engine.appendDelta({
+          scope: "settings",
+          itemId: walletSettingId,
+          revision: 1,
+          kind: "setting.set",
+          timestamp: 1,
+          payload: { enabled: true },
+        }),
+      ).toEqual({ ok: false, error: "walletMainnetForbidden" });
+    }
 
-    expect(
-      engine.appendDelta({
-        scope: "settings",
-        itemId: "ratchet.session",
-        revision: 1,
-        kind: "setting.set",
-        timestamp: 1,
-        payload: { v: 1 },
-      }),
-    ).toEqual({ ok: false, error: "secretMaterialForbidden" });
+    for (const secretSettingId of [
+      "ratchet.session",
+      "storageCredentials",
+      "lockVerifier",
+      "deviceSigningKey",
+      "deviceSetSecret",
+      "privateKeyHex",
+    ]) {
+      expect(
+        engine.appendDelta({
+          scope: "settings",
+          itemId: secretSettingId,
+          revision: 1,
+          kind: "setting.set",
+          timestamp: 1,
+          payload: { v: 1 },
+        }),
+      ).toEqual({ ok: false, error: "secretMaterialForbidden" });
+    }
 
-    // Forbidden payload fields & token strings
+    // Forbidden payload fields & token strings (including compound camelCase/snake_case keys on benign setting itemIds)
     const walletPayloads: Record<string, JsonValue>[] = [
       { network: "mainnet", amount: 1000 },
       { confirmedReal: true },
       { spendAuthorization: "auto" },
+      { spendAuthorizationToken: "tok-1" },
+      { walletSeedPhrase: "abandon abandon" },
       { token: "cashuAeyJ0b2tlbiI6W3sibWludCI6Imh0dHBzOi8vbWludCJ9XX0" },
     ];
     for (const badPayload of walletPayloads) {
       expect(
         engine.appendDelta({
-          scope: "chat:c1",
-          itemId: "m1",
+          scope: "settings",
+          itemId: "theme",
           revision: 1,
-          kind: "chat.message",
+          kind: "setting.set",
           timestamp: 1,
           payload: badPayload,
         }),
@@ -578,16 +598,20 @@ describe("companion-sync/1 instant revocation and safety boundaries", () => {
 
     const secretPayloads: Record<string, JsonValue>[] = [
       { mnemonic: "abandon abandon abandon" },
+      { mnemonicWords: "abandon abandon abandon" },
       { seedB64: "abcd" },
+      { seedPhrase: "abandon abandon" },
+      { privateKeyHex: "deadbeef" },
       { ratchetState: { rk: "x" } },
+      { nostrKey: `nsec1${"q".repeat(52)}` },
     ];
     for (const secretPayload of secretPayloads) {
       expect(
         engine.appendDelta({
-          scope: "chat:c1",
-          itemId: "m1",
+          scope: "settings",
+          itemId: "theme",
           revision: 1,
-          kind: "chat.message",
+          kind: "setting.set",
           timestamp: 1,
           payload: secretPayload,
         }),
@@ -826,11 +850,12 @@ describe("companion-sync/1 multi-device convergence, idempotency, compaction, an
     expect(replicaA.getItem("chat:order", "m-1")?.payload).toEqual({ text: "v5" });
     expect(replicaB.getItem("chat:order", "m-1")?.digest).toBe(replicaA.getItem("chat:order", "m-1")?.digest);
 
-    // Tombstone compaction only drops deleted entries once required peers have acknowledged their seq.
+    // Tombstone compaction defaults to all other active roster devices, refuses empty peer lists,
+    // and keeps the tombstone revision floor in `items` so stale revisions never undo a delete.
     const del = source.appendDelta({
       scope: "chat:order",
       itemId: "m-temp",
-      revision: 1,
+      revision: 2,
       kind: "chat.delete",
       timestamp: 900,
       deleted: true,
@@ -838,13 +863,154 @@ describe("companion-sync/1 multi-device convergence, idempotency, compaction, an
     });
     expect(del.ok).toBe(true);
     const desktopId = deviceKeyZ32(desktop.publicKey);
+    const phoneId = deviceKeyZ32(phone.publicKey);
+    // Default requiredPeerIds checks both Desktop and Phone; explicit [] also compacts nothing.
+    expect(source.compactScope("chat:order")).toBe(0);
+    expect(source.compactScope("chat:order", [])).toBe(0);
     expect(source.compactScope("chat:order", [desktopId])).toBe(0);
+
     source.handleMessage(desktopId, {
       type: "sync.ack",
-      batchId: "b-ack",
+      batchId: "b-ack-d",
       cursors: { "chat:order": source.getLocalHeadCursors()["chat:order"] },
     });
-    expect(source.compactScope("chat:order", [desktopId])).toBe(1);
+    // Default still waits for Phone's ack, while explicit [desktopId] waits only on Desktop.
+    expect(source.compactScope("chat:order")).toBe(0);
+    source.handleMessage(phoneId, {
+      type: "sync.ack",
+      batchId: "b-ack-p",
+      cursors: { "chat:order": source.getLocalHeadCursors()["chat:order"] },
+    });
+    expect(source.compactScope("chat:order")).toBe(1);
+
+    // Even after the tombstone's log slot is compacted, a stale rev 1 from another peer cannot undo the delete.
+    const staleRev1 = replicaA.appendDelta({
+      scope: "chat:order",
+      itemId: "m-temp",
+      revision: 1,
+      kind: "chat.message",
+      timestamp: 800,
+      payload: { text: "resurrected?" },
+    });
+    expect(staleRev1.ok).toBe(true);
+    if (staleRev1.ok) {
+      expect(source.applyDeltas([staleRev1.value])).toEqual({
+        ok: true,
+        value: { applied: 0, duplicates: 0, stale: 1 },
+      });
+      expect(source.getItem("chat:order", "m-temp")).toBeUndefined();
+    }
+  });
+
+  it("never resurrects a deleted item across 3 devices after retention eviction or unacked compactScope", () => {
+    const { desktop, phone, companion, makeRoster } = createFixture();
+    const pullOneWay = (from: CompanionSyncEngine, to: CompanionSyncEngine) => {
+      const hello = to.createHello(from.deviceId);
+      expect(hello.ok).toBe(true);
+      if (!hello.ok) return;
+      let replies = from.handleMessage(to.deviceId, hello.value);
+      while (replies.ok && replies.value.length > 0) {
+        const msg = replies.value[0];
+        const ack = to.handleMessage(from.deviceId, msg);
+        expect(ack.ok).toBe(true);
+        if (!ack.ok || ack.value.length === 0) break;
+        replies = from.handleMessage(to.deviceId, ack.value[0]);
+      }
+    };
+
+    // Case 1 (3-device retention eviction repro, maxEntriesPerScope = 3):
+    // A appends m1 rev 1 -> B and C pull -> A deletes m1 (rev 2) -> B pulls tombstone -> B appends 5 more messages
+    // (evicting m1's tombstone from B's log) -> C pulls from B and B pulls from C (tested in both directions).
+    for (const cPullsFirst of [true, false]) {
+      const roster = makeRoster();
+      const engA = new CompanionSyncEngine({ deviceKey: desktop.publicKey, role: "client", roster, maxEntriesPerScope: 3 });
+      const engB = new CompanionSyncEngine({ deviceKey: companion.publicKey, role: "companion", roster, maxEntriesPerScope: 3 });
+      const engC = new CompanionSyncEngine({ deviceKey: phone.publicKey, role: "client", roster, maxEntriesPerScope: 3 });
+
+      expect(
+        engA.appendDelta({
+          scope: "chat:evict",
+          itemId: "m1",
+          revision: 1,
+          kind: "chat.message",
+          timestamp: 100,
+          payload: { text: "hello" },
+        }).ok,
+      ).toBe(true);
+      pullOneWay(engA, engB);
+      pullOneWay(engA, engC);
+      expect(engB.getItem("chat:evict", "m1")?.payload.text).toBe("hello");
+      expect(engC.getItem("chat:evict", "m1")?.payload.text).toBe("hello");
+
+      expect(
+        engA.appendDelta({
+          scope: "chat:evict",
+          itemId: "m1",
+          revision: 2,
+          kind: "chat.delete",
+          timestamp: 200,
+          deleted: true,
+          payload: {},
+        }).ok,
+      ).toBe(true);
+      pullOneWay(engA, engB);
+      expect(engB.getItem("chat:evict", "m1")).toBeUndefined();
+
+      for (let i = 2; i <= 6; i++) {
+        expect(
+          engB.appendDelta({
+            scope: "chat:evict",
+            itemId: `m${i}`,
+            revision: 1,
+            kind: "chat.message",
+            timestamp: 200 + i,
+            payload: { text: `msg-${i}` },
+          }).ok,
+        ).toBe(true);
+      }
+
+      if (cPullsFirst) {
+        pullOneWay(engB, engC);
+        pullOneWay(engC, engB);
+      } else {
+        pullOneWay(engC, engB);
+        pullOneWay(engB, engC);
+      }
+
+      // All three devices must agree m1 is deleted!
+      expect(engA.getItem("chat:evict", "m1")).toBeUndefined();
+      expect(engB.getItem("chat:evict", "m1")).toBeUndefined();
+      expect(engC.getItem("chat:evict", "m1")).toBeUndefined();
+    }
+
+    // Case 2 (2-device compactScope before ack repro):
+    // A appends m1 rev 1 -> B pulls -> A deletes m1 (rev 2) -> A.compactScope(scope) -> A pulls from B -> B pulls from A.
+    const roster2 = makeRoster();
+    const devA = new CompanionSyncEngine({ deviceKey: desktop.publicKey, role: "client", roster: roster2 });
+    const devB = new CompanionSyncEngine({ deviceKey: companion.publicKey, role: "companion", roster: roster2 });
+    devA.appendDelta({
+      scope: "chat:compact",
+      itemId: "m1",
+      revision: 1,
+      kind: "chat.message",
+      timestamp: 100,
+      payload: { text: "v1" },
+    });
+    pullOneWay(devA, devB);
+    devA.appendDelta({
+      scope: "chat:compact",
+      itemId: "m1",
+      revision: 2,
+      kind: "chat.delete",
+      timestamp: 200,
+      deleted: true,
+      payload: {},
+    });
+    expect(devA.compactScope("chat:compact")).toBe(0);
+    pullOneWay(devB, devA);
+    pullOneWay(devA, devB);
+    expect(devA.getItem("chat:compact", "m1")).toBeUndefined();
+    expect(devB.getItem("chat:compact", "m1")).toBeUndefined();
   });
 
   it("paginates 1,200 deltas in strictly byte-bounded and item-bounded sync.delta batches with exact cursor resumption", async () => {

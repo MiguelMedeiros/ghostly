@@ -197,12 +197,19 @@ const GROUP_KINDS = new Set<string>([
 const CONTACT_KINDS = new Set<string>(["contact.upsert", "contact.remove", "contact.verify"]);
 const SETTING_KINDS = new Set<string>(["setting.set", "setting.delete"]);
 
-const WALLET_SCOPE_PREFIX = /^(?:wallet|wallets|payment|payments|cashu|lightning|breez|spark|ark|bark|fedimint|bdk|bitcoind|lnd|cln|nwc|usdt)(?:$|:|\.)/i;
-const FORBIDDEN_SETTING_PREFIX = /^(?:wallet|wallets|payment|payments|cashu|lightning|breez|spark|ark|bark|fedimint|bdk|bitcoind|lnd|cln|nwc|usdt|mainnet|storagecredentials|lockverifier|devicesigningkey|devicesetsecret|ratchet)(?:$|:|\.|_|-)/i;
-const FORBIDDEN_WALLET_KEY = /^(?:confirmedreal|confirmreal|mainnetkey|mainnetseed|walletseed|walletmnemonic|spendauthorization|autoapprovemainnet|ecashproofs|arkvtxo|barkvtxo|fedimintnotes|sparkleaf)$/i;
-const FORBIDDEN_SECRET_KEY = /^(?:mnemonic|seed|seedb64|privatekey|xprv|nsec|ratchetstate|adminseed|devicesetsecret|devicesigningkey)$/i;
-const FORBIDDEN_VALUE_TOKEN = /^(?:cashu[AB][A-Za-z0-9_-]{16,}|xprv[1-9A-HJ-NP-Za-km-z]{80,}|nsec1[0-9a-z]{50,})$/;
+const WALLET_PREFIX = /^(?:wallet|payment|cashu|lightning|breez|spark|ark|bark|fedimint|bdk|bitcoind|lnd|cln|nwc|usdt|mainnet)/i;
+const FORBIDDEN_WALLET_TOKEN = /(?:confirmedreal|confirmreal|spendauthorization|autoapprovemainnet|mainnet|walletseed|walletmnemonic|walletkey|ecashproof|cashuproof|cashutoken|arkvtxo|barkvtxo|fedimintnote|sparkleaf)/;
+const FORBIDDEN_SECRET_TOKEN = /(?:mnemonic|seed|privatekey|secretkey|signingkey|xprv|nsec|ratchet|adminkey|devicesetsecret|lockverifier|passwordhash|storagecredential)/;
+const FORBIDDEN_WALLET_VALUE = /^(?:cashu[AB][A-Za-z0-9_-]{16,}|xprv[1-9A-HJ-NP-Za-km-z]{80,})$/;
+const FORBIDDEN_SECRET_VALUE = /^nsec1[0-9a-z]{50,}$/;
 const PROTO_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function classifyForbiddenKey(rawKey: string): CompanionErrorCode | null {
+  const norm = rawKey.replace(/[-_.:]/g, "").toLowerCase();
+  if (FORBIDDEN_WALLET_TOKEN.test(norm)) return "walletMainnetForbidden";
+  if (FORBIDDEN_SECRET_TOKEN.test(norm)) return "secretMaterialForbidden";
+  return null;
+}
 
 const DIR_INIT_TO_RESP = 1;
 const DIR_RESP_TO_INIT = 2;
@@ -250,7 +257,7 @@ export function isCompanionScope(value: unknown): value is CompanionScope {
 }
 
 function classifyScopeError(value: unknown): CompanionErrorCode {
-  if (typeof value === "string" && WALLET_SCOPE_PREFIX.test(value)) return "walletMainnetForbidden";
+  if (typeof value === "string" && WALLET_PREFIX.test(value)) return "walletMainnetForbidden";
   return "invalidScope";
 }
 
@@ -289,7 +296,8 @@ function inspectJsonPayload(value: unknown, depth: number, keyState: { count: nu
   if (value === null || typeof value === "boolean") return null;
   if (typeof value === "number") return Number.isFinite(value) ? null : "invalidPayload";
   if (typeof value === "string") {
-    if (FORBIDDEN_VALUE_TOKEN.test(value)) return "walletMainnetForbidden";
+    if (FORBIDDEN_WALLET_VALUE.test(value)) return "walletMainnetForbidden";
+    if (FORBIDDEN_SECRET_VALUE.test(value)) return "secretMaterialForbidden";
     return null;
   }
   if (Array.isArray(value)) {
@@ -305,10 +313,10 @@ function inspectJsonPayload(value: unknown, depth: number, keyState: { count: nu
     const ownKeys = Object.getOwnPropertyNames(record);
     for (const key of ownKeys) {
       if (PROTO_KEYS.has(key)) return "invalidPayload";
-      const cleanKey = key.replace(/[-_]/g, "");
-      if (FORBIDDEN_WALLET_KEY.test(cleanKey)) return "walletMainnetForbidden";
-      if (FORBIDDEN_SECRET_KEY.test(cleanKey)) return "secretMaterialForbidden";
-      if (cleanKey.toLowerCase() === "network" && typeof record[key] === "string" && record[key].toLowerCase() === "mainnet") {
+      const keyProblem = classifyForbiddenKey(key);
+      if (keyProblem) return keyProblem;
+      const cleanKey = key.replace(/[-_.:]/g, "").toLowerCase();
+      if (cleanKey === "network" && typeof record[key] === "string" && record[key].toLowerCase() === "mainnet") {
         return "walletMainnetForbidden";
       }
       keyState.count++;
@@ -351,14 +359,16 @@ function validateDeltaFields(
   payload: unknown,
 ): CompanionResult<Omit<CompanionDeltaRecord, "seq">> {
   if (!isCompanionScope(scope)) return err(classifyScopeError(scope));
-  if (typeof kind === "string" && WALLET_SCOPE_PREFIX.test(kind)) return err("walletMainnetForbidden");
-  if (typeof kind === "string" && /^(?:ratchet|secret|seed|admin)\./i.test(kind)) return err("secretMaterialForbidden");
+  if (typeof kind === "string" && WALLET_PREFIX.test(kind)) return err("walletMainnetForbidden");
+  if (typeof kind === "string" && classifyForbiddenKey(kind) === "secretMaterialForbidden") {
+    return err("secretMaterialForbidden");
+  }
   if (!isKindAllowedForScope(scope, kind)) return err("invalidPayload", "Delta kind is not valid for scope");
   if (typeof itemId !== "string" || !ITEM_ID.test(itemId)) return err("invalidPayload", "Invalid itemId");
-  if (scope === "settings" && FORBIDDEN_SETTING_PREFIX.test(itemId)) {
-    return err(
-      WALLET_SCOPE_PREFIX.test(itemId) || /^mainnet/i.test(itemId) ? "walletMainnetForbidden" : "secretMaterialForbidden",
-    );
+  if (scope === "settings") {
+    if (WALLET_PREFIX.test(itemId)) return err("walletMainnetForbidden");
+    const settingKeyProblem = classifyForbiddenKey(itemId);
+    if (settingKeyProblem) return err(settingKeyProblem);
   }
   if (!Number.isSafeInteger(revision) || (revision as number) < 1) return err("invalidPayload", "Revision must be >= 1");
   if (!Number.isSafeInteger(timestamp) || (timestamp as number) < 0) return err("invalidPayload", "Invalid timestamp");
@@ -1144,6 +1154,8 @@ interface ScopeLogState {
   minRetainedSeq: number;
   log: CompanionDeltaRecord[];
   items: Map<string, CompanionDeltaRecord>;
+  /** Tombstone itemIds explicitly compacted via `compactScope` once acknowledged by all required peers. */
+  compactedTombstones: Set<string>;
 }
 
 export interface CompanionSyncEngineOptions {
@@ -1204,7 +1216,7 @@ export class CompanionSyncEngine {
   private ensureScope(scope: CompanionScope): ScopeLogState {
     let state = this.scopes.get(scope);
     if (!state) {
-      state = { headSeq: 0, minRetainedSeq: 1, log: [], items: new Map() };
+      state = { headSeq: 0, minRetainedSeq: 1, log: [], items: new Map(), compactedTombstones: new Set() };
       this.scopes.set(scope, state);
     }
     return state;
@@ -1226,6 +1238,7 @@ export class CompanionSyncEngine {
       // Compact superseded log entry for this item in place so retention holds active state longer.
       const prevIdx = state.log.findIndex((e) => e.itemId === candidate.itemId);
       if (prevIdx >= 0) state.log.splice(prevIdx, 1);
+      state.compactedTombstones.delete(candidate.itemId);
     }
 
     const seq = ++state.headSeq;
@@ -1235,11 +1248,9 @@ export class CompanionSyncEngine {
 
     while (state.log.length > this.maxEntriesPerScope) {
       const evicted = state.log.shift()!;
-      state.minRetainedSeq = state.log.length ? state.log[0].seq : state.headSeq + 1;
-      const current = state.items.get(evicted.itemId);
-      if (current && current.seq === evicted.seq && current.deleted) {
-        state.items.delete(evicted.itemId);
-      }
+      state.minRetainedSeq = Math.max(state.minRetainedSeq, evicted.seq + 1);
+      // Keep `evicted` in `state.items` even when `deleted` is true: forgetting a tombstone's winning
+      // revision/digest floor would let a lagging peer with an older revision resurrect the deleted item.
     }
     return { status: "applied", record };
   }
@@ -1295,27 +1306,42 @@ export class CompanionSyncEngine {
     return ok({ applied, duplicates, stale });
   }
 
-  /** Compacts deleted tombstones in `scope` whose sequences have been acknowledged by all listed peer device ids. */
-  compactScope(scope: CompanionScope, requiredPeerIds: readonly string[] = []): number {
+  /**
+   * Compacts deleted tombstone log slots in `scope` once acknowledged by all required peers (defaults to every other
+   * active enrolled device in `roster`; an empty peer list compacts nothing). Keeps the tombstone's revision floor in
+   * `items` so stale revisions arriving later cannot undo the delete.
+   */
+  compactScope(scope: CompanionScope, requiredPeerIds?: readonly string[]): number {
     const state = this.scopes.get(scope);
     if (!state || !state.log.length) return 0;
+    const peers = [
+      ...new Set(
+        (
+          requiredPeerIds ??
+          this.roster
+            .listDevices()
+            .map((d) => deviceKeyZ32(d.key))
+            .filter((id) => id !== this.deviceId)
+        ).filter((id) => id !== this.deviceId),
+      ),
+    ];
+    if (peers.length === 0) return 0;
+
     let minAck = state.headSeq;
-    for (const peerId of requiredPeerIds) {
+    for (const peerId of peers) {
       const acked = this.ackedByPeer.get(peerId)?.get(scope) ?? 0;
       if (acked < minAck) minAck = acked;
     }
+    if (minAck <= 0) return 0;
+
     let removed = 0;
     for (let i = state.log.length - 1; i >= 0; i--) {
       const entry = state.log[i];
       if (entry.deleted && entry.seq <= minAck) {
         state.log.splice(i, 1);
-        const cur = state.items.get(entry.itemId);
-        if (cur && cur.seq === entry.seq) state.items.delete(entry.itemId);
+        state.compactedTombstones.add(entry.itemId);
         removed++;
       }
-    }
-    if (removed > 0) {
-      state.minRetainedSeq = state.log.length ? state.log[0].seq : state.headSeq + 1;
     }
     return removed;
   }
@@ -1438,8 +1464,19 @@ export class CompanionSyncEngine {
         compactedFrom[scope] = state.minRetainedSeq;
       }
 
-      for (let i = 0; i < state.log.length; i++) {
-        const entry = state.log[i];
+      // Include uncompacted tombstones evicted from `state.log` so lagging peers also converge on deletes.
+      const firstLogSeq = state.log.length ? state.log[0].seq : state.headSeq + 1;
+      const evictedTombstones: CompanionDeltaRecord[] = [];
+      for (const item of state.items.values()) {
+        if (item.deleted && item.seq > since && item.seq < firstLogSeq && !state.compactedTombstones.has(item.itemId)) {
+          evictedTombstones.push(item);
+        }
+      }
+      evictedTombstones.sort((a, b) => a.seq - b.seq);
+      const pendingEntries = evictedTombstones.length ? [...evictedTombstones, ...state.log] : state.log;
+
+      for (let i = 0; i < pendingEntries.length; i++) {
+        const entry = pendingEntries[i];
         if (entry.seq <= since) continue;
         const entryBytes = utf8Encode(canonicalJson(entry)).length + 2;
         if (items.length >= itemCap) {
