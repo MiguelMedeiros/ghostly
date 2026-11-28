@@ -47,9 +47,9 @@ const names: Record<string, string> = { [ANA]: "Ana", [BO]: "Bo" };
 
 function adminView({ inGroup = () => true, shown = call }: { inGroup?: (identity: string) => boolean; shown?: GroupCallState } = {}) {
   const handlers = { onToggleMic: vi.fn(), onToggleCamera: vi.fn(), onToggleScreen: vi.fn(), onLeave: vi.fn() };
-  const draw = (next: GroupCallState) => <GroupCallView call={next} groupName="Club" {...handlers} nameOf={(id) => names[id] ?? id} moderator={{ groupId: "group-1", inGroup }} />;
+  const draw = (next: GroupCallState, admin = true) => <GroupCallView call={next} groupName="Club" {...handlers} nameOf={(id) => names[id] ?? id} moderator={admin ? { groupId: "group-1", inGroup } : undefined} />;
   const result = renderApp(draw(shown));
-  return { ...result, rerenderWith: (next: GroupCallState) => result.rerender(draw(next)) };
+  return { ...result, rerenderWith: (next: GroupCallState, admin = true) => result.rerender(draw(next, admin)) };
 }
 const tileOf = (identity: string) => screen.getAllByTestId("group-call-tile").find((tile) => tile.dataset.identity === identity)!;
 const menuButton = (identity: string) => within(tileOf(identity)).getByTestId("group-call-moderate");
@@ -172,6 +172,21 @@ describe("the admin's menu on a member's tile", () => {
     expect(screen.getByTestId("group-call-remove-group-dialog")).toHaveAccessibleName("Remove Ana from the group?");
     await user.click(screen.getByTestId("group-call-remove-group-confirm"));
     await waitFor(() => expect(fakeEngine.callsTo("removeGroupMember")).toEqual([{ groupId: "group-1", key: ANA }]));
+    expect(acts()).toEqual([]);
+  });
+
+  it("drops an open remove question for good when the admin's menu goes, so it does not come back with it", async () => {
+    answerModerate(() => ({ ok: true, state: EMPTY }));
+    const { user, rerenderWith } = adminView();
+    await user.click(menuButton(BO));
+    await user.click(screen.getByTestId("group-call-remove-from-call"));
+    expect(screen.getByTestId("group-call-remove-call-dialog")).toHaveAccessibleName("Remove Bo from the call?");
+    rerenderWith(call, false);
+    await act(async () => {});
+    expect(screen.queryByTestId("group-call-remove-call-dialog")).toBeNull();
+    rerenderWith(call);
+    await act(async () => {});
+    expect(screen.queryByTestId("group-call-remove-call-dialog")).toBeNull();
     expect(acts()).toEqual([]);
   });
 

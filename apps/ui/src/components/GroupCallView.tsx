@@ -385,6 +385,9 @@ function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggl
   useFocusKept(box, () => box.current?.querySelector<HTMLElement>("[data-testid=call-devices]") ?? null);
   // The remove a tile's menu asks about, kept here: the question stays when that member's tile goes.
   const [removing, setRemoving] = useState<RemoveAsk | null>(null);
+  // No longer the admin: the question goes for good, not back when the admin's menu is.
+  const admin = moderation !== null;
+  useEffect(() => { if (!admin) setRemoving(null); }, [admin]);
 
   const { local, participants, activeSpeaker } = call;
   // Who comes and goes is said by the group's own name for them too, not the node's.
