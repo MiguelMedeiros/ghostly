@@ -1,6 +1,7 @@
 import type { DiscoveryStatus } from "./relayBreaker";
 import type { Identity } from "./identity";
 import type { GhostRecord, SignedPacket } from "./pkarr";
+import type { RelayPushCallback, WatchKeyOptions } from "./relaySubscribe";
 import type { TurnConditions, TurnSourceAnswer, TurnSourcePut } from "./turnRead";
 
 /**
@@ -108,6 +109,8 @@ export function withRequestOptions(transport: PkarrTransport, extra: PkarrReques
   if (transport.turnPut) wrapped.turnPut = (pubKeyZ32, payload, conditions) => transport.turnPut!(pubKeyZ32, payload, conditions);
   if (transport.turnWarm) wrapped.turnWarm = () => transport.turnWarm!();
   if (transport.forget) wrapped.forget = (keys) => transport.forget!(keys);
+  if (transport.subscribeKey) wrapped.subscribeKey = (pubKeyZ32, onRecord, options) => transport.subscribeKey!(pubKeyZ32, onRecord, options);
+  if (transport.close) wrapped.close = () => transport.close!();
   return wrapped;
 }
 
@@ -256,4 +259,11 @@ export interface PkarrTransport {
    * per key for them (the last packet put, its dates, each relay's last put) goes. Absent where nothing is kept.
    */
   forget?(keys: Iterable<string>): void;
+  /**
+   * Subscribes `onRecord` to live verified push updates for `pubKeyZ32` across push-capable relays, returning an
+   * unsubscribe function. Absent or a no-op where push streaming is unavailable or disabled.
+   */
+  subscribeKey?(pubKeyZ32: string, onRecord: RelayPushCallback, options?: WatchKeyOptions & { automatic?: boolean }): () => void;
+  /** Closes persistent transport streams and background timers. */
+  close?(): void;
 }

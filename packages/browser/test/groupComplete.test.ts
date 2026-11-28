@@ -37,6 +37,28 @@ describe("a group message completed by its whole copy", () => {
     expect(stored.replyTo?.id).toBe(`${author}:0:1`);
   });
 
+  it("keeps the mentions of an edit taken before the whole copy came: the text shown is the edit's", async () => {
+    const node = engine();
+    const other = createIdentity().pubKeyZ32;
+    // The stripped copy said "@Me look"; its author's edit, taken next, names nobody: the row shows "look".
+    const edit = { seq: 1, at: 2_000, heardAt: 2_000, history: [{ at: 1_000, text: "@Me look" }] };
+    await node["storeMessage"]({ ...base, text: "look", edit });
+    await node["completeGroupMessage"]({ ...base, text: "@Me look", mentions: [{ k: me, o: 0, l: 3 }], mentioned: true });
+    let [stored] = await db.getMessages("group:g1");
+    expect(stored).toMatchObject({ text: "look", edit: { seq: 1 } });
+    // The original's mention neither marks the row nor lays its places over the edit's text.
+    expect(stored.mentioned).toBeUndefined();
+    expect(stored.mentions).toBeUndefined();
+    expect((await db.getMessageSummary("group:g1")).lastMentionMessage).toBeUndefined();
+
+    // An edit that names someone else keeps naming them, not the original's mention of me.
+    await node["storeMessage"]({ ...base, id: `${author}:0:4`, text: "@Al look", edit, mentions: [{ k: other, o: 0, l: 3 }] });
+    await node["completeGroupMessage"]({ ...base, id: `${author}:0:4`, text: "@Me look", mentions: [{ k: me, o: 0, l: 3 }], mentioned: true });
+    stored = (await db.getMessages("group:g1")).find(m => m.id === `${author}:0:4`)!;
+    expect(stored.mentions).toEqual([{ k: other, o: 0, l: 3 }]);
+    expect(stored.mentioned).toBeUndefined();
+  });
+
   it("stores it when the first copy never was, and leaves another member's row alone", async () => {
     const node = engine();
     await node["completeGroupMessage"]({ ...base, mentions: [{ k: me, o: 0, l: 3 }] });
