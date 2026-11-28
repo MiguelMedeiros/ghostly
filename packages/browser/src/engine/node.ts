@@ -3557,12 +3557,12 @@ export class GhostlyNode implements EngineImplementation {
 
   /** A chat's or a group's history, as a page gets it (`withoutFrame`). */
   async getMessages(linkId: string): Promise<StoredMessage[]> {
-    return (await this.storage.getMessages(linkId)).map(withoutFrame);
+    return (await (this?.storage ?? idbStoragePort).getMessages(linkId)).map(withoutFrame);
   }
 
   /** A chat's or a group's (`group:<id>`) messages that carry a file, by time: read without the rest of its history. */
   async fileMessages(linkId: string): Promise<StoredMessage[]> {
-    return (await this.storage.getFileMessages(linkId)).map(withoutFrame);
+    return (await (this?.storage ?? idbStoragePort).getFileMessages(linkId)).map(withoutFrame);
   }
 
   /**
@@ -3591,7 +3591,7 @@ export class GhostlyNode implements EngineImplementation {
     if (typeof params?.query !== "string") throw new Error("query: the text to search for");
     const limit = params.limit ?? 50;
     if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("limit: a whole number of messages, at least 1");
-    const page = await this.storage.searchMessages(params.query, {
+    const page = await (this?.storage ?? idbStoragePort).searchMessages(params.query, {
       ...(params.linkId !== undefined && { linkId: params.linkId }),
       ...(params.linkIds !== undefined && { linkIds: params.linkIds }),
       limit,
@@ -3608,7 +3608,7 @@ export class GhostlyNode implements EngineImplementation {
 
   /** One message of a chat, read by its id: the whole history costs a read of every row. */
   async getMessage(linkId: string, id: string): Promise<StoredMessage | undefined> {
-    const message = await this.storage.getMessage(linkId, id);
+    const message = await (this?.storage ?? idbStoragePort).getMessage(linkId, id);
     return message && withoutFrame(message);
   }
 
@@ -3618,9 +3618,9 @@ export class GhostlyNode implements EngineImplementation {
    */
   async messagesByWireId(linkId: string, wireId: string): Promise<StoredMessage[]> {
     if (linkId.startsWith("group:")) return [];
-    const live = this.links.get(linkId);
+    const live = this?.links?.get(linkId);
     if (live?.stored.group) return [];
-    const rows = await this.storage.findByWireId(linkId, wireId);
+    const rows = await (this?.storage ?? idbStoragePort).findByWireId(linkId, wireId);
     return rows.map(withoutFrame);
   }
 
@@ -3634,9 +3634,10 @@ export class GhostlyNode implements EngineImplementation {
   }
   private async storedPage({ linkId, limit = 50, before, after }: { linkId: string; limit?: number; before?: string | number; after?: string | number }): Promise<MessagePage> {
     if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("limit: a whole number of messages, at least 1");
+    const port = this?.storage ?? idbStoragePort;
     const end = before === undefined ? undefined : await this.pagePlace(linkId, before, "before");
-    if (after === undefined) return this.storage.getMessagePage(linkId, { limit, before: end });
-    return this.storage.getMessagePageAfter(linkId, { limit, before: end, after: await this.pagePlace(linkId, after, "after") });
+    if (after === undefined) return port.getMessagePage(linkId, { limit, before: end });
+    return port.getMessagePageAfter(linkId, { limit, before: end, after: await this.pagePlace(linkId, after, "after") });
   }
   /** A page's bound: a time, or the place of a message of the chat. */
   private async pagePlace(linkId: string, bound: string | number, side: "before" | "after"): Promise<{ timestamp: number; id?: string }> {
@@ -3644,7 +3645,7 @@ export class GhostlyNode implements EngineImplementation {
       if (Number.isNaN(bound)) throw new Error(`${side}: a time or a message id`);
       return { timestamp: bound };
     }
-    const from = await this.storage.getMessage(linkId, bound);
+    const from = await (this?.storage ?? idbStoragePort).getMessage(linkId, bound);
     if (!from) throw new Error(`No message ${bound}`);
     return from;
   }
@@ -3661,7 +3662,7 @@ export class GhostlyNode implements EngineImplementation {
 
   async statusCardIndex(): Promise<CardIndexRow[]> {
     const rows: CardIndexRow[] = [];
-    for (const m of await this.storage.getCardMessages()) {
+    for (const m of await (this?.storage ?? idbStoragePort).getCardMessages()) {
       if (m.card?.kind !== "task" && m.card?.kind !== "routine" && m.card?.kind !== "usage") continue;
       rows.push({ linkId: m.linkId, id: m.id, card: m.card, sender: m.sender, ...(m.member && { member: m.member }), timestamp: m.timestamp, ...(m.edit && { editedAt: m.edit.at }) });
     }
