@@ -221,7 +221,7 @@ function admissionsHeld(s: CommunitySession): boolean {
 }
 function membersAtBound(s: CommunitySession): boolean {
   const chain = s.state.chain;
-  return memberAdmissions(s.admin, (function* () { for (let i = chain.length - 1; i >= 0; i--) yield chain[i]; })()) >= COMMUNITY_LIMITS.memberAdmissions;
+  return memberAdmissions(s.admin, (function* () { for (let i = chain.length - 1; i >= 0; i--) yield chain[i]; })(), s.state.checkpoint?.e) >= COMMUNITY_LIMITS.memberAdmissions;
 }
 /**
  * Whether the admin's app is wanted at the door: the members signed all the admissions in a row they may, and only the
@@ -1710,14 +1710,14 @@ export class Communities {
     // edge. Nor that of the member who handed it the role, whose leave waits for it (`commitPendingLeaves`): the new
     // admin's app may reach the group only through it.
     if (key === s.admin || !s.state.pendingLeaves.some(r => r.s === key)) return false;
-    return !(s.state.pendingLeaves.some(r => r.s === s.admin) && [...s.state.chain].reverse().find(c => c.k === "role")?.by === key);
+    const cp = s.state.checkpoint;
+    const roleGiver = [...s.state.chain.slice(cp ? 1 : 0)].reverse().find(c => c.k === "role")?.by ?? cp?.handovers[cp.handovers.length - 1]?.by;
+    return !(s.state.pendingLeaves.some(r => r.s === s.admin) && roleGiver === key);
   }
 
   /** Out of the group by its own leave (it signed the request), not removed: its app knows it went. */
   private leftItself(live: Live, key: string): boolean {
-    const chain = live.session.state.chain;
-    for (let i = chain.length - 1; i >= 0; i--) if ((chain[i].k === "leave" || chain[i].k === "remove") && chain[i].s === key) return chain[i].k === "leave";
-    return false;
+    return live.session.outKind(key) === "leave";
   }
 
   /**
