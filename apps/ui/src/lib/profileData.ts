@@ -11,7 +11,7 @@ import { LEGACY_JOIN_PREFIX, originalKeyOwner, retryUnsaved, unreadUnder } from 
 import { clearPeek, peekFresh, storeKey as peekStoreKey } from "./profilePeek";
 import { lockRetryAt, tryLockPassword, waitMessage } from "./lockAttempts";
 import { pushPlatform } from "./wakePush";
-import { linkedFilesDatabase } from "./apps/webFiles";
+import { linkedFilesDatabase } from "./apps/linkedFilesDb";
 import { resetIncomingShare } from "./incomingShare";
 import { forgetGifSearchesOf } from "./gifSearch";
 
