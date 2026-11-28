@@ -167,13 +167,16 @@ jobs:
       - name: Publish
         run: npm publish "$RUNNER_TEMP/cli/ghostlytools-cli-$VERSION.tgz" --provenance --access public --ignore-scripts
 
-  # What a person gets from `npm install -g @ghostlytools/cli`, in a job with no token: the registry can take a moment
-  # to serve a new version. It runs too when the version was on npm already.
+  # What a person gets from `npm install -g @ghostlytools/cli`, in a job with no token. It runs too when the version was
+  # on npm already. npm processes a new version before it serves it ("may take a few minutes"): from the publish job's
+  # end to the version's time on npm, the CLI took 308-793 s over v1.11.1-v1.17.3, so the check tries for 20 minutes
+  # (it gave up after 4 and was red on each of those releases until someone ran it again).
   check-cli:
     name: "@ghostlytools/cli installs from npm"
     needs: [build-cli, publish]
     if: ${{ !cancelled() && needs.build-cli.result == 'success' && (needs.publish.result == 'success' || needs.publish.result == 'skipped') }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -188,9 +191,9 @@ jobs:
         run: |
           set -euo pipefail
           cd "$(mktemp -d)"
-          for attempt in $(seq 1 12); do
+          for attempt in $(seq 1 60); do
             if npm install --no-audit --no-fund --prefer-online "@ghostlytools/cli@$VERSION"; then break; fi
-            if [[ "$attempt" == 12 ]]; then echo "::error::@ghostlytools/cli@$VERSION does not install from npm"; exit 1; fi
+            if [[ "$attempt" == 60 ]]; then echo "::error::@ghostlytools/cli@$VERSION does not install from npm"; exit 1; fi
             sleep 20
           done
           node_modules/.bin/ghostly --version | tee version.json
@@ -338,13 +341,15 @@ jobs:
       - name: Publish
         run: npm publish "$RUNNER_TEMP/sdk/ghostlytools-sdk-$VERSION.tgz" --provenance --access public --ignore-scripts
 
-  # What a mini-app gets from `npm install @ghostlytools/sdk`, in a job with no token: the registry can take a moment to
-  # serve a new version. It runs too when the version was on npm already.
+  # What a mini-app gets from `npm install @ghostlytools/sdk`, in a job with no token. It runs too when the version was
+  # on npm already. npm serves a new version once it has processed it (155-386 s for the SDK over v1.11.1-v1.17.3): the
+  # check tries for 20 minutes, as check-cli does.
   check-sdk:
     name: "@ghostlytools/sdk installs from npm"
     needs: [verify-sdk, publish-sdk]
     if: ${{ !cancelled() && needs.verify-sdk.result == 'success' && needs.verify-sdk.outputs.on == 'true' && (needs.publish-sdk.result == 'success' || needs.publish-sdk.result == 'skipped') }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -360,9 +365,9 @@ jobs:
           set -euo pipefail
           cd "$(mktemp -d)"
           npm init -y >/dev/null
-          for attempt in $(seq 1 12); do
+          for attempt in $(seq 1 60); do
             if npm install --no-audit --no-fund --prefer-online "@ghostlytools/sdk@$VERSION"; then break; fi
-            if [[ "$attempt" == 12 ]]; then echo "::error::@ghostlytools/sdk@$VERSION does not install from npm"; exit 1; fi
+            if [[ "$attempt" == 60 ]]; then echo "::error::@ghostlytools/sdk@$VERSION does not install from npm"; exit 1; fi
             sleep 20
           done
           node --input-type=module -e 'const app = await import("@ghostlytools/sdk/app"); process.exit(Array.isArray(app.MINI_APP_ERROR_CODES) ? 0 : 1)'

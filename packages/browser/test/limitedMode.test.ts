@@ -198,6 +198,20 @@ describe("limited mode", () => {
     expect(made.startWallets).toHaveBeenCalledOnce();
   });
 
+  it("the first good read starts companion sync, which the limited start left out", async () => {
+    await profile();
+    const before = engine(false);
+    await before.node.start();
+    const on = await before.node.companionSetEnabled({ enabled: true });
+    await before.node.shutdown();
+    const made = engine(true);
+    await made.node.start();
+    await made.node.leaveLimited();
+    const status = await made.node.companionStatus();
+    expect(status.enabled).toBe(true);
+    expect(status.deviceId).toBe(on.deviceId);
+  });
+
   it("called while the engine is still starting, it waits for the chats to be loaded, then dials them", async () => {
     const link = await profile();
     const made = engine(true);
