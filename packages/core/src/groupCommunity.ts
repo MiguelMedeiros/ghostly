@@ -640,6 +640,7 @@ function checkpointCommitConsistent(cp: CommunityCheckpoint): string | null {
   const c = cp.commit;
   if (c.g !== cp.g || c.e !== cp.e || c.m !== cp.r) return "Checkpoint commit does not match checkpoint";
   if (communityCommitHash(c) !== cp.h) return "Checkpoint commit hash does not match";
+  if (cp.e === 0 ? c.p !== "" : c.p === "") return "Checkpoint commit does not match checkpoint";
   if (cp.e === 1 && c.p !== communityCommitHash(cp.genesis)) return "Checkpoint commit does not match checkpoint";
   for (const [key, dep] of Object.entries(cp.out)) {
     if ((dep.e === cp.e || dep.h === cp.h) && (c.k !== dep.k || c.s !== key || c.ts !== dep.ts || dep.e !== cp.e || dep.h !== cp.h))
@@ -687,16 +688,12 @@ function checkpointCommitConsistent(cp: CommunityCheckpoint): string | null {
   }
 }
 
-function compactHandovers(genesisBy: string, handovers: readonly CommunityCommit[]): CommunityCommit[] {
-  if (handovers.length <= COMMUNITY_LIMITS.handovers) return [...handovers];
-  const keepTail = COMMUNITY_LIMITS.handovers >> 1;
-  const head = handovers.slice(0, handovers.length - keepTail);
-  const tail = handovers.slice(handovers.length - keepTail);
+function collapseHandoverSlice(startAdmin: string, slice: readonly CommunityCommit[], budgetAfter: number): CommunityCommit[] {
   const reduced: CommunityCommit[] = [];
-  const atKey = new Map<string, number>([[genesisBy, 0]]);
-  for (let i = 0; i < head.length; i++) {
-    const c = head[i];
-    const remainingAfter = (head.length - 1 - i) + tail.length;
+  const atKey = new Map<string, number>([[startAdmin, 0]]);
+  for (let i = 0; i < slice.length; i++) {
+    const c = slice[i];
+    const remainingAfter = (slice.length - 1 - i) + budgetAfter;
     const seenAt = c.s ? atKey.get(c.s) : undefined;
     if (seenAt !== undefined && reduced.length + 1 + remainingAfter > COMMUNITY_LIMITS.handovers) {
       const removed = reduced.splice(seenAt);
@@ -706,7 +703,21 @@ function compactHandovers(genesisBy: string, handovers: readonly CommunityCommit
       if (c.s && !atKey.has(c.s)) atKey.set(c.s, reduced.length);
     }
   }
-  return [...reduced, ...tail];
+  return reduced;
+}
+
+function compactHandovers(genesisBy: string, handovers: readonly CommunityCommit[], anchorEpoch?: number): CommunityCommit[] {
+  if (handovers.length <= COMMUNITY_LIMITS.handovers) return [...handovers];
+  const keepTail = COMMUNITY_LIMITS.handovers >> 1;
+  const head = handovers.slice(0, handovers.length - keepTail);
+  const tail = handovers.slice(handovers.length - keepTail);
+  if (anchorEpoch === undefined) return [...collapseHandoverSlice(genesisBy, head, tail.length), ...tail];
+  let split = 0;
+  while (split < head.length && head[split].e <= anchorEpoch) split++;
+  const pre = collapseHandoverSlice(genesisBy, head.slice(0, split), (head.length - split) + tail.length);
+  const anchorAdmin = pre.length > 0 ? pre[pre.length - 1].s ?? genesisBy : genesisBy;
+  const post = collapseHandoverSlice(anchorAdmin, head.slice(split), pre.length + tail.length);
+  return [...pre, ...post, ...tail];
 }
 
 function* checkCheckpoint(raw: unknown, groupId?: string, options?: VerifyCheckpointOptions): Generator<void, { checkpoint: CommunityCheckpoint } | { error: string }> {
@@ -726,7 +737,9 @@ function* checkCheckpoint(raw: unknown, groupId?: string, options?: VerifyCheckp
   let prevEpoch = 0;
   for (const roleCommit of cp.handovers) {
     if (roleCommit.g !== cp.g) return { error: "Checkpoint handover for another group" };
-    if (!roleCommit.s || roleCommit.s === roleCommit.by || roleCommit.x !== undefined || roleCommit.n !== undefined || roleCommit.ls !== undefined)
+    if (!roleCommit.s || roleCommit.s === roleCommit.by || roleCommit.p === "" ||
+      (roleCommit.e === 1 && roleCommit.p !== communityCommitHash(cp.genesis)) ||
+      roleCommit.x !== undefined || roleCommit.n !== undefined || roleCommit.ls !== undefined)
       return { error: "Malformed checkpoint handover" };
     if (roleCommit.e <= prevEpoch || roleCommit.e > cp.e || (roleCommit.e === cp.e && cp.commit.k !== "role"))
       return { error: "Checkpoint handover out of sequence" };
@@ -738,7 +751,10 @@ function* checkCheckpoint(raw: unknown, groupId?: string, options?: VerifyCheckp
     yield;
   }
   if (expectedAdmin !== cp.admin) return { error: "Checkpoint signer is not authorized by handover chain" };
-  if (cp.e !== 0 && cp.commit.k !== "role") {
+  const sigVerifiedAlready = cp.e === 0
+    ? cp.commit.sig === cp.genesis.sig
+    : cp.commit.k === "role" && cp.commit.sig === cp.handovers[cp.handovers.length - 1]?.sig;
+  if (!sigVerifiedAlready) {
     if (!verify(fromBase64Url(cp.commit.sig), utf8Encode(tuple(cp.commit)), publicKeyFromZ32(cp.commit.by)))
       return { error: "Checkpoint commit signature is invalid" };
     yield;
@@ -788,7 +804,8 @@ function* checkChainFromCheckpoint(
   const chain: CommunityCommit[] = [], rosters: Roster[] = [];
   let parentCommit = cp.commit, parentRoster = cp.roster, entry = cp.x;
   for (const entryRaw of rawTail) {
-    const result = verifyCommunityCommit(entryRaw, parentCommit, parentRoster, cp.g, undefined, cp);
+    const before = (function* () { for (let i = chain.length - 1; i >= 0; i--) yield chain[i]; })();
+    const result = verifyCommunityCommit(entryRaw, parentCommit, parentRoster, cp.g, before, cp);
     if ("error" in result) return result;
     parentCommit = result.commit;
     parentRoster = result.roster;
@@ -891,7 +908,7 @@ export function createCommunityCheckpoint(input: {
   }
   const admitted = Object.fromEntries(roster.map(([k]) => [k, admittedMap.get(k)!]));
   const out = trimDepartures(outMap);
-  const handovers = compactHandovers(genesis.by, [...prev.handovers, ...chain.filter(c => c.k === "role")]);
+  const handovers = compactHandovers(genesis.by, [...prev.handovers, ...chain.filter(c => c.k === "role")], prev.e);
   if (handovers.length > COMMUNITY_LIMITS.handovers) return { error: "Too many admin handovers for a checkpoint" };
   const draft: Omit<CommunityCheckpoint, "sig"> = {
     v: 2, g: genesis.g, e: commit.e, h, r: rosterHash(roster), roster, x: entry, admin,
@@ -2313,15 +2330,16 @@ export class CommunitySession {
       const admittedMap = new Map<string, string>(currentCp ? Object.entries(currentCp.admitted) : []);
       const localOut = new Map<string, CommunityDeparture>(currentCp ? Object.entries(currentCp.out) : []);
       const localRoles: CommunityCommit[] = [];
-      let addsInSlice = 0;
+      const touchedInSlice = new Set<string>();
       for (let i = currentCp ? 1 : 0; i <= idx; i++) {
         const c = this.state.chain[i], h = this.hashOf(c);
         if (c.x !== undefined) expectedEntry = c.x;
         if (c.k === "create") admittedMap.set(c.by, h);
-        else if (c.k === "add" && c.s) { admittedMap.set(c.s, h); localOut.delete(c.s); addsInSlice++; }
+        else if (c.k === "add" && c.s) { admittedMap.set(c.s, h); localOut.delete(c.s); touchedInSlice.add(c.s); }
         else if ((c.k === "leave" || c.k === "remove") && c.s) {
           admittedMap.delete(c.s);
           localOut.set(c.s, { e: c.e, ts: c.ts, k: c.k, h });
+          touchedInSlice.add(c.s);
         } else if (c.k === "role") {
           localRoles.push(c);
         }
@@ -2349,30 +2367,47 @@ export class CommunitySession {
         if (tailStart < 0 || cpHashes.slice(tailStart).some((h, i) => h !== allHashes[allTailStart + i]))
           return { error: "Checkpoint handovers do not match main branch" };
       }
-      const sortedLocalOut = [...localOut.entries()].sort((a, b) => b[1].e - a[1].e);
+      const knownTop = [...localOut.entries()].sort((a, b) => b[1].e - a[1].e).slice(0, COMMUNITY_LIMITS.departed);
       const cpOutKeys = Object.keys(cp.out);
-      const minExpectedOut = localOut.size + addsInSlice <= COMMUNITY_LIMITS.departed
-        ? sortedLocalOut.length
-        : Math.min(sortedLocalOut.length, Math.max(0, COMMUNITY_LIMITS.departed - addsInSlice));
-      if (cpOutKeys.length < minExpectedOut || cpOutKeys.length > Math.min(COMMUNITY_LIMITS.departed, sortedLocalOut.length))
+      const prevOutValues = currentCp ? Object.values(currentCp.out) : [];
+      const prevCappedFloor = prevOutValues.length >= COMMUNITY_LIMITS.departed
+        ? prevOutValues.reduce((min, d) => (d.e < min ? d.e : min), Infinity)
+        : undefined;
+      const maxExpectedOut = prevCappedFloor !== undefined ? COMMUNITY_LIMITS.departed : knownTop.length;
+      if (cpOutKeys.length < knownTop.length || cpOutKeys.length > maxExpectedOut)
         return { error: "Checkpoint departures do not match main branch" };
-      for (let i = 0; i < cpOutKeys.length; i++) {
-        const [k, expected] = sortedLocalOut[i];
+      const knownSet = new Set<string>();
+      for (const [k, expected] of knownTop) {
+        knownSet.add(k);
         const actual = cp.out[k];
         if (!actual || actual.e !== expected.e || actual.ts !== expected.ts || actual.k !== expected.k || actual.h !== expected.h)
           return { error: "Checkpoint departures do not match main branch" };
+      }
+      if (cpOutKeys.length > knownTop.length) {
+        for (const k of cpOutKeys) {
+          if (knownSet.has(k)) continue;
+          const actual = cp.out[k];
+          if (!actual || prevCappedFloor === undefined || actual.e >= prevCappedFloor || touchedInSlice.has(k))
+            return { error: "Checkpoint departures do not match main branch" };
+        }
       }
       const prior = [...(this.state.compacted ?? []), ...this.state.chain.slice(0, idx)].slice(-COMMUNITY_LIMITS.side);
       if (prior.length) this.state.compacted = prior;
       else delete this.state.compacted;
       this.state.checkpoint = cp;
       this.state.chain = this.state.chain.slice(idx);
+      if (this.state.metaPast) {
+        const keptPast = this.state.metaPast.filter(m => m.e >= cp.e);
+        if (keptPast.length) this.state.metaPast = keptPast;
+        else delete this.state.metaPast;
+      }
       for (const [key, pending] of [...this.pendingCommits]) if (pending.commit.e <= cp.e) this.pendingCommits.delete(key);
       this.spans = { through: 0, top: "", roster: null, byKey: new Map() };
       this.rebuild();
       this.followEntry();
       this.pruneSide();
       await this.persist();
+      await this.metaFollowsChain();
       this.hooks.changed();
       return { checkpoint: cp };
     });
@@ -3778,7 +3813,7 @@ export class CommunitySession {
     if (!taking && !groupMetaNewer(s, this.state.meta)) return false;
     const at = this.mainIndex.get(s.h);
     if (at === undefined) {
-      if (s.e >= this.epoch - COMMUNITY_LIMITS.window) this.waitMeta(from, raw, s);
+      if (s.e >= this.epoch - COMMUNITY_LIMITS.window && (!this.state.checkpoint || s.e > this.state.checkpoint.e)) this.waitMeta(from, raw, s);
       return false;
     }
     if (this.state.chain[at].e !== s.e || rosterAdmin(this.rosterAt(s.h) ?? []) !== s.by || (!taking && this.admin !== s.by) || !verifyGroupMetaSignature(s)) return false;
@@ -3889,15 +3924,24 @@ export class CommunitySession {
   private metaAuthor(before: GroupMeta | undefined, s: GroupMetaStatement, at: number): string | undefined {
     const cp = this.state.checkpoint;
     const from = before ? this.mainIndex.get(before.h) : undefined;
+    if (before && from === undefined && cp && before.e < cp.e) {
+      if (before.by !== s.by || cp.handovers.some(r => r.e > before.e)) return undefined;
+    }
     let roster = before && from !== undefined ? this.rosterAt(before.h) ?? null : (cp ? cp.roster : null);
-    let counted = from !== undefined || (!!cp && rosterHas(cp.roster, this.myKey)), moved: number | undefined;
+    const inCp = !!cp && rosterHas(cp.roster, this.myKey);
+    let counted = from !== undefined || inCp, moved: number | undefined;
+    const cpMovedTs = !before && inCp && cp.handovers.length > 0 && cp.admin === s.by
+      ? cp.handovers[cp.handovers.length - 1].ts
+      : undefined;
     for (let i = from ?? 0; i <= at; i++) {
       if (i !== from && !(cp && i === 0)) roster = communityRoster(roster, this.state.chain[i]);
       if (!roster) return undefined;
       counted ||= rosterHas(roster, this.myKey);
       if (counted && rosterAdmin(roster) !== s.by) { if (before) return undefined; moved = i + 1; }
     }
-    return moved === undefined || s.ts > this.state.chain[moved].ts ? s.by : undefined;
+    if (moved !== undefined) return s.ts > this.state.chain[moved].ts ? s.by : undefined;
+    if (cpMovedTs !== undefined) return s.ts > cpMovedTs ? s.by : undefined;
+    return s.by;
   }
 
   /** The roster after the last commit of my main branch under which `admin` was the admin. */
