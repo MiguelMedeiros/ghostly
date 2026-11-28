@@ -251,6 +251,27 @@ describe("a community member removed while its app was closed", { timeout: 120_0
     await world.restart(dave);
     await world.until(() => world.view(dave, id)?.status === "removed", 90_000);
   });
+
+  it("is still told when it comes back after the remaining members apply an epoch checkpoint at the tip", async () => {
+    const { world, admin, bob, carol, dave, id, daveKey } = await removedWhileAway();
+    const next = await admin.groups.enableLink(id, true);
+    const nextEntry = decodeCommunityLink(next)!.host;
+    await bob.groups.send(id, "after removal and before checkpoint");
+    await world.run(5_000);
+    const cpRes = session(admin, id).createCheckpoint(session(admin, id).epoch, world.now);
+    if ("error" in cpRes) throw new Error(cpRes.error);
+    for (const p of [admin, bob, carol]) {
+      expect(await session(p, id).applyCheckpoint(structuredClone(cpRes.checkpoint))).toHaveProperty("checkpoint");
+      expect(session(p, id).wasRemoved(daveKey)).toBe(true);
+    }
+    const entryBefore = session(dave, id).entryKey;
+    await world.restart(dave);
+    await world.until(() => world.view(dave, id)?.status === "removed", 90_000);
+    expect(world.view(dave, id)).toMatchObject({ status: "removed", statusReason: "You were removed from this group", canSend: false });
+    expect(session(dave, id).entryKey).toBe(entryBefore);
+    expect(session(dave, id).entryKey).not.toBe(nextEntry);
+    expect(world.texts(dave, id)).toEqual(["dave, while a member"]);
+  });
 });
 
 describe("someone removed that still lists itself as a hub", { timeout: 120_000 }, () => {
