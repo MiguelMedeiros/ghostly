@@ -581,6 +581,9 @@ describe("companion-sync/1 instant revocation and safety boundaries", () => {
       { spendAuthorization: "auto" },
       { spendAuthorizationToken: "tok-1" },
       { walletSeedPhrase: "abandon abandon" },
+      { walletkey: "k1" },
+      { pendingcashuproofs: ["p1"] },
+      { mycashutoken: "tok" },
       { token: "cashuAeyJ0b2tlbiI6W3sibWludCI6Imh0dHBzOi8vbWludCJ9XX0" },
     ];
     for (const badPayload of walletPayloads) {
@@ -594,14 +597,35 @@ describe("companion-sync/1 instant revocation and safety boundaries", () => {
           payload: badPayload,
         }),
       ).toEqual({ ok: false, error: "walletMainnetForbidden" });
+      expect(
+        engine.appendDelta({
+          scope: "chat:c1",
+          itemId: "m-wallet",
+          revision: 1,
+          kind: "chat.message",
+          timestamp: 1,
+          payload: badPayload,
+        }),
+      ).toEqual({ ok: false, error: "walletMainnetForbidden" });
     }
 
     const secretPayloads: Record<string, JsonValue>[] = [
       { mnemonic: "abandon abandon abandon" },
       { mnemonicWords: "abandon abandon abandon" },
+      { encryptedmnemonic: "enc" },
       { seedB64: "abcd" },
       { seedPhrase: "abandon abandon" },
+      { masterseed: "0011" },
+      { hdseed: "2233" },
+      { rootseed: "4455" },
       { privateKeyHex: "deadbeef" },
+      { nostr_privatekey: "deadbeef" },
+      { identity_secretkey: "deadbeef" },
+      { nostrprivatekey: "deadbeef" },
+      { userprivatekey: "deadbeef" },
+      { usernsec: "x" },
+      { nsecbech32: "x" },
+      { xprvkey: "x" },
       { ratchetState: { rk: "x" } },
       { nostrKey: `nsec1${"q".repeat(52)}` },
     ];
@@ -612,6 +636,16 @@ describe("companion-sync/1 instant revocation and safety boundaries", () => {
           itemId: "theme",
           revision: 1,
           kind: "setting.set",
+          timestamp: 1,
+          payload: secretPayload,
+        }),
+      ).toEqual({ ok: false, error: "secretMaterialForbidden" });
+      expect(
+        engine.appendDelta({
+          scope: "chat:c1",
+          itemId: "m-secret",
+          revision: 1,
+          kind: "chat.message",
           timestamp: 1,
           payload: secretPayload,
         }),
@@ -1251,5 +1285,80 @@ describe("companion-sync/1 multi-device convergence, idempotency, compaction, an
     expect(expectedSnapshot.map((x) => x.itemId)).toEqual(["m-1", "m-3", "m-4", "m-5", "m-6"]);
     expect(normalizeList(freshClient.getScopeSnapshot("chat:bounded"))).toEqual(expectedSnapshot);
     expect(normalizeList(laggingPhone.getScopeSnapshot("chat:bounded"))).toEqual(expectedSnapshot);
+  });
+
+  it("catches up 20,000 evicted items across 157 paginated batches in linear O(N) time via the cached seq index", () => {
+    const { desktop, companion, makeRoster } = createFixture();
+    const roster = makeRoster();
+    const source = new CompanionSyncEngine({
+      deviceKey: companion.publicKey,
+      role: "companion",
+      roster,
+      maxEntriesPerScope: 4_096,
+    });
+    const freshPeer = new CompanionSyncEngine({
+      deviceKey: desktop.publicKey,
+      role: "client",
+      roster,
+      maxEntriesPerScope: 4_096,
+    });
+
+    const total = 20_000;
+    for (let i = 1; i <= total; i++) {
+      source.appendDelta({
+        scope: "chat:perf",
+        itemId: `m-${i}`,
+        revision: 1,
+        kind: "chat.message",
+        timestamp: i,
+        payload: { i },
+      });
+    }
+    // Supersede an evicted item (`m-5`) and delete an evicted item (`m-10`) so cache invalidation + ordering hold.
+    source.appendDelta({
+      scope: "chat:perf",
+      itemId: "m-5",
+      revision: 2,
+      kind: "chat.edit",
+      timestamp: total + 1,
+      payload: { i: 5, edited: true },
+    });
+    source.appendDelta({
+      scope: "chat:perf",
+      itemId: "m-10",
+      revision: 2,
+      kind: "chat.delete",
+      timestamp: total + 2,
+      deleted: true,
+      payload: {},
+    });
+
+    const hello = freshPeer.createHello(source.deviceId, { maxBatchItems: 128 });
+    expect(hello.ok).toBe(true);
+    if (!hello.ok) return;
+
+    const pullStart = performance.now();
+    let batches = 0;
+    let transferred = 0;
+    let replies = source.handleMessage(freshPeer.deviceId, hello.value);
+    while (replies.ok && replies.value.length > 0) {
+      const msg = replies.value[0];
+      if (msg.type !== "sync.delta") break;
+      batches++;
+      transferred += msg.items.length;
+      const ack = freshPeer.handleMessage(source.deviceId, msg);
+      expect(ack.ok).toBe(true);
+      if (!ack.ok || ack.value.length === 0) break;
+      replies = source.handleMessage(freshPeer.deviceId, ack.value[0]);
+    }
+    const pullElapsedMs = performance.now() - pullStart;
+
+    expect(batches).toBe(Math.ceil(total / 128));
+    expect(transferred).toBe(total);
+    // Previously 20,000 items took ~3,900 ms due to per-batch O(N log N) re-sorting; cached O(N) runs in tens of ms.
+    expect(pullElapsedMs).toBeLessThan(1_000);
+    expect(freshPeer.getItem("chat:perf", "m-5")?.payload).toEqual({ i: 5, edited: true });
+    expect(freshPeer.getItem("chat:perf", "m-10")).toBeUndefined();
+    expect(freshPeer.getScopeSnapshot("chat:perf")).toHaveLength(total - 1);
   });
 });

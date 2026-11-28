@@ -256,6 +256,12 @@ function classifyForbiddenKey(rawKey: string): CompanionErrorCode | null {
     return "walletMainnetForbidden";
   }
 
+  if (/(?:walletkey|cashuproof|cashutoken|ecashproof)/.test(joined)) return "walletMainnetForbidden";
+  if (/(?:privatekey|secretkey|mnemonic|xprv|zprv)/.test(joined)) return "secretMaterialForbidden";
+  if (tokens.some((t) => (t.endsWith("seed") && t !== "reseed") || t.startsWith("nsec") || t.endsWith("nsec"))) {
+    return "secretMaterialForbidden";
+  }
+
   for (const t of tokens) {
     if (DISCRETE_SECRET_TOKENS.has(t)) return "secretMaterialForbidden";
   }
@@ -1236,13 +1242,27 @@ function compareWinner(a: Omit<CompanionDeltaRecord, "seq">, b: Omit<CompanionDe
   return 0;
 }
 
+function upperBoundSeq(records: readonly CompanionDeltaRecord[], sinceSeq: number): number {
+  let lo = 0;
+  let hi = records.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (records[mid].seq <= sinceSeq) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
 interface ScopeLogState {
   headSeq: number;
   minRetainedSeq: number;
   log: CompanionDeltaRecord[];
+  /** Winning records maintained in strictly ascending `seq` insertion order (`delete` before `set`). */
   items: Map<string, CompanionDeltaRecord>;
   /** Tombstone itemIds explicitly compacted via `compactScope` once acknowledged by all required peers. */
   compactedTombstones: Set<string>;
+  /** Lazily built `seq`-ordered array of winning records behind `firstLogSeq`, invalidated on eviction/supersede/compaction. */
+  evictedIndex: CompanionDeltaRecord[] | null;
 }
 
 export interface CompanionSyncEngineOptions {
@@ -1303,7 +1323,14 @@ export class CompanionSyncEngine {
   private ensureScope(scope: CompanionScope): ScopeLogState {
     let state = this.scopes.get(scope);
     if (!state) {
-      state = { headSeq: 0, minRetainedSeq: 1, log: [], items: new Map(), compactedTombstones: new Set() };
+      state = {
+        headSeq: 0,
+        minRetainedSeq: 1,
+        log: [],
+        items: new Map(),
+        compactedTombstones: new Set(),
+        evictedIndex: null,
+      };
       this.scopes.set(scope, state);
     }
     return state;
@@ -1322,10 +1349,19 @@ export class CompanionSyncEngine {
       if (compareWinner(candidate, existing) <= 0) {
         return { status: "stale", record: existing };
       }
-      // Compact superseded log entry for this item in place so retention holds active state longer.
-      const prevIdx = state.log.findIndex((e) => e.itemId === candidate.itemId);
-      if (prevIdx >= 0) state.log.splice(prevIdx, 1);
+      // Compact superseded log entry in `O(log N)` by `existing.seq`, and maintain ascending `seq` order in `state.items`.
+      const firstLogSeq = state.log.length ? state.log[0].seq : state.headSeq + 1;
+      if (existing.seq >= firstLogSeq) {
+        const prevIdx = upperBoundSeq(state.log, existing.seq - 1);
+        if (prevIdx < state.log.length && state.log[prevIdx].seq === existing.seq) {
+          state.log.splice(prevIdx, 1);
+          if (prevIdx === 0) state.evictedIndex = null;
+        }
+      } else {
+        state.evictedIndex = null;
+      }
       state.compactedTombstones.delete(candidate.itemId);
+      state.items.delete(candidate.itemId);
     }
 
     const seq = ++state.headSeq;
@@ -1336,6 +1372,7 @@ export class CompanionSyncEngine {
     while (state.log.length > this.maxEntriesPerScope) {
       const evicted = state.log.shift()!;
       state.minRetainedSeq = Math.max(state.minRetainedSeq, evicted.seq + 1);
+      state.evictedIndex = null;
       // Keep `evicted` in `state.items` even when `deleted` is true: forgetting a tombstone's winning
       // revision/digest floor would let a lagging peer with an older revision resurrect the deleted item.
     }
@@ -1430,6 +1467,7 @@ export class CompanionSyncEngine {
         removed++;
       }
     }
+    if (removed > 0) state.evictedIndex = null;
     return removed;
   }
 
@@ -1537,74 +1575,92 @@ export class CompanionSyncEngine {
     const budget = Math.min(Math.max(COMPANION_SYNC_LIMITS.minBatchBytes, maxBatchBytes), COMPANION_SYNC_LIMITS.maxBatchBytes);
     const itemCap = Math.min(Math.max(1, maxBatchItems), COMPANION_SYNC_LIMITS.maxBatchItems);
     let approxItemBytes = 0;
+    let envelopeOverheadBytes = canonicalJsonBytes({
+      type: "sync.delta",
+      batchId,
+      items: [],
+      cursors,
+      hasMore: true,
+    }).length;
 
-    outer: for (let sIdx = 0; sIdx < targetScopes.length; sIdx++) {
+    const packSegment = (scope: CompanionScope, segment: readonly CompanionDeltaRecord[], startIdx: number): boolean => {
+      for (let i = startIdx; i < segment.length; i++) {
+        const entry = segment[i];
+        const entryBytes = utf8Encode(canonicalJson(entry)).length + 2;
+        if (items.length >= itemCap) {
+          hasMore = true;
+          return false;
+        }
+        if (items.length > 0 && approxItemBytes + entryBytes + 320 > budget) {
+          hasMore = true;
+          return false;
+        }
+        const prevCursor = cursors[scope];
+        if (prevCursor === undefined) envelopeOverheadBytes += scope.length + 24;
+        items.push(entry);
+        cursors[scope] = entry.seq;
+        approxItemBytes += entryBytes;
+
+        if (items.length > 1 && envelopeOverheadBytes + approxItemBytes + 64 > budget) {
+          const candidate: CompanionDeltaMessage = {
+            type: "sync.delta",
+            batchId,
+            items,
+            cursors,
+            ...(Object.keys(compactedFrom).length ? { compactedFrom } : {}),
+            hasMore: true,
+          };
+          if (canonicalJsonBytes(candidate).length > budget) {
+            items.pop();
+            if (prevCursor === undefined) delete cursors[scope];
+            else cursors[scope] = prevCursor;
+            hasMore = true;
+            return false;
+          }
+        }
+      }
+      return true;
+    };
+
+    for (let sIdx = 0; sIdx < targetScopes.length; sIdx++) {
       const scope = targetScopes[sIdx];
       const state = this.scopes.get(scope);
       if (!state || state.headSeq === 0) continue;
       const since = cursors[scope] ?? 0;
       if (since >= state.headSeq) {
+        if (cursors[scope] === undefined) envelopeOverheadBytes += scope.length + 24;
         cursors[scope] = state.headSeq;
         continue;
       }
       if (since + 1 < state.minRetainedSeq) {
         compactedFrom[scope] = state.minRetainedSeq;
+        envelopeOverheadBytes += scope.length + 32;
       }
 
-      // Serve any winning record (live or uncompacted tombstone) in `state.items` whose `seq` fell behind
-      // `state.log`'s retention floor in ascending `seq` order ahead of `state.log`, so fresh and lagging
-      // peers converge to exact snapshot equality even across paginated catch-up batches.
+      // Lazily build and binary-search the `seq`-ordered cache of winning records behind `firstLogSeq` so
+      // paginated catch-up across tens of thousands of evicted items runs in `O(N)` total instead of `O(N^2)`.
       const firstLogSeq = state.log.length ? state.log[0].seq : state.headSeq + 1;
-      const evictedWinners: CompanionDeltaRecord[] = [];
       if (since + 1 < firstLogSeq) {
-        for (const item of state.items.values()) {
-          if (
-            item.seq > since &&
-            item.seq < firstLogSeq &&
-            !(item.deleted && state.compactedTombstones.has(item.itemId))
-          ) {
-            evictedWinners.push(item);
+        if (state.evictedIndex === null) {
+          const built: CompanionDeltaRecord[] = [];
+          for (const item of state.items.values()) {
+            if (item.seq >= firstLogSeq) break;
+            if (!(item.deleted && state.compactedTombstones.has(item.itemId))) {
+              built.push(item);
+            }
           }
+          state.evictedIndex = built;
         }
-        evictedWinners.sort((a, b) => a.seq - b.seq);
+        const startEvicted = upperBoundSeq(state.evictedIndex, since);
+        if (!packSegment(scope, state.evictedIndex, startEvicted)) break;
       }
-      const pendingEntries = evictedWinners.length ? [...evictedWinners, ...state.log] : state.log;
 
-      for (let i = 0; i < pendingEntries.length; i++) {
-        const entry = pendingEntries[i];
-        if (entry.seq <= since) continue;
-        const entryBytes = utf8Encode(canonicalJson(entry)).length + 2;
-        if (items.length >= itemCap) {
-          hasMore = true;
-          break outer;
-        }
-        if (items.length > 0 && approxItemBytes + entryBytes + 320 > budget) {
-          hasMore = true;
-          break outer;
-        }
-        const prevCursor = cursors[scope];
-        items.push(entry);
-        cursors[scope] = entry.seq;
-        approxItemBytes += entryBytes;
-
-        const candidate: CompanionDeltaMessage = {
-          type: "sync.delta",
-          batchId,
-          items,
-          cursors,
-          ...(Object.keys(compactedFrom).length ? { compactedFrom } : {}),
-          hasMore: true,
-        };
-        if (items.length > 1 && canonicalJsonBytes(candidate).length > budget) {
-          items.pop();
-          if (prevCursor === undefined) delete cursors[scope];
-          else cursors[scope] = prevCursor;
-          hasMore = true;
-          break outer;
-        }
-      }
+      const logFloor = Math.max(since, cursors[scope] ?? 0);
+      const startLog = upperBoundSeq(state.log, logFloor);
+      if (!packSegment(scope, state.log, startLog)) break;
 
       // All retained entries in this scope were scanned; advance cursor to headSeq even if tail entries were compacted.
+      if (cursors[scope] === undefined) envelopeOverheadBytes += scope.length + 24;
       cursors[scope] = state.headSeq;
     }
 
