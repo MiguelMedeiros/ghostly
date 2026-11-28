@@ -137,3 +137,76 @@ export function randomBytes(length: number): Uint8Array {
   crypto.getRandomValues(bytes);
   return bytes;
 }
+
+export const APP_BUNDLE_MAGIC = "GHOSTLYAPP1";
+
+/** A z-base32 Ed25519 public key: 52 characters that decode to 32 bytes and encode back to the same text. */
+export function isAppKey(value: unknown): value is string {
+  if (typeof value !== "string" || !/^[ybndrfg8ejkmcpqxot1uwisza345h769]{52}$/.test(value)) return false;
+  const bytes = fromZ32(value);
+  return bytes.length === 32 && toZ32(bytes) === value;
+}
+
+/** A SHA-256 in base64url without padding: 43 characters that decode to 32 bytes and encode back to the same text. */
+export function isAppHash(value: unknown): value is string {
+  if (typeof value !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(value)) return false;
+  return toBase64Url(fromBase64Url(value)) === value;
+}
+
+/** An app reference, `<publisher key>/<name>`. */
+export const APP_NAME = /^[a-z][a-z0-9-]{0,31}$/;
+export function isAppRef(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const slash = value.indexOf("/");
+  return slash === 52 && isAppKey(value.slice(0, 52)) && APP_NAME.test(value.slice(53));
+}
+export function appRef(publisher: string, name: string): string {
+  return `${publisher}/${name}`;
+}
+/** The publisher key of a reference. */
+export function appRefPublisher(ref: string): string {
+  return ref.slice(0, 52);
+}
+
+/**
+ * The publisher fingerprint people see: the first 16 z-base32 characters of the key (80 bits), in four groups.
+ */
+export function appFingerprint(key: string): string {
+  return (key.slice(0, 16).match(/.{1,4}/g) ?? []).join(" ");
+}
+
+/**
+ * Lets the thread go for one turn: what waits (input, drawing, timers, port messages, IndexedDB answers) runs, then the
+ * caller goes on. A message to itself, queued behind the page's other tasks. Never `scheduler.yield()`: in Chromium its
+ * continuation outranks every normal task, so a paced read of 4096 revocations held the page's timers, its apps' broker
+ * ports and IndexedDB for the whole 1.8 s. Never `setTimeout(0)` but as the last resort: from the fifth nested timer on
+ * the browser waits at least 4 ms (HTML's clamp), which made that read take 60% longer than the work, and a hidden tab
+ * runs timers once a second.
+ */
+export function yieldThread(): Promise<void> {
+  if (typeof MessageChannel === "function") {
+    return new Promise((resolve) => {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = () => {
+        channel.port1.close();
+        resolve();
+      };
+      channel.port2.postMessage(null);
+    });
+  }
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+/**
+ * A pause for a loop of short steps: `await pause()` after each step lets the thread go once `sliceMs` of work has
+ * run since the last time, and answers at once otherwise.
+ */
+export function pacer(sliceMs: number): () => Promise<void> | undefined {
+  let since = performance.now();
+  return () => {
+    if (performance.now() - since < sliceMs) return undefined;
+    return yieldThread().then(() => {
+      since = performance.now();
+    });
+  };
+}

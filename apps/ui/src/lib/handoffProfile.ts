@@ -12,7 +12,7 @@ import { listDeviceRecords } from "@ghostly/browser/devices/store";
 import { databaseOfSpace, newSpace, pointProfile, profileOfDatabase, recoverProfilePointer } from "./profiles";
 import { dropWalletStorageOf, keysOfSpace } from "./profileData";
 import { MEDIA_DEVICES_SUFFIX } from "./mediaDevices";
-import { linkedFilesDatabase } from "./apps/webFiles";
+import { linkedFilesDatabase } from "./apps/linkedFilesDb";
 
 /*
  * What the handoff needs of the app (WISP 06 § The handoff): a profile's storage as the app keeps it. The giver reads
