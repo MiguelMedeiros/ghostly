@@ -417,6 +417,48 @@ describe("requests", () => {
     expect(await ask("storage.keys")).toMatchObject({ ok: true });
   });
 
+  it("counts its seconds on a clock the device's time cannot set back: an app at half the rate is never refused or stopped", async () => {
+    let wall = Date.parse("2026-12-12T10:00:00Z"), steady = 1_000;
+    const dateNow = vi.spyOn(Date, "now").mockImplementation(() => wall);
+    const performanceNow = vi.spyOn(performance, "now").mockImplementation(() => steady);
+    try {
+      const host = memoryHost();
+      const posted: Record<string, unknown>[] = [];
+      const stops: AppStopReason[] = [];
+      // No `now`: the clock both clients' brokers count on.
+      const broker = createBroker({
+        host,
+        launch: { ref: REF, digest: "d", version: "1.0.0", title: "Cinema", permissions: ["files"], entry: "<p>app</p>", chat: null },
+        view: { theme: () => "dark", locale: () => "en" },
+        post: (message) => posted.push(message as Record<string, unknown>),
+        stopped: (reason) => stops.push(reason),
+      });
+      broker.load();
+      broker.message({ id: 0, type: "writing", args: [] });
+      broker.load();
+      broker.message({ id: 1, type: "files.pick", args: [] });
+      await vi.waitFor(() => expect(posted.find((p) => p.id === 1)).toMatchObject({ ok: false, error: "cancelled" }));
+      // The device's time set back an hour (a correction from the network, the person's own): seconds go on all the same.
+      wall -= 60 * 60_000;
+      let id = 2;
+      for (let second = 0; second < 12; second++) {
+        steady += 1_001;
+        wall += 1_001;
+        for (let i = 0; i < MINI_APP_LIMITS.requestsPerSecond - 5; i++) broker.message({ id: id++, type: "storage.get", args: ["k"] });
+      }
+      await vi.waitFor(() => expect(posted.filter((p) => typeof p.id === "number" && p.id >= 2)).toHaveLength(id - 2));
+      expect(stops).toEqual([]);
+      expect(posted.filter((p) => p.error === "too-fast")).toEqual([]);
+      // The wait after a cancelled pick ended with its ten seconds, not an hour later.
+      host.nextPick = [{ path: "a.mp4", bytes: new Uint8Array(1) }];
+      broker.message({ id, type: "files.pick", args: [] });
+      await vi.waitFor(() => expect(posted.find((p) => p.id === id)).toMatchObject({ ok: true }));
+    } finally {
+      dateNow.mockRestore();
+      performanceNow.mockRestore();
+    }
+  });
+
   it("context: the version, the chat, the client's theme and language, the name only with its permission", async () => {
     const named = setup({ permissions: ["chat", "name"] });
     named.run();
