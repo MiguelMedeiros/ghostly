@@ -523,6 +523,22 @@ const SECURITY_HEADERS = Object.freeze({
 
 const originShown = origin => (origin === undefined ? '(none)' : JSON.stringify(String(origin).slice(0, 200)))
 
+function stripTrailingSlashes (str) {
+  let end = str.length
+  while (end > 0 && str.charCodeAt(end - 1) === 47) end--
+  return str.slice(0, end)
+}
+
+function upstreamKeyUrl (upstream, key, networkOnly = false) {
+  const bytes = decodeZ32PublicKey(key)
+  if (!bytes) throw new Error('Invalid public key')
+  const safeKey = encodeZ32(bytes)
+  const target = new URL(upstream.url)
+  target.pathname = `${upstream.basePath}/${encodeURIComponent(safeKey)}`
+  if (networkOnly) target.search = '?policy=NetworkOnly'
+  return target.href
+}
+
 export function startRelay ({
   port = 0,
   host = '127.0.0.1',
@@ -535,7 +551,12 @@ export function startRelay ({
   log = () => {},
 } = {}) {
   const limits = { ...DEFAULT_LIMITS, ...customLimits }
-  const upstreamUrls = upstreams.map(u => u.replace(/\/+$/, ''))
+  const upstreamEntries = upstreams.map(u => {
+    const normalized = upstreamOf(u)
+    if (!normalized) throw new Error(`Invalid upstream Pkarr relay URL: ${JSON.stringify(u)}`)
+    const parsed = new URL(normalized)
+    return { url: normalized, basePath: stripTrailingSlashes(parsed.pathname) }
+  })
   const cache = createPacketCache(limits.maxCacheEntries, limits.cacheTtlMs)
   const reqCounts = minuteCounts(limits.requestsPerMinute, limits.trackedIps)
   const connectCounts = minuteCounts(limits.connectsPerMinutePerIp, limits.trackedIps)
@@ -543,8 +564,9 @@ export function startRelay ({
   const upstreamSem = createSemaphore(limits.upstreamConcurrency)
 
   // Per-upstream circuit breaker state.
-  const breakers = upstreamUrls.map(url => ({
+  const breakers = upstreamEntries.map(({ url, basePath }) => ({
     url,
+    basePath,
     failures: 0,
     openUntil: 0,
     halfOpen: false,
@@ -698,9 +720,8 @@ export function startRelay ({
       allOpen = false
       const result = await upstreamSem.run(async () => {
         statsCounters.upstreamFetches++
-        const suffix = networkOnly ? '?policy=NetworkOnly' : ''
         try {
-          let response = await fetchFn(`${b.url}/${key}${suffix}`, {
+          let response = await fetchFn(upstreamKeyUrl(b, key, networkOnly), {
             method: 'GET',
             redirect: 'error',
             cache: 'no-store',
@@ -709,7 +730,7 @@ export function startRelay ({
           // Older Pkarr relays reject ?policy=NetworkOnly with 400; retry plainly once.
           if (networkOnly && response.status === 400) {
             response.body?.cancel().catch(() => {})
-            response = await fetchFn(`${b.url}/${key}`, {
+            response = await fetchFn(upstreamKeyUrl(b, key, false), {
               method: 'GET',
               redirect: 'error',
               cache: 'no-store',
@@ -771,7 +792,7 @@ export function startRelay ({
       attempted++
       await upstreamSem.run(async () => {
         try {
-          const response = await fetchFn(`${b.url}/${key}`, {
+          const response = await fetchFn(upstreamKeyUrl(b, key, false), {
             method: 'PUT',
             headers: { 'Content-Type': 'application/octet-stream' },
             body: payload,
@@ -1620,7 +1641,7 @@ export function upstreamOf (entry) {
   let url
   try { url = new URL(entry) } catch { return null }
   if ((url.protocol !== 'http:' && url.protocol !== 'https:') || !url.host || url.username || url.password || url.search || url.hash) return null
-  return `${url.origin}${url.pathname.replace(/\/+$/, '')}`
+  return `${url.origin}${stripTrailingSlashes(url.pathname)}`
 }
 
 const list = value => (value ?? '').split(',').map(item => item.trim()).filter(Boolean)
