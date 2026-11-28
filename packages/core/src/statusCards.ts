@@ -1,5 +1,5 @@
 import { utf8Encode } from "./bytes";
-import { isAppHash, isAppRef } from "./appStatements";
+import { isAppHash, isAppRef } from "./bytes";
 import { MESSAGE_CLOCK_SKEW_MS } from "./messageTime";
 import { sanitizeDisplayText } from "./text";
 
