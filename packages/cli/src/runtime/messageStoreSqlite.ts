@@ -110,7 +110,7 @@ export interface ChatSummary {
 }
 
 interface RowFlags {
-  ts: number; hasFile: number; hasFrame: number; waitingSend: number; cardDue: number;
+  sortTs: number | null; ts: number; hasFile: number; hasFrame: number; waitingSend: number; cardDue: number;
   undelivered: number; saidAt: number; peerAt: number; mentionAt: number;
 }
 interface SummaryRow {
@@ -164,6 +164,9 @@ function rowFlags(m: StoredMessage): RowFlags {
   const ts = Number.isFinite(m.timestamp) ? m.timestamp : 0;
   const isSaid = !m.event && !m.groupPay;
   return {
+    // IndexedDB's time index keeps ±Infinity at its ends and leaves out a NaN or non-number time: NULL here, and every
+    // time-ordered read (pages, summaries, searches) skips `sort_ts IS NULL` rows as that index does.
+    sortTs: typeof m.timestamp === "number" && !Number.isNaN(m.timestamp) ? m.timestamp : null,
     ts,
     hasFile: m.file !== undefined ? 1 : 0,
     hasFrame: m.frame !== undefined ? 1 : 0,
@@ -226,7 +229,7 @@ export class SqliteMessageStore {
       CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS messages (
         rowid INTEGER PRIMARY KEY, link_id TEXT NOT NULL, scope_id TEXT NOT NULL, id TEXT NOT NULL,
-        sort_ts REAL NOT NULL, sender TEXT, file_id TEXT, payment_id TEXT, wire_id TEXT,
+        sort_ts REAL, sender TEXT, file_id TEXT, payment_id TEXT, wire_id TEXT,
         reply_to TEXT, reply_ref TEXT, card_kind TEXT, frame_t TEXT,
         waiting_send INTEGER NOT NULL DEFAULT 0, card_due INTEGER NOT NULL DEFAULT 0,
         payload BLOB NOT NULL, UNIQUE (link_id, id)
@@ -384,7 +387,7 @@ export class SqliteMessageStore {
     if (this.sealed) return this.sealedMessagePage(lCol, limit, before);
     const want = limit + 1;
     const rows = (before === undefined
-      ? this.stmt("SELECT id, payload FROM messages WHERE link_id = ? ORDER BY sort_ts DESC, id DESC LIMIT ?").all(lCol, want)
+      ? this.stmt("SELECT id, payload FROM messages WHERE link_id = ? AND sort_ts IS NOT NULL ORDER BY sort_ts DESC, id DESC LIMIT ?").all(lCol, want)
       : before.id === undefined
         ? this.stmt("SELECT id, payload FROM messages WHERE link_id = ? AND sort_ts < ? ORDER BY sort_ts DESC, id DESC LIMIT ?").all(lCol, before.timestamp, want)
         : this.stmt("SELECT id, payload FROM messages WHERE link_id = ? AND (sort_ts, id) < (?, ?) ORDER BY sort_ts DESC, id DESC LIMIT ?").all(lCol, before.timestamp, before.id, want)
@@ -776,9 +779,10 @@ export class SqliteMessageStore {
   }
 
   /** Reads lightweight candidate headers without deserializing row payloads until each candidate is inspected. */
-  private readCandidateMeta(rowids: readonly bigint[]): CandidateMeta[] {
+  private readCandidateMeta(rowids: readonly bigint[], timedOnly = false): CandidateMeta[] {
     if (!rowids.length) return [];
-    const sql = `SELECT rowid, link_id, sort_ts, id FROM messages WHERE rowid IN (${Array(rowids.length).fill("?").join(", ")})`;
+    const timed = timedOnly ? "sort_ts IS NOT NULL AND " : "";
+    const sql = `SELECT rowid, link_id, sort_ts, id FROM messages WHERE ${timed}rowid IN (${Array(rowids.length).fill("?").join(", ")})`;
     return (this.stmt(sql).all(...rowids) as unknown as CandidateMeta[]).map((r) => ({
       rowid: r.rowid,
       link_id: r.link_id,
@@ -836,7 +840,7 @@ export class SqliteMessageStore {
     if (globalProbe.length <= FTS_SELECTIVE_CAP) {
       const wanted = new Set(scopes);
       const byScope = new Map<string, CandidateMeta[]>();
-      for (const meta of this.readCandidateMeta(globalProbe.map((r) => r.rowid))) {
+      for (const meta of this.readCandidateMeta(globalProbe.map((r) => r.rowid), true)) {
         if (!wanted.has(meta.link_id)) continue;
         const list = byScope.get(meta.link_id);
         if (list) list.push(meta); else byScope.set(meta.link_id, [meta]);
@@ -849,7 +853,7 @@ export class SqliteMessageStore {
       return stopped && lastInspected ? { messages: matches, nextCursor: lastInspected } : { messages: matches };
     }
 
-    const iterAll = this.stmt("SELECT sort_ts, id, payload FROM messages WHERE link_id = ? ORDER BY sort_ts DESC, id DESC");
+    const iterAll = this.stmt("SELECT sort_ts, id, payload FROM messages WHERE link_id = ? AND sort_ts IS NOT NULL ORDER BY sort_ts DESC, id DESC");
     const iterBefore = this.stmt("SELECT sort_ts, id, payload FROM messages WHERE link_id = ? AND (sort_ts, id) < (?, ?) ORDER BY sort_ts DESC, id DESC");
 
     outer: for (let at = 0; at < scopes.length; at++) {
@@ -858,7 +862,7 @@ export class SqliteMessageStore {
       const sProbe = probeStmt.all(`scope_tok : "${ftsScopeToken(scopeId)}" AND body : ${phrase}`) as { rowid: bigint }[];
       if (!sProbe.length) continue;
       if (sProbe.length <= FTS_SELECTIVE_CAP) {
-        const metas = this.readCandidateMeta(sProbe.map((r) => r.rowid)).filter((m) => m.link_id === scopeId);
+        const metas = this.readCandidateMeta(sProbe.map((r) => r.rowid), true).filter((m) => m.link_id === scopeId);
         if (!inspectMetaList(scopeId, metas, bound)) break;
         continue;
       }
@@ -887,7 +891,7 @@ export class SqliteMessageStore {
       }
       if (switchedToFts) {
         const scopedRows = this.stmt(
-          "SELECT m.rowid, m.link_id, m.sort_ts, m.id FROM messages_fts f JOIN messages m ON m.rowid = f.rowid WHERE messages_fts MATCH ?",
+          "SELECT m.rowid, m.link_id, m.sort_ts, m.id FROM messages_fts f JOIN messages m ON m.rowid = f.rowid WHERE messages_fts MATCH ? AND m.sort_ts IS NOT NULL",
         ).all(`scope_tok : "${ftsScopeToken(scopeId)}" AND body : ${phrase}`) as unknown as CandidateMeta[];
         const metas = scopedRows
           .filter((m) => m.link_id === scopeId)
@@ -911,7 +915,7 @@ export class SqliteMessageStore {
     let stopped = false;
 
     if (!this.sealed) {
-      const iterAll = this.stmt("SELECT sort_ts, id, payload FROM messages WHERE link_id = ? ORDER BY sort_ts DESC, id DESC");
+      const iterAll = this.stmt("SELECT sort_ts, id, payload FROM messages WHERE link_id = ? AND sort_ts IS NOT NULL ORDER BY sort_ts DESC, id DESC");
       const iterBefore = this.stmt("SELECT sort_ts, id, payload FROM messages WHERE link_id = ? AND (sort_ts, id) < (?, ?) ORDER BY sort_ts DESC, id DESC");
       outerUnsealed: for (let at = 0; at < scopes.length; at++) {
         const scopeId = scopes[at]!;
@@ -994,13 +998,13 @@ export class SqliteMessageStore {
 
       const existing = findExisting.get(lCol, iCol) as { rowid: bigint; payload: Uint8Array } | undefined;
       if (!existing) {
-        const res = insertRow.run(lCol, sCol, iCol, flags.ts, senderCol, fileCol, payCol, wireCol, replyCol, replyRefCol, cardCol, frameCol, flags.waitingSend, flags.cardDue, payload);
+        const res = insertRow.run(lCol, sCol, iCol, flags.sortTs,senderCol, fileCol, payCol, wireCol, replyCol, replyRefCol, cardCol, frameCol, flags.waitingSend, flags.cardDue, payload);
         if (!this.sealed) { const body = ftsBodyOf(message); if (body) insertFts.run(res.lastInsertRowid, ftsScopeToken(linkId), body); }
         acc.dCount += 1; acc.dFile += flags.hasFile; acc.dFrame += flags.hasFrame;
         acc.dWaiting += flags.waitingSend; acc.dCardDue += flags.cardDue; acc.dUndelivered += flags.undelivered;
       } else {
         const prev = this.seal.decodeRow(lCol, iCol, existing.payload), prevFlags = rowFlags(prev);
-        updateRow.run(sCol, flags.ts, senderCol, fileCol, payCol, wireCol, replyCol, replyRefCol, cardCol, frameCol, flags.waitingSend, flags.cardDue, payload, existing.rowid);
+        updateRow.run(sCol, flags.sortTs,senderCol, fileCol, payCol, wireCol, replyCol, replyRefCol, cardCol, frameCol, flags.waitingSend, flags.cardDue, payload, existing.rowid);
         if (!this.sealed) {
           const prevBody = ftsBodyOf(prev), nextBody = ftsBodyOf(message);
           if (prevBody !== nextBody) {
@@ -1079,7 +1083,7 @@ export class SqliteMessageStore {
     }
     const need = limit + 1 - collected.length;
     const below = (before === undefined
-      ? this.stmt("SELECT sort_ts, id, payload FROM messages WHERE link_id = ? ORDER BY sort_ts DESC LIMIT ?").all(linkCol, need)
+      ? this.stmt("SELECT sort_ts, id, payload FROM messages WHERE link_id = ? AND sort_ts IS NOT NULL ORDER BY sort_ts DESC LIMIT ?").all(linkCol, need)
       : this.stmt("SELECT sort_ts, id, payload FROM messages WHERE link_id = ? AND sort_ts < ? ORDER BY sort_ts DESC LIMIT ?").all(linkCol, before.timestamp, need)
     ) as { sort_ts: number; id: string; payload: Uint8Array }[];
     if (!below.length) return { messages: collected.slice(0, limit).reverse(), more: false };
