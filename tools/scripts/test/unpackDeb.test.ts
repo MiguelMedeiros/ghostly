@@ -79,9 +79,11 @@ describe("unpack-deb", () => {
     expect(existsSync(`${deb.file}.data.tar.gz`)).toBe(false);
   });
 
+  const asLinuxX64 = `data:text/javascript,${encodeURIComponent('Object.defineProperty(process, "platform", { value: "linux" }); Object.defineProperty(process, "arch", { value: "x64" });')}`;
+
   it("the fetch script ends with status 3, not a crash, when nothing unpacks the package", () => {
     const cache = join(work, "cache");
-    const result = spawnSync(process.execPath, [join(import.meta.dirname, "..", "fetch-compat-desktop.mjs"), "--deb", deb.file, "--tag", "v0.0.0"], {
+    const result = spawnSync(process.execPath, ["--import", asLinuxX64, join(import.meta.dirname, "..", "fetch-compat-desktop.mjs"), "--deb", deb.file, "--tag", "v0.0.0"], {
       env: { ...pathWith("empty-script", []), E2E_COMPAT_CACHE: cache }, encoding: "utf8",
     });
     expect(result.stderr).toMatch(/dpkg-deb: not installed/);
@@ -91,7 +93,7 @@ describe("unpack-deb", () => {
 
   it("the fetch script prints the unpacked app where dpkg-deb is missing", () => {
     const cache = join(work, "cache-tar");
-    const result = spawnSync(process.execPath, [join(import.meta.dirname, "..", "fetch-compat-desktop.mjs"), "--deb", deb.file, "--tag", "v0.0.0"], {
+    const result = spawnSync(process.execPath, ["--import", asLinuxX64, join(import.meta.dirname, "..", "fetch-compat-desktop.mjs"), "--deb", deb.file, "--tag", "v0.0.0"], {
       env: { ...pathWith("tar-script", ["tar", "gzip"]), E2E_COMPAT_CACHE: cache }, encoding: "utf8",
     });
     expect(result.status, result.stderr).toBe(0);

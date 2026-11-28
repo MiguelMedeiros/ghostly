@@ -1,6 +1,6 @@
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { sha256 } from "@noble/hashes/sha2.js";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   COMPANION_AUTH_INIT,
   COMPANION_AUTH_RESP,
@@ -1362,6 +1362,31 @@ describe("companion-sync/1 multi-device convergence, idempotency, compaction, an
     expect(freshPeer.getScopeSnapshot("chat:perf")).toHaveLength(total - 1);
   });
 
+  it("counts a lagging peer's pending items past the log from the cached seq index, not a walk of every item per call", () => {
+    const { desktop, companion, makeRoster } = createFixture();
+    const source = new CompanionSyncEngine({ deviceKey: companion.publicKey, role: "companion", roster: makeRoster(), maxEntriesPerScope: 4_096 });
+    const total = 20_000;
+    for (let i = 1; i <= total; i++) {
+      source.appendDelta({ scope: "chat:perf", itemId: `m-${i}`, revision: 1, kind: "chat.message", timestamp: i, payload: { i } });
+    }
+    // An evicted item deleted: its tombstone is not compacted, so it is still owed.
+    source.appendDelta({ scope: "chat:perf", itemId: "m-10", revision: 2, kind: "chat.delete", timestamp: total + 1, deleted: true, payload: {} });
+    const peer = deviceKeyZ32(desktop.publicKey);
+
+    // The browser engine's state asks this for every companion with every state it sends (`summary`).
+    const walks = vi.spyOn(Map.prototype, "values");
+    try {
+      for (let i = 0; i < 50; i++) expect(source.getPendingCountForPeer(peer)).toBe(total);
+      expect(walks.mock.calls.length).toBeLessThanOrEqual(1);
+    } finally {
+      walks.mockRestore();
+    }
+
+    // A new message moves the log on: the count follows it.
+    source.appendDelta({ scope: "chat:perf", itemId: `m-${total + 1}`, revision: 1, kind: "chat.message", timestamp: total + 2, payload: {} });
+    expect(source.getPendingCountForPeer(peer)).toBe(total + 1);
+  });
+
   it("stays strictly within maxBatchBytes across 128 chat scopes when existing hello cursors grow wider in decimal digits", { timeout: 30_000 }, () => {
     const { desktop, companion, makeRoster } = createFixture();
     const roster = makeRoster();
@@ -2200,12 +2225,21 @@ describe("companion-sync/1 multi-device convergence, idempotency, compaction, an
     expect(laptop.isScopeDropped("group:crew")).toBe(true);
     expect(laptop.isScopeDropped("chat:alice")).toBe(true);
 
-    // Step 4: Re-adding the chat and re-joining the group at a newer revision cleanly allows syncing new items again.
+    // Step 4: A remote `contact.upsert` from a sibling NEVER un-drops a scope this device purged; only local re-join (`undropScope`) does.
     laptop.appendDelta({ scope: "contacts", itemId: "contact:alice", revision: 3, kind: "contact.upsert", timestamp: 300, payload: { chat: "alice", label: "Alice Rejoined" } });
     laptop.appendDelta({ scope: "chat:alice", itemId: "m2", revision: 1, kind: "chat.message", timestamp: 301, payload: { text: "NEW_CHAT" } });
     laptop.appendDelta({ scope: "contacts", itemId: "group:crew", revision: 2, kind: "contact.upsert", timestamp: 300, payload: { group: "crew", name: "Crew" } });
     laptop.appendDelta({ scope: "group:crew", itemId: "gm2", revision: 1, kind: "group.message", timestamp: 302, payload: { text: "NEW_GROUP" } });
 
+    pullOneWay(laptop, piRestored);
+    expect(piRestored.isScopeDropped("chat:alice")).toBe(true);
+    expect(piRestored.isScopeDropped("group:crew")).toBe(true);
+    expect(piRestored.getScopeSnapshot("chat:alice")).toEqual([]);
+    expect(piRestored.getScopeSnapshot("group:crew")).toEqual([]);
+
+    // Once Pi locally re-adds the chat and re-joins the group, catch-up pulls the new items cleanly.
+    expect(piRestored.undropScope("chat:alice")).toBe(true);
+    expect(piRestored.undropScope("group:crew")).toBe(true);
     pullOneWay(laptop, piRestored);
     expect(piRestored.getScopeSnapshot("chat:alice").map((r) => r.payload.text)).toEqual(["NEW_CHAT"]);
     expect(piRestored.getScopeSnapshot("group:crew").map((r) => r.payload.text)).toEqual(["NEW_GROUP"]);

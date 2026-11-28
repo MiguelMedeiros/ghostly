@@ -180,6 +180,15 @@
     "numberAssignment": "defined"
   },
   {
+    "oldId": "none",
+    "id": "208",
+    "oldFile": "208-pls-escrow.md",
+    "file": "208-pls-escrow.md",
+    "kind": "Adapter",
+    "displayNumber": "208",
+    "numberAssignment": "defined"
+  },
+  {
     "oldId": "09",
     "id": "300",
     "oldFile": "09-peer-proofs.md",
@@ -438,6 +447,15 @@
     "file": "602-group-calls.md",
     "kind": "Profile",
     "displayNumber": "602",
+    "numberAssignment": "defined"
+  },
+  {
+    "oldId": "none",
+    "id": "603",
+    "oldFile": "603-p2p-group-calls.md",
+    "file": "603-p2p-group-calls.md",
+    "kind": "Profile",
+    "displayNumber": "603",
     "numberAssignment": "defined"
   },
   {

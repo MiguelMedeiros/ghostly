@@ -426,6 +426,8 @@ export class LinkSession {
     return this.publishing !== null || this.firstPublishTimer !== null || Date.now() - this.lastPublishedAt < withinMs;
   }
   private discoveryErrors: Partial<Record<"publish" | "read", string>> = {};
+  /** When the device's network last came back (`networkBack`): a read or publication started before failed for want of it. */
+  private networkBackAt = -Infinity;
   /** The last read was not answered by the network: it failed, or the transport handed back a copy it kept (`discoveryRecovered`). */
   private readMissed = false;
   private unsubscribe: (() => void) | null = null;
@@ -737,6 +739,22 @@ export class LinkSession {
   }
 
   /**
+   * The device's network came back: a read or publication error from while it was away says nothing now. It goes at
+   * once, a pending publication is sent now, and an in-flight read from before is followed by a fresh one.
+   */
+  networkBack(): void {
+    this.networkBackAt = Date.now();
+    const hadPublish = !!this.discoveryErrors.publish;
+    if (this.discoveryErrors.read || hadPublish) {
+      this.discoveryErrors = {};
+      this.events.onDiscoveryError?.(null);
+    }
+    if (!this.running) return;
+    if (hadPublish || this.publishRetryTimer) void this.publish().catch(() => {});
+    if (this.polling) this.pollAgain = true;
+  }
+
+  /**
    * The peer's packet is at hand now (a member of the group carried it, `CarriedTransport`): read it. A read under way
    * may be past the point where it would see it, so another follows that one at once rather than at the pace's wait.
    */
@@ -834,17 +852,20 @@ export class LinkSession {
     if (this.publishRetryTimer) clearTimeout(this.publishRetryTimer);
     this.publishRetryTimer = null;
     this.publishing = (async () => {
+      let attemptStarted = Date.now();
       try {
         do {
           this.publishAgain = false;
+          attemptStarted = Date.now();
           await this.publishOnce(this.running, this.upkeepOnly);
         } while (this.publishAgain && this.running);
       } catch (error) {
         // A signal that is not published is a call that never rings: try again. Held back by the relays' request
         // budget, it goes as soon as the budget frees a request, and nothing is wrong meanwhile.
         if (this.running) {
-          if (!isDiscoveryBudgetError(error)) this.discoveryResult("publish", error);
-          this.publishRetryTimer = setTimeout(() => void this.publish(true).catch(() => {}), this.retryDelay(error));
+          const beforeNetworkBack = attemptStarted < Math.min(this.networkBackAt, Date.now());
+          if (!isDiscoveryBudgetError(error) && !beforeNetworkBack) this.discoveryResult("publish", error);
+          this.publishRetryTimer = setTimeout(() => void this.publish(true).catch(() => {}), beforeNetworkBack ? 0 : this.retryDelay(error));
         }
         throw error;
       } finally {
@@ -981,6 +1002,8 @@ export class LinkSession {
       const packet = await this.transport.resolve(this.peerPubKeyZ32, { background, urgent: pace === "fast", ...(signal && { signal }), ...(watch && { watch }), ...(departed && { departed }), ...(awaited && { awaited }), ...(resume && { resume }) }, false)
         .catch((error: unknown) => { if (!(error instanceof RelaysFailedError)) throw error; unread = error; return error.kept; });
       if (!this.running) return;
+      const beforeNetworkBack = started < Math.min(this.networkBackAt, Date.now());
+      if (unread && beforeNetworkBack) { unread = undefined; this.pollAgain = true; }
       this.discoveryResult("read", unread);
       const ms = Date.now() - started;
       const wasOnline = this.presence.online, wasSeen = this.presence.lastPacketAt;
@@ -1076,7 +1099,9 @@ export class LinkSession {
       if (this.running) {
         traceLink(this.identity.pubKeyZ32, "poll", { ms: Date.now() - started, error: String(error) });
         // A read the relays' request budget held back (nothing known yet to answer from) is a wait: the next poll reads.
-        if (isDiscoveryBudgetError(error)) heldBackMs = error.retryInMs; else {
+        if (isDiscoveryBudgetError(error)) heldBackMs = error.retryInMs;
+        else if (started < Math.min(this.networkBackAt, Date.now())) this.pollAgain = true;
+        else {
           this.discoveryResult("read", error);
           this.events.onStatus?.("error");
         }

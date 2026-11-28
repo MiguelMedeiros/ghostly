@@ -47,7 +47,7 @@ import {
   type PkarrTransport,
   type Signer,
 } from "@ghostly/core";
-import type { EngineState, GroupView, LinkView, Settings, StoredMessage } from "@ghostly/browser/shared/types";
+import type { EngineState, GroupView, LinkView, PinView, Settings, StoredMessage, StoredPin } from "@ghostly/browser/shared/types";
 import { bool, callGone, list, num, onlyKeys, str, type Method } from "./apiKit";
 import { CliError, shownValue } from "./errors";
 import type { EventHub, GhostlyEvent } from "./events";
@@ -55,6 +55,7 @@ import type { Runtime } from "./runtime/engine";
 
 const COMPANION_FILE = "companion.json";
 const DEFAULT_SAVE_DEBOUNCE_MS = 250;
+const SEED_PAGE_LIMIT = 50;
 /** Bounded below GhostLink's 60 KiB control frame ceiling once base64url-encoded inside `companion-frame`. */
 const LINK_MAX_BATCH_BYTES = 32_768;
 const LINK_MAX_BATCH_ITEMS = 64;
@@ -117,7 +118,9 @@ function wireScopesFor(scopes?: readonly CompanionScope[]): CompanionScope[] | u
 export interface CompanionHostEngine {
   getState(): EngineState;
   getSettings(): Settings;
-  messagePage(params: { linkId: string; limit: number }): Promise<{ messages: readonly StoredMessage[]; more: boolean }>;
+  messagePage(params: { linkId: string; limit: number; before?: string | number }): Promise<{ messages: readonly StoredMessage[]; more: boolean }>;
+  getMessage?(linkId: string, id: string): Promise<StoredMessage | undefined>;
+  groups?: { pinShown(groupId: string): StoredPin | undefined };
 }
 
 export interface CompanionHost {
@@ -267,7 +270,11 @@ export class CompanionManager {
   private readonly syncWaiters = new Set<() => void>();
   private readonly unsubscribes: (() => void)[] = [];
   private contactShapes = new Map<string, string>();
+  /** Each chat view's shape as `captureStateDeltas` last walked it. */
+  private readonly linkShapes = new WeakMap<LinkView, string>();
   private groupShapes = new Map<string, string>();
+  private groupPinShapes = new Map<string, string>();
+  private chatPinShapes = new Map<string, string>();
   private settingShapes = new Map<string, string>();
   private fallbackTransport: PkarrTransport | null = null;
   private dirty = false;
@@ -296,10 +303,83 @@ export class CompanionManager {
     );
   }
 
-  /** Starts live P2P device links when running in daemon mode and companion sync is enabled. */
-  startLive(): void {
-    if (!this.host.live || this.loadError || !this.enabled || !this.initialized) return;
+  /** Reconciles stored scopes with the profile store and starts live P2P device links in daemon mode. */
+  async startLive(): Promise<void> {
+    if (!this.host.live || this.loadError || !this.initialized) return;
+    this.seedDroppedShapesFromState(this.host.engine.getState());
+    this.seedSiblingRecordShapes(this.host.engine.getState());
+    if (this.enabled) {
+      await this.seedFromCurrentEngine();
+    } else {
+      await this.reconcileStoredScopes(this.host.engine.getState());
+    }
+    if (this.dirty) await this.flush();
+    if (!this.enabled || this.closed) return;
     this.reconcilePeerLinks();
+  }
+
+  /**
+   * Records current shapes for pre-existing links and groups whose companion scopes are already dropped or tombstoned,
+   * so daemon restarts or sync/close passes do not treat remotely purged scopes as newly re-added locally.
+   */
+  private seedDroppedShapesFromState(state: EngineState): void {
+    if (!this.engine) return;
+    for (const link of state.links) {
+      if (this.contactShapes.has(link.id)) continue;
+      const chatScope = `chat:${link.id}`;
+      const itemId = safeItemId(`contact:${link.id}`);
+      if (
+        (isCompanionScope(chatScope) && this.engine.isScopeDropped(chatScope)) ||
+        this.engine.hasTombstone("contacts", itemId)
+      ) {
+        this.contactShapes.set(link.id, this.contactShapeOf(link));
+      }
+    }
+    for (const group of state.groups) {
+      if (this.groupShapes.has(group.id)) continue;
+      const groupScope = `group:${group.id}`;
+      const groupRefId = safeItemId(`group:${group.id}`);
+      if (
+        (isCompanionScope(groupScope) && this.engine.isScopeDropped(groupScope)) ||
+        this.engine.hasTombstone("contacts", groupRefId)
+      ) {
+        this.groupShapes.set(group.id, this.groupShapeOf(group));
+      }
+    }
+  }
+
+  /**
+   * Records as already captured what a sibling's newer record holds over: this device's contacts, group meta and safe
+   * settings it has not taken in. The CLI never applies a sibling's contact, group or setting change to its own engine,
+   * so after a start these always differ from the stored record, and writing them again would put this device's older
+   * value back over the sibling's newer one on every device. Settings this device wrote last are known by their value,
+   * so a change made while nothing captured still goes out. Only fills what is not known yet.
+   */
+  private seedSiblingRecordShapes(state: EngineState): void {
+    if (!this.engine || !this.signer) return;
+    const ownId = deviceKeyZ32(this.signer.publicKey);
+    for (const link of state.links) {
+      if (this.contactShapes.has(link.id)) continue;
+      const item = this.engine.getItem("contacts", safeItemId(`contact:${link.id}`));
+      if (item && !item.deleted && item.authorDevice !== ownId) this.contactShapes.set(link.id, this.contactShapeOf(link));
+    }
+    for (const group of state.groups) {
+      if (this.groupShapes.has(group.id)) continue;
+      const scope = `group:${group.id}`;
+      if (!isCompanionScope(scope)) continue;
+      const meta = this.engine.getItem(scope, "meta");
+      if (meta && !meta.deleted && meta.authorDevice !== ownId) this.groupShapes.set(group.id, this.groupShapeOf(group));
+    }
+    for (const key of SAFE_SETTING_KEYS) {
+      if (this.settingShapes.has(key)) continue;
+      const item = this.engine.getItem("settings", key);
+      if (!item || item.deleted) continue;
+      if (item.authorDevice === ownId) {
+        this.settingShapes.set(key, JSON.stringify(item.payload.value));
+      } else if (state.settings[key] !== undefined) {
+        this.settingShapes.set(key, JSON.stringify(state.settings[key]));
+      }
+    }
   }
 
   private failLoad(code: string, message: string): void {
@@ -459,10 +539,10 @@ export class CompanionManager {
       }
     }
     this.groupShapes.clear();
-    for (const [scope, items] of Object.entries(engine.getAllSnapshots())) {
+    for (const scope of engine.listScopes()) {
       if (!scope.startsWith("group:")) continue;
-      const meta = items.find((it) => it.itemId === "meta" && it.authorDevice === ownId);
-      if (meta) {
+      const meta = engine.getItem(scope, "meta");
+      if (meta && meta.authorDevice === ownId) {
         const name = typeof meta.payload.name === "string" ? meta.payload.name : "";
         const status = typeof meta.payload.status === "string" ? meta.payload.status : "";
         const memberCount = typeof meta.payload.memberCount === "number" ? meta.payload.memberCount : 0;
@@ -480,6 +560,8 @@ export class CompanionManager {
     this.loadError = null;
     // Keep deviceSeed for future saves without exposing it outside this module.
     this.deviceSeedB64 = parsed.deviceSeed.trim();
+    this.seedDroppedShapesFromState(this.host.engine.getState());
+    this.seedSiblingRecordShapes(this.host.engine.getState());
   }
 
   private deviceSeedB64: string | null = null;
@@ -561,19 +643,11 @@ export class CompanionManager {
   }
 
   private bufferedDeltaCount(): number {
-    if (!this.engine) return 0;
-    const snap = this.engine.exportSnapshot();
-    let total = 0;
-    for (const scope of Object.values(snap.scopes)) total += scope.log.length;
-    return total;
+    return this.engine ? this.engine.getBufferedLogCount() : 0;
   }
 
   private scopeCounts(): Record<string, number> {
-    if (!this.engine) return {};
-    const all = this.engine.getAllSnapshots();
-    const out: Record<string, number> = {};
-    for (const [scope, items] of Object.entries(all)) out[scope] = items.length;
-    return out;
+    return this.engine ? this.engine.getLiveItemCounts() : {};
   }
 
   status(options: { showSecret?: boolean } = {}): CompanionStatusView {
@@ -670,12 +744,14 @@ export class CompanionManager {
     const peerById = new Map<string, PersistedPeerDevice>();
     for (const p of this.peers) peerById.set(deviceKeyZ32(fromBase64Url(p.key)), { ...p });
 
+    // Changed on a copy, kept only once every check below passed: a refused line revokes or re-enrolls nothing.
+    const revokedIds = new Set(this.revokedIds);
     const newlyRevoked: string[] = [];
     for (const rawRevoke of options.revoke ?? []) {
       const targetId = this.resolvePeerTarget(rawRevoke, peerById);
       if (targetId === ownId) throw new CliError("bad_request", "Cannot revoke this profile's own companion device key");
       peerById.delete(targetId);
-      this.revokedIds.add(targetId);
+      revokedIds.add(targetId);
       newlyRevoked.push(targetId);
     }
 
@@ -685,7 +761,7 @@ export class CompanionManager {
         throw new CliError("bad_request", "Cannot enroll this profile's own companion device key");
       }
       const peerId = deviceKeyZ32(parsed.key);
-      this.revokedIds.delete(peerId);
+      revokedIds.delete(peerId);
       peerById.set(peerId, {
         key: toBase64Url(parsed.key),
         role: parsed.role,
@@ -711,6 +787,7 @@ export class CompanionManager {
     const roleChanged = nextRole !== this.role;
     this.role = nextRole;
     this.peers = updatedPeers;
+    this.revokedIds = revokedIds;
     roster.rotateDeviceSet(secretToUse, activeEntries);
     secretToUse.fill(0);
     for (const revId of this.revokedIds) roster.revokeDevice(revId);
@@ -801,6 +878,14 @@ export class CompanionManager {
         devices: [],
         ...(validatedScopes ? { records: {} } : {}),
       };
+    }
+
+    if (!this.host.live || typeof this.host.engine.getMessage === "function") {
+      if (this.enabled) {
+        await this.seedFromCurrentEngine();
+      } else {
+        await this.reconcileStoredScopes(this.host.engine.getState());
+      }
     }
 
     const peerMap = new Map(this.peers.map((p) => [deviceKeyZ32(fromBase64Url(p.key)), p]));
@@ -1215,19 +1300,25 @@ export class CompanionManager {
       }
       const msgKind = res.value.message.type;
       if (msgKind === "sync.delta") {
+        let droppedAny = false;
         for (const item of res.value.message.items) {
           if (item.scope !== "contacts") continue;
           if (typeof item.payload.chat === "string") {
             const chatScope = `chat:${item.payload.chat}`;
             if (isCompanionScope(chatScope) && this.engine.isScopeDropped(chatScope)) {
               this.purgeScope(chatScope);
+              droppedAny = true;
             }
           } else if (typeof item.payload.group === "string") {
             const groupScope = `group:${item.payload.group}`;
             if (isCompanionScope(groupScope) && this.engine.isScopeDropped(groupScope)) {
               this.purgeScope(groupScope);
+              droppedAny = true;
             }
           }
+        }
+        if (droppedAny) {
+          this.seedDroppedShapesFromState(this.host.engine.getState());
         }
       }
 
@@ -1328,9 +1419,19 @@ export class CompanionManager {
 
   async close(): Promise<void> {
     if (this.closed) return;
-    if (!this.loadError && this.enabled && this.engine) {
-      if (this.captureStateDeltas(this.host.engine.getState(), false)) {
-        this.scheduleSave();
+    if (!this.loadError && this.initialized && this.engine) {
+      if (this.host.live && typeof this.host.engine.getMessage === "function") {
+        if (this.enabled) {
+          await this.seedFromCurrentEngine();
+        } else {
+          await this.reconcileStoredScopes(this.host.engine.getState());
+        }
+      } else {
+        const state = this.host.engine.getState();
+        const changed = this.enabled
+          ? this.captureStateDeltas(state, false)
+          : this.purgeRemovedStateScopes(state, false);
+        if (changed) this.scheduleSave();
       }
     }
     this.closed = true;
@@ -1342,48 +1443,493 @@ export class CompanionManager {
     this.notifySyncWaiters();
   }
 
+  /**
+   * Records a deletion tombstone (`deleted: true`, empty payload `{}`) for `messageId` in `rawScope` (`chat:<id>` or
+   * `group:<id>`), along with any reaction or pin item referencing it. Also updates an existing stored item while
+   * companion mode is disabled so deleted message text never remains in `companion.json`.
+   */
+  noteMessageDeleted(rawScope: string, messageId: string, at?: number): boolean {
+    if (this.loadError || !this.initialized || !this.engine || !isCompanionScope(rawScope)) return false;
+    const isGroup = rawScope.startsWith("group:");
+    if (!isGroup && !rawScope.startsWith("chat:")) return false;
+    if (this.engine.isScopeDropped(rawScope)) return false;
+
+    const itemId = safeItemId(messageId);
+    const timestamp = Math.max(0, Math.floor(at ?? this.now()));
+    const existing = this.engine.getItem(rawScope, itemId);
+    let changed = false;
+
+    if (existing !== undefined || (this.enabled && !this.engine.hasTombstone(rawScope, itemId))) {
+      const ts = existing ? Math.max(timestamp, existing.timestamp) : timestamp;
+      if (
+        this.appendWhenLoaded(
+          {
+            scope: rawScope,
+            itemId,
+            revision: this.nextRevision(rawScope, itemId),
+            kind: isGroup ? "group.delete" : "chat.delete",
+            timestamp: ts,
+            deleted: true,
+            payload: {},
+          },
+          false,
+        )
+      ) {
+        changed = true;
+      }
+    }
+
+    for (const rel of this.engine.getScopeSnapshot(rawScope)) {
+      const isPinRef =
+        (rel.kind === "chat.pin" || (rel.kind === "group.meta" && rel.itemId === "pin")) &&
+        (rel.payload.messageId === messageId || rel.payload.ref === messageId);
+      if (
+        ((rel.kind === "chat.reaction" || rel.kind === "group.reaction") && rel.payload.messageId === messageId) ||
+        isPinRef
+      ) {
+        if (
+          this.appendWhenLoaded(
+            {
+              scope: rawScope,
+              itemId: rel.itemId,
+              revision: this.nextRevision(rawScope, rel.itemId),
+              kind: rel.kind,
+              timestamp: Math.max(timestamp, rel.timestamp),
+              deleted: true,
+              payload:
+                (rel.kind === "chat.reaction" || rel.kind === "group.reaction") && typeof rel.payload.by === "string"
+                  ? { messageId, by: rel.payload.by, emoji: "" }
+                  : {},
+            },
+            false,
+          )
+        ) {
+          changed = true;
+        }
+      }
+    }
+
+    if (changed) {
+      this.scheduleSave();
+      if (this.enabled) this.pushToConnectedPeers([rawScope]);
+    }
+    return changed;
+  }
+
+  /**
+   * Supersedes or records a message row from the profile store (`chat:<id>` or `group:<id>`). When companion mode is
+   * disabled, updates only items already held in `companion.json` (such as an edit replacing earlier text).
+   */
+  noteStoredMessage(rawScope: string, msg: StoredMessage): boolean {
+    if (this.loadError || !this.initialized || !this.engine || !isCompanionScope(rawScope)) return false;
+    const isGroup = rawScope.startsWith("group:");
+    if (!isGroup && !rawScope.startsWith("chat:")) return false;
+    if (this.engine.isScopeDropped(rawScope)) return false;
+    if (isGroup ? Boolean(msg.paymentId || msg.groupPay || msg.event) : Boolean(msg.paymentId || msg.joinLine)) return false;
+
+    const itemId = safeItemId(msg.id);
+    const existing = this.engine.getItem(rawScope, itemId);
+    if (!this.enabled && !existing) return false;
+
+    const edits = msg.edit?.seq ?? 0;
+    const prevEdits = typeof existing?.payload.edits === "number" ? existing.payload.edits : 0;
+    if (existing && existing.payload.text === msg.text && edits <= prevEdits) return false;
+
+    const payload = isGroup ? this.storedGroupPayload(msg) : this.storedChatPayload(msg);
+    const kind = msg.edit ? (isGroup ? "group.edit" : "chat.edit") : (isGroup ? "group.message" : "chat.message");
+    if (
+      !this.appendWhenLoaded(
+        {
+          scope: rawScope,
+          itemId,
+          revision: this.nextRevision(rawScope, itemId, 1 + edits),
+          kind,
+          timestamp: Math.max(0, Math.floor(msg.timestamp), existing?.timestamp ?? 0),
+          payload,
+        },
+        true,
+      )
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  /** Reconciles `companion.json` against the profile store and flushes any pending write before returning. */
+  async reconcileAndFlush(): Promise<void> {
+    if (!this.loadError && this.initialized && this.engine) {
+      if (this.enabled) {
+        await this.seedFromCurrentEngine();
+      } else {
+        await this.reconcileStoredScopes(this.host.engine.getState());
+      }
+    }
+    await this.flush();
+  }
+
   // ---------- baseline & live event capture ----------
 
+  private async collectScopeMessages(linkId: string): Promise<{ messages: StoredMessage[]; complete: boolean }> {
+    const pages: (readonly StoredMessage[])[] = [];
+    const seenCursors = new Set<string>();
+    let total = 0;
+    let before: string | undefined;
+    let complete = false;
+
+    while (total < COMPANION_SYNC_LIMITS.defaultMaxEntriesPerScope) {
+      const remaining = COMPANION_SYNC_LIMITS.defaultMaxEntriesPerScope - total;
+      const limit = Math.min(SEED_PAGE_LIMIT, remaining);
+      const page = await this.host.engine
+        .messagePage({ linkId, limit, ...(before !== undefined ? { before } : {}) })
+        .catch(() => ({ messages: [] as StoredMessage[], more: false }));
+      if (page.messages.length === 0) {
+        complete = true;
+        break;
+      }
+      const oldestId = page.messages[0]!.id;
+      if (seenCursors.has(oldestId)) {
+        complete = !page.more;
+        break;
+      }
+      seenCursors.add(oldestId);
+      pages.push(page.messages);
+      total += page.messages.length;
+      if (!page.more) {
+        complete = true;
+        break;
+      }
+      before = oldestId;
+    }
+
+    if (pages.length === 0) return { messages: [], complete };
+    if (pages.length === 1) return { messages: [...pages[0]!], complete };
+    const chronological: StoredMessage[] = [];
+    for (let i = pages.length - 1; i >= 0; i--) {
+      for (const msg of pages[i]!) chronological.push(msg);
+    }
+    return { messages: chronological, complete };
+  }
+
+  private seedMessageAndReactions(scope: CompanionScope, msg: StoredMessage, isGroup: boolean): boolean {
+    if (!this.engine) return false;
+    if (isGroup ? Boolean(msg.paymentId || msg.groupPay || msg.event) : Boolean(msg.paymentId || msg.joinLine)) {
+      return false;
+    }
+    let changed = false;
+    const itemId = safeItemId(msg.id);
+    if (!this.engine.getItem(scope, itemId) && !this.engine.hasTombstone(scope, itemId)) {
+      if (
+        this.appendSafe(
+          {
+            scope,
+            itemId,
+            revision: this.nextRevision(scope, itemId, 1 + (msg.edit?.seq ?? 0)),
+            kind: msg.edit ? (isGroup ? "group.edit" : "chat.edit") : (isGroup ? "group.message" : "chat.message"),
+            timestamp: Math.max(0, Math.floor(msg.timestamp)),
+            payload: isGroup ? this.storedGroupPayload(msg) : this.storedChatPayload(msg),
+          },
+          false,
+        )
+      ) {
+        changed = true;
+      }
+    }
+
+    if (msg.reactions) {
+      const ownId = this.ownDeviceId;
+      const rxKind = isGroup ? "group.reaction" : "chat.reaction";
+      for (const [by, rx] of Object.entries(msg.reactions)) {
+        if (!by || !rx || typeof rx !== "object") continue;
+        const rxItemId = safeItemId(`rx:${msg.id}:${by}`);
+        const curRx = this.engine.getItem(scope, rxItemId);
+        const curRev = this.engine.getItemRevision(scope, rxItemId);
+        const minRev = Math.max(1, Math.floor(typeof rx.n === "number" ? rx.n : 1));
+        const rxTs = Math.max(
+          0,
+          Math.floor(typeof rx.at === "number" ? rx.at : msg.timestamp),
+          curRx?.timestamp ?? 0,
+        );
+        if (!rx.e) {
+          if (
+            curRx &&
+            (minRev > curRev || (ownId !== null && curRx.authorDevice === ownId)) &&
+            this.appendSafe(
+              {
+                scope,
+                itemId: rxItemId,
+                revision: this.nextRevision(scope, rxItemId, minRev),
+                kind: rxKind,
+                timestamp: rxTs,
+                deleted: true,
+                payload: { messageId: msg.id, by, emoji: "" },
+              },
+              false,
+            )
+          ) {
+            changed = true;
+          }
+          continue;
+        }
+        if (curRx && curRx.payload.emoji === rx.e) continue;
+        if (curRev >= minRev && (!curRx || curRx.authorDevice !== ownId)) continue;
+        if (
+          this.appendSafe(
+            {
+              scope,
+              itemId: rxItemId,
+              revision: this.nextRevision(scope, rxItemId, minRev),
+              kind: rxKind,
+              timestamp: rxTs,
+              payload: {
+                messageId: msg.id,
+                by,
+                emoji: rx.e,
+              },
+            },
+            false,
+          )
+        ) {
+          changed = true;
+        }
+      }
+    }
+
+    return changed;
+  }
+
   private async seedFromCurrentEngine(): Promise<void> {
-    if (!this.enabled || !this.engine) return;
+    if (this.loadError || !this.enabled || !this.engine) return;
     const current = this.host.engine.getState();
-    this.captureStateDeltas(current, false);
+    let changed = this.captureStateDeltas(current, false);
     for (const link of current.links) {
       const scope = `chat:${link.id}`;
-      if (!isCompanionScope(scope)) continue;
-      const page = await this.host.engine.messagePage({ linkId: link.id, limit: 50 }).catch(() => ({ messages: [] as StoredMessage[], more: false }));
-      for (const msg of page.messages) {
-        if (msg.paymentId || msg.joinLine) continue;
-        const itemId = safeItemId(msg.id);
-        if (this.engine.getItem(scope, itemId)) continue;
-        this.appendSafe({
-          scope,
-          itemId,
-          revision: this.nextRevision(scope, itemId, 1 + (msg.edit?.seq ?? 0)),
-          kind: msg.edit ? "chat.edit" : "chat.message",
-          timestamp: Math.max(0, Math.floor(msg.timestamp)),
-          payload: this.storedChatPayload(msg),
-        }, false);
+      if (!isCompanionScope(scope) || this.engine.isScopeDropped(scope)) continue;
+      const collected = await this.collectScopeMessages(link.id);
+      if (await this.reconcileScopeItems(link.id, scope, false, { messages: collected.messages, more: !collected.complete })) {
+        changed = true;
+      }
+      for (const msg of collected.messages) {
+        if (this.seedMessageAndReactions(scope, msg, false)) changed = true;
       }
     }
     for (const group of current.groups) {
       const scope = `group:${group.id}`;
-      if (!isCompanionScope(scope)) continue;
-      const page = await this.host.engine.messagePage({ linkId: `group:${group.id}`, limit: 50 }).catch(() => ({ messages: [] as StoredMessage[], more: false }));
-      for (const msg of page.messages) {
-        if (msg.paymentId || msg.groupPay || msg.event) continue;
-        const itemId = safeItemId(msg.id);
-        if (this.engine.getItem(scope, itemId)) continue;
-        this.appendSafe({
-          scope,
-          itemId,
-          revision: this.nextRevision(scope, itemId, 1 + (msg.edit?.seq ?? 0)),
-          kind: msg.edit ? "group.edit" : "group.message",
-          timestamp: Math.max(0, Math.floor(msg.timestamp)),
-          payload: this.storedGroupPayload(msg),
-        }, false);
+      if (!isCompanionScope(scope) || this.engine.isScopeDropped(scope)) continue;
+      const linkId = `group:${group.id}`;
+      const collected = await this.collectScopeMessages(linkId);
+      if (await this.reconcileScopeItems(linkId, scope, true, { messages: collected.messages, more: !collected.complete })) {
+        changed = true;
+      }
+      for (const msg of collected.messages) {
+        if (this.seedMessageAndReactions(scope, msg, true)) changed = true;
       }
     }
+    if (changed) {
+      this.scheduleSave();
+      if (this.enabled) this.pushToConnectedPeers();
+    }
+  }
+
+  private async reconcileStoredScopes(current: EngineState): Promise<void> {
+    if (this.loadError || !this.initialized || !this.engine) return;
+    const hasGetMessage = typeof this.host.engine.getMessage === "function";
+    let changed = this.purgeRemovedStateScopes(current, false);
+    for (const link of current.links) {
+      const scope = `chat:${link.id}`;
+      if (!isCompanionScope(scope) || this.engine.isScopeDropped(scope) || !this.engine.hasLiveItems(scope)) continue;
+      const collected = hasGetMessage ? undefined : await this.collectScopeMessages(link.id);
+      const page = collected ? { messages: collected.messages, more: !collected.complete } : undefined;
+      if (await this.reconcileScopeItems(link.id, scope, false, page)) changed = true;
+    }
+    for (const group of current.groups) {
+      const scope = `group:${group.id}`;
+      if (!isCompanionScope(scope) || this.engine.isScopeDropped(scope)) continue;
+      if (!this.engine.hasLiveItems(scope, "meta")) continue;
+      const linkId = `group:${group.id}`;
+      const collected = hasGetMessage ? undefined : await this.collectScopeMessages(linkId);
+      const page = collected ? { messages: collected.messages, more: !collected.complete } : undefined;
+      if (await this.reconcileScopeItems(linkId, scope, true, page)) changed = true;
+    }
+    if (changed) {
+      this.scheduleSave();
+      if (this.enabled) this.pushToConnectedPeers();
+    }
+  }
+
+  private async reconcileScopeItems(
+    linkId: string,
+    scope: CompanionScope,
+    isGroup: boolean,
+    page?: { messages: readonly StoredMessage[]; more: boolean },
+  ): Promise<boolean> {
+    if (!this.engine) return false;
+    const getMsg = this.host.engine.getMessage?.bind(this.host.engine);
+    if (!getMsg && !page) return false;
+
+    const existingItems = this.engine.getScopeSnapshot(scope);
+    if (existingItems.length === 0) return false;
+
+    const byId = new Map<string, StoredMessage | null>();
+    if (page) {
+      for (const m of page.messages) byId.set(m.id, m);
+    }
+
+    const lookup = async (msgId: string): Promise<StoredMessage | undefined> => {
+      if (byId.has(msgId)) return byId.get(msgId) ?? undefined;
+      if (page && !page.more) {
+        byId.set(msgId, null);
+        return undefined;
+      }
+      if (!getMsg) return undefined;
+      const row = await getMsg(linkId, msgId).catch(() => undefined);
+      byId.set(msgId, row ?? null);
+      return row;
+    };
+
+    const ownId = this.ownDeviceId;
+    let changed = false;
+    for (const existing of existingItems) {
+      const isOwnItem = ownId !== null && existing.authorDevice === ownId;
+      if (
+        existing.kind === "chat.message" ||
+        existing.kind === "chat.edit" ||
+        existing.kind === "group.message" ||
+        existing.kind === "group.edit"
+      ) {
+        const msgId = typeof existing.payload.id === "string" ? existing.payload.id : existing.itemId;
+        const stored = await lookup(msgId);
+        if (!stored) {
+          if (!isOwnItem) continue;
+          if (
+            this.appendWhenLoaded(
+              {
+                scope,
+                itemId: existing.itemId,
+                revision: this.nextRevision(scope, existing.itemId),
+                kind: isGroup ? "group.delete" : "chat.delete",
+                timestamp: Math.max(this.now(), existing.timestamp),
+                deleted: true,
+                payload: {},
+              },
+              false,
+            )
+          ) {
+            changed = true;
+          }
+          continue;
+        }
+        const excluded = isGroup
+          ? Boolean(stored.paymentId || stored.groupPay || stored.event)
+          : Boolean(stored.paymentId || stored.joinLine);
+        if (excluded) {
+          if (
+            this.appendWhenLoaded(
+              {
+                scope,
+                itemId: existing.itemId,
+                revision: this.nextRevision(scope, existing.itemId),
+                kind: isGroup ? "group.delete" : "chat.delete",
+                timestamp: Math.max(this.now(), existing.timestamp),
+                deleted: true,
+                payload: {},
+              },
+              false,
+            )
+          ) {
+            changed = true;
+          }
+          continue;
+        }
+        const storedEdits = stored.edit?.seq ?? 0;
+        const prevEdits = typeof existing.payload.edits === "number" ? existing.payload.edits : 0;
+        if (storedEdits > prevEdits || (storedEdits === prevEdits && isOwnItem && stored.text !== existing.payload.text)) {
+          if (
+            this.appendWhenLoaded(
+              {
+                scope,
+                itemId: existing.itemId,
+                revision: this.nextRevision(scope, existing.itemId, 1 + storedEdits),
+                kind: stored.edit ? (isGroup ? "group.edit" : "chat.edit") : (isGroup ? "group.message" : "chat.message"),
+                timestamp: Math.max(0, Math.floor(stored.timestamp), existing.timestamp),
+                payload: isGroup ? this.storedGroupPayload(stored) : this.storedChatPayload(stored),
+              },
+              false,
+            )
+          ) {
+            changed = true;
+          }
+        }
+        continue;
+      }
+
+      if (existing.kind === "chat.reaction" || existing.kind === "group.reaction") {
+        if (!isOwnItem) continue;
+        const msgId = typeof existing.payload.messageId === "string" ? existing.payload.messageId : "";
+        const by = typeof existing.payload.by === "string" ? existing.payload.by : "";
+        const stored = msgId ? await lookup(msgId) : undefined;
+        const emoji = stored?.reactions?.[by]?.e ?? "";
+        if (!stored || !emoji) {
+          if (
+            this.appendWhenLoaded(
+              {
+                scope,
+                itemId: existing.itemId,
+                revision: this.nextRevision(scope, existing.itemId),
+                kind: existing.kind,
+                timestamp: Math.max(this.now(), existing.timestamp),
+                deleted: true,
+                payload: msgId && by ? { messageId: msgId, by, emoji: "" } : {},
+              },
+              false,
+            )
+          ) {
+            changed = true;
+          }
+        } else if (emoji !== existing.payload.emoji) {
+          if (
+            this.appendWhenLoaded(
+              {
+                scope,
+                itemId: existing.itemId,
+                revision: this.nextRevision(scope, existing.itemId),
+                kind: existing.kind,
+                timestamp: Math.max(this.now(), existing.timestamp),
+                payload: { messageId: msgId, by, emoji },
+              },
+              false,
+            )
+          ) {
+            changed = true;
+          }
+        }
+        continue;
+      }
+
+      if (existing.kind === "chat.pin" || (existing.kind === "group.meta" && existing.itemId === "pin")) {
+        if (!isOwnItem) continue;
+        const pinMsgId = typeof existing.payload.messageId === "string" ? existing.payload.messageId : "";
+        if (pinMsgId && !(await lookup(pinMsgId))) {
+          if (
+            this.appendWhenLoaded(
+              {
+                scope,
+                itemId: existing.itemId,
+                revision: this.nextRevision(scope, existing.itemId),
+                kind: existing.kind,
+                timestamp: Math.max(this.now(), existing.timestamp),
+                deleted: true,
+                payload: {},
+              },
+              false,
+            )
+          ) {
+            changed = true;
+          }
+        }
+      }
+    }
+
+    return changed;
   }
 
   private storedChatPayload(msg: StoredMessage): { [key: string]: JsonValue } {
@@ -1392,7 +1938,9 @@ export class CompanionManager {
       from: msg.sender,
       text: msg.text,
       timestamp: Math.max(0, Math.floor(msg.timestamp)),
+      ...(msg.edit ? { edits: msg.edit.seq } : {}),
       ...(typeof msg.sentAt === "number" ? { sentAt: Math.floor(msg.sentAt) } : {}),
+      ...(msg.nick ? { nick: msg.nick } : {}),
       ...(msg.replyTo?.messageId ? { replyToId: msg.replyTo.messageId } : {}),
       ...(msg.file ? { file: { id: msg.file.id, name: msg.file.name, size: msg.file.size, mime: msg.file.mime } } : {}),
     };
@@ -1404,14 +1952,24 @@ export class CompanionManager {
       from: msg.sender,
       text: msg.text,
       timestamp: Math.max(0, Math.floor(msg.timestamp)),
+      ...(msg.edit ? { edits: msg.edit.seq } : {}),
       ...(msg.member ? { member: msg.member } : {}),
       ...(msg.nick ? { nick: msg.nick } : {}),
-      ...(msg.mentioned ? { mentioned: true } : {}),
+      ...(msg.mentioned
+        ? { mentioned: true, ...(msg.mentionedByEdit ? { mentionedByEdit: true } : {}) }
+        : msg.edit
+          ? { mentioned: false }
+          : {}),
     };
   }
 
   private purgeScope(scope: CompanionScope): boolean {
     const dropped = this.engine?.dropScope(scope) ?? false;
+    if (scope.startsWith("group:")) {
+      this.groupPinShapes.delete(scope.slice(6));
+    } else if (scope.startsWith("chat:")) {
+      this.chatPinShapes.delete(scope.slice(5));
+    }
     let removedRevs = false;
     const prefix = `${scope}\0`;
     for (const key of [...this.revisions.keys()]) {
@@ -1423,38 +1981,144 @@ export class CompanionManager {
     return dropped || removedRevs;
   }
 
-  private appendSafe(input: CompanionDeltaInput, persist = true): boolean {
-    if (this.loadError || !this.enabled || !this.engine) return false;
+  private appendWhenLoaded(input: CompanionDeltaInput, persist = true): boolean {
+    if (this.loadError || !this.initialized || !this.engine) return false;
     const res = this.engine.appendDelta(input);
     if (!res.ok) return false;
+    const revKey = `${input.scope}\0${input.itemId}`;
+    if (input.revision > (this.revisions.get(revKey) ?? 0)) {
+      this.revisions.set(revKey, input.revision);
+    }
     if (persist) {
       this.scheduleSave();
-      this.pushToConnectedPeers([input.scope]);
+      if (this.enabled) this.pushToConnectedPeers([input.scope]);
     }
     return true;
   }
 
+  private appendSafe(input: CompanionDeltaInput, persist = true): boolean {
+    if (!this.enabled) return false;
+    return this.appendWhenLoaded(input, persist);
+  }
+
   private onEngineState(state: EngineState): void {
-    if (this.loadError || !this.enabled || !this.engine) return;
+    if (this.loadError || !this.initialized || !this.engine) return;
+    if (!this.enabled) {
+      if (this.purgeRemovedStateScopes(state, false)) {
+        this.scheduleSave();
+      }
+      return;
+    }
     if (this.captureStateDeltas(state, false)) {
       this.scheduleSave();
       this.pushToConnectedPeers();
     }
   }
 
+  private purgeRemovedStateScopes(state: EngineState, persistEach: boolean): boolean {
+    if (!this.engine) return false;
+    let changed = false;
+    const seenChats = new Set(state.links.map((l) => l.id));
+    const seenGroups = new Set(state.groups.map((g) => g.id));
+
+    const removeLocalChat = (oldChat: string) => {
+      this.contactShapes.delete(oldChat);
+      const chatScope = `chat:${oldChat}`;
+      if (isCompanionScope(chatScope) && this.purgeScope(chatScope)) {
+        changed = true;
+      }
+      const itemId = safeItemId(`contact:${oldChat}`);
+      if (
+        !this.engine!.hasTombstone("contacts", itemId) &&
+        this.appendWhenLoaded(
+          {
+            scope: "contacts",
+            itemId,
+            revision: this.nextRevision("contacts", itemId),
+            kind: "contact.remove",
+            timestamp: this.now(),
+            deleted: true,
+            payload: { chat: oldChat },
+          },
+          persistEach,
+        )
+      ) {
+        changed = true;
+      }
+    };
+
+    const removeLocalGroup = (oldGroup: string) => {
+      this.groupShapes.delete(oldGroup);
+      const groupScope = `group:${oldGroup}`;
+      if (isCompanionScope(groupScope) && this.purgeScope(groupScope)) {
+        changed = true;
+      }
+      const groupRefId = safeItemId(`group:${oldGroup}`);
+      if (
+        !this.engine!.hasTombstone("contacts", groupRefId) &&
+        this.appendWhenLoaded(
+          {
+            scope: "contacts",
+            itemId: groupRefId,
+            revision: this.nextRevision("contacts", groupRefId),
+            kind: "contact.remove",
+            timestamp: this.now(),
+            deleted: true,
+            payload: { group: oldGroup },
+          },
+          persistEach,
+        )
+      ) {
+        changed = true;
+      }
+    };
+
+    for (const oldChat of [...this.contactShapes.keys()]) {
+      if (!seenChats.has(oldChat)) removeLocalChat(oldChat);
+    }
+    for (const oldGroup of [...this.groupShapes.keys()]) {
+      if (!seenGroups.has(oldGroup)) removeLocalGroup(oldGroup);
+    }
+
+    if (typeof this.host.engine.getMessage === "function") {
+      const ownId = this.ownDeviceId;
+      if (ownId) {
+        for (const rawScope of this.engine.listScopes()) {
+          if (rawScope.startsWith("chat:")) {
+            const chatId = rawScope.slice(5);
+            if (!seenChats.has(chatId) && this.engine.scopeHasAuthor(rawScope, ownId)) {
+              removeLocalChat(chatId);
+            }
+          } else if (rawScope.startsWith("group:")) {
+            const groupId = rawScope.slice(6);
+            if (!seenGroups.has(groupId) && this.engine.scopeHasAuthor(rawScope, ownId)) {
+              removeLocalGroup(groupId);
+            }
+          }
+        }
+      }
+    }
+
+    return changed;
+  }
+
   private captureStateDeltas(state: EngineState, persistEach: boolean): boolean {
     let changed = false;
-    const seenChats = new Set<string>();
     for (const link of state.links) {
-      seenChats.add(link.id);
+      // The engine keeps an unchanged chat's view: the same object, still held as its shape here, walks to no change
+      // (dropped, it is left; not dropped, its shape is the same), so it is not walked on every state.
+      const seen = this.linkShapes.get(link);
+      if (seen !== undefined && seen === this.contactShapes.get(link.id)) continue;
       const itemId = safeItemId(`contact:${link.id}`);
       const chatScope = `chat:${link.id}`;
       const wasDropped =
         Boolean(isCompanionScope(chatScope) && this.engine?.isScopeDropped(chatScope)) ||
         Boolean(this.engine?.hasTombstone("contacts", itemId));
-      if (isCompanionScope(chatScope)) this.engine?.undropScope(chatScope);
       const shape = this.contactShapeOf(link);
+      this.linkShapes.set(link, shape);
       const prev = this.contactShapes.get(link.id);
+      if (wasDropped && prev !== undefined) continue;
+      if (isCompanionScope(chatScope)) this.engine?.undropScope(chatScope);
       if (prev === shape && !wasDropped) continue;
       const wasVerified = prev?.endsWith("|1") ?? false;
       this.contactShapes.set(link.id, shape);
@@ -1493,41 +2157,15 @@ export class CompanionManager {
       }
     }
 
-    for (const oldChat of [...this.contactShapes.keys()]) {
-      if (seenChats.has(oldChat)) continue;
-      this.contactShapes.delete(oldChat);
-      const chatScope = `chat:${oldChat}`;
-      if (isCompanionScope(chatScope) && this.purgeScope(chatScope)) {
-        changed = true;
-      }
-      const itemId = safeItemId(`contact:${oldChat}`);
-      if (
-        this.appendSafe(
-          {
-            scope: "contacts",
-            itemId,
-            revision: this.nextRevision("contacts", itemId),
-            kind: "contact.remove",
-            timestamp: this.now(),
-            deleted: true,
-            payload: { chat: oldChat },
-          },
-          persistEach,
-        )
-      ) {
-        changed = true;
-      }
-    }
-
-    const seenGroups = new Set<string>();
     for (const group of state.groups) {
-      seenGroups.add(group.id);
       const scope = `group:${group.id}`;
       if (!isCompanionScope(scope)) continue;
       const groupRefId = safeItemId(`group:${group.id}`);
       const wasDropped = Boolean(this.engine?.isScopeDropped(scope) || this.engine?.hasTombstone("contacts", groupRefId));
       const shape = this.groupShapeOf(group);
-      if (this.groupShapes.get(group.id) === shape && !wasDropped) continue;
+      const prevGroup = this.groupShapes.get(group.id);
+      if (wasDropped && prevGroup !== undefined) continue;
+      if (prevGroup === shape && !wasDropped) continue;
       this.groupShapes.set(group.id, shape);
       if (wasDropped) {
         this.engine?.undropScope(scope);
@@ -1579,30 +2217,89 @@ export class CompanionManager {
       }
     }
 
-    for (const oldGroup of [...this.groupShapes.keys()]) {
-      if (seenGroups.has(oldGroup)) continue;
-      this.groupShapes.delete(oldGroup);
-      const groupScope = `group:${oldGroup}`;
-      if (isCompanionScope(groupScope) && this.purgeScope(groupScope)) {
-        changed = true;
+    for (const group of state.groups) {
+      if (group.pin === undefined) continue;
+      const scope = `group:${group.id}`;
+      const groupRefId = safeItemId(`group:${group.id}`);
+      if (!isCompanionScope(scope) || this.engine?.isScopeDropped(scope) || this.engine?.hasTombstone("contacts", groupRefId)) {
+        continue;
       }
-      const groupRefId = safeItemId(`group:${oldGroup}`);
+      const fullPin: Partial<StoredPin> & PinView = this.host.engine.groups?.pinShown(group.id) ?? group.pin;
+      const removed = !fullPin.id;
+      const pinShape = `${fullPin.id}|${removed ? 1 : 0}|${fullPin.n ?? ""}|${fullPin.sig ?? ""}`;
+      if (this.groupPinShapes.get(group.id) === pinShape) continue;
+      this.groupPinShapes.set(group.id, pinShape);
+      const curPin = this.engine?.getItem(scope, "pin");
+      const skipUnpinned = removed && !curPin;
+      const samePin =
+        !removed &&
+        curPin !== undefined &&
+        curPin.payload.ref === fullPin.id &&
+        (fullPin.n === undefined || curPin.payload.n === fullPin.n) &&
+        (fullPin.sig === undefined || curPin.payload.sig === fullPin.sig);
+      if (!skipUnpinned && !samePin) {
+        if (
+          this.appendSafe(
+            {
+              scope,
+              itemId: "pin",
+              revision: this.nextRevision(scope, "pin"),
+              kind: "group.meta",
+              timestamp: Math.max(1, Math.floor(fullPin.at || this.now()), curPin?.timestamp ?? 0),
+              deleted: removed,
+              payload: {
+                messageId: fullPin.messageId ?? null,
+                ref: fullPin.id || null,
+                by: fullPin.by ?? null,
+                ...(typeof fullPin.n === "number" ? { n: fullPin.n } : {}),
+                ...(typeof fullPin.k === "string" ? { k: fullPin.k } : {}),
+                ...(typeof fullPin.sig === "string" ? { sig: fullPin.sig } : {}),
+              },
+            },
+            persistEach,
+          )
+        ) {
+          changed = true;
+        }
+      }
+    }
+
+    // A 1:1 chat's pin or unpin made here: the contact's come as `chat.pinned` events, this profile's own only show in
+    // the state (the hub says nothing of them).
+    for (const link of state.links) {
+      const pin = link.pin;
+      if (!pin || pin.by !== "me") continue;
+      const scope = `chat:${link.id}`;
+      if (!isCompanionScope(scope) || this.engine?.isScopeDropped(scope)) continue;
+      const removed = !pin.id;
+      const pinShape = `${pin.id}|${pin.at}`;
+      if (this.chatPinShapes.get(link.id) === pinShape) continue;
+      this.chatPinShapes.set(link.id, pinShape);
+      // Written only when newer than what the store holds: this state never takes a pin or unpin made on another
+      // device, so after a restart (the shapes are in memory only) its older pin must not come back over theirs.
+      const stored = this.engine?.getWinning(scope, "pin");
+      if (removed && (!stored || stored.deleted)) continue;
+      if (stored && stored.timestamp >= pin.at) continue;
       if (
         this.appendSafe(
           {
-            scope: "contacts",
-            itemId: groupRefId,
-            revision: this.nextRevision("contacts", groupRefId),
-            kind: "contact.remove",
-            timestamp: this.now(),
-            deleted: true,
-            payload: { group: oldGroup },
+            scope,
+            itemId: "pin",
+            revision: this.nextRevision(scope, "pin"),
+            kind: "chat.pin",
+            timestamp: Math.max(1, Math.floor(pin.at)),
+            deleted: removed,
+            payload: removed ? {} : { messageId: pin.messageId ?? null, ref: pin.id, by: "me" },
           },
           persistEach,
         )
       ) {
         changed = true;
       }
+    }
+
+    if (this.purgeRemovedStateScopes(state, persistEach)) {
+      changed = true;
     }
 
     // Safe non-wallet, non-secret settings only.
@@ -1644,11 +2341,311 @@ export class CompanionManager {
   }
 
   private onGhostlyEvent(event: GhostlyEvent): void {
-    if (!this.enabled || !this.engine) return;
+    if (this.loadError || !this.initialized || !this.engine) return;
     // Never capture companion's own events, payment events, or wallet events.
     if (event.type.startsWith("companion.") || event.type.startsWith("payment.") || event.type.startsWith("wallet.")) return;
 
     const now = typeof event.at === "number" ? Math.max(0, Math.floor(event.at)) : this.now();
+
+    if (event.type === "message.deleted") {
+      const chat = typeof event.chat === "string" ? event.chat : "";
+      if (typeof event.messageId === "string") {
+        this.noteMessageDeleted(`chat:${chat}`, event.messageId, now);
+      }
+      return;
+    }
+
+    if (event.type === "group.deleted") {
+      const group = typeof event.group === "string" ? event.group : "";
+      if (typeof event.messageId === "string") {
+        this.noteMessageDeleted(`group:${group}`, event.messageId, now);
+      }
+      return;
+    }
+
+    if (event.type === "message.edited") {
+      const chat = typeof event.chat === "string" ? event.chat : "";
+      const scope = `chat:${chat}`;
+      if (!isCompanionScope(scope) || typeof event.messageId !== "string") return;
+      const msg = event.message as Record<string, unknown> | undefined;
+      if (msg?.payment !== undefined) return;
+      const itemId = safeItemId(event.messageId);
+      const existing = this.engine.getItem(scope, itemId);
+      if (!this.enabled && !existing) return;
+      const edits = typeof event.edits === "number" ? event.edits : 1;
+      const text = typeof msg?.text === "string" ? msg.text : "";
+      const prevEdits = typeof existing?.payload.edits === "number" ? existing.payload.edits : 0;
+      if (existing && existing.payload.text === text && edits <= prevEdits) return;
+      const from =
+        msg?.from === "me" || msg?.from === "peer"
+          ? msg.from
+          : existing?.payload.from === "me" || existing?.payload.from === "peer"
+            ? existing.payload.from
+            : undefined;
+      const nick = typeof msg?.nick === "string" ? msg.nick : typeof existing?.payload.nick === "string" ? existing.payload.nick : undefined;
+      const sentAt =
+        typeof msg?.sentAt === "number"
+          ? Math.floor(msg.sentAt)
+          : typeof existing?.payload.sentAt === "number"
+            ? Math.floor(existing.payload.sentAt)
+            : undefined;
+      const replyObj = msg?.replyTo && typeof msg.replyTo === "object" ? (msg.replyTo as { id?: unknown }) : undefined;
+      const replyToId =
+        typeof replyObj?.id === "string"
+          ? replyObj.id
+          : typeof existing?.payload.replyToId === "string"
+            ? existing.payload.replyToId
+            : undefined;
+      const fileObj = msg?.file && typeof msg.file === "object" ? (msg.file as Record<string, unknown>) : undefined;
+      const existingFile =
+        existing?.payload.file && typeof existing.payload.file === "object" && !Array.isArray(existing.payload.file)
+          ? (existing.payload.file as { [key: string]: JsonValue })
+          : undefined;
+      this.appendWhenLoaded({
+        scope,
+        itemId,
+        revision: this.nextRevision(scope, itemId, 1 + edits),
+        kind: "chat.edit",
+        timestamp: Math.max(now, existing?.timestamp ?? 0),
+        payload: {
+          id: event.messageId,
+          ...(from ? { from } : {}),
+          text,
+          edits,
+          timestamp: typeof msg?.timestamp === "number" ? Math.max(0, Math.floor(msg.timestamp)) : (typeof existing?.payload.timestamp === "number" ? existing.payload.timestamp : now),
+          ...(sentAt !== undefined ? { sentAt } : {}),
+          ...(nick ? { nick } : {}),
+          ...(replyToId ? { replyToId } : {}),
+          ...(fileObj && typeof fileObj.id === "string"
+            ? {
+                file: {
+                  id: fileObj.id,
+                  name: typeof fileObj.name === "string" ? fileObj.name : "",
+                  size: typeof fileObj.size === "number" ? fileObj.size : 0,
+                  mime: typeof fileObj.mime === "string" ? fileObj.mime : "application/octet-stream",
+                },
+              }
+            : existingFile
+              ? { file: existingFile }
+              : {}),
+        },
+      });
+      return;
+    }
+
+    if (event.type === "group.message.edited") {
+      const group = typeof event.group === "string" ? event.group : "";
+      const scope = `group:${group}`;
+      if (!isCompanionScope(scope) || typeof event.messageId !== "string") return;
+      const msg = event.message as Record<string, unknown> | undefined;
+      const itemId = safeItemId(event.messageId);
+      const existing = this.engine.getItem(scope, itemId);
+      if (!this.enabled && !existing) return;
+      const edits = typeof event.edits === "number" ? event.edits : 1;
+      const text = typeof msg?.text === "string" ? msg.text : "";
+      const prevEdits = typeof existing?.payload.edits === "number" ? existing.payload.edits : 0;
+      // The event's message is messageJson, which writes `mentioned` only when true: on an edit, no field is an edit
+      // that names me no more, and the item says so (as storedGroupPayload does), or the app keeps the "@".
+      const mentioned = msg?.mentioned === true;
+      if (existing && existing.payload.text === text && edits <= prevEdits && (existing.payload.mentioned === true) === mentioned) return;
+      const from =
+        msg?.from === "me" || msg?.from === "peer"
+          ? msg.from
+          : existing?.payload.from === "me" || existing?.payload.from === "peer"
+            ? existing.payload.from
+            : undefined;
+      const member = typeof msg?.member === "string" ? msg.member : typeof existing?.payload.member === "string" ? existing.payload.member : undefined;
+      const nick = typeof msg?.nick === "string" ? msg.nick : typeof existing?.payload.nick === "string" ? existing.payload.nick : undefined;
+      const wasInitiallyMentioned = existing?.payload.mentioned === true && existing.payload.mentionedByEdit !== true;
+      const mentionedByEdit =
+        mentioned === true && (msg?.mentionedByEdit === true || (existing !== undefined && !wasInitiallyMentioned));
+      this.appendWhenLoaded({
+        scope,
+        itemId,
+        revision: this.nextRevision(scope, itemId, 1 + edits),
+        kind: "group.edit",
+        timestamp: Math.max(now, existing?.timestamp ?? 0),
+        payload: {
+          id: event.messageId,
+          ...(from ? { from } : {}),
+          text,
+          edits,
+          timestamp: typeof msg?.timestamp === "number" ? Math.max(0, Math.floor(msg.timestamp)) : (typeof existing?.payload.timestamp === "number" ? existing.payload.timestamp : now),
+          ...(member ? { member } : {}),
+          ...(nick ? { nick } : {}),
+          mentioned,
+          ...(mentionedByEdit ? { mentionedByEdit: true } : {}),
+        },
+      });
+      return;
+    }
+
+    if (event.type === "message.reaction") {
+      const chat = typeof event.chat === "string" ? event.chat : "";
+      const scope = `chat:${chat}`;
+      if (!isCompanionScope(scope) || typeof event.messageId !== "string" || typeof event.by !== "string") return;
+      const itemId = safeItemId(`rx:${event.messageId}:${event.by}`);
+      const removed = event.removed === true;
+      if (!this.enabled) {
+        if (removed && this.engine.getItem(scope, itemId)) {
+          this.appendWhenLoaded({
+            scope,
+            itemId,
+            revision: this.nextRevision(scope, itemId),
+            kind: "chat.reaction",
+            timestamp: now,
+            deleted: true,
+            payload: { messageId: event.messageId, by: event.by, emoji: "" },
+          });
+        }
+        return;
+      }
+      this.appendSafe({
+        scope,
+        itemId,
+        revision: this.nextRevision(scope, itemId),
+        kind: "chat.reaction",
+        timestamp: now,
+        deleted: removed,
+        payload: {
+          messageId: event.messageId,
+          by: event.by,
+          emoji: removed ? "" : typeof event.emoji === "string" ? event.emoji : "",
+        },
+      });
+      return;
+    }
+
+    if (event.type === "chat.pinned") {
+      const chat = typeof event.chat === "string" ? event.chat : "";
+      const scope = `chat:${chat}`;
+      if (!isCompanionScope(scope)) return;
+      const removed = event.removed === true;
+      if (!this.enabled) {
+        if (removed && this.engine.getItem(scope, "pin")) {
+          this.appendWhenLoaded({
+            scope,
+            itemId: "pin",
+            revision: this.nextRevision(scope, "pin"),
+            kind: "chat.pin",
+            timestamp: now,
+            deleted: true,
+            payload: {},
+          });
+        }
+        return;
+      }
+      this.appendSafe({
+        scope,
+        itemId: "pin",
+        revision: this.nextRevision(scope, "pin"),
+        kind: "chat.pin",
+        timestamp: now,
+        deleted: removed,
+        payload: removed
+          ? {}
+          : {
+              messageId: typeof event.messageId === "string" ? event.messageId : null,
+              ref: typeof event.ref === "string" ? event.ref : null,
+              by: typeof event.by === "string" ? event.by : null,
+            },
+      });
+      return;
+    }
+
+    if (event.type === "group.pinned") {
+      const group = typeof event.group === "string" ? event.group : "";
+      const scope = `group:${group}`;
+      if (!isCompanionScope(scope)) return;
+      const removed = event.removed === true;
+      const statePin: Partial<StoredPin> | undefined =
+        this.host.engine.groups?.pinShown(group) ?? this.host.engine.getState().groups.find((g) => g.id === group)?.pin;
+      const curPin = this.engine.getItem(scope, "pin");
+      const pinTs = Math.max(1, now, curPin?.timestamp ?? 0);
+      const matchesEvent = statePin !== undefined && (removed ? !statePin.id : statePin.id === event.ref);
+      const sigFields = matchesEvent
+        ? {
+            ...(typeof statePin.n === "number" ? { n: statePin.n } : {}),
+            ...(typeof statePin.k === "string" ? { k: statePin.k } : {}),
+            ...(typeof statePin.sig === "string" ? { sig: statePin.sig } : {}),
+          }
+        : {};
+      if (!this.enabled) {
+        if (removed && curPin) {
+          this.appendWhenLoaded({
+            scope,
+            itemId: "pin",
+            revision: this.nextRevision(scope, "pin"),
+            kind: "group.meta",
+            timestamp: pinTs,
+            deleted: true,
+            payload: {
+              ...(typeof event.by === "string" ? { by: event.by } : {}),
+              ...sigFields,
+            },
+          });
+        }
+        return;
+      }
+      this.appendSafe({
+        scope,
+        itemId: "pin",
+        revision: this.nextRevision(scope, "pin"),
+        kind: "group.meta",
+        timestamp: pinTs,
+        deleted: removed,
+        payload: removed
+          ? {
+              ...(typeof event.by === "string" ? { by: event.by } : {}),
+              ...sigFields,
+            }
+          : {
+              messageId: typeof event.messageId === "string" ? event.messageId : null,
+              ref: typeof event.ref === "string" ? event.ref : null,
+              by: typeof event.by === "string" ? event.by : null,
+              ...sigFields,
+            },
+      });
+      return;
+    }
+
+    if (event.type === "group.reaction") {
+      const group = typeof event.group === "string" ? event.group : "";
+      const scope = `group:${group}`;
+      if (!isCompanionScope(scope) || typeof event.messageId !== "string" || typeof event.by !== "string") return;
+      const itemId = safeItemId(`rx:${event.messageId}:${event.by}`);
+      const removed = event.removed === true;
+      if (!this.enabled) {
+        if (removed && this.engine.getItem(scope, itemId)) {
+          this.appendWhenLoaded({
+            scope,
+            itemId,
+            revision: this.nextRevision(scope, itemId),
+            kind: "group.reaction",
+            timestamp: now,
+            deleted: true,
+            payload: { messageId: event.messageId, by: event.by, emoji: "" },
+          });
+        }
+        return;
+      }
+      this.appendSafe({
+        scope,
+        itemId,
+        revision: this.nextRevision(scope, itemId),
+        kind: "group.reaction",
+        timestamp: now,
+        deleted: removed,
+        payload: {
+          messageId: event.messageId,
+          by: event.by,
+          emoji: removed ? "" : typeof event.emoji === "string" ? event.emoji : "",
+        },
+      });
+      return;
+    }
+
+    if (!this.enabled) return;
 
     if (event.type === "message.received" || event.type === "message.sent") {
       const chat = typeof event.chat === "string" ? event.chat : "";
@@ -1689,88 +2686,6 @@ export class CompanionManager {
       return;
     }
 
-    if (event.type === "message.edited") {
-      const chat = typeof event.chat === "string" ? event.chat : "";
-      const scope = `chat:${chat}`;
-      if (!isCompanionScope(scope) || typeof event.messageId !== "string") return;
-      const msg = event.message as Record<string, unknown> | undefined;
-      if (msg?.payment !== undefined) return;
-      const edits = typeof event.edits === "number" ? event.edits : 1;
-      const itemId = safeItemId(event.messageId);
-      this.appendSafe({
-        scope,
-        itemId,
-        revision: this.nextRevision(scope, itemId, 1 + edits),
-        kind: "chat.edit",
-        timestamp: now,
-        payload: {
-          id: event.messageId,
-          text: typeof msg?.text === "string" ? msg.text : "",
-          edits,
-          timestamp: typeof msg?.timestamp === "number" ? Math.max(0, Math.floor(msg.timestamp)) : now,
-        },
-      });
-      return;
-    }
-
-    if (event.type === "message.deleted") {
-      const chat = typeof event.chat === "string" ? event.chat : "";
-      const scope = `chat:${chat}`;
-      if (!isCompanionScope(scope) || typeof event.messageId !== "string") return;
-      const itemId = safeItemId(event.messageId);
-      this.appendSafe({
-        scope,
-        itemId,
-        revision: this.nextRevision(scope, itemId),
-        kind: "chat.delete",
-        timestamp: now,
-        deleted: true,
-        payload: { id: event.messageId },
-      });
-      return;
-    }
-
-    if (event.type === "message.reaction") {
-      const chat = typeof event.chat === "string" ? event.chat : "";
-      const scope = `chat:${chat}`;
-      if (!isCompanionScope(scope) || typeof event.messageId !== "string" || typeof event.by !== "string") return;
-      const itemId = safeItemId(`rx:${event.messageId}:${event.by}`);
-      this.appendSafe({
-        scope,
-        itemId,
-        revision: this.nextRevision(scope, itemId),
-        kind: "chat.reaction",
-        timestamp: now,
-        deleted: event.removed === true,
-        payload: {
-          messageId: event.messageId,
-          by: event.by,
-          emoji: typeof event.emoji === "string" ? event.emoji : "",
-        },
-      });
-      return;
-    }
-
-    if (event.type === "chat.pinned") {
-      const chat = typeof event.chat === "string" ? event.chat : "";
-      const scope = `chat:${chat}`;
-      if (!isCompanionScope(scope)) return;
-      this.appendSafe({
-        scope,
-        itemId: "pin",
-        revision: this.nextRevision(scope, "pin"),
-        kind: "chat.pin",
-        timestamp: now,
-        deleted: event.removed === true,
-        payload: {
-          messageId: typeof event.messageId === "string" ? event.messageId : null,
-          ref: typeof event.ref === "string" ? event.ref : null,
-          by: typeof event.by === "string" ? event.by : null,
-        },
-      });
-      return;
-    }
-
     if (event.type === "group.message" || event.type === "group.sent") {
       const group = typeof event.group === "string" ? event.group : "";
       const scope = `group:${group}`;
@@ -1793,67 +2708,6 @@ export class CompanionManager {
           ...(typeof msg.member === "string" ? { member: msg.member } : {}),
           ...(typeof msg.nick === "string" ? { nick: msg.nick } : {}),
           ...(msg.mentioned === true ? { mentioned: true } : {}),
-        },
-      });
-      return;
-    }
-
-    if (event.type === "group.message.edited") {
-      const group = typeof event.group === "string" ? event.group : "";
-      const scope = `group:${group}`;
-      if (!isCompanionScope(scope) || typeof event.messageId !== "string") return;
-      const msg = event.message as Record<string, unknown> | undefined;
-      const edits = typeof event.edits === "number" ? event.edits : 1;
-      const itemId = safeItemId(event.messageId);
-      this.appendSafe({
-        scope,
-        itemId,
-        revision: this.nextRevision(scope, itemId, 1 + edits),
-        kind: "group.edit",
-        timestamp: now,
-        payload: {
-          id: event.messageId,
-          text: typeof msg?.text === "string" ? msg.text : "",
-          edits,
-          timestamp: typeof msg?.timestamp === "number" ? Math.max(0, Math.floor(msg.timestamp)) : now,
-        },
-      });
-      return;
-    }
-
-    if (event.type === "group.deleted") {
-      const group = typeof event.group === "string" ? event.group : "";
-      const scope = `group:${group}`;
-      if (!isCompanionScope(scope) || typeof event.messageId !== "string") return;
-      const itemId = safeItemId(event.messageId);
-      this.appendSafe({
-        scope,
-        itemId,
-        revision: this.nextRevision(scope, itemId),
-        kind: "group.delete",
-        timestamp: now,
-        deleted: true,
-        payload: { id: event.messageId },
-      });
-      return;
-    }
-
-    if (event.type === "group.reaction") {
-      const group = typeof event.group === "string" ? event.group : "";
-      const scope = `group:${group}`;
-      if (!isCompanionScope(scope) || typeof event.messageId !== "string" || typeof event.by !== "string") return;
-      const itemId = safeItemId(`rx:${event.messageId}:${event.by}`);
-      this.appendSafe({
-        scope,
-        itemId,
-        revision: this.nextRevision(scope, itemId),
-        kind: "group.reaction",
-        timestamp: now,
-        deleted: event.removed === true,
-        payload: {
-          messageId: event.messageId,
-          by: event.by,
-          emoji: typeof event.emoji === "string" ? event.emoji : "",
         },
       });
     }

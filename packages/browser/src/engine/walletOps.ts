@@ -19,7 +19,7 @@ import { hasSavedCustomProviders, loadedProviderRegistry, loadProviderRegistry }
 import type { ProviderRegistry } from "./paymentAdapters/providers/registry";
 import { onAdaptersChanged, registeredLightningProviders, registeredOnchainProviders } from "../plugins/registry";
 import type { EngineApi } from "../shared/rpc";
-import { TEST_USDT_FAUCET_AMOUNT, WALLET_NETWORKS, walletNetworkOf, type PaymentNetworks, type PaymentReview, type PaymentTarget, type WalletNetwork } from "@ghostly/core";
+import { BITCOIN_NETWORKS, TEST_USDT_FAUCET_AMOUNT, WALLET_NETWORKS, walletNetworkOf, type BitcoinNetwork, type PaymentNetworks, type PaymentReview, type PaymentTarget, type WalletNetwork } from "@ghostly/core";
 import { ModeChanged, networkLabel, WrongNetworkError } from "./paymentAdapters/modeGate";
 import { assertConfirmedReal, createTiming, WALLET_NAMES, createFailure, crossNetwork, paymentNetwork, paymentNetworksOf, walletInstances } from "./paymentAdapters/walletInstances";
 import { migrateWalletNetworks } from "./paymentAdapters/walletNetworks";
@@ -28,13 +28,34 @@ import { engineError, engineText, parseEngineError } from "@ghostly/core";
 import { type PaymentMethodName } from "@ghostly/core";
 import { databaseName } from "../shared/idb";
 import { readDeviceRecord } from "../devices/store";
+import { sameValue } from "../../../../apps/ui/src/lib/sameValue";
 import { type WalletHome } from "../devices/handoffWallets";
 import { clearWalletHomes, readWalletHomes } from "../devices/walletHomes";
 import { awayFrom, setAwayWallets, setSingleWriterGate, refuseAway } from "./paymentAdapters/away";
 import { breezDatabaseInUse } from "./paymentAdapters/providers/breezDatabases";
 import { journaledPayment } from "./paymentAdapters/providers/lightningService";
 import { DEFAULT_MINTS, TEST_MINT, mintNetwork } from "../shared/mints";
-import type { StoredLink, StoredPayment, NetworkWalletsView, WalletAwaitingView, MintView, WalletCreate, WalletRemove, WalletTestCoins, TestCoinsResult, WalletInstanceView, WalletOffer, WalletTx, WalletType, WalletView } from "../shared/types";
+import type {
+  CashuOnchainQuoteRequest,
+  CashuOnchainQuoteView,
+  CashuOnchainSwapView,
+  CashuOnchainWithdrawRequest,
+  MintView,
+  NetworkWalletsView,
+  PendingOnchainSwapView,
+  StoredLink,
+  StoredPayment,
+  TestCoinsResult,
+  WalletAwaitingView,
+  WalletCreate,
+  WalletInstanceView,
+  WalletOffer,
+  WalletRemove,
+  WalletTestCoins,
+  WalletTx,
+  WalletType,
+  WalletView,
+} from "../shared/types";
 import { WALLET_TYPES } from "../shared/types";
 import { forgetWallet, mainnetBalances, markBackedUp, observeBalances, putOff, type BackupReminders } from "../shared/backupReminder";
 import { ENGLISH_REMOVAL, removalRisksFunds, walletRemoval } from "../shared/walletRemoval";
@@ -196,17 +217,53 @@ export class WalletOps {
     return this.node.settings.mints.filter((mint) => mintNetwork(mint) === wanted);
   }
 
-  readonly wallet = new CashuWallet((network) => this.node.networkMints(network), {
-    onChange: () => this.walletChanged(),
-    // The mints settle their own invoices and payments; the Lightning journal learns it from here.
-    onQuotePaid: (quote) => void this.lightnings[mintNetwork(quote.mint)].reportInvoicePaid(quote.invoice, { paymentId: quote.paymentId, mint: quote.mint }),
-    onMeltResolved: (melt, paid, fee) => void this.lightnings[mintNetwork(melt.mint)].reportPaymentResolved(melt.request, paid, { paymentId: melt.paymentId, mint: melt.mint, fee }),
-    onTestMintNeeded: async (mint) => void (await this.node.walletAddMint({ url: mint })),
-    // A redeem finished after its call was over: the chat it belongs to learns of it, and ecash of ours that came
-    // back this way ends its review as any ecash taken back does. The wallet waits for this before it lets the swap go.
-    onSwapSettled: (swap, done) => this.desk.onSwapSettled(swap, done).then(() => (swap.payment?.direction === "out" ? this.reviewTakenBack(swap.payment.id) : undefined)),
-    requestClosed: (paymentId) => this.node.requestClosed(paymentId),
-  }, () => this.node.settings.mints);
+  readonly wallet = new CashuWallet(
+    (network) => this.node.networkMints(network),
+    {
+      onChange: () => this.walletChanged(),
+      // The mints settle their own invoices and payments; the Lightning journal learns it from here.
+      onQuotePaid: (quote) => void this.lightnings[mintNetwork(quote.mint)].reportInvoicePaid(quote.invoice, { paymentId: quote.paymentId, mint: quote.mint }),
+      onMeltResolved: (melt, paid, fee) => void this.lightnings[mintNetwork(melt.mint)].reportPaymentResolved(melt.request, paid, { paymentId: melt.paymentId, mint: melt.mint, fee }),
+      onTestMintNeeded: async (mint) => void (await this.node.walletAddMint({ url: mint })),
+      // A redeem finished after its call was over: the chat it belongs to learns of it, and ecash of ours that came
+      // back this way ends its review as any ecash taken back does. The wallet waits for this before it lets the swap go.
+      onSwapSettled: (swap, done) => this.desk.onSwapSettled(swap, done).then(() => (swap.payment?.direction === "out" ? this.reviewTakenBack(swap.payment.id) : undefined)),
+      requestClosed: (paymentId) => this.node.requestClosed(paymentId),
+    },
+    () => this.node.settings.mints,
+    {
+      fetch: (...request) => (this.node.options.lnurlFetch ?? globalThis.fetch)(...request),
+      resolveBdkDestination: async (network) => {
+        await this.ensureProviders();
+        const address = await this.bitcoins[network].receiveAddress();
+        const view = this.bitcoins[network].view;
+        const bitcoinNetwork =
+          view.network && BITCOIN_NETWORKS.includes(view.network as BitcoinNetwork)
+            ? (view.network as BitcoinNetwork)
+            : undefined;
+        const esplora = view.config?.esplora?.trim();
+        return {
+          address,
+          ...(bitcoinNetwork ? { bitcoinNetwork } : {}),
+          ...(esplora ? { esploraUrls: [esplora] } : {}),
+        };
+      },
+      configuredChainContext: (network) => {
+        const view = this.bitcoins[network]?.view;
+        if (!view) return undefined;
+        const bitcoinNetwork =
+          view.network && BITCOIN_NETWORKS.includes(view.network as BitcoinNetwork)
+            ? (view.network as BitcoinNetwork)
+            : undefined;
+        const esplora = view.config?.esplora?.trim();
+        if (!bitcoinNetwork && !esplora) return undefined;
+        return {
+          ...(bitcoinNetwork ? { bitcoinNetwork } : {}),
+          ...(esplora ? { esploraUrls: [esplora] } : {}),
+        };
+      },
+    },
+  );
 
   /** A chat request of ours that nobody is meant to pay any more: its invoice is asked about only once it expired. */
   requestClosed(paymentId: string): boolean {
@@ -277,6 +334,21 @@ export class WalletOps {
   /** On-chain Bitcoin of each network, through its active source: none until the person sets one up. */
   readonly bitcoins: PerNetwork<BitcoinService> = perNetwork((network) => new BitcoinService(network, () => this.node.providers().onchain, () => this.providerHost(network), () => { this.walletChanged(); void this.desk.reconcileBitcoinReceipts().catch(()=>{}); }));
 
+  /**
+   * The payments' sounds already said in this run (`confirmed:<id>`, `<cue>:<id>`). Every payment change walks every
+   * payment: the engine's own window (`FEEDBACK_KEPT` facts of every kind) forgets the early ones after a day in busy
+   * chats, and they would sound again. As many as the payments made in this run.
+   */
+  readonly paymentsHeard = new Set<string>();
+
+  /** Whether this payment sound is said for the first time in this run (and from now on, it was). */
+  heardOnce(key: string): boolean {
+    if (this.paymentsHeard.has(key)) return false;
+    this.paymentsHeard.add(key);
+    return true;
+  }
+
+
   readonly desk: PaymentDesk = new PaymentDesk(this.wallet, {
     onReviewedPaymentResult:async(id)=>{await this.node.reconcilePayment({id});},
     onReviewedPaymentRefused:async(id,reason,back)=>{
@@ -301,10 +373,10 @@ export class WalletOps {
     onChange: () => {
       for (const payment of Object.values(this.desk.views())) {
         if (payment.kind === "payment" && payment.direction === "out" && payment.state === "settled" && payment.createdAt >= this.node.feedbackStartedAt) {
-          this.node.feedback("confirmed", payment.id);
+          if (this.heardOnce(`confirmed:${payment.id}`)) this.node.feedback("confirmed", payment.id);
         }
         const cue = paymentCue(payment, this.node.feedbackStartedAt);
-        if (cue) this.node.cueFeedback(cue, this.node.chatOf(payment.group ? `group:${payment.group}` : payment.linkId));
+        if (cue && this.heardOnce(`${cue.cue}:${cue.key}`)) this.node.cueFeedback(cue, this.node.chatOf(payment.group ? `group:${payment.group}` : payment.linkId));
       }
       void this.node.groupPayments.sync().catch(() => {});
       this.awaitingSoon();
@@ -417,6 +489,8 @@ export class WalletOps {
       // when they differ from it; written into it, nothing would differ.
       const next = { ...networks };
       for (const network of WALLET_NETWORKS) next[network] = { ...networks[network], mints: this.withWaits(networks[network].mints, awaiting.mints), awaiting: awaiting.networks[network] };
+      // Read again the same, the view stays the same object: each page is sent the wallet only when it is a new one.
+      if (sameValue(next, networks)) return;
       this.walletView = { ...this.walletView, networks: next };
       this.node.metaChanged();
     }).catch(() => {}), 250);
@@ -468,16 +542,17 @@ export class WalletOps {
       everything = everything.concat(view.history);
       // A network's own story: test ecash is not mixed into the story of real money, nor the reverse.
       const history = view.history.filter((tx) => !tx.mint || mintNetwork(tx.mint) === network);
-      networks[network] = { mints: this.withWaits(view.mints, awaiting.mints), balance: view.balance, setAside: view.setAside, openSwaps: view.openSwaps, swapsAmount: view.swapsAmount, unconfirmed: view.unconfirmed, history, feesPaid: history.reduce((sum, tx) => sum + tx.fee, 0),
+      networks[network] = { mints: this.withWaits(view.mints, awaiting.mints), balance: view.balance, setAside: view.setAside, openSwaps: view.openSwaps, swapsAmount: view.swapsAmount, unconfirmed: view.unconfirmed, ...(view.pendingOnchainSwaps ? { pendingOnchainSwaps: view.pendingOnchainSwaps } : {}), history, feesPaid: history.reduce((sum, tx) => sum + tx.fee, 0),
         ark: this.arkWallets[network].view, bark: this.barkWallets[network].view, fedimint: this.fedimintWallets[network].view, spark: this.sparkWallets[network].view,
         usdt: this.usdtWallets[network].view, lightning: this.lightnings[network].view, lightnings: this.lightnings[network].views(), bitcoin: this.bitcoins[network].view, awaiting: awaiting.networks[network] };
     }
     const wallets = this.withHomes(walletInstances(networks));
     // The flat fields are Mainnet's, for a caller from before wallets had their own network; `networks` has both.
-    const intents = (await intentRepository.list()).map((saved) => saved.review);
+    const intents = await intentRepository.reviews();
     // A review written past the coordinator (a wallet's backup restores its own) reaches the poll and the sweep from here.
     this.node.noteOpenReviews(intents);
     this.paymentCoordinator.notePending(intents);
+    const before = this.walletView;
     this.walletView = { ...networks.mainnet, networks, wallets, offers: this.walletOffers(networks, wallets), intents, setup: this.walletSetup.view() };
     this.announcePaymentNetworks(wallets);
     for (const tx of everything) {
@@ -486,11 +561,15 @@ export class WalletOps {
       if (this.node.walletFeedbackReady && fresh && tx.amount > 0 && tx.timestamp >= this.node.feedbackStartedAt) {
         // Get test coins is a Lightning receipt: ecash in carries a contact's memo, which may read the same.
         if (tx.kind === "lightning-in" || tx.kind === "ecash-in") this.node.feedback("coin", tx.id, undefined, false, tx.kind === "lightning-in" && tx.note === TEST_COINS_NOTE ? "testcoins" : undefined);
-        if (tx.kind === "lightning-out") this.node.feedback("confirmed", tx.id);
+        if (tx.kind === "lightning-out" || tx.kind === "onchain-out") this.node.feedback("confirmed", tx.id);
       }
     }
     this.node.walletFeedbackReady = true;
     await this.node.observeBackups();
+    // A view made again with nothing in it changed is the one before, the same object: every open page is sent the
+    // whole wallet, its history included, each time it is a new one (`copyingSink`), and each payment saved asks for
+    // one (`walletChanged`). Comparing costs a fraction of sending it to one page.
+    if (this.walletView !== before && sameValue(this.walletView, before)) this.walletView = before;
     this.node.metaChanged();
   }
 
@@ -543,7 +622,7 @@ export class WalletOps {
     if(this.node.shuttingDown)return;
     try {
       // The whole store once, when nothing has read it yet; after that, the open reviews alone.
-      if(!this.openReviews)this.node.noteOpenReviews((await intentRepository.list()).map((saved)=>saved.review));
+      if(!this.openReviews)this.node.noteOpenReviews(await intentRepository.reviews());
       const open=this.openReviews!;
       this.payAsk.keepOnly(open);
       for(const id of [...open]){
@@ -573,8 +652,9 @@ export class WalletOps {
   async startWallets(): Promise<void> {
     // Which wallets are at home on another device (WISP 06 § Wallets that stay home): none of them opens here.
     await this.loadWalletHomes();
-    // Every single-writer wallet asks before it opens its SDK, its retries included (WISP 06 § Wallets).
-    setSingleWriterGate(() => this.node.singleWriterTurn());
+    // Every single-writer wallet asks before it opens its SDK, its retries included (WISP 06 § Wallets). Not before the
+    // home marks were read (`homesUnknown`): until then any of them may be at home on another device.
+    setSingleWriterGate(() => (this.homesUnknown ? Promise.resolve(false) : this.node.singleWriterTurn()));
     // Wallets stored the way they were before each had its own network take their network's key first. Nothing
     // is deleted: see walletNetworks.ts. The report names keys only.
     const migrated = await migrateWalletNetworks();
@@ -596,7 +676,9 @@ export class WalletOps {
       await this.desk.start();
     } finally { this.walletsOpening = false; }
     await this.node.refreshWallet();
-    this.wallet.start();
+    // A run that stays off the network (`NodeOptions.offline`: a one-shot that only reads the store) asks the mints
+    // nothing: their info, keysets and keys (three requests a read) and the polls went out, and no answer was waited for.
+    if (!this.node.options.offline) this.wallet.start();
     void this.node.dropStaleReviews();
     this.staleReviewTimer ??= setInterval(() => void this.node.dropStaleReviews(), 60_000);
     this.stopWatchingAdapters ??= onAdaptersChanged(() => { if (!this.node.shuttingDown) for (const network of WALLET_NETWORKS) { this.lightnings[network].refreshOffered(); this.bitcoins[network].refreshOffered(); } });
@@ -607,15 +689,26 @@ export class WalletOps {
   /** The wallets that exist, opened, and what was in flight looked at again: the second half. */
   openStartedWallets(fresh: boolean): void {
     void this.node.pollPaymentStatus().catch(()=>{});
-    for (const network of WALLET_NETWORKS) {
-      // The Bitcoin source the person set up, and the token wallet: not single-writer wallets.
-      void this.bitcoins[network].ensureReady();
-      if (this.node.options.automaticWallets !== false) void this.usdtWallets[network].ensureReady();
-    }
+    this.openSourceWallets();
     // A wallet with one writer in the world opens only after a good turn read under 60 seconds old (WISP 06 § Wallets).
     void this.node.openSingleWriters();
     // A new profile (nothing stored, no wallet, no chat) gets its default Mainnet wallets, in the background.
     void this.startWalletSetup(fresh && !this.walletView.wallets?.length && this.node.links.size === 0).catch(() => {});
+  }
+
+
+  /** Wallets whose start waits for the home marks (`homesUnknown`): opened by the first good read. */
+  sourcesWaiting = false;
+
+
+  /** The Bitcoin source the person set up, and the token wallet: not single-writer wallets, but they have homes too. */
+  openSourceWallets(): void {
+    if (this.homesUnknown) { this.sourcesWaiting = true; return; }
+    this.sourcesWaiting = false;
+    for (const network of WALLET_NETWORKS) {
+      void this.bitcoins[network].ensureReady();
+      if (this.node.options.automaticWallets !== false) void this.usdtWallets[network].ensureReady();
+    }
   }
 
 
@@ -642,6 +735,35 @@ export class WalletOps {
   }
 
 
+  /**
+   * Wallets at home on a device just removed (`afterDeviceRemoved`), by `walletHomes.ts` id: the next good read of the
+   * home marks (`loadWalletHomes`) opens those it does not list away, so a read that fails opens none and the read
+   * again opens them.
+   */
+  cameHome = new Set<string>();
+
+
+  /**
+   * Opens the wallets these ids name (`walletHomes.ts` ids), as start opens them: wallets at home on a device just
+   * removed, here again (`cameHome`). Each still asks for its turn read where it has one writer in the world.
+   */
+  openCameHome(ids: string[]): void {
+    if (!this.walletsStarted || this.node.limitedMode || this.node.shuttingDown) return;
+    for (const id of ids) {
+      const [type, network] = id.split(":") as [string, WalletNetwork];
+      if (!WALLET_NETWORKS.includes(network)) continue;
+      if (type === "lightning") void this.lightnings[network].recover().then(() => this.lightnings[network].ensureReady());
+      else if (type === "bitcoin") void this.bitcoins[network].ensureReady();
+      else if (type === "fedimint") void this.fedimintWallets[network].ensureReady().then(() => this.desk.resumeFedimint());
+      else if (this.node.options.automaticWallets === false) continue;
+      else if (type === "arkade") void this.arkWallets[network].ensureReady();
+      else if (type === "bark") void this.barkWallets[network].ensureReady();
+      else if (type === "spark") void this.sparkWallets[network].ensureReady();
+      else if (type === "usdt") void this.usdtWallets[network].ensureReady();
+    }
+  }
+
+
   /** Opens the wallets of a network that exist. None is made here: wallets are made one at a time, with New. */
   openWallets(network: WalletNetwork) {
     if (this.node.options.automaticWallets === false) return;
@@ -663,26 +785,78 @@ export class WalletOps {
   /**
    * Reads the home marks and says which wallets are away from this device. A profile with no device set has no other
    * device: its marks are ignored, and every wallet is here.
+   *
+   * A read that fails (a storage error) never counts as "no marks", which would open here a wallet at home on another
+   * device. The marks and the away wallets of the last good read stay as they were. Before any good read (at start, or
+   * at the end of limited mode) there is nothing to keep, so it fails closed: `homesUnknown`, and no single-writer
+   * wallet opens (the gate says no, `openSingleWriters` waits) nor the Bitcoin source or the token wallet, none
+   * of them shown as away either. Either way it is read again, after 1 s, then twice as long each time up to a minute;
+   * the first good read opens what waited, the wallets away from this device staying closed.
    */
-  async loadWalletHomes(): Promise<void> {
-    this.walletHomes = await readWalletHomes().catch(() => ({}));
+  async loadWalletHomes(): Promise<boolean> {
+    let homes: Record<string, WalletHome>;
     const away = new Map<string, { device: string; key: string; expiresAt?: number }>();
-    if (!this.node.options.singleDevice) {
-      const record = await readDeviceRecord(databaseName()).catch(() => null);
-      const own = record?.ownSlot !== undefined ? record.deviceSet[record.ownSlot]?.key : undefined;
-      // A mark that names a device the set no longer lists (a removal that stopped before it cleared the marks): taken off.
-      const listed = new Set(record?.deviceSet.flatMap((slot) => (slot ? [slot.key] : [])) ?? []);
-      if (record?.state === "active" && own && Object.values(this.walletHomes).some((home) => !listed.has(home.key))) {
-        if (await clearWalletHomes((key) => !listed.has(key)).catch(() => false)) this.walletHomes = await readWalletHomes().catch(() => ({}));
+    try {
+      homes = await readWalletHomes();
+      if (!this.node.options.singleDevice) {
+        const record = await readDeviceRecord(databaseName());
+        const own = record?.ownSlot !== undefined ? record.deviceSet[record.ownSlot]?.key : undefined;
+        // A mark that names a device the set no longer lists (a removal that stopped before it cleared the marks): taken off.
+        const listed = new Set(record?.deviceSet.flatMap((slot) => (slot ? [slot.key] : [])) ?? []);
+        if (record?.state === "active" && own && Object.values(homes).some((home) => !listed.has(home.key))) {
+          if (await clearWalletHomes((key) => !listed.has(key)).catch(() => false)) homes = await readWalletHomes();
+        }
+        if (record && own) for (const [id, home] of Object.entries(homes)) {
+          if (home.key === own) continue;
+          const device = record.deviceSet.find((slot) => slot?.key === home.key)?.name ?? "";
+          away.set(id, { device, key: home.key, ...(home.expiresAt !== undefined ? { expiresAt: home.expiresAt } : {}) });
+        }
       }
-      if (record && own) for (const [id, home] of Object.entries(this.walletHomes)) {
-        if (home.key === own) continue;
-        const device = record.deviceSet.find((slot) => slot?.key === home.key)?.name ?? "";
-        away.set(id, { device, key: home.key, ...(home.expiresAt !== undefined ? { expiresAt: home.expiresAt } : {}) });
-      }
+    } catch {
+      if (!this.homesRead) this.homesUnknown = true;
+      this.readHomesAgain();
+      return false;
     }
+    this.walletHomes = homes;
     this.awayWallets = away;
     setAwayWallets(new Map([...away].map(([id, home]) => [id, home.device])));
+    this.homesRead = true;
+    this.homesUnknown = false;
+    this.homesTries = 0;
+    clearTimeout(this.homesTimer);
+    this.homesTimer = undefined;
+    if (this.walletsStarted && !this.node.limitedMode && !this.node.shuttingDown) {
+      if (this.sourcesWaiting) this.openSourceWallets();
+      if (this.node.singleWritersWaiting) void this.node.openSingleWriters();
+      if (this.cameHome.size) {
+        const ids = [...this.cameHome].filter((id) => !away.has(id));
+        this.cameHome.clear();
+        this.openCameHome(ids);
+      }
+    }
+    return true;
+  }
+
+
+  /** A good read of the home marks was made (`loadWalletHomes`): a failed one keeps what it said. */
+  homesRead = false;
+
+  /** No good read of the home marks yet, and one failed: the wallets that may be away wait (`loadWalletHomes`). */
+  homesUnknown = false;
+
+  homesTries = 0;
+  homesTimer: ReturnType<typeof setTimeout> | undefined;
+
+
+  /** The home marks read again after a failed read, sooner the first times (1 s, 2 s, 4 s... a minute at most). */
+  readHomesAgain(): void {
+    if (this.homesTimer || this.node.shuttingDown) return;
+    const wait = Math.min(60_000, 1_000 * 2 ** this.homesTries++);
+    this.homesTimer = setTimeout(() => {
+      this.homesTimer = undefined;
+      if (this.node.shuttingDown) return;
+      void this.loadWalletHomes().then((read) => { if (read && this.walletsStarted) return this.node.refreshWallet(); }).catch(() => {});
+    }, wait);
   }
 
 
@@ -1416,10 +1590,11 @@ export class WalletOps {
 
   /**
    * A payment of mine for this request is out, or failed with its ecash not taken back yet (the contact may still
-   * redeem it): paying the request again would pay it twice.
+   * redeem it), or a pay-request for it is running (asking the mint for its Lightning quote, nothing saved yet): paying
+   * the request again would pay it twice.
    */
   requestPaidHere(requestId: string, linkId: string): boolean {
-    return this.desk.records().some(p=>p.kind==="payment" && p.requestId===requestId && p.linkId===linkId && p.state!=="reclaimed" && (p.state!=="failed" || !!p.token));
+    return this.desk.payingRequest(linkId, requestId) || this.desk.records().some(p=>p.kind==="payment" && p.requestId===requestId && p.linkId===linkId && p.state!=="reclaimed" && (p.state!=="failed" || !!p.token));
   }
 
   /** The wallets of a review's network read again after it moved money. */
@@ -1436,15 +1611,18 @@ export class WalletOps {
       const link=this.node.paymentLink(intent.review.linkId);
       if(!link || (intent.review.method==="arkade" && !link.supportsArkPayments))throw engineError("reconnectBeforeApprove");
       // A request closed or paid meanwhile says so first: the contact may have turned that way of paying off because of it.
-      if (intent.review.requestId) {
-        const request = this.desk.payment(intent.review.requestId);
+      const requestAwaits = (requestId: string, linkId: string) => {
+        const request = this.desk.payment(requestId);
         if (!request || request.state !== "pending" || request.lightningPending) throw engineError("requestNotAwaiting");
         // Paid since this review was made (`chat pay-request`, ecash waiting on the contact's answer): it would pay twice.
-        if (this.requestPaidHere(request.id, intent.review.linkId)) throw engineError("requestPaymentInFlight");
-      }
+        if (this.requestPaidHere(request.id, linkId)) throw engineError("requestPaymentInFlight");
+      };
+      if (intent.review.requestId) requestAwaits(intent.review.requestId, intent.review.linkId);
       // Reach the contact first, as preparing does: until the chat is live again (after a restart, say), its ways of
       // paying are not known, and Cashu would read as off.
       await link.requirePaymentSupport();
+      // The chat was maybe opened for it, and the contact's app says at once what it settled or closed meanwhile.
+      if (intent.review.requestId) requestAwaits(intent.review.requestId, intent.review.linkId);
       if(intent.review.method==="usdt" && !link.supportsUsdtPayments)throw new Error("Reconnect a peer supporting USDT before approving");
       if(intent.review.method==="bark" && !link.supportsBarkPayments)throw new Error("Reconnect a peer supporting Bark before approving");
       if(intent.review.method==="bitcoin" && !link.supportsBitcoinPayments)throw new Error("Reconnect a peer taking on-chain Bitcoin before approving");
@@ -1539,7 +1717,7 @@ export class WalletOps {
     // review, and the desk refuses it below: its review is left alone.
     const request = this.desk.payment(params.paymentId);
     if (request?.kind === "request" && request.direction === "in" && request.linkId === params.linkId && request.state === "pending" && !request.target) {
-      for (const { review } of await intentRepository.list()) {
+      for (const review of await intentRepository.reviews()) {
         if (review.requestId !== request.id || review.linkId !== params.linkId || review.state === "failed" || review.state === "cancelled") continue;
         if (review.state === "pending" && await this.paymentCoordinator.cancel(review.id).then(() => true, () => false)) continue;
         throw engineError("requestHasPayment");
@@ -1552,6 +1730,26 @@ export class WalletOps {
   async reclaimPayment({ paymentId }: { paymentId: string }): Promise<void> {
     await this.desk.reclaim(paymentId);
     await this.reviewTakenBack(paymentId);
+  }
+
+  async quoteCashuToOnchain(params: CashuOnchainQuoteRequest): Promise<CashuOnchainQuoteView> {
+    return this.wallet.quoteCashuToOnchain(params);
+  }
+
+  async withdrawCashuToOnchain(params: CashuOnchainWithdrawRequest): Promise<CashuOnchainSwapView> {
+    const view = await this.wallet.withdrawCashuToOnchain(params);
+    await this.node.refreshWallet();
+    return view;
+  }
+
+  async listPendingOnchainSwaps(params?: { network?: WalletNetwork; includeTerminal?: boolean }): Promise<PendingOnchainSwapView[]> {
+    return this.wallet.listPendingOnchainSwaps(params);
+  }
+
+  async recoverPendingOnchainSwaps(params?: { network?: WalletNetwork }): Promise<PendingOnchainSwapView[]> {
+    const swaps = await this.wallet.recoverPendingOnchainSwaps(params);
+    await this.node.refreshWallet();
+    return swaps;
   }
 
 
@@ -1576,6 +1774,7 @@ export class WalletOps {
     clearTimeout(this.awaitingTimer);
     clearTimeout(this.walletChangeTimer);
     clearInterval(this.staleReviewTimer);
+    clearTimeout(this.homesTimer);
     this.stopWatchingAdapters?.();
   }
 
