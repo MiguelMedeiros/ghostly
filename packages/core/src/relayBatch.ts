@@ -13,6 +13,12 @@ export const BATCH_PER_KEY_MAX_BYTES = 2_048;
 export const BATCH_RESPONSE_OVERHEAD_BYTES = 4_096;
 /** HTTP statuses showing a relay does not implement `POST /batch` and should fall back to `GET /<key>`. */
 export const BATCH_UNSUPPORTED_STATUSES = [404, 405, 501] as const;
+/** Allowed per-key error codes in `POST <relay>/batch` `errors` maps; any other relay-supplied text maps to `upstream_error`. */
+export const BATCH_ERROR_CODES = new Set([
+  "upstream_overloaded",
+  "upstream_circuit_open",
+  "upstream_unavailable",
+]);
 
 const MAX_PACKET_BASE64_LENGTH = Math.ceil(RELAY_PAYLOAD_MAX_BYTES / 3) * 4;
 const STANDARD_BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
@@ -22,6 +28,7 @@ export type BatchCapabilityState = "supported" | "unsupported" | "unknown";
 export type BatchKeyResult =
   | { kind: "packet"; packet: SignedPacket }
   | { kind: "missing" }
+  | { kind: "error"; code: string }
   | { kind: "invalid" };
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -50,12 +57,13 @@ export function encodeBatchRequest(keys: readonly string[]): string {
 
 /**
  * Parses and verifies a `POST <relay>/batch` JSON response body:
- * `{"packets":{"<z32>":"<base64>"|null,...}}`.
+ * `{"packets":{"<z32>":"<base64>"|null,...},"errors":{"<z32>":"<code>",...}}` (`errors` optional).
  *
  * Throws on malformed JSON or an invalid outer envelope (so the caller treats the relay response as failed).
  * Inside a valid envelope, each requested key is verified independently with `parseRelayPayload`:
- * a missing or `null` entry yields `missing`, a forged/corrupt entry yields `invalid` without poisoning valid siblings,
- * and extra unrequested keys are ignored.
+ * a key listed in `errors` yields `error` (never misread as `missing`), a missing or `null` entry in `packets`
+ * yields `missing`, a forged/corrupt entry yields `invalid` without poisoning valid siblings, and extra
+ * unrequested keys are ignored.
  */
 export function parseBatchResponse(keys: readonly string[], body: Uint8Array): Map<string, BatchKeyResult> {
   const parsed: unknown = JSON.parse(utf8Decode(body));
@@ -63,8 +71,15 @@ export function parseBatchResponse(keys: readonly string[], body: Uint8Array): M
     throw new Error("Malformed batch response");
   }
   const packets = parsed.packets;
+  const errors = hasOwn(parsed, "errors") && isPlainObject(parsed.errors) ? parsed.errors : null;
   const results = new Map<string, BatchKeyResult>();
   for (const key of keys) {
+    if (errors && hasOwn(errors, key)) {
+      const rawErr = errors[key];
+      const code = typeof rawErr === "string" && BATCH_ERROR_CODES.has(rawErr) ? rawErr : "upstream_error";
+      results.set(key, { kind: "error", code });
+      continue;
+    }
     if (!hasOwn(packets, key) || packets[key] === null) {
       results.set(key, { kind: "missing" });
       continue;

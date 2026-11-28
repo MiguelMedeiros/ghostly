@@ -911,7 +911,27 @@ export function startRelay ({
     }
   }
 
-  async function fetchFromUpstreams (key, { networkOnly = false } = {}) {
+  const inflightGets = new Map()
+
+  function fetchFromUpstreams (key, { networkOnly = false } = {}) {
+    if (breakers.length === 0) return Promise.resolve({ status: 'not_found' })
+    const netKey = `net:${key}`
+    if (networkOnly) {
+      const existing = inflightGets.get(netKey)
+      if (existing) return existing
+    } else {
+      const existing = inflightGets.get(key) ?? inflightGets.get(netKey)
+      if (existing) return existing
+    }
+    const mapKey = networkOnly ? netKey : key
+    const promise = fetchFromUpstreamsUncoalesced(key, { networkOnly }).finally(() => {
+      if (inflightGets.get(mapKey) === promise) inflightGets.delete(mapKey)
+    })
+    inflightGets.set(mapKey, promise)
+    return promise
+  }
+
+  async function fetchFromUpstreamsUncoalesced (key, { networkOnly = false } = {}) {
     if (breakers.length === 0) return { status: 'not_found' }
     let saw404 = false
     let invalidSeqHeader = null
@@ -1573,6 +1593,7 @@ export function startRelay ({
 
     statsCounters.batchGets++
     const packets = Object.create(null)
+    const errors = Object.create(null)
     let resolvedCount = 0
     let errorCount = 0
     let circuitOpenCount = 0
@@ -1602,29 +1623,54 @@ export function startRelay ({
           { 'Retry-After': String(upRate.retryAfterSec) },
         )
       }
-      await Promise.all(misses.map(async key => {
-        const r = await fetchFromUpstreams(key, { networkOnly })
-        if (r.status === 'ok') {
-          resolvedCount++
-          packets[key] = r.payload.toString('base64')
-        } else if (r.status === 'not_found') {
-          resolvedCount++
-          packets[key] = null
-        } else if (r.status === 'overloaded') {
-          errorCount++
-          overloadedCount++
-          packets[key] = null
-        } else if (r.status === 'circuit_open') {
-          errorCount++
-          circuitOpenCount++
-          packets[key] = null
-        } else {
-          errorCount++
-          packets[key] = null
+      // Pull missed keys through a per-request worker pool bounded by `upstreamConcurrency` so one
+      // 64-key batch never monopolizes the global `upstreamQueueMax` queue ahead of other clients.
+      let cursor = 0
+      const workers = Math.min(limits.upstreamConcurrency, misses.length)
+      await Promise.all(Array.from({ length: workers }, async () => {
+        while (!stopping && !res.destroyed && !res.writableEnded) {
+          const idx = cursor++
+          if (idx >= misses.length) break
+          const key = misses[idx]
+          // Re-check local cache in case a sibling request populated it while this batch waited.
+          const cached = resolveLocal(key, { networkOnly })
+          if (cached) {
+            resolvedCount++
+            packets[key] = cached.status === 'ok' ? cached.payload.toString('base64') : null
+            continue
+          }
+          const r = await fetchFromUpstreams(key, { networkOnly })
+          if (r.status === 'ok') {
+            resolvedCount++
+            packets[key] = r.payload.toString('base64')
+          } else if (r.status === 'not_found') {
+            resolvedCount++
+            packets[key] = null
+          } else if (r.status === 'overloaded') {
+            errorCount++
+            overloadedCount++
+            errors[key] = 'upstream_overloaded'
+          } else if (r.status === 'circuit_open') {
+            errorCount++
+            circuitOpenCount++
+            errors[key] = 'upstream_circuit_open'
+          } else {
+            errorCount++
+            errors[key] = 'upstream_unavailable'
+          }
         }
       }))
     }
 
+    if (res.writableEnded || res.destroyed) return
+    // If shutdown interrupted the worker pool, mark every unfilled miss as unavailable
+    // instead of omitting it (which clients read as missing).
+    for (const key of misses) {
+      if (!(key in packets) && !(key in errors)) {
+        errorCount++
+        errors[key] = 'upstream_unavailable'
+      }
+    }
     if (resolvedCount === 0 && errorCount > 0) {
       if (overloadedCount > 0 && overloadedCount + circuitOpenCount === errorCount) {
         return answerJson(503, { error: 'Upstream queue overloaded' }, { 'Retry-After': '1' })
@@ -1634,7 +1680,7 @@ export function startRelay ({
       }
       return answerJson(502, { error: 'Upstream relay unavailable' })
     }
-    const payloadStr = JSON.stringify({ packets })
+    const payloadStr = JSON.stringify(errorCount > 0 ? { packets, errors } : { packets })
     const outBudget = egressBuckets.spend(ip, Buffer.byteLength(payloadStr, 'utf8'), monotonicNow())
     if (!outBudget.ok) {
       return refuse('byte rate', 429, { error: 'Bandwidth limit exceeded' }, undefined, { 'Retry-After': String(outBudget.retryAfterSec) })
@@ -1726,24 +1772,46 @@ export function startRelay ({
       }
     }
 
-    await Promise.all(validEntries.map(async ({ key, verified }) => {
-      const upstream = await forwardPutToUpstreams(key, verified.payload)
-      if (upstream.status === 'stale') {
-        results[key] = { status: 'stale' }
-        return
+    if (breakers.length === 0) {
+      for (const { key, verified } of validEntries) {
+        storeAndFanout(key, verified)
+        results[key] = { status: 'ok', seq: verified.seq.toString() }
       }
-      if (upstream.status === 'overloaded' || upstream.status === 'circuit_open' || upstream.status === 'upstream_error') {
-        const errCode = upstream.status === 'overloaded'
-          ? 'upstream_overloaded'
-          : upstream.status === 'circuit_open'
-            ? 'upstream_circuit_open'
-            : 'upstream_unavailable'
-        results[key] = { status: 'error', error: errCode }
-        return
+    } else if (validEntries.length > 0) {
+      // Bound per-request upstream calls to at most `upstreamConcurrency` across all configured upstreams
+      // so a 64-entry PUT /batch with multiple upstreams never overflows `upstreamQueueMax`.
+      let cursor = 0
+      const maxKeyWorkers = Math.max(1, Math.floor(limits.upstreamConcurrency / breakers.length))
+      const workers = Math.min(maxKeyWorkers, validEntries.length)
+      await Promise.all(Array.from({ length: workers }, async () => {
+        while (!stopping) {
+          const idx = cursor++
+          if (idx >= validEntries.length) break
+          const { key, verified } = validEntries[idx]
+          const upstream = await forwardPutToUpstreams(key, verified.payload)
+          if (upstream.status === 'stale') {
+            results[key] = { status: 'stale' }
+            continue
+          }
+          if (upstream.status === 'overloaded' || upstream.status === 'circuit_open' || upstream.status === 'upstream_error') {
+            const errCode = upstream.status === 'overloaded'
+              ? 'upstream_overloaded'
+              : upstream.status === 'circuit_open'
+                ? 'upstream_circuit_open'
+                : 'upstream_unavailable'
+            results[key] = { status: 'error', error: errCode }
+            continue
+          }
+          storeAndFanout(key, verified)
+          results[key] = { status: 'ok', seq: verified.seq.toString() }
+        }
+      }))
+      for (const { key } of validEntries) {
+        if (!(key in results)) {
+          results[key] = { status: 'error', error: 'upstream_unavailable' }
+        }
       }
-      storeAndFanout(key, verified)
-      results[key] = { status: 'ok', seq: verified.seq.toString() }
-    }))
+    }
     return answerJson(200, { results })
   }
 

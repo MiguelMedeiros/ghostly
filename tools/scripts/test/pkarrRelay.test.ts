@@ -9,6 +9,7 @@ import WebSocket from "ws";
 // covers: transport.pkarr-relay
 import { createIdentity } from "../../../packages/core/src/identity";
 import { createRelayPayload, parseRelayPayload } from "../../../packages/core/src/pkarr";
+import { parseBatchResponse } from "../../../packages/core/src/relayBatch";
 import {
   batchResponseMaxBytes,
   comparePacketSeq,
@@ -434,13 +435,14 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
     const decoded = Buffer.from(packets[idUpstream.pubKeyZ32]!, "base64");
     expect(parseRelayPayload(idUpstream.pubKeyZ32, decoded).records[0].value).toBe("upstream");
 
-    // GET /batch?keys=... serves cached idUpstream and refuses tampered upstream packet (returned as null, never cached)
+    // GET /batch?keys=... serves cached idUpstream and reports tampered upstream packet in `errors` (never as null)
     const upstreamGetsBefore = upstream.stats.gets;
     const res2 = await fetch(`${base}/batch?keys=${idUpstream.pubKeyZ32},${idTampered.pubKeyZ32}`);
     expect(res2.status).toBe(200);
-    const body2 = await res2.json() as { packets: Record<string, string | null> };
+    const body2 = await res2.json() as { packets: Record<string, string | null>; errors?: Record<string, string> };
     expect(body2.packets[idUpstream.pubKeyZ32]).toBe(pUpstream.payload.toString("base64"));
-    expect(body2.packets[idTampered.pubKeyZ32]).toBeNull();
+    expect(body2.packets[idTampered.pubKeyZ32]).toBeUndefined();
+    expect(body2.errors?.[idTampered.pubKeyZ32]).toBe("upstream_unavailable");
     // Only idTampered hit upstream; idUpstream was served from cache
     expect(upstream.stats.gets).toBe(upstreamGetsBefore + 1);
 
@@ -1335,6 +1337,390 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
       headers: { "X-Forwarded-For": userIp },
     });
     expect(getMissing.status).toBe(404);
+  }, 30_000);
+
+  it("bounds per-request batch concurrency, coalesces concurrent cold GETs, and reports partial overload in errors instead of null", async () => {
+    // Part A & B: On DEFAULT_LIMITS (refresh off, 150ms mock upstream), two concurrent 64-key cold Batch GETs
+    // AND a 64-key batch followed 20ms later by a 10-key batch all resolve 100% with zero queuedOut drops.
+    const slowUpstream = await startMockUpstream(async (req, res, store) => {
+      const key = new URL(req.url ?? "/", "http://upstream").pathname.slice(1);
+      await new Promise((r) => setTimeout(r, 150));
+      const payload = store.get(key);
+      if (!payload) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/octet-stream" });
+      res.end(payload);
+    });
+    closers.push(() => slowUpstream.close());
+
+    const makeStored = (count: number, tag: string) =>
+      Array.from({ length: count }, (_, i) => {
+        const pkt = makePacket(createIdentity(), `${tag}-${i}`);
+        slowUpstream.store.set(pkt.key, pkt.payload);
+        return pkt;
+      });
+    const batchA = makeStored(64, "a");
+    const batchB = makeStored(64, "b");
+    const batchC = makeStored(64, "c");
+    const batchD = makeStored(10, "d");
+
+    const relay = await boot({
+      upstreams: [slowUpstream.url],
+      proxies: 1,
+      limits: { upstreamRefreshMs: 0 },
+    });
+    const base = `http://127.0.0.1:${relay.port}`;
+
+    // Two concurrent clients requesting 64 distinct cold keys each: both get 64/64 found.
+    const [resA, resB] = await Promise.all([
+      fetch(`${base}/batch`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Forwarded-For": "198.51.100.11" },
+        body: JSON.stringify({ keys: batchA.map((p) => p.key) }),
+      }),
+      fetch(`${base}/batch`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Forwarded-For": "198.51.100.12" },
+        body: JSON.stringify({ keys: batchB.map((p) => p.key) }),
+      }),
+    ]);
+    expect(resA.status).toBe(200);
+    expect(resB.status).toBe(200);
+    const bodyA = await resA.json() as { packets: Record<string, string | null>; errors?: Record<string, string> };
+    const bodyB = await resB.json() as { packets: Record<string, string | null>; errors?: Record<string, string> };
+    expect(bodyA.errors).toBeUndefined();
+    expect(bodyB.errors).toBeUndefined();
+    expect(batchA.filter((p) => bodyA.packets[p.key] === p.payload.toString("base64")).length).toBe(64);
+    expect(batchB.filter((p) => bodyB.packets[p.key] === p.payload.toString("base64")).length).toBe(64);
+
+    // One 64-key batch followed 20ms later by a 10-key batch from another client: both get 100% found.
+    const reqC = fetch(`${base}/batch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Forwarded-For": "198.51.100.13" },
+      body: JSON.stringify({ keys: batchC.map((p) => p.key) }),
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    const reqD = fetch(`${base}/batch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Forwarded-For": "198.51.100.14" },
+      body: JSON.stringify({ keys: batchD.map((p) => p.key) }),
+    });
+    const [resC, resD] = await Promise.all([reqC, reqD]);
+    expect(resC.status).toBe(200);
+    expect(resD.status).toBe(200);
+    const bodyC = await resC.json() as { packets: Record<string, string | null>; errors?: Record<string, string> };
+    const bodyD = await resD.json() as { packets: Record<string, string | null>; errors?: Record<string, string> };
+    expect(bodyC.errors).toBeUndefined();
+    expect(bodyD.errors).toBeUndefined();
+    expect(batchC.filter((p) => bodyC.packets[p.key] === p.payload.toString("base64")).length).toBe(64);
+    expect(batchD.filter((p) => bodyD.packets[p.key] === p.payload.toString("base64")).length).toBe(10);
+
+    // Part C: One client sending 64-entry PUT /batch across TWO upstreams completes 64/64 ok (0 upstream_overloaded).
+    const makeSlowPutUpstream = () => startMockUpstream(async (req, res, store) => {
+      const key = new URL(req.url ?? "/", "http://upstream").pathname.slice(1);
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      await new Promise((r) => setTimeout(r, 40));
+      store.set(key, Buffer.concat(chunks));
+      res.writeHead(204);
+      res.end();
+    });
+    const up1 = await makeSlowPutUpstream();
+    const up2 = await makeSlowPutUpstream();
+    closers.push(() => up1.close(), () => up2.close());
+
+    const putRelay = await boot({
+      upstreams: [up1.url, up2.url],
+      proxies: 1,
+      limits: { upstreamRefreshMs: 0 },
+    });
+    const putEntries = Array.from({ length: 64 }, (_, i) => makePacket(createIdentity(), `put-${i}`));
+    const putPayload: Record<string, string> = {};
+    for (const p of putEntries) putPayload[p.key] = p.payload.toString("base64");
+    const putRes = await fetch(`http://127.0.0.1:${putRelay.port}/batch`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-Forwarded-For": "198.51.100.15" },
+      body: JSON.stringify({ packets: putPayload }),
+    });
+    expect(putRes.status).toBe(200);
+    const putBody = await putRes.json() as { results: Record<string, { status: string; error?: string }> };
+    const putOk = putEntries.filter((p) => putBody.results[p.key]?.status === "ok").length;
+    expect(putOk).toBe(64);
+    expect(up1.store.size).toBe(64);
+    expect(up2.store.size).toBe(64);
+
+    // Part D: Concurrent duplicate cold misses coalesce into a single upstream GET per key.
+    let coalescedUpstreamGets = 0;
+    const coalUpstream = await startMockUpstream(async (req, res, store) => {
+      coalescedUpstreamGets++;
+      const key = new URL(req.url ?? "/", "http://upstream").pathname.slice(1);
+      await new Promise((r) => setTimeout(r, 80));
+      const payload = store.get(key);
+      if (!payload) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/octet-stream" });
+      res.end(payload);
+    });
+    closers.push(() => coalUpstream.close());
+    const singleHot = makePacket(createIdentity(), "single-coalesced");
+    coalUpstream.store.set(singleHot.key, singleHot.payload);
+    const sharedBatch = Array.from({ length: 16 }, (_, i) => {
+      const pkt = makePacket(createIdentity(), `shared-${i}`);
+      coalUpstream.store.set(pkt.key, pkt.payload);
+      return pkt;
+    });
+
+    const coalRelay = await boot({
+      upstreams: [coalUpstream.url],
+      proxies: 1,
+      limits: { upstreamRefreshMs: 0 },
+    });
+    const coalBase = `http://127.0.0.1:${coalRelay.port}`;
+
+    // 10 concurrent GETs for the same cold key -> 1 upstream fetch.
+    const singleResponses = await Promise.all(
+      Array.from({ length: 10 }, (_, i) =>
+        fetch(`${coalBase}/${singleHot.key}`, { headers: { "X-Forwarded-For": `198.51.100.${30 + i}` } }),
+      ),
+    );
+    for (const r of singleResponses) {
+      expect(r.status).toBe(200);
+      expect(Buffer.from(await r.arrayBuffer())).toEqual(singleHot.payload);
+    }
+    expect(coalescedUpstreamGets).toBe(1);
+
+    // 2 concurrent POST /batch requests for the exact same 16 cold keys -> 16 upstream fetches (1 per key).
+    coalescedUpstreamGets = 0;
+    const [sb1, sb2] = await Promise.all([
+      fetch(`${coalBase}/batch`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Forwarded-For": "198.51.100.51" },
+        body: JSON.stringify({ keys: sharedBatch.map((p) => p.key) }),
+      }),
+      fetch(`${coalBase}/batch`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Forwarded-For": "198.51.100.52" },
+        body: JSON.stringify({ keys: sharedBatch.map((p) => p.key) }),
+      }),
+    ]);
+    expect(sb1.status).toBe(200);
+    expect(sb2.status).toBe(200);
+    const sb1Json = await sb1.json() as { packets: Record<string, string | null> };
+    const sb2Json = await sb2.json() as { packets: Record<string, string | null> };
+    expect(sharedBatch.every((p) => sb1Json.packets[p.key] === p.payload.toString("base64"))).toBe(true);
+    expect(sharedBatch.every((p) => sb2Json.packets[p.key] === p.payload.toString("base64"))).toBe(true);
+    expect(coalescedUpstreamGets).toBe(16);
+
+    // Part E: Genuine partial upstream queue overload reports failed keys in `errors` (NEVER as `null` in `packets`)
+    // and `@ghostly/core` parseBatchResponse distinguishes them as `{ kind: "error", code: "upstream_overloaded" }`.
+    let releaseBlocker: (() => void) | null = null;
+    let onBlockerStart: (() => void) | null = null;
+    const waitBlocker = new Promise<void>((r) => { onBlockerStart = r; });
+    const overloadUpstream = await startMockUpstream(async (req, res, store) => {
+      const key = new URL(req.url ?? "/", "http://upstream").pathname.slice(1);
+      if (key === blockerKey) {
+        onBlockerStart?.();
+        await new Promise<void>((r) => { releaseBlocker = r; });
+      }
+      const payload = store.get(key);
+      if (!payload) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/octet-stream" });
+      res.end(payload);
+    });
+    closers.push(() => overloadUpstream.close());
+
+    const blockerKey = createIdentity().pubKeyZ32;
+    const cachedPkt = makePacket(createIdentity(), "cached-ok");
+    const missingKey = createIdentity().pubKeyZ32;
+    const overloadedKey = createIdentity().pubKeyZ32;
+    overloadUpstream.store.set(cachedPkt.key, cachedPkt.payload);
+
+    const tinyRelay = await boot({
+      upstreams: [overloadUpstream.url],
+      proxies: 1,
+      limits: { upstreamConcurrency: 1, upstreamQueueMax: 0, upstreamRefreshMs: 0 },
+    });
+    const tinyBase = `http://127.0.0.1:${tinyRelay.port}`;
+
+    // Warm one cached hit and one cached 404 before saturating the single upstream slot.
+    expect((await fetch(`${tinyBase}/${cachedPkt.key}`)).status).toBe(200);
+    expect((await fetch(`${tinyBase}/${missingKey}`)).status).toBe(404);
+
+    // Hold the sole upstream slot with blockerKey (queue max is 0, so any new upstream miss gets queuedOut).
+    const blockerReq = fetch(`${tinyBase}/${blockerKey}`, { headers: { "X-Forwarded-For": "198.51.100.61" } });
+    await waitBlocker;
+
+    const partialRes = await fetch(`${tinyBase}/batch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Forwarded-For": "198.51.100.62" },
+      body: JSON.stringify({ keys: [cachedPkt.key, missingKey, overloadedKey] }),
+    });
+    expect(partialRes.status).toBe(200);
+    const partialBytes = new Uint8Array(await partialRes.arrayBuffer());
+    const partialJson = JSON.parse(Buffer.from(partialBytes).toString("utf8")) as {
+      packets: Record<string, string | null>;
+      errors?: Record<string, string>;
+    };
+    expect(partialJson.packets[cachedPkt.key]).toBe(cachedPkt.payload.toString("base64"));
+    expect(partialJson.packets[missingKey]).toBeNull();
+    expect(partialJson.packets[overloadedKey]).toBeUndefined();
+    expect(partialJson.errors?.[overloadedKey]).toBe("upstream_overloaded");
+
+    // Verify @ghostly/core parseBatchResponse agrees 100%.
+    const parsedCore = parseBatchResponse([cachedPkt.key, missingKey, overloadedKey], partialBytes);
+    expect(parsedCore.get(cachedPkt.key)?.kind).toBe("packet");
+    expect(parsedCore.get(missingKey)).toEqual({ kind: "missing" });
+    expect(parsedCore.get(overloadedKey)).toEqual({ kind: "error", code: "upstream_overloaded" });
+
+    // Release blocker so cleanup finishes cleanly.
+    releaseBlocker?.();
+    await blockerReq;
+
+    // Part F: Client disconnecting mid-batch (`res.destroyed`) stops workers from fetching remaining cold keys.
+    let abortUpstreamGets = 0;
+    let onTwoStarted: (() => void) | null = null;
+    const twoStarted = new Promise<void>((r) => { onTwoStarted = r; });
+    const abortUpstream = await startMockUpstream(async (req, res, store) => {
+      abortUpstreamGets++;
+      if (abortUpstreamGets === 2) onTwoStarted?.();
+      const key = new URL(req.url ?? "/", "http://upstream").pathname.slice(1);
+      await new Promise((r) => setTimeout(r, 120));
+      const payload = store.get(key);
+      if (!payload) { res.writeHead(404); res.end(); return; }
+      res.writeHead(200, { "Content-Type": "application/octet-stream" });
+      res.end(payload);
+    });
+    closers.push(() => abortUpstream.close());
+    const abortKeys = Array.from({ length: 64 }, () => createIdentity().pubKeyZ32);
+    const abortRelay = await boot({
+      upstreams: [abortUpstream.url],
+      limits: { upstreamConcurrency: 2, upstreamRefreshMs: 0 },
+    });
+    const ac = new AbortController();
+    const abortedFetch = fetch(`http://127.0.0.1:${abortRelay.port}/batch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ keys: abortKeys }),
+      signal: ac.signal,
+    }).catch(() => null);
+    await twoStarted;
+    ac.abort();
+    await abortedFetch;
+    await new Promise((r) => setTimeout(r, 1000));
+    expect(abortUpstreamGets).toBe(2);
+
+    // Part G: Shutdown (`stopping`) mid-batch marks unfilled GET misses as `upstream_unavailable` instead of omitting them.
+    let stopHits = 0;
+    let onFirstTwoDone: (() => void) | null = null;
+    const firstTwoDone = new Promise<void>((r) => { onFirstTwoDone = r; });
+    const stopUpstream = await startMockUpstream(async (req, res, store) => {
+      const key = new URL(req.url ?? "/", "http://upstream").pathname.slice(1);
+      await new Promise((r) => setTimeout(r, 80));
+      const payload = store.get(key);
+      if (!payload) { res.writeHead(404); res.end(); } else {
+        res.writeHead(200, { "Content-Type": "application/octet-stream" });
+        res.end(payload);
+      }
+      stopHits++;
+      if (stopHits === 2) onFirstTwoDone?.();
+    });
+    closers.push(() => stopUpstream.close());
+    const stopPkts = Array.from({ length: 12 }, (_, i) => {
+      const pkt = makePacket(createIdentity(), `stop-${i}`);
+      stopUpstream.store.set(pkt.key, pkt.payload);
+      return pkt;
+    });
+    const stopRelay = await startRelay({
+      port: 0,
+      host: "127.0.0.1",
+      upstreams: [stopUpstream.url],
+      limits: { upstreamConcurrency: 2, upstreamRefreshMs: 0 },
+      log: () => {},
+    });
+    const stopBatchReq = fetch(`http://127.0.0.1:${stopRelay.port}/batch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ keys: stopPkts.map((p) => p.key) }),
+    });
+    await firstTwoDone;
+    const closingPromise = stopRelay.close({ stopMs: 2000 });
+    const stopRes = await stopBatchReq;
+    await closingPromise;
+    expect(stopRes.status).toBe(200);
+    const stopJson = await stopRes.json() as {
+      packets: Record<string, string | null>;
+      errors?: Record<string, string>;
+    };
+    const resolvedKeys = Object.keys(stopJson.packets);
+    const errorKeys = Object.keys(stopJson.errors ?? {});
+    expect(resolvedKeys.length).toBeGreaterThanOrEqual(2);
+    expect(errorKeys.length).toBeGreaterThan(0);
+    expect(resolvedKeys.length + errorKeys.length).toBe(12);
+    for (const k of errorKeys) {
+      expect(stopJson.packets[k]).toBeUndefined();
+      expect(stopJson.errors?.[k]).toBe("upstream_unavailable");
+    }
+
+    // Part H: Shutdown (`stopping`) mid-PUT /batch marks every unforwarded entry as `upstream_unavailable`.
+    let stopPutHits = 0;
+    let onFirstTwoPutsDone: (() => void) | null = null;
+    const firstTwoPutsDone = new Promise<void>((r) => { onFirstTwoPutsDone = r; });
+    const stopPutUpstream = await startMockUpstream(async (req, res, store) => {
+      const key = new URL(req.url ?? "/", "http://upstream").pathname.slice(1);
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      await new Promise((r) => setTimeout(r, 80));
+      store.set(key, Buffer.concat(chunks));
+      res.writeHead(204);
+      res.end();
+      stopPutHits++;
+      if (stopPutHits === 2) onFirstTwoPutsDone?.();
+    });
+    closers.push(() => stopPutUpstream.close());
+    const stopPutPkts = Array.from({ length: 12 }, (_, i) => makePacket(createIdentity(), `stop-put-${i}`));
+    const stopPutPayload: Record<string, string> = {};
+    for (const p of stopPutPkts) stopPutPayload[p.key] = p.payload.toString("base64");
+    const stopPutRelay = await startRelay({
+      port: 0,
+      host: "127.0.0.1",
+      upstreams: [stopPutUpstream.url],
+      limits: { upstreamConcurrency: 2, upstreamRefreshMs: 0 },
+      log: () => {},
+    });
+    const stopPutReq = fetch(`http://127.0.0.1:${stopPutRelay.port}/batch`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ packets: stopPutPayload }),
+    });
+    await firstTwoPutsDone;
+    const closingPutPromise = stopPutRelay.close({ stopMs: 2000 });
+    const stopPutRes = await stopPutReq;
+    await closingPutPromise;
+    expect(stopPutRes.status).toBe(200);
+    const stopPutJson = await stopPutRes.json() as {
+      results: Record<string, { status: string; seq?: string; error?: string }>;
+    };
+    const putOkKeys = Object.entries(stopPutJson.results).filter(([, r]) => r.status === "ok").map(([k]) => k);
+    const putErrKeys = Object.entries(stopPutJson.results).filter(([, r]) => r.status === "error").map(([k]) => k);
+    expect(putOkKeys.length).toBeGreaterThanOrEqual(2);
+    expect(putErrKeys.length).toBeGreaterThan(0);
+    expect(putOkKeys.length + putErrKeys.length).toBe(12);
+    for (const p of stopPutPkts) {
+      expect(stopPutJson.results[p.key]).toBeDefined();
+    }
+    for (const k of putErrKeys) {
+      expect(stopPutJson.results[k]).toEqual({ status: "error", error: "upstream_unavailable" });
+    }
   }, 30_000);
 
   it("parses settings, flags typos, formats listenProblem, and shuts down server.mjs cleanly on SIGTERM", async () => {

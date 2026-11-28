@@ -86,11 +86,11 @@ Resolves 1 to `maxBatchKeys` (default 64) canonical 52-character z-base32 public
     }
   }
   ```
-  Missing keys (or individual corrupt upstream packets that fail signature verification) are returned as `null`. If every requested key fails due to upstream outage or open circuit breakers, the endpoint returns `502` or `503`.
+  Keys genuinely missing on upstream (`404`) are returned as `null` in `packets`. When some keys resolve and others hit a transient upstream failure (queue overload, open circuit breaker, or corrupt/unavailable upstream), the failed keys are omitted from `packets` and reported in an optional `"errors": { "<z32>": "upstream_overloaded" | "upstream_circuit_open" | "upstream_unavailable" }` map instead of being misreported as `null`. If every requested key fails upstream, the endpoint returns `502` or `503`. Concurrent cold misses for the same key are coalesced into a single upstream fetch, and each batch pulls missed keys through a per-request worker pool bounded by `upstreamConcurrency` so one batch never monopolizes `upstreamQueueMax`.
 
 ### Batch PUT: `PUT /batch`
 
-Publishes 1 to `maxBatchKeys` (default 64) signed Pkarr packets in one call. Each entry is validated independently (canonical z32 key, base64/base64url bytes, size, Ed25519 signature, monotonic timestamp) before forwarding upstream, caching, and fanning out to subscribers. Invalid items never affect valid siblings.
+Publishes 1 to `maxBatchKeys` (default 64) signed Pkarr packets in one call. Each entry is validated independently (canonical z32 key, base64/base64url bytes, size, Ed25519 signature, monotonic timestamp) before forwarding upstream through a bounded per-request worker pool (capped at `upstreamConcurrency` total upstream calls across all configured upstreams), caching, and fanning out to subscribers. Invalid items never affect valid siblings.
 
 - Request body (`application/json`, max 128 KiB by default):
   ```json
