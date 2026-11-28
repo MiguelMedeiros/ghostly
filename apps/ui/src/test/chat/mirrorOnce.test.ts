@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { act } from "@testing-library/react";
 import { MESSAGE_CHANGES_TICK_MS } from "@ghostly/browser/platform/engine";
 import type { StoredMessage } from "@ghostly/browser/shared/types";
-import { loadSession, saveSession, setEngineMessages } from "../../lib/storage";
+import { loadSession, markEngineSession, saveSession } from "../../lib/storage";
 import { fakeEngine, linkView } from "../fakeEngine";
 
 // covers: chat.paired.storage
@@ -11,20 +11,20 @@ import { fakeEngine, linkView } from "../fakeEngine";
  * A message arriving in an open chat was mirrored into its session twice: once by the engine's state (sent right after
  * the row), and again when the page's change tick told the same list. In a 5,000-message chat each pass is a walk over
  * the whole history and a save with nothing to write: 2-3x the main-thread time of a short chat per arrival. A list is
- * mirrored once, and a pass that changes nothing writes nothing.
+ * mirrored once, a pass that changes nothing saves nothing, and engine-backed arrivals touch zero localStorage keys.
  */
 
 // The real sync (the setup stubs it out); its writes counted.
 vi.unmock("@ghostly/browser/platform/sync");
 vi.mock("../../lib/storage", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../lib/storage")>();
-  return { ...actual, saveSession: vi.fn(actual.saveSession), setEngineMessages: vi.fn(actual.setEngineMessages) };
+  return { ...actual, saveSession: vi.fn(actual.saveSession), markEngineSession: vi.fn(actual.markEngineSession) };
 });
 
 const NOW = Date.now();
 const N = 1_000;
 
-const passes = () => vi.mocked(setEngineMessages).mock.calls.length;
+const passes = () => vi.mocked(markEngineSession).mock.calls.length;
 const saves = () => vi.mocked(saveSession).mock.calls.length;
 const tick = () => act(() => new Promise((resolve) => setTimeout(resolve, MESSAGE_CHANGES_TICK_MS * 2)));
 

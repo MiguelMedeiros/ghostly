@@ -6,7 +6,7 @@ import type { StoredMessage } from "@ghostly/browser/shared/types";
 import { Sidebar } from "../../components/Sidebar";
 import { UpdateProvider } from "../../contexts/UpdateContext";
 import { resetAppBadge, setAppBadgeTarget, useAppBadge } from "../../lib/appBadge";
-import { loadSession, saveSession, setStorageProfile as setProfile } from "../../lib/storage";
+import { addMessage, loadSession, markEngineSession, saveSession, setStorageProfile as setProfile, updateSessionLabel } from "../../lib/storage";
 import { Chat } from "../../pages/Chat";
 import { linkView, fakeEngine } from "../fakeEngine";
 import { renderApp } from "../render";
@@ -49,25 +49,91 @@ describe("a message arriving in a long open chat", () => {
       { route: "/chat/chat-1" },
     );
     engine.on("ensureLink", () => ({ linkId: LINK })).on("setActiveLink", () => undefined).on("sendMessage", () => ({ error: null }));
-    engine.update({ links: [linkView({ id: LINK, peerPubKeyZ32: PEER, profile: "paired-chat/1", pairing: { status: "ready" } } as never)] });
+    engine.update({
+      links: [linkView({
+        id: LINK, peerPubKeyZ32: PEER, profile: "paired-chat/1", pairing: { status: "ready" },
+        transportLog: [{ id: "t1", at: NOW - 3_000, event: { kind: "live", transport: "webrtc/1", started: true } }],
+      } as never)],
+    });
     engine.messages(LINK, Array.from({ length: N }, (_, i) => row(i)));
     await tick();
     await screen.findAllByText(`message ${N - 1}`);
 
-    // Each read of the chat's stored copy, from here on.
+    // Each read or write of the chat's stored copy, from here on: engine-backed arrivals stay in memory only.
     const parse = JSON.parse;
     let reads = 0;
+    let writes = 0;
     vi.spyOn(JSON, "parse").mockImplementation((text: string, reviver?: Parameters<typeof JSON.parse>[1]) => {
       if (typeof text === "string" && text.includes('"id":"chat-1"') && text.includes('"messages"')) reads++;
       return parse(text, reviver);
+    });
+    const setItem = localStorage.setItem.bind(localStorage);
+    vi.spyOn(localStorage, "setItem").mockImplementation((key: string, value: string) => {
+      if (key === "ghostly_chat-1") writes++;
+      setItem(key, value);
     });
     for (let i = 0; i < 3; i++) {
       engine.emit({ kind: "message-changes", linkId: LINK, messages: [{ ...row(N + i), timestamp: NOW + i }], deleted: [] });
       await tick();
       await screen.findAllByText(`message ${N + i}`);
     }
-    expect(reads).toBe(3);
+    expect(reads).toBe(0);
+    expect(writes).toBe(0);
     expect(loadSession("chat-1")!.messages).toHaveLength(N + 3);
+  });
+
+  it("renders sequential call lines in both the chat timeline and sidebar, and persists label renames to localStorage", async () => {
+    saveSession({
+      id: "chat-calls", profile: "paired-chat/1", mySeedB64: "c2VlZGM", peerPubKeyB64: PEER, encKeyB64: "a2V5", createdAt: NOW - 60_000,
+      messages: [
+        { id: "me_join", text: "👋 joined", sender: "system", timestamp: NOW - 2_000, systemEvent: { type: "join", pubKey: "me" } },
+        { id: "peer_join", text: "👋 joined", sender: "system", timestamp: NOW - 1_000, systemEvent: { type: "join", pubKey: PEER } },
+      ],
+    });
+    localStorage.setItem("ghostly_join_chat-calls", "true");
+    markEngineSession("chat-calls");
+    const { engine } = renderApp(
+      <UpdateProvider><Sidebar /><Chat sessionId="chat-calls" visible onCallChange={() => {}} callLayer={null} /></UpdateProvider>,
+      { route: "/chat/chat-calls" },
+    );
+    engine.on("ensureLink", () => ({ linkId: LINK })).on("setActiveLink", () => undefined).on("sendMessage", () => ({ error: null }));
+    engine.update({
+      links: [linkView({
+        id: LINK, peerPubKeyZ32: PEER, profile: "paired-chat/1", pairing: { status: "ready" },
+        transportLog: [{ id: "t1", at: NOW - 3_000, event: { kind: "live", transport: "webrtc/1", started: true } }],
+      } as never)],
+    });
+    engine.messages(LINK, [
+      { linkId: LINK, id: "me_join", text: "👋 joined", sender: "me", timestamp: NOW - 2_000 } as StoredMessage,
+      { linkId: LINK, id: "peer_join", text: "👋 joined", sender: "peer", timestamp: NOW - 1_000, joinLine: true } as StoredMessage,
+    ]);
+    await tick();
+    await screen.findAllByText("You joined the chat");
+
+    const addCallLine = (id: string, type: NonNullable<ChatMessage["callEvent"]>["type"], hasVideo: boolean, text: string, offset: number) => {
+      act(() => {
+        addMessage("chat-calls", { id, text, sender: "system", timestamp: NOW + offset, callEvent: { type, hasVideo, ...(type === "call_ended" && { duration: 12_000 }) } });
+        window.dispatchEvent(new Event("session-updated"));
+      });
+    };
+
+    addCallLine("call_1_start", "call_started", true, "Video call started", 1_000);
+    addCallLine("call_1_conn", "call_connected", true, "Video call connected", 2_000);
+    addCallLine("call_1_end", "call_ended", true, "Video call ended", 3_000);
+    expect(screen.getByText("Video call started")).toBeInTheDocument();
+    expect(screen.getByText("Video call connected")).toBeInTheDocument();
+    expect(await screen.findAllByText("Video call ended")).toHaveLength(2);
+
+    addCallLine("call_2_start", "call_started", false, "Audio call started", 4_000);
+    addCallLine("call_2_conn", "call_connected", false, "Audio call connected", 5_000);
+    addCallLine("call_2_end", "call_ended", false, "Audio call ended", 6_000);
+    expect(screen.getByText("Audio call started")).toBeInTheDocument();
+    expect(screen.getByText("Audio call connected")).toBeInTheDocument();
+    expect(await screen.findAllByText("Audio call ended")).toHaveLength(2);
+    expect(screen.getAllByText("Video call ended")).toHaveLength(1);
+
+    updateSessionLabel("chat-calls", "Renamed");
+    expect((JSON.parse(localStorage.getItem("ghostly_chat-calls")!) as { label?: string; messages: unknown[] })).toMatchObject({ label: "Renamed", messages: [] });
   });
 });
 
@@ -99,7 +165,12 @@ describe("Chat: the stored messages of a 1:1 chat that opens", () => {
     });
     const { engine } = renderApp(<Chat sessionId="chat-1" visible onCallChange={() => {}} callLayer={null} />, { route: "/chat/chat-1" });
     engine.on("ensureLink", () => ({ linkId: LINK })).on("setActiveLink", () => undefined).on("sendMessage", () => ({ error: null }));
-    engine.update({ links: [linkView({ id: LINK, peerPubKeyZ32: PEER, profile: "paired-chat/1", pairing: { status: "ready" } } as never)] });
+    engine.update({
+      links: [linkView({
+        id: LINK, peerPubKeyZ32: PEER, profile: "paired-chat/1", pairing: { status: "ready" },
+        transportLog: [{ id: "t1", at: NOW - 3_000, event: { kind: "live", transport: "webrtc/1", started: true } }],
+      } as never)],
+    });
     engine.messages(LINK, HISTORY);
     // Every line the live region takes: what a screen reader is given to read.
     const heard: string[] = [];
@@ -110,6 +181,41 @@ describe("Chat: the stored messages of a 1:1 chat that opens", () => {
     expect(heard).toEqual([]);
 
     engine.emit({ kind: "message-changes", linkId: LINK, messages: [row("peer_3", "See you there", 60_000)], deleted: [] });
+    await act(() => new Promise(resolve => setTimeout(resolve, MESSAGE_CHANGES_TICK_MS * 2)));
+    expect(await screen.findByText("See you there")).toBeInTheDocument();
+    await pastWindow();
+    expect(heard).toEqual(["Ana: See you there"]);
+  });
+
+  it("after a reload with metadata-only localStorage, waits for engine hydration without announcing history as new", { timeout: 10_000 }, async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
+    const peer2 = "q".repeat(52);
+    const link2 = "link-2";
+    const history2 = [
+      { linkId: link2, id: "peer_1", text: "Morning", sender: "peer", timestamp: NOW - 2_000 } as StoredMessage,
+      { linkId: link2, id: "peer_2", text: "Coffee at ten?", sender: "peer", timestamp: NOW - 1_000 } as StoredMessage,
+    ];
+    saveSession({
+      id: "chat-2", profile: "paired-chat/1", mySeedB64: "c2VlZDI", peerPubKeyB64: peer2, encKeyB64: "a2V5", label: "Ana", createdAt: NOW - 60_000,
+      messages: [],
+    });
+    localStorage.setItem("ghostly_read_chat-2", "2");
+    const { engine } = renderApp(<Chat sessionId="chat-2" visible onCallChange={() => {}} callLayer={null} />, { route: "/chat/chat-2" });
+    engine.on("ensureLink", () => ({ linkId: link2 })).on("setActiveLink", () => undefined).on("sendMessage", () => ({ error: null }));
+    engine.update({ links: [linkView({ id: link2, peerPubKeyZ32: peer2, profile: "paired-chat/1", lastMessageAt: NOW - 1_000, pairing: { status: "ready" } } as never)] });
+    const heard: string[] = [];
+    const region = screen.getByTestId("chat-announcement");
+    new MutationObserver(() => { if (region.textContent) heard.push(region.textContent); }).observe(region, { childList: true, characterData: true, subtree: true });
+    await pastWindow();
+
+    // Hydrate from engine after the page has already mounted.
+    act(() => { engine.messages(link2, history2); });
+    await act(() => new Promise(resolve => setTimeout(resolve, 80)));
+    expect(await screen.findByText("Coffee at ten?")).toBeInTheDocument();
+    await pastWindow();
+    expect(heard).toEqual([]);
+
+    engine.emit({ kind: "message-changes", linkId: link2, messages: [{ linkId: link2, id: "peer_3", text: "See you there", sender: "peer", timestamp: NOW + 60_000 } as StoredMessage], deleted: [] });
     await act(() => new Promise(resolve => setTimeout(resolve, MESSAGE_CHANGES_TICK_MS * 2)));
     expect(await screen.findByText("See you there")).toBeInTheDocument();
     await pastWindow();

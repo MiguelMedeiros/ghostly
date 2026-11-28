@@ -6,7 +6,9 @@ import {
   deleteMessage as deleteStoredMessage,
   uncountMissedCall as uncountStoredMissedCall,
   getInviteCode,
+  getLastReadCount,
   hasAnnouncedJoin,
+  isSessionSyncActive,
   loadSession,
   loadShownSession,
   markJoinAnnounced,
@@ -196,6 +198,18 @@ export const useChat: typeof Desktop.useChat = (params) => {
       if (id === linkId) setCallHandledElsewhere((count) => count + 1);
     });
     return () => { off(); handled(); };
+  }, [linkId]);
+
+  const [hydratedForLink, setHydratedForLink] = useState<string | null>(null);
+  useEffect(() => {
+    if (!linkId) return;
+    if (engine.messages?.has(linkId)) {
+      setHydratedForLink(linkId);
+      return;
+    }
+    return engine.onMessages?.((id) => {
+      if (id === linkId) setHydratedForLink(id);
+    });
   }, [linkId]);
 
   /**
@@ -415,9 +429,15 @@ export const useChat: typeof Desktop.useChat = (params) => {
     peerAck: link?.peerAck ?? 0,
   };
 
+  const historyReady = !isSessionSyncActive()
+    || sessionMessages.length > 0
+    || (linkId
+      ? hydratedForLink === linkId || !!engine.messages?.has(linkId) || (!linkNow?.lastMessageAt && getLastReadCount(sessionId) === 0 && !!getInviteCode(sessionId))
+      : engine.state !== null && getLastReadCount(sessionId) === 0);
+
   return {
     messages,
-    loaded: !!sessionId && loadedFor === sessionId,
+    loaded: !!sessionId && loadedFor === sessionId && historyReady,
     status,
     lastSync: linkNow?.lastSyncAt || null,
     isSending,
