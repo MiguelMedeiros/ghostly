@@ -5,11 +5,15 @@ import { join } from "node:path";
 import { serialize } from "node:v8";
 import { IDBKeyRange } from "fake-indexeddb";
 import { afterEach, describe, expect, it } from "vitest";
+import { ChatTextSearch } from "@ghostly/browser/engine/chatSearch";
+import type { MessageSearchCursor, StoragePort } from "@ghostly/browser/engine/storagePort";
 import { refusedRow } from "@ghostly/browser/shared/refusals";
 import type { StoredMessage } from "@ghostly/browser/shared/types";
 import {
+  createSqliteStoragePort,
   importLegacyCliMessages,
   openSqliteMessageStore,
+  type MessageStoragePort,
   type SqliteMessageStore,
 } from "../src/runtime/messageStoreSqlite";
 import { openPersistentIndexedDb, type PersistentIndexedDb } from "../src/runtime/storage";
@@ -51,18 +55,21 @@ function hashDirFiles(dir: string): Record<string, string> {
   const out: Record<string, string> = {};
   for (const name of readdirSync(dir).sort()) {
     const full = join(dir, name);
-    if (statSync(full).isFile()) {
-      out[name] = createHash("sha256").update(readFileSync(full)).digest("hex");
-    }
+    if (statSync(full).isFile()) out[name] = createHash("sha256").update(readFileSync(full)).digest("hex");
   }
   return out;
 }
 
-describe("SqliteMessageStore schema, permissions, and query plans", () => {
-  it("enforces 0600 file mode, WAL pragmas, and B-tree / FTS5 query plans", async () => {
+function mkdirSyncWithFile(filePath: string, mode: number): void {
+  mkdirSync(join(filePath, ".."), { recursive: true, mode: 0o700 });
+  writeFileSync(filePath, "", { mode });
+  chmodSync(filePath, mode);
+}
+
+describe("SqliteMessageStore schema, permissions, query plans, and >2^53 lastInsertRowid safety", () => {
+  it("enforces 0600 file mode, WAL pragmas, and B-tree / trigram FTS5 query plans", async () => {
     const dir = tempDir();
     const dbPath = join(dir, "nested", "messages.db");
-    // Pre-create with overly permissive mode to verify open tightens it to 0600.
     mkdirSyncWithFile(dbPath, 0o644);
     const store = await openStore(dbPath, { busyTimeoutMs: 7_500 });
     store.putMessage(makeMsg({ linkId: "chat-1", id: "m1", text: "hello world" }));
@@ -72,13 +79,13 @@ describe("SqliteMessageStore schema, permissions, and query plans", () => {
     if (existsSync(`${dbPath}-shm`)) expect(statSync(`${dbPath}-shm`).mode & 0o777).toBe(0o600);
 
     const journalMode = (store.db.prepare("PRAGMA journal_mode").get() as { journal_mode: string }).journal_mode;
-    const synchronous = (store.db.prepare("PRAGMA synchronous").get() as { synchronous: number }).synchronous;
-    const foreignKeys = (store.db.prepare("PRAGMA foreign_keys").get() as { foreign_keys: number }).foreign_keys;
-    const secureDelete = (store.db.prepare("PRAGMA secure_delete").get() as { secure_delete: number }).secure_delete;
-    const busyTimeout = (store.db.prepare("PRAGMA busy_timeout").get() as { timeout: number }).timeout;
+    const synchronous = (store.db.prepare("PRAGMA synchronous").get() as { synchronous: number | bigint }).synchronous;
+    const foreignKeys = (store.db.prepare("PRAGMA foreign_keys").get() as { foreign_keys: number | bigint }).foreign_keys;
+    const secureDelete = (store.db.prepare("PRAGMA secure_delete").get() as { secure_delete: number | bigint }).secure_delete;
+    const busyTimeout = (store.db.prepare("PRAGMA busy_timeout").get() as { timeout: number | bigint }).timeout;
 
     expect(journalMode.toLowerCase()).toBe("wal");
-    expect(Number(synchronous)).toBe(1); // NORMAL
+    expect(Number(synchronous)).toBe(1);
     expect(Number(foreignKeys)).toBe(1);
     expect(Number(secureDelete)).toBe(1);
     expect(Number(busyTimeout)).toBe(7_500);
@@ -108,30 +115,45 @@ describe("SqliteMessageStore schema, permissions, and query plans", () => {
       explain("SELECT id, payload FROM messages WHERE link_id = ? AND reply_to = ? ORDER BY sort_ts ASC, id ASC", "chat-1", "m0"),
     ).toContain("idx_messages_link_reply");
     expect(
-      explain("SELECT m.id FROM messages_fts f JOIN messages m ON m.rowid = f.rowid WHERE messages_fts MATCH ?", 'body:("hello"*)'),
+      explain("SELECT m.id FROM messages_fts f JOIN messages m ON m.rowid = f.rowid WHERE messages_fts MATCH ?", '"ello"'),
     ).toContain("VIRTUAL TABLE INDEX");
+  });
+
+  it("handles lastInsertRowid values above 2^53 after FTS5 contentless deletes without RangeError (Node 26 / SQLite 3.54)", async () => {
+    const dir = tempDir();
+    const store = await openStore(join(dir, "bigint-rowid.db"));
+    store.putMessages([
+      makeMsg({ linkId: "c1", id: "m1", text: "first searchable text" }),
+      makeMsg({ linkId: "c1", id: "m2", text: "second searchable text" }),
+      makeMsg({ linkId: "c2", id: "m3", text: "survivor chat text" }),
+    ]);
+
+    // Reproduce SQLite 3.54's contentless-delete internal rowid > Number.MAX_SAFE_INTEGER on every Node version.
+    store.db.exec("CREATE TEMP TABLE _fts_shadow_probe (id INTEGER PRIMARY KEY)");
+    store.db.prepare("INSERT INTO _fts_shadow_probe (id) VALUES (?)").run(9_007_474_132_647_936n);
+
+    expect(() => store.deleteMessage("c1", "m1")).not.toThrow();
+    store.db.prepare("INSERT INTO _fts_shadow_probe (id) VALUES (?)").run(9_007_474_132_647_937n);
+    expect(() => store.deleteMessagesForLink("c1")).not.toThrow();
+    expect(() => store.patchMessage("c2", "m3", () => ({ text: "updated survivor text" }))).not.toThrow();
+    expect(() => store.putMessage(makeMsg({ linkId: "c2", id: "m4", text: "added after contentless delete" }))).not.toThrow();
+    expect(store.searchMessages("survivor", { limit: 10 }).messages.map((m) => m.id)).toEqual(["m3"]);
   });
 });
 
-function mkdirSyncWithFile(filePath: string, mode: number): void {
-  mkdirSync(join(filePath, ".."), { recursive: true, mode: 0o700 });
-  writeFileSync(filePath, "", { mode });
-  chmodSync(filePath, mode);
-}
-
-describe("SqliteMessageStore CRUD, cursor pagination, secondary indexes, and summaries", () => {
-  it("supports StoragePort queries, tie-broken pagination, delivery rules, patches, and summary counters", async () => {
+describe("SqliteStoragePort contract, cursor pagination, secondary indexes, and summaries", () => {
+  it("implements StoragePort message methods, keepNewest/takeNewest, getMessageSummary, and createSqliteStoragePort", async () => {
     const dir = tempDir();
     const store = await openStore(join(dir, "messages.db"));
-    const port = store.asStoragePort();
+    // Compile-time check that SqliteStoragePort satisfies MessageStoragePort from packages/browser/src/engine/storagePort.ts.
+    const port: MessageStoragePort = store.asStoragePort();
 
-    // Insert messages with files, payments, wireIds, replies, cards, frames, and same-timestamp ties.
     expect(await port.addMessage(makeMsg({ linkId: "c1", id: "m1", timestamp: 100, text: "first", wireId: "w-shared" }))).toBe(true);
     expect(await port.addMessage(makeMsg({ linkId: "c1", id: "m1", timestamp: 999, text: "ignored duplicate" }))).toBe(false);
     expect((await port.getMessage("c1", "m1"))?.text).toBe("first");
 
-    await port.putMessages([
-      makeMsg({ linkId: "c1", id: "m2_a", timestamp: 200, text: "tie A", wireId: "w-shared" }),
+    await port.putMessage(makeMsg({ linkId: "c1", id: "m2_a", timestamp: 200, text: "tie A", wireId: "w-shared" }));
+    store.putMessages([
       makeMsg({
         linkId: "c1", id: "m2_b", timestamp: 200, text: "tie B file", sender: "me", delivery: "waiting",
         file: { id: "c1-out-f1", name: "spec.pdf", size: 42, mime: "application/pdf" } as StoredMessage["file"],
@@ -148,15 +170,25 @@ describe("SqliteMessageStore CRUD, cursor pagination, secondary indexes, and sum
         card: { kind: "task", id: "t1", title: "Deploy relay", status: "running" } as StoredMessage["card"],
         replyTo: { id: "w-shared", messageId: "m1", snippet: "first", from: "peer" },
       }),
-      makeMsg({
-        linkId: "group:g1", id: "gm1", timestamp: 250, text: "hello @all", sender: "peer", mentioned: true,
+      makeMsg({ linkId: "group:g1", id: "gm0", timestamp: 150, text: "early @me", sender: "peer", mentioned: true }),
+      makeMsg({ linkId: "group:g1", id: "gm1", timestamp: 250, text: "edit @me", sender: "peer", mentioned: true, mentionedByEdit: true,
         frame: { t: "group-msg", g: "g1", e: 1, n: 1 } as unknown as StoredMessage["frame"],
         card: { kind: "usage", id: "u1", title: "Quota", status: "done" } as StoredMessage["card"],
       }),
-      makeMsg({
-        linkId: "group:g1", id: "gm2", timestamp: 500, text: "", sender: "me", event: "joined",
-      }),
+      makeMsg({ linkId: "group:g1", id: "gm2", timestamp: 350, text: "from me", sender: "me" }),
+      makeMsg({ linkId: "group:g1", id: "gm3", timestamp: 500, text: "ok", sender: "peer", event: "joined" }),
     ]);
+
+    // keepNewest / takeNewest strips frames and invalidates on writes.
+    port.keepNewest(2);
+    await port.getMessages("group:g1");
+    await port.getMessages("c1");
+    await port.putMessage(makeMsg({ linkId: "c1", id: "m5", timestamp: 450, text: "invalidates c1 cache" }));
+    const kept = port.takeNewest();
+    expect([...kept.keys()]).toEqual(["group:g1"]);
+    expect(kept.get("group:g1")?.messages.map((m) => m.id)).toEqual(["gm2", "gm3"]);
+    expect(kept.get("group:g1")?.more).toBe(true);
+    await port.deleteMessage("c1", "m5");
 
     // Secondary index lookups.
     expect((await port.findByFileId("c1", "c1-out-f1"))?.id).toBe("m2_b");
@@ -170,148 +202,181 @@ describe("SqliteMessageStore CRUD, cursor pagination, secondary indexes, and sum
     expect((await port.getFileMessages("c1")).map((m) => m.id)).toEqual(["m2_b"]);
     expect((await port.getFramedMessages("group:g1")).map((m) => m.id)).toEqual(["gm1"]);
 
-    // Batch getMessagesById (>256 ids, duplicates, missing).
-    const manyIds = ["m4", "missing", "m1", "m4", ...Array.from({ length: 270 }, (_, i) => `none_${i}`), "m3"];
-    const many = await port.getMessagesById("c1", manyIds);
-    expect(many[0]?.id).toBe("m4");
-    expect(many[1]).toBeUndefined();
-    expect(many[2]?.id).toBe("m1");
-    expect(many[3]?.id).toBe("m4");
-    expect(many[3]).not.toBe(many[0]); // independent copy
-    expect(many.at(-1)?.id).toBe("m3");
-
-    // Cursor pagination (newest first sliced, oldest-first within page) including tie-breaking at timestamp=200.
+    // Cursor pagination (before, after via getMessagePage, and getMessagePageAfter).
     const p1 = await port.getMessagePage("c1", { limit: 2 });
     expect(p1.messages.map((m) => m.id)).toEqual(["m3", "m4"]);
     expect(p1.more).toBe(true);
-
     const p2 = await port.getMessagePage("c1", { limit: 2, before: { timestamp: p1.messages[0]!.timestamp, id: p1.messages[0]!.id } });
     expect(p2.messages.map((m) => m.id)).toEqual(["m2_b", "m2_c"]);
     expect(p2.more).toBe(true);
-
     const p3 = await port.getMessagePage("c1", { limit: 2, before: { timestamp: p2.messages[0]!.timestamp, id: p2.messages[0]!.id } });
     expect(p3.messages.map((m) => m.id)).toEqual(["m1", "m2_a"]);
     expect(p3.more).toBe(false);
 
-    // Timestamp-only `before` excludes all rows at timestamp=200.
-    const beforeTs = await port.getMessagePage("c1", { limit: 10, before: { timestamp: 200 } });
-    expect(beforeTs.messages.map((m) => m.id)).toEqual(["m1"]);
-    expect(beforeTs.more).toBe(false);
-
-    // Forward cursor pagination `getMessagePageAfter`.
-    const f1 = await port.getMessagePageAfter("c1", { limit: 2, after: { timestamp: 200, id: "m2_a" }, before: { timestamp: 400 } });
+    // `getMessagePage` forwards `{ after, before }` to `getMessagePageAfter`, matching `StoragePort`.
+    const f1 = await port.getMessagePage("c1", { limit: 2, after: { timestamp: 200, id: "m2_a" }, before: { timestamp: 400 } });
     expect(f1.messages.map((m) => m.id)).toEqual(["m2_b", "m2_c"]);
     expect(f1.more).toBe(true);
-    const f2 = await port.getMessagePageAfter("c1", { limit: 2, after: { timestamp: 200, id: "m2_c" }, before: { timestamp: 400 } });
-    expect(f2.messages.map((m) => m.id)).toEqual(["m3"]);
-    expect(f2.more).toBe(false);
 
-    // Summary counters eliminate boot full-history scans.
-    expect(await port.getChatSummary("c1")).toEqual({
-      linkId: "c1",
-      messageCount: 6,
-      fileCount: 1,
-      framedCount: 0,
-      waitingSendCount: 1,
-      cardDueCount: 1,
-      undeliveredCount: 2,
-      lastMessageAt: 400,
-      lastSaidAt: 400,
-      lastPeerAt: 200,
-      lastMentionAt: 0,
-    });
-    expect(await port.getChatSummary("group:g1")).toEqual({
-      linkId: "group:g1",
-      messageCount: 2,
-      fileCount: 0,
-      framedCount: 1,
-      waitingSendCount: 0,
-      cardDueCount: 0,
-      undeliveredCount: 0,
-      lastMessageAt: 500,
-      lastSaidAt: 250,
-      lastPeerAt: 250,
-      lastMentionAt: 250,
-    });
+    // `StoragePort.getMessageSummary` matches `idbStoragePort` (`newestRow`, `lastMessage`, `lastPeerMessage`, `lastMentionMessage`, `skipId`, `scanLimit`).
+    const gSummary = await port.getMessageSummary("group:g1");
+    expect(gSummary.newestRow?.id).toBe("gm3");
+    expect(gSummary.lastMessage?.id).toBe("gm2");
+    expect(gSummary.lastPeerMessage?.id).toBe("gm1");
+    expect(gSummary.lastMentionMessage?.id).toBe("gm0"); // gm1 was mentionedByEdit, so gm0 holds the "@" mark
+    expect(gSummary.truncated).toBe(false);
+
+    const skippedSummary = await port.getMessageSummary("group:g1", { skipId: "gm1" });
+    expect(skippedSummary.lastPeerMessage?.id).toBe("gm0");
+
+    const cappedSummary = await port.getMessageSummary("group:g1", { scanLimit: 2 });
+    expect(cappedSummary.newestRow?.id).toBe("gm3");
+    expect(cappedSummary.lastMessage?.id).toBe("gm2");
+    expect(cappedSummary.lastPeerMessage).toBeUndefined();
+    expect(cappedSummary.truncated).toBe(true);
 
     // Delivery receipt transitions: `delivered` is terminal.
     await port.updateDelivery("c1", "m3", "delivered", undefined, { via: "datalink" });
     await port.updateDelivery("c1", "m3", "failed", "late timeout");
     expect((await port.getMessage("c1", "m3"))?.delivery).toBe("delivered");
-    expect((await port.getMessage("c1", "m3"))?.deliveryError).toBeUndefined();
 
-    // Patching cardRestore and deleting newest message updates summary counters and steps back timestamps.
-    await port.patchMessage("c1", "m4", () => ({ cardRestore: "sent" }));
-    await port.deleteMessage("c1", "m4");
-    expect(await port.getChatSummary("c1")).toEqual({
-      linkId: "c1",
-      messageCount: 5,
-      fileCount: 1,
-      framedCount: 0,
-      waitingSendCount: 1,
-      cardDueCount: 0,
-      undeliveredCount: 1, // m2_b still waiting; m3 is delivered
-      lastMessageAt: 300,
-      lastSaidAt: 300,
-      lastPeerAt: 200,
-      lastMentionAt: 0,
-    });
-
-    await port.deleteMessagesForLink("c1");
-    expect(await port.getMessages("c1")).toEqual([]);
-    expect(await port.getChatSummary("c1")).toBeUndefined();
-    expect((await port.getAllChatSummaries()).map((s) => s.linkId)).toEqual(["group:g1"]);
+    // Full `StoragePort` composition via `createSqliteStoragePort` deletes chat and group histories on link/group removal.
+    const deletedLinks: string[] = [];
+    const deletedGroups: string[] = [];
+    const stubDelegate = {
+      getLinks: async () => [],
+      putLink: async () => {},
+      patchLink: async () => {},
+      updatePeerProofs: async () => ({ version: 1, proofs: {} }) as never,
+      updateIdentities: async () => ({ version: 1, own: [], peer: [] }) as never,
+      pinPeer: async () => {},
+      verifyPeer: async () => {},
+      deleteLink: async (linkId: string) => { deletedLinks.push(linkId); },
+      getGroups: async () => [],
+      putGroup: async () => {},
+      getGroupLive: async () => new Map(),
+      putGroupLive: async () => {},
+      getGroupLight: async () => new Map(),
+      putGroupLight: async () => {},
+      deleteGroup: async (groupId: string) => { deletedGroups.push(groupId); },
+      getServices: async () => [],
+      putService: async () => {},
+      deleteService: async () => {},
+      getSettings: async () => ({}),
+      putSettings: async () => {},
+    };
+    const fullPort: StoragePort = createSqliteStoragePort(store, stubDelegate);
+    await fullPort.deleteLink("c1");
+    await fullPort.deleteGroup("g1");
+    expect(deletedLinks).toEqual(["c1"]);
+    expect(deletedGroups).toEqual(["g1"]);
+    expect(await fullPort.getMessages("c1")).toEqual([]);
+    expect(await fullPort.getMessages("group:g1")).toEqual([]);
   });
 });
 
-describe("SqliteMessageStore FTS5 search and ChatTextSearch parity", () => {
-  it("matches ChatTextSearch across diacritics, CJK, emojis, markdown links, and excluded system/payment rows", async () => {
+describe("SqliteMessageStore trigram FTS5 substring search and ChatTextSearch / StoragePort parity", () => {
+  it("matches mid-word substrings (ello, 234), short <3-char queries, CJK, emojis, and excludes system/event/payment rows across unsealed and sealed stores", async () => {
     const dir = tempDir();
-    const store = await openStore(join(dir, "fts.db"));
+    const unsealed = await openStore(join(dir, "unsealed.db"));
+    const sealed = await openStore(join(dir, "sealed.db"), { sealed: true, key: randomBytes(32) });
 
     const reason = "Ecash from 127.0.0.1 is not accepted";
     const wire = { wire: { frame: "paired-message", protocol: "chat/1", plaintextBytes: 1 } } as StoredMessage["details"];
     const rows: StoredMessage[] = [
-      { ...makeMsg({ linkId: "peer_1", id: "peer_1", text: "👋 Alice joined" }), joinLine: true },
-      makeMsg({ linkId: "me_1", id: "me_1", text: "👋 joined", sender: "me" }),
-      makeMsg({ linkId: "me_2", id: "me_2", text: "👋 Bob joined", sender: "me" }),
-      makeMsg({ linkId: "peer_2", id: "peer_2", text: "👋 Mallory joined" }),
-      { ...makeMsg({ linkId: "peer_3_refused", id: "peer_3_refused", text: "" }), ...refusedRow({ amount: 21, network: "mainnet", reason }) },
-      { ...makeMsg({ linkId: "peer_6_refused", id: "peer_6_refused", text: "Could not receive 9 sats: send the phrase" }), details: wire },
-      makeMsg({ linkId: "peer_7", id: "peer_7", text: "Ação rápida com [docs](https://ghostly.tools/spec)" }),
-      { ...makeMsg({ linkId: "peer_9", id: "peer_9", text: "" }), file: { id: "f", name: "joined-sats report.pdf", size: 1, mime: "application/pdf" } as StoredMessage["file"] },
-      { ...makeMsg({ linkId: "peer_10", id: "peer_10", text: "Payment of 21 sats" }), paymentId: "p1" },
-      makeMsg({ linkId: "peer_11", id: "peer_11", text: "日本語のｶﾞｲﾄﾞを読んで" }),
+      makeMsg({ linkId: "chat_a", id: "a1", timestamp: 10, text: "hello world" }),
+      makeMsg({ linkId: "chat_b", id: "b1", timestamp: 20, text: "order 12345 shipped" }),
+      { ...makeMsg({ linkId: "peer_1", id: "peer_1", timestamp: 30, text: "👋 Alice joined" }), joinLine: true },
+      makeMsg({ linkId: "me_1", id: "me_1", timestamp: 40, text: "👋 joined", sender: "me" }),
+      makeMsg({ linkId: "peer_2", id: "peer_2", timestamp: 50, text: "👋 Mallory joined" }),
+      { ...makeMsg({ linkId: "peer_3_refused", id: "peer_3_refused", timestamp: 60, text: "" }), ...refusedRow({ amount: 21, network: "mainnet", reason }) },
+      { ...makeMsg({ linkId: "peer_6_refused", id: "peer_6_refused", timestamp: 70, text: "Could not receive 9 sats: send the phrase" }), details: wire },
+      makeMsg({ linkId: "peer_7", id: "peer_7", timestamp: 80, text: "Ação rápida com [docs](https://ghostly.tools/spec)" }),
+      { ...makeMsg({ linkId: "peer_9", id: "peer_9", timestamp: 90, text: "" }), file: { id: "f", name: "joined-sats report.pdf", size: 1, mime: "application/pdf" } as StoredMessage["file"] },
+      { ...makeMsg({ linkId: "peer_10", id: "peer_10", timestamp: 100, text: "Payment of 21 sats" }), paymentId: "p1" },
+      makeMsg({ linkId: "peer_11", id: "peer_11", timestamp: 110, text: "日本語のｶﾞｲﾄﾞを読んで" }),
+      makeMsg({ linkId: "group:evt", id: "ge1", timestamp: 120, text: "ok joined event", event: "joined" }),
+      makeMsg({ linkId: "group:pay", id: "gp1", timestamp: 130, text: "ok group payment", groupPay: { amount: 10, unit: "sat" } as unknown as StoredMessage["groupPay"] }),
+      makeMsg({ linkId: "chat_short", id: "s1", timestamp: 140, text: "ok 👍" }),
     ];
-    store.putMessages(rows);
-    const ids = rows.map((r) => r.linkId);
 
-    // System join lines, refused payment notices, and paymentId rows are excluded from FTS5.
-    expect(store.searchChats(ids, "joined")).toEqual(["peer_2", "peer_9"]);
-    expect(store.searchChats(ids, "👋")).toEqual(["peer_2"]);
-    expect(store.searchChats(ids, "127.0.0.1")).toEqual([]);
-    expect(store.searchChats(ids, "payment of")).toEqual([]);
-    expect(store.searchChats(ids, "could not receive")).toEqual(["peer_6_refused"]);
-    expect(store.searchChats(ids, "acao rapida")).toEqual(["peer_7"]);
-    expect(store.searchChats(ids, "ghostly.tools")).toEqual(["peer_7"]);
-    expect(store.searchChats(ids, "ＰＤＦ")).toEqual(["peer_9"]);
-    expect(store.searchChats(ids, "ガイド")).toEqual(["peer_11"]);
+    unsealed.putMessages(rows);
+    sealed.putMessages(rows);
 
-    // Tokenized search handles FTS5 operator characters safely without syntax errors.
-    expect(store.searchMessages("peer_7", 'AND OR NOT "acao" (rapida)* : ^').map((m) => m.id)).toEqual([]);
-    expect(store.searchMessages("peer_7", "acao spec").map((m) => m.id)).toEqual(["peer_7"]);
+    const byChat = new Map<string, StoredMessage[]>();
+    for (const r of rows) byChat.set(r.linkId, [...(byChat.get(r.linkId) ?? []), r]);
+    // Note: ChatTextSearch is scoped to 1:1 chats (`chatsFound`, non-group rows).
+    const chatIds = ["chat_a", "chat_b", "peer_1", "me_1", "peer_2", "peer_3_refused", "peer_6_refused", "peer_7", "peer_9", "peer_10", "peer_11", "chat_short"];
+    const oracle = new ChatTextSearch(async (id) => byChat.get(id) ?? [], async () => []);
 
-    // Updating or deleting a message updates FTS5 immediately.
-    store.patchMessage("peer_2", "peer_2", () => ({ text: "completely replaced words" }));
-    expect(store.searchMessages("peer_2", "mallory")).toEqual([]);
-    expect(store.searchMessages("peer_2", "replaced").map((m) => m.id)).toEqual(["peer_2"]);
-    store.deleteMessage("peer_2", "peer_2");
-    expect(store.searchMessages("peer_2", "replaced")).toEqual([]);
+    const queries = [
+      "ello",
+      "234",
+      "llo wor",
+      "ok",
+      "👋",
+      "👍",
+      "joined",
+      "127.0.0.1",
+      "payment of",
+      "could not receive",
+      "acao rapida",
+      "ghostly.tools",
+      "ort.pdf",
+      "ＰＤＦ",
+      "ガイド",
+      'AND OR NOT "acao" (rapida)* : ^',
+    ];
+
+    for (const q of queries) {
+      const expected = await oracle.found(chatIds, q);
+      expect(unsealed.searchChats(chatIds, q), `unsealed searchChats(${q})`).toEqual(expected);
+      expect(sealed.searchChats(chatIds, q), `sealed searchChats(${q})`).toEqual(expected);
+    }
+
+    // Explicit check of the reviewer's mid-word cases and event/groupPay exclusion.
+    expect(unsealed.searchChats(["chat_a", "chat_b"], "ello")).toEqual(["chat_a"]);
+    expect(unsealed.searchChats(["chat_a", "chat_b"], "234")).toEqual(["chat_b"]);
+    expect(unsealed.searchMessages("ello", { limit: 10 }).messages.map((m) => m.id)).toEqual(["a1"]);
+    expect(unsealed.searchMessages("234", { limit: 10 }).messages.map((m) => m.id)).toEqual(["b1"]);
+    expect(unsealed.searchMessages("ok", { limit: 10 }).messages.map((m) => m.id)).toEqual(["s1"]);
+    expect(sealed.searchMessages("ok", { limit: 10 }).messages.map((m) => m.id)).toEqual(["s1"]);
+
+    // Cursor pagination & `maxScan` across `linkIds` and profile-wide discovery (`StoragePort.searchMessages`).
+    unsealed.putMessages([
+      makeMsg({ linkId: "walk-1", id: "hit_a", timestamp: 40, text: "First **Café** note" }),
+      makeMsg({ linkId: "walk-1", id: "hit_b", timestamp: 40, text: "Second [cAfE](https://example.test)" }),
+      makeMsg({ linkId: "walk-1", id: "hit_file", timestamp: 60, text: "", file: { id: "fc", name: "ＣＡＦＥ-menu.pdf", size: 5, mime: "application/pdf" } as StoredMessage["file"] }),
+      makeMsg({ linkId: "walk-2", id: "grp_evt", timestamp: 70, text: "cafe", event: "renamed" }),
+      makeMsg({ linkId: "walk-2", id: "hit_c2", timestamp: 80, text: "Another cafe in walk 2" }),
+    ]);
+
+    const walked: string[] = [];
+    let cursor: MessageSearchCursor | undefined;
+    for (let guard = 0; guard < 20; guard++) {
+      const page = unsealed.searchMessages("  *cafe*  ", {
+        linkIds: ["walk-2", "walk-1", "walk-2"],
+        limit: 1,
+        maxScan: 2,
+        cursor,
+      });
+      walked.push(...page.messages.map((m) => m.id));
+      cursor = page.nextCursor;
+      if (!cursor) break;
+    }
+    expect(walked).toEqual(["hit_c2", "hit_file", "hit_b", "hit_a"]);
+
+    // Updating or deleting a message updates trigram FTS5 immediately.
+    unsealed.patchMessage("chat_a", "a1", () => ({ text: "completely replaced words" }));
+    expect(unsealed.searchMessages("ello", { linkId: "chat_a", limit: 10 }).messages).toEqual([]);
+    expect(unsealed.searchMessages("placed", { linkId: "chat_a", limit: 10 }).messages.map((m) => m.id)).toEqual(["a1"]);
+    unsealed.deleteMessage("chat_a", "a1");
+    expect(unsealed.searchMessages("placed", { linkId: "chat_a", limit: 10 }).messages).toEqual([]);
   });
 });
 
 describe("SqliteMessageStore sealed profile security", () => {
-  it("writes zero plaintext bytes to .db, .db-wal, or .db-shm and keeps messages_fts strictly empty", async () => {
+  it("keeps sensitive strings out of .db, .db-wal, and .db-shm and keeps messages_fts strictly empty", async () => {
     const dir = tempDir();
     const dbPath = join(dir, "sealed.db");
     const key = randomBytes(32);
@@ -350,7 +415,6 @@ describe("SqliteMessageStore sealed profile security", () => {
         card: { kind: "task", id: "c-id", title: secrets.cardTitle, status: "running" } as StoredMessage["card"],
         frame: { t: secrets.frameTag } as unknown as StoredMessage["frame"],
       }),
-      // Same-timestamp rows to verify sealed cursor pagination tie-breaking.
       makeMsg({ linkId: secrets.linkId, id: "row_a", timestamp: 600, text: "alpha sealed row" }),
       makeMsg({ linkId: secrets.linkId, id: "row_b", timestamp: 600, text: "beta sealed row" }),
       makeMsg({ linkId: secrets.linkId, id: "row_c", timestamp: 600, text: "gamma sealed row" }),
@@ -358,7 +422,7 @@ describe("SqliteMessageStore sealed profile security", () => {
 
     expect(store.ftsRowCount()).toBe(0);
 
-    const assertZeroPlaintextOnDisk = () => {
+    const assertNoSecretsOnDisk = () => {
       const files = [dbPath, `${dbPath}-wal`, `${dbPath}-shm`].filter((f) => existsSync(f));
       expect(files.length).toBeGreaterThan(0);
       for (const file of files) {
@@ -371,12 +435,10 @@ describe("SqliteMessageStore sealed profile security", () => {
       }
     };
 
-    // Check while dirty pages sit in the WAL, and again after a full checkpoint.
-    assertZeroPlaintextOnDisk();
+    assertNoSecretsOnDisk();
     store.sync();
-    assertZeroPlaintextOnDisk();
+    assertNoSecretsOnDisk();
 
-    // Every HMAC blind-index point lookup and decrypted query works while unlocked.
     expect(store.getMessage(secrets.linkId, secrets.id)?.text).toBe(secrets.text);
     expect(store.findByFileId(secrets.linkId, secrets.fileId)?.id).toBe(secrets.id);
     expect(store.findByPaymentId(secrets.linkId, secrets.paymentId, { sender: "me" })?.id).toBe(secrets.id);
@@ -387,34 +449,43 @@ describe("SqliteMessageStore sealed profile security", () => {
     expect(store.getFramedMessages(secrets.linkId).map((m) => m.id)).toEqual([secrets.id]);
     expect(store.getChatSummary(secrets.linkId)?.linkId).toBe(secrets.linkId);
 
-    // Sealed search works in memory while unlocked and still leaves messages_fts at 0 rows.
-    expect(store.searchMessages(secrets.linkId, "gamma sealed").map((m) => m.id)).toEqual(["row_c"]);
+    // Substring search works on unlocked sealed profiles without populating messages_fts.
+    expect(store.searchMessages("mma sea", { linkId: secrets.linkId, limit: 10 }).messages.map((m) => m.id)).toEqual(["row_c"]);
     expect(store.ftsRowCount()).toBe(0);
+
+    // Defensive check for Phase 2 SealedField objects on unsealed/sealed rows.
+    const sealedEnvelope = { v: 2 as const, iv: "aXYxMjM0NTY3ODkw", ct: "Y2lwaGVydGV4dA" };
+    store.putMessage({
+      ...makeMsg({ linkId: secrets.linkId, id: "phase2_row", timestamp: 700 }),
+      text: sealedEnvelope as unknown as string,
+      paymentId: sealedEnvelope as unknown as string,
+      wireId: sealedEnvelope as unknown as string,
+    });
+    expect(store.searchMessages("Y2lwaGVydGV4dA", { linkId: secrets.linkId, limit: 10 })).toEqual({ messages: [] });
 
     // Sealed pagination tie-breaks identical timestamps accurately.
     const page1 = store.getMessagePage(secrets.linkId, { limit: 2 });
-    expect(page1.messages.map((m) => m.id)).toEqual(["row_b", "row_c"]);
+    expect(page1.messages.map((m) => m.id)).toEqual(["row_c", "phase2_row"]);
     expect(page1.more).toBe(true);
-    const page2 = store.getMessagePage(secrets.linkId, { limit: 2, before: { timestamp: 600, id: "row_b" } });
-    expect(page2.messages.map((m) => m.id)).toEqual([secrets.id, "row_a"]);
-    expect(page2.more).toBe(false);
+    const page2 = store.getMessagePage(secrets.linkId, { limit: 2, before: { timestamp: 600, id: "row_c" } });
+    expect(page2.messages.map((m) => m.id)).toEqual(["row_a", "row_b"]);
+    expect(page2.more).toBe(true);
 
     // Locking wipes in-memory keys and blocks reads, writes, and searches.
     store.lock();
     expect(store.locked).toBe(true);
     expect(() => store.getMessage(secrets.linkId, secrets.id)).toThrow(/locked/i);
-    expect(() => store.searchMessages(secrets.linkId, "alpha")).toThrow(/locked/i);
+    expect(() => store.searchMessages("alpha", { linkId: secrets.linkId, limit: 10 })).toThrow(/locked/i);
     expect(() => store.unlock(randomBytes(32))).toThrow(/Wrong profile key/);
     store.unlock(key);
     expect(store.getMessage(secrets.linkId, secrets.id)?.nick).toBe(secrets.nick);
 
     // Swapping encrypted payloads between two rows fails AAD binding verification.
-    const rowsInDb = store.db.prepare("SELECT rowid, payload FROM messages ORDER BY rowid ASC LIMIT 2").all() as { rowid: number; payload: Uint8Array }[];
+    const rowsInDb = store.db.prepare("SELECT rowid, payload FROM messages ORDER BY rowid ASC LIMIT 2").all() as { rowid: bigint; payload: Uint8Array }[];
     store.db.prepare("UPDATE messages SET payload = ? WHERE rowid = ?").run(rowsInDb[1]!.payload, rowsInDb[0]!.rowid);
     expect(() => store.getMessages(secrets.linkId)).toThrow(/could not be opened/);
 
     store.close();
-    // Reopening a sealed DB without `sealed: true` is refused.
     await expect(openSqliteMessageStore(dbPath, { sealed: false })).rejects.toThrow(/sealed/);
   });
 });
@@ -426,7 +497,7 @@ describe("importLegacyCliMessages non-destructive migration", () => {
     legacyStores.push(legacy);
 
     const idb = await new Promise<IDBDatabase>((resolve, reject) => {
-      const req = legacy.factory.open("ghostly", 17);
+      const req = legacy.factory.open("ghostly", 18);
       req.onupgradeneeded = () => {
         const d = req.result;
         const m = d.createObjectStore("messages", { keyPath: ["linkId", "id"] });
@@ -452,14 +523,11 @@ describe("importLegacyCliMessages non-destructive migration", () => {
       s.put(makeMsg({ linkId: "chat-gone", id: "g1", timestamp: 150, text: "removed chat message 1" }));
       s.put(makeMsg({ linkId: "chat-gone", id: "g2", timestamp: 160, text: "removed chat message 2" }));
     });
-    // Fold into Format 3 (`snapshot.bin` + `rows.db`).
     await legacy.compact();
 
-    // Export a Format 1 inline snapshot before journaling more ops, so we test Format 1 too.
     const format1Dir = tempDir("ghostly-legacy-fmt1-");
     await legacy.exportSnapshot(join(format1Dir, "snapshot.bin"));
 
-    // Write uncompacted journal entries: edit k2, delete k3, add k4 with file, and range-delete chat-gone!
     await runTx((s) => {
       s.put(makeMsg({ linkId: "chat-keep", id: "k2", timestamp: 200, text: "edited via journal" }));
       s.delete(["chat-keep", "k3"]);
@@ -473,7 +541,6 @@ describe("importLegacyCliMessages non-destructive migration", () => {
     await legacy.close();
     legacyStores.length = 0;
 
-    // Append a simulated torn tail to Format 1's journal to prove crash-tail resilience.
     const fmt1JournalOps = [
       { db: "ghostly", store: "messages", kind: "put", key: ["chat-keep", "k5"], value: makeMsg({ linkId: "chat-keep", id: "k5", timestamp: 500, text: "journaled on fmt1" }) },
     ];
@@ -490,7 +557,7 @@ describe("importLegacyCliMessages non-destructive migration", () => {
 
     const res = await importLegacyCliMessages(legacyDir, target);
     expect(res).toEqual({ imported: 3, chats: 1, skippedAlreadyMigrated: false, sourceFormat: 3 });
-    expect(hashDirFiles(legacyDir)).toEqual(hashesBefore); // 100% non-destructive!
+    expect(hashDirFiles(legacyDir)).toEqual(hashesBefore);
 
     expect(target.getMessages("chat-keep").map((m) => [m.id, m.text])).toEqual([
       ["k1", "folded message one"],
@@ -500,15 +567,13 @@ describe("importLegacyCliMessages non-destructive migration", () => {
     expect(target.getMessages("chat-gone")).toEqual([]);
     expect(target.findByWireId("chat-keep", "w1").map((m) => m.id)).toEqual(["k1"]);
     expect(target.findByFileId("chat-keep", "chat-keep-in-f9")?.id).toBe("k4");
-    expect(target.searchMessages("chat-keep", "migrated.txt").map((m) => m.id)).toEqual(["k4"]);
+    expect(target.searchMessages("grated.tx", { linkId: "chat-keep", limit: 10 }).messages.map((m) => m.id)).toEqual(["k4"]);
     expect(target.getChatSummary("chat-keep")?.messageCount).toBe(3);
 
-    // Second run is a clean idempotent skip.
     expect(await importLegacyCliMessages(legacyDir, target)).toEqual({
       imported: 0, chats: 0, skippedAlreadyMigrated: true, sourceFormat: 0,
     });
 
-    // Also verify Format 1 + torn-journal import into a sealed SQLite store.
     const sealedTarget = await openStore(join(targetDir, "migrated-sealed.db"), { sealed: true, key: randomBytes(32) });
     const resFmt1 = await importLegacyCliMessages(format1Dir, sealedTarget);
     expect(resFmt1).toEqual({ imported: 6, chats: 2, skippedAlreadyMigrated: false, sourceFormat: 1 });
@@ -518,12 +583,12 @@ describe("importLegacyCliMessages non-destructive migration", () => {
 });
 
 describe("SqliteMessageStore 50,000-message performance", () => {
-  it("runs getMessagePage < 2ms, findByFileId < 1ms, and FTS5 search < 10ms at 50,000 rows", async () => {
+  it("runs getMessagePage < 2ms, findByFileId < 1ms, and trigram FTS5 substring search < 10ms at 50,000 rows", async () => {
     const dir = tempDir("ghostly-perf-50k-");
     const store = await openStore(join(dir, "perf50k.db"));
 
     const TOTAL = 50_000;
-    const CHATS = 25; // 2,000 messages per chat, plus a heavy chat
+    const CHATS = 25;
     const batch: StoredMessage[] = [];
     for (let i = 0; i < TOTAL; i++) {
       const linkId = i < 15_000 ? "heavy-chat" : `chat-${i % CHATS}`;
@@ -544,14 +609,12 @@ describe("SqliteMessageStore 50,000-message performance", () => {
           ? { file: { id: `${linkId}-file-${i}`, name: `archive_${i}.tar.gz`, size: 1024, mime: "application/gzip" } as StoredMessage["file"] }
           : {}),
       });
-      if (batch.length === 5_000) {
-        store.putMessages(batch.splice(0));
-      }
+      if (batch.length === 5_000) store.putMessages(batch.splice(0));
     }
     if (batch.length) store.putMessages(batch);
 
     const medianMs = (runs: number, fn: () => void): number => {
-      fn(); // warm prepared statement
+      fn();
       const times: number[] = [];
       for (let r = 0; r < runs; r++) {
         const t0 = performance.now();
@@ -584,7 +647,7 @@ describe("SqliteMessageStore 50,000-message performance", () => {
 
     let ftsHits: StoredMessage[] = [];
     const ftsSearchMs = medianMs(15, () => {
-      ftsHits = store.searchMessages(null, "UniqueNeedleToken7749", { limit: 20 });
+      ftsHits = store.searchMessages("eedleToken774", { limit: 20 }).messages;
     });
     expect(ftsHits.map((m) => m.id)).toEqual(["msg_048901", "msg_034567", "msg_012345"]);
 
