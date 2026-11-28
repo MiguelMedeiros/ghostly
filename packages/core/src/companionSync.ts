@@ -42,6 +42,7 @@ export const COMPANION_SYNC_LIMITS = {
   maxPayloadDepth: 6,
   maxPayloadKeys: 64,
   defaultMaxEntriesPerScope: 4_096,
+  maxDroppedScopes: 4_096,
   maxDevices: 5,
 } as const;
 
@@ -1266,6 +1267,18 @@ function upperBoundSeq(records: readonly CompanionDeltaRecord[], sinceSeq: numbe
   return lo;
 }
 
+function contactTargetScope(payload: { [key: string]: JsonValue }): CompanionScope | null {
+  if (typeof payload.chat === "string") {
+    const scope = `chat:${payload.chat}`;
+    return isCompanionScope(scope) ? scope : null;
+  }
+  if (typeof payload.group === "string") {
+    const scope = `group:${payload.group}`;
+    return isCompanionScope(scope) ? scope : null;
+  }
+  return null;
+}
+
 interface ScopeLogState {
   headSeq: number;
   minRetainedSeq: number;
@@ -1310,6 +1323,8 @@ export interface CompanionEngineSnapshot {
   scopes: Record<string, CompanionScopeSnapshot>;
   peerCursors: Record<string, Record<string, number>>;
   ackedByPeer: Record<string, Record<string, number>>;
+  /** Bounded set (`<= maxDroppedScopes` newest) of purged `chat:*` / `group:*` scopes refused on sibling catch-up. */
+  droppedScopes?: CompanionScope[];
 }
 
 /**
@@ -1325,6 +1340,8 @@ export class CompanionSyncEngine {
   private readonly defaultMaxBatchBytes: number;
   private readonly defaultMaxBatchItems: number;
   private readonly scopes = new Map<CompanionScope, ScopeLogState>();
+  /** Bounded insertion-ordered set of purged `chat:*` / `group:*` scopes so sibling catch-up never resurrects them. */
+  private readonly droppedScopes = new Set<CompanionScope>();
   /** Highest sequence in `peerDeviceId`'s log per scope that THIS node has applied. */
   private readonly peerCursors = new Map<string, Map<CompanionScope, number>>();
   /** Highest sequence in THIS node's log per scope that `peerDeviceId` has acknowledged. */
@@ -1437,7 +1454,16 @@ export class CompanionSyncEngine {
       input.payload,
     );
     if (!checked.ok) return checked;
-    return ok(this.ingestValidated(checked.value).record);
+    this.droppedScopes.delete(checked.value.scope);
+    const res = this.ingestValidated(checked.value);
+    if (res.status === "applied" && checked.value.scope === "contacts") {
+      const target = contactTargetScope(checked.value.payload);
+      if (target) {
+        if (checked.value.deleted) this.dropScope(target);
+        else this.undropScope(target);
+      }
+    }
+    return ok(res.record);
   }
 
   /** Applies an array of delta entries idempotently (out-of-order and duplicate safe). */
@@ -1464,7 +1490,33 @@ export class CompanionSyncEngine {
     let applied = 0;
     let duplicates = 0;
     let stale = 0;
+
+    // Pass 1: apply `contacts` items first so winning `contact.remove` / `contact.upsert` records update `droppedScopes`
+    // before `chat:*` (alphabetically ahead of `contacts`) or `group:*` records in the same batch are evaluated.
     for (const item of validated) {
+      if (item.scope !== "contacts") continue;
+      const res = this.ingestValidated(item);
+      if (res.status === "applied") {
+        applied++;
+        const target = contactTargetScope(item.payload);
+        if (target) {
+          if (item.deleted) this.dropScope(target);
+          else this.undropScope(target);
+        }
+      } else if (res.status === "duplicate") {
+        duplicates++;
+      } else {
+        stale++;
+      }
+    }
+
+    // Pass 2: apply all remaining scopes, skipping any scope currently marked dropped.
+    for (const item of validated) {
+      if (item.scope === "contacts") continue;
+      if (this.droppedScopes.has(item.scope)) {
+        stale++;
+        continue;
+      }
       const res = this.ingestValidated(item);
       if (res.status === "applied") applied++;
       else if (res.status === "duplicate") duplicates++;
@@ -1514,7 +1566,18 @@ export class CompanionSyncEngine {
     return removed;
   }
 
-  /** Purges `scope`, its retained log, its materialized items, and its per-peer cursors from the engine. */
+  private markScopeDropped(scope: CompanionScope): void {
+    if (scope === "contacts" || scope === "settings") return;
+    this.droppedScopes.delete(scope);
+    this.droppedScopes.add(scope);
+    while (this.droppedScopes.size > COMPANION_SYNC_LIMITS.maxDroppedScopes) {
+      const oldest = this.droppedScopes.values().next().value;
+      if (oldest === undefined) break;
+      this.droppedScopes.delete(oldest);
+    }
+  }
+
+  /** Purges `scope`, its retained log, its materialized items, and its per-peer cursors, and records it in `droppedScopes`. */
   dropScope(scope: CompanionScope): boolean {
     const existed = this.scopes.delete(scope);
     for (const [peerId, map] of this.peerCursors) {
@@ -1529,7 +1592,28 @@ export class CompanionSyncEngine {
       delete catchUp.cursors[scope];
       if (catchUp.scopes) catchUp.scopes = catchUp.scopes.filter((s) => s !== scope);
     }
+    this.markScopeDropped(scope);
     return existed;
+  }
+
+  /** Clears `scope` from `droppedScopes` when a chat is re-added or a group is re-joined. */
+  undropScope(scope: CompanionScope): boolean {
+    return this.droppedScopes.delete(scope);
+  }
+
+  /** True when `scope` is currently marked purged in `droppedScopes`. */
+  isScopeDropped(scope: CompanionScope): boolean {
+    return this.droppedScopes.has(scope);
+  }
+
+  /** Returns the winning revision of `(scope, itemId)` including deleted tombstones, or `0` if unseen. */
+  getItemRevision(scope: CompanionScope, itemId: string): number {
+    return this.scopes.get(scope)?.items.get(itemId)?.revision ?? 0;
+  }
+
+  /** True when `(scope, itemId)` currently resolves to a winning deleted tombstone. */
+  hasTombstone(scope: CompanionScope, itemId: string): boolean {
+    return Boolean(this.scopes.get(scope)?.items.get(itemId)?.deleted);
   }
 
   /** Returns the current materialized non-deleted record for `(scope, itemId)`, or undefined. */
@@ -1642,7 +1726,13 @@ export class CompanionSyncEngine {
       const acked = this.getAckedCursors(peerId);
       if (Object.keys(acked).length) ackedByPeer[peerId] = acked;
     }
-    return { version: COMPANION_SYNC_VERSION, scopes, peerCursors, ackedByPeer };
+    return {
+      version: COMPANION_SYNC_VERSION,
+      scopes,
+      peerCursors,
+      ackedByPeer,
+      ...(this.droppedScopes.size ? { droppedScopes: [...this.droppedScopes] } : {}),
+    };
   }
 
   /** Validates and restores a serialized snapshot atomically, rejecting Mainnet wallet/secret or tampered entries. */
@@ -1766,8 +1856,24 @@ export class CompanionSyncEngine {
     const nextAckedByPeer = parsePeerMap(snap.ackedByPeer as Record<string, unknown>);
     if (!nextAckedByPeer.ok) return nextAckedByPeer;
 
+    const nextDroppedScopes: CompanionScope[] = [];
+    if (snap.droppedScopes !== undefined) {
+      if (!Array.isArray(snap.droppedScopes) || snap.droppedScopes.length > COMPANION_SYNC_LIMITS.maxDroppedScopes) {
+        return err("invalidPayload", "Invalid snapshot droppedScopes");
+      }
+      for (const rawDropped of snap.droppedScopes) {
+        if (!isCompanionScope(rawDropped)) return err(classifyScopeError(rawDropped));
+        if (rawDropped === "contacts" || rawDropped === "settings") {
+          return err("invalidPayload", "Metadata scopes cannot be dropped");
+        }
+        if (!nextScopes.has(rawDropped)) nextDroppedScopes.push(rawDropped);
+      }
+    }
+
     this.scopes.clear();
     for (const [k, v] of nextScopes) this.scopes.set(k, v);
+    this.droppedScopes.clear();
+    for (const s of nextDroppedScopes) this.markScopeDropped(s);
     this.peerCursors.clear();
     for (const [k, v] of nextPeerCursors.value) this.peerCursors.set(k, v);
     this.ackedByPeer.clear();

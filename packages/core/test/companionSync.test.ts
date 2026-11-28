@@ -2124,9 +2124,77 @@ describe("companion-sync/1 multi-device convergence, idempotency, compaction, an
     // Dropping a scope removes its log, items, and per-peer cursors while keeping other scopes intact.
     expect(restored.dropScope("chat:alice")).toBe(true);
     expect(restored.dropScope("chat:alice")).toBe(false);
+    expect(restored.isScopeDropped("chat:alice")).toBe(true);
     expect(restored.getScopeSnapshot("chat:alice")).toEqual([]);
     expect(restored.getLocalHeadCursors()["chat:alice"]).toBeUndefined();
     expect(restored.getAckedCursors(deviceKeyZ32(desktop.publicKey))["chat:alice"]).toBeUndefined();
     expect(restored.getScopeSnapshot("contacts")).toHaveLength(1);
+  });
+
+  it("never resurrects a dropped chat or group scope on bidirectional catch-up, propagates removal tombstones, and resumes on newer re-join", async () => {
+    const { desktop, companion, makeRoster } = createFixture();
+    const roster = makeRoster();
+    const pi = new CompanionSyncEngine({ deviceKey: companion.publicKey, role: "companion", roster });
+    const laptop = new CompanionSyncEngine({ deviceKey: desktop.publicKey, role: "client", roster });
+
+    const pullOneWay = (from: CompanionSyncEngine, to: CompanionSyncEngine) => {
+      const hello = to.createHello(from.deviceId);
+      expect(hello.ok).toBe(true);
+      if (!hello.ok) return;
+      let replies = from.handleMessage(to.deviceId, hello.value);
+      while (replies.ok && replies.value.length > 0) {
+        const msg = replies.value[0];
+        const ack = to.handleMessage(from.deviceId, msg);
+        expect(ack.ok).toBe(true);
+        if (!ack.ok || ack.value.length === 0) break;
+        replies = from.handleMessage(to.deviceId, ack.value[0]);
+      }
+    };
+
+    // Step 1 (engine-level probe): Pi appends group:crew + chat:alice, syncs both ways, drops both scopes, then pulls from Laptop.
+    pi.appendDelta({ scope: "group:crew", itemId: "gm1", revision: 1, kind: "group.message", timestamp: 100, payload: { text: "PRIVATE_GROUP" } });
+    pi.appendDelta({ scope: "chat:alice", itemId: "m1", revision: 1, kind: "chat.message", timestamp: 110, payload: { text: "PRIVATE_CHAT" } });
+    pi.appendDelta({ scope: "contacts", itemId: "contact:alice", revision: 1, kind: "contact.upsert", timestamp: 110, payload: { chat: "alice", label: "Alice" } });
+
+    pullOneWay(pi, laptop);
+    pullOneWay(laptop, pi);
+    expect(laptop.getScopeSnapshot("group:crew")[0]?.payload.text).toBe("PRIVATE_GROUP");
+    expect(laptop.getScopeSnapshot("chat:alice")[0]?.payload.text).toBe("PRIVATE_CHAT");
+
+    pi.dropScope("group:crew");
+    pi.dropScope("chat:alice");
+
+    // Pulling Laptop -> Pi BEFORE Laptop knows about the removal must NOT resurrect either scope on Pi!
+    pullOneWay(laptop, pi);
+    expect(pi.getScopeSnapshot("group:crew")).toEqual([]);
+    expect(pi.getScopeSnapshot("chat:alice")).toEqual([]);
+
+    // Step 2: Pi's droppedScopes also survives exportSnapshot() -> restoreSnapshot().
+    const piRestored = new CompanionSyncEngine({ deviceKey: companion.publicKey, role: "companion", roster });
+    expect(piRestored.restoreSnapshot(pi.exportSnapshot())).toEqual({ ok: true, value: true });
+    pullOneWay(laptop, piRestored);
+    expect(piRestored.getScopeSnapshot("group:crew")).toEqual([]);
+    expect(piRestored.getScopeSnapshot("chat:alice")).toEqual([]);
+
+    // Step 3: Recording `contact.remove` tombstones for both chat and group purges Laptop on sync as well.
+    piRestored.appendDelta({ scope: "contacts", itemId: "contact:alice", revision: 2, kind: "contact.remove", timestamp: 200, deleted: true, payload: { chat: "alice" } });
+    piRestored.appendDelta({ scope: "contacts", itemId: "group:crew", revision: 1, kind: "contact.remove", timestamp: 200, deleted: true, payload: { group: "crew" } });
+
+    pullOneWay(piRestored, laptop);
+    pullOneWay(laptop, piRestored);
+    expect(laptop.getScopeSnapshot("group:crew")).toEqual([]);
+    expect(laptop.getScopeSnapshot("chat:alice")).toEqual([]);
+    expect(laptop.isScopeDropped("group:crew")).toBe(true);
+    expect(laptop.isScopeDropped("chat:alice")).toBe(true);
+
+    // Step 4: Re-adding the chat and re-joining the group at a newer revision cleanly allows syncing new items again.
+    laptop.appendDelta({ scope: "contacts", itemId: "contact:alice", revision: 3, kind: "contact.upsert", timestamp: 300, payload: { chat: "alice", label: "Alice Rejoined" } });
+    laptop.appendDelta({ scope: "chat:alice", itemId: "m2", revision: 1, kind: "chat.message", timestamp: 301, payload: { text: "NEW_CHAT" } });
+    laptop.appendDelta({ scope: "contacts", itemId: "group:crew", revision: 2, kind: "contact.upsert", timestamp: 300, payload: { group: "crew", name: "Crew" } });
+    laptop.appendDelta({ scope: "group:crew", itemId: "gm2", revision: 1, kind: "group.message", timestamp: 302, payload: { text: "NEW_GROUP" } });
+
+    pullOneWay(laptop, piRestored);
+    expect(piRestored.getScopeSnapshot("chat:alice").map((r) => r.payload.text)).toEqual(["NEW_CHAT"]);
+    expect(piRestored.getScopeSnapshot("group:crew").map((r) => r.payload.text)).toEqual(["NEW_GROUP"]);
   });
 });

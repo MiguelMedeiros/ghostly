@@ -4,7 +4,7 @@ import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { createIdentity, toBase64Url } from "@ghostly/core";
+import { createIdentity, fromBase64Url, RelayTransport, toBase64Url } from "@ghostly/core";
 import type { EngineState, Settings, StoredMessage } from "@ghostly/browser/shared/types";
 import { CompanionManager, parseCompanionDeviceSpec, type CompanionHostEngine } from "../src/companion";
 import { EventHub } from "../src/events";
@@ -669,5 +669,174 @@ describe("ghostly companion CLI and two-daemon E2E sync over loopback", { timeou
     expect(ok(await as(degradedHome, ["companion", "status"]))).toMatchObject({ enabled: false, error: "corrupt" });
     error(await as(degradedHome, ["companion", "on"]), "refused", 1);
     expect(readFileSync(degradedFile, "utf8")).toBe(truncated);
+  });
+
+  it("purges a removed chat and a left group across both Laptop and Pi over bidirectional catch-up without resurrection, persists on reload, and allows newer re-join", async () => {
+    const { createHyperEndpoint } = await import("../../../native/transports/hyperdht/endpoint.mjs");
+    const piDir = mkdtempSync(join(tmpdir(), "companion-bidir-pi-"));
+    const laptopDir = mkdtempSync(join(tmpdir(), "companion-bidir-laptop-"));
+    const peerIdentity = createIdentity();
+    let seenCounter = 0;
+
+    const makePeerManager = async (dir: string, initialState?: EngineState) => {
+      const hub = new EventHub(join(dir, "events.jsonl"), Date.now, `seen-bidir-${++seenCounter}`);
+      await hub.open();
+      const { engine, setState } = stubEngine(initialState ? { state: initialState } : undefined);
+      const transport = new RelayTransport({ relays: relays.map((r) => r.url) });
+      const hyperFactory = (seedB64: string) =>
+        createHyperEndpoint(fromBase64Url(seedB64), { bootstrap: [dht.bootstrap], host: "127.0.0.1" });
+      const manager = new CompanionManager({
+        engine,
+        hub,
+        runtime: { webrtc: false, transport, createHyperEndpoint: hyperFactory },
+        profileDir: dir,
+        live: true,
+        saveDebounceMs: 20,
+      });
+      manager.startLive();
+      return {
+        hub,
+        setState,
+        manager,
+        stop: async () => {
+          await manager.close();
+          (transport as { close?: () => void }).close?.();
+        },
+      };
+    };
+
+    try {
+      const activeState = {
+        links: [
+          {
+            id: "alicechat1234567",
+            peerPubKeyZ32: peerIdentity.pubKeyZ32,
+            label: "Alice",
+            peerNick: "Alice",
+            peerVerified: true,
+          },
+        ],
+        groups: [
+          {
+            id: "crewgroup123",
+            name: "Crew",
+            profile: "community",
+            status: "active",
+            members: [{ key: peerIdentity.pubKeyZ32, me: false }],
+          },
+        ],
+        settings: { online: true, nick: "Pi", shareProfile: true },
+        transport: { protocol: "pkarr", relays: [] },
+      } as unknown as EngineState;
+
+      const pi = await makePeerManager(piDir, activeState);
+      const laptop = await makePeerManager(laptopDir);
+
+      const piOn = await pi.manager.enable({ showSecret: true });
+      const laptopOn = await laptop.manager.enable({
+        role: "client",
+        deviceSetSecret: piOn.deviceSetSecret!,
+        devices: [`companion:${piOn.deviceKey!}:Pi`],
+      });
+      await pi.manager.enable({ devices: [`client:${laptopOn.deviceKey!}:Laptop`] });
+
+      pi.hub.emit("message.received", "message.received:alicechat1234567:m1", {
+        chat: "alicechat1234567",
+        message: { id: "m1", from: "peer", text: "PRIVATE_CHAT", timestamp: 5_000 },
+      });
+      pi.hub.emit("group.message", "group.message:crewgroup123:gm1", {
+        group: "crewgroup123",
+        message: { id: "gm1", from: "peer", text: "PRIVATE_GROUP", timestamp: 5_100, member: peerIdentity.pubKeyZ32 },
+      });
+
+      // Bidirectional sync 1: Laptop and Pi both hold PRIVATE_CHAT and PRIVATE_GROUP.
+      const sync1Laptop = await laptop.manager.sync({
+        scopes: ["chat:alicechat1234567", "group:crewgroup123", "contacts"],
+        timeoutSeconds: 20,
+      });
+      await pi.manager.sync({ timeoutSeconds: 20 });
+      expect((sync1Laptop.records as Record<string, { payload: Record<string, unknown> }[]>)["chat:alicechat1234567"].map((r) => r.payload.text)).toContain(
+        "PRIVATE_CHAT",
+      );
+      expect(readFileSync(join(laptopDir, "companion.json"), "utf8")).toContain("PRIVATE_CHAT");
+      expect(readFileSync(join(laptopDir, "companion.json"), "utf8")).toContain("PRIVATE_GROUP");
+
+      // Pi removes the chat AND leaves/forgets the group.
+      const emptyState = {
+        links: [],
+        groups: [],
+        settings: { online: true, nick: "Pi", shareProfile: true },
+        transport: { protocol: "pkarr", relays: [] },
+      } as unknown as EngineState;
+      pi.setState(emptyState);
+      pi.hub.sink.post({ kind: "state", state: emptyState });
+      await pi.manager.flush();
+
+      // Bidirectional catch-up in BOTH directions (Laptop -> Pi and Pi -> Laptop, twice): neither peer resurrects either scope!
+      await laptop.manager.sync({ timeoutSeconds: 15 });
+      await pi.manager.sync({ timeoutSeconds: 15 });
+      const afterLaptop = await laptop.manager.sync({
+        scopes: ["chat:alicechat1234567", "group:crewgroup123", "contacts"],
+        timeoutSeconds: 15,
+      });
+      const afterPi = await pi.manager.sync({
+        scopes: ["chat:alicechat1234567", "group:crewgroup123", "contacts"],
+        timeoutSeconds: 15,
+      });
+
+      expect((afterPi.records as Record<string, unknown[]>)["chat:alicechat1234567"]).toEqual([]);
+      expect((afterPi.records as Record<string, unknown[]>)["group:crewgroup123"]).toEqual([]);
+      expect((afterLaptop.records as Record<string, unknown[]>)["chat:alicechat1234567"]).toEqual([]);
+      expect((afterLaptop.records as Record<string, unknown[]>)["group:crewgroup123"]).toEqual([]);
+
+      await pi.stop();
+      await laptop.stop();
+
+      const piDiskAfterPurge = readFileSync(join(piDir, "companion.json"), "utf8");
+      const laptopDiskAfterPurge = readFileSync(join(laptopDir, "companion.json"), "utf8");
+      expect(piDiskAfterPurge).not.toContain("PRIVATE_CHAT");
+      expect(piDiskAfterPurge).not.toContain("PRIVATE_GROUP");
+      expect(laptopDiskAfterPurge).not.toContain("PRIVATE_CHAT");
+      expect(laptopDiskAfterPurge).not.toContain("PRIVATE_GROUP");
+
+      // Reload BOTH managers from companion.json, run bidirectional sync again, and confirm both stay empty.
+      const piReload = await makePeerManager(piDir, emptyState);
+      const laptopReload = await makePeerManager(laptopDir);
+      await laptopReload.manager.sync({ timeoutSeconds: 15 });
+      const piReloadInspect = await piReload.manager.sync({
+        scopes: ["chat:alicechat1234567", "group:crewgroup123"],
+        timeoutSeconds: 15,
+      });
+      expect((piReloadInspect.records as Record<string, unknown[]>)["chat:alicechat1234567"]).toEqual([]);
+      expect((piReloadInspect.records as Record<string, unknown[]>)["group:crewgroup123"]).toEqual([]);
+
+      // Re-adding the contact and re-joining the group at a newer revision cleanly resumes syncing new messages.
+      piReload.setState(activeState);
+      piReload.hub.sink.post({ kind: "state", state: activeState });
+      piReload.hub.emit("message.received", "message.received:alicechat1234567:m2", {
+        chat: "alicechat1234567",
+        message: { id: "m2", from: "peer", text: "REJOINED_CHAT", timestamp: 9_000 },
+      });
+      piReload.hub.emit("group.message", "group.message:crewgroup123:gm2", {
+        group: "crewgroup123",
+        message: { id: "gm2", from: "peer", text: "REJOINED_GROUP", timestamp: 9_100, member: peerIdentity.pubKeyZ32 },
+      });
+
+      const rejoinedLaptop = await laptopReload.manager.sync({
+        scopes: ["chat:alicechat1234567", "group:crewgroup123"],
+        timeoutSeconds: 20,
+      });
+      const rejoinedRecords = rejoinedLaptop.records as Record<string, { kind: string; payload: Record<string, unknown> }[]>;
+      expect(rejoinedRecords["chat:alicechat1234567"].map((r) => r.payload.text)).toEqual(["REJOINED_CHAT"]);
+      expect(rejoinedRecords["group:crewgroup123"].filter((r) => r.kind === "group.message").map((r) => r.payload.text)).toEqual([
+        "REJOINED_GROUP",
+      ]);
+
+      await piReload.stop();
+      await laptopReload.stop();
+    } finally {
+      rmSync(piDir, { recursive: true, force: true });
+      rmSync(laptopDir, { recursive: true, force: true });
+    }
   });
 });
