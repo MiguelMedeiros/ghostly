@@ -166,6 +166,18 @@ describe("the worker's policy", () => {
       expect(lazy).not.toContain("/assets/vendor-abc.js");
     });
 
+    it("not a dynamically imported Pubky proof/homeserver loader chunk (proofs/pubky.ts)", () => {
+      const proofs = "/home/me/ghostly/packages/browser/src/proofs";
+      const bundle = [
+        ...BUNDLE.map((file) => file.fileName === "assets/index-abc.js" && "dynamicImports" in file
+          ? { ...file, dynamicImports: [...file.dynamicImports, "assets/pubky-facade-abc.js"] } : file),
+        chunk("assets/pubky-facade-abc.js", `${proofs}/pubky.ts`, ["assets/vendor-abc.js"]),
+      ];
+      const { precache, lazy } = serviceWorkerFiles(["manifest.json"], bundle);
+      expect(precache).not.toContain("/assets/pubky-facade-abc.js");
+      expect(lazy).toContain("/assets/pubky-facade-abc.js");
+    });
+
     it("not a group call's LiveKit client, which only a call's join loads, nor the E2EE worker only that chunk starts", () => {
       const worker = "assets/livekit-client.e2ee.worker-abc.js";
       const bundle = [

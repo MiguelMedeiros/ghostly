@@ -1986,6 +1986,15 @@ button[data-held] { opacity: 0.4; }
   padding-inline-end: env(safe-area-inset-left);
 }
 
+/* The chat page's outer container (Chat.tsx): lays the chat column beside a mini-app (chat-app-panel.css) and the
+   contact's identities panel (contact-panel.css). Kept in the initial stylesheet because the panels load lazily. */
+.chat-pane {
+  container: chat-pane / inline-size;
+  position: relative;
+  display: flex;
+  min-width: 0;
+}
+
 /* An app opened alone covers the whole screen: its bar keeps clear of a phone's status bar and notch (webOpener.ts). */
 .alone-bar {
   padding-top: max(0.5rem, env(safe-area-inset-top));
