@@ -1,7 +1,7 @@
 import { getBrowserHost, type EngineConnection } from "../host";
 import { STATUS_IDLE_AFTER_MS, type AppFrameEvent } from "@ghostly/core";
 import type { AppRangeAsk, AttachMark, AttentionEvent, EngineApi, EngineMethod, KeptPayments, KeptPictures, KeptViews, PostedEvent, PostedState } from "../shared/rpc";
-import type { EngineState, GroupView, LinkView, StoredMessage } from "../shared/types";
+import type { EngineState, GroupP2PCallSignalIn, GroupView, LinkView, StoredMessage } from "../shared/types";
 import { applyMessageChanges, type MessageChanges } from "../shared/messageChanges";
 import { identityPicture, nostrPicture, picturesBack } from "../shared/keptPictures";
 import type { ProfileOpenFailure } from "../shared/idb";
@@ -144,6 +144,16 @@ class EngineClient {
    * shows is current until one succeeds. Cleared once connected again. State listeners hear of it.
    */
   reconnecting = false;
+  /**
+   * How many times this page lost its peer. The extension's peer starts again under a page that stays (its offscreen
+   * document replaced): what the peer before said is not what this one knows (a long chat's first page, read at its start).
+   */
+  lost = 0;
+  /**
+   * `lost` when the state this page holds came: until the next peer posts its own, `state` is still the one before's,
+   * and what is read from it (a chat renamed meanwhile, a try to connect that failed) is that peer's word, not the new one's.
+   */
+  stateLost = 0;
 
   private connection: EngineConnection | null = null;
   private connecting: Promise<void> | null = null;
@@ -157,6 +167,7 @@ class EngineClient {
   private readonly callListeners = new Set<(linkId: string, signal: string) => void>();
   private readonly callHandledListeners = new Set<(linkId: string) => void>();
   private readonly appListeners = new Set<(linkId: string, event: AppFrameEvent) => void>();
+  private readonly groupCallP2PListeners = new Set<(groupId: string, signal: GroupP2PCallSignalIn) => void>();
   private readonly appRangeListeners = new Set<(linkId: string, range: AppRangeAsk) => void>();
   private readonly appsCheckedListeners = new Set<() => void>();
   /** The chats whose messages changed since their listeners last heard, and what changed, told together when the tick ends. */
@@ -289,6 +300,12 @@ class EngineClient {
     this.offers.set(linkId, signal);
   }
 
+  /** A member's WebRTC signal for this side's session in a group's call without a call node (WISP 603), its SDP checked. */
+  onGroupP2PCallSignal(listener: (groupId: string, signal: GroupP2PCallSignalIn) => void): () => void {
+    this.groupCallP2PListeners.add(listener);
+    return () => this.groupCallP2PListeners.delete(listener);
+  }
+
   /** A contact's mini-app frame in a 1:1 chat (`apps/1`, WISP 1200 § In a chat). */
   onAppFrame(listener: (linkId: string, event: AppFrameEvent) => void): () => void {
     this.appListeners.add(listener);
@@ -360,6 +377,7 @@ class EngineClient {
         (message) => this.handle(message),
         () => {
           this.connection = null;
+          this.lost++;
           // The next connection is sent each chat again: what it asked for, it asks again. A group's list here is no
           // longer kept current: read again once connected for the group open now (it asks nothing again), and for any
           // other when it is opened. Not every group opened since the page loaded: each was read whole, in every tab.
@@ -475,6 +493,7 @@ class EngineClient {
         this.startFailure = null;
         this.deviceGate = null;
         this.state = keptState(message.state, this.state);
+        this.stateLost = this.lost;
         for (const listener of this.stateListeners) listener();
         break;
       case "messages":
@@ -532,6 +551,9 @@ class EngineClient {
         // A chat opened later must not ring with it either.
         this.offers.delete(message.linkId);
         for (const listener of this.callHandledListeners) listener(message.linkId);
+        break;
+      case "group-call-p2p-signal":
+        for (const listener of this.groupCallP2PListeners) listener(message.groupId, message.signal);
         break;
       case "app-frame":
         for (const listener of this.appListeners) listener(message.linkId, message.event);
@@ -645,11 +667,12 @@ function keptState(posted: PostedState, before: EngineState | null): EngineState
   const kept = posted.keptPictures, views = posted.keptViews, keptPay = posted.keptPayments;
   const payments = keptPay ? keptPayments(posted.payments ?? {}, before?.payments, keptPay) : "payments" in posted ? undefined : before?.payments;
   const wallet = "wallet" in posted ? undefined : before?.wallet;
-  if (!payments && !wallet && !kept && !views) return posted as EngineState;
-  const { keptPictures: _, keptViews: __, keptPayments: ___, ...sent } = posted;
+  const escrows = posted.keptEscrows ? before?.escrows : undefined;
+  if (!payments && !wallet && !kept && !views && !posted.keptEscrows) return posted as EngineState;
+  const { keptPictures: _, keptViews: __, keptPayments: ___, keptEscrows: ____, ...sent } = posted;
   const state = views ? keptViews(sent, before, views) : sent;
   return {
-    ...state, ...(payments ? { payments } : {}), ...(wallet ? { wallet } : {}),
+    ...state, ...(payments ? { payments } : {}), ...(wallet ? { wallet } : {}), ...(escrows ? { escrows } : {}),
     ...(kept && keptPictures(state, before, kept)),
   } as EngineState;
 }

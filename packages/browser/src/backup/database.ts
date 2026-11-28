@@ -1,4 +1,4 @@
-import { ESCROW_MASTER_SEED_KEY, wrap } from "../shared/idb";
+import { DERIVED_STORES, ESCROW_MASTER_SEED_KEY, wrap } from "../shared/idb";
 
 export { ESCROW_MASTER_SEED_KEY };
 
@@ -20,7 +20,8 @@ export async function databaseExists(name: string): Promise<boolean> {
 
 /**
  * Every store of a database: its shape, keys and values, read in one transaction. The stores in `skip` come back with
- * their shape and no rows (the pieces of large files, which a backup reads through file storage a step at a time).
+ * their shape and no rows (the pieces of large files, which a backup reads through file storage a step at a time), and
+ * so do the stores derived from others (`DERIVED_STORES`), which the restored profile builds again.
  */
 export async function snapshotDatabase(name: string, skip: readonly string[] = []): Promise<DatabaseSnapshot | null> {
   if (!(await databaseExists(name))) return null;
@@ -35,7 +36,7 @@ export async function snapshotDatabase(name: string, skip: readonly string[] = [
         const index = store.index(indexName);
         return { name: indexName, keyPath: index.keyPath, unique: index.unique, multiEntry: index.multiEntry };
       });
-      const [keys, values] = skip.includes(storeName) ? [[], []] : await Promise.all([wrap(store.getAllKeys()), wrap(store.getAll())]);
+      const [keys, values] = skip.includes(storeName) || DERIVED_STORES.includes(storeName) ? [[], []] : await Promise.all([wrap(store.getAllKeys()), wrap(store.getAll())]);
       return { name: storeName, keyPath: store.keyPath, autoIncrement: store.autoIncrement, indexes, keys, values };
     }));
     return { version: db.version, stores };
@@ -59,6 +60,8 @@ export async function restoreDatabase(name: string, snapshot: DatabaseSnapshot):
     for (const entry of snapshot.stores) {
       const store = request.result.createObjectStore(entry.name, { keyPath: entry.keyPath, autoIncrement: entry.autoIncrement });
       for (const index of entry.indexes ?? []) store.createIndex(index.name, index.keyPath, { unique: index.unique, multiEntry: index.multiEntry });
+      // A derived store's rows, should a bundle carry some, are not taken: the profile builds them from its own rows.
+      if (DERIVED_STORES.includes(entry.name)) continue;
       entry.values.forEach((value, i) => (entry.keyPath === null ? store.put(value, entry.keys[i]) : store.put(value)));
     }
   };
@@ -97,10 +100,10 @@ export async function createDatabase(name: string, version: number, stores: Stor
   return db;
 }
 
-/** Writes one batch of rows to a store, in a transaction of its own. A failed write's own reason is the error. */
+/** Writes one batch of rows to a store, in a transaction of its own. A failed write's own reason is the error. A derived store's (`DERIVED_STORES`) are not written. */
 export async function putRows(db: IDBDatabase, name: string, keys: IDBValidKey[], values: unknown[]): Promise<void> {
   if (!Array.isArray(keys) || !Array.isArray(values) || keys.length !== values.length || !db.objectStoreNames.contains(name)) throw new Error("This backup's database is malformed");
-  if (!values.length) return;
+  if (!values.length || DERIVED_STORES.includes(name)) return;
   const tx = db.transaction(name, "readwrite");
   const store = tx.objectStore(name);
   await new Promise<void>((resolve, reject) => {

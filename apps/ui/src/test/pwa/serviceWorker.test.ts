@@ -261,7 +261,49 @@ describe("the worker's policy", () => {
       expect(chunkFileName({ facadeModuleId: null })).toBe("assets/[name]-[hash].js");
     });
 
-    const LANGUAGES = { fr: ["/assets/fr-abc.js"], ja: ["/assets/ja-abc.js", "/assets/ja-extra-abc.js"], pt: ["/assets/pt-abc.js"] };
+    /**
+     * The escrow card (the bar over a chat with an escrow, and the create dialog) loads its strings the same way
+     * (`loadEscrowCardLocale`): the install, which precaches the card's chunk, took all eight in it.
+     */
+    it("not the escrow card's other languages: each is its language's file, named apart from the app's", () => {
+      const card = `${app}/components/escrowCard`;
+      const bundle = [
+        ...BUNDLE.map((file) => file.fileName === "assets/Chat-abc.js" ? { ...file, dynamicImports: ["assets/sodium-abc.js", "assets/ActiveEscrowBar-abc.js", "assets/i18n-abc.js"] } : file),
+        chunk("assets/ActiveEscrowBar-abc.js", `${app}/components/ActiveEscrowBar.tsx`, ["assets/i18n-abc.js"]),
+        chunk("assets/i18n-abc.js", `${card}/i18n/index.ts`, ["assets/vendor-abc.js"], ["assets/escrowCard_ar-abc.js", "assets/escrowCard_fr-abc.js"]),
+        chunk("assets/escrowCard_ar-abc.js", `${card}/i18n/ar.json`),
+        chunk("assets/escrowCard_fr-abc.js", "C:\\ghostly\\apps\\ui\\src\\components\\escrowCard\\i18n\\fr.json"),
+      ];
+      const { precache, languages } = serviceWorkerFiles(["manifest.json"], bundle);
+      expect(precache).toEqual(expect.arrayContaining(["/assets/ActiveEscrowBar-abc.js", "/assets/i18n-abc.js"]));
+      expect(precache.filter((path) => path.includes("escrowCard_"))).toEqual([]);
+      expect(languages).toEqual({ ar: ["/assets/escrowCard_ar-abc.js"], fr: ["/assets/escrowCard_fr-abc.js", "/assets/fr-abc.js"], ja: ["/assets/ja-abc.js"] });
+      expect(installList(precache, languages, ["ar"])).toEqual([...precache, "/assets/escrowCard_ar-abc.js"]);
+      expect(chunkFileName({ facadeModuleId: `${card}/i18n/ar.json` })).toBe("assets/escrowCard_ar-[hash].js");
+      expect(chunkFileName({ facadeModuleId: "C:\\ghostly\\apps\\ui\\src\\components\\escrowCard\\i18n\\zh.json" })).toBe("assets/escrowCard_zh-[hash].js");
+      expect(chunkFileName({ facadeModuleId: `${card}/i18n/index.ts` })).toBe("assets/[name]-[hash].js");
+    });
+
+    /**
+     * The emoji's names in each language but English (`loadEmojiNames`), 30-50 KB gzip each: the panel fetches the app
+     * language's alone, so the install takes the person's language's, not all seven.
+     */
+    it("not the emoji's names in other languages: each is its language's file, named apart from the app's", () => {
+      const bundle = [
+        ...BUNDLE.map((file) => file.fileName === "assets/Chat-abc.js" ? { ...file, dynamicImports: ["assets/sodium-abc.js", "assets/emojiNames_pt-abc.js", "assets/emojiNames_ja-abc.js"] } : file),
+        chunk("assets/emojiNames_pt-abc.js", `${app}/lib/emojiNames/pt.json`),
+        chunk("assets/emojiNames_ja-abc.js", "C:\\ghostly\\apps\\ui\\src\\lib\\emojiNames\\ja.json"),
+      ];
+      const { precache, languages } = serviceWorkerFiles(["manifest.json"], bundle);
+      expect(precache.filter((path) => path.includes("emojiNames_"))).toEqual([]);
+      expect(languages).toEqual({ fr: ["/assets/fr-abc.js"], ja: ["/assets/emojiNames_ja-abc.js", "/assets/ja-abc.js"], pt: ["/assets/emojiNames_pt-abc.js"] });
+      expect(installList(precache, languages, ["pt-BR"])).toEqual([...precache, "/assets/emojiNames_pt-abc.js"]);
+      expect(installList(precache, languages, ["en-US"])).toEqual(precache);
+      expect(chunkFileName({ facadeModuleId: `${app}/lib/emojiNames/ar.json` })).toBe("assets/emojiNames_ar-[hash].js");
+      expect(chunkFileName({ facadeModuleId: "C:\\ghostly\\apps\\ui\\src\\lib\\emojiNames\\zh.json" })).toBe("assets/emojiNames_zh-[hash].js");
+    });
+
+    const LANGUAGES ={ fr: ["/assets/fr-abc.js"], ja: ["/assets/ja-abc.js", "/assets/ja-extra-abc.js"], pt: ["/assets/pt-abc.js"] };
     const PRECACHE = ["/", "/assets/index-abc.js"];
 
     it("the install takes the browser's language, the first of its languages the app speaks", () => {

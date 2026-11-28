@@ -24,7 +24,7 @@ import type { ServicesPlatform, WalletPlatform } from "../../../../apps/ui/src/l
 import type { WalletNetwork } from "@ghostly/core";
 import type { PaymentView } from "../shared/types";
 import { fileStore } from "../shared/idb";
-import { SMALL_FILE_BYTES, blobDigest, fileBytes, fileBytesOf } from "../shared/fileBytes";
+import { SMALL_FILE_BYTES, blobDigest, fileBytes, fileBytesOf, removeFileBytes } from "../shared/fileBytes";
 import { removeStored, storedBlob, waitingGroupFile } from "../shared/storedFiles";
 import type { FileTransferState } from "../../../../apps/ui/src/lib/platform";
 import { getPrefix } from "../../../../apps/ui/src/lib/storage";
@@ -59,6 +59,59 @@ function keepUnsent(fileId: string, transfer: FileTransferState): void {
   for (const id of ids.slice(0, Math.max(0, ids.length - UNSENT_MAX))) delete files[id];
   unsent = { key: unsent!.key, files };
   try { localStorage.setItem(unsent.key, JSON.stringify(files)); } catch { /* no room: it is said while this page lives */ }
+}
+/**
+ * Large files a page of this profile is copying in before they are sent, by id with their size, kept in localStorage
+ * until their record is written. A page that went meanwhile (a reload, a closed tab, a phone ending the app) left the
+ * copy so far with no record naming it, kept until the chat was deleted, and its row read as sent. Each copy holds its
+ * lock while it runs (`whileCopying`), so another page's copy under way is told from one cut off (`settleCutCopies`).
+ */
+const CUT_COPY = "The app closed before the file was copied";
+const copyLock = (id: string) => `ghostly-copy:${id}`;
+const copyingKey = () => `${getPrefix()}copying_files`;
+function copyingFiles(): Record<string, number> {
+  try {
+    const files = JSON.parse(localStorage.getItem(copyingKey()) ?? "{}") as unknown;
+    return files && typeof files === "object" ? files as Record<string, number> : {};
+  } catch { return {}; }
+}
+function markCopying(id: string, size?: number): void {
+  const files = copyingFiles();
+  if (size === undefined) delete files[id]; else files[id] = size;
+  try { localStorage.setItem(copyingKey(), JSON.stringify(files)); } catch { /* no storage here: nothing to settle later */ }
+}
+/** Runs a copy in and the write of its record under the file's lock, marked until it ends either way. */
+async function whileCopying<T>(id: string, size: number, run: () => Promise<T>): Promise<T> {
+  const locks = globalThis.navigator?.locks;
+  const marked = async () => {
+    markCopying(id, size);
+    try { return await run(); } finally { markCopying(id); }
+  };
+  return locks ? locks.request(copyLock(id), marked) : marked();
+}
+/** The profiles whose cut copies were looked at by this page. */
+const settled = new Set<string>();
+/**
+ * Once a page: the copies a page of this profile left marked, not under way in any page (their lock is free), whose
+ * record was never written: their bytes go, and a chat's row of one says it was not sent, with nothing to send again.
+ */
+async function settleCutCopies(): Promise<void> {
+  const locks = globalThis.navigator?.locks;
+  if (!locks || settled.has(getPrefix())) return;
+  settled.add(getPrefix());
+  let cut = false;
+  for (const [id, size] of Object.entries(copyingFiles())) {
+    await locks.request(copyLock(id), { ifAvailable: true }, async (lock) => {
+      if (!lock) return;
+      if (!(await fileStore.get(id).catch(() => undefined))) {
+        await removeFileBytes(id).catch(() => {});
+        if (!id.startsWith("group-")) keepUnsent(id, { state: "failed", transferred: 0, size: Number(size) || 0, direction: "out", retry: false, error: CUT_COPY });
+        cut = true;
+      }
+      markCopying(id);
+    });
+  }
+  if (cut) preparingChanged(true);
 }
 /**
  * The last few pictures and voice notes sent from this page, as they were handed over (a recording, a paste, a pick):
@@ -528,11 +581,13 @@ export const servicesPlatform: ServicesPlatform | null = {
     let staged = false;
     void (async () => {
       const bytes = await fileBytes();
-      const digest = await bytes.stage(file.id, source, (copied) => {
-        preparing.set(file.id, { state: "transferring", stage: "preparing", transferred: copied, size: file.size });
-        preparingChanged();
+      await whileCopying(file.id, file.size, async () => {
+        const digest = await bytes.stage(file.id, source, (copied) => {
+          preparing.set(file.id, { state: "transferring", stage: "preparing", transferred: copied, size: file.size });
+          preparingChanged();
+        });
+        await fileStore.put({ id: file.id, linkId: link.id, bytes: bytes.kind, digest, createdAt: timestamp, direction: "out", wireId, metadata, transfer });
       });
-      await fileStore.put({ id: file.id, linkId: link.id, bytes: bytes.kind, digest, createdAt: timestamp, direction: "out", wireId, metadata, transfer });
       // Copied: from here a refusal is the chat's, said as it is (its bubble keeps Retry), not a failed copy.
       staged = true;
       await engine.call("sendFile", { linkId: link.id, file, timestamp, ...(replyTo && { replyTo }) });
@@ -586,7 +641,7 @@ export const servicesPlatform: ServicesPlatform | null = {
         await fileStore.put({ ...record, blob: kept, digest: await blobDigest(kept) });
       } else {
         const bytes = await fileBytes();
-        await fileStore.put({ ...record, bytes: bytes.kind, digest: await bytes.stage(file.id, source) });
+        await whileCopying(file.id, file.size, async () => fileStore.put({ ...record, bytes: bytes.kind, digest: await bytes.stage(file.id, source) }));
       }
     })());
     const result = await engine.call("sendGroupFile", { groupId, file, ...(options?.replyTo && { replyTo: options.replyTo }) })
@@ -612,7 +667,11 @@ export const servicesPlatform: ServicesPlatform | null = {
     const link = engine.linkByPeer(peerPubKeyZ32);
     if (link) await engine.call("deleteMessage", { linkId: link.id, messageId });
   },
-  getTransfer: (fileId) => preparing.get(fileId) ?? engine.state?.transfers[fileId] ?? unsentFiles()[fileId] ?? null,
+  getTransfer: (fileId) => {
+    // The first bubble drawn: a copy a page cut off before this one says so, and its bytes go.
+    void settleCutCopies();
+    return preparing.get(fileId) ?? engine.state?.transfers[fileId] ?? unsentFiles()[fileId] ?? null;
+  },
   transfersRestored: () => engine.state?.transfersRestored ?? false,
   storedTransfer: async (fileId) => waitingGroupFile(await fileStore.get(fileId).catch(() => undefined)),
   async fileAction(fileId, action) {

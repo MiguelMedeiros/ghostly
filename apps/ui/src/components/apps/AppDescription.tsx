@@ -1,16 +1,21 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
+import { hasVisible } from "@ghostly/core";
 import { useI18n } from "../../contexts/I18nContext";
 
-/** At most one blank line in a row, none at either end, whatever line break the text uses. */
+/**
+ * At most one blank line in a row, none at either end, whatever line break the text uses. A line is blank when nothing
+ * in it shows (`hasVisible`): a manifest's text refuses only control characters, and lines of zero-width spaces, word
+ * joiners or Hangul fillers were not blank to `trim()`. One kept between two lines is kept empty.
+ */
 function foldBlankLines(text: string): string {
   const lines = text.replace(/\r\n?|[\v\f\x85\p{Zl}\p{Zp}]/gu, "\n").split("\n");
   const kept: string[] = [];
   for (const line of lines) {
-    const blank = !line.trim();
-    if (blank && (kept.length === 0 || !kept[kept.length - 1]!.trim())) continue;
-    kept.push(line);
+    const blank = !hasVisible(line);
+    if (blank && (kept.length === 0 || kept[kept.length - 1] === "")) continue;
+    kept.push(blank ? "" : line);
   }
-  while (kept.length && !kept[kept.length - 1]!.trim()) kept.pop();
+  if (kept[kept.length - 1] === "") kept.pop();
   return kept.join("\n");
 }
 
@@ -42,7 +47,8 @@ export function AppDescription({ text, from, testId }: { text: string; from: "pu
   return (
     <div className="ps-3 border-s-2 border-border space-y-1" data-testid={testId}>
       <p className="text-xs text-text-muted">{t(from === "publisher" ? "apps.install.fromPublisher" : "apps.store.fromStore")}</p>
-      <p ref={ref} id={id} dir="auto" className={`text-sm text-text-secondary whitespace-pre-line [overflow-wrap:anywhere] ${open ? "" : "line-clamp-4"}`}>{shown}</p>
+      {/* In its own direction, but beside its caption and rule (`text-match-parent`): a Latin text sat at the far left in Arabic. */}
+      <p ref={ref} id={id} dir="auto" className={`text-match-parent text-sm text-text-secondary whitespace-pre-line [overflow-wrap:anywhere] ${open ? "" : "line-clamp-4"}`}>{shown}</p>
       {/* On a phone a 44 px target, as every control there: its line of small print was 16 px tall. */}
       {(clipped || open) && (
         <button type="button" data-testid={`${testId}-more`} aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}
