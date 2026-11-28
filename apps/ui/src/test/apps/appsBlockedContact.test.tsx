@@ -184,14 +184,17 @@ describe("Apps in a blocked contact's chat", () => {
     expect(screen.queryByTestId("mini-app-open-again")).toBeNull();
     unmount();
 
-    // Shown before the block: it goes at the block.
+    // Shown before the block, with the focus: it goes at the block.
     fakeEngine.setState({ links: [linkView({ id: "link-1", peerPubKeyZ32: "peer", label: "Ana", ...LIVE } as never)] });
     stopped();
     renderApp(<ChatAppPanel linkId="link-1" sessionId="chat-1" contact={{ name: "Ana", named: true }} peerKey="peer" />);
-    expect(await screen.findByTestId("mini-app-open-again")).toBeInTheDocument();
+    const again = await screen.findByTestId("mini-app-open-again");
+    act(() => again.focus());
     act(() => fakeEngine.update({ links: [linkView({ id: "link-1", peerPubKeyZ32: "peer", label: "Ana", ...LIVE, blocked: true } as never)] }));
     await waitFor(() => expect(screen.queryByTestId("mini-app-open-again")).toBeNull());
     expect(screen.getByTestId("mini-app-stopped")).toBeInTheDocument();
+    // Its focus is not dropped to the page with it.
+    expect(screen.getByTestId("mini-app")).toHaveFocus();
     expect(opened).not.toHaveBeenCalled();
   });
 

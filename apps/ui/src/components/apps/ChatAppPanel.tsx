@@ -174,6 +174,14 @@ export function ChatAppPanel({ linkId, sessionId, contact, peerKey, photo, myKey
     const panel = root.current;
     (panel?.querySelector<HTMLElement>("[data-testid=mini-app-open-again]") ?? (backNow.current ? back.current : panel))?.focus({ preventScroll: true });
   }, [stopped]);
+  // Its contact blocked with Open again focused: the button goes, and the focus with it goes to Back or the panel, as
+  // above; on a phone the panel is a dialog, and Escape closes it only from inside.
+  useEffect(() => {
+    if (!blocked || !stopped) return;
+    const active = document.activeElement;
+    if (active && active !== document.body) return;
+    (backNow.current ? back.current : root.current)?.focus({ preventScroll: true });
+  }, [blocked, stopped]);
 
   // A stopped app (a takedown) has nothing left to stop: Close takes its message away.
   const close = () => { if (app?.stopped) setChatApp(linkId, null); else app?.running.stop(); };
