@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 
-// covers: core.relay-client, core.relay-breaker
+// covers: transport.pkarr-relay
 import { createIdentity } from "../../../packages/core/src/identity";
 import { createRelayPayload, parseRelayPayload } from "../../../packages/core/src/pkarr";
 import {
@@ -653,6 +653,141 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
     const recovered = await fetch(`${base}/${pkt.key}`);
     expect(recovered.status).toBe(200);
     expect(upstreamHits).toBe(3);
+  });
+
+  it("keeps standalone records and monotonic high-water marks past cacheTtlMs so older packets cannot roll back state", async () => {
+    // 1. Standalone mode: records do not expire by cacheTtlMs and older packets are never accepted or pushed.
+    const standalone = await boot({ limits: { cacheTtlMs: 60 } });
+    const base = `http://127.0.0.1:${standalone.port}`;
+    const id = createIdentity();
+    const tNew = BigInt(Date.now()) * 1000n;
+    const pNew = makePacket(id, "newer", tNew);
+    const pOld = makePacket(id, "older", tNew - 5000n);
+
+    expect((await fetch(`${base}/${id.pubKeyZ32}`, { method: "PUT", body: pNew.payload })).status).toBe(204);
+    expect((await fetch(`${base}/${id.pubKeyZ32}`, { method: "PUT", body: pOld.payload })).status).toBe(409);
+
+    const sub = await openWs(`ws://127.0.0.1:${standalone.port}/subscribe?keys=${id.pubKeyZ32}&initial=0`);
+    closers.push(async () => sub.ws.close());
+    expect(await sub.nextMessage()).toMatchObject({ op: "subscribed", count: 1 });
+
+    // Wait well past cacheTtlMs
+    await new Promise((r) => setTimeout(r, 120));
+
+    // Standalone GET still serves the newer record, and PUT older is still rejected with 409 and no push.
+    const getAfter = await fetch(`${base}/${id.pubKeyZ32}`);
+    expect(getAfter.status).toBe(200);
+    expect(parseRelayPayload(id.pubKeyZ32, Buffer.from(await getAfter.arrayBuffer())).records[0].value).toBe("newer");
+    expect((await fetch(`${base}/${id.pubKeyZ32}`, { method: "PUT", body: pOld.payload })).status).toBe(409);
+    sub.ws.send(JSON.stringify({ op: "ping" }));
+    expect(await sub.nextMessage()).toEqual({ op: "pong" });
+
+    // 2. Proxy mode: even after cacheTtlMs expires a cached packet, the monotonic high-water mark still rejects older PUTs.
+    const upstream = await startMockUpstream();
+    closers.push(() => upstream.close());
+    const proxy = await boot({ upstreams: [upstream.url], limits: { cacheTtlMs: 60, upstreamRefreshMs: 0 } });
+    const proxyBase = `http://127.0.0.1:${proxy.port}`;
+    expect((await fetch(`${proxyBase}/${id.pubKeyZ32}`, { method: "PUT", body: pNew.payload })).status).toBe(204);
+    await new Promise((r) => setTimeout(r, 120));
+    // Trigger cache expiry via a read (re-fetched from upstream) and also drop upstream copy so only high-water mark remembers it
+    upstream.store.clear();
+    expect((await fetch(`${proxyBase}/${id.pubKeyZ32}`)).status).toBe(404);
+    expect((await fetch(`${proxyBase}/${id.pubKeyZ32}`, { method: "PUT", body: pOld.payload })).status).toBe(409);
+  });
+
+  it("isolates upstream pool from batch floods via per-miss IP budget, bounded queue, negative 404 cache, and post-slot breaker check", async () => {
+    // Part A: Address A floods NetworkOnly batches while Address B still gets fast answers.
+    let slowUpstreamHits = 0;
+    const upstream = await startMockUpstream(async (_req, res) => {
+      slowUpstreamHits++;
+      await new Promise((r) => setTimeout(r, 40));
+      if (!res.writableEnded) { res.writeHead(404); res.end(); }
+    });
+    closers.push(() => upstream.close());
+
+    const relay = await boot({
+      upstreams: [upstream.url],
+      proxies: 1,
+      limits: {
+        requestsPerMinute: 120,
+        upstreamFetchesPerMinutePerIp: 16,
+        upstreamConcurrency: 4,
+        upstreamQueueMax: 16,
+        negativeCacheTtlMs: 5_000,
+        upstreamRefreshMs: 0,
+      },
+    });
+    const base = `http://127.0.0.1:${relay.port}`;
+
+    // Address A sends 10 NetworkOnly batches of 8 random keys (80 keys total, well above its 16/min upstream budget)
+    const floodStatuses: number[] = [];
+    const flood = Promise.all(
+      Array.from({ length: 10 }, async () => {
+        const keys = Array.from({ length: 8 }, () => createIdentity().pubKeyZ32);
+        const res = await fetch(`${base}/batch`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Forwarded-For": "198.51.100.10" },
+          body: JSON.stringify({ keys, policy: "NetworkOnly" }),
+        });
+        floodStatuses.push(res.status);
+        if (res.status === 429) expect(Number(res.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
+      }),
+    );
+
+    // Concurrent GET from Address B completes quickly without waiting behind an unbounded flood
+    const victimKey = createIdentity().pubKeyZ32;
+    const t0 = performance.now();
+    const victim = await fetch(`${base}/${victimKey}`, { headers: { "X-Forwarded-For": "198.51.100.20" } });
+    const victimMs = performance.now() - t0;
+    await flood;
+
+    expect(victim.status).toBe(404);
+    expect(victimMs).toBeLessThan(1500);
+    // Only 2 batches of 8 (= 16 misses) from Address A were allowed; the other 8 got 429
+    expect(floodStatuses.filter((s) => s === 429).length).toBe(8);
+    expect(slowUpstreamHits).toBeLessThanOrEqual(17);
+
+    // Negative 404 cache: repeating victimKey from Address B serves cached 404 without hitting upstream again
+    const hitsBeforeNeg = slowUpstreamHits;
+    const victimCached = await fetch(`${base}/${victimKey}`, { headers: { "X-Forwarded-For": "198.51.100.20" } });
+    expect(victimCached.status).toBe(404);
+    expect(slowUpstreamHits).toBe(hitsBeforeNeg);
+
+    // Part B: Bounded semaphore queue returns 503 + Retry-After when full, and queued requests re-check tripped breaker.
+    let failHits = 0;
+    const failingUpstream = await startMockUpstream(async (_req, res) => {
+      failHits++;
+      await new Promise((r) => setTimeout(r, 80));
+      if (!res.writableEnded) { res.writeHead(500); res.end(); }
+    });
+    closers.push(() => failingUpstream.close());
+
+    const tightRelay = await boot({
+      upstreams: [failingUpstream.url],
+      limits: {
+        upstreamConcurrency: 1,
+        upstreamQueueMax: 1,
+        upstreamBreakerThreshold: 1,
+        upstreamBreakerCooldownMs: 5_000,
+        upstreamRefreshMs: 0,
+      },
+    });
+    const tightBase = `http://127.0.0.1:${tightRelay.port}`;
+    const [k1, k2, k3] = [createIdentity().pubKeyZ32, createIdentity().pubKeyZ32, createIdentity().pubKeyZ32];
+
+    // 1st takes the single slot, 2nd waits in queue (maxQueue=1), 3rd overflows queue immediately -> 503 + Retry-After.
+    // When 1st fails (500) and trips breaker (threshold=1), 2nd re-checks breaker after taking the slot and bails out as 503
+    // WITHOUT firing a 2nd upstream request!
+    const [r1, r2, r3] = await Promise.all([
+      fetch(`${tightBase}/${k1}`),
+      fetch(`${tightBase}/${k2}`),
+      fetch(`${tightBase}/${k3}`),
+    ]);
+    expect(r1.status).toBe(502);
+    expect(r2.status).toBe(503);
+    expect(r3.status).toBe(503);
+    expect(r3.headers.get("retry-after")).toBe("1");
+    expect(failHits).toBe(1);
   });
 
   it("parses settings, flags typos, formats listenProblem, and shuts down server.mjs cleanly on SIGTERM", async () => {

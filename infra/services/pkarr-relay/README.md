@@ -176,7 +176,8 @@ Every limit in `DEFAULT_LIMITS` can be overridden with `GHOSTLY_RELAY_<SCREAMING
 | `GHOSTLY_RELAY_BYTES_PER_SECOND_PER_IP` | `131072` (128 KiB/s) | Sustained byte budget shared across all requests and sockets of one IP (persists across reconnects). |
 | `GHOSTLY_RELAY_BURST_BYTES_PER_IP` | `262144` (256 KiB) | Burst byte budget shared per IP (never reset on reconnect). |
 | `GHOSTLY_RELAY_MAX_CACHE_ENTRIES` | `10000` | Max cached packets held in LRU memory. |
-| `GHOSTLY_RELAY_CACHE_TTL_MS` | `300000` (5 min) | Cache TTL before refreshing from upstream. |
+| `GHOSTLY_RELAY_CACHE_TTL_MS` | `300000` (5 min) | Cache TTL before refreshing from upstream (unused in standalone mode, where records stay until LRU eviction). |
+| `GHOSTLY_RELAY_NEGATIVE_CACHE_TTL_MS` | `15000` (15 s) | TTL for caching upstream 404 misses (`0` disables negative caching). |
 | `GHOSTLY_RELAY_TRACKED_IPS` | `10000` | Max IPs kept in rate and byte-budget tables. |
 | `GHOSTLY_RELAY_REQUEST_MS` | `15000` | HTTP header/body read timeout. |
 | `GHOSTLY_RELAY_PING_MS` | `30000` | WS ping and SSE keepalive interval. |
@@ -184,6 +185,8 @@ Every limit in `DEFAULT_LIMITS` can be overridden with `GHOSTLY_RELAY_<SCREAMING
 | `GHOSTLY_RELAY_WS_QUEUED_BYTES` | `262144` (256 KiB) | Max buffered outbound bytes per subscriber before dropping slow consumers. |
 | `GHOSTLY_RELAY_UPSTREAM_TIMEOUT_MS` | `5000` | Timeout per upstream HTTP call. |
 | `GHOSTLY_RELAY_UPSTREAM_CONCURRENCY` | `8` | Max concurrent in-flight upstream requests. |
+| `GHOSTLY_RELAY_UPSTREAM_QUEUE_MAX` | `64` | Max queued upstream requests waiting for a slot (`503` + `Retry-After` past this). |
+| `GHOSTLY_RELAY_UPSTREAM_FETCHES_PER_MINUTE_PER_IP` | `120` | Max cache-miss / `NetworkOnly` upstream lookups or writes per minute per IP. |
 | `GHOSTLY_RELAY_UPSTREAM_BREAKER_THRESHOLD` | `5` | Consecutive upstream failures to open circuit breaker. |
 | `GHOSTLY_RELAY_UPSTREAM_BREAKER_COOLDOWN_MS` | `30000` | Circuit breaker cooldown before half-open probe. |
 | `GHOSTLY_RELAY_UPSTREAM_REFRESH_MS` | `30000` | Background upstream refresh interval for subscribed keys (`0` disables). |
@@ -192,5 +195,7 @@ Every limit in `DEFAULT_LIMITS` can be overridden with `GHOSTLY_RELAY_<SCREAMING
 
 - IPv4 addresses are counted individually (including IPv4-mapped IPv6 forms like `::ffff:192.0.2.1`), and IPv6 addresses are grouped by `/64`.
 - Per-IP byte and message budgets are shared across all concurrent connections from the same address and persist across disconnects/reconnects so reconnect loops cannot mint fresh bursts. Every HTTP request and WebSocket frame incurs a minimum 64-byte charge.
+- Cache hits (including brief 404 negative-cache hits) cost zero upstream budget; every key that misses the cache or uses `NetworkOnly` charges the caller's per-IP `upstreamFetchesPerMinutePerIp` budget before entering the bounded `upstreamQueueMax` queue, and the circuit breaker is re-checked after taking a concurrency slot.
+- A bounded per-key monotonic high-water mark (`seq` + payload SHA-256) outlives cache TTL expiry and packet cache eviction, and standalone mode does not expire stored records by TTL, preventing rollback to older signed packets.
 - When rate tables reach `trackedIps`, idle and under-limit entries are evicted first so newcomers cannot reset an at-limit address.
 - All rate windows, cache TTLs, and circuit-breaker cooldowns read a monotonic clock (`performance.now()`), remaining unaffected by NTP clock steps.

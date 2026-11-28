@@ -1,4 +1,4 @@
-import { createPublicKey, verify } from 'node:crypto'
+import { createHash, createPublicKey, verify } from 'node:crypto'
 import { createServer } from 'node:http'
 import { BlockList, isIP, isIPv6 } from 'node:net'
 import { WebSocketServer } from 'ws'
@@ -50,8 +50,10 @@ export const DEFAULT_LIMITS = Object.freeze({
   burstBytesPerIp: 256 * 1024,
   /** Maximum cached Pkarr packets held in memory (LRU eviction past this). */
   maxCacheEntries: 10_000,
-  /** How long a cached packet is served before refreshing from upstream (ms). */
+  /** How long a cached packet is served before refreshing from upstream (ms; unused in standalone mode). */
   cacheTtlMs: 300_000,
+  /** How long a 404 miss from upstream is cached before re-querying (ms; 0 disables negative caching). */
+  negativeCacheTtlMs: 15_000,
   /** Maximum distinct IPs tracked in rate-limit and byte-bucket tables. */
   trackedIps: 10_000,
   /** Maximum time a client has to send HTTP headers and body (ms). */
@@ -66,6 +68,10 @@ export const DEFAULT_LIMITS = Object.freeze({
   upstreamTimeoutMs: 5_000,
   /** Maximum concurrent in-flight HTTP requests to upstream Pkarr relays. */
   upstreamConcurrency: 8,
+  /** Maximum queued upstream fetches waiting for a concurrency slot (503 + Retry-After past this). */
+  upstreamQueueMax: 64,
+  /** Maximum cache-miss / NetworkOnly upstream key fetches per minute from one IP. */
+  upstreamFetchesPerMinutePerIp: 120,
   /** Consecutive upstream failures before opening that upstream's circuit breaker. */
   upstreamBreakerThreshold: 5,
   /** Cooldown before half-open probing an open upstream circuit breaker (ms). */
@@ -74,7 +80,7 @@ export const DEFAULT_LIMITS = Object.freeze({
   upstreamRefreshMs: 30_000,
 })
 
-const ZERO_ALLOWED_LIMITS = new Set(['upstreamRefreshMs'])
+const ZERO_ALLOWED_LIMITS = new Set(['upstreamRefreshMs', 'negativeCacheTtlMs'])
 
 const Z32_ALPHABET = 'ybndrfg8ejkmcpqxot1uwisza345h769'
 const Z32_LOOKUP = new Int8Array(128).fill(-1)
@@ -216,13 +222,22 @@ export function verifyPkarrPacket (pubKeyZ32, payload) {
   return { ok: true, seq, payload: buf }
 }
 
+const sha256 = buf => createHash('sha256').update(buf).digest()
+
+function samePayload (a, b) {
+  if (a.payload && b.payload) return a.payload.equals(b.payload)
+  const ha = a.payloadHash ?? (a.payload ? sha256(a.payload) : null)
+  const hb = b.payloadHash ?? (b.payload ? sha256(b.payload) : null)
+  return Boolean(ha && hb && ha.equals(hb))
+}
+
 /**
- * Compares a newly verified packet against an existing cached packet using Ghostly's monotonic + future-skew rule.
- * Returns 'newer', 'same', or 'stale'.
+ * Compares a newly verified packet against an existing cached packet or high-water mark using Ghostly's
+ * monotonic + future-skew rule. Returns 'newer', 'same', or 'stale'.
  */
 export function comparePacketSeq (existing, incoming, nowMs = Date.now()) {
   if (!existing) return 'newer'
-  if (existing.seq === incoming.seq && existing.payload.equals(incoming.payload)) return 'same'
+  if (existing.seq === incoming.seq && samePayload(existing, incoming)) return 'same'
   const limit = BigInt(nowMs + PKARR_FUTURE_SKEW_MS) * 1000n
   const existingAhead = existing.seq > limit
   const incomingAhead = incoming.seq > limit
@@ -338,23 +353,29 @@ function minuteCounts (perMinute, tracked) {
     for (const [key, times] of recent) if (!atLimit(times, now)) return key
     return recent.keys().next().value
   }
+  const takeMany = (key, count, now) => {
+    if (count <= 0) return { ok: true, retryAfterSec: 0 }
+    if (count > perMinute) return { ok: false, retryAfterSec: 60 }
+    if (recent.size >= tracked && !recent.has(key) && now - pruned >= 1000) prune(now)
+    if (recent.size >= tracked && !recent.has(key)) recent.delete(dropped(now))
+    const times = (recent.get(key) ?? []).filter(t => now - t < 60_000)
+    if (times.length + count > perMinute) {
+      recent.set(key, times)
+      const neededIndex = Math.max(0, times.length + count - perMinute - 1)
+      const oldestBlocking = times[neededIndex] ?? now
+      const waitMs = Math.max(1000, 60_000 - (now - oldestBlocking))
+      return { ok: false, retryAfterSec: Math.ceil(waitMs / 1000) }
+    }
+    for (let i = 0; i < count; i++) times.push(now)
+    recent.delete(key)
+    recent.set(key, times)
+    return { ok: true, retryAfterSec: 0 }
+  }
   return {
     size: () => recent.size,
     prune,
-    take: (key, now) => {
-      if (recent.size >= tracked && !recent.has(key) && now - pruned >= 1000) prune(now)
-      if (recent.size >= tracked && !recent.has(key)) recent.delete(dropped(now))
-      const times = (recent.get(key) ?? []).filter(t => now - t < 60_000)
-      if (times.length >= perMinute) {
-        recent.set(key, times)
-        const waitMs = Math.max(1000, 60_000 - (now - times[0]))
-        return { ok: false, retryAfterSec: Math.ceil(waitMs / 1000) }
-      }
-      times.push(now)
-      recent.delete(key)
-      recent.set(key, times)
-      return { ok: true, retryAfterSec: 0 }
-    },
+    take: (key, now) => takeMany(key, 1, now),
+    takeMany,
   }
 }
 
@@ -404,16 +425,16 @@ function addressByteBuckets (bytesPerSecond, burstBytes, tracked) {
   }
 }
 
-/** Bounded LRU cache for verified Pkarr packets. */
-function createPacketCache (maxEntries, ttlMs) {
+/** Bounded LRU cache for verified Pkarr packets (optional TTL expiry, disabled in standalone mode). */
+function createPacketCache (maxEntries, ttlMs, { expire = true } = {}) {
   const map = new Map()
   return {
     size: () => map.size,
-    /** Returns fresh entry (within TTL) or null if absent/expired. */
+    /** Returns fresh entry (within TTL when expiring) or null if absent/expired. */
     get: (key, now) => {
       const entry = map.get(key)
       if (!entry) return null
-      if (now - entry.fetchedAt > ttlMs) {
+      if (expire && now - entry.fetchedAt > ttlMs) {
         map.delete(key)
         return null
       }
@@ -429,6 +450,7 @@ function createPacketCache (maxEntries, ttlMs) {
       map.set(key, entry)
     },
     prune: (now) => {
+      if (!expire) return
       for (const [key, entry] of map) {
         if (now - entry.fetchedAt > ttlMs) map.delete(key)
       }
@@ -436,18 +458,73 @@ function createPacketCache (maxEntries, ttlMs) {
   }
 }
 
-/** Simple async semaphore to cap concurrent upstream requests. */
-function createSemaphore (max) {
+/** Bounded LRU map without TTL expiry (used for per-key monotonic high-water marks). */
+function createLruMap (maxEntries) {
+  const map = new Map()
+  return {
+    size: () => map.size,
+    get: (key) => {
+      const val = map.get(key)
+      if (val === undefined) return null
+      map.delete(key)
+      map.set(key, val)
+      return val
+    },
+    set: (key, value) => {
+      if (map.has(key)) map.delete(key)
+      else if (map.size >= maxEntries) map.delete(map.keys().next().value)
+      map.set(key, value)
+    },
+  }
+}
+
+/** Bounded LRU cache for short-lived 404 misses from upstream relays. */
+function createNegativeCache (maxEntries, ttlMs) {
+  const map = new Map()
+  return {
+    size: () => map.size,
+    get: (key, now) => {
+      if (ttlMs <= 0) return null
+      const entry = map.get(key)
+      if (!entry) return null
+      if (now - entry.fetchedAt > ttlMs) {
+        map.delete(key)
+        return null
+      }
+      map.delete(key)
+      map.set(key, entry)
+      return entry
+    },
+    set: (key, entry) => {
+      if (ttlMs <= 0) return
+      if (map.has(key)) map.delete(key)
+      else if (map.size >= maxEntries) map.delete(map.keys().next().value)
+      map.set(key, entry)
+    },
+    delete: (key) => { map.delete(key) },
+    prune: (now) => {
+      if (ttlMs <= 0) { map.clear(); return }
+      for (const [key, entry] of map) {
+        if (now - entry.fetchedAt > ttlMs) map.delete(key)
+      }
+    },
+  }
+}
+
+/** Bounded-queue async semaphore to cap concurrent and queued upstream requests. */
+function createSemaphore (max, maxQueue) {
   let active = 0
   const waiters = []
   return {
+    queued: () => waiters.length,
     run: async (fn) => {
       if (active >= max) {
+        if (waiters.length >= maxQueue) return { queuedOut: true }
         await new Promise(resolve => waiters.push(resolve))
       }
       active++
       try {
-        return await fn()
+        return { queuedOut: false, value: await fn() }
       } finally {
         active--
         const next = waiters.shift()
@@ -557,11 +634,17 @@ export function startRelay ({
     const parsed = new URL(normalized)
     return { url: normalized, basePath: stripTrailingSlashes(parsed.pathname) }
   })
-  const cache = createPacketCache(limits.maxCacheEntries, limits.cacheTtlMs)
+  const hasUpstreams = upstreamEntries.length > 0
+  // In standalone mode (no upstreams), records stay in the LRU cache until evicted rather than expiring by TTL.
+  const cache = createPacketCache(limits.maxCacheEntries, limits.cacheTtlMs, { expire: hasUpstreams })
+  // Per-key monotonic high-water mark (seq + payload SHA-256) that outlives cache TTL expiry and packet cache eviction.
+  const highWater = createLruMap(Math.max(limits.maxCacheEntries * 4, limits.maxCacheEntries))
+  const negativeCache = createNegativeCache(limits.maxCacheEntries, limits.negativeCacheTtlMs)
   const reqCounts = minuteCounts(limits.requestsPerMinute, limits.trackedIps)
+  const upstreamCounts = minuteCounts(limits.upstreamFetchesPerMinutePerIp, limits.trackedIps)
   const connectCounts = minuteCounts(limits.connectsPerMinutePerIp, limits.trackedIps)
   const byteBuckets = addressByteBuckets(limits.bytesPerSecondPerIp, limits.burstBytesPerIp, limits.trackedIps)
-  const upstreamSem = createSemaphore(limits.upstreamConcurrency)
+  const upstreamSem = createSemaphore(limits.upstreamConcurrency, limits.upstreamQueueMax)
 
   // Per-upstream circuit breaker state.
   const breakers = upstreamEntries.map(({ url, basePath }) => ({
@@ -645,7 +728,15 @@ export function startRelay ({
 
   // --- Upstream circuit breaker & proxy ---
 
-  function breakerAllows (b, now) {
+  /** Read-only check before waiting in the semaphore queue (never mutates halfOpen). */
+  function breakerReady (b, now) {
+    if (b.openUntil === 0) return true
+    if (now < b.openUntil) return false
+    return !b.halfOpen
+  }
+
+  /** Re-checked after acquiring a semaphore slot; atomically claims the single half-open probe when cooldown expired. */
+  function breakerClaim (b, now) {
     if (b.openUntil === 0) return true
     if (now < b.openUntil) return false
     if (b.halfOpen) return false
@@ -675,14 +766,22 @@ export function startRelay ({
     return error?.cause?.message === 'unexpected redirect' ? 'redirect' : 'error'
   }
 
+  /** Returns the monotonic guard state (high-water mark outliving TTL/eviction, or cached packet). */
+  function knownGuard (key) {
+    return highWater.get(key) ?? cache.peek(key)
+  }
+
   /**
-   * Stores a verified packet in cache if newer than existing, and fans out to subscribers when newer.
+   * Stores a verified packet in cache if newer than existing (checked against the high-water mark), clears any
+   * negative 404 cache entry, and fans out to subscribers when newer.
    * Returns `{ status: 'newer' | 'same' | 'stale', seq }`.
    */
   function storeAndFanout (key, verified, nowMono = monotonicNow(), nowWall = Date.now()) {
-    const existing = cache.peek(key)
+    const existing = knownGuard(key)
     const cmp = comparePacketSeq(existing, verified, nowWall)
     if (cmp === 'stale') return { status: 'stale', seq: existing.seq }
+    negativeCache.delete(key)
+    highWater.set(key, { seq: verified.seq, payloadHash: sha256(verified.payload) })
     cache.set(key, {
       payload: verified.payload,
       seq: verified.seq,
@@ -713,12 +812,13 @@ export function startRelay ({
     let saw404 = false
     let invalidSeqHeader = null
     let hadUpstreamError = false
+    let hadOverload = false
     let allOpen = true
     for (const b of breakers) {
-      const now = monotonicNow()
-      if (!breakerAllows(b, now)) continue
-      allOpen = false
-      const result = await upstreamSem.run(async () => {
+      if (!breakerReady(b, monotonicNow())) continue
+      const semResult = await upstreamSem.run(async () => {
+        // Re-check circuit breaker after waiting in the queue so queued calls do not fire into a tripped upstream.
+        if (!breakerClaim(b, monotonicNow())) return { kind: 'circuit_open' }
         statsCounters.upstreamFetches++
         try {
           let response = await fetchFn(upstreamKeyUrl(b, key, networkOnly), {
@@ -763,8 +863,19 @@ export function startRelay ({
         } catch (error) {
           breakerFail(b, monotonicNow(), classifyFetchError(error))
           return { kind: 'error' }
+        } finally {
+          b.halfOpen = false
         }
       })
+      if (semResult.queuedOut) {
+        allOpen = false
+        hadOverload = true
+        refusals.refuse('upstream queue full')
+        continue
+      }
+      const result = semResult.value
+      if (result.kind === 'circuit_open') continue
+      allOpen = false
       if (result.kind === 'ok') {
         storeAndFanout(key, result.verified)
         return { status: 'ok', payload: result.verified.payload, seq: result.verified.seq }
@@ -776,7 +887,11 @@ export function startRelay ({
         hadUpstreamError = true
       }
     }
-    if (saw404) return { status: 'not_found', invalidSeq: invalidSeqHeader }
+    if (saw404) {
+      negativeCache.set(key, { fetchedAt: monotonicNow(), invalidSeq: invalidSeqHeader })
+      return { status: 'not_found', invalidSeq: invalidSeqHeader }
+    }
+    if (hadOverload && !hadUpstreamError) return { status: 'overloaded' }
     if (allOpen) return { status: 'circuit_open' }
     return { status: hadUpstreamError ? 'upstream_error' : 'not_found' }
   }
@@ -785,12 +900,13 @@ export function startRelay ({
     if (breakers.length === 0) return { status: 'ok' }
     let accepted = false
     let sawConflict = false
+    let hadOverload = false
     let attempted = 0
     await Promise.all(breakers.map(async b => {
-      const now = monotonicNow()
-      if (!breakerAllows(b, now)) return
-      attempted++
-      await upstreamSem.run(async () => {
+      if (!breakerReady(b, monotonicNow())) return
+      const semResult = await upstreamSem.run(async () => {
+        if (!breakerClaim(b, monotonicNow())) return 'circuit_open'
+        attempted++
         try {
           const response = await fetchFn(upstreamKeyUrl(b, key, false), {
             method: 'PUT',
@@ -811,16 +927,24 @@ export function startRelay ({
           }
         } catch (error) {
           breakerFail(b, monotonicNow(), `put_${classifyFetchError(error)}`)
+        } finally {
+          b.halfOpen = false
         }
+        return 'done'
       })
+      if (semResult.queuedOut) {
+        hadOverload = true
+        refusals.refuse('upstream queue full')
+      }
     }))
     if (accepted) return { status: 'ok' }
     if (sawConflict) return { status: 'stale' }
+    if (hadOverload && attempted === 0) return { status: 'overloaded' }
     if (attempted === 0) return { status: 'circuit_open' }
     return { status: 'upstream_error' }
   }
 
-  async function resolveKey (key, { networkOnly = false } = {}) {
+  function resolveLocal (key, { networkOnly = false } = {}) {
     const now = monotonicNow()
     if (!networkOnly) {
       const hit = cache.get(key, now)
@@ -828,10 +952,14 @@ export function startRelay ({
         statsCounters.cacheHits++
         return { status: 'ok', payload: hit.payload, seq: hit.seq, cached: true }
       }
+      const neg = negativeCache.get(key, now)
+      if (neg) {
+        statsCounters.cacheHits++
+        return { status: 'not_found', invalidSeq: neg.invalidSeq, cached: true }
+      }
     }
-    const fetched = await fetchFromUpstreams(key, { networkOnly })
-    if (fetched.status === 'ok') return { ...fetched, cached: false }
-    return fetched
+    if (breakers.length === 0) return { status: 'not_found', cached: false }
+    return null
   }
 
   // --- Subscriber lifecycle & isolation ---
@@ -1097,7 +1225,20 @@ export function startRelay ({
     }
     statsCounters.gets++
     const networkOnly = url.searchParams.get('policy') === 'NetworkOnly'
-    const result = await resolveKey(key, { networkOnly })
+    let result = resolveLocal(key, { networkOnly })
+    if (!result) {
+      const upRate = upstreamCounts.take(ip, monotonicNow())
+      if (!upRate.ok) {
+        return refuse(
+          'upstream rate',
+          429,
+          { error: 'Too many upstream lookups' },
+          `(${limits.upstreamFetchesPerMinutePerIp} upstream fetches a minute from one address)`,
+          { 'Retry-After': String(upRate.retryAfterSec) },
+        )
+      }
+      result = await fetchFromUpstreams(key, { networkOnly })
+    }
     if (res.writableEnded || res.destroyed) return
     if (result.status === 'ok') {
       res.writeHead(200, {
@@ -1113,6 +1254,9 @@ export function startRelay ({
     if (result.status === 'not_found') {
       const extra = result.invalidSeq ? { 'X-Pkarr-Invalid-Packet-Seq': result.invalidSeq } : {}
       return answerJson(404, { error: 'Not found' }, extra)
+    }
+    if (result.status === 'overloaded') {
+      return answerJson(503, { error: 'Upstream queue overloaded' }, { 'Retry-After': '1' })
     }
     if (result.status === 'circuit_open') {
       return answerJson(503, { error: 'Upstream relay circuit open' })
@@ -1137,14 +1281,29 @@ export function startRelay ({
       const status = verified.code === 'packet_too_large' ? 413 : 400
       return refuse(verified.code, status, { error: verified.error })
     }
-    const existing = cache.peek(key)
+    const existing = knownGuard(key)
     const cmp = comparePacketSeq(existing, verified)
     if (cmp === 'stale') {
       return refuse('stale', 409, { error: 'Stale packet' })
     }
+    if (breakers.length > 0) {
+      const upRate = upstreamCounts.take(ip, monotonicNow())
+      if (!upRate.ok) {
+        return refuse(
+          'upstream rate',
+          429,
+          { error: 'Too many upstream writes' },
+          `(${limits.upstreamFetchesPerMinutePerIp} upstream operations a minute from one address)`,
+          { 'Retry-After': String(upRate.retryAfterSec) },
+        )
+      }
+    }
     const upstream = await forwardPutToUpstreams(key, verified.payload)
     if (upstream.status === 'stale') {
       return refuse('stale', 409, { error: 'Stale packet' })
+    }
+    if (upstream.status === 'overloaded') {
+      return answerJson(503, { error: 'Upstream queue overloaded' }, { 'Retry-After': '1' })
     }
     if (upstream.status === 'circuit_open') {
       return answerJson(503, { error: 'Upstream relay circuit open' })
@@ -1203,24 +1362,59 @@ export function startRelay ({
     let resolvedCount = 0
     let errorCount = 0
     let circuitOpenCount = 0
-    await Promise.all(keys.map(async key => {
-      const r = await resolveKey(key, { networkOnly })
-      if (r.status === 'ok') {
+    let overloadedCount = 0
+    const misses = []
+
+    // Serve positive and negative cache hits locally with zero upstream budget charge.
+    for (const key of keys) {
+      const local = resolveLocal(key, { networkOnly })
+      if (local) {
         resolvedCount++
-        packets[key] = r.payload.toString('base64')
-      } else if (r.status === 'not_found') {
-        resolvedCount++
-        packets[key] = null
-      } else if (r.status === 'circuit_open') {
-        errorCount++
-        circuitOpenCount++
-        packets[key] = null
+        packets[key] = local.status === 'ok' ? local.payload.toString('base64') : null
       } else {
-        errorCount++
-        packets[key] = null
+        misses.push(key)
       }
-    }))
+    }
+
+    // Charge per missed key against the IP's upstream fetch budget before starting fan-out.
+    if (misses.length > 0) {
+      const upRate = upstreamCounts.takeMany(ip, misses.length, monotonicNow())
+      if (!upRate.ok) {
+        return refuse(
+          'upstream rate',
+          429,
+          { error: 'Too many upstream lookups' },
+          `(${limits.upstreamFetchesPerMinutePerIp} upstream fetches a minute from one address)`,
+          { 'Retry-After': String(upRate.retryAfterSec) },
+        )
+      }
+      await Promise.all(misses.map(async key => {
+        const r = await fetchFromUpstreams(key, { networkOnly })
+        if (r.status === 'ok') {
+          resolvedCount++
+          packets[key] = r.payload.toString('base64')
+        } else if (r.status === 'not_found') {
+          resolvedCount++
+          packets[key] = null
+        } else if (r.status === 'overloaded') {
+          errorCount++
+          overloadedCount++
+          packets[key] = null
+        } else if (r.status === 'circuit_open') {
+          errorCount++
+          circuitOpenCount++
+          packets[key] = null
+        } else {
+          errorCount++
+          packets[key] = null
+        }
+      }))
+    }
+
     if (resolvedCount === 0 && errorCount > 0) {
+      if (overloadedCount > 0 && overloadedCount + circuitOpenCount === errorCount) {
+        return answerJson(503, { error: 'Upstream queue overloaded' }, { 'Retry-After': '1' })
+      }
       if (circuitOpenCount === errorCount) {
         return answerJson(503, { error: 'Upstream relay circuit open' })
       }
@@ -1253,34 +1447,57 @@ export function startRelay ({
 
     statsCounters.batchPuts++
     const results = Object.create(null)
-    await Promise.all(entries.map(async ([key, encoded]) => {
+    const validEntries = []
+    for (const [key, encoded] of entries) {
       if (!isValidZ32(key)) {
         results[key] = { status: 'invalid_key', error: 'Invalid public key' }
-        return
+        continue
       }
       const bytes = decodeBase64Any(encoded)
       if (!bytes) {
         results[key] = { status: 'invalid_packet', error: 'Invalid base64 packet' }
-        return
+        continue
       }
       const verified = verifyPkarrPacket(key, bytes)
       if (!verified.ok) {
         results[key] = { status: verified.code, error: verified.error }
-        return
+        continue
       }
-      const existing = cache.peek(key)
+      const existing = knownGuard(key)
       const cmp = comparePacketSeq(existing, verified)
       if (cmp === 'stale') {
         results[key] = { status: 'stale' }
-        return
+        continue
       }
+      validEntries.push({ key, verified })
+    }
+
+    if (breakers.length > 0 && validEntries.length > 0) {
+      const upRate = upstreamCounts.takeMany(ip, validEntries.length, monotonicNow())
+      if (!upRate.ok) {
+        return refuse(
+          'upstream rate',
+          429,
+          { error: 'Too many upstream writes' },
+          `(${limits.upstreamFetchesPerMinutePerIp} upstream operations a minute from one address)`,
+          { 'Retry-After': String(upRate.retryAfterSec) },
+        )
+      }
+    }
+
+    await Promise.all(validEntries.map(async ({ key, verified }) => {
       const upstream = await forwardPutToUpstreams(key, verified.payload)
       if (upstream.status === 'stale') {
         results[key] = { status: 'stale' }
         return
       }
-      if (upstream.status === 'circuit_open' || upstream.status === 'upstream_error') {
-        results[key] = { status: 'error', error: upstream.status === 'circuit_open' ? 'upstream_circuit_open' : 'upstream_unavailable' }
+      if (upstream.status === 'overloaded' || upstream.status === 'circuit_open' || upstream.status === 'upstream_error') {
+        const errCode = upstream.status === 'overloaded'
+          ? 'upstream_overloaded'
+          : upstream.status === 'circuit_open'
+            ? 'upstream_circuit_open'
+            : 'upstream_unavailable'
+        results[key] = { status: 'error', error: errCode }
         return
       }
       storeAndFanout(key, verified)
@@ -1519,9 +1736,11 @@ export function startRelay ({
   const maintenanceTimer = setInterval(() => {
     const now = monotonicNow()
     reqCounts.prune(now)
+    upstreamCounts.prune(now)
     connectCounts.prune(now)
     byteBuckets.prune(now)
     cache.prune(now)
+    negativeCache.prune(now)
     flush()
   }, 60_000)
   maintenanceTimer.unref?.()
