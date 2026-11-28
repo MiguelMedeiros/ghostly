@@ -115,8 +115,12 @@ async function openWs(url: string, headers: Record<string, string> = {}) {
 
 /** About 930 B signed records (RELAY_PAYLOAD_MAX_BYTES is 1072): an SSE update frame for one is about 1.5 KB. */
 const LARGE_RECORD_VALUE = "r".repeat(800);
-/** Per-IP byte budgets roomy enough to seed and subscribe to 256 large records from one test address. */
-const ROOMY_BYTE_BUDGET = { bytesPerSecondPerIp: 64 * 1024 * 1024, burstBytesPerIp: 64 * 1024 * 1024 };
+/** Per-IP byte and new-key budgets roomy enough to seed and subscribe to 256 large records from one test address. */
+const ROOMY_BYTE_BUDGET = {
+  bytesPerSecondPerIp: 64 * 1024 * 1024,
+  burstBytesPerIp: 64 * 1024 * 1024,
+  newKeysPerMinutePerIp: 1024,
+};
 
 /** The relay's side of every connection accepted in this process (diagnostics channel `net.server.socket`). */
 const acceptedSockets = new Set<Socket>();
@@ -1024,6 +1028,236 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
     expect(calm.stats().subscribedKeys).toBe(0);
     expect(calm.stats().refused).toBe(0);
     expect((await fetch(`${calmBase}/healthz`)).status).toBe(200);
+  }, 30_000);
+
+  it("defends standalone monotonic high-water marks against fresh-key floods across IPs and bounds new keys per IP", async () => {
+    const relay = await boot({
+      proxies: 1,
+      limits: {
+        maxCacheEntries: 50,
+        maxHighWaterEntries: 200,
+        newKeysPerMinutePerIp: 64,
+        bytesPerSecondPerIp: 64 * 1024 * 1024,
+        burstBytesPerIp: 64 * 1024 * 1024,
+      },
+    });
+    const base = `http://127.0.0.1:${relay.port}`;
+
+    // Victim publishes seq T-60s then seq T; replay of T-60s is refused (409).
+    const victim = createIdentity();
+    const nowUs = BigInt(Date.now()) * 1000n;
+    const pOld = makePacket(victim, "old-value", nowUs - 60_000_000n);
+    const pCur = makePacket(victim, "current-value", nowUs);
+    const putAs = (ip: string, key: string, body: Buffer) =>
+      fetch(`${base}/${key}`, { method: "PUT", headers: { "X-Forwarded-For": ip }, body });
+
+    expect((await putAs("198.51.100.1", victim.pubKeyZ32, pOld.payload)).status).toBe(204);
+    expect((await putAs("198.51.100.1", victim.pubKeyZ32, pCur.payload)).status).toBe(204);
+    expect((await putAs("198.51.100.1", victim.pubKeyZ32, pOld.payload)).status).toBe(409);
+
+    // Single IP cannot introduce more than newKeysPerMinutePerIp (64) unseen keys via PUT /batch.
+    const batch64 = Object.fromEntries(
+      Array.from({ length: 64 }, () => {
+        const pkt = makePacket();
+        return [pkt.key, pkt.payload.toString("base64")];
+      }),
+    );
+    expect((await fetch(`${base}/batch`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-Forwarded-For": "198.51.100.2" },
+      body: JSON.stringify({ packets: batch64 }),
+    })).status).toBe(200);
+    const extra1 = makePacket();
+    const limited = await putAs("198.51.100.2", extra1.key, extra1.payload);
+    expect(limited.status).toBe(429);
+    expect(Number(limited.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
+
+    // Distributed flood of fresh keys across 6 distinct IPs tries to push 384 unseen keys past maxCacheEntries (50)
+    // and maxHighWaterEntries (200). Once highWater is full of recent entries, further unseen keys are refused (503)
+    // instead of evicting established monotonic floors.
+    let sawCapacityRefusal = false;
+    for (let i = 3; i <= 8; i++) {
+      const floodPackets = Object.fromEntries(
+        Array.from({ length: 64 }, () => {
+          const pkt = makePacket();
+          return [pkt.key, pkt.payload.toString("base64")];
+        }),
+      );
+      const res = await fetch(`${base}/batch`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", "X-Forwarded-For": `198.51.100.${i}` },
+        body: JSON.stringify({ packets: floodPackets }),
+      });
+      if (res.status === 503) {
+        sawCapacityRefusal = true;
+        expect(Number(res.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
+      } else {
+        expect(res.status).toBe(200);
+        const body = await res.json() as { results: Record<string, { status: string }> };
+        if (Object.values(body.results).some((r) => r.status === "capacity_full")) sawCapacityRefusal = true;
+      }
+    }
+    expect(sawCapacityRefusal).toBe(true);
+
+    // Replay of victim's older T-60s packet MUST STILL be rejected with 409!
+    expect((await putAs("198.51.100.99", victim.pubKeyZ32, pOld.payload)).status).toBe(409);
+
+    // Updates to already-known keys in highWater still succeed even while unseen keys are refused.
+    const pNewer = makePacket(victim, "newer-value", nowUs + 5_000_000n);
+    expect((await putAs("198.51.100.1", victim.pubKeyZ32, pNewer.payload)).status).toBe(204);
+    const got = await fetch(`${base}/${victim.pubKeyZ32}`, { headers: { "X-Forwarded-For": "198.51.100.1" } });
+    expect(got.status).toBe(200);
+    expect(parseRelayPayload(victim.pubKeyZ32, Buffer.from(await got.arrayBuffer())).records[0].value).toBe("newer-value");
+  }, 30_000);
+
+  it("charges outbound snapshots and batch GET responses to the per-IP byte budget and stops subscribe/unsubscribe churn", async () => {
+    const relay = await boot({
+      proxies: 1,
+      limits: {
+        bytesPerSecondPerIp: 128 * 1024,
+        burstBytesPerIp: 256 * 1024,
+        newKeysPerMinutePerIp: 512,
+        wsOpsPerMinute: 12,
+      },
+    });
+    const base = `http://127.0.0.1:${relay.port}`;
+
+    // Seed 256 large (~930 B) records from separate seeder IPs so the attacker IP starts with a fresh 256 KiB burst.
+    const packets = Array.from({ length: 256 }, () => makePacket(createIdentity(), LARGE_RECORD_VALUE));
+    for (let i = 0; i < packets.length; i += 64) {
+      const slice = packets.slice(i, i + 64);
+      const res = await fetch(`${base}/batch`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", "X-Forwarded-For": `198.51.100.${10 + i / 64}` },
+        body: JSON.stringify({ packets: Object.fromEntries(slice.map((p) => [p.key, p.payload.toString("base64")])) }),
+      });
+      expect(res.status).toBe(200);
+    }
+    const keys = packets.map((p) => p.key);
+
+    // One WebSocket from attacker IP churns subscribe(256) + unsubscribe(256) every 150 ms for ~1.5 s.
+    const attackerIp = "198.51.100.50";
+    const ws = new WebSocket(`ws://127.0.0.1:${relay.port}/subscribe`, { headers: { "X-Forwarded-For": attackerIp } });
+    closers.push(async () => ws.close());
+    let receivedUpdateBytes = 0;
+    let sawRateLimited = false;
+    ws.on("message", (data) => {
+      const text = data.toString("utf8");
+      const msg = JSON.parse(text) as { op?: string; code?: string };
+      if (msg.op === "update") receivedUpdateBytes += Buffer.byteLength(text, "utf8");
+      if (msg.op === "error" && msg.code === "rate_limited") sawRateLimited = true;
+    });
+    await new Promise<void>((res, rej) => { ws.once("open", () => res()); ws.once("error", rej); });
+
+    const started = performance.now();
+    for (let round = 0; round < 8; round++) {
+      if (ws.readyState !== WebSocket.OPEN) break;
+      ws.send(JSON.stringify({ op: "subscribe", keys }));
+      await new Promise((r) => setTimeout(r, 100));
+      if (ws.readyState !== WebSocket.OPEN) break;
+      ws.send(JSON.stringify({ op: "unsubscribe", keys }));
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    await new Promise((r) => setTimeout(r, 150));
+    const elapsedSec = (performance.now() - started) / 1000;
+
+    // Outbound snapshot bytes must stay within burstBytesPerIp + bytesPerSecondPerIp * elapsed (plus small slack).
+    const maxAllowedBytes = 256 * 1024 + 128 * 1024 * Math.ceil(elapsedSec + 0.5);
+    expect(receivedUpdateBytes).toBeLessThanOrEqual(maxAllowedBytes);
+    expect(sawRateLimited).toBe(true);
+
+    // Outbound POST /batch responses also charge the per-IP byte budget.
+    const batchIp = "198.51.100.51";
+    const batch64Keys = keys.slice(0, 64);
+    const statuses: number[] = [];
+    for (let n = 0; n < 6; n++) {
+      const r = await fetch(`${base}/batch`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Forwarded-For": batchIp },
+        body: JSON.stringify({ keys: batch64Keys }),
+      });
+      statuses.push(r.status);
+    }
+    // 64 large records ~86 KB per response: 256 KiB burst allows ~2-3 responses, then 429 kicks in.
+    expect(statuses).toContain(200);
+    expect(statuses).toContain(429);
+  }, 30_000);
+
+  it("refreshes all 640 subscribed keys within one upstreamRefreshMs cycle and schedules fairly across subscriber IPs", async () => {
+    // Part A: One's 640-key probe over 4 WebSockets with upstreamRefreshMs: 500.
+    const fetchedKeys = new Map<string, number>();
+    const upstream = await startMockUpstream((req, res) => {
+      const key = new URL(req.url ?? "/", "http://upstream").pathname.slice(1);
+      fetchedKeys.set(key, (fetchedKeys.get(key) ?? 0) + 1);
+      res.writeHead(404);
+      res.end();
+    });
+    closers.push(() => upstream.close());
+
+    const relay = await boot({
+      upstreams: [upstream.url],
+      proxies: 1,
+      limits: {
+        upstreamRefreshMs: 500,
+        upstreamConcurrency: 8,
+        upstreamRefreshMaxKeysPerCycle: 2048,
+        maxKeysPerConnection: 256,
+        maxKeysPerIp: 512,
+        bytesPerSecondPerIp: 64 * 1024 * 1024,
+        burstBytesPerIp: 64 * 1024 * 1024,
+      },
+    });
+
+    // 4 WebSockets across 2 IPs subscribing to 160 keys each = 640 unique keys.
+    const allKeys = Array.from({ length: 640 }, () => createIdentity().pubKeyZ32);
+    for (let w = 0; w < 4; w++) {
+      const ip = w < 2 ? "198.51.100.60" : "198.51.100.61";
+      const client = await openWs(`ws://127.0.0.1:${relay.port}/subscribe`, { "X-Forwarded-For": ip });
+      closers.push(async () => client.ws.close());
+      client.ws.send(JSON.stringify({ op: "subscribe", keys: allKeys.slice(w * 160, (w + 1) * 160), initial: false }));
+      expect(await client.nextMessage()).toMatchObject({ op: "subscribed", count: 160 });
+    }
+
+    // All 640 keys must be refreshed within ~1 interval (not 10 intervals = 5 s).
+    await waitFor(() => fetchedKeys.size === 640, 2_500, "all 640 subscribed keys refreshed");
+    expect(fetchedKeys.size).toBe(640);
+
+    // Part B: Per-IP fairness when total subscribed keys exceed upstreamRefreshMaxKeysPerCycle.
+    const fairFetched = new Set<string>();
+    const fairUpstream = await startMockUpstream((req, res) => {
+      const key = new URL(req.url ?? "/", "http://upstream").pathname.slice(1);
+      fairFetched.add(key);
+      res.writeHead(404);
+      res.end();
+    });
+    closers.push(() => fairUpstream.close());
+
+    const fairRelay = await boot({
+      upstreams: [fairUpstream.url],
+      proxies: 1,
+      limits: {
+        upstreamRefreshMs: 200,
+        upstreamConcurrency: 4,
+        upstreamRefreshMaxKeysPerCycle: 16,
+        bytesPerSecondPerIp: 64 * 1024 * 1024,
+        burstBytesPerIp: 64 * 1024 * 1024,
+      },
+    });
+
+    const heavyKeys = Array.from({ length: 128 }, () => createIdentity().pubKeyZ32);
+    const lightKeys = Array.from({ length: 4 }, () => createIdentity().pubKeyZ32);
+    const heavyWs = await openWs(`ws://127.0.0.1:${fairRelay.port}/subscribe`, { "X-Forwarded-For": "198.51.100.70" });
+    const lightWs = await openWs(`ws://127.0.0.1:${fairRelay.port}/subscribe`, { "X-Forwarded-For": "198.51.100.71" });
+    closers.push(async () => { heavyWs.ws.close(); lightWs.ws.close(); });
+
+    heavyWs.ws.send(JSON.stringify({ op: "subscribe", keys: heavyKeys, initial: false }));
+    expect(await heavyWs.nextMessage()).toMatchObject({ op: "subscribed", count: 128 });
+    lightWs.ws.send(JSON.stringify({ op: "subscribe", keys: lightKeys, initial: false }));
+    expect(await lightWs.nextMessage()).toMatchObject({ op: "subscribed", count: 4 });
+
+    // Even with cycle cap 16 and heavy IP holding 128 keys, all 4 light IP keys refresh in the very first cycle!
+    await waitFor(() => lightKeys.every((k) => fairFetched.has(k)), 1_500, "all 4 light-IP keys refreshed fairly");
+    for (const k of lightKeys) expect(fairFetched.has(k)).toBe(true);
   }, 30_000);
 
   it("parses settings, flags typos, formats listenProblem, and shuts down server.mjs cleanly on SIGTERM", async () => {

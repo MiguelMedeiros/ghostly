@@ -53,12 +53,22 @@ export const DEFAULT_LIMITS = Object.freeze({
   bytesPerSecondPerIp: 128 * 1024,
   /** Burst byte budget shared across all requests and sockets of one IP (persists across reconnects). */
   burstBytesPerIp: 256 * 1024,
+  /** Maximum unseen (new) keys one IP may introduce per minute via PUT or Batch PUT. */
+  newKeysPerMinutePerIp: 128,
   /** Maximum cached Pkarr packets held in memory (LRU eviction past this). */
   maxCacheEntries: 10_000,
+  /** Maximum per-key monotonic high-water marks held in memory (defaults to 16x maxCacheEntries when scaled). */
+  maxHighWaterEntries: 160_000,
+  /** Minimum age (ms) a high-water mark must reach before a full table may evict it for a new unseen key (0 disables). */
+  highWaterMinAgeMs: 86_400_000,
   /** How long a cached packet is served before refreshing from upstream (ms; unused in standalone mode). */
   cacheTtlMs: 300_000,
   /** How long a 404 miss from upstream is cached before re-querying (ms; 0 disables negative caching). */
   negativeCacheTtlMs: 15_000,
+  /** Minimum interval (ms) before resending an unchanged cached snapshot for the same key on one connection (0 disables). */
+  snapshotCooldownMs: 30_000,
+  /** Maximum subscribe/unsubscribe control operations per minute on one WebSocket connection. */
+  wsOpsPerMinute: 120,
   /** Maximum distinct IPs tracked in rate-limit and byte-bucket tables. */
   trackedIps: 10_000,
   /** Maximum time a client has to send HTTP headers and body (ms). */
@@ -83,9 +93,11 @@ export const DEFAULT_LIMITS = Object.freeze({
   upstreamBreakerCooldownMs: 30_000,
   /** Interval for refreshing actively subscribed keys from upstream (ms; 0 disables background refresh). */
   upstreamRefreshMs: 30_000,
+  /** Maximum due subscribed keys refreshed per upstreamRefreshMs cycle across all subscribers. */
+  upstreamRefreshMaxKeysPerCycle: 2048,
 })
 
-const ZERO_ALLOWED_LIMITS = new Set(['upstreamRefreshMs', 'negativeCacheTtlMs'])
+const ZERO_ALLOWED_LIMITS = new Set(['upstreamRefreshMs', 'negativeCacheTtlMs', 'highWaterMinAgeMs', 'snapshotCooldownMs'])
 
 const Z32_ALPHABET = 'ybndrfg8ejkmcpqxot1uwisza345h769'
 const Z32_LOOKUP = new Int8Array(128).fill(-1)
@@ -468,6 +480,20 @@ function createLruMap (maxEntries) {
   const map = new Map()
   return {
     size: () => map.size,
+    has: (key) => map.has(key),
+    oldest: () => map.values().next().value ?? null,
+    /** How many unseen keys can be admitted right now without evicting entries younger than `minAgeMs`. */
+    availableSlots: (now, minAgeMs, needed = 1) => {
+      let room = Math.max(0, maxEntries - map.size)
+      if (room >= needed) return room
+      if (minAgeMs <= 0) return needed
+      for (const entry of map.values()) {
+        if (now - entry.seenAt < minAgeMs) break
+        room++
+        if (room >= needed) break
+      }
+      return room
+    },
     get: (key) => {
       const val = map.get(key)
       if (val === undefined) return null
@@ -643,9 +669,15 @@ export function startRelay ({
   // In standalone mode (no upstreams), records stay in the LRU cache until evicted rather than expiring by TTL.
   const cache = createPacketCache(limits.maxCacheEntries, limits.cacheTtlMs, { expire: hasUpstreams })
   // Per-key monotonic high-water mark (seq + payload SHA-256) that outlives cache TTL expiry and packet cache eviction.
-  const highWater = createLruMap(Math.max(limits.maxCacheEntries * 4, limits.maxCacheEntries))
+  const highWaterMax = customLimits.maxHighWaterEntries !== undefined
+    ? limits.maxHighWaterEntries
+    : customLimits.maxCacheEntries !== undefined
+      ? Math.max(limits.maxCacheEntries * 16, limits.maxCacheEntries)
+      : Math.max(limits.maxHighWaterEntries, limits.maxCacheEntries)
+  const highWater = createLruMap(highWaterMax)
   const negativeCache = createNegativeCache(limits.maxCacheEntries, limits.negativeCacheTtlMs)
   const reqCounts = minuteCounts(limits.requestsPerMinute, limits.trackedIps)
+  const newKeyCounts = minuteCounts(limits.newKeysPerMinutePerIp, limits.trackedIps)
   const upstreamCounts = minuteCounts(limits.upstreamFetchesPerMinutePerIp, limits.trackedIps)
   const connectCounts = minuteCounts(limits.connectsPerMinutePerIp, limits.trackedIps)
   const byteBuckets = addressByteBuckets(limits.bytesPerSecondPerIp, limits.burstBytesPerIp, limits.trackedIps)
@@ -776,6 +808,20 @@ export function startRelay ({
     return highWater.get(key) ?? cache.peek(key)
   }
 
+  /** Whether `highWater` may admit `key` right now without evicting a protected monotonic floor. */
+  function highWaterCanAdmit (key, nowMono = monotonicNow()) {
+    if (highWater.has(key)) return true
+    return highWater.availableSlots(nowMono, limits.highWaterMinAgeMs, 1) >= 1
+  }
+
+  function recordSnapshotted (sub, key, seq, nowMono) {
+    if (!sub.snapshotted) return
+    const cap = Math.max(limits.maxKeysPerConnection * 2, 64)
+    if (sub.snapshotted.has(key)) sub.snapshotted.delete(key)
+    else if (sub.snapshotted.size >= cap) sub.snapshotted.delete(sub.snapshotted.keys().next().value)
+    sub.snapshotted.set(key, { seq, at: nowMono })
+  }
+
   /**
    * Stores a verified packet in cache if newer than existing (checked against the high-water mark), clears any
    * negative 404 cache entry, and fans out to subscribers when newer.
@@ -786,7 +832,9 @@ export function startRelay ({
     const cmp = comparePacketSeq(existing, verified, nowWall)
     if (cmp === 'stale') return { status: 'stale', seq: existing.seq }
     negativeCache.delete(key)
-    highWater.set(key, { seq: verified.seq, payloadHash: sha256(verified.payload) })
+    if (highWaterCanAdmit(key, nowMono)) {
+      highWater.set(key, { seq: verified.seq, payloadHash: sha256(verified.payload), seenAt: nowMono })
+    }
     cache.set(key, {
       payload: verified.payload,
       seq: verified.seq,
@@ -812,9 +860,11 @@ export function startRelay ({
     const subs = keySubscribers.get(key)
     if (!subs || subs.size === 0) return
     const { wsFrame, sseFrame } = updateFrames(key, seq, payload)
+    const nowMono = monotonicNow()
     for (const sub of [...subs]) {
       // This frame carries the newest record, so a snapshot frame still queued for the key would only repeat it.
       sub.snapshot?.pending.delete(key)
+      recordSnapshotted(sub, key, seq, nowMono)
       sub.sendUpdate(wsFrame, sseFrame)
       statsCounters.pushEventsSent++
     }
@@ -1077,7 +1127,7 @@ export function startRelay ({
 
   async function writeSnapshot (sub, snap) {
     snap.running = true
-    const highWater = Math.min(SNAPSHOT_HIGH_WATER_BYTES, Math.max(1, Math.floor(limits.wsQueuedBytes / 2)))
+    const highWaterBytes = Math.min(SNAPSHOT_HIGH_WATER_BYTES, Math.max(1, Math.floor(limits.wsQueuedBytes / 2)))
     const flushed = () => {
       snap.unflushed--
       snap.flushes++
@@ -1085,7 +1135,7 @@ export function startRelay ({
     }
     try {
       while (snap.pending.size > 0 && subscribers.has(sub) && sub.open()) {
-        if (snap.unflushed > 0 && sub.buffered() >= highWater) {
+        if (snap.unflushed > 0 && sub.buffered() >= highWaterBytes) {
           await new Promise(resolve => { snap.wake = resolve })
           snap.wake = null
           continue
@@ -1093,9 +1143,24 @@ export function startRelay ({
         const [key] = snap.pending
         snap.pending.delete(key)
         if (!sub.keys.has(key)) continue
-        const hit = cache.get(key, monotonicNow())
+        const nowMono = monotonicNow()
+        const hit = cache.get(key, nowMono)
         if (!hit) continue
+        // Skip resending an unchanged cached snapshot for a key already sent recently on this connection.
+        if (limits.snapshotCooldownMs > 0 && sub.snapshotted) {
+          const prev = sub.snapshotted.get(key)
+          if (prev && prev.seq === hit.seq && nowMono - prev.at < limits.snapshotCooldownMs) continue
+        }
         const { wsFrame, sseFrame } = updateFrames(key, hit.seq, hit.payload)
+        const outBytes = Buffer.byteLength(sub.kind === 'ws' ? wsFrame : sseFrame, 'utf8')
+        const spend = byteBuckets.spend(sub.ip, outBytes, nowMono)
+        if (!spend.ok) {
+          refusals.refuse('snapshot byte rate')
+          snap.pending.clear()
+          sub.onRateLimited?.()
+          break
+        }
+        recordSnapshotted(sub, key, hit.seq, nowMono)
         snap.unflushed++
         sub.write(wsFrame, sseFrame, flushed)
         statsCounters.pushEventsSent++
@@ -1308,6 +1373,12 @@ export function startRelay ({
     }
     if (res.writableEnded || res.destroyed) return
     if (result.status === 'ok') {
+      if (req.method !== 'HEAD') {
+        const outBudget = byteBuckets.spend(ip, result.payload.length, monotonicNow())
+        if (!outBudget.ok) {
+          return refuse('byte rate', 429, { error: 'Bandwidth limit exceeded' }, undefined, { 'Retry-After': String(outBudget.retryAfterSec) })
+        }
+      }
       res.writeHead(200, {
         ...SECURITY_HEADERS,
         ...cors,
@@ -1352,6 +1423,22 @@ export function startRelay ({
     const cmp = comparePacketSeq(existing, verified)
     if (cmp === 'stale') {
       return refuse('stale', 409, { error: 'Stale packet' })
+    }
+    const nowPut = monotonicNow()
+    if (!highWater.has(key)) {
+      if (!highWaterCanAdmit(key, nowPut)) {
+        return refuse('high-water capacity', 503, { error: 'Key capacity reached' }, undefined, { 'Retry-After': '60' })
+      }
+      const newRate = newKeyCounts.take(ip, nowPut)
+      if (!newRate.ok) {
+        return refuse(
+          'new key rate',
+          429,
+          { error: 'Too many new keys' },
+          `(${limits.newKeysPerMinutePerIp} new keys a minute from one address)`,
+          { 'Retry-After': String(newRate.retryAfterSec) },
+        )
+      }
     }
     if (breakers.length > 0) {
       const upRate = upstreamCounts.take(ip, monotonicNow())
@@ -1487,7 +1574,19 @@ export function startRelay ({
       }
       return answerJson(502, { error: 'Upstream relay unavailable' })
     }
-    return answerJson(200, { packets })
+    const payloadStr = JSON.stringify({ packets })
+    const outBudget = byteBuckets.spend(ip, Buffer.byteLength(payloadStr, 'utf8'), monotonicNow())
+    if (!outBudget.ok) {
+      return refuse('byte rate', 429, { error: 'Bandwidth limit exceeded' }, undefined, { 'Retry-After': String(outBudget.retryAfterSec) })
+    }
+    if (res.writableEnded || res.destroyed) return
+    res.writeHead(200, {
+      ...SECURITY_HEADERS,
+      ...corsHeadersFor(req),
+      'Cache-Control': 'no-store',
+      'Content-Type': 'application/json',
+    })
+    res.end(payloadStr)
   }
 
   async function handleBatchPut (req, res, ip, answerJson, refuse) {
@@ -1539,8 +1638,44 @@ export function startRelay ({
       validEntries.push({ key, verified })
     }
 
-    if (breakers.length > 0 && validEntries.length > 0) {
-      const upRate = upstreamCounts.takeMany(ip, validEntries.length, monotonicNow())
+    const nowPut = monotonicNow()
+    const unseenCandidates = validEntries.filter(({ key }) => !highWater.has(key))
+    if (unseenCandidates.length > 0) {
+      const newRate = newKeyCounts.takeMany(ip, unseenCandidates.length, nowPut)
+      if (!newRate.ok) {
+        return refuse(
+          'new key rate',
+          429,
+          { error: 'Too many new keys' },
+          `(${limits.newKeysPerMinutePerIp} new keys a minute from one address)`,
+          { 'Retry-After': String(newRate.retryAfterSec) },
+        )
+      }
+    }
+
+    const unseenRoom = unseenCandidates.length > 0
+      ? highWater.availableSlots(nowPut, limits.highWaterMinAgeMs, unseenCandidates.length)
+      : 0
+    let admittedUnseen = 0
+    let capacityRejected = 0
+    const admittedEntries = []
+    for (const item of validEntries) {
+      if (highWater.has(item.key)) {
+        admittedEntries.push(item)
+      } else if (admittedUnseen < unseenRoom) {
+        admittedUnseen++
+        admittedEntries.push(item)
+      } else {
+        capacityRejected++
+        results[item.key] = { status: 'capacity_full', error: 'Key capacity reached' }
+      }
+    }
+    if (capacityRejected > 0 && admittedEntries.length === 0 && Object.keys(results).length === capacityRejected) {
+      return refuse('high-water capacity', 503, { error: 'Key capacity reached' }, undefined, { 'Retry-After': '60' })
+    }
+
+    if (breakers.length > 0 && admittedEntries.length > 0) {
+      const upRate = upstreamCounts.takeMany(ip, admittedEntries.length, monotonicNow())
       if (!upRate.ok) {
         return refuse(
           'upstream rate',
@@ -1552,7 +1687,7 @@ export function startRelay ({
       }
     }
 
-    await Promise.all(validEntries.map(async ({ key, verified }) => {
+    await Promise.all(admittedEntries.map(async ({ key, verified }) => {
       const upstream = await forwardPutToUpstreams(key, verified.payload)
       if (upstream.status === 'stale') {
         results[key] = { status: 'stale' }
@@ -1594,6 +1729,7 @@ export function startRelay ({
       ip,
       keys: new Set(),
       snapshot: null,
+      snapshotted: new Map(),
       open: () => !res.writableEnded && !res.destroyed,
       buffered: () => res.writableLength,
       write: (_wsFrame, sseFrame, flushed) => { res.write(sseFrame, flushed) },
@@ -1693,14 +1829,25 @@ export function startRelay ({
 
     wss.handleUpgrade(req, socket, head, ws => {
       let alive = true
+      const wsOpTimes = []
+      const takeWsOp = nowMono => {
+        while (wsOpTimes.length > 0 && nowMono - wsOpTimes[0] >= 60_000) wsOpTimes.shift()
+        if (wsOpTimes.length >= limits.wsOpsPerMinute) return false
+        wsOpTimes.push(nowMono)
+        return true
+      }
       const sub = {
         kind: 'ws',
         ip,
         keys: new Set(),
         snapshot: null,
+        snapshotted: new Map(),
         open: () => ws.readyState === 1,
         buffered: () => ws.bufferedAmount,
         write: (wsFrame, _sseFrame, flushed) => { ws.send(wsFrame, flushed) },
+        onRateLimited: () => {
+          sendWs({ op: 'error', code: 'rate_limited', error: 'Bandwidth limit exceeded' })
+        },
         dropSlow: () => {
           refusals.refuse('slow consumer')
           ws.close(1008, 'Slow consumer')
@@ -1794,6 +1941,11 @@ export function startRelay ({
           return
         }
         if (msg.op === 'subscribe') {
+          if (!takeWsOp(monotonicNow())) {
+            refusals.refuse('ws op rate', `(${limits.wsOpsPerMinute} control ops a minute per connection)`)
+            sendWs({ op: 'error', code: 'rate_limited', error: 'Too many control operations' })
+            return
+          }
           const added = addSubscriberKeys(sub, msg.keys)
           if (!added.ok) {
             sendWs({ op: 'error', code: added.code, error: added.error })
@@ -1806,6 +1958,11 @@ export function startRelay ({
           return
         }
         if (msg.op === 'unsubscribe') {
+          if (!takeWsOp(monotonicNow())) {
+            refusals.refuse('ws op rate', `(${limits.wsOpsPerMinute} control ops a minute per connection)`)
+            sendWs({ op: 'error', code: 'rate_limited', error: 'Too many control operations' })
+            return
+          }
           const removed = removeSubscriberKeys(sub, msg.keys)
           if (!removed.ok) {
             sendWs({ op: 'error', code: removed.code, error: removed.error })
@@ -1823,6 +1980,7 @@ export function startRelay ({
   const maintenanceTimer = setInterval(() => {
     const now = monotonicNow()
     reqCounts.prune(now)
+    newKeyCounts.prune(now)
     upstreamCounts.prune(now)
     connectCounts.prune(now)
     byteBuckets.prune(now)
@@ -1839,27 +1997,89 @@ export function startRelay ({
   pingTimer.unref?.()
 
   // Periodic upstream refresh of actively subscribed keys (when upstreams are configured).
+  // Selects up to `upstreamRefreshMaxKeysPerCycle` due keys using per-IP fair round-robin so one IP subscribing to
+  // hundreds of keys cannot starve other IPs, and runs through a bounded worker pool of `upstreamConcurrency` so a
+  // large refresh cycle never overflows `upstreamQueueMax`.
   let refreshing = false
-  let refreshCursor = 0
+  let refreshIpCursor = 0
+  const refreshKeyCursors = new Map()
   let refreshTimer = null
+
+  function selectDueRefreshKeys (now) {
+    const byIp = new Map()
+    for (const sub of subscribers) {
+      let list = byIp.get(sub.ip)
+      for (const key of sub.keys) {
+        const entry = cache.peek(key)
+        if (entry && now - entry.fetchedAt < limits.upstreamRefreshMs) continue
+        if (!list) { list = new Set(); byIp.set(sub.ip, list) }
+        list.add(key)
+      }
+    }
+    // Prune cursors for IPs with no active due keys.
+    for (const ip of refreshKeyCursors.keys()) {
+      if (!byIp.has(ip)) refreshKeyCursors.delete(ip)
+    }
+    const ips = [...byIp.keys()]
+    if (ips.length === 0) return []
+    const queues = ips.map(ip => {
+      const arr = [...byIp.get(ip)]
+      const start = (refreshKeyCursors.get(ip) ?? 0) % arr.length
+      return { ip, arr, offset: start, taken: 0, done: false }
+    })
+    const due = []
+    const seen = new Set()
+    const cap = limits.upstreamRefreshMaxKeysPerCycle
+    let activeCount = queues.length
+    const startIp = refreshIpCursor % queues.length
+    while (due.length < cap && activeCount > 0) {
+      let progressed = false
+      for (let step = 0; step < queues.length && due.length < cap; step++) {
+        const q = queues[(startIp + step) % queues.length]
+        if (q.done) continue
+        while (q.taken < q.arr.length) {
+          const key = q.arr[(q.offset + q.taken) % q.arr.length]
+          q.taken++
+          if (!seen.has(key)) {
+            seen.add(key)
+            due.push(key)
+            progressed = true
+            break
+          }
+        }
+        if (q.taken >= q.arr.length) {
+          q.done = true
+          activeCount--
+        }
+      }
+      if (!progressed) break
+    }
+    refreshIpCursor = (startIp + 1) % queues.length
+    for (const q of queues) {
+      refreshKeyCursors.set(q.ip, (q.offset + q.taken) % q.arr.length)
+    }
+    return due
+  }
+
   if (breakers.length > 0 && limits.upstreamRefreshMs > 0) {
     refreshTimer = setInterval(async () => {
       if (stopping || refreshing || keySubscribers.size === 0) return
       refreshing = true
       try {
-        const allKeys = [...keySubscribers.keys()]
-        const count = Math.min(allKeys.length, limits.maxBatchKeys)
-        const now = monotonicNow()
-        const due = []
-        for (let i = 0; i < count; i++) {
-          const key = allKeys[(refreshCursor + i) % allKeys.length]
-          const entry = cache.peek(key)
-          if (!entry || now - entry.fetchedAt >= limits.upstreamRefreshMs) {
-            due.push(key)
+        const due = selectDueRefreshKeys(monotonicNow())
+        if (due.length === 0) return
+        let cursor = 0
+        const workers = Math.min(limits.upstreamConcurrency, due.length)
+        await Promise.all(Array.from({ length: workers }, async () => {
+          while (!stopping) {
+            const idx = cursor++
+            if (idx >= due.length) break
+            const key = due[idx]
+            if (!keySubscribers.has(key)) continue
+            if (!breakers.some(b => breakerReady(b, monotonicNow()))) break
+            await fetchFromUpstreams(key, { networkOnly: true })
           }
-        }
-        refreshCursor = (refreshCursor + count) % Math.max(1, allKeys.length)
-        await Promise.all(due.map(key => fetchFromUpstreams(key, { networkOnly: true })))
+        }))
       } finally {
         refreshing = false
       }
