@@ -1,10 +1,13 @@
 import { useContext, useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { useI18n } from "../../contexts/I18nContext";
 import { useIsMobile } from "../../hooks/useIsMobile";
+import { usePlatformValue } from "../../hooks/useServicesPlatform";
 import { usePhoneHeader } from "../../hooks/usePhoneHeader";
 import { useBackCloses, useTabTrap } from "../../hooks/useDismiss";
 import { takedownText, useAppOpener } from "../../lib/apps/open";
 import { appErrorText } from "../../lib/apps/errors";
+import { appsBlock } from "../../lib/apps/availability";
+import { servicesPlatform } from "../../lib/platform";
 import { ChatOnScreen } from "../../lib/chatOnScreen";
 import { ownDirection } from "../../lib/ownDirection";
 import { isolate } from "../../lib/ownStatus";
@@ -71,6 +74,9 @@ export function ChatAppPanel({ linkId, sessionId, contact, peerKey, photo, myKey
   const { name, named } = contact;
   // Open again under a stopped app: busy while it opens, and why it failed, for that stopped app only.
   const [again, setAgain] = useState<{ of: unknown; busy?: boolean; error?: string } | null>(null);
+  // Its contact blocked: their app frames are dropped, and the block that came after the stop had nothing running here
+  // to stop, so Open again is not offered with them (read again at the press, as the card's Open).
+  const blocked = usePlatformValue(() => appsBlock(servicesPlatform?.getPeer(peerKey)) === "blocked");
 
   useEffect(() => {
     if (box.current) registerAppSlot(linkId, { box: box.current, sessionId, contact: { name, named } });
@@ -168,11 +174,19 @@ export function ChatAppPanel({ linkId, sessionId, contact, peerKey, photo, myKey
     const panel = root.current;
     (panel?.querySelector<HTMLElement>("[data-testid=mini-app-open-again]") ?? (backNow.current ? back.current : panel))?.focus({ preventScroll: true });
   }, [stopped]);
+  // Its contact blocked with Open again focused: the button goes, and the focus with it goes to Back or the panel, as
+  // above; on a phone the panel is a dialog, and Escape closes it only from inside.
+  useEffect(() => {
+    if (!blocked || !stopped) return;
+    const active = document.activeElement;
+    if (active && active !== document.body) return;
+    (backNow.current ? back.current : root.current)?.focus({ preventScroll: true });
+  }, [blocked, stopped]);
 
   // A stopped app (a takedown) has nothing left to stop: Close takes its message away.
   const close = () => { if (app?.stopped) setChatApp(linkId, null); else app?.running.stop(); };
   const openAgain = () => {
-    if (!app || !appOpener || (again?.of === app.running && again.busy)) return;
+    if (!app || !appOpener || (again?.of === app.running && again.busy) || appsBlock(servicesPlatform?.getPeer(peerKey)) === "blocked") return;
     const of = app.running;
     setAgain({ of, busy: true });
     // Opened with Run anyway (a version a store removed): again the same way, as the person chose.
@@ -261,7 +275,7 @@ export function ChatAppPanel({ linkId, sessionId, contact, peerKey, photo, myKey
         </p>}
       </div>
       {/* Stopped by the watchdog: it may run fine once started again, and the person decides. */}
-      {shown && app?.stopped?.why === "unresponsive" && appOpener && (
+      {shown && app?.stopped?.why === "unresponsive" && appOpener && !blocked && (
         <button type="button" data-testid="mini-app-open-again" onClick={openAgain}
           aria-busy={againHere?.busy || undefined} aria-disabled={againHere?.busy || undefined}
           className="mx-auto min-h-11 rounded border border-accent px-4 py-1 text-sm font-medium text-accent hover:bg-surface-hover cursor-pointer aria-disabled:cursor-wait aria-disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
