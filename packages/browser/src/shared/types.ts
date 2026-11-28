@@ -111,6 +111,18 @@ export interface StoredLink {
   peerSpoke?: true;
   /** My messages I deleted for everyone, their removal on its way to the contact (`engine/removals.ts`). */
   removals?: Removal[];
+  /** Set once `restoreChat` has backfilled pending state across history older than the boot window. */
+  bootIndexed?: 1;
+  /** My messages whose edit is still on its way to the contact (`StoredMessage.edit.pending`), by row id. */
+  pendingEdits?: string[];
+  /** My non-hold messages not yet terminal in the outbox (`sending`, `sent`, `queued`, `waiting`), by row id. */
+  pendingOutbox?: string[];
+  /** My messages whose card went bare and is due to restore live (`cardDue`), by row id. */
+  pendingCardsDue?: string[];
+  /** Bounded map (newest 500 replies) of unresolved incoming replies (`replyTo` without `messageId`), wire ref to quoting row ids. */
+  unresolvedQuotes?: Record<string, string[]>;
+  /** Set once >500 unresolved incoming replies evicted older entries so `forgetQuotes` falls back to `getMessagePage` for missed refs. */
+  unresolvedQuotesOverflowed?: true;
   /**
    * The ids both sides know (`replyRef`) of the messages deleted for everyone, mine or the contact's, here or not, the
    * newest 500: a pin naming one shows as unpinned, the pin kept as it came and marked (`StoredPin.removed`), so no
@@ -277,9 +289,23 @@ export interface StoredGroup {
   pin?: StoredPin;
   /**
    * When the latest message of another member (`peer`) and the latest one that names me (`mention`) reached this
-   * device, where that is later than the message's own time (`cameAt`): what makes the group unread survives a restart.
+   * device, where that is later than the message's own time (`cameAt`), plus the row ids that moved the group's marks
+   * (`lastId`, `peerId`, `mentionId`) so bounded boot hydration recovers marks >1,024 rows back.
    */
-  came?: { peer?: number; mention?: number };
+  came?: {
+    peer?: number;
+    mention?: number;
+    lastId?: string;
+    peerId?: string;
+    mentionId?: string;
+    scanned?: true;
+  };
+  /** Bounded map (newest 500 replies) of unresolved incoming replies (`replyTo` without `messageId`), kept on `GroupLight`. */
+  unresolvedQuotes?: Record<string, string[]>;
+  /** Set once `forgetQuotes` has indexed unresolved quotes across the group's older history (`GroupLight`). */
+  quotesIndexed?: true;
+  /** Set once >500 unresolved incoming replies evicted older entries (`GroupLight`). */
+  unresolvedQuotesOverflowed?: true;
   /**
    * Where `state.seq` was raised to when `state` was last written whole (`engine/groupRows.ts`), in epoch `e`: the numbers
    * below `n` are this app's to send at, and the group's small row (`GroupLive`) says how far it went. An app from before
@@ -318,7 +344,18 @@ export interface GroupLive {
  * them. `of`: what the record held of them when the row was written (a hash); a record that holds something else now
  * was written by an app from before since, and counts. Absent in rows from before it.
  */
-export interface GroupLight { pin?: StoredPin; removedIds: string[]; removals: Removal[]; hubs?: string[]; large?: string[]; relayEdits?: GroupEditFrame[]; of?: string }
+export interface GroupLight {
+  pin?: StoredPin;
+  removedIds: string[];
+  removals: Removal[];
+  hubs?: string[];
+  large?: string[];
+  relayEdits?: GroupEditFrame[];
+  unresolvedQuotes?: Record<string, string[]>;
+  quotesIndexed?: true;
+  unresolvedQuotesOverflowed?: true;
+  of?: string;
+}
 
 export interface GroupMemberView {
   key: string;

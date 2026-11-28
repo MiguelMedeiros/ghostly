@@ -7,7 +7,7 @@ import {
 } from "@ghostly/core";
 import type { GroupEvent, GroupJoinStage, GroupView, StoredGroup, StoredMessage } from "../shared/types";
 import { groupReply } from "../shared/replies";
-import { FramesTaken, arrivalNow, cameAt, countWaitingJoin, editKey, dropMarks, eventTime, JOIN_GIVE_UP_MS, joinKnockWait, loadMarks, loadNewest, markCame, mentionAt, mentionFields, noteCame, peerMessageAt, unmark, type GroupMarks, type GroupStore, type MarkedBy, type GroupsHost } from "./groups";
+import { FramesTaken, GROUP_BOOT_WINDOW, GROUP_SUMMARY_SCAN, arrivalNow, cameAt, countWaitingJoin, editKey, dropMarks, eventTime, JOIN_GIVE_UP_MS, joinKnockWait, loadMarks, loadMarksFromSummary, loadNewest, markCame, mentionAt, mentionFields, noteCame, peerMessageAt, resolveSummaryMarks, unmark, type GroupMarks, type GroupStore, type MarkedBy, type GroupsHost } from "./groups";
 import { GroupLineOrder } from "./groupLineOrder";
 import { HubClocks } from "./hubClocks";
 import { traceJoin } from "./joinTrace";
@@ -540,6 +540,17 @@ export class Communities {
       if (newestOnly) {
         if (group.community) this.attach(group.community);
         await loadNewest(this.marks, this.store, group.id);
+      } else if (this.store.getFramedMessages && this.store.getMessageSummary && this.store.getMessagePage) {
+        const link = MESSAGE_LINK(group.id);
+        const [framed, summary, recent] = await Promise.all([
+          this.store.getFramedMessages(link),
+          this.store.getMessageSummary(link, { scanLimit: GROUP_SUMMARY_SCAN }),
+          this.store.getMessagePage(link, { limit: GROUP_BOOT_WINDOW }),
+        ]);
+        if (group.community) this.attach(group.community, framed.map(m => ({ id: m.id, frame: m.frame as CommunityMessageFrame })));
+        const resolvedSummary = await resolveSummaryMarks(this.store, link, group, summary);
+        loadMarksFromSummary(this.marks, group, resolvedSummary);
+        this.host.loaded?.(group.id, recent.messages, recent.more);
       } else {
         // Messages only, as while the app runs: a membership line or a payment's note moves neither the list nor unread.
         const history = await this.store.getMessages(MESSAGE_LINK(group.id));
@@ -2550,7 +2561,7 @@ export class Communities {
         }
         const came = m.sender === session.myKey ? timestamp : cameAt(timestamp, stored, arrivalNow(this.now()));
         markCame(this.marks, id, m.id, came, m.sender !== session.myKey, mentioned);
-        noteCame(this.stored.get(id), came, m.sender !== session.myKey, mentioned);
+        noteCame(this.stored.get(id), came, m.sender !== session.myKey, mentioned, this.marks.by.get(id));
         // A new row's marks (the list's order, unread) moved after its state was asked for: this group's view, named again.
         if (stored !== false) this.host.emit(undefined, id);
         // On its row now. A copy I had already changes no row: the state keeps its frame.
