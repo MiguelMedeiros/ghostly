@@ -21,6 +21,7 @@ export * from "./contactInbox";
 export * from "./enroll";
 export * from "./setUpdate";
 export * from "./handoff";
+export * from "./companionSync";
 export * from "./services";
 export * from "./records";
 export * from "./callSignal";
