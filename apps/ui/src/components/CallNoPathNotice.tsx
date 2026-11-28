@@ -6,7 +6,7 @@ import { useI18n } from "../contexts/I18nContext";
 import { turnServerSet } from "../lib/callNoPath";
 import { externalLinkProps } from "../lib/externalLink";
 import { APP_WEBSITE } from "../lib/settings";
-import { TURN_FIELD } from "./NetworkSettings";
+import { TURN_FIELD } from "../lib/networkTurnField";
 
 /** What to try when calls cannot get out of a network: a TURN server on 443, and how to set one (docs/CALLS-BLOCKED.md). */
 export const CALLS_BLOCKED_GUIDE = `${APP_WEBSITE}/blob/main/docs/CALLS-BLOCKED.md`;

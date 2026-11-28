@@ -45,7 +45,10 @@ object SharedCopies {
     Files.createDirectories(folder.toPath())
   }
 
-  /** What earlier runs left under the root: everything but the folders of shares numbered after `since`. */
-  fun stale(root: File, since: Long): List<File> =
-    root.listFiles()?.filter { (it.name.toLongOrNull() ?: Long.MIN_VALUE) <= since } ?: emptyList()
+  /**
+   * What earlier runs left under the root: everything but the folders of shares this run `taken`. Asked after the
+   * listing, so a share that arrives meanwhile counts as taken for any folder of its that is listed.
+   */
+  fun stale(root: File, taken: (Long) -> Boolean): List<File> =
+    root.listFiles()?.filter { it.name.toLongOrNull()?.let(taken) != true } ?: emptyList()
 }

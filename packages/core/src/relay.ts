@@ -9,9 +9,9 @@ import { linkTraceOn, traceLink } from "./linkTrace";
 import type { TurnConditions, TurnSourceAnswer, TurnSourcePut } from "./turnRead";
 
 /** Who asks, for the budget: a 1:1 chat's link comes before a group's, and both before background looks. */
-interface Asker { background: boolean; group: boolean; urgent: boolean; door: boolean; write: boolean; signal: boolean; watch: boolean; watchWrite: boolean; departed: boolean; awaited: boolean; resume: boolean; back: boolean; catchUp?: boolean }
+interface Asker { background: boolean; group: boolean; urgent: boolean; door: boolean; write: boolean; signal: boolean; watch: boolean; watchWrite: boolean; departed: boolean; awaited: boolean; resume: boolean; back: boolean; catchUp?: boolean; bell?: boolean }
 const asker = (options: PkarrRequestOptions, write: boolean): Asker =>
-  ({ background: !!options.background, group: !!options.group, urgent: !!options.urgent, door: !!options.door, write, signal: !!options.signal, watch: !!options.watch && !write, watchWrite: !!options.watch && write, departed: !!options.departed && !write, awaited: !!options.awaited && !write, resume: !!options.resume && !write, back: !!options.back });
+  ({ background: !!options.background, group: !!options.group, urgent: !!options.urgent, door: !!options.door, write, signal: !!options.signal, watch: !!options.watch && !write, watchWrite: !!options.watch && write, departed: !!options.departed && !write, awaited: !!options.awaited && !write, resume: !!options.resume && !write, back: !!options.back, bell: !!options.bell && !write });
 /** A 1:1 chat's request: neither a group's nor a background one. */
 const isChat = (who: Asker): boolean => !who.background && !who.group;
 /** A 1:1 chat's offer or answer, or its read for the answer to its offer: it may use the allowance (`SIGNALING_ALLOWANCE_SHARE`). */
@@ -46,16 +46,21 @@ const watchLane = (who: Asker): string => (isChat(who) ? "chat" : `${+who.urgent
 /** A group's read that is not a background one: an edge's, a private group's knock poll (`GROUP_RATION_WINDOW_MS`). */
 const isGroupRead = (who: Asker): boolean => who.group && !who.write && !who.background;
 /**
+ * A community door's read: its knock bell (`bell`, whether someone is coming in or not), its beacon and lobby while
+ * someone comes in (`door`). It goes first when the minute frees a request (`DOOR_FIRST_MS`).
+ */
+const isDoorRead = (who: Asker): boolean => (who.door || !!who.bell) && !who.write;
+/** A community door's read of its knock bell, someone coming in or not (`KNOCK_BELL_SHARE`). */
+const isBellRead = (who: Asker): boolean => !!who.bell && who.background && !who.write;
+/**
  * A read that takes its turn per key with the others (`READ_TURN_MS`): a background one, and a 1:1 chat's at any pace.
  * Not a community door's bell.
  */
-const isTurnRead = (who: Asker): boolean => !who.write && !who.door && (who.background || !who.group);
+const isTurnRead = (who: Asker): boolean => !who.write && !isDoorRead(who) && (who.background || !who.group);
 /** A write that goes first once the budget frees a request (see `WRITE_FIRST_MS`): a chat's or a group's, never a background one. */
 const firstWriter = (who: Asker): "chat" | "group" | null => (!who.write || who.background ? null : who.group ? "group" : "chat");
-/** A community door's read (`door`): its knock bell, its beacon and lobby while someone comes in (`DOOR_FIRST_MS`). */
-const isDoorRead = (who: Asker): boolean => who.door && !who.write;
 /** Who asked, in words, for the link trace's tally of a relay's minute (`read.held`). */
-const ASKER_FLAGS = ["door", "urgent", "signal", "watch", "watchWrite", "departed", "awaited", "resume", "back", "catchUp"] as const;
+const ASKER_FLAGS = ["door", "bell", "urgent", "signal", "watch", "watchWrite", "departed", "awaited", "resume", "back", "catchUp"] as const;
 const askerLabel = (who: Asker): string =>
   [who.write ? "write" : "read", who.background ? "background" : isChat(who) ? "chat" : "group", ...ASKER_FLAGS.filter((flag) => who[flag])].join(" ");
 /** A key's turn neither asked nor read in the last minute: it is dropped, and asking again starts a new one (`TURNS_PRUNE_MS`). */
@@ -203,6 +208,20 @@ export const WRITE_FIRST_MS = 5_000;
  * others (CLI lab, 2026-11-17).
  */
 export const DOOR_FIRST_MS = 5_000;
+/**
+ * A community door's reads of its knock bell (`bell`, every community together) go before the other background requests
+ * on a relay, up to this share of its minute (10 on a relay of 30, 20 on one of 60, 1 on a relay of 5): neither the
+ * background share nor the smaller one while a link signals (`BACKGROUND_WHILE_SIGNALING`) holds them back. They take
+ * their part of the background share first, so the other background requests leave it to them, but not of the few
+ * those keep while a link signals. Still within the relay's minute: the chats' reserve and a write waiting hold them
+ * as any background read. A bell read past it is a background read as any. A knock is a person waiting; a beacon
+ * republished or a lobby read can wait a minute. An app at the door of 8 communities reads 8 bells, each every 15 s
+ * (`knockRecordsToRead`), among those communities' beacon writes and lobby reads, which spent each relay's background
+ * share: the bell read was held back for minutes and answered the bell as it was before the knock, and a second
+ * joiner, knocking while the first one's edges signaled, waited 1 to 2.5 minutes and more to be let in, against 4 to
+ * 9 s with one to four communities (CLI lab, 2026-12-08).
+ */
+export const KNOCK_BELL_SHARE = 1 / 3;
 /**
  * Once a 1:1 chat needs the relays (the budget refused one of its requests there, or it read urgently anywhere: it polls
  * fast for a signal due any moment), group requests and background ones leave it the last this many of each minute (more
@@ -573,10 +592,18 @@ function answeredWithin(answer: Promise<boolean>, ms: number): Promise<boolean> 
   return Promise.race([answer, late]).finally(() => clearTimeout(timer));
 }
 
+/**
+ * Whether a parsed URL's `hostname` is one a relay can have: a DNS name (an IDN as `new URL` spells it, in punycode),
+ * an IPv4 address or an IPv6 one in brackets. `new URL` keeps a comma and `!$&'()*+;=` in a host, which no DNS name
+ * has: two relays pasted on one line (`https://a.example,https://b.example`) would be one relay that never resolves.
+ */
+export const relayHostname = (hostname: string): boolean => /^(?:[a-z\d._-]+|\[[\da-f:.]+\])$/.test(hostname);
+
 export function normalizeRelayUrl(input: string): string | null {
   try {
     const url = new URL(input.trim());
     if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+    if (!relayHostname(url.hostname)) return null;
     return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
   } catch {
     return null;
@@ -585,12 +612,13 @@ export function normalizeRelayUrl(input: string): string | null {
 
 /**
  * Why a line of a Pkarr relay list is not a relay `normalizeRelayUrl` keeps, with the line as typed; null when it is
- * one. A host alone or another scheme (`relay.example.org`, `wss://…`) was meant as an https:// relay.
+ * one. A host alone or another scheme (`relay.example.org`, `wss://…`) was meant as an https:// relay; an http(s)://
+ * line already says https://, so its host is what is wrong.
  */
 export function relayUrlProblem(input: string): string | null {
   const line = input.trim();
   if (normalizeRelayUrl(line)) return null;
-  const meant = looksLikeHost(line) || looksLikeHost(line.replace(/^[a-z][a-z\d+.-]*:\/\//i, ""));
+  const meant = !/^https?:\/\//i.test(line) && (looksLikeHost(line) || looksLikeHost(line.replace(/^[a-z][a-z\d+.-]*:\/\//i, "")));
   return meant ? `Use an https:// relay address: ${line}` : `Not a relay address: ${line}`;
 }
 
@@ -676,6 +704,8 @@ export class RelayTransport implements PkarrTransport {
   private readonly lastReadFrom = new Map<string, string>();
   private readonly spent = new Map<string, number[]>();
   private readonly spentBackground = new Map<string, number[]>();
+  /** A door's bell reads on each relay in the last minute that went before the background (`KNOCK_BELL_SHARE`). */
+  private readonly spentBell = new Map<string, number[]>();
   /** Background writes on each relay in the last minute (`BACKGROUND_WRITES_SHARE`). */
   private readonly spentBackgroundWrites = new Map<string, number[]>();
   /** Groups' urgent reads on each relay in the last `GROUP_BURST_MS`: edges' reads for an answer apart (`ANSWER_READ_FIRST_MS`). */
@@ -2417,7 +2447,8 @@ export class RelayTransport implements PkarrTransport {
     this.spent.get(relay)!.push(now);
     track(this.spent);
     if (linkTraceOn()) this.spentBy.set(relay, [...(this.spentBy.get(relay) ?? []).filter((s) => now - s.at < 60_000), { at: now, as: askerLabel(who), key: key.slice(0, 6) }]);
-    if (who.background) { this.spentBackground.get(relay)!.push(now); track(this.spentBackground); }
+    if (who.background && !this.bellFirst(relay, who, now)) { this.spentBackground.get(relay)!.push(now); track(this.spentBackground); }
+    else if (who.background) { this.spentBell.set(relay, [...(this.spentBell.get(relay) ?? []), now]); track(this.spentBell); }
     if (who.background && who.write) { this.spentBackgroundWrites.get(relay)!.push(now); track(this.spentBackgroundWrites); }
     if (isGroupUrgentRead(who) && isGroupAnswerRead(who)) { this.spentAnswerUrgent.set(relay, [...(this.spentAnswerUrgent.get(relay) ?? []), now]); track(this.spentAnswerUrgent); }
     else if (isGroupUrgentRead(who)) { this.spentGroupUrgent.get(relay)!.push(now); track(this.spentGroupUrgent); }
@@ -2481,7 +2512,7 @@ export class RelayTransport implements PkarrTransport {
     // reached the relays in 40 minutes, where the web app and the extension read them (bug hunt, 2026-11-06).
     // Not a door's read (`DOOR_FIRST_MS`): a knock waits on it, and it is few (one every few seconds).
     const caughtUp = this.catchUpWaiting.get(relay) ?? 0;
-    if (who.background && !who.write && caughtUp && !who.door) {
+    if (who.background && !who.write && caughtUp && !isDoorRead(who)) {
       const writesLeft = writesShare - recentBackgroundWrites.length;
       if (writesLeft > 0) wait = Math.max(wait, over(recent, Math.max(1, limit - writesLeft)), over(recentBackground, Math.max(1, backgroundShare - writesLeft)));
     }
@@ -2489,8 +2520,11 @@ export class RelayTransport implements PkarrTransport {
     // link's upkeep tried again at every request that freed, and the same 30 chats took every one while the queue kept
     // the others'. One the DHT took joins the queue (`putLater`).
     if (who.background && who.write && !who.catchUp && caughtUp) wait = Math.max(wait, Math.min(CATCH_UP_BEHIND_MAX_MS, Math.ceil(caughtUp * 60_000 / writesShare)));
-    if (who.background && !starved) {
-      wait = Math.max(wait, over(recentBackground, backgroundShare));
+    // A door's bell within its share goes before the background (`KNOCK_BELL_SHARE`): the others leave it its part of theirs.
+    if (who.background && !starved && !this.bellFirst(relay, who, now)) {
+      const bells = within(this.spentBell.get(relay) ?? [], now, 60_000);
+      this.spentBell.set(relay, bells);
+      wait = Math.max(wait, over(bells.length ? [...recentBackground, ...bells].sort((a, b) => a - b) : recentBackground, backgroundShare));
       // Background writes leave the rest of that share to background reads (`BACKGROUND_WRITES_SHARE`).
       if (who.write) wait = Math.max(wait, over(recentBackgroundWrites, writesShare));
       // A link signaling: background takes a smaller share until it stops, or until enough of its own age out. A
@@ -2569,7 +2603,7 @@ export class RelayTransport implements PkarrTransport {
     // to it. Held by the chats' reserve, a door armed this hold at each bell read, and an edge's watch read the
     // reserve leaves be went 3 times in 5 minutes against 13 (review, 2026-11-17).
     const doorAt = this.doorWaiting.get(relay);
-    if (doorAt !== undefined && now - doorAt < DOOR_FIRST_MS && !who.write && !who.door && (who.background || isWatch(who) || (isGroupRead(who) && !who.urgent)) && !starved && recentBackground.length < backgroundShare) wait = Math.max(wait, doorAt + DOOR_FIRST_MS - now);
+    if (doorAt !== undefined && now - doorAt < DOOR_FIRST_MS && !who.write && !isDoorRead(who) && (who.background || isWatch(who) || (isGroupRead(who) && !who.urgent)) && !starved && recentBackground.length < backgroundShare) wait = Math.max(wait, doorAt + DOOR_FIRST_MS - now);
     // The groups' other signaling waits for an edge's read for its answer the budget refused, for what that read could
     // take now (`ANSWER_READ_FIRST_MS`): not the floor's last request, which only a write takes.
     if (isGroupSignal(who) && !isGroupAnswerRead(who)) {
@@ -2618,6 +2652,14 @@ export class RelayTransport implements PkarrTransport {
     const spent = within(this.spentWayBack.get(relay) ?? [], now, 60_000);
     this.spentWayBack.set(relay, spent);
     return Math.floor(this.limitOf(relay) * WAY_BACK_SHARE) - (who.write ? 0 : 1) - spent.length;
+  }
+
+  /** A door's bell read that goes before the background on this relay: fewer than its share there in the last minute (`KNOCK_BELL_SHARE`). */
+  private bellFirst(relay: string, who: Asker, now: number): boolean {
+    if (!isBellRead(who)) return false;
+    const bells = within(this.spentBell.get(relay) ?? [], now, 60_000);
+    this.spentBell.set(relay, bells);
+    return bells.length < Math.floor(this.limitOf(relay) * KNOCK_BELL_SHARE);
   }
 
   /** A group's read of `key`, or a chat's watch read, asks: it waits for its turn from now on, unless it is taken (`readsAhead`). */
