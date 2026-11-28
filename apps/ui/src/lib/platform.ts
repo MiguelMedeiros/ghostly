@@ -545,6 +545,12 @@ export interface LinkedFilesHost {
    */
   list(ref: string, title: string, signal?: AbortSignal, ask?: boolean): Promise<MiniAppLinkedFile[]>;
   /**
+   * The asking part of `list` alone: the person is asked about kept picks as `list` asks (once, a sheet that goes on
+   * `signal`), and it answers once they did. The broker waits for it apart from the app's other reads, then lists
+   * without asking. Absent: `list` asks itself, or asks nothing (Desktop).
+   */
+  askKept?(ref: string, title: string, signal?: AbortSignal): Promise<void>;
+  /**
    * One link as `list` gives it (the person is not asked), or null for an id the app does not keep: what `files.serve`
    * reads, so serving one file of a library does not list every file. Absent: the broker finds it in `list`.
    */

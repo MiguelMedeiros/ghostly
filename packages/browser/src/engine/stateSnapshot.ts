@@ -93,6 +93,7 @@ export class StateSnapshot {
       this.groupViews = StateSnapshot.listedGroups(byId, true);
     }
     const { groups, pay } = this.groupViews;
+    const escrows = this.node.escrowOps.summaries();
     return {
       settings: this.node.settings,
       ...(this.node.limitedMode && { limited: true as const }),
@@ -128,7 +129,7 @@ export class StateSnapshot {
       edges: [...[...this.node.links.values()].filter(live => live.stored.group && !live.stored.groupEntry).map(viewOf), ...pay],
       groups,
       ...(this.node.deviceOps.companion.summary() && { companion: this.node.deviceOps.companion.summary() }),
-      ...(this.node.escrowOps.summaries().length > 0 && { escrows: this.node.escrowOps.summaries() }),
+      ...(escrows.length > 0 && { escrows }),
     };
   }
 

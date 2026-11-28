@@ -8,6 +8,7 @@ import type { EngineState, GroupView } from "@ghostly/browser/shared/types";
 import { callApi, type ApiContext } from "../src/api";
 import { NodeFileBytes } from "../src/runtime/fileBytes";
 import { openPersistentIndexedDb } from "../src/runtime/storage";
+import { chatViewOf, groupViewOf } from "./support/chatView";
 // covers: headless.files
 
 /**
@@ -25,6 +26,7 @@ beforeAll(async () => {
 
 function ctxWith(check: { error: string | null; refused?: boolean }) {
   const node = {
+    chatView: chatViewOf, groupView: groupViewOf,
     getState: () => ({ links: [], groups: [group], settings: {}, transport: {}, transfers: {} }) as unknown as EngineState,
     groupFileCheck: vi.fn(async () => check),
     sendGroupFile: vi.fn(async () => check),

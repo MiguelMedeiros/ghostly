@@ -1,8 +1,8 @@
 import { act, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BuiltInAppOffer, InstalledAppView } from "@ghostly/browser/engine/apps";
+import type { AppPreview, BuiltInAppOffer, InstalledAppView } from "@ghostly/browser/engine/apps";
 import { Apps } from "../../pages/Apps";
-import { InstalledAppDialog } from "../../components/apps/AppInstallDialog";
+import { AppInstallDialog, InstalledAppDialog } from "../../components/apps/AppInstallDialog";
 import { setAppOpener } from "../../lib/apps/open";
 import { forgetAppsAvailable } from "../../lib/apps/flag";
 import { forgetInstalledApps, installedApps, refreshInstalledApps } from "../../lib/apps/installed";
@@ -14,7 +14,7 @@ import { renderApp } from "../render";
 vi.mock("../../lib/apps/runnerCheck", () => ({ runnerAvailable: vi.fn(async () => true), runnerPolicy: vi.fn(async () => true), forgetRunnerCheck: () => {}, isRunnerPolicy: () => true }));
 
 /**
- * An uninstall, files fetched again or a built-in app removed reads the installed list once after it: the engine tells
+ * An install, an uninstall, files fetched again or a built-in app removed reads the installed list once after it: the engine tells
  * every page it changed them (`apps-checked`, before it answers), and that read is the one awaited, not a second one.
  * An engine that tells nothing still gets the list read.
  */
@@ -26,6 +26,13 @@ const installed = (n: number, extra: Partial<InstalledAppView> = {}): InstalledA
   from: "https://raw.githubusercontent.com/ana/app/HEAD/app.ghostlyapp", icon: false, installedAt: n, updatedAt: n,
   run: { status: "ok" }, listedBy: [], unknownPublisher: true, ...extra,
 } as unknown as InstalledAppView);
+/** The install screen of `app`, as the engine shows it before Install. */
+const previewOf = (app: InstalledAppView): AppPreview => ({
+  digest: app.digest, ref: app.ref, publisher: KEY, fingerprint: app.fingerprint, from: app.from, icon: null, install: "new", asks: ["chat"],
+  run: { status: "ok" }, listedBy: [], unknownPublisher: true, stage: `${app.digest}\nscreen`,
+  manifest: { ghostlyApp: 1, publisher: KEY, name: app.name, version: app.version, sequence: app.sequence, kind: "mini-app", title: app.title, tagline: app.tagline,
+    entry: "index.html", permissions: ["chat"], runtime: { host: ">=1.2", clients: ["web", "desktop"] }, license: "MIT", files: [] },
+} as AppPreview);
 const tell = () => fakeEngine.emit({ kind: "apps-checked" });
 
 beforeEach(() => {
@@ -57,6 +64,39 @@ describe("the installed list read after a change", () => {
     expect(installedApps()).toEqual([]);
   });
 
+  it("Install reads it once, the read the engine's tell asked", async () => {
+    const app = installed(1);
+    let list: InstalledAppView[] = [];
+    fakeEngine.on("appList", () => list).on("appBuiltIns", () => [])
+      .on("appPreview", () => previewOf(app))
+      .on("appInstall", () => { list = [app]; tell(); return app; });
+    await refreshInstalledApps();
+    const onInstalled = vi.fn();
+    const { user } = renderApp(<AppInstallDialog source={{ url: app.from }} onClose={() => {}} onInstalled={onInstalled} />);
+    const confirm = await screen.findByTestId("app-install-confirm");
+    await settle();
+    fakeEngine.calls.length = 0;
+    await user.click(confirm);
+    await waitFor(() => expect(onInstalled).toHaveBeenCalledWith(app));
+    await settle();
+    expect(reads()).toEqual([1, 1]);
+    expect(installedApps()).toEqual([app]);
+  });
+
+  it("an engine that tells nothing still has the list read after Install", async () => {
+    const app = installed(1);
+    let list: InstalledAppView[] = [];
+    fakeEngine.on("appList", () => list).on("appBuiltIns", () => [])
+      .on("appPreview", () => previewOf(app))
+      .on("appInstall", () => { list = [app]; return app; });
+    await refreshInstalledApps();
+    const onInstalled = vi.fn();
+    const { user } = renderApp(<AppInstallDialog source={{ url: app.from }} onClose={() => {}} onInstalled={onInstalled} />);
+    await user.click(await screen.findByTestId("app-install-confirm"));
+    await waitFor(() => expect(onInstalled).toHaveBeenCalledWith(app));
+    expect(installedApps()).toEqual([app]);
+  });
+
   it("Fetch files reads it once", async () => {
     let list = [installed(1, { run: { status: "needs-files" } } as Partial<InstalledAppView>)];
     fakeEngine.on("appList", () => list).on("appBuiltIns", () => []).on("appFetchFiles", () => { list = [installed(1)]; tell(); return { status: "ok" }; });
@@ -83,6 +123,37 @@ describe("the installed list read after a change", () => {
     await waitFor(() => expect(screen.queryByTestId("built-in-app")).toBeNull());
     await settle();
     expect(reads()).toEqual([1, 1]);
+  });
+
+  // The engine tells every page after an Update, accepted or refused (a refusal may have dropped it), then answers.
+  async function update(accept: () => InstalledAppView) {
+    let list = [installed(1, { pending: { sequence: 2, version: "1.1.0", added: [] } } as Partial<InstalledAppView>)];
+    fakeEngine.on("appList", () => list).on("appBuiltIns", () => []).on("appUpdateAccept", () => { list = [installed(1)]; return accept(); });
+    await refreshInstalledApps();
+    const { user } = renderApp(<InstalledAppDialog app={list[0]!} onClose={() => {}} onOpen={() => {}} />);
+    await settle();
+    fakeEngine.calls.length = 0;
+    await user.click(screen.getByTestId("app-update-accept"));
+    await settle();
+  }
+
+  it("Update reads it once", async () => {
+    await update(() => { tell(); return installed(1); });
+    expect(reads()).toEqual([1, 1]);
+  });
+
+  it("an Update refused reads it once too, the read the engine's tell asked", async () => {
+    await update(() => { tell(); throw new Error("revoked: Its publisher revoked this version."); });
+    expect(screen.getByTestId("app-details-error")).toBeInTheDocument();
+    expect(reads()).toEqual([1, 1]);
+    expect(installedApps()?.[0]?.pending).toBeUndefined();
+  });
+
+  it("an Update refused before the engine told anything still has the list read", async () => {
+    await update(() => { throw new Error("revoked: Its publisher revoked this version."); });
+    expect(screen.getByTestId("app-details-error")).toBeInTheDocument();
+    expect(reads()).toEqual([1, 1]);
+    expect(installedApps()?.[0]?.pending).toBeUndefined();
   });
 
   it("an engine that tells nothing still has the list read after Uninstall", async () => {

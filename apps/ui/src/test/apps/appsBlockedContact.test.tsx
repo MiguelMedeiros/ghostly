@@ -8,7 +8,7 @@ import { ChatAppPanel } from "../../components/apps/ChatAppPanel";
 import type { RunningApp } from "../../lib/apps/broker";
 import { forgetAppsAvailable } from "../../lib/apps/flag";
 import { forgetInstalledApps } from "../../lib/apps/installed";
-import { setAppOpener, type AppOpener } from "../../lib/apps/open";
+import { CHAT_CLOSED, setAppOpener, type AppOpener } from "../../lib/apps/open";
 import { requestOpenInChat, setChatApp, takeOpenRequest } from "../../lib/apps/running";
 import { saveSession } from "../../lib/storage";
 import { Chat } from "../../pages/Chat";
@@ -205,6 +205,72 @@ describe("Apps in a blocked contact's chat", () => {
     // Its focus is not dropped to the page with it.
     expect(screen.getByTestId("mini-app")).toHaveFocus();
     expect(opened).not.toHaveBeenCalled();
+  });
+
+  // An open on its way at the block never starts (the opener's CHAT_CLOSED): the blocked line already says why, and the
+  // chat did not close, so no line says it did; nor after Unblock (bug hunt, 2026-11-28).
+  describe("an open on its way when they are blocked", () => {
+    let refuse = () => {};
+    beforeEach(() => {
+      opened = vi.fn<AppOpener>(() => new Promise((_resolve, reject) => { refuse = () => reject(new Error(CHAT_CLOSED)); }));
+      setAppOpener(opened);
+    });
+    const block = (blocked: boolean, peer = "peer") => act(() => fakeEngine.update({ links: [linkView({ id: "link-1", peerPubKeyZ32: peer, label: "Ana", ...LIVE, ...(blocked && { blocked: true }) } as never)] }));
+
+    it("their card's Open: no line says the chat closed, before or after Unblock", async () => {
+      fakeEngine.setState({ links: [linkView({ id: "link-1", peerPubKeyZ32: "peer", label: "Ana", ...LIVE } as never)] });
+      const { user } = renderApp(<AppCardView card={CARD} mine={false} contact="Ana" linkId="link-1" peerKey="peer" />);
+      const card = screen.getByTestId("app-card");
+      await user.click(await within(card).findByTestId("app-card-open"));
+      block(true);
+      await act(async () => refuse());
+      await waitFor(() => expect(within(card).getByTestId("app-card-open")).not.toHaveAttribute("aria-busy", "true"));
+      expect(within(card).getByTestId("app-card-waiting")).toHaveTextContent(BLOCKED_LINE);
+      expect(within(card).queryByTestId("app-card-error")).toBeNull();
+      block(false);
+      await waitFor(() => expect(within(card).getByTestId("app-card-open")).toBeEnabled());
+      expect(within(card).queryByTestId("app-card-error")).toBeNull();
+    });
+
+    it("+ → Apps: no line says the chat closed under the blocked one", async () => {
+      const { user } = openChat(false);
+      await user.click(await screen.findByTestId("composer-more"));
+      await user.click(await screen.findByTestId("composer-apps"));
+      const dialog = await screen.findByTestId("chat-apps");
+      await user.click(await within(dialog).findByTestId("chat-app-open"));
+      block(true, PEER);
+      await act(async () => refuse());
+      await waitFor(() => expect(within(dialog).getByTestId("chat-app-open")).not.toHaveAttribute("aria-busy", "true"));
+      expect(within(dialog).getByTestId("chat-apps-waiting")).toHaveTextContent(BLOCKED_LINE);
+      expect(within(dialog).queryByRole("alert")).toBeNull();
+    });
+
+    it("an app the Apps page opens in their chat: + → Apps says only the blocked line", async () => {
+      openChat(false);
+      await screen.findByTestId("composer-more");
+      act(() => requestOpenInChat("link-1", { app: chess() }));
+      await waitFor(() => expect(opened).toHaveBeenCalled());
+      block(true, PEER);
+      await act(async () => refuse());
+      const dialog = await screen.findByTestId("chat-apps");
+      expect(within(dialog).getByTestId("chat-apps-waiting")).toHaveTextContent(BLOCKED_LINE);
+      expect(within(dialog).queryByRole("alert")).toBeNull();
+    });
+
+    it("the panel's Open again: no line says the chat closed", async () => {
+      fakeEngine.setState({ links: [linkView({ id: "link-1", peerPubKeyZ32: "peer", label: "Ana", ...LIVE } as never)] });
+      setChatApp("link-1", { ref: REF, title: "Chess", shown: true, wide: false, view: "chat", running: { stop: () => {} } as unknown as RunningApp, stopped: { why: "unresponsive" } });
+      const { user } = renderApp(<ChatAppPanel linkId="link-1" sessionId="chat-1" contact={{ name: "Ana", named: true }} peerKey="peer" />);
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      await user.click(await screen.findByTestId("mini-app-open-again"));
+      block(true);
+      await act(async () => refuse());
+      await waitFor(() => expect(screen.queryByTestId("mini-app-open-again")).toBeNull());
+      expect(screen.queryByTestId("mini-app-open-again-error")).toBeNull();
+      block(false);
+      expect(await screen.findByTestId("mini-app-open-again")).toBeInTheDocument();
+      expect(screen.queryByTestId("mini-app-open-again-error")).toBeNull();
+    });
   });
 
   // Its line asked to open it again with no Open again there, and nothing in the panel said the contact was blocked

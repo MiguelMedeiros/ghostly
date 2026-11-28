@@ -1,4 +1,5 @@
 import { CliError } from "../errors";
+import { PROPOSE_LIMITS } from "../escrowLimits";
 import { type Command, force, here, sats } from "./shared";
 import type { OptionSpec } from "../args";
 
@@ -103,7 +104,7 @@ export const commands: Record<string, Command> = {
   "escrow fund": {
     method: "escrow.fund",
     args: ["escrow"],
-    usage: "escrow fund <escrow> [--chat <chat|group>] [--amount <sats>] [--tx-hex <hex>] [--stdin] [--fee-rate n] [--allow-shared-address] [--esplora <url>] [--owner-chat <chat>] [--auto-approve-sats n] [--approval-id <id>] [--confirm] [--wait-approval] [--timeout s]",
+    usage: "escrow fund <escrow> [--chat <chat|group>] [--amount <sats>] [--tx-hex <hex>] [--stdin] [--fee-rate n] [--max-fee <sats>] [--allow-shared-address] [--esplora <url>] [--owner-chat <chat>] [--auto-approve-sats n] [--approval-id <id>] [--confirm] [--wait-approval] [--timeout s]",
     summary: "Fund a verified 2-of-3 Taproot escrow on Signet, Mutinynet, Testnet4 or Regtest (gated by WISP 406 owner approval)",
     options: {
       chat: chatOpt,
@@ -111,6 +112,7 @@ export const commands: Record<string, Command> = {
       "tx-hex": { type: "string", description: "Pre-signed raw funding transaction hex (or pass via --stdin)" },
       stdin: { type: "boolean", description: "Read raw funding transaction hex from stdin" },
       "fee-rate": { type: "number", description: "Miner fee rate in sat/vB (>= 1)" },
+      "max-fee": { type: "number", description: "With --confirm: the miner fee the preview showed, in sats; a deposit the wallet now prices higher is not sent and is asked again" },
       "allow-shared-address": { type: "boolean", description: "Allow funding an address that previously held UTXOs" },
       esplora: esploraOpt,
       ...ownerGateOptions,
@@ -122,6 +124,7 @@ export const commands: Record<string, Command> = {
       txHex: nonEmptyFlag(options, "tx-hex", "transaction hex"),
       stdin: options.stdin === true ? true : undefined,
       feeRate: options["fee-rate"],
+      maxFee: options["max-fee"],
       allowSharedAddress: options["allow-shared-address"] === true,
       esplora: nonEmptyFlag(options, "esplora", "an Esplora URL"),
       ownerChat: nonEmptyFlag(options, "owner-chat", "an owner chat"),
@@ -236,16 +239,16 @@ export const commands: Record<string, Command> = {
   "escrow propose": {
     method: "escrow.propose",
     args: ["chat", "amount"],
-    usage: "escrow propose <chat|group> <sats> --title <text> [--id <id>] [--network mutinynet|signet|testnet4|testnet|regtest] [--collateral-type taproot-v0|taproot-csv-v1] [--seller-bond <sats>] [--min-confirmations n] [--timelock-blocks n] [--deadline-at ms] [--terms <text>] [--terms-file <path>] [--terms-hash <hex>] [--terms-file-id <id>] [--stdin] [--role buyer] [--seller <peer>] [--arbitrator <peer>] [--payout-address <addr>] [--allow-shared-address] [--esplora <url>] [--force]",
-    summary: "Propose a 3-party 2-of-3 Taproot script-path escrow as buyer (WISP 208, Testnet/Signet only) with a live status card",
+    usage: "escrow propose <group> <sats> --title <text> [--id <id>] [--network mutinynet|signet|testnet4|testnet|regtest|bitcoin] [--collateral-type taproot-v0|taproot-csv-v1] [--seller-bond <sats>] [--min-confirmations n] [--timelock-blocks n] [--deadline-at ms] [--terms <text>] [--terms-file <path>] [--terms-hash <hex>] [--terms-file-id <id>] [--stdin] [--role buyer] [--seller <peer>] [--arbitrator <peer>] [--payout-address <addr>] [--allow-shared-address] [--esplora <url>] [--force]",
+    summary: "Propose a 3-party 2-of-3 Taproot script-path escrow as buyer (WISP 208; --network bitcoin requires escrowMainnetBeta true) with a live status card",
     options: {
       title: { type: "string", description: "Contract title (1 to 140 characters)" },
       id: { type: "string", description: "Explicit esc_... contract id" },
-      network: { type: "string", description: "mutinynet (default), signet, testnet4, testnet or regtest (mainnet is refused)" },
+      network: { type: "string", description: "mutinynet (default), signet, testnet4, testnet, regtest or bitcoin (bitcoin requires settings set escrowMainnetBeta true)" },
       "collateral-type": { type: "string", choices: ["taproot-v0", "taproot-csv-v1"], description: "taproot-v0 or taproot-csv-v1" },
       "seller-bond": { type: "number", description: "Optional seller bond in test sats (default 0)" },
-      "min-confirmations": { type: "number", description: "Confirmations before funded_confirmed (default 1)" },
-      "timelock-blocks": { type: "number", description: "Relative CSV safety timelock in blocks (1 to 65535 enables taproot-csv-v1)" },
+      "min-confirmations": { type: "number", description: `Confirmations before funded_confirmed (${PROPOSE_LIMITS.minConfirmations.min} to ${PROPOSE_LIMITS.minConfirmations.max}, default 1)` },
+      "timelock-blocks": { type: "number", description: `Relative CSV safety timelock in blocks (${PROPOSE_LIMITS.timelockBlocks.min} to ${PROPOSE_LIMITS.timelockBlocks.max}: 0 keeps taproot-v0, 1 or more enables taproot-csv-v1)` },
       "deadline-at": { type: "number", description: "Advisory delivery deadline timestamp in ms" },
       terms: { type: "string", description: "Plaintext contract terms hashed into SHA-256 termsHash" },
       "terms-file": { type: "string", description: "Read plaintext contract terms from this local file" },
@@ -262,7 +265,7 @@ export const commands: Record<string, Command> = {
     },
     params: ({ options }, a) => {
       const title = nonEmptyFlag(options, "title", "a title");
-      if (!title) throw new CliError("usage", "Missing --title: ghostly escrow propose <chat|group> <sats> --title <text>");
+      if (!title) throw new CliError("usage", "Missing --title: ghostly escrow propose <group> <sats> --title <text>");
       return {
         chat: a.chat,
         amount: sats(a.amount),
