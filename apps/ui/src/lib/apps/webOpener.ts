@@ -12,7 +12,7 @@
 import { runnerFor, startApp, type AppStopReason, type AppView, type RunningApp } from "./broker";
 import { appSlot, chatApp, isNewestChoice, noteChoice, pressTurn, setChatApp, updateChatApp } from "./running";
 import { runnerPolicy } from "./runnerCheck";
-import { CHAT_CLOSED, LOCKED, lockedSince, registerRunningApp, takenDownSince, type AppOpener, type AppTakedown } from "./open";
+import { CHAT_CLOSED, chatDeletedSince, LOCKED, lockedSince, registerRunningApp, takenDownSince, type AppOpener, type AppTakedown } from "./open";
 import type { AppsPlatform, LinkedFilesHost } from "../platform";
 import { openLayer } from "../layerHistory";
 import { ownDirection } from "../ownDirection";
@@ -71,9 +71,12 @@ export function webOpener({ apps, closeLabel, stoppedLabel = (title) => title, o
     const locked = lockedSince();
     // Taken down or uninstalled while it opens: not running yet, so the read that found it stops nothing of it.
     const gone = takenDownSince();
+    // Its chat deleted, or its contact blocked, while it opens (`stopAppsIn`): it never starts there, as on Desktop.
+    const deleted = chatDeletedSince(linkId ?? null);
     // A version a store removed runs only with "Run anyway"; a revoked one never (the engine checks both again).
     const entry = await host.entry(ref, options?.runAnyway === true);
     if (locked()) throw new Error(LOCKED);
+    if (deleted()) throw new Error(CHAT_CLOSED);
     // The runner from what the person granted; its server must send that runner's policy. The runner pages are never
     // cached (sw/policy.ts): offline, or when it could not be asked, it would not load, and the person is told so. Its
     // server answering with an error of its own (a 502 while it restarts, a 429) while online is the host's trouble,
@@ -84,6 +87,7 @@ export function webOpener({ apps, closeLabel, stoppedLabel = (title) => title, o
     if (policy === null || typeof policy === "number") throw new Error("offline: the runner page could not be reached");
     if (!policy) throw new Error("runner: This server does not send the policy apps run under");
     if (locked()) throw new Error(LOCKED);
+    if (deleted()) throw new Error(CHAT_CLOSED);
     gone(ref, entry.digest, options?.runAnyway === true);
     replace?.();
 
@@ -116,7 +120,7 @@ export function webOpener({ apps, closeLabel, stoppedLabel = (title) => title, o
       let takenDown: AppTakedown | null = null;
       const runAnyway = options?.runAnyway === true;
       const unregister = registerRunningApp({
-        ref, digest: entry.digest, runAnyway,
+        ref, digest: entry.digest, runAnyway, linkId,
         takeDown: (takedown) => { takenDown = takedown; running?.stop(); },
         stop: () => running?.stop(),
       });

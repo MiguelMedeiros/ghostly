@@ -677,6 +677,16 @@ function forgetMark(): void {
   localStorage.removeItem(markKey());
 }
 
+/**
+ * An app running with a contact blocked here, or on another device: the engine drops their app frames from now on, so it
+ * would wait for them for good. It stops, as a call with them ends, whether its chat is loaded or not (a Desktop app
+ * window keeps none loaded), and an open still on its way with them never starts. At every state, not once at the
+ * block: one started with them since (from a screen shown before it) stops too.
+ */
+function stopBlockedApps(): void {
+  for (const link of engine.state?.links ?? []) if (link.blocked) stopAppsIn(link.id);
+}
+
 let started = false;
 
 export function startSessionSync(): void {
@@ -687,6 +697,7 @@ export function startSessionSync(): void {
   engine.start();
   engine.onMessages(mirrorNew);
   engine.subscribe(() => {
+    stopBlockedApps();
     void reconcile(true);
     // A list mirrored already, into a session nothing wrote since, has nothing new (reconcile mirrors the link's names).
     // One whose changes the tick still holds is mirrored when it ends, from what changed only.

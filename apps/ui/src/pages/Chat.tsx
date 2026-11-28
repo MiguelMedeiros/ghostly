@@ -608,12 +608,14 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     if (!visible || !appHere || !openRequested) return;
     const request = takeOpenRequest(appHere);
     if (!request) return;
+    // Nothing opens with a blocked contact: + → Apps says why.
+    if (chatLink?.blocked) { setShowApps(true); return; }
     void openAppInChat(request.app, appHere, request.options).catch((e: unknown) => {
       const why = appErrorText(e, t);
       if (chatAppOver(appHere)) sayAppWhy(why, request.app.title);
       else { setAppsError(why); setShowApps(true); }
     });
-  }, [visible, appHere, openRequested, t, sayAppWhy]);
+  }, [visible, appHere, openRequested, chatLink?.blocked, t, sayAppWhy]);
   /**
    * The message of mine the composer edits (WISP 400 § Edits): a paired chat's only. Only while the chat has it: deleted
    * meanwhile (from its own ⋮, or for everyone), the edit ends, its words with it, and the draft set aside comes back.
@@ -1493,7 +1495,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
       )}
 
       {showApps && appsOn && chatLink && params && (
-        <ChatAppsDialog linkId={chatLink.id} name={shownName} error={appsError} onClose={() => { setShowApps(false); setAppsError(null); }} onCovered={sayAppWhy}
+        <ChatAppsDialog linkId={chatLink.id} name={shownName} blocked={!!chatLink.blocked} error={appsError} onClose={() => { setShowApps(false); setAppsError(null); }} onCovered={sayAppWhy}
           waiting={appsComposerHint(platform?.getPeer(params.peerPubKeyB64), shownName, t)} />
       )}
       {showServices && params && (
