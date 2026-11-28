@@ -670,6 +670,7 @@
     {"id":"transport.iroh","wisp":"102","kind":"protocol","clients":["desktop"],"infra":[],"title":"Iroh native transport for paired chats (Desktop)"},
     {"id":"transport.iroh-web","wisp":"102","kind":"protocol","clients":["web","extension"],"infra":["iroh-relay"],"title":"Iroh in the browser (wasm, relay only): pairs with browsers and with the Desktop's native Iroh through an Iroh relay, same TLS binding"},
     {"id":"transport.native-pool","wisp":"100","kind":"protocol","clients":["desktop"],"infra":[],"title":"Native transport pool lifecycle (start, connect, close, stop)"},
+    {"id":"transport.pkarr-relay","wisp":"01","kind":"protocol","clients":["web","extension","desktop","cli"],"infra":["pkarr-relay"],"title":"Self-hostable Pkarr relay proxy: single-key pass-through, Batch GET/PUT, WebSocket/SSE push, Ed25519 verification, and per-IP limits"},
     {"id":"transport.preference","wisp":"100","kind":"feature","clients":["desktop"],"infra":[],"title":"Per-chat transport preference with or without fallback"},
     {"id":"transport.relayed","wisp":"100","kind":"protocol","clients":["web","extension","desktop"],"infra":[],"title":"A relay-only transport ranks after every direct one; a failed WebRTC attempt goes on to a relayed Iroh before the DHT floor; the indicator says relayed and names the relays"},
     {"id":"transport.switch","wisp":"100","kind":"protocol","clients":["web","extension","desktop"],"infra":[],"title":"Transport ranking and live switch between transports without losing the session"},
