@@ -467,6 +467,13 @@ describe("a mini-app in a chat (WISP 1200 § Per client, web)", () => {
     }
   });
 
+  it("the chat-pane flex layout lives in index.css so a beside-chat app lays out before lazy panels load", () => {
+    const css = readFileSync(join(fileURLToPath(import.meta.url), "../../..", "index.css"), "utf8");
+    const rule = /\.chat-pane\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+    expect(rule).toMatch(/display:\s*flex/);
+    expect(rule).toMatch(/container:\s*chat-pane\s*\/\s*inline-size/);
+  });
+
   it("opened with the contact's identities open, sits beside a chat with room for it, as when it opened first", async () => {
     // The chat's page at 1366 px beside the chat list: 946 px. With an app beside the chat, the identities lie over it
     // there (contact-panel.css), whichever opened first. Measured with the identities docked while the app was still
