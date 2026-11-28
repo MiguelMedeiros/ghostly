@@ -1,0 +1,573 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { createIdentity, identityFromSeedB64, sign } from "../src/identity";
+import { toBase64Url, utf8Encode } from "../src/bytes";
+import { confirmationTag, epochKeys, newEpochSecret } from "../src/groupCrypto";
+import {
+  // covers: groups.protocol.community-commits, groups.community.join, groups.community.leave, groups.community.remove
+  COMMUNITY_CHECKPOINT_TAG, COMMUNITY_LIMITS, CommunitySession, communityCheckpointHash, communityCommitHash,
+  communityGroupId, communityKeepsRoom, communityRoster, communityUntaggedHash, createCommunityCheckpoint,
+  rosterHash, signCommunity,
+  verifyCommunityChain, verifyCommunityChainFromCheckpoint, verifyCommunityChainFromCheckpointPaced,
+  verifyCommunityChainPaced, verifyCommunityCheckpoint,
+  type CommunityCheckpoint, type CommunityCommit, type CommunityFrame, type CommunityIncomingMessage, type CommunityState,
+} from "../src/groupCommunity";
+import { sortRoster, type Roster } from "../src/groupCommits";
+
+const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
+
+const limits = COMMUNITY_LIMITS as unknown as { chain: number; handovers: number };
+const savedChain = limits.chain;
+const savedHandovers = limits.handovers;
+afterEach(() => {
+  limits.chain = savedChain;
+  limits.handovers = savedHandovers;
+});
+
+const silentHooks = {
+  save: async (_state: CommunityState) => {},
+  broadcast: () => 0,
+  direct: () => {},
+  addressed: () => {},
+  message: () => {},
+  changed: () => {},
+};
+
+function makeStep(
+  g: string,
+  parent: CommunityCommit | null,
+  parentRoster: Roster | null,
+  fields: Partial<CommunityCommit> & Pick<CommunityCommit, "k" | "by">,
+  seed: Uint8Array,
+  ts = (parent?.ts ?? 0) + 1,
+): { commit: CommunityCommit; roster: Roster } {
+  const base = {
+    v: 2 as const,
+    g,
+    e: parent ? parent.e + 1 : 0,
+    p: parent ? communityCommitHash(parent) : "",
+    ts,
+    ...fields,
+  };
+  const roster = communityRoster(parentRoster, base);
+  if (!roster) throw new Error(`Invalid test commit ${fields.k} at epoch ${base.e}`);
+  const draft = { ...base, m: rosterHash(roster) } as Omit<CommunityCommit, "sig" | "c">;
+  const untagged = communityUntaggedHash(draft);
+  const tag = confirmationTag(epochKeys(newEpochSecret(), g, draft.e).confirm, untagged);
+  return { commit: signCommunity({ ...draft, c: tag }, seed), roster };
+}
+
+interface NetMember {
+  name: string;
+  session: CommunitySession;
+  saved: CommunityState;
+  messages: CommunityIncomingMessage[];
+  online: boolean;
+  seedB64: string;
+}
+
+class MiniNet {
+  readonly members = new Map<string, NetMember>();
+  private pending: Promise<unknown>[] = [];
+
+  private hooks(name: string) {
+    const deliver = (to: NetMember | undefined, frame: CommunityFrame): boolean => {
+      const me = this.members.get(name)!;
+      if (!to || !to.online || !me.online || to === me) return false;
+      this.pending.push(to.session.handle(me.session.myKey, clone(frame)));
+      return true;
+    };
+    return {
+      save: async (state: CommunityState) => { this.members.get(name)!.saved = state; },
+      broadcast: (frame: CommunityFrame) => [...this.members.values()].filter(m => deliver(m, frame)).length,
+      direct: (to: string, frame: CommunityFrame) => { deliver(this.byKey(to), frame); },
+      addressed: (to: string, frame: CommunityFrame) => { deliver(this.byKey(to), frame); },
+      message: (m: CommunityIncomingMessage) => { this.members.get(name)!.messages.push(m); },
+      changed: () => {},
+    };
+  }
+
+  byKey(key: string): NetMember | undefined {
+    for (const m of this.members.values()) if (m.session.myKey === key) return m;
+    return undefined;
+  }
+
+  create(name: string): NetMember {
+    const state = CommunitySession.create("Checkpointed Town");
+    const m: NetMember = { name, session: null as unknown as CommunitySession, saved: state, messages: [], online: true, seedB64: state.seedB64 };
+    this.members.set(name, m);
+    m.session = new CommunitySession(state, this.hooks(name));
+    return m;
+  }
+
+  async admit(by: NetMember, name: string): Promise<NetMember> {
+    const seedB64 = createIdentity().seedB64;
+    const key = identityFromSeedB64(seedB64).pubKeyZ32;
+    const frames = await by.session.admit(key);
+    await this.settle();
+    const joined = CommunitySession.join(
+      { g: by.session.id, host: by.session.entryKey },
+      clone(frames.slice(0, -1)),
+      clone(frames[frames.length - 1]),
+      seedB64,
+    );
+    if ("error" in joined) throw new Error(joined.error);
+    const m: NetMember = { name, session: null as unknown as CommunitySession, saved: joined.state, messages: [], online: true, seedB64 };
+    this.members.set(name, m);
+    m.session = new CommunitySession(joined.state, this.hooks(name));
+    return m;
+  }
+
+  async settle(): Promise<void> {
+    for (let i = 0; i < 200; i++) {
+      const batch = this.pending.splice(0);
+      if (!batch.length) break;
+      await Promise.all(batch);
+    }
+  }
+}
+
+describe("WISP 903 signed epoch checkpoints", () => {
+  it("creates, hashes and verifies checkpoints from genesis and across chained checkpoints", () => {
+    const alice = createIdentity(), bob = createIdentity(), carol = createIdentity(), entry1 = createIdentity(), entry2 = createIdentity();
+    const nonce = toBase64Url(new Uint8Array(16).fill(11));
+    const g = communityGroupId(alice.pubKeyZ32, nonce);
+
+    const c0 = makeStep(g, null, null, { k: "create", by: alice.pubKeyZ32, x: entry1.pubKeyZ32, n: nonce }, alice.seed, 100);
+    const cp0Res = createCommunityCheckpoint({ commits: [c0.commit], adminSeed: alice.seed, ts: 105 });
+    if ("error" in cp0Res) throw new Error(cp0Res.error);
+    expect(cp0Res.checkpoint.e).toBe(0);
+    expect(cp0Res.checkpoint.prev).toBeUndefined();
+    expect(verifyCommunityCheckpoint(clone(cp0Res.checkpoint), g)).toEqual({ checkpoint: cp0Res.checkpoint });
+
+    const c1 = makeStep(g, c0.commit, c0.roster, { k: "add", by: alice.pubKeyZ32, s: bob.pubKeyZ32 }, alice.seed, 200);
+    const c2 = makeStep(g, c1.commit, c1.roster, { k: "add", by: bob.pubKeyZ32, s: carol.pubKeyZ32 }, bob.seed, 300);
+    const c3 = makeStep(g, c2.commit, c2.roster, { k: "role", by: alice.pubKeyZ32, s: bob.pubKeyZ32 }, alice.seed, 400);
+    const c4 = makeStep(g, c3.commit, c3.roster, { k: "link", by: bob.pubKeyZ32, x: entry2.pubKeyZ32 }, bob.seed, 500);
+
+    const cp1Res = createCommunityCheckpoint({ commits: [c0.commit, c1.commit, c2.commit, c3.commit], adminSeed: bob.seed, ts: 450 });
+    if ("error" in cp1Res) throw new Error(cp1Res.error);
+    expect(cp1Res.checkpoint.admin).toBe(bob.pubKeyZ32);
+    expect(cp1Res.checkpoint.handovers).toHaveLength(1);
+    expect(cp1Res.checkpoint.x).toBe(entry1.pubKeyZ32);
+
+    const cp2Res = createCommunityCheckpoint({
+      commits: [c4.commit],
+      adminSeed: bob.seed,
+      prevCheckpoint: cp1Res.checkpoint,
+      ts: 550,
+    });
+    if ("error" in cp2Res) throw new Error(cp2Res.error);
+    expect(cp2Res.checkpoint.e).toBe(4);
+    expect(cp2Res.checkpoint.x).toBe(entry2.pubKeyZ32);
+    expect(cp2Res.checkpoint.prev).toBe(communityCheckpointHash(cp1Res.checkpoint));
+    expect(verifyCommunityCheckpoint(clone(cp2Res.checkpoint), g, { prevCheckpoint: cp1Res.checkpoint }))
+      .toEqual({ checkpoint: cp2Res.checkpoint });
+  });
+
+  it("verifies a checkpointed chain past epoch 3,200 in under 50 ms (sync and paced)", async () => {
+    const alice = createIdentity(), bob = createIdentity(), carol = createIdentity(), entry = createIdentity();
+    const nonce = toBase64Url(new Uint8Array(16).fill(3));
+    const g = communityGroupId(alice.pubKeyZ32, nonce);
+
+    // Phase 1: epochs 0..1100 (create + add bob + add carol + role alice->bob + rotations/adds/leaves).
+    const phase1: CommunityCommit[] = [];
+    let step = makeStep(g, null, null, { k: "create", by: alice.pubKeyZ32, x: entry.pubKeyZ32, n: nonce }, alice.seed, 1);
+    phase1.push(step.commit);
+    step = makeStep(g, step.commit, step.roster, { k: "add", by: alice.pubKeyZ32, s: bob.pubKeyZ32 }, alice.seed);
+    phase1.push(step.commit);
+    step = makeStep(g, step.commit, step.roster, { k: "add", by: alice.pubKeyZ32, s: carol.pubKeyZ32 }, alice.seed);
+    phase1.push(step.commit);
+    step = makeStep(g, step.commit, step.roster, { k: "role", by: alice.pubKeyZ32, s: bob.pubKeyZ32 }, alice.seed);
+    phase1.push(step.commit);
+    while (step.commit.e < 1100) {
+      step = makeStep(g, step.commit, step.roster, { k: "rotate", by: bob.pubKeyZ32 }, bob.seed);
+      phase1.push(step.commit);
+    }
+    const cp1100 = createCommunityCheckpoint({ commits: phase1, adminSeed: bob.seed, ts: 2_000 });
+    if ("error" in cp1100) throw new Error(cp1100.error);
+
+    // Phase 2: epochs 1101..2200, including handover bob -> carol.
+    const phase2: CommunityCommit[] = [];
+    step = makeStep(g, step.commit, step.roster, { k: "role", by: bob.pubKeyZ32, s: carol.pubKeyZ32 }, bob.seed);
+    phase2.push(step.commit);
+    while (step.commit.e < 2200) {
+      step = makeStep(g, step.commit, step.roster, { k: "rotate", by: carol.pubKeyZ32 }, carol.seed);
+      phase2.push(step.commit);
+    }
+    const cp2200 = createCommunityCheckpoint({
+      commits: phase2,
+      adminSeed: carol.seed,
+      prevCheckpoint: cp1100.checkpoint,
+      ts: 4_000,
+    });
+    if ("error" in cp2200) throw new Error(cp2200.error);
+
+    // Phase 3: epochs 2201..3200 compacted into cp3200, plus a 10-commit tail up to epoch 3210.
+    const phase3: CommunityCommit[] = [];
+    while (step.commit.e < 3200) {
+      step = makeStep(g, step.commit, step.roster, { k: "rotate", by: carol.pubKeyZ32 }, carol.seed);
+      phase3.push(step.commit);
+    }
+    const cp3200 = createCommunityCheckpoint({
+      commits: phase3,
+      adminSeed: carol.seed,
+      prevCheckpoint: cp2200.checkpoint,
+      ts: 6_000,
+    });
+    if ("error" in cp3200) throw new Error(cp3200.error);
+
+    const tail: CommunityCommit[] = [];
+    const dave = createIdentity();
+    step = makeStep(g, step.commit, step.roster, { k: "add", by: carol.pubKeyZ32, s: dave.pubKeyZ32 }, carol.seed);
+    tail.push(step.commit);
+    while (step.commit.e < 3210) {
+      step = makeStep(g, step.commit, step.roster, { k: "rotate", by: carol.pubKeyZ32 }, carol.seed);
+      tail.push(step.commit);
+    }
+
+    const rawCp = clone(cp3200.checkpoint);
+    const rawTail = clone(tail);
+    const t0 = performance.now();
+    const verified = verifyCommunityChainFromCheckpoint(rawCp, rawTail, g);
+    const elapsedMs = performance.now() - t0;
+
+    if ("error" in verified) throw new Error(verified.error);
+    expect(verified.checkpoint.e).toBe(3200);
+    expect(verified.chain).toHaveLength(10);
+    expect(verified.chain[verified.chain.length - 1].e).toBe(3210);
+    expect(verified.roster).toEqual(step.roster);
+    expect(verified.entry).toBe(entry.pubKeyZ32);
+    expect(elapsedMs).toBeLessThan(50);
+
+    const paced = await verifyCommunityChainFromCheckpointPaced(clone(cp3200.checkpoint), clone(tail), g);
+    expect(paced).toEqual(verified);
+  });
+
+  it("rejects non-admin signatures, forged handovers and wrong domain tags", () => {
+    const alice = createIdentity(), bob = createIdentity(), mallory = createIdentity(), entry = createIdentity();
+    const nonce = toBase64Url(new Uint8Array(16).fill(5));
+    const g = communityGroupId(alice.pubKeyZ32, nonce);
+
+    const c0 = makeStep(g, null, null, { k: "create", by: alice.pubKeyZ32, x: entry.pubKeyZ32, n: nonce }, alice.seed);
+    const c1 = makeStep(g, c0.commit, c0.roster, { k: "add", by: alice.pubKeyZ32, s: bob.pubKeyZ32 }, alice.seed);
+
+    // Non-admin member cannot create a checkpoint through the helper.
+    expect(createCommunityCheckpoint({ commits: [c0.commit, c1.commit], adminSeed: bob.seed }))
+      .toEqual({ error: "Only the current admin can sign a checkpoint" });
+
+    const honest = createCommunityCheckpoint({ commits: [c0.commit, c1.commit], adminSeed: alice.seed, ts: 500 });
+    if ("error" in honest) throw new Error(honest.error);
+
+    // 1. Bob re-signs Alice's checkpoint with Bob's own seed while keeping admin = Alice.
+    const bobSigned = {
+      ...clone(honest.checkpoint),
+      sig: toBase64Url(sign(utf8Encode("forged"), bob.seed)),
+    };
+    expect(verifyCommunityCheckpoint(bobSigned, g)).toEqual({ error: "Checkpoint signature is invalid" });
+
+    // 2. Bob rewrites roster + admin to make himself admin without a role delegation from Alice.
+    const selfPromotedRoster: Roster = sortRoster([[alice.pubKeyZ32, "member"], [bob.pubKeyZ32, "admin"]]);
+    const selfPromotedR = rosterHash(selfPromotedRoster);
+    const fakeCommit = makeStep(g, c0.commit, [[bob.pubKeyZ32, "admin"], [alice.pubKeyZ32, "member"]].sort((a, b) => a[0] < b[0] ? -1 : 1) as Roster, { k: "rotate", by: bob.pubKeyZ32 }, bob.seed).commit;
+    const fakeDraft = {
+      ...clone(honest.checkpoint),
+      h: communityCommitHash(fakeCommit),
+      r: selfPromotedR,
+      roster: selfPromotedRoster,
+      admin: bob.pubKeyZ32,
+      commit: fakeCommit,
+    };
+    const tupleBytes = utf8Encode(JSON.stringify([
+      COMMUNITY_CHECKPOINT_TAG, 2, fakeDraft.g, fakeDraft.e, fakeDraft.h, fakeDraft.r, fakeDraft.roster,
+      fakeDraft.x, fakeDraft.admin, communityCommitHash(fakeDraft.genesis), [],
+      fakeDraft.roster.map(([k]) => [k, fakeDraft.admitted[k] ?? ""]), "", fakeDraft.ts,
+    ]));
+    const selfPromoted: CommunityCheckpoint = { ...fakeDraft, sig: toBase64Url(sign(tupleBytes, bob.seed)) };
+    expect(verifyCommunityCheckpoint(selfPromoted, g))
+      .toEqual({ error: "Checkpoint signer is not authorized by handover chain" });
+
+    // 3. Bob includes a fake handover signed by Mallory instead of Alice.
+    const fakeRole = makeStep(g, c0.commit, sortRoster([[mallory.pubKeyZ32, "admin"], [bob.pubKeyZ32, "member"]]), { k: "role", by: mallory.pubKeyZ32, s: bob.pubKeyZ32 }, mallory.seed).commit;
+    const withFakeHandover = { ...clone(selfPromoted), commit: fakeRole, h: communityCommitHash(fakeRole), r: fakeRole.m, handovers: [fakeRole] };
+    expect(verifyCommunityCheckpoint(withFakeHandover, g)).toHaveProperty("error");
+
+    // 4. Domain separator mismatch: admin signature over a different tag is rejected.
+    const wrongDomainBytes = utf8Encode(JSON.stringify([
+      "ghostly-group/2 msg", 2, honest.checkpoint.g, honest.checkpoint.e, honest.checkpoint.h,
+      honest.checkpoint.r, honest.checkpoint.roster, honest.checkpoint.x, honest.checkpoint.admin,
+      communityCommitHash(honest.checkpoint.genesis), [],
+      honest.checkpoint.roster.map(([k]) => [k, honest.checkpoint.admitted[k]]), "", honest.checkpoint.ts,
+    ]));
+    const wrongDomain = { ...clone(honest.checkpoint), sig: toBase64Url(sign(wrongDomainBytes, alice.seed)) };
+    expect(verifyCommunityCheckpoint(wrongDomain, g)).toEqual({ error: "Checkpoint signature is invalid" });
+  });
+
+  it("rejects forged genesis roots, cross-group replay, tampered rosters and tail discontinuities", () => {
+    const alice = createIdentity(), bob = createIdentity(), carol = createIdentity(), entry = createIdentity();
+    const g1 = communityGroupId(alice.pubKeyZ32, toBase64Url(new Uint8Array(16).fill(1)));
+    const g2Nonce = toBase64Url(new Uint8Array(16).fill(2));
+    const g2 = communityGroupId(alice.pubKeyZ32, g2Nonce);
+
+    const c0 = makeStep(g1, null, null, { k: "create", by: alice.pubKeyZ32, x: entry.pubKeyZ32, n: toBase64Url(new Uint8Array(16).fill(1)) }, alice.seed);
+    const c1 = makeStep(g1, c0.commit, c0.roster, { k: "add", by: alice.pubKeyZ32, s: bob.pubKeyZ32 }, alice.seed);
+    const c2 = makeStep(g1, c1.commit, c1.roster, { k: "add", by: alice.pubKeyZ32, s: carol.pubKeyZ32 }, alice.seed);
+
+    const cpRes = createCommunityCheckpoint({ commits: [c0.commit, c1.commit], adminSeed: alice.seed, ts: 300 });
+    if ("error" in cpRes) throw new Error(cpRes.error);
+    const cp = cpRes.checkpoint;
+
+    // Cross-group replay rejected.
+    expect(verifyCommunityCheckpoint(clone(cp), g2)).toEqual({ error: "Checkpoint for another group" });
+    expect(verifyCommunityChainFromCheckpoint(clone(cp), [clone(c2.commit)], g2))
+      .toEqual({ error: "Checkpoint for another group" });
+
+    // Current admin tries to swap in a different genesis commit for `g1`.
+    const otherGenesis = makeStep(g2, null, null, { k: "create", by: alice.pubKeyZ32, x: entry.pubKeyZ32, n: g2Nonce }, alice.seed).commit;
+    expect(verifyCommunityCheckpoint({ ...clone(cp), genesis: otherGenesis }, g1))
+      .toEqual({ error: "Commit for another group" });
+    const spoofedGenesis = signCommunity({ ...otherGenesis, g: g1 }, alice.seed);
+    expect(verifyCommunityCheckpoint({ ...clone(cp), genesis: spoofedGenesis }, g1))
+      .toEqual({ error: "The group id is not this genesis's" });
+
+    // Tampered roster (added member, removed member, altered role, unsorted roster) rejected.
+    const addedMember = {
+      ...clone(cp),
+      roster: sortRoster([...cp.roster, [carol.pubKeyZ32, "member"]]),
+      admitted: { ...cp.admitted, [carol.pubKeyZ32]: cp.h },
+    };
+    expect(verifyCommunityCheckpoint(addedMember, g1)).toEqual({ error: "Checkpoint roster hash does not match" });
+
+    const removedMember = {
+      ...clone(cp),
+      roster: [[alice.pubKeyZ32, "admin"]],
+      admitted: { [alice.pubKeyZ32]: cp.admitted[alice.pubKeyZ32] },
+    };
+    expect(verifyCommunityCheckpoint(removedMember, g1)).toEqual({ error: "Checkpoint roster hash does not match" });
+
+    const twoAdmins = {
+      ...clone(cp),
+      roster: sortRoster([[alice.pubKeyZ32, "admin"], [bob.pubKeyZ32, "admin"]]),
+    };
+    expect(verifyCommunityCheckpoint(twoAdmins, g1)).toEqual({ error: "Malformed community checkpoint" });
+
+    const unsorted = { ...clone(cp), roster: [...cp.roster].reverse() };
+    if (cp.roster.length > 1) {
+      expect(verifyCommunityCheckpoint(unsorted, g1)).toEqual({ error: "Malformed community checkpoint" });
+    }
+
+    // Discontinuity and wrong parent between checkpoint and first tail commit rejected.
+    const c3 = makeStep(g1, c2.commit, c2.roster, { k: "rotate", by: alice.pubKeyZ32 }, alice.seed);
+    expect(verifyCommunityChainFromCheckpoint(clone(cp), [clone(c3.commit)], g1))
+      .toEqual({ error: "Commit out of sequence" });
+    expect(verifyCommunityChainFromCheckpoint(clone(cp), [clone(c1.commit)], g1))
+      .toEqual({ error: "Commit out of sequence" });
+
+    const altC1 = makeStep(g1, c0.commit, c0.roster, { k: "rotate", by: alice.pubKeyZ32 }, alice.seed);
+    const wrongParentTail = makeStep(g1, altC1.commit, altC1.roster, { k: "add", by: alice.pubKeyZ32, s: carol.pubKeyZ32 }, alice.seed);
+    expect(verifyCommunityChainFromCheckpoint(clone(cp), [clone(wrongParentTail.commit)], g1))
+      .toEqual({ error: "Commit does not follow its parent" });
+  });
+
+  it("rejects former-admin checkpoints after handover (both rollback and higher-epoch forks, including ping-pong handovers)", async () => {
+    const net = new MiniNet();
+    const alice = net.create("alice");
+    const bob = await net.admit(alice, "bob");
+    const carol = await net.admit(alice, "carol");
+
+    // Snapshot Alice's state BEFORE she hands over admin to Bob.
+    const aliceBeforeHandover = new CommunitySession(clone(alice.session.state), silentHooks);
+    const preHandoverCp = aliceBeforeHandover.createCheckpoint();
+    if ("error" in preHandoverCp) throw new Error(preHandoverCp.error);
+
+    // Alice transfers admin to Bob, then Bob transfers back to Alice, then Alice transfers to Bob again.
+    await alice.session.transferAdmin(bob.session.myKey);
+    await net.settle();
+    await bob.session.transferAdmin(alice.session.myKey);
+    await net.settle();
+    const aliceMidState = clone(alice.session.state);
+    await alice.session.transferAdmin(bob.session.myKey);
+    await net.settle();
+    await bob.session.rotate();
+    await net.settle();
+
+    expect(carol.session.admin).toBe(bob.session.myKey);
+    const knownEpoch = carol.session.epoch;
+
+    // 1. Rollback: Alice presents her pre-handover checkpoint (`e < carol.epoch`) -> rejected.
+    expect(carol.session.verifyCheckpointAdvance(clone(preHandoverCp.checkpoint), []))
+      .toEqual({ error: "Checkpoint rolls back a newer epoch" });
+
+    // 2. High-epoch fork from before the first handover: Alice advances `aliceBeforeHandover` way past Carol's epoch
+    // (`e > knownEpoch`) where Alice never handed over to Bob, and signs a checkpoint at that higher epoch!
+    for (let i = 0; i < knownEpoch + 20; i++) await aliceBeforeHandover.rotate();
+    expect(aliceBeforeHandover.epoch).toBeGreaterThan(knownEpoch);
+    const evilForkCp = aliceBeforeHandover.createCheckpoint();
+    if ("error" in evilForkCp) throw new Error(evilForkCp.error);
+    // Standalone it looks self-consistent from genesis, but Carol knows Bob became admin at `knownEpoch`!
+    expect(verifyCommunityCheckpoint(clone(evilForkCp.checkpoint), alice.session.id)).toHaveProperty("checkpoint");
+    expect(carol.session.verifyCheckpointAdvance(clone(evilForkCp.checkpoint), []))
+      .toEqual({ error: "Checkpoint drops a known admin handover" });
+
+    // 3. Ping-pong replay: Alice branches from `aliceMidState` (which includes `Alice -> Bob -> Alice`, before the
+    // final `Alice -> Bob`), inflates epochs above `knownEpoch`, and signs a checkpoint using Bob's earlier `Bob -> Alice`!
+    const aliceMid = new CommunitySession(aliceMidState, silentHooks);
+    for (let i = 0; i < 20; i++) await aliceMid.rotate();
+    expect(aliceMid.epoch).toBeGreaterThan(knownEpoch);
+    const evilPingPongCp = aliceMid.createCheckpoint();
+    if ("error" in evilPingPongCp) throw new Error(evilPingPongCp.error);
+    expect(carol.session.verifyCheckpointAdvance(clone(evilPingPongCp.checkpoint), []))
+      .toEqual({ error: "Checkpoint drops a known admin handover" });
+
+    // 4. Genuine checkpoint signed by the real current admin (Bob) at a higher epoch succeeds on Carol!
+    await bob.session.rotate();
+    await net.settle();
+    // Advance Bob alone by one more commit and checkpoint.
+    carol.online = false;
+    await bob.session.rotate();
+    const bobHonestCp = bob.session.createCheckpoint();
+    if ("error" in bobHonestCp) throw new Error(bobHonestCp.error);
+    const validAdvance = carol.session.verifyCheckpointAdvance(clone(bobHonestCp.checkpoint), []);
+    expect(validAdvance).toHaveProperty("checkpoint");
+  });
+
+  it("lifts the 2,048-commit ceiling in CommunitySession via compaction, preserves keepsRoom, joins newcomers and blocks ls replay", async () => {
+    limits.chain = 22;
+    const net = new MiniNet();
+    const alice = net.create("alice");
+    const bob = await net.admit(alice, "bob");
+    const carol = await net.admit(alice, "carol");
+
+    // Bob leaves (exposing Bob's bare `ls` and first `ls3` on the chain), then re-joins before compaction!
+    const firstLeaveFrame = await bob.session.leave();
+    expect(firstLeaveFrame).not.toBeNull();
+    expect(await alice.session.commitPendingLeaves()).toBe(1);
+    await net.settle();
+
+    const bobRejoinFrames = await alice.session.admit(identityFromSeedB64(bob.seedB64).pubKeyZ32);
+    await net.settle();
+    const bobRejoined = CommunitySession.join(
+      { g: alice.session.id, host: alice.session.entryKey },
+      clone(bobRejoinFrames.slice(0, -1)),
+      clone(bobRejoinFrames[bobRejoinFrames.length - 1]),
+      bob.seedB64,
+    );
+    if ("error" in bobRejoined) throw new Error(bobRejoined.error);
+    bob.saved = bobRejoined.state;
+    bob.session = new CommunitySession(bobRejoined.state, {
+      ...silentHooks,
+      broadcast: frame => {
+        for (const m of net.members.values()) if (m !== bob && m.online) void m.session.handle(bob.session.myKey, clone(frame));
+        return 2;
+      },
+    });
+
+    // Advance until uncompacted `keepsRoom` fills (`chain = 22`, 3 members -> `2 * 2 = 4` reserved, stops after epoch 17).
+    while (communityKeepsRoom(alice.session.epoch + 1, alice.session.roster)) {
+      await alice.session.rotate();
+      await net.settle();
+    }
+    await expect(alice.session.rotate()).rejects.toThrow(/membership history limit/);
+
+    // Compact Alice, Bob and Carol at the current tip, then push well past epoch 55 (more than 2.5x `limits.chain`!).
+    for (let round = 0; round < 4; round++) {
+      const cpRes = alice.session.createCheckpoint();
+      if ("error" in cpRes) throw new Error(cpRes.error);
+      for (const m of [alice, bob, carol]) {
+        const applied = await m.session.applyCheckpoint(clone(cpRes.checkpoint));
+        expect(applied).toEqual({ checkpoint: cpRes.checkpoint });
+      }
+      for (let step = 0; step < 12; step++) {
+        await alice.session.rotate();
+        await net.settle();
+      }
+    }
+    expect(alice.session.epoch).toBeGreaterThan(55);
+    expect(alice.session.state.chain.length).toBeLessThanOrEqual(limits.chain);
+
+    // Replay attack: someone replays Bob's stale pre-checkpoint `ls` (both without `ls3` and with first admission's `ls3`)!
+    const staleBareOnly = { t: "group-leave" as const, v: 2 as const, g: alice.session.id, s: bob.session.myKey, ls: firstLeaveFrame!.ls };
+    expect(await alice.session.handle(carol.session.myKey, staleBareOnly)).toBe(false);
+    expect(await alice.session.handle(carol.session.myKey, clone(firstLeaveFrame!))).toBe(false);
+    expect(alice.session.roster.some(([k]) => k === bob.session.myKey)).toBe(true);
+
+    // A brand-new joiner Dave joins the compacted community at epoch > 55 and exchanges messages!
+    const dave = await net.admit(alice, "dave");
+    expect(dave.session.state.checkpoint?.e).toBe(alice.session.state.checkpoint?.e);
+    expect(dave.session.epoch).toBe(alice.session.epoch);
+    const sent = await dave.session.sendText("hello past ceiling", "Dave");
+    expect(sent).toHaveProperty("id");
+    await net.settle();
+    expect(alice.messages.map(m => m.text)).toContain("hello past ceiling");
+
+    // Honest Bob leaves from compacted state: signs `ls3` against `checkpoint.admitted[bob]` and succeeds!
+    const honestLeave = await bob.session.leave();
+    expect(honestLeave?.ls3).toBeDefined();
+    await alice.session.handle(bob.session.myKey, clone(honestLeave!));
+    expect(await alice.session.commitPendingLeaves()).toBe(1);
+    await net.settle();
+    expect(alice.session.roster.some(([k]) => k === bob.session.myKey)).toBe(false);
+
+    // Metadata rename and `joinPaced` work cleanly on the compacted high-epoch chain too.
+    await alice.session.rename("Town 2.0");
+    await net.settle();
+    expect(dave.session.name).toBe("Town 2.0");
+    const erinSeed = createIdentity().seedB64;
+    const erinFrames = await alice.session.admit(identityFromSeedB64(erinSeed).pubKeyZ32);
+    const erinJoined = await CommunitySession.joinPaced(
+      { g: alice.session.id, host: alice.session.entryKey },
+      clone(erinFrames.slice(0, -1)),
+      clone(erinFrames[erinFrames.length - 1]),
+      erinSeed,
+    );
+    expect("state" in erinJoined && erinJoined.state.checkpoint?.e).toBe(alice.session.state.checkpoint?.e);
+
+    // Oversized tail (`> COMMUNITY_LIMITS.chain`) is rejected.
+    const curCp = alice.session.state.checkpoint!;
+    const fakeOversizedTail = Array.from({ length: limits.chain + 1 }, () => alice.session.top);
+    expect(verifyCommunityChainFromCheckpoint(clone(curCp), fakeOversizedTail, alice.session.id))
+      .toEqual({ error: "Membership chain too long" });
+  });
+
+  it("compacts handover cycles when role transfers exceed COMMUNITY_LIMITS.handovers while keeping recent handovers intact", () => {
+    limits.handovers = 8;
+    const alice = createIdentity(), bob = createIdentity(), carol = createIdentity(), entry = createIdentity();
+    const nonce = toBase64Url(new Uint8Array(16).fill(9));
+    const g = communityGroupId(alice.pubKeyZ32, nonce);
+
+    const commits: CommunityCommit[] = [];
+    let step = makeStep(g, null, null, { k: "create", by: alice.pubKeyZ32, x: entry.pubKeyZ32, n: nonce }, alice.seed);
+    commits.push(step.commit);
+    step = makeStep(g, step.commit, step.roster, { k: "add", by: alice.pubKeyZ32, s: bob.pubKeyZ32 }, alice.seed);
+    commits.push(step.commit);
+    step = makeStep(g, step.commit, step.roster, { k: "add", by: alice.pubKeyZ32, s: carol.pubKeyZ32 }, alice.seed);
+    commits.push(step.commit);
+
+    // 14 back-and-forth role transfers (exceeding `limits.handovers = 8`), ending with Carol.
+    for (let i = 0; i < 6; i++) {
+      step = makeStep(g, step.commit, step.roster, { k: "role", by: alice.pubKeyZ32, s: bob.pubKeyZ32 }, alice.seed);
+      commits.push(step.commit);
+      step = makeStep(g, step.commit, step.roster, { k: "role", by: bob.pubKeyZ32, s: alice.pubKeyZ32 }, bob.seed);
+      commits.push(step.commit);
+    }
+    step = makeStep(g, step.commit, step.roster, { k: "role", by: alice.pubKeyZ32, s: carol.pubKeyZ32 }, alice.seed);
+    commits.push(step.commit);
+
+    const cpRes = createCommunityCheckpoint({ commits, adminSeed: carol.seed, ts: 9_000 });
+    if ("error" in cpRes) throw new Error(cpRes.error);
+    expect(cpRes.checkpoint.handovers.length).toBeLessThanOrEqual(8);
+    expect(cpRes.checkpoint.admin).toBe(carol.pubKeyZ32);
+    expect(verifyCommunityCheckpoint(clone(cpRes.checkpoint), g)).toEqual({ checkpoint: cpRes.checkpoint });
+  });
+
+  it("preserves 100% backward compatibility with uncheckpointed chains", async () => {
+    const alice = createIdentity(), bob = createIdentity(), entry = createIdentity();
+    const nonce = toBase64Url(new Uint8Array(16).fill(12));
+    const g = communityGroupId(alice.pubKeyZ32, nonce);
+    const c0 = makeStep(g, null, null, { k: "create", by: alice.pubKeyZ32, x: entry.pubKeyZ32, n: nonce }, alice.seed);
+    const c1 = makeStep(g, c0.commit, c0.roster, { k: "add", by: alice.pubKeyZ32, s: bob.pubKeyZ32 }, alice.seed);
+    const syncRes = verifyCommunityChain(clone([c0.commit, c1.commit]), g);
+    const pacedRes = await verifyCommunityChainPaced(clone([c0.commit, c1.commit]), g);
+    expect(syncRes).toEqual(pacedRes);
+    expect("chain" in syncRes && syncRes.chain).toHaveLength(2);
+  });
+});
