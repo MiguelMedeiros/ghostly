@@ -1,3 +1,4 @@
+// covers: calls.group.room, calls.group.screen, calls.group.moderation
 import "fake-indexeddb/auto";
 import { act, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
