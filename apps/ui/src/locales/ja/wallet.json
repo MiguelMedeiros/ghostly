@@ -367,6 +367,7 @@
     "kindChat": "{{kind}} · チャット",
     "leave": "脱退",
     "leaveHint": "残高がなく、進行中の支払いがないときのみ",
+    "left": "{{name}} から退出しました。",
     "line": "{{name}} · {{network}}",
     "lineTest": "{{name}} · {{network}} · テスト用コイン、価値なし",
     "lnHint": "Lightning カードでこのフェデレーション経由で支払い・受け取りをする",

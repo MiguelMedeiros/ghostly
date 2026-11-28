@@ -321,6 +321,28 @@ export function MessageInput({
     if (!locked && (!active || active === document.body)) (touchOnly() ? plusRef : textareaRef).current?.focus({ preventScroll: true });
   });
 
+  // Send pressed from the keyboard (a click never takes the focus from the field): the field empties, so the mic takes
+  // Send's place, or Send is disabled where nothing records, and the focus fell to the page. It goes back to the field;
+  // one disabled for the send gets it once it is enabled again. On a touch screen the field would bring up the
+  // keyboard: the +. A send refused with its words kept leaves Send as it was, with the focus.
+  const sendButtonRef = useRef<HTMLButtonElement | null>(null);
+  const sendHadFocus = useRef(false);
+  const sendRef = useCallback((button: HTMLButtonElement) => {
+    sendButtonRef.current = button;
+    return () => { sendHadFocus.current = document.activeElement === button; sendButtonRef.current = null; };
+  }, []);
+  useLayoutEffect(() => {
+    const gone = sendHadFocus.current;
+    sendHadFocus.current = false;
+    const active = document.activeElement, send = sendButtonRef.current;
+    const lost = gone ? !active || active === document.body || !active.isConnected : !!send && active === send && send.disabled;
+    if (!lost || locked) return;
+    const input = textareaRef.current;
+    if (touchOnly()) plusRef.current?.focus({ preventScroll: true });
+    else if (input?.disabled) focusedWhenDisabled.current = true;
+    else input?.focus({ preventScroll: true });
+  });
+
   // Answering a message: the words go in the field at once, as in WhatsApp.
   const replyKey = reply?.key;
   useEffect(() => {
@@ -1156,7 +1178,7 @@ export function MessageInput({
       </span>
       {toastAction && (
         <button type="button" data-testid="composer-toast-action" onClick={() => { toastAction.run(); hideToast(); }}
-          className="-my-1.5 min-h-8 max-md:min-h-[44px] shrink-0 cursor-pointer border-none bg-transparent px-1 py-0 text-[13px] font-medium text-accent hover:underline">
+          className="-my-1.5 min-h-8 touch:min-h-[44px] shrink-0 cursor-pointer border-none bg-transparent px-1 py-0 text-[13px] font-medium text-accent hover:underline">
           {toastAction.label}
         </button>
       )}
@@ -1200,7 +1222,7 @@ export function MessageInput({
       )}
       {shownConverting && (
         <button ref={cancelRef} type="button" data-testid="video-convert-cancel" onClick={() => cancelConverting(filesId, shown)}
-          className="min-h-6 max-md:min-h-[44px] shrink-0 cursor-pointer border-none bg-transparent px-1 py-0 text-[13px] font-medium text-accent hover:underline">
+          className="min-h-6 touch:min-h-[44px] shrink-0 cursor-pointer border-none bg-transparent px-1 py-0 text-[13px] font-medium text-accent hover:underline">
           {t("common.cancel")}
         </button>
       )}
@@ -1229,7 +1251,7 @@ export function MessageInput({
         onChoose={(code) => guardThen(() => void drafting.translateInto(code, text, picker.compose(text)))} onAgain={translateAgain}
         onSendTranslation={() => void sendTranslation()} onSendOriginal={() => void handleSubmit()}
         onCancel={() => { drafting.close(); textareaRef.current?.focus({ preventScroll: true }); }} />}
-      {linkPreview.draft && <LinkPreviewDraftCard draft={linkPreview.draft} onRemove={linkPreview.remove} />}
+      {linkPreview.draft && <LinkPreviewDraftCard draft={linkPreview.draft} onRemove={() => { linkPreview.remove(); textareaRef.current?.focus({ preventScroll: true }); }} />}
       <div className="composer-row flex items-end gap-2 relative">
         {/* One rounded field: the +, the emoji/GIF panel's smiley and the message. */}
         <div ref={fieldRef} className="composer-field" data-disabled={disabled || undefined}>
@@ -1302,6 +1324,7 @@ export function MessageInput({
             onRecordingChange={(taking) => onTyping?.(taking, "recording")}
           />
         ) : <button
+          ref={sendRef}
           aria-label={sendsTranslated && translation?.language ? t("composer.translate.sendTranslated", { language: languageName(translation.language, language) }) : t("composer.sendMessage")}
           // The field keeps the focus: a tap on Send would take it (and on a phone close the keyboard) mid-conversation.
           onMouseDown={(e) => e.preventDefault()}

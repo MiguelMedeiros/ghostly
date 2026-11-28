@@ -16,6 +16,7 @@ import { CHAT_CLOSED, chatDeletedSince, LOCKED, lockedSince, registerRunningApp,
 import type { AppsPlatform, LinkedFilesHost } from "../platform";
 import { openLayer } from "../layerHistory";
 import { ownDirection } from "../ownDirection";
+import { onCallWindowShown } from "../serviceWindows";
 
 export interface WebOpenerOptions {
   apps: () => AppsPlatform | null | undefined;
@@ -206,11 +207,15 @@ export function webOpener({ apps, closeLabel, stoppedLabel = (title) => title, o
     // Back (Android's back gesture) closes it, as it does every dialog and sheet: without an entry of its own, Back moved
     // the page under it to the one before, the app stayed on top, and Close then left the focus nowhere.
     const closed = openLayer(() => end());
+    // A call that rings or starts is drawn in the shell this layer made inert, under it: the app closes for it, as a
+    // contact's shared app does, or the call could be neither seen nor answered.
+    const madeWay = onCallWindowShown(() => end());
 
     /** Its stopped layer, registered until it goes as a running app is (`onStop` below). */
     let release = () => {};
     const dismiss = () => {
       release();
+      madeWay();
       closed();
       // One that goes from under another (stopped, taken down) leaves what it made inert to the one above it.
       const at = stack.indexOf(layer);

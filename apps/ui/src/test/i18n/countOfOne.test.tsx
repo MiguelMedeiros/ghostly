@@ -4,6 +4,7 @@ import type { PaymentRefusedNotice } from "@ghostly/browser/shared/types";
 import { LockScreenProvider } from "../../contexts/LockScreenContext";
 import { UpdateProvider } from "../../contexts/UpdateContext";
 import { errorText } from "../../lib/errorText";
+import { timeLeft } from "../../lib/fileStatus";
 import { refusedLine } from "../../lib/refusedLine";
 import { transportLineDetails, type TransportEntry } from "../../lib/transportEvents";
 import { saveSession } from "../../lib/storage";
@@ -16,6 +17,7 @@ import { fakeEngine } from "../fakeEngine";
 import { renderApp } from "../render";
 import { windowIs } from "../viewport";
 import { formatAmount } from "../../lib/amount";
+import { formatBytes } from "../../lib/messageDetails";
 import { LANGUAGES, LOCALES, appSources, lookup } from "./locales";
 
 // covers: services.open, chats.list.delete-all, transport.timeline, proofs.public-profile, proofs.public-activity
@@ -134,6 +136,19 @@ describe("a counted string said for 1, in every language", () => {
     expect(said).toEqual(SAID_FOR_ONE.map(([, , one]) => one[language]));
   });
 
+  // A file, video or voice note on its way (fileStatus.ts timeLeft): 60-89 s left round to a minute, an hour left is 1 h.
+  const LEFT_FOR_ONE: Record<(typeof SINGULAR_AT_ONE)[number], readonly [minute: string, hour: string, two: string]> = {
+    es: ["queda 1 min", "queda 1 h", "quedan 2 min"],
+    fr: ["1 min restante", "1 h restante", "2 min restantes"],
+    it: ["1 min rimanente", "1 h rimanente", "2 min rimanenti"],
+    pt: ["1 min restante", "1 h restante", "2 min restantes"],
+  };
+
+  it.each(SINGULAR_AT_ONE)("%s: a file with a minute or an hour left says it in the singular, 2 minutes in the plural", (language) => {
+    const t = translateWith(LOCALES[language], language);
+    expect([timeLeft(75, t), timeLeft(3600, t), timeLeft(120, t)]).toEqual(LEFT_FOR_ONE[language]);
+  });
+
   it("French still says each of them for 2 in the plural", () => {
     const t = translateWith(LOCALES.fr, "fr");
     expect(SAID_FOR_ONE.map(([key, params]) => t(key as "chat.jump.count", { ...params, count: typeof params.count === "string" ? "2" : 2 })))
@@ -186,6 +201,16 @@ describe("a counted string said for 1, in every language", () => {
       ja: "d.example はちょうど 1 sat を求めています", zh: "d.example 要求正好 1 sat",
     }],
   ];
+
+  // Message details' Text size for a one-character message: "1 bytes", "1 octets" in English, es, fr and pt.
+  it.each([
+    ["en", "1 byte", "2 bytes"], ["es", "1 byte", "2 bytes"], ["fr", "1 octet", "2 octets"], ["it", "1 byte", "2 byte"],
+    ["pt", "1 byte", "2 bytes"], ["ar", "1 بايت", "2 بايت"], ["ja", "1 バイト", "2 バイト"], ["zh", "1 字节", "2 字节"],
+  ] as const)("%s: a message 1 byte long in the singular, 2 bytes in the plural", (language, one, two) => {
+    const t = translateWith(LOCALES[language], language);
+    expect(formatBytes(1, t)).toBe(one);
+    expect(formatBytes(2, t)).toBe(two);
+  });
 
   it.each(LANGUAGES)("%s: a refused payment of 1 sat and a wallet error short by 1 sat say sat, not sats", (language) => {
     const t = translateWith(LOCALES[language], language);

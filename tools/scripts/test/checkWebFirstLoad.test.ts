@@ -22,7 +22,7 @@ const LATER = [
   "ContactIdentitiesPanel-j1.js", "ComposerIdentities-j2.js", "AddIdentityDialog-j3.js", "LightningAddressPay-j4.js",
   "apps-k1.js", "appFetch-k2.js", "webAppsRuntime-k3.js", "Apps-k4.js",
   "AppInstallDialog-k5.js", "ChatAppPanel-k6.js", "ChatAppsDialog-k7.js", "AppCardView-k8.js",
-  "companionPeer-l1.js", "CompanionSyncSection-l2.js",
+  "companionPeer-l1.js", "CompanionSyncSection-l2.js", "profileBackup-l3.js", "stream-l4.js",
   "emojiNames_pt-n1.js", "emojiNames_es-n2.js", "emojiNames_fr-n3.js", "emojiNames_it-n4.js", "emojiNames_zh-n5.js", "emojiNames_ja-n6.js", "emojiNames_ar-n7.js",
 ];
 
@@ -232,6 +232,14 @@ describe("check-web-first-load", () => {
     expect(result.stderr).toContain("No ChatAppPanel-*.js in assets/");
     expect(result.stderr).toContain("No ChatAppsDialog-*.js in assets/");
     expect(result.stderr).toContain("No AppCardView-*.js in assets/");
+  });
+
+  it("fails profileBackup or backup stream folded into main", () => {
+    for (const name of ["profileBackup", "stream"]) {
+      const result = check(dist(TODAY, SIGN_IN, { assets: LATER.filter((file) => !file.startsWith(`${name}-`)) }));
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(`No ${name}-*.js in assets/: it was folded into another chunk, likely main`);
+    }
   });
 
   it("fails a later chunk the first load asks for", () => {

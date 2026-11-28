@@ -76,7 +76,7 @@ export function AppsPage({ store, readAt }: { store: StoreView; readAt: number }
               </ul>
             )}
             <p className="note ap-store">
-              {store.name}. {t.list.signed} <span className="mono">{appFingerprint(store.key)}</span>.
+              {t.list.signed(store.name)} <span className="mono">{appFingerprint(store.key)}</span>.
             </p>
           </>
         )}

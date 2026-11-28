@@ -60,6 +60,13 @@ function Column({ group, name, dot, grouping, board, now, older, onOlder, onOpen
   const titleId = useId();
   const shown = group.tasks.slice(0, limit);
   const rest = group.tasks.length - shown.length;
+  // The last Show more removes itself: the focus goes to the first card it showed, not to the page.
+  const cards = useRef<HTMLDivElement>(null), firstShown = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    const at = firstShown.current;
+    firstShown.current = undefined;
+    if (at !== undefined && focusLost()) cards.current?.querySelectorAll<HTMLElement>("[data-board-card]")[at]?.focus();
+  }, [limit]);
 
   // The arrow keys move between cards and columns; Home and End to a column's ends.
   const keys = (event: KeyboardEvent<HTMLButtonElement>) => {
@@ -91,13 +98,13 @@ function Column({ group, name, dot, grouping, board, now, older, onOlder, onOpen
           <span data-testid="board-column-count" className="shrink-0 font-normal tabular-nums text-text-muted">{group.tasks.length}</span>
         </h2>
       )}
-      <div data-testid="board-column-cards" className={`flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto overscroll-contain short:overscroll-auto ${phone ? "px-3 pt-2 pb-4" : "px-1.5 pb-1.5"}`}>
+      <div ref={cards} data-testid="board-column-cards" className={`flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto overscroll-contain short:overscroll-auto ${phone ? "px-3 pt-2 pb-4" : "px-1.5 pb-1.5"}`}>
         {shown.map((task) => (
           <BoardCard key={task.key} task={task} grouping={grouping} face={board.faceOf(task)} now={now} onOpen={() => onOpen(task)} onOpenPart={onOpen} onKeys={keys} onTag={onTag} />
         ))}
         {!group.tasks.length && <p data-testid="board-column-empty" className="m-0 px-2 py-3 text-center text-xs text-text-muted">{t("cards.board.none")}</p>}
         {rest > 0 && (
-          <button type="button" data-testid="board-column-more" onClick={() => setLimit(limit + COLUMN_PAGE)}
+          <button type="button" data-testid="board-column-more" onClick={() => { firstShown.current = shown.length; setLimit(limit + COLUMN_PAGE); }}
             className="shrink-0 cursor-pointer rounded-lg px-2 py-1.5 text-xs font-medium text-accent hover:bg-surface-hover focus-visible:outline-2 focus-visible:outline-accent max-md:min-h-11">
             {t("cards.board.showMore", { count: rest })}
           </button>
