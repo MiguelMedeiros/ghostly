@@ -143,11 +143,14 @@ describe("reacting over the live link", () => {
     await t.contact.sendMessage("hi");
     const original = await t.row("hi");
     const whole = vi.spyOn(db, "getMessages");
-    const errors = [];
-    for (const messageId of ["me_typo", "Z".repeat(22), "Y".repeat(22), "nope"]) errors.push((await t.node.react({ linkId: t.id, messageId, emoji: "👍" })).error);
-    expect(whole.mock.calls.filter(([chat]) => chat === t.id)).toHaveLength(1);
-    expect(errors).toEqual(Array(4).fill("That message is not in this chat, or takes no reaction"));
-    whole.mockRestore();
+    try {
+      const errors = [];
+      for (const messageId of ["me_typo", "Z".repeat(22), "Y".repeat(22), "nope"]) errors.push((await t.node.react({ linkId: t.id, messageId, emoji: "👍" })).error);
+      expect(whole.mock.calls.filter(([chat]) => chat === t.id)).toHaveLength(0);
+      expect(errors).toEqual(Array(4).fill("That message is not in this chat, or takes no reaction"));
+    } finally {
+      whole.mockRestore();
+    }
     expect((await t.node.react({ linkId: t.id, messageId: original.id, emoji: "👍" })).error).toBeNull();
   });
 

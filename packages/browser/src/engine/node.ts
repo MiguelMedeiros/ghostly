@@ -217,7 +217,7 @@ import { mintAwaiting, sentUntaken, walletAwaiting } from "./walletAwaiting";
 import type { WalletRemoval } from "../shared/walletRemoval";
 import { TEST_COINS_SATS, faucetError } from "./paymentAdapters/testCoins";
 import { composeDetails, fileWire, pathSnapshot, withSend, type PathSnapshot } from "./messageDetails";
-import { db } from "./db";
+import { idbStoragePort, type MessageSearchCursor, type MessageSearchPage, type StoragePort } from "./db";
 import { settleAhead } from "./arrival";
 import { Groups, meshEdgeIntervals, otherEndSeen, pinKey, reactionKey } from "./groups";
 import { communityEdgeIntervals } from "./communityEdgePace";
@@ -229,7 +229,7 @@ import { mayPinIn, myPin, pinView, pinnedRow, type PinsHost } from "./pins";
 import { GroupEdits } from "./groupEdits";
 import { CommunityPay, groupLinkId, parsePayLink } from "./communityPay";
 import { mayReach } from "./serviceAccess";
-import { NotSent, Outbox } from "./outbox";
+import { NotSent, Outbox, RESEND_POLICY } from "./outbox";
 import { HoldEngine, holdStoragePlace } from "./hold";
 import { RTT_STEP_MS, TransportLog, resumeHere } from "./transportLog";
 import { ResumeTurns } from "./resumeTurns";
@@ -393,6 +393,8 @@ const CARD_RESTORE_MS = 7 * 24 * 60 * 60_000;
  * contact that says `edit/1` again and again on a session gets one look now and one more after the gap, whatever the count.
  */
 export const CARD_RESTORE_EVERY_MS = 30_000;
+/** Maximum unresolved reply quotes (`replyTo` without `messageId`) retained and persisted per chat or group. */
+export const UNRESOLVED_QUOTES_MAX = 500;
 /** `CARD_RESTORE_EVERY_MS` as the looks read it (tests shorten it). */
 export const cardRestoreTiming = { everyMs: CARD_RESTORE_EVERY_MS };
 /**
@@ -514,12 +516,6 @@ interface LiveLink {
    */
   waitingSends?: Promise<Set<string>>;
   /**
-   * The rows a reply names by an id that is not their own (`unkeyedRef`: a contact's files/2 file, a payment, a file of
-   * mine), by that id. Read from the chat's history once in a run, at the first received reply its keyed reads miss,
-   * then kept as rows are stored (`storeNewMessage`).
-   */
-  unkeyedRows?: Promise<Map<string, string>>;
-  /**
    * The messages of mine whose card is due to go again live (`cardDue`, `restoreCards`), by their id. Read from the
    * chat's history once in a run (with the chat, at the start), then kept as rows come due and go.
    */
@@ -541,6 +537,13 @@ const waitsForLive = (m: StoredMessage) => m.sender === "me" && m.delivery === "
 /** A message of mine whose card went as its text alone and is due to go again live (`restoreCards`). */
 const cardDue = (m: StoredMessage) => m.sender === "me" && (m.cardRestore ?? m.buttonsRestore) === "due";
 
+/** A message of mine not yet terminal in the outbox (`Outbox.recover`). */
+const isOutboxPending = (m: StoredMessage): boolean =>
+  m.sender === "me" && m.via !== "hold" && (m.delivery === "sending" || m.delivery === "sent" || m.delivery === "queued" || m.delivery === "waiting");
+
+const byMessageTimeAndId = (a: StoredMessage, b: StoredMessage): number =>
+  a.timestamp - b.timestamp || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
 /**
  * A row id of the contact's own in a 1:1 chat: not the note a contact request carried (the chat's first row on the side
  * that accepted it, before the contact's joined line), nor a line of this app's about their payment (`shared/refusals.ts`).
@@ -550,22 +553,23 @@ const contactRowId = (id: string) => id.startsWith("peer_") && !id.startsWith("p
 /** A row of the contact's own (`contactRowId`) in the words of the chat's joined line. */
 const contactJoinRow = (m: StoredMessage) => m.sender === "peer" && contactRowId(m.id) && isJoinNotice(m.text);
 
+/** Bounded recent-message window read per 1:1 chat at start (`restoreChat`), and cap when extending across the resend window. */
+const CHAT_BOOT_WINDOW = 256;
+const CHAT_BOOT_MAX_ROWS = 1024;
+
 /**
  * Whether a 1:1 chat holds a row of the contact's in the joined line's words (`contactJoinRow`) other than `except`:
  * oldest first, a page at a time.
  */
-async function contactJoinRowStored(linkId: string, except: string): Promise<boolean> {
+async function contactJoinRowStored(storage: StoragePort, linkId: string, except: string): Promise<boolean> {
   for (let after: { timestamp: number; id?: string } = { timestamp: -Infinity }; ;) {
-    const page = await db.getMessagePageAfter(linkId, { limit: 64, after });
+    const page = await storage.getMessagePageAfter(linkId, { limit: 64, after });
     if (page.messages.some((m) => m.id !== except && contactJoinRow(m))) return true;
     const last = page.messages[page.messages.length - 1];
     if (!page.more || !last) return false;
     after = { timestamp: last.timestamp, id: last.id };
   }
 }
-
-/** The id a 1:1 chat's row goes by on both sides when its own row is not `peer_`/`me_` and that id (`resolveReply`). */
-const unkeyedRef = (m: StoredMessage) => { const ref = replyRef(m, false); return ref && m.id !== `peer_${ref}` && m.id !== `me_${ref}` ? ref : undefined; };
 
 /** This side's participation key in a chat: derived from its seed once, not at every state built. */
 /** A read of the contact's packet that found it as the last one did: online the same, the same packet, name and services. */
@@ -886,6 +890,11 @@ export interface NodeOptions {
    * connects only to public addresses.
    */
   lnurlFetch?: typeof fetch;
+  /**
+   * Persistence backend for links, messages, indexed message queries, groups, services, and settings.
+   * Defaults to `idbStoragePort` (IndexedDB); CLI and Desktop runtimes may inject a native SQLite + FTS5 port.
+   */
+  storage?: StoragePort;
 }
 
 export interface NodeEvents {
@@ -1009,6 +1018,7 @@ function blockedKeys(stored: unknown): string[] {
 }
 
 export class GhostlyNode implements EngineImplementation {
+  private readonly storage: StoragePort;
   private settings: Settings = DEFAULT_SETTINGS;
   /** Limited mode (`NodeOptions.limited`): on from the start until `leaveLimited()`. */
   private limitedMode = false;
@@ -1186,6 +1196,17 @@ export class GhostlyNode implements EngineImplementation {
    * before they refuse a press: one deleted since answers nothing.
    */
   private readonly cardPresses = new Map<string, Map<string, { id: string; button: string }[]>>();
+  /**
+   * Unresolved reply quotes (`replyTo` stored without `messageId` because the quoted original had not arrived yet),
+   * mapped as `linkId -> replyTo.id -> Set<replyMessageId>` plus `unresolvedQuoteOrder` (`linkId -> Map<replyId, ref>`,
+   * oldest-to-newest, capped at `UNRESOLVED_QUOTES_MAX`) so `forgetQuotes` clears them without scanning full history.
+   */
+  private readonly unresolvedQuotes = new Map<string, Map<string, Set<string>>>();
+  private readonly unresolvedQuoteOrder = new Map<string, Map<string, string>>();
+  /** Scopes (`linkId` or `group:<id>`) whose full history of unresolved quotes is known in `unresolvedQuotes`. */
+  private readonly quotesIndexed = new Set<string>();
+  /** Scopes whose unresolved quote count exceeded `UNRESOLVED_QUOTES_MAX`, evicting older entries. */
+  private readonly quotesOverflowed = new Set<string>();
   /** At most one wake-up per contact per `WAKE_INTERVAL_MS` (WISP 401 § Wake-up push). */
   private readonly wakeLimiter = new WakeLimiter();
   /** The push relay's last answer that was not a push service's status, until it forwards one (`EngineState.pushRelayRefused`). */
@@ -1216,10 +1237,10 @@ export class GhostlyNode implements EngineImplementation {
     receivedBytes: (linkId) => this.links.get(linkId)?.files.receivedBytes ?? 0,
     wireIds: (linkId) => this.links.get(linkId)?.files.wireIds,
     deleted: (linkId, messageId) => !!this.links.get(linkId)?.stored.deletedIds?.includes(messageId) || this.blockedChat(this.links.get(linkId)?.stored),
-    messageExists: (linkId, messageId) => db.hasMessage(linkId, messageId),
+    messageExists: (linkId, messageId) => this.storage.hasMessage(linkId, messageId),
     namesMine: (linkId, wireId) => this.namesMine(linkId, wireId),
     storeMessage: (message) => this.storeMessage(message),
-    patchMessage: async (linkId, messageId, change) => { if (await db.patchMessage(linkId, messageId, change)) await this.messagesChanged(linkId, [messageId]); },
+    patchMessage: async (linkId, messageId, change) => { if (await this.storage.patchMessage(linkId, messageId, change)) await this.messagesChanged(linkId, [messageId]); },
     place: (linkId) => {
       const place = arrivalKey(Date.now(), this.placedAt.get(linkId));
       this.placedAt.set(linkId, place);
@@ -1268,7 +1289,7 @@ export class GhostlyNode implements EngineImplementation {
   /** A new profile's default Mainnet wallets, made once in the background (`NodeOptions.defaultWallets`). */
   private readonly walletSetup = new WalletSetup({
     record: () => this.settings.walletSetup,
-    save: async (record) => { this.settings = { ...this.settings, walletSetup: record }; await db.putSettings(this.settings); },
+    save: async (record) => { this.settings = { ...this.settings, walletSetup: record }; await this.storage.putSettings(this.settings); },
     offer: async (type) => { await this.refreshWallet(); return this.walletView.offers?.find((o) => o.type === type && o.network === SETUP_NETWORK); },
     create: async (type) => { await this.walletCreate({ type, network: SETUP_NETWORK }); },
     changed: () => { this.walletView = { ...this.walletView, setup: this.walletSetup.view() }; this.metaChanged(); },
@@ -1507,14 +1528,14 @@ export class GhostlyNode implements EngineImplementation {
     link: (linkId) => { const live = this.links.get(linkId); return live ? { stored: live.stored, open: live.link?.isDataLinkOpen ?? false } : undefined; },
     linkIds: () => [...this.links.keys()],
     saveHold: async (linkId, hold) => {
-      await db.patchLink(linkId, { hold });
+      await this.storage.patchLink(linkId, { hold });
       const live = this.links.get(linkId);
       if (live) live.stored = { ...live.stored, hold };
     },
     delivery: async (linkId, messageId, state, error) => {
-      await db.updateDelivery(linkId, messageId, state, error);
+      await this.storage.updateDelivery(linkId, messageId, state, error);
       await this.noteHold(linkId, messageId, state, error);
-      const message = await db.getMessage(linkId, messageId);
+      const message = await this.storage.getMessage(linkId, messageId);
       if (message?.file) {
         const transfer = state === "failed" ? { state: "failed" as const, transferred: 0, size: message.file.size, error } : { state: "done" as const, transferred: message.file.size, size: message.file.size };
         // Its record first: it still says the "transferring" the app wrote when the file was picked, read at the next start.
@@ -1528,12 +1549,12 @@ export class GhostlyNode implements EngineImplementation {
       await this.messagesChanged(linkId, [messageId]);
       if (this.links.has(linkId)) this.chatChanged(linkId); else this.metaChanged();
     },
-    text: async (linkId, messageId) => (await db.getMessage(linkId, messageId))?.text ?? null,
+    text: async (linkId, messageId) => (await this.storage.getMessage(linkId, messageId))?.text ?? null,
     reply: async (linkId, messageId) => {
-      const message = await db.getMessage(linkId, messageId);
+      const message = await this.storage.getMessage(linkId, messageId);
       return message && GhostlyNode.wireReply(message);
     },
-    forwarded: async (linkId, messageId) => (await db.getMessage(linkId, messageId))?.forwarded,
+    forwarded: async (linkId, messageId) => (await this.storage.getMessage(linkId, messageId))?.forwarded,
     file: async (fileId) => {
       const stored = await fileStore.get(fileId);
       if (!stored?.metadata) return null;
@@ -1581,7 +1602,7 @@ export class GhostlyNode implements EngineImplementation {
     },
     // A blocked contact's: no record either, as live (`onPaymentRequest`).
     receivePaymentRequest: async (linkId, request) => { if (!this.blockedChat(this.links.get(linkId)?.stored)) await this.desk.onPaymentRequest(linkId, request, true); },
-    taken: (linkId, id) => db.hasMessage(linkId, `peer_${id}`),
+    taken: (linkId, id) => this.storage.hasMessage(linkId, `peer_${id}`),
     // A chat's hold (the contact's word on each session, a pickup, a read that failed): its chat's view alone is built again.
     changed: (linkId) => { if (!linkId) this.emitState(); else if (this.links.has(linkId)) this.chatChanged(linkId); else this.metaChanged(); },
     fetch: (...request) => (this.options.holdFetch ?? globalThis.fetch)(...request),
@@ -1610,7 +1631,7 @@ export class GhostlyNode implements EngineImplementation {
     ledger: linkId => { const stored = this.links.get(linkId)?.stored; return stored?.profile ? stored.identities ?? emptyIdentityLedger() : undefined; },
     updateLedger: async (linkId, change) => {
       const before = this.links.get(linkId)?.stored.identities;
-      const identities = await db.updateIdentities(linkId, change);
+      const identities = await this.storage.updateIdentities(linkId, change);
       for (const cue of identityCues(before, identities)) this.cueFeedback(cue, linkId);
       const live = this.links.get(linkId);
       if (live) live.stored = { ...live.stored, identities };
@@ -1689,7 +1710,7 @@ export class GhostlyNode implements EngineImplementation {
         const contactAsker = { link: request.link, key: request.key, message };
         const live = this.links.get(linkId);
         if (live) live.stored = { ...live.stored, peerNick, contactAsker };
-        await db.patchLink(linkId, { peerNick, contactAsker });
+        await this.storage.patchLink(linkId, { peerNick, contactAsker });
         this.chatChanged(linkId);
         // Dated by the request, never later than it came: the requester chose that date.
         await this.storeMessage({ linkId, id: message, text: request.text, sender: "peer", timestamp: Math.min(request.issued, request.receivedAt), via: "pkarr", unconfirmed: true });
@@ -1724,8 +1745,8 @@ export class GhostlyNode implements EngineImplementation {
     // This side joined the requester's invite: the contact is the inviter.
     if (!contactAskerHolds(frame, expected, { inviter: keys.peer, joiner: keys.mine })) return;
     live.stored = { ...live.stored, contactAsker: undefined };
-    await db.patchLink(linkId, { contactAsker: undefined });
-    if (await db.patchMessage(linkId, expected.message, m => m.unconfirmed ? { unconfirmed: undefined } : null)) await this.messagesChanged(linkId, [expected.message]);
+    await this.storage.patchLink(linkId, { contactAsker: undefined });
+    if (await this.storage.patchMessage(linkId, expected.message, m => m.unconfirmed ? { unconfirmed: undefined } : null)) await this.messagesChanged(linkId, [expected.message]);
   }
 
   /**
@@ -1775,11 +1796,11 @@ export class GhostlyNode implements EngineImplementation {
     writeContacts: async (linkId, nostrSocial) => {
       const live = this.links.get(linkId);
       if (!live) return;
-      await db.patchLink(linkId, { nostrSocial });
+      await this.storage.patchLink(linkId, { nostrSocial });
       live.stored = { ...live.stored, nostrSocial };
     },
     setDisplay: async (linkId, subject, display) => {
-      const identities = await db.updateIdentities(linkId, l => ({ ...l, received: l.received.map(r => r.binding.provider === "nostr" && r.verified.subject === subject ? { ...r, display } : r) }));
+      const identities = await this.storage.updateIdentities(linkId, l => ({ ...l, received: l.received.map(r => r.binding.provider === "nostr" && r.verified.subject === subject ? { ...r, display } : r) }));
       const live = this.links.get(linkId);
       if (live) live.stored = { ...live.stored, identities };
     },
@@ -1871,30 +1892,162 @@ export class GhostlyNode implements EngineImplementation {
     return this.chatPeers.size;
   }
   /**
-   * The rows of a 1:1 chat a wire id may name besides `peer_`/`me_` and that id: a file of mine is `me_<its time>` and a
-   * payment `me_` or `peer_` and its time, as `fileMessage` and `paymentMessage` read them. What a reaction, a reply or a
-   * pin names is read so, alone, before a chat is read whole.
+   * Finds the earliest stored row in a 1:1 chat whose `replyRef` equals `ref` via `StoragePort` secondary indexes
+   * (`byLinkWire`, `byLinkFile`, `byLinkPayment`), preserving `(timestamp, id)` ordering without a full-chat scan.
+   */
+  private async findRowByReplyRef(linkId: string, ref: string, excludeId?: string): Promise<StoredMessage | undefined> {
+    const [byWire, byFile, byPay, byPayAlias] = await Promise.all([
+      this.storage.findByWireId(linkId, ref),
+      this.storage.findByFileId(linkId, GhostlyNode.outgoingFileId(linkId, ref)),
+      this.storage.findByPaymentId(linkId, ref),
+      this.storage.findByPaymentId(linkId, paymentAlias(ref, linkId)),
+    ]);
+    const seen = new Set<string>();
+    const candidates: StoredMessage[] = [];
+    for (const row of [...byWire, ...(byFile ? [byFile] : []), ...(byPay ? [byPay] : []), ...(byPayAlias ? [byPayAlias] : [])]) {
+      if (row.id === excludeId || seen.has(row.id) || replyRef(row, false) !== ref) continue;
+      seen.add(row.id);
+      candidates.push(row);
+    }
+    candidates.sort((a, b) => a.timestamp - b.timestamp || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    return candidates[0];
+  }
+
+  private clearUnresolvedQuotes(linkId: string): void {
+    this.unresolvedQuotes.delete(linkId);
+    this.unresolvedQuoteOrder.delete(linkId);
+  }
+
+  private appendUnresolvedQuote(linkId: string, ref: string, replyId: string): boolean {
+    let order = this.unresolvedQuoteOrder.get(linkId);
+    if (!order) this.unresolvedQuoteOrder.set(linkId, (order = new Map()));
+    const prevRef = order.get(replyId);
+    if (prevRef === ref) return false;
+    let byRef = this.unresolvedQuotes.get(linkId);
+    if (!byRef) this.unresolvedQuotes.set(linkId, (byRef = new Map()));
+    if (prevRef !== undefined) {
+      order.delete(replyId);
+      const prevSet = byRef.get(prevRef);
+      if (prevSet) {
+        prevSet.delete(replyId);
+        if (!prevSet.size) byRef.delete(prevRef);
+      }
+    }
+    order.set(replyId, ref);
+    let ids = byRef.get(ref);
+    if (!ids) byRef.set(ref, (ids = new Set()));
+    ids.add(replyId);
+    while (order.size > UNRESOLVED_QUOTES_MAX) {
+      const oldest = order.entries().next().value as [string, string] | undefined;
+      if (!oldest) break;
+      this.quotesOverflowed.add(linkId);
+      const [oldId, oldRef] = oldest;
+      order.delete(oldId);
+      const oldSet = byRef.get(oldRef);
+      if (oldSet) {
+        oldSet.delete(oldId);
+        if (!oldSet.size) byRef.delete(oldRef);
+      }
+    }
+    return true;
+  }
+
+  private deleteUnresolvedQuoteId(linkId: string, replyId: string): boolean {
+    const order = this.unresolvedQuoteOrder.get(linkId);
+    const ref = order?.get(replyId);
+    if (ref === undefined || !order) return false;
+    order.delete(replyId);
+    const byRef = this.unresolvedQuotes.get(linkId);
+    const set = byRef?.get(ref);
+    if (set) {
+      set.delete(replyId);
+      if (!set.size) byRef?.delete(ref);
+    }
+    if (!order.size) this.clearUnresolvedQuotes(linkId);
+    return true;
+  }
+
+  private hydrateUnresolvedQuotes(linkId: string, saved?: Record<string, string[]>): void {
+    if (!saved) return;
+    for (const [ref, list] of Object.entries(saved)) {
+      for (const id of list) this.appendUnresolvedQuote(linkId, ref, id);
+    }
+  }
+
+  private serializeUnresolvedQuotes(linkId: string): Record<string, string[]> | undefined {
+    const order = this.unresolvedQuoteOrder.get(linkId);
+    if (!order?.size) return undefined;
+    const out: Record<string, string[]> = {};
+    // Keep at most the newest `UNRESOLVED_QUOTES_MAX` unresolved reply ids, in oldest-to-newest insertion order.
+    const entries = order.size > UNRESOLVED_QUOTES_MAX ? [...order.entries()].slice(-UNRESOLVED_QUOTES_MAX) : order;
+    for (const [id, ref] of entries) {
+      let bucket = out[ref];
+      if (!bucket) out[ref] = bucket = [];
+      bucket.push(id);
+    }
+    return Object.keys(out).length ? out : undefined;
+  }
+
+  private persistUnresolvedQuotes(linkId: string): void {
+    const serialized = this.serializeUnresolvedQuotes(linkId);
+    const overflowed = this.quotesOverflowed.has(linkId) ? true : undefined;
+    if (linkId.startsWith("group:")) {
+      const groupId = linkId.slice("group:".length);
+      const group = this.groups.record(groupId);
+      if (group) {
+        if (serialized) group.unresolvedQuotes = serialized;
+        else delete group.unresolvedQuotes;
+        if (overflowed) group.unresolvedQuotesOverflowed = true;
+        else delete group.unresolvedQuotesOverflowed;
+        this.groups.saveGroupLight(groupId);
+      }
+      return;
+    }
+    const live = this.links.get(linkId);
+    if (!live || live.stored.group) return;
+    live.stored = { ...live.stored, unresolvedQuotes: serialized, unresolvedQuotesOverflowed: overflowed };
+    void this.writeDeletions(linkId, { unresolvedQuotes: serialized, unresolvedQuotesOverflowed: overflowed }, true).catch(() => {});
+  }
+
+  private trackUnresolvedQuote(message: StoredMessage, persist = false): void {
+    if (!message.replyTo || message.replyTo.messageId !== undefined) return;
+    if (this.appendUnresolvedQuote(message.linkId, message.replyTo.id, message.id) && persist) {
+      this.persistUnresolvedQuotes(message.linkId);
+    }
+  }
+
+  /**
+   * The rows of a 1:1 chat a wire id may name besides `peer_`/`me_` and that id: a file of mine is `me_<its time>`, a
+   * payment is `me_` or `peer_` and its time, and any other row (such as a contact's files/2 file) is resolved via
+   * `StoragePort` secondary indexes (`findRowByReplyRef`) without scanning the chat's history.
    */
   private async rowsNamed(chat: string, id: string): Promise<string[]> {
     const file = await fileStore.get(GhostlyNode.outgoingFileId(chat, id)).catch(() => undefined);
     const payment = this.desk.payment(paymentAlias(id, chat)) ?? this.desk.payment(id);
-    return [
+    const fast = [
       ...(file?.linkId === chat && file.metadata ? [`me_${file.metadata.timestamp}`] : []),
       ...(payment?.linkId === chat ? [`me_${payment.createdAt}`, `peer_${payment.createdAt}`] : []),
     ];
+    for (const candidate of fast) {
+      const row = await this.storage.getMessage(chat, candidate);
+      if (row && replyRef(row, false) === id) return [row.id];
+    }
+    const indexed = await this.findRowByReplyRef(chat, id);
+    return indexed ? [indexed.id] : [];
   }
+  private static readonly EMPTY_UNKEYED: Promise<ReadonlyMap<string, string>> = Promise.resolve(new Map());
   private readonly pinsHost: PinsHost = {
-    messages: chat => db.getMessages(chat),
-    message: (chat, id) => db.getMessage(chat, id),
+    messages: chat => this.storage.getMessages(chat),
+    message: (chat, id) => this.storage.getMessage(chat, id),
     rows: (chat, id) => this.rowsNamed(chat, id),
-    unkeyed: chat => { const live = this.links.get(chat); return live && !live.stored.group ? this.unkeyedRowsOf(live) : undefined; },
+    unkeyed: chat => chat.startsWith("group:") ? undefined : GhostlyNode.EMPTY_UNKEYED,
   };
   private readonly reactions = new Reactions({
-    messages: chat => db.getMessages(chat),
-    message: (chat, id) => db.getMessage(chat, id),
+    messages: chat => this.storage.getMessages(chat),
+    message: (chat, id) => this.storage.getMessage(chat, id),
     rows: (chat, id) => this.rowsNamed(chat, id),
-    unkeyed: chat => { const live = this.links.get(chat); return live && !live.stored.group ? this.unkeyedRowsOf(live) : undefined; },
-    patch: (chat, id, change) => db.patchMessage(chat, id, change),
+    unkeyed: chat => chat.startsWith("group:") ? undefined : GhostlyNode.EMPTY_UNKEYED,
+    patch: (chat, id, change) => this.storage.patchMessage(chat, id, change),
     changed: async (chat, id, note) => {
       const shown = this.reactionNotes.get(chat);
       if (note) {
@@ -1922,7 +2075,7 @@ export class GhostlyNode implements EngineImplementation {
     keep: async (chat, reactionsWaiting) => {
       const live = this.links.get(chat);
       if (live) live.stored = { ...live.stored, reactionsWaiting };
-      await db.patchLink(chat, { reactionsWaiting });
+      await this.storage.patchLink(chat, { reactionsWaiting });
     },
     // A group member's reaction that waited for its window: still a member, as `receiveGroupReaction` asked when it came.
     believed: (chat, by) => {
@@ -1943,12 +2096,12 @@ export class GhostlyNode implements EngineImplementation {
   private async reactionNoteNow(chat: string, shown: ReactionNote): Promise<ReactionNote | undefined> {
     const before = this.reactionNotesBefore.get(chat) ?? [];
     for (let note: ReactionNote | undefined = shown; note; note = before.pop()) {
-      const row = note.message ? await db.getMessage(chat, note.message) : undefined;
+      const row = note.message ? await this.storage.getMessage(chat, note.message) : undefined;
       const standing = row && noteIfStanding(note, row);
       if (standing) return standing;
     }
     if (this.reactionNotesWhole.has(chat)) return undefined;
-    return this.noteFromHistory(chat, await db.getMessages(chat));
+    return this.noteFromHistory(chat, await this.storage.getMessages(chat));
   }
 
   /** The chat's latest reaction in its whole history, read now; none there marks the chat `reactionNotesWhole`. */
@@ -1960,7 +2113,9 @@ export class GhostlyNode implements EngineImplementation {
   }
 
   /** Private groups (WISP 900): sessions, admission on contact chats, and the pairwise edges that carry them. */
-  private readonly groups = new Groups({
+  private readonly groups: Groups;
+  private makeGroups(): Groups {
+    return new Groups({
     sendOnLink: (linkId, frame) => {
       const live = this.links.get(linkId);
       if (!live?.link) throw new Error("You are offline");
@@ -1974,9 +2129,20 @@ export class GhostlyNode implements EngineImplementation {
     linkHandled: linkId => this.links.get(linkId)?.link?.handled() ?? Promise.resolve(false),
     linkWaiting: linkId => this.links.get(linkId)?.link?.framesWaiting() ?? 0,
     linkOpen: linkId => !!this.links.get(linkId)?.link?.isDataLinkOpen,
-    loaded: (groupId, history) => {
-      const note = this.noteFromHistory(`group:${groupId}`, history);
-      if (note) this.reactionNotes.set(`group:${groupId}`, note);
+    loaded: (groupId, history, partial) => {
+      const chat = `group:${groupId}`;
+      const group = this.groups.record(groupId);
+      if (group?.unresolvedQuotesOverflowed) this.quotesOverflowed.add(chat);
+      const wasOverflowed = this.quotesOverflowed.has(chat);
+      this.hydrateUnresolvedQuotes(chat, group?.unresolvedQuotes);
+      for (const m of history) this.trackUnresolvedQuote(m);
+      if (!wasOverflowed && this.quotesOverflowed.has(chat)) this.persistUnresolvedQuotes(chat);
+      if (!partial || group?.quotesIndexed) this.quotesIndexed.add(chat);
+      const note = partial ? latestReaction(history) : this.noteFromHistory(chat, history);
+      if (note) {
+        this.reactionNotes.set(chat, note);
+        this.reactionNotesWhole.delete(chat);
+      }
     },
     myNick: () => this.sharedNick,
     // A copy started from older state sends above the copy it replaced, and manages no group until told to (WISP 06).
@@ -2034,8 +2200,8 @@ export class GhostlyNode implements EngineImplementation {
     storeMessage: (message, live, place) => this.storeNewMessage(message, live, place),
     completeMessage: message => this.completeGroupMessage(message),
     // A row of its own, small: written with no disk sync of its own (the frame is a copy others hold too).
-    forgetFrame: async (linkId, id) => { await db.patchMessage(linkId, id, stored => stored.frame ? { frame: undefined } : null, true); },
-    keepFrame: async (linkId, id, frame) => { await db.patchMessage(linkId, id, () => ({ frame }), true); },
+    forgetFrame: async (linkId, id) => { await this.storage.patchMessage(linkId, id, stored => stored.frame ? { frame: undefined } : null, true); },
+    keepFrame: async (linkId, id, frame) => { await this.storage.patchMessage(linkId, id, () => ({ frame }), true); },
     placeAgain: (linkId, ids) => this.placeAgain(linkId, ids),
     placeAbove: (linkId, id) => this.placeAbove(linkId, id),
     membersChanged: groupId => this.groupMembersChanged(groupId),
@@ -2065,7 +2231,8 @@ export class GhostlyNode implements EngineImplementation {
       chatsComing: (room: number): number => this.fileDesk.chatsComing(room),
       comingChanged: () => this.fileDesk.comingChanged(),
     },
-  });
+  }, this.storage);
+  }
 
   /**
    * Payments in community groups (WISP 903 · Group Community § Payments): the desk pays and requests over a link
@@ -2090,13 +2257,13 @@ export class GhostlyNode implements EngineImplementation {
    */
   private readonly groupEdits = new GroupEdits({
     // My removals on their way read as rows of mine with the removal as their edit (`engine/removals.ts`).
-    messages: async chat => [...await db.getMessages(chat), ...this.groupRemovalRows(chat)],
+    messages: async chat => [...await this.storage.getMessages(chat), ...this.groupRemovalRows(chat)],
     history: async chat => [...await this.edgeOpenHistory(chat), ...this.groupRemovalRows(chat)],
     // A removal of mine first: its row is gone from the store, and a flush reads each one that waits, every time.
-    message: async (chat, id) => this.groupRemovalRow(chat, id) ?? await db.getMessage(chat, id),
+    message: async (chat, id) => this.groupRemovalRow(chat, id) ?? await this.storage.getMessage(chat, id),
     patch: async (chat, id, change) => {
       const groupId = chat.slice("group:".length), patched = patchRemoval(this.groups.removals(groupId), id, change, chat);
-      if (!patched) return db.patchMessage(chat, id, change);
+      if (!patched) return this.storage.patchMessage(chat, id, change);
       await this.groups.setRemovals(groupId, patched.list);
       return patched.row;
     },
@@ -2134,9 +2301,9 @@ export class GhostlyNode implements EngineImplementation {
     const groupId = chat.slice("group:".length);
     // The group's unread, "@" and place in the list as they were without it: read only for a message
     // that moved one of them (`Groups.movedMarks`), as removals go at the pace of edits.
-    const moved = row ?? (this.groups.movedMarks(groupId, id) ? await db.getMessage(chat, id) : undefined);
+    const moved = row ?? (this.groups.movedMarks(groupId, id) ? await this.storage.getMessage(chat, id) : undefined);
     await this.groups.removed(groupId, id);
-    await db.deleteMessage(chat, id);
+    await this.storage.deleteMessage(chat, id);
     // A payment line of mine (`<link>:me_<time>`, `storeNewMessage`): ecash not taken yet is offered back elsewhere.
     if (id.includes(":me_")) this.awaitingSoon();
     if (moved) await this.groups.unmark(groupId, moved);
@@ -2192,12 +2359,12 @@ export class GhostlyNode implements EngineImplementation {
       if (!link) throw new Error("You are offline");
       link.sendGroupFrame(frame);
     },
-    messages: groupId => db.getMessages(`group:${groupId}`),
+    messages: groupId => this.storage.getMessages(`group:${groupId}`),
     putMessage: async message => {
       // A note is written again as its payment moves on: it keeps the place it took when it first came here, and a
       // member's takes that place as any received row does, never the time the member's clock said.
-      const kept = await db.getMessage(message.linkId, message.id);
-      await db.putMessage(kept ? { ...message, timestamp: kept.timestamp, ...(kept.sentAt !== undefined && { sentAt: kept.sentAt }) } : this.placed(message));
+      const kept = await this.storage.getMessage(message.linkId, message.id);
+      await this.storage.putMessage(kept ? { ...message, timestamp: kept.timestamp, ...(kept.sentAt !== undefined && { sentAt: kept.sentAt }) } : this.placed(message));
       await this.messagesChanged(message.linkId, [message.id]);
       this.historyChanged(message.linkId);
     },
@@ -2250,6 +2417,9 @@ export class GhostlyNode implements EngineImplementation {
     private readonly events: NodeEvents,
     private readonly options: NodeOptions = {},
   ) {
+    this.storage = options.storage ?? idbStoragePort;
+    this.groups = this.makeGroups();
+    this.chatSearch = new ChatTextSearch(this.storage);
     // Relays are a setting only where relays are the transport.
     this.relays = options.transport ? null : new RelayTransport();
     this.limitedMode = options.limited === true;
@@ -2344,7 +2514,7 @@ export class GhostlyNode implements EngineImplementation {
     }
     for (const [chat, ids] of asked) {
       const keys = [...ids.keys()];
-      const rows = await db.getMessagesById(chat, keys);
+      const rows = await this.storage.getMessagesById(chat, keys);
       rows.forEach((row, i) => { for (const paymentId of ids.get(keys[i])!) if (row?.sender === "me" && row.paymentId === paymentId) lost.delete(paymentId); });
     }
     return lost;
@@ -2451,7 +2621,7 @@ export class GhostlyNode implements EngineImplementation {
   private async saveBackups(records: BackupReminders): Promise<void> {
     this.settings = { ...this.settings, backupReminders: records };
     this.walletView = { ...this.walletView, backupReminders: records };
-    await db.putSettings(this.settings);
+    await this.storage.putSettings(this.settings);
   }
   /** A wallet's phrase shown or its backup file made (once it answered): a copy of it exists, its reminder is over. */
   private async copied<T>(type: WalletType, network: WalletNetwork | undefined, work: () => T | Promise<T>): Promise<T> {
@@ -2527,7 +2697,7 @@ export class GhostlyNode implements EngineImplementation {
     await this.raiseCounters();
     // A new profile has nothing stored yet. Its wallets come from the first-run setup (where the app runs it), or from
     // New; no mint is added by itself here.
-    const stored = await db.getSettings();
+    const stored = await this.storage.getSettings();
     const fresh = Object.keys(stored).length === 0;
     this.settings = { ...DEFAULT_SETTINGS, ...stored };
     const blocked = blockedKeys(this.settings.blockedContacts);
@@ -2538,7 +2708,7 @@ export class GhostlyNode implements EngineImplementation {
     this.settings.relays = currentRelays(this.settings.relays);
     this.relays?.setRelays(this.settings.relays);
     this.configureDirect();
-    this.services = await db.getServices();
+    this.services = await this.storage.getServices();
     this.backupsLoaded = true;
     await this.identities.load();
     this.identities.start();
@@ -2557,7 +2727,7 @@ export class GhostlyNode implements EngineImplementation {
     // Limited mode opens no wallet: they start when it is left (`leaveLimited`).
     if (!this.limitedMode) await this.startWallets();
 
-    const links = await db.getLinks();
+    const links = await this.storage.getLinks();
     this.unshareServicesOfGone(links);
     this.lastRunDeparted = await this.takeDepartedMark();
     if (this.options.deferChats) for (const stored of links) {
@@ -2568,7 +2738,7 @@ export class GhostlyNode implements EngineImplementation {
     // The chat list waits for the groups, and the groups need none of the chats' histories: only their edges, which
     // have none. 50 chats of 1000 messages read first held the list blank 1.3 s at every start (2.8 s at 4x CPU).
     for (const stored of links) if (stored.group) this.links.set(stored.id, newLiveLink(stored, 0, linkFilesFrom(stored.id, [], [])));
-    for (const group of await db.getGroups()) await this.settleHistory(`group:${group.id}`);
+    for (const group of await this.storage.getGroups()) await this.settleHistory(`group:${group.id}`);
     // Groups know their edges from the links above, and may add or drop some before anything dials. Each group's latest
     // reaction is noted from the history its load reads (`loaded`). A run whose groups take and send nothing reads each
     // one's newest message alone: an offline one, and one that leaves their sessions unstarted (`deferGroups`), where
@@ -2586,7 +2756,7 @@ export class GhostlyNode implements EngineImplementation {
       // A chat this run leaves unstarted reads its newest row alone: the rest of its history waits for the command to
       // name it (`restoreDeferred`). Each read whole cost a one-shot 0.45 s and 80 MB per 50,000 messages in the profile.
       if (this.deferredChats.has(stored.id)) {
-        this.links.set(stored.id, newLiveLink(stored, (await db.getMessagePage(stored.id, { limit: 1 })).messages[0]?.timestamp ?? 0));
+        this.links.set(stored.id, newLiveLink(stored, (await this.storage.getMessagePage(stored.id, { limit: 1 })).messages[0]?.timestamp ?? 0));
         this.chatRestores.set(stored.id, null);
         continue;
       }
@@ -2636,27 +2806,142 @@ export class GhostlyNode implements EngineImplementation {
   }
 
   /**
-   * What a saved 1:1 chat knows from its history, read whole once: its newest message, its files and their transfers, what
-   * waits for it to be live, my edits on their way, when the contact was last heard, its latest reaction, and the
-   * outbox's rows.
+   * Hydrates a saved 1:1 chat from a bounded `getMessagePage` window plus `byLinkFile` / `byLinkPayment` indexes rather
+   * than scanning old history synchronously: its newest message, file transfers, waiting sends, pending edits, clock
+   * samples, latest reaction, and outbox rows within the resend window.
    */
+  private async readRecentWindow(linkId: string, sinceTimestamp: number): Promise<{ messages: StoredMessage[]; more: boolean }> {
+    const firstPage = await this.storage.getMessagePage(linkId, { limit: CHAT_BOOT_WINDOW });
+    let messages = firstPage.messages;
+    let more = firstPage.more;
+    while (more && messages.length < CHAT_BOOT_MAX_ROWS && messages[0] && messages[0].timestamp > sinceTimestamp) {
+      const oldest = messages[0];
+      const older = await this.storage.getMessagePage(linkId, {
+        limit: CHAT_BOOT_WINDOW,
+        before: { timestamp: oldest.timestamp, id: oldest.id },
+      });
+      messages = [...older.messages, ...messages];
+      more = older.more;
+    }
+    return { messages, more };
+  }
+
   private async restoreChat(stored: StoredLink): Promise<void> {
-    const messages = await db.getMessages(stored.id);
-    stored = await this.settleJoinLine(stored, messages);
+    const firstPage = await this.storage.getMessagePage(stored.id, { limit: CHAT_BOOT_WINDOW });
+    const messages = firstPage.messages;
+    const more = firstPage.more;
+
+    const olderOutboxById = new Map<string, StoredMessage>();
+    const olderEditsById = new Map<string, StoredMessage>();
+    const olderCardsDue = new Set<string>();
+    const inTip = new Set(messages.map(m => m.id));
+
+    if (more && !stored.bootIndexed) {
+      // One-time paged backfill for upgraded profiles or pre-seeded stores: discovers pending edits, undelivered outbox
+      // rows, due cards, and the newest `UNRESOLVED_QUOTES_MAX` unresolved quotes without calling `getMessages`, then
+      // marks `bootIndexed: 1` so subsequent boots read only the 256-row tip window plus persisted pending ids.
+      const newestUnresolved: StoredMessage[] = [];
+      let quotesOverflow = !!stored.unresolvedQuotesOverflowed;
+      for (let i = messages.length - 1; i >= 0; i--) {
+        const m = messages[i]!;
+        if (m.replyTo && m.replyTo.messageId === undefined) {
+          if (newestUnresolved.length < UNRESOLVED_QUOTES_MAX) newestUnresolved.push(m);
+          else quotesOverflow = true;
+        }
+      }
+      for (
+        let cursor = messages[0] ? { timestamp: messages[0].timestamp, id: messages[0].id } : undefined;
+        cursor;
+      ) {
+        const page = await this.storage.getMessagePage(stored.id, { limit: CHAT_BOOT_WINDOW, before: cursor });
+        for (let i = page.messages.length - 1; i >= 0; i--) {
+          const m = page.messages[i]!;
+          if (isOutboxPending(m)) olderOutboxById.set(m.id, m);
+          if (m.sender === "me" && m.edit?.pending) olderEditsById.set(m.id, m);
+          if (cardDue(m)) olderCardsDue.add(m.id);
+          if (m.replyTo && m.replyTo.messageId === undefined) {
+            if (newestUnresolved.length < UNRESOLVED_QUOTES_MAX) newestUnresolved.push(m);
+            else quotesOverflow = true;
+          }
+        }
+        const oldest = page.messages[0];
+        cursor = page.more && oldest ? { timestamp: oldest.timestamp, id: oldest.id } : undefined;
+      }
+      if (quotesOverflow) this.quotesOverflowed.add(stored.id);
+      this.hydrateUnresolvedQuotes(stored.id, stored.unresolvedQuotes);
+      for (let i = newestUnresolved.length - 1; i >= 0; i--) this.trackUnresolvedQuote(newestUnresolved[i]!);
+      const allPendingEditIds = [
+        ...new Set([
+          ...(stored.pendingEdits ?? []),
+          ...[...olderEditsById.values(), ...messages.filter(m => m.sender === "me" && !!m.edit?.pending)].map(m => m.id),
+        ]),
+      ].slice(-500);
+      const allPendingOutboxIds = [
+        ...new Set([
+          ...(stored.pendingOutbox ?? []),
+          ...[...olderOutboxById.values(), ...messages.filter(isOutboxPending)].map(m => m.id),
+        ]),
+      ].slice(-5_000);
+      const allPendingCardIds = [
+        ...new Set([
+          ...(stored.pendingCardsDue ?? []),
+          ...olderCardsDue,
+          ...messages.filter(cardDue).map(m => m.id),
+        ]),
+      ].slice(-500);
+      const pendingEdits = allPendingEditIds.length ? allPendingEditIds : undefined;
+      const pendingOutbox = allPendingOutboxIds.length ? allPendingOutboxIds : undefined;
+      const pendingCardsDue = allPendingCardIds.length ? allPendingCardIds : undefined;
+      const unresolvedQuotes = this.serializeUnresolvedQuotes(stored.id);
+      const unresolvedQuotesOverflowed = this.quotesOverflowed.has(stored.id) ? true : undefined;
+      stored = { ...stored, bootIndexed: 1, pendingEdits, pendingOutbox, pendingCardsDue, unresolvedQuotes, unresolvedQuotesOverflowed };
+      await this.storage.patchLink(stored.id, { bootIndexed: 1, pendingEdits, pendingOutbox, pendingCardsDue, unresolvedQuotes, unresolvedQuotesOverflowed }, true);
+    } else {
+      if (stored.unresolvedQuotesOverflowed) this.quotesOverflowed.add(stored.id);
+      const wasOverflowed = this.quotesOverflowed.has(stored.id);
+      this.hydrateUnresolvedQuotes(stored.id, stored.unresolvedQuotes);
+      for (const message of messages) this.trackUnresolvedQuote(message);
+      if (!wasOverflowed && this.quotesOverflowed.has(stored.id)) {
+        stored = { ...stored, unresolvedQuotes: this.serializeUnresolvedQuotes(stored.id), unresolvedQuotesOverflowed: true };
+        await this.storage.patchLink(stored.id, { unresolvedQuotes: stored.unresolvedQuotes, unresolvedQuotesOverflowed: true }, true);
+      }
+      if (more) {
+        // Steady-state boot: point-read persisted `pendingOutbox`, `pendingEdits`, and `pendingCardsDue` ids outside the 256-row tip window.
+        const missingOutbox = (stored.pendingOutbox ?? []).filter(id => !inTip.has(id));
+        const missingEdits = (stored.pendingEdits ?? []).filter(id => !inTip.has(id));
+        const missingCards = (stored.pendingCardsDue ?? []).filter(id => !inTip.has(id));
+        const lookupIds = [...new Set([...missingOutbox, ...missingEdits, ...missingCards])];
+        if (lookupIds.length) {
+          const outboxSet = new Set(missingOutbox);
+          const editsSet = new Set(missingEdits);
+          const cardsSet = new Set(missingCards);
+          for (const row of await this.storage.getMessagesById(stored.id, lookupIds)) {
+            if (!row) continue;
+            if (outboxSet.has(row.id) && isOutboxPending(row)) olderOutboxById.set(row.id, row);
+            if (editsSet.has(row.id) && row.sender === "me" && row.edit?.pending) olderEditsById.set(row.id, row);
+            if (cardsSet.has(row.id) && cardDue(row)) olderCardsDue.add(row.id);
+          }
+        }
+      }
+    }
+    this.quotesIndexed.add(stored.id);
+
+    stored = await this.settleJoinLine(stored, messages, more);
     const storedFiles = await fileStore.listForLink(stored.id);
+    const fileMessages = more ? await this.storage.getFileMessages(stored.id) : messages.filter(m => m.file);
     // A file whose message still waits for the chat to be live never started: it goes then (`sendWaiting`), as it
     // would have without the restart, and shows no transfer until it does. One that storage took for an away contact
     // (held, or picked up since) was not interrupted either: it is sent, whatever its record says (one kept before its
     // delivery wrote the record says "transferring" for good).
-    const notInterrupted = new Set(messages.flatMap(m => m.sender === "me" && m.file && (m.delivery === "waiting" || (m.via === "hold" && (m.delivery === "held" || m.delivery === "delivered"))) ? [m.file.id] : []));
+    const notInterrupted = new Set(fileMessages.flatMap(m => m.sender === "me" && m.file && (m.delivery === "waiting" || (m.via === "hold" && (m.delivery === "held" || m.delivery === "delivered"))) ? [m.file.id] : []));
     // A finished one shows no transfer (a file with none reads as finished): a view for each would go into every state.
     for (const file of storedFiles) if (file.transfer && file.transfer.state !== "done" && !file.wire3 && !notInterrupted.has(file.id)) this.transfers.set(file.id,
       file.transfer.state === "transferring" ? { ...file.transfer, state: "failed", error: "Transfer interrupted. Retry when connected." } : file.transfer);
     // files/3 transfers go on where they stopped, once the chat is live again. One that ended before is settled in its
     // message, so the chat connecting reads nothing for it; only a sent one whose receipt never came is looked at then.
-    const unreceipted = new Set(messages.flatMap(m => m.sender === "me" && m.file && m.delivery !== "delivered" ? [m.file.id] : []));
+    const unreceipted = new Set(fileMessages.flatMap(m => m.sender === "me" && m.file && m.delivery !== "delivered" ? [m.file.id] : []));
     this.fileDesk.restore(stored.id, storedFiles, unreceipted);
-    const files = linkFilesFrom(stored.id, storedFiles, messages);
+    const files = linkFilesFrom(stored.id, storedFiles, fileMessages);
     const newest = messages[messages.length - 1]?.timestamp ?? 0;
     // A chat left unstarted at start keeps its live link: what this run did with it since stays.
     const left = this.links.get(stored.id);
@@ -2664,20 +2949,52 @@ export class GhostlyNode implements EngineImplementation {
       Object.assign(left, { stored, lastMessageAt: Math.max(left.lastMessageAt, newest), files });
       this.changedChats?.add(stored.id);
     } else this.links.set(stored.id, newLiveLink(stored, newest, files));
+    const pendingPayRows = more
+      ? await Promise.all(
+          this.desk.records()
+            .filter(p => p.linkId === stored.id && p.direction === "out" && p.state === "pending")
+            .map(p => this.storage.findByPaymentId(stored.id, p.id, { sender: "me" })),
+        )
+      : [];
+    const waitingIds = new Set<string>([
+      ...fileMessages.filter(waitsForLive).map(m => m.id),
+      ...[...olderOutboxById.values()].filter(waitsForLive).map(m => m.id),
+      ...messages.filter(waitsForLive).map(m => m.id),
+      ...pendingPayRows.filter((m): m is StoredMessage => !!m && waitsForLive(m)).map(m => m.id),
+    ]);
     // What waits for the live link is known from this read: a session that opens reads no history for it (`sendWaiting`).
-    this.links.get(stored.id)!.waitingSends = Promise.resolve(new Set(messages.filter(waitsForLive).map(m => m.id)));
+    this.links.get(stored.id)!.waitingSends = Promise.resolve(waitingIds);
     // So are the cards due to go again: a session that opens reads no history for them when there are none.
-    this.links.get(stored.id)!.cardsDue = Promise.resolve(new Set(messages.filter(cardDue).map(m => m.id)));
+    this.links.get(stored.id)!.cardsDue = Promise.resolve(new Set([...olderCardsDue, ...messages.filter(cardDue).map(m => m.id)]));
     // And my edits and removals on their way: the session that opens first reads those rows alone, not the history again.
-    this.editsFor(stored.id).learn([...messages, ...(stored.removals ?? []).map(r => removalRow(stored.id, r))]);
+    this.editsFor(stored.id).learn([...olderEditsById.values(), ...messages, ...(stored.removals ?? []).map(r => removalRow(stored.id, r))]);
     this.links.get(stored.id)!.pkarrSeenAt = pkarrSeenAt(messages);
     // What the contact's clock was when the chat was last live: its first message of this run is read by it.
     for (const message of messages.slice(-4 * CLOCK_SAMPLES)) this.clockSample(message);
-    const note = this.noteFromHistory(stored.id, messages);
-    if (note) this.reactionNotes.set(stored.id, note);
+    const note = more ? latestReaction(messages) : this.noteFromHistory(stored.id, messages);
+    if (note) {
+      this.reactionNotes.set(stored.id, note);
+      this.reactionNotesWhole.delete(stored.id);
+    }
     // The contact's reactions that waited for their message when the engine stopped wait again (or land, if it did).
-    if (stored.reactionsWaiting?.length) await this.reactions.restore(stored.id, stored.reactionsWaiting, messages);
-    if (stored.profile) await this.outboxFor(stored.id).recover(messages);
+    if (stored.reactionsWaiting?.length) {
+      const extraTargets = more
+        ? (await Promise.all(stored.reactionsWaiting.map(async w => {
+            for (const rowId of [`peer_${w.reaction.id}`, `me_${w.reaction.id}`, ...await this.rowsNamed(stored.id, w.reaction.id)]) {
+              const row = await this.storage.getMessage(stored.id, rowId);
+              if (row && replyRef(row, false) === w.reaction.id) return row;
+            }
+            return undefined;
+          }))).filter((m): m is StoredMessage => !!m)
+        : [];
+      await this.reactions.restore(stored.id, stored.reactionsWaiting, [...extraTargets, ...messages]);
+    }
+    if (stored.profile) {
+      const recoverRows = olderOutboxById.size
+        ? [...olderOutboxById.values(), ...messages].sort(byMessageTimeAndId)
+        : messages;
+      await this.outboxFor(stored.id).recover(recoverRows);
+    }
   }
 
   // -- a restored copy whose turn could not be read (WISP 06 § A backup restored where a device set exists) ----------
@@ -2801,7 +3118,7 @@ export class GhostlyNode implements EngineImplementation {
     if (start.gated) { await this.stopReplaced({ ...start.gated, reload: true, keepUnlocked: true }); return; }
     if (start.limited) { this.emitState(); this.readTurnWhileLimited(); return; }
     // What the limited start kept as it was stored: the files of groups this device no longer has go, as at a full start.
-    await this.groups.files?.sweep((await db.getGroups()).map((group) => group.id)).catch(() => {});
+    await this.groups.files?.sweep((await this.storage.getGroups()).map((group) => group.id)).catch(() => {});
     await this.leaveLimited(start.readAt ?? null).catch(() => {});
     if (!this.options.singleDevice && !this.limitedMode && this.networkOn && knownDeviceGate()?.state === "active") void this.startDeviceSet({ justRead: start.readAt !== undefined }).catch(() => {});
   }
@@ -3170,10 +3487,8 @@ export class GhostlyNode implements EngineImplementation {
     await Promise.allSettled([
       linksStopped,
       links?.stop(),
-      // What the last messages of the private groups changed, due within a second: written now, not after the stop.
-      this.groups.flush(),
-      // The quotes of messages removed within the last seconds: swept now, or the replies keep their lines (WISP 400).
-      this.quoteSweeps.stop(),
+      // The quotes of messages removed within the last seconds: swept now, then the groups' due saves flushed after.
+      this.quoteSweeps.stop().then(() => this.groups.flush()),
       // A removed proof's revocation still on its way: a CLI one-shot that removed it would otherwise never publish it.
       this.identities.published(),
       // The same for a listing of the public DID changed within the last 2 s (`ProfileDid.close`).
@@ -3186,6 +3501,7 @@ export class GhostlyNode implements EngineImplementation {
       // An outbox stopping may hand a message to the hold: the hold's writes are waited for after it.
       Promise.allSettled([...this.outboxes.values()].map(outbox => outbox.stop())).then(() => this.hold.stop()),
     ]);
+    await Promise.allSettled([...this.deletionTail.values()]);
   }
 
   /**
@@ -3456,12 +3772,12 @@ export class GhostlyNode implements EngineImplementation {
 
   /** A chat's or a group's history, as a page gets it (`withoutFrame`). */
   async getMessages(linkId: string): Promise<StoredMessage[]> {
-    return (await db.getMessages(linkId)).map(withoutFrame);
+    return (await (this?.storage ?? idbStoragePort).getMessages(linkId)).map(withoutFrame);
   }
 
   /** A chat's or a group's (`group:<id>`) messages that carry a file, by time: read without the rest of its history. */
   async fileMessages(linkId: string): Promise<StoredMessage[]> {
-    return (await db.getFileMessages(linkId)).map(withoutFrame);
+    return (await (this?.storage ?? idbStoragePort).getFileMessages(linkId)).map(withoutFrame);
   }
 
   /**
@@ -3475,6 +3791,31 @@ export class GhostlyNode implements EngineImplementation {
     return this.chatSearch.found(chats, params.query);
   }
 
+  /**
+   * Bounded, cursor-paginated message search delegating to `StoragePort.searchMessages` (`byLinkTime` cursor on IDB or
+   * native FTS5 on SQLite runtimes) without loading full chat histories.
+   */
+  async searchMessages(params: {
+    query: string;
+    linkId?: string;
+    linkIds?: readonly string[];
+    limit?: number;
+    cursor?: MessageSearchCursor;
+    maxScan?: number;
+  }): Promise<MessageSearchPage> {
+    if (typeof params?.query !== "string") throw new Error("query: the text to search for");
+    const limit = params.limit ?? 50;
+    if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("limit: a whole number of messages, at least 1");
+    const page = await (this?.storage ?? idbStoragePort).searchMessages(params.query, {
+      ...(params.linkId !== undefined && { linkId: params.linkId }),
+      ...(params.linkIds !== undefined && { linkIds: params.linkIds }),
+      limit,
+      ...(params.cursor !== undefined && { cursor: params.cursor }),
+      ...(params.maxScan !== undefined && { maxScan: params.maxScan }),
+    });
+    return { ...page, messages: page.messages.map(withoutFrame) };
+  }
+
   /** The ids of the messages deleted in a chat (`deletedIds`, the newest `MAX_DELETED_IDS`): a whole history goes with them. */
   deletedIdsOf(linkId: string): string[] {
     return this.links.get(linkId)?.stored.deletedIds ?? [];
@@ -3482,19 +3823,19 @@ export class GhostlyNode implements EngineImplementation {
 
   /** One message of a chat, read by its id: the whole history costs a read of every row. */
   async getMessage(linkId: string, id: string): Promise<StoredMessage | undefined> {
-    const message = await db.getMessage(linkId, id);
+    const message = await (this?.storage ?? idbStoragePort).getMessage(linkId, id);
     return message && withoutFrame(message);
   }
 
   /**
-   * A 1:1 chat's messages whose wire id (`StoredMessage.wireId`) is `wireId`, by time, each row read alone
-   * (`rowsByWireId`): what a command names by the id both sides know. A group's rows carry none (its message id is the
-   * same for every member): none. A chat not loaded is read whole.
+   * A 1:1 chat's messages whose wire id (`StoredMessage.wireId`) is `wireId`, by `(timestamp, id)`, via `byLinkWire`.
+   * A group's rows carry none (its message id is the same for every member): none.
    */
   async messagesByWireId(linkId: string, wireId: string): Promise<StoredMessage[]> {
     if (linkId.startsWith("group:")) return [];
-    const live = this.links.get(linkId);
-    const rows = live && !live.stored.group ? await this.rowsByWireId(live, wireId) : (await db.getMessages(linkId)).filter(m => m.wireId === wireId);
+    const live = this?.links?.get(linkId);
+    if (live?.stored.group) return [];
+    const rows = await (this?.storage ?? idbStoragePort).findByWireId(linkId, wireId);
     return rows.map(withoutFrame);
   }
 
@@ -3508,9 +3849,10 @@ export class GhostlyNode implements EngineImplementation {
   }
   private async storedPage({ linkId, limit = 50, before, after }: { linkId: string; limit?: number; before?: string | number; after?: string | number }): Promise<MessagePage> {
     if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("limit: a whole number of messages, at least 1");
+    const port = this?.storage ?? idbStoragePort;
     const end = before === undefined ? undefined : await this.pagePlace(linkId, before, "before");
-    if (after === undefined) return db.getMessagePage(linkId, { limit, before: end });
-    return db.getMessagePageAfter(linkId, { limit, before: end, after: await this.pagePlace(linkId, after, "after") });
+    if (after === undefined) return port.getMessagePage(linkId, { limit, before: end });
+    return port.getMessagePageAfter(linkId, { limit, before: end, after: await this.pagePlace(linkId, after, "after") });
   }
   /** A page's bound: a time, or the place of a message of the chat. */
   private async pagePlace(linkId: string, bound: string | number, side: "before" | "after"): Promise<{ timestamp: number; id?: string }> {
@@ -3518,7 +3860,7 @@ export class GhostlyNode implements EngineImplementation {
       if (Number.isNaN(bound)) throw new Error(`${side}: a time or a message id`);
       return { timestamp: bound };
     }
-    const from = await db.getMessage(linkId, bound);
+    const from = await (this?.storage ?? idbStoragePort).getMessage(linkId, bound);
     if (!from) throw new Error(`No message ${bound}`);
     return from;
   }
@@ -3535,7 +3877,7 @@ export class GhostlyNode implements EngineImplementation {
 
   async statusCardIndex(): Promise<CardIndexRow[]> {
     const rows: CardIndexRow[] = [];
-    for (const m of await db.getCardMessages()) {
+    for (const m of await (this?.storage ?? idbStoragePort).getCardMessages()) {
       if (m.card?.kind !== "task" && m.card?.kind !== "routine" && m.card?.kind !== "usage") continue;
       rows.push({ linkId: m.linkId, id: m.id, card: m.card, sender: m.sender, ...(m.member && { member: m.member }), timestamp: m.timestamp, ...(m.edit && { editedAt: m.edit.at }) });
     }
@@ -3667,7 +4009,7 @@ export class GhostlyNode implements EngineImplementation {
     if (!EXTERNAL_IDENTITIES_ENABLED) throw new Error('External identities are unavailable in this release');
     if (!['auto','ghostly','nostr','pubky-import','keet-import','pubky-storage'].includes(choice)) throw new Error('Unknown profile choice');
     const live = this.links.get(linkId); if (!live) return;
-    await db.patchLink(linkId,{profileChoice:choice}); live.stored={...live.stored,profileChoice:choice};this.chatChanged(linkId);
+    await this.storage.patchLink(linkId,{profileChoice:choice}); live.stored={...live.stored,profileChoice:choice};this.chatChanged(linkId);
     if(choice!=='ghostly') void this.refreshPublicProfiles({linkId}).catch(()=>{});
   }
   async refreshPublicProfiles({ linkId, force = false }: { linkId: string; force?: boolean }): Promise<void> {
@@ -3693,7 +4035,7 @@ export class GhostlyNode implements EngineImplementation {
       // Keep a successful local copy during outages; never replace it with a miss.
       const saved=result.source==='unavailable' && old ? {...old,checkedAt:result.fetchedAt} : result;
       const publicProfiles=[...(live.stored.publicProfiles??[]).filter(p=>p.adapter!==adapter),saved].slice(-4);
-      await db.patchLink(linkId,{publicProfiles});live.stored={...live.stored,publicProfiles};this.chatChanged(linkId);
+      await this.storage.patchLink(linkId,{publicProfiles});live.stored={...live.stored,publicProfiles};this.chatChanged(linkId);
     }
   }
 
@@ -3722,7 +4064,7 @@ export class GhostlyNode implements EngineImplementation {
       storage: {
         read: () => live.stored.peerProofs ?? emptyProofLedger(),
         update: async change => {
-          const peerProofs = await db.updatePeerProofs(live.stored.id, change);
+          const peerProofs = await this.storage.updatePeerProofs(live.stored.id, change);
           live.stored = { ...live.stored, peerProofs }; this.chatChanged(live.stored.id);
           void this.refreshPublicProfiles({ linkId: live.stored.id }).catch(() => {});
         },
@@ -3837,7 +4179,7 @@ export class GhostlyNode implements EngineImplementation {
     // Replaced or turned off: whoever held the old subscription can no longer post to it.
     delete this.settings.wakeRotate;
     delete this.settings.wakeHeldBy;
-    await db.putSettings(this.settings);
+    await this.storage.putSettings(this.settings);
     for (const live of this.links.values()) {
       const edge = this.meshEdge(live.stored);
       if (!edge && (!live.stored.profile || live.stored.group)) continue;
@@ -3845,12 +4187,12 @@ export class GhostlyNode implements EngineImplementation {
         // Stopped: every contact told now forgets it; one away still has it, and its push service answers 410.
         if (before && edge) this.sendGroupWake(live, null);
         else if (before && live.link?.supportsWake) live.link.sendWake(null);
-        if (live.stored.wakeToken) { live.stored = { ...live.stored, wakeToken: undefined }; void db.patchLink(live.stored.id, { wakeToken: undefined }); }
+        if (live.stored.wakeToken) { live.stored = { ...live.stored, wakeToken: undefined }; void this.storage.patchLink(live.stored.id, { wakeToken: undefined }); }
         continue;
       }
       // A new subscription is a new token everywhere: what anyone kept from before names nothing now.
       live.stored = { ...live.stored, wakeToken: undefined };
-      void db.patchLink(live.stored.id, { wakeToken: undefined });
+      void this.storage.patchLink(live.stored.id, { wakeToken: undefined });
       void (edge ? this.shareGroupWake(live.stored.id) : this.shareWake(live.stored.id));
     }
     this.emitState();
@@ -3879,11 +4221,11 @@ export class GhostlyNode implements EngineImplementation {
     const next = blocked ? [...list, peerPubKeyZ32] : list.filter(key => key !== peerPubKeyZ32);
     this.settings = { ...this.settings, blockedContacts: next };
     if (!next.length) delete this.settings.blockedContacts;
-    await db.putSettings(this.settings);
+    await this.storage.putSettings(this.settings);
     for (const live of chats) {
       // An offer heard before the block rings no more, and holds no handoff back.
       if (blocked) this.offersWaiting.delete(live.stored.id);
-      if (blocked && live.stored.wakeToken) { live.stored = { ...live.stored, wakeToken: undefined }; await db.patchLink(live.stored.id, { wakeToken: undefined }); }
+      if (blocked && live.stored.wakeToken) { live.stored = { ...live.stored, wakeToken: undefined }; await this.storage.patchLink(live.stored.id, { wakeToken: undefined }); }
       // Blocked: the contact forgets how to wake this app (now, or on its next session); unblocked: it gets a new token.
       await this.shareWake(live.stored.id);
     }
@@ -3905,7 +4247,7 @@ export class GhostlyNode implements EngineImplementation {
     // A contact told to forget the subscription may keep it anyway: the app replaces it.
     if (muted && live.stored.wakeToken) await this.rotateWake();
     live.stored = { ...live.stored, wakeMuted: muted || undefined, ...(muted && { wakeToken: undefined }) };
-    await db.patchLink(linkId, { wakeMuted: muted || undefined, ...(muted && { wakeToken: undefined }) });
+    await this.storage.patchLink(linkId, { wakeMuted: muted || undefined, ...(muted && { wakeToken: undefined }) });
     // Muted: the contact forgets it now if live, else on the next session; unmuted: a new token goes to it.
     await this.shareWake(linkId);
     this.chatChanged(linkId);
@@ -3921,7 +4263,7 @@ export class GhostlyNode implements EngineImplementation {
     if (!wake || wake.endpoint !== endpoint || !this.ownDeviceKey) return;
     if (wake.device !== this.ownDeviceKey) {
       this.settings = { ...this.settings, wake: { ...wake, device: this.ownDeviceKey } };
-      await db.putSettings(this.settings);
+      await this.storage.putSettings(this.settings);
       this.metaChanged();
     }
     await this.deviceLinks?.setOwnPush(wake).catch(() => {});
@@ -3945,7 +4287,7 @@ export class GhostlyNode implements EngineImplementation {
       this.settings = { ...this.settings, wakeRenew: Object.keys(rest).length ? rest : undefined };
       if (!this.settings.wakeRenew) delete this.settings.wakeRenew;
       this.renewAsked.delete(from);
-      await db.putSettings(this.settings);
+      await this.storage.putSettings(this.settings);
     }
     const { next, changed } = profileWakeAfter(before, from, target, this.ownDeviceKey);
     // That device replaced (or dropped) the subscription the profile handed out: whoever held the old one reaches nothing.
@@ -3969,7 +4311,7 @@ export class GhostlyNode implements EngineImplementation {
     this.settings = { ...this.settings, wake: next };
     if (!next) delete this.settings.wake;
     if (rotated || !next) delete this.settings.wakeRotate;
-    await db.putSettings(this.settings);
+    await this.storage.putSettings(this.settings);
     for (const live of this.links.values()) {
       const edge = this.meshEdge(live.stored);
       if (!edge && (!live.stored.profile || live.stored.group)) continue;
@@ -3992,7 +4334,7 @@ export class GhostlyNode implements EngineImplementation {
     const ask = owner !== undefined && this.settings.wakeRenew?.[owner] !== wake.endpoint;
     if (this.settings.wakeRotate && !ask) return;
     this.settings = { ...this.settings, wakeRotate: true, ...(ask ? { wakeRenew: { ...this.settings.wakeRenew, [owner!]: wake.endpoint } } : {}) };
-    await db.putSettings(this.settings);
+    await this.storage.putSettings(this.settings);
     if (ask) { this.renewAsked.delete(owner!); this.askDeviceRenewals(); }
   }
 
@@ -4053,7 +4395,7 @@ export class GhostlyNode implements EngineImplementation {
     if (!token) {
       token = newWakeToken();
       live.stored = { ...live.stored, wakeToken: token };
-      await db.patchLink(linkId, { wakeToken: token });
+      await this.storage.patchLink(linkId, { wakeToken: token });
       this.chatChanged(linkId);
     }
     // Unless turned off, the contact is asked to say when it comes online while this app is closed (`o`). Not while
@@ -4071,7 +4413,7 @@ export class GhostlyNode implements EngineImplementation {
     if ((this.settings.wakeOnline !== false) === on) return;
     this.settings = { ...this.settings, wakeOnline: false };
     if (on) delete this.settings.wakeOnline;
-    await db.putSettings(this.settings);
+    await this.storage.putSettings(this.settings);
     for (const live of this.links.values()) if (live.stored.profile && !live.stored.group) await this.shareWake(live.stored.id);
     this.metaChanged();
   }
@@ -4109,7 +4451,7 @@ export class GhostlyNode implements EngineImplementation {
       }
       sent += 1;
       live.stored = { ...live.stored, onlineWokeAt: now };
-      void db.patchLink(id, { onlineWokeAt: now });
+      void this.storage.patchLink(id, { onlineWokeAt: now });
       this.postWake(id, target, "online");
     }
   }
@@ -4150,6 +4492,9 @@ export class GhostlyNode implements EngineImplementation {
     this.lateAt.delete(linkId);
     for (const clock of this.clockLeads.keys()) if (clock.startsWith(`${linkId} `)) this.clockLeads.delete(clock);
     this.placedAt.delete(linkId);
+    this.clearUnresolvedQuotes(linkId);
+    this.quotesIndexed.delete(linkId);
+    this.quotesOverflowed.delete(linkId);
     this.reactionNotes.delete(linkId);
     this.reactionNotesBefore.delete(linkId);
     this.reactionNotesWhole.delete(linkId);
@@ -4163,7 +4508,7 @@ export class GhostlyNode implements EngineImplementation {
       const next = muted.filter(id => id !== groupId);
       this.settings = { ...this.settings, wakeMutedGroups: next };
       if (!next.length) delete this.settings.wakeMutedGroups;
-      void db.putSettings(this.settings);
+      void this.storage.putSettings(this.settings);
     }
     // The lines of my payments in it went too: ecash not taken yet is offered back on the Wallet page.
     this.awaitingSoon();
@@ -4193,7 +4538,7 @@ export class GhostlyNode implements EngineImplementation {
     if (next.length === muted.length) return;
     this.settings = { ...this.settings, wakeMutedGroups: next };
     if (!next.length) delete this.settings.wakeMutedGroups;
-    await db.putSettings(this.settings);
+    await this.storage.putSettings(this.settings);
   }
 
   private async applyGroupWakeMuted(groupId: string, muted: boolean, ends: number | undefined): Promise<void> {
@@ -4207,11 +4552,11 @@ export class GhostlyNode implements EngineImplementation {
     const next = muted ? [...list.filter(id => id !== groupId), groupId] : list.filter(id => id !== groupId);
     this.settings = { ...this.settings, wakeMutedGroups: next.length ? next : undefined };
     if (!next.length) delete this.settings.wakeMutedGroups;
-    await db.putSettings(this.settings);
+    await this.storage.putSettings(this.settings);
     for (const live of this.links.values()) {
       if (live.stored.group !== groupId || !this.meshEdge(live.stored)) continue;
       // Muted: every member forgets it (now, or when its edge opens); unmuted: each gets a new token.
-      if (live.stored.wakeToken) { live.stored = { ...live.stored, wakeToken: undefined }; await db.patchLink(live.stored.id, { wakeToken: undefined }); }
+      if (live.stored.wakeToken) { live.stored = { ...live.stored, wakeToken: undefined }; await this.storage.patchLink(live.stored.id, { wakeToken: undefined }); }
       await this.shareGroupWake(live.stored.id);
     }
     this.groupChanged(groupId);
@@ -4237,7 +4582,7 @@ export class GhostlyNode implements EngineImplementation {
     if (!token) {
       token = newWakeToken();
       live.stored = { ...live.stored, wakeToken: token };
-      await db.patchLink(linkId, { wakeToken: token });
+      await this.storage.patchLink(linkId, { wakeToken: token });
       this.chatChanged(linkId);
     }
     this.sendGroupWake(live, { ...own, token });
@@ -4253,7 +4598,7 @@ export class GhostlyNode implements EngineImplementation {
     const target = parseGroupWakeFrame(frame, live.stored.group!);
     if (target === undefined) return;
     live.stored = { ...live.stored, peerWake: target ?? undefined };
-    void db.patchLink(linkId, { peerWake: target ?? undefined });
+    void this.storage.patchLink(linkId, { peerWake: target ?? undefined });
     this.chatChanged(linkId);
   }
 
@@ -4295,7 +4640,7 @@ export class GhostlyNode implements EngineImplementation {
       if ((status === 404 || status === 410) && this.links.get(linkId)?.stored.peerWake?.endpoint === target.endpoint) {
         const current = this.links.get(linkId)!;
         current.stored = { ...current.stored, peerWake: undefined };
-        void db.patchLink(linkId, { peerWake: undefined });
+        void this.storage.patchLink(linkId, { peerWake: undefined });
         this.chatChanged(linkId);
       }
     }).catch(() => { missed?.(); /* no network, or refused and no relay: the message still waits for the contact */ });
@@ -4362,6 +4707,9 @@ export class GhostlyNode implements EngineImplementation {
     this.newestAt.delete(linkId);
     this.clockLeads.delete(linkId);
     this.placedAt.delete(linkId);
+    this.clearUnresolvedQuotes(linkId);
+    this.quotesIndexed.delete(linkId);
+    this.quotesOverflowed.delete(linkId);
     this.reactionNotes.delete(linkId);
     this.reactionNotesBefore.delete(linkId);
     this.reactionNotesWhole.delete(linkId);
@@ -4382,7 +4730,7 @@ export class GhostlyNode implements EngineImplementation {
     if (live.stored.wakeToken) void this.rotateWake().then(() => this.metaChanged());
     // Its apps' storage counts go once its rows have: the same invite joined again is a chat of the same id. So do the
     // search's texts once more: that chat joined in the same tick, a search before the rows went read and kept them.
-    void db.deleteLink(linkId).finally(() => { this.chatSearch.forget(linkId); this.appShelf?.forgetScope(linkId); });
+    void this.storage.deleteLink(linkId).finally(() => { this.chatSearch.forget(linkId); this.clearUnresolvedQuotes(linkId); this.quotesIndexed.delete(linkId); this.quotesOverflowed.delete(linkId); this.appShelf?.forgetScope(linkId); });
     void this.desk.forgetLink(linkId);
     // Ecash the contact has not taken is kept: the Wallet page offers it back, now that its bubble is gone.
     this.awaitingSoon();
@@ -4395,7 +4743,7 @@ export class GhostlyNode implements EngineImplementation {
     // One line of 48 characters at most, cut between code points (never through an emoji), as `groupName` does.
     const clean = sanitizeDisplayText(label.trim().replace(/\s+/gu, " "), 48)?.replace(/ {2,}/g, " ");
     live.stored = { ...live.stored, label: clean };
-    void db.patchLink(linkId, { label: live.stored.label });
+    void this.storage.patchLink(linkId, { label: live.stored.label });
     this.contactNamed(linkId);
   }
 
@@ -4488,7 +4836,7 @@ export class GhostlyNode implements EngineImplementation {
     for (const linkId of new Set(linkIds)) {
       const live = typeof linkId === "string" ? this.links.get(linkId) : undefined;
       if (!live || live.stored.group || live.stored.hasChat) continue;
-      await db.patchLink(linkId, { hasChat: true }, true);
+      await this.storage.patchLink(linkId, { hasChat: true }, true);
       live.stored = { ...live.stored, hasChat: true };
     }
   }
@@ -4640,17 +4988,12 @@ export class GhostlyNode implements EngineImplementation {
   private async replyFor(linkId: string, messageId: unknown): Promise<MessageReply | string> {
     if (typeof messageId !== "string" || !messageId) return "No message to reply to";
     const group = linkId.startsWith("group:");
-    let original = await db.getMessage(linkId, messageId);
+    let original = await this.storage.getMessage(linkId, messageId);
     for (const rowId of group || original ? [] : [`peer_${messageId}`, `me_${messageId}`, ...await this.rowsNamed(linkId, messageId)]) {
       if (original) break;
-      const row = await db.getMessage(linkId, rowId);
+      const row = await this.storage.getMessage(linkId, rowId);
       if (row && replyRef(row) === messageId) original = row;
     }
-    const live = group ? undefined : this.links.get(linkId);
-    if (!original && live && !live.stored.group) {
-      const id = (await this.unkeyedRowsOf(live)).get(messageId), row = id === undefined ? undefined : await db.getMessage(linkId, id);
-      if (row && replyRef(row) === messageId) original = row;
-    } else if (!original && !group) original = (await db.getMessages(linkId)).find(m => replyRef(m) === messageId);
     const ref = original && replyRef(original);
     if (!original || !ref) return "That message is not in this chat, or cannot be replied to";
     if (group && !original.member) return "That message cannot be replied to";
@@ -4660,10 +5003,8 @@ export class GhostlyNode implements EngineImplementation {
   /**
    * A received reply, or one sent before its original was here, against this chat's own history: the original found
    * here gives the line and the author (and it is then checked); one not found keeps what the wire said, unchecked.
-   * The original is read alone where its id says its row (a group's message id, a chat's `peer_`/`me_` text): a reply
-   * costs what a plain message does, however long the chat. A group's row goes by its own id only, so a miss there is
-   * not here; a chat's file of mine or payment is read alone by its time (`rowsNamed`), and any other row is looked
-   * for in the whole chat.
+   * Resolved via primary keys and `StoragePort` secondary indexes (`rowsNamed` / `findByReplyTo`), never scanning the
+   * chat's whole history.
    */
   private async resolveReply(message: StoredMessage): Promise<StoredMessage> {
     const reply = message.replyTo;
@@ -4672,10 +5013,10 @@ export class GhostlyNode implements EngineImplementation {
     // A chat deleted in this run has no history left to look in, and its row is not stored (`storeNewMessage`).
     const gone = () => !group && !this.links.has(message.linkId) && this.removedChats.has(message.linkId);
     if (gone()) return message;
-    let original: StoredMessage | undefined, history: StoredMessage[] | undefined;
-    for (const rowId of group ? [reply.id] : [`peer_${reply.id}`, `me_${reply.id}`, ...await this.rowsNamed(message.linkId, reply.id)]) {
+    let original: StoredMessage | undefined;
+    for (const rowId of group ? [reply.id] : [`peer_${reply.id}`, `me_${reply.id}`]) {
       if (gone()) return message;
-      const row = rowId === message.id ? undefined : await db.getMessage(message.linkId, rowId);
+      const row = rowId === message.id ? undefined : await this.storage.getMessage(message.linkId, rowId);
       if (row && replyRef(row, group) === reply.id) { original = row; break; }
     }
     // Deleted for everyone (mine, the contact's or a member's): as the sweep leaves a reply already here, "Original
@@ -4687,15 +5028,13 @@ export class GhostlyNode implements EngineImplementation {
       const row = [`peer_${reply.id}`, `me_${reply.id}`].find(id => live.deletedIds?.includes(id));
       return { ...message, replyTo: { ...reply, snippet: "", messageId: row ?? reply.id, from: reply.from ?? (row?.startsWith("peer_") ? "peer" : "me") } };
     }
-    // Else the rows that go by another id than their own, read once in a run: a contact can name ids that never were,
-    // and each reply to its own file read the whole chat, 45 ms at 10,000 messages on fake-indexeddb.
-    if (!original && !group && live) {
-      const id = (await this.unkeyedRowsOf(this.links.get(message.linkId)!)).get(reply.id);
-      const row = id === undefined || id === message.id ? undefined : await db.getMessage(message.linkId, id);
-      if (row && replyRef(row) === reply.id) original = row;
-    } else if (!original && !group && !gone()) {
-      history = await db.getMessages(message.linkId);
-      original = history.find(m => m.id !== message.id && replyRef(m) === reply.id);
+    if (!original && !group && !gone()) {
+      for (const rowId of await this.rowsNamed(message.linkId, reply.id)) {
+        if (gone()) return message;
+        const row = rowId === message.id ? undefined : await this.storage.getMessage(message.linkId, rowId);
+        if (row && replyRef(row, false) === reply.id) { original = row; break; }
+      }
+      if (!original && !gone()) original = await this.findRowByReplyRef(message.linkId, reply.id, message.id);
     }
     if (!original) return message;
     const resolved: StoredMessage = { ...message, replyTo: { ...replyToOriginal(original, reply.id), ...(reply.member && !original.member && { member: reply.member }), ...(reply.button && { button: reply.button }) } };
@@ -4703,22 +5042,21 @@ export class GhostlyNode implements EngineImplementation {
     // person already answered with a `once` button is what the presses taken on that message say (`oncePress`): a bot's
     // buttons with no `once` among them take each press as a plain reply costs, however long the chat.
     const pressed = buttonPress(resolved, original, []);
-    const press = pressed && messageButtons(original)?.buttons.some(b => b.once) ? await this.oncePress(resolved, original, history) : pressed;
+    const press = pressed && messageButtons(original)?.buttons.some(b => b.once) ? await this.oncePress(resolved, original) : pressed;
     return press ? { ...resolved, press } : resolved;
   }
 
   /**
    * A press on a message of mine with a `once` button: refused when this member's earlier press of it with a `once`
-   * button is still here. The history is read at the message's first press only (`cardPresses`); after that, a press
-   * reads that member's earlier presses of it alone, and none when there are none. 255 presses handed back at once
-   * in a 10k-message group read the history 255 times, 15.7 s on the CLI's store, before.
+   * button is still here. Seeded at the message's first press via `findByReplyTo` (`byLinkReplyTo`, never scanning the
+   * whole chat or group), then kept in `cardPresses`.
    */
-  private async oncePress(reply: StoredMessage, original: StoredMessage, history?: StoredMessage[]): Promise<MessagePress | undefined> {
+  private async oncePress(reply: StoredMessage, original: StoredMessage): Promise<MessagePress | undefined> {
     const key = `${reply.linkId}\n${original.id}`;
     let presses = this.cardPresses.get(key);
     if (!presses) {
       const read = new Map<string, { id: string; button: string }[]>();
-      for (const row of history ?? await db.getMessages(reply.linkId)) {
+      for (const row of await this.storage.findByReplyTo(reply.linkId, original.id)) {
         if (row.sender !== "peer" || row.press?.messageId !== original.id) continue;
         read.set(row.member ?? "", [...(read.get(row.member ?? "") ?? []), { id: row.id, button: row.press.button }]);
       }
@@ -4728,7 +5066,7 @@ export class GhostlyNode implements EngineImplementation {
     }
     const member = reply.member ?? "", card = messageButtons(original);
     const earlier = (presses.get(member) ?? []).filter(p => p.id !== reply.id && card?.buttons.find(b => b.id === p.button)?.once).map(p => p.id);
-    const rows = (await db.getMessagesById(reply.linkId, earlier)).filter((row): row is StoredMessage => !!row);
+    const rows = (await this.storage.getMessagesById(reply.linkId, earlier)).filter((row): row is StoredMessage => !!row);
     const press = buttonPress(reply, original, rows);
     if (press) presses.set(member, [...(presses.get(member) ?? []).filter(p => p.id !== reply.id), { id: reply.id, button: press.button }]);
     return press;
@@ -4803,7 +5141,7 @@ export class GhostlyNode implements EngineImplementation {
     const notRemoved = "Status card: a removal takes back a task or routine of yours with that id, on its own message";
     // A group's (WISP 902 § Edits): said to its members, with the mentions the new text keeps or adds.
     if (typeof linkId === "string" && linkId.startsWith("group:")) {
-      if (card && typeof params.messageId === "string" && !GhostlyNode.removes(card, await db.getMessage(linkId, params.messageId))) return refuse(notRemoved);
+      if (card && typeof params.messageId === "string" && !GhostlyNode.removes(card, await this.storage.getMessage(linkId, params.messageId))) return refuse(notRemoved);
       const mentions = Array.isArray(params.mentions) ? params.mentions : [];
       return card ? this.groupEdits.edit(linkId.slice("group:".length), params.messageId, params.text, mentions, card) : this.groupEdits.edit(linkId.slice("group:".length), params.messageId, params.text, mentions);
     }
@@ -4813,7 +5151,7 @@ export class GhostlyNode implements EngineImplementation {
     if (live.stored.group) return refuse("No such chat");
     if (typeof params.messageId !== "string" || typeof params.text !== "string") return refuse("No message to edit");
     // By its id here, else by its wire id (what a bot keeps from `send`), each row read alone (`rowsByWireId`).
-    const named = await db.getMessage(linkId, params.messageId), wired = named ? [] : await this.rowsByWireId(live, params.messageId);
+    const named = await this.storage.getMessage(linkId, params.messageId), wired = named ? [] : await this.rowsByWireId(live, params.messageId);
     const message = named ?? wired.find(m => m.sender === "me");
     looked.missing = !named && !wired.length;
     if (!message || !canEdit(message)) return refuse("Only your own text messages can be edited");
@@ -4838,7 +5176,8 @@ export class GhostlyNode implements EngineImplementation {
     const tooBig = !card && message.wireId && this.takesDhtEdits(live) ? live.link?.dhtEditTooBig({ id: message.wireId, e: seq, ts: at, m: text }) : null;
     if (tooBig && GhostlyNode.dhtByChoice(live)) return refuse(tooBig);
     const edited = withEdit(message, { seq, at, text, preview, card, pending: true });
-    await db.patchMessage(linkId, message.id, () => ({ text: edited.text, edit: edited.edit, preview: edited.preview, card: edited.card }));
+    await this.storage.patchMessage(linkId, message.id, () => ({ text: edited.text, edit: edited.edit, preview: edited.preview, card: edited.card }));
+    await this.notePendingEdit(linkId, message.id, true);
     await this.messagesChanged(linkId, [message.id]);
     const edits = this.editsFor(linkId);
     edits.edited(message.id);
@@ -4880,7 +5219,7 @@ export class GhostlyNode implements EngineImplementation {
     // The contact deleted its message for everyone (WISP 400 § Delete for everyone): forgotten as a delete here is, a
     // file and its transfer included, and at once when it is not here yet, so it is taken as gone when it comes.
     if (edit.rm) {
-      const message = await db.getMessage(linkId, id);
+      const message = await this.storage.getMessage(linkId, id);
       // Under an id a payment, request or refusal line takes (`payments.ts`: the frame's time, `_refused` after it,
       // `spent_` and a token's digest): never forgotten, here or not yet, or a contact could hide the line of a payment
       // or request it sends next, or the line that says I refused one, which carries no `paymentId` for `canRemove` to
@@ -4889,7 +5228,7 @@ export class GhostlyNode implements EngineImplementation {
       if (!message || canRemove(message)) await this.forgetMessage(linkId, id, ref && (message ?? true));
       return true;
     }
-    const message = await db.getMessage(linkId, id);
+    const message = await this.storage.getMessage(linkId, id);
     if (!message) { this.editBuffer.hold(linkId, edit); return false; }
     await this.applyPeerEdit(linkId, message, edit);
     return true;
@@ -4906,7 +5245,7 @@ export class GhostlyNode implements EngineImplementation {
   }
 
   private async applyPeerEditNow(linkId: string, message: StoredMessage, edit: WireEdit): Promise<void> {
-    const updated = await db.patchMessage(linkId, message.id, current => {
+    const updated = await this.storage.patchMessage(linkId, message.id, current => {
       if (!takesPeerEdit(current, edit.m) || (current.edit?.seq ?? 0) >= edit.e) return null;
       const now = Date.now();
       const next = withEdit(current, { seq: edit.e, at: heardTime(edit.ts, now), heardAt: now, text: edit.m, preview: edit.pv, card: edit.sc });
@@ -4926,13 +5265,16 @@ export class GhostlyNode implements EngineImplementation {
    */
   private async cardWentBare(linkId: string, message: Pick<StoredMessage, "id" | "card" | "cardRestore" | "buttonsRestore">): Promise<void> {
     if (!message.card || message.cardRestore || message.buttonsRestore) return;
-    const due = await db.patchMessage(linkId, message.id, current => current.sender === "me" && current.card && !current.cardRestore && !current.buttonsRestore ? { cardRestore: "due" } : null);
-    if (due) void this.links.get(linkId)?.cardsDue?.then(known => known.add(message.id), () => {});
+    const due = await this.storage.patchMessage(linkId, message.id, current => current.sender === "me" && current.card && !current.cardRestore && !current.buttonsRestore ? { cardRestore: "due" } : null);
+    if (due) {
+      void this.links.get(linkId)?.cardsDue?.then(known => known.add(message.id), () => {});
+      void this.notePendingCardDue(linkId, message.id, true).catch(() => {});
+    }
   }
 
-  /** `cardsDue`: a chat loaded at the start has them from that read; any other reads its history once in a run. */
+  /** `cardsDue`: a chat loaded at the start has them from that read; any other reads its recent window once in a run. */
   private cardsDueOf(live: LiveLink): Promise<Set<string>> {
-    return live.cardsDue ??= db.getMessages(live.stored.id).then(history => new Set(history.filter(cardDue).map(m => m.id)),
+    return live.cardsDue ??= this.readRecentWindow(live.stored.id, Date.now() - CARD_RESTORE_MS).then(({ messages }) => new Set(messages.filter(cardDue).map(m => m.id)),
       error => { live.cardsDue = undefined; throw error; });
   }
 
@@ -4963,12 +5305,20 @@ export class GhostlyNode implements EngineImplementation {
     // messages on the CLI's store.
     const due = await this.cardsDueOf(live);
     if (!due.size) return;
+    const since = Date.now() - CARD_RESTORE_MS;
     const asked = new Set(due);
-    const mine = (await db.getMessages(linkId)).filter(m => m.sender === "me").sort((a, b) => b.timestamp - a.timestamp);
+    const { messages: recent } = await this.readRecentWindow(linkId, since);
+    const byId = new Map(recent.map(m => [m.id, m] as const));
+    const missingDue = [...asked].filter(id => !byId.has(id));
+    if (missingDue.length) {
+      for (const row of await this.storage.getMessagesById(linkId, missingDue)) {
+        if (row) byId.set(row.id, row);
+      }
+    }
+    const mine = [...byId.values()].filter(m => m.sender === "me").sort((a, b) => b.timestamp - a.timestamp);
     // What the read found due stays known; an id it did not (deleted, or restored meanwhile) is let go. One due since stays.
     for (const id of asked) due.delete(id);
     for (const message of mine) if (cardDue(message)) due.add(message.id);
-    const since = Date.now() - CARD_RESTORE_MS;
     const changed: string[] = [];
     // Only the newest message of each card goes again: an older one of the same card is an older version, given up.
     const cards = new Set<string>();
@@ -4981,7 +5331,7 @@ export class GhostlyNode implements EngineImplementation {
       const stale = superseded || kept++ >= CARD_RESTORE_MOST || message.timestamp < since;
       if (!stale && message.card && !offers.includes(GhostlyNode.cardCapability(message.card))) continue;
       const at = Date.now();
-      const patched = await db.patchMessage(linkId, message.id, current => {
+      const patched = await this.storage.patchMessage(linkId, message.id, current => {
         if (current.sender !== "me" || (current.cardRestore ?? current.buttonsRestore) !== "due") return null;
         const done = { cardRestore: "sent" as const, buttonsRestore: undefined };
         const seq = (current.edit?.seq ?? 0) + 1;
@@ -4994,7 +5344,12 @@ export class GhostlyNode implements EngineImplementation {
       });
       // Restored, given up, or not due any more: none of them is due again.
       due.delete(message.id);
-      if (patched?.edit?.pending) { changed.push(message.id); this.editsFor(linkId).edited(message.id); }
+      void this.notePendingCardDue(linkId, message.id, false).catch(() => {});
+      if (patched?.edit?.pending) {
+        await this.notePendingEdit(linkId, message.id, true);
+        changed.push(message.id);
+        this.editsFor(linkId).edited(message.id);
+      }
     }
     if (changed.length) await this.messagesChanged(linkId, changed);
   }
@@ -5030,9 +5385,9 @@ export class GhostlyNode implements EngineImplementation {
       // My removals on their way read as rows of mine with an edit pending (`engine/removals.ts`).
       const removals = () => this.links.get(linkId)?.stored.removals ?? [];
       queue = new EditQueue({
-        read: async () => [...await db.getMessages(linkId), ...removals().map(r => removalRow(linkId, r))],
+        read: async () => [...await this.storage.getMessages(linkId), ...removals().map(r => removalRow(linkId, r))],
         rows: async ids => {
-          const found = await db.getMessagesById(linkId, ids);
+          const found = await this.storage.getMessagesById(linkId, ids);
           return found.map((row, i) => { const removal = row ? undefined : removals().find(r => r.id === ids[i]); return row ?? (removal && removalRow(linkId, removal)); });
         },
         ready: () => {
@@ -5057,12 +5412,15 @@ export class GhostlyNode implements EngineImplementation {
             await this.writeDeletions(linkId, { removals: live.stored.removals }, true);
             return;
           }
-          const updated = await db.patchMessage(linkId, messageId, current => {
+          const updated = await this.storage.patchMessage(linkId, messageId, current => {
             if (!current.edit?.pending || current.edit.seq !== seq) return null;
             const { pending: _done, ...edit } = current.edit;
             return { edit };
           });
-          if (updated) await this.messagesChanged(linkId, [messageId]);
+          if (updated) {
+            await this.notePendingEdit(linkId, messageId, false);
+            await this.messagesChanged(linkId, [messageId]);
+          }
         },
       });
       this.editQueues.set(linkId, queue);
@@ -5073,12 +5431,12 @@ export class GhostlyNode implements EngineImplementation {
   async retryMessage({ linkId, messageId }: { linkId: string; messageId: string }): Promise<void> {
     const live = this.links.get(linkId);
     if (!live?.stored.profile) throw new Error("Retry is only available for paired chat messages");
-    const message = await db.getMessage(linkId, messageId);
+    const message = await this.storage.getMessage(linkId, messageId);
     if (message?.via === "hold") {
       // Its item again if it is still known; held anew (a fresh sequence, the same message id) if it was dropped.
       if (await this.hold.retry(linkId, messageId)) return;
       if (!this.holdingFor(live)) throw new Error("Held messages need S3 storage (Profile → Backups) and a contact that allows them.");
-      await db.updateDelivery(linkId, messageId, "sending");
+      await this.storage.updateDelivery(linkId, messageId, "sending");
       await this.messagesChanged(linkId, [messageId]);
       const item = message.file ? { kind: "file" as const, id: message.file.id.slice(`${linkId}-out-`.length), ref: message.file.id, bytes: message.file.size }
         : message.paymentId ? { kind: "pay-req" as const, id: message.paymentId, ref: message.paymentId, bytes: 1024 }
@@ -5110,17 +5468,21 @@ export class GhostlyNode implements EngineImplementation {
     if (!outbox) {
       const chat = this.links.get(linkId)?.stored, oneToOne = !!chat?.profile && !chat.group;
       outbox = new Outbox({
-        read: () => db.getMessages(linkId),
-        get: id => db.getMessage(linkId, id),
-        getMany: ids => db.getMessagesById(linkId, ids),
+        read: () => this.storage.getMessages(linkId),
+        get: id => this.storage.getMessage(linkId, id),
+        getMany: ids => this.storage.getMessagesById(linkId, ids),
         update: async (id, delivery, error, extra) => {
           // A receipt marks the row and notes its time in one write. As `db.updateDelivery`: a row with no delivery
           // state gets none, and one already delivered keeps its mark and the time of its first receipt.
-          if (delivery === "delivered") await db.patchMessage(linkId, id, message => message.delivery === "delivered" ? null
+          if (delivery === "delivered") await this.storage.patchMessage(linkId, id, message => message.delivery === "delivered" ? null
             : { ...(message.delivery && { ...extra, delivery, deliveryError: error }), details: { ...message.details, receiptAt: Date.now() } }, true);
-          else await db.updateDelivery(linkId, id, delivery, error, extra);
+          else await this.storage.updateDelivery(linkId, id, delivery, error, extra);
+          if (oneToOne) {
+            const stillOutbox = extra?.via !== "hold" && (delivery === "sending" || delivery === "sent" || delivery === "queued" || delivery === "waiting");
+            void this.notePendingOutbox(linkId, id, stillOutbox).catch(() => {});
+          }
           if (delivery === "sent" || delivery === "delivered") {
-            const message = await db.getMessage(linkId, id);
+            const message = await this.storage.getMessage(linkId, id);
             if (message) this.messageFeedback("sent", message);
           }
           await this.messagesChanged(linkId, [id]);
@@ -5169,7 +5531,8 @@ export class GhostlyNode implements EngineImplementation {
         divert: async message => {
           const live = this.links.get(linkId), bytes = new TextEncoder().encode(message.text).length;
           if (!live || !this.holdingFor(live) || !message.wireId || message.file || message.paymentId || bytes > HOLD_LIMITS.maxTextBytes) return false;
-          await db.updateDelivery(linkId, message.id, "sending", undefined, { via: "hold", resendUntil: undefined });
+          await this.storage.updateDelivery(linkId, message.id, "sending", undefined, { via: "hold", resendUntil: undefined });
+          if (oneToOne) void this.notePendingOutbox(linkId, message.id, false).catch(() => {});
           await this.cardWentBare(linkId, message);
           await this.messagesChanged(linkId, [message.id]);
           void this.hold.hold(linkId, { kind: "text", id: message.wireId, messageId: message.id, bytes, timestamp: message.timestamp }).catch(() => {});
@@ -5192,10 +5555,10 @@ export class GhostlyNode implements EngineImplementation {
    */
   async messageDetails({ linkId, messageId }: { linkId: string; messageId: string }): Promise<MessageDetailsView | null> {
     if (typeof linkId !== "string" || typeof messageId !== "string") throw new Error("Chat not found");
-    const message = await db.getMessage(linkId, messageId);
+    const message = await this.storage.getMessage(linkId, messageId);
     if (!message) return null;
     const live = this.links.get(linkId), stored = live?.stored;
-    const group = linkId.startsWith("group:") ? (await db.getGroups()).find(g => g.id === linkId.slice("group:".length)) : undefined;
+    const group = linkId.startsWith("group:") ? (await this.storage.getGroups()).find(g => g.id === linkId.slice("group:".length)) : undefined;
     const file = message.file ? await fileStore.get(message.file.id) : undefined;
     const payment = message.paymentId ? this.desk.views()[message.paymentId] : undefined;
     return composeDetails(message, {
@@ -5211,7 +5574,7 @@ export class GhostlyNode implements EngineImplementation {
 
   /** Adds to a message's details record, whatever the row's delivery state. Nothing is pushed for it: the view asks. */
   private noteDetails(linkId: string, id: string, change: (details: MessageDetails, message: StoredMessage) => MessageDetails): Promise<void> {
-    return db.patchMessage(linkId, id, message => ({ details: change(message.details ?? {}, message) }), true).then(() => {}, () => {});
+    return this.storage.patchMessage(linkId, id, message => ({ details: change(message.details ?? {}, message) }), true).then(() => {}, () => {});
   }
 
   /** One send of a text on its details: the path, the frame and its size, and the DHT envelope when that was the way. */
@@ -5263,10 +5626,10 @@ export class GhostlyNode implements EngineImplementation {
     const at = stored?.metadata?.timestamp, wireId = stored?.wireId;
     const ids = !stored ? [] : fileId.startsWith(`${linkId}-out-`) ? [`me_${at}`] : [`peer_${wireId}`, `peer_${at}`, `peer_${at}_${wireId}`];
     for (const id of ids) {
-      const message = await db.getMessage(linkId, id);
+      const message = await this.storage.getMessage(linkId, id);
       if (message?.file?.id === fileId) return message;
     }
-    return (await db.getMessages(linkId)).find(m => m.file?.id === fileId);
+    return this.storage.findByFileId(linkId, fileId);
   }
 
   /**
@@ -5284,8 +5647,12 @@ export class GhostlyNode implements EngineImplementation {
     // its digest checked out): its receipt. A file that went over the live session carries no delivery state while it
     // goes, so the receipt gives it two ticks, as a text gets from its own (WISP 401).
     if (!error && message.sender === "me" && message.delivery !== "delivered") {
-      const marked = await db.patchMessage(linkId, message.id, m => m.delivery === "delivered" ? null : { delivery: "delivered", deliveryError: undefined });
-      if (marked) { await this.messagesChanged(linkId, [message.id]); this.chatChanged(linkId); }
+      const marked = await this.storage.patchMessage(linkId, message.id, m => m.delivery === "delivered" ? null : { delivery: "delivered", deliveryError: undefined });
+      if (marked) {
+        void this.notePendingOutbox(linkId, message.id, false).catch(() => {});
+        await this.messagesChanged(linkId, [message.id]);
+        this.chatChanged(linkId);
+      }
     }
   }
 
@@ -5299,9 +5666,9 @@ export class GhostlyNode implements EngineImplementation {
     const payment = this.desk.payment(paymentId);
     if (payment?.direction === "in") return undefined;
     const at = payment?.createdAt;
-    const message = at === undefined ? undefined : await db.getMessage(linkId, `me_${at}`);
+    const message = at === undefined ? undefined : await this.storage.getMessage(linkId, `me_${at}`);
     if (message?.sender === "me" && message.paymentId === paymentId) return message;
-    return (await db.getMessages(linkId)).find(m => m.sender === "me" && m.paymentId === paymentId);
+    return this.storage.findByPaymentId(linkId, paymentId, { sender: "me" });
   }
 
   /**
@@ -5312,8 +5679,12 @@ export class GhostlyNode implements EngineImplementation {
   private async notePaymentReceipt(linkId: string, paymentId: string): Promise<void> {
     const message = await this.paymentMessage(linkId, paymentId);
     if (!message || message.delivery === "delivered") return;
-    const marked = await db.patchMessage(linkId, message.id, m => m.delivery === "delivered" ? null : { delivery: "delivered", deliveryError: undefined });
-    if (marked) { await this.messagesChanged(linkId, [message.id]); this.chatChanged(linkId); }
+    const marked = await this.storage.patchMessage(linkId, message.id, m => m.delivery === "delivered" ? null : { delivery: "delivered", deliveryError: undefined });
+    if (marked) {
+      void this.notePendingOutbox(linkId, message.id, false).catch(() => {});
+      await this.messagesChanged(linkId, [message.id]);
+      this.chatChanged(linkId);
+    }
   }
 
   /** `everyone`: whether it is deleted for everyone, a waiting text the outbox already handed to the link; else only here. */
@@ -5340,7 +5711,7 @@ export class GhostlyNode implements EngineImplementation {
     if (linkId.startsWith("group:")) return this.groupEdits.removeMine(linkId.slice("group:".length), messageId);
     const live = this.links.get(linkId);
     if (!live?.stored.profile || live.stored.group) return refuse("Only a chat with a contact deletes a message for everyone");
-    const message = await db.getMessage(linkId, messageId);
+    const message = await this.storage.getMessage(linkId, messageId);
     if (!message || message.sender !== "me") return refuse("Only your own messages can be deleted for everyone");
     if (!canRemove(message)) return refuse("A payment, a request or a notice cannot be deleted for everyone");
     const out = `${linkId}-out-`;
@@ -5389,14 +5760,50 @@ export class GhostlyNode implements EngineImplementation {
    * values are `live.stored`'s at the time of the call, so the newest of each field wins. `relaxed` (no disk sync of its
    * own, `db.patchLink`) holds only while every change merged into the write is.
    */
-  private writeDeletions(linkId: string, patch: Pick<Partial<StoredLink>, "removals" | "deletedIds" | "removedRefs">, relaxed = false): Promise<void> {
+  private async notePendingEdit(linkId: string, messageId: string, pending: boolean): Promise<void> {
+    const live = this.links.get(linkId);
+    if (!live || live.stored.group) return;
+    const current = live.stored.pendingEdits ?? [];
+    const has = current.includes(messageId);
+    if (pending === has) return;
+    const next = pending ? [...current, messageId].slice(-500) : current.filter(id => id !== messageId);
+    const pendingEdits = next.length ? next : undefined;
+    live.stored = { ...live.stored, pendingEdits };
+    await this.writeDeletions(linkId, { pendingEdits }, !pending);
+  }
+
+  private async notePendingOutbox(linkId: string, messageId: string, pending: boolean): Promise<void> {
+    const live = this.links.get(linkId);
+    if (!live || live.stored.group) return;
+    const current = live.stored.pendingOutbox ?? [];
+    const has = current.includes(messageId);
+    if (pending === has) return;
+    const next = pending ? [...current, messageId].slice(-5_000) : current.filter(id => id !== messageId);
+    const pendingOutbox = next.length ? next : undefined;
+    live.stored = { ...live.stored, pendingOutbox };
+    await this.writeDeletions(linkId, { pendingOutbox }, true);
+  }
+
+  private async notePendingCardDue(linkId: string, messageId: string, pending: boolean): Promise<void> {
+    const live = this.links.get(linkId);
+    if (!live || live.stored.group) return;
+    const current = live.stored.pendingCardsDue ?? [];
+    const has = current.includes(messageId);
+    if (pending === has) return;
+    const next = pending ? [...current, messageId].slice(-500) : current.filter(id => id !== messageId);
+    const pendingCardsDue = next.length ? next : undefined;
+    live.stored = { ...live.stored, pendingCardsDue };
+    await this.writeDeletions(linkId, { pendingCardsDue }, true);
+  }
+
+  private writeDeletions(linkId: string, patch: Pick<Partial<StoredLink>, "removals" | "deletedIds" | "removedRefs" | "pendingEdits" | "pendingOutbox" | "pendingCardsDue" | "unresolvedQuotes" | "unresolvedQuotesOverflowed">, relaxed = false): Promise<void> {
     const waiting = this.deletionWrites.get(linkId);
     if (waiting) { Object.assign(waiting.patch, patch); waiting.relaxed &&= relaxed; return waiting.done; }
     const entry = { patch: { ...patch } as Partial<StoredLink>, relaxed, done: Promise.resolve() };
     this.deletionWrites.set(linkId, entry);
     entry.done = (this.deletionTail.get(linkId) ?? Promise.resolve()).catch(() => {}).then(() => {
       this.deletionWrites.delete(linkId);
-      return db.patchLink(linkId, entry.patch, entry.relaxed);
+      return this.storage.patchLink(linkId, entry.patch, entry.relaxed);
     });
     this.deletionTail.set(linkId, entry.done);
     void entry.done.catch(() => {}).then(() => { if (this.deletionTail.get(linkId) === entry.done) this.deletionTail.delete(linkId); });
@@ -5412,14 +5819,15 @@ export class GhostlyNode implements EngineImplementation {
     const live = this.links.get(linkId), pin = live?.stored.pin;
     if (!live || pin?.id !== ref || pin.removed) return;
     live.stored = { ...live.stored, pin: { ...pin, removed: true } };
-    void db.patchLink(linkId, { pin: live.stored.pin }).catch(() => {});
+    void this.storage.patchLink(linkId, { pin: live.stored.pin }).catch(() => {});
   }
 
   /** Whether a 1:1 chat's wire id names a message of mine: here, deleted here, removed, or a file or payment of mine. */
   private async namesMine(linkId: string, wireId: string): Promise<boolean> {
     const stored = this.links.get(linkId)?.stored, row = `me_${wireId}`;
     if (stored?.deletedIds?.includes(row) || stored?.removals?.some(r => r.id === row || r.wireId === wireId)) return true;
-    for (const id of [row, ...await this.rowsNamed(linkId, wireId)]) if ((await db.getMessage(linkId, id))?.sender === "me") return true;
+    if ((await this.storage.getMessage(linkId, row))?.sender === "me") return true;
+    for (const id of await this.rowsNamed(linkId, wireId)) if ((await this.storage.getMessage(linkId, id))?.sender === "me") return true;
     return false;
   }
 
@@ -5433,16 +5841,35 @@ export class GhostlyNode implements EngineImplementation {
     const live = this.links.get(linkId);
     if (!live) return;
     const ref = removed ? replyRef(removed === true ? { id: messageId, linkId } : removed) : undefined;
+    const hadPendingEdit = !!live.stored.pendingEdits?.includes(messageId);
+    const nextPendingEdits = hadPendingEdit ? live.stored.pendingEdits!.filter(id => id !== messageId) : undefined;
+    const hadPendingOutbox = !!live.stored.pendingOutbox?.includes(messageId);
+    const nextPendingOutbox = hadPendingOutbox ? live.stored.pendingOutbox!.filter(id => id !== messageId) : undefined;
+    const hadPendingCardDue = !!live.stored.pendingCardsDue?.includes(messageId);
+    const nextPendingCardsDue = hadPendingCardDue ? live.stored.pendingCardsDue!.filter(id => id !== messageId) : undefined;
+    const unresolvedChanged = this.deleteUnresolvedQuoteId(linkId, messageId);
+    const nextUnresolved = unresolvedChanged ? this.serializeUnresolvedQuotes(linkId) : undefined;
     live.stored = {
       ...live.stored,
       deletedIds: withDeletedId(live.stored.deletedIds, messageId),
       ...(ref && { removedRefs: withRemovedRef(live.stored.removedRefs, ref) }),
+      ...(hadPendingEdit && { pendingEdits: nextPendingEdits!.length ? nextPendingEdits : undefined }),
+      ...(hadPendingOutbox && { pendingOutbox: nextPendingOutbox!.length ? nextPendingOutbox : undefined }),
+      ...(hadPendingCardDue && { pendingCardsDue: nextPendingCardsDue!.length ? nextPendingCardsDue : undefined }),
+      ...(unresolvedChanged && { unresolvedQuotes: nextUnresolved }),
     };
     if (ref) this.pinRemoved(linkId, ref);
-    void this.writeDeletions(linkId, { deletedIds: live.stored.deletedIds, ...(ref && { removedRefs: live.stored.removedRefs }) }).catch(() => {});
+    void this.writeDeletions(linkId, {
+      deletedIds: live.stored.deletedIds,
+      ...(ref && { removedRefs: live.stored.removedRefs }),
+      ...(hadPendingEdit && { pendingEdits: live.stored.pendingEdits }),
+      ...(hadPendingOutbox && { pendingOutbox: live.stored.pendingOutbox }),
+      ...(hadPendingCardDue && { pendingCardsDue: live.stored.pendingCardsDue }),
+      ...(unresolvedChanged && { unresolvedQuotes: live.stored.unresolvedQuotes }),
+    }).catch(() => {});
     void this.hold.forget(linkId, messageId).catch(() => {});
 
-    const message = await db.getMessage(linkId, messageId);
+    const message = await this.storage.getMessage(linkId, messageId);
     // A text of mine still on the DHT floor, or an edit of it, leaves it (`withdrawDht`): the floor went on saying it for
     // minutes to a contact whose removal never goes there, and the chat's row kept its words. Awaited last, once the row
     // is gone: the floor's queue may hold a read of the away contact's mailbox (3 to 10 s), which the row waited out.
@@ -5451,7 +5878,7 @@ export class GhostlyNode implements EngineImplementation {
     if (message && contactJoinRow(message) && !live.stored.group && !live.stored.peerSpoke) {
       this.contactSpoke.add(live);
       live.stored = { ...live.stored, peerSpoke: true };
-      await db.patchLink(linkId, { peerSpoke: true }).catch(() => {});
+      await this.storage.patchLink(linkId, { peerSpoke: true }).catch(() => {});
     }
     // A request not known to have reached the contact (waiting for live, held and not picked up, its hold failed) is
     // withdrawn with its message: the next session must not send it.
@@ -5474,10 +5901,10 @@ export class GhostlyNode implements EngineImplementation {
       await removeStored(message.file.id);
       this.transfers.delete(message.file.id);
     }
-    await db.deleteMessage(linkId, messageId);
+    await this.storage.deleteMessage(linkId, messageId);
     // The line of a payment of mine gone: ecash not taken yet is offered back on the Wallet page (`sentWithoutLine`).
     if (message?.sender === "me" && message.paymentId) this.awaitingSoon();
-    live.lastMessageAt = (await db.getMessagePage(linkId, { limit: 1 })).messages[0]?.timestamp ?? 0;
+    live.lastMessageAt = (await this.storage.getMessagePage(linkId, { limit: 1 })).messages[0]?.timestamp ?? 0;
     // Its quotes cost no read of the chat each (`QuoteSweeps`): a contact can send and remove, or name ids that never were.
     if (removed) this.quoteSweeps.add(linkId, messageId, replyRef(message ?? { id: messageId, linkId }));
     await this.messagesChanged(linkId, [messageId]);
@@ -5488,8 +5915,8 @@ export class GhostlyNode implements EngineImplementation {
 
   /**
    * Messages deleted for everyone leave no line of them here (WISP 400 § Delete for everyone): the replies of the chat
-   * that quote one keep the quote's id and who wrote it, which say it was deleted, and lose its snippet. The chat is
-   * read whole, so removals are gathered (`QuoteSweeps`). The ids of the replies changed.
+   * that quote one keep the quote's id and who wrote it, which say it was deleted, and lose its snippet. Resolved via
+   * `byLinkReplyTo` (`findByReplyTo`) plus tracked unresolved quote ids (`unresolvedQuotes`), never scanning full history.
    */
   private async forgetQuotes(linkId: string, removed: RemovedQuotes): Promise<string[]> {
     const byRef = new Map<string, string>();
@@ -5502,9 +5929,91 @@ export class GhostlyNode implements EngineImplementation {
     // A member's reply in a group keeps the frame it came in to hand on (`StoredMessage.frame`), the line sealed in it: it
     // goes too, as the epoch's secret that opens it is in this profile. The reply's author still hands it on.
     const framed = (m: StoredMessage) => !!m.frame && m.sender !== "me";
-    const ids = (await db.getMessages(linkId)).filter(m => { const id = quoted(m.replyTo); return id !== undefined && (m.replyTo!.snippet || m.replyTo!.messageId !== id || framed(m)); }).map(m => m.id);
+    const indexedBatches = await Promise.all([...removed.keys()].map(targetId => this.storage.findByReplyTo(linkId, targetId)));
+    if (byRef.size && !this.quotesIndexed.has(linkId)) {
+      // Unindexed scope (such as a group loaded with a 256-row window before its first quote sweep, or a direct unit call):
+      // page backward via `getMessagePage` until `UNRESOLVED_QUOTES_MAX` newest unresolved replies are collected (noting
+      // overflow if a 501st unresolved reply exists), never calling `getMessages`.
+      this.clearUnresolvedQuotes(linkId);
+      const newestUnresolved: StoredMessage[] = [];
+      let overflowed = this.quotesOverflowed.has(linkId);
+      for (let before: { timestamp: number; id: string } | undefined; ;) {
+        const page = await this.storage.getMessagePage(linkId, { limit: CHAT_BOOT_WINDOW, before });
+        for (let i = page.messages.length - 1; i >= 0; i--) {
+          const m = page.messages[i]!;
+          if (m.replyTo && m.replyTo.messageId === undefined) {
+            if (newestUnresolved.length < UNRESOLVED_QUOTES_MAX) newestUnresolved.push(m);
+            else {
+              overflowed = true;
+              break;
+            }
+          }
+        }
+        const oldest = page.messages[0];
+        if (!page.more || !oldest || overflowed) break;
+        before = { timestamp: oldest.timestamp, id: oldest.id };
+      }
+      if (overflowed) this.quotesOverflowed.add(linkId);
+      for (let i = newestUnresolved.length - 1; i >= 0; i--) this.trackUnresolvedQuote(newestUnresolved[i]!);
+      this.quotesIndexed.add(linkId);
+      if (linkId.startsWith("group:")) {
+        const groupId = linkId.slice("group:".length);
+        const group = this.groups.record(groupId);
+        if (group) {
+          group.quotesIndexed = true;
+          const serialized = this.serializeUnresolvedQuotes(linkId);
+          if (serialized) group.unresolvedQuotes = serialized;
+          else delete group.unresolvedQuotes;
+          if (this.quotesOverflowed.has(linkId)) group.unresolvedQuotesOverflowed = true;
+          else delete group.unresolvedQuotesOverflowed;
+          this.groups.saveGroupLight(groupId);
+        }
+      } else {
+        this.persistUnresolvedQuotes(linkId);
+      }
+    }
+    const unresolvedMap = this.unresolvedQuotes.get(linkId);
+    const unresolvedIds = new Set<string>();
+    if (unresolvedMap) {
+      for (const ref of byRef.keys()) {
+        const set = unresolvedMap.get(ref);
+        if (set) for (const id of set) unresolvedIds.add(id);
+      }
+    }
+    const unresolvedRows = unresolvedIds.size
+      ? (await this.storage.getMessagesById(linkId, [...unresolvedIds])).filter((m): m is StoredMessage => !!m)
+      : [];
+    const overflowRows: StoredMessage[] = [];
+    const needOverflowScan = this.quotesOverflowed.has(linkId) && byRef.size > 0;
+    if (needOverflowScan) {
+      for (let before: { timestamp: number; id: string } | undefined; ;) {
+        const page = await this.storage.getMessagePage(linkId, { limit: CHAT_BOOT_WINDOW, before });
+        for (const m of page.messages) {
+          if (m.replyTo && m.replyTo.messageId === undefined && quoted(m.replyTo) !== undefined) {
+            overflowRows.push(m);
+          }
+        }
+        const oldest = page.messages[0];
+        if (!page.more || !oldest) break;
+        before = { timestamp: oldest.timestamp, id: oldest.id };
+      }
+    }
+    const seen = new Set<string>();
+    const candidates: StoredMessage[] = [];
+    for (const m of [...indexedBatches.flat(), ...unresolvedRows, ...overflowRows]) {
+      if (seen.has(m.id)) continue;
+      seen.add(m.id);
+      candidates.push(m);
+    }
+    candidates.sort((a, b) => a.timestamp - b.timestamp || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    const ids = candidates.filter(m => { const id = quoted(m.replyTo); return id !== undefined && (m.replyTo!.snippet || m.replyTo!.messageId !== id || framed(m)); }).map(m => m.id);
     if (!ids.length) return [];
-    await db.patchMessages(linkId, ids, m => { const id = quoted(m.replyTo); return id === undefined ? null : { replyTo: { ...m.replyTo!, snippet: "", messageId: id }, ...(framed(m) && { frame: undefined }) }; });
+    await this.storage.patchMessages(linkId, ids, m => { const id = quoted(m.replyTo); return id === undefined ? null : { replyTo: { ...m.replyTo!, snippet: "", messageId: id }, ...(framed(m) && { frame: undefined }) }; });
+    let pruned = false;
+    for (const id of ids) {
+      if (this.deleteUnresolvedQuoteId(linkId, id)) pruned = true;
+    }
+    if (pruned) this.persistUnresolvedQuotes(linkId);
     return ids;
   }
 
@@ -5610,7 +6119,7 @@ export class GhostlyNode implements EngineImplementation {
     void (async () => {
       // Sent again: the reply its message carries goes with it again, and so does its hop count.
       if (!reply || !forwarded) {
-        const message = await db.getMessage(live.stored.id, `me_${timestamp}`);
+        const message = await this.storage.getMessage(live.stored.id, `me_${timestamp}`);
         reply ??= message && GhostlyNode.wireReply(message);
         forwarded ??= message?.forwarded;
       }
@@ -5689,11 +6198,14 @@ export class GhostlyNode implements EngineImplementation {
     if (!GhostlyNode.takesFiles(live.link)) await GhostlyNode.largeFilesAgreed(live.link);
     // Cancel sending during that wait: it stays deleted here, and nothing of it goes.
     if (cancelled() || !live.link.isDataLinkOpen) return;
-    if (!GhostlyNode.takesFiles(live.link)) await db.updateDelivery(linkId, message.id, "failed", "Your contact's app cannot receive files.");
-    else {
+    if (!GhostlyNode.takesFiles(live.link)) {
+      await this.storage.updateDelivery(linkId, message.id, "failed", "Your contact's app cannot receive files.");
+      void this.notePendingOutbox(linkId, message.id, false).catch(() => {});
+    } else {
       // Marked on its row as it is now, never written back as read before the wait: a row deleted meanwhile stays gone.
-      const sent = await db.patchMessage(linkId, message.id, current => current.delivery !== "waiting" ? null : { delivery: undefined, deliveryError: undefined, resendUntil: undefined });
+      const sent = await this.storage.patchMessage(linkId, message.id, current => current.delivery !== "waiting" ? null : { delivery: undefined, deliveryError: undefined, resendUntil: undefined });
       if (!sent || cancelled()) return;
+      void this.notePendingOutbox(linkId, message.id, false).catch(() => {});
       await this.transferFile(live, file, file.id.slice(`${linkId}-out-`.length), message.timestamp, error => {
         this.transfers.set(file.id, { state: "failed", transferred: 0, size: file.size, error });
         this.metaChanged();
@@ -5736,7 +6248,7 @@ export class GhostlyNode implements EngineImplementation {
     finally { this.floorSaying.delete(file.id); }
     const said = !error && link.dhtPendingId === dhtFileId(offer.wireId);
     if (!said && error !== DHT_FILE_TOO_LARGE) return;
-    const noted = await db.patchMessage(linkId, message.id, current => current.delivery !== "waiting" || current.fileOnFloor ? null
+    const noted = await this.storage.patchMessage(linkId, message.id, current => current.delivery !== "waiting" || current.fileOnFloor ? null
       : { fileOnFloor: said ? "sent" : "unfit", ...(said && { details: withSend(current.details, { at, ...pathSnapshot(live, "pkarr"), result: "sent" }) }) });
     // Cancel sending while it was being said: the delete read no `fileOnFloor` on its row, so it withdrew nothing, and
     // the contact may have its bubble already. Withdrawn here as one cancelled after it was said (`forgetMessage`).
@@ -5762,7 +6274,7 @@ export class GhostlyNode implements EngineImplementation {
     const { pending: _withdrawn, ...kept } = state;
     live.stored = { ...live.stored, dhtDeliveryState: kept };
     if (pending.attempts > 0 && pending.expires > Date.now()) live.floorReplace = true;
-    await db.patchLink(live.stored.id, { dhtDeliveryState: kept }).catch(() => {});
+    await this.storage.patchLink(live.stored.id, { dhtDeliveryState: kept }).catch(() => {});
   }
 
   /**
@@ -5774,7 +6286,7 @@ export class GhostlyNode implements EngineImplementation {
   private async withdrawFloorFile(live: LiveLink, wireId: string): Promise<void> {
     await this.withdrawFromFloor(live, dhtFileId(wireId));
     live.stored = { ...live.stored, withdrawnFiles: [...(live.stored.withdrawnFiles ?? []).filter(id => id !== wireId), wireId].slice(-64) };
-    await db.patchLink(live.stored.id, { withdrawnFiles: live.stored.withdrawnFiles });
+    await this.storage.patchLink(live.stored.id, { withdrawnFiles: live.stored.withdrawnFiles });
   }
 
   /** A receipt on the DHT floor that names a waiting file's offer (`dhtFileId`): its bubble is in place on the contact's side. */
@@ -5784,7 +6296,7 @@ export class GhostlyNode implements EngineImplementation {
     const said = await this.floorFilesOf(live), messageId = said.get(id);
     if (!messageId) return;
     said.delete(id);
-    const seen = await db.patchMessage(linkId, messageId, current => current.fileOnFloor !== "sent" ? null
+    const seen = await this.storage.patchMessage(linkId, messageId, current => current.fileOnFloor !== "sent" ? null
       : { fileOnFloor: "seen", ...(current.delivery === "waiting" && { deliveryError: "Your contact sees it. The file goes when you are live." }) });
     if (seen) await this.messagesChanged(linkId, [messageId]);
   }
@@ -5796,7 +6308,7 @@ export class GhostlyNode implements EngineImplementation {
    */
   private floorFilesOf(live: LiveLink): Promise<Map<string, string>> {
     const linkId = live.stored.id, prefix = `${linkId}-out-`;
-    return live.floorFiles ??= db.getMessages(linkId).then(history => new Map(history
+    return live.floorFiles ??= this.storage.getFileMessages(linkId).then(files => new Map(files
       .filter(m => m.sender === "me" && m.file?.id.startsWith(prefix) && m.fileOnFloor === "sent")
       .map(m => [dhtFileId(m.file!.id.slice(prefix.length)), m.id])), error => { live.floorFiles = undefined; throw error; });
   }
@@ -5816,7 +6328,7 @@ export class GhostlyNode implements EngineImplementation {
     const local = `${linkId}-in-${toBase64Url(randomBytes(12))}`;
     // Taken now, before anything is awaited: an offer that comes meanwhile finds its bubble, and makes no second one.
     if (!this.fileDesk.announce(linkId, said.wireId, local, said.size)) return;
-    if (await db.hasMessage(linkId, id)) { this.fileDesk.takeAnnounced(linkId, said.wireId); return; }
+    if (await this.storage.hasMessage(linkId, id)) { this.fileDesk.takeAnnounced(linkId, said.wireId); return; }
     const file: MessageFile = { id: local, name: said.name, size: said.size, mime: said.mime, ...(said.voice && { voice: said.voice }), ...(said.video && { video: said.video }), ...(said.image && { image: said.image }) };
     this.chatInUse(live);
     await fileStore.put({ id: local, linkId, direction: "in", createdAt: Date.now(), announced: said.wireId,
@@ -5836,7 +6348,7 @@ export class GhostlyNode implements EngineImplementation {
     if (!live?.link || !ids?.length) return;
     const left = ids.filter(id => !live.link!.sendFilesFrame({ t: "pf-abort", id }));
     live.stored = { ...live.stored, withdrawnFiles: left.length ? left : undefined };
-    void db.patchLink(linkId, { withdrawnFiles: live.stored.withdrawnFiles });
+    void this.storage.patchLink(linkId, { withdrawnFiles: live.stored.withdrawnFiles });
   }
 
   /**
@@ -5849,7 +6361,7 @@ export class GhostlyNode implements EngineImplementation {
     const withTexts = this.outboxFor(linkId).sendsFiles;
     const known = await this.waitingSendsOf(live), waiting: StoredMessage[] = [];
     for (const id of [...known]) {
-      const message = await db.getMessage(linkId, id);
+      const message = await this.storage.getMessage(linkId, id);
       // Deleted, or gone since (a 1:1 chat's file goes through its outbox): it waits no more.
       if (!message || !waitsForLive(message)) known.delete(id);
       else if ((message.file && !withTexts) || message.paymentId) waiting.push(message);
@@ -5859,11 +6371,16 @@ export class GhostlyNode implements EngineImplementation {
     if (waiting.some((m) => m.file) && !GhostlyNode.takesFiles(live.link)) await GhostlyNode.largeFilesAgreed(live.link);
     for (const message of waiting) {
       if (message.file) {
-        if (!GhostlyNode.takesFiles(live.link)) { await db.updateDelivery(linkId, message.id, "failed", "Your contact's app cannot receive files."); continue; }
+        if (!GhostlyNode.takesFiles(live.link)) {
+          await this.storage.updateDelivery(linkId, message.id, "failed", "Your contact's app cannot receive files.");
+          void this.notePendingOutbox(linkId, message.id, false).catch(() => {});
+          continue;
+        }
         const file = message.file, wireId = file.id.slice(`${linkId}-out-`.length);
         // Marked on its row as it is now, never written back as read before the wait: a row deleted meanwhile stays gone.
-        const sent = await db.patchMessage(linkId, message.id, current => current.delivery !== "waiting" ? null : { delivery: undefined, deliveryError: undefined, resendUntil: undefined });
+        const sent = await this.storage.patchMessage(linkId, message.id, current => current.delivery !== "waiting" ? null : { delivery: undefined, deliveryError: undefined, resendUntil: undefined });
         if (!sent) { known.delete(message.id); continue; }
+        void this.notePendingOutbox(linkId, message.id, false).catch(() => {});
         void this.transferFile(live, file, wireId, message.timestamp, error => {
           this.transfers.set(file.id, { state: "failed", transferred: 0, size: file.size, error });
           this.metaChanged();
@@ -5872,41 +6389,43 @@ export class GhostlyNode implements EngineImplementation {
         // The desk's replay has sent every pending request of this chat on the open session.
         if (live.link.supportsPayments) {
           const at = Date.now();
-          await db.putMessage({ ...sentNow(message), details: { ...withSend(message.details, { at, ...pathSnapshot(live, "datalink"), result: "sent" }), sentAt: at } });
-        } else await db.updateDelivery(linkId, message.id, "failed", "Your contact's app cannot receive payment requests.");
+          await this.storage.putMessage({ ...sentNow(message), details: { ...withSend(message.details, { at, ...pathSnapshot(live, "datalink"), result: "sent" }), sentAt: at } });
+        } else {
+          await this.storage.updateDelivery(linkId, message.id, "failed", "Your contact's app cannot receive payment requests.");
+          void this.notePendingOutbox(linkId, message.id, false).catch(() => {});
+        }
       }
       known.delete(message.id);
     }
     if (waiting.length) await this.messagesChanged(linkId, waiting.map(m => m.id));
   }
 
-  /** The rows of a chat a reply names by another id than their own (`unkeyedRef`), read once in a run. */
-  private unkeyedRowsOf(live: LiveLink): Promise<Map<string, string>> {
-    return live.unkeyedRows ??= db.getMessages(live.stored.id).then(history => new Map(history.flatMap(m => { const ref = unkeyedRef(m); return ref ? [[ref, m.id] as const] : []; })),
-      error => { live.unkeyedRows = undefined; throw error; });
-  }
-
   /**
-   * A 1:1 chat's rows whose wire id (`StoredMessage.wireId`) is `wireId`, by time. Each is read alone: the chat's
-   * `me_`/`peer_` row of that id, and the one that goes by it under another id (`unkeyedRowsOf`: read from the history
-   * once in a run, then kept as rows are stored), so a row deleted since is not found and another chat's row of the same
-   * wire id is never read. Each id no row goes by read the whole chat (0.7 s at 100,000 messages) before.
+   * A 1:1 chat's rows whose wire id (`StoredMessage.wireId`) is `wireId`, ordered by `(timestamp, id)` via `byLinkWire`.
    */
-  private async rowsByWireId(live: LiveLink, wireId: string): Promise<StoredMessage[]> {
-    const ours = (rows: (StoredMessage | undefined)[]) => rows.filter((m): m is StoredMessage => m?.wireId === wireId).sort((a, b) => a.timestamp - b.timestamp);
-    const keyed = ours(await db.getMessagesById(live.stored.id, [`me_${wireId}`, `peer_${wireId}`]));
-    if (keyed.length) return keyed;
-    const other = (await this.unkeyedRowsOf(live)).get(wireId);
-    return other === undefined ? [] : ours([await db.getMessage(live.stored.id, other)]);
+  private rowsByWireId(live: LiveLink, wireId: string): Promise<StoredMessage[]> {
+    return this.storage.findByWireId(live.stored.id, wireId);
   }
 
   /**
    * The ids of my messages that wait for the live link (`waitsForLive`). A chat loaded at the start has them from that
-   * read; any other reads its history once in a run. A session that opens then reads those rows, however long the chat.
+   * read; any other reads its recent window plus file/payment indexes once in a run.
    */
   private waitingSendsOf(live: LiveLink): Promise<Set<string>> {
-    return live.waitingSends ??= db.getMessages(live.stored.id).then(history => new Set(history.filter(waitsForLive).map(m => m.id)),
-      error => { live.waitingSends = undefined; throw error; });
+    const linkId = live.stored.id;
+    return live.waitingSends ??= Promise.all([
+      this.readRecentWindow(linkId, Date.now() - RESEND_POLICY.windowMs),
+      this.storage.getFileMessages(linkId),
+      Promise.all(
+        this.desk.records()
+          .filter(p => p.linkId === linkId && p.direction === "out" && p.state === "pending")
+          .map(p => this.storage.findByPaymentId(linkId, p.id, { sender: "me" })),
+      ),
+    ]).then(([{ messages }, files, pays]) => new Set([
+      ...files.filter(waitsForLive).map(m => m.id),
+      ...messages.filter(waitsForLive).map(m => m.id),
+      ...pays.filter((m): m is StoredMessage => !!m && waitsForLive(m)).map(m => m.id),
+    ]), error => { live.waitingSends = undefined; throw error; });
   }
 
   private receiveFile(
@@ -5926,7 +6445,7 @@ export class GhostlyNode implements EngineImplementation {
     // Said on the floor first and sent whole now (files/2 names its message by the sender's time): the bubble that
     // waited for it goes, so the file shows once.
     const said = this.fileDesk.takeAnnounced(linkId, wire.id);
-    if (said) void db.deleteMessage(linkId, `peer_${wire.id}`).then(() => fileStore.delete(said)).then(() => this.messagesChanged(linkId, [`peer_${wire.id}`])).catch(() => {});
+    if (said) void this.storage.deleteMessage(linkId, `peer_${wire.id}`).then(() => fileStore.delete(said)).then(() => this.messagesChanged(linkId, [`peer_${wire.id}`])).catch(() => {});
 
     // The local id is ours, never the peer's: whatever it announces cannot replace a stored file.
     const { reply: _reply, ...announced } = wire;
@@ -5965,8 +6484,8 @@ export class GhostlyNode implements EngineImplementation {
     });
     const messageStored = (async (): Promise<string> => {
       let id = holder === undefined || holder === wire.id ? first : own;
-      if (id === first && (holder === wire.id || await db.hasMessage(linkId, first))) {
-        const again = await db.patchMessage(linkId, first, (m) => m.sender === "peer" && m.wireId === wire.id && m.file ? { file: { ...m.file, id: file.id } } : null);
+      if (id === first && (holder === wire.id || await this.storage.hasMessage(linkId, first))) {
+        const again = await this.storage.patchMessage(linkId, first, (m) => m.sender === "peer" && m.wireId === wire.id && m.file ? { file: { ...m.file, id: file.id } } : null);
         if (again) { await this.messagesChanged(linkId, [first]); return first; }
         if (holder !== wire.id) id = own;
       }
@@ -6072,7 +6591,7 @@ export class GhostlyNode implements EngineImplementation {
   private async switchDeliveryMode(linkId: string, mode: DeliveryMode, native?: NativeTransport | "all"): Promise<void> {
     const live = this.links.get(linkId);
     if (!live?.stored.profile || !live.link || (mode !== "stream" && mode !== "dht")) throw new Error("Delivery method unavailable.");
-    await db.patchLink(linkId, { deliveryMode: mode });
+    await this.storage.patchLink(linkId, { deliveryMode: mode });
     live.stored = { ...live.stored, deliveryMode: mode };
     await live.link.setDeliveryMode(mode);
     if (mode === "stream") {
@@ -6099,7 +6618,7 @@ export class GhostlyNode implements EngineImplementation {
     // one, and may be from before the Iroh endpoint came up (WebRTC, as with Fallback off). Another transport is a choice.
     const available = live.link.availableTransports;
     if (chosen === undefined && live.stored.preferredTransport === undefined && [true, false].some(f => preferred === automaticTransport(available, f))) {
-      await db.patchLink(linkId, { transportFallback: fallback });
+      await this.storage.patchLink(linkId, { transportFallback: fallback });
       live.stored = { ...live.stored, transportFallback: fallback }; this.chatChanged(linkId);
       await live.link.setTransportPreference(automaticTransport(available, fallback), fallback, true, false);
       this.capsChanged(linkId);
@@ -6107,7 +6626,7 @@ export class GhostlyNode implements EngineImplementation {
     }
     chosen ??= live.stored.preferredTransport !== preferred;
     const patch = { preferredTransport: preferred, transportFallback: fallback };
-    await db.patchLink(linkId, patch);
+    await this.storage.patchLink(linkId, patch);
     live.stored = { ...live.stored, ...patch }; this.chatChanged(linkId);
     const log = chosen ? this.transportLogOf(live) : undefined;
     if (log?.chose("you", preferred, Date.now())) this.saveTransportLog(live, log);
@@ -6147,7 +6666,7 @@ export class GhostlyNode implements EngineImplementation {
       const native = transport === "auto" ? (live.link?.availableTransports.includes("webrtc/1") ? undefined : "all")
         : transport === "webrtc/1" ? undefined : transport;
       live.stored = { ...live.stored, preferredTransport };
-      await db.patchLink(linkId, { preferredTransport });
+      await this.storage.patchLink(linkId, { preferredTransport });
       await this.switchDeliveryMode(linkId, "stream", native);
       if (this.transportChoices.get(linkId) !== choice) {
         // Put back on DHT only meanwhile: this choice is not where the chat is, as it said before (a hold made then,
@@ -6170,7 +6689,7 @@ export class GhostlyNode implements EngineImplementation {
     }
     if (!live?.stored.profile || !live.link) throw new Error("Transport unavailable");
     const patch = { preferredTransport: undefined, transportFallback: undefined };
-    await db.patchLink(linkId, patch);
+    await this.storage.patchLink(linkId, patch);
     live.stored = { ...live.stored, ...patch }; this.chatChanged(linkId);
     const log = this.transportLogOf(live);
     if (log?.chose("you", "automatic", Date.now())) this.saveTransportLog(live, log);
@@ -6194,7 +6713,7 @@ export class GhostlyNode implements EngineImplementation {
     const next = transport === "auto" ? others : { ...others, [groupId]: transport };
     this.settings = { ...this.settings, groupTransports: next };
     if (!Object.keys(next).length) delete this.settings.groupTransports;
-    await db.putSettings(this.settings);
+    await this.storage.putSettings(this.settings);
     const edges = [...this.links.values()].filter(live => live.stored.group === groupId && !live.stored.groupEntry);
     await Promise.all(edges.filter(live => live.link).map(live => this.restartEdge(live.stored.id)));
     for (const live of edges) this.chatChanged(live.stored.id);
@@ -6213,7 +6732,7 @@ export class GhostlyNode implements EngineImplementation {
       peer: live.stored.pairedPeerKey ?? credentials.peerKey!,
       rendezvous: [identityFromSeedB64(live.stored.seedB64).pubKeyZ32, live.stored.peerPubKeyZ32], secret: fromBase64Url(live.stored.encKeyB64),
     }), live.stored.ratchetState ?? emptyRatchetState(), async state => {
-      await db.patchLink(linkId, { ratchetState: state });
+      await this.storage.patchLink(linkId, { ratchetState: state });
       live.stored = { ...live.stored, ratchetState: state };
     });
   }
@@ -6256,7 +6775,7 @@ export class GhostlyNode implements EngineImplementation {
     live.stored = { ...live.stored, transportLog, transportHistory };
     if (toDisk) {
       live.rttUnsaved = false;
-      void db.patchLink(live.stored.id, { transportLog, transportHistory }, relaxed).catch(() => {});
+      void this.storage.patchLink(live.stored.id, { transportLog, transportHistory }, relaxed).catch(() => {});
     }
     // The chat's own story: its view alone is built again.
     this.chatChanged(live.stored.id);
@@ -6287,7 +6806,7 @@ export class GhostlyNode implements EngineImplementation {
     if (networks && Object.entries(networks).some(([m, list]) => !PAYMENT_METHODS.includes(m as PaymentMethodName) || !Array.isArray(list) || !list.every((n) => n === "mainnet" || n === "testnet"))) throw new Error("Chat not found");
     const paymentMethods = { ...live.stored.paymentMethods, ...methods };
     const paymentNetworks = networks ? { ...live.stored.paymentNetworks, ...Object.fromEntries(Object.entries(networks).map(([m, list]) => [m, [...new Set(list)]])) } : live.stored.paymentNetworks;
-    await db.patchLink(linkId, { paymentMethods, ...(networks ? { paymentNetworks } : {}) });
+    await this.storage.patchLink(linkId, { paymentMethods, ...(networks ? { paymentNetworks } : {}) });
     live.stored = { ...live.stored, paymentMethods, paymentNetworks };
     // A connected contact is told on the open session; nothing reconnects.
     live.link?.setPaymentMethods(paymentMethods);
@@ -6405,12 +6924,12 @@ export class GhostlyNode implements EngineImplementation {
   async pressButton(params: { linkId: string; messageId: string; buttonId: string }): Promise<{ error: string | null; refused?: boolean; paced?: true; messageId?: string }> {
     const { linkId, messageId, buttonId } = params ?? {};
     if (typeof linkId !== "string" || typeof messageId !== "string" || typeof buttonId !== "string") return { error: "No button to press", refused: true };
-    const message = await db.getMessage(linkId, messageId);
+    const message = await this.storage.getMessage(linkId, messageId);
     if (!message) return { error: "That message is not in this chat", refused: true };
     if (message.sender === "me") return { error: "Buttons on your own message do nothing", refused: true };
     // What I answered before closes a question only through a `once` button: any other is read alone, not with its chat.
     const card = messageButtons(message);
-    const history = card && !card.closed && card.buttons.some(b => b.once) ? await db.getMessages(linkId) : [];
+    const history = card && !card.closed && card.buttons.some(b => b.once) ? await this.storage.findByReplyTo(linkId, message.id) : [];
     const state = buttonsState(message, replyRef(message), history);
     const button = state?.card.buttons.find(b => b.id === buttonId);
     if (!state || !button) return { error: "That message has no such button", refused: true };
@@ -6444,7 +6963,7 @@ export class GhostlyNode implements EngineImplementation {
     if (linkId.startsWith("group:") ? !this.groups.view(linkId.slice("group:".length)) : this.links.get(linkId)?.stored.group !== undefined || !this.links.has(linkId))
       throw new Error("Chat not found");
     // Each one by its id: a long chat or group is not read whole for the few forwarded.
-    const chosen = await Promise.all(ids.map(id => db.getMessage(linkId, id)));
+    const chosen = await Promise.all(ids.map(id => this.storage.getMessage(linkId, id)));
     if (chosen.some(m => !m)) throw new Error(FORWARD_MESSAGE_GONE);
     const messages = (chosen as StoredMessage[]).sort((a, b) => a.timestamp - b.timestamp);
     for (const message of messages) {
@@ -6525,7 +7044,7 @@ export class GhostlyNode implements EngineImplementation {
   private async forwardSourceGone(linkId: string, messageId: string): Promise<boolean> {
     const noted = linkId.startsWith("group:") ? this.groups.isRemoved(linkId.slice("group:".length), messageId)
       : !!this.links.get(linkId)?.stored.deletedIds?.includes(messageId);
-    return noted || !await db.getMessage(linkId, messageId);
+    return noted || !await this.storage.getMessage(linkId, messageId);
   }
   /**
    * How many edges took my message (or its edit number `edit`, or my reaction numbered `reaction`, as `react` gave it,
@@ -6564,7 +7083,7 @@ export class GhostlyNode implements EngineImplementation {
     if ("error" in result) return result;
     const reactionsOut = queueReaction(live.stored.reactionsOut ?? [], result.reaction);
     live.stored = { ...live.stored, reactionsOut };
-    await db.patchLink(linkId, { reactionsOut });
+    await this.storage.patchLink(linkId, { reactionsOut });
     this.flushReactions(linkId);
     return { error: null };
   }
@@ -6604,7 +7123,7 @@ export class GhostlyNode implements EngineImplementation {
     if (!live || reactionsOut.length === before.length) return;
     live.stored = { ...live.stored, reactionsOut };
     for (const r of before) if (!reactionsOut.includes(r)) this.reactionsSent.get(linkId)?.delete(r.n);
-    await db.patchLink(linkId, { reactionsOut });
+    await this.storage.patchLink(linkId, { reactionsOut });
     if (!reactionsOut.length) { clearTimeout(this.reactionTimers.get(linkId)); this.reactionTimers.delete(linkId); }
     // An envelope carries only so many: once the contact took those, the rest go.
     else if (upTo) this.flushReactions(linkId);
@@ -6644,7 +7163,7 @@ export class GhostlyNode implements EngineImplementation {
   private edgeOpenHistory(chat: string): Promise<StoredMessage[]> {
     let read = this.edgeOpenReads.get(chat);
     if (!read) {
-      read = db.getMessages(chat).finally(() => this.edgeOpenReads.delete(chat));
+      read = this.storage.getMessages(chat).finally(() => this.edgeOpenReads.delete(chat));
       this.edgeOpenReads.set(chat, read);
     }
     return read;
@@ -6912,7 +7431,7 @@ export class GhostlyNode implements EngineImplementation {
     const pin = came.id && live.stored.removedRefs?.includes(came.id) ? { ...came, removed: true as const } : came;
     const patch = { pin, ...(out && { pinOut: out }) };
     live.stored = { ...live.stored, ...patch };
-    await db.patchLink(linkId, patch);
+    await this.storage.patchLink(linkId, patch);
     this.chatChanged(linkId);
   }
 
@@ -6934,7 +7453,7 @@ export class GhostlyNode implements EngineImplementation {
     clearTimeout(this.pinTimers.get(linkId));
     this.pinTimers.delete(linkId);
     live.stored = { ...live.stored, pinOut: undefined };
-    await db.patchLink(linkId, { pinOut: undefined });
+    await this.storage.patchLink(linkId, { pinOut: undefined });
   }
 
   /**
@@ -6947,19 +7466,19 @@ export class GhostlyNode implements EngineImplementation {
       const groupId = linkId.slice("group:".length), pin = this.groups.pinOf(groupId);
       // A group's row goes by the pin's own id (`pinnedRow`): only that one is read.
       if (!pin?.id || pin.messageId || pin.removed || !ids.includes(pin.id)) return;
-      const row = await db.getMessage(linkId, pin.id);
+      const row = await this.storage.getMessage(linkId, pin.id);
       if (row && replyRef(row, true) === pin.id) await this.groups.pinRowCame(groupId, pin, row.id);
       return;
     }
     const live = this.links.get(linkId), pin = live?.stored.pin;
     if (!live || live.stored.group || !pin?.id || pin.messageId || pin.removed) return;
     for (const id of new Set(ids)) {
-      const row = await db.getMessage(linkId, id);
+      const row = await this.storage.getMessage(linkId, id);
       if (!row || replyRef(row) !== pin.id) continue;
       // A newer pin (or unpin) taken meanwhile is left as it is.
       if (live.stored.pin !== pin) return;
       live.stored = { ...live.stored, pin: { ...pin, messageId: row.id } };
-      await db.patchLink(linkId, { pin: live.stored.pin });
+      await this.storage.patchLink(linkId, { pin: live.stored.pin });
       this.chatChanged(linkId);
       return;
     }
@@ -7148,7 +7667,7 @@ export class GhostlyNode implements EngineImplementation {
     if (!clean) return this.clearOwnStatus();
     this.settings = { ...this.settings, ownStatus: clean };
     this.ownStatusChanged();
-    await db.putSettings(this.settings);
+    await this.storage.putSettings(this.settings);
   }
 
   async clearOwnStatus(): Promise<void> {
@@ -7156,7 +7675,7 @@ export class GhostlyNode implements EngineImplementation {
     const { ownStatus: _cleared, ...settings } = this.settings;
     this.settings = settings;
     this.ownStatusChanged();
-    await db.putSettings(this.settings);
+    await this.storage.putSettings(this.settings);
   }
 
   getOwnStatus(): { presence?: Presence; status?: PersonStatus; sharePresence: boolean } {
@@ -7448,7 +7967,7 @@ export class GhostlyNode implements EngineImplementation {
         if (WALLET_NETWORKS.every((n) => next.includes(n))) delete paymentNetworks[method]; else paymentNetworks[method] = WALLET_NETWORKS.filter((n) => next.includes(n));
       }
       if (JSON.stringify([paymentMethods, paymentNetworks]) === JSON.stringify([{ ...stored.paymentMethods }, { ...stored.paymentNetworks }])) continue;
-      await db.patchLink(stored.id, { paymentMethods, paymentNetworks });
+      await this.storage.patchLink(stored.id, { paymentMethods, paymentNetworks });
       live.stored = { ...stored, paymentMethods, paymentNetworks };
       live.link?.setPaymentMethods(paymentMethods);
       live.link?.setPaymentNetworks?.(this.chatNetworks(live.stored));
@@ -8000,7 +8519,7 @@ export class GhostlyNode implements EngineImplementation {
       createdAt: Date.now(),
     };
     this.services.push(service);
-    void db.putService(service);
+    void this.storage.putService(service);
     this.servicesChanged();
     return { serviceId: service.id };
   }
@@ -8009,7 +8528,7 @@ export class GhostlyNode implements EngineImplementation {
     this.services = this.services.filter((s) => s.id !== serviceId);
     // An app added again under the same name gets the same id: it starts with no requests of its own.
     this.requestCounts.delete(serviceId);
-    void db.deleteService(serviceId);
+    void this.storage.deleteService(serviceId);
     this.servicesChanged();
   }
 
@@ -8023,7 +8542,7 @@ export class GhostlyNode implements EngineImplementation {
     if (shared) granted.add(peerPubKeyZ32); else granted.delete(peerPubKeyZ32);
     if (granted.size === (service.sharedWith?.length ?? 0) && [...granted].every(k => service.sharedWith?.includes(k))) return;
     service.sharedWith = [...granted];
-    void db.putService(service);
+    void this.storage.putService(service);
     this.servicesChanged();
   }
 
@@ -8036,7 +8555,7 @@ export class GhostlyNode implements EngineImplementation {
     const granted = this.services.filter((s) => s.sharedWith?.includes(peerPubKeyZ32));
     for (const service of granted) {
       service.sharedWith = service.sharedWith!.filter((k) => k !== peerPubKeyZ32);
-      void db.putService(service);
+      void this.storage.putService(service);
     }
     if (granted.length) this.servicesChanged();
   }
@@ -8052,7 +8571,7 @@ export class GhostlyNode implements EngineImplementation {
       const kept = service.sharedWith?.filter((k) => contacts.has(k));
       if (!kept || kept.length === service.sharedWith!.length) continue;
       service.sharedWith = kept;
-      void db.putService(service);
+      void this.storage.putService(service);
     }
   }
 
@@ -8060,7 +8579,7 @@ export class GhostlyNode implements EngineImplementation {
     const service = this.services.find((s) => s.id === serviceId);
     if (!service || service.enabled === enabled) return;
     service.enabled = enabled;
-    void db.putService(service);
+    void this.storage.putService(service);
     this.servicesChanged();
   }
 
@@ -8147,41 +8666,41 @@ export class GhostlyNode implements EngineImplementation {
       if (this.settings.readRelays !== true) delete this.settings.readRelays;
       this.configureDirect();
     }
-    await db.putSettings(this.settings);
+    await this.storage.putSettings(this.settings);
 
     if (settings.avatar !== undefined) {
       if (!this.settings.avatar) delete this.settings.avatar;
-      await db.putSettings(this.settings);
+      await this.storage.putSettings(this.settings);
     }
     if (settings.shareProfile !== undefined) {
       if (settings.shareProfile !== false) delete this.settings.shareProfile;
-      await db.putSettings(this.settings);
+      await this.storage.putSettings(this.settings);
     }
     // Send typing indicator: absent means on; turned off, a `start` standing anywhere is ended now.
     if (settings.sendTyping !== undefined) {
       if (settings.sendTyping !== false) delete this.settings.sendTyping;
       else this.settings.sendTyping = false;
-      await db.putSettings(this.settings);
+      await this.storage.putSettings(this.settings);
       if (settings.sendTyping === false) { for (const live of this.links.values()) live.link?.setTyping(false); this.groups.stopTyping(); }
     }
     // Share when I'm online: absent means on; either way every live contact hears it at once (WISP 401 § Presence and status).
     if (settings.sharePresence !== undefined) {
       if (settings.sharePresence !== false) delete this.settings.sharePresence;
       else this.settings.sharePresence = false;
-      await db.putSettings(this.settings);
+      await this.storage.putSettings(this.settings);
       this.sayStatus();
     }
     // A headless daemon's presence (the CLI's `daemonPresence`): absent means off, as kept; the daemon says it.
     if (settings.daemonPresence !== undefined) {
       if (settings.daemonPresence !== true) delete this.settings.daemonPresence;
-      await db.putSettings(this.settings);
+      await this.storage.putSettings(this.settings);
     }
     // Automatic downloads and serving group files (WISP 503): absent means on, as kept.
     for (const key of ["autoDownloads", "serveFiles"] as const) {
       if (settings[key] === undefined) continue;
       if (settings[key] !== false) delete this.settings[key];
       else this.settings[key] = false;
-      await db.putSettings(this.settings);
+      await this.storage.putSettings(this.settings);
       // Off: what was chosen to fetch by itself and is not here yet stops coming.
       if (key === "autoDownloads" && settings[key] === false) await this.groups.autoDownloadsOff();
     }
@@ -8189,7 +8708,7 @@ export class GhostlyNode implements EngineImplementation {
     if (settings.publicProfiles !== undefined) {
       if (settings.publicProfiles !== false) delete this.settings.publicProfiles;
       else this.settings.publicProfiles = false;
-      await db.putSettings(this.settings);
+      await this.storage.putSettings(this.settings);
       if (settings.publicProfiles === false) { await this.publicProfiles.clear(); this.publicActivity.clear(); }
     }
     // Contacts connected now are told at once, the others on their next session.
@@ -8205,16 +8724,16 @@ export class GhostlyNode implements EngineImplementation {
     if (settings.hyperdhtRelay !== undefined) {
       // The default is kept as no setting at all, so a later default reaches whoever never chose.
       if (settings.hyperdhtRelay === DEFAULT_HYPERDHT_RELAY) delete this.settings.hyperdhtRelay;
-      await db.putSettings(this.settings);
+      await this.storage.putSettings(this.settings);
       if (this.hyperdhtRelay !== relayBefore && this.networkOn) await this.relayChanged();
     }
     if (settings.pushRelay !== undefined) {
       if (!this.settings.pushRelay) delete this.settings.pushRelay;
-      await db.putSettings(this.settings);
+      await this.storage.putSettings(this.settings);
     }
     if (settings.holdStorage !== undefined) {
       if (!this.settings.holdStorage) delete this.settings.holdStorage;
-      await db.putSettings(this.settings);
+      await this.storage.putSettings(this.settings);
       this.hold.storageChanged();
     }
     if (wasOnline && !this.networkOn) {
@@ -8264,8 +8783,8 @@ export class GhostlyNode implements EngineImplementation {
   /** Groups whose admin work is off on this device since a forced takeover or a restore. */
   private groupAdminOff = new Set<string>();
   private readonly saved = new SavedMessages(() => this.metaChanged());
-  /** The chat list's search over the chats' histories (`chatsFound`): each chat read once, then the rows that change. */
-  private readonly chatSearch = new ChatTextSearch(linkId => db.getMessages(linkId), (linkId, ids) => db.getMessagesById(linkId, ids));
+  /** The chat list's search over the chats' histories (`chatsFound`), delegating to `StoragePort.searchMessages`. */
+  private readonly chatSearch: ChatTextSearch;
 
   /**
    * Raises the counters a copy from older state must raise, once (`devices/raise.ts`): the raise a forced takeover wrote
@@ -8598,7 +9117,7 @@ export class GhostlyNode implements EngineImplementation {
       const { [key]: _gone, ...rest } = this.settings.wakeRenew;
       this.settings = { ...this.settings, wakeRenew: Object.keys(rest).length ? rest : undefined };
       if (!this.settings.wakeRenew) delete this.settings.wakeRenew;
-      await db.putSettings(this.settings);
+      await this.storage.putSettings(this.settings);
     }
     if (await clearWalletHomes(key)) {
       await this.loadWalletHomes();
@@ -9234,7 +9753,7 @@ export class GhostlyNode implements EngineImplementation {
       inviteCode,
     };
     this.links.set(stored.id, newLiveLink(stored, 0));
-    try { await db.putLink(stored); }
+    try { await this.storage.putLink(stored); }
     catch (error) { this.links.delete(stored.id); throw error; }
     if (this.networkOn) this.startLink(stored.id);
     // The other side is due any moment: the joiner's inviter is polling for this very moment and its offer
@@ -9323,14 +9842,14 @@ export class GhostlyNode implements EngineImplementation {
       if (!this.membership(group)?.members.has(peer)) void this.rotateWake().then(() => this.metaChanged());
       else if (this.settings.wake && !this.settings.wakeHeldBy?.[group]?.includes(peer)) {
         this.settings = { ...this.settings, wakeHeldBy: { ...this.settings.wakeHeldBy, [group]: [...this.settings.wakeHeldBy?.[group] ?? [], peer] } };
-        await db.putSettings(this.settings);
+        await this.storage.putSettings(this.settings);
       }
     }
     // An entry session is over once the admission is (or was given up): nobody waits on it, so it goes
     // without a last packet saying so, which would only spend two of the relays' requests at a busy moment.
     live.carried?.stop();
     await live.link?.stop(!live.stored.groupEntry); await live.caps?.stop();
-    await db.deleteLink(linkId);
+    await this.storage.deleteLink(linkId);
   }
 
   /**
@@ -9349,7 +9868,7 @@ export class GhostlyNode implements EngineImplementation {
     live.edgeSessionNoted = up;
     const since = up ? Date.now() : undefined;
     live.stored = { ...live.stored, edgeLive: up || undefined, edgeLiveSince: since };
-    void db.patchLink(linkId, { edgeLive: up || undefined, edgeLiveSince: since }).catch(() => {});
+    void this.storage.patchLink(linkId, { edgeLive: up || undefined, edgeLiveSince: since }).catch(() => {});
   }
 
   /** The edge of a group toward one member: a paired link pinned to that member's key, carrying group frames and nothing else. */
@@ -9361,7 +9880,7 @@ export class GhostlyNode implements EngineImplementation {
     const stored: StoredLink = { id, ...params, participationSeed: state.seedB64, pairedPeerKey: peer, requireSignedSignals: true,
       peerTrust: { version: 1, verifiedKey: peer }, group: state.id, groupPeer: peer, createdAt: Date.now() };
     this.links.set(id, newLiveLink(stored, 0));
-    try { await db.putLink(stored); }
+    try { await this.storage.putLink(stored); }
     catch (error) { this.links.delete(id); throw error; }
     if (this.networkOn) this.startLink(id);
     // A member a hub just let in, or the hub that let it in: nothing reaches it until this edge is up.
@@ -9381,7 +9900,7 @@ export class GhostlyNode implements EngineImplementation {
     const stored: StoredLink = { id, ...params, participationSeed: seedB64, pairedPeerKey: peer, requireSignedSignals: true,
       peerTrust: { version: 1, verifiedKey: peer }, group: link.g, groupPeer: peer, groupEntry: role, createdAt: Date.now() };
     this.links.set(id, newLiveLink(stored, 0));
-    try { await db.putLink(stored); }
+    try { await this.storage.putLink(stored); }
     catch (error) { this.links.delete(id); throw error; }
     if (this.networkOn) this.startLink(id);
     // The other side is due any moment (the admin's app answers a knock in seconds): look fast meanwhile.
@@ -9508,7 +10027,7 @@ export class GhostlyNode implements EngineImplementation {
           const patch = { peerTransports, peerDescriptors, peerFallback: true };
           live.stored = { ...live.stored, ...patch };
           live.peerSaidAt = Date.now();
-          void db.patchLink(linkId, patch).catch(() => {});
+          void this.storage.patchLink(linkId, patch).catch(() => {});
           // It holds a listener here: this edge is one the member keeps, which this side answers (`chosenByPeer`).
           if (this.chosenByPeer(live)) this.anchorPassedOver.delete(linkId);
           if (this.keepsGroupNative(live.stored)) void this.ensureNativeEndpoints(linkId);
@@ -9521,7 +10040,7 @@ export class GhostlyNode implements EngineImplementation {
           const patch = { peerTransports: undefined, peerDescriptors: undefined, peerFallback: undefined };
           live.stored = { ...live.stored, ...patch };
           live.peerSaidAt = undefined;
-          void db.patchLink(linkId, patch).catch(() => {});
+          void this.storage.patchLink(linkId, patch).catch(() => {});
           if (!this.keepsGroupNative(live.stored)) this.groupNativeWaiting.delete(linkId);
           this.chatChanged(linkId);
         },
@@ -9836,7 +10355,7 @@ export class GhostlyNode implements EngineImplementation {
       appsOpen: this.appsOn ? (live.appsOpen ??= new Map()) : undefined,
       servicesSupport: this.options.servicesSupport ?? (this.options.platform ?? "web") !== "web",
       dht: stored.profile ? { state: stored.dhtDeliveryState, save: async state => {
-        await db.patchLink(linkId, { dhtDeliveryState: state });
+        await this.storage.patchLink(linkId, { dhtDeliveryState: state });
         live.stored = { ...live.stored, dhtDeliveryState: state };
       },
         // Started again: the first control envelope goes after the links' first packets (a text or a receipt at once),
@@ -9865,7 +10384,7 @@ export class GhostlyNode implements EngineImplementation {
       pairing: credentials ? {
         credentials,
         verifyPeer: async key => {
-          await db.verifyPeer(stored.id, key);
+          await this.storage.verifyPeer(stored.id, key);
           live.stored = { ...live.stored, peerTrust: { version: 1, verifiedKey: key, verifiedAt: Date.now() } };
           this.chatChanged(stored.id);
         },
@@ -9875,7 +10394,7 @@ export class GhostlyNode implements EngineImplementation {
           if (live.stored.peerParticipationKeyZ32 && live.stored.peerParticipationKeyZ32 !== key) throw new Error("Not the key this invite named");
           const previous = live.stored;
           live.stored = { ...live.stored, peerTrust: live.stored.peerTrust ?? { version: 1, verifiedKey: live.stored.pairedPeerKey }, pairedPeerKey: key, requireSignedSignals: live.stored.requireSignedSignals || signedSignals, inviteCode: undefined };
-          try { await db.pinPeer(stored.id, key, signedSignals); }
+          try { await this.storage.pinPeer(stored.id, key, signedSignals); }
           catch (error) { live.stored = previous; throw error; }
           // Pinned just now (not a later session or envelope confirming the same key): the record is sealed
           // anew for the contact alone, and the contact's is read. The chat is a contact's now and takes its native
@@ -9998,7 +10517,7 @@ export class GhostlyNode implements EngineImplementation {
           const kept = live.stored;
           if (kept.peerFallback === peerFallback && JSON.stringify(kept.peerTransports) === JSON.stringify(peerTransports)
             && JSON.stringify(kept.peerDescriptors) === JSON.stringify(peerDescriptors)) return;
-          await db.patchLink(linkId, patch);
+          await this.storage.patchLink(linkId, patch);
           live.stored = { ...live.stored, ...patch }; this.chatChanged(linkId);
         },
         onPairingState: state => {
@@ -10034,7 +10553,7 @@ export class GhostlyNode implements EngineImplementation {
           const oneToOne = !!stored.profile && !stored.group;
           // The receipt of one of my messages (the usual case) names neither a floor file nor a floor edit: those looks
           // read the chat's whole history, so they are left for the ids no message of mine has.
-          const mine = oneToOne ? await db.getMessage(linkId, `me_${id}`) : undefined;
+          const mine = oneToOne ? await this.storage.getMessage(linkId, `me_${id}`) : undefined;
           // A file's offer said on the floor: its bubble is in place on the contact's side, and the floor is free.
           if (oneToOne && !mine) await this.fileSeenOnFloor(linkId, id);
           await this.outboxFor(linkId).received(id);
@@ -10052,7 +10571,7 @@ export class GhostlyNode implements EngineImplementation {
         onPeerWake: target => {
           if (!stored.profile || stored.group) return;
           live.stored = { ...live.stored, peerWake: target ?? undefined };
-          void db.patchLink(linkId, { peerWake: target ?? undefined });
+          void this.storage.patchLink(linkId, { peerWake: target ?? undefined });
           this.chatChanged(linkId);
         },
         onPeerAck: (ack) => {
@@ -10101,14 +10620,14 @@ export class GhostlyNode implements EngineImplementation {
         onPeerAvatar: (avatar) => {
           if ((avatar ?? undefined) === live.stored.peerAvatar || this.blockedChat(live.stored)) return;
           live.stored = { ...live.stored, peerAvatar: avatar ?? undefined };
-          void db.patchLink(linkId, { peerAvatar: avatar ?? undefined });
+          void this.storage.patchLink(linkId, { peerAvatar: avatar ?? undefined });
           this.chatChanged(linkId);
         },
         // A paired contact says its name on every session, and an empty one when it has none to show.
         onPeerNick: (nick) => {
           if ((nick ?? "") === live.stored.peerNick || this.blockedChat(live.stored)) return;
           live.stored = { ...live.stored, peerNick: nick ?? "" };
-          void db.patchLink(linkId, { peerNick: nick ?? "" });
+          void this.storage.patchLink(linkId, { peerNick: nick ?? "" });
           this.contactNamed(linkId);
         },
         onPresence: (presence) => {
@@ -10123,7 +10642,7 @@ export class GhostlyNode implements EngineImplementation {
           // A legacy contact's name is in its record; a paired one's comes only from `onPeerNick`.
           if (!stored.profile && presence.nick && presence.nick !== live.stored.peerNick) {
             live.stored = { ...live.stored, peerNick: presence.nick };
-            void db.patchLink(linkId, { peerNick: presence.nick });
+            void this.storage.patchLink(linkId, { peerNick: presence.nick });
             this.groupViews = null;
             same = false;
           }
@@ -10132,7 +10651,7 @@ export class GhostlyNode implements EngineImplementation {
         onMessage: (message) => {
           if (live.stored.inviteCode) {
             live.stored = { ...live.stored, inviteCode: undefined };
-            void db.patchLink(linkId, { inviteCode: undefined });
+            void this.storage.patchLink(linkId, { inviteCode: undefined });
           }
           // A text over the DHT: the chat is in use, and takes a listener to go live as the chat on screen would. Not a
           // blocked contact's, which is dropped: it took another chat's listener each time it wrote.
@@ -10240,7 +10759,7 @@ export class GhostlyNode implements EngineImplementation {
       const caps = live.caps = new CapsExchange({
         params: stored, credentials, transport: this.transport, state: stored.capsState,
         local: () => this.capsContent(linkId),
-        save: async state => { await db.patchLink(linkId, { capsState: state }); live.stored = { ...live.stored, capsState: state }; },
+        save: async state => { await this.storage.patchLink(linkId, { capsState: state }); live.stored = { ...live.stored, capsState: state }; },
         changed: record => this.peerCapsChanged(linkId, record),
         published: () => live.link?.announceCapsRevision(),
         // A record that was not taken left no word anywhere: why a chat had nothing to dial was a guess.
@@ -10351,7 +10870,7 @@ export class GhostlyNode implements EngineImplementation {
     const named = record.name !== known && !cutOfKnown;
     if (named) {
       live.stored = { ...live.stored, peerNick: record.name };
-      void db.patchLink(linkId, { peerNick: record.name });
+      void this.storage.patchLink(linkId, { peerNick: record.name });
     }
     void this.hold.peerSaid(linkId, { peerAllows: record.capabilities.includes(HOLD_CAPABILITY) });
     const methods = (["cashu", "lightning"] as const).filter(m => record.capabilities.includes(`payments-${m}/1`));
@@ -10897,7 +11416,7 @@ export class GhostlyNode implements EngineImplementation {
       if (!stored) {
         const transportSeeds = { ...live.stored.transportSeeds, [key]: seed };
         live.stored = { ...live.stored, transportSeeds };
-        await db.patchLink(linkId, { transportSeeds });
+        await this.storage.patchLink(linkId, { transportSeeds });
       }
       // A stop does not wait for a listener still starting (HyperDHT takes seconds to listen on a busy machine, and a
       // daemon stopped soon after it started waited 3 to 5 s for it): it is closed once it is up, its seed already saved.
@@ -11106,7 +11625,7 @@ export class GhostlyNode implements EngineImplementation {
    * row as it is now when it had taken an edit (`GroupHost.completeMessage`).
    */
   private async completeGroupMessage(message: StoredMessage): Promise<StoredMessage | void> {
-    if (!(await db.hasMessage(message.linkId, message.id))) { await this.storeMessage(message); return; }
+    if (!(await this.storage.hasMessage(message.linkId, message.id))) { await this.storeMessage(message); return; }
     const whole = await this.resolveReply(message);
     // A file it announces (WISP 503) comes only with the whole copy, which also says what the row shows for it.
     const added: Partial<StoredMessage> = { ...(whole.mentions && { mentions: whole.mentions }), ...(whole.mentioned && { mentioned: true }),
@@ -11115,12 +11634,13 @@ export class GhostlyNode implements EngineImplementation {
     if (!Object.keys(added).length) return;
     // A card belongs to its version: an edit taken meanwhile keeps its own. Its mentions too: the original's are places in
     // a text no longer shown, and would mark the row for an "@" the edit took out.
-    const patched = await db.patchMessage(message.linkId, message.id, stored => {
+    const patched = await this.storage.patchMessage(message.linkId, message.id, stored => {
       if (stored.member !== message.member || stored.sender !== message.sender) return null;
       const { card: _card, text: _text, mentions: _mentions, mentioned: _mentioned, ...rest } = added;
       return stored.edit ? rest : added;
     });
     if (!patched) return;
+    if (patched.replyTo && patched.replyTo.messageId === undefined) this.trackUnresolvedQuote(patched, true);
     await this.messagesChanged(message.linkId, [message.id]);
     // Its "@" or its file is its group's view alone: a whole copy built every chat's and group's.
     this.historyChanged(message.linkId);
@@ -11139,7 +11659,7 @@ export class GhostlyNode implements EngineImplementation {
     // or for everyone) takes the line back to the reaction before it that still stands.
     const reacted = this.reactionNotes.get(linkId);
     if (reacted?.message && ids.includes(reacted.message)) {
-      const row = await db.getMessage(linkId, reacted.message);
+      const row = await this.storage.getMessage(linkId, reacted.message);
       if (!row) {
         const before = await this.reactionNoteNow(linkId, reacted);
         if (this.reactionNotes.get(linkId) === reacted) {
@@ -11156,7 +11676,7 @@ export class GhostlyNode implements EngineImplementation {
     if (!onChanges) return this.events.onMessages(linkId, await this.getMessages(linkId));
     const unique = [...new Set(ids)];
     if (!unique.length) return;
-    const rows = await Promise.all(unique.map(id => db.getMessage(linkId, id)));
+    const rows = await Promise.all(unique.map(id => this.storage.getMessage(linkId, id)));
     onChanges.call(this.events, linkId, { messages: rows.filter((row): row is StoredMessage => !!row).map(withoutFrame), deleted: unique.filter((_, i) => !rows[i]) });
   }
 
@@ -11167,9 +11687,9 @@ export class GhostlyNode implements EngineImplementation {
    */
   private async settleHistory(linkId: string): Promise<void> {
     const now = Date.now();
-    const newest = (await db.getMessagePage(linkId, { limit: 1 })).messages[0];
+    const newest = (await this.storage.getMessagePage(linkId, { limit: 1 })).messages[0];
     if (!newest || newest.timestamp <= now) return;
-    for (const row of settleAhead(await db.getMessages(linkId), now)) await db.putMessage(row);
+    for (const row of settleAhead(await this.storage.getMessages(linkId), now)) await this.storage.putMessage(row);
   }
 
   /**
@@ -11214,7 +11734,7 @@ export class GhostlyNode implements EngineImplementation {
       this.placedAt.set(linkId, timestamp);
       return [id, timestamp];
     }));
-    const moved = await db.patchMessages(linkId, [...places.keys()], m => ({ timestamp: places.get(m.id)!, sentAt: shownTime(m) }));
+    const moved = await this.storage.patchMessages(linkId, [...places.keys()], m => ({ timestamp: places.get(m.id)!, sentAt: shownTime(m) }));
     if (moved.length) await this.messagesChanged(linkId, moved.map(m => m.id));
   }
 
@@ -11225,9 +11745,9 @@ export class GhostlyNode implements EngineImplementation {
    * less than two milliseconds apart (it goes at the end, and is placed again).
    */
   private async placeAbove(linkId: string, id: string): Promise<number | undefined> {
-    const row = await db.getMessage(linkId, id);
+    const row = await this.storage.getMessage(linkId, id);
     if (!row) return undefined;
-    const before = (await db.getMessagePage(linkId, { limit: 1, before: { timestamp: row.timestamp, id: row.id } })).messages[0];
+    const before = (await this.storage.getMessagePage(linkId, { limit: 1, before: { timestamp: row.timestamp, id: row.id } })).messages[0];
     const floor = before?.timestamp ?? -Infinity;
     return row.timestamp - floor < 2 ? undefined : Math.max(floor + 1, row.timestamp - AUTHOR_ORDER_ROOM);
   }
@@ -11248,27 +11768,38 @@ export class GhostlyNode implements EngineImplementation {
     if (stored.peerSpoke || this.contactSpoke.has(live)) return false;
     this.contactSpoke.add(live);
     live.stored = { ...stored, peerSpoke: true };
-    const marked = db.patchLink(stored.id, { peerSpoke: true }).catch(() => {});
+    const marked = this.storage.patchLink(stored.id, { peerSpoke: true }).catch(() => {});
     // One in those words deleted here marked the chat as it went (`forgetMessage`); any other row of theirs counts not.
-    return Promise.all([contactJoinRowStored(stored.id, message.id), marked]).then(([had]) => !had, () => false);
+    return Promise.all([contactJoinRowStored(this.storage, stored.id, message.id), marked]).then(([had]) => !had, () => false);
   }
 
   /**
    * A chat stored before `peerSpoke` was kept, as the engine starts: the contact's oldest row left there in the joined
    * line's words is that line (as it was drawn before), and no later row of theirs is. Done once: the chat is marked.
-   * One with no such row waits for it, whatever else of theirs was deleted: a deleted id does not say what its row said,
-   * and one in those words deleted since `peerSpoke` was kept marked the chat as it went (`forgetMessage`).
+   * When `more` is true (older history precedes `messages`), walks oldest-first via `getMessagePageAfter`.
    */
-  private async settleJoinLine(stored: StoredLink, messages: StoredMessage[]): Promise<StoredLink> {
+  private async settleJoinLine(stored: StoredLink, messages: StoredMessage[], more = false): Promise<StoredLink> {
     if (stored.peerSpoke || stored.group) return stored;
-    const at = messages.findIndex(contactJoinRow);
-    if (at < 0) return stored;
-    const first = messages[at]!;
-    if (!first.joinLine) {
-      await db.patchMessage(stored.id, first.id, () => ({ joinLine: true }));
-      messages[at] = { ...first, joinLine: true };
+    let first: StoredMessage | undefined;
+    if (!more) {
+      const at = messages.findIndex(contactJoinRow);
+      if (at >= 0) first = messages[at];
+    } else {
+      for (let after: { timestamp: number; id?: string } = { timestamp: -Infinity }; ;) {
+        const page = await this.storage.getMessagePageAfter(stored.id, { limit: 64, after });
+        first = page.messages.find(contactJoinRow);
+        const last = page.messages[page.messages.length - 1];
+        if (first || !page.more || !last) break;
+        after = { timestamp: last.timestamp, id: last.id };
+      }
     }
-    await db.patchLink(stored.id, { peerSpoke: true });
+    if (!first) return stored;
+    if (!first.joinLine) {
+      await this.storage.patchMessage(stored.id, first.id, () => ({ joinLine: true }));
+      const inWindow = messages.findIndex(m => m.id === first!.id);
+      if (inWindow >= 0) messages[inWindow] = { ...messages[inWindow]!, joinLine: true };
+    }
+    await this.storage.patchLink(stored.id, { peerSpoke: true });
     return { ...stored, peerSpoke: true };
   }
 
@@ -11325,15 +11856,17 @@ export class GhostlyNode implements EngineImplementation {
       message = { ...message, details: { ...withSend(message.details, { at, ...pathSnapshot(live, message.via), result: "sent" }), sentAt: at } };
     }
     if (!(await this.addRowWhile(message, kept))) return false;
+    this.trackUnresolvedQuote(message, true);
+    if (live && !live.stored.group && isOutboxPending(message)) void this.notePendingOutbox(message.linkId, message.id, true).catch(() => {});
     // The line of a payment of mine: ecash sent and not taken yet has its Take it back here now (`sentWithoutLine`).
     if (message.sender === "me" && message.paymentId) this.awaitingSoon();
     // It waits for the live link: `sendWaiting` finds it by its id (a list not read yet reads it from the history).
     if (live && waitsForLive(message)) void live.waitingSends?.then(known => known.add(message.id), () => {});
-    // A row a reply names by another id than its own: `resolveReply` finds it by that id.
-    const unkeyed = live && !live.stored.group && unkeyedRef(message);
-    if (unkeyed) void live.unkeyedRows?.then(rows => rows.set(unkeyed, message.id), () => {});
     // A card held as its text alone: `restoreCards` finds it by its id.
-    if (live && cardDue(message)) void live.cardsDue?.then(due => due.add(message.id), () => {});
+    if (live && cardDue(message)) {
+      void live.cardsDue?.then(due => due.add(message.id), () => {});
+      if (!live.stored.group) void this.notePendingCardDue(message.linkId, message.id, true).catch(() => {});
+    }
     this.clockSample(message, straight);
     const newest = this.newestAt.get(message.linkId);
     if (!message.event) this.newestAt.set(message.linkId, Math.max(newest ?? 0, writtenAt(message, this.clockLeads.get(this.clockOf(message)))));
@@ -11364,9 +11897,9 @@ export class GhostlyNode implements EngineImplementation {
    */
   private async addRowWhile(message: StoredMessage, kept: () => boolean): Promise<boolean> {
     if (!kept()) return false;
-    if (!(await db.addMessage(message))) return false;
+    if (!(await this.storage.addMessage(message))) return false;
     if (kept()) return true;
-    await db.deleteMessage(message.linkId, message.id).catch(() => {});
+    await this.storage.deleteMessage(message.linkId, message.id).catch(() => {});
     return false;
   }
 

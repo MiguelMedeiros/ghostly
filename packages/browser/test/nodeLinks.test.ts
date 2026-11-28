@@ -1551,15 +1551,20 @@ describe("text in a chat", () => {
     await db.patchMessage(chat.id, sent.id, () => ({ edit: { seq: 1, at: 5, pending: true } }));
     const { events } = linkOf(chat.id).options;
     const history = vi.spyOn(db, "getMessages");
+    const fileReads = vi.spyOn(db, "getFileMessages");
     const flush = vi.spyOn(EditQueue.prototype, "flush").mockResolvedValue();
     await events.onMessageReceipt(sent.wireId!);
     expect((await db.getMessage(chat.id, sent.id))?.delivery).toBe("delivered");
     expect(history).not.toHaveBeenCalled();
+    expect(fileReads).not.toHaveBeenCalled();
     // Its edit waited for this receipt: it goes now.
     expect(flush).toHaveBeenCalledOnce();
-    // An id no message of mine has (a file's offer or an edit said on the DHT floor) is still looked for.
+    // An id no message of mine has (a file's offer or an edit said on the DHT floor) is looked up via the file index, never whole history.
     await events.onMessageReceipt("floor-id");
-    expect(history).toHaveBeenCalled();
+    expect(history).not.toHaveBeenCalled();
+    expect(fileReads).toHaveBeenCalledWith(chat.id);
+    fileReads.mockRestore();
+    history.mockRestore();
   });
 
   it("forty texts asked for at once, as a bot's workers do, read the rows on their way, not the chat's whole history", async () => {
@@ -2027,16 +2032,20 @@ describe("a 1:1 session that opens", () => {
     expect.soft(await historyReads(chat.id, () => opens(back)), "whole-history reads at the next open").toBe(0);
   });
 
-  it("from the start to its first session open, the chat's history is read whole once: by the start", async () => {
+  it("from the start to its first session open, the chat's history is hydrated via bounded pages with zero whole-history reads", async () => {
     const chat = await chatWithHistory();
     const whole = vi.spyOn(db, "getMessages");
+    const pages = vi.spyOn(db, "getMessagePage");
     try {
       const { linkOf } = await hosted(chat);
+      const startPages = pages.mock.calls.filter(([id]) => id === chat.id).length;
+      expect(startPages).toBeGreaterThan(0);
       opens(linkOf(chat.id));
       await settle();
-      // The start's read seeds what a session open needs: what waits to go, cards due, and my edits on their way.
-      expect(whole.mock.calls.filter(([id]) => id === chat.id)).toHaveLength(1);
-    } finally { whole.mockRestore(); }
+      // The start's bounded read seeds what a session open needs: what waits to go, cards due, and my edits on their way.
+      expect(whole.mock.calls.filter(([id]) => id === chat.id)).toHaveLength(0);
+      expect(pages.mock.calls.filter(([id]) => id === chat.id)).toHaveLength(startPages);
+    } finally { pages.mockRestore(); whole.mockRestore(); }
   });
 
   it("after a restart, my edit and my removal on their way go when the session opens, found from the start's read", async () => {
@@ -2061,7 +2070,7 @@ describe("a 1:1 session that opens", () => {
       await vi.waitFor(() => expect(sendEdit).toHaveBeenCalledWith(expect.objectContaining({ id: WIRE_OLD, m: "old, edited" }), expect.anything()));
       await vi.waitFor(() => expect(sendEdit).toHaveBeenCalledWith(expect.objectContaining({ id: WIRE_GONE, rm: true }), expect.anything()));
       await settle();
-      expect(whole.mock.calls.filter(([id]) => id === chat.id), "whole-history reads from the start to the session open").toHaveLength(1);
+      expect(whole.mock.calls.filter(([id]) => id === chat.id), "whole-history reads from the start to the session open").toHaveLength(0);
     } finally { whole.mockRestore(); }
   });
 
@@ -2078,7 +2087,7 @@ describe("a 1:1 session that opens", () => {
       opens(link);
       await vi.waitFor(() => expect(sendEdit).toHaveBeenCalledWith(expect.objectContaining({ id: WIRE_OLD, m: "edited before the session" }), expect.anything()));
       await settle();
-      expect(whole.mock.calls.filter(([id]) => id === chat.id)).toHaveLength(1);
+      expect(whole.mock.calls.filter(([id]) => id === chat.id)).toHaveLength(0);
     } finally { whole.mockRestore(); }
   });
 
