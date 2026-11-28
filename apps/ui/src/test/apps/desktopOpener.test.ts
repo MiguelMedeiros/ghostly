@@ -424,4 +424,24 @@ describe("opening an app on Desktop", () => {
     await open(REF, null);
     expect(await answer("app-1", 1)).toEqual({ id: 1, ok: true });
   });
+
+  it("stops at once when the window closes before its label comes back, and the next open makes a new window", async () => {
+    const { calls, hooks, open, closed, emit, stops, request, answer } = setup();
+    // Closed while `app_open`'s answer is still on its way: reported at once, not 15 s later as `timeout`.
+    hooks.opened = (label) => closed(label);
+    await open(REF, LINK);
+    expect(stops).toEqual(["stopped"]);
+
+    // Protocol flood before `app_open` resolves keeps its `protocol` reason too.
+    hooks.opened = (label) => emit(APP_CLOSED_EVENT, { label, reason: "protocol" });
+    await open(REF, LINK);
+    expect(stops).toEqual(["stopped", "protocol"]);
+
+    // Opening again makes a fresh window instead of focusing the dead one.
+    hooks.opened = undefined;
+    expect(await open(REF, LINK)).toBeUndefined();
+    expect(calls.filter((c) => c.command === "app_open")).toHaveLength(3);
+    request("app-3", { id: 1, type: "writing", args: [] });
+    expect(await answer("app-3", 1)).toEqual({ id: 1, ok: true });
+  });
 });

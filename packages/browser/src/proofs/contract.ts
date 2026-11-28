@@ -57,6 +57,12 @@ export interface VerifyContext {
   signal: AbortSignal;
   /** The only way `verify` may reach the network. Never call the global `fetch`. */
   fetch: IdentityFetch;
+  /**
+   * Set only for the person's own Check of a proof they are adding (`identities.complete`, in the engine), never for a
+   * contact's check: they may have just edited what the proof names (a did.json entry, a key), so a provider that keeps
+   * what it read for a while reads it again. Set where `verify` runs, which is not always where the add dialog runs.
+   */
+  own?: true;
 }
 
 export interface SubjectSpec {
