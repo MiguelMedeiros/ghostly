@@ -541,4 +541,48 @@ describe("Sidebar & AppBadge: initial 1:1 hydration and search", () => {
     await tick();
     expect(badgeCalls[badgeCalls.length - 1]).toBe(2);
   }, 15_000);
+
+  it("does not latch when groupsLoaded arrives before 1:1 links are restored into engine state", async () => {
+    const { startSessionSync } = await import("@ghostly/browser/platform/sync");
+    saveSession({ id: "ana", profile: "paired-chat/1", mySeedB64: "c2VlZEE", peerPubKeyB64: PEER_A, encKeyB64: "a2V5QQ", label: "Ana", messages: [], createdAt: NOW - 100_000 });
+    localStorage.setItem("ghostly_read_ana", "1");
+    localStorage.setItem("gb-sessions-imported", "1");
+
+    const badgeCalls: number[] = [];
+    resetAppBadge();
+    setAppBadgeTarget({
+      setAppBadge: async (count = 0) => { badgeCalls.push(count); },
+      clearAppBadge: async () => { badgeCalls.push(0); },
+    });
+
+    startSessionSync();
+    fakeEngine.update({ groupsLoaded: undefined, groups: [], links: [] });
+    const { engine } = renderApp(<UpdateProvider><AppIcon><Sidebar /></AppIcon></UpdateProvider>);
+
+    // `node.start()` emits `groupsLoaded: true` before restoring 1:1 links into `state.links`.
+    act(() => engine.update({ groupsLoaded: true, groups: [], links: [] }));
+    await tick();
+
+    // `restoreChat` then publishes Ana's live link with `lastMessageAt` set before `messages` arrives.
+    const linkAna = linkView({ id: LINK_A, peerPubKeyZ32: PEER_A, profile: "paired-chat/1", lastMessageAt: NOW - 1_000 } as never);
+    act(() => engine.update({ groupsLoaded: true, groups: [], links: [linkAna] }));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 3_200)));
+
+    expect(areSessionsHydrated()).toBe(false);
+    expect(screen.getByTestId("chat-list")).toHaveAttribute("aria-busy", "true");
+    expect(screen.queryByText("No messages")).toBeNull();
+
+    // Once Ana's history arrives, the list opens and latches with the real unread count and message preview.
+    act(() => engine.messages(LINK_A, [
+      { linkId: LINK_A, id: "peer_a0", text: "already read", sender: "peer", timestamp: NOW - 50_000, via: "datalink" },
+      { linkId: LINK_A, id: "peer_a1", text: "unread from ana", sender: "peer", timestamp: NOW - 1_000, via: "datalink" },
+    ]));
+    await tick();
+
+    expect(areSessionsHydrated()).toBe(true);
+    expect(screen.getByTestId("chat-list")).not.toHaveAttribute("aria-busy");
+    expect(screen.queryByText("No messages")).toBeNull();
+    expect(screen.getByText("unread from ana")).toBeInTheDocument();
+    expect(badgeCalls[badgeCalls.length - 1]).toBe(1);
+  }, 15_000);
 });

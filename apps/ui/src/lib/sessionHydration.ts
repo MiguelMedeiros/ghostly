@@ -19,9 +19,9 @@ export function resetSessionHydration(): void {
  * `localStorage`, so this returns `true` at once. When session sync is active, `EngineServer.attach` posts `state`
  * (`groupsLoaded: true`) before posting each link's `messages`: holding the first draw of the chat list and app badge
  * until every startup link with engine activity has hydrated prevents `"No messages"`, missing unread badges, and
- * `createdAt` sort-order flashes. Once that first draw has hydrated, the latch stays `true` for the profile's life on
- * this page so a chat created mid-run whose link reports activity before its first `messages` event never unmounts the
- * list back into `aria-busy`.
+ * `createdAt` sort-order flashes. Once every listed session either is engine-backed or has its live link in state with
+ * no pending history, the latch stays `true` for the profile's life on this page so a chat created mid-run whose link
+ * reports activity before its first `messages` event never unmounts the list back into `aria-busy`.
  */
 export function areSessionsHydrated(): boolean {
   if (!isSessionSyncActive()) {
@@ -48,10 +48,14 @@ export function areSessionsHydrated(): boolean {
       if (state.links.some((link) => !peers.has(link.peerPubKeyZ32))) return false;
     }
   }
+  let latch = true;
   for (const session of sessions) {
     if (isEngineBacked(session.id)) continue;
     const live = engine.linkByPeer(session.peerPubKeyB64);
-    if (!live) continue;
+    if (!live) {
+      latch = false;
+      continue;
+    }
     const awaitingHistory = (live.lastMessageAt ?? 0) > 0
       || !!live.lastReaction
       || (live.identitySharedAt ?? 0) > 0
@@ -59,6 +63,6 @@ export function areSessionsHydrated(): boolean {
       || engine.messages.has(live.id);
     if (awaitingHistory) return false;
   }
-  hydratedPrefix = prefix;
+  if (latch) hydratedPrefix = prefix;
   return true;
 }
