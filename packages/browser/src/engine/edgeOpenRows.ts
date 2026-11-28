@@ -21,10 +21,11 @@ const keptRow = (m: StoredMessage): StoredMessage => {
 const WRITES = new Set<PropertyKey>(["addMessage", "putMessage", "patchMessage", "patchMessages", "deleteMessage", "deleteLink", "deleteGroup"]);
 
 /**
- * Per private group, its rows an edge that opens hears again from, read once from its whole history and kept as each
- * write of the engine's store changes them (`watch`). Edges that open one after another (members coming online over
- * the day, a phone back from the background, a flapping edge) each read the whole history again: ~1 s of the web
- * app's page at 20,000 rows. What a write meanwhile may have missed is not kept: the next one reads again.
+ * Per private group, its rows an edge that opens hears again from, taken from a read of its whole history and kept as
+ * each write of the engine's store changes them (`watch`). Edges that open one after another (members coming online
+ * over the day, a phone back from the background, a flapping edge) each read the whole history again: ~1 s of the web
+ * app's page at 20,000 rows. What a write meanwhile may have missed is not kept: the next one reads again. Only in
+ * memory: a new run reads the history once.
  */
 export class EdgeOpenRows {
   private readonly kept = new Map<string, Map<string, StoredMessage>>();
@@ -35,20 +36,27 @@ export class EdgeOpenRows {
 
   constructor(private readonly read: (chat: string) => Promise<StoredMessage[]>) {}
 
-  /** The rows of `chat` an edge that opens hears again from: callers of the moment share one read. */
-  rows(chat: string): Promise<StoredMessage[]> {
-    const kept = this.kept.get(chat);
-    if (kept) return Promise.resolve([...kept.values()]);
+  /**
+   * The whole history of `chat`: callers of the moment share one read (the edges that open together, a member back in
+   * a group of 8 opening 7). A write to the chat meanwhile makes the callers after it read again. Each read that no
+   * write overlapped renews what is kept for `rows`.
+   */
+  history(chat: string): Promise<StoredMessage[]> {
     const running = this.reads.get(chat);
     if (running) return running;
     const turn = this.turns.get(chat) ?? 0;
     const read: Promise<StoredMessage[]> = this.read(chat).then(all => {
-      const rows = all.filter(edgeOpenRow);
-      if ((this.turns.get(chat) ?? 0) === turn && !this.writing.get(chat)) this.kept.set(chat, new Map(rows.map(m => [m.id, keptRow(m)])));
-      return rows;
+      if ((this.turns.get(chat) ?? 0) === turn && !this.writing.get(chat)) this.kept.set(chat, new Map(all.filter(edgeOpenRow).map(m => [m.id, keptRow(m)])));
+      return all;
     }).finally(() => { if (this.reads.get(chat) === read) this.reads.delete(chat); });
     this.reads.set(chat, read);
     return read;
+  }
+
+  /** The rows of `chat` an edge that opens hears again from (`edgeOpenRow`): the history is read only when none are kept. */
+  async rows(chat: string): Promise<StoredMessage[]> {
+    const kept = this.kept.get(chat);
+    return kept ? [...kept.values()] : (await this.history(chat)).filter(edgeOpenRow);
   }
 
   /**
