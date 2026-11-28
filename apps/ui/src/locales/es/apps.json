@@ -226,6 +226,7 @@
     "stoppedRemoved": "{{title}} se detuvo: {{store}} retiró esta versión",
     "stoppedRevoked": "{{title}} se detuvo: su editor revocó esta versión",
     "stoppedUnresponsive": "{{title}} dejó de responder y se cerró, para que tus chats sigan funcionando. Ábrela de nuevo o, si sigue pasando, avisa a su editor.",
+    "stoppedUnresponsiveBlocked": "{{title}} dejó de responder y se cerró, para que tus chats sigan funcionando. Bloqueaste a {{name}}: desbloquéalo para abrirla de nuevo.",
     "with": "{{title}} con {{name}}",
     "withName": "con {{name}}",
     "withSharing": "{{title}} · compartiendo un archivo con {{name}}"
