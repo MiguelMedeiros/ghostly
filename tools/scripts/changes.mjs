@@ -97,6 +97,35 @@ function groupSpelling(group) {
 }
 
 /**
+ * What is wrong with the marker a line starts with, or null: an item is "- " and its text, so "-  " or "-\t" (whose
+ * text the next lines must be indented under by more) and "* " or "+ " (another list) are refused for that.
+ */
+function marker(line) {
+  if (/^-(\t| {2,})/.test(line)) return `has more than one space (or a tab) after "-": an item is "-", one space, then its text`;
+  if (/^[*+]\s/.test(line)) return `starts with "${line[0]}": an item here starts with "- "`;
+  return null;
+}
+
+/**
+ * Why a line of a fragment's text is in no list item, after the line, in words that name what the author wrote: one
+ * space where an item's text needs two, or a no-break space (which the quoted line cannot show) where it needs one.
+ */
+function outside(line) {
+  const known = marker(line);
+  if (known) return known;
+  const lead = line.match(/^\s*/)[0];
+  const odd = lead.match(/[^ \t]/)?.[0];
+  if (odd) {
+    const code = `U+${odd.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}`;
+    const what = odd === "\u00a0" ? `a no-break space (${code})` : `an invisible space (${code})`;
+    if (lead === line) return `is only ${what}, which Markdown reads as text, not as a blank line: delete it`;
+    return `starts with ${what}, which Markdown reads as text, not as an indent: indent it with two spaces (or a tab) under its item, or start it with "- "`;
+  }
+  if (lead === " ") return `is indented one space: indent it two spaces (or a tab) under its item, or start it with "- "`;
+  return `is not in a list item: start it with "- ", or indent it two spaces (or a tab) under its item`;
+}
+
+/**
  * A fragment's section and bullets, or a list of what is wrong with it. `version` is the repository's (package.json):
  * before a guard's `from`, an entry about that flag must be held for its release.
  */
@@ -131,16 +160,18 @@ export function parseFragment(name, saved, version) {
   if (group && groupSpelling(group) !== group) problems.push(`${name}: the group is written "${groupSpelling(group)}", not "${group}"`);
   const body = match[2].trim();
   if (!body) problems.push(`${name}: no text after the front matter`);
-  else if (!/^- \S/.test(body)) problems.push(`${name}: the text is one or more list items ("- ...")`);
+  else if (!/^- \S/.test(body)) problems.push(`${name}: the text is one or more list items ("- ...")${marker(body) ? `, and its first line ${marker(body)}` : ""}`);
   // The bump copies every line: "## 9.9.9" would be a release of its own, and "<!--" would stay in "## Unreleased" as its note.
   // A line of only - or = (a heading's underline, a rule) or one outside every item (such as "**Calls**", a second
   // group the bump would file there) breaks the list too.
   for (const line of body.split("\n").slice(1)) {
     if (/^\s*(#|<!--)/.test(line)) problems.push(`${name}: the line "${line}" would be a heading or a note in the changelog: write it as a list item ("- ...")`);
+    // At the margin, a "-" with no text is an item of its own (indented under an item's text, it is that text's underline).
+    else if (/^-[ \t]*$/.test(line)) problems.push(`${name}: the line "${line}" is an empty list item: write its text after "- ", or delete the line`);
     else if (/^\s*[-=][-=\s]*$/.test(line)) problems.push(`${name}: the line "${line}" would be a heading or a rule in the changelog: write it as a list item ("- ...")`);
     // In an item is "- " and its text, two spaces or a tab: one space (or a no-break space) ends the item after a blank
     // line, and so does a line of only a no-break space (only spaces and tabs make a line blank).
-    else if (/[^ \t]/.test(line) && !/^(- \S| {2}|\t)/.test(line)) problems.push(`${name}: the line "${line}" is not in a list item: start it with "- ", or indent it under its item`);
+    else if (/[^ \t]/.test(line) && !/^(- \S| {2}|\t)/.test(line)) problems.push(`${name}: the line "${line}" ${outside(line)}`);
   }
   if (/[–—]/.test(text)) problems.push(`${name}: no em or en dashes`);
   const release = fields.release === undefined ? undefined : fields.release.trim();
