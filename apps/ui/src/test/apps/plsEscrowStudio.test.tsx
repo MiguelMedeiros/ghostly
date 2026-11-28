@@ -397,7 +397,7 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
   });
 
   it("tells a paste that is not a pls-escrow block to paste the whole block, not that an address failed, and keeps Verify off while the paste is blank", async () => {
-    const { user } = renderApp(<PlsEscrowStudio onClose={() => {}} />);
+    const { user } = renderApp(<PlsEscrowStudio initialMode="advanced" onClose={() => {}} />);
     await user.click(screen.getByTestId("pls-tab-inspector"));
 
     const verify = screen.getByTestId("pls-verify-submit");
@@ -419,7 +419,7 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
   });
 
   it("names a payout field without its hint when it refuses a Mainnet address", async () => {
-    renderApp(<PlsEscrowStudio onClose={() => {}} />);
+    renderApp(<PlsEscrowStudio initialMode="advanced" onClose={() => {}} />);
     fireEvent.change(screen.getByTestId("pls-input-seller-address"), {
       target: { value: "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4" },
     });
