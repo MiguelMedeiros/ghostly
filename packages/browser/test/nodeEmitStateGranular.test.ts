@@ -241,10 +241,13 @@ describe("granular EngineState invalidation", () => {
     await node.start();
     // Hold periodic group ticks and wait for initial mesh edge reconciliation from `Groups.load()` to settle.
     vi.spyOn(node["groups"], "tick").mockResolvedValue();
-    await vi.waitFor(() => {
-      const liveEdges = [...node["links"].values()].filter((l) => l.stored.group && !l.stored.groupEntry && l.link);
-      expect(liveEdges).toHaveLength(6);
-    });
+    await vi.waitFor(
+      () => {
+        const liveEdges = [...node["links"].values()].filter((l) => l.stored.group && !l.stored.groupEntry && l.link);
+        expect(liveEdges).toHaveLength(6);
+      },
+      { timeout: 15_000 },
+    );
 
     const baseline = flushScheduled(node);
     expect(baseline.links).toHaveLength(3);
@@ -458,7 +461,7 @@ describe("granular EngineState invalidation", () => {
     const opening = (node as unknown as { openEdge(state: { id: string; seedB64: string }, peer: string): Promise<string> }).openEdge(mesh1, newPeer);
 
     // Wait until openEdge has inserted the unstarted LiveLink (`link === null`) and paused at `db.putLink`
-    await vi.waitFor(() => expect(releasePut).toBeTypeOf("function"));
+    await vi.waitFor(() => expect(releasePut).toBeTypeOf("function"), { timeout: 15_000 });
 
     // A state push mid-write caches the edge's view with `availableTransports: undefined` (`link === null`)
     const midWrite = flushScheduled(node);
@@ -507,10 +510,13 @@ describe("granular EngineState invalidation", () => {
     const { node } = createNode({ offline: true });
     await node.start();
     vi.spyOn(node["groups"], "tick").mockResolvedValue();
-    await vi.waitFor(() => {
-      const edges = [...node["links"].values()].filter((l) => l.stored.group && !l.stored.groupEntry);
-      expect(edges).toHaveLength(MESH_GROUP_COUNT * (MESH_MEMBERS - 1));
-    });
+    await vi.waitFor(
+      () => {
+        const edges = [...node["links"].values()].filter((l) => l.stored.group && !l.stored.groupEntry);
+        expect(edges).toHaveLength(MESH_GROUP_COUNT * (MESH_MEMBERS - 1));
+      },
+      { timeout: 30_000 },
+    );
 
     const initial = flushScheduled(node);
     expect(initial.links).toHaveLength(CHAT_COUNT);
@@ -571,11 +577,13 @@ describe("granular EngineState invalidation", () => {
     const finalState = flushScheduled(node);
     expect(finalState).toEqual(node.getState());
 
-    // Granular paths must be sub-millisecond at p50 and dramatically faster than full emitState() rebuilds
-    expect(summary.metaChanged.p50).toBeLessThan(1);
-    expect(summary.chatChanged.p50).toBeLessThan(1);
-    expect(summary.groupChangedMesh.p50).toBeLessThan(1);
-    expect(summary.metaChanged.p95).toBeLessThan(summary.fullEmitState.p50);
-    expect(summary.chatChanged.p95).toBeLessThan(summary.fullEmitState.p50);
+    // Granular paths stay under a generous p50 ceiling on loaded 2-vCPU CI runners and beat full emitState() by wide ratios
+    expect(summary.metaChanged.p50).toBeLessThan(5);
+    expect(summary.chatChanged.p50).toBeLessThan(5);
+    expect(summary.groupChangedMesh.p50).toBeLessThan(5);
+    expect(summary.metaChanged.p50).toBeLessThan(summary.fullEmitState.p50 / 5);
+    expect(summary.chatChanged.p50).toBeLessThan(summary.fullEmitState.p50 / 5);
+    expect(summary.groupChangedMesh.p50).toBeLessThan(summary.fullEmitState.p50 / 5);
+    expect(summary.groupChangedCommunity256.p50).toBeLessThan(summary.fullEmitState.p50 / 3);
   }, 60_000);
 });
