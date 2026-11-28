@@ -4157,6 +4157,24 @@ describe("a pull request on hold (queue:hold)", () => {
     expect(r.log).toContain("#11 changed or left the line since this run read it, so it does not land alone.");
   });
 
+  it("never merges a lone one in flight with a GitHub review asking changes on its queued head given right before it lands", async () => {
+    const repo = fakeRepo();
+    repo.add(11, { behind: true });
+    await repo.run();
+    repo.settle();
+    expect(repo.pulls.get(11)!.sha).not.toBe("h11");
+    const pull = repo.gh.pull;
+    repo.gh.pull = async (n) => {
+      repo.gh.pull = pull;
+      repo.reviews.set(11, [{ id: 8001, body: "", state: "CHANGES_REQUESTED", commit_id: "h11", submitted_at: "2026-10-09T10:00:00Z", author_association: "OWNER" }]);
+      return pull(n);
+    };
+    const r = await repo.run();
+    expect(repo.merges).toEqual([]);
+    expect(r.merged).toEqual([]);
+    expect(r.log).toContain("#11 changed or left the line since this run read it, so it does not land alone.");
+  });
+
   it("does not cancel a held one's own full CI while it waits behind the base", async () => {
     const repo = fakeRepo();
     for (const n of [11, 12]) repo.add(n);

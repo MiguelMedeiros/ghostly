@@ -1013,9 +1013,10 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
   }
   /**
    * A pull request read again right before it lands, at the head `sha` the run read: its labels, draft and head, and a
-   * review that started on that head since (its comments, read again too). `out`: closed, pushed to, moved to another
-   * base, or out of the line. GitHub merges into the base it has when asked (the merge's `sha` guards only the head), and
-   * the run read its events, where a move shows (`baseChangedAfterQueue`), before it: moved since, it lands no more here.
+   * review that started on that head since (its comments and GitHub reviews, read again too). `out`: closed, pushed
+   * to, moved to another base, or out of the line. GitHub merges into the base it has when asked (the merge's `sha`
+   * guards only the head), and the run read its events, where a move shows (`baseChangedAfterQueue`), before it: moved
+   * since, it lands no more here.
    * `heads`: the heads a `Review:` comment may name for it (`reviewedHeads`), `sha` alone by default.
    */
   const readAgain = async (n, sha, heads = sha) => {
