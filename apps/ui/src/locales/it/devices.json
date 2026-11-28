@@ -422,6 +422,7 @@
   },
   "takeover": {
     "checking": "Verifica del dispositivo attivo · circa 30 secondi",
+    "closed": "Qualcos’altro ha chiuso il tuo insieme di dispositivi.",
     "confirm": "Scrivi {{device}} per confermare",
     "fail": {
       "changed": "La password di blocco è cambiata dopo che questo dispositivo ha avuto il profilo",

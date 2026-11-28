@@ -1,6 +1,6 @@
 // covers: payments.escrow.card
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   PlsEscrowError,
   buildSignedEscrowPsbtMetadata,
@@ -932,7 +932,9 @@ describe("8-locale i18n parity, RTL rendering, and narrow mobile overflow classe
           placeholders(enFlat.get(key) as string),
         );
         expect(str, `${lang}:${key} no em/en dashes`).not.toMatch(/[\u2013\u2014]/);
-        expect(str, `${lang}:${key} no raw bidi marks`).not.toMatch(
+        // Arabic may isolate a Latin token (\u2066…\u2069, written escaped in the JSON) so it is drawn left to right.
+        const marks = lang === "ar" ? str.replace(/\u2066[^\u2066\u2069]*\u2069/g, "") : str;
+        expect(marks, `${lang}:${key} no raw bidi marks`).not.toMatch(
           /[\u200e\u200f\u202a-\u202e\u2066-\u2069]/,
         );
         if (lang === "fr") {
@@ -2132,5 +2134,39 @@ describe("ActiveEscrowBar sticky top contract bar, smart selection, 1-click Join
     expect(barAlert).toHaveTextContent(ptTranslator("errors.duplicate_pubkey"));
     expect(screen.getByTestId("active-escrow-bar")).toHaveAttribute("data-expanded", "true");
     errBarRender.unmount();
+  });
+});
+
+describe("the card's Copy of its deposit address", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    delete (document as { execCommand?: unknown }).execCommand;
+  });
+
+  // The address is pasted into a wallet next: a refused copy that said nothing left whatever the clipboard held
+  // (maybe another address) to be paid, and a screen reader never heard Copied either.
+  it("says Copied beside it, and Not copied when the platform refuses the copy", async () => {
+    const { user } = renderApp(
+      <EscrowCard
+        card={makeCard({ state: "joined" })}
+        roleKeys={{ buyerXonly: BUYER_XONLY, sellerXonly: SELLER_XONLY, arbitratorXonly: ARBITRATOR_XONLY }}
+        myRoleOverride="buyer"
+      />,
+    );
+    const strip = screen.getByTestId("escrow-verified-shield");
+    const copy = screen.getByTestId("escrow-copy-address");
+    const statuses = within(strip).queryAllByRole("status");
+    expect(statuses.length).toBeGreaterThan(0);
+
+    await user.click(copy);
+    const said = await within(strip).findByText("Copied!", { selector: "[role=status]" });
+    expect(statuses).toContain(said);
+    expect(copy).toHaveTextContent("Copied");
+
+    vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new DOMException("Denied", "NotAllowedError"));
+    Object.defineProperty(document, "execCommand", { value: vi.fn(() => false), configurable: true });
+    await user.click(copy);
+    expect(await within(strip).findByText("Not copied", { selector: "[role=status]" })).toBeInTheDocument();
+    expect(copy).toHaveTextContent("Not copied");
   });
 });

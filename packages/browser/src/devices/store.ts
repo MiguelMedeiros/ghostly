@@ -259,9 +259,12 @@ export async function enrollDevice(profile: string, state: "active" | "standby",
   return change(profile, (current) => transition(current, profile, state, patch));
 }
 
-/** A legal change of state (see `state.ts`), written durably before it resolves. Throws `DeviceTransitionError` otherwise. */
-export async function moveDevice(profile: string, to: StoredDeviceState, patch: DevicePatch = {}): Promise<DeviceRecord> {
-  return change(profile, (current) => transition(current, profile, to, patch));
+/**
+ * A legal change of state (see `state.ts`), written durably before it resolves. Throws `DeviceTransitionError` otherwise.
+ * `ifSecret`: made only when the record still holds that device-set secret as the write runs; otherwise nothing changes.
+ */
+export async function moveDevice(profile: string, to: StoredDeviceState, patch: DevicePatch = {}, ifSecret?: string): Promise<DeviceRecord> {
+  return change(profile, (current) => (current && ifSecret !== undefined && current.d !== ifSecret ? current : transition(current, profile, to, patch)));
 }
 
 /**

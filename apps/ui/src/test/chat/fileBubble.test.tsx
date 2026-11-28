@@ -190,6 +190,29 @@ describe("FileBubble: files/3", () => {
     view.unmount();
   });
 
+  it("Pause pressed from the keyboard leaves the focus on Resume, and Resume on Pause: Enter again undoes it", async () => {
+    const moving = { state: "transferring", direction: "out", transferred: GB, size: 4.2 * GB } as const;
+    const { user } = show(moving, { id: "chat1-out-xyz" });
+    const pause = screen.getByTestId("file-pause");
+    pause.focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(last(fakeEngine.callsTo("fileAction"))?.action).toBe("pause"));
+    act(() => {
+      fakeEngine.update({ transfers: { "chat1-out-xyz": { ...moving, stage: "paused", pausedBy: "me" } } });
+      // Chromium says the focus left the button as it takes it out, to nothing.
+      if (!pause.isConnected) fireEvent.focusOut(pause);
+    });
+    expect(document.activeElement).toBe(screen.getByTestId("file-resume"));
+    const resume = screen.getByTestId("file-resume");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(last(fakeEngine.callsTo("fileAction"))?.action).toBe("resume"));
+    act(() => {
+      fakeEngine.update({ transfers: { "chat1-out-xyz": moving } });
+      if (!resume.isConnected) fireEvent.focusOut(resume);
+    });
+    expect(document.activeElement).toBe(screen.getByTestId("file-pause"));
+  });
+
   it("a file sent from here that arrived whole has no Cancel: too late, the contact keeps it; one arriving here still has", () => {
     const whole = { state: "transferring", direction: "out", transferred: 4.2 * GB, size: 4.2 * GB } as const;
     const view = show({ ...whole, stage: "verifying" }, { id: "chat1-out-late" });

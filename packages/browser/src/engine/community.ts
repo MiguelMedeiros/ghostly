@@ -116,6 +116,8 @@ const BEACON_RETRY_MS = 5_000;
 /** An admission's links keep looking fast (see `keepLooking`), renewed this often, an edge for this long. */
 const REARM_MS = 20_000;
 const AWAIT_EDGE_MS = 2 * 60_000;
+/** The least time between two heartbeats this side answers someone new in a community's call with (`answerCall`). */
+const CALL_ANSWER_GAP_MS = 1_000;
 /**
  * After a restart, the edges of the last run stay open this long, whatever the topology picks at first: the members
  * and hubs at their other ends watch for this app to come back (a member keeps a hub that went away `hubWaitMs`, a
@@ -672,7 +674,7 @@ export class Communities {
       community: { hub: live.hub, hubs: hubs.length, connected: [...edges.keys()].filter(key => ready(key) && !this.gone(live, key)).length, ...(s.isAdmin && live.unansweredTold && { unansweredKnocks: live.unanswered!.size }) },
       members: roster.map(([key, role]) => ({ key, role, me: key === s.myKey,
         nick: key === s.myKey ? undefined : (edges.get(key) && this.host.edgeNick(edges.get(key)!)) || s.state.nicks[key],
-        online: key === s.myKey || ready(key), missing: s.missing(key) })) }];
+        online: key === s.myKey || (ready(key) && !this.gone(live, key)), missing: s.missing(key) })) }];
   }
 
   messages(groupId: string): Promise<StoredMessage[]> { return this.store.getMessages(MESSAGE_LINK(groupId)); }
@@ -907,18 +909,19 @@ export class Communities {
     const live = this.live.get(groupId);
     if (!live) { await this.forget(groupId); return; }
     const s = live.session;
-    if (s.status !== "active" || s.others.length === 0) { await this.forget(groupId); return; }
+    const staying = s.others.filter(key => !this.gone(live, key));
+    if (s.status !== "active" || staying.length === 0) { await this.forget(groupId); return; }
     // Only an edge to someone still in the group carries the leave, and an admin's role on to its heir: the edge to a
     // member just removed (kept open for its farewell) or one leaving reaches nobody who stays. Counted, an admin who
     // removed the other member and left at once handed the role to a member it had no way to, which never got the
     // commit nor the removal's secret: it could not write, and nobody opening the link got in (agents#1664).
-    const others = new Set(s.others);
+    const others = new Set(staying);
     const edges = [...this.host.edges(groupId).entries()].filter(([key, id]) => others.has(key) && this.host.linkReady(id, 2));
     if (!edges.length) throw new Error("Nobody in the group is connected right now to take your leave. Try again in a moment.");
     let next: string | undefined;
     if (s.isAdmin) {
       const connected = new Set(edges.map(([key]) => key));
-      next = s.others.find(key => connected.has(key)) ?? s.others[0];
+      next = staying.find(key => connected.has(key)) ?? staying[0];
       await s.transferAdmin(next);
     }
     // The group goes from here, but its session and edges follow the chain a while: a hand-over said at the same moment
@@ -1037,17 +1040,18 @@ export class Communities {
   async deleteHere(groupId: string): Promise<void> {
     try { await this.leave(groupId); }
     catch (error) {
-      const s = this.live.get(groupId)?.session;
-      if (!s || (s.isAdmin && s.others.length)) throw error;
+      const live = this.live.get(groupId), s = live?.session;
+      if (!live || !s || (s.isAdmin && s.others.some(key => !this.gone(live, key)))) throw error;
       await this.forget(groupId);
     }
   }
 
   successor(groupId: string): string | undefined {
-    const s = this.live.get(groupId)?.session;
-    if (!s) return undefined;
+    const live = this.live.get(groupId), s = live?.session;
+    if (!live || !s) return undefined;
+    const staying = s.others.filter(key => !this.gone(live, key));
     const edges = this.host.edges(groupId);
-    return s.others.find(key => { const id = edges.get(key); return !!id && this.host.linkReady(id, 2); }) ?? s.others[0];
+    return staying.find(key => { const id = edges.get(key); return !!id && this.host.linkReady(id, 2); }) ?? staying[0];
   }
 
   async remove(groupId: string, key: string): Promise<void> { await this.require(groupId).remove(key); }
@@ -2175,9 +2179,10 @@ export class Communities {
     if (!records.length) return;
     let failed = 0;
     const open = door === s.myKey && this.doorBusy(groupId, live, now);
+    // The door's bell goes before the background looks of every community, someone coming in or not (`KNOCK_BELL_SHARE`).
     const read = await Promise.all(records.map(async n => {
       const record = knockRecord(link, n);
-      return readKnocks(record, (await this.host.resolve(knockIdentity(record).pubKeyZ32, true, open && n === KNOCK_BELL).catch(() => { failed++; return null; })) ?? []);
+      return readKnocks(record, (await this.host.resolve(knockIdentity(record).pubKeyZ32, true, open && n === KNOCK_BELL, false, door === s.myKey && n === KNOCK_BELL).catch(() => { failed++; return null; })) ?? []);
     }));
     traceJoin(groupId, "knock.read", { records: records.length, knocks: read.flat().length, ...(failed ? { failed } : {}) });
     const bell = records.indexOf(KNOCK_BELL);
@@ -2711,7 +2716,25 @@ export class Communities {
   private callHeard(groupId: string, session: CommunitySession, sender: string, frame: Record<string, unknown>, ts: number): void {
     if (!communityCallFrameFresh(ts, this.now())) return;
     const group = this.callGroup(groupId), message = group && openCommunityCallFrame(session, sender, frame);
-    if (group && message) this.calls?.heard(group, sender, message);
+    if (!group || !message) return;
+    // What a frame heard has this side send one member is the heartbeat answering someone new: a presence, which goes to
+    // every member as any presence does.
+    this.calls?.heard({ ...group, toOne: (key, said) => this.answerCall(groupId, () => group.toOne(key, said)) }, sender, message);
+  }
+
+  /**
+   * When this side last answered someone new in each community's call with its heartbeat (`callHeard`). That answer
+   * goes to every member, so one a second covers whoever came in meanwhile, and a member already online hears the
+   * call's heartbeats every 10 s anyway. Answered one by one, a member sending joins of made-up sessions at its own
+   * rate had every member in the call send the whole community as many heartbeats, past that member's own rate at every
+   * receiver, and its offers, answers and candidates were dropped (WISP 603 § Rate: the flooder is held, nobody else).
+   */
+  private readonly callAnswered = new Map<string, number>();
+  private answerCall(groupId: string, answer: () => boolean): boolean {
+    const now = this.now(), last = this.callAnswered.get(groupId);
+    if (last !== undefined && now - last < CALL_ANSWER_GAP_MS) return false;
+    this.callAnswered.set(groupId, now);
+    return answer();
   }
 
   private async membershipChanged(groupId: string): Promise<void> {
