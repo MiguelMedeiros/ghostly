@@ -23,6 +23,11 @@ export const BATCH_PER_KEY_MAX_BYTES = 2048
 export const batchResponseMaxBytes = keyCount => BATCH_RESPONSE_OVERHEAD_BYTES + Math.max(1, keyCount) * BATCH_PER_KEY_MAX_BYTES
 /** How far ahead of wall-clock time a packet timestamp may be before a current-time packet may replace it. */
 export const PKARR_FUTURE_SKEW_MS = 10 * 60_000
+/**
+ * The header a Pkarr relay sets on a 404 for an item under the key that is no signed packet, naming its sequence. Same
+ * name as `INVALID_PACKET_SEQ_HEADER` in packages/core/src/relay.ts (this service ships alone and cannot import it).
+ */
+const INVALID_PACKET_SEQ_HEADER = 'pkarr-invalid-signed-packet-seq'
 /** Minimum byte charge per HTTP request or WS frame in the per-IP byte bucket so tiny-frame floods cannot bypass it. */
 const FRAME_COST_BYTES = 64
 const TIMER_MAX_MS = 2 ** 31 - 1
@@ -774,7 +779,7 @@ export function startRelay ({
       'Access-Control-Allow-Origin': allowedOrigins.size ? origin : '*',
       'Access-Control-Allow-Methods': 'GET, PUT, POST, OPTIONS, HEAD',
       'Access-Control-Allow-Headers': 'Content-Type, Last-Event-ID',
-      'Access-Control-Expose-Headers': 'Date, Retry-After, X-Pkarr-Invalid-Packet-Seq',
+      'Access-Control-Expose-Headers': `Date, Retry-After, ${INVALID_PACKET_SEQ_HEADER}`,
       Vary: 'Origin',
     }
   }
@@ -962,7 +967,7 @@ export function startRelay ({
             })
           }
           if (response.status === 404) {
-            const inv = response.headers.get('x-pkarr-invalid-packet-seq')
+            const inv = response.headers.get(INVALID_PACKET_SEQ_HEADER)
             response.body?.cancel().catch(() => {})
             breakerSuccess(b)
             return { kind: 'not_found', invalidSeq: inv && /^\d{1,19}$/.test(inv) ? inv : null }
@@ -1473,7 +1478,7 @@ export function startRelay ({
       return
     }
     if (result.status === 'not_found') {
-      const extra = result.invalidSeq ? { 'X-Pkarr-Invalid-Packet-Seq': result.invalidSeq } : {}
+      const extra = result.invalidSeq ? { [INVALID_PACKET_SEQ_HEADER]: result.invalidSeq } : {}
       return answerJson(404, { error: 'Not found' }, extra)
     }
     if (result.status === 'overloaded') {
