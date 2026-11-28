@@ -616,6 +616,19 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ['That signature is for "git", not "ghostly": run the command with -n ghostly', `${BROWSER}/proofs/providers/ssh.ts`, "`That signature is for \"${parsed.namespace}\", not \"${SSHSIG_NAMESPACE}\": run the command with -n ${SSHSIG_NAMESPACE}`"],
   ["The signature is not over this statement: copy the command again and sign exactly what it shows", `${BROWSER}/proofs/providers/ssh.ts`],
   ...PROOF_REASONS,
+  // The identity engine's own refusals: Check again or Show profile offline, a 33rd identity, a share past expiry.
+  ["Offline: turn the network on to check again", `${BROWSER}/engine/identities.ts`],
+  ["Offline: turn the network on first", `${BROWSER}/engine/identities.ts`],
+  ["No public profile for this identity", `${BROWSER}/engine/identities.ts`],
+  ["No public profile found", `${BROWSER}/engine/identities.ts`],
+  ["Remove an identity first", `${BROWSER}/engine/identities.ts`],
+  ["This identity has expired. Make a new proof in your profile.", `${BROWSER}/engine/identities.ts`],
+  ["This proof was started too long ago. Start again.", `${BROWSER}/engine/identities.ts`],
+  ["Identities can be shared in paired chats only", `${BROWSER}/engine/identities.ts`],
+  ["Connect to this contact first", `${BROWSER}/engine/identities.ts`],
+  ["This profile's data was cleared", `${BROWSER}/engine/identities.ts`],
+  ["Unknown kind of identity", `${BROWSER}/engine/identities.ts`],
+  ["Choose between 1 and 365 days", `${BROWSER}/engine/identities.ts`, "`Choose between 1 and ${p.validity.maxDays} days`"],
   // What the Add dialog's field refuses (agents#2222).
   ["Enter a domain name, like example.com", `${CORE}/domainProofs.ts`],
   ["Enter only the domain name, without a path or port", `${CORE}/domainProofs.ts`],
@@ -1277,6 +1290,19 @@ describe("errors in the app's language", () => {
     expect(errorText(new Error("Relay said: rate limited"), translators.pt)).toBe("Relay said: rate limited");
     expect(errorText("plain", translators.fr)).toBe("plain");
     expect(errorText(42, translators.fr)).toBe("42");
+  });
+
+  // What an action pressed in an extension tab whose peer does not start was answered with, under the Reconnecting
+  // banner that says the tab keeps trying: "Reopen the extension to retry", which the tab already does by itself.
+  it("an extension peer that did not start says, as the Reconnecting banner does, that the tab keeps trying, not to reopen the extension", () => {
+    const notStarted = new Error("Error: The Ghostly peer did not start. Reopen the extension to retry.");
+    const unavailable = new Error("The Ghostly peer is unavailable. Reopen the extension to retry.");
+    expect(errorText(notStarted, translators.en)).toBe("Ghostly didn't start in this browser. This tab keeps trying. Try again once it's back.");
+    expect(errorText(unavailable, translators.en)).toBe("Ghostly isn't running in this browser. This tab keeps trying. Try again once it's back.");
+    expect(errorText(notStarted, translators.pt)).toBe("O Ghostly não iniciou neste navegador. Esta aba continua tentando. Tente de novo quando ele voltar.");
+    for (const language of LANGUAGES) {
+      for (const error of [notStarted, unavailable]) expect(errorText(error, translators[language])).not.toMatch(/extension|extensão|extensión|estensione|拡張機能|扩展|الإضافة/i);
+    }
   });
 
   // The Share form showed these as "Something went wrong." and the engine's English, in every language.
