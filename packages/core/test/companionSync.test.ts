@@ -2164,6 +2164,19 @@ describe("companion-sync/1 multi-device convergence, idempotency, compaction, an
     pi.dropScope("group:crew");
     pi.dropScope("chat:alice");
 
+    // A late local append into a dropped scope is refused and never un-drops it before sibling catch-up.
+    expect(
+      pi.appendDelta({
+        scope: "chat:alice",
+        itemId: "rx:m1:peer",
+        revision: 1,
+        kind: "chat.reaction",
+        timestamp: 120,
+        payload: { messageId: "m1", by: "peer", emoji: "+" },
+      }),
+    ).toEqual({ ok: false, error: "invalidPayload", detail: "Scope was removed" });
+    expect(pi.isScopeDropped("chat:alice")).toBe(true);
+
     // Pulling Laptop -> Pi BEFORE Laptop knows about the removal must NOT resurrect either scope on Pi!
     pullOneWay(laptop, pi);
     expect(pi.getScopeSnapshot("group:crew")).toEqual([]);

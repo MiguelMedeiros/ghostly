@@ -1455,7 +1455,7 @@ export class CompanionSyncEngine {
       input.payload,
     );
     if (!checked.ok) return checked;
-    this.droppedScopes.delete(checked.value.scope);
+    if (this.droppedScopes.has(checked.value.scope)) return err("invalidPayload", "Scope was removed");
     const res = this.ingestValidated(checked.value);
     if (res.status === "applied" && checked.value.scope === "contacts") {
       const target = contactTargetScope(checked.value.payload);

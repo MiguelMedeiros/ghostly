@@ -839,4 +839,118 @@ describe("ghostly companion CLI and two-daemon E2E sync over loopback", { timeou
       rmSync(laptopDir, { recursive: true, force: true });
     }
   });
+
+  it("ignores late local events for a removed chat while a sibling is offline so reconnecting never pulls purged history back", async () => {
+    const { createHyperEndpoint } = await import("../../../native/transports/hyperdht/endpoint.mjs");
+    const piDir = mkdtempSync(join(tmpdir(), "companion-late-pi-"));
+    const laptopDir = mkdtempSync(join(tmpdir(), "companion-late-laptop-"));
+    const peerIdentity = createIdentity();
+    let seenCounter = 0;
+
+    const makePeerManager = async (dir: string, initialState?: EngineState) => {
+      const hub = new EventHub(join(dir, "events.jsonl"), Date.now, `seen-late-${++seenCounter}`);
+      await hub.open();
+      const { engine, setState } = stubEngine(initialState ? { state: initialState } : undefined);
+      const transport = new RelayTransport({ relays: relays.map((r) => r.url) });
+      const hyperFactory = (seedB64: string) =>
+        createHyperEndpoint(fromBase64Url(seedB64), { bootstrap: [dht.bootstrap], host: "127.0.0.1" });
+      const manager = new CompanionManager({
+        engine,
+        hub,
+        runtime: { webrtc: false, transport, createHyperEndpoint: hyperFactory },
+        profileDir: dir,
+        live: true,
+        saveDebounceMs: 20,
+      });
+      manager.startLive();
+      return {
+        hub,
+        setState,
+        manager,
+        stop: async () => {
+          await manager.close();
+          (transport as { close?: () => void }).close?.();
+        },
+      };
+    };
+
+    try {
+      const activeState = {
+        links: [
+          {
+            id: "alicechat1234567",
+            peerPubKeyZ32: peerIdentity.pubKeyZ32,
+            label: "Alice",
+            peerNick: "Alice",
+            peerVerified: true,
+          },
+        ],
+        groups: [],
+        settings: { online: true, nick: "Pi", shareProfile: true },
+        transport: { protocol: "pkarr", relays: [] },
+      } as unknown as EngineState;
+
+      const pi = await makePeerManager(piDir, activeState);
+      const laptop1 = await makePeerManager(laptopDir);
+
+      const piOn = await pi.manager.enable({ showSecret: true });
+      const laptopOn = await laptop1.manager.enable({
+        role: "client",
+        deviceSetSecret: piOn.deviceSetSecret!,
+        devices: [`companion:${piOn.deviceKey!}:Pi`],
+      });
+      await pi.manager.enable({ devices: [`client:${laptopOn.deviceKey!}:Laptop`] });
+
+      pi.hub.emit("message.received", "message.received:alicechat1234567:m1", {
+        chat: "alicechat1234567",
+        message: { id: "m1", from: "peer", text: "PRIVATE_CHAT", timestamp: 5_000 },
+      });
+
+      await laptop1.manager.sync({ timeoutSeconds: 20 });
+      await pi.manager.sync({ timeoutSeconds: 20 });
+      expect(readFileSync(join(laptopDir, "companion.json"), "utf8")).toContain("PRIVATE_CHAT");
+
+      // Laptop goes offline; Pi removes the chat, then receives a late `message.reaction` for that removed chat.
+      await laptop1.stop();
+
+      const emptyState = {
+        links: [],
+        groups: [],
+        settings: { online: true, nick: "Pi", shareProfile: true },
+        transport: { protocol: "pkarr", relays: [] },
+      } as unknown as EngineState;
+      pi.setState(emptyState);
+      pi.hub.sink.post({ kind: "state", state: emptyState });
+      await pi.manager.flush();
+      expect(readFileSync(join(piDir, "companion.json"), "utf8")).not.toContain("PRIVATE_CHAT");
+
+      pi.hub.emit("message.reaction", "message.reaction:alicechat1234567:m1:peer", {
+        chat: "alicechat1234567",
+        messageId: "m1",
+        by: "peer",
+        emoji: "+",
+      });
+      await pi.manager.flush();
+
+      // Laptop reconnects and both sync: neither Pi nor Laptop may hold PRIVATE_CHAT.
+      const laptop2 = await makePeerManager(laptopDir);
+      await laptop2.manager.sync({ timeoutSeconds: 20 });
+      await pi.manager.sync({ timeoutSeconds: 20 });
+
+      const piInspect = await pi.manager.sync({ scopes: ["chat:alicechat1234567"], timeoutSeconds: 15 });
+      const laptopInspect = await laptop2.manager.sync({ scopes: ["chat:alicechat1234567"], timeoutSeconds: 15 });
+      expect((piInspect.records as Record<string, unknown[]>)["chat:alicechat1234567"]).toEqual([]);
+      expect((laptopInspect.records as Record<string, unknown[]>)["chat:alicechat1234567"]).toEqual([]);
+
+      await pi.stop();
+      await laptop2.stop();
+
+      const piHas = readFileSync(join(piDir, "companion.json"), "utf8").includes("PRIVATE_CHAT");
+      const laptopHas = readFileSync(join(laptopDir, "companion.json"), "utf8").includes("PRIVATE_CHAT");
+      expect({ piHas, laptopHas }).toEqual({ piHas: false, laptopHas: false });
+    } finally {
+      rmSync(piDir, { recursive: true, force: true });
+      rmSync(laptopDir, { recursive: true, force: true });
+    }
+  });
 });

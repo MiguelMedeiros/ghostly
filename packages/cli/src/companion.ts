@@ -869,7 +869,7 @@ export class CompanionManager {
         devices = targetIds.map((peerId) => {
           const peer = peerMap.get(peerId)!;
           const st = this.links.get(peerId);
-          const pendingDeltas = this.engine!.getPendingCountForPeer(peerId, validatedScopes);
+          const pendingDeltas = this.engine!.getPendingCountForPeer(peerId, wireScopes);
           const synced = (st?.helloSyncEpoch ?? 0) > (startHelloEpochs.get(peerId) ?? 0) && pendingDeltas === 0;
           return {
             deviceId: peerId,
@@ -921,7 +921,7 @@ export class CompanionManager {
         synced: false,
         peerCursors: this.engine!.getPeerCursors(peerId),
         ackedCursors: this.engine!.getAckedCursors(peerId),
-        pendingDeltas: this.engine!.getPendingCountForPeer(peerId, validatedScopes),
+        pendingDeltas: this.engine!.getPendingCountForPeer(peerId, wireScopes),
       };
     });
 
