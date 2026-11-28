@@ -24,6 +24,7 @@ async function save(page: Page): Promise<void> {
 /** Nothing here may leave the machine: relays typed into the form are answered locally. */
 async function keepOffline(peer: Peer): Promise<void> {
   await peer.context.route(/^https?:\/\/relay\.example\.org\//, (route) => route.abort());
+  await peer.context.routeWebSocket(/^wss?:\/\/relay\.example\.org\//, (ws) => ws.close({ code: 1008, reason: "No public relay in the test suite" }));
 }
 
 /** Every WebRTC connection the page makes, in order: its configuration and the candidates it gathered. */

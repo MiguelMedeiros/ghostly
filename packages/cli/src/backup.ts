@@ -124,7 +124,9 @@ const PARTIAL = /^\.ghostly-backup-(\d+)-[0-9a-f]{12}\.partial$/;
 
 /**
  * The half-written backups beside `path` that a process gone since left (killed, or older than the handling above):
- * nothing else removes them, and one with no passphrase starts with the store in the clear. A live process's stays.
+ * nothing else removes them, and one with no passphrase starts with the store in the clear. A live process's stays, and
+ * one it cannot remove (another account's in a folder others write to, /tmp: EPERM; a folder: EISDIR) stays too: that
+ * failed the backup.
  */
 async function removeDeadPartials(path: string): Promise<void> {
   const prefix = `${basename(path)}.partial-`;
@@ -134,7 +136,7 @@ async function removeDeadPartials(path: string): Promise<void> {
     if (!pid || pid === process.pid) continue;
     let alive = true;
     try { process.kill(pid, 0); } catch (error) { alive = (error as NodeJS.ErrnoException).code === "EPERM"; }
-    if (!alive) await rm(join(dirname(path), entry), { force: true });
+    if (!alive) await rm(join(dirname(path), entry), { force: true }).catch(() => {});
   }
 }
 
@@ -152,7 +154,8 @@ async function place(partial: string, path: string): Promise<void> {
   try {
     const source = await open(partial, "r"), buffer = new Uint8Array(FRAME_BYTES);
     try {
-      for (let read; (read = (await source.read(buffer, 0, buffer.length)).bytesRead);) await target.write(buffer.subarray(0, read));
+      // Each read written whole (`writeAll`): one write taking part of it (the stick filling) left a backup cut short.
+      for (let read; (read = (await source.read(buffer, 0, buffer.length)).bytesRead);) await writeAll(target, buffer.subarray(0, read), undefined, path);
     } finally { await source.close(); }
     await target.sync();
     await target.close();
@@ -229,6 +232,7 @@ export const BACKUP_METHODS: Record<string, Method> = {
     const passphrase = str(params, "passphrase"), unsealed = bool(params, "noPassphrase");
     if (!passphrase && !unsealed) throw new CliError("bad_request", "passphrase is required (or noPassphrase: true for a backup anyone can read)");
     if (passphrase && unsealed) throw new CliError("bad_request", "Give a passphrase or noPassphrase, not both");
+    if (unsealed && ctx.runtime.messageStore?.sealed) throw new CliError("refused", "This profile is encrypted: back it up with a passphrase, not --no-passphrase");
     // The folder it goes in, checked first: a missing one is named, not the file written beside `path`.
     const folder = dirname(path);
     if (!(await stat(folder)).isDirectory()) throw new CliError("not_found", `${folder} is a file, not a folder`);
@@ -288,12 +292,9 @@ export const BACKUP_METHODS: Record<string, Method> = {
         const chunk = held.length === 1 ? held[0] : Buffer.concat(held);
         held = [];
         heldBytes = 0;
-        // A write may take only part of the chunk (a disk filling): the rest goes on, and the disk's error with it.
-        for (let at = 0; at < chunk.length;) {
-          const { bytesWritten } = await handle.write(chunk, at, chunk.length - at);
-          if (!bytesWritten) throw new Error("The backup's file took no more bytes");
-          at += bytesWritten;
-        }
+        // A write may take only part of the chunk (a disk filling): the rest goes on, and the disk's error with it. One
+        // that takes nothing is a full disk, said as one naming --out, not "The backup's file took no more bytes".
+        await writeAll(handle, chunk, undefined, path);
       };
       const sink = { write: async (chunk: Uint8Array) => { held.push(chunk); heldBytes += chunk.length; if (heldBytes >= FRAME_BYTES) await flush(); } };
       let writer: BackupWriter;
@@ -554,14 +555,27 @@ export function passphraseForms(given: string): string[] {
 /**
  * Writes all of `chunk` to `handle` (at `position` when given, else where the file is). One `FileHandle.write` may
  * take only part of it, a disk filling as it writes, and says so only in `bytesWritten`: the rest is written by the
- * next call, where the disk's ENOSPC comes. A write that takes nothing is the same full disk, as ENOSPC says it.
+ * next call, where the disk's ENOSPC comes. A write that takes nothing is the same full disk, as ENOSPC says it,
+ * naming `file` when given.
  */
-async function writeAll(handle: FileHandle, chunk: Uint8Array, position?: number): Promise<void> {
+export async function writeAll(handle: FileHandle, chunk: Uint8Array, position?: number, file?: string): Promise<void> {
   for (let at = 0; at < chunk.length;) {
     const { bytesWritten } = await handle.write(chunk, at, chunk.length - at, position === undefined ? null : position + at);
-    if (!bytesWritten) throw localFileError(Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC", syscall: "write" }))!;
+    if (!bytesWritten) throw localFileError(Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC", syscall: "write" }), file)!;
     at += bytesWritten;
   }
+}
+
+/**
+ * The answer to a backup's file that can't be made in the restore's hidden folder, never naming that folder. A name
+ * given twice, a file inside a file or a name with a NUL in it: only a changed backup holds one. A name longer than
+ * the disk takes, or a path longer than the system allows with every name in it short: `bad_request`, worded true for
+ * both. Any other error (a full disk, a folder not allowed) is returned as it is, for `localFileError`.
+ */
+function restoreWriteError(error: unknown): unknown {
+  const code = (error as NodeJS.ErrnoException | null)?.code ?? "";
+  if (code === "ENAMETOOLONG") return new CliError("bad_request", "A file name or folder path in this backup is too long for this file system");
+  return ["EEXIST", "ENOTDIR", "ERR_INVALID_ARG_VALUE"].includes(code) ? new CliError("refused", "This backup is damaged: it was changed or cut short") : error;
 }
 
 /** One restore with one passphrase (none for a backup made without one). */
@@ -632,8 +646,13 @@ async function restoreWith(home: string, name: string, file: string, passphrase?
         if (value.t !== "file" || !Number.isSafeInteger(value.size) || value.size < 0) continue;
         let target: string;
         if (value.kind === "store") { target = join(paths.db, "snapshot.bin"); stored = true; }
-        else { target = inside(paths.files, value.path); await mkdir(dirname(target), { recursive: true, mode: 0o700 }); files += 1; bytes += value.size; }
-        out = { handle: await open(target, "wx", 0o600), left: value.size, store: value.kind === "store", held: [], heldBytes: 0 };
+        else { target = inside(paths.files, value.path); files += 1; bytes += value.size; }
+        let handle: FileHandle;
+        try {
+          if (value.kind !== "store") await mkdir(dirname(target), { recursive: true, mode: 0o700 });
+          handle = await open(target, "wx", 0o600);
+        } catch (error) { throw restoreWriteError(error); }
+        out = { handle, left: value.size, store: value.kind === "store", held: [], heldBytes: 0 };
       }
       if (out || !ended || !stored) throw new CliError("refused", "This backup is damaged: it was changed or cut short");
     } finally { await out?.handle.close().catch(() => {}); }
@@ -660,8 +679,12 @@ async function writeWhole(paths: ProfilePaths, payload: Payload1, stop?: AbortSi
   await writeFile(join(paths.db, "snapshot.bin"), Buffer.from(payload.store, "base64"), { mode: 0o600 });
   for (const entry of payload.files) {
     stop?.throwIfAborted();
+    // Only a changed backup holds an entry that is no file with its bytes as text: `Buffer.from` takes an array too.
+    if (typeof entry !== "object" || entry === null || typeof entry.data !== "string") throw new CliError("refused", "This backup is damaged: it was changed or cut short");
     const target = inside(paths.files, entry.path);
-    await mkdir(dirname(target), { recursive: true, mode: 0o700 });
-    await writeFile(target, Buffer.from(entry.data, "base64"), { mode: 0o600 });
+    try {
+      await mkdir(dirname(target), { recursive: true, mode: 0o700 });
+      await writeFile(target, Buffer.from(entry.data, "base64"), { mode: 0o600, flag: "wx" });
+    } catch (error) { throw restoreWriteError(error); }
   }
 }

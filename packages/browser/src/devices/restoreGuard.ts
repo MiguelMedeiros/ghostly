@@ -1,4 +1,5 @@
 import { classifyTurnRead, firstDeviceSetSecret, fromBase64Url, randomBytes, toBase64Url, turnKeys, type TurnNetwork, type TurnResult } from "@ghostly/core";
+import { distinctDeviceName } from "./rename";
 import { MAX_DEVICES, type DevicePatch, type DeviceSlot } from "./state";
 
 /*
@@ -117,7 +118,10 @@ export function restoredStandby(devices: BundleDevices | undefined, didSeed: Uin
   const active = peek?.record && peek.record.active < MAX_DEVICES ? peek.record.active : bundleActiveSlot(devices) ?? -1;
   let own = set.findIndex((slot) => !slot);
   if (own < 0) own = active >= 0 ? active : 0;
-  set[own] = { key: toBase64Url(ownKey), name };
+  // The name is told apart from the others of the set as a device added the usual way is ("Chrome on Mac 2"). The
+  // device whose slot this copy takes when all four are used leaves the set, so its name is not counted.
+  const taken = set.flatMap((slot, i) => (slot && i !== own ? [slot.name] : []));
+  set[own] = { key: toBase64Url(ownKey), name: distinctDeviceName(name, taken) };
   while (set.length && set[set.length - 1] === null) set.pop();
   return {
     d: toBase64Url(d), deviceSet: set, ownSlot: own, ...(active >= 0 && active !== own ? { activeSlot: active } : {}),

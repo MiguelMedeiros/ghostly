@@ -4,7 +4,7 @@ import {
   type DidCurve, type DidKey, type IdentityStatement,
 } from "@ghostly/core";
 import { englishSay, type ExternalToolSigner, type IdentityProofProvider, type ProviderSay, type PublishSigner, type SignerInstructions, type SubjectPreview } from "../contract";
-import { fetchDidWebFile, lastDidResolution, resolveDid, type DidResolution } from "../did";
+import { fetchDidWebFile, forgetDidDocument, lastDidResolution, resolveDid, type DidResolution } from "../did";
 import { ownDid } from "../ownDid";
 import { boundedIdentityFetch } from "../verify";
 
@@ -122,6 +122,9 @@ const signer: ExternalToolSigner<DidEvidence> = {
   async parse(pasted, statement) {
     const did = statement.binding.subject;
     const paste = parseDidSignaturePaste(pasted);
+    // Runs in the add dialog's realm, which resolves the DID itself (to name the key that signed), and whose cache holds
+    // the preview's read from before the key was added: read as it is now. The engine's check reads afresh on its own.
+    forgetDidDocument(did);
     const { document } = await resolveDid(did, { fetch: uiFetch });
     const messages = didSignedMessages(statement.text);
     if (paste.kind === "jws") return { method: "jws", vm: checkDidJws(paste.jws, messages, document).key.id, jws: paste.jws };
@@ -233,6 +236,9 @@ export const did: IdentityProofProvider<DidEvidence> = {
     if (normalizeDid(subject) !== subject) throw new DidError("The DID is not in canonical form");
     if ((evidence.method === "file" || evidence.method === "service") && method !== "web") throw new DidError("Only a did:web can publish its proof");
     const options = { fetch: ctx.fetch, signal: ctx.signal, now: () => ctx.now * 1000 };
+    // The person's own Check, perhaps right after adding the service entry or the key: read here, where it is checked,
+    // as it is now. A contact's checks of one DID keep sharing one read.
+    if (ctx.own) forgetDidDocument(subject);
     const { document, host } = await resolveDid(subject, options);
     const messages = didSignedMessages(statement.text);
     if (evidence.method === "jws" || evidence.method === "sig") {

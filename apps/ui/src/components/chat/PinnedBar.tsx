@@ -1,13 +1,15 @@
 import { useId, useLayoutEffect, useRef, useState, type FocusEvent, type RefObject } from "react";
 import type { PinView } from "@ghostly/browser/shared/types";
+import type { InstalledAppView } from "@ghostly/browser/engine/apps";
 import { useI18n } from "../../contexts/I18nContext";
 import { revealMessage } from "../../hooks/useRowWindow";
 import { jumpToMessage, messageSnippet, type ReplyIndex } from "../../lib/replies";
 import { PinIcon } from "../PinIcon";
 
 const icon = { width: 15, height: 15, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true } as const;
-// On a phone a thumb's 44 px: px, not rem, so a larger text size leaves them that size, as the chat header's.
-const button = "shrink-0 grid place-items-center w-8 h-8 max-md:w-[44px] max-md:h-[44px] rounded-full text-text-secondary hover:text-accent hover:bg-surface-hover transition-colors cursor-pointer";
+// On a touch screen a thumb's 44 px: px, not rem, so a larger text size leaves them that size, as the chat header's.
+// `touch:`, not `max-md:`: a phone on its side (874 × 402) and a tablet are 768 px or wider, and got 32 px.
+const button = "shrink-0 grid place-items-center w-8 h-8 touch:w-[44px] touch:h-[44px] rounded-full text-text-secondary hover:text-accent hover:bg-surface-hover transition-colors cursor-pointer";
 
 /**
  * The bar under a chat's header while a message is pinned (WISP 400 § Pinned message): a line of it, found in this
@@ -15,9 +17,9 @@ const button = "shrink-0 grid place-items-center w-8 h-8 max-md:w-[44px] max-md:
  * this side may (`onUnpin`). The bar goes with the focus in it (its ✕ pressed from the keyboard, or the other side
  * unpinning while the focus is on its line or ⓘ): the focus then goes to `returnFocus` (the chat's ⋮), unless the
  * person moved it elsewhere meanwhile. Before, it fell to the page. `appCards`: the chat draws an app card as a card
- * (`appCardsShown`), so the bar reads it as one too.
+ * (`appCardsShown`), so the bar reads it as one too, naming an installed app from `installed` (`messageSnippet`).
  */
-export function PinnedBar({ pin, index, onUnpin, returnFocus, appCards = false }: { pin?: PinView; index: ReplyIndex; onUnpin?: () => void; returnFocus?: RefObject<HTMLElement | null>; appCards?: boolean }) {
+export function PinnedBar({ pin, index, onUnpin, returnFocus, appCards = false, installed }: { pin?: PinView; index: ReplyIndex; onUnpin?: () => void; returnFocus?: RefObject<HTMLElement | null>; appCards?: boolean; installed?: readonly InstalledAppView[] | null }) {
   const { t } = useI18n();
   const [info, setInfo] = useState(false);
   const infoId = useId();
@@ -49,11 +51,11 @@ export function PinnedBar({ pin, index, onUnpin, returnFocus, appCards = false }
     <div data-testid="pinned-bar" onFocus={e => { held.current = e.target as HTMLElement; }} onBlur={onBlur} className="pinned-bar shrink-0 border-b border-border bg-panel-header px-3 py-1 max-md:px-2">
       <div className="flex items-center gap-1">
         <button type="button" data-testid="pinned-open" data-state={state} onClick={open} disabled={!original}
-          className="tap-target min-w-0 flex-1 flex items-center gap-2 rounded px-1 py-0.5 text-start enabled:cursor-pointer enabled:hover:bg-surface-hover">
+          className="tap-target min-w-0 flex-1 flex items-center gap-2 rounded px-1 py-0.5 touch:min-h-[44px] text-start enabled:cursor-pointer enabled:hover:bg-surface-hover">
           <span className="shrink-0 text-accent"><PinIcon active size={15} /></span>
           <span className="min-w-0 flex-1">
             <span className="block text-[11px] font-medium text-accent">{t("chat.pinned.bar")}</span>
-            <span data-testid="pinned-snippet" dir="auto" className="block truncate text-sm text-text-secondary">{original ? messageSnippet(original, t, appCards) : state === "loading" ? "…" : t("chat.pinned.notHere")}</span>
+            <span data-testid="pinned-snippet" dir="auto" className="block truncate text-sm text-text-secondary">{original ? messageSnippet(original, t, appCards, installed) : state === "loading" ? "…" : t("chat.pinned.notHere")}</span>
           </span>
         </button>
         <button type="button" data-testid="pinned-info" aria-expanded={info} aria-controls={infoId} aria-label={more} title={more} onClick={() => setInfo(!info)}
