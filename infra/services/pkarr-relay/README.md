@@ -37,7 +37,7 @@ The compose file binds to `127.0.0.1:49490` by default (override with `PKARR_REL
 
 ## Endpoints and wire schemas
 
-All responses include `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-store`. Browser CORS is enabled (restricted to `GHOSTLY_RELAY_ORIGINS` when configured) and exposes `Date`, `Retry-After`, and `X-Pkarr-Invalid-Packet-Seq`.
+All responses include `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-store`. Browser CORS is enabled (restricted to `GHOSTLY_RELAY_ORIGINS` when configured) and exposes `Date`, `Retry-After`, and `pkarr-invalid-signed-packet-seq` (passed through from the upstream's `404` when it names the sequence of an item under the key that is no signed packet).
 
 ### `GET /healthz` and `HEAD /healthz`
 
