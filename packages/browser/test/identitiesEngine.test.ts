@@ -243,6 +243,91 @@ describe("removing a proof and its revocation", () => {
     expect([...pkarr.keys()].sort()).toEqual([binding.key, other.binding.key].sort());
   });
 
+  /**
+   * Remove withdraws the proof chat by chat: a chat deleted between its ledger's read and its write threw "Paired chat
+   * unavailable", and the Remove stopped there. The chats after it kept it verified, the proof stayed, nothing was revoked.
+   */
+  it("a chat deleted while Remove withdraws from it does not stop the others' withdraw nor the revocation", async () => {
+    const p = await shared();
+    const base = p.host("a");
+    const gone = { ledger: structuredClone(p.ledgers.a), deleted: false };
+    const host: IdentityLinkHost = {
+      ...base,
+      linkIds: () => ["gone", "chat", "plain"],
+      ledger: id => (id === "gone" ? (gone.deleted ? undefined : gone.ledger) : base.ledger(id)),
+      updateLedger: async (id, change) => {
+        if (id !== "gone") return base.updateLedger(id, change);
+        gone.deleted = true;
+        throw new Error("Paired chat unavailable");
+      },
+      channel: id => (id === "gone" ? undefined : base.channel(id)),
+    };
+    const a = new IdentityProofs(host, () => p.state.providers.a);
+    await a.load();
+    p.engines.a = a;
+    await a.remove({ id: p.id });
+    expect(a.views()).toEqual([]);
+    await vi.waitFor(() => expect(p.ledgers.b.received.find(r => r.id === p.id)?.status).toBe("withdrawn"));
+    await vi.waitFor(() => expect(p.pkarr.get(p.binding.key)?.[0]).toMatchObject({ label: "_ghostly-revoked", value: expect.stringContaining(p.id) }));
+  });
+
+  /**
+   * Remove withdraws chat by chat, then drops the proof: a share in a chat it had already withdrawn from (another tab,
+   * a CLI `identity share`) found the proof still there and presented it again. The contact read it verified, with no
+   * withdraw to look its revocation up after, until its 12 h lookup; this side's chat said it was shared.
+   */
+  it("a share while Remove withdraws is refused: the contact keeps it withdrawn, then finds it revoked", async () => {
+    const p = await shared();
+    const base = p.host("a");
+    let again: Promise<unknown> | undefined;
+    const host: IdentityLinkHost = {
+      ...base,
+      updateLedger: async (id, change) => {
+        const ledger = await base.updateLedger(id, change);
+        if (!again && ledger.shared.some(s => s.id === p.id && s.status === "withdrawn")) again = a.share({ linkId: "chat", id: p.id }).catch((error: unknown) => error);
+        return ledger;
+      },
+    };
+    const a = new IdentityProofs(host, () => p.state.providers.a);
+    await a.load();
+    p.engines.a = a;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await a.remove({ id: p.id });
+    expect(await again).toMatchObject({ message: "That identity is no longer in your profile" });
+    expect(a.views()).toEqual([]);
+    expect(p.ledgers.a.shared.find(s => s.id === p.id)?.status, "this side's chat").toBe("withdrawn");
+    await vi.waitFor(() => expect(p.ledgers.b.received.find(r => r.id === p.id)?.status).toBe("withdrawn"));
+    await vi.advanceTimersByTimeAsync(20_000);
+    await vi.waitFor(() => expect(p.ledgers.b.received.find(r => r.id === p.id)?.status).toBe("revoked"));
+    p.engines.b.stop();
+  });
+
+  /**
+   * A share waits for the proof's shared mark and its key's seed before the chat's ledger names it: a Stop sharing
+   * meanwhile (another tab, a CLI `identity withdraw`) found nothing to withdraw, and the share went out after it.
+   */
+  it("a Stop sharing sent while a share of the same proof is under way takes it back before it goes", async () => {
+    const { engines, ledgers } = pair();
+    await clearStorage(); await engines.a.load(); await engines.b.load();
+    const { id } = await prove(engines.a);
+    const settled = () => new Promise(resolve => setTimeout(resolve, 300));
+    await Promise.all([engines.a.share({ linkId: "chat", id }), engines.a.withdraw({ linkId: "chat", id })]);
+    await settled();
+    expect(ledgers.a.shared.find(s => s.id === id), "this side's chat").toBeUndefined();
+    expect(ledgers.b.received.find(r => r.id === id), "the contact's").toBeUndefined();
+
+    // Shared, stopped, then shared again and stopped at once: the contact keeps it withdrawn.
+    await engines.a.share({ linkId: "chat", id });
+    await vi.waitFor(() => expect(ledgers.b.received.find(r => r.id === id)?.status).toBe("verified"));
+    await engines.a.withdraw({ linkId: "chat", id });
+    await vi.waitFor(() => expect(ledgers.b.received.find(r => r.id === id)?.status).toBe("withdrawn"));
+    await Promise.all([engines.a.share({ linkId: "chat", id }), engines.a.withdraw({ linkId: "chat", id })]);
+    await settled();
+    expect(ledgers.a.shared.find(s => s.id === id)?.status ?? "none", "this side's chat").not.toMatch(/queued|pending|accepted/);
+    expect(ledgers.b.received.find(r => r.id === id)?.status, "the contact's").toBe("withdrawn");
+    engines.a.stop(); engines.b.stop();
+  });
+
   it("a proof never shared is removed without publishing anything; an unknown id changes nothing", async () => {
     const { engines, pkarr } = pair();
     await clearStorage(); await engines.a.load();
@@ -933,6 +1018,21 @@ describe("per chat", () => {
     expect(engines.a.views()[0].sharedWith).toBe(0);
   });
 
+  it("a proof shared late in its life says when its owner made it, not only when this side checked it", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-09-01T12:00:00Z") });
+    const p = pair();
+    await clearStorage();
+    await p.engines.a.load(); await p.engines.b.load();
+    const { id, binding } = await prove(p.engines.a, 90);
+    // Shared in this chat 85 days in: the contact's mark counts its last week from when it was made (contactBadges.ts).
+    vi.setSystemTime(new Date("2026-11-25T12:00:00Z"));
+    await p.engines.a.share({ linkId: "chat", id });
+    await vi.waitFor(() => expect(p.ledgers.b.received.find(r => r.id === id)?.status).toBe("verified"));
+    const view = p.engines.b.linkView("chat", true)!.received[0];
+    expect({ issuedAt: view.issuedAt, verifiedAt: view.verifiedAt }).toEqual({ issuedAt: binding.issuedAt, verifiedAt: binding.issuedAt + 85 * 86_400 });
+    p.engines.a.stop(); p.engines.b.stop();
+  });
+
   it("two proofs of the same identity shared in one chat: the profile counts only the one the contact keeps, and removing it leaves both sides with none", async () => {
     const { engines, ledgers, id: older } = await shared();
     const { id: newer } = await prove(engines.a);
@@ -1377,5 +1477,41 @@ describe("per chat", () => {
     expect(engines.a.linkView("chat", false)!.contactProviders).toBeUndefined();
     engines.a.forget("chat");
     expect(engines.a.linkView("chat", true)!.contactProviders).toBeUndefined();
+  });
+
+  /**
+   * The engine builds a chat's view again only when that chat is named: the contact's hello changes nothing stored, so
+   * without its own emit the composer kept not saying which identities the contact cannot verify.
+   */
+  it("the contact's word on what it verifies draws that chat again", async () => {
+    const p = pair();
+    await clearStorage();
+    const host = p.host("a");
+    p.engines.a = new IdentityProofs(host, () => p.state.providers.a);
+    await p.engines.a.load(); await p.engines.b.load();
+    p.engines.b.ready("chat");
+    await vi.waitFor(() => expect(host.emit).toHaveBeenCalledWith("chat"));
+    expect(p.engines.a.linkView("chat", true)!.contactProviders).toEqual(["fake-key"]);
+    // The same word again on the same connection changes nothing.
+    vi.mocked(host.emit).mockClear();
+    await p.engines.a.frame("chat", { t: "idp-hello", providers: ["fake-key"] });
+    expect(host.emit).not.toHaveBeenCalled();
+  });
+
+  /**
+   * Each contact says hello on each connection, and an emit has the engine look over every chat's proofs again (the DID's
+   * list, the public profiles kept): ~2 ms at 2,000 chats, so seconds when they all connect. The hello redraws its chat.
+   */
+  it("the contact's hello builds only that chat's view again, with no emit", async () => {
+    const p = pair();
+    await clearStorage();
+    const host = { ...p.host("a"), redraw: vi.fn() };
+    p.engines.a = new IdentityProofs(host, () => p.state.providers.a);
+    await p.engines.a.load(); await p.engines.b.load();
+    vi.mocked(host.emit).mockClear();
+    p.engines.b.ready("chat");
+    await vi.waitFor(() => expect(host.redraw).toHaveBeenCalledWith("chat"));
+    expect(p.engines.a.linkView("chat", true)!.contactProviders).toEqual(["fake-key"]);
+    expect(host.emit).not.toHaveBeenCalled();
   });
 });

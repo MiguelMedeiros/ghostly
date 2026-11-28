@@ -4,7 +4,7 @@ import { databaseName, setDatabaseName } from "@ghostly/browser/shared/idb";
 import { openProfile } from "../../lib/profileStart";
 import { activeProfileId, pointProfile, registryKey, setProfileBase, setRunningProfile, switchProfile } from "../../lib/profiles";
 import { setStorageProfile } from "../../lib/storage";
-// covers: app.i18n, profiles.switch
+// covers: app.i18n, profiles.switch, app.theme
 
 /*
  * The entry points open the chosen profile before anything renders (apps/web and apps/ui main.tsx). The web entry is a
@@ -31,6 +31,9 @@ afterEach(() => {
   setDatabaseName("ghostly");
   html.lang = "";
   html.dir = "";
+  html.removeAttribute("data-theme");
+  html.removeAttribute("data-color-theme");
+  html.style.colorScheme = "";
 });
 
 describe("opening the chosen profile", () => {
@@ -50,6 +53,50 @@ describe("opening the chosen profile", () => {
     expect(activeProfileId()).toBe("");
     expect(databaseName()).toBe(`ghostly_${STAGED}`);
     expect([html.lang, html.dir]).toEqual(["pt-BR", "ltr"]);
+  });
+
+  // Desktop has no boot guard (apps/web's paints the theme): index.css's bare :root, Classic dark, drew every start and
+  // every profile switch (a reload) until React mounted, behind the waits of main.tsx's boot().
+  it("puts its theme on <html> before it waits, and the recovered state's after", async () => {
+    writeRegistry([{ id: "", name: "Personal", createdAt: 0 }]);
+    localStorage.setItem("ghostly_app_settings", JSON.stringify({ colorScheme: "light", colorTheme: "purple" }));
+    localStorage.setItem(`ghostly_${STAGED}_app_settings`, JSON.stringify({ colorScheme: "dark", colorTheme: "monochrome" }));
+    // The web page's bar colour (Desktop's and the extension's pages have no such meta).
+    document.head.innerHTML = '<meta name="theme-color" content="#202c33">'
+      + '<style>[data-theme="dark"] { --theme-panel-header: #0c1929; } [data-theme="light"] { --theme-panel-header: #ecfeff; }</style>';
+    const themeColor = () => document.head.querySelector('meta[name="theme-color"]')!.getAttribute("content");
+    let recovered!: () => void;
+    try {
+      const opened = openProfile(() => new Promise<void>((done) => { recovered = done; }));
+      expect([html.dataset.theme, html.dataset.colorTheme, html.style.colorScheme]).toEqual(["light", "purple", "light"]);
+      expect(themeColor()).toBe("#ecfeff");
+      pointProfile("ghostly", `ghostly_${STAGED}`);
+      recovered();
+      await opened;
+      expect([html.dataset.theme, html.dataset.colorTheme, html.style.colorScheme]).toEqual(["dark", "monochrome", "dark"]);
+      expect(themeColor()).toBe("#0c1929");
+    } finally { document.head.innerHTML = ""; }
+  });
+
+  it("puts System's scheme as the system's, or light where matchMedia is missing", () => {
+    writeRegistry([{ id: "", name: "Personal", createdAt: 0 }]);
+    localStorage.setItem("ghostly_app_settings", JSON.stringify({ colorScheme: "system", colorTheme: "classic" }));
+    vi.spyOn(window, "matchMedia").mockReturnValue({ matches: false } as MediaQueryList);
+    try {
+      void openProfile(() => new Promise(() => {}));
+    } finally { vi.restoreAllMocks(); }
+    expect([html.dataset.theme, html.dataset.colorTheme]).toEqual(["light", "classic"]);
+
+    html.setAttribute("data-theme", "dark");
+    const descriptor = Object.getOwnPropertyDescriptor(window, "matchMedia");
+    Object.defineProperty(window, "matchMedia", { value: undefined, configurable: true, writable: true });
+    try {
+      void openProfile(() => new Promise(() => {}));
+    } finally {
+      if (descriptor) Object.defineProperty(window, "matchMedia", descriptor);
+      else Reflect.deleteProperty(window, "matchMedia");
+    }
+    expect([html.dataset.theme, html.dataset.colorTheme]).toEqual(["light", "classic"]);
   });
 });
 
@@ -106,5 +153,14 @@ describe("a tab across its own reloads", () => {
     localStorage.setItem(registryKey(), JSON.stringify({ version: 1, active: "", profiles: [{ id: "", name: "Personal", createdAt: 0 }] }));
     const page = await reloadedPage();
     expect(await page.openProfile(async () => {})).toBe("");
+  });
+
+  it("paints the switched-to profile's theme before it waits", async () => {
+    twoProfiles(WORK);
+    localStorage.setItem("ghostly_app_settings", JSON.stringify({ colorScheme: "dark", colorTheme: "classic" }));
+    localStorage.setItem(`ghostly_${WORK}_app_settings`, JSON.stringify({ colorScheme: "light", colorTheme: "purple" }));
+    const page = await reloadedPage();
+    void page.openProfile(() => new Promise(() => {}));
+    expect([html.dataset.theme, html.dataset.colorTheme]).toEqual(["light", "purple"]);
   });
 });
