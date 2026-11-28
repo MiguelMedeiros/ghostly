@@ -197,18 +197,103 @@ const GROUP_KINDS = new Set<string>([
 const CONTACT_KINDS = new Set<string>(["contact.upsert", "contact.remove", "contact.verify"]);
 const SETTING_KINDS = new Set<string>(["setting.set", "setting.delete"]);
 
-const WALLET_PREFIX = /^(?:wallet|payment|cashu|lightning|breez|spark|ark|bark|fedimint|bdk|bitcoind|lnd|cln|nwc|usdt|mainnet)/i;
-const FORBIDDEN_WALLET_TOKEN = /(?:confirmedreal|confirmreal|spendauthorization|autoapprovemainnet|mainnet|walletseed|walletmnemonic|walletkey|ecashproof|cashuproof|cashutoken|arkvtxo|barkvtxo|fedimintnote|sparkleaf)/;
-const FORBIDDEN_SECRET_TOKEN = /(?:mnemonic|seed|privatekey|secretkey|signingkey|xprv|nsec|ratchet|adminkey|devicesetsecret|lockverifier|passwordhash|storagecredential)/;
+const WALLET_SCOPE_PREFIX = /^(?:wallet|wallets|payment|payments|cashu|lightning|breez|spark|ark|bark|fedimint|bdk|bitcoind|lnd|cln|nwc|usdt|mainnet)(?:$|:|\.)/i;
+const WALLET_LONG_PREFIX = /^(?:wallet|payment|cashu|lightning|breez|fedimint|bitcoind|mainnet)/i;
+const WALLET_SHORT_SETTING = /^(?:spark|ark|bark|bdk|lnd|cln|nwc|usdt)(?:$|[:._-])/i;
+const SHORT_RAIL_TOKENS = new Set(["spark", "ark", "bark", "bdk", "lnd", "cln", "nwc", "usdt"]);
+const WALLET_CONTEXT_TOKENS = new Set([
+  "wallet", "wallets", "key", "keys", "seed", "seeds", "mnemonic", "mnemonics", "proof", "proofs",
+  "vtxo", "vtxos", "leaf", "leaves", "note", "notes", "token", "tokens", "mint", "rune", "macaroon",
+  "descriptor", "uri", "secret", "spend", "mainnet", "source", "sources", "node", "cert",
+]);
+const DISCRETE_SECRET_TOKENS = new Set(["seed", "seeds", "mnemonic", "mnemonics", "xprv", "zprv", "nsec", "wif", "ratchet"]);
 const FORBIDDEN_WALLET_VALUE = /^(?:cashu[AB][A-Za-z0-9_-]{16,}|xprv[1-9A-HJ-NP-Za-km-z]{80,})$/;
 const FORBIDDEN_SECRET_VALUE = /^nsec1[0-9a-z]{50,}$/;
 const PROTO_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
+function tokenizeKey(raw: string): string[] {
+  return raw
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .split(/[-_.:/\s]+/)
+    .map((t) => t.toLowerCase())
+    .filter(Boolean);
+}
+
 function classifyForbiddenKey(rawKey: string): CompanionErrorCode | null {
-  const norm = rawKey.replace(/[-_.:]/g, "").toLowerCase();
-  if (FORBIDDEN_WALLET_TOKEN.test(norm)) return "walletMainnetForbidden";
-  if (FORBIDDEN_SECRET_TOKEN.test(norm)) return "secretMaterialForbidden";
+  const tokens = tokenizeKey(rawKey);
+  const joined = tokens.join("");
+  if (!joined) return null;
+
+  if (
+    joined === "confirmedreal" ||
+    joined === "confirmreal" ||
+    joined === "autoapprovemainnet" ||
+    joined === "spendkey" ||
+    joined.includes("spendauthorization") ||
+    joined.includes("walletseed") ||
+    joined.includes("walletmnemonic") ||
+    joined.startsWith("arkvtxo") ||
+    joined.startsWith("barkvtxo") ||
+    joined.startsWith("fedimintnote") ||
+    joined.startsWith("sparkleaf") ||
+    joined.startsWith("cashuproof") ||
+    joined.startsWith("ecashproof") ||
+    joined.startsWith("cashutoken") ||
+    tokens.includes("mainnet")
+  ) {
+    return "walletMainnetForbidden";
+  }
+
+  if (
+    (tokens.includes("wallet") || tokens.includes("wallets") || tokens.includes("cashu") || tokens.includes("ecash") || tokens.includes("lightning")) &&
+    tokens.some((t) => WALLET_CONTEXT_TOKENS.has(t))
+  ) {
+    return "walletMainnetForbidden";
+  }
+
+  if (SHORT_RAIL_TOKENS.has(tokens[0]) && tokens.slice(1).some((t) => WALLET_CONTEXT_TOKENS.has(t))) {
+    return "walletMainnetForbidden";
+  }
+
+  for (const t of tokens) {
+    if (DISCRETE_SECRET_TOKENS.has(t)) return "secretMaterialForbidden";
+  }
+
+  if (
+    joined === "devicesigningkey" ||
+    joined === "devicesetsecret" ||
+    joined === "lockverifier" ||
+    joined === "passwordhash" ||
+    joined === "storagecredential" ||
+    joined === "storagecredentials" ||
+    joined.startsWith("seedphrase") ||
+    joined.startsWith("mnemonic") ||
+    joined.startsWith("privatekey") ||
+    joined.startsWith("secretkey") ||
+    joined === "masterkey"
+  ) {
+    return "secretMaterialForbidden";
+  }
+
+  if (
+    (tokens.includes("private") || tokens.includes("secret") || tokens.includes("master")) &&
+    (tokens.includes("key") || tokens.includes("keys"))
+  ) {
+    return "secretMaterialForbidden";
+  }
+
+  if (tokens.includes("admin") && (tokens.includes("seed") || tokens.includes("secret"))) {
+    return "secretMaterialForbidden";
+  }
+
   return null;
+}
+
+function isForbiddenWalletSettingId(itemId: string): boolean {
+  if (WALLET_LONG_PREFIX.test(itemId) || WALLET_SHORT_SETTING.test(itemId)) return true;
+  const tokens = tokenizeKey(itemId);
+  return SHORT_RAIL_TOKENS.has(tokens[0]) && tokens.slice(1).some((t) => WALLET_CONTEXT_TOKENS.has(t));
 }
 
 const DIR_INIT_TO_RESP = 1;
@@ -257,7 +342,7 @@ export function isCompanionScope(value: unknown): value is CompanionScope {
 }
 
 function classifyScopeError(value: unknown): CompanionErrorCode {
-  if (typeof value === "string" && WALLET_PREFIX.test(value)) return "walletMainnetForbidden";
+  if (typeof value === "string" && WALLET_SCOPE_PREFIX.test(value)) return "walletMainnetForbidden";
   return "invalidScope";
 }
 
@@ -359,14 +444,16 @@ function validateDeltaFields(
   payload: unknown,
 ): CompanionResult<Omit<CompanionDeltaRecord, "seq">> {
   if (!isCompanionScope(scope)) return err(classifyScopeError(scope));
-  if (typeof kind === "string" && WALLET_PREFIX.test(kind)) return err("walletMainnetForbidden");
+  if (typeof kind === "string" && (WALLET_SCOPE_PREFIX.test(kind) || WALLET_LONG_PREFIX.test(kind))) {
+    return err("walletMainnetForbidden");
+  }
   if (typeof kind === "string" && classifyForbiddenKey(kind) === "secretMaterialForbidden") {
     return err("secretMaterialForbidden");
   }
   if (!isKindAllowedForScope(scope, kind)) return err("invalidPayload", "Delta kind is not valid for scope");
   if (typeof itemId !== "string" || !ITEM_ID.test(itemId)) return err("invalidPayload", "Invalid itemId");
   if (scope === "settings") {
-    if (WALLET_PREFIX.test(itemId)) return err("walletMainnetForbidden");
+    if (isForbiddenWalletSettingId(itemId)) return err("walletMainnetForbidden");
     const settingKeyProblem = classifyForbiddenKey(itemId);
     if (settingKeyProblem) return err(settingKeyProblem);
   }
@@ -1464,16 +1551,24 @@ export class CompanionSyncEngine {
         compactedFrom[scope] = state.minRetainedSeq;
       }
 
-      // Include uncompacted tombstones evicted from `state.log` so lagging peers also converge on deletes.
+      // Serve any winning record (live or uncompacted tombstone) in `state.items` whose `seq` fell behind
+      // `state.log`'s retention floor in ascending `seq` order ahead of `state.log`, so fresh and lagging
+      // peers converge to exact snapshot equality even across paginated catch-up batches.
       const firstLogSeq = state.log.length ? state.log[0].seq : state.headSeq + 1;
-      const evictedTombstones: CompanionDeltaRecord[] = [];
-      for (const item of state.items.values()) {
-        if (item.deleted && item.seq > since && item.seq < firstLogSeq && !state.compactedTombstones.has(item.itemId)) {
-          evictedTombstones.push(item);
+      const evictedWinners: CompanionDeltaRecord[] = [];
+      if (since + 1 < firstLogSeq) {
+        for (const item of state.items.values()) {
+          if (
+            item.seq > since &&
+            item.seq < firstLogSeq &&
+            !(item.deleted && state.compactedTombstones.has(item.itemId))
+          ) {
+            evictedWinners.push(item);
+          }
         }
+        evictedWinners.sort((a, b) => a.seq - b.seq);
       }
-      evictedTombstones.sort((a, b) => a.seq - b.seq);
-      const pendingEntries = evictedTombstones.length ? [...evictedTombstones, ...state.log] : state.log;
+      const pendingEntries = evictedWinners.length ? [...evictedWinners, ...state.log] : state.log;
 
       for (let i = 0; i < pendingEntries.length; i++) {
         const entry = pendingEntries[i];

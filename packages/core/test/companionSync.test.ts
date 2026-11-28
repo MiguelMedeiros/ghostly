@@ -618,6 +618,53 @@ describe("companion-sync/1 instant revocation and safety boundaries", () => {
       ).toEqual({ ok: false, error: "secretMaterialForbidden" });
     }
 
+    // Short-rail wallet settings with separators or wallet tokens are refused, while benign English/UI setting names pass.
+    for (const railSettingId of ["ark:vtxo", "ark.wallet", "cln_rune", "lnd.macaroon", "arkVtxo", "sparkLeaf", "bdkDescriptor", "nwcSecret"]) {
+      expect(
+        engine.appendDelta({
+          scope: "settings",
+          itemId: railSettingId,
+          revision: 1,
+          kind: "setting.set",
+          timestamp: 1,
+          payload: { enabled: true },
+        }),
+      ).toEqual({ ok: false, error: "walletMainnetForbidden" });
+    }
+
+    for (const allowedSettingId of ["sparkles", "barking", "arkMode", "clnTheme", "lndView", "ui.theme", "colorScheme"]) {
+      expect(
+        engine.appendDelta({
+          scope: "settings",
+          itemId: allowedSettingId,
+          revision: 1,
+          kind: "setting.set",
+          timestamp: 1,
+          payload: { enabled: true },
+        }).ok,
+      ).toBe(true);
+    }
+
+    // Ordinary chat/group/contact payload keys (substrings like `nsec` in `allowInsecure`, `seed` in `reseed`, public keys) pass.
+    expect(
+      engine.appendDelta({
+        scope: "chat:c1",
+        itemId: "benign-keys",
+        revision: 1,
+        kind: "chat.message",
+        timestamp: 2,
+        payload: {
+          allowInsecure: false,
+          insecureTransport: false,
+          reseed: 1,
+          adminKey: "pub-admin",
+          signingKey: "pub-sign",
+          publicSigningKey: "pub-sign-2",
+          wifi: "home",
+        },
+      }).ok,
+    ).toBe(true);
+
     // Wire validation also catches forged/tampered delta items and oversized items
     expect(
       engine.appendDelta({
@@ -976,11 +1023,16 @@ describe("companion-sync/1 multi-device convergence, idempotency, compaction, an
         pullOneWay(engC, engB);
         pullOneWay(engB, engC);
       }
+      pullOneWay(engB, engA);
 
-      // All three devices must agree m1 is deleted!
+      // All three devices agree m1 is deleted and hold identical m2..m6 snapshots!
+      const stripSeq = (list: CompanionDeltaRecord[]) => list.map(({ seq: _seq, ...rest }) => rest);
       expect(engA.getItem("chat:evict", "m1")).toBeUndefined();
       expect(engB.getItem("chat:evict", "m1")).toBeUndefined();
       expect(engC.getItem("chat:evict", "m1")).toBeUndefined();
+      expect(engB.getScopeSnapshot("chat:evict").map((x) => x.itemId)).toEqual(["m2", "m3", "m4", "m5", "m6"]);
+      expect(stripSeq(engA.getScopeSnapshot("chat:evict"))).toEqual(stripSeq(engB.getScopeSnapshot("chat:evict")));
+      expect(stripSeq(engC.getScopeSnapshot("chat:evict"))).toEqual(stripSeq(engB.getScopeSnapshot("chat:evict")));
     }
 
     // Case 2 (2-device compactScope before ack repro):
@@ -1098,22 +1150,31 @@ describe("companion-sync/1 multi-device convergence, idempotency, compaction, an
     }
   });
 
-  it("enforces bounded retention per scope (maxEntriesPerScope) and reports compactedFrom when a lagging peer catches up", () => {
-    const { desktop, companion, makeRoster } = createFixture();
+  it("converges fresh and lagging peers to exact snapshot equality across paginated batches after live and deleted items are evicted past maxEntriesPerScope", () => {
+    const { desktop, phone, companion, makeRoster } = createFixture();
     const roster = makeRoster();
     const boundedCompanion = new CompanionSyncEngine({
       deviceKey: companion.publicKey,
       role: "companion",
       roster,
-      maxEntriesPerScope: 5,
+      maxEntriesPerScope: 3,
     });
-    const laggingClient = new CompanionSyncEngine({
+    const freshClient = new CompanionSyncEngine({
       deviceKey: desktop.publicKey,
       role: "client",
       roster,
+      maxEntriesPerScope: 3,
+    });
+    const laggingPhone = new CompanionSyncEngine({
+      deviceKey: phone.publicKey,
+      role: "client",
+      roster,
+      maxEntriesPerScope: 3,
     });
 
-    for (let i = 1; i <= 12; i++) {
+    // Append m1..m3, let laggingPhone pull m1..m2 first, then append m4..m6 and delete m2 (rev 2) so both live
+    // items (m1, m3, m4) and a tombstone/live mix sit across the retention boundary (`maxEntriesPerScope: 3`).
+    for (let i = 1; i <= 2; i++) {
       expect(
         boundedCompanion.appendDelta({
           scope: "chat:bounded",
@@ -1126,29 +1187,69 @@ describe("companion-sync/1 multi-device convergence, idempotency, compaction, an
       ).toBe(true);
     }
 
-    const hello = laggingClient.createHello(deviceKeyZ32(companion.publicKey));
-    expect(hello.ok).toBe(true);
-    if (!hello.ok) return;
+    const syncPaginated = (from: CompanionSyncEngine, to: CompanionSyncEngine, maxBatchItems: number) => {
+      const hello = to.createHello(from.deviceId, { maxBatchItems });
+      expect(hello.ok).toBe(true);
+      if (!hello.ok) return { batches: 0, firstCompactedFrom: undefined as Record<string, number> | undefined };
+      let batches = 0;
+      let firstCompactedFrom: Record<string, number> | undefined;
+      let replies = from.handleMessage(to.deviceId, hello.value);
+      while (replies.ok && replies.value.length > 0) {
+        const batch = replies.value[0];
+        expect(batch.type).toBe("sync.delta");
+        if (batch.type !== "sync.delta") break;
+        if (batches === 0) firstCompactedFrom = batch.compactedFrom;
+        if (batch.items.length > 0) {
+          batches++;
+          expect(batch.items.length).toBeLessThanOrEqual(maxBatchItems);
+        }
+        const ack = to.handleMessage(from.deviceId, batch);
+        expect(ack.ok).toBe(true);
+        if (!ack.ok || ack.value.length === 0) break;
+        replies = from.handleMessage(to.deviceId, ack.value[0]);
+      }
+      return { batches, firstCompactedFrom };
+    };
 
-    const replies = boundedCompanion.handleMessage(deviceKeyZ32(desktop.publicKey), hello.value);
-    expect(replies.ok).toBe(true);
-    if (!replies.ok) return;
-    const batch = replies.value[0];
-    expect(batch.type).toBe("sync.delta");
-    if (batch.type !== "sync.delta") return;
+    syncPaginated(boundedCompanion, laggingPhone, 2);
 
-    expect(batch.items).toHaveLength(5);
-    expect(batch.items.map((x) => x.seq)).toEqual([8, 9, 10, 11, 12]);
-    expect(batch.compactedFrom).toEqual({ "chat:bounded": 8 });
-    expect(batch.cursors["chat:bounded"]).toBe(12);
+    for (let i = 3; i <= 6; i++) {
+      expect(
+        boundedCompanion.appendDelta({
+          scope: "chat:bounded",
+          itemId: `m-${i}`,
+          revision: 1,
+          kind: "chat.message",
+          timestamp: i * 100,
+          payload: { n: i },
+        }).ok,
+      ).toBe(true);
+    }
+    expect(
+      boundedCompanion.appendDelta({
+        scope: "chat:bounded",
+        itemId: "m-2",
+        revision: 2,
+        kind: "chat.delete",
+        timestamp: 700,
+        deleted: true,
+        payload: {},
+      }).ok,
+    ).toBe(true);
 
-    expect(laggingClient.handleMessage(deviceKeyZ32(companion.publicKey), batch).ok).toBe(true);
-    expect(laggingClient.getScopeSnapshot("chat:bounded").map((x) => x.itemId)).toEqual([
-      "m-10",
-      "m-11",
-      "m-12",
-      "m-8",
-      "m-9",
-    ]);
+    // Fresh peer (`since = 0`) pulls with `maxBatchItems: 2` across 3 paginated batches and converges to exact snapshot equality.
+    const freshRun = syncPaginated(boundedCompanion, freshClient, 2);
+    expect(freshRun.batches).toBe(3);
+    expect(freshRun.firstCompactedFrom).toEqual({ "chat:bounded": 5 });
+
+    // Lagging peer (`since = 2`) also pulls across paginated batches, receives the delete of m-2 + evicted live m-3, m-4 + m-5, m-6.
+    const laggingRun = syncPaginated(boundedCompanion, laggingPhone, 2);
+    expect(laggingRun.batches).toBe(3);
+
+    const normalizeList = (list: CompanionDeltaRecord[]) => list.map(({ seq: _seq, ...rest }) => rest);
+    const expectedSnapshot = normalizeList(boundedCompanion.getScopeSnapshot("chat:bounded"));
+    expect(expectedSnapshot.map((x) => x.itemId)).toEqual(["m-1", "m-3", "m-4", "m-5", "m-6"]);
+    expect(normalizeList(freshClient.getScopeSnapshot("chat:bounded"))).toEqual(expectedSnapshot);
+    expect(normalizeList(laggingPhone.getScopeSnapshot("chat:bounded"))).toEqual(expectedSnapshot);
   });
 });
