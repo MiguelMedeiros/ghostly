@@ -9,7 +9,7 @@ import type { GroupEvent, GroupJoinStage, GroupLight, GroupLive, GroupView, Mess
 import type { Removal } from "./removals";
 import { groupReply } from "../shared/replies";
 import { droppedPin, pinOfFormerMember, pinView } from "./pins";
-import { db } from "./db";
+import { db, type ChatMessageSummary, type MessageSummaryOptions } from "./db";
 import { GroupRows } from "./groupRows";
 import { traceJoin } from "./joinTrace";
 import { COMMUNITY_TIMINGS, Communities, dialedKey, metaLines, type CommunityTimings } from "./community";
@@ -66,8 +66,8 @@ export interface GroupsHost {
   linkReady(linkId: string, version?: number): boolean;
   /** Whether the link's connection is open, whatever the other app announces on it. Absent: not known. */
   linkOpen?(linkId: string): boolean;
-  /** A group's history as its load read it at start: what else the start keeps from it costs no second read. */
-  loaded?(groupId: string, history: StoredMessage[]): void;
+  /** A group's history (or newest window when `partial` is true) as its load read it at start. */
+  loaded?(groupId: string, history: StoredMessage[], partial?: boolean): void;
   /** A name for a contact chat, for the invitation. */
   contactName(linkId: string): string | undefined;
   /** Member key → edge link id, for the edges of this group that exist. */
@@ -239,6 +239,10 @@ export interface GroupStore {
    * with it. A store without it reads the whole history.
    */
   getMessagePage?(linkId: string, page: { limit: number; before?: { timestamp: number; id?: string } }): Promise<MessagePage>;
+  /** Indexed read of rows carrying `StoredMessage.frame` (`byLinkFrame`), avoiding full-history group scans at start. */
+  getFramedMessages?(linkId: string): Promise<StoredMessage[]>;
+  /** Bounded newest-back summary read (`lastMessage`, `lastPeerMessage`, `lastMentionMessage`) for boot and `unmark`. */
+  getMessageSummary?(linkId: string, options?: MessageSummaryOptions): Promise<ChatMessageSummary>;
   /**
    * The private groups' small rows (`engine/groupRows.ts`): what a message changes is written there alone. A store
    * without them writes the whole record at every save, as before.
@@ -341,11 +345,26 @@ export function markCame(marks: GroupMarks, groupId: string, id: string, came: n
   marks.by.set(groupId, by);
 }
 
+/** Bounded window sizes for group boot hydration (`getMessagePage` and `getMessageSummary`). */
+export const GROUP_BOOT_WINDOW = 256;
+export const GROUP_SUMMARY_SCAN = 1024;
+
 /** What `load` reads a group's marks from: the newest rows (`newestMarked`), and when its latest came if later (`came`). */
 export function loadMarks(marks: GroupMarks, group: Pick<StoredGroup, "id" | "came">, history: StoredMessage[]): void {
   const { last, peer, mention } = newestMarked(history);
   if (last) marks.lastMessageAt.set(group.id, last.timestamp);
   // A message that came later than it was written counts from when it came, as it did while the app ran (`noteCame`).
+  const peerAt = cameOrWritten(peer?.timestamp, peer ? group.came?.peer : undefined);
+  if (peerAt) marks.lastPeerMessageAt.set(group.id, peerAt);
+  const mentionAt = cameOrWritten(mention?.timestamp, mention ? group.came?.mention : undefined);
+  if (mentionAt) marks.lastMentionAt.set(group.id, mentionAt);
+  marks.by.set(group.id, { last: last?.id, peer: peer?.id, mention: mention?.id });
+}
+
+/** Populates `marks` directly from a bounded `StoragePort.getMessageSummary` result without loading full group history. */
+export function loadMarksFromSummary(marks: GroupMarks, group: Pick<StoredGroup, "id" | "came">, summary: ChatMessageSummary): void {
+  const { lastMessage: last, lastPeerMessage: peer, lastMentionMessage: mention } = summary;
+  if (last) marks.lastMessageAt.set(group.id, last.timestamp);
   const peerAt = cameOrWritten(peer?.timestamp, peer ? group.came?.peer : undefined);
   if (peerAt) marks.lastPeerMessageAt.set(group.id, peerAt);
   const mentionAt = cameOrWritten(mention?.timestamp, mention ? group.came?.mention : undefined);
@@ -915,8 +934,23 @@ export class Groups {
         await loadNewest(this.marks, this.store, group.id);
         continue;
       }
+      const link = MESSAGE_LINK(group.id);
+      if (this.store.getFramedMessages && this.store.getMessageSummary && this.store.getMessagePage) {
+        const [framed, summary, recent] = await Promise.all([
+          this.store.getFramedMessages(link),
+          this.store.getMessageSummary(link, { scanLimit: GROUP_SUMMARY_SCAN }),
+          this.store.getMessagePage(link, { limit: GROUP_BOOT_WINDOW }),
+        ]);
+        this.framesKept.set(group.id, framed.map(m => ({ id: m.id, bytes: frameBytes(m.frame as GroupMessageFrame) })));
+        if (group.state) this.attach(group.state, framed.map(m => m.frame as GroupMessageFrame));
+        if (!this.sessions.get(group.id)?.rowsRead) await this.backfillOwnRows(group.id, recent);
+        if (group.invited) this.invited.set(group.id, new Set(Object.keys(group.invited)));
+        loadMarksFromSummary(this.marks, group, summary);
+        this.host.loaded?.(group.id, recent.messages, recent.more);
+        continue;
+      }
       // Messages only, as while the app runs: a membership line or a payment's note moves neither the list nor unread.
-      const history = await this.store.getMessages(MESSAGE_LINK(group.id));
+      const history = await this.store.getMessages(link);
       const framed = history.filter(m => m.frame);
       this.framesKept.set(group.id, framed.map(m => ({ id: m.id, bytes: frameBytes(m.frame as GroupMessageFrame) })));
       // The session hands on from the frames its messages' rows hold (`StoredMessage.frame`), not from its own record.
@@ -3433,6 +3467,27 @@ export class Groups {
     for (const m of history) {
       const ref = m.sender === "me" ? meshMessageRef(m.id) : null;
       if (ref && ref.s === session.myKey) rows.push({ epoch: ref.e, seq: ref.n });
+    }
+    session.ownRows(rows);
+  }
+
+  /** One-time paged backfill of `GroupState.rowHigh` using `getMessagePage` chunks instead of `getMessages`. */
+  private async backfillOwnRows(groupId: string, recent: MessagePage): Promise<void> {
+    const session = this.sessions.get(groupId);
+    if (!session) return;
+    const rows: { epoch: number; seq: number }[] = [];
+    const collect = (batch: readonly StoredMessage[]) => {
+      for (const m of batch) {
+        const ref = m.sender === "me" ? meshMessageRef(m.id) : null;
+        if (ref && ref.s === session.myKey) rows.push({ epoch: ref.e, seq: ref.n });
+      }
+    };
+    collect(recent.messages);
+    let page = recent;
+    while (page.more && page.messages.length && this.store.getMessagePage) {
+      const oldest = page.messages[0]!;
+      page = await this.store.getMessagePage(MESSAGE_LINK(groupId), { limit: 512, before: { timestamp: oldest.timestamp, id: oldest.id } });
+      collect(page.messages);
     }
     session.ownRows(rows);
   }

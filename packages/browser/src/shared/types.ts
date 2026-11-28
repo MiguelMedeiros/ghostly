@@ -111,6 +111,8 @@ export interface StoredLink {
   peerSpoke?: true;
   /** My messages I deleted for everyone, their removal on its way to the contact (`engine/removals.ts`). */
   removals?: Removal[];
+  /** My messages whose edit is still on its way to the contact (`StoredMessage.edit.pending`), by row id. */
+  pendingEdits?: string[];
   /**
    * The ids both sides know (`replyRef`) of the messages deleted for everyone, mine or the contact's, here or not, the
    * newest 500: a pin naming one shows as unpinned, the pin kept as it came and marked (`StoredPin.removed`), so no

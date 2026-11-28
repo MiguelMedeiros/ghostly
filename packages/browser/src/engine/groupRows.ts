@@ -118,6 +118,8 @@ export class GroupRows {
       deleteGroup: async groupId => { this.written.delete(groupId); await raw.deleteGroup(groupId); },
       getMessages: linkId => raw.getMessages(linkId),
       ...(raw.getMessagePage && { getMessagePage: (linkId, page) => raw.getMessagePage!(linkId, page) }),
+      ...(raw.getFramedMessages && { getFramedMessages: linkId => raw.getFramedMessages!(linkId) }),
+      ...(raw.getMessageSummary && { getMessageSummary: (linkId, options) => raw.getMessageSummary!(linkId, options) }),
     };
   }
 
