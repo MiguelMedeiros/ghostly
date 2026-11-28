@@ -1126,7 +1126,7 @@ export class Groups {
 
   record(groupId: string): StoredGroup | undefined { return this.isCommunity(groupId) ? this.communities.record(groupId) : this.stored.get(groupId); }
 
-  saveGroupCame(groupId: string): void {
+  saveGroupLight(groupId: string): void {
     const group = this.record(groupId);
     if (group) this.saveSoon(group);
   }

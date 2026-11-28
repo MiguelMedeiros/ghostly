@@ -119,7 +119,7 @@ export interface StoredLink {
   pendingOutbox?: string[];
   /** My messages whose card went bare and is due to restore live (`cardDue`), by row id. */
   pendingCardsDue?: string[];
-  /** Unresolved incoming replies (`replyTo` without `messageId`), mapping wire ref to quoting row ids. */
+  /** Bounded map (newest 500 replies) of unresolved incoming replies (`replyTo` without `messageId`), wire ref to quoting row ids. */
   unresolvedQuotes?: Record<string, string[]>;
   /**
    * The ids both sides know (`replyRef`) of the messages deleted for everyone, mine or the contact's, here or not, the
@@ -288,7 +288,7 @@ export interface StoredGroup {
   /**
    * When the latest message of another member (`peer`) and the latest one that names me (`mention`) reached this
    * device, where that is later than the message's own time (`cameAt`), plus the row ids that moved the group's marks
-   * (`lastId`, `peerId`, `mentionId`) and unresolved reply quotes so bounded boot hydration recovers marks >1,024 rows back.
+   * (`lastId`, `peerId`, `mentionId`) so bounded boot hydration recovers marks >1,024 rows back.
    */
   came?: {
     peer?: number;
@@ -297,9 +297,11 @@ export interface StoredGroup {
     peerId?: string;
     mentionId?: string;
     scanned?: true;
-    unresolvedQuotes?: Record<string, string[]>;
-    quotesIndexed?: true;
   };
+  /** Bounded map (newest 500 replies) of unresolved incoming replies (`replyTo` without `messageId`), kept on `GroupLight`. */
+  unresolvedQuotes?: Record<string, string[]>;
+  /** Set once `forgetQuotes` has indexed unresolved quotes across the group's older history (`GroupLight`). */
+  quotesIndexed?: true;
   /**
    * Where `state.seq` was raised to when `state` was last written whole (`engine/groupRows.ts`), in epoch `e`: the numbers
    * below `n` are this app's to send at, and the group's small row (`GroupLive`) says how far it went. An app from before
@@ -338,7 +340,17 @@ export interface GroupLive {
  * them. `of`: what the record held of them when the row was written (a hash); a record that holds something else now
  * was written by an app from before since, and counts. Absent in rows from before it.
  */
-export interface GroupLight { pin?: StoredPin; removedIds: string[]; removals: Removal[]; hubs?: string[]; large?: string[]; relayEdits?: GroupEditFrame[]; of?: string }
+export interface GroupLight {
+  pin?: StoredPin;
+  removedIds: string[];
+  removals: Removal[];
+  hubs?: string[];
+  large?: string[];
+  relayEdits?: GroupEditFrame[];
+  unresolvedQuotes?: Record<string, string[]>;
+  quotesIndexed?: true;
+  of?: string;
+}
 
 export interface GroupMemberView {
   key: string;

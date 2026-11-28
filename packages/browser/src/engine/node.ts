@@ -393,6 +393,8 @@ const CARD_RESTORE_MS = 7 * 24 * 60 * 60_000;
  * contact that says `edit/1` again and again on a session gets one look now and one more after the gap, whatever the count.
  */
 export const CARD_RESTORE_EVERY_MS = 30_000;
+/** Maximum unresolved reply quotes (`replyTo` without `messageId`) retained and persisted per chat or group. */
+export const UNRESOLVED_QUOTES_MAX = 500;
 /** `CARD_RESTORE_EVERY_MS` as the looks read it (tests shorten it). */
 export const cardRestoreTiming = { everyMs: CARD_RESTORE_EVERY_MS };
 /**
@@ -1196,9 +1198,11 @@ export class GhostlyNode implements EngineImplementation {
   private readonly cardPresses = new Map<string, Map<string, { id: string; button: string }[]>>();
   /**
    * Unresolved reply quotes (`replyTo` stored without `messageId` because the quoted original had not arrived yet),
-   * mapped as `linkId -> replyTo.id -> Set<replyMessageId>` so `forgetQuotes` clears them without scanning full history.
+   * mapped as `linkId -> replyTo.id -> Set<replyMessageId>` plus `unresolvedQuoteOrder` (`linkId -> Map<replyId, ref>`,
+   * oldest-to-newest, capped at `UNRESOLVED_QUOTES_MAX`) so `forgetQuotes` clears them without scanning full history.
    */
   private readonly unresolvedQuotes = new Map<string, Map<string, Set<string>>>();
+  private readonly unresolvedQuoteOrder = new Map<string, Map<string, string>>();
   /** Scopes (`linkId` or `group:<id>`) whose full history of unresolved quotes is known in `unresolvedQuotes`. */
   private readonly quotesIndexed = new Set<string>();
   /** At most one wake-up per contact per `WAKE_INTERVAL_MS` (WISP 401 § Wake-up push). */
@@ -1907,25 +1911,76 @@ export class GhostlyNode implements EngineImplementation {
     return candidates[0];
   }
 
-  private hydrateUnresolvedQuotes(linkId: string, saved?: Record<string, string[]>): void {
-    if (!saved) return;
+  private clearUnresolvedQuotes(linkId: string): void {
+    this.unresolvedQuotes.delete(linkId);
+    this.unresolvedQuoteOrder.delete(linkId);
+  }
+
+  private appendUnresolvedQuote(linkId: string, ref: string, replyId: string): boolean {
+    let order = this.unresolvedQuoteOrder.get(linkId);
+    if (!order) this.unresolvedQuoteOrder.set(linkId, (order = new Map()));
+    const prevRef = order.get(replyId);
+    if (prevRef === ref) return false;
     let byRef = this.unresolvedQuotes.get(linkId);
     if (!byRef) this.unresolvedQuotes.set(linkId, (byRef = new Map()));
-    for (const [ref, list] of Object.entries(saved)) {
-      if (!list.length) continue;
-      let ids = byRef.get(ref);
-      if (!ids) byRef.set(ref, (ids = new Set()));
-      for (const id of list) ids.add(id);
+    if (prevRef !== undefined) {
+      order.delete(replyId);
+      const prevSet = byRef.get(prevRef);
+      if (prevSet) {
+        prevSet.delete(replyId);
+        if (!prevSet.size) byRef.delete(prevRef);
+      }
     }
-    if (!byRef.size) this.unresolvedQuotes.delete(linkId);
+    order.set(replyId, ref);
+    let ids = byRef.get(ref);
+    if (!ids) byRef.set(ref, (ids = new Set()));
+    ids.add(replyId);
+    while (order.size > UNRESOLVED_QUOTES_MAX) {
+      const oldest = order.entries().next().value as [string, string] | undefined;
+      if (!oldest) break;
+      const [oldId, oldRef] = oldest;
+      order.delete(oldId);
+      const oldSet = byRef.get(oldRef);
+      if (oldSet) {
+        oldSet.delete(oldId);
+        if (!oldSet.size) byRef.delete(oldRef);
+      }
+    }
+    return true;
+  }
+
+  private deleteUnresolvedQuoteId(linkId: string, replyId: string): boolean {
+    const order = this.unresolvedQuoteOrder.get(linkId);
+    const ref = order?.get(replyId);
+    if (ref === undefined || !order) return false;
+    order.delete(replyId);
+    const byRef = this.unresolvedQuotes.get(linkId);
+    const set = byRef?.get(ref);
+    if (set) {
+      set.delete(replyId);
+      if (!set.size) byRef?.delete(ref);
+    }
+    if (!order.size) this.clearUnresolvedQuotes(linkId);
+    return true;
+  }
+
+  private hydrateUnresolvedQuotes(linkId: string, saved?: Record<string, string[]>): void {
+    if (!saved) return;
+    for (const [ref, list] of Object.entries(saved)) {
+      for (const id of list) this.appendUnresolvedQuote(linkId, ref, id);
+    }
   }
 
   private serializeUnresolvedQuotes(linkId: string): Record<string, string[]> | undefined {
-    const byRef = this.unresolvedQuotes.get(linkId);
-    if (!byRef?.size) return undefined;
+    const order = this.unresolvedQuoteOrder.get(linkId);
+    if (!order?.size) return undefined;
     const out: Record<string, string[]> = {};
-    for (const [ref, ids] of byRef) {
-      if (ids.size) out[ref] = [...ids];
+    // Keep at most the newest `UNRESOLVED_QUOTES_MAX` unresolved reply ids, in oldest-to-newest insertion order.
+    const entries = order.size > UNRESOLVED_QUOTES_MAX ? [...order.entries()].slice(-UNRESOLVED_QUOTES_MAX) : order;
+    for (const [id, ref] of entries) {
+      let bucket = out[ref];
+      if (!bucket) out[ref] = bucket = [];
+      bucket.push(id);
     }
     return Object.keys(out).length ? out : undefined;
   }
@@ -1936,8 +1991,9 @@ export class GhostlyNode implements EngineImplementation {
       const groupId = linkId.slice("group:".length);
       const group = this.groups.record(groupId);
       if (group) {
-        group.came = { ...group.came, unresolvedQuotes: serialized };
-        this.groups.saveGroupCame(groupId);
+        if (serialized) group.unresolvedQuotes = serialized;
+        else delete group.unresolvedQuotes;
+        this.groups.saveGroupLight(groupId);
       }
       return;
     }
@@ -1949,13 +2005,8 @@ export class GhostlyNode implements EngineImplementation {
 
   private trackUnresolvedQuote(message: StoredMessage, persist = false): void {
     if (!message.replyTo || message.replyTo.messageId !== undefined) return;
-    let byRef = this.unresolvedQuotes.get(message.linkId);
-    if (!byRef) this.unresolvedQuotes.set(message.linkId, (byRef = new Map()));
-    let ids = byRef.get(message.replyTo.id);
-    if (!ids) byRef.set(message.replyTo.id, (ids = new Set()));
-    if (!ids.has(message.id)) {
-      ids.add(message.id);
-      if (persist) this.persistUnresolvedQuotes(message.linkId);
+    if (this.appendUnresolvedQuote(message.linkId, message.replyTo.id, message.id) && persist) {
+      this.persistUnresolvedQuotes(message.linkId);
     }
   }
 
@@ -2075,9 +2126,9 @@ export class GhostlyNode implements EngineImplementation {
     loaded: (groupId, history, partial) => {
       const chat = `group:${groupId}`;
       const group = this.groups.record(groupId);
-      this.hydrateUnresolvedQuotes(chat, group?.came?.unresolvedQuotes);
+      this.hydrateUnresolvedQuotes(chat, group?.unresolvedQuotes);
       for (const m of history) this.trackUnresolvedQuote(m);
-      if (!partial || group?.came?.quotesIndexed) this.quotesIndexed.add(chat);
+      if (!partial || group?.quotesIndexed) this.quotesIndexed.add(chat);
       const note = partial ? latestReaction(history) : this.noteFromHistory(chat, history);
       if (note) {
         this.reactionNotes.set(chat, note);
@@ -2771,9 +2822,6 @@ export class GhostlyNode implements EngineImplementation {
     const messages = firstPage.messages;
     const more = firstPage.more;
 
-    this.hydrateUnresolvedQuotes(stored.id, stored.unresolvedQuotes);
-    for (const message of messages) this.trackUnresolvedQuote(message);
-
     const olderOutboxById = new Map<string, StoredMessage>();
     const olderEditsById = new Map<string, StoredMessage>();
     const olderCardsDue = new Set<string>();
@@ -2781,22 +2829,32 @@ export class GhostlyNode implements EngineImplementation {
 
     if (more && !stored.bootIndexed) {
       // One-time paged backfill for upgraded profiles or pre-seeded stores: discovers pending edits, undelivered outbox
-      // rows, due cards, and unresolved quotes older than the 256-row tip window without calling `getMessages`, then
+      // rows, due cards, and the newest `UNRESOLVED_QUOTES_MAX` unresolved quotes without calling `getMessages`, then
       // marks `bootIndexed: 1` so subsequent boots read only the 256-row tip window plus persisted pending ids.
+      const newestUnresolved: StoredMessage[] = [];
+      for (let i = messages.length - 1; i >= 0 && newestUnresolved.length < UNRESOLVED_QUOTES_MAX; i--) {
+        const m = messages[i]!;
+        if (m.replyTo && m.replyTo.messageId === undefined) newestUnresolved.push(m);
+      }
       for (
         let cursor = messages[0] ? { timestamp: messages[0].timestamp, id: messages[0].id } : undefined;
         cursor;
       ) {
         const page = await this.storage.getMessagePage(stored.id, { limit: CHAT_BOOT_WINDOW, before: cursor });
-        for (const m of page.messages) {
+        for (let i = page.messages.length - 1; i >= 0; i--) {
+          const m = page.messages[i]!;
           if (isOutboxPending(m)) olderOutboxById.set(m.id, m);
           if (m.sender === "me" && m.edit?.pending) olderEditsById.set(m.id, m);
           if (cardDue(m)) olderCardsDue.add(m.id);
-          this.trackUnresolvedQuote(m);
+          if (newestUnresolved.length < UNRESOLVED_QUOTES_MAX && m.replyTo && m.replyTo.messageId === undefined) {
+            newestUnresolved.push(m);
+          }
         }
         const oldest = page.messages[0];
         cursor = page.more && oldest ? { timestamp: oldest.timestamp, id: oldest.id } : undefined;
       }
+      this.hydrateUnresolvedQuotes(stored.id, stored.unresolvedQuotes);
+      for (let i = newestUnresolved.length - 1; i >= 0; i--) this.trackUnresolvedQuote(newestUnresolved[i]!);
       const allPendingEditIds = [
         ...new Set([
           ...(stored.pendingEdits ?? []),
@@ -2822,21 +2880,25 @@ export class GhostlyNode implements EngineImplementation {
       const unresolvedQuotes = this.serializeUnresolvedQuotes(stored.id);
       stored = { ...stored, bootIndexed: 1, pendingEdits, pendingOutbox, pendingCardsDue, unresolvedQuotes };
       await this.storage.patchLink(stored.id, { bootIndexed: 1, pendingEdits, pendingOutbox, pendingCardsDue, unresolvedQuotes }, true);
-    } else if (more) {
-      // Steady-state boot: point-read persisted `pendingOutbox`, `pendingEdits`, and `pendingCardsDue` ids outside the 256-row tip window.
-      const missingOutbox = (stored.pendingOutbox ?? []).filter(id => !inTip.has(id));
-      const missingEdits = (stored.pendingEdits ?? []).filter(id => !inTip.has(id));
-      const missingCards = (stored.pendingCardsDue ?? []).filter(id => !inTip.has(id));
-      const lookupIds = [...new Set([...missingOutbox, ...missingEdits, ...missingCards])];
-      if (lookupIds.length) {
-        const outboxSet = new Set(missingOutbox);
-        const editsSet = new Set(missingEdits);
-        const cardsSet = new Set(missingCards);
-        for (const row of await this.storage.getMessagesById(stored.id, lookupIds)) {
-          if (!row) continue;
-          if (outboxSet.has(row.id) && isOutboxPending(row)) olderOutboxById.set(row.id, row);
-          if (editsSet.has(row.id) && row.sender === "me" && row.edit?.pending) olderEditsById.set(row.id, row);
-          if (cardsSet.has(row.id) && cardDue(row)) olderCardsDue.add(row.id);
+    } else {
+      this.hydrateUnresolvedQuotes(stored.id, stored.unresolvedQuotes);
+      for (const message of messages) this.trackUnresolvedQuote(message);
+      if (more) {
+        // Steady-state boot: point-read persisted `pendingOutbox`, `pendingEdits`, and `pendingCardsDue` ids outside the 256-row tip window.
+        const missingOutbox = (stored.pendingOutbox ?? []).filter(id => !inTip.has(id));
+        const missingEdits = (stored.pendingEdits ?? []).filter(id => !inTip.has(id));
+        const missingCards = (stored.pendingCardsDue ?? []).filter(id => !inTip.has(id));
+        const lookupIds = [...new Set([...missingOutbox, ...missingEdits, ...missingCards])];
+        if (lookupIds.length) {
+          const outboxSet = new Set(missingOutbox);
+          const editsSet = new Set(missingEdits);
+          const cardsSet = new Set(missingCards);
+          for (const row of await this.storage.getMessagesById(stored.id, lookupIds)) {
+            if (!row) continue;
+            if (outboxSet.has(row.id) && isOutboxPending(row)) olderOutboxById.set(row.id, row);
+            if (editsSet.has(row.id) && row.sender === "me" && row.edit?.pending) olderEditsById.set(row.id, row);
+            if (cardsSet.has(row.id) && cardDue(row)) olderCardsDue.add(row.id);
+          }
         }
       }
     }
@@ -4407,7 +4469,7 @@ export class GhostlyNode implements EngineImplementation {
     this.lateAt.delete(linkId);
     for (const clock of this.clockLeads.keys()) if (clock.startsWith(`${linkId} `)) this.clockLeads.delete(clock);
     this.placedAt.delete(linkId);
-    this.unresolvedQuotes.delete(linkId);
+    this.clearUnresolvedQuotes(linkId);
     this.quotesIndexed.delete(linkId);
     this.reactionNotes.delete(linkId);
     this.reactionNotesBefore.delete(linkId);
@@ -4621,7 +4683,7 @@ export class GhostlyNode implements EngineImplementation {
     this.newestAt.delete(linkId);
     this.clockLeads.delete(linkId);
     this.placedAt.delete(linkId);
-    this.unresolvedQuotes.delete(linkId);
+    this.clearUnresolvedQuotes(linkId);
     this.quotesIndexed.delete(linkId);
     this.reactionNotes.delete(linkId);
     this.reactionNotesBefore.delete(linkId);
@@ -4643,7 +4705,7 @@ export class GhostlyNode implements EngineImplementation {
     if (live.stored.wakeToken) void this.rotateWake().then(() => this.metaChanged());
     // Its apps' storage counts go once its rows have: the same invite joined again is a chat of the same id. So do the
     // search's texts once more: that chat joined in the same tick, a search before the rows went read and kept them.
-    void this.storage.deleteLink(linkId).finally(() => { this.chatSearch.forget(linkId); this.unresolvedQuotes.delete(linkId); this.quotesIndexed.delete(linkId); this.appShelf?.forgetScope(linkId); });
+    void this.storage.deleteLink(linkId).finally(() => { this.chatSearch.forget(linkId); this.clearUnresolvedQuotes(linkId); this.quotesIndexed.delete(linkId); this.appShelf?.forgetScope(linkId); });
     void this.desk.forgetLink(linkId);
     // Ecash the contact has not taken is kept: the Wallet page offers it back, now that its bubble is gone.
     this.awaitingSoon();
@@ -5760,17 +5822,7 @@ export class GhostlyNode implements EngineImplementation {
     const nextPendingOutbox = hadPendingOutbox ? live.stored.pendingOutbox!.filter(id => id !== messageId) : undefined;
     const hadPendingCardDue = !!live.stored.pendingCardsDue?.includes(messageId);
     const nextPendingCardsDue = hadPendingCardDue ? live.stored.pendingCardsDue!.filter(id => id !== messageId) : undefined;
-    let unresolvedChanged = false;
-    const unresolvedMap = this.unresolvedQuotes.get(linkId);
-    if (unresolvedMap) {
-      for (const [qRef, set] of unresolvedMap) {
-        if (set.delete(messageId)) {
-          unresolvedChanged = true;
-          if (!set.size) unresolvedMap.delete(qRef);
-        }
-      }
-      if (!unresolvedMap.size) this.unresolvedQuotes.delete(linkId);
-    }
+    const unresolvedChanged = this.deleteUnresolvedQuoteId(linkId, messageId);
     const nextUnresolved = unresolvedChanged ? this.serializeUnresolvedQuotes(linkId) : undefined;
     live.stored = {
       ...live.stored,
@@ -5855,21 +5907,30 @@ export class GhostlyNode implements EngineImplementation {
     const indexedBatches = await Promise.all([...removed.keys()].map(targetId => this.storage.findByReplyTo(linkId, targetId)));
     if (byRef.size && !this.quotesIndexed.has(linkId)) {
       // Unindexed scope (such as a group loaded with a 256-row window before its first quote sweep, or a direct unit call):
-      // page once via `getMessagePage` to index unresolved quotes without calling `getMessages`.
+      // page backward via `getMessagePage` until `UNRESOLVED_QUOTES_MAX` newest unresolved replies are collected, never calling `getMessages`.
+      this.clearUnresolvedQuotes(linkId);
+      const newestUnresolved: StoredMessage[] = [];
       for (let before: { timestamp: number; id: string } | undefined; ;) {
         const page = await this.storage.getMessagePage(linkId, { limit: CHAT_BOOT_WINDOW, before });
-        for (const m of page.messages) this.trackUnresolvedQuote(m);
+        for (let i = page.messages.length - 1; i >= 0 && newestUnresolved.length < UNRESOLVED_QUOTES_MAX; i--) {
+          const m = page.messages[i]!;
+          if (m.replyTo && m.replyTo.messageId === undefined) newestUnresolved.push(m);
+        }
         const oldest = page.messages[0];
-        if (!page.more || !oldest) break;
+        if (!page.more || !oldest || newestUnresolved.length >= UNRESOLVED_QUOTES_MAX) break;
         before = { timestamp: oldest.timestamp, id: oldest.id };
       }
+      for (let i = newestUnresolved.length - 1; i >= 0; i--) this.trackUnresolvedQuote(newestUnresolved[i]!);
       this.quotesIndexed.add(linkId);
       if (linkId.startsWith("group:")) {
         const groupId = linkId.slice("group:".length);
         const group = this.groups.record(groupId);
         if (group) {
-          group.came = { ...group.came, quotesIndexed: true, unresolvedQuotes: this.serializeUnresolvedQuotes(linkId) };
-          this.groups.saveGroupCame(groupId);
+          group.quotesIndexed = true;
+          const serialized = this.serializeUnresolvedQuotes(linkId);
+          if (serialized) group.unresolvedQuotes = serialized;
+          else delete group.unresolvedQuotes;
+          this.groups.saveGroupLight(groupId);
         }
       } else {
         this.persistUnresolvedQuotes(linkId);
@@ -5897,19 +5958,11 @@ export class GhostlyNode implements EngineImplementation {
     const ids = candidates.filter(m => { const id = quoted(m.replyTo); return id !== undefined && (m.replyTo!.snippet || m.replyTo!.messageId !== id || framed(m)); }).map(m => m.id);
     if (!ids.length) return [];
     await this.storage.patchMessages(linkId, ids, m => { const id = quoted(m.replyTo); return id === undefined ? null : { replyTo: { ...m.replyTo!, snippet: "", messageId: id }, ...(framed(m) && { frame: undefined }) }; });
-    if (unresolvedMap) {
-      let pruned = false;
-      for (const id of ids) {
-        for (const [ref, set] of unresolvedMap) {
-          if (set.delete(id)) {
-            pruned = true;
-            if (!set.size) unresolvedMap.delete(ref);
-          }
-        }
-      }
-      if (!unresolvedMap.size) this.unresolvedQuotes.delete(linkId);
-      if (pruned) this.persistUnresolvedQuotes(linkId);
+    let pruned = false;
+    for (const id of ids) {
+      if (this.deleteUnresolvedQuoteId(linkId, id)) pruned = true;
     }
+    if (pruned) this.persistUnresolvedQuotes(linkId);
     return ids;
   }
 

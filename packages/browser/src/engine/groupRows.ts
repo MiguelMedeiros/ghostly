@@ -38,7 +38,7 @@ const LIVE = ["seq", "seqEpoch", "seen", "sent", "owed", "alone", "provisional",
  * holds the ones noted since the record was written whole, and the list only grows: at load, the record's and the
  * row's together, so none an app from before noted in the record since is lost.
  */
-const LIGHT = ["pin", "removedIds", "removals", "hubs", "large"] as const;
+const LIGHT = ["pin", "removedIds", "removals", "hubs", "large", "unresolvedQuotes", "quotesIndexed"] as const;
 
 const topOf = (state: GroupState): string => state.chain[state.chain.length - 1]?.sig ?? "";
 
@@ -62,7 +62,16 @@ function restKey(group: StoredGroup): string {
 /** The row for `group`, whose record holds the members' apps in `kept` (`StoredGroup.large`) already. */
 function lightOf(group: StoredGroup, kept: readonly string[]): GroupLight {
   const large = group.large?.filter(key => !kept.includes(key));
-  return { ...(group.pin && { pin: group.pin }), removedIds: group.removedIds ?? [], removals: group.removals ?? [], relayEdits: group.state?.relayEdits ?? [], ...(group.hubs && { hubs: group.hubs }), ...(large?.length ? { large } : {}) };
+  return {
+    ...(group.pin && { pin: group.pin }),
+    removedIds: group.removedIds ?? [],
+    removals: group.removals ?? [],
+    relayEdits: group.state?.relayEdits ?? [],
+    ...(group.hubs && { hubs: group.hubs }),
+    ...(large?.length ? { large } : {}),
+    ...(group.unresolvedQuotes && { unresolvedQuotes: group.unresolvedQuotes }),
+    ...(group.quotesIndexed && { quotesIndexed: true }),
+  };
 }
 
 /**
@@ -78,9 +87,11 @@ const markOf = (light: string): string => bytesToHex(sha256(utf8ToBytes(light)))
  */
 function marks(light: GroupLight, now: GroupLight, of: string): boolean {
   if (light.of === undefined || light.of === of) return true;
+  const { unresolvedQuotes: _quotes, quotesIndexed: _indexed, ...preQuotes } = now;
+  if (!light.unresolvedQuotes && !light.quotesIndexed && light.of === markOf(JSON.stringify(preQuotes))) return true;
   // Before the members' edits were kept here: a row of this build always has them, `[]` for none.
   if (light.relayEdits) return false;
-  const { relayEdits: _edits, ...before } = now;
+  const { relayEdits: _edits, ...before } = preQuotes;
   if (light.of === markOf(JSON.stringify(before))) return true;
   // Before the hubs and the members' apps were: a row of a build from since has its hubs, if the record had any.
   const { hubs: _hubs, large: _large, ...older } = before;
@@ -155,6 +166,8 @@ export class GroupRows {
         // Absent from a row of a build from before they were kept there: the record's count.
         if (fresh.hubs) group.hubs = fresh.hubs;
         if (fresh.large) group.large = [...new Set([...recorded, ...fresh.large])];
+        if (fresh.unresolvedQuotes) group.unresolvedQuotes = fresh.unresolvedQuotes; else delete group.unresolvedQuotes;
+        if (fresh.quotesIndexed) group.quotesIndexed = true; else delete group.quotesIndexed;
       }
       const merged = { ...state };
       for (const field of LIVE) delete (merged as Partial<GroupState>)[field];

@@ -5,7 +5,7 @@ import { createIdentity, createLink, dhtFileId, identityFromSeedB64, readStatusC
 import { SEARCH_KEPT_MS } from "../src/engine/chatSearch";
 import { db } from "../src/engine/db";
 import { Groups, type GroupStore, type GroupsHost } from "../src/engine/groups";
-import { GhostlyNode } from "../src/engine/node";
+import { GhostlyNode, UNRESOLVED_QUOTES_MAX } from "../src/engine/node";
 import { QUOTE_SWEEP_MS, quoteSweepTiming } from "../src/engine/removals";
 import { EngineServer } from "../src/engine/server";
 import { FILE_INDEX, PAYMENT_INDEX, REPLY_INDEX, STORES, WIRE_INDEX, transact } from "../src/shared/idb";
@@ -1301,6 +1301,171 @@ describe("state recovery across >1,024 / >2,000 rows without full-history scans"
           e: 1,
           m: "pre-upgrade pending edit text",
         }),
+      ]);
+      expect(getMessagesSpy).not.toHaveBeenCalled();
+    } finally {
+      await node2.shutdown();
+    }
+  }, 45_000);
+
+  it("caps persisted unresolvedQuotes at UNRESOLVED_QUOTES_MAX and keeps GroupLive tiny across 3,000 unresolved replies", async () => {
+    const invitation = createLink();
+    const chatId = "chat-unresolved-3k";
+    await db.putSettings({ online: false, nick: "Me", relays: [], iceServers: [], mints: [], mintsInitialized: true });
+    await db.putLink({
+      ...invitation.mine,
+      id: chatId,
+      profile: "paired-chat/1",
+      participationSeed: createIdentity().seedB64,
+      createdAt: 1,
+      pairedPeerKey: createIdentity().pubKeyZ32,
+      peerTrust: { version: 1 },
+    });
+
+    const setupNode = new GhostlyNode(
+      { onState: vi.fn(), onMessages: vi.fn(), onMessageChanges: vi.fn(), onCallSignal: vi.fn() },
+      { transport: fixtureTransport as never, automaticWallets: false, nativeTransports: {}, singleDevice: true, apps: false },
+    );
+    await setupNode.start();
+    const { groupId } = await setupNode.createGroup({ name: "3k Quotes Mesh", profile: "mesh" });
+    await setupNode.shutdown();
+
+    const baseTs = Date.now() - 3_600_000;
+    const groupLink = `group:${groupId}`;
+    const peerMember = createIdentity().pubKeyZ32;
+    const seedRows: StoredMessage[] = [];
+
+    for (let i = 0; i < 3_000; i++) {
+      const chatWire = `cq${String(i).padStart(20, "0")}`;
+      const chatTarget = `ct${String(i).padStart(20, "0")}`;
+      seedRows.push({
+        linkId: chatId,
+        id: `peer_${chatWire}`,
+        wireId: chatWire,
+        text: `chat reply ${i}`,
+        sender: "peer",
+        timestamp: baseTs + i * 10,
+        via: "datalink",
+        replyTo: { id: chatTarget, snippet: `pre-join chat line ${i}`, from: "peer" },
+      });
+
+      const groupTarget = `gt${String(i).padStart(20, "0")}`;
+      seedRows.push({
+        linkId: groupLink,
+        id: `${peerMember}:0:${i + 1}`,
+        text: `group reply ${i}`,
+        sender: "peer",
+        member: peerMember,
+        timestamp: baseTs + i * 10,
+        via: "datalink",
+        replyTo: { id: groupTarget, snippet: `pre-join group line ${i}`, from: "peer" },
+      });
+    }
+
+    await transact([STORES.messages], (stores) => {
+      for (const r of seedRows) stores[STORES.messages].put(r);
+    });
+
+    const getMessagesSpy = vi.spyOn(db, "getMessages");
+
+    // 1. Index the 3,000-reply mesh group via `forgetQuotes`, append 20 live 1:1 unresolved replies, and shut down.
+    const node1 = new GhostlyNode(
+      { onState: vi.fn(), onMessages: vi.fn(), onMessageChanges: vi.fn(), onCallSignal: vi.fn() },
+      { transport: fixtureTransport as never, automaticWallets: false, nativeTransports: {}, singleDevice: true, apps: false },
+    );
+    try {
+      await node1.start();
+      const internals1 = node1 as unknown as {
+        forgetQuotes(linkId: string, removed: ReadonlyMap<string, string>): Promise<string[]>;
+        storeMessage(message: StoredMessage): Promise<boolean>;
+      };
+      await internals1.forgetQuotes(groupLink, new Map([["nonexistent-ref", "nonexistent-ref"]]));
+      for (let extra = 0; extra < 20; extra++) {
+        const idx = 3_000 + extra;
+        const wire = `cq${String(idx).padStart(20, "0")}`;
+        const target = `ct${String(idx).padStart(20, "0")}`;
+        await internals1.storeMessage({
+          linkId: chatId,
+          id: `peer_${wire}`,
+          wireId: wire,
+          text: `live reply ${idx}`,
+          sender: "peer",
+          timestamp: baseTs + idx * 10,
+          via: "datalink",
+          replyTo: { id: target, snippet: `live pre-join ${idx}`, from: "peer" },
+        });
+      }
+    } finally {
+      await node1.shutdown();
+    }
+
+    // `GroupLive` has NO `unresolvedQuotes` and stays a few hundred bytes (< 1.5 KB instead of 266 KB!).
+    const liveRow = (await db.getGroupLive()).get(groupId);
+    expect(liveRow).toBeDefined();
+    expect(liveRow?.came && "unresolvedQuotes" in liveRow.came).toBeFalsy();
+    expect(JSON.stringify(liveRow).length).toBeLessThan(1_500);
+
+    // `GroupLight` holds the bounded `UNRESOLVED_QUOTES_MAX` (500) newest group unresolved quotes.
+    const lightRow = (await db.getGroupLight()).get(groupId);
+    expect(lightRow?.quotesIndexed).toBe(true);
+    const groupQuoteIds = Object.values(lightRow?.unresolvedQuotes ?? {}).flat();
+    expect(groupQuoteIds).toHaveLength(UNRESOLVED_QUOTES_MAX);
+    expect(groupQuoteIds[0]).toBe(`${peerMember}:0:${3_000 - UNRESOLVED_QUOTES_MAX + 1}`);
+    expect(groupQuoteIds[groupQuoteIds.length - 1]).toBe(`${peerMember}:0:3000`);
+    expect(JSON.stringify(lightRow).length).toBeLessThan(55_000);
+
+    // `StoredLink` holds the bounded `UNRESOLVED_QUOTES_MAX` (500) newest 1:1 unresolved quotes (evicting the oldest 2,520).
+    const savedLink = (await db.getLinks()).find((l) => l.id === chatId)!;
+    const chatQuoteIds = Object.values(savedLink.unresolvedQuotes ?? {}).flat();
+    expect(chatQuoteIds).toHaveLength(UNRESOLVED_QUOTES_MAX);
+    expect(chatQuoteIds[0]).toBe(`peer_cq${String(3_020 - UNRESOLVED_QUOTES_MAX).padStart(20, "0")}`);
+    expect(chatQuoteIds[chatQuoteIds.length - 1]).toBe(`peer_cq${String(3_019).padStart(20, "0")}`);
+    expect(JSON.stringify(savedLink.unresolvedQuotes).length).toBeLessThan(55_000);
+
+    // 2. Restart `node2`, send 3 group messages, and prove `putGroupLive` stays ~2 KB (3 signed `sent` frames, zero `unresolvedQuotes`, vs 267 KB before) and `putGroupLight` is untouched!
+    const putLiveSizes: number[] = [];
+    const realPutLive = db.putGroupLive.bind(db);
+    vi.spyOn(db, "putGroupLive").mockImplementation((id, live) => {
+      if (id === groupId) {
+        expect(live.came && "unresolvedQuotes" in live.came).toBeFalsy();
+        putLiveSizes.push(JSON.stringify(live).length);
+      }
+      return realPutLive(id, live);
+    });
+    const putLightSpy = vi.spyOn(db, "putGroupLight");
+
+    const node2 = new GhostlyNode(
+      { onState: vi.fn(), onMessages: vi.fn(), onMessageChanges: vi.fn(), onCallSignal: vi.fn() },
+      { transport: fixtureTransport as never, automaticWallets: false, nativeTransports: {}, singleDevice: true, apps: false },
+    );
+    try {
+      await node2.start();
+      putLiveSizes.length = 0;
+      putLightSpy.mockClear();
+
+      for (let n = 0; n < 3; n++) {
+        expect((await node2.sendGroupMessage({ groupId, text: `hello after 3k ${n}` })).error).toBeNull();
+      }
+      await (node2 as unknown as { groups: Groups }).groups.flush();
+
+      expect(putLiveSizes.length).toBeGreaterThan(0);
+      for (const bytes of putLiveSizes) expect(bytes).toBeLessThan(4_000);
+      expect(putLightSpy).not.toHaveBeenCalled();
+
+      // Newest unresolved quote (`2999`) is still cleared on delete-for-everyone without rescanning pages!
+      const pageSpy = vi.spyOn(db, "getMessagePage");
+      const internals2 = node2 as unknown as {
+        forgetQuotes(linkId: string, removed: ReadonlyMap<string, string>): Promise<string[]>;
+      };
+      const newestGroupTarget = `gt${String(2_999).padStart(20, "0")}`;
+      expect(await internals2.forgetQuotes(groupLink, new Map([[newestGroupTarget, newestGroupTarget]]))).toEqual([
+        `${peerMember}:0:3000`,
+      ]);
+      expect(pageSpy.mock.calls.filter(([l]) => l === groupLink)).toHaveLength(0);
+
+      const newestChatTarget = `ct${String(3_019).padStart(20, "0")}`;
+      expect(await internals2.forgetQuotes(chatId, new Map([[`peer_${newestChatTarget}`, newestChatTarget]]))).toEqual([
+        `peer_cq${String(3_019).padStart(20, "0")}`,
       ]);
       expect(getMessagesSpy).not.toHaveBeenCalled();
     } finally {
