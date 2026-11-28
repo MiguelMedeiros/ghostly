@@ -18,7 +18,7 @@ import {
 } from "@ghostly/core";
 import { blobDigest, fileBytes, fileBytesOf } from "../shared/fileBytes";
 import { fileStore, type StoredFile } from "../shared/idb";
-import { FileAppender, readStored, removeStored } from "../shared/storedFiles";
+import { FileAppender, endedTransfer, readStored, removeStored } from "../shared/storedFiles";
 import type { FileTransferView, MessageFile, StoredMessage } from "../shared/types";
 import { receivedPairedReply } from "../shared/replies";
 import { fileWire } from "./messageDetails";
@@ -130,8 +130,12 @@ const elapsed = () => performance.now();
 /** A transfer's state the database refused is written again this often, until it goes (`FileDesk.save`). */
 const REWRITE_AFTER_MS = 5_000;
 
-/** The views of finished transfers the states carry, the newest (`FileDesk.finished`). */
-const DONE_VIEWS_KEPT = 16;
+/**
+ * The views of transfers that ended the states carry, the newest of each kind: finished, and ended otherwise (failed,
+ * declined, cancelled; `FileDesk.finished`). Enough for a burst (a multi-send the contact declines, a bot cancelling
+ * what it is offered) to read from its views while it is new; older ones read from their records.
+ */
+const ENDED_VIEWS_KEPT = 16;
 
 export type FileDeskAction = "accept" | "decline" | "pause" | "resume" | "cancel" | "retry" | "resend" | "request";
 
@@ -206,9 +210,10 @@ export class FileDesk {
         // goes now, one an older version kept or whose drop a quit cut off.
         if (file.wire3.direction === "out" && (file.wire3.state === "cancelled" || file.wire3.state === "declined") && file.bytes) this.dropStaged(chat, file.id);
       }
-      // Finished: no transfer (a file with none reads as finished; its record says done). A view for each would go into
-      // every state the engine builds, so each state would cost more with every file the chat ever had.
-      if (file.wire3.state === "done") continue;
+      // Ended (done, failed, declined, cancelled): no transfer. A file with none reads as finished, or as its record
+      // says it ended (`endedFileTransfer`). A view for each would go into every state the engine builds, so each state
+      // would cost more with every file the chat ever had: 5,000 ended files made each state 641 KB, 13.6 ms to copy.
+      if (transferEnded(file.wire3)) continue;
       this.deps.transfers.set(file.id, this.view(chat, file.wire3, file.wire3.confirmed, transferStalled(file.wire3, elapsed(), this.restored.has(file.id), elapsed())));
     }
     chat.files.restore(records);
@@ -804,10 +809,10 @@ export class FileDesk {
     if (view.stage === "asking" && record.direction === "in") { this.asking.add(id); view.room = this.deps.transfers.get(id)?.room; void this.rooms(); }
     // Taken, asked about or not (first seen under way): the offers still waiting show the room it will use.
     else if ((this.asking.delete(id) || (record.direction === "in" && !this.underway.has(id))) && !transferEnded(record)) void this.rooms();
-    // One that finished before this run (a session opening walks them all) gets no view back (`restore`).
-    if (record.state !== "done" || this.underway.has(id) || this.deps.transfers.has(id)) {
+    // One that ended before this run (a session opening walks them all) gets no view back (`restore`).
+    if (!transferEnded(record) || this.underway.has(id) || this.deps.transfers.has(id)) {
       this.deps.transfers.set(id, view);
-      if (record.state === "done") this.finished(id);
+      if (transferEnded(record)) this.finished(id, record.state === "done" ? this.done : this.unfinished);
     }
     // Ended, then going again (sent again, taken again): its next end is reported too.
     if (!transferEnded(record)) { this.underway.add(id); this.ended.delete(id); }
@@ -874,20 +879,24 @@ export class FileDesk {
   private readonly underway = new Set<string>();
   /** The views of the transfers that finished last in this run, oldest first (`finished`). */
   private readonly done = new Set<string>();
+  /** The same for the ones that ended failed, declined or cancelled (`finished`). */
+  private readonly unfinished = new Set<string>();
 
   /**
-   * A transfer finished: its view stays for the next states (its bubble, the CLI's `file.done`), then leaves them once
-   * newer ones finished. A file with no transfer reads as finished, so the bubble needs none; a view kept for each would
-   * go into every state the engine builds, so each would cost more with every file the chat had in this run.
+   * A transfer ended: its view stays for the next states (its bubble, the CLI's `file.done` or `file.failed`), then
+   * leaves them once newer ones ended the same way (`ENDED_VIEWS_KEPT` each). A file with no transfer reads as
+   * finished, or as its record says it ended (`endedFileTransfer`); a view kept for each would go into every state the
+   * engine builds, so each would cost more with every file the chat had in this run.
    */
-  private finished(id: string): void {
-    this.done.delete(id);
-    this.done.add(id);
-    for (const oldest of this.done) {
-      if (this.done.size <= DONE_VIEWS_KEPT) break;
-      this.done.delete(oldest);
-      // Gone already (its message deleted), or going again: not this one's to drop.
-      if (this.deps.transfers.get(oldest)?.state === "done") this.deps.transfers.delete(oldest);
+  private finished(id: string, kept: Set<string>): void {
+    kept.delete(id);
+    kept.add(id);
+    for (const oldest of kept) {
+      if (kept.size <= ENDED_VIEWS_KEPT) break;
+      kept.delete(oldest);
+      // Gone already (its message deleted), going again, or ended the other way since: not this one's to drop.
+      const view = this.deps.transfers.get(oldest);
+      if (view && view.state === (kept === this.done ? "done" : "failed")) this.deps.transfers.delete(oldest);
     }
   }
 
@@ -919,11 +928,9 @@ export class FileDesk {
 
   private view(chat: Chat, record: FileTransferRecord, transferred: number, stalled = false): FileTransferView {
     const base = { transferred, size: record.file.size, direction: record.direction, ...(stalled && { stalled: true }) };
-    switch (record.state) {
-      case "done": return { ...base, state: "done", transferred: record.file.size };
-      case "failed": return { ...base, state: "failed", error: record.error, retry: record.direction === "out" };
-      case "declined": case "cancelled": return { ...base, state: "failed", error: record.error };
-    }
+    if (record.state === "done") return { ...base, state: "done", transferred: record.file.size };
+    // Failed, declined or cancelled (never stalled, all it moved confirmed): as its record alone says, once this has gone.
+    if (transferEnded(record)) return endedTransfer(record)!;
     const live = chat.files.live;
     if (record.state === "asking") return { ...base, state: "transferring", stage: record.waitingFor === "busy" ? "queued" : "asking" };
     if (record.state === "paused") return { ...base, state: "transferring", stage: "paused", pausedBy: record.pausedBy };
