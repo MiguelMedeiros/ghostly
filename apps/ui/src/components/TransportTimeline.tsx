@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { CONTACT, transportEventText, transportLineDetails, transportLineText, type TransportEntry, type TransportEvent } from "../lib/transportEvents";
 import { focus } from "../lib/connection";
 import { clockTime, formatAt } from "../lib/time";
@@ -63,26 +63,36 @@ const HISTORY_SHOWN = 20;
  * is its own <bdi> in each line.
  */
 export function ConnectionHistory({ events, contact }: { events: readonly TransportEvent[]; contact: string | undefined }) {
-  const [all, setAll] = useState(false);
+  // Show all removes itself: the focus goes to the first entry it showed (kept by its key), not to the page (Escape on
+  // the panel's <details> would no longer reach it).
+  const [first, setFirst] = useState<string>();
+  const all = first !== undefined;
+  const firstMore = useRef<HTMLLIElement>(null);
+  useEffect(() => { if (first !== undefined) firstMore.current?.focus(); }, [first]);
   const { t, language } = useI18n();
-  const newest = [...events].reverse(), shown = all ? newest : newest.slice(0, HISTORY_SHOWN);
+  // Keyed by event (its time and its place among those of the same time), not by row: a new event, or the oldest
+  // dropped at the cap, would remount every row, the focused one too.
+  const seen = new Map<number, number>();
+  const keyed = events.map(e => { const n = seen.get(e.at) ?? 0; seen.set(e.at, n + 1); return { e, key: `${e.at}-${n}` }; });
+  const newest = keyed.reverse(), shown = all ? newest : newest.slice(0, HISTORY_SHOWN);
   const day = new Date().toDateString();
   const stamp = (at: number) => new Date(at).toDateString() === day
     ? formatAt(at, { hour: "2-digit", minute: "2-digit", second: "2-digit" }, language)
     : formatAt(at, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }, language);
   return (
     <details className="mt-2 border-t border-border pt-1 text-[11px]" data-testid="connection-history">
-      <summary className={`w-fit cursor-pointer rounded-md py-2 pe-2 max-md:min-h-[44px] max-md:py-[12px] text-text-secondary ${focus}`}>{t("connection.history.title", { count: events.length })}</summary>
+      <summary className={`w-fit cursor-pointer rounded-md py-2 pe-2 touch:min-h-[44px] touch:py-[12px] text-text-secondary ${focus}`}>{t("connection.history.title", { count: events.length })}</summary>
       <ol className="space-y-1 pb-2" aria-label={t("connection.history.list")}>
-        {shown.map((e, i) => (
-          <li key={`${e.at}-${i}`} className="grid grid-cols-[auto_1fr] gap-x-2" data-testid="connection-history-event" data-kind={e.kind}>
+        {shown.map(({ e, key }) => (
+          <li key={key} className={`grid grid-cols-[auto_1fr] gap-x-2 ${key === first ? `rounded-sm ${focus}` : ""}`} data-testid="connection-history-event" data-kind={e.kind}
+            ref={key === first ? firstMore : undefined} tabIndex={key === first ? -1 : undefined}>
             <time dateTime={new Date(e.at).toISOString()} className="tabular-nums text-text-muted">{stamp(e.at)}</time>
             <span className="min-w-0 break-words text-text-primary">{fillNames(transportEventText(e, contact && CONTACT, t), { contact: contact ?? "" })}</span>
           </li>
         ))}
       </ol>
-      {!all && newest.length > shown.length && <button type="button" onClick={() => setAll(true)} data-testid="connection-history-more"
-        className={`mb-2 min-h-9 rounded-md px-2 max-md:min-h-[44px] text-accent hover:bg-surface-hover ${focus}`}>{t("connection.history.showAll", { count: newest.length })}</button>}
+      {!all && newest.length > shown.length && <button type="button" onClick={() => setFirst(newest[HISTORY_SHOWN].key)} data-testid="connection-history-more"
+        className={`mb-2 min-h-9 rounded-md px-2 touch:min-h-[44px] text-accent hover:bg-surface-hover ${focus}`}>{t("connection.history.showAll", { count: newest.length })}</button>}
     </details>
   );
 }

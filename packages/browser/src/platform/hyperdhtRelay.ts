@@ -1,6 +1,6 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { fromBase64Url, type BoundChannel, type FrameChannel, type NativeEndpoint } from "@ghostly/core";
-import { hyperdhtRelayProblem, hyperdhtRelayUrl } from "../shared/hyperdhtRelay";
+import { hyperdhtRelayProblem, hyperdhtRelayUrl, savedHyperdhtRelayProblem } from "../shared/hyperdhtRelay";
 
 export { hyperdhtRelayProblem as relayUrlProblem };
 
@@ -401,7 +401,8 @@ export interface RelayedHyperOptions {
  * endpoint is unavailable, as when the whole connection goes.
  */
 export async function createRelayedHyperEndpoint(seedB64: string, url: string, options: RelayedHyperOptions = {}): Promise<NativeEndpoint> {
-  const problem = hyperdhtRelayProblem(url);
+  // The relay as saved: one saved before Settings checked its host is tried, as before.
+  const problem = savedHyperdhtRelayProblem(url);
   if (problem) throw new Error(problem);
   const keyPair = hyperKeyPair(fromBase64Url(seedB64));
   const client = await relayClient(url, options.createSocket ?? (address => new WebSocket(address)));

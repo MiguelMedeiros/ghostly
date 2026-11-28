@@ -5,6 +5,7 @@ import {
 import type { IdentityFetch } from "./contract";
 import { assertPublicHost, chosenResolver, DomainCheckError, type DohResolverId } from "./domain";
 import { pkarrRelays } from "./pkarrRelays";
+import { joinLookup } from "./sharedLookup";
 
 /**
  * Network side of DID proofs: resolving a DID to the keys its document lists, under the same limits as the
@@ -47,6 +48,13 @@ const seen = new Map<string, DidResolution>();
 
 /** Tests only. */
 export function clearDidCache(): void { cache.clear(); seen.clear(); }
+
+/**
+ * Drops what was read of `did` (canonical, as a statement's subject), so its next resolution reads it again: the
+ * person's own Check, right after they edited their DID document (added the service entry, or the key they sign with).
+ * A contact's checks never call this: theirs keep sharing one lookup.
+ */
+export function forgetDidDocument(did: string): void { cache.delete(did); }
 
 /** What this app last resolved for `did`, if anything: the add dialog's instructions name its keys. */
 export const lastDidResolution = (did: string): DidResolution | undefined => seen.get(did);
@@ -94,14 +102,8 @@ export async function resolveDid(input: string, options: DidResolveOptions): Pro
   const { did, method } = parseDid(input);
   const now = options.now ?? Date.now;
   const hit = cache.get(did);
-  // A lookup runs under the signal of the check that started it: called off there (a card gone, a check out of time),
-  // it is not this check's answer, so this one looks up again on its own.
   if (hit && hit.until > now()) {
-    return hit.result.catch((e: unknown) => {
-      if (!hit.signal?.aborted || options.signal?.aborted) throw e;
-      if (cache.get(did) === hit) cache.delete(did);
-      return resolveDid(did, options);
-    });
+    return joinLookup(hit.result, hit.signal, options.signal, () => { if (cache.get(did) === hit) cache.delete(did); }, () => resolveDid(did, options));
   }
   const entry = { until: now() + CACHE_MS, signal: options.signal, result: resolve(did, method, options) };
   cache.set(did, entry);

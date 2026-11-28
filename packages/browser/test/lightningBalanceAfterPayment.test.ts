@@ -116,3 +116,32 @@ describe("a healthy Lightning card after its balance changed", () => {
     expect(at.lightning.view.balance).toBe(94_950);
   });
 });
+
+describe("a slow Lightning card when the app comes back", () => {
+  it("back in front every 5 s while each read takes 15 s: one read at a time, not three", async () => {
+    const at = await card();
+    at.net.readMs = 15_000;
+    const reads = at.counts.reads;
+    while (at.counts.reads === reads) await advance(1_000);
+    at.counts.most = 0;
+    for (let i = 0; i < 12; i++) { at.lightning.sources.wake(); await advance(5_000); }
+    expect(at.counts.most, "reads under way at once").toBe(1);
+    expect(at.counts.reads - reads, "one after another, each as soon as the last ends").toBeLessThanOrEqual(5);
+  });
+
+  it("Retry while a read is under way: one more read right after it, never two at once", async () => {
+    const at = await card();
+    at.net.readMs = 3_000;
+    const reads = at.counts.reads;
+    while (at.counts.reads === reads) await advance(1_000);
+    at.counts.most = 0;
+    // The node's balance changes after the read under way looked: Retry still shows it.
+    at.provider.balance = 120_000;
+    const retried = at.lightning.sources.retryNow();
+    await advance(7_000);
+    await retried;
+    expect(at.counts.most, "reads under way at once").toBe(1);
+    expect(at.counts.reads - reads, "the timer's read and Retry's").toBe(2);
+    expect(at.lightning.view.balance).toBe(120_000);
+  });
+});

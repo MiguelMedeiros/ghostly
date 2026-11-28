@@ -60,7 +60,7 @@ export class IdentityOps {
     // The profile's own Pkarr relays are read as the chats read them, not under `identityFetch`'s public-address rule.
     relayFetcher: (...request) => globalThis.fetch(...request),
     relayOnly: () => this.node.settings.relayOnly === true,
-    emit: (linkId) => { if (linkId) this.node.chatChanged(linkId); else this.node.stateSnapshot.allChatsChanged(); this.did.changed(); void this.publicProfiles.prune().catch(() => {}); this.publicActivity.prune(); },
+    emit: (linkId) => { if (linkId) this.node.chatChanged(linkId); else this.node.stateSnapshot.allChatsChanged(); this.did.changed(); this.pruneSoon(); },
     redraw: linkId => this.node.chatChanged(linkId),
     publicProfile: (provider, subject) => this.publicProfiles.view({ provider, subject }),
     publish: (seed, records) => this.node.transport.publish(identityFromSeed(seed), records),
@@ -75,13 +75,13 @@ export class IdentityOps {
     emit: () => this.node.metaChanged(),
     listable: () => {
       const now = Date.now() / 1000;
-      return new Map(this.identities.views().filter(v => v.publicUri && v.expiresAt > now).map(v => [v.id, v.publicUri!]));
+      return new Map(this.identities.own().filter(v => v.publicUri && v.expiresAt > now).map(v => [v.id, v.publicUri!]));
     },
     expiresAt: id => {
-      const view = this.identities.views().find(v => v.id === id);
+      const view = this.identities.own().find(v => v.id === id);
       return view && view.expiresAt * 1000;
     },
-    proofIds: () => this.identities.views().map(v => v.id),
+    proofIds: () => this.identities.own().map(v => v.id),
     publish: (pubKeyZ32, payload) => {
       if (!this.node.transport.publishPayload) throw new Error("This app cannot publish a DID");
       // Background: the DID can wait for a chat's signaling.
@@ -254,7 +254,7 @@ export class IdentityOps {
   /** The profile's own identities with a current proof. */
   ownProfileSubjects(): ProfileSubject[] {
     const t = Math.floor(Date.now() / 1000);
-    return this.identities.views().filter(p => p.expiresAt > t).map(p => ({ provider: p.provider, subject: p.verified.subject }));
+    return this.identities.own().filter(p => p.expiresAt > t).map(p => ({ provider: p.provider, subject: p.subject }));
   }
 
 
@@ -276,7 +276,7 @@ export class IdentityOps {
   /** Every identity whose public profile may be shown: the profile's own current proofs, and what contacts shared that verifies now. */
   profileSubjects(): ProfileSubject[] {
     const t = Math.floor(Date.now() / 1000);
-    const out: ProfileSubject[] = this.identities.views().filter(p => p.expiresAt > t).map(p => ({ provider: p.provider, subject: p.verified.subject }));
+    const out: ProfileSubject[] = this.identities.own().filter(p => p.expiresAt > t).map(p => ({ provider: p.provider, subject: p.subject }));
     for (const c of this.contactSubjects()) out.push({ provider: c.provider, subject: c.subject });
     return out;
   }
@@ -481,7 +481,23 @@ export class IdentityOps {
     await this.publicProfiles.load();
   }
 
+  /**
+   * The public profiles and their posts drop what belongs to identities no longer eligible: each goes over every chat's
+   * proofs, so it runs once the identity changes of the moment are in, not after each. A removal withdraws its proof
+   * from every chat it was shared in, one write each: every chat was read twice per chat (7 s at 2,000 chats).
+   */
+  private pruneTimer: ReturnType<typeof setTimeout> | undefined;
+  private pruneSoon(): void {
+    this.pruneTimer ??= setTimeout(() => {
+      this.pruneTimer = undefined;
+      void this.publicProfiles.prune().catch(() => {});
+      this.publicActivity.prune();
+    }, 50);
+  }
+
   stop(): Promise<void> {
+    clearTimeout(this.pruneTimer);
+    this.pruneTimer = undefined;
     this.identities.stop();
     const didClosed = this.did.close();
     this.contactLinks.stop();
