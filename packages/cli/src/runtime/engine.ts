@@ -2,14 +2,14 @@ import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync } from "n
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { ACTIVE_DHT_POLL_MS, DAEMON_WATCH_PEER_IDLE_MS, fromBase64Url, RTC_CONFIG, setLinkTraceSink, setPublicKeyFastPath, setVerifyFastPath, type NativeEndpoint, type PkarrTransport } from "@ghostly/core";
+import { ACTIVE_DHT_POLL_MS, DAEMON_WATCH_PEER_IDLE_MS, fromBase64Url, RTC_CONFIG, setLinkTraceSink, setPublicKeyFastPath, setSharedSecretFastPath, setSignFastPath, setVerifyFastPath, type NativeEndpoint, type PkarrTransport } from "@ghostly/core";
 import { MAX_IROH_RELAYS, irohRelayProblem } from "@ghostly/browser/platform/irohWeb";
 import type { EngineServer } from "@ghostly/browser/engine/server";
 import type { StoragePort } from "@ghostly/browser/engine/storagePort";
 import { loadCallStack } from "../calls/media";
 import { CliError, shownRelay, shownValue } from "../errors";
 import { joinLogLine } from "../joinLog";
-import { nativeEd25519, nativePublicKey } from "../nativeEd25519";
+import { nativeEd25519, nativePublicKey, nativeSharedSecret, nativeSign } from "../nativeEd25519";
 import { nodeLocalFetch } from "../services";
 import { nodeFedimintSdk } from "./fedimint";
 import { installFileFetch } from "./fileFetch";
@@ -31,6 +31,10 @@ import { rtcThreads } from "./rtcThreads";
 setPublicKeyFastPath(nativePublicKey);
 // And every signature the engine checks (each group frame, record and packet it takes), ~17x faster; only a yes counts.
 setVerifyFastPath(nativeEd25519);
+// And every one it makes (each chat's records and envelopes, again at each start), ~5x faster: the same bytes.
+setSignFastPath(nativeSign);
+// And each chat's X25519 secret (its pinned mailboxes and envelope key, at its first mailbox read), ~5x faster.
+setSharedSecretFastPath(nativeSharedSecret);
 
 /** What runs a profile: its store, the engine and the host around it. */
 export interface Runtime {
@@ -324,13 +328,18 @@ export async function startRuntime(paths: ProfilePaths, options: RuntimeOptions 
   // The store a backup wrote for itself (`profile.backup`) and a killed process left: every message and key in the
   // clear, past what was deleted since. This process holds the profile now, so no backup of it is running.
   for (const name of existsSync(paths.db) ? readdirSync(paths.db) : []) if (/^backup-store-.*\.bin$/.test(name)) rmSync(join(paths.db, name), { force: true });
+  const restored = join(paths.dir, RESTORED_MARK);
+  const freshlyRestored = existsSync(restored);
   const { sqliteStore: messageStore, releaseKeys } = await openCliMessageStore(paths, {
     passphrase: options.passphrase,
     storageKey: options.storageKey,
   });
   let store: PersistentIndexedDb;
   try {
-    store = await openPersistentIndexedDb(paths.db, messageStore ? { messageStore } : {});
+    store = await openPersistentIndexedDb(paths.db, {
+      ...(messageStore ? { messageStore } : {}),
+      ...(freshlyRestored ? { restored: true } : {}),
+    });
   } catch (error) {
     messageStore?.close();
     releaseKeys();
@@ -345,8 +354,7 @@ export async function startRuntime(paths: ProfilePaths, options: RuntimeOptions 
   // A profile a restore made, started for the first time: its store is the backup's, as old as the backup. Its ecash
   // is checked with the mints and its unfinished payment attempts authorize nothing, as in the app's restore. Done
   // before the engine reads any of it; the mark goes only once that is on disk, so a start cut short does it again.
-  const restored = join(paths.dir, RESTORED_MARK);
-  if (existsSync(restored)) {
+  if (freshlyRestored) {
     try {
       const rows = await import("@ghostly/browser/shared/restoredRows");
       await rows.markRestoredWallet();
@@ -385,8 +393,10 @@ export async function startRuntime(paths: ProfilePaths, options: RuntimeOptions 
     const iroh = await import("@ghostly/iroh-web");
     iroh.initSync({ module: irohWasmBytes() });
     // Files sent and received are real files in the profile's folder, as on the Desktop.
-    const [{ registerFileBytes }, { NodeFileBytes }] = await Promise.all([import("@ghostly/browser/shared/fileBytes"), import("./fileBytes")]);
-    registerFileBytes("native", async () => new NodeFileBytes(paths.files), true);
+    const [{ fileBytesOf, registerFileBytes }, { NodeFileBytes }] = await Promise.all([import("@ghostly/browser/shared/fileBytes"), import("./fileBytes")]);
+    registerFileBytes("native", () => NodeFileBytes.open(paths.files), true);
+    // Opened now, not at the first file this run touches: a copy in a killed run left goes at this start.
+    void fileBytesOf("native");
     // Files a profile took as Blobs in their records (held files, up to 1.3.0) go there too, and leave the snapshot.
     if (await (await import("./blobFiles")).moveBlobFiles()) await store.compact();
     const [{ EngineServer }, { idbStoragePort }, { defaultRegistry }, { createHyperEndpoint }] = await Promise.all([
@@ -410,8 +420,9 @@ export async function startRuntime(paths: ProfilePaths, options: RuntimeOptions 
       ...(pinnedIroh ? { irohRelays: pinnedIroh } : {}),
       // A contact's Iroh relay is dialled only at a name whose every address is public now (./irohRelay.ts).
       irohPublicRelay: nodePublicRelay(),
-      // A CLI profile is one device's (WISP 06): no device state is kept for it.
+      // A CLI profile is one device's (WISP 06): no device state is kept for it, and companion sync runs through `ghostly companion`.
       singleDevice: true,
+      enableAppCompanion: false,
       nativeTransports: hyperFactory ? { "hyperdht/1": hyperFactory } : {},
       // No wallet starts by itself: a bot has the wallets it made (WISP 1100 § Wallet SDKs on Node).
       automaticWallets: false,

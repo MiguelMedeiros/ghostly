@@ -1291,6 +1291,18 @@ interface ScopeLogState {
   evictedIndex: CompanionDeltaRecord[] | null;
 }
 
+/** `state.evictedIndex`, built from `state.items` when it was invalidated: the winners behind `firstLogSeq`, compacted tombstones left out. */
+function evictedIndexOf(state: ScopeLogState, firstLogSeq: number): CompanionDeltaRecord[] {
+  if (state.evictedIndex !== null) return state.evictedIndex;
+  const built: CompanionDeltaRecord[] = [];
+  for (const item of state.items.values()) {
+    if (item.seq >= firstLogSeq) break;
+    if (!(item.deleted && state.compactedTombstones.has(item.itemId))) built.push(item);
+  }
+  state.evictedIndex = built;
+  return built;
+}
+
 export interface CompanionSyncEngineOptions {
   deviceKey: Uint8Array;
   role: CompanionRole;
@@ -1492,18 +1504,16 @@ export class CompanionSyncEngine {
     let duplicates = 0;
     let stale = 0;
 
-    // Pass 1: apply `contacts` items first so winning `contact.remove` / `contact.upsert` records update `droppedScopes`
+    // Pass 1: apply `contacts` items first so winning `contact.remove` records update `droppedScopes`
     // before `chat:*` (alphabetically ahead of `contacts`) or `group:*` records in the same batch are evaluated.
+    // Remote records may only drop a scope, never un-drop one: un-dropping stays a local decision (`undropScope` / `appendDelta`).
     for (const item of validated) {
       if (item.scope !== "contacts") continue;
       const res = this.ingestValidated(item);
       if (res.status === "applied") {
         applied++;
         const target = contactTargetScope(item.payload);
-        if (target) {
-          if (item.deleted) this.dropScope(target);
-          else this.undropScope(target);
-        }
+        if (target && item.deleted) this.dropScope(target);
       } else if (res.status === "duplicate") {
         duplicates++;
       } else {
@@ -1597,9 +1607,19 @@ export class CompanionSyncEngine {
     return existed;
   }
 
-  /** Clears `scope` from `droppedScopes` when a chat is re-added or a group is re-joined. */
+  /** Clears `scope` from `droppedScopes` when a chat is locally re-added or a group is locally re-joined, resetting peer cursors for `scope`. */
   undropScope(scope: CompanionScope): boolean {
-    return this.droppedScopes.delete(scope);
+    const removed = this.droppedScopes.delete(scope);
+    if (removed) {
+      for (const [peerId, map] of this.peerCursors) {
+        map.delete(scope);
+        if (map.size === 0) this.peerCursors.delete(peerId);
+      }
+      for (const catchUp of this.peerCatchUp.values()) {
+        delete catchUp.cursors[scope];
+      }
+    }
+    return removed;
   }
 
   /** True when `scope` is currently marked purged in `droppedScopes`. */
@@ -1615,6 +1635,11 @@ export class CompanionSyncEngine {
   /** True when `(scope, itemId)` currently resolves to a winning deleted tombstone. */
   hasTombstone(scope: CompanionScope, itemId: string): boolean {
     return Boolean(this.scopes.get(scope)?.items.get(itemId)?.deleted);
+  }
+
+  /** Returns the winning record for `(scope, itemId)`, a deleted tombstone too, or undefined when there is none. */
+  getWinning(scope: CompanionScope, itemId: string): CompanionDeltaRecord | undefined {
+    return this.scopes.get(scope)?.items.get(itemId);
   }
 
   /** Returns the current materialized non-deleted record for `(scope, itemId)`, or undefined. */
@@ -1640,6 +1665,52 @@ export class CompanionSyncEngine {
       if (items.length) out[scope] = items;
     }
     return out;
+  }
+
+  /** Returns all currently tracked scope names in `O(scopes)` without copying or sorting items. */
+  listScopes(): CompanionScope[] {
+    return [...this.scopes.keys()];
+  }
+
+  /** True when `scope` holds at least one non-deleted item authored by `authorDevice`, without copying or sorting. */
+  scopeHasAuthor(scope: CompanionScope, authorDevice: string): boolean {
+    const state = this.scopes.get(scope);
+    if (!state) return false;
+    for (const item of state.items.values()) {
+      if (!item.deleted && item.authorDevice === authorDevice) return true;
+    }
+    return false;
+  }
+
+  /** True when `scope` holds at least one non-deleted item (optionally ignoring `excludeItemId`), without sorting. */
+  hasLiveItems(scope: CompanionScope, excludeItemId?: string): boolean {
+    const state = this.scopes.get(scope);
+    if (!state) return false;
+    for (const item of state.items.values()) {
+      if (!item.deleted && item.itemId !== excludeItemId) return true;
+    }
+    return false;
+  }
+
+  /** Returns non-deleted item counts per non-empty scope without copying or sorting item records. */
+  getLiveItemCounts(): Record<string, number> {
+    const out: Record<string, number> = {};
+    for (const scope of [...this.scopes.keys()].sort()) {
+      const state = this.scopes.get(scope)!;
+      let count = 0;
+      for (const item of state.items.values()) {
+        if (!item.deleted) count++;
+      }
+      if (count > 0) out[scope] = count;
+    }
+    return out;
+  }
+
+  /** Returns the total number of retained delta log entries across all scopes in `O(scopes)`. */
+  getBufferedLogCount(): number {
+    let total = 0;
+    for (const state of this.scopes.values()) total += state.log.length;
+    return total;
   }
 
   /** Returns the local log head sequence per scope. */
@@ -1684,13 +1755,11 @@ export class CompanionSyncEngine {
       const acked = ackMap?.get(scope) ?? 0;
       if (acked >= state.headSeq) continue;
       const firstLogSeq = state.log.length ? state.log[0].seq : state.headSeq + 1;
+      // From the cached seq index, as `buildNextBatch` reads it: the browser engine asks this for every companion with
+      // every state it sends, and a peer behind the log walked every evicted item of every scope each time.
       if (acked + 1 < firstLogSeq) {
-        for (const item of state.items.values()) {
-          if (item.seq >= firstLogSeq) break;
-          if (item.seq > acked && !(item.deleted && state.compactedTombstones.has(item.itemId))) {
-            count++;
-          }
-        }
+        const evicted = evictedIndexOf(state, firstLogSeq);
+        count += evicted.length - upperBoundSeq(evicted, acked);
       }
       count += state.log.length - upperBoundSeq(state.log, acked);
     }
@@ -2179,18 +2248,9 @@ export class CompanionSyncEngine {
       // paginated catch-up across tens of thousands of evicted items runs in `O(N)` total instead of `O(N^2)`.
       const firstLogSeq = state.log.length ? state.log[0].seq : state.headSeq + 1;
       if (since + 1 < firstLogSeq) {
-        if (state.evictedIndex === null) {
-          const built: CompanionDeltaRecord[] = [];
-          for (const item of state.items.values()) {
-            if (item.seq >= firstLogSeq) break;
-            if (!(item.deleted && state.compactedTombstones.has(item.itemId))) {
-              built.push(item);
-            }
-          }
-          state.evictedIndex = built;
-        }
-        const startEvicted = upperBoundSeq(state.evictedIndex, since);
-        if (!packSegment(scope, state.evictedIndex, startEvicted)) {
+        const evicted = evictedIndexOf(state, firstLogSeq);
+        const startEvicted = upperBoundSeq(evicted, since);
+        if (!packSegment(scope, evicted, startEvicted)) {
           if (addedCompactedFrom && cursors[scope] === undefined) {
             delete compactedFrom[scope];
             envelopeOverheadBytes -= scope.length + 32;

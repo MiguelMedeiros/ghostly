@@ -2,7 +2,7 @@ import { iceServerProblem } from "../shared/ice";
 import { intentRepository } from "./paymentAdapters/persistence";
 import { CASHU_CARD } from "./paymentAdapters/providers/lightningCards";
 import { testSwitch } from '../shared/features';
-import { parseCallSignal } from "@ghostly/core";
+import { parseCallSignal, nextPinNumber } from "@ghostly/core";
 import { FILE_LIMITS } from "@ghostly/core";
 import { WALLET_NETWORKS, type GroupMention } from "@ghostly/core";
 import { firstDeviceSetSecret } from "@ghostly/core";
@@ -29,28 +29,189 @@ import { RESTORE_UNCHECKED_KEY, isRestoreUnchecked, peekTurn, restoreCheckOf, re
 import { createDeviceSigningKey } from "../devices/signingKey";
 import { afterStop, money, planHandoffWallets, type HandoffTakerFacts, type HandoffWalletPlan } from "../devices/handoffWallets";
 import { clearWalletHomes, readWalletHomes, writeWalletHomes } from "../devices/walletHomes";
+import { setAwayWallets } from "./paymentAdapters/away";
 import { PushRelayRefusal, postPush, profileWakeAfter, profileWakeOnRemoval, wakeOwnerOf } from "../devices/push";
 import { MAX_ALLOWED_TOKENS, forkTimes } from "../devices/state";
 import { lightningPaying } from "./paymentAdapters/providers/lightningService";
 import { COUNTER_RAISE_KEY, GROUP_ADMIN_OFF_KEY, PENDING_RAISE_KEY, applyCounterRaise, isCounterRaise, isGroupAdminOff, isPendingRaise, type PendingRaise } from "../devices/raise";
 import { FILE_BYTES_STEP, fileBytes } from "../shared/fileBytes";
 import { readStored, storedSize } from "../shared/storedFiles";
-import type { MessageFile, StoredLink, NetworkWalletsView, WalletView } from "../shared/types";
+import type { CompanionPairParams, CompanionStatusView, CompanionSyncResultView, MessageFile, StoredLink, NetworkWalletsView, WalletView } from "../shared/types";
 import type { PushRelayRefused, WakeSubscription } from "../shared/types";
-import { receivedPairedReply } from "../shared/replies";
+import { receivedPairedReply, replyRef } from "../shared/replies";
+import { pinOfFormerMember, pinnedRow } from "./pins";
 import { withSend } from "./messageDetails";
 import { HoldEngine, holdStoragePlace } from "./hold";
+import { lazyCompanionPeer } from "./lazyCompanionPeer";
 import { S3Store } from "../backup/s3";
 import type { HoldStore } from "../backup/storage";
-import { type LiveLink, STARTUP_QUIET_MS, type StartCheck, LIMITED_MODE_ERROR, blockedKeys, wireReply, ACTIVE_TURN_JITTER_MS, HANDOFF_VERIFIER } from "./nodeTypes";
+import { type LiveLink, STARTUP_QUIET_MS, type StartCheck, LIMITED_MODE_ERROR, blockedKeys, linkPinShown, wireReply, withDeletedId, withRemovedRef, ACTIVE_TURN_JITTER_MS, HANDOFF_VERIFIER } from "./nodeTypes";
 import type { GhostlyNode } from "./node";
 
 
 export class DeviceOps {
   readonly node: GhostlyNode;
+  readonly companion: ReturnType<typeof lazyCompanionPeer>;
 
   constructor(node: GhostlyNode) {
     this.node = node;
+    this.companion = lazyCompanionPeer({
+      getState: () => this.node.getState(),
+      getSettings: () => this.node.settings,
+      online: () => this.node.networkOn,
+      ownName: () => this.node.settings.nick || "Ghostly",
+      transport: () => this.node.transport,
+      pollIntervals: () => this.node.pollIntervals,
+      createPeerConnection: () => this.devicePeerConnection(),
+      nativeTransports: () => this.node.deviceNativeFactories,
+      storage: () => this.node.storage,
+      hasChat: (linkId) => {
+        const live = this.node.links.get(linkId);
+        return Boolean(live && !live.stored.group && !live.stored.groupEntry);
+      },
+      contactShape: (linkId) => {
+        const live = this.node.links.get(linkId);
+        if (!live || live.stored.group || live.stored.groupEntry) return undefined;
+        const s = live.stored;
+        const verified = Boolean(s.pairedPeerKey && (s.peerTrust ? s.peerTrust.verifiedKey === s.pairedPeerKey : true));
+        return `${s.peerPubKeyZ32 ?? ""}|${s.label ?? ""}|${s.peerNick ?? ""}|${verified ? 1 : 0}`;
+      },
+      hasGroup: (groupId) => this.node.groups.holds(groupId),
+      resolveGroupReadAt: (groupId, upToTimestamp, messageId) =>
+        this.node.groups.effectiveReadCursorAt(groupId, upToTimestamp, messageId),
+      groupReadMessageId: (groupId) => this.node.groups.readMessageId(groupId),
+      isMessageDeleted: (linkId, messageId) => {
+        if (linkId.startsWith("group:")) return this.node.groups.isRemoved(linkId.slice(6), messageId);
+        const deleted = this.node.deletedIdsOf(linkId);
+        return deleted.includes(messageId) || (messageId.startsWith("peer_") && deleted.includes(messageId.slice(5)));
+      },
+      applyContactDelta: async ({ linkId, peer, label, peerNick, verified }) => {
+        const live = this.node.links.get(linkId);
+        if (!live || live.stored.group || live.stored.groupEntry) return false;
+        const patch: Partial<StoredLink> = {};
+        if (label !== null && label !== (live.stored.label ?? null)) patch.label = label || undefined;
+        if (peerNick !== null && peerNick !== (live.stored.peerNick ?? null)) patch.peerNick = peerNick;
+        const expectedPairedKey = live.stored.peerParticipationKeyZ32 ?? live.stored.peerPubKeyZ32;
+        if (
+          verified &&
+          peer !== null &&
+          peer === live.stored.peerPubKeyZ32 &&
+          live.stored.pairedPeerKey &&
+          live.stored.pairedPeerKey === expectedPairedKey &&
+          live.stored.peerTrust?.verifiedKey !== live.stored.pairedPeerKey
+        ) {
+          patch.peerTrust = { version: 1, verifiedKey: live.stored.pairedPeerKey, verifiedAt: Date.now() };
+        }
+        if (!Object.keys(patch).length) return false;
+        live.stored = { ...live.stored, ...patch };
+        await this.node.storage.patchLink(linkId, patch);
+        this.node.chatChanged(linkId);
+        return true;
+      },
+      chatPin: (linkId) => {
+        const live = this.node.links.get(linkId);
+        return live && !live.stored.group && !live.stored.groupEntry ? linkPinShown(live.stored) : undefined;
+      },
+      applyChatPinDelta: async ({ linkId, pin }) => {
+        const live = this.node.links.get(linkId);
+        if (!live || live.stored.group || live.stored.groupEntry) return false;
+        const cur = live.stored.pin;
+        const nextPin =
+          pin?.id && (live.stored.removedRefs?.includes(pin.id) || (cur?.removed && cur.id === pin.id))
+            ? { ...pin, removed: true as const }
+            : pin;
+        if (!nextPin?.id && cur?.removed && (!nextPin || nextPin.n <= cur.n)) return false;
+        if (JSON.stringify(cur ?? null) === JSON.stringify(nextPin ?? null)) return false;
+        live.stored = { ...live.stored, pin: nextPin };
+        await this.node.storage.patchLink(linkId, { pin: nextPin });
+        this.node.chatChanged(linkId);
+        return true;
+      },
+      groupPin: (groupId) => this.node.groups.pinShown(groupId),
+      applyGroupPinDelta: async ({ groupId, pin, hasExplicitN }) => {
+        if (!this.node.groups.holds(groupId)) return false;
+        // A private group's pin by someone no longer in its roster is refused, as over the mesh: my other device may
+        // not have taken their removal yet, and its copy would beat the unpin it was dropped to here.
+        const members = this.node.groups.isCommunityGroup(groupId) ? undefined : this.node.membership(groupId)?.members;
+        if (members && pinOfFormerMember(pin, key => members.has(key))) return false;
+        const current = this.node.groups.pinOf(groupId);
+        const completesSig = Boolean(pin.sig && current && !current.sig && current.id === pin.id && current.n === pin.n);
+        if (current && current.id === pin.id && !completesSig && (!hasExplicitN || pin.n <= current.n)) return false;
+        const row = pin.id ? await pinnedRow(this.node.chatOps.pinsHost, `group:${groupId}`, pin.id) : undefined;
+        const n = hasExplicitN ? pin.n : nextPinNumber(current?.n, Math.min(pin.at, Date.now()));
+        const nextPin = {
+          id: pin.id,
+          n,
+          by: pin.by,
+          at: pin.at,
+          ...(row ? { messageId: row.id } : pin.messageId ? { messageId: pin.messageId } : {}),
+          ...(pin.k ? { k: pin.k } : {}),
+          ...(pin.sig ? { sig: pin.sig } : {}),
+        };
+        return this.node.groups.setPin(groupId, nextPin);
+      },
+      applySafeSettings: async (patch) => {
+        await this.node.updateSettings({ settings: patch });
+        return true;
+      },
+      noteSyncedMessage: async (linkId, message, previous) => {
+        await this.node.storage.putMessage(message);
+        if (linkId.startsWith("group:")) {
+          await this.node.groups.noteSyncedMessage(linkId.slice(6), message, previous);
+          this.node.historyChanged(linkId);
+        } else {
+          const live = this.node.links.get(linkId);
+          if (live) {
+            live.lastMessageAt = Math.max(live.lastMessageAt, message.timestamp);
+            this.node.chatChanged(linkId);
+          }
+        }
+      },
+      noteSyncedDelete: async (linkId, messageId, existed) => {
+        if (linkId.startsWith("group:")) {
+          const groupId = linkId.slice(6);
+          await this.node.groups.removed(groupId, messageId);
+          await this.node.storage.deleteMessage(linkId, messageId);
+          this.node.chatOps.forgetCardPresses(linkId, messageId);
+          if (this.node.chatOps.deleteUnresolvedQuoteId(linkId, messageId)) this.node.chatOps.persistUnresolvedQuotes(linkId);
+          if (existed) await this.node.groups.unmark(groupId, existed);
+          this.node.quoteSweeps.add(linkId, messageId, messageId);
+          this.node.historyChanged(linkId);
+        } else {
+          await this.node.storage.deleteMessage(linkId, messageId);
+          this.node.chatOps.forgetCardPresses(linkId, messageId);
+          const unresolvedChanged = this.node.chatOps.deleteUnresolvedQuoteId(linkId, messageId);
+          const ref = replyRef(existed ?? { id: messageId, linkId });
+          const live = this.node.links.get(linkId);
+          if (live) {
+            const nextUnresolved = unresolvedChanged ? this.node.chatOps.serializeUnresolvedQuotes(linkId) : undefined;
+            live.stored = {
+              ...live.stored,
+              deletedIds: withDeletedId(live.stored.deletedIds, messageId),
+              ...(ref && { removedRefs: withRemovedRef(live.stored.removedRefs, ref) }),
+              ...(unresolvedChanged && { unresolvedQuotes: nextUnresolved }),
+            };
+            if (ref) this.node.chatOps.pinRemoved(linkId, ref);
+            await this.node.storage.patchLink(linkId, {
+              deletedIds: live.stored.deletedIds,
+              ...(ref && { removedRefs: live.stored.removedRefs }),
+              ...(unresolvedChanged && { unresolvedQuotes: live.stored.unresolvedQuotes }),
+            });
+            live.lastMessageAt = (await this.node.storage.getMessagePage(linkId, { limit: 1 })).messages[0]?.timestamp ?? 0;
+            this.node.quoteSweeps.add(linkId, messageId, ref);
+            this.node.chatChanged(linkId);
+          }
+        }
+      },
+      noteSyncedReaction: async (linkId, message, by, emoji, at) => {
+        await this.node.chatOps.noteSyncedReaction(linkId, message, by, emoji, at);
+      },
+      notifyMessagesChanged: async (linkId, ids) => {
+        await this.node.messagesChanged(linkId, ids, { fromCompanionSync: true });
+      },
+      noteSyncedMine: (linkId, n) => this.node.chatOps.mineSynced(linkId, n),
+      emitState: () => this.node.metaChanged(),
+    });
     this.hold = new HoldEngine({
     transport: this.node.transport,
     storage: () => {
@@ -375,6 +536,8 @@ export class DeviceOps {
         this.node.openStartedWallets(false);
       }
     } catch (error) { failure = error ?? new Error("The wallets did not start"); }
+    // Companion sync, which the limited start left out as it did the wallets.
+    if (this.node.options.enableAppCompanion !== false) await this.companion.start().catch(() => {});
     if (this.node.networkOn) {
       await this.node.transportOps.startLinks([...this.node.links.keys()]);
       this.hold.start();
@@ -396,10 +559,11 @@ export class DeviceOps {
   /**
    * Opens the wallets whose SDK database has one writer in the world (Fedimint, Spark and the Breez source, Ark, Bark),
    * once a good turn read under 60 seconds old says this device is the active one. Without one they wait, and the next
-   * good read opens them.
+   * good read opens them. So they do while the wallets' home marks could not be read (`homesUnknown`): the first good
+   * read of those opens them.
    */
   async openSingleWriters(): Promise<void> {
-    if (!(await this.node.singleWriterTurn())) { this.singleWritersWaiting = true; return; }
+    if (!(await this.node.singleWriterTurn()) || this.node.walletOps.homesUnknown) { this.singleWritersWaiting = true; return; }
     if (this.node.shuttingDown) return;
     this.singleWritersWaiting = false;
     // Federations joined before: opened (and the notes a contact sent that an interruption left unredeemed, redeemed).
@@ -889,7 +1053,11 @@ export class DeviceOps {
     this.node.reactionNotes.delete(linkId);
     this.node.reactionNotesBefore.delete(linkId);
     this.node.reactionNotesWhole.delete(linkId);
+    // And what the reactions kept of it: joined again by its link (the same id, the same member keys), the catch-up
+    // hands back the members' reactions, and each member's newest ones, still counted as taken, came back stale.
+    this.node.reactions.forget(linkId);
     this.node.chatOps.chatSearch.forget(linkId);
+    this.node.chatOps.forgetCardPresses(linkId);
     this.node.appOps.appShelf?.forgetScope(linkId);
     this.node.events.onMessages(linkId, []);
     // Its mute goes too, as the page's does: joined again under the id, it is not muted. Not through
@@ -943,7 +1111,7 @@ export class DeviceOps {
     if ((this.node.settings.wakeMutedGroups ?? []).includes(groupId) === muted) return;
     // Members told to forget the subscription may keep it anyway: as for a muted chat, the app replaces it.
     // Those whose edges a group on hubs dropped hold it too, with no edge left to tell them.
-    if (muted && ([...this.node.links.values()].some(live => live.stored.group === groupId && this.meshEdge(live.stored) && live.stored.wakeToken) || this.node.settings.wakeHeldBy?.[groupId]?.length)) await this.node.rotateWake();
+    if (muted && ([...this.node.links.ofGroup(groupId)].some(live => this.meshEdge(live.stored) && live.stored.wakeToken) || this.node.settings.wakeHeldBy?.[groupId]?.length)) await this.node.rotateWake();
     if (this.groupEnds.get(groupId) !== ends) return;
     // Read after the wait: a muted group that ended meanwhile (`groupHistoryGone`) took its mute with it.
     const list = this.node.settings.wakeMutedGroups ?? [];
@@ -1478,6 +1646,9 @@ export class DeviceOps {
       await this.node.storage.putSettings(this.node.settings);
     }
     if (await clearWalletHomes(key)) {
+      // The wallets at home on the removed device open here now, as the Remove dialog says, not at the next start: the
+      // next good read opens those it does not list away (a failed one keeps the last marks, and the read again opens them).
+      for (const [id, home] of this.node.walletOps.awayWallets) if (home.key === key) this.node.walletOps.cameHome.add(id);
       await this.node.walletOps.loadWalletHomes();
       await this.node.refreshWallet().catch(() => {});
     }
@@ -1536,6 +1707,17 @@ export class DeviceOps {
     let renamed: boolean;
     try { renamed = await work; } finally { this.settingMove = null; }
     if (renamed) this.deviceLinks?.hintTurn();
+    // A wallet at home on the device renamed says its new name ("Use it on <device>"). Only the name changes: the
+    // entries are renamed where they are, nothing read again (a read that failed would list no wallet away).
+    if (renamed) {
+      const homes = this.node.walletOps.awayWallets;
+      const there = [...homes].filter(([, home]) => home.key === key);
+      for (const [id, home] of there) homes.set(id, { ...home, device: clean });
+      if (there.length) {
+        setAwayWallets(new Map([...homes].map(([id, home]) => [id, home.device])));
+        await this.node.refreshWallet().catch(() => {});
+      }
+    }
     return this.node.deviceSet();
   }
 
@@ -1555,6 +1737,43 @@ export class DeviceOps {
 
   /** The device list after an accepted `set-update` is a standby's (`DeviceLinks`): the active device has none to show. */
   async deviceSetNoticeSeen(): Promise<void> {}
+
+  private assertAppCompanionEnabled(): void {
+    if (this.node.options.enableAppCompanion === false) {
+      throw new Error("Use ghostly companion on the CLI");
+    }
+  }
+
+  async companionStatus(params?: { showSecret?: boolean }): Promise<CompanionStatusView> {
+    this.assertAppCompanionEnabled();
+    return this.companion.status(params);
+  }
+
+  async pairCompanion(params: CompanionPairParams = {}): Promise<CompanionStatusView> {
+    this.assertAppCompanionEnabled();
+    return this.companion.pair(params);
+  }
+
+  async revokeCompanion(params: { device: string; rotateSecret?: boolean }): Promise<CompanionStatusView> {
+    this.assertAppCompanionEnabled();
+    return this.companion.revoke(params);
+  }
+
+  async companionSetEnabled(params: { enabled: boolean }): Promise<CompanionStatusView> {
+    this.assertAppCompanionEnabled();
+    return this.companion.setEnabled(params.enabled === true);
+  }
+
+  async syncCompanionNow(params?: { device?: string; scopes?: string[]; timeoutSeconds?: number }): Promise<CompanionSyncResultView> {
+    this.assertAppCompanionEnabled();
+    this.node.stateSnapshot.flushPending();
+    return this.companion.syncNow(params);
+  }
+
+  async companionMarkRead(params: { scope: string; upToTimestamp: number; messageId?: string }): Promise<void> {
+    this.assertAppCompanionEnabled();
+    return this.companion.markRead(params);
+  }
 
 
   /** A standby's screen asks for a turn read when it comes back (`DeviceLinks`); the active device reads on its own schedule. */
@@ -1701,6 +1920,7 @@ export class DeviceOps {
     const holds = (network: NetworkWalletsView | undefined) => !!network && (
       money(network.balance) || (network.history?.length ?? 0) > 0 || (network.awaiting?.length ?? 0) > 0
       || money(network.setAside) || money(network.openSwaps) || money(network.swapsAmount) || money(network.unconfirmed)
+      || (network.pendingOnchainSwaps?.length ?? 0) > 0
       || (!!network.usdt?.configured && (money(network.usdt.balance) || money(network.usdt.gasBalance))));
     if (networks.some(holds)) return "in-use";
     // The Cashu wallet brings the Cashu mints' Lightning card with it: Lightning through those mints, no keys of its own.

@@ -18,7 +18,7 @@ function linesOnScreen() {
  * left from the server's page, stage.tsx). A slow runner can take seconds past `load` for it; lines read before it
  * are the server's page, not the one the reader reads.
  */
-function shaped() {
+export function shaped() {
   return !matchMedia("(pointer: coarse), (max-width: 860px)").matches || !document.querySelector(".scene-steps");
 }
 
@@ -27,7 +27,7 @@ function shaped() {
  * slow runner, for up to seconds): the head's script (layout.tsx) then takes `data-touch` away, and on its way out the
  * page reads as a wide window with a mouse, keeps no place, and the browser restores the offset into the server's page.
  */
-function touchStays() {
+export function touchStays() {
   const coarse = "(pointer: coarse)";
   const read = Object.getOwnPropertyDescriptor(MediaQueryList.prototype, "matches")!.get!;
   const add = MediaQueryList.prototype.addEventListener;

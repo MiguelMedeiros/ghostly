@@ -7,7 +7,8 @@ import { Sidebar } from "../../components/Sidebar";
 import { UpdateProvider } from "../../contexts/UpdateContext";
 import { resetAppBadge, setAppBadgeTarget, useAppBadge } from "../../lib/appBadge";
 import { areSessionsHydrated, HYDRATION_TIMEOUT_MS } from "../../lib/sessionHydration";
-import { addMessage, isEngineBacked, loadSession, markEngineSession, saveSession, setStorageProfile as setProfile, updateSessionLabel } from "../../lib/storage";
+import { createChatInvite } from "@ghostly/core";
+import { addMessage, isEngineBacked, loadSession, markEngineSession, markJoinAnnounced, saveInviteCode, saveSession, setStorageProfile as setProfile, updateSessionLabel } from "../../lib/storage";
 import { Chat } from "../../pages/Chat";
 import { linkView, fakeEngine } from "../fakeEngine";
 import { renderApp } from "../render";
@@ -380,7 +381,10 @@ describe("Sidebar & AppBadge: initial 1:1 hydration and search", () => {
     return children;
   }
 
-  afterEach(() => { setAppBadgeTarget(null); vi.restoreAllMocks(); });
+  afterEach(() => { setAppBadgeTarget(null); vi.restoreAllMocks(); vi.useRealTimers(); });
+  /** The 3 s refresh polls of the chat list and the badge (`REFRESH_MS = 3000`) run on fake time: the rest stays real. */
+  const fakePolls = () => vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setInterval", "clearInterval"] });
+  const pastPolls = () => act(() => vi.advanceTimersByTimeAsync(3_200));
 
   it("holds chat-list aria-busy and preserves appBadge until engine-backed 1:1 chats hydrate, never flashing 'No messages' or 0 unread", async () => {
     const { startSessionSync } = await import("@ghostly/browser/platform/sync");
@@ -494,6 +498,7 @@ describe("Sidebar & AppBadge: initial 1:1 hydration and search", () => {
       clearAppBadge: async () => { badgeCalls.push(0); },
     });
 
+    fakePolls();
     startSessionSync();
     const linkAna = linkView({ id: LINK_A, peerPubKeyZ32: PEER_A, profile: "paired-chat/1", lastMessageAt: NOW - 1_000 } as never);
     fakeEngine.update({ groupsLoaded: true, groups: [], links: [linkAna] });
@@ -522,8 +527,8 @@ describe("Sidebar & AppBadge: initial 1:1 hydration and search", () => {
       links: [linkAna, { ...linkCara, lastMessageAt: NOW + 10, identitySharedAt: NOW + 10 }],
     }));
 
-    // Wait past Sidebar's 3 s refresh poll (`REFRESH_MS = 3000`).
-    await act(() => new Promise((resolve) => setTimeout(resolve, 3_200)));
+    // Past Sidebar's 3 s refresh poll.
+    await pastPolls();
 
     expect(isEngineBacked("cara")).toBe(false);
     expect(areSessionsHydrated()).toBe(true);
@@ -555,6 +560,7 @@ describe("Sidebar & AppBadge: initial 1:1 hydration and search", () => {
       clearAppBadge: async () => { badgeCalls.push(0); },
     });
 
+    fakePolls();
     startSessionSync();
     fakeEngine.update({ groupsLoaded: undefined, groups: [], links: [] });
     const { engine } = renderApp(<UpdateProvider><AppIcon><Sidebar /></AppIcon></UpdateProvider>);
@@ -572,7 +578,7 @@ describe("Sidebar & AppBadge: initial 1:1 hydration and search", () => {
     // `restoreChat` then publishes Ana's live link with `lastMessageAt` set before `messages` arrives.
     const linkAna = linkView({ id: LINK_A, peerPubKeyZ32: PEER_A, profile: "paired-chat/1", lastMessageAt: NOW - 1_000 } as never);
     act(() => engine.update({ groupsLoaded: true, groups: [], links: [linkAna] }));
-    await act(() => new Promise((resolve) => setTimeout(resolve, 3_200)));
+    await pastPolls();
 
     expect(areSessionsHydrated()).toBe(false);
     expect(screen.getByTestId("chat-list")).toHaveAttribute("aria-busy", "true");
@@ -634,5 +640,130 @@ describe("Sidebar & AppBadge: initial 1:1 hydration and search", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("opens the list on each chat's history as it is then, not as it was read before it came", async () => {
+    const { startSessionSync } = await import("@ghostly/browser/platform/sync");
+    saveSession({ id: "ana", profile: "paired-chat/1", mySeedB64: "c2VlZEE", peerPubKeyB64: PEER_A, encKeyB64: "a2V5QQ", label: "Ana", messages: [], createdAt: NOW - 100_000 });
+    localStorage.setItem("gb-sessions-imported", "1");
+
+    startSessionSync();
+    fakeEngine.update({ groupsLoaded: true, groups: [], links: [linkView({ id: LINK_A, peerPubKeyZ32: PEER_A, profile: "paired-chat/1", lastMessageAt: NOW - 1_000 } as never)] });
+    const ui = <UpdateProvider><Sidebar /></UpdateProvider>;
+    const { engine, rerender } = renderApp(ui);
+    expect(screen.getByTestId("chat-list")).toHaveAttribute("aria-busy", "true");
+
+    // The history comes, and the list draws again for anything else (a group, a contact's presence) before the sync's
+    // `session-updated` is out, 50 ms later: that first open draw already has the last message, never the
+    // "No messages" of the chat as it was read before its history came.
+    act(() => engine.messages(LINK_A, [{ linkId: LINK_A, id: "peer_a1", text: "hello ana", sender: "peer", timestamp: NOW - 1_000, via: "datalink" }]));
+    rerender(ui);
+    expect(screen.getByTestId("chat-list")).not.toHaveAttribute("aria-busy");
+    expect(screen.queryByText("No messages")).toBeNull();
+    expect(screen.getByText("hello ana")).toBeInTheDocument();
+  });
+});
+
+// covers: chat.paired.storage
+/*
+ * After a reload an engine-backed 1:1 chat holds no rows in the page's storage: its history comes with the engine's
+ * first `messages` for it. Until then the open chat drew its empty-chat hint ("Send a message or wait for your
+ * contact"), so a chat with history said for a moment it had none. The hint waits for the chat's history to be read.
+ */
+describe("Chat: the empty-chat hint after a reload", () => {
+  const NOW = Date.now();
+  const PEER = "r".repeat(52);
+  const LINK = "link-reload";
+  const tick = () => act(() => new Promise((resolve) => setTimeout(resolve, MESSAGE_CHANGES_TICK_MS * 2)));
+
+  function open(lastMessageAt: number | undefined) {
+    saveSession({ id: "chat-r", profile: "paired-chat/1", mySeedB64: "c2VlZFI", peerPubKeyB64: PEER, encKeyB64: "a2V5Ug", label: "Ana", messages: [], createdAt: NOW - 60_000 });
+    localStorage.setItem("gb-sessions-imported", "1");
+    // Announced when it was first opened, before the reload.
+    markJoinAnnounced("chat-r");
+    const { engine } = renderApp(<Chat sessionId="chat-r" visible onCallChange={() => {}} callLayer={null} />, { route: "/chat/chat-r" });
+    engine.on("ensureLink", () => ({ linkId: LINK })).on("setActiveLink", () => undefined).on("sendMessage", () => ({ error: null }));
+    act(() => engine.update({
+      groupsLoaded: true,
+      groups: [],
+      links: [linkView({
+        id: LINK, peerPubKeyZ32: PEER, profile: "paired-chat/1", lastMessageAt, pairing: { status: "ready" }, peerParticipationKey: "p".repeat(52),
+        transportLog: [{ id: "t1", at: NOW - 30_000, event: { kind: "live", transport: "webrtc/1", started: true } }],
+      } as never)],
+    }));
+    return engine;
+  }
+
+  it("is never shown for a chat with history before the engine's first history for it", async () => {
+    const { startSessionSync } = await import("@ghostly/browser/platform/sync");
+    startSessionSync();
+    const engine = open(NOW - 1_000);
+    await tick();
+    expect(screen.queryByTestId("chat-empty")).toBeNull();
+
+    act(() => engine.messages(LINK, [{ linkId: LINK, id: "peer_1", text: "Coffee at ten?", sender: "peer", timestamp: NOW - 1_000, via: "datalink" } as StoredMessage]));
+    // Drawn with its rows in the same render: not "loaded" with no rows until the sync's `session-updated`.
+    expect(screen.queryByTestId("chat-empty")).toBeNull();
+    expect(await screen.findByText("Coffee at ten?")).toBeInTheDocument();
+    expect(screen.queryByTestId("chat-empty")).toBeNull();
+  });
+
+  it("is shown for a chat with no messages once its empty history came", async () => {
+    const { startSessionSync } = await import("@ghostly/browser/platform/sync");
+    startSessionSync();
+    const engine = open(undefined);
+    await tick();
+    expect(screen.queryByTestId("chat-empty")).toBeNull();
+
+    act(() => engine.messages(LINK, []));
+    expect(await screen.findByTestId("chat-empty")).toBeInTheDocument();
+  });
+});
+
+// covers: invite.code
+/*
+ * The invite card beside that hint had no such wait: an unpaired chat whose first message went out before the contact
+ * opened the invite showed the card after a reload, until its history came and the card faded out.
+ */
+describe("Chat: the invite card after a reload", () => {
+  const NOW = Date.now();
+  const PEER = "s".repeat(52);
+  const LINK = "link-invite-reload";
+  const tick = () => act(() => new Promise((resolve) => setTimeout(resolve, MESSAGE_CHANGES_TICK_MS * 2)));
+
+  function open(lastMessageAt: number | undefined) {
+    saveSession({ id: "chat-i", profile: "paired-chat/1", mySeedB64: "c2VlZEk", peerPubKeyB64: PEER, encKeyB64: "a2V5SQ", label: "Ana", messages: [], createdAt: NOW - 60_000 });
+    saveInviteCode("chat-i", createChatInvite().inviteCode);
+    localStorage.setItem("gb-sessions-imported", "1");
+    markJoinAnnounced("chat-i");
+    const { engine } = renderApp(<Chat sessionId="chat-i" visible onCallChange={() => {}} callLayer={null} />, { route: "/chat/chat-i" });
+    engine.on("ensureLink", () => ({ linkId: LINK })).on("setActiveLink", () => undefined).on("sendMessage", () => ({ error: null }));
+    act(() => engine.update({
+      groupsLoaded: true,
+      groups: [],
+      links: [linkView({ id: LINK, peerPubKeyZ32: PEER, profile: "paired-chat/1", lastMessageAt, pairing: { status: "connecting" } } as never)],
+    }));
+    return engine;
+  }
+
+  it("is never shown for a chat with a message before the engine's first history for it", async () => {
+    const { startSessionSync } = await import("@ghostly/browser/platform/sync");
+    startSessionSync();
+    const engine = open(NOW - 1_000);
+    await tick();
+    expect(screen.queryByTestId("invite-card")).toBeNull();
+
+    act(() => engine.messages(LINK, [{ linkId: LINK, id: "me_1", text: "Here is the invite", sender: "me", timestamp: NOW - 1_000, delivery: "queued" } as StoredMessage]));
+    expect(await screen.findByText("Here is the invite")).toBeInTheDocument();
+    expect(screen.queryByTestId("invite-card")).toBeNull();
+  });
+
+  it("is simply there for a chat with no messages yet", async () => {
+    const { startSessionSync } = await import("@ghostly/browser/platform/sync");
+    startSessionSync();
+    open(undefined);
+    await tick();
+    expect(screen.getByTestId("invite-card")).toBeVisible();
+    expect(screen.getByTestId("invite-card")).not.toHaveAttribute("data-returning");
   });
 });

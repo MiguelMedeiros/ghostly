@@ -1,5 +1,5 @@
 import { RTC_CONFIG, RelayTransport, type PkarrTransport } from "@ghostly/core";
-import { irohRelayProblem } from "../platform/irohWeb";
+import { savedIrohRelayProblem } from "../platform/irohWeb";
 import { iceServerProblem } from "../shared/ice";
 import type { Settings } from "../shared/types";
 import { amendDevice, readDeviceRecord } from "./store";
@@ -71,7 +71,8 @@ export function standbyNetwork(network: DeviceNetwork | undefined, given?: Pkarr
   } else transport = new RelayTransport(relays ? { relays } : {});
   const iceServers = [...(RTC_CONFIG.iceServers ?? []), ...(network?.iceServers ?? []).filter((server) => !iceServerProblem(server))];
   // Held to what Settings takes (an enrollment's grant writes them as the active device sent them); none left, the defaults.
-  const irohRelays = (network?.irohRelays ?? []).filter((relay) => !irohRelayProblem(relay));
+  // A host Settings took before it checked hosts is kept, as the active device's engine keeps it: no defaults unsaid.
+  const irohRelays = (network?.irohRelays ?? []).filter((relay) => !savedIrohRelayProblem(relay));
   return {
     off: network?.off === true,
     transport,
