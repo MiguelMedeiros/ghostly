@@ -736,6 +736,23 @@ describe("RelayPool live push integration with pkarr-relay", () => {
     expect(relay.stats().batchGets).toBe(0);
   });
 
+  // The relay's default 120 subscribes a minute per connection (`wsOpsPerMinute`) is left as it is. Before: a subscribe
+  // for nearly every key; the relay refused those past 120 and 77 of 200 keys waited ~70 s for push.
+  for (const [count, gapMs, what] of [[200, 0, "one a tick (a daemon starting its chats)"], [130, 10, "10 ms apart"]] as const) {
+    it(`${count} keys watched ${what} are all pushed within seconds, none refused for the relay's subscribe rate`, async () => {
+      const { url, relay } = await spawnPushRelay();
+      const reader = new RelayPool({ relays: [url], requestsPerMinute: Infinity, log: () => {} });
+      cleanups.push(() => reader.close());
+      const keys = Array.from({ length: count }, () => createIdentity().pubKeyZ32);
+      for (const key of keys) {
+        reader.subscribeKey(key, () => {}, { automatic: true });
+        await new Promise((r) => (gapMs ? setTimeout(r, gapMs) : setImmediate(r)));
+      }
+      await waitFor(() => keys.every((key) => reader.isPushed(key)), 5_000, 20);
+      expect(relay.stats().refused).toBe(0);
+    }, 15_000);
+  }
+
   it("keeps freshReadMs for signal, awaited, and resume reads even on all-push pools", async () => {
     const { url: pushUrl, relay: pushRelay } = await spawnPushRelay();
 
