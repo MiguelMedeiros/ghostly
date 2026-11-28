@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { engine } from "@ghostly/browser/platform/engine";
 import type { IdentityProofView } from "@ghostly/browser/shared/types";
-import { expiringFrom } from "../../lib/proofWindow";
+import { expiringFrom, receivedWindow } from "../../lib/proofWindow";
 import { sharingLinks } from "./contactLinks";
 import type { ChipLink } from "./IdentityActivity";
 
@@ -46,7 +46,7 @@ function linesOf(chips: readonly ChipLink[]): number[] {
       at.add(r.expiresAt);
       // An unconfirmed proof has no "expiring" mark (it shows as failed until it expires).
       if (r.status !== "verified") continue;
-      const from = expiringFrom({ issuedAt: r.verifiedAt, expiresAt: r.expiresAt });
+      const from = expiringFrom(receivedWindow(r));
       at.add(from);
       addDays(at, from, r.expiresAt);
     }

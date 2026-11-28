@@ -59,6 +59,7 @@ export function IdentityEntityCard({ provider, subject, peerPubKey, othersChoice
   const relayOnly = useEngineValue(state => state?.settings.relayOnly === true);
   const { offline, hidden, where } = lookupOf(t, provider, subject, relayOnly && othersChoice);
   const [lookup, setLookup] = useState<Lookup>({ status: "idle" });
+  const busy = lookup.status === "loading";
   const controller = useRef<AbortController | null>(null);
   const card = useRef<HTMLDivElement>(null);
   useEffect(() => () => controller.current?.abort(), []);
@@ -120,8 +121,9 @@ export function IdentityEntityCard({ provider, subject, peerPubKey, othersChoice
         <p className="m-0 chat-text-card-label text-text-primary/65" data-testid="entity-identity-where">
           {where} {standing.kind === "none" ? t("chat.entity.resolveNoteNone") : t("chat.entity.resolveNote")}
         </p>
+        {/* Not `disabled` while it runs (as the Nostr card's Load): a disabled button drops the keyboard's focus to the page. */}
         {!hidden && !(offline && lookup.status === "ok") && (
-          <button type="button" data-testid="entity-identity-resolve" disabled={lookup.status === "loading"} className={cardQuiet} onClick={() => void resolve()}>
+          <button type="button" data-testid="entity-identity-resolve" aria-disabled={busy || undefined} aria-busy={busy || undefined} className={cardQuiet} onClick={() => { if (!busy) void resolve(); }}>
             {lookup.status === "loading" ? t("chat.entity.lookingUp") : lookup.status === "idle" ? t("chat.entity.lookUp") : t("chat.entity.lookUpAgain")}
           </button>
         )}

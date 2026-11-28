@@ -255,6 +255,30 @@ describe("a Cashu request closed while its ecash was on the way, redeemed anyway
     await expectBothPaid(id, [["A", "gP"], ["B", "gP"]]);
   });
 
+  it("P's paid answer is lost and A presses Take it back: the mint reads it spent, and A's copy reads paid too", async () => {
+    const id = await requestPaidByA();
+    await redeemAnswerLost();
+    // Closed with the chat up: A hears it before the mint answers P.
+    await sides.P.desk.close(id, "you removed the Testnet Cashu wallet it was paid to");
+    await deliver();
+    expect(rec("A", id)).toMatchObject({ state: "failed", closed: true });
+    // The mint answers P's redeem with the chat down: P's paid answer never reaches A.
+    down.add(pair("P", "toA"));
+    await sides.P.wallet.settleSwaps([MINT]);
+    expect(inPayments(id)).toMatchObject([{ state: "settled", amount: 30 }]);
+    const [payment] = outPayment("A", id);
+    expect(await sides.A.desk.reclaim(payment.id)).toBeUndefined();
+    expect(outPayment("A", id)).toMatchObject([{ state: "settled" }]);
+    expect(rec("A", id)).toMatchObject({ state: "settled" });
+    expect(rec("A", id)?.closed).toBeFalsy();
+    expect(rec("A", id)?.error).toBeUndefined();
+    down.clear();
+    await sides.A.desk.replay("toP");
+    await deliver();
+    await expectBothPaid(id, [["A", "toP"]]);
+    expect(await balance("A")).toBe(70);
+  });
+
   it("closed with nothing paid: closed on both sides, and said closed again", async () => {
     const { paymentId: id } = await sides.P.desk.request({ linkId: "toA", amount: 30, timestamp: Date.now(), rail: "cashu", network: "testnet" });
     await deliver();

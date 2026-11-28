@@ -16,6 +16,7 @@ import {
   type StudioTemplateId,
 } from "./codec";
 import type { StudioTranslate } from "./i18n";
+import { CopyButton } from "./CopyButton";
 import type { Language } from "../../lib/settings";
 
 export interface BuilderDraftState {
@@ -86,8 +87,8 @@ export function BuilderTab({
   usesSampleKey: boolean;
   canSendToChat: boolean;
   sendingToChat: boolean;
-  onCopyBlock: (text: string) => void;
-  onCopyContractJson: (text: string) => void;
+  onCopyBlock: (text: string) => Promise<boolean>;
+  onCopyContractJson: (text: string) => Promise<boolean>;
   onSendBlockToChat: (text: string) => void;
   onOpenInspector: () => void;
   s: StudioTranslate;
@@ -528,16 +529,14 @@ export function BuilderTab({
       )}
 
       <div className="flex flex-wrap items-center gap-2 min-w-0">
-        <Button
+        <CopyButton
           variant="primary"
           data-testid="pls-copy-escrow-block"
           disabled={!outcome.ok || usesSampleKey}
-          onClick={() => {
-            if (outcome.ok && !usesSampleKey) onCopyBlock(outcome.block);
-          }}
+          onCopy={() => (outcome.ok && !usesSampleKey ? onCopyBlock(outcome.block) : Promise.resolve(false))}
         >
           {s("builder.copyEscrowBlock")}
-        </Button>
+        </CopyButton>
         {canSendToChat && (
           <Button
             variant="primary"
@@ -551,15 +550,13 @@ export function BuilderTab({
             {s("builder.sendEscrowToChat")}
           </Button>
         )}
-        <Button
+        <CopyButton
           data-testid="pls-copy-contract-json"
           disabled={!outcome.ok || usesSampleKey}
-          onClick={() => {
-            if (outcome.ok && !usesSampleKey) onCopyContractJson(outcome.contractJson);
-          }}
+          onCopy={() => (outcome.ok && !usesSampleKey ? onCopyContractJson(outcome.contractJson) : Promise.resolve(false))}
         >
           {s("builder.copyContractJson")}
-        </Button>
+        </CopyButton>
         <Button data-testid="pls-jump-inspector" onClick={onOpenInspector}>
           {s("builder.openInInspector")}
         </Button>
