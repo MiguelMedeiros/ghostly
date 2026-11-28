@@ -58,6 +58,10 @@ async function unlock(): Promise<void> {
   fireEvent.change(lockField(), { target: { value: "pw" } });
   await act(async () => { fireEvent.submit(lockField().closest("form")!); });
   await screen.findByText("false", undefined, UNLOCK_WAIT);
+  // The password check ends outside act(), so the effects that give the focus back run in a task of React's scheduler
+  // (a setImmediate here), which a busy runner can leave for after findBy's own wait: the focus was still on the page.
+  // That task is queued by now, and this one goes after it.
+  await act(() => new Promise<void>((resolve) => setImmediate(resolve)));
 }
 
 // covers: settings.lock.idle
