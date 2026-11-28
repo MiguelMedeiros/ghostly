@@ -1,5 +1,5 @@
 import { act, fireEvent, screen, within } from "@testing-library/react";
-import { useEffect, useState, type ComponentProps } from "react";
+import { useEffect, useRef, useState, type ComponentProps } from "react";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { CallButtons } from "../../components/CallButtons";
 import { CallOverlay } from "../../components/CallOverlay";
@@ -146,6 +146,20 @@ describe("sharing the screen from inside a call", () => {
     expect(onToggleScreenShare).toHaveBeenCalledOnce();
   });
 
+  it("says, after You're sharing your screen, whether the screen's sound goes out too", () => {
+    const { rerender } = overlay({ isScreenSharing: true, screenSound: false });
+    expect(screen.getByTestId("call-sharing").textContent).toBe("You're sharing your screen · Shared without sound");
+    rerender(<CallOverlay callState="connected" localStream={null} remoteStream={null} isMuted={false} isVideoOff canSendVideo canShareScreen remoteHasVideo={false}
+      callStartedAt={Date.now()} peerName="Ana" onHangUp={vi.fn()} onToggleMute={vi.fn()} onToggleVideo={vi.fn()} isScreenSharing screenSound />);
+    expect(screen.getByTestId("call-sharing").textContent).toBe("You're sharing your screen · Sharing its sound");
+  });
+
+  it("says nothing of the sound when only your contact shares", () => {
+    overlay({ remoteIsScreenSharing: true, screenSound: false });
+    expect(screen.getByTestId("call-sharing").textContent).toBe("Ana is sharing their screen");
+    expect(screen.queryByTestId("call-sharing-sound")).toBeNull();
+  });
+
   it("is offered in a video call", () => {
     overlay({ isVideoOff: false });
     expect(screen.getByTestId("share-screen")).toBeEnabled();
@@ -184,6 +198,27 @@ describe("sharing the screen from inside a call", () => {
     expect(screen.getByTestId("call-sharing")).toHaveAttribute("data-peer", "true");
   });
 
+  // A shared window, or a screen a busy link sends at 960 × 540, was cropped to its middle like a face: 26% of it showed
+  // on a phone held upright (measured in Chromium against the viewport).
+  it.each([[960, 540], [1920, 1080], [640, 480]])("in the whole window, shows the other side's %i × %i screen whole, fitted to the window", (width, height) => {
+    overlay({ remoteHasVideo: true, remoteIsScreenSharing: true });
+    const video = screen.getByTestId("remote-video");
+    Object.defineProperty(video, "videoWidth", { configurable: true, value: width });
+    Object.defineProperty(video, "videoHeight", { configurable: true, value: height });
+    fireEvent(video, new Event("resize"));
+    expect(screen.getByTestId("call-window")).toHaveAttribute("data-mini", "false");
+    expect(video).toHaveClass("absolute", "inset-0", "w-full", "h-full", "object-contain");
+    expect(video).not.toHaveClass("object-cover");
+  });
+
+  it("still fills the window with a camera's picture, cropped", () => {
+    overlay({ remoteHasVideo: true });
+    const video = screen.getByTestId("remote-video");
+    Object.defineProperty(video, "videoWidth", { configurable: true, value: 640 });
+    fireEvent(video, new Event("resize"));
+    expect(video).toHaveClass("object-cover");
+  });
+
   // agents#1630: a phone's camera held upright gives a 3:4 picture, 160 px high from 64 px down: the notice at a fixed
   // 10.5rem landed 48 px into it.
   it("on a phone, sits below your own picture whatever its shape: a camera held sideways or upright", () => {
@@ -216,10 +251,37 @@ describe("sharing the screen from inside a call", () => {
     const { user, onToggleScreenShare } = overlay({ canShareScreen: false, screenShareUnavailable: "Your contact's app cannot show a screen in this call" });
     const share = screen.getByTestId("share-screen");
 
-    expect(share).toBeDisabled();
+    expect(share).toHaveAttribute("aria-disabled", "true");
     expect(share).toHaveAttribute("title", "Your contact's app cannot show a screen in this call");
     await user.click(share);
     expect(onToggleScreenShare).not.toHaveBeenCalled();
+  });
+
+  // `disabled` took it out of Tab's round and its reason was a title, shown only on hover: a keyboard, a screen reader
+  // and a touch screen never learnt why (Linux's "not available yet"), and a click said nothing. As the chat header's
+  // call buttons: reached, named with the reason, and a press says it on screen.
+  it("off, is still reached by Tab, describes why, and says it when pressed", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => { vi.useRealTimers(); });
+    const { user, onToggleScreenShare } = overlay({ canShareScreen: false, screenShareUnavailable: "Screen sharing is not available on Linux yet" });
+    const share = screen.getByTestId("share-screen");
+
+    expect(share).not.toBeDisabled();
+    expect(share).toHaveAccessibleName("Share screen");
+    expect(share).toHaveAccessibleDescription("Screen sharing is not available on Linux yet");
+    while (document.activeElement !== share && document.activeElement !== screen.getByTestId("call-hang-up")) await user.tab();
+    expect(share).toHaveFocus();
+
+    expect(screen.queryByTestId("share-screen-off")).toBeNull();
+    await user.keyboard("{Enter}");
+    expect(onToggleScreenShare).not.toHaveBeenCalled();
+    expect(screen.getByTestId("share-screen-off")).toHaveTextContent("Screen sharing is not available on Linux yet");
+    expect(screen.getByTestId("share-screen-off")).toHaveAttribute("role", "alert");
+    // The focus stays on the button pressed.
+    expect(share).toHaveFocus();
+    // It goes once read.
+    await act(async () => { vi.advanceTimersByTime(10_000); });
+    expect(screen.queryByTestId("share-screen-off")).toBeNull();
   });
 
   it("is not there at all where no screen can be captured (phones)", () => {
@@ -388,6 +450,45 @@ describe("a call for a screen reader and the keys", () => {
     expect(screen.queryByTestId("call-window")).toBeNull();
     expect(screen.getByTestId("call-audio")).toHaveFocus();
     localStorage.removeItem("ghostly_call_mini");
+  });
+
+  it("answered by End and answer and then ended, gives the focus to its chat's call button, not to the page", async () => {
+    // Two chats: Bob's call is on with the focus on its Mute; Carol rings, and End and answer ends Bob's call and opens
+    // Carol's. The card's way back (Bob's Mute) went with Bob's call, so Carol's window had no opener to go back to.
+    const contact = { ring: () => {}, hangUp: () => {} };
+    function TwoChats() {
+      const [on, setOn] = useState<"Bob" | "Carol" | null>("Bob");
+      const [ringing, setRinging] = useState(false);
+      // The header of the chat on screen: Carol's, once End and answer opened it.
+      const callButton = useRef<HTMLButtonElement>(null);
+      useEffect(() => {
+        contact.ring = () => setRinging(true);
+        contact.hangUp = () => setOn(null);
+      }, []);
+      return (
+        <>
+          <CallButtons audioRef={callButton} blocked={null} busy={!!on} onCall={vi.fn()} />
+          {on && <CallOverlay key={on} callState="connected" localStream={null} remoteStream={null} isMuted={false} isVideoOff remoteHasVideo={false}
+            callStartedAt={Date.now()} peerName={on} onHangUp={() => setOn(null)} onToggleMute={vi.fn()} onToggleVideo={vi.fn()}
+            returnFocus={on === "Carol" ? () => callButton.current : undefined} />}
+          {ringing && <IncomingCallNotification peerName="Carol" hasVideo={false} onCall
+            onAcceptAudio={() => { setRinging(false); setOn("Carol"); }} onAcceptVideo={vi.fn()} onReject={vi.fn()} />}
+        </>
+      );
+    }
+    const { user } = renderApp(<TwoChats />);
+    screen.getByTestId("call-mute").focus();
+    await act(async () => contact.ring());
+    expect(screen.getByRole("alertdialog", { name: "Carol" })).toHaveFocus();
+    await user.tab();
+    await user.tab();
+    expect(screen.getByRole("button", { name: "End and answer" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("call-window")).toHaveTextContent("Carol");
+
+    await act(async () => contact.hangUp());
+    expect(screen.queryByTestId("call-window")).toBeNull();
+    expect(screen.getByTestId("call-audio")).toHaveFocus();
   });
 
   it("says the call's state in words as it moves on, never the running clock", () => {

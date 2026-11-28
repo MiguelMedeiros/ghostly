@@ -139,7 +139,8 @@ export function fileStatus(file: ChatFile, transfer: FileTransferState | null, n
   if (transfer.stalled) return tr("chat.file.stalled", { progress: of });
   const parts = [of];
   if (transfer.rate && transfer.rate > 0) {
-    parts.push(`${statusSize(Math.round(transfer.rate), tr)}/s`);
+    // Its "per second" in the app's language: a bare "/s" read "م.ب/s" in Arabic, drawn as "s/… م.ب" right to left.
+    parts.push(tr("chat.file.rate", { size: statusSize(Math.round(transfer.rate), tr) }));
     const left = timeLeft((transfer.size - transfer.transferred) / transfer.rate, tr);
     if (left) parts.push(left);
   }

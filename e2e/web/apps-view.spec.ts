@@ -378,7 +378,7 @@ test("+ → Apps, the which-chat picker and an app's screen keep their padding u
     await ana.page.getByTestId("installed-app").getByTestId("installed-app-open").click();
     expect(await under("app-chat-picker", "Cancel"), `the picker at ${viewport.width} px`).toBeGreaterThanOrEqual(20);
     await ana.page.keyboard.press("Escape");
-    await ana.page.getByTestId("installed-app").getByRole("button", { name: /^Chess .*: details$/ }).click();
+    await ana.page.getByTestId("installed-app").getByRole("button", { name: /^\u2068Chess\u2069 .*: details$/ }).click();
     expect(await under("app-details", "Open"), `the app's screen at ${viewport.width} px`).toBeGreaterThanOrEqual(20);
     await ana.page.keyboard.press("Escape");
     await ana.page.goto("/#/");
@@ -407,6 +407,27 @@ test("a full-screen app opens alone from the Apps page: modal, Close has the foc
   await ana.page.keyboard.press("Escape");
   await expect(app).toHaveCount(0);
   await expect(open).toBeFocused();
+});
+
+test("a full-screen app open alone closes for a call that rings, which can be seen and answered", { tag: ["@feature:apps.view", "@feature:calls.paired"] }, async ({ peer }) => {
+  // The app's layer made the whole app inert, the ringing card with it, and covered it: Accept could not be pressed.
+  const [ana, bob] = await setUp(peer, { view: "full", title: "Browser", tagline: "Look up Pkarr records" });
+  await ana.page.setViewportSize({ width: 1280, height: 800 });
+  await ana.page.getByTestId("account-apps").click();
+  await ana.page.getByTestId("installed-app").getByTestId("installed-app-open").click();
+  const app = ana.page.getByTestId("mini-app");
+  await expect(app).toHaveAttribute("data-place", "alone");
+
+  await bob.page.getByTestId("call-audio").click();
+  const card = ana.page.getByTestId("incoming-call");
+  await expect(card).toBeVisible({ timeout: 30_000 });
+  // The alone layer is gone (the chat's own app panel stays mounted, hidden).
+  await expect(ana.page.locator("[data-place=alone]")).toHaveCount(0);
+  expect(await card.evaluate((el) => !!el.closest("[inert]")), "the ringing card is live").toBe(false);
+  await expect(card).toBeFocused();
+  await card.getByRole("button", { name: "Decline" }).click();
+  await expect(card).toHaveCount(0);
+  await expect(chat(bob).getByText("Audio call declined")).toBeVisible();
 });
 
 /*

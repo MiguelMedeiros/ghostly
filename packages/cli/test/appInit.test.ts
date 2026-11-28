@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import ts from "typescript";
@@ -68,6 +68,45 @@ describe("app init", () => {
     }
     expect(ok(await ghostly(["app", "init", join(root, "plain")])).next).toBe(`ghostly app publish ${join(root, "plain")} --key <a key file outside ${join(root, "plain")}>`);
   });
+
+  it("says the next command for a folder that starts with a dash as one the command takes, and it publishes", async () => {
+    const root = tmp();
+    for (const folder of ["-myapp", "--app", "-my app"]) {
+      const result = await ghostly(["app", "init", "--", folder], { cwd: root });
+      const { next, dir } = ok(result) as { next: string; dir: string };
+      expect(dir).toBe(join(realpathSync(root), folder));
+      // The line as a POSIX shell reads it, the key filled in: run through the CLI's own parser, it publishes that folder.
+      const line = next.replace(/<a key file outside [^>]*>/, join(root, `${folder}.key`).replace(/ /g, "\\ "));
+      const words = execFileSync("sh", ["-c", `printf '%s\\0' ${line}`], { encoding: "utf8" }).split("\0").slice(0, -1);
+      expect(words.slice(0, 3), next).toEqual(["ghostly", "app", "publish"]);
+      expect(words[3]!.startsWith("-"), next).toBe(false);
+      expect(ok(await ghostly(words.slice(1), { cwd: root })), next).toMatchObject({ sequence: 1, out: join(dir, "app.ghostlyapp") });
+    }
+  });
+
+  it("says the next command with the folder as sh and zsh both read it, the same folder, and the CLI publishes it", async () => {
+    const shells = ["sh", ...["/bin/zsh", "/usr/bin/zsh"].filter((zsh) => existsSync(zsh)).slice(0, 1)];
+    // zsh reads `=ls` as /bin/ls and `~bob` as bob's home: those stay quoted, a `-` gets `./`, a plain one stays bare.
+    const folders = ["myapp", "My App", "-myapp", "--app", "-my app", "=app", "=ls", "~bob/app", "a~b", "$HOME", "a`id`b", "x!y", "café", "日本"];
+    for (const folder of folders) {
+      const root = tmp();
+      // `~user/…` is a usage error unless it is there under this folder (userPath).
+      if (folder.startsWith("~bob/")) mkdirSync(join(root, folder), { recursive: true });
+      const { next, dir } = ok(await ghostly(["app", "init", "--name", "demo", "--", folder], { cwd: root })) as { next: string; dir: string };
+      expect(dir).toBe(join(realpathSync(root), folder));
+      if (/^=|~/.test(folder)) expect(next, folder).toBe(`ghostly app publish '${folder}' --key <a key file outside '${folder}'>`);
+      const key = join(tmp(), "publisher.key");
+      const line = next.replace(/<a key file outside [^>]*>/, key);
+      let words: string[] = [];
+      for (const shell of shells) {
+        words = execFileSync(shell, ["-c", `printf '%s\\0' ${line}`], { cwd: root, encoding: "utf8" }).split("\0").slice(0, -1);
+        expect(words, `${shell}: ${next}`).toEqual(["ghostly", "app", "publish", folder.startsWith("-") ? `./${folder}` : folder, "--key", key]);
+      }
+      expect(ok(await ghostly(words.slice(1), { cwd: root })), next).toMatchObject({ name: "demo", sequence: 1, out: join(dir, "app.ghostlyapp") });
+    }
+    // An empty folder is no folder: refused, no line said.
+    expect(error(await ghostly(["app", "init", "--", ""], { cwd: tmp() }), "usage", 2).message).toContain("Missing <dir>");
+  }, 120_000);
 
   it("says the next command as it pastes from the printed answer, never with a folder the JSON escapes", async () => {
     const root = tmp();

@@ -1,4 +1,4 @@
-import { act, screen, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { PublicGraphView, PublicPostsView, PublicProfileView } from "@ghostly/browser/shared/types";
 import { IdentityActivity } from "../../components/identities/IdentityActivity";
@@ -87,6 +87,43 @@ describe("a contact's identity: profile, people you know, posts", () => {
     await user.click(await screen.findByTestId("contact-activity-more"));
     await act(async () => {});
     expect(engine.callsTo("loadPublicPosts")).toContainEqual({ provider: "pubky", subject: KEY, more: true });
+  });
+
+  // The last More posts and a working Try again remove themselves: the focus fell to the page, the next Tab at its top.
+  it("the last More posts, pressed from the keyboard, hands the focus to the first post it brought in", async () => {
+    const { engine, user } = show();
+    const more = await screen.findByTestId("contact-activity-more");
+    const older = [{ id: "p3", createdAt: now() - 90000, text: "third", images: [] }, { id: "p4", createdAt: now() - 95000, text: "fourth", images: [] }];
+    engine.on("loadPublicPosts", () => posts({ posts: [...posts().posts, ...older], more: false }));
+    more.focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(screen.queryByTestId("contact-activity-more")).toBeNull());
+    const shown = screen.getAllByTestId("contact-activity-post");
+    expect(shown).toHaveLength(4);
+    expect(shown[2]).toHaveFocus();
+  });
+
+  it("a working Try again hands the focus to the first post; one that finds none, to the heading; one that fails, keeps it", async () => {
+    const { engine, user } = show({ posts: new Error("The Pubky index answered 503") });
+    engine.on("loadPublicPosts", () => { throw new Error("The Pubky index answered 503"); });
+    (await screen.findByTestId("contact-activity-retry")).focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(screen.getByTestId("contact-activity-retry")).toHaveFocus());
+
+    engine.on("loadPublicPosts", () => posts({ posts: [], more: false }));
+    await user.keyboard("{Enter}");
+    await screen.findByTestId("contact-activity-empty");
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Posts" })).toHaveFocus());
+  });
+
+  it("a working Try again with posts hands the focus to the first one", async () => {
+    const { engine, user } = show({ posts: new Error("The Pubky index answered 503") });
+    const again = await screen.findByTestId("contact-activity-retry");
+    engine.on("loadPublicPosts", () => posts());
+    again.focus();
+    await user.keyboard("{Enter}");
+    await screen.findByTestId("contact-activity-posts");
+    await waitFor(() => expect(screen.getAllByTestId("contact-activity-post")[0]).toHaveFocus());
   });
 
   it("loading, empty and error states; Try again asks again", async () => {
