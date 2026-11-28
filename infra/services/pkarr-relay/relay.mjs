@@ -483,23 +483,18 @@ function createSegmentedLru (maxEntries, { ttlMs = 0, expire = false } = {}) {
     size: totalSize,
     has: (key) => protectedMap.has(key) || probation.has(key),
     peek: (key) => protectedMap.get(key) ?? probation.get(key) ?? null,
+    delete: (key) => protectedMap.delete(key) || probation.delete(key),
     get: (key, now) => {
       if (protectedMap.has(key)) {
         const entry = protectedMap.get(key)
-        if (expire && now - entry.fetchedAt > ttlMs) {
-          protectedMap.delete(key)
-          return null
-        }
+        if (expire && now - entry.fetchedAt > ttlMs) return null
         protectedMap.delete(key)
         protectedMap.set(key, entry)
         return entry
       }
       if (probation.has(key)) {
         const entry = probation.get(key)
-        if (expire && now - entry.fetchedAt > ttlMs) {
-          probation.delete(key)
-          return null
-        }
+        if (expire && now - entry.fetchedAt > ttlMs) return null
         probation.delete(key)
         probation.set(key, entry)
         return entry
@@ -918,33 +913,47 @@ export function startRelay ({
 
   const inflightGets = new Map()
 
+  function retainedFallback (key) {
+    const retained = cache.peek(key)
+    const guard = highWater.get(key)
+    if (retained && (!guard || comparePacketSeq(guard, retained) !== 'stale')) {
+      return { status: 'ok', payload: retained.payload, seq: retained.seq }
+    }
+    return null
+  }
+
   function fetchFromUpstreams (key, { networkOnly = false } = {}) {
     if (breakers.length === 0) return Promise.resolve({ status: 'not_found' })
     const netKey = `net:${key}`
+    // Apply retained-cache fallback per caller so a plain GET joining an in-flight NetworkOnly read
+    // or background refresh still gets the retained accepted packet while NetworkOnly callers get 502/503.
+    const resolveForCaller = promise => (networkOnly ? promise : promise.then(r => (r.stale ? retainedFallback(key) : null) ?? r))
     if (networkOnly) {
       const existing = inflightGets.get(netKey)
       if (existing) return existing
     } else {
       const existing = inflightGets.get(key) ?? inflightGets.get(netKey)
-      if (existing) return existing
+      if (existing) return resolveForCaller(existing)
     }
     const mapKey = networkOnly ? netKey : key
     const promise = fetchFromUpstreamsUncoalesced(key, { networkOnly }).finally(() => {
       if (inflightGets.get(mapKey) === promise) inflightGets.delete(mapKey)
     })
     inflightGets.set(mapKey, promise)
-    return promise
+    return resolveForCaller(promise)
   }
 
   async function fetchFromUpstreamsUncoalesced (key, { networkOnly = false } = {}) {
     if (breakers.length === 0) return { status: 'not_found' }
     let saw404 = false
+    let sawStale = false
     let invalidSeqHeader = null
     let hadUpstreamError = false
     let hadOverload = false
+    let hadCircuitOpen = false
     let allOpen = true
     for (const b of breakers) {
-      if (!breakerReady(b, monotonicNow())) continue
+      if (!breakerReady(b, monotonicNow())) { hadCircuitOpen = true; continue }
       const semResult = await upstreamSem.run(async () => {
         // Re-check circuit breaker after waiting in the queue so queued calls do not fire into a tripped upstream.
         if (!breakerClaim(b, monotonicNow())) return { kind: 'circuit_open' }
@@ -1003,10 +1012,16 @@ export function startRelay ({
         continue
       }
       const result = semResult.value
-      if (result.kind === 'circuit_open') continue
+      if (result.kind === 'circuit_open') { hadCircuitOpen = true; continue }
       allOpen = false
       if (result.kind === 'ok') {
-        storeAndFanout(key, result.verified)
+        const stored = storeAndFanout(key, result.verified)
+        if (stored.status === 'stale') {
+          // Never serve or cache an upstream packet older than the proxy's accepted high-water mark;
+          // continue trying remaining upstreams for a fresh copy.
+          sawStale = true
+          continue
+        }
         return { status: 'ok', payload: result.verified.payload, seq: result.verified.seq }
       }
       if (result.kind === 'not_found') {
@@ -1016,7 +1031,15 @@ export function startRelay ({
         hadUpstreamError = true
       }
     }
+    if (sawStale) {
+      // No upstream returned a packet at or above highWater. Return a marked refusal so
+      // fetchFromUpstreams can apply retained-cache fallback per caller without leaking stale N-1 or caching 404.
+      if (hadOverload && !hadUpstreamError) return { status: 'overloaded', stale: true }
+      if (hadCircuitOpen && !hadUpstreamError) return { status: 'circuit_open', stale: true }
+      return { status: 'upstream_error', stale: true }
+    }
     if (saw404) {
+      cache.delete(key)
       negativeCache.set(key, { fetchedAt: monotonicNow(), invalidSeq: invalidSeqHeader })
       return { status: 'not_found', invalidSeq: invalidSeqHeader }
     }
