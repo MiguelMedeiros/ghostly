@@ -138,11 +138,11 @@ const sortMetaDesc = (a: CandidateMeta, b: CandidateMeta): number =>
   b.sort_ts - a.sort_ts || (b.id < a.id ? -1 : b.id > a.id ? 1 : 0);
 /**
  * Ids are UTF-16 strings (`MessageCursor` orders them by code unit), but SQLite binds TEXT as UTF-8: a lone surrogate
- * turns into U+FFFD (so `"x\uD800"` and `"x�"` would share a row), and BINARY collation orders by code point,
+ * turns into U+FFFD (so `"x\uD800"` and `"x"` + U+FFFD would share a row), and BINARY collation orders by code point,
  * which only disagrees with UTF-16 order when two non-ASCII ids meet (U+E000..U+FFFF against an astral character).
  */
 const LONE_SURROGATE = /\p{Cs}/u;
-const NON_ASCII = /[\u0080-￿]/;
+const NON_ASCII = /[^\0-\x7F]/;
 const wellFormed = (...keys: string[]): boolean => keys.every((key) => !LONE_SURROGATE.test(key));
 const nonAscii = (id: string | undefined): boolean => id !== undefined && NON_ASCII.test(id);
 const codePointCount = (text: string): number => [...text].length;
@@ -433,6 +433,7 @@ export class SqliteMessageStore {
 
   findByFileId(linkId: string, fileId: string): StoredMessage | undefined {
     this.ensureReady();
+    if (!wellFormed(linkId)) return undefined;
     const lCol = this.seal.linkCol(linkId), fCol = this.seal.optTag(`file:${linkId}`, fileId);
     if (fCol === null) return undefined;
     if (!this.sealed) {
@@ -445,6 +446,7 @@ export class SqliteMessageStore {
 
   findByPaymentId(linkId: string, paymentId: string, options?: FindByPaymentOptions): StoredMessage | undefined {
     this.ensureReady();
+    if (!wellFormed(linkId)) return undefined;
     const lCol = this.seal.linkCol(linkId), pCol = this.seal.optTag(`pay:${linkId}`, paymentId);
     if (pCol === null) return undefined;
     const rows = this.stmt("SELECT id, payload FROM messages WHERE link_id = ? AND payment_id = ? ORDER BY sort_ts ASC, id ASC").all(lCol, pCol) as { id: string; payload: Uint8Array }[];
@@ -455,6 +457,7 @@ export class SqliteMessageStore {
 
   findByWireId(scopeId: string, wireId: string): StoredMessage[] {
     this.ensureReady();
+    if (!wellFormed(scopeId)) return [];
     const sCol = this.seal.scopeCol(scopeId), wCol = this.seal.optTag(`wire:${scopeId}`, wireId);
     if (wCol === null) return [];
     const rows = this.stmt("SELECT link_id, id, payload FROM messages WHERE scope_id = ? AND wire_id = ? ORDER BY sort_ts ASC, id ASC").all(sCol, wCol) as { link_id: string; id: string; payload: Uint8Array }[];
@@ -464,6 +467,7 @@ export class SqliteMessageStore {
 
   findByReplyTo(linkId: string, targetMessageId: string): StoredMessage[] {
     this.ensureReady();
+    if (!wellFormed(linkId)) return [];
     const lCol = this.seal.linkCol(linkId), rCol = this.seal.optTag(`reply:${linkId}`, targetMessageId);
     if (rCol === null) return [];
     const rows = this.stmt("SELECT id, payload FROM messages WHERE link_id = ? AND reply_to = ? ORDER BY sort_ts ASC, id ASC").all(lCol, rCol) as { id: string; payload: Uint8Array }[];
@@ -473,6 +477,7 @@ export class SqliteMessageStore {
 
   findByReplyRef(linkId: string, replyRef: string): StoredMessage[] {
     this.ensureReady();
+    if (!wellFormed(linkId)) return [];
     const lCol = this.seal.linkCol(linkId), rCol = this.seal.optTag(`replyRef:${linkId}`, replyRef);
     if (rCol === null) return [];
     const rows = this.stmt("SELECT id, payload FROM messages WHERE link_id = ? AND reply_ref = ? ORDER BY sort_ts ASC, id ASC").all(lCol, rCol) as { id: string; payload: Uint8Array }[];
@@ -489,6 +494,7 @@ export class SqliteMessageStore {
 
   getFileMessages(linkId: string): StoredMessage[] {
     this.ensureReady();
+    if (!wellFormed(linkId)) return [];
     const lCol = this.seal.linkCol(linkId);
     const rows = this.stmt("SELECT id, payload FROM messages WHERE link_id = ? AND file_id IS NOT NULL").all(lCol) as { id: string; payload: Uint8Array }[];
     return rows.map((row) => this.seal.decodeRow(lCol, row.id, row.payload)).sort(sortMessagesAsc);
@@ -496,6 +502,7 @@ export class SqliteMessageStore {
 
   getFramedMessages(linkId: string): StoredMessage[] {
     this.ensureReady();
+    if (!wellFormed(linkId)) return [];
     const lCol = this.seal.linkCol(linkId);
     const rows = this.stmt("SELECT id, payload FROM messages WHERE link_id = ? AND frame_t IS NOT NULL").all(lCol) as { id: string; payload: Uint8Array }[];
     return rows.map((row) => this.seal.decodeRow(lCol, row.id, row.payload)).sort(sortMessagesAsc);
@@ -560,7 +567,7 @@ export class SqliteMessageStore {
       return { messages: [] };
     }
 
-    const scopes = this.resolveSearchScopes(options);
+    const scopes = this.resolveSearchScopes(options).filter((linkId) => wellFormed(linkId));
     if (!scopes.length) return { messages: [] };
 
     const lim = Math.trunc(limit);
@@ -576,7 +583,8 @@ export class SqliteMessageStore {
     if (!linkIds.length) return [];
     const normalized = normalizeSearchQuery(query);
     if (!normalized) return [];
-    const unique = [...new Set(linkIds)];
+    const unique = [...new Set(linkIds)].filter((linkId) => wellFormed(linkId));
+    if (!unique.length) return [];
     const useFts = !this.sealed && codePointCount(normalized) >= 3 && !normalized.includes("\0");
     if (!useFts) {
       const hits = new Set(unique.filter((linkId) => this.searchViaScan(normalized, [linkId], 1).messages.length > 0));
