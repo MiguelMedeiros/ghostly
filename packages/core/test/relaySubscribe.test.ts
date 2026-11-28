@@ -814,6 +814,8 @@ describe("RelayPushSubscriber live WebSocket and SSE integration", () => {
       relay.setBehavior({ wsUpgradeStatus: 101, sseStatus: 200 });
       sub.networkChanged();
       await waitFor(() => sub.pushSupport(relay.url) === "ws" && relay.wsClients.size === 1);
+      // Open comes before the relay reads the `subscribe` frame: under load, its keys were still empty here.
+      await waitFor(() => [...relay.wsClients][0].keys.size === 2);
       expect([...relay.wsClients][0].keys).toEqual(new Set([k1.pubKeyZ32, k2.pubKeyZ32]));
 
       sub.close();
