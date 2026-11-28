@@ -112,7 +112,10 @@ async function spawnLegacyRelay(initialSubscribeStatus = 404): Promise<LegacyRel
       req.on("data", (chunk: Buffer) => chunks.push(chunk));
       req.on("end", () => {
         const bytes = new Uint8Array(Buffer.concat(chunks));
-        stored.set(key, bytes);
+        const prev = stored.get(key);
+        const nextSeq = bytes.byteLength >= 72 ? new DataView(bytes.buffer, bytes.byteOffset + 64, 8).getBigUint64(0) : 0n;
+        const prevSeq = prev && prev.byteLength >= 72 ? new DataView(prev.buffer, prev.byteOffset + 64, 8).getBigUint64(0) : -1n;
+        if (!prev || nextSeq >= prevSeq) stored.set(key, bytes);
         putRequests.push(key);
         res.writeHead(204);
         res.end();
@@ -451,16 +454,17 @@ describe("RelayPool live push integration with pkarr-relay", () => {
     expect(1 - comboHttpReads / batchOnlyHttpReads).toBeGreaterThan(0.8);
   });
 
-  it("handles a mixed pool (1 push relay + 2 legacy 404/426 relays) with zero breaker strikes, live push, and safety-net fallback", async () => {
+  it("handles a mixed pool (1 push relay + 2 legacy 404/426 relays) with zero breaker strikes, live push, and per-relay poll coalescing", async () => {
     const legacy404 = await spawnLegacyRelay(404);
     const legacy426 = await spawnLegacyRelay(426);
-    const { url: pushUrl } = await spawnPushRelay();
+    const { url: pushUrl, relay: pushRelay } = await spawnPushRelay();
 
     let breakerTrips = 0;
     const pool = new RelayPool({
       relays: [legacy404.url, pushUrl, legacy426.url],
-      pushPollIntervalMs: 120,
-      freshReadMs: 20,
+      batch: false,
+      pushPollIntervalMs: 60_000,
+      freshReadMs: 25,
       requestsPerMinute: Infinity,
       breaker: { onTrip: () => { breakerTrips++; } },
       log: () => {},
@@ -487,6 +491,9 @@ describe("RelayPool live push integration with pkarr-relay", () => {
       pool.pushSupport(legacy426.url) === "unsupported",
     );
     expect(pool.pushSupport(pushUrl)).toBe("ws");
+    expect(pool.isPushedOn(pushUrl, target.pubKeyZ32)).toBe(true);
+    expect(pool.isPushedOn(legacy404.url, target.pubKeyZ32)).toBe(false);
+    expect(pool.isPushedOn(legacy426.url, target.pubKeyZ32)).toBe(false);
 
     // Zero circuit breaker strikes on any relay.
     expect(breakerTrips).toBe(0);
@@ -523,19 +530,23 @@ describe("RelayPool live push integration with pkarr-relay", () => {
     const legacyOnlyPayload = createRelayPayload(target, [{ label: "_v", value: "legacy-only-v2" }], newerTs);
     legacy426.stored.set(target.pubKeyZ32, legacyOnlyPayload);
 
-    // Within pushPollIntervalMs, resolve serves cached "mixed-v1" without hammering HTTP.
+    // Within freshReadMs (25 ms), resolve serves cached "mixed-v1" without hitting HTTP.
     expect((await pool.resolve(target.pubKeyZ32))?.records[0]?.value).toBe("mixed-v1");
+    expect(pushRelay.stats().gets).toBe(0);
 
-    // Once the safety-net slow poll window (120 ms) elapses, resolve rotates past pushUrl to legacy426 and picks up v2.
-    await new Promise((r) => setTimeout(r, 140));
-    const refreshed = await pool.resolve(target.pubKeyZ32);
+    // Once freshReadMs (25 ms) elapses (without waiting 60s pushPollIntervalMs!), resolve skips pushUrl (0 GETs)
+    // and reads non-push legacy426 at normal pace.
+    await new Promise((r) => setTimeout(r, 35));
+    const refreshed = await pool.resolve(target.pubKeyZ32, { background: true });
     expect(refreshed?.records[0]?.value).toBe("legacy-only-v2");
+    expect(pushRelay.stats().gets).toBe(0);
 
-    // Next safety-net cycle rotates to legacy404 and picks up v3 written only there.
+    // Next normal poll cycle rotates past pushUrl (still 0 GETs) to legacy404 and picks up v3 written only there.
     const newestTs = pool.nextTimestamp(target.pubKeyZ32) + 1_000n;
     legacy404.stored.set(target.pubKeyZ32, createRelayPayload(target, [{ label: "_v", value: "legacy-only-v3" }], newestTs));
-    await new Promise((r) => setTimeout(r, 140));
-    expect((await pool.resolve(target.pubKeyZ32))?.records[0]?.value).toBe("legacy-only-v3");
+    await new Promise((r) => setTimeout(r, 35));
+    expect((await pool.resolve(target.pubKeyZ32, { background: true }))?.records[0]?.value).toBe("legacy-only-v3");
+    expect(pushRelay.stats().gets).toBe(0);
   });
 
   it("falls back immediately to HTTP polling when the push WebSocket drops mid-session and resumes live push on reconnect", async () => {
@@ -725,12 +736,11 @@ describe("RelayPool live push integration with pkarr-relay", () => {
     expect(relay.stats().batchGets).toBe(0);
   });
 
-  it("keeps freshReadMs for signal, awaited, and resume reads on push-covered keys so fallback relays are checked immediately", async () => {
-    const legacy = await spawnLegacyRelay(404);
-    const { url: pushUrl } = await spawnPushRelay();
+  it("keeps freshReadMs for signal, awaited, and resume reads even on all-push pools", async () => {
+    const { url: pushUrl, relay: pushRelay } = await spawnPushRelay();
 
     const pool = new RelayPool({
-      relays: [pushUrl, legacy.url],
+      relays: [pushUrl],
       batch: false,
       freshReadMs: 25,
       pushPollIntervalMs: 60_000,
@@ -738,7 +748,7 @@ describe("RelayPool live push integration with pkarr-relay", () => {
       log: () => {},
     });
     const writer = new RelayPool({
-      relays: [pushUrl, legacy.url],
+      relays: [pushUrl],
       push: false,
       requestsPerMinute: Infinity,
       log: () => {},
@@ -758,25 +768,77 @@ describe("RelayPool live push integration with pkarr-relay", () => {
         initialPushes++;
       });
     }
-    await waitFor(() => cases.every((c) => pool.isPushed(c.id.pubKeyZ32)) && initialPushes === cases.length);
+    await waitFor(() => cases.every((c) => pool.isPushedOn(pushUrl, c.id.pubKeyZ32)) && initialPushes === cases.length);
 
-    // Consume initial pushed snapshots so pushedUnread is cleared and lastReadFrom points at pushUrl.
     for (const c of cases) {
       expect((await pool.resolve(c.id.pubKeyZ32))?.records[0]?.value).toBe(`${c.name}-v1`);
     }
-
-    // Peer's answer/offer reaches ONLY legacy relay (missed pushUrl) after freshReadMs (25 ms) has elapsed.
-    for (const c of cases) {
-      const ts = pool.nextTimestamp(c.id.pubKeyZ32) + 1_000n;
-      legacy.stored.set(c.id.pubKeyZ32, createRelayPayload(c.id, [{ label: "_v", value: `${c.name}-v2` }], ts));
-    }
     await new Promise((r) => setTimeout(r, 40));
 
+    // Background polls stay coalesced on the 60s push window (0 HTTP GETs).
     for (const c of cases) {
-      // Plain/background poll stays coalesced on the 60s push window (serves v1 without hitting HTTP).
       expect((await pool.resolve(c.id.pubKeyZ32, { background: true }))?.records[0]?.value).toBe(`${c.name}-v1`);
-      // Urgent signal / awaited / resume read uses freshReadMs and immediately reads v2 from the fallback relay.
-      expect((await pool.resolve(c.id.pubKeyZ32, c.flag))?.records[0]?.value).toBe(`${c.name}-v2`);
     }
+    expect(pushRelay.stats().gets).toBe(0);
+
+    // Urgent signal / awaited / resume reads bypass the 60s push window after freshReadMs and verify over HTTP.
+    for (const c of cases) {
+      expect((await pool.resolve(c.id.pubKeyZ32, c.flag))?.records[0]?.value).toBe(`${c.name}-v1`);
+    }
+    expect(pushRelay.stats().gets).toBe(cases.length);
+  });
+
+  it("delivers updates at normal poll pace when a peer writes only to a legacy relay in a mixed pool while sending 0 HTTP GETs to pushRelay", async () => {
+    const legacy = await spawnLegacyRelay(404);
+    const { url: pushUrl, relay: pushRelay } = await spawnPushRelay();
+
+    // Peer A has [pushUrl, legacy.url]; Peer B has ONLY [legacy.url] (asymmetric relay lists).
+    const poolA = new RelayPool({
+      relays: [pushUrl, legacy.url],
+      batch: false,
+      freshReadMs: 20,
+      pushPollIntervalMs: 60_000,
+      requestsPerMinute: Infinity,
+      log: () => {},
+    });
+    const poolB = new RelayPool({
+      relays: [legacy.url],
+      push: false,
+      requestsPerMinute: Infinity,
+      log: () => {},
+    });
+    cleanups.push(() => poolA.close(), () => poolB.close());
+
+    const bob = createIdentity();
+    poolA.subscribeKey(bob.pubKeyZ32, () => {});
+    await waitFor(() => poolA.isPushedOn(pushUrl, bob.pubKeyZ32) && poolA.pushSupport(legacy.url) === "unsupported");
+
+    // Seed initial state on pushUrl so pushUrl is marked push-fresh for 60s.
+    const seedWriter = new RelayPool({ relays: [pushUrl], push: false, requestsPerMinute: Infinity, log: () => {} });
+    cleanups.push(() => seedWriter.close());
+    let seedSeen = false;
+    poolA.subscribeKey(bob.pubKeyZ32, () => { seedSeen = true; });
+    await seedWriter.publish(bob, [{ label: "_v", value: "seed-0" }]);
+    await waitFor(() => seedSeen);
+    expect((await poolA.resolve(bob.pubKeyZ32, { background: true }))?.records[0]?.value).toBe("seed-0");
+    expect(pushRelay.stats().gets).toBe(0);
+
+    // Peer B now publishes 3 sequential updates ONLY to legacy.url (pushUrl never receives them).
+    for (const step of ["legacy-1", "legacy-2", "legacy-3"]) {
+      const ts = poolA.nextTimestamp(bob.pubKeyZ32) + 1_000n;
+      await poolB.publishPayload(bob.pubKeyZ32, createRelayPayload(bob, [{ label: "_v", value: step }], ts));
+      await new Promise((r) => setTimeout(r, 30));
+      const pkt = await poolA.resolve(bob.pubKeyZ32, { background: true });
+      expect(pkt?.records[0]?.value).toBe(step);
+      expect(pushRelay.stats().gets).toBe(0);
+    }
+    expect(legacy.getRequests.length).toBe(3);
+
+    // If legacy.url goes offline while pushUrl remains live-pushed, resolve() still succeeds cleanly without throwing.
+    await legacy.close();
+    await new Promise((r) => setTimeout(r, 30));
+    const afterLegacyDown = await poolA.resolve(bob.pubKeyZ32, { background: true }, false);
+    expect(afterLegacyDown?.records[0]?.value).toBe("legacy-3");
+    expect(pushRelay.stats().gets).toBe(0);
   });
 });
