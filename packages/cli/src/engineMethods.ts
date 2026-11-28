@@ -132,6 +132,7 @@ export const ENGINE_PARAMS: Readonly<Record<string, string>> = {
   lnurlResolve: "{ text, network? }",
   lnurlInvoice: "{ id, amount, comment?, network? }",
   checkPayment: "{ linkId, paymentId }",
+  loadWalletProviders: "",
   lightningSetSource: "{ providerId, values, network?, card? }",
   lightningClearSource: "{ network?, card? }?",
   lightningRetrySource: "{ network?, card? }?",

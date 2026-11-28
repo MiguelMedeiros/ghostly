@@ -297,6 +297,8 @@ export interface EngineApi {
   lnurlInvoice(params: { id: string; amount: number; comment?: string; network?:WalletNetwork }): { invoice: string; successAction?: LnurlSuccessAction; note: string };
   /** "I paid it from another wallet": the contact's app looks now. Only its wallet marks the request paid. */
   checkPayment(params: { linkId: string; paymentId: string }): void;
+  /** Loads the optional wallet provider descriptors so Wallet pickers list every built-in source. */
+  loadWalletProviders(): void;
   /** Makes a provider a network's Lightning source. `values`: its form; secret fields are sealed, never returned. */
   /** `card`: a Lightning card of the network (its id); absent, the network's default for receiving. */
   lightningSetSource(params: { providerId: string; values: Record<string, string>; network?:WalletNetwork; card?: string }): void;

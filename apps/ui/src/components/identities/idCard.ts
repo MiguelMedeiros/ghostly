@@ -1,6 +1,6 @@
 import type { IdentityTimelineEntry } from "@ghostly/core";
 import type { IdentityProofView, LinkView, PublicProfileView, ReceivedIdentityView } from "@ghostly/browser/shared/types";
-import { hasPublicProfile } from "@ghostly/browser/profiles/readers";
+import { hasPublicProfile } from "@ghostly/browser/profiles/proof";
 import type { ProfileLookup } from "../../hooks/usePublicProfileRequest";
 import type { Translate } from "../../contexts/I18nContext";
 import { providerIcon } from "./ProviderIcons";

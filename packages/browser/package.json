@@ -5,6 +5,7 @@
   "type": "module",
   "sideEffects": [
     "./src/engine/paymentAdapters/fedimintWorker.ts",
+    "./src/engine/paymentAdapters/providers/ids.ts",
     "./src/engine/paymentAdapters/providers/registry.ts",
     "./src/platform/apps.ts",
     "./src/proofs/registry.ts",

@@ -402,6 +402,8 @@ export interface WalletPlatform {
   lightningAddressInvoice(id: string, amount: number, comment?: string): Promise<{ invoice: string; successAction?: { tag: "message" | "url"; message?: string; description?: string; url?: string }; note: string }>;
   /** "I paid it from another wallet": the contact's app looks at its wallet now. Only that wallet marks the request paid. */
   checkPayment(peerPubKeyZ32: string, paymentId: string): Promise<void>;
+  /** Loads built-in optional wallet provider descriptors when the Wallet page opens. */
+  loadProviders?(): Promise<void>;
   /** Makes a provider this mode's Lightning source, with the values typed in its form. */
   lightningSetSource(providerId: string, values: Record<string, string>): Promise<void>;
   /** Back to the Cashu mints. */

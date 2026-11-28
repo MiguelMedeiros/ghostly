@@ -662,7 +662,7 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["Your server only offers full access to your account. Try again to approve that; Ghostly only deletes this one record.", `${BROWSER}/proofs/providers/atproto.ts`],
   ["This provider is not set up in this Ghostly build.", `${BROWSER}/proofs/providers/oidc.ts`],
   ["Enter at least one relay address (https://…)", `${BROWSER}/engine/node.ts`],
-  ["Enter at least one relay address (wss://…)", `${BROWSER}/nostr/relay.ts`],
+  ["Enter at least one relay address (wss://…)", `${BROWSER}/nostr/relays.ts`],
   ["Add a TURN server first", `${BROWSER}/engine/node.ts`],
   ["Hide my IP from contacts needs a TURN server. Turn it off first", `${BROWSER}/engine/node.ts`],
   ["A contact's app does not open in the browser extension while Hide my IP from contacts is on", "apps/extension/src/background.ts"],
@@ -671,7 +671,7 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["Use an https:// relay address: http://relay.example.org/", `${BROWSER}/platform/irohWeb.ts`, "Use an https:// relay address: ${value}"],
   ["Use an https:// relay address: http://push.example.org/", `${BROWSER}/shared/pushRelay.ts`, "Use an https:// relay address: ${url}"],
   ["Not a relay address: https://relay.example.org/?key=1", `${BROWSER}/platform/irohWeb.ts`, "Not a relay address: ${value}"],
-  ["Not a relay address: ftp//x", `${BROWSER}/nostr/relay.ts`, "Not a relay address: ${value.slice(0, 40)}"],
+  ["Not a relay address: ftp//x", `${BROWSER}/nostr/relays.ts`, "Not a relay address: ${value.slice(0, 40)}"],
   ["Use an https:// relay address: wss://relay.example.org", `${CORE}/relay.ts`, "`Use an https:// relay address: ${line}`"],
   ["Not a relay address: not a url", `${CORE}/relay.ts`, "`Not a relay address: ${line}`"],
   // What Settings, Network refuses before Save, and the engine on it (agents#2373).

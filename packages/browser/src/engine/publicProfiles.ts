@@ -1,7 +1,8 @@
 import { STORES, store, transact, wrap } from "../shared/idb";
 import { boundedIdentityFetch } from "../proofs/verify";
 import type { IdentityFetch } from "../proofs/contract";
-import { fixedHostsFetch, PUBLIC_PROFILE_READERS, type PublicProfileData, type PublicProfileReader } from "../profiles/readers";
+import { hasPublicProfile } from "../profiles/proof";
+import type { PublicProfileData, PublicProfileReader } from "../profiles/readers";
 import type { PublicProfileView } from "../shared/types";
 
 /** An identity with a current, verified proof: the person's own, or one a contact shared and this app verified. */
@@ -63,7 +64,10 @@ const keyOf = (s: ProfileSubject) => `${s.provider}\n${s.subject}`;
  */
 export function profileFetch(host: { relayOnly?(): boolean; own?(): ProfileSubject[] }, s: ProfileSubject, fetch: IdentityFetch): IdentityFetch {
   if (!host.relayOnly?.() || host.own?.().some(o => o.provider === s.provider && o.subject === s.subject)) return fetch;
-  return fixedHostsFetch(fetch);
+  return async (url, options) => {
+    const { fixedHostsFetch } = await import("../profiles/readers");
+    return fixedHostsFetch(fetch)(url, options);
+  };
 }
 
 /**
@@ -82,13 +86,26 @@ export class PublicProfiles {
   /** The engine stopped ("Clear all data" empties the stores next): an answer still on its way writes nothing. */
   private stopped = false;
   private readonly fetch: IdentityFetch;
+  private loadedReaders?: Readonly<Record<string, PublicProfileReader>>;
 
   constructor(private host: PublicProfileHost) {
     this.fetch = host.fetch ?? boundedIdentityFetch({ online: host.online });
   }
 
   private get now() { return Math.floor((this.host.now?.() ?? Date.now()) / 1000); }
-  private get readers() { return this.host.readers ?? PUBLIC_PROFILE_READERS; }
+  private hasReader(provider: string): boolean {
+    return this.host.readers ? Object.prototype.hasOwnProperty.call(this.host.readers, provider) : hasPublicProfile(provider);
+  }
+  private loadedReader(provider: string): PublicProfileReader | undefined {
+    const readers = this.host.readers ?? this.loadedReaders;
+    return readers && Object.prototype.hasOwnProperty.call(readers, provider) ? readers[provider] : undefined;
+  }
+  private async readerFor(provider: string): Promise<PublicProfileReader | undefined> {
+    const existing = this.loadedReader(provider);
+    if (existing || this.host.readers || !hasPublicProfile(provider)) return existing;
+    this.loadedReaders ??= (await import("../profiles/readers")).PUBLIC_PROFILE_READERS;
+    return this.loadedReaders[provider];
+  }
 
   async load(): Promise<void> {
     const settings = await store(STORES.settings, "readonly");
@@ -118,7 +135,7 @@ export class PublicProfiles {
 
   /** What a card shows for this identity; undefined with the setting off, for a provider without profiles, or never asked. */
   view(s: ProfileSubject): PublicProfileView | undefined {
-    if (!this.host.enabled() || !this.readers[s.provider]) return undefined;
+    if (!this.host.enabled() || !this.hasReader(s.provider)) return undefined;
     const key = keyOf(s);
     const c = this.cache[key];
     const loading = this.inflight.has(key);
@@ -136,8 +153,7 @@ export class PublicProfiles {
    * five-minute minimum). Quietly does nothing for an identity that is not eligible, with the setting off or offline.
    */
   async request(s: ProfileSubject & { force?: boolean }): Promise<void> {
-    const reader = this.readers[s.provider];
-    if (!reader || !this.host.enabled() || !this.host.online() || !this.isEligible(s)) return;
+    if (!this.hasReader(s.provider) || !this.host.enabled() || !this.host.online() || !this.isEligible(s)) return;
     const key = keyOf(s);
     const existing = this.inflight.get(key);
     if (existing) return existing;
@@ -145,16 +161,18 @@ export class PublicProfiles {
     const age = c ? this.now - c.checkedAt : Infinity;
     const fresh = c && c.v === READERS_VERSION && this.now - c.fetchedAt < PROFILE_REFRESH_SECONDS && c.found && !this.errors.has(key);
     if (age < PROFILE_RETRY_SECONDS || (fresh && !s.force)) return;
-    const task = this.ask(s, reader).finally(() => { this.inflight.delete(key); this.host.emit(); });
+    const task = this.ask(s).finally(() => { this.inflight.delete(key); this.host.emit(); });
     this.inflight.set(key, task);
     this.host.emit();
     return task;
   }
 
-  private async ask(s: ProfileSubject, reader: PublicProfileReader): Promise<void> {
+  private async ask(s: ProfileSubject): Promise<void> {
     const key = keyOf(s);
     const checkedAt = this.now;
     try {
+      const reader = this.loadedReader(s.provider) ?? await this.readerFor(s.provider);
+      if (!reader) return;
       const data = await reader.read(s.subject, {
         fetch: profileFetch(this.host, s, this.fetch), signal: AbortSignal.timeout(20_000), relays: this.host.nostrRelays(),
         makeSocket: this.host.makeSocket, avatarFetch: this.host.avatarFetch,

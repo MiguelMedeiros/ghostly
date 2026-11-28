@@ -16,10 +16,11 @@ import { AskBackoff } from "./askBackoff";
 import type { CashuPrepared } from "./wallet";
 import { CASHU_CARD, LightningCards } from "./paymentAdapters/providers/lightningCards";
 import { BitcoinService, type BitcoinPrepared } from "./paymentAdapters/providers/bitcoinService";
-import { CASHU_MINT_SOURCE } from "./paymentAdapters/providers/cashuMint";
-import { BREEZ_SOURCE } from "./paymentAdapters/providers/breezProvider";
-import { defaultRegistry, type ProviderRegistry } from "./paymentAdapters/providers/registry";
-import { onAdaptersChanged } from "../plugins/registry";
+import { cashuMint } from "./paymentAdapters/providers/cashuMint";
+import { BREEZ_SOURCE, CASHU_MINT_SOURCE, normalizePhrase } from "./paymentAdapters/providers/ids";
+import { hasSavedCustomProviders, loadedProviderRegistry, loadProviderRegistry } from "./paymentAdapters/providers/load";
+import type { ProviderRegistry } from "./paymentAdapters/providers/registry";
+import { onAdaptersChanged, registeredLightningProviders, registeredOnchainProviders } from "../plugins/registry";
 import type { ProviderHost, ProviderPlatform } from "./paymentAdapters/providers/types";
 import type { EngineApi } from "../shared/rpc";
 import { APPS_ENABLED, EXTERNAL_IDENTITIES_ENABLED, testBuild, testSwitch } from '../shared/features';
@@ -35,14 +36,14 @@ import { setPkarrRelaySource } from '../proofs/pkarrRelays';
 import { ProfileDid } from './did';
 import { ContactLinks } from './contactLinks';
 import { ContactAsks } from './contactAsks';
-import { NostrSocial, effectiveNostrSettings } from './nostrSocial';
+import { effectiveNostrSettings, lazyNostrSocial } from './lazyNostrSocial';
 import { PublicProfiles, type ProfileSubject } from './publicProfiles';
 import { boundedIdentityFetch } from '../proofs/verify';
 import { PublicActivity } from './publicActivity';
-import { normalizeNostrRelays } from '../nostr/relay';
+import { normalizeNostrRelays } from '../nostr/relays';
 import type { NostrDraft, NostrDraftRequest, NostrLookupRequest, NostrLookupResult, NostrNoteView, NostrPublishResult } from '../nostr/types';
 import { readPubkyProof } from '../proofs/storage';
-import { lookupPublicProfile, currentProfileProof, PROFILE_RETRY, PROFILE_TTL, type ProfileChoice } from '../profiles/public';
+import { currentProfileProof, PROFILE_RETRY, PROFILE_TTL, type ProfileChoice } from '../profiles/proof';
 import { APPS_CAPABILITY, BUTTON_ID, BUTTONS_CAPABILITY, EDIT_CAPABILITY, STATUS_CARD_CAPABILITY, UPGRADE_CAPABILITY, MAX_EDITS_PER_MESSAGE, STATUS_CARD_LIMITS, checkStatusCard, forwardedAgain, readForwarded, statusCardText, withRequestOptions, type StatusCard, type WireEdit } from "@ghostly/core";
 import { FORWARD_MESSAGES, FORWARD_MESSAGE_GONE, FORWARD_TARGETS, copyForForward, forwardError, forwardKind, type ForwardResult } from "./forwards";
 import { STATUS_IDLE_AFTER_MS, liveStatus, personStatus, type PersonStatus, type Presence, type StatusState } from "@ghostly/core";
@@ -150,7 +151,6 @@ import { PushRelayRefusal, postPush, profileWakeAfter, profileWakeOnRemoval, wak
 import { MAX_ALLOWED_TOKENS, forkTimes } from "../devices/state";
 import { awayFrom, setAwayWallets, setSingleWriterGate, refuseAway } from "./paymentAdapters/away";
 import { breezDatabaseInUse } from "./paymentAdapters/providers/breezDatabases";
-import { normalizePhrase } from "./paymentAdapters/providers/recoveryPhrase";
 import { journaledPayment, lightningPaying } from "./paymentAdapters/providers/lightningService";
 import { COUNTER_RAISE_KEY, GROUP_ADMIN_OFF_KEY, PENDING_RAISE_KEY, applyCounterRaise, isCounterRaise, isGroupAdminOff, isPendingRaise, type PendingRaise } from "../devices/raise";
 import { FILE_BYTES_STEP, blobDigest, fileBytes, fileBytesOf } from "../shared/fileBytes";
@@ -1382,7 +1382,30 @@ export class GhostlyNode implements EngineImplementation {
     return request?.kind === "request" && request.direction === "out" && request.state !== "pending";
   }
   private registry?: ProviderRegistry;
-  private providers() { return this.registry ??= this.options.providers ?? defaultRegistry(); }
+  private providers(): ProviderRegistry {
+    if (this.registry) return this.registry;
+    if (this.options.providers) return this.registry = this.options.providers;
+    const loaded = loadedProviderRegistry();
+    if (loaded) return this.registry = loaded;
+    return {
+      get lightning() { return [cashuMint, ...registeredLightningProviders()]; },
+      get onchain() { return [...registeredOnchainProviders()]; },
+    };
+  }
+  private async ensureProviders(): Promise<ProviderRegistry> {
+    if (this.registry) return this.registry;
+    if (this.options.providers) return this.registry = this.options.providers;
+    this.registry = await loadProviderRegistry();
+    for (const network of WALLET_NETWORKS) {
+      this.lightnings[network].refreshOffered();
+      this.bitcoins[network].refreshOffered();
+    }
+    return this.registry;
+  }
+  async loadWalletProviders(): Promise<void> {
+    await this.ensureProviders();
+    await this.refreshWallet();
+  }
   /** A plugin registered or left after start: the pickers show the new list. */
   private stopWatchingAdapters?: () => void;
   /** Read when a source connects, once the constructor has run. */
@@ -1726,7 +1749,7 @@ export class GhostlyNode implements EngineImplementation {
   });
 
   /** The Nostr social layer (profile, follows, notes, publication) on top of verified Nostr proofs. */
-  private readonly nostrSocial = new NostrSocial({
+  private readonly nostrSocial = lazyNostrSocial({
     settings: () => this.settings.nostr,
     online: () => this.networkOn,
     emit: () => this.emitState(),
@@ -2811,6 +2834,7 @@ export class GhostlyNode implements EngineImplementation {
     if (migrated.moved.length || migrated.unreadable.length) console.info("[wallet] wallets moved to their network's key:", migrated.moved.map((m) => m.key).join(", ") || "none", migrated.unreadable.length ? `; left as they were: ${migrated.unreadable.join(", ")}` : "");
     this.walletsOpening = true;
     try {
+      if (!this.options.providers && await hasSavedCustomProviders()) await this.ensureProviders();
       for (const network of WALLET_NETWORKS) {
         await this.arkWallets[network].start();
         await this.barkWallets[network].start();
@@ -3640,6 +3664,7 @@ export class GhostlyNode implements EngineImplementation {
       const {adapter,externalKey:key}=proof.challenge;
       const old=live.stored.publicProfiles?.find(p=>p.adapter===adapter && p.key===key);
       if(old && Date.now()-(old.checkedAt ?? old.fetchedAt) < (!force && (old.name || old.avatar) ? PROFILE_TTL : PROFILE_RETRY))continue;
+      const { lookupPublicProfile } = await import('../profiles/public');
       const result=await lookupPublicProfile(adapter,key);
       if(this.links.get(linkId)!==live || live.stored.profileChoice==='ghostly' || !(live.stored.peerProofs?.remote ?? []).some(r=>r.challenge.adapter===adapter && r.challenge.externalKey===key && currentProfileProof(r,live.stored.pairedPeerKey,audience)))continue;
       // Keep a successful local copy during outages; never replace it with a miss.
@@ -7205,6 +7230,7 @@ export class GhostlyNode implements EngineImplementation {
     if (network !== "mainnet" && network !== "testnet") throw new Error("Choose Mainnet or Testnet");
     // A wallet at home on another device is neither made again nor joined to here.
     if (type !== "lightning" && type !== "cashu") refuseAway(`${type}:${network}`, WALLET_NAMES[type]);
+    if (type === "lightning" || type === "bitcoin") await this.ensureProviders();
     await this.refreshWallet();
     const offer = this.walletView.offers?.find((o) => o.type === type && o.network === network);
     if (offer && !offer.available) throw new Error(offer.reason ?? "This wallet cannot be made here");
@@ -7590,6 +7616,7 @@ export class GhostlyNode implements EngineImplementation {
    * that very wallet, or a new one, becomes the default for receiving.
    */
   async lightningSetSource({ providerId, values, network, card }: { providerId: string; values: Record<string, string>; network?: WalletNetwork; card?: string }) {
+    if (providerId !== CASHU_MINT_SOURCE) await this.ensureProviders();
     const cards = this.lightnings[this.net(network)];
     if (providerId === BREEZ_SOURCE) await this.refuseAwayBreez(this.net(network), values?.mnemonic);
     const target = await this.lightningCard(this.net(network), card, card === undefined);
@@ -7620,8 +7647,8 @@ export class GhostlyNode implements EngineImplementation {
     if (cards.has(CASHU_CARD) && this.networkMints(network).length) await cards.setReceive(CASHU_CARD);
     await this.refreshWallet();
   }
-  async lightningRetrySource(params?: { network?: WalletNetwork; card?: string }) { await (await this.lightningCard(this.net(params?.network), params?.card)).sources.retryNow(); await this.refreshWallet(); }
-  async lightningReconfigureSource({ values, network, card }: { values: Record<string, string>; network?: WalletNetwork; card?: string }) { await (await this.lightningCard(this.net(network), card)).sources.reconfigure(values); await this.refreshWallet(); }
+  async lightningRetrySource(params?: { network?: WalletNetwork; card?: string }) { await this.ensureProviders(); await (await this.lightningCard(this.net(params?.network), params?.card)).sources.retryNow(); await this.refreshWallet(); }
+  async lightningReconfigureSource({ values, network, card }: { values: Record<string, string>; network?: WalletNetwork; card?: string }) { await this.ensureProviders(); await (await this.lightningCard(this.net(network), card)).sources.reconfigure(values); await this.refreshWallet(); }
   async lightningRefresh(params?: { network?: WalletNetwork; card?: string }) { const lightning = await this.lightningCard(this.net(params?.network), params?.card); await lightning.sources.refresh(); await lightning.reconcile(); }
   /** Makes a card its network's default for receiving: chat requests and Receive use it unless another is picked. */
   async lightningSetReceive({ network, card }: { network: WalletNetwork; card: string }) {
@@ -7638,10 +7665,10 @@ export class GhostlyNode implements EngineImplementation {
   private refuseAwayBitcoin(network: WalletNetwork): void {
     refuseAway(`bitcoin:${network}`, WALLET_NAMES.bitcoin);
   }
-  async bitcoinSetSource({ providerId, values, network }: { providerId: string; values: Record<string, string>; network?: WalletNetwork }) { this.refuseAwayBitcoin(this.net(network)); await this.bitcoins[this.net(network)].sources.set(providerId, values); await this.refreshWallet(); }
+  async bitcoinSetSource({ providerId, values, network }: { providerId: string; values: Record<string, string>; network?: WalletNetwork }) { this.refuseAwayBitcoin(this.net(network)); await this.ensureProviders(); await this.bitcoins[this.net(network)].sources.set(providerId, values); await this.refreshWallet(); }
   async bitcoinClearSource(params?: { network?: WalletNetwork }) { this.refuseAwayBitcoin(this.net(params?.network)); await this.bitcoins[this.net(params?.network)].sources.clear(); await this.refreshWallet(); }
-  async bitcoinRetrySource(params?: { network?: WalletNetwork }) { this.refuseAwayBitcoin(this.net(params?.network)); await this.bitcoins[this.net(params?.network)].sources.retryNow(); await this.refreshWallet(); }
-  async bitcoinReconfigureSource({ values, network }: { values: Record<string, string>; network?: WalletNetwork }) { this.refuseAwayBitcoin(this.net(network)); await this.bitcoins[this.net(network)].sources.reconfigure(values); await this.refreshWallet(); }
+  async bitcoinRetrySource(params?: { network?: WalletNetwork }) { this.refuseAwayBitcoin(this.net(params?.network)); await this.ensureProviders(); await this.bitcoins[this.net(params?.network)].sources.retryNow(); await this.refreshWallet(); }
+  async bitcoinReconfigureSource({ values, network }: { values: Record<string, string>; network?: WalletNetwork }) { this.refuseAwayBitcoin(this.net(network)); await this.ensureProviders(); await this.bitcoins[this.net(network)].sources.reconfigure(values); await this.refreshWallet(); }
   async bitcoinReceiveAddress(params?: { network?: WalletNetwork }) { const address = await this.bitcoins[this.net(params?.network)].receiveAddress(); await this.refreshWallet(); return address; }
   bitcoinRefresh(params?: { network?: WalletNetwork }) { return this.bitcoins[this.net(params?.network)].sources.refresh(); }
 

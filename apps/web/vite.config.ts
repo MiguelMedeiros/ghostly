@@ -83,6 +83,7 @@ export default defineConfig({
       // downloaded again, at every deploy of the app's own code (tools/scripts/check-web-first-load.mjs).
       output: { codeSplitting: { groups: [
         { name: "popup", test: /\/proofs\/oidc\/popup\.ts$|modulepreload-polyfill/, priority: 3 },
+        { name: "pubkyProof", test: /\/proofs\/pubky\.ts$/, priority: 3, includeDependenciesRecursively: false },
         { name: "vendor", tags: ["$initial"], test: /\/node_modules\/|^\0rolldown\/|^\0vite\/preload-helper/, priority: 2 },
         { name: "main", tags: ["$initial"], test: (id: string) => !/oidc-callback\.html|\/oidcCallback\.ts$/.test(id), priority: 1 },
       ] } },
