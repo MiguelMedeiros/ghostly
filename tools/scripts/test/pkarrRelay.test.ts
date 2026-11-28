@@ -1,5 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { connect, type Socket } from "node:net";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
@@ -109,6 +112,108 @@ async function openWs(url: string, headers: Record<string, string> = {}) {
     });
   };
   return { ws, nextMessage };
+}
+
+/** About 930 B signed records (RELAY_PAYLOAD_MAX_BYTES is 1072): an SSE update frame for one is about 1.5 KB. */
+const LARGE_RECORD_VALUE = "r".repeat(800);
+/** Per-IP byte budgets roomy enough to seed and subscribe to 256 large records from one test address. */
+const ROOMY_BYTE_BUDGET = { bytesPerSecondPerIp: 64 * 1024 * 1024, burstBytesPerIp: 64 * 1024 * 1024 };
+/** About 3 MB of update frames: more than loopback socket buffers hold (about 0.9 MB on macOS), so a client that stops reading really holds the snapshot up. */
+const BIG_SNAPSHOT_KEYS = 2048;
+const BIG_SNAPSHOT_LIMITS = { ...ROOMY_BYTE_BUDGET, maxKeysPerConnection: BIG_SNAPSHOT_KEYS, maxKeysPerIp: 2 * BIG_SNAPSHOT_KEYS };
+
+/** A masked client text frame (RFC 6455 section 5.2) for a raw socket that writes but never reads. */
+function clientTextFrame(text: string) {
+  const payload = Buffer.from(text, "utf8");
+  if (payload.length >= 65_536) throw new Error("clientTextFrame: payload too large");
+  const header = payload.length < 126
+    ? Buffer.from([0x81, 0x80 | payload.length])
+    : Buffer.from([0x81, 0x80 | 126, payload.length >> 8, payload.length & 0xff]);
+  const mask = randomBytes(4);
+  const masked = Buffer.alloc(payload.length);
+  for (let i = 0; i < payload.length; i++) masked[i] = payload[i] ^ mask[i % 4];
+  return Buffer.concat([header, mask, masked]);
+}
+
+/** Stores `count` large records on the relay with Batch PUT (64 keys per request) and returns them in order. */
+async function seedLargeRecords(base: string, count: number) {
+  const packets = Array.from({ length: count }, () => makePacket(createIdentity(), LARGE_RECORD_VALUE));
+  expect(packets[0].payload.length).toBeGreaterThan(900);
+  for (let i = 0; i < packets.length; i += 64) {
+    const slice = packets.slice(i, i + 64);
+    const res = await fetch(`${base}/batch`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ packets: Object.fromEntries(slice.map((p) => [p.key, p.payload.toString("base64")])) }),
+    });
+    expect(res.status).toBe(200);
+    const { results } = await res.json() as { results: Record<string, { status: string }> };
+    expect(Object.values(results).every((r) => r.status === "ok")).toBe(true);
+  }
+  return packets;
+}
+
+type PushUpdate = { key: string; seq: string; packet: string };
+
+/** Reads SSE `update` events until `done(updates)` holds; rejects when the stream ends or `timeoutMs` passes. */
+async function readSseUpdates(res: Response, done: (updates: PushUpdate[]) => boolean, timeoutMs = 15_000) {
+  const reader = res.body!.getReader();
+  const decoder = new TextDecoder();
+  const updates: PushUpdate[] = [];
+  let buffer = "";
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, fail) => {
+    timer = setTimeout(() => fail(new Error(`Timed out after ${updates.length} SSE updates`)), timeoutMs);
+  });
+  try {
+    while (!done(updates)) {
+      const { done: ended, value } = await Promise.race([reader.read(), timeout]);
+      if (ended) throw new Error(`SSE stream closed after ${updates.length} updates`);
+      buffer += decoder.decode(value, { stream: true });
+      let end: number;
+      while ((end = buffer.indexOf("\n\n")) !== -1) {
+        const event = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        const data = event.split("\n").find((line) => line.startsWith("data: "));
+        if (event.startsWith("event: update\n") && data) updates.push(JSON.parse(data.slice(6)) as PushUpdate);
+      }
+    }
+    return updates;
+  } finally {
+    clearTimeout(timer);
+    await reader.cancel().catch(() => {});
+  }
+}
+
+/** Collects WebSocket `update` messages until there are `count`; rejects when the socket closes first. */
+async function readWsUpdates(client: Awaited<ReturnType<typeof openWs>>, count: number, timeoutMs = 15_000) {
+  const closed = new Promise<never>((_, fail) => {
+    client.ws.once("close", (code, reason) => fail(new Error(`WebSocket closed (${code} ${reason.toString("utf8")})`)));
+  });
+  closed.catch(() => {});
+  const updates: PushUpdate[] = [];
+  while (updates.length < count) {
+    const msg = await Promise.race([client.nextMessage(timeoutMs), closed]);
+    if (msg.op === "update") updates.push(msg as unknown as PushUpdate);
+  }
+  return updates;
+}
+
+/** Opens a raw TCP connection that sends `request` and then never reads a byte of the answer. */
+async function neverReadingClient(port: number, request: string) {
+  const socket = connect(port, "127.0.0.1");
+  await once(socket, "connect");
+  socket.on("error", () => {});
+  socket.write(request);
+  return socket;
+}
+
+async function waitFor(check: () => boolean, timeoutMs: number, what: string) {
+  const start = Date.now();
+  while (!check()) {
+    if (Date.now() - start > timeoutMs) throw new Error(`Timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 25));
+  }
 }
 
 describe("Pkarr relay validation helpers (infra/services/pkarr-relay)", () => {
@@ -789,6 +894,131 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
     expect(r3.headers.get("retry-after")).toBe("1");
     expect(failHits).toBe(1);
   });
+
+  it("writes a full 256-key snapshot of ~1 KB records over SSE without dropping the subscriber", async () => {
+    const relay = await boot({ limits: ROOMY_BYTE_BUDGET });
+    const base = `http://127.0.0.1:${relay.port}`;
+    const packets = await seedLargeRecords(base, DEFAULT_LIMITS.maxKeysPerConnection);
+    const keys = packets.map((p) => p.key);
+
+    // About 390 KB of update frames, past wsQueuedBytes (256 KiB), all arrive on the first connection.
+    const controller = new AbortController();
+    closers.push(async () => controller.abort());
+    const res = await fetch(`${base}/subscribe?keys=${keys.join(",")}`, { signal: controller.signal });
+    expect(res.status).toBe(200);
+    const sse = await readSseUpdates(res, (updates) => updates.length >= keys.length);
+    expect(sse).toHaveLength(keys.length);
+    expect(new Map(sse.map((u) => [u.key, u.seq]))).toEqual(new Map(packets.map((p) => [p.key, p.seq.toString()])));
+    expect(relay.stats().refused).toBe(0);
+  }, 30_000);
+
+  it("writes a full 256-key snapshot of ~1 KB records over WebSocket without dropping the subscriber", async () => {
+    const relay = await boot({ limits: ROOMY_BYTE_BUDGET });
+    const base = `http://127.0.0.1:${relay.port}`;
+    const packets = await seedLargeRecords(base, DEFAULT_LIMITS.maxKeysPerConnection);
+    const keys = packets.map((p) => p.key);
+
+    const client = await openWs(`ws://127.0.0.1:${relay.port}/subscribe`);
+    closers.push(async () => client.ws.close());
+    client.ws.send(JSON.stringify({ op: "subscribe", keys }));
+    expect(await client.nextMessage()).toMatchObject({ op: "subscribed", count: keys.length });
+    const updates = await readWsUpdates(client, keys.length);
+    expect(new Map(updates.map((u) => [u.key, u.seq]))).toEqual(new Map(packets.map((p) => [p.key, p.seq.toString()])));
+    // The socket stays subscribed and usable afterwards.
+    client.ws.send(JSON.stringify({ op: "ping" }));
+    expect(await client.nextMessage()).toEqual({ op: "pong" });
+    expect(relay.stats().subscribers).toBe(1);
+    expect(relay.stats().refused).toBe(0);
+  }, 30_000);
+
+  it("never lets a snapshot frame overtake a live update for its key while a large snapshot is being written", async () => {
+    const relay = await boot({ limits: BIG_SNAPSHOT_LIMITS });
+    const base = `http://127.0.0.1:${relay.port}`;
+    const packets = await seedLargeRecords(base, BIG_SNAPSHOT_KEYS);
+    const keys = packets.map((p) => p.key);
+
+    const client = await openWs(`ws://127.0.0.1:${relay.port}/subscribe`);
+    closers.push(async () => client.ws.close());
+    // Stop reading: the relay writes what the loopback buffers take (well under the 3 MB snapshot) and waits.
+    const socket = (client.ws as unknown as { _socket: Socket })._socket;
+    socket.pause();
+    for (let i = 0; i < keys.length; i += 512) client.ws.send(JSON.stringify({ op: "subscribe", keys: keys.slice(i, i + 512) }));
+    await waitFor(() => relay.stats().subscribedKeys === keys.length, 5_000, "the subscription");
+    await new Promise((r) => setTimeout(r, 100));
+    const sentWhilePaused = relay.stats().pushEventsSent;
+
+    // Newer records for the first key (its snapshot frame is already out) and the last one (still queued).
+    const first = packets[0];
+    const last = packets.at(-1)!;
+    const newer = [first, last].map((p) => makePacket(p.identity, "newer", p.seq + 1_000n));
+    const put = await fetch(`${base}/batch`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ packets: Object.fromEntries(newer.map((p) => [p.key, p.payload.toString("base64")])) }),
+    });
+    expect(put.status).toBe(200);
+    socket.resume();
+
+    // Every key once from the snapshot, plus the newer record of the first key; the last key only once, newer.
+    const updates = await readWsUpdates(client, keys.length + 1);
+    // The snapshot was still being written (held up by the paused reader) when both updates arrived.
+    expect(sentWhilePaused).toBeLessThan(keys.length);
+    const seqsByKey = new Map<string, bigint[]>();
+    for (const u of updates) seqsByKey.set(u.key, [...(seqsByKey.get(u.key) ?? []), BigInt(u.seq)]);
+    expect(seqsByKey.size).toBe(keys.length);
+    expect(seqsByKey.get(first.key)).toEqual([first.seq, newer[0].seq]);
+    expect(seqsByKey.get(last.key)).toEqual([newer[1].seq]);
+    for (const p of packets.slice(1, -1)) expect(seqsByKey.get(p.key)).toEqual([p.seq]);
+    client.ws.send(JSON.stringify({ op: "ping" }));
+    expect(await client.nextMessage()).toEqual({ op: "pong" });
+    expect(relay.stats().refused).toBe(0);
+  }, 60_000);
+
+  it("drops a subscriber that never reads its snapshot after a ping interval without progress, and stops on disconnect", async () => {
+    const relay = await boot({ limits: { ...BIG_SNAPSHOT_LIMITS, pingMs: 100 } });
+    const base = `http://127.0.0.1:${relay.port}`;
+    const packets = await seedLargeRecords(base, BIG_SNAPSHOT_KEYS);
+    const keys = packets.map((p) => p.key);
+
+    // A raw WebSocket client that subscribes to about 3 MB of records and never reads a byte.
+    const raw = await neverReadingClient(relay.port, [
+      "GET /subscribe HTTP/1.1",
+      "Host: 127.0.0.1",
+      "Upgrade: websocket",
+      "Connection: Upgrade",
+      `Sec-WebSocket-Key: ${randomBytes(16).toString("base64")}`,
+      "Sec-WebSocket-Version: 13",
+      "",
+      "",
+    ].join("\r\n"));
+    closers.push(async () => { raw.destroy(); });
+    for (let i = 0; i < keys.length; i += 512) raw.write(clientTextFrame(JSON.stringify({ op: "subscribe", keys: keys.slice(i, i + 512) })));
+    // It keeps sending pings, which count as signs of life, so only the snapshot stall check can drop it.
+    const keepAlive = setInterval(() => { if (!raw.destroyed) raw.write(clientTextFrame(JSON.stringify({ op: "ping" }))); }, 30);
+    closers.push(async () => clearInterval(keepAlive));
+    await waitFor(() => relay.stats().subscribedKeys === keys.length, 5_000, "the never-reading subscription");
+    await waitFor(() => relay.stats().subscribers === 0, 5_000, "the never-reading subscriber to be dropped");
+    clearInterval(keepAlive);
+    expect(relay.stats().refused).toBe(1);
+    expect(relay.stats().pushEventsSent).toBeLessThan(keys.length);
+    expect(relay.stats().subscribedKeys).toBe(0);
+
+    // A client that goes away in the middle of its snapshot: the relay stops writing and keeps serving.
+    const client = await openWs(`ws://127.0.0.1:${relay.port}/subscribe`);
+    const socket = (client.ws as unknown as { _socket: Socket })._socket;
+    socket.pause();
+    for (let i = 0; i < keys.length; i += 512) client.ws.send(JSON.stringify({ op: "subscribe", keys: keys.slice(i, i + 512) }));
+    await waitFor(() => relay.stats().subscribedKeys === keys.length, 5_000, "the second subscription");
+    const sentBeforeClose = relay.stats().pushEventsSent;
+    client.ws.terminate();
+    await waitFor(() => relay.stats().subscribers === 0, 5_000, "the closed subscriber to be removed");
+    const sentAtClose = relay.stats().pushEventsSent;
+    await new Promise((r) => setTimeout(r, 300));
+    expect(sentAtClose - sentBeforeClose).toBeLessThan(keys.length);
+    expect(relay.stats().pushEventsSent).toBe(sentAtClose);
+    expect(relay.stats().subscribedKeys).toBe(0);
+    expect((await fetch(`${base}/healthz`)).status).toBe(200);
+  }, 60_000);
 
   it("parses settings, flags typos, formats listenProblem, and shuts down server.mjs cleanly on SIGTERM", async () => {
     expect(readSettings({})).toEqual({
