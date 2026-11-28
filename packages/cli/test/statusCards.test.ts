@@ -641,6 +641,8 @@ describe("routines", () => {
     // Unix seconds are refused with the milliseconds they mean: they were a card dated January 1970.
     expect(() => params("routine send", ["g1", "--name", "Backup", "--schedule", "every hour", "--next", "1791849403"])).toThrow(expect.objectContaining({ code: "usage", message: "--next takes milliseconds, not seconds: 1791849403000" }));
     expect(params("routine update", ["g1", "nightly", "--next", "1791849403000"])).toMatchObject({ card: { nextRunAt: 1791849403000 } });
+    // So were a year alone and a date without its dashes.
+    for (const next of ["2027", "20261225"]) expect(() => params("routine update", ["g1", "nightly", "--next", next])).toThrow(expect.objectContaining({ code: "usage", message: expect.stringMatching(new RegExp(`^--next takes a time in milliseconds or a date: .*, not "${next}"$`)) }));
     expect(() => params("routine send", ["g1"])).toThrow(expect.objectContaining({ code: "usage", message: expect.stringMatching(/^--name and --schedule are needed/) }));
     expect(() => params("routine send", ["g1", "--name", "Nightly"])).toThrow(expect.objectContaining({ code: "usage", message: expect.stringMatching(/^--schedule is needed/) }));
   });

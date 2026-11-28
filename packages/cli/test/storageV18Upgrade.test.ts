@@ -81,14 +81,15 @@ describe("CLI persistent IndexedDB upgrade to DB_VERSION 18", () => {
     await first.close();
     opened.length = 0;
 
-    // 2. Reopen persistent storage and let @ghostly/browser upgrade "ghostly" from v17 to DB_VERSION (18).
+    // 2. Reopen persistent storage and let @ghostly/browser upgrade "ghostly" from v17 to DB_VERSION (18 or later).
     const second = await openPersistentIndexedDb(dir);
     opened.push(second);
     vi.resetModules();
     const idb = await import("@ghostly/browser/shared/idb");
     const { idbStoragePort } = await import("@ghostly/browser/engine/db");
     const upgraded = await idb.openDb();
-    expect(upgraded.version).toBe(18);
+    expect(upgraded.version).toBe(idb.DB_VERSION);
+    expect(idb.DB_VERSION).toBeGreaterThanOrEqual(18);
 
     expect((await idbStoragePort.findByFileId("chat-1", "chat-1-out-f1"))?.id).toBe("me_f1");
     expect((await idbStoragePort.findByPaymentId("chat-1", "pay-cli-1"))?.id).toBe("me_p1");

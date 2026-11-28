@@ -3,7 +3,7 @@
 // state anew on every change (up to 20 a second while a file moves) with every chat it did not change as the same view:
 // a state that changed no chat builds no entry and reads none of them, and what each reader shows is what it showed
 // when it built every entry anew on each state (the old readers, kept here as the oracle).
-import { useMemo } from "react";
+import { useId, useMemo } from "react";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LinkView, PublicGraphView, ReceivedIdentityView } from "@ghostly/browser/shared/types";
@@ -40,6 +40,7 @@ function OldSection() {
   const links = useEngineValue(oldSectionLinks);
   const nav = useAppNavigation();
   const { t } = useI18n();
+  const nameId = useId();
   const chats = links.length ? chatsByPeer() : new Map();
   const received = links.flatMap(link => {
     const chat = chats.get(link.peerPubKeyZ32);
@@ -48,14 +49,14 @@ function OldSection() {
   if (!received.length) return null;
   return (
     <Section title={t("identities.received.title")} testId="identities-received">
-      {received.map(({ r, status, chat, name }) => (
+      {received.map(({ r, status, chat, name }, i) => (
         <Row key={`${chat?.id}/${r.id}`} testId="identity-received" leading={<ProviderMark provider={r.provider} subject={r.subject} />}
-          label={<span className="flex flex-wrap items-center gap-2"><span>{name}</span><StatusPill ok={status === "verified"} warn={status === "revoked" || status === "unconfirmed"} testId="identity-received-status">{receivedStatus(status, t)}</StatusPill></span>}
+          label={<span className="flex flex-wrap items-center gap-2"><bdi id={`${nameId}-${i}`}>{name}</bdi><StatusPill ok={status === "verified"} warn={status === "revoked" || status === "unconfirmed"} testId="identity-received-status">{receivedStatus(status, t)}</StatusPill></span>}
           hint={<>
-            <span>{providerLabel(r.provider, t)} ·<span className="font-mono break-all" title={r.subject}>{shortSubject(r.provider, r.subject)}</span></span>
+            <span>{providerLabel(r.provider, t)} ·<bdi dir="ltr" className="font-mono break-all" title={r.subject}>{shortSubject(r.provider, r.subject)}</bdi></span>
             <span className="block">{t("identities.received.checked", { category: categoryLabel(r.provider, r.verified.attester, t), time: dateTime(r.checkedAt, t.language) })}</span>
           </>}>
-          {chat && <Button data-testid="identity-received-open" onClick={() => nav.conversation(chatPath(chat.id))}>{t("identities.openChat")}</Button>}
+          {chat && <Button data-testid="identity-received-open" aria-describedby={`${nameId}-${i}`} onClick={() => nav.conversation(chatPath(chat.id))}>{t("identities.openChat")}</Button>}
         </Row>
       ))}
     </Section>
@@ -226,6 +227,8 @@ describe("the identity readers that list every chat", () => {
     await waitFor(() => expect(within(screen.getByTestId("old-chips")).getAllByTestId("contact-activity-contact")).toHaveLength(120));
     const chipsOf = (box: string) => within(screen.getByTestId(box)).getAllByTestId("contact-activity-contact").map(c => `${c.getAttribute("data-link")}=${c.getAttribute("aria-label")}`);
     const html = (box: string) => screen.getByTestId(box).innerHTML;
+    // The two sections wire each row's Open chat to its name by ids of their own (`useId`): compared without them.
+    const sectionHtml = (box: string) => html(box).replace(/_r_[0-9a-z]+_/g, "_r_");
 
     let rounds = 0, faces = 0, rows = 0, named = 0;
     for (const seed of [11, 12, 13]) {
@@ -236,7 +239,7 @@ describe("the identity readers that list every chat", () => {
         act(() => fakeEngine.update({ links: world.list() }));
         const where = `seed ${seed}, round ${round} (${op})`;
         expect(html("new-faces"), where).toBe(html("old-faces"));
-        expect(html("new-section"), where).toBe(html("old-section"));
+        expect(sectionHtml("new-section"), where).toBe(sectionHtml("old-section"));
         expect(chipsOf("new-chips"), where).toEqual(chipsOf("old-chips"));
         faces += within(screen.getByTestId("new-faces")).queryAllByText(/\|Name /).length;
         rows += within(screen.getByTestId("new-section")).queryAllByTestId("identity-received").length;

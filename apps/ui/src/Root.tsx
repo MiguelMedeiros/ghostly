@@ -507,6 +507,7 @@ export function Root() {
                   <LimitedStartGate>
                   <AttentionFeedback />
                   <NameStep />
+                  {/* A new route says in ROUTE_RETURNS (lib/profiles.ts) whether a profile left on it reopens there. */}
                   <Routes>
                     <Route path="*" element={<NoPage />} />
                     <Route element={<App />}>

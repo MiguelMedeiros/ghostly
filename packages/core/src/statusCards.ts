@@ -10,7 +10,7 @@ import {
   type EscrowCollateralType,
   type EscrowNetwork,
   type EscrowState,
-} from "./plsEscrow";
+} from "./plsEscrowFrame";
 import { sanitizeDisplayText } from "./text";
 
 /*
@@ -426,7 +426,7 @@ function validEscrowCardAddress(value: unknown, network: EscrowNetwork): string 
   if (typeof value !== "string" || value.length < 14 || value.length > 90) return undefined;
   if (value !== value.toLowerCase() && value !== value.toUpperCase()) return undefined;
   const lower = value.toLowerCase();
-  const hrp = network === "regtest" ? "bcrt" : "tb";
+  const hrp = network === "bitcoin" ? "bc" : network === "regtest" ? "bcrt" : "tb";
   if (!lower.startsWith(`${hrp}1`)) return undefined;
   try {
     const decoded = bech32m.decode(lower as `${string}1${string}`, 90);
@@ -481,7 +481,7 @@ function readEscrow(raw: Record<string, unknown>, id: string, now: number, links
   const fundingTxid = typeof raw.fundingTxid === "string" && HEX64_CARD.test(raw.fundingTxid) ? raw.fundingTxid.toLowerCase() : undefined;
   const fundingVout = fundingTxid ? count(raw.fundingVout) : undefined;
   const confirmations = count(raw.confirmations);
-  const minConfirmations = typeof raw.minConfirmations === "number" && Number.isSafeInteger(raw.minConfirmations) && raw.minConfirmations >= 1 && raw.minConfirmations <= 144 ? raw.minConfirmations : undefined;
+  const minConfirmations = typeof raw.minConfirmations === "number" && Number.isSafeInteger(raw.minConfirmations) && raw.minConfirmations >= ESCROW_LIMITS.minMinConfirmations && raw.minConfirmations <= ESCROW_LIMITS.maxMinConfirmations ? raw.minConfirmations : undefined;
   const settlementTxid = typeof raw.settlementTxid === "string" && HEX64_CARD.test(raw.settlementTxid) ? raw.settlementTxid.toLowerCase() : undefined;
   const deadlineAt = ahead(raw.deadlineAt, now);
   const updatedAt = time(raw.updatedAt, now + MESSAGE_CLOCK_SKEW_MS);
@@ -650,7 +650,7 @@ export function checkStatusCard(raw: unknown, now = Date.now()): { card: StatusC
   } else if (raw.kind === "escrow") {
     errors.push(line("title", raw.title, STATUS_CARD_LIMITS.title, true));
     if (!oneOf(ESCROW_STATES, raw.state)) errors.push(`state is one of ${ESCROW_STATES.join(", ")}`);
-    if (raw.network === "bitcoin" || raw.network === "mainnet") errors.push("mainnet escrow cards are disabled by policy; use signet, mutinynet or testnet");
+    if (raw.network === "mainnet") errors.push("use canonical network \"bitcoin\" for Mainnet escrow cards");
     else if (!oneOf(ESCROW_NETWORKS, raw.network)) errors.push(`network is one of ${ESCROW_NETWORKS.join(", ")}`);
     if (!oneOf(ESCROW_COLLATERAL_TYPES, raw.collateralType)) errors.push(`collateralType is one of ${ESCROW_COLLATERAL_TYPES.join(", ")}`);
     if (typeof raw.amountSats !== "number" || !Number.isSafeInteger(raw.amountSats) || raw.amountSats < ESCROW_LIMITS.dustSats || raw.amountSats > ESCROW_LIMITS.maxSats) {
@@ -662,8 +662,7 @@ export function checkStatusCard(raw: unknown, now = Date.now()): { card: StatusC
     if (typeof raw.termsHash !== "string" || !HEX64_CARD.test(raw.termsHash)) errors.push("termsHash is 64 hex characters");
     if (raw.address !== undefined) {
       const net = oneOf(ESCROW_NETWORKS, raw.network);
-      if (typeof raw.address === "string" && raw.address.toLowerCase().startsWith("bc1")) errors.push("mainnet bc1 addresses are disabled by policy");
-      else if (net && !validEscrowCardAddress(raw.address, net)) errors.push(`address must be a valid witness v1 Taproot address on ${net}`);
+      if (net && !validEscrowCardAddress(raw.address, net)) errors.push(`address must be a valid witness v1 Taproot address on ${net}`);
     }
     if (!isObject(raw.roles)) errors.push("roles is an object with buyer, seller and arbitrator");
     else {
@@ -690,8 +689,8 @@ export function checkStatusCard(raw: unknown, now = Date.now()): { card: StatusC
       errors.push(whole("fundingVout", raw.fundingVout));
     }
     errors.push(whole("confirmations", raw.confirmations));
-    if (raw.minConfirmations !== undefined && !(typeof raw.minConfirmations === "number" && Number.isSafeInteger(raw.minConfirmations) && raw.minConfirmations >= 1 && raw.minConfirmations <= 144)) {
-      errors.push("minConfirmations is a whole number from 1 to 144");
+    if (raw.minConfirmations !== undefined && !(typeof raw.minConfirmations === "number" && Number.isSafeInteger(raw.minConfirmations) && raw.minConfirmations >= ESCROW_LIMITS.minMinConfirmations && raw.minConfirmations <= ESCROW_LIMITS.maxMinConfirmations)) {
+      errors.push(`minConfirmations is a whole number from ${ESCROW_LIMITS.minMinConfirmations} to ${ESCROW_LIMITS.maxMinConfirmations}`);
     }
     if (raw.settlementTxid !== undefined && (typeof raw.settlementTxid !== "string" || !HEX64_CARD.test(raw.settlementTxid))) errors.push("settlementTxid is 64 hex characters");
     errors.push(reset("deadlineAt", raw.deadlineAt));
@@ -862,6 +861,7 @@ const ESCROW_STATE_WORD: Record<EscrowState, string> = {
 };
 
 const ESCROW_NETWORK_WORD: Record<EscrowNetwork, string> = {
+  bitcoin: "Bitcoin",
   signet: "Signet",
   mutinynet: "Mutinynet Signet",
   testnet: "Bitcoin Testnet",
@@ -880,13 +880,14 @@ export function statusCardText(card: StatusCard): string {
     const confs = card.confirmations !== undefined
       ? ` (${card.confirmations}${card.minConfirmations ? `/${card.minConfirmations}` : ""} conf)`
       : "";
-    const bond = card.sellerBondSats ? ` + ${card.sellerBondSats} test sats bond` : "";
+    const satsWord = card.network === "bitcoin" ? "sats" : "test sats";
+    const bond = card.sellerBondSats ? ` + ${card.sellerBondSats} ${satsWord} bond` : "";
     const roles = `Buyer: ${card.roles.buyer.label} ${card.roles.buyer.signed ? "✓" : "⏳"} · Seller: ${card.roles.seller.label} ${card.roles.seller.signed ? "✓" : "⏳"} · Referee: ${card.roles.arbitrator.label} ${card.roles.arbitrator.signed ? "✓" : "⏳"}`;
     const shortHash = `${card.termsHash.slice(0, 8)}...${card.termsHash.slice(-6)}`;
     const txLine = card.links?.[0] ? [`TX: ${card.links[0].url}`] : [];
     return [
       `🔒 Taproot Escrow · ${card.title}`,
-      `${ESCROW_STATE_WORD[card.state]}${confs} · ${card.amountSats} test sats${bond} · ${ESCROW_NETWORK_WORD[card.network]}`,
+      `${ESCROW_STATE_WORD[card.state]}${confs} · ${card.amountSats} ${satsWord}${bond} · ${ESCROW_NETWORK_WORD[card.network]}`,
       roles,
       `Terms SHA-256: ${shortHash}`,
       ...txLine,
