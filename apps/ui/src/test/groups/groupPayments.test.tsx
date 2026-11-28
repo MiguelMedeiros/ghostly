@@ -253,7 +253,7 @@ describe("GroupChat: payments in the timeline", () => {
   it("a member's name of one long word breaks inside the note, not past it", async () => {
     openGroup([line({ id: "gpay:req-1", groupPay: note({ claims: [ALICE] }) })], { groups: longAlice() });
     const shown = await screen.findByTestId("group-pay-note");
-    expect(within(shown).getByTestId("group-pay-note-title")).toHaveTextContent(`${long} asked Bob`);
+    expect(within(shown).getByTestId("group-pay-note-title")).toHaveTextContent(`\u2068${long}\u2069 asked \u2068Bob\u2069`);
     wraps(within(shown).getByTestId("group-pay-note-title"));
     expect(within(shown).getByTestId("group-pay-note-state")).toHaveTextContent(long);
     wraps(within(shown).getByTestId("group-pay-note-state"));
@@ -267,7 +267,7 @@ describe("GroupChat: payments in the timeline", () => {
       line({ id: "gpay:req-1", groupPay: note({ from: ALICE, to: ME }) }),
     ], { payments, groups });
     const caption = await screen.findByTestId("group-pay-caption");
-    expect(caption).toHaveTextContent(`You asked ${long}`);
+    expect(caption).toHaveTextContent(`You asked \u2068${long}\u2069`);
     wraps(caption);
   });
 
