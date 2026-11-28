@@ -1462,7 +1462,8 @@ export class RelayTransport implements PkarrTransport {
       this.answeredRead(pubKeyZ32);
       return this.newest.get(pubKeyZ32) ?? null;
     }
-    const freshWindowMs = pushCovered ? Math.max(this.freshReadMs, this.pushPollIntervalMs) : this.freshReadMs;
+    const immediateRead = !!(options.signal || options.awaited || options.resume);
+    const freshWindowMs = pushCovered && !immediateRead ? Math.max(this.freshReadMs, this.pushPollIntervalMs) : this.freshReadMs;
     // Not one answered after now, the clock gone back since: its copy was not fresh for as long as the clock went back.
     const readAt = this.readAt.get(pubKeyZ32), age = readAt === undefined ? Infinity : Date.now() - readAt;
     if (age >= 0 && age < freshWindowMs) return this.newest.get(pubKeyZ32) ?? null;
@@ -2093,14 +2094,23 @@ export class RelayTransport implements PkarrTransport {
     if (this.heldBack.size > READ_TURNS_KEPT) this.heldBack.delete(this.heldBack.keys().next().value!);
   }
 
-  /** The relays answered a read of this key now; answers older than `FRESH_READ_MS` are dropped as the list grows. */
+  /** The relays answered a read of this key now; answers past their freshness window (`pushPollIntervalMs` while push-covered, `freshReadMs` otherwise) are dropped as the list grows. */
   private answeredRead(pubKeyZ32: string): void {
     const now = Date.now();
     this.heldBack.delete(pubKeyZ32);
     this.readAt.delete(pubKeyZ32);
     this.readAt.set(pubKeyZ32, now);
     // Oldest first: drop the stale ones from the front.
-    if (this.readAt.size > 64) for (const [key, at] of this.readAt) { if (now - at < this.freshReadMs) break; this.readAt.delete(key); }
+    if (this.readAt.size > 64) {
+      const maxKeepMs = this.pushSubscriber && this.pushSubscriber.watchedCount > 0
+        ? Math.max(this.freshReadMs, this.pushPollIntervalMs)
+        : this.freshReadMs;
+      for (const [key, at] of this.readAt) {
+        const age = now - at;
+        if (age >= 0 && age < this.freshReadMs) break;
+        if (age < 0 || age >= maxKeepMs || !this.isPushSubscribed(key)) this.readAt.delete(key);
+      }
+    }
   }
 
   /** The relay that answered a key's read, for its next one; the keys read longest ago go past `READ_TURNS_KEPT`. */

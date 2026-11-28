@@ -678,4 +678,100 @@ describe("RelayPool live push integration with pkarr-relay", () => {
     await waitFor(() => relay2.stats().subscribers === 0);
     expect(ssePool.isPushed(target.pubKeyZ32)).toBe(false);
   });
+
+  it("retains the 60s push poll-coalescing window past 64 watched keys (80 keys send 0 HTTP GETs across spaced rounds)", async () => {
+    const KEYS_COUNT = 80;
+    const { url, relay } = await spawnPushRelay();
+    const identities = Array.from({ length: KEYS_COUNT }, () => createIdentity());
+
+    const writer = new RelayPool({ relays: [url], push: false, requestsPerMinute: Infinity, log: () => {} });
+    const reader = new RelayPool({
+      relays: [url],
+      batch: false,
+      freshReadMs: 500,
+      pushPollIntervalMs: 60_000,
+      requestsPerMinute: Infinity,
+      log: () => {},
+    });
+    cleanups.push(() => writer.close(), () => reader.close());
+
+    await Promise.all(identities.map((id, idx) => writer.publish(id, [{ label: "_v", value: `init-${idx}` }])));
+
+    let snapshotsSeen = 0;
+    for (const id of identities) {
+      reader.subscribeKey(id.pubKeyZ32, () => {
+        snapshotsSeen++;
+      });
+    }
+    await waitFor(() => identities.every((id) => reader.isPushed(id.pubKeyZ32)) && snapshotsSeen === KEYS_COUNT);
+
+    // First round consumes initial pushed snapshots across all 80 keys (> 64 cap in answeredRead).
+    const firstRound = await Promise.all(identities.map((id) => reader.resolve(id.pubKeyZ32, { background: true })));
+    expect(firstRound.every((pkt, idx) => pkt?.records[0]?.value === `init-${idx}`)).toBe(true);
+
+    // Three subsequent rounds spaced > freshReadMs (600 ms > 500 ms) must send 0 HTTP GETs.
+    for (let round = 0; round < 3; round++) {
+      await new Promise((r) => setTimeout(r, 600));
+      const results = await Promise.all(identities.map((id) => reader.resolve(id.pubKeyZ32, { background: true })));
+      expect(results.every((pkt) => pkt !== null)).toBe(true);
+    }
+
+    expect(relay.stats().gets).toBe(0);
+    expect(relay.stats().batchGets).toBe(0);
+  });
+
+  it("keeps freshReadMs for signal, awaited, and resume reads on push-covered keys so fallback relays are checked immediately", async () => {
+    const legacy = await spawnLegacyRelay(404);
+    const { url: pushUrl } = await spawnPushRelay();
+
+    const pool = new RelayPool({
+      relays: [pushUrl, legacy.url],
+      batch: false,
+      freshReadMs: 25,
+      pushPollIntervalMs: 60_000,
+      requestsPerMinute: Infinity,
+      log: () => {},
+    });
+    const writer = new RelayPool({
+      relays: [pushUrl, legacy.url],
+      push: false,
+      requestsPerMinute: Infinity,
+      log: () => {},
+    });
+    cleanups.push(() => pool.close(), () => writer.close());
+
+    const cases = [
+      { id: createIdentity(), flag: { signal: true } as const, name: "signal" },
+      { id: createIdentity(), flag: { awaited: true } as const, name: "awaited" },
+      { id: createIdentity(), flag: { resume: true } as const, name: "resume" },
+    ];
+
+    let initialPushes = 0;
+    for (const c of cases) {
+      await writer.publish(c.id, [{ label: "_v", value: `${c.name}-v1` }]);
+      pool.subscribeKey(c.id.pubKeyZ32, () => {
+        initialPushes++;
+      });
+    }
+    await waitFor(() => cases.every((c) => pool.isPushed(c.id.pubKeyZ32)) && initialPushes === cases.length);
+
+    // Consume initial pushed snapshots so pushedUnread is cleared and lastReadFrom points at pushUrl.
+    for (const c of cases) {
+      expect((await pool.resolve(c.id.pubKeyZ32))?.records[0]?.value).toBe(`${c.name}-v1`);
+    }
+
+    // Peer's answer/offer reaches ONLY legacy relay (missed pushUrl) after freshReadMs (25 ms) has elapsed.
+    for (const c of cases) {
+      const ts = pool.nextTimestamp(c.id.pubKeyZ32) + 1_000n;
+      legacy.stored.set(c.id.pubKeyZ32, createRelayPayload(c.id, [{ label: "_v", value: `${c.name}-v2` }], ts));
+    }
+    await new Promise((r) => setTimeout(r, 40));
+
+    for (const c of cases) {
+      // Plain/background poll stays coalesced on the 60s push window (serves v1 without hitting HTTP).
+      expect((await pool.resolve(c.id.pubKeyZ32, { background: true }))?.records[0]?.value).toBe(`${c.name}-v1`);
+      // Urgent signal / awaited / resume read uses freshReadMs and immediately reads v2 from the fallback relay.
+      expect((await pool.resolve(c.id.pubKeyZ32, c.flag))?.records[0]?.value).toBe(`${c.name}-v2`);
+    }
+  });
 });
