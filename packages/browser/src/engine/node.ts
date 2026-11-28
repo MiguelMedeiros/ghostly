@@ -1403,9 +1403,9 @@ export class GhostlyNode implements EngineImplementation {
     return this.registry;
   }
   async loadWalletProviders(): Promise<void> {
-    const hadRegistry = !!this.registry;
+    if (this.registry) return;
     await this.ensureProviders();
-    if (!hadRegistry && this.walletsStarted) {
+    if (this.walletsStarted) {
       for (const network of WALLET_NETWORKS) {
         void this.lightnings[network].ensureReady().catch(() => {});
         void this.bitcoins[network].ensureReady().catch(() => {});

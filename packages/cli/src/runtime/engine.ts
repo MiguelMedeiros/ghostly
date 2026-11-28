@@ -352,8 +352,9 @@ export async function startRuntime(paths: ProfilePaths, options: RuntimeOptions 
   registerFileBytes("native", async () => new NodeFileBytes(paths.files), true);
   // Files a profile took as Blobs in their records (held files, up to 1.3.0) go there too, and leave the snapshot.
   if (await (await import("./blobFiles")).moveBlobFiles()) await store.compact();
-  const [{ EngineServer }, { createHyperEndpoint }] = await Promise.all([
+  const [{ EngineServer }, { defaultRegistry }, { createHyperEndpoint }] = await Promise.all([
     import("@ghostly/browser/engine/server"),
+    import("@ghostly/browser/engine/paymentAdapters/providers/registry"),
     import("../../../../native/transports/hyperdht/endpoint.mjs"),
   ]);
   const mainline = dht.off ? null : new (await import("./mainline")).Mainline({ bootstrap: dht.bootstrap, host: dht.host });
@@ -373,6 +374,8 @@ export async function startRuntime(paths: ProfilePaths, options: RuntimeOptions 
     nativeTransports: { "hyperdht/1": (seedB64: string) => createHyperEndpoint(fromBase64Url(seedB64), network) },
     // No wallet starts by itself: a bot has the wallets it made (WISP 1100 § Wallet SDKs on Node).
     automaticWallets: false,
+    // The headless CLI has no Wallet page to trigger lazy descriptor loading: load built-in wallet providers eagerly.
+    providers: defaultRegistry(),
     // Fedimint's client databases are files of the profile, each in a worker thread (./fedimint.ts).
     fedimintSdk: nodeFedimintSdk(join(paths.dir, "fedimint")),
     // Local web apps may be shared with a contact, reached on loopback only (src/services.ts).
