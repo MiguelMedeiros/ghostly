@@ -96,12 +96,21 @@ function groupSpelling(group) {
   return group[0].toUpperCase() + group.slice(1);
 }
 
+/** A space that is not a plain space or a tab, as the check names it: a no-break space (U+00A0), or another (U+2007). */
+function spaceName(ch) {
+  const code = `U+${ch.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}`;
+  return ch === "\u00a0" ? `a no-break space (${code})` : `an invisible space (${code})`;
+}
+
 /**
- * What is wrong with the marker a line starts with, or null: an item is "- " and its text, so "-  " or "-\t" (whose
- * text the next lines must be indented under by more) and "* " or "+ " (another list) are refused for that.
+ * What is wrong with the marker a line starts with, or null: an item is "- " and its text, so "-  ", "-\t" or "- \t"
+ * (whose text the next lines must be indented under by more), "-" and a no-break space (Option+Space on a Mac, which
+ * the quoted line shows as a space) and "* " or "+ " (another list) are refused for that.
  */
 function marker(line) {
-  if (/^-(\t| {2,})/.test(line)) return `has more than one space (or a tab) after "-": an item is "-", one space, then its text`;
+  if (/^-( ?\t| {2,})/.test(line)) return `has more than one space (or a tab) after "-": an item is "-", one space, then its text`;
+  const gap = line.match(/^- ?([^\S \t])/)?.[1];
+  if (gap) return `has ${spaceName(gap)} after "-": an item is "-", one plain space, then its text`;
   if (/^[*+]\s/.test(line)) return `starts with "${line[0]}": an item here starts with "- "`;
   return null;
 }
@@ -116,10 +125,10 @@ function outside(line) {
   const lead = line.match(/^\s*/)[0];
   const odd = lead.match(/[^ \t]/)?.[0];
   if (odd) {
-    const code = `U+${odd.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}`;
-    const what = odd === "\u00a0" ? `a no-break space (${code})` : `an invisible space (${code})`;
-    if (lead === line) return `is only ${what}, which Markdown reads as text, not as a blank line: delete it`;
-    return `starts with ${what}, which Markdown reads as text, not as an indent: indent it with two spaces (or a tab) under its item, or start it with "- "`;
+    const what = spaceName(odd);
+    if (lead === line) return `is blank but for ${what}, which Markdown reads as text, not as a blank line: delete it`;
+    const where = line[0] === odd ? `starts with ${what}` : `has ${what} in its indent`;
+    return `${where}, which Markdown reads as text, not as an indent: indent it with two spaces (or a tab) under its item, or start it with "- "`;
   }
   if (lead === " ") return `is indented one space: indent it two spaces (or a tab) under its item, or start it with "- "`;
   return `is not in a list item: start it with "- ", or indent it two spaces (or a tab) under its item`;
