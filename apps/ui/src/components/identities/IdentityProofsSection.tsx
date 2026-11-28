@@ -148,7 +148,8 @@ export function IdentityProofsSection({ onAdd }: { onAdd?: () => void }) {
               </Block>
             )}
             <Row leading={<ProviderMark provider={GHOSTLY} />}
-              label={<span className="flex flex-wrap items-center gap-2"><span data-testid="identity-ghostly-name">{ghostly.name}</span>
+              // A name with no space (64 characters fit) breaks inside it: a flex item is never narrower than its longest word.
+              label={<span className="flex flex-wrap items-center gap-2"><span data-testid="identity-ghostly-name" className="min-w-0 [overflow-wrap:anywhere]">{ghostly.name}</span>
                 <StatusPill ok testId="identity-panel-status">{ghostly.statusLabel}</StatusPill></span>}
               hint={<>{ghostly.category}<span className="block">{ghostly.shared}{ghostly.issued ? ` · ${ghostly.validity}` : ""}</span></>} />
             <Block>
@@ -169,7 +170,7 @@ export function IdentityProofsSection({ onAdd }: { onAdd?: () => void }) {
           });
           return <>
             <Row leading={<ProviderMark provider={p.provider} subject={card.bound} />}
-              label={<span className="flex flex-wrap items-center gap-2"><span>{card.label}</span>
+              label={<span className="flex flex-wrap items-center gap-2"><span className="min-w-0 [overflow-wrap:anywhere]">{card.label}</span>
                 <StatusPill ok={card.status === "verified"} warn={card.status === "expiring"} testId="identity-panel-status">{card.statusLabel}</StatusPill></span>}
               hint={<>{card.category}<span className="block">{t("identities.mine.issued", { date: card.issued, validity: card.validity })}</span></>} />
             <Block>
