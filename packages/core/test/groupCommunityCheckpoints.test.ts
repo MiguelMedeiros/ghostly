@@ -338,7 +338,7 @@ describe("WISP 903 signed epoch checkpoints", { timeout: 20_000 }, () => {
     const tupleBytes = utf8Encode(JSON.stringify([
       COMMUNITY_CHECKPOINT_TAG, 2, fakeDraft.g, fakeDraft.e, fakeDraft.h, fakeDraft.r, fakeDraft.roster,
       fakeDraft.x, fakeDraft.admin, communityCommitHash(fakeDraft.genesis), [],
-      fakeDraft.roster.map(([k]) => [k, fakeDraft.admitted[k] ?? ""]), "", fakeDraft.ts,
+      fakeDraft.roster.map(([k]) => [k, fakeDraft.admitted[k] ?? ""]), [], "", fakeDraft.ts,
     ]));
     const selfPromoted: CommunityCheckpoint = { ...fakeDraft, sig: toBase64Url(sign(tupleBytes, bob.seed)) };
     expect(verifyCommunityCheckpoint(selfPromoted, g))
@@ -354,7 +354,7 @@ describe("WISP 903 signed epoch checkpoints", { timeout: 20_000 }, () => {
       "ghostly-group/2 msg", 2, honest.checkpoint.g, honest.checkpoint.e, honest.checkpoint.h,
       honest.checkpoint.r, honest.checkpoint.roster, honest.checkpoint.x, honest.checkpoint.admin,
       communityCommitHash(honest.checkpoint.genesis), [],
-      honest.checkpoint.roster.map(([k]) => [k, honest.checkpoint.admitted[k]]), "", honest.checkpoint.ts,
+      honest.checkpoint.roster.map(([k]) => [k, honest.checkpoint.admitted[k]]), [], "", honest.checkpoint.ts,
     ]));
     const wrongDomain = { ...clone(honest.checkpoint), sig: toBase64Url(sign(wrongDomainBytes, alice.seed)) };
     expect(verifyCommunityCheckpoint(wrongDomain, g)).toEqual({ error: "Checkpoint signature is invalid" });
@@ -615,6 +615,205 @@ describe("WISP 903 signed epoch checkpoints", { timeout: 20_000 }, () => {
     expect(cpRes.checkpoint.handovers.length).toBeLessThanOrEqual(8);
     expect(cpRes.checkpoint.admin).toBe(carol.pubKeyZ32);
     expect(verifyCommunityCheckpoint(clone(cpRes.checkpoint), g)).toEqual({ checkpoint: cpRes.checkpoint });
+  });
+
+  it("refuses former-admin old-epoch checkpoints and refuses tampered x, admitted, handovers or out in applyCheckpoint", async () => {
+    const signRawCheckpoint = (draft: Omit<CommunityCheckpoint, "sig">, seed: Uint8Array): CommunityCheckpoint => {
+      const bytes = utf8Encode(JSON.stringify([
+        COMMUNITY_CHECKPOINT_TAG, 2, draft.g, draft.e, draft.h, draft.r, draft.roster,
+        draft.x, draft.admin, communityCommitHash(draft.genesis),
+        draft.handovers.map(c => communityCommitHash(c)),
+        draft.roster.map(([k]) => [k, draft.admitted[k] ?? ""]),
+        Object.keys(draft.out).sort().map(k => {
+          const d = draft.out[k];
+          return [k, d.e, d.ts, d.k, d.h];
+        }),
+        draft.prev ?? "", draft.ts,
+      ]));
+      return { ...draft, sig: toBase64Url(sign(bytes, seed)) };
+    };
+
+    const net = new MiniNet();
+    const alice = net.create("alice");
+    const bob = await net.admit(alice, "bob");
+    const carol = await net.admit(alice, "carol");
+    const dave = await net.admit(alice, "dave");
+    await alice.session.remove(dave.session.myKey);
+    await net.settle();
+    await alice.session.rotate();
+    await net.settle();
+
+    // Snapshot Alice's state before she hands the admin role to Bob.
+    const aliceOld = new CommunitySession(clone(alice.session.state), silentHooks);
+    const aliceOldCp = aliceOld.createCheckpoint();
+    if ("error" in aliceOldCp) throw new Error(aliceOldCp.error);
+    const realEntry = carol.session.entryKey;
+
+    // Alice transfers admin to Bob, and Bob rotates.
+    await alice.session.transferAdmin(bob.session.myKey);
+    await net.settle();
+    await bob.session.rotate();
+    await net.settle();
+    expect(carol.session.admin).toBe(bob.session.myKey);
+
+    // 1. Plain member Alice signs a checkpoint at her old admin epoch with forged `x` and bogus `admitted` hashes.
+    const fakeEntry = createIdentity().pubKeyZ32;
+    const bogusHash = "ab".repeat(32);
+    const aliceSeed = identityFromSeedB64(alice.seedB64).seed;
+    const forgedByExAdmin = signRawCheckpoint({
+      ...clone(aliceOldCp.checkpoint),
+      x: fakeEntry,
+      admitted: Object.fromEntries(aliceOldCp.checkpoint.roster.map(([k]) => [k, bogusHash])),
+    }, aliceSeed);
+    expect(await carol.session.applyCheckpoint(forgedByExAdmin))
+      .toEqual({ error: "Checkpoint is not signed by the current admin" });
+    expect(carol.session.entryKey).toBe(realEntry);
+
+    // 2. Even the CURRENT admin (Bob) cannot lie about `x`, `admitted`, `out` or `handovers` in `applyCheckpoint`!
+    const bobHonest = bob.session.createCheckpoint();
+    if ("error" in bobHonest) throw new Error(bobHonest.error);
+    const bobSeed = identityFromSeedB64(bob.seedB64).seed;
+
+    const forgedX = signRawCheckpoint({ ...clone(bobHonest.checkpoint), x: fakeEntry }, bobSeed);
+    expect(await carol.session.applyCheckpoint(forgedX))
+      .toEqual({ error: "Checkpoint entry key does not match main branch" });
+    expect(carol.session.entryKey).toBe(realEntry);
+
+    const forgedAdmitted = signRawCheckpoint({
+      ...clone(bobHonest.checkpoint),
+      admitted: { ...bobHonest.checkpoint.admitted, [carol.session.myKey]: bogusHash },
+    }, bobSeed);
+    expect(await carol.session.applyCheckpoint(forgedAdmitted))
+      .toEqual({ error: "Checkpoint admissions do not match main branch" });
+
+    const forgedDroppedOut = signRawCheckpoint({ ...clone(bobHonest.checkpoint), out: {} }, bobSeed);
+    expect(await carol.session.applyCheckpoint(forgedDroppedOut))
+      .toEqual({ error: "Checkpoint departures do not match main branch" });
+
+    // Honest checkpoint from Bob applies cleanly on Carol, and Carol's honest `ls3` leave verifies on Bob!
+    expect(await carol.session.applyCheckpoint(clone(bobHonest.checkpoint)))
+      .toEqual({ checkpoint: bobHonest.checkpoint });
+    expect(await bob.session.applyCheckpoint(clone(bobHonest.checkpoint)))
+      .toEqual({ checkpoint: bobHonest.checkpoint });
+    const carolLeave = await carol.session.leave();
+    expect(carolLeave?.ls3).toBeDefined();
+    await net.settle();
+    expect(await bob.session.commitPendingLeaves()).toBe(1);
+    await net.settle();
+    expect(bob.session.roster.some(([k]) => k === carol.session.myKey)).toBe(false);
+  });
+
+  it("preserves wasRemoved, outAt, outKind, heardAfterOut, farewell and former-admin removal across compaction and welcomes", async () => {
+    const net = new MiniNet();
+    const alice = net.create("alice");
+    const bob = await net.admit(alice, "bob");
+    const carol = await net.admit(alice, "carol");
+    const dave = await net.admit(alice, "dave");
+
+    // Dave says goodbye and leaves cleanly (recording a `group-left` mark on Bob).
+    const daveSent = await dave.session.sendText("goodbye before leave", "Dave", 1_500);
+    expect(daveSent).toHaveProperty("id");
+    await net.settle();
+    const davePreLeaveState = clone(dave.session.state);
+    const daveLeave = await dave.session.leave();
+    expect(daveLeave).not.toBeNull();
+    await net.settle();
+    expect(await bob.session.commitPendingLeaves(2_000)).toBe(1);
+    await net.settle();
+
+    // Carol goes offline while still believing she is active, and saves her pre-removal epoch state to attempt a post-removal send.
+    carol.online = false;
+    const carolOfflineState = clone(carol.session.state);
+    await alice.session.remove(carol.session.myKey, 3_000);
+    await net.settle();
+
+    // Alice transfers admin to Bob, then Bob removes former-admin Alice, replaces the link and rotates!
+    await alice.session.transferAdmin(bob.session.myKey, 4_000);
+    await net.settle();
+    alice.online = false;
+    await bob.session.remove(alice.session.myKey, 5_000);
+    const rotatedLinkKey = await bob.session.replaceLink(false, 6_000);
+    await bob.session.rotate(7_000);
+
+    expect(bob.session.wasRemoved(carol.session.myKey)).toBe(true);
+    expect(bob.session.outAt(carol.session.myKey)).toBe(3_000);
+    expect(bob.session.outKind(carol.session.myKey)).toBe("remove");
+    expect(bob.session.wasRemoved(dave.session.myKey)).toBe(true);
+    expect(bob.session.outAt(dave.session.myKey)).toBe(2_000);
+    expect(bob.session.outKind(dave.session.myKey)).toBe("leave");
+    expect(bob.session.wasRemoved(alice.session.myKey)).toBe(true);
+    expect(bob.session.outAt(alice.session.myKey)).toBe(5_000);
+
+    // Compact Bob right at the tip (`chain` shrinks to `[cp.commit]`) and admit newcomer Erin via compacted welcome.
+    const cpRes = bob.session.createCheckpoint(bob.session.epoch, 7_500);
+    if ("error" in cpRes) throw new Error(cpRes.error);
+    expect(await bob.session.applyCheckpoint(clone(cpRes.checkpoint))).toEqual({ checkpoint: cpRes.checkpoint });
+    expect(bob.session.state.chain).toHaveLength(1);
+    const erin = await net.admit(bob, "erin");
+
+    // 1. Both compacted Bob and newcomer Erin preserve `wasRemoved`, `outAt` and `outKind` for Carol, Dave and removed ex-admin Alice!
+    for (const peer of [bob.session, erin.session]) {
+      expect(peer.wasRemoved(carol.session.myKey)).toBe(true);
+      expect(peer.outAt(carol.session.myKey)).toBe(3_000);
+      expect(peer.outKind(carol.session.myKey)).toBe("remove");
+      expect(peer.wasRemoved(dave.session.myKey)).toBe(true);
+      expect(peer.outAt(dave.session.myKey)).toBe(2_000);
+      expect(peer.outKind(dave.session.myKey)).toBe("leave");
+      expect(peer.wasRemoved(alice.session.myKey)).toBe(true);
+      expect(peer.outAt(alice.session.myKey)).toBe(5_000);
+      expect(peer.outKind(alice.session.myKey)).toBe("remove");
+    }
+
+    // 2. Removed Carol tries to send a message sealed under the pre-removal epoch secret she still holds -> dropped!
+    const carolGhost = new CommunitySession(clone(carolOfflineState), silentHooks);
+    let ghostFrame: CommunityFrame | undefined;
+    const carolSender = new CommunitySession(clone(carolOfflineState), {
+      ...silentHooks,
+      broadcast: frame => { ghostFrame = frame; return 1; },
+    });
+    await carolSender.sendText("post-removal ghost message", "Carol", 8_000);
+    expect(ghostFrame?.t).toBe("group-msg");
+    expect(await bob.session.handle(erin.session.myKey, clone(ghostFrame!))).toBe(false);
+    expect(bob.messages.map(m => m.text)).not.toContain("post-removal ghost message");
+
+    // 3. Dave's clone tries to sign one more message past his `group-left` high-water mark -> dropped!
+    let postLeaveFrame: CommunityFrame | undefined;
+    const daveClone = new CommunitySession(davePreLeaveState, {
+      ...silentHooks,
+      broadcast: frame => { postLeaveFrame = frame; return 1; },
+    });
+    await daveClone.sendText("after leave mark", "Dave", 8_100);
+    expect(postLeaveFrame?.t).toBe("group-msg");
+    expect(await bob.session.handle(erin.session.myKey, clone(postLeaveFrame!))).toBe(false);
+    expect(bob.messages.map(m => m.text)).not.toContain("after leave mark");
+
+    // 4. Returning offline Carol sends `group-sync` -> compacted Bob's `farewell` hands ONLY commits up to Carol's
+    // `remove` commit (never leaking `rotatedLinkKey`), and Carol transitions to `removed`!
+    const farewellFrames = bob.session.farewell(carolGhost.myKey, carolGhost.syncFrame());
+    expect(farewellFrames.length).toBeGreaterThan(0);
+    expect(farewellFrames[farewellFrames.length - 1].commit).toMatchObject({ k: "remove", s: carolGhost.myKey });
+    expect(farewellFrames.some(f => f.commit.x === rotatedLinkKey)).toBe(false);
+    for (const frame of farewellFrames) await carolGhost.handle(bob.session.myKey, clone(frame));
+    expect(carolGhost.status).toBe("removed");
+    expect(carolGhost.entryKey).not.toBe(rotatedLinkKey);
+
+    // 5. Removed former admin Alice (named in `cp.genesis` and `cp.handovers`) does not count as `wasAdmin` after removal:
+    // an unparented commit signed by Alice is not buffered in `pendingCommits`.
+    const unknownParent = "ff".repeat(32);
+    const aliceSeed = identityFromSeedB64(alice.seedB64).seed;
+    const fakeUnparented = signCommunity({
+      v: 2, g: bob.session.id, e: bob.session.epoch + 5, p: unknownParent, k: "rotate",
+      m: rosterHash([[alice.session.myKey, "admin"]]), by: alice.session.myKey, ts: 9_000,
+      c: confirmationTag(TEST_CONFIRM_KEY, "00".repeat(32)),
+    }, aliceSeed);
+    expect(await bob.session.handle(erin.session.myKey, { t: "group-commit", v: 2, g: bob.session.id, commit: fakeUnparented })).toBe(false);
+    expect((bob.session as unknown as { pendingCommits: Map<string, unknown> }).pendingCommits.size).toBe(0);
+
+    // 6. When Carol is re-admitted, `wasRemoved` and `outAt` clear immediately!
+    await bob.session.admit(carolGhost.myKey, 9_500);
+    expect(bob.session.wasRemoved(carolGhost.myKey)).toBe(false);
+    expect(bob.session.outAt(carolGhost.myKey)).toBeUndefined();
+    expect(bob.session.outKind(carolGhost.myKey)).toBeUndefined();
   });
 
   it("preserves 100% backward compatibility with uncheckpointed chains", async () => {
