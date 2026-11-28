@@ -139,6 +139,25 @@ describe("SqliteMessageStore schema, permissions, query plans, and >2^53 lastIns
     expect(() => store.putMessage(makeMsg({ linkId: "c2", id: "m4", text: "added after contentless delete" }))).not.toThrow();
     expect(store.searchMessages("survivor", { limit: 10 }).messages.map((m) => m.id)).toEqual(["m3"]);
   });
+
+  it("upgrades schema_version 2 single-column messages_fts to schema_version 3 scoped trigram FTS5", async () => {
+    const dir = tempDir();
+    const dbPath = join(dir, "upgrade-v2.db");
+    const store = await openStore(dbPath);
+    store.putMessages([
+      makeMsg({ linkId: "c1", id: "m1", timestamp: 10, text: "routine check in c1" }),
+      makeMsg({ linkId: "c2", id: "m2", timestamp: 20, text: "unique payload in c2" }),
+    ]);
+    // Downgrade on-disk FTS layout to v2 (`messages_fts(body)`) and verify reopen rebuilds `(scope_tok, body)`.
+    store.db.exec("DROP TABLE messages_fts; CREATE VIRTUAL TABLE messages_fts USING fts5(body, tokenize = 'trigram', content = '', contentless_delete = 1);");
+    store.db.prepare("INSERT OR REPLACE INTO meta (name, value) VALUES ('schema_version', 2)").run();
+    store.close();
+
+    const upgraded = await openStore(dbPath);
+    expect(Number((upgraded.db.prepare("SELECT value FROM meta WHERE name = 'schema_version'").get() as { value: bigint }).value)).toBe(3);
+    expect(upgraded.searchMessages("routine", { linkId: "c1", limit: 10 }).messages.map((m) => m.id)).toEqual(["m1"]);
+    expect(upgraded.searchChats(["c1", "c2"], "unique")).toEqual(["c2"]);
+  });
 });
 
 describe("SqliteStoragePort contract, cursor pagination, secondary indexes, and summaries", () => {
@@ -583,7 +602,7 @@ describe("importLegacyCliMessages non-destructive migration", () => {
 });
 
 describe("SqliteMessageStore 50,000-message performance", () => {
-  it("runs getMessagePage < 2ms, findByFileId < 1ms, and trigram FTS5 substring search < 10ms at 50,000 rows", async () => {
+  it("keeps rare, missing, and common-word trigram searches bounded (< 15ms) with exact scan/cursor parity at 50,000 rows", async () => {
     const dir = tempDir("ghostly-perf-50k-");
     const store = await openStore(join(dir, "perf50k.db"));
 
@@ -625,6 +644,39 @@ describe("SqliteMessageStore 50,000-message performance", () => {
       return times[times.length >> 1]!;
     };
 
+    const countDecodedRows = <T>(fn: () => T): { result: T; decoded: number } => {
+      const seal = (store as unknown as { seal: { decodeRow: (l: string, id: string, p: Uint8Array) => StoredMessage } }).seal;
+      const orig = seal.decodeRow.bind(seal);
+      let decoded = 0;
+      seal.decodeRow = (l: string, id: string, p: Uint8Array) => {
+        decoded++;
+        return orig(l, id, p);
+      };
+      try {
+        return { result: fn(), decoded };
+      } finally {
+        seal.decodeRow = orig;
+      }
+    };
+
+    const scanOracle = (
+      query: string,
+      scopes: readonly string[],
+      limit: number,
+      cursor?: MessageSearchCursor,
+      maxScan?: number,
+    ) => (
+      store as unknown as {
+        searchViaScan: (
+          normalized: string,
+          scopes: readonly string[],
+          limit: number,
+          cursor?: MessageSearchCursor,
+          maxScan?: number,
+        ) => ReturnType<typeof store.searchMessages>;
+      }
+    ).searchViaScan(query.toLowerCase(), scopes, limit, cursor, maxScan);
+
     let page: ReturnType<typeof store.getMessagePage> | undefined;
     const latestPageMs = medianMs(15, () => {
       page = store.getMessagePage("heavy-chat", { limit: 50 });
@@ -645,11 +697,76 @@ describe("SqliteMessageStore 50,000-message performance", () => {
     });
     expect(fileHit?.id).toBe("msg_010500");
 
-    let ftsHits: StoredMessage[] = [];
-    const ftsSearchMs = medianMs(15, () => {
-      ftsHits = store.searchMessages("eedleToken774", { limit: 20 }).messages;
+    // 1. Rare substring at 50k rows: < 10ms, exact hits, exhausted (`nextCursor === undefined`), 3 rows decoded.
+    let rarePage: ReturnType<typeof store.searchMessages> | undefined;
+    const ftsRareMs = medianMs(15, () => {
+      rarePage = store.searchMessages("eedleToken774", { limit: 20 });
     });
-    expect(ftsHits.map((m) => m.id)).toEqual(["msg_048901", "msg_034567", "msg_012345"]);
+    expect(rarePage!.messages.map((m) => m.id)).toEqual(["msg_048901", "msg_034567", "msg_012345"]);
+    expect(rarePage!.nextCursor).toBeUndefined();
+    expect(countDecodedRows(() => store.searchMessages("eedleToken774", { limit: 20, maxScan: 50 })).decoded).toBe(3);
+
+    // 2. Missing substring at 50k rows: < 5ms, exhausted immediately, 0 rows decoded.
+    let missingPage: ReturnType<typeof store.searchMessages> | undefined;
+    const ftsMissingMs = medianMs(15, () => {
+      missingPage = store.searchMessages("zzzzzz", { limit: 20 });
+    });
+    expect(missingPage).toEqual({ messages: [] });
+    expect(countDecodedRows(() => store.searchMessages("zzzzzz", { limit: 20 })).decoded).toBe(0);
+
+    // 3. Common word ("routine", ~49,997 matches) profile-wide, scoped with maxScan, cursor continuation, and exhaustion.
+    const allScopes = store.getAllChatSummaries().map((s) => s.linkId);
+    let commonGlobalPage: ReturnType<typeof store.searchMessages> | undefined;
+    const ftsCommonGlobalMs = medianMs(15, () => {
+      commonGlobalPage = store.searchMessages("routine", { limit: 20 });
+    });
+    const expectedCommonGlobal = scanOracle("routine", allScopes, 20);
+    expect(commonGlobalPage!.messages.map((m) => m.id)).toEqual(expectedCommonGlobal.messages.map((m) => m.id));
+    expect(commonGlobalPage!.nextCursor).toEqual(expectedCommonGlobal.nextCursor);
+    expect(commonGlobalPage!.nextCursor).toBeDefined();
+
+    let commonScopedPage1: ReturnType<typeof store.searchMessages> | undefined;
+    const ftsCommonMaxScanMs = medianMs(15, () => {
+      commonScopedPage1 = store.searchMessages("routine", { linkId: "heavy-chat", limit: 20, maxScan: 50 });
+    });
+    const expectedScopedPage1 = scanOracle("routine", ["heavy-chat"], 20, undefined, 50);
+    expect(commonScopedPage1!.messages.map((m) => m.id)).toEqual(expectedScopedPage1.messages.map((m) => m.id));
+    expect(commonScopedPage1!.nextCursor).toEqual(expectedScopedPage1.nextCursor);
+
+    // Verify `scanned <= maxScan` when bounded by `limit` (20 <= 50) and when bounded by `maxScan` itself (50 <= 50).
+    const boundedByLimit = countDecodedRows(() => store.searchMessages("routine", { linkId: "heavy-chat", limit: 20, maxScan: 50 }));
+    expect(boundedByLimit.decoded).toBeLessThanOrEqual(50);
+    expect(boundedByLimit.decoded).toBe(20);
+    const boundedByMaxScan = countDecodedRows(() => store.searchMessages("routine", { linkId: "heavy-chat", limit: 100, maxScan: 50 }));
+    expect(boundedByMaxScan.decoded).toBeLessThanOrEqual(50);
+    expect(boundedByMaxScan.decoded).toBe(50);
+    expect(boundedByMaxScan.result.nextCursor).toEqual(scanOracle("routine", ["heavy-chat"], 100, undefined, 50).nextCursor);
+
+    // Cursor continuation & tail exhaustion parity against `searchViaScan`.
+    const commonScopedPage2 = store.searchMessages("routine", {
+      linkId: "heavy-chat",
+      limit: 20,
+      maxScan: 50,
+      cursor: commonScopedPage1!.nextCursor,
+    });
+    const expectedScopedPage2 = scanOracle("routine", ["heavy-chat"], 20, expectedScopedPage1.nextCursor, 50);
+    expect(commonScopedPage2.messages.map((m) => m.id)).toEqual(expectedScopedPage2.messages.map((m) => m.id));
+    expect(commonScopedPage2.nextCursor).toEqual(expectedScopedPage2.nextCursor);
+
+    const tailCursor: MessageSearchCursor = { linkId: "heavy-chat", timestamp: 1_700_000_000_000 + 5 * 100, id: "msg_000005" };
+    const tailPage = store.searchMessages("routine", { linkId: "heavy-chat", limit: 20, maxScan: 50, cursor: tailCursor });
+    const expectedTail = scanOracle("routine", ["heavy-chat"], 20, tailCursor, 50);
+    expect(tailPage.messages.map((m) => m.id)).toEqual(expectedTail.messages.map((m) => m.id));
+    expect(tailPage.nextCursor).toBeUndefined();
+    expect(expectedTail.nextCursor).toBeUndefined();
+
+    // 4. `searchChats` on a common word ("routine") stays bounded (< 15ms) and decodes only 1 candidate per chat.
+    let chatHits: string[] = [];
+    const searchChatsCommonMs = medianMs(15, () => {
+      chatHits = store.searchChats(["heavy-chat", "chat-1", "chat-2"], "routine");
+    });
+    expect(chatHits).toEqual(["heavy-chat", "chat-1", "chat-2"]);
+    expect(countDecodedRows(() => store.searchChats(["heavy-chat", "chat-1", "chat-2"], "routine")).decoded).toBe(3);
 
     let summariesCount = 0;
     const summaryBootMs = medianMs(15, () => {
@@ -660,7 +777,11 @@ describe("SqliteMessageStore 50,000-message performance", () => {
     expect(latestPageMs).toBeLessThan(2);
     expect(cursorPageMs).toBeLessThan(2);
     expect(fileLookupMs).toBeLessThan(1);
-    expect(ftsSearchMs).toBeLessThan(10);
+    expect(ftsRareMs).toBeLessThan(10);
+    expect(ftsMissingMs).toBeLessThan(5);
+    expect(ftsCommonGlobalMs).toBeLessThan(15);
+    expect(ftsCommonMaxScanMs).toBeLessThan(15);
+    expect(searchChatsCommonMs).toBeLessThan(15);
     expect(summaryBootMs).toBeLessThan(2);
   });
 });

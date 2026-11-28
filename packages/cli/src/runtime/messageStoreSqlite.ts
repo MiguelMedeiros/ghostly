@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { chmodSync, closeSync, existsSync, fchmodSync, fsyncSync, mkdirSync, openSync } from "node:fs";
 import { dirname } from "node:path";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
@@ -37,15 +38,18 @@ export {
  * - partial secondary indexes serve `findByFileId`, `findByPaymentId`, `findByWireId`, `findByReplyTo`, `getCardMessages`,
  *   `getFileMessages`, and `getFramedMessages` without scanning chat history;
  * - `chat_summaries` maintains per-chat/group counts and newest timestamps in step with writes;
- * - `messages_fts` (`trigram` FTS5, `contentless_delete = 1`) serves substring searches of 3+ characters on unsealed
- *   profiles (`<3`-character queries fall back to bounded index scans), verified with `messageMatchesSearch`;
+ * - `messages_fts` (`trigram` FTS5 over `(scope_tok, body)`, `contentless_delete = 1`) bounds both rare and common
+ *   substring searches of 3+ characters on unsealed profiles (`<=256` FTS matches probe by rowid, while dense terms stream
+ *   newest-first on `idx_messages_link_time` stopping at `limit`/`maxScan`); `<3`-character queries use bounded index scans;
  * - sealed mode (`sealed: true`, `./messageStoreSeal.ts`) keeps `messages_fts` strictly empty, encrypts row payloads and
  *   summary labels with AES-256-GCM, and blinds string lookup columns with deterministic per-scope HMAC-SHA256 tags while
  *   keeping numeric timestamps, delivery flags, and summary counts in cleartext columns for indexed reads.
  */
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 const READ_MANY = 256;
+const FTS_SELECTIVE_CAP = 256;
+const FTS_PROBE_LIMIT = FTS_SELECTIVE_CAP + 1;
 const DEFAULT_SUMMARY_SCAN = 256;
 const CARD_KINDS = ["task", "routine", "usage"] as const;
 const MARKS = /[*_~|`[\]]/g;
@@ -120,12 +124,21 @@ interface SummaryAcc {
   dCardDue: number; dUndelivered: number; maxMessageAt: number; maxSaidAt: number; maxPeerAt: number;
   maxMentionAt: number; recomputeTs: boolean;
 }
+interface CandidateMeta {
+  rowid: bigint;
+  link_id: string;
+  sort_ts: number;
+  id: string;
+}
 
 const sortMessagesAsc = (a: StoredMessage, b: StoredMessage): number =>
   a.timestamp - b.timestamp || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 const sortMessagesDesc = (a: StoredMessage, b: StoredMessage): number => sortMessagesAsc(b, a);
+const sortMetaDesc = (a: CandidateMeta, b: CandidateMeta): number =>
+  b.sort_ts - a.sort_ts || (b.id < a.id ? -1 : b.id > a.id ? 1 : 0);
 const codePointCount = (text: string): number => [...text].length;
 const ftsTrigramPhrase = (q: string): string => `"${q.replaceAll('"', '""')}"`;
+const ftsScopeToken = (linkId: string): string => createHash("sha256").update(linkId).digest("hex").slice(0, 12);
 
 /** Folded text variants offered to search, matching `messageMatchesSearch` (`engine/storagePort.ts`). */
 export function searchableMessageTexts(message: StoredMessage): string[] {
@@ -235,7 +248,7 @@ export class SqliteMessageStore {
         last_peer_at REAL NOT NULL DEFAULT 0, last_mention_at REAL NOT NULL DEFAULT 0
       ) WITHOUT ROWID;
       CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
-        body, tokenize = 'trigram', content = '', contentless_delete = 1
+        scope_tok, body, tokenize = 'trigram', content = '', contentless_delete = 1
       );
     `);
 
@@ -253,21 +266,23 @@ export class SqliteMessageStore {
     this.sealed = wantSealed;
     this.seal = new MessageStoreSeal(this.sealed);
 
-    // Upgrade v1 (word-tokenized FTS) -> v2 (trigram FTS) cleanly if needed.
-    if (storedVersion === 1) {
+    if (storedVersion !== undefined && storedVersion < SCHEMA_VERSION) {
       this.statements.clear();
-      db.exec("DROP TABLE IF EXISTS messages_fts; CREATE VIRTUAL TABLE messages_fts USING fts5(body, tokenize = 'trigram', content = '', contentless_delete = 1);");
-      if (!this.sealed) {
-        const all = this.stmt("SELECT rowid, link_id, id, payload FROM messages").all() as { rowid: bigint; link_id: string; id: string; payload: Uint8Array }[];
-        const ins = this.stmt("INSERT INTO messages_fts (rowid, body) VALUES (?, ?)");
-        for (const r of all) {
-          const body = ftsBodyOf(this.seal.decodeRow(r.link_id, r.id, r.payload));
-          if (body) ins.run(r.rowid, body);
+      this.inTx(() => {
+        db.exec("DROP TABLE IF EXISTS messages_fts; CREATE VIRTUAL TABLE messages_fts USING fts5(scope_tok, body, tokenize = 'trigram', content = '', contentless_delete = 1);");
+        if (!this.sealed) {
+          const all = this.stmt("SELECT rowid, link_id, id, payload FROM messages").iterate() as Iterable<{ rowid: bigint; link_id: string; id: string; payload: Uint8Array }>;
+          const ins = this.stmt("INSERT INTO messages_fts (rowid, scope_tok, body) VALUES (?, ?, ?)");
+          for (const r of all) {
+            const body = ftsBodyOf(this.seal.decodeRow(r.link_id, r.id, r.payload));
+            if (body) ins.run(r.rowid, ftsScopeToken(r.link_id), body);
+          }
         }
-      }
+        this.setMeta("schema_version", SCHEMA_VERSION);
+      });
+    } else {
+      this.setMeta("schema_version", SCHEMA_VERSION);
     }
-
-    this.setMeta("schema_version", SCHEMA_VERSION);
     this.setMeta("sealed", this.sealed ? 1 : 0);
     if (this.sealed) {
       if (this.ftsRowCount() > 0) db.exec("DELETE FROM messages_fts");
@@ -530,9 +545,11 @@ export class SqliteMessageStore {
     const scopes = this.resolveSearchScopes(options);
     if (!scopes.length) return { messages: [] };
 
+    const lim = Math.trunc(limit);
+    const cap = maxScan !== undefined ? Math.trunc(maxScan) : undefined;
     const useFts = !this.sealed && codePointCount(normalized) >= 3 && !normalized.includes("\0");
-    if (useFts) return this.searchViaTrigramFts(normalized, scopes, Math.trunc(limit), cursor, maxScan !== undefined ? Math.trunc(maxScan) : undefined);
-    return this.searchViaScan(normalized, scopes, Math.trunc(limit), cursor, maxScan !== undefined ? Math.trunc(maxScan) : undefined);
+    if (useFts) return this.searchViaBoundedFts(normalized, scopes, lim, cursor, cap);
+    return this.searchViaScan(normalized, scopes, lim, cursor, cap);
   }
 
   /** Chats among `linkIds` with a message matching `query` (`ChatTextSearch.found` parity), in `linkIds` order. */
@@ -541,17 +558,52 @@ export class SqliteMessageStore {
     if (!linkIds.length) return [];
     const normalized = normalizeSearchQuery(query);
     if (!normalized) return [];
+    const unique = [...new Set(linkIds)];
     const useFts = !this.sealed && codePointCount(normalized) >= 3 && !normalized.includes("\0");
     if (!useFts) {
-      return linkIds.filter((linkId) => this.searchViaScan(normalized, [linkId], 1, undefined, undefined).messages.length > 0);
+      const hits = new Set(unique.filter((linkId) => this.searchViaScan(normalized, [linkId], 1).messages.length > 0));
+      return linkIds.filter((id) => hits.has(id));
     }
-    const wanted = new Set(linkIds), hits = new Set<string>();
-    const rows = this.stmt("SELECT m.link_id, m.id, m.payload FROM messages_fts f JOIN messages m ON m.rowid = f.rowid WHERE messages_fts MATCH ?")
-      .all(ftsTrigramPhrase(normalized)) as { link_id: string; id: string; payload: Uint8Array }[];
-    for (const row of rows) {
-      if (!wanted.has(row.link_id) || hits.has(row.link_id)) continue;
-      if (messageMatchesSearch(this.seal.decodeRow(row.link_id, row.id, row.payload), normalized)) hits.add(row.link_id);
-      if (hits.size === wanted.size) break;
+
+    const phrase = ftsTrigramPhrase(normalized);
+    const probe = this.stmt(`SELECT rowid FROM messages_fts WHERE messages_fts MATCH ? LIMIT ${FTS_PROBE_LIMIT}`)
+      .all(`body : ${phrase}`) as { rowid: bigint }[];
+    if (!probe.length) return [];
+
+    const wanted = new Set(unique), hits = new Set<string>();
+    if (probe.length <= FTS_SELECTIVE_CAP) {
+      for (const meta of this.readCandidateMeta(probe.map((r) => r.rowid))) {
+        if (!wanted.has(meta.link_id) || hits.has(meta.link_id)) continue;
+        if (messageMatchesSearch(this.readCandidateMessage(meta), normalized)) hits.add(meta.link_id);
+        if (hits.size === wanted.size) break;
+      }
+      return linkIds.filter((id) => hits.has(id));
+    }
+
+    // High-frequency query: check each requested chat individually without materializing the global posting list.
+    const iterNewest = this.stmt("SELECT id, payload FROM messages WHERE link_id = ? ORDER BY sort_ts DESC, id DESC");
+    const getByRowid = this.stmt("SELECT link_id, id, payload FROM messages WHERE rowid = ?");
+    for (const linkId of unique) {
+      const sProbe = this.stmt(`SELECT rowid FROM messages_fts WHERE messages_fts MATCH ? LIMIT ${FTS_PROBE_LIMIT}`)
+        .all(`scope_tok : "${ftsScopeToken(linkId)}" AND body : ${phrase}`) as { rowid: bigint }[];
+      if (!sProbe.length) continue;
+      let matched = false;
+      for (const { rowid } of sProbe) {
+        const row = getByRowid.get(rowid) as { link_id: string; id: string; payload: Uint8Array } | undefined;
+        if (row && row.link_id === linkId && messageMatchesSearch(this.seal.decodeRow(linkId, row.id, row.payload), normalized)) {
+          hits.add(linkId);
+          matched = true;
+          break;
+        }
+      }
+      if (!matched && sProbe.length > FTS_SELECTIVE_CAP) {
+        for (const row of iterNewest.iterate(linkId) as Iterable<{ id: string; payload: Uint8Array }>) {
+          if (messageMatchesSearch(this.seal.decodeRow(linkId, row.id, row.payload), normalized)) {
+            hits.add(linkId);
+            break;
+          }
+        }
+      }
     }
     return linkIds.filter((id) => hits.has(id));
   }
@@ -723,7 +775,32 @@ export class SqliteMessageStore {
     return cursor ? all.filter((id) => id >= cursor.linkId) : all;
   }
 
-  private searchViaTrigramFts(
+  /** Reads lightweight candidate headers without deserializing row payloads until each candidate is inspected. */
+  private readCandidateMeta(rowids: readonly bigint[]): CandidateMeta[] {
+    if (!rowids.length) return [];
+    const sql = `SELECT rowid, link_id, sort_ts, id FROM messages WHERE rowid IN (${Array(rowids.length).fill("?").join(", ")})`;
+    return (this.stmt(sql).all(...rowids) as unknown as CandidateMeta[]).map((r) => ({
+      rowid: r.rowid,
+      link_id: r.link_id,
+      sort_ts: Number(r.sort_ts),
+      id: r.id,
+    }));
+  }
+
+  private readCandidateMessage(meta: CandidateMeta): StoredMessage {
+    const row = this.stmt("SELECT payload FROM messages WHERE rowid = ?").get(meta.rowid) as { payload: Uint8Array };
+    return this.seal.decodeRow(meta.link_id, meta.id, row.payload);
+  }
+
+  /**
+   * Bounded trigram search:
+   * - Probes `messages_fts` up to `FTS_PROBE_LIMIT` (`257` rowids) first: 0 matches returns at once; `<=256` matches
+   *   sorts lightweight row headers and decodes payloads lazily up to `limit` / `maxScan`.
+   * - When a term is globally frequent (`>256` matches), each scope probes its scoped FTS list (`<=256` -> lazy header
+   *   walk; `>256` -> lazy newest-first `StatementSync.iterate` over `idx_messages_link_time`), so `limit` and `maxScan`
+   *   bound both rare and common queries without loading all matches.
+   */
+  private searchViaBoundedFts(
     normalized: string,
     scopes: readonly string[],
     limit: number,
@@ -731,49 +808,91 @@ export class SqliteMessageStore {
     maxScan?: number,
   ): MessageSearchPage {
     const phrase = ftsTrigramPhrase(normalized);
-    const byScope = new Map<string, StoredMessage[]>();
-
-    if (scopes.length === 1) {
-      const scopeId = scopes[0]!;
-      const bound = cursor && cursor.linkId === scopeId ? cursor : undefined;
-      const rows = (bound
-        ? this.stmt("SELECT m.id, m.payload FROM messages_fts f JOIN messages m ON m.rowid = f.rowid WHERE messages_fts MATCH ? AND m.link_id = ? AND (m.sort_ts, m.id) < (?, ?) ORDER BY m.sort_ts DESC, m.id DESC")
-            .all(phrase, scopeId, bound.timestamp, bound.id)
-        : this.stmt("SELECT m.id, m.payload FROM messages_fts f JOIN messages m ON m.rowid = f.rowid WHERE messages_fts MATCH ? AND m.link_id = ? ORDER BY m.sort_ts DESC, m.id DESC")
-            .all(phrase, scopeId)
-      ) as { id: string; payload: Uint8Array }[];
-      byScope.set(scopeId, rows.map((r) => this.seal.decodeRow(scopeId, r.id, r.payload)));
-    } else {
-      const wanted = new Set(scopes);
-      const rows = this.stmt("SELECT m.link_id, m.id, m.payload FROM messages_fts f JOIN messages m ON m.rowid = f.rowid WHERE messages_fts MATCH ?")
-        .all(phrase) as { link_id: string; id: string; payload: Uint8Array }[];
-      for (const r of rows) {
-        if (!wanted.has(r.link_id)) continue;
-        const msg = this.seal.decodeRow(r.link_id, r.id, r.payload);
-        const list = byScope.get(r.link_id);
-        if (list) list.push(msg); else byScope.set(r.link_id, [msg]);
-      }
-      for (const list of byScope.values()) list.sort(sortMessagesDesc);
-    }
+    const probeStmt = this.stmt(`SELECT rowid FROM messages_fts WHERE messages_fts MATCH ? LIMIT ${FTS_PROBE_LIMIT}`);
+    const globalProbe = probeStmt.all(`body : ${phrase}`) as { rowid: bigint }[];
+    if (!globalProbe.length) return { messages: [] };
 
     const matches: StoredMessage[] = [];
     let scanned = 0;
     let lastInspected: MessageSearchCursor | undefined;
     let stopped = false;
 
+    const inspectMetaList = (scopeId: string, list: CandidateMeta[], bound?: MessageSearchCursor): boolean => {
+      list.sort(sortMetaDesc);
+      for (const meta of list) {
+        if (bound && (meta.sort_ts > bound.timestamp || (meta.sort_ts === bound.timestamp && meta.id >= bound.id))) continue;
+        if (matches.length >= limit || (maxScan !== undefined && scanned >= maxScan)) {
+          stopped = true;
+          return false;
+        }
+        scanned++;
+        lastInspected = { linkId: scopeId, timestamp: meta.sort_ts, id: meta.id };
+        const msg = this.readCandidateMessage(meta);
+        if (messageMatchesSearch(msg, normalized)) matches.push(msg);
+      }
+      return true;
+    };
+
+    if (globalProbe.length <= FTS_SELECTIVE_CAP) {
+      const wanted = new Set(scopes);
+      const byScope = new Map<string, CandidateMeta[]>();
+      for (const meta of this.readCandidateMeta(globalProbe.map((r) => r.rowid))) {
+        if (!wanted.has(meta.link_id)) continue;
+        const list = byScope.get(meta.link_id);
+        if (list) list.push(meta); else byScope.set(meta.link_id, [meta]);
+      }
+      for (let at = 0; at < scopes.length; at++) {
+        const scopeId = scopes[at]!;
+        const bound = cursor && at === 0 && cursor.linkId === scopeId ? cursor : undefined;
+        if (!inspectMetaList(scopeId, byScope.get(scopeId) ?? [], bound)) break;
+      }
+      return stopped && lastInspected ? { messages: matches, nextCursor: lastInspected } : { messages: matches };
+    }
+
+    const iterAll = this.stmt("SELECT sort_ts, id, payload FROM messages WHERE link_id = ? ORDER BY sort_ts DESC, id DESC");
+    const iterBefore = this.stmt("SELECT sort_ts, id, payload FROM messages WHERE link_id = ? AND (sort_ts, id) < (?, ?) ORDER BY sort_ts DESC, id DESC");
+
     outer: for (let at = 0; at < scopes.length; at++) {
       const scopeId = scopes[at]!;
       const bound = cursor && at === 0 && cursor.linkId === scopeId ? cursor : undefined;
-      const candidates = byScope.get(scopeId) ?? [];
-      for (const row of candidates) {
-        if (bound && (row.timestamp > bound.timestamp || (row.timestamp === bound.timestamp && row.id >= bound.id))) continue;
+      const sProbe = probeStmt.all(`scope_tok : "${ftsScopeToken(scopeId)}" AND body : ${phrase}`) as { rowid: bigint }[];
+      if (!sProbe.length) continue;
+      if (sProbe.length <= FTS_SELECTIVE_CAP) {
+        const metas = this.readCandidateMeta(sProbe.map((r) => r.rowid)).filter((m) => m.link_id === scopeId);
+        if (!inspectMetaList(scopeId, metas, bound)) break;
+        continue;
+      }
+      const stream = (bound
+        ? iterBefore.iterate(scopeId, bound.timestamp, bound.id)
+        : iterAll.iterate(scopeId)
+      ) as Iterable<{ sort_ts: number; id: string; payload: Uint8Array }>;
+      let misses = 0;
+      let switchedToFts = false;
+      for (const row of stream) {
         if (matches.length >= limit || (maxScan !== undefined && scanned >= maxScan)) {
           stopped = true;
           break outer;
         }
         scanned++;
-        lastInspected = { linkId: scopeId, timestamp: row.timestamp, id: row.id };
-        if (messageMatchesSearch(row, normalized)) matches.push(row);
+        const ts = Number(row.sort_ts);
+        lastInspected = { linkId: scopeId, timestamp: ts, id: row.id };
+        const msg = this.seal.decodeRow(scopeId, row.id, row.payload);
+        if (messageMatchesSearch(msg, normalized)) {
+          matches.push(msg);
+          misses = 0;
+        } else if (maxScan === undefined && ++misses >= FTS_SELECTIVE_CAP) {
+          switchedToFts = true;
+          break;
+        }
+      }
+      if (switchedToFts) {
+        const scopedRows = this.stmt(
+          "SELECT m.rowid, m.link_id, m.sort_ts, m.id FROM messages_fts f JOIN messages m ON m.rowid = f.rowid WHERE messages_fts MATCH ?",
+        ).all(`scope_tok : "${ftsScopeToken(scopeId)}" AND body : ${phrase}`) as unknown as CandidateMeta[];
+        const metas = scopedRows
+          .filter((m) => m.link_id === scopeId)
+          .map((r) => ({ rowid: r.rowid, link_id: r.link_id, sort_ts: Number(r.sort_ts), id: r.id }));
+        if (!inspectMetaList(scopeId, metas, lastInspected)) break outer;
       }
     }
     return stopped && lastInspected ? { messages: matches, nextCursor: lastInspected } : { messages: matches };
@@ -790,9 +909,34 @@ export class SqliteMessageStore {
     let scanned = 0;
     let lastInspected: MessageSearchCursor | undefined;
     let stopped = false;
-    const step = maxScan !== undefined ? Math.max(1, Math.min(64, maxScan + 1)) : 64;
 
-    outer: for (let at = 0; at < scopes.length; at++) {
+    if (!this.sealed) {
+      const iterAll = this.stmt("SELECT sort_ts, id, payload FROM messages WHERE link_id = ? ORDER BY sort_ts DESC, id DESC");
+      const iterBefore = this.stmt("SELECT sort_ts, id, payload FROM messages WHERE link_id = ? AND (sort_ts, id) < (?, ?) ORDER BY sort_ts DESC, id DESC");
+      outerUnsealed: for (let at = 0; at < scopes.length; at++) {
+        const scopeId = scopes[at]!;
+        const bound = cursor && at === 0 && cursor.linkId === scopeId ? cursor : undefined;
+        const stream = (bound
+          ? iterBefore.iterate(scopeId, bound.timestamp, bound.id)
+          : iterAll.iterate(scopeId)
+        ) as Iterable<{ sort_ts: number; id: string; payload: Uint8Array }>;
+        for (const row of stream) {
+          if (matches.length >= limit || (maxScan !== undefined && scanned >= maxScan)) {
+            stopped = true;
+            break outerUnsealed;
+          }
+          scanned++;
+          const ts = Number(row.sort_ts);
+          lastInspected = { linkId: scopeId, timestamp: ts, id: row.id };
+          const msg = this.seal.decodeRow(scopeId, row.id, row.payload);
+          if (messageMatchesSearch(msg, normalized)) matches.push(msg);
+        }
+      }
+      return stopped && lastInspected ? { messages: matches, nextCursor: lastInspected } : { messages: matches };
+    }
+
+    const step = maxScan !== undefined ? Math.max(1, Math.min(64, maxScan + 1)) : 64;
+    outerSealed: for (let at = 0; at < scopes.length; at++) {
       const scopeId = scopes[at]!;
       let before: MessageCursor | undefined = cursor && at === 0 && cursor.linkId === scopeId
         ? { timestamp: cursor.timestamp, id: cursor.id }
@@ -804,7 +948,7 @@ export class SqliteMessageStore {
           const row = page.messages[i]!;
           if (matches.length >= limit || (maxScan !== undefined && scanned >= maxScan)) {
             stopped = true;
-            break outer;
+            break outerSealed;
           }
           scanned++;
           lastInspected = { linkId: scopeId, timestamp: row.timestamp, id: row.id };
@@ -826,7 +970,7 @@ export class SqliteMessageStore {
     const insertRow = this.stmt(`INSERT INTO messages (link_id, scope_id, id, sort_ts, sender, file_id, payment_id, wire_id, reply_to, reply_ref, card_kind, frame_t, waiting_send, card_due, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
     const updateRow = this.stmt(`UPDATE messages SET scope_id = ?, sort_ts = ?, sender = ?, file_id = ?, payment_id = ?, wire_id = ?, reply_to = ?, reply_ref = ?, card_kind = ?, frame_t = ?, waiting_send = ?, card_due = ?, payload = ? WHERE rowid = ?`);
     const deleteFts = this.stmt("DELETE FROM messages_fts WHERE rowid = ?");
-    const insertFts = this.stmt("INSERT INTO messages_fts (rowid, body) VALUES (?, ?)");
+    const insertFts = this.stmt("INSERT INTO messages_fts (rowid, scope_tok, body) VALUES (?, ?, ?)");
 
     const summaries = new Map<string, SummaryAcc>();
     for (const message of dedup.values()) {
@@ -851,7 +995,7 @@ export class SqliteMessageStore {
       const existing = findExisting.get(lCol, iCol) as { rowid: bigint; payload: Uint8Array } | undefined;
       if (!existing) {
         const res = insertRow.run(lCol, sCol, iCol, flags.ts, senderCol, fileCol, payCol, wireCol, replyCol, replyRefCol, cardCol, frameCol, flags.waitingSend, flags.cardDue, payload);
-        if (!this.sealed) { const body = ftsBodyOf(message); if (body) insertFts.run(res.lastInsertRowid, body); }
+        if (!this.sealed) { const body = ftsBodyOf(message); if (body) insertFts.run(res.lastInsertRowid, ftsScopeToken(linkId), body); }
         acc.dCount += 1; acc.dFile += flags.hasFile; acc.dFrame += flags.hasFrame;
         acc.dWaiting += flags.waitingSend; acc.dCardDue += flags.cardDue; acc.dUndelivered += flags.undelivered;
       } else {
@@ -859,7 +1003,10 @@ export class SqliteMessageStore {
         updateRow.run(sCol, flags.ts, senderCol, fileCol, payCol, wireCol, replyCol, replyRefCol, cardCol, frameCol, flags.waitingSend, flags.cardDue, payload, existing.rowid);
         if (!this.sealed) {
           const prevBody = ftsBodyOf(prev), nextBody = ftsBodyOf(message);
-          if (prevBody !== nextBody) { if (prevBody) deleteFts.run(existing.rowid); if (nextBody) insertFts.run(existing.rowid, nextBody); }
+          if (prevBody !== nextBody) {
+            if (prevBody) deleteFts.run(existing.rowid);
+            if (nextBody) insertFts.run(existing.rowid, ftsScopeToken(linkId), nextBody);
+          }
         }
         acc.dFile += flags.hasFile - prevFlags.hasFile; acc.dFrame += flags.hasFrame - prevFlags.hasFrame;
         acc.dWaiting += flags.waitingSend - prevFlags.waitingSend; acc.dCardDue += flags.cardDue - prevFlags.cardDue;
@@ -911,8 +1058,7 @@ export class SqliteMessageStore {
 
   private scanSummaryTimestamps(linkCol: string): { lastMessageAt: number; lastSaidAt: number; lastPeerAt: number; lastMentionAt: number } {
     let lastMessageAt: number | undefined, lastSaidAt: number | undefined, lastPeerAt: number | undefined, lastMentionAt: number | undefined;
-    const rows = this.stmt("SELECT id, payload FROM messages WHERE link_id = ? ORDER BY sort_ts DESC, id DESC").all(linkCol) as { id: string; payload: Uint8Array }[];
-    for (const row of rows) {
+    for (const row of this.stmt("SELECT id, payload FROM messages WHERE link_id = ? ORDER BY sort_ts DESC, id DESC").iterate(linkCol) as Iterable<{ id: string; payload: Uint8Array }>) {
       const f = rowFlags(this.seal.decodeRow(linkCol, row.id, row.payload));
       lastMessageAt ??= f.ts;
       if (f.saidAt > 0) lastSaidAt ??= f.saidAt;
