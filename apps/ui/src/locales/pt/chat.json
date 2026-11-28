@@ -29,15 +29,18 @@
     "save": "Salvar áudio",
     "tooLarge": "Grande demais para tocar aqui. Baixe para ouvir."
   },
+  "block": {
+    "blocked": "Você bloqueou este contato",
+    "body": "Essa pessoa não poderá mais ligar nem enviar nada para você, e nada avisa a ela. A conversa fica. Desbloqueie por este menu ou em Ajustes → Privacidade e segurança.",
+    "confirm": "Bloquear",
+    "title": "Bloquear {{name}}?"
+  },
   "compat": {
     "burned": "A conversa foi apagada",
     "continued": "Você convidou seu contato para uma nova conversa.",
     "hint": "Esta conversa foi criada com um código do Ghostly 0.4. Texto e chamadas continuam funcionando nos dois sentidos; uma nova conversa acrescenta arquivos, pagamentos e mensagens guardadas.",
     "label": "Conversa de compatibilidade · Ghostly antigo",
-    "open": "Abrir a nova conversa",
-    "overLimit": "Não foi possível publicar a mensagem: limite da DHT excedido.",
-    "sendFailed": "Falha ao enviar a mensagem. Verifique sua conexão.",
-    "tooLarge": "Longa demais para a DHT ({{bytes}} de {{max}} bytes). Encurte ou envie um link."
+    "open": "Abrir a nova conversa"
   },
   "connecting": "conectando",
   "createdHere": "Você criou esta conversa",
@@ -45,6 +48,8 @@
   "deleteForEveryone": "Apagar para todos",
   "deleteForEveryoneGroupHint": "Apagada também nos aparelhos dos membros. Apps antigos mostram \"Mensagem removida\"; cópias salvas ficam.",
   "deleteForEveryoneHint": "Apagada também nos aparelhos do contato. Apps antigos mostram \"Mensagem removida\"; cópias salvas ficam.",
+  "deleteForEveryoneHintDhtContact": "Apagada aqui agora. Os aparelhos do contato apagam só se a conversa voltar a ter conexão direta em até uma semana: a conversa do seu contato está em Só DHT, até ele permitir de novo. Apps antigos mostram \"Mensagem removida\"; cópias salvas ficam.",
+  "deleteForEveryoneHintDhtYou": "Apagada aqui agora. Os aparelhos do contato apagam só se a conversa voltar a ter conexão direta em até uma semana: esta conversa está em Só DHT, mude no ícone de conexão. Apps antigos mostram \"Mensagem removida\"; cópias salvas ficam.",
   "deleteMessage": "Apagar mensagem",
   "deleteMessageHint": "Apagada só aqui. Seu contato continua com a cópia dele.",
   "deleteSendingFileHint": "Apagada só aqui. O envio para; seu contato não vai receber o arquivo.",
@@ -170,7 +175,9 @@
     "gone": "Não está mais disponível",
     "leftHours": "{{hours}} h restantes",
     "leftHoursMinutes": "{{hours}} h {{minutes}} min restantes",
+    "leftHours_one": "{{hours}} h restante",
     "leftMinutes": "{{minutes}} min restantes",
+    "leftMinutes_one": "{{minutes}} min restante",
     "leftUnderMinute": "menos de um minuto restante",
     "noRoomDevice": "Espaço insuficiente: sobram {{size}} neste aparelho",
     "nobodyHas": "Ninguém com quem você está conectado tem este arquivo ainda",
@@ -185,6 +192,7 @@
     "preparing": "Preparando… {{progress}}",
     "queuedHere": "Aguardando a vez · {{done}} concluído",
     "queuedThere": "Na fila de {{name}} · {{done}} concluído",
+    "rate": "{{size}}/s",
     "resendHint": "Oferece de novo. Continua do que seu contato já tem.",
     "restoring": "Carregando… · {{size}}",
     "resume": "Continuar",
@@ -222,6 +230,7 @@
     "search": "Buscar conversas",
     "select": "Selecionar",
     "selected": "{{count}} selecionadas",
+    "selected_one": "{{count}} selecionada",
     "send": "Enviar",
     "sentTo": "Enviado para {{names}}",
     "title": "Encaminhar para…"
@@ -233,11 +242,11 @@
     "contactOnSession": "Contato: aparece quando a sessão estiver ativa",
     "heldMany": "{{count}} itens guardados para {{name}} · {{used}} MB de {{max}} MB",
     "heldOne": "1 item guardado para {{name}} · {{used}} MB de {{max}} MB",
-    "intro": "Enquanto {{name}} estiver ausente, o que você enviar aguarda no seu próprio armazenamento, lacrado para que só essa pessoa abra, por até {{days}} dias. Textos, imagens e pedidos de pagamento; nunca ecash. A outra pessoa também precisa permitir.",
+    "intro": "Enquanto {{name}} estiver ausente, o que você enviar aguarda no seu próprio armazenamento, lacrado para que só essa pessoa abra, por até {{days}} dias depois do envio, menos se você ficar offline. Textos, arquivos e mensagens de voz de até {{size}}, e pedidos de pagamento; nunca ecash. A outra pessoa também precisa permitir.",
     "noStorage": "Armazenamento: não configurado. Configure um S3 em Perfil → Backups para guardar mensagens; para buscar as da outra pessoa não precisa.",
     "nothing": "Guardado: nada",
     "off": "Desligado nesta conversa",
-    "privacy": "Seu armazenamento e os relays veem só itens lacrados, seus tamanhos e quando se movem. Um item guardado pode ser buscado até sete dias depois da última vez que você esteve online.",
+    "privacy": "Seu armazenamento e os relays veem só itens lacrados, seus tamanhos e quando se movem.",
     "quota": "Guardado para {{name}}: {{count}} de {{max}} itens · {{bytes}} de {{maxBytes}}",
     "refusedMany": "{{count}} itens guardados de {{name}} não puderam ser verificados e foram recusados.",
     "refusedOne": "1 item guardado de {{name}} não pôde ser verificado e foi recusado.",
@@ -250,6 +259,7 @@
   "jump": {
     "bottom": "Rolar até o fim",
     "count": "{{count}} novas",
+    "count_one": "{{count}} nova",
     "new": "{{count}} mensagens novas, rolar até o fim",
     "newOne": "1 mensagem nova, rolar até o fim"
   },
@@ -276,6 +286,7 @@
     "wantsToSend": "{{name}} quer enviar · sobram {{size}}"
   },
   "menu": {
+    "block": "Bloquear contato",
     "continueNew": "Continuar numa nova conversa",
     "hold": "Reter mensagens…",
     "more": "Mais…",
@@ -285,6 +296,7 @@
     "pin": "Fixar conversa",
     "refresh": "Atualizar",
     "techInfo": "Informações técnicas",
+    "unblock": "Desbloquear contato",
     "unpin": "Desafixar conversa"
   },
   "message": {
@@ -358,6 +370,7 @@
     "arkAddress": "Endereço Ark",
     "bitcoinAddress": "₿ Endereço Bitcoin",
     "ecash": "⚡ Ecash",
+    "escrow": "🔒 Contrato Taproot",
     "invoice": "⚡ Fatura Lightning",
     "lightningAddress": "Endereço Lightning",
     "lightningOffer": "⚡ Oferta Lightning",
@@ -386,8 +399,12 @@
     "payment": "Não foi possível receber um pagamento: {{reason}}",
     "sats": "Não foi possível receber {{amount}} sats: {{reason}}",
     "satsFedimint": "Não foi possível receber {{amount}} sats pelo Fedimint: {{reason}}",
+    "satsFedimint_one": "Não foi possível receber {{amount}} sat pelo Fedimint: {{reason}}",
+    "sats_one": "Não foi possível receber {{amount}} sat: {{reason}}",
     "testSats": "Não foi possível receber {{amount}} sats de teste: {{reason}}",
-    "testSatsFedimint": "Não foi possível receber {{amount}} sats de teste pelo Fedimint: {{reason}}"
+    "testSatsFedimint": "Não foi possível receber {{amount}} sats de teste pelo Fedimint: {{reason}}",
+    "testSatsFedimint_one": "Não foi possível receber {{amount}} sat de teste pelo Fedimint: {{reason}}",
+    "testSats_one": "Não foi possível receber {{amount}} sat de teste: {{reason}}"
   },
   "reply": {
     "cancel": "Cancelar resposta",
@@ -506,13 +523,14 @@
     "label": "Não confirmada"
   },
   "video": {
-    "arriving": "Chegando",
+    "arrivingOf": "Chegando, {{progress}}",
     "cantPlay": "Este aparelho não reproduz este vídeo ({{format}}). Baixe para assistir.",
     "exitFullScreen": "Sair da tela cheia",
     "fullScreen": "Tela cheia",
     "label": "Vídeo, {{length}}",
     "play": "Reproduzir vídeo",
     "save": "Salvar vídeo",
+    "sendingOf": "Enviando, {{progress}}",
     "tooLarge": "Grande demais para tocar aqui. Baixe para assistir."
   },
   "voice": {

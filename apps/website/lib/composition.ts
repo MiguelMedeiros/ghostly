@@ -69,7 +69,7 @@ export const BLOCKS: Block[] = [
 
   // Transports
   b("webrtc", "transport", "WebRTC", ["100-transports", "101-webrtc"], "A data channel in the browser, the extension and the desktop app, except on Linux, whose webview has no WebRTC."),
-  b("iroh", "transport", "Iroh", ["100-transports", "102-iroh"], "QUIC bound to Ghostly authentication: direct between desktop apps, and relay only in the web app, extension and CLI, through n0's public relays unless you set others. A web chat reaches a desktop app this way."),
+  b("iroh", "transport", "Iroh", ["100-transports", "102-iroh"], "QUIC bound to Ghostly authentication: direct between desktop apps, and relay only in the web app, extension and CLI, through n0's public relays and Ghostly's own unless you set others. A web chat reaches a desktop app this way."),
   b("hyperdht", "transport", "HyperDHT", ["100-transports", "103-hyperdht"], "An authenticated Noise stream found through HyperDHT, between desktop apps and the CLI. The web app and extension reach it only through a relay you set: none runs by default."),
   b("dhttext", "transport", "DHT text", ["403-dht-text"], "The floor of every chat: very short text in DHT records when no live link is up. Bounded, not a mailbox."),
   b("tor", "transport", "Tor", [], "Reaching peers over Tor. Being considered, not planned.", ["adapter-roadmap"], "candidate-tor"),
@@ -83,7 +83,7 @@ export const BLOCKS: Block[] = [
   b("compat", "talk", "Compatibility chats", ["402-legacy-chat", "502-legacy-files"], "Chats with Ghostly 0.4 contacts and the older Rust CLI keep their older wire: DHT text and, on a live link, files and calls. Never created for a new chat."),
   b("onechat", "talk", "DHT fallback and upgrade", ["400-chat", "403-dht-text", "100-transports"], "A first pairing with no direct path starts on the DHT, and every chat moves to a live link by itself when one connects."),
   b("callsall", "talk", "Calls in every chat", ["600-media", "401-paired-chat"], "Voice, video and screen sharing in the chat session while it is live, not only with Ghostly 0.4 contacts."),
-  b("hold", "talk", "Held messages", ["404-store-and-forward"], "Text, a file up to 8 MiB or a Cashu/Lightning request, held for an away contact in your own S3 bucket and found through a DHT pointer. Opt-in per chat; up to seven days after you were last online."),
+  b("hold", "talk", "Held messages", ["404-store-and-forward"], "Text up to 16 KiB, a file up to 8 MiB or a Cashu/Lightning request, held for an away contact in your own S3 bucket and found through a DHT pointer. Opt-in per chat; for up to seven days after it was sent."),
   b("files", "talk", "Files", ["500-files", "501-paired-files"], "Verified transfers of any size while both peers are online, picked up where they stopped; above 25 MB the receiver accepts first. A voice message is a file too."),
   b("media", "talk", "Voice & video", ["600-media", "601-webrtc-media"], "One-to-one calls and screen sharing over WebRTC media, in every chat while it is live. Linux desktops, whose webview has no WebRTC, call with their own media, without screen sharing yet."),
   b("rich", "talk", "Rich messages", [], "Rich text, @mentions in groups, link previews made by the sender, cards for invites, keys and payment codes, and a question before a secret like a seed is sent.", undefined, "candidate-text-presence-and-typing"),
