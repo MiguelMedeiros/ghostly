@@ -2419,6 +2419,7 @@ export class GhostlyNode implements EngineImplementation {
   ) {
     this.storage = options.storage ?? idbStoragePort;
     this.groups = this.makeGroups();
+    this.saved = new SavedMessages(() => this.metaChanged(), this.storage);
     this.chatSearch = new ChatTextSearch(this.storage);
     // Relays are a setting only where relays are the transport.
     this.relays = options.transport ? null : new RelayTransport();
@@ -8782,7 +8783,7 @@ export class GhostlyNode implements EngineImplementation {
   private counterFloor = 0;
   /** Groups whose admin work is off on this device since a forced takeover or a restore. */
   private groupAdminOff = new Set<string>();
-  private readonly saved = new SavedMessages(() => this.metaChanged());
+  private readonly saved: SavedMessages;
   /** The chat list's search over the chats' histories (`chatsFound`), delegating to `StoragePort.searchMessages`. */
   private readonly chatSearch: ChatTextSearch;
 
