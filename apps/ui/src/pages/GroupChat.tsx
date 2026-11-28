@@ -1,8 +1,8 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { CueChat } from "../lib/cues";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { engine } from "@ghostly/browser/platform/engine";
-import type { EngineState, GroupJoinStage, GroupPayNote, GroupView, StoredMessage } from "@ghostly/browser/shared/types";
+import type { EngineState, GroupJoinStage, GroupPayNote, GroupView, LinkView, StoredMessage } from "@ghostly/browser/shared/types";
 import { MessageBubble, sameMessageRow } from "../components/MessageBubble";
 import { MessageInput } from "../components/MessageInput";
 import { JumpToLatest } from "../components/chat/JumpToLatest";
@@ -86,7 +86,7 @@ import { groupMemberOfLink, groupPayCaption, groupPayTwin } from "@ghostly/brows
 import { replyRef } from "@ghostly/browser/shared/replies";
 import { problemLine, problemText, type Problem } from "../lib/problemText";
 import { Notice } from "../components/ui/Notice";
-import { working } from "../lib/focus";
+import { focusLost, working } from "../lib/focus";
 import { isolate } from "../lib/ownStatus";
 import { setSaved, useSavedIn } from "../hooks/useSavedMessages";
 import { Spinner } from "../components/wallet/ui";
@@ -385,6 +385,19 @@ function withoutTyping(group: GroupView | undefined): GroupView | undefined {
 }
 
 /**
+ * Of the 1:1 chats, the ones the page reads: those of the group's members who are contacts (`memberLinks`), each by
+ * what names and pictures its member. Every chat of the profile was copied and compared on each engine state (0.3 ms a
+ * state at 500 chats, 1 ms at 2,000), and one with nobody of the group in it drew the whole page.
+ */
+function memberChats(state: EngineState | null, groupId: string) {
+  if (!state) return undefined;
+  const chats = state.groups.find(g => g.id === groupId)?.memberLinks ?? {};
+  const found: Pick<LinkView, "id" | "peerPubKeyZ32" | "peerAvatar">[] = [];
+  for (const link of state.links) if (Object.prototype.hasOwnProperty.call(chats, link.id)) found.push({ id: link.id, peerPubKeyZ32: link.peerPubKeyZ32, peerAvatar: link.peerAvatar });
+  return found;
+}
+
+/**
  * Who is typing in the open group while it lasts, in place of `children` (the member count), as a 1:1 chat's header
  * does. Read here, not by the page: each start and stop draws this line, not the page with its rows.
  */
@@ -415,8 +428,8 @@ export function GroupChat() {
   const rosterGroup = useEngineValue(state => withoutTyping(state?.groups.find(g => g.id === groupId)));
   // An extension tab that lost its peer (the Reconnecting notice): who is reachable is the last thing it was told.
   const peerLost = useEngineReconnecting();
-  // Of the 1:1 chats, what names and pictures members who are contacts: not each link's whole state.
-  const links = useEngineValue(state => state?.links.map(({ id, peerPubKeyZ32, peerAvatar }) => ({ id, peerPubKeyZ32, peerAvatar })));
+  // Of the 1:1 chats, what names and pictures members who are contacts: theirs alone, not each link's whole state.
+  const links = useEngineValue(state => memberChats(state, groupId));
   // Members who are contacts go by the identity they are shown as, if one was chosen (identities/contactFace.ts).
   const faceOf = useContactFaces();
   // A member's nickname from that contact's chat, read only when a member is a contact and parsed again only when the
@@ -951,7 +964,7 @@ export function GroupChat() {
           {/* Only while a bot's card is here (WISP 405 · Status Cards). */}
           <TasksButton rows={cardRows} nameOf={author => nameOf("peer", author) ?? `…${author.slice(-6)}`} faceOf={memberFace} />
           {canShare && !narrow && <button ref={shareRef} onClick={() => void openShare()} data-testid="group-share" title={t("group.chat.shareHint")} aria-label={t("group.chat.shareLink")}
-            className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-full bg-accent/15 px-3 text-sm font-semibold text-accent hover:bg-accent/25 max-md:min-h-[44px] max-md:min-w-[44px] max-md:px-[10px]">
+            className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-full border border-transparent bg-accent/15 px-[11px] text-sm font-semibold text-accent hover:bg-accent/20 hover:text-accent-hover forced-colors:border-[color:ButtonText] max-md:min-h-[44px] max-md:min-w-[44px] max-md:px-[9px]">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" /><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" /></svg>
             <span className="@max-[480px]/group-head:hidden">{t("group.chat.shareLink")}</span>
           </button>}
@@ -992,7 +1005,7 @@ export function GroupChat() {
       {/* There from the start, so its words are read when they come. Shown while the rotation goes (the row saying so is in
           a closed menu); once done, the timeline's event line shows it. */}
       <p role="status" data-testid="group-rotate-live" className={rotating.has(groupId) ? "m-0 px-4 py-2 text-xs bg-surface-alt text-text-secondary border-b border-border" : "sr-only"}>{rotateLine}</p>
-      {group.adminOff && group.status === "active" && (group.isAdmin || group.profile === "community") && <ManageHere groupId={group.id} />}
+      <ManageHere groupId={group.id} shown={!!group.adminOff && group.status === "active" && (group.isAdmin || group.profile === "community")} focusAfter={headingRef} />
       {group.entryJammed && group.isAdmin && group.status === "active" && <LinkJammed groupId={group.id} onReplaced={() => setSharing("share")} />}
       {/* Joiners the door let in whose side never came up, many lately: real ones may not get in. A new link, asked as
           every other New link is, and its share sheet opens on the new one. */}
@@ -1012,16 +1025,20 @@ export function GroupChat() {
       {(error || (group.status && group.status !== "active")) && <div ref={noticeRef} tabIndex={-1} role={knockingAgain ? undefined : "status"} data-testid="group-notice" className="px-4 py-2 text-xs bg-surface-alt text-text-secondary border-b border-border">
         {knockingAgain ? <div role="status">{error && <Notice problem={error} className="text-xs" />}</div> : error && <Notice problem={error} className="text-xs" />}
         {/* Knocking again: how far the knock got, and a way to stop asking that keeps the group here (a decline, not a delete). */}
-        {knockingAgain ? <div className={`flex items-center justify-between gap-3${error ? " mt-2" : ""}`}>
-          <p className="min-w-0"><span className="block font-medium text-text-primary">{joining.title}</span>{joining.body}
+        {/* On a phone the buttons go under the line, together, once it would be narrower than 12rem: beside both it was
+            squeezed to a column a few words wide, or a letter or two (Try again with Cancel joining, Spanish, 320 px). */}
+        {knockingAgain ? <div className={`flex flex-wrap items-center justify-end gap-x-3 gap-y-2${error ? " mt-2" : ""}`}>
+          <p data-testid="group-rejoin-line" className="min-w-0 flex-[1_1_12rem]"><span className="block font-medium text-text-primary">{joining.title}</span>{joining.body}
             {knockedLong && !linkUnanswered && <span data-testid="group-joining-stale" className="mt-1 block">{staleText}</span>}</p>
           {/* Said once per change, politely, as the first join's card says it: the step just reached, or the two-minute hint. */}
           <p role="status" data-testid="group-rejoin-live" className="sr-only">{joinAnnouncement}</p>
-          {linkUnanswered && <button data-testid="group-link-retry" onClick={e => tryAgain(e.currentTarget)}
-            className="min-h-11 shrink-0 rounded-lg bg-accent px-3 text-xs font-semibold text-panel-header hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] focus-visible:ring-2 focus-visible:ring-accent">{t("group.join.tryAgain")}</button>}
-          {/* The line goes with the knock it ends: the focus goes to the group's ⋮, which stays. */}
-          <button ref={cancelJoinRef} data-testid="group-rejoin-cancel" onClick={() => void act(async () => { await engine.call("declineGroupInvitation", { groupId }); optionsRef.current?.focus(); })}
-            className="min-h-11 shrink-0 rounded-lg px-3 text-xs text-text-secondary hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent">{t("group.join.cancel")}</button>
+          <div className="flex flex-wrap justify-end gap-2">
+            {linkUnanswered && <button data-testid="group-link-retry" onClick={e => tryAgain(e.currentTarget)}
+              className="min-h-11 shrink-0 rounded-lg bg-accent px-3 text-xs font-semibold text-panel-header hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] focus-visible:ring-2 focus-visible:ring-accent">{t("group.join.tryAgain")}</button>}
+            {/* The line goes with the knock it ends: the focus goes to the group's ⋮, which stays. */}
+            <button ref={cancelJoinRef} data-testid="group-rejoin-cancel" onClick={() => void act(async () => { await engine.call("declineGroupInvitation", { groupId }); optionsRef.current?.focus(); })}
+              className="min-h-11 shrink-0 rounded-lg px-3 text-xs text-text-secondary hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent">{t("group.join.cancel")}</button>
+          </div>
         </div>
         : !error && (group.profile === "community" && group.status === "removed" ? t("group.chat.removedCommunity") : outOfIt)}
       </div>}
@@ -1172,27 +1189,39 @@ function LinkJammed({ groupId, onReplaced }: { groupId: string; onReplaced(): vo
 
 /**
  * "Manage groups from this device" (WISP 06 § Forced takeover): after a forced takeover or a restore this device signs no
- * commit and takes no door duty in the group until the person turns it on here, having read what that risks.
+ * commit and takes no door duty in the group until the person turns it on here, having read what that risks. Turned on,
+ * the line goes with the Confirm that had the focus: it goes to `focusAfter` (the group's name) rather than the page,
+ * unless it went elsewhere meanwhile.
  */
-function ManageHere({ groupId }: { groupId: string }) {
+function ManageHere({ groupId, shown, focusAfter }: { groupId: string; shown: boolean; focusAfter: RefObject<HTMLElement | null> }) {
   const { t } = useI18n();
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<Problem | null>(null);
   // Turn on and Cancel each take the other's place: the focus they had goes across, not to the page.
   const turnOn = useRef<HTMLButtonElement>(null), cancel = useRef<HTMLButtonElement>(null);
-  const pressed = useRef(false);
+  const pressed = useRef(false), confirmed = useRef(false);
   useEffect(() => {
     if (!pressed.current) return;
     pressed.current = false;
     (asking ? cancel : turnOn).current?.focus({ preventScroll: true });
   }, [asking]);
+  useLayoutEffect(() => {
+    if (shown) return;
+    // Gone (here or from another device): shown again later, it starts from Turn on.
+    setAsking(false); setProblem(null);
+    if (!confirmed.current) return;
+    confirmed.current = false;
+    if (focusLost()) focusAfter.current?.focus();
+  }, [shown, focusAfter]);
   const ask = (on: boolean) => { pressed.current = true; setProblem(null); setAsking(on); };
   const confirm = () => {
     if (busy) return;
     setBusy(true); setProblem(null);
-    void engine.call("setGroupManage", { groupId, on: true }).catch(e => setProblem(problemText(e, t))).finally(() => setBusy(false));
+    confirmed.current = true;
+    void engine.call("setGroupManage", { groupId, on: true }).catch(e => { confirmed.current = false; setProblem(problemText(e, t)); }).finally(() => setBusy(false));
   };
+  if (!shown) return null;
   return (
     <div role="status" data-testid="group-manage-off" className="px-4 py-2 text-xs bg-surface-alt text-text-secondary border-b border-border space-y-1.5">
       <div className="flex flex-wrap items-center gap-2">

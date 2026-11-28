@@ -589,8 +589,10 @@ export function batchBody(base, baseSha, head, prs, next, extra = {}, commits = 
  * refuses its branch) says why, and its help leaves that advice out. One with `pr.behind` ({ batch,
  * with }) merges cleanly onto the base but conflicts with `with`, aboard the batch in flight: it waits for the next.
  */
-export function positionText(base, pr, place, batch, head = pr.sha, alone = null, held = null, company = null, stuck = null, cannot = false) {
+export function positionText(base, pr, place, batch, head = pr.sha, alone = null, held = null, company = null, stuck = null, cannot = false, parked = null) {
   const mark = `<!-- merge-train:head ${head} -->`;
+  // GitHub's message may hold any text: escaped (JSON.parse reads it back) so none ends the mark.
+  const aloneOf = (m) => `<!-- merge-train:alone ${JSON.stringify(m).replaceAll("<", "\\u003c").replaceAll(">", "\\u003e")} -->`;
   const flake = `if that red is a flake, re-run the failed jobs of CI on \`${base}\` (${stuck?.slice(0, 12)})`;
   const help = stuck
     ? ` It has been on hold for ${Math.round(HOLD_HELP / 60_000)} minutes or more: ${cannot ? `${flake}.` : `${flake}; if \`${base}\` needs a fix, give the pull request that fixes it \`queue:priority\`, and the train lands it alone ahead of the held one.`}`
@@ -611,8 +613,7 @@ export function positionText(base, pr, place, batch, head = pr.sha, alone = null
       ? `Rebased onto \`${base}\` (${alone.baseSha.slice(0, 12)}) as ${alone.sha.slice(0, 12)}${again}, but GitHub refused the push of that rebase to its branch: ${escapeMark(alone.refused)}. The train tries once more at its next run; refused again, it leaves the line.`
       : held && !alone.past ? `Rebased onto \`${base}\` (${alone.baseSha.slice(0, 12)}) as ${alone.sha.slice(0, 12)}${again}.` : `Rebased onto \`${base}\` (${alone.baseSha.slice(0, 12)}), waiting for CI Success on ${alone.sha.slice(0, 12)}${again}.`;
     const past = alone.past ? ` It goes ahead of #${alone.past}, which the train holds while CI Success on \`${base}\` itself is ${held ?? "red"} (\`${LABEL.priority}\`).` : "";
-    // GitHub's message may hold any text: escaped (JSON.parse reads it back) so none ends the mark.
-    return `${POSITION}${mark}<!-- merge-train:alone ${JSON.stringify(alone).replaceAll("<", "\\u003c").replaceAll(">", "\\u003e")} -->\nMerge train: next into \`${base}\`, alone. ${where}${past}${alone.past ? "" : hold}`;
+    return `${POSITION}${mark}${aloneOf(alone)}\nMerge train: next into \`${base}\`, alone. ${where}${past}${alone.past ? "" : hold}`;
   }
   if (batch) {
     const note = own ? ` Its own full CI is not needed: the batch's CI is its gate, so the train cancels that run if it is still going.${cancelled}` : "";
@@ -632,7 +633,8 @@ export function positionText(base, pr, place, batch, head = pr.sha, alone = null
   const wait = !why && company
     ? ` Waiting for company: a batch leaves once ${company.minBatch} can board (${company.count} now), or at the train's first run after ${new Date(company.leavesAt).toISOString().slice(11, 16)} UTC. It keeps its place.`
     : "";
-  return `${POSITION}${mark}\nMerge train: in line for \`${base}\`: **${ordinal(place)}**.${why ? ` Waiting: ${why}.${why.includes(AT_BACK) ? "" : " It keeps its place."}` : `${after}${wait}${note}`}${hold}`;
+  // A lone one parked in line (`parked`, its mark) keeps the mark, so the run after its hold or draft picks it up again.
+  return `${POSITION}${mark}${parked ? aloneOf(parked) : ""}\nMerge train: in line for \`${base}\`: **${ordinal(place)}**.${why ? ` Waiting: ${why}.${why.includes(AT_BACK) ? "" : " It keeps its place."}` : `${after}${wait}${note}`}${hold}`;
 }
 
 /** The head a pull request had when the train first saw it queued (the reviewed one), from its position comment. */
@@ -848,11 +850,11 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
     const events = (p.events = await gh.events(p.number));
     p.queuedAt = queuedAt(events, p.createdAt, p.labels);
     p.priority = p.labels.includes(LABEL.priority);
-    const jobs = await gh.ciJobs(p.sha, counts(p));
+    const jobs = await gh.ciJobs(p.sha, counts(p), p.author);
     p.ci = ciState(jobs);
     p.cancelled = !!jobs.cancelled;
     // The fast tier on the same head: read only when CI Success alone does not decide.
-    const drafts = p.ci !== "success" && p.ci !== "failure" ? await gh.draftJobs(p.sha) : null;
+    const drafts = p.ci !== "success" && p.ci !== "failure" ? await gh.draftJobs(p.sha, p.author) : null;
     if (drafts) p.fast = draftState(drafts);
     // It could board from when it was queued, or from when the gate it boards on turned green, whichever is later.
     const greenAt = p.ci === "success" ? gateDoneAt(jobs, "CI Success") : p.fast === "success" ? gateDoneAt(drafts, DRAFT_GATE) : null;
@@ -904,6 +906,16 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
   const byNumber = new Map(queued.map((p) => [p.number, p]));
   const line = () => order(queued.filter((p) => !gone.has(p.number)));
   say(`${base}: ${queued.length} in line, ${batches.length} batch(es) open.`);
+  /**
+   * A pull request read again right before it lands, at the head `sha` the run read: its labels, draft and head, and a
+   * review that started on that head since (its comments, read again too). `out`: closed, pushed to, or out of the line.
+   */
+  const readAgain = async (n, sha) => {
+    const read = await gh.pull(n);
+    if (read.open && read.sha === sha && !onHold(read)) read.review = reviewHold(await gh.comments(n), read.sha, now, read.labels.includes(LABEL.priority));
+    read.out = !read.open || read.sha !== sha || !(inLine(read.labels) || also.includes(n));
+    return read;
+  };
 
   const leave = async (p, label, text) => {
     gone.add(p.number);
@@ -973,7 +985,7 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
   const cancelOwnCi = async (p, why = "the batch's CI is its gate") => {
     if (!mayCancel || p.ci === "success") return;
     try {
-      const r = await w.cancelCi(p.sha);
+      const r = await w.cancelCi(p.sha, p.author);
       if (r.denied) {
         mayCancel = false;
         say(`Not cancelling the boarded pull requests' own CI: this token may not cancel workflow runs (${r.denied}); it needs "Actions: write".`);
@@ -1152,7 +1164,7 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
     for (const x of waits) behind.set(x.number, { batch: batch.number, with: x.with });
     const members = state.prs.map((s) => (gone.has(s.number) ? undefined : byNumber.get(s.number)));
     const next = state.next.map((n) => byNumber.get(n)).filter((p) => p && !gone.has(p.number) && !waiting(p));
-    const jobs = await gh.ciJobs(batch.sha, counts(batch));
+    const jobs = await gh.ciJobs(batch.sha, counts(batch), batch.author);
     const ci = ciState(jobs);
     const tip = await gh.branchSha(base);
     const baseJobs = ci === "failure" ? await gh.ciJobs(state.baseSha, planned(null)) : null;
@@ -1204,11 +1216,8 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
      * the line and lands the ones ahead of it counts too. Returns that read when it changed or left the line, else null.
      */
     const leftSince = async (s) => {
-      const read = await gh.pull(s.number);
-      // A review that started since the line was read: its comment, read again too.
-      if (read.open && read.sha === s.sha && !onHold(read)) read.review = reviewHold(await gh.comments(s.number), read.sha, now, read.labels.includes(LABEL.priority));
-      const out = !read.open || read.sha !== s.sha || isHeld(read) || !(inLine(read.labels) || also.includes(s.number)) || (bySquash && read.draft);
-      return out ? read : null;
+      const read = await readAgain(s.number, s.sha);
+      return read.out || isHeld(read) || (bySquash && read.draft) ? read : null;
     };
 
     /**
@@ -1402,8 +1411,18 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
   /**
    * Merges a lone pull request at its head. dev: GitHub's squash merge (refused unless up to date and green), so GitHub
    * writes the commit and signs it. An epic: a fast-forward to the pull request's own commits, which stay unsigned.
+   * Read again first, as a batch's members are (`leftSince`): a hold, a review, a draft, a push or `queue` taken off
+   * while this run read the line counts too, and it does not land (`left`). Held or a draft, it waits in line and keeps
+   * its place and its mark, as `flyAlone` leaves a held one; out of the line, the next run reads it again.
    */
   const landAlone = async (p) => {
+    const read = await readAgain(p.number, p.sha);
+    if (read.out || isHeld(read) || read.draft) {
+      if (read.out) gone.add(p.number);
+      else Object.assign(p, { labels: read.labels, review: read.review, draft: read.draft });
+      say(`#${p.number} changed or left the line since this run read it, so it does not land alone.`);
+      return { ok: false, left: true };
+    }
     let r;
     if (base === "dev") {
       const { title, message } = squashMessage(p, await gh.pullCommits(p.number));
@@ -1443,6 +1462,23 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
   };
 
   /**
+   * Why the train may not push to a pull request's branch for another open pull request it heads, or null: the other
+   * ones, or a list of the branch's pull requests that is cut or that GitHub did not give.
+   */
+  const sharedHead = async (p) => {
+    let others;
+    try {
+      others = await siblings(p);
+    } catch (e) {
+      if (e instanceof BudgetLow) throw e;
+      return `the train could not read which pull requests its branch \`${p.branch}\` heads (${e.message})`;
+    }
+    if (others.truncated) return `its branch \`${p.branch}\` heads more pull requests than the train reads`;
+    const open = others.filter((o) => o.open !== false);
+    return open.length ? `its branch \`${p.branch}\` is also the head of ${open.map((o) => `#${o.number} into \`${o.base}\``).join(", ")}` : null;
+  };
+
+  /**
    * The next pull request, alone: merged at once when its head holds the base's tip and is green, else rebased onto
    * the tip and pushed for CI. `rerun` rebases even when nothing moved (a fresh commit for a second CI run). So does CI
    * "none": nothing runs on a head at the tip whose own run was cancelled (a batch it boarded closed without it), and
@@ -1452,12 +1488,22 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
     const tip = await gh.branchSha(base);
     if (!rerun && p.ci === "success" && (await gh.behindBy(tip, p.sha)) === 0) {
       const r = await landAlone(p);
-      if (r.ok) return null;
+      if (r.ok || r.left) return null;
       if (past) return pastBatchWay(p, r.message);
       // Refused while up to date and green (squash merges turned off, a merge GitHub has not worked out yet): a batch
       // lands another way, so it never blocks the line.
       say(`::warning::Could not merge #${p.number} alone: ${r.message}; it goes the batch way.`);
       return (await board([p])) ?? false;
+    }
+    // Its branch is also the head of another open pull request (into another base): the push of its rebase would move
+    // that one's head too, with the base's commits, and the run on that commit would not count for this one (`own`), so
+    // both waited for good. The batch way pushes nothing to its branch, and a batch's CI is its own. So does a list of
+    // the branch's pull requests that is cut or does not read: one past what the train reads may be open.
+    const shared = await sharedHead(p);
+    if (shared) {
+      if (past) return pastBatchWay(p, shared);
+      say(`ALONE #${p.number}: ${shared}, so the train does not push to it; it goes the batch way.`);
+      return board([p], [], retried ? { retried } : {});
     }
     const built = await git.rebase(base, p, { force: rerun || (p.ci === "none" && !refused(p)) });
     if (built.dropped === "conflict" && past) return pastConflict(p);
@@ -1521,13 +1567,16 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
   const flyAlone = async (p, past = null) => {
     const mark = p.alone;
     const stay = { number: p.number, members: [p], alone: true };
+    // Turned into a draft since: GitHub merges no draft, so it waits in line like any draft and keeps its place. Put
+    // on hold since: the same, until the label comes off. Before the push below too: a review's hold ends on a new
+    // head, so the train's own push would end it.
+    if (p.draft || isHeld(p)) return null;
+    // Flying again, it is no longer parked: a mark left so would let another parked one take its place next run.
+    delete mark.parked;
     // The push failed: the rebase it promised is pushed again, a second run too (its head's red is the first run's).
     if (p.sha !== mark.sha) return goAlone(p, { retried: mark.retried, rerun: mark.retried, past });
     const tip = await gh.branchSha(base);
     say(`ALONE #${p.number} at ${p.sha.slice(0, 12)} CI ${p.ci}`);
-    // Turned into a draft since: GitHub merges no draft, so it waits in line like any draft and keeps its place. Put
-    // on hold since: the same, until the label comes off.
-    if (p.draft || isHeld(p)) return null;
     // Red on an old tip says nothing about the new one, and green on an old tip must not land.
     if (tip !== mark.baseSha) return goAlone(p, { retried: mark.retried, past });
     if (p.ci === "failure") {
@@ -1551,7 +1600,7 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
     }
     if (p.ci === "success") {
       const r = await landAlone(p);
-      if (r.ok) return null;
+      if (r.ok || r.left) return null;
       // A base or head that moved under the merge: the next run rebases it onto the new tip, or reads its new head.
       if (r.status === 409 || /Base branch was modified/.test(r.message ?? "")) {
         say(`::warning::Could not land #${p.number}: ${r.message}`);
@@ -1579,7 +1628,10 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
   const refused = (p) => p.unread || (p.ci !== "success" && p.ci !== "failure" && (p.shared?.length || p.crowded));
   if (!inFlight) {
     // One that flew past a hold (`past` below) is not this: with no hold it is back in line like the rest.
-    const lone = line().find((p) => (p.alone?.sha === p.sha || p.alone?.from === p.sha) && !p.alone.past && canGoAlone(p) && !refused(p));
+    // Not one parked for a hold or a draft (`flyAlone` would leave it be, and nothing else would fly). One parked before
+    // (its mark says `parked`) flies only once no other lone one does: another may have gone alone while it waited.
+    const lones = line().filter((p) => (p.alone?.sha === p.sha || p.alone?.from === p.sha) && !p.alone.past && !p.draft && !isHeld(p) && canGoAlone(p) && !refused(p));
+    const lone = lones.find((p) => !p.alone.parked) ?? lones[0];
     if (lone) inFlight = await flyAlone(lone);
   }
   // Held for CI Success red on the base itself, a batch or lone pull request stays in flight until the base moves, and
@@ -1627,7 +1679,7 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
       const upToDate = base === "dev" && (await gh.behindBy(await gh.branchSha(base), p.sha)) === 0;
       if (upToDate && p.ci === "success") {
         const r = await landAlone(p);
-        if (r.ok) continue;
+        if (r.ok || r.left) continue;
         say(`::warning::Could not merge #${p.number} alone: ${r.message}`);
         // A base or head that moved under the merge: the next run reads it again.
         if (r.status === 409 || /Base branch was modified/.test(r.message ?? "")) continue;
@@ -1656,6 +1708,11 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
   // The oldest waited `waited` by now: it leaves MAX_WAIT after that one could board, whatever the run.
   const company = holding && !inFlight ? { count: holding.count, minBatch, leavesAt: now - holding.waited + maxWait } : null;
   let place = 0;
+  /**
+   * A lone one on hold or a draft (`flyAlone` leaves it be), or parked so before and not flown since, whose head is still
+   * its rebase, pushed or not: its mark is kept, marked `parked`, until its own flight writes a new one.
+   */
+  const parks = (p) => (p.alone?.sha === p.sha || p.alone?.from === p.sha) && !p.alone.past && (p.draft || isHeld(p) || !!p.alone.parked);
   for (const p of line()) {
     const after = behind.get(p.number);
     p.behind = after && inFlight && !inFlight.alone && after.batch === inFlight.number && !aboard.has(p.number) ? after : null;
@@ -1667,7 +1724,9 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
           ? positionText(base, p, 0, 0, queuedHead(p.sticky) ?? p.sha, p.alone, held, null, stuck)
           : aboard.has(p.number)
             ? positionText(base, p, 0, inFlight.number, p.sha, null, held, null, stuck)
-            : positionText(base, p, ++place, 0, p.sha, null, held, heldBack.has(p.number) ? company : null, stuck, cannot.has(p.number));
+            : parks(p)
+              ? positionText(base, p, ++place, 0, queuedHead(p.sticky) ?? p.sha, null, held, null, stuck, false, { ...p.alone, parked: true })
+              : positionText(base, p, ++place, 0, p.sha, null, held, heldBack.has(p.number) ? company : null, stuck, cannot.has(p.number));
     if (!p.sticky && p.pushedAt === null) continue; // no CI on its head yet: its comment would record a head of unknown age
     if (p.unread) {
       // A comment posted now would be past what the next run reads too: one more every run.
@@ -1791,21 +1850,35 @@ export function restLayer(token, repo, { budget = 100, wait = (ms) => new Promis
    * The answer to the list of CI's runs on a commit: the runs, or a 403 (a token that may not read Actions). Pages are
    * read, newest first, until `enough` of this repository's own runs are in (see `ciRuns`) or the list ends: anyone can
    * open pull requests from a fork at a public commit, and their runs would fill a first page that holds none of ours.
-   * GitHub lists at most 1000 runs for one commit, PAGES_READ pages.
+   * GitHub lists at most 1000 runs for one commit, PAGES_READ pages, so when they all fill without enough of ours, the
+   * runs no fork can make are read too, PAGES_READ pages each: a push's (a fork's push runs in the fork) and those of
+   * `author`, the pull request's author (a fork's pull request runs as whoever opened, reopened or pushed it).
    */
-  const readCiRuns = async (sha, enough) => {
+  const readCiRuns = async (sha, enough, author) => {
     const runs = [];
-    for (let page = 1; page <= PAGES_READ; page++) {
-      const r = await api("GET", `/actions/workflows/ci.yml/runs?head_sha=${sha}&per_page=100${page > 1 ? `&page=${page}` : ""}`);
-      if (!r.ok && r.status !== 403) throw new Error(`GET CI runs of ${sha}: HTTP ${r.status} ${r.data?.message ?? ""}`);
-      if (!r.ok) return r;
-      const list = r.data?.workflow_runs ?? [];
-      runs.push(...list);
-      if (list.length < 100 || ciRuns(runs, repo, sha).length >= enough) break;
+    const seen = new Set();
+    // true when every page filled without enough of ours; a 403 answer as it came.
+    const pages = async (by) => {
+      for (let page = 1; page <= PAGES_READ; page++) {
+        const r = await api("GET", `/actions/workflows/ci.yml/runs?head_sha=${sha}${by}&per_page=100${page > 1 ? `&page=${page}` : ""}`);
+        if (!r.ok && r.status !== 403) throw new Error(`GET CI runs of ${sha}: HTTP ${r.status} ${r.data?.message ?? ""}`);
+        if (!r.ok) return r;
+        const list = r.data?.workflow_runs ?? [];
+        for (const run of list) if (!seen.has(run.id)) seen.add(run.id), runs.push(run);
+        if (list.length < 100 || ciRuns(runs, repo, sha).length >= enough) return false;
+      }
+      return true;
+    };
+    let more = await pages("");
+    for (const by of ["&event=push", ...(author ? [`&actor=${encodeURIComponent(author)}`] : [])]) {
+      if (more !== true) break;
+      more = await pages(by);
+      if (more === false) more = ciRuns(runs, repo, sha).length < enough;
     }
+    if (more?.status === 403) return more;
     return { ok: true, status: 200, data: { workflow_runs: runs } };
   };
-  const ciRunsOn = (sha) => once(runsRead, sha, () => readCiRuns(sha, CI_RUNS_READ));
+  const ciRunsOn = (sha, author) => once(runsRead, `${sha} ${author ?? ""}`, () => readCiRuns(sha, CI_RUNS_READ, author));
   const runJobs = (id) => once(jobsRead, id, () => all(`/actions/runs/${id}/jobs?filter=latest`));
   const pull = (p) => ({
     number: p.number,
@@ -1862,10 +1935,10 @@ export function restLayer(token, repo, { budget = 100, wait = (ms) => new Promis
      * up to CI_RUNS_READ runs. A run that ended saying nothing about the commit (`saysNothing`: cancelled, skipped or
      * never started) is passed over too, so a newer run on the same head counts only once it ran: a cancelled one never
      * hides the green (or red) run before it, and one still going is pending. Check
-     * runs are not asked: they mix every run on the commit.
+     * runs are not asked: they mix every run on the commit. `author`: the pull request's (see `readCiRuns`).
      */
-    ciJobs: async (sha, counts = () => true) => {
-      const r = await ciRunsOn(sha);
+    ciJobs: async (sha, counts = () => true, author) => {
+      const r = await ciRunsOn(sha, author);
       if (r.status === 403) {
         if (!warnedChecks) warn(`This token may not read Actions (${r.data?.message ?? "HTTP 403"}), so CI is read from check runs, which any workflow of the repository can post. Give the queue app "Actions: read".`);
         warnedChecks = true;
@@ -1899,8 +1972,8 @@ export function restLayer(token, repo, { budget = 100, wait = (ms) => new Promis
      * same commit), from its three newest runs; check runs when the token may not read Actions, as `ciJobs`. A run whose
      * draft gate ended cancelled or skipped is passed over as `ciJobs` passes one (`saysNothing`).
      */
-    draftJobs: async (sha) => {
-      const r = await ciRunsOn(sha);
+    draftJobs: async (sha, author) => {
+      const r = await ciRunsOn(sha, author);
       if (r.status === 403) return (await all(`/commits/${sha}/check-runs?filter=latest`)).filter((c) => c.app?.slug === "github-actions" && c.name === DRAFT_GATE);
       for (const run of ciRuns(r.data.workflow_runs, repo, sha).slice(0, 3)) {
         const gates = (await runJobs(run.id)).filter((j) => j.name === DRAFT_GATE);
@@ -1913,9 +1986,9 @@ export function restLayer(token, repo, { budget = 100, wait = (ms) => new Promis
      * not (no "Actions: write"); after a denial nothing more is asked. The runs are read afresh, not from what `ciJobs`
      * read earlier in the run: a pull request that left draft since then has a full run that list does not hold.
      */
-    cancelCi: async (sha) => {
+    cancelCi: async (sha, author) => {
       if (cancelDenied) return { cancelled: [], denied: cancelDenied };
-      const r = await readCiRuns(sha, Infinity);
+      const r = await readCiRuns(sha, Infinity, author);
       if (r.status === 403) return { cancelled: [], denied: (cancelDenied = `HTTP 403 ${r.data?.message ?? ""}`.trim()) };
       const cancelled = [];
       for (const run of ciRuns(r.data.workflow_runs, repo, sha).filter((x) => x.event === "pull_request" && x.status !== "completed")) {

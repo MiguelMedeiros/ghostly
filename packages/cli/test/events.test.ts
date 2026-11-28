@@ -254,6 +254,52 @@ describe("the event stream", () => {
     expect(new Set(events.map((e) => e.id)).size).toBe(events.length);
   });
 
+  it("a contact's proof a newer one of the same identity replaced is told withdrawn; one that had ended is not told again", async () => {
+    const { h, events } = await hub("identity-replaced.jsonl");
+    h.baseline(state([link("c1")]), new Map());
+    const proof = (id: string, status: string) => ({ id, provider: "ssh", subject: "SHA256:abc", status, verified: { subject: "SHA256:abc" }, verifiedAt: 1, checkedAt: 1, expiresAt: 0, recheckDue: false });
+    const received = (...proofs: ReturnType<typeof proof>[]) => link("c1", { identities: { support: true, shared: [], received: proofs } } as never);
+    h.sink.post({ kind: "state", state: state([received(proof("p1", "verified"))]) });
+    // The engine keeps only the newer proof: the older one leaves the list.
+    h.sink.post({ kind: "state", state: state([received(proof("p2", "verified"))]) });
+    h.sink.post({ kind: "state", state: state([received(proof("p2", "withdrawn"))]) });
+    // A proof that had ended, dropped later to make room: nothing more to tell.
+    h.sink.post({ kind: "state", state: state([received(proof("p3", "verified"))]) });
+    expect(events.map((e) => ({ type: e.type, ...(e.identity as { id: string; status: string; subject: string }) })).map(({ type, id, status, subject }) => ({ type, id, status, subject }))).toEqual([
+      { type: "identity.received", id: "p1", status: "verified", subject: "SHA256:abc" },
+      { type: "identity.received", id: "p2", status: "verified", subject: "SHA256:abc" },
+      { type: "identity.status", id: "p1", status: "withdrawn", subject: "SHA256:abc" },
+      { type: "identity.status", id: "p2", status: "withdrawn", subject: "SHA256:abc" },
+      { type: "identity.received", id: "p3", status: "verified", subject: "SHA256:abc" },
+    ]);
+    expect(new Set(events.map((e) => e.id)).size).toBe(events.length);
+  });
+
+  it("a contact's proof that left the list and is shared again is a change of status, with an id of its own", async () => {
+    const { h, events } = await hub("identity-back.jsonl");
+    h.baseline(state([link("c1")]), new Map());
+    const proof = (id: string, status: string) => ({ id, provider: "ssh", subject: "SHA256:abc", status, verified: { subject: "SHA256:abc" }, verifiedAt: 1, checkedAt: 1, expiresAt: 0, recheckDue: false });
+    const received = (...proofs: ReturnType<typeof proof>[]) => link("c1", { identities: { support: true, shared: [], received: proofs } } as never);
+    // p1 replaced by p2, p2 withdrawn, then p1 shared again (p2 dropped as the one it replaces).
+    h.sink.post({ kind: "state", state: state([received(proof("p1", "verified"))]) });
+    h.sink.post({ kind: "state", state: state([received(proof("p2", "verified"))]) });
+    h.sink.post({ kind: "state", state: state([received(proof("p2", "withdrawn"))]) });
+    h.sink.post({ kind: "state", state: state([received(proof("p1", "verified"))]) });
+    // p2, withdrawn and dropped, shared again.
+    h.sink.post({ kind: "state", state: state([received(proof("p2", "verified"))]) });
+    const told = events.map((e) => ({ type: e.type, ...(e.identity as { id: string; status: string }) })).map(({ type, id, status }) => ({ type, id, status }));
+    expect(told).toEqual([
+      { type: "identity.received", id: "p1", status: "verified" },
+      { type: "identity.received", id: "p2", status: "verified" },
+      { type: "identity.status", id: "p1", status: "withdrawn" },
+      { type: "identity.status", id: "p2", status: "withdrawn" },
+      { type: "identity.status", id: "p1", status: "verified" },
+      { type: "identity.status", id: "p2", status: "verified" },
+      { type: "identity.status", id: "p1", status: "withdrawn" },
+    ]);
+    expect(new Set(events.map((e) => e.id)).size).toBe(events.length);
+  });
+
   it("says when a member of a group starts and stops typing, with what it does, once per change", async () => {
     const { h, events } = await hub("group-typing.jsonl");
     const group = (typing?: unknown[]) => ({ id: "g1", status: "active", members: [{ key: "ana" }, { key: "bo" }], ...(typing ? { typing } : {}) });
@@ -535,6 +581,50 @@ describe("the event stream", () => {
     const next = await hub("perchat.jsonl");
     next.h.baseline(state([link("c1"), link("c2")]), new Map([["c1", [message("c1", "m2"), message("c1", "m3"), message("c1", "m4")]], ["c2", [...two, message("c2", "n2"), message("c2", "n3")]]]));
     expect(next.events).toEqual([]);
+  });
+
+  /**
+   * The newest page is read when the chat's first event comes, so it already holds what that event carries (the
+   * one-shot's own message): no note yet, but no sign of being out of step either. A one-shot `send` to a chat of
+   * 100,000 messages read it whole for that (0.7 s and 80 MB more than the send).
+   */
+  it("an online one-shot's catch-up reads no history whole for the rows its waiting events carry", async () => {
+    const old = [message("c1", "m1"), message("c1", "m2")];
+    const first = await hub("perchat-own.jsonl");
+    first.h.baseline(state([link("c1")]), new Map([["c1", old]]));
+    first.h.release();
+    await new Promise((r) => setTimeout(r, 50));
+
+    const h = new EventHub(join(dir, "perchat-own.jsonl"), () => 1000, "perchat-own.jsonl");
+    await h.open({ seen: false });
+    expect(await h.loadOwnNotes()).toBe(true);
+    const events: GhostlyEvent[] = [];
+    h.onEvent((e) => events.push(e));
+    const mine = message("c1", "me_new", { sender: "me", delivery: "waiting" });
+    // Its page as read now: the new row on top, and a row that came meanwhile with no event yet (it is out of step).
+    let page = [...old, mine];
+    const whole = vi.fn(async () => page);
+    h.perChat(state([link("c1")]), { newest: async () => ({ messages: page, more: true }), whole, files: async () => [] });
+    h.sink.post({ kind: "message-changes", linkId: "c1", messages: [mine], deleted: [] });
+    await h.caughtUp();
+    expect(whole).not.toHaveBeenCalled();
+    expect(events.map((e) => e.id)).toEqual(["message.sent:c1:me_new"]);
+    h.release();
+
+    // A row the waiting events do not carry, and no note says: the page is not in step, read whole as before.
+    const again = new EventHub(join(dir, "perchat-own.jsonl"), () => 1000, "perchat-own.jsonl");
+    await again.open({ seen: false });
+    expect(await again.loadOwnNotes()).toBe(true);
+    const later: GhostlyEvent[] = [];
+    again.onEvent((e) => later.push(e));
+    const meanwhile = message("c1", "peer_meanwhile"), mine2 = message("c1", "me_two", { sender: "me", delivery: "waiting" });
+    page = [...old, mine, meanwhile, mine2];
+    again.perChat(state([link("c1")]), { newest: async () => ({ messages: page, more: true }), whole, files: async () => [] });
+    again.sink.post({ kind: "message-changes", linkId: "c1", messages: [mine2], deleted: [] });
+    await again.caughtUp();
+    expect(whole).toHaveBeenCalledTimes(1);
+    expect(later.map((e) => e.id)).toEqual(["message.received:c1:peer_meanwhile", "message.sent:c1:me_two"]);
+    again.release();
   });
 
   it("says when the journal no longer holds what a listener asks for", async () => {

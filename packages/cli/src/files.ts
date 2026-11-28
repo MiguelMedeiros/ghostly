@@ -34,6 +34,9 @@ const TYPES: Record<string, string> = {
   ".zip": "application/zip", ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".ogg": "audio/ogg", ".opus": "audio/ogg", ".wav": "audio/wav",
   ".aac": "audio/aac", ".flac": "audio/flac", ".oga": "audio/ogg", ".weba": "audio/webm",
   ".webm": "audio/webm", ".mp4": "video/mp4", ".mov": "video/quicktime",
+  // As a browser's file picker types them: an .m4v or .ogv plays in the contact's app, not a file to download, and a
+  // WMA's refusal (its tags are not removed) is an audio file's, not a video's.
+  ".m4v": "video/x-m4v", ".ogv": "video/ogg", ".wma": "audio/x-ms-wma",
 };
 
 /** A voice note in an .mp4 is its sound in an MP4 box, as an .m4a: sent as audio/mp4, not as a video. */
@@ -122,6 +125,19 @@ function fileWaitsLive(ctx: ApiContext, linkId: string, ref: string, size: numbe
   const link = state(ctx).links.find((l) => l.id === linkId);
   if (link?.textDelivery === "hold" && size <= HOLD_LIMITS.maxBundleBytes - 4096) return undefined;
   return link && !nobodyJoined(link) ? fileWaitsNote(dhtOnlyOf(link, ctx), ref) : undefined;
+}
+
+/**
+ * A wait for a file of mine in a 1:1 chat that ended short (`file send --wait sent`, a forwarded file's copy): the file
+ * is kept in the chat, going on as a text does (waits.ts), said so with its ids. In a chat on the DHT only it does not go
+ * by itself: said why, and what ends it (`fileWaitsLive`). Anything else is the error as it was.
+ */
+export function fileKept(ctx: ApiContext, error: unknown, at: { linkId: string; ref: string; messageId: string; file: { id: string; size: number } }): unknown {
+  if (!(error instanceof CliError) || error.code !== "timeout") return error;
+  const note = fileWaitsLive(ctx, at.linkId, at.ref, at.file.size);
+  // Said already where the transfer stands (`file wait`'s timeout), it is not said twice.
+  const why = !note ? ` and ${goesOn(ctx, at.linkId)}` : error.message.includes(note) ? "" : `. ${note}`;
+  return new CliError("timeout", `${error.message}. It is kept here${why}`, { ...error.details, chat: at.linkId, messageId: at.messageId, file: at.file.id });
 }
 
 /** The chat or the group a file command names (`findChatOrGroup`). */
@@ -235,6 +251,17 @@ async function stageWhileAsked(bytes: FileBytes, id: string, path: string, sourc
 }
 
 /**
+ * A reply's refusal by the engine (`said`), as `not_found` only for a message that is not there: one that is but cannot
+ * be replied to (an old app's text with no wire id, a group's event or payment note) keeps the engine's words, said by
+ * the caller. Only a row named by its own id can be refused while there (one found by its wire id has a reply ref), so
+ * one row is read, only on this path.
+ */
+async function replyRefused(ctx: ApiContext, params: Params, linkId: string, replyTo: string, said: string): Promise<CliError | undefined> {
+  if (await node(ctx).getMessage(linkId, replyTo)) return undefined;
+  return notHere(said, replyTo, { group: linkId.startsWith("group:"), ref: str(params, "chat", true) });
+}
+
+/**
  * A file announced in a group (WISP 503): its bytes staged under a group file id with their digest, as a chat's are, then
  * the announcement. This device is its first holder and serves the members who ask.
  */
@@ -245,8 +272,11 @@ async function sendToGroup(ctx: ApiContext, params: Params, group: GroupView, pa
   }
   if (!picked) throw new CliError("refused", "An empty file cannot go to a group");
   const mime = mimeOf(path, str(params, "mime"), params.voice !== undefined);
-  // A reply names a message of this group: the announcement checks it (`replyFor`, by its row), as `send --reply`'s does.
+  // A reply names a message of this group: the engine checks it (`replyFor`, by its row), as `send --reply`'s does,
+  // before a byte is copied in, and the announcement again.
   const replyTo = str(params, "reply");
+  const refusal = replyTo ? await node(ctx).replyRefusal(`group:${group.id}`, replyTo) : null;
+  if (refusal) throw await replyRefused(ctx, params, `group:${group.id}`, replyTo!, refusal) ?? groupSendRefused(refusal);
   // A send the group would refuse anyway (its files of the minute are taken, or this device is not in it) is refused
   // before a byte is copied in: a retry loop writes nothing. The announcement checks again.
   const check = await node(ctx).groupFileCheck({ groupId: group.id });
@@ -270,9 +300,7 @@ async function sendToGroup(ctx: ApiContext, params: Params, group: GroupView, pa
   if (result.error) {
     // Not announced: nothing is in the group, so the staged copy goes too.
     await removeStored(fileId).catch(() => {});
-    // Said as missing only for a message that is not there: one that is but cannot be replied to (an event, a payment
-    // note) keeps the engine's words.
-    const missing = replyTo && !await node(ctx).getMessage(`group:${group.id}`, replyTo) ? notHere(result.error, replyTo, { group: true, ref: str(params, "chat", true) }) : undefined;
+    const missing = replyTo ? await replyRefused(ctx, params, `group:${group.id}`, replyTo, result.error) : undefined;
     throw missing || (result.refused ? new CliError("refused", result.error) : groupSendRefused(result.error));
   }
   return { group: group.id, messageId: result.messageId ?? null, file: { id: fileId, name: file.name, size, mime, ...(voice ? { voice: true } : {}), ...(image ? { image } : {}) }, ...(warning ? { warning } : {}) };
@@ -291,8 +319,10 @@ export function fitName(name: string, mark = ""): string {
   if (!mark && fits(name)) return name;
   const extension = /\.[^.\s]{1,15}$/u.exec(name)?.[0] ?? "";
   const stem = [...name.slice(0, name.length - extension.length)];
-  while (stem.length && !fits(stem.join("").trimEnd() + mark + extension)) stem.pop();
-  return (stem.join("").trimEnd() || "file") + mark + extension;
+  // A cut that ends the name in a dot loses it too, as `sanitizeFileName` drops them: Windows would name the file without it.
+  const end = (chars: string[]) => chars.join("").replace(/[\s.]+$/u, "");
+  while (stem.length && !fits(end(stem) + mark + extension)) stem.pop();
+  return (end(stem) || "file") + mark + extension;
 }
 
 /**
@@ -366,7 +396,7 @@ function endedFile(fileId: string, where: { chat: string } | { group: string } |
  * daemon's stop ends it as well (`waitForState`), for `file send --wait`, which answers with what it knows then. A
  * transfer that waits in a chat on the DHT only says why, naming the chat as `ref` does (`fileWaitsLive`).
  */
-async function waitForFile(ctx: ApiContext, params: Params, stopping?: AbortSignal, ref = str(params, "chat")) {
+export async function waitForFile(ctx: ApiContext, params: Params, stopping?: AbortSignal, ref = str(params, "chat")) {
   const fileId = str(params, "file", true);
   const { linkId, where } = fileChat(ctx, params, fileId);
   const stored = await fileStore.get(fileId);
@@ -374,9 +404,10 @@ async function waitForFile(ctx: ApiContext, params: Params, stopping?: AbortSign
   const ms = num(params, "timeout", 300, { min: 1, max: 86_400 }) * 1000;
   // A received file that waits for this person's `file accept` (over 25 MiB, or a group's file that did not come by
   // itself) does not move however long this waits: said at once, naming the command. Before, it waited out its
-  // timeout and answered "0 of 40000000 bytes, asking", as if the contact were slow.
+  // timeout and answered "0 of 40000000 bytes, asking", as if the contact were slow. A group's file has no transfer in
+  // the engine's state until its Download: its record says it waits (`waitingGroupFile`), as `file save` reads it.
   const transfer = await waitForState(ctx, (s) => {
-    const now = s.transfers[fileId] ?? stored?.transfer;
+    const now = s.transfers[fileId] ?? waitingGroupFile(stored) ?? stored?.transfer;
     return now && (now.state === "done" || now.state === "failed" || (now.stage === "asking" && now.direction === "in")) ? now : undefined;
   }, ms, `file ${fileId} to arrive`, stopping).catch((error: unknown) => {
     const now = state(ctx).transfers[fileId];
@@ -439,6 +470,8 @@ export const FILE_METHODS: Record<string, Method> = {
     // the file's own without --name, read once cleaned (a key split by a `:` or a line break the cleaning drops is whole).
     const name = sanitizeFileName(str(params, "name") ?? basename(path));
     guardText(name, bool(params, "force"), "file's name", "send it");
+    // Its type too, which the contact's app shows, as it goes out (`sendFile` reads `file.mime`).
+    guardText(mimeOf(path, str(params, "mime"), params.voice !== undefined), bool(params, "force"), "file's type", "send it");
     const target = chatOrGroupOf(ctx, params);
     let info;
     try { info = await stat(path); } catch { throw new CliError("not_found", `No file ${path}`); }
@@ -459,10 +492,12 @@ export const FILE_METHODS: Record<string, Method> = {
     if (link.dataLink === "open" && !link.capabilities?.largeFiles && info.size > LIMITS.maxFileBytes) throw new CliError("refused", `Too large for the contact's app (at most ${LIMITS.maxFileBytes} bytes)`);
     if (typeof link.peerFileRoom === "number" && info.size > link.peerFileRoom) throw new CliError("refused", `Not enough space on the contact's device (${link.peerFileRoom} bytes free)`);
     const mime = mimeOf(path, str(params, "mime"), params.voice !== undefined);
-    // A reply names a message of this chat, as `send --reply` does: the engine checks it (`replyFor`, by single rows) and
-    // refuses before anything goes. Looked for here, the newest 200 then the whole chat were read for an older message
-    // or one the chat lacks, 0.8-1 s held at 100,000 messages on each send.
+    // A reply names a message of this chat, as `send --reply` does: the engine checks it (`replyFor`, by single rows)
+    // before a byte is copied in, and `sendFile` again. Looked for here, the newest 200 then the whole chat were read for
+    // an older message or one the chat lacks, 0.8-1 s held at 100,000 messages on each send.
     const replyTo = str(params, "reply");
+    const refusal = replyTo ? await node(ctx).replyRefusal(link.id, replyTo) : null;
+    if (refusal) throw await replyRefused(ctx, params, link.id, replyTo!, refusal) ?? new CliError("refused", refusal);
     const { voice, warning } = await voiceOf(params, path, mime, info.size);
     const source = await whileUnchanged(path, () => sendable(path, mime));
     // A picture goes with its size, read from its first bytes as the apps read it (PNG, JPEG, GIF, WebP).
@@ -485,25 +520,17 @@ export const FILE_METHODS: Record<string, Method> = {
       // so the staged copy goes too.
       await removeStored(file.id).catch(() => {});
       const said = error instanceof Error ? error.message : String(error);
-      // Said as missing only for a message that is not there: one that is but cannot be replied to (an old app's text
-      // with no wire id) stays refused, with the engine's words. Only a row named by its own id can be refused while
-      // there (one found by its wire id has a reply ref), so one row is read, only on this path.
-      const missing = replyTo && !await node(ctx).getMessage(link.id, replyTo) ? notHere(said, replyTo, { group: false, ref: str(params, "chat", true) }) : undefined;
+      const missing = replyTo ? await replyRefused(ctx, params, link.id, replyTo, said) : undefined;
       throw missing || new CliError("refused", said);
     }
     // The message's id, as a group's file and `send` answer it: what `message delete`, `react`, `pin` and `--reply` take.
     // The engine names a sent file's row after its time (node.ts `sendFile`), the one given here.
     const messageId = `me_${timestamp}`;
-    // A wait that ends short (its time, or the daemon's stop: a restart) leaves the file in the chat, going on as a text
-    // does (waits.ts): said so, with its ids. A stop ended the connection under it before, with no id to look for. In a
-    // chat on the DHT only it does not go by itself: said why, and what ends it (`fileWaitsLive`).
+    // A wait that ends short (its time, or the daemon's stop: a restart) leaves the file in the chat (`fileKept`). A stop
+    // ended the connection under it before, with no id to look for.
     const ref = str(params, "chat", true);
     if (wait === "sent") await waitForFile(ctx, { chat: link.id, file: file.id, timeout: seconds }, ctx.stopping, ref).catch((error: unknown) => {
-      if (!(error instanceof CliError) || error.code !== "timeout") throw error;
-      const note = fileWaitsLive(ctx, link.id, ref, file.size);
-      // Said already where the transfer stands (`file wait`'s timeout), it is not said twice.
-      const why = !note ? ` and ${goesOn(ctx, link.id)}` : error.message.includes(note) ? "" : `. ${note}`;
-      throw new CliError("timeout", `${error.message}. It is kept here${why}`, { ...error.details, chat: link.id, messageId, file: file.id });
+      throw fileKept(ctx, error, { linkId: link.id, ref, messageId, file });
     });
     return {
       chat: link.id, messageId, file: { id: file.id, name: file.name, size: file.size, mime: file.mime, ...(voice ? { voice: true } : {}), ...(image ? { image } : {}) }, ...(warning ? { warning } : {}),
@@ -547,6 +574,14 @@ export const FILE_METHODS: Record<string, Method> = {
     };
     if ("group" in where) {
       if (action === "resend") throw new CliError("bad_request", "A group's file is downloaded (file accept) or asked for again (file request)");
+      // Sent from here: its record is done (staged whole at send), and the members fetch it from whoever holds it, this
+      // device among them (WISP 503). Nothing here stops that; its message deleted for everyone does (`Groups.removed`).
+      if (fileId.startsWith(`group-${where.group}-out-`) && (action === "cancel" || action === "pause" || action === "decline")) {
+        const messageId = (await node(ctx).fileMessages(linkId).catch(() => [])).find((m) => m.file?.id === fileId)?.id;
+        const ref = typeof params.chat === "string" ? params.chat : `group:${where.group}`;
+        throw new CliError("refused", `A file sent to a group is fetched by the members from whoever holds it: it is not stopped from here (ghostly message delete ${shellWord(ref, "<group>")} ${messageId ? shellWord(messageId, "<message>") : "<message>"} takes it back from everyone)`,
+          { reason: "sent_to_group", group: where.group, ...(messageId ? { messageId } : {}) });
+      }
       await refuseAllHere();
       try { await node(ctx).fileAction({ linkId, fileId, action }); } catch (error) { throw new CliError("refused", error instanceof Error ? error.message : String(error)); }
       return { ...where, file: fileId, action, transfer: state(ctx).transfers[fileId] ?? null };

@@ -9,6 +9,7 @@ import { fakeEngine, groupView, linkView } from "../fakeEngine";
 import { renderApp } from "../render";
 import { compose } from "../ime";
 import { publicKeyLabel } from "../../lib/publicKeyLabel";
+import { saveSession } from "../../lib/storage";
 
 // covers: groups.create, groups.invite, groups.remove-member, groups.admin-change, groups.link.enable, groups.link.replace, groups.hubs
 
@@ -153,6 +154,40 @@ describe("GroupMembersDialog", () => {
     await user.click(within(row(ALICE)).getByTestId("group-make-admin"));
     await user.click(screen.getByTestId("group-make-admin-confirm"));
     expect(live.textContent).toBe("⁨Alice⁩ is now the admin");
+  });
+
+  // The focus goes to the list and the member's row goes with them: nothing said that the removal went through.
+  it.each(["mesh", "community"] as const)("says whom I removed once Remove went through, and nothing when the engine refused the next (%s)", async profile => {
+    const { user, engine } = members_(groupView({ status: "active", isAdmin: true, profile, members }));
+    const live = screen.getByTestId("group-members-live");
+    engine.on("removeGroupMember", () => undefined);
+    await user.click(within(row(ALICE)).getByTestId("group-remove-member"));
+    await user.click(screen.getByTestId("group-remove-confirm"));
+    expect(live.textContent).toBe("You removed ⁨Alice⁩");
+    engine.on("removeGroupMember", () => { throw new Error("Only the admin can do that"); });
+    await user.click(within(row(BOB)).getByTestId("group-remove-member"));
+    await user.click(screen.getByTestId("group-remove-confirm"));
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(live, "the removal before is not said again as this one's").toBeEmptyDOMElement();
+  });
+
+  // Save closes the field and Rename takes the focus back: the heading's new name was not read.
+  it("says the group's new name once Rename went through, cleaned as the engine keeps it, and nothing when it refused the next", async () => {
+    const { user, engine } = members_(groupView({ status: "active", isAdmin: true, members }));
+    const live = screen.getByTestId("group-members-live");
+    const renameTo = async (name: string) => {
+      await user.click(screen.getByTestId("group-rename"));
+      await user.clear(screen.getByTestId("group-rename-input"));
+      await user.type(screen.getByTestId("group-rename-input"), `${name}{Enter}`);
+    };
+    engine.on("renameGroup", () => undefined);
+    await renameTo("Book  club");
+    expect(screen.queryByTestId("group-rename-input")).not.toBeInTheDocument();
+    expect(live.textContent).toBe("You renamed the group to “⁨Book club⁩”");
+    engine.on("renameGroup", () => { throw new Error("Only the admin can rename the group"); });
+    await renameTo("Chess club");
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(live, "the rename before is not said again as this one's").toBeEmptyDOMElement();
   });
 
   // The ask stays open while the member's leave arrives: the engine then refuses with core's "Not a member", which read
@@ -350,6 +385,19 @@ describe("GroupMembersDialog", () => {
   it("Invite is a thumb's height on a phone, as a member's Remove is", () => {
     members_(groupView({ status: "active", isAdmin: true, members }), [paired({ id: "link-carol", label: "Carol" })]);
     expect(screen.getByTestId("group-invite")).toHaveClass("max-md:min-h-11", "max-md:px-3");
+  });
+
+  it("names each contact to invite by the name its chat was given on this device, as the chat list does", () => {
+    // The chat header's rename keeps the name in the page's stored chat; the engine's link has none, or the contact's own.
+    const CAROL = "carol".padEnd(52, "y"), DAN = "dan".padEnd(52, "y");
+    saveSession({ id: "chat-carol", profile: "paired-chat/1", mySeedB64: "c2VlZA", peerPubKeyB64: CAROL, encKeyB64: "a2V5", participationSeedB64: "cGFydA", messages: [], createdAt: 1, label: "Carol from work" });
+    saveSession({ id: "chat-dan", profile: "paired-chat/1", mySeedB64: "c2VlZA", peerPubKeyB64: DAN, encKeyB64: "a2V5", participationSeedB64: "cGFydA", messages: [], createdAt: 2, label: "Uncle Dan" });
+    members_(groupView({ status: "active", isAdmin: true, members }), [
+      paired({ id: "link-carol", peerPubKeyZ32: CAROL }),
+      paired({ id: "link-dan", peerPubKeyZ32: DAN, peerNick: "Daniel" }),
+    ]);
+    expect(screen.getAllByTestId("group-invite-contact").map(row => row.querySelector("span")?.textContent)).toEqual(["Carol from work", "Uncle Dan"]);
+    expect(screen.getAllByTestId("group-invite").map(button => button.getAttribute("aria-label"))).toEqual(["Invite ⁨Carol from work⁩", "Invite ⁨Uncle Dan⁩"]);
   });
 
   it("says nothing of why when every contact can be invited", () => {

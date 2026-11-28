@@ -45,7 +45,8 @@ describe("invite cards", () => {
     const { inviteCode } = createChatInvite();
     const { user } = bubble(`Here: ${inviteLink(inviteCode)} see you`);
     const card = screen.getByTestId("entity-invite");
-    expect(card).toHaveTextContent("From ~Alice");
+    // The contact's name is isolated (FSI…PDI), so "C++" or "Bob!" keep their punctuation in an Arabic line.
+    expect(card).toHaveTextContent("From ~\u2068Alice\u2069");
     // The text stays as it was, link and all.
     expect(screen.getByTestId("message-text")).toHaveTextContent(`Here: ${inviteLink(inviteCode)} see you`);
     expect(listSessions()).toHaveLength(0);
@@ -521,6 +522,16 @@ describe("identity cards", () => {
   ] as const)("in %s, names Pubky's Pkarr relays the way the language lists them, each on its own", (language, text) => {
     bubble(`pubky://${toZ32(randomBytes(32))}`, { language });
     expect(screen.getByTestId("entity-identity-where").textContent).toContain(text);
+  });
+
+  // The server is whoever wrote the DID's choice: its own <bdi>, or in Arabic a port at its edge ("example.com:8443")
+  // takes the sentence's direction and reads on the other side of the name.
+  it.each([[false], [true]])("in Arabic, keeps a did:web's server in its own direction (Hide my IP on: %s)", (hideIp) => {
+    const { engine } = bubble("did:web:example.com%3A8443", { language: "ar" });
+    if (hideIp) act(() => engine.update({ settings: { ...engine.state.settings, relayOnly: true } }));
+    const where = screen.getByTestId("entity-identity-where");
+    expect([...where.querySelectorAll("bdi")].map(bdi => bdi.textContent)).toEqual(["example.com:8443"]);
+    expect(where.textContent).not.toContain("{{");
   });
 
   it("with Hide my IP on, offers no lookup of a did:web someone else chose, and asks its server nothing", async () => {
