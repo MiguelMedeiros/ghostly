@@ -13,6 +13,12 @@ export const BATCH_PER_KEY_MAX_BYTES = 2_048;
 export const BATCH_RESPONSE_OVERHEAD_BYTES = 4_096;
 /** HTTP statuses showing a relay does not implement `POST /batch` and should fall back to `GET /<key>`. */
 export const BATCH_UNSUPPORTED_STATUSES = [404, 405, 501] as const;
+/** Allowed per-key error codes in `POST <relay>/batch` `errors` maps; any other relay-supplied text maps to `upstream_error`. */
+export const BATCH_ERROR_CODES = new Set([
+  "upstream_overloaded",
+  "upstream_circuit_open",
+  "upstream_unavailable",
+]);
 
 const MAX_PACKET_BASE64_LENGTH = Math.ceil(RELAY_PAYLOAD_MAX_BYTES / 3) * 4;
 const STANDARD_BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
@@ -70,7 +76,7 @@ export function parseBatchResponse(keys: readonly string[], body: Uint8Array): M
   for (const key of keys) {
     if (errors && hasOwn(errors, key)) {
       const rawErr = errors[key];
-      const code = typeof rawErr === "string" && rawErr.length > 0 && rawErr.length <= 64 ? rawErr : "upstream_error";
+      const code = typeof rawErr === "string" && BATCH_ERROR_CODES.has(rawErr) ? rawErr : "upstream_error";
       results.set(key, { kind: "error", code });
       continue;
     }

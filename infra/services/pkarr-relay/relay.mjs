@@ -1663,6 +1663,14 @@ export function startRelay ({
     }
 
     if (res.writableEnded || res.destroyed) return
+    // If shutdown interrupted the worker pool, mark every unfilled miss as unavailable
+    // instead of omitting it (which clients read as missing).
+    for (const key of misses) {
+      if (!(key in packets) && !(key in errors)) {
+        errorCount++
+        errors[key] = 'upstream_unavailable'
+      }
+    }
     if (resolvedCount === 0 && errorCount > 0) {
       if (overloadedCount > 0 && overloadedCount + circuitOpenCount === errorCount) {
         return answerJson(503, { error: 'Upstream queue overloaded' }, { 'Retry-After': '1' })
@@ -1798,6 +1806,11 @@ export function startRelay ({
           results[key] = { status: 'ok', seq: verified.seq.toString() }
         }
       }))
+      for (const { key } of validEntries) {
+        if (!(key in results)) {
+          results[key] = { status: 'error', error: 'upstream_unavailable' }
+        }
+      }
     }
     return answerJson(200, { results })
   }

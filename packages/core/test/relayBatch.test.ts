@@ -935,4 +935,58 @@ describe("RelayTransport batch security, budget, errors, and hedging", () => {
       `backup.test:GET:/${overloaded.pubKeyZ32}`,
     ]);
   });
+
+  it("maps unallowlisted or control-character batch error codes to upstream_error before logging or surfacing in discovery", async () => {
+    const k1 = createIdentity().pubKeyZ32;
+    const k2 = createIdentity().pubKeyZ32;
+    const k3 = createIdentity().pubKeyZ32;
+    const k4 = createIdentity().pubKeyZ32;
+    const k5 = createIdentity().pubKeyZ32;
+    const evilCode = "\x1b[2J\x1b]0;pwned\x07\nvisit evil.example";
+
+    const parsed = parseBatchResponse(
+      [k1, k2, k3, k4, k5],
+      utf8Encode(JSON.stringify({
+        packets: {},
+        errors: {
+          [k1]: "upstream_overloaded",
+          [k2]: "upstream_circuit_open",
+          [k3]: "upstream_unavailable",
+          [k4]: evilCode,
+          [k5]: "custom_untrusted_code",
+        },
+      })),
+    );
+    expect(parsed.get(k1)).toEqual({ kind: "error", code: "upstream_overloaded" });
+    expect(parsed.get(k2)).toEqual({ kind: "error", code: "upstream_circuit_open" });
+    expect(parsed.get(k3)).toEqual({ kind: "error", code: "upstream_unavailable" });
+    expect(parsed.get(k4)).toEqual({ kind: "error", code: "upstream_error" });
+    expect(parsed.get(k5)).toEqual({ kind: "error", code: "upstream_error" });
+
+    // Non-string error values also map to upstream_error (never missing).
+    const nonString = parseBatchResponse(
+      [k1],
+      utf8Encode(JSON.stringify({ packets: {}, errors: { [k1]: 123 } })),
+    );
+    expect(nonString.get(k1)).toEqual({ kind: "error", code: "upstream_error" });
+
+    // End-to-end probe: untrusted error text never reaches onTrip logs or discovery().relays[].reason.
+    const logs: string[] = [];
+    const relay = new RelayTransport({
+      freshReadMs: 0,
+      relays: ["https://evil.test"],
+      breaker: { threshold: 1 },
+      fetch: (async () => new Response(JSON.stringify({
+        packets: {},
+        errors: { [k1]: evilCode, [k2]: evilCode },
+      }), { status: 200 })) as typeof fetch,
+      log: (msg) => { logs.push(msg); },
+    });
+    const settled = await Promise.allSettled([relay.resolve(k1), relay.resolve(k2)]);
+    expect(settled.every((r) => r.status === "rejected")).toBe(true);
+    const health = relay.discovery().relays.find((r) => r.relay === "https://evil.test");
+    expect(health?.reason).toBe("upstream_error");
+    expect(logs.join("\n")).not.toContain("\x1b");
+    expect(logs.join("\n")).not.toContain("evil.example");
+  });
 });

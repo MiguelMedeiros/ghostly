@@ -1585,6 +1585,91 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
     // Release blocker so cleanup finishes cleanly.
     releaseBlocker?.();
     await blockerReq;
+
+    // Part F: Client disconnecting mid-batch (`res.destroyed`) stops workers from fetching remaining cold keys.
+    let abortUpstreamGets = 0;
+    let onTwoStarted: (() => void) | null = null;
+    const twoStarted = new Promise<void>((r) => { onTwoStarted = r; });
+    const abortUpstream = await startMockUpstream(async (req, res, store) => {
+      abortUpstreamGets++;
+      if (abortUpstreamGets === 2) onTwoStarted?.();
+      const key = new URL(req.url ?? "/", "http://upstream").pathname.slice(1);
+      await new Promise((r) => setTimeout(r, 120));
+      const payload = store.get(key);
+      if (!payload) { res.writeHead(404); res.end(); return; }
+      res.writeHead(200, { "Content-Type": "application/octet-stream" });
+      res.end(payload);
+    });
+    closers.push(() => abortUpstream.close());
+    const abortKeys = Array.from({ length: 64 }, () => createIdentity().pubKeyZ32);
+    const abortRelay = await boot({
+      upstreams: [abortUpstream.url],
+      limits: { upstreamConcurrency: 2, upstreamRefreshMs: 0 },
+    });
+    const ac = new AbortController();
+    const abortedFetch = fetch(`http://127.0.0.1:${abortRelay.port}/batch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ keys: abortKeys }),
+      signal: ac.signal,
+    }).catch(() => null);
+    await twoStarted;
+    ac.abort();
+    await abortedFetch;
+    await new Promise((r) => setTimeout(r, 300));
+    expect(abortUpstreamGets).toBeLessThan(10);
+
+    // Part G: Shutdown (`stopping`) mid-batch marks unfilled misses as `upstream_unavailable` instead of omitting them.
+    let stopHits = 0;
+    let onFirstTwoDone: (() => void) | null = null;
+    const firstTwoDone = new Promise<void>((r) => { onFirstTwoDone = r; });
+    const stopUpstream = await startMockUpstream(async (req, res, store) => {
+      const key = new URL(req.url ?? "/", "http://upstream").pathname.slice(1);
+      await new Promise((r) => setTimeout(r, 80));
+      const payload = store.get(key);
+      if (!payload) { res.writeHead(404); res.end(); } else {
+        res.writeHead(200, { "Content-Type": "application/octet-stream" });
+        res.end(payload);
+      }
+      stopHits++;
+      if (stopHits === 2) onFirstTwoDone?.();
+    });
+    closers.push(() => stopUpstream.close());
+    const stopPkts = Array.from({ length: 12 }, (_, i) => {
+      const pkt = makePacket(createIdentity(), `stop-${i}`);
+      stopUpstream.store.set(pkt.key, pkt.payload);
+      return pkt;
+    });
+    const stopRelay = await startRelay({
+      port: 0,
+      host: "127.0.0.1",
+      upstreams: [stopUpstream.url],
+      limits: { upstreamConcurrency: 2, upstreamRefreshMs: 0 },
+      log: () => {},
+    });
+    const stopBatchReq = fetch(`http://127.0.0.1:${stopRelay.port}/batch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ keys: stopPkts.map((p) => p.key) }),
+    });
+    await firstTwoDone;
+    const closingPromise = stopRelay.close({ stopMs: 2000 });
+    const stopRes = await stopBatchReq;
+    await closingPromise;
+    expect(stopRes.status).toBe(200);
+    const stopJson = await stopRes.json() as {
+      packets: Record<string, string | null>;
+      errors?: Record<string, string>;
+    };
+    const resolvedKeys = Object.keys(stopJson.packets);
+    const errorKeys = Object.keys(stopJson.errors ?? {});
+    expect(resolvedKeys.length).toBeGreaterThanOrEqual(2);
+    expect(errorKeys.length).toBeGreaterThan(0);
+    expect(resolvedKeys.length + errorKeys.length).toBe(12);
+    for (const k of errorKeys) {
+      expect(stopJson.packets[k]).toBeUndefined();
+      expect(stopJson.errors?.[k]).toBe("upstream_unavailable");
+    }
   }, 30_000);
 
   it("parses settings, flags typos, formats listenProblem, and shuts down server.mjs cleanly on SIGTERM", async () => {
