@@ -429,6 +429,7 @@ export class LinkSession {
   /** The last read was not answered by the network: it failed, or the transport handed back a copy it kept (`discoveryRecovered`). */
   private readMissed = false;
   private unsubscribe: (() => void) | null = null;
+  private unsubscribeKey: (() => void) | null = null;
   private presence: PeerPresence = { online: false, lastPacketAt: 0, services: null };
   /**
    * When the last read of the peer's record that the network answered began (0: none yet in this run). A read that
@@ -486,6 +487,7 @@ export class LinkSession {
     this.scheduleHeartbeat();
     // A relay that answers again after failing: look and publish now, not at this link's pace (which may be minutes).
     this.unsubscribe = this.transport.subscribe?.(change => { if (change === "recovered") this.discoveryRecovered(); }) ?? null;
+    this.unsubscribeKey = this.transport.subscribeKey?.(this.peerPubKeyZ32, () => this.lookNow(), { automatic: true }) ?? null;
     void this.poll();
   }
 
@@ -525,6 +527,8 @@ export class LinkSession {
     this.silent = !announce;
     this.unsubscribe?.();
     this.unsubscribe = null;
+    this.unsubscribeKey?.();
+    this.unsubscribeKey = null;
     if (this.pollTimer) clearTimeout(this.pollTimer);
     if (this.heartbeatTimer) clearTimeout(this.heartbeatTimer);
     if (this.publishRetryTimer) clearTimeout(this.publishRetryTimer);
