@@ -248,6 +248,7 @@ function walletPlatform(network?: WalletNetwork, card?: string): WalletPlatform 
     receiveLightning: (amount, via) => engine.call("walletReceiveLightning", { amount, via, ...ln }),
     watchInvoice: (invoice) => engine.call("walletWatchInvoice", { invoice, ...on }),
     quoteInvoice: (invoice, via, amount) => engine.call("walletQuoteInvoice", { invoice, via, amount, ...ln }),
+    loadProviders: () => engine.call("loadWalletProviders"),
     lightningSetSource: (providerId, values) => engine.call("lightningSetSource", { providerId, values, ...ln }),
     lightningClearSource: () => engine.call("lightningClearSource", ln),
     lightningRetrySource: () => engine.call("lightningRetrySource", ln),

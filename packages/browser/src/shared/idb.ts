@@ -14,7 +14,7 @@ export function databaseName(): string {
   return dbName;
 }
 /** The schema this build reads and writes. A database stored at a higher one is a newer build's: it is never opened. */
-export const DB_VERSION = 17;
+export const DB_VERSION = 18;
 
 /**
  * Why the profile's database did not open. `newer`: a newer Ghostly stored it (IndexedDB never opens a database below
@@ -137,6 +137,12 @@ export const FILE_INDEX = "byLinkFile";
  * group (`linkId`, `frame.t`): what `db.getFramedMessages` reads.
  */
 export const FRAME_INDEX = "byLinkFrame";
+/** The messages store's index of rows that carry a payment id (`linkId`, `paymentId`): what `db.findByPaymentId` reads. */
+export const PAYMENT_INDEX = "byLinkPayment";
+/** The messages store's index of rows that carry a wire id (`linkId`, `wireId`): what `db.findByWireId` reads. */
+export const WIRE_INDEX = "byLinkWire";
+/** The messages store's index of replies by resolved original (`linkId`, `replyTo.messageId`): what `db.findByReplyTo` reads. */
+export const REPLY_INDEX = "byLinkReplyTo";
 /** The wallet history's index by (mint, time): what `newestWalletTx` reads. */
 export const WALLET_TX_INDEX = "byMintTime";
 
@@ -301,6 +307,11 @@ export function openDb(): Promise<IDBDatabase> {
       // v17: the rows of a group that hold the frame their message came in, so a group's start takes the frames it hands
       // on without reading its whole history. A row without a frame (a 1:1 chat's, or one that gave it up) is not in it.
       if (!messages.indexNames.contains(FRAME_INDEX)) messages.createIndex(FRAME_INDEX, ["linkId", "frame.t"]);
+      // v18: secondary indexes on payment id, wire id and resolved reply target, so point lookups never scan a chat's
+      // whole history. Rows without those fields are omitted from the corresponding index.
+      if (!messages.indexNames.contains(PAYMENT_INDEX)) messages.createIndex(PAYMENT_INDEX, ["linkId", "paymentId"]);
+      if (!messages.indexNames.contains(WIRE_INDEX)) messages.createIndex(WIRE_INDEX, ["linkId", "wireId"]);
+      if (!messages.indexNames.contains(REPLY_INDEX)) messages.createIndex(REPLY_INDEX, ["linkId", "replyTo.messageId"]);
     };
     request.onsuccess = () => {
       // Opened after it was said to be blocked: nobody uses this connection, and it must not block the next open.

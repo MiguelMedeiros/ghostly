@@ -12,8 +12,13 @@ const dirs: string[] = [];
  * The chunks today's build keeps for later, each a file of its own: the online-only ones, a group call, OpenPGP, the
  * Lightning and on-chain sources' clients, the wallets of each kind.
  */
-const LATER = ["pubky-a1.js", "esm-a7.js", "usdt-c3.js", "arkade-d4.js", "groupCallLivekit-e5.js", "openpgp.min-f6.js", "lnd-g1.js", "coreLightning-g2.js", "webln-g3.js", "bdk-g4.js", "breez-g5.js",
-  "arkWallet-h1.js", "barkWallet-h2.js", "fedimintWallet-h3.js", "fedimintSdk-h4.js", "fedimint-h5.js", "sparkWallet-h6.js", "usdtWallet-h7.js"];
+const LATER = [
+  "pubky-a1.js", "esm-a7.js", "usdt-c3.js", "arkade-d4.js", "groupCallLivekit-e5.js", "openpgp.min-f6.js",
+  "lnd-g1.js", "coreLightning-g2.js", "webln-g3.js", "bdk-g4.js", "breez-g5.js", "nwc-g6.js", "bitcoind-g7.js",
+  "arkWallet-h1.js", "barkWallet-h2.js", "fedimintWallet-h3.js", "fedimintSdk-h4.js", "fedimint-h5.js", "sparkWallet-h6.js", "usdtWallet-h7.js",
+  "providerRegistry-i1.js", "registry-i2.js", "pubkyProof-i3.js", "readers-i4.js", "activity-i5.js", "nostrSocial-i6.js",
+  "ContactIdentitiesPanel-j1.js", "ComposerIdentities-j2.js", "AddIdentityDialog-j3.js", "LightningAddressPay-j4.js",
+];
 
 interface Page { src: string[]; preload?: string[] }
 
@@ -102,7 +107,7 @@ describe("check-web-first-load", () => {
     // What that build leaves: a pubky file of a hundred bytes re-exporting main's. Main grown by pubky alone stays
     // under the ceiling, so this rule is what catches it.
     const stub = `export{$t as AuthFlow,en as AuthFlowKind,ln as GrantAuthFlow,Sn as Pubky}from"./main-c.js";`;
-    const result = check(dist(TODAY, SIGN_IN, { text: { "pubky-a1.js": stub }, bytes: { "main-c.js": 4_499_914 + 3_488_315 } }));
+    const result = check(dist(TODAY, SIGN_IN, { text: { "pubky-a1.js": stub }, bytes: { "main-c.js": 4_400_000 + 80_000 } }));
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("pubky-a1.js only passes on main's exports: pubky was folded into main");
     expect(result.stderr).not.toContain("ceiling");
@@ -172,6 +177,22 @@ describe("check-web-first-load", () => {
     expect(result.status).toBe(0);
   });
 
+  it("fails the regtest fakes in the providerRegistry chunk, which a release build leaves out", () => {
+    const chunk = `var a={id:"fake-lightning",label:"Fake Lightning (test)"},b={id:"fake-onchain",label:"Fake Bitcoin wallet (test)"};` + "var t=1;".repeat(60);
+    const result = check(dist(TODAY, SIGN_IN, { text: { "providerRegistry-i1.js": chunk } }));
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("/assets/providerRegistry-i1.js holds Fake Lightning (test), Fake Bitcoin wallet (test): the regtest fakes ship in the provider registry chunk");
+  });
+
+  it("fails identity or optional wallet provider registries folded into main", () => {
+    const result = check(dist(TODAY, SIGN_IN, { assets: LATER.filter((file) => !file.startsWith("registry-") && !file.startsWith("providerRegistry-") && !file.startsWith("nwc-") && !file.startsWith("bitcoind-")) }));
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("No registry-*.js in assets/");
+    expect(result.stderr).toContain("No providerRegistry-*.js in assets/");
+    expect(result.stderr).toContain("No nwc-*.js in assets/");
+    expect(result.stderr).toContain("No bitcoind-*.js in assets/");
+  });
+
   it("fails a later chunk the first load asks for", () => {
     const result = check(dist({ src: [...TODAY.src, "openpgp.min-f6.js"] }, SIGN_IN));
     expect(result.status).toBe(1);
@@ -179,8 +200,8 @@ describe("check-web-first-load", () => {
   });
 
   it("fails a first load over the byte ceiling, whatever grew it", () => {
-    const result = check(dist(TODAY, SIGN_IN, { bytes: { "main-c.js": 9_000_000 } }));
+    const result = check(dist(TODAY, SIGN_IN, { bytes: { "main-c.js": 5_800_000 } }));
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("index.html's scripts weigh 9,003,072 B, over the 9,000,000 B ceiling");
+    expect(result.stderr).toContain("index.html's scripts weigh 5,803,072 B, over the 5,800,000 B ceiling");
   });
 });

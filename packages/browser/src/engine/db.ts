@@ -1,9 +1,40 @@
 import { emptyIdentityLedger, emptyProofLedger, type IdentityLedger, type ProofLedger } from "@ghostly/core";
-import { APP_STORAGE_CHAT_INDEX, CARD_INDEX, FILE_INDEX, FRAME_INDEX, GROUP_LIGHT_RANGE, GROUP_LIVE_RANGE, STORES, fileStore, groupLightKey, groupLiveKey, store, wrap, committed, openDb } from "../shared/idb";
+import { APP_STORAGE_CHAT_INDEX, CARD_INDEX, FILE_INDEX, FRAME_INDEX, GROUP_LIGHT_RANGE, GROUP_LIVE_RANGE, PAYMENT_INDEX, REPLY_INDEX, STORES, WIRE_INDEX, fileStore, groupLightKey, groupLiveKey, store, wrap, committed, openDb } from "../shared/idb";
 import { removeFileBytes } from "../shared/fileBytes";
 import { withoutFrame } from "../shared/messageChanges";
 import type { GroupLight, GroupLive, MessagePage, Settings, StoredGroup, StoredLink, StoredMessage, StoredService } from "../shared/types";
 import { openRow, openRows, RowSeals, sealRow } from "./sealedRows";
+import {
+  messageMatchesSearch,
+  normalizeSearchQuery,
+  type ChatMessageSummary,
+  type FindByPaymentOptions,
+  type MessagePageAfterQuery,
+  type MessagePageQuery,
+  type MessageSearchCursor,
+  type MessageSearchPage,
+  type MessageSummaryOptions,
+  type SearchMessagesOptions,
+  type StoragePort,
+} from "./storagePort";
+
+export type {
+  ChatMessageSummary,
+  FindByPaymentOptions,
+  MessageCursor,
+  MessagePageAfterQuery,
+  MessagePageQuery,
+  MessageSearchCursor,
+  MessageSearchPage,
+  MessageSummaryOptions,
+  SearchMessagesOptions,
+  StoragePort,
+} from "./storagePort";
+
+const DEFAULT_SUMMARY_SCAN = 256;
+
+const byMessageOrder = (a: StoredMessage, b: StoredMessage): number =>
+  a.timestamp - b.timestamp || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
 /**
  * The newest `count` rows of an index range, newest first: one descending read where IndexedDB has it (the options
@@ -84,7 +115,7 @@ async function pinnedKey(linkId: string, key: string) {
  * way Desktop keeps them in its WebView storage: local to this profile, never
  * published. Network presence is not stored; it only exists while the engine runs.
  */
-export const db = {
+export const db: StoragePort = {
   async getLinks(): Promise<StoredLink[]> {
     return openRows(STORES.links, await wrap((await store(STORES.links, "readonly")).getAll()));
   },
@@ -214,7 +245,7 @@ export const db = {
    */
   async getMessages(linkId: string): Promise<StoredMessage[]> {
     const turn = writeTurns.get(linkId);
-    const messages = await wrap<StoredMessage[]>((await store(STORES.messages, "readonly")).getAll(IDBKeyRange.bound([linkId], [linkId, []])));
+    const messages = await openRows(STORES.messages, await wrap<StoredMessage[]>((await store(STORES.messages, "readonly")).getAll(IDBKeyRange.bound([linkId], [linkId, []]))));
     messages.sort((a, b) => a.timestamp - b.timestamp);
     if (keepLimit) keepPage(linkId, turn, messages);
     return messages;
@@ -239,7 +270,7 @@ export const db = {
     return (await wrap((await store(STORES.messages, "readonly")).getKey([linkId, id]))) !== undefined;
   },
   async getMessage(linkId: string, id: string): Promise<StoredMessage | undefined> {
-    return wrap((await store(STORES.messages, "readonly")).get([linkId, id]));
+    return openRow(STORES.messages, await wrap((await store(STORES.messages, "readonly")).get([linkId, id])));
   },
   /**
    * These rows of a chat, in the order asked (undefined where none is), in one transaction: in the CLI's store
@@ -248,21 +279,25 @@ export const db = {
   async getMessagesById(linkId: string, ids: readonly string[]): Promise<(StoredMessage | undefined)[]> {
     if (!ids.length) return [];
     const messages = await store(STORES.messages, "readonly");
-    return Promise.all(ids.map(id => wrap<StoredMessage | undefined>(messages.get([linkId, id]))));
+    const rows = await Promise.all(ids.map(id => wrap<StoredMessage | undefined>(messages.get([linkId, id]))));
+    return openRows(STORES.messages, rows);
   },
   /**
-   * The newest `limit` messages of a chat before `before`, oldest first, in `getMessages`' order (time, then id), and
-   * whether older ones remain. Reads those rows only: a long chat's first page costs what a short one's does.
-   * `before`: a message's place (the page ends just before it), or a time (`id` left out: the page ends before it).
+   * The newest `limit` messages of a chat before `before` (or, when `after` is given, the oldest `limit` after `after`
+   * and before `before`), oldest first, in `getMessages`' order (time, then id), and whether more remain. Reads those
+   * rows only: a long chat's first page costs what a short one's does.
    */
-  async getMessagePage(linkId: string, { limit, before }: { limit: number; before?: { timestamp: number; id?: string } }): Promise<MessagePage> {
+  async getMessagePage(linkId: string, { limit, before, after }: MessagePageQuery): Promise<MessagePage> {
+    if (after !== undefined) return db.getMessagePageAfter(linkId, { limit, before, after });
     const range = IDBKeyRange.bound([linkId, -Infinity], [linkId, before?.timestamp ?? Infinity], false, !!before && before.id === undefined);
     // Messages of `before`'s time from it on are in the range but not before it: read past them.
     const kept = (m: StoredMessage) => !(before?.id !== undefined && m.timestamp === before.timestamp && m.id >= before.id);
     for (let want = limit + 1; ;) {
       const newest = await newestMessages((await store(STORES.messages, "readonly")).index("byLinkTime"), range, want);
       const page = newest.filter(kept);
-      if (page.length > limit || newest.length < want) return { messages: page.slice(0, limit).reverse(), more: page.length > limit };
+      if (page.length > limit || newest.length < want) {
+        return { messages: await openRows(STORES.messages, page.slice(0, limit).reverse()), more: page.length > limit };
+      }
       want += newest.length - page.length;
     }
   },
@@ -271,7 +306,7 @@ export const db = {
    * newer ones remain in that window. Reads those rows only: a bot that reads what came since its last message costs
    * a page, where reading the whole history and cutting it cost 94 ms of the daemon's time a call at 7,000 messages.
    */
-  async getMessagePageAfter(linkId: string, { limit, before, after }: { limit: number; before?: { timestamp: number; id?: string }; after: { timestamp: number; id?: string } }): Promise<MessagePage> {
+  async getMessagePageAfter(linkId: string, { limit, before, after }: MessagePageAfterQuery): Promise<MessagePage> {
     const upper = before?.timestamp ?? Infinity;
     // A window with nothing in it (crossed, or one time both ends leave out): IndexedDB refuses such a range.
     if (after.timestamp > upper || (after.timestamp === upper && (after.id === undefined || before?.id === undefined))) return { messages: [], more: false };
@@ -282,7 +317,9 @@ export const db = {
     for (let want = limit + 1; ;) {
       const oldest = await wrap<StoredMessage[]>((await store(STORES.messages, "readonly")).index("byLinkTime").getAll(range, want));
       const page = oldest.filter(kept);
-      if (page.length > limit || oldest.length < want) return { messages: page.slice(0, limit), more: page.length > limit };
+      if (page.length > limit || oldest.length < want) {
+        return { messages: await openRows(STORES.messages, page.slice(0, limit)), more: page.length > limit };
+      }
       want += oldest.length - page.length;
     }
   },
@@ -294,7 +331,7 @@ export const db = {
   async getCardMessages(): Promise<StoredMessage[]> {
     const index = (await store(STORES.messages, "readonly")).index(CARD_INDEX);
     const kinds = await Promise.all(["task", "routine", "usage"].map((kind) => wrap<StoredMessage[]>(index.getAll(kind))));
-    return kinds.flat().sort((a, b) => a.timestamp - b.timestamp || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    return (await openRows(STORES.messages, kinds.flat())).sort(byMessageOrder);
   },
   /**
    * A chat's or a group's messages that carry a file, by time (then id), as `getMessages` has them. Reads the file index
@@ -302,8 +339,8 @@ export const db = {
    */
   async getFileMessages(linkId: string): Promise<StoredMessage[]> {
     const index = (await store(STORES.messages, "readonly")).index(FILE_INDEX);
-    const messages = await wrap<StoredMessage[]>(index.getAll(IDBKeyRange.bound([linkId], [linkId, []])));
-    return messages.sort((a, b) => a.timestamp - b.timestamp || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    const messages = await openRows(STORES.messages, await wrap<StoredMessage[]>(index.getAll(IDBKeyRange.bound([linkId], [linkId, []]))));
+    return messages.sort(byMessageOrder);
   },
   /**
    * A group's rows that hold the frame their message came in (`StoredMessage.frame`), by time (then id), as
@@ -312,8 +349,188 @@ export const db = {
    */
   async getFramedMessages(linkId: string): Promise<StoredMessage[]> {
     const index = (await store(STORES.messages, "readonly")).index(FRAME_INDEX);
-    const messages = await wrap<StoredMessage[]>(index.getAll(IDBKeyRange.bound([linkId], [linkId, []])));
-    return messages.sort((a, b) => a.timestamp - b.timestamp || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    const messages = await openRows(STORES.messages, await wrap<StoredMessage[]>(index.getAll(IDBKeyRange.bound([linkId], [linkId, []]))));
+    return messages.sort(byMessageOrder);
+  },
+  /**
+   * Point lookup of the message carrying `fileId` in `linkId`, via `FILE_INDEX` (`["linkId", "file.id"]`). Reads only
+   * the matching index entries, never the chat's whole history.
+   */
+  async findByFileId(linkId: string, fileId: string): Promise<StoredMessage | undefined> {
+    const index = (await store(STORES.messages, "readonly")).index(FILE_INDEX);
+    const rows = await openRows(STORES.messages, await wrap<StoredMessage[]>(index.getAll(IDBKeyRange.only([linkId, fileId]))));
+    return rows.sort(byMessageOrder)[0];
+  },
+  /**
+   * Point lookup of the message carrying `paymentId` in `linkId`, via `PAYMENT_INDEX` (`["linkId", "paymentId"]`).
+   * Optional `options.sender` filters when both sides used the same wire payment id in one chat.
+   */
+  async findByPaymentId(linkId: string, paymentId: string, options?: FindByPaymentOptions): Promise<StoredMessage | undefined> {
+    const index = (await store(STORES.messages, "readonly")).index(PAYMENT_INDEX);
+    const rows = await openRows(STORES.messages, await wrap<StoredMessage[]>(index.getAll(IDBKeyRange.only([linkId, paymentId]))));
+    const filtered = options?.sender ? rows.filter((m) => m.sender === options.sender) : rows;
+    return filtered.sort(byMessageOrder)[0];
+  },
+  /**
+   * Indexed lookup of all messages in `linkId` whose `wireId` matches, ordered by `(timestamp, id)`, via `WIRE_INDEX`
+   * (`["linkId", "wireId"]`). Returns both `me_` and `peer_` rows when present.
+   */
+  async findByWireId(linkId: string, wireId: string): Promise<StoredMessage[]> {
+    const index = (await store(STORES.messages, "readonly")).index(WIRE_INDEX);
+    const rows = await openRows(STORES.messages, await wrap<StoredMessage[]>(index.getAll(IDBKeyRange.only([linkId, wireId]))));
+    return rows.sort(byMessageOrder);
+  },
+  /**
+   * Indexed lookup of all replies in `linkId` whose `replyTo.messageId` equals `targetMessageId`, ordered by
+   * `(timestamp, id)`, via `REPLY_INDEX` (`["linkId", "replyTo.messageId"]`).
+   */
+  async findByReplyTo(linkId: string, targetMessageId: string): Promise<StoredMessage[]> {
+    const index = (await store(STORES.messages, "readonly")).index(REPLY_INDEX);
+    const rows = await openRows(STORES.messages, await wrap<StoredMessage[]>(index.getAll(IDBKeyRange.only([linkId, targetMessageId]))));
+    return rows.sort(byMessageOrder);
+  },
+  /**
+   * Bounded, cursor-paginated text search walking `byLinkTime` newest-first without loading whole chat histories.
+   * Distinct scopes (when neither `linkId` nor `linkIds` is passed) are discovered by jumping across `byLink` with
+   * strict lower bounds so `fake-indexeddb` / `SqlTree` never walks every row of a scope just to find the next scope.
+   */
+  async searchMessages(query: string, options: SearchMessagesOptions): Promise<MessageSearchPage> {
+    const normalized = normalizeSearchQuery(query);
+    const { limit, cursor, maxScan } = options;
+    if (!normalized || !Number.isFinite(limit) || limit < 1 || (maxScan !== undefined && (!Number.isFinite(maxScan) || maxScan < 1))) {
+      return { messages: [] };
+    }
+    let fixedScopes: readonly string[] | undefined;
+    if (options.linkId !== undefined) {
+      if (cursor && cursor.linkId !== options.linkId) return { messages: [] };
+      fixedScopes = [options.linkId];
+    } else if (options.linkIds !== undefined) {
+      const unique = [...new Set(options.linkIds)];
+      if (!cursor) fixedScopes = unique;
+      else {
+        const start = unique.indexOf(cursor.linkId);
+        if (start < 0) return { messages: [] };
+        fixedScopes = unique.slice(start);
+      }
+    }
+    if (fixedScopes && !fixedScopes.length) return { messages: [] };
+
+    const matches: StoredMessage[] = [];
+    let scanned = 0;
+    let lastInspected: MessageSearchCursor | undefined;
+    let stopped = false;
+
+    const tx = (await openDb()).transaction(STORES.messages, "readonly");
+    const messagesStore = tx.objectStore(STORES.messages);
+    const byLink = messagesStore.index("byLink");
+    const byLinkTime = messagesStore.index("byLinkTime");
+
+    await new Promise<void>((resolve, reject) => {
+      tx.onerror = tx.onabort = () => reject(tx.error ?? new Error("Message search failed"));
+      const walkScopes = (scopes: readonly string[], at: number) => {
+        if (at >= scopes.length) { resolve(); return; }
+        const scopeId = scopes[at]!;
+        const bound = cursor && at === 0 && cursor.linkId === scopeId ? cursor : undefined;
+        const range = IDBKeyRange.bound([scopeId, -Infinity], [scopeId, bound ? bound.timestamp : Infinity]);
+        const request = byLinkTime.openCursor(range, "prev");
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => {
+          const cur = request.result;
+          if (!cur) { walkScopes(scopes, at + 1); return; }
+          const row = cur.value as StoredMessage;
+          if (bound && row.timestamp === bound.timestamp && row.id >= bound.id) {
+            cur.continue();
+            return;
+          }
+          if (matches.length >= limit || (maxScan !== undefined && scanned >= maxScan)) {
+            stopped = true;
+            resolve();
+            return;
+          }
+          scanned++;
+          lastInspected = { linkId: scopeId, timestamp: row.timestamp, id: row.id };
+          if (messageMatchesSearch(row, normalized)) matches.push(row);
+          cur.continue();
+        };
+      };
+      if (fixedScopes) { walkScopes(fixedScopes, 0); return; }
+      const discovered: string[] = [];
+      const discover = (range: IDBKeyRange | null) => {
+        const request = byLink.openKeyCursor(range, "next");
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => {
+          const cur = request.result;
+          if (!cur) { walkScopes(discovered, 0); return; }
+          const key = String(cur.key);
+          discovered.push(key);
+          discover(IDBKeyRange.lowerBound(key, true));
+        };
+      };
+      discover(cursor ? IDBKeyRange.lowerBound(cursor.linkId, false) : null);
+    });
+
+    const opened = await openRows(STORES.messages, matches);
+    return stopped && lastInspected ? { messages: opened, nextCursor: lastInspected } : { messages: opened };
+  },
+  /**
+   * Reads summary metadata (`newestRow`, `lastMessage`, `lastPeerMessage`, `lastMentionMessage`) from the newest rows
+   * of `linkId` back on `byLinkTime`, stopping as soon as all requested marks are found or `scanLimit` rows are read.
+   */
+  async getMessageSummary(linkId: string, options?: MessageSummaryOptions): Promise<ChatMessageSummary> {
+    const needMention = options?.needMention ?? linkId.startsWith("group:");
+    const skipId = options?.skipId;
+    const scanLimit = options?.scanLimit ?? DEFAULT_SUMMARY_SCAN;
+    const index = (await store(STORES.messages, "readonly")).index("byLinkTime");
+    let newestRow: StoredMessage | undefined;
+    let lastMessage: StoredMessage | undefined;
+    let lastPeerMessage: StoredMessage | undefined;
+    let lastMentionMessage: StoredMessage | undefined;
+    let scanned = 0;
+    let truncated = false;
+
+    await new Promise<void>((resolve, reject) => {
+      const request = index.openCursor(IDBKeyRange.bound([linkId, -Infinity], [linkId, Infinity]), "prev");
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) { resolve(); return; }
+        const row = cursor.value as StoredMessage;
+        if (skipId !== undefined && row.id === skipId) { cursor.continue(); return; }
+        const allFound = () =>
+          newestRow !== undefined
+          && lastMessage !== undefined
+          && lastPeerMessage !== undefined
+          && (!needMention || lastMentionMessage !== undefined);
+        if (allFound()) { resolve(); return; }
+        if (scanned >= scanLimit) { truncated = true; resolve(); return; }
+        scanned++;
+        newestRow ??= row;
+        if (!row.event && !row.groupPay) {
+          lastMessage ??= row;
+          if (row.sender !== "me") lastPeerMessage ??= row;
+        }
+        if (needMention && row.mentioned && !row.mentionedByEdit) {
+          lastMentionMessage ??= row;
+        }
+        if (allFound()) { resolve(); return; }
+        cursor.continue();
+      };
+    });
+
+    const [openedNewest, openedLast, openedPeer, openedMention] = await Promise.all([
+      newestRow ? openRow(STORES.messages, newestRow) : undefined,
+      lastMessage ? openRow(STORES.messages, lastMessage) : undefined,
+      lastPeerMessage ? openRow(STORES.messages, lastPeerMessage) : undefined,
+      lastMentionMessage ? openRow(STORES.messages, lastMentionMessage) : undefined,
+    ]);
+    return {
+      linkId,
+      ...(openedNewest && { newestRow: openedNewest }),
+      ...(openedLast && { lastMessage: openedLast }),
+      ...(openedPeer && { lastPeerMessage: openedPeer }),
+      ...(openedMention && { lastMentionMessage: openedMention }),
+      truncated,
+    };
   },
   /** Returns false when the message was already stored. */
   addMessage(message: StoredMessage): Promise<boolean> {
@@ -483,3 +700,6 @@ export const db = {
     await committed((await store(STORES.settings, "readwrite")).put(settings, "settings"));
   },
 };
+
+/** Default IndexedDB-backed `StoragePort` implementation for browser and `fake-indexeddb` runtimes. */
+export const idbStoragePort: StoragePort = db;

@@ -14,7 +14,7 @@ import { setCallNoPath, useCallNoPath } from "../lib/callNoPath";
 import { asksEachAlone } from "../desktop/androidMediaDenied";
 import { createPortal } from "react-dom";
 import { ChatHoldDialog, ChatHoldLine } from "../components/ChatHoldDialog";
-import { ContactIdentitiesPanel } from "../components/identities/ContactIdentitiesPanel";
+const ContactIdentitiesPanel = lazy(() => import("../components/identities/ContactIdentitiesPanel").then(m => ({ default: m.ContactIdentitiesPanel })));
 import { FaceCorner, IdentityMenuItem, IdentityStack } from "../components/identities/ContactMarks";
 import { shownContactName, useChosenProfile, useContactFace } from "../components/identities/contactFace";
 import { providerLabel } from "../lib/identities";
@@ -44,7 +44,7 @@ import { focus } from "../lib/connection";
 import { PairingScene } from "../components/pairing/PairingScene";
 import { usePairingProgress } from "../hooks/usePairingProgress";
 import { contactArrived } from "../lib/pairingProgress";
-import { memo, useEffect, useId, useRef, useState, useCallback, useMemo } from "react";
+import { lazy, memo, Suspense, useEffect, useId, useRef, useState, useCallback, useMemo } from "react";
 import { InfoButton } from "../components/layout/Section";
 import { Navigate } from "react-router-dom";
 import { useChat } from "../hooks/useChat";
@@ -1552,8 +1552,10 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     {/* Why an app did not open here, over the app that covers the chat: over the whole window, above its panel. */}
     <Toast toast={appWhy} onDismiss={dismissAppWhy} testId="chat-app-why" />
     {showIdentities && params && (
-      <ContactIdentitiesPanel key={identityCard ? `${identityCard.side}:${identityCard.id}` : "panel"} peerKey={params.peerPubKeyB64} name={shownName}
-        card={identityCard} onClose={() => setShowIdentities(false)} />
+      <Suspense fallback={null}>
+        <ContactIdentitiesPanel key={identityCard ? `${identityCard.side}:${identityCard.id}` : "panel"} peerKey={params.peerPubKeyB64} name={shownName}
+          card={identityCard} onClose={() => setShowIdentities(false)} />
+      </Suspense>
     )}
     </div>
     </NowPlayingChat.Provider>
