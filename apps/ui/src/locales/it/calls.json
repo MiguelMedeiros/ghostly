@@ -59,6 +59,7 @@
       "full": "Chiamata piena ({{n}}/{{max}})",
       "fullInfo": "Questa chiamata collega direttamente i dispositivi di tutti, quindi non c'è posto per altri. Riprova quando qualcuno esce.",
       "inCallNames": "Nella chiamata: {{names}}",
+      "info": "I dispositivi di tutti si collegano direttamente, quindi gli altri nella chiamata vedono il tuo IP, a meno che Nascondi il mio IP sia attivo. Fino a {{max}} persone.",
       "joinCount": "Entra nella chiamata ({{n}})",
       "noTurnInfo": "Con Nascondi il mio IP attivo, le chiamate passano dal tuo server TURN, e non ne è impostato nessuno. Aggiungine uno in Opzioni, Rete, o disattiva Nascondi il mio IP per entrare.",
       "otherTab": "In chiamata in un'altra scheda",

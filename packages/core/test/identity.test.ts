@@ -1,14 +1,15 @@
-import { ed25519 } from "@noble/curves/ed25519.js";
+import { ed25519, x25519 } from "@noble/curves/ed25519.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { IDENTITY_MEMO_IDLE_MS, IDENTITY_MEMO_MAX, IDENTITY_MEMO_SIZE, identityFromSeed, identityFromSeedB64, setPublicKeyFastPath, setSignFastPath, sign, verify } from "../src/identity";
+import { IDENTITY_MEMO_IDLE_MS, IDENTITY_MEMO_MAX, IDENTITY_MEMO_SIZE, identityFromSeed, identityFromSeedB64, setPublicKeyFastPath, setSharedSecretFastPath, setSignFastPath, sharedSecret, sign, verify } from "../src/identity";
 import { toBase64Url } from "../src/bytes";
 
 // noble's ed25519 is frozen: a spy cannot go on it, so the module hands out a counting getPublicKey.
-const derive = vi.hoisted(() => ({ calls: 0, signs: 0 }));
+const derive = vi.hoisted(() => ({ calls: 0, signs: 0, shared: 0 }));
 vi.mock("@noble/curves/ed25519.js", async (original) => {
   const mod = await original<typeof import("@noble/curves/ed25519.js")>();
   return { ...mod, ed25519: { ...mod.ed25519, getPublicKey: (seed: Uint8Array) => { derive.calls++; return mod.ed25519.getPublicKey(seed); },
-    sign: (message: Uint8Array, seed: Uint8Array) => { derive.signs++; return mod.ed25519.sign(message, seed); } } };
+    sign: (message: Uint8Array, seed: Uint8Array) => { derive.signs++; return mod.ed25519.sign(message, seed); } },
+    x25519: { ...mod.x25519, getSharedSecret: (secretKey: Uint8Array, publicKey: Uint8Array) => { derive.shared++; return mod.x25519.getSharedSecret(secretKey, publicKey); } } };
 });
 /** The key as noble derives it, outside the count. */
 const keyOf = (seed: Uint8Array) => { const at = derive.calls; const key = ed25519.getPublicKey(seed); derive.calls = at; return key; };
@@ -20,8 +21,8 @@ const keyOf = (seed: Uint8Array) => { const at = derive.calls; const key = ed255
  */
 const seedOf = (n: number) => Uint8Array.from({ length: 32 }, (_, i) => (n * 31 + i * 7) & 0xff);
 
-beforeEach(() => { derive.calls = 0; derive.signs = 0; });
-afterEach(() => { vi.useRealTimers(); setPublicKeyFastPath(null); setSignFastPath(null); });
+beforeEach(() => { derive.calls = 0; derive.signs = 0; derive.shared = 0; });
+afterEach(() => { vi.useRealTimers(); setPublicKeyFastPath(null); setSignFastPath(null); setSharedSecretFastPath(null); });
 
 describe("identityFromSeed", () => {
   it("derives a seed's public key once, however many times and from however many copies of the seed it is asked", () => {
@@ -167,6 +168,47 @@ describe("a host's faster signature", () => {
     const signature = sign(message, seedOf(3_004));
     shared.fill(0);
     expect(signature).toEqual(nobleSign(seedOf(3_004)));
+  });
+});
+
+describe("a host's faster shared secret", () => {
+  const peer = () => keyOf(seedOf(4_000));
+  /** The secret as noble computes it from the Montgomery keys, outside the count. */
+  const nobleShared = (secretKey: Uint8Array, publicKey: Uint8Array) => { const at = derive.shared; const shared = x25519.getSharedSecret(secretKey, publicKey); derive.shared = at; return shared; };
+  const expected = (seed: Uint8Array) => nobleShared(ed25519.utils.toMontgomerySecret(seed), ed25519.utils.toMontgomery(peer()));
+
+  it("is the secret noble computes, and both sides compute the same one", () => {
+    expect(sharedSecret(seedOf(4_001), peer())).toEqual(expected(seedOf(4_001)));
+    expect(sharedSecret(seedOf(4_000), keyOf(seedOf(4_001)))).toEqual(sharedSecret(seedOf(4_001), peer()));
+    expect(derive.shared).toBe(3);
+  });
+
+  it("is computed by the host's from the Montgomery keys, without noble", () => {
+    const asked: [Uint8Array, Uint8Array][] = [];
+    setSharedSecretFastPath((secretKey, publicKey) => { asked.push([secretKey.slice(), publicKey.slice()]); return nobleShared(secretKey, publicKey); });
+    expect(sharedSecret(seedOf(4_002), peer())).toEqual(expected(seedOf(4_002)));
+    expect(asked).toEqual([[ed25519.utils.toMontgomerySecret(seedOf(4_002)), ed25519.utils.toMontgomery(peer())]]);
+    expect(derive.shared).toBe(0);
+  });
+
+  it("leaves the secret to noble when the host's throws, answers something that is not a secret, or answers zeros", () => {
+    setSharedSecretFastPath(() => { throw new Error("no X25519 here"); });
+    expect(sharedSecret(seedOf(4_003), peer())).toEqual(expected(seedOf(4_003)));
+    setSharedSecretFastPath(() => new Uint8Array(31));
+    expect(sharedSecret(seedOf(4_004), peer())).toEqual(expected(seedOf(4_004)));
+    setSharedSecretFastPath(() => new Uint8Array(32));
+    expect(sharedSecret(seedOf(4_005), peer())).toEqual(expected(seedOf(4_005)));
+    expect(derive.shared).toBe(3);
+    // A key of small order: noble refuses it, whatever the host's answered.
+    expect(() => sharedSecret(seedOf(4_006), new Uint8Array(32))).toThrow();
+  });
+
+  it("keeps a secret of its own: the host's buffer written over later changes nothing", () => {
+    const buffer = new Uint8Array(32);
+    setSharedSecretFastPath((secretKey, publicKey) => { buffer.set(nobleShared(secretKey, publicKey)); return buffer; });
+    const shared = sharedSecret(seedOf(4_007), peer());
+    buffer.fill(0);
+    expect(shared).toEqual(expected(seedOf(4_007)));
   });
 });
 

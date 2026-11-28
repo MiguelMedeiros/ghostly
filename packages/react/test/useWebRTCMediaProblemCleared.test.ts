@@ -100,3 +100,52 @@ describe("a microphone's notice, when a call comes or starts while it shows", ()
     expect(call.result.current.mediaProblem).toBeNull();
   });
 });
+
+/** A call connected both ways, from here. */
+async function connectedCall() {
+  const call = renderCall();
+  act(() => { void call.result.current.startCall(false); });
+  devices.userMedia[0].grant();
+  await settle();
+  call.receive(remote.answer(Date.now() + 1));
+  await settle();
+  act(() => FakePeerConnection.instances[0].setIceState("connected"));
+  return call;
+}
+
+/** The contact hangs up, while the camera's prompt or the screen picker is still open here. */
+async function hungUpByContact(call: ReturnType<typeof renderCall>) {
+  act(() => { vi.advanceTimersByTime(1000); });
+  call.receive(JSON.stringify({ t: "h", ts: Date.now() }));
+  await settle();
+  expect(call.result.current.callState).toBe("idle");
+}
+
+/**
+ * The camera's prompt or the screen picker answered after the call ended is about a call no longer on: granted, what it
+ * gave is let go and nobody is told, and refused it says nothing either. "Camera blocked" showed over a chat with no
+ * call, and the screen's failure stayed for its 8 s, in the window of a call placed meanwhile.
+ */
+describe("a camera or screen asked for in a call that ends while the prompt is open", () => {
+  it("refused after the contact hung up, says nothing", async () => {
+    const call = await connectedCall();
+    act(() => { void call.result.current.toggleVideo(); });
+    await hungUpByContact(call);
+    devices.userMedia[devices.userMedia.length - 1].deny(denied());
+    await settle();
+    expect(call.result.current.mediaProblem).toBeNull();
+    expect(call.onError).not.toHaveBeenCalled();
+  });
+
+  it("a screen picker that fails after the contact hung up leaves no error for the next call", async () => {
+    const call = await connectedCall();
+    act(() => { void call.result.current.toggleScreenShare(); });
+    await hungUpByContact(call);
+    devices.displayMedia[devices.displayMedia.length - 1].deny(new DOMException("Could not start video source", "NotReadableError"));
+    await settle();
+    expect(call.result.current.screenShareError).toBeNull();
+    act(() => { void call.result.current.startCall(false); });
+    expect(call.result.current.screenShareError).toBeNull();
+    expect(call.onError).not.toHaveBeenCalled();
+  });
+});

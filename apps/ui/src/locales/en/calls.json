@@ -59,6 +59,7 @@
       "full": "Call is full ({{n}}/{{max}})",
       "fullInfo": "This call links everyone's devices directly, so there's no room for more. Try again when someone leaves.",
       "inCallNames": "In the call: {{names}}",
+      "info": "Everyone's devices link directly, so the others in the call see your IP unless Hide my IP is on. Up to {{max}} people.",
       "joinCount": "Join call ({{n}})",
       "noTurnInfo": "Hide my IP sends calls through your TURN server, and none is set. Add one in Settings, Network, or turn Hide my IP off.",
       "otherTab": "In the call in another tab",

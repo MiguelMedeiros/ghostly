@@ -1,22 +1,26 @@
 import {
-  ESCROW_MAINNET_ENABLED,
   ESCROW_NETWORKS,
   PlsEscrowError,
+  isEscrowMainnetAllowed,
   type EscrowNetwork,
+  type EscrowPolicyOptions,
   type EscrowUtxo,
 } from "@ghostly/core";
 const DEFAULT_TIMEOUT_MS = 15_000;
+const DEFAULT_STICKY_TTL_MS = 5 * 60_000;
 const MAX_RESPONSE_BYTES = 256 * 1024;
 const HEX64_RE = /^[0-9a-fA-F]{64}$/;
 
 /**
  * Public explorers per network, in fallback order. Every one must serve that network's chain: a fallback on another
  * chain (Mutinynet is its own Signet, not the public one) answers "no UTXOs, not spent" for everything.
+ * `blockstream.info` comes ahead of `mempool.space` because `mempool.space` does not answer from every network.
  */
 export const DEFAULT_ESCROW_ESPLORA_URLS: Readonly<Record<Exclude<EscrowNetwork, "regtest">, readonly string[]>> = {
+  bitcoin: ["https://blockstream.info/api", "https://mempool.space/api"],
   mutinynet: ["https://mutinynet.com/api"],
-  signet: ["https://mempool.space/signet/api", "https://blockstream.info/signet/api"],
-  testnet4: ["https://mempool.space/testnet4/api"],
+  signet: ["https://blockstream.info/signet/api", "https://mempool.space/signet/api"],
+  testnet4: ["https://blockstream.info/testnet4/api", "https://mempool.space/testnet4/api"],
   testnet: ["https://blockstream.info/testnet/api", "https://mempool.space/testnet/api"],
 };
 
@@ -31,8 +35,38 @@ export interface EscrowEsploraOptions {
   fetch?: typeof fetch;
   timeoutMs?: number;
   maxConcurrent?: number;
-  /** Optional per-network endpoint overrides (for regtest or custom Signet/Testnet explorers). */
+  /** Explicit per-profile opt-in allowing Mainnet (`bitcoin`) Esplora queries (`false` by default). */
+  allowMainnet?: boolean;
+  /** How long a healthy fallback base URL stays ahead of an unhealthy primary before re-probing (ms). */
+  stickyTtlMs?: number;
+  /** Clock source for deterministic sticky-failover tests. */
+  now?: () => number;
+  /** Optional per-network endpoint overrides (for regtest or custom Signet/Testnet/Mainnet explorers). */
   urlsByNetwork?: Partial<Record<EscrowNetwork, readonly string[]>>;
+}
+
+class EsploraHttpError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "EsploraHttpError";
+    this.status = status;
+  }
+}
+
+/** A try left for later because its explorer failed while this read waited for a slot: it costs no request. */
+class EsploraPassedOverError extends Error {}
+
+function isUnhealthyStatus(status: number): boolean {
+  return status === 408 || status === 429 || status >= 500;
+}
+
+function isUpstreamUnhealthyError(err: unknown): boolean {
+  if (err instanceof EsploraHttpError) {
+    return isUnhealthyStatus(err.status);
+  }
+  return true;
 }
 
 function isLocalhostHost(hostname: string): boolean {
@@ -65,18 +99,19 @@ export function normalizeEscrowEsploraUrl(rawUrl: string, network: EscrowNetwork
   return `${parsed.origin}${cleanPath}`;
 }
 
-/** Asserts that `network` is an allowed WISP 208 test network and refuses Mainnet (`ESCROW_MAINNET_ENABLED = false`). */
-export function assertAllowedEscrowNetwork(network: unknown): EscrowNetwork {
+/** Asserts that `network` is an allowed WISP 208 network and refuses Mainnet unless `options?.allowMainnet` is `true`. */
+export function assertAllowedEscrowNetwork(network: unknown, options?: EscrowPolicyOptions): EscrowNetwork {
   // Read trimmed and in lowercase before the Mainnet check too, as the test networks below are: `Mainnet` or ` mainnet `
   // was an unknown network (bad_request) while `mainnet` was mainnet_disabled (refused). Every spelling is that refusal.
   const lower = typeof network === "string" ? network.trim().toLowerCase() : undefined;
   if (lower === "bitcoin" || lower === "mainnet" || lower === "bitcoin_mainnet") {
-    if (!ESCROW_MAINNET_ENABLED) {
+    if (!isEscrowMainnetAllowed(options)) {
       throw new PlsEscrowError(
         "mainnet_disabled",
-        "Mainnet escrow is disabled by policy (ESCROW_MAINNET_ENABLED = false); use mutinynet, signet, or testnet4",
+        "Mainnet escrow is disabled by policy; enable Mainnet (Beta) in Settings or use mutinynet, signet, or testnet4",
       );
     }
+    return "bitcoin";
   }
   if (lower !== undefined) {
     if (lower === "bitcoin_signet") return "signet";
@@ -105,14 +140,16 @@ export function escrowExplorerTxUrl(network: EscrowNetwork, txid: string, custom
     }
   }
   switch (network) {
+    case "bitcoin":
+      return `https://mempool.space/tx/${cleanTxid}`;
     case "mutinynet":
       return `https://mutinynet.com/tx/${cleanTxid}`;
     case "signet":
-      return `https://mempool.space/signet/tx/${cleanTxid}`;
+      return `https://blockstream.info/signet/tx/${cleanTxid}`;
     case "testnet4":
-      return `https://mempool.space/testnet4/tx/${cleanTxid}`;
+      return `https://blockstream.info/testnet4/tx/${cleanTxid}`;
     case "testnet":
-      return `https://mempool.space/testnet/tx/${cleanTxid}`;
+      return `https://blockstream.info/testnet/tx/${cleanTxid}`;
     case "regtest":
       return undefined;
   }
@@ -139,6 +176,29 @@ interface RawEsploraOutspend {
 }
 
 /**
+ * An explorer that could not tell what is on chain: `explorer_unreachable` when it did not answer (connection refused,
+ * no route, a name that does not resolve, or longer than the client's timeout), `explorer_error` when it answered with
+ * an error. `explorer` is the base URL asked, so whoever reads the error knows which explorer to check.
+ */
+export class EscrowExplorerError extends Error {
+  constructor(
+    readonly code: "explorer_unreachable" | "explorer_error",
+    readonly explorer: string | undefined,
+    message: string,
+  ) {
+    super(message);
+    this.name = "EscrowExplorerError";
+  }
+}
+
+/** Why a request got no answer: fetch's own words, with the system's code under them (`fetch failed: ECONNREFUSED`). */
+function unreachableReason(err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err);
+  const code = (err as { cause?: { code?: unknown } } | null)?.cause?.code;
+  return typeof code === "string" && !message.includes(code) ? `${message}: ${code}` : message;
+}
+
+/**
  * Multi-endpoint Esplora client for Signet, Mutinynet, Testnet4, Testnet3, and local Regtest.
  * Enforces bounded concurrency, bounded response sizes, AbortSignal cancellation, and automatic endpoint fallback.
  */
@@ -146,17 +206,30 @@ export class EscrowEsploraClient {
   private readonly fetcher: typeof fetch;
   private readonly timeoutMs: number;
   private readonly maxConcurrent: number;
+  private readonly stickyTtlMs: number;
+  private readonly now: () => number;
+  private allowMainnet: boolean;
   private activeCount = 0;
   private readonly queue: (() => void)[] = [];
   private urlsByNetwork: Partial<Record<EscrowNetwork, string[]>> = {};
+  private readonly preferredByNetwork = new Map<EscrowNetwork, { baseUrl: string; expiresAt: number }>();
+  /** Base URLs that last timed out, did not connect or answered 408/429/5xx, until when (cleared by a 2xx). */
+  private readonly unhealthyUntil = new Map<string, number>();
 
   constructor(options: EscrowEsploraOptions = {}) {
     this.fetcher = (options.fetch ?? globalThis.fetch) as typeof fetch;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.maxConcurrent = Math.max(1, options.maxConcurrent ?? 2);
+    this.stickyTtlMs = Math.max(0, options.stickyTtlMs ?? DEFAULT_STICKY_TTL_MS);
+    this.now = options.now ?? Date.now;
+    this.allowMainnet = options.allowMainnet === true;
     if (options.urlsByNetwork) {
       this.setUrlsByNetwork(options.urlsByNetwork);
     }
+  }
+
+  setAllowMainnet(allowMainnet: boolean): void {
+    this.allowMainnet = allowMainnet === true;
   }
 
   setUrlsByNetwork(urlsByNetwork: Partial<Record<EscrowNetwork, readonly string[]>>): void {
@@ -168,10 +241,13 @@ export class EscrowEsploraClient {
       }
     }
     this.urlsByNetwork = next;
+    this.preferredByNetwork.clear();
+    this.unhealthyUntil.clear();
   }
 
-  resolveEndpoints(networkInput: unknown, overrideUrl?: string): string[] {
-    const network = assertAllowedEscrowNetwork(networkInput);
+  resolveEndpoints(networkInput: unknown, overrideUrl?: string, options?: EscrowPolicyOptions): string[] {
+    const policy: EscrowPolicyOptions = { allowMainnet: options?.allowMainnet ?? this.allowMainnet };
+    const network = assertAllowedEscrowNetwork(networkInput, policy);
     if (overrideUrl !== undefined && overrideUrl.trim() !== "") {
       return [normalizeEscrowEsploraUrl(overrideUrl, network)];
     }
@@ -218,8 +294,12 @@ export class EscrowEsploraClient {
     path: string,
     init: RequestInit,
     outerSignal?: AbortSignal,
+    canPassOver = false,
   ): Promise<{ status: number; body: string }> {
     return this.withSlot(outerSignal, async () => {
+      // Checked once the slot is ours: a read that waited behind ones that just found this explorer down tries the
+      // next one first instead of spending its own timeout here.
+      if (canPassOver && (this.unhealthyUntil.get(baseUrl) ?? 0) > this.now()) throw new EsploraPassedOverError();
       let timedOut = false;
       const controller = new AbortController();
       const abort = () => controller.abort();
@@ -240,9 +320,15 @@ export class EscrowEsploraClient {
           });
         } catch (err) {
           if (outerSignal?.aborted) throw Object.assign(new Error("Esplora request aborted"), { cause: err });
-          if (timedOut) throw Object.assign(new Error(`Esplora endpoint ${baseUrl} timed out`), { cause: err });
-          throw err instanceof Error ? err : Object.assign(new Error(String(err)), { cause: err });
+          this.noteHealth(baseUrl, false);
+          // Either way the explorer is named: a refused connection said only "fetch failed".
+          const message = timedOut
+            ? `Esplora endpoint ${baseUrl} timed out`
+            : `Esplora endpoint ${baseUrl} could not be reached (${unreachableReason(err)})`;
+          throw Object.assign(new EscrowExplorerError("explorer_unreachable", baseUrl, message), { cause: err });
         }
+        if (isUnhealthyStatus(response.status)) this.noteHealth(baseUrl, false);
+        else if (response.status >= 200 && response.status < 300) this.noteHealth(baseUrl, true);
         const reader = response.body?.getReader();
         let body = "";
         if (reader) {
@@ -273,21 +359,65 @@ export class EscrowEsploraClient {
     });
   }
 
+  private noteHealth(baseUrl: string, healthy: boolean): void {
+    if (healthy) this.unhealthyUntil.delete(baseUrl);
+    else if (this.stickyTtlMs > 0) this.unhealthyUntil.set(baseUrl, this.now() + this.stickyTtlMs);
+  }
+
   private async requestWithFallback<T>(
     networkInput: unknown,
     overrideUrl: string | undefined,
     outerSignal: AbortSignal | undefined,
-    step: (baseUrl: string) => Promise<T>,
+    step: (baseUrl: string, canPassOver: boolean) => Promise<T>,
+    options?: EscrowPolicyOptions,
   ): Promise<{ result: T; baseUrl: string }> {
-    const endpoints = this.resolveEndpoints(networkInput, overrideUrl);
+    const policy: EscrowPolicyOptions = { allowMainnet: options?.allowMainnet ?? this.allowMainnet };
+    const network = assertAllowedEscrowNetwork(networkInput, policy);
+    const hasOverride = overrideUrl !== undefined && overrideUrl.trim() !== "";
+    const canonical = this.resolveEndpoints(network, overrideUrl, policy);
+    let ordered = canonical;
+    if (!hasOverride && canonical.length > 1 && this.stickyTtlMs > 0) {
+      const pref = this.preferredByNetwork.get(network);
+      if (pref) {
+        if (this.now() < pref.expiresAt && canonical.includes(pref.baseUrl)) {
+          ordered = [pref.baseUrl, ...canonical.filter((u) => u !== pref.baseUrl)];
+        } else {
+          this.preferredByNetwork.delete(network);
+        }
+      }
+    }
+
     let lastError: unknown;
-    for (const baseUrl of endpoints) {
+    let sawUnhealthyEarlier = false;
+    const pending = [...ordered];
+    const passedOver = new Set<string>();
+    for (let baseUrl = pending.shift(); baseUrl !== undefined; baseUrl = pending.shift()) {
       if (outerSignal?.aborted) throw new Error("Esplora request aborted");
+      // Only with another explorer left to try, and once: one passed over still gets its turn after the others.
+      const canPassOver = !hasOverride && pending.length > 0 && !passedOver.has(baseUrl);
       try {
-        const result = await step(baseUrl);
+        const result = await step(baseUrl, canPassOver);
+        if (!hasOverride && canonical.length > 1 && this.stickyTtlMs > 0) {
+          if (baseUrl === canonical[0]) {
+            this.preferredByNetwork.delete(network);
+          } else if (sawUnhealthyEarlier) {
+            this.preferredByNetwork.set(network, {
+              baseUrl,
+              expiresAt: this.now() + this.stickyTtlMs,
+            });
+          }
+        }
         return { result, baseUrl };
       } catch (err) {
         if (outerSignal?.aborted) throw err;
+        if (err instanceof EsploraPassedOverError) {
+          passedOver.add(baseUrl);
+          pending.push(baseUrl);
+          continue;
+        }
+        if (isUpstreamUnhealthyError(err)) {
+          sawUnhealthyEarlier = true;
+        }
         lastError = err;
       }
     }
@@ -297,7 +427,7 @@ export class EscrowEsploraClient {
   private async fetchTipHeight(baseUrl: string, signal?: AbortSignal): Promise<number> {
     const res = await this.requestSingle(baseUrl, "/blocks/tip/height", { method: "GET" }, signal);
     if (res.status < 200 || res.status >= 300) {
-      throw new Error(`Esplora ${baseUrl}/blocks/tip/height HTTP ${res.status}`);
+      throw new EsploraHttpError(res.status, `Esplora ${baseUrl}/blocks/tip/height HTTP ${res.status}`);
     }
     const height = Number(res.body.trim());
     if (!Number.isSafeInteger(height) || height < 0) {
@@ -312,20 +442,22 @@ export class EscrowEsploraClient {
     address: string;
     esploraUrl?: string;
     signal?: AbortSignal;
+    allowMainnet?: boolean;
   }): Promise<{ utxos: EscrowUtxo[]; baseUrl: string }> {
     const { result, baseUrl } = await this.requestWithFallback(
       params.network,
       params.esploraUrl,
       params.signal,
-      async (endpoint) => {
+      async (endpoint, canPassOver) => {
         const utxoRes = await this.requestSingle(
           endpoint,
           `/address/${encodeURIComponent(params.address)}/utxo`,
           { method: "GET" },
           params.signal,
+          canPassOver,
         );
         if (utxoRes.status < 200 || utxoRes.status >= 300) {
-          throw new Error(`Esplora ${endpoint} utxo HTTP ${utxoRes.status}`);
+          throw new EsploraHttpError(utxoRes.status, `Esplora ${endpoint} utxo HTTP ${utxoRes.status}`);
         }
         let rawList: unknown;
         try {
@@ -376,8 +508,53 @@ export class EscrowEsploraClient {
         utxos.sort((a, b) => (a.txid < b.txid ? -1 : a.txid > b.txid ? 1 : a.vout - b.vout));
         return utxos;
       },
+      { allowMainnet: params.allowMainnet },
     );
     return { utxos: result, baseUrl };
+  }
+
+  /** Queries live Esplora confirmation-target fee rates (`GET /fee-estimates`) in sat/vB. */
+  async fetchFeeEstimates(params: {
+    network: EscrowNetwork;
+    esploraUrl?: string;
+    signal?: AbortSignal;
+    allowMainnet?: boolean;
+  }): Promise<{ feeEstimates: Record<string, number>; baseUrl: string }> {
+    const { result, baseUrl } = await this.requestWithFallback(
+      params.network,
+      params.esploraUrl,
+      params.signal,
+      async (endpoint, canPassOver) => {
+        const res = await this.requestSingle(
+          endpoint,
+          "/fee-estimates",
+          { method: "GET" },
+          params.signal,
+          canPassOver,
+        );
+        if (res.status < 200 || res.status >= 300) {
+          throw new EsploraHttpError(res.status, `Esplora ${endpoint}/fee-estimates HTTP ${res.status}`);
+        }
+        let raw: unknown;
+        try {
+          raw = JSON.parse(res.body);
+        } catch {
+          throw new Error(`Esplora ${endpoint} returned invalid fee-estimates JSON`);
+        }
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+          throw new Error(`Esplora ${endpoint} fee-estimates payload is not an object`);
+        }
+        const out: Record<string, number> = {};
+        for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+          if (/^\d{1,4}$/.test(k) && typeof v === "number" && Number.isFinite(v) && v > 0) {
+            out[k] = v;
+          }
+        }
+        return out;
+      },
+      { allowMainnet: params.allowMainnet },
+    );
+    return { feeEstimates: result, baseUrl };
   }
 
   /** Queries whether collateral outpoint `txid:vout` has been spent on-chain (`GET /tx/:txid/outspend/:vout`). */
@@ -387,6 +564,7 @@ export class EscrowEsploraClient {
     vout: number;
     esploraUrl?: string;
     signal?: AbortSignal;
+    allowMainnet?: boolean;
   }): Promise<{ outspend: EsploraOutspend; baseUrl: string }> {
     if (!HEX64_RE.test(params.txid) || !Number.isSafeInteger(params.vout) || params.vout < 0) {
       throw new PlsEscrowError("invalid_psbt_or_tx", "Invalid outpoint for Esplora outspend check");
@@ -396,15 +574,16 @@ export class EscrowEsploraClient {
       params.network,
       params.esploraUrl,
       params.signal,
-      async (endpoint) => {
+      async (endpoint, canPassOver) => {
         const res = await this.requestSingle(
           endpoint,
           `/tx/${cleanTxid}/outspend/${params.vout}`,
           { method: "GET" },
           params.signal,
+          canPassOver,
         );
         if (res.status < 200 || res.status >= 300) {
-          throw new Error(`Esplora ${endpoint} outspend HTTP ${res.status}`);
+          throw new EsploraHttpError(res.status, `Esplora ${endpoint} outspend HTTP ${res.status}`);
         }
         let parsed: RawEsploraOutspend;
         try {
@@ -435,6 +614,7 @@ export class EscrowEsploraClient {
           confirmations,
         } satisfies EsploraOutspend;
       },
+      { allowMainnet: params.allowMainnet },
     );
     return { outspend: result, baseUrl };
   }
@@ -446,6 +626,7 @@ export class EscrowEsploraClient {
     vout: number;
     esploraUrl?: string;
     signal?: AbortSignal;
+    allowMainnet?: boolean;
   }): Promise<number | undefined> {
     if (!HEX64_RE.test(params.txid) || !Number.isSafeInteger(params.vout) || params.vout < 0) return undefined;
     const cleanTxid = params.txid.toLowerCase();
@@ -454,15 +635,22 @@ export class EscrowEsploraClient {
         params.network,
         params.esploraUrl,
         params.signal,
-        async (endpoint) => {
-          const res = await this.requestSingle(endpoint, `/tx/${cleanTxid}`, { method: "GET" }, params.signal);
+        async (endpoint, canPassOver) => {
+          const res = await this.requestSingle(
+            endpoint,
+            `/tx/${cleanTxid}`,
+            { method: "GET" },
+            params.signal,
+            canPassOver,
+          );
           if (res.status < 200 || res.status >= 300) {
-            throw new Error(`Esplora ${endpoint}/tx HTTP ${res.status}`);
+            throw new EsploraHttpError(res.status, `Esplora ${endpoint}/tx HTTP ${res.status}`);
           }
           const parsed = JSON.parse(res.body) as { vout?: { value?: unknown }[] };
           const value = Array.isArray(parsed?.vout) ? parsed.vout[params.vout]?.value : undefined;
           return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
         },
+        { allowMainnet: params.allowMainnet },
       );
       return result;
     } catch {
@@ -478,6 +666,7 @@ export class EscrowEsploraClient {
     prevVout: number;
     esploraUrl?: string;
     signal?: AbortSignal;
+    allowMainnet?: boolean;
   }): Promise<boolean> {
     if (!HEX64_RE.test(params.txid) || !HEX64_RE.test(params.prevTxid)) return false;
     const cleanTxid = params.txid.toLowerCase();
@@ -487,10 +676,16 @@ export class EscrowEsploraClient {
         params.network,
         params.esploraUrl,
         params.signal,
-        async (endpoint) => {
-          const res = await this.requestSingle(endpoint, `/tx/${cleanTxid}`, { method: "GET" }, params.signal);
+        async (endpoint, canPassOver) => {
+          const res = await this.requestSingle(
+            endpoint,
+            `/tx/${cleanTxid}`,
+            { method: "GET" },
+            params.signal,
+            canPassOver,
+          );
           if (res.status < 200 || res.status >= 300) {
-            throw new Error(`Esplora ${endpoint}/tx HTTP ${res.status}`);
+            throw new EsploraHttpError(res.status, `Esplora ${endpoint}/tx HTTP ${res.status}`);
           }
           const parsed = JSON.parse(res.body) as { vin?: { txid?: unknown; vout?: unknown }[] };
           if (!Array.isArray(parsed?.vin)) return false;
@@ -501,6 +696,7 @@ export class EscrowEsploraClient {
               inp.vout === params.prevVout,
           );
         },
+        { allowMainnet: params.allowMainnet },
       );
       return result;
     } catch {
@@ -508,12 +704,13 @@ export class EscrowEsploraClient {
     }
   }
 
-  /** Broadcasts a raw hex transaction on Testnet/Signet/Regtest (`POST /tx`). */
+  /** Broadcasts a raw hex transaction on the selected escrow network (`POST /tx`). */
   async broadcastTx(params: {
     network: EscrowNetwork;
     txHex: string;
     esploraUrl?: string;
     signal?: AbortSignal;
+    allowMainnet?: boolean;
   }): Promise<{ txid: string; explorerUrl?: string; baseUrl: string }> {
     const cleanHex = params.txHex.trim().toLowerCase();
     if (cleanHex.length < 20 || cleanHex.length % 2 !== 0 || !/^[0-9a-f]+$/.test(cleanHex)) {
@@ -523,7 +720,7 @@ export class EscrowEsploraClient {
       params.network,
       params.esploraUrl,
       params.signal,
-      async (endpoint) => {
+      async (endpoint, canPassOver) => {
         const res = await this.requestSingle(
           endpoint,
           "/tx",
@@ -533,9 +730,13 @@ export class EscrowEsploraClient {
             body: cleanHex,
           },
           params.signal,
+          canPassOver,
         );
         if (res.status < 200 || res.status >= 300) {
-          throw new Error(`Esplora broadcast rejected (HTTP ${res.status}): ${res.body.slice(0, 240).trim()}`);
+          throw new EsploraHttpError(
+            res.status,
+            `Esplora broadcast rejected (HTTP ${res.status}): ${res.body.slice(0, 240).trim()}`,
+          );
         }
         const returned = res.body.trim().toLowerCase();
         if (!HEX64_RE.test(returned)) {
@@ -543,10 +744,17 @@ export class EscrowEsploraClient {
         }
         return returned;
       },
+      { allowMainnet: params.allowMainnet },
     );
+    const explorerOverride =
+      params.esploraUrl ??
+      (params.network !== "regtest" &&
+      (DEFAULT_ESCROW_ESPLORA_URLS[params.network] as readonly string[]).includes(baseUrl)
+        ? baseUrl
+        : undefined);
     return {
       txid,
-      explorerUrl: escrowExplorerTxUrl(params.network, txid, params.esploraUrl),
+      explorerUrl: escrowExplorerTxUrl(params.network, txid, explorerOverride),
       baseUrl,
     };
   }

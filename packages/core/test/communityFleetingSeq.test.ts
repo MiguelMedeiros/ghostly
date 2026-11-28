@@ -6,6 +6,7 @@ import {
   CommunitySession, communitySeqAtLoad,
   type CommunityFrame, type CommunityMessageFrame, type CommunitySeq, type CommunitySessionHooks, type CommunityState,
 } from "../src/groupCommunity";
+import { P2P_CALL_SKEW_MS, P2P_CALL_TTL_MS, communityCallFrameFresh } from "../src/groupMeshCalls";
 
 /*
  * In a community with no call node a call's presence (every 10 s) and its signals go as fleeting frames (WISP 603).
@@ -21,7 +22,7 @@ const fleeting = (frame: Record<string, unknown>) => frame.t === CALL;
 /** What a member's app keeps on disk: its state as last saved whole, and its counter as last saved alone. */
 interface Disk { state?: CommunityState; counter?: CommunitySeq; saves: number; bytes: number; counters: number; counterBytes: number; order: string[] }
 
-interface Member { name: string; session: CommunitySession; disk: Disk; texts: string[]; calls: number[]; sent: CommunityMessageFrame[] }
+interface Member { name: string; session: CommunitySession; disk: Disk; texts: string[]; calls: number[]; callsAt: number[]; sent: CommunityMessageFrame[] }
 
 class Net {
   readonly members = new Map<string, Member>();
@@ -46,13 +47,13 @@ class Net {
       addressed: (to, frame) => { deliver(this.byKey(to), frame); },
       message: m => { member.texts.push(m.text); },
       changed: () => {},
-      app: m => { if (m.frame.t === CALL) member.calls.push(m.frame.i as number); },
+      app: m => { if (m.frame.t === CALL) { member.calls.push(m.frame.i as number); member.callsAt.push(m.timestamp); } },
       fleeting,
     };
   }
   byKey(key: string): Member | undefined { for (const m of this.members.values()) if (m.session.myKey === key) return m; return undefined; }
   add(name: string, state: CommunityState, disk: Disk = { saves: 0, bytes: 0, counters: 0, counterBytes: 0, order: [] }): Member {
-    const member: Member = { name, session: null as unknown as CommunitySession, disk, texts: [], calls: [], sent: [] };
+    const member: Member = { name, session: null as unknown as CommunitySession, disk, texts: [], calls: [], callsAt: [], sent: [] };
     this.members.set(name, member);
     member.session = new CommunitySession(state, this.hooks(member));
     return member;
@@ -208,5 +209,66 @@ describe("a community's fleeting frames (a call's presence and signals) save the
     expect(communitySeqAtLoad(clone(state), { seq: 3, seqH: "aa" }).seq).toBe(7);
     expect(communitySeqAtLoad(clone(state), undefined).seq).toBe(7);
     expect(communitySeqAtLoad(clone(state), { seq: 12, seqH: "aa" }).seq).toBe(12);
+  });
+});
+
+/*
+ * Hearing a call's frame saves nothing, so a member that restarts takes again every one it heard since its last whole
+ * save, and one away when it was said never had it: another member who kept one could hand it to them and show its
+ * author in the call. The app gets the time its author signed, and judges the frame by it (`communityCallFrameFresh`).
+ */
+describe("a community's call frame handed again after a restart", { timeout: 120_000 }, () => {
+  beforeEach(() => { vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  const T = Date.UTC(2026, 11, 3, 12);
+
+  it("reaches the app with its author's signed time, which a relayer cannot change, and is too old there for the call", async () => {
+    const net = new Net();
+    const alice = net.create("Alice");
+    const bob = await net.admit(alice, "Bob");
+    const carol = await net.admit(alice, "Carol");
+    await net.settle();
+    // Bob's saves within a second are timers the clock never moves: nothing is saved whole after the call's frames.
+    vi.runOnlyPendingTimers();
+    await net.settle();
+    const saves = bob.disk.saves;
+    await call(alice, 6, T);
+    await call(alice, 7, T + 10_000);
+    await net.settle();
+    expect(bob.calls).toEqual([6, 7]);
+    expect(bob.callsAt).toEqual([T, T + 10_000]);
+    expect(bob.disk.saves).toBe(saves);
+    const seven = alice.sent.at(-1)!;
+
+    // Carol hands Bob frame 7 again: a duplicate while he runs.
+    await bob.session.handle(carol.session.myKey, clone(seven));
+    expect(bob.calls).toEqual([6, 7]);
+
+    // Bob's app opens again on what it saved: the frame is new to him.
+    const bob2 = net.reopen(bob);
+    // A copy whose time Carol moved to now is not his: its signature no longer holds.
+    expect(await bob2.session.handle(carol.session.myKey, { ...clone(seven), ts: T + 5 * 60_000 })).toBe(false);
+    expect(bob2.calls).toEqual([]);
+    // As Alice signed it, it comes with her time: five minutes on, past the call's quiet window and the clocks' allowance.
+    await bob2.session.handle(carol.session.myKey, clone(seven));
+    expect(bob2.callsAt).toEqual([T + 10_000]);
+    expect(communityCallFrameFresh(bob2.callsAt[0], T + 5 * 60_000)).toBe(false);
+    expect(communityCallFrameFresh(bob2.callsAt[0], T + 10_000 + 20_000)).toBe(true);
+  });
+
+  it("is taken within the quiet window and the clocks' allowance of its signed time, either way, and not past them", () => {
+    const window = P2P_CALL_TTL_MS + P2P_CALL_SKEW_MS;
+    expect(P2P_CALL_SKEW_MS).toBe(60_000);
+    // Said now, or passed on late by a hub while its call may still be on.
+    expect(communityCallFrameFresh(T, T)).toBe(true);
+    expect(communityCallFrameFresh(T, T + 40_000)).toBe(true);
+    expect(communityCallFrameFresh(T, T + window)).toBe(true);
+    // Older: a frame kept and handed again.
+    expect(communityCallFrameFresh(T, T + window + 1)).toBe(false);
+    // Ahead: a clock a minute fast is taken, a time further on is not (it would keep the frame fresh longer).
+    expect(communityCallFrameFresh(T + P2P_CALL_SKEW_MS, T)).toBe(true);
+    expect(communityCallFrameFresh(T + P2P_CALL_SKEW_MS + 1, T)).toBe(false);
+    expect(communityCallFrameFresh(Number.NaN, T)).toBe(false);
   });
 });

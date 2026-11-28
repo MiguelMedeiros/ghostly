@@ -18,6 +18,7 @@ import { groupFileId } from "./groupFiles";
 import type { MessageDetails, MessageDetailsView, MessageFile, CardIndexRow, SavedMessage, MessagePage, MessagePress, MessageReply, ReactionNote, MessageSend, StoredLink, StoredMessage, StoredPin } from "../shared/types";
 import { withoutFrame } from "../shared/messageChanges";
 import { pairedWireReply, replyRef, replyTo as replyToOriginal } from "../shared/replies";
+import { isSystemLine } from "../shared/systemLines";
 import { paymentAlias } from "../shared/paymentIds";
 import { buttonPress, buttonsState, messageButtons } from "../shared/buttons";
 import { canEdit, canRemove, isJoinNotice, takesPeerEdit, withEdit } from "../shared/edits";
@@ -416,8 +417,8 @@ export class ChatOps {
       const groupId = chat.startsWith("group:") ? chat.slice("group:".length) : undefined;
       return groupId && !this.node.groups.isCommunityGroup(groupId) ? this.node.membership(groupId)?.me : undefined;
     },
-    // A 1:1 chat keeps it on its record, written with `reactionsOut` (`react`); a group keeps none, and is read.
-    lastMine: chat => chat.startsWith("group:") ? undefined : this.node.links.get(chat)?.stored.reactionsLast,
+    // A 1:1 chat keeps it on its record, written with `reactionsOut` (`react`); a group on its own, written with each one.
+    lastMine: chat => chat.startsWith("group:") ? this.node.groups.record(chat.slice("group:".length))?.reactionsLast : this.node.links.get(chat)?.stored.reactionsLast,
   });
 
   /** Updates `reactionNotes` (`lastReaction`) when a reaction or removal arrives over `companion-sync/1`. */
@@ -425,6 +426,9 @@ export class ChatOps {
     const shown = this.reactionNotes.get(chat);
     if (emoji) {
       if (shown && shown.at > at && !(shown.message === message.id && shown.by === by)) {
+        // Older than the line: the notes kept before it that are older still leave, so past the newer ones the history is read and finds it.
+        const before = this.reactionNotesBefore.get(chat);
+        if (before) this.reactionNotesBefore.set(chat, before.filter(n => n.at > at));
         this.reactionNotesWhole.delete(chat);
         return;
       }
@@ -456,7 +460,11 @@ export class ChatOps {
       if (standing) return standing;
     }
     if (this.reactionNotesWhole.has(chat)) return undefined;
-    return this.noteFromHistory(chat, await this.node.storage.getMessages(chat));
+    const history = await this.node.storage.getMessages(chat);
+    const note = this.noteFromHistory(chat, history);
+    // The read holds every reaction there is: a second take-back in a row finds the one before by its row, as at a start.
+    if (note) this.reactionNotesBefore.set(chat, reactionsBefore(history, note).slice(-REACTION_NOTES_KEPT));
+    return note;
   }
 
 
@@ -912,6 +920,9 @@ export class ChatOps {
     this.reactionNotes.delete(linkId);
     this.reactionNotesBefore.delete(linkId);
     this.reactionNotesWhole.delete(linkId);
+    // The contact's reactions that waited for their message go too: else the same invite joined again wrote them onto
+    // the new chat's record with the next one that waits.
+    this.reactions.forget(linkId);
     this.chatSearch.forget(linkId);
     this.forgetCardPresses(linkId);
     if (filesEnded) setTimeout(() => void live.link?.stop(true), FILES_END_MS);
@@ -1184,7 +1195,8 @@ export class ChatOps {
       if (row && replyRef(row) === messageId) original = row;
     }
     const ref = original && replyRef(original);
-    if (!original || !ref) return "That message is not in this chat, or cannot be replied to";
+    // A line the chat draws as the app's own (its joined line) is not answered, as the app offers no Reply on it.
+    if (!original || !ref || isSystemLine(original)) return "That message is not in this chat, or cannot be replied to";
     if (group && !original.member) return "That message cannot be replied to";
     return replyToOriginal(original, ref);
   }
@@ -1356,8 +1368,16 @@ export class ChatOps {
     // only, on either side) refuses it as a text is refused; otherwise it goes once live, and the answer says so.
     const tooBig = !card && message.wireId && this.takesDhtEdits(live) ? live.link?.dhtEditTooBig({ id: message.wireId, e: seq, ts: at, m: text }) : null;
     if (tooBig && dhtByChoice(live)) return refuse(tooBig);
-    const edited = withEdit(message, { seq, at, text, preview, card, pending: true });
-    await this.node.storage.patchMessage(linkId, message.id, () => ({ text: edited.text, edit: edited.edit, preview: edited.preview, card: edited.card }));
+    // On the row as it is now: a card's restore (`restoreCards`) may have taken this number since it was read, and the
+    // contact, which took the restore under it, would drop the update as one it has and still confirm it.
+    let over = false;
+    await this.node.storage.patchMessage(linkId, message.id, current => {
+      const next = (current.edit?.seq ?? 0) + 1;
+      if (next > most) { over = true; return null; }
+      const edited = withEdit(current, { seq: next, at, text, preview, card, pending: true });
+      return { text: edited.text, edit: edited.edit, preview: edited.preview, card: edited.card };
+    });
+    if (over) return refuse(`This message was edited ${most} times, the most one takes.`);
     this.forgetCardPresses(linkId, message.id);
     await this.notePendingEdit(linkId, message.id, true);
     await this.node.messagesChanged(linkId, [message.id]);
@@ -1402,13 +1422,16 @@ export class ChatOps {
     // The contact deleted its message for everyone (WISP 400 § Delete for everyone): forgotten as a delete here is, a
     // file and its transfer included, and at once when it is not here yet, so it is taken as gone when it comes.
     if (edit.rm) {
-      const message = await this.node.storage.getMessage(linkId, id);
+      // A file that came over files/2 goes by its sender's time (`peer_<time>`, or `peer_<time>_<wire id>`), and its
+      // removal names it by its wire id: found by that, or it stayed here with its removal confirmed.
+      const message = await this.node.storage.getMessage(linkId, id)
+        ?? (await this.node.storage.findByWireId(linkId, edit.id)).find(m => m.sender === "peer" && m.file);
       // Under an id a payment, request or refusal line takes (`payments.ts`: the frame's time, `_refused` after it,
       // `spent_` and a token's digest): never forgotten, here or not yet, or a contact could hide the line of a payment
       // or request it sends next, or the line that says I refused one, which carries no `paymentId` for `canRemove` to
       // read. A removal never takes those. No text or file has such an id.
       if (PAYMENT_LINE_ID.test(edit.id)) return true;
-      if (!message || canRemove(message)) await this.node.forgetMessage(linkId, id, ref && (message ?? true));
+      if (!message || canRemove(message)) await this.node.forgetMessage(linkId, message?.id ?? id, ref && (message ?? true));
       return true;
     }
     const message = await this.node.storage.getMessage(linkId, id);
@@ -1458,8 +1481,12 @@ export class ChatOps {
     if (!message.card || message.cardRestore || message.buttonsRestore) return;
     const due = await this.node.storage.patchMessage(linkId, message.id, current => current.sender === "me" && current.card && !current.cardRestore && !current.buttonsRestore ? { cardRestore: "due" } : null);
     if (due) {
-      void this.node.links.get(linkId)?.cardsDue?.then(known => known.add(message.id), () => {});
+      const live = this.node.links.get(linkId);
+      void live?.cardsDue?.then(known => known.add(message.id), () => {});
       void this.notePendingCardDue(linkId, message.id, true).catch(() => {});
+      // The session opened while the floor carried it (sent just before, the floor answers in seconds): its look found
+      // none due, and the next session's is far off. This one takes it.
+      if (live?.link?.supportsEdits) this.restoreCardsSoon(linkId);
     }
   }
 
@@ -1809,16 +1836,33 @@ export class ChatOps {
 
 
   /** `everyone`: whether it is deleted for everyone, a waiting text the outbox already handed to the link; else only here. */
-  deleteMessage({ linkId, messageId }: { linkId: string; messageId: string }): { everyone: boolean } {
+  deleteMessage(at: { linkId: string; messageId: string }): { everyone: boolean } {
+    const { everyone, done } = this.deleting(at);
+    void done;
+    return { everyone };
+  }
+
+
+  /**
+   * `deleteMessage`, answered once the message is gone from the store: what a caller that ends with its answer awaits (a
+   * one-shot CLI). A waiting file's delete reads its offer back from the DHT floor before its row goes; a one-shot left in
+   * between, so the message stayed, sent its offer when the contact came back, and the contact kept a file with no bytes.
+   */
+  async deleteMessageNow(at: { linkId: string; messageId: string }): Promise<{ everyone: boolean }> {
+    const { everyone, done } = this.deleting(at);
+    await done;
+    return { everyone };
+  }
+
+
+  private deleting({ linkId, messageId }: { linkId: string; messageId: string }): { everyone: boolean; done: Promise<void> } {
     // The chat's outbox never sends it from now on, whatever its retry in progress read (`Outbox.cancel`). Cancel sending
     // that comes once that retry handed the waiting text to the link is too late to stop it: it may be out, so it is
     // deleted for everyone (its removal goes after it), never gone here and kept by the contact.
     if (this.outboxes.get(linkId)?.cancel(messageId)) {
-      void this.node.removeMessage({ linkId, messageId }).then(({ refused }) => refused ? this.node.forgetMessage(linkId, messageId) : undefined).catch(() => {});
-      return { everyone: true };
+      return { everyone: true, done: this.node.removeMessage({ linkId, messageId }).then(({ refused }) => refused ? this.node.forgetMessage(linkId, messageId) : undefined).catch(() => {}) };
     }
-    void this.node.forgetMessage(linkId, messageId);
-    return { everyone: false };
+    return { everyone: false, done: this.node.forgetMessage(linkId, messageId) };
   }
 
 
@@ -2321,6 +2365,9 @@ export class ChatOps {
       if (!this.node.membership(groupId)) return { error: this.node.groups.view(groupId)?.statusReason ?? "You are not in this group", refused: true };
       const result = await this.reactions.mine(linkId, messageId, emoji);
       if ("error" in result) return result;
+      // My highest number, kept on the group's record: the next run's first reaction here reads no history for it. A
+      // one-shot `group react` is a new run each time: 0.13 s and 25 MB more at 20,000 messages, 0.38 s and 67 MB at 50,000.
+      this.node.groups.keepReactionsLast(groupId, result.reaction.n);
       const sent = await this.node.groupOps.sendGroupReaction(groupId, result.reaction);
       return sent.error ? sent : { error: null, n: result.reaction.n };
     }
@@ -2342,12 +2389,13 @@ export class ChatOps {
 
   /**
    * A reaction of mine numbered `n` came onto a row of a chat or group from my other device (companion sync): the next
-   * one here goes past it, in this run and, in a 1:1 chat that keeps my highest number, the next. One that keeps none
+   * one here goes past it, in this run and, in a chat or group that keeps my highest number, the next. One that keeps none
    * yet is read from its history, this row in it, as before.
    */
   async mineSynced(linkId: string, n: number): Promise<void> {
     this.reactions.syncedMine(linkId, n);
-    const live = linkId.startsWith("group:") ? undefined : this.node.links.get(linkId);
+    if (linkId.startsWith("group:")) { this.node.groups.keepReactionsLast(linkId.slice("group:".length), n, true); return; }
+    const live = this.node.links.get(linkId);
     const kept = live?.stored.reactionsLast;
     if (!live || kept === undefined || n <= kept) return;
     live.stored = { ...live.stored, reactionsLast: n };

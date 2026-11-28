@@ -119,6 +119,17 @@ describe("a share into the app", () => {
       expect(performance.now() - started).toBeLessThan(1_000);
     });
 
+    it("its link ending in a period or ! is not added again after a markdown link to it", () => {
+      // A markdown link's target keeps its last character, which a bare link in a sentence leaves out.
+      for (const url of ["https://en.wikipedia.org/wiki/Washington,_D.C.", "https://en.wikipedia.org/wiki/Yahoo!"]) {
+        const text = `[Read this](${url})`;
+        expect(shareText(share({ text, url })), url).toBe(text);
+      }
+      // A markdown link to the address without it is another page.
+      expect(shareText(share({ text: "[Read this](https://a.example/p)", url: "https://a.example/p." })))
+        .toBe("[Read this](https://a.example/p)\nhttps://a.example/p.");
+    });
+
     it("its link is kept when the text is JSON the bubble draws whole as one code block, with no link in it", () => {
       const url = "https://a.example/p";
       /** The addresses the bubble draws as links. */
@@ -338,6 +349,10 @@ describe("a share into the app", () => {
         ["Look https://de.example/wiki/B%C3%BCcher.", "https://de.example/wiki/Bücher"],
         ["Look https://bücher.example/p", "https://xn--bcher-kva.example/p"],
         ["Look (https://a.example:443/p)", "https://a.example/p"],
+        // Some sites write escapes in small letters: the same "é".
+        ["Look https://a.example/café", "https://a.example/caf%c3%a9"],
+        ["Look https://a.example/caf%C3%A9", "https://a.example/caf%c3%a9"],
+        ["Look https://a.example/caf%c3%a9", "https://a.example/café"],
         [`${"x/https://a.example/q ".repeat(40)}see https://a.example/Bücher`, "https://a.example/B%C3%BCcher"],
       ];
       for (const [text, url] of same) expect(shareText(share({ text, url })), url).toBe(text);

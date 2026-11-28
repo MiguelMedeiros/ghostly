@@ -1029,6 +1029,8 @@ export function useWebRTC({
         }
       } catch (error) {
         yieldRequest(pictureRequestRef, request);
+        // The call ended while the prompt or the picker was open: its refusal is about no call, and nobody is told.
+        if (attemptRef.current !== attempt) return;
         throw error;
       }
       const letGo = () => {
@@ -1804,7 +1806,8 @@ export function useWebRTC({
 
   // Another page answered or declined the call ringing here (`callHandledElsewhere`): it stops ringing here as though it
   // never had. That page wrote the call's lines into the history both show, and sent its answer; this one sends
-  // nothing, not even the `null` a hang-up clears its signal with, which would take that answer back.
+  // nothing, not even the `null` a hang-up clears its signal with, which would take that answer back. That includes the
+  // one an earlier hang-up here still has due (a call declined here, and its contact ringing right back).
   const handledSeenRef = useRef(callHandledElsewhere ?? 0);
   useEffect(() => {
     const count = callHandledElsewhere ?? 0;
@@ -1812,6 +1815,10 @@ export function useWebRTC({
     handledSeenRef.current = count;
     if (callStateRef.current !== "incoming") return;
     traceCallEnd("handled-elsewhere", { state: "incoming" });
+    if (hangupTimerRef.current) {
+      clearTimeout(hangupTimerRef.current);
+      hangupTimerRef.current = null;
+    }
     cleanupConnection();
     updateCallState("idle");
     pendingOfferRef.current = null;

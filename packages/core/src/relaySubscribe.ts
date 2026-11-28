@@ -1509,7 +1509,8 @@ export class RelayPushSubscriber {
       if (response.status !== 200) {
         retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"), this.now());
         if (response.status === 429) {
-          await this.inspectSse429Cap(conn, response);
+          await this.inspectSse429Cap(conn, response, abort.signal);
+          if (conn.generation !== gen || this.closed) return;
         } else {
           void response.body?.cancel().catch(() => {});
         }
@@ -1559,11 +1560,12 @@ export class RelayPushSubscriber {
     this.scheduleReconnect(conn, retryAfterMs);
   }
 
-  private async inspectSse429Cap(conn: RelayConn, response: Response): Promise<void> {
+  private async inspectSse429Cap(conn: RelayConn, response: Response, signal: AbortSignal): Promise<void> {
     try {
       if (!response.body) return;
       const reader = response.body.getReader();
-      const { value } = await reader.read();
+      // The connect timer is already cleared here: a body that never comes must not hold the stream open.
+      const value = await firstChunkWithin(reader, signal, this.connectTimeoutMs);
       void reader.cancel().catch(() => {});
       if (!value || value.byteLength > 4_096) return;
       const parsed: unknown = JSON.parse(utf8Decode(value));
@@ -1894,4 +1896,30 @@ function parseRetryAfterMs(header: string | null, nowMs = Date.now()): number | 
     return Math.max(0, dateMs - nowMs);
   }
   return undefined;
+}
+
+/**
+ * The first chunk `reader` gives, or `undefined` when none came within `ms` or `signal` aborted first. The caller
+ * cancels the reader, which settles a read left pending.
+ */
+async function firstChunkWithin(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  signal: AbortSignal,
+  ms: number,
+): Promise<Uint8Array | undefined> {
+  if (signal.aborted) return undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort = () => {};
+  const late = new Promise<undefined>((resolve) => {
+    onAbort = () => resolve(undefined);
+    timer = setTimeout(onAbort, ms);
+    unrefTimer(timer);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([reader.read().then(({ value }) => value), late]);
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", onAbort);
+  }
 }
