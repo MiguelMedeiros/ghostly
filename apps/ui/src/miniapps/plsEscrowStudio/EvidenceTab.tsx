@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState, type ChangeEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { flushSync } from "react-dom";
 import { useI18n } from "../../contexts/I18nContext";
 import { formatFileSize } from "../../lib/format";
@@ -16,6 +16,7 @@ import {
 } from "./codec";
 import type { BuilderOutcome } from "./BuilderTab";
 import type { StudioTranslate } from "./i18n";
+import { CopyButton } from "./CopyButton";
 
 export function EvidenceTab({
   outcome,
@@ -23,7 +24,7 @@ export function EvidenceTab({
   s,
 }: {
   outcome: BuilderOutcome;
-  onCopyText: (text: string) => void;
+  onCopyText: (text: string) => Promise<boolean>;
   s: StudioTranslate;
 }) {
   const { t } = useI18n();
@@ -37,6 +38,13 @@ export function EvidenceTab({
       [...prev, ...added.map((item) => ({ key: nextRowKey.current++, item }))].slice(0, ESCROW_LIMITS.maxEvidence),
     );
   const hashSectionRef = useRef<HTMLElement>(null);
+  // A pick still hashing when the Studio closes (up to 8 files of 100 MiB) reads no further slice.
+  const mounted = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    mounted.current = controller;
+    return () => controller.abort();
+  }, []);
   // Remove keeps the focus in the list: on the next item's Remove, else the previous one's, else on the file picker.
   const removeItem = (idx: number) => {
     const left = rows.length - 1;
@@ -94,10 +102,21 @@ export function EvidenceTab({
         : null,
     );
 
+    // A file the browser can no longer read (moved or deleted since the pick, a cloud placeholder) is named, and the
+    // pick's other files are kept.
     const built: EscrowEvidenceWire[] = [];
-    for (let i = 0; i < toProcess.length; i++) {
-      const f = toProcess[i]!;
-      built.push(await hashFileChunkedEvidence(f, items.length + i));
+    let unreadable: File | null = null;
+    const signal = mounted.current?.signal;
+    for (const f of toProcess) {
+      try {
+        built.push(await hashFileChunkedEvidence(f, items.length + built.length, signal));
+      } catch {
+        if (signal?.aborted) return;
+        unreadable ??= f;
+      }
+    }
+    if (unreadable) {
+      setFileError(s("evidence.fileReadError", { name: isolate(unreadable.name || s("evidence.unnamedFile")) }));
     }
     if (built.length > 0) {
       appendItems(built);
@@ -361,9 +380,9 @@ export function EvidenceTab({
 
         {disputePreview.ok ? (
           <div className="space-y-2 min-w-0">
-            <Button data-testid="pls-copy-dispute-frame" onClick={() => onCopyText(disputePreview.encoded)}>
+            <CopyButton data-testid="pls-copy-dispute-frame" onCopy={() => onCopyText(disputePreview.encoded)}>
               {s("evidence.copyDisputeFrame")}
-            </Button>
+            </CopyButton>
           </div>
         ) : (
           <Notice

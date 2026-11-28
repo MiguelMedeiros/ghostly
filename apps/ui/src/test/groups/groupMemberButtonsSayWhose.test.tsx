@@ -6,7 +6,7 @@ import { fakeEngine, groupView, linkView } from "../fakeEngine";
 import { renderApp } from "../render";
 import { shownInName } from "../labelInName";
 
-// covers: groups.remove-member, groups.admin-change, groups.invite, app.i18n
+// covers: groups.remove-member, groups.admin-change, groups.invite, groups.hubs, app.i18n
 
 /*
  * The admin's members list: each member's Hand over admin and Remove, and each contact's Invite, say whose they are to
@@ -74,6 +74,35 @@ describe.each(["en", "ar"] as const)("in %s, the admin's members list says whose
       return text;
     });
     expect(new Set(spoken).size, spoken.join(" | ")).toBe(2);
+  });
+});
+
+/*
+ * Past 16 members each row also has a hub choice. Its name was the bare word ("Hub"), the same in every row, so a screen
+ * reader read "Hub, Hub if always on" down the list with no name. Its name holds the member's (isolated) now; what it
+ * shows, the role chosen, stays as it was.
+ */
+describe.each([
+  ["en", "Hub role for", "Hub if always on"],
+  ["ar", "دور المحور لـ", "محور إذا كان متصلاً دائماً"],
+] as const)("in %s, past 16 members, each member's hub choice says whose it is", (language, words, shown) => {
+  it("names the member in every row", () => {
+    const many = Array.from({ length: 15 }, (_, i) => member({ key: `m${i}`.padEnd(52, "x"), nick: `Member ${i}` }));
+    const group = groupView({ status: "active", isAdmin: true, myKey: ME, hubs: { hub: false }, members: [...members, ...many] });
+    fakeEngine.update({ groups: [group] });
+    renderApp(<GroupMembersDialog group={group} onClose={() => {}} />, { language });
+    const names: Record<string, string> = { ...NAMES, ...Object.fromEntries(many.map(m => [m.key, m.nick!])) };
+    const rows = screen.getAllByTestId("group-member").filter(row => row.dataset.key !== ME);
+    expect(rows).toHaveLength(17);
+    const spoken = rows.map(row => {
+      const choice = within(row).getByRole("combobox");
+      expect(choice).toHaveAttribute("data-testid", "group-member-hub-role");
+      expect(choice).toHaveTextContent(shown);
+      const name = `${words} \u2068${names[row.dataset.key!]}\u2069`;
+      expect(choice).toHaveAccessibleName(name);
+      return name;
+    });
+    expect(new Set(spoken).size).toBe(17);
   });
 });
 

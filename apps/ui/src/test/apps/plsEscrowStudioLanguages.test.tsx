@@ -30,7 +30,7 @@ describe("PLS Escrow Studio strings, one language at a time", () => {
     const { user } = renderApp(
       <>
         <SwitchLanguage />
-        <PlsEscrowStudioHost onClose={() => {}} />
+        <PlsEscrowStudioHost initialMode="advanced" onClose={() => {}} />
       </>,
       { language: "ar" },
     );
@@ -55,7 +55,7 @@ describe("PLS Escrow Studio strings, one language at a time", () => {
   it("opened again after the app's language changed, waits for that language's strings as the first open does", async () => {
     // The Studio's chunk came with the test above, shown last in Japanese; Portuguese was never asked for.
     expect(loadedStudioLocale("pt")).toBeUndefined();
-    renderApp(<PlsEscrowStudioHost onClose={() => {}} />, { language: "pt" });
+    renderApp(<PlsEscrowStudioHost initialMode="advanced" onClose={() => {}} />, { language: "pt" });
 
     // No frame in Japanese (or English) before Portuguese is here: the loading view, then the Studio in Portuguese.
     expect(screen.queryByTestId("pls-testnet-banner")).not.toBeInTheDocument();

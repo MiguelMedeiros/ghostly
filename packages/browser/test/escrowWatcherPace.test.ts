@@ -56,7 +56,7 @@ async function startWatching(updatedAt: number): Promise<void> {
   await transact([STORES.settings], (s) => {
     s[STORES.settings].put([record], "escrowRecords");
   });
-  const node = { options: {}, settings: {}, networkOn: true, links: new Map(), emitState: () => {} };
+  const node = { options: {}, settings: {}, networkOn: true, links: new Map(), metaChanged: () => {} };
   ops = new EscrowOps(node as unknown as GhostlyNode);
   ops.setEsploraClient({
     fetchAddressUtxos: async () => {

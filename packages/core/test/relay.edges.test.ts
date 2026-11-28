@@ -21,6 +21,20 @@ describe("relay URLs", () => {
     for (const bad of ["ftp://relay.test", "javascript:alert(1)", "relay.test", "", "file:///etc/passwd"]) expect(normalizeRelayUrl(bad)).toBeNull();
   });
 
+  // `new URL` takes a comma (and `!$&'()*+;=`) in a host, which no DNS name has: two relays pasted on one line saved as
+  // one relay that never resolves.
+  it("refuses a host a DNS name cannot be, and keeps IP literals, localhost and underscores", () => {
+    for (const bad of ["https://relay-a.example.org,https://relay-b.example.org", "https://relay,example.org", "https://relay;example.org", "https://relay*.example.org", "http://a!b.example"]) {
+      expect(normalizeRelayUrl(bad)).toBeNull();
+      expect(relayUrlProblem(bad)).toBe(`Not a relay address: ${bad}`);
+    }
+    expect(normalizeRelayUrl("http://127.0.0.1:8080/")).toBe("http://127.0.0.1:8080");
+    expect(normalizeRelayUrl("http://[::1]:8080")).toBe("http://[::1]:8080");
+    expect(normalizeRelayUrl("http://localhost:6881")).toBe("http://localhost:6881");
+    expect(normalizeRelayUrl("https://my_relay.example.org")).toBe("https://my_relay.example.org");
+    expect(normalizeRelayUrl("https://relé.example.org")).toBe("https://xn--rel-dma.example.org");
+  });
+
   it("says why a relay list's line is not a relay, with the line as typed: https:// for a host alone or another scheme", () => {
     expect(relayUrlProblem(" https://relay.test/pkarr ")).toBeNull();
     for (const meant of ["wss://relay.example.org", "relay.example.org", "ftp://relay.example.org"]) expect(relayUrlProblem(meant)).toBe(`Use an https:// relay address: ${meant}`);
