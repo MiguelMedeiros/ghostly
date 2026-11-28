@@ -302,6 +302,32 @@ describe("removing a proof and its revocation", () => {
     p.engines.b.stop();
   });
 
+  /**
+   * A share waits for the proof's shared mark and its key's seed before the chat's ledger names it: a Stop sharing
+   * meanwhile (another tab, a CLI `identity withdraw`) found nothing to withdraw, and the share went out after it.
+   */
+  it("a Stop sharing sent while a share of the same proof is under way takes it back before it goes", async () => {
+    const { engines, ledgers } = pair();
+    await clearStorage(); await engines.a.load(); await engines.b.load();
+    const { id } = await prove(engines.a);
+    const settled = () => new Promise(resolve => setTimeout(resolve, 300));
+    await Promise.all([engines.a.share({ linkId: "chat", id }), engines.a.withdraw({ linkId: "chat", id })]);
+    await settled();
+    expect(ledgers.a.shared.find(s => s.id === id), "this side's chat").toBeUndefined();
+    expect(ledgers.b.received.find(r => r.id === id), "the contact's").toBeUndefined();
+
+    // Shared, stopped, then shared again and stopped at once: the contact keeps it withdrawn.
+    await engines.a.share({ linkId: "chat", id });
+    await vi.waitFor(() => expect(ledgers.b.received.find(r => r.id === id)?.status).toBe("verified"));
+    await engines.a.withdraw({ linkId: "chat", id });
+    await vi.waitFor(() => expect(ledgers.b.received.find(r => r.id === id)?.status).toBe("withdrawn"));
+    await Promise.all([engines.a.share({ linkId: "chat", id }), engines.a.withdraw({ linkId: "chat", id })]);
+    await settled();
+    expect(ledgers.a.shared.find(s => s.id === id)?.status ?? "none", "this side's chat").not.toMatch(/queued|pending|accepted/);
+    expect(ledgers.b.received.find(r => r.id === id)?.status, "the contact's").toBe("withdrawn");
+    engines.a.stop(); engines.b.stop();
+  });
+
   it("a proof never shared is removed without publishing anything; an unknown id changes nothing", async () => {
     const { engines, pkarr } = pair();
     await clearStorage(); await engines.a.load();
@@ -990,6 +1016,21 @@ describe("per chat", () => {
     await vi.waitFor(() => expect(ledgers.a.shared.find(s => s.id === id)?.status).toBe("withdrawn"));
     expect(engines.b.linkView("chat", true)!.received[0].status).toBe("withdrawn");
     expect(engines.a.views()[0].sharedWith).toBe(0);
+  });
+
+  it("a proof shared late in its life says when its owner made it, not only when this side checked it", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-09-01T12:00:00Z") });
+    const p = pair();
+    await clearStorage();
+    await p.engines.a.load(); await p.engines.b.load();
+    const { id, binding } = await prove(p.engines.a, 90);
+    // Shared in this chat 85 days in: the contact's mark counts its last week from when it was made (contactBadges.ts).
+    vi.setSystemTime(new Date("2026-11-25T12:00:00Z"));
+    await p.engines.a.share({ linkId: "chat", id });
+    await vi.waitFor(() => expect(p.ledgers.b.received.find(r => r.id === id)?.status).toBe("verified"));
+    const view = p.engines.b.linkView("chat", true)!.received[0];
+    expect({ issuedAt: view.issuedAt, verifiedAt: view.verifiedAt }).toEqual({ issuedAt: binding.issuedAt, verifiedAt: binding.issuedAt + 85 * 86_400 });
+    p.engines.a.stop(); p.engines.b.stop();
   });
 
   it("two proofs of the same identity shared in one chat: the profile counts only the one the contact keeps, and removing it leaves both sides with none", async () => {

@@ -88,7 +88,7 @@ const noteOpen = (note: GroupPayNote) => note.state !== "paid" && note.state !==
  *
  * A 1:1 file says more, in the same line: an offer that waits for this person's answer says so as it arrives, and
  * each later step its person did not take is read out once (the contact accepted, declined, paused, went on or
- * cancelled; it arrived; it failed), never its progress. A step within the arrival window of a file just in the chat
+ * cancelled; it stopped moving and offers Send again or Ask again; it arrived; it failed), never its progress. A step within the arrival window of a file just in the chat
  * is part of how it arrived (a small file done at once), not news of its own.
  *
  * A text of mine says only the steps that need me: it turned not sent, or it started waiting for the contact to be

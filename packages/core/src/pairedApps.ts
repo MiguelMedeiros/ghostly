@@ -168,15 +168,25 @@ class RateWindows {
       window = [];
       this.windows.set(app, window);
     }
-    while (window.length && now - window[0] >= APP_RATE_WINDOW_MS) window.shift();
+    trim(window, now);
     if (window.length >= this.limit) return false;
     window.push(now);
     return true;
   }
 
   private prune(now: number): void {
-    for (const [app, window] of this.windows) if (!window.length || now - window[window.length - 1] >= APP_RATE_WINDOW_MS) this.windows.delete(app);
+    for (const [app, window] of this.windows) if (!trim(window, now).length) this.windows.delete(app);
   }
+}
+
+/**
+ * What of `window` (oldest first) still counts at `now`: the last second's frames. One counted ahead of `now` (the clock
+ * set back) goes too, or the window would not move until the clock caught up, and the app would stay refused till then.
+ */
+function trim(window: number[], now: number): number[] {
+  while (window.length && window[window.length - 1] > now) window.pop();
+  while (window.length && now - window[0] >= APP_RATE_WINDOW_MS) window.shift();
+  return window;
 }
 
 /**
