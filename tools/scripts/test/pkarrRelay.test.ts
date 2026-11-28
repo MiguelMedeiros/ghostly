@@ -345,6 +345,35 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
     expect(forbidden.status).toBe(403);
   });
 
+  it("passes an upstream's pkarr-invalid-signed-packet-seq on a 404 through to the client and exposes it to browsers", async () => {
+    // A Pkarr relay answers 404 with this header for an item under the key that is no signed packet (core reads
+    // INVALID_PACKET_SEQ_HEADER in packages/core/src/relay.ts).
+    let upstreamGets = 0;
+    const upstream = await startMockUpstream((_req, res) => {
+      upstreamGets++;
+      res.writeHead(404, { "pkarr-invalid-signed-packet-seq": "5242895" });
+      res.end();
+    });
+    closers.push(() => upstream.close());
+    const relay = await boot({ upstreams: [upstream.url], origins: ["https://app.example"], limits: { upstreamRefreshMs: 0 } });
+    const base = `http://127.0.0.1:${relay.port}`;
+    const key = createIdentity().pubKeyZ32;
+
+    const miss = await fetch(`${base}/${key}`, { headers: { Origin: "https://app.example" } });
+    expect(miss.status).toBe(404);
+    expect(miss.headers.get("pkarr-invalid-signed-packet-seq")).toBe("5242895");
+    expect(miss.headers.get("x-pkarr-invalid-packet-seq")).toBeNull();
+    const exposed = (miss.headers.get("access-control-expose-headers") ?? "").toLowerCase().split(/\s*,\s*/);
+    expect(exposed).toContain("pkarr-invalid-signed-packet-seq");
+    expect(upstreamGets).toBe(1);
+
+    // The negative-cache answer names the same sequence without asking the upstream again.
+    const cached = await fetch(`${base}/${key}`, { headers: { Origin: "https://app.example" } });
+    expect(cached.status).toBe(404);
+    expect(cached.headers.get("pkarr-invalid-signed-packet-seq")).toBe("5242895");
+    expect(upstreamGets).toBe(1);
+  });
+
   it("proxies legacy single-key GET /:z32 and PUT /:z32 with caching, NetworkOnly, and validation", async () => {
     const upstream = await startMockUpstream();
     closers.push(() => upstream.close());
