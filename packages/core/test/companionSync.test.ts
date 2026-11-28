@@ -2013,4 +2013,64 @@ describe("companion-sync/1 multi-device convergence, idempotency, compaction, an
     expect(cursorBatchSizes).toEqual([512, 88]);
     expect(Object.keys(freshClient.getPeerCursors(source.deviceId))).toHaveLength(600);
   });
+
+  it("drives all remaining catch-up batches when pushUpdates / createPushBatch runs after an unacked dropped hello reply", async () => {
+    const { desktop, companion, makeRoster } = createFixture();
+    const roster = makeRoster();
+    const source = new CompanionSyncEngine({ deviceKey: companion.publicKey, role: "companion", roster });
+    const client = new CompanionSyncEngine({ deviceKey: desktop.publicKey, role: "client", roster });
+
+    for (let i = 0; i < 300; i++) {
+      source.appendDelta({
+        scope: "contacts",
+        itemId: `c-${String(i).padStart(3, "0")}`,
+        revision: 1,
+        kind: "contact.upsert",
+        timestamp: 1_000 + i,
+        payload: { i },
+      });
+    }
+
+    // Connection 1: client sends hello, source builds reply (recording `inFlight`), and the link drops before reply/ack.
+    const droppedHello = client.createHello(source.deviceId);
+    expect(droppedHello.ok).toBe(true);
+    if (!droppedHello.ok) return;
+    const droppedReply = source.handleMessage(client.deviceId, droppedHello.value);
+    expect(droppedReply.ok).toBe(true);
+    // `droppedReply` is lost in transit; client never saw or acked it.
+
+    // Connection 2: source initiates `pushUpdates()` before client sends a new `sync.hello`.
+    const { initChannel, respChannel } = await openEncryptedPair({
+      initSeed: desktop.seed,
+      initRole: "client",
+      initRoster: roster,
+      respSeed: companion.seed,
+      respRole: "companion",
+      respRoster: roster,
+      transcriptHash: makeTranscript("dropped-hello-push-resume"),
+    });
+    const clientSession = new CompanionSyncSession(initChannel, client);
+    const sourceSession = new CompanionSyncSession(respChannel, source);
+
+    const firstPush = sourceSession.pushUpdates();
+    expect(firstPush.ok && firstPush.value !== null).toBe(true);
+    if (!firstPush.ok || !firstPush.value) return;
+
+    let framesToClient = 0;
+    const queue: { to: "c" | "s"; frame: CompanionEncryptedFrame }[] = [{ to: "c", frame: firstPush.value }];
+    while (queue.length > 0) {
+      const step = queue.shift()!;
+      if (step.to === "c") framesToClient++;
+      const target = step.to === "c" ? clientSession : sourceSession;
+      const nextTo = step.to === "c" ? "s" : "c";
+      const res = target.receiveFrame(step.frame);
+      expect(res.ok).toBe(true);
+      if (!res.ok) return;
+      for (const f of res.value) queue.push({ to: nextTo, frame: f });
+    }
+
+    expect(framesToClient).toBe(3);
+    expect(client.getScopeSnapshot("contacts")).toHaveLength(300);
+    expect(client.getItem("contacts", "c-299")?.payload).toEqual({ i: 299 });
+  });
 });

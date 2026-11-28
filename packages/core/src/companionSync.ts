@@ -1735,6 +1735,7 @@ export class CompanionSyncEngine {
       for (const [scope, seq] of Object.entries(knownCursors)) {
         if (seq > (active.cursors[scope] ?? 0)) active.cursors[scope] = seq;
       }
+      active.inFlight = batch.batchId;
       return ok(batch);
     }
     this.peerCatchUp.set(peerDeviceId, {
