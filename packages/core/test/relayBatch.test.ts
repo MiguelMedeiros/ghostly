@@ -191,27 +191,41 @@ describe("RelayTransport batch GET coalescing", () => {
     expect(seen[0].keys).toEqual([a.pubKeyZ32, b.pubKeyZ32]);
   });
 
-  it("splits concurrent reads past BATCH_MAX_KEYS into bounded batches", async () => {
+  it("splits concurrent reads past BATCH_MAX_KEYS into bounded batches and sends at most one probe while unknown", async () => {
     const total = BATCH_MAX_KEYS + 6;
     const ids = Array.from({ length: total }, () => createIdentity());
     const packets = new Map(ids.map((id, i) => [id.pubKeyZ32, makePacket(id, BigInt(100 + i))]));
     const batchSizes: number[] = [];
+    let singleGets = 0;
 
     const relay = new RelayTransport({
       freshReadMs: 0,
+      requestsPerMinute: Infinity,
       relays: ["https://batch.test"],
       fetch: batchRelayFetch({
         packets,
         onRequest: (r) => {
           if (r.method === "POST") batchSizes.push(r.keys?.length ?? 0);
+          else singleGets++;
         },
       }),
       log: () => {},
     });
 
-    const results = await Promise.all(ids.map((id) => relay.resolve(id.pubKeyZ32)));
-    expect(results.every((r, i) => r?.timestampMicros === BigInt(100 + i))).toBe(true);
+    // While capability is unknown, only 1 batch probe (up to BATCH_MAX_KEYS) goes out; overflow uses single GET.
+    const first = await Promise.all(ids.map((id) => relay.resolve(id.pubKeyZ32)));
+    expect(first.every((r, i) => r?.timestampMicros === BigInt(100 + i))).toBe(true);
+    expect(batchSizes).toEqual([BATCH_MAX_KEYS]);
+    expect(singleGets).toBe(6);
+    expect(relay.batchSupport("https://batch.test")).toBe("supported");
+
+    // Once capability is confirmed supported, 70 concurrent reads split cleanly into [64, 6] POST /batch calls.
+    batchSizes.length = 0;
+    singleGets = 0;
+    const second = await Promise.all(ids.map((id) => relay.resolve(id.pubKeyZ32)));
+    expect(second.every((r, i) => r?.timestampMicros === BigInt(100 + i))).toBe(true);
     expect(batchSizes).toEqual([BATCH_MAX_KEYS, 6]);
+    expect(singleGets).toBe(0);
   });
 
   it("coalesces reads arriving within batchWindowMs and flushes early when full", async () => {
@@ -737,8 +751,8 @@ describe("RelayTransport batch security, budget, errors, and hedging", () => {
     for (const id of ids) rf.set(id.pubKeyZ32, "https://b.test");
     const resolved = await Promise.all(ids.map((id) => tight.resolve(id.pubKeyZ32)));
     expect(resolved.map((p) => p?.timestampMicros)).toEqual([10n, 11n, 12n, 13n]);
-    // a.test spent at most its 2-request budget (1 POST 405 + 1 fallback GET); b.test served the rest!
-    expect(hits.filter((h) => h.startsWith("a.test:"))).toEqual(["a.test:POST", "a.test:GET"]);
+    // The 405 capability probe slot is refunded, so a.test serves its full 2-GET budget and b.test serves the rest!
+    expect(hits.filter((h) => h.startsWith("a.test:"))).toEqual(["a.test:POST", "a.test:GET", "a.test:GET"]);
     expect(hits.some((h) => h.startsWith("b.test:"))).toBe(true);
   });
 });

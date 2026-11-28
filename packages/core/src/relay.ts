@@ -730,6 +730,10 @@ export class RelayTransport implements PkarrTransport {
   private readonly batchWindowMs: number;
   private readonly batchCapability: BatchCapabilityCache;
   private readonly pendingBatches = new Map<string, PendingBatch>();
+  /** At most one unconfirmed (`unknown`) batch probe in flight per relay at a time. */
+  private readonly batchProbing = new Map<string, PendingBatch>();
+  /** Extra keys waiting inside an in-flight `unknown` chat batch probe on each relay (guards chat slots during probe RTT). */
+  private readonly probePendingKeys = new Map<string, number>();
 
   constructor(options: RelayTransportOptions = {}) {
     this.relays = [];
@@ -1265,12 +1269,15 @@ export class RelayTransport implements PkarrTransport {
         // Asked before `take`, which notes a refusal (a chat's need, a waiting write): a hedge not sent is no refusal.
         if (hedge && (this.heldFor(relay, who, Date.now(), pubKeyZ32) > 0 || !this.hedgeRoom(relay))) continue;
         tried.add(relay);
-        if (!this.take(relay, who, pubKeyZ32)) { budgetWait = Math.min(budgetWait, this.heldFor(relay, who, Date.now(), pubKeyZ32)); continue; }
+        const canStart = this.canStartBatch(relay);
+        const isCapabilityProbe = canStart && this.batchCapability.get(relay) === "unknown";
+        const refunds: (() => void)[] | undefined = isCapabilityProbe ? [] : undefined;
+        if (!this.take(relay, who, pubKeyZ32, refunds)) { budgetWait = Math.min(budgetWait, this.heldFor(relay, who, Date.now(), pubKeyZ32)); continue; }
         if (relay === probe) this.breaker.beginAllDown(relay); else this.breaker.begin(relay);
         // Half-open probes go as a single GET so a probe never sends a large batch to a recovering relay.
         const isProbing = relay === probe || this.breaker.blockedFor(relay) > 0;
-        const attempt = this.canBatch(relay) && !isProbing
-          ? this.startBatch(relay, lane, pubKeyZ32, who)
+        const attempt = canStart && !isProbing
+          ? this.startBatch(relay, lane, pubKeyZ32, who, isCapabilityProbe, refunds)
           : this.readFromRelay(relay, pubKeyZ32);
         asked.set(relay, attempt);
         lastAsked = Date.now();
@@ -1457,6 +1464,12 @@ export class RelayTransport implements PkarrTransport {
     return this.batchEnabled && this.batchMaxKeys >= 2 && this.batchCapability.get(relay) !== "unsupported";
   }
 
+  /** Whether a new batch may open on `relay`: never opens a second concurrent probe while an `unknown` probe is in flight. */
+  private canStartBatch(relay: string): boolean {
+    if (!this.canBatch(relay)) return false;
+    return this.batchCapability.get(relay) === "supported" || !this.batchProbing.has(relay);
+  }
+
   /** An open coalescing batch for `(relay, lane)` that can accept `pubKeyZ32` without exceeding `batchMaxKeys`. */
   private openBatchFor(relay: string, lane: BatchLane, pubKeyZ32: string): PendingBatch | undefined {
     const batch = this.pendingBatches.get(`${relay} ${lane}`);
@@ -1466,13 +1479,26 @@ export class RelayTransport implements PkarrTransport {
   }
 
   /** Opens a new coalescing batch for `(relay, lane)` after the lead read passed budget accounting. */
-  private startBatch(relay: string, lane: BatchLane, pubKeyZ32: string, who: Asker): ReadAttempt {
-    const batch: PendingBatch = { relay, lane, waiters: new Map(), flushed: false };
+  private startBatch(relay: string, lane: BatchLane, pubKeyZ32: string, who: Asker, isProbe: boolean, refunds?: (() => void)[]): ReadAttempt {
+    const batch: PendingBatch = {
+      relay, lane, waiters: new Map(), flushed: false, isProbe,
+      refund: refunds ? () => { for (const undo of refunds) undo(); } : undefined,
+    };
+    if (isProbe) this.batchProbing.set(relay, batch);
     this.pendingBatches.set(`${relay} ${lane}`, batch);
     const attempt = this.joinBatch(batch, pubKeyZ32, who);
     if (this.batchWindowMs > 0) batch.timer = setTimeout(() => this.flushBatch(batch), this.batchWindowMs);
     else queueMicrotask(() => this.flushBatch(batch));
     return attempt;
+  }
+
+  /** Releases per-relay probe lock and provisional chat reservation owned by `batch`. */
+  private releaseBatchProbe(batch: PendingBatch): void {
+    if (!batch.isProbe) return;
+    if (this.batchProbing.get(batch.relay) === batch) {
+      this.batchProbing.delete(batch.relay);
+      this.probePendingKeys.delete(batch.relay);
+    }
   }
 
   /** Adds a read waiter to `batch`, returning its `ReadAttempt` with an independent abort controller. */
@@ -1484,6 +1510,9 @@ export class RelayTransport implements PkarrTransport {
     const waiter: BatchWaiter = { pubKeyZ32, who, controller, started, settle, settled: false, attempt };
     const list = batch.waiters.get(pubKeyZ32);
     if (list) list.push(waiter); else batch.waiters.set(pubKeyZ32, [waiter]);
+    if (batch.isProbe && batch.lane === "chat" && this.batchProbing.get(batch.relay) === batch && batch.waiters.size > 1) {
+      this.probePendingKeys.set(batch.relay, batch.waiters.size - 1);
+    }
     // If the batch reached its key cap, detach it from pendingBatches so further reads open a fresh batch,
     // and flush immediately when a timer window is active.
     if (batch.waiters.size >= this.batchMaxKeys) {
@@ -1546,23 +1575,30 @@ export class RelayTransport implements PkarrTransport {
       }
       if (alive.length) active.set(key, alive);
     }
-    if (active.size === 0) return;
+    if (active.size === 0) {
+      this.releaseBatchProbe(batch);
+      return;
+    }
 
     if (!this.relays.includes(batch.relay)) {
+      this.releaseBatchProbe(batch);
       for (const list of active.values()) for (const w of list) this.finishWaiter(w, { kind: "skipped" });
       return;
     }
 
     const keys = [...active.keys()];
     if (keys.length === 1) {
+      // Single key sends plain GET /<key>, not a batch capability probe.
+      this.releaseBatchProbe(batch);
       this.runSingleForWaiters(batch.relay, keys[0], active.get(keys[0])!);
       return;
     }
     if (!this.canBatch(batch.relay)) {
+      this.releaseBatchProbe(batch);
       this.fallbackBatchToSingle(batch.relay, active, true);
       return;
     }
-    void this.executeBatch(batch.relay, keys, active);
+    void this.executeBatch(batch, keys, active);
   }
 
   /** Ties individual waiter abort signals to one shared fetch controller: aborts the HTTP request only when all waiters abort. */
@@ -1604,7 +1640,8 @@ export class RelayTransport implements PkarrTransport {
   }
 
   /** Sends one `POST <relay>/batch` for `keys` (2..batchMaxKeys), verifying each packet and falling back on 404/405/501. */
-  private async executeBatch(relay: string, keys: string[], active: Map<string, BatchWaiter[]>): Promise<void> {
+  private async executeBatch(batch: PendingBatch, keys: string[], active: Map<string, BatchWaiter[]>): Promise<void> {
+    const relay = batch.relay;
     const shared: SharedBatchReport = { failureReported: false, slowReported: false, hasInvalidPacket: false };
     const allWaiters: BatchWaiter[] = [];
     for (const list of active.values()) {
@@ -1615,7 +1652,10 @@ export class RelayTransport implements PkarrTransport {
     }
 
     const { controller: fetchController, detach } = this.watchWaiterAborts(allWaiters);
-    if (fetchController.signal.aborted) return;
+    if (fetchController.signal.aborted) {
+      this.releaseBatchProbe(batch);
+      return;
+    }
 
     let status = 0;
     let rawBody: Uint8Array | undefined;
@@ -1635,10 +1675,13 @@ export class RelayTransport implements PkarrTransport {
       );
       status = response.status;
       detach();
+      this.releaseBatchProbe(batch);
 
       if (isBatchUnsupportedStatus(status)) {
         this.batchCapability.mark(relay, false, Date.now());
         this.breaker.cancel(relay);
+        // Refund the one-time capability probe slot so single-GET relays keep their full per-minute budget.
+        batch.refund?.();
         this.fallbackBatchToSingle(relay, active, false);
         return;
       }
@@ -1675,6 +1718,7 @@ export class RelayTransport implements PkarrTransport {
       }
     } catch {
       detach();
+      this.releaseBatchProbe(batch);
       if (fetchController.signal.aborted) {
         for (const w of allWaiters) this.finishWaiter(w, { kind: "cancelled" });
         return;
@@ -1887,8 +1931,16 @@ export class RelayTransport implements PkarrTransport {
    * groups leave a chat the budget refused its reserve. A link's write the budget refused goes before any read
    * once a request is free again.
    */
-  private take(relay: string, who: Asker, key: string): boolean {
+  private take(relay: string, who: Asker, key: string, refunds?: (() => void)[]): boolean {
     const now = Date.now();
+    const dropAt = (list: number[] | undefined) => {
+      if (!list) return;
+      const idx = list.lastIndexOf(now);
+      if (idx >= 0) list.splice(idx, 1);
+    };
+    const track = (map: Map<string, number[]>, slot = relay) => {
+      if (refunds) refunds.push(() => dropAt(map.get(slot)));
+    };
     const writer = firstWriter(who);
     // Asked, whether or not it gets a request now: the link is signaling, and a chat's needs its reserve from now on.
     if (who.urgent && !who.background) {
@@ -1915,34 +1967,50 @@ export class RelayTransport implements PkarrTransport {
     if (writer) this.writeWaiting.delete(`${writer} ${relay}`);
     if (isDoorRead(who)) this.doorWaiting.delete(relay);
     if (isGroupAnswerRead(who)) this.answerReadWaiting.get(relay)?.delete(key);
+    const prevReadTurn = refunds && (isGroupRead(who) || isChatWatch(who)) ? this.readTurns.get(key) : undefined;
+    const prevKeyTurn = refunds && isTurnRead(who) ? this.keyTurns.get(key) : undefined;
+    const restoreTurns = () => {
+      if (!refunds) return;
+      if (isGroupRead(who) || isChatWatch(who)) refunds.push(() => { if (prevReadTurn) this.readTurns.set(key, prevReadTurn); else this.readTurns.delete(key); });
+      if (isTurnRead(who)) refunds.push(() => { if (prevKeyTurn) this.keyTurns.set(key, prevKeyTurn); else this.keyTurns.delete(key); });
+    };
     // A way back that only its allowance let through counts there alone: it takes nothing from anyone else's minute.
     if (isWayBack(who) && this.heldFor(relay, { ...who, back: false }, now, key, false) > 0) {
       this.spentWayBack.set(relay, [...(this.spentWayBack.get(relay) ?? []), now]);
+      track(this.spentWayBack);
       if (isGroupRead(who)) this.readTurns.set(key, { servedAt: now, askedAt: now, waiting: false, watch: false, lane: watchLane(who) });
+      restoreTurns();
       return true;
     }
     // So does an edge's read for its answer that only its own allowance let through (`ANSWER_READ_ALLOWANCE`).
     if (isGroupAnswerRead(who) && this.heldFor(relay, who, now, key, false, false) > 0) {
       this.spentAnswerAllowance.set(relay, [...(this.spentAnswerAllowance.get(relay) ?? []), now]);
+      track(this.spentAnswerAllowance);
       this.readTurns.set(key, { servedAt: now, askedAt: now, waiting: false, watch: false, lane: watchLane(who), answer: true });
+      restoreTurns();
       return true;
     }
-    if (isGroupSignal(who) && !who.write && this.spent.get(relay)!.length >= this.limitOf(relay)) this.spentGroupOver.get(relay)!.push(now);
-    if (isGroupSignal(who)) this.spentGroupSignal.get(relay)!.push(now);
+    if (isGroupSignal(who) && !who.write && this.spent.get(relay)!.length >= this.limitOf(relay)) { this.spentGroupOver.get(relay)!.push(now); track(this.spentGroupOver); }
+    if (isGroupSignal(who)) { this.spentGroupSignal.get(relay)!.push(now); track(this.spentGroupSignal); }
     const departedOver = isDepartedRead(who) && this.spent.get(relay)!.length >= this.limitOf(relay);
-    if (departedOver) this.overAdd(this.departedOver, key, now);
-    if (isAwaitedRead(who) && this.spent.get(relay)!.length >= this.limitOf(relay)) this.awaitedOver = [...within(this.awaitedOver, now, 60_000), now];
+    if (departedOver) { this.overAdd(this.departedOver, key, now); track(this.departedOver, key); }
+    if (isAwaitedRead(who) && this.spent.get(relay)!.length >= this.limitOf(relay)) {
+      this.awaitedOver = [...within(this.awaitedOver, now, 60_000), now];
+      if (refunds) refunds.push(() => dropAt(this.awaitedOver));
+    }
     this.spent.get(relay)!.push(now);
+    track(this.spent);
     if (linkTraceOn()) this.spentBy.set(relay, [...(this.spentBy.get(relay) ?? []).filter((s) => now - s.at < 60_000), { at: now, as: askerLabel(who), key: key.slice(0, 6) }]);
-    if (who.background) this.spentBackground.get(relay)!.push(now);
-    if (who.background && who.write) this.spentBackgroundWrites.get(relay)!.push(now);
-    if (isGroupUrgentRead(who) && isGroupAnswerRead(who)) this.spentAnswerUrgent.set(relay, [...(this.spentAnswerUrgent.get(relay) ?? []), now]);
-    else if (isGroupUrgentRead(who)) this.spentGroupUrgent.get(relay)!.push(now);
-    if (isWatch(who)) this.spentWatch.get(relay)!.push(now);
-    if (isChatWatch(who) && !departedOver) this.spentChatWatch.get(relay)!.push(now);
-    if (isGroupRead(who)) this.spentGroupReads.get(relay)!.push(now);
+    if (who.background) { this.spentBackground.get(relay)!.push(now); track(this.spentBackground); }
+    if (who.background && who.write) { this.spentBackgroundWrites.get(relay)!.push(now); track(this.spentBackgroundWrites); }
+    if (isGroupUrgentRead(who) && isGroupAnswerRead(who)) { this.spentAnswerUrgent.set(relay, [...(this.spentAnswerUrgent.get(relay) ?? []), now]); track(this.spentAnswerUrgent); }
+    else if (isGroupUrgentRead(who)) { this.spentGroupUrgent.get(relay)!.push(now); track(this.spentGroupUrgent); }
+    if (isWatch(who)) { this.spentWatch.get(relay)!.push(now); track(this.spentWatch); }
+    if (isChatWatch(who) && !departedOver) { this.spentChatWatch.get(relay)!.push(now); track(this.spentChatWatch); }
+    if (isGroupRead(who)) { this.spentGroupReads.get(relay)!.push(now); track(this.spentGroupReads); }
     if (isGroupRead(who) || isChatWatch(who)) this.readTurns.set(key, { servedAt: now, askedAt: now, waiting: false, watch: isWatch(who) || isChatWatch(who), lane: watchLane(who) });
     if (isTurnRead(who)) this.keyTurns.set(key, { servedAt: now, askedAt: now, waiting: false, who });
+    restoreTurns();
     return true;
   }
 
@@ -2056,6 +2124,13 @@ export class RelayTransport implements PkarrTransport {
     if ((who.group && !groupFloor) || who.background) {
       const reserved = this.chatReservedFor(relay, now);
       if (reserved > 0) wait = Math.max(wait, Math.min(reserved, over(recent, limit - this.chatReserveOf(relay, now))));
+      // While an unconfirmed chat batch probe is in flight on this relay, keep its provisional single-GET slots
+      // from being taken by lower-priority group/background requests if the relay answers 404/405/501.
+      const probeExtra = this.probePendingKeys.get(relay) ?? 0;
+      if (probeExtra > 0 && !starved) {
+        const keep = limit - this.chatReserveOf(relay, now) - probeExtra;
+        if (keep <= 0 || recent.length >= keep) wait = Math.max(wait, TURN_WAIT_MS);
+      }
     }
     const writer = firstWriter(who);
     const waiting = (lane: "chat" | "group") => {
@@ -2467,6 +2542,8 @@ interface PendingBatch {
   lane: BatchLane;
   waiters: Map<string, BatchWaiter[]>;
   flushed: boolean;
+  isProbe: boolean;
+  refund?: () => void;
   timer?: ReturnType<typeof setTimeout>;
 }
 
