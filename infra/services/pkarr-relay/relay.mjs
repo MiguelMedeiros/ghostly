@@ -908,22 +908,34 @@ export function startRelay ({
 
   const inflightGets = new Map()
 
+  function retainedFallback (key) {
+    const retained = cache.peek(key)
+    const guard = highWater.get(key)
+    if (retained && (!guard || comparePacketSeq(guard, retained) !== 'stale')) {
+      return { status: 'ok', payload: retained.payload, seq: retained.seq }
+    }
+    return null
+  }
+
   function fetchFromUpstreams (key, { networkOnly = false } = {}) {
     if (breakers.length === 0) return Promise.resolve({ status: 'not_found' })
     const netKey = `net:${key}`
+    // Apply retained-cache fallback per caller so a plain GET joining an in-flight NetworkOnly read
+    // or background refresh still gets the retained accepted packet while NetworkOnly callers get 502/503.
+    const resolveForCaller = promise => (networkOnly ? promise : promise.then(r => (r.stale ? retainedFallback(key) : null) ?? r))
     if (networkOnly) {
       const existing = inflightGets.get(netKey)
       if (existing) return existing
     } else {
       const existing = inflightGets.get(key) ?? inflightGets.get(netKey)
-      if (existing) return existing
+      if (existing) return resolveForCaller(existing)
     }
     const mapKey = networkOnly ? netKey : key
     const promise = fetchFromUpstreamsUncoalesced(key, { networkOnly }).finally(() => {
       if (inflightGets.get(mapKey) === promise) inflightGets.delete(mapKey)
     })
     inflightGets.set(mapKey, promise)
-    return promise
+    return resolveForCaller(promise)
   }
 
   async function fetchFromUpstreamsUncoalesced (key, { networkOnly = false } = {}) {
@@ -1015,19 +1027,11 @@ export function startRelay ({
       }
     }
     if (sawStale) {
-      // No upstream returned a packet at or above highWater. Serve the previously accepted payload
-      // if it is still retained in cache (not evicted/pruned) and caller allows cached fallback;
-      // otherwise refuse with a transient upstream error instead of rolling back or caching 404.
-      if (!networkOnly) {
-        const retained = cache.peek(key)
-        const guard = highWater.get(key)
-        if (retained && (!guard || comparePacketSeq(guard, retained) !== 'stale')) {
-          return { status: 'ok', payload: retained.payload, seq: retained.seq }
-        }
-      }
-      if (hadOverload && !hadUpstreamError) return { status: 'overloaded' }
-      if (hadCircuitOpen && !hadUpstreamError) return { status: 'circuit_open' }
-      return { status: 'upstream_error' }
+      // No upstream returned a packet at or above highWater. Return a marked refusal so
+      // fetchFromUpstreams can apply retained-cache fallback per caller without leaking stale N-1 or caching 404.
+      if (hadOverload && !hadUpstreamError) return { status: 'overloaded', stale: true }
+      if (hadCircuitOpen && !hadUpstreamError) return { status: 'circuit_open', stale: true }
+      return { status: 'upstream_error', stale: true }
     }
     if (saw404) {
       cache.delete(key)
