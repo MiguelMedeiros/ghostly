@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { build, type Rollup } from "vite";
 import { expect, it } from "vitest";
+// covers: extension.engine
 
 const ROOT = join(import.meta.dirname, "../../..");
 
