@@ -310,9 +310,10 @@ export function AudioBubble({ file, sender, peerName: named, highlight }: { file
             value={known ? position : 0}
             disabled={!known}
             onChange={(event) => seek(Number(event.currentTarget.value))}
-            // On a phone a tap lands on 44 px of it, and it still takes 16 px of the column (44 − 2 × 14): the bubble keeps
-            // its height. An <input> has no ::after for `tap-target`. The speed pill and ⓘ below are drawn over it.
-            className="block w-full h-3 my-0.5 max-md:h-[44px] max-md:-my-3.5 accent-accent cursor-pointer disabled:cursor-default disabled:opacity-50"
+            // On a phone or a touch screen (`touch:`, as `tap-target` on Play and Save) a tap lands on 44 px of it, and it
+            // still takes 16 px of the column (44 − 2 × 14): the bubble keeps its height. An <input> has no ::after for
+            // `tap-target`. The speed pill and ⓘ below are drawn over it.
+            className="block w-full h-3 my-0.5 touch:h-[44px] touch:-my-3.5 accent-accent cursor-pointer disabled:cursor-default disabled:opacity-50"
           />
           {/* At least a line high; the status wraps (cut with …, it lost its end: how far the file is, its size). */}
           <div className="flex items-center gap-1.5 min-h-[18px] chat-text-media-meta text-text-primary/75" data-testid="audio-meta">

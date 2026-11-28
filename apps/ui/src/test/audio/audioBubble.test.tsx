@@ -212,8 +212,10 @@ describe("an audio file in the chat", () => {
     // happy-dom lays nothing out: these pin the classes; e2e/web/phone-touch-targets.spec.ts measures them in Chromium.
     canPlay = (type) => (type === "audio/flac" ? "" : "maybe");
     show(song({ name: "live.flac", mime: "audio/flac" }));
-    // 44 px tall, 16 of them in the column as before (12 + 2 × 2).
-    expect(screen.getByTestId("audio-seek")).toHaveClass("h-3", "my-0.5", "max-md:h-[44px]", "max-md:-my-3.5");
+    // 44 px tall under a thumb (a phone, or a touch screen of any width, as `tap-target`), 16 of them in the column as
+    // before (12 + 2 × 2).
+    expect(screen.getByTestId("audio-seek")).toHaveClass("h-3", "my-0.5", "touch:h-[44px]", "touch:-my-3.5");
+    expect(screen.getByTestId("audio-seek").className).not.toMatch(/max-md:/);
     // 44 × 44 around the word, whatever the language's word for it, and the sentence's line as it was.
     expect(screen.getByTestId("audio-download")).toHaveClass("tap-target");
     expect(screen.getByTestId("audio-download").className).not.toMatch(/min-h/);
