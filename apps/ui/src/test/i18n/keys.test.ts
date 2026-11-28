@@ -106,7 +106,7 @@ const ARABIC_COUNT_ALONE = new Set([
   "group.create.communityHint", "group.link.full", "group.link.note",
   "group.link.noteCommunity", "group.members.missing", "group.members.missingOne", "group.readNote", "group.readNoteCommunity",
   "group.readNoteCommunityOff", "groupCallModeration.removed", "lockScreen.tooManyAttempts",
-  "messageDetails.unit.bytes", "messageDetails.unit.kbits", "messageDetails.unit.milliseconds", "messageDetails.unit.seconds",
+  "messageDetails.unit.kbits", "messageDetails.unit.milliseconds", "messageDetails.unit.seconds",
   "messageDetails.value.edits", "pairing.attempt", "payments.invoice.expiresHours", "payments.invoice.expiresMinutes",
   "payments.invoice.expiresSeconds", "profileSwitcher.unread", "pwa.sharePastLimit", "saved.rowLabel", "secretGuard.sat",
   "secretGuard.sats", "settings.storageParts.files", "sidebar.folder.unreadCount",

@@ -350,6 +350,20 @@ describe("the Tasks board", () => {
     expect(cardIds("running")).toHaveLength(100);
   });
 
+  it("the last Show more, pressed from the keyboard, hands the focus to the first card it showed", async () => {
+    const many = Array.from({ length: 70 }, (_, i) => row("link-1", task({ id: `t${i}`, title: `Task ${i}`, status: "running" })));
+    const { user } = profile(many);
+    await loaded();
+    const more = within(column("running")).getByTestId("board-column-more");
+    expect(more).toHaveTextContent("Show more (20)");
+    more.focus();
+    await user.keyboard("{Enter}");
+    expect(within(column("running")).queryByTestId("board-column-more")).not.toBeInTheDocument();
+    const opens = within(column("running")).getAllByTestId("board-card-open");
+    expect(opens).toHaveLength(70);
+    expect(opens[50]).toHaveFocus();
+  });
+
   it("keeps the chosen view, grouping and tag filled in forced colors, where the accent's background is gone", async () => {
     const { user } = profile([...rowsOfThree(), row("link-1", task({ id: "t", tags: ["core"] })), row("group:g1", routine(), { member: "hermes-key" })]);
     await loaded();

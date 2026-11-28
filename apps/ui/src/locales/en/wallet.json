@@ -367,6 +367,7 @@
     "kindChat": "{{kind}} · chat",
     "leave": "Leave",
     "leaveHint": "Only once it holds nothing and no payment is under way",
+    "left": "You left {{name}}.",
     "line": "{{name}} · {{network}}",
     "lineTest": "{{name}} · {{network}} · test coins, worthless",
     "lnHint": "Make the Lightning card pay and receive through this federation",

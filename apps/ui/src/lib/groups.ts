@@ -10,7 +10,7 @@ import { forgetChatNotices } from "./chatNotices";
 import { forgetChatTranslate } from "./chatTranslate";
 import { forgetSentOriginals } from "./sentOriginals";
 import { forgetTranslateSend } from "./chatTranslateSend";
-import type { GroupEdgeView, GroupMemberView, GroupView, LinkView, StoredMessage } from "@ghostly/browser/shared/types";
+import type { GroupEdgeView, GroupMemberView, GroupView, LinkView } from "@ghostly/browser/shared/types";
 import { publicKeyLabel } from "./publicKeyLabel";
 import { forgetKeptReply } from "./keptReplies";
 import { forgetKeptEdit } from "./keptEdits";
@@ -142,24 +142,8 @@ export const authorName = (group: FormerNamesOf & { formerNames?: GroupView["for
   return former ? othersName(formerName(group, key, former), t) : t("group.member.unnamed", { key: key.slice(0, 8) });
 };
 
-/**
- * Every member key a group's history has my lines under: the one I hold now and, removed and invited back, the ones I
- * held before (`myFormerKeys`). A group I came back to before the engine kept those still knows the keys of the
- * messages it stored as mine (`sender: "me"`), when no member of the roster holds them. Only what a line names me by:
- * what I may still change of those lines is the group's to say (by the key I hold now).
- */
-export function myGroupKeys(group: Pick<GroupView, "myKey" | "myFormerKeys" | "members">, rows: readonly Pick<StoredMessage, "sender" | "member">[]): ReadonlySet<string> {
-  const mine = new Set(group.myFormerKeys);
-  if (group.myKey) mine.add(group.myKey);
-  // Run on each draw of the group's page: the roster read once, not again for each of my lines.
-  let others: Set<string> | undefined;
-  for (const row of rows) {
-    if (row.sender !== "me" || !row.member || mine.has(row.member)) continue;
-    others ??= new Set(group.members.flatMap(m => m.me ? [] : [m.key]));
-    if (!others.has(row.member)) mine.add(row.member);
-  }
-  return mine;
-}
+/** Every member key a group's history has my lines under (shared with the CLI's `group history`). */
+export { myGroupKeys } from "@ghostly/browser/shared/groupPayNotes";
 
 /**
  * The members `authorName` reads to name `key`: `key`'s, and every other one whose name could be taken for it (its
