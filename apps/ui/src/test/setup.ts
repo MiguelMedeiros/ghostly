@@ -6,8 +6,7 @@ import { resetUnseenSats } from "../hooks/useUnseenSats";
 import { forgetPictures } from "../lib/pictureReads";
 import { forgetVoicePlayed } from "../lib/voicePlayback";
 import { forgetKeptEdits } from "../lib/keptEdits";
-import { registerPlatformHost } from "../lib/platformHost";
-import { fakeEngine, installFakeEngine } from "./fakeEngine";
+import { fakeEngine, installFakeEngine, registerDeferredTestPlatformHost } from "./fakeEngine";
 import type { Language } from "../lib/settings";
 import { loadLocale } from "../locales";
 import { loadIdentityProviders } from "@ghostly/browser/proofs/load";
@@ -27,9 +26,7 @@ vi.mock("@ghostly/browser/platform/sync", async (importOriginal) => ({
   startSessionSync: () => {},
 }));
 
-const { browserPlatformHost } = await import("@ghostly/browser/platform/adapter");
-registerPlatformHost(browserPlatformHost);
-
+registerDeferredTestPlatformHost();
 beforeAll(installFakeEngine);
 
 // What a test file leaves ticking stops with it. The real sync (in the files that unmock it) reconciles every 5 s for
