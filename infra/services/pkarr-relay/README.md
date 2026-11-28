@@ -175,16 +175,15 @@ Every limit in `DEFAULT_LIMITS` can be overridden with `GHOSTLY_RELAY_<SCREAMING
 | `GHOSTLY_RELAY_MAX_CONNECTIONS_PER_IP` | `16` | Max concurrent push connections per IP. |
 | `GHOSTLY_RELAY_MAX_KEYS_PER_CONNECTION` | `256` | Max subscribed keys per connection. |
 | `GHOSTLY_RELAY_MAX_KEYS_PER_IP` | `512` | Max subscribed keys across all connections from one IP. |
-| `GHOSTLY_RELAY_BYTES_PER_SECOND_PER_IP` | `131072` (128 KiB/s) | Sustained byte budget shared across all inbound and outbound (GET/batch/snapshot) traffic of one IP (persists across reconnects). |
-| `GHOSTLY_RELAY_BURST_BYTES_PER_IP` | `262144` (256 KiB) | Burst byte budget shared per IP (never reset on reconnect). |
+| `GHOSTLY_RELAY_BYTES_PER_SECOND_PER_IP` | `131072` (128 KiB/s) | Sustained per-IP byte budget for inbound traffic and (separately) outbound GET/batch/snapshot traffic (persists across reconnects). |
+| `GHOSTLY_RELAY_BURST_BYTES_PER_IP` | `262144` (256 KiB) | Burst per-IP byte budget for inbound and outbound traffic (never reset on reconnect). |
 | `GHOSTLY_RELAY_NEW_KEYS_PER_MINUTE_PER_IP` | `128` | Max unseen (new) keys one IP may introduce per minute via `PUT` or `PUT /batch`. |
-| `GHOSTLY_RELAY_MAX_CACHE_ENTRIES` | `10000` | Max cached packets held in LRU memory. |
-| `GHOSTLY_RELAY_MAX_HIGH_WATER_ENTRIES` | `160000` | Max per-key monotonic high-water marks held in memory (scales to `16x` `maxCacheEntries` when only cache size is overridden). |
-| `GHOSTLY_RELAY_HIGH_WATER_MIN_AGE_MS` | `86400000` (24 h) | Minimum age a high-water mark must reach before a full table may evict it for a new unseen key (`0` disables protection). |
-| `GHOSTLY_RELAY_CACHE_TTL_MS` | `300000` (5 min) | Cache TTL before refreshing from upstream (unused in standalone mode, where records stay until LRU eviction). |
+| `GHOSTLY_RELAY_MAX_CACHE_ENTRIES` | `10000` | Max cached packets held in Segmented LRU memory (20% one-shot probation, 80% established protected). |
+| `GHOSTLY_RELAY_MAX_HIGH_WATER_ENTRIES` | `160000` | Max per-key monotonic high-water marks held in Segmented LRU memory (scales to `16x` `maxCacheEntries` when only cache size is overridden). |
+| `GHOSTLY_RELAY_CACHE_TTL_MS` | `300000` (5 min) | Cache TTL before refreshing from upstream (unused in standalone mode, where records stay until SLRU eviction). |
 | `GHOSTLY_RELAY_NEGATIVE_CACHE_TTL_MS` | `15000` (15 s) | TTL for caching upstream 404 misses (`0` disables negative caching). |
 | `GHOSTLY_RELAY_SNAPSHOT_COOLDOWN_MS` | `30000` (30 s) | Minimum interval before resending an unchanged cached snapshot for the same key on one connection (`0` disables). |
-| `GHOSTLY_RELAY_WS_OPS_PER_MINUTE` | `120` | Max `subscribe`/`unsubscribe` control operations per minute on one WebSocket connection. |
+| `GHOSTLY_RELAY_WS_OPS_PER_MINUTE` | `120` | Max `subscribe` operations per minute on one WebSocket connection (`unsubscribe` and `ping` are never limited). |
 | `GHOSTLY_RELAY_TRACKED_IPS` | `10000` | Max IPs kept in rate and byte-budget tables. |
 | `GHOSTLY_RELAY_REQUEST_MS` | `15000` | HTTP header/body read timeout. |
 | `GHOSTLY_RELAY_PING_MS` | `30000` | WS ping and SSE keepalive interval (also how long an unread cached snapshot may wait before the subscriber is dropped). |
@@ -193,18 +192,18 @@ Every limit in `DEFAULT_LIMITS` can be overridden with `GHOSTLY_RELAY_<SCREAMING
 | `GHOSTLY_RELAY_UPSTREAM_TIMEOUT_MS` | `5000` | Timeout per upstream HTTP call. |
 | `GHOSTLY_RELAY_UPSTREAM_CONCURRENCY` | `8` | Max concurrent in-flight upstream requests. |
 | `GHOSTLY_RELAY_UPSTREAM_QUEUE_MAX` | `64` | Max queued upstream requests waiting for a slot (`503` + `Retry-After` past this). |
-| `GHOSTLY_RELAY_UPSTREAM_FETCHES_PER_MINUTE_PER_IP` | `120` | Max cache-miss / `NetworkOnly` upstream lookups or writes per minute per IP. |
+| `GHOSTLY_RELAY_UPSTREAM_FETCHES_PER_MINUTE_PER_IP` | `120` | Max cache-miss / `NetworkOnly` upstream lookups, writes, or background subscriber refreshes per minute per IP. |
 | `GHOSTLY_RELAY_UPSTREAM_BREAKER_THRESHOLD` | `5` | Consecutive upstream failures to open circuit breaker. |
 | `GHOSTLY_RELAY_UPSTREAM_BREAKER_COOLDOWN_MS` | `30000` | Circuit breaker cooldown before half-open probe. |
 | `GHOSTLY_RELAY_UPSTREAM_REFRESH_MS` | `30000` | Background upstream refresh interval for subscribed keys (`0` disables). |
-| `GHOSTLY_RELAY_UPSTREAM_REFRESH_MAX_KEYS_PER_CYCLE` | `2048` | Max due subscribed keys refreshed per `upstreamRefreshMs` cycle (fair per-IP round-robin, bounded by `upstreamConcurrency`). |
+| `GHOSTLY_RELAY_UPSTREAM_REFRESH_MAX_KEYS_PER_CYCLE` | `1024` | Max due subscribed keys refreshed per `upstreamRefreshMs` cycle (fair per-IP round-robin, bounded by `upstreamConcurrency` and subscriber upstream budgets). |
 
 ## Abuse protection notes
 
 - IPv4 addresses are counted individually (including IPv4-mapped IPv6 forms like `::ffff:192.0.2.1`), and IPv6 addresses are grouped by `/64`.
-- Per-IP byte and message budgets are shared across all concurrent connections from the same address, charge both inbound requests/frames and outbound cached responses/snapshots (`GET`, `POST /batch`, WebSocket/SSE initial snapshots), and persist across disconnects/reconnects so reconnect loops or `subscribe`/`unsubscribe` churn cannot exceed the documented byte rate. Every HTTP request and WebSocket frame incurs a minimum 64-byte charge, unchanged snapshot resends on the same connection are suppressed for `snapshotCooldownMs`, and WebSocket `subscribe`/`unsubscribe` control ops are capped by `wsOpsPerMinute`.
+- Per-IP inbound and outbound byte budgets are shared across all concurrent connections from the same address and persist across disconnects/reconnects. Outbound HTTP responses (`GET`, `GET /batch`, `POST /batch`) return `429` past budget; outbound cached snapshots (WebSocket and SSE) pace smoothly on the outbound byte bucket without dropping pending keys or emitting unsolicited errors, unchanged snapshot resends on the same connection are suppressed for `snapshotCooldownMs`, and WebSocket `subscribe` ops are capped by `wsOpsPerMinute` (`unsubscribe` and `ping` always apply immediately). Every HTTP request and WebSocket frame incurs a minimum 64-byte charge.
 - Cache hits (including brief 404 negative-cache hits) cost zero upstream budget; every key that misses the cache or uses `NetworkOnly` charges the caller's per-IP `upstreamFetchesPerMinutePerIp` budget before entering the bounded `upstreamQueueMax` queue, and the circuit breaker is re-checked after taking a concurrency slot.
-- New unseen keys on `PUT /:z32` and `PUT /batch` charge per-IP `newKeysPerMinutePerIp`. The monotonic high-water mark (`seq` + payload SHA-256) holds up to `maxHighWaterEntries` keys; once full of entries younger than `highWaterMinAgeMs` (24 hours by default), new unseen keys are refused (`503` + `Retry-After`) rather than evicting monotonic rollback guards, while updates to already-known keys continue to succeed. In standalone mode, packet records do not expire by `cacheTtlMs` (they stay until LRU eviction at `maxCacheEntries`; evicted records return `404` until republished while their high-water floor still rejects older replays).
-- Background upstream refresh selects up to `upstreamRefreshMaxKeysPerCycle` due subscribed keys per `upstreamRefreshMs` cycle in per-IP fair round-robin order (so one address with 512 subscribed keys cannot starve other addresses) and runs through a bounded `upstreamConcurrency` worker pool.
+- New unseen keys on `PUT /:z32` and `PUT /batch` charge per-IP `newKeysPerMinutePerIp`. Both `cache` (`maxCacheEntries`) and `highWater` (`maxHighWaterEntries`) use Segmented LRU (20% probation for one-shot unseen keys, 80% protected for keys updated to a newer sequence or actively subscribed). Eviction always takes from probation first, so one-shot fresh-key floods cannot evict established records or monotonic rollback floors while honest new keys always succeed without a global capacity lockout. In standalone mode, packet records do not expire by `cacheTtlMs`.
+- Background upstream refresh selects up to `upstreamRefreshMaxKeysPerCycle` (default `1,024`) due subscribed keys per `upstreamRefreshMs` cycle in per-IP fair round-robin order, charges each refresh against an active subscriber IP's `upstreamFetchesPerMinutePerIp` budget (skipping keys whose subscriber IPs have exhausted their budget), and runs through a bounded `upstreamConcurrency` worker pool.
 - When rate tables reach `trackedIps`, idle and under-limit entries are evicted first so newcomers cannot reset an at-limit address.
 - All rate windows, cache TTLs, and circuit-breaker cooldowns read a monotonic clock (`performance.now()`), remaining unaffected by NTP clock steps.

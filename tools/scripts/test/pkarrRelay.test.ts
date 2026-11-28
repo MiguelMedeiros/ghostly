@@ -1030,7 +1030,7 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
     expect((await fetch(`${calmBase}/healthz`)).status).toBe(200);
   }, 30_000);
 
-  it("defends standalone monotonic high-water marks against fresh-key floods across IPs and bounds new keys per IP", async () => {
+  it("defends standalone records and monotonic high-water marks via SLRU without locking out honest new users", async () => {
     const relay = await boot({
       proxies: 1,
       limits: {
@@ -1043,7 +1043,7 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
     });
     const base = `http://127.0.0.1:${relay.port}`;
 
-    // Victim publishes seq T-60s then seq T; replay of T-60s is refused (409).
+    // Victim publishes seq T-60s then seq T (writes = 2 -> promoted to SLRU protected segment); replay of T-60s is 409.
     const victim = createIdentity();
     const nowUs = BigInt(Date.now()) * 1000n;
     const pOld = makePacket(victim, "old-value", nowUs - 60_000_000n);
@@ -1072,10 +1072,8 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
     expect(limited.status).toBe(429);
     expect(Number(limited.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
 
-    // Distributed flood of fresh keys across 6 distinct IPs tries to push 384 unseen keys past maxCacheEntries (50)
-    // and maxHighWaterEntries (200). Once highWater is full of recent entries, further unseen keys are refused (503)
-    // instead of evicting established monotonic floors.
-    let sawCapacityRefusal = false;
+    // Distributed flood of 384 one-shot fresh keys across 6 IPs (past maxCacheEntries 50 AND maxHighWaterEntries 200)
+    // churns only SLRU probation: no global 503 lockout, and established keys stay protected.
     for (let i = 3; i <= 8; i++) {
       const floodPackets = Object.fromEntries(
         Array.from({ length: 64 }, () => {
@@ -1088,41 +1086,35 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
         headers: { "Content-Type": "application/json", "X-Forwarded-For": `198.51.100.${i}` },
         body: JSON.stringify({ packets: floodPackets }),
       });
-      if (res.status === 503) {
-        sawCapacityRefusal = true;
-        expect(Number(res.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
-      } else {
-        expect(res.status).toBe(200);
-        const body = await res.json() as { results: Record<string, { status: string }> };
-        if (Object.values(body.results).some((r) => r.status === "capacity_full")) sawCapacityRefusal = true;
-      }
+      expect(res.status).toBe(200);
     }
-    expect(sawCapacityRefusal).toBe(true);
 
-    // Replay of victim's older T-60s packet MUST STILL be rejected with 409!
+    // Honest brand-new user from a fresh IP MUST still succeed with 204 (never locked out by 503!).
+    const honestNew = makePacket(createIdentity(), "honest-first-publish");
+    expect((await putAs("198.51.100.90", honestNew.key, honestNew.payload)).status).toBe(204);
+
+    // Victim's established standalone record survives AND replay of seq T-60s STILL returns 409!
+    const gotVictim = await fetch(`${base}/${victim.pubKeyZ32}`, { headers: { "X-Forwarded-For": "198.51.100.1" } });
+    expect(gotVictim.status).toBe(200);
+    expect(parseRelayPayload(victim.pubKeyZ32, Buffer.from(await gotVictim.arrayBuffer())).records[0].value).toBe("current-value");
     expect((await putAs("198.51.100.99", victim.pubKeyZ32, pOld.payload)).status).toBe(409);
 
-    // Updates to already-known keys in highWater still succeed even while unseen keys are refused.
+    // Victim's newer update continues to succeed.
     const pNewer = makePacket(victim, "newer-value", nowUs + 5_000_000n);
     expect((await putAs("198.51.100.1", victim.pubKeyZ32, pNewer.payload)).status).toBe(204);
-    const got = await fetch(`${base}/${victim.pubKeyZ32}`, { headers: { "X-Forwarded-For": "198.51.100.1" } });
-    expect(got.status).toBe(200);
-    expect(parseRelayPayload(victim.pubKeyZ32, Buffer.from(await got.arrayBuffer())).records[0].value).toBe("newer-value");
   }, 30_000);
 
-  it("charges outbound snapshots and batch GET responses to the per-IP byte budget and stops subscribe/unsubscribe churn", async () => {
+  it("paces full 256-record snapshots on DEFAULT_LIMITS without drops, bounds churn egress, and never blocks unsubscribe", async () => {
     const relay = await boot({
       proxies: 1,
       limits: {
-        bytesPerSecondPerIp: 128 * 1024,
-        burstBytesPerIp: 256 * 1024,
-        newKeysPerMinutePerIp: 512,
-        wsOpsPerMinute: 12,
+        // Default per-IP byte budget (128 KiB/s, 256 KiB burst), tight wsOpsPerMinute to test subscribe-only cap.
+        wsOpsPerMinute: 4,
       },
     });
     const base = `http://127.0.0.1:${relay.port}`;
 
-    // Seed 256 large (~930 B) records from separate seeder IPs so the attacker IP starts with a fresh 256 KiB burst.
+    // Seed 256 large (~930 B) records from separate seeder IPs so client IPs start with a fresh DEFAULT_LIMITS bucket.
     const packets = Array.from({ length: 256 }, () => makePacket(createIdentity(), LARGE_RECORD_VALUE));
     for (let i = 0; i < packets.length; i += 64) {
       const slice = packets.slice(i, i + 64);
@@ -1135,38 +1127,68 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
     }
     const keys = packets.map((p) => p.key);
 
-    // One WebSocket from attacker IP churns subscribe(256) + unsubscribe(256) every 150 ms for ~1.5 s.
-    const attackerIp = "198.51.100.50";
-    const ws = new WebSocket(`ws://127.0.0.1:${relay.port}/subscribe`, { headers: { "X-Forwarded-For": attackerIp } });
-    closers.push(async () => ws.close());
+    // Part A: Normal client subscribing to all 256 large records in 4 batches of 64 on DEFAULT_LIMITS receives ALL 256
+    // updates paced smoothly on the outbound byte bucket with zero dropped keys and zero unsolicited error frames.
+    const normalIp = "198.51.100.40";
+    const normalWs = new WebSocket(`ws://127.0.0.1:${relay.port}/subscribe`, { headers: { "X-Forwarded-For": normalIp } });
+    closers.push(async () => normalWs.close());
+    const normalReceived = new Map<string, string>();
+    const normalErrors: unknown[] = [];
+    let normalSubscribedCount = 0;
+    normalWs.on("message", (data) => {
+      const msg = JSON.parse(data.toString("utf8")) as { op?: string; key?: string; seq?: string };
+      if (msg.op === "subscribed") normalSubscribedCount++;
+      else if (msg.op === "update" && msg.key && msg.seq) normalReceived.set(msg.key, msg.seq);
+      else if (msg.op === "error") normalErrors.push(msg);
+    });
+    await new Promise<void>((res, rej) => { normalWs.once("open", () => res()); normalWs.once("error", rej); });
+
+    for (let i = 0; i < 256; i += 64) {
+      normalWs.send(JSON.stringify({ op: "subscribe", keys: keys.slice(i, i + 64) }));
+    }
+    await waitFor(() => normalSubscribedCount === 4 && normalReceived.size === 256, 8_000, "all 256 paced snapshots");
+    expect(normalErrors).toEqual([]);
+    expect(normalReceived.size).toBe(256);
+
+    // Part B: Subscribe/unsubscribe churn stays strictly within the per-IP outbound byte budget, subscribe spam hits
+    // wsOpsPerMinute, AND unsubscribe STILL succeeds even after wsOpsPerMinute is exhausted!
+    const churnIp = "198.51.100.50";
+    const churnWs = new WebSocket(`ws://127.0.0.1:${relay.port}/subscribe`, { headers: { "X-Forwarded-For": churnIp } });
+    closers.push(async () => churnWs.close());
     let receivedUpdateBytes = 0;
     let sawRateLimited = false;
-    ws.on("message", (data) => {
+    let lastUnsubCount = -1;
+    churnWs.on("message", (data) => {
       const text = data.toString("utf8");
-      const msg = JSON.parse(text) as { op?: string; code?: string };
+      const msg = JSON.parse(text) as { op?: string; code?: string; count?: number };
       if (msg.op === "update") receivedUpdateBytes += Buffer.byteLength(text, "utf8");
       if (msg.op === "error" && msg.code === "rate_limited") sawRateLimited = true;
+      if (msg.op === "unsubscribed" && typeof msg.count === "number") lastUnsubCount = msg.count;
     });
-    await new Promise<void>((res, rej) => { ws.once("open", () => res()); ws.once("error", rej); });
+    await new Promise<void>((res, rej) => { churnWs.once("open", () => res()); churnWs.once("error", rej); });
 
     const started = performance.now();
-    for (let round = 0; round < 8; round++) {
-      if (ws.readyState !== WebSocket.OPEN) break;
-      ws.send(JSON.stringify({ op: "subscribe", keys }));
-      await new Promise((r) => setTimeout(r, 100));
-      if (ws.readyState !== WebSocket.OPEN) break;
-      ws.send(JSON.stringify({ op: "unsubscribe", keys }));
-      await new Promise((r) => setTimeout(r, 100));
+    // 5 subscribe calls exceed wsOpsPerMinute (4); 5th subscribe gets rate_limited.
+    for (let round = 0; round < 5; round++) {
+      churnWs.send(JSON.stringify({ op: "subscribe", keys }));
+      await new Promise((r) => setTimeout(r, 80));
+      if (round < 4) {
+        churnWs.send(JSON.stringify({ op: "unsubscribe", keys }));
+        await new Promise((r) => setTimeout(r, 80));
+      }
     }
-    await new Promise((r) => setTimeout(r, 150));
+    await waitFor(() => sawRateLimited, 2_000, "subscribe rate_limited");
     const elapsedSec = (performance.now() - started) / 1000;
-
-    // Outbound snapshot bytes must stay within burstBytesPerIp + bytesPerSecondPerIp * elapsed (plus small slack).
     const maxAllowedBytes = 256 * 1024 + 128 * 1024 * Math.ceil(elapsedSec + 0.5);
     expect(receivedUpdateBytes).toBeLessThanOrEqual(maxAllowedBytes);
-    expect(sawRateLimited).toBe(true);
 
-    // Outbound POST /batch responses also charge the per-IP byte budget.
+    // Unsubscribe MUST still work immediately after wsOpsPerMinute is exhausted by subscribe spam (no leaked keys!).
+    lastUnsubCount = -1;
+    churnWs.send(JSON.stringify({ op: "unsubscribe", keys }));
+    await waitFor(() => lastUnsubCount === 0, 2_000, "unsubscribe succeeds despite exhausted subscribe op limit");
+    expect(lastUnsubCount).toBe(0);
+
+    // Part C: Outbound POST /batch responses also charge the per-IP outbound byte budget.
     const batchIp = "198.51.100.51";
     const batch64Keys = keys.slice(0, 64);
     const statuses: number[] = [];
@@ -1178,12 +1200,11 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
       });
       statuses.push(r.status);
     }
-    // 64 large records ~86 KB per response: 256 KiB burst allows ~2-3 responses, then 429 kicks in.
     expect(statuses).toContain(200);
     expect(statuses).toContain(429);
   }, 30_000);
 
-  it("refreshes all 640 subscribed keys within one upstreamRefreshMs cycle and schedules fairly across subscriber IPs", async () => {
+  it("refreshes all 640 subscribed keys in one cycle, schedules fairly across IPs, and charges subscriber upstream budget", async () => {
     // Part A: One's 640-key probe over 4 WebSockets with upstreamRefreshMs: 500.
     const fetchedKeys = new Map<string, number>();
     const upstream = await startMockUpstream((req, res) => {
@@ -1200,7 +1221,8 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
       limits: {
         upstreamRefreshMs: 500,
         upstreamConcurrency: 8,
-        upstreamRefreshMaxKeysPerCycle: 2048,
+        upstreamRefreshMaxKeysPerCycle: 1024,
+        upstreamFetchesPerMinutePerIp: 256,
         maxKeysPerConnection: 256,
         maxKeysPerIp: 512,
         bytesPerSecondPerIp: 64 * 1024 * 1024,
@@ -1208,10 +1230,10 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
       },
     });
 
-    // 4 WebSockets across 2 IPs subscribing to 160 keys each = 640 unique keys.
+    // 4 WebSockets across 4 IPs subscribing to 160 keys each = 640 unique keys.
     const allKeys = Array.from({ length: 640 }, () => createIdentity().pubKeyZ32);
     for (let w = 0; w < 4; w++) {
-      const ip = w < 2 ? "198.51.100.60" : "198.51.100.61";
+      const ip = `198.51.100.${60 + w}`;
       const client = await openWs(`ws://127.0.0.1:${relay.port}/subscribe`, { "X-Forwarded-For": ip });
       closers.push(async () => client.ws.close());
       client.ws.send(JSON.stringify({ op: "subscribe", keys: allKeys.slice(w * 160, (w + 1) * 160), initial: false }));
@@ -1258,6 +1280,31 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
     // Even with cycle cap 16 and heavy IP holding 128 keys, all 4 light IP keys refresh in the very first cycle!
     await waitFor(() => lightKeys.every((k) => fairFetched.has(k)), 1_500, "all 4 light-IP keys refreshed fairly");
     for (const k of lightKeys) expect(fairFetched.has(k)).toBe(true);
+
+    // Part C: Background refresh charges each subscriber IP's upstreamFetchesPerMinutePerIp budget.
+    let budgetedHits = 0;
+    const budgetUpstream = await startMockUpstream((_req, res) => {
+      budgetedHits++;
+      res.writeHead(404);
+      res.end();
+    });
+    closers.push(() => budgetUpstream.close());
+    const budgetRelay = await boot({
+      upstreams: [budgetUpstream.url],
+      proxies: 1,
+      limits: {
+        upstreamRefreshMs: 120,
+        upstreamConcurrency: 4,
+        upstreamFetchesPerMinutePerIp: 4,
+      },
+    });
+    const budgetKeys = Array.from({ length: 20 }, () => createIdentity().pubKeyZ32);
+    const budgetWs = await openWs(`ws://127.0.0.1:${budgetRelay.port}/subscribe`, { "X-Forwarded-For": "198.51.100.80" });
+    closers.push(async () => budgetWs.ws.close());
+    budgetWs.ws.send(JSON.stringify({ op: "subscribe", keys: budgetKeys, initial: false }));
+    expect(await budgetWs.nextMessage()).toMatchObject({ op: "subscribed", count: 20 });
+    await new Promise((r) => setTimeout(r, 400));
+    expect(budgetedHits).toBe(4);
   }, 30_000);
 
   it("parses settings, flags typos, formats listenProblem, and shuts down server.mjs cleanly on SIGTERM", async () => {
