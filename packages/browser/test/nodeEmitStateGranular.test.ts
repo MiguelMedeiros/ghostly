@@ -442,6 +442,41 @@ describe("granular EngineState invalidation", () => {
     expectAllRebuilt();
   });
 
+  it("startEdge invalidates an edge view cached while db.putLink was still in flight", async () => {
+    const { node, mesh1 } = await seedMixedWorld();
+
+    let releasePut!: () => void;
+    const realPutLink = db.putLink.bind(db);
+    const putSpy = vi.spyOn(db, "putLink").mockImplementation(async (stored) => {
+      await new Promise<void>((resolve) => {
+        releasePut = resolve;
+      });
+      return realPutLink(stored);
+    });
+
+    const newPeer = createIdentity().pubKeyZ32;
+    const opening = (node as unknown as { openEdge(state: { id: string; seedB64: string }, peer: string): Promise<string> }).openEdge(mesh1, newPeer);
+
+    // Wait until openEdge has inserted the unstarted LiveLink (`link === null`) and paused at `db.putLink`
+    await vi.waitFor(() => expect(releasePut).toBeTypeOf("function"));
+
+    // A state push mid-write caches the edge's view with `availableTransports: undefined` (`link === null`)
+    const midWrite = flushScheduled(node);
+    const unstartedEdge = midWrite.edges.find((e) => e.peerParticipationKey === newPeer);
+    expect(unstartedEdge?.availableTransports).toBeUndefined();
+
+    // Finish `db.putLink` so `openEdge` calls `startEdge`, then run a metadata-only update
+    releasePut();
+    const edgeId = await opening;
+    putSpy.mockRestore();
+
+    await node.setOwnStatus({ status: { text: "Online", emoji: "✅" } });
+    const afterStart = flushScheduled(node);
+    const startedEdge = afterStart.edges.find((e) => e.id === edgeId);
+    expect(startedEdge?.availableTransports).toEqual(["webrtc/1"]);
+    expect(afterStart).toEqual(node.getState());
+  });
+
   it("scales sub-millisecond at 500 1:1 chats + 50 mesh groups + 4x256-member communities", async () => {
     const CHAT_COUNT = 500;
     const MESH_GROUP_COUNT = 50;

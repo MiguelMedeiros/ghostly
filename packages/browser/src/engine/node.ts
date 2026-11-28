@@ -2630,8 +2630,10 @@ export class GhostlyNode implements EngineImplementation {
     const newest = messages[messages.length - 1]?.timestamp ?? 0;
     // A chat left unstarted at start keeps its live link: what this run did with it since stays.
     const left = this.links.get(stored.id);
-    if (left) Object.assign(left, { stored, lastMessageAt: Math.max(left.lastMessageAt, newest), files });
-    else this.links.set(stored.id, newLiveLink(stored, newest, files));
+    if (left) {
+      Object.assign(left, { stored, lastMessageAt: Math.max(left.lastMessageAt, newest), files });
+      this.changedChats?.add(stored.id);
+    } else this.links.set(stored.id, newLiveLink(stored, newest, files));
     // What waits for the live link is known from this read: a session that opens reads no history for it (`sendWaiting`).
     this.links.get(stored.id)!.waitingSends = Promise.resolve(new Set(messages.filter(waitsForLive).map(m => m.id)));
     // So are the cards due to go again: a session that opens reads no history for them when there are none.
@@ -9265,6 +9267,7 @@ export class GhostlyNode implements EngineImplementation {
     const live = this.links.get(linkId);
     if (!live?.stored.group) return;
     this.links.delete(linkId);
+    if (!live.stored.groupEntry) this.changedGroups.add(live.stored.group);
     this.edgeRtcOff.delete(linkId);
     this.edgeRtcRetried.delete(linkId);
     this.groupWakeReceived.delete(linkId);
@@ -9473,7 +9476,7 @@ export class GhostlyNode implements EngineImplementation {
           if (this.chosenByPeer(live)) this.anchorPassedOver.delete(linkId);
           if (this.keepsGroupNative(live.stored)) void this.ensureNativeEndpoints(linkId);
           // It has WebRTC (again): this link waits for no native slot any more.
-          else this.groupNativeWaiting.delete(linkId);
+          else if (this.groupNativeWaiting.delete(linkId)) this.chatChanged(linkId);
         },
         // The member's app publishes no `_tr` (any more): what an earlier packet said is not kept for the next start,
         // or an app that said it had no WebRTC once (its attempt failed, `edgeWithoutRtc` there) would stay so here.
@@ -9547,6 +9550,7 @@ export class GhostlyNode implements EngineImplementation {
     });
     traceJoin(group, "link.start", { role });
     live.link.start();
+    if (!entry) this.chatChanged(linkId);
     if (native) void this.ensureNativeEndpoints(linkId);
   }
 
@@ -9639,7 +9643,10 @@ export class GhostlyNode implements EngineImplementation {
     live.link = null;
     // No goodbye: the edge is back in a moment, and the member must not take this for a leave.
     await link.stop(false).catch(() => {});
-    if (this.links.get(linkId) !== live || live.link || this.shuttingDown || !this.networkOn) return;
+    if (this.links.get(linkId) !== live || live.link || this.shuttingDown || !this.networkOn) {
+      if (this.links.get(linkId) === live && !live.stored.groupEntry && !this.shuttingDown) this.chatChanged(linkId);
+      return;
+    }
     this.startEdge(linkId);
     // An entry session's other side is there now: its packet, with the transports it starts for this one, is looked for fast.
     if (live.stored.groupEntry) this.links.get(linkId)?.link?.expectPeer();
