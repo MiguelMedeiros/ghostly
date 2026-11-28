@@ -1008,10 +1008,11 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
    * review that started on that head since (its comments, read again too). `out`: closed, pushed to, moved to another
    * base, or out of the line. GitHub merges into the base it has when asked (the merge's `sha` guards only the head), and
    * the run read its events, where a move shows (`baseChangedAfterQueue`), before it: moved since, it lands no more here.
+   * `heads`: the heads a `Review:` comment may name for it (`reviewedHeads`), `sha` alone by default.
    */
-  const readAgain = async (n, sha) => {
+  const readAgain = async (n, sha, heads = sha) => {
     const read = await gh.pull(n);
-    if (read.open && read.sha === sha && !onHold(read)) read.review = reviewHold(await gh.comments(n), read.sha, now, read.labels.includes(LABEL.priority));
+    if (read.open && read.sha === sha && !onHold(read)) read.review = reviewHold(await gh.comments(n), heads, now, read.labels.includes(LABEL.priority));
     read.out = !read.open || read.sha !== sha || read.base !== base || !(inLine(read.labels) || also.includes(n));
     return read;
   };
@@ -1550,7 +1551,7 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
    * its place and its mark, as `flyAlone` leaves a held one; out of the line, the next run reads it again.
    */
   const landAlone = async (p) => {
-    const read = await readAgain(p.number, p.sha);
+    const read = await readAgain(p.number, p.sha, reviewedHeads(p));
     if (read.out || isHeld(read) || read.draft) {
       if (read.out) gone.add(p.number);
       else Object.assign(p, { labels: read.labels, review: read.review, draft: read.draft });

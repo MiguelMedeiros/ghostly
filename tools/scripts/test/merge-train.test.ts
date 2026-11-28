@@ -4135,6 +4135,25 @@ describe("a pull request on hold (queue:hold)", () => {
     expect(repo.comments.get(11)!.filter((c) => c.user?.login === "train").at(-1)!.body).toMatch(/Waiting: a reviewer asked for changes on its head at 10:00 UTC/);
   });
 
+  it("never merges a lone one in flight with changes needed on its queued (reviewed) head posted right before it lands", async () => {
+    const repo = fakeRepo();
+    repo.add(11, { behind: true });
+    await repo.run();
+    repo.settle();
+    expect(repo.pulls.get(11)!.sha).not.toBe("h11"); // its head is the train's rebase; its mark keeps h11
+    // Posted after the run read the line and decided to land it: only the read right before the merge sees it.
+    const pull = repo.gh.pull;
+    repo.gh.pull = async (n) => {
+      repo.gh.pull = pull;
+      repo.comments.get(11)!.push({ id: 8000, body: "Review: changes needed (head h11)", user: { login: "MiguelMedeiros" }, created_at: "2026-10-09T10:00:00Z", author_association: "OWNER" });
+      return pull(n);
+    };
+    const r = await repo.run();
+    expect(repo.merges).toEqual([]);
+    expect(r.merged).toEqual([]);
+    expect(r.log).toContain("#11 changed or left the line since this run read it, so it does not land alone.");
+  });
+
   it("does not cancel a held one's own full CI while it waits behind the base", async () => {
     const repo = fakeRepo();
     for (const n of [11, 12]) repo.add(n);
