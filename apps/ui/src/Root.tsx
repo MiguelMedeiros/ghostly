@@ -43,6 +43,7 @@ import { watchAppInSight } from "./lib/appInSight";
 import { guardContextMenu } from "./lib/contextMenu";
 import { linkInAddress } from "./lib/otherTabLink";
 import { isDesktopApp } from "./lib/externalLink";
+import { assertPlatformHostRegistered } from "./lib/platformHost";
 import "./index.css";
 
 // The pages of the menu, each loaded the first time it is opened (components/MenuPage.tsx).
@@ -460,8 +461,9 @@ export function AppRouter({ children }: { children: ReactNode }) {
   return <HashRouter useTransitions={false}>{children}</HashRouter>;
 }
 
-/** The whole Ghostly UI. Desktop and Browser both render this; only the platform modules differ. */
+/** The whole Ghostly UI. Every client registers its `UiPlatformAdapter` before mounting `Root`. */
 export function Root() {
+  assertPlatformHostRegistered();
   // A device code opened as a link leaves the address before the router, or anything else, reads it (WISP 06).
   useState(takeDeviceLinkFromAddress);
   // The loops rest while the window is hidden or behind others (index.css `:root[data-away]`).

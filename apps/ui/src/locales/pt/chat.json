@@ -40,10 +40,7 @@
     "continued": "Você convidou seu contato para uma nova conversa.",
     "hint": "Esta conversa foi criada com um código do Ghostly 0.4. Texto e chamadas continuam funcionando nos dois sentidos; uma nova conversa acrescenta arquivos, pagamentos e mensagens guardadas.",
     "label": "Conversa de compatibilidade · Ghostly antigo",
-    "open": "Abrir a nova conversa",
-    "overLimit": "Não foi possível publicar a mensagem: limite da DHT excedido.",
-    "sendFailed": "Falha ao enviar a mensagem. Verifique sua conexão.",
-    "tooLarge": "Longa demais para a DHT ({{bytes}} de {{max}} bytes). Encurte ou envie um link."
+    "open": "Abrir a nova conversa"
   },
   "connecting": "conectando",
   "createdHere": "Você criou esta conversa",

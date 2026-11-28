@@ -1,5 +1,7 @@
 import { setBrowserHost, type BrowserHost } from "@ghostly/browser/host";
+import { browserPlatformHost } from "@ghostly/browser/platform/adapter";
 import { engine } from "@ghostly/browser/platform/engine";
+import { registerPlatformHost } from "../lib/platformHost";
 import type { AttachMark, ClientMessage, EngineApi, EngineEvent, EngineMethod, RpcRequest, RpcResponse } from "@ghostly/browser/shared/rpc";
 import type { EngineState, GroupView, LinkView, NetworkWalletsView, PaymentView, StoredMessage, WalletOffer, WalletView } from "@ghostly/browser/shared/types";
 import { WALLET_TYPES } from "@ghostly/browser/shared/types";
@@ -287,6 +289,7 @@ export const fakeEngine = new FakeEngine();
 
 /** Called once per test file by the setup: the UI's engine connects to the fake before anything renders. */
 export async function installFakeEngine(): Promise<void> {
+  registerPlatformHost(browserPlatformHost);
   setBrowserHost(fakeEngine);
   await engine.connect();
 }

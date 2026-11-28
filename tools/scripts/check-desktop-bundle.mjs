@@ -2,49 +2,27 @@
 /**
  * The Desktop build really does carry its Desktop wiring.
  *
- * `vite.config.ts` applies `ghostlyPlatformModules()` to the Desktop build too,
- * so every module the plugin lists is replaced by a browser stand-in in the app
- * that ships — silently, with nothing at build time to say so. That is how the
- * Desktop updater once shipped dead: a Desktop-only module in `apps/ui/src/lib/` was on
- * the list, Desktop got the stand-in, and only a grep through `apps/ui/dist/` found it.
+ * Every client now injects its `UiPlatformAdapter` explicitly at bootstrap via
+ * `registerPlatformHost()` in `apps/ui/src/lib/platformHost.ts` rather than
+ * swapping `apps/ui/src/` modules silently in Vite's `resolveId`.
  *
- * Two things are checked, both read from the source rather than kept by hand:
+ * Four invariants are verified against source and `apps/ui/dist/`:
  *
- *  1. What Desktop's own modules ask of Rust is still in `apps/ui/dist/`. `apps/ui/src/main.tsx`
- *     and `apps/ui/src/desktop/` are never swapped, so anything they invoke has to be
- *     in the built app.
- *  2. Every module on the swap list is one someone decided Desktop can live
- *     without. Adding a module to `PLATFORM_MODULES` fails here until its
- *     reason is written down below — which is the moment to notice that
- *     Desktop needed the real one.
- *  3. The swap happened: what a swapped module asks of Rust is not in the built
- *     app. A build on Windows once swapped nothing (the plugin's paths had `\`,
- *     Vite's ids `/`), and the Windows app chatted through the old Pkarr loop
- *     its paired contacts never read (ghostly#1864). The Windows jobs run this too.
+ *  1. `packages/browser/vite-plugin.ts` performs zero silent `apps/ui/src/`
+ *     file swaps (`PLATFORM_MODULES` stays retired).
+ *  2. `apps/ui/src/main.tsx` explicitly registers `desktopPlatformHost` via
+ *     `registerPlatformHost(...)`.
+ *  3. Every Rust invocation or custom protocol referenced by `apps/ui/src/main.tsx`
+ *     and `apps/ui/src/desktop/` survived into `apps/ui/dist/`.
+ *  4. Retired page-chat Rust commands (`publish_messages`, `resolve_messages`,
+ *     `encrypt_text`, `decrypt_text`, `create_keypair`) do not ship in the UI
+ *     bundle, and the `PlatformHost` runtime boot guard is present.
  *
  *   npm run build && npm run check:desktop-bundle
- *
- * This is a build assertion, not a test: `e2e/desktop/` drives the real app.
- * It is here because it costs nothing and runs everywhere, macOS included,
- * where that test cannot.
  */
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-
-/**
- * Why Desktop is content with the browser stand-in for each swapped module.
- * A module that Desktop actually needs does not belong here: it belongs with
- * its host in `apps/ui/src/desktop/`, reached through `BrowserHost`.
- */
-const SWAPPED_ON_PURPOSE = {
-  "lib/pkarr.ts": "Desktop runs the shared peer, which reaches Pkarr through apps/ui/src/desktop/host.ts instead.",
-  "lib/crypto.ts": "Desktop runs the shared peer: the same WebCrypto as the browsers, not the Rust commands.",
-  "lib/platform.ts": "The services platform is the browser one on Desktop too, backed by the Desktop host.",
-  "lib/updates.ts": "Declarations only; Desktop's updater is apps/ui/src/desktop/updates.ts, reached through BrowserHost.",
-  "hooks/useChat.ts": "Chat belongs to the shared peer on every client, Desktop included.",
-  "hooks/useBackgroundPoller.ts": "The shared peer polls for itself; Desktop has nothing to add.",
-};
 
 /**
  * Desktop modules whose calls into Rust only a build with a flag on carries: without it the module's code is dead and
@@ -54,6 +32,21 @@ const SWAPPED_ON_PURPOSE = {
 const BEHIND_A_BUILD_FLAG = {
   "apps/ui/src/desktop/translate.ts": "VITE_TRANSLATE",
 };
+
+/**
+ * Retired Tauri page-chat invocations from before Desktop moved onto the shared
+ * peer and explicit `PlatformHost` dependency injection.
+ */
+const RETIRED_PAGE_INVOCATIONS = [
+  "create_keypair",
+  "publish_messages",
+  "resolve_messages",
+  "generate_enc_key",
+  "encrypt_text",
+  "decrypt_text",
+];
+
+const BOOT_GUARD_MARK = "No platform host registered: call registerPlatformHost() before mounting the UI";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const problems = [];
@@ -68,23 +61,17 @@ function walk(dir) {
   return found;
 }
 
-// 1. Every module the plugin swaps is one someone signed off on.
+// 1. No silent Vite file-swapping of `apps/ui/src/` modules, and explicit DI in `apps/ui/src/main.tsx`.
 const plugin = readFileSync(join(root, "packages/browser/vite-plugin.ts"), "utf8");
-const swapped = [...plugin.slice(plugin.indexOf("PLATFORM_MODULES")).matchAll(/\bdesktop\("([^"]+)"\)/g)].map(([, path]) => path);
-if (swapped.length === 0) {
-  problems.push("Could not read PLATFORM_MODULES from packages/browser/vite-plugin.ts — has it moved?");
-}
-for (const path of swapped) {
-  if (path in SWAPPED_ON_PURPOSE) continue;
+if (/\bPLATFORM_MODULES\b|apps\/ui\/src/.test(plugin)) {
   problems.push(
-    `apps/ui/src/${path} is swapped for a browser stand-in, on Desktop as well.\n` +
-      `      The Desktop app will run the stand-in, not this module. If that is fine, say why in\n` +
-      `      SWAPPED_ON_PURPOSE in ${relative(root, fileURLToPath(import.meta.url))}. If it is not,\n` +
-      "      the module belongs with its host in apps/ui/src/desktop/, reached through BrowserHost.",
+    "packages/browser/vite-plugin.ts still references PLATFORM_MODULES or apps/ui/src/. " +
+      "Wire UI platform capabilities explicitly through registerPlatformHost() in apps/ui/src/lib/platformHost.ts instead.",
   );
 }
-for (const path of Object.keys(SWAPPED_ON_PURPOSE)) {
-  if (!swapped.includes(path)) problems.push(`apps/ui/src/${path} is no longer swapped — drop it from SWAPPED_ON_PURPOSE.`);
+const mainSource = readFileSync(join(root, "apps/ui/src/main.tsx"), "utf8");
+if (!/\bregisterPlatformHost\s*\(\s*desktopPlatformHost\s*\)/.test(mainSource)) {
+  problems.push("apps/ui/src/main.tsx does not call registerPlatformHost(desktopPlatformHost).");
 }
 
 // 2. What Desktop's own modules ask of Rust survived into the built app.
@@ -92,11 +79,10 @@ const own = [join(root, "apps/ui/src/main.tsx"), ...walk(join(root, "apps/ui/src
 const wanted = new Map();
 const flagged = new Set();
 for (const [path, flag] of Object.entries(BEHIND_A_BUILD_FLAG)) {
-  if (!existsSync(join(root, path))) problems.push(`${path} is gone — drop it from BEHIND_A_BUILD_FLAG.`);
+  if (!existsSync(join(root, path))) problems.push(`${path} is gone - drop it from BEHIND_A_BUILD_FLAG.`);
   else if (process.env[flag] !== "1") flagged.add(join(root, path));
 }
 for (const path of own) {
-  // Still read for check 3: its calls are Desktop's, never a swapped module's.
   const source = readFileSync(path, "utf8");
   if (flagged.has(path)) {
     for (const [, needle] of source.matchAll(/\binvoke\s*(?:<[\s\S]*?>)?\s*\(\s*"([^"]+)"/g)) wanted.set(needle, null);
@@ -108,7 +94,7 @@ for (const path of own) {
   ];
   for (const [, needle] of found) wanted.set(needle, relative(root, path));
 }
-if (wanted.size === 0) problems.push("Found nothing Desktop asks of Rust — has this check gone stale?");
+if (wanted.size === 0) problems.push("Found nothing Desktop asks of Rust - has this check gone stale?");
 
 const dist = join(root, "apps/ui/dist");
 const bundle = existsSync(dist)
@@ -124,20 +110,14 @@ if (bundle.length === 0) {
     if (source === null) continue; // behind a build flag that is off
     if (!bundle.includes(needle)) problems.push(`${JSON.stringify(needle)}, from ${source}, is not in the built app.`);
   }
-  // 3. The stand-ins are what shipped: a swapped module's own calls into Rust are not in the built app. One name alone
-  // may be another library's word (a Nostr signer's "get_public_key"); two of a module's are the module.
-  let replaced = 0;
-  for (const path of swapped) {
-    const source = readFileSync(join(root, "apps/ui/src", path), "utf8");
-    const calls = [...source.matchAll(/\binvoke\s*(?:<[\s\S]*?>)?\s*\(\s*"([^"]+)"/g)].map(([, needle]) => needle).filter((needle) => !wanted.has(needle));
-    replaced += calls.length;
-    // As a string of its own: the minifier may write it with backquotes.
-    const shipped = [...new Set(calls)].filter((needle) => new RegExp(`["'\`]${needle}["'\`]`).test(bundle));
-    if (shipped.length >= 2) {
-      problems.push(`apps/ui/src/${path} was not swapped: its ${shipped.map((n) => JSON.stringify(n)).join(", ")} are in the built app (see ghostlyPlatformModules).`);
-    }
+  // 3. Retired page-chat Rust commands stay out of the UI bundle, and the runtime boot guard is present.
+  const shippedRetired = RETIRED_PAGE_INVOCATIONS.filter((needle) => !wanted.has(needle) && new RegExp(`["'\`]${needle}["'\`]`).test(bundle));
+  if (shippedRetired.length > 0) {
+    problems.push(`Retired page-chat Rust commands shipped in apps/ui/dist/: ${shippedRetired.map((n) => JSON.stringify(n)).join(", ")}.`);
   }
-  if (replaced === 0) problems.push("No swapped module calls into Rust — check 3 has gone stale; find another mark of the swap.");
+  if (!bundle.includes(BOOT_GUARD_MARK)) {
+    problems.push("PlatformHost runtime boot guard is missing from apps/ui/dist/.");
+  }
 }
 
 if (problems.length > 0) {
@@ -147,4 +127,4 @@ if (problems.length > 0) {
   process.exit(1);
 }
 
-console.log(`Desktop build carries its own wiring (${wanted.size} invocations, ${swapped.length} swapped modules accounted for).`);
+console.log(`Desktop build carries its own wiring (${wanted.size} invocations, explicit PlatformHost DI verified).`);

@@ -6,8 +6,8 @@ and the platform layer the shared UI (`apps/ui/src/`) is built with.
 
 - `src/host.ts`: the small contract a host implements (web app, extension, Desktop). The headless CLI
   ([packages/cli](../cli/README.md)) runs the same engine on Node, with no UI.
-- `src/platform/` and `vite-plugin.ts`: `ghostlyPlatformModules()` swaps the UI's platform modules for
-  ones backed by this peer; `GHOSTLY_PLUGINS` compiles SDK adapter plugins in.
+- `src/platform/` and `vite-plugin.ts`: `src/platform/adapter.ts` implements `UiPlatformAdapter`
+  for `registerPlatformHost()` in `apps/ui/src/lib/platformHost.ts`; `GHOSTLY_PLUGINS` compiles SDK adapter plugins in.
 - Providers and their contract: [PROVIDERS.md](src/engine/paymentAdapters/PROVIDERS.md).
 
 ```bash

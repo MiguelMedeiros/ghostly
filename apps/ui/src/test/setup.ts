@@ -6,6 +6,7 @@ import { resetUnseenSats } from "../hooks/useUnseenSats";
 import { forgetPictures } from "../lib/pictureReads";
 import { forgetVoicePlayed } from "../lib/voicePlayback";
 import { forgetKeptEdits } from "../lib/keptEdits";
+import { registerPlatformHost } from "../lib/platformHost";
 import { fakeEngine, installFakeEngine } from "./fakeEngine";
 import type { Language } from "../lib/settings";
 import { loadLocale } from "../locales";
@@ -25,6 +26,9 @@ vi.mock("@ghostly/browser/platform/sync", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@ghostly/browser/platform/sync")>()),
   startSessionSync: () => {},
 }));
+
+const { browserPlatformHost } = await import("@ghostly/browser/platform/adapter");
+registerPlatformHost(browserPlatformHost);
 
 beforeAll(installFakeEngine);
 
