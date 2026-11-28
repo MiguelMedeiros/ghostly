@@ -75,7 +75,11 @@ if (!/\bregisterPlatformHost\s*\(\s*desktopPlatformHost\s*\)/.test(mainSource)) 
 }
 
 // 2. What Desktop's own modules ask of Rust survived into the built app.
-const own = [join(root, "apps/ui/src/main.tsx"), ...walk(join(root, "apps/ui/src/desktop"))].filter((path) => /\.tsx?$/.test(path));
+const own = [
+  join(root, "apps/ui/src/main.tsx"),
+  join(root, "packages/browser/src/platform/desktopSqliteStorage.ts"),
+  ...walk(join(root, "apps/ui/src/desktop")),
+].filter((path) => /\.tsx?$/.test(path));
 const wanted = new Map();
 const flagged = new Set();
 for (const [path, flag] of Object.entries(BEHIND_A_BUILD_FLAG)) {
@@ -118,6 +122,21 @@ if (bundle.length === 0) {
   if (!bundle.includes(BOOT_GUARD_MARK)) {
     problems.push("PlatformHost runtime boot guard is missing from apps/ui/dist/.");
   }
+}
+
+// 4. Desktop SQLite message-store commands are granted exclusively to the `main` window and never to `app-*` windows.
+const defaultCap = JSON.parse(readFileSync(join(root, "apps/desktop/capabilities/default.json"), "utf8"));
+const appCap = JSON.parse(readFileSync(join(root, "apps/desktop/capabilities/app.json"), "utf8"));
+if (JSON.stringify(defaultCap.windows) !== JSON.stringify(["main"])) {
+  problems.push("apps/desktop/capabilities/default.json must stay scoped to windows: [\"main\"].");
+}
+const defaultPerms = new Set(defaultCap.permissions ?? []);
+const appPerms = new Set(appCap.permissions ?? []);
+for (const cmd of wanted.keys()) {
+  if (!cmd.startsWith("message_store_")) continue;
+  const perm = `allow-${cmd.replaceAll("_", "-")}`;
+  if (!defaultPerms.has(perm)) problems.push(`${perm} is missing from apps/desktop/capabilities/default.json.`);
+  if (appPerms.has(perm)) problems.push(`${perm} must never be granted in apps/desktop/capabilities/app.json.`);
 }
 
 if (problems.length > 0) {

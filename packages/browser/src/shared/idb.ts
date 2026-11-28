@@ -376,7 +376,20 @@ export const WALLET_SETTINGS_FIELDS = ["mints", "mintsInitialized", "walletSetup
  * `database`: another peer database of the profile than the one this page runs on (a fork a handoff kept), opened as
  * stored and closed after; the caller checks it is there, since opening it by name would make it.
  */
+let messageSpaceDropper: ((space: string) => Promise<void>) | null = null;
+
+/** Registers how external per-profile message storage (Desktop SQLite) is removed on profile wipe or deletion. */
+export function registerMessageSpaceDropper(dropper: ((space: string) => Promise<void>) | null): void {
+  messageSpaceDropper = dropper;
+}
+
+/** Removes any external message store for `space` (`ghostly` or `ghostly_<ns>`). */
+export async function dropMessageSpace(space: string): Promise<void> {
+  if (messageSpaceDropper) await messageSpaceDropper(space);
+}
+
 export async function clearProfileStores(database?: string): Promise<void> {
+  await dropMessageSpace(database ?? dbName).catch(() => {});
   if (typeof indexedDB === "undefined") return;
   const db = database ? await wrap(indexedDB.open(database)) : await openDb();
   try { await clearStoresOf(db); } finally { if (database) db.close(); }
