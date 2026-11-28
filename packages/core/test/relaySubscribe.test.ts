@@ -222,8 +222,8 @@ async function startMockPushRelay(initialOptions: LivePushRelayOptions = {}): Pr
     wsUpgrades.push(`${url.pathname}${url.search}`);
 
     if (opts.wsUpgradeStatus && opts.wsUpgradeStatus !== 101) {
-      socket.write(`HTTP/1.1 ${opts.wsUpgradeStatus} Rejected\r\nConnection: close\r\n\r\n`);
-      socket.destroy();
+      socket.write(`HTTP/1.1 ${opts.wsUpgradeStatus} Rejected\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`);
+      socket.end();
       return;
     }
     if (url.pathname !== "/subscribe" && url.pathname !== "/") {
@@ -729,6 +729,29 @@ describe("RelayPushSubscriber live WebSocket and SSE integration", () => {
       { key: alice.pubKeyZ32, seq: 42n, transport: "sse" },
       { key: bob.pubKeyZ32, seq: 77n, transport: "sse" },
     ]);
+
+    // Also verify Node 22 Undici behavior where a failed HTTP upgrade emits `error` while `readyState === 0`
+    // and never emits `close`: SSE fallback must start immediately without waiting for `connectTimeoutMs`.
+    const node22Sub = new RelayPushSubscriber({
+      relays: [relay.url],
+      connectTimeoutMs: 10_000,
+      createWebSocket: () => ({
+        readyState: 0,
+        send: () => {},
+        close: () => {},
+        addEventListener: (type, listener) => {
+          if (type === "error") queueMicrotask(() => (listener as () => void)());
+        },
+      }),
+    });
+    activeCleanups.push(() => node22Sub.close());
+    const carol = createIdentity();
+    let carolDelivered = false;
+    node22Sub.watch(carol.pubKeyZ32, () => { carolDelivered = true; });
+    await waitFor(() => node22Sub.pushSupport(relay.url) === "sse", 500);
+    relay.putAndFanout(carol.pubKeyZ32, 99n, makePacket(carol, 99n, "carol-node22"));
+    await waitFor(() => carolDelivered, 500);
+    expect(carolDelivered).toBe(true);
   });
 
   it("caches 404/405/501/426 non-push relays for 1h TTL without retrying until TTL expiry or networkChanged()", async () => {

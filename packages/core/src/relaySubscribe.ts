@@ -667,9 +667,8 @@ export class RelayPushSubscriber {
     });
 
     socket.addEventListener("error", () => {
-      // Modern runtimes emit `close` after `error`, but custom/mock sockets may only emit `error`.
-      if (conn.generation !== gen) return;
-      if (socket.readyState === 3) onHandshakeOrDrop();
+      // An error on a WebSocket is always terminal; Node 22 Undici does not emit `close` after a failed HTTP upgrade.
+      onHandshakeOrDrop();
     });
 
     socket.addEventListener("close", () => {
