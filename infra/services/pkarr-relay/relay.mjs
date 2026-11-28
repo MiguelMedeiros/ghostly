@@ -483,23 +483,18 @@ function createSegmentedLru (maxEntries, { ttlMs = 0, expire = false } = {}) {
     size: totalSize,
     has: (key) => protectedMap.has(key) || probation.has(key),
     peek: (key) => protectedMap.get(key) ?? probation.get(key) ?? null,
+    delete: (key) => protectedMap.delete(key) || probation.delete(key),
     get: (key, now) => {
       if (protectedMap.has(key)) {
         const entry = protectedMap.get(key)
-        if (expire && now - entry.fetchedAt > ttlMs) {
-          protectedMap.delete(key)
-          return null
-        }
+        if (expire && now - entry.fetchedAt > ttlMs) return null
         protectedMap.delete(key)
         protectedMap.set(key, entry)
         return entry
       }
       if (probation.has(key)) {
         const entry = probation.get(key)
-        if (expire && now - entry.fetchedAt > ttlMs) {
-          probation.delete(key)
-          return null
-        }
+        if (expire && now - entry.fetchedAt > ttlMs) return null
         probation.delete(key)
         probation.set(key, entry)
         return entry
@@ -939,12 +934,14 @@ export function startRelay ({
   async function fetchFromUpstreamsUncoalesced (key, { networkOnly = false } = {}) {
     if (breakers.length === 0) return { status: 'not_found' }
     let saw404 = false
+    let sawStale = false
     let invalidSeqHeader = null
     let hadUpstreamError = false
     let hadOverload = false
+    let hadCircuitOpen = false
     let allOpen = true
     for (const b of breakers) {
-      if (!breakerReady(b, monotonicNow())) continue
+      if (!breakerReady(b, monotonicNow())) { hadCircuitOpen = true; continue }
       const semResult = await upstreamSem.run(async () => {
         // Re-check circuit breaker after waiting in the queue so queued calls do not fire into a tripped upstream.
         if (!breakerClaim(b, monotonicNow())) return { kind: 'circuit_open' }
@@ -1003,10 +1000,16 @@ export function startRelay ({
         continue
       }
       const result = semResult.value
-      if (result.kind === 'circuit_open') continue
+      if (result.kind === 'circuit_open') { hadCircuitOpen = true; continue }
       allOpen = false
       if (result.kind === 'ok') {
-        storeAndFanout(key, result.verified)
+        const stored = storeAndFanout(key, result.verified)
+        if (stored.status === 'stale') {
+          // Never serve or cache an upstream packet older than the proxy's accepted high-water mark;
+          // continue trying remaining upstreams for a fresh copy.
+          sawStale = true
+          continue
+        }
         return { status: 'ok', payload: result.verified.payload, seq: result.verified.seq }
       }
       if (result.kind === 'not_found') {
@@ -1016,7 +1019,23 @@ export function startRelay ({
         hadUpstreamError = true
       }
     }
+    if (sawStale) {
+      // No upstream returned a packet at or above highWater. Serve the previously accepted payload
+      // if it is still retained in cache (not evicted/pruned) and caller allows cached fallback;
+      // otherwise refuse with a transient upstream error instead of rolling back or caching 404.
+      if (!networkOnly) {
+        const retained = cache.peek(key)
+        const guard = highWater.get(key)
+        if (retained && (!guard || comparePacketSeq(guard, retained) !== 'stale')) {
+          return { status: 'ok', payload: retained.payload, seq: retained.seq }
+        }
+      }
+      if (hadOverload && !hadUpstreamError) return { status: 'overloaded' }
+      if (hadCircuitOpen && !hadUpstreamError) return { status: 'circuit_open' }
+      return { status: 'upstream_error' }
+    }
     if (saw404) {
+      cache.delete(key)
       negativeCache.set(key, { fetchedAt: monotonicNow(), invalidSeq: invalidSeqHeader })
       return { status: 'not_found', invalidSeq: invalidSeqHeader }
     }
