@@ -1,4 +1,5 @@
-import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { chmod, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { sha256 } from "@noble/hashes/sha2.js";
 import {
@@ -53,6 +54,7 @@ import type { EventHub, GhostlyEvent } from "./events";
 import type { Runtime } from "./runtime/engine";
 
 const COMPANION_FILE = "companion.json";
+const DEFAULT_SAVE_DEBOUNCE_MS = 250;
 /** Bounded below GhostLink's 60 KiB control frame ceiling once base64url-encoded inside `companion-frame`. */
 const LINK_MAX_BATCH_BYTES = 32_768;
 const LINK_MAX_BATCH_ITEMS = 64;
@@ -119,6 +121,7 @@ export interface CompanionHost {
   /** True when hosted by a long-running daemon (`mode === "daemon"`). */
   live: boolean;
   now?: () => number;
+  saveDebounceMs?: number;
 }
 
 export interface CompanionDeviceStatus {
@@ -135,6 +138,8 @@ export interface CompanionDeviceStatus {
 export interface CompanionStatusView {
   enabled: boolean;
   running: boolean;
+  error?: string;
+  errorDetail?: string;
   role: CompanionRole;
   deviceId: string | null;
   deviceKey: string | null;
@@ -145,12 +150,12 @@ export interface CompanionStatusView {
   devices: CompanionDeviceStatus[];
 }
 
-function writeOwnerOnlyJson(path: string, data: unknown): void {
+async function writeOwnerOnlyTextAsync(path: string, content: string): Promise<void> {
   const tmp = `${path}.tmp`;
-  writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", { mode: 0o600 });
-  if (process.platform !== "win32") chmodSync(tmp, 0o600);
-  renameSync(tmp, path);
-  if (process.platform !== "win32") chmodSync(path, 0o600);
+  await writeFile(tmp, content, { mode: 0o600 });
+  if (process.platform !== "win32") await chmod(tmp, 0o600);
+  await rename(tmp, path);
+  if (process.platform !== "win32") await chmod(path, 0o600);
 }
 
 function safeItemId(raw: string): string {
@@ -218,7 +223,14 @@ export function parseCompanionDeviceSpec(spec: string, defaultRole: CompanionRol
 }
 
 function companionErrorToCli(code: string, detail?: string): CliError {
-  if (code === "walletMainnetForbidden" || code === "secretMaterialForbidden" || code === "singleWriterProtected" || code === "deviceRevoked") {
+  if (
+    code === "corrupt" ||
+    code === "unsupportedVersion" ||
+    code === "walletMainnetForbidden" ||
+    code === "secretMaterialForbidden" ||
+    code === "singleWriterProtected" ||
+    code === "deviceRevoked"
+  ) {
     return new CliError("refused", detail ?? `Companion sync refused (${code})`, { reason: code });
   }
   return new CliError("bad_request", detail ?? `Invalid companion sync request (${code})`, { reason: code });
@@ -233,8 +245,10 @@ function companionErrorToCli(code: string, detail?: string): CliError {
 export class CompanionManager {
   private readonly path: string;
   private readonly now: () => number;
+  private readonly saveDebounceMs: number;
   private initialized = false;
   private enabled = false;
+  private loadError: { code: string; message: string } | null = null;
   private role: CompanionRole = "companion";
   private signer: Signer | null = null;
   private roster: CompanionRoster | null = null;
@@ -249,13 +263,23 @@ export class CompanionManager {
   private groupShapes = new Map<string, string>();
   private settingShapes = new Map<string, string>();
   private fallbackTransport: PkarrTransport | null = null;
+  private dirty = false;
+  private saveTimer: ReturnType<typeof setTimeout> | null = null;
+  private writeChain: Promise<void> = Promise.resolve();
+  private writesCompleted = 0;
   private closed = false;
 
   constructor(private readonly host: CompanionHost) {
     this.path = join(host.profileDir, COMPANION_FILE);
     this.now = host.now ?? Date.now;
+    this.saveDebounceMs = Math.max(0, host.saveDebounceMs ?? DEFAULT_SAVE_DEBOUNCE_MS);
     this.loadFromDisk();
     this.attachHubListeners();
+  }
+
+  /** Number of coalesced store writes completed on disk since this manager started. */
+  get diskWriteCount(): number {
+    return this.writesCompleted;
   }
 
   private attachHubListeners(): void {
@@ -267,41 +291,99 @@ export class CompanionManager {
 
   /** Starts live P2P device links when running in daemon mode and companion sync is enabled. */
   startLive(): void {
-    if (!this.host.live || !this.enabled || !this.initialized) return;
+    if (!this.host.live || this.loadError || !this.enabled || !this.initialized) return;
     this.reconcilePeerLinks();
+  }
+
+  private failLoad(code: string, message: string): void {
+    this.loadError = { code, message };
+    this.enabled = false;
+    this.initialized = false;
+  }
+
+  private throwIfLoadFailed(): void {
+    if (!this.loadError) return;
+    throw companionErrorToCli(
+      this.loadError.code,
+      `${this.loadError.message} (move or remove ${this.path} to reset)`,
+    );
   }
 
   private loadFromDisk(): void {
     if (!existsSync(this.path)) return;
-    let parsed: PersistedCompanionState;
+    let rawText: string;
     try {
-      parsed = JSON.parse(readFileSync(this.path, "utf8")) as PersistedCompanionState;
-    } catch {
+      rawText = readFileSync(this.path, "utf8");
+    } catch (error) {
+      this.failLoad("corrupt", `Cannot read companion store at ${this.path}: ${error instanceof Error ? error.message : String(error)}`);
       return;
     }
-    if (!parsed || typeof parsed !== "object" || parsed.version !== COMPANION_SYNC_VERSION) return;
-    if (parsed.role !== "companion" && parsed.role !== "client") return;
+    let parsed: PersistedCompanionState;
+    try {
+      parsed = JSON.parse(rawText) as PersistedCompanionState;
+    } catch {
+      this.failLoad("corrupt", `Corrupt companion store at ${this.path}: invalid JSON`);
+      return;
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      this.failLoad("corrupt", `Corrupt companion store at ${this.path}: expected JSON object`);
+      return;
+    }
+    if (parsed.version !== COMPANION_SYNC_VERSION) {
+      this.failLoad("unsupportedVersion", `Unsupported companion store version in ${this.path}`);
+      return;
+    }
+    if (parsed.role !== "companion" && parsed.role !== "client") {
+      this.failLoad("corrupt", `Corrupt companion store at ${this.path}: invalid role`);
+      return;
+    }
+    if (typeof parsed.deviceSeed !== "string" || typeof parsed.deviceSetSecret !== "string") {
+      this.failLoad("corrupt", `Corrupt companion store at ${this.path}: missing device credentials`);
+      return;
+    }
     let seed: Uint8Array;
     let secret: Uint8Array;
     try {
       seed = decodeSecret32(parsed.deviceSeed, "companion.deviceSeed");
       secret = decodeSecret32(parsed.deviceSetSecret, "companion.deviceSetSecret");
     } catch {
+      this.failLoad("corrupt", `Corrupt companion store at ${this.path}: invalid device credentials`);
       return;
     }
     const signer = seedSigner(Uint8Array.from(seed));
     seed.fill(0);
     const ownId = deviceKeyZ32(signer.publicKey);
+    if (parsed.devices !== undefined && !Array.isArray(parsed.devices)) {
+      secret.fill(0);
+      this.failLoad("corrupt", `Corrupt companion store at ${this.path}: invalid devices list`);
+      return;
+    }
     const peers: PersistedPeerDevice[] = [];
-    if (Array.isArray(parsed.devices)) {
-      for (const raw of parsed.devices) {
-        if (!raw || typeof raw !== "object") continue;
-        if ((raw.role !== "client" && raw.role !== "companion") || typeof raw.key !== "string" || !B64_KEY_43.test(raw.key)) continue;
-        try {
-          const pub = fromBase64Url(raw.key);
-          if (pub.length !== 32 || deviceKeyZ32(pub) === ownId) continue;
-          peers.push({ key: raw.key, role: raw.role, ...(typeof raw.name === "string" && raw.name ? { name: raw.name } : {}) });
-        } catch { /* ignore malformed entry */ }
+    for (const raw of parsed.devices ?? []) {
+      if (
+        !raw ||
+        typeof raw !== "object" ||
+        (raw.role !== "client" && raw.role !== "companion") ||
+        typeof raw.key !== "string" ||
+        !B64_KEY_43.test(raw.key)
+      ) {
+        secret.fill(0);
+        this.failLoad("corrupt", `Corrupt companion store at ${this.path}: malformed device entry`);
+        return;
+      }
+      try {
+        const pub = fromBase64Url(raw.key);
+        if (pub.length !== 32) {
+          secret.fill(0);
+          this.failLoad("corrupt", `Corrupt companion store at ${this.path}: invalid device key length`);
+          return;
+        }
+        if (deviceKeyZ32(pub) === ownId) continue;
+        peers.push({ key: raw.key, role: raw.role, ...(typeof raw.name === "string" && raw.name ? { name: raw.name } : {}) });
+      } catch {
+        secret.fill(0);
+        this.failLoad("corrupt", `Corrupt companion store at ${this.path}: undecodable device key`);
+        return;
       }
     }
     const rosterEntries: CompanionDeviceEntry[] = [
@@ -315,12 +397,18 @@ export class CompanionManager {
     const roster = new CompanionRoster(secret, rosterEntries);
     secret.fill(0);
     const revoked = new Set<string>();
-    if (Array.isArray(parsed.revoked)) {
-      for (const id of parsed.revoked) {
-        if (typeof id === "string" && isZ32Key(id) && id !== ownId) {
-          revoked.add(id);
-          roster.revokeDevice(id);
-        }
+    if (parsed.revoked !== undefined && !Array.isArray(parsed.revoked)) {
+      this.failLoad("corrupt", `Corrupt companion store at ${this.path}: invalid revoked list`);
+      return;
+    }
+    for (const id of parsed.revoked ?? []) {
+      if (typeof id !== "string" || !validZ32Key(id)) {
+        this.failLoad("corrupt", `Corrupt companion store at ${this.path}: invalid revoked device id`);
+        return;
+      }
+      if (id !== ownId) {
+        revoked.add(id);
+        roster.revokeDevice(id);
       }
     }
     const engine = new CompanionSyncEngine({
@@ -330,17 +418,48 @@ export class CompanionManager {
       defaultMaxBatchBytes: LINK_MAX_BATCH_BYTES,
       defaultMaxBatchItems: LINK_MAX_BATCH_ITEMS,
     });
-    if (parsed.snapshot) {
+    if (parsed.snapshot !== undefined) {
       const restored = engine.restoreSnapshot(parsed.snapshot);
       if (!restored.ok) {
-        // Refuse tampered or Mainnet-contaminated snapshots instead of loading unsafe state.
-        throw companionErrorToCli(restored.error, restored.detail ?? `Companion store failed safety check (${restored.error})`);
+        // Keep the profile host usable while refusing unsafe or tampered companion state.
+        this.failLoad(
+          restored.error,
+          restored.detail
+            ? `Companion store at ${this.path} failed safety check (${restored.error}): ${restored.detail}`
+            : `Companion store at ${this.path} failed safety check (${restored.error})`,
+        );
+        return;
       }
     }
     this.revisions.clear();
-    if (parsed.revisions && typeof parsed.revisions === "object" && !Array.isArray(parsed.revisions)) {
+    if (parsed.revisions !== undefined) {
+      if (!parsed.revisions || typeof parsed.revisions !== "object" || Array.isArray(parsed.revisions)) {
+        this.failLoad("corrupt", `Corrupt companion store at ${this.path}: invalid revisions map`);
+        return;
+      }
       for (const [k, v] of Object.entries(parsed.revisions)) {
         if (Number.isSafeInteger(v) && v >= 1) this.revisions.set(k, v);
+      }
+    }
+    this.contactShapes.clear();
+    for (const item of engine.getScopeSnapshot("contacts")) {
+      if (item.authorDevice === ownId && typeof item.payload.chat === "string") {
+        const peer = typeof item.payload.peer === "string" ? item.payload.peer : "";
+        const label = typeof item.payload.label === "string" ? item.payload.label : "";
+        const peerName = typeof item.payload.peerName === "string" ? item.payload.peerName : "";
+        const verified = item.payload.verified ? 1 : 0;
+        this.contactShapes.set(item.payload.chat, `${peer}|${label}|${peerName}|${verified}`);
+      }
+    }
+    this.groupShapes.clear();
+    for (const [scope, items] of Object.entries(engine.getAllSnapshots())) {
+      if (!scope.startsWith("group:")) continue;
+      const meta = items.find((it) => it.itemId === "meta" && it.authorDevice === ownId);
+      if (meta) {
+        const name = typeof meta.payload.name === "string" ? meta.payload.name : "";
+        const status = typeof meta.payload.status === "string" ? meta.payload.status : "";
+        const memberCount = typeof meta.payload.memberCount === "number" ? meta.payload.memberCount : 0;
+        this.groupShapes.set(scope.slice(6), `${name}|${status}|${memberCount}`);
       }
     }
     this.signer = signer;
@@ -351,6 +470,7 @@ export class CompanionManager {
     this.engine = engine;
     this.enabled = parsed.enabled === true;
     this.initialized = true;
+    this.loadError = null;
     // Keep deviceSeed for future saves without exposing it outside this module.
     this.deviceSeedB64 = parsed.deviceSeed.trim();
   }
@@ -358,6 +478,7 @@ export class CompanionManager {
   private deviceSeedB64: string | null = null;
 
   private ensureInitialized(role?: CompanionRole, initialSecret?: Uint8Array): void {
+    this.throwIfLoadFailed();
     if (this.initialized && this.signer && this.roster && this.engine && this.deviceSeedB64) return;
     const seed = randomBytes(32);
     this.deviceSeedB64 = toBase64Url(seed);
@@ -376,14 +497,14 @@ export class CompanionManager {
     this.initialized = true;
   }
 
-  private saveToDisk(): void {
-    if (!this.initialized || !this.roster || !this.engine || !this.deviceSeedB64) return;
+  private buildPersistedPayload(): PersistedCompanionState | null {
+    if (this.loadError || !this.initialized || !this.roster || !this.engine || !this.deviceSeedB64) return null;
     const secretBytes = this.roster.deviceSetSecret;
     const secretB64 = toBase64Url(secretBytes);
     secretBytes.fill(0);
     const revisions: Record<string, number> = {};
     for (const [k, v] of [...this.revisions.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1))) revisions[k] = v;
-    const payload: PersistedCompanionState = {
+    return {
       version: COMPANION_SYNC_VERSION,
       enabled: this.enabled,
       role: this.role,
@@ -394,7 +515,38 @@ export class CompanionManager {
       revisions,
       snapshot: this.engine.exportSnapshot(),
     };
-    writeOwnerOnlyJson(this.path, payload);
+  }
+
+  private scheduleSave(): void {
+    if (this.loadError || !this.initialized || !this.roster || !this.engine || !this.deviceSeedB64) return;
+    this.dirty = true;
+    if (this.closed || this.saveTimer !== null) return;
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = null;
+      void this.flush();
+    }, this.saveDebounceMs);
+    this.saveTimer.unref?.();
+  }
+
+  /** Flushes any coalesced dirty state to `<profile>/companion.json` (`0o600`), serialized across concurrent callers. */
+  async flush(): Promise<void> {
+    if (this.saveTimer !== null) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
+    this.writeChain = this.writeChain
+      .catch(() => {})
+      .then(async () => {
+        while (this.dirty) {
+          this.dirty = false;
+          const payload = this.buildPersistedPayload();
+          if (!payload) return;
+          const content = JSON.stringify(payload) + "\n";
+          await writeOwnerOnlyTextAsync(this.path, content);
+          this.writesCompleted++;
+        }
+      });
+    await this.writeChain;
   }
 
   private get ownDeviceId(): string | null {
@@ -418,10 +570,11 @@ export class CompanionManager {
   }
 
   status(options: { showSecret?: boolean } = {}): CompanionStatusView {
-    if (!this.initialized || !this.signer || !this.roster || !this.engine) {
+    if (this.loadError || !this.initialized || !this.signer || !this.roster || !this.engine) {
       return {
         enabled: false,
         running: false,
+        ...(this.loadError ? { error: this.loadError.code, errorDetail: this.loadError.message } : {}),
         role: this.role,
         deviceId: null,
         deviceKey: null,
@@ -465,17 +618,20 @@ export class CompanionManager {
     };
   }
 
-  /** Enforces WISP 07 policy and appends a validated delta directly, persisting to disk (`0o600`). */
+  /** Enforces WISP 07 policy and appends a validated delta directly, scheduling a debounced `0o600` disk write. */
   recordDelta(input: CompanionDeltaInput, action: CompanionActionCheckInput = { kind: "sync.catchup" }): CompanionResult<CompanionDeltaRecord> {
     const policy = checkCompanionActionPolicy(action);
     if (!policy.ok) return policy;
+    if (this.loadError) {
+      return { ok: false, error: "invalidPayload", detail: this.loadError.message };
+    }
     this.ensureInitialized();
     const res = this.engine!.appendDelta(input);
     if (!res.ok) return res;
     const revKey = `${input.scope}\0${input.itemId}`;
     const prev = this.revisions.get(revKey) ?? 0;
     if (input.revision > prev) this.revisions.set(revKey, input.revision);
-    this.saveToDisk();
+    this.scheduleSave();
     this.pushToConnectedPeers([input.scope]);
     return res;
   }
@@ -576,7 +732,8 @@ export class CompanionManager {
     const wasEnabled = this.enabled;
     this.enabled = true;
     await this.seedFromCurrentEngine();
-    this.saveToDisk();
+    this.scheduleSave();
+    await this.flush();
 
     if (this.host.live) this.reconcilePeerLinks();
 
@@ -593,11 +750,12 @@ export class CompanionManager {
   }
 
   async disable(): Promise<CompanionStatusView> {
-    if (!this.initialized || !this.signer) return this.status();
+    if (this.loadError || !this.initialized || !this.signer) return this.status();
     const wasEnabled = this.enabled;
     this.enabled = false;
     await this.closeAllPeerLinks(false);
-    this.saveToDisk();
+    this.scheduleSave();
+    await this.flush();
     if (wasEnabled) {
       const ownId = deviceKeyZ32(this.signer.publicKey);
       const at = this.now();
@@ -621,6 +779,8 @@ export class CompanionManager {
         validatedScopes!.push(rawScope);
       }
     }
+
+    this.throwIfLoadFailed();
 
     if (!this.initialized || !this.signer || !this.engine || !this.roster) {
       return {
@@ -718,6 +878,8 @@ export class CompanionManager {
         if (temporaryLinks) await this.closeAllPeerLinks(false);
       }
 
+      await this.flush();
+
       const records: Record<string, CompanionDeltaRecord[]> | undefined = validatedScopes
         ? Object.fromEntries(validatedScopes.map((sc) => [sc, this.engine!.getScopeSnapshot(sc)]))
         : undefined;
@@ -734,6 +896,8 @@ export class CompanionManager {
         ...(records ? { records } : {}),
       };
     }
+
+    await this.flush();
 
     const devices = targetIds.map((peerId) => {
       const peer = peerMap.get(peerId)!;
@@ -1039,10 +1203,19 @@ export class CompanionManager {
           return;
         }
       }
+      const msgKind = res.value.message.type;
+      if (msgKind === "sync.delta") {
+        for (const item of res.value.message.items) {
+          if (item.scope === "contacts" && item.deleted && typeof item.payload.chat === "string") {
+            const chatScope = `chat:${item.payload.chat}`;
+            if (isCompanionScope(chatScope)) this.purgeScope(chatScope);
+          }
+        }
+      }
+
       const nextPeerCursors = this.engine.getPeerCursors(state.deviceId);
       const nextAckedCursors = this.engine.getAckedCursors(state.deviceId);
       const changed = JSON.stringify(nextPeerCursors) !== prevPeer || JSON.stringify(nextAckedCursors) !== prevAcked;
-      const msgKind = res.value.message.type;
       const isHelloContinuation = msgKind === "sync.ack" && res.value.message.batchId === COMPANION_HELLO_MORE_BATCH_ID;
       const finishedBatch =
         !isHelloContinuation &&
@@ -1050,7 +1223,7 @@ export class CompanionManager {
           (msgKind === "sync.ack" && res.value.replies.length === 0));
 
       if (changed || (msgKind === "sync.delta" && res.value.message.items.length > 0)) {
-        this.saveToDisk();
+        this.scheduleSave();
       }
       if (finishedBatch) {
         state.syncEpoch++;
@@ -1132,11 +1305,17 @@ export class CompanionManager {
 
   async close(): Promise<void> {
     if (this.closed) return;
+    if (!this.loadError && this.enabled && this.engine) {
+      if (this.captureStateDeltas(this.host.engine.getState(), false)) {
+        this.scheduleSave();
+      }
+    }
     this.closed = true;
     for (const off of this.unsubscribes.splice(0)) off();
     await this.closeAllPeerLinks(false);
     (this.fallbackTransport as { close?: () => void } | null)?.close?.();
     this.fallbackTransport = null;
+    await this.flush();
     this.notifySyncWaiters();
   }
 
@@ -1208,21 +1387,34 @@ export class CompanionManager {
     };
   }
 
+  private purgeScope(scope: CompanionScope): boolean {
+    const dropped = this.engine?.dropScope(scope) ?? false;
+    let removedRevs = false;
+    const prefix = `${scope}\0`;
+    for (const key of [...this.revisions.keys()]) {
+      if (key.startsWith(prefix)) {
+        this.revisions.delete(key);
+        removedRevs = true;
+      }
+    }
+    return dropped || removedRevs;
+  }
+
   private appendSafe(input: CompanionDeltaInput, persist = true): boolean {
-    if (!this.enabled || !this.engine) return false;
+    if (this.loadError || !this.enabled || !this.engine) return false;
     const res = this.engine.appendDelta(input);
     if (!res.ok) return false;
     if (persist) {
-      this.saveToDisk();
+      this.scheduleSave();
       this.pushToConnectedPeers([input.scope]);
     }
     return true;
   }
 
   private onEngineState(state: EngineState): void {
-    if (!this.enabled || !this.engine) return;
+    if (this.loadError || !this.enabled || !this.engine) return;
     if (this.captureStateDeltas(state, false)) {
-      this.saveToDisk();
+      this.scheduleSave();
       this.pushToConnectedPeers();
     }
   }
@@ -1276,6 +1468,10 @@ export class CompanionManager {
     for (const oldChat of [...this.contactShapes.keys()]) {
       if (seenChats.has(oldChat)) continue;
       this.contactShapes.delete(oldChat);
+      const chatScope = `chat:${oldChat}`;
+      if (isCompanionScope(chatScope) && this.purgeScope(chatScope)) {
+        changed = true;
+      }
       const itemId = safeItemId(`contact:${oldChat}`);
       if (
         this.appendSafe(
@@ -1295,7 +1491,9 @@ export class CompanionManager {
       }
     }
 
+    const seenGroups = new Set<string>();
     for (const group of state.groups) {
+      seenGroups.add(group.id);
       const scope = `group:${group.id}`;
       if (!isCompanionScope(scope)) continue;
       const shape = this.groupShapeOf(group);
@@ -1329,6 +1527,15 @@ export class CompanionManager {
           persistEach,
         )
       ) {
+        changed = true;
+      }
+    }
+
+    for (const oldGroup of [...this.groupShapes.keys()]) {
+      if (seenGroups.has(oldGroup)) continue;
+      this.groupShapes.delete(oldGroup);
+      const groupScope = `group:${oldGroup}`;
+      if (isCompanionScope(groupScope) && this.purgeScope(groupScope)) {
         changed = true;
       }
     }

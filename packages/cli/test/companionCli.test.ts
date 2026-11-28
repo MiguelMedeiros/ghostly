@@ -262,17 +262,204 @@ describe("CompanionManager unit, storage permissions, and Mainnet safety boundar
 
     const parsedDisk = JSON.parse(rawOnDisk) as { snapshot: { scopes: Record<string, unknown> } };
     parsedDisk.snapshot.scopes["wallet:mainnet"] = { headSeq: 1, minRetainedSeq: 1, log: [] };
-    writeFileSync(join(dir, "companion.json"), JSON.stringify(parsedDisk), { mode: 0o600 });
+    const tamperedBytes = JSON.stringify(parsedDisk);
+    writeFileSync(join(dir, "companion.json"), tamperedBytes, { mode: 0o600 });
     chmodSync(join(dir, "companion.json"), 0o600);
-    expect(() =>
-      new CompanionManager({
-        engine: stubEngine().engine,
-        hub,
-        runtime: { webrtc: false, transport: null, createHyperEndpoint: null },
-        profileDir: dir,
-        live: false,
-      }),
-    ).toThrow(/walletMainnetForbidden/);
+
+    // Constructor keeps the profile host alive while disabling companion sync and surfacing the safety error.
+    const tampered = new CompanionManager({
+      engine: stubEngine().engine,
+      hub,
+      runtime: { webrtc: false, transport: null, createHyperEndpoint: null },
+      profileDir: dir,
+      live: false,
+    });
+    expect(tampered.status()).toMatchObject({
+      enabled: false,
+      running: false,
+      error: "walletMainnetForbidden",
+      errorDetail: expect.stringContaining("walletMainnetForbidden"),
+    });
+    await expect(tampered.enable({})).rejects.toMatchObject({
+      code: "refused",
+      details: { reason: "walletMainnetForbidden" },
+    });
+    await expect(tampered.sync()).rejects.toMatchObject({
+      code: "refused",
+      details: { reason: "walletMainnetForbidden" },
+    });
+    expect(readFileSync(join(dir, "companion.json"), "utf8")).toBe(tamperedBytes);
+    await tampered.close();
+  });
+
+  it("purges chat:<id> and group:<id> scopes from memory and companion.json when a chat is removed or a group is left", async () => {
+    const { dir, hub, setState, manager } = await createUnitManager(true);
+    const sibling = createIdentity();
+    const initialState = {
+      links: [
+        {
+          id: "alicechat1234567",
+          peerPubKeyZ32: sibling.pubKeyZ32,
+          label: "Alice",
+          peerNick: "Alice",
+          peerVerified: true,
+        },
+      ],
+      groups: [
+        {
+          id: "crewgroup123",
+          name: "Crew",
+          profile: "community",
+          status: "active",
+          members: [{ key: sibling.pubKeyZ32, me: false }],
+        },
+      ],
+      settings: { online: true, nick: "Pi", shareProfile: true },
+      transport: { protocol: "pkarr", relays: [] },
+    } as unknown as EngineState;
+    setState(initialState);
+    await manager.enable({ devices: [`${sibling.pubKeyZ32}:Phone`] });
+
+    hub.emit("message.received", "message.received:alicechat1234567:m1", {
+      chat: "alicechat1234567",
+      message: { id: "m1", from: "peer", text: "PRIVATE_CHAT_TEXT_123", timestamp: 2_000 },
+    });
+    hub.emit("group.message", "group.message:crewgroup123:gm1", {
+      group: "crewgroup123",
+      message: { id: "gm1", from: "peer", text: "PRIVATE_GROUP_TEXT_456", timestamp: 2_100, member: sibling.pubKeyZ32 },
+    });
+    await manager.flush();
+
+    const beforeRemoveDisk = readFileSync(join(dir, "companion.json"), "utf8");
+    expect(beforeRemoveDisk).toContain("PRIVATE_CHAT_TEXT_123");
+    expect(beforeRemoveDisk).toContain("PRIVATE_GROUP_TEXT_456");
+
+    // Remove the chat and leave the group in EngineState.
+    const emptyState = {
+      links: [],
+      groups: [],
+      settings: { online: true, nick: "Pi", shareProfile: true },
+      transport: { protocol: "pkarr", relays: [] },
+    } as unknown as EngineState;
+    setState(emptyState);
+    hub.sink.post({ kind: "state", state: emptyState });
+    await manager.flush();
+
+    const afterRemoveDisk = readFileSync(join(dir, "companion.json"), "utf8");
+    expect(afterRemoveDisk).not.toContain("PRIVATE_CHAT_TEXT_123");
+    expect(afterRemoveDisk).not.toContain("PRIVATE_GROUP_TEXT_456");
+
+    const afterSync = await manager.sync({
+      scopes: ["chat:alicechat1234567", "group:crewgroup123", "contacts"],
+    });
+    const records = afterSync.records as Record<string, unknown[]>;
+    expect(records["chat:alicechat1234567"]).toEqual([]);
+    expect(records["group:crewgroup123"]).toEqual([]);
+    expect(records.contacts).toEqual([]);
+    expect(manager.status().scopes["chat:alicechat1234567"]).toBeUndefined();
+    expect(manager.status().scopes["group:crewgroup123"]).toBeUndefined();
+
+    await manager.close();
+
+    // Reload from disk to confirm neither scope comes back.
+    const reopened = new CompanionManager({
+      engine: stubEngine({ state: emptyState }).engine,
+      hub,
+      runtime: { webrtc: false, transport: null, createHyperEndpoint: null },
+      profileDir: dir,
+      live: false,
+    });
+    expect(reopened.status().scopes["chat:alicechat1234567"]).toBeUndefined();
+    expect(reopened.status().scopes["group:crewgroup123"]).toBeUndefined();
+    await reopened.close();
+  });
+
+  it("coalesces a burst of 200 incoming deltas into at most 2 debounced async 0600 disk writes and flushes on close", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "companion-coalesce-"));
+    dirs.push(dir);
+    const hub = new EventHub(join(dir, "events.jsonl"), Date.now, `seen-coalesce-${++dbCounter}`);
+    await hub.open();
+    const { engine } = stubEngine();
+    const manager = new CompanionManager({
+      engine,
+      hub,
+      runtime: { webrtc: false, transport: null, createHyperEndpoint: null },
+      profileDir: dir,
+      live: true,
+      saveDebounceMs: 80,
+    });
+    const sibling = createIdentity();
+    await manager.enable({ devices: [`${sibling.pubKeyZ32}:Laptop`] });
+    const writesBefore = manager.diskWriteCount;
+
+    for (let i = 1; i <= 200; i++) {
+      const chat = `burstchat${String(i % 10).padStart(2, "0")}`;
+      hub.emit("message.received", `message.received:${chat}:msg_${i}`, {
+        chat,
+        message: { id: `msg_${i}`, from: "peer", text: `Burst payload ${i}`, timestamp: 10_000 + i },
+      });
+    }
+
+    // Synchronous event ingestion does zero blocking disk writes on the event loop.
+    expect(manager.diskWriteCount - writesBefore).toBe(0);
+
+    await manager.close();
+    const writesDuringBurst = manager.diskWriteCount - writesBefore;
+    expect(writesDuringBurst).toBeGreaterThanOrEqual(1);
+    expect(writesDuringBurst).toBeLessThanOrEqual(2);
+
+    const companionPath = join(dir, "companion.json");
+    if (process.platform !== "win32") {
+      expect(statSync(companionPath).mode & 0o777).toBe(0o600);
+    }
+    const raw = readFileSync(companionPath, "utf8");
+    // Compact single-line JSON + trailing newline (no pretty-printed multi-line bloat).
+    expect(raw.trim().split("\n")).toHaveLength(1);
+
+    const reopened = new CompanionManager({
+      engine,
+      hub,
+      runtime: { webrtc: false, transport: null, createHyperEndpoint: null },
+      profileDir: dir,
+      live: false,
+    });
+    expect(reopened.status().bufferedDeltas).toBeGreaterThanOrEqual(200);
+    await reopened.close();
+  });
+
+  it("never overwrites a corrupt or truncated companion.json and refuses companion on with reason corrupt", async () => {
+    const { dir, hub, manager } = await createUnitManager(false);
+    const sibling = createIdentity();
+    const initial = await manager.enable({ devices: [`${sibling.pubKeyZ32}:Phone`], showSecret: true });
+    await manager.close();
+
+    const companionPath = join(dir, "companion.json");
+    const fullText = readFileSync(companionPath, "utf8");
+    const truncatedText = fullText.slice(0, fullText.length - 4);
+    writeFileSync(companionPath, truncatedText, { mode: 0o600 });
+
+    const broken = new CompanionManager({
+      engine: stubEngine().engine,
+      hub,
+      runtime: { webrtc: false, transport: null, createHyperEndpoint: null },
+      profileDir: dir,
+      live: false,
+    });
+    expect(broken.status()).toMatchObject({
+      enabled: false,
+      running: false,
+      error: "corrupt",
+      deviceId: null,
+      devices: [],
+    });
+    await expect(broken.enable({})).rejects.toMatchObject({
+      code: "refused",
+      details: { reason: "corrupt" },
+    });
+    // Truncated file is preserved byte-for-byte rather than overwritten with a new deviceId/secret.
+    expect(readFileSync(companionPath, "utf8")).toBe(truncatedText);
+    expect(initial.deviceId).toBeTruthy();
+    await broken.close();
   });
 });
 
@@ -459,5 +646,28 @@ describe("ghostly companion CLI and two-daemon E2E sync over loopback", { timeou
     await listener.waitFor((e) => e.type === "companion.disabled" && e.deviceId === piDeviceId, 10_000);
 
     await laptopDaemon.stop();
+
+    // Non-companion CLI commands (openHost) remain usable even when companion.json is tampered or truncated.
+    const degradedHome = home("companion-degraded");
+    ok(await as(degradedHome, ["companion", "on"]));
+    const degradedFile = join(degradedHome, "profiles", "default", "companion.json");
+    const degradedOrig = readFileSync(degradedFile, "utf8");
+
+    // 1. Tampered snapshot (`wallet:mainnet`): `ghostly status` still succeeds; `companion status` shows error; `companion on` refuses.
+    const tamperedJson = JSON.parse(degradedOrig) as { snapshot: { scopes: Record<string, unknown> } };
+    tamperedJson.snapshot.scopes["wallet:mainnet"] = { headSeq: 1, minRetainedSeq: 1, log: [] };
+    writeFileSync(degradedFile, JSON.stringify(tamperedJson), { mode: 0o600 });
+    ok(await as(degradedHome, ["status"]));
+    const degradedStatus = ok(await as(degradedHome, ["companion", "status"]));
+    expect(degradedStatus).toMatchObject({ enabled: false, error: "walletMainnetForbidden" });
+    error(await as(degradedHome, ["companion", "on"]), "refused", 1);
+
+    // 2. Truncated `companion.json`: `ghostly status` still succeeds; `companion on` refuses without overwriting the file.
+    const truncated = degradedOrig.slice(0, 24);
+    writeFileSync(degradedFile, truncated, { mode: 0o600 });
+    ok(await as(degradedHome, ["status"]));
+    expect(ok(await as(degradedHome, ["companion", "status"]))).toMatchObject({ enabled: false, error: "corrupt" });
+    error(await as(degradedHome, ["companion", "on"]), "refused", 1);
+    expect(readFileSync(degradedFile, "utf8")).toBe(truncated);
   });
 });

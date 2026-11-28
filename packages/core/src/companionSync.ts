@@ -1514,6 +1514,24 @@ export class CompanionSyncEngine {
     return removed;
   }
 
+  /** Purges `scope`, its retained log, its materialized items, and its per-peer cursors from the engine. */
+  dropScope(scope: CompanionScope): boolean {
+    const existed = this.scopes.delete(scope);
+    for (const [peerId, map] of this.peerCursors) {
+      map.delete(scope);
+      if (map.size === 0) this.peerCursors.delete(peerId);
+    }
+    for (const [peerId, map] of this.ackedByPeer) {
+      map.delete(scope);
+      if (map.size === 0) this.ackedByPeer.delete(peerId);
+    }
+    for (const catchUp of this.peerCatchUp.values()) {
+      delete catchUp.cursors[scope];
+      if (catchUp.scopes) catchUp.scopes = catchUp.scopes.filter((s) => s !== scope);
+    }
+    return existed;
+  }
+
   /** Returns the current materialized non-deleted record for `(scope, itemId)`, or undefined. */
   getItem(scope: CompanionScope, itemId: string): CompanionDeltaRecord | undefined {
     const item = this.scopes.get(scope)?.items.get(itemId);
