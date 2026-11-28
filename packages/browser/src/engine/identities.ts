@@ -46,7 +46,7 @@ export interface IdentityLinkHost {
   relayFetcher?: typeof fetch;
   /** Settings → Hide my IP from contacts: a contact's proof is then checked only on hosts this app names (`fixedIdentityHosts`). */
   relayOnly?(): boolean;
-  emit(): void;
+  emit(linkId?: string): void;
   /** One chat's view is to be built again: a contact's proof it shows expired, or its re-check fell due, by the time alone. */
   redraw?(linkId: string): void;
   /** The public profile kept for an identity (PUBLIC-PROFILES.md), shown only while its proof is current and verified. */
@@ -708,13 +708,13 @@ export class IdentityProofs {
         send: frame => { const c = this.host.channel(linkId); if (!c) throw new Error("Connect to this contact first"); c.send(frame); },
         storage: {
           read: () => this.host.ledger(linkId) ?? emptyIdentityLedger(),
-          update: async change => { await this.host.updateLedger(linkId, change); this.host.emit(); },
+          update: async change => { await this.host.updateLedger(linkId, change); this.host.emit(linkId); },
         },
         providers: () => this.providers().map(p => p.id),
         localProof: id => this.local(id),
         verify: this.verifyContact,
         revoked: this.revoked,
-        onError: error => { this.errors.set(linkId, error); this.host.emit(); },
+        onError: error => { this.errors.set(linkId, error); this.host.emit(linkId); },
       });
       this.exchanges.set(linkId, x);
     }
@@ -752,7 +752,7 @@ export class IdentityProofs {
     // Held to the rule a proof's own display is (no hidden or direction-changing characters in its name).
     const display = boundIdentityDisplay(found);
     await this.host.updateLedger(linkId, l => ({ ...l, received: l.received.map(x => x.id === id && x.verified.subject === r.verified.subject ? { ...x, display } : x) }));
-    this.host.emit();
+    this.host.emit(linkId);
   }
 
   async frame(linkId: string, frame: Record<string, unknown>): Promise<void> {
