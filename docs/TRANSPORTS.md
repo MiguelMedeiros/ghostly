@@ -146,6 +146,14 @@ Every client keeps one per relay (`packages/core/src/relayBreaker.ts`, and the s
 - Reads rotate among healthy relays, the ones found slow in the last minute last. On a Desktop with relay reads on, reads go to the DHT while every relay is tripped.
 - Trips are logged by relay and reason, never with a key.
 
+### Push subscriptions (`GET /subscribe`)
+
+`RelayPushSubscriber` (`packages/core/src/relaySubscribe.ts`) multiplexes up to 256 watched z-base-32 public keys (`PUSH_MAX_KEYS_PER_CONNECTION`) onto one persistent WebSocket (`GET <relay>/subscribe` with `Upgrade: websocket`) per push-capable relay, falling back automatically to Server-Sent Events (`GET <relay>/subscribe?keys=...`) when WebSocket upgrades are unavailable or blocked:
+
+- Dynamic `watch` and `unwatch` calls coalesce into diffed `{"op":"unsubscribe","keys":[...]}` and `{"op":"subscribe","keys":[...],"initial":true}` frames, freeing unwatched slots before adding replacements at the per-connection cap.
+- Every pushed frame is treated as untrusted relay output: canonical 52-character z-base-32 key check, active subscription check, BEP44 size bounds (84 to 1,072 bytes), Ed25519 signature verification, `PKARR_FUTURE_SKEW_MS` future-skew rejection, and a per-key monotonic `seq` high-water mark so replayed or older packets are dropped silently.
+- Standard relays without `/subscribe` (`404`, `405`, `501` or `426`) are cached as non-push for an hour (`PUSH_CAPABILITY_TTL_MS`) without tripping any circuit breaker; transient disconnects reconnect with jittered exponential backoff and reset on `networkChanged()`.
+
 ### Discovery health in the connection panel
 
 The connection panel's **Details** (`apps/ui/src/components/DiscoveryHealth.tsx`) shows:
