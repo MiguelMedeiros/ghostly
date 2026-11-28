@@ -71,16 +71,12 @@ export function lazyApps(options: LazyAppsOptions) {
       });
       for (const scope of forgottenScopes) made.forgetScope(scope);
       forgottenScopes.clear();
-      if (stopped) {
-        made.stop();
-        instance = made;
-        return made;
-      }
-      if (started) {
-        await made.start();
-        if (stopped) made.stop();
-      }
+      // Kept before it starts, as the eager one was: a stop while it starts reaches it ("Clear all data" stops the peer,
+      // then empties the store, and its sweep writes nothing after), and a start that failed (a refused write) leaves
+      // the installed apps answering, as when node.ts made `Apps` at once and let its start fail alone.
       instance = made;
+      if (stopped) made.stop();
+      else if (started) await made.start().catch((error: unknown) => console.warn("[apps] the apps runtime did not start", error));
       return made;
     }, (error: unknown) => {
       loading = undefined;
