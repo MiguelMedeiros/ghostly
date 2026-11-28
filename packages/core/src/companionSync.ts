@@ -1354,6 +1354,7 @@ export class CompanionSyncEngine {
       maxBatchBytes: number;
       maxBatchItems: number;
       cursors: Record<string, number>;
+      prefix: "b-" | "p-";
       inFlight?: string;
     }
   >();
@@ -2059,7 +2060,7 @@ export class CompanionSyncEngine {
     );
     const scopes = options.scopes ? [...options.scopes] : null;
     const knownCursors = this.getAckedCursors(peerDeviceId);
-    const batch = this.buildNextBatch(knownCursors, scopes, maxBatchBytes, maxBatchItems);
+    const batch = this.buildNextBatch(knownCursors, scopes, maxBatchBytes, maxBatchItems, "p-");
     if (batch.items.length === 0) return ok(null);
     const active = this.peerCatchUp.get(peerDeviceId);
     if (active) {
@@ -2075,6 +2076,7 @@ export class CompanionSyncEngine {
       maxBatchBytes,
       maxBatchItems,
       cursors: knownCursors,
+      prefix: "p-",
       inFlight: batch.batchId,
     });
     return ok(batch);
@@ -2085,8 +2087,9 @@ export class CompanionSyncEngine {
     scopeFilter: CompanionScope[] | null,
     maxBatchBytes: number,
     maxBatchItems: number,
+    prefix: "b-" | "p-" = "b-",
   ): CompanionDeltaMessage {
-    const batchId = `b-${++this.batchCounter}`;
+    const batchId = `${prefix}${++this.batchCounter}`;
     const targetScopes = (scopeFilter ? [...new Set(scopeFilter)] : [...this.scopes.keys()]).sort();
     const cursors: Record<string, number> = {};
     const compactedFrom: Record<string, number> = {};
@@ -2321,12 +2324,13 @@ export class CompanionSyncEngine {
       const maxBatchItems = Math.min(message.maxBatchItems ?? this.defaultMaxBatchItems, this.defaultMaxBatchItems);
       const scopes = staged ? (staged.scopes ? [...staged.scopes] : null) : (message.scopes ?? null);
       const knownCursors: Record<string, number> = staged ? staged.cursors : { ...message.cursors };
-      const batch = this.buildNextBatch(knownCursors, scopes, maxBatchBytes, maxBatchItems);
+      const batch = this.buildNextBatch(knownCursors, scopes, maxBatchBytes, maxBatchItems, "b-");
       this.peerCatchUp.set(peerDeviceId, {
         scopes,
         maxBatchBytes,
         maxBatchItems,
         cursors: knownCursors,
+        prefix: "b-",
         inFlight: batch.batchId,
       });
       return ok([batch]);
@@ -2377,7 +2381,7 @@ export class CompanionSyncEngine {
     if (catchUp.inFlight !== undefined && message.batchId !== catchUp.inFlight) return ok([]);
 
     // Check whether more deltas remain past the peer's merged known cursors.
-    const next = this.buildNextBatch(catchUp.cursors, catchUp.scopes, catchUp.maxBatchBytes, catchUp.maxBatchItems);
+    const next = this.buildNextBatch(catchUp.cursors, catchUp.scopes, catchUp.maxBatchBytes, catchUp.maxBatchItems, catchUp.prefix);
     const cursorAdvanced = Object.entries(next.cursors).some(([scope, seq]) => seq > (catchUp.cursors[scope] ?? 0));
     if (!next.items.length && !cursorAdvanced) {
       this.peerCatchUp.delete(peerDeviceId);

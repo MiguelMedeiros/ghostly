@@ -103,8 +103,15 @@ interface PeerLinkState {
   pending?: CompanionPendingInitiator;
   session?: CompanionSyncSession;
   syncEpoch: number;
+  helloSyncEpoch: number;
   forceSyncEvent: boolean;
   stopped: boolean;
+}
+
+function wireScopesFor(scopes?: readonly CompanionScope[]): CompanionScope[] | undefined {
+  if (!scopes) return undefined;
+  const needsContacts = !scopes.includes("contacts") && scopes.some((s) => s.startsWith("chat:") || s.startsWith("group:"));
+  return needsContacts ? ["contacts", ...scopes] : [...scopes];
 }
 
 export interface CompanionHostEngine {
@@ -815,18 +822,20 @@ export class CompanionManager {
     const dialable = this.canDialNetwork();
     const temporaryLinks = !this.host.live && this.enabled && targetIds.length > 0 && dialable;
 
+    const wireScopes = wireScopesFor(validatedScopes);
+
     if (this.enabled && targetIds.length > 0 && dialable && (this.host.live || temporaryLinks)) {
       this.reconcilePeerLinks();
-      const startEpochs = new Map<string, number>();
+      const startHelloEpochs = new Map<string, number>();
       for (const peerId of targetIds) {
         const linkState = this.links.get(peerId);
-        startEpochs.set(peerId, linkState?.syncEpoch ?? 0);
+        startHelloEpochs.set(peerId, linkState?.helloSyncEpoch ?? 0);
         if (linkState) {
           linkState.forceSyncEvent = true;
           linkState.link.wake({ network: true });
           if (linkState.session && !linkState.session.channel.isClosed) {
-            this.sendStartSync(linkState, validatedScopes);
-            this.sendPushUpdates(linkState, validatedScopes);
+            this.sendStartSync(linkState, wireScopes);
+            this.sendPushUpdates(linkState, wireScopes);
           }
         }
       }
@@ -837,8 +846,8 @@ export class CompanionManager {
           return Boolean(
             st?.session &&
             !st.session.channel.isClosed &&
-            st.syncEpoch > (startEpochs.get(peerId) ?? 0) &&
-            this.engine!.getPendingCountForPeer(peerId, validatedScopes) === 0,
+            st.helloSyncEpoch > (startHelloEpochs.get(peerId) ?? 0) &&
+            this.engine!.getPendingCountForPeer(peerId, wireScopes) === 0,
           );
         });
 
@@ -861,7 +870,7 @@ export class CompanionManager {
           const peer = peerMap.get(peerId)!;
           const st = this.links.get(peerId);
           const pendingDeltas = this.engine!.getPendingCountForPeer(peerId, validatedScopes);
-          const synced = (st?.syncEpoch ?? 0) > (startEpochs.get(peerId) ?? 0) && pendingDeltas === 0;
+          const synced = (st?.helloSyncEpoch ?? 0) > (startHelloEpochs.get(peerId) ?? 0) && pendingDeltas === 0;
           return {
             deviceId: peerId,
             key: peer.key,
@@ -1019,6 +1028,7 @@ export class CompanionManager {
       endpoints: [],
       agreed: false,
       syncEpoch: 0,
+      helloSyncEpoch: 0,
       forceSyncEvent: false,
       stopped: false,
     };
@@ -1235,6 +1245,9 @@ export class CompanionManager {
       }
       if (finishedBatch) {
         state.syncEpoch++;
+        if (msgKind === "sync.delta" && !res.value.message.batchId.startsWith("p-")) {
+          state.helloSyncEpoch++;
+        }
       }
       if (changed || (finishedBatch && state.forceSyncEvent)) {
         state.forceSyncEvent = false;
@@ -1255,8 +1268,9 @@ export class CompanionManager {
 
   private sendStartSync(state: PeerLinkState, scopes?: CompanionScope[]): void {
     if (!state.session || state.session.channel.isClosed) return;
+    const wireScopes = wireScopesFor(scopes);
     const hello = state.session.startSync({
-      ...(scopes ? { scopes } : {}),
+      ...(wireScopes ? { scopes: wireScopes } : {}),
       maxBatchBytes: LINK_MAX_BATCH_BYTES,
       maxBatchItems: LINK_MAX_BATCH_ITEMS,
     });
@@ -1268,8 +1282,9 @@ export class CompanionManager {
 
   private sendPushUpdates(state: PeerLinkState, scopes?: CompanionScope[]): void {
     if (!state.session || state.session.channel.isClosed) return;
+    const wireScopes = wireScopesFor(scopes);
     const pushed = state.session.pushUpdates({
-      ...(scopes ? { scopes } : {}),
+      ...(wireScopes ? { scopes: wireScopes } : {}),
       maxBatchBytes: LINK_MAX_BATCH_BYTES,
       maxBatchItems: LINK_MAX_BATCH_ITEMS,
     });
