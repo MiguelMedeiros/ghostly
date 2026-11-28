@@ -226,6 +226,7 @@
     "stoppedRemoved": "{{title}} è stata fermata: {{store}} ha rimosso questa versione",
     "stoppedRevoked": "{{title}} è stata fermata: il suo editore ha revocato questa versione",
     "stoppedUnresponsive": "{{title}} non rispondeva più ed è stata chiusa, così le tue chat continuano a funzionare. Riaprila o, se succede ancora, avvisa il suo editore.",
+    "stoppedUnresponsiveBlocked": "{{title}} non rispondeva più ed è stata chiusa, così le tue chat continuano a funzionare. Hai bloccato {{name}}: sbloccalo per riaprirla.",
     "with": "{{title}} con {{name}}",
     "withName": "con {{name}}",
     "withSharing": "{{title}} · condivide un file con {{name}}"
