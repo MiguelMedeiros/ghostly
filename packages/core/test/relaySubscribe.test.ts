@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
-import { afterEach, describe, expect, it } from "vitest";
-import { fromZ32, toBase64, toZ32 } from "../src/bytes";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { fromZ32, toBase64, toZ32, utf8Encode } from "../src/bytes";
 import { createIdentity, type Identity } from "../src/identity";
 import { createRelayPayload, PKARR_FUTURE_SKEW_MS, RELAY_PAYLOAD_MAX_BYTES, signRelayPayload } from "../src/pkarr";
 import {
@@ -11,10 +11,13 @@ import {
   encodeUnsubscribeFrame,
   isPushUnsupportedStatus,
   PUSH_CAPABILITY_TTL_MS,
+  PUSH_IDLE_TIMEOUT_MS,
+  PUSH_PING_INTERVAL_MS,
   PushCapabilityCache,
   RELAY_PAYLOAD_MIN_BYTES,
   RelayPushSubscriber,
   type RelayPushStateEvent,
+  type RelayWebSocketLike,
   toRelaySseUrl,
   toRelayWebSocketUrl,
   verifyPushUpdate,
@@ -99,6 +102,8 @@ interface LivePushRelayOptions {
   sseHeaders?: Record<string, string>;
   sseBodyJson?: unknown;
   maxKeysPerConnection?: number;
+  maxKeysPerIp?: number;
+  rejectSubscribesLeft?: { code: string; error: string; count: number };
   splitSseCrLf?: boolean;
 }
 
@@ -120,6 +125,7 @@ interface LivePushRelay {
 const activeCleanups: Array<() => Promise<void> | void> = [];
 
 afterEach(async () => {
+  vi.useRealTimers();
   while (activeCleanups.length > 0) {
     const fn = activeCleanups.pop()!;
     await fn();
@@ -292,6 +298,15 @@ async function startMockPushRelay(initialOptions: LivePushRelayOptions = {}): Pr
           continue;
         }
         if (msg.op === "subscribe" && Array.isArray(msg.keys)) {
+          if (opts.rejectSubscribesLeft && opts.rejectSubscribesLeft.count > 0) {
+            opts.rejectSubscribesLeft.count--;
+            client.sendText(JSON.stringify({
+              op: "error",
+              code: opts.rejectSubscribesLeft.code,
+              error: opts.rejectSubscribesLeft.error,
+            }));
+            continue;
+          }
           const added: string[] = [];
           for (const k of msg.keys) {
             if (typeof k === "string" && !client.keys.has(k)) added.push(k);
@@ -304,6 +319,19 @@ async function startMockPushRelay(initialOptions: LivePushRelayOptions = {}): Pr
               error: `At most ${maxCap} keys per connection`,
             }));
             continue;
+          }
+          if (opts.maxKeysPerIp !== undefined) {
+            let ipTotal = 0;
+            for (const c of wsClients) ipTotal += c.keys.size;
+            for (const c of sseClients) ipTotal += c.keys.size;
+            if (ipTotal + added.length > opts.maxKeysPerIp) {
+              client.sendText(JSON.stringify({
+                op: "error",
+                code: "max_keys_per_ip",
+                error: `At most ${opts.maxKeysPerIp} keys per address`,
+              }));
+              continue;
+            }
           }
           for (const k of added) client.keys.add(k);
           client.sendText(JSON.stringify({ op: "subscribed", keys: added, count: client.keys.size }));
@@ -851,5 +879,326 @@ describe("RelayPushSubscriber live WebSocket and SSE integration", () => {
     relay.putAndFanout(k1.pubKeyZ32, 1n, makePacket(k1, 1n));
     await waitFor(() => got.length === 1);
     expect(got).toEqual(["k1"]);
+    expect(sub.isPushed(k1.pubKeyZ32)).toBe(true);
+    expect(sub.isPushed(k2.pubKeyZ32)).toBe(true);
+    expect(sub.isPushed(k3.pubKeyZ32)).toBe(false);
+  });
+
+  it("delivers an entire >64 KiB SSE snapshot burst on a single fetch while aborting >64 KiB incomplete lines", async () => {
+    const identities = Array.from({ length: 80 }, () => createIdentity());
+    const pad = "x".repeat(750);
+    let burstText = `event: subscribed\ndata: ${JSON.stringify({ keys: identities.map((i) => i.pubKeyZ32), count: 80 })}\n\n`;
+    for (let i = 0; i < identities.length; i++) {
+      const id = identities[i];
+      const seq = BigInt(100 + i);
+      const pktB64 = toBase64(makePacket(id, seq, `${pad}-${i}`));
+      burstText += `event: update\nid: ${seq}\ndata: ${JSON.stringify({ key: id.pubKeyZ32, seq: seq.toString(), packet: pktB64 })}\n\n`;
+    }
+    const singleChunk = utf8Encode(burstText);
+    expect(singleChunk.byteLength).toBeGreaterThan(100 * 1024);
+
+    let fetchCount = 0;
+    const sub = new RelayPushSubscriber({
+      relays: ["https://sse-burst.test"],
+      createWebSocket: null,
+      fetch: (async (_url, init) => {
+        fetchCount++;
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(singleChunk);
+            init?.signal?.addEventListener("abort", () => {
+              try { controller.close(); } catch { /* already closed */ }
+            });
+          },
+        });
+        return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+      }) as typeof fetch,
+    });
+    activeCleanups.push(() => sub.close());
+
+    const delivered = new Set<string>();
+    for (const id of identities) {
+      sub.watch(id.pubKeyZ32, (pkt) => { delivered.add(pkt.pubKeyZ32); });
+    }
+
+    await waitFor(() => delivered.size === identities.length);
+    expect(delivered.size).toBe(80);
+    expect(fetchCount).toBe(1);
+    expect(sub.isPushed(identities[0].pubKeyZ32)).toBe(true);
+    sub.close();
+
+    // Adversarial companion: a single >64 KiB incomplete line with no newline must abort and schedule reconnect.
+    let rogueFetches = 0;
+    const rogueStates: RelayPushStateEvent[] = [];
+    const rogueSub = new RelayPushSubscriber({
+      relays: ["https://sse-rogue.test"],
+      createWebSocket: null,
+      reconnectBaseMs: 500,
+      onRelayState: (ev) => rogueStates.push(ev),
+      fetch: (async () => {
+        rogueFetches++;
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(utf8Encode("data: " + "a".repeat(70 * 1024)));
+          },
+        });
+        return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+      }) as typeof fetch,
+    });
+    activeCleanups.push(() => rogueSub.close());
+    rogueSub.watch(identities[0].pubKeyZ32, () => {});
+    await waitFor(() => rogueStates.some((s) => s.state === "reconnecting"));
+    expect(rogueFetches).toBe(1);
+  });
+
+  it("retries WS subscribe batches refused with max_keys_per_ip or rate_limited without leaving keys stuck", async () => {
+    const relay = await startMockPushRelay({ maxKeysPerIp: 2 });
+    const sub = new RelayPushSubscriber({
+      relays: [relay.url],
+      reconnectBaseMs: 30,
+      reconnectMaxMs: 80,
+      random: () => 0.5,
+    });
+    activeCleanups.push(() => sub.close());
+
+    const k0 = createIdentity();
+    const k1 = createIdentity();
+    const k2 = createIdentity();
+    const k3 = createIdentity();
+    const delivered: string[] = [];
+
+    const unwatch0 = sub.watch(k0.pubKeyZ32, () => delivered.push("k0"));
+    const unwatch1 = sub.watch(k1.pubKeyZ32, () => delivered.push("k1"));
+    await waitFor(() => sub.isPushed(k0.pubKeyZ32) && sub.isPushed(k1.pubKeyZ32));
+
+    // Watching k2 exceeds maxKeysPerIp=2: server refuses with `max_keys_per_ip` without closing.
+    sub.watch(k2.pubKeyZ32, () => delivered.push("k2"));
+    await waitFor(() => relay.wsMessagesReceived.length >= 2);
+    await new Promise((r) => setTimeout(r, 15));
+    expect(sub.isPushed(k2.pubKeyZ32)).toBe(false);
+    expect(sub.isPushed(k0.pubKeyZ32)).toBe(true);
+
+    // Unwatching k0 and k1 frees IP quota: client sends unsubscribe [k0, k1] and immediately subscribes [k2].
+    unwatch0();
+    unwatch1();
+    await waitFor(() => sub.isPushed(k2.pubKeyZ32));
+    relay.putAndFanout(k2.pubKeyZ32, 50n, makePacket(k2, 50n, "k2-after-free"));
+    await waitFor(() => delivered.includes("k2"));
+    expect(delivered).toEqual(["k2"]);
+
+    // Transient `rate_limited` error without unwatching retries via backoff and delivers once accepted.
+    relay.setBehavior({ rejectSubscribesLeft: { code: "rate_limited", error: "Rate limit exceeded", count: 1 } });
+    sub.watch(k3.pubKeyZ32, () => delivered.push("k3"));
+    await waitFor(() => sub.isPushed(k3.pubKeyZ32));
+    relay.putAndFanout(k3.pubKeyZ32, 60n, makePacket(k3, 60n, "k3-after-backoff"));
+    await waitFor(() => delivered.includes("k3"));
+    expect(delivered).toEqual(["k2", "k3"]);
+  });
+
+  it("reconnects silent half-open SSE streams after PUSH_IDLE_TIMEOUT_MS while keeping streams with : ping comments open", async () => {
+    vi.useFakeTimers();
+    const alice = createIdentity();
+    let fetches = 0;
+    const controllers: ReadableStreamDefaultController<Uint8Array>[] = [];
+
+    const sub = new RelayPushSubscriber({
+      relays: ["https://sse-idle.test"],
+      createWebSocket: null,
+      reconnectBaseMs: 100,
+      random: () => 0,
+      fetch: (async (_url, init) => {
+        fetches++;
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controllers.push(controller);
+            controller.enqueue(utf8Encode(`event: subscribed\ndata: {"keys":["${alice.pubKeyZ32}"],"count":1}\n\n`));
+            init?.signal?.addEventListener("abort", () => {
+              try { controller.close(); } catch { /* already closed */ }
+            });
+          },
+        });
+        return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+      }) as typeof fetch,
+    });
+    activeCleanups.push(() => sub.close());
+
+    const got: bigint[] = [];
+    sub.watch(alice.pubKeyZ32, (pkt) => got.push(pkt.timestampMicros));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetches).toBe(1);
+    expect(sub.isPushed(alice.pubKeyZ32)).toBe(true);
+
+    // Relay `: ping` every 30 s keeps the stream alive well past 75 s without reconnecting.
+    for (let i = 0; i < 3; i++) {
+      await vi.advanceTimersByTimeAsync(30_000);
+      controllers[0].enqueue(utf8Encode(": ping\n\n"));
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    expect(fetches).toBe(1);
+
+    // Now the stream goes completely silent (half-open NAT drop): at 75 s it aborts and reconnects.
+    await vi.advanceTimersByTimeAsync(PUSH_IDLE_TIMEOUT_MS + 200);
+    expect(fetches).toBe(2);
+
+    const pkt = makePacket(alice, 88n, "after-sse-idle-reconnect");
+    controllers[1].enqueue(utf8Encode(
+      `event: update\nid: 88\ndata: ${JSON.stringify({ key: alice.pubKeyZ32, seq: "88", packet: toBase64(pkt) })}\n\n`,
+    ));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(got).toEqual([88n]);
+  });
+
+  it("sends default 30s WebSocket pings and reconnects silent half-open WebSockets on pong or idle timeout", async () => {
+    vi.useFakeTimers();
+    const alice = createIdentity();
+    interface MockSock {
+      sent: Array<Record<string, unknown>>;
+      closed: boolean;
+      answerPing: boolean;
+      emitMessage: (obj: unknown) => void;
+    }
+    const sockets: MockSock[] = [];
+
+    const sub = new RelayPushSubscriber({
+      relays: ["https://ws-idle.test"],
+      reconnectBaseMs: 100,
+      random: () => 0,
+      createWebSocket: () => {
+        const listeners: Record<string, Array<(ev?: unknown) => void>> = { open: [], message: [], error: [], close: [] };
+        const mock: MockSock = {
+          sent: [],
+          closed: false,
+          answerPing: true,
+          emitMessage: (obj) => {
+            for (const fn of listeners.message) fn({ data: JSON.stringify(obj) });
+          },
+        };
+        sockets.push(mock);
+        const ws: RelayWebSocketLike & { readyState: number } = {
+          readyState: 0,
+          send: (data: string) => {
+            const parsed = JSON.parse(data) as Record<string, unknown>;
+            mock.sent.push(parsed);
+            const keys = parsed.keys;
+            if (parsed.op === "subscribe" && Array.isArray(keys)) {
+              queueMicrotask(() => mock.emitMessage({ op: "subscribed", keys, count: keys.length }));
+            } else if (parsed.op === "ping" && mock.answerPing) {
+              queueMicrotask(() => mock.emitMessage({ op: "pong" }));
+            }
+          },
+          close: () => {
+            mock.closed = true;
+            ws.readyState = 3;
+          },
+          addEventListener: (type, fn) => {
+            listeners[type]?.push(fn as (ev?: unknown) => void);
+          },
+        };
+        queueMicrotask(() => {
+          ws.readyState = 1;
+          for (const fn of listeners.open) fn();
+        });
+        return ws;
+      },
+    });
+    activeCleanups.push(() => sub.close());
+
+    sub.watch(alice.pubKeyZ32, () => {});
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sockets).toHaveLength(1);
+    expect(sub.isPushed(alice.pubKeyZ32)).toBe(true);
+
+    // At 30 s (`PUSH_PING_INTERVAL_MS`), client sends `{"op":"ping"}` and server answers `{"op":"pong"}`.
+    await vi.advanceTimersByTimeAsync(PUSH_PING_INTERVAL_MS);
+    expect(sockets[0].sent.some((m) => m.op === "ping")).toBe(true);
+    expect(sockets).toHaveLength(1);
+
+    // Simulate half-open drop: server stops answering `ping`. Next two ticks send ping, detect missing pong, and reconnect.
+    sockets[0].answerPing = false;
+    await vi.advanceTimersByTimeAsync(PUSH_PING_INTERVAL_MS * 2 + 200);
+    expect(sockets[0].closed).toBe(true);
+    expect(sockets).toHaveLength(2);
+    expect(sub.isPushed(alice.pubKeyZ32)).toBe(true);
+
+    // Even when client pings are disabled (`pingIntervalMs: 0`), `PUSH_IDLE_TIMEOUT_MS` (75 s) reconnects a silent WS.
+    let noPingOpens = 0;
+    const noPingSub = new RelayPushSubscriber({
+      relays: ["https://ws-noping.test"],
+      pingIntervalMs: 0,
+      reconnectBaseMs: 100,
+      random: () => 0,
+      createWebSocket: () => {
+        noPingOpens++;
+        const listeners: Record<string, Array<(ev?: unknown) => void>> = { open: [], message: [], error: [], close: [] };
+        const ws: RelayWebSocketLike & { readyState: number } = {
+          readyState: 0,
+          send: (data: string) => {
+            const parsed = JSON.parse(data) as Record<string, unknown>;
+            const keys = parsed.keys;
+            if (parsed.op === "subscribe" && Array.isArray(keys)) {
+              queueMicrotask(() => {
+                for (const fn of listeners.message) {
+                  fn({ data: JSON.stringify({ op: "subscribed", keys, count: keys.length }) });
+                }
+              });
+            }
+          },
+          close: () => { ws.readyState = 3; },
+          addEventListener: (type, fn) => { listeners[type]?.push(fn as (ev?: unknown) => void); },
+        };
+        queueMicrotask(() => {
+          ws.readyState = 1;
+          for (const fn of listeners.open) fn();
+        });
+        return ws;
+      },
+    });
+    activeCleanups.push(() => noPingSub.close());
+    noPingSub.watch(alice.pubKeyZ32, () => {});
+    await vi.advanceTimersByTimeAsync(1);
+    expect(noPingOpens).toBe(1);
+    await vi.advanceTimersByTimeAsync(PUSH_IDLE_TIMEOUT_MS + 200);
+    expect(noPingOpens).toBe(2);
+  });
+
+  it("automatically re-probes an unsupported relay when the 1h capability TTL expires without new watch calls", async () => {
+    vi.useFakeTimers();
+    const alice = createIdentity();
+    let pushEnabled = false;
+    let sseCalls = 0;
+
+    const sub = new RelayPushSubscriber({
+      relays: ["https://upgrade-later.test"],
+      createWebSocket: null,
+      fetch: (async (_url, init) => {
+        sseCalls++;
+        if (!pushEnabled) {
+          return new Response(JSON.stringify({ error: "Not found" }), { status: 404 });
+        }
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(utf8Encode(`event: subscribed\ndata: {"keys":["${alice.pubKeyZ32}"],"count":1}\n\n`));
+            init?.signal?.addEventListener("abort", () => {
+              try { controller.close(); } catch { /* closed */ }
+            });
+          },
+        });
+        return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+      }) as typeof fetch,
+    });
+    activeCleanups.push(() => sub.close());
+
+    sub.watch(alice.pubKeyZ32, () => {});
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sseCalls).toBe(1);
+    expect(sub.pushSupport("https://upgrade-later.test")).toBe("unsupported");
+    expect(sub.isPushed(alice.pubKeyZ32)).toBe(false);
+
+    // Relay deploys push support mid-hour; when the 1h TTL expires, the subscriber re-probes on its own.
+    pushEnabled = true;
+    await vi.advanceTimersByTimeAsync(PUSH_CAPABILITY_TTL_MS + 5);
+    expect(sseCalls).toBe(2);
+    expect(sub.pushSupport("https://upgrade-later.test")).toBe("sse");
+    expect(sub.isPushed(alice.pubKeyZ32)).toBe(true);
   });
 });
