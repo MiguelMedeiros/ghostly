@@ -15,6 +15,7 @@ const SEQ = "__ghostly_entry__";
 const BLOB = "__ghostlyBlob";
 const RANGE = "__ghostlyRange";
 const IMPORT_BATCH = 2_000;
+const LONE_SURROGATE = /\p{Cs}/u;
 
 export interface LegacyImportTarget {
   isMigratedFromLegacy(): boolean;
@@ -104,7 +105,8 @@ export async function importLegacyCliMessages(
     const rows = new Map<string, StoredMessage>();
     const putRecord = (val: unknown) => {
       const msg = legacyBlobsFromDisk(val) as StoredMessage | undefined;
-      if (msg && typeof msg === "object" && typeof msg.linkId === "string" && typeof msg.id === "string") {
+      // The SQLite store refuses ids with a lone surrogate (UTF-8 would fold them into U+FFFD): skip such rows, not the import.
+      if (msg && typeof msg === "object" && typeof msg.linkId === "string" && typeof msg.id === "string" && !LONE_SURROGATE.test(msg.linkId) && !LONE_SURROGATE.test(msg.id)) {
         rows.set(keyBytes([msg.linkId, msg.id]), msg);
       }
     };
