@@ -1361,4 +1361,55 @@ describe("companion-sync/1 multi-device convergence, idempotency, compaction, an
     expect(freshPeer.getItem("chat:perf", "m-10")).toBeUndefined();
     expect(freshPeer.getScopeSnapshot("chat:perf")).toHaveLength(total - 1);
   });
+
+  it("stays strictly within maxBatchBytes across 128 chat scopes when existing hello cursors grow wider in decimal digits", () => {
+    const { desktop, companion, makeRoster } = createFixture();
+    const roster = makeRoster();
+    const source = new CompanionSyncEngine({ deviceKey: companion.publicKey, role: "companion", roster });
+    const client = new CompanionSyncEngine({ deviceKey: desktop.publicKey, role: "client", roster });
+
+    const scopeCount = 128;
+    const initialCursors: Record<string, number> = {};
+    for (let s = 0; s < scopeCount; s++) {
+      const scope = `chat:scope-${String(s).padStart(3, "0")}` as const;
+      initialCursors[scope] = 1;
+      for (let rev = 1; rev <= 1_000; rev++) {
+        source.appendDelta({
+          scope,
+          itemId: "m-1",
+          revision: rev,
+          kind: rev === 1 ? "chat.message" : "chat.edit",
+          timestamp: rev,
+          payload: { body: "x".repeat(420), rev },
+        });
+      }
+    }
+
+    const maxBatchBytes = 65_536;
+    let batches = 0;
+    let replies = source.handleMessage(client.deviceId, {
+      type: "sync.hello",
+      version: 1,
+      deviceId: client.deviceId,
+      role: "client",
+      cursors: initialCursors,
+      maxBatchBytes,
+      maxBatchItems: 128,
+    });
+    expect(replies.ok).toBe(true);
+    while (replies.ok && replies.value.length > 0) {
+      const delta = replies.value[0];
+      expect(delta.type).toBe("sync.delta");
+      if (delta.type !== "sync.delta") break;
+      batches++;
+      expect(canonicalJsonBytes(delta).length).toBeLessThanOrEqual(maxBatchBytes);
+      const ack = client.handleMessage(source.deviceId, delta);
+      expect(ack.ok).toBe(true);
+      if (!ack.ok || ack.value.length === 0) break;
+      replies = source.handleMessage(client.deviceId, ack.value[0]);
+    }
+    expect(batches).toBeGreaterThanOrEqual(2);
+    expect(client.getScopeSnapshot("chat:scope-000")[0]?.revision).toBe(1_000);
+    expect(client.getScopeSnapshot("chat:scope-127")[0]?.revision).toBe(1_000);
+  });
 });

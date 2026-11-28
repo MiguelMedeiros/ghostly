@@ -1596,7 +1596,9 @@ export class CompanionSyncEngine {
           return false;
         }
         const prevCursor = cursors[scope];
-        if (prevCursor === undefined) envelopeOverheadBytes += scope.length + 24;
+        const addedOverhead =
+          prevCursor === undefined ? scope.length + 24 : String(entry.seq).length - String(prevCursor).length;
+        envelopeOverheadBytes += addedOverhead;
         items.push(entry);
         cursors[scope] = entry.seq;
         approxItemBytes += entryBytes;
@@ -1612,6 +1614,7 @@ export class CompanionSyncEngine {
           };
           if (canonicalJsonBytes(candidate).length > budget) {
             items.pop();
+            envelopeOverheadBytes -= addedOverhead;
             if (prevCursor === undefined) delete cursors[scope];
             else cursors[scope] = prevCursor;
             hasMore = true;
@@ -1660,7 +1663,9 @@ export class CompanionSyncEngine {
       if (!packSegment(scope, state.log, startLog)) break;
 
       // All retained entries in this scope were scanned; advance cursor to headSeq even if tail entries were compacted.
-      if (cursors[scope] === undefined) envelopeOverheadBytes += scope.length + 24;
+      const endPrev = cursors[scope];
+      envelopeOverheadBytes +=
+        endPrev === undefined ? scope.length + 24 : String(state.headSeq).length - String(endPrev).length;
       cursors[scope] = state.headSeq;
     }
 
