@@ -1,6 +1,9 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { sha256 } from "@noble/hashes/sha2.js";
-import { fromBase64Url, fromZ32, toBase64Url, toZ32, utf8Encode } from "./bytes";
+import {
+  APP_NAME, appFingerprint, appRef, appRefPublisher, fromBase64Url, fromZ32, isAppHash, isAppKey, isAppRef, toBase64Url, toZ32, utf8Encode,
+} from "./bytes";
+export { APP_NAME, appFingerprint, appRef, appRefPublisher, isAppHash, isAppKey, isAppRef };
 import { canonicalJsonBytes, canonicalJsonListEntries, readCanonicalJson, type CanonicalJsonRefusal, type JsonValue } from "./canonicalJson";
 import type { Signer } from "./signer";
 import { hasVisible, stripHidden } from "./text";
@@ -39,41 +42,6 @@ export const APP_STATEMENT_LIMITS = {
    */
   revocationBytes: 8192,
 } as const;
-
-/** A z-base32 Ed25519 public key: 52 characters that decode to 32 bytes and encode back to the same text. */
-export function isAppKey(value: unknown): value is string {
-  if (typeof value !== "string" || !/^[ybndrfg8ejkmcpqxot1uwisza345h769]{52}$/.test(value)) return false;
-  const bytes = fromZ32(value);
-  return bytes.length === 32 && toZ32(bytes) === value;
-}
-
-/** A SHA-256 in base64url without padding: 43 characters that decode to 32 bytes and encode back to the same text. */
-export function isAppHash(value: unknown): value is string {
-  if (typeof value !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(value)) return false;
-  return toBase64Url(fromBase64Url(value)) === value;
-}
-
-/** An app reference, `<publisher key>/<name>`. */
-export const APP_NAME = /^[a-z][a-z0-9-]{0,31}$/;
-export function isAppRef(value: unknown): value is string {
-  if (typeof value !== "string") return false;
-  const slash = value.indexOf("/");
-  return slash === 52 && isAppKey(value.slice(0, 52)) && APP_NAME.test(value.slice(53));
-}
-export function appRef(publisher: string, name: string): string {
-  return `${publisher}/${name}`;
-}
-/** The publisher key of a reference. */
-export function appRefPublisher(ref: string): string {
-  return ref.slice(0, 52);
-}
-
-/**
- * The publisher fingerprint people see: the first 16 z-base32 characters of the key (80 bits), in four groups.
- */
-export function appFingerprint(key: string): string {
-  return (key.slice(0, 16).match(/.{1,4}/g) ?? []).join(" ");
-}
 
 /** The bytes a signature covers: the prefix, a zero byte, then the SHA-256 of the object's canonical bytes. */
 export function appSignedBytes(prefix: AppPrefix, canonical: Uint8Array): Uint8Array {
