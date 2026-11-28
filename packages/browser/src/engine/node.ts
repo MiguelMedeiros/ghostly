@@ -535,6 +535,13 @@ const waitsForLive = (m: StoredMessage) => m.sender === "me" && m.delivery === "
 /** A message of mine whose card went as its text alone and is due to go again live (`restoreCards`). */
 const cardDue = (m: StoredMessage) => m.sender === "me" && (m.cardRestore ?? m.buttonsRestore) === "due";
 
+/** A message of mine not yet terminal in the outbox (`Outbox.recover`). */
+const isOutboxPending = (m: StoredMessage): boolean =>
+  m.sender === "me" && m.via !== "hold" && (m.delivery === "sending" || m.delivery === "sent" || m.delivery === "queued" || m.delivery === "waiting");
+
+const byMessageTimeAndId = (a: StoredMessage, b: StoredMessage): number =>
+  a.timestamp - b.timestamp || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
 /**
  * A row id of the contact's own in a 1:1 chat: not the note a contact request carried (the chat's first row on the side
  * that accepted it, before the contact's joined line), nor a line of this app's about their payment (`shared/refusals.ts`).
@@ -1192,6 +1199,8 @@ export class GhostlyNode implements EngineImplementation {
    * mapped as `linkId -> replyTo.id -> Set<replyMessageId>` so `forgetQuotes` clears them without scanning full history.
    */
   private readonly unresolvedQuotes = new Map<string, Map<string, Set<string>>>();
+  /** Scopes (`linkId` or `group:<id>`) whose full history of unresolved quotes is known in `unresolvedQuotes`. */
+  private readonly quotesIndexed = new Set<string>();
   /** At most one wake-up per contact per `WAKE_INTERVAL_MS` (WISP 401 § Wake-up push). */
   private readonly wakeLimiter = new WakeLimiter();
   /** The push relay's last answer that was not a push service's status, until it forwards one (`EngineState.pushRelayRefused`). */
@@ -1898,13 +1907,56 @@ export class GhostlyNode implements EngineImplementation {
     return candidates[0];
   }
 
-  private trackUnresolvedQuote(message: StoredMessage): void {
+  private hydrateUnresolvedQuotes(linkId: string, saved?: Record<string, string[]>): void {
+    if (!saved) return;
+    let byRef = this.unresolvedQuotes.get(linkId);
+    if (!byRef) this.unresolvedQuotes.set(linkId, (byRef = new Map()));
+    for (const [ref, list] of Object.entries(saved)) {
+      if (!list.length) continue;
+      let ids = byRef.get(ref);
+      if (!ids) byRef.set(ref, (ids = new Set()));
+      for (const id of list) ids.add(id);
+    }
+    if (!byRef.size) this.unresolvedQuotes.delete(linkId);
+  }
+
+  private serializeUnresolvedQuotes(linkId: string): Record<string, string[]> | undefined {
+    const byRef = this.unresolvedQuotes.get(linkId);
+    if (!byRef?.size) return undefined;
+    const out: Record<string, string[]> = {};
+    for (const [ref, ids] of byRef) {
+      if (ids.size) out[ref] = [...ids];
+    }
+    return Object.keys(out).length ? out : undefined;
+  }
+
+  private persistUnresolvedQuotes(linkId: string): void {
+    const serialized = this.serializeUnresolvedQuotes(linkId);
+    if (linkId.startsWith("group:")) {
+      const groupId = linkId.slice("group:".length);
+      const group = this.groups.record(groupId);
+      if (group) {
+        group.came = { ...group.came, unresolvedQuotes: serialized };
+        this.groups.saveGroupCame(groupId);
+      }
+      return;
+    }
+    const live = this.links.get(linkId);
+    if (!live || live.stored.group) return;
+    live.stored = { ...live.stored, unresolvedQuotes: serialized };
+    void this.writeDeletions(linkId, { unresolvedQuotes: serialized }, true).catch(() => {});
+  }
+
+  private trackUnresolvedQuote(message: StoredMessage, persist = false): void {
     if (!message.replyTo || message.replyTo.messageId !== undefined) return;
     let byRef = this.unresolvedQuotes.get(message.linkId);
     if (!byRef) this.unresolvedQuotes.set(message.linkId, (byRef = new Map()));
     let ids = byRef.get(message.replyTo.id);
     if (!ids) byRef.set(message.replyTo.id, (ids = new Set()));
-    ids.add(message.id);
+    if (!ids.has(message.id)) {
+      ids.add(message.id);
+      if (persist) this.persistUnresolvedQuotes(message.linkId);
+    }
   }
 
   /**
@@ -2022,7 +2074,10 @@ export class GhostlyNode implements EngineImplementation {
     linkOpen: linkId => !!this.links.get(linkId)?.link?.isDataLinkOpen,
     loaded: (groupId, history, partial) => {
       const chat = `group:${groupId}`;
+      const group = this.groups.record(groupId);
+      this.hydrateUnresolvedQuotes(chat, group?.came?.unresolvedQuotes);
       for (const m of history) this.trackUnresolvedQuote(m);
+      if (!partial || group?.came?.quotesIndexed) this.quotesIndexed.add(chat);
       const note = partial ? latestReaction(history) : this.noteFromHistory(chat, history);
       if (note) {
         this.reactionNotes.set(chat, note);
@@ -2712,7 +2767,81 @@ export class GhostlyNode implements EngineImplementation {
   }
 
   private async restoreChat(stored: StoredLink): Promise<void> {
-    const { messages, more } = await this.readRecentWindow(stored.id, Date.now() - RESEND_POLICY.windowMs);
+    const firstPage = await this.storage.getMessagePage(stored.id, { limit: CHAT_BOOT_WINDOW });
+    const messages = firstPage.messages;
+    const more = firstPage.more;
+
+    this.hydrateUnresolvedQuotes(stored.id, stored.unresolvedQuotes);
+    for (const message of messages) this.trackUnresolvedQuote(message);
+
+    const olderOutboxById = new Map<string, StoredMessage>();
+    const olderEditsById = new Map<string, StoredMessage>();
+    const olderCardsDue = new Set<string>();
+    const inTip = new Set(messages.map(m => m.id));
+
+    if (more && !stored.bootIndexed) {
+      // One-time paged backfill for upgraded profiles or pre-seeded stores: discovers pending edits, undelivered outbox
+      // rows, due cards, and unresolved quotes older than the 256-row tip window without calling `getMessages`, then
+      // marks `bootIndexed: 1` so subsequent boots read only the 256-row tip window plus persisted pending ids.
+      for (
+        let cursor = messages[0] ? { timestamp: messages[0].timestamp, id: messages[0].id } : undefined;
+        cursor;
+      ) {
+        const page = await this.storage.getMessagePage(stored.id, { limit: CHAT_BOOT_WINDOW, before: cursor });
+        for (const m of page.messages) {
+          if (isOutboxPending(m)) olderOutboxById.set(m.id, m);
+          if (m.sender === "me" && m.edit?.pending) olderEditsById.set(m.id, m);
+          if (cardDue(m)) olderCardsDue.add(m.id);
+          this.trackUnresolvedQuote(m);
+        }
+        const oldest = page.messages[0];
+        cursor = page.more && oldest ? { timestamp: oldest.timestamp, id: oldest.id } : undefined;
+      }
+      const allPendingEditIds = [
+        ...new Set([
+          ...(stored.pendingEdits ?? []),
+          ...[...olderEditsById.values(), ...messages.filter(m => m.sender === "me" && !!m.edit?.pending)].map(m => m.id),
+        ]),
+      ].slice(-500);
+      const allPendingOutboxIds = [
+        ...new Set([
+          ...(stored.pendingOutbox ?? []),
+          ...[...olderOutboxById.values(), ...messages.filter(isOutboxPending)].map(m => m.id),
+        ]),
+      ].slice(-5_000);
+      const allPendingCardIds = [
+        ...new Set([
+          ...(stored.pendingCardsDue ?? []),
+          ...olderCardsDue,
+          ...messages.filter(cardDue).map(m => m.id),
+        ]),
+      ].slice(-500);
+      const pendingEdits = allPendingEditIds.length ? allPendingEditIds : undefined;
+      const pendingOutbox = allPendingOutboxIds.length ? allPendingOutboxIds : undefined;
+      const pendingCardsDue = allPendingCardIds.length ? allPendingCardIds : undefined;
+      const unresolvedQuotes = this.serializeUnresolvedQuotes(stored.id);
+      stored = { ...stored, bootIndexed: 1, pendingEdits, pendingOutbox, pendingCardsDue, unresolvedQuotes };
+      await this.storage.patchLink(stored.id, { bootIndexed: 1, pendingEdits, pendingOutbox, pendingCardsDue, unresolvedQuotes }, true);
+    } else if (more) {
+      // Steady-state boot: point-read persisted `pendingOutbox`, `pendingEdits`, and `pendingCardsDue` ids outside the 256-row tip window.
+      const missingOutbox = (stored.pendingOutbox ?? []).filter(id => !inTip.has(id));
+      const missingEdits = (stored.pendingEdits ?? []).filter(id => !inTip.has(id));
+      const missingCards = (stored.pendingCardsDue ?? []).filter(id => !inTip.has(id));
+      const lookupIds = [...new Set([...missingOutbox, ...missingEdits, ...missingCards])];
+      if (lookupIds.length) {
+        const outboxSet = new Set(missingOutbox);
+        const editsSet = new Set(missingEdits);
+        const cardsSet = new Set(missingCards);
+        for (const row of await this.storage.getMessagesById(stored.id, lookupIds)) {
+          if (!row) continue;
+          if (outboxSet.has(row.id) && isOutboxPending(row)) olderOutboxById.set(row.id, row);
+          if (editsSet.has(row.id) && row.sender === "me" && row.edit?.pending) olderEditsById.set(row.id, row);
+          if (cardsSet.has(row.id) && cardDue(row)) olderCardsDue.add(row.id);
+        }
+      }
+    }
+    this.quotesIndexed.add(stored.id);
+
     stored = await this.settleJoinLine(stored, messages, more);
     const storedFiles = await fileStore.listForLink(stored.id);
     const fileMessages = more ? await this.storage.getFileMessages(stored.id) : messages.filter(m => m.file);
@@ -2745,22 +2874,19 @@ export class GhostlyNode implements EngineImplementation {
       : [];
     const waitingIds = new Set<string>([
       ...fileMessages.filter(waitsForLive).map(m => m.id),
+      ...[...olderOutboxById.values()].filter(waitsForLive).map(m => m.id),
       ...messages.filter(waitsForLive).map(m => m.id),
       ...pendingPayRows.filter((m): m is StoredMessage => !!m && waitsForLive(m)).map(m => m.id),
     ]);
     // What waits for the live link is known from this read: a session that opens reads no history for it (`sendWaiting`).
     this.links.get(stored.id)!.waitingSends = Promise.resolve(waitingIds);
     // So are the cards due to go again: a session that opens reads no history for them when there are none.
-    this.links.get(stored.id)!.cardsDue = Promise.resolve(new Set(messages.filter(cardDue).map(m => m.id)));
+    this.links.get(stored.id)!.cardsDue = Promise.resolve(new Set([...olderCardsDue, ...messages.filter(cardDue).map(m => m.id)]));
     // And my edits and removals on their way: the session that opens first reads those rows alone, not the history again.
-    const extraEdits = more && stored.pendingEdits?.length
-      ? (await this.storage.getMessagesById(stored.id, stored.pendingEdits)).filter((m): m is StoredMessage => !!m)
-      : [];
-    this.editsFor(stored.id).learn([...extraEdits, ...messages, ...(stored.removals ?? []).map(r => removalRow(stored.id, r))]);
+    this.editsFor(stored.id).learn([...olderEditsById.values(), ...messages, ...(stored.removals ?? []).map(r => removalRow(stored.id, r))]);
     this.links.get(stored.id)!.pkarrSeenAt = pkarrSeenAt(messages);
     // What the contact's clock was when the chat was last live: its first message of this run is read by it.
     for (const message of messages.slice(-4 * CLOCK_SAMPLES)) this.clockSample(message);
-    for (const message of messages) this.trackUnresolvedQuote(message);
     const note = more ? latestReaction(messages) : this.noteFromHistory(stored.id, messages);
     if (note) {
       this.reactionNotes.set(stored.id, note);
@@ -2779,7 +2905,12 @@ export class GhostlyNode implements EngineImplementation {
         : [];
       await this.reactions.restore(stored.id, stored.reactionsWaiting, [...extraTargets, ...messages]);
     }
-    if (stored.profile) await this.outboxFor(stored.id).recover(messages);
+    if (stored.profile) {
+      const recoverRows = olderOutboxById.size
+        ? [...olderOutboxById.values(), ...messages].sort(byMessageTimeAndId)
+        : messages;
+      await this.outboxFor(stored.id).recover(recoverRows);
+    }
   }
 
   // -- a restored copy whose turn could not be read (WISP 06 § A backup restored where a device set exists) ----------
@@ -3272,10 +3403,8 @@ export class GhostlyNode implements EngineImplementation {
     await Promise.allSettled([
       linksStopped,
       links?.stop(),
-      // What the last messages of the private groups changed, due within a second: written now, not after the stop.
-      this.groups.flush(),
-      // The quotes of messages removed within the last seconds: swept now, or the replies keep their lines (WISP 400).
-      this.quoteSweeps.stop(),
+      // The quotes of messages removed within the last seconds: swept now, then the groups' due saves flushed after.
+      this.quoteSweeps.stop().then(() => this.groups.flush()),
       // A removed proof's revocation still on its way: a CLI one-shot that removed it would otherwise never publish it.
       this.identities.published(),
       // The same for a listing of the public DID changed within the last 2 s (`ProfileDid.close`).
@@ -3288,6 +3417,7 @@ export class GhostlyNode implements EngineImplementation {
       // An outbox stopping may hand a message to the hold: the hold's writes are waited for after it.
       Promise.allSettled([...this.outboxes.values()].map(outbox => outbox.stop())).then(() => this.hold.stop()),
     ]);
+    await Promise.allSettled([...this.deletionTail.values()]);
   }
 
   /**
@@ -4278,6 +4408,7 @@ export class GhostlyNode implements EngineImplementation {
     for (const clock of this.clockLeads.keys()) if (clock.startsWith(`${linkId} `)) this.clockLeads.delete(clock);
     this.placedAt.delete(linkId);
     this.unresolvedQuotes.delete(linkId);
+    this.quotesIndexed.delete(linkId);
     this.reactionNotes.delete(linkId);
     this.reactionNotesBefore.delete(linkId);
     this.reactionNotesWhole.delete(linkId);
@@ -4491,6 +4622,7 @@ export class GhostlyNode implements EngineImplementation {
     this.clockLeads.delete(linkId);
     this.placedAt.delete(linkId);
     this.unresolvedQuotes.delete(linkId);
+    this.quotesIndexed.delete(linkId);
     this.reactionNotes.delete(linkId);
     this.reactionNotesBefore.delete(linkId);
     this.reactionNotesWhole.delete(linkId);
@@ -4511,7 +4643,7 @@ export class GhostlyNode implements EngineImplementation {
     if (live.stored.wakeToken) void this.rotateWake().then(() => this.metaChanged());
     // Its apps' storage counts go once its rows have: the same invite joined again is a chat of the same id. So do the
     // search's texts once more: that chat joined in the same tick, a search before the rows went read and kept them.
-    void this.storage.deleteLink(linkId).finally(() => { this.chatSearch.forget(linkId); this.unresolvedQuotes.delete(linkId); this.appShelf?.forgetScope(linkId); });
+    void this.storage.deleteLink(linkId).finally(() => { this.chatSearch.forget(linkId); this.unresolvedQuotes.delete(linkId); this.quotesIndexed.delete(linkId); this.appShelf?.forgetScope(linkId); });
     void this.desk.forgetLink(linkId);
     // Ecash the contact has not taken is kept: the Wallet page offers it back, now that its bubble is gone.
     this.awaitingSoon();
@@ -5047,7 +5179,10 @@ export class GhostlyNode implements EngineImplementation {
   private async cardWentBare(linkId: string, message: Pick<StoredMessage, "id" | "card" | "cardRestore" | "buttonsRestore">): Promise<void> {
     if (!message.card || message.cardRestore || message.buttonsRestore) return;
     const due = await this.storage.patchMessage(linkId, message.id, current => current.sender === "me" && current.card && !current.cardRestore && !current.buttonsRestore ? { cardRestore: "due" } : null);
-    if (due) void this.links.get(linkId)?.cardsDue?.then(known => known.add(message.id), () => {});
+    if (due) {
+      void this.links.get(linkId)?.cardsDue?.then(known => known.add(message.id), () => {});
+      void this.notePendingCardDue(linkId, message.id, true).catch(() => {});
+    }
   }
 
   /** `cardsDue`: a chat loaded at the start has them from that read; any other reads its recent window once in a run. */
@@ -5122,6 +5257,7 @@ export class GhostlyNode implements EngineImplementation {
       });
       // Restored, given up, or not due any more: none of them is due again.
       due.delete(message.id);
+      void this.notePendingCardDue(linkId, message.id, false).catch(() => {});
       if (patched?.edit?.pending) {
         await this.notePendingEdit(linkId, message.id, true);
         changed.push(message.id);
@@ -5254,6 +5390,10 @@ export class GhostlyNode implements EngineImplementation {
           if (delivery === "delivered") await this.storage.patchMessage(linkId, id, message => message.delivery === "delivered" ? null
             : { ...(message.delivery && { ...extra, delivery, deliveryError: error }), details: { ...message.details, receiptAt: Date.now() } }, true);
           else await this.storage.updateDelivery(linkId, id, delivery, error, extra);
+          if (oneToOne) {
+            const stillOutbox = extra?.via !== "hold" && (delivery === "sending" || delivery === "sent" || delivery === "queued" || delivery === "waiting");
+            void this.notePendingOutbox(linkId, id, stillOutbox).catch(() => {});
+          }
           if (delivery === "sent" || delivery === "delivered") {
             const message = await this.storage.getMessage(linkId, id);
             if (message) this.messageFeedback("sent", message);
@@ -5305,6 +5445,7 @@ export class GhostlyNode implements EngineImplementation {
           const live = this.links.get(linkId), bytes = new TextEncoder().encode(message.text).length;
           if (!live || !this.holdingFor(live) || !message.wireId || message.file || message.paymentId || bytes > HOLD_LIMITS.maxTextBytes) return false;
           await this.storage.updateDelivery(linkId, message.id, "sending", undefined, { via: "hold", resendUntil: undefined });
+          if (oneToOne) void this.notePendingOutbox(linkId, message.id, false).catch(() => {});
           await this.cardWentBare(linkId, message);
           await this.messagesChanged(linkId, [message.id]);
           void this.hold.hold(linkId, { kind: "text", id: message.wireId, messageId: message.id, bytes, timestamp: message.timestamp }).catch(() => {});
@@ -5420,7 +5561,11 @@ export class GhostlyNode implements EngineImplementation {
     // goes, so the receipt gives it two ticks, as a text gets from its own (WISP 401).
     if (!error && message.sender === "me" && message.delivery !== "delivered") {
       const marked = await this.storage.patchMessage(linkId, message.id, m => m.delivery === "delivered" ? null : { delivery: "delivered", deliveryError: undefined });
-      if (marked) { await this.messagesChanged(linkId, [message.id]); this.chatChanged(linkId); }
+      if (marked) {
+        void this.notePendingOutbox(linkId, message.id, false).catch(() => {});
+        await this.messagesChanged(linkId, [message.id]);
+        this.chatChanged(linkId);
+      }
     }
   }
 
@@ -5448,7 +5593,11 @@ export class GhostlyNode implements EngineImplementation {
     const message = await this.paymentMessage(linkId, paymentId);
     if (!message || message.delivery === "delivered") return;
     const marked = await this.storage.patchMessage(linkId, message.id, m => m.delivery === "delivered" ? null : { delivery: "delivered", deliveryError: undefined });
-    if (marked) { await this.messagesChanged(linkId, [message.id]); this.chatChanged(linkId); }
+    if (marked) {
+      void this.notePendingOutbox(linkId, message.id, false).catch(() => {});
+      await this.messagesChanged(linkId, [message.id]);
+      this.chatChanged(linkId);
+    }
   }
 
   /** `everyone`: whether it is deleted for everyone, a waiting text the outbox already handed to the link; else only here. */
@@ -5536,7 +5685,31 @@ export class GhostlyNode implements EngineImplementation {
     await this.writeDeletions(linkId, { pendingEdits }, !pending);
   }
 
-  private writeDeletions(linkId: string, patch: Pick<Partial<StoredLink>, "removals" | "deletedIds" | "removedRefs" | "pendingEdits">, relaxed = false): Promise<void> {
+  private async notePendingOutbox(linkId: string, messageId: string, pending: boolean): Promise<void> {
+    const live = this.links.get(linkId);
+    if (!live || live.stored.group) return;
+    const current = live.stored.pendingOutbox ?? [];
+    const has = current.includes(messageId);
+    if (pending === has) return;
+    const next = pending ? [...current, messageId].slice(-5_000) : current.filter(id => id !== messageId);
+    const pendingOutbox = next.length ? next : undefined;
+    live.stored = { ...live.stored, pendingOutbox };
+    await this.writeDeletions(linkId, { pendingOutbox }, true);
+  }
+
+  private async notePendingCardDue(linkId: string, messageId: string, pending: boolean): Promise<void> {
+    const live = this.links.get(linkId);
+    if (!live || live.stored.group) return;
+    const current = live.stored.pendingCardsDue ?? [];
+    const has = current.includes(messageId);
+    if (pending === has) return;
+    const next = pending ? [...current, messageId].slice(-500) : current.filter(id => id !== messageId);
+    const pendingCardsDue = next.length ? next : undefined;
+    live.stored = { ...live.stored, pendingCardsDue };
+    await this.writeDeletions(linkId, { pendingCardsDue }, true);
+  }
+
+  private writeDeletions(linkId: string, patch: Pick<Partial<StoredLink>, "removals" | "deletedIds" | "removedRefs" | "pendingEdits" | "pendingOutbox" | "pendingCardsDue" | "unresolvedQuotes">, relaxed = false): Promise<void> {
     const waiting = this.deletionWrites.get(linkId);
     if (waiting) { Object.assign(waiting.patch, patch); waiting.relaxed &&= relaxed; return waiting.done; }
     const entry = { patch: { ...patch } as Partial<StoredLink>, relaxed, done: Promise.resolve() };
@@ -5583,17 +5756,39 @@ export class GhostlyNode implements EngineImplementation {
     const ref = removed ? replyRef(removed === true ? { id: messageId, linkId } : removed) : undefined;
     const hadPendingEdit = !!live.stored.pendingEdits?.includes(messageId);
     const nextPendingEdits = hadPendingEdit ? live.stored.pendingEdits!.filter(id => id !== messageId) : undefined;
+    const hadPendingOutbox = !!live.stored.pendingOutbox?.includes(messageId);
+    const nextPendingOutbox = hadPendingOutbox ? live.stored.pendingOutbox!.filter(id => id !== messageId) : undefined;
+    const hadPendingCardDue = !!live.stored.pendingCardsDue?.includes(messageId);
+    const nextPendingCardsDue = hadPendingCardDue ? live.stored.pendingCardsDue!.filter(id => id !== messageId) : undefined;
+    let unresolvedChanged = false;
+    const unresolvedMap = this.unresolvedQuotes.get(linkId);
+    if (unresolvedMap) {
+      for (const [qRef, set] of unresolvedMap) {
+        if (set.delete(messageId)) {
+          unresolvedChanged = true;
+          if (!set.size) unresolvedMap.delete(qRef);
+        }
+      }
+      if (!unresolvedMap.size) this.unresolvedQuotes.delete(linkId);
+    }
+    const nextUnresolved = unresolvedChanged ? this.serializeUnresolvedQuotes(linkId) : undefined;
     live.stored = {
       ...live.stored,
       deletedIds: withDeletedId(live.stored.deletedIds, messageId),
       ...(ref && { removedRefs: withRemovedRef(live.stored.removedRefs, ref) }),
       ...(hadPendingEdit && { pendingEdits: nextPendingEdits!.length ? nextPendingEdits : undefined }),
+      ...(hadPendingOutbox && { pendingOutbox: nextPendingOutbox!.length ? nextPendingOutbox : undefined }),
+      ...(hadPendingCardDue && { pendingCardsDue: nextPendingCardsDue!.length ? nextPendingCardsDue : undefined }),
+      ...(unresolvedChanged && { unresolvedQuotes: nextUnresolved }),
     };
     if (ref) this.pinRemoved(linkId, ref);
     void this.writeDeletions(linkId, {
       deletedIds: live.stored.deletedIds,
       ...(ref && { removedRefs: live.stored.removedRefs }),
       ...(hadPendingEdit && { pendingEdits: live.stored.pendingEdits }),
+      ...(hadPendingOutbox && { pendingOutbox: live.stored.pendingOutbox }),
+      ...(hadPendingCardDue && { pendingCardsDue: live.stored.pendingCardsDue }),
+      ...(unresolvedChanged && { unresolvedQuotes: live.stored.unresolvedQuotes }),
     }).catch(() => {});
     void this.hold.forget(linkId, messageId).catch(() => {});
 
@@ -5658,6 +5853,28 @@ export class GhostlyNode implements EngineImplementation {
     // goes too, as the epoch's secret that opens it is in this profile. The reply's author still hands it on.
     const framed = (m: StoredMessage) => !!m.frame && m.sender !== "me";
     const indexedBatches = await Promise.all([...removed.keys()].map(targetId => this.storage.findByReplyTo(linkId, targetId)));
+    if (byRef.size && !this.quotesIndexed.has(linkId)) {
+      // Unindexed scope (such as a group loaded with a 256-row window before its first quote sweep, or a direct unit call):
+      // page once via `getMessagePage` to index unresolved quotes without calling `getMessages`.
+      for (let before: { timestamp: number; id: string } | undefined; ;) {
+        const page = await this.storage.getMessagePage(linkId, { limit: CHAT_BOOT_WINDOW, before });
+        for (const m of page.messages) this.trackUnresolvedQuote(m);
+        const oldest = page.messages[0];
+        if (!page.more || !oldest) break;
+        before = { timestamp: oldest.timestamp, id: oldest.id };
+      }
+      this.quotesIndexed.add(linkId);
+      if (linkId.startsWith("group:")) {
+        const groupId = linkId.slice("group:".length);
+        const group = this.groups.record(groupId);
+        if (group) {
+          group.came = { ...group.came, quotesIndexed: true, unresolvedQuotes: this.serializeUnresolvedQuotes(linkId) };
+          this.groups.saveGroupCame(groupId);
+        }
+      } else {
+        this.persistUnresolvedQuotes(linkId);
+      }
+    }
     const unresolvedMap = this.unresolvedQuotes.get(linkId);
     const unresolvedIds = new Set<string>();
     if (unresolvedMap) {
@@ -5681,8 +5898,17 @@ export class GhostlyNode implements EngineImplementation {
     if (!ids.length) return [];
     await this.storage.patchMessages(linkId, ids, m => { const id = quoted(m.replyTo); return id === undefined ? null : { replyTo: { ...m.replyTo!, snippet: "", messageId: id }, ...(framed(m) && { frame: undefined }) }; });
     if (unresolvedMap) {
-      for (const id of ids) for (const [ref, set] of unresolvedMap) { set.delete(id); if (!set.size) unresolvedMap.delete(ref); }
+      let pruned = false;
+      for (const id of ids) {
+        for (const [ref, set] of unresolvedMap) {
+          if (set.delete(id)) {
+            pruned = true;
+            if (!set.size) unresolvedMap.delete(ref);
+          }
+        }
+      }
       if (!unresolvedMap.size) this.unresolvedQuotes.delete(linkId);
+      if (pruned) this.persistUnresolvedQuotes(linkId);
     }
     return ids;
   }
@@ -5868,11 +6094,14 @@ export class GhostlyNode implements EngineImplementation {
     if (!GhostlyNode.takesFiles(live.link)) await GhostlyNode.largeFilesAgreed(live.link);
     // Cancel sending during that wait: it stays deleted here, and nothing of it goes.
     if (cancelled() || !live.link.isDataLinkOpen) return;
-    if (!GhostlyNode.takesFiles(live.link)) await this.storage.updateDelivery(linkId, message.id, "failed", "Your contact's app cannot receive files.");
-    else {
+    if (!GhostlyNode.takesFiles(live.link)) {
+      await this.storage.updateDelivery(linkId, message.id, "failed", "Your contact's app cannot receive files.");
+      void this.notePendingOutbox(linkId, message.id, false).catch(() => {});
+    } else {
       // Marked on its row as it is now, never written back as read before the wait: a row deleted meanwhile stays gone.
       const sent = await this.storage.patchMessage(linkId, message.id, current => current.delivery !== "waiting" ? null : { delivery: undefined, deliveryError: undefined, resendUntil: undefined });
       if (!sent || cancelled()) return;
+      void this.notePendingOutbox(linkId, message.id, false).catch(() => {});
       await this.transferFile(live, file, file.id.slice(`${linkId}-out-`.length), message.timestamp, error => {
         this.transfers.set(file.id, { state: "failed", transferred: 0, size: file.size, error });
         this.metaChanged();
@@ -6038,11 +6267,16 @@ export class GhostlyNode implements EngineImplementation {
     if (waiting.some((m) => m.file) && !GhostlyNode.takesFiles(live.link)) await GhostlyNode.largeFilesAgreed(live.link);
     for (const message of waiting) {
       if (message.file) {
-        if (!GhostlyNode.takesFiles(live.link)) { await this.storage.updateDelivery(linkId, message.id, "failed", "Your contact's app cannot receive files."); continue; }
+        if (!GhostlyNode.takesFiles(live.link)) {
+          await this.storage.updateDelivery(linkId, message.id, "failed", "Your contact's app cannot receive files.");
+          void this.notePendingOutbox(linkId, message.id, false).catch(() => {});
+          continue;
+        }
         const file = message.file, wireId = file.id.slice(`${linkId}-out-`.length);
         // Marked on its row as it is now, never written back as read before the wait: a row deleted meanwhile stays gone.
         const sent = await this.storage.patchMessage(linkId, message.id, current => current.delivery !== "waiting" ? null : { delivery: undefined, deliveryError: undefined, resendUntil: undefined });
         if (!sent) { known.delete(message.id); continue; }
+        void this.notePendingOutbox(linkId, message.id, false).catch(() => {});
         void this.transferFile(live, file, wireId, message.timestamp, error => {
           this.transfers.set(file.id, { state: "failed", transferred: 0, size: file.size, error });
           this.metaChanged();
@@ -6052,7 +6286,10 @@ export class GhostlyNode implements EngineImplementation {
         if (live.link.supportsPayments) {
           const at = Date.now();
           await this.storage.putMessage({ ...sentNow(message), details: { ...withSend(message.details, { at, ...pathSnapshot(live, "datalink"), result: "sent" }), sentAt: at } });
-        } else await this.storage.updateDelivery(linkId, message.id, "failed", "Your contact's app cannot receive payment requests.");
+        } else {
+          await this.storage.updateDelivery(linkId, message.id, "failed", "Your contact's app cannot receive payment requests.");
+          void this.notePendingOutbox(linkId, message.id, false).catch(() => {});
+        }
       }
       known.delete(message.id);
     }
@@ -11298,6 +11535,7 @@ export class GhostlyNode implements EngineImplementation {
       return stored.edit ? rest : added;
     });
     if (!patched) return;
+    if (patched.replyTo && patched.replyTo.messageId === undefined) this.trackUnresolvedQuote(patched, true);
     await this.messagesChanged(message.linkId, [message.id]);
     // Its "@" or its file is its group's view alone: a whole copy built every chat's and group's.
     this.historyChanged(message.linkId);
@@ -11511,13 +11749,17 @@ export class GhostlyNode implements EngineImplementation {
       message = { ...message, details: { ...withSend(message.details, { at, ...pathSnapshot(live, message.via), result: "sent" }), sentAt: at } };
     }
     if (!(await this.addRowWhile(message, kept))) return false;
-    this.trackUnresolvedQuote(message);
+    this.trackUnresolvedQuote(message, true);
+    if (live && !live.stored.group && isOutboxPending(message)) void this.notePendingOutbox(message.linkId, message.id, true).catch(() => {});
     // The line of a payment of mine: ecash sent and not taken yet has its Take it back here now (`sentWithoutLine`).
     if (message.sender === "me" && message.paymentId) this.awaitingSoon();
     // It waits for the live link: `sendWaiting` finds it by its id (a list not read yet reads it from the history).
     if (live && waitsForLive(message)) void live.waitingSends?.then(known => known.add(message.id), () => {});
     // A card held as its text alone: `restoreCards` finds it by its id.
-    if (live && cardDue(message)) void live.cardsDue?.then(due => due.add(message.id), () => {});
+    if (live && cardDue(message)) {
+      void live.cardsDue?.then(due => due.add(message.id), () => {});
+      if (!live.stored.group) void this.notePendingCardDue(message.linkId, message.id, true).catch(() => {});
+    }
     this.clockSample(message, straight);
     const newest = this.newestAt.get(message.linkId);
     if (!message.event) this.newestAt.set(message.linkId, Math.max(newest ?? 0, writtenAt(message, this.clockLeads.get(this.clockOf(message)))));

@@ -234,6 +234,8 @@ export interface GroupStore {
   putGroup(group: StoredGroup, live?: GroupLive | null): Promise<void>;
   deleteGroup(groupId: string): Promise<void>;
   getMessages(linkId: string): Promise<StoredMessage[]>;
+  /** Single message point lookup (`db.getMessage`), used to resolve persisted mark ids >1,024 rows back at boot. */
+  getMessage?(linkId: string, id: string): Promise<StoredMessage | undefined>;
   /**
    * The newest `limit` rows before `before`, oldest first (`db.getMessagePage`): `unmark` reads from the newest back
    * with it. A store without it reads the whole history.
@@ -302,10 +304,21 @@ export const arrivalNow = (tick: number): number => Math.max(tick, Date.now());
  * the app stops), so a message handed to me late still makes the group unread after the app starts again. Read from the history alone, by its own time, it sorted among what I
  * had read and the mark was gone on the next start.
  */
-export function noteCame(group: Pick<StoredGroup, "came"> | undefined, came: number, peer: boolean, mentioned: boolean): void {
+export function noteCame(
+  group: Pick<StoredGroup, "came"> | undefined,
+  came: number,
+  peer: boolean,
+  mentioned: boolean,
+  by?: MarkedBy,
+): void {
   if (!group) return;
-  if (peer && came > (group.came?.peer ?? 0)) group.came = { ...group.came, peer: came };
-  if (mentioned && came > (group.came?.mention ?? 0)) group.came = { ...group.came, mention: came };
+  let next = group.came;
+  if (peer && came > (next?.peer ?? 0)) next = { ...next, peer: came };
+  if (mentioned && came > (next?.mention ?? 0)) next = { ...next, mention: came };
+  if (by && (next?.lastId !== by.last || next?.peerId !== by.peer || next?.mentionId !== by.mention)) {
+    next = { ...next, lastId: by.last, peerId: by.peer, mentionId: by.mention };
+  }
+  if (next !== group.came) group.came = next;
 }
 /** What `load` starts the unread marks from: the history's own times, or when its latest came if that was later. */
 export const cameOrWritten = (written: number | undefined, came: number | undefined): number | undefined =>
@@ -361,7 +374,7 @@ export function loadMarks(marks: GroupMarks, group: Pick<StoredGroup, "id" | "ca
   marks.by.set(group.id, { last: last?.id, peer: peer?.id, mention: mention?.id });
 }
 
-/** Populates `marks` directly from a bounded `StoragePort.getMessageSummary` result without loading full group history. */
+/** Populates `marks` directly from a `ChatMessageSummary` without loading full group history. */
 export function loadMarksFromSummary(marks: GroupMarks, group: Pick<StoredGroup, "id" | "came">, summary: ChatMessageSummary): void {
   const { lastMessage: last, lastPeerMessage: peer, lastMentionMessage: mention } = summary;
   if (last) marks.lastMessageAt.set(group.id, last.timestamp);
@@ -370,6 +383,95 @@ export function loadMarksFromSummary(marks: GroupMarks, group: Pick<StoredGroup,
   const mentionAt = cameOrWritten(mention?.timestamp, mention ? group.came?.mention : undefined);
   if (mentionAt) marks.lastMentionAt.set(group.id, mentionAt);
   marks.by.set(group.id, { last: last?.id, peer: peer?.id, mention: mention?.id });
+}
+
+/**
+ * Resolves any missing `lastMessage` / `lastPeerMessage` / `lastMentionMessage` when `getMessageSummary` stopped at
+ * `GROUP_SUMMARY_SCAN` (`summary.truncated`): reads persisted mark ids (`group.came.*Id`) by primary key when present,
+ * or pages backward via `getMessagePage` on first boot and persists the discovered mark ids on `group.came`.
+ */
+export async function resolveSummaryMarks(
+  store: Pick<GroupStore, "getMessage" | "getMessagePage" | "putGroup">,
+  linkId: string,
+  group: StoredGroup,
+  summary: ChatMessageSummary,
+): Promise<ChatMessageSummary> {
+  if (!summary.truncated) {
+    group.came = {
+      ...group.came,
+      lastId: summary.lastMessage?.id,
+      peerId: summary.lastPeerMessage?.id,
+      mentionId: summary.lastMentionMessage?.id,
+      scanned: true,
+    };
+    return summary;
+  }
+  let { lastMessage: last, lastPeerMessage: peer, lastMentionMessage: mention } = summary;
+  let needPage = !group.came?.scanned;
+  if (group.came?.scanned && store.getMessage && (!last || !peer || !mention)) {
+    const [savedLast, savedPeer, savedMention] = await Promise.all([
+      !last && group.came.lastId ? store.getMessage(linkId, group.came.lastId) : undefined,
+      !peer && group.came.peerId ? store.getMessage(linkId, group.came.peerId) : undefined,
+      !mention && group.came.mentionId ? store.getMessage(linkId, group.came.mentionId) : undefined,
+    ]);
+    if (!last && group.came.lastId) {
+      if (savedLast && !savedLast.event && !savedLast.groupPay) last = savedLast;
+      else needPage = true;
+    }
+    if (!peer && group.came.peerId) {
+      if (savedPeer && !savedPeer.event && !savedPeer.groupPay && savedPeer.sender !== "me") peer = savedPeer;
+      else needPage = true;
+    }
+    if (!mention && group.came.mentionId) {
+      if (savedMention && marksMention(savedMention)) mention = savedMention;
+      else needPage = true;
+    }
+  } else if (
+    group.came?.scanned &&
+    !store.getMessage &&
+    ((!last && group.came.lastId) || (!peer && group.came.peerId) || (!mention && group.came.mentionId))
+  ) {
+    needPage = true;
+  }
+  if (needPage && (!last || !peer || !mention) && store.getMessagePage) {
+    for (let before: { timestamp: number; id: string } | undefined; ;) {
+      const page = await store.getMessagePage(linkId, { limit: GROUP_BOOT_WINDOW, before });
+      for (let i = page.messages.length - 1; i >= 0; i--) {
+        const m = page.messages[i]!;
+        if (!m.event && !m.groupPay) {
+          last ??= m;
+          if (m.sender !== "me") peer ??= m;
+        }
+        if (marksMention(m)) mention ??= m;
+      }
+      const oldest = page.messages[0];
+      if (!page.more || !oldest || (last && peer && mention)) break;
+      before = { timestamp: oldest.timestamp, id: oldest.id };
+    }
+    group.came = {
+      ...group.came,
+      lastId: last?.id,
+      peerId: peer?.id,
+      mentionId: mention?.id,
+      scanned: true,
+    };
+    await store.putGroup(group).catch(() => {});
+  } else if (!group.came?.scanned) {
+    group.came = {
+      ...group.came,
+      lastId: last?.id,
+      peerId: peer?.id,
+      mentionId: mention?.id,
+      scanned: true,
+    };
+    await store.putGroup(group).catch(() => {});
+  }
+  return {
+    ...summary,
+    ...(last && { lastMessage: last }),
+    ...(peer && { lastPeerMessage: peer }),
+    ...(mention && { lastMentionMessage: mention }),
+  };
 }
 
 /**
@@ -453,7 +555,12 @@ export async function unmark(marks: GroupMarks, group: Pick<StoredGroup, "came">
     back(marks.lastMentionAt, newest.mention);
     if (group?.came?.mention !== undefined) { group.came = { ...group.came, mention: undefined }; came = true; }
   }
-  marks.by.set(groupId, { last: last ? newest.last?.id : by.last, peer: peer ? newest.peer?.id : by.peer, mention: mention ? newest.mention?.id : by.mention });
+  const nextBy = { last: last ? newest.last?.id : by.last, peer: peer ? newest.peer?.id : by.peer, mention: mention ? newest.mention?.id : by.mention };
+  marks.by.set(groupId, nextBy);
+  if (group && (group.came?.lastId !== nextBy.last || group.came?.peerId !== nextBy.peer || group.came?.mentionId !== nextBy.mention)) {
+    group.came = { ...group.came, lastId: nextBy.last, peerId: nextBy.peer, mentionId: nextBy.mention };
+    came = true;
+  }
   return came;
 }
 
@@ -945,7 +1052,8 @@ export class Groups {
         if (group.state) this.attach(group.state, framed.map(m => m.frame as GroupMessageFrame));
         if (!this.sessions.get(group.id)?.rowsRead) await this.backfillOwnRows(group.id, recent);
         if (group.invited) this.invited.set(group.id, new Set(Object.keys(group.invited)));
-        loadMarksFromSummary(this.marks, group, summary);
+        const resolvedSummary = await resolveSummaryMarks(this.store, link, group, summary);
+        loadMarksFromSummary(this.marks, group, resolvedSummary);
         this.host.loaded?.(group.id, recent.messages, recent.more);
         continue;
       }
@@ -1016,7 +1124,12 @@ export class Groups {
     this.host.emit(undefined, groupId);
   }
 
-  private record(groupId: string): StoredGroup | undefined { return this.isCommunity(groupId) ? this.communities.record(groupId) : this.stored.get(groupId); }
+  record(groupId: string): StoredGroup | undefined { return this.isCommunity(groupId) ? this.communities.record(groupId) : this.stored.get(groupId); }
+
+  saveGroupCame(groupId: string): void {
+    const group = this.record(groupId);
+    if (group) this.saveSoon(group);
+  }
 
   views(): GroupView[] {
     return [...this.meshViews(), ...this.communities.views()].map(view => this.pinned(view))
@@ -3561,7 +3674,7 @@ export class Groups {
         if (stored === false && !completed && this.isRemoved(state.id, m.id)) { this.typings.messageFrom(state.id, m.sender); return; }
         const came = m.sender === session.myKey ? timestamp : cameAt(timestamp, stored, arrivalNow(this.now()));
         markCame(this.marks, state.id, m.id, came, m.sender !== session.myKey, mentioned);
-        noteCame(this.stored.get(state.id), came, m.sender !== session.myKey, mentioned);
+        noteCame(this.stored.get(state.id), came, m.sender !== session.myKey, mentioned, this.marks.by.get(state.id));
         // A new row's marks (the list's order, unread) moved after its state was asked for: this group's view, named again.
         if (stored !== false) this.host.emit(undefined, state.id);
         // What the member was typing arrived: it is not typing any more.

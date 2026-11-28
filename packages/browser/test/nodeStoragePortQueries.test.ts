@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createIdentity, createLink, dhtFileId, identityFromSeedB64, readStatusCard } from "@ghostly/core";
 import { SEARCH_KEPT_MS } from "../src/engine/chatSearch";
 import { db } from "../src/engine/db";
+import { Groups, type GroupStore, type GroupsHost } from "../src/engine/groups";
 import { GhostlyNode } from "../src/engine/node";
 import { QUOTE_SWEEP_MS, quoteSweepTiming } from "../src/engine/removals";
 import { EngineServer } from "../src/engine/server";
@@ -535,7 +536,7 @@ describe("GhostlyNode 5,000-message chat indexed lookups, bounded search, and pa
       paySpy.mockRestore();
       expect((await db.getMessage(chatId, "me_pay_custom"))?.delivery).toBe("delivered");
       expect((await db.getMessage(chatId, "peer_pay_dup"))?.delivery).toBeUndefined();
-      expect((await db.getMessage(chatId, "me_100"))?.delivery).toBe("sent");
+      expect((await db.getMessage(chatId, "me_100"))?.delivery).toBe("queued");
 
       // (b) Point lookup by `fileId` (`noteFileEnd`) + sparse file index lookup (`floorFilesOf`).
       await internals.noteFileEnd(chatId, FILE_OUT_ID);
@@ -781,4 +782,529 @@ describe("custom StoragePort injection into GhostlyNode and EngineServer", () =>
       await server.node.shutdown();
     }
   }, 30_000);
+});
+
+describe("state recovery across >1,024 / >2,000 rows without full-history scans", () => {
+  it("preserves group @ mention and lastPeerMessageAt marks >1,024 rows back in both mesh Groups and Communities", async () => {
+    await db.putSettings({ online: false, nick: "Bob", relays: [], iceServers: [], mints: [], mintsInitialized: true });
+    const setupNode = new GhostlyNode(
+      { onState: vi.fn(), onMessages: vi.fn(), onMessageChanges: vi.fn(), onCallSignal: vi.fn() },
+      { transport: fixtureTransport as never, automaticWallets: false, nativeTransports: {}, singleDevice: true, apps: false },
+    );
+    await setupNode.start();
+    const { groupId: meshId } = await setupNode.createGroup({ name: "Mesh 1.1k", profile: "mesh" });
+    const { groupId: meshPeerFloodId } = await setupNode.createGroup({ name: "Mesh Peer Flood", profile: "mesh" });
+    const { groupId: commId } = await setupNode.createGroup({ name: "Community 1.1k", profile: "community" });
+    await setupNode.shutdown();
+
+    const aliceKey = createIdentity().pubKeyZ32;
+    const carolKey = createIdentity().pubKeyZ32;
+    const seedRows: StoredMessage[] = [];
+
+    // For `meshId` and `commId`: row 0 is a peer @ mention (`10_000`), row 1 is a plain peer line (`10_010`),
+    // followed by 1,100 own messages (`10_020..21_010`) so BOTH `lastMentionAt` and `lastPeerMessageAt` sit >1,024 rows back.
+    for (const gid of [meshId, commId]) {
+      const linkId = `group:${gid}`;
+      seedRows.push(
+        {
+          linkId,
+          id: `${aliceKey}:0:1`,
+          text: "hey @Bob check this",
+          sender: "peer",
+          member: aliceKey,
+          mentioned: true,
+          mentions: [{ key: "bob", offset: 4, length: 4 }],
+          timestamp: 10_000,
+          via: "datalink",
+        },
+        {
+          linkId,
+          id: `${carolKey}:0:1`,
+          text: "plain peer follow-up",
+          sender: "peer",
+          member: carolKey,
+          timestamp: 10_010,
+          via: "datalink",
+        },
+      );
+      for (let i = 0; i < 1_100; i++) {
+        seedRows.push({
+          linkId,
+          id: `me:0:${i + 2}`,
+          text: `own filler ${i}`,
+          sender: "me",
+          timestamp: 10_020 + i * 10,
+          via: "datalink",
+        });
+      }
+    }
+
+    // For `meshPeerFloodId`: row 0 is Alice's @ mention (`10_000`), followed by 1,100 plain rows from Carol (`sender: "peer"`),
+    // reproducing the exact review probe where `lastPeerMessage` is within 1,024 rows while `lastMentionMessage` is >1,024 rows back.
+    const floodLink = `group:${meshPeerFloodId}`;
+    seedRows.push({
+      linkId: floodLink,
+      id: `${aliceKey}:0:1`,
+      text: "ping @Bob",
+      sender: "peer",
+      member: aliceKey,
+      mentioned: true,
+      mentions: [{ key: "bob", offset: 5, length: 4 }],
+      timestamp: 10_000,
+      via: "datalink",
+    });
+    for (let i = 0; i < 1_100; i++) {
+      seedRows.push({
+        linkId: floodLink,
+        id: `${carolKey}:0:${i + 2}`,
+        text: `carol chatter ${i}`,
+        sender: "peer",
+        member: carolKey,
+        timestamp: 10_020 + i * 10,
+        via: "datalink",
+      });
+    }
+
+    await transact([STORES.messages], (stores) => {
+      for (const row of seedRows) stores[STORES.messages].put(row);
+    });
+
+    // Clear `came` on the stored groups/live rows to simulate a pre-upgrade profile whose >1,100 rows have no persisted mark ids yet.
+    const preGroups = await db.getGroups();
+    for (const g of preGroups) {
+      delete g.came;
+      await db.putGroup(g, null);
+    }
+
+    const realStoreGetAll = IDBObjectStore.prototype.getAll;
+    const messageGetAllCalls: unknown[][] = [];
+    vi.spyOn(IDBObjectStore.prototype, "getAll").mockImplementation(function (this: IDBObjectStore, ...args) {
+      if (this.name === STORES.messages) messageGetAllCalls.push(args);
+      return realStoreGetAll.apply(this, args as [IDBKeyRange | IDBValidKey | null | undefined, number | undefined]);
+    });
+    const getMessagesSpy = vi.spyOn(db, "getMessages");
+
+    // 1. Minimal `GroupStore` stub without `getMessage` (only `{ getFramedMessages, getMessageSummary, getMessagePage }`)
+    //    pages backward via `getMessagePage` without calling `getMessages` and preserves both marks in mesh + community.
+    const noopHost: GroupsHost = {
+      sendOnLink: () => {},
+      linkReady: () => false,
+      edges: () => new Map(),
+      openEdge: async () => "edge",
+      closeEdge: async () => {},
+      openEntry: async () => "entry",
+      entries: () => new Map(),
+      publish: async () => {},
+      resolve: async () => null,
+      edgeNick: () => undefined,
+      storeMessage: async () => {},
+      emit: () => {},
+    };
+    const minimalForbiddenGetMessages = vi.fn(async () => [] as StoredMessage[]);
+    const snapshotGroups = await db.getGroups();
+    const minimalGroupsMap = new Map(snapshotGroups.map((g) => [g.id, structuredClone(g)]));
+    const minimalLiveMap = new Map<string, GroupLive>();
+    const minimalStore: GroupStore = {
+      getGroups: async () => [...minimalGroupsMap.values()].map((g) => structuredClone(g)),
+      putGroup: async (g, row) => {
+        minimalGroupsMap.set(g.id, structuredClone(g));
+        if (row) minimalLiveMap.set(g.id, structuredClone(row));
+        else if (row === null) minimalLiveMap.delete(g.id);
+      },
+      deleteGroup: async (id) => {
+        minimalGroupsMap.delete(id);
+        minimalLiveMap.delete(id);
+      },
+      getMessages: minimalForbiddenGetMessages,
+      getGroupLive: async () => structuredClone(minimalLiveMap),
+      putGroupLive: async (id, row) => {
+        minimalLiveMap.set(id, structuredClone(row));
+      },
+      getFramedMessages: (linkId) => db.getFramedMessages(linkId),
+      getMessageSummary: (linkId, options) => db.getMessageSummary(linkId, options),
+      getMessagePage: (linkId, page) => db.getMessagePage(linkId, page),
+    };
+    const standaloneGroups = new Groups(noopHost, minimalStore);
+    await standaloneGroups.load();
+    expect(minimalForbiddenGetMessages).not.toHaveBeenCalled();
+    const standaloneById = new Map(standaloneGroups.views().map((v) => [v.id, v]));
+    expect(standaloneById.get(meshId)).toMatchObject({ lastMentionAt: 10_000, lastPeerMessageAt: 10_010 });
+    expect(standaloneById.get(commId)).toMatchObject({ lastMentionAt: 10_000, lastPeerMessageAt: 10_010 });
+    expect(standaloneById.get(meshPeerFloodId)).toMatchObject({
+      lastMentionAt: 10_000,
+      lastPeerMessageAt: 10_020 + 1_099 * 10,
+    });
+    await standaloneGroups.flush();
+
+    // 2. Full `GhostlyNode` Boot 1 (unindexed `group.came`): backfills mark ids via `getMessagePage` and persists `group.came`.
+    const node1 = new GhostlyNode(
+      { onState: vi.fn(), onMessages: vi.fn(), onMessageChanges: vi.fn(), onCallSignal: vi.fn() },
+      { transport: fixtureTransport as never, automaticWallets: false, nativeTransports: {}, singleDevice: true, apps: false },
+    );
+    try {
+      await node1.start();
+      expect(messageGetAllCalls).toHaveLength(0);
+      expect(getMessagesSpy).not.toHaveBeenCalled();
+      const views1 = new Map((node1.getState().groups ?? []).map((v) => [v.id, v]));
+      expect(views1.get(meshId)).toMatchObject({ lastMentionAt: 10_000, lastPeerMessageAt: 10_010 });
+      expect(views1.get(commId)).toMatchObject({ lastMentionAt: 10_000, lastPeerMessageAt: 10_010 });
+      expect(views1.get(meshPeerFloodId)).toMatchObject({
+        lastMentionAt: 10_000,
+        lastPeerMessageAt: 10_020 + 1_099 * 10,
+      });
+    } finally {
+      await node1.shutdown();
+    }
+
+    // 3. Full `GhostlyNode` Boot 2 (steady-state `group.came.scanned === true`): reads only 1 page (256 rows) per group
+    //    and resolves deep `mentionId` / `peerId` via O(log N) `db.getMessage` point lookups.
+    const pageSpy = vi.spyOn(db, "getMessagePage");
+    const pointSpy = vi.spyOn(db, "getMessage");
+    const node2 = new GhostlyNode(
+      { onState: vi.fn(), onMessages: vi.fn(), onMessageChanges: vi.fn(), onCallSignal: vi.fn() },
+      { transport: fixtureTransport as never, automaticWallets: false, nativeTransports: {}, singleDevice: true, apps: false },
+    );
+    try {
+      await node2.start();
+      expect(messageGetAllCalls).toHaveLength(0);
+      expect(getMessagesSpy).not.toHaveBeenCalled();
+      for (const gid of [meshId, commId, meshPeerFloodId]) {
+        // Only `{ limit: 1 }` (`settleHistory`) + `{ limit: 256 }` (`GROUP_BOOT_WINDOW`), zero backward `before` pages!
+        expect(pageSpy.mock.calls.filter(([l]) => l === `group:${gid}`)).toHaveLength(2);
+        expect(pageSpy.mock.calls.filter(([l, q]) => l === `group:${gid}` && q.before !== undefined)).toHaveLength(0);
+      }
+      expect(pointSpy).toHaveBeenCalledWith(`group:${meshId}`, `${aliceKey}:0:1`);
+      expect(pointSpy).toHaveBeenCalledWith(`group:${commId}`, `${aliceKey}:0:1`);
+      const views2 = new Map((node2.getState().groups ?? []).map((v) => [v.id, v]));
+      expect(views2.get(meshId)).toMatchObject({ lastMentionAt: 10_000, lastPeerMessageAt: 10_010 });
+      expect(views2.get(commId)).toMatchObject({ lastMentionAt: 10_000, lastPeerMessageAt: 10_010 });
+      expect(views2.get(meshPeerFloodId)).toMatchObject({
+        lastMentionAt: 10_000,
+        lastPeerMessageAt: 10_020 + 1_099 * 10,
+      });
+    } finally {
+      await node2.shutdown();
+    }
+  }, 45_000);
+
+  it("transitions sending messages >1,024 rows back to queued at boot in a 2,000-row chat on both backfill and steady-state boots", async () => {
+    const invitation = createLink();
+    const chatId = "chat-outbox-2k";
+    await db.putSettings({ online: false, nick: "Me", relays: [], iceServers: [], mints: [], mintsInitialized: true });
+    await db.putLink({
+      ...invitation.mine,
+      id: chatId,
+      profile: "paired-chat/1",
+      participationSeed: createIdentity().seedB64,
+      createdAt: 1,
+      pairedPeerKey: createIdentity().pubKeyZ32,
+      peerTrust: { version: 1 },
+    });
+
+    const baseTs = Date.now() - 1_800_000;
+    const rows: StoredMessage[] = [];
+    for (let i = 0; i < 2_000; i++) {
+      const wire = `o${String(i).padStart(21, "0")}`;
+      if (i === 100) {
+        rows.push({
+          linkId: chatId,
+          id: `me_${wire}`,
+          wireId: wire,
+          text: "interrupted send at row 100",
+          sender: "me",
+          timestamp: baseTs + i * 100,
+          via: "datalink",
+          delivery: "sending",
+        });
+      } else {
+        rows.push({
+          linkId: chatId,
+          id: i % 2 === 0 ? `peer_${wire}` : `me_${wire}`,
+          wireId: wire,
+          text: `line ${i}`,
+          sender: i % 2 === 0 ? "peer" : "me",
+          timestamp: baseTs + i * 100,
+          via: "datalink",
+          ...(i % 2 === 1 && { delivery: "delivered" as const }),
+        });
+      }
+    }
+    await transact([STORES.messages], (stores) => {
+      for (const r of rows) stores[STORES.messages].put(r);
+    });
+
+    const targetId = `me_o${String(100).padStart(21, "0")}`;
+    const steadyTargetId = `me_o${String(151).padStart(21, "0")}`;
+
+    const realStoreGetAll = IDBObjectStore.prototype.getAll;
+    const messageGetAllCalls: unknown[][] = [];
+    vi.spyOn(IDBObjectStore.prototype, "getAll").mockImplementation(function (this: IDBObjectStore, ...args) {
+      if (this.name === STORES.messages) messageGetAllCalls.push(args);
+      return realStoreGetAll.apply(this, args as [IDBKeyRange | IDBValidKey | null | undefined, number | undefined]);
+    });
+    const getMessagesSpy = vi.spyOn(db, "getMessages");
+
+    // Boot 1 (unindexed `StoredLink`): backfills `pendingOutbox` and transitions `targetId` at row 100 from `sending` to `queued`.
+    const node1 = new GhostlyNode(
+      { onState: vi.fn(), onMessages: vi.fn(), onMessageChanges: vi.fn(), onCallSignal: vi.fn() },
+      { transport: fixtureTransport as never, automaticWallets: false, nativeTransports: {}, singleDevice: true, apps: false },
+    );
+    try {
+      await node1.start();
+      expect(messageGetAllCalls).toHaveLength(0);
+      expect(getMessagesSpy).not.toHaveBeenCalled();
+      const recovered = await db.getMessage(chatId, targetId);
+      expect(recovered?.delivery).toBe("queued");
+      expect(recovered?.deliveryError).toContain("Not confirmed before the app closed");
+      const savedLink = (await db.getLinks()).find((l) => l.id === chatId);
+      expect(savedLink?.bootIndexed).toBe(1);
+      expect(savedLink?.pendingOutbox).toContain(targetId);
+    } finally {
+      await node1.shutdown();
+    }
+
+    // Simulate a steady-state crash (`bootIndexed: 1` already set) where `steadyTargetId` at row 151 was left `sending`
+    // and recorded in `pendingOutbox`: Boot 2 must read only ONE 256-row page and still recover `steadyTargetId` to `queued`!
+    await db.patchMessage(chatId, steadyTargetId, () => ({ delivery: "sending", deliveryError: undefined }));
+    const savedBefore2 = (await db.getLinks()).find((l) => l.id === chatId)!;
+    await db.patchLink(chatId, { pendingOutbox: [...(savedBefore2.pendingOutbox ?? []), steadyTargetId] });
+
+    const pageSpy = vi.spyOn(db, "getMessagePage");
+    const node2 = new GhostlyNode(
+      { onState: vi.fn(), onMessages: vi.fn(), onMessageChanges: vi.fn(), onCallSignal: vi.fn() },
+      { transport: fixtureTransport as never, automaticWallets: false, nativeTransports: {}, singleDevice: true, apps: false },
+    );
+    try {
+      await node2.start();
+      expect(messageGetAllCalls).toHaveLength(0);
+      expect(getMessagesSpy).not.toHaveBeenCalled();
+      // Only `{ limit: 1 }` (initial chat-list sort) + `{ limit: 256 }` (`restoreChat` tip window), zero backward `before` pages!
+      expect(pageSpy.mock.calls.filter(([l]) => l === chatId)).toHaveLength(2);
+      expect(pageSpy.mock.calls.filter(([l, q]) => l === chatId && q.before !== undefined)).toHaveLength(0);
+      const recovered2 = await db.getMessage(chatId, steadyTargetId);
+      expect(recovered2?.delivery).toBe("queued");
+      expect(recovered2?.deliveryError).toContain("Not confirmed before the app closed");
+    } finally {
+      await node2.shutdown();
+    }
+  }, 45_000);
+
+  it("clears unresolved reply quotes >256 rows back after restart on delete-for-everyone in both 1:1 chats and groups", async () => {
+    const invitation = createLink();
+    const chatId = "chat-unresolved-2k";
+    const GONE = "G".repeat(22);
+    const GROUP_GONE = "H".repeat(22);
+    await db.putSettings({ online: false, nick: "Me", relays: [], iceServers: [], mints: [], mintsInitialized: true });
+    await db.putLink({
+      ...invitation.mine,
+      id: chatId,
+      profile: "paired-chat/1",
+      participationSeed: createIdentity().seedB64,
+      createdAt: 1,
+      pairedPeerKey: createIdentity().pubKeyZ32,
+      peerTrust: { version: 1 },
+    });
+
+    const setupNode = new GhostlyNode(
+      { onState: vi.fn(), onMessages: vi.fn(), onMessageChanges: vi.fn(), onCallSignal: vi.fn() },
+      { transport: fixtureTransport as never, automaticWallets: false, nativeTransports: {}, singleDevice: true, apps: false },
+    );
+    await setupNode.start();
+    const { groupId } = await setupNode.createGroup({ name: "Quote Sweep Group", profile: "mesh" });
+    await setupNode.shutdown();
+
+    const baseTs = Date.now() - 1_800_000;
+    const rows: StoredMessage[] = [];
+    for (let i = 0; i < 2_000; i++) {
+      const wire = `u${String(i).padStart(21, "0")}`;
+      rows.push({
+        linkId: chatId,
+        id: `peer_${wire}`,
+        wireId: wire,
+        text: i === 100 ? "replying to unarrived message" : `peer line ${i}`,
+        sender: "peer",
+        timestamp: baseTs + i * 100,
+        via: "datalink",
+        ...(i === 100 && {
+          replyTo: { id: GONE, snippet: "the words they deleted", from: "peer" as const },
+        }),
+      });
+    }
+    const groupLink = `group:${groupId}`;
+    const peerMember = createIdentity().pubKeyZ32;
+    for (let i = 0; i < 500; i++) {
+      rows.push({
+        linkId: groupLink,
+        id: `${peerMember}:0:${i + 1}`,
+        text: i === 20 ? "group reply to unarrived message" : `group line ${i}`,
+        sender: "peer",
+        member: peerMember,
+        timestamp: baseTs + i * 100,
+        via: "datalink",
+        ...(i === 20 && {
+          replyTo: { id: GROUP_GONE, snippet: "group words they deleted", from: "peer" as const },
+        }),
+      });
+    }
+    await transact([STORES.messages], (stores) => {
+      for (const r of rows) stores[STORES.messages].put(r);
+    });
+
+    const chatReplyId = `peer_u${String(100).padStart(21, "0")}`;
+    const groupReplyId = `${peerMember}:0:21`;
+
+    const realStoreGetAll = IDBObjectStore.prototype.getAll;
+    const messageGetAllCalls: unknown[][] = [];
+    vi.spyOn(IDBObjectStore.prototype, "getAll").mockImplementation(function (this: IDBObjectStore, ...args) {
+      if (this.name === STORES.messages) messageGetAllCalls.push(args);
+      return realStoreGetAll.apply(this, args as [IDBKeyRange | IDBValidKey | null | undefined, number | undefined]);
+    });
+    const getMessagesSpy = vi.spyOn(db, "getMessages");
+
+    // Boot 1 backfills `unresolvedQuotes` on `StoredLink`, then shuts down cleanly.
+    const node1 = new GhostlyNode(
+      { onState: vi.fn(), onMessages: vi.fn(), onMessageChanges: vi.fn(), onCallSignal: vi.fn() },
+      { transport: fixtureTransport as never, automaticWallets: false, nativeTransports: {}, singleDevice: true, apps: false },
+    );
+    await node1.start();
+    await node1.shutdown();
+
+    // Boot 2 starts with `bootIndexed: 1` (reading only the 256-row tip window of `chatId`) and still clears both deep unresolved quotes!
+    const pageSpy = vi.spyOn(db, "getMessagePage");
+    const node2 = new GhostlyNode(
+      { onState: vi.fn(), onMessages: vi.fn(), onMessageChanges: vi.fn(), onCallSignal: vi.fn() },
+      { transport: fixtureTransport as never, automaticWallets: false, nativeTransports: {}, singleDevice: true, apps: false },
+    );
+    try {
+      await node2.start();
+      // Only `{ limit: 1 }` (initial chat-list sort) + `{ limit: 256 }` (`restoreChat` tip window), zero backward `before` pages!
+      expect(pageSpy.mock.calls.filter(([l]) => l === chatId)).toHaveLength(2);
+      expect(pageSpy.mock.calls.filter(([l, q]) => l === chatId && q.before !== undefined)).toHaveLength(0);
+
+      const internals = node2 as unknown as {
+        forgetQuotes(linkId: string, removed: ReadonlyMap<string, string>): Promise<string[]>;
+      };
+      const clearedChat = await internals.forgetQuotes(chatId, new Map([[`peer_${GONE}`, GONE]]));
+      expect(clearedChat).toEqual([chatReplyId]);
+      expect((await db.getMessage(chatId, chatReplyId))?.replyTo).toMatchObject({
+        id: GONE,
+        snippet: "",
+        messageId: `peer_${GONE}`,
+      });
+
+      const clearedGroup = await internals.forgetQuotes(groupLink, new Map([[GROUP_GONE, GROUP_GONE]]));
+      expect(clearedGroup).toEqual([groupReplyId]);
+      expect((await db.getMessage(groupLink, groupReplyId))?.replyTo).toMatchObject({
+        id: GROUP_GONE,
+        snippet: "",
+        messageId: GROUP_GONE,
+      });
+
+      expect(messageGetAllCalls).toHaveLength(0);
+      expect(getMessagesSpy).not.toHaveBeenCalled();
+    } finally {
+      await node2.shutdown();
+    }
+  }, 45_000);
+
+  it("backfills pendingEdits once on pre-upgrade StoredLinks (>256 rows back) and keeps subsequent boots O(window)", async () => {
+    const invitation = createLink();
+    const chatId = "chat-upgrade-edits-2k";
+    const EDIT_WIRE = "E".repeat(22);
+    await db.putSettings({ online: false, nick: "Me", relays: [], iceServers: [], mints: [], mintsInitialized: true });
+    // Pre-upgrade `StoredLink`: both `bootIndexed` and `pendingEdits` are `undefined`.
+    await db.putLink({
+      ...invitation.mine,
+      id: chatId,
+      profile: "paired-chat/1",
+      participationSeed: createIdentity().seedB64,
+      createdAt: 1,
+      pairedPeerKey: createIdentity().pubKeyZ32,
+      peerTrust: { version: 1 },
+    });
+
+    const baseTs = Date.now() - 1_800_000;
+    const rows: StoredMessage[] = [];
+    for (let i = 0; i < 2_000; i++) {
+      const wire = i === 100 ? EDIT_WIRE : `e${String(i).padStart(21, "0")}`;
+      rows.push({
+        linkId: chatId,
+        id: i === 100 ? `me_${EDIT_WIRE}` : `peer_${wire}`,
+        wireId: wire,
+        text: i === 100 ? "pre-upgrade pending edit text" : `filler ${i}`,
+        sender: i === 100 ? "me" : "peer",
+        timestamp: baseTs + i * 100,
+        via: "datalink",
+        ...(i === 100 && {
+          delivery: "delivered" as const,
+          edit: {
+            seq: 1,
+            at: baseTs + 10_500,
+            history: [{ text: "original text", at: baseTs + 10_000 }],
+            pending: true as const,
+          },
+        }),
+      });
+    }
+    await transact([STORES.messages], (stores) => {
+      for (const r of rows) stores[STORES.messages].put(r);
+    });
+
+    const getMessagesSpy = vi.spyOn(db, "getMessages");
+
+    // First boot after upgrade: backfills `pendingEdits: ["me_" + EDIT_WIRE]` and sets `bootIndexed: 1`.
+    const node1 = new GhostlyNode(
+      { onState: vi.fn(), onMessages: vi.fn(), onMessageChanges: vi.fn(), onCallSignal: vi.fn() },
+      { transport: fixtureTransport as never, automaticWallets: false, nativeTransports: {}, singleDevice: true, apps: false },
+    );
+    await node1.start();
+    const afterBoot1 = (await db.getLinks()).find((l) => l.id === chatId);
+    expect(afterBoot1?.bootIndexed).toBe(1);
+    expect(afterBoot1?.pendingEdits).toEqual([`me_${EDIT_WIRE}`]);
+    await node1.shutdown();
+
+    // Second boot: reads only ONE 256-row page and loads `me_${EDIT_WIRE}` via `getMessagesById`, delivering the edit when live!
+    const pageSpy = vi.spyOn(db, "getMessagePage");
+    const node2 = new GhostlyNode(
+      { onState: vi.fn(), onMessages: vi.fn(), onMessageChanges: vi.fn(), onCallSignal: vi.fn() },
+      { transport: fixtureTransport as never, automaticWallets: false, nativeTransports: {}, singleDevice: true, apps: false },
+    );
+    try {
+      await node2.start();
+      // Only `{ limit: 1 }` (initial chat-list sort) + `{ limit: 256 }` (`restoreChat` tip window), zero backward `before` pages!
+      expect(pageSpy.mock.calls.filter(([l]) => l === chatId)).toHaveLength(2);
+      expect(pageSpy.mock.calls.filter(([l, q]) => l === chatId && q.before !== undefined)).toHaveLength(0);
+
+      const sentEdits: unknown[] = [];
+      const internals = node2 as unknown as {
+        links: Map<string, { link?: unknown }>;
+        editsFor(linkId: string): { reopened(): void; flush(): Promise<void> };
+      };
+      internals.links.get(chatId)!.link = {
+        supportsEdits: true,
+        isDataLinkOpen: true,
+        textDelivery: "datalink",
+        depart: () => {},
+        stop: async () => {},
+        sendEdit: async (edit: unknown) => {
+          sentEdits.push(edit);
+          return null;
+        },
+      };
+      internals.editsFor(chatId).reopened();
+      await internals.editsFor(chatId).flush();
+      internals.links.get(chatId)!.link = undefined;
+
+      expect(sentEdits).toEqual([
+        expect.objectContaining({
+          id: EDIT_WIRE,
+          e: 1,
+          m: "pre-upgrade pending edit text",
+        }),
+      ]);
+      expect(getMessagesSpy).not.toHaveBeenCalled();
+    } finally {
+      await node2.shutdown();
+    }
+  }, 45_000);
 });
