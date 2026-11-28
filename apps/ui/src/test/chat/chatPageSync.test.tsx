@@ -6,7 +6,8 @@ import type { StoredMessage } from "@ghostly/browser/shared/types";
 import { Sidebar } from "../../components/Sidebar";
 import { UpdateProvider } from "../../contexts/UpdateContext";
 import { resetAppBadge, setAppBadgeTarget, useAppBadge } from "../../lib/appBadge";
-import { addMessage, loadSession, markEngineSession, saveSession, setStorageProfile as setProfile, updateSessionLabel } from "../../lib/storage";
+import { areSessionsHydrated } from "../../lib/sessionHydration";
+import { addMessage, isEngineBacked, loadSession, markEngineSession, saveSession, setStorageProfile as setProfile, updateSessionLabel } from "../../lib/storage";
 import { Chat } from "../../pages/Chat";
 import { linkView, fakeEngine } from "../fakeEngine";
 import { renderApp } from "../render";
@@ -478,4 +479,66 @@ describe("Sidebar & AppBadge: initial 1:1 hydration and search", () => {
     expect(screen.getByTestId("chat-list")).not.toHaveAttribute("aria-busy");
     expect(screen.getByText("Ana")).toBeInTheDocument();
   });
+
+  it("latches after the initial draw so a chat added mid-run whose link reports activity before messages never sets aria-busy or hides rows", async () => {
+    const PEER_C = "c".repeat(52);
+    const LINK_C = "link-cara";
+    const { startSessionSync } = await import("@ghostly/browser/platform/sync");
+    saveSession({ id: "ana", profile: "paired-chat/1", mySeedB64: "c2VlZEE", peerPubKeyB64: PEER_A, encKeyB64: "a2V5QQ", label: "Ana", messages: [], createdAt: NOW - 100_000 });
+    localStorage.setItem("gb-sessions-imported", "1");
+
+    const badgeCalls: number[] = [];
+    resetAppBadge();
+    setAppBadgeTarget({
+      setAppBadge: async (count = 0) => { badgeCalls.push(count); },
+      clearAppBadge: async () => { badgeCalls.push(0); },
+    });
+
+    startSessionSync();
+    const linkAna = linkView({ id: LINK_A, peerPubKeyZ32: PEER_A, profile: "paired-chat/1", lastMessageAt: NOW - 1_000 } as never);
+    fakeEngine.update({ groupsLoaded: true, groups: [], links: [linkAna] });
+    const { engine } = renderApp(<UpdateProvider><AppIcon><Sidebar /></AppIcon></UpdateProvider>);
+    engine.on("ensureLink", () => ({ linkId: LINK_C }));
+
+    act(() => engine.messages(LINK_A, [
+      { linkId: LINK_A, id: "peer_a1", text: "hello ana", sender: "peer", timestamp: NOW - 1_000, via: "datalink" },
+    ]));
+    await tick();
+    expect(screen.getByTestId("chat-list")).not.toHaveAttribute("aria-busy");
+    expect(screen.getByText("hello ana")).toBeInTheDocument();
+    expect(badgeCalls).toEqual([1]);
+
+    // A new chat `cara` is created mid-run, and its link reports `lastMessageAt` and `identitySharedAt` before any
+    // `messages` event arrives for `LINK_C`.
+    act(() => {
+      saveSession({ id: "cara", profile: "paired-chat/1", mySeedB64: "c2VlZEM", peerPubKeyB64: PEER_C, encKeyB64: "a2V5Qw", label: "Cara", messages: [], createdAt: NOW });
+      window.dispatchEvent(new Event("session-updated"));
+    });
+    const linkCara = linkView({ id: LINK_C, peerPubKeyZ32: PEER_C, profile: "paired-chat/1", lastMessageAt: 0 } as never);
+    act(() => engine.update({ groupsLoaded: true, groups: [], links: [linkAna, linkCara] }));
+    act(() => engine.update({
+      groupsLoaded: true,
+      groups: [],
+      links: [linkAna, { ...linkCara, lastMessageAt: NOW + 10, identitySharedAt: NOW + 10 }],
+    }));
+
+    // Wait past Sidebar's 3 s refresh poll (`REFRESH_MS = 3000`).
+    await act(() => new Promise((resolve) => setTimeout(resolve, 3_200)));
+
+    expect(isEngineBacked("cara")).toBe(false);
+    expect(areSessionsHydrated()).toBe(true);
+    expect(screen.getByTestId("chat-list")).not.toHaveAttribute("aria-busy");
+    expect(screen.getByText("hello ana")).toBeInTheDocument();
+    expect(screen.getByText("Cara")).toBeInTheDocument();
+
+    // App badge continues updating normally while `cara` still has no `messages` event.
+    act(() => engine.emit({
+      kind: "message-changes",
+      linkId: LINK_A,
+      messages: [{ linkId: LINK_A, id: "peer_a2", text: "second from ana", sender: "peer", timestamp: NOW + 20, via: "datalink" }],
+      deleted: [],
+    }));
+    await tick();
+    expect(badgeCalls[badgeCalls.length - 1]).toBe(2);
+  }, 15_000);
 });

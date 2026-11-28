@@ -1,22 +1,40 @@
 import { engine } from "@ghostly/browser/platform/engine";
-import { getLastReadCount, isEngineBacked, isSessionSyncActive, listShownSessions } from "./storage";
+import { getLastReadCount, getPrefix, isEngineBacked, isSessionSyncActive, listShownSessions } from "./storage";
 
 const MIGRATED_KEY = "gb-sessions-imported";
 const OLD_MIGRATED_KEY = "ghostly_browser_sessions_imported";
 
+/** Profile prefix whose initial 1:1 hydration has completed on this page: latched so later chats never re-hide the list. */
+let hydratedPrefix: string | null = null;
+
+/** Resets the initial-hydration latch (used by test setup between runs). */
+export function resetSessionHydration(): void {
+  hydratedPrefix = null;
+}
+
 /**
- * Whether every 1:1 chat with history in the engine has been hydrated into `listShownSessions()` on this page.
+ * Whether the page's initial 1:1 chats with history in the engine have hydrated into `listShownSessions()`.
  *
  * When `startSessionSync` is inactive (standalone UI unit tests), sessions already hold their full state in
  * `localStorage`, so this returns `true` at once. When session sync is active, `EngineServer.attach` posts `state`
- * (`groupsLoaded: true`) before posting each link's `messages`: holding the chat list and app badge until every link
- * with engine activity has hydrated prevents `"No messages"`, missing unread badges, and `createdAt` sort-order
- * flashes on startup, reload, and profile switch.
+ * (`groupsLoaded: true`) before posting each link's `messages`: holding the first draw of the chat list and app badge
+ * until every startup link with engine activity has hydrated prevents `"No messages"`, missing unread badges, and
+ * `createdAt` sort-order flashes. Once that first draw has hydrated, the latch stays `true` for the profile's life on
+ * this page so a chat created mid-run whose link reports activity before its first `messages` event never unmounts the
+ * list back into `aria-busy`.
  */
 export function areSessionsHydrated(): boolean {
-  if (!isSessionSyncActive()) return true;
+  if (!isSessionSyncActive()) {
+    hydratedPrefix = null;
+    return true;
+  }
   const state = engine.state;
-  if (!state?.groupsLoaded) return false;
+  if (!state?.groupsLoaded) {
+    hydratedPrefix = null;
+    return false;
+  }
+  const prefix = getPrefix();
+  if (hydratedPrefix === prefix) return true;
   const sessions = listShownSessions();
   if (state.links.length > 0) {
     let imported: boolean;
@@ -41,5 +59,6 @@ export function areSessionsHydrated(): boolean {
       || engine.messages.has(live.id);
     if (awaitingHistory) return false;
   }
+  hydratedPrefix = prefix;
   return true;
 }
