@@ -1313,7 +1313,13 @@ export class CompanionSyncEngine {
   /** Active catch-up sessions requested by or pushed to peers (budgets, scope filters, and peer's known cursor map). */
   private readonly peerCatchUp = new Map<
     string,
-    { scopes: CompanionScope[] | null; maxBatchBytes: number; maxBatchItems: number; cursors: Record<string, number> }
+    {
+      scopes: CompanionScope[] | null;
+      maxBatchBytes: number;
+      maxBatchItems: number;
+      cursors: Record<string, number>;
+      inFlight?: string;
+    }
   >();
   /** Staged cursor/scope segments accumulated across multi-frame `sync.hello` handshakes (`moreCursors: true`). */
   private readonly pendingHello = new Map<
@@ -1736,6 +1742,7 @@ export class CompanionSyncEngine {
       maxBatchBytes,
       maxBatchItems,
       cursors: knownCursors,
+      inFlight: batch.batchId,
     });
     return ok(batch);
   }
@@ -1987,6 +1994,7 @@ export class CompanionSyncEngine {
         maxBatchBytes,
         maxBatchItems,
         cursors: knownCursors,
+        inFlight: batch.batchId,
       });
       return ok([batch]);
     }
@@ -2033,6 +2041,7 @@ export class CompanionSyncEngine {
     for (const [scope, seq] of Object.entries(message.cursors)) {
       if (seq > (catchUp.cursors[scope] ?? 0)) catchUp.cursors[scope] = seq;
     }
+    if (catchUp.inFlight !== undefined && message.batchId !== catchUp.inFlight) return ok([]);
 
     // Check whether more deltas remain past the peer's merged known cursors.
     const next = this.buildNextBatch(catchUp.cursors, catchUp.scopes, catchUp.maxBatchBytes, catchUp.maxBatchItems);
@@ -2041,6 +2050,7 @@ export class CompanionSyncEngine {
       this.peerCatchUp.delete(peerDeviceId);
       return ok([]);
     }
+    catchUp.inFlight = next.batchId;
     return ok([next]);
   }
 }

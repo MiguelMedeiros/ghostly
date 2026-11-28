@@ -1871,12 +1871,14 @@ describe("companion-sync/1 multi-device convergence, idempotency, compaction, an
     if (!pushedFrame.ok || !pushedFrame.value) return;
 
     // Drain both the in-flight catch-up frame and the filtered push frame without issuing another hello.
+    let deltaFramesToClient = 1; // `firstDeltas` already delivered above
     const queue: { to: "c" | "s"; frame: CompanionEncryptedFrame }[] = [
       { to: "c", frame: secondDeltas.value[0] },
       { to: "c", frame: pushedFrame.value },
     ];
     while (queue.length > 0) {
       const step = queue.shift()!;
+      if (step.to === "c") deltaFramesToClient++;
       const target = step.to === "c" ? clientSession : sourceSession;
       const nextTo = step.to === "c" ? "s" : "c";
       const res = target.receiveFrame(step.frame);
@@ -1885,9 +1887,91 @@ describe("companion-sync/1 multi-device convergence, idempotency, compaction, an
       for (const f of res.value) queue.push({ to: nextTo, frame: f });
     }
 
+    // 600 scopes at 128 items/batch = 5 catch-up batches + 1 live push batch = 6 delta frames (no duplicate stream).
+    expect(deltaFramesToClient).toBe(6);
     expect(Object.keys(client.getAllSnapshots())).toHaveLength(600);
     expect(client.getItem("chat:s0000", "m-2")?.payload).toEqual({ livePush: true });
     expect(client.getItem("chat:s0599", "m-1")?.payload).toEqual({ s: 599 });
+  });
+
+  it("keeps delta frame count strictly linear (baseline + 1 per push) across 3,000 scopes with repeated mid-catch-up pushes", async () => {
+    const { desktop, companion, makeRoster } = createFixture();
+
+    for (const pushTarget of [6, 50] as const) {
+      const roster = makeRoster();
+      const source = new CompanionSyncEngine({ deviceKey: companion.publicKey, role: "companion", roster });
+      const client = new CompanionSyncEngine({ deviceKey: desktop.publicKey, role: "client", roster });
+
+      for (let s = 0; s < 3_000; s++) {
+        source.appendDelta({
+          scope: `chat:s${String(s).padStart(4, "0")}` as const,
+          itemId: "m-0",
+          revision: 1,
+          kind: "chat.message",
+          timestamp: 1_000 + s,
+          payload: { s },
+        });
+      }
+
+      const { initChannel, respChannel } = await openEncryptedPair({
+        initSeed: desktop.seed,
+        initRole: "client",
+        initRoster: roster,
+        respSeed: companion.seed,
+        respRole: "companion",
+        respRoster: roster,
+        transcriptHash: makeTranscript(`linear-push-${pushTarget}`),
+      });
+      const clientSession = new CompanionSyncSession(initChannel, client);
+      const sourceSession = new CompanionSyncSession(respChannel, source);
+
+      const start = clientSession.startSync();
+      expect(start.ok).toBe(true);
+      if (!start.ok) return;
+
+      let pushesSent = 0;
+      let deltaFramesToClient = 0;
+      const queue: { to: "c" | "s"; frame: CompanionEncryptedFrame }[] = [{ to: "s", frame: start.value }];
+
+      while (queue.length > 0) {
+        const step = queue.shift()!;
+        if (step.to === "c") deltaFramesToClient++;
+        const target = step.to === "c" ? clientSession : sourceSession;
+        const nextTo = step.to === "c" ? "s" : "c";
+        const res = target.receiveFrame(step.frame);
+        expect(res.ok).toBe(true);
+        if (!res.ok) return;
+        for (const f of res.value) queue.push({ to: nextTo, frame: f });
+
+        // Each time source receives a frame (after hello, every frame to source is an ack), push a new live item up to pushTarget.
+        if (step.to === "s" && deltaFramesToClient >= 1 && pushesSent < pushTarget) {
+          pushesSent++;
+          source.appendDelta({
+            scope: "chat:s0000",
+            itemId: `live-${pushesSent}`,
+            revision: 1,
+            kind: "chat.message",
+            timestamp: 50_000 + pushesSent,
+            payload: { push: pushesSent },
+          });
+          const pushed = sourceSession.pushUpdates({ scopes: ["chat:s0000"] });
+          expect(pushed.ok && pushed.value !== null).toBe(true);
+          if (pushed.ok && pushed.value) queue.push({ to: "c", frame: pushed.value });
+        }
+      }
+
+      // Baseline for 3,000 scopes at 128 items/batch is ceil(3000 / 128) = 24 batches.
+      // With `inFlight`, 6 pushes send 24 + 6 = 30 frames (vs 160 without `inFlight`); 50 pushes stay <= 80 frames.
+      expect(pushesSent).toBe(pushTarget);
+      if (pushTarget === 6) {
+        expect(deltaFramesToClient).toBe(30);
+      } else {
+        expect(deltaFramesToClient).toBeLessThanOrEqual(24 + pushTarget + 4);
+      }
+      expect(Object.keys(client.getAllSnapshots())).toHaveLength(3_000);
+      expect(client.getScopeSnapshot("chat:s0000")).toHaveLength(1 + pushTarget);
+      expect(client.getItem("chat:s2999", "m-0")?.payload).toEqual({ s: 2_999 });
+    }
   });
 
   it("splits 600 pure cursor-only compacted scopes into 512 + 88 cursor batches via maxCursorsPerBatch", () => {
