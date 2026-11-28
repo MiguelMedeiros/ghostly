@@ -355,6 +355,60 @@ describe("Settings → Audio & video", () => {
       expect(screen.getByTestId("settings-microphone-test")).toHaveAccessibleName("Test");
     });
 
+    // "Could not open it" stayed under the row once another device was picked, as if that one had been tried.
+    it("says nothing of a device that would not open once another one is picked, until that one is tried", async () => {
+      const meter = vi.fn(async () => { throw new Error("The microphone could not start"); });
+      const testSpeaker = vi.fn(async () => { throw new Error("The speakers could not start"); });
+      source({
+        meter,
+        testSpeaker,
+        list: async () => ({
+          audioinput: [{ id: "Mic A", label: "Mic A" }, { id: "Mic C", label: "Mic C" }], videoinput: [],
+          audiooutput: [{ id: "Speaker B", label: "Speaker B" }, { id: "Speaker D", label: "Speaker D" }], defaults: {}, named: true,
+        }),
+      });
+      chooseDevice("audioinput", { id: "Mic A", label: "Mic A" });
+      chooseDevice("audiooutput", { id: "Speaker B", label: "Speaker B" });
+      const { user } = renderApp(<MediaSettings />);
+      await user.click(await screen.findByTestId("settings-microphone-test"));
+      await screen.findByTestId("settings-microphone-failed");
+      await user.click(screen.getByTestId("settings-speaker-test"));
+      await screen.findByTestId("settings-speaker-failed");
+
+      await choose(user, screen.getByTestId("settings-microphone"), "Mic C");
+      await choose(user, screen.getByTestId("settings-speaker"), "Speaker D");
+      expect(screen.queryByTestId("settings-microphone-failed")).toBeNull();
+      expect(screen.queryByTestId("settings-speaker-failed")).toBeNull();
+
+      await user.click(screen.getByTestId("settings-microphone-test"));
+      expect(meter).toHaveBeenLastCalledWith("Mic C", expect.any(Function));
+      expect(await screen.findByTestId("settings-microphone-failed")).toBeInTheDocument();
+      await choose(user, screen.getByTestId("settings-microphone"), "Mic A");
+      expect(screen.queryByTestId("settings-microphone-failed"), "Mic C's failure is not said for Mic A").toBeNull();
+    });
+
+    // The Linux Desktop's tone waits up to 5 s for its end: one that failed after another speaker was picked was
+    // said under the new one, never tried.
+    it("says nothing of a speaker's test that fails after another speaker is picked", async () => {
+      let refuse: (error: Error) => void = () => {};
+      const testSpeaker = vi.fn(() => new Promise<void>((_, reject) => { refuse = reject; }));
+      source({
+        testSpeaker,
+        list: async () => ({
+          audioinput: [], videoinput: [],
+          audiooutput: [{ id: "Speaker B", label: "Speaker B" }, { id: "Speaker D", label: "Speaker D" }], defaults: {}, named: true,
+        }),
+      });
+      chooseDevice("audiooutput", { id: "Speaker B", label: "Speaker B" });
+      const { user } = renderApp(<MediaSettings />);
+      await user.click(await screen.findByTestId("settings-speaker-test"));
+      await waitFor(() => expect(testSpeaker).toHaveBeenCalledWith("Speaker B"));
+
+      await choose(user, screen.getByTestId("settings-speaker"), "Speaker D");
+      await act(async () => refuse(new Error("The speakers did not finish the tone")));
+      expect(screen.queryByTestId("settings-speaker-failed"), "Speaker B's failure is not said for Speaker D").toBeNull();
+    });
+
     it("plays the test sound on the chosen speaker there", async () => {
       const testSpeaker = vi.fn(async () => {});
       const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();

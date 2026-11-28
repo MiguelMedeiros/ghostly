@@ -175,7 +175,9 @@
     "gone": "Non più disponibile",
     "leftHours": "{{hours}} h rimanenti",
     "leftHoursMinutes": "{{hours}} h {{minutes}} min rimanenti",
+    "leftHours_one": "{{hours}} h rimanente",
     "leftMinutes": "{{minutes}} min rimanenti",
+    "leftMinutes_one": "{{minutes}} min rimanente",
     "leftUnderMinute": "meno di un minuto rimanente",
     "noRoomDevice": "Spazio insufficiente: restano {{size}} su questo dispositivo",
     "nobodyHas": "Nessuno a cui sei connesso ha ancora questo file",
@@ -190,6 +192,7 @@
     "preparing": "Preparazione… {{progress}}",
     "queuedHere": "In attesa del suo turno · {{done}} completato",
     "queuedThere": "In coda da {{name}} · {{done}} completato",
+    "rate": "{{size}}/s",
     "resendHint": "Lo offre di nuovo. Riprende da ciò che il tuo contatto ha già.",
     "restoring": "Caricamento… · {{size}}",
     "resume": "Riprendi",
@@ -228,6 +231,7 @@
     "search": "Cerca chat",
     "select": "Seleziona",
     "selected": "{{count}} selezionati",
+    "selected_one": "{{count}} selezionato",
     "send": "Invia",
     "sentTo": "Inviato a {{names}}",
     "title": "Inoltra a…"
@@ -239,11 +243,11 @@
     "contactOnSession": "Contatto: mostrato quando la sessione è attiva",
     "heldMany": "{{count}} elementi trattenuti per {{name}} · {{used}} MB di {{max}} MB",
     "heldOne": "1 elemento trattenuto per {{name}} · {{used}} MB di {{max}} MB",
-    "intro": "Mentre {{name}} non c'è, ciò che invii attende nella tua memoria, sigillato perché solo quella persona possa aprirlo, fino a {{days}} giorni. Testi, immagini e richieste di pagamento; mai ecash. Deve consentirlo anche lei.",
+    "intro": "Mentre {{name}} non c'è, ciò che invii attende nella tua memoria, sigillato perché solo quella persona possa aprirlo, fino a {{days}} giorni dall'invio, meno se resti offline. Testi, file e messaggi vocali fino a {{size}}, e richieste di pagamento; mai ecash. Deve consentirlo anche lei.",
     "noStorage": "Archiviazione: non configurata. Configura un S3 in Profilo → Backup per trattenere i messaggi; per ritirare i suoi non serve.",
     "nothing": "Trattenuti: niente",
     "off": "Disattivato in questa chat",
-    "privacy": "La tua memoria e i relay vedono solo elementi sigillati, le loro dimensioni e quando si muovono. Un elemento trattenuto può essere ritirato fino a sette giorni dopo il tuo ultimo accesso.",
+    "privacy": "La tua memoria e i relay vedono solo elementi sigillati, le loro dimensioni e quando si muovono.",
     "quota": "Trattenuti per {{name}}: {{count}} di {{max}} elementi · {{bytes}} di {{maxBytes}}",
     "refusedMany": "{{count}} elementi trattenuti da {{name}} non sono stati verificati e sono stati rifiutati.",
     "refusedOne": "1 elemento trattenuto da {{name}} non è stato verificato ed è stato rifiutato.",
@@ -256,6 +260,7 @@
   "jump": {
     "bottom": "Scorri in fondo",
     "count": "{{count}} nuovi",
+    "count_one": "{{count}} nuovo",
     "new": "{{count}} nuovi messaggi, scorri in fondo",
     "newOne": "1 nuovo messaggio, scorri in fondo"
   },
@@ -395,8 +400,12 @@
     "payment": "Impossibile ricevere un pagamento: {{reason}}",
     "sats": "Impossibile ricevere {{amount}} sats: {{reason}}",
     "satsFedimint": "Impossibile ricevere {{amount}} sats su Fedimint: {{reason}}",
+    "satsFedimint_one": "Impossibile ricevere {{amount}} sat su Fedimint: {{reason}}",
+    "sats_one": "Impossibile ricevere {{amount}} sat: {{reason}}",
     "testSats": "Impossibile ricevere {{amount}} sats di prova: {{reason}}",
-    "testSatsFedimint": "Impossibile ricevere {{amount}} sats di prova su Fedimint: {{reason}}"
+    "testSatsFedimint": "Impossibile ricevere {{amount}} sats di prova su Fedimint: {{reason}}",
+    "testSatsFedimint_one": "Impossibile ricevere {{amount}} sat di prova su Fedimint: {{reason}}",
+    "testSats_one": "Impossibile ricevere {{amount}} sat di prova: {{reason}}"
   },
   "reply": {
     "cancel": "Annulla risposta",
@@ -515,13 +524,14 @@
     "label": "Non confermato"
   },
   "video": {
-    "arriving": "In arrivo",
+    "arrivingOf": "In arrivo, {{progress}}",
     "cantPlay": "Questo dispositivo non può riprodurre questo video ({{format}}). Scaricalo per guardarlo.",
     "exitFullScreen": "Esci da schermo intero",
     "fullScreen": "Schermo intero",
     "label": "Video, {{length}}",
     "play": "Riproduci video",
     "save": "Salva video",
+    "sendingOf": "Invio in corso, {{progress}}",
     "tooLarge": "Troppo grande per riprodurlo qui. Scaricalo per guardarlo."
   },
   "voice": {

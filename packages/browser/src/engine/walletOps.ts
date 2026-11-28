@@ -28,6 +28,7 @@ import { engineError, engineText, parseEngineError } from "@ghostly/core";
 import { type PaymentMethodName } from "@ghostly/core";
 import { databaseName } from "../shared/idb";
 import { readDeviceRecord } from "../devices/store";
+import { sameValue } from "../../../../apps/ui/src/lib/sameValue";
 import { type WalletHome } from "../devices/handoffWallets";
 import { clearWalletHomes, readWalletHomes } from "../devices/walletHomes";
 import { awayFrom, setAwayWallets, setSingleWriterGate, refuseAway } from "./paymentAdapters/away";
@@ -488,6 +489,8 @@ export class WalletOps {
       // when they differ from it; written into it, nothing would differ.
       const next = { ...networks };
       for (const network of WALLET_NETWORKS) next[network] = { ...networks[network], mints: this.withWaits(networks[network].mints, awaiting.mints), awaiting: awaiting.networks[network] };
+      // Read again the same, the view stays the same object: each page is sent the wallet only when it is a new one.
+      if (sameValue(next, networks)) return;
       this.walletView = { ...this.walletView, networks: next };
       this.node.metaChanged();
     }).catch(() => {}), 250);
@@ -545,10 +548,11 @@ export class WalletOps {
     }
     const wallets = this.withHomes(walletInstances(networks));
     // The flat fields are Mainnet's, for a caller from before wallets had their own network; `networks` has both.
-    const intents = (await intentRepository.list()).map((saved) => saved.review);
+    const intents = await intentRepository.reviews();
     // A review written past the coordinator (a wallet's backup restores its own) reaches the poll and the sweep from here.
     this.node.noteOpenReviews(intents);
     this.paymentCoordinator.notePending(intents);
+    const before = this.walletView;
     this.walletView = { ...networks.mainnet, networks, wallets, offers: this.walletOffers(networks, wallets), intents, setup: this.walletSetup.view() };
     this.announcePaymentNetworks(wallets);
     for (const tx of everything) {
@@ -562,6 +566,10 @@ export class WalletOps {
     }
     this.node.walletFeedbackReady = true;
     await this.node.observeBackups();
+    // A view made again with nothing in it changed is the one before, the same object: every open page is sent the
+    // whole wallet, its history included, each time it is a new one (`copyingSink`), and each payment saved asks for
+    // one (`walletChanged`). Comparing costs a fraction of sending it to one page.
+    if (this.walletView !== before && sameValue(this.walletView, before)) this.walletView = before;
     this.node.metaChanged();
   }
 
@@ -614,7 +622,7 @@ export class WalletOps {
     if(this.node.shuttingDown)return;
     try {
       // The whole store once, when nothing has read it yet; after that, the open reviews alone.
-      if(!this.openReviews)this.node.noteOpenReviews((await intentRepository.list()).map((saved)=>saved.review));
+      if(!this.openReviews)this.node.noteOpenReviews(await intentRepository.reviews());
       const open=this.openReviews!;
       this.payAsk.keepOnly(open);
       for(const id of [...open]){
@@ -668,7 +676,9 @@ export class WalletOps {
       await this.desk.start();
     } finally { this.walletsOpening = false; }
     await this.node.refreshWallet();
-    this.wallet.start();
+    // A run that stays off the network (`NodeOptions.offline`: a one-shot that only reads the store) asks the mints
+    // nothing: their info, keysets and keys (three requests a read) and the polls went out, and no answer was waited for.
+    if (!this.node.options.offline) this.wallet.start();
     void this.node.dropStaleReviews();
     this.staleReviewTimer ??= setInterval(() => void this.node.dropStaleReviews(), 60_000);
     this.stopWatchingAdapters ??= onAdaptersChanged(() => { if (!this.node.shuttingDown) for (const network of WALLET_NETWORKS) { this.lightnings[network].refreshOffered(); this.bitcoins[network].refreshOffered(); } });
@@ -1580,10 +1590,11 @@ export class WalletOps {
 
   /**
    * A payment of mine for this request is out, or failed with its ecash not taken back yet (the contact may still
-   * redeem it): paying the request again would pay it twice.
+   * redeem it), or a pay-request for it is running (asking the mint for its Lightning quote, nothing saved yet): paying
+   * the request again would pay it twice.
    */
   requestPaidHere(requestId: string, linkId: string): boolean {
-    return this.desk.records().some(p=>p.kind==="payment" && p.requestId===requestId && p.linkId===linkId && p.state!=="reclaimed" && (p.state!=="failed" || !!p.token));
+    return this.desk.payingRequest(linkId, requestId) || this.desk.records().some(p=>p.kind==="payment" && p.requestId===requestId && p.linkId===linkId && p.state!=="reclaimed" && (p.state!=="failed" || !!p.token));
   }
 
   /** The wallets of a review's network read again after it moved money. */
@@ -1600,15 +1611,18 @@ export class WalletOps {
       const link=this.node.paymentLink(intent.review.linkId);
       if(!link || (intent.review.method==="arkade" && !link.supportsArkPayments))throw engineError("reconnectBeforeApprove");
       // A request closed or paid meanwhile says so first: the contact may have turned that way of paying off because of it.
-      if (intent.review.requestId) {
-        const request = this.desk.payment(intent.review.requestId);
+      const requestAwaits = (requestId: string, linkId: string) => {
+        const request = this.desk.payment(requestId);
         if (!request || request.state !== "pending" || request.lightningPending) throw engineError("requestNotAwaiting");
         // Paid since this review was made (`chat pay-request`, ecash waiting on the contact's answer): it would pay twice.
-        if (this.requestPaidHere(request.id, intent.review.linkId)) throw engineError("requestPaymentInFlight");
-      }
+        if (this.requestPaidHere(request.id, linkId)) throw engineError("requestPaymentInFlight");
+      };
+      if (intent.review.requestId) requestAwaits(intent.review.requestId, intent.review.linkId);
       // Reach the contact first, as preparing does: until the chat is live again (after a restart, say), its ways of
       // paying are not known, and Cashu would read as off.
       await link.requirePaymentSupport();
+      // The chat was maybe opened for it, and the contact's app says at once what it settled or closed meanwhile.
+      if (intent.review.requestId) requestAwaits(intent.review.requestId, intent.review.linkId);
       if(intent.review.method==="usdt" && !link.supportsUsdtPayments)throw new Error("Reconnect a peer supporting USDT before approving");
       if(intent.review.method==="bark" && !link.supportsBarkPayments)throw new Error("Reconnect a peer supporting Bark before approving");
       if(intent.review.method==="bitcoin" && !link.supportsBitcoinPayments)throw new Error("Reconnect a peer taking on-chain Bitcoin before approving");
@@ -1703,7 +1717,7 @@ export class WalletOps {
     // review, and the desk refuses it below: its review is left alone.
     const request = this.desk.payment(params.paymentId);
     if (request?.kind === "request" && request.direction === "in" && request.linkId === params.linkId && request.state === "pending" && !request.target) {
-      for (const { review } of await intentRepository.list()) {
+      for (const review of await intentRepository.reviews()) {
         if (review.requestId !== request.id || review.linkId !== params.linkId || review.state === "failed" || review.state === "cancelled") continue;
         if (review.state === "pending" && await this.paymentCoordinator.cancel(review.id).then(() => true, () => false)) continue;
         throw engineError("requestHasPayment");
