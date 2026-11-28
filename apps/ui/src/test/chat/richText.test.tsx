@@ -243,9 +243,13 @@ describe("long blobs", () => {
     const rule = /\.rich-blob\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
     expect(rule).toMatch(/display:\s*inline-flex;/);
     expect(rule).toMatch(/(^|[;\s])width:\s*100%;/);
-    // On a phone Copy's 46px hit area reaches 13px under the key's line: the next line's time must stay off it.
-    const phone = /@media \(width < 768px\) \{\s*\.rich-blob\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-    expect(phone).toMatch(/margin-block-end:\s*14px;/);
+    // On a touch screen Copy's 46px hit area reaches 13px under the key's line: the next line's time must stay off it.
+    // The room is kept under the very query that grows the hit areas (a phone on its side and a tablet too).
+    const touch = "@media (width < 768px), (pointer: coarse)";
+    const hitArea = css.split(touch).slice(1).some((block) => /^\s*\{[^@]*\.rich-action\.tap-target::after\s*\{[^}]*min-height:\s*46px/.test(block));
+    expect(hitArea).toBe(true);
+    const room = css.split(touch).slice(1).map((block) => /^\s*\{\s*\.rich-blob\s*\{([^}]*)\}/.exec(block)?.[1]).find(Boolean) ?? "";
+    expect(room).toMatch(/margin-block-end:\s*14px;/);
   });
 });
 
