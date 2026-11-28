@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { engine } from "@ghostly/browser/platform/engine";
-import { sessionIdsByPeer } from "../lib/storage";
+import { isSessionSyncActive, sessionIdsByPeer } from "../lib/storage";
 
 const NONE: ReadonlySet<string> = new Set();
 
@@ -27,7 +27,9 @@ export function useChatsFound(query: string): ReadonlySet<string> {
     // Only the latest ask's answer counts: an earlier one read the histories before the change.
     let latest = 0;
     let timer: ReturnType<typeof setTimeout> | null = null;
-    const toAsk = () => (engine.state?.links ?? []).filter((link) => !engine.whole(link.id));
+    const toAsk = () => (engine.state?.links ?? []).filter((link) =>
+      !engine.whole(link.id) || (isSessionSyncActive() && (link.lastMessageAt ?? 0) > 0 && !engine.messages.has(link.id)),
+    );
     const ask = () => {
       timer = null;
       const links = toAsk();

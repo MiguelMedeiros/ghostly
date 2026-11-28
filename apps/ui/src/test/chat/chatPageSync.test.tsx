@@ -364,3 +364,118 @@ describe("an edit bar on a message of mine that is deleted", () => {
     expect(field()).toHaveValue("");
   });
 });
+
+// covers: chat.paired.storage
+describe("Sidebar & AppBadge: initial 1:1 hydration and search", () => {
+  const NOW = Date.now();
+  const PEER_A = "a".repeat(52);
+  const PEER_B = "b".repeat(52);
+  const LINK_A = "link-ana";
+  const LINK_B = "link-bia";
+  const tick = () => act(() => new Promise((resolve) => setTimeout(resolve, MESSAGE_CHANGES_TICK_MS * 2)));
+
+  function AppIcon({ children }: { children: ReactNode }) {
+    useAppBadge();
+    return children;
+  }
+
+  afterEach(() => { setAppBadgeTarget(null); vi.restoreAllMocks(); });
+
+  it("holds chat-list aria-busy and preserves appBadge until engine-backed 1:1 chats hydrate, never flashing 'No messages' or 0 unread", async () => {
+    const { startSessionSync } = await import("@ghostly/browser/platform/sync");
+    // Ana's chat was created earlier than Bia's, but Ana has the newest unread messages (`unread two zebra`).
+    saveSession({ id: "ana", profile: "paired-chat/1", mySeedB64: "c2VlZEE", peerPubKeyB64: PEER_A, encKeyB64: "a2V5QQ", label: "Ana", messages: [], createdAt: NOW - 100_000 });
+    saveSession({ id: "bia", profile: "paired-chat/1", mySeedB64: "c2VlZEI", peerPubKeyB64: PEER_B, encKeyB64: "a2V5Qg", label: "Bia", messages: [], createdAt: NOW - 10_000 });
+    localStorage.setItem("ghostly_read_ana", "1");
+    localStorage.setItem("ghostly_read_bia", "1");
+    localStorage.setItem("gb-sessions-imported", "1");
+
+    const badgeCalls: number[] = [];
+    resetAppBadge();
+    setAppBadgeTarget({
+      setAppBadge: async (count = 0) => { badgeCalls.push(count); },
+      clearAppBadge: async () => { badgeCalls.push(0); },
+    });
+
+    startSessionSync();
+    fakeEngine.update({
+      groupsLoaded: undefined,
+      groups: [],
+      links: [],
+    });
+    const { engine } = renderApp(<UpdateProvider><AppIcon><Sidebar /></AppIcon></UpdateProvider>);
+
+    // Engine posts initial `state` with `groupsLoaded: true` ~300 ms before `messages` arrive for each link.
+    act(() => engine.update({
+      groupsLoaded: true,
+      groups: [],
+      links: [
+        linkView({ id: LINK_A, peerPubKeyZ32: PEER_A, profile: "paired-chat/1", lastMessageAt: NOW - 1_000 } as never),
+        linkView({ id: LINK_B, peerPubKeyZ32: PEER_B, profile: "paired-chat/1", lastMessageAt: NOW - 50_000 } as never),
+      ],
+    }));
+
+    expect(screen.getByTestId("chat-list")).toHaveAttribute("aria-busy", "true");
+    expect(screen.queryByText("No messages")).toBeNull();
+    expect(screen.queryByTestId("chat-row-name")).toBeNull();
+    expect(badgeCalls).toEqual([]);
+
+    const writeSpy = vi.spyOn(localStorage, "setItem");
+
+    // Bia's history arrives first; Ana's is still in flight, so the list stays held rather than flashing Ana empty.
+    act(() => engine.messages(LINK_B, [
+      { linkId: LINK_B, id: "peer_b1", text: "earlier read message", sender: "peer", timestamp: NOW - 50_000, via: "datalink" },
+    ]));
+    await tick();
+    expect(screen.getByTestId("chat-list")).toHaveAttribute("aria-busy", "true");
+    expect(screen.queryByText("No messages")).toBeNull();
+    expect(badgeCalls).toEqual([]);
+
+    // Ana's history arrives with 2 unread messages: the list opens once with exact text, unread count, and order.
+    act(() => engine.messages(LINK_A, [
+      { linkId: LINK_A, id: "peer_a0", text: "hello", sender: "peer", timestamp: NOW - 80_000, via: "datalink" },
+      { linkId: LINK_A, id: "peer_a1", text: "unread one", sender: "peer", timestamp: NOW - 2_000, via: "datalink" },
+      { linkId: LINK_A, id: "peer_a2", text: "unread two zebra", sender: "peer", timestamp: NOW - 1_000, via: "datalink" },
+    ]));
+    await tick();
+
+    expect(screen.getByTestId("chat-list")).not.toHaveAttribute("aria-busy");
+    expect(screen.queryByText("No messages")).toBeNull();
+    const names = screen.getAllByTestId("chat-row-name").map((el) => el.textContent);
+    expect(names).toEqual(["Ana", "Bia"]);
+    expect(screen.getByText("unread two zebra")).toBeInTheDocument();
+    expect(screen.getByText("earlier read message")).toBeInTheDocument();
+    expect(screen.getByText("2")).toBeInTheDocument();
+    expect(badgeCalls).toEqual([2]);
+    expect(writeSpy).not.toHaveBeenCalled();
+  });
+
+  it("queries chatsFound when searching while a link's history is still on its way, without flashing 'No chats match'", async () => {
+    const { startSessionSync } = await import("@ghostly/browser/platform/sync");
+    saveSession({ id: "ana", profile: "paired-chat/1", mySeedB64: "c2VlZEE", peerPubKeyB64: PEER_A, encKeyB64: "a2V5QQ", label: "Ana", messages: [], createdAt: NOW - 100_000 });
+    localStorage.setItem("gb-sessions-imported", "1");
+
+    startSessionSync();
+    fakeEngine.on("chatsFound", ({ query, linkIds }) => (query === "zebra" && linkIds.includes(LINK_A) ? [LINK_A] : []));
+    fakeEngine.update({
+      groupsLoaded: true,
+      groups: [],
+      links: [linkView({ id: LINK_A, peerPubKeyZ32: PEER_A, profile: "paired-chat/1", lastMessageAt: NOW - 1_000 } as never)],
+    });
+
+    const { user, engine } = renderApp(<UpdateProvider><Sidebar /></UpdateProvider>);
+    await user.type(screen.getByPlaceholderText("Search chats..."), "zebra");
+    await tick();
+
+    expect(engine.callsTo("chatsFound").slice(-1)).toEqual([{ query: "zebra", linkIds: [LINK_A] }]);
+    expect(screen.queryByText(/no chats match/i)).toBeNull();
+
+    act(() => engine.messages(LINK_A, [
+      { linkId: LINK_A, id: "peer_a1", text: "unread two zebra", sender: "peer", timestamp: NOW - 1_000, via: "datalink" },
+    ]));
+    await tick();
+
+    expect(screen.getByTestId("chat-list")).not.toHaveAttribute("aria-busy");
+    expect(screen.getByText("Ana")).toBeInTheDocument();
+  });
+});
