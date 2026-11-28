@@ -20,6 +20,12 @@ export const PUSH_IDLE_TIMEOUT_MS = 75_000;
 export const PUSH_RECONNECT_BASE_MS = 500;
 /** Maximum reconnect backoff cap in ms before jitter. */
 export const PUSH_RECONNECT_MAX_MS = 30_000;
+/**
+ * WebSocket `subscribe` frames one connection sends at once; past them, one a second (`PUSH_SUBSCRIBE_GAP_MS`) with
+ * every key added meanwhile. At most 70 in a minute: pkarr-relay refuses those past 120 (`DEFAULT_LIMITS.wsOpsPerMinute`).
+ */
+export const PUSH_SUBSCRIBE_BURST = 10;
+export const PUSH_SUBSCRIBE_GAP_MS = 1_000;
 /** Maximum incoming WebSocket text frame or SSE event size in bytes (matches pkarr-relay `wsMaxPayloadBytes`). */
 export const PUSH_MAX_FRAME_BYTES = 32 * 1024;
 /** Maximum buffered incomplete SSE line bytes (after draining complete lines) before aborting an oversize stream. */
@@ -291,6 +297,8 @@ interface RelayConn {
   readonly syncedKeys: Set<string>;
   /** FIFO queue of in-flight WebSocket `subscribe` key batches awaiting `subscribed` or `error`. */
   pendingSubscribes: string[][];
+  /** When each `subscribe` frame went on the current socket, the last minute's (`PUSH_SUBSCRIBE_BURST`). */
+  subscribesSentAt: number[];
   connectTimer: ReturnType<typeof setTimeout> | null;
   reconnectTimer: ReturnType<typeof setTimeout> | null;
   subscribeRetryTimer: ReturnType<typeof setTimeout> | null;
@@ -567,6 +575,7 @@ export class RelayPushSubscriber {
         sseAbort: null,
         syncedKeys: new Set(),
         pendingSubscribes: [],
+        subscribesSentAt: [],
         connectTimer: null,
         reconnectTimer: null,
         subscribeRetryTimer: null,
@@ -703,6 +712,7 @@ export class RelayPushSubscriber {
     const gen = ++conn.generation;
     conn.syncedKeys.clear();
     conn.pendingSubscribes = [];
+    conn.subscribesSentAt = [];
     conn.subscribeAttempt = 0;
     conn.wsOpened = false;
     conn.awaitingPong = false;
@@ -833,12 +843,29 @@ export class RelayPushSubscriber {
       for (const key of toRemove) inFlight.delete(key);
     }
 
+    // Keys added while a `subscribe` waits for its answer go together once it comes: a daemon starting 200 chats one
+    // after another sent a frame for nearly every one, and the relay refused those past its 120 a minute, so 68 of its
+    // contacts went unpushed for 77 s. Past `PUSH_SUBSCRIBE_BURST` in a minute on this socket, one a second.
     const toAdd: string[] = [];
-    if (conn.subscribeRetryTimer === null) {
+    if (conn.subscribeRetryTimer === null && conn.pendingSubscribes.length === 0) {
       for (const key of desired) {
         if (!conn.syncedKeys.has(key) && !inFlight.has(key)) {
           toAdd.push(key);
         }
+      }
+    }
+    if (toAdd.length > 0) {
+      const now = this.now();
+      const sent = conn.subscribesSentAt;
+      // The clock gone back: the turn would wait as long.
+      if (sent.length > 0 && now < sent[sent.length - 1]) sent.length = 0;
+      while (sent.length > 0 && now - sent[0] >= 60_000) sent.shift();
+      const last = sent[sent.length - 1];
+      if (sent.length >= PUSH_SUBSCRIBE_BURST && now - last < PUSH_SUBSCRIBE_GAP_MS) {
+        toAdd.length = 0;
+        this.armSubscribeTurn(conn, last + PUSH_SUBSCRIBE_GAP_MS - now);
+      } else {
+        sent.push(now);
       }
     }
 
@@ -855,6 +882,18 @@ export class RelayPushSubscriber {
       this.teardownSocketOnly(conn);
       this.scheduleReconnect(conn);
     }
+  }
+
+  /** `flushWsDiff` again in `delayMs`, when this socket may send its next `subscribe` (`PUSH_SUBSCRIBE_GAP_MS`). */
+  private armSubscribeTurn(conn: RelayConn, delayMs: number): void {
+    if (conn.subscribeRetryTimer !== null) return;
+    const gen = conn.generation;
+    conn.subscribeRetryTimer = setTimeout(() => {
+      conn.subscribeRetryTimer = null;
+      if (conn.generation !== gen || this.closed) return;
+      this.flushWsDiff(conn);
+    }, Math.max(1, delayMs));
+    unrefTimer(conn.subscribeRetryTimer);
   }
 
   private scheduleSubscribeRetry(conn: RelayConn): void {
