@@ -168,15 +168,16 @@ export class TreeFile {
   }
 
   /** Trees whose store or index is gone from the schema (deleted, a database removed) go, with their entries. */
-  sweep(keep: ReadonlySet<number>): void {
+  sweep(keep: ReadonlySet<number>): boolean {
     const ids = (this.db.prepare("SELECT id FROM trees").all() as { id: number }[]).map((row) => Number(row.id)).filter((id) => !keep.has(id));
-    if (!ids.length) return;
+    if (!ids.length) return false;
     this.db.exec("BEGIN");
     try {
       for (const id of ids) { this.empty.run(id); this.db.prepare("DELETE FROM trees WHERE id = ?").run(id); }
       this.db.exec("COMMIT");
     } catch (error) { rollback(this.db); throw error; }
     for (const tree of this.live) if (!keep.has(tree.id)) this.live.delete(tree);
+    return true;
   }
 
   /** Writes a tree's entries as they are, outside any transaction's layer (moving a store from memory). */
