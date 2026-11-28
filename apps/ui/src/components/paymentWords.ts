@@ -118,9 +118,12 @@ export const groupPayAmount = (note: GroupPayNote, t: Translate): string => note
   ? `${formatTokenAmount(note.amount, note.decimals, t.language)} ${note.unit === "testusdt" ? t("payments.group.testUsdt") : "USDT"}`
   : `${formatAmount(Number(note.amount), t.language)} ${satsIn(t, note.test ? "testnet" : "mainnet", Number(note.amount))}`;
 
-/** A group's payment note read out as it changes (MessageAnnouncer): who pays whom, how much, and where it stands now. */
-export const groupPayNoteLine = (note: GroupPayNote, group: GroupView, t: Translate): string =>
-  `${groupPayTitle(note, group, t)} · ${groupPayAmount(note, t)} · ${groupPayStatus(note, group, t).text}`;
+/**
+ * A group's payment note read out as it changes (MessageAnnouncer): who pays whom, how much, and where it stands now.
+ * `mine`: every key I held in the group (`groupPayTitle`).
+ */
+export const groupPayNoteLine = (note: GroupPayNote, group: GroupView, t: Translate, mine?: ReadonlySet<string>): string =>
+  `${groupPayTitle(note, group, t, mine)} · ${groupPayAmount(note, t)} · ${groupPayStatus(note, group, t, mine).text}`;
 
 /**
  * The English line the app keeps with a payment's message (Chat.tsx, the engine's payments.ts): "⚡ 1,000 sats",

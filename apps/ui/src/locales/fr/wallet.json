@@ -375,6 +375,7 @@
     "kindChat": "{{kind}} · discussion",
     "leave": "Quitter",
     "leaveHint": "Seulement quand elle ne contient rien et qu'aucun paiement n'est en cours",
+    "left": "Vous avez quitté {{name}}.",
     "line": "{{name}} · {{network}}",
     "lineTest": "{{name}} · {{network}} · pièces de test, sans valeur",
     "lnHint": "Faire payer et recevoir la carte Lightning via cette fédération",

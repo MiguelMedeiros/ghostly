@@ -377,6 +377,7 @@
     "kindChat": "{{kind}} · chat",
     "leave": "Esci",
     "leaveHint": "Solo quando non contiene nulla e nessun pagamento è in corso",
+    "left": "Hai lasciato {{name}}.",
     "line": "{{name}} · {{network}}",
     "lineTest": "{{name}} · {{network}} · monete di prova, senza valore",
     "lnHint": "Fai pagare e ricevere la carta Lightning tramite questa federazione",
