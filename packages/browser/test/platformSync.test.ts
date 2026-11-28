@@ -630,4 +630,25 @@ describe("another page of the app", () => {
     window.dispatchEvent(stored("gb-sessions-imported"));
     expect(changes).toBe(before + 2);
   });
+
+  it("snapshots unread counts on beforeunload so another profile's switcher reads them without live chat writes", async () => {
+    imported();
+    storage.saveSession(session({ messages: [] }));
+    await start([link({ createdAt: 1, lastMessageAt: 20 })]);
+    const writes = vi.spyOn(localStorage, "setItem");
+    engine.messageListeners[0]("link-1", [
+      message({ id: "peer_1", text: "one", timestamp: 10 }),
+      message({ id: "peer_2", text: "two", timestamp: 20 }),
+    ]);
+    expect(writes).not.toHaveBeenCalled();
+    writes.mockRestore();
+
+    window.dispatchEvent(new Event("beforeunload"));
+    storage.setStorageProfile("otherprofi");
+    try {
+      expect(storage.unreadUnder("ghostly_")).toBe(2);
+    } finally {
+      storage.setStorageProfile("");
+    }
+  });
 });

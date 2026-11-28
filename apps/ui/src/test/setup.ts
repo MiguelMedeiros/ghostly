@@ -6,6 +6,7 @@ import { resetUnseenSats } from "../hooks/useUnseenSats";
 import { forgetPictures } from "../lib/pictureReads";
 import { forgetVoicePlayed } from "../lib/voicePlayback";
 import { forgetKeptEdits } from "../lib/keptEdits";
+import { resetSessionHydration } from "../lib/sessionHydration";
 import { fakeEngine, installFakeEngine, registerDeferredTestPlatformHost } from "./fakeEngine";
 import type { Language } from "../lib/settings";
 import { loadLocale } from "../locales";
@@ -72,6 +73,7 @@ beforeEach(() => {
   forgetVoicePlayed();
   // And the edits left open in a chat's composer (lib/keptEdits.ts), kept for the app session.
   forgetKeptEdits();
+  resetSessionHydration();
   delete document.documentElement.dataset.reduceMotion;
   document.documentElement.removeAttribute("lang");
   document.documentElement.removeAttribute("dir");
