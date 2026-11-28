@@ -1752,6 +1752,227 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
     }
   }, 30_000);
 
+  it("never serves stale upstream packets older than highWater after cacheTtlMs expiry across GET, Batch GET, and single-upstream rollbacks", async () => {
+    const id = createIdentity();
+    const seqNew = BigInt(Date.now()) * 1000n;
+    const seqOld = seqNew - 60_000_000n;
+    const pOld = makePacket(id, "old-seq", seqOld);
+    const pNew = makePacket(id, "new-seq", seqNew);
+
+    // Part A: Two upstreams; upstream 1 holds N-1 and fails PUT with 500, upstream 2 accepts PUT of N.
+    let up1Gets = 0;
+    let up2Gets = 0;
+    const up1 = await startMockUpstream(async (req, res, store) => {
+      const key = new URL(req.url ?? "/", "http://upstream").pathname.slice(1);
+      if (req.method === "PUT") {
+        for await (const _ of req) { /* drain */ }
+        res.writeHead(500);
+        res.end();
+        return;
+      }
+      up1Gets++;
+      const payload = store.get(key);
+      if (!payload) { res.writeHead(404); res.end(); return; }
+      res.writeHead(200, { "Content-Type": "application/octet-stream" });
+      res.end(payload);
+    });
+    const up2 = await startMockUpstream(async (req, res, store) => {
+      const key = new URL(req.url ?? "/", "http://upstream").pathname.slice(1);
+      if (req.method === "PUT") {
+        const chunks: Buffer[] = [];
+        for await (const c of req) chunks.push(c as Buffer);
+        store.set(key, Buffer.concat(chunks));
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      up2Gets++;
+      const payload = store.get(key);
+      if (!payload) { res.writeHead(404); res.end(); return; }
+      res.writeHead(200, { "Content-Type": "application/octet-stream" });
+      res.end(payload);
+    });
+    closers.push(() => up1.close(), () => up2.close());
+    up1.store.set(id.pubKeyZ32, pOld.payload);
+
+    const relay = await boot({
+      upstreams: [up1.url, up2.url],
+      limits: { cacheTtlMs: 50, upstreamRefreshMs: 0 },
+    });
+    const base = `http://127.0.0.1:${relay.port}`;
+
+    // PUT of seq N succeeds via upstream 2 while upstream 1 stays at N-1.
+    expect((await fetch(`${base}/${id.pubKeyZ32}`, { method: "PUT", body: pNew.payload })).status).toBe(204);
+    const firstGet = await fetch(`${base}/${id.pubKeyZ32}`);
+    expect(firstGet.status).toBe(200);
+    expect(parseRelayPayload(id.pubKeyZ32, Buffer.from(await firstGet.arrayBuffer())).timestampMicros).toBe(seqNew);
+
+    // After cacheTtlMs expires, GET asks upstream 1 first (gets stale N-1), rejects it, falls through to upstream 2,
+    // serves seq N, and re-caches seq N so the next read hits cache.
+    await new Promise((r) => setTimeout(r, 90));
+    const afterTtl = await fetch(`${base}/${id.pubKeyZ32}`);
+    expect(afterTtl.status).toBe(200);
+    expect(parseRelayPayload(id.pubKeyZ32, Buffer.from(await afterTtl.arrayBuffer())).timestampMicros).toBe(seqNew);
+    expect(up1Gets).toBe(1);
+    expect(up2Gets).toBe(1);
+
+    // Re-cached immediately: zero additional upstream GETs.
+    const cachedAgain = await fetch(`${base}/${id.pubKeyZ32}`);
+    expect(cachedAgain.status).toBe(200);
+    expect(parseRelayPayload(id.pubKeyZ32, Buffer.from(await cachedAgain.arrayBuffer())).timestampMicros).toBe(seqNew);
+    expect(up1Gets).toBe(1);
+    expect(up2Gets).toBe(1);
+
+    // After cacheTtlMs expires again, POST /batch also skips upstream 1's stale N-1 and returns seq N from upstream 2.
+    await new Promise((r) => setTimeout(r, 90));
+    const missingKey = createIdentity().pubKeyZ32;
+    const batchRes = await fetch(`${base}/batch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ keys: [id.pubKeyZ32, missingKey] }),
+    });
+    expect(batchRes.status).toBe(200);
+    const batchBody = await batchRes.json() as { packets: Record<string, string | null>; errors?: Record<string, string> };
+    expect(batchBody.errors).toBeUndefined();
+    expect(batchBody.packets[missingKey]).toBeNull();
+    expect(parseRelayPayload(id.pubKeyZ32, Buffer.from(batchBody.packets[id.pubKeyZ32]!, "base64")).timestampMicros).toBe(seqNew);
+
+    // NetworkOnly also skips upstream 1's stale N-1 and returns seq N from upstream 2.
+    const netOnlyRes = await fetch(`${base}/${id.pubKeyZ32}?policy=NetworkOnly`);
+    expect(netOnlyRes.status).toBe(200);
+    expect(parseRelayPayload(id.pubKeyZ32, Buffer.from(await netOnlyRes.arrayBuffer())).timestampMicros).toBe(seqNew);
+
+    // Part B: Single upstream rolls back to N-1 while expired payload is still retained in cache.
+    const singleUp = await startMockUpstream();
+    closers.push(() => singleUp.close());
+    const singleRelay = await boot({
+      upstreams: [singleUp.url],
+      limits: { cacheTtlMs: 50, maxCacheEntries: 2, maxHighWaterEntries: 64, upstreamRefreshMs: 0 },
+    });
+    const singleBase = `http://127.0.0.1:${singleRelay.port}`;
+    expect((await fetch(`${singleBase}/${id.pubKeyZ32}`, { method: "PUT", body: pNew.payload })).status).toBe(204);
+    // Upstream silently rolls back to seq N-1.
+    singleUp.store.set(id.pubKeyZ32, pOld.payload);
+    await new Promise((r) => setTimeout(r, 90));
+
+    // Normal GET falls back to the retained accepted seq N payload (never rolls back to N-1).
+    const fallbackGet = await fetch(`${singleBase}/${id.pubKeyZ32}`);
+    expect(fallbackGet.status).toBe(200);
+    expect(parseRelayPayload(id.pubKeyZ32, Buffer.from(await fallbackGet.arrayBuffer())).timestampMicros).toBe(seqNew);
+
+    // NetworkOnly refuses stale N-1 with 502 instead of serving cached fallback or rolling back.
+    const netOnlyStale = await fetch(`${singleBase}/${id.pubKeyZ32}?policy=NetworkOnly`);
+    expect(netOnlyStale.status).toBe(502);
+
+    // Part C: After cache LRU eviction (only compact highWater remembers seq N), GET refuses N-1 with 502
+    // and POST /batch reports errors[key] = "upstream_unavailable" (never N-1 and never null).
+    const filler1 = makePacket(createIdentity(), "filler-1");
+    const filler2 = makePacket(createIdentity(), "filler-2");
+    const filler3 = makePacket(createIdentity(), "filler-3");
+    for (const f of [filler1, filler2, filler3]) {
+      expect((await fetch(`${singleBase}/${f.key}`, { method: "PUT", body: f.payload })).status).toBe(204);
+    }
+    const evictedGet = await fetch(`${singleBase}/${id.pubKeyZ32}`);
+    expect(evictedGet.status).toBe(502);
+
+    const evictedBatch = await fetch(`${singleBase}/batch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ keys: [id.pubKeyZ32, filler3.key] }),
+    });
+    expect(evictedBatch.status).toBe(200);
+    const evictedBatchJson = await evictedBatch.json() as {
+      packets: Record<string, string | null>;
+      errors?: Record<string, string>;
+    };
+    expect(evictedBatchJson.packets[filler3.key]).toBe(filler3.payload.toString("base64"));
+    expect(evictedBatchJson.packets[id.pubKeyZ32]).toBeUndefined();
+    expect(evictedBatchJson.errors?.[id.pubKeyZ32]).toBe("upstream_unavailable");
+
+    // Part D: Two upstreams where upstream 1 has stale N-1 and upstream 2 has 404 after cache eviction:
+    // refuses with 502 instead of rolling back or negative-caching 404.
+    const staleUp = await startMockUpstream();
+    const emptyUp = await startMockUpstream();
+    closers.push(() => staleUp.close(), () => emptyUp.close());
+    const mixRelay = await boot({
+      upstreams: [staleUp.url, emptyUp.url],
+      limits: { cacheTtlMs: 50, maxCacheEntries: 2, maxHighWaterEntries: 64, upstreamRefreshMs: 0 },
+    });
+    const mixBase = `http://127.0.0.1:${mixRelay.port}`;
+    expect((await fetch(`${mixBase}/${id.pubKeyZ32}`, { method: "PUT", body: pNew.payload })).status).toBe(204);
+    staleUp.store.set(id.pubKeyZ32, pOld.payload);
+    emptyUp.store.clear();
+    for (const f of [filler1, filler2, filler3]) {
+      expect((await fetch(`${mixBase}/${f.key}`, { method: "PUT", body: f.payload })).status).toBe(204);
+    }
+    const mixGet = await fetch(`${mixBase}/${id.pubKeyZ32}`);
+    expect(mixGet.status).toBe(502);
+    // When upstream 2 later receives seq N, it is NOT blocked by a false negative 404 cache entry.
+    emptyUp.store.set(id.pubKeyZ32, pNew.payload);
+    const recoveredMix = await fetch(`${mixBase}/${id.pubKeyZ32}`);
+    expect(recoveredMix.status).toBe(200);
+    expect(parseRelayPayload(id.pubKeyZ32, Buffer.from(await recoveredMix.arrayBuffer())).timestampMicros).toBe(seqNew);
+
+    // Part E: Plain GET joining an in-flight NetworkOnly fetch (or background refresh) in the all-upstreams-stale
+    // state still gets 200 with retained seq N while the NetworkOnly caller gets 502, coalesced to 1 upstream GET.
+    let slowStaleGets = 0;
+    const slowStaleUp = await startMockUpstream(async (req, res, store) => {
+      const key = new URL(req.url ?? "/", "http://upstream").pathname.slice(1);
+      if (req.method === "PUT") {
+        const chunks: Buffer[] = [];
+        for await (const c of req) chunks.push(c as Buffer);
+        store.set(key, Buffer.concat(chunks));
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      slowStaleGets++;
+      await new Promise((r) => setTimeout(r, 200));
+      const payload = store.get(key);
+      if (!payload) { res.writeHead(404); res.end(); return; }
+      res.writeHead(200, { "Content-Type": "application/octet-stream" });
+      res.end(payload);
+    });
+    closers.push(() => slowStaleUp.close());
+    const coalStaleRelay = await boot({
+      upstreams: [slowStaleUp.url],
+      limits: { cacheTtlMs: 50, upstreamRefreshMs: 0 },
+    });
+    const coalStaleBase = `http://127.0.0.1:${coalStaleRelay.port}`;
+    expect((await fetch(`${coalStaleBase}/${id.pubKeyZ32}`, { method: "PUT", body: pNew.payload })).status).toBe(204);
+    slowStaleUp.store.set(id.pubKeyZ32, pOld.payload);
+    await new Promise((r) => setTimeout(r, 90));
+
+    const netOnlyReq = fetch(`${coalStaleBase}/${id.pubKeyZ32}?policy=NetworkOnly`);
+    await new Promise((r) => setTimeout(r, 50));
+    const plainJoinedReq = fetch(`${coalStaleBase}/${id.pubKeyZ32}`);
+    const [netOnlyJoinedRes, plainJoinedRes] = await Promise.all([netOnlyReq, plainJoinedReq]);
+    expect(netOnlyJoinedRes.status).toBe(502);
+    expect(plainJoinedRes.status).toBe(200);
+    expect(parseRelayPayload(id.pubKeyZ32, Buffer.from(await plainJoinedRes.arrayBuffer())).timestampMicros).toBe(seqNew);
+    expect(slowStaleGets).toBe(1);
+
+    // Part F: Confirmed upstream 404 deletes the expired cache entry so a later stale N-1 from one upstream
+    // returns 502 instead of resurrecting N from the stale retained cache.
+    const goneUp1 = await startMockUpstream();
+    const goneUp2 = await startMockUpstream();
+    closers.push(() => goneUp1.close(), () => goneUp2.close());
+    const goneRelay = await boot({
+      upstreams: [goneUp1.url, goneUp2.url],
+      limits: { cacheTtlMs: 50, negativeCacheTtlMs: 50, upstreamRefreshMs: 0 },
+    });
+    const goneBase = `http://127.0.0.1:${goneRelay.port}`;
+    expect((await fetch(`${goneBase}/${id.pubKeyZ32}`, { method: "PUT", body: pNew.payload })).status).toBe(204);
+    goneUp1.store.clear();
+    goneUp2.store.clear();
+    await new Promise((r) => setTimeout(r, 90));
+    expect((await fetch(`${goneBase}/${id.pubKeyZ32}`)).status).toBe(404);
+
+    goneUp1.store.set(id.pubKeyZ32, pOld.payload);
+    await new Promise((r) => setTimeout(r, 90));
+    expect((await fetch(`${goneBase}/${id.pubKeyZ32}`)).status).toBe(502);
+  }, 20_000);
+
   it("parses settings, flags typos, formats listenProblem, and shuts down server.mjs cleanly on SIGTERM", async () => {
     expect(readSettings({})).toEqual({
       port: 49490,
