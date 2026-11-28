@@ -1034,12 +1034,12 @@ export class GhostlyNode implements EngineImplementation {
   /** Whether this device's WebRTC attempts say direct connections are blocked on its network (`directPath.ts`). */
   private readonly directPath = new DirectPathWatch(blocked => {
     if (this.shuttingDown) return;
-    this.emitState();
+    this.metaChanged();
     // Every group link still on WebRTC goes native: the ones this side answers on fail with no evidence of their own.
     if (blocked) for (const [linkId, live] of this.links) if (live.stored.group && !live.link?.isDataLinkOpen) void this.edgeWithoutRtc(linkId);
   });
   /** Whether this device's clock seems to be off, from what the relays' answers and several contacts' packets say (`clockWatch.ts`). */
-  private readonly clock = new ClockWatch(() => { if (!this.shuttingDown) this.emitState(); });
+  private readonly clock = new ClockWatch(() => { if (!this.shuttingDown) this.metaChanged(); });
   private clockOff: (() => void) | undefined;
   /**
    * Edges of groups whose WebRTC did not connect (`edgeWithoutRtc`): they go on as an app with no WebRTC does, over a
@@ -1226,10 +1226,10 @@ export class GhostlyNode implements EngineImplementation {
       return place;
     },
     transfers: this.transfers,
-    changed: (delayMs) => this.emitState(delayMs),
+    changed: (delayMs) => this.metaChanged(delayMs),
     // A file's progress, 4 states a second, a contact's new file or any other step of one: its chat's view built again
     // (what room its contact said it has), not every chat's.
-    changedIn: (linkId, delayMs) => { if (this.links.has(linkId)) this.chatChanged(linkId, delayMs); else this.emitState(delayMs); },
+    changedIn: (linkId, delayMs) => { if (this.links.has(linkId)) this.chatChanged(linkId, delayMs); else this.metaChanged(delayMs); },
     flush: (linkId) => this.flushState(linkId),
     settled: (linkId, fileId, record, seen) => {
       if (seen && record.direction === "in" && record.state === "done") this.cueFeedback({ cue: "downloaded", key: fileId }, this.chatOf(linkId));
@@ -1271,7 +1271,7 @@ export class GhostlyNode implements EngineImplementation {
     save: async (record) => { this.settings = { ...this.settings, walletSetup: record }; await db.putSettings(this.settings); },
     offer: async (type) => { await this.refreshWallet(); return this.walletView.offers?.find((o) => o.type === type && o.network === SETUP_NETWORK); },
     create: async (type) => { await this.walletCreate({ type, network: SETUP_NETWORK }); },
-    changed: () => { this.walletView = { ...this.walletView, setup: this.walletSetup.view() }; this.emitState(); },
+    changed: () => { this.walletView = { ...this.walletView, setup: this.walletSetup.view() }; this.metaChanged(); },
   });
 
   /**
@@ -1441,7 +1441,7 @@ export class GhostlyNode implements EngineImplementation {
     onReviewedPaymentRefused:async(id,reason,back)=>{
       const intent=await intentRepository.get(id);
       if(intent && ["submitted","unknown"].includes(intent.review.state))await intentRepository.put({...intent,review:{...intent.review,state:"failed",error:refusedLine(reason,back),...(back?{returned:back}:{})}});
-      this.emitState();
+      this.metaChanged();
     },
     getLink: (linkId) => this.paymentLink(linkId),
     groupOf: (linkId) => { const stored = this.links.get(linkId)?.stored; return stored?.group && !stored.groupEntry ? stored.group : parsePayLink(linkId)?.groupId; },
@@ -1467,7 +1467,8 @@ export class GhostlyNode implements EngineImplementation {
       }
       void this.groupPayments.sync().catch(() => {});
       this.awaitingSoon();
-      this.emitState();
+      this.communityPaidMembers();
+      this.metaChanged();
     },
     defaultNetwork: () => "mainnet",
   }, this.arkWallets, this.usdtWallets, this.barkWallets, perNetwork((network) => ({
@@ -1525,7 +1526,7 @@ export class GhostlyNode implements EngineImplementation {
       }
       if (message && state !== "failed") this.messageFeedback("sent", message);
       await this.messagesChanged(linkId, [messageId]);
-      this.emitState();
+      if (this.links.has(linkId)) this.chatChanged(linkId); else this.metaChanged();
     },
     text: async (linkId, messageId) => (await db.getMessage(linkId, messageId))?.text ?? null,
     reply: async (linkId, messageId) => {
@@ -1582,7 +1583,7 @@ export class GhostlyNode implements EngineImplementation {
     receivePaymentRequest: async (linkId, request) => { if (!this.blockedChat(this.links.get(linkId)?.stored)) await this.desk.onPaymentRequest(linkId, request, true); },
     taken: (linkId, id) => db.hasMessage(linkId, `peer_${id}`),
     // A chat's hold (the contact's word on each session, a pickup, a read that failed): its chat's view alone is built again.
-    changed: (linkId) => { if (linkId && this.links.has(linkId)) this.chatChanged(linkId); else this.emitState(); },
+    changed: (linkId) => { if (!linkId) this.emitState(); else if (this.links.has(linkId)) this.chatChanged(linkId); else this.metaChanged(); },
     fetch: (...request) => (this.options.holdFetch ?? globalThis.fetch)(...request),
     loopbackStorage: () => this.options.holdLoopback === true,
     // Hide my IP from contacts: a pickup reaches only this person's own bucket (no storage is the app's own), never one a
@@ -1630,7 +1631,7 @@ export class GhostlyNode implements EngineImplementation {
     // The profile's own Pkarr relays are read as the chats read them, not under `identityFetch`'s public-address rule.
     relayFetcher: (...request) => globalThis.fetch(...request),
     relayOnly: () => this.settings.relayOnly === true,
-    emit: () => { this.emitState(); this.did.changed(); void this.publicProfiles.prune().catch(() => {}); this.publicActivity.prune(); },
+    emit: (linkId) => { if (linkId) this.chatChanged(linkId); else this.allChatsChanged(); this.did.changed(); void this.publicProfiles.prune().catch(() => {}); this.publicActivity.prune(); },
     redraw: linkId => this.chatChanged(linkId),
     publicProfile: (provider, subject) => this.publicProfiles.view({ provider, subject }),
     publish: (seed, records) => this.transport.publish(identityFromSeed(seed), records),
@@ -1641,7 +1642,7 @@ export class GhostlyNode implements EngineImplementation {
   /** The profile's did:dht: a key of its own, public, never tied to a chat (WISP 310-did-dht). */
   readonly did = new ProfileDid({
     online: () => this.networkOn,
-    emit: () => this.emitState(),
+    emit: () => this.metaChanged(),
     listable: () => {
       const now = Date.now() / 1000;
       return new Map(this.identities.views().filter(v => v.publicUri && v.expiresAt > now).map(v => [v.id, v.publicUri!]));
@@ -1661,7 +1662,7 @@ export class GhostlyNode implements EngineImplementation {
   /** The profile's contact link (WISP 8xx): one link that names nobody, its record kept on Pkarr while online. */
   readonly contactLinks = new ContactLinks({
     online: () => this.networkOn,
-    emit: () => this.emitState(),
+    emit: () => this.metaChanged(),
     // Background: the link record can wait for a chat's signaling.
     publish: (identity, records) => this.transport.publish(identity, records, { background: true }),
     resolve: async (pubKeyZ32) => (await this.transport.resolve(pubKeyZ32, { background: true }))?.records ?? null,
@@ -1689,7 +1690,7 @@ export class GhostlyNode implements EngineImplementation {
         const live = this.links.get(linkId);
         if (live) live.stored = { ...live.stored, peerNick, contactAsker };
         await db.patchLink(linkId, { peerNick, contactAsker });
-        this.emitState();
+        this.chatChanged(linkId);
         // Dated by the request, never later than it came: the requester chose that date.
         await this.storeMessage({ linkId, id: message, text: request.text, sender: "peer", timestamp: Math.min(request.issued, request.receivedAt), via: "pkarr", unconfirmed: true });
         // A proof heard while the chat was being joined.
@@ -1742,7 +1743,7 @@ export class GhostlyNode implements EngineImplementation {
   /** Requests this profile sends through others' contact links (WISP 8xx). */
   readonly contactAsks = new ContactAsks({
     online: () => this.networkOn,
-    emit: () => this.emitState(),
+    emit: () => this.metaChanged(),
     publish: (identity, records) => this.transport.publish(identity, records, { background: true }),
     resolve: async (pubKeyZ32) => (await this.transport.resolve(pubKeyZ32, { background: true }))?.records ?? null,
     // The chat waits like an invite nobody joined yet; the text already went in the request, so it is never sent again.
@@ -1759,7 +1760,7 @@ export class GhostlyNode implements EngineImplementation {
   private readonly nostrSocial = lazyNostrSocial({
     settings: () => this.settings.nostr,
     online: () => this.networkOn,
-    emit: () => this.emitState(),
+    emit: (linkId) => linkId ? this.chatChanged(linkId) : this.allChatsChanged(),
     // Asked for each chat's view in every engine state: the proofs' own subjects, not their views (which count every chat).
     ownSubjects: () => this.identities.subjects("nostr"),
     contactSubjects: linkId => {
@@ -1789,7 +1790,7 @@ export class GhostlyNode implements EngineImplementation {
     enabled: () => this.settings.publicProfiles !== false,
     online: () => this.networkOn,
     fetch: boundedIdentityFetch({ online: () => this.networkOn, fetcher: (...request) => (this.options.identityFetch ?? globalThis.fetch)(...request) }),
-    emit: () => this.emitState(),
+    emit: () => this.allChatsChanged(),
     eligible: () => this.profileSubjects(),
     nostrRelays: () => effectiveNostrSettings(this.settings.nostr).relays,
     relayOnly: () => this.settings.relayOnly === true,
@@ -2039,7 +2040,7 @@ export class GhostlyNode implements EngineImplementation {
     placeAbove: (linkId, id) => this.placeAbove(linkId, id),
     membersChanged: groupId => this.groupMembersChanged(groupId),
     historyGone: groupId => this.groupHistoryGone(groupId),
-    emit: (delayMs, groupId) => groupId === undefined ? this.emitState(delayMs) : this.groupChanged(groupId, delayMs),
+    emit: (delayMs, groupId) => groupId === undefined ? this.allGroupsChanged(delayMs) : this.groupChanged(groupId, delayMs),
     // A group file's progress is no chat's nor group's, as a 1:1 file's (`fileProgress`): every view stays as it was.
     transfersChanged: (delayMs = 50) => this.scheduleState(delayMs),
     communityApp: (groupId, sender, frame) => frame.t === COMMUNITY_REACTION_FRAME ? this.receiveGroupReaction(groupId, sender, frame)
@@ -2080,7 +2081,7 @@ export class GhostlyNode implements EngineImplementation {
     onPayment: (linkId, payment) => this.desk.onPayment(linkId, payment),
     onPaymentResult: (linkId, result) => this.desk.onPaymentResult(linkId, result),
     onNote: (groupId, author, frame) => this.groupPayments.receive(groupId, author, frame),
-    emit: () => this.emitState(),
+    emit: (groupId) => groupId ? this.groupChanged(groupId) : this.allGroupsChanged(),
   });
 
   /**
@@ -2198,7 +2199,7 @@ export class GhostlyNode implements EngineImplementation {
       const kept = await db.getMessage(message.linkId, message.id);
       await db.putMessage(kept ? { ...message, timestamp: kept.timestamp, ...(kept.sentAt !== undefined && { sentAt: kept.sentAt }) } : this.placed(message));
       await this.messagesChanged(message.linkId, [message.id]);
-      this.emitState();
+      this.historyChanged(message.linkId);
     },
     federationNetwork: federation => this.fedimintOf(federation)?.federation(federation)?.network,
   });
@@ -2265,7 +2266,7 @@ export class GhostlyNode implements EngineImplementation {
     this.localFetch = options.localFetch ?? webLocalFetch;
     (this.hold as unknown as { host: { transport: PkarrTransport } }).host.transport = this.transport;
     // A relay that trips or recovers shows in the connection panel's Details.
-    this.transport.subscribe?.(() => this.emitState());
+    this.transport.subscribe?.(() => this.metaChanged());
     this.clockOff = this.transport.onServerTime?.(time => this.clock.server(time.source, time.date, time.sent, time.received));
   }
 
@@ -2367,7 +2368,7 @@ export class GhostlyNode implements EngineImplementation {
       const next = { ...networks };
       for (const network of WALLET_NETWORKS) next[network] = { ...networks[network], mints: this.withWaits(networks[network].mints, awaiting.mints), awaiting: awaiting.networks[network] };
       this.walletView = { ...this.walletView, networks: next };
-      this.emitState();
+      this.metaChanged();
     }).catch(() => {}), 250);
   }
 
@@ -2433,7 +2434,7 @@ export class GhostlyNode implements EngineImplementation {
     }
     this.walletFeedbackReady = true;
     await this.observeBackups();
-    this.emitState();
+    this.metaChanged();
   }
 
   /** Whether this profile's settings are read: before that, a reminder saved would write the defaults over them. */
@@ -2458,7 +2459,7 @@ export class GhostlyNode implements EngineImplementation {
     const net = this.net(network);
     if (net === "mainnet" && this.backupsLoaded) {
       await this.saveBackups(markBackedUp(this.settings.backupReminders ?? {}, { kind: "phrase", id: `${type}:${net}` }, Date.now()));
-      this.emitState();
+      this.metaChanged();
     }
     return result;
   }
@@ -2473,7 +2474,7 @@ export class GhostlyNode implements EngineImplementation {
       if (!held) throw new Error("There is no such Mainnet wallet");
       await this.saveBackups(putOff(records, held.id, held.balance, now));
     } else throw new Error("Unknown backup reminder event");
-    this.emitState();
+    this.metaChanged();
   }
   private async pollPaymentStatus():Promise<void> {
     if(this.shuttingDown)return;
@@ -2659,8 +2660,10 @@ export class GhostlyNode implements EngineImplementation {
     const newest = messages[messages.length - 1]?.timestamp ?? 0;
     // A chat left unstarted at start keeps its live link: what this run did with it since stays.
     const left = this.links.get(stored.id);
-    if (left) Object.assign(left, { stored, lastMessageAt: Math.max(left.lastMessageAt, newest), files });
-    else this.links.set(stored.id, newLiveLink(stored, newest, files));
+    if (left) {
+      Object.assign(left, { stored, lastMessageAt: Math.max(left.lastMessageAt, newest), files });
+      this.changedChats?.add(stored.id);
+    } else this.links.set(stored.id, newLiveLink(stored, newest, files));
     // What waits for the live link is known from this read: a session that opens reads no history for it (`sendWaiting`).
     this.links.get(stored.id)!.waitingSends = Promise.resolve(new Set(messages.filter(waitsForLive).map(m => m.id)));
     // So are the cards due to go again: a session that opens reads no history for them when there are none.
@@ -3257,6 +3260,7 @@ export class GhostlyNode implements EngineImplementation {
   /** Every chat's view built again: what a caller reads may follow a change no state was asked for. */
   getState(): EngineState {
     this.changedChats = null;
+    this.groupViews = null;
     return this.pushedState();
   }
 
@@ -3278,7 +3282,7 @@ export class GhostlyNode implements EngineImplementation {
   /** The state `emitState` sends: the views of the chats and groups no change named since the last are the same objects. */
   private pushedState(): EngineState {
     const changed = this.changedChats;
-    let again: Set<string> | null = changed && this.changedGroups;
+    let again: Set<string> | null = this.groupViews ? this.changedGroups : null;
     this.changedChats = new Set();
     this.changedGroups = new Set();
     const viewOf = (live: LiveLink) => {
@@ -3287,7 +3291,7 @@ export class GhostlyNode implements EngineImplementation {
       return view;
     };
     // A group's edge named: its group is built again. A chat gone since: all of them.
-    if (again) for (const id of changed!) {
+    if (again && changed) for (const id of changed) {
       const stored = this.links.get(id)?.stored;
       if (!stored) { again = null; break; }
       if (stored.group) again.add(stored.group);
@@ -3395,19 +3399,28 @@ export class GhostlyNode implements EngineImplementation {
   /** Per community, the members a payment here names, as read from one copy of the payments (`PaymentDesk.views`). */
   private communityPaid?: { of: object; members: Map<string, Set<string>> };
 
+  private communityPaidMembers(payments = this.desk.views()): Map<string, Set<string>> {
+    // Read from the payments once per change of them, not once per state; a community whose paid members changed rebuilds.
+    if (this.communityPaid?.of === payments) return this.communityPaid.members;
+    const prev = this.communityPaid?.members;
+    const members = new Map<string, Set<string>>();
+    for (const p of Object.values(payments)) {
+      const at = parsePayLink(p.linkId);
+      if (at?.member) { const set = members.get(at.groupId) ?? new Set<string>(); set.add(at.member); members.set(at.groupId, set); }
+    }
+    this.communityPaid = { of: payments, members };
+    if (prev) {
+      for (const id of new Set([...prev.keys(), ...members.keys()])) {
+        const a = prev.get(id), b = members.get(id);
+        if ((a?.size ?? 0) !== (b?.size ?? 0) || (a && [...a].some(m => !b?.has(m)))) this.changedGroups.add(id);
+      }
+    } else for (const id of members.keys()) this.changedGroups.add(id);
+    return members;
+  }
+
   /** Community members payments go to (or came from), as links the payment bubbles and the composer look up by key. */
   private communityPayViews(groups: GroupView[]): LinkView[] {
-    // Read from the payments once per change of them, not once per state.
-    const payments = this.desk.views();
-    if (this.communityPaid?.of !== payments) {
-      const members = new Map<string, Set<string>>();
-      for (const p of Object.values(payments)) {
-        const at = parsePayLink(p.linkId);
-        if (at?.member) { const set = members.get(at.groupId) ?? new Set<string>(); set.add(at.member); members.set(at.groupId, set); }
-      }
-      this.communityPaid = { of: payments, members };
-    }
-    const withPayments = this.communityPaid.members;
+    const withPayments = this.communityPaidMembers();
     return groups.filter(g => g.profile === "community" && g.status === "active" && g.myKey)
       .flatMap(g => this.communityPay.views(g.id, g.myKey!, g.members.map(m => m.key), withPayments.get(g.id) ?? new Set()));
   }
@@ -3653,7 +3666,7 @@ export class GhostlyNode implements EngineImplementation {
     if (!EXTERNAL_IDENTITIES_ENABLED) throw new Error('External identities are unavailable in this release');
     if (!['auto','ghostly','nostr','pubky-import','keet-import','pubky-storage'].includes(choice)) throw new Error('Unknown profile choice');
     const live = this.links.get(linkId); if (!live) return;
-    await db.patchLink(linkId,{profileChoice:choice}); live.stored={...live.stored,profileChoice:choice};this.emitState();
+    await db.patchLink(linkId,{profileChoice:choice}); live.stored={...live.stored,profileChoice:choice};this.chatChanged(linkId);
     if(choice!=='ghostly') void this.refreshPublicProfiles({linkId}).catch(()=>{});
   }
   async refreshPublicProfiles({ linkId, force = false }: { linkId: string; force?: boolean }): Promise<void> {
@@ -3679,7 +3692,7 @@ export class GhostlyNode implements EngineImplementation {
       // Keep a successful local copy during outages; never replace it with a miss.
       const saved=result.source==='unavailable' && old ? {...old,checkedAt:result.fetchedAt} : result;
       const publicProfiles=[...(live.stored.publicProfiles??[]).filter(p=>p.adapter!==adapter),saved].slice(-4);
-      await db.patchLink(linkId,{publicProfiles});live.stored={...live.stored,publicProfiles};this.emitState();
+      await db.patchLink(linkId,{publicProfiles});live.stored={...live.stored,publicProfiles};this.chatChanged(linkId);
     }
   }
 
@@ -3709,11 +3722,11 @@ export class GhostlyNode implements EngineImplementation {
         read: () => live.stored.peerProofs ?? emptyProofLedger(),
         update: async change => {
           const peerProofs = await db.updatePeerProofs(live.stored.id, change);
-          live.stored = { ...live.stored, peerProofs }; this.emitState();
+          live.stored = { ...live.stored, peerProofs }; this.chatChanged(live.stored.id);
           void this.refreshPublicProfiles({ linkId: live.stored.id }).catch(() => {});
         },
       },
-      onError: error => { live.proofError = error; this.emitState(); },
+      onError: error => { live.proofError = error; this.chatChanged(live.stored.id); },
     });
   }
 
@@ -3872,9 +3885,11 @@ export class GhostlyNode implements EngineImplementation {
       if (blocked && live.stored.wakeToken) { live.stored = { ...live.stored, wakeToken: undefined }; await db.patchLink(live.stored.id, { wakeToken: undefined }); }
       // Blocked: the contact forgets how to wake this app (now, or on its next session); unblocked: it gets a new token.
       await this.shareWake(live.stored.id);
-      this.chatChanged(live.stored.id);
     }
-    this.emitState();
+    for (const live of this.links.values()) {
+      if (!live.stored.group && live.stored.peerPubKeyZ32 === peerPubKeyZ32) this.chatChanged(live.stored.id);
+    }
+    this.metaChanged();
   }
 
   /** A 1:1 chat whose contact is blocked here (`setContactBlocked`): nothing it sends is taken. */
@@ -3892,7 +3907,7 @@ export class GhostlyNode implements EngineImplementation {
     await db.patchLink(linkId, { wakeMuted: muted || undefined, ...(muted && { wakeToken: undefined }) });
     // Muted: the contact forgets it now if live, else on the next session; unmuted: a new token goes to it.
     await this.shareWake(linkId);
-    this.emitState();
+    this.chatChanged(linkId);
   }
 
   /**
@@ -3906,7 +3921,7 @@ export class GhostlyNode implements EngineImplementation {
     if (wake.device !== this.ownDeviceKey) {
       this.settings = { ...this.settings, wake: { ...wake, device: this.ownDeviceKey } };
       await db.putSettings(this.settings);
-      this.emitState();
+      this.metaChanged();
     }
     await this.deviceLinks?.setOwnPush(wake).catch(() => {});
   }
@@ -4038,7 +4053,7 @@ export class GhostlyNode implements EngineImplementation {
       token = newWakeToken();
       live.stored = { ...live.stored, wakeToken: token };
       await db.patchLink(linkId, { wakeToken: token });
-      this.emitState();
+      this.chatChanged(linkId);
     }
     // Unless turned off, the contact is asked to say when it comes online while this app is closed (`o`). Not while
     // the subscription is another device's of this profile (WISP 06 § Push and the phone): that device is on standby
@@ -4057,7 +4072,7 @@ export class GhostlyNode implements EngineImplementation {
     if (on) delete this.settings.wakeOnline;
     await db.putSettings(this.settings);
     for (const live of this.links.values()) if (live.stored.profile && !live.stored.group) await this.shareWake(live.stored.id);
-    this.emitState();
+    this.metaChanged();
   }
 
   private onlineTimer: ReturnType<typeof setTimeout> | undefined;
@@ -4116,7 +4131,7 @@ export class GhostlyNode implements EngineImplementation {
     if (!holders?.length) return;
     const members = this.membership(groupId)?.members;
     if (members && holders.every(key => members.has(key))) return;
-    void this.rotateWake().then(() => this.emitState());
+    void this.rotateWake().then(() => this.metaChanged());
   }
 
   /**
@@ -4198,7 +4213,7 @@ export class GhostlyNode implements EngineImplementation {
       if (live.stored.wakeToken) { live.stored = { ...live.stored, wakeToken: undefined }; await db.patchLink(live.stored.id, { wakeToken: undefined }); }
       await this.shareGroupWake(live.stored.id);
     }
-    this.emitState();
+    this.groupChanged(groupId);
   }
 
   private sendGroupWake(live: LiveLink, target: WakeTarget | null): void {
@@ -4222,7 +4237,7 @@ export class GhostlyNode implements EngineImplementation {
       token = newWakeToken();
       live.stored = { ...live.stored, wakeToken: token };
       await db.patchLink(linkId, { wakeToken: token });
-      this.emitState();
+      this.chatChanged(linkId);
     }
     this.sendGroupWake(live, { ...own, token });
   }
@@ -4238,7 +4253,7 @@ export class GhostlyNode implements EngineImplementation {
     if (target === undefined) return;
     live.stored = { ...live.stored, peerWake: target ?? undefined };
     void db.patchLink(linkId, { peerWake: target ?? undefined });
-    this.emitState();
+    this.chatChanged(linkId);
   }
 
   /**
@@ -4280,7 +4295,7 @@ export class GhostlyNode implements EngineImplementation {
         const current = this.links.get(linkId)!;
         current.stored = { ...current.stored, peerWake: undefined };
         void db.patchLink(linkId, { peerWake: undefined });
-        this.emitState();
+        this.chatChanged(linkId);
       }
     }).catch(() => { missed?.(); /* no network, or refused and no relay: the message still waits for the contact */ });
   }
@@ -4309,12 +4324,12 @@ export class GhostlyNode implements EngineImplementation {
     try {
       return await postPush(request, {
         pushSend: this.options.pushSend, relay,
-        relayed: () => { if (this.pushRelayRefusal?.url === relay) { this.pushRelayRefusal = undefined; this.emitState(); } },
+        relayed: () => { if (this.pushRelayRefusal?.url === relay) { this.pushRelayRefusal = undefined; this.metaChanged(); } },
       });
     } catch (error) {
       if (error instanceof PushRelayRefusal && relay) {
         this.pushRelayRefusal = { url: relay, at: Date.now(), http: error.http, ...(error.text !== undefined && { text: error.text }) };
-        this.emitState();
+        this.metaChanged();
       }
       throw error;
     }
@@ -4363,14 +4378,14 @@ export class GhostlyNode implements EngineImplementation {
     // contact still has the subscription, so the app replaces it.
     this.wakeLimiter.reset(linkId);
     this.callWakeLimiter.reset(linkId);
-    if (live.stored.wakeToken) void this.rotateWake().then(() => this.emitState());
+    if (live.stored.wakeToken) void this.rotateWake().then(() => this.metaChanged());
     // Its apps' storage counts go once its rows have: the same invite joined again is a chat of the same id. So do the
     // search's texts once more: that chat joined in the same tick, a search before the rows went read and kept them.
     void db.deleteLink(linkId).finally(() => { this.chatSearch.forget(linkId); this.appShelf?.forgetScope(linkId); });
     void this.desk.forgetLink(linkId);
     // Ecash the contact has not taken is kept: the Wallet page offers it back, now that its bubble is gone.
     this.awaitingSoon();
-    this.emitState();
+    this.chatChanged(linkId);
   }
 
   renameLink({ linkId, label }: { linkId: string; label: string }): void {
@@ -4394,10 +4409,11 @@ export class GhostlyNode implements EngineImplementation {
    * another page showed it already.
    */
   setOnScreen(linkIds: Iterable<string>, opened: string | null = null): void {
+    const before = new Set(this.onScreen);
     const next = new Set(linkIds);
     // The ones left were in use until now.
     const now = Date.now();
-    for (const id of this.onScreen) if (!next.has(id)) this.openedAt.set(id, now);
+    for (const id of before) if (!next.has(id)) this.openedAt.set(id, now);
     if (opened) this.openedAt.set(opened, now);
     this.onScreen.clear();
     for (const id of next) this.onScreen.add(id);
@@ -4413,8 +4429,11 @@ export class GhostlyNode implements EngineImplementation {
     for (const [id, live] of this.links) live.link?.setChatActive(next.has(id));
     // Opening a chat is someone wanting to talk: reconnect now, not after the wait between attempts.
     if (chat) this.links.get(chat)?.link?.wake();
-    // The chat on screen carries its connection story in the state.
-    this.emitState();
+    // The chat on screen carries its connection story in the state; only chats entering or leaving screen change view.
+    for (const id of before) if (!next.has(id) && this.links.has(id)) this.chatChanged(id);
+    for (const id of next) if (!before.has(id) && this.links.has(id)) this.chatChanged(id);
+    if (chat && this.links.has(chat)) this.chatChanged(chat);
+    this.metaChanged();
   }
 
   /**
@@ -5082,7 +5101,7 @@ export class GhostlyNode implements EngineImplementation {
     await this.hold.setEnabled(linkId, enabled);
     live.link?.setHoldSupport(enabled, live.stored.hold?.outSeq);
     this.capsChanged(linkId);
-    this.emitState();
+    this.chatChanged(linkId);
   }
 
   private outboxFor(linkId: string): Outbox {
@@ -5531,7 +5550,7 @@ export class GhostlyNode implements EngineImplementation {
       const transfer = { state: "failed" as const, transferred: 0, size: file.size, error };
       this.transfers.set(file.id, transfer);
       void fileStore.updateTransfer(file.id, transfer).catch(() => {});
-      this.emitState();
+      this.metaChanged();
     };
     const refuse = (error: string): never => { fail(error); throw new Error(error); };
     if (!live?.link) return refuse("You are offline");
@@ -5676,7 +5695,7 @@ export class GhostlyNode implements EngineImplementation {
       if (!sent || cancelled()) return;
       await this.transferFile(live, file, file.id.slice(`${linkId}-out-`.length), message.timestamp, error => {
         this.transfers.set(file.id, { state: "failed", transferred: 0, size: file.size, error });
-        this.emitState();
+        this.metaChanged();
       }, GhostlyNode.wireReply(message));
     }
     await this.messagesChanged(linkId, [message.id]);
@@ -5846,7 +5865,7 @@ export class GhostlyNode implements EngineImplementation {
         if (!sent) { known.delete(message.id); continue; }
         void this.transferFile(live, file, wireId, message.timestamp, error => {
           this.transfers.set(file.id, { state: "failed", transferred: 0, size: file.size, error });
-          this.emitState();
+          this.metaChanged();
         }, GhostlyNode.wireReply(message));
       } else {
         // The desk's replay has sent every pending request of this chat on the open session.
@@ -6019,7 +6038,7 @@ export class GhostlyNode implements EngineImplementation {
     void fileStore.updateTransfer(fileId, state).catch(() => {});
     // Done: said in one state, then left to its record (`briefViews`), as files/3's are (`FileDesk.finished`).
     if (!error) this.brief(fileId);
-    this.emitState();
+    this.metaChanged();
   }
 
   /**
@@ -6060,7 +6079,7 @@ export class GhostlyNode implements EngineImplementation {
       if (native) await listening;
     }
     this.observeTransport(linkId);
-    this.emitState();
+    this.chatChanged(linkId);
   }
 
   /**
@@ -6080,7 +6099,7 @@ export class GhostlyNode implements EngineImplementation {
     const available = live.link.availableTransports;
     if (chosen === undefined && live.stored.preferredTransport === undefined && [true, false].some(f => preferred === automaticTransport(available, f))) {
       await db.patchLink(linkId, { transportFallback: fallback });
-      live.stored = { ...live.stored, transportFallback: fallback }; this.emitState();
+      live.stored = { ...live.stored, transportFallback: fallback }; this.chatChanged(linkId);
       await live.link.setTransportPreference(automaticTransport(available, fallback), fallback, true, false);
       this.capsChanged(linkId);
       return;
@@ -6088,7 +6107,7 @@ export class GhostlyNode implements EngineImplementation {
     chosen ??= live.stored.preferredTransport !== preferred;
     const patch = { preferredTransport: preferred, transportFallback: fallback };
     await db.patchLink(linkId, patch);
-    live.stored = { ...live.stored, ...patch }; this.emitState();
+    live.stored = { ...live.stored, ...patch }; this.chatChanged(linkId);
     const log = chosen ? this.transportLogOf(live) : undefined;
     if (log?.chose("you", preferred, Date.now())) this.saveTransportLog(live, log);
     // Not a choice (the Fallback switch): no switch intent on the wire either, or it could beat the contact's.
@@ -6151,7 +6170,7 @@ export class GhostlyNode implements EngineImplementation {
     if (!live?.stored.profile || !live.link) throw new Error("Transport unavailable");
     const patch = { preferredTransport: undefined, transportFallback: undefined };
     await db.patchLink(linkId, patch);
-    live.stored = { ...live.stored, ...patch }; this.emitState();
+    live.stored = { ...live.stored, ...patch }; this.chatChanged(linkId);
     const log = this.transportLogOf(live);
     if (log?.chose("you", "automatic", Date.now())) this.saveTransportLog(live, log);
     // The app's rule (`automaticTransport`): Iroh first where it runs, then WebRTC, then HyperDHT; fallback on.
@@ -6175,9 +6194,10 @@ export class GhostlyNode implements EngineImplementation {
     this.settings = { ...this.settings, groupTransports: next };
     if (!Object.keys(next).length) delete this.settings.groupTransports;
     await db.putSettings(this.settings);
-    await Promise.all([...this.links.values()].filter(live => live.stored.group === groupId && !live.stored.groupEntry && live.link)
-      .map(live => this.restartEdge(live.stored.id)));
-    this.emitState();
+    const edges = [...this.links.values()].filter(live => live.stored.group === groupId && !live.stored.groupEntry);
+    await Promise.all(edges.filter(live => live.link).map(live => this.restartEdge(live.stored.id)));
+    for (const live of edges) this.chatChanged(live.stored.id);
+    this.groupChanged(groupId);
   }
 
   /** The chat's connection story, for paired chats (not group edges). */
@@ -6272,7 +6292,7 @@ export class GhostlyNode implements EngineImplementation {
     live.link?.setPaymentMethods(paymentMethods);
     live.link?.setPaymentNetworks?.(this.chatNetworks(live.stored));
     this.capsChanged(linkId);
-    this.emitState();
+    this.chatChanged(linkId);
   }
 
   async connect({ linkId }: { linkId: string }): Promise<void> {
@@ -7161,7 +7181,7 @@ export class GhostlyNode implements EngineImplementation {
   private ownStatusChanged(): void {
     this.armOwnStatusEnd();
     this.sayStatus();
-    this.emitState();
+    this.metaChanged();
   }
 
   private armOwnStatusEnd(): void {
@@ -7380,7 +7400,7 @@ export class GhostlyNode implements EngineImplementation {
     if (!this.walletView.wallets?.some((w) => w.type === type && w.network === network)) await this.forgetChatNetwork(type as PaymentMethodName, network);
     // Its backup reminder goes with it: another wallet of the kind has its own phrase, and asks again.
     const reminders = this.settings.backupReminders;
-    if (reminders && type !== "lightning" && `${type}:${network}` in reminders) { await this.saveBackups(forgetWallet(reminders, `${type}:${network}`)); this.emitState(); }
+    if (reminders && type !== "lightning" && `${type}:${network}` in reminders) { await this.saveBackups(forgetWallet(reminders, `${type}:${network}`)); this.metaChanged(); }
   }
 
   /**
@@ -7432,8 +7452,9 @@ export class GhostlyNode implements EngineImplementation {
       live.link?.setPaymentMethods(paymentMethods);
       live.link?.setPaymentNetworks?.(this.chatNetworks(live.stored));
       this.capsChanged(stored.id);
+      this.chatChanged(stored.id);
     }
-    this.emitState();
+    this.metaChanged();
   }
 
   /** Cashu of one network: its default mints, only those that answer. None answering is a failure, nothing added. */
@@ -7958,7 +7979,7 @@ export class GhostlyNode implements EngineImplementation {
     const intent = await intentRepository.get(id);
     if (!intent || intent.review.method !== "cashu" || !["submitted", "unknown", "settled"].includes(intent.review.state)) return;
     await intentRepository.put({ ...intent, review: { ...intent.review, state: "failed", error: engineText("paymentTakenBack") } });
-    this.emitState();
+    this.metaChanged();
   }
 
   // -- services ------------------------------------------------------------
@@ -8230,14 +8251,18 @@ export class GhostlyNode implements EngineImplementation {
     if (((gate && gate.state !== "single") || this.deviceLinks) && (["online", "relays", "readRelays", "irohRelays", "iceServers", "pushRelay", "hyperdhtRelay", "relayOnly"] as const).some((key) => key in settings)) {
       await this.syncDeviceNetwork().catch(() => {});
     }
-    this.emitState();
+    const viewsChanged = wasOnline !== this.networkOn || relayOnlyChanged || irohRelaysChanged
+      || (settings.hyperdhtRelay !== undefined && this.hyperdhtRelay !== relayBefore)
+      || settings.holdStorage !== undefined || settings.publicProfiles !== undefined;
+    if (viewsChanged) this.emitState();
+    else this.metaChanged();
   }
 
   /** The floor of the group send counters (WISP 06 § Raised counters): 0 until a copy from older state raised it. */
   private counterFloor = 0;
   /** Groups whose admin work is off on this device since a forced takeover or a restore. */
   private groupAdminOff = new Set<string>();
-  private readonly saved = new SavedMessages(() => this.emitState());
+  private readonly saved = new SavedMessages(() => this.metaChanged());
   /** The chat list's search over the chats' histories (`chatsFound`): each chat read once, then the rows that change. */
   private readonly chatSearch = new ChatTextSearch(linkId => db.getMessages(linkId), (linkId, ids) => db.getMessagesById(linkId, ids));
 
@@ -8281,7 +8306,7 @@ export class GhostlyNode implements EngineImplementation {
     if (on) next.delete(groupId); else next.add(groupId);
     await committed((await store(STORES.settings, "readwrite")).put({ at: Date.now(), groups: [...next].sort() }, GROUP_ADMIN_OFF_KEY));
     this.groupAdminOff = next;
-    this.emitState();
+    this.groupChanged(groupId);
   }
 
   /** The password proof's verifier, copied beside the device state, where a standby checks a forced takeover with it. */
@@ -8372,7 +8397,7 @@ export class GhostlyNode implements EngineImplementation {
         profile: databaseName(), transport: this.transport, turn: this.turnNetwork(), pollIntervals: this.pollIntervals,
         // Asked each time a link starts its endpoints: a HyperDHT relay set later is used (enrollment gets it fresh too).
         createPeerConnection: this.devicePeerConnection(), nativeTransports: () => this.deviceNativeFactories, offline: !this.networkOn,
-        onChange: () => { this.emitState(); this.askDeviceRenewals(); this.syncDeviceTokens(); },
+        onChange: () => { this.metaChanged(); this.askDeviceRenewals(); this.syncDeviceTokens(); },
         onDeviceWake: (from, target) => this.deviceWakeReceived(from, target),
         pushSend: (request) => this.postPush(request),
         onActiveHint: () => void this.readActiveTurn().catch(() => {}),
@@ -8389,7 +8414,7 @@ export class GhostlyNode implements EngineImplementation {
     // This device has a subscription of its own and the profile gives contacts another device's (it came back active
     // after that device held the profile): its own wins, every chat's token kept (WISP 06 § Push and the phone).
     else await this.ownWakeWins().catch(() => {});
-    this.emitState();
+    this.metaChanged();
     // An enrollment whose own record was put and whose write of it was lost takes that record back first: the read
     // below would take it for a clone of this device and stop it.
     await recoverEnrollment(databaseName(), this.turnNetwork()).catch(() => false);
@@ -8487,7 +8512,7 @@ export class GhostlyNode implements EngineImplementation {
       amend: (patch) => amendDevice(profile, patch),
       signer: identity.key,
       network: this.networkOn ? this.turnNetwork() : null,
-      refresh: async () => { await this.deviceLinks?.refresh(); await this.deviceLinks?.deliverPending(); this.emitState(); },
+      refresh: async () => { await this.deviceLinks?.refresh(); await this.deviceLinks?.deliverPending(); this.metaChanged(); },
     };
   }
 
@@ -9137,7 +9162,7 @@ export class GhostlyNode implements EngineImplementation {
     const forks = record.forks.filter((name) => name !== database);
     const kept = forkTimes({ forks, forkKeptAt: record.forkKeptAt });
     await amendDevice(databaseName(), { forks, forkKeptAt: Object.keys(kept).length ? kept : undefined });
-    this.emitState();
+    this.metaChanged();
   }
 
   async deviceTurnPeek({ d }: { d: string }): Promise<TurnPeek> {
@@ -9216,7 +9241,7 @@ export class GhostlyNode implements EngineImplementation {
     // not. Both look fast for a while, as a group's entry session does.
     if (params.profile) this.links.get(stored.id)?.link?.expectPeer();
     if (params.profile && inviteCode && this.networkOn) this.warmInviteKey(inviteCode);
-    this.emitState();
+    this.chatChanged(stored.id);
     return stored.id;
   }
 
@@ -9278,6 +9303,7 @@ export class GhostlyNode implements EngineImplementation {
     const live = this.links.get(linkId);
     if (!live?.stored.group) return;
     this.links.delete(linkId);
+    if (!live.stored.groupEntry) this.changedGroups.add(live.stored.group);
     this.edgeRtcOff.delete(linkId);
     this.edgeRtcRetried.delete(linkId);
     this.groupWakeReceived.delete(linkId);
@@ -9293,7 +9319,7 @@ export class GhostlyNode implements EngineImplementation {
     // is replaced once that member leaves the roster (`groupMembersChanged`).
     if (live.stored.wakeToken && this.meshEdge(live.stored)) {
       const group = live.stored.group, peer = live.stored.groupPeer!;
-      if (!this.membership(group)?.members.has(peer)) void this.rotateWake().then(() => this.emitState());
+      if (!this.membership(group)?.members.has(peer)) void this.rotateWake().then(() => this.metaChanged());
       else if (this.settings.wake && !this.settings.wakeHeldBy?.[group]?.includes(peer)) {
         this.settings = { ...this.settings, wakeHeldBy: { ...this.settings.wakeHeldBy, [group]: [...this.settings.wakeHeldBy?.[group] ?? [], peer] } };
         await db.putSettings(this.settings);
@@ -9486,7 +9512,7 @@ export class GhostlyNode implements EngineImplementation {
           if (this.chosenByPeer(live)) this.anchorPassedOver.delete(linkId);
           if (this.keepsGroupNative(live.stored)) void this.ensureNativeEndpoints(linkId);
           // It has WebRTC (again): this link waits for no native slot any more.
-          else this.groupNativeWaiting.delete(linkId);
+          else if (this.groupNativeWaiting.delete(linkId)) this.chatChanged(linkId);
         },
         // The member's app publishes no `_tr` (any more): what an earlier packet said is not kept for the next start,
         // or an app that said it had no WebRTC once (its attempt failed, `edgeWithoutRtc` there) would stay so here.
@@ -9560,6 +9586,7 @@ export class GhostlyNode implements EngineImplementation {
     });
     traceJoin(group, "link.start", { role });
     live.link.start();
+    if (!entry) this.chatChanged(linkId);
     if (native) void this.ensureNativeEndpoints(linkId);
   }
 
@@ -9652,7 +9679,10 @@ export class GhostlyNode implements EngineImplementation {
     live.link = null;
     // No goodbye: the edge is back in a moment, and the member must not take this for a leave.
     await link.stop(false).catch(() => {});
-    if (this.links.get(linkId) !== live || live.link || this.shuttingDown || !this.networkOn) return;
+    if (this.links.get(linkId) !== live || live.link || this.shuttingDown || !this.networkOn) {
+      if (this.links.get(linkId) === live && !live.stored.groupEntry && !this.shuttingDown) this.chatChanged(linkId);
+      return;
+    }
     this.startEdge(linkId);
     // An entry session's other side is there now: its packet, with the transports it starts for this one, is looked for fast.
     if (live.stored.groupEntry) this.links.get(linkId)?.link?.expectPeer();
@@ -9836,7 +9866,7 @@ export class GhostlyNode implements EngineImplementation {
         verifyPeer: async key => {
           await db.verifyPeer(stored.id, key);
           live.stored = { ...live.stored, peerTrust: { version: 1, verifiedKey: key, verifiedAt: Date.now() } };
-          this.emitState();
+          this.chatChanged(stored.id);
         },
         pinPeer: async (key, signedSignals) => {
           if (live.stored.pairedPeerKey && live.stored.pairedPeerKey !== key) throw new Error("Already paired");
@@ -9922,7 +9952,7 @@ export class GhostlyNode implements EngineImplementation {
           if (live.link && !live.link.availableTransports.includes("hyperdht/1")) this.retryRelayLater();
           // How to dial this side changed (an endpoint went, or homed on a relay): the capability record says so.
           this.capsChanged(linkId);
-          this.emitState();
+          this.chatChanged(linkId);
         },
         onPeerTransportChoice: (transport, apart) => {
           const log = this.transportLogOf(live);
@@ -10196,7 +10226,7 @@ export class GhostlyNode implements EngineImplementation {
     // The chat may be on screen already: a new chat's page opens it while the engine is still saving it, before this
     // link exists, so `setActiveLink` found none to tell (the inviter read its contact every 30 s in the background).
     if (this.onScreen.has(linkId)) link.setChatActive(true);
-    link.start(); this.emitState();
+    link.start(); this.chatChanged(linkId);
     if (resumed.resume) {
       const last = this.transportLogOf(live)?.liveAtLastRun;
       traceLink(live.myPubKeyZ32, "resume", { transport: resumed.resume, ...(last !== resumed.resume ? { last } : {}) });
@@ -10317,14 +10347,16 @@ export class GhostlyNode implements EngineImplementation {
     const known = live.stored.peerNick ?? "", bytes = (s: string) => new TextEncoder().encode(s).length, asRead = (s: string) => sanitizeNick(s) ?? "";
     const byCodePoints = () => { const cps = [...known]; while (bytes(cps.join("")) > CAPS_LIMITS.nameBytes) cps.pop(); return cps.join(""); };
     const cutOfKnown = bytes(known) > CAPS_LIMITS.nameBytes && (record.name === asRead(cutToUtf8Bytes(known, CAPS_LIMITS.nameBytes)) || record.name === asRead(byCodePoints()));
-    if (record.name !== known && !cutOfKnown) {
+    const named = record.name !== known && !cutOfKnown;
+    if (named) {
       live.stored = { ...live.stored, peerNick: record.name };
       void db.patchLink(linkId, { peerNick: record.name });
     }
     void this.hold.peerSaid(linkId, { peerAllows: record.capabilities.includes(HOLD_CAPABILITY) });
     const methods = (["cashu", "lightning"] as const).filter(m => record.capabilities.includes(`payments-${m}/1`));
     void this.hold.rememberPeerMethods(linkId, methods).catch(() => {});
-    this.emitState();
+    if (named) this.contactNamed(linkId);
+    else this.chatChanged(linkId);
   }
 
   /**
@@ -10399,7 +10431,7 @@ export class GhostlyNode implements EngineImplementation {
           if (key === "iroh/1") { void this.ensureNativeEndpoints(linkId); return; }
           if (live.transportErrors) delete live.transportErrors[key];
           if (this.hyperdhtRelay) void this.ensureNativeEndpoints(linkId);
-          this.emitState();
+          this.chatChanged(linkId);
         }, () => {});
       }
       if (!moved.size) this.movedNative.delete(linkId);
@@ -10673,7 +10705,7 @@ export class GhostlyNode implements EngineImplementation {
           : Math.min(Math.max(NATIVE_RETRY_MS, (this.nativeFailed.get(linkId)?.wait ?? 0) * 2), NATIVE_FAILED_MAX_MS);
         this.nativeFailed.set(linkId, { at: Date.now() + wait, wait });
       } else this.nativeFailed.delete(linkId);
-      this.emitState();
+      this.chatChanged(linkId);
     });
     if (named < 0) return all;
     void all.catch(() => {});
@@ -10835,6 +10867,7 @@ export class GhostlyNode implements EngineImplementation {
           idle.transportErrors ??= {};
           idle.transportErrors[key] = "Listener given to a chat in use: this one was quiet. Open this chat to take one back; your messages and transport identity are saved.";
           if (idle.stored.group) this.groupNativeWaiting.add(idle.stored.id);
+          this.chatChanged(idle.stored.id);
         } else if (!victim) {
           traceLink(live.myPubKeyZ32, "native-no-slot", { transport: key, active: this.onScreen.has(linkId), group });
           if (group) return "no-slot";
@@ -10849,6 +10882,7 @@ export class GhostlyNode implements EngineImplementation {
           victim.transportErrors ??= {};
           victim.transportErrors[key] = "Listener released for another chat. Open this chat to restore it; your messages and transport identity are saved.";
           if (victim.stored.group) this.groupNativeWaiting.add(victim.stored.id);
+          this.chatChanged(victim.stored.id);
         }
         // Not taken straight back (no ping-pong).
         live.nativeTakenAt = { ...live.nativeTakenAt, [key]: Date.now() };
@@ -10888,7 +10922,7 @@ export class GhostlyNode implements EngineImplementation {
       // The record says how to dial it, so a contact whose WebRTC never connects can try it (WISP 03).
       this.capsChanged(linkId);
       // Told now: the chat need not wait for a slower transport's listener to say it runs this one.
-      this.emitState();
+      this.chatChanged(linkId);
     } catch (error) {
       live.transportErrors[key] = error instanceof Error ? error.message : "Native adapter could not start. Reopen this chat to retry.";
       return "failed";
@@ -11020,7 +11054,7 @@ export class GhostlyNode implements EngineImplementation {
       if (!link || !link.availableTransports.includes(GONE_TRANSPORT) || !this.contactGone(live, now) || !link.canReleaseEndpoint(GONE_TRANSPORT)) continue;
       live.goneListener = true;
       traceLink(live.myPubKeyZ32, "native-gone", { transport: GONE_TRANSPORT, seen: now - (live.onlineSeenAt ?? 0) });
-      void link.releaseEndpoint(GONE_TRANSPORT).then(() => this.emitState(), () => {});
+      void link.releaseEndpoint(GONE_TRANSPORT).then(() => this.chatChanged(live.stored.id), () => {});
     }
   }
   /**
@@ -11340,7 +11374,7 @@ export class GhostlyNode implements EngineImplementation {
       grant.revoke.abort();
     }
     for (const live of this.links.values()) void live.link?.refreshServices();
-    this.emitState();
+    this.metaChanged();
   }
 
   private viewOf(live: LiveLink): LinkView {
@@ -11444,14 +11478,35 @@ export class GhostlyNode implements EngineImplementation {
    * that may not wait as long as the snapshot already due (a new file behind another's progress) brings it forward.
    */
   private emitState(delayMs = 50): void {
-    // What changed is not said: every chat's view is built again.
+    // What changed is not said: every chat's and group's view is built again.
     this.changedChats = null;
+    this.groupViews = null;
+    this.scheduleState(delayMs);
+  }
+
+  /** A change outside every chat's and group's view (wallets, payments, relays, status, settings): every cached view stays. */
+  private metaChanged(delayMs = 50): void {
+    this.scheduleState(delayMs);
+  }
+
+  /** A change that may touch any 1:1 chat's view (a cross-chat identity or profile update): every group's view stays. */
+  private allChatsChanged(delayMs = 50): void {
+    this.changedChats = null;
+    this.scheduleState(delayMs);
+  }
+
+  /** A change that may touch any group's view, leaving every 1:1 chat's view as it was. */
+  private allGroupsChanged(delayMs = 50): void {
+    this.groupViews = null;
     this.scheduleState(delayMs);
   }
 
   /** A change of one chat's own (its link's word, its name): the next state builds this chat's view again, and reuses the others'. */
   private chatChanged(linkId: string, delayMs = 50): void {
     this.changedChats?.add(linkId);
+    const stored = this.links.get(linkId)?.stored;
+    if (!stored) this.groupViews = null;
+    else if (stored.group) this.changedGroups.add(stored.group);
     this.scheduleState(delayMs);
   }
 
@@ -11465,7 +11520,7 @@ export class GhostlyNode implements EngineImplementation {
   private historyChanged(linkId: string): void {
     if (linkId.startsWith("group:")) this.groupChanged(linkId.slice("group:".length));
     else if (this.links.has(linkId)) this.chatChanged(linkId);
-    else this.emitState();
+    else this.metaChanged();
   }
 
   /** A chat's name or its contact's changed: a group's invitation or another group under its id shows it too. */
@@ -11503,6 +11558,9 @@ export class GhostlyNode implements EngineImplementation {
     if (this.stateTimer) { clearTimeout(this.stateTimer); this.stateTimer = null; }
     if (this.gatedOut) return;
     this.changedChats?.add(linkId);
+    const stored = this.links.get(linkId)?.stored;
+    if (!stored) this.groupViews = null;
+    else if (stored.group) this.changedGroups.add(stored.group);
     this.events.onState(this.pushedState());
     this.dropBriefViews();
   }

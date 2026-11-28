@@ -15,7 +15,7 @@ import type { NostrContactCache, NostrContactView, NostrDraft, NostrDraftRequest
 export interface NostrSocialHost {
   settings(): NostrSocialSettings | undefined;
   online(): boolean;
-  emit(): void;
+  emit(linkId?: string): void;
   /** The person's keys with a Nostr proof in this profile. */
   ownSubjects(): string[];
   /** A contact's keys with a currently verified Nostr proof in this chat. */
@@ -201,7 +201,7 @@ export class NostrSocial {
     if (existing) return existing;
     this.errors.delete(key);
     this.loading.set(key, what);
-    this.host.emit();
+    this.host.emit(linkId);
     const task = (async () => {
       try {
         if (what === "profile") await this.fetchProfile(linkId, subject);
@@ -213,7 +213,7 @@ export class NostrSocial {
       } finally {
         this.loading.delete(key);
         this.inflight.delete(key);
-        this.host.emit();
+        this.host.emit(linkId);
       }
     })();
     this.inflight.set(key, task);
@@ -320,7 +320,7 @@ export class NostrSocial {
     delete all[subject];
     this.errors.delete(`${linkId}:${subject}`);
     await this.host.writeContacts(linkId, all);
-    this.host.emit();
+    this.host.emit(linkId);
   }
 
   /**
