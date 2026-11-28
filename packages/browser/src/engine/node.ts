@@ -5928,8 +5928,7 @@ export class GhostlyNode implements EngineImplementation {
     // A member's reply in a group keeps the frame it came in to hand on (`StoredMessage.frame`), the line sealed in it: it
     // goes too, as the epoch's secret that opens it is in this profile. The reply's author still hands it on.
     const framed = (m: StoredMessage) => !!m.frame && m.sender !== "me";
-    const removedEntries = [...removed.entries()];
-    const indexedBatches = await Promise.all(removedEntries.map(([targetId]) => this.storage.findByReplyTo(linkId, targetId)));
+    const indexedBatches = await Promise.all([...removed.keys()].map(targetId => this.storage.findByReplyTo(linkId, targetId)));
     if (byRef.size && !this.quotesIndexed.has(linkId)) {
       // Unindexed scope (such as a group loaded with a 256-row window before its first quote sweep, or a direct unit call):
       // page backward via `getMessagePage` until `UNRESOLVED_QUOTES_MAX` newest unresolved replies are collected (noting
@@ -5984,14 +5983,7 @@ export class GhostlyNode implements EngineImplementation {
       ? (await this.storage.getMessagesById(linkId, [...unresolvedIds])).filter((m): m is StoredMessage => !!m)
       : [];
     const overflowRows: StoredMessage[] = [];
-    const needOverflowScan =
-      this.quotesOverflowed.has(linkId) &&
-      removedEntries.some(
-        ([, ref], idx) =>
-          ref !== undefined &&
-          !indexedBatches[idx]!.length &&
-          (!unresolvedMap?.get(ref)?.size || unresolvedMap.get(ref)!.size >= UNRESOLVED_QUOTES_MAX),
-      );
+    const needOverflowScan = this.quotesOverflowed.has(linkId) && byRef.size > 0;
     if (needOverflowScan) {
       for (let before: { timestamp: number; id: string } | undefined; ;) {
         const page = await this.storage.getMessagePage(linkId, { limit: CHAT_BOOT_WINDOW, before });

@@ -1184,7 +1184,10 @@ describe("state recovery across >1,024 / >2,000 rows without full-history scans"
       const internals = node2 as unknown as {
         forgetQuotes(linkId: string, removed: ReadonlyMap<string, string>): Promise<string[]>;
       };
+      pageSpy.mockClear();
       const clearedChat = await internals.forgetQuotes(chatId, new Map([[`peer_${GONE}`, GONE]]));
+      // Non-overflowed scope resolves directly from `unresolvedQuotes` with zero `getMessagePage` calls.
+      expect(pageSpy.mock.calls.filter(([l]) => l === chatId)).toHaveLength(0);
       expect(clearedChat).toEqual([chatReplyId]);
       expect((await db.getMessage(chatId, chatReplyId))?.replyTo).toMatchObject({
         id: GONE,
@@ -1452,7 +1455,7 @@ describe("state recovery across >1,024 / >2,000 rows without full-history scans"
       for (const bytes of putLiveSizes) expect(bytes).toBeLessThan(4_000);
       expect(putLightSpy).not.toHaveBeenCalled();
 
-      // Newest unresolved quote (`2999`) is still cleared on delete-for-everyone without rescanning pages!
+      // Overflowed scope pages via `getMessagePage` (still zero `getMessages` / `getAll` calls) and clears the quote.
       const pageSpy = vi.spyOn(db, "getMessagePage");
       const internals2 = node2 as unknown as {
         forgetQuotes(linkId: string, removed: ReadonlyMap<string, string>): Promise<string[]>;
@@ -1461,7 +1464,7 @@ describe("state recovery across >1,024 / >2,000 rows without full-history scans"
       expect(await internals2.forgetQuotes(groupLink, new Map([[newestGroupTarget, newestGroupTarget]]))).toEqual([
         `${peerMember}:0:3000`,
       ]);
-      expect(pageSpy.mock.calls.filter(([l]) => l === groupLink)).toHaveLength(0);
+      expect(pageSpy.mock.calls.filter(([l]) => l === groupLink).length).toBeGreaterThan(0);
 
       const newestChatTarget = `ct${String(3_019).padStart(20, "0")}`;
       expect(await internals2.forgetQuotes(chatId, new Map([[`peer_${newestChatTarget}`, newestChatTarget]]))).toEqual([
@@ -1477,13 +1480,17 @@ describe("state recovery across >1,024 / >2,000 rows without full-history scans"
     const chatLiveId = "chat-overflow-live-700";
     const chatRestartId = "chat-overflow-restart-700";
     const chatSharedRefId = "chat-overflow-shared-700";
+    const chatBothUnresolvedId = "chat-overflow-both-unresolved-700";
+    const chatLateResolvedId = "chat-overflow-late-resolved-700";
     const LIVE_GONE = "L".repeat(22);
     const GONE = "X".repeat(22);
     const GROUP_GONE = "Y".repeat(22);
     const SHARED_GONE = "Z".repeat(22);
+    const BOTH_REF = "M".repeat(22);
+    const LATE_REF = "N".repeat(22);
 
     await db.putSettings({ online: false, nick: "Me", relays: [], iceServers: [], mints: [], mintsInitialized: true });
-    for (const cid of [chatLiveId, chatRestartId, chatSharedRefId]) {
+    for (const cid of [chatLiveId, chatRestartId, chatSharedRefId, chatBothUnresolvedId, chatLateResolvedId]) {
       const inv = createLink();
       await db.putLink({
         ...inv.mine,
@@ -1533,6 +1540,39 @@ describe("state recovery across >1,024 / >2,000 rows without full-history scans"
         timestamp: baseTs + i * 10,
         via: "datalink",
         replyTo: { id: SHARED_GONE, snippet: "shared deleted words", from: "peer" },
+      });
+
+      // Probe (a): rows 0 (evicted) and 699 (in the 500 map) both quote `BOTH_REF` without `messageId`; rows 1..698 quote unique refs.
+      const bWire = `bw${String(i).padStart(20, "0")}`;
+      const bTarget = i === 0 || i === 699 ? BOTH_REF : `bt${String(i).padStart(20, "0")}`;
+      seedRows.push({
+        linkId: chatBothUnresolvedId,
+        id: `peer_${bWire}`,
+        wireId: bWire,
+        text: `both unresolved ${i}`,
+        sender: "peer",
+        timestamp: baseTs + i * 10,
+        via: "datalink",
+        replyTo: { id: bTarget, snippet: i === 0 || i === 699 ? "both unresolved deleted words" : `bline ${i}`, from: "peer" },
+      });
+
+      // Probe (b): row 0 quotes `LATE_REF` without `messageId` (evicted), row 699 quotes `LATE_REF` WITH `messageId` (indexed); rows 1..698 quote unique unarrived refs.
+      const mWire = `mw${String(i).padStart(20, "0")}`;
+      const mTarget = i === 0 || i === 699 ? LATE_REF : `mt${String(i).padStart(20, "0")}`;
+      seedRows.push({
+        linkId: chatLateResolvedId,
+        id: `peer_${mWire}`,
+        wireId: mWire,
+        text: `mixed resolved ${i}`,
+        sender: "peer",
+        timestamp: baseTs + i * 10,
+        via: "datalink",
+        replyTo: {
+          id: mTarget,
+          snippet: i === 0 || i === 699 ? "late target deleted words" : `mline ${i}`,
+          from: "peer",
+          ...(i === 699 && { messageId: `peer_${LATE_REF}` }),
+        },
       });
 
       const gTarget = i === 0 ? GROUP_GONE : `gt${String(i).padStart(20, "0")}`;
@@ -1602,7 +1642,7 @@ describe("state recovery across >1,024 / >2,000 rows without full-history scans"
 
     // Verify all stored maps stay strictly bounded at `UNRESOLVED_QUOTES_MAX` (<55 KB) with `unresolvedQuotesOverflowed: true`.
     const linksAfter1 = new Map((await db.getLinks()).map((l) => [l.id, l]));
-    for (const cid of [chatLiveId, chatRestartId, chatSharedRefId]) {
+    for (const cid of [chatLiveId, chatRestartId, chatSharedRefId, chatBothUnresolvedId, chatLateResolvedId]) {
       const link = linksAfter1.get(cid)!;
       expect(link.unresolvedQuotesOverflowed).toBe(true);
       expect(Object.values(link.unresolvedQuotes ?? {}).flat()).toHaveLength(UNRESOLVED_QUOTES_MAX);
@@ -1653,6 +1693,42 @@ describe("state recovery across >1,024 / >2,000 rows without full-history scans"
         id: SHARED_GONE,
         snippet: "",
         messageId: `peer_${SHARED_GONE}`,
+      });
+
+      // Probe (a): rows 0 (evicted) and 699 (in map) both unresolved quoting `BOTH_REF` -> both cleared!
+      const bothRow0 = `peer_bw${String(0).padStart(20, "0")}`;
+      const bothRow699 = `peer_bw${String(699).padStart(20, "0")}`;
+      expect(await internals2.forgetQuotes(chatBothUnresolvedId, new Map([[`peer_${BOTH_REF}`, BOTH_REF]]))).toEqual([
+        bothRow0,
+        bothRow699,
+      ]);
+      expect((await db.getMessage(chatBothUnresolvedId, bothRow0))?.replyTo).toMatchObject({
+        id: BOTH_REF,
+        snippet: "",
+        messageId: `peer_${BOTH_REF}`,
+      });
+      expect((await db.getMessage(chatBothUnresolvedId, bothRow699))?.replyTo).toMatchObject({
+        id: BOTH_REF,
+        snippet: "",
+        messageId: `peer_${BOTH_REF}`,
+      });
+
+      // Probe (b): row 0 unresolved (evicted) + row 699 resolved (`messageId` indexed) quoting `LATE_REF` -> both cleared!
+      const lateRow0 = `peer_mw${String(0).padStart(20, "0")}`;
+      const lateRow699 = `peer_mw${String(699).padStart(20, "0")}`;
+      expect(await internals2.forgetQuotes(chatLateResolvedId, new Map([[`peer_${LATE_REF}`, LATE_REF]]))).toEqual([
+        lateRow0,
+        lateRow699,
+      ]);
+      expect((await db.getMessage(chatLateResolvedId, lateRow0))?.replyTo).toMatchObject({
+        id: LATE_REF,
+        snippet: "",
+        messageId: `peer_${LATE_REF}`,
+      });
+      expect((await db.getMessage(chatLateResolvedId, lateRow699))?.replyTo).toMatchObject({
+        id: LATE_REF,
+        snippet: "",
+        messageId: `peer_${LATE_REF}`,
       });
 
       expect(messageGetAllCalls).toHaveLength(0);
