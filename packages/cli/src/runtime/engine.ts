@@ -419,6 +419,7 @@ export async function startRuntime(paths: ProfilePaths, options: RuntimeOptions 
   try {
     await server.ready;
   } catch (error) {
+    transport?.close();
     await mainline?.destroy().catch(() => {});
     await store.close().catch(() => {});
     throw error;
@@ -432,6 +433,7 @@ export async function startRuntime(paths: ProfilePaths, options: RuntimeOptions 
     close: () => (closing ??= (async () => {
       stopWake();
       await server.node.shutdown({ quitting: true }).catch(() => {});
+      transport?.close();
       await mainline?.destroy().catch(() => {});
       await store.close();
     })()),
