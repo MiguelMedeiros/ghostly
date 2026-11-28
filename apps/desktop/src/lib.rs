@@ -43,6 +43,8 @@ mod hold_fetch;
 #[cfg(desktop)]
 mod hyperdht;
 #[cfg(desktop)]
+mod ipc_limit;
+#[cfg(desktop)]
 mod keep_awake;
 mod link_preview;
 mod linked_files;
@@ -311,10 +313,11 @@ pub fn run() {
     if single_instance::hand_over(&context.config().identifier) {
         return;
     }
-    // Before any window: an app window's IPC message is bounded before Tauri parses it (on the main thread on Linux).
-    #[cfg(desktop)]
-    tauri::ipc::set_post_message_limit(app_sandbox::message_limit);
     let builder = tauri::Builder::default();
+    // Every window other than `main` replaces Tauri's unbounded post-message handler as soon as its webview is
+    // created (`ipc_limit::guard`), before an untrusted page can stall the shared UI thread on JSON parsing.
+    #[cfg(desktop)]
+    let builder = builder.plugin(ipc_limit::guard());
     #[cfg(target_os = "linux")]
     let builder = single_instance::register(builder, &context.config().identifier);
 
@@ -793,6 +796,7 @@ mod tests {
     fn app() -> tauri::App<MockRuntime> {
         let relay = format!("http://127.0.0.1:{}", test_support::closed_port());
         mock_builder()
+            .plugin(ipc_limit::guard())
             // Registered like the real one: Tauri treats app schemes as local pages.
             .register_uri_scheme_protocol(viewer::SCHEME, |_, _| {
                 tauri::http::Response::new(Vec::new())
