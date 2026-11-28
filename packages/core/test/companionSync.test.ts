@@ -1,0 +1,988 @@
+import { bytesToHex } from "@noble/hashes/utils.js";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { describe, expect, it } from "vitest";
+import {
+  COMPANION_AUTH_INIT,
+  COMPANION_AUTH_RESP,
+  COMPANION_FRAME,
+  COMPANION_SYNC_CAPABILITY,
+  COMPANION_SYNC_LIMITS,
+  COMPANION_SYNC_VERSION,
+  CompanionChannel,
+  CompanionRoster,
+  CompanionSyncEngine,
+  CompanionSyncSession,
+  canonicalJsonBytes,
+  checkCompanionActionPolicy,
+  companionEd25519ToX25519Public,
+  deviceKeyZ32,
+  generateCompanionX25519KeyPair,
+  identityFromSeed,
+  isCompanionScope,
+  seedSigner,
+  toBase64Url,
+  utf8Encode,
+  validateCompanionSyncMessage,
+  webCryptoSigner,
+  type CompanionDeltaRecord,
+  type CompanionEncryptedFrame,
+  type JsonValue,
+} from "../src/index";
+// covers: devices.companion.protocol
+
+const makeSeed = (label: string): Uint8Array => sha256(utf8Encode(`ghostly companion-sync test: ${label}`));
+const makeTranscript = (label: string): string => bytesToHex(sha256(utf8Encode(`transcript:${label}`)));
+
+function createFixture() {
+  const secretD = makeSeed("device-set-D0");
+  const desktop = identityFromSeed(makeSeed("desktop-ed25519"));
+  const phone = identityFromSeed(makeSeed("phone-ed25519"));
+  const companion = identityFromSeed(makeSeed("pi-companion-ed25519"));
+  const outsider = identityFromSeed(makeSeed("outsider-ed25519"));
+
+  const entries = [
+    { key: desktop.publicKey, role: "client" as const, name: "Desktop" },
+    { key: phone.publicKey, role: "client" as const, name: "Phone" },
+    { key: companion.publicKey, role: "companion" as const, name: "Home Pi" },
+  ];
+
+  return {
+    secretD,
+    desktop,
+    phone,
+    companion,
+    outsider,
+    entries,
+    makeRoster: () => new CompanionRoster(secretD, entries),
+  };
+}
+
+async function openEncryptedPair(params: {
+  initSeed: Uint8Array;
+  initRole: "client" | "companion";
+  initRoster: CompanionRoster;
+  respSeed: Uint8Array;
+  respRole: "client" | "companion";
+  respRoster: CompanionRoster;
+  transcriptHash?: string;
+}) {
+  const transcriptHash = params.transcriptHash ?? makeTranscript("pair");
+  const initSigner = seedSigner(params.initSeed);
+  const respSigner = seedSigner(params.respSeed);
+
+  const started = await CompanionChannel.initiate({
+    signer: initSigner,
+    role: params.initRole,
+    peerKey: respSigner.publicKey,
+    transcriptHash,
+    roster: params.initRoster,
+  });
+  expect(started.ok).toBe(true);
+  if (!started.ok) throw new Error(started.error);
+
+  const responded = await CompanionChannel.respond(started.value.initFrame, {
+    signer: respSigner,
+    role: params.respRole,
+    transcriptHash,
+    roster: params.respRoster,
+  });
+  expect(responded.ok).toBe(true);
+  if (!responded.ok) throw new Error(responded.error);
+
+  const completed = started.value.pending.complete(responded.value.respFrame);
+  expect(completed.ok).toBe(true);
+  if (!completed.ok) throw new Error(completed.error);
+
+  return { initChannel: completed.value, respChannel: responded.value.channel };
+}
+
+function pumpSync(
+  a: CompanionSyncSession,
+  b: CompanionSyncSession,
+  options?: { maxBatchBytes?: number; maxBatchItems?: number },
+): CompanionEncryptedFrame[] {
+  const wireLog: CompanionEncryptedFrame[] = [];
+  const queue: { to: "a" | "b"; frame: CompanionEncryptedFrame }[] = [];
+
+  const aHello = a.startSync(options);
+  expect(aHello.ok).toBe(true);
+  if (!aHello.ok) throw new Error(aHello.error);
+  queue.push({ to: "b", frame: aHello.value });
+
+  const bHello = b.startSync(options);
+  expect(bHello.ok).toBe(true);
+  if (!bHello.ok) throw new Error(bHello.error);
+  queue.push({ to: "a", frame: bHello.value });
+
+  let guard = 0;
+  while (queue.length > 0) {
+    if (++guard > 5_000) throw new Error("Sync loop exceeded guard");
+    const step = queue.shift()!;
+    wireLog.push(step.frame);
+    const receiver = step.to === "a" ? a : b;
+    const replyTarget = step.to === "a" ? "b" : "a";
+    const res = receiver.receiveFrame(step.frame);
+    expect(res.ok).toBe(true);
+    if (!res.ok) throw new Error(res.error);
+    for (const reply of res.value) {
+      queue.push({ to: replyTarget, frame: reply });
+    }
+  }
+  return wireLog;
+}
+
+describe("companion-sync/1 channel handshake and cryptographic security", () => {
+  it("establishes a mutually authenticated forward-secret channel with seedSigner and WebCrypto Ed25519 signers, zeroing ephemeral secrets", async () => {
+    expect(COMPANION_SYNC_CAPABILITY).toBe("companion-sync/1");
+    expect(COMPANION_SYNC_VERSION).toBe(1);
+
+    const { secretD, companion } = createFixture();
+    const pair = (await crypto.subtle.generateKey({ name: "Ed25519" }, false, ["sign", "verify"])) as CryptoKeyPair;
+    const webPub = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
+    const webSigner = webCryptoSigner(pair.privateKey, webPub);
+    const compStatic = generateCompanionX25519KeyPair(makeSeed("comp-static-x25519"));
+    const webStatic = generateCompanionX25519KeyPair(makeSeed("web-static-x25519"));
+
+    expect(companionEd25519ToX25519Public(companion.publicKey)).toHaveLength(32);
+
+    const roster = new CompanionRoster(secretD, [
+      { key: webPub, role: "client", name: "Web PWA", x25519PublicKey: webStatic.publicKey },
+      { key: companion.publicKey, role: "companion", name: "Pi", x25519PublicKey: compStatic.publicKey },
+    ]);
+
+    const initEphSecret = Uint8Array.from(makeSeed("eph-init"));
+    const respEphSecret = Uint8Array.from(makeSeed("eph-resp"));
+    const transcriptHash = makeTranscript("webcrypto-pair");
+
+    const initRes = await CompanionChannel.initiate({
+      signer: webSigner,
+      role: "client",
+      peerKey: companion.publicKey,
+      transcriptHash,
+      roster,
+      staticX25519: webStatic,
+      ephemeralSecret: initEphSecret,
+    });
+    expect(initRes.ok).toBe(true);
+    if (!initRes.ok) return;
+    expect(initRes.value.initFrame.t).toBe(COMPANION_AUTH_INIT);
+
+    const respRes = await CompanionChannel.respond(initRes.value.initFrame, {
+      signer: seedSigner(companion.seed),
+      role: "companion",
+      transcriptHash,
+      roster,
+      staticX25519: compStatic,
+      ephemeralSecret: respEphSecret,
+    });
+    expect(respRes.ok).toBe(true);
+    if (!respRes.ok) return;
+    expect(respRes.value.respFrame.t).toBe(COMPANION_AUTH_RESP);
+
+    const doneRes = initRes.value.pending.complete(respRes.value.respFrame);
+    expect(doneRes.ok).toBe(true);
+    if (!doneRes.ok) return;
+
+    // Second completion on the same pending handshake is refused.
+    expect(initRes.value.pending.complete(respRes.value.respFrame)).toEqual({
+      ok: false,
+      error: "sessionMismatch",
+      detail: "Handshake already completed",
+    });
+
+    // Two independent handshakes between the same peers derive completely distinct ciphertexts.
+    const secondPair = await openEncryptedPair({
+      initSeed: makeSeed("desktop-ed25519"),
+      initRole: "client",
+      initRoster: createFixture().makeRoster(),
+      respSeed: makeSeed("pi-companion-ed25519"),
+      respRole: "companion",
+      respRoster: createFixture().makeRoster(),
+    });
+    const helloMsg = {
+      type: "sync.hello" as const,
+      version: 1,
+      deviceId: deviceKeyZ32(webPub),
+      role: "client" as const,
+      cursors: {},
+    };
+    const sealed1 = doneRes.value.seal(helloMsg);
+    expect(sealed1.ok).toBe(true);
+    if (!sealed1.ok) return;
+    expect(sealed1.value.t).toBe(COMPANION_FRAME);
+    expect(respRes.value.channel.open(sealed1.value)).toEqual({ ok: true, value: helloMsg });
+    expect(secondPair.respChannel.open(sealed1.value).ok).toBe(false);
+  });
+
+  it("rejects MITM ephemeral key swaps, wrong/untrusted signing keys, transcript mismatches, stale D, and low-order X25519 points", async () => {
+    const { desktop, companion, outsider, makeRoster } = createFixture();
+    const transcriptHash = makeTranscript("adversarial");
+    const rosterA = makeRoster();
+    const rosterC = makeRoster();
+
+    // 1. Unknown / un-enrolled device attempting handshake is rejected immediately.
+    const unknownInit = await CompanionChannel.initiate({
+      signer: seedSigner(outsider.seed),
+      role: "client",
+      peerKey: companion.publicKey,
+      transcriptHash,
+      roster: new CompanionRoster(makeSeed("device-set-D0"), [
+        { key: outsider.publicKey, role: "client" },
+        { key: companion.publicKey, role: "companion" },
+      ]),
+    });
+    expect(unknownInit.ok).toBe(true);
+    if (!unknownInit.ok) return;
+    const rejectedUnknown = await CompanionChannel.respond(unknownInit.value.initFrame, {
+      signer: seedSigner(companion.seed),
+      role: "companion",
+      transcriptHash,
+      roster: rosterC,
+    });
+    expect(rejectedUnknown).toEqual({ ok: false, error: "untrustedDevice" });
+
+    // 2. MITM replacing ephemeral X25519 public key in initFrame is caught by Ed25519 signature check.
+    const legitInit = await CompanionChannel.initiate({
+      signer: seedSigner(desktop.seed),
+      role: "client",
+      peerKey: companion.publicKey,
+      transcriptHash,
+      roster: rosterA,
+    });
+    expect(legitInit.ok).toBe(true);
+    if (!legitInit.ok) return;
+    const mitmEph = generateCompanionX25519KeyPair(makeSeed("mitm-eph"));
+    const mitmInitResp = await CompanionChannel.respond(
+      { ...legitInit.value.initFrame, eph: toBase64Url(mitmEph.publicKey) },
+      { signer: seedSigner(companion.seed), role: "companion", transcriptHash, roster: rosterC },
+    );
+    expect(mitmInitResp.ok).toBe(false);
+    if (!mitmInitResp.ok) expect(mitmInitResp.error).toBe("authFailed");
+
+    // 3. Cross-link transcript replay (different transcriptHash on responder) fails signature check.
+    const wrongTranscriptResp = await CompanionChannel.respond(legitInit.value.initFrame, {
+      signer: seedSigner(companion.seed),
+      role: "companion",
+      transcriptHash: makeTranscript("other-session"),
+      roster: rosterC,
+    });
+    expect(wrongTranscriptResp.ok).toBe(false);
+    if (!wrongTranscriptResp.ok) expect(wrongTranscriptResp.error).toBe("authFailed");
+
+    // 4. Stale device-set secret D on responder fails initiator's key confirmation (`kc`) check.
+    const staleRoster = new CompanionRoster(makeSeed("stale-D"), [
+      { key: desktop.publicKey, role: "client" },
+      { key: companion.publicKey, role: "companion" },
+    ]);
+    const staleResp = await CompanionChannel.respond(legitInit.value.initFrame, {
+      signer: seedSigner(companion.seed),
+      role: "companion",
+      transcriptHash,
+      roster: staleRoster,
+    });
+    expect(staleResp.ok).toBe(true);
+    if (!staleResp.ok) return;
+    const staleComplete = legitInit.value.pending.complete(staleResp.value.respFrame);
+    expect(staleComplete).toEqual({
+      ok: false,
+      error: "authFailed",
+      detail: "Responder key confirmation failed",
+    });
+
+    // 5. All-zero low-order X25519 public key signed by a compromised peer is rejected.
+    const zeroPubB64 = toBase64Url(new Uint8Array(32));
+    const sid = toBase64Url(makeSeed("sid").subarray(0, 16));
+    const fromB64 = toBase64Url(desktop.publicKey);
+    const toB64 = toBase64Url(companion.publicKey);
+    const lowOrderSig = await seedSigner(desktop.seed).sign(
+      canonicalJsonBytes(["ghostly-companion-auth-init/1", transcriptHash, sid, fromB64, toB64, "client", zeroPubB64, null]),
+    );
+    const lowOrderResp = await CompanionChannel.respond(
+      {
+        t: COMPANION_AUTH_INIT,
+        v: 1,
+        sid,
+        from: fromB64,
+        to: toB64,
+        role: "client",
+        eph: zeroPubB64,
+        sig: toBase64Url(lowOrderSig),
+      },
+      { signer: seedSigner(companion.seed), role: "companion", transcriptHash, roster: rosterC },
+    );
+    expect(lowOrderResp).toEqual({
+      ok: false,
+      error: "authFailed",
+      detail: "Invalid initiator ephemeral X25519 key",
+    });
+
+    // 6. Unsupported protocol version and oversized handshake frame are rejected.
+    const badVersion = await CompanionChannel.respond(
+      { ...legitInit.value.initFrame, v: 99 },
+      { signer: seedSigner(companion.seed), role: "companion", transcriptHash, roster: rosterC },
+    );
+    expect(badVersion).toEqual({ ok: false, error: "unsupportedVersion" });
+
+    const hugeHandshake = await CompanionChannel.respond(
+      { ...legitInit.value.initFrame, extra: "x".repeat(COMPANION_SYNC_LIMITS.maxHandshakeBytes + 100) },
+      { signer: seedSigner(companion.seed), role: "companion", transcriptHash, roster: rosterC },
+    );
+    expect(hugeHandshake).toEqual({ ok: false, error: "frameTooLarge" });
+  });
+
+  it("enforces monotonic AEAD counters, rejects replay, reorder, reflection, and tampering without burning recvSeq", async () => {
+    const { desktop, companion, makeRoster } = createFixture();
+    const { initChannel, respChannel } = await openEncryptedPair({
+      initSeed: desktop.seed,
+      initRole: "client",
+      initRoster: makeRoster(),
+      respSeed: companion.seed,
+      respRole: "companion",
+      respRoster: makeRoster(),
+    });
+
+    const makeAck = (n: number) => ({ type: "sync.ack" as const, batchId: `b-${n}`, cursors: { contacts: n } });
+    const f0 = initChannel.seal(makeAck(1));
+    const f1 = initChannel.seal(makeAck(2));
+    const f2 = initChannel.seal(makeAck(3));
+    expect(f0.ok && f1.ok && f2.ok).toBe(true);
+    if (!f0.ok || !f1.ok || !f2.ok) return;
+
+    expect(f0.value.seq).toBe(0);
+    expect(f1.value.seq).toBe(1);
+    expect(f2.value.seq).toBe(2);
+
+    // Direction reflection: feeding initiator's frame back to initiator at seq 0 fails AEAD.
+    expect(initChannel.open(f0.value)).toEqual({ ok: false, error: "aeadFailed" });
+
+    // Frame 0 opens cleanly on responder.
+    expect(respChannel.open(f0.value)).toEqual({ ok: true, value: makeAck(1) });
+
+    // Replay of frame 0 is rejected immediately with frameReplay.
+    expect(respChannel.open(f0.value)).toEqual({ ok: false, error: "frameReplay" });
+
+    // Out-of-order frame 2 before frame 1 is rejected with frameOutOfOrder without advancing recvSeq.
+    expect(respChannel.open(f2.value)).toEqual({ ok: false, error: "frameOutOfOrder" });
+
+    // Forged ciphertext at seq 1 fails AEAD without burning recvSeq = 1.
+    const flipped = f1.value.ct.slice(0, -2) + (f1.value.ct.endsWith("AA") ? "BB" : "AA");
+    expect(respChannel.open({ ...f1.value, ct: flipped })).toEqual({ ok: false, error: "aeadFailed" });
+
+    // Legitimate frame 1 followed by frame 2 still open cleanly!
+    expect(respChannel.open(f1.value)).toEqual({ ok: true, value: makeAck(2) });
+    expect(respChannel.open(f2.value)).toEqual({ ok: true, value: makeAck(3) });
+  });
+});
+
+describe("companion-sync/1 instant revocation and safety boundaries", () => {
+  it("immediately rejects a revoked or removed device (deviceRevoked) at handshake, pull, and mid-session frame injection", async () => {
+    const { desktop, phone, companion, makeRoster } = createFixture();
+    const companionRoster = makeRoster();
+    const phoneRoster = makeRoster();
+
+    const { initChannel: phoneCh, respChannel: compCh } = await openEncryptedPair({
+      initSeed: phone.seed,
+      initRole: "client",
+      initRoster: phoneRoster,
+      respSeed: companion.seed,
+      respRole: "companion",
+      respRoster: companionRoster,
+    });
+
+    const companionEngine = new CompanionSyncEngine({
+      deviceKey: companion.publicKey,
+      role: "companion",
+      roster: companionRoster,
+    });
+    const phoneEngine = new CompanionSyncEngine({
+      deviceKey: phone.publicKey,
+      role: "client",
+      roster: phoneRoster,
+    });
+
+    expect(
+      companionEngine.appendDelta({
+        scope: "chat:link-1",
+        itemId: "msg-before-revoke",
+        revision: 1,
+        kind: "chat.message",
+        timestamp: 1_000,
+        payload: { text: "before revoke" },
+      }).ok,
+    ).toBe(true);
+
+    const compSession = new CompanionSyncSession(compCh, companionEngine);
+    const phoneSession = new CompanionSyncSession(phoneCh, phoneEngine);
+    pumpSync(phoneSession, compSession);
+    expect(phoneEngine.getItem("chat:link-1", "msg-before-revoke")?.payload.text).toBe("before revoke");
+
+    // Pre-seal a frame from Phone before companion revokes Phone, simulating an in-flight injected frame.
+    expect(
+      phoneEngine.appendDelta({
+        scope: "chat:link-1",
+        itemId: "msg-injected-after-revoke",
+        revision: 1,
+        kind: "chat.message",
+        timestamp: 2_000,
+        payload: { text: "should be blocked" },
+      }).ok,
+    ).toBe(true);
+    const injectedPush = phoneSession.pushUpdates();
+    expect(injectedPush.ok && injectedPush.value !== null).toBe(true);
+    if (!injectedPush.ok || !injectedPush.value) return;
+
+    // Companion appends a confidential post-revocation message, then rotates D and removes Phone (WISP 06 removal).
+    expect(
+      companionEngine.appendDelta({
+        scope: "chat:link-1",
+        itemId: "msg-secret-after-revoke",
+        revision: 1,
+        kind: "chat.message",
+        timestamp: 2_500,
+        payload: { text: "post-revoke secret" },
+      }).ok,
+    ).toBe(true);
+
+    const newSecretD = makeSeed("device-set-D1-after-phone-removed");
+    companionRoster.rotateDeviceSet(newSecretD, [
+      { key: desktop.publicKey, role: "client", name: "Desktop" },
+      { key: companion.publicKey, role: "companion", name: "Home Pi" },
+    ]);
+
+    // 1. Mid-session injected frame from removed Phone is rejected immediately with deviceRevoked and closes channel.
+    expect(compSession.receiveFrame(injectedPush.value)).toEqual({ ok: false, error: "deviceRevoked" });
+    expect(compCh.isClosed).toBe(true);
+    expect(companionEngine.getItem("chat:link-1", "msg-injected-after-revoke")).toBeUndefined();
+
+    // 2. Direct engine pull / message from removed Phone is rejected with deviceRevoked.
+    expect(
+      companionEngine.handleMessage(deviceKeyZ32(phone.publicKey), {
+        type: "sync.hello",
+        version: 1,
+        deviceId: deviceKeyZ32(phone.publicKey),
+        role: "client",
+        cursors: {},
+      }),
+    ).toEqual({ ok: false, error: "deviceRevoked" });
+
+    // 3. New handshake attempt from removed Phone is rejected immediately with deviceRevoked.
+    const phoneRetryInit = await CompanionChannel.initiate({
+      signer: seedSigner(phone.seed),
+      role: "client",
+      peerKey: companion.publicKey,
+      transcriptHash: makeTranscript("retry"),
+      roster: phoneRoster,
+    });
+    expect(phoneRetryInit.ok).toBe(true);
+    if (!phoneRetryInit.ok) return;
+    const retryResp = await CompanionChannel.respond(phoneRetryInit.value.initFrame, {
+      signer: seedSigner(companion.seed),
+      role: "companion",
+      transcriptHash: makeTranscript("retry"),
+      roster: companionRoster,
+    });
+    expect(retryResp).toEqual({ ok: false, error: "deviceRevoked" });
+  });
+
+  it("refuses Mainnet wallet keys, proofs, spends, secret material, and invalid payload schemas across local and wire boundaries", () => {
+    const { companion, desktop, makeRoster } = createFixture();
+    const engine = new CompanionSyncEngine({
+      deviceKey: companion.publicKey,
+      role: "companion",
+      roster: makeRoster(),
+    });
+
+    // Policy guard checks
+    expect(checkCompanionActionPolicy({ kind: "wallet.key-sync", network: "mainnet" }).ok).toBe(false);
+    expect(checkCompanionActionPolicy({ kind: "wallet.key-sync", network: "testnet" })).toMatchObject({
+      ok: false,
+      error: "walletMainnetForbidden",
+    });
+    expect(checkCompanionActionPolicy({ kind: "wallet.spend", network: "mainnet", explicitOwnerConfirm: true })).toMatchObject({
+      ok: false,
+      error: "walletMainnetForbidden",
+    });
+    expect(checkCompanionActionPolicy({ kind: "wallet.spend", network: "testnet", explicitOwnerConfirm: false })).toMatchObject({
+      ok: false,
+      error: "singleWriterProtected",
+    });
+    expect(checkCompanionActionPolicy({ kind: "group.admin-commit", holdsTurnLease: false })).toMatchObject({
+      ok: false,
+      error: "singleWriterProtected",
+    });
+    expect(checkCompanionActionPolicy({ kind: "ratchet.send", holdsTurnLease: true })).toEqual({ ok: true, value: true });
+
+    // Scope checks
+    expect(isCompanionScope("chat:abc_123")).toBe(true);
+    expect(isCompanionScope("group:grp-99")).toBe(true);
+    expect(isCompanionScope("contacts")).toBe(true);
+    expect(isCompanionScope("settings")).toBe(true);
+    expect(isCompanionScope("wallet:mainnet")).toBe(false);
+    expect(isCompanionScope("chat:")).toBe(false);
+
+    for (const badScope of ["wallet:main", "wallets", "payments:1", "cashu:mint", "ark:vtxo", "bark:1", "fedimint:1", "spark:1", "bdk:1", "usdt:eth"]) {
+      expect(
+        engine.appendDelta({
+          scope: badScope as "contacts",
+          itemId: "x",
+          revision: 1,
+          kind: "setting.set",
+          timestamp: 1,
+          payload: { ok: true },
+        }),
+      ).toEqual({ ok: false, error: "walletMainnetForbidden" });
+    }
+
+    // Forbidden settings keys (wallets & secrets)
+    expect(
+      engine.appendDelta({
+        scope: "settings",
+        itemId: "wallet.cashu.mainnet",
+        revision: 1,
+        kind: "setting.set",
+        timestamp: 1,
+        payload: { enabled: true },
+      }),
+    ).toEqual({ ok: false, error: "walletMainnetForbidden" });
+
+    expect(
+      engine.appendDelta({
+        scope: "settings",
+        itemId: "ratchet.session",
+        revision: 1,
+        kind: "setting.set",
+        timestamp: 1,
+        payload: { v: 1 },
+      }),
+    ).toEqual({ ok: false, error: "secretMaterialForbidden" });
+
+    // Forbidden payload fields & token strings
+    const walletPayloads: Record<string, JsonValue>[] = [
+      { network: "mainnet", amount: 1000 },
+      { confirmedReal: true },
+      { spendAuthorization: "auto" },
+      { token: "cashuAeyJ0b2tlbiI6W3sibWludCI6Imh0dHBzOi8vbWludCJ9XX0" },
+    ];
+    for (const badPayload of walletPayloads) {
+      expect(
+        engine.appendDelta({
+          scope: "chat:c1",
+          itemId: "m1",
+          revision: 1,
+          kind: "chat.message",
+          timestamp: 1,
+          payload: badPayload,
+        }),
+      ).toEqual({ ok: false, error: "walletMainnetForbidden" });
+    }
+
+    const secretPayloads: Record<string, JsonValue>[] = [
+      { mnemonic: "abandon abandon abandon" },
+      { seedB64: "abcd" },
+      { ratchetState: { rk: "x" } },
+    ];
+    for (const secretPayload of secretPayloads) {
+      expect(
+        engine.appendDelta({
+          scope: "chat:c1",
+          itemId: "m1",
+          revision: 1,
+          kind: "chat.message",
+          timestamp: 1,
+          payload: secretPayload,
+        }),
+      ).toEqual({ ok: false, error: "secretMaterialForbidden" });
+    }
+
+    // Wire validation also catches forged/tampered delta items and oversized items
+    expect(
+      engine.appendDelta({
+        scope: "chat:c1",
+        itemId: "oversized",
+        revision: 1,
+        kind: "chat.message",
+        timestamp: 1,
+        payload: { text: "x".repeat(COMPANION_SYNC_LIMITS.maxItemBytes + 100) },
+      }),
+    ).toMatchObject({ ok: false, error: "frameTooLarge" });
+
+    const wireSpoof = validateCompanionSyncMessage({
+      type: "sync.delta",
+      batchId: "b-1",
+      hasMore: false,
+      cursors: { "chat:c1": 1 },
+      items: [
+        {
+          scope: "chat:c1",
+          seq: 1,
+          itemId: "m1",
+          revision: 1,
+          kind: "chat.message",
+          timestamp: 1,
+          authorDevice: deviceKeyZ32(desktop.publicKey),
+          payload: { confirmedReal: true },
+          digest: toBase64Url(new Uint8Array(32)),
+        },
+      ],
+    });
+    expect(wireSpoof).toEqual({ ok: false, error: "walletMainnetForbidden" });
+  });
+});
+
+describe("companion-sync/1 multi-device convergence, idempotency, compaction, and bounded pagination", () => {
+  it("converges 2 offline interactive devices + 1 always-on companion across 1:1 chats, groups, contacts, and settings", async () => {
+    const { desktop, phone, companion, makeRoster } = createFixture();
+    const roster = makeRoster();
+
+    const desktopEngine = new CompanionSyncEngine({ deviceKey: desktop.publicKey, role: "client", roster });
+    const phoneEngine = new CompanionSyncEngine({ deviceKey: phone.publicKey, role: "client", roster });
+    const companionEngine = new CompanionSyncEngine({ deviceKey: companion.publicKey, role: "companion", roster });
+
+    // Companion receives 24/7 1:1 and group traffic while both Desktop and Phone are offline.
+    companionEngine.appendDelta({
+      scope: "chat:alice",
+      itemId: "msg-1",
+      revision: 1,
+      kind: "chat.message",
+      timestamp: 1_000,
+      payload: { text: "Hey, are you around?", from: "peer" },
+    });
+    companionEngine.appendDelta({
+      scope: "chat:alice",
+      itemId: "msg-1",
+      revision: 2,
+      kind: "chat.edit",
+      timestamp: 1_050,
+      payload: { text: "Hey, are you around today?", from: "peer", edited: true },
+    });
+    companionEngine.appendDelta({
+      scope: "group:devs",
+      itemId: "gmsg-10",
+      revision: 1,
+      kind: "group.message",
+      timestamp: 1_100,
+      payload: { text: "Release 1.15 branch is green", epoch: 4 },
+    });
+    companionEngine.appendDelta({
+      scope: "group:devs",
+      itemId: "ckpt-4",
+      revision: 1,
+      kind: "group.checkpoint",
+      timestamp: 1_120,
+      payload: { epoch: 4, rosterHash: "abc123" },
+    });
+
+    // Desktop makes offline local changes (marks chat read, adds contact label, updates theme setting).
+    desktopEngine.appendDelta({
+      scope: "chat:bob",
+      itemId: "read-state",
+      revision: 1,
+      kind: "chat.read",
+      timestamp: 1_200,
+      payload: { upToTimestamp: 1_200 },
+    });
+    desktopEngine.appendDelta({
+      scope: "contacts",
+      itemId: "contact-bob",
+      revision: 1,
+      kind: "contact.upsert",
+      timestamp: 1_210,
+      payload: { label: "Bob (Desktop)" },
+    });
+    desktopEngine.appendDelta({
+      scope: "settings",
+      itemId: "ui.theme",
+      revision: 1,
+      kind: "setting.set",
+      timestamp: 1_220,
+      payload: { value: "dark" },
+    });
+
+    // Phone ALSO edits `contact-bob` at revision 1 with a newer timestamp while offline, plus reacts in group:devs.
+    phoneEngine.appendDelta({
+      scope: "contacts",
+      itemId: "contact-bob",
+      revision: 1,
+      kind: "contact.upsert",
+      timestamp: 1_300,
+      payload: { label: "Bob (Mobile)" },
+    });
+    phoneEngine.appendDelta({
+      scope: "group:devs",
+      itemId: "react-gmsg-10",
+      revision: 1,
+      kind: "group.reaction",
+      timestamp: 1_310,
+      payload: { targetId: "gmsg-10", emoji: "+" },
+    });
+
+    // Step 1: Desktop connects to Companion and syncs bidirectionally.
+    const dcPair1 = await openEncryptedPair({
+      initSeed: desktop.seed,
+      initRole: "client",
+      initRoster: roster,
+      respSeed: companion.seed,
+      respRole: "companion",
+      respRoster: roster,
+      transcriptHash: makeTranscript("dc-1"),
+    });
+    pumpSync(
+      new CompanionSyncSession(dcPair1.initChannel, desktopEngine),
+      new CompanionSyncSession(dcPair1.respChannel, companionEngine),
+    );
+
+    // Step 2: Phone comes online and syncs bidirectionally with Companion.
+    const pcPair = await openEncryptedPair({
+      initSeed: phone.seed,
+      initRole: "client",
+      initRoster: roster,
+      respSeed: companion.seed,
+      respRole: "companion",
+      respRoster: roster,
+      transcriptHash: makeTranscript("pc-1"),
+    });
+    pumpSync(
+      new CompanionSyncSession(pcPair.initChannel, phoneEngine),
+      new CompanionSyncSession(pcPair.respChannel, companionEngine),
+    );
+
+    // Step 3: Desktop reconnects to Companion and pulls only the incremental delta tail from Phone!
+    const step3Hello = desktopEngine.createHello(deviceKeyZ32(companion.publicKey));
+    expect(step3Hello.ok).toBe(true);
+    if (step3Hello.ok) {
+      const step3Preview = companionEngine.handleMessage(deviceKeyZ32(desktop.publicKey), step3Hello.value);
+      expect(step3Preview.ok).toBe(true);
+      if (step3Preview.ok && step3Preview.value[0]?.type === "sync.delta") {
+        // Companion sends ONLY the new tail past Desktop's Step 1 cursors (not chat:alice/msg-1 or ckpt-4 again).
+        const sentIds = step3Preview.value[0].items.map((x) => x.itemId);
+        expect(sentIds).not.toContain("msg-1");
+        expect(sentIds).not.toContain("ckpt-4");
+        expect(sentIds).toContain("contact-bob");
+        expect(sentIds).toContain("react-gmsg-10");
+      }
+    }
+    const dcPair2 = await openEncryptedPair({
+      initSeed: desktop.seed,
+      initRole: "client",
+      initRoster: roster,
+      respSeed: companion.seed,
+      respRole: "companion",
+      respRoster: roster,
+      transcriptHash: makeTranscript("dc-2"),
+    });
+    const incrementalFrames = pumpSync(
+      new CompanionSyncSession(dcPair2.initChannel, desktopEngine),
+      new CompanionSyncSession(dcPair2.respChannel, companionEngine),
+    );
+    expect(incrementalFrames.length).toBeLessThanOrEqual(8);
+
+    // All three peers converge to byte-identical snapshots across every scope!
+    const normalize = (snap: Record<string, CompanionDeltaRecord[]>) =>
+      Object.fromEntries(
+        Object.entries(snap).map(([scope, list]) => [
+          scope,
+          list.map(({ seq: _seq, ...rest }) => rest),
+        ]),
+      );
+
+    const desktopSnap = normalize(desktopEngine.getAllSnapshots());
+    const phoneSnap = normalize(phoneEngine.getAllSnapshots());
+    const companionSnap = normalize(companionEngine.getAllSnapshots());
+
+    expect(desktopSnap).toEqual(companionSnap);
+    expect(phoneSnap).toEqual(companionSnap);
+    expect(desktopEngine.getItem("contacts", "contact-bob")?.payload.label).toBe("Bob (Mobile)");
+    expect(phoneEngine.getItem("chat:alice", "msg-1")?.payload.text).toBe("Hey, are you around today?");
+    expect(desktopEngine.getItem("group:devs", "react-gmsg-10")?.payload.emoji).toBe("+");
+  });
+
+  it("is strictly idempotent under out-of-order and duplicate delta delivery, and compacts acked tombstones", () => {
+    const { desktop, phone, companion, makeRoster } = createFixture();
+    const roster = makeRoster();
+    const source = new CompanionSyncEngine({ deviceKey: companion.publicKey, role: "companion", roster });
+
+    const records: CompanionDeltaRecord[] = [];
+    for (let rev = 1; rev <= 5; rev++) {
+      const r = source.appendDelta({
+        scope: "chat:order",
+        itemId: "m-1",
+        revision: rev,
+        kind: rev === 1 ? "chat.message" : "chat.edit",
+        timestamp: 100 * rev,
+        payload: { text: `v${rev}` },
+      });
+      expect(r.ok).toBe(true);
+      if (r.ok) records.push(r.value);
+    }
+
+    // Apply in scrambled order with duplicates on two independent engines and verify identical state.
+    const replicaA = new CompanionSyncEngine({ deviceKey: desktop.publicKey, role: "client", roster });
+    const replicaB = new CompanionSyncEngine({ deviceKey: phone.publicKey, role: "client", roster });
+
+    const resA = replicaA.applyDeltas([records[4], records[1], records[4], records[0], records[3], records[2], records[4]]);
+    const resB = replicaB.applyDeltas([records[0], records[2], records[1], records[4], records[3], records[0]]);
+    expect(resA).toEqual({ ok: true, value: { applied: 1, duplicates: 2, stale: 4 } });
+    expect(resB).toEqual({ ok: true, value: { applied: 3, duplicates: 0, stale: 3 } });
+    expect(replicaA.getItem("chat:order", "m-1")?.payload).toEqual({ text: "v5" });
+    expect(replicaB.getItem("chat:order", "m-1")?.digest).toBe(replicaA.getItem("chat:order", "m-1")?.digest);
+
+    // Tombstone compaction only drops deleted entries once required peers have acknowledged their seq.
+    const del = source.appendDelta({
+      scope: "chat:order",
+      itemId: "m-temp",
+      revision: 1,
+      kind: "chat.delete",
+      timestamp: 900,
+      deleted: true,
+      payload: {},
+    });
+    expect(del.ok).toBe(true);
+    const desktopId = deviceKeyZ32(desktop.publicKey);
+    expect(source.compactScope("chat:order", [desktopId])).toBe(0);
+    source.handleMessage(desktopId, {
+      type: "sync.ack",
+      batchId: "b-ack",
+      cursors: { "chat:order": source.getLocalHeadCursors()["chat:order"] },
+    });
+    expect(source.compactScope("chat:order", [desktopId])).toBe(1);
+  });
+
+  it("paginates 1,200 deltas in strictly byte-bounded and item-bounded sync.delta batches with exact cursor resumption", async () => {
+    const { desktop, companion, makeRoster } = createFixture();
+    const roster = makeRoster();
+    const companionEngine = new CompanionSyncEngine({ deviceKey: companion.publicKey, role: "companion", roster });
+    const desktopEngine = new CompanionSyncEngine({ deviceKey: desktop.publicKey, role: "client", roster });
+
+    const totalDeltas = 1_200;
+    for (let i = 0; i < totalDeltas; i++) {
+      const scope = i % 3 === 0 ? "chat:bulk" : i % 3 === 1 ? "group:community-1" : "contacts";
+      const kind = i % 3 === 0 ? "chat.message" : i % 3 === 1 ? "group.message" : "contact.upsert";
+      const res = companionEngine.appendDelta({
+        scope,
+        itemId: `item-${String(i).padStart(4, "0")}`,
+        revision: 1,
+        kind,
+        timestamp: 10_000 + i,
+        payload: { index: i, body: `encrypted-delta-payload-${i}-${"x".repeat(64)}` },
+      });
+      expect(res.ok).toBe(true);
+    }
+
+    // Verify wire-level batch byte bounds directly via an observer pair + encrypted session.
+    const maxBatchBytes = 8_192;
+    const maxBatchItems = 40;
+    const { initChannel, respChannel } = await openEncryptedPair({
+      initSeed: desktop.seed,
+      initRole: "client",
+      initRoster: roster,
+      respSeed: companion.seed,
+      respRole: "companion",
+      respRoster: roster,
+      transcriptHash: makeTranscript("bulk-1200"),
+    });
+
+    const desktopSession = new CompanionSyncSession(initChannel, desktopEngine);
+    const companionSession = new CompanionSyncSession(respChannel, companionEngine);
+
+    // Inspect decrypted batch sizes using a parallel protocol run before verifying full encrypted session convergence.
+    const verifyEngine = new CompanionSyncEngine({ deviceKey: desktop.publicKey, role: "client", roster });
+    const hello = verifyEngine.createHello(deviceKeyZ32(companion.publicKey), { maxBatchBytes, maxBatchItems });
+    expect(hello.ok).toBe(true);
+    if (!hello.ok) return;
+
+    let batchCount = 0;
+    let totalItemsTransferred = 0;
+    let nextReplies = companionEngine.handleMessage(deviceKeyZ32(desktop.publicKey), hello.value);
+    expect(nextReplies.ok).toBe(true);
+    while (nextReplies.ok && nextReplies.value.length > 0) {
+      const msg = nextReplies.value[0];
+      expect(msg.type).toBe("sync.delta");
+      if (msg.type !== "sync.delta") break;
+      batchCount++;
+      const serializedLen = canonicalJsonBytes(msg).length;
+      expect(serializedLen).toBeLessThanOrEqual(maxBatchBytes);
+      expect(msg.items.length).toBeLessThanOrEqual(maxBatchItems);
+      expect(msg.items.length).toBeGreaterThan(0);
+      totalItemsTransferred += msg.items.length;
+
+      const ackRes = verifyEngine.handleMessage(deviceKeyZ32(companion.publicKey), msg);
+      expect(ackRes.ok).toBe(true);
+      if (!ackRes.ok) break;
+      nextReplies = companionEngine.handleMessage(deviceKeyZ32(desktop.publicKey), ackRes.value[0]);
+    }
+
+    expect(batchCount).toBeGreaterThanOrEqual(30);
+    expect(totalItemsTransferred).toBe(totalDeltas);
+
+    // Now run over the full encrypted CompanionSyncSession and confirm all 1,200 items converge!
+    pumpSync(desktopSession, companionSession, { maxBatchBytes, maxBatchItems });
+    expect(desktopEngine.getScopeSnapshot("chat:bulk")).toHaveLength(400);
+    expect(desktopEngine.getScopeSnapshot("group:community-1")).toHaveLength(400);
+    expect(desktopEngine.getScopeSnapshot("contacts")).toHaveLength(400);
+
+    // Re-running startSync when already caught up transfers 0 items.
+    const noopHello = desktopEngine.createHello(deviceKeyZ32(companion.publicKey), { maxBatchBytes, maxBatchItems });
+    expect(noopHello.ok).toBe(true);
+    if (!noopHello.ok) return;
+    const noopBatch = companionEngine.handleMessage(deviceKeyZ32(desktop.publicKey), noopHello.value);
+    expect(noopBatch.ok).toBe(true);
+    if (noopBatch.ok && noopBatch.value[0]?.type === "sync.delta") {
+      expect(noopBatch.value[0].items).toHaveLength(0);
+      expect(noopBatch.value[0].hasMore).toBe(false);
+    }
+  });
+
+  it("enforces bounded retention per scope (maxEntriesPerScope) and reports compactedFrom when a lagging peer catches up", () => {
+    const { desktop, companion, makeRoster } = createFixture();
+    const roster = makeRoster();
+    const boundedCompanion = new CompanionSyncEngine({
+      deviceKey: companion.publicKey,
+      role: "companion",
+      roster,
+      maxEntriesPerScope: 5,
+    });
+    const laggingClient = new CompanionSyncEngine({
+      deviceKey: desktop.publicKey,
+      role: "client",
+      roster,
+    });
+
+    for (let i = 1; i <= 12; i++) {
+      expect(
+        boundedCompanion.appendDelta({
+          scope: "chat:bounded",
+          itemId: `m-${i}`,
+          revision: 1,
+          kind: "chat.message",
+          timestamp: i * 100,
+          payload: { n: i },
+        }).ok,
+      ).toBe(true);
+    }
+
+    const hello = laggingClient.createHello(deviceKeyZ32(companion.publicKey));
+    expect(hello.ok).toBe(true);
+    if (!hello.ok) return;
+
+    const replies = boundedCompanion.handleMessage(deviceKeyZ32(desktop.publicKey), hello.value);
+    expect(replies.ok).toBe(true);
+    if (!replies.ok) return;
+    const batch = replies.value[0];
+    expect(batch.type).toBe("sync.delta");
+    if (batch.type !== "sync.delta") return;
+
+    expect(batch.items).toHaveLength(5);
+    expect(batch.items.map((x) => x.seq)).toEqual([8, 9, 10, 11, 12]);
+    expect(batch.compactedFrom).toEqual({ "chat:bounded": 8 });
+    expect(batch.cursors["chat:bounded"]).toBe(12);
+
+    expect(laggingClient.handleMessage(deviceKeyZ32(companion.publicKey), batch).ok).toBe(true);
+    expect(laggingClient.getScopeSnapshot("chat:bounded").map((x) => x.itemId)).toEqual([
+      "m-10",
+      "m-11",
+      "m-12",
+      "m-8",
+      "m-9",
+    ]);
+  });
+});

@@ -1,0 +1,1615 @@
+import { xchacha20poly1305 } from "@noble/ciphers/chacha.js";
+import { ed25519, x25519 } from "@noble/curves/ed25519.js";
+import { hkdf } from "@noble/hashes/hkdf.js";
+import { hmac } from "@noble/hashes/hmac.js";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { hexToBytes } from "@noble/hashes/utils.js";
+import { bytesEqual, concatBytes, fromBase64Url, randomBytes, toBase64Url, utf8Decode, utf8Encode } from "./bytes";
+import { canonicalJson, canonicalJsonBytes, type JsonValue } from "./canonicalJson";
+import { deviceKeyZ32, deviceLinkSecret } from "./deviceLink";
+import { verify } from "./identity";
+import type { Signer } from "./signer";
+
+/*
+ * `companion-sync/1` (WISP 07): mutually authenticated forward-secret companion channel and monotonic per-scope
+ * delta convergence engine for an enrolled headless CLI companion peer and interactive Desktop/Mobile/Web devices.
+ *
+ * Pure protocol and state machine: nothing here touches storage or sockets. Wallet Mainnet keys and spends, raw
+ * secret material, and revoked or un-enrolled devices are refused at both local and wire boundaries.
+ */
+
+export const COMPANION_SYNC_CAPABILITY = "companion-sync/1" as const;
+export const COMPANION_SYNC_VERSION = 1 as const;
+
+export const COMPANION_AUTH_INIT = "companion-auth-init" as const;
+export const COMPANION_AUTH_RESP = "companion-auth-resp" as const;
+export const COMPANION_FRAME = "companion-frame" as const;
+
+export const COMPANION_SYNC_LIMITS = {
+  version: COMPANION_SYNC_VERSION,
+  maxHandshakeBytes: 4_096,
+  maxFrameBytes: 131_072,
+  maxBatchBytes: 65_536,
+  minBatchBytes: 1_024,
+  maxBatchItems: 128,
+  maxItemBytes: 32_768,
+  maxScopesPerHello: 512,
+  maxScopeLength: 72,
+  maxItemIdLength: 128,
+  maxPayloadDepth: 6,
+  maxPayloadKeys: 64,
+  defaultMaxEntriesPerScope: 4_096,
+  maxDevices: 5,
+} as const;
+
+export type CompanionRole = "client" | "companion";
+export type CompanionScope = `chat:${string}` | `group:${string}` | "contacts" | "settings";
+
+export type CompanionDeltaKind =
+  | "chat.message" | "chat.edit" | "chat.delete" | "chat.reaction" | "chat.read" | "chat.pin"
+  | "group.message" | "group.edit" | "group.delete" | "group.reaction" | "group.read" | "group.meta" | "group.checkpoint"
+  | "contact.upsert" | "contact.remove" | "contact.verify"
+  | "setting.set" | "setting.delete";
+
+export type CompanionErrorCode =
+  | "deviceRevoked"
+  | "untrustedDevice"
+  | "authFailed"
+  | "aeadFailed"
+  | "frameReplay"
+  | "frameOutOfOrder"
+  | "sessionMismatch"
+  | "unsupportedVersion"
+  | "frameTooLarge"
+  | "invalidScope"
+  | "invalidPayload"
+  | "walletMainnetForbidden"
+  | "secretMaterialForbidden"
+  | "singleWriterProtected";
+
+export type CompanionResult<T> =
+  | { ok: true; value: T }
+  | { ok: false; error: CompanionErrorCode; detail?: string };
+
+export interface CompanionX25519KeyPair {
+  secretKey: Uint8Array;
+  publicKey: Uint8Array;
+}
+
+export interface CompanionDeviceEntry {
+  /** Enrolled Ed25519 device signing public key (32 bytes). */
+  key: Uint8Array;
+  /** Role within the profile's device set. */
+  role: CompanionRole;
+  /** Optional display name. */
+  name?: string;
+  /** Optional pinned static X25519 public key (32 bytes). */
+  x25519PublicKey?: Uint8Array;
+}
+
+export interface CompanionAuthInitFrame {
+  t: typeof COMPANION_AUTH_INIT;
+  v: number;
+  sid: string;
+  from: string;
+  to: string;
+  role: CompanionRole;
+  eph: string;
+  sx?: string;
+  sig: string;
+}
+
+export interface CompanionAuthRespFrame {
+  t: typeof COMPANION_AUTH_RESP;
+  v: number;
+  sid: string;
+  from: string;
+  to: string;
+  role: CompanionRole;
+  eph: string;
+  sx?: string;
+  kc: string;
+  sig: string;
+}
+
+export interface CompanionEncryptedFrame {
+  t: typeof COMPANION_FRAME;
+  sid: string;
+  seq: number;
+  ct: string;
+}
+
+export type CompanionWireFrame = CompanionAuthInitFrame | CompanionAuthRespFrame | CompanionEncryptedFrame;
+
+export interface CompanionDeltaRecord {
+  scope: CompanionScope;
+  seq: number;
+  itemId: string;
+  revision: number;
+  kind: CompanionDeltaKind;
+  timestamp: number;
+  authorDevice: string;
+  deleted?: boolean;
+  payload: { [key: string]: JsonValue };
+  digest: string;
+}
+
+export interface CompanionDeltaInput {
+  scope: CompanionScope;
+  itemId: string;
+  revision: number;
+  kind: CompanionDeltaKind;
+  timestamp: number;
+  deleted?: boolean;
+  payload: { [key: string]: JsonValue };
+}
+
+export interface CompanionHelloMessage {
+  type: "sync.hello";
+  version: number;
+  deviceId: string;
+  role: CompanionRole;
+  cursors: Record<string, number>;
+  scopes?: CompanionScope[];
+  maxBatchBytes?: number;
+  maxBatchItems?: number;
+}
+
+export interface CompanionDeltaMessage {
+  type: "sync.delta";
+  batchId: string;
+  items: CompanionDeltaRecord[];
+  cursors: Record<string, number>;
+  compactedFrom?: Record<string, number>;
+  hasMore: boolean;
+}
+
+export interface CompanionAckMessage {
+  type: "sync.ack";
+  batchId: string;
+  cursors: Record<string, number>;
+}
+
+export type CompanionSyncMessage = CompanionHelloMessage | CompanionDeltaMessage | CompanionAckMessage;
+
+export type CompanionActionCheckInput =
+  | { kind: "wallet.spend"; network: "mainnet" | "testnet"; explicitOwnerConfirm?: boolean }
+  | { kind: "wallet.key-sync"; network: "mainnet" | "testnet" }
+  | { kind: "group.admin-commit"; holdsTurnLease: boolean }
+  | { kind: "ratchet.send"; holdsTurnLease: boolean }
+  | { kind: "sync.catchup" };
+
+const KEY_B64 = /^[A-Za-z0-9_-]{43}$/;
+const SIG_B64 = /^[A-Za-z0-9_-]{86}$/;
+const SID_B64 = /^[A-Za-z0-9_-]{22}$/;
+const B64_URL = /^[A-Za-z0-9_-]+$/;
+const TRANSCRIPT_HEX = /^[0-9a-f]{64}$/;
+const DEVICE_Z32 = /^[a-z0-9]{52}$/;
+const SCOPE_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const ITEM_ID = /^[A-Za-z0-9._:-]{1,128}$/;
+const BATCH_ID = /^[A-Za-z0-9._:-]{1,64}$/;
+const MAX_CIPHERTEXT_CHARS = Math.ceil(((COMPANION_SYNC_LIMITS.maxFrameBytes + 16) * 4) / 3) + 4;
+
+const CHAT_KINDS = new Set<string>(["chat.message", "chat.edit", "chat.delete", "chat.reaction", "chat.read", "chat.pin"]);
+const GROUP_KINDS = new Set<string>([
+  "group.message", "group.edit", "group.delete", "group.reaction", "group.read", "group.meta", "group.checkpoint",
+]);
+const CONTACT_KINDS = new Set<string>(["contact.upsert", "contact.remove", "contact.verify"]);
+const SETTING_KINDS = new Set<string>(["setting.set", "setting.delete"]);
+
+const WALLET_SCOPE_PREFIX = /^(?:wallet|wallets|payment|payments|cashu|lightning|breez|spark|ark|bark|fedimint|bdk|bitcoind|lnd|cln|nwc|usdt)(?:$|:|\.)/i;
+const FORBIDDEN_SETTING_PREFIX = /^(?:wallet|wallets|payment|payments|cashu|lightning|breez|spark|ark|bark|fedimint|bdk|bitcoind|lnd|cln|nwc|usdt|mainnet|storagecredentials|lockverifier|devicesigningkey|devicesetsecret|ratchet)(?:$|:|\.|_|-)/i;
+const FORBIDDEN_WALLET_KEY = /^(?:confirmedreal|confirmreal|mainnetkey|mainnetseed|walletseed|walletmnemonic|spendauthorization|autoapprovemainnet|ecashproofs|arkvtxo|barkvtxo|fedimintnotes|sparkleaf)$/i;
+const FORBIDDEN_SECRET_KEY = /^(?:mnemonic|seed|seedb64|privatekey|xprv|nsec|ratchetstate|adminseed|devicesetsecret|devicesigningkey)$/i;
+const FORBIDDEN_VALUE_TOKEN = /^(?:cashu[AB][A-Za-z0-9_-]{16,}|xprv[1-9A-HJ-NP-Za-km-z]{80,}|nsec1[0-9a-z]{50,})$/;
+const PROTO_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+const DIR_INIT_TO_RESP = 1;
+const DIR_RESP_TO_INIT = 2;
+
+const ok = <T>(value: T): CompanionResult<T> => ({ ok: true, value });
+const err = <T = never>(error: CompanionErrorCode, detail?: string): CompanionResult<T> =>
+  detail ? { ok: false, error, detail } : { ok: false, error };
+
+/** Generates a fresh X25519 keypair for ephemeral or static companion key agreement. */
+export function generateCompanionX25519KeyPair(secret: Uint8Array = randomBytes(32)): CompanionX25519KeyPair {
+  if (secret.length !== 32) throw new Error("An X25519 secret key is 32 bytes");
+  const secretKey = Uint8Array.from(secret);
+  return { secretKey, publicKey: x25519.getPublicKey(secretKey) };
+}
+
+/** Converts an enrolled Ed25519 public key to its birational Montgomery X25519 public key. */
+export function companionEd25519ToX25519Public(edPublicKey: Uint8Array): Uint8Array {
+  if (edPublicKey.length !== 32) throw new Error("An Ed25519 public key is 32 bytes");
+  return ed25519.utils.toMontgomery(edPublicKey);
+}
+
+function isAllZero(bytes: Uint8Array): boolean {
+  let acc = 0;
+  for (let i = 0; i < bytes.length; i++) acc |= bytes[i];
+  return acc === 0;
+}
+
+function safeX25519(secret: Uint8Array, peerPublic: Uint8Array): Uint8Array | null {
+  try {
+    if (secret.length !== 32 || peerPublic.length !== 32) return null;
+    const shared = x25519.getSharedSecret(secret, peerPublic);
+    return shared.length === 32 && !isAllZero(shared) ? shared : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Validates a sync scope (`chat:<linkId>`, `group:<groupId>`, `contacts`, `settings`). */
+export function isCompanionScope(value: unknown): value is CompanionScope {
+  if (typeof value !== "string" || value.length > COMPANION_SYNC_LIMITS.maxScopeLength) return false;
+  if (value === "contacts" || value === "settings") return true;
+  if (value.startsWith("chat:")) return SCOPE_ID.test(value.slice(5));
+  if (value.startsWith("group:")) return SCOPE_ID.test(value.slice(6));
+  return false;
+}
+
+function classifyScopeError(value: unknown): CompanionErrorCode {
+  if (typeof value === "string" && WALLET_SCOPE_PREFIX.test(value)) return "walletMainnetForbidden";
+  return "invalidScope";
+}
+
+function isKindAllowedForScope(scope: CompanionScope, kind: unknown): kind is CompanionDeltaKind {
+  if (typeof kind !== "string") return false;
+  if (scope === "contacts") return CONTACT_KINDS.has(kind);
+  if (scope === "settings") return SETTING_KINDS.has(kind);
+  if (scope.startsWith("chat:")) return CHAT_KINDS.has(kind);
+  return GROUP_KINDS.has(kind);
+}
+
+/** Enforces WISP 07 single-writer and Mainnet wallet safety rules for companion runtime actions. */
+export function checkCompanionActionPolicy(action: CompanionActionCheckInput): CompanionResult<true> {
+  if (action.kind === "wallet.key-sync") {
+    return err("walletMainnetForbidden", "Wallet keys and proofs never sync over companion-sync/1");
+  }
+  if (action.kind === "wallet.spend") {
+    if (action.network === "mainnet") {
+      return err("walletMainnetForbidden", "A companion never authorizes or executes Mainnet spends");
+    }
+    if (!action.explicitOwnerConfirm) {
+      return err("singleWriterProtected", "A companion cannot auto-authorize wallet spends without owner confirmation");
+    }
+    return ok(true);
+  }
+  if (action.kind === "group.admin-commit" || action.kind === "ratchet.send") {
+    return action.holdsTurnLease
+      ? ok(true)
+      : err("singleWriterProtected", "Single-writer state requires holding the active turn lease");
+  }
+  return ok(true);
+}
+
+function inspectJsonPayload(value: unknown, depth: number, keyState: { count: number }): CompanionErrorCode | null {
+  if (depth > COMPANION_SYNC_LIMITS.maxPayloadDepth) return "invalidPayload";
+  if (value === null || typeof value === "boolean") return null;
+  if (typeof value === "number") return Number.isFinite(value) ? null : "invalidPayload";
+  if (typeof value === "string") {
+    if (FORBIDDEN_VALUE_TOKEN.test(value)) return "walletMainnetForbidden";
+    return null;
+  }
+  if (Array.isArray(value)) {
+    if (value.length > COMPANION_SYNC_LIMITS.maxPayloadKeys) return "invalidPayload";
+    for (const item of value) {
+      const problem = inspectJsonPayload(item, depth + 1, keyState);
+      if (problem) return problem;
+    }
+    return null;
+  }
+  if (typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    const ownKeys = Object.getOwnPropertyNames(record);
+    for (const key of ownKeys) {
+      if (PROTO_KEYS.has(key)) return "invalidPayload";
+      const cleanKey = key.replace(/[-_]/g, "");
+      if (FORBIDDEN_WALLET_KEY.test(cleanKey)) return "walletMainnetForbidden";
+      if (FORBIDDEN_SECRET_KEY.test(cleanKey)) return "secretMaterialForbidden";
+      if (cleanKey.toLowerCase() === "network" && typeof record[key] === "string" && record[key].toLowerCase() === "mainnet") {
+        return "walletMainnetForbidden";
+      }
+      keyState.count++;
+      if (keyState.count > COMPANION_SYNC_LIMITS.maxPayloadKeys) return "invalidPayload";
+      const val = record[key];
+      if (val === undefined) return "invalidPayload";
+      const problem = inspectJsonPayload(val, depth + 1, keyState);
+      if (problem) return problem;
+    }
+    return null;
+  }
+  return "invalidPayload";
+}
+
+function computeDeltaDigest(entry: Omit<CompanionDeltaRecord, "seq" | "digest">): string {
+  return toBase64Url(
+    sha256(
+      canonicalJsonBytes({
+        authorDevice: entry.authorDevice,
+        deleted: Boolean(entry.deleted),
+        itemId: entry.itemId,
+        kind: entry.kind,
+        payload: entry.payload,
+        revision: entry.revision,
+        scope: entry.scope,
+        timestamp: entry.timestamp,
+      }),
+    ),
+  );
+}
+
+function validateDeltaFields(
+  scope: unknown,
+  itemId: unknown,
+  revision: unknown,
+  kind: unknown,
+  timestamp: unknown,
+  authorDevice: unknown,
+  deleted: unknown,
+  payload: unknown,
+): CompanionResult<Omit<CompanionDeltaRecord, "seq">> {
+  if (!isCompanionScope(scope)) return err(classifyScopeError(scope));
+  if (typeof kind === "string" && WALLET_SCOPE_PREFIX.test(kind)) return err("walletMainnetForbidden");
+  if (typeof kind === "string" && /^(?:ratchet|secret|seed|admin)\./i.test(kind)) return err("secretMaterialForbidden");
+  if (!isKindAllowedForScope(scope, kind)) return err("invalidPayload", "Delta kind is not valid for scope");
+  if (typeof itemId !== "string" || !ITEM_ID.test(itemId)) return err("invalidPayload", "Invalid itemId");
+  if (scope === "settings" && FORBIDDEN_SETTING_PREFIX.test(itemId)) {
+    return err(
+      WALLET_SCOPE_PREFIX.test(itemId) || /^mainnet/i.test(itemId) ? "walletMainnetForbidden" : "secretMaterialForbidden",
+    );
+  }
+  if (!Number.isSafeInteger(revision) || (revision as number) < 1) return err("invalidPayload", "Revision must be >= 1");
+  if (!Number.isSafeInteger(timestamp) || (timestamp as number) < 0) return err("invalidPayload", "Invalid timestamp");
+  if (typeof authorDevice !== "string" || !DEVICE_Z32.test(authorDevice)) return err("invalidPayload", "Invalid authorDevice");
+  if (deleted !== undefined && typeof deleted !== "boolean") return err("invalidPayload", "Invalid deleted flag");
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return err("invalidPayload", "Payload must be an object");
+
+  const payloadProblem = inspectJsonPayload(payload, 0, { count: 0 });
+  if (payloadProblem) return err(payloadProblem);
+
+  let payloadBytes: Uint8Array;
+  try {
+    payloadBytes = canonicalJsonBytes(payload);
+  } catch {
+    return err("invalidPayload", "Payload is not canonicalizable JSON");
+  }
+  if (payloadBytes.length > COMPANION_SYNC_LIMITS.maxItemBytes) {
+    return err("frameTooLarge", "Delta item exceeds maxItemBytes");
+  }
+
+  const normalizedPayload = JSON.parse(utf8Decode(payloadBytes)) as { [key: string]: JsonValue };
+  const base: Omit<CompanionDeltaRecord, "seq" | "digest"> = {
+    scope,
+    itemId,
+    revision: revision as number,
+    kind,
+    timestamp: timestamp as number,
+    authorDevice,
+    ...(deleted ? { deleted: true } : {}),
+    payload: normalizedPayload,
+  };
+  return ok({ ...base, digest: computeDeltaDigest(base) });
+}
+
+function validateCursorsMap(cursors: unknown): CompanionResult<Record<string, number>> {
+  if (!cursors || typeof cursors !== "object" || Array.isArray(cursors)) return err("invalidPayload", "Invalid cursors map");
+  const keys = Object.getOwnPropertyNames(cursors);
+  if (keys.length > COMPANION_SYNC_LIMITS.maxScopesPerHello) return err("invalidPayload", "Too many cursor entries");
+  const out: Record<string, number> = {};
+  for (const key of keys) {
+    if (PROTO_KEYS.has(key)) return err("invalidPayload");
+    if (!isCompanionScope(key)) return err(classifyScopeError(key));
+    const seq = (cursors as Record<string, unknown>)[key];
+    if (!Number.isSafeInteger(seq) || (seq as number) < 0) return err("invalidPayload", "Cursor sequence must be >= 0");
+    out[key] = seq as number;
+  }
+  return ok(out);
+}
+
+/** Validates an inner `companion-sync/1` protocol message (`sync.hello`, `sync.delta`, `sync.ack`). */
+export function validateCompanionSyncMessage(raw: unknown): CompanionResult<CompanionSyncMessage> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return err("invalidPayload");
+  const msg = raw as Record<string, unknown>;
+  for (const key of Object.getOwnPropertyNames(msg)) {
+    if (PROTO_KEYS.has(key)) return err("invalidPayload");
+  }
+
+  if (msg.type === "sync.hello") {
+    if (msg.version !== COMPANION_SYNC_VERSION) return err("unsupportedVersion");
+    if (typeof msg.deviceId !== "string" || !DEVICE_Z32.test(msg.deviceId)) return err("invalidPayload");
+    if (msg.role !== "client" && msg.role !== "companion") return err("invalidPayload");
+    const cursors = validateCursorsMap(msg.cursors);
+    if (!cursors.ok) return cursors;
+    let scopes: CompanionScope[] | undefined;
+    if (msg.scopes !== undefined) {
+      if (!Array.isArray(msg.scopes) || msg.scopes.length > COMPANION_SYNC_LIMITS.maxScopesPerHello) return err("invalidPayload");
+      scopes = [];
+      for (const s of msg.scopes) {
+        if (!isCompanionScope(s)) return err(classifyScopeError(s));
+        scopes.push(s);
+      }
+    }
+    if (msg.maxBatchBytes !== undefined && (!Number.isSafeInteger(msg.maxBatchBytes) || (msg.maxBatchBytes as number) < COMPANION_SYNC_LIMITS.minBatchBytes)) {
+      return err("invalidPayload", "Invalid maxBatchBytes");
+    }
+    if (msg.maxBatchItems !== undefined && (!Number.isSafeInteger(msg.maxBatchItems) || (msg.maxBatchItems as number) < 1)) {
+      return err("invalidPayload", "Invalid maxBatchItems");
+    }
+    return ok({
+      type: "sync.hello",
+      version: COMPANION_SYNC_VERSION,
+      deviceId: msg.deviceId,
+      role: msg.role,
+      cursors: cursors.value,
+      ...(scopes ? { scopes } : {}),
+      ...(msg.maxBatchBytes !== undefined ? { maxBatchBytes: Math.min(msg.maxBatchBytes as number, COMPANION_SYNC_LIMITS.maxBatchBytes) } : {}),
+      ...(msg.maxBatchItems !== undefined ? { maxBatchItems: Math.min(msg.maxBatchItems as number, COMPANION_SYNC_LIMITS.maxBatchItems) } : {}),
+    });
+  }
+
+  if (msg.type === "sync.delta") {
+    if (typeof msg.batchId !== "string" || !BATCH_ID.test(msg.batchId)) return err("invalidPayload", "Invalid batchId");
+    if (typeof msg.hasMore !== "boolean") return err("invalidPayload", "Invalid hasMore");
+    if (!Array.isArray(msg.items) || msg.items.length > COMPANION_SYNC_LIMITS.maxBatchItems) {
+      return err(Array.isArray(msg.items) ? "frameTooLarge" : "invalidPayload");
+    }
+    const cursors = validateCursorsMap(msg.cursors);
+    if (!cursors.ok) return cursors;
+    let compactedFrom: Record<string, number> | undefined;
+    if (msg.compactedFrom !== undefined) {
+      const cf = validateCursorsMap(msg.compactedFrom);
+      if (!cf.ok) return cf;
+      compactedFrom = cf.value;
+    }
+    const items: CompanionDeltaRecord[] = [];
+    const lastSeqByScope = new Map<string, number>();
+    for (const rawItem of msg.items) {
+      if (!rawItem || typeof rawItem !== "object" || Array.isArray(rawItem)) return err("invalidPayload");
+      const r = rawItem as Record<string, unknown>;
+      if (!Number.isSafeInteger(r.seq) || (r.seq as number) < 1) return err("invalidPayload", "Item seq must be >= 1");
+      if (typeof r.digest !== "string" || !KEY_B64.test(r.digest)) return err("invalidPayload", "Invalid item digest");
+      const checked = validateDeltaFields(r.scope, r.itemId, r.revision, r.kind, r.timestamp, r.authorDevice, r.deleted, r.payload);
+      if (!checked.ok) return checked;
+      if (checked.value.digest !== r.digest) return err("invalidPayload", "Item digest mismatch");
+      const prevSeq = lastSeqByScope.get(checked.value.scope) ?? 0;
+      if ((r.seq as number) <= prevSeq) return err("invalidPayload", "Items within a scope must have strictly increasing seq");
+      lastSeqByScope.set(checked.value.scope, r.seq as number);
+      if ((cursors.value[checked.value.scope] ?? 0) < (r.seq as number)) {
+        return err("invalidPayload", "Batch cursor behind item seq");
+      }
+      items.push({ ...checked.value, seq: r.seq as number });
+    }
+    return ok({
+      type: "sync.delta",
+      batchId: msg.batchId,
+      items,
+      cursors: cursors.value,
+      ...(compactedFrom ? { compactedFrom } : {}),
+      hasMore: msg.hasMore,
+    });
+  }
+
+  if (msg.type === "sync.ack") {
+    if (typeof msg.batchId !== "string" || !BATCH_ID.test(msg.batchId)) return err("invalidPayload", "Invalid batchId");
+    const cursors = validateCursorsMap(msg.cursors);
+    if (!cursors.ok) return cursors;
+    return ok({ type: "sync.ack", batchId: msg.batchId, cursors: cursors.value });
+  }
+
+  return err("invalidPayload", "Unknown sync message type");
+}
+
+/**
+ * Tracks the profile's enrolled device set under the current device-set secret `D` (WISP 06) and enforces instant
+ * revocation (`deviceRevoked`) on both device removal (`revokeDevice`) and set rotation (`rotateDeviceSet`).
+ */
+export class CompanionRoster {
+  private secret: Uint8Array;
+  private readonly devices = new Map<string, CompanionDeviceEntry>();
+  private readonly revoked = new Set<string>();
+
+  constructor(deviceSetSecret: Uint8Array, entries: readonly CompanionDeviceEntry[]) {
+    if (deviceSetSecret.length !== 32) throw new Error("The device-set secret is 32 bytes");
+    if (entries.length > COMPANION_SYNC_LIMITS.maxDevices) throw new Error("Device set exceeds maxDevices");
+    this.secret = Uint8Array.from(deviceSetSecret);
+    for (const entry of entries) this.setEntry(entry);
+  }
+
+  get deviceSetSecret(): Uint8Array {
+    return this.secret.slice();
+  }
+
+  private setEntry(entry: CompanionDeviceEntry): void {
+    if (entry.key.length !== 32) throw new Error("A device signing key is 32 bytes");
+    if (entry.x25519PublicKey && entry.x25519PublicKey.length !== 32) throw new Error("An X25519 public key is 32 bytes");
+    const id = deviceKeyZ32(entry.key);
+    this.revoked.delete(id);
+    this.devices.set(id, {
+      key: entry.key.slice(),
+      role: entry.role,
+      ...(entry.name ? { name: entry.name } : {}),
+      ...(entry.x25519PublicKey ? { x25519PublicKey: entry.x25519PublicKey.slice() } : {}),
+    });
+  }
+
+  /** Lists currently active enrolled devices. */
+  listDevices(): CompanionDeviceEntry[] {
+    return [...this.devices.values()].map((d) => ({
+      key: d.key.slice(),
+      role: d.role,
+      ...(d.name ? { name: d.name } : {}),
+      ...(d.x25519PublicKey ? { x25519PublicKey: d.x25519PublicKey.slice() } : {}),
+    }));
+  }
+
+  /** Immediately revokes an enrolled device so it can neither authenticate, pull deltas, nor inject frames. */
+  revokeDevice(key: Uint8Array | string): void {
+    const id = typeof key === "string" ? key : deviceKeyZ32(key);
+    this.devices.delete(id);
+    this.revoked.add(id);
+  }
+
+  /** Rotates `D` to `newSecret` and updates the active device set (WISP 06 `set-update`), revoking omitted slots. */
+  rotateDeviceSet(newSecret: Uint8Array, nextEntries: readonly CompanionDeviceEntry[]): void {
+    if (newSecret.length !== 32) throw new Error("The device-set secret is 32 bytes");
+    if (nextEntries.length > COMPANION_SYNC_LIMITS.maxDevices) throw new Error("Device set exceeds maxDevices");
+    const nextIds = new Set(nextEntries.map((e) => deviceKeyZ32(e.key)));
+    for (const oldId of this.devices.keys()) {
+      if (!nextIds.has(oldId)) this.revoked.add(oldId);
+    }
+    this.secret.fill(0);
+    this.secret = Uint8Array.from(newSecret);
+    this.devices.clear();
+    for (const entry of nextEntries) this.setEntry(entry);
+  }
+
+  /** Checks whether `key` is an active enrolled device under the current set. */
+  checkDevice(key: Uint8Array | string): CompanionResult<CompanionDeviceEntry> {
+    const id = typeof key === "string" ? key : key.length === 32 ? deviceKeyZ32(key) : "";
+    if (!id || !DEVICE_Z32.test(id)) return err("untrustedDevice");
+    if (this.revoked.has(id)) return err("deviceRevoked");
+    const found = this.devices.get(id);
+    if (!found) return err("untrustedDevice");
+    return ok(found);
+  }
+}
+
+function authInitBytes(
+  transcriptHash: string,
+  sid: string,
+  fromB64: string,
+  toB64: string,
+  role: CompanionRole,
+  ephB64: string,
+  sxB64: string | null,
+): Uint8Array {
+  return canonicalJsonBytes(["ghostly-companion-auth-init/1", transcriptHash, sid, fromB64, toB64, role, ephB64, sxB64]);
+}
+
+function authRespBytes(
+  transcriptHash: string,
+  sid: string,
+  initPubB64: string,
+  respPubB64: string,
+  role: CompanionRole,
+  initEphB64: string,
+  respEphB64: string,
+  sxB64: string | null,
+  kcB64: string,
+): Uint8Array {
+  return canonicalJsonBytes([
+    "ghostly-companion-auth-resp/1",
+    transcriptHash,
+    sid,
+    initPubB64,
+    respPubB64,
+    role,
+    initEphB64,
+    respEphB64,
+    sxB64,
+    kcB64,
+  ]);
+}
+
+interface DerivedSessionKeys {
+  initToRespKey: Uint8Array;
+  respToInitKey: Uint8Array;
+  initNoncePrefix: Uint8Array;
+  respNoncePrefix: Uint8Array;
+}
+
+function deriveSessionKeys(
+  ephShared: Uint8Array,
+  staticShared: Uint8Array | null,
+  linkSecret: Uint8Array,
+  transcriptHash: string,
+  sid: string,
+  initPubB64: string,
+  respPubB64: string,
+  initEphB64: string,
+  respEphB64: string,
+): DerivedSessionKeys {
+  const ikm = staticShared ? concatBytes(ephShared, staticShared, linkSecret) : concatBytes(ephShared, linkSecret);
+  const salt = hexToBytes(transcriptHash);
+  const info = canonicalJsonBytes(["ghostly-companion-keys/1", sid, initPubB64, respPubB64, initEphB64, respEphB64]);
+  const out = hkdf(sha256, ikm, salt, info, 94);
+  ikm.fill(0);
+  return {
+    initToRespKey: out.slice(0, 32),
+    respToInitKey: out.slice(32, 64),
+    initNoncePrefix: out.slice(64, 79),
+    respNoncePrefix: out.slice(79, 94),
+  };
+}
+
+function frameNonce(prefix15: Uint8Array, direction: number, seq: number): Uint8Array {
+  const nonce = new Uint8Array(24);
+  nonce.set(prefix15, 0);
+  nonce[15] = direction;
+  const view = new DataView(nonce.buffer);
+  const hi = Math.floor(seq / 0x1_0000_0000);
+  const lo = seq >>> 0;
+  view.setUint32(16, hi, false);
+  view.setUint32(20, lo, false);
+  return nonce;
+}
+
+function frameAad(sid: string, direction: number, seq: number): Uint8Array {
+  return canonicalJsonBytes(["ghostly-companion-aead/1", sid, direction, seq]);
+}
+
+export interface CompanionInitiateOptions {
+  signer: Signer;
+  role: CompanionRole;
+  peerKey: Uint8Array;
+  transcriptHash: string;
+  roster: CompanionRoster;
+  staticX25519?: CompanionX25519KeyPair;
+  sessionId?: Uint8Array;
+  ephemeralSecret?: Uint8Array;
+}
+
+export interface CompanionRespondOptions {
+  signer: Signer;
+  role: CompanionRole;
+  transcriptHash: string;
+  roster: CompanionRoster;
+  staticX25519?: CompanionX25519KeyPair;
+  ephemeralSecret?: Uint8Array;
+}
+
+export interface CompanionPendingInitiator {
+  readonly sid: string;
+  complete(respFrame: unknown): CompanionResult<CompanionChannel>;
+}
+
+/**
+ * Forward-secret, mutually authenticated AEAD transport channel between two enrolled devices of the same profile.
+ * Enforces monotonic 64-bit frame counters, anti-replay, anti-reorder, and live revocation checks on every frame.
+ */
+export class CompanionChannel {
+  readonly sid: string;
+  readonly ownDeviceId: string;
+  readonly peerDeviceId: string;
+  readonly ownRole: CompanionRole;
+  readonly peerRole: CompanionRole;
+
+  private readonly roster: CompanionRoster;
+  private readonly sendKey: Uint8Array;
+  private readonly recvKey: Uint8Array;
+  private readonly sendNoncePrefix: Uint8Array;
+  private readonly recvNoncePrefix: Uint8Array;
+  private readonly sendDirection: number;
+  private readonly recvDirection: number;
+  private readonly boundSetSecretDigest: Uint8Array;
+  private sendSeq = 0;
+  private recvSeq = 0;
+  private closed = false;
+
+  private constructor(params: {
+    sid: string;
+    ownDeviceId: string;
+    peerDeviceId: string;
+    ownRole: CompanionRole;
+    peerRole: CompanionRole;
+    roster: CompanionRoster;
+    sendKey: Uint8Array;
+    recvKey: Uint8Array;
+    sendNoncePrefix: Uint8Array;
+    recvNoncePrefix: Uint8Array;
+    sendDirection: number;
+    recvDirection: number;
+    boundSetSecretDigest: Uint8Array;
+  }) {
+    this.sid = params.sid;
+    this.ownDeviceId = params.ownDeviceId;
+    this.peerDeviceId = params.peerDeviceId;
+    this.ownRole = params.ownRole;
+    this.peerRole = params.peerRole;
+    this.roster = params.roster;
+    this.sendKey = params.sendKey;
+    this.recvKey = params.recvKey;
+    this.sendNoncePrefix = params.sendNoncePrefix;
+    this.recvNoncePrefix = params.recvNoncePrefix;
+    this.sendDirection = params.sendDirection;
+    this.recvDirection = params.recvDirection;
+    this.boundSetSecretDigest = params.boundSetSecretDigest;
+  }
+
+  /** Starts a mutually authenticated handshake pinned to `peerKey` and `roster`. */
+  static async initiate(
+    options: CompanionInitiateOptions,
+  ): Promise<CompanionResult<{ initFrame: CompanionAuthInitFrame; pending: CompanionPendingInitiator }>> {
+    if (!TRANSCRIPT_HEX.test(options.transcriptHash)) return err("authFailed", "Invalid transcriptHash");
+    const selfCheck = options.roster.checkDevice(options.signer.publicKey);
+    if (!selfCheck.ok) return selfCheck;
+    const peerCheck = options.roster.checkDevice(options.peerKey);
+    if (!peerCheck.ok) return peerCheck;
+    if (bytesEqual(options.signer.publicKey, options.peerKey)) return err("authFailed", "Cannot open channel to self");
+    if (selfCheck.value.x25519PublicKey) {
+      if (!options.staticX25519 || !bytesEqual(options.staticX25519.publicKey, selfCheck.value.x25519PublicKey)) {
+        return err("authFailed", "Static X25519 key does not match enrolled roster");
+      }
+    }
+
+    const sidBytes = options.sessionId ?? randomBytes(16);
+    if (sidBytes.length !== 16) return err("invalidPayload", "Session id must be 16 bytes");
+    const sid = toBase64Url(sidBytes);
+    const eph = generateCompanionX25519KeyPair(options.ephemeralSecret);
+    const ownPubB64 = toBase64Url(options.signer.publicKey);
+    const peerPubB64 = toBase64Url(options.peerKey);
+    const ephB64 = toBase64Url(eph.publicKey);
+    const sxB64 = options.staticX25519 ? toBase64Url(options.staticX25519.publicKey) : null;
+
+    const sig = await options.signer.sign(
+      authInitBytes(options.transcriptHash, sid, ownPubB64, peerPubB64, options.role, ephB64, sxB64),
+    );
+    const initFrame: CompanionAuthInitFrame = {
+      t: COMPANION_AUTH_INIT,
+      v: COMPANION_SYNC_VERSION,
+      sid,
+      from: ownPubB64,
+      to: peerPubB64,
+      role: options.role,
+      eph: ephB64,
+      ...(sxB64 ? { sx: sxB64 } : {}),
+      sig: toBase64Url(sig),
+    };
+
+    let completed = false;
+    const pending: CompanionPendingInitiator = {
+      sid,
+      complete: (rawResp: unknown): CompanionResult<CompanionChannel> => {
+        if (completed) return err("sessionMismatch", "Handshake already completed");
+        if (!rawResp || typeof rawResp !== "object" || Array.isArray(rawResp)) return err("invalidPayload");
+        if (utf8Encode(JSON.stringify(rawResp)).length > COMPANION_SYNC_LIMITS.maxHandshakeBytes) return err("frameTooLarge");
+        const resp = rawResp as Record<string, unknown>;
+        if (resp.t !== COMPANION_AUTH_RESP) return err("sessionMismatch");
+        if (resp.v !== COMPANION_SYNC_VERSION) return err("unsupportedVersion");
+        if (resp.sid !== sid) return err("sessionMismatch");
+        if (resp.from !== peerPubB64 || resp.to !== ownPubB64) return err("authFailed", "Peer identity mismatch");
+        if (resp.role !== "client" && resp.role !== "companion") return err("invalidPayload");
+        if (typeof resp.eph !== "string" || !KEY_B64.test(resp.eph)) return err("authFailed");
+        if (typeof resp.kc !== "string" || !KEY_B64.test(resp.kc)) return err("authFailed");
+        if (typeof resp.sig !== "string" || !SIG_B64.test(resp.sig)) return err("authFailed");
+        if (resp.sx !== undefined && (typeof resp.sx !== "string" || !KEY_B64.test(resp.sx))) return err("authFailed");
+
+        const liveSelf = options.roster.checkDevice(options.signer.publicKey);
+        if (!liveSelf.ok) return liveSelf;
+        const livePeer = options.roster.checkDevice(options.peerKey);
+        if (!livePeer.ok) return livePeer;
+
+        const respSx = typeof resp.sx === "string" ? resp.sx : null;
+        if (livePeer.value.x25519PublicKey) {
+          if (!respSx || !bytesEqual(fromBase64Url(respSx), livePeer.value.x25519PublicKey)) {
+            return err("authFailed", "Responder static X25519 key mismatch");
+          }
+        }
+
+        const signed = authRespBytes(
+          options.transcriptHash,
+          sid,
+          ownPubB64,
+          peerPubB64,
+          resp.role,
+          ephB64,
+          resp.eph,
+          respSx,
+          resp.kc,
+        );
+        if (!verify(fromBase64Url(resp.sig), signed, options.peerKey)) {
+          return err("authFailed", "Responder Ed25519 signature verification failed");
+        }
+
+        const ephShared = safeX25519(eph.secretKey, fromBase64Url(resp.eph));
+        if (!ephShared) return err("authFailed", "Invalid responder ephemeral X25519 key");
+
+        let staticShared: Uint8Array | null = null;
+        if (options.staticX25519 && respSx) {
+          staticShared = safeX25519(options.staticX25519.secretKey, fromBase64Url(respSx));
+          if (!staticShared) {
+            ephShared.fill(0);
+            return err("authFailed", "Invalid responder static X25519 key");
+          }
+        } else if (Boolean(options.staticX25519) !== Boolean(respSx)) {
+          ephShared.fill(0);
+          return err("authFailed", "Static X25519 negotiation mismatch");
+        }
+
+        const setSecret = options.roster.deviceSetSecret;
+        const linkSecret = deviceLinkSecret(setSecret, options.signer.publicKey, options.peerKey);
+        const derived = deriveSessionKeys(
+          ephShared,
+          staticShared,
+          linkSecret,
+          options.transcriptHash,
+          sid,
+          ownPubB64,
+          peerPubB64,
+          ephB64,
+          resp.eph,
+        );
+        ephShared.fill(0);
+        staticShared?.fill(0);
+        linkSecret.fill(0);
+
+        const expectedKc = hmac(sha256, derived.respToInitKey, utf8Encode(`ghostly-companion-kc-resp/1:${sid}`));
+        if (!bytesEqual(expectedKc, fromBase64Url(resp.kc))) {
+          setSecret.fill(0);
+          derived.initToRespKey.fill(0);
+          derived.respToInitKey.fill(0);
+          return err("authFailed", "Responder key confirmation failed");
+        }
+
+        completed = true;
+        eph.secretKey.fill(0);
+        const boundSetSecretDigest = sha256(setSecret);
+        setSecret.fill(0);
+
+        return ok(
+          new CompanionChannel({
+            sid,
+            ownDeviceId: deviceKeyZ32(options.signer.publicKey),
+            peerDeviceId: deviceKeyZ32(options.peerKey),
+            ownRole: options.role,
+            peerRole: resp.role,
+            roster: options.roster,
+            sendKey: derived.initToRespKey,
+            recvKey: derived.respToInitKey,
+            sendNoncePrefix: derived.initNoncePrefix,
+            recvNoncePrefix: derived.respNoncePrefix,
+            sendDirection: DIR_INIT_TO_RESP,
+            recvDirection: DIR_RESP_TO_INIT,
+            boundSetSecretDigest,
+          }),
+        );
+      },
+    };
+
+    return ok({ initFrame, pending });
+  }
+
+  /** Verifies an incoming `companion-auth-init` against `roster` and derives the responder's forward-secret channel. */
+  static async respond(
+    rawInit: unknown,
+    options: CompanionRespondOptions,
+  ): Promise<CompanionResult<{ respFrame: CompanionAuthRespFrame; channel: CompanionChannel }>> {
+    if (!TRANSCRIPT_HEX.test(options.transcriptHash)) return err("authFailed", "Invalid transcriptHash");
+    if (!rawInit || typeof rawInit !== "object" || Array.isArray(rawInit)) return err("invalidPayload");
+    if (utf8Encode(JSON.stringify(rawInit)).length > COMPANION_SYNC_LIMITS.maxHandshakeBytes) return err("frameTooLarge");
+    const init = rawInit as Record<string, unknown>;
+    if (init.t !== COMPANION_AUTH_INIT) return err("sessionMismatch");
+    if (init.v !== COMPANION_SYNC_VERSION) return err("unsupportedVersion");
+    if (typeof init.sid !== "string" || !SID_B64.test(init.sid)) return err("invalidPayload");
+    if (typeof init.from !== "string" || !KEY_B64.test(init.from)) return err("authFailed");
+    if (typeof init.to !== "string" || !KEY_B64.test(init.to)) return err("authFailed");
+    if (init.role !== "client" && init.role !== "companion") return err("invalidPayload");
+    if (typeof init.eph !== "string" || !KEY_B64.test(init.eph)) return err("authFailed");
+    if (typeof init.sig !== "string" || !SIG_B64.test(init.sig)) return err("authFailed");
+    if (init.sx !== undefined && (typeof init.sx !== "string" || !KEY_B64.test(init.sx))) return err("authFailed");
+
+    const selfCheck = options.roster.checkDevice(options.signer.publicKey);
+    if (!selfCheck.ok) return selfCheck;
+    const fromPub = fromBase64Url(init.from);
+    const peerCheck = options.roster.checkDevice(fromPub);
+    if (!peerCheck.ok) return peerCheck;
+
+    const ownPubB64 = toBase64Url(options.signer.publicKey);
+    if (init.to !== ownPubB64 || bytesEqual(fromPub, options.signer.publicKey)) {
+      return err("authFailed", "Handshake target mismatch");
+    }
+
+    const initSx = typeof init.sx === "string" ? init.sx : null;
+    if (peerCheck.value.x25519PublicKey) {
+      if (!initSx || !bytesEqual(fromBase64Url(initSx), peerCheck.value.x25519PublicKey)) {
+        return err("authFailed", "Initiator static X25519 key mismatch");
+      }
+    }
+    if (selfCheck.value.x25519PublicKey) {
+      if (!options.staticX25519 || !bytesEqual(options.staticX25519.publicKey, selfCheck.value.x25519PublicKey)) {
+        return err("authFailed", "Responder static X25519 key mismatch");
+      }
+    }
+
+    const signedInit = authInitBytes(options.transcriptHash, init.sid, init.from, init.to, init.role, init.eph, initSx);
+    if (!verify(fromBase64Url(init.sig), signedInit, fromPub)) {
+      return err("authFailed", "Initiator Ed25519 signature verification failed");
+    }
+
+    const eph = generateCompanionX25519KeyPair(options.ephemeralSecret);
+    const ephShared = safeX25519(eph.secretKey, fromBase64Url(init.eph));
+    if (!ephShared) {
+      eph.secretKey.fill(0);
+      return err("authFailed", "Invalid initiator ephemeral X25519 key");
+    }
+
+    let staticShared: Uint8Array | null = null;
+    const respSxB64 = options.staticX25519 ? toBase64Url(options.staticX25519.publicKey) : null;
+    if (options.staticX25519 && initSx) {
+      staticShared = safeX25519(options.staticX25519.secretKey, fromBase64Url(initSx));
+      if (!staticShared) {
+        eph.secretKey.fill(0);
+        ephShared.fill(0);
+        return err("authFailed", "Invalid initiator static X25519 key");
+      }
+    } else if (Boolean(options.staticX25519) !== Boolean(initSx)) {
+      eph.secretKey.fill(0);
+      ephShared.fill(0);
+      return err("authFailed", "Static X25519 negotiation mismatch");
+    }
+
+    const respEphB64 = toBase64Url(eph.publicKey);
+    const setSecret = options.roster.deviceSetSecret;
+    const linkSecret = deviceLinkSecret(setSecret, fromPub, options.signer.publicKey);
+    const derived = deriveSessionKeys(
+      ephShared,
+      staticShared,
+      linkSecret,
+      options.transcriptHash,
+      init.sid,
+      init.from,
+      ownPubB64,
+      init.eph,
+      respEphB64,
+    );
+    eph.secretKey.fill(0);
+    ephShared.fill(0);
+    staticShared?.fill(0);
+    linkSecret.fill(0);
+
+    const kc = hmac(sha256, derived.respToInitKey, utf8Encode(`ghostly-companion-kc-resp/1:${init.sid}`));
+    const kcB64 = toBase64Url(kc);
+    const sig = await options.signer.sign(
+      authRespBytes(options.transcriptHash, init.sid, init.from, ownPubB64, options.role, init.eph, respEphB64, respSxB64, kcB64),
+    );
+
+    const boundSetSecretDigest = sha256(setSecret);
+    setSecret.fill(0);
+
+    const respFrame: CompanionAuthRespFrame = {
+      t: COMPANION_AUTH_RESP,
+      v: COMPANION_SYNC_VERSION,
+      sid: init.sid,
+      from: ownPubB64,
+      to: init.from,
+      role: options.role,
+      eph: respEphB64,
+      ...(respSxB64 ? { sx: respSxB64 } : {}),
+      kc: kcB64,
+      sig: toBase64Url(sig),
+    };
+
+    const channel = new CompanionChannel({
+      sid: init.sid,
+      ownDeviceId: deviceKeyZ32(options.signer.publicKey),
+      peerDeviceId: deviceKeyZ32(fromPub),
+      ownRole: options.role,
+      peerRole: init.role,
+      roster: options.roster,
+      sendKey: derived.respToInitKey,
+      recvKey: derived.initToRespKey,
+      sendNoncePrefix: derived.respNoncePrefix,
+      recvNoncePrefix: derived.initNoncePrefix,
+      sendDirection: DIR_RESP_TO_INIT,
+      recvDirection: DIR_INIT_TO_RESP,
+      boundSetSecretDigest,
+    });
+
+    return ok({ respFrame, channel });
+  }
+
+  private checkActiveSession(): CompanionResult<true> {
+    const peer = this.roster.checkDevice(this.peerDeviceId);
+    if (!peer.ok) {
+      this.close();
+      return peer;
+    }
+    const self = this.roster.checkDevice(this.ownDeviceId);
+    if (!self.ok) {
+      this.close();
+      return self;
+    }
+    const currentSecret = this.roster.deviceSetSecret;
+    const sameSecret = bytesEqual(sha256(currentSecret), this.boundSetSecretDigest);
+    currentSecret.fill(0);
+    if (!sameSecret) {
+      this.close();
+      return err("sessionMismatch", "Device-set secret rotated; re-authentication required");
+    }
+    if (this.closed) return err("sessionMismatch", "Channel is closed");
+    return ok(true);
+  }
+
+  /** Seals a validated inner sync message into an XChaCha20-Poly1305 frame with monotonic sequence number. */
+  seal(message: CompanionSyncMessage): CompanionResult<CompanionEncryptedFrame> {
+    const active = this.checkActiveSession();
+    if (!active.ok) return active;
+    const valid = validateCompanionSyncMessage(message);
+    if (!valid.ok) return valid;
+
+    const plaintext = canonicalJsonBytes(valid.value);
+    if (plaintext.length > COMPANION_SYNC_LIMITS.maxFrameBytes) {
+      return err("frameTooLarge", "Serialized sync message exceeds maxFrameBytes");
+    }
+
+    const seq = this.sendSeq;
+    if (!Number.isSafeInteger(seq + 1)) return err("sessionMismatch", "Frame sequence exhausted");
+    const nonce = frameNonce(this.sendNoncePrefix, this.sendDirection, seq);
+    const aad = frameAad(this.sid, this.sendDirection, seq);
+    const ct = xchacha20poly1305(this.sendKey, nonce, aad).encrypt(plaintext);
+    this.sendSeq = seq + 1;
+
+    return ok({
+      t: COMPANION_FRAME,
+      sid: this.sid,
+      seq,
+      ct: toBase64Url(ct),
+    });
+  }
+
+  /** Opens and authenticates an encrypted frame, rejecting replays, reordered frames, tampering, and revoked peers. */
+  open(rawFrame: unknown): CompanionResult<CompanionSyncMessage> {
+    const active = this.checkActiveSession();
+    if (!active.ok) return active;
+    if (!rawFrame || typeof rawFrame !== "object" || Array.isArray(rawFrame)) return err("invalidPayload");
+    const frame = rawFrame as Record<string, unknown>;
+    if (frame.t !== COMPANION_FRAME) return err("sessionMismatch");
+    if (frame.sid !== this.sid) return err("sessionMismatch");
+    if (!Number.isSafeInteger(frame.seq) || (frame.seq as number) < 0) return err("invalidPayload", "Invalid frame seq");
+    if (typeof frame.ct !== "string" || !B64_URL.test(frame.ct) || frame.ct.length > MAX_CIPHERTEXT_CHARS) {
+      return err(typeof frame.ct === "string" && frame.ct.length > MAX_CIPHERTEXT_CHARS ? "frameTooLarge" : "invalidPayload");
+    }
+
+    const seq = frame.seq as number;
+    if (seq < this.recvSeq) return err("frameReplay");
+    if (seq > this.recvSeq) return err("frameOutOfOrder");
+
+    let ciphertext: Uint8Array;
+    try {
+      ciphertext = fromBase64Url(frame.ct);
+    } catch {
+      return err("invalidPayload");
+    }
+    if (ciphertext.length < 16 || ciphertext.length > COMPANION_SYNC_LIMITS.maxFrameBytes + 16) {
+      return err(ciphertext.length < 16 ? "aeadFailed" : "frameTooLarge");
+    }
+
+    const nonce = frameNonce(this.recvNoncePrefix, this.recvDirection, seq);
+    const aad = frameAad(this.sid, this.recvDirection, seq);
+    let plaintext: Uint8Array;
+    try {
+      plaintext = xchacha20poly1305(this.recvKey, nonce, aad).decrypt(ciphertext);
+    } catch {
+      return err("aeadFailed");
+    }
+
+    this.recvSeq = seq + 1;
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(utf8Decode(plaintext));
+    } catch {
+      return err("invalidPayload");
+    }
+    return validateCompanionSyncMessage(parsed);
+  }
+
+  /** Zeroes all session key material and closes the channel. */
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.sendKey.fill(0);
+    this.recvKey.fill(0);
+    this.sendNoncePrefix.fill(0);
+    this.recvNoncePrefix.fill(0);
+  }
+
+  get isClosed(): boolean {
+    return this.closed;
+  }
+}
+
+function compareWinner(a: Omit<CompanionDeltaRecord, "seq">, b: Omit<CompanionDeltaRecord, "seq">): number {
+  if (a.revision !== b.revision) return a.revision - b.revision;
+  if (a.timestamp !== b.timestamp) return a.timestamp - b.timestamp;
+  if (a.authorDevice !== b.authorDevice) return a.authorDevice < b.authorDevice ? -1 : 1;
+  if (a.digest !== b.digest) return a.digest < b.digest ? -1 : 1;
+  return 0;
+}
+
+interface ScopeLogState {
+  headSeq: number;
+  minRetainedSeq: number;
+  log: CompanionDeltaRecord[];
+  items: Map<string, CompanionDeltaRecord>;
+}
+
+export interface CompanionSyncEngineOptions {
+  deviceKey: Uint8Array;
+  role: CompanionRole;
+  roster: CompanionRoster;
+  maxEntriesPerScope?: number;
+  defaultMaxBatchBytes?: number;
+  defaultMaxBatchItems?: number;
+}
+
+export interface CompanionApplySummary {
+  applied: number;
+  duplicates: number;
+  stale: number;
+}
+
+/**
+ * Append-only per-scope monotonic delta log and cursor catch-up convergence engine (`companion-sync/1`).
+ * Deduplicates idempotently by `(scope, itemId, revision)` with a deterministic canonical tie-breaker, bounds batch
+ * byte size and retention, and rejects revoked devices and Mainnet wallet payloads immediately.
+ */
+export class CompanionSyncEngine {
+  readonly deviceId: string;
+  readonly role: CompanionRole;
+  private readonly roster: CompanionRoster;
+  private readonly maxEntriesPerScope: number;
+  private readonly defaultMaxBatchBytes: number;
+  private readonly defaultMaxBatchItems: number;
+  private readonly scopes = new Map<CompanionScope, ScopeLogState>();
+  /** Highest sequence in `peerDeviceId`'s log per scope that THIS node has applied. */
+  private readonly peerCursors = new Map<string, Map<CompanionScope, number>>();
+  /** Highest sequence in THIS node's log per scope that `peerDeviceId` has acknowledged. */
+  private readonly ackedByPeer = new Map<string, Map<CompanionScope, number>>();
+  /** Active catch-up sessions requested by peers (`sync.hello` budgets + scope filters). */
+  private readonly peerCatchUp = new Map<
+    string,
+    { scopes: CompanionScope[] | null; maxBatchBytes: number; maxBatchItems: number; sentCursors: Record<string, number> }
+  >();
+  private batchCounter = 0;
+
+  constructor(options: CompanionSyncEngineOptions) {
+    if (options.deviceKey.length !== 32) throw new Error("A device signing key is 32 bytes");
+    this.deviceId = deviceKeyZ32(options.deviceKey);
+    this.role = options.role;
+    this.roster = options.roster;
+    this.maxEntriesPerScope = Math.max(1, options.maxEntriesPerScope ?? COMPANION_SYNC_LIMITS.defaultMaxEntriesPerScope);
+    this.defaultMaxBatchBytes = Math.min(
+      Math.max(COMPANION_SYNC_LIMITS.minBatchBytes, options.defaultMaxBatchBytes ?? COMPANION_SYNC_LIMITS.maxBatchBytes),
+      COMPANION_SYNC_LIMITS.maxBatchBytes,
+    );
+    this.defaultMaxBatchItems = Math.min(
+      Math.max(1, options.defaultMaxBatchItems ?? COMPANION_SYNC_LIMITS.maxBatchItems),
+      COMPANION_SYNC_LIMITS.maxBatchItems,
+    );
+  }
+
+  private ensureScope(scope: CompanionScope): ScopeLogState {
+    let state = this.scopes.get(scope);
+    if (!state) {
+      state = { headSeq: 0, minRetainedSeq: 1, log: [], items: new Map() };
+      this.scopes.set(scope, state);
+    }
+    return state;
+  }
+
+  private ingestValidated(candidate: Omit<CompanionDeltaRecord, "seq">): {
+    status: "applied" | "duplicate" | "stale";
+    record: CompanionDeltaRecord;
+  } {
+    const state = this.ensureScope(candidate.scope);
+    const existing = state.items.get(candidate.itemId);
+    if (existing) {
+      if (existing.revision === candidate.revision && existing.digest === candidate.digest) {
+        return { status: "duplicate", record: existing };
+      }
+      if (compareWinner(candidate, existing) <= 0) {
+        return { status: "stale", record: existing };
+      }
+      // Compact superseded log entry for this item in place so retention holds active state longer.
+      const prevIdx = state.log.findIndex((e) => e.itemId === candidate.itemId);
+      if (prevIdx >= 0) state.log.splice(prevIdx, 1);
+    }
+
+    const seq = ++state.headSeq;
+    const record: CompanionDeltaRecord = { ...candidate, seq };
+    state.log.push(record);
+    state.items.set(candidate.itemId, record);
+
+    while (state.log.length > this.maxEntriesPerScope) {
+      const evicted = state.log.shift()!;
+      state.minRetainedSeq = state.log.length ? state.log[0].seq : state.headSeq + 1;
+      const current = state.items.get(evicted.itemId);
+      if (current && current.seq === evicted.seq && current.deleted) {
+        state.items.delete(evicted.itemId);
+      }
+    }
+    return { status: "applied", record };
+  }
+
+  /** Appends a new local delta to `scope` after enforcing scope, schema, and Mainnet wallet safety checks. */
+  appendDelta(input: CompanionDeltaInput): CompanionResult<CompanionDeltaRecord> {
+    const selfCheck = this.roster.checkDevice(this.deviceId);
+    if (!selfCheck.ok) return selfCheck;
+    const checked = validateDeltaFields(
+      input.scope,
+      input.itemId,
+      input.revision,
+      input.kind,
+      input.timestamp,
+      this.deviceId,
+      input.deleted,
+      input.payload,
+    );
+    if (!checked.ok) return checked;
+    return ok(this.ingestValidated(checked.value).record);
+  }
+
+  /** Applies an array of delta entries idempotently (out-of-order and duplicate safe). */
+  applyDeltas(entries: readonly CompanionDeltaRecord[]): CompanionResult<CompanionApplySummary> {
+    const selfCheck = this.roster.checkDevice(this.deviceId);
+    if (!selfCheck.ok) return selfCheck;
+    const validated: Omit<CompanionDeltaRecord, "seq">[] = [];
+    for (const raw of entries) {
+      if (!raw || typeof raw !== "object") return err("invalidPayload");
+      const checked = validateDeltaFields(
+        raw.scope,
+        raw.itemId,
+        raw.revision,
+        raw.kind,
+        raw.timestamp,
+        raw.authorDevice,
+        raw.deleted,
+        raw.payload,
+      );
+      if (!checked.ok) return checked;
+      if (raw.digest !== checked.value.digest) return err("invalidPayload", "Item digest mismatch");
+      validated.push(checked.value);
+    }
+    let applied = 0;
+    let duplicates = 0;
+    let stale = 0;
+    for (const item of validated) {
+      const res = this.ingestValidated(item);
+      if (res.status === "applied") applied++;
+      else if (res.status === "duplicate") duplicates++;
+      else stale++;
+    }
+    return ok({ applied, duplicates, stale });
+  }
+
+  /** Compacts deleted tombstones in `scope` whose sequences have been acknowledged by all listed peer device ids. */
+  compactScope(scope: CompanionScope, requiredPeerIds: readonly string[] = []): number {
+    const state = this.scopes.get(scope);
+    if (!state || !state.log.length) return 0;
+    let minAck = state.headSeq;
+    for (const peerId of requiredPeerIds) {
+      const acked = this.ackedByPeer.get(peerId)?.get(scope) ?? 0;
+      if (acked < minAck) minAck = acked;
+    }
+    let removed = 0;
+    for (let i = state.log.length - 1; i >= 0; i--) {
+      const entry = state.log[i];
+      if (entry.deleted && entry.seq <= minAck) {
+        state.log.splice(i, 1);
+        const cur = state.items.get(entry.itemId);
+        if (cur && cur.seq === entry.seq) state.items.delete(entry.itemId);
+        removed++;
+      }
+    }
+    if (removed > 0) {
+      state.minRetainedSeq = state.log.length ? state.log[0].seq : state.headSeq + 1;
+    }
+    return removed;
+  }
+
+  /** Returns the current materialized non-deleted record for `(scope, itemId)`, or undefined. */
+  getItem(scope: CompanionScope, itemId: string): CompanionDeltaRecord | undefined {
+    const item = this.scopes.get(scope)?.items.get(itemId);
+    return item && !item.deleted ? item : undefined;
+  }
+
+  /** Returns a deterministic snapshot of all non-deleted items in `scope`, sorted by `itemId`. */
+  getScopeSnapshot(scope: CompanionScope): CompanionDeltaRecord[] {
+    const state = this.scopes.get(scope);
+    if (!state) return [];
+    return [...state.items.values()]
+      .filter((item) => !item.deleted)
+      .sort((a, b) => (a.itemId < b.itemId ? -1 : a.itemId > b.itemId ? 1 : 0));
+  }
+
+  /** Returns a deterministic snapshot across every scope, keyed by scope name. */
+  getAllSnapshots(): Record<string, CompanionDeltaRecord[]> {
+    const out: Record<string, CompanionDeltaRecord[]> = {};
+    for (const scope of [...this.scopes.keys()].sort()) {
+      const items = this.getScopeSnapshot(scope);
+      if (items.length) out[scope] = items;
+    }
+    return out;
+  }
+
+  /** Returns the local log head sequence per scope. */
+  getLocalHeadCursors(): Record<string, number> {
+    const out: Record<string, number> = {};
+    for (const [scope, state] of this.scopes) {
+      if (state.headSeq > 0) out[scope] = state.headSeq;
+    }
+    return out;
+  }
+
+  /** Returns the durable per-scope sequence cursors THIS node has received from `peerDeviceId`. */
+  getPeerCursors(peerDeviceId: string): Record<string, number> {
+    const map = this.peerCursors.get(peerDeviceId);
+    if (!map) return {};
+    const out: Record<string, number> = {};
+    for (const [scope, seq] of [...map.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
+      out[scope] = seq;
+    }
+    return out;
+  }
+
+  /** Returns the cursors `peerDeviceId` has acknowledged in THIS node's log. */
+  getAckedCursors(peerDeviceId: string): Record<string, number> {
+    const map = this.ackedByPeer.get(peerDeviceId);
+    if (!map) return {};
+    const out: Record<string, number> = {};
+    for (const [scope, seq] of [...map.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
+      out[scope] = seq;
+    }
+    return out;
+  }
+
+  /** Builds a `sync.hello` message carrying compact cursors for `peerDeviceId`. */
+  createHello(
+    peerDeviceId: string,
+    options: { scopes?: CompanionScope[]; maxBatchBytes?: number; maxBatchItems?: number } = {},
+  ): CompanionResult<CompanionHelloMessage> {
+    const selfCheck = this.roster.checkDevice(this.deviceId);
+    if (!selfCheck.ok) return selfCheck;
+    const peerCheck = this.roster.checkDevice(peerDeviceId);
+    if (!peerCheck.ok) return peerCheck;
+    if (options.scopes) {
+      for (const s of options.scopes) if (!isCompanionScope(s)) return err(classifyScopeError(s));
+    }
+    const maxBatchBytes = Math.min(
+      Math.max(COMPANION_SYNC_LIMITS.minBatchBytes, options.maxBatchBytes ?? this.defaultMaxBatchBytes),
+      COMPANION_SYNC_LIMITS.maxBatchBytes,
+    );
+    const maxBatchItems = Math.min(
+      Math.max(1, options.maxBatchItems ?? this.defaultMaxBatchItems),
+      COMPANION_SYNC_LIMITS.maxBatchItems,
+    );
+    return ok({
+      type: "sync.hello",
+      version: COMPANION_SYNC_VERSION,
+      deviceId: this.deviceId,
+      role: this.role,
+      cursors: this.getPeerCursors(peerDeviceId),
+      ...(options.scopes ? { scopes: [...options.scopes] } : {}),
+      maxBatchBytes,
+      maxBatchItems,
+    });
+  }
+
+  private buildNextBatch(
+    fromCursors: Record<string, number>,
+    scopeFilter: CompanionScope[] | null,
+    maxBatchBytes: number,
+    maxBatchItems: number,
+  ): CompanionDeltaMessage {
+    const batchId = `b-${++this.batchCounter}`;
+    const targetScopes = (scopeFilter ? [...new Set(scopeFilter)] : [...this.scopes.keys()]).sort();
+    const cursors: Record<string, number> = { ...fromCursors };
+    const compactedFrom: Record<string, number> = {};
+    const items: CompanionDeltaRecord[] = [];
+    let hasMore = false;
+
+    const budget = Math.min(Math.max(COMPANION_SYNC_LIMITS.minBatchBytes, maxBatchBytes), COMPANION_SYNC_LIMITS.maxBatchBytes);
+    const itemCap = Math.min(Math.max(1, maxBatchItems), COMPANION_SYNC_LIMITS.maxBatchItems);
+    let approxItemBytes = 0;
+
+    outer: for (let sIdx = 0; sIdx < targetScopes.length; sIdx++) {
+      const scope = targetScopes[sIdx];
+      const state = this.scopes.get(scope);
+      if (!state || state.headSeq === 0) continue;
+      const since = cursors[scope] ?? 0;
+      if (since >= state.headSeq) {
+        cursors[scope] = state.headSeq;
+        continue;
+      }
+      if (since + 1 < state.minRetainedSeq) {
+        compactedFrom[scope] = state.minRetainedSeq;
+      }
+
+      for (let i = 0; i < state.log.length; i++) {
+        const entry = state.log[i];
+        if (entry.seq <= since) continue;
+        const entryBytes = utf8Encode(canonicalJson(entry)).length + 2;
+        if (items.length >= itemCap) {
+          hasMore = true;
+          break outer;
+        }
+        if (items.length > 0 && approxItemBytes + entryBytes + 320 > budget) {
+          hasMore = true;
+          break outer;
+        }
+        const prevCursor = cursors[scope];
+        items.push(entry);
+        cursors[scope] = entry.seq;
+        approxItemBytes += entryBytes;
+
+        const candidate: CompanionDeltaMessage = {
+          type: "sync.delta",
+          batchId,
+          items,
+          cursors,
+          ...(Object.keys(compactedFrom).length ? { compactedFrom } : {}),
+          hasMore: true,
+        };
+        if (items.length > 1 && canonicalJsonBytes(candidate).length > budget) {
+          items.pop();
+          if (prevCursor === undefined) delete cursors[scope];
+          else cursors[scope] = prevCursor;
+          hasMore = true;
+          break outer;
+        }
+      }
+
+      // All retained entries in this scope were scanned; advance cursor to headSeq even if tail entries were compacted.
+      cursors[scope] = state.headSeq;
+    }
+
+    return {
+      type: "sync.delta",
+      batchId,
+      items,
+      cursors,
+      ...(Object.keys(compactedFrom).length ? { compactedFrom } : {}),
+      hasMore,
+    };
+  }
+
+  /** Processes an authenticated sync message from `peerDeviceId` and returns zero or more reply messages. */
+  handleMessage(peerDeviceId: string, rawMessage: unknown): CompanionResult<CompanionSyncMessage[]> {
+    const selfCheck = this.roster.checkDevice(this.deviceId);
+    if (!selfCheck.ok) return selfCheck;
+    const peerCheck = this.roster.checkDevice(peerDeviceId);
+    if (!peerCheck.ok) return peerCheck;
+
+    const checked = validateCompanionSyncMessage(rawMessage);
+    if (!checked.ok) return checked;
+    const message = checked.value;
+
+    if (message.type === "sync.hello") {
+      if (message.deviceId !== peerDeviceId) return err("authFailed", "Hello deviceId does not match authenticated peer");
+      const maxBatchBytes = Math.min(message.maxBatchBytes ?? this.defaultMaxBatchBytes, this.defaultMaxBatchBytes);
+      const maxBatchItems = Math.min(message.maxBatchItems ?? this.defaultMaxBatchItems, this.defaultMaxBatchItems);
+      const scopes = message.scopes ?? null;
+      const batch = this.buildNextBatch(message.cursors, scopes, maxBatchBytes, maxBatchItems);
+      this.peerCatchUp.set(peerDeviceId, {
+        scopes,
+        maxBatchBytes,
+        maxBatchItems,
+        sentCursors: { ...batch.cursors },
+      });
+      return ok([batch]);
+    }
+
+    if (message.type === "sync.delta") {
+      const applied = this.applyDeltas(message.items);
+      if (!applied.ok) return applied;
+      let cursorMap = this.peerCursors.get(peerDeviceId);
+      if (!cursorMap) {
+        cursorMap = new Map();
+        this.peerCursors.set(peerDeviceId, cursorMap);
+      }
+      for (const [scope, seq] of Object.entries(message.cursors)) {
+        const prev = cursorMap.get(scope as CompanionScope) ?? 0;
+        if (seq > prev) cursorMap.set(scope as CompanionScope, seq);
+      }
+      const ack: CompanionAckMessage = {
+        type: "sync.ack",
+        batchId: message.batchId,
+        cursors: this.getPeerCursors(peerDeviceId),
+      };
+      return ok([ack]);
+    }
+
+    // sync.ack
+    let ackMap = this.ackedByPeer.get(peerDeviceId);
+    if (!ackMap) {
+      ackMap = new Map();
+      this.ackedByPeer.set(peerDeviceId, ackMap);
+    }
+    for (const [scope, seq] of Object.entries(message.cursors)) {
+      const prev = ackMap.get(scope as CompanionScope) ?? 0;
+      if (seq > prev) ackMap.set(scope as CompanionScope, seq);
+    }
+
+    const catchUp = this.peerCatchUp.get(peerDeviceId);
+    if (!catchUp) return ok([]);
+
+    // Check whether more deltas remain past the peer's acknowledged cursors.
+    const next = this.buildNextBatch(message.cursors, catchUp.scopes, catchUp.maxBatchBytes, catchUp.maxBatchItems);
+    const cursorAdvanced = Object.entries(next.cursors).some(([scope, seq]) => seq > (message.cursors[scope] ?? 0));
+    if (!next.items.length && !cursorAdvanced) {
+      this.peerCatchUp.delete(peerDeviceId);
+      return ok([]);
+    }
+    catchUp.sentCursors = { ...next.cursors };
+    return ok([next]);
+  }
+}
+
+/**
+ * Binds a `CompanionChannel` and a `CompanionSyncEngine` into an encrypted end-to-end peer session, turning local
+ * catch-up requests and incoming wire frames into sealed `companion-frame` wire responses.
+ */
+export class CompanionSyncSession {
+  constructor(
+    readonly channel: CompanionChannel,
+    readonly engine: CompanionSyncEngine,
+  ) {
+    if (channel.ownDeviceId !== engine.deviceId) {
+      throw new Error("Channel ownDeviceId must match engine deviceId");
+    }
+  }
+
+  /** Initiates cursor catch-up from the remote peer by sealing a `sync.hello` frame. */
+  startSync(options?: { scopes?: CompanionScope[]; maxBatchBytes?: number; maxBatchItems?: number }): CompanionResult<CompanionEncryptedFrame> {
+    const hello = this.engine.createHello(this.channel.peerDeviceId, options);
+    if (!hello.ok) return hello;
+    return this.channel.seal(hello.value);
+  }
+
+  /** Pushes an explicit bounded delta batch to the remote peer over the encrypted channel. */
+  pushUpdates(options?: { scopes?: CompanionScope[]; maxBatchBytes?: number; maxBatchItems?: number }): CompanionResult<CompanionEncryptedFrame | null> {
+    const acked = this.engine.getAckedCursors(this.channel.peerDeviceId);
+    const reply = this.engine.handleMessage(this.channel.peerDeviceId, {
+      type: "sync.hello",
+      version: COMPANION_SYNC_VERSION,
+      deviceId: this.channel.peerDeviceId,
+      role: this.channel.peerRole,
+      cursors: acked,
+      ...(options?.scopes ? { scopes: options.scopes } : {}),
+      ...(options?.maxBatchBytes !== undefined ? { maxBatchBytes: options.maxBatchBytes } : {}),
+      ...(options?.maxBatchItems !== undefined ? { maxBatchItems: options.maxBatchItems } : {}),
+    });
+    if (!reply.ok) return reply;
+    const first = reply.value[0];
+    if (!first || (first.type === "sync.delta" && first.items.length === 0)) return ok(null);
+    return this.channel.seal(first);
+  }
+
+  /** Opens an incoming encrypted wire frame, runs `engine.handleMessage`, and seals any reply frames. */
+  receiveFrame(rawFrame: unknown): CompanionResult<CompanionEncryptedFrame[]> {
+    const opened = this.channel.open(rawFrame);
+    if (!opened.ok) return opened;
+    const replies = this.engine.handleMessage(this.channel.peerDeviceId, opened.value);
+    if (!replies.ok) return replies;
+    const sealed: CompanionEncryptedFrame[] = [];
+    for (const reply of replies.value) {
+      const frame = this.channel.seal(reply);
+      if (!frame.ok) return frame;
+      sealed.push(frame.value);
+    }
+    return ok(sealed);
+  }
+}
