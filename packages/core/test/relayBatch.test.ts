@@ -32,7 +32,7 @@ const makePacket = (id: ReturnType<typeof createIdentity>, micros: bigint, value
 function batchRelayFetch(options: {
   packets?: Map<string, Uint8Array>;
   batchStatus?: number;
-  onRequest?: (info: { host: string; method: string; path: string; keys?: string[]; signal?: AbortSignal | null }) => Response | Promise<Response> | void;
+  onRequest?: (info: { host: string; method: string; path: string; keys?: string[]; headers?: HeadersInit; signal?: AbortSignal | null }) => Response | Promise<Response> | void;
 } = {}): typeof fetch {
   const packets = options.packets ?? new Map<string, Uint8Array>();
   return (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -43,7 +43,7 @@ function batchRelayFetch(options: {
     if (method === "POST" && path.endsWith("/batch") && typeof init?.body === "string") {
       try { keys = (JSON.parse(init.body) as { keys?: string[] }).keys; } catch { /* leave undefined */ }
     }
-    const override = await options.onRequest?.({ host: url.host, method, path, keys, signal: init?.signal });
+    const override = await options.onRequest?.({ host: url.host, method, path, keys, headers: init?.headers, signal: init?.signal });
     if (override) return override;
 
     if (method === "POST" && path.endsWith("/batch")) {
@@ -130,30 +130,31 @@ describe("relay batch wire helpers", () => {
 });
 
 describe("RelayTransport batch GET coalescing", () => {
-  it("uses plain GET for single isolated reads and coalesces concurrent reads into one POST /batch", async () => {
+  it("uses plain GET for single isolated reads and coalesces concurrent reads into one CORS-simple POST /batch", async () => {
     const ids = Array.from({ length: 6 }, () => createIdentity());
     const packets = new Map(ids.map((id, i) => [id.pubKeyZ32, makePacket(id, BigInt(1000 + i))]));
-    const seen: { method: string; path: string; keys?: string[] }[] = [];
+    const seen: { method: string; path: string; keys?: string[]; headers?: HeadersInit }[] = [];
 
     const relay = new RelayTransport({
       freshReadMs: 0,
       relays: ["https://batch.test"],
-      fetch: batchRelayFetch({ packets, onRequest: (r) => { seen.push({ method: r.method, path: r.path, keys: r.keys }); } }),
+      fetch: batchRelayFetch({ packets, onRequest: (r) => { seen.push({ method: r.method, path: r.path, keys: r.keys, headers: r.headers }); } }),
       log: () => {},
     });
 
     // Single isolated read: plain GET, never POST /batch.
     const single = await relay.resolve(ids[0].pubKeyZ32);
     expect(single?.timestampMicros).toBe(1000n);
-    expect(seen).toEqual([{ method: "GET", path: `/${ids[0].pubKeyZ32}`, keys: undefined }]);
+    expect(seen).toEqual([{ method: "GET", path: `/${ids[0].pubKeyZ32}`, keys: undefined, headers: undefined }]);
 
-    // Six concurrent reads in one tick: coalesced into 1 POST /batch!
+    // Six concurrent reads in one tick: coalesced into 1 CORS-simple POST /batch (`text/plain`, no preflight).
     seen.length = 0;
     const results = await Promise.all(ids.map((id) => relay.resolve(id.pubKeyZ32)));
     expect(results.map((r) => r?.timestampMicros)).toEqual([1000n, 1001n, 1002n, 1003n, 1004n, 1005n]);
     expect(seen).toHaveLength(1);
     expect(seen[0].method).toBe("POST");
     expect(seen[0].path).toBe("/batch");
+    expect(seen[0].headers).toEqual({ "content-type": "text/plain", accept: "application/json" });
     expect(seen[0].keys).toEqual(ids.map((id) => id.pubKeyZ32));
     expect(relay.batchSupport("https://batch.test")).toBe("supported");
   });
@@ -420,6 +421,88 @@ describe("RelayTransport batch capability detection & HTTP fallback", () => {
     expect(methods).toEqual(["POST"]);
     expect(relay.batchSupport("https://edge.test")).toBe("supported");
   });
+
+  it("falls back to single GET without locking out reads when POST /batch throws TypeError (browser CORS refusal)", async () => {
+    const ids = Array.from({ length: 3 }, () => createIdentity());
+    const packets = new Map(ids.map((id, i) => [id.pubKeyZ32, makePacket(id, BigInt(10 + i))]));
+    let posts = 0;
+    let gets = 0;
+
+    const relay = new RelayTransport({
+      freshReadMs: 0,
+      relays: ["https://cors-only-get.test"],
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === "POST") {
+          posts++;
+          throw new TypeError("Failed to fetch");
+        }
+        gets++;
+        const key = new URL(String(input)).pathname.slice(1);
+        const bytes = packets.get(key);
+        return bytes ? new Response(bytes as BodyInit, { status: 200 }) : new Response(null, { status: 404 });
+      }) as typeof fetch,
+      log: () => {},
+    });
+
+    // 3 concurrent resolves x 4 rounds + 1 lone resolve: all succeed, only 1 POST /batch ever sent.
+    for (let round = 0; round < 4; round++) {
+      const res = await Promise.all(ids.map((id) => relay.resolve(id.pubKeyZ32)));
+      expect(res.map((p) => p?.timestampMicros)).toEqual([10n, 11n, 12n]);
+    }
+    expect((await relay.resolve(ids[0].pubKeyZ32))?.timestampMicros).toBe(10n);
+    expect(posts).toBe(1);
+    expect(gets).toBe(13);
+    expect(relay.batchSupport("https://cors-only-get.test")).toBe("unsupported");
+    expect(relay.discovery().relays[0].state).toBe("ok");
+
+    // When the relay is genuinely unreachable (both POST and GET throw TypeError), fallback GETs still surface the outage.
+    const dead = new RelayTransport({
+      freshReadMs: 0,
+      relays: ["https://dead.test"],
+      fetch: (async () => { throw new TypeError("Failed to fetch"); }) as typeof fetch,
+      log: () => {},
+    });
+    const outcomes = await Promise.allSettled(ids.map((id) => dead.resolve(id.pubKeyZ32)));
+    expect(outcomes.every((o) => o.status === "rejected" && /No Pkarr relay reachable/.test(String(o.reason)))).toBe(true);
+  });
+
+  it("falls back to single GET on unconfirmed relays returning 400, 403, non-JSON 200 HTML, or oversized 200 HTML", async () => {
+    const ids = Array.from({ length: 3 }, () => createIdentity());
+    const packets = new Map(ids.map((id, i) => [id.pubKeyZ32, makePacket(id, BigInt(20 + i))]));
+
+    const cases: { name: string; response: () => Response }[] = [
+      { name: "400 invalid key", response: () => new Response("invalid key", { status: 400 }) },
+      { name: "403 forbidden", response: () => new Response("forbidden", { status: 403 }) },
+      { name: "200 HTML page", response: () => new Response("<html><body>ok</body></html>", { status: 200, headers: { "content-type": "text/html" } }) },
+      { name: "200 oversized page", response: () => new Response("x", { status: 200, headers: { "content-length": String(batchResponseMaxBytes(ids.length) + 1) } }) },
+    ];
+
+    for (const c of cases) {
+      let posts = 0;
+      let gets = 0;
+      const relay = new RelayTransport({
+        freshReadMs: 0,
+        relays: ["https://proxy.test"],
+        fetch: batchRelayFetch({
+          packets,
+          onRequest: (r) => {
+            if (r.method === "POST") { posts++; return c.response(); }
+            gets++;
+          },
+        }),
+        log: () => {},
+      });
+
+      for (let round = 0; round < 3; round++) {
+        const res = await Promise.all(ids.map((id) => relay.resolve(id.pubKeyZ32)));
+        expect(res.map((p) => p?.timestampMicros), c.name).toEqual([20n, 21n, 22n]);
+      }
+      expect(posts, c.name).toBe(1);
+      expect(gets, c.name).toBe(9);
+      expect(relay.batchSupport("https://proxy.test"), c.name).toBe("unsupported");
+      expect(relay.discovery().relays[0].state, c.name).toBe("ok");
+    }
+  });
 });
 
 describe("RelayTransport batch security, budget, errors, and hedging", () => {
@@ -538,35 +621,41 @@ describe("RelayTransport batch security, budget, errors, and hedging", () => {
     const ids = Array.from({ length: 5 }, () => createIdentity());
     const packets = new Map(ids.map((id, i) => [id.pubKeyZ32, makePacket(id, BigInt(50 + i))]));
 
-    // 1) Malformed JSON on a.test fails over to b.test and counts as ONLY 1 breaker failure (not 5!).
+    // 1) Once a relay is confirmed supported, malformed JSON fails over to good.test and counts as ONLY 1 breaker strike (not 5!).
+    let badPhase: "good" | "malformed" = "good";
     const malformedRelay = new RelayTransport({
       freshReadMs: 0,
       relays: ["https://bad.test", "https://good.test"],
       fetch: batchRelayFetch({
         packets,
         onRequest: (r) => {
-          if (r.host === "bad.test") return new Response("{not-json", { status: 200 });
+          if (r.host === "bad.test" && badPhase === "malformed") return new Response("{not-json", { status: 200 });
         },
       }),
       log: () => {},
     });
     const readFrom1 = (malformedRelay as unknown as { lastReadFrom: Map<string, string> }).lastReadFrom;
     for (const id of ids) readFrom1.set(id.pubKeyZ32, "https://good.test");
+    await Promise.all(ids.map((id) => malformedRelay.resolve(id.pubKeyZ32)));
+    expect(malformedRelay.batchSupport("https://bad.test")).toBe("supported");
 
+    badPhase = "malformed";
+    for (const id of ids) readFrom1.set(id.pubKeyZ32, "https://good.test");
     const res1 = await Promise.all(ids.map((id) => malformedRelay.resolve(id.pubKeyZ32)));
     expect(res1.map((p) => p?.timestampMicros)).toEqual([50n, 51n, 52n, 53n, 54n]);
     // 5 keys in 1 bad batch = 1 strike < BREAKER_THRESHOLD (3), so bad.test is NOT tripped yet.
     expect(BREAKER_THRESHOLD).toBe(3);
     expect(malformedRelay.discovery().relays.find((r) => r.relay === "https://bad.test")?.state).toBe("ok");
 
-    // 2) Oversized response body (> batchResponseMaxBytes) rejected before filling memory, fails over to good.test.
+    // 2) On a confirmed batch relay, an oversized response body (> batchResponseMaxBytes) fails over to good.test.
+    let hugePhase: "good" | "oversized" = "good";
     const oversizedRelay = new RelayTransport({
       freshReadMs: 0,
       relays: ["https://huge.test", "https://good.test"],
       fetch: batchRelayFetch({
         packets,
         onRequest: (r) => {
-          if (r.host === "huge.test") {
+          if (r.host === "huge.test" && hugePhase === "oversized") {
             return new Response(new Uint8Array(10), {
               status: 200,
               headers: { "content-length": String(batchResponseMaxBytes(ids.length) + 1) },
@@ -578,10 +667,15 @@ describe("RelayTransport batch security, budget, errors, and hedging", () => {
     });
     const readFrom2 = (oversizedRelay as unknown as { lastReadFrom: Map<string, string> }).lastReadFrom;
     for (const id of ids) readFrom2.set(id.pubKeyZ32, "https://good.test");
+    await Promise.all(ids.map((id) => oversizedRelay.resolve(id.pubKeyZ32)));
+    expect(oversizedRelay.batchSupport("https://huge.test")).toBe("supported");
+
+    hugePhase = "oversized";
+    for (const id of ids) readFrom2.set(id.pubKeyZ32, "https://good.test");
     const res2 = await Promise.all(ids.map((id) => oversizedRelay.resolve(id.pubKeyZ32)));
     expect(res2.map((p) => p?.timestampMicros)).toEqual([50n, 51n, 52n, 53n, 54n]);
 
-    // 3) 429 on POST /batch cools down relay, does NOT mark batch unsupported, and fails over cleanly.
+    // 3) 429 and 500 on an unknown relay count as throttle / failure, do NOT mark batch unsupported, and fail over cleanly.
     const throttledRelay = new RelayTransport({
       freshReadMs: 0,
       relays: ["https://busy.test", "https://good.test"],
@@ -599,6 +693,24 @@ describe("RelayTransport batch security, budget, errors, and hedging", () => {
     expect(res3.map((p) => p?.timestampMicros)).toEqual([50n, 51n, 52n, 53n, 54n]);
     expect(throttledRelay.batchSupport("https://busy.test")).toBe("unknown");
     expect(throttledRelay.discovery().relays.find((r) => r.relay === "https://busy.test")?.state).toBe("throttled");
+
+    const errorRelay = new RelayTransport({
+      freshReadMs: 0,
+      relays: ["https://err.test", "https://good.test"],
+      fetch: batchRelayFetch({
+        packets,
+        onRequest: (r) => {
+          if (r.host === "err.test") return new Response(null, { status: 502 });
+        },
+      }),
+      log: () => {},
+    });
+    const readFrom4 = (errorRelay as unknown as { lastReadFrom: Map<string, string> }).lastReadFrom;
+    for (const id of ids) readFrom4.set(id.pubKeyZ32, "https://good.test");
+    const res4 = await Promise.all(ids.map((id) => errorRelay.resolve(id.pubKeyZ32)));
+    expect(res4.map((p) => p?.timestampMicros)).toEqual([50n, 51n, 52n, 53n, 54n]);
+    expect(errorRelay.batchSupport("https://err.test")).toBe("unknown");
+    expect(errorRelay.discovery().relays.find((r) => r.relay === "https://err.test")?.state).toBe("ok");
   });
 
   it("aborts the underlying POST /batch only when every waiter aborts, keeping surviving waiters intact during hedging", async () => {

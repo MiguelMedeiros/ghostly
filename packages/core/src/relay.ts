@@ -1639,7 +1639,7 @@ export class RelayTransport implements PkarrTransport {
     });
   }
 
-  /** Sends one `POST <relay>/batch` for `keys` (2..batchMaxKeys), verifying each packet and falling back on 404/405/501. */
+  /** Sends one `POST <relay>/batch` for `keys` (2..batchMaxKeys), verifying each packet and falling back on unsupported relays. */
   private async executeBatch(batch: PendingBatch, keys: string[], active: Map<string, BatchWaiter[]>): Promise<void> {
     const relay = batch.relay;
     const shared: SharedBatchReport = { failureReported: false, slowReported: false, hasInvalidPacket: false };
@@ -1657,6 +1657,14 @@ export class RelayTransport implements PkarrTransport {
       return;
     }
 
+    const fallbackUnsupported = () => {
+      this.batchCapability.mark(relay, false, Date.now());
+      this.breaker.cancel(relay);
+      // Refund the one-time capability probe slot so single-GET relays keep their full per-minute budget.
+      batch.refund?.();
+      this.fallbackBatchToSingle(relay, active, false);
+    };
+
     let status = 0;
     let rawBody: Uint8Array | undefined;
     try {
@@ -1664,7 +1672,8 @@ export class RelayTransport implements PkarrTransport {
         `${relay}/batch`,
         {
           method: "POST",
-          headers: { "content-type": "application/json", accept: "application/json" },
+          // `text/plain` + `accept: application/json` are CORS-safelisted, avoiding an OPTIONS preflight round-trip in browsers.
+          headers: { "content-type": "text/plain", accept: "application/json" },
           body: encodeBatchRequest(keys),
         },
         async (r, signal) => {
@@ -1678,11 +1687,7 @@ export class RelayTransport implements PkarrTransport {
       this.releaseBatchProbe(batch);
 
       if (isBatchUnsupportedStatus(status)) {
-        this.batchCapability.mark(relay, false, Date.now());
-        this.breaker.cancel(relay);
-        // Refund the one-time capability probe slot so single-GET relays keep their full per-minute budget.
-        batch.refund?.();
-        this.fallbackBatchToSingle(relay, active, false);
+        fallbackUnsupported();
         return;
       }
       if (status === 429) {
@@ -1690,6 +1695,11 @@ export class RelayTransport implements PkarrTransport {
         return;
       }
       if (!response.ok || !rawBody) {
+        // While capability is unknown (probe), only 429/5xx counts as a relay failure; other 4xx/non-JSON responses fall back.
+        if (batch.isProbe && status < 500) {
+          fallbackUnsupported();
+          return;
+        }
         for (const w of allWaiters) this.finishWaiter(w, { kind: "failed", reason: `HTTP ${status}` });
         return;
       }
@@ -1698,6 +1708,10 @@ export class RelayTransport implements PkarrTransport {
       try {
         parsed = parseBatchResponse(keys, rawBody);
       } catch {
+        if (batch.isProbe) {
+          fallbackUnsupported();
+          return;
+        }
         for (const w of allWaiters) this.finishWaiter(w, { kind: "failed", reason: "invalid batch response" });
         return;
       }
@@ -1721,6 +1735,12 @@ export class RelayTransport implements PkarrTransport {
       this.releaseBatchProbe(batch);
       if (fetchController.signal.aborted) {
         for (const w of allWaiters) this.finishWaiter(w, { kind: "cancelled" });
+        return;
+      }
+      // On an unconfirmed relay, a status-less error (such as a browser CORS rejection on POST) or an oversized 2xx
+      // page falls back to single GETs; those GETs immediately show whether the relay itself is down.
+      if (batch.isProbe && (status === 0 || (status >= 200 && status < 300))) {
+        fallbackUnsupported();
         return;
       }
       const reason = status >= 200 && status < 300 ? "invalid batch response" : status ? `HTTP ${status}` : "no answer";
