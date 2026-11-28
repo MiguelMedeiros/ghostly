@@ -717,6 +717,11 @@ export function startRelay ({
       ? Math.max(limits.maxCacheEntries * 16, limits.maxCacheEntries)
       : Math.max(limits.maxHighWaterEntries, limits.maxCacheEntries)
   const highWater = createSegmentedLru(highWaterMax)
+  // The bytes behind each high-water floor (its newest accepted packet), so a read whose upstreams only hold an older
+  // packet serves the floor's instead of rolling back. Same SLRU and count as the cache: at most maxCacheEntries
+  // packets of at most RELAY_PAYLOAD_MAX_BYTES (10,000 x 1,072 B, about 11 MB by default), and a key the cache also
+  // holds shares the cache's Buffer, so this adds bytes only for keys whose cache entry expired or was evicted.
+  const floorPackets = createSegmentedLru(limits.maxCacheEntries)
   const negativeCache = createNegativeCache(limits.maxCacheEntries, limits.negativeCacheTtlMs)
   const reqCounts = minuteCounts(limits.requestsPerMinute, limits.trackedIps)
   const newKeyCounts = minuteCounts(limits.newKeysPerMinutePerIp, limits.trackedIps)
@@ -852,6 +857,15 @@ export function startRelay ({
     return highWater.get(key) ?? cache.peek(key)
   }
 
+  /** The newest packet the relay accepted for a key, when its bytes are still held and match the guard, else null. */
+  function newestAccepted (key) {
+    const guard = knownGuard(key)
+    if (!guard) return null
+    const kept = guard.payload ? guard : floorPackets.peek(key)
+    if (!kept || kept.seq !== guard.seq || !samePayload(guard, kept)) return null
+    return { seq: kept.seq, payload: kept.payload }
+  }
+
   function recordSnapshotted (sub, key, seq, nowMono) {
     if (!sub.snapshotted) return
     const cap = Math.max(limits.maxKeysPerConnection * 2, 64)
@@ -875,6 +889,7 @@ export function startRelay ({
     const writes = cmp === 'newer' ? prevWrites + 1 : Math.max(1, prevWrites)
     const promote = writes >= 2 || keySubscribers.has(key)
     highWater.set(key, { seq: verified.seq, payloadHash: sha256(verified.payload), writes }, { promote })
+    floorPackets.set(key, { seq: verified.seq, payload: verified.payload }, { promote })
     cache.set(key, {
       payload: verified.payload,
       seq: verified.seq,
@@ -934,6 +949,7 @@ export function startRelay ({
   async function fetchFromUpstreamsUncoalesced (key, { networkOnly = false } = {}) {
     if (breakers.length === 0) return { status: 'not_found' }
     let saw404 = false
+    let sawStale = false
     let invalidSeqHeader = null
     let hadUpstreamError = false
     let hadOverload = false
@@ -1001,7 +1017,12 @@ export function startRelay ({
       if (result.kind === 'circuit_open') continue
       allOpen = false
       if (result.kind === 'ok') {
-        storeAndFanout(key, result.verified)
+        // An upstream that missed a newer put (it failed or was down then) still answers the older packet, which
+        // storeAndFanout refuses: ask the next upstream instead of handing that rollback to the client.
+        if (storeAndFanout(key, result.verified).status === 'stale') {
+          sawStale = true
+          continue
+        }
         return { status: 'ok', payload: result.verified.payload, seq: result.verified.seq }
       }
       if (result.kind === 'not_found') {
@@ -1010,6 +1031,14 @@ export function startRelay ({
       } else {
         hadUpstreamError = true
       }
+    }
+    if (sawStale) {
+      // Every upstream that answered holds an older packet than one this relay accepted: serve the accepted one
+      // (re-cached as 'same', never fanned out). Its bytes gone from floorPackets: no packet rather than the older.
+      const newest = newestAccepted(key)
+      if (!newest) return { status: 'upstream_error' }
+      storeAndFanout(key, newest)
+      return { status: 'ok', payload: newest.payload, seq: newest.seq }
     }
     if (saw404) {
       negativeCache.set(key, { fetchedAt: monotonicNow(), invalidSeq: invalidSeqHeader })
@@ -1144,6 +1173,7 @@ export function startRelay ({
       set.add(sub)
       cache.promote(key)
       highWater.promote(key)
+      floorPackets.promote(key)
     }
     if (uniqueNew.length > 0) keysByIp.set(sub.ip, ipTotal + uniqueNew.length)
     return { ok: true, added: uniqueNew }
