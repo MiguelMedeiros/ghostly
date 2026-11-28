@@ -576,6 +576,29 @@ describe("EscrowOps WISP 208 Engine Manager", { timeout: 30_000 }, () => {
     expect(groupMessages()).toBe(beforeFundedCancel);
     expect((await peers.seller.ops.escrowStatus({ id: fundedId })).state).toBe("funded_confirmed");
 
+    // A `joined` record that already holds a seen deposit is refused too, as the receivers refuse it.
+    const seen = await peers.buyer.ops.escrowPropose({
+      linkId: groupLinkId,
+      title: "Joined with a deposit seen",
+      network: "mutinynet",
+      amountSats: 20_000,
+      terms: "Deliver the icon",
+    });
+    const seenId = seen.escrow.id;
+    await peers.seller.ops.escrowJoin({ linkId: groupLinkId, id: seenId, role: "seller" });
+    await peers.arbitrator.ops.escrowJoin({ linkId: groupLinkId, id: seenId, role: "arbitrator" });
+    await vi.waitFor(async () => {
+      expect((await peers.seller.ops.escrowStatus({ id: seenId })).state).toBe("joined");
+    });
+    const seenRec = peers.seller.ops["records"].get(seenId)!;
+    seenRec.machine = { ...seenRec.machine, verifiedUtxos: [{ txid: "ab".repeat(32), vout: 0, sats: 20_000 }] };
+    const beforeSeenCancel = groupMessages();
+    await expect(peers.seller.ops.escrowCancel({ id: seenId })).rejects.toMatchObject({
+      code: "invalid_transition",
+      message: expect.stringMatching(/current state: joined.*escrow refund/),
+    });
+    expect(groupMessages()).toBe(beforeSeenCancel);
+
     const proposed = await peers.buyer.ops.escrowPropose({
       linkId: groupLinkId,
       title: "Cancelled twice",
