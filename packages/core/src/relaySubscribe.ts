@@ -118,9 +118,10 @@ export function encodePingFrame(): string {
   return JSON.stringify({ op: "ping" });
 }
 
-function unrefTimer(timer: ReturnType<typeof setTimeout> | ReturnType<typeof setInterval> | null): void {
-  if (timer && typeof timer === "object" && "unref" in timer && typeof timer.unref === "function") {
-    timer.unref();
+function unrefTimer(timer: unknown): void {
+  const handle = timer as { unref?: () => void } | null;
+  if (handle && typeof handle === "object" && typeof handle.unref === "function") {
+    handle.unref();
   }
 }
 
