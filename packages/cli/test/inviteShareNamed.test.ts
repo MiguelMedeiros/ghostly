@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { EngineState, LinkView } from "@ghostly/browser/shared/types";
 import { callApi, type ApiContext } from "../src/api";
-import { chatViewOf, groupViewOf } from "./support/chatView";
+import { chatViewOf, groupViewOf, identitiesOf } from "./support/chatView";
 // covers: headless.group-admin, headless.identities
 
 /**
@@ -19,6 +19,7 @@ function fake() {
   const groups = [{ id: "grp-crew", name: "Crew", profile: "group/1", status: "active", isAdmin: true, canSend: true, members: [], lastMessageAt: null }];
   const node = {
     chatView: chatViewOf, groupView: groupViewOf, getState: () => ({ links, groups, settings: {}, transport: {}, identityProofs: [{ id: "proof-1" }] }) as unknown as EngineState,
+    get identities() { return identitiesOf(this); },
     inviteToGroup: vi.fn(async () => {}),
     shareIdentityProof: vi.fn(async () => {}),
   };

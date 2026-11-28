@@ -1,9 +1,10 @@
 import { useSyncExternalStore } from "react";
 import { DHT_EDIT_FITS, DHT_PACKET_BUDGET, DHT_TEXT_FITS, MESSAGE_PACED } from "@ghostly/core";
 import { engine } from "@ghostly/browser/platform/engine";
-import { NotSent } from "@ghostly/browser/engine/outbox";
+import { NotSent } from "@ghostly/browser/engine/notSent";
 import { useI18n, type Translate } from "../contexts/I18nContext";
 import { useOnline } from "../hooks/useOnline";
+import { useEngineValue } from "./engineState";
 import { rawError } from "./errorText";
 import type { PeerLinkState } from "./platform";
 import { problemLine } from "./problemText";
@@ -41,6 +42,19 @@ export function useDhtOnly(peerPubKey?: string): DhtOnlyBy | undefined {
   return useSyncExternalStore(subscribe, () => {
     const link = peerPubKey ? engine.linkByPeer(peerPubKey) : undefined;
     return link?.deliveryMode === "dht" ? "you" : link?.textDelivery === "dht" && link.dhtDelivery?.peerMode === "dht" ? "contact" : undefined;
+  });
+}
+
+/**
+ * Whether this chat opens no live session because one side chose DHT only, and whose choice, by the engine's rule
+ * (`GhostLink.streamBlocked`): mine first, else the contact's, whatever way the chat's texts go meanwhile (held ones
+ * too, which the header names instead). What goes on the live session only waits for that side: my removal of a
+ * message (Delete for everyone) is neither held nor said on the DHT.
+ */
+export function useLiveBlocked(peerPubKey?: string): DhtOnlyBy | undefined {
+  return useSyncExternalStore(subscribe, () => {
+    const link = peerPubKey ? engine.linkByPeer(peerPubKey) : undefined;
+    return link?.deliveryMode === "dht" ? "you" : link?.dhtDelivery?.peerMode === "dht" ? "contact" : undefined;
   });
 }
 
@@ -100,12 +114,13 @@ export function refusalLine(cause: unknown, t: Translate, link: DhtLink, edit: b
 /**
  * The mark's short name (its accessible name) and the one line its tooltip says. `live`: the message waits for a live
  * connection this DHT-only chat does not make (see `waitsForLive`), not for the contact to be online. With this device
- * offline, a message not sent yet waits for this device, not the contact: it says so (one the contact's hold keeps
- * already went). `error`: why it waits (`waitsFor`), when the contact may well be online.
+ * offline, or Ghostly's own network switch off, a message not sent yet waits for this device, not the contact: it says
+ * so (one the contact's hold keeps already went). `error`: why it waits (`waitsFor`), when the contact may well be online.
  */
 export function useDeliveryWords() {
   const { t } = useI18n();
-  const online = useOnline();
+  const ghostlyOnline = useEngineValue((state) => state?.settings.online ?? true);
+  const online = useOnline() && ghostlyOnline;
   const offline = (delivery: Delivery, live?: DhtOnlyBy) => !online && !live && (delivery === "waiting" || delivery === "sending" || delivery === "queued");
   return {
     label: (delivery: Delivery, live?: DhtOnlyBy, error?: string) =>

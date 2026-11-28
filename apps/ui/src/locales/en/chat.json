@@ -29,15 +29,18 @@
     "save": "Save audio",
     "tooLarge": "Too large to play here. Download it to listen."
   },
+  "block": {
+    "blocked": "You blocked this contact",
+    "body": "They can no longer call you or send you anything, and nothing tells them. The chat stays. Unblock them from this menu or in Settings → Privacy & security.",
+    "confirm": "Block",
+    "title": "Block {{name}}?"
+  },
   "compat": {
     "burned": "Chat has been burned",
     "continued": "You invited your contact to a new chat.",
     "hint": "This chat was made with a Ghostly 0.4 code. Text and calls keep working both ways; a chat made with a current invite adds files, payments and held messages.",
     "label": "Compatibility chat · older Ghostly",
-    "open": "Open the new chat",
-    "overLimit": "Message could not be published: DHT payload limit exceeded.",
-    "sendFailed": "Failed to send message. Check your connection.",
-    "tooLarge": "Too long for the DHT ({{bytes}} of {{max}} bytes). Shorten it or send a link."
+    "open": "Open the new chat"
   },
   "connecting": "connecting",
   "createdHere": "You created this chat",
@@ -45,6 +48,8 @@
   "deleteForEveryone": "Delete for everyone",
   "deleteForEveryoneGroupHint": "Deleted from the members' devices too. Older apps show \"Message removed\"; saved copies stay.",
   "deleteForEveryoneHint": "Deleted from your contact's devices too. Older apps show \"Message removed\"; saved copies stay.",
+  "deleteForEveryoneHintDhtContact": "Deleted here now. Your contact's devices delete it only if the chat is live again within a week: your contact's chat is on DHT only, until they allow live again. Older apps show \"Message removed\"; saved copies stay.",
+  "deleteForEveryoneHintDhtYou": "Deleted here now. Your contact's devices delete it only if the chat is live again within a week: this chat is on DHT only, change it from the connection icon. Older apps show \"Message removed\"; saved copies stay.",
   "deleteMessage": "Delete message",
   "deleteMessageHint": "Deleted only here. Your contact keeps their copy.",
   "deleteSendingFileHint": "Deleted only here. Sending stops; your contact won't get the file.",
@@ -185,6 +190,7 @@
     "preparing": "Preparing… {{progress}}",
     "queuedHere": "Waiting its turn · {{done}} done",
     "queuedThere": "Queued by {{name}} · {{done}} done",
+    "rate": "{{size}}/s",
     "resendHint": "Offers it again. It goes on from what your contact already has.",
     "restoring": "Loading… · {{size}}",
     "resume": "Resume",
@@ -233,11 +239,11 @@
     "contactOnSession": "Contact: shown once the session is up",
     "heldMany": "{{count}} items held for {{name}} · {{used}} MB of {{max}} MB",
     "heldOne": "1 item held for {{name}} · {{used}} MB of {{max}} MB",
-    "intro": "While {{name}} is away, what you send waits in your own storage, sealed so only they can open it, for up to {{days}} days. Text, pictures and payment requests; never ecash. They need to allow it too.",
+    "intro": "While {{name}} is away, what you send waits in your own storage, sealed so only they can open it, for up to {{days}} days after you send it, less if you stay offline. Text, files and voice messages up to {{size}}, and payment requests; never ecash. They need to allow it too.",
     "noStorage": "Storage: not set up. Set up S3 storage under Profile → Backups to hold messages; picking up theirs needs none.",
     "nothing": "Held: nothing",
     "off": "Off in this chat",
-    "privacy": "Your storage and the relays see only sealed items, their sizes and when they move. A held item can be picked up until seven days after you were last online.",
+    "privacy": "Your storage and the relays see only sealed items, their sizes and when they move.",
     "quota": "Held for {{name}}: {{count}} of {{max}} items · {{bytes}} of {{maxBytes}}",
     "refusedMany": "{{count}} held items from {{name}} could not be verified and were refused.",
     "refusedOne": "1 held item from {{name}} could not be verified and was refused.",
@@ -276,6 +282,7 @@
     "wantsToSend": "{{name}} wants to send it · {{size}} left"
   },
   "menu": {
+    "block": "Block contact",
     "continueNew": "Continue in a new chat",
     "hold": "Hold messages…",
     "more": "More…",
@@ -285,6 +292,7 @@
     "pin": "Pin chat",
     "refresh": "Refresh",
     "techInfo": "Tech Info",
+    "unblock": "Unblock contact",
     "unpin": "Unpin chat"
   },
   "message": {
@@ -358,6 +366,7 @@
     "arkAddress": "Ark address",
     "bitcoinAddress": "₿ Bitcoin address",
     "ecash": "⚡ Ecash",
+    "escrow": "🔒 Taproot Escrow",
     "invoice": "⚡ Lightning invoice",
     "lightningAddress": "Lightning address",
     "lightningOffer": "⚡ Lightning offer",
@@ -386,8 +395,12 @@
     "payment": "Could not receive a payment: {{reason}}",
     "sats": "Could not receive {{amount}} sats: {{reason}}",
     "satsFedimint": "Could not receive {{amount}} sats on Fedimint: {{reason}}",
+    "satsFedimint_one": "Could not receive {{amount}} sat on Fedimint: {{reason}}",
+    "sats_one": "Could not receive {{amount}} sat: {{reason}}",
     "testSats": "Could not receive {{amount}} test sats: {{reason}}",
-    "testSatsFedimint": "Could not receive {{amount}} test sats on Fedimint: {{reason}}"
+    "testSatsFedimint": "Could not receive {{amount}} test sats on Fedimint: {{reason}}",
+    "testSatsFedimint_one": "Could not receive {{amount}} test sat on Fedimint: {{reason}}",
+    "testSats_one": "Could not receive {{amount}} test sat: {{reason}}"
   },
   "reply": {
     "cancel": "Cancel reply",
@@ -506,13 +519,14 @@
     "label": "Not confirmed"
   },
   "video": {
-    "arriving": "Arriving",
+    "arrivingOf": "Arriving, {{progress}}",
     "cantPlay": "This device can't play this video ({{format}}). Download it to watch.",
     "exitFullScreen": "Exit full screen",
     "fullScreen": "Full screen",
     "label": "Video, {{length}}",
     "play": "Play video",
     "save": "Save video",
+    "sendingOf": "Sending, {{progress}}",
     "tooLarge": "Too large to play here. Download it to watch."
   },
   "voice": {

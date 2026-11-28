@@ -14,7 +14,7 @@ import { claimPlayback, registerVoicePlayer, releasePlayback } from "../../lib/v
 import { openStoredMedia, type StoredMedia } from "../../lib/storedMedia";
 import { canPlayVideo, videoBox, videoFormat as formatOf } from "../../lib/videoPlayer";
 import { localPoster, posterUrl } from "../../lib/videoPoster";
-import { FORCED_EDGE, RoundRetry, WhyButton, WhyText } from "../chat/RoundRetry";
+import { FORCED_EDGE, RefusalSaid, RoundRetry, WhyButton, WhyText } from "../chat/RoundRetry";
 import { useT } from "../../contexts/I18nContext";
 import { NAME, withName } from "../apps/aroundName";
 import { problemLine, saveProblemLine } from "../../lib/problemText";
@@ -305,6 +305,8 @@ export function VideoBubble({ file, sender, peerName: named }: { file: ChatFile;
 
   return (
     <div ref={bubbleRef} className="max-w-full rounded-[4px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent" data-testid="video-bubble" data-stage={transfer?.stage ?? transfer?.state ?? (restoring ? "restoring" : "done")} data-phase={phase} data-playable={playable ? "true" : "false"}>
+      {/* Without a status line the refusal is on screen as an alert (at the foot), said already. */}
+      <RefusalSaid text={status ? actionError : ""} testId="video-refusal-said" />
       <div
         ref={rootRef}
         tabIndex={phase === "playing" ? 0 : -1}
@@ -365,7 +367,9 @@ export function VideoBubble({ file, sender, peerName: named }: { file: ChatFile;
             ) : (
               <div className="w-full h-full bg-gradient-to-br from-black/80 to-black/40" data-testid="video-blank" />
             )}
-            <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/10">
+            {/* No gap on a phone: Decline's 44 px box keeps its word clear of Download, and both (88 px) fit the shortest
+                frame (videoBox's 96 px, less the bubble's edge). */}
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 max-md:gap-0 bg-black/10">
               {offered ? (
                 <>
                   {/* Not turned off by a room shown less than its size: that room may be old, and the engine reads it again. */}
@@ -374,16 +378,20 @@ export function VideoBubble({ file, sender, peerName: named }: { file: ChatFile;
                     type="button"
                     data-testid="video-accept"
                     onClick={() => act("accept")}
-                    className={`flex items-center gap-2 max-w-[calc(100%-8px)] px-3 py-2 rounded-full bg-black/60 hover:bg-black/75 text-white text-[14px] font-medium border-none ${FORCED_EDGE} cursor-pointer disabled:opacity-50 disabled:cursor-default`}
+                    className={`flex items-center gap-2 max-w-[calc(100%-8px)] px-3 py-2 max-md:min-h-11 rounded-full bg-black/60 hover:bg-black/75 text-white text-[14px] font-medium border-none ${FORCED_EDGE} cursor-pointer disabled:opacity-50 disabled:cursor-default`}
                   >
                     <DownloadIcon size={18} />
                     {t("chat.media.downloadSize", { size: statusSize(file.size, t) })}
                   </button>
-                  {/* A group's video (WISP 503) is downloaded or not: nothing to decline. */}
-                  {!group && <button type="button" data-testid="video-decline" onClick={() => act("decline")} className="text-[12px] text-white/90 underline bg-transparent border-none cursor-pointer">{t("chat.file.decline")}</button>}
+                  {/* A group's video (WISP 503) is downloaded or not: nothing to decline. On a phone 44 px tall, as a file's
+                      Decline: a bare word took taps on 16 px. */}
+                  {!group && <button type="button" data-testid="video-decline" onClick={() => act("decline")} className="max-md:min-h-11 max-md:px-3 text-[12px] text-white/90 underline bg-transparent border-none cursor-pointer">{t("chat.file.decline")}</button>}
                 </>
               ) : showRing ? (
-                <ProgressRing percent={percent} paused={transfer?.stage === "paused" || transfer?.stage === "waiting" || !!transfer?.stalled} />
+                <ProgressRing percent={percent} paused={transfer?.stage === "paused" || transfer?.stage === "waiting" || !!transfer?.stalled} name={file.name}
+                  // Read as the status says it: on its way ("Sending" for one of mine), or what it waits for ("Paused · …").
+                  said={transfer.stage || transfer.stalled ? status ?? ""
+                    : t(sender === "me" ? "chat.video.sendingOf" : "chat.video.arrivingOf", { progress: t("chat.file.of", { done: `${percent}%`, size: statusSize(file.size, t) }) })} />
               ) : canPlay && !problem ? (
                 <button
                   type="button"
@@ -404,13 +412,14 @@ export function VideoBubble({ file, sender, peerName: named }: { file: ChatFile;
               {durationMs ? formatVideoDuration(durationMs) : formatFileSize(file.size, t)}
             </span>
             {ready && (
+              // On a phone a tap lands on 44 × 44 px around it (.tap-target), all inside the video: 6 px from its corner.
               <button
                 type="button"
                 data-testid="video-save"
                 title={t("common.save")}
                 aria-label={t("chat.video.save")}
                 onClick={save}
-                className="absolute top-[6px] end-[6px] w-8 h-8 rounded-full bg-black/50 hover:bg-black/70 text-white flex items-center justify-center border-none cursor-pointer"
+                className="tap-target absolute top-[6px] end-[6px] w-8 h-8 rounded-full bg-black/50 hover:bg-black/70 text-white flex items-center justify-center border-none cursor-pointer"
               >
                 <DownloadIcon size={16} />
               </button>
@@ -443,9 +452,10 @@ export function VideoBubble({ file, sender, peerName: named }: { file: ChatFile;
         </div>
       )}
       {controls && !offered && !group && (canPause || pausedHere || canCancel) && (
-        <div className="flex gap-1.5 mt-1 px-1">
-          {canPause && <button type="button" className={linkButton} data-testid="video-pause-transfer" onClick={() => act("pause")}>{t("chat.file.pause")}</button>}
-          {pausedHere && <button type="button" className={linkButton} data-testid="video-resume-transfer" onClick={() => act("resume")}>{t("chat.file.resume")}</button>}
+        <div className="flex flex-wrap gap-1.5 mt-1 px-1">
+          {/* One button that turns from Pause to Resume and back: two, the focus on the one pressed went with it. */}
+          {(canPause || pausedHere) && <button type="button" className={linkButton} data-testid={pausedHere ? "video-resume-transfer" : "video-pause-transfer"}
+            onClick={() => act(pausedHere ? "resume" : "pause")}>{t(pausedHere ? "chat.file.resume" : "chat.file.pause")}</button>}
           {canCancel && <button type="button" className={linkButton} data-testid="video-cancel" onClick={() => act("cancel")}>{t("common.cancel")}</button>}
         </div>
       )}
@@ -481,12 +491,11 @@ function Spinner() {
   );
 }
 
-/** How much of it is here, around its percentage. */
-function ProgressRing({ percent, paused }: { percent: number; paused: boolean }) {
-  const t = useT();
+/** How much of it is here, around its percentage. Named by its file, as a file's bar; `said` is its value read out. */
+function ProgressRing({ percent, paused, name, said }: { percent: number; paused: boolean; name: string; said: string }) {
   const radius = 22, circumference = 2 * Math.PI * radius;
   return (
-    <div className="relative w-14 h-14 rounded-full bg-black/55 text-white flex items-center justify-center" data-testid="video-progress" role="progressbar" aria-label={t("chat.video.arriving")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
+    <div className="relative w-14 h-14 rounded-full bg-black/55 text-white flex items-center justify-center" data-testid="video-progress" role="progressbar" aria-label={name} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} aria-valuetext={said}>
       <svg width="56" height="56" viewBox="0 0 56 56" className="absolute inset-0 -rotate-90" aria-hidden="true">
         <circle cx="28" cy="28" r={radius} fill="none" stroke="currentColor" strokeOpacity="0.25" strokeWidth="3" />
         <circle cx="28" cy="28" r={radius} fill="none" stroke="currentColor" strokeOpacity={paused ? 0.5 : 1} strokeWidth="3" strokeLinecap="round"

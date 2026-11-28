@@ -1192,21 +1192,36 @@ export class GroupSession {
   }
   /**
    * A frame I cannot read (of an epoch from before I was let in), kept to hand on: in the state, as the app holds no row
-   * for it. False: kept already.
+   * for it. Full, the oldest of the author who holds the most of the log goes (`trimRelay`), as with edits (`keepEdit`):
+   * frames no keeper can read, as many as an answer hands on past the author's pace, push out only the author's own.
+   * False: this one went.
    */
   private carry(frame: GroupMessageFrame): boolean {
-    const key = frameKey(frame);
-    if (this.kept().some(f => frameKey(f) === key)) return false;
     (this.state.relay ??= []).push(frame);
-    this.trimRelay();
-    return true;
+    this.trimRelay(frame.s);
+    return this.state.relay.includes(frame);
+  }
+  /** Kept to hand on already, as read or as carried. */
+  private holds(frame: GroupMessageFrame): boolean {
+    const key = frameKey(frame);
+    return this.kept().some(f => frameKey(f) === key);
   }
   /** The frames kept to hand on, oldest first: the state's, then the ones the app holds with its messages. */
   private kept(): GroupMessageFrame[] { return this.onRows ? [...(this.state.relay ?? []), ...this.onRows] : this.state.relay ?? []; }
-  private trimRelay(): void {
+  /** The oldest go once the log is full; `author` (one carried): the oldest of the author holding the most (it on a tie). */
+  private trimRelay(author?: string): void {
     const old = this.state.relay ?? [], rows = this.onRows ?? [];
     let bytes = old.reduce((sum, f) => sum + frameBytes(f), 0) + rows.reduce((sum, f) => sum + frameBytes(f), 0);
-    while (old.length + rows.length > GROUP_LIMITS.relay || bytes > GROUP_LIMITS.relayBytes) bytes -= frameBytes((old.length ? old : rows).shift()!);
+    while (old.length + rows.length > GROUP_LIMITS.relay || bytes > GROUP_LIMITS.relayBytes) {
+      if (author === undefined) { bytes -= frameBytes((old.length ? old : rows).shift()!); continue; }
+      const byCount = old.length + rows.length > GROUP_LIMITS.relay;
+      const held = new Map<string, number>();
+      for (const f of [...old, ...rows]) held.set(f.s, (held.get(f.s) ?? 0) + (byCount ? 1 : frameBytes(f)));
+      let most = author;
+      for (const [s, amount] of held) if (amount > held.get(most)!) most = s;
+      const from = old.some(f => f.s === most) ? old : rows;
+      bytes -= frameBytes(from.splice(from.findIndex(f => f.s === most), 1)[0]);
+    }
   }
 
   private pruneSecrets(): void {
@@ -2017,8 +2032,11 @@ export class GroupSession {
     // From before I was one (a hub let in after the message): nothing to read either, but the author's whole signed
     // frame for the members who can, kept and passed on as is while the author is in the roster. Hubs change, and a line
     // said while none was up reaches most members only through whoever is a hub now (WISP 902 § Catch-up, "Carried unread").
+    // At its author's pace too (below), once it is new here (another hub's copy costs nothing); one not taken is dropped,
+    // as an edit is: I name nothing of an epoch I cannot read in a sync.
     if (!rosterHas(commit.m, this.myKey)) {
-      if ((!relayed || signedWhole) && this.handsOn(raw.s) && this.carry(clean(raw))) { this.persistSoon(); this.took(clean(raw)); }
+      if ((!relayed || signedWhole) && this.handsOn(raw.s) && !this.holds(raw)
+        && this.paced(this.messagePace, raw.s, frameBytes(raw), relayed && (answer || waited)) && this.carry(clean(raw))) { this.persistSoon(); this.took(clean(raw)); }
       return;
     }
     // Whole: from its author's own edge, or handed on with the author's signature over every field. Anything else a
@@ -2069,6 +2087,9 @@ export class GroupSession {
     const card = this.openCard(key, raw);
     const file = this.openFile(key, raw);
     const completes = whole && this.provisional.delete(id);
+    // The message is stored whatever its edit does.
+    const early = this.earlyEdit(raw, id, first);
+    if (early) { try { await this.hooks.edit?.(early); } catch { /* the message still comes */ } }
     await this.hooks.message({ id, sender: raw.s, epoch: raw.e, seq: raw.n, timestamp: raw.ts, text, ...(mentions.length ? { mentions } : {}), ...(reply ? { reply } : {}), ...(forwarded ? { forwarded } : {}), ...(card ? { card } : {}), ...(file ? { file } : {}), ...(completes ? { completes: true as const } : {}), ...(whole ? { frame: clean(raw) } : {}), ...(!relayed && !answer && !waited ? { live: true as const } : {}) });
     if (!whole) {
       this.provisional.add(id);
@@ -2118,28 +2139,56 @@ export class GroupSession {
     }
     const secret = this.secret(raw.e);
     if (!secret) { if (raw.e >= this.epoch - GROUP_LIMITS.secrets) this.parkEdit(from, raw); return; }
-    const plain = decryptText(epochKeys(secret, this.id, raw.e).message, editAad(raw), raw.nn, raw.c);
-    if (plain === null) return;
-    let body: { text?: unknown; m?: unknown; sc?: unknown; rm?: unknown };
-    try { body = JSON.parse(plain) as typeof body; } catch { return; }
-    if (!body || typeof body !== "object" || !validEditText(body.text)) return;
-    if (body.rm !== undefined && body.rm !== true) return;
-    const rm = body.rm === true;
-    if (!member && !rm) return;
-    if (!rm && !cardEditNumber(raw.v)) return;
-    // A removal (WISP 400 § Delete for everyone) is its fallback text alone: no mentions, no card.
-    const k = rm ? [] : validMentions(body.m, body.text, rosterAdmin(commit.m) === raw.s && this.admin === raw.s);
-    // A card that does not hold is left out; an edit numbered past a text's bound stands only with one.
-    const sc = rm || body.sc === undefined ? undefined : readStatusCard(body.sc);
-    if (!rm && !validEditNumber(raw.v) && !sc) return;
     // An edit of a copy said again (its author was behind) is one of the message it first was, as the copy is.
     const copy = this.kept().find(f => f.s === raw.s && f.e === raw.e && f.n === raw.n);
     const first = copy && readFirstPlace(copy.o, copy.e);
-    await this.hooks.edit?.({ id: first ? groupMessageId(raw.s, first.e, first.n) : groupMessageId(raw.s, raw.e, raw.n), sender: raw.s, e: raw.v, ts: raw.ts, m: body.text, ...(k.length ? { k } : {}), ...(sc ? { sc } : {}), ...(rm ? { rm: true as const } : {}) });
+    const edit = this.openEdit(raw, commit, secret, member, first ? groupMessageId(raw.s, first.e, first.n) : groupMessageId(raw.s, raw.e, raw.n));
+    if (!edit) return;
+    await this.hooks.edit?.(edit);
     // Saved within the window, as a message is: a member's burst of edits (of messages that are not there, as many as it
     // signs) was a whole record written for each. The app stored the edit above; lost with a save, the frame comes back
     // in the next catch-up's answer from whoever kept it.
     if (this.keepEdit(raw)) { this.persistSoon(); this.took(cleanEdit(raw)); }
+  }
+
+  /**
+   * What an edit I can read says, as the app takes it (`hooks.edit`), filed under message `id`. Null when it does not
+   * hold: a box that does not open, a text or a number out of bounds, or an edit (not a removal) of an author out of
+   * the roster (`member` false).
+   */
+  private openEdit(raw: GroupEditFrame, commit: GroupCommit, secret: Uint8Array, member: boolean, id: string): GroupIncomingEdit | null {
+    const plain = decryptText(epochKeys(secret, this.id, raw.e).message, editAad(raw), raw.nn, raw.c);
+    if (plain === null) return null;
+    let body: { text?: unknown; m?: unknown; sc?: unknown; rm?: unknown };
+    try { body = JSON.parse(plain) as typeof body; } catch { return null; }
+    if (!body || typeof body !== "object" || !validEditText(body.text)) return null;
+    if (body.rm !== undefined && body.rm !== true) return null;
+    const rm = body.rm === true;
+    if (!member && !rm) return null;
+    if (!rm && !cardEditNumber(raw.v)) return null;
+    // A removal (WISP 400 § Delete for everyone) is its fallback text alone: no mentions, no card.
+    const k = rm ? [] : validMentions(body.m, body.text, rosterAdmin(commit.m) === raw.s && this.admin === raw.s);
+    // A card that does not hold is left out; an edit numbered past a text's bound stands only with one.
+    const sc = rm || body.sc === undefined ? undefined : readStatusCard(body.sc);
+    if (!rm && !validEditNumber(raw.v) && !sc) return null;
+    return { id, sender: raw.s, e: raw.v, ts: raw.ts, m: body.text, ...(k.length ? { k } : {}), ...(sc ? { sc } : {}), ...(rm ? { rm: true as const } : {}) };
+  }
+
+  /**
+   * A message is about to be handed to the app: the edit of it I took before it came (kept to hand on, `relayEdits`), to
+   * hand the app again first. The app held that one a minute at most, and not across a restart (`EditBuffer`), and every
+   * later copy of it (its author's resend when an edge opens, a member's catch-up) is dropped here as one taken already:
+   * the message would keep its first text for good. Nothing is handed on for it: it was when it was first taken.
+   * `first`: the place the message first was, for a copy said again (an edit names either).
+   */
+  private earlyEdit(raw: GroupMessageFrame, id: string, first: { e: number; n: number } | null): GroupIncomingEdit | null {
+    if (!this.hooks.edit || !this.state.relayEdits?.length) return null;
+    const of = (f: GroupEditFrame) => f.s === raw.s && ((f.e === raw.e && f.n === raw.n) || (!!first && f.e === first.e && f.n === first.n));
+    let early: GroupEditFrame | undefined;
+    for (const f of this.state.relayEdits) if (of(f) && (!early || f.v > early.v)) early = f;
+    const commit = early && this.state.chain[early.e], secret = early && this.secret(early.e);
+    if (!early || !commit || !secret || !rosterHas(commit.m, this.myKey)) return null;
+    return this.openEdit(early, commit, secret, rosterHas(this.roster, early.s), id);
   }
 
   private parkEdit(from: string, frame: GroupEditFrame): void {
