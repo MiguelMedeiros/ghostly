@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type * as Desktop from "../../../../apps/ui/src/hooks/useChat";
+import type { UseChatHook } from "../../../../apps/ui/src/hooks/useChat";
 import {
   addMessage,
   addMissedCall,
@@ -69,12 +69,10 @@ function landedRows(pending: ChatMessage[], history: ChatMessage[]): ReadonlySet
 }
 
 /**
- * Stands in for Desktop's `useChat`. Same contract towards the Chat page, but
- * the Pkarr loop it used to run lives in the peer (`LinkSession` in
- * `@ghostly/core`, a port of that very loop), so it keeps running when no
- * page is open. The session in localStorage is kept exactly as Desktop keeps it.
+ * Browser peer `useChat` implementation. The Pkarr loop runs in the peer
+ * (`LinkSession` in `@ghostly/core`) so it stays live when no page is open.
  */
-export const useChat: typeof Desktop.useChat = (params) => {
+export const useChat: UseChatHook = (params) => {
   const peerPubKey = params?.peerPubKeyB64;
   // Only what the chat shows of the engine's state, compared by content: the engine sends its whole state anew on every
   // change (up to 20 a second while a file moves), and the whole of it drew this chat on each, and every chat kept

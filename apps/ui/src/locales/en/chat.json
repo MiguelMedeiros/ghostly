@@ -40,10 +40,7 @@
     "continued": "You invited your contact to a new chat.",
     "hint": "This chat was made with a Ghostly 0.4 code. Text and calls keep working both ways; a chat made with a current invite adds files, payments and held messages.",
     "label": "Compatibility chat · older Ghostly",
-    "open": "Open the new chat",
-    "overLimit": "Message could not be published: DHT payload limit exceeded.",
-    "sendFailed": "Failed to send message. Check your connection.",
-    "tooLarge": "Too long for the DHT ({{bytes}} of {{max}} bytes). Shorten it or send a link."
+    "open": "Open the new chat"
   },
   "connecting": "connecting",
   "createdHere": "You created this chat",

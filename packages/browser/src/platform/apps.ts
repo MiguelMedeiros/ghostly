@@ -9,7 +9,7 @@ import { engine } from "./engine";
  */
 const peers = new Map<string, { version: string }>();
 const peerKey = (linkId: string, app: string) => `${linkId} ${app}`;
-engine.onAppFrame((linkId, frame) => {
+engine.onAppFrame?.((linkId, frame) => {
   if ("d" in frame) return;
   if (frame.o === "open") peers.set(peerKey(linkId, frame.app), { version: frame.v });
   else peers.delete(peerKey(linkId, frame.app));

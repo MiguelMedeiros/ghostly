@@ -21,9 +21,8 @@ import type { MiniAppJson, MiniAppLinkedFile } from "@ghostly/core/miniApp";
 import type { ChatFile } from "./types";
 
 /**
- * What a platform has to provide for ephemeral services. Ghostly Browser
- * swaps this module for one backed by its peer; on Desktop it is not
- * implemented yet, and the UI that depends on it stays hidden.
+ * Ephemeral services, files, wallets and network settings exposed to the shared UI
+ * through `registerPlatformHost()` in `lib/platformHost.ts`.
  */
 export interface SharedService {
   id: string;
@@ -686,4 +685,4 @@ export interface ServicesPlatform {
   setNetwork(settings: Pick<NetworkSettings, "relays"> & { irohRelays?: string[] } & Partial<Pick<NetworkSettings, "turn" | "hyperdhtRelay" | "readRelays" | "pushRelay" | "relayOnly">>): Promise<void>;
 }
 
-export const servicesPlatform: ServicesPlatform | null = null;
+export { servicesPlatform } from "./platformHost";
