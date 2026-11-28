@@ -709,10 +709,15 @@ describe("RelayPool live push integration with pkarr-relay", () => {
     const firstRound = await Promise.all(identities.map((id) => reader.resolve(id.pubKeyZ32, { background: true })));
     expect(firstRound.every((pkt, idx) => pkt?.records[0]?.value === `init-${idx}`)).toBe(true);
 
-    // Three subsequent rounds spaced > freshReadMs (600 ms > 500 ms) must send 0 HTTP GETs.
+    // Three subsequent rounds spaced > freshReadMs (600 ms > 500 ms), each preceded by a live push
+    // that triggers answeredRead() while readAt.size > 64, must send 0 HTTP GETs.
     for (let round = 0; round < 3; round++) {
       await new Promise((r) => setTimeout(r, 600));
+      const before = snapshotsSeen;
+      await writer.publish(identities[0]!, [{ label: "_v", value: `tick-${round}` }]);
+      await waitFor(() => snapshotsSeen > before);
       const results = await Promise.all(identities.map((id) => reader.resolve(id.pubKeyZ32, { background: true })));
+      expect(results[0]?.records[0]?.value).toBe(`tick-${round}`);
       expect(results.every((pkt) => pkt !== null)).toBe(true);
     }
 
