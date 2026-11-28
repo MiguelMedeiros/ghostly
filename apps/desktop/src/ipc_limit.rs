@@ -310,29 +310,49 @@ mod macos {
 
 #[cfg(target_os = "linux")]
 mod linux {
+    use std::ffi::CStr;
+
     use javascriptcore::ValueExt;
     use webkit2gtk::glib::gobject_ffi;
-    use webkit2gtk::glib::prelude::ObjectExt;
+    use webkit2gtk::glib::prelude::{IsA, ObjectExt};
     use webkit2gtk::glib::translate::{IntoGlib, ToGlibPtr};
-    use webkit2gtk::{UserContentManager, UserContentManagerExt, WebViewExt};
+    use webkit2gtk::{glib, UserContentManagerExt, WebViewExt};
 
-    /// Disconnects every `script-message-received` handler on `manager`, including `wry`'s unbounded one.
-    fn disconnect_ipc(manager: &UserContentManager) {
+    /// Disconnects every handler for `signal` on `object` (both detailed and undetailed) and returns how many
+    /// were removed.
+    ///
+    /// Uses `g_signal_handler_find` + `g_signal_handler_disconnect` rather than
+    /// `g_signal_handlers_disconnect_matched`: GLib before 2.74 (Ubuntu 22.04 LTS ships 2.72) rejects
+    /// `G_SIGNAL_MATCH_ID` without `CLOSURE | FUNC | DATA` in `disconnect_matched` and returns 0, leaving `wry`'s
+    /// handler attached so every IPC post runs twice and oversized bodies still reach `wry`.
+    pub(super) fn disconnect_all(object: &impl IsA<glib::Object>, signal: &CStr) -> usize {
         unsafe {
-            let signal_id = gobject_ffi::g_signal_lookup(
-                c"script-message-received".as_ptr(),
-                manager.type_().into_glib(),
-            );
-            let ptr: *mut webkit2gtk::ffi::WebKitUserContentManager = manager.to_glib_none().0;
-            gobject_ffi::g_signal_handlers_disconnect_matched(
-                ptr as *mut gobject_ffi::GObject,
-                gobject_ffi::G_SIGNAL_MATCH_ID,
-                signal_id,
-                0,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            );
+            let signal_id =
+                gobject_ffi::g_signal_lookup(signal.as_ptr(), object.type_().into_glib());
+            if signal_id == 0 {
+                return 0;
+            }
+            let obj: *mut gobject_ffi::GObject = object.as_ref().to_glib_none().0;
+            let mut removed = 0;
+            let mut last_id = 0;
+            loop {
+                let handler_id = gobject_ffi::g_signal_handler_find(
+                    obj,
+                    gobject_ffi::G_SIGNAL_MATCH_ID,
+                    signal_id,
+                    0,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                );
+                if handler_id == 0 || handler_id == last_id {
+                    break;
+                }
+                last_id = handler_id;
+                gobject_ffi::g_signal_handler_disconnect(obj, handler_id);
+                removed += 1;
+            }
+            removed
         }
     }
 
@@ -340,7 +360,7 @@ mod linux {
         let Some(manager) = webview.user_content_manager() else {
             return;
         };
-        disconnect_ipc(&manager);
+        disconnect_all(&manager, c"script-message-received");
         let weak = webview.downgrade();
         manager.connect_script_message_received(Some("ipc"), move |_, msg| {
             let Some(js) = msg.js_value() else {
@@ -586,5 +606,32 @@ mod tests {
         assert_eq!(multibyte.length(), 40);
         assert!(macos::utf8_within_limit(&multibyte, 64).is_none());
         assert_eq!(macos::utf8_within_limit(&multibyte, 80).unwrap().len(), 80);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_disconnect_all_removes_undetailed_and_detailed_signal_handlers() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        use webkit2gtk::glib::prelude::ObjectExt;
+
+        // `notify` is a detailed GObject signal (`G_SIGNAL_DETAILED`), matching `script-message-received` vs
+        // `script-message-received::ipc` without needing `gtk::init` or an X11/Wayland display.
+        let action = webkit2gtk::gio::SimpleAction::new("ipc", None);
+        let hits = Rc::new(Cell::new(0usize));
+
+        let h1 = hits.clone();
+        action.connect_notify_local(None, move |_, _| h1.set(h1.get() + 1));
+        let h2 = hits.clone();
+        action.connect_notify_local(Some("enabled"), move |_, _| h2.set(h2.get() + 1));
+
+        action.set_enabled(false);
+        assert_eq!(hits.get(), 2);
+
+        assert_eq!(linux::disconnect_all(&action, c"notify"), 2);
+        assert_eq!(linux::disconnect_all(&action, c"notify"), 0);
+
+        action.set_enabled(true);
+        assert_eq!(hits.get(), 2);
     }
 }
