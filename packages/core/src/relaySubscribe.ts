@@ -503,7 +503,11 @@ export class RelayPushSubscriber {
     }
   }
 
-  /** Suspends push streams and reconnect probes on `relay` while its circuit breaker is tripped open (`forMs`). */
+  /**
+   * Suspends pending push reconnect probes on `relay` while its HTTP circuit breaker is tripped open (`forMs`).
+   * An already-connected WebSocket or SSE stream stays open so live pushed updates keep arriving even when cold HTTP
+   * requests hit upstream `5xx` errors; if that stream later drops while `blockedFor > 0`, `scheduleReconnect` waits.
+   */
   suspendRelay(relay: string, forMs: number): void {
     if (this.closed) return;
     const normalized = normalizeRelayUrl(relay);
@@ -514,15 +518,20 @@ export class RelayPushSubscriber {
       this.teardownConn(conn, "idle");
       return;
     }
+    if (this.isLiveConnected(conn)) return;
     this.deferWhileBlocked(conn, Math.max(1, forMs));
   }
 
-  /** Resumes push streams on `relay` once its circuit breaker recovers. */
+  /** Resumes push streams or reconciles pending keys on `relay` once its circuit breaker recovers. */
   resumeRelay(relay: string): void {
     if (this.closed || this.watched.size === 0) return;
     const normalized = normalizeRelayUrl(relay);
     if (!normalized || !this.relays.includes(normalized)) return;
     const conn = this.ensureConn(normalized);
+    if (this.isLiveConnected(conn)) {
+      this.flushSync();
+      return;
+    }
     if (conn.ws || conn.sseAbort) return;
     if (conn.reconnectTimer !== null) {
       clearTimeout(conn.reconnectTimer);
@@ -530,6 +539,12 @@ export class RelayPushSubscriber {
     }
     conn.attempt = 0;
     this.openConnection(conn);
+  }
+
+  private isLiveConnected(conn: RelayConn): boolean {
+    if (conn.state !== "connected") return false;
+    if (conn.ws !== null && conn.wsOpened && conn.ws.readyState === 1) return true;
+    return conn.sseAbort !== null;
   }
 
   /** Permanently closes all active WebSocket and SSE streams and cancels all timers. */
@@ -695,13 +710,6 @@ export class RelayPushSubscriber {
     const now = this.now();
     for (const relay of this.relays) {
       const conn = this.ensureConn(relay);
-      const blockedMs = this.blockedFor?.(relay) ?? 0;
-      if (blockedMs > 0) {
-        if (conn.ws || conn.sseAbort || conn.reconnectTimer === null) {
-          this.deferWhileBlocked(conn, blockedMs);
-        }
-        continue;
-      }
       const capState = this.capability.get(relay, now);
       if (capState === "unsupported") {
         this.teardownSocketOnly(conn);
@@ -714,10 +722,16 @@ export class RelayPushSubscriber {
         continue;
       }
 
+      const blockedMs = this.blockedFor?.(relay) ?? 0;
+
       if (conn.sseAbort && conn.state === "connected") {
         const desired = this.desiredKeysFor(conn);
         for (const k of conn.syncedKeys) {
           if (!desired.has(k)) conn.syncedKeys.delete(k);
+        }
+        // Keep a live SSE stream delivering already-synced keys while HTTP is held by the circuit breaker.
+        if (blockedMs > 0) {
+          continue;
         }
         let needsAddedKey = false;
         for (const k of desired) {
@@ -729,6 +743,13 @@ export class RelayPushSubscriber {
         if (needsAddedKey) {
           this.teardownConn(conn, "connecting");
           this.connectSse(conn);
+        }
+        continue;
+      }
+
+      if (blockedMs > 0) {
+        if (conn.ws || conn.sseAbort || conn.reconnectTimer === null) {
+          this.deferWhileBlocked(conn, blockedMs);
         }
         continue;
       }
