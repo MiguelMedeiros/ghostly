@@ -1,6 +1,7 @@
 import "fake-indexeddb/auto";
 import { expect, it, vi } from "vitest";
 import { openDb, STORES, transact } from "../src/shared/idb";
+// covers: wallet.instances.create, proofs.public-profile
 
 // Optional wallet provider descriptors and secondary identity/profile readers must not evaluate on engine load.
 const evaluated = vi.hoisted(() => [] as string[]);
