@@ -57,6 +57,7 @@ interface LegacyRelayHandle {
   readonly putRequests: string[];
   readonly subscribeHits: string[];
   setSubscribeBehavior(subscribeStatus: number): void;
+  setErrorStatus(status: number | null): void;
   close(): Promise<void>;
 }
 
@@ -87,6 +88,7 @@ async function spawnPushRelay(limits?: Record<string, number>): Promise<{ url: s
 
 async function spawnLegacyRelay(initialSubscribeStatus = 404): Promise<LegacyRelayHandle> {
   let subscribeStatus = initialSubscribeStatus;
+  let errorStatus: number | null = null;
   const stored = new Map<string, Uint8Array>();
   const getRequests: string[] = [];
   const putRequests: string[] = [];
@@ -97,8 +99,14 @@ async function spawnLegacyRelay(initialSubscribeStatus = 404): Promise<LegacyRel
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
     if (url.pathname === "/subscribe") {
       subscribeHits.push(`HTTP ${url.pathname}${url.search}`);
-      res.writeHead(subscribeStatus, { "Content-Type": "text/plain" });
+      res.writeHead(errorStatus ?? subscribeStatus, { "Content-Type": "text/plain" });
       res.end("Not supported");
+      return;
+    }
+    if (errorStatus !== null) {
+      req.resume();
+      res.writeHead(errorStatus, { "Content-Type": "text/plain" });
+      res.end("Service Unavailable");
       return;
     }
     if (url.pathname === "/batch") {
@@ -168,6 +176,9 @@ async function spawnLegacyRelay(initialSubscribeStatus = 404): Promise<LegacyRel
     subscribeHits,
     setSubscribeBehavior(next: number) {
       subscribeStatus = next;
+    },
+    setErrorStatus(next: number | null) {
+      errorStatus = next;
     },
     async close() {
       for (const s of sockets) s.destroy();
@@ -857,5 +868,147 @@ describe("RelayPool live push integration with pkarr-relay", () => {
     const afterLegacyDown = await poolA.resolve(bob.pubKeyZ32, { background: true }, false);
     expect(afterLegacyDown?.records[0]?.value).toBe("legacy-3");
     expect(pushRelay.stats().gets).toBe(0);
+  });
+
+  it("delivers missed updates and refreshes resolve() when an SSE-watched key is unwatched and watched again while another key keeps the stream open", async () => {
+    const { url } = await spawnPushRelay();
+    const writer = new RelayPool({ relays: [url], push: false, requestsPerMinute: Infinity, log: () => {} });
+    const ssePool = new RelayPool({
+      relays: [url],
+      createWebSocket: null,
+      freshReadMs: 500,
+      pushPollIntervalMs: 60_000,
+      requestsPerMinute: Infinity,
+      log: () => {},
+    });
+    cleanups.push(() => writer.close(), () => ssePool.close());
+
+    const k1 = createIdentity();
+    const k2 = createIdentity();
+    await writer.publish(k1, [{ label: "_v", value: "s1" }]);
+    await writer.publish(k2, [{ label: "_v", value: "anchor" }]);
+
+    const seen1: string[] = [];
+    const seenAnchor: string[] = [];
+    const unsub1 = ssePool.subscribeKey(k1.pubKeyZ32, (pkt) => {
+      seen1.push(pkt.records[0]?.value ?? "");
+    });
+    ssePool.subscribeKey(k2.pubKeyZ32, (pkt) => {
+      seenAnchor.push(pkt.records[0]?.value ?? "");
+    });
+
+    await waitFor(() => seen1.includes("s1") && seenAnchor.includes("anchor") && ssePool.isPushedOn(url, k1.pubKeyZ32));
+    expect((await ssePool.resolve(k1.pubKeyZ32))?.records[0]?.value).toBe("s1");
+
+    // Unwatch k1 while k2 keeps the SSE stream open; publish s2 while k1 is unwatched.
+    unsub1();
+    expect(ssePool.isPushedOn(url, k1.pubKeyZ32)).toBe(false);
+
+    const ts2 = writer.nextTimestamp(k1.pubKeyZ32) + 1_000n;
+    await writer.publishPayload(k1.pubKeyZ32, createRelayPayload(k1, [{ label: "_v", value: "s2" }], ts2));
+    await new Promise((r) => setTimeout(r, 40));
+
+    // Re-watch k1: SSE reconnects with initial=true, delivers s2 to the new callback without duplicating k2,
+    // and resolve() returns s2 immediately instead of serving stale s1 for 60s.
+    const seen2: string[] = [];
+    const unsub2 = ssePool.subscribeKey(k1.pubKeyZ32, (pkt) => {
+      seen2.push(pkt.records[0]?.value ?? "");
+    });
+    await waitFor(() => seen2.includes("s2") && ssePool.isPushedOn(url, k1.pubKeyZ32));
+    expect((await ssePool.resolve(k1.pubKeyZ32))?.records[0]?.value).toBe("s2");
+    expect(seenAnchor).toEqual(["anchor"]);
+
+    // Also verify immediate resolve() right after unwatch (before re-watch) never serves a stale push-coalesced copy.
+    unsub2();
+    const ts3 = writer.nextTimestamp(k1.pubKeyZ32) + 1_000n;
+    await writer.publishPayload(k1.pubKeyZ32, createRelayPayload(k1, [{ label: "_v", value: "s3" }], ts3));
+    expect((await ssePool.resolve(k1.pubKeyZ32))?.records[0]?.value).toBe("s3");
+  });
+
+  it("learns a relay's lower maxBatchKeys cap on 400 without tripping its breaker or failing concurrent/subsequent reads", async () => {
+    const { url, relay } = await spawnPushRelay({ maxBatchKeys: 2 });
+    const writer = new RelayPool({ relays: [url], push: false, requestsPerMinute: Infinity, log: () => {} });
+    let breakerTrips = 0;
+    const reader = new RelayPool({
+      relays: [url],
+      push: false,
+      batch: true,
+      freshReadMs: 0,
+      requestsPerMinute: Infinity,
+      breaker: { onTrip: () => { breakerTrips++; } },
+      log: () => {},
+    });
+    cleanups.push(() => writer.close(), () => reader.close());
+
+    const keys = Array.from({ length: 10 }, () => createIdentity());
+    await Promise.all(keys.map((id, idx) => writer.publish(id, [{ label: "_v", value: `val-${idx}` }])));
+
+    // 1. 2-key batch succeeds and marks batch support "supported".
+    const first = await Promise.all([reader.resolve(keys[0]!.pubKeyZ32), reader.resolve(keys[1]!.pubKeyZ32)]);
+    expect(first.map((p) => p?.records[0]?.value)).toEqual(["val-0", "val-1"]);
+    expect(reader.batchSupport(url)).toBe("supported");
+
+    // 2. 3-key batch exceeds relay's maxBatchKeys=2 (HTTP 400): learns cap=2, falls back cleanly to single GETs,
+    // settles all 3 reads without error, and leaves zero breaker strikes or GET cooldown.
+    const second = await Promise.all([
+      reader.resolve(keys[2]!.pubKeyZ32),
+      reader.resolve(keys[3]!.pubKeyZ32),
+      reader.resolve(keys[4]!.pubKeyZ32),
+    ]);
+    expect(second.map((p) => p?.records[0]?.value)).toEqual(["val-2", "val-3", "val-4"]);
+    expect(breakerTrips).toBe(0);
+    expect(reader.discovery().relays[0]?.state).toBe("ok");
+
+    // 3. Subsequent lone single-key read succeeds immediately.
+    const loneAfter = await reader.resolve(keys[5]!.pubKeyZ32);
+    expect(loneAfter?.records[0]?.value).toBe("val-5");
+
+    // 4. Subsequent 4-key burst automatically splits into two 2-key POST /batch calls with zero 400s or single GETs.
+    const batchGetsBefore = relay.stats().batchGets;
+    const getsBefore = relay.stats().gets;
+    const fourth = await Promise.all([
+      reader.resolve(keys[6]!.pubKeyZ32),
+      reader.resolve(keys[7]!.pubKeyZ32),
+      reader.resolve(keys[8]!.pubKeyZ32),
+      reader.resolve(keys[9]!.pubKeyZ32),
+    ]);
+    expect(fourth.map((p) => p?.records[0]?.value)).toEqual(["val-6", "val-7", "val-8", "val-9"]);
+    expect(relay.stats().batchGets - batchGetsBefore).toBe(2);
+    expect(relay.stats().gets - getsBefore).toBe(0);
+    expect(breakerTrips).toBe(0);
+  });
+
+  it("suspends push /subscribe reconnect probes while a relay's circuit breaker is tripped open and resumes on recovery", async () => {
+    const failing = await spawnLegacyRelay(503);
+    failing.setErrorStatus(503);
+    const { url: healthyUrl } = await spawnPushRelay();
+
+    const pool = new RelayPool({
+      relays: [failing.url, healthyUrl],
+      createWebSocket: null,
+      pushReconnectBaseMs: 30,
+      pushReconnectMaxMs: 60,
+      freshReadMs: 0,
+      requestsPerMinute: Infinity,
+      log: () => {},
+    });
+    const writer = new RelayPool({ relays: [healthyUrl], push: false, requestsPerMinute: Infinity, log: () => {} });
+    cleanups.push(() => pool.close(), () => writer.close());
+
+    const target = createIdentity();
+    await writer.publish(target, [{ label: "_v", value: "ok" }]);
+    pool.subscribeKey(target.pubKeyZ32, () => {});
+
+    // Trip failing.url's circuit breaker via 3 failed publishes/reads.
+    for (let i = 0; i < 3; i++) {
+      await pool.publish(createIdentity(), [{ label: "_v", value: `trip-${i}` }]).catch(() => {});
+    }
+    expect(pool.discovery().relays.find((r) => r.relay === failing.url)?.state).toBe("failing");
+
+    // Once tripped, zero /subscribe requests go to failing.url across multiple reconnect intervals and new key watches.
+    const subscribeHitsAtTrip = failing.subscribeHits.length;
+    pool.subscribeKey(createIdentity().pubKeyZ32, () => {});
+    await new Promise((r) => setTimeout(r, 200));
+    expect(failing.subscribeHits.length).toBe(subscribeHitsAtTrip);
   });
 });

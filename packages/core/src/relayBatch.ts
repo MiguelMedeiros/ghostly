@@ -99,14 +99,40 @@ export function parseBatchResponse(keys: readonly string[], body: Uint8Array): M
   return results;
 }
 
+/**
+ * Extracts a server-advertised `maxBatchKeys` cap from a `400`/`413` `POST /batch` error body
+ * (for example `{"error":"Batch size must be between 1 and 2"}` or `{"maxBatchKeys":2}`), or `null` when absent.
+ */
+export function parseBatchMaxKeysError(body: Uint8Array | undefined): number | null {
+  if (!body || body.byteLength === 0) return null;
+  try {
+    const parsed: unknown = JSON.parse(utf8Decode(body));
+    if (!isPlainObject(parsed)) return null;
+    if (typeof parsed.maxBatchKeys === "number" && Number.isInteger(parsed.maxBatchKeys) && parsed.maxBatchKeys >= 1) {
+      return parsed.maxBatchKeys;
+    }
+    if (typeof parsed.error === "string") {
+      const match = /between 1 and (\d+)\b/i.exec(parsed.error) ?? /at most (\d+) keys\b/i.exec(parsed.error);
+      if (match) {
+        const cap = Number(match[1]);
+        if (Number.isInteger(cap) && cap >= 1) return cap;
+      }
+    }
+  } catch {
+    // Non-JSON error bodies carry no structured cap.
+  }
+  return null;
+}
+
 interface CapabilityEntry {
   supported: boolean;
+  maxKeys?: number;
   recordedAt: number;
   expiresAt: number;
 }
 
 /**
- * Per-relay batch capability cache with TTL.
+ * Per-relay batch capability cache with TTL and optional learned `maxBatchKeys` cap.
  * Handles backward clock jumps safely by expiring entries recorded after `now`.
  */
 export class BatchCapabilityCache {
@@ -127,9 +153,27 @@ export class BatchCapabilityCache {
     return entry.supported ? "supported" : "unsupported";
   }
 
-  mark(relay: string, supported: boolean, now = Date.now()): void {
+  maxKeys(relay: string, now = Date.now()): number | undefined {
+    const entry = this.entries.get(relay);
+    if (!entry) return undefined;
+    if (now >= entry.expiresAt || now < entry.recordedAt) {
+      this.entries.delete(relay);
+      return undefined;
+    }
+    return entry.supported ? entry.maxKeys : undefined;
+  }
+
+  mark(relay: string, supported: boolean, now = Date.now(), maxKeys?: number): void {
     if (this.ttlMs === 0) return;
-    this.entries.set(relay, { supported, recordedAt: now, expiresAt: now + this.ttlMs });
+    const prev = this.entries.get(relay);
+    const prevValid = !!prev && now >= prev.recordedAt && now < prev.expiresAt;
+    const keptMax = supported ? (maxKeys ?? (prevValid ? prev.maxKeys : undefined)) : undefined;
+    this.entries.set(relay, {
+      supported,
+      ...(keptMax !== undefined ? { maxKeys: keptMax } : {}),
+      recordedAt: now,
+      expiresAt: now + this.ttlMs,
+    });
   }
 
   clear(): void {
