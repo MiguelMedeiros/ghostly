@@ -29,7 +29,7 @@ export const BUILT_IN_LIGHTNING_IDS: readonly string[] = [
 ];
 
 export const BUILT_IN_ONCHAIN_IDS: readonly string[] = [
-  "bitcoind-rpc",
+  "bitcoind",
   "bdk",
 ];
 

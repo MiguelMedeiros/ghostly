@@ -16,7 +16,7 @@ export function loadProviderRegistry(): Promise<ProviderRegistry> {
   return loading ??= import("./providerRegistry").then((m) => {
     registry = m.defaultRegistry();
     return registry;
-  }, (error: unknown) => {
+  }).catch((error: unknown) => {
     loading = undefined;
     throw error;
   });

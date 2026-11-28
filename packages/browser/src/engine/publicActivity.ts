@@ -5,7 +5,7 @@ import type { PublicGraphView, PublicPostImageView, PublicPostsView } from "../s
 import { profileFetch, type ProfileSubject } from "./publicProfiles";
 
 /** Built-in providers whose identities have posts and follows (`ACTIVITY_READERS` keys). */
-const ACTIVITY_PROVIDERS: ReadonlySet<string> = new Set(["nostr", "pubky", "atproto"]);
+export const ACTIVITY_PROVIDERS: ReadonlySet<string> = new Set(["nostr", "pubky", "atproto"]);
 
 /** What the engine gives the posts-and-follows cache. */
 export interface PublicActivityHost {

@@ -1403,7 +1403,14 @@ export class GhostlyNode implements EngineImplementation {
     return this.registry;
   }
   async loadWalletProviders(): Promise<void> {
+    const hadRegistry = !!this.registry;
     await this.ensureProviders();
+    if (!hadRegistry && this.walletsStarted) {
+      for (const network of WALLET_NETWORKS) {
+        void this.lightnings[network].ensureReady().catch(() => {});
+        void this.bitcoins[network].ensureReady().catch(() => {});
+      }
+    }
     await this.refreshWallet();
   }
   /** A plugin registered or left after start: the pickers show the new list. */
@@ -2834,7 +2841,9 @@ export class GhostlyNode implements EngineImplementation {
     if (migrated.moved.length || migrated.unreadable.length) console.info("[wallet] wallets moved to their network's key:", migrated.moved.map((m) => m.key).join(", ") || "none", migrated.unreadable.length ? `; left as they were: ${migrated.unreadable.join(", ")}` : "");
     this.walletsOpening = true;
     try {
-      if (!this.options.providers && await hasSavedCustomProviders()) await this.ensureProviders();
+      if (!this.options.providers && await hasSavedCustomProviders()) {
+        await this.ensureProviders().catch((error: unknown) => console.warn("[wallet] wallet providers did not load:", error));
+      }
       for (const network of WALLET_NETWORKS) {
         await this.arkWallets[network].start();
         await this.barkWallets[network].start();

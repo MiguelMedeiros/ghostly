@@ -4,6 +4,7 @@ import { applyUpdate, buildGone, onBuildGone, prepareUpdate } from "./pwa/servic
 import { RELEASES_URL } from "../../ui/src/lib/settings";
 import { builtInAppOption } from "../../ui/src/lib/apps/builtIns";
 import { popupWindow } from "@ghostly/browser/proofs/oidc/popup";
+import { atprotoPopupWindow } from "@ghostly/browser/proofs/atproto/popup";
 import { DHT_POLL_INTERVALS, GhostlyHttpError, RelayTransport, viewerTag } from "@ghostly/core";
 import type { NodeOptions } from "@ghostly/browser/engine/node";
 import { defaultWalletsAllowed } from "@ghostly/browser/platform/walletSetupSwitch";
@@ -199,7 +200,7 @@ export const webHost = createInPageHost({
   // A popup on this origin; the provider returns to /oidc-callback.html.
   oidc: { platform: "web", open: async () => popupWindow() },
   // The same popup and callback page, for an AT Protocol server (Bluesky or another PDS).
-  atproto: { platform: "web", open: async () => (await import("@ghostly/browser/proofs/atproto/popup")).atprotoPopupWindow() },
+  atproto: { platform: "web", open: async () => atprotoPopupWindow() },
   openService: async (peerPubKeyZ32, serviceId, tag, relayOnly) => {
     if (relayOnly) throw new Error(RELAY_ONLY_REFUSED);
     const node = peer?.node;
