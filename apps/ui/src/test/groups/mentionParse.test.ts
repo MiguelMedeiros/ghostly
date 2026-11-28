@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { carryMentions, validMentions } from "@ghostly/core";
+import { carryMentions, MENTION_EVERYONE, validMentions } from "@ghostly/core";
 import { parseMessage, plainText } from "../../lib/parse";
 import {
   composeMentions, filterCandidates, insertMention, markMentions, mentionLabel, mentionQueryAt, mentionViews, moveChosen, PICKER_ROWS,
@@ -55,6 +55,30 @@ describe("which members fit", () => {
   it("shows at most a few rows", () => {
     const many = Array.from({ length: 20 }, (_, i) => ({ key: K(String(i)), name: `M${i}`, tag: "" }));
     expect(filterCandidates(many, "m")).toHaveLength(PICKER_ROWS);
+  });
+  // A mesh group takes up to 32 members: past the cap, @everyone (offered last) must not be the row that is cut.
+  it("keeps @everyone on a bare @ in a group of any size, last and within the cap", () => {
+    const everyone = { key: MENTION_EVERYONE, name: "everyone", tag: "Notify everyone" };
+    const others = (n: number) => Array.from({ length: n }, (_, i) => ({ key: K(`m${i}`), name: `Member ${i}`, tag: "" }));
+    for (const n of [2, 7, 8, 9, 32]) {
+      const shown = filterCandidates([...others(n), everyone], "");
+      expect(shown).toHaveLength(Math.min(n + 1, PICKER_ROWS));
+      // Last, so the first row (what Enter picks) is a member, and the members kept are the first ones, in order.
+      expect(shown[shown.length - 1]).toBe(everyone);
+      expect(shown.slice(0, -1)).toEqual(others(n).slice(0, Math.min(n, PICKER_ROWS - 1)));
+    }
+    // Without @everyone offered, the cap shows members only.
+    expect(filterCandidates(others(32), "")).toEqual(others(32).slice(0, PICKER_ROWS));
+  });
+  it("keeps @everyone among many members whose name fits too, and only when it fits", () => {
+    const everyone = { key: MENTION_EVERYONE, name: "everyone", tag: "Notify everyone" };
+    const eves = Array.from({ length: 12 }, (_, i) => ({ key: K(`e${i}`), name: `Eve ${i}`, tag: "" }));
+    expect(filterCandidates([...eves, everyone], "e")).toEqual([...eves.slice(0, PICKER_ROWS - 1), everyone]);
+    expect(filterCandidates([...eves, everyone], "ev")).toEqual([...eves.slice(0, PICKER_ROWS - 1), everyone]);
+    // A few members: as before, everyone after the members that fit.
+    expect(filterCandidates([...eves.slice(0, 2), everyone], "e")).toEqual([...eves.slice(0, 2), everyone]);
+    expect(filterCandidates([...eves, everyone], "eve 1").map(c => c.name)).toEqual(["Eve 1", "Eve 10", "Eve 11"]);
+    expect(filterCandidates([...eves, everyone], "x")).toEqual([]);
   });
 });
 

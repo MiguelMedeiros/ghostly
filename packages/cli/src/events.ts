@@ -798,8 +798,9 @@ export class EventHub {
         if (quiet || was === shape) continue;
         const first = was === undefined && !noted;
         // A proof can come back to a status it had (a record removed and restored, a re-share after a withdraw): each
-        // change is a new fact, so its id carries the time and the sequence, as a typing change does.
-        const id = first ? `identity.received:${key}:${shape}` : `identity.status:${key}:${shape}:${this.now()}:${this.seq + 1}`;
+        // change is a new fact, so its id carries the time and the sequence, as a typing change does. A first one carries
+        // when the chat was joined: the same invite joined again is the same chat id, and its proof the same proof id.
+        const id = first ? `identity.received:${key}:${shape}:${link.createdAt}` : `identity.status:${key}:${shape}:${this.now()}:${this.seq + 1}`;
         this.emit(first ? "identity.received" : "identity.status", id, { chat: link.id, identity: json });
       }
       // A newer proof of the same identity replaces the older one, which leaves the chat's list: the engine's timeline
@@ -1018,10 +1019,11 @@ export class EventHub {
 
   /**
    * A chat's notes of the proofs it received (`said`, `identity:<proof>`) as its list now is (`ids`): each proof in it,
-   * and of those that left it, the last `IDENTITY_MAX_RECEIVED` to leave (with when they left), as many as the hub
-   * keeps of them within a run (`received`'s `gone`). One of those shared again after a restart is a change of status,
-   * as within a run; one that left before them is told as a first share, as within a run. However many proofs a contact
-   * shares, the notes stay bounded. One write for the whole change.
+   * and of those that left it, the last `IDENTITY_MAX_RECEIVED` to leave (with when they left; with them, any that left
+   * in the same moment as the last of those), at least as many as the hub keeps of them within a run (`received`'s
+   * `gone`). One of those shared again after a restart is a change of status, as within a run; one that left before
+   * them is told as a first share, as within a run. However many proofs a contact shares, the notes stay bounded. One
+   * write for the whole change.
    */
   private noteProofs(chat: string, ids: readonly string[]): void {
     const key = `said:${chat}`, notes = this.seen.get(key);
@@ -1036,9 +1038,12 @@ export class EventHub {
       if (Number.isNaN(since)) changes.push([what, LEFT + at.toString(36)]);
       left.push([what, Number.isNaN(since) ? at : since]);
     }
-    // The oldest to leave goes first.
-    left.sort((a, b) => a[1] - b[1]);
-    for (const [what] of left.slice(0, Math.max(0, left.length - IDENTITY_MAX_RECEIVED))) changes.push([what, null]);
+    // The oldest to leave goes first. Those that left in the same moment as the 16th to leave stay with it (at most a
+    // list, 16, leave in one state): the hub's `gone` keeps one of them by the engine's order, which the notes do not
+    // know, and a restart must not tell the one it kept as a first share.
+    left.sort((a, b) => b[1] - a[1]);
+    const cut = left[IDENTITY_MAX_RECEIVED - 1]?.[1] ?? -Infinity;
+    for (const [what, since] of left) if (since < cut) changes.push([what, null]);
     if (!changes.length) return;
     for (const [what, note] of changes) {
       if (note === null) known.delete(what); else known.set(what, note);

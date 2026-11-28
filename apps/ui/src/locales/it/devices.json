@@ -292,8 +292,7 @@
     "home": {
       "bark": "Un’uscita o un invio ancora aperti lì non si possono completare qui.",
       "fedimint": "Qui viene recuperato dalla sua federazione; questo recupero non è ancora collaudato.",
-      "line": "{{wallet}} vive su {{device}}. Dopo la rimozione si apre qui.",
-      "usdt": "Gli invii restano disattivati qui finché non confermi la sua ultima transazione sulla blockchain."
+      "line": "{{wallet}} vive su {{device}}. Dopo la rimozione si apre qui."
     },
     "later": "{{size}} di file grandi sono ancora solo su {{device}}.",
     "laterNext": "Arrivano quando entrambi i dispositivi sono accesi. Se lo rimuovi prima, vanno persi.",
@@ -397,8 +396,7 @@
       "home": {
         "bark": "Un’uscita o un invio ancora aperti qui non si possono completare senza di esso.",
         "fedimint": "Gli altri tuoi dispositivi lo recuperano dalla sua federazione; questo recupero non è ancora collaudato.",
-        "line": "{{wallet}} vive su questo dispositivo. Ciò che conserva qui non è sugli altri tuoi dispositivi.",
-        "usdt": "Gli altri tuoi dispositivi non possono inviare da esso finché non confermi la sua ultima transazione sulla blockchain."
+        "line": "{{wallet}} vive su questo dispositivo. Ciò che conserva qui non è sugli altri tuoi dispositivi."
       },
       "removing": "Rimozione…",
       "title": "Rimuovere {{name}} da questo dispositivo?"
@@ -424,6 +422,7 @@
   },
   "takeover": {
     "checking": "Verifica del dispositivo attivo · circa 30 secondi",
+    "closed": "Qualcos’altro ha chiuso il tuo insieme di dispositivi.",
     "confirm": "Scrivi {{device}} per confermare",
     "fail": {
       "changed": "La password di blocco è cambiata dopo che questo dispositivo ha avuto il profilo",

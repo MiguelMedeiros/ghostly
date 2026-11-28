@@ -16,6 +16,9 @@ import { listParts, listText } from "../../lib/listText";
 /** How long a pointer rests on a chip before its names show; a touch held this long shows them instead of a toggle. */
 const WHO_DELAY = 300, WHO_PRESS = 450;
 
+/** What a reaction carries: the + panel offers only these (a kiss with a skin tone is past its 32 bytes). */
+const isReaction = (emoji: string) => reactionEmoji(emoji) !== null;
+
 /**
  * The chips under a bubble. A click on mine takes it back; on another's emoji, reacts with the same. The names show
  * on hover, on focus, or on a long press (whose click is then not a toggle). Mine is marked by the accent's edge and
@@ -182,7 +185,7 @@ function OpenReactionBar({ open, onClose, anchorRef, current, onReact, align, on
     <Menu open={open && more} onClose={onClose} anchorRef={anchorRef} testId="reaction-picker" align={align} prefer="up" portal within="[data-message-list]" label={t("chat.reactions.more")}>
       <div className="expression-panel reaction-picker" style={{ width: "min(20rem, calc(100vw - 1rem))", height: 360, border: 0, boxShadow: "none" }}>
         {/* Its search field only where the caret costs nothing: on a touch screen the keyboard would hide the emoji. */}
-        <EmojiTab onPick={choose} autoFocus={!touchOnly()} />
+        <EmojiTab onPick={choose} autoFocus={!touchOnly()} fits={isReaction} />
       </div>
     </Menu>
   </>;

@@ -270,6 +270,8 @@ export class CompanionManager {
   private readonly syncWaiters = new Set<() => void>();
   private readonly unsubscribes: (() => void)[] = [];
   private contactShapes = new Map<string, string>();
+  /** Each chat view's shape as `captureStateDeltas` last walked it. */
+  private readonly linkShapes = new WeakMap<LinkView, string>();
   private groupShapes = new Map<string, string>();
   private groupPinShapes = new Map<string, string>();
   private chatPinShapes = new Map<string, string>();
@@ -2103,12 +2105,17 @@ export class CompanionManager {
   private captureStateDeltas(state: EngineState, persistEach: boolean): boolean {
     let changed = false;
     for (const link of state.links) {
+      // The engine keeps an unchanged chat's view: the same object, still held as its shape here, walks to no change
+      // (dropped, it is left; not dropped, its shape is the same), so it is not walked on every state.
+      const seen = this.linkShapes.get(link);
+      if (seen !== undefined && seen === this.contactShapes.get(link.id)) continue;
       const itemId = safeItemId(`contact:${link.id}`);
       const chatScope = `chat:${link.id}`;
       const wasDropped =
         Boolean(isCompanionScope(chatScope) && this.engine?.isScopeDropped(chatScope)) ||
         Boolean(this.engine?.hasTombstone("contacts", itemId));
       const shape = this.contactShapeOf(link);
+      this.linkShapes.set(link, shape);
       const prev = this.contactShapes.get(link.id);
       if (wasDropped && prev !== undefined) continue;
       if (isCompanionScope(chatScope)) this.engine?.undropScope(chatScope);

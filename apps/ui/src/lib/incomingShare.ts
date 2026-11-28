@@ -1,6 +1,11 @@
 import { useSyncExternalStore } from "react";
 import { LINK_STOP_CHARS } from "@ghostly/core";
-import { linkEnd } from "./parse/links";
+import { DETECTORS } from "./parse/detectors";
+import { tokenizeInline } from "./parse/inline";
+import { prettyJson } from "./parse/json";
+import { link, linkEnd } from "./parse/links";
+import { mdLink } from "./parse/mdlink";
+import type { Segment } from "./parse/types";
 
 /*
  * Something another app shared into Ghostly (the installed web app is a share target): text, a link, images,
@@ -227,19 +232,182 @@ const LINK_AFTER = new RegExp(`[\\s${LINK_STOP_CHARS}]`);
  * link after them as one of its own only where the run of them opens after `LINK_BEFORE` or the text's start.
  */
 const LINK_MARKS = /[*_~|<]/;
+/** Where a bubble's link run ends (lib/parse/links.ts), and how far back a link that runs on to `at` is looked for. */
+const LINK_RUN_END = new RegExp(`[\\s${LINK_STOP_CHARS}]`);
+const LINK_LEAD = /https?:\/\//iy;
+const MAX_LINK_RUN = 4096;
+/** What may follow an opening code fence as a language name (lib/parse/blocks.ts), and how far fence scanning reads. */
+const FENCE_LANG = /^[A-Za-z][\w+#.-]{0,19}$/;
+const MAX_FENCE_SCAN = 65_536;
 
-/** Whether what stands right before `at` lets the link there be one of its own (at most 4 markers looked past). */
-function opensLink(text: string, at: number): boolean {
-  let before = at - 1;
-  while (before >= 0 && at - before <= 4 && LINK_MARKS.test(text[before]!)) before -= 1;
-  return before < 0 || LINK_BEFORE.test(text[before]!);
+/**
+ * Where the prose `at` sits in starts: the end of the fenced code block (` ``` `, lib/parse/blocks.ts) before it, or
+ * the text's start; `null` where `at` sits inside one, where the bubble draws no links. Read once per share when
+ * needed, up to `MAX_FENCE_SCAN` (four times a message's cap): past a fence beyond that, the url goes in once more.
+ */
+function fencedCodeAt(text: string): (at: number) => number | null {
+  let firstFence: number | undefined;
+  let ranges: [number, number][] | undefined;
+  return (at: number): number | null => {
+    firstFence ??= text.indexOf("```");
+    if (firstFence < 0 || firstFence > at) return 0;
+    if (at >= MAX_FENCE_SCAN) return null;
+    if (!ranges) {
+      ranges = [];
+      const fence = /(^|\n)```/g;
+      let cursor = 0;
+      for (let found = fence.exec(text); found; found = fence.exec(text)) {
+        const open = found.index + found[1]!.length;
+        if (open >= MAX_FENCE_SCAN) break;
+        if (open < cursor) continue;
+        const lineEnd = text.indexOf("\n", open);
+        if (lineEnd < 0) break;
+        const info = text.slice(open + 3, lineEnd).trim();
+        const start = FENCE_LANG.test(info) || !info ? lineEnd + 1 : open + 3;
+        const close = text.indexOf("```", start);
+        if (close < 0) break;
+        if (close < lineEnd) { fence.lastIndex = lineEnd; continue; }
+        let code = text.slice(start, close);
+        if (code.endsWith("\n")) code = code.slice(0, -1);
+        if (!code.trim()) { fence.lastIndex = close; continue; }
+        ranges.push([open, close + 3]);
+        fence.lastIndex = close + 3;
+        cursor = close + 3;
+        if (text[cursor] === "\n") cursor += 1;
+      }
+    }
+    let prose = 0;
+    for (const [from, to] of ranges) {
+      if (at >= from && at < to) return null;
+      if (to <= at) prose = to;
+    }
+    return prose;
+  };
 }
 
 /**
- * Whether `text` carries `url` as a link of its own: after the text's start, a space, an opening bracket or quote, a
- * chat's marker or the CJK or Arabic punctuation a link stops at ("链接：https://a.example/p"), and ending where a bubble's link would
- * (`linkEnd`: "https://a.example/p.", "(https://a.example/p)" or "https://a.example/p。見て" carry it).
+ * Whether what stands right before `at` lets the link there be one of its own (at most 4 markers looked past), and
+ * nothing earlier on `at`'s line swallows it: an earlier link in the same run ("https://r.example/»https://a.example/p"),
+ * a code span ("Run `curl https://a.example/p`") or another markdown link's label ("[See https://a.example/p](…)").
+ * Where any of those starts on `at`'s line, the bubble's parser says whether `at` stays plain text (`apartFromLink`).
+ */
+function opensLink(text: string, at: number, own: string, address: (link: string) => string): boolean {
+  let before = at - 1;
+  while (before >= 0 && at - before <= 4 && LINK_MARKS.test(text[before]!)) before -= 1;
+  if (before >= 0 && !LINK_BEFORE.test(text[before]!)) return false;
+  let inRun = true;
+  for (let start = before; start >= 0; start -= 1) {
+    const ch = text[start]!;
+    if (ch === "\n") return true;
+    if (at - start > MAX_LINK_RUN) {
+      if (inRun || start >= MAX_FENCE_SCAN) return false;
+      const backtick = text.lastIndexOf("`", start);
+      return backtick < 0 || backtick < text.lastIndexOf("\n", start);
+    }
+    if (ch === "`" || ch === "[") return apartFromLink(text, at, own, address);
+    if (inRun) {
+      if (LINK_RUN_END.test(ch)) inRun = false;
+      else {
+        LINK_LEAD.lastIndex = start;
+        if (LINK_LEAD.test(text)) return apartFromLink(text, at, own, address);
+      }
+    }
+  }
+  return true;
+}
+
+/** Marks `at` while the parser reads its line: a character no link, code span or markdown link stops at. */
+const LINK_AT = "";
+
+/**
+ * Whether the bubble's parser leaves `at` as a link to `own`, not inside an earlier link, code span or another
+ * markdown link's label: a markdown link ("[docs](https://r.example/)(https://a.example/p)") or a code span
+ * ("`https://r.example/`(…)") ends the link before it, while "[See https://a.example/p](https://r.example/)" links to
+ * r.example. Only links and markdown links are looked for, over `at`'s line; a line running past `MAX_LINK_RUN` either
+ * side of it, or a text holding `LINK_AT`, is taken as a link running on, so the url goes in once more.
+ */
+function apartFromLink(text: string, at: number, own: string, address: (link: string) => string): boolean {
+  const head = text.slice(Math.max(0, at - MAX_LINK_RUN), at);
+  const tail = text.slice(at, at + MAX_LINK_RUN);
+  const headStart = head.lastIndexOf("\n");
+  const tailEnd = tail.indexOf("\n");
+  if ((headStart < 0 && at > MAX_LINK_RUN) || (tailEnd < 0 && at + MAX_LINK_RUN < text.length)) return false;
+  if (head.includes(LINK_AT) || tail.includes(LINK_AT)) return false;
+  const lineHead = head.slice(headStart + 1);
+  const lineTail = tailEnd < 0 ? tail : tail.slice(0, tailEnd);
+  // When `at` opens a markdown link's `(url)`, mark its `[label]` instead so `mdLink` still matches `[…](https://…)`.
+  const bracket = lineHead.endsWith("](") ? lineHead.lastIndexOf("[", lineHead.length - 3) : -1;
+  const label = bracket >= 0 ? lineHead.slice(bracket + 1, -2) : "";
+  const inTarget = bracket >= 0 && label.length < 200 && !label.includes("]") && label.trim().length > 0;
+  const line = inTarget ? `${lineHead.slice(0, -2)}${LINK_AT}](${lineTail}` : `${lineHead}${LINK_AT}${lineTail}`;
+  const holder = (segments: Segment[]): Segment | undefined => {
+    for (const segment of segments) {
+      const found = segment.type === "span" ? holder(segment.children) : segment.text.includes(LINK_AT) ? segment : undefined;
+      if (found) return found;
+    }
+    return undefined;
+  };
+  const found = holder(tokenizeInline(line, [mdLink, link]));
+  if (inTarget && found?.type === "atom" && found.kind === "md-link") {
+    return address((found.data as { url: string }).url) === own;
+  }
+  return found?.type === "text";
+}
+
+/** What ends a word, where a line too long to read whole is cut (`drawnAt`). */
+const WORD_END = /\s/;
+
+/**
+ * Whether the bubble draws a link to `own` (as `address` reads it), or a markdown link to `whole` (its target is the
+ * url as written, with the last character a bare link leaves off), on the line around `at`: the bubble's own inline
+ * parser (`tokenizeInline` with its detectors) reads that line, so a link it draws after a direction mark, a colon or
+ * any other character counts, while one inside a code span, another address, another markdown link's label or a long
+ * word it draws as a block does not. The line is read from `prose` on where a fenced code block closes on it; fenced
+ * code and JSON are left to the caller. A line is read whole up to `MAX_LINK_RUN` before `at` and `reach` after it;
+ * a longer one is cut at a space, and only where nothing before the cut (or, cut after `at`, nothing in what is read)
+ * opens a code span or a markdown link that could run across it. Otherwise the url goes in once more. `read` keeps
+ * what each stretch read, so a line is parsed once.
+ */
+function drawnAt(text: string, at: number, prose: number, reach: number, own: string, whole: string, address: (link: string) => string, read: Map<string, boolean>): boolean {
+  const opens = (from: number, to: number) => text.slice(from, to).search(/[`[]/) >= 0;
+  const headFrom = Math.max(0, prose, at - MAX_LINK_RUN - 1);
+  const headBreak = text.slice(headFrom, at).lastIndexOf("\n");
+  let from = headBreak >= 0 ? headFrom + headBreak + 1 : headFrom;
+  if (headBreak < 0 && headFrom > prose) {
+    if (at >= MAX_FENCE_SCAN) return false;
+    let cut = at - MAX_LINK_RUN;
+    while (cut < at && !WORD_END.test(text[cut]!)) cut += 1;
+    if (cut >= at || opens(Math.max(prose, text.lastIndexOf("\n", cut) + 1), cut)) return false;
+    from = cut + 1;
+  }
+  const tailBreak = text.slice(at, at + reach + 1).indexOf("\n");
+  let to = tailBreak >= 0 ? at + tailBreak : Math.min(text.length, at + reach + 1);
+  if (tailBreak < 0 && to < text.length) {
+    let cut = at + reach;
+    while (cut > at && !WORD_END.test(text[cut]!)) cut -= 1;
+    if (cut <= at || opens(from, cut)) return false;
+    to = cut;
+  }
+  const key = `${from}:${to}`;
+  let drawn = read.get(key);
+  if (drawn === undefined) {
+    const target = (segment: Extract<Segment, { type: "atom" }>) => address((segment.data as { url: string }).url);
+    const walk = (segments: Segment[]): boolean => segments.some((segment) => segment.type === "span" ? walk(segment.children)
+      : segment.type === "atom" && ((segment.kind === "link" && target(segment) === own)
+        || (segment.kind === "md-link" && target(segment) === whole)));
+    drawn = walk(tokenizeInline(text.slice(from, to), DETECTORS));
+    read.set(key, drawn);
+  }
+  return drawn;
+}
+
+/**
+ * Whether `text` carries `url` as a link of its own. A web address: where the bubble draws a link to it from the
+ * text (`drawnAt`, the bubble's own parser), whatever stands before it ("رابط: ⁦https://a.example/p⁩", "Link:https://…")
+ * and with what a sentence puts after it ("https://a.example/p.", "(https://a.example/p)", "https://a.example/p。見て").
  * A longer address that starts with it ("https://a.example/p2") or holds it ("…?u=https://a.example/p") does not.
+ * Anything else: after the text's start, a space, an opening bracket or quote, a chat's marker or the CJK or Arabic
+ * punctuation a link stops at, and ending at a space or that punctuation.
  * Any website can post a share, of megabytes: only the first `MAX_LINK_LOOKS` places it turns up are read, each up to
  * `MAX_LINK_TAIL` characters past it (a word longer than that is not taken for it), so the text is never read once per
  * place. Past those, the link goes in once more, which says nothing wrong.
@@ -248,8 +416,11 @@ function opensLink(text: string, at: number): boolean {
  * The same address spelled another way is found too, among the text's first `MAX_LINK_LOOKS` web links: a page's
  * share puts its link in `url` as the browser writes it ("https://a.example/B%C3%BCcher", "https://xn--bcher-kva.example")
  * and in `text` as typed ("https://a.example/Bücher", "https://bücher.example").
+ * A text that is JSON the bubble draws whole as one pretty-printed code block (`prettyJson`, lib/parse/blocks.ts)
+ * carries no link at all, whatever it holds.
  */
 function carriesLink(text: string, url: string): boolean {
+  if (prettyJson(text) !== null) return false;
   const web = webAddress(url) !== null;
   const stem = web ? url.replace(/^(https?:\/\/[^/?#]+)\/$/i, "$1") : url;
   // Looked for as a plain string, never a RegExp of the link: a link has any length, and a RegExp's source does not.
@@ -257,8 +428,15 @@ function carriesLink(text: string, url: string): boolean {
   const sought = web ? foldCase(stem) : stem;
   const address = (link: string) => webAddress(link) ?? link;
   const own = address(linkEnd(url));
+  // A markdown link's target keeps what a bare link leaves off its end ("…/Washington,_D.C.", "…/Yahoo!").
+  const whole = address(url);
+  const proseAt = fencedCodeAt(text);
+  const read = new Map<string, boolean>();
   const carriedAt = (at: number, longest: number): boolean => {
-    if (!opensLink(text, at)) return false;
+    const prose = proseAt(at);
+    if (prose === null) return false;
+    if (web) return drawnAt(text, at, prose, longest + MAX_LINK_TAIL + MAX_LINK_RUN, own, whole, address, read);
+    if (!opensLink(text, at, own, address)) return false;
     const word = new RegExp(`[^\\s${LINK_STOP_CHARS}]{0,${longest + MAX_LINK_TAIL}}`, "y");
     word.lastIndex = at;
     const link = word.exec(text)![0];
@@ -292,10 +470,13 @@ function foldCase(text: string): string {
   return folded.replace(/ς/g, "σ");
 }
 
-/** A web address as the browser reads it ("HTTPS://X.EXAMPLE" is "https://x.example/"), or nothing when it is none. */
+/**
+ * A web address as the browser reads it ("HTTPS://X.EXAMPLE" is "https://x.example/"), or nothing when it is none.
+ * Its escapes in capitals: the browser keeps "%c3%a9" as written, yet it is the same "é" as "%C3%A9".
+ */
 function webAddress(link: string): string | null {
   if (!/^https?:\/\//i.test(link)) return null;
-  try { return new URL(link).href; } catch { return null; }
+  try { return new URL(link).href.replace(/%[0-9a-f]{2}/gi, (escape) => escape.toUpperCase()); } catch { return null; }
 }
 
 /**
