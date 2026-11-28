@@ -26,6 +26,11 @@ export const PKARR_FUTURE_SKEW_MS = 10 * 60_000
 /** Minimum byte charge per HTTP request or WS frame in the per-IP byte bucket so tiny-frame floods cannot bypass it. */
 const FRAME_COST_BYTES = 64
 const TIMER_MAX_MS = 2 ** 31 - 1
+/**
+ * Outbound bytes a subscriber may have buffered before its initial snapshot waits for the client to read (capped at
+ * half of `wsQueuedBytes`, so live updates written meanwhile stay under the slow-consumer limit).
+ */
+const SNAPSHOT_HIGH_WATER_BYTES = 64 * 1024
 
 export const DEFAULT_LIMITS = Object.freeze({
   /** Maximum keys allowed in a single Batch GET or Batch PUT request. */
@@ -62,7 +67,7 @@ export const DEFAULT_LIMITS = Object.freeze({
   pingMs: 30_000,
   /** Maximum incoming WebSocket frame payload size (bytes). */
   wsMaxPayloadBytes: 32 * 1024,
-  /** Maximum buffered outbound bytes per push subscriber before dropping as slow consumer. */
+  /** Maximum buffered outbound bytes per push subscriber before dropping as slow consumer (cached snapshots wait for the client instead). */
   wsQueuedBytes: 256 * 1024,
   /** Per-request timeout when talking to an upstream Pkarr relay (ms). */
   upstreamTimeoutMs: 5_000,
@@ -794,14 +799,22 @@ export function startRelay ({
     return { status: cmp, seq: verified.seq }
   }
 
+  function updateFrames (key, seq, payload) {
+    const packetB64 = payload.toString('base64')
+    const seqStr = seq.toString()
+    return {
+      wsFrame: JSON.stringify({ op: 'update', key, seq: seqStr, packet: packetB64 }),
+      sseFrame: `event: update\nid: ${seqStr}\ndata: ${JSON.stringify({ key, seq: seqStr, packet: packetB64 })}\n\n`,
+    }
+  }
+
   function fanoutUpdate (key, seq, payload) {
     const subs = keySubscribers.get(key)
     if (!subs || subs.size === 0) return
-    const packetB64 = payload.toString('base64')
-    const seqStr = seq.toString()
-    const wsFrame = JSON.stringify({ op: 'update', key, seq: seqStr, packet: packetB64 })
-    const sseFrame = `event: update\nid: ${seqStr}\ndata: ${JSON.stringify({ key, seq: seqStr, packet: packetB64 })}\n\n`
+    const { wsFrame, sseFrame } = updateFrames(key, seq, payload)
     for (const sub of [...subs]) {
+      // This frame carries the newest record, so a snapshot frame still queued for the key would only repeat it.
+      sub.snapshot?.pending.delete(key)
       sub.sendUpdate(wsFrame, sseFrame)
       statsCounters.pushEventsSent++
     }
@@ -971,6 +984,7 @@ export function startRelay ({
 
   function unregisterSubscriber (sub) {
     if (!subscribers.delete(sub)) return
+    stopSnapshot(sub)
     const prevConns = connectionsByIp.get(sub.ip) ?? 0
     if (prevConns <= 1) connectionsByIp.delete(sub.ip)
     else connectionsByIp.set(sub.ip, prevConns - 1)
@@ -1029,6 +1043,7 @@ export function startRelay ({
       if (typeof k !== 'string') continue
       if (sub.keys.delete(k)) {
         removed.push(k)
+        sub.snapshot?.pending.delete(k)
         const set = keySubscribers.get(k)
         if (set) {
           set.delete(sub)
@@ -1044,18 +1059,70 @@ export function startRelay ({
     return { ok: true, removed }
   }
 
+  /**
+   * Sends the cached records of newly subscribed keys with backpressure. All of them at once (up to
+   * maxKeysPerConnection frames of about 1.6 KB) would overrun `wsQueuedBytes` before the client read a byte, and
+   * the live slow-consumer check would drop it on every reconnect. Frames go out while the connection's outbound
+   * buffer is under the snapshot high-water mark; then the loop waits until the client has read what it was sent.
+   * Each record is read from the cache when its frame is written, and a live update for a queued key takes the key out
+   * of the queue (fanoutUpdate), so no snapshot frame follows a newer update for its key and no key is sent twice.
+   * A snapshot that waits a whole ping interval with nothing read drops the subscriber (snapshotStalled).
+   */
   function sendCachedSnapshot (sub, keys) {
-    const now = monotonicNow()
-    for (const key of keys) {
-      const hit = cache.get(key, now)
-      if (!hit) continue
-      const packetB64 = hit.payload.toString('base64')
-      const seqStr = hit.seq.toString()
-      const wsFrame = JSON.stringify({ op: 'update', key, seq: seqStr, packet: packetB64 })
-      const sseFrame = `event: update\nid: ${seqStr}\ndata: ${JSON.stringify({ key, seq: seqStr, packet: packetB64 })}\n\n`
-      sub.sendUpdate(wsFrame, sseFrame)
-      statsCounters.pushEventsSent++
+    if (keys.length === 0) return
+    sub.snapshot ??= { pending: new Set(), running: false, unflushed: 0, flushes: 0, wake: null, stallMark: -1 }
+    for (const key of keys) sub.snapshot.pending.add(key)
+    if (!sub.snapshot.running) void writeSnapshot(sub, sub.snapshot)
+  }
+
+  async function writeSnapshot (sub, snap) {
+    snap.running = true
+    const highWater = Math.min(SNAPSHOT_HIGH_WATER_BYTES, Math.max(1, Math.floor(limits.wsQueuedBytes / 2)))
+    const flushed = () => {
+      snap.unflushed--
+      snap.flushes++
+      if (snap.unflushed === 0) snap.wake?.()
     }
+    try {
+      while (snap.pending.size > 0 && subscribers.has(sub) && sub.open()) {
+        if (snap.unflushed > 0 && sub.buffered() >= highWater) {
+          await new Promise(resolve => { snap.wake = resolve })
+          snap.wake = null
+          continue
+        }
+        const [key] = snap.pending
+        snap.pending.delete(key)
+        if (!sub.keys.has(key)) continue
+        const hit = cache.get(key, monotonicNow())
+        if (!hit) continue
+        const { wsFrame, sseFrame } = updateFrames(key, hit.seq, hit.payload)
+        snap.unflushed++
+        sub.write(wsFrame, sseFrame, flushed)
+        statsCounters.pushEventsSent++
+      }
+    } finally {
+      snap.running = false
+      snap.wake = null
+    }
+  }
+
+  function stopSnapshot (sub) {
+    if (!sub.snapshot) return
+    sub.snapshot.pending.clear()
+    sub.snapshot.wake?.()
+  }
+
+  /** True once a snapshot has waited on the client across a whole ping interval with no frame read meanwhile. */
+  function snapshotStalled (sub) {
+    const snap = sub.snapshot
+    if (!snap) return false
+    if (!snap.wake) {
+      snap.stallMark = -1
+      return false
+    }
+    if (snap.stallMark === snap.flushes) return true
+    snap.stallMark = snap.flushes
+    return false
   }
 
   function checkConnectionLimits (ip, now) {
@@ -1526,22 +1593,27 @@ export function startRelay ({
       kind: 'sse',
       ip,
       keys: new Set(),
+      snapshot: null,
+      open: () => !res.writableEnded && !res.destroyed,
+      buffered: () => res.writableLength,
+      write: (_wsFrame, sseFrame, flushed) => { res.write(sseFrame, flushed) },
+      dropSlow: () => {
+        refusals.refuse('slow consumer')
+        cleanup()
+        res.destroy()
+      },
       sendUpdate: (_wsFrame, sseFrame) => {
-        if (res.writableEnded || res.destroyed) { cleanup(); return }
+        if (!sub.open()) { cleanup(); return }
         if (res.writableLength > limits.wsQueuedBytes) {
-          refusals.refuse('slow consumer')
-          cleanup()
-          res.destroy()
+          sub.dropSlow()
           return
         }
         res.write(sseFrame)
       },
       ping: () => {
-        if (res.writableEnded || res.destroyed) { cleanup(); return }
-        if (res.writableLength > limits.wsQueuedBytes) {
-          refusals.refuse('slow consumer')
-          cleanup()
-          res.destroy()
+        if (!sub.open()) { cleanup(); return }
+        if (res.writableLength > limits.wsQueuedBytes || snapshotStalled(sub)) {
+          sub.dropSlow()
           return
         }
         res.write(': ping\n\n')
@@ -1574,12 +1646,12 @@ export function startRelay ({
       'X-Accel-Buffering': 'no',
     })
     res.write(`event: subscribed\ndata: ${JSON.stringify({ keys: added.added, count: sub.keys.size })}\n\n`)
-    if (url.searchParams.get('initial') !== '0') {
-      sendCachedSnapshot(sub, added.added)
-    }
     req.on('close', cleanup)
     res.on('close', cleanup)
     res.on('error', cleanup)
+    if (url.searchParams.get('initial') !== '0') {
+      sendCachedSnapshot(sub, added.added)
+    }
   }
 
   // WebSocket upgrade handler: /subscribe (or /)
@@ -1625,17 +1697,32 @@ export function startRelay ({
         kind: 'ws',
         ip,
         keys: new Set(),
+        snapshot: null,
+        open: () => ws.readyState === 1,
+        buffered: () => ws.bufferedAmount,
+        write: (wsFrame, _sseFrame, flushed) => { ws.send(wsFrame, flushed) },
+        dropSlow: () => {
+          refusals.refuse('slow consumer')
+          ws.close(1008, 'Slow consumer')
+          stopSnapshot(sub)
+        },
         sendUpdate: (wsFrame) => {
           if (ws.readyState !== 1) return
           if (ws.bufferedAmount > limits.wsQueuedBytes) {
-            refusals.refuse('slow consumer')
-            ws.close(1008, 'Slow consumer')
+            sub.dropSlow()
             return
           }
           ws.send(wsFrame)
         },
         ping: () => {
           if (ws.readyState !== 1) return
+          if (snapshotStalled(sub)) {
+            // Nothing read for a whole ping interval: a close frame queued behind the snapshot would not be read either.
+            refusals.refuse('slow consumer')
+            stopSnapshot(sub)
+            ws.terminate()
+            return
+          }
           if (!alive) {
             ws.terminate()
             return

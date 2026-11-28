@@ -129,6 +129,8 @@ Server push events (sent only to clients subscribed to that exact key):
 
 Server errors: `{"op":"error","code":"...","error":"..."}`. On graceful shutdown, all WebSockets close with code `1001` (`The relay is stopping`).
 
+Cached snapshots (WebSocket and SSE alike) are written with backpressure: frames go out while the connection has less than 64 KiB (at most half of `GHOSTLY_RELAY_WS_QUEUED_BYTES`) buffered, then wait until the client has read them, so a full snapshot (up to `GHOSTLY_RELAY_MAX_KEYS_PER_CONNECTION` records) never counts against the slow-consumer limit. A live update for a key whose snapshot frame has not gone out yet replaces that frame, so a key never receives an older record after a newer one. A subscriber whose snapshot waits a whole ping interval with nothing read is dropped as a slow consumer (a WebSocket is terminated, an SSE response destroyed).
+
 ### SSE Push: `GET /subscribe?keys=<z32>,<z32>`
 
 Streams Server-Sent Events (`text/event-stream`) with `X-Accel-Buffering: no`. Add `&initial=0` to skip immediate cached snapshots.
@@ -180,9 +182,9 @@ Every limit in `DEFAULT_LIMITS` can be overridden with `GHOSTLY_RELAY_<SCREAMING
 | `GHOSTLY_RELAY_NEGATIVE_CACHE_TTL_MS` | `15000` (15 s) | TTL for caching upstream 404 misses (`0` disables negative caching). |
 | `GHOSTLY_RELAY_TRACKED_IPS` | `10000` | Max IPs kept in rate and byte-budget tables. |
 | `GHOSTLY_RELAY_REQUEST_MS` | `15000` | HTTP header/body read timeout. |
-| `GHOSTLY_RELAY_PING_MS` | `30000` | WS ping and SSE keepalive interval. |
+| `GHOSTLY_RELAY_PING_MS` | `30000` | WS ping and SSE keepalive interval (also how long an unread cached snapshot may wait before the subscriber is dropped). |
 | `GHOSTLY_RELAY_WS_MAX_PAYLOAD_BYTES` | `32768` (32 KiB) | Max incoming WebSocket frame size. |
-| `GHOSTLY_RELAY_WS_QUEUED_BYTES` | `262144` (256 KiB) | Max buffered outbound bytes per subscriber before dropping slow consumers. |
+| `GHOSTLY_RELAY_WS_QUEUED_BYTES` | `262144` (256 KiB) | Max buffered outbound bytes per subscriber before dropping slow consumers (live updates; cached snapshots are written with backpressure). |
 | `GHOSTLY_RELAY_UPSTREAM_TIMEOUT_MS` | `5000` | Timeout per upstream HTTP call. |
 | `GHOSTLY_RELAY_UPSTREAM_CONCURRENCY` | `8` | Max concurrent in-flight upstream requests. |
 | `GHOSTLY_RELAY_UPSTREAM_QUEUE_MAX` | `64` | Max queued upstream requests waiting for a slot (`503` + `Retry-After` past this). |
