@@ -1,6 +1,6 @@
 import { hmac } from "@noble/hashes/hmac.js";
 import { sha256 } from "@noble/hashes/sha2.js";
-import { isAppRef } from "./appStatements";
+import { isAppRef } from "./bytes";
 import { concatBytes, toBase64Url, utf8Encode } from "./bytes";
 
 /**

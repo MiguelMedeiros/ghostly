@@ -1,5 +1,3 @@
-import { AppFetchError } from "@ghostly/browser/engine/appFetch";
-
 /*
  * The bundles this build carries for the apps that come with Ghostly (WISP 1200 § Built-in apps): each is the file its
  * publisher signed, read from the app's own repository when the build is made (scripts/built-in-apps.mjs, pinned by
@@ -35,6 +33,7 @@ export function builtInAppOption(): { builtInApp?: typeof readBuiltInApp } {
 export async function readBuiltInApp(app: { name: string }): Promise<Uint8Array> {
   const url = CARRIED.get(app.name);
   if (!url) throw new Error("This build does not carry this app");
+  const { AppFetchError } = await import("@ghostly/browser/engine/appFetch");
   const failed = (error: unknown) => new AppFetchError(offline() ? "offline" : "network", error instanceof Error ? error.message : String(error));
   let response: Response;
   try { response = await fetch(url); } catch (error) { throw failed(error); }

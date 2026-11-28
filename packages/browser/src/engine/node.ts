@@ -127,8 +127,8 @@ import type { AppRangeAsk, AttentionCue, AttentionEvent, EngineImplementation } 
 import { SavedMessages } from "./saved";
 import { ChatTextSearch } from "./chatSearch";
 import { DEPARTED_KEY, STORES, clearProfileStores, databaseName, fileStore, openDb, store, wrap, committed, type StoredFile } from "../shared/idb";
-import { Apps, type AppDataExport, type AppDataExportText, type AppFileAt, type AppCheckResult, type AppPreview, type AppRunEntry, type AppRunStatus, type AppSource, type AppStorePreview, type AppStoreSummary, type BuiltInAppOffer, type InstalledAppView } from "./apps";
-import { boundedAppFetch } from "./appFetch";
+import { lazyApps, type LazyApps } from "./lazyApps";
+import type { AppDataExport, AppDataExportText, AppFileAt, AppCheckResult, AppPreview, AppRunEntry, AppRunStatus, AppSource, AppStorePreview, AppStoreSummary, BuiltInAppOffer, InstalledAppView } from "./apps";
 import { knownDeviceGate, viewOf, type DeviceGateView } from "../devices/gate";
 import { deviceNetworkOf, saveDeviceNetwork } from "../devices/network";
 import { EnrollCodeError, EnrollInviter, EnrollJoiner, EnrollRefusal, ghostLinkEnrollChannel, recoverEnrollment, type EnrollView, type OpenEnrollChannel } from "../devices/enroll";
@@ -3203,12 +3203,13 @@ export class GhostlyNode implements EngineImplementation {
 
   // ---------- mini-apps: installed apps, stores and app storage (WISP 1200; `apps.ts`) ----------
 
-  private appShelf?: Apps;
+  private appShelf?: LazyApps;
   /** The installed apps and stores, refused while the apps feature is off. */
-  private get appStore(): Apps {
+  private get appStore(): LazyApps {
     if (!this.appsOn || this.appsWireOnly) throw this.appsOff();
-    return this.appShelf ??= new Apps({
-      fetch: boundedAppFetch({ fetcher: this.options.appFetch, online: () => this.networkOn }),
+    return this.appShelf ??= lazyApps({
+      fetcher: this.options.appFetch,
+      fetchOnline: () => this.networkOn,
       isChat: (scope) => { const stored = this.links.get(scope)?.stored; return !!stored && !stored.group && !!stored.profile && !!stored.pairedPeerKey; },
       online: () => this.networkOn && !this.shuttingDown,
       checked: () => this.events.onAppsChecked?.(),
