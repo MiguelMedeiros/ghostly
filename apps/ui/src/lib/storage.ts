@@ -171,16 +171,20 @@ export function isSessionSyncActive(): boolean {
 
 /**
  * Keys (`<prefix><sessionId>`) whose chat history is owned by the GhostlyNode engine (IndexedDB / SQLite).
- * For an engine-backed chat, `localStorage` keeps only lightweight session metadata (`messages: []`), never chat
- * messages, reaction snippets, or full-history copies; the page holds the hydrated `ChatSession` in `engineSessions`.
- * Standalone UI callers and tests without `GhostlyNode` leave chats out of `engineBacked` and keep working directly
- * against `localStorage`.
+ * For an engine-backed chat, `localStorage` scrubs every message whose id is held by the engine (`engineMessageIds`)
+ * while preserving rows that exist only on this page (call lines capped at `CALL_LINES`, plus any legacy pre-engine
+ * rows); the page holds the full hydrated `ChatSession` in `engineSessions`. Standalone UI callers and tests without
+ * `GhostlyNode` leave chats out of `engineBacked` and keep working directly against `localStorage`.
  */
+const NO_PAGE_MESSAGES: ChatMessage[] = [];
 const engineBacked = new Set<string>();
+const engineMessageIds = new Map<string, Set<string>>();
 
 interface EngineHeld {
-  /** Exact raw metadata JSON currently stored under `key` in `localStorage` (or `unsaved`). */
+  /** Exact raw JSON currently stored under `key` in `localStorage` (or `unsaved`). */
   metaRaw: string;
+  /** The page-only rows (`!inEngine`) persisted in `metaRaw` (`messages`), in order. */
+  storedMessages: ChatMessage[];
   /** Full in-memory session (`messages`, `older`, `lastSyncAt`, `lastReaction`, `identitySharedAt` included). */
   session: ChatSession;
 }
@@ -223,13 +227,34 @@ function isAnswered(session: ChatSession): boolean {
   return !!(session.messages.length || session.older || session.lastSyncAt || session.nick);
 }
 
+/** Rows in `messages` that the engine does not hold (call lines and any legacy pre-engine rows). */
+function pageOnlyMessages(messages: readonly ChatMessage[], ids: ReadonlySet<string> | undefined): ChatMessage[] {
+  if (!ids || !ids.size) return messages.length ? messages.slice() : NO_PAGE_MESSAGES;
+  let kept: ChatMessage[] | undefined;
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i]!;
+    if (!ids.has(m.id)) (kept ??= []).push(m);
+  }
+  return kept ?? NO_PAGE_MESSAGES;
+}
+
+function samePageOnlyMessages(a: readonly ChatMessage[], b: readonly ChatMessage[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i] && JSON.stringify(a[i]) !== JSON.stringify(b[i])) return false;
+  }
+  return true;
+}
+
 /**
- * The metadata-only record persisted in `localStorage` for an engine-backed chat: routing keys, labels, and deleted
- * message ids, with `messages: []` and zero message text or reaction snippets.
+ * The record persisted in `localStorage` for an engine-backed chat: routing keys, labels, `deletedIds`, and only the
+ * page-only rows (`pageOnly`) the engine does not keep, with zero engine-held messages or reaction snippets.
  */
-function metadataOnly(session: ChatSession): ChatSession {
+function storedRecord(session: ChatSession, pageOnly: ChatMessage[]): ChatSession {
   const clean = normalizedNames(session);
   const answered = isAnswered(clean);
+  const omitted = (clean.older ?? 0) + (clean.messages.length - pageOnly.length);
   return {
     id: clean.id,
     ...(clean.profile && { profile: clean.profile }),
@@ -240,7 +265,8 @@ function metadataOnly(session: ChatSession): ChatSession {
     ...(clean.participationSeedB64 && { participationSeedB64: clean.participationSeedB64 }),
     ...(clean.peerParticipationKeyB64 && { peerParticipationKeyB64: clean.peerParticipationKeyB64 }),
     ...(clean.viaLink && !answered && { viaLink: true as const }),
-    messages: [],
+    messages: pageOnly,
+    ...(pageOnly.length > 0 && omitted > 0 && { older: omitted }),
     createdAt: clean.createdAt,
     ...(clean.nick !== undefined && { nick: clean.nick }),
     ...(clean.nickSource && { nickSource: clean.nickSource }),
@@ -270,9 +296,13 @@ function sameMetadata(a: ChatSession, b: ChatSession): boolean {
     && sameDeletedIds(a.deletedIds, b.deletedIds);
 }
 
+function sameStoredRecord(held: EngineHeld, next: ChatSession, nextPageOnly: ChatMessage[]): boolean {
+  return sameMetadata(held.session, next) && samePageOnlyMessages(held.storedMessages, nextPageOnly);
+}
+
 /**
- * Reads an engine-backed chat from memory, reconciling any metadata change written directly to `localStorage` (for
- * example by another extension tab) and evicting in-memory state if the session key was removed from `localStorage`.
+ * Reads an engine-backed chat from memory, reconciling any metadata or page-only row change written directly to
+ * `localStorage` (for example by another extension tab) and evicting in-memory state if the session key was removed.
  */
 function loadEngineSession(key: string): ChatSession | null {
   let raw: string | null;
@@ -285,6 +315,7 @@ function loadEngineSession(key: string): ChatSession | null {
     if (engineSessions.has(key)) {
       engineBacked.delete(key);
       engineSessions.delete(key);
+      engineMessageIds.delete(key);
     }
     shownCache.delete(key);
     shownBefore.delete(key);
@@ -298,13 +329,25 @@ function loadEngineSession(key: string): ChatSession | null {
   } catch {
     return held?.session ?? null;
   }
+  const ids = engineMessageIds.get(key);
   if (!held) {
-    engineSessions.set(key, { metaRaw: raw, session: parsed });
+    const pageOnly = pageOnlyMessages(parsed.messages, ids);
+    engineSessions.set(key, { metaRaw: raw, storedMessages: pageOnly, session: parsed });
     bumpRevision(key);
     return parsed;
   }
   const deleted = parsed.deletedIds?.length ? new Set(parsed.deletedIds) : undefined;
-  const messages = deleted ? held.session.messages.filter((m) => !deleted.has(m.id)) : held.session.messages;
+  const nextPageOnly = (parsed.messages ?? []).filter((m) => !deleted?.has(m.id) && !ids?.has(m.id));
+  const storedMessages = nextPageOnly.length ? nextPageOnly : NO_PAGE_MESSAGES;
+  let messages: ChatMessage[];
+  if (!deleted && samePageOnlyMessages(held.storedMessages, storedMessages)) {
+    messages = held.session.messages;
+  } else {
+    const engineOnly = held.session.messages.filter((m) => !!ids?.has(m.id) && !deleted?.has(m.id));
+    messages = storedMessages.length
+      ? [...engineOnly, ...storedMessages].sort((a, b) => a.timestamp - b.timestamp)
+      : engineOnly;
+  }
   const merged: ChatSession = {
     ...held.session,
     profile: parsed.profile,
@@ -323,31 +366,58 @@ function loadEngineSession(key: string): ChatSession | null {
   if (parsed.label === undefined) delete merged.label;
   if (!parsed.continuedIn) delete merged.continuedIn;
   if (!parsed.deletedIds?.length) delete merged.deletedIds;
-  engineSessions.set(key, { metaRaw: raw, session: merged });
+  engineSessions.set(key, { metaRaw: raw, storedMessages, session: merged });
   bumpRevision(key);
   return merged;
 }
 
-function needsMetadataScrub(session: ChatSession): boolean {
-  return session.messages.length > 0
-    || session.older !== undefined
+function needsRecordScrub(session: ChatSession, pageOnly: readonly ChatMessage[]): boolean {
+  return session.messages.length !== pageOnly.length
     || session.lastSyncAt !== undefined
     || session.identitySharedAt !== undefined
     || session.lastReaction !== undefined
+    || (pageOnly.length === 0 && session.older !== undefined)
     || (!!session.viaLink && isAnswered(session));
 }
 
 /**
- * Marks `sessionId` as owned by the engine (`platform/sync.ts`) and performs a one-time scrub of any legacy mirrored
- * message array or reaction snippet from `localStorage`, while keeping the session's existing rows in memory for the
- * sync pass that hydrates the engine's copy.
+ * Records message ids held by the engine (`platform/sync.ts`), marks `sessionId` as engine-backed, and scrubs only
+ * engine-held message rows and legacy transient fields from `localStorage` while preserving every page-only row (call
+ * lines up to `CALL_LINES` and any legacy pre-engine rows).
  */
-export function markEngineSession(sessionId: string): ChatSession | null {
+export function setEngineMessages(sessionId: string, ids?: Iterable<string>): ChatSession | null {
   const key = readableKey(sessionId);
   if (!key) return null;
+  let known = engineMessageIds.get(key);
+  let addedAny = false;
+  if (ids) {
+    if (!known) {
+      known = new Set(ids);
+      engineMessageIds.set(key, known);
+      addedAny = known.size > 0;
+    } else {
+      for (const id of ids) {
+        if (!known.has(id)) {
+          known.add(id);
+          addedAny = true;
+        }
+      }
+    }
+  }
   if (engineBacked.has(key)) {
     const existing = loadEngineSession(key);
-    if (existing) return existing;
+    if (existing) {
+      const held = engineSessions.get(key);
+      if (addedAny && held && known && held.storedMessages.some((m) => known!.has(m.id))) {
+        const pageOnly = pageOnlyMessages(held.session.messages, known);
+        const metaRaw = JSON.stringify(storedRecord(held.session, pageOnly));
+        if (held.metaRaw !== metaRaw) writeKey(key, metaRaw);
+        const storedRaw = readKey(key) ?? metaRaw;
+        engineSessions.set(key, { metaRaw: storedRaw, storedMessages: pageOnly, session: held.session });
+        bumpRevision(key);
+      }
+      return existing;
+    }
   }
   let raw: string | null;
   try {
@@ -363,32 +433,31 @@ export function markEngineSession(sessionId: string): ChatSession | null {
   let initial: ChatSession;
   try {
     const cached = shownCache.get(key);
-    initial = cached?.raw === raw ? cached.session : parseSession(raw);
+    initial = cached?.raw === raw ? { ...cached.session, messages: cached.session.messages.slice() } : parseSession(raw);
   } catch {
     return null;
   }
   shownCache.delete(key);
   shownBefore.delete(key);
   engineBacked.add(key);
+  const trimmedCalls = dropOldCallLines(initial);
+  const pageOnly = pageOnlyMessages(initial.messages, known);
   let storedRaw = raw;
-  if (needsMetadataScrub(initial)) {
-    const metaRaw = JSON.stringify(metadataOnly(initial));
+  if (trimmedCalls || needsRecordScrub(initial, pageOnly)) {
+    const metaRaw = JSON.stringify(storedRecord(initial, pageOnly));
     if (raw !== metaRaw) {
       writeKey(key, metaRaw);
     }
     storedRaw = readKey(key) ?? metaRaw;
   }
   const heldSession: ChatSession = { ...initial, messages: initial.messages.slice() };
-  engineSessions.set(key, { metaRaw: storedRaw, session: heldSession });
+  engineSessions.set(key, { metaRaw: storedRaw, storedMessages: pageOnly, session: heldSession });
   bumpRevision(key);
   return heldSession;
 }
 
-/**
- * Backwards-compatible alias for tests that mark a session as backed by the engine without starting full session sync.
- */
-export function setEngineMessages(sessionId: string, _ids?: ReadonlySet<string>): void {
-  markEngineSession(sessionId);
+export function markEngineSession(sessionId: string, ids?: Iterable<string>): ChatSession | null {
+  return setEngineMessages(sessionId, ids);
 }
 
 /**
@@ -503,8 +572,9 @@ function tellUnsaved(): void {
 
 /**
  * False when localStorage did not take the session (full, or unavailable): this page holds it (`unsaved`) until a
- * later write fits. For an engine-backed chat, only lightweight metadata (`messages: []`) ever reaches localStorage;
- * message arrivals, edits, reactions, and delivery updates touch only `engineSessions` in memory.
+ * later write fits. For an engine-backed chat, only lightweight metadata and page-only rows (`!inEngine`: call lines
+ * capped at `CALL_LINES` and any legacy pre-engine rows) ever reach localStorage; engine-backed message arrivals,
+ * edits, reactions, and delivery updates touch only `engineSessions` in memory.
  */
 export function saveSession(session: ChatSession): boolean {
   const key = getKey(session.id);
@@ -512,33 +582,34 @@ export function saveSession(session: ChatSession): boolean {
     const clean = normalizedNames(session);
     const next: ChatSession = { ...clean, messages: clean.messages.slice() };
     if (!next.older) delete next.older;
+    const nextPageOnly = pageOnlyMessages(next.messages, engineMessageIds.get(key));
     let currentRaw: string | null;
     try { currentRaw = readKey(key); } catch { currentRaw = null; }
     const held = engineSessions.get(key);
-    if (currentRaw !== null && held && currentRaw === held.metaRaw && !unsaved.has(key) && sameMetadata(held.session, next)) {
+    if (currentRaw !== null && held && currentRaw === held.metaRaw && !unsaved.has(key) && sameStoredRecord(held, next, nextPageOnly)) {
       chatWrites++;
-      engineSessions.set(key, { metaRaw: held.metaRaw, session: next });
+      engineSessions.set(key, { metaRaw: held.metaRaw, storedMessages: held.storedMessages, session: next });
       bumpRevision(key);
       return true;
     }
     let metaRaw: string;
     try {
-      metaRaw = JSON.stringify(metadataOnly(next));
+      metaRaw = JSON.stringify(storedRecord(next, nextPageOnly));
       if (!unsaved.has(key) && localStorage.getItem(key) === metaRaw) {
         chatWrites++;
-        engineSessions.set(key, { metaRaw, session: next });
+        engineSessions.set(key, { metaRaw, storedMessages: nextPageOnly, session: next });
         bumpRevision(key);
         return true;
       }
     } catch {
-      engineSessions.set(key, { metaRaw: held?.metaRaw ?? "", session: next });
+      engineSessions.set(key, { metaRaw: held?.metaRaw ?? "", storedMessages: nextPageOnly, session: next });
       bumpRevision(key);
       return true;
     }
     const ok = writeKey(key, metaRaw);
     let storedRaw = metaRaw;
     try { storedRaw = readKey(key) ?? metaRaw; } catch { /* ignore */ }
-    engineSessions.set(key, { metaRaw: storedRaw, session: next });
+    engineSessions.set(key, { metaRaw: storedRaw, storedMessages: nextPageOnly, session: next });
     bumpRevision(key);
     return ok;
   }
@@ -680,10 +751,10 @@ export function addMessages(
  * Takes out of a session the call lines older than its last `CALL_LINES`, and their places in the unread count as
  * `deleteMessage` does. All of them are in its list: the stored copy never leaves one out.
  */
-function dropOldCallLines(session: ChatSession): void {
+function dropOldCallLines(session: ChatSession): boolean {
   let drop = -CALL_LINES;
   for (const m of session.messages) if (m.callEvent) drop++;
-  if (drop <= 0) return;
+  if (drop <= 0) return false;
   const older = session.older ?? 0;
   const lastRead = getLastReadCount(session.id);
   let read = lastRead;
@@ -694,6 +765,7 @@ function dropOldCallLines(session: ChatSession): void {
     return false;
   });
   if (read !== lastRead) setReadCount(session.id, read);
+  return true;
 }
 
 /**
@@ -761,6 +833,7 @@ export function deleteSession(sessionId: string): void {
   const sessionKey = getKey(sessionId);
   engineBacked.delete(sessionKey);
   engineSessions.delete(sessionKey);
+  engineMessageIds.delete(sessionKey);
   revisions.delete(sessionKey);
   // A draft typed in its last moments is not written back after it.
   unsavedDrafts.delete(sessionId);
@@ -1237,11 +1310,12 @@ export function unreadUnder(prefix: string): number {
       if (chat?.raw !== raw) chat = countsOf(raw);
       counts.set(key, chat);
       if (!chat.id) continue;
-      if (chat.after.length > 1) {
+      const cachedUnread = localStorage.getItem(`${prefix}unread_${chat.id}`);
+      if (cachedUnread !== null) {
+        unread += parseInt(cachedUnread, 10) || 0;
+      } else if (chat.after.length > 1) {
         const read = parseInt(localStorage.getItem(`${prefix}read_${chat.id}`) ?? "0", 10) || 0;
         unread += chat.after[Math.min(Math.max(0, read - chat.older), chat.after.length - 1)]!;
-      } else {
-        unread += parseInt(localStorage.getItem(`${prefix}unread_${chat.id}`) ?? "0", 10) || 0;
       }
     } catch {
       continue;
@@ -1306,12 +1380,13 @@ function setReadCount(sessionId: string, count: number, lastId?: string): void {
 export function markSessionAsRead(sessionId: string): void {
   const session = readShown(sessionId)?.parsed;
   if (!session) return;
-  // While session sync is active and this chat has not hydrated from the engine yet, keep its stored read mark intact.
-  if (syncActive && !engineBacked.has(getKey(sessionId)) && !session.messages.length && !session.older && getLastReadCount(sessionId) > 0) {
+  const total = (session.older ?? 0) + session.messages.length;
+  // While session sync is active and this chat has not hydrated from the engine yet, never lower its stored read mark.
+  if (syncActive && !engineBacked.has(getKey(sessionId)) && total < getLastReadCount(sessionId)) {
     return;
   }
   const lastId = session.messages[session.messages.length - 1]?.id;
-  setReadCount(sessionId, (session.older ?? 0) + session.messages.length, lastId);
+  setReadCount(sessionId, total, lastId);
 }
 
 /**

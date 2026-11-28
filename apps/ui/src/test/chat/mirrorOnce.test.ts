@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { act } from "@testing-library/react";
 import { MESSAGE_CHANGES_TICK_MS } from "@ghostly/browser/platform/engine";
 import type { StoredMessage } from "@ghostly/browser/shared/types";
-import { loadSession, markEngineSession, saveSession } from "../../lib/storage";
+import { loadSession, saveSession, setEngineMessages } from "../../lib/storage";
 import { fakeEngine, linkView } from "../fakeEngine";
 
 // covers: chat.paired.storage
@@ -18,13 +18,13 @@ import { fakeEngine, linkView } from "../fakeEngine";
 vi.unmock("@ghostly/browser/platform/sync");
 vi.mock("../../lib/storage", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../lib/storage")>();
-  return { ...actual, saveSession: vi.fn(actual.saveSession), markEngineSession: vi.fn(actual.markEngineSession) };
+  return { ...actual, saveSession: vi.fn(actual.saveSession), setEngineMessages: vi.fn(actual.setEngineMessages) };
 });
 
 const NOW = Date.now();
 const N = 1_000;
 
-const passes = () => vi.mocked(markEngineSession).mock.calls.length;
+const passes = () => vi.mocked(setEngineMessages).mock.calls.length;
 const saves = () => vi.mocked(saveSession).mock.calls.length;
 const tick = () => act(() => new Promise((resolve) => setTimeout(resolve, MESSAGE_CHANGES_TICK_MS * 2)));
 

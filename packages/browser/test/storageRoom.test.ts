@@ -94,15 +94,16 @@ beforeEach(async () => {
   await page();
   for (let c = 0; c < CHATS; c++) storage.saveSession({ ...sessionOf(c), messages: c === 0 ? [callLine] : [] });
   await engineSpeaks();
-  // Every chat stores only lightweight metadata (`messages: []`), using under 2,500 chars total across all 6 chats.
-  for (let c = 0; c < CHATS; c++) expect(kept(c).messages).toEqual([]);
+  // Every chat stores only lightweight metadata plus its own call lines (`call_1` on s0), using under 2,500 chars total.
+  expect(kept(0).messages.map((m) => m.id)).toEqual(["call_1"]);
+  for (let c = 1; c < CHATS; c++) expect(kept(c).messages).toEqual([]);
   expect(space.used).toBeLessThan(2_500);
   space.quota = space.used + 50;
 }, 60_000);
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe("the page's storage under a tight quota across many chats", () => {
-  it("receives long messages in memory with zero localStorage writes, never hits quota, and hydrates after a reload", async () => {
+  it("receives long messages in memory with zero localStorage writes, keeps call lines, and hydrates whole after a reload", async () => {
     const last = HISTORY + 5;
     const writeSpy = vi.spyOn(space, "setItem");
     try {
@@ -113,18 +114,20 @@ describe("the page's storage under a tight quota across many chats", () => {
     }
     expect(storage.holdsUnsaved()).toBe(false);
     expect(kept(5).messages).toEqual([]);
+    expect(kept(0).messages.some((m) => m.id === "call_1")).toBe(true);
     expect(storage.loadSession("s5")!.messages.at(-1)!.id).toBe(`peer_c5_${last}`);
-    // The in-memory call line on s0 stays alongside all 300 engine messages.
+    // The call's line, which only the page keeps, stays alongside all 300 engine messages.
     expect(storage.loadSession("s0")!.messages).toHaveLength(HISTORY + 1);
     expect(storage.loadSession("s0")!.messages.some((m) => m.id === "call_1")).toBe(true);
 
-    // After a reload, the engine hydrates every chat's messages and unread count without touching localStorage.
+    // After a reload, both the engine's messages and the page-only call line are present (`HISTORY + 1`).
     await page();
     await engineSpeaks();
     const hydrated5 = storage.listSessions().find((s) => s.id === "s5")!;
     expect(hydrated5.messages.at(-1)!.id).toBe(`peer_c5_${last}`);
     expect(storage.getUnreadCount(hydrated5)).toBeGreaterThan(0);
-    expect(storage.loadSession("s0")!.messages).toHaveLength(HISTORY);
+    expect(storage.loadSession("s0")!.messages).toHaveLength(HISTORY + 1);
+    expect(storage.loadSession("s0")!.messages.some((m) => m.id === "call_1")).toBe(true);
   });
 
   it("handles back-to-back long messages across multiple chats with zero localStorage writes", async () => {
@@ -137,7 +140,7 @@ describe("the page's storage under a tight quota across many chats", () => {
       writeSpy.mockRestore();
     }
     expect(storage.holdsUnsaved()).toBe(false);
-    expect(kept(0).messages).toEqual([]);
+    expect(kept(0).messages.map((m) => m.id)).toEqual(["call_1"]);
     expect(kept(5).messages).toEqual([]);
     expect(storage.loadSession("s0")!.messages.at(-1)!.id).toBe(`peer_c0_${HISTORY + 6}`);
     expect(storage.loadSession("s5")!.messages.at(-1)!.id).toBe(`peer_c5_${HISTORY + 5}`);

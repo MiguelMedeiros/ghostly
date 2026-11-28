@@ -5,10 +5,10 @@ import {
   getLastReadCount,
   getLastReadId,
   isEngineBacked,
-  markEngineSession,
   saveSession,
   sessionRevision,
   sessionWrites,
+  setEngineMessages,
   setSessionSyncActive,
   ensureSession,
   findSession,
@@ -157,8 +157,8 @@ export function toChatMessage(message: StoredMessage, peerPubKeyZ32: string, myP
 
 /**
  * Whether the mirror writes this message of the engine's into the chat's in-memory session. Reviewed payments,
- * forwards, outgoing files, contact-request greetings, and compatibility-chat sends (`me_<timestamp>`) originate in or
- * are persisted by the engine without text delivery state; paired-chat drafts without delivery stay untouched.
+ * forwards, outgoing files, join notices, contact-request greetings, and compatibility-chat sends (`me_<timestamp>`)
+ * originate in or are persisted by the engine without text delivery state; paired-chat drafts without delivery stay untouched.
  */
 const mirrorable = (message: StoredMessage, paired = false) =>
   message.sender === "peer"
@@ -166,8 +166,18 @@ const mirrorable = (message: StoredMessage, paired = false) =>
   || !!message.paymentId
   || !!message.forwarded
   || !!message.file
+  || isJoinLine(message)
   || message.id.startsWith("me_contact_")
   || (!paired && /^me_\d+(\.\d+)?$/.test(message.id));
+
+function mirrorableIds(messages: readonly StoredMessage[], paired: boolean): string[] {
+  const ids: string[] = [];
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i]!;
+    if (mirrorable(m, paired)) ids.push(m.id);
+  }
+  return ids;
+}
 
 /**
  * Where these rows are among the session's messages, by id. Searched from the end, where what changes mostly is, and
@@ -208,11 +218,13 @@ function mirrorMessages(linkId: string, messages: StoredMessage[], changes?: Lis
   const link = engine.state?.links.find((l) => l.id === linkId);
   let shown = link && mirroredSession(link.peerPubKeyZ32);
   if (!link || !shown) return;
+  const paired = !!link.profile;
   const firstHydration = mirrored.get(linkId)?.sessionId !== shown.id;
-  // Claim the session for the engine: scrubs any legacy mirrored messages from `localStorage` once, keeping existing
-  // rows in memory for this hydration pass.
+  const incremental = changes && !shown.older && mirrored.get(linkId)?.messages === changes.from && untouched(linkId, shown.id) ? changes : undefined;
+  // Claim the session for the engine with the mirrorable message ids: scrubs only engine-held rows from `localStorage`
+  // while keeping page-only rows (call lines and any legacy pre-engine rows).
   const keptBeforeMark = untouched(linkId, shown.id);
-  shown = markEngineSession(shown.id) ?? shown;
+  shown = setEngineMessages(shown.id, mirrorableIds(incremental ? incremental.messages : messages, paired)) ?? shown;
   if (keptBeforeMark && mirrored.has(linkId)) {
     mirrored.set(linkId, { ...mirrored.get(linkId)!, rev: sessionRevision(shown.id), stored: storedSession(shown.id) });
   }
@@ -245,9 +257,10 @@ function mirrorMessages(linkId: string, messages: StoredMessage[], changes?: Lis
   const whole = engine.whole(linkId);
   let olderAnchored = false;
   if (!whole) {
-    // Only the chat's newest page from the engine (the extension's pages, at attach): anchor `older` from the stored
-    // read mark when the session starts empty, or ask for the whole history when the page does not reach back far enough.
-    if (firstHeld(session) === Infinity && !session.older) {
+    // Only the chat's newest page from the engine (the extension's pages, at attach): when the session holds no
+    // non-call rows yet on this page (`firstHeld(session) === Infinity`), anchor `older` from the stored read mark,
+    // or ask for the whole history when the page does not reach back far enough.
+    if (firstHeld(session) === Infinity && firstHydration) {
       olderAnchored = anchorPartialOlder(session, messages);
     } else if (!reachesBack(session, messages)) {
       engine.askWhole(linkId);
@@ -370,22 +383,29 @@ function mirrorMessages(linkId: string, messages: StoredMessage[], changes?: Lis
 }
 
 /**
- * Anchors `session.older` for an empty session receiving a partial `newestPage` (`more: true`, as on extension tabs).
- * When the last-read message id (`read_id_<sessionId>`) is on the page, `older` is exact (`read - (idx + 1)`) without
- * asking for the whole history; otherwise `older` stays positive while `askWhole` fetches the full history once.
+ * Anchors `session.older` for a session with no non-call rows yet on this page receiving a partial `newestPage`
+ * (`more: true`, as on extension tabs). When the last-read message id (`read_id_<sessionId>`) is on the page, `older`
+ * is exact without asking for the whole history; otherwise `older` stays positive while `askWhole` fetches the full
+ * history once.
  */
 function anchorPartialOlder(session: ChatSession, page: StoredMessage[]): boolean {
   const read = getLastReadCount(session.id);
   const readId = getLastReadId(session.id);
   if (read > 0 && readId) {
     for (let i = page.length - 1; i >= 0; i--) {
-      if (page[i]!.id === readId && read > i + 1) {
-        session.older = read - (i + 1);
-        return true;
+      if (page[i]!.id === readId) {
+        const callsBeforeRead = session.messages.filter((m) => m.timestamp <= page[i]!.timestamp).length;
+        const mergedRead = i + 1 + callsBeforeRead;
+        if (read >= mergedRead) {
+          if (read > mergedRead) session.older = read - mergedRead;
+          else delete session.older;
+          return true;
+        }
       }
     }
   }
-  session.older = Math.max(1, read > page.length ? read - page.length : 1);
+  const baseline = session.older ?? read;
+  session.older = Math.max(1, baseline > page.length ? baseline - page.length : 1);
   engine.askWhole(page[0]?.linkId ?? "");
   return true;
 }
@@ -622,7 +642,10 @@ async function reconcile(fromState = false): Promise<void> {
 
   for (const shown of sessions) {
     const live = engine.linkByPeer(shown.peerPubKeyB64);
-    const current = live && !isEngineBacked(shown.id) ? markEngineSession(shown.id) ?? shown : shown;
+    if (live && !isEngineBacked(shown.id) && !engine.changing(live.id) && engine.messages.has(live.id)) {
+      mirrorNew(live.id, engine.messages.get(live.id)!);
+    }
+    const current = live && isEngineBacked(shown.id) ? loadShownSession(shown.id) ?? shown : shown;
     // Changed here (its delivery mode, its latest reaction or identity share), never the one the other readers hold.
     const session = { ...current };
     if (live) {

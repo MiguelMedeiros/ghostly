@@ -11,7 +11,7 @@ import { Chat } from "../../pages/Chat";
 import { linkView, fakeEngine } from "../fakeEngine";
 import { renderApp } from "../render";
 import { ANNOUNCE_WINDOW_MS } from "../../components/chat/MessageAnnouncer";
-import type { ChatMessage } from "../../lib/types";
+import type { ChatMessage, ChatSession } from "../../lib/types";
 
 /*
  * A message arriving in a long open chat had each part of the page read the chat again, one after the other on the same
@@ -133,7 +133,12 @@ describe("a message arriving in a long open chat", () => {
     expect(screen.getAllByText("Video call ended")).toHaveLength(1);
 
     updateSessionLabel("chat-calls", "Renamed");
-    expect((JSON.parse(localStorage.getItem("ghostly_chat-calls")!) as { label?: string; messages: unknown[] })).toMatchObject({ label: "Renamed", messages: [] });
+    const persisted = JSON.parse(localStorage.getItem("ghostly_chat-calls")!) as ChatSession;
+    expect(persisted.label).toBe("Renamed");
+    expect(persisted.messages.map((m) => m.id)).toEqual([
+      "call_1_start", "call_1_conn", "call_1_end",
+      "call_2_start", "call_2_conn", "call_2_end",
+    ]);
   });
 });
 

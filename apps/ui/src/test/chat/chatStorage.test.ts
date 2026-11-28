@@ -109,40 +109,38 @@ describe("a contact who rings and hangs up over and over", () => {
 
   const storedRows = () => (JSON.parse(localStorage.getItem("ghostly_chat")!) as ChatSession).messages;
 
-  it("keeps localStorage empty of messages and caps in-memory call lines at CALL_LINES", async () => {
+  it("keeps zero engine messages in localStorage and caps stored and in-memory call lines at CALL_LINES", async () => {
     const { CALL_LINES, loadSession } = await storage();
     await rungChat();
-    expect(storedRows()).toEqual([]);
-    expect(localStorage.getItem("ghostly_chat")!.length).toBeLessThan(300);
-    // The latest call lines stay in the in-memory chat.
+    expect(localStorage.getItem("ghostly_chat")!).not.toContain("message ");
+    expect(storedRows()).toHaveLength(CALL_LINES);
+    // The latest call lines stay in both the stored copy and the in-memory chat.
     const lines = loadSession("chat")!.messages.filter((m) => m.callEvent);
     expect(lines).toHaveLength(CALL_LINES);
     expect(lines[lines.length - 1]!.id).toBe(`system_call_call_missed_${NOW + N + (CALLS - 1) * 10}`);
+    expect(storedRows()).toEqual(lines);
     // Every message the engine keeps is still in the chat.
     expect(loadSession("chat")!.messages.filter((m) => !m.callEvent)).toHaveLength(N);
   });
 
-  it("counts as unread the missed calls the chat still shows, and hydrates unread cleanly after a reload", async () => {
-    const { CALL_LINES, flushEngineUnreadCounts, getPrefix, getUnreadCount, loadSession, markSessionAsRead } = await storage();
+  it("counts as unread the missed calls the chat still shows, and the next message after a reload", async () => {
+    const { CALL_LINES, getUnreadCount, loadSession, markSessionAsRead } = await storage();
     const messages = await rungChat();
     expect(getUnreadCount(loadSession("chat")!)).toBe(CALL_LINES / 2);
     markSessionAsRead("chat");
     // One more: the oldest lines, read, make room for its two.
     await ring(CALLS);
     expect(getUnreadCount(loadSession("chat")!)).toBe(1);
-    flushEngineUnreadCounts();
 
-    // Another profile switcher reading before hydration sees the snapshotted unread count; once engine messages hydrate,
-    // unread counts follow the engine's read mark and new arrivals.
+    // The page reloads: its stored call lines keep the missed-call unread count before and after engine hydration.
     vi.resetModules();
     const again = await storage();
-    expect(again.unreadUnder(getPrefix())).toBe(1);
-    localStorage.setItem("ghostly_read_chat", String(N));
-    again.setEngineMessages("chat", new Set(messages.map((m) => m.id)));
-    again.addMessages("chat", messages, true, undefined, true);
-    expect(again.getUnreadCount(again.loadSession("chat")!)).toBe(0);
-    again.addMessage("chat", { id: "peer_new", text: "there?", sender: "peer", timestamp: NOW + N + (CALLS + 1) * 10 });
+    again.setEngineMessages("chat", new Set([...messages.map((m) => m.id), "peer_new"]));
     expect(again.getUnreadCount(again.loadSession("chat")!)).toBe(1);
+    again.addMessages("chat", messages, true);
+    expect(again.getUnreadCount(again.loadSession("chat")!)).toBe(1);
+    again.addMessage("chat", { id: "peer_new", text: "there?", sender: "peer", timestamp: NOW + N + (CALLS + 1) * 10 });
+    expect(again.getUnreadCount(again.loadSession("chat")!)).toBe(2);
   });
 });
 
@@ -329,7 +327,7 @@ describe("a long chat whose last rows are heavy", () => {
     const { addMessage, saveSession, setEngineMessages } = await storage();
     const history = rows(kind);
     const session: ChatSession = { id: "chat", profile: "paired-chat/1", mySeedB64: "seed", peerPubKeyB64: "p".repeat(52), encKeyB64: "enc", messages: history, createdAt: NOW };
-    setEngineMessages("chat", new Set(history.map((m) => m.id)));
+    setEngineMessages("chat", new Set([...history.map((m) => m.id), "peer_new"]));
     saveSession(session);
     const writeSpy = vi.spyOn(localStorage, "setItem");
     try {
