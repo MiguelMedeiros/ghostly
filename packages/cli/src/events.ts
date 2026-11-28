@@ -3,6 +3,8 @@ import { IDENTITY_MAX_RECEIVED, type AppFrameEvent } from "@ghostly/core";
 import type { EngineClientSink } from "@ghostly/browser/engine/server";
 import type { EngineEvent, RpcResponse } from "@ghostly/browser/shared/rpc";
 import { parsePayLink } from "@ghostly/browser/shared/payLinks";
+import type { StoredFile } from "@ghostly/browser/shared/idb";
+import { endedFileTransfer } from "@ghostly/browser/shared/storedFiles";
 import type { EngineState, FileTransferView, GroupView, LinkView, PinView, StoredMessage } from "@ghostly/browser/shared/types";
 import { chatJson, chatMessageJson, groupJson, groupMessageJson, groupPayTwins, type MessageJson } from "./views";
 import { paymentJson } from "./wallets";
@@ -853,9 +855,10 @@ export class EventHub {
   /**
    * After the baseline, before the sink is attached: the transfers noted under way that the engine's state no longer
    * shows. A finished file has no transfer there after a restart, only its record (`stored`): one that ended while the
-   * daemon stopped is told now. A record gone (the file deleted) drops its note.
+   * daemon stopped is told now. Nor has a 1:1 file that ended failed, declined or cancelled: its record says how, and
+   * whether it can be sent again (`endedFileTransfer`). A record gone (the file deleted) drops its note.
    */
-  async ended(stored: (fileId: string) => Promise<{ direction?: "in" | "out"; transfer?: FileTransferView } | undefined>): Promise<void> {
+  async ended(stored: (fileId: string) => Promise<Pick<StoredFile, "direction" | "transfer" | "wire3" | "group"> | undefined>): Promise<void> {
     const state = this.state;
     if (!state) return;
     for (const id of [...this.seen.get(UNDERWAY)?.keys() ?? []]) {
@@ -867,7 +870,7 @@ export class EventHub {
         this.persist(UNDERWAY, [[id, null]]);
         continue;
       }
-      const transfer = record.transfer;
+      const transfer = endedFileTransfer(record) ?? record.transfer;
       if (transfer?.state !== "done" && transfer?.state !== "failed") continue;
       this.transferChanged(id, { ...transfer, ...(record.direction ? { direction: record.direction } : {}) }, state, true);
     }

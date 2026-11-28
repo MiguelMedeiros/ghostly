@@ -648,7 +648,8 @@ export interface ServicesPlatform {
   transfersRestored?(): boolean;
   /**
    * A transfer the engine shows none of, read from the file's record: a group's file waiting for its person's Download
-   * (the engine keeps no transfer for it). Null for any other file.
+   * (the engine keeps no transfer for it), a 1:1 file that ended failed, declined or cancelled before this run or long
+   * enough ago in it. Null for any other file.
    */
   storedTransfer?(fileId: string): Promise<FileTransferState | null>;
   /** files/3: answers an offer, or pauses, resumes, cancels, sends again or asks again for a transfer. */

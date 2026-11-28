@@ -24,7 +24,7 @@ import type { ServicesPlatform, WalletPlatform } from "../../../../apps/ui/src/l
 import type { WalletNetwork } from "@ghostly/core";
 import { fileStore } from "../shared/idb";
 import { SMALL_FILE_BYTES, blobDigest, fileBytes, fileBytesOf } from "../shared/fileBytes";
-import { removeStored, storedBlob, waitingGroupFile } from "../shared/storedFiles";
+import { endedFileTransfer, removeStored, storedBlob, waitingGroupFile } from "../shared/storedFiles";
 import type { FileTransferState } from "../../../../apps/ui/src/lib/platform";
 import { getPrefix } from "../../../../apps/ui/src/lib/storage";
 import { DEFAULT_HYPERDHT_RELAY } from "../shared/hyperdhtRelay";
@@ -584,7 +584,12 @@ export const servicesPlatform: ServicesPlatform | null = {
   },
   getTransfer: (fileId) => preparing.get(fileId) ?? engine.state?.transfers[fileId] ?? unsentFiles()[fileId] ?? null,
   transfersRestored: () => engine.state?.transfersRestored ?? false,
-  storedTransfer: async (fileId) => waitingGroupFile(await fileStore.get(fileId).catch(() => undefined)),
+  // What the engine keeps no view of in its states, read from the file's record: a group's file waiting for its
+  // Download, a 1:1 file that ended failed, declined or cancelled (`endedFileTransfer`).
+  storedTransfer: async (fileId) => {
+    const stored = await fileStore.get(fileId).catch(() => undefined);
+    return waitingGroupFile(stored) ?? endedFileTransfer(stored);
+  },
   async fileAction(fileId, action) {
     // A file's local id starts with its chat's.
     const linkId = engine.state?.links.find((link) => fileId.startsWith(`${link.id}-in-`) || fileId.startsWith(`${link.id}-out-`))?.id

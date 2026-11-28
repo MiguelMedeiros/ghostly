@@ -1125,6 +1125,27 @@ describe("the event stream", () => {
       });
 
       /**
+       * A 1:1 file that ended failed, declined or cancelled before this start has no transfer in the engine's state (its
+       * record alone says how): its end is told from the record as the view built at start told it, with whether it can
+       * be sent again.
+       */
+      it("a sent file that failed while it stopped, with no transfer at the next start, is told as its view told it", async () => {
+        const view = { transferred: 4, size: 9, direction: "out", state: "failed", error: "Connection lost", retry: true } as const;
+        const told = (e: Record<string, unknown>) => [e.type, e.chat, e.file, e.direction, e.size, e.transferred, e.error, e.messageId, e.retry];
+        await underWay("ended-view.jsonl");
+        const viewed = await hub("ended-view.jsonl");
+        viewed.h.baseline(transfers({ "c1-out-w": view }), history());
+        await underWay("ended-record.jsonl");
+        const { h, events } = await hub("ended-record.jsonl");
+        h.baseline(state([link("c1")]), history());
+        const wire3 = { id: "w", direction: "out", state: "failed", confirmed: 4, since: 1, error: "Connection lost", file: { id: "w", name: "a", size: 9, mime: "text/plain", timestamp: 1 } };
+        const record = { direction: "out", transfer: { state: "failed", transferred: 4, size: 9, error: "Connection lost" }, wire3 };
+        await h.ended(async (id) => (id === "c1-out-w" ? record : undefined) as never);
+        expect(events.map(told)).toEqual([["file.failed", "c1", "c1-out-w", "out", 9, 4, "Connection lost", "me_8", true]]);
+        expect(events.map(told)).toEqual(viewed.events.map(told));
+      });
+
+      /**
        * v1.10.1 reading a seen set with the `files:` notes (a downgrade): its whole read and its `sweep` are copied below
        * from `git show v1.10.1:packages/cli/src/events.ts` (open, lines 144-154; sweep, 197-214; stateIn/timeIn/settled/
        * splitState, 773-813). Nothing else there reads the set but by a chat's, group's, `reactions:` or `said:` key, and
