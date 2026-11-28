@@ -141,12 +141,13 @@ export function LocationCard({ place }: { place: Place }) {
           <span className="block text-[11px] text-text-secondary leading-snug">{t("chat.location.showMapHint")}</span>
         </>
       )}
-      {/* On a phone each link is 44px tall and at least as wide, side by side (a centred 44px area of each would take the
-          other's edge): the row takes the room under the hint and the card's bottom padding, and grows by the rest. */}
-      <div data-testid="location-links" className="mt-1.5 flex gap-3 text-[12.5px] max-md:mt-0 max-md:-mb-2 max-md:gap-4">
-        <a {...externalLinkProps(open)} data-testid="location-open" className="text-link underline max-md:min-h-11 max-md:min-w-11 max-md:py-3">{t("chat.location.open")}</a>
+      {/* On a phone or a touch screen (`touch:`) each link is 44px tall and at least as wide, side by side (a centred 44px
+          area of each would take the other's edge): the row takes the room under the hint and the card's bottom padding,
+          and grows by the rest. */}
+      <div data-testid="location-links" className="mt-1.5 flex gap-3 text-[12.5px] touch:mt-0 touch:-mb-2 touch:gap-4">
+        <a {...externalLinkProps(open)} data-testid="location-open" className="text-link underline touch:min-h-11 touch:min-w-[44px] touch:py-3">{t("chat.location.open")}</a>
         {open !== openStreetMapUrl(place) && /^https?:/.test(place.source) && hostOf(place.source) !== hostOf(open) && (
-          <a {...externalLinkProps(place.source)} data-testid="location-source-link" className="min-w-0 text-link underline max-md:min-h-11 max-md:min-w-11 max-md:py-3">
+          <a {...externalLinkProps(place.source)} data-testid="location-source-link" className="min-w-0 text-link underline touch:min-h-11 touch:min-w-[44px] touch:py-3">
             <HostLine host={hostOf(place.source)} testId="location-source" className="block" />
           </a>
         )}
