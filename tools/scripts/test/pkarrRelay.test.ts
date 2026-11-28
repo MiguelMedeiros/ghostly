@@ -1222,7 +1222,6 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
         upstreamRefreshMs: 500,
         upstreamConcurrency: 8,
         upstreamRefreshMaxKeysPerCycle: 1024,
-        upstreamFetchesPerMinutePerIp: 256,
         maxKeysPerConnection: 256,
         maxKeysPerIp: 512,
         bytesPerSecondPerIp: 64 * 1024 * 1024,
@@ -1281,7 +1280,7 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
     await waitFor(() => lightKeys.every((k) => fairFetched.has(k)), 1_500, "all 4 light-IP keys refreshed fairly");
     for (const k of lightKeys) expect(fairFetched.has(k)).toBe(true);
 
-    // Part C: Background refresh charges each subscriber IP's upstreamFetchesPerMinutePerIp budget.
+    // Part C: Background refresh uses its own per-IP upstreamRefreshPerMinutePerIp counter, never starving interactive PUT/GET.
     let budgetedHits = 0;
     const budgetUpstream = await startMockUpstream((_req, res) => {
       budgetedHits++;
@@ -1295,7 +1294,7 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
       limits: {
         upstreamRefreshMs: 120,
         upstreamConcurrency: 4,
-        upstreamFetchesPerMinutePerIp: 4,
+        upstreamRefreshPerMinutePerIp: 4,
       },
     });
     const budgetKeys = Array.from({ length: 20 }, () => createIdentity().pubKeyZ32);
@@ -1305,6 +1304,37 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
     expect(await budgetWs.nextMessage()).toMatchObject({ op: "subscribed", count: 20 });
     await new Promise((r) => setTimeout(r, 400));
     expect(budgetedHits).toBe(4);
+
+    // Part D: On DEFAULT_LIMITS (only upstreamRefreshMs shortened), one address subscribed to 200 keys whose
+    // background refresh runs >120 upstream fetches can STILL PUT its own record (204) and GET a missing key (404).
+    const defaultUpstream = await startMockUpstream();
+    closers.push(() => defaultUpstream.close());
+    const defaultRelay = await boot({
+      upstreams: [defaultUpstream.url],
+      proxies: 1,
+      limits: { upstreamRefreshMs: 150 },
+    });
+    const defaultBase = `http://127.0.0.1:${defaultRelay.port}`;
+    const userIp = "198.51.100.85";
+    const watched200 = Array.from({ length: 200 }, () => createIdentity().pubKeyZ32);
+    const userWs = await openWs(`ws://127.0.0.1:${defaultRelay.port}/subscribe`, { "X-Forwarded-For": userIp });
+    closers.push(async () => userWs.ws.close());
+    userWs.ws.send(JSON.stringify({ op: "subscribe", keys: watched200, initial: false }));
+    expect(await userWs.nextMessage()).toMatchObject({ op: "subscribed", count: 200 });
+
+    await waitFor(() => defaultUpstream.stats.gets >= 200, 3_000, "200 background refreshes to complete");
+
+    const ownPkt = makePacket(createIdentity(), "interactive-publish");
+    const putOwn = await fetch(`${defaultBase}/${ownPkt.key}`, {
+      method: "PUT",
+      headers: { "X-Forwarded-For": userIp },
+      body: ownPkt.payload,
+    });
+    expect(putOwn.status).toBe(204);
+    const getMissing = await fetch(`${defaultBase}/${createIdentity().pubKeyZ32}`, {
+      headers: { "X-Forwarded-For": userIp },
+    });
+    expect(getMissing.status).toBe(404);
   }, 30_000);
 
   it("parses settings, flags typos, formats listenProblem, and shuts down server.mjs cleanly on SIGTERM", async () => {

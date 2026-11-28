@@ -83,8 +83,10 @@ export const DEFAULT_LIMITS = Object.freeze({
   upstreamConcurrency: 8,
   /** Maximum queued upstream fetches waiting for a concurrency slot (503 + Retry-After past this). */
   upstreamQueueMax: 64,
-  /** Maximum cache-miss / NetworkOnly upstream key fetches per minute from one IP. */
+  /** Maximum cache-miss / NetworkOnly upstream key fetches or writes per minute from one IP (interactive HTTP). */
   upstreamFetchesPerMinutePerIp: 120,
+  /** Maximum background upstream refreshes per minute charged to one subscriber IP (separate from interactive HTTP). */
+  upstreamRefreshPerMinutePerIp: 512,
   /** Consecutive upstream failures before opening that upstream's circuit breaker. */
   upstreamBreakerThreshold: 5,
   /** Cooldown before half-open probing an open upstream circuit breaker (ms). */
@@ -719,6 +721,7 @@ export function startRelay ({
   const reqCounts = minuteCounts(limits.requestsPerMinute, limits.trackedIps)
   const newKeyCounts = minuteCounts(limits.newKeysPerMinutePerIp, limits.trackedIps)
   const upstreamCounts = minuteCounts(limits.upstreamFetchesPerMinutePerIp, limits.trackedIps)
+  const upstreamRefreshCounts = minuteCounts(limits.upstreamRefreshPerMinutePerIp, limits.trackedIps)
   const connectCounts = minuteCounts(limits.connectsPerMinutePerIp, limits.trackedIps)
   const byteBuckets = addressByteBuckets(limits.bytesPerSecondPerIp, limits.burstBytesPerIp, limits.trackedIps)
   const egressBuckets = addressByteBuckets(limits.bytesPerSecondPerIp, limits.burstBytesPerIp, limits.trackedIps)
@@ -2011,6 +2014,7 @@ export function startRelay ({
     reqCounts.prune(now)
     newKeyCounts.prune(now)
     upstreamCounts.prune(now)
+    upstreamRefreshCounts.prune(now)
     connectCounts.prune(now)
     byteBuckets.prune(now)
     egressBuckets.prune(now)
@@ -2091,7 +2095,7 @@ export function startRelay ({
     return due
   }
 
-  /** Charges one background upstream refresh against an active subscriber IP of `key` that still has budget. */
+  /** Charges one background upstream refresh against a dedicated per-IP refresh counter (never touches interactive HTTP). */
   function chargeSubscriberUpstreamBudget (key, now) {
     const subs = keySubscribers.get(key)
     if (!subs || subs.size === 0) return false
@@ -2099,7 +2103,7 @@ export function startRelay ({
     for (const sub of subs) {
       if (triedIps.has(sub.ip)) continue
       triedIps.add(sub.ip)
-      if (upstreamCounts.take(sub.ip, now).ok) return true
+      if (upstreamRefreshCounts.take(sub.ip, now).ok) return true
     }
     return false
   }
