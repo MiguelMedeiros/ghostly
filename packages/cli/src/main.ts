@@ -607,11 +607,12 @@ function interruptible(s: Session): { run<T>(work: (s: Session) => Promise<T>): 
  * not paired yet comes with the next step, since nothing pairs once the command has left.
  */
 export async function oneShotJoinWait(s: Pick<Session, "call">, result: Record<string, unknown>, label?: string): Promise<{ answer: Record<string, unknown>; note?: string }> {
-  const view = await s.call("chat.wait", { chat: result.chat, until: "paired", timeout: 60 }).then((v) => ({ paired: true, chat: v }), () => null)
-    ?? await s.call("chat.get", { chat: result.chat }).then((v) => ({ paired: false, chat: v }), () => ({ paired: false, chat: null }));
-  const stage = (view.chat as { stage?: unknown } | null)?.stage ?? null;
-  const answer = { ...result, paired: view.paired, stage };
-  if (view.paired) return { answer };
+  const paired = await s.call("chat.wait", { chat: result.chat, until: "paired", timeout: 60 }).then(() => true, () => false);
+  // The engine's stage (`progress`): the summary's `stage` is null once the pairing is over, and this says `live` then.
+  const chat = await s.call("chat.get", { chat: result.chat }).catch(() => null);
+  const stage = (chat as { progress?: { stage?: unknown } | null } | null)?.progress?.stage ?? null;
+  const answer = { ...result, paired, stage };
+  if (paired) return { answer };
   // The label only when a shell reads it as typed: `O'Brien` waited for a closing quote, `$work` named no chat. And only
   // when it names this chat alone: a second join with the same `--label` was told a name that names two chats.
   const typed = label?.trim();
