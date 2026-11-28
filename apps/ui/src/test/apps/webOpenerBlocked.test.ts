@@ -7,8 +7,8 @@ import type { AppEntry } from "../../lib/platform";
 
 // covers: apps.view chat.paired.block
 
-// The contact blocked (Chat.tsx's `stopAppsIn`): the web's apps with them stop, in the chat's panel and full screen
-// alike; an app with another contact, or alone, goes on.
+// The contact blocked (the session sync's `stopAppsIn`): the web's apps with them stop, in the chat's panel whatever
+// the app's view; an app with another contact, or alone, goes on. An app opened in a chat always runs in its panel.
 vi.mock("../../lib/apps/runnerCheck", () => ({ runnerAvailable: vi.fn(async () => true), runnerPolicy: vi.fn(async () => true), forgetRunnerCheck: () => {}, isRunnerPolicy: () => true }));
 const stopped: string[] = [];
 vi.mock("../../lib/apps/broker", async (actual) => ({
@@ -52,7 +52,7 @@ describe("a blocked contact's apps on the web", () => {
     expect(chatApp("link-eve")?.ref).toBe("k/notes");
   });
 
-  it("full screen with them: it stops, and one alone goes on", async () => {
+  it("a full-view app in their chat's panel: it stops, and one alone goes on", async () => {
     await open("k/cinema", "link-bob");
     await open("k/cinema", null);
     stopAppsIn("link-bob");

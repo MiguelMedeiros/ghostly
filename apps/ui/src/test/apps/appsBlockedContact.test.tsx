@@ -2,11 +2,11 @@ import "fake-indexeddb/auto";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { appCardId, type AppCard } from "@ghostly/core";
-import type { BuiltInAppOffer, InstalledAppView } from "@ghostly/browser/engine/apps";
+import type { AppPreview, BuiltInAppOffer, InstalledAppView } from "@ghostly/browser/engine/apps";
 import { AppCardView } from "../../components/apps/AppCardView";
 import { forgetAppsAvailable } from "../../lib/apps/flag";
 import { forgetInstalledApps } from "../../lib/apps/installed";
-import { registerRunningApp, setAppOpener, type AppOpener } from "../../lib/apps/open";
+import { setAppOpener, type AppOpener } from "../../lib/apps/open";
 import { requestOpenInChat, takeOpenRequest } from "../../lib/apps/running";
 import { saveSession } from "../../lib/storage";
 import { Chat } from "../../pages/Chat";
@@ -19,8 +19,8 @@ import { hideApps, showApps } from "./showApps";
 /*
  * A blocked contact's app frames are dropped (the engine's `blockedChat`): an app opened with them would wait for them
  * for good, its panel saying "Connected", and each Open sent them another card. So a blocked contact's chat says why
- * apps don't work with them, + → Apps and their cards open nothing, and an app running with them stops at the block,
- * as a call with them ends.
+ * apps don't work with them, and + → Apps and their cards open nothing. An app running with them stops at the block
+ * (appsBlockedElsewhere.test.ts).
  */
 
 vi.mock("../../lib/sounds", () => ({ playSound: vi.fn(() => () => {}), startRinging: vi.fn(() => () => {}), installAudioGestures: () => () => {}, warmSound: () => {} }));
@@ -38,6 +38,13 @@ const SNAKE: BuiltInAppOffer = { ref: `${KEY}/snake`, publisher: KEY, name: "sna
   url: "https://raw.githubusercontent.com/a/snake/HEAD/app.ghostlyapp", title: "Snake", tagline: "Eat, grow." };
 const CARD: AppCard = { kind: "app", id: appCardId(REF), ref: REF, digest: "d", sequence: 7, title: "Chess", version: "1.2.0", url: chess().from, opened: true };
 const LIVE = { profile: "paired-chat/1", pairing: { status: "ready" }, dataLink: "open", sessionOffers: { mine: ["apps/1"], peer: ["apps/1"] } };
+const REMOVED: InstalledAppView["run"] = { status: "removed", by: [{ store: "k", name: "Ghostly", reason: "Sends your moves to a server", at: 1 }] };
+const PREVIEW: AppPreview = {
+  digest: "d", ref: REF, publisher: KEY, fingerprint: "yz7m oxuc bd4u 8aqt", from: CARD.url!, icon: null, install: "new", asks: ["chat"],
+  run: { status: "ok" }, listedBy: [], unknownPublisher: true, stage: "d\nscreen",
+  manifest: { ghostlyApp: 1, publisher: KEY, name: "chess", version: "1.2.0", sequence: 7, kind: "mini-app", title: "Chess", tagline: "Play chess",
+    entry: "index.html", permissions: ["chat"], runtime: { host: ">=1.2", clients: ["web", "desktop"] }, license: "MIT", files: [] },
+};
 const BLOCKED_LINE = "You blocked ⁨Ana⁩. Unblock them to use apps together";
 let opened: ReturnType<typeof vi.fn<AppOpener>>;
 
@@ -89,21 +96,6 @@ describe("Apps in a blocked contact's chat", () => {
     expect(opened).not.toHaveBeenCalled();
   });
 
-  it("an app running with them (beside the chat, or in a Desktop window) stops at the block", async () => {
-    const stop = vi.fn();
-    const unregister = registerRunningApp({ ref: REF, digest: "d", runAnyway: false, linkId: "link-1", takeDown: () => {}, stop });
-    const other = vi.fn();
-    const unregisterOther = registerRunningApp({ ref: REF, digest: "d", runAnyway: false, linkId: "link-2", takeDown: () => {}, stop: other });
-    try {
-      const { engine } = openChat(false);
-      await screen.findByTestId("composer-more");
-      expect(stop).not.toHaveBeenCalled();
-      act(() => engine.update({ links: [linkView({ id: "link-1", peerPubKeyZ32: PEER, label: "Ana", ...LIVE, blocked: true } as never)] }));
-      await waitFor(() => expect(stop).toHaveBeenCalledTimes(1));
-      expect(other).not.toHaveBeenCalled();
-    } finally { unregister(); unregisterOther(); }
-  });
-
   it("their card of an app not installed here says why, and Join is off", async () => {
     fakeEngine.on("appList", () => []);
     fakeEngine.setState({ links: [linkView({ id: "link-1", peerPubKeyZ32: "peer", label: "Ana", ...LIVE, blocked: true } as never)] });
@@ -120,6 +112,43 @@ describe("Apps in a blocked contact's chat", () => {
     await waitFor(() => expect(within(card).getByTestId("app-card-check")).toHaveTextContent("Installed"));
     expect(within(card).getByTestId("app-card-waiting")).toHaveTextContent(BLOCKED_LINE);
     expect(within(card).getByTestId("app-card-open")).toBeDisabled();
+  });
+
+  it("their card of an app a store removed: Run anyway is off", async () => {
+    fakeEngine.on("appList", () => [{ ...chess(), run: REMOVED }]);
+    fakeEngine.setState({ links: [linkView({ id: "link-1", peerPubKeyZ32: "peer", label: "Ana", ...LIVE, blocked: true } as never)] });
+    renderApp(<AppCardView card={CARD} mine={false} contact="Ana" linkId="link-1" peerKey="peer" />);
+    const card = screen.getByTestId("app-card");
+    expect(await within(card).findByTestId("app-card-run-anyway")).toBeDisabled();
+    expect(within(card).getByTestId("app-card-waiting")).toHaveTextContent(BLOCKED_LINE);
+  });
+
+  it("blocked with the card's details screen open: its Run anyway opens nothing", async () => {
+    fakeEngine.on("appList", () => [{ ...chess(), run: REMOVED }]);
+    fakeEngine.setState({ links: [linkView({ id: "link-1", peerPubKeyZ32: "peer", label: "Ana", ...LIVE } as never)] });
+    const { user } = renderApp(<AppCardView card={CARD} mine={false} contact="Ana" linkId="link-1" peerKey="peer" />);
+    await user.click(await within(screen.getByTestId("app-card")).findByTestId("app-card-run-anyway"));
+    const details = await screen.findByTestId("app-details");
+    act(() => fakeEngine.update({ links: [linkView({ id: "link-1", peerPubKeyZ32: "peer", label: "Ana", ...LIVE, blocked: true } as never)] }));
+    await user.click(within(details).getByTestId("app-run-anyway"));
+    expect(opened).not.toHaveBeenCalled();
+  });
+
+  it("a Join pressed before the block: the install ends, and the app does not open with them", async () => {
+    let have = false;
+    let finish = () => {};
+    fakeEngine.on("appList", () => (have ? [chess()] : []));
+    fakeEngine.on("appPreview", () => PREVIEW)
+      .on("appInstall", () => new Promise<InstalledAppView>((resolve) => { finish = () => { have = true; resolve(chess()); }; }));
+    fakeEngine.setState({ links: [linkView({ id: "link-1", peerPubKeyZ32: "peer", label: "Ana", ...LIVE } as never)] });
+    const { user } = renderApp(<AppCardView card={CARD} mine={false} contact="Ana" linkId="link-1" peerKey="peer" />);
+    await user.click(await within(screen.getByTestId("app-card")).findByTestId("app-card-install"));
+    await user.click(await screen.findByTestId("app-install-confirm"));
+    act(() => fakeEngine.update({ links: [linkView({ id: "link-1", peerPubKeyZ32: "peer", label: "Ana", ...LIVE, blocked: true } as never)] }));
+    await act(async () => finish());
+    await waitFor(() => expect(screen.queryByTestId("app-install")).not.toBeInTheDocument());
+    await waitFor(() => expect(within(screen.getByTestId("app-card")).getByTestId("app-card-open")).toBeDisabled());
+    expect(opened).not.toHaveBeenCalled();
   });
 
   it("unblocked, + → Apps opens apps with them again", async () => {

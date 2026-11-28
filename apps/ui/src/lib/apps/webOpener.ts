@@ -209,7 +209,7 @@ export function webOpener({ apps, closeLabel, stoppedLabel = (title) => title, o
     };
     let takenDown: AppTakedown | null = null;
     const unregister = registerRunningApp({
-      ref, digest: entry.digest, runAnyway: options?.runAnyway === true, linkId,
+      ref, digest: entry.digest, runAnyway: options?.runAnyway === true,
       takeDown: (takedown) => { takenDown = takedown; running.stop(); },
       stop: () => running.stop(),
     });

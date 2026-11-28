@@ -26,7 +26,6 @@ import { appWithContact, chatAppOver, takeOpenRequest, useChatAppCovers, useOpen
 import { useToast } from "../hooks/useToast";
 import { Toast } from "../components/ui/Toast";
 import { openAppInChat } from "../lib/apps/installed";
-import { stopAppsIn } from "../lib/apps/open";
 import { rowDaysReader } from "../lib/chatDays";
 import { readContactNick, rowPicker, type NickRead } from "../lib/chatRows";
 import { appErrorText } from "../lib/apps/errors";
@@ -617,10 +616,6 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
       else { setAppsError(why); setShowApps(true); }
     });
   }, [visible, appHere, openRequested, chatLink?.blocked, t, sayAppWhy]);
-  // The contact blocked (here, or on another device): their app frames are dropped from now on, so an app running with
-  // them (its panel, a full-screen one, a Desktop window) would wait for them for good. It stops, as a call with them ends.
-  const appsBlocked = !!appHere && !!chatLink?.blocked;
-  useEffect(() => { if (appsBlocked && appHere) stopAppsIn(appHere); }, [appsBlocked, appHere]);
   /**
    * The message of mine the composer edits (WISP 400 § Edits): a paired chat's only. Only while the chat has it: deleted
    * meanwhile (from its own ⋮, or for everyone), the edit ends, its words with it, and the draft set aside comes back.
