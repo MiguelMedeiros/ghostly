@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { getPlatformHost } from "./platformHost";
 
 export interface PkarrMessage {
   text: string;
@@ -22,37 +22,29 @@ export interface CompactMessage {
   m: string;
 }
 
-interface RustResolvedBatch {
-  messages: { text: string; timestamp: number; nick: string | null }[];
-  latest_timestamp: number;
-  peer_ack: number;
-  raw_record_names: string[];
-  encrypted_payload_length: number;
-  packet_timestamp: number;
-  message_count: number;
-  call_signal: string | null;
+export interface PkarrPlatform {
+  createKeypair(): Promise<{ seedB64: string; pubKeyZ32: string }>;
+  getPublicKeyFromSeed(seedB64: string): Promise<string>;
+  publishMessages(
+    seedB64: string,
+    messages: CompactMessage[],
+    encKeyB64: string,
+    ackTimestamp: number,
+    nick?: string,
+    callSignal?: string,
+  ): Promise<number>;
+  resolveMessages(publicKeyZ32: string, encKeyB64: string): Promise<PkarrResolvedBatch | null>;
 }
 
-interface RustKeypairResult {
-  seed_b64: string;
-  pub_key_z32: string;
+export function createKeypair(): Promise<{ seedB64: string; pubKeyZ32: string }> {
+  return getPlatformHost().pkarr.createKeypair();
 }
 
-export async function createKeypair(): Promise<{
-  seedB64: string;
-  pubKeyZ32: string;
-}> {
-  const result = await invoke<RustKeypairResult>("create_keypair");
-  return { seedB64: result.seed_b64, pubKeyZ32: result.pub_key_z32 };
+export function getPublicKeyFromSeed(seedB64: string): Promise<string> {
+  return getPlatformHost().pkarr.getPublicKeyFromSeed(seedB64);
 }
 
-export async function getPublicKeyFromSeed(
-  seedB64: string,
-): Promise<string> {
-  return invoke<string>("get_public_key", { seedB64 });
-}
-
-export async function publishMessages(
+export function publishMessages(
   seedB64: string,
   messages: CompactMessage[],
   encKeyB64: string,
@@ -60,39 +52,12 @@ export async function publishMessages(
   nick?: string,
   callSignal?: string,
 ): Promise<number> {
-  return invoke<number>("publish_messages", {
-    seedB64,
-    messages,
-    encKeyB64,
-    ackTimestamp,
-    nick: nick ?? null,
-    callSignal: callSignal ?? null,
-  });
+  return getPlatformHost().pkarr.publishMessages(seedB64, messages, encKeyB64, ackTimestamp, nick, callSignal);
 }
 
-export async function resolveMessages(
+export function resolveMessages(
   publicKeyZ32: string,
   encKeyB64: string,
 ): Promise<PkarrResolvedBatch | null> {
-  const result = await invoke<RustResolvedBatch | null>("resolve_messages", {
-    publicKeyZ32,
-    encKeyB64,
-  });
-
-  if (!result) return null;
-
-  return {
-    messages: result.messages.map((m) => ({
-      text: m.text,
-      timestamp: m.timestamp,
-      nick: m.nick ?? undefined,
-    })),
-    latestTimestamp: result.latest_timestamp,
-    peerAck: result.peer_ack,
-    rawRecordNames: result.raw_record_names,
-    encryptedPayloadLength: result.encrypted_payload_length,
-    packetTimestamp: result.packet_timestamp,
-    messageCount: result.message_count,
-    callSignal: result.call_signal,
-  };
+  return getPlatformHost().pkarr.resolveMessages(publicKeyZ32, encKeyB64);
 }

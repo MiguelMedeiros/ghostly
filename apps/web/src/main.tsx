@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { setBrowserHost } from "@ghostly/browser/host";
+import { browserPlatformHost } from "@ghostly/browser/platform/adapter";
 import { startSessionSync } from "@ghostly/browser/platform/sync";
 import { Root } from "../../ui/src/Root";
 import { PeerLockUnavailable, becomeThePeer, untilAskedFor } from "@ghostly/browser/inPageHost";
@@ -22,6 +23,7 @@ import { countInstallVisit, watchInstallPrompt } from "../../ui/src/lib/installP
 import { setPushPlatform } from "../../ui/src/lib/wakePush";
 import { APPS_ENABLED } from "@ghostly/browser/shared/features";
 import { servicesPlatform } from "../../ui/src/lib/platform";
+import { registerPlatformHost } from "../../ui/src/lib/platformHost";
 import { setAppOpener, setLinkedFiles, takedownText } from "../../ui/src/lib/apps/open";
 import { appErrorText } from "../../ui/src/lib/apps/errors";
 import { idbPickStore, linkedFilesDatabase, pickSheetText, webLinkedFiles } from "../../ui/src/lib/apps/webFiles";
@@ -154,6 +156,7 @@ const gate = await openDeviceGate();
 // What a handoff reads and writes of a profile's storage (WISP 06 § The handoff), before the host starts the engine.
 setHandoffProfileHost(handoffProfileHost(webHost.version, "web"));
 setBrowserHost(webHost);
+registerPlatformHost(browserPlatformHost);
 if (gate.full) {
   startSessionSync();
   // Shares for this tab: the one it opened for, and any another tab forwards while this one is the app.

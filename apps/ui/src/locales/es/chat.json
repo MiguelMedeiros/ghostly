@@ -40,10 +40,7 @@
     "continued": "Invitaste a tu contacto a un chat nuevo.",
     "hint": "Este chat se creó con un código de Ghostly 0.4. El texto y las llamadas siguen funcionando en ambos sentidos; un chat nuevo añade archivos, pagos y mensajes retenidos.",
     "label": "Chat de compatibilidad · Ghostly antiguo",
-    "open": "Abrir el chat nuevo",
-    "overLimit": "No se pudo publicar el mensaje: se superó el límite de la DHT.",
-    "sendFailed": "No se pudo enviar el mensaje. Revisa tu conexión.",
-    "tooLarge": "Demasiado largo para la DHT ({{bytes}} de {{max}} bytes). Acórtalo o envía un enlace."
+    "open": "Abrir el chat nuevo"
   },
   "connecting": "conectando",
   "createdHere": "Creaste este chat",

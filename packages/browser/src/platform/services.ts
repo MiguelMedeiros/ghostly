@@ -110,7 +110,10 @@ function noRoom(error: unknown): boolean {
  */
 async function copying<T>(copy: Promise<T>): Promise<T> {
   try { return await copy; } catch (error) {
-    throw new Error(noRoom(error) ? "Not enough space on this device to send it" : `Could not read the file: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+    throw Object.assign(
+      new Error(noRoom(error) ? "Not enough space on this device to send it" : `Could not read the file: ${error instanceof Error ? error.message : String(error)}`),
+      { cause: error },
+    );
   }
 }
 /**
