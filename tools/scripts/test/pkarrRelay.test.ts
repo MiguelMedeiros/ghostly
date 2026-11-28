@@ -1616,10 +1616,10 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
     await twoStarted;
     ac.abort();
     await abortedFetch;
-    await new Promise((r) => setTimeout(r, 300));
-    expect(abortUpstreamGets).toBeLessThan(10);
+    await new Promise((r) => setTimeout(r, 1000));
+    expect(abortUpstreamGets).toBe(2);
 
-    // Part G: Shutdown (`stopping`) mid-batch marks unfilled misses as `upstream_unavailable` instead of omitting them.
+    // Part G: Shutdown (`stopping`) mid-batch marks unfilled GET misses as `upstream_unavailable` instead of omitting them.
     let stopHits = 0;
     let onFirstTwoDone: (() => void) | null = null;
     const firstTwoDone = new Promise<void>((r) => { onFirstTwoDone = r; });
@@ -1669,6 +1669,57 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
     for (const k of errorKeys) {
       expect(stopJson.packets[k]).toBeUndefined();
       expect(stopJson.errors?.[k]).toBe("upstream_unavailable");
+    }
+
+    // Part H: Shutdown (`stopping`) mid-PUT /batch marks every unforwarded entry as `upstream_unavailable`.
+    let stopPutHits = 0;
+    let onFirstTwoPutsDone: (() => void) | null = null;
+    const firstTwoPutsDone = new Promise<void>((r) => { onFirstTwoPutsDone = r; });
+    const stopPutUpstream = await startMockUpstream(async (req, res, store) => {
+      const key = new URL(req.url ?? "/", "http://upstream").pathname.slice(1);
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      await new Promise((r) => setTimeout(r, 80));
+      store.set(key, Buffer.concat(chunks));
+      res.writeHead(204);
+      res.end();
+      stopPutHits++;
+      if (stopPutHits === 2) onFirstTwoPutsDone?.();
+    });
+    closers.push(() => stopPutUpstream.close());
+    const stopPutPkts = Array.from({ length: 12 }, (_, i) => makePacket(createIdentity(), `stop-put-${i}`));
+    const stopPutPayload: Record<string, string> = {};
+    for (const p of stopPutPkts) stopPutPayload[p.key] = p.payload.toString("base64");
+    const stopPutRelay = await startRelay({
+      port: 0,
+      host: "127.0.0.1",
+      upstreams: [stopPutUpstream.url],
+      limits: { upstreamConcurrency: 2, upstreamRefreshMs: 0 },
+      log: () => {},
+    });
+    const stopPutReq = fetch(`http://127.0.0.1:${stopPutRelay.port}/batch`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ packets: stopPutPayload }),
+    });
+    await firstTwoPutsDone;
+    const closingPutPromise = stopPutRelay.close({ stopMs: 2000 });
+    const stopPutRes = await stopPutReq;
+    await closingPutPromise;
+    expect(stopPutRes.status).toBe(200);
+    const stopPutJson = await stopPutRes.json() as {
+      results: Record<string, { status: string; seq?: string; error?: string }>;
+    };
+    const putOkKeys = Object.entries(stopPutJson.results).filter(([, r]) => r.status === "ok").map(([k]) => k);
+    const putErrKeys = Object.entries(stopPutJson.results).filter(([, r]) => r.status === "error").map(([k]) => k);
+    expect(putOkKeys.length).toBeGreaterThanOrEqual(2);
+    expect(putErrKeys.length).toBeGreaterThan(0);
+    expect(putOkKeys.length + putErrKeys.length).toBe(12);
+    for (const p of stopPutPkts) {
+      expect(stopPutJson.results[p.key]).toBeDefined();
+    }
+    for (const k of putErrKeys) {
+      expect(stopPutJson.results[k]).toEqual({ status: "error", error: "upstream_unavailable" });
     }
   }, 30_000);
 
