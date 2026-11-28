@@ -86,7 +86,12 @@ describe("an answer that arrives as our ring runs out", () => {
     expect(call.result.current.callState).toBe("idle");
     expect(call.onError).toHaveBeenCalledWith(failure);
     expect(call.result.current.noAnswer).toBe(false);
-    expect(lines(call)).toEqual(["call_started"]);
+    // As an answer this device cannot take ends at any time: the chat says the call failed, and the contact who
+    // answered is told so (`r: "u"`).
+    expect(lines(call)).toEqual(["call_started", "call_failed"]);
+    expect(call.publishedKinds()).toEqual(["o", "h"]);
+    expect(JSON.parse(call.published[call.published.length - 1]!)).toMatchObject({ t: "h", r: "u" });
+    expect(call.result.current.noPath).toBe(false);
     expect(pc.closed).toBe(true);
     expect(call.fastPoll()).toBe(false);
   });
