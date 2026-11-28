@@ -11,9 +11,9 @@ import "../../ui/src/components/apps/ChatAppPanel";
 
 /**
  * Instantiates the web Mini-Apps runner, sandbox broker, and linked-files host on first demand
- * (opening an app or forgetting an uninstalled app's picked files). Imports `ChatAppPanel` alongside
- * `webOpener` so opening an app in a 1:1 chat renders its header/modal chrome synchronously when
- * `setChatApp` fires, preserving focus capture of the button that opened it.
+ * (opening an app or forgetting an uninstalled app's picked files). Preloads `ChatAppPanel`'s chunk
+ * alongside `webOpener` so opening an app in a 1:1 chat avoids a second network round trip for its
+ * header chrome; the chrome's mount effect captures focus once `React.lazy` resolves.
  */
 export function createWebAppsRuntime(profileTranslator: () => Translate): { linkedFiles: LinkedFilesHost; open: AppOpener } {
   const linkedFiles = webLinkedFiles({

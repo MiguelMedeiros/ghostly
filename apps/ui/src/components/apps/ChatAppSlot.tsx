@@ -1,8 +1,10 @@
 import { lazy, Suspense, useEffect, useRef, useState, type ComponentType, type KeyboardEvent, type RefObject } from "react";
 import { useI18n } from "../../contexts/I18nContext";
 import { useIsMobile } from "../../hooks/useIsMobile";
+import { takedownText } from "../../lib/apps/open";
 import { isolate } from "../../lib/ownStatus";
 import {
+  noteChoice,
   registerAppSlot,
   setChatApp,
   setChatAppNarrow,
@@ -12,6 +14,8 @@ import {
   type AppContact,
   type ChatApp,
 } from "../../lib/apps/running";
+import { AppGlyph } from "./AppIcon";
+import { NAME, aroundName } from "./aroundName";
 import "./chat-app-panel.css";
 
 /**
@@ -45,7 +49,6 @@ export interface ChatAppPanelChromeProps extends ChatAppPanelProps {
 }
 
 const LazyChatAppPanelChrome = lazy(() => import("./ChatAppPanel").then((m) => ({ default: m.ChatAppPanelChrome })));
-const LazyChatAppResume = lazy(() => import("./ChatAppPanel").then((m) => ({ default: m.ChatAppResume })));
 
 export function ChatAppShell({
   Chrome,
@@ -130,12 +133,44 @@ export function ChatAppSlot(props: ChatAppPanelProps) {
   return <ChatAppShell {...props} Chrome={LazyChatAppPanelChrome} />;
 }
 
-export function ChatAppResumeSlot({ linkId }: { linkId: string }) {
+/**
+ * On a phone, an app the person went Back from: still running, one tap away, under the chat's header. Kept synchronous
+ * in `ChatAppSlot` so the first Back click in a page load mounts `[data-testid=mini-app-resume]` in the same commit
+ * that `ChatAppPanelChrome`'s effect cleanup hands focus back to it.
+ */
+export function ChatAppResume({ linkId }: { linkId: string }) {
+  const { t } = useI18n();
   const app = useChatApp(linkId);
   if (!app || app.shown) return null;
+  // The person's newest choice in this chat: another app's Open still on its way here (its files downloading) starts
+  // nothing once it finishes, instead of stopping this one and taking its place.
+  const resume = () => { noteChoice(linkId); updateChatApp(linkId, { shown: true }); };
   return (
-    <Suspense fallback={null}>
-      <LazyChatAppResume linkId={linkId} />
-    </Suspense>
+    <>
+    <button type="button" data-testid="mini-app-resume" data-serving={app.serving || undefined} onClick={resume}
+      className="flex w-full items-center gap-2 px-4 py-2 bg-panel-header border-b border-border text-[13px] font-medium text-accent hover:bg-surface-hover cursor-pointer shrink-0 text-start">
+      <AppGlyph size={16} />
+      <span className="min-w-0 flex-1">
+        {/* Only the title is cut, in its own direction: a Latin title in Arabic kept its end and lost its first letters,
+            and "<title> に戻る" lost the words after a long one. */}
+        <span className="flex min-w-0 overflow-hidden whitespace-nowrap">{aroundName(t("apps.view.resume", { title: NAME }), app.title, "mini-app-resume-title")}</span>
+        {/* A line of its own: beside the title, a narrow phone cut the app's name in some languages. */}
+        {app.serving && <span data-testid="mini-app-resume-sharing" className="block truncate text-[12px] font-normal text-text-secondary">
+          <span className="sr-only">, </span>{t("apps.view.resumeSharing")}
+        </span>}
+        {/* Stopped while the person was in the chat: the panel says why once they go back to it. */}
+        {app.stopped && <span data-testid="mini-app-resume-stopped" className="block truncate text-[12px] font-normal text-danger-ink">
+          <span className="sr-only">, </span>{t("apps.app.stopped")}
+        </span>}
+      </span>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="rtl:-scale-x-100"><path d="m9 18 6-6-6-6" /></svg>
+    </button>
+    {/* Why it stopped, said politely while the person stays in the chat: the panel's own line is hidden with it, and the
+        way back's "Stopped" was only drawn. A line that is there, empty, since the way back showed, as a live region must
+        be before what it says; the focus stays where the person is. */}
+    <span role="status" data-testid="mini-app-resume-said" className="sr-only">{app.stopped ? takedownText(app.title, app.stopped, t) : null}</span>
+    </>
   );
 }
+
+export const ChatAppResumeSlot = ChatAppResume;

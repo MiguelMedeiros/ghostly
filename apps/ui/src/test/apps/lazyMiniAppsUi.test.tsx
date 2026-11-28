@@ -45,6 +45,33 @@ describe("lazy Mini-Apps UI and web runtime wiring", () => {
     vi.restoreAllMocks();
   });
 
+  it("hands focus to Back to <App> on the very first Back in a page load", async () => {
+    renderApp(
+      <div className="chat-pane">
+        <div className="chat-column">
+          <button type="button" data-testid="app-opener">Open</button>
+          <ChatAppResumeSlot linkId="link-1" />
+          <textarea aria-label="Message" />
+        </div>
+        <ChatAppSlot linkId="link-1" sessionId="s1" contact={{ name: "Ana", named: true }} peerKey={"peer".padEnd(52, "p")} />
+      </div>,
+    );
+
+    const opener = screen.getByTestId("app-opener");
+    opener.focus();
+    expect(document.activeElement).toBe(opener);
+
+    const running = { frame: document.createElement("iframe"), phase: "running", stop: () => setChatApp("link-1", null) } as unknown as RunningApp;
+    act(() => setChatApp("link-1", { ref: REF, title: "Chess", shown: true, wide: false, view: "full", running }));
+
+    const back = await screen.findByTestId("mini-app-back");
+    expect(document.activeElement).toBe(back);
+
+    act(() => updateChatApp("link-1", { shown: false }));
+    const resume = await screen.findByTestId("mini-app-resume");
+    expect(document.activeElement).toBe(resume);
+  });
+
   it("registers web opener and linkedFiles synchronously for useAppsState while enforcing lock and chat-deletion guards across chunk load", async () => {
     installLazyWebApps(() => translatorFor("en"));
 
@@ -69,7 +96,7 @@ describe("lazy Mini-Apps UI and web runtime wiring", () => {
     await expect(forgetLinkedFiles(REF)).resolves.toBeUndefined();
   });
 
-  it("keeps the mini-app-frame slot element stable in the DOM when ChatAppPanelChrome and ChatAppResume load on demand", async () => {
+  it("keeps the mini-app-frame slot element stable in the DOM when ChatAppPanelChrome loads on demand", async () => {
     renderApp(
       <div className="chat-pane">
         <div className="chat-column">
