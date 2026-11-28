@@ -46,7 +46,11 @@ class Net {
     await this.settle();
     const joined = CommunitySession.join({ g: by.session.id, host: by.session.entryKey }, clone(frames.slice(0, -1)), clone(frames[frames.length - 1]), seedB64);
     if ("error" in joined) throw new Error(joined.error);
-    return this.add(joined.state);
+    const member = this.add(joined.state);
+    // The joiner's first sync: the name the admin signed at creation comes in its answer, not in the welcome.
+    await by.session.handle(member.session.myKey, clone(member.session.syncFrame()));
+    await this.settle();
+    return member;
   }
   async settle(): Promise<void> {
     for (let i = 0; i < 200; i++) { const batch = this.pending.splice(0); if (!batch.length) break; await Promise.all(batch); }
