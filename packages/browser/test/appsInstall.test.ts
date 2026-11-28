@@ -103,7 +103,7 @@ describe("install", () => {
     await expect(store.preview({ card: { ref: v2.ref, url: "https://cdn.jsdelivr.net/gh/ana/chess@main/app.ghostlyapp" } })).rejects.toThrow(/^host/);
     expect(net.requests).toEqual([]);
     await expect(store.preview({ card: { ref: v2.ref, url: PINNED_URL, sequence: 3 } })).rejects.toThrow(/^rollback/);
-    await expect(store.preview({ card: { ref: v2.ref, url: PINNED_URL, sequence: 2, digest: "A".repeat(43) } })).rejects.toThrow(/^equivocation/);
+    await expect(store.preview({ card: { ref: v2.ref, url: PINNED_URL, sequence: 2, digest: "A".repeat(43) } })).rejects.toThrow(/^other-copy: /);
     await expect(store.preview({ card: { ref: `${keyOf(signer("other"))}/chess`, url: PINNED_URL } })).rejects.toThrow(/^other-app/);
     // An older card is fine: the bundle there is newer.
     expect(await store.preview({ card: { ref: v2.ref, url: PINNED_URL, sequence: 1 } })).toMatchObject({ digest: v2.digest, install: "new" });
@@ -659,7 +659,7 @@ describe("updates", () => {
     expect(await bundleIds()).toEqual([`app-${v4.digest}`]);
   });
 
-  it("an update the person accepts while a check reads its publisher's revocation of it keeps its files", async () => {
+  it("an update the person accepts while a check reads its publisher's revocation of it is refused, and the version installed keeps its files", async () => {
     const v1 = await bundle({ sources: [BUNDLE_URL] });
     net.put(BUNDLE_URL, v1.bytes);
     const store = apps(net);
@@ -681,12 +681,16 @@ describe("updates", () => {
     });
     const check = store.checkUpdates();
     await started;
-    expect(await store.acceptUpdate({ ref: v1.ref })).toMatchObject({ sequence: 2, digest: v2.digest });
+    // Accept reads that file too (beside where the update waits): it is refused once the read answers.
+    const accepting = store.acceptUpdate({ ref: v1.ref });
     release();
+    await expect(accepting).rejects.toThrow(/^revoked/);
     await check;
     net.fetch.mockImplementation(answer);
-    expect((await store.list())[0], "the version accepted is the one installed").toMatchObject({ sequence: 2, digest: v2.digest });
-    expect(await bundleIds(), "it keeps the files it runs from").toEqual([`app-${v2.digest}`]);
+    expect((await store.list())[0], "the version installed stays").toMatchObject({ sequence: 1, digest: v1.digest, run: { status: "ok" } });
+    await store.checkUpdates();
+    expect((await store.list())[0]!.pending).toBeUndefined();
+    expect(await bundleIds(), "it keeps the files it runs from").toEqual([`app-${v1.digest}`]);
   });
 
   it("a lower sequence is never installed over a higher one", async () => {
@@ -766,8 +770,10 @@ describe("updates", () => {
     });
     const check = store.checkUpdates();
     await started;
-    expect(await store.acceptUpdate({ ref: v1.ref })).toMatchObject({ sequence: 2, digest: v2.digest });
+    // Accept reads the same file (beside where the update waits): it goes on once that read answers.
+    const accepting = store.acceptUpdate({ ref: v1.ref });
     release();
+    expect(await accepting).toMatchObject({ sequence: 2, digest: v2.digest });
     await check;
     const after = (await store.list())[0]!;
     expect(after, "the check does not put back the version it read").toMatchObject({ sequence: 2, digest: v2.digest, permissions: ["chat", "name"], run: { status: "ok" } });
@@ -793,14 +799,21 @@ describe("updates", () => {
     let reading!: () => void;
     const started = new Promise<void>((resolve) => { reading = resolve; });
     const answer = net.fetch.getMockImplementation()!;
+    // The check's read of v3 waits until Accept is done, so the check finds it only after the person's yes.
+    let found!: () => void;
+    const v3Held = new Promise<void>((resolve) => { found = resolve; });
     net.fetch.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input).endsWith("/ghostly-revoke.json")) { reading(); await held; }
+      if (String(input) === v3Url) await v3Held;
       return answer(input, init);
     });
     const check = store.checkUpdates();
     await started;
-    expect(await store.acceptUpdate({ ref: v1.ref })).toMatchObject({ sequence: 2, digest: v2.digest });
+    // Accept reads the same file (beside where the update waits): it goes on once that read answers.
+    const accepting = store.acceptUpdate({ ref: v1.ref });
     release();
+    expect(await accepting).toMatchObject({ sequence: 2, digest: v2.digest });
+    found();
     await check;
     net.fetch.mockImplementation(answer);
     const after = (await store.list())[0]!;
@@ -1162,6 +1175,27 @@ describe("an app installed from a store updates only to the version that store l
     expect(await appRows()).toEqual([]);
   });
 
+  it("a link holding the named version rebuilt (same number, other bytes): a listing's is `unlisted`, a card's `other-copy`, never `equivocation`", async () => {
+    const v1 = await bundle({ sources: [HEAD] });
+    const rebuilt = await bundle({ entry: "<p>version 1 built again", sources: [HEAD] });
+    net.put(PINNED_URL, rebuilt.bytes);
+    net.put(HEAD, rebuilt.bytes);
+    // From the commit-pinned copy (read whole), and from a URL that may have moved on (peeked first).
+    for (const urls of [[PINNED_URL], [HEAD]]) {
+      await emptyProfile();
+      await net.putStore(await storeFiles({ apps: [listing(v1, urls)] }));
+      const store = apps(net);
+      await store.addStore({ url: STORE_URL });
+      await expect(store.preview({ store: keyOf(STORE_KEY), ref: v1.ref })).rejects.toThrow(/^unlisted: /);
+    }
+    const store = apps(net);
+    await expect(store.preview({ card: { ref: v1.ref, url: PINNED_URL, sequence: 1, digest: v1.digest } })).rejects.toThrow(/^other-copy: /);
+    // A card that names no digest, or the one the link holds, takes it.
+    expect(await store.preview({ card: { ref: v1.ref, url: PINNED_URL, sequence: 1 } })).toMatchObject({ digest: rebuilt.digest, install: "new" });
+    expect(await store.preview({ card: { ref: v1.ref, url: PINNED_URL, sequence: 1, digest: rebuilt.digest } })).toMatchObject({ digest: rebuilt.digest });
+    expect(await appRows()).toEqual([]);
+  });
+
   it("installing from a store peeks a URL that may have moved on: one holding another version is not downloaded whole", async () => {
     const v1 = await bundle({ sources: [HEAD] });
     const v2 = await bundle({ sequence: 2, sources: [HEAD], data: new Uint8Array(256 * 1024) });
@@ -1263,6 +1297,38 @@ describe("an app installed from a store updates only to the version that store l
     expect(await pinnedTo()).toBeUndefined();
     net.put(HEAD, (await bundle({ sequence: 3, sources: [HEAD] })).bytes);
     expect(await store.preview({ url: HEAD }), "an app pinned to no store leaves none").not.toHaveProperty("leavesStore");
+  });
+
+  it("a screen drawn before the app was pinned to a store, which named no store, does not end that pin", async () => {
+    const v1 = await bundle({ sources: [HEAD] });
+    net.put(HEAD, v1.bytes);
+    net.put(PINNED_URL, v1.bytes);
+    await net.putStore(await storeFiles({ apps: [listing(v1, [PINNED_URL])] }));
+    const store = apps(net);
+    await store.addStore({ url: STORE_URL, key: keyOf(STORE_KEY) });
+    await store.preview({ url: HEAD });
+    await store.install({ digest: v1.digest, grant: ["chat"] });
+    // A newer version by link, its screen drawn while the app is pinned to no store: it names none.
+    const v2 = await bundle({ sequence: 2, sources: [HEAD] });
+    net.put(HEAD, v2.bytes);
+    const screen = await store.preview({ url: HEAD });
+    expect(screen).toMatchObject({ install: "update" });
+    expect(screen).not.toHaveProperty("leavesStore");
+    // Meanwhile (another tab) the version installed is taken again from the store's listing: pinned to it.
+    const listed = await store.preview({ store: keyOf(STORE_KEY), ref: v1.ref });
+    await store.install({ stage: listed.stage, digest: v1.digest, grant: ["chat"] });
+    expect(await pinnedTo()).toBe(keyOf(STORE_KEY));
+    // Install on the first screen would end that pin, which it never said: it is shown again first.
+    await expect(store.install({ stage: screen.stage, digest: v2.digest, grant: ["chat"] })).rejects.toThrow(/^store-changed: /);
+    expect(await pinnedTo()).toBe(keyOf(STORE_KEY));
+    expect((await store.list())[0]).toMatchObject({ sequence: 1, digest: v1.digest });
+    expect(await bundleIds()).toEqual([`app-${v1.digest}`]);
+    // Read again, the screen says so, and its Install ends the pin as said.
+    const again = await store.preview({ url: HEAD });
+    expect(again.leavesStore).toEqual({ key: keyOf(STORE_KEY), name: "Test store" });
+    await store.install({ stage: again.stage, digest: v2.digest, grant: ["chat"] });
+    expect(await pinnedTo()).toBeUndefined();
+    expect((await store.list())[0]).toMatchObject({ sequence: 2, digest: v2.digest });
   });
 
   it("the version installed, taken again from a store's listing, pins it to that store", async () => {

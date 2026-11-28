@@ -1,0 +1,23 @@
+// A Gradle build file for the scan's reader (.txt, so the coverage walk does not take it for one of the tree's).
+buildscript {
+    dependencies {
+        classpath("com.android.tools.build:gradle:9.3.1")
+        classpath( "org.jetbrains.kotlin:kotlin-gradle-plugin:2.2.10" )
+    }
+}
+
+val pinnedVersion: String = run { "0.2.0" }
+val pinned = "org.rustls:rustls-platform-verifier:$pinnedVersion@aar"
+
+repositories {
+    maven { url = uri("https://example.invalid/maven/") }
+}
+
+dependencies {
+    implementation(pinned)
+    implementation("androidx.webkit:webkit:1.14.0")
+    implementation("com.example:packed:1.0.0@aar")
+    implementation("androidx.webkit:webkit:1.14.0")
+    testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test.espresso:espresso-core:3.5.0")
+}

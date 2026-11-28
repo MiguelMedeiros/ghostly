@@ -61,7 +61,6 @@
   /* Chapter rooms: each section owns a background so the eye learns the story changed register. */
   --room-hero: #05070b;
   --room-dht: #070a1f;
-  --room-agree: #0b0e14;
   --room-alive: #030507;
   --room-read: #0b1219;
   --room-space: #0d0b14;
@@ -506,7 +505,10 @@ body {
   font-size: 14px;
   font-weight: 600;
   color: var(--text);
-  outline: none;
+}
+/* The site's ring, drawn inside the item: the menu's padding and the 2px between items hold it. */
+.nav-open-menu a:focus-visible {
+  outline-offset: -2px;
 }
 .nav-open-menu a small {
   font-size: 12.5px;
