@@ -1966,13 +1966,14 @@ export class RelayTransport implements PkarrTransport {
       this.batchCapability.mark(relay, true, now);
       this.markBatchTurnsServed(active, now);
       for (const result of parsed.values()) {
-        if (result.kind === "invalid") { shared.hasInvalidPacket = true; break; }
+        if (result.kind === "invalid" || result.kind === "error") { shared.hasInvalidPacket = true; break; }
       }
       for (const [key, list] of active) {
         const result = parsed.get(key) ?? { kind: "missing" };
         const outcome: ReadOutcome =
           result.kind === "packet" ? { kind: "packet", packet: result.packet }
           : result.kind === "missing" ? { kind: "missing" }
+          : result.kind === "error" ? { kind: "failed", reason: result.code }
           : { kind: "failed", reason: "invalid packet" };
         for (const w of list) this.finishWaiter(w, outcome);
       }

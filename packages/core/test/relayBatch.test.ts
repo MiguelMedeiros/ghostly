@@ -867,4 +867,72 @@ describe("RelayTransport batch security, budget, errors, and hedging", () => {
     expect(hits.filter((h) => h.startsWith("a.test:"))).toEqual(["a.test:POST", "a.test:GET", "a.test:GET"]);
     expect(hits.some((h) => h.startsWith("b.test:"))).toBe(true);
   });
+
+  it("parses per-key batch errors separately from missing and fails over only errored keys to another relay", async () => {
+    const good = createIdentity();
+    const overloaded = createIdentity();
+    const missing = createIdentity();
+    const goodBytes = makePacket(good, 300n);
+    const overloadedBytes = makePacket(overloaded, 400n);
+
+    const parsed = parseBatchResponse(
+      [good.pubKeyZ32, overloaded.pubKeyZ32, missing.pubKeyZ32],
+      utf8Encode(JSON.stringify({
+        packets: {
+          [good.pubKeyZ32]: toBase64(goodBytes),
+          [missing.pubKeyZ32]: null,
+        },
+        errors: {
+          [overloaded.pubKeyZ32]: "upstream_overloaded",
+        },
+      })),
+    );
+    expect(parsed.get(good.pubKeyZ32)?.kind).toBe("packet");
+    expect(parsed.get(missing.pubKeyZ32)).toEqual({ kind: "missing" });
+    expect(parsed.get(overloaded.pubKeyZ32)).toEqual({ kind: "error", code: "upstream_overloaded" });
+
+    const calls: string[] = [];
+    const relay = new RelayTransport({
+      freshReadMs: 0,
+      relays: ["https://busy.test", "https://backup.test"],
+      fetch: (async (input, init) => {
+        const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);
+        const method = (init?.method ?? "GET").toUpperCase();
+        calls.push(`${url.host}:${method}:${url.pathname}`);
+        if (url.host === "busy.test" && method === "POST" && url.pathname === "/batch") {
+          return new Response(JSON.stringify({
+            packets: {
+              [good.pubKeyZ32]: toBase64(goodBytes),
+              [missing.pubKeyZ32]: null,
+            },
+            errors: {
+              [overloaded.pubKeyZ32]: "upstream_overloaded",
+            },
+          }), { status: 200 });
+        }
+        const key = url.pathname.slice(1);
+        if (key === overloaded.pubKeyZ32) return new Response(overloadedBytes as BodyInit, { status: 200 });
+        return new Response(null, { status: 404 });
+      }) as typeof fetch,
+      log: () => {},
+    });
+
+    const readFrom = (relay as unknown as { lastReadFrom: Map<string, string> }).lastReadFrom;
+    for (const k of [good.pubKeyZ32, overloaded.pubKeyZ32, missing.pubKeyZ32]) readFrom.set(k, "https://backup.test");
+
+    const [rGood, rOverloaded, rMissing] = await Promise.all([
+      relay.resolve(good.pubKeyZ32),
+      relay.resolve(overloaded.pubKeyZ32),
+      relay.resolve(missing.pubKeyZ32),
+    ]);
+
+    expect(rGood?.timestampMicros).toBe(300n);
+    expect(rOverloaded?.timestampMicros).toBe(400n);
+    expect(rMissing).toBeNull();
+    // Only the transiently overloaded key failed over to backup.test; healthy siblings settled from busy.test.
+    expect(calls).toEqual([
+      "busy.test:POST:/batch",
+      `backup.test:GET:/${overloaded.pubKeyZ32}`,
+    ]);
+  });
 });
