@@ -158,12 +158,18 @@ describe("markdown links written end to end, with no space", () => {
   const text = unit.repeat(Math.floor(SIZE / unit.length));
 
   it("are read in linear time: in the bubble and in the list", () => {
-    const [block] = quickly(() => parseMessage(text));
+    // Counted in characters the link pattern reads, not in milliseconds a busy runner can stretch.
+    const accept = vi.spyOn(link, "accept");
+    const [block] = parseMessage(text);
+    plainText(text);
+    previewText(text);
+    const read = accept.mock.calls.reduce((sum, [match]) => sum + match[0].length, 0);
+    accept.mockRestore();
     const atoms = block.type === "paragraph" ? block.segments.filter((segment) => segment.type === "atom") : [];
     expect(atoms).toHaveLength(Math.floor(SIZE / unit.length));
     expect(atoms.every((atom) => atom.type === "atom" && atom.kind === "md-link")).toBe(true);
-    quickly(() => plainText(text));
-    quickly(() => previewText(text));
+    // Read from each link inside a label to the end of the run, it was 1,260 links times half of 16 K, per call.
+    expect(read).toBeLessThan(SIZE);
   });
 
   it("still leave a bare link after them a link of its own", () => {
