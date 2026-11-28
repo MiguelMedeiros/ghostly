@@ -169,7 +169,11 @@ export function parseFragment(name, saved, version) {
   if (group && groupSpelling(group) !== group) problems.push(`${name}: the group is written "${groupSpelling(group)}", not "${group}"`);
   const body = match[2].trim();
   if (!body) problems.push(`${name}: no text after the front matter`);
-  else if (!/^- \S/.test(body)) problems.push(`${name}: the text is one or more list items ("- ...")${marker(body) ? `, and its first line ${marker(body)}` : ""}`);
+  else if (!/^- \S/.test(body)) {
+    // The first line alone: the line end after a bare "-" is no space after it.
+    const wrong = marker(body.split("\n")[0]);
+    problems.push(`${name}: the text is one or more list items ("- ...")${wrong ? `, and its first line ${wrong}` : ""}`);
+  }
   // The bump copies every line: "## 9.9.9" would be a release of its own, and "<!--" would stay in "## Unreleased" as its note.
   // A line of only - or = (a heading's underline, a rule) or one outside every item (such as "**Calls**", a second
   // group the bump would file there) breaks the list too.

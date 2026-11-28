@@ -150,6 +150,10 @@ describe("changelog fragments", () => {
     expect(problems("Fixed", "- A.\n- \u00a0B.")).toEqual([`${x}: the line "- \u00a0B." ${gap("U+00A0")}`]);
     expect(problems("Fixed", "- A.\n-\u202fB.")).toEqual([`${x}: the line "-\u202fB." ${gap("U+202F", "an invisible space")}`]);
     expect(problems("Fixed", "- A.\n- \tB.")).toEqual([`${x}: the line "- \tB." ${spaced}`]);
+    // Only the first line's own characters count: the line end after a bare "-" is no space.
+    expect(problems("Fixed", "-\n  The app opens.")).toEqual([`${x}: the text is one or more list items ("- ...")`]);
+    expect(problems("Fixed", "-\n- The app opens.")).toEqual([`${x}: the text is one or more list items ("- ...")`]);
+    expect(parseFragment(x, "---\r\nsection: Fixed\r\n---\r\n- \r\n  The app opens.\r\n").problems).toEqual([`${x}: the text is one or more list items ("- ...")`]);
     // A plain space first, then a no-break space: the indent holds it, the line does not start with it.
     expect(problems("Fixed", "- A\n \u00a0continued.")).toEqual([
       `${x}: the line " \u00a0continued." has a no-break space (U+00A0) in its indent, which Markdown reads as text, not as an indent: indent it with two spaces (or a tab) under its item, or start it with "- "`,
