@@ -798,6 +798,8 @@ export class RelayTransport implements PkarrTransport {
   private readonly keyUnsubscribers = new Map<string, () => void>();
   /** Keys whose latest pushed packet has not yet been consumed by a `resolve()` call (`readAnsweredAt` freshness). */
   private readonly pushedUnread = new Set<string>();
+  /** Per relay and key (`${relay} ${key}`), when that relay last pushed or answered a read (`PUSH_SAFETY_POLL_MS`). */
+  private readonly relayReadAt = new Map<string, number>();
   private closed = false;
 
   constructor(options: RelayTransportOptions = {}) {
@@ -889,6 +891,11 @@ export class RelayTransport implements PkarrTransport {
     return this.isPushSubscribed(pubKeyZ32);
   }
 
+  /** Whether `pubKeyZ32` is actively covered by `relay`'s connected push stream in this pool. */
+  isPushedOn(relay: string, pubKeyZ32: string): boolean {
+    return !this.closed && (this.pushSubscriber?.isPushedOn(relay, pubKeyZ32) ?? false);
+  }
+
   /**
    * Subscribes `onRecord` to verified live push updates for `pubKeyZ32` across push-capable relays in this pool.
    * Standard non-push relays (`404`/`405`/`501`/`426`) mark unsupported once for `PUSH_CAPABILITY_TTL_MS` with zero
@@ -975,6 +982,7 @@ export class RelayTransport implements PkarrTransport {
     this.keyListeners.clear();
     this.keyUnsubscribers.clear();
     this.pushedUnread.clear();
+    this.relayReadAt.clear();
     if (this.pushSubscriber) {
       this.pushSubscriber.close();
       this.pushSubscriber = null;
@@ -1001,12 +1009,14 @@ export class RelayTransport implements PkarrTransport {
     this.sawTimestamp(key, packet.timestampMicros);
     this.newest.set(key, next);
     this.missing.delete(key);
-    this.answeredAt.set(meta.relay, Date.now());
+    const now = Date.now();
+    this.answeredAt.set(meta.relay, now);
     this.networkCooldown.delete(`GET ${meta.relay}`);
     this.slowUntil.delete(meta.relay);
     this.breaker.success(meta.relay, this.relays);
     this.lastRelay = meta.relay;
     this.answeredRead(key);
+    this.markRelayRead(meta.relay, key, now);
     this.readFrom(key, meta.relay);
     if (!changed) return;
     this.pushedUnread.add(key);
@@ -1038,6 +1048,7 @@ export class RelayTransport implements PkarrTransport {
     }
     // Per relay and key (`${relay} ${key}`), on the relays set now and any set before.
     for (const slot of this.lastPut.keys()) if (gone.has(slot.slice(slot.lastIndexOf(" ") + 1))) this.lastPut.delete(slot);
+    for (const slot of this.relayReadAt.keys()) if (gone.has(slot.slice(slot.lastIndexOf(" ") + 1))) this.relayReadAt.delete(slot);
     this.pushSubscriber?.forget(gone);
   }
 
@@ -1064,7 +1075,9 @@ export class RelayTransport implements PkarrTransport {
       .map(normalizeRelayUrl)
       .filter((r): r is string => r !== null);
     this.relays = [...new Set(normalized)];
-    this.batchCapability.prune(new Set(this.relays));
+    const keep = new Set(this.relays);
+    this.batchCapability.prune(keep);
+    for (const slot of this.relayReadAt.keys()) if (!keep.has(slot.slice(0, slot.lastIndexOf(" ")))) this.relayReadAt.delete(slot);
     if (!this.closed) this.pushSubscriber?.setRelays(this.relays);
   }
 
@@ -1319,6 +1332,7 @@ export class RelayTransport implements PkarrTransport {
     // A record read, changed and written back (a lobby, a knock record) is read from the relays the next time.
     this.readAt.delete(pubKeyZ32);
     this.pushedUnread.delete(pubKeyZ32);
+    for (const relay of this.relays) this.relayReadAt.delete(`${relay} ${pubKeyZ32}`);
     // Published now: its next read is no longer one of a key nobody has (`HEDGE_MISSING_MS`).
     this.missing.delete(pubKeyZ32);
     const waitingBefore = new Map(this.writeWaiting);
@@ -1457,22 +1471,29 @@ export class RelayTransport implements PkarrTransport {
     if (this.relays.length === 0) throw new Error("No Pkarr relays configured");
     // A chat reading its contact at a slow pace has nothing due: the reserve kept for it lapses (`CHAT_RESERVE`).
     if (options.background && !options.urgent && !options.group) this.chatNeedLapsed(pubKeyZ32);
-    const pushCovered = this.isPushSubscribed(pubKeyZ32);
-    if (this.pushedUnread.delete(pubKeyZ32) && pushCovered) {
-      this.answeredRead(pubKeyZ32);
+    const hadPushedUnread = this.pushedUnread.delete(pubKeyZ32);
+    const now = Date.now();
+    // Not one answered after now, the clock gone back since: its copy was not fresh for as long as the clock went back.
+    const readAt = this.readAt.get(pubKeyZ32), age = readAt === undefined ? Infinity : now - readAt;
+    if (age >= 0 && age < this.freshReadMs) {
+      if (hadPushedUnread && this.isPushSubscribed(pubKeyZ32)) this.answeredRead(pubKeyZ32);
       return this.newest.get(pubKeyZ32) ?? null;
     }
+
     const immediateRead = !!(options.signal || options.awaited || options.resume);
-    const freshWindowMs = pushCovered && !immediateRead ? Math.max(this.freshReadMs, this.pushPollIntervalMs) : this.freshReadMs;
-    // Not one answered after now, the clock gone back since: its copy was not fresh for as long as the clock went back.
-    const readAt = this.readAt.get(pubKeyZ32), age = readAt === undefined ? Infinity : Date.now() - readAt;
-    if (age >= 0 && age < freshWindowMs) return this.newest.get(pubKeyZ32) ?? null;
+    const pushWindowMs = Math.max(this.freshReadMs, this.pushPollIntervalMs);
+    const isRelayPushFresh = (relay: string, at: number): boolean => {
+      if (immediateRead || pushWindowMs <= 0 || !this.isPushedOn(relay, pubKeyZ32)) return false;
+      const relayAt = this.relayReadAt.get(`${relay} ${pubKeyZ32}`);
+      const relayAge = relayAt === undefined ? Infinity : at - relayAt;
+      return relayAge >= 0 && relayAge < pushWindowMs;
+    };
 
     const order = this.readOrder(pubKeyZ32);
     // Every relay left alone for failing: one of them is asked anyway, now and then (`allDownProbe`).
     const probe = this.breaker.allDownProbe(this.relays);
     // The soonest a relay passed over for its budget takes a request again, and whether one was down instead.
-    let budgetWait = Infinity, down = false;
+    let budgetWait = Infinity, down = false, skippedPushFresh = false;
     const who = asker(options, false);
     const lane = batchLaneOf(who);
     const tried = new Set<string>();
@@ -1489,6 +1510,11 @@ export class RelayTransport implements PkarrTransport {
       for (const relay of order) {
         // Taken off the list (`setRelays`) since this read began: not asked, not even as a hedge or in a failed one's place.
         if (tried.has(relay) || !this.relays.includes(relay)) continue;
+        if (isRelayPushFresh(relay, Date.now())) {
+          tried.add(relay);
+          skippedPushFresh = true;
+          continue;
+        }
         if (relay !== probe && this.networkCoolingDown(relay, "GET")) { tried.add(relay); down = true; continue; }
         const limited = this.rateLimitedFor(relay);
         if (limited > 0) { tried.add(relay); budgetWait = Math.min(budgetWait, limited); continue; }
@@ -1621,7 +1647,13 @@ export class RelayTransport implements PkarrTransport {
       }
       this.lastRelay = relay;
       this.answeredRead(pubKeyZ32);
+      this.markRelayRead(relay, pubKeyZ32);
       this.readFrom(pubKeyZ32, relay);
+      return this.newest.get(pubKeyZ32) ?? null;
+    }
+
+    if (skippedPushFresh) {
+      if (hadPushedUnread) this.answeredRead(pubKeyZ32);
       return this.newest.get(pubKeyZ32) ?? null;
     }
 
@@ -2094,7 +2126,7 @@ export class RelayTransport implements PkarrTransport {
     if (this.heldBack.size > READ_TURNS_KEPT) this.heldBack.delete(this.heldBack.keys().next().value!);
   }
 
-  /** The relays answered a read of this key now; answers past their freshness window (`pushPollIntervalMs` while push-covered, `freshReadMs` otherwise) are dropped as the list grows. */
+  /** The relays answered a read of this key now; answers older than `freshReadMs` are dropped as the list grows. */
   private answeredRead(pubKeyZ32: string): void {
     const now = Date.now();
     this.heldBack.delete(pubKeyZ32);
@@ -2102,13 +2134,32 @@ export class RelayTransport implements PkarrTransport {
     this.readAt.set(pubKeyZ32, now);
     // Oldest first: drop the stale ones from the front.
     if (this.readAt.size > 64) {
-      const maxKeepMs = this.pushSubscriber && this.pushSubscriber.watchedCount > 0
-        ? Math.max(this.freshReadMs, this.pushPollIntervalMs)
-        : this.freshReadMs;
       for (const [key, at] of this.readAt) {
         const age = now - at;
         if (age >= 0 && age < this.freshReadMs) break;
-        if (age < 0 || age >= maxKeepMs || !this.isPushSubscribed(key)) this.readAt.delete(key);
+        this.readAt.delete(key);
+      }
+    }
+  }
+
+  /** Records that `relay` just pushed or answered `pubKeyZ32`; retains push-covered entries up to `pushPollIntervalMs`. */
+  private markRelayRead(relay: string, pubKeyZ32: string, now = Date.now()): void {
+    const slot = `${relay} ${pubKeyZ32}`;
+    this.relayReadAt.delete(slot);
+    this.relayReadAt.set(slot, now);
+    if (this.relayReadAt.size > 64) {
+      const maxKeepMs = this.pushSubscriber && this.pushSubscriber.watchedCount > 0
+        ? Math.max(this.freshReadMs, this.pushPollIntervalMs)
+        : this.freshReadMs;
+      for (const [entry, at] of this.relayReadAt) {
+        const age = now - at;
+        if (age >= 0 && age < this.freshReadMs) break;
+        const sep = entry.lastIndexOf(" ");
+        const entryRelay = entry.slice(0, sep);
+        const entryKey = entry.slice(sep + 1);
+        if (age < 0 || age >= maxKeepMs || !this.isPushedOn(entryRelay, entryKey)) {
+          this.relayReadAt.delete(entry);
+        }
       }
     }
   }
