@@ -227,7 +227,7 @@ describe("the + menu", () => {
     expect(screen.getByTestId("menu-backdrop")).toBeInTheDocument();
     await user.click(screen.getByTestId("composer-identities-button"));
     expect(screen.queryByTestId("composer-menu")).not.toBeInTheDocument();
-    expect(screen.getByTestId("composer-identities")).toBeInTheDocument();
+    expect(await screen.findByTestId("composer-identities")).toBeInTheDocument();
   });
 
   it("in a group, offers only what groups carry", async () => {

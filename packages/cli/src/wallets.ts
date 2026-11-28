@@ -344,6 +344,7 @@ export const PAYMENT_LOOKUPS: Record<string, Lookup> = { "payment.reclaim": paym
 
 const WALLETS: Record<string, Method> = {
   async "wallet.list"(ctx, params) {
+    await node(ctx).loadWalletProviders?.();
     await federationsOpen(ctx);
     const s = state(ctx);
     const only = params.network === undefined ? null : network(params);
@@ -361,7 +362,8 @@ const WALLETS: Record<string, Method> = {
     const n = network(params);
     const gap = NODE_GAPS[type];
     if (gap) throw new CliError("unavailable", gap);
-    // A Fedimint Lightning card needs its federation open.
+    // A Fedimint Lightning card needs its federation open, and source validation needs the provider descriptors.
+    await node(ctx).loadWalletProviders?.();
     await federationsOpen(ctx);
     const values: Record<string, string> = {};
     const raw = params.values ?? {};

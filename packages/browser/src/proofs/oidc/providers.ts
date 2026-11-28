@@ -12,7 +12,9 @@
  * ID is neither offered nor accepted.
  */
 
-export type OidcProviderId = 'google' | 'microsoft' | 'apple' | 'gitlab' | 'twitch' | 'test';
+import { configuredTestIssuer, TEST_ISSUER, type OidcProviderId } from './issuer';
+
+export { TEST_ISSUER, type OidcProviderId };
 export type OidcAlg = 'RS256' | 'ES256';
 export type OidcPlatform = 'web' | 'extension' | 'desktop';
 /** What the person chooses to put in the token beyond the account identifier. */
@@ -58,7 +60,6 @@ export interface OidcProvider {
   clientIds: Partial<Record<OidcPlatform, string>>;
 }
 
-export const TEST_ISSUER = /^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)*\.test$/;
 const MICROSOFT_TENANT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export const OIDC_PROVIDERS: Record<Exclude<OidcProviderId, 'test'>, OidcProvider> = {
@@ -150,13 +151,6 @@ export function testProvider(issuer: string): OidcProvider {
     alwaysIncluded: 'A test account identifier.',
     clientIds: { web: 'ghostly-e2e', extension: 'ghostly-e2e', desktop: 'ghostly-e2e' },
   };
-}
-
-function configuredTestIssuer(): string | undefined {
-  try {
-    const value = import.meta.env?.VITE_OIDC_TEST_ISSUER as string | undefined;
-    return value && TEST_ISSUER.test(value) ? value : undefined;
-  } catch { return undefined; }
 }
 
 /** Every provider this build knows, configured or not. */

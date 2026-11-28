@@ -73,7 +73,7 @@ describe("ComposerIdentityPicker", () => {
     expect(screen.getByTestId("composer-identities-empty")).toHaveTextContent("No other identities yet.");
     await user.click(screen.getByTestId("composer-identities-add"));
     // The dialog takes the sheet's place while it is open, and the sheet comes back with the focus on its card.
-    expect(screen.getByRole("dialog", { name: "Add an identity" })).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: "Add an identity" })).toBeInTheDocument();
     expect(screen.queryByTestId("composer-identities")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Close" }));
     expect(screen.getByTestId("composer-identities")).toBeInTheDocument();
@@ -390,7 +390,7 @@ describe("MessageInput: the + menu's Identity row", () => {
     expect(row).toHaveTextContent("Identity1 shared in this chat");
     await user.click(row);
     expect(screen.queryByTestId("composer-menu")).not.toBeInTheDocument();
-    expect(screen.getByTestId("composer-identities")).toBeInTheDocument();
+    expect(await screen.findByTestId("composer-identities")).toBeInTheDocument();
     // The Ghostly card, first and chosen, has the keys.
     expect(ghostly()).toHaveFocus();
     await user.keyboard("{Escape}");
