@@ -9,6 +9,7 @@ import WebSocket from "ws";
 // covers: transport.pkarr-relay
 import { createIdentity } from "../../../packages/core/src/identity";
 import { createRelayPayload, parseRelayPayload } from "../../../packages/core/src/pkarr";
+import { parseBatchResponse } from "../../../packages/core/src/relayBatch";
 import {
   batchResponseMaxBytes,
   comparePacketSeq,
@@ -115,8 +116,12 @@ async function openWs(url: string, headers: Record<string, string> = {}) {
 
 /** About 930 B signed records (RELAY_PAYLOAD_MAX_BYTES is 1072): an SSE update frame for one is about 1.5 KB. */
 const LARGE_RECORD_VALUE = "r".repeat(800);
-/** Per-IP byte budgets roomy enough to seed and subscribe to 256 large records from one test address. */
-const ROOMY_BYTE_BUDGET = { bytesPerSecondPerIp: 64 * 1024 * 1024, burstBytesPerIp: 64 * 1024 * 1024 };
+/** Per-IP byte and new-key budgets roomy enough to seed and subscribe to 256 large records from one test address. */
+const ROOMY_BYTE_BUDGET = {
+  bytesPerSecondPerIp: 64 * 1024 * 1024,
+  burstBytesPerIp: 64 * 1024 * 1024,
+  newKeysPerMinutePerIp: 1024,
+};
 
 /** The relay's side of every connection accepted in this process (diagnostics channel `net.server.socket`). */
 const acceptedSockets = new Set<Socket>();
@@ -340,6 +345,35 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
     expect(forbidden.status).toBe(403);
   });
 
+  it("passes an upstream's pkarr-invalid-signed-packet-seq on a 404 through to the client and exposes it to browsers", async () => {
+    // A Pkarr relay answers 404 with this header for an item under the key that is no signed packet (core reads
+    // INVALID_PACKET_SEQ_HEADER in packages/core/src/relay.ts).
+    let upstreamGets = 0;
+    const upstream = await startMockUpstream((_req, res) => {
+      upstreamGets++;
+      res.writeHead(404, { "pkarr-invalid-signed-packet-seq": "5242895" });
+      res.end();
+    });
+    closers.push(() => upstream.close());
+    const relay = await boot({ upstreams: [upstream.url], origins: ["https://app.example"], limits: { upstreamRefreshMs: 0 } });
+    const base = `http://127.0.0.1:${relay.port}`;
+    const key = createIdentity().pubKeyZ32;
+
+    const miss = await fetch(`${base}/${key}`, { headers: { Origin: "https://app.example" } });
+    expect(miss.status).toBe(404);
+    expect(miss.headers.get("pkarr-invalid-signed-packet-seq")).toBe("5242895");
+    expect(miss.headers.get("x-pkarr-invalid-packet-seq")).toBeNull();
+    const exposed = (miss.headers.get("access-control-expose-headers") ?? "").toLowerCase().split(/\s*,\s*/);
+    expect(exposed).toContain("pkarr-invalid-signed-packet-seq");
+    expect(upstreamGets).toBe(1);
+
+    // The negative-cache answer names the same sequence without asking the upstream again.
+    const cached = await fetch(`${base}/${key}`, { headers: { Origin: "https://app.example" } });
+    expect(cached.status).toBe(404);
+    expect(cached.headers.get("pkarr-invalid-signed-packet-seq")).toBe("5242895");
+    expect(upstreamGets).toBe(1);
+  });
+
   it("proxies legacy single-key GET /:z32 and PUT /:z32 with caching, NetworkOnly, and validation", async () => {
     const upstream = await startMockUpstream();
     closers.push(() => upstream.close());
@@ -430,13 +464,14 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
     const decoded = Buffer.from(packets[idUpstream.pubKeyZ32]!, "base64");
     expect(parseRelayPayload(idUpstream.pubKeyZ32, decoded).records[0].value).toBe("upstream");
 
-    // GET /batch?keys=... serves cached idUpstream and refuses tampered upstream packet (returned as null, never cached)
+    // GET /batch?keys=... serves cached idUpstream and reports tampered upstream packet in `errors` (never as null)
     const upstreamGetsBefore = upstream.stats.gets;
     const res2 = await fetch(`${base}/batch?keys=${idUpstream.pubKeyZ32},${idTampered.pubKeyZ32}`);
     expect(res2.status).toBe(200);
-    const body2 = await res2.json() as { packets: Record<string, string | null> };
+    const body2 = await res2.json() as { packets: Record<string, string | null>; errors?: Record<string, string> };
     expect(body2.packets[idUpstream.pubKeyZ32]).toBe(pUpstream.payload.toString("base64"));
-    expect(body2.packets[idTampered.pubKeyZ32]).toBeNull();
+    expect(body2.packets[idTampered.pubKeyZ32]).toBeUndefined();
+    expect(body2.errors?.[idTampered.pubKeyZ32]).toBe("upstream_unavailable");
     // Only idTampered hit upstream; idUpstream was served from cache
     expect(upstream.stats.gets).toBe(upstreamGetsBefore + 1);
 
@@ -1024,6 +1059,697 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
     expect(calm.stats().subscribedKeys).toBe(0);
     expect(calm.stats().refused).toBe(0);
     expect((await fetch(`${calmBase}/healthz`)).status).toBe(200);
+  }, 30_000);
+
+  it("defends standalone records and monotonic high-water marks via SLRU without locking out honest new users", async () => {
+    const relay = await boot({
+      proxies: 1,
+      limits: {
+        maxCacheEntries: 50,
+        maxHighWaterEntries: 200,
+        newKeysPerMinutePerIp: 64,
+        bytesPerSecondPerIp: 64 * 1024 * 1024,
+        burstBytesPerIp: 64 * 1024 * 1024,
+      },
+    });
+    const base = `http://127.0.0.1:${relay.port}`;
+
+    // Victim publishes seq T-60s then seq T (writes = 2 -> promoted to SLRU protected segment); replay of T-60s is 409.
+    const victim = createIdentity();
+    const nowUs = BigInt(Date.now()) * 1000n;
+    const pOld = makePacket(victim, "old-value", nowUs - 60_000_000n);
+    const pCur = makePacket(victim, "current-value", nowUs);
+    const putAs = (ip: string, key: string, body: Buffer) =>
+      fetch(`${base}/${key}`, { method: "PUT", headers: { "X-Forwarded-For": ip }, body });
+
+    expect((await putAs("198.51.100.1", victim.pubKeyZ32, pOld.payload)).status).toBe(204);
+    expect((await putAs("198.51.100.1", victim.pubKeyZ32, pCur.payload)).status).toBe(204);
+    expect((await putAs("198.51.100.1", victim.pubKeyZ32, pOld.payload)).status).toBe(409);
+
+    // Single IP cannot introduce more than newKeysPerMinutePerIp (64) unseen keys via PUT /batch.
+    const batch64 = Object.fromEntries(
+      Array.from({ length: 64 }, () => {
+        const pkt = makePacket();
+        return [pkt.key, pkt.payload.toString("base64")];
+      }),
+    );
+    expect((await fetch(`${base}/batch`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-Forwarded-For": "198.51.100.2" },
+      body: JSON.stringify({ packets: batch64 }),
+    })).status).toBe(200);
+    const extra1 = makePacket();
+    const limited = await putAs("198.51.100.2", extra1.key, extra1.payload);
+    expect(limited.status).toBe(429);
+    expect(Number(limited.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
+
+    // Distributed flood of 384 one-shot fresh keys across 6 IPs (past maxCacheEntries 50 AND maxHighWaterEntries 200)
+    // churns only SLRU probation: no global 503 lockout, and established keys stay protected.
+    for (let i = 3; i <= 8; i++) {
+      const floodPackets = Object.fromEntries(
+        Array.from({ length: 64 }, () => {
+          const pkt = makePacket();
+          return [pkt.key, pkt.payload.toString("base64")];
+        }),
+      );
+      const res = await fetch(`${base}/batch`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", "X-Forwarded-For": `198.51.100.${i}` },
+        body: JSON.stringify({ packets: floodPackets }),
+      });
+      expect(res.status).toBe(200);
+    }
+
+    // Honest brand-new user from a fresh IP MUST still succeed with 204 (never locked out by 503!).
+    const honestNew = makePacket(createIdentity(), "honest-first-publish");
+    expect((await putAs("198.51.100.90", honestNew.key, honestNew.payload)).status).toBe(204);
+
+    // Victim's established standalone record survives AND replay of seq T-60s STILL returns 409!
+    const gotVictim = await fetch(`${base}/${victim.pubKeyZ32}`, { headers: { "X-Forwarded-For": "198.51.100.1" } });
+    expect(gotVictim.status).toBe(200);
+    expect(parseRelayPayload(victim.pubKeyZ32, Buffer.from(await gotVictim.arrayBuffer())).records[0].value).toBe("current-value");
+    expect((await putAs("198.51.100.99", victim.pubKeyZ32, pOld.payload)).status).toBe(409);
+
+    // Victim's newer update continues to succeed.
+    const pNewer = makePacket(victim, "newer-value", nowUs + 5_000_000n);
+    expect((await putAs("198.51.100.1", victim.pubKeyZ32, pNewer.payload)).status).toBe(204);
+  }, 30_000);
+
+  it("paces full 256-record snapshots on DEFAULT_LIMITS without drops, bounds churn egress, and never blocks unsubscribe", async () => {
+    const relay = await boot({
+      proxies: 1,
+      limits: {
+        // Default per-IP byte budget (128 KiB/s, 256 KiB burst), tight wsOpsPerMinute to test subscribe-only cap.
+        wsOpsPerMinute: 4,
+      },
+    });
+    const base = `http://127.0.0.1:${relay.port}`;
+
+    // Seed 256 large (~930 B) records from separate seeder IPs so client IPs start with a fresh DEFAULT_LIMITS bucket.
+    const packets = Array.from({ length: 256 }, () => makePacket(createIdentity(), LARGE_RECORD_VALUE));
+    for (let i = 0; i < packets.length; i += 64) {
+      const slice = packets.slice(i, i + 64);
+      const res = await fetch(`${base}/batch`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", "X-Forwarded-For": `198.51.100.${10 + i / 64}` },
+        body: JSON.stringify({ packets: Object.fromEntries(slice.map((p) => [p.key, p.payload.toString("base64")])) }),
+      });
+      expect(res.status).toBe(200);
+    }
+    const keys = packets.map((p) => p.key);
+
+    // Part A: Normal client subscribing to all 256 large records in 4 batches of 64 on DEFAULT_LIMITS receives ALL 256
+    // updates paced smoothly on the outbound byte bucket with zero dropped keys and zero unsolicited error frames.
+    const normalIp = "198.51.100.40";
+    const normalWs = new WebSocket(`ws://127.0.0.1:${relay.port}/subscribe`, { headers: { "X-Forwarded-For": normalIp } });
+    closers.push(async () => normalWs.close());
+    const normalReceived = new Map<string, string>();
+    const normalErrors: unknown[] = [];
+    let normalSubscribedCount = 0;
+    normalWs.on("message", (data) => {
+      const msg = JSON.parse(data.toString("utf8")) as { op?: string; key?: string; seq?: string };
+      if (msg.op === "subscribed") normalSubscribedCount++;
+      else if (msg.op === "update" && msg.key && msg.seq) normalReceived.set(msg.key, msg.seq);
+      else if (msg.op === "error") normalErrors.push(msg);
+    });
+    await new Promise<void>((res, rej) => { normalWs.once("open", () => res()); normalWs.once("error", rej); });
+
+    for (let i = 0; i < 256; i += 64) {
+      normalWs.send(JSON.stringify({ op: "subscribe", keys: keys.slice(i, i + 64) }));
+    }
+    await waitFor(() => normalSubscribedCount === 4 && normalReceived.size === 256, 8_000, "all 256 paced snapshots");
+    expect(normalErrors).toEqual([]);
+    expect(normalReceived.size).toBe(256);
+
+    // Part B: Subscribe/unsubscribe churn stays strictly within the per-IP outbound byte budget, subscribe spam hits
+    // wsOpsPerMinute, AND unsubscribe STILL succeeds even after wsOpsPerMinute is exhausted!
+    const churnIp = "198.51.100.50";
+    const churnWs = new WebSocket(`ws://127.0.0.1:${relay.port}/subscribe`, { headers: { "X-Forwarded-For": churnIp } });
+    closers.push(async () => churnWs.close());
+    let receivedUpdateBytes = 0;
+    let sawRateLimited = false;
+    let lastUnsubCount = -1;
+    churnWs.on("message", (data) => {
+      const text = data.toString("utf8");
+      const msg = JSON.parse(text) as { op?: string; code?: string; count?: number };
+      if (msg.op === "update") receivedUpdateBytes += Buffer.byteLength(text, "utf8");
+      if (msg.op === "error" && msg.code === "rate_limited") sawRateLimited = true;
+      if (msg.op === "unsubscribed" && typeof msg.count === "number") lastUnsubCount = msg.count;
+    });
+    await new Promise<void>((res, rej) => { churnWs.once("open", () => res()); churnWs.once("error", rej); });
+
+    const started = performance.now();
+    // 5 subscribe calls exceed wsOpsPerMinute (4); 5th subscribe gets rate_limited.
+    for (let round = 0; round < 5; round++) {
+      churnWs.send(JSON.stringify({ op: "subscribe", keys }));
+      await new Promise((r) => setTimeout(r, 80));
+      if (round < 4) {
+        churnWs.send(JSON.stringify({ op: "unsubscribe", keys }));
+        await new Promise((r) => setTimeout(r, 80));
+      }
+    }
+    await waitFor(() => sawRateLimited, 2_000, "subscribe rate_limited");
+    const elapsedSec = (performance.now() - started) / 1000;
+    const maxAllowedBytes = 256 * 1024 + 128 * 1024 * Math.ceil(elapsedSec + 0.5);
+    expect(receivedUpdateBytes).toBeLessThanOrEqual(maxAllowedBytes);
+
+    // Unsubscribe MUST still work immediately after wsOpsPerMinute is exhausted by subscribe spam (no leaked keys!).
+    lastUnsubCount = -1;
+    churnWs.send(JSON.stringify({ op: "unsubscribe", keys }));
+    await waitFor(() => lastUnsubCount === 0, 2_000, "unsubscribe succeeds despite exhausted subscribe op limit");
+    expect(lastUnsubCount).toBe(0);
+
+    // Part C: Outbound POST /batch responses also charge the per-IP outbound byte budget.
+    const batchIp = "198.51.100.51";
+    const batch64Keys = keys.slice(0, 64);
+    const statuses: number[] = [];
+    for (let n = 0; n < 6; n++) {
+      const r = await fetch(`${base}/batch`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Forwarded-For": batchIp },
+        body: JSON.stringify({ keys: batch64Keys }),
+      });
+      statuses.push(r.status);
+    }
+    expect(statuses).toContain(200);
+    expect(statuses).toContain(429);
+  }, 30_000);
+
+  it("refreshes all 640 subscribed keys in one cycle, schedules fairly across IPs, and charges subscriber upstream budget", async () => {
+    // Part A: One's 640-key probe over 4 WebSockets with upstreamRefreshMs: 500.
+    const fetchedKeys = new Map<string, number>();
+    const upstream = await startMockUpstream((req, res) => {
+      const key = new URL(req.url ?? "/", "http://upstream").pathname.slice(1);
+      fetchedKeys.set(key, (fetchedKeys.get(key) ?? 0) + 1);
+      res.writeHead(404);
+      res.end();
+    });
+    closers.push(() => upstream.close());
+
+    const relay = await boot({
+      upstreams: [upstream.url],
+      proxies: 1,
+      limits: {
+        upstreamRefreshMs: 500,
+        upstreamConcurrency: 8,
+        upstreamRefreshMaxKeysPerCycle: 1024,
+        maxKeysPerConnection: 256,
+        maxKeysPerIp: 512,
+        bytesPerSecondPerIp: 64 * 1024 * 1024,
+        burstBytesPerIp: 64 * 1024 * 1024,
+      },
+    });
+
+    // 4 WebSockets across 4 IPs subscribing to 160 keys each = 640 unique keys.
+    const allKeys = Array.from({ length: 640 }, () => createIdentity().pubKeyZ32);
+    for (let w = 0; w < 4; w++) {
+      const ip = `198.51.100.${60 + w}`;
+      const client = await openWs(`ws://127.0.0.1:${relay.port}/subscribe`, { "X-Forwarded-For": ip });
+      closers.push(async () => client.ws.close());
+      client.ws.send(JSON.stringify({ op: "subscribe", keys: allKeys.slice(w * 160, (w + 1) * 160), initial: false }));
+      expect(await client.nextMessage()).toMatchObject({ op: "subscribed", count: 160 });
+    }
+
+    // All 640 keys must be refreshed within ~1 interval (not 10 intervals = 5 s).
+    await waitFor(() => fetchedKeys.size === 640, 2_500, "all 640 subscribed keys refreshed");
+    expect(fetchedKeys.size).toBe(640);
+
+    // Part B: Per-IP fairness when total subscribed keys exceed upstreamRefreshMaxKeysPerCycle.
+    const fairFetched = new Set<string>();
+    const fairUpstream = await startMockUpstream((req, res) => {
+      const key = new URL(req.url ?? "/", "http://upstream").pathname.slice(1);
+      fairFetched.add(key);
+      res.writeHead(404);
+      res.end();
+    });
+    closers.push(() => fairUpstream.close());
+
+    const fairRelay = await boot({
+      upstreams: [fairUpstream.url],
+      proxies: 1,
+      limits: {
+        upstreamRefreshMs: 200,
+        upstreamConcurrency: 4,
+        upstreamRefreshMaxKeysPerCycle: 16,
+        bytesPerSecondPerIp: 64 * 1024 * 1024,
+        burstBytesPerIp: 64 * 1024 * 1024,
+      },
+    });
+
+    const heavyKeys = Array.from({ length: 128 }, () => createIdentity().pubKeyZ32);
+    const lightKeys = Array.from({ length: 4 }, () => createIdentity().pubKeyZ32);
+    const heavyWs = await openWs(`ws://127.0.0.1:${fairRelay.port}/subscribe`, { "X-Forwarded-For": "198.51.100.70" });
+    const lightWs = await openWs(`ws://127.0.0.1:${fairRelay.port}/subscribe`, { "X-Forwarded-For": "198.51.100.71" });
+    closers.push(async () => { heavyWs.ws.close(); lightWs.ws.close(); });
+
+    heavyWs.ws.send(JSON.stringify({ op: "subscribe", keys: heavyKeys, initial: false }));
+    expect(await heavyWs.nextMessage()).toMatchObject({ op: "subscribed", count: 128 });
+    lightWs.ws.send(JSON.stringify({ op: "subscribe", keys: lightKeys, initial: false }));
+    expect(await lightWs.nextMessage()).toMatchObject({ op: "subscribed", count: 4 });
+
+    // Even with cycle cap 16 and heavy IP holding 128 keys, all 4 light IP keys refresh in the very first cycle!
+    await waitFor(() => lightKeys.every((k) => fairFetched.has(k)), 1_500, "all 4 light-IP keys refreshed fairly");
+    for (const k of lightKeys) expect(fairFetched.has(k)).toBe(true);
+
+    // Part C: Background refresh uses its own per-IP upstreamRefreshPerMinutePerIp counter, never starving interactive PUT/GET.
+    let budgetedHits = 0;
+    const budgetUpstream = await startMockUpstream((_req, res) => {
+      budgetedHits++;
+      res.writeHead(404);
+      res.end();
+    });
+    closers.push(() => budgetUpstream.close());
+    const budgetRelay = await boot({
+      upstreams: [budgetUpstream.url],
+      proxies: 1,
+      limits: {
+        upstreamRefreshMs: 120,
+        upstreamConcurrency: 4,
+        upstreamRefreshPerMinutePerIp: 4,
+      },
+    });
+    const budgetKeys = Array.from({ length: 20 }, () => createIdentity().pubKeyZ32);
+    const budgetWs = await openWs(`ws://127.0.0.1:${budgetRelay.port}/subscribe`, { "X-Forwarded-For": "198.51.100.80" });
+    closers.push(async () => budgetWs.ws.close());
+    budgetWs.ws.send(JSON.stringify({ op: "subscribe", keys: budgetKeys, initial: false }));
+    expect(await budgetWs.nextMessage()).toMatchObject({ op: "subscribed", count: 20 });
+    await new Promise((r) => setTimeout(r, 400));
+    expect(budgetedHits).toBe(4);
+
+    // Part D: On DEFAULT_LIMITS (only upstreamRefreshMs shortened), one address subscribed to 200 keys whose
+    // background refresh runs >120 upstream fetches can STILL PUT its own record (204) and GET a missing key (404).
+    const defaultUpstream = await startMockUpstream();
+    closers.push(() => defaultUpstream.close());
+    const defaultRelay = await boot({
+      upstreams: [defaultUpstream.url],
+      proxies: 1,
+      limits: { upstreamRefreshMs: 150 },
+    });
+    const defaultBase = `http://127.0.0.1:${defaultRelay.port}`;
+    const userIp = "198.51.100.85";
+    const watched200 = Array.from({ length: 200 }, () => createIdentity().pubKeyZ32);
+    const userWs = await openWs(`ws://127.0.0.1:${defaultRelay.port}/subscribe`, { "X-Forwarded-For": userIp });
+    closers.push(async () => userWs.ws.close());
+    userWs.ws.send(JSON.stringify({ op: "subscribe", keys: watched200, initial: false }));
+    expect(await userWs.nextMessage()).toMatchObject({ op: "subscribed", count: 200 });
+
+    await waitFor(() => defaultUpstream.stats.gets >= 200, 3_000, "200 background refreshes to complete");
+
+    const ownPkt = makePacket(createIdentity(), "interactive-publish");
+    const putOwn = await fetch(`${defaultBase}/${ownPkt.key}`, {
+      method: "PUT",
+      headers: { "X-Forwarded-For": userIp },
+      body: ownPkt.payload,
+    });
+    expect(putOwn.status).toBe(204);
+    const getMissing = await fetch(`${defaultBase}/${createIdentity().pubKeyZ32}`, {
+      headers: { "X-Forwarded-For": userIp },
+    });
+    expect(getMissing.status).toBe(404);
+  }, 30_000);
+
+  it("bounds per-request batch concurrency, coalesces concurrent cold GETs, and reports partial overload in errors instead of null", async () => {
+    // Part A & B: On DEFAULT_LIMITS (refresh off, 150ms mock upstream), two concurrent 64-key cold Batch GETs
+    // AND a 64-key batch followed 20ms later by a 10-key batch all resolve 100% with zero queuedOut drops.
+    const slowUpstream = await startMockUpstream(async (req, res, store) => {
+      const key = new URL(req.url ?? "/", "http://upstream").pathname.slice(1);
+      await new Promise((r) => setTimeout(r, 150));
+      const payload = store.get(key);
+      if (!payload) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/octet-stream" });
+      res.end(payload);
+    });
+    closers.push(() => slowUpstream.close());
+
+    const makeStored = (count: number, tag: string) =>
+      Array.from({ length: count }, (_, i) => {
+        const pkt = makePacket(createIdentity(), `${tag}-${i}`);
+        slowUpstream.store.set(pkt.key, pkt.payload);
+        return pkt;
+      });
+    const batchA = makeStored(64, "a");
+    const batchB = makeStored(64, "b");
+    const batchC = makeStored(64, "c");
+    const batchD = makeStored(10, "d");
+
+    const relay = await boot({
+      upstreams: [slowUpstream.url],
+      proxies: 1,
+      limits: { upstreamRefreshMs: 0 },
+    });
+    const base = `http://127.0.0.1:${relay.port}`;
+
+    // Two concurrent clients requesting 64 distinct cold keys each: both get 64/64 found.
+    const [resA, resB] = await Promise.all([
+      fetch(`${base}/batch`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Forwarded-For": "198.51.100.11" },
+        body: JSON.stringify({ keys: batchA.map((p) => p.key) }),
+      }),
+      fetch(`${base}/batch`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Forwarded-For": "198.51.100.12" },
+        body: JSON.stringify({ keys: batchB.map((p) => p.key) }),
+      }),
+    ]);
+    expect(resA.status).toBe(200);
+    expect(resB.status).toBe(200);
+    const bodyA = await resA.json() as { packets: Record<string, string | null>; errors?: Record<string, string> };
+    const bodyB = await resB.json() as { packets: Record<string, string | null>; errors?: Record<string, string> };
+    expect(bodyA.errors).toBeUndefined();
+    expect(bodyB.errors).toBeUndefined();
+    expect(batchA.filter((p) => bodyA.packets[p.key] === p.payload.toString("base64")).length).toBe(64);
+    expect(batchB.filter((p) => bodyB.packets[p.key] === p.payload.toString("base64")).length).toBe(64);
+
+    // One 64-key batch followed 20ms later by a 10-key batch from another client: both get 100% found.
+    const reqC = fetch(`${base}/batch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Forwarded-For": "198.51.100.13" },
+      body: JSON.stringify({ keys: batchC.map((p) => p.key) }),
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    const reqD = fetch(`${base}/batch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Forwarded-For": "198.51.100.14" },
+      body: JSON.stringify({ keys: batchD.map((p) => p.key) }),
+    });
+    const [resC, resD] = await Promise.all([reqC, reqD]);
+    expect(resC.status).toBe(200);
+    expect(resD.status).toBe(200);
+    const bodyC = await resC.json() as { packets: Record<string, string | null>; errors?: Record<string, string> };
+    const bodyD = await resD.json() as { packets: Record<string, string | null>; errors?: Record<string, string> };
+    expect(bodyC.errors).toBeUndefined();
+    expect(bodyD.errors).toBeUndefined();
+    expect(batchC.filter((p) => bodyC.packets[p.key] === p.payload.toString("base64")).length).toBe(64);
+    expect(batchD.filter((p) => bodyD.packets[p.key] === p.payload.toString("base64")).length).toBe(10);
+
+    // Part C: One client sending 64-entry PUT /batch across TWO upstreams completes 64/64 ok (0 upstream_overloaded).
+    const makeSlowPutUpstream = () => startMockUpstream(async (req, res, store) => {
+      const key = new URL(req.url ?? "/", "http://upstream").pathname.slice(1);
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      await new Promise((r) => setTimeout(r, 40));
+      store.set(key, Buffer.concat(chunks));
+      res.writeHead(204);
+      res.end();
+    });
+    const up1 = await makeSlowPutUpstream();
+    const up2 = await makeSlowPutUpstream();
+    closers.push(() => up1.close(), () => up2.close());
+
+    const putRelay = await boot({
+      upstreams: [up1.url, up2.url],
+      proxies: 1,
+      limits: { upstreamRefreshMs: 0 },
+    });
+    const putEntries = Array.from({ length: 64 }, (_, i) => makePacket(createIdentity(), `put-${i}`));
+    const putPayload: Record<string, string> = {};
+    for (const p of putEntries) putPayload[p.key] = p.payload.toString("base64");
+    const putRes = await fetch(`http://127.0.0.1:${putRelay.port}/batch`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-Forwarded-For": "198.51.100.15" },
+      body: JSON.stringify({ packets: putPayload }),
+    });
+    expect(putRes.status).toBe(200);
+    const putBody = await putRes.json() as { results: Record<string, { status: string; error?: string }> };
+    const putOk = putEntries.filter((p) => putBody.results[p.key]?.status === "ok").length;
+    expect(putOk).toBe(64);
+    expect(up1.store.size).toBe(64);
+    expect(up2.store.size).toBe(64);
+
+    // Part D: Concurrent duplicate cold misses coalesce into a single upstream GET per key.
+    let coalescedUpstreamGets = 0;
+    const coalUpstream = await startMockUpstream(async (req, res, store) => {
+      coalescedUpstreamGets++;
+      const key = new URL(req.url ?? "/", "http://upstream").pathname.slice(1);
+      await new Promise((r) => setTimeout(r, 80));
+      const payload = store.get(key);
+      if (!payload) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/octet-stream" });
+      res.end(payload);
+    });
+    closers.push(() => coalUpstream.close());
+    const singleHot = makePacket(createIdentity(), "single-coalesced");
+    coalUpstream.store.set(singleHot.key, singleHot.payload);
+    const sharedBatch = Array.from({ length: 16 }, (_, i) => {
+      const pkt = makePacket(createIdentity(), `shared-${i}`);
+      coalUpstream.store.set(pkt.key, pkt.payload);
+      return pkt;
+    });
+
+    const coalRelay = await boot({
+      upstreams: [coalUpstream.url],
+      proxies: 1,
+      limits: { upstreamRefreshMs: 0 },
+    });
+    const coalBase = `http://127.0.0.1:${coalRelay.port}`;
+
+    // 10 concurrent GETs for the same cold key -> 1 upstream fetch.
+    const singleResponses = await Promise.all(
+      Array.from({ length: 10 }, (_, i) =>
+        fetch(`${coalBase}/${singleHot.key}`, { headers: { "X-Forwarded-For": `198.51.100.${30 + i}` } }),
+      ),
+    );
+    for (const r of singleResponses) {
+      expect(r.status).toBe(200);
+      expect(Buffer.from(await r.arrayBuffer())).toEqual(singleHot.payload);
+    }
+    expect(coalescedUpstreamGets).toBe(1);
+
+    // 2 concurrent POST /batch requests for the exact same 16 cold keys -> 16 upstream fetches (1 per key).
+    coalescedUpstreamGets = 0;
+    const [sb1, sb2] = await Promise.all([
+      fetch(`${coalBase}/batch`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Forwarded-For": "198.51.100.51" },
+        body: JSON.stringify({ keys: sharedBatch.map((p) => p.key) }),
+      }),
+      fetch(`${coalBase}/batch`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Forwarded-For": "198.51.100.52" },
+        body: JSON.stringify({ keys: sharedBatch.map((p) => p.key) }),
+      }),
+    ]);
+    expect(sb1.status).toBe(200);
+    expect(sb2.status).toBe(200);
+    const sb1Json = await sb1.json() as { packets: Record<string, string | null> };
+    const sb2Json = await sb2.json() as { packets: Record<string, string | null> };
+    expect(sharedBatch.every((p) => sb1Json.packets[p.key] === p.payload.toString("base64"))).toBe(true);
+    expect(sharedBatch.every((p) => sb2Json.packets[p.key] === p.payload.toString("base64"))).toBe(true);
+    expect(coalescedUpstreamGets).toBe(16);
+
+    // Part E: Genuine partial upstream queue overload reports failed keys in `errors` (NEVER as `null` in `packets`)
+    // and `@ghostly/core` parseBatchResponse distinguishes them as `{ kind: "error", code: "upstream_overloaded" }`.
+    let releaseBlocker: (() => void) | null = null;
+    let onBlockerStart: (() => void) | null = null;
+    const waitBlocker = new Promise<void>((r) => { onBlockerStart = r; });
+    const overloadUpstream = await startMockUpstream(async (req, res, store) => {
+      const key = new URL(req.url ?? "/", "http://upstream").pathname.slice(1);
+      if (key === blockerKey) {
+        onBlockerStart?.();
+        await new Promise<void>((r) => { releaseBlocker = r; });
+      }
+      const payload = store.get(key);
+      if (!payload) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/octet-stream" });
+      res.end(payload);
+    });
+    closers.push(() => overloadUpstream.close());
+
+    const blockerKey = createIdentity().pubKeyZ32;
+    const cachedPkt = makePacket(createIdentity(), "cached-ok");
+    const missingKey = createIdentity().pubKeyZ32;
+    const overloadedKey = createIdentity().pubKeyZ32;
+    overloadUpstream.store.set(cachedPkt.key, cachedPkt.payload);
+
+    const tinyRelay = await boot({
+      upstreams: [overloadUpstream.url],
+      proxies: 1,
+      limits: { upstreamConcurrency: 1, upstreamQueueMax: 0, upstreamRefreshMs: 0 },
+    });
+    const tinyBase = `http://127.0.0.1:${tinyRelay.port}`;
+
+    // Warm one cached hit and one cached 404 before saturating the single upstream slot.
+    expect((await fetch(`${tinyBase}/${cachedPkt.key}`)).status).toBe(200);
+    expect((await fetch(`${tinyBase}/${missingKey}`)).status).toBe(404);
+
+    // Hold the sole upstream slot with blockerKey (queue max is 0, so any new upstream miss gets queuedOut).
+    const blockerReq = fetch(`${tinyBase}/${blockerKey}`, { headers: { "X-Forwarded-For": "198.51.100.61" } });
+    await waitBlocker;
+
+    const partialRes = await fetch(`${tinyBase}/batch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Forwarded-For": "198.51.100.62" },
+      body: JSON.stringify({ keys: [cachedPkt.key, missingKey, overloadedKey] }),
+    });
+    expect(partialRes.status).toBe(200);
+    const partialBytes = new Uint8Array(await partialRes.arrayBuffer());
+    const partialJson = JSON.parse(Buffer.from(partialBytes).toString("utf8")) as {
+      packets: Record<string, string | null>;
+      errors?: Record<string, string>;
+    };
+    expect(partialJson.packets[cachedPkt.key]).toBe(cachedPkt.payload.toString("base64"));
+    expect(partialJson.packets[missingKey]).toBeNull();
+    expect(partialJson.packets[overloadedKey]).toBeUndefined();
+    expect(partialJson.errors?.[overloadedKey]).toBe("upstream_overloaded");
+
+    // Verify @ghostly/core parseBatchResponse agrees 100%.
+    const parsedCore = parseBatchResponse([cachedPkt.key, missingKey, overloadedKey], partialBytes);
+    expect(parsedCore.get(cachedPkt.key)?.kind).toBe("packet");
+    expect(parsedCore.get(missingKey)).toEqual({ kind: "missing" });
+    expect(parsedCore.get(overloadedKey)).toEqual({ kind: "error", code: "upstream_overloaded" });
+
+    // Release blocker so cleanup finishes cleanly.
+    releaseBlocker?.();
+    await blockerReq;
+
+    // Part F: Client disconnecting mid-batch (`res.destroyed`) stops workers from fetching remaining cold keys.
+    let abortUpstreamGets = 0;
+    let onTwoStarted: (() => void) | null = null;
+    const twoStarted = new Promise<void>((r) => { onTwoStarted = r; });
+    const abortUpstream = await startMockUpstream(async (req, res, store) => {
+      abortUpstreamGets++;
+      if (abortUpstreamGets === 2) onTwoStarted?.();
+      const key = new URL(req.url ?? "/", "http://upstream").pathname.slice(1);
+      await new Promise((r) => setTimeout(r, 120));
+      const payload = store.get(key);
+      if (!payload) { res.writeHead(404); res.end(); return; }
+      res.writeHead(200, { "Content-Type": "application/octet-stream" });
+      res.end(payload);
+    });
+    closers.push(() => abortUpstream.close());
+    const abortKeys = Array.from({ length: 64 }, () => createIdentity().pubKeyZ32);
+    const abortRelay = await boot({
+      upstreams: [abortUpstream.url],
+      limits: { upstreamConcurrency: 2, upstreamRefreshMs: 0 },
+    });
+    const ac = new AbortController();
+    const abortedFetch = fetch(`http://127.0.0.1:${abortRelay.port}/batch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ keys: abortKeys }),
+      signal: ac.signal,
+    }).catch(() => null);
+    await twoStarted;
+    ac.abort();
+    await abortedFetch;
+    await new Promise((r) => setTimeout(r, 1000));
+    expect(abortUpstreamGets).toBe(2);
+
+    // Part G: Shutdown (`stopping`) mid-batch marks unfilled GET misses as `upstream_unavailable` instead of omitting them.
+    let stopHits = 0;
+    let onFirstTwoDone: (() => void) | null = null;
+    const firstTwoDone = new Promise<void>((r) => { onFirstTwoDone = r; });
+    const stopUpstream = await startMockUpstream(async (req, res, store) => {
+      const key = new URL(req.url ?? "/", "http://upstream").pathname.slice(1);
+      await new Promise((r) => setTimeout(r, 80));
+      const payload = store.get(key);
+      if (!payload) { res.writeHead(404); res.end(); } else {
+        res.writeHead(200, { "Content-Type": "application/octet-stream" });
+        res.end(payload);
+      }
+      stopHits++;
+      if (stopHits === 2) onFirstTwoDone?.();
+    });
+    closers.push(() => stopUpstream.close());
+    const stopPkts = Array.from({ length: 12 }, (_, i) => {
+      const pkt = makePacket(createIdentity(), `stop-${i}`);
+      stopUpstream.store.set(pkt.key, pkt.payload);
+      return pkt;
+    });
+    const stopRelay = await startRelay({
+      port: 0,
+      host: "127.0.0.1",
+      upstreams: [stopUpstream.url],
+      limits: { upstreamConcurrency: 2, upstreamRefreshMs: 0 },
+      log: () => {},
+    });
+    const stopBatchReq = fetch(`http://127.0.0.1:${stopRelay.port}/batch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ keys: stopPkts.map((p) => p.key) }),
+    });
+    await firstTwoDone;
+    const closingPromise = stopRelay.close({ stopMs: 2000 });
+    const stopRes = await stopBatchReq;
+    await closingPromise;
+    expect(stopRes.status).toBe(200);
+    const stopJson = await stopRes.json() as {
+      packets: Record<string, string | null>;
+      errors?: Record<string, string>;
+    };
+    const resolvedKeys = Object.keys(stopJson.packets);
+    const errorKeys = Object.keys(stopJson.errors ?? {});
+    expect(resolvedKeys.length).toBeGreaterThanOrEqual(2);
+    expect(errorKeys.length).toBeGreaterThan(0);
+    expect(resolvedKeys.length + errorKeys.length).toBe(12);
+    for (const k of errorKeys) {
+      expect(stopJson.packets[k]).toBeUndefined();
+      expect(stopJson.errors?.[k]).toBe("upstream_unavailable");
+    }
+
+    // Part H: Shutdown (`stopping`) mid-PUT /batch marks every unforwarded entry as `upstream_unavailable`.
+    let stopPutHits = 0;
+    let onFirstTwoPutsDone: (() => void) | null = null;
+    const firstTwoPutsDone = new Promise<void>((r) => { onFirstTwoPutsDone = r; });
+    const stopPutUpstream = await startMockUpstream(async (req, res, store) => {
+      const key = new URL(req.url ?? "/", "http://upstream").pathname.slice(1);
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      await new Promise((r) => setTimeout(r, 80));
+      store.set(key, Buffer.concat(chunks));
+      res.writeHead(204);
+      res.end();
+      stopPutHits++;
+      if (stopPutHits === 2) onFirstTwoPutsDone?.();
+    });
+    closers.push(() => stopPutUpstream.close());
+    const stopPutPkts = Array.from({ length: 12 }, (_, i) => makePacket(createIdentity(), `stop-put-${i}`));
+    const stopPutPayload: Record<string, string> = {};
+    for (const p of stopPutPkts) stopPutPayload[p.key] = p.payload.toString("base64");
+    const stopPutRelay = await startRelay({
+      port: 0,
+      host: "127.0.0.1",
+      upstreams: [stopPutUpstream.url],
+      limits: { upstreamConcurrency: 2, upstreamRefreshMs: 0 },
+      log: () => {},
+    });
+    const stopPutReq = fetch(`http://127.0.0.1:${stopPutRelay.port}/batch`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ packets: stopPutPayload }),
+    });
+    await firstTwoPutsDone;
+    const closingPutPromise = stopPutRelay.close({ stopMs: 2000 });
+    const stopPutRes = await stopPutReq;
+    await closingPutPromise;
+    expect(stopPutRes.status).toBe(200);
+    const stopPutJson = await stopPutRes.json() as {
+      results: Record<string, { status: string; seq?: string; error?: string }>;
+    };
+    const putOkKeys = Object.entries(stopPutJson.results).filter(([, r]) => r.status === "ok").map(([k]) => k);
+    const putErrKeys = Object.entries(stopPutJson.results).filter(([, r]) => r.status === "error").map(([k]) => k);
+    expect(putOkKeys.length).toBeGreaterThanOrEqual(2);
+    expect(putErrKeys.length).toBeGreaterThan(0);
+    expect(putOkKeys.length + putErrKeys.length).toBe(12);
+    for (const p of stopPutPkts) {
+      expect(stopPutJson.results[p.key]).toBeDefined();
+    }
+    for (const k of putErrKeys) {
+      expect(stopPutJson.results[k]).toEqual({ status: "error", error: "upstream_unavailable" });
+    }
   }, 30_000);
 
   it("parses settings, flags typos, formats listenProblem, and shuts down server.mjs cleanly on SIGTERM", async () => {

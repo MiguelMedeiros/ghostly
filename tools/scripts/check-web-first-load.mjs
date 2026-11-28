@@ -49,6 +49,7 @@ const LATER = [
   "arkWallet", "barkWallet", "fedimintWallet", "fedimintSdk", "fedimint", "sparkWallet", "usdtWallet",
   "providerRegistry", "registry", "pubkyProof", "readers", "activity", "nostrSocial",
   "ContactIdentitiesPanel", "ComposerIdentities", "AddIdentityDialog", "LightningAddressPay",
+  "apps", "appFetch", "webAppsRuntime", "Apps", "AppInstallDialog", "ChatAppPanel", "ChatAppsDialog", "AppCardView",
 ];
 
 /**
@@ -64,8 +65,8 @@ const TEST_ONLY = ["Fake Lightning (test)", "Fake Bitcoin wallet (test)"];
  */
 const PACKAGES = ["pubky", "esm", "openpgp.min"];
 
-/** What index.html's scripts may weigh together, raw (~1.32x of the ~4.40 MB post-split first load). */
-const MAX_FIRST_LOAD_BYTES = 5_800_000;
+/** What index.html's scripts may weigh together, raw (~1.28x of the ~4.29 MB post-split first load). */
+const MAX_FIRST_LOAD_BYTES = 5_500_000;
 
 /** The build to check: apps/web/dist, or another output folder given as the argument. */
 const dist = process.argv[2] ?? fileURLToPath(new URL("../../apps/web/dist", import.meta.url));

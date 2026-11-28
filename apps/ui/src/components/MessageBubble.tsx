@@ -1,5 +1,5 @@
 import { contactTag, publicKeyLabel } from "../lib/publicKeyLabel";
-import React, { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import React, { Suspense, lazy, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { sameValue } from "../lib/sameValue";
 import { clockTime } from "../lib/time";
 import { useI18n } from "../contexts/I18nContext";
@@ -58,7 +58,7 @@ import { pictureLinkRead, pictureLinkUrl, type PictureRead } from "../lib/pictur
 import { SenderAvatar, type MessageAuthor } from "./chat/SenderAvatar";
 import { AdminMark } from "./chat/AdminMark";
 import { useMemberText } from "../contexts/MemberColorsContext";
-import { AppCardView } from "./apps/AppCardView";
+const AppCardView = lazy(() => import("./apps/AppCardView").then((m) => ({ default: m.AppCardView })));
 import { useAppsAvailable } from "../lib/apps/flag";
 import { useInstalledApp } from "../lib/apps/installed";
 import { SavedIcon } from "./saved/SavedIcon";
@@ -1307,7 +1307,7 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
             {quote && <div className="px-2 pt-2"><ReplyQuote quote={quote} /></div>}
             {appCard
               // A contact with no name goes by what the chat calls them ("Contact · 1kwb54"); "Anonymous" is my own profile's word.
-              ? <AppCardView card={appCard} mine={isMe} contact={contactName || peerNick || t("common.unnamedContact", { key: contactTag(peerPubKey) })} linkId={linkId!} peerKey={peerPubKey} time={time} marks={marks} />
+              ? <Suspense fallback={null}><AppCardView card={appCard} mine={isMe} contact={contactName || peerNick || t("common.unnamedContact", { key: contactTag(peerPubKey) })} linkId={linkId!} peerKey={peerPubKey} time={time} marks={marks} /></Suspense>
               : <StatusCardView card={card as ShownCard} time={time} marks={marks} end={message.edit?.at ?? message.timestamp} />}
           </div>
           {refusal}

@@ -4,10 +4,10 @@ import type { LinkView, StoredMessage } from "../src/shared/types";
 // covers: chat.paired.storage
 
 /**
- * Many chats fill the page's storage: each keeps its last messages in localStorage (`STORED_MESSAGES`), and no bound on
- * how many chats. A chat whose session no longer fits was only kept in the page, so after a reload what came was back
- * only once the engine spoke. Now a write that hits the quota makes room: the other chats' stored copies keep fewer of
- * the messages the engine keeps (the oldest chats first), and the write is tried again.
+ * Many chats with long histories under a tight localStorage quota: engine-backed chats keep only lightweight session
+ * metadata (`messages: []`) in localStorage, while all chat history lives in the engine (IndexedDB) and in memory.
+ * Incoming long messages never write to localStorage or hit `QuotaExceededError`, and every chat hydrates whole from
+ * the engine after a reload.
  */
 const fake = vi.hoisted(() => ({
   engine: {
@@ -94,41 +94,55 @@ beforeEach(async () => {
   await page();
   for (let c = 0; c < CHATS; c++) storage.saveSession({ ...sessionOf(c), messages: c === 0 ? [callLine] : [] });
   await engineSpeaks();
-  // Every chat stored with its last messages, and the storage full.
-  expect(kept(1).messages).toHaveLength(storage.STORED_MESSAGES);
+  // Every chat stores only lightweight metadata plus its own call lines (`call_1` on s0), using under 2,500 chars total.
+  expect(kept(0).messages.map((m) => m.id)).toEqual(["call_1"]);
+  for (let c = 1; c < CHATS; c++) expect(kept(c).messages).toEqual([]);
+  expect(space.used).toBeLessThan(2_500);
   space.quota = space.used + 50;
 }, 60_000);
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
-describe("the page's storage full of this profile's chats", () => {
-  it("makes room in the other chats' stored copies, so what came is stored and there after a reload", async () => {
+describe("the page's storage under a tight quota across many chats", () => {
+  it("receives long messages in memory with zero localStorage writes, keeps call lines, and hydrates whole after a reload", async () => {
     const last = HISTORY + 5;
-    comes(5, [...historyOf(5), long(5, last)]);
-    expect(kept(5).messages.at(-1)!.id).toBe(`peer_c5_${last}`);
-    // The chat least recently active (the first made, all else equal) gave its room; the chat that came keeps its last messages.
-    expect(kept(0).messages.length).toBeLessThan(storage.STORED_MESSAGES);
-    expect(kept(5).messages.length).toBe(storage.STORED_MESSAGES);
-    // The call's line, which only the page keeps, stays.
+    const writeSpy = vi.spyOn(space, "setItem");
+    try {
+      comes(5, [...historyOf(5), long(5, last)]);
+      expect(writeSpy).not.toHaveBeenCalled();
+    } finally {
+      writeSpy.mockRestore();
+    }
+    expect(storage.holdsUnsaved()).toBe(false);
+    expect(kept(5).messages).toEqual([]);
     expect(kept(0).messages.some((m) => m.id === "call_1")).toBe(true);
-
-    // A chat that gave room still reads whole.
+    expect(storage.loadSession("s5")!.messages.at(-1)!.id).toBe(`peer_c5_${last}`);
+    // The call's line, which only the page keeps, stays alongside all 300 engine messages.
     expect(storage.loadSession("s0")!.messages).toHaveLength(HISTORY + 1);
+    expect(storage.loadSession("s0")!.messages.some((m) => m.id === "call_1")).toBe(true);
 
-    // A reload, before the engine speaks: what came is there, counted as unread.
+    // After a reload, both the engine's messages and the page-only call line are present (`HISTORY + 1`).
     await page();
-    const listed = storage.listSessions().find((s) => s.id === "s5")!;
-    expect(listed.messages.at(-1)!.id).toBe(`peer_c5_${last}`);
-    expect(storage.getUnreadCount(listed)).toBeGreaterThan(0);
     await engineSpeaks();
+    const hydrated5 = storage.listSessions().find((s) => s.id === "s5")!;
+    expect(hydrated5.messages.at(-1)!.id).toBe(`peer_c5_${last}`);
+    expect(storage.getUnreadCount(hydrated5)).toBeGreaterThan(0);
     expect(storage.loadSession("s0")!.messages).toHaveLength(HISTORY + 1);
+    expect(storage.loadSession("s0")!.messages.some((m) => m.id === "call_1")).toBe(true);
   });
 
-  it("does not give the room back at the next write of a chat that gave it", async () => {
-    comes(5, [...historyOf(5), long(5, HISTORY + 5)]);
-    const small = kept(0).messages.length;
-    comes(0, [...historyOf(0), long(0, HISTORY + 6)]);
-    expect(kept(0).messages.at(-1)!.id).toBe(`peer_c0_${HISTORY + 6}`);
-    expect(kept(0).messages.length).toBeLessThanOrEqual(small + 1);
-    expect(kept(5).messages.at(-1)!.id).toBe(`peer_c5_${HISTORY + 5}`);
+  it("handles back-to-back long messages across multiple chats with zero localStorage writes", async () => {
+    const writeSpy = vi.spyOn(space, "setItem");
+    try {
+      comes(5, [...historyOf(5), long(5, HISTORY + 5)]);
+      comes(0, [...historyOf(0), long(0, HISTORY + 6)]);
+      expect(writeSpy).not.toHaveBeenCalled();
+    } finally {
+      writeSpy.mockRestore();
+    }
+    expect(storage.holdsUnsaved()).toBe(false);
+    expect(kept(0).messages.map((m) => m.id)).toEqual(["call_1"]);
+    expect(kept(5).messages).toEqual([]);
+    expect(storage.loadSession("s0")!.messages.at(-1)!.id).toBe(`peer_c0_${HISTORY + 6}`);
+    expect(storage.loadSession("s5")!.messages.at(-1)!.id).toBe(`peer_c5_${HISTORY + 5}`);
   });
 });

@@ -867,4 +867,126 @@ describe("RelayTransport batch security, budget, errors, and hedging", () => {
     expect(hits.filter((h) => h.startsWith("a.test:"))).toEqual(["a.test:POST", "a.test:GET", "a.test:GET"]);
     expect(hits.some((h) => h.startsWith("b.test:"))).toBe(true);
   });
+
+  it("parses per-key batch errors separately from missing and fails over only errored keys to another relay", async () => {
+    const good = createIdentity();
+    const overloaded = createIdentity();
+    const missing = createIdentity();
+    const goodBytes = makePacket(good, 300n);
+    const overloadedBytes = makePacket(overloaded, 400n);
+
+    const parsed = parseBatchResponse(
+      [good.pubKeyZ32, overloaded.pubKeyZ32, missing.pubKeyZ32],
+      utf8Encode(JSON.stringify({
+        packets: {
+          [good.pubKeyZ32]: toBase64(goodBytes),
+          [missing.pubKeyZ32]: null,
+        },
+        errors: {
+          [overloaded.pubKeyZ32]: "upstream_overloaded",
+        },
+      })),
+    );
+    expect(parsed.get(good.pubKeyZ32)?.kind).toBe("packet");
+    expect(parsed.get(missing.pubKeyZ32)).toEqual({ kind: "missing" });
+    expect(parsed.get(overloaded.pubKeyZ32)).toEqual({ kind: "error", code: "upstream_overloaded" });
+
+    const calls: string[] = [];
+    const relay = new RelayTransport({
+      freshReadMs: 0,
+      relays: ["https://busy.test", "https://backup.test"],
+      fetch: (async (input, init) => {
+        const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);
+        const method = (init?.method ?? "GET").toUpperCase();
+        calls.push(`${url.host}:${method}:${url.pathname}`);
+        if (url.host === "busy.test" && method === "POST" && url.pathname === "/batch") {
+          return new Response(JSON.stringify({
+            packets: {
+              [good.pubKeyZ32]: toBase64(goodBytes),
+              [missing.pubKeyZ32]: null,
+            },
+            errors: {
+              [overloaded.pubKeyZ32]: "upstream_overloaded",
+            },
+          }), { status: 200 });
+        }
+        const key = url.pathname.slice(1);
+        if (key === overloaded.pubKeyZ32) return new Response(overloadedBytes as BodyInit, { status: 200 });
+        return new Response(null, { status: 404 });
+      }) as typeof fetch,
+      log: () => {},
+    });
+
+    const readFrom = (relay as unknown as { lastReadFrom: Map<string, string> }).lastReadFrom;
+    for (const k of [good.pubKeyZ32, overloaded.pubKeyZ32, missing.pubKeyZ32]) readFrom.set(k, "https://backup.test");
+
+    const [rGood, rOverloaded, rMissing] = await Promise.all([
+      relay.resolve(good.pubKeyZ32),
+      relay.resolve(overloaded.pubKeyZ32),
+      relay.resolve(missing.pubKeyZ32),
+    ]);
+
+    expect(rGood?.timestampMicros).toBe(300n);
+    expect(rOverloaded?.timestampMicros).toBe(400n);
+    expect(rMissing).toBeNull();
+    // Only the transiently overloaded key failed over to backup.test; healthy siblings settled from busy.test.
+    expect(calls).toEqual([
+      "busy.test:POST:/batch",
+      `backup.test:GET:/${overloaded.pubKeyZ32}`,
+    ]);
+  });
+
+  it("maps unallowlisted or control-character batch error codes to upstream_error before logging or surfacing in discovery", async () => {
+    const k1 = createIdentity().pubKeyZ32;
+    const k2 = createIdentity().pubKeyZ32;
+    const k3 = createIdentity().pubKeyZ32;
+    const k4 = createIdentity().pubKeyZ32;
+    const k5 = createIdentity().pubKeyZ32;
+    const evilCode = "\x1b[2J\x1b]0;pwned\x07\nvisit evil.example";
+
+    const parsed = parseBatchResponse(
+      [k1, k2, k3, k4, k5],
+      utf8Encode(JSON.stringify({
+        packets: {},
+        errors: {
+          [k1]: "upstream_overloaded",
+          [k2]: "upstream_circuit_open",
+          [k3]: "upstream_unavailable",
+          [k4]: evilCode,
+          [k5]: "custom_untrusted_code",
+        },
+      })),
+    );
+    expect(parsed.get(k1)).toEqual({ kind: "error", code: "upstream_overloaded" });
+    expect(parsed.get(k2)).toEqual({ kind: "error", code: "upstream_circuit_open" });
+    expect(parsed.get(k3)).toEqual({ kind: "error", code: "upstream_unavailable" });
+    expect(parsed.get(k4)).toEqual({ kind: "error", code: "upstream_error" });
+    expect(parsed.get(k5)).toEqual({ kind: "error", code: "upstream_error" });
+
+    // Non-string error values also map to upstream_error (never missing).
+    const nonString = parseBatchResponse(
+      [k1],
+      utf8Encode(JSON.stringify({ packets: {}, errors: { [k1]: 123 } })),
+    );
+    expect(nonString.get(k1)).toEqual({ kind: "error", code: "upstream_error" });
+
+    // End-to-end probe: untrusted error text never reaches onTrip logs or discovery().relays[].reason.
+    const logs: string[] = [];
+    const relay = new RelayTransport({
+      freshReadMs: 0,
+      relays: ["https://evil.test"],
+      breaker: { threshold: 1 },
+      fetch: (async () => new Response(JSON.stringify({
+        packets: {},
+        errors: { [k1]: evilCode, [k2]: evilCode },
+      }), { status: 200 })) as typeof fetch,
+      log: (msg) => { logs.push(msg); },
+    });
+    const settled = await Promise.allSettled([relay.resolve(k1), relay.resolve(k2)]);
+    expect(settled.every((r) => r.status === "rejected")).toBe(true);
+    const health = relay.discovery().relays.find((r) => r.relay === "https://evil.test");
+    expect(health?.reason).toBe("upstream_error");
+    expect(logs.join("\n")).not.toContain("\x1b");
+    expect(logs.join("\n")).not.toContain("evil.example");
+  });
 });

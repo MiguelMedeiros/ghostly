@@ -246,8 +246,8 @@ export const handlePicker: BrowserPicker = async (folder, accept) => {
 /** The picker this browser has: the handles' where it can keep them. */
 export const browserPicker = (): BrowserPicker => (typeof (globalThis as Pickers).showDirectoryPicker === "function" ? handlePicker : inputPicker);
 
-/** The database a profile keeps its apps' picks in, beside its peer database, deleted with it (`deleteProfile`). */
-export const linkedFilesDatabase = (profileDatabase: string) => `${profileDatabase}-files`;
+import { linkedFilesDatabase } from "./linkedFilesDb";
+export { linkedFilesDatabase };
 
 /** Keys of one app's records, or of one pick's ("<ref> <pick> <entry>"): a ref and a pick id hold no space. */
 const under = (...parts: string[]) => IDBKeyRange.bound(`${parts.join(" ")} `, `${parts.join(" ")} \uffff`);

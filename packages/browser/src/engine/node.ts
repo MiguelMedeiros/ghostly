@@ -127,8 +127,8 @@ import type { AppRangeAsk, AttentionCue, AttentionEvent, EngineImplementation } 
 import { SavedMessages } from "./saved";
 import { ChatTextSearch } from "./chatSearch";
 import { DEPARTED_KEY, STORES, clearProfileStores, databaseName, fileStore, openDb, store, wrap, committed, type StoredFile } from "../shared/idb";
-import { Apps, type AppDataExport, type AppDataExportText, type AppFileAt, type AppCheckResult, type AppPreview, type AppRunEntry, type AppRunStatus, type AppSource, type AppStorePreview, type AppStoreSummary, type BuiltInAppOffer, type InstalledAppView } from "./apps";
-import { boundedAppFetch } from "./appFetch";
+import { lazyApps, type LazyApps } from "./lazyApps";
+import type { AppDataExport, AppDataExportText, AppFileAt, AppCheckResult, AppPreview, AppRunEntry, AppRunStatus, AppSource, AppStorePreview, AppStoreSummary, BuiltInAppOffer, InstalledAppView } from "./apps";
 import { knownDeviceGate, viewOf, type DeviceGateView } from "../devices/gate";
 import { deviceNetworkOf, saveDeviceNetwork } from "../devices/network";
 import { EnrollCodeError, EnrollInviter, EnrollJoiner, EnrollRefusal, ghostLinkEnrollChannel, recoverEnrollment, type EnrollView, type OpenEnrollChannel } from "../devices/enroll";
@@ -3519,12 +3519,13 @@ export class GhostlyNode implements EngineImplementation {
 
   // ---------- mini-apps: installed apps, stores and app storage (WISP 1200; `apps.ts`) ----------
 
-  private appShelf?: Apps;
+  private appShelf?: LazyApps;
   /** The installed apps and stores, refused while the apps feature is off. */
-  private get appStore(): Apps {
+  private get appStore(): LazyApps {
     if (!this.appsOn || this.appsWireOnly) throw this.appsOff();
-    return this.appShelf ??= new Apps({
-      fetch: boundedAppFetch({ fetcher: this.options.appFetch, online: () => this.networkOn }),
+    return this.appShelf ??= lazyApps({
+      fetcher: this.options.appFetch,
+      fetchOnline: () => this.networkOn,
       isChat: (scope) => { const stored = this.links.get(scope)?.stored; return !!stored && !stored.group && !!stored.profile && !!stored.pairedPeerKey; },
       online: () => this.networkOn && !this.shuttingDown,
       checked: () => this.events.onAppsChecked?.(),
@@ -11620,10 +11621,11 @@ export class GhostlyNode implements EngineImplementation {
 
   /**
    * A group message first stored from a copy a member handed on without its author's whole signature: what the whole
-   * copy adds (mentions, a reply, a hop count) joins the stored row; the text and time stay as they were.
+   * copy adds (mentions, a reply, a hop count) joins the stored row; the text and time stay as they were. Resolves to the
+   * row as it is now when it had taken an edit (`GroupHost.completeMessage`).
    */
-  private async completeGroupMessage(message: StoredMessage): Promise<void> {
-    if (!(await this.storage.hasMessage(message.linkId, message.id))) return this.storeMessage(message);
+  private async completeGroupMessage(message: StoredMessage): Promise<StoredMessage | void> {
+    if (!(await this.storage.hasMessage(message.linkId, message.id))) { await this.storeMessage(message); return; }
     const whole = await this.resolveReply(message);
     // A file it announces (WISP 503) comes only with the whole copy, which also says what the row shows for it.
     const added: Partial<StoredMessage> = { ...(whole.mentions && { mentions: whole.mentions }), ...(whole.mentioned && { mentioned: true }),
@@ -11642,6 +11644,8 @@ export class GhostlyNode implements EngineImplementation {
     await this.messagesChanged(message.linkId, [message.id]);
     // Its "@" or its file is its group's view alone: a whole copy built every chat's and group's.
     this.historyChanged(message.linkId);
+    // Edited before: the group's "@" follows the row, which kept the edit's mentions.
+    if (patched.edit) return patched;
   }
 
   /**

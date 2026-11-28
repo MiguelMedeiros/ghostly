@@ -133,9 +133,10 @@ export interface GroupsHost {
   storeMessage(message: StoredMessage, live?: boolean, place?: number): Promise<boolean | void>;
   /**
    * A message stored from a copy that was not whole, now whole: its mentions, reply and hop count join the stored one
-   * (stored now if it is not there). Absent: `storeMessage`, which keeps the first.
+   * (stored now if it is not there). Absent: `storeMessage`, which keeps the first. Resolves to the row as it is now when
+   * it had taken an edit: that keeps its own mentions, and the group's "@" follows them, not the whole copy's.
    */
-  completeMessage?(message: StoredMessage): Promise<void>;
+  completeMessage?(message: StoredMessage): Promise<StoredMessage | void>;
   /**
    * A stored message of a private group no longer keeps the frame it came in (`StoredMessage.frame`): newer ones took
    * its place among those kept to hand on (`GROUP_LIMITS.relay`). Absent: the frame stays on its row.
@@ -3661,7 +3662,8 @@ export class Groups {
         const placedAbove = place === undefined ? undefined : above;
         // Its place is taken as the store is called, after the last await before it: the line order follows it from there.
         const placing = completed ? undefined : this.lineOrder.placing(MESSAGE_LINK(state.id), { id: m.id, epoch: m.epoch, line: false }, this.now(), placedAbove);
-        const stored = completed ? (await this.host.completeMessage!(message), false) : await this.host.storeMessage(message, m.live, place);
+        const edited = completed ? await this.host.completeMessage!(message) : undefined;
+        const stored = completed ? false : await this.host.storeMessage(message, m.live, place);
         placing?.(stored !== false);
         // On its row now: new, or the whole copy of one stored before. A copy I had already changes no row.
         if (m.frame && (completed || stored !== false)) await this.frameKept(state.id, m.id, m.frame);
@@ -3673,8 +3675,10 @@ export class Groups {
         // written and deleted got an "@" for a line it never sees.
         if (stored === false && !completed && this.isRemoved(state.id, m.id)) { this.typings.messageFrom(state.id, m.sender); return; }
         const came = m.sender === session.myKey ? timestamp : cameAt(timestamp, stored, arrivalNow(this.now()));
-        markCame(this.marks, state.id, m.id, came, m.sender !== session.myKey, mentioned);
-        noteCame(this.stored.get(state.id), came, m.sender !== session.myKey, mentioned, this.marks.by.get(state.id));
+        // Completing a row an edit took meanwhile: the original's mention marks only if the edit still names me as it did.
+        const marked = mentioned && (!edited || marksMention(edited));
+        markCame(this.marks, state.id, m.id, came, m.sender !== session.myKey, marked);
+        noteCame(this.stored.get(state.id), came, m.sender !== session.myKey, marked, this.marks.by.get(state.id));
         // A new row's marks (the list's order, unread) moved after its state was asked for: this group's view, named again.
         if (stored !== false) this.host.emit(undefined, state.id);
         // What the member was typing arrived: it is not typing any more.

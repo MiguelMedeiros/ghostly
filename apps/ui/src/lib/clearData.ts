@@ -9,7 +9,7 @@ import { LEGACY_JOIN_PREFIX, getStorageProfile, keyOwner } from "./storage";
 import { activeProfileId, listProfiles, registryKey } from "./profiles";
 import { keysOfSpace, profileDatabase } from "./profileData";
 import { clearPeek } from "./profilePeek";
-import { linkedFilesDatabase } from "./apps/webFiles";
+import { linkedFilesDatabase } from "./apps/linkedFilesDb";
 import { pushPlatform } from "./wakePush";
 import { forgetGifSearches } from "./gifSearch";
 import { resetIncomingShare } from "./incomingShare";

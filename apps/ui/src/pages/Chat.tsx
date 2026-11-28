@@ -20,15 +20,14 @@ import { shownContactName, useChosenProfile, useContactFace } from "../component
 import { providerLabel } from "../lib/identities";
 import { IdentityShareLine } from "../components/identities/IdentityShareLine";
 import { ChatServicesDialog } from "../components/ChatServicesDialog";
-import { ChatAppsDialog } from "../components/apps/ChatAppsDialog";
-import { ChatAppPanel, ChatAppResume } from "../components/apps/ChatAppPanel";
+const ChatAppsDialog = lazy(() => import("../components/apps/ChatAppsDialog").then((m) => ({ default: m.ChatAppsDialog })));
+import { ChatAppResumeSlot, ChatAppSlot } from "../components/apps/ChatAppSlot";
 import { appWithContact, chatAppOver, takeOpenRequest, useChatAppCovers, useOpenRequested } from "../lib/apps/running";
 import { useToast } from "../hooks/useToast";
 import { Toast } from "../components/ui/Toast";
 import { openAppInChat } from "../lib/apps/installed";
 import { rowDaysReader } from "../lib/chatDays";
 import { readContactNick, rowPicker, type NickRead } from "../lib/chatRows";
-import { appErrorText } from "../lib/apps/errors";
 import { useAppsAvailable } from "../lib/apps/flag";
 import { appsComposerHint } from "../lib/apps/availability";
 import { PinIcon } from "../components/PinIcon";
@@ -610,7 +609,8 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     if (!request) return;
     // Nothing opens with a blocked contact: + → Apps says why.
     if (chatLink?.blocked) { setShowApps(true); return; }
-    void openAppInChat(request.app, appHere, request.options).catch((e: unknown) => {
+    void openAppInChat(request.app, appHere, request.options).catch(async (e: unknown) => {
+      const { appErrorText } = await import("../lib/apps/errors");
       const why = appErrorText(e, t);
       if (chatAppOver(appHere)) sayAppWhy(why, request.app.title);
       else { setAppsError(why); setShowApps(true); }
@@ -1266,7 +1266,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
         <CallNoPathNotice iceServers={engine.state?.settings.iceServers} returnFocus={optionsRef} onClose={() => { webrtc.dismissNoPath(); setCallNoPath(sessionId, false); }} />
       )}
       <ChatSearchBar search={search} nameOf={m => nameOf(m.sender === "me" ? "me" : "peer") ?? shownName} appCards={appCards} />
-      {appHere && <ChatAppResume linkId={appHere} />}
+      {appHere && <ChatAppResumeSlot linkId={appHere} />}
       <PinnedBar pin={pin} index={quoteIndex} onUnpin={() => pinMessage(undefined, true)} returnFocus={optionsRef} appCards={appCards} />
 
       <PeerServices peerPubKey={params.peerPubKeyB64} showLink={!paired} onManage={() => setShowServices(true)} />
@@ -1495,8 +1495,10 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
       )}
 
       {showApps && appsOn && chatLink && params && (
-        <ChatAppsDialog linkId={chatLink.id} name={shownName} blocked={!!chatLink.blocked} error={appsError} onClose={() => { setShowApps(false); setAppsError(null); }} onCovered={sayAppWhy}
-          waiting={appsComposerHint(platform?.getPeer(params.peerPubKeyB64), shownName, t)} />
+        <Suspense fallback={null}>
+          <ChatAppsDialog linkId={chatLink.id} name={shownName} blocked={!!chatLink.blocked} error={appsError} onClose={() => { setShowApps(false); setAppsError(null); }} onCovered={sayAppWhy}
+            waiting={appsComposerHint(platform?.getPeer(params.peerPubKeyB64), shownName, t)} />
+        </Suspense>
       )}
       {showServices && params && (
         <ChatServicesDialog peerPubKey={params.peerPubKeyB64} name={shownName} onClose={() => setShowServices(false)} />
@@ -1547,7 +1549,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     {/* A mini-app opened here (WISP 1200): beside the chat, over it on a phone. Always here while Apps is, so its frame
         never moves. */}
     {appHere && params && (
-      <ChatAppPanel linkId={appHere} sessionId={sessionId} contact={{ name: shownName, named: !isAnonymous }}
+      <ChatAppSlot linkId={appHere} sessionId={sessionId} contact={{ name: shownName, named: !isAnonymous }}
         peerKey={params.peerPubKeyB64} photo={face?.photo} myKey={techInfo?.myPubKey} status={statusLabel} callOn={callState !== "idle" && !ringsIn}
         declineRingIn={ringsIn ? rejectCall : undefined} />
     )}

@@ -18,6 +18,8 @@ const LATER = [
   "arkWallet-h1.js", "barkWallet-h2.js", "fedimintWallet-h3.js", "fedimintSdk-h4.js", "fedimint-h5.js", "sparkWallet-h6.js", "usdtWallet-h7.js",
   "providerRegistry-i1.js", "registry-i2.js", "pubkyProof-i3.js", "readers-i4.js", "activity-i5.js", "nostrSocial-i6.js",
   "ContactIdentitiesPanel-j1.js", "ComposerIdentities-j2.js", "AddIdentityDialog-j3.js", "LightningAddressPay-j4.js",
+  "apps-k1.js", "appFetch-k2.js", "webAppsRuntime-k3.js", "Apps-k4.js",
+  "AppInstallDialog-k5.js", "ChatAppPanel-k6.js", "ChatAppsDialog-k7.js", "AppCardView-k8.js",
 ];
 
 interface Page { src: string[]; preload?: string[] }
@@ -193,6 +195,27 @@ describe("check-web-first-load", () => {
     expect(result.stderr).toContain("No bitcoind-*.js in assets/");
   });
 
+  it("fails Mini-Apps runtime or UI chunks folded into main", () => {
+    const result = check(dist(TODAY, SIGN_IN, {
+      assets: LATER.filter((file) =>
+        !file.startsWith("apps-") &&
+        !file.startsWith("appFetch-") &&
+        !file.startsWith("webAppsRuntime-") &&
+        !file.startsWith("AppInstallDialog-") &&
+        !file.startsWith("ChatAppPanel-") &&
+        !file.startsWith("ChatAppsDialog-") &&
+        !file.startsWith("AppCardView-")),
+    }));
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("No apps-*.js in assets/");
+    expect(result.stderr).toContain("No appFetch-*.js in assets/");
+    expect(result.stderr).toContain("No webAppsRuntime-*.js in assets/");
+    expect(result.stderr).toContain("No AppInstallDialog-*.js in assets/");
+    expect(result.stderr).toContain("No ChatAppPanel-*.js in assets/");
+    expect(result.stderr).toContain("No ChatAppsDialog-*.js in assets/");
+    expect(result.stderr).toContain("No AppCardView-*.js in assets/");
+  });
+
   it("fails a later chunk the first load asks for", () => {
     const result = check(dist({ src: [...TODAY.src, "openpgp.min-f6.js"] }, SIGN_IN));
     expect(result.status).toBe(1);
@@ -200,8 +223,8 @@ describe("check-web-first-load", () => {
   });
 
   it("fails a first load over the byte ceiling, whatever grew it", () => {
-    const result = check(dist(TODAY, SIGN_IN, { bytes: { "main-c.js": 5_800_000 } }));
+    const result = check(dist(TODAY, SIGN_IN, { bytes: { "main-c.js": 5_500_000 } }));
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("index.html's scripts weigh 5,803,072 B, over the 5,800,000 B ceiling");
+    expect(result.stderr).toContain("index.html's scripts weigh 5,503,072 B, over the 5,500,000 B ceiling");
   });
 });

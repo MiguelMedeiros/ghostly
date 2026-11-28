@@ -148,7 +148,9 @@ export function IdentityProofsSection({ onAdd }: { onAdd?: () => void }) {
               </Block>
             )}
             <Row leading={<ProviderMark provider={GHOSTLY} />}
-              label={<span className="flex flex-wrap items-center gap-2"><span data-testid="identity-ghostly-name">{ghostly.name}</span>
+              // A name with no space (64 characters fit) breaks inside it: `anywhere`, unlike the row's `break-words`, counts
+              // toward the name's min-content width, so this flex item can get narrower than its longest word.
+              label={<span className="flex flex-wrap items-center gap-2"><span data-testid="identity-ghostly-name" className="[overflow-wrap:anywhere]">{ghostly.name}</span>
                 <StatusPill ok testId="identity-panel-status">{ghostly.statusLabel}</StatusPill></span>}
               hint={<>{ghostly.category}<span className="block">{ghostly.shared}{ghostly.issued ? ` · ${ghostly.validity}` : ""}</span></>} />
             <Block>
