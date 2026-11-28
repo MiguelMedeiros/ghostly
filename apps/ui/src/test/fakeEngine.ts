@@ -300,6 +300,7 @@ let resolvedBrowserHost: UiPlatformAdapter | null = null;
  * before a test file's `vi.mock` / `vi.unmock` declarations run.
  */
 export function registerDeferredTestPlatformHost(): void {
+  const host = fakeEngine as BrowserHost;
   const walletFallback = {
     testMintUrl: "",
     testMintUrls: [] as readonly string[],
@@ -307,7 +308,7 @@ export function registerDeferredTestPlatformHost(): void {
     forNetwork: (): NonNullable<UiPlatformAdapter["services"]>["wallet"] => walletProxy,
     forLightning: (): NonNullable<UiPlatformAdapter["services"]>["wallet"] => walletProxy,
   };
-  const walletProxy = new Proxy(walletFallback as NonNullable<UiPlatformAdapter["services"]>["wallet"], {
+  const walletProxy = new Proxy(walletFallback as unknown as NonNullable<UiPlatformAdapter["services"]>["wallet"], {
     get(target, prop) {
       const wallet = resolvedBrowserHost?.services?.wallet;
       if (!wallet) return Reflect.get(target, prop, target);
@@ -317,10 +318,10 @@ export function registerDeferredTestPlatformHost(): void {
   });
   const servicesFallback = {
     get features() {
-      return fakeEngine.features;
+      return host.features;
     },
     get notice() {
-      return fakeEngine.notice;
+      return host.notice;
     },
     maxFileBytes: 0,
     wallet: walletProxy,
@@ -349,14 +350,14 @@ export function registerDeferredTestPlatformHost(): void {
       services: servicesProxy,
       updates: {
         get downloadUrl() {
-          return fakeEngine.updates?.downloadUrl ?? "https://github.com/MiguelMedeiros/ghostly/releases";
+          return host.updates?.downloadUrl ?? "https://github.com/MiguelMedeiros/ghostly/releases";
         },
-        check: () => fakeEngine.updates?.check() ?? Promise.resolve(null),
+        check: () => host.updates?.check() ?? Promise.resolve(null),
         install: (update, onProgress) => {
-          if (!fakeEngine.updates) throw new Error("This client cannot install updates");
-          return fakeEngine.updates.install(update, onProgress);
+          if (!host.updates) throw new Error("This client cannot install updates");
+          return host.updates.install(update, onProgress);
         },
-        onBuildGone: (listener) => fakeEngine.updates?.onBuildGone?.(listener) ?? (() => {}),
+        onBuildGone: (listener) => host.updates?.onBuildGone?.(listener) ?? (() => {}),
       },
     }),
   );
