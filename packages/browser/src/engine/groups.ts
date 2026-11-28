@@ -969,7 +969,7 @@ export class Groups {
     if (!group || !pinIsNewer(group.pin, pin)) return false;
     group.pin = pin;
     await this.store.putGroup(group);
-    this.host.emit();
+    this.host.emit(undefined, groupId);
     return true;
   }
 
@@ -979,7 +979,7 @@ export class Groups {
     if (!group || group.pin !== pin || pin.messageId) return;
     group.pin = { ...pin, messageId };
     await this.store.putGroup(group);
-    this.host.emit();
+    this.host.emit(undefined, groupId);
   }
 
   private record(groupId: string): StoredGroup | undefined { return this.isCommunity(groupId) ? this.communities.record(groupId) : this.stored.get(groupId); }
@@ -1132,7 +1132,7 @@ export class Groups {
     this.stored.set(group.id, group);
     this.attach(state);
     await this.event(group.id, "created", `Group created. ${GROUP_READ_NOTE}`, state.createdAt, 0);
-    this.host.emit();
+    this.host.emit(undefined, group.id);
     return group.id;
   }
 
@@ -1158,7 +1158,7 @@ export class Groups {
     set.add(linkId);
     group.invited = { ...group.invited, [linkId]: Date.now() };
     await this.store.putGroup(group);
-    this.host.emit();
+    this.host.emit(undefined, groupId);
   }
 
   /**
@@ -1206,7 +1206,7 @@ export class Groups {
     await this.store.putGroup(group);
     this.host.sendOnLink(group.invitation.linkId, { t: "group-accept", g: groupId, key: identityFromSeedB64(seedB64).pubKeyZ32 });
     this.acceptSaid.set(groupId, { at: this.now(), n: 0 });
-    this.host.emit();
+    this.host.emit(undefined, groupId);
   }
 
   async decline(groupId: string): Promise<void> {
@@ -1538,7 +1538,7 @@ export class Groups {
     await this.files?.drop(groupId);
     this.host.historyGone?.(groupId);
     for (const linkId of this.host.entries(groupId).values()) await this.host.closeEdge(linkId);
-    this.host.emit();
+    this.host.emit(undefined, groupId);
     // A hub's members hear its leave on their edges and stop counting on it at once, and its entry leaves the beacon:
     // as the only hub, nobody else would tell them, and they would wait for the beacon to forget it.
     // Said before the session leaves: that closes the edges to members.
@@ -1555,7 +1555,7 @@ export class Groups {
     const contact = group.contacts?.[group.left?.admin ?? admin];
     if (contact) { try { this.host.sendOnLink(contact, { t: "group-leave", g: groupId }); } catch { /* the edge already carried it, or nobody is there */ } }
     this.reconcileEdges(groupId);
-    this.host.emit();
+    this.host.emit(undefined, groupId);
     return next ?? handed;
   }
 
@@ -1805,7 +1805,7 @@ export class Groups {
   async setHub(groupId: string, key: string, role: "pin" | "exclude" | null): Promise<void> {
     if (this.isCommunity(groupId)) throw new Error("A community group chooses its hubs by itself");
     await this.session(groupId).setHub(key, role);
-    this.host.emit();
+    this.host.emit(undefined, groupId);
   }
   rotate(groupId: string): Promise<void> { return this.isCommunity(groupId) ? this.communities.rotate(groupId) : this.session(groupId).rotate(); }
   /** The admin sets or removes the group's picture; every member gets it over the edges (WISP 902 § Metadata). */
@@ -1908,7 +1908,7 @@ export class Groups {
     await this.files?.drop(groupId);
     this.host.historyGone?.(groupId);
     this.host.membersChanged?.(groupId);
-    this.host.emit();
+    this.host.emit(undefined, groupId);
   }
 
   // -- the group's link (group-entry/1) -------------------------------------
@@ -1934,7 +1934,7 @@ export class Groups {
     }
     // Asked for the link: it is being handed out, and whoever gets it opens it soon.
     this.warmUntil.set(groupId, Date.now() + this.timings.warmMs);
-    this.host.emit();
+    this.host.emit(undefined, groupId);
     return encodeGroupEntryLink(this.entryOf(group)!.link);
   }
 
@@ -1949,7 +1949,7 @@ export class Groups {
     delete group.entry;
     await this.store.putGroup(group);
     await this.closeEntries(groupId);
-    this.host.emit();
+    this.host.emit(undefined, groupId);
   }
 
   /**
@@ -2745,7 +2745,7 @@ export class Groups {
     }
     if (!session) return;
     // A member leaving says so on its own edge: as a hub, it is none from now on (the next tick opens direct edges).
-    if (t === "group-bye" && session.status === "active" && (frame as { k?: unknown }).k === peerKey && this.hubs.departs(groupId, peerKey)) this.host.emit();
+    if (t === "group-bye" && session.status === "active" && (frame as { k?: unknown }).k === peerKey && this.hubs.departs(groupId, peerKey)) this.host.emit(undefined, groupId);
     if (t === GROUP_REACTION_FRAME || t === GROUP_REACTED_FRAME) { await this.reaction(groupId, session, peerKey, frame as Record<string, unknown>); return; }
     if (t === GROUP_TYPING_FRAME) { this.typings.heard(session, peerKey, frame); return; }
     if (t === GROUP_PIN_FRAME) {
@@ -2758,7 +2758,7 @@ export class Groups {
     }
     const taken = await session.handle(peerKey, frame);
     // A signed leave a hub passed on: that member leaves for me too, so it stands in for nobody (WISP 902 § Stand-ins).
-    for (const f of taken) if (f.t === "group-bye" && f.k !== peerKey && this.hubs.departs(groupId, f.k)) this.host.emit();
+    for (const f of taken) if (f.t === "group-bye" && f.k !== peerKey && this.hubs.departs(groupId, f.k)) this.host.emit(undefined, groupId);
     // A message over this edge written before this member was asked: its answer is still coming (`holdSync`).
     const askedAt = this.askedAt(groupId, peerKey);
     if (taken.some(f => f.t === "group-msg" && f.ts < askedAt)) {
@@ -2958,7 +2958,7 @@ export class Groups {
     this.signals.edgeReady(groupId, session, peerKey, linkId);
     this.files?.edgeReady(groupId, peerKey, linkId);
     this.host.edgeUp?.(groupId, peerKey);
-    this.host.emit();
+    this.host.emit(undefined, groupId);
   }
 
   /**
@@ -3259,7 +3259,7 @@ export class Groups {
       }
       gone.set(key, upTo);
     }
-    if (changed) this.host.emit();
+    if (changed) this.host.emit(undefined, groupId);
   }
 
   /**
@@ -3586,7 +3586,7 @@ export class Groups {
     }
     this.reconcileEdges(groupId);
     this.host.membersChanged?.(groupId);
-    this.host.emit();
+    this.host.emit(undefined, groupId);
   }
 
   /** `at`: when the admin signed the statement (the line's time, as a commit's is its line's). */
@@ -3594,7 +3594,7 @@ export class Groups {
     const name = by === undefined ? undefined : by === session.myKey ? "You" : session.state.nicks[by] ?? `Member ${by.slice(0, 8)}`;
     const when = at === undefined ? Date.now() : receivedTimestamp(at);
     for (const line of metaLines(name, change, session.name)) await this.event(groupId, line.event, line.text, when, session.epoch, by);
-    this.host.emit();
+    this.host.emit(undefined, groupId);
   }
 
   /**
@@ -3616,7 +3616,7 @@ export class Groups {
         const expect = !!met?.delete(key) || this.hubs.takeExpect(groupId, key);
         try { await this.host.openEdge(session.state, key, expect); } catch { /* tried again next time */ }
       }
-      this.host.emit();
+      this.host.emit(undefined, groupId);
     }).catch(() => {}).finally(() => done?.());
   }
 

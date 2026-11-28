@@ -631,7 +631,7 @@ export class Communities {
     this.stored.set(group.id, group);
     this.attach(state);
     await this.event(group.id, "created", `Group created. ${GROUP_READ_NOTE_COMMUNITY}`, state.createdAt, 0);
-    this.host.emit();
+    this.host.emit(undefined, group.id);
     return group.id;
   }
 
@@ -1040,7 +1040,7 @@ export class Communities {
     // No row is kept of a community that is gone from here: its files go now, or nothing would name them again.
     await this.files?.drop(groupId);
     this.host.historyGone?.(groupId);
-    this.host.emit();
+    this.host.emit(undefined, groupId);
   }
 
   private require(groupId: string): CommunitySession {
@@ -1397,7 +1397,7 @@ export class Communities {
     if (live.unanswered) {
       for (const [key, at] of live.unanswered) if (now - at > UNANSWERED_WINDOW_MS) live.unanswered.delete(key);
       const tell = live.unanswered.size >= UNANSWERED_TELL;
-      if (tell !== !!live.unansweredTold) { live.unansweredTold = tell; this.host.emit(); }
+      if (tell !== !!live.unansweredTold) { live.unansweredTold = tell; this.host.emit(undefined, groupId); }
     }
     // Missing a secret or waiting on an epoch: ask whoever I am connected to, now and then, until it
     // comes. And every half minute anyway: a commit or a message that went by while an edge was
@@ -2497,7 +2497,7 @@ export class Communities {
     if (!live || live.session.wasRemoved(peerKey)) return;
     if (live.hub && !this.peerIsHub(live, peerKey) && rosterHas(live.session.roster, peerKey)) live.members.set(peerKey, this.now());
     this.sendTo(linkId, live.session.syncFrame(peerKey));
-    this.host.emit();
+    this.host.emit(undefined, groupId);
   }
 
   edgeNick(groupId: string, peerKey: string, nick: string | undefined): void {
@@ -2577,7 +2577,7 @@ export class Communities {
         const when = receivedTimestamp(at, this.now());
         void (async () => {
           for (const line of metaLines(name, change, session.name)) await this.event(id, line.event, line.text, when, session.epoch, by);
-          this.host.emit();
+          this.host.emit(undefined, id);
         })();
       },
       clock: () => this.now(),
@@ -2639,7 +2639,7 @@ export class Communities {
       if (top.k === "role" && before.find(([k]) => k === top.s)?.[1] !== "admin") await this.event(groupId, "admin", `${name(top.s!)} ${top.s === s.myKey ? "are" : "is"} now the admin`, at, top.e, top.s);
       if (top.k === "rotate") await this.event(groupId, "rotated", "Keys rotated: a fresh epoch", at, top.e);
     }
-    this.host.emit();
+    this.host.emit(undefined, groupId);
   }
 
   /** A line in the group's history. Its id carries its time: two lines at the same moment get distinct ones (`eventTime`). */
