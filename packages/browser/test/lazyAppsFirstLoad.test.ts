@@ -29,7 +29,6 @@ describe("lazy Mini-Apps runtime in GhostlyNode", () => {
       { automaticWallets: false, apps: true },
     );
     await node["appStore"].start();
-    await expect(node["appChatRunnable"]("yz7moxucbd4u8aqtk5ir8khn4emft7zskr7qo7x876ntwxfiegoo/chess")).resolves.toBeUndefined();
     expect(evaluated).toEqual([]);
 
     const seeded = await wrap<{ key: string; url: string; preloaded?: boolean } | undefined>(

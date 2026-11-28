@@ -110,10 +110,6 @@ export function lazyApps(options: LazyAppsOptions) {
       else if (loading) forgottenScopes.add(scope);
     },
     async chatRunnable(params: { ref: string; digest?: string }): Promise<void> {
-      if (!instance && !loading) {
-        const count = await wrap<number>((await store(STORES.apps, "readonly")).count());
-        if (count === 0) return;
-      }
       return (await ensure()).chatRunnable(params);
     },
     async list(): Promise<InstalledAppView[]> { return (await ensure()).list(); },
