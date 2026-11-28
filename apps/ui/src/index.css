@@ -2009,6 +2009,11 @@ button[data-held] { opacity: 0.4; }
   }
 }
 
+/* A control that is off but keeps the keyboard focus (`aria-disabled`, so its reason is still heard) is faded with
+   `opacity`, and the opacity fades its focus mark with it: the chat header's call buttons' ring read 2:1 at 30%. While
+   it has the keyboard focus it shows whole; its title, its cursor and what a press says still tell it is off. */
+[aria-disabled="true"]:focus-visible { opacity: 1 !important; }
+
 /* Forced colors (Windows Contrast themes, Edge and Chrome's forced colors): the keyboard focus's mark. Most controls
    show the focus with a Tailwind ring alone (`focus-visible:outline-none focus-visible:ring-2`), a box-shadow, which
    forced colors drops, and Tailwind 4's `outline-none` is `outline-style: none`: nothing marked the focus there. A
