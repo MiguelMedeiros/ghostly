@@ -28,6 +28,7 @@ import { X401_METHODS } from "./x401";
 import { closeServicesOf, SERVICE_LOOKUPS, SERVICE_METHODS, serviceShape } from "./services";
 import { BACKUP_METHODS } from "./backup";
 import { CALL_LOOKUPS, CALL_METHODS } from "./calls/api";
+import { COMPANION_METHODS } from "./companion";
 import { APP_SERVE_METHODS } from "./appServe";
 import { APP_CHAT_METHODS } from "./appChat";
 import { mintUrlShape, PAYMENT_LOOKUPS, payShape, tokenShape, WALLET_METHODS } from "./wallets";
@@ -464,6 +465,7 @@ const METHODS: Record<string, Method> = {
   ...SERVICE_METHODS,
   ...BACKUP_METHODS,
   ...CALL_METHODS,
+  ...COMPANION_METHODS,
   ...APP_SERVE_METHODS,
   ...APP_CHAT_METHODS,
 

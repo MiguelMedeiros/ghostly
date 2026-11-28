@@ -2073,4 +2073,52 @@ describe("companion-sync/1 multi-device convergence, idempotency, compaction, an
     expect(client.getScopeSnapshot("contacts")).toHaveLength(300);
     expect(client.getItem("contacts", "c-299")?.payload).toEqual({ i: 299 });
   });
+
+  it("exports and restores engine snapshots losslessly while refusing tampered or Mainnet snapshots", async () => {
+    const { desktop, phone, companion, makeRoster } = createFixture();
+    const roster = makeRoster();
+    const engine = new CompanionSyncEngine({ deviceKey: companion.publicKey, role: "companion", roster });
+    const clientEngine = new CompanionSyncEngine({ deviceKey: desktop.publicKey, role: "client", roster });
+
+    engine.appendDelta({ scope: "chat:alice", itemId: "m-1", revision: 1, kind: "chat.message", timestamp: 100, payload: { text: "one" } });
+    engine.appendDelta({ scope: "chat:alice", itemId: "m-1", revision: 2, kind: "chat.edit", timestamp: 200, payload: { text: "one edited" } });
+    engine.appendDelta({ scope: "chat:alice", itemId: "m-gone", revision: 2, kind: "chat.delete", timestamp: 250, deleted: true, payload: {} });
+    engine.appendDelta({ scope: "contacts", itemId: "c-1", revision: 1, kind: "contact.upsert", timestamp: 300, payload: { label: "Alice" } });
+
+    expect(engine.getPendingCountForPeer(deviceKeyZ32(desktop.publicKey))).toBe(3);
+    const { initChannel, respChannel } = await openEncryptedPair({
+      initSeed: makeSeed("desktop-ed25519"),
+      initRole: "client",
+      initRoster: roster,
+      respSeed: makeSeed("pi-companion-ed25519"),
+      respRole: "companion",
+      respRoster: roster,
+    });
+    pumpSync(new CompanionSyncSession(initChannel, clientEngine), new CompanionSyncSession(respChannel, engine));
+    expect(engine.getPendingCountForPeer(deviceKeyZ32(desktop.publicKey))).toBe(0);
+    expect(engine.compactScope("chat:alice", [deviceKeyZ32(desktop.publicKey)])).toBe(1);
+
+    const snapshot = engine.exportSnapshot();
+    const restored = new CompanionSyncEngine({ deviceKey: companion.publicKey, role: "companion", roster });
+    expect(restored.restoreSnapshot(snapshot)).toEqual({ ok: true, value: true });
+    expect(restored.getAllSnapshots()).toEqual(engine.getAllSnapshots());
+    expect(restored.getAckedCursors(deviceKeyZ32(desktop.publicKey))).toEqual(engine.getAckedCursors(deviceKeyZ32(desktop.publicKey)));
+    expect(restored.getPendingCountForPeer(deviceKeyZ32(desktop.publicKey))).toBe(0);
+
+    // Compacted tombstone floor survives restart: stale revision 1 from another device cannot resurrect m-gone.
+    const phoneEngine = new CompanionSyncEngine({ deviceKey: phone.publicKey, role: "client", roster });
+    const stale = phoneEngine.appendDelta({ scope: "chat:alice", itemId: "m-gone", revision: 1, kind: "chat.message", timestamp: 150, payload: { text: "old" } });
+    expect(stale.ok).toBe(true);
+    if (stale.ok) {
+      expect(restored.applyDeltas([stale.value])).toEqual({ ok: true, value: { applied: 0, duplicates: 0, stale: 1 } });
+      expect(restored.getItem("chat:alice", "m-gone")).toBeUndefined();
+    }
+
+    expect(
+      restored.restoreSnapshot({
+        ...snapshot,
+        scopes: { "wallet:mainnet": { headSeq: 1, minRetainedSeq: 1, log: [] } },
+      }),
+    ).toEqual({ ok: false, error: "walletMainnetForbidden" });
+  });
 });

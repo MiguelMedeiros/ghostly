@@ -6,7 +6,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { hexToBytes } from "@noble/hashes/utils.js";
 import { bytesEqual, concatBytes, fromBase64Url, randomBytes, toBase64Url, utf8Decode, utf8Encode } from "./bytes";
 import { canonicalJson, canonicalJsonBytes, type JsonValue } from "./canonicalJson";
-import { deviceKeyZ32, deviceLinkSecret } from "./deviceLink";
+import { COMPANION_SYNC_CAPABILITY, deviceKeyZ32, deviceLinkSecret } from "./deviceLink";
 import { verify } from "./identity";
 import type { Signer } from "./signer";
 
@@ -18,7 +18,7 @@ import type { Signer } from "./signer";
  * secret material, and revoked or un-enrolled devices are refused at both local and wire boundaries.
  */
 
-export const COMPANION_SYNC_CAPABILITY = "companion-sync/1" as const;
+export { COMPANION_SYNC_CAPABILITY };
 export const COMPANION_SYNC_VERSION = 1 as const;
 
 export const COMPANION_AUTH_INIT = "companion-auth-init" as const;
@@ -1293,6 +1293,25 @@ export interface CompanionApplySummary {
   stale: number;
 }
 
+export interface CompanionScopeSnapshot {
+  headSeq: number;
+  minRetainedSeq: number;
+  log: CompanionDeltaRecord[];
+  /** Winning records (active or deleted) whose log slots were evicted or compacted, sorted by `seq`. */
+  evicted?: CompanionDeltaRecord[];
+  /** Deleted items whose log slots were evicted or compacted, retained for revision-floor protection. */
+  tombstones?: CompanionDeltaRecord[];
+  /** Item ids of tombstones compacted after required-peer acknowledgement. */
+  compactedTombstones?: string[];
+}
+
+export interface CompanionEngineSnapshot {
+  version: typeof COMPANION_SYNC_VERSION;
+  scopes: Record<string, CompanionScopeSnapshot>;
+  peerCursors: Record<string, Record<string, number>>;
+  ackedByPeer: Record<string, Record<string, number>>;
+}
+
 /**
  * Append-only per-scope monotonic delta log and cursor catch-up convergence engine (`companion-sync/1`).
  * Deduplicates idempotently by `(scope, itemId, revision)` with a deterministic canonical tie-breaker, bounds batch
@@ -1549,6 +1568,195 @@ export class CompanionSyncEngine {
       out[scope] = seq;
     }
     return out;
+  }
+
+  /** Counts retained entries (including evicted winning records and uncompacted tombstones) past `peerDeviceId`'s acked cursor. */
+  getPendingCountForPeer(peerDeviceId: string, scopes?: readonly CompanionScope[]): number {
+    const ackMap = this.ackedByPeer.get(peerDeviceId);
+    const targetScopes = scopes ? [...new Set(scopes)] : [...this.scopes.keys()];
+    let count = 0;
+    for (const scope of targetScopes) {
+      const state = this.scopes.get(scope);
+      if (!state || state.headSeq === 0) continue;
+      const acked = ackMap?.get(scope) ?? 0;
+      if (acked >= state.headSeq) continue;
+      const firstLogSeq = state.log.length ? state.log[0].seq : state.headSeq + 1;
+      if (acked + 1 < firstLogSeq) {
+        for (const item of state.items.values()) {
+          if (item.seq >= firstLogSeq) break;
+          if (item.seq > acked && !(item.deleted && state.compactedTombstones.has(item.itemId))) {
+            count++;
+          }
+        }
+      }
+      count += state.log.length - upperBoundSeq(state.log, acked);
+    }
+    return count;
+  }
+
+  /** Exports a serializable snapshot of all retained delta logs, evicted/tombstone winners, peer cursors, and acked cursors. */
+  exportSnapshot(): CompanionEngineSnapshot {
+    const scopes: Record<string, CompanionScopeSnapshot> = {};
+    for (const scope of [...this.scopes.keys()].sort()) {
+      const state = this.scopes.get(scope)!;
+      if (state.headSeq === 0 && !state.log.length && state.items.size === 0) continue;
+      const logIds = new Set(state.log.map((e) => e.itemId));
+      const evicted = [...state.items.values()]
+        .filter((item) => !logIds.has(item.itemId))
+        .sort((a, b) => a.seq - b.seq)
+        .map((entry) => ({ ...entry, payload: { ...entry.payload } }));
+      const compactedTombstones = [...state.compactedTombstones].sort();
+      scopes[scope] = {
+        headSeq: state.headSeq,
+        minRetainedSeq: state.minRetainedSeq,
+        log: state.log.map((entry) => ({ ...entry, payload: { ...entry.payload } })),
+        ...(evicted.length ? { evicted } : {}),
+        ...(compactedTombstones.length ? { compactedTombstones } : {}),
+      };
+    }
+    const peerCursors: Record<string, Record<string, number>> = {};
+    for (const peerId of [...this.peerCursors.keys()].sort()) {
+      const cursors = this.getPeerCursors(peerId);
+      if (Object.keys(cursors).length) peerCursors[peerId] = cursors;
+    }
+    const ackedByPeer: Record<string, Record<string, number>> = {};
+    for (const peerId of [...this.ackedByPeer.keys()].sort()) {
+      const acked = this.getAckedCursors(peerId);
+      if (Object.keys(acked).length) ackedByPeer[peerId] = acked;
+    }
+    return { version: COMPANION_SYNC_VERSION, scopes, peerCursors, ackedByPeer };
+  }
+
+  /** Validates and restores a serialized snapshot atomically, rejecting Mainnet wallet/secret or tampered entries. */
+  restoreSnapshot(raw: unknown): CompanionResult<true> {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return err("invalidPayload", "Snapshot must be an object");
+    const snap = raw as Record<string, unknown>;
+    for (const key of Object.getOwnPropertyNames(snap)) {
+      if (PROTO_KEYS.has(key)) return err("invalidPayload");
+    }
+    if (snap.version !== COMPANION_SYNC_VERSION) return err("unsupportedVersion");
+    if (!snap.scopes || typeof snap.scopes !== "object" || Array.isArray(snap.scopes)) {
+      return err("invalidPayload", "Invalid snapshot scopes");
+    }
+    if (!snap.peerCursors || typeof snap.peerCursors !== "object" || Array.isArray(snap.peerCursors)) {
+      return err("invalidPayload", "Invalid snapshot peerCursors");
+    }
+    if (!snap.ackedByPeer || typeof snap.ackedByPeer !== "object" || Array.isArray(snap.ackedByPeer)) {
+      return err("invalidPayload", "Invalid snapshot ackedByPeer");
+    }
+
+    const nextScopes = new Map<CompanionScope, ScopeLogState>();
+    for (const scopeKey of Object.getOwnPropertyNames(snap.scopes)) {
+      if (PROTO_KEYS.has(scopeKey)) return err("invalidPayload");
+      if (!isCompanionScope(scopeKey)) return err(classifyScopeError(scopeKey));
+      const rawScope = (snap.scopes as Record<string, unknown>)[scopeKey];
+      if (!rawScope || typeof rawScope !== "object" || Array.isArray(rawScope)) return err("invalidPayload");
+      const s = rawScope as Record<string, unknown>;
+      if (!Number.isSafeInteger(s.headSeq) || (s.headSeq as number) < 0) return err("invalidPayload", "Invalid headSeq");
+      if (!Number.isSafeInteger(s.minRetainedSeq) || (s.minRetainedSeq as number) < 1) {
+        return err("invalidPayload", "Invalid minRetainedSeq");
+      }
+      if (!Array.isArray(s.log) || s.log.length > this.maxEntriesPerScope) return err("invalidPayload", "Invalid scope log");
+
+      const headSeq = s.headSeq as number;
+      const minRetainedSeq = s.minRetainedSeq as number;
+      const log: CompanionDeltaRecord[] = [];
+      const winnersByItem = new Map<string, CompanionDeltaRecord>();
+      const compactedTombstones = new Set<string>();
+      let prevSeq = 0;
+
+      for (const rawEntry of s.log) {
+        if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) return err("invalidPayload");
+        const r = rawEntry as Record<string, unknown>;
+        if (r.scope !== scopeKey) return err("invalidPayload", "Entry scope mismatch");
+        if (!Number.isSafeInteger(r.seq) || (r.seq as number) <= prevSeq || (r.seq as number) > headSeq) {
+          return err("invalidPayload", "Invalid entry sequence");
+        }
+        const checked = validateDeltaFields(r.scope, r.itemId, r.revision, r.kind, r.timestamp, r.authorDevice, r.deleted, r.payload);
+        if (!checked.ok) return checked;
+        if (r.digest !== checked.value.digest) return err("invalidPayload", "Entry digest mismatch");
+        prevSeq = r.seq as number;
+        const record: CompanionDeltaRecord = { ...checked.value, seq: prevSeq };
+        log.push(record);
+        const existing = winnersByItem.get(record.itemId);
+        if (!existing || compareWinner(record, existing) > 0) winnersByItem.set(record.itemId, record);
+      }
+
+      const validateExtraRecords = (list: unknown, requireDeleted: boolean): CompanionResult<true> => {
+        if (!Array.isArray(list)) return err("invalidPayload", "Invalid scope evicted records");
+        for (const rawItem of list) {
+          if (!rawItem || typeof rawItem !== "object" || Array.isArray(rawItem)) return err("invalidPayload");
+          const r = rawItem as Record<string, unknown>;
+          if (r.scope !== scopeKey || (requireDeleted && r.deleted !== true)) {
+            return err("invalidPayload", "Invalid evicted record");
+          }
+          if (!Number.isSafeInteger(r.seq) || (r.seq as number) < 1 || (r.seq as number) > headSeq) {
+            return err("invalidPayload", "Invalid evicted sequence");
+          }
+          const checked = validateDeltaFields(r.scope, r.itemId, r.revision, r.kind, r.timestamp, r.authorDevice, r.deleted, r.payload);
+          if (!checked.ok) return checked;
+          if (r.digest !== checked.value.digest) return err("invalidPayload", "Evicted digest mismatch");
+          const record: CompanionDeltaRecord = { ...checked.value, seq: r.seq as number };
+          const existing = winnersByItem.get(record.itemId);
+          if (!existing || compareWinner(record, existing) > 0) winnersByItem.set(record.itemId, record);
+        }
+        return ok(true);
+      };
+
+      if (s.evicted !== undefined) {
+        const evCheck = validateExtraRecords(s.evicted, false);
+        if (!evCheck.ok) return evCheck;
+      }
+      if (s.tombstones !== undefined) {
+        const tbCheck = validateExtraRecords(s.tombstones, true);
+        if (!tbCheck.ok) return tbCheck;
+      }
+
+      if (s.compactedTombstones !== undefined) {
+        if (!Array.isArray(s.compactedTombstones)) return err("invalidPayload", "Invalid compactedTombstones");
+        for (const id of s.compactedTombstones) {
+          if (typeof id !== "string" || !ITEM_ID.test(id)) return err("invalidPayload", "Invalid compactedTombstone itemId");
+          compactedTombstones.add(id);
+        }
+      }
+
+      if (log.length > 0 && minRetainedSeq > log[0].seq) return err("invalidPayload", "minRetainedSeq exceeds first log entry");
+
+      // Maintain strictly ascending `seq` insertion order in `items` so `buildNextBatch` scans evicted winners in `O(N)`.
+      const items = new Map<string, CompanionDeltaRecord>();
+      for (const winner of [...winnersByItem.values()].sort((a, b) => a.seq - b.seq)) {
+        items.set(winner.itemId, winner);
+      }
+      nextScopes.set(scopeKey, { headSeq, minRetainedSeq, log, items, compactedTombstones, evictedIndex: null });
+    }
+
+    const parsePeerMap = (source: Record<string, unknown>): CompanionResult<Map<string, Map<CompanionScope, number>>> => {
+      const out = new Map<string, Map<CompanionScope, number>>();
+      for (const peerId of Object.getOwnPropertyNames(source)) {
+        if (PROTO_KEYS.has(peerId) || !DEVICE_Z32.test(peerId)) return err("invalidPayload", "Invalid peer deviceId");
+        const checked = validateCursorsMap(source[peerId], COMPANION_SYNC_LIMITS.maxTrackedScopesPerPeer);
+        if (!checked.ok) return checked;
+        const inner = new Map<CompanionScope, number>();
+        for (const [sc, seq] of Object.entries(checked.value)) inner.set(sc as CompanionScope, seq);
+        out.set(peerId, inner);
+      }
+      return ok(out);
+    };
+
+    const nextPeerCursors = parsePeerMap(snap.peerCursors as Record<string, unknown>);
+    if (!nextPeerCursors.ok) return nextPeerCursors;
+    const nextAckedByPeer = parsePeerMap(snap.ackedByPeer as Record<string, unknown>);
+    if (!nextAckedByPeer.ok) return nextAckedByPeer;
+
+    this.scopes.clear();
+    for (const [k, v] of nextScopes) this.scopes.set(k, v);
+    this.peerCursors.clear();
+    for (const [k, v] of nextPeerCursors.value) this.peerCursors.set(k, v);
+    this.ackedByPeer.clear();
+    for (const [k, v] of nextAckedByPeer.value) this.ackedByPeer.set(k, v);
+    this.peerCatchUp.clear();
+    this.pendingHello.clear();
+    return ok(true);
   }
 
   /** Builds a single `sync.hello` message bounded by both `maxScopesPerHello` and `maxFrameBytes`. */
@@ -2091,8 +2299,10 @@ export class CompanionSyncSession {
     return this.channel.seal(batch.value);
   }
 
-  /** Opens an incoming encrypted wire frame, advances any segmented `sync.hello`, runs `engine.handleMessage`, and seals replies. */
-  receiveFrame(rawFrame: unknown): CompanionResult<CompanionEncryptedFrame[]> {
+  /** Opens an incoming encrypted wire frame, advances any segmented `sync.hello`, runs `engine.handleMessage`, and returns the decoded message plus sealed replies. */
+  receiveFrameDetailed(
+    rawFrame: unknown,
+  ): CompanionResult<{ message: CompanionSyncMessage; replies: CompanionEncryptedFrame[] }> {
     const opened = this.channel.open(rawFrame);
     if (!opened.ok) return opened;
     if (
@@ -2103,7 +2313,7 @@ export class CompanionSyncSession {
       const nextHello = this.pendingHellos.shift()!;
       const frame = this.channel.seal(nextHello);
       if (!frame.ok) return frame;
-      return ok([frame.value]);
+      return ok({ message: opened.value, replies: [frame.value] });
     }
     const replies = this.engine.handleMessage(this.channel.peerDeviceId, opened.value);
     if (!replies.ok) return replies;
@@ -2113,6 +2323,12 @@ export class CompanionSyncSession {
       if (!frame.ok) return frame;
       sealed.push(frame.value);
     }
-    return ok(sealed);
+    return ok({ message: opened.value, replies: sealed });
+  }
+
+  /** Opens an incoming encrypted wire frame, advances any segmented `sync.hello`, runs `engine.handleMessage`, and seals replies. */
+  receiveFrame(rawFrame: unknown): CompanionResult<CompanionEncryptedFrame[]> {
+    const detailed = this.receiveFrameDetailed(rawFrame);
+    return detailed.ok ? ok(detailed.value.replies) : detailed;
   }
 }

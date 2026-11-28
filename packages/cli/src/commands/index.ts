@@ -57,7 +57,7 @@ export const TEXT_COMMANDS: Record<string, { method: string; target: "chat" | "g
  * in these a word that starts with a dash is the value. A mistyped flag there names nothing and fails as not found;
  * text, names and paths stay strict.
  */
-const ID_ARGS = new Set(["chat", "message", "group", "member", "payment", "file", "draft", "id", "card", "service", "call"]);
+const ID_ARGS = new Set(["chat", "message", "group", "member", "payment", "file", "draft", "id", "card", "service", "call", "device"]);
 
 /**
  * The positionals that may be left out ahead of a required one (`chat?` in `[<chat>] <file>`): left out, they shift the
