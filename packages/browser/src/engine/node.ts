@@ -11112,10 +11112,11 @@ export class GhostlyNode implements EngineImplementation {
       ...(whole.replyTo && { replyTo: whole.replyTo }), ...(whole.forwarded && { forwarded: whole.forwarded }), ...(whole.card && { card: whole.card }), ...(whole.press && { press: whole.press }),
       ...(whole.file && { file: whole.file, text: whole.text }), ...(whole.frame && { frame: whole.frame }) };
     if (!Object.keys(added).length) return;
-    // A card belongs to its version: an edit taken meanwhile keeps its own.
+    // A card belongs to its version: an edit taken meanwhile keeps its own. Its mentions too: the original's are places in
+    // a text no longer shown, and would mark the row for an "@" the edit took out.
     const patched = await db.patchMessage(message.linkId, message.id, stored => {
       if (stored.member !== message.member || stored.sender !== message.sender) return null;
-      const { card: _card, text: _text, ...rest } = added;
+      const { card: _card, text: _text, mentions: _mentions, mentioned: _mentioned, ...rest } = added;
       return stored.edit ? rest : added;
     });
     if (!patched) return;

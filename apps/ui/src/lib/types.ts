@@ -99,8 +99,8 @@ export interface ChatSession {
   viaLink?: true;
   messages: ChatMessage[];
   /**
-   * How many older messages the stored copy leaves out, which the engine keeps (`STORED_MESSAGES` in storage.ts). A
-   * session read in a page that has them back has none.
+   * How many older messages a partial page leaves out before the engine's whole history arrives (`platform/sync.ts`). A
+   * session whose whole history is in memory has none.
    */
   older?: number;
   createdAt: number;

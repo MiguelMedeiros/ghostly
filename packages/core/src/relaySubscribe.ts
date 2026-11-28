@@ -388,6 +388,18 @@ export class RelayPushSubscriber {
     return false;
   }
 
+  /** Whether `pubKeyZ32` is currently watched and confirmed subscribed on `relay`'s live push connection. */
+  isPushedOn(relay: string, pubKeyZ32: string): boolean {
+    if (!this.watched.has(pubKeyZ32)) return false;
+    let conn = this.connections.get(relay);
+    if (!conn) {
+      const normalized = normalizeRelayUrl(relay);
+      if (!normalized) return false;
+      conn = this.connections.get(normalized);
+    }
+    return !!conn && conn.state === "connected" && conn.syncedKeys.has(pubKeyZ32);
+  }
+
   /** Highest verified `seq` seen (or seeded) for `pubKeyZ32`, if any. */
   highestVerifiedSeq(pubKeyZ32: string): bigint | undefined {
     return this.highestSeq.get(pubKeyZ32);

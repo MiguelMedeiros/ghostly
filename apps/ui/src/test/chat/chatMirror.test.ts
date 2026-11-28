@@ -34,12 +34,18 @@ describe("a message arriving in a long open chat", () => {
     fakeEngine.messages(linkId, Array.from({ length: N }, (_, i) => row(i)));
     await tick();
 
-    // Each read of the chat's stored copy, from here on.
+    // Each read or write of the chat's stored copy, from here on: engine-backed arrivals stay in memory only.
     const parse = JSON.parse;
     let reads = 0;
+    let writes = 0;
     const spy = vi.spyOn(JSON, "parse").mockImplementation((text: string, reviver?: Parameters<typeof JSON.parse>[1]) => {
       if (typeof text === "string" && text.includes('"mySeedB64":"seed-h"')) reads++;
       return parse(text, reviver);
+    });
+    const setItem = localStorage.setItem.bind(localStorage);
+    const writeSpy = vi.spyOn(localStorage, "setItem").mockImplementation((key: string, value: string) => {
+      if (key === "ghostly_h") writes++;
+      setItem(key, value);
     });
     try {
       for (let i = 0; i < 3; i++) {
@@ -48,9 +54,11 @@ describe("a message arriving in a long open chat", () => {
       }
     } finally {
       spy.mockRestore();
+      writeSpy.mockRestore();
     }
-    // Once per arrival: the sync's own read of the chats (its reconcile, on `session-updated`), which the next mirror reuses.
-    expect(reads).toBe(3);
+    expect(reads).toBe(0);
+    expect(writes).toBe(0);
+    expect((JSON.parse(localStorage.getItem("ghostly_h")!) as { messages: unknown[] }).messages).toEqual([]);
     const session = loadSession("h")!;
     expect(session.messages).toHaveLength(N + 3);
     expect(session.messages.slice(-3).map((m) => m.text)).toEqual([`message ${N}`, `message ${N + 1}`, `message ${N + 2}`]);

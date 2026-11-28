@@ -4,10 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { appCardId, type AppCard } from "@ghostly/core";
 import type { AppPreview, BuiltInAppOffer, InstalledAppView } from "@ghostly/browser/engine/apps";
 import { AppCardView } from "../../components/apps/AppCardView";
+import { ChatAppPanel } from "../../components/apps/ChatAppPanel";
+import type { RunningApp } from "../../lib/apps/broker";
 import { forgetAppsAvailable } from "../../lib/apps/flag";
 import { forgetInstalledApps } from "../../lib/apps/installed";
 import { setAppOpener, type AppOpener } from "../../lib/apps/open";
-import { requestOpenInChat, takeOpenRequest } from "../../lib/apps/running";
+import { requestOpenInChat, setChatApp, takeOpenRequest } from "../../lib/apps/running";
 import { saveSession } from "../../lib/storage";
 import { Chat } from "../../pages/Chat";
 import { fakeEngine, linkView } from "../fakeEngine";
@@ -59,6 +61,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   takeOpenRequest("link-1");
+  setChatApp("link-1", null);
   setAppOpener(null);
   hideApps();
   forgetAppsAvailable();
@@ -167,6 +170,31 @@ describe("Apps in a blocked contact's chat", () => {
     await act(async () => finish());
     await waitFor(() => expect(screen.queryByTestId("app-install")).not.toBeInTheDocument());
     await waitFor(() => expect(within(screen.getByTestId("app-card")).getByTestId("app-card-open")).toBeDisabled());
+    expect(opened).not.toHaveBeenCalled();
+  });
+
+  // The watchdog's stop leaves its message and Open again in the panel; the block that comes after has no running app
+  // there to stop, so Open again would start the app with them again (bug hunt, 2026-11-28).
+  it("an app the watchdog stopped: no Open again with them once blocked", async () => {
+    const stopped = () => setChatApp("link-1", { ref: REF, title: "Chess", shown: true, wide: false, view: "chat", running: { stop: () => {} } as unknown as RunningApp, stopped: { why: "unresponsive" } });
+    fakeEngine.setState({ links: [linkView({ id: "link-1", peerPubKeyZ32: "peer", label: "Ana", ...LIVE, blocked: true } as never)] });
+    stopped();
+    const { unmount } = renderApp(<ChatAppPanel linkId="link-1" sessionId="chat-1" contact={{ name: "Ana", named: true }} peerKey="peer" />);
+    expect(await screen.findByTestId("mini-app-stopped")).toBeInTheDocument();
+    expect(screen.queryByTestId("mini-app-open-again")).toBeNull();
+    unmount();
+
+    // Shown before the block, with the focus: it goes at the block.
+    fakeEngine.setState({ links: [linkView({ id: "link-1", peerPubKeyZ32: "peer", label: "Ana", ...LIVE } as never)] });
+    stopped();
+    renderApp(<ChatAppPanel linkId="link-1" sessionId="chat-1" contact={{ name: "Ana", named: true }} peerKey="peer" />);
+    const again = await screen.findByTestId("mini-app-open-again");
+    act(() => again.focus());
+    act(() => fakeEngine.update({ links: [linkView({ id: "link-1", peerPubKeyZ32: "peer", label: "Ana", ...LIVE, blocked: true } as never)] }));
+    await waitFor(() => expect(screen.queryByTestId("mini-app-open-again")).toBeNull());
+    expect(screen.getByTestId("mini-app-stopped")).toBeInTheDocument();
+    // Its focus is not dropped to the page with it.
+    expect(screen.getByTestId("mini-app")).toHaveFocus();
     expect(opened).not.toHaveBeenCalled();
   });
 

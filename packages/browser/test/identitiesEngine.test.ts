@@ -1378,4 +1378,23 @@ describe("per chat", () => {
     engines.a.forget("chat");
     expect(engines.a.linkView("chat", true)!.contactProviders).toBeUndefined();
   });
+
+  /**
+   * The engine builds a chat's view again only when that chat is named: the contact's hello changes nothing stored, so
+   * without its own emit the composer kept not saying which identities the contact cannot verify.
+   */
+  it("the contact's word on what it verifies draws that chat again", async () => {
+    const p = pair();
+    await clearStorage();
+    const host = p.host("a");
+    p.engines.a = new IdentityProofs(host, () => p.state.providers.a);
+    await p.engines.a.load(); await p.engines.b.load();
+    p.engines.b.ready("chat");
+    await vi.waitFor(() => expect(host.emit).toHaveBeenCalledWith("chat"));
+    expect(p.engines.a.linkView("chat", true)!.contactProviders).toEqual(["fake-key"]);
+    // The same word again on the same connection changes nothing.
+    vi.mocked(host.emit).mockClear();
+    await p.engines.a.frame("chat", { t: "idp-hello", providers: ["fake-key"] });
+    expect(host.emit).not.toHaveBeenCalled();
+  });
 });
