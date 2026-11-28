@@ -235,6 +235,38 @@ describe("relay transport with a breaker", () => {
     }
   });
 
+  it("a tripped relay gets no push stream either while it is left alone: its /subscribe waits out the minute", async () => {
+    vi.useFakeTimers();
+    try {
+      const calls: string[] = [];
+      const fetchFn = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input));
+        calls.push(`${init?.method ?? "GET"} ${url.host}${url.pathname === "/subscribe" ? " /subscribe" : ""}`);
+        if (url.host === "failing.test") return new Response(null, { status: 503 });
+        if (url.pathname === "/subscribe") return new Response(null, { status: 404 });
+        return new Response(packet(1000n) as BodyInit);
+      }) as typeof fetch;
+      const relay = new RelayTransport({ freshReadMs: 0, relays: ["https://failing.test", "https://ok.test"], fetch: fetchFn, push: true, createWebSocket: null, requestsPerMinute: Infinity });
+      for (let round = 0; round < 3; round++) {
+        for (let i = 0; i < 3; i++) await relay.resolve(id.pubKeyZ32);
+        await vi.advanceTimersByTimeAsync(21_000);
+      }
+      expect(relay.discovery().relays[0]).toMatchObject({ relay: "https://failing.test", state: "failing" });
+      calls.length = 0;
+      relay.subscribeKey(id.pubKeyZ32, () => {});
+      await vi.advanceTimersByTimeAsync(30_000);
+      // The relay that is fine is asked for its push stream (and says it has none); the one left alone is not.
+      expect(calls).toContain("GET ok.test /subscribe");
+      expect(calls.filter((c) => c.startsWith("GET failing.test"))).toEqual([]);
+      // Its minute over, its push stream is tried again.
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(calls).toContain("GET failing.test /subscribe");
+      relay.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("a relay that refuses a start burst trips once, for a minute: the burst's other failures do not trip it again", async () => {
     vi.useFakeTimers();
     try {

@@ -995,6 +995,7 @@ export class RelayTransport implements PkarrTransport {
         relays: this.relays,
         fetch: this.fetchFn,
         ...this.pushOptions,
+        leftAloneFor: (relay) => this.breaker.blockedFor(relay),
       });
     }
     return this.pushSubscriber;

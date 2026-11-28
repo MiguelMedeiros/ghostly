@@ -90,6 +90,8 @@ export interface RelayPushSubscriberOptions {
   now?: () => number;
   random?: () => number;
   onRelayState?: (event: RelayPushStateEvent) => void;
+  /** How long `relay` is still left alone for failing, in ms (its breaker, relayBreaker.ts): no stream is opened to it meanwhile. */
+  leftAloneFor?: (relay: string) => number;
 }
 
 /** Whether `status` on `/subscribe` indicates a standard Pkarr relay without push support. */
@@ -331,6 +333,7 @@ export class RelayPushSubscriber {
   private readonly now: () => number;
   private readonly random: () => number;
   private readonly onRelayState?: (event: RelayPushStateEvent) => void;
+  private readonly leftAloneFor: (relay: string) => number;
   private syncScheduled = false;
   private syncTimer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
@@ -353,6 +356,7 @@ export class RelayPushSubscriber {
       ? (typeof globalThis.WebSocket === "function" ? (url) => new globalThis.WebSocket(url) as RelayWebSocketLike : null)
       : options.createWebSocket;
     this.onRelayState = options.onRelayState;
+    this.leftAloneFor = options.leftAloneFor ?? (() => 0);
     this.setRelays(options.relays ?? DEFAULT_RELAYS);
   }
 
@@ -690,6 +694,18 @@ export class RelayPushSubscriber {
     if (this.closed || this.watched.size === 0) return;
     if (capState === "unsupported") {
       this.markConnUnsupported(conn);
+      return;
+    }
+    // A relay left alone for failing gets no stream either: its reads and writes wait, and so does this.
+    const leftAlone = this.leftAloneFor(conn.relay);
+    if (leftAlone > 0) {
+      if (conn.reconnectTimer !== null) return;
+      this.setConnState(conn, "reconnecting", null);
+      conn.reconnectTimer = setTimeout(() => {
+        conn.reconnectTimer = null;
+        this.openConnection(conn);
+      }, leftAlone);
+      unrefTimer(conn.reconnectTimer);
       return;
     }
     if (capState === "sse" || !this.createWebSocket) {
