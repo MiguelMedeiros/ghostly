@@ -334,18 +334,15 @@ fn is_combining_mark(ch: char) -> bool {
     )
 }
 
-/// Matches `foldText` in `packages/browser/src/shared/fold.ts`: NFKD, lowercased, combining marks removed.
+/// Matches `foldText` in `packages/browser/src/shared/fold.ts`: NFKD, whole-string lowercased
+/// (preserving Unicode context-dependent rules such as Greek `Final_Sigma`), combining marks removed.
 pub fn fold_text(text: &str) -> String {
     const NFKD: DecomposingNormalizerBorrowed<'static> = DecomposingNormalizerBorrowed::new_nfkd();
-    let mut out = String::with_capacity(text.len());
-    for ch in NFKD.normalize_iter(text.chars()) {
-        for lower in ch.to_lowercase() {
-            if !is_combining_mark(lower) {
-                out.push(lower);
-            }
-        }
-    }
-    out
+    NFKD.normalize(text)
+        .to_lowercase()
+        .chars()
+        .filter(|c| !is_combining_mark(*c))
+        .collect()
 }
 
 fn loose(folded: &str) -> String {
@@ -355,8 +352,10 @@ fn loose(folded: &str) -> String {
         .collect()
 }
 
+/// Matches ECMAScript `WhiteSpace | LineTerminator` (`String.prototype.trim` and `\s`), which
+/// includes `U+FEFF` (BOM) and excludes `U+0085` (NEL), unlike Rust `char::is_whitespace`.
 fn is_js_space(c: char) -> bool {
-    c.is_whitespace() || c == '\u{feff}'
+    (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
 }
 
 /// Matches `folded.replace(/\]\([^)\s]*\)/g, "]")` in `storagePort.ts`.
@@ -391,7 +390,7 @@ fn strip_markdown_links(folded: &str) -> String {
 }
 
 pub fn normalize_search_query(query: &str) -> String {
-    loose(&fold_text(query.trim()))
+    loose(&fold_text(query.trim_matches(is_js_space)))
 }
 
 fn is_join_notice(text: &str) -> bool {
@@ -4250,6 +4249,56 @@ mod tests {
                 .unwrap(),
             vec!["chat-1".to_string()]
         );
+    }
+
+    #[test]
+    fn fold_text_and_query_trim_match_js_final_sigma_and_whitespace_rules() {
+        let mut store = SqliteMessageStore::open_in_memory(SqliteStoreOptions::default()).unwrap();
+        store
+            .put_messages(&[
+                msg("greek", "lower", 10, "η οδος"),
+                msg("greek", "upper", 20, "Η ΟΔΟΣ"),
+                msg("greek", "polytonic", 30, "ἡ ὁδός"),
+                msg(
+                    "greek",
+                    "nel_link",
+                    40,
+                    "See [guide](https://example.test/\u{85}url) next",
+                ),
+            ])
+            .unwrap();
+
+        assert_eq!(fold_text("ΟΔΟΣ"), "οδος");
+        assert_eq!(fold_text("οδος"), "οδος");
+
+        // Searching either uppercase `ΟΔΟΣ` or lowercase `οδος` (including U+FEFF BOM padding)
+        // matches all three Greek rows in newest-first order, matching JS `foldText`.
+        for query in ["ΟΔΟΣ", "οδος", "\u{feff}ΟΔΟΣ\u{feff}", " \u{feff}οδος "] {
+            let ids: Vec<String> = store
+                .search_messages(query, Some("greek"), None, 10, None, None)
+                .unwrap()
+                .messages
+                .iter()
+                .map(|m| m["id"].as_str().unwrap().to_string())
+                .collect();
+            assert_eq!(ids, vec!["polytonic", "upper", "lower"], "query: {query:?}");
+        }
+
+        // ECMAScript `trim` and `\s` do NOT treat U+0085 (NEL) as whitespace: a query padded with
+        // U+0085 preserves U+0085, and `[guide](https://example.test/\u{85}url) next` strips the
+        // link target so shown text `"see guide next"` matches `"guide next"`.
+        assert_eq!(
+            normalize_search_query("\u{85}cafe\u{85}"),
+            "\u{85}cafe\u{85}"
+        );
+        let nel_hits: Vec<String> = store
+            .search_messages("guide next", Some("greek"), None, 10, None, None)
+            .unwrap()
+            .messages
+            .iter()
+            .map(|m| m["id"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(nel_hits, vec!["nel_link"]);
     }
 
     #[test]
