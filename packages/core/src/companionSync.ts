@@ -24,6 +24,7 @@ export const COMPANION_SYNC_VERSION = 1 as const;
 export const COMPANION_AUTH_INIT = "companion-auth-init" as const;
 export const COMPANION_AUTH_RESP = "companion-auth-resp" as const;
 export const COMPANION_FRAME = "companion-frame" as const;
+export const COMPANION_HELLO_MORE_BATCH_ID = "hello-more" as const;
 
 export const COMPANION_SYNC_LIMITS = {
   version: COMPANION_SYNC_VERSION,
@@ -33,8 +34,9 @@ export const COMPANION_SYNC_LIMITS = {
   minBatchBytes: 1_024,
   maxBatchItems: 128,
   maxItemBytes: 32_768,
-  maxScopesPerHello: 4_096,
+  maxScopesPerHello: 1_024,
   maxCursorsPerBatch: 512,
+  maxTrackedScopesPerPeer: 65_536,
   maxScopeLength: 72,
   maxItemIdLength: 128,
   maxPayloadDepth: 6,
@@ -152,6 +154,8 @@ export interface CompanionHelloMessage {
   role: CompanionRole;
   cursors: Record<string, number>;
   scopes?: CompanionScope[];
+  appendCursors?: boolean;
+  moreCursors?: boolean;
   maxBatchBytes?: number;
   maxBatchItems?: number;
 }
@@ -535,6 +539,12 @@ export function validateCompanionSyncMessage(raw: unknown): CompanionResult<Comp
         scopes.push(s);
       }
     }
+    if (msg.appendCursors !== undefined && typeof msg.appendCursors !== "boolean") {
+      return err("invalidPayload", "Invalid appendCursors");
+    }
+    if (msg.moreCursors !== undefined && typeof msg.moreCursors !== "boolean") {
+      return err("invalidPayload", "Invalid moreCursors");
+    }
     if (msg.maxBatchBytes !== undefined && (!Number.isSafeInteger(msg.maxBatchBytes) || (msg.maxBatchBytes as number) < COMPANION_SYNC_LIMITS.minBatchBytes)) {
       return err("invalidPayload", "Invalid maxBatchBytes");
     }
@@ -548,6 +558,8 @@ export function validateCompanionSyncMessage(raw: unknown): CompanionResult<Comp
       role: msg.role,
       cursors: cursors.value,
       ...(scopes ? { scopes } : {}),
+      ...(msg.appendCursors ? { appendCursors: true } : {}),
+      ...(msg.moreCursors ? { moreCursors: true } : {}),
       ...(msg.maxBatchBytes !== undefined ? { maxBatchBytes: Math.min(msg.maxBatchBytes as number, COMPANION_SYNC_LIMITS.maxBatchBytes) } : {}),
       ...(msg.maxBatchItems !== undefined ? { maxBatchItems: Math.min(msg.maxBatchItems as number, COMPANION_SYNC_LIMITS.maxBatchItems) } : {}),
     });
@@ -1303,6 +1315,11 @@ export class CompanionSyncEngine {
     string,
     { scopes: CompanionScope[] | null; maxBatchBytes: number; maxBatchItems: number; cursors: Record<string, number> }
   >();
+  /** Staged cursor/scope segments accumulated across multi-frame `sync.hello` handshakes (`moreCursors: true`). */
+  private readonly pendingHello = new Map<
+    string,
+    { cursors: Record<string, number>; cursorCount: number; scopes: Set<CompanionScope> | null }
+  >();
   private batchCounter = 0;
 
   constructor(options: CompanionSyncEngineOptions) {
@@ -1528,17 +1545,34 @@ export class CompanionSyncEngine {
     return out;
   }
 
-  /** Builds a `sync.hello` message carrying compact cursors for `peerDeviceId`. */
+  /** Builds a single `sync.hello` message bounded by both `maxScopesPerHello` and `maxFrameBytes`. */
   createHello(
     peerDeviceId: string,
-    options: { scopes?: CompanionScope[]; maxBatchBytes?: number; maxBatchItems?: number } = {},
+    options: {
+      scopes?: CompanionScope[];
+      cursors?: Record<string, number>;
+      appendCursors?: boolean;
+      moreCursors?: boolean;
+      maxBatchBytes?: number;
+      maxBatchItems?: number;
+    } = {},
   ): CompanionResult<CompanionHelloMessage> {
     const selfCheck = this.roster.checkDevice(this.deviceId);
     if (!selfCheck.ok) return selfCheck;
     const peerCheck = this.roster.checkDevice(peerDeviceId);
     if (!peerCheck.ok) return peerCheck;
     let cursors: Record<string, number>;
-    if (options.scopes) {
+    if (options.cursors) {
+      const checkedCursors = validateCursorsMap(options.cursors, COMPANION_SYNC_LIMITS.maxScopesPerHello);
+      if (!checkedCursors.ok) return checkedCursors;
+      cursors = checkedCursors.value;
+      if (options.scopes) {
+        if (options.scopes.length > COMPANION_SYNC_LIMITS.maxScopesPerHello) {
+          return err("invalidPayload", "Too many scopes in hello");
+        }
+        for (const s of options.scopes) if (!isCompanionScope(s)) return err(classifyScopeError(s));
+      }
+    } else if (options.scopes) {
       if (options.scopes.length > COMPANION_SYNC_LIMITS.maxScopesPerHello) {
         return err("invalidPayload", "Too many scopes in hello");
       }
@@ -1552,7 +1586,7 @@ export class CompanionSyncEngine {
     } else {
       cursors = this.getPeerCursors(peerDeviceId);
       if (Object.keys(cursors).length > COMPANION_SYNC_LIMITS.maxScopesPerHello) {
-        return err("invalidPayload", "Too many cursor entries");
+        return err("invalidPayload", "Too many cursor entries; use createHelloSequence or startSync to segment");
       }
     }
     const maxBatchBytes = Math.min(
@@ -1563,16 +1597,106 @@ export class CompanionSyncEngine {
       Math.max(1, options.maxBatchItems ?? this.defaultMaxBatchItems),
       COMPANION_SYNC_LIMITS.maxBatchItems,
     );
-    return ok({
+    const hello: CompanionHelloMessage = {
       type: "sync.hello",
       version: COMPANION_SYNC_VERSION,
       deviceId: this.deviceId,
       role: this.role,
       cursors,
       ...(options.scopes ? { scopes: [...options.scopes] } : {}),
+      ...(options.appendCursors ? { appendCursors: true } : {}),
+      ...(options.moreCursors ? { moreCursors: true } : {}),
       maxBatchBytes,
       maxBatchItems,
-    });
+    };
+    if (canonicalJsonBytes(hello).length > COMPANION_SYNC_LIMITS.maxFrameBytes) {
+      return err("frameTooLarge", "Serialized sync.hello exceeds maxFrameBytes");
+    }
+    return ok(hello);
+  }
+
+  /**
+   * Builds one or more count- and byte-bounded `sync.hello` segments (`<= maxScopesPerHello` and `<= maxFrameBytes`)
+   * so peers holding thousands of 52- or 64-character scope IDs can initiate catch-up without `frameTooLarge`.
+   */
+  createHelloSequence(
+    peerDeviceId: string,
+    options: { scopes?: CompanionScope[]; maxBatchBytes?: number; maxBatchItems?: number } = {},
+  ): CompanionResult<CompanionHelloMessage[]> {
+    const selfCheck = this.roster.checkDevice(this.deviceId);
+    if (!selfCheck.ok) return selfCheck;
+    const peerCheck = this.roster.checkDevice(peerDeviceId);
+    if (!peerCheck.ok) return peerCheck;
+
+    const rawChunks: { cursors: Record<string, number>; scopes?: CompanionScope[] }[] = [];
+    const frameBudget = COMPANION_SYNC_LIMITS.maxFrameBytes;
+    const countCap = COMPANION_SYNC_LIMITS.maxScopesPerHello;
+
+    if (options.scopes) {
+      for (const s of options.scopes) if (!isCompanionScope(s)) return err(classifyScopeError(s));
+      if (options.scopes.length === 0) {
+        const single = this.createHello(peerDeviceId, options);
+        return single.ok ? ok([single.value]) : single;
+      }
+      const uniqueScopes = [...new Set(options.scopes)];
+      const peerMap = this.peerCursors.get(peerDeviceId);
+      let chunkCursors: Record<string, number> = {};
+      let chunkScopes: CompanionScope[] = [];
+      let approxBytes = 256;
+
+      for (const scope of uniqueScopes) {
+        const seq = peerMap?.get(scope);
+        const addedBytes = (scope.length + 3) + (seq !== undefined ? scope.length + String(seq).length + 4 : 0);
+        if (chunkScopes.length >= countCap || (chunkScopes.length > 0 && approxBytes + addedBytes > frameBudget)) {
+          rawChunks.push({ cursors: chunkCursors, scopes: chunkScopes });
+          chunkCursors = {};
+          chunkScopes = [];
+          approxBytes = 256;
+        }
+        chunkScopes.push(scope);
+        if (seq !== undefined) chunkCursors[scope] = seq;
+        approxBytes += addedBytes;
+      }
+      if (chunkScopes.length > 0) rawChunks.push({ cursors: chunkCursors, scopes: chunkScopes });
+    } else {
+      const entries = Object.entries(this.getPeerCursors(peerDeviceId));
+      if (entries.length === 0) {
+        const single = this.createHello(peerDeviceId, options);
+        return single.ok ? ok([single.value]) : single;
+      }
+      let chunkCursors: Record<string, number> = {};
+      let chunkCount = 0;
+      let approxBytes = 256;
+
+      for (const [scope, seq] of entries) {
+        const addedBytes = scope.length + String(seq).length + 4;
+        if (chunkCount >= countCap || (chunkCount > 0 && approxBytes + addedBytes > frameBudget)) {
+          rawChunks.push({ cursors: chunkCursors });
+          chunkCursors = {};
+          chunkCount = 0;
+          approxBytes = 256;
+        }
+        chunkCursors[scope] = seq;
+        chunkCount++;
+        approxBytes += addedBytes;
+      }
+      if (chunkCount > 0) rawChunks.push({ cursors: chunkCursors });
+    }
+
+    const out: CompanionHelloMessage[] = [];
+    for (let i = 0; i < rawChunks.length; i++) {
+      const built = this.createHello(peerDeviceId, {
+        cursors: rawChunks[i].cursors,
+        ...(rawChunks[i].scopes ? { scopes: rawChunks[i].scopes } : {}),
+        ...(i > 0 ? { appendCursors: true } : {}),
+        ...(i < rawChunks.length - 1 ? { moreCursors: true } : {}),
+        ...(options.maxBatchBytes !== undefined ? { maxBatchBytes: options.maxBatchBytes } : {}),
+        ...(options.maxBatchItems !== undefined ? { maxBatchItems: options.maxBatchItems } : {}),
+      });
+      if (!built.ok) return built;
+      out.push(built.value);
+    }
+    return ok(out);
   }
 
   /** Builds a bounded push `sync.delta` batch past `peerDeviceId`'s acknowledged cursors, or `null` if nothing is pending. */
@@ -1599,6 +1723,14 @@ export class CompanionSyncEngine {
     const knownCursors = this.getAckedCursors(peerDeviceId);
     const batch = this.buildNextBatch(knownCursors, scopes, maxBatchBytes, maxBatchItems);
     if (batch.items.length === 0) return ok(null);
+    const active = this.peerCatchUp.get(peerDeviceId);
+    if (active) {
+      active.scopes = active.scopes && scopes ? [...new Set([...active.scopes, ...scopes])] : null;
+      for (const [scope, seq] of Object.entries(knownCursors)) {
+        if (seq > (active.cursors[scope] ?? 0)) active.cursors[scope] = seq;
+      }
+      return ok(batch);
+    }
     this.peerCatchUp.set(peerDeviceId, {
       scopes,
       maxBatchBytes,
@@ -1804,10 +1936,51 @@ export class CompanionSyncEngine {
         const prev = ackMap.get(scope as CompanionScope) ?? 0;
         if (clamped > prev) ackMap.set(scope as CompanionScope, clamped);
       }
+
+      let staged = message.appendCursors ? this.pendingHello.get(peerDeviceId) : undefined;
+      if (!message.appendCursors) {
+        this.pendingHello.delete(peerDeviceId);
+      }
+      if (message.moreCursors || staged) {
+        if (!staged) {
+          staged = {
+            cursors: {},
+            cursorCount: 0,
+            scopes: message.scopes ? new Set<CompanionScope>() : null,
+          };
+          this.pendingHello.set(peerDeviceId, staged);
+        } else if (!message.scopes) {
+          staged.scopes = null;
+        }
+        for (const [scope, seq] of Object.entries(message.cursors)) {
+          if (staged.cursors[scope] === undefined) {
+            if (staged.cursorCount >= COMPANION_SYNC_LIMITS.maxTrackedScopesPerPeer) {
+              this.pendingHello.delete(peerDeviceId);
+              return err("frameTooLarge", "Too many total scopes across segmented sync.hello");
+            }
+            staged.cursorCount++;
+          }
+          if (seq > (staged.cursors[scope] ?? -1)) staged.cursors[scope] = seq;
+        }
+        if (staged.scopes && message.scopes) {
+          for (const s of message.scopes) {
+            if (!staged.scopes.has(s) && staged.scopes.size >= COMPANION_SYNC_LIMITS.maxTrackedScopesPerPeer) {
+              this.pendingHello.delete(peerDeviceId);
+              return err("frameTooLarge", "Too many total scopes across segmented sync.hello");
+            }
+            staged.scopes.add(s);
+          }
+        }
+        if (message.moreCursors) {
+          return ok([{ type: "sync.ack", batchId: COMPANION_HELLO_MORE_BATCH_ID, cursors: {} }]);
+        }
+      }
+
+      this.pendingHello.delete(peerDeviceId);
       const maxBatchBytes = Math.min(message.maxBatchBytes ?? this.defaultMaxBatchBytes, this.defaultMaxBatchBytes);
       const maxBatchItems = Math.min(message.maxBatchItems ?? this.defaultMaxBatchItems, this.defaultMaxBatchItems);
-      const scopes = message.scopes ?? null;
-      const knownCursors: Record<string, number> = { ...message.cursors };
+      const scopes = staged ? (staged.scopes ? [...staged.scopes] : null) : (message.scopes ?? null);
+      const knownCursors: Record<string, number> = staged ? staged.cursors : { ...message.cursors };
       const batch = this.buildNextBatch(knownCursors, scopes, maxBatchBytes, maxBatchItems);
       this.peerCatchUp.set(peerDeviceId, {
         scopes,
@@ -1842,6 +2015,8 @@ export class CompanionSyncEngine {
     }
 
     // sync.ack
+    if (message.batchId === COMPANION_HELLO_MORE_BATCH_ID) return ok([]);
+
     let ackMap = this.ackedByPeer.get(peerDeviceId);
     if (!ackMap) {
       ackMap = new Map();
@@ -1872,9 +2047,12 @@ export class CompanionSyncEngine {
 
 /**
  * Binds a `CompanionChannel` and a `CompanionSyncEngine` into an encrypted end-to-end peer session, turning local
- * catch-up requests and incoming wire frames into sealed `companion-frame` wire responses.
+ * catch-up requests and incoming wire frames into sealed `companion-frame` wire responses and automatically
+ * sequencing multi-segment `sync.hello` handshakes when known scopes exceed one encrypted frame.
  */
 export class CompanionSyncSession {
+  private pendingHellos: CompanionHelloMessage[] = [];
+
   constructor(
     readonly channel: CompanionChannel,
     readonly engine: CompanionSyncEngine,
@@ -1884,11 +2062,14 @@ export class CompanionSyncSession {
     }
   }
 
-  /** Initiates cursor catch-up from the remote peer by sealing a `sync.hello` frame. */
+  /** Initiates cursor catch-up from the remote peer by sealing the first (or only) bounded `sync.hello` frame. */
   startSync(options?: { scopes?: CompanionScope[]; maxBatchBytes?: number; maxBatchItems?: number }): CompanionResult<CompanionEncryptedFrame> {
-    const hello = this.engine.createHello(this.channel.peerDeviceId, options);
-    if (!hello.ok) return hello;
-    return this.channel.seal(hello.value);
+    const sequence = this.engine.createHelloSequence(this.channel.peerDeviceId, options);
+    if (!sequence.ok) return sequence;
+    const first = this.channel.seal(sequence.value[0]);
+    if (!first.ok) return first;
+    this.pendingHellos = sequence.value.slice(1);
+    return first;
   }
 
   /** Pushes an explicit bounded delta batch to the remote peer over the encrypted channel. */
@@ -1899,10 +2080,20 @@ export class CompanionSyncSession {
     return this.channel.seal(batch.value);
   }
 
-  /** Opens an incoming encrypted wire frame, runs `engine.handleMessage`, and seals any reply frames. */
+  /** Opens an incoming encrypted wire frame, advances any segmented `sync.hello`, runs `engine.handleMessage`, and seals replies. */
   receiveFrame(rawFrame: unknown): CompanionResult<CompanionEncryptedFrame[]> {
     const opened = this.channel.open(rawFrame);
     if (!opened.ok) return opened;
+    if (
+      opened.value.type === "sync.ack" &&
+      opened.value.batchId === COMPANION_HELLO_MORE_BATCH_ID &&
+      this.pendingHellos.length > 0
+    ) {
+      const nextHello = this.pendingHellos.shift()!;
+      const frame = this.channel.seal(nextHello);
+      if (!frame.ok) return frame;
+      return ok([frame.value]);
+    }
     const replies = this.engine.handleMessage(this.channel.peerDeviceId, opened.value);
     if (!replies.ok) return replies;
     const sealed: CompanionEncryptedFrame[] = [];

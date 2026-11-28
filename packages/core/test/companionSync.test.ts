@@ -1611,7 +1611,7 @@ describe("companion-sync/1 multi-device convergence, idempotency, compaction, an
     expect(freshClient.getItem("chat:a-heavy-1", "big")?.revision).toBe(1);
   });
 
-  it("enforces separate cursor caps on batch vs hello and filters hello cursors when options.scopes is provided", () => {
+  it("enforces separate cursor caps and frame byte budget on batch vs hello and slices filtered hellos", () => {
     const { desktop, companion, makeRoster } = createFixture();
     const roster = makeRoster();
     const client = new CompanionSyncEngine({ deviceKey: desktop.publicKey, role: "client", roster });
@@ -1620,7 +1620,7 @@ describe("companion-sync/1 multi-device convergence, idempotency, compaction, an
     const cursors513: Record<string, number> = {};
     for (let i = 0; i < 513; i++) cursors513[`chat:c-${i}`] = 1;
 
-    // 513 cursors is refused on sync.delta and sync.ack (> maxCursorsPerBatch = 512), while allowed on sync.hello (<= 4096).
+    // 513 cursors is refused on sync.delta and sync.ack (> maxCursorsPerBatch = 512), while allowed on sync.hello (<= 1024).
     expect(validateCompanionSyncMessage({ type: "sync.ack", batchId: "b-1", cursors: cursors513 }).ok).toBe(false);
     expect(
       validateCompanionSyncMessage({ type: "sync.delta", batchId: "b-1", items: [], cursors: cursors513, hasMore: false }).ok,
@@ -1635,40 +1635,298 @@ describe("companion-sync/1 multi-device convergence, idempotency, compaction, an
       }).ok,
     ).toBe(true);
 
-    const cursors4097: Record<string, number> = {};
-    for (let i = 0; i < 4_097; i++) cursors4097[`chat:c-${i}`] = 1;
+    const cursors1025: Record<string, number> = {};
+    for (let i = 0; i < 1_025; i++) cursors1025[`chat:c-${i}`] = 1;
     expect(
       validateCompanionSyncMessage({
         type: "sync.hello",
         version: 1,
         deviceId: client.deviceId,
         role: "client",
-        cursors: cursors4097,
+        cursors: cursors1025,
       }).ok,
     ).toBe(false);
 
-    // Seed >4,096 peer cursors via partial acks/deltas and verify filtered `createHello(..., { scopes })` slices cleanly.
-    for (let chunk = 0; chunk < 9; chunk++) {
+    // At 1,024 64-character link IDs, cursors alone fit in one frame, whereas duplicating 1,024 64-char scopes + cursors
+    // (~148 KB > maxFrameBytes = 131,072) is rejected by `createHello` with `frameTooLarge`.
+    const scopes1024Long: `chat:${string}`[] = [];
+    for (let chunk = 0; chunk < 4; chunk++) {
       const partial: Record<string, number> = {};
-      for (let i = 0; i < 500; i++) partial[`chat:many-${chunk * 500 + i}`] = 3;
-      const res = client.handleMessage(peerId, {
-        type: "sync.delta",
-        batchId: `b-${chunk}`,
-        items: [],
-        cursors: partial,
-        hasMore: false,
-      });
-      expect(res.ok).toBe(true);
+      for (let i = 0; i < 256; i++) {
+        const idx = chunk * 256 + i;
+        const id64 = `${String(idx).padStart(8, "0")}${"a".repeat(56)}`;
+        const sc = `chat:${id64}` as const;
+        scopes1024Long.push(sc);
+        partial[sc] = 12_345;
+      }
+      expect(
+        client.handleMessage(peerId, { type: "sync.delta", batchId: `seed-${chunk}`, items: [], cursors: partial, hasMore: false }).ok,
+      ).toBe(true);
     }
-    expect(Object.keys(client.getPeerCursors(peerId))).toHaveLength(4_500);
+    expect(client.createHello(peerId).ok).toBe(true);
+    expect(client.createHello(peerId, { scopes: scopes1024Long })).toEqual({
+      ok: false,
+      error: "frameTooLarge",
+      detail: "Serialized sync.hello exceeds maxFrameBytes",
+    });
+
+    // Seed >1,024 cursors total and verify single `createHello` refuses without `scopes` while filtered slice succeeds.
+    expect(
+      client.handleMessage(peerId, {
+        type: "sync.delta",
+        batchId: "seed-extra",
+        items: [],
+        cursors: { "chat:extra-1025": 3 },
+        hasMore: false,
+      }).ok,
+    ).toBe(true);
     expect(client.createHello(peerId).ok).toBe(false);
 
-    const slice = ["chat:many-0", "chat:many-4499", "chat:brand-new"] as const;
+    const slice = [scopes1024Long[0], "chat:extra-1025", "chat:brand-new"] as const;
     const slicedHello = client.createHello(peerId, { scopes: [...slice] });
     expect(slicedHello.ok).toBe(true);
     if (slicedHello.ok) {
-      expect(slicedHello.value.cursors).toEqual({ "chat:many-0": 3, "chat:many-4499": 3 });
+      expect(slicedHello.value.cursors).toEqual({ [scopes1024Long[0]]: 12_345, "chat:extra-1025": 3 });
       expect(slicedHello.value.scopes).toEqual([...slice]);
     }
+  });
+
+  it("reconnects CompanionSyncSession cleanly across 1,024 64-char scopes and 2,500 52-char and 64-char scopes without frameTooLarge", async () => {
+    const { desktop, companion, makeRoster } = createFixture();
+
+    for (const [label, count, idLen] of [
+      ["cap-1024-id64", 1_024, 64],
+      ["seg-2500-id52", 2_500, 52],
+      ["seg-2500-id64", 2_500, 64],
+    ] as const) {
+      const roster = makeRoster();
+      const source = new CompanionSyncEngine({ deviceKey: companion.publicKey, role: "companion", roster });
+      const client = new CompanionSyncEngine({ deviceKey: desktop.publicKey, role: "client", roster });
+
+      const makeScope = (i: number): `chat:${string}` =>
+        `chat:${String(i).padStart(6, "0")}${"k".repeat(idLen - 6)}`;
+
+      const allScopes: `chat:${string}`[] = [];
+      for (let i = 0; i < count; i++) {
+        const scope = makeScope(i);
+        allScopes.push(scope);
+        source.appendDelta({
+          scope,
+          itemId: "m-1",
+          revision: 1,
+          kind: "chat.message",
+          timestamp: 1_000 + i,
+          payload: { i },
+        });
+      }
+
+      // Initial fresh sync over encrypted session.
+      {
+        const { initChannel, respChannel } = await openEncryptedPair({
+          initSeed: desktop.seed,
+          initRole: "client",
+          initRoster: roster,
+          respSeed: companion.seed,
+          respRole: "companion",
+          respRoster: roster,
+          transcriptHash: makeTranscript(`${label}-init`),
+        });
+        pumpSync(new CompanionSyncSession(initChannel, client), new CompanionSyncSession(respChannel, source));
+      }
+      expect(Object.keys(client.getPeerCursors(source.deviceId))).toHaveLength(count);
+
+      // Offline updates on an existing scope AND a brand-new scope unknown to the reconnecting client.
+      const editedScope = makeScope(17);
+      const brandNewScope = makeScope(count);
+      source.appendDelta({
+        scope: editedScope,
+        itemId: "m-1",
+        revision: 2,
+        kind: "chat.edit",
+        timestamp: 90_000,
+        payload: { i: 17, edited: true },
+      });
+      source.appendDelta({
+        scope: brandNewScope,
+        itemId: "m-1",
+        revision: 1,
+        kind: "chat.message",
+        timestamp: 90_001,
+        payload: { i: count, fresh: true },
+      });
+
+      // Reconnect #1 (unfiltered bidirectional pumpSync across 1,024 / 2,500 long-ID scopes): zero frameTooLarge!
+      {
+        const { initChannel, respChannel } = await openEncryptedPair({
+          initSeed: desktop.seed,
+          initRole: "client",
+          initRoster: roster,
+          respSeed: companion.seed,
+          respRole: "companion",
+          respRoster: roster,
+          transcriptHash: makeTranscript(`${label}-reconn-unfiltered`),
+        });
+        pumpSync(new CompanionSyncSession(initChannel, client), new CompanionSyncSession(respChannel, source));
+      }
+      expect(client.getItem(editedScope, "m-1")?.payload).toEqual({ i: 17, edited: true });
+      expect(client.getItem(brandNewScope, "m-1")?.payload).toEqual({ i: count, fresh: true });
+      expect(Object.keys(client.getPeerCursors(source.deviceId))).toHaveLength(count + 1);
+
+      // Reconnect #2 (explicit `scopes` filter carrying all 1,024 / 2,500 long-ID scopes twice in JSON): also segments cleanly!
+      source.appendDelta({
+        scope: makeScope(count - 1),
+        itemId: "m-2",
+        revision: 1,
+        kind: "chat.message",
+        timestamp: 90_002,
+        payload: { tail: true },
+      });
+      {
+        const { initChannel, respChannel } = await openEncryptedPair({
+          initSeed: desktop.seed,
+          initRole: "client",
+          initRoster: roster,
+          respSeed: companion.seed,
+          respRole: "companion",
+          respRoster: roster,
+          transcriptHash: makeTranscript(`${label}-reconn-filtered`),
+        });
+        const clientSession = new CompanionSyncSession(initChannel, client);
+        const sourceSession = new CompanionSyncSession(respChannel, source);
+        const start = clientSession.startSync({ scopes: allScopes });
+        expect(start.ok).toBe(true);
+        if (!start.ok) return;
+        const queue: { to: "c" | "s"; frame: CompanionEncryptedFrame }[] = [{ to: "s", frame: start.value }];
+        while (queue.length > 0) {
+          const step = queue.shift()!;
+          const target = step.to === "c" ? clientSession : sourceSession;
+          const nextTo = step.to === "c" ? "s" : "c";
+          const res = target.receiveFrame(step.frame);
+          expect(res.ok).toBe(true);
+          if (!res.ok) return;
+          for (const f of res.value) queue.push({ to: nextTo, frame: f });
+        }
+      }
+      expect(client.getItem(makeScope(count - 1), "m-2")?.payload).toEqual({ tail: true });
+    }
+  });
+
+  it("preserves an active 600-scope full catch-up when a scope-filtered createPushBatch / pushUpdates fires mid-stream", async () => {
+    const { desktop, companion, makeRoster } = createFixture();
+    const roster = makeRoster();
+    const source = new CompanionSyncEngine({ deviceKey: companion.publicKey, role: "companion", roster });
+    const client = new CompanionSyncEngine({ deviceKey: desktop.publicKey, role: "client", roster });
+
+    for (let s = 0; s < 600; s++) {
+      source.appendDelta({
+        scope: `chat:s${String(s).padStart(4, "0")}` as const,
+        itemId: "m-1",
+        revision: 1,
+        kind: "chat.message",
+        timestamp: 1_000 + s,
+        payload: { s },
+      });
+    }
+
+    const { initChannel, respChannel } = await openEncryptedPair({
+      initSeed: desktop.seed,
+      initRole: "client",
+      initRoster: roster,
+      respSeed: companion.seed,
+      respRole: "companion",
+      respRoster: roster,
+      transcriptHash: makeTranscript("mid-catchup-push"),
+    });
+    const clientSession = new CompanionSyncSession(initChannel, client);
+    const sourceSession = new CompanionSyncSession(respChannel, source);
+
+    const helloFrame = clientSession.startSync();
+    expect(helloFrame.ok).toBe(true);
+    if (!helloFrame.ok) return;
+
+    // First delta (128 scopes) -> client acks -> source receives first ack (producing delta 2 in flight).
+    const firstDeltas = sourceSession.receiveFrame(helloFrame.value);
+    expect(firstDeltas.ok && firstDeltas.value.length === 1).toBe(true);
+    if (!firstDeltas.ok) return;
+
+    const firstAcks = clientSession.receiveFrame(firstDeltas.value[0]);
+    expect(firstAcks.ok && firstAcks.value.length === 1).toBe(true);
+    if (!firstAcks.ok) return;
+
+    const secondDeltas = sourceSession.receiveFrame(firstAcks.value[0]);
+    expect(secondDeltas.ok && secondDeltas.value.length === 1).toBe(true);
+    if (!secondDeltas.ok) return;
+
+    // Right after the first 128 scopes are acked, a new message lands in chat:s0000 and source pushes ONLY chat:s0000.
+    source.appendDelta({
+      scope: "chat:s0000",
+      itemId: "m-2",
+      revision: 1,
+      kind: "chat.message",
+      timestamp: 9_999,
+      payload: { livePush: true },
+    });
+    const pushedFrame = sourceSession.pushUpdates({ scopes: ["chat:s0000"] });
+    expect(pushedFrame.ok && pushedFrame.value !== null).toBe(true);
+    if (!pushedFrame.ok || !pushedFrame.value) return;
+
+    // Drain both the in-flight catch-up frame and the filtered push frame without issuing another hello.
+    const queue: { to: "c" | "s"; frame: CompanionEncryptedFrame }[] = [
+      { to: "c", frame: secondDeltas.value[0] },
+      { to: "c", frame: pushedFrame.value },
+    ];
+    while (queue.length > 0) {
+      const step = queue.shift()!;
+      const target = step.to === "c" ? clientSession : sourceSession;
+      const nextTo = step.to === "c" ? "s" : "c";
+      const res = target.receiveFrame(step.frame);
+      expect(res.ok).toBe(true);
+      if (!res.ok) return;
+      for (const f of res.value) queue.push({ to: nextTo, frame: f });
+    }
+
+    expect(Object.keys(client.getAllSnapshots())).toHaveLength(600);
+    expect(client.getItem("chat:s0000", "m-2")?.payload).toEqual({ livePush: true });
+    expect(client.getItem("chat:s0599", "m-1")?.payload).toEqual({ s: 599 });
+  });
+
+  it("splits 600 pure cursor-only compacted scopes into 512 + 88 cursor batches via maxCursorsPerBatch", () => {
+    const { desktop, phone, companion, makeRoster } = createFixture();
+    const roster = makeRoster();
+    const source = new CompanionSyncEngine({ deviceKey: companion.publicKey, role: "companion", roster });
+    const ackPeer = new CompanionSyncEngine({ deviceKey: phone.publicKey, role: "client", roster });
+    const freshClient = new CompanionSyncEngine({ deviceKey: desktop.publicKey, role: "client", roster });
+
+    // 600 compacted scopes with ZERO live records (~33 KB total, well below maxBatchBytes = 65,536 and 0 items < 128),
+    // so ONLY `maxCursorsPerBatch = 512` prevents emitting a single 600-cursor delta.
+    for (let s = 0; s < 600; s++) {
+      const scope = `chat:only-cursor-${String(s).padStart(4, "0")}` as const;
+      source.appendDelta({ scope, itemId: "m", revision: 1, kind: "chat.message", timestamp: 10, payload: {} });
+      source.appendDelta({ scope, itemId: "m", revision: 2, kind: "chat.delete", timestamp: 11, deleted: true, payload: {} });
+      source.handleMessage(ackPeer.deviceId, { type: "sync.ack", batchId: `a-${s}`, cursors: { [scope]: 2 } });
+      expect(source.compactScope(scope, [ackPeer.deviceId])).toBe(1);
+    }
+
+    const hello = freshClient.createHello(source.deviceId);
+    expect(hello.ok).toBe(true);
+    if (!hello.ok) return;
+
+    const cursorBatchSizes: number[] = [];
+    let replies = source.handleMessage(freshClient.deviceId, hello.value);
+    expect(replies.ok).toBe(true);
+    while (replies.ok && replies.value.length > 0) {
+      const delta = replies.value[0];
+      expect(delta.type).toBe("sync.delta");
+      if (delta.type !== "sync.delta") break;
+      expect(delta.items).toHaveLength(0);
+      cursorBatchSizes.push(Object.keys(delta.cursors).length);
+      const ack = freshClient.handleMessage(source.deviceId, delta);
+      expect(ack.ok).toBe(true);
+      if (!ack.ok || ack.value.length === 0) break;
+      replies = source.handleMessage(freshClient.deviceId, ack.value[0]);
+    }
+
+    expect(cursorBatchSizes).toEqual([512, 88]);
+    expect(Object.keys(freshClient.getPeerCursors(source.deviceId))).toHaveLength(600);
   });
 });
