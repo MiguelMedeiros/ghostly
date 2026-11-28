@@ -312,7 +312,7 @@ mod macos {
 mod linux {
     use javascriptcore::ValueExt;
     use webkit2gtk::glib::gobject_ffi;
-    use webkit2gtk::glib::prelude::{ObjectExt, ObjectType};
+    use webkit2gtk::glib::prelude::ObjectExt;
     use webkit2gtk::glib::translate::{IntoGlib, ToGlibPtr};
     use webkit2gtk::{UserContentManager, UserContentManagerExt, WebViewExt};
 
