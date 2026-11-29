@@ -766,11 +766,15 @@ export class IdentityProofs {
     // record kept from an earlier withdraw already reads withdrawn, and that check's own frame read it so on arrival.
     const checking = () => frame.t === "idp-withdraw" && !!this.host.ledger(linkId)?.challenges.some(c => c.id === id && !c.withdrawn);
     const before = withdrawn() && !checking();
-    // The contact's hello changes nothing stored, only what this chat's view says the contact verifies.
+    // The contact's hello changes nothing stored, only what this chat's view says the contact verifies: that view alone is
+    // built again. An emit has the DID and the public profiles look over every chat's proofs (~2 ms at 2,000 chats), and
+    // each contact says hello on each connection.
     const said = frame.t === "idp-hello" ? String(x.contactProviders) : undefined;
     const handled = x.receive(frame).then(() => {
       if (id && !before && withdrawn()) this.afterWithdrawal(linkId, id);
-      if (said !== undefined && String(x.contactProviders) !== said) this.host.emit(linkId);
+      if (said !== undefined && String(x.contactProviders) !== said) {
+        if (this.host.redraw) this.host.redraw(linkId); else this.host.emit(linkId);
+      }
     });
     // A presentation's check waits on a host the contact chose (up to 30 s): it is not waited for here, so the
     // contact's texts, pings and other frames go on meanwhile. Its outcome is written and sent when it ends.
