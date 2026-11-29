@@ -2470,7 +2470,9 @@ export class CompanionPeerManager {
       if (prev !== shape || wasDropped) {
         const cur = !wasDropped ? this.engine?.getItem("contacts", itemId) : undefined;
         const holdForRemoteContact = Boolean(!prev && !wasDropped && cur && !cur.deleted && cur.authorDevice !== ownId);
-        if (!holdForRemoteContact) {
+        if (holdForRemoteContact) {
+          this.contactShapes.set(link.id, shape);
+        } else {
           const wasVerified = prev?.endsWith("|1") ?? false;
           this.contactShapes.set(link.id, shape);
           const identical =

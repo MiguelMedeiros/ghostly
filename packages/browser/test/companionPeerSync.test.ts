@@ -1701,4 +1701,114 @@ describe("GhostlyNode <-> Headless CLI Companion E2E catch-up, convergence, and 
     expect(storedGroupGm1?.text).toBe("group edited while sync was off");
     expect(storedGroupGm1?.edit?.seq).toBe(1);
   });
+
+  it("after a restart, a local rename of a contact whose record came from the companion is still captured", async () => {
+    const pkarr = new MemoryPkarr({ publishMs: 4, visibleAfterMs: 2, readMs: 4 });
+    const native = new NativeWorld();
+    native.latencyMs = 2;
+    native.dialMs = 5;
+    native.dialFailMs = 15;
+    native.hexIds = true;
+    const bob = createIdentity();
+    const carol = createIdentity();
+    const remoteChat = "probe-remote-1";
+    const ownChat = "probe-own-1";
+    for (const [id, who, label] of [
+      [remoteChat, bob, "Bob"],
+      [ownChat, carol, "Carol"],
+    ] as const) {
+      await db.putLink({
+        id,
+        profile: "paired-chat/1",
+        seedB64: createIdentity().seedB64,
+        peerPubKeyZ32: who.pubKeyZ32,
+        pairedPeerKey: who.pubKeyZ32,
+        encKeyB64: toBase64Url(randomBytes(32)),
+        createdAt: 1_000,
+        label,
+        hasChat: true,
+      });
+    }
+    const opts = {
+      automaticWallets: false,
+      singleDevice: true,
+      transport: pkarr.transport(),
+      pollIntervals: FAST_POLL,
+      nativeTransports: {
+        "iroh/1": async (seedB64: string) => native.endpoint("iroh/1", `probe-${seedB64.slice(0, 8)}`),
+      },
+    };
+    const events = {
+      onState: () => {},
+      onMessages: () => {},
+      onCallSignal: () => {},
+      onAttention: () => {},
+      onDeviceGate: () => {},
+    };
+    const node1 = new GhostlyNode(events, opts);
+    activeNodes.push(node1);
+    await node1.start();
+    const d = newDeviceSetSecret();
+    const piSigner = seedSigner(randomBytes(32));
+    const paired = await node1.pairCompanion({
+      peerKey: `companion:${toBase64Url(piSigner.publicKey)}:Pi`,
+      deviceSetSecret: toBase64Url(d),
+      showSecret: true,
+    });
+    const pi = startHeadlessCompanionPeer({
+      pkarr,
+      native,
+      name: "pi",
+      deviceSetSecret: d,
+      companionSigner: piSigner,
+      clientPublicKey: fromBase64Url(paired.deviceKey!),
+    });
+    activeSims.push(pi);
+    await vi.waitFor(
+      async () => expect((await node1.companionStatus()).companions.find((c) => c.deviceId === pi.deviceId)?.connected).toBe(true),
+      { timeout: 10_000, interval: 40 },
+    );
+    const rev = pi.engine.getItem("contacts", `contact:${remoteChat}`)?.revision ?? 1;
+    expect(
+      pi.engine.appendDelta({
+        scope: "contacts",
+        itemId: `contact:${remoteChat}`,
+        revision: rev + 1,
+        kind: "contact.upsert",
+        timestamp: Date.now(),
+        payload: { chat: remoteChat, peer: bob.pubKeyZ32, label: "Bob from Pi", verified: false },
+      }).ok,
+    ).toBe(true);
+    pi.pushToClient();
+    await vi.waitFor(() => expect(node1.getState().links.find((l) => l.id === remoteChat)?.label).toBe("Bob from Pi"), {
+      timeout: 5_000,
+      interval: 30,
+    });
+    await pi.stop();
+    await node1.shutdown();
+    activeNodes.length = 0;
+
+    const node2 = new GhostlyNode(events, opts);
+    activeNodes.push(node2);
+    await node2.start();
+    await node2.companionStatus();
+    await new Promise((r) => setTimeout(r, 300));
+    const appended: string[] = [];
+    const original = CompanionSyncEngine.prototype.appendDelta;
+    const spy = vi.spyOn(CompanionSyncEngine.prototype, "appendDelta").mockImplementation(function (
+      this: CompanionSyncEngine,
+      ...args
+    ) {
+      const [delta] = args as [{ scope: string; itemId: string; payload: { label?: unknown } }];
+      if (delta.scope === "contacts") appended.push(`${delta.itemId}=${String(delta.payload.label)}`);
+      return original.apply(this, args as never);
+    });
+    node2.renameLink({ linkId: ownChat, label: "Carol renamed" });
+    await new Promise((r) => setTimeout(r, 600));
+    node2.renameLink({ linkId: remoteChat, label: "Bob renamed here" });
+    await new Promise((r) => setTimeout(r, 600));
+    spy.mockRestore();
+    expect(appended.some((a) => a.startsWith(`contact:${ownChat}=`))).toBe(true);
+    expect(appended.some((a) => a.startsWith(`contact:${remoteChat}=`))).toBe(true);
+  });
 });
