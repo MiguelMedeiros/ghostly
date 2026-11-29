@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { createIdentity, identityFromSeedB64, setAsyncVerifyFastPath } from "../src/identity";
 import { toZ32 } from "../src";
-import { CommunitySession, type CommunityState } from "../src/groupCommunity";
+import { CommunitySession, verifyCommunityChain, verifyCommunityChainPaced, type CommunityState } from "../src/groupCommunity";
 
 /*
  * Someone joining by the link checks every commit of the group's membership history: one signature each, up to 2,048.
@@ -61,5 +61,28 @@ describe("joining a community by its link on a page", () => {
       const joined = await CommunitySession.joinPaced({ g: admin.id, host: admin.entryKey }, p, w, seedB64);
       expect(joined).toEqual({ error: "Membership commit signature is invalid" });
     }
+  });
+
+  it("refuses a bad signature in a slice before the last, in a history checked over many slices", { timeout: 60_000 }, async () => {
+    const { admin } = await history(300);
+    setAsyncVerifyFastPath(subtle);
+    const chain = clone(admin.state.chain);
+    expect(chain.length).toBe(602);
+    const sig = chain[0].sig;
+    chain[0].sig = sig[0] + (sig[1] === "A" ? "B" : "A") + sig.slice(2);
+    // 602 commits take several 5 ms slices: the first one's answers are read at its pause, not at the end.
+    expect(await verifyCommunityChainPaced(chain, admin.id)).toEqual({ error: "Membership commit signature is invalid" });
+  });
+
+  it("says what the sync check says of a bad signature before a commit that breaks another rule", async () => {
+    const { admin } = await history(6);
+    setAsyncVerifyFastPath(subtle);
+    const chain = clone(admin.state.chain);
+    const sig = chain[1].sig;
+    chain[1].sig = sig[0] + (sig[1] === "A" ? "B" : "A") + sig.slice(2);
+    chain[chain.length - 1].m = "0".repeat(64);
+    const sync = verifyCommunityChain(clone(chain), admin.id);
+    expect(sync).toEqual({ error: "Membership commit signature is invalid" });
+    expect(await verifyCommunityChainPaced(clone(chain), admin.id)).toEqual(sync);
   });
 });
