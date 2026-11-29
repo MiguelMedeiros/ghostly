@@ -2645,22 +2645,15 @@ export class ChatOps {
     const now = Date.now();
     const newest = (await this.node.storage.getMessagePage(linkId, { limit: 1 })).messages[0];
     if (!newest || newest.timestamp <= now) return;
-    // Rows placed by `arrivalKey` in a burst (>1 row/ms) already carry `sentAt !== undefined` and are not pre-2026-10
-    // rows to settle (`settleAhead`). Walk only the `timestamp > now` suffix to check if any unplaced peer row exists.
-    let needsSettle = newest.sender === "peer" && newest.sentAt === undefined;
-    if (!needsSettle) {
-      let before: { timestamp: number; id?: string } | undefined = { timestamp: newest.timestamp, id: newest.id };
-      while (before) {
-        const page = await this.node.storage.getMessagePage(linkId, { limit: 64, before });
-        const ahead = page.messages.filter((m) => m.timestamp > now);
-        if (ahead.some((m) => m.sender === "peer" && m.sentAt === undefined)) { needsSettle = true; break; }
-        const oldest = page.messages[0];
-        if (!page.more || !oldest || oldest.timestamp <= now) break;
-        before = { timestamp: oldest.timestamp, id: oldest.id };
-      }
+    const tail: StoredMessage[] = [];
+    for (let before: { timestamp: number; id: string } | undefined; ;) {
+      const page = await this.node.storage.getMessagePage(linkId, { limit: CHAT_BOOT_WINDOW, before });
+      tail.unshift(...page.messages);
+      const oldest = page.messages[0];
+      if (!page.more || !oldest || oldest.timestamp <= now) break;
+      before = { timestamp: oldest.timestamp, id: oldest.id };
     }
-    if (!needsSettle) return;
-    for (const row of settleAhead(await this.node.storage.getMessages(linkId), now)) await this.node.storage.putMessage(row);
+    for (const row of settleAhead(tail, now)) await this.node.storage.putMessage(row);
   }
 
 

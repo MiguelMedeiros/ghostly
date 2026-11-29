@@ -882,12 +882,15 @@ export class DeviceOps {
     this.node.lateAt.delete(linkId);
     for (const clock of this.node.clockLeads.keys()) if (clock.startsWith(`${linkId} `)) this.node.clockLeads.delete(clock);
     this.node.placedAt.delete(linkId);
+    this.node.quoteSweeps.forget(linkId);
     this.node.chatOps.clearUnresolvedQuotes(linkId);
     this.node.quotesIndexed.delete(linkId);
     this.node.chatOps.quotesOverflowed.delete(linkId);
     this.node.reactionNotes.delete(linkId);
     this.node.reactionNotesBefore.delete(linkId);
     this.node.reactionNotesWhole.delete(linkId);
+    this.node.chatOps.chatSearch.forget(linkId);
+    this.node.appOps.appShelf?.forgetScope(linkId);
     this.node.events.onMessages(linkId, []);
     // Its mute goes too, as the page's does: joined again under the id, it is not muted. Not through
     // `setGroupWakeMuted`, which would hand the members of a group just left a new token. A mute asked for before
