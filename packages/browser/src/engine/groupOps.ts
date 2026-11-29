@@ -262,6 +262,7 @@ export class GroupOps {
     const moved = row ?? (this.groups.movedMarks(groupId, id) ? await this.node.storage.getMessage(chat, id) : undefined);
     await this.groups.removed(groupId, id);
     await this.node.storage.deleteMessage(chat, id);
+    this.node.chatOps.forgetCardPresses(chat, id);
     if (this.node.chatOps.deleteUnresolvedQuoteId(chat, id)) this.node.chatOps.persistUnresolvedQuotes(chat);
     // A payment line of mine (`<link>:me_<time>`, `storeNewMessage`): ecash not taken yet is offered back elsewhere.
     if (id.includes(":me_")) this.node.walletOps.awaitingSoon();
