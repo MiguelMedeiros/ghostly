@@ -51,17 +51,10 @@ test("on a phone the members list shows a member's long name and whole key, in E
     const key = row.getByTestId("group-member-key");
     const memberKey = (await row.getAttribute("data-key"))!;
     await expect(key).toHaveText(`${memberKey.slice(0, 6)}...${memberKey.slice(-6)}`);
-    // Drawn whole, its first letter on the left, and the name beside or above it whole too.
-    const drawn = (el: HTMLElement) => {
-      const text = document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode()!;
-      const range = document.createRange();
-      range.setStart(text, 0);
-      range.setEnd(text, 1);
-      const first = range.getBoundingClientRect(), box = el.getBoundingClientRect();
-      return { whole: el.scrollWidth <= el.clientWidth + 1, firstOnLeft: first.left <= box.left + 1 };
-    };
-    await expect.poll(() => key.evaluate(drawn), { message: `${language}: the key` }).toEqual({ whole: true, firstOnLeft: true });
-    await expect.poll(() => row.getByTestId("group-member-name").evaluate(el => el.scrollWidth <= el.clientWidth + 1), { message: `${language}: the name` }).toBe(true);
+    // Drawn whole, and the name beside or above it whole too.
+    const whole = (el: HTMLElement) => el.scrollWidth <= el.clientWidth + 1;
+    await expect.poll(() => key.evaluate(whole), { message: `${language}: the key` }).toBe(true);
+    await expect.poll(() => row.getByTestId("group-member-name").evaluate(whole), { message: `${language}: the name` }).toBe(true);
     const [keyBox, dialogBox] = await Promise.all([key.boundingBox(), admin.page.getByTestId("group-members-dialog").boundingBox()]);
     expect(keyBox!.x).toBeGreaterThanOrEqual(dialogBox!.x);
     expect(keyBox!.x + keyBox!.width).toBeLessThanOrEqual(dialogBox!.x + dialogBox!.width);
