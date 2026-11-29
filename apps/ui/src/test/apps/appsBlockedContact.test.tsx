@@ -90,6 +90,15 @@ describe("Apps in a blocked contact's chat", () => {
     expect(opened).not.toHaveBeenCalled();
   });
 
+  it("+ → Apps is described by why, so a screen reader opening it hears it before every Open it finds off", async () => {
+    const { user } = openChat(true);
+    await user.click(await screen.findByTestId("composer-more"));
+    await user.click(await screen.findByTestId("composer-apps"));
+    const dialog = await screen.findByTestId("chat-apps");
+    expect(dialog).toHaveFocus();
+    expect(dialog).toHaveAccessibleDescription(BLOCKED_LINE);
+  });
+
   it("blocked with an app that comes with Ghostly on its install screen: Allow and open opens nothing with them", async () => {
     const carried: AppPreview = { ...PREVIEW, ref: SNAKE.ref, digest: SNAKE.digest, from: SNAKE.url, carried: true, unknownPublisher: false,
       manifest: { ...PREVIEW.manifest, name: "snake", title: "Snake", tagline: "Eat, grow." } };
