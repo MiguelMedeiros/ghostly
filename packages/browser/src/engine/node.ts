@@ -446,7 +446,22 @@ export class GhostlyNode implements EngineImplementation {
     if (params.network) { for (const off of this.transportOps.edgeRtcOff.values()) off.held = false; this.transportOps.edgeRtcRetried.clear(); }
     // A group link whose native listener failed to start on the old network tries again at the next tick, its wait anew.
     if (params.network) for (const failed of this.nativeFailed.values()) { failed.at = 0; failed.wait = 0; }
-    for (const live of this.links.values()) live.link?.wake({ network: params.network });
+    for (const id of this.onScreen) {
+      if (id.startsWith("group:") && this.networkOn) this.transportOps.groupOnScreen(id.slice("group:".length));
+    }
+    for (const [linkId, live] of this.links) {
+      if (params.network && live.discoveryError && !live.link?.isDataLinkOpen) { live.discoveryError = undefined; this.chatChanged(linkId); }
+      const reconnect = this.networkOn && this.onScreen.has(linkId) && !live.stored.group && !!live.stored.pairedPeerKey
+        && live.stored.deliveryMode !== "dht" && !this.deviceOps.blockedChat(live.stored);
+      if (reconnect) {
+        this.resumeTurns.now(linkId);
+        void this.ensureNativeEndpoints(linkId);
+      }
+      const wakeParams = params.network !== undefined || reconnect
+        ? { ...(params.network !== undefined && { network: params.network }), ...(reconnect && { reconnect: true }) }
+        : undefined;
+      live.link?.wake(wakeParams);
+    }
     this.hold.wake();
     if (this.options.enableAppCompanion !== false) this.deviceOps.companion.wake(Boolean(params.network));
     // An Ark, Bark or Spark wallet whose server stopped answering reads (or connects) now, not at the end of its wait;
