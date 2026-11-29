@@ -227,6 +227,7 @@
     "search": "Buscar chats",
     "select": "Seleccionar",
     "selected": "{{count}} seleccionados",
+    "selected_one": "{{count}} seleccionado",
     "send": "Enviar",
     "sentTo": "Enviado a {{names}}",
     "title": "Reenviar a…"

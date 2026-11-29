@@ -228,6 +228,7 @@
     "search": "Cerca chat",
     "select": "Seleziona",
     "selected": "{{count}} selezionati",
+    "selected_one": "{{count}} selezionato",
     "send": "Invia",
     "sentTo": "Inviato a {{names}}",
     "title": "Inoltra a…"

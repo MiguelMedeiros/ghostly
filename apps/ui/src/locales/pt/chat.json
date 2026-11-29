@@ -227,6 +227,7 @@
     "search": "Buscar conversas",
     "select": "Selecionar",
     "selected": "{{count}} selecionadas",
+    "selected_one": "{{count}} selecionada",
     "send": "Enviar",
     "sentTo": "Enviado para {{names}}",
     "title": "Encaminhar para…"

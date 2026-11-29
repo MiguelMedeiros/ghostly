@@ -228,6 +228,7 @@
     "search": "Rechercher des discussions",
     "select": "Sélectionner",
     "selected": "{{count}} sélectionnés",
+    "selected_one": "{{count}} sélectionné",
     "send": "Envoyer",
     "sentTo": "Envoyé à {{names}}",
     "title": "Transférer à…"
