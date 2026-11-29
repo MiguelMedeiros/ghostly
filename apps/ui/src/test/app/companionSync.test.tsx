@@ -487,4 +487,20 @@ describe("Profile Companion Sync lazy UI", () => {
     expect(peerRow).toHaveTextContent("Home Pi");
     expect(document.documentElement).toHaveAttribute("dir", "rtl");
   });
+
+  it.each([
+    ["ja", "⁨Cloud Box⁩、⁨Home Pi⁩"],
+    ["ar", "⁨Cloud Box⁩ و⁨Home Pi⁩"],
+  ] as const)("lists the devices to pair again the way %s lists, each name isolated", async (language, names) => {
+    await loadLocale(language);
+    fakeEngine.on("deviceSet", () => ({ state: "single", devices: [] }));
+    fakeEngine.on("deviceHandoffView", () => null);
+    fakeEngine.on("companionStatus", () => makeStatus({ rePairNeeded: ["Cloud Box", "Home Pi"] }));
+    fakeEngine.update({ companion: { enabled: true, connectedPeers: 1, totalPeers: 1, pendingDeltas: 0 } });
+
+    renderApp(<Profile />, { language });
+    const notice = await screen.findByTestId("companion-repair-notice");
+    expect(notice.textContent).toContain(names);
+    expect(notice.textContent).not.toContain("Cloud Box, Home Pi");
+  });
 });
