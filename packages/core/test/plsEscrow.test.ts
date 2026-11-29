@@ -19,16 +19,23 @@ import {
   buildSignedEscrowPsbtMetadata,
   checkEscrowAddressReuse,
   checkStatusCard,
+  computeEscrowCancelDigest,
+  computeEscrowDisputeDigest,
+  computeEscrowPayoutBindDigest,
+  computeEscrowSettledDigest,
   computePlsMarketListingDigest,
   computeTapscriptSighash,
   createEscrowMachineState,
   decodeEscrowPsbt,
+  decodeWitness,
   derivePlsEscrowTaproot,
   encodeEscrowFrame,
   encodeEscrowPsbt,
+  escrowPayoutBindDigest,
   escrowXonlyPubkeyFromSecret,
   formatPlsContractFile,
   formatPlsMarketBlock,
+  isUnpinnedEscrowPeer,
   normalizeEscrowXonlyPubkey,
   parseEscrowFrame,
   parsePlsMarketBlock,
@@ -37,7 +44,11 @@ import {
   readStatusCard,
   reduceEscrowState,
   reducePlsMarketListings,
+  signEscrowCancel,
+  signEscrowDispute,
+  signEscrowPayoutBind,
   signEscrowRoleBind,
+  signEscrowSettled,
   signEscrowTapscriptSpend,
   signPlsContractDigest,
   signPlsMarketListing,
@@ -46,8 +57,12 @@ import {
   validateEscrowPayoutAddress,
   validateEscrowSpendPlan,
   verifyEscrowAddress,
+  verifyEscrowCancel,
   verifyEscrowCosign,
+  verifyEscrowDispute,
+  verifyEscrowPayoutBind,
   verifyEscrowRoleBind,
+  verifyEscrowSettled,
   verifyPlsContractSignature,
   verifyPlsMarketListing,
   type EscrowCard,
@@ -99,7 +114,7 @@ const BUYER_PAYOUT = bech32m.encode("tb", [1, ...bech32m.toWords(fromHex(PK_BUYE
 const SELLER_PAYOUT = GOLDEN_SPEND.destAddress;
 const OUTSIDER_PAYOUT = bech32m.encode("tb", [1, ...bech32m.toWords(fromHex(escrowXonlyPubkeyFromSecret(SK_OUTSIDER)))]);
 
-const NOW = 1_796_040_000_000;
+const NOW = 1_795_900_000_000;
 
 describe("WISP 208 capabilities and constants", () => {
   it("registers pls-escrow/1 in paired session capabilities and enforces Mainnet off", () => {
@@ -183,9 +198,10 @@ describe("pls-bitcoin-lib 0.4.1 byte-for-byte Taproot golden vectors", () => {
       expect(tree.address).toBe(c.expected);
     }
 
-    // `web_compat.rs` Mainnet vector works ONLY under the explicit test-only flag and fails closed without it.
-    const mainnetVec = derivePlsEscrowTaproot(
-      {
+    // Mainnet is unconditionally refused with no public option bypass, while the network-independent tweaked
+    // output key matches the `web_compat.rs` 2-of-2 arbitrator vector byte-for-byte.
+    expect(() =>
+      derivePlsEscrowTaproot({
         buyerXonly: BUYER_VEC,
         sellerXonly: SELLER_VEC,
         arbitrators: [ARB1_VEC, ARB2_VEC],
@@ -193,10 +209,20 @@ describe("pls-bitcoin-lib 0.4.1 byte-for-byte Taproot golden vectors", () => {
         termsHash: TERMS_HASH,
         amountSats: 50_000,
         network: "bitcoin",
-      },
-      { __unsafeAllowMainnetForTests: true },
+      }),
+    ).toThrow(/mainnet_disabled|Mainnet escrow is disabled/);
+    const q2Testnet = derivePlsEscrowTaproot({
+      buyerXonly: BUYER_VEC,
+      sellerXonly: SELLER_VEC,
+      arbitrators: [ARB1_VEC, ARB2_VEC],
+      quorum: 2,
+      termsHash: TERMS_HASH,
+      amountSats: 50_000,
+      network: "testnet",
+    });
+    expect(bech32m.encode("bc", [1, ...bech32m.toWords(q2Testnet.outputPubkey)])).toBe(
+      "bc1p0nhum0qksu4ryzq7z03vgvf3hth0j4r8yhtgpcmma8ms704f97wqavynqy",
     );
-    expect(mainnetVec.address).toBe("bc1p0nhum0qksu4ryzq7z03vgvf3hth0j4r8yhtgpcmma8ms704f97wqavynqy");
   });
 
   it("verifies the exact BIP-342 finalized witness and control block produced by pls-bitcoin-lib", () => {
@@ -1398,7 +1424,10 @@ describe("WISP 208 signed pls-market/1 arbitrator and offer marketplace codec", 
     expect(arbListing.kind).toBe(PLS_MARKET_KIND);
     expect(arbListing.authorXonly).toBe(PK_ARB);
     expect(arbListing.sig).toMatch(/^[0-9a-f]{128}$/);
-    expect(verifyPlsMarketListing(arbListing)).toBe(true);
+    // Unbound ghostlyPeer is rejected by default unless senderPeer matches or allowUnboundSender is explicitly set.
+    expect(verifyPlsMarketListing(arbListing)).toBe(false);
+    expect(verifyPlsMarketListing(arbListing, { senderPeer: arbZ32Peer })).toBe(true);
+    expect(verifyPlsMarketListing(arbListing, { allowUnboundSender: true })).toBe(true);
 
     // Digest changes whenever title, summary, description, priceSats, status, or ghostlyPeer changes
     const d1 = computePlsMarketListingDigest(arbListing);
@@ -1406,21 +1435,22 @@ describe("WISP 208 signed pls-market/1 arbitrator and offer marketplace codec", 
     expect(d1).not.toEqual(d2);
 
     // Tampering with any signed field invalidates BIP-340 verification
-    expect(verifyPlsMarketListing({ ...arbListing, title: "Tampered Title" })).toBe(false);
-    expect(verifyPlsMarketListing({ ...arbListing, priceSats: 0 })).toBe(false);
-    expect(verifyPlsMarketListing({ ...arbListing, authorXonly: PK_BUYER })).toBe(false);
-    expect(verifyPlsMarketListing({ ...arbListing, ghostlyPeer: sellerZ32Peer })).toBe(false);
-    expect(verifyPlsMarketListing({ ...arbListing, ghostlyPeer: "not-a-valid-52-char-z32-key" })).toBe(false);
+    expect(verifyPlsMarketListing({ ...arbListing, title: "Tampered Title" }, { senderPeer: arbZ32Peer })).toBe(false);
+    expect(verifyPlsMarketListing({ ...arbListing, priceSats: 0 }, { senderPeer: arbZ32Peer })).toBe(false);
+    expect(verifyPlsMarketListing({ ...arbListing, authorXonly: PK_BUYER }, { senderPeer: arbZ32Peer })).toBe(false);
+    expect(verifyPlsMarketListing({ ...arbListing, ghostlyPeer: sellerZ32Peer }, { senderPeer: sellerZ32Peer })).toBe(false);
+    expect(verifyPlsMarketListing({ ...arbListing, ghostlyPeer: "not-a-valid-52-char-z32-key" }, { allowUnboundSender: true })).toBe(false);
 
     // Fenced ```pls-market block round-trip inside chat/group prose
     const fenced = formatPlsMarketBlock(arbListing);
     const chatMessage = `Available to arbitrate Signet escrows this week:\n\n${fenced}\n\nDM or mention to invite.`;
-    const parsed = parsePlsMarketBlock(chatMessage);
+    expect(parsePlsMarketBlock(chatMessage)).toMatchObject({ ok: false, code: "invalid_signature" });
+    const parsed = parsePlsMarketBlock(chatMessage, { senderPeer: arbZ32Peer });
     expect(parsed).toEqual({ ok: true, listing: arbListing });
 
     // Rejects tampered block, missing fence, unclosed fence (in linear O(n) time without ReDoS), or multiple fences
     const tamperedFence = fenced.replace("1500", "999999");
-    expect(parsePlsMarketBlock(tamperedFence)).toMatchObject({ ok: false, code: "invalid_signature" });
+    expect(parsePlsMarketBlock(tamperedFence, { senderPeer: arbZ32Peer })).toMatchObject({ ok: false, code: "invalid_signature" });
     expect(parsePlsMarketBlock("plain chat message with no listing")).toMatchObject({ ok: false, code: "invalid_frame" });
     expect(parsePlsMarketBlock(`\`\`\`pls-market\n${"\t".repeat(20_000)}`)).toMatchObject({ ok: false, code: "invalid_frame" });
     expect(parsePlsMarketBlock(`${fenced}\n${fenced}`)).toMatchObject({ ok: false, code: "invalid_frame" });
@@ -1519,10 +1549,10 @@ describe("WISP 208 signed pls-market/1 arbitrator and offer marketplace codec", 
     const forged = { ...v2Updated, priceSats: 1_000 };
 
     const reducedForward = reducePlsMarketListings([
-      formatPlsMarketBlock(v1),
-      forged,
+      { senderPeer: sellerZ32Peer, content: formatPlsMarketBlock(v1) },
+      { senderPeer: sellerZ32Peer, listing: forged },
       "```pls-market\n{not-json}\n```",
-      v2Updated,
+      { senderPeer: sellerZ32Peer, listing: v2Updated },
       otherAuthorSameId,
       ephemeralOpen,
       ephemeralClose,
@@ -1531,9 +1561,9 @@ describe("WISP 208 signed pls-market/1 arbitrator and offer marketplace codec", 
       ephemeralClose,
       ephemeralOpen,
       otherAuthorSameId,
-      v2Updated,
-      forged,
-      v1,
+      { senderPeer: sellerZ32Peer, listing: v2Updated },
+      { senderPeer: sellerZ32Peer, listing: forged },
+      { senderPeer: sellerZ32Peer, listing: v1 },
     ]);
 
     expect(reducedForward).toEqual([v2Updated, otherAuthorSameId]);
@@ -2943,7 +2973,9 @@ describe("Round 3 cryptographic and protocol review regressions (#9329)", () => 
       ok: false,
       code: "invalid_frame",
     });
-    expect(reducePlsMarketListings([futureListing, honestListing], { now: refNowSec })).toEqual([honestListing]);
+    expect(
+      reducePlsMarketListings([futureListing, { senderPeer: honestPeer, listing: honestListing }], { now: refNowSec }),
+    ).toEqual([honestListing]);
 
     // 10c. Nested `pls-market` fences inside outer 4-backtick, tilde, 3-backtick markdown fences, or blockquotes are ignored!
     const fencedHonest = formatPlsMarketBlock(honestListing);
@@ -2968,5 +3000,1374 @@ describe("Round 3 cryptographic and protocol review regressions (#9329)", () => 
       ok: true,
       listing: honestListing,
     });
+  });
+});
+
+describe("Round 4 cryptographic, DoS, and pls-agent wire-parity regressions (#9329)", () => {
+  const buyerPeer = "peer_r4_buyer";
+  const sellerPeer = "peer_r4_seller";
+  const arbPeer = "peer_r4_arb";
+  const outsiderPeer = "peer_r4_outsider";
+
+  function bootstrapR4Confirmed(contractId = "esc_r4hardened9329a", minConfirmations = 1) {
+    const buyerBind = signEscrowRoleBind(SK_BUYER, {
+      contractId,
+      role: "buyer",
+      ghostlyPeerKey: buyerPeer,
+      termsHash: TERMS_HASH,
+    });
+    const buyerPayoutBind = signEscrowPayoutBind(SK_BUYER, {
+      contractId,
+      role: "buyer",
+      payoutAddress: BUYER_PAYOUT,
+      termsHash: TERMS_HASH,
+    });
+    const sellerBind = signEscrowRoleBind(SK_SELLER, {
+      contractId,
+      role: "seller",
+      ghostlyPeerKey: sellerPeer,
+      termsHash: TERMS_HASH,
+    });
+    const sellerPayoutBind = signEscrowPayoutBind(SK_SELLER, {
+      contractId,
+      role: "seller",
+      payoutAddress: SELLER_PAYOUT,
+      termsHash: TERMS_HASH,
+    });
+    const arbBind = signEscrowRoleBind(SK_ARB, {
+      contractId,
+      role: "arbitrator",
+      ghostlyPeerKey: arbPeer,
+      termsHash: TERMS_HASH,
+    });
+    const built = buildPlsUnsignedContract({
+      buyerXonly: buyerBind.xonly,
+      sellerXonly: sellerBind.xonly,
+      arbitratorXonly: arbBind.xonly,
+      quorum: 1,
+      termsHash: TERMS_HASH,
+      amountSats: 85_000,
+      network: "mutinynet",
+    });
+
+    const init = createEscrowMachineState(
+      buyerPeer,
+      {
+        t: "escrow",
+        v: 1,
+        op: "escrow.propose",
+        id: contractId,
+        ts: NOW,
+        title: "Round 4 hardened escrow",
+        network: "mutinynet",
+        collateralType: "taproot-v0",
+        amountSats: 85_000,
+        sellerBondSats: 0,
+        minConfirmations,
+        timelockBlocks: 0,
+        termsHash: TERMS_HASH,
+        quorum: 1,
+        roles: {
+          buyer: {
+            peer: buyerPeer,
+            label: "Buyer",
+            xonly: buyerBind.xonly,
+            payoutAddress: BUYER_PAYOUT,
+            payoutBindSig: buyerPayoutBind.payoutBindSig,
+            roleBindSig: buyerBind.roleBindSig,
+          },
+          seller: { peer: sellerPeer, label: "Seller" },
+          arbitrator: { peer: arbPeer, label: "Arbitrator" },
+        },
+      },
+      { now: NOW },
+    );
+    if (!init.ok) throw new Error(init.reason);
+
+    const j1 = reduceEscrowState(
+      init.state,
+      {
+        type: "wire",
+        authorPeer: sellerPeer,
+        frame: {
+          t: "escrow",
+          v: 1,
+          op: "escrow.join",
+          id: contractId,
+          ts: NOW + 1_000,
+          role: "seller",
+          peer: sellerPeer,
+          label: "Seller",
+          xonly: sellerBind.xonly,
+          payoutAddress: SELLER_PAYOUT,
+          payoutBindSig: sellerPayoutBind.payoutBindSig,
+          roleBindSig: sellerBind.roleBindSig,
+        },
+      },
+      { now: NOW + 1_000 },
+    );
+    if (!j1.ok) throw new Error(j1.reason);
+
+    const j2 = reduceEscrowState(
+      j1.state,
+      {
+        type: "wire",
+        authorPeer: arbPeer,
+        frame: {
+          t: "escrow",
+          v: 1,
+          op: "escrow.join",
+          id: contractId,
+          ts: NOW + 2_000,
+          role: "arbitrator",
+          peer: arbPeer,
+          xonly: arbBind.xonly,
+          roleBindSig: arbBind.roleBindSig,
+          recomputedAddress: built.derived.address,
+          contractSig: signPlsContractDigest(SK_ARB, built.digest).signature,
+        },
+      },
+      { now: NOW + 2_000 },
+    );
+    if (!j2.ok) throw new Error(j2.reason);
+
+    const j3 = reduceEscrowState(
+      j2.state,
+      {
+        type: "wire",
+        authorPeer: buyerPeer,
+        frame: {
+          t: "escrow",
+          v: 1,
+          op: "escrow.join",
+          id: contractId,
+          ts: NOW + 3_000,
+          role: "buyer",
+          xonly: buyerBind.xonly,
+          roleBindSig: buyerBind.roleBindSig,
+          recomputedAddress: built.derived.address,
+          contractSig: signPlsContractDigest(SK_BUYER, built.digest).signature,
+        },
+      },
+      { now: NOW + 3_000 },
+    );
+    if (!j3.ok) throw new Error(j3.reason);
+
+    const joined = reduceEscrowState(
+      j3.state,
+      {
+        type: "wire",
+        authorPeer: sellerPeer,
+        frame: {
+          t: "escrow",
+          v: 1,
+          op: "escrow.join",
+          id: contractId,
+          ts: NOW + 4_000,
+          role: "seller",
+          xonly: sellerBind.xonly,
+          payoutAddress: SELLER_PAYOUT,
+          payoutBindSig: sellerPayoutBind.payoutBindSig,
+          roleBindSig: sellerBind.roleBindSig,
+          recomputedAddress: built.derived.address,
+          contractSig: signPlsContractDigest(SK_SELLER, built.digest).signature,
+        },
+      },
+      { now: NOW + 4_000 },
+    );
+    if (!joined.ok) throw new Error(joined.reason);
+
+    const funded = reduceEscrowState(
+      joined.state,
+      {
+        type: "chain.funding_verified",
+        at: NOW + 5_000,
+        address: built.derived.address,
+        utxos: [{ txid: "aa".repeat(32), vout: 0, sats: 85_000, confirmations: Math.max(1, minConfirmations) }],
+      },
+      { now: NOW + 5_000 },
+    );
+    if (!funded.ok) throw new Error(funded.reason);
+    return { contractId, joined: joined.state, funded: funded.state, derived: built.derived, digest: built.digest };
+  }
+
+  it("R4-A1 rejects 18-byte compactSize 0x02000000 PSBT heap-amplification DoS in O(1) memory and pins tx version, sequence, and nLockTime", () => {
+    // 18-byte crafted PSBT claiming 33,554,432 inputs (`fe00000002`) with 0 bytes remaining:
+    const bombPsbtHex = "70736274ff01000902000000fe0000000200";
+    // Crafted raw tx with 1 valid input followed by outCount = 33,554,432 (`fe00000002`):
+    const bombOutTxBytes = fromHex(`0200000001${"11".repeat(32)}0000000000fffffffffe0000000200000000`);
+    // Crafted raw witness claiming 33,554,432 witness items:
+    const bombWitnessBytes = fromHex("fe00000002");
+
+    const heapBefore = process.memoryUsage().heapUsed;
+    const t0 = performance.now();
+
+    expect(decodeEscrowPsbt(bombPsbtHex)).toMatchObject({ ok: false, code: "invalid_psbt_or_tx" });
+    expect(() => decodeTx(bombOutTxBytes)).toThrow(/Truncated data/);
+    expect(() => decodeWitness(bombWitnessBytes)).toThrow(/Truncated data/);
+
+    const { contractId, funded, derived } = bootstrapR4Confirmed("esc_r4dospsbt001");
+    const bombCosignRes = reduceEscrowState(
+      funded,
+      {
+        type: "wire",
+        authorPeer: buyerPeer,
+        frame: {
+          t: "escrow",
+          v: 1,
+          op: "escrow.cosign",
+          id: contractId,
+          ts: NOW + 10_000,
+          proposalId: "sp_bomb_dos_01",
+          intent: "release",
+          maxFeePercent: 10,
+          outputs: [{ address: SELLER_PAYOUT, sats: 84_820 }],
+          feeSats: 180,
+          psbtsMetadata: Array.from({ length: 32 }, () => ({
+            psbtHex: bombPsbtHex,
+            pubkeys: [`02${PK_BUYER}`, `02${PK_SELLER}`],
+          })),
+        },
+      },
+      { now: NOW + 10_000 },
+    );
+    const elapsedMs = performance.now() - t0;
+    const heapDelta = Math.max(0, process.memoryUsage().heapUsed - heapBefore);
+
+    expect(bombCosignRes).toMatchObject({ ok: false, code: "invalid_psbt_or_tx" });
+    expect(elapsedMs).toBeLessThan(200);
+    // Without the remaining-bytes check, 32 candidates would allocate ~8.2 GB; verify well under 32 MB.
+    expect(heapDelta).toBeLessThan(32 * 1024 * 1024);
+
+    // Non-standard tx.version (3), disabled non-zero lockTime (sequence 0xffffffff), unexpected BIP-68 sequence,
+    // and unbounded height/timestamp lockTimes are all rejected in reduceEscrowState:
+    const coopLeaf = derived.leaves[0]!;
+    const outRes = [{ address: SELLER_PAYOUT, sats: 84_820 }];
+    const destScript = decodeTx(fromHex(GOLDEN_SPEND.txHex)).outputs[0]!.script;
+    const witnessUtxos = [{ value: 85_000n, script: derived.scriptPubKey }];
+    const txidInternal = fromHex("aa".repeat(32)).slice().reverse();
+
+    const makeCustomPsbtMeta = (version: number, sequence: number, lockTime: number) => {
+      const customTx: Tx = {
+        version,
+        lockTime,
+        inputs: [{ txid: txidInternal, vout: 0, scriptSig: new Uint8Array(0), sequence, witness: [] }],
+        outputs: [{ value: 84_820n, script: destScript }],
+      };
+      const signed = signEscrowTapscriptSpend(SK_BUYER, customTx, witnessUtxos, coopLeaf.leafHash);
+      const psbtBytes = encodeEscrowPsbt({
+        tx: customTx,
+        witnessUtxos,
+        leaf: coopLeaf,
+        tapScriptSigs: [[{ pubkeyXonly: signed.signerXonly, leafHash: coopLeaf.leafHash, signatureHex: signed.signaturesHex[0]! }]],
+      });
+      return [{ psbtHex: toHex(psbtBytes), pubkeys: coopLeaf.keys.map((k) => `02${k}`) }];
+    };
+
+    // 1. version = 3 -> invalid_psbt_or_tx
+    expect(
+      reduceEscrowState(
+        funded,
+        {
+          type: "wire",
+          authorPeer: buyerPeer,
+          frame: {
+            t: "escrow",
+            v: 1,
+            op: "escrow.cosign",
+            id: contractId,
+            ts: NOW + 11_000,
+            proposalId: "sp_bad_ver3_01",
+            intent: "release",
+            maxFeePercent: 10,
+            outputs: outRes,
+            feeSats: 180,
+            psbtsMetadata: makeCustomPsbtMeta(3, 0xffffffff, 0),
+          },
+        },
+        { now: NOW + 11_000 },
+      ),
+    ).toMatchObject({ ok: false, code: "invalid_psbt_or_tx" });
+
+    // 2. lockTime = 100 with sequence = 0xffffffff (BIP-65 disabled lockTime) -> invalid_timelock
+    expect(
+      reduceEscrowState(
+        funded,
+        {
+          type: "wire",
+          authorPeer: buyerPeer,
+          frame: {
+            t: "escrow",
+            v: 1,
+            op: "escrow.cosign",
+            id: contractId,
+            ts: NOW + 12_000,
+            proposalId: "sp_dead_lock_01",
+            intent: "release",
+            maxFeePercent: 10,
+            outputs: outRes,
+            feeSats: 180,
+            psbtsMetadata: makeCustomPsbtMeta(2, 0xffffffff, 100),
+          },
+        },
+        { now: NOW + 12_000, maxLockTime: 500 },
+      ),
+    ).toMatchObject({ ok: false, code: "invalid_timelock" });
+
+    // 3. 2-of-2 cosign smuggling BIP-68 relative locktime (sequence = 50_000, bit 31 clear) -> invalid_timelock
+    expect(
+      reduceEscrowState(
+        funded,
+        {
+          type: "wire",
+          authorPeer: buyerPeer,
+          frame: {
+            t: "escrow",
+            v: 1,
+            op: "escrow.cosign",
+            id: contractId,
+            ts: NOW + 13_000,
+            proposalId: "sp_bip68_smuggle",
+            intent: "release",
+            maxFeePercent: 10,
+            outputs: outRes,
+            feeSats: 180,
+            psbtsMetadata: makeCustomPsbtMeta(2, 50_000, 0),
+          },
+        },
+        { now: NOW + 13_000 },
+      ),
+    ).toMatchObject({ ok: false, code: "invalid_timelock" });
+
+    // 4. nLockTime = 499_999_999 or 0xffffffff rejected by default (maxLockTime = 0), while bounded height lockTime passes when allowed:
+    for (const badLock of [499_999_999, 500_000_000, 0xffffffff]) {
+      expect(
+        reduceEscrowState(
+          funded,
+          {
+            type: "wire",
+            authorPeer: buyerPeer,
+            frame: {
+              t: "escrow",
+              v: 1,
+              op: "escrow.cosign",
+              id: contractId,
+              ts: NOW + 14_000,
+              proposalId: "sp_huge_locktime",
+              intent: "release",
+              maxFeePercent: 10,
+              outputs: outRes,
+              feeSats: 180,
+              psbtsMetadata: makeCustomPsbtMeta(2, 0xfffffffd, badLock),
+            },
+          },
+          { now: NOW + 14_000 },
+        ),
+      ).toMatchObject({ ok: false, code: "invalid_timelock" });
+    }
+    expect(
+      reduceEscrowState(
+        funded,
+        {
+          type: "wire",
+          authorPeer: buyerPeer,
+          frame: {
+            t: "escrow",
+            v: 1,
+            op: "escrow.cosign",
+            id: contractId,
+            ts: NOW + 15_000,
+            proposalId: "sp_snipe_height",
+            intent: "release",
+            maxFeePercent: 10,
+            outputs: outRes,
+            feeSats: 180,
+            psbtsMetadata: makeCustomPsbtMeta(2, 0xfffffffd, 210_500),
+          },
+        },
+        { now: NOW + 15_000, maxLockTime: 210_505 },
+      ),
+    ).toMatchObject({ ok: true, state: { state: "settling" } });
+  });
+
+  it("R4-A2 achieves 100% wire parity with pls-agent: payoutBindSig, dispute/settled/cancel sigs & defaults, open slots, and 546-sat P2TR dust", () => {
+    const contractId = "esc_plsagentwire01";
+    // 1. Unified 546-sat dust floor across P2TR and non-P2TR outputs:
+    expect(ESCROW_LIMITS.p2trOutputDustSats).toBe(546);
+    const { funded, derived } = bootstrapR4Confirmed("esc_r4dust546check");
+    expect(
+      validateEscrowSpendPlan({
+        derived,
+        utxos: funded.verifiedUtxos,
+        outputs: [
+          { address: SELLER_PAYOUT, sats: 84_300 },
+          { address: BUYER_PAYOUT, sats: 500 }, // 500 < 546 -> dust_amount!
+        ],
+      }),
+    ).toMatchObject({ ok: false, code: "dust_amount" });
+
+    // 2. Open-slot `escrow.propose` ("open:seller", "open:arbitrator", and "*") + `payoutBindSig` after key binding:
+    expect(isUnpinnedEscrowPeer("*")).toBe(true);
+    expect(isUnpinnedEscrowPeer("open:seller", "seller")).toBe(true);
+    expect(isUnpinnedEscrowPeer("open:buyer", "seller")).toBe(false);
+    expect(isUnpinnedEscrowPeer(sellerPeer, "seller")).toBe(false);
+
+    const buyerBind = signEscrowRoleBind(SK_BUYER, {
+      contractId,
+      role: "buyer",
+      ghostlyPeerKey: buyerPeer,
+      termsHash: TERMS_HASH,
+    });
+    // Buyer proposes WITHOUT payoutAddress initially and with wildcard "*" open slots for seller and arbitrator:
+    const openProposeJson = JSON.stringify({
+      t: "escrow",
+      v: 1,
+      op: "escrow.propose",
+      id: contractId,
+      ts: NOW,
+      title: "pls propose --via ghostly open group contract",
+      network: "signet",
+      collateralType: "taproot-v0",
+      amountSats: 85_000,
+      sellerBondSats: 0,
+      minConfirmations: 1,
+      timelockBlocks: 0,
+      termsHash: TERMS_HASH,
+      quorum: 1,
+      roles: {
+        buyer: { peer: buyerPeer, label: "Buyer", xonly: buyerBind.xonly, roleBindSig: buyerBind.roleBindSig },
+        seller: { peer: "*" },
+        arbitrator: { peer: "*" },
+      },
+    });
+    const parsedOpen = parseEscrowFrame(openProposeJson, NOW);
+    expect(parsedOpen.ok).toBe(true);
+    if (!parsedOpen.ok || parsedOpen.frame.op !== "escrow.propose") return;
+
+    const init = createEscrowMachineState(buyerPeer, parsedOpen.frame, { now: NOW });
+    expect(init.ok).toBe(true);
+    if (!init.ok) return;
+
+    // Buyer cannot also claim the open seller slot (`duplicate_pubkey`):
+    const dupSellerBind = signEscrowRoleBind(SK_SELLER, {
+      contractId,
+      role: "seller",
+      ghostlyPeerKey: buyerPeer,
+      termsHash: TERMS_HASH,
+    });
+    expect(
+      reduceEscrowState(
+        init.state,
+        {
+          type: "wire",
+          authorPeer: buyerPeer,
+          frame: {
+            t: "escrow",
+            v: 1,
+            op: "escrow.join",
+            id: contractId,
+            ts: NOW + 500,
+            role: "seller",
+            xonly: dupSellerBind.xonly,
+            roleBindSig: dupSellerBind.roleBindSig,
+          },
+        },
+        { now: NOW + 500 },
+      ),
+    ).toMatchObject({ ok: false, code: "duplicate_pubkey" });
+
+    // Real seller claims the open "*" seller slot, locking `roles.seller.peer = sellerPeer`:
+    const sellerBind = signEscrowRoleBind(SK_SELLER, {
+      contractId,
+      role: "seller",
+      ghostlyPeerKey: sellerPeer,
+      termsHash: TERMS_HASH,
+    });
+    const sellerPayoutBind = signEscrowPayoutBind(SK_SELLER, {
+      contractId,
+      role: "seller",
+      payoutAddress: SELLER_PAYOUT,
+      termsHash: TERMS_HASH,
+    });
+    expect(escrowPayoutBindDigest(contractId, "seller", SELLER_PAYOUT, TERMS_HASH)).toEqual(
+      computeEscrowPayoutBindDigest(contractId, "seller", SELLER_PAYOUT, TERMS_HASH),
+    );
+    const afterSellerClaim = reduceEscrowState(
+      init.state,
+      {
+        type: "wire",
+        authorPeer: sellerPeer,
+        frame: {
+          t: "escrow",
+          v: 1,
+          op: "escrow.join",
+          id: contractId,
+          ts: NOW + 1_000,
+          role: "seller",
+          peer: sellerPeer,
+          xonly: sellerBind.xonly,
+          payoutAddress: SELLER_PAYOUT,
+          payoutBindSig: sellerPayoutBind.payoutBindSig,
+          roleBindSig: sellerBind.roleBindSig,
+        },
+      },
+      { now: NOW + 1_000 },
+    );
+    expect(afterSellerClaim).toMatchObject({
+      ok: true,
+      state: { roles: { seller: { peer: sellerPeer, payoutBindSig: sellerPayoutBind.payoutBindSig } } },
+    });
+    if (!afterSellerClaim.ok) return;
+
+    // Outsider cannot hijack seller slot once pinned:
+    expect(
+      reduceEscrowState(
+        afterSellerClaim.state,
+        {
+          type: "wire",
+          authorPeer: outsiderPeer,
+          frame: {
+            t: "escrow",
+            v: 1,
+            op: "escrow.join",
+            id: contractId,
+            ts: NOW + 1_500,
+            role: "seller",
+            xonly: sellerBind.xonly,
+            roleBindSig: sellerBind.roleBindSig,
+          },
+        },
+        { now: NOW + 1_500 },
+      ),
+    ).toMatchObject({ ok: false, code: "invalid_transition" });
+
+    // Arbitrator claims open "*" arbitrator slot:
+    const arbBind = signEscrowRoleBind(SK_ARB, {
+      contractId,
+      role: "arbitrator",
+      ghostlyPeerKey: arbPeer,
+      termsHash: TERMS_HASH,
+    });
+    const built = buildPlsUnsignedContract({
+      buyerXonly: buyerBind.xonly,
+      sellerXonly: sellerBind.xonly,
+      arbitratorXonly: arbBind.xonly,
+      quorum: 1,
+      termsHash: TERMS_HASH,
+      amountSats: 85_000,
+      network: "signet",
+    });
+    const afterArbClaim = reduceEscrowState(
+      afterSellerClaim.state,
+      {
+        type: "wire",
+        authorPeer: arbPeer,
+        frame: {
+          t: "escrow",
+          v: 1,
+          op: "escrow.join",
+          id: contractId,
+          ts: NOW + 2_000,
+          role: "arbitrator",
+          peer: arbPeer,
+          xonly: arbBind.xonly,
+          roleBindSig: arbBind.roleBindSig,
+          recomputedAddress: built.derived.address,
+          contractSig: signPlsContractDigest(SK_ARB, built.digest).signature,
+        },
+      },
+      { now: NOW + 2_000 },
+    );
+    if (!afterArbClaim.ok) throw new Error(afterArbClaim.reason);
+
+    // Buyer (whose xonly was ALREADY bound on propose without payoutAddress!) MUST supply valid payoutBindSig to bind payoutAddress on join:
+    expect(
+      reduceEscrowState(
+        afterArbClaim.state,
+        {
+          type: "wire",
+          authorPeer: buyerPeer,
+          frame: {
+            t: "escrow",
+            v: 1,
+            op: "escrow.join",
+            id: contractId,
+            ts: NOW + 2_500,
+            role: "buyer",
+            xonly: buyerBind.xonly,
+            payoutAddress: BUYER_PAYOUT,
+            roleBindSig: buyerBind.roleBindSig,
+            recomputedAddress: built.derived.address,
+            contractSig: signPlsContractDigest(SK_BUYER, built.digest).signature,
+          },
+        },
+        { now: NOW + 2_500 },
+      ),
+    ).toMatchObject({ ok: false, code: "invalid_signature" });
+
+    const buyerPayoutBind = signEscrowPayoutBind(SK_BUYER, {
+      contractId,
+      role: "buyer",
+      payoutAddress: BUYER_PAYOUT,
+      termsHash: TERMS_HASH,
+    });
+    expect(
+      verifyEscrowPayoutBind({
+        xonly: buyerBind.xonly,
+        payoutBindSig: buyerPayoutBind.payoutBindSig,
+        contractId,
+        role: "buyer",
+        payoutAddress: BUYER_PAYOUT.toUpperCase(),
+        termsHash: TERMS_HASH,
+      }),
+    ).toBe(true);
+
+    const afterBuyerSign = reduceEscrowState(
+      afterArbClaim.state,
+      {
+        type: "wire",
+        authorPeer: buyerPeer,
+        frame: {
+          t: "escrow",
+          v: 1,
+          op: "escrow.join",
+          id: contractId,
+          ts: NOW + 3_000,
+          role: "buyer",
+          xonly: buyerBind.xonly,
+          payoutAddress: BUYER_PAYOUT,
+          payoutBindSig: buyerPayoutBind.payoutBindSig,
+          roleBindSig: buyerBind.roleBindSig,
+          recomputedAddress: built.derived.address,
+          contractSig: signPlsContractDigest(SK_BUYER, built.digest).signature,
+        },
+      },
+      { now: NOW + 3_000 },
+    );
+    if (!afterBuyerSign.ok) throw new Error(afterBuyerSign.reason);
+
+    const joinedRes = reduceEscrowState(
+      afterBuyerSign.state,
+      {
+        type: "wire",
+        authorPeer: sellerPeer,
+        frame: {
+          t: "escrow",
+          v: 1,
+          op: "escrow.join",
+          id: contractId,
+          ts: NOW + 4_000,
+          role: "seller",
+          xonly: sellerBind.xonly,
+          payoutAddress: SELLER_PAYOUT,
+          payoutBindSig: sellerPayoutBind.payoutBindSig,
+          roleBindSig: sellerBind.roleBindSig,
+          recomputedAddress: built.derived.address,
+          contractSig: signPlsContractDigest(SK_SELLER, built.digest).signature,
+        },
+      },
+      { now: NOW + 4_000 },
+    );
+    expect(joinedRes).toMatchObject({ ok: true, state: { state: "joined" } });
+    if (!joinedRes.ok) return;
+
+    // 3. `pls-agent` reasonless `escrow.cancel` (`reason: ""`, `by`, `sig`) wire parity:
+    const signedCancelBuyer = signEscrowCancel(SK_BUYER, {
+      contractId,
+      ts: NOW + 4_500,
+      by: "buyer",
+    });
+    const plsAgentCancelWire = JSON.stringify({
+      t: "escrow",
+      v: 1,
+      op: "escrow.cancel",
+      id: contractId,
+      ts: NOW + 4_500,
+      by: "buyer",
+      reason: "",
+      sig: signedCancelBuyer.sig,
+    });
+    expect(
+      toHex(computeEscrowCancelDigest({ contractId, ts: NOW + 4_500, by: "buyer", reason: "" })),
+    ).toBe(
+      toHex(
+        sha256(
+          new TextEncoder().encode(`ghostly-pls-escrow/1 cancel\n${contractId}\n${NOW + 4_500}\nbuyer\n`),
+        ),
+      ),
+    );
+    const parsedCancel = parseEscrowFrame(plsAgentCancelWire, NOW + 4_500);
+    expect(parsedCancel).toEqual({
+      ok: true,
+      frame: {
+        t: "escrow",
+        v: 1,
+        op: "escrow.cancel",
+        id: contractId,
+        ts: NOW + 4_500,
+        by: "buyer",
+        sig: signedCancelBuyer.sig,
+      },
+    });
+    if (!parsedCancel.ok) return;
+
+    // Wrong signer key on `escrow.cancel` is rejected with `invalid_signature`:
+    const forgedCancel = signEscrowCancel(SK_SELLER, { contractId, ts: NOW + 4_500, by: "buyer" });
+    expect(
+      reduceEscrowState(
+        joinedRes.state,
+        { type: "wire", authorPeer: buyerPeer, frame: forgedCancel },
+        { now: NOW + 4_500, requireActionSignatures: true },
+      ),
+    ).toMatchObject({ ok: false, code: "invalid_signature" });
+
+    const cancelAccepted = reduceEscrowState(
+      joinedRes.state,
+      { type: "wire", authorPeer: buyerPeer, frame: parsedCancel.frame },
+      { now: NOW + 4_500, requireActionSignatures: true },
+    );
+    expect(cancelAccepted).toMatchObject({ ok: true, state: { state: "joined" } });
+
+    // 4. `pls-agent` `escrow.dispute` (`requestedSplit: []`, `sig`) & `escrow.settled` (`by`, `proposalId: ""`, `sig`) wire parity:
+    const fundedState = reduceEscrowState(
+      joinedRes.state,
+      {
+        type: "chain.funding_verified",
+        at: NOW + 5_000,
+        address: built.derived.address,
+        utxos: [{ txid: "bb".repeat(32), vout: 0, sats: 85_000, confirmations: 1 }],
+      },
+      { now: NOW + 5_000 },
+    );
+    if (!fundedState.ok) throw new Error(fundedState.reason);
+
+    const signedDispute = signEscrowDispute(SK_BUYER, {
+      contractId,
+      ts: NOW + 6_000,
+      openedBy: "buyer",
+      reason: "Deliverable hash mismatch",
+      evidence: [{ fileId: "pf_ev01", name: "build.log", size: 512, sha256: "cd".repeat(32) }],
+    });
+    expect(
+      toHex(
+        computeEscrowDisputeDigest({
+          contractId,
+          ts: NOW + 6_000,
+          openedBy: "buyer",
+          reason: "Deliverable hash mismatch",
+          evidence: [{ sha256: "cd".repeat(32) }],
+        }),
+      ),
+    ).toBe(
+      toHex(
+        sha256(
+          new TextEncoder().encode(
+            `ghostly-pls-escrow/1 dispute\n${contractId}\n${NOW + 6_000}\nbuyer\nDeliverable hash mismatch\n${"cd".repeat(32)}`,
+          ),
+        ),
+      ),
+    );
+    const plsAgentDisputeWire = JSON.stringify({
+      t: "escrow",
+      v: 1,
+      op: "escrow.dispute",
+      id: contractId,
+      ts: NOW + 6_000,
+      openedBy: "buyer",
+      reason: "Deliverable hash mismatch",
+      requestedSplit: [],
+      evidence: [{ fileId: "pf_ev01", name: "build.log", size: 512, sha256: "cd".repeat(32) }],
+      sig: signedDispute.sig,
+    });
+    const parsedDispute = parseEscrowFrame(plsAgentDisputeWire, NOW + 6_000);
+    expect(parsedDispute.ok).toBe(true);
+    if (!parsedDispute.ok || parsedDispute.frame.op !== "escrow.dispute") return;
+    expect(
+      verifyEscrowDispute({
+        xonly: buyerBind.xonly,
+        sig: signedDispute.sig,
+        contractId,
+        ts: NOW + 6_000,
+        openedBy: "buyer",
+        reason: "Deliverable hash mismatch",
+        evidence: parsedDispute.frame.evidence,
+      }),
+    ).toBe(true);
+
+    // Tampering with reason invalidates sig in reduceEscrowState:
+    expect(
+      reduceEscrowState(
+        fundedState.state,
+        {
+          type: "wire",
+          authorPeer: buyerPeer,
+          frame: { ...parsedDispute.frame, reason: "Mutated dispute reason" },
+        },
+        { now: NOW + 6_000 },
+      ),
+    ).toMatchObject({ ok: false, code: "invalid_signature" });
+
+    const disputedRes = reduceEscrowState(
+      fundedState.state,
+      { type: "wire", authorPeer: buyerPeer, frame: parsedDispute.frame },
+      { now: NOW + 6_000, requireActionSignatures: true },
+    );
+    expect(disputedRes).toMatchObject({ ok: true, state: { state: "disputed" } });
+    if (!disputedRes.ok) return;
+
+    const signedSettled = signEscrowSettled(SK_SELLER, {
+      contractId,
+      ts: NOW + 7_000,
+      by: "seller",
+      resolution: "release",
+      settlementTxid: "55".repeat(32),
+    });
+    expect(
+      toHex(
+        computeEscrowSettledDigest({
+          contractId,
+          ts: NOW + 7_000,
+          by: "seller",
+          resolution: "release",
+          settlementTxid: "55".repeat(32),
+        }),
+      ),
+    ).toBe(
+      toHex(
+        sha256(
+          new TextEncoder().encode(
+            `ghostly-pls-escrow/1 settled\n${contractId}\n${NOW + 7_000}\nseller\n\nrelease\n${"55".repeat(32)}`,
+          ),
+        ),
+      ),
+    );
+    const plsAgentSettledWire = JSON.stringify({
+      t: "escrow",
+      v: 1,
+      op: "escrow.settled",
+      id: contractId,
+      ts: NOW + 7_000,
+      by: "seller",
+      proposalId: "",
+      resolution: "release",
+      settlementTxid: "55".repeat(32),
+      sig: signedSettled.sig,
+    });
+    const parsedSettled = parseEscrowFrame(plsAgentSettledWire, NOW + 7_000);
+    expect(parsedSettled.ok).toBe(true);
+    if (!parsedSettled.ok || parsedSettled.frame.op !== "escrow.settled") return;
+    expect(
+      verifyEscrowSettled({
+        xonly: sellerBind.xonly,
+        sig: signedSettled.sig,
+        contractId,
+        ts: NOW + 7_000,
+        by: "seller",
+        resolution: "release",
+        settlementTxid: "55".repeat(32),
+      }),
+    ).toBe(true);
+    expect(
+      verifyEscrowCancel({
+        xonly: buyerBind.xonly,
+        sig: signedCancelBuyer.sig,
+        contractId,
+        ts: NOW + 4_500,
+        by: "buyer",
+      }),
+    ).toBe(true);
+
+    // Mismatched `by` vs `authorPeer` or tampered txid is rejected:
+    expect(
+      reduceEscrowState(
+        disputedRes.state,
+        { type: "wire", authorPeer: buyerPeer, frame: parsedSettled.frame },
+        { now: NOW + 7_000 },
+      ),
+    ).toMatchObject({ ok: false, code: "invalid_signature" });
+
+    const settledHintRes = reduceEscrowState(
+      disputedRes.state,
+      { type: "wire", authorPeer: sellerPeer, frame: parsedSettled.frame },
+      { now: NOW + 7_000, requireActionSignatures: true },
+    );
+    expect(settledHintRes).toMatchObject({
+      ok: true,
+      state: { state: "disputed", peerClaimedTxid: "55".repeat(32) },
+    });
+  });
+
+  it("R4-B1 rejects far-future ts frames and prevents +5-minute clock skew from locking out other roles", () => {
+    const { contractId, funded, derived } = bootstrapR4Confirmed("esc_r4futurets01");
+    const refundOutputs = [{ address: BUYER_PAYOUT, sats: 84_820 }];
+    const buyerRefundPsbts = buildSignedEscrowPsbtMetadata({
+      secretKey: SK_BUYER,
+      derived,
+      utxos: funded.verifiedUtxos,
+      outputs: refundOutputs,
+    });
+
+    // 1. Far-future `ts: Number.MAX_SAFE_INTEGER` (even without passing explicit options.now) is rejected with invalid_frame:
+    expect(
+      reduceEscrowState(funded, {
+        type: "wire",
+        authorPeer: buyerPeer,
+        frame: {
+          t: "escrow",
+          v: 1,
+          op: "escrow.cosign",
+          id: contractId,
+          ts: Number.MAX_SAFE_INTEGER,
+          proposalId: "sp_max_ts_lock",
+          intent: "refund",
+          maxFeePercent: 10,
+          outputs: refundOutputs,
+          feeSats: 180,
+          psbtsMetadata: buyerRefundPsbts,
+        },
+      }),
+    ).toMatchObject({ ok: false, code: "invalid_frame" });
+
+    expect(
+      reduceEscrowState(
+        funded,
+        {
+          type: "wire",
+          authorPeer: buyerPeer,
+          frame: {
+            t: "escrow",
+            v: 1,
+            op: "escrow.dispute",
+            id: contractId,
+            ts: NOW + 1_000_000,
+            openedBy: "buyer",
+            reason: "Too far ahead of receiver clock",
+            evidence: [],
+          },
+        },
+        { now: NOW + 10_000 },
+      ),
+    ).toMatchObject({ ok: false, code: "invalid_frame" });
+
+    // 2. Buyer stamps +299,000 ms ahead (just inside 5-minute MESSAGE_CLOCK_SKEW_MS) at receiverNow = NOW + 10_000:
+    const receiverT = NOW + 10_000;
+    const skewedBuyerCosign = reduceEscrowState(
+      funded,
+      {
+        type: "wire",
+        authorPeer: buyerPeer,
+        frame: {
+          t: "escrow",
+          v: 1,
+          op: "escrow.cosign",
+          id: contractId,
+          ts: receiverT + 299_000,
+          proposalId: "sp_skewed_buyer1",
+          intent: "refund",
+          maxFeePercent: 10,
+          outputs: refundOutputs,
+          feeSats: 180,
+          psbtsMetadata: buyerRefundPsbts,
+        },
+      },
+      { now: receiverT },
+    );
+    expect(skewedBuyerCosign).toMatchObject({
+      ok: true,
+      state: { state: "settling", activeProposalAcceptedAt: receiverT },
+    });
+    if (!skewedBuyerCosign.ok) return;
+
+    // 1 second later (`receiverT + 1_000`), Seller opens an honest dispute (`ts: receiverT + 1_000`) and Arbitrator issues a ruling (`ts: receiverT + 2_000`) without waiting 5 minutes!
+    const honestSellerDispute = reduceEscrowState(
+      skewedBuyerCosign.state,
+      {
+        type: "wire",
+        authorPeer: sellerPeer,
+        frame: {
+          t: "escrow",
+          v: 1,
+          op: "escrow.dispute",
+          id: contractId,
+          ts: receiverT + 1_000,
+          openedBy: "seller",
+          reason: "Honest clock dispute",
+          evidence: [],
+        },
+      },
+      { now: receiverT + 1_000 },
+    );
+    expect(honestSellerDispute).toMatchObject({ ok: true, state: { state: "disputed" } });
+    if (!honestSellerDispute.ok) return;
+
+    const releaseOutputs = [{ address: SELLER_PAYOUT, sats: 84_820 }];
+    const arbAwardPsbts = buildSignedEscrowPsbtMetadata({
+      secretKey: SK_ARB,
+      derived,
+      utxos: funded.verifiedUtxos,
+      outputs: releaseOutputs,
+    });
+    const honestArbAward = reduceEscrowState(
+      honestSellerDispute.state,
+      {
+        type: "wire",
+        authorPeer: arbPeer,
+        frame: {
+          t: "escrow",
+          v: 1,
+          op: "escrow.cosign",
+          id: contractId,
+          ts: receiverT + 2_000,
+          proposalId: "sp_honest_arb01",
+          intent: "dispute_award",
+          maxFeePercent: 10,
+          outputs: releaseOutputs,
+          feeSats: 180,
+          psbtsMetadata: arbAwardPsbts,
+        },
+      },
+      { now: receiverT + 2_000 },
+    );
+    expect(honestArbAward).toMatchObject({
+      ok: true,
+      state: { state: "settling", activeProposal: { proposalId: "sp_honest_arb01" } },
+    });
+  });
+
+  it("R4-B2 blocks proposed-then-cancelled funding bypass when 3-of-3 contractSigs or seller payoutAddress were never bound", () => {
+    const contractId = "esc_r4cancelbypass";
+    const buyerBind = signEscrowRoleBind(SK_BUYER, {
+      contractId,
+      role: "buyer",
+      ghostlyPeerKey: buyerPeer,
+      termsHash: TERMS_HASH,
+    });
+    const sellerBind = signEscrowRoleBind(SK_SELLER, {
+      contractId,
+      role: "seller",
+      ghostlyPeerKey: sellerPeer,
+      termsHash: TERMS_HASH,
+    });
+    const arbBind = signEscrowRoleBind(SK_ARB, {
+      contractId,
+      role: "arbitrator",
+      ghostlyPeerKey: arbPeer,
+      termsHash: TERMS_HASH,
+    });
+
+    const init = createEscrowMachineState(
+      buyerPeer,
+      {
+        t: "escrow",
+        v: 1,
+        op: "escrow.propose",
+        id: contractId,
+        ts: NOW,
+        title: "Unsigned cancel bypass repro",
+        network: "mutinynet",
+        collateralType: "taproot-v0",
+        amountSats: 85_000,
+        sellerBondSats: 0,
+        minConfirmations: 1,
+        timelockBlocks: 0,
+        termsHash: TERMS_HASH,
+        quorum: 1,
+        roles: {
+          buyer: {
+            peer: buyerPeer,
+            xonly: buyerBind.xonly,
+            payoutAddress: BUYER_PAYOUT,
+            roleBindSig: buyerBind.roleBindSig,
+          },
+          seller: { peer: sellerPeer },
+          arbitrator: { peer: arbPeer },
+        },
+      },
+      { now: NOW },
+    );
+    if (!init.ok) throw new Error(init.reason);
+
+    // Seller and Arbitrator bind xonly + roleBindSig ONLY (populating `recomputedAddress` while `state` stays `proposed`, with NO contractSigs and NO seller.payoutAddress):
+    const s1 = reduceEscrowState(
+      init.state,
+      {
+        type: "wire",
+        authorPeer: sellerPeer,
+        frame: {
+          t: "escrow",
+          v: 1,
+          op: "escrow.join",
+          id: contractId,
+          ts: NOW + 1_000,
+          role: "seller",
+          xonly: sellerBind.xonly,
+          roleBindSig: sellerBind.roleBindSig,
+        },
+      },
+      { now: NOW + 1_000 },
+    );
+    if (!s1.ok) throw new Error(s1.reason);
+
+    const s2 = reduceEscrowState(
+      s1.state,
+      {
+        type: "wire",
+        authorPeer: arbPeer,
+        frame: {
+          t: "escrow",
+          v: 1,
+          op: "escrow.join",
+          id: contractId,
+          ts: NOW + 2_000,
+          role: "arbitrator",
+          xonly: arbBind.xonly,
+          roleBindSig: arbBind.roleBindSig,
+        },
+      },
+      { now: NOW + 2_000 },
+    );
+    if (!s2.ok) throw new Error(s2.reason);
+    expect(s2.state.state).toBe("proposed");
+    expect(s2.state.recomputedAddress).toBeDefined();
+
+    // Buyer cancels unilaterally in `proposed`:
+    const cancelled = reduceEscrowState(
+      s2.state,
+      {
+        type: "wire",
+        authorPeer: buyerPeer,
+        frame: { t: "escrow", v: 1, op: "escrow.cancel", id: contractId, ts: NOW + 3_000 },
+      },
+      { now: NOW + 3_000 },
+    );
+    if (!cancelled.ok) throw new Error(cancelled.reason);
+    expect(cancelled.state.state).toBe("cancelled");
+
+    // `chain.funding_verified` MUST NOT lift this unsigned cancelled proposal into `funded_confirmed`!
+    expect(
+      reduceEscrowState(
+        cancelled.state,
+        {
+          type: "chain.funding_verified",
+          at: NOW + 4_000,
+          address: cancelled.state.recomputedAddress!,
+          utxos: [{ txid: "cc".repeat(32), vout: 0, sats: 85_000, confirmations: 2 }],
+        },
+        { now: NOW + 4_000 },
+      ),
+    ).toMatchObject({ ok: false, code: "incomplete_signatures" });
+  });
+
+  it("R4-B3 rejects 5,000-deep nested raw.op arrays, JSON strings, and objects without RangeError stack overflow", () => {
+    let deepArray: unknown = "escrow.cancel";
+    let deepObject: Record<string, unknown> = { leaf: 1 };
+    for (let i = 0; i < 5_000; i++) {
+      deepArray = [deepArray];
+      deepObject = { nested: deepObject };
+    }
+
+    // 1. 5,000-deep `raw.op` array (fits under 32 KiB JSON but previously blew stack on `String(raw.op)`):
+    expect(
+      parseEscrowFrame({ t: "escrow", v: 1, id: "esc_12345678", ts: NOW, op: deepArray }, NOW),
+    ).toMatchObject({ ok: false, code: "invalid_frame" });
+
+    // 2. 5,000-deep JSON strings in `parseEscrowFrame` and `parsePlsMarketBlock`:
+    const deepJsonText = `${"{".repeat(5_000)}${"}".repeat(5_000)}`;
+    expect(parseEscrowFrame(deepJsonText, NOW)).toMatchObject({ ok: false, code: "invalid_frame" });
+    expect(parsePlsMarketBlock(`\`\`\`pls-market\n${"[".repeat(5_000)}${"]".repeat(5_000)}\n\`\`\``)).toMatchObject({
+      ok: false,
+      code: "invalid_frame",
+    });
+
+    // 3. 5,000-deep object in `plsCanonicalJson` throws structured PlsEscrowError, never RangeError:
+    expect(() => plsCanonicalJson(deepObject)).toThrow(PlsEscrowError);
+  });
+
+  it("R4-B4 invalidates stale activeProposal / dispute_award when UTXO outpoints swap or confirmations reorg below minConfirmations", () => {
+    const { contractId, funded, derived } = bootstrapR4Confirmed("esc_r4utxoswap01", 2);
+    const releaseOutputs = [{ address: SELLER_PAYOUT, sats: 84_820 }];
+
+    // Dispute + arbitrator `dispute_award` spending original UTXO `"aa".repeat(32):0`:
+    const disputed = reduceEscrowState(
+      funded,
+      {
+        type: "wire",
+        authorPeer: buyerPeer,
+        frame: {
+          t: "escrow",
+          v: 1,
+          op: "escrow.dispute",
+          id: contractId,
+          ts: NOW + 10_000,
+          openedBy: "buyer",
+          reason: "Initial dispute",
+          evidence: [],
+        },
+      },
+      { now: NOW + 10_000 },
+    );
+    if (!disputed.ok) throw new Error(disputed.reason);
+
+    const oldAwardPsbts = buildSignedEscrowPsbtMetadata({
+      secretKey: SK_ARB,
+      derived,
+      utxos: funded.verifiedUtxos,
+      outputs: releaseOutputs,
+    });
+    const settlingOld = reduceEscrowState(
+      disputed.state,
+      {
+        type: "wire",
+        authorPeer: arbPeer,
+        frame: {
+          t: "escrow",
+          v: 1,
+          op: "escrow.cosign",
+          id: contractId,
+          ts: NOW + 11_000,
+          proposalId: "sp_old_utxo_aw1",
+          intent: "dispute_award",
+          maxFeePercent: 10,
+          outputs: releaseOutputs,
+          feeSats: 180,
+          psbtsMetadata: oldAwardPsbts,
+        },
+      },
+      { now: NOW + 11_000 },
+    );
+    if (!settlingOld.ok) throw new Error(settlingOld.reason);
+    expect(settlingOld.state.state).toBe("settling");
+    expect(settlingOld.state.activeProposal?.proposalId).toBe("sp_old_utxo_aw1");
+
+    // Reorg / RBF replaces `"aa".repeat(32):0` with `"dd".repeat(32):1` at 2 confirmations:
+    const afterSwap = reduceEscrowState(
+      settlingOld.state,
+      {
+        type: "chain.funding_verified",
+        at: NOW + 12_000,
+        address: derived.address,
+        utxos: [{ txid: "dd".repeat(32), vout: 1, sats: 85_000, confirmations: 2 }],
+      },
+      { now: NOW + 12_000 },
+    );
+    expect(afterSwap.ok).toBe(true);
+    if (!afterSwap.ok) return;
+    expect(afterSwap.state.state).toBe("disputed");
+    expect(afterSwap.state.activeProposal).toBeUndefined();
+    expect(afterSwap.state.arbitratorProposal).toBeUndefined();
+    expect(afterSwap.state.clientProposal).toBeUndefined();
+
+    // Now Buyer can propose a cooperative settlement spending the NEW UTXO `"dd".repeat(32):1`:
+    const newCoopPsbts = buildSignedEscrowPsbtMetadata({
+      secretKey: SK_BUYER,
+      derived,
+      utxos: afterSwap.state.verifiedUtxos,
+      outputs: releaseOutputs,
+    });
+    const freshCoop = reduceEscrowState(
+      afterSwap.state,
+      {
+        type: "wire",
+        authorPeer: buyerPeer,
+        frame: {
+          t: "escrow",
+          v: 1,
+          op: "escrow.cosign",
+          id: contractId,
+          ts: NOW + 13_000,
+          proposalId: "sp_new_utxo_cp1",
+          intent: "release",
+          maxFeePercent: 10,
+          outputs: releaseOutputs,
+          feeSats: 180,
+          psbtsMetadata: newCoopPsbts,
+        },
+      },
+      { now: NOW + 13_000 },
+    );
+    expect(freshCoop).toMatchObject({
+      ok: true,
+      state: { activeProposal: { proposalId: "sp_new_utxo_cp1" } },
+    });
+
+    // Also verify block reorg dropping confirmations below minConfirmations (2 -> 1) updates confirmations cleanly:
+    const reorged = reduceEscrowState(
+      funded,
+      {
+        type: "chain.funding_verified",
+        at: NOW + 14_000,
+        address: derived.address,
+        utxos: [{ txid: "aa".repeat(32), vout: 0, sats: 85_000, confirmations: 1 }],
+      },
+      { now: NOW + 14_000 },
+    );
+    expect(reorged).toMatchObject({
+      ok: true,
+      state: { state: "funded_mempool", confirmations: 1 },
+    });
+  });
+
+  it("R4-B5 binds pls-market/1 ghostlyPeer by default, rejects invisible zero-width titles, and guards null leaves/roles", () => {
+    const claimedPeer = toZ32(new Uint8Array(32).fill(44));
+    const refNowSec = 1_795_900_200;
+
+    const listingWithPeer = signPlsMarketListing(SK_OUTSIDER, {
+      id: "pls-default-bind",
+      listingType: "arbitrator",
+      title: "Peer-bound listing",
+      summary: "Requires senderPeer by default",
+      description: "",
+      priceSats: 500,
+      status: "active",
+      ghostlyPeer: claimedPeer,
+      createdAt: refNowSec - 5,
+    });
+    const fenced = formatPlsMarketBlock(listingWithPeer);
+
+    // Rejected by default when caller omits senderPeer:
+    expect(verifyPlsMarketListing(listingWithPeer, { now: refNowSec })).toBe(false);
+    expect(parsePlsMarketBlock(fenced, { now: refNowSec })).toMatchObject({ ok: false, code: "invalid_signature" });
+    expect(reducePlsMarketListings([listingWithPeer, fenced], { now: refNowSec })).toEqual([]);
+
+    // Accepted when senderPeer matches OR tool explicitly opts into allowUnboundSender:
+    expect(verifyPlsMarketListing(listingWithPeer, { now: refNowSec, senderPeer: claimedPeer })).toBe(true);
+    expect(verifyPlsMarketListing(listingWithPeer, { now: refNowSec, allowUnboundSender: true })).toBe(true);
+
+    // Invisible / zero-width / line-separator titles are rejected:
+    for (const invisibleTitle of ["\u200b\u200b", "\ufeff", "\u2060", "\u00ad", "Line\u2028Break", "\u200d\u200d", "\u2800"]) {
+      expect(() =>
+        signPlsMarketListing(SK_ARB, {
+          id: "pls-hidden-txt",
+          listingType: "offer",
+          title: invisibleTitle,
+          summary: "",
+          description: "",
+          status: "active",
+          createdAt: refNowSec - 5,
+        }),
+      ).toThrow(PlsEscrowError);
+    }
+
+    // Hostile `derived.leaves: [null]` and `current.roles.buyer: null` return `{ ok: false }` without TypeError:
+    const { funded, derived } = bootstrapR4Confirmed("esc_r4nullguards1");
+    expect(
+      validateEscrowSpendPlan({
+        derived: { ...derived, leaves: [null as never] },
+        utxos: funded.verifiedUtxos,
+        outputs: [{ address: SELLER_PAYOUT, sats: 84_820 }],
+      }),
+    ).toMatchObject({ ok: false, code: "invalid_psbt_or_tx" });
+
+    expect(
+      reduceEscrowState(
+        { ...funded, roles: { ...funded.roles, buyer: null as never } },
+        {
+          type: "wire",
+          authorPeer: sellerPeer,
+          frame: { t: "escrow", v: 1, op: "escrow.cancel", id: funded.id, ts: NOW + 20_000 },
+        },
+        { now: NOW + 20_000 },
+      ),
+    ).toMatchObject({ ok: false, code: "invalid_frame" });
   });
 });

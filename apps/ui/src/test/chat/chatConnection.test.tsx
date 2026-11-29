@@ -646,6 +646,18 @@ describe("ChatConnection: what the panel does", () => {
     expect(screen.queryByTestId("connection-failure")).not.toBeInTheDocument();
   });
 
+  it("forgets a failed Reconnect as soon as a new attempt starts, before the chat is live", async () => {
+    const away = { dataLink: "idle", peerOnline: false, peerParticipationKey: "saved" } as Partial<LinkView>;
+    const { user, engine } = banner(away);
+    engine.on("connect", () => { throw new Error("Could not connect to the peer"); });
+    await user.click(screen.getByRole("button", { name: "Reconnect" }));
+    expect(await screen.findByTestId("connection-failure")).toHaveTextContent("Could not connect to the peer");
+    expect(header()).toMatchObject({ kind: "failure", name: "Connection issue" });
+    act(() => engine.update({ links: [linkView({ availableTransports: all, ...away, dataLink: "offering", peerOnline: true, pairing: { status: "connecting", peerKey: "peer" } as Pairing })] }));
+    expect(header()).toMatchObject({ kind: "waiting", name: "Connecting…" });
+    expect(screen.queryByTestId("connection-failure")).not.toBeInTheDocument();
+  });
+
   // The engine's dial waits up to 90 s for an away contact: Reconnect held the whole panel off for that long (DHT only,
   // Fallback, Reconnect), said nothing, and dropped the focus to the page. Measured on a web build: 90 s.
   it("leaves the panel usable while Reconnect waits for the contact, and a choice meanwhile takes over", async () => {

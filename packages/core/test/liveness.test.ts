@@ -2,7 +2,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { GhostLink, LIVENESS_MISSED_PINGS, LIVENESS_PING_MS, PONG_WAIT_MS, WAKE_ANSWER_GRACE_MS } from "../src/ghostlink";
 import { LinkSession, RELAY_POLL_INTERVALS, AWAITING_PEER_MS } from "../src/link";
 import { createLink } from "../src/invite";
-import { createIdentity } from "../src/identity";
+import { createIdentity, identityFromSeedB64 } from "../src/identity";
+import type { NativeEndpoint } from "../src/pairedTransports";
 // covers: core.liveness, chat.paired.reconnect
 
 afterEach(() => { vi.useRealTimers(); });
@@ -166,4 +167,148 @@ it("a chat whose contact was never seen keeps the active pace in the background 
   (session as unknown as { presence: { lastPacketAt: number } }).presence.lastPacketAt = 0;
   vi.advanceTimersByTime(AWAITING_PEER_MS + 1);
   expect(next()).toBe(RELAY_POLL_INTERVALS.background);
+});
+
+it("a network wake clears discovery and signal publish errors from while away, and ignores in-flight pre-wake Load failed rejections", async () => {
+  vi.useFakeTimers();
+  let backgrounded = true;
+  let rejectInFlightRead: ((error: Error) => void) | null = null;
+  const resolve = vi.fn(() => {
+    if (backgrounded) return Promise.reject(new TypeError("Load failed"));
+    return Promise.resolve(null);
+  });
+  const publish = vi.fn(async () => {
+    if (backgrounded) throw new TypeError("Load failed");
+  });
+  const onDiscoveryError = vi.fn();
+  const onPairingState = vi.fn();
+  const link = new GhostLink({
+    params: { ...createLink().mine, profile: "paired-chat/1" },
+    autoConnect: true,
+    pairing: { credentials: { seedB64: createIdentity().seedB64, peerKey: createIdentity().pubKeyZ32 }, pinPeer: vi.fn() },
+    transport: { publish, resolve, describe: () => ({ protocol: "test", relays: [] }) },
+    createPeerConnection: () => { throw new Error("no dial yet"); },
+    localFetch: vi.fn(), getServices: () => [], getHostedHttpService: () => undefined,
+    events: { onDiscoveryError, onPairingState },
+  });
+  link.start();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(onDiscoveryError).toHaveBeenLastCalledWith(expect.stringContaining("Load failed"));
+
+  // Simulate a WebRTC signal publish failing while backgrounded too.
+  (link as unknown as { signalPublishFailed: boolean }).signalPublishFailed = true;
+  (link as unknown as { sayPairingState(s: unknown): void }).sayPairingState({
+    status: "error",
+    error: "Could not publish connection details: TypeError: Load failed. Retrying.",
+  });
+  expect(onPairingState).toHaveBeenLastCalledWith(expect.objectContaining({ status: "error" }));
+
+  // Start an in-flight read before wake that will reject with Load failed after the user returns.
+  resolve.mockImplementationOnce(() => new Promise((_, reject) => { rejectInFlightRead = reject; }));
+  link.session.pollNow();
+  vi.advanceTimersByTime(50);
+
+  // Foreground return: wake({ network: true }) clears both errors immediately, and the late background failure is ignored.
+  backgrounded = false;
+  link.wake({ network: true });
+  expect(onDiscoveryError).toHaveBeenLastCalledWith(null);
+  expect(onPairingState).toHaveBeenLastCalledWith({ status: "connecting" });
+
+  rejectInFlightRead!(new TypeError("Load failed"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(onDiscoveryError).toHaveBeenLastCalledWith(null);
+
+  // Security rejections stay untouched across network wakes.
+  (link as unknown as { securityRejected: boolean }).securityRejected = true;
+  (link as unknown as { sayPairingState(s: unknown): void }).sayPairingState({ status: "error", error: "Session frame too large" });
+  onPairingState.mockClear();
+  link.wake({ network: true, reconnect: true });
+  expect(onPairingState).not.toHaveBeenCalled();
+
+  await link.stop(false);
+});
+
+it("the higher key still resumes on wake after a background close, and an open pinned chat dials on wake({ reconnect: true })", async () => {
+  vi.useFakeTimers();
+  let pair = createLink();
+  while (identityFromSeedB64(pair.mine.seedB64).pubKeyZ32 < pair.mine.peerPubKeyZ32) pair = createLink();
+
+  const onPairingState = vi.fn();
+  const link = new GhostLink({
+    params: { ...pair.mine, profile: "paired-chat/1" },
+    autoConnect: true,
+    pairing: { credentials: { seedB64: createIdentity().seedB64, peerKey: createIdentity().pubKeyZ32 }, pinPeer: vi.fn() },
+    transport: { publish: vi.fn(async () => {}), resolve: async () => null, describe: () => ({ protocol: "test", relays: [] }) },
+    createPeerConnection: () => { throw new Error("stubbed"); },
+    localFetch: vi.fn(), getServices: () => [], getHostedHttpService: () => undefined,
+    events: { onPairingState },
+  });
+  vi.spyOn(link.session, "pollNow").mockImplementation(() => {});
+  vi.spyOn(link.session, "refreshAdvertisement").mockResolvedValue();
+  vi.spyOn(link.session, "peerPresence", "get").mockReturnValue({ online: true, lastPacketAt: 1, services: [] });
+
+  // First dial while away fails (e.g. session closed while hidden in another app), then wake({ network: true }) still resumes.
+  const dial = vi.spyOn(link.dataLink, "connect").mockRejectedValueOnce(new Error("Load failed")).mockResolvedValue();
+  const inner = link as unknown as { channel: unknown; paired: unknown };
+  inner.channel = { send: vi.fn(), close: vi.fn() };
+  inner.paired = { state: { status: "ready" }, stop() {} };
+  (link.dataLink as unknown as { options: { onClose(): void } }).options.onClose();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(dial, "background close tried once").toHaveBeenCalledTimes(1);
+
+  link.wake({ network: true });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(dial, "foreground wake still resumes for the higher key").toHaveBeenCalledTimes(2);
+
+  // Even with lastLiveOn already spent and cached presence false, wake({ reconnect: true }) dials the open chat without setting error on failure.
+  vi.spyOn(link.session, "peerPresence", "get").mockReturnValue({ online: false, lastPacketAt: 0, services: null });
+  dial.mockRejectedValueOnce(new Error("Could not connect to the peer"));
+  onPairingState.mockClear();
+  link.wake({ network: true, reconnect: true });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(dial).toHaveBeenCalledTimes(3);
+  expect(onPairingState).toHaveBeenCalledWith({ status: "connecting" });
+  expect(onPairingState).not.toHaveBeenCalledWith(expect.objectContaining({ status: "error" }));
+
+  // A contact that explicitly said goodbye is not redialled while its goodbye packet still stands.
+  vi.spyOn(link.session, "peerPresence", "get").mockReturnValue({ online: false, lastPacketAt: 7, services: null });
+  (link as unknown as { departed: { packet: number; until: number } }).departed = { packet: 7, until: Date.now() + 60_000 };
+  link.wake({ network: true, reconnect: true });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(dial).toHaveBeenCalledTimes(3);
+
+  await link.stop(false);
+});
+
+it("a native dial started online goes on to its end across wake({ network: true }), and is not torn down", async () => {
+  vi.useFakeTimers();
+  let made = createLink();
+  while (identityFromSeedB64(made.mine.seedB64).pubKeyZ32 > made.mine.peerPubKeyZ32) made = createLink();
+  const link = new GhostLink({
+    params: { ...made.mine, profile: "paired-chat/1" }, rtcAvailable: false, autoConnect: true, offline: () => false,
+    pairing: { credentials: { seedB64: createIdentity().seedB64, peerKey: createIdentity().pubKeyZ32 }, pinPeer: async () => {} },
+    native: { fallback: true, automatic: true },
+    transport: { publish: async () => {}, resolve: async () => null, describe: () => ({ protocol: "none", relays: [] }) },
+    createPeerConnection: () => { throw new Error("no WebRTC here"); },
+    localFetch: vi.fn(), getServices: () => [], getHostedHttpService: () => undefined,
+  });
+  Object.defineProperty(link.session, "peerPresence", { get: () => ({ online: true, lastPacketAt: Date.now(), services: null }) });
+  link.learnPeerTransports(["iroh/1"], { "iroh/1": { id: "a" } });
+  const calls: number[] = [];
+  const slowIroh: NativeEndpoint = {
+    transport: "iroh/1", descriptor: { id: "iroh/1" }, onConnection: null, onDescriptor: null,
+    connect: () => { calls.push(Date.now()); return new Promise((_, reject) => setTimeout(() => reject(new Error("timed out")), 20_000)); },
+    close: async () => {},
+  };
+  link.registerEndpoint(slowIroh);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(calls).toHaveLength(1);
+
+  // Three seconds into the online dial, the user switches apps and comes back: the dial keeps going instead of restarting.
+  await vi.advanceTimersByTimeAsync(3_000);
+  link.wake({ network: true, reconnect: true });
+  await vi.advanceTimersByTimeAsync(100);
+  expect(calls).toHaveLength(1);
+
+  await link.stop(false);
 });
