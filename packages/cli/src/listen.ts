@@ -350,6 +350,7 @@ export const EVENT_TYPES: readonly string[] = [
   "button.pressed",
   "call.connected", "call.ended", "call.incoming", "call.outgoing", "call.resumed", "call.stalled",
   "chat.announced", "chat.connection", "chat.created", "chat.held", "chat.joined", "chat.pairing", "chat.pinned", "chat.released", "chat.removed", "chat.renamed",
+  "companion.connected", "companion.disabled", "companion.disconnected", "companion.enabled", "companion.revoked", "companion.synced",
   "daemon.started",
   "events.gap",
   "file.done", "file.failed", "file.offered", "file.stage",
