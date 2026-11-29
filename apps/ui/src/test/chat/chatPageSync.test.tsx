@@ -635,4 +635,25 @@ describe("Sidebar & AppBadge: initial 1:1 hydration and search", () => {
       vi.useRealTimers();
     }
   });
+
+  it("opens the list on each chat's history as it is then, not as it was read before it came", async () => {
+    const { startSessionSync } = await import("@ghostly/browser/platform/sync");
+    saveSession({ id: "ana", profile: "paired-chat/1", mySeedB64: "c2VlZEE", peerPubKeyB64: PEER_A, encKeyB64: "a2V5QQ", label: "Ana", messages: [], createdAt: NOW - 100_000 });
+    localStorage.setItem("gb-sessions-imported", "1");
+
+    startSessionSync();
+    fakeEngine.update({ groupsLoaded: true, groups: [], links: [linkView({ id: LINK_A, peerPubKeyZ32: PEER_A, profile: "paired-chat/1", lastMessageAt: NOW - 1_000 } as never)] });
+    const ui = <UpdateProvider><Sidebar /></UpdateProvider>;
+    const { engine, rerender } = renderApp(ui);
+    expect(screen.getByTestId("chat-list")).toHaveAttribute("aria-busy", "true");
+
+    // The history comes, and the list draws again for anything else (a group, a contact's presence) before the sync's
+    // `session-updated` is out, 50 ms later: that first open draw already has the last message, never the
+    // "No messages" of the chat as it was read before its history came.
+    act(() => engine.messages(LINK_A, [{ linkId: LINK_A, id: "peer_a1", text: "hello ana", sender: "peer", timestamp: NOW - 1_000, via: "datalink" }]));
+    rerender(ui);
+    expect(screen.getByTestId("chat-list")).not.toHaveAttribute("aria-busy");
+    expect(screen.queryByText("No messages")).toBeNull();
+    expect(screen.getByText("hello ana")).toBeInTheDocument();
+  });
 });

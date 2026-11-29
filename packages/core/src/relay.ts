@@ -800,6 +800,10 @@ export class RelayTransport implements PkarrTransport {
   private readonly pushedUnread = new Set<string>();
   /** Per relay and key (`${relay} ${key}`), when that relay last pushed or answered a read (`PUSH_SAFETY_POLL_MS`). */
   private readonly relayReadAt = new Map<string, number>();
+  /** Relays whose push stream is currently in the `"connected"` state. */
+  private readonly pushConnectedRelays = new Set<string>();
+  /** Timestamp when each relay's push stream last left `"connected"`, guarding pre-disconnect in-flight HTTP reads. */
+  private readonly pushDisconnectedAt = new Map<string, number>();
   private closed = false;
 
   constructor(options: RelayTransportOptions = {}) {
@@ -989,6 +993,8 @@ export class RelayTransport implements PkarrTransport {
     this.keyUnsubscribers.clear();
     this.pushedUnread.clear();
     this.relayReadAt.clear();
+    this.pushConnectedRelays.clear();
+    this.pushDisconnectedAt.clear();
     if (this.pushSubscriber) {
       this.pushSubscriber.close();
       this.pushSubscriber = null;
@@ -997,14 +1003,58 @@ export class RelayTransport implements PkarrTransport {
 
   private ensurePushSubscriber(): RelayPushSubscriber {
     if (!this.pushSubscriber) {
+      const userOnState = this.pushOptions.onRelayState;
       this.pushSubscriber = new RelayPushSubscriber({
         relays: this.relays,
         fetch: this.fetchFn,
         blockedFor: (relay) => this.breaker.blockedFor(relay),
         ...this.pushOptions,
+        onRelayState: (event) => {
+          this.handlePushRelayState(event);
+          userOnState?.(event);
+        },
       });
     }
     return this.pushSubscriber;
+  }
+
+  private handlePushRelayState(event: RelayPushStateEvent): void {
+    if (event.state === "connected") {
+      this.pushConnectedRelays.add(event.relay);
+      return;
+    }
+    if (this.pushConnectedRelays.delete(event.relay)) {
+      this.dropRelayPushFreshness(event.relay);
+    }
+  }
+
+  /**
+   * Drops push freshness marks (`relayReadAt`) for `relay` when its push connection disconnects, and recomputes or
+   * clears `readAt` / `pushedUnread` for keys whose freshness came solely from `relay` so the first read after a
+   * reconnect queries the relay (warming a restarted proxy relay's cold cache from upstream).
+   */
+  private dropRelayPushFreshness(relay: string): void {
+    this.pushDisconnectedAt.set(relay, Date.now());
+    const prefix = `${relay} `;
+    for (const slot of this.relayReadAt.keys()) {
+      if (!slot.startsWith(prefix)) continue;
+      const key = slot.slice(prefix.length);
+      this.relayReadAt.delete(slot);
+      let latestOther: number | undefined;
+      for (const other of this.relays) {
+        if (other === relay) continue;
+        const at = this.relayReadAt.get(`${other} ${key}`);
+        if (at !== undefined && (latestOther === undefined || at > latestOther)) {
+          latestOther = at;
+        }
+      }
+      if (latestOther !== undefined) {
+        this.readAt.set(key, latestOther);
+      } else {
+        this.readAt.delete(key);
+        this.pushedUnread.delete(key);
+      }
+    }
   }
 
   private handlePushedPacket(packet: SignedPacket, meta: RelayPushDeliveryMeta): void {
@@ -1016,11 +1066,9 @@ export class RelayTransport implements PkarrTransport {
     this.sawTimestamp(key, packet.timestampMicros);
     this.newest.set(key, next);
     this.missing.delete(key);
+    // A pushed frame proves the persistent stream is alive, not that HTTP GET/PUT answers: leave the HTTP
+    // circuit breaker, GET network cool-down, slow demotion, and unanswering timestamps untouched.
     const now = Date.now();
-    this.answeredAt.set(meta.relay, now);
-    this.networkCooldown.delete(`GET ${meta.relay}`);
-    this.slowUntil.delete(meta.relay);
-    this.breaker.success(meta.relay, this.relays);
     this.lastRelay = meta.relay;
     this.answeredRead(key);
     this.markRelayRead(meta.relay, key, now);
@@ -1085,6 +1133,7 @@ export class RelayTransport implements PkarrTransport {
     const keep = new Set(this.relays);
     this.batchCapability.prune(keep);
     for (const slot of this.relayReadAt.keys()) if (!keep.has(slot.slice(0, slot.lastIndexOf(" ")))) this.relayReadAt.delete(slot);
+    for (const r of this.pushDisconnectedAt.keys()) if (!keep.has(r)) this.pushDisconnectedAt.delete(r);
     if (!this.closed) this.pushSubscriber?.setRelays(this.relays);
   }
 
@@ -1654,7 +1703,9 @@ export class RelayTransport implements PkarrTransport {
       }
       this.lastRelay = relay;
       this.answeredRead(pubKeyZ32);
-      this.markRelayRead(relay, pubKeyZ32);
+      if (attempt.started >= (this.pushDisconnectedAt.get(relay) ?? 0)) {
+        this.markRelayRead(relay, pubKeyZ32);
+      }
       this.readFrom(pubKeyZ32, relay);
       return this.newest.get(pubKeyZ32) ?? null;
     }

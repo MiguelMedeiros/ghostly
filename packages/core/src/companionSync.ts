@@ -1642,6 +1642,52 @@ export class CompanionSyncEngine {
     return out;
   }
 
+  /** Returns all currently tracked scope names in `O(scopes)` without copying or sorting items. */
+  listScopes(): CompanionScope[] {
+    return [...this.scopes.keys()];
+  }
+
+  /** True when `scope` holds at least one non-deleted item authored by `authorDevice`, without copying or sorting. */
+  scopeHasAuthor(scope: CompanionScope, authorDevice: string): boolean {
+    const state = this.scopes.get(scope);
+    if (!state) return false;
+    for (const item of state.items.values()) {
+      if (!item.deleted && item.authorDevice === authorDevice) return true;
+    }
+    return false;
+  }
+
+  /** True when `scope` holds at least one non-deleted item (optionally ignoring `excludeItemId`), without sorting. */
+  hasLiveItems(scope: CompanionScope, excludeItemId?: string): boolean {
+    const state = this.scopes.get(scope);
+    if (!state) return false;
+    for (const item of state.items.values()) {
+      if (!item.deleted && item.itemId !== excludeItemId) return true;
+    }
+    return false;
+  }
+
+  /** Returns non-deleted item counts per non-empty scope without copying or sorting item records. */
+  getLiveItemCounts(): Record<string, number> {
+    const out: Record<string, number> = {};
+    for (const scope of [...this.scopes.keys()].sort()) {
+      const state = this.scopes.get(scope)!;
+      let count = 0;
+      for (const item of state.items.values()) {
+        if (!item.deleted) count++;
+      }
+      if (count > 0) out[scope] = count;
+    }
+    return out;
+  }
+
+  /** Returns the total number of retained delta log entries across all scopes in `O(scopes)`. */
+  getBufferedLogCount(): number {
+    let total = 0;
+    for (const state of this.scopes.values()) total += state.log.length;
+    return total;
+  }
+
   /** Returns the local log head sequence per scope. */
   getLocalHeadCursors(): Record<string, number> {
     const out: Record<string, number> = {};

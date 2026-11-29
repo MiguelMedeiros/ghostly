@@ -396,10 +396,11 @@ export class DeviceOps {
   /**
    * Opens the wallets whose SDK database has one writer in the world (Fedimint, Spark and the Breez source, Ark, Bark),
    * once a good turn read under 60 seconds old says this device is the active one. Without one they wait, and the next
-   * good read opens them.
+   * good read opens them. So they do while the wallets' home marks could not be read (`homesUnknown`): the first good
+   * read of those opens them.
    */
   async openSingleWriters(): Promise<void> {
-    if (!(await this.node.singleWriterTurn())) { this.singleWritersWaiting = true; return; }
+    if (!(await this.node.singleWriterTurn()) || this.node.walletOps.homesUnknown) { this.singleWritersWaiting = true; return; }
     if (this.node.shuttingDown) return;
     this.singleWritersWaiting = false;
     // Federations joined before: opened (and the notes a contact sent that an interruption left unredeemed, redeemed).
@@ -890,6 +891,7 @@ export class DeviceOps {
     this.node.reactionNotesBefore.delete(linkId);
     this.node.reactionNotesWhole.delete(linkId);
     this.node.chatOps.chatSearch.forget(linkId);
+    this.node.chatOps.forgetCardPresses(linkId);
     this.node.appOps.appShelf?.forgetScope(linkId);
     this.node.events.onMessages(linkId, []);
     // Its mute goes too, as the page's does: joined again under the id, it is not muted. Not through

@@ -985,13 +985,17 @@ describe("RelayPool live push integration with pkarr-relay", () => {
 
       let failHttp502 = false;
       const trips: string[] = [];
+      let recoveries = 0;
       const pool = new RelayPool({
         relays: [url],
         push: true,
         createWebSocket: mode === "sse" ? null : undefined,
         freshReadMs: 0,
         requestsPerMinute: Infinity,
-        breaker: { onTrip: (_relay, reason) => { trips.push(reason); } },
+        breaker: {
+          onTrip: (_relay, reason) => { trips.push(reason); },
+          onRecover: () => { recoveries++; },
+        },
         fetch: (async (input, init) => {
           const reqUrl = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
           if (failHttp502 && !reqUrl.includes("/subscribe")) {
@@ -1028,12 +1032,15 @@ describe("RelayPool live push integration with pkarr-relay", () => {
       await new Promise((r) => setTimeout(r, 25));
       expect(pool.isPushedOn(url, target.pubKeyZ32)).toBe(true);
 
-      // Publish m2 via writer: the already-connected push stream delivers m2 in <500 ms despite the HTTP breaker hold.
+      // Publish m2 via writer: the already-connected push stream delivers m2 in <500 ms despite the HTTP breaker hold,
+      // and the pushed packet does NOT falsely close the failing HTTP circuit breaker.
       const ts2 = writer.nextTimestamp(target.pubKeyZ32) + 1_000n;
       const t0 = performance.now();
       await writer.publishPayload(target.pubKeyZ32, createRelayPayload(target, [{ label: "_v", value: `${mode}-m2` }], ts2));
       await waitFor(() => received.includes(`${mode}-m2`), 500, 5);
       expect(performance.now() - t0).toBeLessThan(500);
+      expect(pool.discovery().relays[0]?.state).toBe("failing");
+      expect(recoveries).toBe(0);
     }
   });
 
@@ -1134,5 +1141,278 @@ describe("RelayPool live push integration with pkarr-relay", () => {
     failPushRelay2 = false;
     await waitFor(() => pool2.isPushedOn(pushUrl2, target2.pubKeyZ32) && received2.includes("timer-reopen"), 1_500, 10);
     expect(subscribeAttempts2).toBeGreaterThan(hitsAtTrip2);
+  });
+
+  it("never resets HTTP failure streaks or reopens a tripped HTTP breaker when live push frames arrive in between", async () => {
+    const { url: relayA } = await spawnPushRelay();
+    const { url: relayB } = await spawnPushRelay();
+    const writerA = new RelayPool({ relays: [relayA], push: false, requestsPerMinute: Infinity, log: () => {} });
+    const writerB = new RelayPool({ relays: [relayB], push: false, requestsPerMinute: Infinity, log: () => {} });
+
+    let failHttpOnA = false;
+    let coldGetsToA = 0;
+    const tripsOnA: string[] = [];
+    let recoveriesOnA = 0;
+    const pool = new RelayPool({
+      relays: [relayA, relayB],
+      push: true,
+      batch: false,
+      freshReadMs: 0,
+      requestsPerMinute: Infinity,
+      breaker: {
+        onTrip: (relay, reason) => { if (relay === relayA) tripsOnA.push(reason); },
+        onRecover: (relay) => { if (relay === relayA) recoveriesOnA++; },
+      },
+      fetch: (async (input, init) => {
+        const reqUrl = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (failHttpOnA && reqUrl.startsWith(relayA) && !reqUrl.includes("/subscribe")) {
+          coldGetsToA++;
+          throw new TypeError("Failed to fetch");
+        }
+        return fetch(input, init);
+      }) as typeof fetch,
+      log: () => {},
+    });
+    cleanups.push(() => pool.close(), () => writerA.close(), () => writerB.close());
+
+    const pushedPeer = createIdentity();
+    const pushedValues: string[] = [];
+    await writerA.publish(pushedPeer, [{ label: "_v", value: "p0" }]);
+    pool.subscribeKey(pushedPeer.pubKeyZ32, (pkt) => {
+      pushedValues.push(pkt.records[0]?.value ?? "");
+    });
+    await waitFor(() => pool.isPushedOn(relayA, pushedPeer.pubKeyZ32) && pushedValues.includes("p0"));
+
+    const coldPeers = Array.from({ length: 6 }, () => createIdentity());
+    await Promise.all(coldPeers.map((id, idx) => writerB.publish(id, [{ label: "_v", value: `cold-${idx}` }])));
+
+    // Force cold reads to try relayA first by marking relayB as lastReadFrom, and interleave a live push on relayA
+    // after each HTTP failure on relayA: relayA must STILL trip after 3 HTTP failures!
+    const lastReadFrom = (pool as unknown as { lastReadFrom: Map<string, string> }).lastReadFrom;
+    const networkCooldown = (pool as unknown as { networkCooldown: Map<string, number> }).networkCooldown;
+    failHttpOnA = true;
+
+    for (let i = 0; i < 3; i++) {
+      networkCooldown.delete(`GET ${relayA}`);
+      lastReadFrom.set(coldPeers[i]!.pubKeyZ32, relayB);
+      const res = await pool.resolve(coldPeers[i]!.pubKeyZ32);
+      expect(res?.records[0]?.value).toBe(`cold-${i}`);
+
+      if (i < 2) {
+        expect(tripsOnA).toHaveLength(0);
+        // Deliver a live push from relayA between HTTP failures: must NOT wipe relayA's HTTP failure count.
+        const ts = writerA.nextTimestamp(pushedPeer.pubKeyZ32) + 1_000n;
+        await writerA.publishPayload(pushedPeer.pubKeyZ32, createRelayPayload(pushedPeer, [{ label: "_v", value: `interleaved-${i}` }], ts));
+        await waitFor(() => pushedValues.includes(`interleaved-${i}`));
+      }
+    }
+
+    expect(tripsOnA).toHaveLength(1);
+    expect(pool.discovery().relays.find((r) => r.relay === relayA)?.state).toBe("failing");
+
+    // Deliver another live push from relayA AFTER its breaker tripped: breaker must stay "failing" (0 recoveries),
+    // and cold HTTP reads for other keys must skip relayA completely (0 additional HTTP requests to relayA).
+    const tsAfterTrip = writerA.nextTimestamp(pushedPeer.pubKeyZ32) + 1_000n;
+    await writerA.publishPayload(pushedPeer.pubKeyZ32, createRelayPayload(pushedPeer, [{ label: "_v", value: "after-trip" }], tsAfterTrip));
+    await waitFor(() => pushedValues.includes("after-trip"));
+
+    expect(recoveriesOnA).toBe(0);
+    expect(pool.discovery().relays.find((r) => r.relay === relayA)?.state).toBe("failing");
+
+    const coldGetsAtTrip = coldGetsToA;
+    for (let i = 3; i < 6; i++) {
+      lastReadFrom.set(coldPeers[i]!.pubKeyZ32, relayB);
+      const res = await pool.resolve(coldPeers[i]!.pubKeyZ32);
+      expect(res?.records[0]?.value).toBe(`cold-${i}`);
+    }
+    expect(coldGetsToA).toBe(coldGetsAtTrip);
+  });
+
+  it("drops a relay's push freshness marks on disconnect so reconnecting to a restarted proxy relay fetches cold upstream updates on the very next read", async () => {
+    for (const mode of ["ws", "sse"] as const) {
+      const upstream = await spawnLegacyRelay(404);
+      const proxyLimits = {
+        requestsPerMinute: 5_000,
+        connectsPerMinutePerIp: 500,
+        bytesPerSecondPerIp: 16 * 1024 * 1024,
+        burstBytesPerIp: 32 * 1024 * 1024,
+        upstreamRefreshMs: 60_000,
+      };
+
+      const proxy1 = await startRelay({
+        port: 0,
+        host: "127.0.0.1",
+        upstreams: [upstream.url],
+        limits: proxyLimits,
+      });
+      let proxyClosed = false;
+      cleanups.push(async () => {
+        if (!proxyClosed) await proxy1.close({ stopMs: 200 });
+      });
+
+      const proxyPort = proxy1.port;
+      const proxyUrl = `http://127.0.0.1:${proxyPort}`;
+
+      const writerViaProxy = new RelayPool({ relays: [proxyUrl], push: false, requestsPerMinute: Infinity, log: () => {} });
+      const upstreamWriter = new RelayPool({ relays: [upstream.url], push: false, requestsPerMinute: Infinity, log: () => {} });
+      const reader = new RelayPool({
+        relays: [proxyUrl],
+        batch: false,
+        createWebSocket: mode === "sse" ? null : undefined,
+        freshReadMs: 500,
+        pushPollIntervalMs: 60_000,
+        pushReconnectBaseMs: 30,
+        pushReconnectMaxMs: 60,
+        requestsPerMinute: Infinity,
+        log: () => {},
+      });
+      cleanups.push(() => writerViaProxy.close(), () => upstreamWriter.close(), () => reader.close());
+
+      const contact = createIdentity();
+      const pushed: string[] = [];
+      await writerViaProxy.publish(contact, [{ label: "_v", value: `${mode}-v1` }]);
+      reader.subscribeKey(contact.pubKeyZ32, (pkt) => {
+        pushed.push(pkt.records[0]?.value ?? "");
+      });
+
+      await waitFor(() => reader.isPushedOn(proxyUrl, contact.pubKeyZ32) && pushed.includes(`${mode}-v1`));
+      expect((await reader.resolve(contact.pubKeyZ32, { background: true }))?.records[0]?.value).toBe(`${mode}-v1`);
+      expect(proxy1.stats().gets).toBe(0);
+
+      // Restart the proxy relay on the same loopback port (cold in-memory cache) while v2 lands upstream.
+      await proxy1.close({ stopMs: 200 });
+      proxyClosed = true;
+      await waitFor(() => !reader.isPushedOn(proxyUrl, contact.pubKeyZ32));
+
+      const ts2 = writerViaProxy.nextTimestamp(contact.pubKeyZ32) + 1_000n;
+      await upstreamWriter.publishPayload(contact.pubKeyZ32, createRelayPayload(contact, [{ label: "_v", value: `${mode}-v2` }], ts2));
+
+      const proxy2 = await startRelay({
+        port: proxyPort,
+        host: "127.0.0.1",
+        upstreams: [upstream.url],
+        limits: proxyLimits,
+      });
+      cleanups.push(() => proxy2.close({ stopMs: 200 }));
+
+      // Wait until push reconnects to the restarted proxy (whose cache is cold, so no reconnect snapshot is pushed).
+      await waitFor(() => reader.isPushedOn(proxyUrl, contact.pubKeyZ32));
+
+      // Very first background read after reconnect queries proxy2 immediately (<3s, no 30-60s stale window),
+      // triggering proxy2's cold upstream fetch of v2.
+      const tRead = performance.now();
+      const afterRestart = await reader.resolve(contact.pubKeyZ32, { background: true });
+      expect(afterRestart?.records[0]?.value).toBe(`${mode}-v2`);
+      expect(performance.now() - tRead).toBeLessThan(3_000);
+      expect(proxy2.stats().gets).toBe(1);
+
+      // Subsequent background read after freshReadMs stays coalesced on the new connection's fresh mark (0 extra GETs).
+      await new Promise((r) => setTimeout(r, 550));
+      expect((await reader.resolve(contact.pubKeyZ32, { background: true }))?.records[0]?.value).toBe(`${mode}-v2`);
+      expect(proxy2.stats().gets).toBe(1);
+    }
+  });
+
+  it("ignores in-flight HTTP reads started before a push disconnect when marking post-reconnect push freshness", async () => {
+    const upstream = await spawnLegacyRelay(404);
+    const proxyLimits = {
+      requestsPerMinute: 5_000,
+      connectsPerMinutePerIp: 500,
+      bytesPerSecondPerIp: 16 * 1024 * 1024,
+      burstBytesPerIp: 32 * 1024 * 1024,
+      upstreamRefreshMs: 60_000,
+    };
+
+    const proxy1 = await startRelay({
+      port: 0,
+      host: "127.0.0.1",
+      upstreams: [upstream.url],
+      limits: proxyLimits,
+    });
+    let proxy1Closed = false;
+    cleanups.push(async () => {
+      if (!proxy1Closed) await proxy1.close({ stopMs: 200 });
+    });
+
+    const proxyPort = proxy1.port;
+    const proxyUrl = `http://127.0.0.1:${proxyPort}`;
+
+    const contact = createIdentity();
+    let holdNextGet = false;
+    let gateEntered = false;
+    let releaseGate!: () => void;
+    const gatePromise = new Promise<void>((resolve) => {
+      releaseGate = resolve;
+    });
+
+    const writerViaProxy = new RelayPool({ relays: [proxyUrl], push: false, requestsPerMinute: Infinity, log: () => {} });
+    const upstreamWriter = new RelayPool({ relays: [upstream.url], push: false, requestsPerMinute: Infinity, log: () => {} });
+    const reader = new RelayPool({
+      relays: [proxyUrl],
+      push: true,
+      batch: false,
+      freshReadMs: 25,
+      pushPollIntervalMs: 60_000,
+      pushReconnectBaseMs: 30,
+      pushReconnectMaxMs: 60,
+      requestsPerMinute: Infinity,
+      fetch: (async (input, init) => {
+        const reqUrl = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (holdNextGet && reqUrl === `${proxyUrl}/${contact.pubKeyZ32}`) {
+          holdNextGet = false;
+          const res = await fetch(input, init);
+          const buf = await res.arrayBuffer();
+          gateEntered = true;
+          await gatePromise;
+          return new Response(buf, { status: res.status, headers: res.headers });
+        }
+        return fetch(input, init);
+      }) as typeof fetch,
+      log: () => {},
+    });
+    cleanups.push(() => writerViaProxy.close(), () => upstreamWriter.close(), () => reader.close());
+
+    const pushed: string[] = [];
+    await writerViaProxy.publish(contact, [{ label: "_v", value: "v1" }]);
+    reader.subscribeKey(contact.pubKeyZ32, (pkt) => {
+      pushed.push(pkt.records[0]?.value ?? "");
+    });
+    await waitFor(() => reader.isPushedOn(proxyUrl, contact.pubKeyZ32) && pushed.includes("v1"));
+    await new Promise((r) => setTimeout(r, 35));
+
+    // Start an HTTP GET before the push stream disconnects, and hold its response at the gate.
+    holdNextGet = true;
+    const inFlightRead = reader.resolve(contact.pubKeyZ32, { signal: true });
+    await waitFor(() => gateEntered);
+
+    // Ensure Date.now() moves past attempt.started, then restart the proxy while v2 lands upstream.
+    await new Promise((r) => setTimeout(r, 5));
+    await proxy1.close({ stopMs: 200 });
+    proxy1Closed = true;
+    await waitFor(() => !reader.isPushedOn(proxyUrl, contact.pubKeyZ32));
+
+    const ts2 = writerViaProxy.nextTimestamp(contact.pubKeyZ32) + 1_000n;
+    await upstreamWriter.publishPayload(contact.pubKeyZ32, createRelayPayload(contact, [{ label: "_v", value: "v2" }], ts2));
+
+    const proxy2 = await startRelay({
+      port: proxyPort,
+      host: "127.0.0.1",
+      upstreams: [upstream.url],
+      limits: proxyLimits,
+    });
+    cleanups.push(() => proxy2.close({ stopMs: 200 }));
+
+    // Release the pre-disconnect GET so it settles AFTER dropRelayPushFreshness ran.
+    releaseGate();
+    expect((await inFlightRead)?.records[0]?.value).toBe("v1");
+
+    // Wait for push to reconnect to proxy2 (cold cache) and for the 25ms freshReadMs dedup window to pass.
+    await waitFor(() => reader.isPushedOn(proxyUrl, contact.pubKeyZ32));
+    await new Promise((r) => setTimeout(r, 35));
+
+    // Next background read must still send a GET to proxy2 and return v2 rather than skipping proxy2 for 60s.
+    const nextRead = await reader.resolve(contact.pubKeyZ32, { background: true });
+    expect(nextRead?.records[0]?.value).toBe("v2");
+    expect(proxy2.stats().gets).toBe(1);
   });
 });

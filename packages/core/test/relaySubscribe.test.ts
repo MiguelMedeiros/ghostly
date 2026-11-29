@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { Duplex } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fromZ32, toBase64, toZ32, utf8Encode } from "../src/bytes";
+import * as identityModule from "../src/identity";
 import { createIdentity, type Identity } from "../src/identity";
 import { createRelayPayload, PKARR_FUTURE_SKEW_MS, RELAY_PAYLOAD_MAX_BYTES, signRelayPayload } from "../src/pkarr";
 import {
@@ -10,8 +11,11 @@ import {
   encodeSubscribeFrame,
   encodeUnsubscribeFrame,
   isPushUnsupportedStatus,
+  MAX_INVALID_FRAMES_PER_CONN,
   PUSH_CAPABILITY_TTL_MS,
   PUSH_IDLE_TIMEOUT_MS,
+  PUSH_INVALID_FRAME_WINDOW_MS,
+  PUSH_MAX_KEYS_PER_CONNECTION,
   PUSH_PING_INTERVAL_MS,
   PushCapabilityCache,
   RELAY_PAYLOAD_MIN_BYTES,
@@ -125,6 +129,7 @@ interface LivePushRelay {
 const activeCleanups: Array<() => Promise<void> | void> = [];
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   vi.useRealTimers();
   while (activeCleanups.length > 0) {
     const fn = activeCleanups.pop()!;
@@ -1143,6 +1148,12 @@ describe("RelayPushSubscriber live WebSocket and SSE integration", () => {
                   fn({ data: JSON.stringify({ op: "subscribed", keys, count: keys.length }) });
                 }
               });
+            } else if (parsed.op === "ping") {
+              queueMicrotask(() => {
+                for (const fn of listeners.message) {
+                  fn({ data: JSON.stringify({ op: "pong" }) });
+                }
+              });
             }
           },
           close: () => { ws.readyState = 3; },
@@ -1202,5 +1213,281 @@ describe("RelayPushSubscriber live WebSocket and SSE integration", () => {
     expect(sseCalls).toBe(2);
     expect(sub.pushSupport("https://upgrade-later.test")).toBe("sse");
     expect(sub.isPushed(alice.pubKeyZ32)).toBe(true);
+  });
+
+  it("closes WebSocket and SSE streams after MAX_INVALID_FRAMES_PER_CONN invalid signatures and escalates backoff", async () => {
+    vi.useFakeTimers();
+    const alice = createIdentity();
+    const otherSigner = createIdentity();
+    const mismatchedB64 = toBase64(makePacket(otherSigner, 500n, "wrong-key"));
+    const verifySpy = vi.spyOn(identityModule, "verify");
+
+    interface MockConn {
+      closedWith: number | null;
+      emitUpdateBatch: (count: number) => void;
+    }
+    const wsConns: MockConn[] = [];
+
+    const sub = new RelayPushSubscriber({
+      relays: ["https://bad-sig-ws.test"],
+      reconnectBaseMs: 500,
+      reconnectMaxMs: 8_000,
+      random: () => 1, // deterministic delay = exp * 1.0 (500ms, 1000ms, 2000ms)
+      createWebSocket: () => {
+        const listeners: Record<string, Array<(ev?: unknown) => void>> = { open: [], message: [], error: [], close: [] };
+        const entry: MockConn = {
+          closedWith: null,
+          emitUpdateBatch: (count) => {
+            const frame = JSON.stringify({ op: "update", key: alice.pubKeyZ32, seq: "500", packet: mismatchedB64 });
+            for (let i = 0; i < count; i++) {
+              for (const fn of listeners.message) fn({ data: frame });
+            }
+          },
+        };
+        wsConns.push(entry);
+        const ws: RelayWebSocketLike & { readyState: number } = {
+          readyState: 0,
+          send: (data: string) => {
+            const parsed = JSON.parse(data) as Record<string, unknown>;
+            const keys = parsed.keys;
+            if (parsed.op === "subscribe" && Array.isArray(keys)) {
+              queueMicrotask(() => {
+                for (const fn of listeners.message) {
+                  fn({ data: JSON.stringify({ op: "subscribed", keys, count: keys.length }) });
+                }
+              });
+            } else if (parsed.op === "ping") {
+              queueMicrotask(() => {
+                for (const fn of listeners.message) {
+                  fn({ data: JSON.stringify({ op: "pong" }) });
+                }
+              });
+            }
+          },
+          close: (code?: number) => {
+            entry.closedWith = code ?? 1000;
+            ws.readyState = 3;
+          },
+          addEventListener: (type, fn) => { listeners[type]?.push(fn as (ev?: unknown) => void); },
+        };
+        queueMicrotask(() => {
+          ws.readyState = 1;
+          for (const fn of listeners.open) fn();
+        });
+        return ws;
+      },
+    });
+    activeCleanups.push(() => sub.close());
+
+    let delivered = 0;
+    sub.watch(alice.pubKeyZ32, () => { delivered++; });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(wsConns).toHaveLength(1);
+    verifySpy.mockClear();
+
+    // Streaming 200 invalid-signature frames closes immediately at frame 5 instead of verifying all 200.
+    wsConns[0].emitUpdateBatch(200);
+    expect(verifySpy).toHaveBeenCalledTimes(MAX_INVALID_FRAMES_PER_CONN);
+    expect(wsConns[0].closedWith).toBe(1008);
+    expect(delivered).toBe(0);
+
+    // First reconnect waits 500 ms (`attempt` 0 -> 1).
+    await vi.advanceTimersByTimeAsync(499);
+    expect(wsConns).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(2);
+    expect(wsConns).toHaveLength(2);
+
+    // Even after receiving `subscribed`, another 5 invalid frames escalate backoff to 1,000 ms (`attempt` 1 -> 2).
+    verifySpy.mockClear();
+    wsConns[1].emitUpdateBatch(50);
+    expect(verifySpy).toHaveBeenCalledTimes(MAX_INVALID_FRAMES_PER_CONN);
+    expect(wsConns[1].closedWith).toBe(1008);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(wsConns).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(2);
+    expect(wsConns).toHaveLength(3);
+
+    // Also verify invalid frames older than `PUSH_INVALID_FRAME_WINDOW_MS` age out without closing a healthy socket.
+    wsConns[2].emitUpdateBatch(MAX_INVALID_FRAMES_PER_CONN - 1);
+    expect(wsConns[2].closedWith).toBeNull();
+    await vi.advanceTimersByTimeAsync(PUSH_INVALID_FRAME_WINDOW_MS + 10);
+    wsConns[2].emitUpdateBatch(MAX_INVALID_FRAMES_PER_CONN - 1);
+    expect(wsConns[2].closedWith).toBeNull();
+
+    // SSE stream with 100 invalid-signature events in one chunk also stops at 5 verifications and aborts.
+    verifySpy.mockClear();
+    let sseAborted = false;
+    const sseSub = new RelayPushSubscriber({
+      relays: ["https://bad-sig-sse.test"],
+      createWebSocket: null,
+      reconnectBaseMs: 500,
+      random: () => 1,
+      fetch: (async (_url, init) => {
+        let bodyText = `event: subscribed\ndata: {"keys":["${alice.pubKeyZ32}"],"count":1}\n\n`;
+        const line = JSON.stringify({ key: alice.pubKeyZ32, seq: "500", packet: mismatchedB64 });
+        for (let i = 0; i < 100; i++) {
+          bodyText += `event: update\nid: 500\ndata: ${line}\n\n`;
+        }
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            init?.signal?.addEventListener("abort", () => { sseAborted = true; });
+            controller.enqueue(utf8Encode(bodyText));
+          },
+        });
+        return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+      }) as typeof fetch,
+    });
+    activeCleanups.push(() => sseSub.close());
+    sseSub.watch(alice.pubKeyZ32, () => {});
+    await vi.advanceTimersByTimeAsync(1);
+    expect(verifySpy).toHaveBeenCalledTimes(MAX_INVALID_FRAMES_PER_CONN);
+    expect(sseAborted).toBe(true);
+  });
+
+  it("caps per-connection verification burst rate while delivering full 256-key initial snapshots plus live updates", async () => {
+    // 1. Tight custom `verifyBurstPerConn: 8` stops a 100-packet burst at 8 verifications and closes with 1008.
+    vi.useFakeTimers();
+    const alice = createIdentity();
+    const prebuiltFrames: string[] = [];
+    for (let i = 1; i <= 40; i++) {
+      const seq = BigInt(i);
+      prebuiltFrames.push(JSON.stringify({
+        op: "update",
+        key: alice.pubKeyZ32,
+        seq: seq.toString(),
+        packet: toBase64(makePacket(alice, seq, `m-${i}`)),
+      }));
+    }
+
+    const verifySpy = vi.spyOn(identityModule, "verify");
+    let burstClosedCode: number | null = null;
+    let sendBurst: (() => void) | null = null;
+
+    const cappedSub = new RelayPushSubscriber({
+      relays: ["https://verify-cap.test"],
+      verifyBurstPerConn: 8,
+      verifyRatePerSec: 8,
+      reconnectBaseMs: 500,
+      random: () => 1,
+      createWebSocket: () => {
+        const listeners: Record<string, Array<(ev?: unknown) => void>> = { open: [], message: [], error: [], close: [] };
+        sendBurst = () => {
+          for (const frame of prebuiltFrames) {
+            for (const fn of listeners.message) fn({ data: frame });
+          }
+        };
+        const ws: RelayWebSocketLike & { readyState: number } = {
+          readyState: 0,
+          send: (data: string) => {
+            const parsed = JSON.parse(data) as Record<string, unknown>;
+            const keys = parsed.keys;
+            if (parsed.op === "subscribe" && Array.isArray(keys)) {
+              queueMicrotask(() => {
+                for (const fn of listeners.message) {
+                  fn({ data: JSON.stringify({ op: "subscribed", keys, count: keys.length }) });
+                }
+              });
+            } else if (parsed.op === "ping") {
+              queueMicrotask(() => {
+                for (const fn of listeners.message) {
+                  fn({ data: JSON.stringify({ op: "pong" }) });
+                }
+              });
+            }
+          },
+          close: (code?: number) => {
+            burstClosedCode = code ?? 1000;
+            ws.readyState = 3;
+          },
+          addEventListener: (type, fn) => { listeners[type]?.push(fn as (ev?: unknown) => void); },
+        };
+        queueMicrotask(() => {
+          ws.readyState = 1;
+          for (const fn of listeners.open) fn();
+        });
+        return ws;
+      },
+    });
+    activeCleanups.push(() => cappedSub.close());
+
+    const cappedDelivered: bigint[] = [];
+    cappedSub.watch(alice.pubKeyZ32, (pkt) => cappedDelivered.push(pkt.timestampMicros));
+    await vi.advanceTimersByTimeAsync(1);
+    verifySpy.mockClear();
+
+    sendBurst!();
+    expect(verifySpy).toHaveBeenCalledTimes(8);
+    expect(cappedDelivered).toHaveLength(8);
+    expect(burstClosedCode).toBe(1008);
+    cappedSub.close();
+    verifySpy.mockRestore();
+
+    // 2. Default limits: a full 256-key initial snapshot + 128 immediate live updates (384 verifications at t=0)
+    // deliver 100% of records with zero drops and zero reconnects.
+    const keys = Array.from({ length: PUSH_MAX_KEYS_PER_CONNECTION }, () => createIdentity());
+    const initialFrames = keys.map((id) => JSON.stringify({
+      op: "update",
+      key: id.pubKeyZ32,
+      seq: "1",
+      packet: toBase64(makePacket(id, 1n, "snap")),
+    }));
+    const liveFrames = keys.slice(0, 128).map((id) => JSON.stringify({
+      op: "update",
+      key: id.pubKeyZ32,
+      seq: "2",
+      packet: toBase64(makePacket(id, 2n, "live")),
+    }));
+
+    let socketOpens = 0;
+    let triggerTraffic: (() => void) | null = null;
+    const fullSub = new RelayPushSubscriber({
+      relays: ["https://full-snapshot.test"],
+      createWebSocket: () => {
+        socketOpens++;
+        const listeners: Record<string, Array<(ev?: unknown) => void>> = { open: [], message: [], error: [], close: [] };
+        triggerTraffic = () => {
+          for (const frame of initialFrames) {
+            for (const fn of listeners.message) fn({ data: frame });
+          }
+          for (const frame of liveFrames) {
+            for (const fn of listeners.message) fn({ data: frame });
+          }
+        };
+        const ws: RelayWebSocketLike & { readyState: number } = {
+          readyState: 0,
+          send: (data: string) => {
+            const parsed = JSON.parse(data) as Record<string, unknown>;
+            const reqKeys = parsed.keys;
+            if (parsed.op === "subscribe" && Array.isArray(reqKeys)) {
+              queueMicrotask(() => {
+                for (const fn of listeners.message) {
+                  fn({ data: JSON.stringify({ op: "subscribed", keys: reqKeys, count: reqKeys.length }) });
+                }
+              });
+            }
+          },
+          close: () => { ws.readyState = 3; },
+          addEventListener: (type, fn) => { listeners[type]?.push(fn as (ev?: unknown) => void); },
+        };
+        queueMicrotask(() => {
+          ws.readyState = 1;
+          for (const fn of listeners.open) fn();
+        });
+        return ws;
+      },
+    });
+    activeCleanups.push(() => fullSub.close());
+
+    let totalDelivered = 0;
+    for (const id of keys) {
+      fullSub.watch(id.pubKeyZ32, () => { totalDelivered++; });
+    }
+    await vi.advanceTimersByTimeAsync(1);
+    expect(socketOpens).toBe(1);
+    expect(fullSub.isPushed(keys[255].pubKeyZ32)).toBe(true);
+
+    triggerTraffic!();
+    expect(totalDelivered).toBe(PUSH_MAX_KEYS_PER_CONNECTION + 128);
+    expect(socketOpens).toBe(1);
   });
 });

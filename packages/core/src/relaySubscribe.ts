@@ -26,6 +26,18 @@ export const PUSH_RECONNECT_MAX_MS = 30_000;
  */
 export const PUSH_SUBSCRIBE_BURST = 10;
 export const PUSH_SUBSCRIBE_GAP_MS = 1_000;
+/** Maximum invalid packet or signature frames accepted per push connection within `PUSH_INVALID_FRAME_WINDOW_MS`. */
+export const MAX_INVALID_FRAMES_PER_CONN = 5;
+/** Sliding window in ms for counting invalid inbound frames on a push connection before reconnecting with backoff. */
+export const PUSH_INVALID_FRAME_WINDOW_MS = 60_000;
+/** Default per-connection Ed25519 signature verification burst capacity (covers a full 256-key initial snapshot plus live updates). */
+export const PUSH_VERIFY_BURST_PER_CONN = 512;
+/** Default sustained per-connection Ed25519 signature verifications per second. */
+export const PUSH_VERIFY_RATE_PER_SEC = 512;
+/** Default per-connection inbound message/event burst capacity before reconnecting with backoff. */
+export const PUSH_FRAME_BURST_PER_CONN = 1_024;
+/** Default sustained per-connection inbound messages/events processed per second. */
+export const PUSH_FRAME_RATE_PER_SEC = 1_024;
 /** Maximum incoming WebSocket text frame or SSE event size in bytes (matches pkarr-relay `wsMaxPayloadBytes`). */
 export const PUSH_MAX_FRAME_BYTES = 32 * 1024;
 /** Maximum buffered incomplete SSE line bytes (after draining complete lines) before aborting an oversize stream. */
@@ -90,6 +102,18 @@ export interface RelayPushSubscriberOptions {
   pingIntervalMs?: number;
   /** Stream idle timeout in ms on WebSocket and SSE (`PUSH_IDLE_TIMEOUT_MS` = 75s by default; `0` disables). */
   idleTimeoutMs?: number;
+  /** Maximum invalid inbound frames per connection within `invalidFrameWindowMs` (`MAX_INVALID_FRAMES_PER_CONN` = 5). */
+  maxInvalidFramesPerConn?: number;
+  /** Sliding window in ms for counting invalid inbound frames (`PUSH_INVALID_FRAME_WINDOW_MS` = 60s). */
+  invalidFrameWindowMs?: number;
+  /** Per-connection signature verification burst token capacity (`PUSH_VERIFY_BURST_PER_CONN` = 512). */
+  verifyBurstPerConn?: number;
+  /** Sustained per-connection signature verifications per second (`PUSH_VERIFY_RATE_PER_SEC` = 512). */
+  verifyRatePerSec?: number;
+  /** Per-connection inbound frame burst token capacity (`PUSH_FRAME_BURST_PER_CONN` = 1,024). */
+  frameBurstPerConn?: number;
+  /** Sustained per-connection inbound frames per second (`PUSH_FRAME_RATE_PER_SEC` = 1,024). */
+  frameRatePerSec?: number;
   /** Custom WebSocket factory; pass `null` to disable WebSocket and use SSE directly. */
   createWebSocket?: ((url: string) => RelayWebSocketLike) | null;
   fetch?: typeof fetch;
@@ -232,6 +256,8 @@ export interface VerifyPushFrameInput {
   readonly highestSeq?: bigint;
   readonly nowMs?: number;
   readonly futureSkewMs?: number;
+  /** Optional per-connection verification budget gate invoked right before Ed25519 verification. */
+  readonly allowVerify?: () => boolean;
 }
 
 export type VerifyPushFrameResult =
@@ -247,6 +273,7 @@ export type VerifyPushFrameResult =
         | "seq_mismatch"
         | "future_skew"
         | "stale_seq"
+        | "verify_budget"
         | "invalid_signature";
     };
 
@@ -257,7 +284,16 @@ export type VerifyPushFrameResult =
  * strict monotonic `seq > highestSeq` guard, and Ed25519 signature + DNS TXT verification.
  */
 export function verifyPushUpdate(input: VerifyPushFrameInput): VerifyPushFrameResult {
-  const { key, seq, packet, watchedKeys, highestSeq, nowMs = Date.now(), futureSkewMs = PKARR_FUTURE_SKEW_MS } = input;
+  const {
+    key,
+    seq,
+    packet,
+    watchedKeys,
+    highestSeq,
+    nowMs = Date.now(),
+    futureSkewMs = PKARR_FUTURE_SKEW_MS,
+    allowVerify,
+  } = input;
   if (!isZ32Key(key)) return { ok: false, reason: "invalid_key" };
   if (!watchedKeys.has(key)) return { ok: false, reason: "unsubscribed_key" };
 
@@ -280,12 +316,35 @@ export function verifyPushUpdate(input: VerifyPushFrameInput): VerifyPushFrameRe
     return { ok: false, reason: "stale_seq" };
   }
 
+  if (allowVerify && !allowVerify()) {
+    return { ok: false, reason: "verify_budget" };
+  }
+
   try {
     const verified = parseRelayPayload(key, raw);
     return { ok: true, key, packet: verified, raw };
   } catch {
     return { ok: false, reason: "invalid_signature" };
   }
+}
+
+interface TokenBucketState {
+  tokens: number;
+  lastRefillMs: number;
+}
+
+function takeToken(bucket: TokenBucketState, burst: number, ratePerSec: number, nowMs: number): boolean {
+  if (burst <= 0 || ratePerSec <= 0) return true;
+  if (nowMs > bucket.lastRefillMs) {
+    const elapsedSec = (nowMs - bucket.lastRefillMs) / 1000;
+    bucket.tokens = Math.min(burst, bucket.tokens + elapsedSec * ratePerSec);
+    bucket.lastRefillMs = nowMs;
+  } else if (nowMs < bucket.lastRefillMs) {
+    bucket.lastRefillMs = nowMs;
+  }
+  if (bucket.tokens < 1) return false;
+  bucket.tokens -= 1;
+  return true;
 }
 
 interface RelayConn {
@@ -301,12 +360,21 @@ interface RelayConn {
   pendingSubscribes: string[][];
   /** When each `subscribe` frame went on the current socket, the last minute's (`PUSH_SUBSCRIBE_BURST`). */
   subscribesSentAt: number[];
+  /** Timestamps of invalid frames received on the current connection within `invalidFrameWindowMs`. */
+  invalidFramesAt: number[];
+  /** Per-connection inbound frame rate token bucket. */
+  frameBucket: TokenBucketState;
+  /** Per-connection signature verification rate token bucket. */
+  verifyBucket: TokenBucketState;
+  /** True after closing due to invalid-frame or verification-rate limits so `attempt` escalates across reconnects. */
+  budgetTripped: boolean;
   connectTimer: ReturnType<typeof setTimeout> | null;
   reconnectTimer: ReturnType<typeof setTimeout> | null;
   subscribeRetryTimer: ReturnType<typeof setTimeout> | null;
   unsupportedTimer: ReturnType<typeof setTimeout> | null;
   pingTimer: ReturnType<typeof setInterval> | null;
   idleTimer: ReturnType<typeof setTimeout> | null;
+  cleanSessionTimer: ReturnType<typeof setTimeout> | null;
   awaitingPong: boolean;
   attempt: number;
   subscribeAttempt: number;
@@ -336,6 +404,12 @@ export class RelayPushSubscriber {
   private readonly futureSkewMs: number;
   private readonly pingIntervalMs: number;
   private readonly idleTimeoutMs: number;
+  private readonly maxInvalidFramesPerConn: number;
+  private readonly invalidFrameWindowMs: number;
+  private readonly verifyBurstPerConn: number;
+  private readonly verifyRatePerSec: number;
+  private readonly frameBurstPerConn: number;
+  private readonly frameRatePerSec: number;
   private readonly createWebSocket: ((url: string) => RelayWebSocketLike) | null;
   private readonly fetchFn: typeof fetch;
   private readonly now: () => number;
@@ -356,6 +430,17 @@ export class RelayPushSubscriber {
     this.futureSkewMs = Math.max(0, options.futureSkewMs ?? PKARR_FUTURE_SKEW_MS);
     this.pingIntervalMs = Math.max(0, options.pingIntervalMs ?? PUSH_PING_INTERVAL_MS);
     this.idleTimeoutMs = Math.max(0, options.idleTimeoutMs ?? PUSH_IDLE_TIMEOUT_MS);
+    this.maxInvalidFramesPerConn = Math.max(
+      1,
+      Math.floor(options.maxInvalidFramesPerConn ?? MAX_INVALID_FRAMES_PER_CONN),
+    );
+    this.invalidFrameWindowMs = Math.max(1_000, options.invalidFrameWindowMs ?? PUSH_INVALID_FRAME_WINDOW_MS);
+    const defaultVerifyBurst = Math.max(PUSH_VERIFY_BURST_PER_CONN, this.maxKeysPerConnection * 2);
+    this.verifyBurstPerConn = Math.max(1, Math.floor(options.verifyBurstPerConn ?? defaultVerifyBurst));
+    this.verifyRatePerSec = Math.max(1, options.verifyRatePerSec ?? PUSH_VERIFY_RATE_PER_SEC);
+    const defaultFrameBurst = Math.max(PUSH_FRAME_BURST_PER_CONN, this.verifyBurstPerConn * 2);
+    this.frameBurstPerConn = Math.max(1, Math.floor(options.frameBurstPerConn ?? defaultFrameBurst));
+    this.frameRatePerSec = Math.max(1, options.frameRatePerSec ?? PUSH_FRAME_RATE_PER_SEC);
     this.now = options.now ?? Date.now;
     this.random = options.random ?? Math.random;
     this.capability = new PushCapabilityCache(this.capabilityTtlMs);
@@ -495,6 +580,7 @@ export class RelayPushSubscriber {
     for (const conn of this.connections.values()) {
       conn.attempt = 0;
       conn.subscribeAttempt = 0;
+      conn.budgetTripped = false;
       conn.serverMaxKeys = null;
       this.teardownConn(conn, this.watched.size > 0 ? "reconnecting" : "idle");
     }
@@ -617,6 +703,7 @@ export class RelayPushSubscriber {
   private ensureConn(relay: string): RelayConn {
     let conn = this.connections.get(relay);
     if (!conn) {
+      const now = this.now();
       conn = {
         relay,
         state: "idle",
@@ -627,12 +714,17 @@ export class RelayPushSubscriber {
         syncedKeys: new Set(),
         pendingSubscribes: [],
         subscribesSentAt: [],
+        invalidFramesAt: [],
+        frameBucket: { tokens: this.frameBurstPerConn, lastRefillMs: now },
+        verifyBucket: { tokens: this.verifyBurstPerConn, lastRefillMs: now },
+        budgetTripped: false,
         connectTimer: null,
         reconnectTimer: null,
         subscribeRetryTimer: null,
         unsupportedTimer: null,
         pingTimer: null,
         idleTimer: null,
+        cleanSessionTimer: null,
         awaitingPong: false,
         attempt: 0,
         subscribeAttempt: 0,
@@ -642,6 +734,59 @@ export class RelayPushSubscriber {
       this.connections.set(relay, conn);
     }
     return conn;
+  }
+
+  private resetConnectionBudgets(conn: RelayConn): void {
+    const now = this.now();
+    conn.invalidFramesAt = [];
+    conn.frameBucket = { tokens: this.frameBurstPerConn, lastRefillMs: now };
+    conn.verifyBucket = { tokens: this.verifyBurstPerConn, lastRefillMs: now };
+  }
+
+  private spendInboundFrame(conn: RelayConn): boolean {
+    if (takeToken(conn.frameBucket, this.frameBurstPerConn, this.frameRatePerSec, this.now())) {
+      return true;
+    }
+    this.tripConnectionBudget(conn);
+    return false;
+  }
+
+  private spendVerification(conn: RelayConn): boolean {
+    return takeToken(conn.verifyBucket, this.verifyBurstPerConn, this.verifyRatePerSec, this.now());
+  }
+
+  private recordInvalidFrame(conn: RelayConn): void {
+    const now = this.now();
+    const list = conn.invalidFramesAt;
+    if (list.length > 0 && now < list[list.length - 1]) list.length = 0;
+    while (list.length > 0 && now - list[0] >= this.invalidFrameWindowMs) list.shift();
+    list.push(now);
+    if (list.length >= this.maxInvalidFramesPerConn) {
+      this.tripConnectionBudget(conn);
+    }
+  }
+
+  private tripConnectionBudget(conn: RelayConn): void {
+    conn.budgetTripped = true;
+    this.teardownSocketOnly(conn, 1008);
+    this.scheduleReconnect(conn);
+  }
+
+  private markHandshakeHealthy(conn: RelayConn, gen: number): void {
+    if (!conn.budgetTripped) {
+      conn.attempt = 0;
+      return;
+    }
+    if (conn.cleanSessionTimer !== null) {
+      clearTimeout(conn.cleanSessionTimer);
+    }
+    conn.cleanSessionTimer = setTimeout(() => {
+      conn.cleanSessionTimer = null;
+      if (conn.generation !== gen || this.closed) return;
+      conn.budgetTripped = false;
+      conn.attempt = 0;
+    }, this.invalidFrameWindowMs);
+    unrefTimer(conn.cleanSessionTimer);
   }
 
   private setConnState(conn: RelayConn, state: RelayPushConnectionState, transport: RelayPushTransportKind | null): void {
@@ -788,6 +933,7 @@ export class RelayPushSubscriber {
     conn.subscribeAttempt = 0;
     conn.wsOpened = false;
     conn.awaitingPong = false;
+    this.resetConnectionBudgets(conn);
     this.setConnState(conn, conn.attempt > 0 ? "reconnecting" : "connecting", "ws");
 
     let socket: RelayWebSocketLike;
@@ -846,8 +992,12 @@ export class RelayPushSubscriber {
     socket.addEventListener("message", (event) => {
       if (conn.generation !== gen || this.closed) return;
       this.resetIdleTimer(conn, gen);
-      if (typeof event.data !== "string" || event.data.length > PUSH_MAX_FRAME_BYTES) return;
-      this.handleWsTextFrame(conn, event.data);
+      if (!this.spendInboundFrame(conn)) return;
+      if (typeof event.data !== "string" || event.data.length > PUSH_MAX_FRAME_BYTES) {
+        this.recordInvalidFrame(conn);
+        return;
+      }
+      this.handleWsTextFrame(conn, gen, event.data);
     });
 
     socket.addEventListener("error", () => {
@@ -994,14 +1144,18 @@ export class RelayPushSubscriber {
     unrefTimer(conn.subscribeRetryTimer);
   }
 
-  private handleWsTextFrame(conn: RelayConn, text: string): void {
+  private handleWsTextFrame(conn: RelayConn, gen: number, text: string): void {
     let msg: unknown;
     try {
       msg = JSON.parse(text);
     } catch {
+      this.recordInvalidFrame(conn);
       return;
     }
-    if (!isPlainObject(msg) || typeof msg.op !== "string") return;
+    if (!isPlainObject(msg) || typeof msg.op !== "string") {
+      this.recordInvalidFrame(conn);
+      return;
+    }
     conn.awaitingPong = false;
 
     if (msg.op === "subscribed") {
@@ -1016,7 +1170,7 @@ export class RelayPushSubscriber {
           if (typeof key === "string" && desired.has(key)) conn.syncedKeys.add(key);
         }
       }
-      conn.attempt = 0;
+      this.markHandshakeHealthy(conn, gen);
       conn.subscribeAttempt = 0;
       if (conn.subscribeRetryTimer === null) {
         this.flushWsDiff(conn);
@@ -1063,8 +1217,10 @@ export class RelayPushSubscriber {
       return;
     }
     if (msg.op === "update") {
-      this.deliverIfValid(conn.relay, "ws", msg.key, msg.seq, msg.packet);
+      this.deliverIfValid(conn, "ws", msg.key, msg.seq, msg.packet);
+      return;
     }
+    this.recordInvalidFrame(conn);
   }
 
   private connectSse(conn: RelayConn): void {
@@ -1081,6 +1237,7 @@ export class RelayPushSubscriber {
 
     const gen = ++conn.generation;
     conn.syncedKeys.clear();
+    this.resetConnectionBudgets(conn);
     const abort = new AbortController();
     conn.sseAbort = abort;
     this.setConnState(conn, conn.attempt > 0 ? "reconnecting" : "connecting", "sse");
@@ -1151,7 +1308,7 @@ export class RelayPushSubscriber {
       }
 
       this.capability.mark(conn.relay, "sse", this.now());
-      conn.attempt = 0;
+      this.markHandshakeHealthy(conn, gen);
       for (const k of requestedKeys) {
         if (this.watched.has(k)) conn.syncedKeys.add(k);
       }
@@ -1234,13 +1391,17 @@ export class RelayPushSubscriber {
       eventType = "";
       dataLines = [];
       pendingDataBytes = 0;
-      if (data.length > PUSH_MAX_FRAME_BYTES) return;
-      this.handleSseEvent(conn.relay, kind, data);
+      if (!this.spendInboundFrame(conn)) return;
+      if (data.length > PUSH_MAX_FRAME_BYTES) {
+        this.recordInvalidFrame(conn);
+        return;
+      }
+      this.handleSseEvent(conn, kind, data);
     };
 
     const drainLines = (final: boolean) => {
       let newlineIdx: number;
-      while ((newlineIdx = findLineBreak(buffer)) >= 0) {
+      while (conn.generation === gen && !this.closed && (newlineIdx = findLineBreak(buffer)) >= 0) {
         if (!final && buffer.charCodeAt(newlineIdx) === 13 && newlineIdx === buffer.length - 1) {
           // Wait for the next chunk in case `\r\n` was split across chunk boundaries.
           break;
@@ -1287,10 +1448,15 @@ export class RelayPushSubscriber {
         if (value.byteLength > 0) {
           this.resetIdleTimer(conn, gen);
         }
-        for (let offset = 0; offset < value.byteLength; offset += SSE_DECODE_SLICE_BYTES) {
+        for (
+          let offset = 0;
+          offset < value.byteLength && conn.generation === gen && !this.closed;
+          offset += SSE_DECODE_SLICE_BYTES
+        ) {
           const slice = value.subarray(offset, Math.min(value.byteLength, offset + SSE_DECODE_SLICE_BYTES));
           buffer += decoder.decode(slice, { stream: true });
           drainLines(false);
+          if (conn.generation !== gen || this.closed) break;
           if (buffer.length > MAX_SSE_BUFFER_BYTES || pendingDataBytes > PUSH_MAX_FRAME_BYTES) {
             await reader.cancel().catch(() => {});
             throw new Error("SSE incomplete event exceeded limit");
@@ -1302,22 +1468,26 @@ export class RelayPushSubscriber {
     }
   }
 
-  private handleSseEvent(relay: string, eventType: string, data: string): void {
+  private handleSseEvent(conn: RelayConn, eventType: string, data: string): void {
     if (eventType === "subscribed") return;
     if (eventType !== "update" && eventType !== "message") return;
     let parsed: unknown;
     try {
       parsed = JSON.parse(data);
     } catch {
+      this.recordInvalidFrame(conn);
       return;
     }
-    if (!isPlainObject(parsed)) return;
+    if (!isPlainObject(parsed)) {
+      this.recordInvalidFrame(conn);
+      return;
+    }
     if (eventType === "message" && parsed.op !== "update") return;
-    this.deliverIfValid(relay, "sse", parsed.key, parsed.seq, parsed.packet);
+    this.deliverIfValid(conn, "sse", parsed.key, parsed.seq, parsed.packet);
   }
 
   private deliverIfValid(
-    relay: string,
+    conn: RelayConn,
     transport: RelayPushTransportKind,
     rawKey: unknown,
     rawSeq: unknown,
@@ -1332,14 +1502,29 @@ export class RelayPushSubscriber {
       highestSeq: prevSeq,
       nowMs: this.now(),
       futureSkewMs: this.futureSkewMs,
+      allowVerify: () => this.spendVerification(conn),
     });
-    if (!check.ok) return;
+    if (!check.ok) {
+      if (check.reason === "verify_budget") {
+        this.tripConnectionBudget(conn);
+      } else if (
+        check.reason === "invalid_key"
+        || check.reason === "invalid_seq"
+        || check.reason === "invalid_packet"
+        || check.reason === "packet_size"
+        || check.reason === "seq_mismatch"
+        || check.reason === "invalid_signature"
+      ) {
+        this.recordInvalidFrame(conn);
+      }
+      return;
+    }
 
     this.touchHighestSeq(check.key, check.packet.timestampMicros);
     const callbacks = this.watched.get(check.key);
     if (!callbacks || callbacks.size === 0) return;
 
-    const meta: RelayPushDeliveryMeta = { relay, transport, raw: check.raw };
+    const meta: RelayPushDeliveryMeta = { relay: conn.relay, transport, raw: check.raw };
     for (const cb of [...callbacks]) {
       if (!this.watched.get(check.key)?.has(cb)) continue;
       try {
@@ -1402,7 +1587,7 @@ export class RelayPushSubscriber {
     unrefTimer(conn.reconnectTimer);
   }
 
-  private teardownSocketOnly(conn: RelayConn): void {
+  private teardownSocketOnly(conn: RelayConn, wsCloseCode = 1000): void {
     conn.generation++;
     if (conn.connectTimer !== null) {
       clearTimeout(conn.connectTimer);
@@ -1420,15 +1605,20 @@ export class RelayPushSubscriber {
       clearTimeout(conn.idleTimer);
       conn.idleTimer = null;
     }
+    if (conn.cleanSessionTimer !== null) {
+      clearTimeout(conn.cleanSessionTimer);
+      conn.cleanSessionTimer = null;
+    }
     conn.awaitingPong = false;
     conn.wsOpened = false;
     conn.syncedKeys.clear();
     conn.pendingSubscribes = [];
+    conn.invalidFramesAt = [];
     const ws = conn.ws;
     conn.ws = null;
     if (ws) {
       try {
-        if (ws.readyState === 0 || ws.readyState === 1) ws.close(1000);
+        if (ws.readyState === 0 || ws.readyState === 1) ws.close(wsCloseCode);
       } catch {
         // Ignore close errors on torn-down sockets.
       }
