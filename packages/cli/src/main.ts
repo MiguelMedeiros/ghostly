@@ -1134,6 +1134,7 @@ async function runDaemon(g: Globals, seconds: number): Promise<void> {
       await new Promise((resolve) => setTimeout(resolve, Math.max(0, Math.min(100, until - performance.now()))));
     }
   }
+  delete process.env.GHOSTLY_PROFILE_PASSPHRASE; // unlocked: nothing the daemon spawns later gets it
   let served: Awaited<ReturnType<typeof serve>>;
   try { served = await serve(host); } catch (error) { await host.close(); throw childAnswer(detached, error); }
   keepServing();

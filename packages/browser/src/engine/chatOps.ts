@@ -118,6 +118,7 @@ export class ChatOps {
 
   constructor(node: GhostlyNode) {
     this.node = node;
+    this.saved = new SavedMessages(() => this.node.metaChanged(), this.node.storage);
     this.chatSearch = new ChatTextSearch(this.node.storage);
   }
 
@@ -2522,7 +2523,7 @@ export class ChatOps {
     }, Math.min(until - Date.now() + 1, TIMER_MAX_MS)));
   }
 
-  readonly saved = new SavedMessages(() => this.node.metaChanged());
+  readonly saved: SavedMessages;
   readonly chatSearch: ChatTextSearch;
 
 
