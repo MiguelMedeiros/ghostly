@@ -654,6 +654,27 @@ export class WalletOps {
   }
 
 
+  /**
+   * Opens the wallets these ids name (`walletHomes.ts` ids), as start opens them: wallets at home on a device just
+   * removed, here again (`afterDeviceRemoved`). Each still asks for its turn read where it has one writer in the world.
+   */
+  openCameHome(ids: string[]): void {
+    if (!this.walletsStarted || this.node.limitedMode || this.node.shuttingDown) return;
+    for (const id of ids) {
+      const [type, network] = id.split(":") as [string, WalletNetwork];
+      if (!WALLET_NETWORKS.includes(network)) continue;
+      if (type === "lightning") void this.lightnings[network].recover().then(() => this.lightnings[network].ensureReady());
+      else if (type === "bitcoin") void this.bitcoins[network].ensureReady();
+      else if (type === "fedimint") void this.fedimintWallets[network].ensureReady().then(() => this.desk.resumeFedimint());
+      else if (this.node.options.automaticWallets === false) continue;
+      else if (type === "arkade") void this.arkWallets[network].ensureReady();
+      else if (type === "bark") void this.barkWallets[network].ensureReady();
+      else if (type === "spark") void this.sparkWallets[network].ensureReady();
+      else if (type === "usdt") void this.usdtWallets[network].ensureReady();
+    }
+  }
+
+
   /** Opens the wallets of a network that exist. None is made here: wallets are made one at a time, with New. */
   openWallets(network: WalletNetwork) {
     if (this.node.options.automaticWallets === false) return;
