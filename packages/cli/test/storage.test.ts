@@ -2444,6 +2444,30 @@ describe("messages kept in rows.db", () => {
     await expect(openPersistentIndexedDb(dir)).rejects.toThrow(/missing rows\.db/);
   });
 
+  it("records messagesSqlite in snapshot.bin once delegated and refuses an unmigrated replacement messageStore", async () => {
+    const dir = folder();
+    const sqlitePath = join(dir, "messages.sqlite");
+    const msgStore = await openSqliteMessageStore(sqlitePath);
+    msgStore.putMessage({ linkId: "chat-1", id: "m1", text: "stored in sqlite", sender: "peer", timestamp: 100, via: "datalink" });
+    msgStore.markMigratedFromLegacy();
+    msgStore.sync();
+
+    const first = await openPersistentIndexedDb(dir, { messageStore: msgStore });
+    await db(first.factory).then((d) => d.close());
+    await first.compact();
+    await first.close();
+    expect((deserialize(readFileSync(join(dir, "snapshot.bin"))) as { messagesSqlite?: boolean }).messagesSqlite).toBe(true);
+
+    // Replacing messages.sqlite with a brand-new unmigrated SqliteMessageStore is refused by openPersistentIndexedDb too.
+    rmSync(sqlitePath, { force: true });
+    const replacement = await openSqliteMessageStore(sqlitePath);
+    try {
+      await expect(openPersistentIndexedDb(dir, { messageStore: replacement })).rejects.toThrow(/missing messages\.sqlite/);
+    } finally {
+      replacement.close();
+    }
+  });
+
   it("restores every index of a store kept on disk, cursors both ways", async () => {
     const dir = folder();
     const first = await openPersistentIndexedDb(dir);
