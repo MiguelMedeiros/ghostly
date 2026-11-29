@@ -701,6 +701,7 @@ const METHODS: Record<string, Method> = {
     const edits = message?.edit?.seq ?? 0;
     // It answered `edits` as before with no flag, so a script could not tell it from an edit that went.
     const unchanged = !!message && edits === (before ?? 0);
+    if (!unchanged && message) ctx.companion?.noteStoredMessage(`chat:${link.id}`, message);
     if (wait === "confirmed" && message?.edit?.pending) message = await waitForEdit(ctx, link.id, id, ms);
     const confirmed = !!message && !message.edit?.pending;
     // Too long for the DHT packet as an edit: it waits for the live session (`note`), refused where none comes.
@@ -966,6 +967,7 @@ const METHODS: Record<string, Method> = {
       if (!message) throw deleteNotMine(ctx, target, ref, theirs, { group: target.group, ref: str(params, "chat", true) }, purge);
       const result = await node(ctx).removeMessage({ linkId: target.linkId, messageId: message.id });
       if (result.error) throw new CliError(result.refused ? "refused" : "unavailable", result.error);
+      ctx.companion?.noteMessageDeleted(target.group ? `group:${target.id}` : `chat:${target.id}`, message.id);
       // Gone here at once: the fold need not wait for the contact or an edge.
       if (purge) await purgeMessage(ctx, message);
       // A wait that ends short: the message is gone here all the same (out of the folder with `--purge`), so its timeout
@@ -1013,6 +1015,7 @@ const METHODS: Record<string, Method> = {
     // A waiting text of mine is cancelled; one the outbox already handed to the link may be out, so the engine deletes it
     // for everyone instead, and `everyone` says so.
     const { everyone } = node(ctx).deleteMessage({ linkId: link.id, messageId });
+    ctx.companion?.noteMessageDeleted(`chat:${link.id}`, messageId);
     if (purge) await purgeMessage(ctx, message);
     return { chat: link.id, messageId, deleted: messageId, everyone, ...purged };
   }),
@@ -1226,6 +1229,7 @@ const METHODS: Record<string, Method> = {
     // The text the message already has: no edit was made and nothing went. It answered `sent: true` before, for a
     // message never edited, as if an edit had gone.
     if (edits === before) return { group: group.id, messageId, edits, sent: false, edges: 0, unchanged: true };
+    if (message) ctx.companion?.noteStoredMessage(`group:${group.id}`, message);
     // An edit waiting for the pace is not said yet: `--wait sent` waits for that too, then for an edge to take it.
     const edges = !edits ? 0 : wait === "sent" ? await waitForGroupFrame(ctx, group.id, messageId, edits, ms)
       : node(ctx).groupTaken({ groupId: group.id, messageId, edit: edits });
