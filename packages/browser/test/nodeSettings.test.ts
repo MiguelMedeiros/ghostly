@@ -335,6 +335,37 @@ describe("links", () => {
     expect(networkChanged).toHaveBeenCalledTimes(1);
   });
 
+  it("returning from background clears stale discovery errors and auto-reconnects only the open pinned chat", async () => {
+    const networkChanged = vi.fn();
+    const { node } = engine({ transport: { ...fixture, networkChanged } });
+    const openLink = stubLink({ isDataLinkOpen: false });
+    const idleLink = stubLink({ isDataLinkOpen: false });
+    const openChat = await addChat(node, openLink, { pairedPeerKey: createIdentity().pubKeyZ32 });
+    const idleChat = await addChat(node, idleLink, { pairedPeerKey: createIdentity().pubKeyZ32 });
+    node["links"].get(openChat.id)!.dataLink = "idle";
+    node["links"].get(openChat.id)!.discoveryError = "Could not read discovery: TypeError: Load failed";
+    node["links"].get(idleChat.id)!.dataLink = "idle";
+    node["links"].get(idleChat.id)!.discoveryError = "Could not publish discovery: TypeError: Load failed";
+
+    node.setActiveLink({ linkId: openChat.id });
+    openLink.wake.mockClear();
+    idleLink.wake.mockClear();
+
+    // Plain window focus (no hidden transition or network change) wakes without forcing an unconditional dial.
+    node.wake();
+    expect(openLink.wake).toHaveBeenCalledWith(undefined);
+    expect(idleLink.wake).toHaveBeenCalledWith(undefined);
+    openLink.wake.mockClear();
+    idleLink.wake.mockClear();
+
+    node.wake({ network: true });
+    expect(networkChanged).toHaveBeenCalledTimes(1);
+    expect(node.getState().links.find((l) => l.id === openChat.id)?.discoveryError).toBeUndefined();
+    expect(node.getState().links.find((l) => l.id === idleChat.id)?.discoveryError).toBeUndefined();
+    expect(openLink.wake).toHaveBeenCalledWith({ network: true, reconnect: true });
+    expect(idleLink.wake).toHaveBeenCalledWith({ network: true });
+  });
+
   it("renames with a trimmed, bounded label, and an empty one clears it", async () => {
     const { node } = engine();
     const chat = await addChat(node, stubLink());
