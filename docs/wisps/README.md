@@ -13,7 +13,7 @@ A WISP (Wire Interoperability Specification Proposal) is a design document for o
 | 04 | Foundations | [Local Profiles](04-profiles.md) | Contract | Draft | Available |
 | 05 | Foundations | [Profile Backups](05-backups.md) | Contract | Draft | Available |
 | 06 | Foundations | [One Profile on Several Devices](06-devices.md) | Contract | Draft | Available |
-| 07 | Foundations | [Companion Peer Sync](07-companion-sync.md) | Contract | Draft | Planned |
+| 07 | Foundations | [Companion Peer Sync](07-companion-sync.md) | Contract | Draft | Available |
 | 100 | Transports | [Transport Negotiation](100-transports.md) | Contract | Draft | Available |
 | 101 | Transports | [WebRTC](101-webrtc.md) | Adapter | Draft | Available |
 | 102 | Transports | [Iroh](102-iroh.md) | Adapter | Draft | Available |
