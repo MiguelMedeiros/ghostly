@@ -1302,7 +1302,9 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
             <InviteCard code={inviteCode} shown={!pairedReady && !invitePast && messages.length === 0} />
           )}
           </div></div>
-          {!inviteCode && !pairing.show && messages.length === 0 && (
+          {/* Only once the chat's history was read: after a reload an engine-backed chat has no rows until the engine's
+              first history for it, and a chat with history said it had none for a moment (`loaded`). */}
+          {loaded && !inviteCode && !pairing.show && messages.length === 0 && (
             <div className="flex items-center justify-center min-h-[200px]">
               <div className="bg-surface-alt/90 rounded-lg px-4 py-2 text-center">
                 <p data-testid="chat-empty" className="text-text-muted chat-text-system">
