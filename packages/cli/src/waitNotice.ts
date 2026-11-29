@@ -132,6 +132,7 @@ function waitOf(method: string, params: Record<string, unknown>, mode: "daemon" 
  */
 export function waitsFor(method: string, params: Record<string, unknown>): number | undefined {
   if (method === "chat.wait") return 60;
+  if (method === "companion.sync") return 15;
   if (method === "file.wait" || (method === "file.save" && params.wait === true) || (method === "file.send" && params.wait === "sent")) return 300;
   // send, edit, forward, a button, a task or routine card: `--wait sent|confirmed|delivered`, 30 s each.
   if (typeof params.wait === "string" && params.wait !== "none") return 30;
@@ -191,6 +192,10 @@ export function waitNotice(method: string, given: Record<string, unknown>, mode:
   if (method === "chat.wait") {
     const chat = word(params.chat) ?? "the chat", state = chatState(word(params.until) ?? "live");
     return { waiting: `waiting for chat ${chat} ${state.to} (${upTo})`, stopped: `chat ${chat} ${state.not}` };
+  }
+  if (method === "companion.sync") {
+    const peer = word(params.device) ?? "enrolled sibling devices";
+    return { waiting: `waiting for companion sync with ${peer} (${upTo})`, stopped: `companion sync with ${peer} stopped before finishing` };
   }
   if (method === "file.wait" || method === "file.save") {
     const file = word(params.file) ?? "the file";

@@ -10,6 +10,7 @@ import { callApi, type ApiContext } from "./api";
 import { sinceSeq, type Params } from "./apiKit";
 import { callSocketDir } from "./calls/audioSocket";
 import { CallManager } from "./calls/manager";
+import { CompanionManager } from "./companion";
 import { MAX_LINE } from "./client";
 import { greeting, HELLO, newDaemonSecret, proof, removeDaemonSecret } from "./daemonProof";
 import { DaemonPresence } from "./daemonPresence";
@@ -81,8 +82,10 @@ export async function openHost(paths: ProfilePaths, mode: ApiContext["mode"], ve
   }
   const hub = new EventHub(paths.events);
   let calls!: CallManager;
+  let companion!: CompanionManager;
   try {
     const { server, store } = runtime, node = server.node;
+    companion = new CompanionManager({ engine: node, hub, runtime, profileDir: paths.dir, live: mode === "daemon" });
     // A store that was closed holds every note the hub made, and a history the engine has not touched since is as it
     // was closed: its newest messages say whether the hub is in step with it. Otherwise the whole history is read.
     // Those newest messages come from the whole histories the engine's start read, where it kept them unwritten since.
@@ -139,6 +142,7 @@ export async function openHost(paths: ProfilePaths, mode: ApiContext["mode"], ve
     hub.onState((s) => joiner.check(s));
     server.attach(hub.sink, read);
     joiner.check(node.getState());
+    companion.startLive();
     // Presence (`settings set daemonPresence true`): only a daemon says it, while it runs.
     if (mode === "daemon") {
       const said = new DaemonPresence(node);
@@ -147,19 +151,20 @@ export async function openHost(paths: ProfilePaths, mode: ApiContext["mode"], ve
       said.check(node.getState());
     }
   } catch (error) {
+    await companion?.close().catch(() => {});
     hub.release();
     await runtime.close().catch(() => {});
     release();
     throw error;
   }
-  const ctx: ApiContext = { runtime, hub, mode, version, calls, groupAuto };
+  const ctx: ApiContext = { runtime, hub, mode, version, calls, groupAuto, companion };
   resumeHolds(ctx);
   let closing: Promise<void> | null = null;
   return {
     ctx,
     close: () => (closing ??= (async () => {
       // Every call is hung up, and every card update still waiting for its time sent, while the engine can still tell the contact.
-      await Promise.all([calls.stopAll(), flushCardUpdates(ctx)]).catch(() => {});
+      await Promise.all([calls.stopAll(), flushCardUpdates(ctx), companion.close()]).catch(() => {});
       // The engine hands its state over 50 ms after a change: a one-shot's `chat rename` or `chat remove` returned
       // before that, and its event was never said (nor by the next start, which takes the chats as they are).
       // Before presence stops: it reads every state, and one after its stop said `active` again with a new timer.

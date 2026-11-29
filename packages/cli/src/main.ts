@@ -254,7 +254,7 @@ export function oneGroupOnly(method: string): boolean {
  * the chat's record: 1.2 s instead of 0.7 s with 30,000 messages, nothing saved.
  */
 const NO_HISTORY_READS: ReadonlySet<string> = new Set([
-  "status", "profile.get", "settings.get", "status.get", "chat.list", "group.list", "group.get", "group.history",
+  "status", "profile.get", "settings.get", "status.get", "companion.status", "chat.list", "group.list", "group.get", "group.history",
   "call.list", "service.list", "identity.list", "x401.credential.list", "app.served", "wallet.list", "wallet.history",
   "payment.list", "identity.providers", "saved.list",
 ]);
@@ -269,7 +269,7 @@ const NO_HISTORY_READS: ReadonlySet<string> = new Set([
  * that is open; one away hears when their chat opens.
  */
 const NO_HISTORY_WRITES: ReadonlySet<string> = new Set([
-  "status.set", "status.clear", "x401.key.new", "x401.credential.add", "x401.credential.remove", "service.add", "identity.cancel",
+  "status.set", "status.clear", "companion.off", "x401.key.new", "x401.credential.add", "x401.credential.remove", "service.add", "identity.cancel",
   "app.serve", "app.unserve", "call.answer", "call.flush", "wallet.address", "lightning.rename", "lightning.default", "wallet.remove",
 ]);
 
@@ -294,7 +294,7 @@ export function readsNoHistory(method: string, params: Record<string, unknown> =
  * answer, and each read spent ~5 relay requests per chat of the relays' per-address budget.
  */
 const READS: ReadonlySet<string> = new Set([
-  "status", "profile.get", "settings.get", "events.replay", "chat.list", "chat.get", "chat.history", "chat.details",
+  "status", "profile.get", "settings.get", "events.replay", "companion.status", "chat.list", "chat.get", "chat.history", "chat.details",
   "group.list", "group.get", "group.history", "file.list", "wallet.list", "wallet.history", "payment.list", "identity.list", "identity.providers",
   "identity.contact", "service.list", "service.peer", "call.list", "app.served", "x401.credential.list", "saved.list", "status.get",
 ]);
@@ -319,7 +319,7 @@ export function readOnly(method: string, params: Record<string, unknown>): boole
  * online: it settles a file offer already on the DHT.
  */
 const LOCAL_WRITES: ReadonlySet<string> = new Set([
-  "chat.rename", "chat.remove", "call.auto", "group.auto", "identity.cancel", "service.add", "x401.key.new", "x401.credential.add", "x401.credential.remove",
+  "chat.rename", "chat.remove", "call.auto", "group.auto", "companion.on", "companion.off", "identity.cancel", "service.add", "x401.key.new", "x401.credential.add", "x401.credential.remove",
   "saved.add", "saved.remove", "app.serve", "app.unserve",
   // A Lightning card's name and its network's default for receiving: this device's settings store only.
   "lightning.rename", "lightning.default",
@@ -1781,6 +1781,24 @@ async function tableCommand(name: string, argv: string[]): Promise<void> {
     catch (error) { throw (error instanceof CliError && error) || secretFileError(error, params.file as string, "<file>", "the SD-JWT VC the issuer sent, or - to read it from stdin") || new CliError("usage", `Cannot read the credential: ${error instanceof Error ? error.message : String(error)}`); }
     if (!params.credential) throw new CliError("bad_request", `${params.file as string} is empty: it holds the SD-JWT VC the issuer sent`);
     delete params.file;
+  }
+  if (command.method === "companion.on" && params.secretFile !== undefined) {
+    const file = params.secretFile as string;
+    let rawSecret: string;
+    try {
+      if (file === "-") {
+        if (process.stdin.isTTY === true) throw new CliError("usage", "Missing device-set secret: pipe it in (… | ghostly companion on --secret-file -) or give a file path");
+        rawSecret = await readStdin();
+      } else {
+        rawSecret = readInput(file);
+      }
+    } catch (error) {
+      throw (error instanceof CliError && error) || secretFileError(error, file, "--secret-file", "the 32-byte device-set secret, or - to read it from stdin") || new CliError("usage", `Cannot read --secret-file: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    const cleanedSecret = rawSecret.trim();
+    if (!cleanedSecret) throw new CliError("bad_request", `${file === "-" ? "stdin" : file} is empty: expected a 32-byte base64url or hex secret`);
+    params.deviceSetSecret = cleanedSecret;
+    delete params.secretFile;
   }
   // Before stdin adds its own: only the --value names came on the command line.
   const lineValues = command.method === "wallet.create" ? Object.keys((params.values as Record<string, string> | undefined) ?? {}) : [];

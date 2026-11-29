@@ -22,6 +22,7 @@ import { openPersistentIndexedDb, type PersistentIndexedDb } from "../src/runtim
 const dirs: string[] = [];
 const stores: SqliteMessageStore[] = [];
 const legacyStores: PersistentIndexedDb[] = [];
+const FFFD = String.fromCharCode(0xfffd), HIGH = String.fromCharCode(0xd800), LOW = String.fromCharCode(0xdc00);
 
 function tempDir(prefix = "ghostly-msg-sqlite-"): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -598,6 +599,93 @@ describe("importLegacyCliMessages non-destructive migration", () => {
     expect(resFmt1).toEqual({ imported: 6, chats: 2, skippedAlreadyMigrated: false, sourceFormat: 1 });
     expect(sealedTarget.getMessage("chat-keep", "k5")?.text).toBe("journaled on fmt1");
     expect(sealedTarget.ftsRowCount()).toBe(0);
+  });
+
+  it("skips legacy rows whose id or chat id has a lone surrogate and still imports the rest and marks the store migrated", async () => {
+    const legacyDir = tempDir();
+    const ops = [["a", "chat"], [`x${HIGH}`, "chat"], ["y", `chat${LOW}`], ["b", "chat"]].map(([id, linkId]) => ({
+      db: "ghostly", store: "messages", kind: "put", key: [linkId, id], value: makeMsg({ linkId: linkId!, id: id!, text: `t-${id}` }),
+    }));
+    const payload = serialize(ops);
+    const header = Buffer.alloc(4);
+    header.writeUInt32BE(payload.length);
+    writeFileSync(join(legacyDir, "journal.bin"), Buffer.concat([header, payload]));
+
+    const target = await openStore(join(tempDir(), "migrated.db"));
+    expect(await importLegacyCliMessages(legacyDir, target, { batchSize: 1 })).toEqual({ imported: 2, chats: 1, skippedAlreadyMigrated: false, sourceFormat: 0 });
+    expect(target.getMessages("chat").map((m) => m.id)).toEqual(["a", "b"]);
+    expect(target.getMessages(`chat${FFFD}`)).toEqual([]);
+    expect(target.isMigratedFromLegacy()).toBe(true);
+  });
+});
+
+describe("SqliteMessageStore ids are UTF-16 strings, as in the browser store", () => {
+  const FF10 = String.fromCharCode(0xff10), GRIN = String.fromCodePoint(0x1f600);
+  const openBoth = async () => {
+    const dir = tempDir();
+    return [await openStore(join(dir, "plain.db")), await openStore(join(dir, "sealed.db"), { sealed: true, key: randomBytes(32) })];
+  };
+
+  it("refuses ids with a lone surrogate instead of folding them into the U+FFFD row", async () => {
+    const chat = `chat${FFFD}`;
+    for (const store of await openBoth()) {
+      const kept = makeMsg({
+        linkId: chat, id: `x${FFFD}`, text: "kept", paymentId: "p1", wireId: "w1",
+        file: { id: "file1" } as StoredMessage["file"], replyTo: { messageId: "t1", id: "r1" } as StoredMessage["replyTo"], frame: { t: "f1" } as unknown as StoredMessage["frame"],
+      });
+      store.putMessage(kept);
+      expect(() => store.putMessage(makeMsg({ linkId: chat, id: `x${HIGH}`, text: "high" }))).toThrow(/lone surrogate/);
+      expect(() => store.putMessages([makeMsg({ linkId: chat, id: `x${LOW}`, text: "low" })])).toThrow(/lone surrogate/);
+      expect(() => store.addMessage(makeMsg({ linkId: `chat${HIGH}`, id: "y", text: "chat" }))).toThrow(/lone surrogate/);
+
+      expect(store.getMessages(chat).map((m) => m.text)).toEqual(["kept"]);
+      expect(store.getMessage(chat, `x${HIGH}`)).toBeUndefined();
+      expect(store.hasMessage(chat, `x${LOW}`)).toBe(false);
+      expect(store.getMessagesById(chat, [`x${HIGH}`, `x${FFFD}`]).map((m) => m?.text)).toEqual([undefined, "kept"]);
+      expect(store.getFileMessages(chat).map((m) => m.text)).toEqual(["kept"]);
+      expect(store.findByFileId(chat, "file1")?.text).toBe("kept");
+      expect(store.findByReplyTo(chat, "t1").map((m) => m.text)).toEqual(["kept"]);
+
+      const lone = `chat${HIGH}`;
+      expect(store.getMessages(lone)).toEqual([]);
+      expect(store.getMessagePage(lone, { limit: 5 })).toEqual({ messages: [], more: false });
+      expect(store.getChatSummary(lone)).toBeUndefined();
+      expect(store.getFileMessages(lone)).toEqual([]);
+      expect(store.getFramedMessages(lone)).toEqual([]);
+      expect(store.findByFileId(lone, "file1")).toBeUndefined();
+      expect(store.findByPaymentId(lone, "p1")).toBeUndefined();
+      expect(store.findByReplyTo(lone, "t1")).toEqual([]);
+      expect(store.findByReplyRef(lone, "r1")).toEqual([]);
+      expect(store.findByWireId(lone, "w1")).toEqual([]);
+      expect(store.getMessageSummary(lone).newestRow).toBeUndefined();
+      store.deleteMessage(chat, `x${HIGH}`);
+      store.deleteMessagesForLink(`chat${LOW}`);
+      expect(store.getChatSummary(chat)?.messageCount).toBe(1);
+
+      store.putMessage(makeMsg({ linkId: chat, id: "y", text: "plain" }));
+      expect(store.searchChats([chat], "pl")).toEqual([chat]);
+      expect(store.searchChats([lone], "pl")).toEqual([]);
+      expect(store.searchMessages("pl", { linkId: lone, limit: 5 }).messages).toEqual([]);
+      expect(store.searchMessages("pl", { linkIds: [lone], limit: 5 }).messages).toEqual([]);
+    }
+  });
+
+  it("orders ties at one timestamp by UTF-16 code unit, astral ids before U+FFxx ones", async () => {
+    const ts = 1_700_000_000_000;
+    const ids = ["a", FF10, GRIN, `b${FFFD}`, `b${GRIN}`];
+    const asc = [...ids].sort();
+    expect(asc).toEqual(["a", `b${GRIN}`, `b${FFFD}`, GRIN, FF10]);
+    for (const store of await openBoth()) {
+      store.putMessages([...ids.map((id) => makeMsg({ linkId: "L", id, timestamp: ts })), makeMsg({ linkId: "L", id: "z", timestamp: ts + 1 })]);
+      expect(store.getMessages("L").map((m) => m.id)).toEqual([...asc, "z"]);
+      expect(store.getMessagePage("L", { limit: 2 })).toMatchObject({ messages: [{ id: FF10 }, { id: "z" }], more: true });
+      for (let at = 1; at < asc.length; at++) {
+        expect(store.getMessagePage("L", { limit: 1, before: { timestamp: ts, id: asc[at]! } }).messages.map((m) => m.id)).toEqual([asc[at - 1]]);
+        expect(store.getMessagePageAfter("L", { limit: 1, after: { timestamp: ts, id: asc[at - 1]! } }).messages.map((m) => m.id)).toEqual([asc[at]]);
+      }
+      expect(store.getMessagePageAfter("L", { limit: 10, after: { timestamp: ts, id: "a" }, before: { timestamp: ts, id: FF10 } }).messages.map((m) => m.id))
+        .toEqual(asc.slice(1, -1));
+    }
   });
 });
 
