@@ -735,9 +735,15 @@ export class Outbox {
   private async requeueUnconfirmed(): Promise<void> {
     // Nothing awaits a receipt: the chat's history is not read (a stop reads none for a chat that sent nothing).
     if (!this.receipts.size) return;
-    const messages = await this.store.read();
+    // Those rows by id: every stop and every closed link with a text still unconfirmed read the chat's whole history
+    // for them (0.8 s at 100,000 messages on the CLI's store, at the end of each one-shot `send`).
+    const asked = [...this.receipts.keys()];
+    const rows = this.store.getMany ? await this.store.getMany(asked)
+      : this.store.get && asked.length <= KNOWN_ROWS ? await Promise.all(asked.map(known => this.store.get!(known)))
+      : await this.store.read().then(messages => asked.map(known => messages.find(m => m.id === known)));
+    const read = new Map(asked.map((known, i) => [known, rows[i]]));
     for (const id of [...this.receipts.keys()]) {
-      if (messages.find(m => m.id === id)?.via === "pkarr") {
+      if ((read.has(id) ? read.get(id) : await this.one(id))?.via === "pkarr") {
         if (this.stopped) this.clear(id);
         continue;
       }
