@@ -52,13 +52,14 @@ describe("a reply whose original is gone", () => {
     expect(quote(after, "me_a")).toMatchObject({ snippet: "", found: false, deleted: true });
     expect(quote(after, "me_b")).toMatchObject({ snippet: "older", found: true });
 
-    // Many originals outside the page: the history read once, not a row each.
+    // Many originals outside the page: still a row each, never the whole history. Past 32 it read the history whole,
+    // 346 ms of the daemon's one thread at 100,000 messages in rows.db, where 33 rows take under a millisecond.
     const many = [...Array.from({ length: 40 }, (_, i) => row("chat-one", `peer_${i}`, 10 + i)),
       ...Array.from({ length: 40 }, (_, i) => row("chat-one", `me_r${i}`, 100 + i, { sender: "me", ...reply(i % 2 ? `peer_${i}` : `peer_x${i}`, "q") }))];
     const busy = fake(many);
     const long = await callApi(busy.ctx, "chat.history", { chat: "Alice", limit: 40 }) as Page;
-    expect(busy.node.getMessage).not.toHaveBeenCalled();
-    expect(busy.node.getMessages).toHaveBeenCalledOnce();
+    expect(busy.node.getMessages).not.toHaveBeenCalled();
+    expect(busy.node.getMessage).toHaveBeenCalledTimes(40);
     expect(long.messages.filter((m) => m.replyTo?.deleted).length).toBe(20);
 
     const crew = await callApi(ctx, "group.history", { group: "Crew" }) as Page;
