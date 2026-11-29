@@ -251,6 +251,7 @@ export async function openPersistentIndexedDb(dir: string, options: StoreOptions
   /** The last journal entry whose layers wait for `applying` to take them to SQLite. */
   let applyUpTo = 0;
   let applying: ReturnType<typeof setTimeout> | null = null;
+  let messageDeleteFold: ReturnType<typeof setTimeout> | null = null;
   /** The journal holds a chat's ratchet state, and with the next one it holds a key already used. */
   let holdsRatchet = false;
   /** The journal holds a delete of a chat or a message (or a settings write), and what came before it with it. */
@@ -268,8 +269,25 @@ export async function openPersistentIndexedDb(dir: string, options: StoreOptions
   const temporaryPath = snapshotPath + ".tmp";
   /** The last entry the snapshot on disk holds: one that waited behind its fold is not written to the journal after it. */
   let foldedUpTo = 0;
-  const ratchetDue = () => holdsRatchet && Date.now() - (statSync(snapshotPath, { throwIfNoEntry: false })?.mtimeMs ?? 0) >= RATCHET_FOLD_MS;
-  const deleteDue = () => holdsDelete && Date.now() - (statSync(snapshotPath, { throwIfNoEntry: false })?.mtimeMs ?? 0) >= DELETE_FOLD_MS;
+  const snapshotAge = () => Date.now() - (statSync(snapshotPath, { throwIfNoEntry: false })?.mtimeMs ?? 0);
+  const ratchetDue = () => holdsRatchet && snapshotAge() >= RATCHET_FOLD_MS;
+  const messageDeleteDue = () => {
+    const since = messageStore?.deletedTextSince();
+    return since !== undefined && Date.now() - since >= DELETE_FOLD_MS;
+  };
+  const deleteDue = () => (holdsDelete && snapshotAge() >= DELETE_FOLD_MS) || messageDeleteDue();
+  const scheduleMessageDeleteFold = () => {
+    if (messageDeleteFold) { clearTimeout(messageDeleteFold); messageDeleteFold = null; }
+    if (!writing || !messageStore) return;
+    const since = messageStore.deletedTextSince();
+    if (since === undefined) return;
+    const wait = Math.max(0, DELETE_FOLD_MS - (Date.now() - since));
+    messageDeleteFold = setTimeout(() => {
+      messageDeleteFold = null;
+      if (writing && messageDeleteDue()) void enqueue(writeSnapshot);
+      else scheduleMessageDeleteFold();
+    }, wait).unref();
+  };
 
   // A process killed in a fold after rows.db took its transactions, before its snapshot (written whole and synced) took
   // the old one's place: rows.db names that snapshot. It is what the store is, and the old journal is in it; the old
@@ -297,7 +315,11 @@ export async function openPersistentIndexedDb(dir: string, options: StoreOptions
     Boolean(savedMessagesStore && (savedMessagesStore.onDisk || savedMessagesStore.rows || savedMessagesStore.records.length > 0))
     || Boolean(journal && journalTouchesStore(journal, "ghostly", "messages"))
   );
-  if (hadLegacyMessages && messageStore!.isMigratedFromLegacy()) {
+  if (hadLegacyMessages && !messageStore!.isMigratedFromLegacy()) {
+    await importLegacyCliMessages(dir, messageStore!);
+    messageStore!.markMigratedFromLegacy();
+    messageStore!.sync();
+  } else if (hadLegacyMessages && messageStore!.wasMigratedAtOpen) {
     // Re-import any rows written to legacy files after initial migration (e.g. a temporary CLI downgrade or direct fixture).
     await importLegacyCliMessages(dir, messageStore!, { force: true });
     messageStore!.sync();
@@ -332,7 +354,7 @@ export async function openPersistentIndexedDb(dir: string, options: StoreOptions
   holdsRatchet = !!journal?.includes(RATCHET);
   holdsDelete = replayed.deletes;
   const kept = !!journal && named !== undefined && named === snapshotName && replayed.end === journal.length && journal.length <= KEEP_BYTES && !ratchetDue() && !deleteDue();
-  const rewrite = (journal && !kept) || !snapshotFound || moved || hadLegacyMessages;
+  const rewrite = (journal && !kept) || !snapshotFound || moved || hadLegacyMessages || messageDeleteDue();
   if (rewrite) await writeSnapshot(hadLegacyMessages);
   rows?.close();
   // Format 2's rows: in the trees now, and the snapshot that named them is gone.
@@ -340,6 +362,8 @@ export async function openPersistentIndexedDb(dir: string, options: StoreOptions
     trees!.db.exec("DROP TABLE IF EXISTS rows");
     if (hadLegacyMessages) { trees!.scrub(); trees!.sync(); }
   }
+  messageStore?.onDeletedText(scheduleMessageDeleteFold);
+  scheduleMessageDeleteFold();
 
   // Record what each read-write transaction does, keyed by its rollback log (one array per transaction).
   const storeProto = classes.ObjectStore.prototype as RawStore;
@@ -803,6 +827,7 @@ export async function openPersistentIndexedDb(dir: string, options: StoreOptions
     await synced();
     // The snapshot holds what the journal's entries said, the relaxed ones too: no sync of them runs while it is written.
     if (relaxed) { clearTimeout(relaxed); relaxed = null; }
+    if (messageDeleteFold) { clearTimeout(messageDeleteFold); messageDeleteFold = null; }
     const name = randomBytes(8).toString("hex");
     const { snapshot, upTo } = await capture(name);
     // The trees the schema has at this point in time, as the snapshot names them.
@@ -828,6 +853,7 @@ export async function openPersistentIndexedDb(dir: string, options: StoreOptions
         trees?.scrub();
         messageStore?.scrub();
       } else {
+        if (messageStore?.deletedTextSince() !== undefined) messageStore.optimizeFts();
         messageStore?.sync();
       }
       trees?.sync();
@@ -849,11 +875,13 @@ export async function openPersistentIndexedDb(dir: string, options: StoreOptions
     } catch (error) { process.stderr.write(`ghostly: storage: old trees not removed: ${error instanceof Error ? error.message : String(error)}\n`); }
     snapshotName = name;
     if (relaxed) { clearTimeout(relaxed); relaxed = null; }
+    if (messageDeleteFold) { clearTimeout(messageDeleteFold); messageDeleteFold = null; }
     if (journalFd !== null) { closeSync(journalFd); journalFd = null; }
     rmSync(journalPath, { force: true });
     marked = true;
     holdsRatchet = false;
     holdsDelete = false;
+    scheduleMessageDeleteFold();
   }
 
   /** What `close` leaves: a short journal with the mark at its end, synced (its relaxed entries too), or a fresh snapshot. */
@@ -946,6 +974,8 @@ export async function openPersistentIndexedDb(dir: string, options: StoreOptions
     async close() {
       // Once: what comes after (a second close) finds the rows closed, and nothing left to write.
       if (!writing) return;
+      if (messageDeleteFold) { clearTimeout(messageDeleteFold); messageDeleteFold = null; }
+      messageStore?.onDeletedText(null);
       await settled();
       await enqueue(leave);
       // rows.db up to date at close: the next start has nothing of the journal to put in it again.

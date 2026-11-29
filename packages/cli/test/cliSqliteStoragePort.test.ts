@@ -11,6 +11,7 @@ import type { StoredLink, StoredMessage } from "@ghostly/browser/shared/types";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createProfile, profilePaths } from "../src/profiles";
 import { startRuntime, type Runtime } from "../src/runtime/engine";
+import * as legacyMod from "../src/runtime/messageStoreLegacy";
 import { MESSAGES_SQLITE, openCliMessageStore, PROFILE_KEY_FILE } from "../src/runtime/profileMessageStore";
 import * as rowsMod from "../src/runtime/rows";
 import { openPersistentIndexedDb } from "../src/runtime/storage";
@@ -267,9 +268,11 @@ describe("CLI daemon runtime wired to SqliteStoragePort + FTS5", { timeout: 240_
     idb.close();
     await legacy.close();
 
-    // Boot 1: automatic migration into messages.sqlite + sweep of legacy STORES.messages.
+    // Boot 1: automatic migration into messages.sqlite + sweep of legacy STORES.messages (imported once, never twice).
+    const importSpy = vi.spyOn(legacyMod, "importLegacyCliMessages");
     const rt1 = await startRuntime(paths, { offline: true });
     runtimes.push(rt1);
+    expect(importSpy).toHaveBeenCalledTimes(1);
     expect(rt1.messageStore).not.toBeNull();
     expect(rt1.messageStore!.isMigratedFromLegacy()).toBe(true);
     expect(rt1.messageStore!.ftsRowCount()).toBe(3);
@@ -314,6 +317,7 @@ describe("CLI daemon runtime wired to SqliteStoragePort + FTS5", { timeout: 240_
     for (let boot = 2; boot <= 3; boot++) {
       const rt = await startRuntime(paths, { offline: true });
       runtimes.push(rt);
+      expect(importSpy).toHaveBeenCalledTimes(1);
       expect((await rt.server.node.getMessages(link.id)).map((m) => m.id)).toEqual(["peer_1", "me_2", "me_pay", "peer_3", "me_4"]);
       expect((await rt.server.node.searchMessages({ query: "delta55" })).messages.map((m) => m.id)).toEqual(["me_4"]);
       expect((await rt.server.node.searchMessages({ query: "Deleted in journal" })).messages).toEqual([]);

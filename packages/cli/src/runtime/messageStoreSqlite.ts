@@ -143,6 +143,7 @@ const sortMetaDesc = (a: CandidateMeta, b: CandidateMeta): number =>
  */
 const LONE_SURROGATE = /\p{Cs}/u;
 const NON_ASCII = /[^\0-\x7F]/;
+const META_FTS_DELETED_SINCE = "fts_deleted_since";
 const wellFormed = (...keys: string[]): boolean => keys.every((key) => !LONE_SURROGATE.test(key));
 const nonAscii = (id: string | undefined): boolean => id !== undefined && NON_ASCII.test(id);
 const codePointCount = (text: string): number => [...text].length;
@@ -224,9 +225,13 @@ export function openSqliteMessageStoreSync(
 
 export class SqliteMessageStore {
   readonly sealed: boolean;
+  /** Whether `migrated_from_legacy` was already set in `meta` before this `SqliteMessageStore` instance opened. */
+  readonly wasMigratedAtOpen: boolean;
   private readonly seal: MessageStoreSeal;
   private closed = false;
   private keepLimit = 0;
+  private ftsDeletedSince: number | undefined;
+  private deletedTextListener: (() => void) | null = null;
   private readonly keptNewest = new Map<string, MessagePage>();
   private readonly statements = new Map<string, StatementSync>();
 
@@ -274,6 +279,7 @@ export class SqliteMessageStore {
     }
     this.sealed = wantSealed;
     this.seal = new MessageStoreSeal(this.sealed);
+    this.wasMigratedAtOpen = this.isMigratedFromLegacy();
 
     if (storedVersion !== undefined && storedVersion < SCHEMA_VERSION) {
       this.statements.clear();
@@ -287,6 +293,7 @@ export class SqliteMessageStore {
             if (body) ins.run(r.rowid, ftsScopeToken(r.link_id), body);
           }
         }
+        this.deleteMeta(META_FTS_DELETED_SINCE);
         this.setMeta("schema_version", SCHEMA_VERSION);
       });
     } else {
@@ -295,7 +302,11 @@ export class SqliteMessageStore {
     this.setMeta("sealed", this.sealed ? 1 : 0);
     if (this.sealed) {
       if (this.ftsRowCount() > 0) db.exec("DELETE FROM messages_fts");
+      this.deleteMeta(META_FTS_DELETED_SINCE);
+      this.ftsDeletedSince = undefined;
       if (options.key !== undefined) this.unlock(options.key);
+    } else {
+      this.ftsDeletedSince = this.getMetaNumber(META_FTS_DELETED_SINCE);
     }
     tightenFileModes(path);
   }
@@ -737,6 +748,7 @@ export class SqliteMessageStore {
       if (!this.sealed && ftsBodyOf(prev)) this.stmt("DELETE FROM messages_fts WHERE rowid = ?").run(found.rowid);
       this.stmt("DELETE FROM messages WHERE rowid = ?").run(found.rowid);
       this.applySummaryDelete(linkId, lCol, rowFlags(prev));
+      if (!this.sealed) this.noteDeletedText();
     });
   }
 
@@ -747,8 +759,9 @@ export class SqliteMessageStore {
     this.inTx(() => {
       const lCol = this.seal.linkCol(linkId);
       if (!this.sealed) this.stmt("DELETE FROM messages_fts WHERE rowid IN (SELECT rowid FROM messages WHERE link_id = ?)").run(lCol);
-      this.stmt("DELETE FROM messages WHERE link_id = ?").run(lCol);
+      const res = this.stmt("DELETE FROM messages WHERE link_id = ?").run(lCol);
       this.stmt("DELETE FROM chat_summaries WHERE link_id = ?").run(lCol);
+      if (!this.sealed && Number(res.changes) > 0) this.noteDeletedText();
     });
   }
 
@@ -757,8 +770,9 @@ export class SqliteMessageStore {
     this.keptNewest.clear();
     this.inTx(() => {
       if (!this.sealed) this.stmt("DELETE FROM messages_fts").run();
-      this.stmt("DELETE FROM messages").run();
+      const res = this.stmt("DELETE FROM messages").run();
       this.stmt("DELETE FROM chat_summaries").run();
+      if (!this.sealed && Number(res.changes) > 0) this.noteDeletedText();
     });
   }
 
@@ -831,6 +845,20 @@ export class SqliteMessageStore {
     }
   }
 
+  deletedTextSince(): number | undefined {
+    return this.ftsDeletedSince;
+  }
+
+  onDeletedText(listener: (() => void) | null): void {
+    this.deletedTextListener = listener;
+  }
+
+  optimizeFts(): void {
+    if (this.closed) throw new Error("SQLite message store is closed");
+    if (!this.sealed) this.db.exec("INSERT INTO messages_fts(messages_fts) VALUES('optimize')");
+    this.clearDeletedText();
+  }
+
   sync(): void {
     const { busy } = this.stmt("PRAGMA wal_checkpoint(TRUNCATE)").get() as { busy: number | bigint };
     if (!Number(busy) || this.path === ":memory:" || !existsSync(`${this.path}-wal`)) return;
@@ -839,7 +867,9 @@ export class SqliteMessageStore {
   }
 
   scrub(): void {
+    if (this.closed) throw new Error("SQLite message store is closed");
     if (!this.sealed) this.db.exec("INSERT INTO messages_fts(messages_fts) VALUES('optimize')");
+    this.clearDeletedText();
     this.db.exec("VACUUM");
     this.sync();
   }
@@ -847,6 +877,7 @@ export class SqliteMessageStore {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.deletedTextListener = null;
     this.lock();
     this.keptNewest.clear();
     this.statements.clear();
@@ -865,8 +896,20 @@ export class SqliteMessageStore {
   }
 
   private inTx<T>(work: () => T): T {
+    const prevDeletedSince = this.ftsDeletedSince;
     this.db.exec("BEGIN IMMEDIATE");
-    try { const out = work(); this.db.exec("COMMIT"); return out; } catch (error) { rollback(this.db); throw error; }
+    try {
+      const out = work();
+      this.db.exec("COMMIT");
+      if (prevDeletedSince === undefined && this.ftsDeletedSince !== undefined) {
+        this.deletedTextListener?.();
+      }
+      return out;
+    } catch (error) {
+      this.ftsDeletedSince = prevDeletedSince;
+      rollback(this.db);
+      throw error;
+    }
   }
 
   private getMetaNumber(name: string): number | undefined {
@@ -875,6 +918,20 @@ export class SqliteMessageStore {
   }
   private setMeta(name: string, value: number | string | Uint8Array): void {
     this.stmt("INSERT OR REPLACE INTO meta (name, value) VALUES (?, ?)").run(name, value);
+  }
+  private deleteMeta(name: string): void {
+    this.stmt("DELETE FROM meta WHERE name = ?").run(name);
+  }
+  private noteDeletedText(at = Date.now()): void {
+    if (this.sealed || this.ftsDeletedSince !== undefined) return;
+    const ts = Math.trunc(at);
+    this.setMeta(META_FTS_DELETED_SINCE, ts);
+    this.ftsDeletedSince = ts;
+  }
+  private clearDeletedText(): void {
+    if (this.ftsDeletedSince === undefined && this.getMetaNumber(META_FTS_DELETED_SINCE) === undefined) return;
+    this.deleteMeta(META_FTS_DELETED_SINCE);
+    this.ftsDeletedSince = undefined;
   }
 
   private decodeSummary(row: SummaryRow): ChatSummary {
@@ -1133,8 +1190,16 @@ export class SqliteMessageStore {
         if (!this.sealed) {
           const prevBody = ftsBodyOf(prev), nextBody = ftsBodyOf(message);
           if (prevBody !== nextBody) {
-            if (prevBody) deleteFts.run(existing.rowid);
+            if (prevBody) {
+              deleteFts.run(existing.rowid);
+              this.noteDeletedText();
+            }
             if (nextBody) insertFts.run(existing.rowid, ftsScopeToken(linkId), nextBody);
+          } else if (
+            (prev.text && prev.text !== message.text)
+            || (prev.replyTo?.snippet && prev.replyTo.snippet !== message.replyTo?.snippet)
+          ) {
+            this.noteDeletedText();
           }
         }
         acc.dFile += flags.hasFile - prevFlags.hasFile; acc.dFrame += flags.hasFrame - prevFlags.hasFrame;
