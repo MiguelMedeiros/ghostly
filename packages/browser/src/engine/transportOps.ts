@@ -478,6 +478,9 @@ export class TransportOps {
     // `StoredGroup.farewells`) carries the group's own frames only, which `Groups` answers: no payment, no note about
     // one, no reaction said again, no way to wake this app.
     const member = () => entry || this.node.groups.isCommunityGroup(group) || this.node.groups.inRoster(group, peer);
+    // An edge's change is its group's. Closed (`closeGroupLink`), the edge is out of `links` before its link stops: what
+    // the link says as it stops, taken for a chat no longer here, built every group's view again.
+    const changed = () => { if (this.node.links.has(linkId)) this.node.chatChanged(linkId); else this.node.groupChanged(group); };
     let seen = false;
     // Native where one side has no WebRTC (WISP 902 § Transports): an edge back after a restart resumes on a native transport both run.
     const native = this.node["keepsGroupNative"](stored);
@@ -570,7 +573,7 @@ export class TransportOps {
             }
           }
           // The edge's own change: its group's view alone is built again (`pushedState`), not every chat's and group's.
-          this.node.chatChanged(linkId);
+          changed();
         },
         // The member's packet says what its app runs here: one with no WebRTC is reached over a native transport, and
         // this side starts its endpoints for it (and says how to dial them in its own packet). Kept for the next start.
@@ -583,7 +586,7 @@ export class TransportOps {
           if (this.chosenByPeer(live)) this.anchorPassedOver.delete(linkId);
           if (this.node["keepsGroupNative"](live.stored)) void this.node.ensureNativeEndpoints(linkId);
           // It has WebRTC (again): this link waits for no native slot any more.
-          else if (this.groupNativeWaiting.delete(linkId)) this.node.chatChanged(linkId);
+          else if (this.groupNativeWaiting.delete(linkId)) changed();
         },
         // The member's app publishes no `_tr` (any more): what an earlier packet said is not kept for the next start,
         // or an app that said it had no WebRTC once (its attempt failed, `edgeWithoutRtc` there) would stay so here.
@@ -593,7 +596,7 @@ export class TransportOps {
           live.peerSaidAt = undefined;
           void this.node.storage.patchLink(linkId, patch).catch(() => {});
           if (!this.node["keepsGroupNative"](live.stored)) this.groupNativeWaiting.delete(linkId);
-          this.node.chatChanged(linkId);
+          changed();
         },
         ...(entry ? {} : {
           onPaymentRequest: (request: PaymentRequest) => member() ? this.node.desk.onPaymentRequest(linkId, request) : undefined,
@@ -616,8 +619,8 @@ export class TransportOps {
           if (!entry && presence.nick && !live.link?.isDataLinkOpen) this.node.groups.edgeNick(group, peer, presence.nick);
           if (!entry) this.edgeRtcPresence(linkId, presence);
           // Every member's packet, read again at each of its republishes: only its own group's view is built again.
-          if (!same) this.node.chatChanged(linkId); },
-        onPairingState: state => { live.pairing = state; this.node.chatChanged(linkId); },
+          if (!same) changed(); },
+        onPairingState: state => { live.pairing = state; changed(); },
         onDirectEvidence: evidence => {
           this.node.directPath.note(peer, evidence);
           if (evidence !== "open" && evidence !== "closed") void this.edgeWithoutRtc(linkId);
@@ -648,16 +651,16 @@ export class TransportOps {
           // the joiner again (its packet still looks online), spending an offer and fast polls on nobody.
           if (entry && state !== "open" && live.entryDone) void this.node.closeGroupLink(linkId).catch(() => {});
           if (state !== "open" && live.pairing?.status !== "error") live.pairing = { status: "connecting" };
-          this.node.chatChanged(linkId);
+          changed();
         },
         // Said on every read: the pages hear only of a change.
-        onStatus: status => { if (status !== live.status) { live.status = status; this.node.chatChanged(linkId); } },
-        onDiscoveryError: error => { if ((error ?? undefined) !== live.discoveryError) { live.discoveryError = error ?? undefined; this.node.chatChanged(linkId); } },
+        onStatus: status => { if (status !== live.status) { live.status = status; changed(); } },
+        onDiscoveryError: error => { if ((error ?? undefined) !== live.discoveryError) { live.discoveryError = error ?? undefined; changed(); } },
       },
     });
     traceJoin(group, "link.start", { role });
     live.link.start();
-    if (!entry) this.node.chatChanged(linkId);
+    if (!entry) changed();
     if (native) void this.node.ensureNativeEndpoints(linkId);
   }
 
