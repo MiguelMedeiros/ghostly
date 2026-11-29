@@ -277,6 +277,21 @@ export class WalletOps {
   /** On-chain Bitcoin of each network, through its active source: none until the person sets one up. */
   readonly bitcoins: PerNetwork<BitcoinService> = perNetwork((network) => new BitcoinService(network, () => this.node.providers().onchain, () => this.providerHost(network), () => { this.walletChanged(); void this.desk.reconcileBitcoinReceipts().catch(()=>{}); }));
 
+  /**
+   * The payments' sounds already said in this run (`confirmed:<id>`, `<cue>:<id>`). Every payment change walks every
+   * payment: the engine's own window (`FEEDBACK_KEPT` facts of every kind) forgets the early ones after a day in busy
+   * chats, and they would sound again. As many as the payments made in this run.
+   */
+  readonly paymentsHeard = new Set<string>();
+
+  /** Whether this payment sound is said for the first time in this run (and from now on, it was). */
+  heardOnce(key: string): boolean {
+    if (this.paymentsHeard.has(key)) return false;
+    this.paymentsHeard.add(key);
+    return true;
+  }
+
+
   readonly desk: PaymentDesk = new PaymentDesk(this.wallet, {
     onReviewedPaymentResult:async(id)=>{await this.node.reconcilePayment({id});},
     onReviewedPaymentRefused:async(id,reason,back)=>{
@@ -301,10 +316,10 @@ export class WalletOps {
     onChange: () => {
       for (const payment of Object.values(this.desk.views())) {
         if (payment.kind === "payment" && payment.direction === "out" && payment.state === "settled" && payment.createdAt >= this.node.feedbackStartedAt) {
-          this.node.feedback("confirmed", payment.id);
+          if (this.heardOnce(`confirmed:${payment.id}`)) this.node.feedback("confirmed", payment.id);
         }
         const cue = paymentCue(payment, this.node.feedbackStartedAt);
-        if (cue) this.node.cueFeedback(cue, this.node.chatOf(payment.group ? `group:${payment.group}` : payment.linkId));
+        if (cue && this.heardOnce(`${cue.cue}:${cue.key}`)) this.node.cueFeedback(cue, this.node.chatOf(payment.group ? `group:${payment.group}` : payment.linkId));
       }
       void this.node.groupPayments.sync().catch(() => {});
       this.awaitingSoon();
