@@ -2620,7 +2620,39 @@ export function formatPlsMarketBlock(listing: PlsMarketListingFrame): string {
   return `\`\`\`pls-market\n${JSON.stringify(verified.listing)}\n\`\`\``;
 }
 
-const PLS_MARKET_FENCE_GLOBAL_RE = /```pls-market[ \t]*\r?\n([\s\S]*?)\r?\n?[ \t]*```/g;
+function extractPlsMarketFenceBodies(text: string): string[] | null {
+  const blocks: string[] = [];
+  const lines = text.split("\n");
+  let inBlock = false;
+  let bodyLines: string[] = [];
+
+  for (const rawLine of lines) {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    if (!inBlock) {
+      if (line.trim() === "```pls-market") {
+        inBlock = true;
+        bodyLines = [];
+      }
+      continue;
+    }
+    const trimmedEnd = line.trimEnd();
+    if (trimmedEnd.trimStart() === "```") {
+      blocks.push(bodyLines.join("\n"));
+      inBlock = false;
+      bodyLines = [];
+    } else if (trimmedEnd.endsWith("```")) {
+      bodyLines.push(trimmedEnd.slice(0, -3));
+      blocks.push(bodyLines.join("\n"));
+      inBlock = false;
+      bodyLines = [];
+    } else {
+      bodyLines.push(line);
+    }
+  }
+
+  if (inBlock) return null;
+  return blocks;
+}
 
 /** Extracts, parses, and cryptographically verifies a ```` ```pls-market ```` fenced listing block from chat or group text. */
 export function parsePlsMarketBlock(
@@ -2629,16 +2661,16 @@ export function parsePlsMarketBlock(
   if (typeof text !== "string" || utf8Encode(text).length > ESCROW_LIMITS.maxFrameBytes) {
     return { ok: false, code: "invalid_frame", reason: "pls-market message is empty or exceeds 32 KiB limit" };
   }
-  const matches = [...text.matchAll(PLS_MARKET_FENCE_GLOBAL_RE)];
-  if (matches.length === 0) {
+  const bodies = extractPlsMarketFenceBodies(text);
+  if (!bodies || bodies.length === 0) {
     return { ok: false, code: "invalid_frame", reason: "No ```pls-market fenced block found" };
   }
-  if (matches.length > 1) {
+  if (bodies.length > 1) {
     return { ok: false, code: "invalid_frame", reason: "Multiple ```pls-market blocks in one message are rejected" };
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(matches[0]![1]!.trim());
+    parsed = JSON.parse(bodies[0]!.trim());
   } catch {
     return { ok: false, code: "invalid_frame", reason: "Invalid JSON inside ```pls-market block" };
   }

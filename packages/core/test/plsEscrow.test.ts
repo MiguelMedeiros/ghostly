@@ -1364,10 +1364,11 @@ describe("WISP 208 signed pls-market/1 arbitrator and offer marketplace codec", 
     const parsed = parsePlsMarketBlock(chatMessage);
     expect(parsed).toEqual({ ok: true, listing: arbListing });
 
-    // Rejects tampered block, missing fence, or multiple fences in a single message
+    // Rejects tampered block, missing fence, unclosed fence (in linear O(n) time without ReDoS), or multiple fences
     const tamperedFence = fenced.replace("1500", "999999");
     expect(parsePlsMarketBlock(tamperedFence)).toMatchObject({ ok: false, code: "invalid_signature" });
     expect(parsePlsMarketBlock("plain chat message with no listing")).toMatchObject({ ok: false, code: "invalid_frame" });
+    expect(parsePlsMarketBlock(`\`\`\`pls-market\n${"\t".repeat(20_000)}`)).toMatchObject({ ok: false, code: "invalid_frame" });
     expect(parsePlsMarketBlock(`${fenced}\n${fenced}`)).toMatchObject({ ok: false, code: "invalid_frame" });
 
     // Rejects invalid id, bidi override characters, or wrong secret key / authorXonly pairing
