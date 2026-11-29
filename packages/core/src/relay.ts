@@ -1,7 +1,7 @@
 import { isZ32Key } from "./bytes";
 import type { Identity } from "./identity";
 import { createRelayPayload, newerPacket, openRelayPayload, parseRelayPayload, PKARR_FUTURE_SKEW_MS, readOwnRelayPayload, RELAY_PAYLOAD_MAX_BYTES, type GhostRecord, type SignedPacket } from "./pkarr";
-import { BATCH_CAPABILITY_TTL_MS, BATCH_MAX_KEYS, BATCH_WINDOW_MS, BatchCapabilityCache, batchResponseMaxBytes, encodeBatchRequest, isBatchUnsupportedStatus, parseBatchResponse, type BatchCapabilityState, type BatchKeyResult } from "./relayBatch";
+import { BATCH_CAPABILITY_TTL_MS, BATCH_MAX_KEYS, BATCH_RESPONSE_OVERHEAD_BYTES, BATCH_WINDOW_MS, BatchCapabilityCache, batchResponseMaxBytes, encodeBatchRequest, isBatchUnsupportedStatus, parseBatchMaxKeysError, parseBatchResponse, type BatchCapabilityState, type BatchKeyResult } from "./relayBatch";
 import { RelayBreaker, type DiscoveryStatus, type RelayBreakerOptions, type RelayFailure } from "./relayBreaker";
 import { PUSH_CAPABILITY_TTL_MS, PUSH_COALESCE_MS, PUSH_CONNECT_TIMEOUT_MS, PUSH_MAX_KEYS_PER_CONNECTION, PUSH_RECONNECT_BASE_MS, PUSH_RECONNECT_MAX_MS, RelayPushSubscriber, type PushCapabilityState, type RelayPushCallback, type RelayPushDeliveryMeta, type RelayPushStateEvent, type RelayWebSocketLike, type WatchKeyOptions } from "./relaySubscribe";
 import { DiscoveryBudgetError, isDiscoveryBudgetError, PublishFailedError, publishedNowhere, type DiscoveryChange, type PkarrRequestOptions, type PkarrTransport, type ServerTime } from "./transport";
@@ -838,11 +838,13 @@ export class RelayTransport implements PkarrTransport {
       ...options.breaker,
       onTrip: (relay, reason, forMs) => {
         log(`relay ${new URL(relay).host} ${reason === "no answer" ? "did not answer" : reason === "slow" ? "answered too slowly" : `failed (${reason})`}; asked again in ${Math.round(forMs / 1000)} s`);
+        this.pushSubscriber?.suspendRelay(relay, forMs);
         options.breaker?.onTrip?.(relay, reason, forMs);
         this.changed("tripped");
       },
       onRecover: (relay) => {
         log(`relay ${new URL(relay).host} answers again`);
+        this.pushSubscriber?.resumeRelay(relay);
         options.breaker?.onRecover?.(relay);
         this.changed("recovered");
       },
@@ -950,6 +952,10 @@ export class RelayTransport implements PkarrTransport {
     }
     this.keyListeners.delete(pubKeyZ32);
     this.pushedUnread.delete(pubKeyZ32);
+    this.readAt.delete(pubKeyZ32);
+    for (const slot of this.relayReadAt.keys()) {
+      if (slot.slice(slot.lastIndexOf(" ") + 1) === pubKeyZ32) this.relayReadAt.delete(slot);
+    }
     const unsub = this.keyUnsubscribers.get(pubKeyZ32);
     if (unsub) {
       this.keyUnsubscribers.delete(pubKeyZ32);
@@ -994,6 +1000,7 @@ export class RelayTransport implements PkarrTransport {
       this.pushSubscriber = new RelayPushSubscriber({
         relays: this.relays,
         fetch: this.fetchFn,
+        blockedFor: (relay) => this.breaker.blockedFor(relay),
         ...this.pushOptions,
       });
     }
@@ -1737,9 +1744,15 @@ export class RelayTransport implements PkarrTransport {
     }
   }
 
+  /** Effective maximum keys coalesced into one `POST /batch` on `relay` (client cap bounded by any learned relay cap). */
+  private effectiveBatchMaxKeys(relay: string): number {
+    const relayCap = this.batchCapability.maxKeys(relay);
+    return relayCap === undefined ? this.batchMaxKeys : Math.min(this.batchMaxKeys, relayCap);
+  }
+
   /** Whether `relay` may coalesce reads into `POST /batch` (enabled, cap >= 2, and not cached as unsupported). */
   private canBatch(relay: string): boolean {
-    return this.batchEnabled && this.batchMaxKeys >= 2 && this.batchCapability.get(relay) !== "unsupported";
+    return this.batchEnabled && this.effectiveBatchMaxKeys(relay) >= 2 && this.batchCapability.get(relay) !== "unsupported";
   }
 
   /** Whether a new batch may open on `relay`: never opens a second concurrent probe while an `unknown` probe is in flight. */
@@ -1748,11 +1761,11 @@ export class RelayTransport implements PkarrTransport {
     return this.batchCapability.get(relay) === "supported" || !this.batchProbing.has(relay);
   }
 
-  /** An open coalescing batch for `(relay, lane)` that can accept `pubKeyZ32` without exceeding `batchMaxKeys`. */
+  /** An open coalescing batch for `(relay, lane)` that can accept `pubKeyZ32` without exceeding `effectiveBatchMaxKeys`. */
   private openBatchFor(relay: string, lane: BatchLane, pubKeyZ32: string): PendingBatch | undefined {
     const batch = this.pendingBatches.get(`${relay} ${lane}`);
     if (!batch || batch.flushed) return undefined;
-    if (batch.waiters.size >= this.batchMaxKeys && !batch.waiters.has(pubKeyZ32)) return undefined;
+    if (batch.waiters.size >= this.effectiveBatchMaxKeys(relay) && !batch.waiters.has(pubKeyZ32)) return undefined;
     return batch;
   }
 
@@ -1793,7 +1806,7 @@ export class RelayTransport implements PkarrTransport {
     }
     // If the batch reached its key cap, detach it from pendingBatches so further reads open a fresh batch,
     // and flush immediately when a timer window is active.
-    if (batch.waiters.size >= this.batchMaxKeys) {
+    if (batch.waiters.size >= this.effectiveBatchMaxKeys(batch.relay)) {
       const slot = `${batch.relay} ${batch.lane}`;
       if (this.pendingBatches.get(slot) === batch) this.pendingBatches.delete(slot);
       if (batch.timer) this.flushBatch(batch);
@@ -1957,6 +1970,9 @@ export class RelayTransport implements PkarrTransport {
         async (r, signal) => {
           status = r.status;
           if (r.ok) rawBody = await readRelayBody(r, signal, batchResponseMaxBytes(keys.length));
+          else if (r.status === 400 || r.status === 413) {
+            rawBody = await readRelayBody(r, signal, BATCH_RESPONSE_OVERHEAD_BYTES).catch(() => undefined);
+          }
         },
         fetchController.signal,
       );
@@ -1973,6 +1989,24 @@ export class RelayTransport implements PkarrTransport {
         return;
       }
       if (!response.ok || !rawBody) {
+        if (status === 400 || status === 413) {
+          const reportedCap = parseBatchMaxKeysError(rawBody);
+          if (reportedCap !== null || !batch.isProbe) {
+            const prevCap = this.effectiveBatchMaxKeys(relay);
+            const nextCap = reportedCap !== null && reportedCap < prevCap
+              ? Math.min(this.batchMaxKeys, reportedCap)
+              : Math.min(prevCap - 1, Math.floor(keys.length / 2));
+            if (nextCap < 2) {
+              fallbackUnsupported();
+              return;
+            }
+            this.batchCapability.mark(relay, true, Date.now(), nextCap);
+            this.breaker.cancel(relay);
+            batch.refund?.();
+            this.fallbackBatchToSingle(relay, active, false);
+            return;
+          }
+        }
         // While capability is unknown (probe), only 429/5xx counts as a relay failure; other 4xx/non-JSON responses fall back.
         if (batch.isProbe && status < 500) {
           fallbackUnsupported();

@@ -220,6 +220,7 @@ function mirrorMessages(linkId: string, messages: StoredMessage[], changes?: Lis
   if (!link || !shown) return;
   const paired = !!link.profile;
   const firstHydration = mirrored.get(linkId)?.sessionId !== shown.id;
+  const unblockedHydration = !isEngineBacked(shown.id) && getLastReadCount(shown.id) > (shown.older ?? 0) + shown.messages.length;
   const incremental = changes && !shown.older && mirrored.get(linkId)?.messages === changes.from && untouched(linkId, shown.id) ? changes : undefined;
   // Claim the session for the engine with the mirrorable message ids: scrubs only engine-held rows from `localStorage`
   // while keeping page-only rows (call lines and any legacy pre-engine rows).
@@ -351,9 +352,10 @@ function mirrorMessages(linkId: string, messages: StoredMessage[], changes?: Lis
     added.push(mapped());
   }
   if (moved) session.messages.sort((a, b) => a.timestamp - b.timestamp);
-  // On first hydration from the engine, reflect the link's own last message timestamp when no messages were added yet.
-  if (firstHydration && !added.length && (link.lastMessageAt ?? 0) > (session.lastSyncAt ?? 0)) {
-    session.lastSyncAt = link.lastMessageAt;
+  // On first hydration from the engine, reflect the latest known message or call-line timestamp when no rows were added.
+  const latestAt = Math.max(link.lastMessageAt ?? 0, session.messages[session.messages.length - 1]?.timestamp ?? 0);
+  if (firstHydration && !added.length && latestAt > (session.lastSyncAt ?? 0)) {
+    session.lastSyncAt = latestAt;
     dirty = true;
   }
   const noted = noteReaction(session, link);
@@ -378,7 +380,7 @@ function mirrorMessages(linkId: string, messages: StoredMessage[], changes?: Lis
   if (mirrorIdentityShare(session, link)) changed = true;
   if (dirty || added.length || changed) forget(session.id);
   mirrored.set(linkId, { messages, sessionId: session.id, rev: sessionRevision(session.id), stored: storedSession(session.id) });
-  if (changed && !changes) notifySoon();
+  if ((changed || unblockedHydration) && !changes) notifySoon();
   else if (changed) notifySessionsChanged();
 }
 
@@ -761,6 +763,13 @@ export function startSessionSync(): void {
       notifySessionsChanged();
     }
   });
-  window.addEventListener("pagehide", () => flushEngineUnreadCounts());
+  const flushUnread = () => flushEngineUnreadCounts();
+  window.addEventListener("pagehide", flushUnread);
+  window.addEventListener("beforeunload", flushUnread);
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") flushEngineUnreadCounts();
+    });
+  }
   setInterval(() => void reconcile(), 5_000);
 }

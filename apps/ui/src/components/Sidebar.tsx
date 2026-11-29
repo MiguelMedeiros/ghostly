@@ -67,6 +67,7 @@ import { useKeptScroll } from "../hooks/useKeptScroll";
 import { useComposition } from "../hooks/useComposition";
 import { draftDirection } from "../lib/documentLanguage";
 import { useEngineValue } from "../lib/engineState";
+import { areSessionsHydrated } from "../lib/sessionHydration";
 
 const NO_GROUPS: ListedGroup[] = [];
 /**
@@ -145,7 +146,8 @@ export function Sidebar() {
   const givenUp = useLabelsFit(headerRef, brandRef, actionsRef, language, 8, 3);
   const isMobile = useIsMobile();
   const { settings: { chatListDensity: density, chatListCollapsed }, updateChatListCollapsed } = useSettings();
-  const [sessions, setSessions] = useState<ChatSession[]>([]);
+  const [sessions, setSessions] = useState<ChatSession[]>(() => listShownSessions());
+  const [, setHydrationTick] = useState(0);
   const [typed, setSearch] = useState("");
   // Folded to a rail of pictures, where there is a side list; a phone's list is the whole screen and never folds.
   const collapsed = !isMobile && chatListCollapsed;
@@ -185,10 +187,9 @@ export function Sidebar() {
   // Each contact's running tasks (WISP 405 § Showing a card): the working mark on its row.
   const workingByPeer = useWorkingByPeer();
   const groups = engineState.groups;
-  // The chats are in the page's storage at once, the groups come with the engine's state after every chat's history
-  // is read: drawn alone, the chats were pushed down under the groups a second later, and a click aimed at a chat
-  // opened a group. The list waits for the groups, and draws everything at once.
-  const listReady = engineState.groupsLoaded;
+  // The list waits for both the engine's groups and the initial hydration of engine-backed 1:1 chats, drawing once
+  // every row has its last message, unread count, and sort timestamp.
+  const listReady = engineState.groupsLoaded && areSessionsHydrated();
   const activeGroupId = groupRouteId(location.pathname);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   // A chat a call is on or rings in is not deleted under it: the dialog says to end the call first.
@@ -236,18 +237,20 @@ export function Sidebar() {
 
   const { syncingSessions } = useBackgroundPoller(activeSessionId);
 
-  const lastRead = useRef<{ sessions: ChatSession[]; extras: string } | undefined>(undefined);
+  const lastRead = useRef<{ sessions: ChatSession[]; extras: string; hydrated: boolean } | undefined>(undefined);
   const refreshSessions = useCallback((onlyIfChanged = false) => {
     // Read through the page's one cache: a long chat whose stored text changed is parsed once for every reader (`listShownSessions`).
     const updated = listShownSessions();
     const extras = listExtras(updated, engine.state?.groups ?? []);
+    const hydrated = areSessionsHydrated();
     const last = lastRead.current;
-    lastRead.current = { sessions: updated, extras };
+    lastRead.current = { sessions: updated, extras, hydrated };
     // The look every few seconds draws only what it brings: the same chats are the same objects (`listShownSessions`).
     // Anyone else who calls this asks for a draw: a pin changes no chat, and `session-updated` is all it says.
-    if (onlyIfChanged && last?.extras === extras && last.sessions.length === updated.length && updated.every((s, i) => s === last.sessions[i])) return;
+    if (onlyIfChanged && last?.hydrated === hydrated && last.extras === extras && last.sessions.length === updated.length && updated.every((s, i) => s === last.sessions[i])) return;
 
     setSessions(updated);
+    if (last?.hydrated !== hydrated) setHydrationTick((n) => n + 1);
     // A chat deleted elsewhere takes its pending "Delete?" with it.
     setConfirmDeleteId((id) => (id && !updated.some((s) => s.id === id) ? null : id));
   }, []);

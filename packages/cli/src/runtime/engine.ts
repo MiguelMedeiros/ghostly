@@ -2,7 +2,7 @@ import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync } from "n
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { ACTIVE_DHT_POLL_MS, DAEMON_WATCH_PEER_IDLE_MS, fromBase64Url, RTC_CONFIG, setLinkTraceSink, setPublicKeyFastPath, setVerifyFastPath } from "@ghostly/core";
+import { ACTIVE_DHT_POLL_MS, DAEMON_WATCH_PEER_IDLE_MS, fromBase64Url, RTC_CONFIG, setLinkTraceSink, setPublicKeyFastPath, setVerifyFastPath, type NativeEndpoint, type PkarrTransport } from "@ghostly/core";
 import { MAX_IROH_RELAYS, irohRelayProblem } from "@ghostly/browser/platform/irohWeb";
 import type { EngineServer } from "@ghostly/browser/engine/server";
 import type { StoragePort } from "@ghostly/browser/engine/storagePort";
@@ -45,6 +45,8 @@ export interface Runtime {
   readonly store: PersistentIndexedDb;
   readonly messageStore: SqliteMessageStore | null;
   readonly storagePort: StoragePort;
+  readonly transport: PkarrTransport | null;
+  readonly createHyperEndpoint: ((seedB64: string) => Promise<NativeEndpoint>) | null;
   /** Says goodbye to peers, then folds the store. */
   close(): Promise<void>;
 }
@@ -361,6 +363,7 @@ export async function startRuntime(paths: ProfilePaths, options: RuntimeOptions 
   }
   let mainline: InstanceType<typeof import("./mainline").Mainline> | null = null;
   let transport: InstanceType<typeof import("./mainline").RelaysAndDht> | null = null;
+  let hyperFactory: ((seedB64: string) => Promise<NativeEndpoint>) | null;
   let server: EngineServer;
   let storagePort: StoragePort;
   let webrtc: boolean;
@@ -398,6 +401,7 @@ export async function startRuntime(paths: ProfilePaths, options: RuntimeOptions 
     const relayOptions = { ...(pinned ? { relays: pinned } : {}), ...relayBudgetForTests() };
     transport = (mainline || pinned) ? new (await import("./mainline")).RelaysAndDht(mainline, relayOptions, !!pinned) : null;
     apps = servedApps(paths.dir).length > 0;
+    hyperFactory = options.offline ? null : (seedB64: string) => createHyperEndpoint(fromBase64Url(seedB64), network);
     server = new EngineServer({
       storage: storagePort,
       ...(transport ? { transport } : {}),
@@ -408,7 +412,7 @@ export async function startRuntime(paths: ProfilePaths, options: RuntimeOptions 
       irohPublicRelay: nodePublicRelay(),
       // A CLI profile is one device's (WISP 06): no device state is kept for it.
       singleDevice: true,
-      nativeTransports: { "hyperdht/1": (seedB64: string) => createHyperEndpoint(fromBase64Url(seedB64), network) },
+      nativeTransports: hyperFactory ? { "hyperdht/1": hyperFactory } : {},
       // No wallet starts by itself: a bot has the wallets it made (WISP 1100 § Wallet SDKs on Node).
       automaticWallets: false,
       // The headless CLI has no Wallet page to trigger lazy descriptor loading: load built-in wallet providers eagerly.
@@ -466,6 +470,8 @@ export async function startRuntime(paths: ProfilePaths, options: RuntimeOptions 
   let closing: Promise<void> | null = null;
   return {
     paths, server, store, messageStore, storagePort, webrtc, callsUnavailable, apps,
+    transport: options.offline ? null : transport,
+    createHyperEndpoint: hyperFactory,
     close: () => (closing ??= (async () => {
       stopWake();
       await server.node.shutdown({ quitting: true }).catch(() => {});

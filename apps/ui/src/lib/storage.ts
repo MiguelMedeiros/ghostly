@@ -578,6 +578,15 @@ function tellUnsaved(): void {
  */
 export function saveSession(session: ChatSession): boolean {
   const key = getKey(session.id);
+  if (engineSessions.has(key)) {
+    let existingRaw: string | null;
+    try { existingRaw = readKey(key); } catch { existingRaw = engineSessions.get(key)?.metaRaw ?? null; }
+    if (existingRaw === null) {
+      engineBacked.delete(key);
+      engineSessions.delete(key);
+      engineMessageIds.delete(key);
+    }
+  }
   if (engineBacked.has(key)) {
     const clean = normalizedNames(session);
     const next: ChatSession = { ...clean, messages: clean.messages.slice() };
