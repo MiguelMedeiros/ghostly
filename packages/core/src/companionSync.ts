@@ -1291,6 +1291,18 @@ interface ScopeLogState {
   evictedIndex: CompanionDeltaRecord[] | null;
 }
 
+/** `state.evictedIndex`, built from `state.items` when it was invalidated: the winners behind `firstLogSeq`, compacted tombstones left out. */
+function evictedIndexOf(state: ScopeLogState, firstLogSeq: number): CompanionDeltaRecord[] {
+  if (state.evictedIndex !== null) return state.evictedIndex;
+  const built: CompanionDeltaRecord[] = [];
+  for (const item of state.items.values()) {
+    if (item.seq >= firstLogSeq) break;
+    if (!(item.deleted && state.compactedTombstones.has(item.itemId))) built.push(item);
+  }
+  state.evictedIndex = built;
+  return built;
+}
+
 export interface CompanionSyncEngineOptions {
   deviceKey: Uint8Array;
   role: CompanionRole;
@@ -1738,13 +1750,11 @@ export class CompanionSyncEngine {
       const acked = ackMap?.get(scope) ?? 0;
       if (acked >= state.headSeq) continue;
       const firstLogSeq = state.log.length ? state.log[0].seq : state.headSeq + 1;
+      // From the cached seq index, as `buildNextBatch` reads it: the browser engine asks this for every companion with
+      // every state it sends, and a peer behind the log walked every evicted item of every scope each time.
       if (acked + 1 < firstLogSeq) {
-        for (const item of state.items.values()) {
-          if (item.seq >= firstLogSeq) break;
-          if (item.seq > acked && !(item.deleted && state.compactedTombstones.has(item.itemId))) {
-            count++;
-          }
-        }
+        const evicted = evictedIndexOf(state, firstLogSeq);
+        count += evicted.length - upperBoundSeq(evicted, acked);
       }
       count += state.log.length - upperBoundSeq(state.log, acked);
     }
@@ -2233,18 +2243,9 @@ export class CompanionSyncEngine {
       // paginated catch-up across tens of thousands of evicted items runs in `O(N)` total instead of `O(N^2)`.
       const firstLogSeq = state.log.length ? state.log[0].seq : state.headSeq + 1;
       if (since + 1 < firstLogSeq) {
-        if (state.evictedIndex === null) {
-          const built: CompanionDeltaRecord[] = [];
-          for (const item of state.items.values()) {
-            if (item.seq >= firstLogSeq) break;
-            if (!(item.deleted && state.compactedTombstones.has(item.itemId))) {
-              built.push(item);
-            }
-          }
-          state.evictedIndex = built;
-        }
-        const startEvicted = upperBoundSeq(state.evictedIndex, since);
-        if (!packSegment(scope, state.evictedIndex, startEvicted)) {
+        const evicted = evictedIndexOf(state, firstLogSeq);
+        const startEvicted = upperBoundSeq(evicted, since);
+        if (!packSegment(scope, evicted, startEvicted)) {
           if (addedCompactedFrom && cursors[scope] === undefined) {
             delete compactedFrom[scope];
             envelopeOverheadBytes -= scope.length + 32;
