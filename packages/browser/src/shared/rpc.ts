@@ -286,10 +286,11 @@ export interface EngineApi {
   /** The first-run setup leaves this default Mainnet wallet unmade from now on. */
   walletSetupDismiss(params: { type: WalletType }): void;
   /**
-   * The app is in front again: chats look now, and dropped ones reconnect at once. `network`: the device is back
-   * online (another network, a VPN): what discovery learnt about failing relays on the old one is forgotten too.
+   * The app is in front again: chats look now, and dropped ones reconnect at once (`returned`: back from hidden or sleep,
+   * so relays that failed in the background are asked again). `network`: the device is back online (another network, a
+   * VPN), so what this run learnt about direct paths and failing relays on the old network is forgotten too.
    */
-  wake(params?: { network?: boolean }): void;
+  wake(params?: { network?: boolean; returned?: boolean }): void;
   /** Looks once at another profile of this device for messages waiting for it (WISP 04 § Checking other profiles): reads only. */
   peekProfile(params: { profile: string; dbName: string }): import("../engine/profilePeek").PeekResult;
   /** The primary mint is where Lightning invoices are created. */
