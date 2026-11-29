@@ -103,10 +103,11 @@ export function MessageDetailsPanel({ message, linkId, picture, onClose, returnF
         ))}
       </div>
 
-      <div className="flex items-center justify-between gap-3 px-4 py-2.5 border-t border-border shrink-0">
+      {/* At a large text size the button goes under the hint, still at the end edge, rather than past the screen. */}
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 border-t border-border shrink-0">
         <p data-testid="message-details-keys-hint" className="m-0 text-[11px] text-text-muted">{t("chat.message.keysHint")}</p>
         <button type="button" data-testid="message-details-copy-all" onClick={copyAll}
-          className="tap-target shrink-0 px-2.5 py-1 rounded border border-border bg-surface-hover text-xs font-semibold text-text-secondary hover:text-text-primary transition-colors cursor-pointer">
+          className="tap-target shrink-0 ms-auto px-2.5 py-1 rounded border border-border bg-surface-hover text-xs font-semibold text-text-secondary hover:text-text-primary transition-colors cursor-pointer">
           {copiedAll ? t("chat.message.copied") : t("chat.message.copyJson")}
         </button>
       </div>
