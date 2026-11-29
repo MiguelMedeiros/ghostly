@@ -175,7 +175,7 @@ export class StateSnapshot {
   wakeTokensByGroup(only?: string | ReadonlySet<string>): Map<string, string[]> {
     const tokens = new Map<string, string[]>();
     if (!this.node.settings.wake) return tokens;
-    for (const live of this.node.links.values()) {
+    for (const live of this.linksOf(only)) {
       const { group, wakeToken } = live.stored;
       if (!group || !wakeToken || !StateSnapshot.named(only, group) || !this.node.deviceOps.meshEdge(live.stored)) continue;
       const list = tokens.get(group);
@@ -223,7 +223,7 @@ export class StateSnapshot {
    */
   edgesByMember(only?: string | ReadonlySet<string>): Map<string, Map<string, LiveLink>> {
     const edges = new Map<string, Map<string, LiveLink>>();
-    for (const live of this.node.links.values()) {
+    for (const live of this.linksOf(only)) {
       const { group, groupPeer, groupEntry } = live.stored;
       if (!group || !groupPeer || groupEntry || !StateSnapshot.named(only, group)) continue;
       const members = edges.get(group) ?? new Map<string, LiveLink>();
@@ -231,6 +231,14 @@ export class StateSnapshot {
       edges.set(group, members);
     }
     return edges;
+  }
+
+
+  /** The links of the groups `only` names, from each one's own list; none named: every link. */
+  private linksOf(only: string | ReadonlySet<string> | undefined): Iterable<LiveLink> {
+    if (only === undefined) return this.node.links.values();
+    if (typeof only === "string") return this.node.links.ofGroup(only);
+    return [...only].flatMap(id => [...this.node.links.ofGroup(id)]);
   }
 
 

@@ -528,6 +528,50 @@ export function lossRefusal(label: string, removal: WalletRemoval): string {
 }
 
 
+/**
+ * The engine's links by id, with each group's (edges and entry sessions) kept apart: finding one group's walks only
+ * its own, not every chat and every other group's edge (a community frame passed on, typing, each hub pick, each view).
+ * A link's group is set when it is made and never changes; the lists keep the order the links came in.
+ */
+export class LinkMap extends Map<string, LiveLink> {
+  private readonly byGroup = new Map<string, Map<string, LiveLink>>();
+
+  override set(id: string, live: LiveLink): this {
+    // `stored?`: a test's stand-in link may have none.
+    const before = super.get(id)?.stored?.group, groupId = live.stored?.group;
+    if (before && before !== groupId) this.unindex(before, id);
+    super.set(id, live);
+    if (groupId) {
+      const group = this.byGroup.get(groupId);
+      if (group) group.set(id, live);
+      else this.byGroup.set(groupId, new Map([[id, live]]));
+    }
+    return this;
+  }
+
+  override delete(id: string): boolean {
+    const group = super.get(id)?.stored?.group;
+    if (group) this.unindex(group, id);
+    return super.delete(id);
+  }
+
+  override clear(): void {
+    this.byGroup.clear();
+    super.clear();
+  }
+
+  /** One group's links, edges and entry sessions, in the order they came. */
+  ofGroup(groupId: string): Iterable<LiveLink> {
+    return this.byGroup.get(groupId)?.values() ?? [];
+  }
+
+  private unindex(groupId: string, id: string): void {
+    const group = this.byGroup.get(groupId);
+    if (group?.delete(id) && !group.size) this.byGroup.delete(groupId);
+  }
+}
+
+
 export function newLiveLink(stored: StoredLink, lastMessageAt: number, files = emptyLinkFiles()): LiveLink {
   return {
     stored,

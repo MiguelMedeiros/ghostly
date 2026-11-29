@@ -1049,7 +1049,7 @@ export class DeviceOps {
     if ((this.node.settings.wakeMutedGroups ?? []).includes(groupId) === muted) return;
     // Members told to forget the subscription may keep it anyway: as for a muted chat, the app replaces it.
     // Those whose edges a group on hubs dropped hold it too, with no edge left to tell them.
-    if (muted && ([...this.node.links.values()].some(live => live.stored.group === groupId && this.meshEdge(live.stored) && live.stored.wakeToken) || this.node.settings.wakeHeldBy?.[groupId]?.length)) await this.node.rotateWake();
+    if (muted && ([...this.node.links.ofGroup(groupId)].some(live => this.meshEdge(live.stored) && live.stored.wakeToken) || this.node.settings.wakeHeldBy?.[groupId]?.length)) await this.node.rotateWake();
     if (this.groupEnds.get(groupId) !== ends) return;
     // Read after the wait: a muted group that ended meanwhile (`groupHistoryGone`) took its mute with it.
     const list = this.node.settings.wakeMutedGroups ?? [];

@@ -14,6 +14,7 @@ import {
   type GroupState,
 } from "@ghostly/core";
 import { GhostlyNode, type NodeOptions } from "../src/engine/node";
+import { LinkMap, newLiveLink } from "../src/engine/nodeTypes";
 import { db } from "../src/engine/db";
 import { STORES, transact } from "../src/shared/idb";
 import type { EngineState, StoredGroup, StoredLink } from "../src/shared/types";
@@ -581,6 +582,30 @@ describe("granular EngineState invalidation", () => {
     expect((await expectOnly(comm1.id)).members.map((m) => m.key)).toContain(joiner);
   });
 
+  it("a rebuild of named groups walks every link as often for 4 groups as for 1, and an edge lookup walks none", async () => {
+    const { node, mesh1, mesh2, comm1, comm2 } = await seedMixedWorld();
+    const walks = vi.spyOn(node["links"], "values");
+    const walksFor = (groupIds: string[]) => {
+      walks.mockClear();
+      for (const id of groupIds) node.groupChanged(id);
+      const next = flushScheduled(node), count = walks.mock.calls.length;
+      expect(next).toEqual(node.getState());
+      flushScheduled(node);
+      return count;
+    };
+
+    const one = walksFor([mesh1.id]);
+    expect(walksFor([mesh1.id, mesh2.id, comm1.id, comm2.id])).toBe(one);
+
+    expect([...node["groupOps"].groupEdges(mesh1.id).keys()].sort()).toEqual(
+      [...node["links"].values()].filter((l) => l.stored.group === mesh1.id && !l.stored.groupEntry).map((l) => l.stored.groupPeer).sort(),
+    );
+    walks.mockClear();
+    node["groupOps"].groupEdges(mesh2.id);
+    node["groupOps"].memberEdges(comm1.id);
+    expect(walks).not.toHaveBeenCalled();
+  });
+
   it("true global lifecycle transitions still invalidate all chat and group views", async () => {
     const { node, baseline } = await seedMixedWorld();
     let prev = baseline;
@@ -749,4 +774,32 @@ describe("granular EngineState invalidation", () => {
     expect(summary.groupChangedMesh.p50).toBeLessThan(summary.fullEmitState.p50 / 5);
     expect(summary.groupChangedCommunity256.p50).toBeLessThan(summary.fullEmitState.p50 / 3);
   }, 60_000);
+});
+
+describe("LinkMap", () => {
+  it("keeps each group's links apart as links are added, replaced and removed, in the order they came", () => {
+    const map = new LinkMap();
+    const live = (index: number, group?: string, groupEntry?: "joiner") => newLiveLink(makeChatRow(index, group ? { group, groupPeer: `peer-${index}`, ...(groupEntry && { groupEntry }) } : {}), 0);
+    const ids = (group: string) => [...map.ofGroup(group)].map((l) => l.stored.id);
+    map.set("chat-0001", live(1));
+    map.set("chat-0002", live(2, "g1"));
+    map.set("chat-0003", live(3, "g2"));
+    map.set("chat-0004", live(4, "g1", "joiner"));
+    expect(ids("g1")).toEqual(["chat-0002", "chat-0004"]);
+    expect(ids("g2")).toEqual(["chat-0003"]);
+    expect(ids("none")).toEqual([]);
+
+    const again = live(2, "g1");
+    map.set("chat-0002", again);
+    expect([...map.ofGroup("g1")][0]).toBe(again);
+    expect(ids("g1")).toEqual(["chat-0002", "chat-0004"]);
+
+    map.delete("chat-0002");
+    expect(ids("g1")).toEqual(["chat-0004"]);
+    map.delete("chat-0001");
+    expect(map.size).toBe(2);
+    map.clear();
+    expect(ids("g1")).toEqual([]);
+    expect(ids("g2")).toEqual([]);
+  });
 });
