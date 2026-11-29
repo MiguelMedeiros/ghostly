@@ -595,7 +595,11 @@ export class DeviceOps {
       await this.node.shareWake(live.stored.id);
     }
     for (const live of this.node.links.values()) {
-      if (!live.stored.group && live.stored.peerPubKeyZ32 === peerPubKeyZ32) this.node.chatChanged(live.stored.id);
+      if (!live.stored.group && live.stored.peerPubKeyZ32 === peerPubKeyZ32) {
+        // Its files still coming are held (or go on) where they stand, and hold the room again or no more.
+        this.node.fileDesk.blockChanged(live.stored.id);
+        this.node.chatChanged(live.stored.id);
+      }
     }
     this.node.metaChanged();
   }

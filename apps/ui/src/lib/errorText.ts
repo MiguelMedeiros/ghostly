@@ -278,6 +278,8 @@ const RULES: readonly Rule[] = [
   exact("Calls are not available in this app", "calls.unavailableHere"),
   // engine/node.ts `viewOf`: a blocked contact's chat (`setContactBlocked`).
   exact("You blocked this contact. Unblock them to call", "calls.contactBlocked", "calls.contactBlockedNext"),
+  // engine/fileDesk.ts `BLOCKED_FILE`: Ask again, Resume or Accept on a file still coming from a blocked contact.
+  exact("You blocked this contact. Unblock them to receive it", "calls.contactBlocked", "chat.file.blockedNext"),
   // In a call: why a screen share failed (packages/react useWebRTC.ts `screenShareErrorMessage`), the call window's
   // alert, and why the share button is off (`screenShareUnavailable`; apps/ui/src/desktop/nativeCalls.ts on Linux).
   exact("Screen sharing is blocked. Allow screen recording for this app in your system's privacy settings.", "calls.share.blocked", "calls.share.blockedNext"),

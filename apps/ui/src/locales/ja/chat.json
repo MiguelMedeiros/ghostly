@@ -160,6 +160,8 @@
     "askingMember": "持っているメンバーに依頼中…",
     "askingThem": "{{name}} の承認待ち · {{size}}",
     "askingYou": "{{size}} · あなたの返答待ち",
+    "blocked": "この連絡先はブロック中です。受け取るにはブロックを解除してください · {{progress}}",
+    "blockedNext": "受け取るにはブロックを解除してください",
     "busyDone": "混み合っています。まもなく再試行 · {{done}} 完了",
     "busySize": "混み合っています。まもなく再試行 · {{size}}",
     "cancelled": "キャンセルされました",

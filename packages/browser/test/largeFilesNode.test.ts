@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { ChatFiles, FILE_LIMITS, GhostLink, REMOVED_TEXT, createIdentity, createLink, identityFromSeedB64, randomBytes, toBase64Url, type FileTransferRecord, type IncomingTarget, type OfferDecision } from "@ghostly/core";
 import { GhostlyNode } from "../src/engine/node";
+import { BLOCKED_FILE } from "../src/engine/fileDesk";
 import type { GroupFileDesk } from "../src/engine/groupFiles";
 import { db } from "../src/engine/db";
 import type { FileTransferView } from "../src/shared/types";
@@ -397,6 +398,46 @@ it("a file arriving from a contact I block is asked for no more: its bytes are n
   await new Promise((resolve) => setTimeout(resolve, 3_500));
   expect(asked).toEqual([]);
 }, 60_000);
+
+it("a file still coming from a contact I block is held, says so, holds no room, and goes on once they are unblocked", async () => {
+  const t = await setup();
+  const size = 10 * 1024 * 1024, key = t.node().getState().links.find((l) => l.id === t.id)!.peerPubKeyZ32!;
+  let hold = false;
+  const send = t.contact.sendFilesFrame.bind(t.contact);
+  t.contact.sendFilesFrame = (frame) => (hold && frame.t === "pf-data" ? true : send(frame));
+  t.offer("theirs-003", size);
+  await vi.waitFor(async () => expect((await t.incoming("theirs-003"))?.transfer?.transferred ?? 0).toBeGreaterThan(1024 * 1024), { timeout: 20_000 });
+  hold = true;
+  const { fileId } = (await t.incoming("theirs-003"))!;
+  const room = 40 * 1024 ** 3;
+  expect(t.node().fileDesk.chatsComing(room), "before the block it holds the room it will take").toBeGreaterThan(0);
+  await t.node().setContactBlocked({ peerPubKeyZ32: key, blocked: true });
+  hold = false;
+  const blocked = { state: "transferring", stage: "paused", blocked: true, direction: "in", size };
+  await vi.waitFor(() => expect(t.node().getState().transfers[fileId]).toMatchObject(blocked));
+  await new Promise((resolve) => setTimeout(resolve, 1_500));
+  // Not moving, and said so: no speed, no Ask again (`stalled`), and no room held among the files still coming.
+  expect(t.node().getState().transfers[fileId]).toMatchObject(blocked);
+  expect(t.node().getState().transfers[fileId].rate).toBeUndefined();
+  expect(t.node().getState().transfers[fileId].stalled).toBeUndefined();
+  expect(t.node().fileDesk.chatsComing(room)).toBe(0);
+  // Asked for again or resumed, it would only be swallowed (nothing goes to a blocked contact): refused, saying why.
+  for (const action of ["request", "resume"] as const) expect(() => t.node().fileAction({ linkId: t.id, fileId, action })).toThrow(BLOCKED_FILE);
+  await expect(Promise.resolve().then(() => t.node().fileAction({ linkId: t.id, fileId, action: "accept" }))).rejects.toThrow(BLOCKED_FILE);
+  // Restarted while blocked: the same, from its record.
+  await t.restartApp();
+  await vi.waitFor(() => expect(t.node().getState().transfers[fileId]).toMatchObject(blocked));
+  expect(t.node().getState().transfers[fileId].stalled).toBeUndefined();
+  expect(t.node().fileDesk.chatsComing(room)).toBe(0);
+  expect(() => t.node().fileAction({ linkId: t.id, fileId, action: "request" })).toThrow(BLOCKED_FILE);
+  // Unblocked: it holds its room again, and asked for again it goes on from what is here, whole.
+  await t.node().setContactBlocked({ peerPubKeyZ32: key, blocked: false });
+  await vi.waitFor(() => expect(t.node().getState().transfers[fileId].blocked).toBeUndefined());
+  expect(t.node().fileDesk.chatsComing(room)).toBeGreaterThan(0);
+  t.node().fileAction({ linkId: t.id, fileId, action: "request" });
+  await vi.waitFor(async () => expect((await t.incoming("theirs-003"))?.transfer).toMatchObject({ state: "done", transferred: size }), { timeout: 30_000 });
+  expect(await (await fileBytes()).digest(fileId)).toBe(digestOf(size));
+}, 120_000);
 
 it("deleting the chat while files move ends them on the contact's side too, before its session stops", async () => {
   const t = await setup();

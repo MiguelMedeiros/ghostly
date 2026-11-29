@@ -173,9 +173,9 @@ export function FileBubble({ file, peerName: named, highlight }: { file: ChatFil
   const group = isGroupFile(file);
   const controls = moving && !!transfer.direction && !!platform?.fileAction;
   const offered = controls && transfer.direction === "in" && transfer.stage === "asking";
-  const pausedHere = moving && transfer.stage === "paused" && transfer.pausedBy !== "peer";
-  // Sent whole: too late to pause or cancel, the contact keeps it.
-  const canPause = controls && !offered && !pausedHere && transfer.stage !== "verifying" && transfer.stage !== "preparing" && transfer.stage !== "asking" && !sentWhole(transfer);
+  const pausedHere = moving && transfer.stage === "paused" && transfer.pausedBy !== "peer" && !transfer.blocked;
+  // Sent whole: too late to pause or cancel, the contact keeps it. Held for a blocked contact: nothing to pause or resume.
+  const canPause = controls && !offered && !pausedHere && !transfer.blocked && transfer.stage !== "verifying" && transfer.stage !== "preparing" && transfer.stage !== "asking" && !sentWhole(transfer);
   const canCancel = controls && !sentWhole(transfer);
   const canRetry = canRetryFile(file, transfer, platform);
   const stuck = platform?.fileAction ? stalledAction(transfer, t) : null;

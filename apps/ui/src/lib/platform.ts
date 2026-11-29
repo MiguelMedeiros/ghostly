@@ -153,6 +153,11 @@ export interface FileTransferState {
   /** Present for files that can be paused, resumed and cancelled (files/3). */
   direction?: "in" | "out";
   pausedBy?: "me" | "peer";
+  /**
+   * files/3, receiving from a contact blocked here, unfinished: `paused`, held where it stands until they are unblocked.
+   * Not asked for, resumed or taken meanwhile (the engine refuses), and it holds no room among the files still coming.
+   */
+  blocked?: true;
   /** Bytes per second lately. */
   rate?: number;
   /** Receiving, `asking`: bytes this device can still take for files, when it says. */

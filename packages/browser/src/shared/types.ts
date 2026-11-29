@@ -606,6 +606,13 @@ export interface FileTransferView {
   /** files/3: the transfer can be paused, resumed and cancelled from here. */
   direction?: "in" | "out";
   pausedBy?: "me" | "peer";
+  /**
+   * files/3, receiving, unfinished, from a contact blocked here (`setContactBlocked`): `paused`, held where it stands
+   * (the contact is answered nothing, as if this app were closed). It is not asked for, resumed or taken while they stay
+   * blocked (`fileAction` refuses, `BLOCKED_FILE`), and it holds no room among the files still coming. Its part stays:
+   * unblocked, it can be asked for again.
+   */
+  blocked?: true;
   /** Bytes per second lately, while moving. */
   rate?: number;
   /** Receiving, `asking`: bytes this device can still take for files, when it says. */

@@ -8,6 +8,7 @@ import { fileStore } from "@ghostly/browser/shared/idb";
 import { removeStored, waitingGroupFile } from "@ghostly/browser/shared/storedFiles";
 import type { EngineState, FileTransferView, GroupView, MessageFile, StoredMessage } from "@ghostly/browser/shared/types";
 import { groupFileId, groupOfFile } from "@ghostly/browser/engine/groupFiles";
+import { BLOCKED_FILE } from "@ghostly/browser/engine/fileDesk";
 import { childEnv } from "./childEnv";
 import { bool, chatOf, findChatOrGroup, keptForJoin, list, noFile, nobodyJoined, node, num, oneOf, oneShotWaits, sentAt, state, str, waitForState, type ApiContext, type Method, type Params } from "./apiKit";
 import { dhtOnlyOf, groupSendRefused, notHere } from "./api";
@@ -100,7 +101,7 @@ function stageWords(transfer: FileTransferView, dhtOnly?: string): string {
     case "waiting": return transfer.note ?? dhtOnly ?? "waiting for a connection to the contact";
     case "asking": return transfer.direction === "in" ? "waiting for you to take it (file accept)" : "waiting for the contact to take it";
     case "queued": return "waiting its turn";
-    case "paused": return transfer.pausedBy === "peer" ? "paused by the contact" : "paused here (file resume)";
+    case "paused": return transfer.blocked ? "held: you blocked this contact (unblock them to receive it)" : transfer.pausedBy === "peer" ? "paused by the contact" : "paused here (file resume)";
     case "verifying": return "every byte here, checking it";
     default: return String(transfer.stage);
   }
@@ -617,6 +618,11 @@ export const FILE_METHODS: Record<string, Method> = {
     }
     // Paused by the contact: only their resume moves it. The engine takes these and does nothing, and it stays paused.
     const view = state(ctx).transfers[fileId];
+    // Still coming from a contact blocked here: held where it stands, nothing of it is said to them (the engine refuses
+    // these too). Before, it answered as if the file went on (exit 0), and it stayed under way for good.
+    if ((action === "accept" || action === "resume" || action === "request") && view?.blocked && view.direction === "in") {
+      throw new CliError("refused", BLOCKED_FILE, { reason: "blocked" });
+    }
     if ((action === "resume" || action === "request" || action === "resend") && view?.stage === "paused" && view.pausedBy === "peer") {
       throw new CliError("refused", "Paused by the contact: it goes on when they resume it");
     }
