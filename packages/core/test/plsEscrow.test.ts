@@ -11,32 +11,42 @@ import {
   PLS_INTERNAL_PUBKEY_XONLY,
   ESCROW_MAINNET_ENABLED,
   ESCROW_LIMITS,
+  PLS_MARKET_KIND,
   PlsEscrowError,
   buildPlsUnsignedContract,
   checkEscrowAddressReuse,
   checkStatusCard,
+  computePlsMarketListingDigest,
   computeTapscriptSighash,
   createEscrowMachineState,
   derivePlsEscrowTaproot,
   encodeEscrowFrame,
   escrowXonlyPubkeyFromSecret,
   formatPlsContractFile,
+  formatPlsMarketBlock,
   normalizeEscrowXonlyPubkey,
   parseEscrowFrame,
+  parsePlsMarketBlock,
   plsCanonicalJson,
   plsHashFromJsonHex,
   readStatusCard,
   reduceEscrowState,
+  reducePlsMarketListings,
   signEscrowRoleBind,
   signEscrowTapscriptSpend,
   signPlsContractDigest,
+  signPlsMarketListing,
   statusCardText,
+  toZ32,
+  validateEscrowPayoutAddress,
   validateEscrowSpendPlan,
   verifyEscrowAddress,
   verifyEscrowCosign,
   verifyEscrowRoleBind,
   verifyPlsContractSignature,
+  verifyPlsMarketListing,
   type EscrowCard,
+  type EscrowCosignFrame,
   type EscrowProposeFrame,
   type Tx,
 } from "../src/index";
@@ -423,6 +433,77 @@ describe("taproot-csv-v1 unilateral buyer recovery leaf and BIP-342 co-signing",
     };
     expect(
       verifyEscrowCosign({ derived, tx: prematureTx, prevoutValuesSats: [50_000], proof: { mode: "finalized_witness" } }),
+    ).toMatchObject({ ok: false, code: "invalid_timelock" });
+
+    // BIP-68 requires tx.version >= 2: even a validly signed version=1 CSV spend MUST fail closed in partial and finalized modes.
+    const v1Unsigned: Tx = { ...unsignedTx, version: 1 };
+    const v1Partial = signEscrowTapscriptSpend(SK_BUYER, v1Unsigned, prevouts, csvLeaf.leafHash);
+    expect(
+      verifyEscrowCosign({
+        derived,
+        tx: v1Unsigned,
+        prevoutValuesSats: [50_000],
+        proof: { mode: "partial", signerXonly: v1Partial.signerXonly, leafHashHex: csvLeaf.leafHashHex, signaturesHex: v1Partial.signaturesHex },
+      }),
+    ).toMatchObject({ ok: false, code: "invalid_timelock" });
+    const v1Final: Tx = {
+      ...v1Unsigned,
+      inputs: [{ ...v1Unsigned.inputs[0]!, witness: [fromHex(v1Partial.signaturesHex[0]!), csvLeaf.script, csvLeaf.controlBlock] }],
+    };
+    expect(
+      verifyEscrowCosign({ derived, tx: v1Final, prevoutValuesSats: [50_000], proof: { mode: "finalized_witness" } }),
+    ).toMatchObject({ ok: false, code: "invalid_timelock" });
+
+    // BIP-68 / BIP-112 type mismatch: bit 22 (`0x00400000`, 512s time units) on a block-height CSV leaf MUST fail closed.
+    const timeTypedUnsigned: Tx = {
+      ...unsignedTx,
+      inputs: [{ ...unsignedTx.inputs[0]!, sequence: 0x00400000 | 144 }],
+    };
+    const timeTypedPartial = signEscrowTapscriptSpend(SK_BUYER, timeTypedUnsigned, prevouts, csvLeaf.leafHash);
+    expect(
+      verifyEscrowCosign({
+        derived,
+        tx: timeTypedUnsigned,
+        prevoutValuesSats: [50_000],
+        proof: {
+          mode: "partial",
+          signerXonly: timeTypedPartial.signerXonly,
+          leafHashHex: csvLeaf.leafHashHex,
+          signaturesHex: timeTypedPartial.signaturesHex,
+        },
+      }),
+    ).toMatchObject({ ok: false, code: "invalid_timelock" });
+    const timeTypedFinal: Tx = {
+      ...timeTypedUnsigned,
+      inputs: [
+        {
+          ...timeTypedUnsigned.inputs[0]!,
+          witness: [fromHex(timeTypedPartial.signaturesHex[0]!), csvLeaf.script, csvLeaf.controlBlock],
+        },
+      ],
+    };
+    expect(
+      verifyEscrowCosign({ derived, tx: timeTypedFinal, prevoutValuesSats: [50_000], proof: { mode: "finalized_witness" } }),
+    ).toMatchObject({ ok: false, code: "invalid_timelock" });
+
+    // Disable flag (`0x80000000`) also fails closed.
+    const disabledSeqUnsigned: Tx = {
+      ...unsignedTx,
+      inputs: [{ ...unsignedTx.inputs[0]!, sequence: 0x80000000 | 144 }],
+    };
+    const disabledSeqPartial = signEscrowTapscriptSpend(SK_BUYER, disabledSeqUnsigned, prevouts, csvLeaf.leafHash);
+    expect(
+      verifyEscrowCosign({
+        derived,
+        tx: disabledSeqUnsigned,
+        prevoutValuesSats: [50_000],
+        proof: {
+          mode: "partial",
+          signerXonly: disabledSeqPartial.signerXonly,
+          leafHashHex: csvLeaf.leafHashHex,
+          signaturesHex: disabledSeqPartial.signaturesHex,
+        },
+      }),
     ).toMatchObject({ ok: false, code: "invalid_timelock" });
 
     // Non-default sighash is rejected
@@ -842,5 +923,565 @@ describe("wire codecs, monotonic state reducer, and WISP 405 escrow status cards
       ),
     ).toBeUndefined();
     expect(readStatusCard({ ...rawCard, amountSats: 500 }, NOW)).toBeUndefined();
+  });
+
+  it("gates dispute_award strictly to arbitrator, permits arbitrator fee-bumps in settling, and blocks client overwrite", () => {
+    const buyerBind = signEscrowRoleBind(SK_BUYER, {
+      contractId,
+      role: "buyer",
+      ghostlyPeerKey: buyerPeer,
+      termsHash: TERMS_HASH,
+    });
+    const sellerBind = signEscrowRoleBind(SK_SELLER, {
+      contractId,
+      role: "seller",
+      ghostlyPeerKey: sellerPeer,
+      termsHash: TERMS_HASH,
+    });
+    const arbBind = signEscrowRoleBind(SK_ARB, {
+      contractId,
+      role: "arbitrator",
+      ghostlyPeerKey: arbPeer,
+      termsHash: TERMS_HASH,
+    });
+    const expectedContract = buildPlsUnsignedContract({
+      buyerXonly: PK_BUYER,
+      sellerXonly: PK_SELLER,
+      arbitratorXonly: PK_ARB,
+      termsHash: TERMS_HASH,
+      amountSats: 85_000,
+      network: "mutinynet",
+    });
+
+    const init = createEscrowMachineState(buyerPeer, {
+      t: "escrow",
+      v: 1,
+      op: "escrow.propose",
+      id: contractId,
+      ts: NOW,
+      title: "Arbitration fee-bump and lockout guard",
+      network: "mutinynet",
+      collateralType: "taproot-v0",
+      amountSats: 85_000,
+      sellerBondSats: 0,
+      minConfirmations: 1,
+      timelockBlocks: 0,
+      termsHash: TERMS_HASH,
+      quorum: 1,
+      roles: {
+        buyer: { peer: buyerPeer, xonly: buyerBind.xonly, roleBindSig: buyerBind.roleBindSig },
+        seller: { peer: sellerPeer },
+        arbitrator: { peer: arbPeer },
+      },
+    });
+    if (!init.ok) throw new Error(init.reason);
+
+    const s1 = reduceEscrowState(init.state, {
+      type: "wire",
+      authorPeer: sellerPeer,
+      frame: {
+        t: "escrow",
+        v: 1,
+        op: "escrow.join",
+        id: contractId,
+        ts: NOW + 1_000,
+        role: "seller",
+        xonly: sellerBind.xonly,
+        roleBindSig: sellerBind.roleBindSig,
+      },
+    });
+    if (!s1.ok) throw new Error(s1.reason);
+    const s2 = reduceEscrowState(s1.state, {
+      type: "wire",
+      authorPeer: arbPeer,
+      frame: {
+        t: "escrow",
+        v: 1,
+        op: "escrow.join",
+        id: contractId,
+        ts: NOW + 2_000,
+        role: "arbitrator",
+        xonly: arbBind.xonly,
+        roleBindSig: arbBind.roleBindSig,
+        recomputedAddress: GOLDEN_SPEND.multisigAddress,
+        contractSig: signPlsContractDigest(SK_ARB, expectedContract.digest).signature,
+      },
+    });
+    if (!s2.ok) throw new Error(s2.reason);
+    const s3 = reduceEscrowState(s2.state, {
+      type: "wire",
+      authorPeer: buyerPeer,
+      frame: {
+        t: "escrow",
+        v: 1,
+        op: "escrow.join",
+        id: contractId,
+        ts: NOW + 3_000,
+        role: "buyer",
+        xonly: buyerBind.xonly,
+        roleBindSig: buyerBind.roleBindSig,
+        recomputedAddress: GOLDEN_SPEND.multisigAddress,
+        contractSig: signPlsContractDigest(SK_BUYER, expectedContract.digest).signature,
+      },
+    });
+    if (!s3.ok) throw new Error(s3.reason);
+    const s4 = reduceEscrowState(s3.state, {
+      type: "wire",
+      authorPeer: sellerPeer,
+      frame: {
+        t: "escrow",
+        v: 1,
+        op: "escrow.join",
+        id: contractId,
+        ts: NOW + 4_000,
+        role: "seller",
+        xonly: sellerBind.xonly,
+        roleBindSig: sellerBind.roleBindSig,
+        recomputedAddress: GOLDEN_SPEND.multisigAddress,
+        contractSig: signPlsContractDigest(SK_SELLER, expectedContract.digest).signature,
+      },
+    });
+    if (!s4.ok) throw new Error(s4.reason);
+    const confirmed = reduceEscrowState(s4.state, {
+      type: "chain.funding_verified",
+      at: NOW + 5_000,
+      address: GOLDEN_SPEND.multisigAddress,
+      utxos: [{ txid: "55".repeat(32), vout: 0, sats: 85_000, confirmations: 2 }],
+    });
+    if (!confirmed.ok) throw new Error(confirmed.reason);
+
+    const makeCosign = (proposalId: string, intent: EscrowCosignFrame["intent"], feeSats: number, ts: number): EscrowCosignFrame => ({
+      t: "escrow",
+      v: 1,
+      op: "escrow.cosign",
+      id: contractId,
+      ts,
+      proposalId,
+      intent,
+      maxFeePercent: 10,
+      outputs: [{ address: GOLDEN_SPEND.destAddress, sats: 85_000 - feeSats }],
+      feeSats,
+      psbtsMetadata: [{ psbtHex: "70736274ff0100000000", pubkeys: [`02${PK_SELLER}`, `02${PK_ARB}`] }],
+    });
+
+    // Arbitrator cannot propose dispute_award before a dispute is opened
+    expect(
+      reduceEscrowState(confirmed.state, {
+        type: "wire",
+        authorPeer: arbPeer,
+        frame: makeCosign("sp_early_arb01", "dispute_award", 200, NOW + 6_000),
+      }),
+    ).toMatchObject({ ok: false, code: "invalid_transition" });
+
+    // Buyer proposes an un-co-signed release -> `settling`
+    const clientProposed = reduceEscrowState(confirmed.state, {
+      type: "wire",
+      authorPeer: buyerPeer,
+      frame: makeCosign("sp_client_rel01", "release", 200, NOW + 7_000),
+    });
+    expect(clientProposed.ok && clientProposed.state.state).toBe("settling");
+    if (!clientProposed.ok) return;
+
+    // Arbitrator still cannot arbitrate while in `settling` without a dispute
+    expect(
+      reduceEscrowState(clientProposed.state, {
+        type: "wire",
+        authorPeer: arbPeer,
+        frame: makeCosign("sp_no_disp_arb", "dispute_award", 200, NOW + 8_000),
+      }),
+    ).toMatchObject({ ok: false, code: "invalid_transition" });
+
+    // Seller opens dispute -> `disputed` (with old un-co-signed client proposal still on record)
+    const disputed = reduceEscrowState(clientProposed.state, {
+      type: "wire",
+      authorPeer: sellerPeer,
+      frame: {
+        t: "escrow",
+        v: 1,
+        op: "escrow.dispute",
+        id: contractId,
+        ts: NOW + 9_000,
+        openedBy: "seller",
+        reason: "Counterparty proposed wrong payout split",
+        evidence: [],
+      },
+    });
+    expect(disputed.ok && disputed.state.state).toBe("disputed");
+    if (!disputed.ok) return;
+
+    // Buyer and Seller MUST NOT send `intent: "dispute_award"` even when disputed
+    expect(
+      reduceEscrowState(disputed.state, {
+        type: "wire",
+        authorPeer: buyerPeer,
+        frame: makeCosign("sp_fake_award1", "dispute_award", 200, NOW + 10_000),
+      }),
+    ).toMatchObject({ ok: false, code: "invalid_transition" });
+    expect(
+      reduceEscrowState(disputed.state, {
+        type: "wire",
+        authorPeer: sellerPeer,
+        frame: makeCosign("sp_fake_award2", "dispute_award", 200, NOW + 10_500),
+      }),
+    ).toMatchObject({ ok: false, code: "invalid_transition" });
+
+    // Arbitrator MUST NOT send `intent: "release"` or `"refund"`
+    expect(
+      reduceEscrowState(disputed.state, {
+        type: "wire",
+        authorPeer: arbPeer,
+        frame: makeCosign("sp_arb_rel_bad", "release", 200, NOW + 11_000),
+      }),
+    ).toMatchObject({ ok: false, code: "invalid_transition" });
+
+    // Arbitrator `dispute_award` supersedes the un-co-signed client proposal and transitions to `settling`
+    const arbRuling1 = reduceEscrowState(disputed.state, {
+      type: "wire",
+      authorPeer: arbPeer,
+      frame: makeCosign("sp_arb_award01", "dispute_award", 220, NOW + 12_000),
+    });
+    expect(arbRuling1).toMatchObject({
+      ok: true,
+      state: {
+        state: "settling",
+        activeProposal: { proposalId: "sp_arb_award01", intent: "dispute_award", feeSats: 220 },
+      },
+    });
+    if (!arbRuling1.ok) return;
+
+    // Arbitrator CAN replace/fee-bump its active `dispute_award` while `state === "settling"` (no lockout!)
+    const arbRuling2 = reduceEscrowState(arbRuling1.state, {
+      type: "wire",
+      authorPeer: arbPeer,
+      frame: makeCosign("sp_arb_award02", "dispute_award", 450, NOW + 13_000),
+    });
+    expect(arbRuling2).toMatchObject({
+      ok: true,
+      state: {
+        state: "settling",
+        activeProposal: { proposalId: "sp_arb_award02", intent: "dispute_award", feeSats: 450 },
+      },
+    });
+    if (!arbRuling2.ok) return;
+
+    // Unilateral client `cosign` CANNOT overwrite the active arbitrator `dispute_award`
+    expect(
+      reduceEscrowState(arbRuling2.state, {
+        type: "wire",
+        authorPeer: buyerPeer,
+        frame: makeCosign("sp_clobber_try", "refund", 300, NOW + 14_000),
+      }),
+    ).toMatchObject({ ok: false, code: "invalid_transition" });
+  });
+
+  it("strictly decodes payoutAddress and cosign outputs against Mainnet Base58, Regtest HRP, and malformed strings", () => {
+    const mainnetP2pkh = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa";
+    const mainnetP2sh = "3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy";
+    const regtestP2tr = derivePlsEscrowTaproot({
+      buyerXonly: PK_BUYER,
+      sellerXonly: PK_SELLER,
+      arbitratorXonly: PK_ARB,
+      termsHash: TERMS_HASH,
+      amountSats: 10_000,
+      network: "regtest",
+    }).address;
+
+    expect(validateEscrowPayoutAddress(mainnetP2pkh, "mutinynet")).toMatchObject({
+      ok: false,
+      code: "mainnet_disabled",
+    });
+    expect(validateEscrowPayoutAddress(mainnetP2sh, "signet")).toMatchObject({
+      ok: false,
+      code: "mainnet_disabled",
+    });
+    expect(validateEscrowPayoutAddress(regtestP2tr, "mutinynet")).toMatchObject({
+      ok: false,
+      code: "network_mismatch",
+    });
+    expect(validateEscrowPayoutAddress(GOLDEN_SPEND.destAddress, "regtest")).toMatchObject({
+      ok: false,
+      code: "network_mismatch",
+    });
+    expect(validateEscrowPayoutAddress("not_a_bitcoin_address_12345", "mutinynet")).toMatchObject({
+      ok: false,
+      code: "invalid_address",
+    });
+    expect(validateEscrowPayoutAddress(GOLDEN_SPEND.destAddress, "mutinynet")).toEqual({
+      ok: true,
+      address: GOLDEN_SPEND.destAddress,
+    });
+
+    const basePropose = {
+      t: "escrow" as const,
+      v: 1 as const,
+      op: "escrow.propose" as const,
+      id: contractId,
+      ts: NOW,
+      title: "Payout validation test",
+      network: "mutinynet" as const,
+      collateralType: "taproot-v0" as const,
+      amountSats: 20_000,
+      sellerBondSats: 0,
+      minConfirmations: 1,
+      timelockBlocks: 0,
+      termsHash: TERMS_HASH,
+      quorum: 1 as const,
+      roles: {
+        buyer: { peer: buyerPeer },
+        seller: { peer: sellerPeer, payoutAddress: GOLDEN_SPEND.destAddress },
+        arbitrator: { peer: arbPeer },
+      },
+    };
+
+    // `escrow.propose` rejects Mainnet Base58, Regtest `bcrt1...` on Mutinynet, and malformed payoutAddress
+    expect(
+      parseEscrowFrame(
+        { ...basePropose, roles: { ...basePropose.roles, seller: { peer: sellerPeer, payoutAddress: mainnetP2pkh } } },
+        NOW,
+      ),
+    ).toMatchObject({ ok: false, code: "mainnet_disabled" });
+    expect(
+      parseEscrowFrame(
+        { ...basePropose, roles: { ...basePropose.roles, seller: { peer: sellerPeer, payoutAddress: mainnetP2sh } } },
+        NOW,
+      ),
+    ).toMatchObject({ ok: false, code: "mainnet_disabled" });
+    expect(
+      parseEscrowFrame(
+        { ...basePropose, roles: { ...basePropose.roles, seller: { peer: sellerPeer, payoutAddress: regtestP2tr } } },
+        NOW,
+      ),
+    ).toMatchObject({ ok: false, code: "network_mismatch" });
+    expect(
+      parseEscrowFrame(
+        { ...basePropose, roles: { ...basePropose.roles, seller: { peer: sellerPeer, payoutAddress: "tb1pbadchecksum000000" } } },
+        NOW,
+      ),
+    ).toMatchObject({ ok: false, code: "invalid_address" });
+
+    // `escrow.join` rejects Mainnet Base58 at parse time and Regtest `bcrt1...` on Mutinynet at reduce time
+    const sellerBind = signEscrowRoleBind(SK_SELLER, {
+      contractId,
+      role: "seller",
+      ghostlyPeerKey: sellerPeer,
+      termsHash: TERMS_HASH,
+    });
+    expect(
+      parseEscrowFrame(
+        {
+          t: "escrow",
+          v: 1,
+          op: "escrow.join",
+          id: contractId,
+          ts: NOW,
+          role: "seller",
+          xonly: sellerBind.xonly,
+          payoutAddress: mainnetP2pkh,
+          roleBindSig: sellerBind.roleBindSig,
+        },
+        NOW,
+      ),
+    ).toMatchObject({ ok: false, code: "mainnet_disabled" });
+
+    const init = createEscrowMachineState(buyerPeer, basePropose);
+    if (!init.ok) throw new Error(init.reason);
+    expect(
+      reduceEscrowState(init.state, {
+        type: "wire",
+        authorPeer: sellerPeer,
+        frame: {
+          t: "escrow",
+          v: 1,
+          op: "escrow.join",
+          id: contractId,
+          ts: NOW + 1_000,
+          role: "seller",
+          xonly: sellerBind.xonly,
+          payoutAddress: regtestP2tr,
+          roleBindSig: sellerBind.roleBindSig,
+        },
+      }),
+    ).toMatchObject({ ok: false, code: "network_mismatch" });
+
+    // `escrow.cosign` also rejects Mainnet Base58 output addresses up front
+    expect(
+      parseEscrowFrame(
+        {
+          t: "escrow",
+          v: 1,
+          op: "escrow.cosign",
+          id: contractId,
+          ts: NOW,
+          proposalId: "sp_base58test01",
+          intent: "release",
+          feeSats: 200,
+          outputs: [{ address: mainnetP2sh, sats: 19_800 }],
+          psbtsMetadata: [{ psbtHex: "70736274ff0100000000", pubkeys: [`02${PK_BUYER}`, `02${PK_SELLER}`] }],
+        },
+        NOW,
+      ),
+    ).toMatchObject({ ok: false, code: "mainnet_disabled" });
+  });
+});
+
+describe("WISP 208 signed pls-market/1 arbitrator and offer marketplace codec", () => {
+  const arbZ32Peer = toZ32(new Uint8Array(32).fill(7));
+  const sellerZ32Peer = toZ32(new Uint8Array(32).fill(9));
+
+  it("signs, verifies, formats, and parses fenced pls-market/1 listings and rejects tampering", () => {
+    const arbListing = signPlsMarketListing(SK_ARB, {
+      id: "pls-arb_rust_sec",
+      listingType: "arbitrator",
+      title: "Rust & Bitcoin Taproot Arbitrator",
+      summary: "24h turnaround on protocol and frontend bounties (1% fee)",
+      description: "Experienced auditor for TypeScript, Rust, and BIP-340/341/342 disputes.\nEvidence via WISP 501/503.",
+      priceSats: 1_500,
+      status: "active",
+      ghostlyPeer: arbZ32Peer,
+      createdAt: 1_796_040_100,
+    });
+
+    expect(arbListing.kind).toBe(PLS_MARKET_KIND);
+    expect(arbListing.authorXonly).toBe(PK_ARB);
+    expect(arbListing.sig).toMatch(/^[0-9a-f]{128}$/);
+    expect(verifyPlsMarketListing(arbListing)).toBe(true);
+
+    // Digest changes whenever title, summary, description, priceSats, status, or ghostlyPeer changes
+    const d1 = computePlsMarketListingDigest(arbListing);
+    const d2 = computePlsMarketListingDigest({ ...arbListing, priceSats: null });
+    expect(d1).not.toEqual(d2);
+
+    // Tampering with any signed field invalidates BIP-340 verification
+    expect(verifyPlsMarketListing({ ...arbListing, title: "Tampered Title" })).toBe(false);
+    expect(verifyPlsMarketListing({ ...arbListing, priceSats: 0 })).toBe(false);
+    expect(verifyPlsMarketListing({ ...arbListing, authorXonly: PK_BUYER })).toBe(false);
+    expect(verifyPlsMarketListing({ ...arbListing, ghostlyPeer: sellerZ32Peer })).toBe(false);
+    expect(verifyPlsMarketListing({ ...arbListing, ghostlyPeer: "not-a-valid-52-char-z32-key" })).toBe(false);
+
+    // Fenced ```pls-market block round-trip inside chat/group prose
+    const fenced = formatPlsMarketBlock(arbListing);
+    const chatMessage = `Available to arbitrate Signet escrows this week:\n\n${fenced}\n\nDM or mention to invite.`;
+    const parsed = parsePlsMarketBlock(chatMessage);
+    expect(parsed).toEqual({ ok: true, listing: arbListing });
+
+    // Rejects tampered block, missing fence, or multiple fences in a single message
+    const tamperedFence = fenced.replace("1500", "999999");
+    expect(parsePlsMarketBlock(tamperedFence)).toMatchObject({ ok: false, code: "invalid_signature" });
+    expect(parsePlsMarketBlock("plain chat message with no listing")).toMatchObject({ ok: false, code: "invalid_frame" });
+    expect(parsePlsMarketBlock(`${fenced}\n${fenced}`)).toMatchObject({ ok: false, code: "invalid_frame" });
+
+    // Rejects invalid id, bidi override characters, or wrong secret key / authorXonly pairing
+    expect(() =>
+      signPlsMarketListing(SK_ARB, {
+        id: "bad_prefix",
+        listingType: "offer",
+        title: "Invalid ID",
+        summary: "",
+        description: "",
+        status: "active",
+        createdAt: 1_796_040_100,
+      }),
+    ).toThrow(PlsEscrowError);
+    expect(() =>
+      signPlsMarketListing(SK_ARB, {
+        id: "pls-bidi-test",
+        listingType: "offer",
+        title: "Spoofed \u202eeltiT",
+        summary: "",
+        description: "",
+        status: "active",
+        createdAt: 1_796_040_100,
+      }),
+    ).toThrow(PlsEscrowError);
+    expect(() =>
+      signPlsMarketListing(SK_ARB, {
+        id: "pls-key-mismatch",
+        listingType: "offer",
+        title: "Key mismatch",
+        summary: "",
+        description: "",
+        status: "active",
+        authorXonly: PK_BUYER,
+        createdAt: 1_796_040_100,
+      }),
+    ).toThrow(PlsEscrowError);
+  });
+
+  it("reduces marketplace listings commutatively by authorXonly:id, keeping newest createdAt and honoring closes", () => {
+    const v1 = signPlsMarketListing(SK_SELLER, {
+      id: "pls-offer-ui",
+      listingType: "offer",
+      title: "Svelte + React UI polish",
+      summary: "Early price",
+      description: "Responsive cards and a11y audit.",
+      priceSats: 50_000,
+      status: "active",
+      ghostlyPeer: sellerZ32Peer,
+      createdAt: 1_796_040_010,
+    });
+    const v2Updated = signPlsMarketListing(SK_SELLER, {
+      id: "pls-offer-ui",
+      listingType: "offer",
+      title: "Svelte + React UI polish (v2)",
+      summary: "Updated rate",
+      description: "Responsive cards, dark mode, and Playwright tests.",
+      priceSats: 65_000,
+      status: "active",
+      ghostlyPeer: sellerZ32Peer,
+      createdAt: 1_796_040_050,
+    });
+    // Distinct author using the exact same local `id` does NOT collide with seller's listing
+    const otherAuthorSameId = signPlsMarketListing(SK_BUYER, {
+      id: "pls-offer-ui",
+      listingType: "request",
+      title: "Need CLI integration tests",
+      summary: "Free / negotiable",
+      description: "Looking for Signet test suite coverage.",
+      priceSats: null,
+      status: "active",
+      createdAt: 1_796_040_030,
+    });
+    // Listing closed in the exact same Unix second as its open (`createdAt = 1_796_040_020`) stays closed in any gossip order
+    const ephemeralOpen = signPlsMarketListing(SK_ARB, {
+      id: "pls-temp-slot",
+      listingType: "arbitrator",
+      title: "Weekend arbitration slot",
+      summary: "",
+      description: "",
+      status: "active",
+      createdAt: 1_796_040_020,
+    });
+    const ephemeralClose = signPlsMarketListing(SK_ARB, {
+      id: "pls-temp-slot",
+      listingType: "arbitrator",
+      title: "Weekend arbitration slot",
+      summary: "",
+      description: "",
+      status: "closed",
+      createdAt: 1_796_040_020,
+    });
+
+    const forged = { ...v2Updated, priceSats: 1_000 };
+
+    const reducedForward = reducePlsMarketListings([
+      formatPlsMarketBlock(v1),
+      forged,
+      "```pls-market\n{not-json}\n```",
+      v2Updated,
+      otherAuthorSameId,
+      ephemeralOpen,
+      ephemeralClose,
+    ]);
+    const reducedReverse = reducePlsMarketListings([
+      ephemeralClose,
+      ephemeralOpen,
+      otherAuthorSameId,
+      v2Updated,
+      forged,
+      v1,
+    ]);
+
+    expect(reducedForward).toEqual([v2Updated, otherAuthorSameId]);
+    expect(reducedReverse).toEqual(reducedForward);
   });
 });

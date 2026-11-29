@@ -3,18 +3,18 @@ import { bytesToHex as toHex, bytesToNumberBE, hexToBytes as fromHex, numberToBy
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bech32m } from "@scure/base";
 import { decodeBitcoinAddress, type Tx, type TxOutput, compactSize, u32, u64, varBytes } from "./bitcoinScript";
-import { bytesEqual, concatBytes, utf8Encode } from "./bytes";
+import { bytesEqual, concatBytes, isZ32Key, utf8Encode } from "./bytes";
 import { PLS_ESCROW_CAPABILITY } from "./pairedCapabilities";
 import { MESSAGE_CLOCK_SKEW_MS } from "./messageTime";
 import { sanitizeDisplayText } from "./text";
 
 /**
- * WISP 208: Taproot Escrow and Agent Settlement Cards (`pls-escrow/1`).
+ * WISP 208: Taproot Escrow, Agent Settlement Cards (`pls-escrow/1`), and Marketplace Listings (`pls-market/1`).
  *
  * Pure, deterministic, zero-WASM implementation of the Private Law Society (`pls-agent` 0.1.0 / `pls-bitcoin-lib` 0.4.1)
  * 2-of-3 Taproot script-path lockbox, optional CSV unilateral safety recovery (`taproot-csv-v1`), `hashFromJSON`
  * canonical contract digest, BIP-340 role-binding proofs, BIP-342 Tapscript witness verification, spend fee/reuse
- * guardrails, wire frame codecs, and monotonic lifecycle reducer.
+ * guardrails, wire frame codecs, monotonic lifecycle reducer, and BIP-340 signed marketplace listings.
  */
 
 export { PLS_ESCROW_CAPABILITY };
@@ -79,6 +79,9 @@ export const ESCROW_LIMITS = {
   maxReasonChars: 500,
   maxFileNameChars: 255,
   maxJsonDepth: 12,
+  maxMarketTitleChars: 140,
+  maxMarketSummaryChars: 280,
+  maxMarketDescriptionChars: 2000,
 } as const;
 
 export type EscrowErrorCode =
@@ -977,6 +980,36 @@ export type EscrowCosignProof =
       mode: "finalized_witness";
     };
 
+function checkCsvRecoveryInputConsensus(
+  tx: Tx,
+  inputIndex: number,
+  timelockBlocks: number,
+): { ok: true } | { ok: false; code: "invalid_timelock"; reason: string } {
+  // BIP-68 / BIP-112 require nVersion >= 2 for relative locktime consensus enforcement.
+  if (tx.version < 2) {
+    return {
+      ok: false,
+      code: "invalid_timelock",
+      reason: "CSV recovery requires transaction version >= 2 (BIP-68)",
+    };
+  }
+  const sequence = tx.inputs[inputIndex]!.sequence >>> 0;
+  if ((sequence & 0x80000000) !== 0) {
+    return { ok: false, code: "invalid_timelock", reason: "CSV recovery input disables relative locktime" };
+  }
+  if ((sequence & 0x00400000) !== 0) {
+    return {
+      ok: false,
+      code: "invalid_timelock",
+      reason: "CSV recovery input sets SEQUENCE_LOCKTIME_TYPE_FLAG (time units) on a block-height CSV leaf",
+    };
+  }
+  if ((sequence & 0x0000ffff) < timelockBlocks) {
+    return { ok: false, code: "invalid_timelock", reason: "CSV recovery input sequence is below timelockBlocks" };
+  }
+  return { ok: true };
+}
+
 /**
  * Verifies either a 1-of-2 partial Tapscript co-signature across all inputs of `tx` OR a finalized `tx` witness stack
  * (`[...sigsReversed, leafScript, controlBlock]`) against the recomputed `PlsEscrowTaprootTree`.
@@ -1020,6 +1053,10 @@ export function verifyEscrowCosign(params: {
       return { ok: false, code: "invalid_signature", reason: "Partial signature count does not match input count" };
     }
     for (let i = 0; i < tx.inputs.length; i++) {
+      if (leaf.kind === "csv_recovery") {
+        const csvCheck = checkCsvRecoveryInputConsensus(tx, i, derived.timelockBlocks);
+        if (!csvCheck.ok) return csvCheck;
+      }
       const sigHex = proof.signaturesHex[i]!;
       if (typeof sigHex !== "string" || !HEX128_ANY_RE.test(sigHex)) {
         return { ok: false, code: "invalid_signature", reason: `Input ${i} signature must be 64-byte SIGHASH_DEFAULT hex` };
@@ -1050,11 +1087,9 @@ export function verifyEscrowCosign(params: {
       return { ok: false, code: "invalid_psbt_or_tx", reason: "Inputs spend through inconsistent Tapscript leaves" };
     }
     matchedLeaf = leaf;
-    if (leaf.kind === "csv_recovery" && (tx.inputs[i]!.sequence & 0x80000000) !== 0) {
-      return { ok: false, code: "invalid_timelock", reason: "CSV recovery input disables relative locktime" };
-    }
-    if (leaf.kind === "csv_recovery" && (tx.inputs[i]!.sequence & 0x0000ffff) < derived.timelockBlocks) {
-      return { ok: false, code: "invalid_timelock", reason: "CSV recovery input sequence is below timelockBlocks" };
+    if (leaf.kind === "csv_recovery") {
+      const csvCheck = checkCsvRecoveryInputConsensus(tx, i, derived.timelockBlocks);
+      if (!csvCheck.ok) return csvCheck;
     }
 
     const sigCount = w.length - 2;
@@ -1200,8 +1235,13 @@ export function validateEscrowSpendPlan(
     if (typeof o.address !== "string") {
       return { ok: false, code: "invalid_address", reason: "Output address must be a string" };
     }
-    if (o.address.toLowerCase().startsWith("bc1") && !options?.__unsafeAllowMainnetForTests) {
-      return { ok: false, code: "mainnet_disabled", reason: "Mainnet output address refused by policy" };
+    if (proofNetwork === "testnet" && !ESCROW_MAINNET_ENABLED && !options?.__unsafeAllowMainnetForTests) {
+      try {
+        decodeBitcoinAddress(o.address, "mainnet");
+        return { ok: false, code: "mainnet_disabled", reason: "Mainnet output address refused by policy" };
+      } catch {
+        // Not a mainnet address; continue to testnet decode.
+      }
     }
     let info;
     try {
@@ -1428,31 +1468,86 @@ function cleanLine(value: unknown, max: number): string | undefined {
   return sanitizeDisplayText(value.replace(/\s+/gu, " "), max);
 }
 
-function parseRoleSlot(raw: unknown): EscrowRoleSlotWire | null {
-  if (!isPlainObject(raw) || hasForbiddenKey(raw)) return null;
-  if (typeof raw.peer !== "string" || !SAFE_TOKEN_RE.test(raw.peer)) return null;
+/**
+ * Validates a Bitcoin payout address for Testnet/Signet/Regtest escrow contracts.
+ * Rejects Mainnet SegWit (`bc1...`) and Mainnet Base58 (`1...`, `3...`) with `mainnet_disabled`,
+ * malformed strings with `invalid_address`, and cross-network SegWit HRPs (`bcrt1` vs `tb1`) with `network_mismatch`.
+ */
+export function validateEscrowPayoutAddress(
+  address: unknown,
+  network?: EscrowNetwork,
+  options?: EscrowPolicyOptions,
+): { ok: true; address: string } | { ok: false; code: EscrowErrorCode; reason: string } {
+  if (typeof address !== "string" || address.length < 14 || address.length > 90) {
+    return { ok: false, code: "invalid_address", reason: "Invalid Bitcoin payout address" };
+  }
+  if (!ESCROW_MAINNET_ENABLED && !options?.__unsafeAllowMainnetForTests) {
+    try {
+      decodeBitcoinAddress(address, "mainnet");
+      return { ok: false, code: "mainnet_disabled", reason: "Mainnet payout address is disabled by policy" };
+    } catch {
+      // Expected for test-network or malformed addresses; verify testnet encoding next.
+    }
+  }
+  let info;
+  try {
+    info = decodeBitcoinAddress(address, "testnet");
+  } catch (err) {
+    return {
+      ok: false,
+      code: "invalid_address",
+      reason: err instanceof Error ? err.message : "Invalid test-network Bitcoin payout address",
+    };
+  }
+  if (network !== undefined && info.witnessVersion !== undefined) {
+    const expectedHrp = network === "regtest" ? "bcrt" : "tb";
+    if (!address.toLowerCase().startsWith(`${expectedHrp}1`)) {
+      return {
+        ok: false,
+        code: "network_mismatch",
+        reason: `Payout address ${address} does not match ${network} HRP "${expectedHrp}"`,
+      };
+    }
+  }
+  return { ok: true, address };
+}
+
+function parseRoleSlot(
+  raw: unknown,
+  network: EscrowNetwork,
+): { ok: true; slot: EscrowRoleSlotWire } | { ok: false; code: EscrowErrorCode; reason: string } {
+  if (!isPlainObject(raw) || hasForbiddenKey(raw)) {
+    return { ok: false, code: "invalid_frame", reason: "Invalid buyer, seller, or arbitrator role slot" };
+  }
+  if (typeof raw.peer !== "string" || !SAFE_TOKEN_RE.test(raw.peer)) {
+    return { ok: false, code: "invalid_frame", reason: "Invalid role peer identifier" };
+  }
   const out: EscrowRoleSlotWire = { peer: raw.peer };
   if (raw.xonly !== undefined) {
     try {
       out.xonly = normalizeEscrowXonlyPubkey(String(raw.xonly));
     } catch {
-      return null;
+      return { ok: false, code: "invalid_pubkey", reason: "Invalid x-only public key in role slot" };
     }
   }
   if (raw.payoutAddress !== undefined) {
-    if (typeof raw.payoutAddress !== "string" || raw.payoutAddress.length < 14 || raw.payoutAddress.length > 90) return null;
-    if (raw.payoutAddress.toLowerCase().startsWith("bc1")) return null;
-    out.payoutAddress = raw.payoutAddress;
+    const addrCheck = validateEscrowPayoutAddress(raw.payoutAddress, network);
+    if (!addrCheck.ok) return addrCheck;
+    out.payoutAddress = addrCheck.address;
   }
   if (raw.roleBindSig !== undefined) {
-    if (typeof raw.roleBindSig !== "string" || !HEX128_ANY_RE.test(raw.roleBindSig)) return null;
+    if (typeof raw.roleBindSig !== "string" || !HEX128_ANY_RE.test(raw.roleBindSig)) {
+      return { ok: false, code: "invalid_signature", reason: "Invalid roleBindSig in role slot" };
+    }
     out.roleBindSig = raw.roleBindSig.toLowerCase();
   }
   if (raw.feeSats !== undefined) {
-    if (typeof raw.feeSats !== "number" || !Number.isSafeInteger(raw.feeSats) || raw.feeSats < 0 || raw.feeSats > ESCROW_LIMITS.maxSats) return null;
+    if (typeof raw.feeSats !== "number" || !Number.isSafeInteger(raw.feeSats) || raw.feeSats < 0 || raw.feeSats > ESCROW_LIMITS.maxSats) {
+      return { ok: false, code: "amount_out_of_range", reason: "Invalid feeSats in role slot" };
+    }
     out.feeSats = raw.feeSats;
   }
-  return out;
+  return { ok: true, slot: out };
 }
 
 export function encodeEscrowFrame(frame: EscrowWireFrame): string {
@@ -1544,12 +1639,16 @@ export function parseEscrowFrame(
     if (!isPlainObject(raw.roles) || hasForbiddenKey(raw.roles)) {
       return { ok: false, code: "invalid_frame", reason: "Missing roles map" };
     }
-    const buyer = parseRoleSlot(raw.roles.buyer);
-    const seller = parseRoleSlot(raw.roles.seller);
-    const arbitrator = parseRoleSlot(raw.roles.arbitrator);
-    if (!buyer || !seller || !arbitrator) {
-      return { ok: false, code: "invalid_frame", reason: "Invalid buyer, seller, or arbitrator role slot" };
-    }
+    const network = raw.network as EscrowNetwork;
+    const buyerRes = parseRoleSlot(raw.roles.buyer, network);
+    if (!buyerRes.ok) return buyerRes;
+    const sellerRes = parseRoleSlot(raw.roles.seller, network);
+    if (!sellerRes.ok) return sellerRes;
+    const arbitratorRes = parseRoleSlot(raw.roles.arbitrator, network);
+    if (!arbitratorRes.ok) return arbitratorRes;
+    const buyer = buyerRes.slot;
+    const seller = sellerRes.slot;
+    const arbitrator = arbitratorRes.slot;
     if (new Set([buyer.peer, seller.peer, arbitrator.peer]).size !== 3) {
       return { ok: false, code: "duplicate_pubkey", reason: "Buyer, seller, and arbitrator peers must be distinct" };
     }
@@ -1567,7 +1666,7 @@ export function parseEscrowFrame(
         op: "escrow.propose",
         ...(cardMsgId && { cardMsgId }),
         title,
-        network: raw.network as EscrowNetwork,
+        network,
         collateralType: collateralType as EscrowCollateralType,
         amountSats: raw.amountSats,
         sellerBondSats,
@@ -1595,11 +1694,16 @@ export function parseEscrowFrame(
     if (typeof raw.roleBindSig !== "string" || !HEX128_ANY_RE.test(raw.roleBindSig)) {
       return { ok: false, code: "invalid_signature", reason: "Missing or invalid 64-byte roleBindSig" };
     }
-    if (raw.payoutAddress !== undefined && (typeof raw.payoutAddress !== "string" || raw.payoutAddress.length < 14 || raw.payoutAddress.length > 90 || raw.payoutAddress.toLowerCase().startsWith("bc1"))) {
-      return { ok: false, code: raw.payoutAddress?.toString().toLowerCase().startsWith("bc1") ? "mainnet_disabled" : "invalid_address", reason: "Invalid or disallowed payoutAddress" };
+    if (raw.payoutAddress !== undefined) {
+      const payoutCheck = validateEscrowPayoutAddress(raw.payoutAddress);
+      if (!payoutCheck.ok) return payoutCheck;
     }
-    if (raw.recomputedAddress !== undefined && (typeof raw.recomputedAddress !== "string" || raw.recomputedAddress.length < 14 || raw.recomputedAddress.length > 90 || raw.recomputedAddress.toLowerCase().startsWith("bc1"))) {
-      return { ok: false, code: raw.recomputedAddress?.toString().toLowerCase().startsWith("bc1") ? "mainnet_disabled" : "invalid_address", reason: "Invalid or disallowed recomputedAddress" };
+    if (raw.recomputedAddress !== undefined) {
+      const recomputedCheck = validateEscrowPayoutAddress(raw.recomputedAddress);
+      if (!recomputedCheck.ok) return recomputedCheck;
+      if (decodeBitcoinAddress(recomputedCheck.address, "testnet").type !== "p2tr") {
+        return { ok: false, code: "invalid_address", reason: "recomputedAddress must be a Taproot P2TR address" };
+      }
     }
     if (raw.contractSig !== undefined && (typeof raw.contractSig !== "string" || !HEX128_ANY_RE.test(raw.contractSig))) {
       return { ok: false, code: "invalid_signature", reason: "Invalid 64-byte contractSig" };
@@ -1661,16 +1765,15 @@ export function parseEscrowFrame(
     }
     const outputs: EscrowOutput[] = [];
     for (const o of raw.outputs) {
-      if (!isPlainObject(o) || typeof o.address !== "string" || o.address.length < 14 || o.address.length > 90) {
-        return { ok: false, code: "invalid_address", reason: "Invalid output address" };
+      if (!isPlainObject(o)) {
+        return { ok: false, code: "invalid_address", reason: "Invalid output entry" };
       }
-      if (o.address.toLowerCase().startsWith("bc1")) {
-        return { ok: false, code: "mainnet_disabled", reason: "Mainnet output address refused" };
-      }
+      const outAddrCheck = validateEscrowPayoutAddress(o.address);
+      if (!outAddrCheck.ok) return outAddrCheck;
       if (typeof o.sats !== "number" || !Number.isSafeInteger(o.sats) || o.sats < ESCROW_LIMITS.p2trOutputDustSats || o.sats > ESCROW_LIMITS.maxSats) {
         return { ok: false, code: "dust_amount", reason: "Output sats below dust floor" };
       }
-      outputs.push({ address: o.address, sats: o.sats });
+      outputs.push({ address: outAddrCheck.address, sats: o.sats });
     }
     if (!Array.isArray(raw.psbtsMetadata) || raw.psbtsMetadata.length === 0 || raw.psbtsMetadata.length > ESCROW_LIMITS.maxPsbtCandidates) {
       return { ok: false, code: "invalid_psbt_or_tx", reason: "Invalid psbtsMetadata array" };
@@ -1872,6 +1975,10 @@ export function createEscrowMachineState(
 
   for (const role of ESCROW_ROLES) {
     const slot = propose.roles[role];
+    if (slot.payoutAddress !== undefined) {
+      const addrCheck = validateEscrowPayoutAddress(slot.payoutAddress, propose.network);
+      if (!addrCheck.ok) return addrCheck;
+    }
     if (slot.xonly || slot.roleBindSig) {
       if (role !== proposerRole) {
         return { ok: false, code: "invalid_signature", reason: "Proposer may only bind its own x-only key in escrow.propose" };
@@ -2032,6 +2139,10 @@ export function reduceEscrowState(
     if (frame.role !== authorRole) {
       return { ok: false, code: "invalid_signature", reason: "Peer attempted to join a role assigned to another peer" };
     }
+    if (frame.payoutAddress !== undefined) {
+      const payoutCheck = validateEscrowPayoutAddress(frame.payoutAddress, current.network);
+      if (!payoutCheck.ok) return payoutCheck;
+    }
     const existingXonly = current.roles[authorRole].xonly;
     if (existingXonly && existingXonly !== frame.xonly) {
       return { ok: false, code: "duplicate_pubkey", reason: "Role cannot swap x-only public key once bound" };
@@ -2161,11 +2272,34 @@ export function reduceEscrowState(
     ) {
       return { ok: false, code: "invalid_transition", reason: `Cannot propose spend in state ${current.state}` };
     }
-    if (current.state !== "disputed" && authorRole === "arbitrator") {
-      return { ok: false, code: "invalid_transition", reason: "Arbitrator may only initiate a spend during a dispute" };
+    if ((frame.intent === "dispute_award") !== (authorRole === "arbitrator")) {
+      return {
+        ok: false,
+        code: "invalid_transition",
+        reason:
+          frame.intent === "dispute_award"
+            ? "Only arbitrator may propose dispute_award"
+            : "Arbitrator may only propose dispute_award",
+      };
     }
-    if (frame.intent === "release" && current.state !== "disputed" && authorRole !== "buyer" && authorRole !== "seller") {
-      return { ok: false, code: "invalid_transition", reason: "Invalid author for cooperative release" };
+    if (authorRole === "arbitrator") {
+      const canArbitrate =
+        current.state === "disputed" ||
+        (current.state === "settling" &&
+          (current.dispute !== undefined || current.activeProposal?.intent === "dispute_award"));
+      if (!canArbitrate) {
+        return {
+          ok: false,
+          code: "invalid_transition",
+          reason: "Arbitrator may only propose or replace dispute_award during a dispute",
+        };
+      }
+    } else if (current.activeProposal?.intent === "dispute_award") {
+      return {
+        ok: false,
+        code: "invalid_transition",
+        reason: "Client spend proposal cannot overwrite an active arbitrator dispute_award",
+      };
     }
     const derived = derivePlsEscrowTaproot({
       buyerXonly: current.roles.buyer.xonly!,
@@ -2227,4 +2361,319 @@ export function reduceEscrowState(
   }
 
   return { ok: false, code: "invalid_frame", reason: "Unhandled escrow event" };
+}
+
+// ---- Signed `pls-market/1` Arbitrator & Offer Marketplace Codec ----
+
+export const PLS_MARKET_KIND = "pls-market/1" as const;
+export const PLS_MARKET_LISTING_TYPES = ["arbitrator", "offer", "request"] as const;
+export type PlsMarketListingType = (typeof PLS_MARKET_LISTING_TYPES)[number];
+export const PLS_MARKET_STATUSES = ["active", "closed"] as const;
+export type PlsMarketStatus = (typeof PLS_MARKET_STATUSES)[number];
+
+export interface PlsMarketListingUnsigned {
+  kind?: typeof PLS_MARKET_KIND;
+  id: string;
+  listingType: PlsMarketListingType;
+  title: string;
+  summary: string;
+  description: string;
+  priceSats?: number | null;
+  status: PlsMarketStatus;
+  authorXonly: string;
+  ghostlyPeer?: string;
+  createdAt: number;
+}
+
+export interface PlsMarketListingFrame {
+  kind: typeof PLS_MARKET_KIND;
+  id: string;
+  listingType: PlsMarketListingType;
+  title: string;
+  summary: string;
+  description: string;
+  priceSats?: number | null;
+  status: PlsMarketStatus;
+  authorXonly: string;
+  ghostlyPeer?: string;
+  createdAt: number;
+  sig: string;
+}
+
+const PLS_MARKET_ID_RE = /^pls-[a-z0-9_-]{4,48}$/;
+const HEX64_LOWER_RE = /^[0-9a-f]{64}$/;
+
+// Reject NUL, C0/C1 control chars (except \n and \t when multiline is permitted), and Unicode bidi overrides.
+function hasUnsafeMarketText(text: string, allowMultiline: boolean): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c < 0x20) {
+      if (allowMultiline && (c === 0x09 || c === 0x0a)) continue;
+      return true;
+    }
+    if ((c >= 0x7f && c <= 0x9f) || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function validateMarketUnsignedFields(
+  raw: Record<string, unknown>,
+  requireLowerAuthorHex: boolean,
+): { ok: true; unsigned: PlsMarketListingUnsigned & { kind: typeof PLS_MARKET_KIND } } | { ok: false; code: EscrowErrorCode; reason: string } {
+  if (raw.kind !== undefined && raw.kind !== PLS_MARKET_KIND) {
+    return { ok: false, code: "invalid_frame", reason: `Listing kind must be "${PLS_MARKET_KIND}"` };
+  }
+  if (typeof raw.id !== "string" || !PLS_MARKET_ID_RE.test(raw.id)) {
+    return { ok: false, code: "invalid_frame", reason: "Invalid pls-market listing id" };
+  }
+  if (typeof raw.listingType !== "string" || !(PLS_MARKET_LISTING_TYPES as readonly string[]).includes(raw.listingType)) {
+    return { ok: false, code: "invalid_frame", reason: "Invalid pls-market listingType" };
+  }
+  if (typeof raw.status !== "string" || !(PLS_MARKET_STATUSES as readonly string[]).includes(raw.status)) {
+    return { ok: false, code: "invalid_frame", reason: "Invalid pls-market status" };
+  }
+  if (
+    typeof raw.title !== "string" ||
+    raw.title.length < 1 ||
+    raw.title.length > ESCROW_LIMITS.maxMarketTitleChars ||
+    raw.title.trim().length === 0 ||
+    hasUnsafeMarketText(raw.title, false)
+  ) {
+    return { ok: false, code: "invalid_frame", reason: "Invalid pls-market title" };
+  }
+  if (
+    typeof raw.summary !== "string" ||
+    raw.summary.length > ESCROW_LIMITS.maxMarketSummaryChars ||
+    hasUnsafeMarketText(raw.summary, false)
+  ) {
+    return { ok: false, code: "invalid_frame", reason: "Invalid pls-market summary" };
+  }
+  if (
+    typeof raw.description !== "string" ||
+    raw.description.length > ESCROW_LIMITS.maxMarketDescriptionChars ||
+    hasUnsafeMarketText(raw.description, true)
+  ) {
+    return { ok: false, code: "invalid_frame", reason: "Invalid pls-market description" };
+  }
+  let priceSats: number | null | undefined;
+  if (raw.priceSats === null) {
+    priceSats = null;
+  } else if (raw.priceSats !== undefined) {
+    if (
+      typeof raw.priceSats !== "number" ||
+      !Number.isSafeInteger(raw.priceSats) ||
+      raw.priceSats < 0 ||
+      raw.priceSats > ESCROW_LIMITS.maxSats
+    ) {
+      return { ok: false, code: "amount_out_of_range", reason: "Invalid pls-market priceSats" };
+    }
+    priceSats = raw.priceSats;
+  }
+  if (
+    typeof raw.authorXonly !== "string" ||
+    !(requireLowerAuthorHex ? HEX64_LOWER_RE.test(raw.authorXonly) : HEX64_ANY_RE.test(raw.authorXonly))
+  ) {
+    return { ok: false, code: "invalid_pubkey", reason: "authorXonly must be a 64-character hex x-only pubkey" };
+  }
+  let authorXonly: string;
+  try {
+    authorXonly = normalizeEscrowXonlyPubkey(raw.authorXonly);
+  } catch (err) {
+    return { ok: false, code: "invalid_pubkey", reason: err instanceof Error ? err.message : "Invalid authorXonly" };
+  }
+  let ghostlyPeer: string | undefined;
+  if (raw.ghostlyPeer !== undefined) {
+    if (!isZ32Key(raw.ghostlyPeer)) {
+      return { ok: false, code: "invalid_frame", reason: "ghostlyPeer must be a valid 52-character Ghostly z32 peer key" };
+    }
+    ghostlyPeer = raw.ghostlyPeer;
+  }
+  if (typeof raw.createdAt !== "number" || !Number.isSafeInteger(raw.createdAt) || raw.createdAt < 0) {
+    return { ok: false, code: "invalid_frame", reason: "createdAt must be a non-negative safe integer (Unix seconds)" };
+  }
+
+  return {
+    ok: true,
+    unsigned: {
+      kind: PLS_MARKET_KIND,
+      id: raw.id,
+      listingType: raw.listingType as PlsMarketListingType,
+      title: raw.title,
+      summary: raw.summary,
+      description: raw.description,
+      ...(priceSats !== undefined && { priceSats }),
+      status: raw.status as PlsMarketStatus,
+      authorXonly,
+      ...(ghostlyPeer !== undefined && { ghostlyPeer }),
+      createdAt: raw.createdAt,
+    },
+  };
+}
+
+/**
+ * Computes the domain-separated SHA-256 digest signed by `authorXonly` for a `pls-market/1` listing:
+ * `SHA256("ghostly-pls-market/1\n" + id + "\n" + listingType + "\n" + status + "\n" + String(createdAt) + "\n" + (priceSats != null ? String(priceSats) : "") + "\n" + authorXonly + "\n" + (ghostlyPeer ?? "") + "\n" + plsHashFromJsonHex({ description, summary, title }))`.
+ */
+export function computePlsMarketListingDigest(listing: PlsMarketListingUnsigned): Uint8Array {
+  if (!isPlainObject(listing) || hasForbiddenKey(listing)) {
+    throw new PlsEscrowError("invalid_frame", "pls-market listing must be a plain object");
+  }
+  const checked = validateMarketUnsignedFields(listing, false);
+  if (!checked.ok) {
+    throw new PlsEscrowError(checked.code, checked.reason);
+  }
+  const u = checked.unsigned;
+  const bodyHashHex = plsHashFromJsonHex({
+    description: u.description,
+    summary: u.summary,
+    title: u.title,
+  });
+  const preimage =
+    `ghostly-pls-market/1\n` +
+    `${u.id}\n` +
+    `${u.listingType}\n` +
+    `${u.status}\n` +
+    `${String(u.createdAt)}\n` +
+    `${u.priceSats != null ? String(u.priceSats) : ""}\n` +
+    `${u.authorXonly}\n` +
+    `${u.ghostlyPeer ?? ""}\n` +
+    `${bodyHashHex}`;
+  return sha256(utf8Encode(preimage));
+}
+
+/** Signs a `pls-market/1` arbitrator, offer, or request listing with a 32-byte BIP-340 secret key. */
+export function signPlsMarketListing(
+  secretKey: Uint8Array,
+  input: Omit<PlsMarketListingUnsigned, "authorXonly"> & { authorXonly?: string },
+): PlsMarketListingFrame {
+  assertSecretKey32(secretKey);
+  const derivedAuthorXonly = toHex(schnorr.getPublicKey(secretKey));
+  if (input.authorXonly !== undefined) {
+    if (typeof input.authorXonly !== "string" || !HEX64_ANY_RE.test(input.authorXonly)) {
+      throw new PlsEscrowError("invalid_pubkey", "authorXonly must be 64 hex characters");
+    }
+    if (normalizeEscrowXonlyPubkey(input.authorXonly) !== derivedAuthorXonly) {
+      throw new PlsEscrowError("invalid_pubkey", "authorXonly does not match secretKey");
+    }
+  }
+  const candidate: Record<string, unknown> = {
+    ...input,
+    kind: PLS_MARKET_KIND,
+    authorXonly: derivedAuthorXonly,
+  };
+  if (hasForbiddenKey(candidate)) {
+    throw new PlsEscrowError("invalid_frame", "Forbidden key in pls-market listing");
+  }
+  const checked = validateMarketUnsignedFields(candidate, true);
+  if (!checked.ok) {
+    throw new PlsEscrowError(checked.code, checked.reason);
+  }
+  const digest = computePlsMarketListingDigest(checked.unsigned);
+  const sig = toHex(schnorr.sign(digest, secretKey));
+  return {
+    ...checked.unsigned,
+    sig,
+  };
+}
+
+function validateSignedPlsMarketListing(
+  candidate: unknown,
+): { ok: true; listing: PlsMarketListingFrame } | { ok: false; code: EscrowErrorCode; reason: string } {
+  if (!isPlainObject(candidate) || hasForbiddenKey(candidate)) {
+    return { ok: false, code: "invalid_frame", reason: "pls-market listing must be a plain object" };
+  }
+  if (candidate.kind !== PLS_MARKET_KIND) {
+    return { ok: false, code: "invalid_frame", reason: `Listing kind must be "${PLS_MARKET_KIND}"` };
+  }
+  if (typeof candidate.sig !== "string" || !HEX128_ANY_RE.test(candidate.sig)) {
+    return { ok: false, code: "invalid_signature", reason: "pls-market sig must be 128 hex characters" };
+  }
+  const checked = validateMarketUnsignedFields(candidate, true);
+  if (!checked.ok) return checked;
+  const digest = computePlsMarketListingDigest(checked.unsigned);
+  const sigLower = candidate.sig.toLowerCase();
+  if (!schnorr.verify(fromHex(sigLower), digest, fromHex(checked.unsigned.authorXonly))) {
+    return { ok: false, code: "invalid_signature", reason: "Invalid BIP-340 Schnorr signature on pls-market listing" };
+  }
+  return {
+    ok: true,
+    listing: {
+      ...checked.unsigned,
+      sig: sigLower,
+    },
+  };
+}
+
+/** Verifies schema bounds, optional `ghostlyPeer` z32 key, `authorXonly`, and BIP-340 signature on a `pls-market/1` listing. */
+export function verifyPlsMarketListing(candidate: unknown): candidate is PlsMarketListingFrame {
+  return validateSignedPlsMarketListing(candidate).ok;
+}
+
+/** Formats a verified `pls-market/1` listing as a fenced ```` ```pls-market ```` markdown block for chat/group messages. */
+export function formatPlsMarketBlock(listing: PlsMarketListingFrame): string {
+  const verified = validateSignedPlsMarketListing(listing);
+  if (!verified.ok) {
+    throw new PlsEscrowError(verified.code, verified.reason);
+  }
+  return `\`\`\`pls-market\n${JSON.stringify(verified.listing)}\n\`\`\``;
+}
+
+const PLS_MARKET_FENCE_GLOBAL_RE = /```pls-market[ \t]*\r?\n([\s\S]*?)\r?\n?[ \t]*```/g;
+
+/** Extracts, parses, and cryptographically verifies a ```` ```pls-market ```` fenced listing block from chat or group text. */
+export function parsePlsMarketBlock(
+  text: string,
+): { ok: true; listing: PlsMarketListingFrame } | { ok: false; code: EscrowErrorCode; reason: string } {
+  if (typeof text !== "string" || utf8Encode(text).length > ESCROW_LIMITS.maxFrameBytes) {
+    return { ok: false, code: "invalid_frame", reason: "pls-market message is empty or exceeds 32 KiB limit" };
+  }
+  const matches = [...text.matchAll(PLS_MARKET_FENCE_GLOBAL_RE)];
+  if (matches.length === 0) {
+    return { ok: false, code: "invalid_frame", reason: "No ```pls-market fenced block found" };
+  }
+  if (matches.length > 1) {
+    return { ok: false, code: "invalid_frame", reason: "Multiple ```pls-market blocks in one message are rejected" };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(matches[0]![1]!.trim());
+  } catch {
+    return { ok: false, code: "invalid_frame", reason: "Invalid JSON inside ```pls-market block" };
+  }
+  return validateSignedPlsMarketListing(parsed);
+}
+
+/**
+ * Deduplicates signed `pls-market/1` listings (objects or ```` ```pls-market ```` message texts) by `${authorXonly}:${id}`,
+ * keeping the newest `createdAt` (with `"closed"` beating `"active"` at equal timestamps so same-second closes win),
+ * ignoring invalid/unsigned entries, and returning active listings newest-first.
+ */
+export function reducePlsMarketListings(listings: Iterable<unknown>): PlsMarketListingFrame[] {
+  const byKey = new Map<string, PlsMarketListingFrame>();
+  for (const entry of listings) {
+    const res =
+      typeof entry === "string" ? parsePlsMarketBlock(entry) : validateSignedPlsMarketListing(entry);
+    if (!res.ok) continue;
+    const cand = res.listing;
+    const key = `${cand.authorXonly}:${cand.id}`;
+    const prev = byKey.get(key);
+    if (!prev) {
+      byKey.set(key, cand);
+      continue;
+    }
+    if (cand.createdAt > prev.createdAt) {
+      byKey.set(key, cand);
+    } else if (cand.createdAt === prev.createdAt) {
+      if (cand.status === "closed" && prev.status !== "closed") {
+        byKey.set(key, cand);
+      } else if (cand.status === prev.status && compareUtf16Units(cand.sig, prev.sig) > 0) {
+        byKey.set(key, cand);
+      }
+    }
+  }
+  return [...byKey.values()]
+    .filter((item) => item.status === "active")
+    .sort((a, b) => b.createdAt - a.createdAt || compareUtf16Units(`${a.authorXonly}:${a.id}`, `${b.authorXonly}:${b.id}`));
 }
