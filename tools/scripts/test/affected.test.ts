@@ -241,6 +241,25 @@ describe("tests that import across workspaces", () => {
     expect(testsReaching(["apps/ui/src/components/ChatConnection.tsx"], codeFiles, ["e2e/matrix/*"])).toEqual([]);
   });
 
+  it("reads each file's imports once, however many projects a plan asks about", () => {
+    // plan() asks once per unit project (test-affected.mjs once more each for the integration files), and each call
+    // scanned every code file of the repository again: 1.8 s of a run's 2.6 s CPU, in every draft runner's group.
+    const reads = new Map<string, number>();
+    const counted: Record<string, string> = Object.defineProperties(
+      {},
+      Object.fromEntries(Object.entries(codeFiles).map(([path, text]) => [path, { enumerable: true, get: () => (reads.set(path, (reads.get(path) ?? 0) + 1), text) }])),
+    );
+    for (const tests of [["packages/browser/test/**"], ["e2e/matrix/*"], ["packages/browser/test/**"]]) {
+      expect(testsReaching(["apps/ui/src/contexts/I18nContext.tsx"], counted, tests)).toEqual(tests[0] === "e2e/matrix/*" ? [] : ["packages/browser/test/chatConnection.test.ts"]);
+    }
+    expect([...reads.values()]).toEqual(Object.keys(codeFiles).map(() => 1));
+    // Another exports map is another graph: a package name it maps is followed there.
+    const pkgs = { "@ghostly/ui-chat": [[".", "apps/ui/src/components/ChatConnection.tsx"]] } as Record<string, [string, string][]>;
+    const withName: Record<string, string> = { ...codeFiles, "e2e/matrix/chat.test.ts": `import { ChatConnection } from "@ghostly/ui-chat";` };
+    expect(testsReaching(["apps/ui/src/components/ChatConnection.tsx"], withName, ["e2e/matrix/*"])).toEqual([]);
+    expect(testsReaching(["apps/ui/src/components/ChatConnection.tsx"], withName, ["e2e/matrix/*"], pkgs)).toEqual(["e2e/matrix/chat.test.ts"]);
+  });
+
   it("names the integration test files a project's plan reaches, which test:affected runs only with --integration", () => {
     const list = ["packages/cli/test/twoPeers.test.ts", "packages/cli/test/daemon.test.ts", "packages/browser/test/dhtNode.test.ts"];
     const files = {
