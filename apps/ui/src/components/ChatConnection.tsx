@@ -132,10 +132,11 @@ export function ChatConnection({ peerKey, contact: shownName, paired = true, myK
   const dht = link?.deliveryMode === "dht", textDht = link?.textDelivery === "dht", ready = online && !peerLost && pair?.status === "ready" && link?.dataLink === "open" && !!pair.transport;
   // Messages held for the contact (WISP 404): they take the DHT's place for text while nothing is live.
   const holding = !ready && !peerLost && link?.textDelivery === "hold";
-  // A failed Reconnect (the contact's app was down) is over once the chat is live again by itself. One that failed
-  // while live (a transport choice) stays: it is about that choice.
-  const [wasReady, setWasReady] = useState(ready);
-  if (ready !== wasReady) { setWasReady(ready); if (ready) setError(""); }
+  // A failed Reconnect (the contact's app was down) is over once the chat is live again by itself, or dials anew.
+  // One that failed while live (a transport choice) stays: it is about that choice.
+  const recovering = ready || (!ready && link?.dataLink !== undefined && link.dataLink !== "idle");
+  const [wasRecovering, setWasRecovering] = useState(recovering);
+  if (recovering !== wasRecovering) { setWasRecovering(recovering); if (recovering) setError(""); }
   const connectionFailure = error || (online && !peerLost ? pair?.transitionError || (pair?.status === "error" ? pair.error : "") || ((dht || textDht) ? link?.dhtDelivery?.error : "") : "");
   const discoveryFailure = !ready && online && !peerLost ? link?.discoveryError : "";
   const failure = connectionFailure || discoveryFailure;
