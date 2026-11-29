@@ -18,12 +18,19 @@ const connect = vi.fn(async (config: { provider: string }) => ({ config, address
 vi.mock("@arkade-os/sdk", async (original) => ({ ...await original<object>(), RestArkProvider: class { getInfo = async () => ({ network: "mutinynet", signerPubkey: `02${"ab".repeat(32)}` }); } }));
 vi.mock("../src/engine/paymentAdapters/arkade", () => ({ ARK_NETWORKS: ["bitcoin", "mutinynet", "signet", "regtest"], ArkadeAdapter: { connect } }));
 vi.mock("../src/engine/paymentAdapters/persistence", async (original) => ({ ...await original<object>(), unsealSeed: async () => "00".repeat(32) }));
+// A read of the device record that fails, once, when a test asks for it.
+const failRead = { next: false };
+vi.mock("../src/devices/store", async (original) => {
+  const real = await original<typeof import("../src/devices/store")>();
+  return { ...real, readDeviceRecord: (...args: Parameters<typeof real.readDeviceRecord>) => (failRead.next ? (failRead.next = false, Promise.reject(new Error("read failed"))) : real.readDeviceRecord(...args)) };
+});
 const { GhostlyNode } = await import("../src/engine/node");
 
 const transport: PkarrTransport = { publish: async () => {}, publishPayload: async () => {}, resolve: async () => null, describe: () => ({ protocol: "none", relays: [] }) };
 const nodes: InstanceType<typeof GhostlyNode>[] = [];
-const PHONE = "P".repeat(43), DESKTOP = "D".repeat(43);
+const PHONE = "P".repeat(43), DESKTOP = "D".repeat(43), TABLET = "T".repeat(43);
 const SET: DeviceSlot[] = [{ key: DESKTOP, name: "Desktop" }, { key: PHONE, name: "Phone" }];
+const ark = (provider: string, home: string) => ({ config: { network: "mutinynet", provider, explorer: "https://esplora.test", serverKey: `02${"ab".repeat(32)}`, walletId: "a1" }, seed: { iv: "x", data: "y" }, deviceKey: "k", home: { key: home } });
 const record = (deviceSet: DeviceSlot[], saved: number) => ({ v: 1 as const, profile: "ghostly", state: "active" as const, saved, turn: 3, rev: 0, takeovers: 0, earlierSets: [], deviceSet, ownSlot: 0, activeSlot: 0 });
 
 interface Inside { ownDeviceKey: string | null; afterDeviceRemoved(key: string): Promise<void> }
@@ -32,10 +39,9 @@ beforeEach(async () => {
   await transact([STORES.settings], (s) => { s[STORES.settings].clear(); });
   setAwayWallets(new Map());
   connect.mockClear();
+  failRead.next = false;
   await putDeviceRecord(record(SET, 1));
-  await transact([STORES.settings], (s) => {
-    s[STORES.settings].put({ config: { network: "mutinynet", provider: "https://ark.test", explorer: "https://esplora.test", serverKey: `02${"ab".repeat(32)}`, walletId: "a1" }, seed: { iv: "x", data: "y" }, deviceKey: "k", home: { key: PHONE } }, "arkWallet-mode-testnet");
-  });
+  await transact([STORES.settings], (s) => { s[STORES.settings].put(ark("https://ark.test", PHONE), "arkWallet-mode-testnet"); });
 });
 afterEach(async () => { for (const node of nodes.splice(0)) await node.shutdown().catch(() => {}); await closeDevicesDb(); await dropDevices(); });
 
@@ -58,5 +64,25 @@ describe("removing a wallet's home device", () => {
     await inside.afterDeviceRemoved(PHONE);
     expect(awayFrom("arkade:testnet")).toBeUndefined();
     await vi.waitFor(() => expect(connect).toHaveBeenCalled(), { timeout: 2_000 });
+  });
+
+  it("a wallet at home on a device that stays never opens here, even when the homes cannot be read again", async () => {
+    await putDeviceRecord(record([...SET, { key: TABLET, name: "Tablet" }], 1));
+    await transact([STORES.settings], (s) => { s[STORES.settings].put(ark("https://ark-main.test", PHONE), "arkWallet-mode-mainnet"); s[STORES.settings].put(ark("https://ark.test", TABLET), "arkWallet-mode-testnet"); });
+    const node = new GhostlyNode({ onState: vi.fn(), onMessages: vi.fn(), onCallSignal: vi.fn() }, { transport, automaticWallets: true });
+    nodes.push(node);
+    const inside = node as unknown as Inside;
+    inside.ownDeviceKey = DESKTOP;
+    await node.walletOps.loadWalletHomes();
+    for (const network of ["mainnet", "testnet"] as const) await node.walletOps.arkWallets[network].start();
+    node.walletsStarted = true;
+    expect(awayFrom("arkade:testnet")).toBe("Tablet");
+
+    // The Phone is removed, and the read of the record after it fails: no wallet is listed away for a moment.
+    await putDeviceRecord(record([SET[0]!, { key: TABLET, name: "Tablet" }], 2));
+    failRead.next = true;
+    await inside.afterDeviceRemoved(PHONE);
+    await vi.waitFor(() => expect(connect).toHaveBeenCalled(), { timeout: 2_000 });
+    expect(connect.mock.calls.map(([config]) => config.provider), "only the wallet at home on the Phone").toEqual(["https://ark-main.test"]);
   });
 });
