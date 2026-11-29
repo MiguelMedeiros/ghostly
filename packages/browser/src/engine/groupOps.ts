@@ -220,17 +220,17 @@ export class GroupOps {
     message: async (chat, id) => this.groupRemovalRow(chat, id) ?? await this.node.storage.getMessage(chat, id),
     patch: async (chat, id, change) => {
       const groupId = chat.slice("group:".length), patched = patchRemoval(this.groups.removals(groupId), id, change, chat);
-      if (!patched) return this.node.storage.patchMessage(chat, id, change);
+      if (!patched) {
+        const updated = await this.node.storage.patchMessage(chat, id, change);
+        if (updated?.sender === "peer" && updated.card?.kind === "escrow") {
+          void this.node.escrowOps.onPeerCardObserved(chat, updated.card).catch(() => {});
+        }
+        return updated;
+      }
       await this.groups.setRemovals(groupId, patched.list);
       return patched.row;
     },
-    changed: async (chat, id) => {
-      const updated = await this.node.storage.getMessage(chat, id);
-      if (updated?.sender === "peer" && updated.card?.kind === "escrow") {
-        void this.node.escrowOps.onPeerCardObserved(chat, updated.card).catch(() => {});
-      }
-      await this.node.messagesChanged(chat, [id]);
-    },
+    changed: (chat, id) => this.node.messagesChanged(chat, [id]),
     membership: groupId => {
       const view = this.groups.view(groupId), membership = membershipOf(view);
       return membership && { ...membership, community: this.groups.isCommunityGroup(groupId), admin: !!view?.isAdmin };
