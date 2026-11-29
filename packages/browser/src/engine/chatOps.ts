@@ -918,7 +918,13 @@ export class ChatOps {
     if (chat) this.node.hold.wake(chat);
     for (const [id, live] of this.node.links) live.link?.setChatActive(next.has(id));
     // Opening a chat is someone wanting to talk: reconnect now, not after the wait between attempts.
-    if (chat) this.node.links.get(chat)?.link?.wake();
+    if (chat) {
+      const live = this.node.links.get(chat);
+      const reconnect = !!live && this.node.networkOn && !live.stored.group && !!live.stored.pairedPeerKey
+        && live.stored.deliveryMode !== "dht" && !this.node.deviceOps.blockedChat(live.stored)
+        && (live.presence.online || live.pairing?.status === "error");
+      live?.link?.wake(reconnect ? { reconnect: true } : undefined);
+    }
     // The chat on screen carries its connection story in the state; only chats entering or leaving screen change view.
     for (const id of before) if (!next.has(id) && this.node.links.has(id)) this.node.chatChanged(id);
     for (const id of next) if (!before.has(id) && this.node.links.has(id)) this.node.chatChanged(id);
