@@ -10,7 +10,8 @@ test("a message's ⋮ shows its keyboard focus ring whole on a narrow window", {
   await link(alice, bob);
   await say(alice, "focus on my options");
   const page = alice.page;
-  const options = page.getByTestId("message-options").last();
+  // The message's own ⋮: system rows ("… joined the chat") that land later have one too.
+  const options = page.locator("[data-message-row]").filter({ hasText: "focus on my options" }).getByTestId("message-options");
   await expect(options).toBeVisible();
   // Keyboard focus, so :focus-visible: Tab on to it.
   for (let i = 0; i < 60 && !(await options.evaluate((el) => el === document.activeElement)); i++) await page.keyboard.press("Tab");
