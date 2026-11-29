@@ -355,7 +355,6 @@ export class CompanionPeerManager {
   private readCursors = new Map<string, CompanionReadCursor>();
   private inboundReadCursors = new Map<string, CompanionReadCursor>();
   private readonly effectiveGroupReads = new Map<string, number>();
-  private readonly materializedScopes = new Set<CompanionScope>();
   private readonly links = new Map<string, PeerLinkState>();
   private readonly peerResume = new Map<
     string,
@@ -1345,7 +1344,6 @@ export class CompanionPeerManager {
     if (!scope.startsWith("chat:") && !scope.startsWith("group:")) return;
     if (this.engine.isScopeDropped(scope)) return;
     if (scope.startsWith("chat:") ? !this.host.hasChat(scope.slice(5)) : !this.hostHasGroup(scope.slice(6))) return;
-    this.materializedScopes.add(scope);
 
     const pendingItems: CompanionDeltaRecord[] = [];
     if (scope.startsWith("chat:")) {
@@ -1903,7 +1901,6 @@ export class CompanionPeerManager {
             const linkId = item.scope.slice(5);
             // Never resurrect messages, pins, reactions, or read cursors for a removed/unheld 1:1 chat.
             if (!linkId || this.engine.isScopeDropped(item.scope) || !this.host.hasChat(linkId)) continue;
-            this.materializedScopes.add(item.scope);
 
             if (item.kind === "chat.read") {
               const rawTs = item.payload.upToTimestamp;
@@ -1998,7 +1995,6 @@ export class CompanionPeerManager {
             const groupId = item.scope.slice(6);
             // Never resurrect messages, reactions, or read cursors for a left or forgotten group.
             if (!groupId || this.engine.isScopeDropped(item.scope) || !this.hostHasGroup(groupId)) continue;
-            this.materializedScopes.add(item.scope);
             const storageLinkId = `group:${groupId}`;
 
             if (item.kind === "group.meta" || item.kind === "group.checkpoint") {
@@ -2126,7 +2122,7 @@ export class CompanionPeerManager {
     const isEdit = item.kind === "chat.edit" || typeof item.payload.edits === "number";
     const editSeq = typeof item.payload.edits === "number" ? Math.max(1, Math.floor(item.payload.edits)) : Math.max(1, item.revision - 1);
 
-    if (existing && !isEdit && existing.text === text) return null;
+    if (existing && !isEdit && (existing.text === text || existing.edit)) return null;
     if (existing?.edit && isEdit && existing.edit.seq > editSeq) return null;
     if (existing?.edit && isEdit && existing.edit.seq === editSeq && existing.text === text) return null;
 
@@ -2208,7 +2204,7 @@ export class CompanionPeerManager {
     const isEdit = item.kind === "group.edit" || typeof item.payload.edits === "number";
     const editSeq = typeof item.payload.edits === "number" ? Math.max(1, Math.floor(item.payload.edits)) : Math.max(1, item.revision - 1);
 
-    if (existing && !isEdit && existing.text === text) return null;
+    if (existing && !isEdit && (existing.text === text || existing.edit)) return null;
     if (existing?.edit && isEdit && existing.edit.seq > editSeq) return null;
     if (existing?.edit && isEdit && existing.edit.seq === editSeq && existing.text === text) return null;
 
@@ -2250,7 +2246,6 @@ export class CompanionPeerManager {
     const removedRead = this.readCursors.delete(scope);
     const removedInboundRead = this.inboundReadCursors.delete(scope);
     this.effectiveGroupReads.delete(scope);
-    this.materializedScopes.delete(scope);
     if (scope.startsWith("chat:")) {
       this.chatPinShapes.delete(scope.slice(5));
     }
@@ -2468,51 +2463,47 @@ export class CompanionPeerManager {
         Boolean(this.engine?.hasTombstone("contacts", itemId));
       if (isCompanionScope(chatScope)) {
         this.engine?.undropScope(chatScope);
-        if (!this.materializedScopes.has(chatScope) && this.host.hasChat(link.id)) {
-          this.onScopeAdded(chatScope);
-        }
       }
 
       const shape = this.contactShapeOf(link);
       const prev = this.contactShapes.get(link.id);
       if (prev !== shape || wasDropped) {
         const cur = !wasDropped ? this.engine?.getItem("contacts", itemId) : undefined;
-        if (!prev && !wasDropped && cur && !cur.deleted && cur.authorDevice !== ownId) {
-          if (isCompanionScope(chatScope)) this.onScopeAdded(chatScope);
-          continue;
-        }
-        const wasVerified = prev?.endsWith("|1") ?? false;
-        this.contactShapes.set(link.id, shape);
-        const identical =
-          !prev &&
-          !wasDropped &&
-          cur !== undefined &&
-          cur.payload.peer === (link.peerPubKeyZ32 || null) &&
-          cur.payload.label === (link.label ?? null) &&
-          cur.payload.peerName === (link.peerNick ?? null) &&
-          cur.payload.verified === Boolean(link.peerVerified);
-        if (!identical) {
-          const kind = Boolean(link.peerVerified) && !wasVerified ? "contact.verify" : "contact.upsert";
-          if (
-            this.appendSafe(
-              {
-                scope: "contacts",
-                itemId,
-                revision: this.nextRevision("contacts", itemId),
-                kind,
-                timestamp: this.now(),
-                payload: {
-                  chat: link.id,
-                  peer: link.peerPubKeyZ32 || null,
-                  label: link.label ?? null,
-                  peerName: link.peerNick ?? null,
-                  verified: Boolean(link.peerVerified),
+        const holdForRemoteContact = Boolean(!prev && !wasDropped && cur && !cur.deleted && cur.authorDevice !== ownId);
+        if (!holdForRemoteContact) {
+          const wasVerified = prev?.endsWith("|1") ?? false;
+          this.contactShapes.set(link.id, shape);
+          const identical =
+            !prev &&
+            !wasDropped &&
+            cur !== undefined &&
+            cur.payload.peer === (link.peerPubKeyZ32 || null) &&
+            cur.payload.label === (link.label ?? null) &&
+            cur.payload.peerName === (link.peerNick ?? null) &&
+            cur.payload.verified === Boolean(link.peerVerified);
+          if (!identical) {
+            const kind = Boolean(link.peerVerified) && !wasVerified ? "contact.verify" : "contact.upsert";
+            if (
+              this.appendSafe(
+                {
+                  scope: "contacts",
+                  itemId,
+                  revision: this.nextRevision("contacts", itemId),
+                  kind,
+                  timestamp: this.now(),
+                  payload: {
+                    chat: link.id,
+                    peer: link.peerPubKeyZ32 || null,
+                    label: link.label ?? null,
+                    peerName: link.peerNick ?? null,
+                    verified: Boolean(link.peerVerified),
+                  },
                 },
-              },
-              persistEach,
-            )
-          ) {
-            changed = true;
+                persistEach,
+              )
+            ) {
+              changed = true;
+            }
           }
         }
       }
@@ -2585,9 +2576,6 @@ export class CompanionPeerManager {
       seenGroups.add(group.id);
       const scope = `group:${group.id}`;
       if (!isCompanionScope(scope)) continue;
-      if (!this.materializedScopes.has(scope) && this.hostHasGroup(group.id)) {
-        this.onScopeAdded(scope);
-      }
       const groupRefId = safeCompanionItemId(`group:${group.id}`);
       const wasDropped = Boolean(this.engine?.isScopeDropped(scope) || this.engine?.hasTombstone("contacts", groupRefId));
       const shape = this.groupShapeOf(group);

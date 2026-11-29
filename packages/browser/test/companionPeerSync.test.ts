@@ -1609,4 +1609,96 @@ describe("GhostlyNode <-> Headless CLI Companion E2E catch-up, convergence, and 
     expect(afterRevokeWithSecret.deviceSetSecret).not.toBe(initialSecretB64);
     await expect(node.syncCompanionNow({ device: piOne.deviceId })).rejects.toThrow(/deviceRevoked/);
   });
+
+  it("preserves local 1:1 and group edits made while companion sync was off across >50 later messages, restarts, and scope replay", async () => {
+    const pkarr = new MemoryPkarr({ publishMs: 4, visibleAfterMs: 2, readMs: 4 });
+    const alice = createIdentity();
+    const chatId = "edit-off-chat-1";
+    await db.putLink({
+      id: chatId,
+      profile: "paired-chat/1",
+      seedB64: createIdentity().seedB64,
+      peerPubKeyZ32: alice.pubKeyZ32,
+      pairedPeerKey: alice.pubKeyZ32,
+      encKeyB64: toBase64Url(randomBytes(32)),
+      createdAt: 1_000,
+      label: "Alice",
+      hasChat: true,
+    });
+
+    const node1 = new GhostlyNode(
+      { onState: () => {}, onMessages: () => {}, onCallSignal: () => {}, onAttention: () => {}, onDeviceGate: () => {} },
+      {
+        automaticWallets: false,
+        singleDevice: true,
+        transport: pkarr.transport(),
+        pollIntervals: FAST_POLL,
+      },
+    );
+    activeNodes.push(node1);
+    await node1.start();
+
+    const groupCreated = await node1.createGroup({ name: "Edit Off Crew", profile: "community" });
+    const groupId = groupCreated.groupId!;
+    expect(groupId).toBeTruthy();
+
+    const d = newDeviceSetSecret();
+    const peerSigner = seedSigner(randomBytes(32));
+    await node1.pairCompanion({
+      peerKey: `companion:${toBase64Url(peerSigner.publicKey)}:Home-Box`,
+      deviceSetSecret: toBase64Url(d),
+    });
+
+    const m1 = await node1.sendMessage({ linkId: chatId, text: "original" });
+    expect(m1.messageId).toBeTruthy();
+    const gm1 = await node1.sendGroupMessage({ groupId, text: "group original" });
+    expect(gm1.messageId).toBeTruthy();
+
+    // Turn companion sync off, edit both m1 and gm1, and send 55 newer messages so m1/gm1 fall outside the 50 newest seeded rows.
+    await node1.companionSetEnabled({ enabled: false });
+    expect((await node1.editMessage({ linkId: chatId, messageId: m1.messageId!, text: "edited while sync was off" })).error).toBeNull();
+    expect(
+      (await node1.editMessage({ linkId: `group:${groupId}`, messageId: gm1.messageId!, text: "group edited while sync was off" })).error,
+    ).toBeNull();
+
+    for (let i = 0; i < 55; i++) {
+      await node1.sendMessage({ linkId: chatId, text: `filler ${i}` });
+      await node1.sendGroupMessage({ groupId, text: `group filler ${i}` });
+    }
+
+    await node1.companionSetEnabled({ enabled: true });
+    await node1.shutdown();
+    activeNodes.length = 0;
+
+    // Restart a new node on the same profile: startup does not invoke onScopeAdded, and even if onScopeAdded replays
+    // the older unedited snapshot item, neither m1 nor gm1 reverts its edited text!
+    const onScopeAddedSpy = vi.spyOn(CompanionPeerManager.prototype, "onScopeAdded");
+    const node2 = new GhostlyNode(
+      { onState: () => {}, onMessages: () => {}, onCallSignal: () => {}, onAttention: () => {}, onDeviceGate: () => {} },
+      {
+        automaticWallets: false,
+        singleDevice: true,
+        transport: pkarr.transport(),
+        pollIntervals: FAST_POLL,
+      },
+    );
+    activeNodes.push(node2);
+    await node2.start();
+    await node2.companionStatus();
+    expect(onScopeAddedSpy).not.toHaveBeenCalled();
+    onScopeAddedSpy.mockRestore();
+
+    // Explicitly trigger onScopeAdded replay on both scopes to verify the builders themselves also refuse to overwrite existing.edit.
+    node2.deviceOps.companion.onScopeAdded(`chat:${chatId}`);
+    node2.deviceOps.companion.onScopeAdded(`group:${groupId}`);
+    await new Promise((r) => setTimeout(r, 40));
+
+    const storedChatM1 = await node2.storage.getMessage(chatId, m1.messageId!);
+    expect(storedChatM1?.text).toBe("edited while sync was off");
+    expect(storedChatM1?.edit?.seq).toBe(1);
+
+    const storedGroupGm1 = await node2.storage.getMessage(`group:${groupId}`, gm1.messageId!);
+    expect(storedGroupGm1?.text).toBe("group edited while sync was off");
+    expect(storedGroupGm1?.edit?.seq).toBe(1);
+  });
 });
