@@ -20,6 +20,9 @@ import type { ProofLedger, ProofAdapter } from "@ghostly/core";
 import type { IdentityDisplay, IdentityLedger, IdentityStatus, IdentityTimelineEntry, SharedIdentity, VerifiedIdentity } from "@ghostly/core";
 import type { DataLinkState, LinkStatus, LiveAttempt, ServiceAd, PairingState, NativeTransport, PairedTransport, TransportDescriptors, TransportWait } from "@ghostly/core";
 import type { CommunityState, GroupByeFrame, GroupCommit, GroupRole, GroupState, GroupStatus } from "@ghostly/core";
+import type { EscrowSummaryView } from "../engine/escrowOps";
+
+export type { EscrowSummaryView };
 
 /** A reaction to a message not here yet (WISP 401 § Reactions), from `by`, waiting for it until `until`. */
 export interface WaitingReaction { by: string; reaction: WireReaction; until: number }
@@ -1644,6 +1647,10 @@ export interface Settings {
   pushRelay?: string;
   /** The backup reminder of each Mainnet wallet (see `shared/backupReminder`). Only the engine writes it: a settings patch cannot. */
   backupReminders?: BackupReminders;
+  /** Auto-approve threshold in test sats for PLS Taproot escrow actions (WISP 208). Absent or 0 requires explicit owner approval. */
+  escrowAutoApproveSats?: number;
+  /** Private owner chat (`linkId`, contact key/name, or `group:<id>`) where WISP 406 approval prompts are posted for PLS escrow actions above `escrowAutoApproveSats`. */
+  escrowOwnerChat?: string;
 }
 
 /** A browser push subscription and the VAPID key pair it was made with. */
@@ -2211,4 +2218,6 @@ export interface EngineState {
   edges?: LinkView[];
   /** Present when 24/7 companion peer sync (`companion-sync/1`, WISP 07) is configured on this profile. */
   companion?: CompanionSummaryView;
+  /** Active and settled PLS Taproot escrows (WISP 208), newest update first. */
+  escrows?: EscrowSummaryView[];
 }
