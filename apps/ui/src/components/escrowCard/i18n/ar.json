@@ -1,0 +1,122 @@
+{
+  "actions": {
+    "awardBuyer": "الحكم لصالح المشتري",
+    "awardSeller": "الحكم لصالح البائع",
+    "cancel": "إلغاء",
+    "cancelEscrow": "إلغاء الضمان",
+    "checkDeposit": "التحقق من الإيداع",
+    "close": "إغلاق",
+    "completeApproved": "إكمال الإجراء المعتمد",
+    "confirmAction": "تأكيد وتوقيع",
+    "confirmBroadcast": "تأكيد وبث",
+    "copied": "تم النسخ",
+    "copy": "نسخ",
+    "copyAddress": "نسخ عنوان Taproot",
+    "copyHash": "نسخ SHA-256",
+    "cosignBroadcast": "توقيع مشترك وبث",
+    "fundEscrow": "تمويل ضمان Signet",
+    "fundFromWallet": "تمويل من محفظة Testnet",
+    "joinArbitrator": "الانضمام كمحكم",
+    "joinSeller": "الانضمام كبائع",
+    "openDispute": "فتح نزاع",
+    "refundBuyer": "رد المبلغ للمشتري",
+    "releaseSeller": "تحرير المبلغ للبائع",
+    "submitDispute": "إرسال النزاع",
+    "submitJoin": "ربط المفتاح والانضمام",
+    "verifyFile": "التحقق من الملف"
+  },
+  "card": {
+    "addressLabel": "خزنة Taproot من 2 من 3",
+    "bondPlus": "+ {{sats}} ساتوشي ضمان إضافي",
+    "collateral": "{{sats}} ساتوشي تجريبي",
+    "confirmations": "{{current}}/{{min}} تأكيد",
+    "csvTimelock": "قفل CSV {{blocks}} كتلة",
+    "detailsToggle": "تفاصيل العقد",
+    "fundingTx": "معاملة الإيداع",
+    "heading": "ضمان Taproot",
+    "mismatchBody": "فشل العنوان أو معلمات العقد في التحقق المستقل لشجرة Taproot 2 من 3. لا ترسل أموالا ولا توقع.",
+    "mismatchTitle": "عدم تطابق عنوان Taproot - تم حظر التمويل والتوقيع",
+    "satsUnit": "{{sats}} ساتوشي",
+    "settlementTx": "معاملة التسوية",
+    "termsHash": "بصمة الشروط SHA-256",
+    "verifiedShield": "تم التحقق من عنوان Taproot 2 من 3"
+  },
+  "cosign": {
+    "awaitingPeer": "بانتظار التوقيع المشترك للطرف الآخر (1/2 موقع)",
+    "feeLine": "رسوم التعدين: {{sats}} ساتوشي",
+    "intentAward": "حكم المحكم في النزاع",
+    "intentRefund": "استرداد تعاوني للمشتري",
+    "intentRelease": "تحرير تعاوني للبائع",
+    "pendingTitle": "مقترح توقيع مشترك 1 من 2 قيد الانتظار",
+    "reviewPrompt": "تحقق من عنوان المستلم الدقيق ومبلغ الساتوشي ورسوم التعدين قبل التوقيع المشترك."
+  },
+  "dispute": {
+    "addEvidenceHash": "إضافة مرجع SHA-256",
+    "addStatement": "تجزئة البيان",
+    "attachFile": "تجزئة ملف محلي (WISP 501/503)",
+    "bannerTitle": "نزاع مفتوح بواسطة {{role}}",
+    "evidenceEmpty": "لم يتم إرفاق أدلة SHA-256 بعد.",
+    "evidenceFileIdPlaceholder": "معرف الملف (مثال wisp503:file_01)",
+    "evidenceHashPlaceholder": "بصمة SHA-256 سداسية عشرية من 64 حرفا",
+    "evidenceHeading": "أدلة WISP 501/503 SHA-256",
+    "evidenceNamePlaceholder": "اسم الملف (مثال deliverable.zip)",
+    "modalBody": "اشرح سبب النزاع بوضوح وأرفق بصمات SHA-256 وفق WISP 501/503. الملفات المقروءة هنا تبقى محلية على جهازك.",
+    "modalTitle": "فتح نزاع على الضمان",
+    "reasonLabel": "سبب النزاع",
+    "reasonPlaceholder": "اشرح المشكلة أو سبب الحاجة إلى التحكيم...",
+    "removeEvidence": "إزالة",
+    "statementPlaceholder": "بيان اختياري لحساب بصمة SHA-256...",
+    "verifiedMatch": "تم التحقق من تطابق SHA-256",
+    "verifiedMismatch": "بصمة SHA-256 غير متطابقة"
+  },
+  "fund": {
+    "amountExact": "الإيداع الدقيق: {{sats}} ساتوشي تجريبي",
+    "broadcastRaw": "بث معاملة خام",
+    "faucetHint": "شبكة تجريبية فقط: احصل على عملات مجانية من صنبور {{network}} أو امسح الرمز بمحفظة Signet Taproot.",
+    "faucetLink": "فتح صنبور {{network}}",
+    "modalTitle": "تمويل ضمان Signet Taproot",
+    "qrTitle": "رمز QR لعنوان ضمان Taproot 2 من 3 الموثق",
+    "rawTxLabel": "أو بث معاملة تمويل خام موقعة (hex)",
+    "rawTxPlaceholder": "020000000001..."
+  },
+  "join": {
+    "modalBody": "الانضمام يربط مفتاح BIP-340 x-only جديدا بدور {{role}} ويوقع بصمة العقد القياسية فور اكتمال المفاتيح الثلاثة.",
+    "modalTitle": "الانضمام إلى الضمان بدور {{role}}",
+    "payoutHint": "اتركه فارغا لاشتقاق عنوان استلام Taproot مخصص لهذا العقد.",
+    "payoutLabel": "عنوان استلام {{network}} اختياري",
+    "payoutPlaceholder": "tb1p..."
+  },
+  "network": {
+    "mutinynet": "Mutinynet",
+    "regtest": "Regtest",
+    "signet": "Signet",
+    "testnet": "Testnet3",
+    "testnet4": "Testnet4"
+  },
+  "ownerApproval": {
+    "awaitingOwner": "بانتظار موافقة المالك WISP 406 ({{id}})",
+    "confirmBody": "راجع المخرجات الدقيقة على السلسلة ورسوم التعدين أدناه قبل التوقيع.",
+    "confirmTitle": "تأكيد {{action}}",
+    "nonceLabel": "الرمز: {{nonce}}",
+    "totalAmount": "إجمالي الضمان: {{sats}} ساتوشي تجريبي"
+  },
+  "roles": {
+    "arbitrator": "المحكم",
+    "bound": "مفتاح مربوط",
+    "buyer": "المشتري",
+    "observer": "مراقب",
+    "open": "مقعد متاح",
+    "seller": "البائع",
+    "youRole": "أنت: {{role}}"
+  },
+  "state": {
+    "cancelled": "ملغى",
+    "disputed": "متنازع عليه",
+    "funded_confirmed": "ممول",
+    "funded_mempool": "في الذاكرة المؤقتة",
+    "joined": "جاهز للتمويل",
+    "proposed": "بانتظار الانضمام",
+    "settled": "تمت التسوية",
+    "settling": "قيد التوقيع المشترك"
+  }
+}

@@ -1,0 +1,122 @@
+{
+  "actions": {
+    "awardBuyer": "Attribuer à l'Acheteur",
+    "awardSeller": "Attribuer au Vendeur",
+    "cancel": "Annuler",
+    "cancelEscrow": "Annuler le Séquestre",
+    "checkDeposit": "Vérifier le Dépôt",
+    "close": "Fermer",
+    "completeApproved": "Terminer l'Action Approuvée",
+    "confirmAction": "Confirmer et Signer",
+    "confirmBroadcast": "Confirmer et Diffuser",
+    "copied": "Copié",
+    "copy": "Copier",
+    "copyAddress": "Copier l'Adresse Taproot",
+    "copyHash": "Copier le SHA-256",
+    "cosignBroadcast": "Cosigner et Diffuser",
+    "fundEscrow": "Financer le Séquestre Signet",
+    "fundFromWallet": "Financer depuis le Portefeuille Testnet",
+    "joinArbitrator": "Rejoindre comme Arbitre",
+    "joinSeller": "Rejoindre comme Vendeur",
+    "openDispute": "Ouvrir un Litige",
+    "refundBuyer": "Rembourser l'Acheteur",
+    "releaseSeller": "Libérer au Vendeur",
+    "submitDispute": "Envoyer le Litige",
+    "submitJoin": "Lier la Clé et Rejoindre",
+    "verifyFile": "Vérifier le Fichier"
+  },
+  "card": {
+    "addressLabel": "Coffre Taproot 2-sur-3",
+    "bondPlus": "+ {{sats}} sats de caution",
+    "collateral": "{{sats}} sats de test",
+    "confirmations": "{{current}}/{{min}} conf",
+    "csvTimelock": "CSV {{blocks}} blocs",
+    "detailsToggle": "Détails du contrat",
+    "fundingTx": "TX de dépôt",
+    "heading": "Séquestre Taproot",
+    "mismatchBody": "L'adresse ou les paramètres ont échoué à la dérivation Taproot 2-sur-3 indépendante. N'envoyez pas de fonds et ne signez pas.",
+    "mismatchTitle": "Incohérence d'adresse Taproot - financement et signature bloqués",
+    "satsUnit": "{{sats}} sats",
+    "settlementTx": "TX de règlement",
+    "termsHash": "SHA-256 des termes",
+    "verifiedShield": "Adresse Taproot 2-sur-3 vérifiée"
+  },
+  "cosign": {
+    "awaitingPeer": "En attente de cosignature de la contrepartie (1/2 signé)",
+    "feeLine": "Frais de minage\u00a0: {{sats}} sats",
+    "intentAward": "Décision arbitrale du litige",
+    "intentRefund": "Remboursement coopératif à l'Acheteur",
+    "intentRelease": "Libération coopérative au Vendeur",
+    "pendingTitle": "Proposition 1-sur-2 en Attente de Cosignature",
+    "reviewPrompt": "Vérifiez l'adresse exacte du destinataire, le montant en sats et les frais de minage avant de cosigner."
+  },
+  "dispute": {
+    "addEvidenceHash": "Ajouter Réf SHA-256",
+    "addStatement": "Hacher la Déclaration",
+    "attachFile": "Hacher un Fichier Local (WISP 501/503)",
+    "bannerTitle": "Litige ouvert par {{role}}",
+    "evidenceEmpty": "Aucune preuve SHA-256 jointe pour le moment.",
+    "evidenceFileIdPlaceholder": "ID du fichier (ex. wisp503:file_01)",
+    "evidenceHashPlaceholder": "Empreinte hexadécimale SHA-256 de 64 caractères",
+    "evidenceHeading": "Preuves SHA-256 WISP 501/503",
+    "evidenceNamePlaceholder": "Nom du fichier (ex. livrable.zip)",
+    "modalBody": "Décrivez clairement le litige et joignez les empreintes SHA-256 WISP 501/503. Les fichiers hachés ici restent sur votre appareil.",
+    "modalTitle": "Ouvrir un Litige de Séquestre",
+    "reasonLabel": "Motif du litige",
+    "reasonPlaceholder": "Expliquez le problème ou pourquoi l'arbitrage est requis...",
+    "removeEvidence": "Retirer",
+    "statementPlaceholder": "Déclaration facultative à hacher avec SHA-256...",
+    "verifiedMatch": "Correspondance SHA-256 vérifiée",
+    "verifiedMismatch": "Empreinte SHA-256 différente"
+  },
+  "fund": {
+    "amountExact": "Dépôt exact\u00a0: {{sats}} sats de test",
+    "broadcastRaw": "Diffuser la Tx Brute",
+    "faucetHint": "Testnet uniquement\u00a0: obtenez des pièces de test via le robinet {{network}} ou scannez avec un portefeuille Signet Taproot.",
+    "faucetLink": "Ouvrir le Robinet {{network}}",
+    "modalTitle": "Financer le Séquestre Taproot Signet",
+    "qrTitle": "QR de l'adresse de séquestre Taproot 2-sur-3 vérifiée",
+    "rawTxLabel": "Ou diffuser une transaction brute signée (hex)",
+    "rawTxPlaceholder": "020000000001..."
+  },
+  "join": {
+    "modalBody": "Rejoindre lie une nouvelle clé x-only BIP-340 à votre rôle {{role}} et signe l'empreinte canonique dès que les 3 clés sont présentes.",
+    "modalTitle": "Rejoindre le Séquestre comme {{role}}",
+    "payoutHint": "Laissez vide pour dériver une adresse Taproot dédiée à ce contrat.",
+    "payoutLabel": "Adresse de paiement {{network}} facultative",
+    "payoutPlaceholder": "tb1p..."
+  },
+  "network": {
+    "mutinynet": "Mutinynet",
+    "regtest": "Regtest",
+    "signet": "Signet",
+    "testnet": "Testnet3",
+    "testnet4": "Testnet4"
+  },
+  "ownerApproval": {
+    "awaitingOwner": "En attente de l'approbation WISP 406 du propriétaire ({{id}})",
+    "confirmBody": "Vérifiez les sorties exactes sur la chaîne et les frais de minage ci-dessous avant de signer.",
+    "confirmTitle": "Confirmer {{action}}",
+    "nonceLabel": "Nonce\u00a0: {{nonce}}",
+    "totalAmount": "Garantie totale\u00a0: {{sats}} sats de test"
+  },
+  "roles": {
+    "arbitrator": "Arbitre",
+    "bound": "Clé liée",
+    "buyer": "Acheteur",
+    "observer": "Observateur",
+    "open": "Place ouverte",
+    "seller": "Vendeur",
+    "youRole": "Vous\u00a0: {{role}}"
+  },
+  "state": {
+    "cancelled": "Annulé",
+    "disputed": "En Litige",
+    "funded_confirmed": "Financé",
+    "funded_mempool": "Dans le Mempool",
+    "joined": "Prêt à Financer",
+    "proposed": "En Attente",
+    "settled": "Réglé",
+    "settling": "Cosignature"
+  }
+}

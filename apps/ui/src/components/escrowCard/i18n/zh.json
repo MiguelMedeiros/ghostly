@@ -1,0 +1,122 @@
+{
+  "actions": {
+    "awardBuyer": "裁决归买方",
+    "awardSeller": "裁决归卖方",
+    "cancel": "取消",
+    "cancelEscrow": "取消托管",
+    "checkDeposit": "检查入账",
+    "close": "关闭",
+    "completeApproved": "执行已批准操作",
+    "confirmAction": "确认并签名",
+    "confirmBroadcast": "确认并广播",
+    "copied": "已复制",
+    "copy": "复制",
+    "copyAddress": "复制 Taproot 地址",
+    "copyHash": "复制 SHA-256",
+    "cosignBroadcast": "联签并广播",
+    "fundEscrow": "注资 Signet 托管",
+    "fundFromWallet": "从测试网钱包注资",
+    "joinArbitrator": "作为仲裁员加入",
+    "joinSeller": "作为卖方加入",
+    "openDispute": "发起争议",
+    "refundBuyer": "退还买方",
+    "releaseSeller": "释放给卖方",
+    "submitDispute": "提交争议",
+    "submitJoin": "绑定密钥并加入",
+    "verifyFile": "校验文件"
+  },
+  "card": {
+    "addressLabel": "2-of-3 Taproot 托管仓",
+    "bondPlus": "+ {{sats}} 聪保证金",
+    "collateral": "{{sats}} 测试聪",
+    "confirmations": "{{current}}/{{min}} 确认",
+    "csvTimelock": "CSV {{blocks}} 区块",
+    "detailsToggle": "合约详情",
+    "fundingTx": "注资交易",
+    "heading": "Taproot 托管",
+    "mismatchBody": "卡片地址或合约参数未通过独立 2-of-3 Taproot 推导校验。请勿转入资金或签名。",
+    "mismatchTitle": "Taproot 地址不匹配 - 已禁止注资与签名",
+    "satsUnit": "{{sats}} 聪",
+    "settlementTx": "结算交易",
+    "termsHash": "条款 SHA-256",
+    "verifiedShield": "2-of-3 Taproot 地址已校验"
+  },
+  "cosign": {
+    "awaitingPeer": "等待对方联签 (已签 1/2)",
+    "feeLine": "矿工费：{{sats}} 聪",
+    "intentAward": "仲裁员争议裁决",
+    "intentRefund": "协商退款给买方",
+    "intentRelease": "协商释放给卖方",
+    "pendingTitle": "待处理 1-of-2 联签提案",
+    "reviewPrompt": "联签前请核对收款地址、聪金额与矿工费。"
+  },
+  "dispute": {
+    "addEvidenceHash": "添加 SHA-256 引用",
+    "addStatement": "计算声明哈希",
+    "attachFile": "计算本地文件哈希 (WISP 501/503)",
+    "bannerTitle": "由 {{role}} 发起争议",
+    "evidenceEmpty": "尚未附加 SHA-256 证据。",
+    "evidenceFileIdPlaceholder": "文件 ID (例如 wisp503:file_01)",
+    "evidenceHashPlaceholder": "64 位十六进制 SHA-256 摘要",
+    "evidenceHeading": "WISP 501/503 SHA-256 证据",
+    "evidenceNamePlaceholder": "文件名 (例如 deliverable.zip)",
+    "modalBody": "请清楚说明争议原因并附加 WISP 501/503 SHA-256 摘要。此处读取的文件仅保留在本机。",
+    "modalTitle": "发起托管争议",
+    "reasonLabel": "争议原因",
+    "reasonPlaceholder": "说明交付问题或申请仲裁的理由...",
+    "removeEvidence": "移除",
+    "statementPlaceholder": "可选声明文本，将计算 SHA-256...",
+    "verifiedMatch": "SHA-256 校验一致",
+    "verifiedMismatch": "SHA-256 摘要不匹配"
+  },
+  "fund": {
+    "amountExact": "准确注资额：{{sats}} 测试聪",
+    "broadcastRaw": "广播原始交易",
+    "faucetHint": "仅限测试网：可从 {{network}} 水龙头领取免费测试币，或用 Signet Taproot 钱包扫码。",
+    "faucetLink": "打开 {{network}} 水龙头",
+    "modalTitle": "注资 Signet Taproot 托管",
+    "qrTitle": "已校验 2-of-3 Taproot 托管地址二维码",
+    "rawTxLabel": "或广播已签名的原始注资交易 (hex)",
+    "rawTxPlaceholder": "020000000001..."
+  },
+  "join": {
+    "modalBody": "加入将为您的 {{role}} 席位绑定全新 BIP-340 x-only 公钥，并在三方密钥齐备时签名标准合约摘要。",
+    "modalTitle": "作为 {{role}} 加入托管",
+    "payoutHint": "留空将自动为本合约派生专属 Taproot 收款地址。",
+    "payoutLabel": "可选 {{network}} 收款地址",
+    "payoutPlaceholder": "tb1p..."
+  },
+  "network": {
+    "mutinynet": "Mutinynet",
+    "regtest": "Regtest",
+    "signet": "Signet",
+    "testnet": "Testnet3",
+    "testnet4": "Testnet4"
+  },
+  "ownerApproval": {
+    "awaitingOwner": "等待所有者 WISP 406 审批 ({{id}})",
+    "confirmBody": "签名前请核对下方链上输出地址、金额与矿工费。",
+    "confirmTitle": "确认 {{action}}",
+    "nonceLabel": "随机数：{{nonce}}",
+    "totalAmount": "托管总额：{{sats}} 测试聪"
+  },
+  "roles": {
+    "arbitrator": "仲裁员",
+    "bound": "密钥已绑定",
+    "buyer": "买方",
+    "observer": "观察者",
+    "open": "空缺席位",
+    "seller": "卖方",
+    "youRole": "您：{{role}}"
+  },
+  "state": {
+    "cancelled": "已取消",
+    "disputed": "争议中",
+    "funded_confirmed": "已注资",
+    "funded_mempool": "内存池待确认",
+    "joined": "待注资",
+    "proposed": "待加入",
+    "settled": "已结算",
+    "settling": "联签中"
+  }
+}

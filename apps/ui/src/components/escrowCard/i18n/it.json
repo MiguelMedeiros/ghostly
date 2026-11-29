@@ -1,0 +1,122 @@
+{
+  "actions": {
+    "awardBuyer": "Assegna al Compratore",
+    "awardSeller": "Assegna al Venditore",
+    "cancel": "Annulla",
+    "cancelEscrow": "Annulla Deposito",
+    "checkDeposit": "Controlla Deposito",
+    "close": "Chiudi",
+    "completeApproved": "Completa Azione Approvata",
+    "confirmAction": "Conferma e Firma",
+    "confirmBroadcast": "Conferma e Trasmetti",
+    "copied": "Copiato",
+    "copy": "Copia",
+    "copyAddress": "Copia Indirizzo Taproot",
+    "copyHash": "Copia SHA-256",
+    "cosignBroadcast": "Controfirma e Trasmetti",
+    "fundEscrow": "Finanzia Deposito Signet",
+    "fundFromWallet": "Finanzia dal Portafoglio Testnet",
+    "joinArbitrator": "Unisciti come Arbitro",
+    "joinSeller": "Unisciti come Venditore",
+    "openDispute": "Apri Contestazione",
+    "refundBuyer": "Rimborsa Compratore",
+    "releaseSeller": "Rilascia al Venditore",
+    "submitDispute": "Invia Contestazione",
+    "submitJoin": "Collega Chiave e Unisciti",
+    "verifyFile": "Verifica File"
+  },
+  "card": {
+    "addressLabel": "Cassaforte Taproot 2-su-3",
+    "bondPlus": "+ {{sats}} sats di cauzione",
+    "collateral": "{{sats}} sats di prova",
+    "confirmations": "{{current}}/{{min}} conf",
+    "csvTimelock": "CSV {{blocks}} blocchi",
+    "detailsToggle": "Dettagli contratto",
+    "fundingTx": "TX di deposito",
+    "heading": "Deposito Taproot",
+    "mismatchBody": "L'indirizzo o i parametri non hanno superato la derivazione Taproot 2-su-3 indipendente. Non inviare fondi e non firmare.",
+    "mismatchTitle": "Mancata corrispondenza indirizzo Taproot - finanziamento e firma bloccati",
+    "satsUnit": "{{sats}} sats",
+    "settlementTx": "TX di regolamento",
+    "termsHash": "SHA-256 dei termini",
+    "verifiedShield": "Indirizzo Taproot 2-su-3 verificato"
+  },
+  "cosign": {
+    "awaitingPeer": "In attesa della controfirma della controparte (1/2 firmato)",
+    "feeLine": "Commissione di rete: {{sats}} sats",
+    "intentAward": "Lodo arbitrale della contestazione",
+    "intentRefund": "Rimborso cooperativo al Compratore",
+    "intentRelease": "Rilascio cooperativo al Venditore",
+    "pendingTitle": "Proposta 1-su-2 in Attesa di Controfirma",
+    "reviewPrompt": "Verifica l'indirizzo esatto del destinatario, l'importo in sats e la commissione prima di controfirmare."
+  },
+  "dispute": {
+    "addEvidenceHash": "Aggiungi Rif SHA-256",
+    "addStatement": "Calcola Hash Testo",
+    "attachFile": "Hash File Locale (WISP 501/503)",
+    "bannerTitle": "Contestazione aperta da {{role}}",
+    "evidenceEmpty": "Nessuna prova SHA-256 allegata.",
+    "evidenceFileIdPlaceholder": "ID file (es. wisp503:file_01)",
+    "evidenceHashPlaceholder": "Impronta esadecimale SHA-256 a 64 caratteri",
+    "evidenceHeading": "Prove SHA-256 WISP 501/503",
+    "evidenceNamePlaceholder": "Nome file (es. consegna.zip)",
+    "modalBody": "Descrivi chiaramente la contestazione e allega le impronte SHA-256 WISP 501/503. I file letti qui restano sul tuo dispositivo.",
+    "modalTitle": "Apri Contestazione sul Deposito",
+    "reasonLabel": "Motivo della contestazione",
+    "reasonPlaceholder": "Spiega cosa non ha funzionato o perché serve arbitrato...",
+    "removeEvidence": "Rimuovi",
+    "statementPlaceholder": "Dichiarazione facoltativa da sottoporre a SHA-256...",
+    "verifiedMatch": "Corrispondenza SHA-256 verificata",
+    "verifiedMismatch": "Impronta SHA-256 non corrispondente"
+  },
+  "fund": {
+    "amountExact": "Deposito esatto: {{sats}} sats di prova",
+    "broadcastRaw": "Trasmetti Tx Grezza",
+    "faucetHint": "Solo Testnet: ottieni monete gratuite dal faucet {{network}} o scansiona con un portafoglio Signet Taproot.",
+    "faucetLink": "Apri Faucet {{network}}",
+    "modalTitle": "Finanzia Deposito Taproot Signet",
+    "qrTitle": "QR indirizzo di deposito Taproot 2-su-3 verificato",
+    "rawTxLabel": "Oppure trasmetti transazione grezza firmata (hex)",
+    "rawTxPlaceholder": "020000000001..."
+  },
+  "join": {
+    "modalBody": "Partecipando colleghi una nuova chiave x-only BIP-340 al ruolo {{role}} e firmi l'impronta canonica appena tutte e 3 le chiavi sono presenti.",
+    "modalTitle": "Unisciti al Deposito come {{role}}",
+    "payoutHint": "Lascia vuoto per derivare un indirizzo Taproot dedicato a questo contratto.",
+    "payoutLabel": "Indirizzo di incasso {{network}} facoltativo",
+    "payoutPlaceholder": "tb1p..."
+  },
+  "network": {
+    "mutinynet": "Mutinynet",
+    "regtest": "Regtest",
+    "signet": "Signet",
+    "testnet": "Testnet3",
+    "testnet4": "Testnet4"
+  },
+  "ownerApproval": {
+    "awaitingOwner": "In attesa di approvazione WISP 406 del proprietario ({{id}})",
+    "confirmBody": "Controlla le uscite on-chain esatte e la commissione di rete prima di firmare.",
+    "confirmTitle": "Conferma {{action}}",
+    "nonceLabel": "Nonce: {{nonce}}",
+    "totalAmount": "Garanzia totale: {{sats}} sats di prova"
+  },
+  "roles": {
+    "arbitrator": "Arbitro",
+    "bound": "Chiave collegata",
+    "buyer": "Compratore",
+    "observer": "Osservatore",
+    "open": "Posto libero",
+    "seller": "Venditore",
+    "youRole": "Tu: {{role}}"
+  },
+  "state": {
+    "cancelled": "Annullato",
+    "disputed": "In Contestazione",
+    "funded_confirmed": "Finanziato",
+    "funded_mempool": "Nel Mempool",
+    "joined": "Pronto al Deposito",
+    "proposed": "In Attesa di Adesione",
+    "settled": "Regolato",
+    "settling": "Controfirma"
+  }
+}

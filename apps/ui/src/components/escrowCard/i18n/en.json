@@ -1,0 +1,122 @@
+{
+  "actions": {
+    "awardBuyer": "Award to Buyer",
+    "awardSeller": "Award to Seller",
+    "cancel": "Cancel",
+    "cancelEscrow": "Cancel Escrow",
+    "checkDeposit": "Check Deposit",
+    "close": "Close",
+    "completeApproved": "Complete Approved Action",
+    "confirmAction": "Confirm & Sign",
+    "confirmBroadcast": "Confirm & Broadcast",
+    "copied": "Copied",
+    "copy": "Copy",
+    "copyAddress": "Copy Taproot Address",
+    "copyHash": "Copy SHA-256",
+    "cosignBroadcast": "Co-sign & Broadcast",
+    "fundEscrow": "Fund Signet Escrow",
+    "fundFromWallet": "Fund from Testnet Wallet",
+    "joinArbitrator": "Join as Arbitrator",
+    "joinSeller": "Join as Seller",
+    "openDispute": "Open Dispute",
+    "refundBuyer": "Refund Buyer",
+    "releaseSeller": "Release to Seller",
+    "submitDispute": "Submit Dispute",
+    "submitJoin": "Bind Key & Join",
+    "verifyFile": "Verify File"
+  },
+  "card": {
+    "addressLabel": "2-of-3 Taproot Lockbox",
+    "bondPlus": "+ {{sats}} sats bond",
+    "collateral": "{{sats}} test sats",
+    "confirmations": "{{current}}/{{min}} conf",
+    "csvTimelock": "CSV {{blocks}} blocks",
+    "detailsToggle": "Contract details",
+    "fundingTx": "Funding TX",
+    "heading": "Taproot Escrow",
+    "mismatchBody": "Card address or parameters failed independent 2-of-3 Taproot derivation. Do not send funds or sign.",
+    "mismatchTitle": "Taproot address mismatch - funding and signing blocked",
+    "satsUnit": "{{sats}} sats",
+    "settlementTx": "Settlement TX",
+    "termsHash": "Terms SHA-256",
+    "verifiedShield": "2-of-3 Taproot address verified"
+  },
+  "cosign": {
+    "awaitingPeer": "Awaiting counterparty co-signature (1/2 signed)",
+    "feeLine": "Miner fee: {{sats}} sats",
+    "intentAward": "Arbitrator dispute award",
+    "intentRefund": "Cooperative refund to Buyer",
+    "intentRelease": "Cooperative release to Seller",
+    "pendingTitle": "Pending 1-of-2 Co-sign Proposal",
+    "reviewPrompt": "Verify exact recipient address, payout sats, and miner fee before co-signing."
+  },
+  "dispute": {
+    "addEvidenceHash": "Add SHA-256 Ref",
+    "addStatement": "Hash Statement",
+    "attachFile": "Hash Local File (WISP 501/503)",
+    "bannerTitle": "Dispute opened by {{role}}",
+    "evidenceEmpty": "No SHA-256 evidence attached yet.",
+    "evidenceFileIdPlaceholder": "File ID (e.g. wisp503:file_01)",
+    "evidenceHashPlaceholder": "64-character hex SHA-256 digest",
+    "evidenceHeading": "WISP 501/503 SHA-256 Evidence",
+    "evidenceNamePlaceholder": "File name (e.g. deliverable.zip)",
+    "modalBody": "Describe the dispute clearly and attach WISP 501/503 SHA-256 evidence digests. Files hashed here stay local on your device.",
+    "modalTitle": "Open Escrow Dispute",
+    "reasonLabel": "Dispute reason",
+    "reasonPlaceholder": "Explain what failed or why arbitration is needed...",
+    "removeEvidence": "Remove",
+    "statementPlaceholder": "Optional statement text to hash with SHA-256...",
+    "verifiedMatch": "SHA-256 match verified",
+    "verifiedMismatch": "SHA-256 digest mismatch"
+  },
+  "fund": {
+    "amountExact": "Exact deposit: {{sats}} test sats",
+    "broadcastRaw": "Broadcast Raw Tx",
+    "faucetHint": "Testnet only: get free test coins from the {{network}} faucet or scan with a Signet Taproot wallet.",
+    "faucetLink": "Open {{network}} Faucet",
+    "modalTitle": "Fund Signet Taproot Escrow",
+    "qrTitle": "Verified 2-of-3 Taproot escrow address QR",
+    "rawTxLabel": "Or broadcast signed raw funding transaction (hex)",
+    "rawTxPlaceholder": "020000000001..."
+  },
+  "join": {
+    "modalBody": "Joining binds a fresh BIP-340 x-only key to your {{role}} slot and signs the canonical contract digest once all 3 keys are present.",
+    "modalTitle": "Join Escrow as {{role}}",
+    "payoutHint": "Leave empty to derive a dedicated Taproot payout address for this contract.",
+    "payoutLabel": "Optional {{network}} payout address",
+    "payoutPlaceholder": "tb1p..."
+  },
+  "network": {
+    "mutinynet": "Mutinynet",
+    "regtest": "Regtest",
+    "signet": "Signet",
+    "testnet": "Testnet3",
+    "testnet4": "Testnet4"
+  },
+  "ownerApproval": {
+    "awaitingOwner": "Awaiting WISP 406 owner approval ({{id}})",
+    "confirmBody": "Review the exact on-chain outputs and miner fee below before signing.",
+    "confirmTitle": "Confirm {{action}}",
+    "nonceLabel": "Nonce: {{nonce}}",
+    "totalAmount": "Total collateral: {{sats}} test sats"
+  },
+  "roles": {
+    "arbitrator": "Arbitrator",
+    "bound": "Key bound",
+    "buyer": "Buyer",
+    "observer": "Observer",
+    "open": "Open slot",
+    "seller": "Seller",
+    "youRole": "You: {{role}}"
+  },
+  "state": {
+    "cancelled": "Cancelled",
+    "disputed": "Disputed",
+    "funded_confirmed": "Funded",
+    "funded_mempool": "In Mempool",
+    "joined": "Ready to Fund",
+    "proposed": "Awaiting Join",
+    "settled": "Settled",
+    "settling": "Co-signing"
+  }
+}

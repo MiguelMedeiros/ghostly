@@ -1,0 +1,122 @@
+{
+  "actions": {
+    "awardBuyer": "Decidir pelo Comprador",
+    "awardSeller": "Decidir pelo Vendedor",
+    "cancel": "Cancelar",
+    "cancelEscrow": "Cancelar Custódia",
+    "checkDeposit": "Verificar Depósito",
+    "close": "Fechar",
+    "completeApproved": "Concluir Ação Aprovada",
+    "confirmAction": "Confirmar e Assinar",
+    "confirmBroadcast": "Confirmar e Transmitir",
+    "copied": "Copiado",
+    "copy": "Copiar",
+    "copyAddress": "Copiar Endereço Taproot",
+    "copyHash": "Copiar SHA-256",
+    "cosignBroadcast": "Coassinar e Transmitir",
+    "fundEscrow": "Financiar Custódia Signet",
+    "fundFromWallet": "Financiar pela Carteira Testnet",
+    "joinArbitrator": "Entrar como Árbitro",
+    "joinSeller": "Entrar como Vendedor",
+    "openDispute": "Abrir Disputa",
+    "refundBuyer": "Reembolsar Comprador",
+    "releaseSeller": "Liberar ao Vendedor",
+    "submitDispute": "Enviar Disputa",
+    "submitJoin": "Vincular Chave e Entrar",
+    "verifyFile": "Verificar Arquivo"
+  },
+  "card": {
+    "addressLabel": "Cofre Taproot 2-de-3",
+    "bondPlus": "+ {{sats}} sats de caução",
+    "collateral": "{{sats}} sats de teste",
+    "confirmations": "{{current}}/{{min}} conf",
+    "csvTimelock": "CSV {{blocks}} blocos",
+    "detailsToggle": "Detalhes do contrato",
+    "fundingTx": "TX de depósito",
+    "heading": "Custódia Taproot",
+    "mismatchBody": "O endereço ou os parâmetros falharam na derivação Taproot 2-de-3 independente. Não envie fundos nem assine.",
+    "mismatchTitle": "Divergência no endereço Taproot - financiamento e assinatura bloqueados",
+    "satsUnit": "{{sats}} sats",
+    "settlementTx": "TX de liquidação",
+    "termsHash": "SHA-256 dos termos",
+    "verifiedShield": "Endereço Taproot 2-de-3 verificado"
+  },
+  "cosign": {
+    "awaitingPeer": "Aguardando coassinatura da contraparte (1/2 assinado)",
+    "feeLine": "Taxa de mineração: {{sats}} sats",
+    "intentAward": "Decisão arbitral de disputa",
+    "intentRefund": "Reembolso cooperativo ao Comprador",
+    "intentRelease": "Liberação cooperativa ao Vendedor",
+    "pendingTitle": "Proposta 1-de-2 Pendente de Coassinatura",
+    "reviewPrompt": "Verifique o endereço de destino, os sats de pagamento e a taxa de mineração antes de coassinar."
+  },
+  "dispute": {
+    "addEvidenceHash": "Adicionar Ref SHA-256",
+    "addStatement": "Gerar Hash do Texto",
+    "attachFile": "Hash de Arquivo Local (WISP 501/503)",
+    "bannerTitle": "Disputa aberta por {{role}}",
+    "evidenceEmpty": "Nenhuma evidência SHA-256 anexada ainda.",
+    "evidenceFileIdPlaceholder": "ID do arquivo (ex. wisp503:file_01)",
+    "evidenceHashPlaceholder": "Resumo SHA-256 hexadecimal de 64 caracteres",
+    "evidenceHeading": "Evidências SHA-256 WISP 501/503",
+    "evidenceNamePlaceholder": "Nome do arquivo (ex. entrega.zip)",
+    "modalBody": "Descreva a disputa com clareza e anexe resumos SHA-256 WISP 501/503. Arquivos lidos aqui permanecem locais no seu dispositivo.",
+    "modalTitle": "Abrir Disputa de Custódia",
+    "reasonLabel": "Motivo da disputa",
+    "reasonPlaceholder": "Explique o problema ou por que a arbitragem é necessária...",
+    "removeEvidence": "Remover",
+    "statementPlaceholder": "Declaração opcional para gerar hash SHA-256...",
+    "verifiedMatch": "SHA-256 verificado com sucesso",
+    "verifiedMismatch": "Divergência no resumo SHA-256"
+  },
+  "fund": {
+    "amountExact": "Depósito exato: {{sats}} sats de teste",
+    "broadcastRaw": "Transmitir Tx Bruta",
+    "faucetHint": "Somente Testnet: obtenha moedas gratuitas no faucet {{network}} ou escaneie com uma carteira Signet Taproot.",
+    "faucetLink": "Abrir Faucet {{network}}",
+    "modalTitle": "Financiar Custódia Taproot Signet",
+    "qrTitle": "QR do endereço de custódia Taproot 2-de-3 verificado",
+    "rawTxLabel": "Ou transmitir transação bruta assinada (hex)",
+    "rawTxPlaceholder": "020000000001..."
+  },
+  "join": {
+    "modalBody": "Entrar vincula uma nova chave x-only BIP-340 à sua vaga de {{role}} e assina o resumo canônico assim que as 3 chaves estiverem presentes.",
+    "modalTitle": "Entrar na Custódia como {{role}}",
+    "payoutHint": "Deixe em branco para derivar um endereço Taproot dedicado a este contrato.",
+    "payoutLabel": "Endereço de recebimento {{network}} opcional",
+    "payoutPlaceholder": "tb1p..."
+  },
+  "network": {
+    "mutinynet": "Mutinynet",
+    "regtest": "Regtest",
+    "signet": "Signet",
+    "testnet": "Testnet3",
+    "testnet4": "Testnet4"
+  },
+  "ownerApproval": {
+    "awaitingOwner": "Aguardando aprovação WISP 406 do proprietário ({{id}})",
+    "confirmBody": "Confira abaixo as saídas on-chain exatas e a taxa de mineração antes de assinar.",
+    "confirmTitle": "Confirmar {{action}}",
+    "nonceLabel": "Nonce: {{nonce}}",
+    "totalAmount": "Garantia total: {{sats}} sats de teste"
+  },
+  "roles": {
+    "arbitrator": "Árbitro",
+    "bound": "Chave vinculada",
+    "buyer": "Comprador",
+    "observer": "Observador",
+    "open": "Vaga aberta",
+    "seller": "Vendedor",
+    "youRole": "Você: {{role}}"
+  },
+  "state": {
+    "cancelled": "Cancelada",
+    "disputed": "Em Disputa",
+    "funded_confirmed": "Financiada",
+    "funded_mempool": "Na Mempool",
+    "joined": "Pronta para Financiar",
+    "proposed": "Aguardando Adesão",
+    "settled": "Liquidada",
+    "settling": "Coassinando"
+  }
+}
