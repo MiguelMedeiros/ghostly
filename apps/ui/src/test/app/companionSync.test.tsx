@@ -429,6 +429,52 @@ describe("Profile Companion Sync lazy UI", () => {
     }
   });
 
+  it("drops the password step of a pairing when the pairing form is cancelled", async () => {
+    localStorage.setItem(
+      "ghostly_app_settings",
+      JSON.stringify({
+        lockScreen: {
+          enabled: true,
+          passwordHash: await hashPassword("correct-horse"),
+          timeoutMinutes: 5,
+        },
+      }),
+    );
+    fakeEngine.on("deviceSet", () => ({ state: "single", devices: [] }));
+    fakeEngine.on("deviceHandoffView", () => null);
+    fakeEngine.on("companionStatus", () =>
+      makeStatus({
+        enabled: false,
+        running: false,
+        deviceId: null,
+        deviceKey: null,
+        cliEnrollCommand: null,
+        scopes: {},
+        scopeCounts: {},
+        bufferedDeltas: 0,
+        companions: [],
+        devices: [],
+      }),
+    );
+    fakeEngine.on("pairCompanion", () => makeStatus());
+
+    const { user } = renderApp(<Profile />);
+    const card = await screen.findByTestId("profile-companion");
+    await user.click(within(card).getByTestId("companion-open"));
+
+    await user.type(
+      await screen.findByTestId("companion-input-code"),
+      `ghostly-companion:v1:${SECRET}:${PEER_KEY}:companion`,
+    );
+    await user.click(screen.getByTestId("companion-pair-submit"));
+    expect(await screen.findByTestId("companion-password-gate")).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("companion-pair-cancel"));
+    expect(screen.queryByTestId("companion-pair-form")).toBeNull();
+    expect(screen.queryByTestId("companion-password-gate")).toBeNull();
+    expect(fakeEngine.callsTo("pairCompanion")).toHaveLength(0);
+  });
+
   it("renders cleanly in Arabic RTL when companion sync is active", async () => {
     await loadLocale("ar");
     fakeEngine.on("deviceSet", () => ({ state: "single", devices: [] }));
