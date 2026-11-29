@@ -2529,7 +2529,7 @@ export class Communities {
   /** `rows`: what the group's rows hold to hand on (none yet for a group just made or joined). */
   private attach(state: CommunityState, rows: { id: string; frame: CommunityMessageFrame }[] = []): void {
     const id = state.id;
-    const session: CommunitySession = new CommunitySession(state, {
+    const session: CommunitySession = new CommunitySession(structuredClone(state), {
       save: async next => {
         const group = this.stored.get(id);
         if (!group || this.live.get(id)?.session !== session) return;
@@ -2621,6 +2621,7 @@ export class Communities {
       farewells: new Map(), farewellQuiet: new Map(), farewellSaid: new Map(), ahead: new Map(), aheadQuiet: new Map(),
       knocksScanned: false, knockCursor: 0, lastShardPoll: 0, crowdUntil: 0, doors: "", warmUntil: 0, lobbyBusyUntil: 0, expect: new Set(), awaited: new Map(), joinedAt: 0, admittedAt: 0, lastRearm: 0,
       lastRoster: session.roster, forkDropped: new Set(), lastStatus: session.status, relayed: new Set() });
+    if (session.state.seq !== state.seq) state.seq = session.state.seq;
   }
 
   private async membershipChanged(groupId: string): Promise<void> {
