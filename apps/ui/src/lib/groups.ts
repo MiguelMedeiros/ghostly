@@ -287,12 +287,9 @@ export function groupUnreadAt(group: { lastMessageAt: number; lastPeerMessageAt?
   return group.lastPeerMessageAt ?? group.lastMessageAt;
 }
 
-/** When this device (or a synced companion peer) last read the group: anything newer is unread. */
+/** When this device last looked at the group: anything newer is unread. */
 export function groupReadAt(groupId: string): number {
-  let local = 0;
-  try { local = Number(localStorage.getItem(`${getPrefix()}group_read_${groupId}`) ?? 0) || 0; } catch { /* ignore */ }
-  const synced = engine.state?.companion?.readCursors?.[`group:${groupId}`]?.upToTimestamp ?? 0;
-  return Math.max(local, synced);
+  try { return Number(localStorage.getItem(`${getPrefix()}group_read_${groupId}`) ?? 0) || 0; } catch { return 0; }
 }
 export function markGroupRead(groupId: string, at = Date.now(), syncCompanion = true): void {
   let prev = 0;

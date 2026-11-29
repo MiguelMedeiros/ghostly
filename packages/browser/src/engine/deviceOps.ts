@@ -71,6 +71,7 @@ export class DeviceOps {
       hasGroup: (groupId) => this.node.groups.holds(groupId),
       resolveGroupReadAt: (groupId, upToTimestamp, messageId) =>
         this.node.groups.effectiveReadCursorAt(groupId, upToTimestamp, messageId),
+      groupReadMessageId: (groupId) => this.node.groups.readMessageId(groupId),
       isMessageDeleted: (linkId, messageId) => {
         if (linkId.startsWith("group:")) return this.node.groups.isRemoved(linkId.slice(6), messageId);
         const deleted = this.node.deletedIdsOf(linkId);

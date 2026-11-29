@@ -827,6 +827,81 @@ describe("GhostlyNode <-> Headless CLI Companion E2E catch-up, convergence, and 
     );
     expect(messageChanges.some((c) => c.linkId === chatId && c.ids.includes("peer_off_2"))).toBe(true);
 
+    // --- LATE GROUP PEER MESSAGE WITH EARLIER WRITTEN TIMESTAMP STAYS UNREAD ---
+    // A slow/offline member's group message written at 3_050 (< sibling cursor 3_100) arrives AFTER catch-up.
+    await new Promise((r) => setTimeout(r, 5));
+    const resolveReadSpy = vi.spyOn(node.groups, "effectiveReadCursorAt");
+    expect(
+      companion.engine.appendDelta({
+        scope: groupScope,
+        itemId: "gm_late_2",
+        revision: 1,
+        kind: "group.message",
+        timestamp: 3_050,
+        payload: { id: "gm_late_2", from: "peer", text: "Late held group message", timestamp: 3_050, member: bobKey, nick: "Bob" },
+      }).ok,
+    ).toBe(true);
+    expect(
+      companion.engine.appendDelta({
+        scope: "settings",
+        itemId: "nick",
+        revision: 6,
+        kind: "setting.set",
+        timestamp: 3_500,
+        payload: { key: "nick", value: "Captain Sync II" },
+      }).ok,
+    ).toBe(true);
+    companion.pushToClient();
+    await vi.waitFor(
+      () => {
+        expect(node.getState().settings.nick).toBe("Captain Sync II");
+      },
+      { timeout: 5_000, interval: 30 },
+    );
+    // Unchanged group.read cursors are NOT re-resolved on subsequent batches, and the late group message stays unread.
+    expect(resolveReadSpy).not.toHaveBeenCalled();
+    resolveReadSpy.mockRestore();
+    const stateAfterLateGroup = node.getState();
+    const groupAfterLate = stateAfterLateGroup.groups.find((g) => g.id === groupId)!;
+    expect(groupAfterLate.lastPeerMessageAt!).toBeGreaterThan(
+      stateAfterLateGroup.companion!.readCursors![groupScope]!.upToTimestamp,
+    );
+
+    // Even if sibling advances upToTimestamp (3_120 > 3_050) while still pointing at gm_off_1 (not gm_late_2),
+    // arrival-time lastPeerMessageAt is NOT covered because messageId does not match the newest peer message.
+    expect(
+      companion.engine.appendDelta({
+        scope: groupScope,
+        itemId: "read-state",
+        revision: 2,
+        kind: "group.read",
+        timestamp: 3_550,
+        payload: { upToTimestamp: 3_120, messageId: "gm_off_1" },
+      }).ok,
+    ).toBe(true);
+    companion.pushToClient();
+    await vi.waitFor(
+      async () => {
+        expect((await node.companionStatus()).readCursors[groupScope]?.upToTimestamp).toBe(3_120);
+      },
+      { timeout: 5_000, interval: 30 },
+    );
+    const stateStillUnread = node.getState();
+    expect(stateStillUnread.groups.find((g) => g.id === groupId)!.lastPeerMessageAt!).toBeGreaterThan(
+      stateStillUnread.companion!.readCursors![groupScope]!.upToTimestamp,
+    );
+
+    // Local companionMarkRead records outbound read state without echoing it into EngineState.companion.readCursors.
+    await node.companionMarkRead({ scope: chatScope, upToTimestamp: 9_000, messageId: "peer_off_2" });
+    expect((await node.companionStatus()).readCursors[chatScope]).toEqual({
+      upToTimestamp: 9_000,
+      messageId: "peer_off_2",
+    });
+    expect(node.getState().companion?.readCursors?.[chatScope]).toEqual({
+      upToTimestamp: 2_200,
+      messageId: "peer_off_2",
+    });
+
     // --- LIVE BIDIRECTIONAL CONVERGENCE & DETERMINISTIC CONFLICT RESOLUTION ---
     // Send a live message on Primary -> streams automatically to Companion!
     const sent = await node.sendMessage({ linkId: chatId, text: "Live reply from Desktop" });

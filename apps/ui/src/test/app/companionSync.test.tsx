@@ -1,6 +1,8 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createIdentity } from "@ghostly/core";
+import { engine } from "@ghostly/browser/platform/engine";
+import { applyCompanionReadCursors, resetCompanionReadCursors } from "@ghostly/browser/platform/sync";
 import type { CompanionStatusView, CompanionSyncResultView } from "@ghostly/browser/shared/types";
 import { Sidebar } from "../../components/Sidebar";
 import { UpdateProvider } from "../../contexts/UpdateContext";
@@ -52,6 +54,7 @@ function makeStatus(patch: Partial<CompanionStatusView> = {}): CompanionStatusVi
 
 afterEach(() => {
   vi.restoreAllMocks();
+  resetCompanionReadCursors();
   localStorage.clear();
   sessionStorage.clear();
   fakeEngine.reset?.();
@@ -168,7 +171,7 @@ describe("Profile Companion Sync lazy UI", () => {
     expect(screen.queryByTestId("companion-peer-row")).toBeNull();
   });
 
-  it("applies inbound chat.read and group.read cursors from EngineState to clear unread counts", async () => {
+  it("applies inbound chat.read and group.read cursors once on advance while keeping late earlier-timestamp peer messages unread", async () => {
     const alice = createIdentity();
     const me = createIdentity();
     const sessionId = ensureSession({
@@ -188,33 +191,89 @@ describe("Profile Companion Sync lazy UI", () => {
       groups: [groupView({ id: "grp-1", name: "Crew", lastMessageAt: 3_000, lastPeerMessageAt: 50_000 })],
     });
 
-    renderApp(
-      <UpdateProvider>
-        <Sidebar />
-      </UpdateProvider>,
-    );
-    expect(await screen.findByTestId("chat-row-unread")).toHaveTextContent("2");
-    expect(groupReadAt("grp-1")).toBe(0);
-
-    // Companion sync delivers chat.read and group.read cursors covering both chats.
-    act(() => {
-      fakeEngine.update({
-        companion: {
-          enabled: true,
-          connectedPeers: 1,
-          totalPeers: 1,
-          pendingDeltas: 0,
-          readCursors: {
-            "chat:link-alice": { upToTimestamp: 2_000, messageId: "peer_2" },
-            "group:grp-1": { upToTimestamp: 50_000, messageId: "gm_1" },
-          },
-        },
-      });
+    engine.start();
+    const unsub = engine.subscribe(() => {
+      applyCompanionReadCursors();
     });
+    try {
+      renderApp(
+        <UpdateProvider>
+          <Sidebar />
+        </UpdateProvider>,
+      );
+      expect(await screen.findByTestId("chat-row-unread")).toHaveTextContent("2");
+      expect(groupReadAt("grp-1")).toBe(0);
 
-    await waitFor(() => expect(getUnreadCount(loadSession(sessionId)!)).toBe(0));
-    expect(groupReadAt("grp-1")).toBe(50_000);
-    await waitFor(() => expect(screen.queryByTestId("chat-row-unread")).toBeNull());
+      // Companion sync delivers chat.read and group.read cursors covering both chats.
+      const initialCursors = {
+        "chat:link-alice": { upToTimestamp: 2_000, messageId: "peer_2" },
+        "group:grp-1": { upToTimestamp: 50_000, messageId: "gm_1" },
+      };
+      act(() => {
+        fakeEngine.update({
+          companion: {
+            enabled: true,
+            connectedPeers: 1,
+            totalPeers: 1,
+            pendingDeltas: 0,
+            readCursors: initialCursors,
+          },
+        });
+      });
+
+      await waitFor(() => expect(getUnreadCount(loadSession(sessionId)!)).toBe(0));
+      expect(groupReadAt("grp-1")).toBe(50_000);
+      await waitFor(() => expect(screen.queryByTestId("chat-row-unread")).toBeNull());
+
+      // A held or skewed-clock peer message arrives AFTER the read with an earlier written timestamp (1_500 < 2_000).
+      act(() => {
+        addMessages(sessionId, [{ id: "peer_3", text: "late held message", sender: "peer", timestamp: 1_500 }]);
+        window.dispatchEvent(new Event("session-updated"));
+      });
+      const unreadAfterLate = getUnreadCount(loadSession(sessionId)!);
+      expect(unreadAfterLate).toBeGreaterThan(0);
+
+      // Subsequent engine state ticks carrying the same readCursors must NOT re-apply the cursor or wipe unread.
+      act(() => {
+        fakeEngine.update({
+          links: [linkView({ id: "link-alice", peerPubKeyZ32: alice.pubKeyZ32, lastMessageAt: 2_000 })],
+          companion: {
+            enabled: true,
+            connectedPeers: 1,
+            totalPeers: 1,
+            pendingDeltas: 0,
+            readCursors: { ...initialCursors },
+          },
+        });
+      });
+
+      expect(getUnreadCount(loadSession(sessionId)!)).toBe(unreadAfterLate);
+      expect(await screen.findByTestId("chat-row-unread")).toHaveTextContent(String(unreadAfterLate));
+
+      // Also verify that when messageId is held locally, advancing to peer_2 does NOT sweep newer rows whose written
+      // timestamp happens to be <= upToTimestamp.
+      act(() => {
+        addMessages(sessionId, [{ id: "peer_4", text: "newer row", sender: "peer", timestamp: 2_400 }]);
+        fakeEngine.update({
+          companion: {
+            enabled: true,
+            connectedPeers: 1,
+            totalPeers: 1,
+            pendingDeltas: 0,
+            readCursors: {
+              "chat:link-alice": { upToTimestamp: 2_500, messageId: "peer_2" },
+              "group:grp-1": { upToTimestamp: 50_000, messageId: "gm_1" },
+            },
+          },
+        });
+      });
+
+      // peer_1, peer_3, and peer_2 are now covered (up to peer_2), while peer_4 stays unread despite 2_400 <= 2_500.
+      await waitFor(() => expect(getUnreadCount(loadSession(sessionId)!)).toBe(1));
+      expect(await screen.findByTestId("chat-row-unread")).toHaveTextContent("1");
+    } finally {
+      unsub();
+    }
   });
 
   it("renders cleanly in Arabic RTL when companion sync is active", async () => {

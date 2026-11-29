@@ -1411,17 +1411,17 @@ export function markSessionAsRead(sessionId: string): void {
 }
 
 /**
- * Advances `sessionId`'s read mark to cover all stored messages up to `upToTimestamp` (or `messageId`), never lowering
- * an already higher local read mark (`companion-sync/1` monotonic `chat.read` convergence). Returns true when advanced.
+ * Advances `sessionId`'s read mark for an inbound `companion-sync/1` `chat.read` cursor, never lowering an already
+ * higher local read mark. When `messageId` is held locally, advances to that row only; `upToTimestamp` is used only as
+ * fallback when `messageId` is absent or unknown locally.
  */
 export function advanceSessionReadTo(sessionId: string, upToTimestamp: number, messageId?: string): boolean {
   const session = readShown(sessionId)?.parsed;
   if (!session || (upToTimestamp <= 0 && !messageId)) return false;
-  let idx = -1;
-  for (let i = 0; i < session.messages.length; i++) {
-    const m = session.messages[i]!;
-    if ((messageId && m.id === messageId) || (upToTimestamp > 0 && m.timestamp <= upToTimestamp)) {
-      idx = i;
+  let idx = messageId ? session.messages.findIndex((m) => m.id === messageId) : -1;
+  if (idx < 0 && upToTimestamp > 0) {
+    for (let i = 0; i < session.messages.length; i++) {
+      if (session.messages[i]!.timestamp <= upToTimestamp) idx = i;
     }
   }
   if (idx < 0) return false;

@@ -1880,34 +1880,35 @@ export class Groups {
   }
 
   /**
-   * Effective local read timestamp for an inbound `group.read` cursor: if the cursor covers the newest peer message
-   * (whose arrival mark `lastPeerMessageAt` may be later than its written timestamp due to catch-up), advances past
-   * `lastPeerMessageAt` and `lastMentionAt` so already-read caught-up messages clear unread.
+   * Effective local read timestamp for an inbound `group.read` cursor: only when `messageId` matches the newest peer
+   * message held here (`marks.by.peer`, or `marks.by.last` when no peer message exists yet) does the cursor cover that
+   * message's local arrival mark (`lastPeerMessageAt` / `lastMentionAt`), never comparing written timestamps against
+   * arrival-time marks.
    */
-  async effectiveReadCursorAt(groupId: string, upToTimestamp: number, messageId?: string): Promise<number> {
+  effectiveReadCursorAt(groupId: string, upToTimestamp: number, messageId?: string): number {
     if (this.isCommunity(groupId)) return this.communities.effectiveReadCursorAt(groupId, upToTimestamp, messageId);
-    if (!this.stored.has(groupId)) return upToTimestamp;
+    if (!this.stored.has(groupId) || !messageId) return upToTimestamp;
     const by = this.marks.by.get(groupId);
-    const peerId = by?.peer;
-    if (!peerId) return Math.max(upToTimestamp, this.lastMessageAt.get(groupId) ?? 0);
-    if (messageId && peerId === messageId) {
+    if (by?.peer === messageId) {
       return Math.max(
         upToTimestamp,
         this.lastPeerMessageAt.get(groupId) ?? 0,
         this.lastMentionAt.get(groupId) ?? 0,
-        this.lastMessageAt.get(groupId) ?? 0,
+        by.last === messageId ? (this.lastMessageAt.get(groupId) ?? 0) : 0,
       );
     }
-    const peerRow = await this.store.getMessage?.(`group:${groupId}`, peerId);
-    if (peerRow && peerRow.timestamp <= upToTimestamp) {
-      return Math.max(
-        upToTimestamp,
-        this.lastPeerMessageAt.get(groupId) ?? 0,
-        this.lastMentionAt.get(groupId) ?? 0,
-        this.lastMessageAt.get(groupId) ?? 0,
-      );
+    if (!by?.peer && by?.last === messageId) {
+      return Math.max(upToTimestamp, this.lastMessageAt.get(groupId) ?? 0);
     }
     return upToTimestamp;
+  }
+
+  /** Newest peer (or overall) message id tracked in group marks for outbound `group.read` cursors. */
+  readMessageId(groupId: string): string | undefined {
+    if (this.isCommunity(groupId)) return this.communities.readMessageId(groupId);
+    if (!this.stored.has(groupId)) return undefined;
+    const by = this.marks.by.get(groupId);
+    return by?.peer ?? by?.last;
   }
 
   /** The connection of an edge opened. One kept to tell a removed member closes a while after, whatever its app says or does not say. */

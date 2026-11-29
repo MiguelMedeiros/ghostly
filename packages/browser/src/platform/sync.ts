@@ -6,6 +6,7 @@ import {
   getLastReadCount,
   getLastReadId,
   isEngineBacked,
+  isSessionSyncActive,
   saveSession,
   sessionRevision,
   sessionWrites,
@@ -381,11 +382,7 @@ function mirrorMessages(linkId: string, messages: StoredMessage[], changes?: Lis
   if (mirrorPeerNick(session, link)) changed = true;
   if (mirrorIdentityShare(session, link)) changed = true;
   if (dirty || added.length || changed) forget(session.id);
-  const companionCursor = engine.state?.companion?.readCursors?.[`chat:${linkId}`];
-  if (companionCursor && advanceSessionReadTo(session.id, companionCursor.upToTimestamp, companionCursor.messageId)) {
-    clearChatNotification(session.id);
-    changed = true;
-  }
+  if (applyCompanionReadCursors(false)) changed = true;
   mirrored.set(linkId, { messages, sessionId: session.id, rev: sessionRevision(session.id), stored: storedSession(session.id) });
   if ((changed || unblockedHydration) && !changes) notifySoon();
   else if (changed) notifySessionsChanged();
@@ -741,23 +738,49 @@ function stopBlockedApps(): void {
   for (const link of engine.state?.links ?? []) if (link.blocked) stopAppsIn(link.id);
 }
 
-function applyCompanionReadCursors(): void {
+let appliedCompanionPrefix = "";
+const appliedCompanionCursors = new Map<string, string>();
+
+export function resetCompanionReadCursors(): void {
+  appliedCompanionPrefix = "";
+  appliedCompanionCursors.clear();
+}
+
+export function applyCompanionReadCursors(notify = true): boolean {
+  const prefix = getPrefix();
+  if (appliedCompanionPrefix !== prefix) {
+    appliedCompanionPrefix = prefix;
+    appliedCompanionCursors.clear();
+  }
   const state = engine.state;
   const cursors = state?.companion?.readCursors;
-  if (!state || !cursors) return;
+  if (!state || !cursors) {
+    appliedCompanionCursors.clear();
+    return false;
+  }
+  for (const known of [...appliedCompanionCursors.keys()]) {
+    if (!(known in cursors)) appliedCompanionCursors.delete(known);
+  }
   let advanced = false;
   for (const [scope, cur] of Object.entries(cursors)) {
+    const token = `${cur.upToTimestamp}:${cur.messageId ?? ""}`;
+    if (appliedCompanionCursors.get(scope) === token) continue;
     if (scope.startsWith("chat:")) {
       const linkId = scope.slice(5);
+      if (engine.changing(linkId)) continue;
       const link = state.links.find((l) => l.id === linkId);
       const session = (link && mirroredSession(link.peerPubKeyZ32)) ?? loadShownSession(linkId) ?? undefined;
-      if (session && advanceSessionReadTo(session.id, cur.upToTimestamp, cur.messageId)) {
+      if (!session) continue;
+      if (isSessionSyncActive() && !isEngineBacked(session.id)) continue;
+      appliedCompanionCursors.set(scope, token);
+      if (advanceSessionReadTo(session.id, cur.upToTimestamp, cur.messageId)) {
         clearChatNotification(session.id);
         advanced = true;
       }
     } else if (scope.startsWith("group:")) {
       const groupId = scope.slice(6);
-      const key = `${getPrefix()}group_read_${groupId}`;
+      appliedCompanionCursors.set(scope, token);
+      const key = `${prefix}group_read_${groupId}`;
       let prev = 0;
       try { prev = Number(localStorage.getItem(key) ?? 0) || 0; } catch { /* ignore */ }
       if (cur.upToTimestamp > prev) {
@@ -767,7 +790,8 @@ function applyCompanionReadCursors(): void {
       }
     }
   }
-  if (advanced) notifySessionsChanged();
+  if (advanced && notify) notifySessionsChanged();
+  return advanced;
 }
 
 let started = false;

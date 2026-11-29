@@ -115,6 +115,7 @@ interface PersistedCompanionRecord {
   revoked: string[];
   revisions: Record<string, number>;
   readCursors?: Record<string, CompanionReadCursor>;
+  inboundReadCursors?: Record<string, CompanionReadCursor>;
   snapshot: CompanionEngineSnapshot;
 }
 
@@ -144,7 +145,8 @@ export interface CompanionPeerHost {
   storage(): StoragePort;
   hasChat(linkId: string): boolean;
   hasGroup?(groupId: string): boolean;
-  resolveGroupReadAt?(groupId: string, upToTimestamp: number, messageId?: string): Promise<number>;
+  resolveGroupReadAt?(groupId: string, upToTimestamp: number, messageId?: string): number;
+  groupReadMessageId?(groupId: string): string | undefined;
   isMessageDeleted(linkId: string, messageId: string): boolean;
   applyContactDelta(params: {
     linkId: string;
@@ -334,6 +336,7 @@ export class CompanionPeerManager {
   private revokedIds = new Set<string>();
   private revisions = new Map<string, number>();
   private readCursors = new Map<string, CompanionReadCursor>();
+  private inboundReadCursors = new Map<string, CompanionReadCursor>();
   private readonly effectiveGroupReads = new Map<string, number>();
   private readonly links = new Map<string, PeerLinkState>();
   private readonly peerResume = new Map<
@@ -550,6 +553,19 @@ export class CompanionPeerManager {
       }
     }
 
+    this.inboundReadCursors.clear();
+    if (stored.inboundReadCursors && typeof stored.inboundReadCursors === "object" && !Array.isArray(stored.inboundReadCursors)) {
+      for (const [scope, cur] of Object.entries(stored.inboundReadCursors)) {
+        if (!isCompanionScope(scope) || engine.isScopeDropped(scope) || !cur || typeof cur !== "object") continue;
+        if (Number.isSafeInteger(cur.upToTimestamp) && cur.upToTimestamp >= 0) {
+          this.inboundReadCursors.set(scope, {
+            upToTimestamp: cur.upToTimestamp,
+            ...(typeof cur.messageId === "string" && cur.messageId ? { messageId: cur.messageId } : {}),
+          });
+        }
+      }
+    }
+
     this.contactShapes.clear();
     for (const item of engine.getScopeSnapshot("contacts")) {
       if (item.authorDevice === ownId && typeof item.payload.chat === "string") {
@@ -643,6 +659,10 @@ export class CompanionPeerManager {
         for (const [k, v] of [...this.readCursors.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
           readCursors[k] = { ...v };
         }
+        const inboundReadCursors: Record<string, CompanionReadCursor> = {};
+        for (const [k, v] of [...this.inboundReadCursors.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
+          inboundReadCursors[k] = { ...v };
+        }
         const record: PersistedCompanionRecord = {
           version: COMPANION_SYNC_VERSION,
           enabled: this.enabled,
@@ -653,6 +673,7 @@ export class CompanionPeerManager {
           revoked: [...this.revokedIds].sort(),
           revisions,
           ...(Object.keys(readCursors).length ? { readCursors } : {}),
+          ...(Object.keys(inboundReadCursors).length ? { inboundReadCursors } : {}),
           snapshot: this.engine.exportSnapshot(),
         };
         const s = await store(STORES.settings, "readwrite");
@@ -674,9 +695,9 @@ export class CompanionPeerManager {
       if (this.engine) pendingDeltas += this.engine.getPendingCountForPeer(deviceId);
     }
     let readCursors: Record<string, CompanionReadCursor> | undefined;
-    if (this.readCursors.size > 0) {
+    if (this.inboundReadCursors.size > 0) {
       readCursors = {};
-      for (const [scope, cur] of [...this.readCursors.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
+      for (const [scope, cur] of [...this.inboundReadCursors.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
         const eff = this.effectiveGroupReads.get(scope) ?? 0;
         readCursors[scope] = {
           ...cur,
@@ -1002,11 +1023,23 @@ export class CompanionPeerManager {
     if (params.scope.startsWith("group:") && !this.hostHasGroup(params.scope.slice(6))) return;
     if (this.engine?.isScopeDropped(params.scope)) return;
     const ts = Math.max(0, Math.floor(params.upToTimestamp));
-    const prev = this.readCursors.get(params.scope)?.upToTimestamp ?? 0;
-    if (ts <= prev) return;
+    let msgId = typeof params.messageId === "string" && params.messageId ? params.messageId : undefined;
+    if (!msgId) {
+      if (params.scope.startsWith("group:")) {
+        msgId = this.host.groupReadMessageId?.(params.scope.slice(6));
+      } else {
+        const page = await this.host
+          .storage()
+          .getMessagePage(params.scope.slice(5), { limit: 1 })
+          .catch(() => ({ messages: [] as StoredMessage[], more: false }));
+        msgId = page.messages[0]?.id;
+      }
+    }
+    const prev = this.readCursors.get(params.scope);
+    if (prev && (ts < prev.upToTimestamp || (ts === prev.upToTimestamp && (!msgId || msgId === prev.messageId)))) return;
     const cursor: CompanionReadCursor = {
       upToTimestamp: ts,
-      ...(params.messageId ? { messageId: params.messageId } : {}),
+      ...(msgId ? { messageId: msgId } : {}),
     };
     this.readCursors.set(params.scope, cursor);
     if (!this.enabled || !this.engine) {
@@ -1022,7 +1055,7 @@ export class CompanionPeerManager {
       timestamp: this.now(),
       payload: {
         upToTimestamp: ts,
-        ...(params.messageId ? { messageId: params.messageId } : {}),
+        ...(msgId ? { messageId: msgId } : {}),
       },
     });
   }
@@ -1639,7 +1672,9 @@ export class CompanionPeerManager {
     if (!this.engine) return;
     this.applyingInbound = true;
     try {
+      const ownId = this.signer ? deviceKeyZ32(this.signer.publicKey) : "";
       const changedMsgIds = new Map<string, Set<string>>();
+      const changedGroupReadScopes = new Set<CompanionScope>();
       let stateTouched = false;
       const settingsPatch: Partial<Settings> = {};
       let hasSettingsPatch = false;
@@ -1727,13 +1762,18 @@ export class CompanionPeerManager {
 
           if (item.kind === "chat.read") {
             const ts = typeof item.payload.upToTimestamp === "number" ? Math.max(0, Math.floor(item.payload.upToTimestamp)) : 0;
-            const prev = this.readCursors.get(item.scope)?.upToTimestamp ?? 0;
-            if (ts > prev) {
-              this.readCursors.set(item.scope, {
-                upToTimestamp: ts,
-                ...(typeof item.payload.messageId === "string" ? { messageId: item.payload.messageId } : {}),
-              });
-              stateTouched = true;
+            const msgId = typeof item.payload.messageId === "string" && item.payload.messageId ? item.payload.messageId : undefined;
+            const nextCur: CompanionReadCursor = { upToTimestamp: ts, ...(msgId ? { messageId: msgId } : {}) };
+            const prev = this.readCursors.get(item.scope);
+            if (!prev || ts > prev.upToTimestamp || (ts === prev.upToTimestamp && msgId && msgId !== prev.messageId)) {
+              this.readCursors.set(item.scope, nextCur);
+            }
+            if (item.authorDevice !== ownId) {
+              const prevIn = this.inboundReadCursors.get(item.scope);
+              if (!prevIn || ts > prevIn.upToTimestamp || (ts === prevIn.upToTimestamp && msgId && msgId !== prevIn.messageId)) {
+                this.inboundReadCursors.set(item.scope, nextCur);
+                stateTouched = true;
+              }
             }
             continue;
           }
@@ -1819,13 +1859,19 @@ export class CompanionPeerManager {
 
           if (item.kind === "group.read") {
             const ts = typeof item.payload.upToTimestamp === "number" ? Math.max(0, Math.floor(item.payload.upToTimestamp)) : 0;
-            const prev = this.readCursors.get(item.scope)?.upToTimestamp ?? 0;
-            if (ts > prev) {
-              this.readCursors.set(item.scope, {
-                upToTimestamp: ts,
-                ...(typeof item.payload.messageId === "string" ? { messageId: item.payload.messageId } : {}),
-              });
-              stateTouched = true;
+            const msgId = typeof item.payload.messageId === "string" && item.payload.messageId ? item.payload.messageId : undefined;
+            const nextCur: CompanionReadCursor = { upToTimestamp: ts, ...(msgId ? { messageId: msgId } : {}) };
+            const prev = this.readCursors.get(item.scope);
+            if (!prev || ts > prev.upToTimestamp || (ts === prev.upToTimestamp && msgId && msgId !== prev.messageId)) {
+              this.readCursors.set(item.scope, nextCur);
+            }
+            if (item.authorDevice !== ownId) {
+              const prevIn = this.inboundReadCursors.get(item.scope);
+              if (!prevIn || ts > prevIn.upToTimestamp || (ts === prevIn.upToTimestamp && msgId && msgId !== prevIn.messageId)) {
+                this.inboundReadCursors.set(item.scope, nextCur);
+                changedGroupReadScopes.add(item.scope);
+                stateTouched = true;
+              }
             }
             continue;
           }
@@ -1872,11 +1918,12 @@ export class CompanionPeerManager {
         }
       }
 
-      if (this.host.resolveGroupReadAt) {
-        for (const [scope, cur] of this.readCursors) {
-          if (!scope.startsWith("group:")) continue;
+      if (this.host.resolveGroupReadAt && changedGroupReadScopes.size > 0) {
+        for (const scope of changedGroupReadScopes) {
+          const cur = this.inboundReadCursors.get(scope);
+          if (!cur || !scope.startsWith("group:")) continue;
           const groupId = scope.slice(6);
-          const resolved = await this.host.resolveGroupReadAt(groupId, cur.upToTimestamp, cur.messageId);
+          const resolved = this.host.resolveGroupReadAt(groupId, cur.upToTimestamp, cur.messageId);
           const prevEff = this.effectiveGroupReads.get(scope) ?? 0;
           if (resolved > prevEff) {
             this.effectiveGroupReads.set(scope, resolved);
@@ -2047,6 +2094,7 @@ export class CompanionPeerManager {
   private purgeScope(scope: CompanionScope): boolean {
     const dropped = this.engine?.dropScope(scope) ?? false;
     const removedRead = this.readCursors.delete(scope);
+    const removedInboundRead = this.inboundReadCursors.delete(scope);
     this.effectiveGroupReads.delete(scope);
     if (scope.startsWith("chat:")) {
       this.chatPinShapes.delete(scope.slice(5));
@@ -2064,7 +2112,7 @@ export class CompanionPeerManager {
         this.reactionShapes.delete(key);
       }
     }
-    return dropped || removedRead || removedRevs;
+    return dropped || removedRead || removedInboundRead || removedRevs;
   }
 
   private async seedFromHostState(): Promise<void> {
