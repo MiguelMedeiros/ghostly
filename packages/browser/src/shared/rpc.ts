@@ -12,7 +12,7 @@ import type { SparkNetwork, WalletNetwork } from "@ghostly/core";
 import type { ProfileChoice } from '../profiles/public';
 import type { ProofChallenge, ProofEvidence, ProofAdapter } from "@ghostly/core";
 import type { LinkParams, LinkPreview, PairedTransport, DeliveryMode } from "@ghostly/core";
-import type { CardIndexRow, CashuInspection, EngineState, MessageDetailsView, MessageFile, MessagePage, PublicGraphView, PublicPostImageView, PublicPostsView, SavedMessage, SettingsPatch, StoredMessage, WalletCreate, WalletInstanceView, WalletRemove, WalletTestCoins, WalletType, TestCoinsResult, WakeSubscription } from "./types";
+import type { CardIndexRow, CashuInspection, CompanionPairParams, CompanionStatusView, CompanionSyncResultView, EngineState, MessageDetailsView, MessageFile, MessagePage, PublicGraphView, PublicPostImageView, PublicPostsView, SavedMessage, SettingsPatch, StoredMessage, WalletCreate, WalletInstanceView, WalletRemove, WalletTestCoins, WalletType, TestCoinsResult, WakeSubscription } from "./types";
 import type { NostrDraft, NostrDraftRequest, NostrLookupRequest, NostrLookupResult, NostrNoteView, NostrPublishResult } from "../nostr/types";
 import type { MessageChanges } from "./messageChanges";
 import type { GroupCallModerationAct, GroupCallSource } from "@ghostly/core";
@@ -297,6 +297,8 @@ export interface EngineApi {
   lnurlInvoice(params: { id: string; amount: number; comment?: string; network?:WalletNetwork }): { invoice: string; successAction?: LnurlSuccessAction; note: string };
   /** "I paid it from another wallet": the contact's app looks now. Only its wallet marks the request paid. */
   checkPayment(params: { linkId: string; paymentId: string }): void;
+  /** Loads the optional wallet provider descriptors so Wallet pickers list every built-in source. */
+  loadWalletProviders(): void;
   /** Makes a provider a network's Lightning source. `values`: its form; secret fields are sealed, never returned. */
   /** `card`: a Lightning card of the network (its id); absent, the network's default for receiving. */
   lightningSetSource(params: { providerId: string; values: Record<string, string>; network?:WalletNetwork; card?: string }): void;
@@ -627,6 +629,18 @@ export interface EngineApi {
   deviceTurnCheck(): { kind: string; screen?: string; device?: string; state?: string; result?: string } | null;
   /** "Your devices are now: ..." answered on a device that took a new secret: OK, or "This is wrong" (`wrong`), which keeps it out. */
   deviceSetNoticeSeen(params: { wrong?: boolean }): void;
+  /** Companion peer sync (`companion-sync/1`, WISP 07): enrolled companion peers, cursors, and connection status. */
+  companionStatus(params: { showSecret?: boolean }): CompanionStatusView;
+  /** Enrolls/pairs a `ghostly companion` peer (or initializes this profile's companion identity) under `companion-sync/1`. */
+  pairCompanion(params: CompanionPairParams): CompanionStatusView;
+  /** Revokes an enrolled companion peer immediately (`deviceRevoked`), closing active channels and optionally rotating `D`. */
+  revokeCompanion(params: { device: string; rotateSecret?: boolean }): CompanionStatusView;
+  /** Enables or pauses 24/7 companion sync on this device while preserving buffered deltas and cursors. */
+  companionSetEnabled(params: { enabled: boolean }): CompanionStatusView;
+  /** Triggers an immediate encrypted catch-up exchange with enrolled companion peers across `scopes` (or all scopes). */
+  syncCompanionNow(params: { device?: string; scopes?: string[]; timeoutSeconds?: number }): CompanionSyncResultView;
+  /** Records and pushes a monotonic read cursor (`chat.read` / `group.read`) for `scope`. */
+  companionMarkRead(params: { scope: string; upToTimestamp: number; messageId?: string }): void;
   /*
    * Mini-apps (WISP 1200 § Updates and rollback, § Stores, § Permissions; `engine/apps.ts`), refused while the apps
    * feature is off. Errors start with their code (`<code>: words`). `ref` is an app reference `<publisher key>/<name>`;

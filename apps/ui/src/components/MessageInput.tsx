@@ -1,8 +1,9 @@
 import { flushSessionDraft, getSessionDraft, setSessionDraft, setSessionDraftLater } from "../lib/storage";
-import { useState, useRef, useEffect, useLayoutEffect, useCallback, useId, type ClipboardEvent, type ReactNode } from "react";
+import { lazy, Suspense, useState, useRef, useEffect, useLayoutEffect, useCallback, useId, type ClipboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { PaymentComposer } from "./PaymentComposer";
-import { ComposerIdentityPicker, useSharedIdentityCount } from "./identities/ComposerIdentities";
+import { useSharedIdentityCount } from "./identities/sharedIdentityCount";
+const ComposerIdentityPicker = lazy(() => import("./identities/ComposerIdentities").then(m => ({ default: m.ComposerIdentityPicker })));
 import { VoiceRecorderButton } from "./voice/VoiceRecorderButton";
 import { canRecordVoice } from "../lib/voiceRecorder";
 import { sanitizeFileName, type LinkPreview, type TypingKind, type VoiceMeta } from "@ghostly/core";
@@ -1275,9 +1276,11 @@ export function MessageInput({
         )}
 
         {showIdentities && identities && (
-          <ComposerIdentityPicker key={identities.open?.at} peerKey={identities.peerKey} contact={identities.contact} initial={identities.open?.id} anchorRef={plusRef}
-            onClose={() => setShowIdentities(false)}
-            onShared={() => { sharedIdentity.current = true; setShowIdentities(false); }} />
+          <Suspense fallback={null}>
+            <ComposerIdentityPicker key={identities.open?.at} peerKey={identities.peerKey} contact={identities.contact} initial={identities.open?.id} anchorRef={plusRef}
+              onClose={() => setShowIdentities(false)}
+              onShared={() => { sharedIdentity.current = true; setShowIdentities(false); }} />
+          </Suspense>
         )}
       </div>
 

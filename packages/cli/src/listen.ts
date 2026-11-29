@@ -350,6 +350,7 @@ export const EVENT_TYPES: readonly string[] = [
   "button.pressed",
   "call.connected", "call.ended", "call.incoming", "call.outgoing", "call.resumed", "call.stalled",
   "chat.announced", "chat.connection", "chat.created", "chat.held", "chat.joined", "chat.pairing", "chat.pinned", "chat.released", "chat.removed", "chat.renamed",
+  "companion.connected", "companion.disabled", "companion.disconnected", "companion.enabled", "companion.revoked", "companion.synced",
   "daemon.started",
   "events.gap",
   "file.done", "file.failed", "file.offered", "file.stage",
@@ -382,7 +383,7 @@ export function checkTypes(types: readonly string[], warn: (line: string) => voi
   }
 }
 
-/** The environment a hook runs in: this one's, less the backup passphrase (a hook, and what it runs, never needs it). */
+/** The environment a hook runs in: this one's, less `SECRET_ENV` (a hook, and what it runs, never needs them). */
 export function hookEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return childEnv(env);
 }

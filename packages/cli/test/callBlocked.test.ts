@@ -47,8 +47,8 @@ function daemon() {
 }
 
 /** The contact's call ringing in `chat`: an offer as the engine hands it on. */
-function ring(calls: CallManager, chat: string): void {
-  const offer = { t: "o", ts: Date.now(), u: "ufra", p: "p".repeat(22), f: "ab".repeat(32), s: "actpass", c: [], v: 0 };
+function ring(calls: CallManager, chat: string, ts = Date.now()): void {
+  const offer = { t: "o", ts, u: "ufra", p: "p".repeat(22), f: "ab".repeat(32), s: "actpass", c: [], v: 0 };
   calls.onSignal(chat, heardCallSignal(JSON.stringify(offer), Date.now()));
 }
 
@@ -65,6 +65,27 @@ describe("a contact blocked while its call rings here", () => {
     expect(calls.list()).toMatchObject([{ chat: "chat-bob", state: "ringing" }]);
     // No decline: as if this side were closed.
     expect(signals.filter(({ signal }) => signal && JSON.parse(signal).t === "h")).toEqual([]);
+    await calls.stopAll();
+  });
+});
+
+describe("a contact blocked while its quick redial is held back here", () => {
+  it("drops the held call: unblocked, it neither rings again nor refuses a call placed to them", async () => {
+    const { ctx, calls, signals } = daemon();
+    // Their call barely rang and was missed, then they called again at once: that one is held back (QUICK_REDIAL_MS)
+    // until its hang-up, which the block keeps from being heard.
+    const t = Date.now();
+    ring(calls, "chat-ana", t);
+    calls.onSignal("chat-ana", heardCallSignal(JSON.stringify({ t: "h", ts: t + 1 }), Date.now()));
+    ring(calls, "chat-ana", t + 2);
+    expect(calls.list()).toEqual([]);
+    await block(ctx, KEY, true);
+    await block(ctx, KEY, false);
+    const error = await calls.start("chat-ana", {}).then(() => null, (e: { code?: string; message?: string }) => e);
+    // The call is placed: here it stops at the missing media, not at a call that is long over.
+    expect({ code: error?.code, message: error?.message }).toEqual({ code: "unavailable", message: "no media in this test" });
+    expect(calls.list()).toEqual([]);
+    expect(signals.filter(({ signal }) => signal && JSON.parse(signal).t === "o")).toEqual([]);
     await calls.stopAll();
   });
 });

@@ -613,9 +613,17 @@ export class CallManager {
   /**
    * A contact blocked here (`setContactBlocked`): nothing of theirs is heard any more, their hang-up included, so a call
    * with them ends now, as the apps' Block contact ends it. One that only rings here stops with nothing sent, as if this
-   * side were closed; one that is on, or rings on their side, ends as a hang-up does.
+   * side were closed; one that is on, or rings on their side, ends as a hang-up does. Their call held back here
+   * (`QUICK_REDIAL_MS`) is dropped as well: its hang-up will not be heard, and once unblocked it would ring again, and
+   * refuse a call placed to them, as if they were still calling.
    */
   async endBlocked(): Promise<void> {
+    for (const chat of [...this.held.keys()]) {
+      if (!this.link(chat)?.blocked) continue;
+      this.held.delete(chat);
+      this.bursts.delete(chat);
+      this.missedAt.delete(chat);
+    }
     await Promise.all([...this.calls.values()].filter((call) => this.link(call.chat)?.blocked).map((call) =>
       this.end(call, "hangup", !(call.direction === "in" && call.state === "ringing"))));
   }

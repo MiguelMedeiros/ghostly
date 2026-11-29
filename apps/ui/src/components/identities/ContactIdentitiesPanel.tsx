@@ -24,6 +24,7 @@ import { IdentityActivity, type ChipLink } from "./IdentityActivity";
 import { contactGhostlyCard, GHOSTLY, idCardTone, machineLine, receivedIdCard, type IdCardContent } from "./idCard";
 import { ProviderMark } from "./ProviderMark";
 import { PublicProfileDetails } from "./PublicProfileDetails";
+import "./composer-identities.css";
 import "./contact-panel.css";
 import { deckArrows } from "../deck/arrows";
 import { ownDirection } from "../../lib/ownDirection";

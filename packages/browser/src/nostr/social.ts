@@ -1,6 +1,6 @@
 import { npubEncode, decode as nip19Decode } from "nostr-tools/nip19";
 import { hasVisible, stripHidden } from "@ghostly/core";
-import { byNewest, type NostrEvent } from "./relay";
+import { byNewest, type NostrEvent } from "./relays";
 
 /**
  * The Nostr social layer's data, parsed from signed events into bounded plain values: a profile (kind 0),

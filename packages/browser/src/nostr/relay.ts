@@ -1,4 +1,7 @@
 import { verifyEvent } from "nostr-tools/pure";
+import { byNewest, DEFAULT_NOSTR_RELAYS, MAX_NOSTR_RELAYS, normalizeNostrRelay, normalizeNostrRelays, type NostrEvent } from "./relays";
+
+export { byNewest, DEFAULT_NOSTR_RELAYS, MAX_NOSTR_RELAYS, normalizeNostrRelay, normalizeNostrRelays, type NostrEvent };
 
 /**
  * A bounded Nostr relay client (NIP-01) for the social layer: reads one filter from a few relays, or
@@ -8,8 +11,6 @@ import { verifyEvent } from "nostr-tools/pure";
  * reads (a kind-3 relay list, a NIP-65 record), so the set of servers that learn what was looked up stays
  * the set the person can see.
  */
-
-export interface NostrEvent { id: string; pubkey: string; created_at: number; kind: number; tags: string[][]; content: string; sig: string }
 
 export interface NostrFilter {
   kinds: number[];
@@ -50,33 +51,6 @@ export interface RelayPublishResult {
 }
 
 const HEX64 = /^[a-f0-9]{64}$/;
-const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
-
-/** The default relays, shown in the settings so the person sees who is asked. */
-export const DEFAULT_NOSTR_RELAYS: readonly string[] = ["wss://relay.damus.io", "wss://nos.lol"];
-export const MAX_NOSTR_RELAYS = 8;
-
-/**
- * A relay address the person typed: `wss://` only (`ws://` on loopback, for local tests), no
- * credentials, no fragment. Returns the canonical form, or throws a message the person can act on.
- */
-export function normalizeNostrRelay(input: string): string {
-  const value = input.trim();
-  if (!value || value.length > 256) throw new Error("Enter a relay address (wss://…)");
-  let url: URL;
-  try { url = new URL(value); } catch { throw new Error(`Not a relay address: ${value.slice(0, 40)}`); }
-  if (url.username || url.password || url.hash || url.search) throw new Error("A relay address has no credentials, query or fragment");
-  if (url.protocol !== "wss:" && !(url.protocol === "ws:" && LOOPBACK.has(url.hostname))) throw new Error("Use secure wss:// relays (ws:// is allowed only on loopback for local testing)");
-  return url.href.replace(/\/$/, "");
-}
-
-/** The person's relay list, validated and deduplicated; at least one, at most `MAX_NOSTR_RELAYS`. */
-export function normalizeNostrRelays(relays: readonly string[]): string[] {
-  const out = [...new Set(relays.map(normalizeNostrRelay))];
-  if (out.length === 0) throw new Error("Enter at least one relay address (wss://…)");
-  if (out.length > MAX_NOSTR_RELAYS) throw new Error(`At most ${MAX_NOSTR_RELAYS} relays`);
-  return out;
-}
 
 /**
  * Strict shape of an event off the wire, then its id and BIP-340 signature, checked here on a copy.
@@ -105,9 +79,6 @@ function sameEvent(event: NostrEvent, raw: Record<string, unknown>): boolean {
 }
 
 const subscriptionId = () => "ghostly-" + Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, "0")).join("");
-
-/** Newest first, ties broken by the lexicographically smaller id (NIP-01's rule for replaceable events). */
-export const byNewest = (a: NostrEvent, b: NostrEvent) => b.created_at - a.created_at || a.id.localeCompare(b.id);
 
 /** Reads everything matching `filter` from each relay, until EOSE, the event budget or the deadline. */
 export async function readRelays(relays: readonly string[], filter: NostrFilter, options: RelayReadOptions = {}): Promise<RelayReadResult> {

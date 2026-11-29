@@ -132,6 +132,7 @@ export const ENGINE_PARAMS: Readonly<Record<string, string>> = {
   lnurlResolve: "{ text, network? }",
   lnurlInvoice: "{ id, amount, comment?, network? }",
   checkPayment: "{ linkId, paymentId }",
+  loadWalletProviders: "",
   lightningSetSource: "{ providerId, values, network?, card? }",
   lightningClearSource: "{ network?, card? }?",
   lightningRetrySource: "{ network?, card? }?",
@@ -243,6 +244,12 @@ export const ENGINE_PARAMS: Readonly<Record<string, string>> = {
   deviceSecretOfferDismiss: "",
   deviceTurnCheck: "",
   deviceSetNoticeSeen: "{ wrong? }",
+  companionStatus: "{ showSecret? }",
+  pairCompanion: "CompanionPairParams",
+  revokeCompanion: "{ device, rotateSecret? }",
+  companionSetEnabled: "{ enabled }",
+  syncCompanionNow: "{ device?, scopes?, timeoutSeconds? }",
+  companionMarkRead: "{ scope, upToTimestamp, messageId? }",
   appList: "",
   appBuiltIns: "",
   appStoreList: "",
@@ -274,11 +281,15 @@ export const ENGINE_PARAMS: Readonly<Record<string, string>> = {
  */
 export const ENGINE_METHODS: readonly string[] = Object.keys(ENGINE_PARAMS);
 
-/** Reads the hosts use outside `EngineApi`: the whole state, and one chat's stored messages. */
-export const ENGINE_READS: readonly string[] = ["getState", "getMessages"];
+/** Reads the hosts use outside `EngineApi`: the whole state, one chat's stored messages, and bounded message search. */
+export const ENGINE_READS: readonly string[] = ["getState", "getMessages", "searchMessages"];
 
-/** What the two reads take, in `ENGINE_PARAMS`' words. */
-export const READ_PARAMS: Readonly<Record<string, string>> = { getState: "", getMessages: "{ linkId }" };
+/** What the reads take, in `ENGINE_PARAMS`' words. */
+export const READ_PARAMS: Readonly<Record<string, string>> = {
+  getState: "",
+  getMessages: "{ linkId }",
+  searchMessages: "{ query, linkId?, linkIds?, limit?, cursor?, maxScan? }",
+};
 
 /**
  * Keys whose kind is checked here too, for calls whose engine refuses any other: the CLI answers `bad_request` naming
@@ -286,6 +297,7 @@ export const READ_PARAMS: Readonly<Record<string, string>> = { getState: "", get
  */
 const PARAM_KINDS: Readonly<Record<string, Readonly<Record<string, "boolean" | "key">>>> = {
   setContactBlocked: { peerPubKeyZ32: "key", blocked: "boolean" },
+  companionSetEnabled: { enabled: "boolean" },
 };
 
 /**
@@ -318,6 +330,7 @@ export const DESTRUCTIVE_CALLS: ReadonlyMap<string, string> = new Map([
   ["forgetGroup", "deletes a group's history on this device"],
   ["switchGroup", "leaves the group held under this id and deletes its history on this device"],
   ["deviceRemove", "takes a device off this profile"],
+  ["revokeCompanion", "revokes a companion peer on this profile"],
 ]);
 
 /**
@@ -342,6 +355,8 @@ const SECRET_FIELDS: Readonly<Record<string, readonly string[]>> = {
   walletReceiveLightning: ["quote"],
   groupCallToken: ["token", "iceServers[].credential"],
   groupCallKey: ["key"],
+  companionStatus: ["deviceSetSecret", "pairingCode"],
+  pairCompanion: ["deviceSetSecret", "pairingCode"],
 };
 
 export function hideSecretFields(method: string, result: unknown, showSecret = false): unknown {

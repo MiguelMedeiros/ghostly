@@ -6,7 +6,8 @@ import { resetUnseenSats } from "../hooks/useUnseenSats";
 import { forgetPictures } from "../lib/pictureReads";
 import { forgetVoicePlayed } from "../lib/voicePlayback";
 import { forgetKeptEdits } from "../lib/keptEdits";
-import { fakeEngine, installFakeEngine } from "./fakeEngine";
+import { resetSessionHydration } from "../lib/sessionHydration";
+import { fakeEngine, installFakeEngine, registerDeferredTestPlatformHost } from "./fakeEngine";
 import type { Language } from "../lib/settings";
 import { loadLocale } from "../locales";
 import { loadIdentityProviders } from "@ghostly/browser/proofs/load";
@@ -26,6 +27,7 @@ vi.mock("@ghostly/browser/platform/sync", async (importOriginal) => ({
   startSessionSync: () => {},
 }));
 
+registerDeferredTestPlatformHost();
 beforeAll(installFakeEngine);
 
 // What a test file leaves ticking stops with it. The real sync (in the files that unmock it) reconciles every 5 s for
@@ -71,6 +73,7 @@ beforeEach(() => {
   forgetVoicePlayed();
   // And the edits left open in a chat's composer (lib/keptEdits.ts), kept for the app session.
   forgetKeptEdits();
+  resetSessionHydration();
   delete document.documentElement.dataset.reduceMotion;
   document.documentElement.removeAttribute("lang");
   document.documentElement.removeAttribute("dir");

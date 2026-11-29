@@ -9,7 +9,6 @@ const here = fileURLToPath(new URL(".", import.meta.url));
  * The Windows app is built on Windows, and a list keyed by `node:path` paths matched nothing there (ghostly#1864).
  */
 const viteId = (path: string) => path.replace(/\\/g, "/");
-const desktop = (path: string) => viteId(resolve(here, "../../apps/ui/src", path));
 const platform = (path: string) => viteId(resolve(here, "src/platform", path));
 const sdk = (path: string) => viteId(resolve(here, "../sdk/src", path));
 
@@ -37,20 +36,6 @@ export function bundledPluginModules(env = process.env.GHOSTLY_PLUGINS): string[
 }
 const BUNDLED = viteId(resolve(here, "src/plugins/bundled.ts"));
 const VIRTUAL_BUNDLED = "\0ghostly-bundled-plugins";
-
-/**
- * Browser clients build the Desktop UI (`/src`) unchanged. These are the only
- * Desktop modules that touch the platform, each swapped for a stand-in with
- * the same exports.
- */
-const PLATFORM_MODULES = new Map([
-  [desktop("lib/pkarr.ts"), platform("pkarr.ts")],
-  [desktop("lib/crypto.ts"), platform("crypto.ts")],
-  [desktop("lib/platform.ts"), platform("services.ts")],
-  [desktop("lib/updates.ts"), platform("updates.ts")],
-  [desktop("hooks/useChat.ts"), platform("useChat.ts")],
-  [desktop("hooks/useBackgroundPoller.ts"), platform("useBackgroundPoller.ts")],
-]);
 
 /**
  * Packages a browser build replaces. `noise-curve-ed` (HyperDHT's Noise curve, which dht-relay's client
@@ -124,11 +109,10 @@ export function ghostlyPlatformModules(): Plugin {
       if (!importer || viteId(importer).startsWith(platform(""))) return null;
       if (NOBLE_SECP256K1.test(source) && viteId(importer).includes(DESCRIPTORS)) return platform("nobleSecp256k1.ts");
       if (PINNED_CRYPTO.test(source) && viteId(importer).includes(NOSTR_TOOLS)) return this.resolve(source, FROM_ROOT, { ...options, skipSelf: true });
+      if (!bundledPluginModules().length) return null;
       const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
-      if (!resolved) return null;
-      const id = viteId(resolved.id);
-      if (id === BUNDLED && bundledPluginModules().length) return VIRTUAL_BUNDLED;
-      return PLATFORM_MODULES.get(id) ?? null;
+      if (resolved && viteId(resolved.id) === BUNDLED) return VIRTUAL_BUNDLED;
+      return null;
     },
     load(id) {
       if (id !== VIRTUAL_BUNDLED) return null;

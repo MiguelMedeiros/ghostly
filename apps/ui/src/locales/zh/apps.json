@@ -45,6 +45,7 @@
   },
   "card": {
     "ask": "向 {{name}} 要一个链接",
+    "blocked": "你已屏蔽 {{name}}。取消屏蔽后才能一起使用应用",
     "contactCannot": "{{name}} 的应用还不能运行小应用",
     "installed": "已安装",
     "join": "加入",
@@ -225,6 +226,7 @@
     "stoppedRemoved": "{{title}} 已停止：{{store}} 移除了此版本",
     "stoppedRevoked": "{{title}} 已停止：其发布者撤销了此版本",
     "stoppedUnresponsive": "{{title}} 已无响应，已将其关闭，以便你的聊天继续正常使用。请重新打开；如果反复出现，请告知其发布者。",
+    "stoppedUnresponsiveBlocked": "{{title}} 已无响应，已将其关闭，以便你的聊天继续正常使用。你已屏蔽 {{name}}，取消屏蔽后才能重新打开。",
     "with": "与 {{name}} 的 {{title}}",
     "withName": "与 {{name}}",
     "withSharing": "{{title}} · 正在与 {{name}} 共享文件"

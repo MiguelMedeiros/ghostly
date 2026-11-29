@@ -1,5 +1,5 @@
 import { contactTag, publicKeyLabel } from "../lib/publicKeyLabel";
-import React, { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import React, { Suspense, lazy, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { sameValue } from "../lib/sameValue";
 import { clockTime } from "../lib/time";
 import { useI18n } from "../contexts/I18nContext";
@@ -58,7 +58,7 @@ import { pictureLinkRead, pictureLinkUrl, type PictureRead } from "../lib/pictur
 import { SenderAvatar, type MessageAuthor } from "./chat/SenderAvatar";
 import { AdminMark } from "./chat/AdminMark";
 import { useMemberText } from "../contexts/MemberColorsContext";
-import { AppCardView } from "./apps/AppCardView";
+const AppCardView = lazy(() => import("./apps/AppCardView").then((m) => ({ default: m.AppCardView })));
 import { useAppsAvailable } from "../lib/apps/flag";
 import { useInstalledApp } from "../lib/apps/installed";
 import { SavedIcon } from "./saved/SavedIcon";
@@ -768,8 +768,8 @@ function MessageMenu({ onDelete, onDeleteForEveryone, group, peerPubKey, onDetai
         onClick={() => { setPointed(undefined); setOpen((v) => !v); }}
         // Faint but always reachable by touch; on a pointer it waits for the message to be hovered. The pseudo-element takes
         // its 22 px to the 24 px a finger needs without moving the row, and on a phone to a thumb's 44 px: away from the
-        // message, which is drawn over its own side.
-        className={`relative p-1 rounded-full before:absolute before:-inset-px max-md:before:-inset-y-3 ${align === "left" ? "max-md:before:-start-[22px]" : "max-md:before:-end-[22px]"} before:content-[''] transition-all cursor-pointer hover:text-text-primary md:group-hover:opacity-100 md:focus-visible:opacity-100 ${
+        // message, which is drawn over its own side. With the keyboard's focus it is whole at every width: faint, its ring was too.
+        className={`relative p-1 rounded-full before:absolute before:-inset-px max-md:before:-inset-y-3 ${align === "left" ? "max-md:before:-start-[22px]" : "max-md:before:-end-[22px]"} before:content-[''] transition-all cursor-pointer hover:text-text-primary md:group-hover:opacity-100 focus-visible:opacity-100 ${
           open || confirm ? "text-text-primary opacity-100" : "text-text-muted max-md:opacity-40 md:opacity-0"
         }`}
       >
@@ -1307,7 +1307,7 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
             {quote && <div className="px-2 pt-2"><ReplyQuote quote={quote} /></div>}
             {appCard
               // A contact with no name goes by what the chat calls them ("Contact · 1kwb54"); "Anonymous" is my own profile's word.
-              ? <AppCardView card={appCard} mine={isMe} contact={contactName || peerNick || t("common.unnamedContact", { key: contactTag(peerPubKey) })} linkId={linkId!} peerKey={peerPubKey} time={time} marks={marks} />
+              ? <Suspense fallback={null}><AppCardView card={appCard} mine={isMe} contact={contactName || peerNick || t("common.unnamedContact", { key: contactTag(peerPubKey) })} linkId={linkId!} peerKey={peerPubKey} time={time} marks={marks} /></Suspense>
               : <StatusCardView card={card as ShownCard} time={time} marks={marks} end={message.edit?.at ?? message.timestamp} />}
           </div>
           {refusal}

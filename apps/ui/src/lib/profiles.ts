@@ -3,6 +3,7 @@ import { knownDeviceGate } from "@ghostly/browser/devices/gate";
 import { fitText } from "./fitText";
 import { carryIncomingShare } from "./incomingShare";
 import type { ColorTheme } from "./settings";
+import { flushEngineUnreadCounts } from "./storage";
 
 /**
  * Local profiles (WISP 04): separate containers on one device, one active at a time. Each profile has its
@@ -507,7 +508,10 @@ export function switchProfile(id: string, options: { route?: string; avatar?: st
   if (id === activeProfileId()) return;
   switching = true;
   // A profile this device is on standby for keeps its place as it was: nothing is written into its copy (WISP 06).
-  if (knownDeviceGate()?.full !== false) rememberRoute(activeProfileId());
+  if (knownDeviceGate()?.full !== false) {
+    flushEngineUnreadCounts();
+    rememberRoute(activeProfileId());
+  }
   announceSwitch(id, { avatar: options.avatar });
   // A share waiting for a chat to be picked goes along: the profile opened shows it in its Share to… picker. Only that
   // page asks the web app's worker for it (`askForShare`): on any other route, a tapped notice's chat or a new

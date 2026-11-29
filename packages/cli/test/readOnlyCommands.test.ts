@@ -10,7 +10,7 @@ import { LOCAL_SETTINGS, offlineCall, readOnly } from "../src/main";
  * each, 3.3 s with a relay that takes 1.5 s).
  */
 const READS = [
-  "events", "status", "chat history", "chat list", "chat show", "message details", "group history", "group list", "group show",
+  "events", "status", "companion status", "chat history", "chat list", "chat show", "message details", "group history", "group list", "group show",
   "file list", "payment list", "wallet history", "wallet list", "identity contact", "identity list", "identity providers",
   "service list", "service peer", "call auto", "group auto", "chat accept", "call list", "app served", "x401 credential list", "saved list", "status show",
 ];
@@ -20,7 +20,7 @@ const READS = [
  * An app served or unserved too: served.json, read when the profile next starts.
  */
 const LOCAL_WRITES = [
-  "app serve", "app unserve", "chat remove", "chat rename", "identity cancel", "saved add", "saved remove", "service add", "status clear", "status set",
+  "app serve", "app unserve", "chat remove", "chat rename", "companion off", "companion on", "identity cancel", "saved add", "saved remove", "service add", "status clear", "status set",
   "x401 credential add", "x401 credential remove", "x401 key new", "lightning default", "lightning rename",
 ];
 /**
@@ -34,7 +34,7 @@ const LIVE_ONLY = ["group typing", "typing"];
  */
 const DAEMON_ONLY = ["app close", "app open", "app send", "call answer", "call flush", "call start", "service close", "service open"];
 const ONLINE = [
-  "profile picture",
+  "profile picture", "companion sync",
   "button press", "button update", "chat connect", "chat disconnect", "chat transport", "chat verify", "chat wait",
   "forward", "invite create", "invite join", "message delete", "message retry", "pin", "react", "routine send", "routine update", "task send",
   "task update", "usage send",

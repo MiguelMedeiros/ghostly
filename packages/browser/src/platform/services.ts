@@ -110,7 +110,10 @@ function noRoom(error: unknown): boolean {
  */
 async function copying<T>(copy: Promise<T>): Promise<T> {
   try { return await copy; } catch (error) {
-    throw new Error(noRoom(error) ? "Not enough space on this device to send it" : `Could not read the file: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+    throw Object.assign(
+      new Error(noRoom(error) ? "Not enough space on this device to send it" : `Could not read the file: ${error instanceof Error ? error.message : String(error)}`),
+      { cause: error },
+    );
   }
 }
 /**
@@ -248,6 +251,7 @@ function walletPlatform(network?: WalletNetwork, card?: string): WalletPlatform 
     receiveLightning: (amount, via) => engine.call("walletReceiveLightning", { amount, via, ...ln }),
     watchInvoice: (invoice) => engine.call("walletWatchInvoice", { invoice, ...on }),
     quoteInvoice: (invoice, via, amount) => engine.call("walletQuoteInvoice", { invoice, via, amount, ...ln }),
+    loadProviders: () => engine.call("loadWalletProviders"),
     lightningSetSource: (providerId, values) => engine.call("lightningSetSource", { providerId, values, ...ln }),
     lightningClearSource: () => engine.call("lightningClearSource", ln),
     lightningRetrySource: () => engine.call("lightningRetrySource", ln),
@@ -369,7 +373,7 @@ export const servicesPlatform: ServicesPlatform | null = {
 
   getPeer(peerPubKeyZ32) {
     const link = engine.linkByPeer(peerPubKeyZ32);
-    return link ? { id: link.id, deliveryMode: link.deliveryMode, textDelivery: link.textDelivery, canSendText: link.canSendText, dhtDelivery: link.dhtDelivery, hold: link.hold, capabilities: link.capabilities, sessionOffers: link.sessionOffers, callsUnavailable: link.callsUnavailable, paymentMethods: link.paymentMethods, paymentNetworks: link.paymentNetworks, pairing: link.pairing, transportWait: link.transportWait, dataLink: link.dataLink, online: link.peerOnline, services: link.peerServices } : null;
+    return link ? { id: link.id, deliveryMode: link.deliveryMode, textDelivery: link.textDelivery, canSendText: link.canSendText, dhtDelivery: link.dhtDelivery, hold: link.hold, capabilities: link.capabilities, sessionOffers: link.sessionOffers, callsUnavailable: link.callsUnavailable, ...(link.blocked && { blocked: true as const }), paymentMethods: link.paymentMethods, paymentNetworks: link.paymentNetworks, pairing: link.pairing, transportWait: link.transportWait, dataLink: link.dataLink, online: link.peerOnline, services: link.peerServices } : null;
   },
   async setChatPaymentMethods(peerPubKeyZ32, methods, networks) {
     const link = engine.linkByPeer(peerPubKeyZ32);

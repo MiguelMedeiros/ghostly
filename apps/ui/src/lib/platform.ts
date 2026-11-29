@@ -21,9 +21,8 @@ import type { MiniAppJson, MiniAppLinkedFile } from "@ghostly/core/miniApp";
 import type { ChatFile } from "./types";
 
 /**
- * What a platform has to provide for ephemeral services. Ghostly Browser
- * swaps this module for one backed by its peer; on Desktop it is not
- * implemented yet, and the UI that depends on it stays hidden.
+ * Ephemeral services, files, wallets and network settings exposed to the shared UI
+ * through `registerPlatformHost()` in `lib/platformHost.ts`.
  */
 export interface SharedService {
   id: string;
@@ -65,6 +64,8 @@ export interface PeerLinkState {
   sessionOffers?: { mine: string[]; peer: string[] | null };
   /** Paired chats: why a call cannot be placed right now, or null when it can. */
   callsUnavailable?: string | null;
+  /** 1:1 chats: its contact is blocked here (`setContactBlocked`); nothing it sends is taken, its apps' frames neither. */
+  blocked?: true;
   /** Ways of paying this device allows in this chat. */
   paymentMethods?: Record<PaymentMethodName, boolean>;
   /** For each way of paying, the networks this chat takes it on (its cards on the Accept side). */
@@ -402,6 +403,8 @@ export interface WalletPlatform {
   lightningAddressInvoice(id: string, amount: number, comment?: string): Promise<{ invoice: string; successAction?: { tag: "message" | "url"; message?: string; description?: string; url?: string }; note: string }>;
   /** "I paid it from another wallet": the contact's app looks at its wallet now. Only that wallet marks the request paid. */
   checkPayment(peerPubKeyZ32: string, paymentId: string): Promise<void>;
+  /** Loads built-in optional wallet provider descriptors when the Wallet page opens. */
+  loadProviders?(): Promise<void>;
   /** Makes a provider this mode's Lightning source, with the values typed in its form. */
   lightningSetSource(providerId: string, values: Record<string, string>): Promise<void>;
   /** Back to the Cashu mints. */
@@ -682,4 +685,4 @@ export interface ServicesPlatform {
   setNetwork(settings: Pick<NetworkSettings, "relays"> & { irohRelays?: string[] } & Partial<Pick<NetworkSettings, "turn" | "hyperdhtRelay" | "readRelays" | "pushRelay" | "relayOnly">>): Promise<void>;
 }
 
-export const servicesPlatform: ServicesPlatform | null = null;
+export { servicesPlatform } from "./platformHost";

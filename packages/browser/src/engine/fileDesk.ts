@@ -56,7 +56,7 @@ export interface FileDeskDeps {
    * A transfer of this chat's changed (its offer, its progress, any other step): the next state (after `delayMs`) builds
    * this chat's view again, not every chat's. Absent: `changed(delayMs)`.
    */
-  changedIn?(linkId: string, delayMs: number): void;
+  changedIn?(linkId: string, delayMs?: number): void;
   /**
    * The state to the app now, not after `changed`'s wait: for a transfer the app must have before its message. It builds
    * this chat's view again, not every chat's.
@@ -221,11 +221,21 @@ export class FileDesk {
     // Cut: what was confirmed last is kept now, before a restart can come, not up to 2 s of it lost.
     if (!open) for (const [id, { record }] of [...chat.unsaved]) this.save(chat, id, record);
     for (const record of chat.files.records()) this.show(linkId, chat, record, chat.files.transferred(record.direction, record.id));
-    this.deps.changed();
+    if (this.deps.changedIn) this.deps.changedIn(linkId);
+    else this.deps.changed();
   }
 
   handle(linkId: string, frame: Record<string, unknown>): Promise<void> {
     const chat = this.chat(linkId);
+    // The contact's room comes after the session opened: the chat's view (`peerFileRoom`) is built again with it.
+    if (frame.t === "pf-room") {
+      const before = chat.files.peerRoom;
+      return chat.files.handle(frame).then(() => {
+        if (chat.files.peerRoom === before) return;
+        if (this.deps.changedIn) this.deps.changedIn(linkId);
+        else this.deps.changed();
+      });
+    }
     // A file said on the floor and deleted on the sender's side before it went live: its bubble says so here.
     if (frame.t === "pf-abort" && typeof frame.id === "string" && chat.announced.has(frame.id) && !chat.files.get("in", frame.id)) {
       this.withdrawn(chat, frame.id, "Cancelled by the sender");

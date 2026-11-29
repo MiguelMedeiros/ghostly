@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { DHT_EDIT_FITS, DHT_PACKET_BUDGET, DHT_TEXT_FITS, MESSAGE_PACED } from "@ghostly/core";
 import { engine } from "@ghostly/browser/platform/engine";
-import { NotSent } from "@ghostly/browser/engine/outbox";
+import { NotSent } from "@ghostly/browser/engine/notSent";
 import { useI18n, type Translate } from "../contexts/I18nContext";
 import { useOnline } from "../hooks/useOnline";
 import { rawError } from "./errorText";

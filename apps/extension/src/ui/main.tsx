@@ -1,10 +1,12 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { setBrowserHost } from "@ghostly/browser/host";
+import { browserPlatformHost } from "@ghostly/browser/platform/adapter";
 import { startSessionSync } from "@ghostly/browser/platform/sync";
 import { setDatabaseName } from "@ghostly/browser/shared/idb";
 import { openDeviceGate } from "@ghostly/browser/devices/gate";
 import { Root } from "../../../ui/src/Root";
+import { registerPlatformHost } from "../../../ui/src/lib/platformHost";
 import { setStorageProfile } from "../../../ui/src/lib/storage";
 import { extensionHost } from "../host";
 import { loadSettings } from "../../../ui/src/lib/settings";
@@ -31,6 +33,7 @@ finishBeforeSwitching(() => clearInProgress() ?? restoreInProgress());
 followEngineRestart(() => location.reload());
 
 setBrowserHost(extensionHost);
+registerPlatformHost(browserPlatformHost);
 // The language on <html> before anything is painted (the I18nProvider keeps it in step from then on).
 applyDocumentLanguage(loadSettings().language);
 

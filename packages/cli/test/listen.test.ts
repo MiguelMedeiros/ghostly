@@ -72,7 +72,7 @@ describe("--type", () => {
     emitted.add("chat.pinned").add("group.pinned");
     expect([...emitted].filter((type) => !EVENT_TYPES.includes(type))).toEqual([]);
     expect(EVENT_TYPES.filter((type) => !emitted.has(type))).toEqual([]);
-    expect(EVENT_FAMILIES).toEqual(["agent", "app", "button", "call", "chat", "daemon", "events", "file", "group", "identity", "message", "payment", "typing"]);
+    expect(EVENT_FAMILIES).toEqual(["agent", "app", "button", "call", "chat", "companion", "daemon", "events", "file", "group", "identity", "message", "payment", "typing"]);
   });
 
   it("a first word that is no family is a usage error naming them; a type no event has is said on stderr", () => {
@@ -90,7 +90,7 @@ describe("--type", () => {
       expect(error, type).toBeInstanceOf(CliError);
       expect((error as CliError).code).toBe("usage");
     }
-    expect(() => check("bogus")).toThrow("--type takes a type, or a family (agent, app, button, call, chat, daemon, events, file, group, identity, message, payment, typing)");
+    expect(() => check("bogus")).toThrow("--type takes a type, or a family (agent, app, button, call, chat, companion, daemon, events, file, group, identity, message, payment, typing)");
     // A typo inside a family, or a dotted family name written with no trailing dot: kept, and said.
     check("message.recieved", "group.typing");
     expect(warned).toEqual([
@@ -219,8 +219,14 @@ describe("hooks", () => {
     expect((JSON.parse(lines[1]) as { untrusted: { text: string } }).untrusted.text).toBe(text);
   });
 
-  it("run without the backup passphrase or the webhook's URL in their environment", () => {
-    const env = hookEnv({ PATH: "/bin", GHOSTLY_BACKUP_PASSPHRASE: "correct horse", GHOSTLY_WEBHOOK: "http://127.0.0.1:1/hook?token=s3cret", GHOSTLY_PROFILE: "bot" });
+  it("run without the backup or profile passphrase or the webhook's URL in their environment", () => {
+    const env = hookEnv({
+      PATH: "/bin",
+      GHOSTLY_BACKUP_PASSPHRASE: "correct horse",
+      GHOSTLY_PROFILE_PASSPHRASE: "solar meadow",
+      GHOSTLY_WEBHOOK: "http://127.0.0.1:1/hook?token=s3cret",
+      GHOSTLY_PROFILE: "bot",
+    });
     expect(env).toEqual({ PATH: "/bin", GHOSTLY_PROFILE: "bot" });
   });
 

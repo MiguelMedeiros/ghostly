@@ -226,7 +226,7 @@ export function GroupCallButton({ group, loadLivekit }: { group: GroupView; load
   useCallOnLockScreen(on ? {
     id: groupId, name: group.name || t("group.chat.unnamed"), named: true, photo: group.picture, group: true,
     state: call.status === "connected" ? "connected" : "connecting", startedAt: connectedAt, muted: !call.local.mic,
-    toggleMute: () => void call.toggleMic(), end: leave,
+    mutedByAdmin: !!call.local.byAdmin?.mic, toggleMute: () => void call.toggleMic(), end: leave,
   } : null);
 
   // The room closed (the node dropped you) or would not take you: the window goes, and a failed join says why. Taken

@@ -40,10 +40,7 @@
     "continued": "你已邀请联系人加入新聊天。",
     "hint": "此聊天使用 Ghostly 0.4 的代码创建。文字和通话仍可双向使用；新聊天还支持文件、付款和暂存消息。",
     "label": "兼容聊天 · 旧版 Ghostly",
-    "open": "打开新聊天",
-    "overLimit": "无法发布消息：超出 DHT 负载上限。",
-    "sendFailed": "消息发送失败。请检查网络连接。",
-    "tooLarge": "对 DHT 来说太长（{{bytes}}/{{max}} 字节）。请缩短或发送链接。"
+    "open": "打开新聊天"
   },
   "connecting": "连接中",
   "createdHere": "此聊天由你创建",

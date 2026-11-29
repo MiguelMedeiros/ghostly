@@ -45,6 +45,7 @@
   },
   "card": {
     "ask": "Peça a {{name}} um link para ele",
+    "blocked": "Você bloqueou {{name}}. Desbloqueie para usar apps juntos",
     "contactCannot": "O app de {{name}} ainda não roda apps",
     "installed": "Instalado",
     "join": "Entrar",
@@ -225,6 +226,7 @@
     "stoppedRemoved": "{{title}} foi parado: {{store}} removeu esta versão",
     "stoppedRevoked": "{{title}} foi parado: o publicador revogou esta versão",
     "stoppedUnresponsive": "{{title}} parou de responder e foi fechado, para suas conversas continuarem funcionando. Abra de novo ou, se continuar acontecendo, avise o publicador.",
+    "stoppedUnresponsiveBlocked": "{{title}} parou de responder e foi fechado, para suas conversas continuarem funcionando. Você bloqueou {{name}}: desbloqueie para abrir de novo.",
     "with": "{{title}} com {{name}}",
     "withName": "com {{name}}",
     "withSharing": "{{title}} · compartilhando um arquivo com {{name}}"

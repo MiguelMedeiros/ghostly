@@ -1,6 +1,7 @@
 import type { RatchetBox } from "./ratchet";
 import { DhtDelivery, DHT_PACKET_BUDGET, DHT_TEXT_TOO_LONG, type DeliveryMode, type DhtDeliveryState, type DhtDeliveryView , type DhtPacketFacts } from "./dhtDelivery";
 import type { DhtFileAnnouncement, DhtFileOffer } from "./dhtFiles";
+import { MESSAGE_PACED } from "./sendRefusals";
 import { PairedFiles } from "./pairedFiles";
 import { TransportSwitch, allowedTransports, type SwitchPlan } from "./transportSwitch";
 import { proofHash, type ProofAdapter, type ProofScope } from "./peerProofs";
@@ -362,8 +363,7 @@ export const MAX_PAIRED_MESSAGE_FRAME = 56 * 1024;
  * resends with backoff), so a catch-up only slows.
  */
 export const MESSAGE_RECEIVE_LIMITS = { burst: 200, burstWindowMs: 10_000, hourly: 1_800, hourWindowMs: 3_600_000 } as const;
-/** What `sendMessage` says of a text the contact's windows have no room for yet: it did not go (`MessagePace`). */
-export const MESSAGE_PACED = "Your contact takes a limited number of texts at a time. It goes by itself once they can take more.";
+export { MESSAGE_PACED } from "./sendRefusals";
 /** How long a text sent with no receipt yet counts as taken past its send: one in flight is taken when it lands. */
 const PACE_UNANSWERED_MS = 60_000;
 

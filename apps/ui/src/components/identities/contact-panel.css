@@ -1,7 +1,7 @@
-/* A chat's identities beside the chat (ContactIdentitiesPanel.tsx). The chat page is the `chat-pane` container: from
-   900px wide (1173px with an app beside the chat) the panel docks at its end and the chat column narrows; narrower, it
-   lies over the chat with a backdrop; on a phone it is a sheet from the bottom, the screen's whole width. */
-.chat-pane{container:chat-pane / inline-size;position:relative;display:flex;min-width:0}
+/* A chat's identities beside the chat (ContactIdentitiesPanel.tsx). The chat page's `chat-pane` container lives in
+   index.css (so it is always present before this lazy panel loads): from 900px wide (1173px with an app beside the
+   chat) the panel docks at its end and the chat column narrows; narrower, it lies over the chat with a backdrop; on
+   a phone it is a sheet from the bottom, the screen's whole width. */
 .contact-panel{position:relative;z-index:30;display:flex;flex-direction:column;flex:none;width:360px;height:100%;min-height:0;
  background:var(--theme-panel-header);border-inline-start:1px solid var(--theme-border);color:var(--theme-text-primary)}
 .contact-panel-backdrop{display:none}

@@ -271,6 +271,7 @@ reactions, typing). An `events.gap` still comes through as it is: turns may have
 | Identities | `identity providers\|list\|add\|complete\|cancel\|remove` (`add --stdin` takes a signer's fields as `name=value` lines, a NIP-46 `bunker://` link out of `ps` and the shell's history), `identity share\|withdraw\|recheck <chat> <id>`, `identity contact <chat>` |
 | Shared services | `service add <name> http://127.0.0.1:<port>`, `service share <service> <chat>`, `service peer\|open\|close` |
 | Voice calls | `call start <chat>`, `call answer`, `call auto on [--from <chat>]`, `call hangup\|list\|flush`, `call pipe`: the audio as raw PCM on a Unix socket per call, for a program of yours |
+| Companion sync | `companion status [--show-secret]`, `companion on [--role companion\|client] [--device <key>[:<name>]]… [--revoke <device>]… [--secret-file <file\|->]`, `companion off`, `companion sync [<device>] [--scope <scope>]… [--timeout s]` ([WISP 07](wisps/07-companion-sync.md)) |
 
 A chat is named by its id, its contact's key, the label you gave it, or (only when no label matches) a unique prefix
 of its id or the name the contact gave itself; a group by its id, its name, or a unique
@@ -286,6 +287,11 @@ key), which every answer and event carries. What the CLI does when names meet:
 - `group:<ref>` is a group in every command, never a chat: a chat-only command answers it as a group (exit 3,
   `not_found`). `chat rename` and `invite create --label` refuse a name starting with `group:` (exit 1, `bad_request`);
   a chat named so before is named by its id (or its contact's key) and renamed with `ghostly chat rename <id> <name>`.
+- A name with nothing that shows once cleaned as it is stored (spaces only, a zero-width space, only invisible or
+  direction-changing characters) is refused before the profile opens, as a usage error (exit 2) that names the
+  argument or option: the `<name>` of `group create`, `group rename` and `service add`, and `--label` of `invite
+  create|join` and the `<name>` of `chat rename`, where a blank one (spaces, or `""`) stays no label: the name the
+  contact gave itself shows. The socket's methods refuse the same names as `bad_request`.
 - A label you gave a chat wins over an id prefix: a contact can choose how a chat's id begins (yours is made from
   their invite code). A prefix that fits one chat and the name a contact gave another is refused.
 - A whole chat's id (16 characters, as `chat` prints it) is that chat or a label you gave, never a contact's own name
@@ -487,6 +493,32 @@ A daemon stays online, so in a private group past 16 members it offers to be a h
 members connect to it and it passes the group's messages on ([WISP 902 · Group Mesh § Hubs](wisps/902-group-mesh.md#hubs)).
 `GHOSTLY_HUB=0` keeps a daemon a plain member (on a laptop that sleeps, say). The admin decides over both with
 `ghostly group hub <group> <member> --pin | --exclude | --auto`.
+
+## Companion peer (24/7 end-to-end sync)
+
+A `ghostly` daemon on a home computer, Raspberry Pi or private server can run as an enrolled 24/7 companion peer for
+sibling devices under `companion-sync/1` ([WISP 07](wisps/07-companion-sync.md)), with no central server:
+
+```bash
+ghostly daemon --detach
+ghostly companion on --show-secret                            # initializes companion.json (0600) and prints deviceKey + deviceSetSecret
+printf '%s\n' "$SECRET" | ghostly --profile laptop companion on --role client --secret-file - --device "$COMPANION_KEY:Home Pi"
+ghostly companion on --device "$LAPTOP_KEY:Laptop"            # enrolls the sibling device key
+ghostly companion status                                      # cursors, buffered delta count, connected devices
+ghostly companion sync                                        # exchanges pending deltas and cursors (or inspects pending counts offline)
+ghostly listen --type companion.                              # companion.enabled, companion.connected, companion.synced, companion.revoked…
+```
+
+- **State on disk.** Stored in `<profile>/companion.json` (`0600`). `deviceSetSecret` prints as `<hidden>` unless
+  `--show-secret` is passed, and `--secret-file <file|->` reads an existing 32-byte secret from a file or stdin so it
+  stays out of `ps` and shell history.
+- **Scopes and safety boundaries.** Companion sync replicates `chat:<id>`, `group:<id>`, `contacts` and safe non-secret
+  `settings` over forward-secret XChaCha20-Poly1305 `CompanionChannel` sessions pinned to enrolled Ed25519 device keys.
+  Wallet keys, ecash proofs, payment state, Mainnet spends and raw secret material never enter the delta log and are
+  refused (`walletMainnetForbidden`, `secretMaterialForbidden`).
+- **Revocation.** `ghostly companion on --revoke <device>` immediately revokes a removed device (`deviceRevoked`),
+  closing any open channel so it can neither pull deltas nor inject frames. `ghostly companion off` closes active
+  channels while keeping buffered deltas and cursors on disk.
 
 ## Not there yet
 

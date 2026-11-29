@@ -4,6 +4,147 @@
 
 <!-- Notes for the next release. A new entry goes in docs/changelog/unreleased/ (one file per change, see docs/changelog/unreleased/README.md), not here: tools/scripts/bump-version.mjs adds those files below at release and turns this heading into the version. Editing a line already here is fine. -->
 
+## 1.15.0
+
+Ghostly 1.15 adds end-to-end companion sync with an always-on CLI peer, moves Desktop and CLI message history to native SQLite with fast full-text search, opens long chats without reading their whole history into memory, cuts the web app's first load by over 300 KB, and adds live Pkarr relay push subscriptions and batch reads.
+
+### For users
+
+**Devices**
+
+- Pair a 24/7 CLI companion peer from Profile, Companion sync to catch up missed chats, group messages, edits, deletions, reactions, pins, contacts and read marks end to end when reconnecting without an Active/Standby switch pause, with instant companion revocation and strict refusal of wallet keys, ecash proofs and Mainnet spends.
+
+**CLI**
+
+- Add `ghostly companion` (`companion status`, `companion on`, `companion off`, `companion sync`) and `companion.*` stream events (`companion-sync/1`, WISP 07): run a headless CLI daemon as a 24/7 end-to-end companion peer storing encrypted-ready chat, group, contact and non-secret setting deltas in `<profile>/companion.json` (`0600`), syncing bounded cursor batches with enrolled sibling devices over mutually authenticated forward-secret `CompanionChannel` links while strictly refusing all Mainnet wallet keys, proofs, spends and raw secret material.
+
+**Chat**
+
+- Desktop stores each profile's chat and group messages in a native SQLite database with trigram FTS5 search (`messages/<space>/messages.sqlite`), migrating existing WebView IndexedDB message histories automatically on first launch and keeping full backup, restore, handoff, and wipe support.
+
+### Fixed
+
+**Apps**
+
+- Blocking a contact, here or on another device, now stops an app open with them, as it ends a call, a Desktop app window too while their chat is not open: before, the app still said Connected and waited for them for good, since nothing of a blocked contact reaches their app. In their chat, + → Apps and their app cards say that you blocked them and to unblock them to use apps together, with Open, Join and Run anyway off (and under an app of theirs that had stopped responding no Open again, its line saying to unblock them to open it again), and an app opened in their chat from the Apps page does not start there.
+- A chat's + → Apps now reads out, as it opens, the line under its title saying why apps can't be used together right now (that you blocked the contact, that you both need to be online, or that their app can't run apps yet). Before, a screen reader heard only "Apps with <name>", and with a blocked contact then found every Open off with no reason given.
+
+**Calls**
+
+- Sharing your screen with its sound in a 1:1 call no longer goes wrong when something else happens while it starts: a microphone picked at that moment now reaches your contact with the screen's sound, turning the camera on keeps the camera instead of a frozen picture, and the browser's Stop sharing button ends the share.
+- Locked during a group call whose admin muted your microphone, the lock screen's Mute button now says "Muted by the admin" and is off, as in the call's window: before, it offered an Unmute that did nothing.
+
+**Groups**
+
+- A bot or app that posts questions with answer-once buttons (a daily poll each member of a group answers once) no longer keeps every answer it was given in memory for as long as it runs: what it keeps of a question goes when the question is deleted or edited, when its chat is deleted or its group is left, and past the 500 questions answered most recently. Someone who already answered an older question still cannot answer it twice.
+- A group's connection to a member, or a join session, that the app closes builds again only its own group's view, not every group's and community's.
+- An app that relays a quiet community for others sends far less while nothing is said: it no longer answers each member's check-in every half minute with its own when that member has nothing it lacks, only every five minutes. With 48 members idle for an hour, it sent 6.7 MB instead of 32 MB.
+- Saving a community's group record after a restart no longer duplicates message frames already held on message rows inside `community.store`.
+- Finding a group's connections to its members no longer goes through every chat and every other group's connection: a community message passed on, typing in a group, a hub picked and each group's view built again read only that group's, so a busy group in an app with thousands of chats stays as light as in one with a few.
+- In a private group, a message edited before its full copy reached you keeps the edit's mentions. The full copy put the original's back: an "@" the edit took out still marked the group in the list, also after the app started again, and a mention the edit added was marked over the wrong words.
+- Resuming or asking again for a partially downloaded group file now checks free space against the bytes still to come, instead of refusing it when the full file size exceeds the remaining space.
+- A knock on a group's or community's link, the answer to it (let in, no room yet), a hub letting someone in and an invitation now build again only that group's view, not every group's and community's.
+- When many groups change at once (messages arriving in several groups together, or their connections coming back after the network does), the app reads your chats once for their members' connections and wake-up tokens, not twice for each group: 5.3 ms to 3.9 ms per update with 32 groups and 2,000 chats.
+- On the web, in the extension and in the desktop app, the signature of each message a community brings is checked with the browser's built-in Ed25519 instead of the app's portable one, where the browser has it and it passes a check at start: in Chromium a catch-up of 256 messages takes about 27 ms of the page's time instead of 170 ms. What a check accepts is unchanged.
+
+**Chat**
+
+- Reacting in a chat no longer reads the chat's whole history for your last reaction number the first time in each run of the app or the CLI: the chat keeps that number now. A one-shot `ghostly react` in a chat of 100,000 messages took 1.2 to 1.5 s and 364 MB, and a running app or daemon kept about 200 MB more after its first reaction there. A chat from an older version is read once, then keeps it. Groups still read their history once per run.
+- The question before sending ecash says the amount only when the token's unit is a plain word (sat, msat, usd, eur). For a unit with spaces, digits, a line break or another control character, or one longer than 12 letters, it asks "Send this ecash to …?" without the amount; the token is still caught.
+- Long chats and groups open, search and update without reading their whole message history into memory. Startup reads only a bounded recent window and indexed records for files, payments, edits and message frames, and runtime lookups by payment, file, wire id, reply target and search use secondary indexes instead of scanning every older message.
+- Forwarding an empty (0-byte) file kept in file storage now writes its empty copy to storage instead of leaving a record whose bytes are missing when saved or digested.
+- Wallet refreshes, profile status updates, settings edits, and single-chat or single-group updates no longer rebuild every other chat and community view in the background.
+- In browsers that fall back to IndexedDB for file storage, received or staged empty (0-byte) files now stay present and saveable instead of showing as no longer available.
+- When a chat closes or its connection drops while a text still waits for your contact's receipt, the app reads only the texts still waiting, not the chat's whole history. In a CLI chat of 100,000 messages, a one-shot `ghostly send` took 2.1-2.6 s to finish and now takes about 0.7 s.
+- On the web, in the extension and in the desktop app, 1:1 chats no longer mirror their last 200 engine messages into `localStorage` on every message, edit, reaction and delivery update, and previously mirrored engine messages are cleared once the peer loads the chat's history from its database while call lines and pre-engine messages remain intact. This stops synchronous JSON serialization stalls on busy chats and frees megabytes of `localStorage` quota so chat history can no longer fill page storage.
+
+**CLI**
+
+- `ghostly group create <name...>`, `group rename <group> <name...>` and `service add <name>` given a name with nothing that shows (spaces only, a zero-width space, only invisible or direction-changing characters), and `invite create --label`, `invite join --label` and `chat rename <chat> <name...>` given one with nothing that shows that is not blank, now refuse it before the profile opens as a usage error (exit 2) naming the argument or option: `<name> needs a character that shows`, `--label needs a character that shows (an empty one gives back the contact's own)`. Before, a one-shot made and opened the profile and went online first (0.4 to 1.3 s), then the engine refused it as `bad_request` (exit 1) in words that named no argument (`A group's name needs a character that shows`). The rule is the engine's own (a name as it is stored, cleaned). `""` is still the missing `<name>` (exit 2); a blank `--label` or `chat rename` name is still no label (the chat shows the name the contact gave itself), exit 0. The socket's `group.create`, `group.rename`, `service.add`, `invite.create`, `invite.join` and `chat.rename` answer as before (`bad_request`).
+- `ghostly engine setContactBlocked` on a contact whose call came right after a missed one that barely rang (held back, with no ring) now drops that held call too. Before, its hang-up was no longer heard after the block, so for up to a minute after an unblock `ghostly call start` to that contact refused with `busy`, "The contact is calling: their call rings here", and a call long over rang (`call.incoming`), answered at once with `call auto on`.
+- Strip `GHOSTLY_PROFILE_PASSPHRASE` from child process environments (`listen --exec` hooks, `ffmpeg`, translation helpers, `ps`, and `xattr`) and clear it from `listen` and one-shot CLI processes once the profile store is opened.
+- Refuse to open a CLI profile whose `db/messages.sqlite` store is missing or empty once its messages have moved there, instead of creating a new empty message store and opening every chat with no history.
+- Installing the CLI from npm no longer fetches `keet-identity-key`, `bip39-mnemonic` and `sodium-hmac` (920 KB unpacked, 3 of 279 packages): nothing in the CLI has loaded them since Keet proofs are checked without the Keet SDK. A test now fails when the CLI's package.json installs a package its bundle never loads.
+- A mistyped option before the chat, group or file of a command that takes a fixed number of them (`ghostly chat history --limt 5 alice`, `group show --sho-secret team`, `file list --bogus-opt alice`) is now refused as that option, as it is after the chat: `Unknown option --limt for ghostly chat history (did you mean --limit? ghostly help chat history)`. Before, the word was taken as the chat and the line answered `Too many arguments: <usage>`, which did not name the typo. Same `usage` code and exit 2; only the `message` changes. A chat, group or file id that starts with a dash, with no word too many, is still taken as the id, and a mistyped option alone (`chat show --bogus-opt`) is still looked up and not found (exit 3).
+
+**Devices**
+
+- On a phone with a large text size, a device name of one long word now wraps inside the device dialogs instead of running past their edge, cut, with the dialog scrolling sideways (Add a device's "<device> added", and Lost or stolen's "Remove <device>").
+- "My other device is lost or broken" on a device waiting for its devices' new secret no longer ends with two devices both in use when the device that removed one comes back during the half minute the new set settles: the waiting device now takes that device's new secret and stays one of its devices, instead of holding it back, refusing it and starting a device set of its own.
+- Removing a device now opens the wallets that stayed at home there on this device straight away, as the Remove dialog says: they no longer show "Connecting…" and refuse payments until the app is opened again.
+- Renaming a device now renames it at once on the wallets that stay at home there: they no longer keep saying "Use it on" the old name until the app is opened again.
+
+**Extension**
+
+- The extension's chat page opens with about 89 KB less to load (gzip; 316 KB of script): since 1.14.0 a message's "waits" mark brought the whole chat protocol into the page, which only the extension's background engine runs.
+
+**Files**
+
+- In a 1:1 chat, the free space your contact's device says it has for files now reaches the chat as soon as it comes, so "Not enough space on your contact's device" shows before you send a file too big for it: before, the chat kept what it knew when the connection opened (nothing yet) until something else in it changed.
+
+**Identities**
+
+- On a phone, a name in chats with no space in it (64 characters fit since 1.14) now breaks inside the Identities page's Ghostly row, as a name with spaces wraps at them. Before, it ran past the row's card to the screen's edge and was cut there, with no ellipsis.
+- In a chat, sharing an identity says again which kinds of identity the contact's app cannot verify as soon as it connects, not only once something else in that chat changes.
+
+**Web**
+
+- On a phone or a narrow window, a message's ⋮ now shows whole while it has the keyboard's focus: it stayed faint, as it is for touch, and its focus ring with it, about 2.6:1 against the chat, too faint to see where the focus was.
+- The web app downloads and parses about 142 KB less on first load (43 KB gzip): the Mini-Apps store and bundle runtime, sandboxed iframe runner and linked-files broker, and chat Mini-App panels, picker, and card views now load on demand instead of in the initial bundle.
+
+**Everywhere**
+
+- A button that is off but still takes the keyboard focus, such as a chat's call buttons while the contact is not connected, now shows its focus ring whole while it has the focus: before, the fade that marks it off faded the ring too, about 2:1 against the header in every colour theme, too faint to see where the focus was.
+- The web app downloads and parses about 172 KB less on first load (50 KB gzip): optional Lightning and Bitcoin wallet provider descriptors, secondary identity and public profile readers, the Nostr social layer, and chat identity and LNURL pay panels now load on demand instead of in the initial bundle.
+
+**Wallets**
+
+- With several devices on one profile, a storage error while reading which wallets stay at home on another device no longer opens those wallets on this device too. The wallets wait until the read works, which is tried again within seconds, and then only the ones at home here open.
+
+### For developers
+
+**CI**
+
+- The changelog check says what is wrong with a refused line of an entry: two spaces or a tab after `-`, a `*` or `+` item, one space of indent where an item's text needs two, a no-break space (named, since the quoted line cannot show it) or an empty `-` item. It used to tell the author to start the line with `- ` or indent it, which they had done.
+
+**CLI**
+
+- Add a native `node:sqlite` and trigram FTS5 message and index store (`messageStoreSqlite`) implementing the `StoragePort` message contract for CLI profiles, with cursor pagination, secondary indexes, bounded summary reads, a non-destructive legacy store migration helper, and an optional sealed mode that encrypts row payloads and summary labels with AES-256-GCM and blinds string lookup columns with HMAC-SHA256 while keeping numeric timestamps, delivery flags, and summary counts unencrypted for indexed reads.
+- Wire the native `node:sqlite` and trigram FTS5 `SqliteStoragePort` (`db/messages.sqlite`) into the CLI runtime, migrating existing `snapshot.bin`, `rows.db`, and `journal.bin` message histories automatically on first open and stopping `STORES.messages` mirroring in `fake-indexeddb`, while keeping full message backup and restore fidelity and falling back cleanly when `node:sqlite` is unavailable.
+
+**Groups**
+
+- WISP 903 and `@ghostly/core` specify and verify admin-signed epoch checkpoints (`createCommunityCheckpoint`, `verifyCommunityCheckpoint`, `verifyCommunityChainFromCheckpoint`, `verifyCommunityChainFromCheckpointPaced` and `CommunitySession` compaction), lifting the 2,048-commit lifetime ceiling on `group-community/1` chains while keeping verification bounded to the genesis delegation chain and uncompacted tail commits.
+
+**Devices**
+
+- Draft WISP 07 (`docs/wisps/07-companion-sync.md`) and add the pure `companion-sync/1` protocol and delta convergence engine in `@ghostly/core` (`packages/core/src/companionSync.ts`): mutually authenticated forward-secret XChaCha20-Poly1305 channels pinned to enrolled device keys, per-scope monotonic delta logs (`chat:<linkId>`, `group:<groupId>`, `contacts`, `settings`) with compact sequence cursors and bounded catch-up batches, deterministic `(scope, itemId, revision)` convergence, instant device revocation (`deviceRevoked`), and strict refusal of Mainnet wallet keys, proofs and spends.
+
+**Everywhere**
+
+- Split `GhostlyNode` into cohesive domain managers (`StateSnapshot`, `IdentityOps`, `DeviceOps`, `WalletOps`, `GroupOps`, `TransportOps`, `FileOps`, `ChatOps` and `AppOps`) behind a thin composition root while keeping full RPC and prototype compatibility, and convert remaining non-global `emitState()` call sites (wake-push target updates, HyperDHT relay changes, hold storage updates and limited-mode restore checks) to scoped state invalidations.
+- Retire Vite bundle-time UI module swapping in `packages/browser/vite-plugin.ts` in favour of explicit `UiPlatformAdapter` registration via `registerPlatformHost()` in `apps/ui/src/lib/platformHost.ts`.
+- Define the engine `StoragePort` persistence interface (`@ghostly/browser/engine/storagePort`) and upgrade the peer IndexedDB schema to version 18 with sparse message indexes for payment ids (`byLinkPayment`), wire ids (`byLinkWire`) and resolved replies (`byLinkReplyTo`), plus indexed point lookups, bounded summary reads and cursor-paginated text search on `idbStoragePort`.
+
+**Desktop**
+
+- Enforce non-`main` WebView post-message IPC byte limits through a Desktop plugin (`ipc_limit`) and drop the vendored `tauri` copy under `apps/desktop/vendor/tauri/` so Desktop builds directly against crates.io `tauri`.
+
+**Relays**
+
+- Bound per-request upstream worker concurrency in `infra/services/pkarr-relay` Batch GET and Batch PUT, coalesce concurrent cold-miss upstream GETs for the same key, and report partial Batch GET upstream errors in `errors` instead of `null` (handled by `@ghostly/core` `parseBatchResponse` so transient overload fails over instead of marking records missing).
+- `RelayTransport` coalesces concurrent reads for the same Pkarr relay and budget lane into a CORS-simple `POST <relay>/batch` (up to 64 keys per request, counting as one HTTP round-trip against the relay budget) while keeping per-key Ed25519 verification and timestamp freshness checks. Unconfirmed relays that reject `POST /batch` (`4xx` other than `429`, `501`, non-JSON 2xx responses, or status-less CORS/network failures on the probe) are cached as single-GET only for an hour and fall back to `GET /<key>` with no circuit-breaker or budget penalty.
+- Add a self-hostable Pkarr relay proxy service (`infra/services/pkarr-relay`) with single-key pass-through, Batch GET/PUT endpoints, WebSocket and SSE push subscriptions, Ed25519 signature verification, upstream circuit breaker, and per-IP rate and subscription limits.
+- Harden `infra/services/pkarr-relay` against one-shot fresh-key rollback floods (per-IP new-key budget and Segmented LRU protecting established keys without locking out honest new keys), `subscribe`/`unsubscribe` outbound snapshot churn (paced per-IP outbound byte budget, per-connection snapshot cooldown, and subscribe-only WebSocket op limit), and upstream refresh starvation past 64 subscribed keys (bounded per-IP fair round-robin worker pool with a dedicated per-IP refresh budget).
+- Add `If-Match` to `infra/services/pkarr-relay` CORS allowed headers, enforce `If-Match` compare-and-swap preconditions (`412`) in standalone mode, forward `If-Match` and propagate `412`/`428` responses cleanly in proxy mode without tripping upstream circuit breakers, and answer standalone `NetworkOnly` single and batch reads from the local store so device-set turn reads and chained proxies see held records.
+- Validate Ed25519 curve points in `infra/services/pkarr-relay` key checks (with cheap z32 spelling and key-count caps checked before curve math, plus a per-IP `keyChecksPerMinutePerIp` budget), avoid counting upstream `4xx` request refusals (other than `408`/`429`) against the shared upstream circuit breaker, add per-address fairness at the global push connection cap, and close unsubscribed WebSocket connections after `unsubscribedIdleMs`.
+- Add `RelayPushSubscriber` in `@ghostly/core` to multiplex watched z-base-32 Pkarr keys over persistent `GET <relay>/subscribe` WebSocket streams with automatic SSE fallback, per-packet Ed25519 and monotonic `seq` verification, and 1-hour negative capability caching on standard relays.
+- Prevent `infra/services/pkarr-relay` proxy reads (`GET`, Batch GET, and background refresh) from serving stale upstream packets older than the accepted `highWater` mark after `cacheTtlMs` expires: continue trying remaining upstreams for a fresh copy, fall back to the retained accepted payload while still in cache, or refuse with a transient upstream error instead of rolling back.
+- Wire `RelayPushSubscriber` into `RelayTransport` (`RelayPool`) and CLI `RelaysAndDht` via `subscribeKey(key, onRecord)` and automatic `LinkSession` peer subscriptions so verified Pkarr updates arrive in milliseconds over live WebSocket/SSE streams, update the pool's packet cache and monotonic sequence watermarks immediately, coalesce periodic HTTP polls per push-covered relay to a 60-second safety-net cadence (`PUSH_SAFETY_POLL_MS`) while keeping normal poll pace on non-push relays, drop a relay's push freshness marks when its stream disconnects so reconnecting to a restarted proxy relay reads fresh upstream records immediately, resync SSE snapshots when a key is unwatched and watched again, pause `/subscribe` reconnect probes while a relay's circuit breaker is open without dropping live push streams or clearing HTTP breaker failures on pushed frames, and learn per-relay `maxBatchKeys` caps on `POST /batch` size refusals without failing reads. Keys watched while a `subscribe` awaits its answer go in the next frame together, and past 10 frames a minute one a second (`PUSH_SUBSCRIBE_BURST`, `PUSH_SUBSCRIBE_GAP_MS`), under pkarr-relay's 120 subscribes a minute per connection: a daemon starting 200 chats has every contact pushed in about a second, not 68 of them refused and polled for 77 s.
+- Bound per-connection inbound push stream throughput in `RelayPushSubscriber` (`PUSH_MAX_INBOUND_BURST_BYTES`, `PUSH_MAX_INBOUND_BYTES_PER_SEC`), close immediately on oversized WebSocket messages (`> PUSH_MAX_FRAME_BYTES`), and fall back to SSE for the capability TTL after two WebSocket budget trips (`PUSH_WS_BUDGET_TRIPS_BEFORE_SSE`).
+- Keep exponential reconnect backoff on Pkarr push streams (`RelayPushSubscriber`) until a WebSocket or SSE connection stays open for `PUSH_HEALTHY_SESSION_MS` (30s), preventing rapid half-second redial loops when a relay or proxy drops connections shortly after handshake.
+- Bound per-connection invalid packet counts and signature verification rates in `RelayPushSubscriber` (`MAX_INVALID_FRAMES_PER_CONN`, `PUSH_VERIFY_BURST_PER_CONN`, `PUSH_VERIFY_RATE_PER_SEC`), closing misbehaving WebSocket or SSE push streams and applying exponential reconnect backoff while preserving full 256-key initial snapshot bursts.
+
 ## 1.14.0
 
 ### For users

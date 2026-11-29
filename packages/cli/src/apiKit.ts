@@ -6,6 +6,7 @@ import type { EngineState, GroupView, LinkView, Settings, StoredMessage } from "
 import { CliError, shownValue } from "./errors";
 import { shellWord } from "./shellWord";
 import type { CallManager } from "./calls/manager";
+import type { CompanionManager } from "./companion";
 import type { EventHub } from "./events";
 import type { GroupAutoJoin } from "./groupAuto";
 import type { Runtime } from "./runtime/engine";
@@ -21,6 +22,8 @@ export interface ApiContext {
   calls: CallManager;
   /** Group invitations accepted by themselves (`group auto`). */
   groupAuto: GroupAutoJoin;
+  /** 24/7 E2E companion peer sync (`companion-sync/1`, WISP 07). */
+  companion: CompanionManager;
   /** How the host runs: a daemon stays; a one-shot leaves when its command is done. */
   mode: "daemon" | "one-shot";
   version: string;
