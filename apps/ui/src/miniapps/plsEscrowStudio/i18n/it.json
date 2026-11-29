@@ -161,6 +161,7 @@
     "stepMerkle": "2. Radice Merkle TapBranch di Huffman",
     "stepDigest": "3. Impronta Canonica UnsignedContract (hashFromJSON)",
     "stepLockbox": "4. Indirizzo Cassaforte Taproot Witness v1",
-    "stepEvidence": "5. Impronta del Pacchetto Prove di Controversia"
+    "stepEvidence": "5. Impronta del Pacchetto Prove di Controversia",
+    "fileSizeError": "File {{name}} rifiutato. I file di prova devono essere compresi tra 1 byte e 100 MiB."
   }
 }

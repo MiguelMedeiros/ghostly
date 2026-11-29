@@ -161,6 +161,7 @@
     "stepMerkle": "2. Tapscript Huffman Merkle Root (TapBranch)",
     "stepDigest": "3. Canonical UnsignedContract Digest (hashFromJSON)",
     "stepLockbox": "4. Witness v1 Taproot Lockbox Address",
-    "stepEvidence": "5. Dispute Evidence Bundle Digest"
+    "stepEvidence": "5. Dispute Evidence Bundle Digest",
+    "fileSizeError": "Rejected {{name}}. Evidence files must be between 1 byte and 100 MiB."
   }
 }

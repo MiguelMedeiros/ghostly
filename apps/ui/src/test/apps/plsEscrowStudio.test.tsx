@@ -13,6 +13,8 @@ import { BUILT_IN_STUDIO_MINIAPPS, PLS_ESCROW_STUDIO_ID, studioLauncherCopy } fr
 import { PlsEscrowStudio } from "../../miniapps/plsEscrowStudio/PlsEscrowStudio";
 import {
   WISP208_GOLDEN_VECTOR,
+  buildStudioDisputePreview,
+  buildStudioEvidenceFromBytes,
   demoTestSecretKey,
   escrowXonlyPubkeyFromSecret,
   extractPlsMarketBlocksFromText,
@@ -24,6 +26,8 @@ import {
   signPlsMarketListing,
   validateStudioPayoutInput,
   verifyEscrowRoleBind,
+  verifyStudioDisputeSig,
+  verifyStudioPayoutBind,
   type PlsMarketSourcedEntry,
 } from "../../miniapps/plsEscrowStudio/codec";
 import { STUDIO_LOCALES, studioTranslatorFor } from "../../miniapps/plsEscrowStudio/i18n";
@@ -56,6 +60,15 @@ describe("PLS Escrow Studio lazy registration & i18n invariants", () => {
     );
     expect(registrySource).not.toMatch(/from\s+["']@ghostly\/core/);
     expect(registrySource).toContain('import("./plsEscrowStudio/PlsEscrowStudio")');
+
+    // Chat.tsx lazy-loads ChatAppsDialog so studioRegistry.ts stays out of first-load JS
+    const chatSource = readFileSync(
+      join(fileURLToPath(import.meta.url), "../../../pages/Chat.tsx"),
+      "utf8",
+    );
+    expect(chatSource).toMatch(/lazy\(\(\)\s*=>\s*import\(["']\.\.\/components\/apps\/ChatAppsDialog["']\)/);
+    expect(chatSource).not.toMatch(/^import\s+.*ChatAppsDialog/m);
+    expect(chatSource).not.toContain("studioRegistry");
   });
 
   it("wires complete, placeholder-aligned, dash-clean translations across all 8 UI locales", () => {
@@ -218,8 +231,21 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
   });
 
   it("verifies BIP-340 pls-market/1 listings, selects an arbitrator into Builder, and closes listings cleanly", async () => {
-    const sent = vi.fn(() => ({ error: null }));
+    const sent = vi.fn((_params: { linkId: string; text: string }) => ({ error: null }));
     fakeEngine.on("sendMessage", sent);
+    const myPeerKey = toZ32(new Uint8Array(32).fill(31));
+    const anaPeerKey = toZ32(new Uint8Array(32).fill(32));
+    fakeEngine.setState({
+      links: [
+        {
+          id: "link-1",
+          peerPubKey: anaPeerKey,
+          participationKey: myPeerKey,
+          peerParticipationKey: anaPeerKey,
+          dataLink: "ready",
+        } as never,
+      ],
+    });
     const customSk = demoTestSecretKey("unit-test-arb");
     const customSigned = signPlsMarketListing(customSk, {
       id: "pls-unit-arb-99",
@@ -229,6 +255,7 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
       summary: "Fast deterministic Cargo & Tapscript review",
       description: "Testnet only.",
       priceSats: 2_200,
+      ghostlyPeer: anaPeerKey,
       createdAt: 1_770_000_000,
     });
     fakeEngine.on("messagePage", () => ({
@@ -240,7 +267,7 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     await user.click(await screen.findByTestId("chat-studio-pls-escrow-open"));
     await user.click(await screen.findByTestId("pls-tab-market"));
 
-    // Discovers the signed listing from chat messages alongside seeded Signet sample listings
+    // Discovers the sender-bound signed listing from chat messages and keeps its BIP-340 Verified badge
     const pickBtn = await screen.findByTestId("pls-select-arbitrator-pls-unit-arb-99");
     expect(screen.getAllByTestId("pls-market-verified-badge").length).toBeGreaterThanOrEqual(4);
 
@@ -249,12 +276,30 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     expect(await screen.findByTestId("pls-input-arbitrator-key")).toHaveValue(customSigned.authorXonly);
     expect(screen.getByTestId("pls-input-arbitrator-fee")).toHaveValue(2200);
 
-    // Send formatted pls-escrow block directly to the active 1:1 chat
+    // Send formatted pls-escrow block directly to the active 1:1 chat and verify buyerPeer == myPeerKey
     await user.click(screen.getByTestId("pls-send-escrow-chat"));
     await waitFor(() => expect(sent).toHaveBeenCalledTimes(1));
+    const sentBlock = sent.mock.calls[0]![0].text;
+    const sentParsed = parsePlsEscrowBlock(sentBlock);
+    expect(sentParsed.ok).toBe(true);
+    if (sentParsed.ok) {
+      expect(sentParsed.propose?.roles.buyer.peer).toBe(myPeerKey);
+      expect(sentParsed.propose?.roles.seller.peer).toBe("open:seller");
+      expect(sentParsed.propose?.roles.arbitrator.peer).toBe("open:arbitrator");
+    }
+
+    // Secret-key input in Market composer is masked password with autocomplete off & CSPRNG-seeded
+    await user.click(screen.getByTestId("pls-tab-market"));
+    const skInput = screen.getByTestId("pls-pub-secret") as HTMLInputElement;
+    expect(skInput.type).toBe("password");
+    expect(skInput.getAttribute("autocomplete")).toBe("off");
+    expect(skInput.value).toMatch(/^[0-9a-f]{64}$/);
+    const initialSkVal = skInput.value;
+    await user.click(screen.getByTestId("pls-pub-gen-key"));
+    expect(skInput.value).toMatch(/^[0-9a-f]{64}$/);
+    expect(skInput.value).not.toBe(initialSkVal);
 
     // Sign and then close a listing in the Market composer
-    await user.click(screen.getByTestId("pls-tab-market"));
     await user.click(screen.getByTestId("pls-pub-sign"));
     expect(await screen.findByTestId("pls-select-arbitrator-pls-arb-signet-custom")).toBeInTheDocument();
 
@@ -285,6 +330,22 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     const file = new File([fileBytes], "patch.diff", { type: "text/plain" });
     fireEvent.change(screen.getByTestId("pls-evidence-file-input"), { target: { files: [file] } });
     await waitFor(() => expect(screen.getAllByTestId("pls-evidence-item")).toHaveLength(2));
+
+    // Rejects 0-byte and >100 MiB files BEFORE calling arrayBuffer()
+    expect(() => buildStudioEvidenceFromBytes("empty.bin", new Uint8Array(0), 0)).toThrow();
+    const emptyFile = new File([], "empty.txt", { type: "text/plain" });
+    const emptyBufSpy = vi.spyOn(emptyFile, "arrayBuffer");
+    fireEvent.change(screen.getByTestId("pls-evidence-file-input"), { target: { files: [emptyFile] } });
+    expect(await screen.findByTestId("pls-evidence-file-error")).toBeInTheDocument();
+    expect(emptyBufSpy).not.toHaveBeenCalled();
+
+    const hugeFile = new File(["x"], "huge.bin", { type: "application/octet-stream" });
+    Object.defineProperty(hugeFile, "size", { value: 105 * 1024 * 1024 });
+    const hugeBufSpy = vi.spyOn(hugeFile, "arrayBuffer");
+    fireEvent.change(screen.getByTestId("pls-evidence-file-input"), { target: { files: [hugeFile] } });
+    expect(await screen.findByTestId("pls-evidence-file-error")).toBeInTheDocument();
+    expect(hugeBufSpy).not.toHaveBeenCalled();
+    expect(screen.getAllByTestId("pls-evidence-item")).toHaveLength(2);
     expect(fetchSpy).not.toHaveBeenCalled();
 
     unmount();
@@ -326,9 +387,10 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     expect(extracted.valid).toEqual([]);
   });
 
-  it("enforces roleBindSig, proposer slot isolation, and PlsMarketSourcedEntry senderPeer binding", () => {
+  it("enforces roleBindSig, payoutBindSig, open slots, contract JSON digest integrity, signed dispute frames, and PlsMarketSourcedEntry senderPeer binding", () => {
     const buyerSk = demoTestSecretKey("studio-default-buyer");
     const buyerXonly = escrowXonlyPubkeyFromSecret(buyerSk);
+    const buyerPayout = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx";
     const { block, envelope } = formatPlsEscrowBlock({
       buyerXonly,
       sellerXonly: WISP208_GOLDEN_VECTOR.sellerXonly,
@@ -339,12 +401,16 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
       collateralType: "taproot-v0",
       network: "signet",
       title: "Hardened Propose Check",
+      buyerPayoutAddress: buyerPayout,
       sellerPayoutAddress: "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx",
       proposerSecretKey: buyerSk,
     });
     expect(envelope.propose).toBeDefined();
     const p = envelope.propose!;
     expect(p.roles.buyer.roleBindSig).toMatch(/^[0-9a-f]{128}$/);
+    expect(p.roles.buyer.payoutBindSig).toMatch(/^[0-9a-f]{128}$/);
+    expect(p.roles.seller.peer).toBe("open:seller");
+    expect(p.roles.arbitrator.peer).toBe("open:arbitrator");
     expect(
       verifyEscrowRoleBind({
         xonly: buyerXonly,
@@ -355,12 +421,50 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
         termsHash: p.termsHash,
       }),
     ).toBe(true);
+    expect(
+      verifyStudioPayoutBind({
+        xonly: buyerXonly,
+        payoutBindSig: p.roles.buyer.payoutBindSig!,
+        contractId: p.id,
+        role: "buyer",
+        payoutAddress: buyerPayout,
+        termsHash: p.termsHash,
+      }),
+    ).toBe(true);
     // Proposer slot isolation: seller and arbitrator slots on propose carry neither xonly nor payoutAddress
     expect(p.roles.seller.xonly).toBeUndefined();
     expect(p.roles.seller.payoutAddress).toBeUndefined();
     expect(p.roles.arbitrator.xonly).toBeUndefined();
     expect(p.roles.arbitrator.payoutAddress).toBeUndefined();
     expect(parsePlsEscrowBlock(block).ok).toBe(true);
+
+    // Tampering embedded contract.document.fileHash while keeping spec.termsHash & unsignedContractDigest intact is rejected
+    const tamperedDoc = structuredClone(envelope);
+    tamperedDoc.contract.document.fileHash = "f".repeat(64);
+    expect(parsePlsEscrowBlock(JSON.stringify(tamperedDoc))).toMatchObject({
+      ok: false,
+      code: "invalid_terms_hash",
+    });
+
+    // Unknown collateralType is rejected with invalid_collateral_type, never coerced to taproot-v0
+    const badColType = structuredClone(envelope) as unknown as { spec: { collateralType: string } };
+    badColType.spec.collateralType = "taproot-unknown-v9";
+    expect(parsePlsEscrowBlock(JSON.stringify(badColType))).toMatchObject({
+      ok: false,
+      code: "invalid_collateral_type",
+    });
+
+    // Mismatched buyerPayoutAddress between spec and propose or missing payoutBindSig is rejected
+    const mismatchedPayout = structuredClone(envelope);
+    mismatchedPayout.spec.buyerPayoutAddress = undefined;
+    expect(parsePlsEscrowBlock(JSON.stringify(mismatchedPayout)).ok).toBe(false);
+
+    const missingPayoutSig = structuredClone(envelope);
+    delete missingPayoutSig.propose!.roles.buyer.payoutBindSig;
+    expect(parsePlsEscrowBlock(JSON.stringify(missingPayoutSig))).toMatchObject({
+      ok: false,
+      code: "invalid_signature",
+    });
 
     // Injecting seller.payoutAddress or MAX_SAFE_INTEGER future timestamp onto propose is rejected
     const tamperedEnvelope = structuredClone(envelope);
@@ -371,7 +475,33 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     futureTsEnvelope.propose!.ts = Number.MAX_SAFE_INTEGER;
     expect(parsePlsEscrowBlock(JSON.stringify(futureTsEnvelope)).ok).toBe(false);
 
-    // PlsMarketSourcedEntry senderPeer binding
+    // Dispute preview carries `by` and valid BIP-340 `sig`
+    const evItem = buildStudioEvidenceFromBytes("log.txt", new TextEncoder().encode("build ok"), 0);
+    const dispute = buildStudioDisputePreview({
+      contractId: p.id,
+      openedBy: "buyer",
+      reason: "Checksum mismatch",
+      evidence: [evItem],
+      signerSecretKey: buyerSk,
+    });
+    expect(dispute.ok).toBe(true);
+    if (dispute.ok) {
+      expect(dispute.frame.by).toBe("buyer");
+      expect(dispute.frame.sig).toMatch(/^[0-9a-f]{128}$/);
+      expect(
+        verifyStudioDisputeSig({
+          xonly: buyerXonly,
+          sig: dispute.frame.sig!,
+          id: dispute.frame.id,
+          ts: dispute.frame.ts,
+          openedBy: dispute.frame.openedBy,
+          reason: dispute.frame.reason,
+          evidence: dispute.frame.evidence,
+        }),
+      ).toBe(true);
+    }
+
+    // PlsMarketSourcedEntry senderPeer binding & unauthenticated paste rejection
     const realPeer = toZ32(new Uint8Array(32).fill(11));
     const otherPeer = toZ32(new Uint8Array(32).fill(22));
     const peerBound = signPlsMarketListing(demoTestSecretKey("sourced-arb"), {
@@ -385,9 +515,12 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
       ghostlyPeer: realPeer,
       createdAt: 1_760_000_600,
     });
-    const spoofedEntry: PlsMarketSourcedEntry = { senderPeer: otherPeer, content: formatPlsMarketBlock(peerBound) };
-    const authenticEntry: PlsMarketSourcedEntry = { senderPeer: realPeer, content: formatPlsMarketBlock(peerBound) };
-    expect(reducePlsMarketListings([spoofedEntry])).toEqual([]);
-    expect(reducePlsMarketListings([authenticEntry]).map((x) => x.id)).toEqual(["pls-sourced-arb-1"]);
+    const peerBoundBlock = formatPlsMarketBlock(peerBound);
+    expect(extractPlsMarketBlocksFromText(peerBoundBlock).valid).toEqual([]);
+    expect(extractPlsMarketBlocksFromText(peerBoundBlock).errors[0]?.code).toBe("invalid_signature");
+    const spoofedEntry: PlsMarketSourcedEntry = { senderPeer: otherPeer, content: peerBoundBlock };
+    const authenticEntry: PlsMarketSourcedEntry = { senderPeer: realPeer, content: peerBoundBlock };
+    expect(reducePlsMarketListings([spoofedEntry], { requireSenderPeer: true })).toEqual([]);
+    expect(reducePlsMarketListings([authenticEntry], { requireSenderPeer: true }).map((x) => x.id)).toEqual(["pls-sourced-arb-1"]);
   });
 });

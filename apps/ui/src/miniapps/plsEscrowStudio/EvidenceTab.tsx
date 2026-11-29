@@ -3,8 +3,10 @@ import { formatFileSize } from "../../lib/format";
 import { Button, Notice, Segmented, input } from "../../components/wallet/ui";
 import {
   ESCROW_LIMITS,
+  MAX_EVIDENCE_FILE_BYTES,
   buildStudioDisputePreview,
   buildStudioEvidenceFromBytes,
+  resolveStudioDemoSecretKeyForRole,
   sha256HexUtf8,
   studioUtf8Encode,
   type EscrowEvidenceWire,
@@ -23,6 +25,7 @@ export function EvidenceTab({
 }) {
   const idPrefix = useId();
   const [items, setItems] = useState<EscrowEvidenceWire[]>([]);
+  const [fileError, setFileError] = useState<string | null>(null);
   const [statementText, setStatementText] = useState("");
   const [statementName, setStatementName] = useState("delivery-statement.txt");
   const [expectedHash, setExpectedHash] = useState("");
@@ -36,6 +39,14 @@ export function EvidenceTab({
     const fileList = e.target.files;
     if (!fileList || fileList.length === 0) return;
     const files = Array.from(fileList);
+    for (const f of files) {
+      if (f.size <= 0 || f.size > MAX_EVIDENCE_FILE_BYTES) {
+        setFileError(s("evidence.fileSizeError", { name: f.name || "file" }));
+        e.target.value = "";
+        return;
+      }
+    }
+    setFileError(null);
     const built: EscrowEvidenceWire[] = [];
     for (let i = 0; i < files.length; i++) {
       const f = files[i]!;
@@ -67,14 +78,25 @@ export function EvidenceTab({
   const disputePreview = useMemo(() => {
     const buyerSplit = buyerSplitInput.trim() ? Number(buyerSplitInput.trim()) : undefined;
     const sellerSplit = sellerSplitInput.trim() ? Number(sellerSplitInput.trim()) : undefined;
-    return buildStudioDisputePreview({
-      contractId: outcome.ok ? (outcome.envelope.propose?.id ?? `esc_${outcome.envelope.unsignedContractDigest.slice(0, 16)}`) : "esc_studio00000001",
-      openedBy,
-      reason,
-      evidence: items,
-      ...(buyerSplit !== undefined && Number.isSafeInteger(buyerSplit) && buyerSplit > 0 ? { buyerSplitSats: buyerSplit } : {}),
-      ...(sellerSplit !== undefined && Number.isSafeInteger(sellerSplit) && sellerSplit > 0 ? { sellerSplitSats: sellerSplit } : {}),
-    });
+    const roleXonly = outcome.ok
+      ? openedBy === "buyer"
+        ? outcome.derived.buyerXonly
+        : outcome.derived.sellerXonly
+      : "";
+    const matchedSk = roleXonly ? resolveStudioDemoSecretKeyForRole(openedBy, roleXonly) : undefined;
+    try {
+      return buildStudioDisputePreview({
+        contractId: outcome.ok ? (outcome.envelope.propose?.id ?? `esc_${outcome.envelope.unsignedContractDigest.slice(0, 16)}`) : "esc_studio00000001",
+        openedBy,
+        reason,
+        evidence: items,
+        ...(matchedSk ? { signerSecretKey: matchedSk } : {}),
+        ...(buyerSplit !== undefined && Number.isSafeInteger(buyerSplit) && buyerSplit > 0 ? { buyerSplitSats: buyerSplit } : {}),
+        ...(sellerSplit !== undefined && Number.isSafeInteger(sellerSplit) && sellerSplit > 0 ? { sellerSplitSats: sellerSplit } : {}),
+      });
+    } finally {
+      matchedSk?.fill(0);
+    }
   }, [outcome, openedBy, reason, items, buyerSplitInput, sellerSplitInput]);
 
   return (
@@ -100,6 +122,11 @@ export function EvidenceTab({
             onChange={(e) => void handleFilesSelected(e)}
             className="block w-full min-w-0 text-xs text-text-secondary file:me-3 file:min-h-9 file:rounded-lg file:border file:border-border file:bg-surface-alt file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-text-primary hover:file:bg-surface-hover file:cursor-pointer"
           />
+          {fileError && (
+            <Notice tone="error" testId="pls-evidence-file-error">
+              <span className="[overflow-wrap:anywhere]">{fileError}</span>
+            </Notice>
+          )}
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">

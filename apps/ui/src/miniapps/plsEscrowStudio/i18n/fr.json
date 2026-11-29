@@ -51,12 +51,12 @@
     "arbitratorAddressLabel": "Adresse de l'Arbitre (tb1... facultatif)",
     "arbitratorFeeLabel": "Frais de l'Arbitre (sats de test, facultatif)",
     "addressPlaceholder": "tb1p... ou tb1q... (Signet / Testnet uniquement)",
-    "mainnetBlockedAlert": "Mainnet désactivé (mainnet_disabled)\u00a0: {{field}} utilise une adresse Bitcoin Mainnet. Utilisez une adresse tb1... Signet, Mutinynet ou Testnet4.",
-    "validationErrorAlert": "Validation du contrat ({{code}})\u00a0: {{reason}}",
+    "mainnetBlockedAlert": "Mainnet désactivé (mainnet_disabled) : {{field}} utilise une adresse Bitcoin Mainnet. Utilisez une adresse tb1... Signet, Mutinynet ou Testnet4.",
+    "validationErrorAlert": "Validation du contrat ({{code}}) : {{reason}}",
     "readyHeading": "Coffre Taproot 2-sur-3 Dérivé",
     "lockboxAddressLabel": "Adresse Taproot Déterministe (bech32m)",
     "contractDigestLabel": "Empreinte Canonique UnsignedContract (hashFromJSON)",
-    "totalCollateralLabel": "Garantie Totale Verrouillée\u00a0: {{sats}} sats de test",
+    "totalCollateralLabel": "Garantie Totale Verrouillée : {{sats}} sats de test",
     "copyEscrowBlock": "Copier le Bloc pls-escrow",
     "copyContractJson": "Copier le JSON pls-agent",
     "sendEscrowToChat": "Envoyer la Proposition",
@@ -85,10 +85,10 @@
     "verifyPlaceholder": "Collez ```pls-escrow ... ``` ou le JSON du contrat ici",
     "loadCurrentBlock": "Charger le Bloc du Créateur",
     "verifyButton": "Vérifier l'Adresse du Coffre",
-    "verifyOkTitle": "Vérifié\u00a0: L'Adresse Taproot Recalculée Correspond",
+    "verifyOkTitle": "Vérifié : L'Adresse Taproot Recalculée Correspond",
     "verifyOkBody": "La dérivation indépendante a confirmé {{address}} sur {{network}} (empreinte {{digest}}).",
-    "verifyFailTitle": "Échec de Vérification d'Adresse ({{code}})\u00a0: Ne Déposez Pas",
-    "verifyFailClaimed": "Annoncée\u00a0: {{claimed}} · Recalculée\u00a0: {{recomputed}}"
+    "verifyFailTitle": "Échec de Vérification d'Adresse ({{code}}) : Ne Déposez Pas",
+    "verifyFailClaimed": "Annoncée : {{claimed}} · Recalculée : {{recomputed}}"
   },
   "market": {
     "heading": "Annuaire Vérifié d'Arbitres et d'Offres (pls-market/1)",
@@ -105,7 +105,7 @@
     "type_arbitrator": "Arbitre",
     "type_offer": "Offre",
     "type_request": "Demande",
-    "feeLabel": "Frais\u00a0: {{sats}} sats de test",
+    "feeLabel": "Frais : {{sats}} sats de test",
     "freeLabel": "Négociable / 0 sat",
     "authorKeyLabel": "Clé x-only de l'auteur",
     "selectArbitrator": "Choisir cet Arbitre",
@@ -116,7 +116,7 @@
     "importPlaceholder": "```pls-market\n{\"kind\":\"pls-market/1\", ...}\n```",
     "importButton": "Vérifier et Ajouter à l'Annuaire",
     "importSuccess": "{{count}} annonce(s) signée(s) pls-market/1 vérifiée(s).",
-    "importError": "Bloc rejeté ({{code}})\u00a0: {{reason}}",
+    "importError": "Bloc rejeté ({{code}}) : {{reason}}",
     "publishHeading": "Publier ou Fermer une Annonce Signée",
     "publishIdLabel": "Identifiant d'Annonce (pls-...)",
     "publishTypeLabel": "Type d'Annonce",
@@ -161,6 +161,7 @@
     "stepMerkle": "2. Racine Merkle TapBranch de Huffman",
     "stepDigest": "3. Empreinte Canonique UnsignedContract (hashFromJSON)",
     "stepLockbox": "4. Adresse du Coffre Taproot Witness v1",
-    "stepEvidence": "5. Empreinte du Dossier de Preuves de Litige"
+    "stepEvidence": "5. Empreinte du Dossier de Preuves de Litige",
+    "fileSizeError": "Fichier {{name}} refusé. Les pièces de preuve doivent faire entre 1 octet et 100 Mio."
   }
 }

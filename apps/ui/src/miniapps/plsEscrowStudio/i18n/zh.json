@@ -161,6 +161,7 @@
     "stepMerkle": "2. Tapscript Huffman 默克尔根 (TapBranch)",
     "stepDigest": "3. 规范 UnsignedContract 摘要 (hashFromJSON)",
     "stepLockbox": "4. Witness v1 Taproot 锁箱地址",
-    "stepEvidence": "5. 争议证据包汇总摘要"
+    "stepEvidence": "5. 争议证据包汇总摘要",
+    "fileSizeError": "已拒绝 {{name}}。证据文件大小必须介于 1 字节至 100 MiB 之间。"
   }
 }

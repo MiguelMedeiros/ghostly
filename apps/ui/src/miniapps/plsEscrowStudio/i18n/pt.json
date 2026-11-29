@@ -161,6 +161,7 @@
     "stepMerkle": "2. Raiz Merkle TapBranch de Huffman",
     "stepDigest": "3. Resumo Canônico UnsignedContract (hashFromJSON)",
     "stepLockbox": "4. Endereço do Cofre Taproot Witness v1",
-    "stepEvidence": "5. Resumo do Pacote de Evidências de Disputa"
+    "stepEvidence": "5. Resumo do Pacote de Evidências de Disputa",
+    "fileSizeError": "Arquivo {{name}} rejeitado. Arquivos de evidência devem ter entre 1 byte e 100 MiB."
   }
 }

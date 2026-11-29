@@ -14,6 +14,7 @@ import {
   formatPlsContractFile,
   formatPlsEscrowBlock,
   getSeededDemoMarketListings,
+  isValidZ32PeerKey,
   sha256HexUtf8,
   validateStudioPayoutInput,
   type PlsMarketListingFrame,
@@ -35,6 +36,15 @@ export interface StudioChatContext {
 export type StudioTabId = "builder" | "inspector" | "market" | "evidence";
 const TABS: readonly StudioTabId[] = ["builder", "inspector", "market", "evidence"];
 
+function demoSampleXonly(label: string): string {
+  const sk = demoTestSecretKey(label);
+  try {
+    return escrowXonlyPubkeyFromSecret(sk);
+  } finally {
+    sk.fill(0);
+  }
+}
+
 function initialBuilderDraft(): BuilderDraftState {
   const first = STUDIO_TEMPLATES[0]!;
   return {
@@ -49,11 +59,11 @@ function initialBuilderDraft(): BuilderDraftState {
     termsText: first.defaultTerms,
     customTermsHashMode: false,
     customTermsHash: "",
-    buyerXonly: WISP208_GOLDEN_VECTOR.buyerXonly,
+    buyerXonly: demoSampleXonly("studio-default-buyer"),
     buyerPayoutAddress: "",
-    sellerXonly: WISP208_GOLDEN_VECTOR.sellerXonly,
+    sellerXonly: demoSampleXonly("studio-default-seller"),
     sellerPayoutAddress: "",
-    arbitratorXonly: WISP208_GOLDEN_VECTOR.arbitratorXonly,
+    arbitratorXonly: demoSampleXonly("arb-civic-desk"),
     arbitratorPayoutAddress: "",
     arbitratorFeeInput: "1500",
   };
@@ -100,20 +110,20 @@ export function PlsEscrowStudio({
         const linkView = engine.state?.links.find((l) => l.id === linkId);
         return engine
           .call("messagePage", { linkId })
-          .then((page): unknown[] =>
-            page.messages
-              .filter((m) => m.text.includes("```pls-market"))
-              .map((m): PlsMarketSourcedEntry | string => {
-                const candidatePeer =
-                  m.sender === "me"
-                    ? (m.member ?? linkView?.participationKey)
-                    : (m.member ?? linkView?.peerParticipationKey);
-                return candidatePeer && candidatePeer.length === 52
-                  ? { senderPeer: candidatePeer, content: m.text }
-                  : m.text;
-              }),
-          )
-          .catch((): unknown[] => []);
+          .then((page): PlsMarketSourcedEntry[] => {
+            const out: PlsMarketSourcedEntry[] = [];
+            for (const m of page.messages) {
+              if (!m.text.includes("```pls-market")) continue;
+              const candidatePeer =
+                m.sender === "me"
+                  ? (m.member ?? linkView?.participationKey)
+                  : (m.member ?? linkView?.peerParticipationKey);
+              if (!isValidZ32PeerKey(candidatePeer)) continue;
+              out.push({ senderPeer: candidatePeer, content: m.text });
+            }
+            return out;
+          })
+          .catch((): PlsMarketSourcedEntry[] => []);
       }),
     ).then((pages) => {
       if (!active) return;
@@ -175,9 +185,9 @@ export function PlsEscrowStudio({
   const handleFillDemoKeys = useCallback(() => {
     setDraft((prev) => ({
       ...prev,
-      buyerXonly: escrowXonlyPubkeyFromSecret(demoTestSecretKey("studio-sample-buyer")),
-      sellerXonly: escrowXonlyPubkeyFromSecret(demoTestSecretKey("studio-sample-seller")),
-      arbitratorXonly: escrowXonlyPubkeyFromSecret(demoTestSecretKey("arb-code-audit")),
+      buyerXonly: demoSampleXonly("studio-sample-buyer"),
+      sellerXonly: demoSampleXonly("studio-sample-seller"),
+      arbitratorXonly: demoSampleXonly("arb-code-audit"),
     }));
   }, []);
 
@@ -212,6 +222,9 @@ export function PlsEscrowStudio({
     const arbFeeRaw = draft.arbitratorFeeInput.trim();
     const arbitratorFeeSats = arbFeeRaw === "" ? undefined : Number(arbFeeRaw);
 
+    const activeLinkView = chat?.linkId ? engine.state?.links.find((l) => l.id === chat.linkId) : undefined;
+    const chatBuyerPeer = isValidZ32PeerKey(activeLinkView?.participationKey) ? activeLinkView.participationKey : undefined;
+
     try {
       const formatted = formatPlsEscrowBlock({
         title: draft.title,
@@ -228,6 +241,7 @@ export function PlsEscrowStudio({
         buyerPayoutAddress: draft.buyerPayoutAddress,
         sellerPayoutAddress: draft.sellerPayoutAddress,
         arbitratorPayoutAddress: draft.arbitratorPayoutAddress,
+        ...(chatBuyerPeer ? { buyerPeer: chatBuyerPeer } : {}),
         ...(arbitratorFeeSats !== undefined && Number.isSafeInteger(arbitratorFeeSats) && arbitratorFeeSats >= 0
           ? { arbitratorFeeSats }
           : {}),

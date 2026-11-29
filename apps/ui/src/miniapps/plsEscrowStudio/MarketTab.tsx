@@ -5,7 +5,6 @@ import {
   ESCROW_LIMITS,
   PlsEscrowError,
   bytesToHexLower,
-  demoTestSecretKey,
   extractPlsMarketBlocksFromText,
   formatPlsMarketBlock,
   hexToBytesStrict,
@@ -20,6 +19,17 @@ import type { StudioTranslate } from "./i18n";
 import type { Language } from "../../lib/settings";
 
 type MarketFilter = "all" | PlsMarketListingType;
+
+function generateRandomSecretKeyHex(): string {
+  const buf = new Uint8Array(32);
+  try {
+    crypto.getRandomValues(buf);
+    buf[0] = (buf[0]! & 0x7f) | 0x01;
+    return bytesToHexLower(buf);
+  } finally {
+    buf.fill(0);
+  }
+}
 
 export function MarketTab({
   entries,
@@ -58,7 +68,7 @@ export function MarketTab({
   const [pubSummary, setPubSummary] = useState("Independent 2-of-3 Signet & Testnet4 dispute review.");
   const [pubDesc, setPubDesc] = useState("Verifies WISP 501/503 SHA-256 deliverable digests against contract terms.");
   const [pubPrice, setPubPrice] = useState("1200");
-  const [pubSecretHex, setPubSecretHex] = useState(() => bytesToHexLower(demoTestSecretKey("studio-composer-default")));
+  const [pubSecretHex, setPubSecretHex] = useState(generateRandomSecretKeyHex);
   const [signedBlock, setSignedBlock] = useState<string | null>(null);
   const [composerError, setComposerError] = useState<string | null>(null);
 
@@ -81,7 +91,7 @@ export function MarketTab({
 
   const handleImport = () => {
     const res = extractPlsMarketBlocksFromText(importText);
-    if (res.errors.length > 0 && res.valid.length === 0) {
+    if (res.errors.length > 0) {
       const first = res.errors[0]!;
       setImportFeedback({
         ok: false,
@@ -97,25 +107,22 @@ export function MarketTab({
   };
 
   const handleGenerateKey = () => {
-    const buf = new Uint8Array(32);
-    crypto.getRandomValues(buf);
-    // Avoid degenerate all-zero scalar
-    buf[0] = (buf[0]! & 0x7f) | 0x01;
-    setPubSecretHex(bytesToHexLower(buf));
+    setPubSecretHex(generateRandomSecretKeyHex());
     setComposerError(null);
   };
 
   const handleSignListing = () => {
     setComposerError(null);
-    const sk = hexToBytesStrict(pubSecretHex);
-    if (!sk || sk.length !== 32) {
-      setComposerError(s("market.importError", { code: "invalid_pubkey", reason: "Secret key must be 64 hex chars" }));
-      return;
-    }
     const trimmedPrice = pubPrice.trim();
     const parsedPrice = trimmedPrice === "" ? null : Number(trimmedPrice);
     if (parsedPrice !== null && (!Number.isSafeInteger(parsedPrice) || parsedPrice < 0)) {
       setComposerError(s("market.importError", { code: "amount_out_of_range", reason: "Invalid feeSats" }));
+      return;
+    }
+    const sk = hexToBytesStrict(pubSecretHex);
+    if (!sk || sk.length !== 32) {
+      sk?.fill(0);
+      setComposerError(s("market.importError", { code: "invalid_pubkey", reason: "Secret key must be 64 hex chars" }));
       return;
     }
     try {
@@ -136,6 +143,8 @@ export function MarketTab({
       const code = err instanceof PlsEscrowError ? err.code : "invalid_frame";
       const reason = err instanceof Error ? err.message : String(err);
       setComposerError(s("market.importError", { code, reason }));
+    } finally {
+      sk.fill(0);
     }
   };
 
@@ -180,7 +189,7 @@ export function MarketTab({
         ) : (
           <ul data-testid="pls-market-list" className="space-y-2.5 min-w-0">
             {visible.map((item) => {
-              const verified = verifyPlsMarketListing(item);
+              const verified = verifyPlsMarketListing(item, { allowUnboundSender: true });
               const isDemo = item.id.startsWith("pls-demo-");
               const typeLabel = s(`market.type_${item.listingType}`);
               return (
@@ -420,7 +429,8 @@ export function MarketTab({
           <input
             id={`${idPrefix}-pub-sk`}
             data-testid="pls-pub-secret"
-            type="text"
+            type="password"
+            autoComplete="off"
             dir="ltr"
             spellCheck={false}
             value={pubSecretHex}

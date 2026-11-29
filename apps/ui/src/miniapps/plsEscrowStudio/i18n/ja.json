@@ -161,6 +161,7 @@
     "stepMerkle": "2. Tapscript Huffman マークルルート (TapBranch)",
     "stepDigest": "3. 正規 UnsignedContract ダイジェスト (hashFromJSON)",
     "stepLockbox": "4. Witness v1 Taproot ロックボックスアドレス",
-    "stepEvidence": "5. 紛争証拠バンドルダイジェスト"
+    "stepEvidence": "5. 紛争証拠バンドルダイジェスト",
+    "fileSizeError": "{{name}} は拒否されました。証拠ファイルのサイズは 1 バイト以上 100 MiB 以下である必要があります。"
   }
 }

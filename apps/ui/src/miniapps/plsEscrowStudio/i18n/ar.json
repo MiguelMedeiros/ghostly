@@ -171,6 +171,7 @@
     "stepMerkle": "2. جذر Tapscript Huffman Merkle (TapBranch)",
     "stepDigest": "3. البصمة القياسية UnsignedContract (hashFromJSON)",
     "stepLockbox": "4. عنوان خزنة Taproot من الإصدار Witness v1",
-    "stepEvidence": "5. بصمة حزمة أدلة النزاع"
+    "stepEvidence": "5. بصمة حزمة أدلة النزاع",
+    "fileSizeError": "تم رفض الملف {{name}}. يجب أن يتراوح حجم ملفات الأدلة بين 1 بايت و100 ميغابايت."
   }
 }
