@@ -372,8 +372,9 @@ export async function startRuntime(paths: ProfilePaths, options: RuntimeOptions 
     ...(pinnedIroh ? { irohRelays: pinnedIroh } : {}),
     // A contact's Iroh relay is dialled only at a name whose every address is public now (./irohRelay.ts).
     irohPublicRelay: nodePublicRelay(),
-    // A CLI profile is one device's (WISP 06): no device state is kept for it.
+    // A CLI profile is one device's (WISP 06): no device state is kept for it, and companion sync runs through `ghostly companion`.
     singleDevice: true,
+    enableAppCompanion: false,
     nativeTransports: hyperFactory ? { "hyperdht/1": hyperFactory } : {},
     // No wallet starts by itself: a bot has the wallets it made (WISP 1100 § Wallet SDKs on Node).
     automaticWallets: false,

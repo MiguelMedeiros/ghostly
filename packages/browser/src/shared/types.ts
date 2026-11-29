@@ -2053,6 +2053,7 @@ export interface CompanionPeerDeviceView {
   role: CompanionPeerRole;
   name: string | null;
   connected: boolean;
+  needsRePair?: boolean;
   peerCursors: Record<string, number>;
   ackedCursors: Record<string, number>;
   pendingDeltas: number;
@@ -2081,6 +2082,7 @@ export interface CompanionStatusView {
   scopeCounts: Record<string, number>;
   bufferedDeltas: number;
   readCursors: Record<string, CompanionReadCursor>;
+  rePairNeeded?: string[];
   companions: CompanionPeerDeviceView[];
   devices: CompanionPeerDeviceView[];
 }

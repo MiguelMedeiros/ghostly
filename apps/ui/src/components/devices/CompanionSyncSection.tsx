@@ -1,18 +1,33 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { engine } from "@ghostly/browser/platform/engine";
 import type { CompanionPeerDeviceView, CompanionStatusView } from "@ghostly/browser/shared/types";
 import { useI18n } from "../../contexts/I18nContext";
+import { useSettings } from "../../contexts/SettingsContext";
+import { tryLockPassword, waitSeconds } from "../../lib/lockAttempts";
 import { problemText, type Problem } from "../../lib/problemText";
+import { activeProfileId } from "../../lib/profiles";
 import { copySecret, copyText } from "../../lib/shareLink";
+import { FieldError } from "../ui/FieldError";
 import { Block, Button, Notice, Row, Section, Switch, input } from "../wallet/ui";
 import { DeviceGlyph } from "./DeviceGlyph";
 
 const REFRESH_MS = 5_000;
+type ProtectedAction = "pair" | "reveal" | "copy";
 
 export function CompanionSyncSection() {
   const { t } = useI18n();
+  const { settings } = useSettings();
+  const passwordHash = settings.lockScreen.passwordHash || null;
+  const fieldId = useId();
+
   const [status, setStatus] = useState<CompanionStatusView | null>(null);
   const [showSecret, setShowSecret] = useState(false);
+  const [revealedCode, setRevealedCode] = useState<string | null>(null);
+  const [unlockedForHash, setUnlockedForHash] = useState<string | null>(null);
+  const [pendingAction, setPendingAction] = useState<ProtectedAction | null>(null);
+  const [lockPassword, setLockPassword] = useState("");
+  const [lockError, setLockError] = useState<string | null>(null);
+
   const [pairingOpen, setPairingOpen] = useState(false);
   const [codeOrKey, setCodeOrKey] = useState("");
   const [sharedSecret, setSharedSecret] = useState("");
@@ -24,20 +39,26 @@ export function CompanionSyncSection() {
   const [syncDone, setSyncDone] = useState(false);
   const [error, setError] = useState<Problem | null>(null);
   const didInitRef = useRef(false);
+  const lockInputRef = useRef<HTMLInputElement>(null);
 
-  const loadStatus = useCallback(async (reveal = showSecret) => {
+  const needsPassword = Boolean(passwordHash && unlockedForHash !== passwordHash);
+
+  const loadStatus = useCallback(async (includeSecret = false) => {
     try {
-      const next = await engine.call("companionStatus", reveal ? { showSecret: true } : {});
+      const next = await engine.call("companionStatus", includeSecret ? { showSecret: true } : {});
       setStatus(next);
+      if (includeSecret) {
+        setRevealedCode(next.pairingCode);
+      }
       return next;
     } catch (cause) {
       setError(problemText(cause, t));
       return null;
     }
-  }, [showSecret, t]);
+  }, [t]);
 
   useEffect(() => {
-    void loadStatus(showSecret).then((loaded) => {
+    void loadStatus(false).then((loaded) => {
       if (!didInitRef.current && loaded) {
         didInitRef.current = true;
         if (loaded.companions.length === 0 && !loaded.enabled) {
@@ -45,15 +66,20 @@ export function CompanionSyncSection() {
         }
       }
     });
-  }, [loadStatus, showSecret]);
+  }, [loadStatus]);
 
   useEffect(() => {
     if (!status?.enabled) return;
+    // Never refetch secrets on background status polls; keep `revealedCode` in component state until hidden or rotated.
     const timer = setInterval(() => {
-      void loadStatus(showSecret);
+      void loadStatus(false);
     }, REFRESH_MS);
     return () => clearInterval(timer);
-  }, [status?.enabled, showSecret, loadStatus]);
+  }, [status?.enabled, loadStatus]);
+
+  useEffect(() => {
+    if (pendingAction) lockInputRef.current?.focus();
+  }, [pendingAction]);
 
   const toggleEnabled = async (enabled: boolean) => {
     setBusy(true);
@@ -61,7 +87,10 @@ export function CompanionSyncSection() {
     try {
       const next = await engine.call("companionSetEnabled", { enabled });
       setStatus(next);
-      if (!enabled) setShowSecret(false);
+      if (!enabled) {
+        setShowSecret(false);
+        setRevealedCode(null);
+      }
     } catch (cause) {
       setError(problemText(cause, t));
     } finally {
@@ -69,9 +98,7 @@ export function CompanionSyncSection() {
     }
   };
 
-  const submitPair = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (busy) return;
+  const executePair = async () => {
     const trimmed = codeOrKey.trim();
     if (!trimmed) return;
     setBusy(true);
@@ -86,6 +113,7 @@ export function CompanionSyncSection() {
         ...(showSecret ? { showSecret: true } : {}),
       });
       setStatus(next);
+      if (showSecret) setRevealedCode(next.pairingCode);
       setCodeOrKey("");
       setSharedSecret("");
       setPeerName("");
@@ -97,6 +125,18 @@ export function CompanionSyncSection() {
     }
   };
 
+  const submitPair = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    if (!codeOrKey.trim()) return;
+    if (needsPassword) {
+      setLockError(null);
+      setPendingAction("pair");
+      return;
+    }
+    await executePair();
+  };
+
   const handleSyncNow = async (deviceId?: string) => {
     setSyncingId(deviceId ?? "__all__");
     setError(null);
@@ -106,7 +146,7 @@ export function CompanionSyncSection() {
         ...(deviceId ? { device: deviceId } : {}),
         timeoutSeconds: 10,
       });
-      await loadStatus(showSecret);
+      await loadStatus(false);
       setSyncDone(true);
     } catch (cause) {
       setError(problemText(cause, t));
@@ -122,6 +162,13 @@ export function CompanionSyncSection() {
       const next = await engine.call("revokeCompanion", { device: deviceId });
       setStatus(next);
       setConfirmRevoke(null);
+      setRevealedCode(null);
+      if (next.rePairNeeded && next.rePairNeeded.length > 0 && !needsPassword) {
+        const fresh = await loadStatus(true);
+        setShowSecret(Boolean(fresh?.pairingCode));
+      } else {
+        setShowSecret(false);
+      }
     } catch (cause) {
       setError(problemText(cause, t));
     } finally {
@@ -129,35 +176,94 @@ export function CompanionSyncSection() {
     }
   };
 
-  const handleCopy = async (which: "cli" | "code", value: string | null) => {
+  const performCopyCode = async (existingCode: string | null) => {
     setError(null);
-    let target = value;
-    if (!target && which === "code") {
+    let target = existingCode;
+    if (!target) {
       const loaded = await loadStatus(true);
       target = loaded?.pairingCode ?? null;
     }
     if (!target) return;
     try {
-      if (which === "code") {
-        await copySecret(target);
-      } else {
-        await copyText(target);
-      }
-      setCopied(which);
-      setTimeout(() => setCopied((was) => (was === which ? null : was)), 2_000);
+      await copySecret(target);
+      setCopied("code");
+      setTimeout(() => setCopied((was) => (was === "code" ? null : was)), 2_000);
     } catch {
-      if (which === "code") {
-        setShowSecret(true);
-        if (!status?.pairingCode) await loadStatus(true);
-        setError({ title: t("devices.companion.copyCodeFailed"), tone: "warning" });
+      setShowSecret(true);
+      setError({ title: t("devices.companion.copyCodeFailed"), tone: "warning" });
+    }
+  };
+
+  const handleCopy = async (which: "cli" | "code", value: string | null) => {
+    setError(null);
+    if (which === "code") {
+      if (needsPassword) {
+        setLockError(null);
+        setPendingAction("copy");
+        return;
       }
+      await performCopyCode(value);
+      return;
+    }
+    if (!value) return;
+    try {
+      await copyText(value);
+      setCopied("cli");
+      setTimeout(() => setCopied((was) => (was === "cli" ? null : was)), 2_000);
+    } catch {
+      // ignore plain text clipboard error
+    }
+  };
+
+  const revealSecretNow = async () => {
+    setError(null);
+    const loaded = await loadStatus(true);
+    if (loaded?.pairingCode) {
+      setShowSecret(true);
     }
   };
 
   const toggleRevealSecret = async () => {
-    const nextReveal = !showSecret;
-    setShowSecret(nextReveal);
-    await loadStatus(nextReveal);
+    if (showSecret) {
+      setShowSecret(false);
+      setRevealedCode(null);
+      return;
+    }
+    if (needsPassword) {
+      setLockError(null);
+      setPendingAction("reveal");
+      return;
+    }
+    await revealSecretNow();
+  };
+
+  const submitLockPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (busy || !passwordHash || !lockPassword) return;
+    setBusy(true);
+    setLockError(null);
+    const tried = await tryLockPassword(activeProfileId(), lockPassword, passwordHash);
+    setBusy(false);
+    if (tried.waited) {
+      setLockError(t("lockScreen.tooManyAttempts", { seconds: waitSeconds(tried.retryAt!) }));
+      return;
+    }
+    if (!tried.ok) {
+      setLockError(t("devices.password.wrong"));
+      return;
+    }
+    const action = pendingAction;
+    setUnlockedForHash(passwordHash);
+    setLockPassword("");
+    setLockError(null);
+    setPendingAction(null);
+    if (action === "pair") {
+      await executePair();
+    } else if (action === "reveal") {
+      await revealSecretNow();
+    } else if (action === "copy") {
+      await performCopyCode(revealedCode);
+    }
   };
 
   const peers: CompanionPeerDeviceView[] = status?.companions ?? [];
@@ -190,6 +296,14 @@ export function CompanionSyncSection() {
           {t("devices.companion.pairButton")}
         </Button>
       </Row>
+
+      {status?.rePairNeeded && status.rePairNeeded.length > 0 && (
+        <div className="px-4 py-3">
+          <Notice tone="warning" testId="companion-repair-notice">
+            {t("devices.companion.rePairNotice", { devices: status.rePairNeeded.join(", ") })}
+          </Notice>
+        </div>
+      )}
 
       {status?.enabled && peers.length > 0 && (
         <Row
@@ -281,6 +395,59 @@ export function CompanionSyncSection() {
           </div>
         );
       })}
+
+      {pendingAction && needsPassword && (
+        <Block>
+          <form onSubmit={(e) => void submitLockPassword(e)} data-testid="companion-password-gate" className="space-y-3 text-start">
+            <div className="space-y-1">
+              <label htmlFor={`${fieldId}-lock`} className="block text-xs font-medium text-text-secondary">
+                {t("devices.password.typeTitle")}
+              </label>
+              <input
+                ref={lockInputRef}
+                id={`${fieldId}-lock`}
+                type="password"
+                autoComplete="current-password"
+                data-testid="companion-lock-password"
+                placeholder={t("devices.password.current")}
+                aria-invalid={lockError ? true : undefined}
+                aria-describedby={lockError ? `${fieldId}-lock-error` : undefined}
+                className={`${input} w-full`}
+                value={lockPassword}
+                onChange={(e) => {
+                  setLockPassword(e.target.value);
+                  if (lockError) setLockError(null);
+                }}
+              />
+              <FieldError id={`${fieldId}-lock-error`} testId="companion-lock-password-error">
+                {lockError}
+              </FieldError>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="submit"
+                variant="primary"
+                data-testid="companion-lock-submit"
+                disabled={busy || !lockPassword}
+              >
+                {t("devices.password.next")}
+              </Button>
+              <Button
+                type="button"
+                data-testid="companion-lock-cancel"
+                disabled={busy}
+                onClick={() => {
+                  setPendingAction(null);
+                  setLockPassword("");
+                  setLockError(null);
+                }}
+              >
+                {t("common.cancel")}
+              </Button>
+            </div>
+          </form>
+        </Block>
+      )}
 
       {pairingOpen && (
         <Block>
@@ -379,18 +546,18 @@ export function CompanionSyncSection() {
                 {showSecret ? t("devices.companion.hideCode") : t("devices.companion.showCode")}
               </Button>
             </div>
-            {showSecret && status.pairingCode && (
+            {showSecret && revealedCode && (
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <code
                   data-testid="companion-pairing-code"
                   dir="ltr"
                   className="min-w-0 flex-1 overflow-x-auto rounded-lg border border-border bg-surface-alt px-2.5 py-1.5 text-xs text-text-primary"
                 >
-                  {status.pairingCode}
+                  {revealedCode}
                 </code>
                 <Button
                   data-testid="companion-copy-code"
-                  onClick={() => void handleCopy("code", status.pairingCode)}
+                  onClick={() => void handleCopy("code", revealedCode)}
                 >
                   {copied === "code" ? t("common.copied") : t("common.copy")}
                 </Button>

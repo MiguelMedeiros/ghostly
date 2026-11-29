@@ -36,6 +36,7 @@
     "pairButton": "Associa companion",
     "pairSubmit": "Salva companion",
     "peerStats": "{{pending}} in coda · {{scopes}} ambiti",
+    "rePairNotice": "Segreto ruotato. Condividi il nuovo codice con: {{devices}}",
     "revokeButton": "Revoca",
     "revokeConfirm": "Conferma revoca",
     "secretLabel": "Segreto condiviso (per chiave singola)",

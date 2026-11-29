@@ -360,7 +360,7 @@ export class GhostlyNode implements EngineImplementation {
     this.transfersRestored = true;
     this.walletOps.awaitingSoon();
     this.publicProfiles.start();
-    if (!this.limitedMode) await this.deviceOps.companion.start().catch(() => {});
+    if (!this.limitedMode && this.options.enableAppCompanion !== false) await this.deviceOps.companion.start().catch(() => {});
     await this.transportOps.startLinks(links.map((row) => row.id), (linkId) => {
       if (!this.links.get(linkId)?.stored.group) void this.refreshPublicProfiles({ linkId }).catch(() => {});
     });
@@ -448,7 +448,7 @@ export class GhostlyNode implements EngineImplementation {
     if (params.network) for (const failed of this.nativeFailed.values()) { failed.at = 0; failed.wait = 0; }
     for (const live of this.links.values()) live.link?.wake({ network: params.network });
     this.hold.wake();
-    this.deviceOps.companion.wake(Boolean(params.network));
+    if (this.options.enableAppCompanion !== false) this.deviceOps.companion.wake(Boolean(params.network));
     // An Ark, Bark or Spark wallet whose server stopped answering reads (or connects) now, not at the end of its wait;
     // a Fedimint federation waiting to be opened (joined) again is tried now.
     for (const network of WALLET_NETWORKS) for (const wallets of [this.arkWallets, this.barkWallets, this.sparkWallets, this.fedimintWallets]) wallets[network].wake();
@@ -649,7 +649,7 @@ export class GhostlyNode implements EngineImplementation {
         }),
       );
       await this.deviceOps.stopDeviceSet();
-      await this.deviceOps.companion.onlineChanged(false);
+      if (this.options.enableAppCompanion !== false) await this.deviceOps.companion.onlineChanged(false);
     } else if (!wasOnline && this.networkOn && await this.deviceOps.turnBeforeOnline()) {
       await this.transportOps.startLinks([...this.links.keys()]);
       this.hold.start();
@@ -658,7 +658,7 @@ export class GhostlyNode implements EngineImplementation {
       this.announceOnline();
       void this.did.publishNow().catch(() => {});
       this.identities.networkBack();
-      void this.deviceOps.companion.onlineChanged(true);
+      if (this.options.enableAppCompanion !== false) void this.deviceOps.companion.onlineChanged(true);
       // As at a start online: the links to the other devices, on the good read just made.
       if (!this.options.singleDevice && knownDeviceGate()?.state === "active") void this.startDeviceSet({ justRead: true }).catch(() => {});
     } else if (wasOnline && this.networkOn && relayOnlyChanged) await this.transportOps.restartLinksForRelayOnly();

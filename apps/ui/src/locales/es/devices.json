@@ -36,6 +36,7 @@
     "pairButton": "Vincular companion",
     "pairSubmit": "Guardar companion",
     "peerStats": "{{pending}} pendientes · {{scopes}} ámbitos",
+    "rePairNotice": "Secreto rotado. Comparte el nuevo código con: {{devices}}",
     "revokeButton": "Revocar",
     "revokeConfirm": "Confirmar revocación",
     "secretLabel": "Secreto compartido (para clave suelta)",

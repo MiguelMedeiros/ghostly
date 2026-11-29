@@ -2580,6 +2580,9 @@ export class ChatOps {
     if (params.profile) this.node.links.get(stored.id)?.link?.expectPeer();
     if (params.profile && inviteCode && this.node.networkOn) this.warmInviteKey(inviteCode);
     this.node.chatChanged(stored.id);
+    if (!stored.group && !stored.groupEntry) {
+      this.node.deviceOps.companion.onScopeAdded(`chat:${stored.id}`);
+    }
     return stored.id;
   }
 

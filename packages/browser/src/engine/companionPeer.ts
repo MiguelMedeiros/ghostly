@@ -77,6 +77,19 @@ const LINK_MAX_BATCH_ITEMS = 64;
 const DEFAULT_SYNC_TIMEOUT_S = 15;
 const DEFAULT_SAVE_DEBOUNCE_MS = 250;
 const PAIRING_URI_PREFIX = "ghostly-companion:v1:";
+const MAX_READ_CURSOR_SKEW_MS = 60_000;
+const MAX_TRACKED_REVISIONS = 32_768;
+const MAX_TRACKED_REACTION_SHAPES = 32_768;
+
+function setBounded<K, V>(map: Map<K, V>, key: K, value: V, cap: number): void {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > cap) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
 
 const ITEM_ID_SAFE = /^[A-Za-z0-9._:-]{1,128}$/;
 const HEX_SECRET_64 = /^[0-9a-fA-F]{64}$/;
@@ -113,6 +126,7 @@ interface PersistedCompanionRecord {
   deviceSetSecret: SealedSecret;
   devices: PersistedPeerDevice[];
   revoked: string[];
+  rePairDeviceIds?: string[];
   revisions: Record<string, number>;
   readCursors?: Record<string, CompanionReadCursor>;
   inboundReadCursors?: Record<string, CompanionReadCursor>;
@@ -144,12 +158,14 @@ export interface CompanionPeerHost {
   nativeTransports(): Partial<Record<NativeTransport, (seedB64: string) => Promise<NativeEndpoint>>>;
   storage(): StoragePort;
   hasChat(linkId: string): boolean;
+  contactShape?(linkId: string): string | undefined;
   hasGroup?(groupId: string): boolean;
   resolveGroupReadAt?(groupId: string, upToTimestamp: number, messageId?: string): number;
   groupReadMessageId?(groupId: string): string | undefined;
   isMessageDeleted(linkId: string, messageId: string): boolean;
   applyContactDelta(params: {
     linkId: string;
+    peer: string | null;
     label: string | null;
     peerNick: string | null;
     verified: boolean;
@@ -334,10 +350,12 @@ export class CompanionPeerManager {
   private engine: CompanionSyncEngine | null = null;
   private peers: PersistedPeerDevice[] = [];
   private revokedIds = new Set<string>();
+  private rePairDeviceIds = new Set<string>();
   private revisions = new Map<string, number>();
   private readCursors = new Map<string, CompanionReadCursor>();
   private inboundReadCursors = new Map<string, CompanionReadCursor>();
   private readonly effectiveGroupReads = new Map<string, number>();
+  private readonly materializedScopes = new Set<CompanionScope>();
   private readonly links = new Map<string, PeerLinkState>();
   private readonly peerResume = new Map<
     string,
@@ -537,17 +555,18 @@ export class CompanionPeerManager {
         return;
       }
       for (const [k, v] of Object.entries(stored.revisions)) {
-        if (Number.isSafeInteger(v) && v >= 1) this.revisions.set(k, v);
+        if (Number.isSafeInteger(v) && v >= 1) setBounded(this.revisions, k, v, MAX_TRACKED_REVISIONS);
       }
     }
 
+    const maxAllowedTs = this.now() + MAX_READ_CURSOR_SKEW_MS;
     this.readCursors.clear();
     if (stored.readCursors && typeof stored.readCursors === "object" && !Array.isArray(stored.readCursors)) {
       for (const [scope, cur] of Object.entries(stored.readCursors)) {
         if (!isCompanionScope(scope) || engine.isScopeDropped(scope) || !cur || typeof cur !== "object") continue;
         if (Number.isSafeInteger(cur.upToTimestamp) && cur.upToTimestamp >= 0) {
           this.readCursors.set(scope, {
-            upToTimestamp: cur.upToTimestamp,
+            upToTimestamp: Math.min(cur.upToTimestamp, maxAllowedTs),
             ...(typeof cur.messageId === "string" && cur.messageId ? { messageId: cur.messageId } : {}),
           });
         }
@@ -560,7 +579,7 @@ export class CompanionPeerManager {
         if (!isCompanionScope(scope) || engine.isScopeDropped(scope) || !cur || typeof cur !== "object") continue;
         if (Number.isSafeInteger(cur.upToTimestamp) && cur.upToTimestamp >= 0) {
           this.inboundReadCursors.set(scope, {
-            upToTimestamp: cur.upToTimestamp,
+            upToTimestamp: Math.min(cur.upToTimestamp, maxAllowedTs),
             ...(typeof cur.messageId === "string" && cur.messageId ? { messageId: cur.messageId } : {}),
           });
         }
@@ -596,6 +615,13 @@ export class CompanionPeerManager {
     this.peers = peers
       .filter((p) => !revoked.has(deviceKeyZ32(fromBase64Url(p.key))))
       .slice(0, COMPANION_SYNC_LIMITS.maxDevices - 1);
+    const activePeerIds = new Set(this.peers.map((p) => deviceKeyZ32(fromBase64Url(p.key))));
+    this.rePairDeviceIds.clear();
+    if (Array.isArray(stored.rePairDeviceIds)) {
+      for (const id of stored.rePairDeviceIds) {
+        if (typeof id === "string" && activePeerIds.has(id)) this.rePairDeviceIds.add(id);
+      }
+    }
     this.revokedIds = revoked;
     this.roster = roster;
     this.engine = engine;
@@ -672,6 +698,7 @@ export class CompanionPeerManager {
           deviceSetSecret: sealedSecret,
           devices: this.peers.map((p) => ({ key: p.key, role: p.role, ...(p.name ? { name: p.name } : {}) })),
           revoked: [...this.revokedIds].sort(),
+          ...(this.rePairDeviceIds.size ? { rePairDeviceIds: [...this.rePairDeviceIds].sort() } : {}),
           revisions,
           ...(Object.keys(readCursors).length ? { readCursors } : {}),
           ...(Object.keys(inboundReadCursors).length ? { inboundReadCursors } : {}),
@@ -752,6 +779,7 @@ export class CompanionPeerManager {
         role: peer.role,
         name: peer.name ?? null,
         connected,
+        ...(this.rePairDeviceIds.has(deviceId) ? { needsRePair: true as const } : {}),
         peerCursors: this.engine!.getPeerCursors(deviceId),
         ackedCursors: this.engine!.getAckedCursors(deviceId),
         pendingDeltas: this.engine!.getPendingCountForPeer(deviceId),
@@ -780,12 +808,21 @@ export class CompanionPeerManager {
       };
     }
     const ownKeyB64 = toBase64Url(this.signer.publicKey);
-    const ownName = (this.host.ownName().trim() || "App").replace(/["\\:]/g, "").slice(0, 32) || "App";
+    const ownName =
+      this.host
+        .ownName()
+        .replace(/[^\p{L}\p{N} ._-]/gu, "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 32) || "App";
     const secretBytes = this.roster.deviceSetSecret;
     const secretB64 = toBase64Url(secretBytes);
     secretBytes.fill(0);
     const show = options.showSecret === true;
     const peerViews = this.peerViews();
+    const rePairNeeded = peerViews
+      .filter((p) => p.needsRePair)
+      .map((p) => p.name || p.deviceId.slice(0, 12));
 
     return {
       enabled: this.enabled,
@@ -802,11 +839,12 @@ export class CompanionPeerManager {
             name: ownName,
           })
         : null,
-      cliEnrollCommand: `ghostly companion on --device "${this.role}:${ownKeyB64}:${ownName}"`,
+      cliEnrollCommand: `ghostly companion on --device '${this.role}:${ownKeyB64}:${ownName}'`,
       scopes: this.engine.getLocalHeadCursors(),
       scopeCounts: this.scopeCounts(),
       bufferedDeltas: this.bufferedDeltaCount(),
       readCursors: this.serializeReadCursors(),
+      ...(rePairNeeded.length > 0 ? { rePairNeeded } : {}),
       companions: peerViews,
       devices: peerViews,
     };
@@ -827,7 +865,7 @@ export class CompanionPeerManager {
     if (!res.ok) return res;
     const revKey = `${input.scope}\0${input.itemId}`;
     const prev = this.revisions.get(revKey) ?? 0;
-    if (input.revision > prev) this.revisions.set(revKey, input.revision);
+    if (input.revision > prev) setBounded(this.revisions, revKey, input.revision, MAX_TRACKED_REVISIONS);
     this.scheduleSave();
     this.pushToConnectedPeers([input.scope]);
     return res;
@@ -838,7 +876,7 @@ export class CompanionPeerManager {
     const current = this.engine?.getItemRevision(scope, itemId) ?? 0;
     const prev = Math.max(this.revisions.get(key) ?? 0, current);
     const next = Math.max(prev + 1, minRevision);
-    this.revisions.set(key, next);
+    setBounded(this.revisions, key, next, MAX_TRACKED_REVISIONS);
     return next;
   }
 
@@ -912,29 +950,70 @@ export class CompanionPeerManager {
       })),
     ];
 
-    const secretToUse = explicitSecret ?? roster.deviceSetSecret;
-    const secretChanged = explicitSecret !== undefined && !bytesEqual(explicitSecret, roster.deviceSetSecret);
+    const currentSecret = roster.deviceSetSecret;
+    const secretChanged = explicitSecret !== undefined && !bytesEqual(explicitSecret, currentSecret);
+    const secretToUse = explicitSecret ? Uint8Array.from(explicitSecret) : currentSecret;
+    if (explicitSecret) {
+      explicitSecret.fill(0);
+      currentSecret.fill(0);
+    }
     const roleChanged = nextLocalRole !== this.role;
+
+    let replacementEngine: CompanionSyncEngine | undefined;
+    if (roleChanged) {
+      const snap = this.engine!.exportSnapshot();
+      const candidateRoster = new CompanionRoster(Uint8Array.from(secretToUse), activeEntries);
+      for (const revId of this.revokedIds) candidateRoster.revokeDevice(revId);
+      const nextEngine = new CompanionSyncEngine({
+        deviceKey: signer.publicKey,
+        role: nextLocalRole,
+        roster: candidateRoster,
+        defaultMaxBatchBytes: LINK_MAX_BATCH_BYTES,
+        defaultMaxBatchItems: LINK_MAX_BATCH_ITEMS,
+      });
+      const restored = nextEngine.restoreSnapshot(snap);
+      if (!restored.ok) {
+        secretToUse.fill(0);
+        throw companionRefusalError(
+          restored.error,
+          restored.detail ?? `Failed to restore companion snapshot on role change (${restored.error})`,
+        );
+      }
+      replacementEngine = nextEngine;
+    }
+
     this.role = nextLocalRole;
     this.peers = updatedPeers;
     roster.rotateDeviceSet(secretToUse, activeEntries);
     secretToUse.fill(0);
     for (const revId of this.revokedIds) roster.revokeDevice(revId);
 
-    if (roleChanged) {
-      const snap = this.engine!.exportSnapshot();
-      this.engine = new CompanionSyncEngine({
+    const pairedPeerId = parsedPeer ? deviceKeyZ32(parsedPeer.key) : null;
+    if (pairedPeerId) this.rePairDeviceIds.delete(pairedPeerId);
+    if (secretChanged) {
+      for (const p of updatedPeers) {
+        const id = deviceKeyZ32(fromBase64Url(p.key));
+        if (id !== pairedPeerId) this.rePairDeviceIds.add(id);
+      }
+    }
+
+    if (replacementEngine) {
+      replacementEngine = new CompanionSyncEngine({
         deviceKey: signer.publicKey,
         role: nextLocalRole,
         roster,
         defaultMaxBatchBytes: LINK_MAX_BATCH_BYTES,
         defaultMaxBatchItems: LINK_MAX_BATCH_ITEMS,
       });
-      this.engine.restoreSnapshot(snap);
+      const restored = replacementEngine.restoreSnapshot(this.engine!.exportSnapshot());
+      if (!restored.ok) {
+        throw companionRefusalError(restored.error, restored.detail);
+      }
+      this.engine = replacementEngine;
     }
 
-    if (secretChanged) {
-      this.peerResume.clear();
+    if (secretChanged || roleChanged) {
+      if (secretChanged) this.peerResume.clear();
       await this.closeAllPeerLinks();
     }
 
@@ -962,8 +1041,10 @@ export class CompanionPeerManager {
       throw new Error("companion-self-revoke: Cannot revoke this device's own companion key.");
     }
 
+    const shouldRotate = params.rotateSecret ?? true;
     peerById.delete(targetId);
     this.revokedIds.add(targetId);
+    this.rePairDeviceIds.delete(targetId);
     this.peers = [...peerById.values()];
 
     const activeEntries: CompanionDeviceEntry[] = [
@@ -975,14 +1056,17 @@ export class CompanionPeerManager {
       })),
     ];
 
-    const secretToUse = params.rotateSecret ? newDeviceSetSecret() : this.roster.deviceSetSecret;
+    const secretToUse = shouldRotate ? newDeviceSetSecret() : this.roster.deviceSetSecret;
     this.roster.rotateDeviceSet(secretToUse, activeEntries);
     secretToUse.fill(0);
     for (const revId of this.revokedIds) this.roster.revokeDevice(revId);
 
     this.peerResume.delete(targetId);
     await this.closePeerLink(targetId);
-    if (params.rotateSecret) {
+    if (shouldRotate) {
+      for (const p of this.peers) {
+        this.rePairDeviceIds.add(deviceKeyZ32(fromBase64Url(p.key)));
+      }
       this.peerResume.clear();
       await this.closeAllPeerLinks();
       if (this.enabled && this.host.online()) this.reconcilePeerLinks();
@@ -1023,7 +1107,14 @@ export class CompanionPeerManager {
     if (params.scope.startsWith("chat:") && !this.host.hasChat(params.scope.slice(5))) return;
     if (params.scope.startsWith("group:") && !this.hostHasGroup(params.scope.slice(6))) return;
     if (this.engine?.isScopeDropped(params.scope)) return;
-    const ts = Math.max(0, Math.floor(params.upToTimestamp));
+    if (!Number.isFinite(params.upToTimestamp) || params.upToTimestamp < 0) {
+      throw companionRefusalError("invalidPayload", "upToTimestamp must be a non-negative finite timestamp");
+    }
+    const floored = Math.floor(params.upToTimestamp);
+    if (!Number.isSafeInteger(floored)) {
+      throw companionRefusalError("invalidPayload", "upToTimestamp exceeds safe integer range");
+    }
+    const ts = Math.min(floored, this.now() + MAX_READ_CURSOR_SKEW_MS);
     let msgId = typeof params.messageId === "string" && params.messageId ? params.messageId : undefined;
     if (!msgId) {
       if (params.scope.startsWith("group:")) {
@@ -1243,6 +1334,37 @@ export class CompanionPeerManager {
         return this.markRead({ scope, upToTimestamp: newest.timestamp, messageId: newest.id });
       })
       .catch(() => {});
+  }
+
+  /**
+   * Re-applies any already-received `companion-sync/1` items held in `this.engine` when a 1:1 chat (`chat:<id>`) or
+   * group (`group:<id>`) is added or joined locally after its deltas arrived.
+   */
+  onScopeAdded(scope: string): void {
+    if (this.loadError || !this.enabled || !this.engine || !isCompanionScope(scope)) return;
+    if (!scope.startsWith("chat:") && !scope.startsWith("group:")) return;
+    if (this.engine.isScopeDropped(scope)) return;
+    if (scope.startsWith("chat:") ? !this.host.hasChat(scope.slice(5)) : !this.hostHasGroup(scope.slice(6))) return;
+    this.materializedScopes.add(scope);
+
+    const pendingItems: CompanionDeltaRecord[] = [];
+    if (scope.startsWith("chat:")) {
+      const contactItem = this.engine.getItem("contacts", safeCompanionItemId(`contact:${scope.slice(5)}`));
+      if (contactItem && !contactItem.deleted) pendingItems.push(contactItem);
+    }
+    pendingItems.push(...this.engine.getScopeSnapshot(scope));
+    if (pendingItems.length === 0) return;
+
+    this.pendingInboundBatches++;
+    const run = async () => {
+      try {
+        await this.materializeInboundDeltaBatch(pendingItems);
+      } finally {
+        this.pendingInboundBatches--;
+        this.notifySyncWaiters();
+      }
+    };
+    this.inboundChain = this.inboundChain.then(run, run);
   }
 
   async stop(): Promise<void> {
@@ -1523,6 +1645,7 @@ export class CompanionPeerManager {
         state.session = undefined;
         return;
       }
+      if (this.rePairDeviceIds.delete(state.deviceId)) this.scheduleSave();
       this.host.emitState();
       this.sendStartSync(state);
       return;
@@ -1542,6 +1665,7 @@ export class CompanionPeerManager {
       }
       state.session?.channel.close();
       state.session = new CompanionSyncSession(res.value, this.engine);
+      if (this.rePairDeviceIds.delete(state.deviceId)) this.scheduleSave();
       this.host.emitState();
       this.sendStartSync(state);
       return;
@@ -1568,67 +1692,69 @@ export class CompanionPeerManager {
         }
       }
 
-      if (
-        res.value.message.type === "sync.delta" &&
-        !res.value.message.hasMore &&
-        res.value.message.items.length > 0 &&
-        this.engine.getPendingCountForPeer(state.deviceId) > 0
-      ) {
-        this.sendPushUpdates(state);
-      }
-
       const msgKind = res.value.message.type;
-      if (msgKind === "sync.delta") {
-        for (const item of res.value.message.items) {
-          if (item.scope !== "contacts") continue;
-          if (typeof item.payload.chat === "string") {
-            const chatScope = `chat:${item.payload.chat}`;
-            if (isCompanionScope(chatScope) && this.engine.isScopeDropped(chatScope)) {
-              this.purgeScope(chatScope);
-            }
-          } else if (typeof item.payload.group === "string") {
-            const groupScope = `group:${item.payload.group}`;
-            if (isCompanionScope(groupScope) && this.engine.isScopeDropped(groupScope)) {
-              this.purgeScope(groupScope);
+      try {
+        if (
+          msgKind === "sync.delta" &&
+          !res.value.message.hasMore &&
+          res.value.message.items.length > 0 &&
+          this.engine.getPendingCountForPeer(state.deviceId) > 0
+        ) {
+          this.sendPushUpdates(state);
+        }
+
+        if (msgKind === "sync.delta") {
+          for (const item of res.value.message.items) {
+            if (item.scope !== "contacts") continue;
+            if (typeof item.payload.chat === "string") {
+              const chatScope = `chat:${item.payload.chat}`;
+              if (isCompanionScope(chatScope) && this.engine.isScopeDropped(chatScope)) {
+                this.purgeScope(chatScope);
+              }
+            } else if (typeof item.payload.group === "string") {
+              const groupScope = `group:${item.payload.group}`;
+              if (isCompanionScope(groupScope) && this.engine.isScopeDropped(groupScope)) {
+                this.purgeScope(groupScope);
+              }
             }
           }
-        }
-        if (res.value.message.items.length > 0) {
-          const batchItems = res.value.message.items;
-          this.pendingInboundBatches++;
-          const run = async () => {
-            try {
-              await this.materializeInboundDeltaBatch(batchItems);
-            } finally {
-              this.pendingInboundBatches--;
-            }
-          };
-          this.inboundChain = this.inboundChain.then(run, run);
+          if (res.value.message.items.length > 0) {
+            const batchItems = res.value.message.items;
+            this.pendingInboundBatches++;
+            const run = async () => {
+              try {
+                await this.materializeInboundDeltaBatch(batchItems);
+              } finally {
+                this.pendingInboundBatches--;
+              }
+            };
+            this.inboundChain = this.inboundChain.then(run, run);
+            await this.inboundChain;
+          }
+        } else if (this.pendingInboundBatches > 0) {
           await this.inboundChain;
         }
-      } else if (this.pendingInboundBatches > 0) {
-        await this.inboundChain;
-      }
+      } finally {
+        const nextPeer = JSON.stringify(this.engine.getPeerCursors(state.deviceId));
+        const nextAcked = JSON.stringify(this.engine.getAckedCursors(state.deviceId));
+        const changed = nextPeer !== prevPeer || nextAcked !== prevAcked;
+        const isHelloContinuation =
+          msgKind === "sync.ack" && res.value.message.batchId === COMPANION_HELLO_MORE_BATCH_ID;
+        const finishedBatch =
+          !isHelloContinuation &&
+          ((msgKind === "sync.delta" && !res.value.message.hasMore) ||
+            (msgKind === "sync.ack" && res.value.replies.length === 0));
 
-      const nextPeer = JSON.stringify(this.engine.getPeerCursors(state.deviceId));
-      const nextAcked = JSON.stringify(this.engine.getAckedCursors(state.deviceId));
-      const changed = nextPeer !== prevPeer || nextAcked !== prevAcked;
-      const isHelloContinuation =
-        msgKind === "sync.ack" && res.value.message.batchId === COMPANION_HELLO_MORE_BATCH_ID;
-      const finishedBatch =
-        !isHelloContinuation &&
-        ((msgKind === "sync.delta" && !res.value.message.hasMore) ||
-          (msgKind === "sync.ack" && res.value.replies.length === 0));
-
-      if (changed || (msgKind === "sync.delta" && res.value.message.items.length > 0)) {
-        this.scheduleSave();
-        this.host.emitState();
-      }
-      if (finishedBatch) {
-        state.syncEpoch++;
-      }
-      if (finishedBatch || changed) {
-        this.notifySyncWaiters();
+        if (changed || (msgKind === "sync.delta" && res.value.message.items.length > 0)) {
+          this.scheduleSave();
+          this.host.emitState();
+        }
+        if (finishedBatch) {
+          state.syncEpoch++;
+        }
+        if (finishedBatch || changed) {
+          this.notifySyncWaiters();
+        }
       }
     }
   }
@@ -1718,218 +1844,230 @@ export class CompanionPeerManager {
       };
 
       const ordered = [...items].sort((a, b) => phaseOf(a) - phaseOf(b) || a.seq - b.seq);
+      const maxAllowedTs = this.now() + MAX_READ_CURSOR_SKEW_MS;
 
       for (const item of ordered) {
-        const revKey = `${item.scope}\0${item.itemId}`;
-        const prevRev = this.revisions.get(revKey) ?? 0;
-        if (item.revision > prevRev) this.revisions.set(revKey, item.revision);
+        try {
+          const revKey = `${item.scope}\0${item.itemId}`;
+          const prevRev = this.revisions.get(revKey) ?? 0;
+          if (item.revision > prevRev) setBounded(this.revisions, revKey, item.revision, MAX_TRACKED_REVISIONS);
 
-        const winner = this.engine.getItem(item.scope, item.itemId);
-        if (winner && winner.revision > (this.revisions.get(revKey) ?? 0)) {
-          this.revisions.set(revKey, winner.revision);
-        }
-
-        // Skip stale items that lost tie-breaking in CompanionSyncEngine.
-        if (item.deleted) {
-          if (winner !== undefined) continue;
-        } else {
-          if (!winner || winner.digest !== item.digest || winner.revision !== item.revision) continue;
-        }
-
-        if (item.scope === "contacts") {
-          if (item.deleted || item.kind === "contact.remove") continue;
-          const linkId = typeof item.payload.chat === "string" ? item.payload.chat : "";
-          if (!linkId || !this.host.hasChat(linkId)) continue;
-          const label = typeof item.payload.label === "string" ? item.payload.label : null;
-          const peerNick = typeof item.payload.peerName === "string" ? item.payload.peerName : null;
-          const verified = item.payload.verified === true;
-          this.contactShapes.set(
-            linkId,
-            `${typeof item.payload.peer === "string" ? item.payload.peer : ""}|${label ?? ""}|${peerNick ?? ""}|${verified ? 1 : 0}`,
-          );
-          if (await this.host.applyContactDelta({ linkId, label, peerNick, verified })) {
-            stateTouched = true;
+          const winner = this.engine.getItem(item.scope, item.itemId);
+          if (winner && winner.revision > (this.revisions.get(revKey) ?? 0)) {
+            setBounded(this.revisions, revKey, winner.revision, MAX_TRACKED_REVISIONS);
           }
-          continue;
-        }
 
-        if (item.scope === "settings") {
-          if (item.deleted || item.kind === "setting.delete") continue;
-          const key = typeof item.payload.key === "string" ? item.payload.key : item.itemId;
-          if (!INBOUND_SAFE_SETTING_KEYS.has(key)) continue;
-          const val = item.payload.value;
-          if (key === "nick" && typeof val === "string") {
-            settingsPatch.nick = val;
-            this.settingShapes.set(key, JSON.stringify(val));
-            hasSettingsPatch = true;
-          } else if (typeof val === "boolean" && key !== "nick") {
-            (settingsPatch as Record<string, unknown>)[key] = val;
-            this.settingShapes.set(key, JSON.stringify(val));
-            hasSettingsPatch = true;
+          // Skip stale items that lost tie-breaking in CompanionSyncEngine.
+          if (item.deleted) {
+            if (winner !== undefined) continue;
+          } else {
+            if (!winner || winner.digest !== item.digest || winner.revision !== item.revision) continue;
           }
-          continue;
-        }
 
-        if (item.scope.startsWith("chat:")) {
-          const linkId = item.scope.slice(5);
-          // Never resurrect messages, pins, reactions, or read cursors for a removed/unheld 1:1 chat.
-          if (!linkId || this.engine.isScopeDropped(item.scope) || !this.host.hasChat(linkId)) continue;
-
-          if (item.kind === "chat.read") {
-            const ts = typeof item.payload.upToTimestamp === "number" ? Math.max(0, Math.floor(item.payload.upToTimestamp)) : 0;
-            const msgId = typeof item.payload.messageId === "string" && item.payload.messageId ? item.payload.messageId : undefined;
-            const nextCur: CompanionReadCursor = { upToTimestamp: ts, ...(msgId ? { messageId: msgId } : {}) };
-            const prev = this.readCursors.get(item.scope);
-            if (!prev || ts > prev.upToTimestamp || (ts === prev.upToTimestamp && msgId && msgId !== prev.messageId)) {
-              this.readCursors.set(item.scope, nextCur);
+          if (item.scope === "contacts") {
+            if (item.deleted || item.kind === "contact.remove") continue;
+            const linkId = typeof item.payload.chat === "string" ? item.payload.chat : "";
+            if (!linkId || !this.host.hasChat(linkId)) continue;
+            const peer = typeof item.payload.peer === "string" && item.payload.peer ? item.payload.peer : null;
+            const label = typeof item.payload.label === "string" ? item.payload.label : null;
+            const peerNick = typeof item.payload.peerName === "string" ? item.payload.peerName : null;
+            const verified = item.payload.verified === true;
+            const applied = await this.host.applyContactDelta({ linkId, peer, label, peerNick, verified });
+            const shape =
+              this.host.contactShape?.(linkId) ?? `${peer ?? ""}|${label ?? ""}|${peerNick ?? ""}|${verified ? 1 : 0}`;
+            this.contactShapes.set(linkId, shape);
+            if (applied) {
+              stateTouched = true;
             }
-            if (item.authorDevice !== ownId) {
-              const prevIn = this.inboundReadCursors.get(item.scope);
-              if (!prevIn || ts > prevIn.upToTimestamp || (ts === prevIn.upToTimestamp && msgId && msgId !== prevIn.messageId)) {
-                this.inboundReadCursors.set(item.scope, nextCur);
-                stateTouched = true;
+            continue;
+          }
+
+          if (item.scope === "settings") {
+            if (item.deleted || item.kind === "setting.delete") continue;
+            const key = typeof item.payload.key === "string" ? item.payload.key : item.itemId;
+            if (!INBOUND_SAFE_SETTING_KEYS.has(key)) continue;
+            const val = item.payload.value;
+            if (key === "nick" && typeof val === "string") {
+              settingsPatch.nick = val;
+              this.settingShapes.set(key, JSON.stringify(val));
+              hasSettingsPatch = true;
+            } else if (typeof val === "boolean" && key !== "nick") {
+              (settingsPatch as Record<string, unknown>)[key] = val;
+              this.settingShapes.set(key, JSON.stringify(val));
+              hasSettingsPatch = true;
+            }
+            continue;
+          }
+
+          if (item.scope.startsWith("chat:")) {
+            const linkId = item.scope.slice(5);
+            // Never resurrect messages, pins, reactions, or read cursors for a removed/unheld 1:1 chat.
+            if (!linkId || this.engine.isScopeDropped(item.scope) || !this.host.hasChat(linkId)) continue;
+            this.materializedScopes.add(item.scope);
+
+            if (item.kind === "chat.read") {
+              const rawTs = item.payload.upToTimestamp;
+              if (typeof rawTs !== "number" || !Number.isSafeInteger(rawTs) || rawTs < 0) continue;
+              const ts = Math.min(rawTs, maxAllowedTs);
+              const msgId = typeof item.payload.messageId === "string" && item.payload.messageId ? item.payload.messageId : undefined;
+              const nextCur: CompanionReadCursor = { upToTimestamp: ts, ...(msgId ? { messageId: msgId } : {}) };
+              const prev = this.readCursors.get(item.scope);
+              if (!prev || ts > prev.upToTimestamp || (ts === prev.upToTimestamp && msgId && msgId !== prev.messageId)) {
+                this.readCursors.set(item.scope, nextCur);
               }
-            }
-            continue;
-          }
-
-          if (item.kind === "chat.pin") {
-            if (item.deleted || !item.payload.ref) {
-              const unpinned: StoredPin = {
-                id: "",
-                n: item.revision,
-                by: typeof item.payload.by === "string" ? item.payload.by : "me",
-                at: item.timestamp,
-              };
-              this.chatPinShapes.set(linkId, "|1");
-              if (await this.host.applyChatPinDelta({ linkId, pin: unpinned })) stateTouched = true;
-            } else {
-              const ref = String(item.payload.ref);
-              const messageId = typeof item.payload.messageId === "string" ? item.payload.messageId : undefined;
-              const by = typeof item.payload.by === "string" ? item.payload.by : "me";
-              const pin: StoredPin = {
-                id: ref,
-                n: typeof item.payload.n === "number" ? item.payload.n : item.revision,
-                by,
-                at: item.timestamp,
-                ...(messageId ? { messageId } : {}),
-              };
-              this.chatPinShapes.set(linkId, `${ref}|0`);
-              if (await this.host.applyChatPinDelta({ linkId, pin })) stateTouched = true;
-            }
-            continue;
-          }
-
-          if (item.kind === "chat.delete") {
-            const msgId = typeof item.payload.id === "string" ? item.payload.id : item.itemId;
-            const existed = await this.host.storage().getMessage(linkId, msgId);
-            await this.host.noteSyncedDelete(linkId, msgId, existed);
-            if (existed) markMsgChanged(linkId, msgId);
-            stateTouched = true;
-            continue;
-          }
-
-          if (item.kind === "chat.reaction") {
-            const msgId = typeof item.payload.messageId === "string" ? item.payload.messageId : "";
-            const by = typeof item.payload.by === "string" ? item.payload.by : "";
-            if (!msgId || !by) continue;
-            const emoji = item.deleted ? "" : typeof item.payload.emoji === "string" ? item.payload.emoji : "";
-            this.reactionShapes.set(`${item.scope}\0${msgId}\0${by}`, emoji);
-            const patched = await this.host.storage().patchMessage(linkId, msgId, (stored) => {
-              const cur = stored.reactions?.[by];
-              if (cur && cur.e === emoji && cur.at >= item.timestamp) return null;
-              const nextReaction: MessageReaction = {
-                e: emoji,
-                n: Math.max((cur?.n ?? 0) + 1, item.revision),
-                at: item.timestamp,
-              };
-              return { reactions: { ...(stored.reactions ?? {}), [by]: nextReaction } };
-            });
-            if (patched) markMsgChanged(linkId, msgId);
-            continue;
-          }
-
-          if (item.kind === "chat.message" || item.kind === "chat.edit") {
-            const msgId = typeof item.payload.id === "string" ? item.payload.id : item.itemId;
-            if (!msgId || this.host.isMessageDeleted(linkId, msgId)) continue;
-            const existing = await this.host.storage().getMessage(linkId, msgId);
-            const built = await this.buildSyncedChatMessage(linkId, msgId, item, existing);
-            if (!built) continue;
-            await this.host.noteSyncedMessage(linkId, built);
-            markMsgChanged(linkId, msgId);
-            stateTouched = true;
-            continue;
-          }
-        }
-
-        if (item.scope.startsWith("group:")) {
-          const groupId = item.scope.slice(6);
-          // Never resurrect messages, reactions, or read cursors for a left or forgotten group.
-          if (!groupId || this.engine.isScopeDropped(item.scope) || !this.hostHasGroup(groupId)) continue;
-          const storageLinkId = `group:${groupId}`;
-
-          if (item.kind === "group.meta" || item.kind === "group.checkpoint") {
-            continue;
-          }
-
-          if (item.kind === "group.read") {
-            const ts = typeof item.payload.upToTimestamp === "number" ? Math.max(0, Math.floor(item.payload.upToTimestamp)) : 0;
-            const msgId = typeof item.payload.messageId === "string" && item.payload.messageId ? item.payload.messageId : undefined;
-            const nextCur: CompanionReadCursor = { upToTimestamp: ts, ...(msgId ? { messageId: msgId } : {}) };
-            const prev = this.readCursors.get(item.scope);
-            if (!prev || ts > prev.upToTimestamp || (ts === prev.upToTimestamp && msgId && msgId !== prev.messageId)) {
-              this.readCursors.set(item.scope, nextCur);
-            }
-            if (item.authorDevice !== ownId) {
-              const prevIn = this.inboundReadCursors.get(item.scope);
-              if (!prevIn || ts > prevIn.upToTimestamp || (ts === prevIn.upToTimestamp && msgId && msgId !== prevIn.messageId)) {
-                this.inboundReadCursors.set(item.scope, nextCur);
-                changedGroupReadScopes.add(item.scope);
-                stateTouched = true;
+              if (item.authorDevice !== ownId) {
+                const prevIn = this.inboundReadCursors.get(item.scope);
+                if (!prevIn || ts > prevIn.upToTimestamp || (ts === prevIn.upToTimestamp && msgId && msgId !== prevIn.messageId)) {
+                  this.inboundReadCursors.set(item.scope, nextCur);
+                  stateTouched = true;
+                }
               }
+              continue;
             }
-            continue;
+
+            if (item.kind === "chat.pin") {
+              if (item.deleted || !item.payload.ref) {
+                const unpinned: StoredPin = {
+                  id: "",
+                  n: item.revision,
+                  by: typeof item.payload.by === "string" ? item.payload.by : "me",
+                  at: item.timestamp,
+                };
+                this.chatPinShapes.set(linkId, "|1");
+                if (await this.host.applyChatPinDelta({ linkId, pin: unpinned })) stateTouched = true;
+              } else {
+                const ref = String(item.payload.ref);
+                const messageId = typeof item.payload.messageId === "string" ? item.payload.messageId : undefined;
+                const by = typeof item.payload.by === "string" ? item.payload.by : "me";
+                const pin: StoredPin = {
+                  id: ref,
+                  n: typeof item.payload.n === "number" ? item.payload.n : item.revision,
+                  by,
+                  at: item.timestamp,
+                  ...(messageId ? { messageId } : {}),
+                };
+                this.chatPinShapes.set(linkId, `${ref}|0`);
+                if (await this.host.applyChatPinDelta({ linkId, pin })) stateTouched = true;
+              }
+              continue;
+            }
+
+            if (item.kind === "chat.delete") {
+              const msgId = typeof item.payload.id === "string" ? item.payload.id : item.itemId;
+              const existed = await this.host.storage().getMessage(linkId, msgId);
+              await this.host.noteSyncedDelete(linkId, msgId, existed);
+              if (existed) markMsgChanged(linkId, msgId);
+              stateTouched = true;
+              continue;
+            }
+
+            if (item.kind === "chat.reaction") {
+              const msgId = typeof item.payload.messageId === "string" ? item.payload.messageId : "";
+              const by = typeof item.payload.by === "string" ? item.payload.by : "";
+              if (!msgId || !by) continue;
+              const emoji = item.deleted ? "" : typeof item.payload.emoji === "string" ? item.payload.emoji : "";
+              setBounded(this.reactionShapes, `${item.scope}\0${msgId}\0${by}`, emoji, MAX_TRACKED_REACTION_SHAPES);
+              const patched = await this.host.storage().patchMessage(linkId, msgId, (stored) => {
+                const cur = stored.reactions?.[by];
+                if (cur && cur.e === emoji && cur.at >= item.timestamp) return null;
+                const nextReaction: MessageReaction = {
+                  e: emoji,
+                  n: Math.max((cur?.n ?? 0) + 1, item.revision),
+                  at: item.timestamp,
+                };
+                return { reactions: { ...(stored.reactions ?? {}), [by]: nextReaction } };
+              });
+              if (patched) markMsgChanged(linkId, msgId);
+              continue;
+            }
+
+            if (item.kind === "chat.message" || item.kind === "chat.edit") {
+              const msgId = typeof item.payload.id === "string" ? item.payload.id : item.itemId;
+              if (!msgId || this.host.isMessageDeleted(linkId, msgId)) continue;
+              const existing = await this.host.storage().getMessage(linkId, msgId);
+              const built = await this.buildSyncedChatMessage(linkId, msgId, item, existing);
+              if (!built) continue;
+              await this.host.noteSyncedMessage(linkId, built);
+              markMsgChanged(linkId, msgId);
+              stateTouched = true;
+              continue;
+            }
           }
 
-          if (item.kind === "group.delete") {
-            const msgId = typeof item.payload.id === "string" ? item.payload.id : item.itemId;
-            const existed = await this.host.storage().getMessage(storageLinkId, msgId);
-            await this.host.noteSyncedDelete(storageLinkId, msgId, existed);
-            if (existed) markMsgChanged(storageLinkId, msgId);
-            stateTouched = true;
-            continue;
-          }
+          if (item.scope.startsWith("group:")) {
+            const groupId = item.scope.slice(6);
+            // Never resurrect messages, reactions, or read cursors for a left or forgotten group.
+            if (!groupId || this.engine.isScopeDropped(item.scope) || !this.hostHasGroup(groupId)) continue;
+            this.materializedScopes.add(item.scope);
+            const storageLinkId = `group:${groupId}`;
 
-          if (item.kind === "group.reaction") {
-            const msgId = typeof item.payload.messageId === "string" ? item.payload.messageId : "";
-            const by = typeof item.payload.by === "string" ? item.payload.by : "";
-            if (!msgId || !by) continue;
-            const emoji = item.deleted ? "" : typeof item.payload.emoji === "string" ? item.payload.emoji : "";
-            this.reactionShapes.set(`${item.scope}\0${msgId}\0${by}`, emoji);
-            const patched = await this.host.storage().patchMessage(storageLinkId, msgId, (stored) => {
-              const cur = stored.reactions?.[by];
-              if (cur && cur.e === emoji && cur.at >= item.timestamp) return null;
-              const nextReaction: MessageReaction = {
-                e: emoji,
-                n: Math.max((cur?.n ?? 0) + 1, item.revision),
-                at: item.timestamp,
-              };
-              return { reactions: { ...(stored.reactions ?? {}), [by]: nextReaction } };
-            });
-            if (patched) markMsgChanged(storageLinkId, msgId);
-            continue;
-          }
+            if (item.kind === "group.meta" || item.kind === "group.checkpoint") {
+              continue;
+            }
 
-          if (item.kind === "group.message" || item.kind === "group.edit") {
-            const msgId = typeof item.payload.id === "string" ? item.payload.id : item.itemId;
-            if (!msgId || this.host.isMessageDeleted(storageLinkId, msgId)) continue;
-            const existing = await this.host.storage().getMessage(storageLinkId, msgId);
-            const built = this.buildSyncedGroupMessage(storageLinkId, msgId, item, existing);
-            if (!built) continue;
-            await this.host.noteSyncedMessage(storageLinkId, built);
-            markMsgChanged(storageLinkId, msgId);
-            stateTouched = true;
+            if (item.kind === "group.read") {
+              const rawTs = item.payload.upToTimestamp;
+              if (typeof rawTs !== "number" || !Number.isSafeInteger(rawTs) || rawTs < 0) continue;
+              const ts = Math.min(rawTs, maxAllowedTs);
+              const msgId = typeof item.payload.messageId === "string" && item.payload.messageId ? item.payload.messageId : undefined;
+              const nextCur: CompanionReadCursor = { upToTimestamp: ts, ...(msgId ? { messageId: msgId } : {}) };
+              const prev = this.readCursors.get(item.scope);
+              if (!prev || ts > prev.upToTimestamp || (ts === prev.upToTimestamp && msgId && msgId !== prev.messageId)) {
+                this.readCursors.set(item.scope, nextCur);
+              }
+              if (item.authorDevice !== ownId) {
+                const prevIn = this.inboundReadCursors.get(item.scope);
+                if (!prevIn || ts > prevIn.upToTimestamp || (ts === prevIn.upToTimestamp && msgId && msgId !== prevIn.messageId)) {
+                  this.inboundReadCursors.set(item.scope, nextCur);
+                  changedGroupReadScopes.add(item.scope);
+                  stateTouched = true;
+                }
+              }
+              continue;
+            }
+
+            if (item.kind === "group.delete") {
+              const msgId = typeof item.payload.id === "string" ? item.payload.id : item.itemId;
+              const existed = await this.host.storage().getMessage(storageLinkId, msgId);
+              await this.host.noteSyncedDelete(storageLinkId, msgId, existed);
+              if (existed) markMsgChanged(storageLinkId, msgId);
+              stateTouched = true;
+              continue;
+            }
+
+            if (item.kind === "group.reaction") {
+              const msgId = typeof item.payload.messageId === "string" ? item.payload.messageId : "";
+              const by = typeof item.payload.by === "string" ? item.payload.by : "";
+              if (!msgId || !by) continue;
+              const emoji = item.deleted ? "" : typeof item.payload.emoji === "string" ? item.payload.emoji : "";
+              setBounded(this.reactionShapes, `${item.scope}\0${msgId}\0${by}`, emoji, MAX_TRACKED_REACTION_SHAPES);
+              const patched = await this.host.storage().patchMessage(storageLinkId, msgId, (stored) => {
+                const cur = stored.reactions?.[by];
+                if (cur && cur.e === emoji && cur.at >= item.timestamp) return null;
+                const nextReaction: MessageReaction = {
+                  e: emoji,
+                  n: Math.max((cur?.n ?? 0) + 1, item.revision),
+                  at: item.timestamp,
+                };
+                return { reactions: { ...(stored.reactions ?? {}), [by]: nextReaction } };
+              });
+              if (patched) markMsgChanged(storageLinkId, msgId);
+              continue;
+            }
+
+            if (item.kind === "group.message" || item.kind === "group.edit") {
+              const msgId = typeof item.payload.id === "string" ? item.payload.id : item.itemId;
+              if (!msgId || this.host.isMessageDeleted(storageLinkId, msgId)) continue;
+              const existing = await this.host.storage().getMessage(storageLinkId, msgId);
+              const built = this.buildSyncedGroupMessage(storageLinkId, msgId, item, existing);
+              if (!built) continue;
+              await this.host.noteSyncedMessage(storageLinkId, built);
+              markMsgChanged(storageLinkId, msgId);
+              stateTouched = true;
+            }
           }
+        } catch {
+          // Isolate per-item storage/validation failures so remaining batch items still materialize.
         }
       }
 
@@ -1948,11 +2086,15 @@ export class CompanionPeerManager {
       }
 
       if (hasSettingsPatch) {
-        if (await this.host.applySafeSettings(settingsPatch)) stateTouched = true;
+        try {
+          if (await this.host.applySafeSettings(settingsPatch)) stateTouched = true;
+        } catch { /* ignore refused settings patch */ }
       }
 
       for (const [linkId, ids] of changedMsgIds) {
-        await this.host.notifyMessagesChanged(linkId, [...ids]);
+        try {
+          await this.host.notifyMessagesChanged(linkId, [...ids]);
+        } catch { /* ignore per-link notification error */ }
       }
 
       if (stateTouched) {
@@ -2108,6 +2250,7 @@ export class CompanionPeerManager {
     const removedRead = this.readCursors.delete(scope);
     const removedInboundRead = this.inboundReadCursors.delete(scope);
     this.effectiveGroupReads.delete(scope);
+    this.materializedScopes.delete(scope);
     if (scope.startsWith("chat:")) {
       this.chatPinShapes.delete(scope.slice(5));
     }
@@ -2250,7 +2393,7 @@ export class CompanionPeerManager {
         const shapeKey = `${scope}\0${msg.id}\0${by}`;
         const prevEmoji = this.reactionShapes.get(shapeKey);
         if (prevEmoji === rx.e) continue;
-        this.reactionShapes.set(shapeKey, rx.e);
+        setBounded(this.reactionShapes, shapeKey, rx.e, MAX_TRACKED_REACTION_SHAPES);
         const rxItemId = safeCompanionItemId(`rx:${msg.id}:${by}`);
         const curRx = this.engine.getItem(scope, rxItemId);
         if (rx.e === "" && !curRx) continue;
@@ -2313,6 +2456,7 @@ export class CompanionPeerManager {
 
   private captureStateDeltas(state: EngineState, persistEach: boolean): boolean {
     let changed = false;
+    const ownId = this.signer ? deviceKeyZ32(this.signer.publicKey) : "";
     const seenChats = new Set<string>();
 
     for (const link of state.links) {
@@ -2322,14 +2466,23 @@ export class CompanionPeerManager {
       const wasDropped =
         Boolean(isCompanionScope(chatScope) && this.engine?.isScopeDropped(chatScope)) ||
         Boolean(this.engine?.hasTombstone("contacts", itemId));
-      if (isCompanionScope(chatScope)) this.engine?.undropScope(chatScope);
+      if (isCompanionScope(chatScope)) {
+        this.engine?.undropScope(chatScope);
+        if (!this.materializedScopes.has(chatScope) && this.host.hasChat(link.id)) {
+          this.onScopeAdded(chatScope);
+        }
+      }
 
       const shape = this.contactShapeOf(link);
       const prev = this.contactShapes.get(link.id);
       if (prev !== shape || wasDropped) {
+        const cur = !wasDropped ? this.engine?.getItem("contacts", itemId) : undefined;
+        if (!prev && !wasDropped && cur && !cur.deleted && cur.authorDevice !== ownId) {
+          if (isCompanionScope(chatScope)) this.onScopeAdded(chatScope);
+          continue;
+        }
         const wasVerified = prev?.endsWith("|1") ?? false;
         this.contactShapes.set(link.id, shape);
-        const cur = !wasDropped ? this.engine?.getItem("contacts", itemId) : undefined;
         const identical =
           !prev &&
           !wasDropped &&
@@ -2432,6 +2585,9 @@ export class CompanionPeerManager {
       seenGroups.add(group.id);
       const scope = `group:${group.id}`;
       if (!isCompanionScope(scope)) continue;
+      if (!this.materializedScopes.has(scope) && this.hostHasGroup(group.id)) {
+        this.onScopeAdded(scope);
+      }
       const groupRefId = safeCompanionItemId(`group:${group.id}`);
       const wasDropped = Boolean(this.engine?.isScopeDropped(scope) || this.engine?.hasTombstone("contacts", groupRefId));
       const shape = this.groupShapeOf(group);

@@ -36,6 +36,7 @@
     "pairButton": "إقران مرافق",
     "pairSubmit": "حفظ المرافق",
     "peerStats": "{{pending}} معلّقة · {{scopes}} نطاقات",
+    "rePairNotice": "تم تدوير السر. شارك رمز الإقران الجديد مع: {{devices}}",
     "revokeButton": "إلغاء الاعتماد",
     "revokeConfirm": "تأكيد الإلغاء",
     "secretLabel": "السر المشترك (للمفتاح المنفرد)",

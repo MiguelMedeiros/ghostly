@@ -16,6 +16,7 @@ import {
   deviceKeyZ32,
   deviceLinkPairing,
   fromBase64Url,
+  identityFromSeedB64,
   newDeviceSetSecret,
   randomBytes,
   seedSigner,
@@ -1309,5 +1310,303 @@ describe("GhostlyNode <-> Headless CLI Companion E2E catch-up, convergence, and 
     await expect(node2.pairCompanion({ peerKey: `${createIdentity().pubKeyZ32}:Other` })).rejects.toThrow(
       /walletMainnetForbidden/,
     );
+  });
+
+  it("enforces peer-key match on verified contacts, bounds read cursors, isolates batch errors, materializes late chats, sanitizes CLI quotes, rotates secrets on revoke, guards role switches, and honors enableAppCompanion=false", async () => {
+    const pkarr = new MemoryPkarr({ publishMs: 4, visibleAfterMs: 2, readMs: 4 });
+    const native = new NativeWorld();
+    native.latencyMs = 2;
+    native.dialMs = 5;
+    native.dialFailMs = 15;
+    native.hexIds = true;
+
+    // 1) enableAppCompanion: false skips companion startup and refuses all 6 app-side companion methods.
+    const cliLikeNode = new GhostlyNode(
+      { onState: () => {}, onMessages: () => {}, onCallSignal: () => {}, onAttention: () => {}, onDeviceGate: () => {} },
+      {
+        automaticWallets: false,
+        singleDevice: true,
+        offline: true,
+        enableAppCompanion: false,
+        transport: pkarr.transport(),
+      },
+    );
+    activeNodes.push(cliLikeNode);
+    await cliLikeNode.start();
+    expect(cliLikeNode.getState().companion).toBeUndefined();
+    await expect(cliLikeNode.companionStatus()).rejects.toThrow("Use ghostly companion on the CLI");
+    await expect(cliLikeNode.pairCompanion({})).rejects.toThrow("Use ghostly companion on the CLI");
+    await expect(cliLikeNode.revokeCompanion({ device: "x" })).rejects.toThrow("Use ghostly companion on the CLI");
+    await expect(cliLikeNode.companionSetEnabled({ enabled: true })).rejects.toThrow("Use ghostly companion on the CLI");
+    await expect(cliLikeNode.syncCompanionNow()).rejects.toThrow("Use ghostly companion on the CLI");
+    await expect(cliLikeNode.companionMarkRead({ scope: "chat:a", upToTimestamp: 1 })).rejects.toThrow(
+      "Use ghostly companion on the CLI",
+    );
+    await cliLikeNode.shutdown();
+
+    // 2) Boot primary App node with a paired 1:1 link to Bob.
+    const bob = createIdentity();
+    const mallory = createIdentity();
+    const chatId = "bob-sec-1";
+    const chatScope = `chat:${chatId}` as const;
+    await db.putLink({
+      id: chatId,
+      profile: "paired-chat/1",
+      seedB64: createIdentity().seedB64,
+      peerPubKeyZ32: bob.pubKeyZ32,
+      pairedPeerKey: bob.pubKeyZ32,
+      peerTrust: { version: 1 },
+      encKeyB64: toBase64Url(randomBytes(32)),
+      createdAt: 1_000,
+      label: "Bob",
+      hasChat: true,
+    });
+
+    const node = new GhostlyNode(
+      { onState: () => {}, onMessages: () => {}, onCallSignal: () => {}, onAttention: () => {}, onDeviceGate: () => {} },
+      {
+        automaticWallets: false,
+        singleDevice: true,
+        transport: pkarr.transport(),
+        pollIntervals: FAST_POLL,
+        nativeTransports: {
+          "iroh/1": async (seedB64) => native.endpoint("iroh/1", `sec-${seedB64.slice(0, 8)}`),
+        },
+      },
+    );
+    activeNodes.push(node);
+    await node.start();
+
+    // 3) Shell-injection sanitization on cliEnrollCommand.
+    await node.updateSettings({ settings: { nick: "a$(id)b`whoami`;\"rm\"'x" } });
+    const d = newDeviceSetSecret();
+    const piOneSigner = seedSigner(randomBytes(32));
+    const piTwoSigner = seedSigner(randomBytes(32));
+    const initialPair = await node.pairCompanion({
+      peerKey: `companion:${toBase64Url(piOneSigner.publicKey)}:Pi-One`,
+      deviceSetSecret: toBase64Url(d),
+      showSecret: true,
+    });
+    await node.pairCompanion({
+      peerKey: `companion:${toBase64Url(piTwoSigner.publicKey)}:Pi-Two`,
+      showSecret: true,
+    });
+    const statusWithTwo = await node.companionStatus({ showSecret: true });
+    const initialSecretB64 = statusWithTwo.deviceSetSecret;
+    expect(statusWithTwo.cliEnrollCommand).toMatch(/^ghostly companion on --device 'client:[^']+:[A-Za-z0-9 ._-]+'$/);
+    expect(statusWithTwo.cliEnrollCommand).not.toMatch(/[$()`;"]/);
+
+    // Pair Pi-One headlessly with both Pi-One and Pi-Two in the active roster.
+    const piTwoId = deviceKeyZ32(piTwoSigner.publicKey);
+    const piOne = startHeadlessCompanionPeer({
+      pkarr,
+      native,
+      name: "pi-one",
+      deviceSetSecret: d,
+      companionSigner: piOneSigner,
+      clientPublicKey: fromBase64Url(initialPair.deviceKey!),
+      clientName: "Desktop",
+    });
+    activeSims.push(piOne);
+    piOne.roster.rotateDeviceSet(d, [
+      { key: fromBase64Url(initialPair.deviceKey!), role: "client", name: "Desktop" },
+      { key: piOneSigner.publicKey, role: "companion", name: "Pi-One" },
+      { key: piTwoSigner.publicKey, role: "companion", name: "Pi-Two" },
+    ]);
+
+    await vi.waitFor(
+      async () => {
+        const s = await node.companionStatus();
+        expect(s.companions.find((c) => c.deviceId === piOne.deviceId)?.connected).toBe(true);
+      },
+      { timeout: 10_000, interval: 40 },
+    );
+
+    // 4) Finding 1: verified: true with mismatched or missing peer key NEVER stamps peerTrust; matching peer key DOES.
+    const curContactRev = piOne.engine.getItem("contacts", `contact:${chatId}`)?.revision ?? 1;
+    expect(
+      piOne.engine.appendDelta({
+        scope: "contacts",
+        itemId: `contact:${chatId}`,
+        revision: curContactRev + 1,
+        kind: "contact.upsert",
+        timestamp: 2_000,
+        payload: { chat: chatId, peer: mallory.pubKeyZ32, label: "Bob Spoof Attempt", verified: true },
+      }).ok,
+    ).toBe(true);
+    piOne.pushToClient();
+    await vi.waitFor(
+      () => expect(node.getState().links.find((l) => l.id === chatId)?.label).toBe("Bob Spoof Attempt"),
+      { timeout: 5_000, interval: 30 },
+    );
+    expect(node.getState().links.find((l) => l.id === chatId)?.peerVerified).toBe(false);
+    expect((await db.getLinks()).find((l) => l.id === chatId)?.peerTrust?.verifiedKey).toBeUndefined();
+
+    const nextContactRev = (piOne.engine.getItem("contacts", `contact:${chatId}`)?.revision ?? curContactRev + 1) + 2;
+    expect(
+      piOne.engine.appendDelta({
+        scope: "contacts",
+        itemId: `contact:${chatId}`,
+        revision: nextContactRev,
+        kind: "contact.verify",
+        timestamp: Date.now() + 100,
+        payload: { chat: chatId, peer: bob.pubKeyZ32, label: "Bob Verified", verified: true },
+      }).ok,
+    ).toBe(true);
+    piOne.pushToClient();
+    await vi.waitFor(
+      () => expect(node.getState().links.find((l) => l.id === chatId)?.peerVerified).toBe(true),
+      { timeout: 5_000, interval: 30 },
+    );
+
+    // 5) Finding 2: local markRead rejects non-safe/negative timestamps and clamps far-future timestamps; inbound 9e15 is clamped.
+    await expect(node.companionMarkRead({ scope: chatScope, upToTimestamp: Number.NaN })).rejects.toThrow(
+      /companion-invalidPayload/,
+    );
+    await expect(node.companionMarkRead({ scope: chatScope, upToTimestamp: Number.POSITIVE_INFINITY })).rejects.toThrow(
+      /companion-invalidPayload/,
+    );
+    await expect(node.companionMarkRead({ scope: chatScope, upToTimestamp: -1 })).rejects.toThrow(
+      /companion-invalidPayload/,
+    );
+    await node.companionMarkRead({ scope: chatScope, upToTimestamp: 9_000_000_000_000_000 });
+    expect((await node.companionStatus()).readCursors[chatScope]!.upToTimestamp).toBeLessThanOrEqual(Date.now() + 65_000);
+
+    const peerChatScope = `chat:${chatId}` as const;
+    expect(
+      piOne.engine.appendDelta({
+        scope: peerChatScope,
+        itemId: "read-state",
+        revision: 50,
+        kind: "chat.read",
+        timestamp: 3_000,
+        payload: { upToTimestamp: 9_000_000_000_000_000 },
+      }).ok,
+    ).toBe(true);
+    piOne.pushToClient();
+    await vi.waitFor(
+      () => {
+        const inboundTs = node.getState().companion?.readCursors?.[peerChatScope]?.upToTimestamp;
+        expect(inboundTs).toBeDefined();
+        expect(inboundTs!).toBeLessThanOrEqual(Date.now() + 65_000);
+      },
+      { timeout: 5_000, interval: 30 },
+    );
+
+    // 6) Finding 3a: items arriving for chat:<lateLinkId> BEFORE the chat exists locally are materialized once added!
+    const carol = createIdentity();
+    const lateMineSeed = createIdentity().seedB64;
+    const lateLinkId = identityFromSeedB64(lateMineSeed).pubKeyZ32.slice(0, 16);
+    const lateScope = `chat:${lateLinkId}` as const;
+    expect(
+      piOne.engine.appendDelta({
+        scope: "contacts",
+        itemId: `contact:${lateLinkId}`,
+        revision: 1,
+        kind: "contact.upsert",
+        timestamp: 3_200,
+        payload: { chat: lateLinkId, peer: carol.pubKeyZ32, label: "Carol Late", verified: false },
+      }).ok,
+    ).toBe(true);
+    expect(
+      piOne.engine.appendDelta({
+        scope: lateScope,
+        itemId: "peer_late_1",
+        revision: 1,
+        kind: "chat.message",
+        timestamp: 3_300,
+        payload: { id: "peer_late_1", from: "peer", text: "Arrived before local chat existed", timestamp: 3_300 },
+      }).ok,
+    ).toBe(true);
+    piOne.pushToClient();
+    await vi.waitFor(
+      async () => expect((await node.companionStatus()).scopes[lateScope]).toBeGreaterThanOrEqual(1),
+      { timeout: 5_000, interval: 30 },
+    );
+    expect(await node.getMessages(lateLinkId)).toEqual([]);
+
+    await node.ensureLink({
+      profile: "paired-chat/1",
+      seedB64: lateMineSeed,
+      peerPubKeyZ32: carol.pubKeyZ32,
+      encKeyB64: toBase64Url(randomBytes(32)),
+    });
+    await vi.waitFor(
+      async () => {
+        const msgs = await node.getMessages(lateLinkId);
+        expect(msgs.map((m) => m.text)).toContain("Arrived before local chat existed");
+        expect(node.getState().links.find((l) => l.id === lateLinkId)?.label).toBe("Carol Late");
+      },
+      { timeout: 5_000, interval: 30 },
+    );
+
+    // 7) Finding 3b: a throwing item in a batch does not drop sibling items or stall syncNow().
+    const origPutMessage = node.storage.putMessage.bind(node.storage);
+    const throwOnceSpy = vi.spyOn(node.storage, "putMessage").mockImplementation(async (msg) => {
+      if (msg.id === "peer_throw_bad") throw new Error("Simulated storage write failure");
+      return origPutMessage(msg);
+    });
+    expect(
+      piOne.engine.appendDelta({
+        scope: chatScope,
+        itemId: "peer_throw_bad",
+        revision: 1,
+        kind: "chat.message",
+        timestamp: 4_000,
+        payload: { id: "peer_throw_bad", from: "peer", text: "Throws on write", timestamp: 4_000 },
+      }).ok,
+    ).toBe(true);
+    expect(
+      piOne.engine.appendDelta({
+        scope: chatScope,
+        itemId: "peer_survives_batch",
+        revision: 1,
+        kind: "chat.message",
+        timestamp: 4_100,
+        payload: { id: "peer_survives_batch", from: "peer", text: "Sibling item survives", timestamp: 4_100 },
+      }).ok,
+    ).toBe(true);
+    piOne.pushToClient();
+    await vi.waitFor(
+      async () => {
+        const msgs = await node.getMessages(chatId);
+        expect(msgs.map((m) => m.text)).toContain("Sibling item survives");
+      },
+      { timeout: 5_000, interval: 30 },
+    );
+    throwOnceSpy.mockRestore();
+
+    // 8) Finding 6: role change refuses cleanly if restoreSnapshot fails, and closes/reconnects cleanly when valid.
+    const restoreFailSpy = vi
+      .spyOn(CompanionSyncEngine.prototype, "restoreSnapshot")
+      .mockReturnValueOnce({ ok: false, error: "invalidPayload", detail: "corrupted role snapshot" });
+    await expect(node.pairCompanion({ role: "companion" })).rejects.toThrow(/invalidPayload/);
+    restoreFailSpy.mockRestore();
+    expect((await node.companionStatus()).role).toBe("client");
+
+    piOne.roster.rotateDeviceSet(d, [
+      { key: fromBase64Url(initialPair.deviceKey!), role: "companion", name: "Desktop" },
+      { key: piOneSigner.publicKey, role: "companion", name: "Pi-One" },
+      { key: piTwoSigner.publicKey, role: "companion", name: "Pi-Two" },
+    ]);
+    const switchedRole = await node.pairCompanion({ role: "companion" });
+    expect(switchedRole.role).toBe("companion");
+    await vi.waitFor(
+      async () => {
+        const s = await node.companionStatus();
+        expect(s.companions.find((c) => c.deviceId === piOne.deviceId)?.connected).toBe(true);
+      },
+      { timeout: 10_000, interval: 40 },
+    );
+
+    // 9) Finding 5: revokeCompanion rotates deviceSetSecret by default and surfaces rePairNeeded for remaining companions.
+    const afterDefaultRevoke = await node.revokeCompanion({ device: piOne.deviceId });
+    expect(afterDefaultRevoke.companions.map((c) => c.deviceId)).toEqual([piTwoId]);
+    expect(afterDefaultRevoke.companions[0]?.needsRePair).toBe(true);
+    expect(afterDefaultRevoke.rePairNeeded).toEqual(["Pi-Two"]);
+    const afterRevokeWithSecret = await node.companionStatus({ showSecret: true });
+    expect(afterRevokeWithSecret.deviceSetSecret).not.toBe("<hidden>");
+    expect(afterRevokeWithSecret.deviceSetSecret).not.toBe(initialSecretB64);
+    await expect(node.syncCompanionNow({ device: piOne.deviceId })).rejects.toThrow(/deviceRevoked/);
   });
 });

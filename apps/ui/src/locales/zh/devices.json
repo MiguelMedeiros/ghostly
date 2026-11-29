@@ -36,6 +36,7 @@
     "pairButton": "配对伴随节点",
     "pairSubmit": "保存伴随节点",
     "peerStats": "{{pending}} 待发 · {{scopes}} 范围",
+    "rePairNotice": "密钥已轮换。请将新的配对码分享给：{{devices}}",
     "revokeButton": "撤销",
     "revokeConfirm": "确认撤销",
     "secretLabel": "共享密钥（仅填公钥时使用）",

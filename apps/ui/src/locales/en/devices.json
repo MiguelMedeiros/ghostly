@@ -36,6 +36,7 @@
     "pairButton": "Pair companion",
     "pairSubmit": "Save companion",
     "peerStats": "{{pending}} pending · {{scopes}} scopes",
+    "rePairNotice": "Secret rotated. Share the new pairing code with: {{devices}}",
     "revokeButton": "Revoke",
     "revokeConfirm": "Confirm revoke",
     "secretLabel": "Shared secret (for bare keys)",

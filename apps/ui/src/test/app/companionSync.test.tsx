@@ -7,6 +7,7 @@ import type { CompanionStatusView, CompanionSyncResultView } from "@ghostly/brow
 import { Sidebar } from "../../components/Sidebar";
 import { UpdateProvider } from "../../contexts/UpdateContext";
 import { groupReadAt } from "../../lib/groups";
+import { hashPassword } from "../../lib/settings";
 import * as shareLink from "../../lib/shareLink";
 import { addMessages, ensureSession, getUnreadCount, loadSession } from "../../lib/storage";
 import { Profile } from "../../pages/Profile";
@@ -41,7 +42,7 @@ function makeStatus(patch: Partial<CompanionStatusView> = {}): CompanionStatusVi
     deviceKey: OWN_KEY,
     deviceSetSecret: "<hidden>",
     pairingCode: null,
-    cliEnrollCommand: `ghostly companion on --device "client:${OWN_KEY}:App"`,
+    cliEnrollCommand: `ghostly companion on --device 'client:${OWN_KEY}:App'`,
     scopes: { "chat:alice": 2, contacts: 1 },
     scopeCounts: { "chat:alice": 2, contacts: 1 },
     bufferedDeltas: 3,
@@ -141,7 +142,7 @@ describe("Profile Companion Sync lazy UI", () => {
 
     // Copy CLI command uses plain copyText (no secret in it).
     await user.click(screen.getByTestId("companion-copy-cli"));
-    expect(copyTextSpy).toHaveBeenCalledWith(`ghostly companion on --device "client:${OWN_KEY}:App"`);
+    expect(copyTextSpy).toHaveBeenCalledWith(`ghostly companion on --device 'client:${OWN_KEY}:App'`);
     expect(copySecretSpy).not.toHaveBeenCalled();
 
     // Reveal pairing code and copy via copySecret.
@@ -271,8 +272,160 @@ describe("Profile Companion Sync lazy UI", () => {
       // peer_1, peer_3, and peer_2 are now covered (up to peer_2), while peer_4 stays unread despite 2_400 <= 2_500.
       await waitFor(() => expect(getUnreadCount(loadSession(sessionId)!)).toBe(1));
       expect(await screen.findByTestId("chat-row-unread")).toHaveTextContent("1");
+
+      // Bogus far-future timestamps (e.g. 9e15) are clamped to Date.now() + 60_000 so a group or chat is never silenced forever.
+      const beforeClamp = Date.now();
+      act(() => {
+        fakeEngine.update({
+          companion: {
+            enabled: true,
+            connectedPeers: 1,
+            totalPeers: 1,
+            pendingDeltas: 0,
+            readCursors: {
+              "chat:link-alice": { upToTimestamp: 9_000_000_000_000_000 },
+              "group:grp-1": { upToTimestamp: 9_000_000_000_000_000 },
+            },
+          },
+        });
+      });
+      const clampedGroupAt = groupReadAt("grp-1");
+      expect(clampedGroupAt).toBeGreaterThanOrEqual(beforeClamp);
+      expect(clampedGroupAt).toBeLessThanOrEqual(Date.now() + 65_000);
     } finally {
       unsub();
+    }
+  });
+
+  it("gates pairing and showing the pairing code on the lock password, avoids secret refetches on 5s polls, and shows the re-pair notice on revoke", async () => {
+    localStorage.setItem(
+      "ghostly_app_settings",
+      JSON.stringify({
+        lockScreen: {
+          enabled: true,
+          passwordHash: await hashPassword("correct-horse"),
+          timeoutMinutes: 5,
+        },
+      }),
+    );
+
+    const secondPeer = {
+      deviceId: "e".repeat(52),
+      key: "F".repeat(43),
+      role: "companion" as const,
+      name: "Cloud Box",
+      connected: true,
+      peerCursors: {},
+      ackedCursors: {},
+      pendingDeltas: 0,
+    };
+
+    let current = makeStatus({
+      enabled: false,
+      running: false,
+      deviceId: null,
+      deviceKey: null,
+      cliEnrollCommand: null,
+      scopes: {},
+      scopeCounts: {},
+      bufferedDeltas: 0,
+      companions: [],
+      devices: [],
+    });
+
+    fakeEngine.on("deviceSet", () => ({ state: "single", devices: [] }));
+    fakeEngine.on("deviceHandoffView", () => null);
+    fakeEngine.on("companionStatus", (params) => ({
+      ...current,
+      deviceSetSecret: params?.showSecret && current.deviceId ? SECRET : "<hidden>",
+      pairingCode:
+        params?.showSecret && current.deviceId
+          ? `ghostly-companion:v1:${SECRET}:${OWN_KEY}:client:App`
+          : null,
+    }));
+    fakeEngine.on("pairCompanion", () => {
+      const both = [makeStatus().companions[0]!, secondPeer];
+      current = makeStatus({ companions: both, devices: both });
+      return current;
+    });
+    fakeEngine.on("revokeCompanion", () => {
+      const remaining = [{ ...secondPeer, connected: false, needsRePair: true }];
+      current = makeStatus({
+        companions: remaining,
+        devices: remaining,
+        rePairNeeded: ["Cloud Box"],
+      });
+      return current;
+    });
+
+    const { user, unmount } = renderApp(<Profile />);
+    const card = await screen.findByTestId("profile-companion");
+    await user.click(within(card).getByTestId("companion-open"));
+
+    const codeInput = await screen.findByTestId("companion-input-code");
+    await user.type(codeInput, `ghostly-companion:v1:${SECRET}:${PEER_KEY}:companion`);
+    await user.click(screen.getByTestId("companion-pair-submit"));
+
+    // Pairing is gated on the lock password before calling pairCompanion.
+    expect(fakeEngine.callsTo("pairCompanion")).toHaveLength(0);
+    const gate = await screen.findByTestId("companion-password-gate");
+    await user.type(within(gate).getByTestId("companion-lock-password"), "wrong-password");
+    await user.click(within(gate).getByTestId("companion-lock-submit"));
+    expect(await screen.findByTestId("companion-lock-password-error")).toHaveTextContent("Wrong password.");
+    expect(fakeEngine.callsTo("pairCompanion")).toHaveLength(0);
+
+    await user.clear(within(gate).getByTestId("companion-lock-password"));
+    await user.type(within(gate).getByTestId("companion-lock-password"), "correct-horse");
+    await user.click(within(gate).getByTestId("companion-lock-submit"));
+    await waitFor(() => expect(fakeEngine.callsTo("pairCompanion")).toHaveLength(1));
+    expect(await screen.findAllByTestId("companion-peer-row")).toHaveLength(2);
+    unmount();
+
+    // Fresh mount while already paired: revealing the pairing code also requires the lock password,
+    // and the 5s poll never refetches showSecret: true or clobbers the revealed code.
+    fakeEngine.update({ companion: { enabled: true, connectedPeers: 2, totalPeers: 2, pendingDeltas: 0 } });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const mounted2 = renderApp(<Profile />);
+      await screen.findAllByTestId("companion-peer-row");
+      const secretCallsBefore = fakeEngine
+        .callsTo("companionStatus")
+        .filter((c) => Boolean(c?.showSecret)).length;
+
+      await mounted2.user.click(screen.getByTestId("companion-toggle-secret"));
+      expect(screen.queryByTestId("companion-pairing-code")).toBeNull();
+      expect(
+        fakeEngine.callsTo("companionStatus").filter((c) => Boolean(c?.showSecret)),
+      ).toHaveLength(secretCallsBefore);
+
+      const revealGate = await screen.findByTestId("companion-password-gate");
+      await mounted2.user.type(within(revealGate).getByTestId("companion-lock-password"), "correct-horse");
+      await mounted2.user.click(within(revealGate).getByTestId("companion-lock-submit"));
+
+      const expectedCode = `ghostly-companion:v1:${SECRET}:${OWN_KEY}:client:App`;
+      expect(await screen.findByTestId("companion-pairing-code")).toHaveTextContent(expectedCode);
+      const secretCallsAfterReveal = fakeEngine
+        .callsTo("companionStatus")
+        .filter((c) => Boolean(c?.showSecret)).length;
+      expect(secretCallsAfterReveal).toBe(secretCallsBefore + 1);
+
+      const totalCallsBeforePoll = fakeEngine.callsTo("companionStatus").length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_500);
+      });
+      expect(fakeEngine.callsTo("companionStatus").length).toBeGreaterThan(totalCallsBeforePoll);
+      expect(
+        fakeEngine.callsTo("companionStatus").filter((c) => Boolean(c?.showSecret)),
+      ).toHaveLength(secretCallsAfterReveal);
+      expect(screen.getByTestId("companion-pairing-code")).toHaveTextContent(expectedCode);
+
+      // Revoking Home Pi while Cloud Box remains displays the re-pair notice naming Cloud Box.
+      const rows = screen.getAllByTestId("companion-peer-row");
+      await mounted2.user.click(within(rows[0]!).getByTestId("companion-revoke"));
+      await mounted2.user.click(within(rows[0]!).getByTestId("companion-revoke-confirm"));
+      expect(await screen.findByTestId("companion-repair-notice")).toHaveTextContent("Cloud Box");
+    } finally {
+      vi.useRealTimers();
     }
   });
 

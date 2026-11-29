@@ -738,6 +738,7 @@ function stopBlockedApps(): void {
   for (const link of engine.state?.links ?? []) if (link.blocked) stopAppsIn(link.id);
 }
 
+const MAX_READ_CURSOR_SKEW_MS = 60_000;
 let appliedCompanionPrefix = "";
 const appliedCompanionCursors = new Map<string, string>();
 
@@ -761,9 +762,12 @@ export function applyCompanionReadCursors(notify = true): boolean {
   for (const known of [...appliedCompanionCursors.keys()]) {
     if (!(known in cursors)) appliedCompanionCursors.delete(known);
   }
+  const maxAllowedTs = Date.now() + MAX_READ_CURSOR_SKEW_MS;
   let advanced = false;
   for (const [scope, cur] of Object.entries(cursors)) {
-    const token = `${cur.upToTimestamp}:${cur.messageId ?? ""}`;
+    if (!Number.isSafeInteger(cur.upToTimestamp) || cur.upToTimestamp < 0) continue;
+    const boundedTs = Math.min(cur.upToTimestamp, maxAllowedTs);
+    const token = `${boundedTs}:${cur.messageId ?? ""}`;
     if (appliedCompanionCursors.get(scope) === token) continue;
     if (scope.startsWith("chat:")) {
       const linkId = scope.slice(5);
@@ -773,7 +777,7 @@ export function applyCompanionReadCursors(notify = true): boolean {
       if (!session) continue;
       if (isSessionSyncActive() && !isEngineBacked(session.id)) continue;
       appliedCompanionCursors.set(scope, token);
-      if (advanceSessionReadTo(session.id, cur.upToTimestamp, cur.messageId)) {
+      if (advanceSessionReadTo(session.id, boundedTs, cur.messageId)) {
         clearChatNotification(session.id);
         advanced = true;
       }
@@ -783,8 +787,8 @@ export function applyCompanionReadCursors(notify = true): boolean {
       const key = `${prefix}group_read_${groupId}`;
       let prev = 0;
       try { prev = Number(localStorage.getItem(key) ?? 0) || 0; } catch { /* ignore */ }
-      if (cur.upToTimestamp > prev) {
-        try { localStorage.setItem(key, String(cur.upToTimestamp)); } catch { /* ignore */ }
+      if (boundedTs > prev) {
+        try { localStorage.setItem(key, String(boundedTs)); } catch { /* ignore */ }
         clearChatNotification(`group:${groupId}`);
         advanced = true;
       }

@@ -141,6 +141,9 @@ export function lazyCompanionPeer(host: CompanionPeerHost) {
     onScreenChanged(linkId: string | null): void {
       instance?.onScreenChanged(linkId);
     },
+    onScopeAdded(scope: string): void {
+      instance?.onScopeAdded(scope);
+    },
     async onlineChanged(online: boolean): Promise<void> {
       await instance?.onlineChanged(online);
     },

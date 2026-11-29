@@ -36,6 +36,7 @@
     "pairButton": "コンパニオンを連携",
     "pairSubmit": "コンパニオンを保存",
     "peerStats": "未送信 {{pending}} · スコープ {{scopes}}",
+    "rePairNotice": "シークレットを更新しました。新しいペアリングコードを次の端末に設定してください: {{devices}}",
     "revokeButton": "失効",
     "revokeConfirm": "失効を確定",
     "secretLabel": "共有シークレット (鍵単体の場合)",

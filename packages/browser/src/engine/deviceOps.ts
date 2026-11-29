@@ -67,6 +67,13 @@ export class DeviceOps {
         const live = this.node.links.get(linkId);
         return Boolean(live && !live.stored.group && !live.stored.groupEntry);
       },
+      contactShape: (linkId) => {
+        const live = this.node.links.get(linkId);
+        if (!live || live.stored.group || live.stored.groupEntry) return undefined;
+        const s = live.stored;
+        const verified = Boolean(s.pairedPeerKey && (s.peerTrust ? s.peerTrust.verifiedKey === s.pairedPeerKey : true));
+        return `${s.peerPubKeyZ32 ?? ""}|${s.label ?? ""}|${s.peerNick ?? ""}|${verified ? 1 : 0}`;
+      },
       hasGroup: (groupId) => this.node.groups.holds(groupId),
       resolveGroupReadAt: (groupId, upToTimestamp, messageId) =>
         this.node.groups.effectiveReadCursorAt(groupId, upToTimestamp, messageId),
@@ -76,13 +83,21 @@ export class DeviceOps {
         const deleted = this.node.deletedIdsOf(linkId);
         return deleted.includes(messageId) || (messageId.startsWith("peer_") && deleted.includes(messageId.slice(5)));
       },
-      applyContactDelta: async ({ linkId, label, peerNick, verified }) => {
+      applyContactDelta: async ({ linkId, peer, label, peerNick, verified }) => {
         const live = this.node.links.get(linkId);
         if (!live || live.stored.group || live.stored.groupEntry) return false;
         const patch: Partial<StoredLink> = {};
         if (label !== null && label !== (live.stored.label ?? null)) patch.label = label || undefined;
         if (peerNick !== null && peerNick !== (live.stored.peerNick ?? null)) patch.peerNick = peerNick;
-        if (verified && live.stored.pairedPeerKey && live.stored.peerTrust?.verifiedKey !== live.stored.pairedPeerKey) {
+        const expectedPairedKey = live.stored.peerParticipationKeyZ32 ?? live.stored.peerPubKeyZ32;
+        if (
+          verified &&
+          peer !== null &&
+          peer === live.stored.peerPubKeyZ32 &&
+          live.stored.pairedPeerKey &&
+          live.stored.pairedPeerKey === expectedPairedKey &&
+          live.stored.peerTrust?.verifiedKey !== live.stored.pairedPeerKey
+        ) {
           patch.peerTrust = { version: 1, verifiedKey: live.stored.pairedPeerKey, verifiedAt: Date.now() };
         }
         if (!Object.keys(patch).length) return false;
@@ -1641,27 +1656,39 @@ export class DeviceOps {
   /** The device list after an accepted `set-update` is a standby's (`DeviceLinks`): the active device has none to show. */
   async deviceSetNoticeSeen(): Promise<void> {}
 
+  private assertAppCompanionEnabled(): void {
+    if (this.node.options.enableAppCompanion === false) {
+      throw new Error("Use ghostly companion on the CLI");
+    }
+  }
+
   async companionStatus(params?: { showSecret?: boolean }): Promise<CompanionStatusView> {
+    this.assertAppCompanionEnabled();
     return this.companion.status(params);
   }
 
   async pairCompanion(params: CompanionPairParams = {}): Promise<CompanionStatusView> {
+    this.assertAppCompanionEnabled();
     return this.companion.pair(params);
   }
 
   async revokeCompanion(params: { device: string; rotateSecret?: boolean }): Promise<CompanionStatusView> {
+    this.assertAppCompanionEnabled();
     return this.companion.revoke(params);
   }
 
   async companionSetEnabled(params: { enabled: boolean }): Promise<CompanionStatusView> {
+    this.assertAppCompanionEnabled();
     return this.companion.setEnabled(params.enabled === true);
   }
 
   async syncCompanionNow(params?: { device?: string; scopes?: string[]; timeoutSeconds?: number }): Promise<CompanionSyncResultView> {
+    this.assertAppCompanionEnabled();
     return this.companion.syncNow(params);
   }
 
   async companionMarkRead(params: { scope: string; upToTimestamp: number; messageId?: string }): Promise<void> {
+    this.assertAppCompanionEnabled();
     return this.companion.markRead(params);
   }
 
