@@ -1267,7 +1267,8 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
       )}
       <ChatSearchBar search={search} nameOf={m => nameOf(m.sender === "me" ? "me" : "peer") ?? shownName} appCards={appCards} />
       {appHere && <ChatAppResumeSlot linkId={appHere} />}
-      <PinnedBar pin={pin} index={quoteIndex} onUnpin={() => pinMessage(undefined, true)} returnFocus={optionsRef} appCards={appCards} />
+      <PinnedBar pin={pin} index={quoteIndex} onUnpin={() => pinMessage(undefined, true)} returnFocus={optionsRef} appCards={appCards}
+        giveWayTo={editing ? `edit:${editing.id}` : replyingTo ? `reply:${replyingTo.id}` : undefined} />
 
       <PeerServices peerPubKey={params.peerPubKeyB64} showLink={!paired} onManage={() => setShowServices(true)} />
 

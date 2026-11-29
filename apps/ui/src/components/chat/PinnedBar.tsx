@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState, type FocusEvent, type RefObject } from "react";
+import { useId, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type RefObject } from "react";
 import type { PinView } from "@ghostly/browser/shared/types";
 import { useI18n } from "../../contexts/I18nContext";
 import { revealMessage } from "../../hooks/useRowWindow";
@@ -16,10 +16,21 @@ const button = "shrink-0 grid place-items-center w-8 h-8 max-md:w-[44px] max-md:
  * unpinning while the focus is on its line or ⓘ): the focus then goes to `returnFocus` (the chat's ⋮), unless the
  * person moved it elsewhere meanwhile. Before, it fell to the page. `appCards`: the chat draws an app card as a card
  * (`appCardsShown`), so the bar reads it as one too.
+ *
+ * Its ⓘ's explanation gives way: a reply or an edit that starts under it (`giveWayTo`, that reply's or edit's key)
+ * closes it, as does Escape in the bar, the focus going to the ⓘ. Left open, its lines (six at a phone's 200 % text),
+ * the reply or edit bar and the field took the whole screen: the message list 0 px, the field past the screen's
+ * bottom. Opened again during the reply or edit, it stays until closed.
  */
-export function PinnedBar({ pin, index, onUnpin, returnFocus, appCards = false }: { pin?: PinView; index: ReplyIndex; onUnpin?: () => void; returnFocus?: RefObject<HTMLElement | null>; appCards?: boolean }) {
+export function PinnedBar({ pin, index, onUnpin, returnFocus, appCards = false, giveWayTo }: { pin?: PinView; index: ReplyIndex; onUnpin?: () => void; returnFocus?: RefObject<HTMLElement | null>; appCards?: boolean; giveWayTo?: string }) {
   const { t } = useI18n();
   const [info, setInfo] = useState(false);
+  const [gaveWayTo, setGaveWayTo] = useState(giveWayTo);
+  if (giveWayTo !== gaveWayTo) {
+    setGaveWayTo(giveWayTo);
+    if (giveWayTo) setInfo(false);
+  }
+  const infoButton = useRef<HTMLButtonElement>(null);
   const infoId = useId();
   /** What in the bar has the focus, until the focus moves on or the bar goes. */
   const held = useRef<HTMLElement | null>(null);
@@ -45,8 +56,14 @@ export function PinnedBar({ pin, index, onUnpin, returnFocus, appCards = false }
   const state = original ? "found" : pin.messageId && index.partial ? "loading" : "missing";
   const open = () => { if (original && !jumpToMessage(original.id) && revealMessage(original.id)) jumpToMessage(original.id); };
   const more = t("common.moreInfo");
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key !== "Escape" || !info) return;
+    e.stopPropagation();
+    setInfo(false);
+    infoButton.current?.focus();
+  };
   return (
-    <div data-testid="pinned-bar" onFocus={e => { held.current = e.target as HTMLElement; }} onBlur={onBlur} className="pinned-bar shrink-0 border-b border-border bg-panel-header px-3 py-1 max-md:px-2">
+    <div data-testid="pinned-bar" onFocus={e => { held.current = e.target as HTMLElement; }} onBlur={onBlur} onKeyDown={onKeyDown} className="pinned-bar shrink-0 border-b border-border bg-panel-header px-3 py-1 max-md:px-2">
       <div className="flex items-center gap-1">
         <button type="button" data-testid="pinned-open" data-state={state} onClick={open} disabled={!original}
           className="tap-target min-w-0 flex-1 flex items-center gap-2 rounded px-1 py-0.5 text-start enabled:cursor-pointer enabled:hover:bg-surface-hover">
@@ -56,7 +73,7 @@ export function PinnedBar({ pin, index, onUnpin, returnFocus, appCards = false }
             <span data-testid="pinned-snippet" dir="auto" className="block truncate text-sm text-text-secondary">{original ? messageSnippet(original, t, appCards) : state === "loading" ? "…" : t("chat.pinned.notHere")}</span>
           </span>
         </button>
-        <button type="button" data-testid="pinned-info" aria-expanded={info} aria-controls={infoId} aria-label={more} title={more} onClick={() => setInfo(!info)}
+        <button ref={infoButton} type="button" data-testid="pinned-info" aria-expanded={info} aria-controls={infoId} aria-label={more} title={more} onClick={() => setInfo(!info)}
           className={`${button} aria-expanded:text-accent`}>
           <svg {...icon}><circle cx="12" cy="12" r="9.5" /><path d="M12 11v5.5M12 7.5v.01" /></svg>
         </button>
