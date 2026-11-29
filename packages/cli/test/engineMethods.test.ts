@@ -36,6 +36,18 @@ it("prints a group call's pass without its token or TURN passwords, which let an
   expect(hideSecretFields("groupCallToken", bare)).toEqual({ ...bare, token: "<hidden>" });
 });
 
+it("prints companionStatus and pairCompanion without deviceSetSecret or pairingCode unless --show-secret", () => {
+  const status = {
+    enabled: true, running: true, role: "client", deviceId: "z", deviceKey: "k",
+    deviceSetSecret: "secret-b64", pairingCode: "ghostly-companion:v1:secret-b64:k:client",
+    cliEnrollCommand: "ghostly companion on --device \"client:k:App\"",
+  };
+  expect(hideSecretFields("companionStatus", status)).toEqual({ ...status, deviceSetSecret: "<hidden>", pairingCode: "<hidden>" });
+  expect(hideSecretFields("companionStatus", status, true)).toEqual(status);
+  expect(hideSecretFields("pairCompanion", status)).toEqual({ ...status, deviceSetSecret: "<hidden>", pairingCode: "<hidden>" });
+  expect(hideSecretFields("pairCompanion", status, true)).toEqual(status);
+});
+
 it("says what each call takes as rpc.ts types it", () => {
   expect(ENGINE_PARAMS).toEqual(engineShapes(source));
   expect(ENGINE_PARAMS.renameLink).toBe("{ linkId, label }");
