@@ -463,13 +463,14 @@ export function verifyCommunityChain(raw: unknown, groupId?: string): VerifiedCh
  */
 export async function verifyCommunityChainPaced(raw: unknown, groupId?: string): Promise<VerifiedChain | { error: string }> {
   // Each commit's signature goes to `verifyAsync` (a page's WebCrypto, ~0.1 ms against noble's ~2.5): the checks asked
-  // during a slice are answered before the next one, and any no refuses the chain.
+  // during a slice are answered before the next one, and any no refuses the chain. A commit that breaks another rule
+  // waits for the answers about the ones before it, so the chain is refused for what the sync check finds first.
   let asked: Promise<boolean>[] = [];
   const answered = async () => { const all = await Promise.all(asked); asked = []; return all.every(Boolean); };
   const check = checkChain(raw, groupId, commit => { asked.push(verifyAsync(...commitSignature(commit))); }), pause = pacer(CHAIN_SLICE_MS);
   for (;;) {
     const step = check.next();
-    if (step.done) return "error" in step.value || await answered() ? step.value : { error: BAD_COMMIT_SIGNATURE };
+    if (step.done) return await answered() ? step.value : { error: BAD_COMMIT_SIGNATURE };
     const paused = pause();
     if (paused) { await paused; if (!await answered()) return { error: BAD_COMMIT_SIGNATURE }; }
   }
