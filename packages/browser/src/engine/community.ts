@@ -1,6 +1,6 @@
 import {
   COMMUNITY_LIMITS, COMMUNITY_TOPOLOGY, CommunitySession, GROUP_READ_NOTE_COMMUNITY, KNOCK_TTL_MS, MAX_KNOCKS, MEMBER_KEY,
-  beaconKeys, beaconRecords, createIdentity, decodeCommunityLink, doorHubs, groupName, entryParams, publicKeyFromZ32, encodeCommunityLink, freshHubs, identityFromSeedB64, knockIdentity, knockRecords, lobbyKeys, lobbyRecords, memberAdmissions, mergeBeacon, newerHead, readBeaconHead, type CommunityHead,
+  beaconKeys, beaconRecords, communityCommitHash, createIdentity, decodeCommunityLink, doorHubs, groupName, entryParams, publicKeyFromZ32, encodeCommunityLink, freshHubs, identityFromSeedB64, knockIdentity, knockRecords, lobbyKeys, lobbyRecords, memberAdmissions, mergeBeacon, newerHead, readBeaconHead, type CommunityHead,
   mentionsMember, receivedTimestamp, mergeKnocks, mergeLobby, pickHubs, rankHubs, readBeacon, readKnocks, readLobby, rosterHas, routedCommunityFrame, shouldBeHub,
   GROUP_HAVE_FRAME, WATCH_PEER_MS, COMMUNITY_PIN_FRAME,
   type CommunityFrame, type CommunityLeaveFrame, type CommunityMessageFrame, type GroupEdit, type GroupFileMeta, type GroupMention, type WireReply, type StatusCard, type CommunityState, type GroupEntryLink, type GroupMeta, type GroupMetaChange, type Hub, type Knock, type Roster,
@@ -2373,13 +2373,22 @@ export class Communities {
         if ("error" in joined) { joining.pieces = []; return; }
         traceJoin(g, "welcome.received");
         const before = this.live.get(g)?.session, again = !!before;
+        const welcomeEpoch = joined.state.chain[joined.state.chain.length - 1].e;
         // A member that asked whether it still is one (`joinByLink`): the welcome names the admission it holds, so it
         // is, and what it has here stays. One that names another admission let it in again: taken, as a joiner's.
         if (before?.status === "active" && before.isMember) {
-          const mine = (chain: readonly { k: string; s?: string; sig: string }[]) => [...chain].reverse().find(c => c.k === "add" && c.s === before.myKey)?.sig;
-          if (mine(joined.state.chain) === mine(before.state.chain)) { await this.endCheck(group); return; }
+          const mine = (s: CommunityState) => {
+            const cp = s.checkpoint;
+            for (let i = s.chain.length - 1; i >= (cp ? 1 : 0); i--) {
+              const c = s.chain[i];
+              if ((c.k === "add" && c.s === before.myKey) || (!cp && c.k === "create" && c.by === before.myKey)) return communityCommitHash(c);
+            }
+            return cp?.admitted[before.myKey];
+          };
+          const nowMine = mine(joined.state);
+          if (nowMine !== undefined && nowMine === mine(before.state)) { await this.endCheck(group); return; }
           // Removed while away and let in again before anyone told it: its history says both.
-          await this.event(g, "removed", "You were removed from this group", this.now(), joined.state.chain.length - 1);
+          await this.event(g, "removed", "You were removed from this group", this.now(), welcomeEpoch);
         }
         const back = !!before && before.status !== "lost";
         // Whatever entry sessions this device still ran for the group (as a door before it lost its place) go.
@@ -2399,11 +2408,11 @@ export class Communities {
         // Its clock, from the commit that let me in: signed a moment ago by its clock, read now by mine. So its beacon
         // entry reads right from my first look, before it is seen to move; a welcome said again long after the commit
         // gives a wrong start, which the entry's next move puts right (`inMyTime`).
-        const admission = [...joined.state.chain].reverse().find(c => c.k === "add" && c.s === live.session.myKey);
+        const admission = joined.state.chain.slice(joined.state.checkpoint ? 1 : 0).reverse().find(c => c.k === "add" && c.s === live.session.myKey);
         if (admission?.by === joining.inviter) live.hubClocks.learn(joining.inviter, now - admission.ts, now);
         await this.store.putGroup(member);
-        if (!again) await this.event(g, "joined", `You joined. ${GROUP_READ_NOTE_COMMUNITY}`, now, joined.state.chain.length - 1);
-        else if (back) await this.event(g, "joined", "You joined again", now, joined.state.chain.length - 1);
+        if (!again) await this.event(g, "joined", `You joined. ${GROUP_READ_NOTE_COMMUNITY}`, now, welcomeEpoch);
+        else if (back) await this.event(g, "joined", "You joined again", now, welcomeEpoch);
         if (this.knocked.has(g)) void this.unknock({ g, host: joining.host }, this.knockAt.get(g) ?? KNOCK_BELL, joining.seedB64).catch(() => {});
         this.lastKnock.delete(g);
         this.knocked.delete(g);
