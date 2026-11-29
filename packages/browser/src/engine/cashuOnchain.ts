@@ -262,7 +262,8 @@ export interface CashuOnchainOptions {
 
 const SWAP_PREFIX = "cashuOnchainSwap-";
 export const swapStorageKey = (id: string): string => `${SWAP_PREFIX}${id}`;
-const swapRange = (): IDBKeyRange => IDBKeyRange.bound(SWAP_PREFIX, `${SWAP_PREFIX}\uffff`);
+const swapRange = (): IDBKeyRange | undefined =>
+  typeof IDBKeyRange !== "undefined" ? IDBKeyRange.bound(SWAP_PREFIX, `${SWAP_PREFIX}\uffff`) : undefined;
 const secretPlace = (id: string) => ({ store: STORES.settings, key: swapStorageKey(id), field: "secrets" }) as const;
 
 const DEFAULT_POLL_INTERVAL_MS = 1_500;
@@ -579,8 +580,16 @@ export class CashuOnchainManager {
 
   private async readAllStoredSwaps(): Promise<StoredOnchainSwap[]> {
     const s = await store(STORES.settings, "readonly");
-    const rows = await wrap<StoredOnchainSwap[]>(s.getAll(swapRange()));
-    return rows.filter((row): row is StoredOnchainSwap => !!row && typeof row === "object" && typeof row.id === "string");
+    const range = swapRange();
+    const rows = await wrap<unknown[]>(range ? s.getAll(range) : s.getAll());
+    return rows.filter(
+      (row): row is StoredOnchainSwap =>
+        !!row &&
+        typeof row === "object" &&
+        typeof (row as StoredOnchainSwap).id === "string" &&
+        ((row as StoredOnchainSwap).route === "nut05_onchain" || (row as StoredOnchainSwap).route === "boltz_reverse_swap") &&
+        typeof (row as StoredOnchainSwap).mint === "string",
+    );
   }
 
   private async readStoredSwap(id: string): Promise<StoredOnchainSwap | undefined> {
