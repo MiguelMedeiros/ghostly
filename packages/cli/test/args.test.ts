@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { liftGlobals, nearest, parseArgs } from "../src/args";
-import { idSlot, numberSlot, positionals, COMMANDS, TEXT_COMMANDS } from "../src/commands";
+import { idSlot, numberSlot, positionals, takesText, COMMANDS, TEXT_COMMANDS } from "../src/commands";
 import { sats } from "../src/commands/shared";
 import { GhostlyHttpError, TYPING_KINDS, engineError } from "@ghostly/core";
 import { asCliError, CliError, EXIT } from "../src/errors";
@@ -142,6 +142,40 @@ describe("the argument parser", () => {
     // A word after a lone --voice that the line has room for is still a positional, and a word too many elsewhere is still that.
     expect(run(["bob", "--voice", "v.wav"])).toEqual({ chat: "bob", path: "v.wav" });
     expect(() => run(["bob", "v.wav", "extra", "--voice"])).toThrow(/^Too many arguments: ghostly file send /);
+  });
+
+  it("answers a mistyped option an id slot took on a line with a word too many as that option, not as too many", () => {
+    const run = (name: string, argv: string[]) => {
+      const command = COMMANDS[name];
+      const parsed = parseArgs(argv, command.options ?? {}, idSlot(command), { command: name, text: takesText(command), number: numberSlot(command) });
+      return positionals(command, parsed.positionals);
+    };
+    const refusal = (name: string, argv: string[]) => { try { run(name, argv); } catch (error) { return (error as CliError).message; } return "no refusal"; };
+    // Before, "Too many arguments: ghostly chat history <chat> [--limit n] …", whose usage line shows the right name.
+    expect(refusal("chat history", ["--limt", "5", "alice"])).toBe("Unknown option --limt for ghostly chat history (did you mean --limit? ghostly help chat history)");
+    expect(refusal("group show", ["--sho-secret", "team"])).toBe("Unknown option --sho-secret for ghostly group show (did you mean --show-secret? ghostly help group show)");
+    expect(refusal("file list", ["--bogus-opt", "alice"])).toBe("Unknown option --bogus-opt for ghostly file list (ghostly help file list)");
+    // The same refusal as the same word after the chat, a value written with `=` included.
+    for (const [name, before, after] of [
+      ["chat history", ["--limt", "5", "alice"], ["alice", "--limt", "5"]],
+      ["chat history", ["--limt=5", "alice"], ["alice", "--limt=5"]],
+      ["group show", ["--sho-secret", "team"], ["team", "--sho-secret"]],
+      ["file list", ["--bogus-opt", "alice"], ["alice", "--bogus-opt"]],
+    ] as const) {
+      const error = new CliError("usage", refusal(name, [...after]));
+      expect(error.message, `${name} ${after.join(" ")}`).toMatch(/^Unknown option /);
+      expect(() => run(name, [...before]), `${name} ${before.join(" ")}`).toThrow(error);
+    }
+    // An id that starts with a dash, with the words the usage has room for, is still the id; a typo after it is still that.
+    expect(run("chat history", [HYPHEN_KEY])).toEqual({ chat: HYPHEN_KEY });
+    expect(run("chat history", [DOUBLE_DASH_ID, "--limit", "5"])).toEqual({ chat: DOUBLE_DASH_ID });
+    expect(run("file list", [HYPHEN_KEY])).toEqual({ chat: HYPHEN_KEY });
+    expect(() => run("chat history", [HYPHEN_KEY, "--limt", "5"])).toThrow(new CliError("usage", "Unknown option --limt for ghostly chat history (did you mean --limit? ghostly help chat history)"));
+    // Alone, a mistyped option is the chat and fails as not found, as the id slot says; no dash word: still too many.
+    expect(run("chat show", ["--bogus-opt"])).toEqual({ chat: "--bogus-opt" });
+    expect(() => run("chat history", ["alice", "bob"])).toThrow(/^Too many arguments: ghostly chat history /);
+    // A lone option's value is still refused as that value.
+    expect(() => run("file send", ["bob", "v.wav", "--voice", "2s"])).toThrow(new CliError("usage", "--voice takes a length in milliseconds, not \"2s\""));
   });
 
   it("answers --voice \"$MS\" with MS unset as --voice's empty value, not a word too many or a missing <path>", () => {
