@@ -1227,7 +1227,7 @@ export interface MessagePage { messages: StoredMessage[]; more: boolean }
 export interface StoredPin extends WirePin { by: string; at: number; messageId?: string; k?: string; sig?: string; removed?: true }
 
 /** A chat's pin, as the pages and the CLI see it. `id`: the id both sides know the message by ("" once unpinned); `messageId`: the row here. */
-export interface PinView { id: string; by: string; at: number; messageId?: string }
+export interface PinView { id: string; by: string; at: number; messageId?: string; n?: number; k?: string; sig?: string }
 
 /** One person's reaction to a message: the emoji ("" once taken back), their number (the highest wins), when it came. */
 export interface MessageReaction { e: string; n: number; at: number }

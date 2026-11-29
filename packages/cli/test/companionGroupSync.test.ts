@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import type { CompanionDeltaRecord } from "@ghostly/core";
 import type { EngineState, Settings, StoredMessage } from "@ghostly/browser/shared/types";
 import { CompanionManager, type CompanionHostEngine } from "../src/companion";
 import { EventHub } from "../src/events";
@@ -37,7 +38,7 @@ function stubEngine(initial?: Partial<{ state: EngineState; messages: Record<str
   };
 }
 
-describe("CLI CompanionManager group edit metadata and group pins", () => {
+describe("CLI CompanionManager group edit metadata, reaction removals, and group pins", () => {
   const dirs: string[] = [];
   let seq = 0;
 
@@ -45,14 +46,22 @@ describe("CLI CompanionManager group edit metadata and group pins", () => {
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   });
 
-  it("preserves sender, member, nick, and mention flags on group.message.edited and message.edited, and captures group.pinned", async () => {
+  it("preserves sender/member/nick/mention flags on edits, includes messageId/by on reaction-removal tombstones, and carries n/k/sig on group pins", async () => {
     const dir = mkdtempSync(join(tmpdir(), "cli-companion-group-"));
     dirs.push(dir);
     const hub = new EventHub(join(dir, "events.jsonl"), Date.now, `seen-cli-group-${++seq}`);
     await hub.open();
     const messages: Record<string, StoredMessage[]> = {
       "group:g2": [
-        { id: "gm_own_pin", linkId: "group:g2", sender: "me", text: "Pinned own message", timestamp: 5_000, via: "datalink" },
+        {
+          id: "gm_own_pin",
+          linkId: "group:g2",
+          sender: "me",
+          text: "Pinned own message",
+          timestamp: 5_000,
+          via: "datalink",
+          reactions: { me: { e: "👍", n: 2, at: 5_100 } },
+        },
       ],
     };
     const { engine, setState } = stubEngine({ messages });
@@ -65,79 +74,111 @@ describe("CLI CompanionManager group edit metadata and group pins", () => {
     });
     await manager.enable({ role: "companion" });
 
-    // Emit initial group message mentioning me, then edit removing @me, then edit on gm_2 adding @me.
-    (hub as unknown as { emit(type: string, id: string, fields: Record<string, unknown>): void }).emit(
-      "group.message",
-      "group.message:g1:gm_1",
-      {
-        group: "g1",
-        message: { id: "gm_1", from: "peer", member: "alicekey", nick: "Alice", text: "Hi @me", timestamp: 1_000, mentioned: true },
-      },
-    );
-    (hub as unknown as { emit(type: string, id: string, fields: Record<string, unknown>): void }).emit(
-      "group.message.edited",
-      "group.message.edited:g1:gm_1:1",
-      {
-        group: "g1",
-        messageId: "gm_1",
-        edits: 1,
-        message: { id: "gm_1", from: "peer", member: "alicekey", nick: "Alice", text: "Hi team", timestamp: 1_000, mentioned: false },
-      },
-    );
+    const emit = (type: string, id: string, fields: Record<string, unknown>) =>
+      (hub as unknown as { emit(t: string, i: string, f: Record<string, unknown>): void }).emit(type, id, fields);
 
-    (hub as unknown as { emit(type: string, id: string, fields: Record<string, unknown>): void }).emit(
-      "group.message",
-      "group.message:g1:gm_2",
-      {
-        group: "g1",
-        message: { id: "gm_2", from: "peer", member: "alicekey", nick: "Alice", text: "No mention yet", timestamp: 2_000, mentioned: false },
-      },
-    );
-    (hub as unknown as { emit(type: string, id: string, fields: Record<string, unknown>): void }).emit(
-      "group.message.edited",
-      "group.message.edited:g1:gm_2:1",
-      {
-        group: "g1",
-        messageId: "gm_2",
-        edits: 1,
-        message: { id: "gm_2", from: "peer", member: "alicekey", nick: "Alice", text: "Added @me later", timestamp: 2_000, mentioned: true },
-      },
-    );
+    // 1) Group edits: removing @me vs adding @me by edit.
+    emit("group.message", "group.message:g1:gm_1", {
+      group: "g1",
+      message: { id: "gm_1", from: "peer", member: "alicekey", nick: "Alice", text: "Hi @me", timestamp: 1_000, mentioned: true },
+    });
+    emit("group.message.edited", "group.message.edited:g1:gm_1:1", {
+      group: "g1",
+      messageId: "gm_1",
+      edits: 1,
+      message: { id: "gm_1", from: "peer", member: "alicekey", nick: "Alice", text: "Hi team", timestamp: 1_000, mentioned: false },
+    });
 
-    // Emit 1:1 message + edit preserving from="me" and replyToId.
-    (hub as unknown as { emit(type: string, id: string, fields: Record<string, unknown>): void }).emit(
-      "message.sent",
-      "message.sent:c1:me_1",
-      {
-        chat: "c1",
-        message: { id: "me_1", from: "me", text: "Draft", timestamp: 3_000, sentAt: 3_000, replyTo: { id: "orig_1" } },
-      },
-    );
-    (hub as unknown as { emit(type: string, id: string, fields: Record<string, unknown>): void }).emit(
-      "message.edited",
-      "message.edited:c1:me_1:1",
-      {
-        chat: "c1",
-        messageId: "me_1",
-        edits: 1,
-        message: { id: "me_1", from: "me", text: "Polished", timestamp: 3_000, sentAt: 3_000, replyTo: { id: "orig_1" } },
-      },
-    );
+    emit("group.message", "group.message:g1:gm_2", {
+      group: "g1",
+      message: { id: "gm_2", from: "peer", member: "alicekey", nick: "Alice", text: "No mention yet", timestamp: 2_000, mentioned: false },
+    });
+    emit("group.message.edited", "group.message.edited:g1:gm_2:1", {
+      group: "g1",
+      messageId: "gm_2",
+      edits: 1,
+      message: { id: "gm_2", from: "peer", member: "alicekey", nick: "Alice", text: "Added @me later", timestamp: 2_000, mentioned: true },
+    });
 
-    // Emit group.pinned + group.deleted on pinned message.
-    (hub as unknown as { emit(type: string, id: string, fields: Record<string, unknown>): void }).emit(
-      "group.pinned",
-      "group.pinned:g1:gm_2:4000",
-      {
-        group: "g1",
-        messageId: "gm_2",
-        ref: "gm_2",
-        by: "alicekey",
-        removed: false,
-      },
-    );
+    // 2) 1:1 message + edit preserving from="me", sentAt, replyToId.
+    emit("message.sent", "message.sent:c1:me_1", {
+      chat: "c1",
+      message: { id: "me_1", from: "me", text: "Draft", timestamp: 3_000, sentAt: 3_000, replyTo: { id: "orig_1" } },
+    });
+    emit("message.edited", "message.edited:c1:me_1:1", {
+      chat: "c1",
+      messageId: "me_1",
+      edits: 1,
+      message: { id: "me_1", from: "me", text: "Polished", timestamp: 3_000, sentAt: 3_000, replyTo: { id: "orig_1" } },
+    });
 
-    const syncEngine = (manager as unknown as { engine: { getItem(s: string, id: string): { payload: Record<string, unknown> } | undefined; hasTombstone(s: string, id: string): boolean } }).engine;
+    // 3) Reaction add + removal events must carry { messageId, by, emoji: "" } on the tombstone record!
+    emit("group.reaction", "group.reaction:g1:gm_1:alicekey:1", {
+      group: "g1",
+      messageId: "gm_1",
+      by: "alicekey",
+      emoji: "🔥",
+      removed: false,
+    });
+    emit("group.reaction", "group.reaction:g1:gm_1:alicekey:2", {
+      group: "g1",
+      messageId: "gm_1",
+      by: "alicekey",
+      emoji: "",
+      removed: true,
+    });
+    emit("message.reaction", "message.reaction:c1:me_1:peer:1", {
+      chat: "c1",
+      messageId: "me_1",
+      by: "peer",
+      emoji: "❤️",
+      removed: false,
+    });
+    emit("message.reaction", "message.reaction:c1:me_1:peer:2", {
+      chat: "c1",
+      messageId: "me_1",
+      by: "peer",
+      emoji: "",
+      removed: true,
+    });
+
+    // 4) group.pinned carries n/k/sig when present in state.groups.
+    setState({
+      links: [],
+      groups: [
+        {
+          id: "g1",
+          name: "Mesh One",
+          profile: "mesh",
+          status: "active",
+          members: [{ key: "alicekey", role: "admin" }],
+          createdAt: 1_000,
+          lastMessageAt: 2_000,
+          pin: { id: "gm_2", messageId: "gm_2", by: "alicekey", at: 4_000, n: 4_005, k: "alicekey", sig: "sig_g1" },
+        },
+      ],
+      settings: { online: true } as Settings,
+      transport: { protocol: "pkarr", relays: [] },
+    } as unknown as EngineState);
+
+    emit("group.pinned", "group.pinned:g1:gm_2:4000", {
+      group: "g1",
+      messageId: "gm_2",
+      ref: "gm_2",
+      by: "alicekey",
+      removed: false,
+    });
+
+    const syncEngine = (
+      manager as unknown as {
+        engine: {
+          getItem(s: string, id: string): { payload: Record<string, unknown> } | undefined;
+          hasTombstone(s: string, id: string): boolean;
+          exportSnapshot(): { scopes: Record<string, { log: CompanionDeltaRecord[] }> };
+        };
+      }
+    ).engine;
+
     expect(syncEngine.getItem("group:g1", "gm_1")?.payload).toMatchObject({
       id: "gm_1",
       from: "peer",
@@ -169,18 +210,24 @@ describe("CLI CompanionManager group edit metadata and group pins", () => {
       messageId: "gm_2",
       ref: "gm_2",
       by: "alicekey",
+      n: 4_005,
+      k: "alicekey",
+      sig: "sig_g1",
     });
 
+    // Verify reaction removal tombstones in the log carry { messageId, by, emoji: "" }.
+    const snap1 = syncEngine.exportSnapshot();
+    const g1RxTombstone = snap1.scopes["group:g1"]?.log.find((r) => r.itemId === "rx:gm_1:alicekey" && r.deleted);
+    const c1RxTombstone = snap1.scopes["chat:c1"]?.log.find((r) => r.itemId === "rx:me_1:peer" && r.deleted);
+    expect(g1RxTombstone?.payload).toEqual({ messageId: "gm_1", by: "alicekey", emoji: "" });
+    expect(c1RxTombstone?.payload).toEqual({ messageId: "me_1", by: "peer", emoji: "" });
+
     // Deleting gm_2 tombstones the group pin item too.
-    (hub as unknown as { emit(type: string, id: string, fields: Record<string, unknown>): void }).emit(
-      "group.deleted",
-      "group.deleted:g1:gm_2",
-      { group: "g1", messageId: "gm_2" },
-    );
+    emit("group.deleted", "group.deleted:g1:gm_2", { group: "g1", messageId: "gm_2" });
     expect(syncEngine.getItem("group:g1", "pin")).toBeUndefined();
     expect(syncEngine.hasTombstone("group:g1", "pin")).toBe(true);
 
-    // State capture also records own group pins on state.groups.
+    // State capture records own group pins with n/k/sig, and reconcileAndFlush emits reaction-removal payload when cleared in store.
     setState({
       links: [],
       groups: [
@@ -191,8 +238,8 @@ describe("CLI CompanionManager group edit metadata and group pins", () => {
           status: "active",
           members: [{ key: "mekey", role: "admin" }],
           createdAt: 1_000,
-          lastMessageAt: 1_000,
-          pin: { id: "gm_own_pin", messageId: "gm_own_pin", by: "me", at: 6_000 },
+          lastMessageAt: 5_000,
+          pin: { id: "gm_own_pin", messageId: "gm_own_pin", by: "me", at: 6_000, n: 6_001, k: "mekey", sig: "sig_own" },
         },
       ],
       settings: { online: true } as Settings,
@@ -203,7 +250,31 @@ describe("CLI CompanionManager group edit metadata and group pins", () => {
       messageId: "gm_own_pin",
       ref: "gm_own_pin",
       by: "me",
+      n: 6_001,
+      k: "mekey",
+      sig: "sig_own",
     });
+    expect(syncEngine.getItem("group:g2", "rx:gm_own_pin:me")?.payload).toEqual({
+      messageId: "gm_own_pin",
+      by: "me",
+      emoji: "👍",
+    });
+
+    // Clear reaction in backing store -> reconcileScopeItems tombstones with { messageId, by, emoji: "" }.
+    messages["group:g2"] = [
+      {
+        id: "gm_own_pin",
+        linkId: "group:g2",
+        sender: "me",
+        text: "Pinned own message",
+        timestamp: 5_000,
+        via: "datalink",
+        reactions: { me: { e: "", n: 3, at: 5_200 } },
+      },
+    ];
+    await manager.reconcileAndFlush();
+    const g2RxTombstone = syncEngine.exportSnapshot().scopes["group:g2"]?.log.find((r) => r.itemId === "rx:gm_own_pin:me" && r.deleted);
+    expect(g2RxTombstone?.payload).toEqual({ messageId: "gm_own_pin", by: "me", emoji: "" });
 
     // Removing gm_own_pin from the backing store causes reconcileAndFlush to tombstone the group pin.
     messages["group:g2"] = [];

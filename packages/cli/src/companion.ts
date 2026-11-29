@@ -1453,7 +1453,10 @@ export class CompanionManager {
               kind: rel.kind,
               timestamp: Math.max(timestamp, rel.timestamp),
               deleted: true,
-              payload: {},
+              payload:
+                (rel.kind === "chat.reaction" || rel.kind === "group.reaction") && typeof rel.payload.by === "string"
+                  ? { messageId, by: rel.payload.by, emoji: "" }
+                  : {},
             },
             false,
           )
@@ -1615,7 +1618,7 @@ export class CompanionManager {
                 kind: rxKind,
                 timestamp: rxTs,
                 deleted: true,
-                payload: {},
+                payload: { messageId: msg.id, by, emoji: "" },
               },
               false,
             )
@@ -1832,7 +1835,7 @@ export class CompanionManager {
                 kind: existing.kind,
                 timestamp: Math.max(this.now(), existing.timestamp),
                 deleted: true,
-                payload: {},
+                payload: msgId && by ? { messageId: msgId, by, emoji: "" } : {},
               },
               false,
             )
@@ -2172,12 +2175,17 @@ export class CompanionManager {
         continue;
       }
       const removed = !group.pin.id;
-      const pinShape = `${group.pin.id}|${removed ? 1 : 0}`;
+      const pinShape = `${group.pin.id}|${removed ? 1 : 0}|${group.pin.n ?? ""}|${group.pin.sig ?? ""}`;
       if (this.groupPinShapes.get(group.id) === pinShape) continue;
       this.groupPinShapes.set(group.id, pinShape);
       const curPin = this.engine?.getItem(scope, "pin");
       const skipUnpinned = removed && !curPin;
-      const samePin = !removed && curPin && curPin.payload.ref === group.pin.id;
+      const samePin =
+        !removed &&
+        curPin !== undefined &&
+        curPin.payload.ref === group.pin.id &&
+        (group.pin.n === undefined || curPin.payload.n === group.pin.n) &&
+        (group.pin.sig === undefined || curPin.payload.sig === group.pin.sig);
       if (!skipUnpinned && !samePin) {
         if (
           this.appendSafe(
@@ -2186,12 +2194,15 @@ export class CompanionManager {
               itemId: "pin",
               revision: this.nextRevision(scope, "pin"),
               kind: "group.meta",
-              timestamp: Math.max(1, Math.floor(group.pin.at || this.now())),
+              timestamp: Math.max(1, Math.floor(group.pin.at || this.now()), curPin?.timestamp ?? 0),
               deleted: removed,
               payload: {
                 messageId: group.pin.messageId ?? null,
                 ref: group.pin.id || null,
                 by: group.pin.by ?? null,
+                ...(typeof group.pin.n === "number" ? { n: group.pin.n } : {}),
+                ...(typeof group.pin.k === "string" ? { k: group.pin.k } : {}),
+                ...(typeof group.pin.sig === "string" ? { sig: group.pin.sig } : {}),
               },
             },
             persistEach,
@@ -2397,7 +2408,7 @@ export class CompanionManager {
             kind: "chat.reaction",
             timestamp: now,
             deleted: true,
-            payload: {},
+            payload: { messageId: event.messageId, by: event.by, emoji: "" },
           });
         }
         return;
@@ -2409,13 +2420,11 @@ export class CompanionManager {
         kind: "chat.reaction",
         timestamp: now,
         deleted: removed,
-        payload: removed
-          ? {}
-          : {
-              messageId: event.messageId,
-              by: event.by,
-              emoji: typeof event.emoji === "string" ? event.emoji : "",
-            },
+        payload: {
+          messageId: event.messageId,
+          by: event.by,
+          emoji: removed ? "" : typeof event.emoji === "string" ? event.emoji : "",
+        },
       });
       return;
     }
@@ -2462,16 +2471,27 @@ export class CompanionManager {
       const scope = `group:${group}`;
       if (!isCompanionScope(scope)) return;
       const removed = event.removed === true;
+      const statePin = this.host.engine.getState().groups.find((g) => g.id === group)?.pin;
+      const curPin = this.engine.getItem(scope, "pin");
+      const pinTs = Math.max(1, now, curPin?.timestamp ?? 0);
+      const sigFields = {
+        ...(typeof statePin?.n === "number" ? { n: statePin.n } : {}),
+        ...(typeof statePin?.k === "string" ? { k: statePin.k } : {}),
+        ...(typeof statePin?.sig === "string" ? { sig: statePin.sig } : {}),
+      };
       if (!this.enabled) {
-        if (removed && this.engine.getItem(scope, "pin")) {
+        if (removed && curPin) {
           this.appendWhenLoaded({
             scope,
             itemId: "pin",
             revision: this.nextRevision(scope, "pin"),
             kind: "group.meta",
-            timestamp: now,
+            timestamp: pinTs,
             deleted: true,
-            payload: {},
+            payload: {
+              ...(typeof event.by === "string" ? { by: event.by } : {}),
+              ...sigFields,
+            },
           });
         }
         return;
@@ -2481,14 +2501,18 @@ export class CompanionManager {
         itemId: "pin",
         revision: this.nextRevision(scope, "pin"),
         kind: "group.meta",
-        timestamp: now,
+        timestamp: pinTs,
         deleted: removed,
         payload: removed
-          ? {}
+          ? {
+              ...(typeof event.by === "string" ? { by: event.by } : {}),
+              ...sigFields,
+            }
           : {
               messageId: typeof event.messageId === "string" ? event.messageId : null,
               ref: typeof event.ref === "string" ? event.ref : null,
               by: typeof event.by === "string" ? event.by : null,
+              ...sigFields,
             },
       });
       return;
@@ -2509,7 +2533,7 @@ export class CompanionManager {
             kind: "group.reaction",
             timestamp: now,
             deleted: true,
-            payload: {},
+            payload: { messageId: event.messageId, by: event.by, emoji: "" },
           });
         }
         return;
@@ -2521,13 +2545,11 @@ export class CompanionManager {
         kind: "group.reaction",
         timestamp: now,
         deleted: removed,
-        payload: removed
-          ? {}
-          : {
-              messageId: event.messageId,
-              by: event.by,
-              emoji: typeof event.emoji === "string" ? event.emoji : "",
-            },
+        payload: {
+          messageId: event.messageId,
+          by: event.by,
+          emoji: removed ? "" : typeof event.emoji === "string" ? event.emoji : "",
+        },
       });
       return;
     }

@@ -7,7 +7,7 @@ import {
 } from "@ghostly/core";
 import type { GroupEvent, GroupJoinStage, GroupView, StoredGroup, StoredMessage } from "../shared/types";
 import { groupReply } from "../shared/replies";
-import { FramesTaken, GROUP_BOOT_WINDOW, GROUP_SUMMARY_SCAN, arrivalNow, cameAt, countWaitingJoin, editKey, dropMarks, eventTime, JOIN_GIVE_UP_MS, joinKnockWait, loadMarks, loadMarksFromSummary, loadNewest, markCame, mentionAt, mentionFields, noteCame, peerMessageAt, resolveSummaryMarks, unmark, type GroupMarks, type GroupStore, type MarkedBy, type GroupsHost } from "./groups";
+import { FramesTaken, GROUP_BOOT_WINDOW, GROUP_SUMMARY_SCAN, arrivalNow, cameAt, countWaitingJoin, editKey, dropMarks, eventTime, JOIN_GIVE_UP_MS, joinKnockWait, loadMarks, loadMarksFromSummary, loadNewest, markCame, mentionAt, mentionFields, noteCame, noteSyncedGroupMessage, peerMessageAt, resolveSummaryMarks, unmark, type GroupMarks, type GroupStore, type MarkedBy, type GroupsHost } from "./groups";
 import { GroupLineOrder } from "./groupLineOrder";
 import { HubClocks } from "./hubClocks";
 import { traceJoin } from "./joinTrace";
@@ -581,21 +581,9 @@ export class Communities {
 
   /** Updates list marks at arrival time (`came`) and persists `group.came` when a community message arrives over `companion-sync/1`. */
   async noteSyncedMessage(groupId: string, message: StoredMessage, previous?: StoredMessage): Promise<void> {
-    const group = this.stored.get(groupId);
-    if (!group || message.event || message.groupPay) return;
-    if (previous) {
-      if (previous.mentioned && !previous.mentionedByEdit && !message.mentioned) {
-        await this.unmark(groupId, previous, true);
-      }
-      return;
-    }
-    const peer = message.sender !== "me";
-    const mentioned = Boolean(message.mentioned) && !message.mentionedByEdit;
-    const came = arrivalNow(this.now());
-    const before = group.came;
-    markCame(this.marks, groupId, message.id, came, peer, mentioned);
-    noteCame(group, came, peer, mentioned, this.marks.by.get(groupId));
-    if (group.came !== before) await this.store.putGroup(group);
+    await noteSyncedGroupMessage(this.marks, this.store, this.stored.get(groupId), groupId, message, previous, this.now(), (removed, mentionOnly) =>
+      this.unmark(groupId, removed, mentionOnly),
+    );
   }
 
   /**

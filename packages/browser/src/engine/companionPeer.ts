@@ -170,8 +170,10 @@ export interface CompanionPeerHost {
     peerNick: string | null;
     verified: boolean;
   }): Promise<boolean>;
+  chatPin?(linkId: string): StoredPin | undefined;
   applyChatPinDelta(params: { linkId: string; pin: StoredPin | undefined }): Promise<boolean>;
-  applyGroupPinDelta?(params: { groupId: string; pin: StoredPin }): Promise<boolean>;
+  groupPin?(groupId: string): StoredPin | undefined;
+  applyGroupPinDelta?(params: { groupId: string; pin: StoredPin; hasExplicitN?: boolean }): Promise<boolean>;
   applySafeSettings(patch: Partial<Settings>): Promise<boolean>;
   noteSyncedMessage(linkId: string, message: StoredMessage, previous?: StoredMessage): Promise<void>;
   noteSyncedDelete(linkId: string, messageId: string, existed?: StoredMessage): Promise<void>;
@@ -1836,17 +1838,42 @@ export class CompanionPeerManager {
       const phaseOf = (r: CompanionDeltaRecord): number => {
         if (r.scope === "contacts") return 0;
         if (r.scope === "settings") return 1;
+        if (r.kind === "chat.pin" || (r.kind === "group.meta" && r.itemId === "pin")) return 5;
         if (r.kind === "group.meta" || r.kind === "group.checkpoint") return 2;
         if (r.kind === "chat.message" || r.kind === "chat.edit" || r.kind === "group.message" || r.kind === "group.edit") {
           return 3;
         }
         if (r.kind === "chat.reaction" || r.kind === "group.reaction") return 4;
-        if (r.kind === "chat.pin") return 5;
         if (r.kind === "chat.delete" || r.kind === "group.delete") return 6;
         return 7;
       };
+      const msgOrderTs = (r: CompanionDeltaRecord): number =>
+        typeof r.payload.timestamp === "number" && Number.isFinite(r.payload.timestamp) ? r.payload.timestamp : r.timestamp;
+      const parseReactionTarget = (r: CompanionDeltaRecord): { msgId: string; by: string } | null => {
+        let msgId = typeof r.payload.messageId === "string" ? r.payload.messageId : "";
+        let by = typeof r.payload.by === "string" ? r.payload.by : "";
+        if ((!msgId || !by) && r.itemId.startsWith("rx:") && !r.itemId.startsWith("h_")) {
+          const rest = r.itemId.slice(3);
+          const sep = rest.lastIndexOf(":");
+          if (sep > 0 && sep < rest.length - 1) {
+            if (!msgId) msgId = rest.slice(0, sep);
+            if (!by) by = rest.slice(sep + 1);
+          }
+        }
+        return msgId && by ? { msgId, by } : null;
+      };
 
-      const ordered = [...items].sort((a, b) => phaseOf(a) - phaseOf(b) || a.seq - b.seq);
+      const ordered = [...items].sort((a, b) => {
+        const pa = phaseOf(a);
+        const pb = phaseOf(b);
+        if (pa !== pb) return pa - pb;
+        if (pa === 3) {
+          const ta = msgOrderTs(a);
+          const tb = msgOrderTs(b);
+          if (ta !== tb) return ta - tb;
+        }
+        return a.seq - b.seq;
+      });
       const maxAllowedTs = this.now() + MAX_READ_CURSOR_SKEW_MS;
 
       for (const item of ordered) {
@@ -1928,10 +1955,11 @@ export class CompanionPeerManager {
             }
 
             if (item.kind === "chat.pin") {
+              if (item.authorDevice === ownId) continue;
               if (item.deleted || !item.payload.ref) {
                 const unpinned: StoredPin = {
                   id: "",
-                  n: item.revision,
+                  n: typeof item.payload.n === "number" ? item.payload.n : item.revision,
                   by: typeof item.payload.by === "string" ? item.payload.by : "me",
                   at: item.timestamp,
                 };
@@ -1948,8 +1976,14 @@ export class CompanionPeerManager {
                   at: item.timestamp,
                   ...(messageId ? { messageId } : {}),
                 };
-                this.chatPinShapes.set(linkId, `${ref}|0`);
-                if (await this.host.applyChatPinDelta({ linkId, pin })) stateTouched = true;
+                const applied = await this.host.applyChatPinDelta({ linkId, pin });
+                const shown = this.host.chatPin?.(linkId);
+                if (shown !== undefined) {
+                  this.chatPinShapes.set(linkId, `${shown.id}|${shown.id ? 0 : 1}`);
+                } else if (applied) {
+                  this.chatPinShapes.set(linkId, `${ref}|0`);
+                }
+                if (applied) stateTouched = true;
               }
               continue;
             }
@@ -1964,9 +1998,9 @@ export class CompanionPeerManager {
             }
 
             if (item.kind === "chat.reaction") {
-              const msgId = typeof item.payload.messageId === "string" ? item.payload.messageId : "";
-              const by = typeof item.payload.by === "string" ? item.payload.by : "";
-              if (!msgId || !by) continue;
+              const target = parseReactionTarget(item);
+              if (!target) continue;
+              const { msgId, by } = target;
               const emoji = item.deleted ? "" : typeof item.payload.emoji === "string" ? item.payload.emoji : "";
               setBounded(this.reactionShapes, `${item.scope}\0${msgId}\0${by}`, emoji, MAX_TRACKED_REACTION_SHAPES);
               const patched = await this.host.storage().patchMessage(linkId, msgId, (stored) => {
@@ -2015,29 +2049,51 @@ export class CompanionPeerManager {
             if (item.kind === "group.meta") {
               if (item.itemId === "pin" && this.host.applyGroupPinDelta) {
                 const pinAt = Math.min(Math.max(1, item.timestamp || this.now()), maxAllowedTs);
+                const hasExplicitN =
+                  typeof item.payload.n === "number" && Number.isSafeInteger(item.payload.n) && item.payload.n > 0;
+                const n = hasExplicitN ? (item.payload.n as number) : item.revision;
+                const k = typeof item.payload.k === "string" && item.payload.k ? item.payload.k : undefined;
+                const sig = typeof item.payload.sig === "string" && item.payload.sig ? item.payload.sig : undefined;
+                const by = typeof item.payload.by === "string" ? item.payload.by : "me";
+                let targetPin: StoredPin;
+                let targetShape: string;
                 if (item.deleted || !item.payload.ref) {
-                  const unpinned: StoredPin = {
+                  targetPin = {
                     id: "",
-                    n: item.revision,
-                    by: typeof item.payload.by === "string" ? item.payload.by : "me",
+                    n,
+                    by,
                     at: pinAt,
+                    ...(k ? { k } : {}),
+                    ...(sig ? { sig } : {}),
                   };
-                  this.groupPinShapes.set(groupId, "|1");
-                  if (await this.host.applyGroupPinDelta({ groupId, pin: unpinned })) stateTouched = true;
+                  targetShape = `|1|${hasExplicitN ? n : ""}|${sig ?? ""}`;
                 } else {
                   const ref = String(item.payload.ref);
                   const messageId = typeof item.payload.messageId === "string" ? item.payload.messageId : undefined;
-                  const by = typeof item.payload.by === "string" ? item.payload.by : "me";
-                  const pin: StoredPin = {
+                  targetPin = {
                     id: ref,
-                    n: typeof item.payload.n === "number" ? item.payload.n : item.revision,
+                    n,
                     by,
                     at: pinAt,
                     ...(messageId ? { messageId } : {}),
+                    ...(k ? { k } : {}),
+                    ...(sig ? { sig } : {}),
                   };
-                  this.groupPinShapes.set(groupId, `${ref}|0`);
-                  if (await this.host.applyGroupPinDelta({ groupId, pin })) stateTouched = true;
+                  targetShape = `${ref}|0|${hasExplicitN ? n : ""}|${sig ?? ""}`;
                 }
+                const applied = await this.host.applyGroupPinDelta({ groupId, pin: targetPin, hasExplicitN });
+                if (this.host.groupPin) {
+                  const standing = this.host.groupPin(groupId);
+                  if (standing) {
+                    this.groupPinShapes.set(
+                      groupId,
+                      `${standing.id}|${standing.id ? 0 : 1}|${standing.n ?? ""}|${standing.sig ?? ""}`,
+                    );
+                  }
+                } else if (applied) {
+                  this.groupPinShapes.set(groupId, targetShape);
+                }
+                if (applied) stateTouched = true;
               }
               continue;
             }
@@ -2073,9 +2129,9 @@ export class CompanionPeerManager {
             }
 
             if (item.kind === "group.reaction") {
-              const msgId = typeof item.payload.messageId === "string" ? item.payload.messageId : "";
-              const by = typeof item.payload.by === "string" ? item.payload.by : "";
-              if (!msgId || !by) continue;
+              const target = parseReactionTarget(item);
+              if (!target) continue;
+              const { msgId, by } = target;
               const emoji = item.deleted ? "" : typeof item.payload.emoji === "string" ? item.payload.emoji : "";
               setBounded(this.reactionShapes, `${item.scope}\0${msgId}\0${by}`, emoji, MAX_TRACKED_REACTION_SHAPES);
               const patched = await this.host.storage().patchMessage(storageLinkId, msgId, (stored) => {
@@ -2600,6 +2656,7 @@ export class CompanionPeerManager {
                       messageId: link.pin.messageId ?? null,
                       ref: link.pin.id || null,
                       by: link.pin.by ?? null,
+                      ...(typeof link.pin.n === "number" ? { n: link.pin.n } : {}),
                     },
                   },
                   persistEach,
@@ -2706,13 +2763,19 @@ export class CompanionPeerManager {
       if (!isCompanionScope(scope) || this.engine?.isScopeDropped(scope) || this.engine?.hasTombstone("contacts", groupRefId)) {
         continue;
       }
-      const removed = !group.pin.id;
-      const pinShape = `${group.pin.id}|${removed ? 1 : 0}`;
+      const fullPin = this.host.groupPin?.(group.id) ?? group.pin;
+      const removed = !fullPin.id;
+      const pinShape = `${fullPin.id}|${removed ? 1 : 0}|${fullPin.n ?? ""}|${fullPin.sig ?? ""}`;
       if (this.groupPinShapes.get(group.id) === pinShape) continue;
       this.groupPinShapes.set(group.id, pinShape);
       const curPin = this.engine?.getItem(scope, "pin");
       const skipUnpinned = removed && !curPin;
-      const samePin = !removed && curPin && curPin.payload.ref === group.pin.id;
+      const samePin =
+        !removed &&
+        curPin !== undefined &&
+        curPin.payload.ref === fullPin.id &&
+        (fullPin.n === undefined || curPin.payload.n === fullPin.n) &&
+        (fullPin.sig === undefined || curPin.payload.sig === fullPin.sig);
       if (!skipUnpinned && !samePin) {
         if (
           this.appendSafe(
@@ -2721,12 +2784,15 @@ export class CompanionPeerManager {
               itemId: "pin",
               revision: this.nextRevision(scope, "pin"),
               kind: "group.meta",
-              timestamp: Math.max(1, Math.floor(group.pin.at || this.now())),
+              timestamp: Math.max(1, Math.floor(fullPin.at || this.now()), curPin?.timestamp ?? 0),
               deleted: removed,
               payload: {
-                messageId: group.pin.messageId ?? null,
-                ref: group.pin.id || null,
-                by: group.pin.by ?? null,
+                messageId: fullPin.messageId ?? null,
+                ref: fullPin.id || null,
+                by: fullPin.by ?? null,
+                ...(typeof fullPin.n === "number" ? { n: fullPin.n } : {}),
+                ...(typeof fullPin.k === "string" ? { k: fullPin.k } : {}),
+                ...(typeof fullPin.sig === "string" ? { sig: fullPin.sig } : {}),
               },
             },
             persistEach,

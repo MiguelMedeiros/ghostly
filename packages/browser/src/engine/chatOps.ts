@@ -425,7 +425,10 @@ export class ChatOps {
   async noteSyncedReaction(chat: string, message: StoredMessage, by: string, emoji: string, at: number): Promise<void> {
     const shown = this.reactionNotes.get(chat);
     if (emoji) {
-      if (shown && shown.at > at && !(shown.message === message.id && shown.by === by)) return;
+      if (shown && shown.at > at && !(shown.message === message.id && shown.by === by)) {
+        this.reactionNotesWhole.delete(chat);
+        return;
+      }
       const next = reactionNote(message, by, emoji, at);
       if (shown && (shown.message !== next.message || shown.by !== next.by)) {
         const before = [...(this.reactionNotesBefore.get(chat) ?? []), shown];

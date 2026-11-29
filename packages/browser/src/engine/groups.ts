@@ -359,6 +359,60 @@ export function markCame(marks: GroupMarks, groupId: string, id: string, came: n
   marks.by.set(groupId, by);
 }
 
+/**
+ * Updates list marks and `group.came` when a group message or edit arrives over `companion-sync/1`, never moving
+ * `marks.by.last`, `marks.by.peer`, or `marks.by.mention` backwards behind a newer message already held.
+ */
+export async function noteSyncedGroupMessage(
+  marks: GroupMarks,
+  store: Pick<GroupStore, "putGroup" | "getMessage" | "getMessages" | "getMessagePage">,
+  group: StoredGroup | undefined,
+  groupId: string,
+  message: StoredMessage,
+  previous: StoredMessage | undefined,
+  now: number,
+  unmarkFn: (removed: StoredMessage, mentionOnly: boolean) => Promise<void>,
+): Promise<void> {
+  if (!group || message.event || message.groupPay) return;
+  if (previous) {
+    if (previous.mentioned && !previous.mentionedByEdit && !message.mentioned) {
+      await unmarkFn(previous, true);
+    }
+    return;
+  }
+  const by = marks.by.get(groupId);
+  const peer = message.sender !== "me";
+  const mentioned = Boolean(message.mentioned) && !message.mentionedByEdit;
+  const newerThanHeld = async (heldId: string | undefined): Promise<boolean> => {
+    if (!heldId || heldId === message.id || !store.getMessage) return true;
+    const held = await store.getMessage(MESSAGE_LINK(groupId), heldId);
+    if (!held) return true;
+    return message.timestamp > held.timestamp || (message.timestamp === held.timestamp && message.id >= held.id);
+  };
+  const moveLast = await newerThanHeld(by?.last);
+  const movePeer = peer && (by?.peer === by?.last ? moveLast : await newerThanHeld(by?.peer));
+  const moveMention =
+    mentioned &&
+    (by?.mention === by?.last ? moveLast : by?.mention === by?.peer && peer ? movePeer : await newerThanHeld(by?.mention));
+  if (!moveLast && !movePeer && !moveMention) return;
+
+  const came = arrivalNow(now);
+  const nextBy: MarkedBy = { ...by };
+  const advance = (map: Map<string, number>) => {
+    if (came < (map.get(groupId) ?? 0)) return false;
+    map.set(groupId, came);
+    return true;
+  };
+  if (moveLast && advance(marks.lastMessageAt)) nextBy.last = message.id;
+  if (moveMention && advance(marks.lastMentionAt)) nextBy.mention = message.id;
+  if (movePeer && advance(marks.lastPeerMessageAt)) nextBy.peer = message.id;
+  marks.by.set(groupId, nextBy);
+
+  const before = group.came;
+  noteCame(group, came, movePeer, moveMention, nextBy);
+  if (group.came !== before) await store.putGroup(group);
+}
+
 /** Bounded window sizes for group boot hydration (`getMessagePage` and `getMessageSummary`). */
 export const GROUP_BOOT_WINDOW = 256;
 export const GROUP_SUMMARY_SCAN = 1024;
@@ -1106,10 +1160,11 @@ export class Groups {
     return kept && this.pinGone(groupId) ? { ...kept, id: "", messageId: undefined } : kept;
   }
 
-  /** Keeps a pin when it is newer than the group's (the last pin wins): true when it was. */
+  /** Keeps a pin when it is newer than the group's (the last pin wins), or completes an unsigned synced pin with its signature: true when kept. */
   async setPin(groupId: string, pin: StoredPin): Promise<boolean> {
     const group = this.record(groupId);
-    if (!group || !pinIsNewer(group.pin, pin)) return false;
+    const completesSig = Boolean(pin.sig && group?.pin && !group.pin.sig && group.pin.id === pin.id && group.pin.n === pin.n);
+    if (!group || (!pinIsNewer(group.pin, pin) && !completesSig)) return false;
     group.pin = pin;
     await this.store.putGroup(group);
     this.host.emit(undefined, groupId);
@@ -1868,21 +1923,9 @@ export class Groups {
   async noteSyncedMessage(groupId: string, message: StoredMessage, previous?: StoredMessage): Promise<void> {
     if (message.event || message.groupPay) return;
     if (this.isCommunity(groupId)) return this.communities.noteSyncedMessage(groupId, message, previous);
-    const group = this.stored.get(groupId);
-    if (!group) return;
-    if (previous) {
-      if (previous.mentioned && !previous.mentionedByEdit && !message.mentioned) {
-        await this.unmark(groupId, previous, true);
-      }
-      return;
-    }
-    const peer = message.sender !== "me";
-    const mentioned = Boolean(message.mentioned) && !message.mentionedByEdit;
-    const came = arrivalNow(this.now());
-    const before = group.came;
-    markCame(this.marks, groupId, message.id, came, peer, mentioned);
-    noteCame(group, came, peer, mentioned, this.marks.by.get(groupId));
-    if (group.came !== before) await this.store.putGroup(group);
+    await noteSyncedGroupMessage(this.marks, this.store, this.stored.get(groupId), groupId, message, previous, this.now(), (removed, mentionOnly) =>
+      this.unmark(groupId, removed, mentionOnly),
+    );
   }
 
   /**
@@ -2952,7 +2995,8 @@ export class Groups {
     if (t === GROUP_PIN_FRAME) {
       // Paced per member like its reactions; one no newer than the group's pin changes nothing, so its signature is not checked.
       const said = this.pinPace(groupId, peerKey).take() ? readPin(frame) : null;
-      if (!said || !pinIsNewer(this.record(groupId)?.pin, said)) return;
+      const held = this.record(groupId)?.pin;
+      if (!said || (!pinIsNewer(held, said) && !(held?.id === said.id && held.n === said.n && !held.sig))) return;
       const signed = session.signedPin(frame);
       if (signed && rosterHas(session.roster, peerKey)) await this.host.groupPin?.(groupId, peerKey, signed);
       return;

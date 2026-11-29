@@ -20,6 +20,7 @@ import {
   randomBytes,
   seedSigner,
   toBase64Url,
+  type CompanionDeltaRecord,
   type CompanionPendingInitiator,
   type DeviceFrame,
   type NativeEndpoint,
@@ -63,6 +64,7 @@ function startCompanionSim(params: {
   let pending: CompanionPendingInitiator | undefined;
   let session: CompanionSyncSession | undefined;
   const endpoints: NativeEndpoint[] = [];
+  const receivedItems: CompanionDeltaRecord[] = [];
 
   const sendStartSync = () => {
     if (!session || session.channel.isClosed) return;
@@ -171,6 +173,9 @@ function startCompanionSim(params: {
         if (frame.t === COMPANION_FRAME && session) {
           const res = session.receiveFrameDetailed(frame);
           if (!res.ok) return;
+          if (res.value.message.type === "sync.delta") {
+            receivedItems.push(...res.value.message.items);
+          }
           for (const reply of res.value.replies) {
             try { link.sendDeviceFrame(reply as unknown as DeviceFrame); } catch { return; }
           }
@@ -196,6 +201,7 @@ function startCompanionSim(params: {
     signer,
     deviceId: ownId,
     engine,
+    receivedItems,
     pushToClient,
     async stop() {
       stopped = true;
@@ -205,6 +211,28 @@ function startCompanionSim(params: {
       await Promise.all(endpoints.splice(0).map((e) => e.close().catch(() => {})));
     },
   };
+}
+
+function makeNode(pkarr: MemoryPkarr, native: NativeWorld, tag: string): GhostlyNode {
+  return new GhostlyNode(
+    {
+      onState: () => {},
+      onMessages: () => {},
+      onMessageChanges: () => {},
+      onCallSignal: () => {},
+      onAttention: () => {},
+    },
+    {
+      automaticWallets: false,
+      singleDevice: true,
+      transport: pkarr.transport(),
+      pollIntervals: FAST_POLL,
+      nativeTransports: {
+        "iroh/1": async (seedB64) => native.endpoint("iroh/1", `${tag}-${seedB64.slice(0, 8)}`),
+        "hyperdht/1": async (seedB64) => native.endpoint("hyperdht/1", `${tag}-dht-${seedB64.slice(0, 8)}`),
+      },
+    },
+  );
 }
 
 describe("CompanionPeerManager group edits, quote sweeps, reactions, and group pins", { timeout: 30_000 }, () => {
@@ -222,7 +250,7 @@ describe("CompanionPeerManager group edits, quote sweeps, reactions, and group p
     await clearProfileStores();
   });
 
-  it("preserves group read marks on synced edits, clears removed mentions, sweeps reply quotes on synced deletes, updates lastReaction, and syncs group pins", async () => {
+  it("rolls back unread mentions on edit, gates first-arrival mentionedByEdit, sweeps quotes and 1:1 pins, tracks older standing reactions, and carries signed mesh group pins", async () => {
     const pkarr = new MemoryPkarr({ publishMs: 4, visibleAfterMs: 2, readMs: 4 });
     const native = new NativeWorld();
     native.latencyMs = 2;
@@ -232,6 +260,8 @@ describe("CompanionPeerManager group edits, quote sweeps, reactions, and group p
 
     const alice = createIdentity();
     const chatId = "alice-group-sync-1";
+    const dmSuffix = "ABCDEFGHIJKLMNOPQRSTUV";
+    const dmMsgId = `peer_${dmSuffix}`;
     const storedChat: StoredLink = {
       id: chatId,
       profile: "paired-chat/1",
@@ -245,31 +275,17 @@ describe("CompanionPeerManager group edits, quote sweeps, reactions, and group p
     };
     await db.putLink(storedChat);
 
-    const node = new GhostlyNode(
-      {
-        onState: () => {},
-        onMessages: () => {},
-        onMessageChanges: () => {},
-        onCallSignal: () => {},
-        onAttention: () => {},
-      },
-      {
-        automaticWallets: false,
-        singleDevice: true,
-        transport: pkarr.transport(),
-        pollIntervals: FAST_POLL,
-        nativeTransports: {
-          "iroh/1": async (seedB64) => native.endpoint("iroh/1", `desktop-${seedB64.slice(0, 8)}`),
-          "hyperdht/1": async (seedB64) => native.endpoint("hyperdht/1", `desktop-dht-${seedB64.slice(0, 8)}`),
-        },
-      },
-    );
+    const node = makeNode(pkarr, native, "desktop-main");
     activeNodes.push(node);
     await node.start();
 
-    const { groupId } = await node.createGroup({ name: "Row4 Crew" });
+    const { groupId } = await node.createGroup({ name: "Mesh Crew", profile: "mesh" });
     const groupScope = `group:${groupId}` as const;
     const chatScope = `chat:${chatId}` as const;
+
+    // Seed reactionNotesWhole on the empty group before any reactions arrive (simulating boot scan of an unreacted group).
+    node.chatOps.noteFromHistory(`group:${groupId}`, []);
+    expect(node.reactionNotesWhole.has(`group:${groupId}`)).toBe(true);
 
     const d = newDeviceSetSecret();
     const companionSigner = seedSigner(randomBytes(32));
@@ -299,86 +315,104 @@ describe("CompanionPeerManager group edits, quote sweeps, reactions, and group p
     );
     await node.syncCompanionNow({ timeoutSeconds: 5 });
 
-    // 1) Companion syncs gm_1 (mentions me) and gm_2 (later peer message), plus a 1:1 message.
+    const gmFirstEdit = `${alice.pubKeyZ32}:0`;
+    const gm1 = `${alice.pubKeyZ32}:1`;
+    const gm2 = `${alice.pubKeyZ32}:2`;
+
+    // 1) First-arrival group.edit with mentionedByEdit=true must NOT raise lastMentionAt.
     expect(
       companion.engine.appendDelta({
         scope: groupScope,
-        itemId: "gm_1",
-        revision: 1,
-        kind: "group.message",
-        timestamp: 2_000,
-        payload: { id: "gm_1", from: "peer", member: alice.pubKeyZ32, nick: "Alice", text: "Hey @me confidential", timestamp: 2_000, mentioned: true },
-      }).ok,
-    ).toBe(true);
-    expect(
-      companion.engine.appendDelta({
-        scope: groupScope,
-        itemId: "gm_2",
-        revision: 1,
-        kind: "group.message",
-        timestamp: 3_000,
-        payload: { id: "gm_2", from: "peer", member: alice.pubKeyZ32, nick: "Alice", text: "Follow-up message", timestamp: 3_000 },
-      }).ok,
-    ).toBe(true);
-    expect(
-      companion.engine.appendDelta({
-        scope: chatScope,
-        itemId: "peer_dm_1",
-        revision: 1,
-        kind: "chat.message",
-        timestamp: 2_500,
-        payload: { id: "peer_dm_1", from: "peer", text: "Secret DM line", timestamp: 2_500 },
+        itemId: gmFirstEdit,
+        revision: 2,
+        kind: "group.edit",
+        timestamp: 1_500,
+        payload: {
+          id: gmFirstEdit,
+          from: "peer",
+          member: alice.pubKeyZ32,
+          nick: "Alice",
+          text: "Added @me in an edit before catch-up",
+          edits: 1,
+          timestamp: 1_200,
+          mentioned: true,
+          mentionedByEdit: true,
+        },
       }).ok,
     ).toBe(true);
     companion.pushToClient();
     await node.syncCompanionNow({ timeoutSeconds: 5 });
 
-    // Store replies quoting gm_1 and peer_dm_1, and pin peer_dm_1 in 1:1 chat.
-    await db.putMessage({
-      id: "gm_reply_1",
-      linkId: `group:${groupId}`,
-      sender: "me",
-      text: "Replying to gm_1",
-      timestamp: 3_100,
-      replyTo: { id: "gm_1", messageId: "gm_1", from: "peer", snippet: "Hey @me confidential" },
+    expect(node.getState().groups.find((g) => g.id === groupId)?.lastMentionAt).toBeUndefined();
+    expect(await db.getMessage(`group:${groupId}`, gmFirstEdit)).toMatchObject({
+      mentioned: true,
+      mentionedByEdit: true,
     });
-    await db.putMessage({
-      id: "dm_reply_1",
-      linkId: chatId,
-      sender: "me",
-      text: "Replying to peer_dm_1",
-      timestamp: 3_200,
-      replyTo: { id: "dm_1", messageId: "peer_dm_1", from: "peer", snippet: "Secret DM line" },
-    });
-    await node.pinMessage({ linkId: chatId, messageId: "peer_dm_1" });
 
-    // Mark group read up to gm_2.
-    const groupBeforeEdit = node.getState().groups.find((g) => g.id === groupId)!;
-    expect(groupBeforeEdit.lastMentionAt).toBeDefined();
-    const peerAtBeforeEdit = groupBeforeEdit.lastPeerMessageAt!;
-    await node.companionMarkRead({ scope: groupScope, upToTimestamp: peerAtBeforeEdit, messageId: "gm_2" });
-    await node.syncCompanionNow({ timeoutSeconds: 5 });
-
-    // 2) Companion syncs an edit to gm_1 that removes @me, and an edit to gm_2 that adds @me by edit.
-    await new Promise((r) => setTimeout(r, 15));
+    // 2) Two unread initial @me mentions (gm1 at t=2000, gm2 at t=3000), plus 1:1 message with 22-char paired suffix.
     expect(
       companion.engine.appendDelta({
         scope: groupScope,
-        itemId: "gm_1",
-        revision: 2,
-        kind: "group.edit",
-        timestamp: 4_000,
-        payload: { id: "gm_1", from: "peer", member: alice.pubKeyZ32, nick: "Alice", text: "Hey everyone", edits: 1, timestamp: 2_000, mentioned: false },
+        itemId: gm1,
+        revision: 1,
+        kind: "group.message",
+        timestamp: 2_000,
+        payload: { id: gm1, from: "peer", member: alice.pubKeyZ32, nick: "Alice", text: "First @me secret", timestamp: 2_000, mentioned: true },
       }).ok,
     ).toBe(true);
     expect(
       companion.engine.appendDelta({
         scope: groupScope,
-        itemId: "gm_2",
+        itemId: gm2,
+        revision: 1,
+        kind: "group.message",
+        timestamp: 3_000,
+        payload: { id: gm2, from: "peer", member: alice.pubKeyZ32, nick: "Alice", text: "Second @me notice", timestamp: 3_000, mentioned: true },
+      }).ok,
+    ).toBe(true);
+    expect(
+      companion.engine.appendDelta({
+        scope: chatScope,
+        itemId: dmMsgId,
+        revision: 1,
+        kind: "chat.message",
+        timestamp: 2_500,
+        payload: { id: dmMsgId, from: "peer", text: "Secret DM line", timestamp: 2_500 },
+      }).ok,
+    ).toBe(true);
+    companion.pushToClient();
+    await node.syncCompanionNow({ timeoutSeconds: 5 });
+
+    // Leave group UNREAD: editing @me out of gm2 rolls lastMentionAt back to gm1's timestamp (2000), then editing gm1 clears it completely.
+    expect(node.getState().groups.find((g) => g.id === groupId)?.lastMentionAt).toBeGreaterThan(3_000);
+    expect(
+      companion.engine.appendDelta({
+        scope: groupScope,
+        itemId: gm2,
         revision: 2,
         kind: "group.edit",
-        timestamp: 4_100,
-        payload: { id: "gm_2", from: "peer", member: alice.pubKeyZ32, nick: "Alice", text: "Follow-up @me", edits: 1, timestamp: 3_000, mentioned: true },
+        timestamp: 3_600,
+        payload: { id: gm2, from: "peer", member: alice.pubKeyZ32, nick: "Alice", text: "Second notice (no mention)", edits: 1, timestamp: 3_000, mentioned: false },
+      }).ok,
+    ).toBe(true);
+    companion.pushToClient();
+    await node.syncCompanionNow({ timeoutSeconds: 5 });
+    expect(node.getState().groups.find((g) => g.id === groupId)?.lastMentionAt).toBe(2_000);
+
+    // Mark group read up to gm2, then edit @me out of gm1: group stays read, readMessageId stays gm2, and lastMentionAt clears.
+    const peerAtBeforeEdit = node.getState().groups.find((g) => g.id === groupId)!.lastPeerMessageAt!;
+    await node.companionMarkRead({ scope: groupScope, upToTimestamp: peerAtBeforeEdit, messageId: gm2 });
+    await node.syncCompanionNow({ timeoutSeconds: 5 });
+
+    await new Promise((r) => setTimeout(r, 15));
+    expect(
+      companion.engine.appendDelta({
+        scope: groupScope,
+        itemId: gm1,
+        revision: 2,
+        kind: "group.edit",
+        timestamp: 4_000,
+        payload: { id: gm1, from: "peer", member: alice.pubKeyZ32, nick: "Alice", text: "First secret cleared", edits: 1, timestamp: 2_000, mentioned: false },
       }).ok,
     ).toBe(true);
     companion.pushToClient();
@@ -387,32 +421,29 @@ describe("CompanionPeerManager group edits, quote sweeps, reactions, and group p
     const groupAfterEdit = node.getState().groups.find((g) => g.id === groupId)!;
     expect(groupAfterEdit.lastPeerMessageAt).toBe(peerAtBeforeEdit);
     expect(groupAfterEdit.lastMentionAt).toBeUndefined();
-    expect(node.groups.readMessageId(groupId)).toBe("gm_2");
-    const gm1Stored = await db.getMessage(`group:${groupId}`, "gm_1");
-    const gm2Stored = await db.getMessage(`group:${groupId}`, "gm_2");
-    expect(gm1Stored?.mentioned).toBeUndefined();
-    expect(gm2Stored?.mentioned).toBe(true);
-    expect(gm2Stored?.mentionedByEdit).toBe(true);
+    expect(node.groups.readMessageId(groupId)).toBe(gm2);
+    expect((await db.getMessage(`group:${groupId}`, gm1))?.mentioned).toBeUndefined();
 
-    // 3) Synced reactions update lastReaction on group and 1:1 chat, and clear when removed.
+    // 3) Reactions: newer reaction (at=4600) arrives BEFORE older standing reaction (at=4200) while reactionNotesWhole was set;
+    // removing the newer reaction via legacy payload:{} tombstone (rx:<msgId>:<by> with colon inside msgId!) reveals the older standing reaction!
     expect(
       companion.engine.appendDelta({
         scope: groupScope,
-        itemId: "rx:gm_2:peer",
+        itemId: `rx:${gm2}:${alice.pubKeyZ32}`,
         revision: 1,
         kind: "group.reaction",
-        timestamp: 4_500,
-        payload: { messageId: "gm_2", by: alice.pubKeyZ32, emoji: "🚀" },
+        timestamp: 4_600,
+        payload: { messageId: gm2, by: alice.pubKeyZ32, emoji: "🚀" },
       }).ok,
     ).toBe(true);
     expect(
       companion.engine.appendDelta({
-        scope: chatScope,
-        itemId: "rx:peer_dm_1:peer",
+        scope: groupScope,
+        itemId: `rx:${gm1}:me`,
         revision: 1,
-        kind: "chat.reaction",
-        timestamp: 4_550,
-        payload: { messageId: "peer_dm_1", by: "peer", emoji: "🔥" },
+        kind: "group.reaction",
+        timestamp: 4_200,
+        payload: { messageId: gm1, by: "me", emoji: "✅" },
       }).ok,
     ).toBe(true);
     companion.pushToClient();
@@ -421,77 +452,125 @@ describe("CompanionPeerManager group edits, quote sweeps, reactions, and group p
     expect(node.getState().groups.find((g) => g.id === groupId)?.lastReaction).toMatchObject({
       emoji: "🚀",
       by: alice.pubKeyZ32,
-      message: "gm_2",
-    });
-    expect(node.getState().links.find((l) => l.id === chatId)?.lastReaction).toMatchObject({
-      emoji: "🔥",
-      by: "peer",
-      message: "peer_dm_1",
+      message: gm2,
     });
 
-    // Remove the group reaction and verify lastReaction clears.
+    // Legacy CLI reaction-removal tombstone with empty payload `{}` on `rx:<member>:2:<aliceKey>`:
     expect(
       companion.engine.appendDelta({
         scope: groupScope,
-        itemId: "rx:gm_2:peer",
+        itemId: `rx:${gm2}:${alice.pubKeyZ32}`,
         revision: 2,
         kind: "group.reaction",
-        timestamp: 4_600,
+        timestamp: 4_700,
         deleted: true,
-        payload: { messageId: "gm_2", by: alice.pubKeyZ32, emoji: "" },
+        payload: {},
       }).ok,
     ).toBe(true);
     companion.pushToClient();
     await node.syncCompanionNow({ timeoutSeconds: 5 });
-    expect(node.getState().groups.find((g) => g.id === groupId)?.lastReaction).toBeUndefined();
 
-    // 4) Synced group pin and unpin via group.meta itemId="pin", plus outbound group pin from node.
-    const pinNow = Date.now();
+    expect((await db.getMessage(`group:${groupId}`, gm2))?.reactions?.[alice.pubKeyZ32]?.e).toBe("");
+    expect(node.getState().groups.find((g) => g.id === groupId)?.lastReaction).toMatchObject({
+      emoji: "✅",
+      by: "me",
+      message: gm1,
+    });
+
+    // 4) Mesh group pin carries n, k, sig outbound; an unsigned synced pin keeps its n and accepts the signed copy at the same n.
+    const pinRes = await node.pinMessage({ linkId: `group:${groupId}`, messageId: gm2 });
+    expect(pinRes.error).toBeNull();
+    await node.syncCompanionNow({ timeoutSeconds: 5 });
+
+    const syncedOutPin = companion.engine.getItem(groupScope, "pin");
+    expect(syncedOutPin?.payload).toMatchObject({
+      messageId: gm2,
+      ref: gm2,
+      by: "me",
+      n: pinRes.n,
+    });
+    expect(typeof syncedOutPin?.payload.k).toBe("string");
+    expect(typeof syncedOutPin?.payload.sig).toBe("string");
+
+    // Simulate an unsigned synced pin with a higher n arriving first, followed by the signed GroupPinFrame at the exact same n.
+    const nextN = (pinRes.n ?? Date.now()) + 50;
+    const signedFrame = node.groups.pinFrame(groupId, { id: gm1, n: nextN })!;
+    expect(signedFrame).toBeTruthy();
+
     expect(
       companion.engine.appendDelta({
         scope: groupScope,
         itemId: "pin",
-        revision: 1,
+        revision: 5,
         kind: "group.meta",
-        timestamp: pinNow,
-        payload: { messageId: "gm_2", ref: "gm_2", by: alice.pubKeyZ32 },
+        timestamp: nextN,
+        payload: { messageId: gm1, ref: gm1, by: "me", n: nextN },
       }).ok,
     ).toBe(true);
     companion.pushToClient();
     await node.syncCompanionNow({ timeoutSeconds: 5 });
-    expect(node.getState().groups.find((g) => g.id === groupId)?.pin).toMatchObject({
-      id: "gm_2",
-      messageId: "gm_2",
-      by: alice.pubKeyZ32,
+
+    expect(node.groups.pinOf(groupId)).toMatchObject({ id: gm1, n: nextN });
+    expect(node.groups.pinOf(groupId)?.sig).toBeUndefined();
+
+    // Now the signed copy with the SAME n arrives over a mesh edge: it must NOT be shadowed, and must attach k + sig.
+    const myKey = node.getState().groups.find((g) => g.id === groupId)!.myKey!;
+    await node.groupOps.receiveGroupPin(
+      groupId,
+      myKey,
+      { id: gm1, n: nextN },
+      { from: myKey, frame: signedFrame },
+    );
+    expect(node.groups.pinOf(groupId)).toMatchObject({
+      id: gm1,
+      n: nextN,
+      k: signedFrame.k,
+      sig: signedFrame.sig,
     });
 
-    // Unpin locally on node and verify companion receives the tombstone on itemId="pin".
-    await node.pinMessage({ linkId: `group:${groupId}`, remove: true });
-    await node.syncCompanionNow({ timeoutSeconds: 5 });
-    expect(companion.engine.getItem(groupScope, "pin")).toBeUndefined();
-    expect(companion.engine.hasTombstone(groupScope, "pin")).toBe(true);
+    // 5) Store replies quoting gm1 and dmMsgId, validly pin dmMsgId in 1:1 chat, then sync group.delete(gm1) and chat.delete(dmMsgId).
+    await db.putMessage({
+      id: `${myKey}:10`,
+      linkId: `group:${groupId}`,
+      sender: "me",
+      text: "Replying to gm1",
+      timestamp: 4_800,
+      replyTo: { id: gm1, messageId: gm1, from: "peer", snippet: "First @me secret" },
+    });
+    await db.putMessage({
+      id: "dm_reply_1",
+      linkId: chatId,
+      sender: "me",
+      text: "Replying to dmMsgId",
+      timestamp: 4_850,
+      replyTo: { id: dmSuffix, messageId: dmMsgId, from: "peer", snippet: "Secret DM line" },
+    });
 
-    // 5) Synced group.delete and chat.delete sweep reply quotes and clear 1:1 pinned message.
+    const dmPinRes = await node.pinMessage({ linkId: chatId, messageId: dmMsgId });
+    expect(dmPinRes.error).toBeNull();
+    expect(node.getState().links.find((l) => l.id === chatId)?.pin?.id).toBe(dmSuffix);
+    expect((await db.getLinks()).find((l) => l.id === chatId)?.pin?.id).toBe(dmSuffix);
+
     expect(
       companion.engine.appendDelta({
         scope: groupScope,
-        itemId: "gm_1",
-        revision: 3,
+        itemId: gm1,
+        revision: 10,
         kind: "group.delete",
         timestamp: 5_000,
         deleted: true,
-        payload: { id: "gm_1" },
+        payload: { id: gm1 },
       }).ok,
     ).toBe(true);
     expect(
       companion.engine.appendDelta({
         scope: chatScope,
-        itemId: "peer_dm_1",
-        revision: 2,
+        itemId: dmMsgId,
+        revision: 10,
         kind: "chat.delete",
         timestamp: 5_100,
         deleted: true,
-        payload: { id: "peer_dm_1" },
+        payload: { id: dmMsgId },
       }).ok,
     ).toBe(true);
     companion.pushToClient();
@@ -499,13 +578,195 @@ describe("CompanionPeerManager group edits, quote sweeps, reactions, and group p
 
     await vi.waitFor(
       async () => {
-        const groupReply = await db.getMessage(`group:${groupId}`, "gm_reply_1");
+        const groupReply = await db.getMessage(`group:${groupId}`, `${myKey}:10`);
         const dmReply = await db.getMessage(chatId, "dm_reply_1");
         expect(groupReply?.replyTo?.snippet).toBe("");
         expect(dmReply?.replyTo?.snippet).toBe("");
       },
       { timeout: 3_000, interval: 40 },
     );
+
+    // Both the pinned group message (gm1) and the pinned 1:1 message (dmMsgId, marked removed: true on stored link pin) are now unpinned!
+    expect(node.getState().groups.find((g) => g.id === groupId)?.pin?.id ?? "").toBe("");
     expect(node.getState().links.find((l) => l.id === chatId)?.pin?.id ?? "").toBe("");
+    expect((await db.getLinks()).find((l) => l.id === chatId)?.pin).toMatchObject({
+      id: dmSuffix,
+      removed: true,
+    });
+  });
+
+  it("orders catch-up group edits by original message timestamp, resolves same-batch group message + pin, and handles clock-skewed unpins without resurrecting stale pins", async () => {
+    const pkarr = new MemoryPkarr({ publishMs: 4, visibleAfterMs: 2, readMs: 4 });
+    const native = new NativeWorld();
+    native.latencyMs = 2;
+    native.dialMs = 5;
+    native.dialFailMs = 15;
+    native.hexIds = true;
+
+    const alice = createIdentity();
+    const node = makeNode(pkarr, native, "desktop-catchup");
+    activeNodes.push(node);
+    await node.start();
+
+    const { groupId } = await node.createGroup({ name: "Community Catch-up", profile: "community" });
+    const groupScope = `group:${groupId}` as const;
+
+    const d = newDeviceSetSecret();
+    const companionSigner = seedSigner(randomBytes(32));
+    const pairedStatus = await node.pairCompanion({
+      peerKey: `companion:${toBase64Url(companionSigner.publicKey)}:Home Pi`,
+      deviceSetSecret: toBase64Url(d),
+      showSecret: true,
+    });
+    const appPublicKey = fromBase64Url(pairedStatus.deviceKey!);
+
+    const companion = startCompanionSim({
+      pkarr,
+      native,
+      name: "pi-catchup",
+      deviceSetSecret: d,
+      companionSigner,
+      clientPublicKey: appPublicKey,
+    });
+    activeSims.push(companion);
+
+    await vi.waitFor(
+      async () => {
+        const st = await node.companionStatus();
+        expect(st.companions[0]?.connected).toBe(true);
+      },
+      { timeout: 10_000, interval: 30 },
+    );
+    await node.syncCompanionNow({ timeoutSeconds: 5 });
+
+    // Take node offline while companion receives gm_old (t=1000), gm_new (t=3000), edits gm_old (t=4000 -> higher seq!),
+    // pins gm_new in the same batch, and marks group.read up to gm_new!
+    await node.updateSettings({ settings: { online: false } });
+    await vi.waitFor(
+      async () => {
+        expect((await node.companionStatus()).running).toBe(false);
+      },
+      { timeout: 5_000, interval: 30 },
+    );
+
+    const gmAncient = `${alice.pubKeyZ32}:1`;
+    const gmOld = `${alice.pubKeyZ32}:2`;
+    const gmNew = `${alice.pubKeyZ32}:3`;
+
+    expect(
+      companion.engine.appendDelta({
+        scope: groupScope,
+        itemId: gmOld,
+        revision: 1,
+        kind: "group.message",
+        timestamp: 1_000,
+        payload: { id: gmOld, from: "peer", member: alice.pubKeyZ32, nick: "Alice", text: "Older message v1", timestamp: 1_000 },
+      }).ok,
+    ).toBe(true);
+    expect(
+      companion.engine.appendDelta({
+        scope: groupScope,
+        itemId: gmNew,
+        revision: 1,
+        kind: "group.message",
+        timestamp: 3_000,
+        payload: { id: gmNew, from: "peer", member: alice.pubKeyZ32, nick: "Alice", text: "Newest message", timestamp: 3_000 },
+      }).ok,
+    ).toBe(true);
+    // Edit gmOld AFTER gmNew so gmOld has higher seq than gmNew in the catch-up batch:
+    expect(
+      companion.engine.appendDelta({
+        scope: groupScope,
+        itemId: gmOld,
+        revision: 2,
+        kind: "group.edit",
+        timestamp: 4_000,
+        payload: { id: gmOld, from: "peer", member: alice.pubKeyZ32, nick: "Alice", text: "Older message v2", edits: 1, timestamp: 1_000 },
+      }).ok,
+    ).toBe(true);
+    // Same-batch pin referencing gmNew (with stale sender-local messageId so only phase-5 pinnedRow resolves row.id=gmNew) and clock 2s ahead:
+    const skewedFutureTs = Date.now() + 2_000;
+    expect(
+      companion.engine.appendDelta({
+        scope: groupScope,
+        itemId: "pin",
+        revision: 1,
+        kind: "group.meta",
+        timestamp: skewedFutureTs,
+        payload: { messageId: "stale_sender_row", ref: gmNew, by: alice.pubKeyZ32, n: skewedFutureTs },
+      }).ok,
+    ).toBe(true);
+    expect(
+      companion.engine.appendDelta({
+        scope: groupScope,
+        itemId: "read-state",
+        revision: 1,
+        kind: "group.read",
+        timestamp: 4_100,
+        payload: { upToTimestamp: 3_000, messageId: gmNew },
+      }).ok,
+    ).toBe(true);
+
+    // Reconnect and catch up in one batch!
+    await node.updateSettings({ settings: { online: true } });
+    const catchUp = await node.syncCompanionNow({ timeoutSeconds: 10 });
+    expect(catchUp.syncedDevices).toBe(1);
+
+    // 1) readMessageId must be gmNew (not gmOld), and effective readCursors[groupScope].upToTimestamp must cover lastPeerMessageAt!
+    expect(node.groups.readMessageId(groupId)).toBe(gmNew);
+    const stateAfterCatchUp = node.getState();
+    const groupView = stateAfterCatchUp.groups.find((g) => g.id === groupId)!;
+    const effRead = stateAfterCatchUp.companion?.readCursors?.[groupScope]?.upToTimestamp ?? 0;
+    expect(effRead).toBeGreaterThanOrEqual(groupView.lastPeerMessageAt ?? 0);
+
+    // 2) Same-batch group.meta pin resolved messageId=gmNew via pinnedRow (proving phase 5 ran after phase 3 messages)!
+    expect(groupView.pin).toMatchObject({
+      id: gmNew,
+      messageId: gmNew,
+      by: alice.pubKeyZ32,
+    });
+
+    // 3) Backfilling an even older message gmAncient (t=500) in a later batch must NOT move readMessageId backwards!
+    expect(
+      companion.engine.appendDelta({
+        scope: groupScope,
+        itemId: gmAncient,
+        revision: 1,
+        kind: "group.message",
+        timestamp: 500,
+        payload: { id: gmAncient, from: "peer", member: alice.pubKeyZ32, nick: "Alice", text: "Ancient message", timestamp: 500 },
+      }).ok,
+    ).toBe(true);
+    companion.pushToClient();
+    await node.syncCompanionNow({ timeoutSeconds: 5 });
+    expect(node.groups.readMessageId(groupId)).toBe(gmNew);
+
+    // 4) Clock-skewed unpin from companion (at Date.now() < skewedFutureTs) at revision 2 must unpin cleanly without revision 3 resurrection!
+    const itemsBeforeUnpin = companion.receivedItems.length;
+    expect(
+      companion.engine.appendDelta({
+        scope: groupScope,
+        itemId: "pin",
+        revision: 2,
+        kind: "group.meta",
+        timestamp: Date.now(),
+        deleted: true,
+        payload: { by: alice.pubKeyZ32 },
+      }).ok,
+    ).toBe(true);
+    companion.pushToClient();
+    await node.syncCompanionNow({ timeoutSeconds: 5 });
+
+    // Trigger another state emission on node to verify it never pushes a revision-3 stale pin back to companion!
+    await node.updateSettings({ settings: { nick: "No Resurrection" } });
+    await node.syncCompanionNow({ timeoutSeconds: 5 });
+
+    expect(node.getState().groups.find((g) => g.id === groupId)?.pin?.id ?? "").toBe("");
+    expect(companion.engine.getItem(groupScope, "pin")).toBeUndefined();
+    expect(companion.engine.hasTombstone(groupScope, "pin")).toBe(true);
+    const resurrectedPinItems = companion.receivedItems
+      .slice(itemsBeforeUnpin)
+      .filter((it) => it.scope === groupScope && it.itemId === "pin" && (it.revision >= 3 || !it.deleted));
+    expect(resurrectedPinItems).toEqual([]);
   });
 });

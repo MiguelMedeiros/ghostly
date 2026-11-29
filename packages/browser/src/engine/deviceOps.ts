@@ -45,7 +45,7 @@ import { HoldEngine, holdStoragePlace } from "./hold";
 import { lazyCompanionPeer } from "./lazyCompanionPeer";
 import { S3Store } from "../backup/s3";
 import type { HoldStore } from "../backup/storage";
-import { type LiveLink, STARTUP_QUIET_MS, type StartCheck, LIMITED_MODE_ERROR, blockedKeys, wireReply, withDeletedId, withRemovedRef, ACTIVE_TURN_JITTER_MS, HANDOFF_VERIFIER } from "./nodeTypes";
+import { type LiveLink, STARTUP_QUIET_MS, type StartCheck, LIMITED_MODE_ERROR, blockedKeys, linkPinShown, wireReply, withDeletedId, withRemovedRef, ACTIVE_TURN_JITTER_MS, HANDOFF_VERIFIER } from "./nodeTypes";
 import type { GhostlyNode } from "./node";
 
 
@@ -108,27 +108,41 @@ export class DeviceOps {
         this.node.chatChanged(linkId);
         return true;
       },
+      chatPin: (linkId) => {
+        const live = this.node.links.get(linkId);
+        return live && !live.stored.group && !live.stored.groupEntry ? linkPinShown(live.stored) : undefined;
+      },
       applyChatPinDelta: async ({ linkId, pin }) => {
         const live = this.node.links.get(linkId);
         if (!live || live.stored.group || live.stored.groupEntry) return false;
-        if (JSON.stringify(live.stored.pin ?? null) === JSON.stringify(pin ?? null)) return false;
-        live.stored = { ...live.stored, pin };
-        await this.node.storage.patchLink(linkId, { pin });
+        const cur = live.stored.pin;
+        const nextPin =
+          pin?.id && (live.stored.removedRefs?.includes(pin.id) || (cur?.removed && cur.id === pin.id))
+            ? { ...pin, removed: true as const }
+            : pin;
+        if (!nextPin?.id && cur?.removed && (!nextPin || nextPin.n <= cur.n)) return false;
+        if (JSON.stringify(cur ?? null) === JSON.stringify(nextPin ?? null)) return false;
+        live.stored = { ...live.stored, pin: nextPin };
+        await this.node.storage.patchLink(linkId, { pin: nextPin });
         this.node.chatChanged(linkId);
         return true;
       },
-      applyGroupPinDelta: async ({ groupId, pin }) => {
+      groupPin: (groupId) => this.node.groups.pinShown(groupId),
+      applyGroupPinDelta: async ({ groupId, pin, hasExplicitN }) => {
         if (!this.node.groups.holds(groupId)) return false;
         const current = this.node.groups.pinOf(groupId);
-        if (current && current.id === pin.id) return false;
-        if (current && current.at > pin.at) return false;
+        const completesSig = Boolean(pin.sig && current && !current.sig && current.id === pin.id && current.n === pin.n);
+        if (current && current.id === pin.id && !completesSig && (!hasExplicitN || pin.n <= current.n)) return false;
         const row = pin.id ? await pinnedRow(this.node.chatOps.pinsHost, `group:${groupId}`, pin.id) : undefined;
+        const n = hasExplicitN ? pin.n : nextPinNumber(current?.n, Math.min(pin.at, Date.now()));
         const nextPin = {
           id: pin.id,
-          n: nextPinNumber(current?.n, Math.min(pin.at, Date.now())),
+          n,
           by: pin.by,
           at: pin.at,
           ...(row ? { messageId: row.id } : pin.messageId ? { messageId: pin.messageId } : {}),
+          ...(pin.k ? { k: pin.k } : {}),
+          ...(pin.sig ? { sig: pin.sig } : {}),
         };
         return this.node.groups.setPin(groupId, nextPin);
       },
