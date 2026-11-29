@@ -2049,6 +2049,7 @@ export class CompanionPeerManager {
 
             if (item.kind === "group.meta") {
               if (item.itemId === "pin" && this.host.applyGroupPinDelta) {
+                if (item.authorDevice === ownId) continue;
                 const pinAt = Math.min(Math.max(1, item.timestamp || this.now()), maxAllowedTs);
                 const hasExplicitN =
                   typeof item.payload.n === "number" && Number.isSafeInteger(item.payload.n) && item.payload.n > 0;
@@ -2768,9 +2769,9 @@ export class CompanionPeerManager {
       const fullPin: Partial<StoredPin> & PinView = this.host.groupPin?.(group.id) ?? group.pin;
       const removed = !fullPin.id;
       const pinShape = `${fullPin.id}|${removed ? 1 : 0}|${fullPin.n ?? ""}|${fullPin.sig ?? ""}`;
-      if (this.groupPinShapes.get(group.id) === pinShape) continue;
-      this.groupPinShapes.set(group.id, pinShape);
       const curPin = this.engine?.getItem(scope, "pin");
+      if (this.groupPinShapes.get(group.id) === pinShape && !(removed && curPin)) continue;
+      this.groupPinShapes.set(group.id, pinShape);
       const skipUnpinned = removed && !curPin;
       const samePin =
         !removed &&

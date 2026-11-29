@@ -224,6 +224,34 @@ describe("CLI CompanionManager group edit metadata, reaction removals, and group
       sig: "sig_g1",
     });
 
+    // If statePin has already moved on to another pin before group.pinned is processed, sigFields must NOT copy the mismatched signature!
+    setGroupPin("g1", { id: "gm_other", messageId: "gm_other", by: "alicekey", at: 4_100, n: 4_105, k: "alicekey", sig: "sig_mismatched" });
+    emit("group.pinned", "group.pinned:g1:gm_1:4050", {
+      group: "g1",
+      messageId: "gm_1",
+      ref: "gm_1",
+      by: "alicekey",
+      removed: false,
+    });
+    const mismatchedPayload = syncEngine.getItem("group:g1", "pin")?.payload;
+    expect(mismatchedPayload).toMatchObject({
+      messageId: "gm_1",
+      ref: "gm_1",
+      by: "alicekey",
+    });
+    expect(mismatchedPayload?.sig).toBeUndefined();
+    expect(mismatchedPayload?.n).toBeUndefined();
+
+    // Re-pin gm_2 with matching statePin before testing group.deleted(gm_2):
+    setGroupPin("g1", { id: "gm_2", messageId: "gm_2", by: "alicekey", at: 4_200, n: 4_205, k: "alicekey", sig: "sig_g1_v2" });
+    emit("group.pinned", "group.pinned:g1:gm_2:4200", {
+      group: "g1",
+      messageId: "gm_2",
+      ref: "gm_2",
+      by: "alicekey",
+      removed: false,
+    });
+
     // Verify reaction removal tombstones in the log carry { messageId, by, emoji: "" }.
     const snap1 = syncEngine.exportSnapshot();
     const g1RxTombstone = snap1.scopes["group:g1"]?.log.find((r) => r.itemId === "rx:gm_1:alicekey" && r.deleted);

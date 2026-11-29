@@ -1157,7 +1157,9 @@ export class Groups {
    */
   pinShown(groupId: string): StoredPin | undefined {
     const kept = this.pinOf(groupId);
-    return kept && this.pinGone(groupId) ? { ...kept, id: "", messageId: undefined } : kept;
+    if (!kept || !this.pinGone(groupId)) return kept;
+    const { messageId: _m, k: _k, sig: _s, ...shown } = kept;
+    return { ...shown, id: "" };
   }
 
   /** Keeps a pin when it is newer than the group's (the last pin wins), or completes an unsigned synced pin with its signature: true when kept. */

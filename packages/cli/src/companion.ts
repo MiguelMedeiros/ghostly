@@ -2477,11 +2477,14 @@ export class CompanionManager {
         this.host.engine.groups?.pinShown(group) ?? this.host.engine.getState().groups.find((g) => g.id === group)?.pin;
       const curPin = this.engine.getItem(scope, "pin");
       const pinTs = Math.max(1, now, curPin?.timestamp ?? 0);
-      const sigFields = {
-        ...(typeof statePin?.n === "number" ? { n: statePin.n } : {}),
-        ...(typeof statePin?.k === "string" ? { k: statePin.k } : {}),
-        ...(typeof statePin?.sig === "string" ? { sig: statePin.sig } : {}),
-      };
+      const matchesEvent = statePin !== undefined && (removed ? !statePin.id : statePin.id === event.ref);
+      const sigFields = matchesEvent
+        ? {
+            ...(typeof statePin.n === "number" ? { n: statePin.n } : {}),
+            ...(typeof statePin.k === "string" ? { k: statePin.k } : {}),
+            ...(typeof statePin.sig === "string" ? { sig: statePin.sig } : {}),
+          }
+        : {};
       if (!this.enabled) {
         if (removed && curPin) {
           this.appendWhenLoaded({
