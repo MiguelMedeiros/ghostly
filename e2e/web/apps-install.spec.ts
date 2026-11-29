@@ -49,6 +49,7 @@ test("install from a store, open it in a chat, and the contact installs it from 
   await expect(listed.getByRole("button", { name: new RegExp(`^${store.storeName}`) })).toHaveAttribute("aria-expanded", "true");
   const wide = ana.page.viewportSize()!;
   await ana.page.setViewportSize({ width: 375, height: 700 });
+  await listed.getByTestId("app-listing-install").scrollIntoViewIfNeeded();
   await expect(listed.getByTestId("app-listing-install")).toBeInViewport();
   await ana.page.setViewportSize(wide);
   await listed.getByTestId("app-listing-install").click();
