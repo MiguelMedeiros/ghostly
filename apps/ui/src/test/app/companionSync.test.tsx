@@ -467,11 +467,23 @@ describe("Profile Companion Sync lazy UI", () => {
       `ghostly-companion:v1:${SECRET}:${PEER_KEY}:companion`,
     );
     await user.click(screen.getByTestId("companion-pair-submit"));
-    expect(await screen.findByTestId("companion-password-gate")).toBeInTheDocument();
+    const gate = await screen.findByTestId("companion-password-gate");
+    await user.type(within(gate).getByTestId("companion-lock-password"), "correct-horse");
 
     await user.click(screen.getByTestId("companion-pair-cancel"));
     expect(screen.queryByTestId("companion-pair-form")).toBeNull();
     expect(screen.queryByTestId("companion-password-gate")).toBeNull();
+    expect(fakeEngine.callsTo("pairCompanion")).toHaveLength(0);
+
+    // Reopening the form does not bring back the cancelled pairing's password step.
+    await user.click(screen.getByTestId("companion-pair-open"));
+    expect(await screen.findByTestId("companion-pair-form")).toBeInTheDocument();
+    expect(screen.queryByTestId("companion-password-gate")).toBeNull();
+
+    // Pairing again asks for the password from an empty field.
+    await user.click(screen.getByTestId("companion-pair-submit"));
+    const askedAgain = await screen.findByTestId("companion-password-gate");
+    expect(within(askedAgain).getByTestId("companion-lock-password")).toHaveValue("");
     expect(fakeEngine.callsTo("pairCompanion")).toHaveLength(0);
   });
 
