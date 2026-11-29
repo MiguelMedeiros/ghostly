@@ -468,10 +468,10 @@ export class CompanionManager {
       }
     }
     this.groupShapes.clear();
-    for (const [scope, items] of Object.entries(engine.getAllSnapshots())) {
+    for (const scope of engine.listScopes()) {
       if (!scope.startsWith("group:")) continue;
-      const meta = items.find((it) => it.itemId === "meta" && it.authorDevice === ownId);
-      if (meta) {
+      const meta = engine.getItem(scope, "meta");
+      if (meta && meta.authorDevice === ownId) {
         const name = typeof meta.payload.name === "string" ? meta.payload.name : "";
         const status = typeof meta.payload.status === "string" ? meta.payload.status : "";
         const memberCount = typeof meta.payload.memberCount === "number" ? meta.payload.memberCount : 0;
@@ -570,19 +570,11 @@ export class CompanionManager {
   }
 
   private bufferedDeltaCount(): number {
-    if (!this.engine) return 0;
-    const snap = this.engine.exportSnapshot();
-    let total = 0;
-    for (const scope of Object.values(snap.scopes)) total += scope.log.length;
-    return total;
+    return this.engine ? this.engine.getBufferedLogCount() : 0;
   }
 
   private scopeCounts(): Record<string, number> {
-    if (!this.engine) return {};
-    const all = this.engine.getAllSnapshots();
-    const out: Record<string, number> = {};
-    for (const [scope, items] of Object.entries(all)) out[scope] = items.length;
-    return out;
+    return this.engine ? this.engine.getLiveItemCounts() : {};
   }
 
   status(options: { showSecret?: boolean } = {}): CompanionStatusView {
@@ -1644,7 +1636,7 @@ export class CompanionManager {
     let changed = this.purgeRemovedStateScopes(current, false);
     for (const link of current.links) {
       const scope = `chat:${link.id}`;
-      if (!isCompanionScope(scope) || this.engine.getScopeSnapshot(scope).length === 0) continue;
+      if (!isCompanionScope(scope) || !this.engine.hasLiveItems(scope)) continue;
       const collected = hasGetMessage ? undefined : await this.collectScopeMessages(link.id);
       const page = collected ? { messages: collected.messages, more: !collected.complete } : undefined;
       if (await this.reconcileScopeItems(link.id, scope, false, page)) changed = true;
@@ -1652,7 +1644,7 @@ export class CompanionManager {
     for (const group of current.groups) {
       const scope = `group:${group.id}`;
       if (!isCompanionScope(scope)) continue;
-      if (!this.engine.getScopeSnapshot(scope).some((it) => it.itemId !== "meta")) continue;
+      if (!this.engine.hasLiveItems(scope, "meta")) continue;
       const linkId = `group:${group.id}`;
       const collected = hasGetMessage ? undefined : await this.collectScopeMessages(linkId);
       const page = collected ? { messages: collected.messages, more: !collected.complete } : undefined;
@@ -1960,15 +1952,15 @@ export class CompanionManager {
     if (typeof this.host.engine.getMessage === "function") {
       const ownId = this.ownDeviceId;
       if (ownId) {
-        for (const [rawScope, items] of Object.entries(this.engine.getAllSnapshots())) {
+        for (const rawScope of this.engine.listScopes()) {
           if (rawScope.startsWith("chat:")) {
             const chatId = rawScope.slice(5);
-            if (!seenChats.has(chatId) && items.some((it) => it.authorDevice === ownId)) {
+            if (!seenChats.has(chatId) && this.engine.scopeHasAuthor(rawScope, ownId)) {
               removeLocalChat(chatId);
             }
           } else if (rawScope.startsWith("group:")) {
             const groupId = rawScope.slice(6);
-            if (!seenGroups.has(groupId) && items.some((it) => it.authorDevice === ownId)) {
+            if (!seenGroups.has(groupId) && this.engine.scopeHasAuthor(rawScope, ownId)) {
               removeLocalGroup(groupId);
             }
           }
