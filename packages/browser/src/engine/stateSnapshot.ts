@@ -458,6 +458,18 @@ export class StateSnapshot {
     this.node.dropBriefViews();
   }
 
+  flushPending(): void {
+    if (!this.stateTimer) return;
+    clearTimeout(this.stateTimer);
+    this.stateTimer = null;
+    if (this.node.deviceOps.gatedOut) return;
+    const state = this.node.pushedState();
+    this.node.deviceOps.companion.onStateEmitted(state);
+    this.node.events.onState(state);
+    this.node.dropBriefViews();
+    if (this.node.deviceLinks) this.node.syncDeviceTokens();
+  }
+
   stop(): void {
     if (this.stateTimer) { clearTimeout(this.stateTimer); this.stateTimer = null; }
   }

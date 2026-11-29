@@ -28,7 +28,7 @@ import { idbStoragePort, type MessageSearchCursor, type MessageSearchPage, type 
 import { settleAhead } from "./arrival";
 import { pinKey } from "./groups";
 import { AUTHOR_ORDER_ROOM } from "./groupAuthorOrder";
-import { Reactions, latestReaction, noteAfterChange, noteIfStanding } from "./reactions";
+import { Reactions, latestReaction, noteAfterChange, noteIfStanding, reactionNote } from "./reactions";
 import { mayPinIn, myPin, pinnedRow, type PinsHost } from "./pins";
 import { parsePayLink } from "./communityPay";
 import { NotSent, Outbox } from "./outbox";
@@ -420,6 +420,30 @@ export class ChatOps {
     // A 1:1 chat keeps it on its record, written with `reactionsOut` (`react`); a group keeps none, and is read.
     lastMine: chat => chat.startsWith("group:") ? undefined : this.node.links.get(chat)?.stored.reactionsLast,
   });
+
+  /** Updates `reactionNotes` (`lastReaction`) when a reaction or removal arrives over `companion-sync/1`. */
+  async noteSyncedReaction(chat: string, message: StoredMessage, by: string, emoji: string, at: number): Promise<void> {
+    const shown = this.reactionNotes.get(chat);
+    if (emoji) {
+      if (shown && shown.at > at && !(shown.message === message.id && shown.by === by)) {
+        this.reactionNotesWhole.delete(chat);
+        return;
+      }
+      const next = reactionNote(message, by, emoji, at);
+      if (shown && (shown.message !== next.message || shown.by !== next.by)) {
+        const before = [...(this.reactionNotesBefore.get(chat) ?? []), shown];
+        if (before.length > REACTION_NOTES_KEPT) this.reactionNotesWhole.delete(chat);
+        this.reactionNotesBefore.set(chat, before.slice(-REACTION_NOTES_KEPT));
+      }
+      this.reactionNotes.set(chat, next);
+      this.node.historyChanged(chat);
+    } else if (shown?.message === message.id && shown.by === by) {
+      const before = await this.reactionNoteNow(chat, shown);
+      if (before) this.reactionNotes.set(chat, before);
+      else this.reactionNotes.delete(chat);
+      this.node.historyChanged(chat);
+    }
+  }
 
 
   /**
