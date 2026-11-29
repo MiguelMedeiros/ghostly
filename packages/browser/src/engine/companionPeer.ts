@@ -171,9 +171,11 @@ export interface CompanionPeerHost {
     verified: boolean;
   }): Promise<boolean>;
   applyChatPinDelta(params: { linkId: string; pin: StoredPin | undefined }): Promise<boolean>;
+  applyGroupPinDelta?(params: { groupId: string; pin: StoredPin }): Promise<boolean>;
   applySafeSettings(patch: Partial<Settings>): Promise<boolean>;
-  noteSyncedMessage(linkId: string, message: StoredMessage): Promise<void>;
+  noteSyncedMessage(linkId: string, message: StoredMessage, previous?: StoredMessage): Promise<void>;
   noteSyncedDelete(linkId: string, messageId: string, existed?: StoredMessage): Promise<void>;
+  noteSyncedReaction?(linkId: string, message: StoredMessage, by: string, emoji: string, at: number): Promise<void>;
   /** A reaction of mine numbered `n` came from my other device onto a row of `linkId`: my next one there goes past it. */
   noteSyncedMine?(linkId: string, n: number): Promise<void>;
   notifyMessagesChanged(linkId: string, ids: readonly string[]): Promise<void>;
@@ -367,6 +369,7 @@ export class CompanionPeerManager {
   private readonly groupShapes = new Map<string, string>();
   private readonly settingShapes = new Map<string, string>();
   private readonly chatPinShapes = new Map<string, string>();
+  private readonly groupPinShapes = new Map<string, string>();
   private readonly reactionShapes = new Map<string, string>();
   private dirty = false;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1976,7 +1979,11 @@ export class CompanionPeerManager {
                 };
                 return { reactions: { ...(stored.reactions ?? {}), [by]: nextReaction } };
               });
-              if (patched) markMsgChanged(linkId, msgId);
+              if (patched) {
+                markMsgChanged(linkId, msgId);
+                await this.host.noteSyncedReaction?.(linkId, patched, by, emoji, item.timestamp);
+                stateTouched = true;
+              }
               const mine = by === "me" ? patched?.reactions?.me?.n : undefined;
               if (mine !== undefined) await this.host.noteSyncedMine?.(linkId, mine);
               continue;
@@ -1988,7 +1995,7 @@ export class CompanionPeerManager {
               const existing = await this.host.storage().getMessage(linkId, msgId);
               const built = await this.buildSyncedChatMessage(linkId, msgId, item, existing);
               if (!built) continue;
-              await this.host.noteSyncedMessage(linkId, built);
+              await this.host.noteSyncedMessage(linkId, built, existing);
               markMsgChanged(linkId, msgId);
               stateTouched = true;
               continue;
@@ -2001,7 +2008,37 @@ export class CompanionPeerManager {
             if (!groupId || this.engine.isScopeDropped(item.scope) || !this.hostHasGroup(groupId)) continue;
             const storageLinkId = `group:${groupId}`;
 
-            if (item.kind === "group.meta" || item.kind === "group.checkpoint") {
+            if (item.kind === "group.checkpoint") {
+              continue;
+            }
+
+            if (item.kind === "group.meta") {
+              if (item.itemId === "pin" && this.host.applyGroupPinDelta) {
+                const pinAt = Math.min(Math.max(1, item.timestamp || this.now()), maxAllowedTs);
+                if (item.deleted || !item.payload.ref) {
+                  const unpinned: StoredPin = {
+                    id: "",
+                    n: item.revision,
+                    by: typeof item.payload.by === "string" ? item.payload.by : "me",
+                    at: pinAt,
+                  };
+                  this.groupPinShapes.set(groupId, "|1");
+                  if (await this.host.applyGroupPinDelta({ groupId, pin: unpinned })) stateTouched = true;
+                } else {
+                  const ref = String(item.payload.ref);
+                  const messageId = typeof item.payload.messageId === "string" ? item.payload.messageId : undefined;
+                  const by = typeof item.payload.by === "string" ? item.payload.by : "me";
+                  const pin: StoredPin = {
+                    id: ref,
+                    n: typeof item.payload.n === "number" ? item.payload.n : item.revision,
+                    by,
+                    at: pinAt,
+                    ...(messageId ? { messageId } : {}),
+                  };
+                  this.groupPinShapes.set(groupId, `${ref}|0`);
+                  if (await this.host.applyGroupPinDelta({ groupId, pin })) stateTouched = true;
+                }
+              }
               continue;
             }
 
@@ -2051,7 +2088,11 @@ export class CompanionPeerManager {
                 };
                 return { reactions: { ...(stored.reactions ?? {}), [by]: nextReaction } };
               });
-              if (patched) markMsgChanged(storageLinkId, msgId);
+              if (patched) {
+                markMsgChanged(storageLinkId, msgId);
+                await this.host.noteSyncedReaction?.(storageLinkId, patched, by, emoji, item.timestamp);
+                stateTouched = true;
+              }
               const mine = by === "me" ? patched?.reactions?.me?.n : undefined;
               if (mine !== undefined) await this.host.noteSyncedMine?.(storageLinkId, mine);
               continue;
@@ -2063,7 +2104,7 @@ export class CompanionPeerManager {
               const existing = await this.host.storage().getMessage(storageLinkId, msgId);
               const built = this.buildSyncedGroupMessage(storageLinkId, msgId, item, existing);
               if (!built) continue;
-              await this.host.noteSyncedMessage(storageLinkId, built);
+              await this.host.noteSyncedMessage(storageLinkId, built, existing);
               markMsgChanged(storageLinkId, msgId);
               stateTouched = true;
             }
@@ -2205,14 +2246,26 @@ export class CompanionPeerManager {
       (typeof item.payload.timestamp === "number" ? Math.max(0, Math.floor(item.payload.timestamp)) : item.timestamp);
     const member = typeof item.payload.member === "string" ? item.payload.member : existing?.member;
     const nick = typeof item.payload.nick === "string" ? item.payload.nick : existing?.nick;
-    const mentioned = item.payload.mentioned === true || existing?.mentioned === true;
 
     const isEdit = item.kind === "group.edit" || typeof item.payload.edits === "number";
+    const mentioned =
+      typeof item.payload.mentioned === "boolean"
+        ? item.payload.mentioned
+        : isEdit
+          ? Boolean(existing?.mentioned)
+          : false;
+    const mentionedByEdit =
+      mentioned &&
+      (item.payload.mentionedByEdit === true ||
+        (isEdit && existing !== undefined && !existing.mentioned) ||
+        (isEdit && existing !== undefined && Boolean(existing.mentionedByEdit)));
     const editSeq = typeof item.payload.edits === "number" ? Math.max(1, Math.floor(item.payload.edits)) : Math.max(1, item.revision - 1);
 
     if (existing && !isEdit && (existing.text === text || existing.edit)) return null;
     if (existing?.edit && isEdit && existing.edit.seq > editSeq) return null;
-    if (existing?.edit && isEdit && existing.edit.seq === editSeq && existing.text === text) return null;
+    if (existing?.edit && isEdit && existing.edit.seq === editSeq && existing.text === text && Boolean(existing.mentioned) === mentioned) {
+      return null;
+    }
 
     const history = existing
       ? existing.text !== text
@@ -2220,8 +2273,9 @@ export class CompanionPeerManager {
         : (existing.edit?.history ?? [])
       : [];
 
+    const { mentioned: _prevMentioned, mentionedByEdit: _prevMentionedByEdit, ...restExisting } = existing ?? {};
     return {
-      ...(existing ?? {}),
+      ...restExisting,
       id: msgId,
       linkId: storageLinkId,
       sender,
@@ -2231,7 +2285,7 @@ export class CompanionPeerManager {
       ...(existing?.heardAt !== undefined ? { heardAt: existing.heardAt } : { heardAt: this.now() }),
       ...(member ? { member } : {}),
       ...(nick ? { nick } : {}),
-      ...(mentioned ? { mentioned: true as const } : {}),
+      ...(mentioned ? { mentioned: true as const, ...(mentionedByEdit ? { mentionedByEdit: true as const } : {}) } : {}),
       ...(isEdit
         ? {
             edit: {
@@ -2254,6 +2308,8 @@ export class CompanionPeerManager {
     this.effectiveGroupReads.delete(scope);
     if (scope.startsWith("chat:")) {
       this.chatPinShapes.delete(scope.slice(5));
+    } else if (scope.startsWith("group:")) {
+      this.groupPinShapes.delete(scope.slice(6));
     }
     let removedRevs = false;
     const prefix = `${scope}\0`;
@@ -2451,7 +2507,11 @@ export class CompanionPeerManager {
       ...(editSeq > 0 ? { edits: editSeq } : {}),
       ...(msg.member ? { member: msg.member } : {}),
       ...(msg.nick ? { nick: msg.nick } : {}),
-      ...(msg.mentioned ? { mentioned: true } : {}),
+      ...(msg.mentioned
+        ? { mentioned: true, ...(msg.mentionedByEdit ? { mentionedByEdit: true } : {}) }
+        : editSeq > 0
+          ? { mentioned: false }
+          : {}),
     };
   }
 
@@ -2636,6 +2696,44 @@ export class CompanionPeerManager {
         )
       ) {
         changed = true;
+      }
+    }
+
+    for (const group of state.groups) {
+      if (group.pin === undefined) continue;
+      const scope = `group:${group.id}`;
+      const groupRefId = safeCompanionItemId(`group:${group.id}`);
+      if (!isCompanionScope(scope) || this.engine?.isScopeDropped(scope) || this.engine?.hasTombstone("contacts", groupRefId)) {
+        continue;
+      }
+      const removed = !group.pin.id;
+      const pinShape = `${group.pin.id}|${removed ? 1 : 0}`;
+      if (this.groupPinShapes.get(group.id) === pinShape) continue;
+      this.groupPinShapes.set(group.id, pinShape);
+      const curPin = this.engine?.getItem(scope, "pin");
+      const skipUnpinned = removed && !curPin;
+      const samePin = !removed && curPin && curPin.payload.ref === group.pin.id;
+      if (!skipUnpinned && !samePin) {
+        if (
+          this.appendSafe(
+            {
+              scope,
+              itemId: "pin",
+              revision: this.nextRevision(scope, "pin"),
+              kind: "group.meta",
+              timestamp: Math.max(1, Math.floor(group.pin.at || this.now())),
+              deleted: removed,
+              payload: {
+                messageId: group.pin.messageId ?? null,
+                ref: group.pin.id || null,
+                by: group.pin.by ?? null,
+              },
+            },
+            persistEach,
+          )
+        ) {
+          changed = true;
+        }
       }
     }
 

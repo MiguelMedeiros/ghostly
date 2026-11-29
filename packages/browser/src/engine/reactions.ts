@@ -78,6 +78,8 @@ function note(message: StoredMessage, by: string, emoji: string, at: number): Re
   return { at, by, emoji, snippet: noteSnippet(message), mine: message.sender === "me", message: message.id, ...(kind && { kind }) };
 }
 
+export const reactionNote = note;
+
 /** A note's line of its message: its text's, an app card's without its bundle's link. */
 const noteSnippet = (message: StoredMessage) => replySnippet(withoutAppLink(message.text, message.card));
 

@@ -270,6 +270,7 @@ export class CompanionManager {
   private readonly unsubscribes: (() => void)[] = [];
   private contactShapes = new Map<string, string>();
   private groupShapes = new Map<string, string>();
+  private groupPinShapes = new Map<string, string>();
   private settingShapes = new Map<string, string>();
   private fallbackTransport: PkarrTransport | null = null;
   private dirty = false;
@@ -1436,9 +1437,12 @@ export class CompanionManager {
     }
 
     for (const rel of this.engine.getScopeSnapshot(rawScope)) {
+      const isPinRef =
+        (rel.kind === "chat.pin" || (rel.kind === "group.meta" && rel.itemId === "pin")) &&
+        (rel.payload.messageId === messageId || rel.payload.ref === messageId);
       if (
-        (rel.kind === "chat.reaction" || rel.kind === "group.reaction" || rel.kind === "chat.pin") &&
-        rel.payload.messageId === messageId
+        ((rel.kind === "chat.reaction" || rel.kind === "group.reaction") && rel.payload.messageId === messageId) ||
+        isPinRef
       ) {
         if (
           this.appendWhenLoaded(
@@ -1855,7 +1859,7 @@ export class CompanionManager {
         continue;
       }
 
-      if (existing.kind === "chat.pin") {
+      if (existing.kind === "chat.pin" || (existing.kind === "group.meta" && existing.itemId === "pin")) {
         if (!isOwnItem) continue;
         const pinMsgId = typeof existing.payload.messageId === "string" ? existing.payload.messageId : "";
         if (pinMsgId && !(await lookup(pinMsgId))) {
@@ -1865,7 +1869,7 @@ export class CompanionManager {
                 scope,
                 itemId: existing.itemId,
                 revision: this.nextRevision(scope, existing.itemId),
-                kind: "chat.pin",
+                kind: existing.kind,
                 timestamp: Math.max(this.now(), existing.timestamp),
                 deleted: true,
                 payload: {},
@@ -1905,12 +1909,19 @@ export class CompanionManager {
       ...(msg.edit ? { edits: msg.edit.seq } : {}),
       ...(msg.member ? { member: msg.member } : {}),
       ...(msg.nick ? { nick: msg.nick } : {}),
-      ...(msg.mentioned ? { mentioned: true } : {}),
+      ...(msg.mentioned
+        ? { mentioned: true, ...(msg.mentionedByEdit ? { mentionedByEdit: true } : {}) }
+        : msg.edit
+          ? { mentioned: false }
+          : {}),
     };
   }
 
   private purgeScope(scope: CompanionScope): boolean {
     const dropped = this.engine?.dropScope(scope) ?? false;
+    if (scope.startsWith("group:")) {
+      this.groupPinShapes.delete(scope.slice(6));
+    }
     let removedRevs = false;
     const prefix = `${scope}\0`;
     for (const key of [...this.revisions.keys()]) {
@@ -2153,6 +2164,44 @@ export class CompanionManager {
       }
     }
 
+    for (const group of state.groups) {
+      if (group.pin === undefined) continue;
+      const scope = `group:${group.id}`;
+      const groupRefId = safeItemId(`group:${group.id}`);
+      if (!isCompanionScope(scope) || this.engine?.isScopeDropped(scope) || this.engine?.hasTombstone("contacts", groupRefId)) {
+        continue;
+      }
+      const removed = !group.pin.id;
+      const pinShape = `${group.pin.id}|${removed ? 1 : 0}`;
+      if (this.groupPinShapes.get(group.id) === pinShape) continue;
+      this.groupPinShapes.set(group.id, pinShape);
+      const curPin = this.engine?.getItem(scope, "pin");
+      const skipUnpinned = removed && !curPin;
+      const samePin = !removed && curPin && curPin.payload.ref === group.pin.id;
+      if (!skipUnpinned && !samePin) {
+        if (
+          this.appendSafe(
+            {
+              scope,
+              itemId: "pin",
+              revision: this.nextRevision(scope, "pin"),
+              kind: "group.meta",
+              timestamp: Math.max(1, Math.floor(group.pin.at || this.now())),
+              deleted: removed,
+              payload: {
+                messageId: group.pin.messageId ?? null,
+                ref: group.pin.id || null,
+                by: group.pin.by ?? null,
+              },
+            },
+            persistEach,
+          )
+        ) {
+          changed = true;
+        }
+      }
+    }
+
     if (this.purgeRemovedStateScopes(state, persistEach)) {
       changed = true;
     }
@@ -2231,6 +2280,31 @@ export class CompanionManager {
       const text = typeof msg?.text === "string" ? msg.text : "";
       const prevEdits = typeof existing?.payload.edits === "number" ? existing.payload.edits : 0;
       if (existing && existing.payload.text === text && edits <= prevEdits) return;
+      const from =
+        msg?.from === "me" || msg?.from === "peer"
+          ? msg.from
+          : existing?.payload.from === "me" || existing?.payload.from === "peer"
+            ? existing.payload.from
+            : undefined;
+      const nick = typeof msg?.nick === "string" ? msg.nick : typeof existing?.payload.nick === "string" ? existing.payload.nick : undefined;
+      const sentAt =
+        typeof msg?.sentAt === "number"
+          ? Math.floor(msg.sentAt)
+          : typeof existing?.payload.sentAt === "number"
+            ? Math.floor(existing.payload.sentAt)
+            : undefined;
+      const replyObj = msg?.replyTo && typeof msg.replyTo === "object" ? (msg.replyTo as { id?: unknown }) : undefined;
+      const replyToId =
+        typeof replyObj?.id === "string"
+          ? replyObj.id
+          : typeof existing?.payload.replyToId === "string"
+            ? existing.payload.replyToId
+            : undefined;
+      const fileObj = msg?.file && typeof msg.file === "object" ? (msg.file as Record<string, unknown>) : undefined;
+      const existingFile =
+        existing?.payload.file && typeof existing.payload.file === "object" && !Array.isArray(existing.payload.file)
+          ? (existing.payload.file as { [key: string]: JsonValue })
+          : undefined;
       this.appendWhenLoaded({
         scope,
         itemId,
@@ -2239,9 +2313,25 @@ export class CompanionManager {
         timestamp: Math.max(now, existing?.timestamp ?? 0),
         payload: {
           id: event.messageId,
+          ...(from ? { from } : {}),
           text,
           edits,
-          timestamp: typeof msg?.timestamp === "number" ? Math.max(0, Math.floor(msg.timestamp)) : now,
+          timestamp: typeof msg?.timestamp === "number" ? Math.max(0, Math.floor(msg.timestamp)) : (typeof existing?.payload.timestamp === "number" ? existing.payload.timestamp : now),
+          ...(sentAt !== undefined ? { sentAt } : {}),
+          ...(nick ? { nick } : {}),
+          ...(replyToId ? { replyToId } : {}),
+          ...(fileObj && typeof fileObj.id === "string"
+            ? {
+                file: {
+                  id: fileObj.id,
+                  name: typeof fileObj.name === "string" ? fileObj.name : "",
+                  size: typeof fileObj.size === "number" ? fileObj.size : 0,
+                  mime: typeof fileObj.mime === "string" ? fileObj.mime : "application/octet-stream",
+                },
+              }
+            : existingFile
+              ? { file: existingFile }
+              : {}),
         },
       });
       return;
@@ -2258,7 +2348,19 @@ export class CompanionManager {
       const edits = typeof event.edits === "number" ? event.edits : 1;
       const text = typeof msg?.text === "string" ? msg.text : "";
       const prevEdits = typeof existing?.payload.edits === "number" ? existing.payload.edits : 0;
-      if (existing && existing.payload.text === text && edits <= prevEdits) return;
+      const mentioned = typeof msg?.mentioned === "boolean" ? msg.mentioned : undefined;
+      if (existing && existing.payload.text === text && edits <= prevEdits && existing.payload.mentioned === mentioned) return;
+      const from =
+        msg?.from === "me" || msg?.from === "peer"
+          ? msg.from
+          : existing?.payload.from === "me" || existing?.payload.from === "peer"
+            ? existing.payload.from
+            : undefined;
+      const member = typeof msg?.member === "string" ? msg.member : typeof existing?.payload.member === "string" ? existing.payload.member : undefined;
+      const nick = typeof msg?.nick === "string" ? msg.nick : typeof existing?.payload.nick === "string" ? existing.payload.nick : undefined;
+      const wasInitiallyMentioned = existing?.payload.mentioned === true && existing.payload.mentionedByEdit !== true;
+      const mentionedByEdit =
+        mentioned === true && (msg?.mentionedByEdit === true || (existing !== undefined && !wasInitiallyMentioned));
       this.appendWhenLoaded({
         scope,
         itemId,
@@ -2267,9 +2369,14 @@ export class CompanionManager {
         timestamp: Math.max(now, existing?.timestamp ?? 0),
         payload: {
           id: event.messageId,
+          ...(from ? { from } : {}),
           text,
           edits,
-          timestamp: typeof msg?.timestamp === "number" ? Math.max(0, Math.floor(msg.timestamp)) : now,
+          timestamp: typeof msg?.timestamp === "number" ? Math.max(0, Math.floor(msg.timestamp)) : (typeof existing?.payload.timestamp === "number" ? existing.payload.timestamp : now),
+          ...(member ? { member } : {}),
+          ...(nick ? { nick } : {}),
+          ...(mentioned !== undefined ? { mentioned } : {}),
+          ...(mentionedByEdit ? { mentionedByEdit: true } : {}),
         },
       });
       return;
@@ -2337,6 +2444,43 @@ export class CompanionManager {
         itemId: "pin",
         revision: this.nextRevision(scope, "pin"),
         kind: "chat.pin",
+        timestamp: now,
+        deleted: removed,
+        payload: removed
+          ? {}
+          : {
+              messageId: typeof event.messageId === "string" ? event.messageId : null,
+              ref: typeof event.ref === "string" ? event.ref : null,
+              by: typeof event.by === "string" ? event.by : null,
+            },
+      });
+      return;
+    }
+
+    if (event.type === "group.pinned") {
+      const group = typeof event.group === "string" ? event.group : "";
+      const scope = `group:${group}`;
+      if (!isCompanionScope(scope)) return;
+      const removed = event.removed === true;
+      if (!this.enabled) {
+        if (removed && this.engine.getItem(scope, "pin")) {
+          this.appendWhenLoaded({
+            scope,
+            itemId: "pin",
+            revision: this.nextRevision(scope, "pin"),
+            kind: "group.meta",
+            timestamp: now,
+            deleted: true,
+            payload: {},
+          });
+        }
+        return;
+      }
+      this.appendSafe({
+        scope,
+        itemId: "pin",
+        revision: this.nextRevision(scope, "pin"),
+        kind: "group.meta",
         timestamp: now,
         deleted: removed,
         payload: removed

@@ -1865,13 +1865,19 @@ export class Groups {
   }
 
   /** Updates list marks at arrival time (`came`) and persists `group.came` when a group message arrives over `companion-sync/1`. */
-  async noteSyncedMessage(groupId: string, message: StoredMessage): Promise<void> {
+  async noteSyncedMessage(groupId: string, message: StoredMessage, previous?: StoredMessage): Promise<void> {
     if (message.event || message.groupPay) return;
-    if (this.isCommunity(groupId)) return this.communities.noteSyncedMessage(groupId, message);
+    if (this.isCommunity(groupId)) return this.communities.noteSyncedMessage(groupId, message, previous);
     const group = this.stored.get(groupId);
     if (!group) return;
+    if (previous) {
+      if (previous.mentioned && !previous.mentionedByEdit && !message.mentioned) {
+        await this.unmark(groupId, previous, true);
+      }
+      return;
+    }
     const peer = message.sender !== "me";
-    const mentioned = Boolean(message.mentioned);
+    const mentioned = Boolean(message.mentioned) && !message.mentionedByEdit;
     const came = arrivalNow(this.now());
     const before = group.came;
     markCame(this.marks, groupId, message.id, came, peer, mentioned);
