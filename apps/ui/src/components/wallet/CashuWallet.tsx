@@ -464,7 +464,7 @@ export function CashuWallet({ wallet, state, rail, sharedWith, onOpenCashu, focu
               <SendScan onText={given} disabled={busy} scanOnOpen={sendOpened}>
               {bdkAvailable && !payInput.trim() && (
                 <div className="flex flex-wrap items-center gap-2">
-                  <button
+                  <FocusSafeButton
                     type="button"
                     data-testid="cashu-onchain-bdk-pill"
                     disabled={busy}
@@ -473,11 +473,11 @@ export function CashuWallet({ wallet, state, rail, sharedWith, onOpenCashu, focu
                       setError("");
                       setBdkSelected(true);
                     }}
-                    className="inline-flex items-center gap-1.5 min-h-9 max-md:min-h-11 rounded-full border border-accent/40 bg-accent/10 px-3.5 py-1.5 text-xs font-semibold text-accent hover:bg-accent/20 transition-colors cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                    className="inline-flex items-center gap-1.5 min-h-9 max-md:min-h-11 rounded-full border border-accent/40 bg-accent/15 px-3.5 py-1.5 text-xs font-semibold text-accent hover:bg-accent/20 hover:text-accent-hover transition-colors cursor-pointer disabled:opacity-40 aria-disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                   >
                     <span aria-hidden="true">₿</span>
                     <span>{t("wallet.cashu.onchain.sendToMyBitcoin")}</span>
-                  </button>
+                  </FocusSafeButton>
                 </div>
               )}
               <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); if (isToken) void run(async () => { const [received, inspection] = await Promise.all([wallet.receiveToken(route.text), Promise.resolve().then(() => wallet.inspectCashu(route.text)).catch(() => null)]); setPayInput(""); setNotice(redeemedLine(received, inspection?.kind === "token" ? mintNetwork(inspection.mint) : undefined));
