@@ -17,10 +17,23 @@ describe("a chat's pairing stage in chat show and chat list", () => {
     expect(chatJson(link({ pairing: { status: "connecting" } } as Partial<LinkView>)).stage).toBeNull();
     const live = link({ textDelivery: "stream", deliveryMode: "stream", dataLink: "open", pairing: { status: "ready", transport: "webrtc/1" }, pairingProgress: progress("live") } as Partial<LinkView>);
     expect(chatJson(live)).toMatchObject({ live: true, stage: null });
+    // A `ready` pairing is over whatever stage the engine kept.
+    expect(chatJson(link({ pairing: { status: "ready" }, pairingProgress: progress("on-dht") } as Partial<LinkView>)).stage).toBeNull();
+  });
+
+  it("is null on a chat paired over the DHT, whose engine stage stays on-dht, as after a restart", () => {
+    // The engine pins the contact on its first DHT envelope and keeps `on-dht` (`knocking` in the pin grace); a
+    // daemon restarted since has no progress at all.
+    for (const stage of ["on-dht", "knocking"]) {
+      const pinned = link({ peerParticipationKey: "kp", pairing: { status: "connecting" }, pairingProgress: progress(stage) } as Partial<LinkView>);
+      expect(chatJson(pinned).stage).toBeNull();
+    }
+    expect(chatJson(link({ peerParticipationKey: "kp", pairing: { status: "connecting" } } as Partial<LinkView>)).stage).toBeNull();
   });
 
   it("says how far the first pairing got while it is under way", () => {
     expect(chatJson(link({ pairing: { status: "connecting" }, pairingProgress: progress("waiting") } as Partial<LinkView>)).stage).toBe("waiting");
     expect(chatJson(link({ pairing: { status: "connecting" }, pairingProgress: progress("on-dht") } as Partial<LinkView>)).stage).toBe("on-dht");
+    expect(chatJson(link({ pairing: { status: "connecting" }, pairingProgress: progress("knocking") } as Partial<LinkView>)).stage).toBe("knocking");
   });
 });

@@ -34,7 +34,8 @@ export interface ChatJson {
   connectionError: string | null;
   /**
    * How far the first pairing got (publishing, waiting, resolving, on-dht, …), while it is under way: null once it
-   * reached `live` or the pairing is `ready` (`live` and `pairing` say the connection now), and on a chat paired before.
+   * reached `live`, the pairing is `ready` or the contact is pinned (paired over the DHT): `live` and `pairing` say the
+   * connection now. Null on a chat paired before this start too.
    */
   stage: string | null;
   verified: boolean;
@@ -96,8 +97,9 @@ export function chatJson(link: LinkView, showSecret?: boolean): ChatJson {
     pairing: link.pairing?.status ?? null,
     connectionError: connectionError(link),
     // While the first pairing is under way only: the engine keeps its last stage after it ends (and not past a
-    // restart), so a chat paired here read `live` once down, and `null` on a daemon restarted since.
-    stage: link.pairing?.status === "ready" || link.pairingProgress?.stage === "live" ? null : link.pairingProgress?.stage ?? null,
+    // restart), so a chat paired here read `live` once down, and `null` on a daemon restarted since. A contact pinned
+    // over the DHT (`peerParticipationKey`) is paired too, though the engine's stage stays `on-dht`.
+    stage: link.peerParticipationKey || link.pairing?.status === "ready" || link.pairingProgress?.stage === "live" ? null : link.pairingProgress?.stage ?? null,
     verified: !!link.peerVerified,
     invite: link.pairing?.status === "ready" || !link.inviteCode ? null : showSecret === true ? link.inviteCode : "<hidden>",
     compatibility: !link.profile,
