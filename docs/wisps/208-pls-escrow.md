@@ -1,0 +1,232 @@
+# WISP 208: Taproot Escrow and Agent Settlement Cards
+
+| Field | Value |
+|---|---|
+| Candidate number | 208; pending catalogue acceptance, not an official assignment |
+| Status | Draft |
+| Document kind | Adapter |
+| Editors | Ghostly contributors; maintainer review pending |
+| Dependencies | [03](03-capabilities.md), [100](100-transports.md), [200](200-payments.md), [306](306-bitcoin.md), [401](401-paired-chat.md), [405](405-status-cards.md), [406](406-message-buttons.md), [501](501-paired-files.md), [503](503-group-files.md), [902](902-group-mesh.md), [903](903-group-community.md), [1100](1100-headless.md) |
+| Implementation | In progress for 1.16 in `@ghostly/core`: the `pls-escrow/1` capability, deterministic 2-of-3 Taproot script-tree derivation and address verifier (`taproot-v0` and `taproot-csv-v1`), `hashFromJSON` contract digest, BIP-340 role-binding and BIP-342 Tapscript witness checks, spend fee/reuse guardrails, wire codecs, state reducer, and `escrow` status card codecs (`packages/core/src/plsEscrow.ts`, `packages/core/src/statusCards.ts`). Engine Esplora watchers, CLI commands and UI cards follow in subsequent slices |
+| Summary | Lock test sats in a non-custodial 2-of-3 Bitcoin Taproot escrow card inside a chat or 3-party group, verify the script address locally, and settle or arbitrate with people or AI agents. |
+| Availability | Planned |
+| Notes | Planned for 1.16. Restricted to Signet, Mutinynet and Testnet by policy while Mainnet remains off; byte-for-byte compatible with pls-agent 0.1.0 taproot-v0 contracts. |
+
+> This is a review draft. Candidate numbers and new wire formats are not registered standards. Normative language describes a candidate requirement, not a shipped guarantee. See the [catalogue](README.md), [implementation evidence](IMPLEMENTATION.md), and [interoperability plan](INTEROP.md).
+
+## 1. Motivation and goals
+
+People and autonomous AI agents (`Claude Code`, `Hermes`, `Codex`, `Antigravity`) negotiate tasks, bounties, and deliverables inside Ghostly 1:1 chats and 3-party private groups. Direct payment rails in [WISP 200](200-payments.md) (Cashu, Lightning, Arkade, Spark, Fedimint, on-chain Bitcoin) settle immediately in one step: once the payer sends sats, the payee holds them unconditionally. That fits tips and trusted invoices, but fails whenever two strangers or two autonomous agents hire each other for deliverable work and neither side wants custodial risk.
+
+[`pls-agent`](https://github.com/MiguelMedeiros/pls-agent) (`0.1.0`) implements non-custodial commercial agreements using the Private Law Society (PLS) Bitcoin Justice Protocol: a 2-of-3 Taproot script-path lockbox (`Buyer`, `Seller`, `Arbitrator`) with an unspendable internal key. Happy delivery settles with `Buyer + Seller`; a dispute settles with `Buyer + Arbitrator` or `Seller + Arbitrator`; nobody, including the arbitrator, can sweep funds alone. Coordinating a `pls-agent` contract outside Ghostly, however, requires out-of-band file ceremony and fragile public Nostr relays:
+
+1. **Raw blobs and external URLs in chat:** Parties exchange raw `deal.txt` files, copy 64-character SHA-256 hashes, paste external `join_url` links or `contract.json` blobs, and pass hex PSBTs by hand.
+2. **Unauthenticated public Nostr relay leakage and drops:** Default PLS coordination publishes `kind 1970` requests, `kind 1971` approvals, NIP-04 ciphertexts (AES-256-CBC without authenticated encryption, leaking timing and pubkey metadata), `kind 4` DMs capped around 30 KB, and ephemeral `kind 26980` spend proposals that vanish whenever a party is offline.
+3. **Blind UI trust risk:** If a chat card merely renders a `tb1p...` address claimed by a peer, a compromised peer or prompt-injected agent could substitute its own single-sig address inside an escrow card.
+
+This specification defines native Taproot escrow negotiation and settlement cards (`pls-escrow/1` in `paired-capabilities`, `payments.escrow.taproot/1` in `paired-payments`):
+
+- **Authenticated E2EE transport:** Contract negotiation, Schnorr approvals, partial signature exchange, and dispute rulings travel over Ghostly's authenticated paired sessions ([401](401-paired-chat.md)) and 3-party group sessions ([902](902-group-mesh.md), [903](903-group-community.md)) with catch-up and zero public Nostr relay traffic.
+- **Content-addressed terms and evidence:** Contract documents (`deal.txt`) and dispute evidence bundles up to 100 MiB travel over [WISP 501](501-paired-files.md) (`files/3`) and [WISP 503](503-group-files.md) pinned by exact SHA-256 digest.
+- **Verifiable live contract card:** One in-place status card ([405](405-status-cards.md)) with role-aware action buttons ([406](406-message-buttons.md)) tracks the deal from proposal to settlement without flooding the timeline.
+- **Byte-for-byte `pls-agent` 0.1.0 parity:** Every Tapscript leaf, Huffman tree weight, `INTERNAL_PUBKEY`, and `hashFromJSON` digest matches `pls-core` (`pls-bitcoin-lib` 0.4.1) using `@noble/curves`, `@noble/hashes`, and `@scure/base` already in `@ghostly/core`, with zero WebAssembly and zero added dependencies.
+
+## 2. Threat model and non-negotiable safety invariants
+
+Every Ghostly client (web, extension, desktop, and headless CLI) MUST enforce five invariants before rendering funding controls or signing any witness.
+
+### 2.1 Zero blind trust in card text (independent Taproot recomputation)
+
+A status card (`sc` with `kind: "escrow"`) is an untrusted display projection, never financial authority. Before showing a QR code, a `bitcoin:` URI, or an active **Fund Escrow** button, the viewer's engine MUST independently recompute the Taproot script tree and bech32m output address from the authenticated protocol state (`verifyEscrowAddress`):
+
+```text
+recomputedAddress = derivePlsEscrowTaproot({
+  buyerXonly,
+  sellerXonly,
+  arbitratorXonly,
+  quorum: 1,
+  termsHash,
+  amountSats,
+  sellerBondSats,
+  timelockBlocks,
+  collateralType,
+  network
+}).address
+```
+
+- If `card.address !== recomputedAddress`, OR if fewer than all three role holders (`buyer`, `seller`, `arbitrator`) have valid BIP-340 Schnorr signatures over the canonical `UnsignedContract` digest AND valid Ghostly peer-role bindings, the client MUST hide all funding controls, display an explicit danger banner (`Address verification failed: do not fund`), and reject funding in the engine (`address_mismatch` or `incomplete_signatures`).
+- Any QR code or wallet payment intent MUST consume `recomputedAddress` from the verified escrow state, never `card.address` from message JSON.
+
+### 2.2 Author and role pinning
+
+Ghostly identities (Ed25519 peer keys in [401](401-paired-chat.md) and member keys in [902](902-group-mesh.md)) are distinct from Bitcoin secp256k1 x-only keys. To prevent key substitution or role spoofing:
+
+1. **Cryptographic role binding:** Both `escrow.propose` and `escrow.join` MUST carry a 64-byte BIP-340 Schnorr proof-of-possession `roleBindSig` by `xonly` over `SHA256("ghostly-pls-escrow/1 role-bind\n" || contractId || "\n" || role || "\n" || ghostlyPeerKey || "\n" || termsHash)`. A peer on a paired link or group edge MAY bind only its own authenticated `ghostlyPeerKey`.
+2. **Distinct keys and bounded quorums:** `buyerXonly`, `sellerXonly`, and every arbitrator key MUST be distinct valid secp256k1 x-only public keys (`duplicate_pubkey` rejected), with `amountSats >= 546` (dust floor) and at most 7 arbitrators (`1 <= quorum <= arbitrators.length`) to prevent combinatorial script-tree denial of service.
+3. **Role-gated actions:**
+   - Only the Ghostly peer bound to `buyer` MAY trigger buyer collateral funding or initiate cooperative `release` to `seller` without a dispute. When optional dual-collateral `sellerBondSats >= 546` is configured, `seller` funds its own bond slice.
+   - Only `[buyer, seller]` (cooperative leaf), `[buyer, arbitrator]` (buyer award or refund leaf), or `[seller, arbitrator]` (seller award leaf) BIP-342 Schnorr signatures over the exact `TapSighash` (`SIGHASH_DEFAULT = 0x00`, committing to all inputs and all outputs) can spend the collateral UTXO on-chain.
+   - Only `buyer` or `seller` MAY emit `escrow.dispute`. Only `arbitrator` MAY initiate an arbitration split under dispute.
+4. **Independent chain verification:** Frame claims (`escrow.tx_status`, `escrow.settled`) are hints that trigger a lookup, never proof of settlement. Each client's engine independently queries its configured Esplora or Electrum endpoint to verify outpoint `txid:vout`, `scriptPubKey == recomputedScriptPubKey`, satoshi value (`>= amountSats + sellerBondSats`), confirmation count, and spend status before advancing state to `funded_mempool`, `funded_confirmed`, or `settled`.
+
+### 2.3 Spend plan, fee, and address-reuse invariants
+
+Matching `pls-core::spend::validate` and Rule 7 of `pls-agent`:
+
+- **Single open contract per Taproot script:** In `taproot-v0`, the collateral address depends on `{clients, arbitrators, quorum, network}`. Before entering `joined` or preparing a deposit, the engine checks observed UTXOs on `recomputedAddress` (`checkEscrowAddressReuse`). If the address holds any UTXO not belonging to `contractId`, validation fails (`address_in_use`). Ghostly profiles derive deterministic per-contract BIP-340 keys by default so concurrent contracts between the same three peers never share an address.
+- **Identical outputs across candidate paths:** Every co-signer MUST verify that all candidate PSBTs spend verified collateral UTXOs of `recomputedScriptPubKey` through valid leaves of this contract and pay byte-identical outputs and `lockTime` (`mismatched_outputs` rejected).
+- **Fee bounds:** Every spend proposal MUST satisfy `feeSats >= ceil(vsize * 1.0)` (`fee_below_relay_floor` below 1 sat/vB) and `feeSats * 100 / inputsSats <= maxFeePercent` (default `10%`, `fee_above_cap` above it, preventing forgotten change outputs from burning collateral to miners).
+
+### 2.4 Human-in-the-loop approval gate for agents
+
+An autonomous agent driving Ghostly (`ghostly escrow` or `pls --via ghostly`) MAY draft terms, propose or join a role when instructed, watch Esplora confirmations, attach delivery files, and compute spend previews. Moving or unlocking funds requires owner consent:
+
+- Headless profiles default `escrowAutoApproveSats` to **`0`**, requiring human confirmation for every deposit, release, refund, or arbitration signature.
+- When `amountSats > escrowAutoApproveSats` and no interactive owner `--confirm` is present, the daemon holds the prepared operation in `pending_owner_approval` and posts a [WISP 406](406-message-buttons.md) prompt to `ownerChat` showing exact role, counterparty, network, amount, destination address, and miner fee with `Approve` (`primary`, `once: true`) and `Reject` (`danger`, `once: true`) buttons.
+- Only a verified press from `ownerChat` or a local owner `--confirm` over the `0600` control socket releases broadcast or co-signing. Strings inside `untrusted` peer messages or contract documents MUST NEVER satisfy this gate.
+
+### 2.5 Testnet and Signet policy guardrail
+
+`ESCROW_MAINNET_ENABLED` is `false`. `@ghostly/core`, `@ghostly/browser`, and `@ghostlytools/cli` MUST reject any proposal, card, address, or spend naming `"bitcoin"` or `"mainnet"` (`bc1p...`) with `mainnet_disabled`. Allowed networks are `"signet"`, `"mutinynet"`, `"testnet"`, `"testnet4"`, and local `"regtest"`. Because Testnet3, Testnet4, Signet, and Mutinynet share the `tb1p` bech32m prefix on separate chains, every frame and card carries the explicit `network` value and pins Esplora queries to that chain.
+
+## 3. Cryptographic construction and lifecycle (`pls-agent` 0.1.0 parity)
+
+### 3.1 Unspendable internal pubkey and Tapscript tree
+
+Ghostly pins the BIP-341 NUMS internal public key used by `pls-agent` (`crates/pls-core/src/multisig.rs`) and `pls-bjp`:
+
+```text
+INTERNAL_PUBKEY_COMPRESSED = 0250929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0
+INTERNAL_PUBKEY_XONLY      = 50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0
+```
+
+Every spend uses a BIP-342 Tapscript leaf (`leafVersion = 0xc0`).
+
+#### Profile A: `collateralType = "taproot-v0"` (default, `timelockBlocks = 0`)
+
+Given `clients = [buyerXonly, sellerXonly]`, `arbitrators = [arbitratorXonly]`, and `quorum = 1`, three 70-byte Tapscript leaves are built in insertion order using `OP_PUSHBYTES_32 (0x20)`, `OP_CHECKSIG (0xac)`, `OP_CHECKSIGADD (0xba)`, `OP_PUSHNUM_2 (0x52)`, and `OP_NUMEQUAL (0x9c)`:
+
+| Index | Kind | Combination | Weight | Script Hex Template (70 bytes) |
+|---|---|---|---|---|
+| 0 | `cooperative` | `[buyerXonly, sellerXonly]` | `5` | `20 <buyerXonly> ac 20 <sellerXonly> ba 52 9c` |
+| 1 | `buyer_dispute` | `[buyerXonly, arbitratorXonly]` | `1` | `20 <buyerXonly> ac 20 <arbitratorXonly> ba 52 9c` |
+| 2 | `seller_dispute` | `[sellerXonly, arbitratorXonly]` | `1` | `20 <sellerXonly> ac 20 <arbitratorXonly> ba 52 9c` |
+
+The Merkle root follows `TaprootBuilder::with_huffman_tree`:
+
+1. Compute `L_i = TaggedHash("TapLeaf", 0xc0 || compactSize(len(script_i)) || script_i)`.
+2. Repeatedly merge the two entries with smallest weight (breaking equal-weight ties by descending `TapNodeHash` byte order, matching `rust-bitcoin`'s max-heap over `(Reverse<u32>, TapNodeHash)`) into `TapBranch(a, b) = TaggedHash("TapBranch", min(a, b) || max(a, b))` with summed weight until one root remains. For weights `(5, 1, 1)`, `L_0` sits at depth 1 (65-byte control block) and `L_1`, `L_2` sit at depth 2 (97-byte control block).
+3. Compute `tweak = TaggedHash("TapTweak", INTERNAL_PUBKEY_XONLY || merkleRoot)` and `Q = lift_x(INTERNAL_PUBKEY_XONLY) + int(tweak) * G`, encoded as witness v1 bech32m (`tb1p...` or `bcrt1p...`).
+
+Time-bounded refunds in `taproot-v0` use transaction `nLockTime` (`nSequence = 0xfffffffd`).
+
+#### Profile B: `collateralType = "taproot-csv-v1"` (`1 <= timelockBlocks <= 52560`, `sellerBondSats = 0`)
+
+When `timelockBlocks > 0` with `collateralType: "taproot-csv-v1"`, a fourth leaf (`csv_recovery`, weight `1`) is appended before Huffman construction:
+
+```text
+<CScriptNum(timelockBlocks)> OP_CHECKSEQUENCEVERIFY (0xb2) OP_DROP (0x75) 20 <buyerXonly> OP_CHECKSIG (0xac)
+```
+
+If both Seller and Arbitrator permanently disappear, Buyer can recover locked funds unilaterally once the UTXO reaches `timelockBlocks` confirmations (`nSequence = timelockBlocks`).
+
+### 3.2 Canonical contract digest (`hashFromJSON`) and golden vector
+
+Every party signs `UnsignedContract` (`version: 0`) over `plsHashFromJson`: arrays become `{"0": ..., "1": ...}` objects, canonical uint32 index keys sort numerically first, remaining keys sort by UTF-16 code units, `null` is rejected, and UTF-8 compact JSON is hashed with SHA-256. Ghostly maps `"signet"` and `"mutinynet"` to `"bitcoin_signet"`, `"testnet"` and `"testnet4"` to `"bitcoin_testnet"`, and `"regtest"` to `"bitcoin_regtest"`.
+
+Pinned 2-of-3 Signet/Testnet golden vector (verified against `pls-bitcoin-lib` 0.4.1):
+
+```json
+{
+  "termsHash": "2af0626b060567c52ecbaa98afd0c45d70c320b21409d520c7e3690242a8432e",
+  "buyerXonly": "b55f16363d70ae5034cc39554e8ce151254ab380bed2029cc7344807c22e6c1b",
+  "sellerXonly": "8677177e7ce4f8090f07661ac39636e4ea921bf28f7e45ba24dcf6ea56aa5f97",
+  "arbitratorXonly": "017f1ce0d34892be7e930c8eea77f54ce300386dea5e883bf1da60f47d64f547",
+  "quorum": 1,
+  "collateralType": "taproot-v0",
+  "plsNetwork": "bitcoin_signet",
+  "unsignedContractDigest": "b5bf4b6cb0e63c8503b9bd6f1eebb97df16e98800d8bc20197f5ff72637bb061",
+  "recomputedAddress": "tb1pszsrfeavu5cauef6sfq0e03mykprtyfrd86p2pecpw4jgvwaf4eqdr7v64"
+}
+```
+
+### 3.3 Monotonic lifecycle state machine
+
+States progress strictly forward: `proposed -> joined -> funded_mempool -> funded_confirmed -> settling -> settled`, with branches to `disputed` (from `funded_mempool`, `funded_confirmed`, or `settling`, resolving through `settling -> settled`) and `cancelled` (from `proposed` or `joined` while unspent UTXOs are zero). Terminal states (`settled`, `cancelled`) reject all further transitions.
+
+## 4. Wire frames and in-place card schema (extending WISP 405 and WISP 406)
+
+### 4.1 Transport binding
+
+- **1:1 paired sessions ([401](401-paired-chat.md)):** `{ "t": "escrow", "v": 1, "op": "<op>", "id": "<contractId>", "ts": <ms>, ... }` up to 32 KiB after mutual `pls-escrow/1` negotiation.
+- **Private mesh groups ([902](902-group-mesh.md)) and communities ([903](903-group-community.md)):** `{ "t": "group-escrow", "g": <groupId>, "op": <EscrowFrame>, "sig": <Ed25519 member sig> }` on mesh edges and `{ "x": { "t": "group-escrow", "op": <EscrowFrame> } }` in communities.
+- **DHT floor ([403](403-dht-text.md)) and holds ([404](404-store-and-forward.md)):** Carry only the card message's plain-text fallback; protocol frames and card JSON sync on the live session.
+
+### 4.2 Escrow protocol operations
+
+- **`escrow.propose`:** Binds `id` (`^esc_[a-z0-9]{16,32}$`), `title`, `network`, `collateralType`, `amountSats`, optional `sellerBondSats`, `minConfirmations`, `timelockBlocks`, optional `deadlineAt`, `termsHash` (64 lowercase hex), optional `termsFileId`, `quorum`, and `roles` (`buyer`, `seller`, `arbitrator` peer keys, proposer `xonly`, `payoutAddress`, and `roleBindSig`).
+- **`escrow.join`:** Binds `role`, `xonly`, optional `payoutAddress`, `roleBindSig`, and (once all three `xonly` keys are present) `recomputedAddress` and `contractSig` over `unsignedContractDigest`.
+- **`escrow.tx_status`:** Advisory `utxos: [{ txid, vout, sats, confirmations }]` prompting immediate local Esplora verification.
+- **`escrow.cosign`:** Carries `proposalId`, `intent` (`"release" | "refund" | "dispute_award"`), optional content-addressed `deliveryDigest` and `deliveryFileId`, `maxFeePercent`, `outputs`, `feeSats`, and 1-of-2 signed `psbtsMetadata` (`{ psbtHex, pubkeys }[]`).
+- **`escrow.dispute`:** Carries `openedBy` (`"buyer" | "seller"`), `reason`, optional `requestedSplit`, and content-addressed `evidence: [{ fileId, name, size, sha256 }]` matching [WISP 501](501-paired-files.md) / [WISP 503](503-group-files.md) digests.
+- **`escrow.settled` and `escrow.cancel`:** Carry `settlementTxid` + `resolution` (verified via Esplora before state settles) or pre-funding cancellation `reason`.
+
+### 4.3 Status card schema (`sc` with `kind: "escrow"`)
+
+`EscrowCard` rides in `sc` within [WISP 405](405-status-cards.md)'s 8 KiB cap and 5,000-edit limit:
+
+```json
+{
+  "kind": "escrow",
+  "id": "esc_9f4k2m8x1p7q3r5t",
+  "title": "Landing page copy and SVG illustrations",
+  "state": "funded_confirmed",
+  "network": "mutinynet",
+  "collateralType": "taproot-v0",
+  "amountSats": 85000,
+  "termsHash": "2af0626b060567c52ecbaa98afd0c45d70c320b21409d520c7e3690242a8432e",
+  "address": "tb1pszsrfeavu5cauef6sfq0e03mykprtyfrd86p2pecpw4jgvwaf4eqdr7v64",
+  "roles": {
+    "buyer": { "label": "Miguel", "signed": true },
+    "seller": { "label": "Ana", "signed": true },
+    "arbitrator": { "label": "Leo", "signed": true }
+  },
+  "fundingTxid": "7a1f8b3c9d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2",
+  "fundingVout": 0,
+  "confirmations": 2,
+  "minConfirmations": 1,
+  "links": [
+    { "url": "https://mutinynet.com/tx/7a1f8b3c9d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2", "label": "Funding TX" }
+  ]
+}
+```
+
+Older clients drop unknown `kind: "escrow"` and render `statusCardText(card)`. Supporting UIs render the chain badge, test-sats amount, verified 3-role pills from local contact/group rosters, QR and 1-tap Testnet/Signet wallet funding gated on `verifyEscrowAddress`, confirmation progress bar, and role-aware [WISP 406](406-message-buttons.md) actions (`Join as Seller`, `Join as Arbitrator`, `Fund Escrow`, `Release Payment`, `Request Refund`, `Open Dispute`, `Arbitrate -> Buyer`, `Arbitrate -> Seller`).
+
+## 5. Headless CLI and `pls --via ghostly` agent integration (WISP 1100)
+
+The headless runtime ([1100](1100-headless.md)) exposes `ghostly escrow <propose|verify|join|fund|status|watch|release|refund|cosign|dispute|arbitrate|export-pls>` over `<profile>/daemon.sock`, and `pls-agent`'s `--transport ghostly --chat <id>` (`--via ghostly`) adapter invokes the same local RPC methods instead of Nostr relays. `ghostly listen` and `ghostly listen --turns` emit `escrow.proposed`, `escrow.joined`, `escrow.funded_mempool`, `escrow.funded_confirmed`, `escrow.cosign_requested`, `escrow.disputed`, `escrow.settled`, and `escrow.approval_needed` with peer-supplied strings (`title`, `reason`, `evidenceNames`) isolated under `untrusted`.
+
+## Compatibility and open decisions
+
+- Clients before 1.16 ignore `pls-escrow/1`, `escrow`, and `group-escrow` frames and render `statusCardText` on `kind: "escrow"` messages.
+- Contracts using `collateralType: "taproot-v0"` export into byte-identical `pls-agent` 0.1.0 `contract.json` (`version: 0`, 4-space indent, no trailing newline).
+- Open decisions before Proposed: multi-arbitrator (`quorum > 1`) layouts in compact chat cards versus a dedicated [WISP 1200](1200-marketplace.md) mini-app (`PLS Escrow Studio`), optional Boltz Lightning-to-Taproot funding swaps on Signet, and optional read-only arbitrator reputation badges from [WISP 309](309-nostr-social.md).
+
+## Conformance
+
+An implementation of WISP 208 MUST:
+
+1. recompute `tb1pszsrfeavu5cauef6sfq0e03mykprtyfrd86p2pecpw4jgvwaf4eqdr7v64` and digest `b5bf4b6cb0e63c8503b9bd6f1eebb97df16e98800d8bc20197f5ff72637bb061` for the 2-of-3 Signet golden vector (§ 3.2) and `tb1pyn4575t7s3x4w0g5xzyrd857ty687sdfzy0rkcg4dwtwm2x2mmesttetsu` for the 2-arbitrator Testnet vector;
+2. fail closed in `verifyEscrowAddress` on any character mismatch, wrong network prefix, off-curve or duplicate party pubkey, `amountSats < 546`, invalid timelock, or `"bitcoin"` / `"mainnet"` (`mainnet_disabled` while `ESCROW_MAINNET_ENABLED = false`);
+3. verify BIP-340 `roleBindSig` and `contractSig` across all roles before entering `joined`, and advance `funded_mempool`, `funded_confirmed`, and `settled` only on independent chain verification;
+4. reject spends violating the `1 sat/vB` relay floor, exceeding `maxFeePercent` (default `10%`), paying mismatched outputs across candidate leaves, or reusing an already-funded Taproot address;
+5. gate agent-initiated deposits and spend signatures on human owner approval whenever `amountSats > escrowAutoApproveSats` (default `0`).
+
+## References
+
+[Payment Negotiation](200-payments.md), [Bitcoin Address Proof](306-bitcoin.md), [Nostr Identity](301-nostr.md), [Nostr Social Layer](309-nostr-social.md), [Paired Chat](401-paired-chat.md), [Status Cards](405-status-cards.md), [Message Buttons](406-message-buttons.md), [Chat Files](501-paired-files.md), [Group Files](503-group-files.md), [Group Mesh](902-group-mesh.md), [Headless Runtime](1100-headless.md), [Apps and Marketplace](1200-marketplace.md), [`pls-agent`](https://github.com/MiguelMedeiros/pls-agent), [Private Law Society PLIPs](https://github.com/PrivateLawSociety/PLIPs), [BIP-340](https://github.com/bitcoin/bips/blob/master/bip-0340.mediawiki), [BIP-341](https://github.com/bitcoin/bips/blob/master/bip-0341.mediawiki), [BIP-342](https://github.com/bitcoin/bips/blob/master/bip-0342.mediawiki).
+
+## Revision log
+
+One file per change in [changes/208-pls-escrow/](changes/208-pls-escrow/) ([how](00-process.md#revisions)). The site lists them here, newest first, and derives the Revision and Updated rows from them.
