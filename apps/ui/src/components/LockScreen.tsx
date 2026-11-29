@@ -504,7 +504,9 @@ function OnCallCard({ call, labelId, profile }: { call: CallUnderLock; labelId: 
     : call.state === "connecting" ? t("calls.connecting")
     : call.state === "reconnecting" ? t("calls.reconnecting")
     : callTime(seconds);
-  const muteLabel = call.muted ? t("calls.unmute") : t("calls.mute");
+  // Muted by the group's admin: named so and inert, as the call window's button (Unmute couldn't give it back).
+  const held = !!call.mutedByAdmin;
+  const muteLabel = held ? t("calls.group.mutedByAdmin") : call.muted ? t("calls.unmute") : t("calls.mute");
   const endLabel = call.group ? t("calls.group.leave") : t("calls.end");
   return (
     <div className="text-center mb-6">
@@ -527,9 +529,9 @@ function OnCallCard({ call, labelId, profile }: { call: CallUnderLock; labelId: 
         </div>
         <div className="flex items-start justify-center gap-10 max-md:gap-6 pt-2">
           <div className="flex w-24 flex-col items-center gap-2">
-            <button type="button" onClick={call.toggleMute} data-testid="lock-on-call-mute" data-muted={call.muted || undefined}
-              title={muteLabel} aria-label={muteLabel}
-              className={`${MUTE} ${call.muted ? "bg-danger/15 text-danger-ink hover:bg-danger/25" : "bg-surface-hover text-text-primary hover:bg-surface"}`}>
+            <button type="button" onClick={held ? undefined : call.toggleMute} {...(held && { "aria-disabled": true })}
+              data-testid="lock-on-call-mute" data-muted={call.muted || undefined} title={muteLabel} aria-label={muteLabel}
+              className={`${MUTE} aria-disabled:opacity-50 aria-disabled:cursor-not-allowed ${call.muted ? "bg-danger/15 text-danger-ink hover:bg-danger/25" : "bg-surface-hover text-text-primary hover:bg-surface"}`}>
               {call.muted ? <MicOffIcon /> : <MicIcon />}
             </button>
             <span aria-hidden="true" className="text-text-secondary text-xs">{muteLabel}</span>

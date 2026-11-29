@@ -319,6 +319,34 @@ export function comparePacketSeq (existing, incoming, nowMs = Date.now()) {
   return incoming.seq > existing.seq ? 'newer' : 'stale'
 }
 
+const MAX_UINT64 = 0xffffffffffffffffn
+
+/**
+ * Parses an HTTP `If-Match` header for Pkarr compare-and-swap puts:
+ * absent -> `{ ok: true, kind: 'none' }`, `*` -> `{ ok: true, kind: 'any', header: '*' }`,
+ * unquoted or double-quoted unsigned 64-bit decimal sequence -> `{ ok: true, kind: 'seq', seq, header }`.
+ */
+export function parseIfMatchHeader (raw) {
+  if (raw === undefined || raw === null) return { ok: true, kind: 'none' }
+  if (typeof raw !== 'string') return { ok: false, error: 'Invalid If-Match header' }
+  const trimmed = raw.trim()
+  if (trimmed === '*') return { ok: true, kind: 'any', header: '*' }
+  const unquoted = trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2
+    ? trimmed.slice(1, -1)
+    : trimmed
+  if (!/^\d{1,20}$/.test(unquoted)) return { ok: false, error: 'Invalid If-Match header' }
+  const seq = BigInt(unquoted)
+  if (seq > MAX_UINT64) return { ok: false, error: 'Invalid If-Match header' }
+  return { ok: true, kind: 'seq', seq, header: seq.toString() }
+}
+
+/** Evaluates a parsed `If-Match` precondition against the relay's currently held record (`null` if absent). */
+function checkIfMatch (ifMatch, held) {
+  if (!ifMatch || ifMatch.kind === 'none') return true
+  if (ifMatch.kind === 'any') return Boolean(held)
+  return Boolean(held && held.seq === ifMatch.seq)
+}
+
 /** Decodes strict base64 or base64url into a Buffer, or returns null on invalid input. */
 function decodeBase64Any (str) {
   if (typeof str !== 'string' || !str.length) return null
@@ -865,7 +893,7 @@ export function startRelay ({
     return {
       'Access-Control-Allow-Origin': allowedOrigins.size ? origin : '*',
       'Access-Control-Allow-Methods': 'GET, PUT, POST, OPTIONS, HEAD',
-      'Access-Control-Allow-Headers': 'Content-Type, Last-Event-ID',
+      'Access-Control-Allow-Headers': 'Content-Type, If-Match, Last-Event-ID',
       'Access-Control-Expose-Headers': `Date, Retry-After, ${INVALID_PACKET_SEQ_HEADER}`,
       Vary: 'Origin',
     }
@@ -1142,12 +1170,18 @@ export function startRelay ({
     return { status: hadUpstreamError ? 'upstream_error' : 'not_found' }
   }
 
-  async function forwardPutToUpstreams (key, payload) {
+  async function forwardPutToUpstreams (key, payload, ifMatch = null) {
     if (breakers.length === 0) return { status: 'ok' }
     let accepted = false
     let sawConflict = false
+    let sawPreconditionFailed = false
+    let sawPreconditionRequired = false
     let hadOverload = false
     let attempted = 0
+    const headers = { 'Content-Type': 'application/octet-stream' }
+    if (ifMatch && ifMatch.kind !== 'none') {
+      headers['If-Match'] = ifMatch.header
+    }
     await Promise.all(breakers.map(async b => {
       if (!breakerReady(b, monotonicNow())) return
       const semResult = await upstreamSem.run(async () => {
@@ -1156,7 +1190,7 @@ export function startRelay ({
         try {
           const response = await fetchFn(upstreamKeyUrl(b, key, false), {
             method: 'PUT',
-            headers: { 'Content-Type': 'application/octet-stream' },
+            headers,
             body: payload,
             redirect: 'error',
             signal: AbortSignal.timeout(limits.upstreamTimeoutMs),
@@ -1168,6 +1202,12 @@ export function startRelay ({
           } else if (response.status === 409) {
             breakerSuccess(b)
             sawConflict = true
+          } else if (response.status === 412) {
+            breakerSuccess(b)
+            sawPreconditionFailed = true
+          } else if (response.status === 428) {
+            breakerSuccess(b)
+            sawPreconditionRequired = true
           } else if (!(response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429)) {
             breakerFail(b, monotonicNow(), `put_http_${response.status}`)
           }
@@ -1185,6 +1225,8 @@ export function startRelay ({
     }))
     if (accepted) return { status: 'ok' }
     if (sawConflict) return { status: 'stale' }
+    if (sawPreconditionFailed) return { status: 'precondition_failed' }
+    if (sawPreconditionRequired) return { status: 'precondition_required' }
     if (hadOverload && attempted === 0) return { status: 'overloaded' }
     if (attempted === 0) return { status: 'circuit_open' }
     return { status: 'upstream_error' }
@@ -1192,16 +1234,19 @@ export function startRelay ({
 
   function resolveLocal (key, { networkOnly = false } = {}) {
     const now = monotonicNow()
-    if (!networkOnly) {
+    // In standalone mode (no upstreams), the local store is authoritative, so NetworkOnly reads from it too.
+    if (!networkOnly || breakers.length === 0) {
       const hit = cache.get(key, now)
       if (hit) {
         statsCounters.cacheHits++
         return { status: 'ok', payload: hit.payload, seq: hit.seq, cached: true }
       }
-      const neg = negativeCache.get(key, now)
-      if (neg) {
-        statsCounters.cacheHits++
-        return { status: 'not_found', invalidSeq: neg.invalidSeq, cached: true }
+      if (!networkOnly) {
+        const neg = negativeCache.get(key, now)
+        if (neg) {
+          statsCounters.cacheHits++
+          return { status: 'not_found', invalidSeq: neg.invalidSeq, cached: true }
+        }
       }
     }
     if (breakers.length === 0) return { status: 'not_found', cached: false }
@@ -1700,6 +1745,8 @@ export function startRelay ({
 
   async function handleSinglePut (req, res, key, ip, answerJson, refuse) {
     if (!isValidZ32Spelling(key)) return refuse('invalid key', 400, { error: 'Invalid public key' })
+    const ifMatch = parseIfMatchHeader(req.headers['if-match'])
+    if (!ifMatch.ok) return refuse('invalid if-match', 400, { error: ifMatch.error })
     const read = await readRequestBody(req, RELAY_PAYLOAD_MAX_BYTES)
     if (!read.ok) {
       if (read.reason === 'size') return refuse('size', 413, { error: 'Packet too large' })
@@ -1724,6 +1771,10 @@ export function startRelay ({
       return refuse(verified.code, status, { error: verified.error })
     }
     const existing = knownGuard(key)
+    // In standalone mode (no upstreams), enforce If-Match locally against the currently held record.
+    if (breakers.length === 0 && !checkIfMatch(ifMatch, cache.peek(key))) {
+      return refuse('precondition', 412, { error: 'Precondition failed' })
+    }
     const cmp = comparePacketSeq(existing, verified)
     if (cmp === 'stale') {
       return refuse('stale', 409, { error: 'Stale packet' })
@@ -1753,9 +1804,15 @@ export function startRelay ({
         )
       }
     }
-    const upstream = await forwardPutToUpstreams(key, verified.payload)
+    const upstream = await forwardPutToUpstreams(key, verified.payload, ifMatch)
     if (upstream.status === 'stale') {
       return refuse('stale', 409, { error: 'Stale packet' })
+    }
+    if (upstream.status === 'precondition_failed') {
+      return refuse('precondition', 412, { error: 'Precondition failed' })
+    }
+    if (upstream.status === 'precondition_required') {
+      return refuse('precondition required', 428, { error: 'Precondition required' })
     }
     if (upstream.status === 'overloaded') {
       return answerJson(503, { error: 'Upstream queue overloaded' }, { 'Retry-After': '1' })
@@ -1940,6 +1997,10 @@ export function startRelay ({
     if (!parsed || typeof parsed !== 'object' || !parsed.packets || typeof parsed.packets !== 'object' || Array.isArray(parsed.packets)) {
       return refuse('bad batch', 400, { error: 'Expected JSON object with packets map' })
     }
+    if (parsed.conditions !== undefined && (!parsed.conditions || typeof parsed.conditions !== 'object' || Array.isArray(parsed.conditions))) {
+      return refuse('bad batch', 400, { error: 'Expected conditions to be an object map' })
+    }
+    const conditions = parsed.conditions ?? null
     const entries = Object.entries(parsed.packets)
     if (entries.length === 0 || entries.length > limits.maxBatchKeys) {
       return refuse('batch size', 400, { error: `Batch size must be between 1 and ${limits.maxBatchKeys}` })
@@ -1951,6 +2012,12 @@ export function startRelay ({
     for (const [key, encoded] of entries) {
       if (!isValidZ32Spelling(key)) {
         results[key] = { status: 'invalid_key', error: 'Invalid public key' }
+        continue
+      }
+      const rawCond = conditions && Object.prototype.hasOwnProperty.call(conditions, key) ? conditions[key] : undefined
+      const ifMatch = parseIfMatchHeader(rawCond)
+      if (!ifMatch.ok) {
+        results[key] = { status: 'invalid_condition', error: ifMatch.error }
         continue
       }
       const bytes = decodeBase64Any(encoded)
@@ -1966,7 +2033,7 @@ export function startRelay ({
         results[key] = { status: 'packet_too_large', error: 'Packet too large' }
         continue
       }
-      candidates.push({ key, bytes })
+      candidates.push({ key, bytes, ifMatch })
     }
 
     const nowPut = monotonicNow()
@@ -1993,7 +2060,7 @@ export function startRelay ({
     }
 
     const validEntries = []
-    for (const { key, bytes } of candidates) {
+    for (const { key, bytes, ifMatch } of candidates) {
       const cachedValid = highWater.has(key) || cache.has(key) || validKeys.has(key)
       if (!cachedValid) {
         const pubBytes = decodeZ32PublicKey(key)
@@ -2010,12 +2077,16 @@ export function startRelay ({
         continue
       }
       const existing = knownGuard(key)
+      if (breakers.length === 0 && !checkIfMatch(ifMatch, cache.peek(key))) {
+        results[key] = { status: 'precondition_failed' }
+        continue
+      }
       const cmp = comparePacketSeq(existing, verified)
       if (cmp === 'stale') {
         results[key] = { status: 'stale' }
         continue
       }
-      validEntries.push({ key, verified })
+      validEntries.push({ key, verified, ifMatch })
     }
 
     const unseenCandidates = validEntries.filter(({ key }) => !highWater.has(key))
@@ -2060,10 +2131,14 @@ export function startRelay ({
         while (!stopping) {
           const idx = cursor++
           if (idx >= validEntries.length) break
-          const { key, verified } = validEntries[idx]
-          const upstream = await forwardPutToUpstreams(key, verified.payload)
+          const { key, verified, ifMatch } = validEntries[idx]
+          const upstream = await forwardPutToUpstreams(key, verified.payload, ifMatch)
           if (upstream.status === 'stale') {
             results[key] = { status: 'stale' }
+            continue
+          }
+          if (upstream.status === 'precondition_failed' || upstream.status === 'precondition_required') {
+            results[key] = { status: upstream.status }
             continue
           }
           if (upstream.status === 'overloaded' || upstream.status === 'circuit_open' || upstream.status === 'upstream_error') {

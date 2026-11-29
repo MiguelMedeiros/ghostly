@@ -142,7 +142,7 @@ export async function openHost(paths: ProfilePaths, mode: ApiContext["mode"], ve
     hub.onState((s) => joiner.check(s));
     server.attach(hub.sink, read);
     joiner.check(node.getState());
-    companion.startLive();
+    await companion.startLive();
     // Presence (`settings set daemonPresence true`): only a daemon says it, while it runs.
     if (mode === "daemon") {
       const said = new DaemonPresence(node);
@@ -164,7 +164,7 @@ export async function openHost(paths: ProfilePaths, mode: ApiContext["mode"], ve
     ctx,
     close: () => (closing ??= (async () => {
       // Every call is hung up, and every card update still waiting for its time sent, while the engine can still tell the contact.
-      await Promise.all([calls.stopAll(), flushCardUpdates(ctx), companion.close()]).catch(() => {});
+      await Promise.all([calls.stopAll(), flushCardUpdates(ctx)]).catch(() => {});
       // The engine hands its state over 50 ms after a change: a one-shot's `chat rename` or `chat remove` returned
       // before that, and its event was never said (nor by the next start, which takes the chats as they are).
       // Before presence stops: it reads every state, and one after its stop said `active` again with a new timer.
@@ -173,6 +173,7 @@ export async function openHost(paths: ProfilePaths, mode: ApiContext["mode"], ve
       runtime.server.detach(hub.sink);
       // The chats still being caught up (`EventHub.perChat`) read their histories: before the engine closes.
       await hub.caughtUp();
+      await companion.close().catch(() => {});
       // The seqs reserved past the last event go back, so the next start numbers on from it (`EventHub.release`).
       hub.release();
       await runtime.close().catch(() => {});

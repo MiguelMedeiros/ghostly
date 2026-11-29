@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { codeFiles as repoCode, knownFiles, workspacePackages } from "../affected/files.mjs";
 import { bundleReaches, checkPaths, featureGrep, globToRegExp, integrationReached, namedPaths, packageImports, parseUnitGroup, plan, specsImporting, testsReaching, throughCoreBarrel, TYPECHECK_WHOLE, TYPECHECKS, UNIT_ALONE, UNIT_HALVED, UNIT_PROJECTS, unitGroupOf, unitPartsOf, workspaceExports } from "../affected/select.mjs";
@@ -634,6 +634,13 @@ describe("the rest", () => {
       ["packages/browser/package.json", "workspaceDepsDeclared.test.ts"],
       ["apps/ui/src/components/rich/highlight.ts", "workspaceDepsDeclared.test.ts"],
       ["apps/mini/chess/package.json", "workspaceDepsDeclared.test.ts"],
+      // Named through a list or a parameter (`ports(file)`, COPIES), or found by walking the tree.
+      ["infra/docker-compose.yml", "composePorts.test.ts"],
+      ["apps/website/docker-compose.yml", "composePorts.test.ts"],
+      ["infra/services/hyperdht-relay/package-lock.json", "hyperdhtOneVersion.test.ts"],
+      ["native/transports/hyperdht/package-lock.json", "hyperdhtOneVersion.test.ts"],
+      ["infra/services/pkarr-relay/Dockerfile", "dependabotCoverage.test.ts"],
+      ["infra/services/pkarr-relay/package-lock.json", "securityScanCoverage.test.ts"],
     ];
     for (const [file, test] of cases) {
       const p = scripts(file);
@@ -642,18 +649,36 @@ describe("the rest", () => {
     }
     // Only those: a doc no scripts test reads still runs nothing.
     expect(scripts("docs/TESTING.md").mode).toBe("skip");
+    expect(scripts("infra/services/push-relay/README.md").mode).toBe("skip");
   });
 
   it("every repository file a scripts test reads by name runs that test", () => {
     // `read("x")`, `json("x")`, `readFileSync(join(root, "x"))` and the like, for an existing file outside
     // tools/scripts (vitest related sees those): a new read must come with an entry in the scripts project's `reads`.
+    // So must a path from the test's own folder (`new URL("../../../x", import.meta.url)`, `resolve(__dirname,
+    // "../../../x")`), and a script a test runs with node in a folder it names: `spawn(process.execPath, ["server.mjs"],
+    // { cwd: resolve(SERVICES, service) })`, with SERVICES and each service a literal of the file.
     const root = join(import.meta.dirname, "..", "..", "..");
     const dir = join(root, "tools/scripts/test");
     const read = /\b(?:read|json|readFileSync|copyFileSync|cpSync)\(\s*(?:(?:join|resolve)\(\s*root\s*,\s*)?["'`]([^"'`$]+)["'`]/g;
+    const near = /(?:\bnew URL\(|\b(?:join|resolve)\(\s*(?:import\.meta\.dirname|__dirname)\s*,)\s*["'`](\.\.?\/[^"'`$]+)["'`]/g;
+    const runs = /\bprocess\.execPath\s*,\s*\[?\s*["'`]([^"'`$]+)["'`]/g;
+    const literal = /["'`]([\w./-]+)["'`]/g;
+    const is = (path: string, kind: "isFile" | "isDirectory") => !/^(?:\.\.|\/)/.test(path) && existsSync(join(root, path)) && statSync(join(root, path))[kind]();
     const missed = new Set<string>();
     for (const name of readdirSync(dir).filter((n) => n.endsWith(".test.ts"))) {
-      for (const [, file] of readFileSync(join(dir, name), "utf8").matchAll(read)) {
-        if (file.startsWith("tools/scripts/") || !existsSync(join(root, file)) || !statSync(join(root, file)).isFile()) continue;
+      const text = readFileSync(join(dir, name), "utf8");
+      const files = [...text.matchAll(read)].map((m) => m[1]);
+      for (const [, path] of text.matchAll(near)) files.push(relative(root, resolve(dir, path)));
+      const scripts = [...text.matchAll(runs)].map((m) => m[1]);
+      if (scripts.length) {
+        const names = [...new Set([...text.matchAll(literal)].map((m) => m[1]))];
+        const folders = ["", ...names.flatMap((n) => [n, relative(root, resolve(dir, n))])].filter((f) => f === "" || is(f, "isDirectory"));
+        const subs = ["", ...names.filter((n) => /^[\w-][\w.-]*$/.test(n))];
+        for (const folder of folders) for (const sub of subs) for (const script of scripts) files.push(join(folder, sub, script));
+      }
+      for (const file of new Set(files)) {
+        if (file.startsWith("tools/scripts/") || !is(file, "isFile")) continue;
         const p = byName(plan({ changed: changed(file), inventory, e2eFiles }).unit).scripts;
         if (p.mode !== "whole" && !p.files?.includes(`tools/scripts/test/${name}`)) missed.add(`${name} reads ${file}`);
       }
