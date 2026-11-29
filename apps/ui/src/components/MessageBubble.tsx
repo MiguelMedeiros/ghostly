@@ -20,7 +20,7 @@ import { RichText } from "./rich/RichText";
 import { EntityCards } from "./chat/EntityCards";
 import { MessageLinkCards } from "./LinkPreviewBubble";
 import { CardTime, StatusCardView } from "./chat/StatusCard";
-import { STATUS_TONE, appCardsShown, cardLabel, showsCard, type ShownCard } from "../lib/statusCards";
+import { STATUS_TONE, appCardsShown, cardLabel, escrowEdgeTone, showsCard, type ShownCard } from "../lib/statusCards";
 import { engine } from "@ghostly/browser/platform/engine";
 import { playCue, useCueChat } from "../lib/cues";
 import { ConverterNotLoaded, downloadFile, downloadName, downloadState, Unconverted, type DownloadFormat } from "../lib/fileDownload";
@@ -59,6 +59,7 @@ import { SenderAvatar, type MessageAuthor } from "./chat/SenderAvatar";
 import { AdminMark } from "./chat/AdminMark";
 import { useMemberText } from "../contexts/MemberColorsContext";
 const AppCardView = lazy(() => import("./apps/AppCardView").then((m) => ({ default: m.AppCardView })));
+const LazyEscrowCard = lazy(() => import("./EscrowCard").then((m) => ({ default: m.EscrowCard })));
 import { useAppsAvailable } from "../lib/apps/flag";
 import { useInstalledApp } from "../lib/apps/installed";
 import { SavedIcon } from "./saved/SavedIcon";
@@ -1270,6 +1271,7 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
     const time = <CardTime sent={shownTime(message)} changed={message.edit?.at} />;
     const marks = isMe ? <DeliveryStatus delivery={shown} acked={isAcked} onRetry={markRetry} live={live} group={inGroup} error={message.deliveryError} /> : undefined;
     const edge = card.kind === "task" ? STATUS_TONE[card.status].bar
+      : card.kind === "escrow" ? escrowEdgeTone(card)
       : card.kind !== "routine" ? undefined : card.state === "paused" ? "bg-text-muted" : card.lastRun?.result === "failed" ? "bg-danger" : undefined;
     return (
       <div
@@ -1309,7 +1311,9 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
             {appCard
               // A contact with no name goes by what the chat calls them ("Contact · 1kwb54"); "Anonymous" is my own profile's word.
               ? <Suspense fallback={null}><AppCardView card={appCard} mine={isMe} contact={contactName || peerNick || t("common.unnamedContact", { key: contactTag(peerPubKey) })} linkId={linkId!} peerKey={peerPubKey} time={time} marks={marks} /></Suspense>
-              : <StatusCardView card={card as ShownCard} time={time} marks={marks} end={message.edit?.at ?? message.timestamp} />}
+              : card.kind === "escrow"
+              ? <Suspense fallback={null}><LazyEscrowCard card={card} linkId={linkId ?? (peerPubKey ? engine.linkByPeer(peerPubKey)?.id : undefined)} messageId={message.id} mine={isMe} time={time} marks={marks} /></Suspense>
+              : <StatusCardView card={card as Exclude<ShownCard, import("@ghostly/core").EscrowCard>} time={time} marks={marks} end={message.edit?.at ?? message.timestamp} />}
           </div>
           {refusal}
           <ReactionChips chips={chips} onReact={onReact} align={isMe ? "end" : "start"} />

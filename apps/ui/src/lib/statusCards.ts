@@ -1,4 +1,4 @@
-import { ACTIVE_TASK_STATUSES, taskProgress, usageLeft, type AppCard, type RoutineCard, type RunResult, type StatusCard, type TaskCard, type TaskStatus, type UsageCard } from "@ghostly/core";
+import { ACTIVE_TASK_STATUSES, taskProgress, usageLeft, type AppCard, type EscrowCard, type RoutineCard, type RunResult, type StatusCard, type TaskCard, type TaskStatus, type UsageCard } from "@ghostly/core";
 import type { Translate } from "../contexts/I18nContext";
 import { installedApps } from "./apps/installed";
 import { sharedRows, sharedTail } from "./chatRows";
@@ -220,14 +220,23 @@ export function untilIn(language: string): (at: number, now?: number) => string 
 }
 
 /**
- * A card a message shows as, instead of its text: a task, a routine or a bot's usage (WISP 405 § Usage). A message with
- * buttons shows its text.
+ * A card a message shows as, instead of its text: a task, a routine, a bot's usage (WISP 405 § Usage) or a 2-of-3
+ * Taproot escrow (WISP 208). A message with buttons shows its text.
  */
-export type ShownCard = TaskCard | RoutineCard | UsageCard;
+export type ShownCard = TaskCard | RoutineCard | UsageCard | EscrowCard;
 
 /** Whether a message shows as its card: a kind this app draws. Anything else shows the message's text. */
 export function showsCard(card: StatusCard | undefined): card is ShownCard {
-  return card?.kind === "task" || card?.kind === "routine" || card?.kind === "usage";
+  return card?.kind === "task" || card?.kind === "routine" || card?.kind === "usage" || card?.kind === "escrow";
+}
+
+/** Status edge stripe colour for a 2-of-3 Taproot escrow card. */
+export function escrowEdgeTone(card: EscrowCard): string {
+  if (card.state === "disputed") return "bg-danger";
+  if (card.state === "settled" || card.state === "funded_confirmed") return "bg-success";
+  if (card.state === "funded_mempool" || card.state === "settling") return "bg-amber-500";
+  if (card.state === "cancelled") return "bg-text-muted";
+  return "bg-accent";
 }
 
 /** A card the Tasks panel and board follow: a task or a routine. A bot's usage is its chat's meter instead. */
@@ -280,6 +289,7 @@ export function taskElapsed(card: TaskCard, now: number, end?: number): TaskElap
 
 /** What a screen reader says of a card as a whole: "Task: Fix relay rotation, Running, 67%", "Routine: Nightly, Paused". */
 export function cardLabel(t: Translate, card: ShownCard): string {
+  if (card.kind === "escrow") return `🔒 ${isolate(card.title)} · ${card.amountSats.toLocaleString("en-US")} sats`;
   if (card.kind === "usage") return t("cards.usage.label", { name: card.label ?? t("cards.usage.title"), left: usageLeft(card) });
   if (card.kind === "routine") return t("cards.routine.label", { name: card.name, state: t(`cards.routine.state.${card.state}`) });
   const progress = taskProgress(card);
@@ -292,6 +302,7 @@ export function cardLabel(t: Translate, card: ShownCard): string {
  * name, or a usage's label and percent left ("📊 Claude · 62%").
  */
 export function cardLine(card: ShownCard): string {
+  if (card.kind === "escrow") return `🔒 ${card.title}`;
   if (card.kind === "usage") return `📊 ${card.label ? `${card.label} · ` : ""}${usageLeft(card)}%`;
   return card.kind === "task" ? card.title : `↻ ${card.name}`;
 }

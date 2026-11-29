@@ -1,0 +1,1104 @@
+// covers: payments.escrow.card
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import {
+  buildSignedEscrowPsbtMetadata,
+  derivePlsEscrowTaproot,
+  escrowXonlyPubkeyFromSecret,
+  readStatusCard,
+  type EscrowCard as EscrowCardModel,
+  type EscrowCosignFrame,
+  type EscrowDisputeFrame,
+} from "@ghostly/core";
+import type { EscrowActionResult, EscrowView } from "@ghostly/browser/engine/escrowOps";
+import { EscrowCard } from "../../components/EscrowCard";
+import {
+  ESCROW_CARD_LOCALES,
+  escrowCardTranslatorFor,
+} from "../../components/escrowCard/i18n";
+import {
+  MAX_ESCROW_EVIDENCE_BYTES,
+  computeTextSha256Hex,
+  evaluateEscrowCardSecurity,
+  inspectActiveProposal,
+  safeHttpsUrl,
+  selectActionableProposal,
+} from "../../components/escrowCard/verify";
+import { MessageBubble } from "../../components/MessageBubble";
+import { LANGUAGE_OPTIONS } from "../../lib/settings";
+import { cardLabel, cardLine, showsCard } from "../../lib/statusCards";
+import { linkView } from "../fakeEngine";
+import { renderApp } from "../render";
+
+const BUYER_SK = new Uint8Array(32).fill(0x11);
+const SELLER_SK = new Uint8Array(32).fill(0x22);
+const ARBITRATOR_SK = new Uint8Array(32).fill(0x33);
+const ATTACKER_SK = new Uint8Array(32).fill(0x44);
+
+const BUYER_XONLY = escrowXonlyPubkeyFromSecret(BUYER_SK);
+const SELLER_XONLY = escrowXonlyPubkeyFromSecret(SELLER_SK);
+const ARBITRATOR_XONLY = escrowXonlyPubkeyFromSecret(ARBITRATOR_SK);
+const ATTACKER_XONLY = escrowXonlyPubkeyFromSecret(ATTACKER_SK);
+
+const TERMS_HASH = "2af0626b060567c52ecbaa98afd0c45d70c320b21409d520c7e3690242a8432e";
+const BUYER_PAYOUT = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx";
+const SELLER_PAYOUT = "tb1pqqqqp399et2xygdj5xreqhjjvcmzhxw4aywxecjdzew6hylgvsesf3hn0c";
+
+const DERIVED_SIGNET = derivePlsEscrowTaproot({
+  buyerXonly: BUYER_XONLY,
+  sellerXonly: SELLER_XONLY,
+  arbitratorXonly: ARBITRATOR_XONLY,
+  quorum: 1,
+  termsHash: TERMS_HASH,
+  amountSats: 85_000,
+  sellerBondSats: 0,
+  timelockBlocks: 0,
+  collateralType: "taproot-v0",
+  network: "signet",
+});
+
+const SPOOFED_SIGNET_TAPROOT = derivePlsEscrowTaproot({
+  buyerXonly: BUYER_XONLY,
+  sellerXonly: ATTACKER_XONLY,
+  arbitratorXonly: ARBITRATOR_XONLY,
+  quorum: 1,
+  termsHash: TERMS_HASH,
+  amountSats: 85_000,
+  sellerBondSats: 0,
+  timelockBlocks: 0,
+  collateralType: "taproot-v0",
+  network: "signet",
+}).address;
+
+function makeCard(
+  overrides: Partial<EscrowCardModel> = {},
+): EscrowCardModel {
+  return {
+    kind: "escrow",
+    id: "esc_unit01abcdef",
+    title: "Landing page copy and SVG illustrations",
+    state: "joined",
+    network: "signet",
+    collateralType: "taproot-v0",
+    amountSats: 85_000,
+    termsHash: TERMS_HASH,
+    address: DERIVED_SIGNET.address,
+    roles: {
+      buyer: { label: "Buyer", signed: true },
+      seller: { label: "Seller", signed: true },
+      arbitrator: { label: "Arbitrator", signed: true },
+    },
+    confirmations: 0,
+    minConfirmations: 1,
+    updatedAt: 1_760_000_000_000,
+    ...overrides,
+  };
+}
+
+function makeView(
+  card: EscrowCardModel,
+  overrides: Partial<EscrowView> = {},
+): EscrowView {
+  return {
+    id: card.id,
+    linkId: "group:grp_test",
+    title: card.title,
+    state: card.state,
+    network: card.network,
+    collateralType: card.collateralType,
+    amountSats: card.amountSats,
+    sellerBondSats: card.sellerBondSats ?? 0,
+    totalCollateralSats: card.amountSats + (card.sellerBondSats ?? 0),
+    minConfirmations: card.minConfirmations ?? 1,
+    confirmations: card.confirmations ?? 0,
+    timelockBlocks: card.timelockBlocks ?? 0,
+    termsHash: card.termsHash,
+    recomputedAddress: DERIVED_SIGNET.address,
+    addressMismatch: false,
+    myRole: "buyer",
+    roles: {
+      buyer: {
+        peer: "peer_buyer",
+        xonly: BUYER_XONLY,
+        payoutAddress: BUYER_PAYOUT,
+        contractSig: "aa".repeat(64),
+      },
+      seller: {
+        peer: "peer_seller",
+        xonly: SELLER_XONLY,
+        payoutAddress: SELLER_PAYOUT,
+        contractSig: "bb".repeat(64),
+      },
+      arbitrator: {
+        peer: "peer_arb",
+        xonly: ARBITRATOR_XONLY,
+        payoutAddress: BUYER_PAYOUT,
+        contractSig: "cc".repeat(64),
+      },
+    },
+    verifiedUtxos: [],
+    explorerUrls: [],
+    rejectedFrames: 0,
+    updatedAt: 1_760_000_000_000,
+    ...overrides,
+  };
+}
+
+function flattenDict(obj: unknown, prefix = ""): Map<string, unknown> {
+  const out = new Map<string, unknown>();
+  for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+    const path = prefix ? `${prefix}.${k}` : k;
+    if (v && typeof v === "object" && !Array.isArray(v)) {
+      flattenDict(v, path).forEach((iv, ik) => out.set(ik, iv));
+    } else {
+      out.set(path, v);
+    }
+  }
+  return out;
+}
+
+describe("EscrowCard status helpers and lazy MessageBubble integration", () => {
+  it("recognizes kind=escrow in showsCard, cardLine, and cardLabel, and renders lazily in 1:1 and group chats", async () => {
+    const parsed = readStatusCard(makeCard({ address: undefined, state: "proposed" }));
+    expect(parsed?.kind).toBe("escrow");
+    expect(showsCard(parsed)).toBe(true);
+    expect(cardLine(parsed as EscrowCardModel)).toBe(
+      "🔒 Landing page copy and SVG illustrations",
+    );
+    const fakeT = ((k: string) => k) as never;
+    expect(cardLabel(fakeT, parsed as EscrowCardModel)).toContain("85,000 sats");
+
+    const oneToOne = renderApp(
+      <MessageBubble
+        linkId="link-1"
+        peerPubKey="peer_seller"
+        message={{
+          id: "m_esc_1",
+          sender: "me",
+          text: "Escrow fallback",
+          timestamp: 1_760_000_000_000,
+          delivery: "sent",
+          card: parsed,
+        }}
+      />,
+    );
+    expect(await screen.findByTestId("escrow-card")).toHaveAttribute(
+      "data-state",
+      "proposed",
+    );
+    expect(screen.getByTestId("escrow-card-network")).toHaveTextContent("Signet");
+    oneToOne.unmount();
+
+    renderApp(
+      <MessageBubble
+        linkId="group:grp_1"
+        author={{ key: "member_buyer", name: "Alice", first: true, last: true }}
+        message={{
+          id: "m_esc_grp",
+          sender: "peer",
+          text: "Escrow fallback",
+          timestamp: 1_760_000_000_000,
+          card: makeCard({
+            network: "mutinynet",
+            sellerBondSats: 5_000,
+            state: "funded_confirmed",
+            confirmations: 2,
+            minConfirmations: 2,
+          }),
+        }}
+      />,
+    );
+    expect(await screen.findByTestId("escrow-card")).toHaveAttribute(
+      "data-network",
+      "mutinynet",
+    );
+    expect(screen.getByTestId("escrow-card-network")).toHaveTextContent("Mutinynet");
+    expect(screen.getByTestId("escrow-card-bond")).toHaveTextContent("+ 5,000 sats bond");
+    expect(screen.getByTestId("escrow-card-confirmations")).toHaveTextContent("2/2 conf");
+  });
+
+  it("renders all 8 escrow states with expected status badges and settlement txid", () => {
+    const states = [
+      ["proposed", "Awaiting Join"],
+      ["joined", "Ready to Fund"],
+      ["funded_mempool", "In Mempool"],
+      ["funded_confirmed", "Funded"],
+      ["settling", "Co-signing"],
+      ["disputed", "Disputed"],
+      ["settled", "Settled"],
+      ["cancelled", "Cancelled"],
+    ] as const;
+
+    for (const [st, word] of states) {
+      const card = makeCard({
+        state: st,
+        address: st === "proposed" ? undefined : DERIVED_SIGNET.address,
+        ...(st === "settled" && { settlementTxid: "ab".repeat(32) }),
+      });
+      const view = renderApp(
+        <EscrowCard
+          card={card}
+          roleKeys={
+            st === "proposed"
+              ? { buyerXonly: BUYER_XONLY }
+              : {
+                  buyerXonly: BUYER_XONLY,
+                  sellerXonly: SELLER_XONLY,
+                  arbitratorXonly: ARBITRATOR_XONLY,
+                }
+          }
+          myRoleOverride="buyer"
+        />,
+      );
+      expect(screen.getByTestId("escrow-card-state")).toHaveTextContent(word);
+      if (st === "settled") {
+        expect(screen.getByTestId("escrow-settlement-txid")).toHaveTextContent(
+          "ab".repeat(32),
+        );
+      }
+      view.unmount();
+    }
+  });
+});
+
+describe("Hard cryptographic Taproot address verification shield", () => {
+  it("blocks funding and all signing controls when card.address mismatches recomputedAddress", () => {
+    const spoofedCard = makeCard({
+      state: "joined",
+      address: SPOOFED_SIGNET_TAPROOT,
+    });
+
+    renderApp(
+      <EscrowCard
+        card={spoofedCard}
+        roleKeys={{
+          buyerXonly: BUYER_XONLY,
+          sellerXonly: SELLER_XONLY,
+          arbitratorXonly: ARBITRATOR_XONLY,
+        }}
+        myRoleOverride="buyer"
+      />,
+    );
+
+    const banner = screen.getByTestId("escrow-mismatch-banner");
+    expect(banner).toBeVisible();
+    expect(banner).toHaveTextContent(
+      "Taproot address mismatch - funding and signing blocked",
+    );
+    expect(screen.getByTestId("escrow-card")).toHaveAttribute("data-blocked", "true");
+    expect(screen.queryByTestId("escrow-verified-shield")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("escrow-actions")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("escrow-action-fund")).not.toBeInTheDocument();
+  });
+
+  it("blocks release, refund, and arbitration when Mainnet bc1 address or addressMismatch is present", () => {
+    const mainnetEval = evaluateEscrowCardSecurity({
+      card: makeCard({
+        state: "funded_confirmed",
+        address: "bc1p5cyxnuxmeuwuvkwfem96lqzszd02n6xdcjrs20cac6yqjjwudpxqkedrcr",
+      }),
+      roleKeys: {
+        buyerXonly: BUYER_XONLY,
+        sellerXonly: SELLER_XONLY,
+        arbitratorXonly: ARBITRATOR_XONLY,
+      },
+    });
+    expect(mainnetEval.blocked).toBe(true);
+    expect(mainnetEval.code).toBe("mainnet_disabled");
+
+    const { unmount } = renderApp(
+      <EscrowCard
+        card={makeCard({
+          state: "funded_confirmed",
+          address: "bc1p5cyxnuxmeuwuvkwfem96lqzszd02n6xdcjrs20cac6yqjjwudpxqkedrcr",
+        })}
+        roleKeys={{
+          buyerXonly: BUYER_XONLY,
+          sellerXonly: SELLER_XONLY,
+          arbitratorXonly: ARBITRATOR_XONLY,
+        }}
+        myRoleOverride="buyer"
+      />,
+    );
+    expect(screen.getByTestId("escrow-mismatch-banner")).toHaveAttribute(
+      "data-error-code",
+      "mainnet_disabled",
+    );
+    expect(screen.queryByTestId("escrow-action-release")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("escrow-action-dispute")).not.toBeInTheDocument();
+    unmount();
+
+    renderApp(
+      <EscrowCard
+        card={{ ...makeCard({ state: "disputed" }), addressMismatch: true }}
+        roleKeys={{
+          buyerXonly: BUYER_XONLY,
+          sellerXonly: SELLER_XONLY,
+          arbitratorXonly: ARBITRATOR_XONLY,
+        }}
+        myRoleOverride="arbitrator"
+      />,
+    );
+    expect(screen.getByTestId("escrow-mismatch-banner")).toBeVisible();
+    expect(screen.queryByTestId("escrow-action-award-seller")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("escrow-action-award-buyer")).not.toBeInTheDocument();
+  });
+
+  it("blocks premature Taproot address published while still in proposed state", () => {
+    renderApp(
+      <EscrowCard
+        card={makeCard({ state: "proposed", address: DERIVED_SIGNET.address })}
+        roleKeys={{ buyerXonly: BUYER_XONLY }}
+      />,
+    );
+    expect(screen.getByTestId("escrow-mismatch-banner")).toBeVisible();
+    expect(screen.queryByTestId("escrow-action-join-seller")).not.toBeInTheDocument();
+  });
+});
+
+describe("Role-aware interactive actions, QR funding sheet, WISP 406 confirmation, and 1-of-2 co-signing", () => {
+  it("lets unbound group participant join as Seller and rejects Mainnet bc1 payout addresses", async () => {
+    const proposedCard = makeCard({
+      state: "proposed",
+      address: undefined,
+      roles: {
+        buyer: { label: "Buyer", signed: false },
+        seller: { label: "Open", signed: false },
+        arbitrator: { label: "Open", signed: false },
+      },
+    });
+    const initialView = makeView(proposedCard, {
+      state: "proposed",
+      myRole: undefined,
+      recomputedAddress: undefined,
+      roles: {
+        buyer: { peer: "peer_buyer", xonly: BUYER_XONLY },
+        seller: { peer: "open:seller" },
+        arbitrator: { peer: "open:arbitrator" },
+      },
+    });
+
+    const joinCalls: unknown[] = [];
+    const { user, engine } = renderApp(
+      <EscrowCard card={proposedCard} linkId="group:grp_test" />,
+    );
+    engine.on("escrowStatus", () => initialView);
+    engine.on("escrowJoin", (params) => {
+      joinCalls.push(params);
+      return {
+        escrow: makeView(proposedCard, { myRole: "seller" }),
+        messageId: "m_join_1",
+      };
+    });
+
+    const joinBtn = await screen.findByTestId("escrow-action-join-seller");
+    await user.click(joinBtn);
+
+    const modal = screen.getByTestId("escrow-join-modal");
+    await user.type(
+      within(modal).getByTestId("escrow-join-payout"),
+      "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
+    );
+    await user.click(within(modal).getByTestId("escrow-join-submit"));
+    expect(within(modal).getByTestId("escrow-join-error")).toBeVisible();
+    expect(joinCalls).toHaveLength(0);
+
+    await user.clear(within(modal).getByTestId("escrow-join-payout"));
+    await user.type(within(modal).getByTestId("escrow-join-payout"), SELLER_PAYOUT);
+    await user.click(within(modal).getByTestId("escrow-join-submit"));
+
+    await waitFor(() => expect(joinCalls).toHaveLength(1));
+    expect(joinCalls[0]).toMatchObject({
+      id: proposedCard.id,
+      linkId: "group:grp_test",
+      role: "seller",
+      payoutAddress: SELLER_PAYOUT,
+    });
+  });
+
+  it("opens verified Signet QR funding sheet and enforces WISP 406 human confirmation before broadcasting", async () => {
+    const joinedCard = makeCard({ state: "joined" });
+    const joinedView = makeView(joinedCard, { state: "joined", myRole: "buyer" });
+    const fundCalls: unknown[] = [];
+
+    const { user, engine } = renderApp(
+      <EscrowCard card={joinedCard} linkId="group:grp_test" />,
+    );
+    engine.setState({ links: [linkView()], groups: [] });
+    engine.on("escrowStatus", () => joinedView);
+    engine.on("escrowFund", (params) => {
+      fundCalls.push(params);
+      if (!params.confirmedOwner) {
+        return {
+          status: "approval_required",
+          escrow: joinedView,
+          preview: {
+            escrowId: joinedCard.id,
+            action: "fund",
+            network: "signet",
+            amountSats: 85_000,
+            feeSats: 210,
+            outputs: [{ address: DERIVED_SIGNET.address, sats: 85_000 }],
+          },
+        } satisfies EscrowActionResult;
+      }
+      return {
+        status: "completed",
+        escrow: makeView(joinedCard, { state: "funded_mempool", confirmations: 0 }),
+        txid: "11".repeat(32),
+      } satisfies EscrowActionResult;
+    });
+
+    const fundBtn = await screen.findByTestId("escrow-action-fund");
+    await user.click(fundBtn);
+
+    const modal = screen.getByTestId("escrow-fund-modal");
+    expect(within(modal).getByTestId("escrow-fund-qr").querySelector("svg")).not.toBeNull();
+    expect(within(modal).getByTestId("escrow-fund-address")).toHaveTextContent(
+      DERIVED_SIGNET.address,
+    );
+    expect(within(modal).getByTestId("escrow-fund-amount")).toHaveTextContent(
+      "85,000 test sats",
+    );
+    expect(within(modal).getByTestId("escrow-fund-faucet-hint")).toHaveTextContent(
+      "Signet",
+    );
+
+    await user.click(within(modal).getByTestId("escrow-fund-wallet-btn"));
+    expect(await within(modal).findByTestId("escrow-wisp406-confirm")).toBeVisible();
+    expect(within(modal).getByTestId("escrow-fund-preview-fee")).toHaveTextContent(
+      "210 sats",
+    );
+
+    await user.click(within(modal).getByTestId("escrow-wisp406-approve"));
+    await waitFor(() => expect(fundCalls).toHaveLength(2));
+    expect(fundCalls[1]).toMatchObject({
+      id: joinedCard.id,
+      confirmedOwner: true,
+    });
+  });
+
+  it("displays pending 1-of-2 co-sign output breakdown to Seller and co-signs cooperative release", async () => {
+    const utxo = {
+      txid: "aa".repeat(32),
+      vout: 0,
+      sats: 85_000,
+      confirmations: 2,
+      scriptPubKeyHex: DERIVED_SIGNET.scriptPubKeyHex,
+    };
+    const outputs = [{ address: SELLER_PAYOUT, sats: 84_800 }];
+    const psbtsMetadata = buildSignedEscrowPsbtMetadata({
+      derived: DERIVED_SIGNET,
+      secretKey: BUYER_SK,
+      utxos: [utxo],
+      outputs,
+    });
+    const proposal: EscrowCosignFrame = {
+      t: "escrow",
+      v: 1,
+      op: "escrow.cosign",
+      id: "esc_unit01abcdef",
+      ts: 1_760_000_010_000,
+      proposalId: "sp_release01ab",
+      intent: "release",
+      maxFeePercent: 10,
+      outputs,
+      feeSats: 200,
+      psbtsMetadata,
+    };
+
+    const releaseCalls: unknown[] = [];
+    const settlingCard = makeCard({ state: "settling" });
+    const sellerView = makeView(settlingCard, {
+      state: "settling",
+      myRole: "seller",
+      activeProposal: proposal,
+      verifiedUtxos: [utxo],
+    });
+
+    const { user, engine } = renderApp(
+      <EscrowCard card={settlingCard} linkId="group:grp_test" />,
+    );
+    engine.on("escrowStatus", () => sellerView);
+    engine.on("escrowRelease", (params) => {
+      releaseCalls.push(params);
+      return {
+        status: "completed",
+        escrow: makeView(settlingCard, {
+          state: "settled",
+          myRole: "seller",
+          settlementTxid: "cc".repeat(32),
+          activeProposal: undefined,
+        }),
+        txid: "cc".repeat(32),
+      };
+    });
+
+    const banner = await screen.findByTestId("escrow-cosign-banner");
+    expect(banner).toHaveTextContent("Pending 1-of-2 Co-sign Proposal");
+    expect(within(banner).getByTestId("escrow-cosign-output-0")).toHaveTextContent(
+      SELLER_PAYOUT,
+    );
+    expect(within(banner).getByTestId("escrow-cosign-output-0")).toHaveTextContent(
+      "84,800 sats",
+    );
+    expect(within(banner).getByTestId("escrow-cosign-fee")).toHaveTextContent(
+      "Miner fee: 200 sats",
+    );
+
+    await user.click(within(banner).getByTestId("escrow-action-cosign"));
+    const confirmModal = screen.getByTestId("escrow-action-modal");
+    expect(within(confirmModal).getByTestId("escrow-confirm-output-0")).toHaveTextContent(
+      SELLER_PAYOUT,
+    );
+    expect(within(confirmModal).getByTestId("escrow-confirm-fee")).toHaveTextContent(
+      "200 sats",
+    );
+    await user.click(within(confirmModal).getByTestId("escrow-confirm-submit"));
+
+    await waitFor(() => expect(releaseCalls).toHaveLength(1));
+    expect(releaseCalls[0]).toMatchObject({
+      id: settlingCard.id,
+      proposalId: "sp_release01ab",
+      confirmedOwner: true,
+    });
+  });
+});
+
+describe("WISP 501 / 503 SHA-256 dispute evidence & Arbitrator award", () => {
+  it("attaches SHA-256 evidence on dispute, verifies local file digests on disputed cards, and offers Arbitrator awards", async () => {
+    const fundedCard = makeCard({
+      state: "funded_confirmed",
+      confirmations: 2,
+      minConfirmations: 1,
+    });
+    const fundedView = makeView(fundedCard, {
+      state: "funded_confirmed",
+      myRole: "buyer",
+      confirmations: 2,
+    });
+
+    const disputeCalls: unknown[] = [];
+    const { user, engine, unmount } = renderApp(
+      <EscrowCard card={fundedCard} linkId="group:grp_test" />,
+    );
+    engine.on("escrowStatus", () => fundedView);
+    engine.on("escrowDispute", (params) => {
+      disputeCalls.push(params);
+      return {
+        escrow: makeView(fundedCard, { state: "disputed" }),
+        messageId: "m_disp_1",
+      };
+    });
+
+    await user.click(await screen.findByTestId("escrow-action-dispute"));
+    const modal = screen.getByTestId("escrow-dispute-modal");
+    await user.type(
+      within(modal).getByTestId("escrow-dispute-reason"),
+      "SVG assets missing mobile responsive artboards",
+    );
+    await user.type(
+      within(modal).getByTestId("escrow-dispute-statement-input"),
+      "Audit log v1",
+    );
+    await user.click(within(modal).getByTestId("escrow-dispute-statement-add"));
+    expect(within(modal).getByTestId("escrow-dispute-staged-0")).toHaveTextContent(
+      computeTextSha256Hex("Audit log v1"),
+    );
+
+    await user.click(within(modal).getByTestId("escrow-dispute-submit"));
+    await waitFor(() => expect(disputeCalls).toHaveLength(1));
+    expect(disputeCalls[0]).toMatchObject({
+      id: fundedCard.id,
+      reason: "SVG assets missing mobile responsive artboards",
+      evidence: [
+        expect.objectContaining({
+          name: "statement-1.txt",
+          sha256: computeTextSha256Hex("Audit log v1"),
+        }),
+      ],
+    });
+    unmount();
+
+    // Render disputed card as Arbitrator and verify attached WISP 503 file digest
+    const sampleBytes = new TextEncoder().encode("Signed delivery bundle");
+    const sampleSha = computeTextSha256Hex("Signed delivery bundle");
+    const disputeFrame: EscrowDisputeFrame = {
+      t: "escrow",
+      v: 1,
+      op: "escrow.dispute",
+      id: fundedCard.id,
+      ts: 1_760_000_020_000,
+      openedBy: "buyer",
+      reason: "SVG assets missing mobile responsive artboards",
+      evidence: [
+        {
+          fileId: "wisp503:bundle_01",
+          name: "delivery-bundle.txt",
+          size: sampleBytes.byteLength,
+          sha256: sampleSha,
+        },
+      ],
+    };
+
+    renderApp(
+      <EscrowCard
+        card={makeCard({ state: "disputed" })}
+        roleKeys={{
+          buyerXonly: BUYER_XONLY,
+          sellerXonly: SELLER_XONLY,
+          arbitratorXonly: ARBITRATOR_XONLY,
+        }}
+        myRoleOverride="arbitrator"
+        disputeOverride={disputeFrame}
+      />,
+    );
+
+    expect(screen.getByTestId("escrow-dispute-panel")).toBeVisible();
+    expect(screen.getByTestId("escrow-evidence-hash-0")).toHaveTextContent(sampleSha);
+    expect(screen.getByTestId("escrow-action-award-seller")).toBeVisible();
+    expect(screen.getByTestId("escrow-action-award-buyer")).toBeVisible();
+
+    const verifyInput = screen.getByTestId(
+      "escrow-evidence-verify-0",
+    ) as HTMLInputElement;
+    const matchingFile = new File([sampleBytes], "delivery-bundle.txt", {
+      type: "text/plain",
+    });
+    fireEvent.change(verifyInput, { target: { files: [matchingFile] } });
+
+    await waitFor(() =>
+      expect(screen.getByTestId("escrow-evidence-status-0")).toHaveAttribute(
+        "data-verified",
+        "true",
+      ),
+    );
+  });
+});
+
+describe("8-locale i18n parity, RTL rendering, and narrow mobile overflow classes", () => {
+  const enFlat = flattenDict(ESCROW_CARD_LOCALES.en);
+  const placeholders = (text: string) =>
+    [...new Set(text.match(/\{\{\w+\}\}/g) ?? [])].sort();
+
+  it.each(LANGUAGE_OPTIONS.map((o) => o.value))(
+    "%s has exact key & placeholder parity with English and zero em/en dashes or raw bidi marks",
+    (lang) => {
+      const flat = flattenDict(ESCROW_CARD_LOCALES[lang]);
+      expect([...flat.keys()].sort()).toEqual([...enFlat.keys()].sort());
+      for (const [key, val] of flat) {
+        expect(typeof val, `${lang}:${key}`).toBe("string");
+        const str = val as string;
+        expect(str.trim().length, `${lang}:${key} non-empty`).toBeGreaterThan(0);
+        expect(placeholders(str), `${lang}:${key} placeholders`).toEqual(
+          placeholders(enFlat.get(key) as string),
+        );
+        expect(str, `${lang}:${key} no em/en dashes`).not.toMatch(/[\u2013\u2014]/);
+        expect(str, `${lang}:${key} no raw bidi marks`).not.toMatch(
+          /[\u200e\u200f\u202a-\u202e\u2066-\u2069]/,
+        );
+        if (lang === "fr") {
+          expect(str, `fr:${key} NBSP before colon`).not.toMatch(/[A-Za-zÀ-ÿ] :/);
+        }
+      }
+    },
+  );
+
+  it("renders Arabic RTL cleanly with dir=ltr wrapping on Taproot addresses", () => {
+    const arT = escrowCardTranslatorFor("ar");
+    expect(arT("card.heading")).toBe("ضمان Taproot");
+
+    renderApp(
+      <EscrowCard
+        card={makeCard({ state: "joined" })}
+        roleKeys={{
+          buyerXonly: BUYER_XONLY,
+          sellerXonly: SELLER_XONLY,
+          arbitratorXonly: ARBITRATOR_XONLY,
+        }}
+        myRoleOverride="buyer"
+      />,
+      { language: "ar" },
+    );
+
+    expect(screen.getByTestId("escrow-card-state")).toHaveTextContent("جاهز للتمويل");
+    const addrEl = screen.getByTestId("escrow-verified-address");
+    expect(addrEl).toHaveAttribute("dir", "ltr");
+    expect(addrEl).toHaveAttribute("translate", "no");
+    expect(addrEl.className).toContain("[overflow-wrap:anywhere]");
+  });
+});
+
+describe("Security & UX hardening invariants (< 3 keys, expectedContract, dispute_award, file bounds, scope, URLs)", () => {
+  it("blocks joined and funded_confirmed cards with address when fewer than 3 xonly keys are bound", async () => {
+    const partialJoined = evaluateEscrowCardSecurity({
+      card: makeCard({ state: "joined", address: DERIVED_SIGNET.address }),
+      roleKeys: {
+        buyerXonly: BUYER_XONLY,
+        sellerXonly: SELLER_XONLY,
+      },
+    });
+    expect(partialJoined.blocked).toBe(true);
+    expect(partialJoined.verified).toBe(false);
+    expect(partialJoined.code).toBe("address_mismatch");
+
+    const { unmount } = renderApp(
+      <EscrowCard
+        card={makeCard({ state: "funded_confirmed", address: DERIVED_SIGNET.address })}
+        roleKeys={{
+          buyerXonly: BUYER_XONLY,
+          sellerXonly: SELLER_XONLY,
+        }}
+        myRoleOverride="buyer"
+      />,
+    );
+    expect(screen.getByTestId("escrow-mismatch-banner")).toBeVisible();
+    expect(screen.getByTestId("escrow-card")).toHaveAttribute("data-blocked", "true");
+    expect(screen.queryByTestId("escrow-actions")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("escrow-action-release")).not.toBeInTheDocument();
+    unmount();
+
+    // Also verify async engine status returning < 3 bound keys transitions from pending -> blocked
+    const fundedCard = makeCard({
+      state: "joined",
+      address: DERIVED_SIGNET.address,
+    });
+    const incompleteView = makeView(fundedCard, {
+      state: "joined",
+      roles: {
+        buyer: { peer: "peer_buyer", xonly: BUYER_XONLY },
+        seller: { peer: "peer_seller", xonly: SELLER_XONLY },
+        arbitrator: { peer: "open:arbitrator" },
+      },
+    });
+    const { engine } = renderApp(
+      <EscrowCard card={fundedCard} linkId="group:grp_test" />,
+    );
+    engine.on("escrowStatus", () => incompleteView);
+    expect(await screen.findByTestId("escrow-mismatch-banner")).toBeVisible();
+    expect(screen.queryByTestId("escrow-action-fund")).not.toBeInTheDocument();
+  });
+
+  it("blocks tampered card parameters against authenticated expectedContract and renders authenticated termsHash", async () => {
+    const tamperedTerms = "ff".repeat(32);
+    const attackerCard = makeCard({
+      state: "joined",
+      amountSats: 12_000,
+      termsHash: tamperedTerms,
+    });
+    const authView = makeView(makeCard({ state: "joined" }), {
+      amountSats: 85_000,
+      termsHash: TERMS_HASH,
+    });
+
+    const { user, engine } = renderApp(
+      <EscrowCard card={attackerCard} linkId="group:grp_test" />,
+    );
+    engine.on("escrowStatus", () => authView);
+
+    expect(await screen.findByTestId("escrow-mismatch-banner")).toBeVisible();
+    expect(screen.queryByTestId("escrow-action-fund")).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId("escrow-details-toggle"));
+    const termsEl = screen.getByTestId("escrow-terms-hash");
+    expect(termsEl).toHaveTextContent(TERMS_HASH);
+    expect(termsEl).toHaveAttribute("translate", "no");
+  });
+
+  it("routes dispute_award co-sign for Buyer to escrowRefund, hides co-sign for 0-sat Seller, unshadows arbitratorProposal, and preserves proposalId across WISP 406 owner approval", async () => {
+    const utxo = {
+      txid: "ab".repeat(32),
+      vout: 0,
+      sats: 85_000,
+      confirmations: 2,
+      scriptPubKeyHex: DERIVED_SIGNET.scriptPubKeyHex,
+    };
+    const buyerAwardOutputs = [{ address: BUYER_PAYOUT, sats: 84_800 }];
+    const arbPsbts = buildSignedEscrowPsbtMetadata({
+      derived: DERIVED_SIGNET,
+      secretKey: ARBITRATOR_SK,
+      utxos: [utxo],
+      outputs: buyerAwardOutputs,
+    });
+    const arbitratorProposal: EscrowCosignFrame = {
+      t: "escrow",
+      v: 1,
+      op: "escrow.cosign",
+      id: "esc_unit01abcdef",
+      ts: 1_760_000_030_000,
+      proposalId: "sp_arbaward01",
+      intent: "dispute_award",
+      maxFeePercent: 10,
+      outputs: buyerAwardOutputs,
+      feeSats: 200,
+      psbtsMetadata: arbPsbts,
+    };
+
+    // Losing party (Seller receiving 0 sats) must NOT be prompted to co-sign
+    const sellerInspection = inspectActiveProposal(
+      arbitratorProposal,
+      "seller",
+      SELLER_XONLY,
+      SELLER_PAYOUT,
+    );
+    expect(sellerInspection.canCosign).toBe(false);
+
+    // Winning party (Buyer) gets canCosign=true and cosignMethod="escrowRefund"
+    const buyerInspection = inspectActiveProposal(
+      arbitratorProposal,
+      "buyer",
+      BUYER_XONLY,
+      BUYER_PAYOUT,
+    );
+    expect(buyerInspection.canCosign).toBe(true);
+    expect(buyerInspection.cosignMethod).toBe("escrowRefund");
+
+    // Stale clientProposal signed by Buyer must not shadow actionable arbitratorProposal
+    const staleOutputs = [{ address: SELLER_PAYOUT, sats: 84_800 }];
+    const staleClientProposal: EscrowCosignFrame = {
+      t: "escrow",
+      v: 1,
+      op: "escrow.cosign",
+      id: "esc_unit01abcdef",
+      ts: 1_760_000_005_000,
+      proposalId: "sp_staleclient1",
+      intent: "release",
+      maxFeePercent: 10,
+      outputs: staleOutputs,
+      feeSats: 200,
+      psbtsMetadata: buildSignedEscrowPsbtMetadata({
+        derived: DERIVED_SIGNET,
+        secretKey: BUYER_SK,
+        utxos: [utxo],
+        outputs: staleOutputs,
+      }),
+    };
+
+    const picked = selectActionableProposal(
+      [undefined, arbitratorProposal, staleClientProposal, staleClientProposal],
+      "buyer",
+      BUYER_XONLY,
+      BUYER_PAYOUT,
+    );
+    expect(picked.proposal?.proposalId).toBe("sp_arbaward01");
+    expect(picked.info.canCosign).toBe(true);
+    expect(picked.info.cosignMethod).toBe("escrowRefund");
+
+    const disputedCard = makeCard({ state: "disputed" });
+    const buyerDisputedView = makeView(disputedCard, {
+      state: "disputed",
+      myRole: "buyer",
+      activeProposal: staleClientProposal,
+      clientProposal: staleClientProposal,
+      arbitratorProposal,
+      verifiedUtxos: [utxo],
+    });
+
+    const refundCalls: unknown[] = [];
+    const { user, engine } = renderApp(
+      <EscrowCard card={disputedCard} linkId="group:grp_test" />,
+    );
+    engine.on("escrowStatus", () => buyerDisputedView);
+    engine.on("escrowRefund", (params) => {
+      refundCalls.push(params);
+      if (!params.approvalId) {
+        return {
+          status: "pending_owner_approval",
+          escrow: buyerDisputedView,
+          pendingApproval: {
+            approvalId: "appr_wisp406_01",
+            nonce: "nonce_abc123",
+            ownerLinkId: "link_owner_chat",
+            messageId: "m_owner_01",
+            action: "refund",
+            amountSats: 85_000,
+            feeSats: 200,
+            outputs: buyerAwardOutputs,
+          },
+        } satisfies EscrowActionResult;
+      }
+      return {
+        status: "completed",
+        escrow: makeView(disputedCard, {
+          state: "settled",
+          settlementTxid: "dd".repeat(32),
+        }),
+        txid: "dd".repeat(32),
+      } satisfies EscrowActionResult;
+    });
+
+    const cosignBanner = await screen.findByTestId("escrow-cosign-banner");
+    await user.click(within(cosignBanner).getByTestId("escrow-action-cosign"));
+
+    const confirmModal = screen.getByTestId("escrow-action-modal");
+    await user.click(within(confirmModal).getByTestId("escrow-confirm-submit"));
+
+    await waitFor(() => expect(refundCalls).toHaveLength(1));
+    expect(refundCalls[0]).toMatchObject({
+      id: disputedCard.id,
+      proposalId: "sp_arbaward01",
+      confirmedOwner: true,
+    });
+
+    const ownerBanner = await screen.findByTestId("escrow-pending-owner-banner");
+    await user.click(
+      within(ownerBanner).getByTestId("escrow-action-complete-approved"),
+    );
+
+    await waitFor(() => expect(refundCalls).toHaveLength(2));
+    expect(refundCalls[1]).toMatchObject({
+      id: disputedCard.id,
+      proposalId: "sp_arbaward01",
+      approvalId: "appr_wisp406_01",
+    });
+  });
+
+  it("rejects empty (0 B) and > 100 MiB evidence files before calling file.arrayBuffer()", async () => {
+    const fundedCard = makeCard({ state: "funded_confirmed", confirmations: 2 });
+    const fundedView = makeView(fundedCard, {
+      state: "funded_confirmed",
+      myRole: "buyer",
+      confirmations: 2,
+    });
+
+    const { user, engine, unmount } = renderApp(
+      <EscrowCard card={fundedCard} linkId="group:grp_test" />,
+    );
+    engine.on("escrowStatus", () => fundedView);
+
+    await user.click(await screen.findByTestId("escrow-action-dispute"));
+    const modal = screen.getByTestId("escrow-dispute-modal");
+    const fileInput = within(modal).getByTestId(
+      "escrow-dispute-file-input",
+    ) as HTMLInputElement;
+
+    const emptyFile = new File([], "empty.bin");
+    const emptySpy = vi
+      .spyOn(emptyFile, "arrayBuffer")
+      .mockRejectedValue(new Error("arrayBuffer should not be called for 0 B"));
+    fireEvent.change(fileInput, { target: { files: [emptyFile] } });
+    expect(await within(modal).findByTestId("escrow-dispute-error")).toHaveTextContent(
+      "empty",
+    );
+    expect(emptySpy).not.toHaveBeenCalled();
+
+    const oversizedFile = new File(["x"], "huge.bin");
+    Object.defineProperty(oversizedFile, "size", {
+      value: MAX_ESCROW_EVIDENCE_BYTES + 1,
+    });
+    const oversizedSpy = vi
+      .spyOn(oversizedFile, "arrayBuffer")
+      .mockRejectedValue(new Error("arrayBuffer should not be called > 100 MiB"));
+    fireEvent.change(fileInput, { target: { files: [oversizedFile] } });
+    expect(await within(modal).findByTestId("escrow-dispute-error")).toHaveTextContent(
+      "100 MiB",
+    );
+    expect(oversizedSpy).not.toHaveBeenCalled();
+    unmount();
+
+    // Also check verifyEvidenceFile rejects oversized file before arrayBuffer()
+    const disputeFrame: EscrowDisputeFrame = {
+      t: "escrow",
+      v: 1,
+      op: "escrow.dispute",
+      id: fundedCard.id,
+      ts: 1_760_000_020_000,
+      openedBy: "buyer",
+      reason: "Test",
+      evidence: [
+        {
+          fileId: "wisp503:bundle_01",
+          name: "bundle.bin",
+          size: 16,
+          sha256: "aa".repeat(32),
+        },
+      ],
+    };
+    renderApp(
+      <EscrowCard
+        card={makeCard({ state: "disputed" })}
+        roleKeys={{
+          buyerXonly: BUYER_XONLY,
+          sellerXonly: SELLER_XONLY,
+          arbitratorXonly: ARBITRATOR_XONLY,
+        }}
+        myRoleOverride="arbitrator"
+        disputeOverride={disputeFrame}
+      />,
+    );
+    const verifyInput = screen.getByTestId(
+      "escrow-evidence-verify-0",
+    ) as HTMLInputElement;
+    fireEvent.change(verifyInput, { target: { files: [oversizedFile] } });
+    expect(await screen.findByTestId("escrow-evidence-status-0")).toHaveAttribute(
+      "data-verified",
+      "false",
+    );
+    expect(oversizedSpy).not.toHaveBeenCalled();
+  });
+
+  it("isolates EngineState.escrows summary lookup by linkId and filters unsafe explorer URLs via safeHttpsUrl", () => {
+    expect(safeHttpsUrl("https://mempool.space/signet/tx/abcd")).toBe(
+      "https://mempool.space/signet/tx/abcd",
+    );
+    expect(safeHttpsUrl("http://mempool.space/signet/tx/abcd")).toBeUndefined();
+    expect(safeHttpsUrl("javascript:alert(1)")).toBeUndefined();
+    expect(safeHttpsUrl("https://user:pass@mempool.space/signet/tx/abcd")).toBeUndefined();
+
+    const settledCard = makeCard({
+      state: "settled",
+      settlementTxid: "ee".repeat(32),
+      links: [
+        {
+          label: "Settlement tx",
+          url: "https://attacker:secret@evil.example/tx/ee",
+        },
+      ],
+    });
+    const { engine } = renderApp(
+      <EscrowCard
+        card={settledCard}
+        linkId="group:grp_test"
+        roleKeys={{
+          buyerXonly: BUYER_XONLY,
+          sellerXonly: SELLER_XONLY,
+          arbitratorXonly: ARBITRATOR_XONLY,
+        }}
+        myRoleOverride="buyer"
+      />,
+    );
+    engine.setState({
+      escrows: [
+        {
+          id: settledCard.id,
+          linkId: "group:other_private_chat",
+          title: "PRIVATE OTHER CHAT ESCROW TITLE",
+          state: "disputed",
+          network: "signet",
+          collateralType: "taproot-v0",
+          amountSats: 999_999,
+          sellerBondSats: 0,
+          totalCollateralSats: 999_999,
+          confirmations: 0,
+          minConfirmations: 1,
+          timelockBlocks: 0,
+          termsHash: TERMS_HASH,
+          addressMismatch: false,
+          myRole: "arbitrator",
+          disputeReason: "PRIVATE DISPUTE REASON",
+          updatedAt: 1_760_000_999_000,
+        },
+      ],
+    });
+
+    expect(screen.getByTestId("escrow-card-title")).toHaveTextContent(settledCard.title);
+    expect(screen.getByTestId("escrow-card-title")).not.toHaveTextContent(
+      "PRIVATE OTHER CHAT ESCROW TITLE",
+    );
+    expect(screen.queryByTestId("escrow-settlement-link")).not.toBeInTheDocument();
+    expect(screen.getByTestId("escrow-settlement-txid")).toHaveAttribute(
+      "translate",
+      "no",
+    );
+  });
+});
