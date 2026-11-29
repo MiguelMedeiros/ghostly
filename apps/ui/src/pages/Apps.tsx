@@ -27,6 +27,7 @@ import { appErrorCode, appErrorText, appErrorView, appStoreProblemText } from ".
 import { date } from "../lib/identities";
 import { listParts } from "../lib/listText";
 import { isolate } from "../lib/ownStatus";
+import { sameNameForm } from "../lib/groups";
 
 /*
  * Apps (WISP 1200 § Discovery, § Stores, § Updates), a page beside the chat list as Wallets and Identities are: the
@@ -60,8 +61,12 @@ function HintLine({ lead, text, testId, className }: { lead?: string; text: stri
   );
 }
 
-/** Drawn again only when its app changed, not for the page's toast, screens or a store's read (each callback is the page's one). */
-const InstalledRow = memo(function InstalledRow({ app, onDetails, onOpen }: { app: InstalledAppView; onDetails: (ref: string) => void; onOpen: (app: InstalledAppView) => void }) {
+/**
+ * Drawn again only when its app changed, not for the page's toast, screens or a store's read (each callback is the page's one).
+ * `shared`: another app here has a title that reads the same (a copy of a known app from another publisher): the row
+ * shows its publisher's fingerprint, as the chat's + → Apps does, or the two rows and their Opens read alike.
+ */
+const InstalledRow = memo(function InstalledRow({ app, shared, onDetails, onOpen }: { app: InstalledAppView; shared: boolean; onDetails: (ref: string) => void; onOpen: (app: InstalledAppView) => void }) {
   const { t } = useI18n();
   const hint = appHint(app, t);
   const color = { muted: "text-text-muted", warning: "text-test-money-ink", danger: "text-danger-ink" }[hint.tone];
@@ -69,7 +74,7 @@ const InstalledRow = memo(function InstalledRow({ app, onDetails, onOpen }: { ap
   // screen finds it (Label in Name), and a screen reader hears the line under the title (Stopped, an update that asks).
   // The title, version and line (a tagline is the app's words) are isolated, each in its own direction: in Arabic
   // "Hunt!" read as "!Hunt".
-  const shown = [isolate(app.title), isolate(app.version), hint.lead && `${hint.lead} ·`, hint.text && isolate(hint.text)].filter(Boolean).join(" ");
+  const shown = [isolate(app.title), isolate(app.version), hint.lead && `${hint.lead} ·`, hint.text && isolate(hint.text), shared && app.fingerprint].filter(Boolean).join(" ");
   // Open goes when the app stops (an update check found it revoked or removed): its focus would drop to the page. The
   // ref's cleanup runs while the button is still there; the row's name, which now says why, takes the focus, never
   // taken from where the person went meanwhile.
@@ -99,9 +104,10 @@ const InstalledRow = memo(function InstalledRow({ app, onDetails, onOpen }: { ap
           {/* A space between the lines in the text, as in the name: the version's last digit and the line's first word apart. */}
           {" "}
           <HintLine testId="installed-app-hint" className={color} lead={hint.lead} text={hint.text} />
+          {shared && <>{" "}<span data-testid="installed-app-publisher" className="block truncate leading-4"><Fingerprint value={app.fingerprint} /></span></>}
         </span>
       </button>
-      {app.run.status === "ok" && <Button ref={openRef} data-testid="installed-app-open" className="ms-auto" aria-label={t("apps.builtIn.openNamed", { title: isolate(app.title) })} onClick={() => onOpen(app)}>{t("apps.page.open")}</Button>}
+      {app.run.status === "ok" && <Button ref={openRef} data-testid="installed-app-open" className="ms-auto" aria-label={t("apps.builtIn.openNamed", { title: shared ? `${isolate(app.title)} ${app.fingerprint}` : isolate(app.title) })} onClick={() => onOpen(app)}>{t("apps.page.open")}</Button>}
     </div>
   );
 });
@@ -549,6 +555,9 @@ export function Apps() {
   if (state === "checking") return null;
   if (!available) return <Navigate to="/" replace />;
   const shown = details ? installed?.find((a) => a.ref === details) : undefined;
+  // Titles that read alike (`sameNameForm`: "Chess", " chess ", "Ｃｈｅｓｓ"), counted with the built-in apps offered.
+  const titles = new Map<string, number>();
+  for (const app of [...(installed ?? []), ...builtIns]) titles.set(sameNameForm(app.title), (titles.get(sameNameForm(app.title)) ?? 0) + 1);
   return (
     <Page title={t("apps.title")} width="md" testId="apps-page" overlay={<Toast toast={notice.toast} onDismiss={notice.dismiss} place="page" />}
       trailing={<PageAction label={t("apps.page.add")} title={t("apps.page.addHint")} testId="apps-add" onClick={() => setAdding(true)} />}>
@@ -559,7 +568,7 @@ export function Apps() {
         {installed === null ? <Block><Notice>{t("apps.page.loading")}</Notice></Block>
           : installed.length === 0 && builtIns.length === 0 ? installedFailure == null && <Block testId="apps-none"><Notice>{t("apps.page.none")}</Notice></Block>
             : <>
-              {installed.map((app) => <InstalledRow key={app.ref} app={app} onDetails={setDetails} onOpen={open} />)}
+              {installed.map((app) => <InstalledRow key={app.ref} app={app} shared={(titles.get(sameNameForm(app.title)) ?? 0) > 1} onDetails={setDetails} onOpen={open} />)}
               {builtIns.map((app) => <BuiltInRow key={app.ref} app={app} busy={removing} onOpen={setFirst} onRemove={removeBuiltIn} />)}
             </>}
       </Section>
