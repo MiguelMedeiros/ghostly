@@ -143,6 +143,7 @@ const sortMetaDesc = (a: CandidateMeta, b: CandidateMeta): number =>
  */
 const LONE_SURROGATE = /\p{Cs}/u;
 const NON_ASCII = /[^\0-\x7F]/;
+const META_FTS_DELETED_SINCE = "fts_deleted_since";
 const wellFormed = (...keys: string[]): boolean => keys.every((key) => !LONE_SURROGATE.test(key));
 const nonAscii = (id: string | undefined): boolean => id !== undefined && NON_ASCII.test(id);
 const codePointCount = (text: string): number => [...text].length;
@@ -224,9 +225,13 @@ export function openSqliteMessageStoreSync(
 
 export class SqliteMessageStore {
   readonly sealed: boolean;
+  /** Whether `migrated_from_legacy` was already set in `meta` before this `SqliteMessageStore` instance opened. */
+  readonly wasMigratedAtOpen: boolean;
   private readonly seal: MessageStoreSeal;
   private closed = false;
   private keepLimit = 0;
+  private ftsDeletedSince: number | undefined;
+  private deletedTextListener: (() => void) | null = null;
   private readonly keptNewest = new Map<string, MessagePage>();
   private readonly statements = new Map<string, StatementSync>();
 
@@ -274,6 +279,7 @@ export class SqliteMessageStore {
     }
     this.sealed = wantSealed;
     this.seal = new MessageStoreSeal(this.sealed);
+    this.wasMigratedAtOpen = this.isMigratedFromLegacy();
 
     if (storedVersion !== undefined && storedVersion < SCHEMA_VERSION) {
       this.statements.clear();
@@ -287,6 +293,7 @@ export class SqliteMessageStore {
             if (body) ins.run(r.rowid, ftsScopeToken(r.link_id), body);
           }
         }
+        this.deleteMeta(META_FTS_DELETED_SINCE);
         this.setMeta("schema_version", SCHEMA_VERSION);
       });
     } else {
@@ -295,7 +302,11 @@ export class SqliteMessageStore {
     this.setMeta("sealed", this.sealed ? 1 : 0);
     if (this.sealed) {
       if (this.ftsRowCount() > 0) db.exec("DELETE FROM messages_fts");
+      this.deleteMeta(META_FTS_DELETED_SINCE);
+      this.ftsDeletedSince = undefined;
       if (options.key !== undefined) this.unlock(options.key);
+    } else {
+      this.ftsDeletedSince = this.getMetaNumber(META_FTS_DELETED_SINCE);
     }
     tightenFileModes(path);
   }
@@ -348,7 +359,7 @@ export class SqliteMessageStore {
   getMessagesById(linkId: string, ids: readonly string[]): (StoredMessage | undefined)[] {
     this.ensureReady();
     if (!ids.length) return [];
-    const lCol = this.seal.linkCol(linkId), out = new Array<StoredMessage | undefined>(ids.length);
+    const lCol = this.seal.linkCol(linkId), out = new Array<StoredMessage | undefined>(ids.length).fill(undefined);
     if (!wellFormed(linkId)) return out;
     const positions = new Map<string, number[]>();
     ids.forEach((id, at) => {
@@ -395,17 +406,31 @@ export class SqliteMessageStore {
     if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("limit: a whole number of messages, at least 1");
     if (!wellFormed(linkId)) return { messages: [], more: false };
     const lCol = this.seal.linkCol(linkId);
-    if (this.sealed || nonAscii(before?.id)) return this.messagePageInJsOrder(lCol, limit, before);
-    const want = limit + 1;
-    const rows = (before === undefined
-      ? this.stmt("SELECT id, payload FROM messages WHERE link_id = ? ORDER BY sort_ts DESC, id DESC LIMIT ?").all(lCol, want)
-      : before.id === undefined
-        ? this.stmt("SELECT id, payload FROM messages WHERE link_id = ? AND sort_ts < ? ORDER BY sort_ts DESC, id DESC LIMIT ?").all(lCol, before.timestamp, want)
-        : this.stmt("SELECT id, payload FROM messages WHERE link_id = ? AND (sort_ts, id) < (?, ?) ORDER BY sort_ts DESC, id DESC LIMIT ?").all(lCol, before.timestamp, before.id, want)
-    ) as { id: string; payload: Uint8Array }[];
-    // An ASCII id sorts the same in UTF-8 and UTF-16, so the page only differs when one of its own ids is not ASCII.
-    if (rows.some((row) => nonAscii(row.id))) return this.messagePageInJsOrder(lCol, limit, before);
-    return { messages: rows.slice(0, limit).map((row) => this.seal.decodeRow(lCol, row.id, row.payload)).reverse(), more: rows.length > limit };
+    const page = (this.sealed || nonAscii(before?.id))
+      ? this.messagePageInJsOrder(lCol, limit, before)
+      : (() => {
+          const want = limit + 1;
+          const rows = (before === undefined
+            ? this.stmt("SELECT id, payload FROM messages WHERE link_id = ? ORDER BY sort_ts DESC, id DESC LIMIT ?").all(lCol, want)
+            : before.id === undefined
+              ? this.stmt("SELECT id, payload FROM messages WHERE link_id = ? AND sort_ts < ? ORDER BY sort_ts DESC, id DESC LIMIT ?").all(lCol, before.timestamp, want)
+              : this.stmt("SELECT id, payload FROM messages WHERE link_id = ? AND (sort_ts, id) < (?, ?) ORDER BY sort_ts DESC, id DESC LIMIT ?").all(lCol, before.timestamp, before.id, want)
+          ) as { id: string; payload: Uint8Array }[];
+          // An ASCII id sorts the same in UTF-8 and UTF-16, so the page only differs when one of its own ids is not ASCII.
+          if (rows.some((row) => nonAscii(row.id))) return this.messagePageInJsOrder(lCol, limit, before);
+          return { messages: rows.slice(0, limit).map((row) => this.seal.decodeRow(lCol, row.id, row.payload)).reverse(), more: rows.length > limit };
+        })();
+    if (this.keepLimit > 0 && before === undefined && limit >= this.keepLimit) {
+      if (page.messages.every((m) => Number.isFinite(m.timestamp))) {
+        this.keptNewest.set(linkId, {
+          messages: structuredClone(page.messages.slice(-this.keepLimit).map(withoutFrame)),
+          more: page.more || page.messages.length > this.keepLimit,
+        });
+      } else {
+        this.keptNewest.delete(linkId);
+      }
+    }
+    return page;
   }
 
   getMessagePageAfter(linkId: string, { limit, before, after }: MessagePageAfterQuery): MessagePage {
@@ -723,6 +748,7 @@ export class SqliteMessageStore {
       if (!this.sealed && ftsBodyOf(prev)) this.stmt("DELETE FROM messages_fts WHERE rowid = ?").run(found.rowid);
       this.stmt("DELETE FROM messages WHERE rowid = ?").run(found.rowid);
       this.applySummaryDelete(linkId, lCol, rowFlags(prev));
+      if (!this.sealed) this.noteDeletedText();
     });
   }
 
@@ -733,9 +759,104 @@ export class SqliteMessageStore {
     this.inTx(() => {
       const lCol = this.seal.linkCol(linkId);
       if (!this.sealed) this.stmt("DELETE FROM messages_fts WHERE rowid IN (SELECT rowid FROM messages WHERE link_id = ?)").run(lCol);
-      this.stmt("DELETE FROM messages WHERE link_id = ?").run(lCol);
+      const res = this.stmt("DELETE FROM messages WHERE link_id = ?").run(lCol);
       this.stmt("DELETE FROM chat_summaries WHERE link_id = ?").run(lCol);
+      if (!this.sealed && Number(res.changes) > 0) this.noteDeletedText();
     });
+  }
+
+  clearAllMessages(): void {
+    this.ensureReady();
+    this.keptNewest.clear();
+    this.inTx(() => {
+      if (!this.sealed) this.stmt("DELETE FROM messages_fts").run();
+      const res = this.stmt("DELETE FROM messages").run();
+      this.stmt("DELETE FROM chat_summaries").run();
+      if (!this.sealed && Number(res.changes) > 0) this.noteDeletedText();
+    });
+  }
+
+  /**
+   * Opens a point-in-time WAL read snapshot for `exportSnapshot` (`profile backup`), streaming `[ [linkId, id], message ]`
+   * in IndexedDB key `order` without holding all chats' payloads in memory or blocking concurrent daemon writes.
+   */
+  exportSnapshotRecords(
+    sqlite: typeof import("node:sqlite"),
+    order: (a: unknown, b: unknown) => number,
+  ): { count: number; iterate(): Generator<[[string, string], StoredMessage]>; close(): void } {
+    this.ensureReady();
+    const ownReader = this.path !== ":memory:";
+    const readerDb = ownReader ? new sqlite.DatabaseSync(this.path, { readOnly: true, readBigInts: true }) : this.db;
+    let open = true;
+    try {
+      if (ownReader) readerDb.exec("BEGIN DEFERRED");
+      const count = Number((readerDb.prepare("SELECT count(*) AS n FROM messages").get() as { n: number | bigint }).n);
+      const seal = this.seal;
+      const sealed = this.sealed;
+      return {
+        count,
+        *iterate() {
+          if (!count) return;
+          const distinct = readerDb.prepare("SELECT DISTINCT link_id FROM messages").all() as { link_id: string }[];
+          const sampleStmt = sealed ? readerDb.prepare("SELECT id, payload FROM messages WHERE link_id = ? LIMIT 1") : null;
+          const links = distinct
+            .map(({ link_id }) => {
+              if (!sealed) return { linkCol: link_id, plainLinkId: link_id };
+              const sample = sampleStmt!.get(link_id) as { id: string; payload: Uint8Array };
+              return { linkCol: link_id, plainLinkId: seal.decodeRow(link_id, sample.id, sample.payload).linkId };
+            })
+            .sort((a, b) => order(a.plainLinkId, b.plainLinkId));
+
+          if (!sealed) {
+            const headersStmt = readerDb.prepare("SELECT rowid, id FROM messages WHERE link_id = ?");
+            const payloadStmt = readerDb.prepare("SELECT payload FROM messages WHERE rowid = ?");
+            for (const { linkCol } of links) {
+              const headers = (headersStmt.all(linkCol) as { rowid: bigint; id: string }[]).sort((a, b) => order(a.id, b.id));
+              for (const h of headers) {
+                const row = payloadStmt.get(h.rowid) as { payload: Uint8Array };
+                const msg = seal.decodeRow(linkCol, h.id, row.payload);
+                yield [[msg.linkId, msg.id], msg];
+              }
+            }
+            return;
+          }
+
+          const sealedRowsStmt = readerDb.prepare("SELECT id, payload FROM messages WHERE link_id = ?");
+          for (const { linkCol } of links) {
+            const decoded = (sealedRowsStmt.all(linkCol) as { id: string; payload: Uint8Array }[])
+              .map((r) => seal.decodeRow(linkCol, r.id, r.payload))
+              .sort((a, b) => order(a.id, b.id));
+            for (const msg of decoded) yield [[msg.linkId, msg.id], msg];
+          }
+        },
+        close() {
+          if (!open) return;
+          open = false;
+          if (ownReader) {
+            try { rollback(readerDb); } finally { readerDb.close(); }
+          }
+        },
+      };
+    } catch (error) {
+      if (ownReader) {
+        try { rollback(readerDb); } finally { readerDb.close(); }
+      }
+      throw error;
+    }
+  }
+
+  deletedTextSince(): number | undefined {
+    return this.ftsDeletedSince;
+  }
+
+  onDeletedText(listener: (() => void) | null): void {
+    this.deletedTextListener = listener;
+  }
+
+  optimizeFts(): void {
+    if (this.closed) throw new Error("SQLite message store is closed");
+    if (!this.sealed) this.db.exec("INSERT INTO messages_fts(messages_fts) VALUES('optimize')");
+    this.clearDeletedText();
   }
 
   sync(): void {
@@ -745,11 +866,18 @@ export class SqliteMessageStore {
     try { fsyncSync(fd); } finally { closeSync(fd); }
   }
 
-  scrub(): void { this.db.exec("VACUUM"); this.sync(); }
+  scrub(): void {
+    if (this.closed) throw new Error("SQLite message store is closed");
+    if (!this.sealed) this.db.exec("INSERT INTO messages_fts(messages_fts) VALUES('optimize')");
+    this.clearDeletedText();
+    this.db.exec("VACUUM");
+    this.sync();
+  }
 
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.deletedTextListener = null;
     this.lock();
     this.keptNewest.clear();
     this.statements.clear();
@@ -768,8 +896,20 @@ export class SqliteMessageStore {
   }
 
   private inTx<T>(work: () => T): T {
+    const prevDeletedSince = this.ftsDeletedSince;
     this.db.exec("BEGIN IMMEDIATE");
-    try { const out = work(); this.db.exec("COMMIT"); return out; } catch (error) { rollback(this.db); throw error; }
+    try {
+      const out = work();
+      this.db.exec("COMMIT");
+      if (prevDeletedSince === undefined && this.ftsDeletedSince !== undefined) {
+        this.deletedTextListener?.();
+      }
+      return out;
+    } catch (error) {
+      this.ftsDeletedSince = prevDeletedSince;
+      rollback(this.db);
+      throw error;
+    }
   }
 
   private getMetaNumber(name: string): number | undefined {
@@ -778,6 +918,20 @@ export class SqliteMessageStore {
   }
   private setMeta(name: string, value: number | string | Uint8Array): void {
     this.stmt("INSERT OR REPLACE INTO meta (name, value) VALUES (?, ?)").run(name, value);
+  }
+  private deleteMeta(name: string): void {
+    this.stmt("DELETE FROM meta WHERE name = ?").run(name);
+  }
+  private noteDeletedText(at = Date.now()): void {
+    if (this.sealed || this.ftsDeletedSince !== undefined) return;
+    const ts = Math.trunc(at);
+    this.setMeta(META_FTS_DELETED_SINCE, ts);
+    this.ftsDeletedSince = ts;
+  }
+  private clearDeletedText(): void {
+    if (this.ftsDeletedSince === undefined && this.getMetaNumber(META_FTS_DELETED_SINCE) === undefined) return;
+    this.deleteMeta(META_FTS_DELETED_SINCE);
+    this.ftsDeletedSince = undefined;
   }
 
   private decodeSummary(row: SummaryRow): ChatSummary {
@@ -1036,8 +1190,16 @@ export class SqliteMessageStore {
         if (!this.sealed) {
           const prevBody = ftsBodyOf(prev), nextBody = ftsBodyOf(message);
           if (prevBody !== nextBody) {
-            if (prevBody) deleteFts.run(existing.rowid);
+            if (prevBody) {
+              deleteFts.run(existing.rowid);
+              this.noteDeletedText();
+            }
             if (nextBody) insertFts.run(existing.rowid, ftsScopeToken(linkId), nextBody);
+          } else if (
+            (prev.text && prev.text !== message.text)
+            || (prev.replyTo?.snippet && prev.replyTo.snippet !== message.replyTo?.snippet)
+          ) {
+            this.noteDeletedText();
           }
         }
         acc.dFile += flags.hasFile - prevFlags.hasFile; acc.dFrame += flags.hasFrame - prevFlags.hasFrame;

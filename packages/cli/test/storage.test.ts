@@ -7,6 +7,7 @@ import { deserialize, serialize, setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { keyOrder, openPersistentIndexedDb, peekStores, type PersistentIndexedDb } from "../src/runtime/storage";
+import { openSqliteMessageStore } from "../src/runtime/messageStoreSqlite";
 import { openTreeFile, openTreeReader, TreeFile } from "../src/runtime/sqlTree";
 // covers: headless.storage
 
@@ -1343,6 +1344,160 @@ describe("messages kept in rows.db", () => {
     await store.close();
     expect(await entryCount(dir)).toBe(8);
     for (const name of readdirSync(dir)) expect(readFileSync(join(dir, name)).includes("deleted-secret"), name).toBe(false);
+  });
+
+  it("with SqliteMessageStore attached, edited and deleted messages leave zero FTS trigrams in db/ after the fold and once an hour old", async () => {
+    const EDIT_SECRET = "q7x9v2b4n6m8k1j3h5g0fzpwyq";
+    const DEL_SECRET = "z8w6r4y2p0q9x7c5v3b1nmkjhz";
+    const LINK_SECRET = "j9k7h5g3f1d0z8x6c4v2bnpqmj";
+    const HOURLY_SECRET = "w9q7z5x3c1v0b8n6m4k2jhgfdw";
+
+    const trigramsOf = (secret: string): string[] =>
+      Array.from({ length: secret.length - 2 }, (_, i) => secret.slice(i, i + 3));
+    const trigramsInDir = (dir: string, secret: string): string[] => {
+      const files = readdirSync(dir).map((name) => readFileSync(join(dir, name)));
+      return trigramsOf(secret).filter((tri) => {
+        const u8 = Buffer.from(tri, "utf8");
+        const u16 = Buffer.from(tri, "utf16le");
+        return files.some((bytes) => bytes.includes(u8) || bytes.includes(u16));
+      });
+    };
+
+    // 1. Explicit fold (`compact`) after edit + single delete + whole-chat delete across 600 filler rows.
+    const dir = folder();
+    const ms = await openSqliteMessageStore(join(dir, "messages.sqlite"));
+    const store = await openPersistentIndexedDb(dir, { messageStore: ms });
+    ms.putMessages(
+      Array.from({ length: 300 }, (_, i) => ({ linkId: "chat-0", id: `f_${i}`, text: `ordinary line ${i}`, sender: "peer" as const, timestamp: i + 1, via: "datalink" as const })),
+    );
+    ms.putMessage({ linkId: "chat-0", id: "m_edit", text: EDIT_SECRET, sender: "me", delivery: "sent", timestamp: 400, via: "datalink" });
+    ms.putMessage({ linkId: "chat-0", id: "m_del", text: DEL_SECRET, sender: "peer", timestamp: 401, via: "datalink" });
+    ms.putMessage({ linkId: "chat-gone", id: "m_link", text: LINK_SECRET, sender: "peer", timestamp: 402, via: "datalink" });
+    ms.sync();
+
+    expect(trigramsInDir(dir, EDIT_SECRET)).toHaveLength(24);
+    expect(trigramsInDir(dir, DEL_SECRET)).toHaveLength(24);
+    expect(trigramsInDir(dir, LINK_SECRET)).toHaveLength(24);
+    expect(ms.deletedTextSince()).toBeUndefined();
+
+    // Delivery update alone does not mark deleted FTS text.
+    ms.updateDelivery("chat-0", "m_edit", "delivered");
+    expect(ms.deletedTextSince()).toBeUndefined();
+
+    ms.patchMessage("chat-0", "m_edit", () => ({ text: "ordinary replacement" }));
+    ms.deleteMessage("chat-0", "m_del");
+    ms.deleteMessagesForLink("chat-gone");
+    ms.putMessages(
+      Array.from({ length: 300 }, (_, i) => ({ linkId: "chat-0", id: `f_${300 + i}`, text: `ordinary line ${300 + i}`, sender: "peer" as const, timestamp: 800 + i, via: "datalink" as const })),
+    );
+    ms.sync();
+
+    expect(ms.deletedTextSince()).toBeTypeOf("number");
+    // Before the fold, contentless_delete FTS5 segments still hold trigrams of the edited and deleted secrets.
+    expect(trigramsInDir(dir, EDIT_SECRET).length).toBeGreaterThan(0);
+    expect(trigramsInDir(dir, DEL_SECRET).length).toBeGreaterThan(0);
+
+    await store.compact();
+    expect(ms.deletedTextSince()).toBeUndefined();
+    expect(trigramsInDir(dir, EDIT_SECRET)).toEqual([]);
+    expect(trigramsInDir(dir, DEL_SECRET)).toEqual([]);
+    expect(trigramsInDir(dir, LINK_SECRET)).toEqual([]);
+    await store.close();
+
+    // 2. Automatic 1-hour fold (`DELETE_FOLD_MS`) across restart, write, and close, persisted in SQLite `meta`.
+    const realNow = Date.now();
+    const makeDirty = async () => {
+      const sub = folder();
+      const subMs = await openSqliteMessageStore(join(sub, "messages.sqlite"));
+      const subStore = await openPersistentIndexedDb(sub, { messageStore: subMs });
+      const subDb = await db(subStore.factory);
+      await subStore.compact();
+      subMs.putMessages(
+        Array.from({ length: 300 }, (_, i) => ({ linkId: "chat-h", id: `h_${i}`, text: `ordinary line ${i}`, sender: "peer" as const, timestamp: i + 1, via: "datalink" as const })),
+      );
+      subMs.putMessage({ linkId: "chat-h", id: "h_sec", text: HOURLY_SECRET, sender: "peer", timestamp: 500, via: "datalink" });
+      subMs.sync();
+      subMs.patchMessage("chat-h", "h_sec", () => ({ text: "ordinary replacement" }));
+      subMs.putMessages(
+        Array.from({ length: 300 }, (_, i) => ({ linkId: "chat-h", id: `h_${300 + i}`, text: `ordinary line ${300 + i}`, sender: "peer" as const, timestamp: 600 + i, via: "datalink" as const })),
+      );
+      subDb.close();
+      await subStore.close();
+      return sub;
+    };
+
+    // Younger than an hour: `deletedTextSince` survives restart in `meta` without folding prematurely.
+    const freshDir = await makeDirty();
+    expect(trigramsInDir(freshDir, HOURLY_SECRET).length).toBeGreaterThan(0);
+    const freshMs = await openSqliteMessageStore(join(freshDir, "messages.sqlite"));
+    expect(freshMs.deletedTextSince()).toBeTypeOf("number");
+    const freshStore = await openPersistentIndexedDb(freshDir, { messageStore: freshMs });
+    expect(freshMs.deletedTextSince()).toBeTypeOf("number");
+    expect(trigramsInDir(freshDir, HOURLY_SECRET).length).toBeGreaterThan(0);
+    await freshStore.close();
+
+    const startDir = await makeDirty();
+    const writeDir = await makeDirty();
+    const closeDir = await makeDirty();
+
+    const writeMs = await openSqliteMessageStore(join(writeDir, "messages.sqlite"));
+    const writeStore = await openPersistentIndexedDb(writeDir, { messageStore: writeMs });
+    const writeDb = await db(writeStore.factory);
+
+    const closeMs = await openSqliteMessageStore(join(closeDir, "messages.sqlite"));
+    const closeStore = await openPersistentIndexedDb(closeDir, { messageStore: closeMs });
+
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(realNow + 2 * 60 * 60_000);
+    try {
+      // At start (even with no journal.bin).
+      const startMs = await openSqliteMessageStore(join(startDir, "messages.sqlite"));
+      const startStore = await openPersistentIndexedDb(startDir, { messageStore: startMs });
+      expect(startMs.deletedTextSince()).toBeUndefined();
+      expect(trigramsInDir(startDir, HOURLY_SECRET)).toEqual([]);
+      await startStore.close();
+
+      // At the next IndexedDB write.
+      await tx(writeDb, ["settings"], (s) => { s.settings.put("v", "k"); });
+      await writeStore.flush();
+      expect(writeMs.deletedTextSince()).toBeUndefined();
+      expect(trigramsInDir(writeDir, HOURLY_SECRET)).toEqual([]);
+      writeDb.close();
+      await writeStore.close();
+
+      // At close.
+      await closeStore.close();
+      expect(trigramsInDir(closeDir, HOURLY_SECRET)).toEqual([]);
+    } finally {
+      nowSpy.mockRestore();
+    }
+
+    // Idle daemon with zero IndexedDB writes: the scheduled DELETE_FOLD_MS timer folds and optimizes messages_fts.
+    const idleDir = folder();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const idleMs = await openSqliteMessageStore(join(idleDir, "messages.sqlite"));
+      const idleStore = await openPersistentIndexedDb(idleDir, { messageStore: idleMs });
+      idleMs.putMessages(
+        Array.from({ length: 300 }, (_, i) => ({ linkId: "chat-i", id: `i_${i}`, text: `ordinary line ${i}`, sender: "peer" as const, timestamp: i + 1, via: "datalink" as const })),
+      );
+      idleMs.putMessage({ linkId: "chat-i", id: "i_sec", text: HOURLY_SECRET, sender: "peer", timestamp: 500, via: "datalink" });
+      idleMs.sync();
+      idleMs.deleteMessage("chat-i", "i_sec");
+      idleMs.putMessages(
+        Array.from({ length: 300 }, (_, i) => ({ linkId: "chat-i", id: `i_${300 + i}`, text: `ordinary line ${300 + i}`, sender: "peer" as const, timestamp: 600 + i, via: "datalink" as const })),
+      );
+      idleMs.sync();
+      expect(trigramsInDir(idleDir, HOURLY_SECRET).length).toBeGreaterThan(0);
+
+      vi.advanceTimersByTime(60 * 60_000 + 100);
+      vi.useRealTimers();
+      await idleStore.flush();
+      expect(idleMs.deletedTextSince()).toBeUndefined();
+      expect(trigramsInDir(idleDir, HOURLY_SECRET)).toEqual([]);
+      await idleStore.close();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("a fold that scrubs (`message delete --purge`) leaves no copy of a message written over or deleted in rows.db's pages", async () => {
