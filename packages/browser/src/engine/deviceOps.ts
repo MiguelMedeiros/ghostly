@@ -29,6 +29,7 @@ import { RESTORE_UNCHECKED_KEY, isRestoreUnchecked, peekTurn, restoreCheckOf, re
 import { createDeviceSigningKey } from "../devices/signingKey";
 import { afterStop, money, planHandoffWallets, type HandoffTakerFacts, type HandoffWalletPlan } from "../devices/handoffWallets";
 import { clearWalletHomes, readWalletHomes, writeWalletHomes } from "../devices/walletHomes";
+import { setAwayWallets } from "./paymentAdapters/away";
 import { PushRelayRefusal, postPush, profileWakeAfter, profileWakeOnRemoval, wakeOwnerOf } from "../devices/push";
 import { MAX_ALLOWED_TOKENS, forkTimes } from "../devices/state";
 import { lightningPaying } from "./paymentAdapters/providers/lightningService";
@@ -1538,6 +1539,17 @@ export class DeviceOps {
     let renamed: boolean;
     try { renamed = await work; } finally { this.settingMove = null; }
     if (renamed) this.deviceLinks?.hintTurn();
+    // A wallet at home on the device renamed says its new name ("Use it on <device>"). Only the name changes: the
+    // entries are renamed where they are, nothing read again (a read that failed would list no wallet away).
+    if (renamed) {
+      const homes = this.node.walletOps.awayWallets;
+      const there = [...homes].filter(([, home]) => home.key === key);
+      for (const [id, home] of there) homes.set(id, { ...home, device: clean });
+      if (there.length) {
+        setAwayWallets(new Map([...homes].map(([id, home]) => [id, home.device])));
+        await this.node.refreshWallet().catch(() => {});
+      }
+    }
     return this.node.deviceSet();
   }
 
