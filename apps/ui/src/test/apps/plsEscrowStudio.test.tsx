@@ -362,10 +362,14 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     expect(p.roles.arbitrator.payoutAddress).toBeUndefined();
     expect(parsePlsEscrowBlock(block).ok).toBe(true);
 
-    // Injecting seller.payoutAddress onto propose is rejected by parsePlsEscrowBlock
+    // Injecting seller.payoutAddress or MAX_SAFE_INTEGER future timestamp onto propose is rejected
     const tamperedEnvelope = structuredClone(envelope);
     tamperedEnvelope.propose!.roles.seller.payoutAddress = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx";
     expect(parsePlsEscrowBlock(JSON.stringify(tamperedEnvelope)).ok).toBe(false);
+
+    const futureTsEnvelope = structuredClone(envelope);
+    futureTsEnvelope.propose!.ts = Number.MAX_SAFE_INTEGER;
+    expect(parsePlsEscrowBlock(JSON.stringify(futureTsEnvelope)).ok).toBe(false);
 
     // PlsMarketSourcedEntry senderPeer binding
     const realPeer = toZ32(new Uint8Array(32).fill(11));

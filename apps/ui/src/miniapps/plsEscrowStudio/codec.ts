@@ -391,7 +391,7 @@ export function formatPlsEscrowBlock(params: {
         },
       },
     };
-    const checked = parseEscrowFrame(encodeEscrowFrame(rawPropose), Math.max(ts, Date.now()));
+    const checked = parseEscrowFrame(encodeEscrowFrame(rawPropose), Date.now());
     if (!checked.ok || checked.frame.op !== "escrow.propose") {
       throw new PlsEscrowError(checked.ok ? "invalid_frame" : checked.code, checked.ok ? "Unexpected op" : checked.reason);
     }
@@ -502,7 +502,7 @@ export type ParsePlsEscrowBlockResult =
  * `pls-agent` `UnsignedContract`/`SignedContract`), recomputing the Taproot script tree from scratch and failing closed
  * on Mainnet (`bc1...` / `"bitcoin"` / `"mainnet"`), tampered `address`, or tampered `unsignedContractDigest`.
  */
-export function parsePlsEscrowBlock(input: string): ParsePlsEscrowBlockResult {
+export function parsePlsEscrowBlock(input: string, now = Date.now()): ParsePlsEscrowBlockResult {
   if (typeof input !== "string" || studioUtf8Encode(input).length > ESCROW_LIMITS.maxFrameBytes) {
     return { ok: false, code: "invalid_frame", reason: "Input is empty or exceeds 32 KiB limit" };
   }
@@ -539,10 +539,7 @@ export function parsePlsEscrowBlock(input: string): ParsePlsEscrowBlockResult {
         return { ok: false, code: "invalid_frame", reason: "Invalid propose object inside pls-escrow/1 block" };
       }
       const rawPropose = obj.propose as Record<string, unknown>;
-      const frameCheck = parseEscrowFrame(
-        rawPropose,
-        Math.max(Date.now(), typeof rawPropose.ts === "number" ? rawPropose.ts : 0),
-      );
+      const frameCheck = parseEscrowFrame(rawPropose, now);
       if (!frameCheck.ok) {
         return { ok: false, code: frameCheck.code, reason: frameCheck.reason };
       }
