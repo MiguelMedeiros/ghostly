@@ -980,6 +980,15 @@ html[data-standalone="true"] {
   padding-bottom: 0.5rem;
 }
 
+/* A chat's, a group's and the chat list's header (`h-14`): one 3.5rem line at least, taller when its text needs it.
+   Android's font size reaches the WebView as textZoom (MainActivity.kt), which grows every font, px ones too, but no
+   rem box: at its two largest sizes a group's name and members line took 70px of a 56px header, the name cut by the
+   top of the screen and the line run over the header's edge. */
+.header-safe {
+  height: auto;
+  min-height: 3.5rem;
+}
+
 @keyframes sheet-up {
   from { transform: translateY(100%); }
   to { transform: translateY(0); }
@@ -1015,7 +1024,7 @@ html[data-standalone="true"] {
   }
 
   .header-safe {
-    height: calc(3.5rem + env(safe-area-inset-top));
+    min-height: calc(3.5rem + env(safe-area-inset-top));
     padding-top: env(safe-area-inset-top);
   }
 
@@ -1025,7 +1034,7 @@ html[data-standalone="true"] {
     padding-top: calc(0.375rem + env(safe-area-inset-top));
   }
   .now-playing-top ~ main .header-safe {
-    height: 3.5rem;
+    min-height: 3.5rem;
     padding-top: 0;
   }
 

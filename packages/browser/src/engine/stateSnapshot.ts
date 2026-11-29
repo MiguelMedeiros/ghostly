@@ -128,6 +128,7 @@ export class StateSnapshot {
       edges: [...[...this.node.links.values()].filter(live => live.stored.group && !live.stored.groupEntry).map(viewOf), ...pay],
       groups,
       ...(this.node.deviceOps.companion.summary() && { companion: this.node.deviceOps.companion.summary() }),
+      ...(this.node.escrowOps.summaries().length > 0 && { escrows: this.node.escrowOps.summaries() }),
     };
   }
 
@@ -456,6 +457,18 @@ export class StateSnapshot {
     this.node.deviceOps.companion.onStateEmitted(state);
     this.node.events.onState(state);
     this.node.dropBriefViews();
+  }
+
+  flushPending(): void {
+    if (!this.stateTimer) return;
+    clearTimeout(this.stateTimer);
+    this.stateTimer = null;
+    if (this.node.deviceOps.gatedOut) return;
+    const state = this.node.pushedState();
+    this.node.deviceOps.companion.onStateEmitted(state);
+    this.node.events.onState(state);
+    this.node.dropBriefViews();
+    if (this.node.deviceLinks) this.node.syncDeviceTokens();
   }
 
   stop(): void {

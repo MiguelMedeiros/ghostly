@@ -220,7 +220,13 @@ export class GroupOps {
     message: async (chat, id) => this.groupRemovalRow(chat, id) ?? await this.node.storage.getMessage(chat, id),
     patch: async (chat, id, change) => {
       const groupId = chat.slice("group:".length), patched = patchRemoval(this.groups.removals(groupId), id, change, chat);
-      if (!patched) return this.node.storage.patchMessage(chat, id, change);
+      if (!patched) {
+        const updated = await this.node.storage.patchMessage(chat, id, change);
+        if (updated?.sender === "peer" && updated.card?.kind === "escrow") {
+          void this.node.escrowOps.onPeerCardObserved(chat, updated.card).catch(() => {});
+        }
+        return updated;
+      }
       await this.groups.setRemovals(groupId, patched.list);
       return patched.row;
     },
@@ -590,7 +596,8 @@ export class GroupOps {
     if (!pin || !view?.myKey || view.status !== "active" || !view.members.some(m => m.key === member)) return;
     if (!mayPin(view.profile, member, view.members.find(m => m.role === "admin")?.key)) return;
     // One that would not be kept (`setPin`'s rule) reads no row.
-    if (!pinIsNewer(this.groups.pinOf(groupId), pin)) return;
+    const held = this.groups.pinOf(groupId);
+    if (!pinIsNewer(held, pin) && !(via && held?.id === pin.id && held.n === pin.n && !held.sig)) return;
     const kept = await this.node.pinCame(`group:${groupId}`, member === view.myKey ? "me" : member, pin);
     if (!await this.groups.setPin(groupId, { ...kept, ...(via && { k: via.frame.k, sig: via.frame.sig }) }) || !via) return;
     for (const key of this.memberEdges(groupId).keys()) if (key !== via.from && key !== member) this.sendGroupPinFrame(groupId, key);

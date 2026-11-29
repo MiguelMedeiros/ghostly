@@ -64,6 +64,21 @@ import { TransportOps } from "./transportOps";
 import { FileOps } from "./fileOps";
 import { ChatOps, node_fileMessages, node_getMessage, node_getMessages, node_messagePage, node_messagesByWireId, node_pagePlace, node_searchMessages, node_statusCardIndex, node_storedPage } from "./chatOps";
 import { AppOps } from "./appOps";
+import {
+  EscrowOps,
+  type EscrowActionResult,
+  type EscrowArbitrateRequest,
+  type EscrowCommandResult,
+  type EscrowDisputeRequest,
+  type EscrowFundRequest,
+  type EscrowJoinRequest,
+  type EscrowMarketPostRequest,
+  type EscrowMarketPostResult,
+  type EscrowProposeRequest,
+  type EscrowSettleRequest,
+  type EscrowView,
+} from "./escrowOps";
+import type { PlsMarketListingFrame, PlsMarketListingType } from "@ghostly/core";
 
 export { GROUP_NATIVE_SLOTS, GROUP_IROH_WEB_SLOTS, CLEAR_WITHDRAW_MS, NATIVE_HOLD_MS, PAIRED_TAKES_MS, NATIVE_GONE_MS, GROUP_ANCHOR_ANSWER_MS, GROUP_ANCHOR_PASSED_MS, RESUME_SPENT_MS, CARD_RESTORE_EVERY_MS, UNRESOLVED_QUOTES_MAX, cardRestoreTiming, FEEDBACK_KEPT, BUTTON_PRESS_MS, SPARE_INVITE_WARM_AFTER_TAKE_MS, SPARE_INVITE_MIN_AGE_MS, STARTUP_QUIET_MS, RESUMES_AT_ONCE, WARM_DATED_BACK_MS, removalTiming, type NativeFactory, type NodeOptions, type NodeEvents, type StartCheck, LIMITED_MODE_ERROR, LIMITED_MODE_METHODS, LimitedModeError } from "./nodeTypes";
 
@@ -248,6 +263,7 @@ export class GhostlyNode implements EngineImplementation {
   readonly groupOps: GroupOps;
   readonly transportOps: TransportOps;
   readonly appOps: AppOps;
+  readonly escrowOps: EscrowOps;
 
   constructor(
     readonly events: NodeEvents,
@@ -277,6 +293,7 @@ export class GhostlyNode implements EngineImplementation {
     this.groupOps = new GroupOps(this);
     this.transportOps = new TransportOps(this);
     this.appOps = new AppOps(this);
+    this.escrowOps = new EscrowOps(this);
 
     this.transport.subscribe?.(() => this.metaChanged());
     this.clockOff = this.transport.onServerTime?.((time) => this.clock.server(time.source, time.date, time.sent, time.received));
@@ -358,6 +375,7 @@ export class GhostlyNode implements EngineImplementation {
       await this.chatOps.restoreChat(row);
     }
     this.transfersRestored = true;
+    await this.escrowOps.start().catch(() => {});
     this.walletOps.awaitingSoon();
     this.publicProfiles.start();
     if (!this.limitedMode && this.options.enableAppCompanion !== false) await this.deviceOps.companion.start().catch(() => {});
@@ -401,6 +419,7 @@ export class GhostlyNode implements EngineImplementation {
     const didClosed = this.identityOps.stop();
     this.groupOps.stopTimers();
     this.fileOps.stop();
+    this.escrowOps.stop();
     await Promise.allSettled([
       linksStopped,
       deviceLinks?.stop(),
@@ -437,18 +456,41 @@ export class GhostlyNode implements EngineImplementation {
 
 
   /**
-   * The window or tab is back in front: every chat looks now, and dropped ones reconnect at once. Back online
-   * (`network`): relays left alone for failing on the old network are asked again at once.
+   * The window or tab is back in front: every chat looks now, and dropped ones reconnect at once (`returned`: back from
+   * hidden or sleep). Back online (`network`): what this run learnt about direct paths and group edges on the old
+   * network is forgotten too.
    */
-  wake(params: { network?: boolean } = {}): void {
-    if (params.network) { this.transport.networkChanged?.(); this.directPath.reset(); }
+  wake(params: { network?: boolean; returned?: boolean } = {}): void {
+    const resetRelays = Boolean(params.network || params.returned);
+    if (resetRelays) this.transport.networkChanged?.();
+    if (params.network) this.directPath.reset();
     // An edge held native on the old network may try WebRTC again on its member's next return.
     if (params.network) { for (const off of this.transportOps.edgeRtcOff.values()) off.held = false; this.transportOps.edgeRtcRetried.clear(); }
     // A group link whose native listener failed to start on the old network tries again at the next tick, its wait anew.
     if (params.network) for (const failed of this.nativeFailed.values()) { failed.at = 0; failed.wait = 0; }
-    for (const live of this.links.values()) live.link?.wake({ network: params.network });
+    for (const id of this.onScreen) {
+      if (id.startsWith("group:") && this.networkOn) this.transportOps.groupOnScreen(id.slice("group:".length));
+    }
+    for (const [linkId, live] of this.links) {
+      if (resetRelays && live.discoveryError && !live.link?.isDataLinkOpen) { live.discoveryError = undefined; this.chatChanged(linkId); }
+      const reconnect = resetRelays && this.networkOn && this.onScreen.has(linkId) && !live.stored.group
+        && !!live.stored.pairedPeerKey && live.stored.deliveryMode !== "dht" && !this.deviceOps.blockedChat(live.stored);
+      if (reconnect) {
+        this.resumeTurns.now(linkId);
+        void this.ensureNativeEndpoints(linkId);
+      }
+      const wakeParams = params.network !== undefined || params.returned !== undefined || reconnect
+        ? {
+            ...(params.network !== undefined && { network: params.network }),
+            ...(params.returned !== undefined && { returned: params.returned }),
+            ...(reconnect && { reconnect: true }),
+          }
+        : undefined;
+      live.link?.wake(wakeParams);
+    }
     this.hold.wake();
-    if (this.options.enableAppCompanion !== false) this.deviceOps.companion.wake(Boolean(params.network));
+    this.escrowOps.wake();
+    if (this.options.enableAppCompanion !== false) this.deviceOps.companion.wake(resetRelays);
     // An Ark, Bark or Spark wallet whose server stopped answering reads (or connects) now, not at the end of its wait;
     // a Fedimint federation waiting to be opened (joined) again is tried now.
     for (const network of WALLET_NETWORKS) for (const wallets of [this.arkWallets, this.barkWallets, this.sparkWallets, this.fedimintWallets]) wallets[network].wake();
@@ -627,6 +669,15 @@ export class GhostlyNode implements EngineImplementation {
     }
     if (settings.pushRelay !== undefined) {
       if (!this.settings.pushRelay) delete this.settings.pushRelay;
+      await this.storage.putSettings(this.settings);
+    }
+    if (settings.escrowAutoApproveSats !== undefined) {
+      if (!this.settings.escrowAutoApproveSats) delete this.settings.escrowAutoApproveSats;
+      await this.storage.putSettings(this.settings);
+    }
+    if (settings.escrowOwnerChat !== undefined) {
+      this.settings.escrowOwnerChat = this.settings.escrowOwnerChat?.trim();
+      if (!this.settings.escrowOwnerChat) delete this.settings.escrowOwnerChat;
       await this.storage.putSettings(this.settings);
     }
     if (settings.holdStorage !== undefined) {
@@ -1225,4 +1276,17 @@ export class GhostlyNode implements EngineImplementation {
   flushState(linkId: string): void { return this.stateSnapshot.flushState(linkId); }
   brief(id: string): void { return this.fileOps.brief(id); }
   dropBriefViews(): void { return this.fileOps.dropBriefViews(); }
+  escrowPropose(params: EscrowProposeRequest): Promise<EscrowCommandResult> { return this.escrowOps.escrowPropose(params); }
+  escrowJoin(params: EscrowJoinRequest): Promise<EscrowCommandResult> { return this.escrowOps.escrowJoin(params); }
+  escrowStatus(params: { id: string; linkId?: string; refresh?: boolean; esploraUrl?: string }): Promise<EscrowView> { return this.escrowOps.escrowStatus(params); }
+  escrowList(params?: { linkId?: string; state?: string }): Promise<EscrowView[]> { return this.escrowOps.escrowList(params); }
+  escrowFund(params: EscrowFundRequest): Promise<EscrowActionResult> { return this.escrowOps.escrowFund(params); }
+  escrowRelease(params: EscrowSettleRequest): Promise<EscrowActionResult> { return this.escrowOps.escrowRelease(params); }
+  escrowRefund(params: EscrowSettleRequest): Promise<EscrowActionResult> { return this.escrowOps.escrowRefund(params); }
+  escrowDispute(params: EscrowDisputeRequest): Promise<EscrowCommandResult> { return this.escrowOps.escrowDispute(params); }
+  escrowArbitrate(params: EscrowArbitrateRequest): Promise<EscrowActionResult> { return this.escrowOps.escrowArbitrate(params); }
+  escrowCancel(params: { id: string; linkId?: string; reason?: string }): Promise<EscrowCommandResult> { return this.escrowOps.escrowCancel(params); }
+  escrowMarketPost(params: EscrowMarketPostRequest): Promise<EscrowMarketPostResult> { return this.escrowOps.escrowMarketPost(params); }
+  escrowMarketList(params?: { linkId?: string; listingType?: PlsMarketListingType; search?: string }): Promise<PlsMarketListingFrame[]> { return this.escrowOps.escrowMarketList(params); }
+  escrowMarketClose(params: { linkId: string; id: string }): Promise<EscrowMarketPostResult> { return this.escrowOps.escrowMarketClose(params); }
 }

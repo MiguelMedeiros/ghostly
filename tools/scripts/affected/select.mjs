@@ -410,15 +410,7 @@ export function specsImporting(changed, e2eFiles) {
  * @returns {string[]} those test files, sorted
  */
 export function testsReaching(changed, files, tests, packages) {
-  const importers = new Map();
-  for (const [path, text] of Object.entries(files)) {
-    for (const dep of [...relativeImports(path, text), ...packageImports(text, packages).filter((d) => d !== CORE_INDEX)]) {
-      for (const key of [dep, `${dep}/index`]) {
-        if (!importers.has(key)) importers.set(key, new Set());
-        importers.get(key).add(path);
-      }
-    }
-  }
+  const importers = importersOf(files, packages);
   const wanted = tests.map(globToRegExp);
   const seen = new Set(changed);
   const queue = changed.map(stripExt);
@@ -432,6 +424,28 @@ export function testsReaching(changed, files, tests, packages) {
     }
   }
   return [...out].sort();
+}
+
+/** testsReaching's graphs, by `files` record and exports map: plan() asks once per unit project with the same two. */
+const importerGraphs = new WeakMap();
+
+/** Module (no extension, and its `/index`) → the files that import it. `files` is read once: change none after. */
+function importersOf(files, packages) {
+  let graphs = importerGraphs.get(files);
+  if (!graphs) importerGraphs.set(files, (graphs = new Map()));
+  let importers = graphs.get(packages);
+  if (importers) return importers;
+  importers = new Map();
+  for (const [path, text] of Object.entries(files)) {
+    for (const dep of [...relativeImports(path, text), ...packageImports(text, packages).filter((d) => d !== CORE_INDEX)]) {
+      for (const key of [dep, `${dep}/index`]) {
+        if (!importers.has(key)) importers.set(key, new Set());
+        importers.get(key).add(path);
+      }
+    }
+  }
+  graphs.set(packages, importers);
+  return importers;
 }
 
 /**

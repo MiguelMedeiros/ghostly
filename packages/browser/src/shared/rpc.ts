@@ -15,8 +15,21 @@ import type { LinkParams, LinkPreview, PairedTransport, DeliveryMode } from "@gh
 import type { CardIndexRow, CashuInspection, CompanionPairParams, CompanionStatusView, CompanionSyncResultView, EngineState, MessageDetailsView, MessageFile, MessagePage, PublicGraphView, PublicPostImageView, PublicPostsView, SavedMessage, SettingsPatch, StoredMessage, WalletCreate, WalletInstanceView, WalletRemove, WalletTestCoins, WalletType, TestCoinsResult, WakeSubscription } from "./types";
 import type { NostrDraft, NostrDraftRequest, NostrLookupRequest, NostrLookupResult, NostrNoteView, NostrPublishResult } from "../nostr/types";
 import type { MessageChanges } from "./messageChanges";
-import type { GroupCallModerationAct, GroupCallSource } from "@ghostly/core";
+import type { GroupCallModerationAct, GroupCallSource, PlsMarketListingFrame, PlsMarketListingType } from "@ghostly/core";
 import type { GroupCallModerationResult, GroupCallOccupancyResult } from "../engine/groupCall";
+import type {
+  EscrowActionResult,
+  EscrowArbitrateRequest,
+  EscrowCommandResult,
+  EscrowDisputeRequest,
+  EscrowFundRequest,
+  EscrowJoinRequest,
+  EscrowMarketPostRequest,
+  EscrowMarketPostResult,
+  EscrowProposeRequest,
+  EscrowSettleRequest,
+  EscrowView,
+} from "../engine/escrowOps";
 
 /** UI → engine calls. The extension carries them over a runtime port, the web app calls the peer in the same page. */
 export interface EngineApi {
@@ -273,10 +286,11 @@ export interface EngineApi {
   /** The first-run setup leaves this default Mainnet wallet unmade from now on. */
   walletSetupDismiss(params: { type: WalletType }): void;
   /**
-   * The app is in front again: chats look now, and dropped ones reconnect at once. `network`: the device is back
-   * online (another network, a VPN): what discovery learnt about failing relays on the old one is forgotten too.
+   * The app is in front again: chats look now, and dropped ones reconnect at once (`returned`: back from hidden or sleep,
+   * so relays that failed in the background are asked again). `network`: the device is back online (another network, a
+   * VPN), so what this run learnt about direct paths and failing relays on the old network is forgotten too.
    */
-  wake(params?: { network?: boolean }): void;
+  wake(params?: { network?: boolean; returned?: boolean }): void;
   /** Looks once at another profile of this device for messages waiting for it (WISP 04 § Checking other profiles): reads only. */
   peekProfile(params: { profile: string; dbName: string }): import("../engine/profilePeek").PeekResult;
   /** The primary mint is where Lightning invoices are created. */
@@ -702,6 +716,19 @@ export interface EngineApi {
   appDataExport(params: { ref: string }): import("../engine/apps").AppDataExport[];
   /** `appDataExport` with each value as its stored JSON text, for a file written as is. */
   appDataExportText(params: { ref: string }): import("../engine/apps").AppDataExportText[];
+  escrowPropose(params: EscrowProposeRequest): EscrowCommandResult;
+  escrowJoin(params: EscrowJoinRequest): EscrowCommandResult;
+  escrowStatus(params: { id: string; linkId?: string; refresh?: boolean; esploraUrl?: string }): EscrowView;
+  escrowList(params?: { linkId?: string; state?: string }): EscrowView[];
+  escrowFund(params: EscrowFundRequest): EscrowActionResult;
+  escrowRelease(params: EscrowSettleRequest): EscrowActionResult;
+  escrowRefund(params: EscrowSettleRequest): EscrowActionResult;
+  escrowDispute(params: EscrowDisputeRequest): EscrowCommandResult;
+  escrowArbitrate(params: EscrowArbitrateRequest): EscrowActionResult;
+  escrowCancel(params: { id: string; linkId?: string; reason?: string }): EscrowCommandResult;
+  escrowMarketPost(params: EscrowMarketPostRequest): EscrowMarketPostResult;
+  escrowMarketList(params?: { linkId?: string; listingType?: PlsMarketListingType; search?: string }): PlsMarketListingFrame[];
+  escrowMarketClose(params: { linkId: string; id: string }): EscrowMarketPostResult;
 }
 
 /** What the engine implements: any call may be answered asynchronously. */

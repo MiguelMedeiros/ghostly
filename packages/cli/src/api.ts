@@ -31,6 +31,7 @@ import { CALL_LOOKUPS, CALL_METHODS } from "./calls/api";
 import { COMPANION_METHODS } from "./companion";
 import { APP_SERVE_METHODS } from "./appServe";
 import { APP_CHAT_METHODS } from "./appChat";
+import { ESCROW_METHODS } from "./escrow";
 import { mintUrlShape, PAYMENT_LOOKUPS, payShape, tokenShape, WALLET_METHODS } from "./wallets";
 import { checkOwnStatus, statusJson } from "./ownStatus";
 import { TRANSPORT_NAMES } from "./words";
@@ -91,8 +92,9 @@ const SETTABLE_KINDS = {
   relays: "strings", irohRelays: "strings", hyperdhtRelay: "string",
   iceServers: "ice", publicProfiles: "boolean", online: "boolean", shareProfile: "boolean", sendTyping: "boolean", nick: "string",
   autoDownloads: "boolean", serveFiles: "boolean", daemonPresence: "boolean",
-} as const satisfies Partial<Record<keyof Settings, "strings" | "string" | "boolean" | "ice">>;
-export const SETTABLE: Record<string, "strings" | "string" | "boolean" | "ice"> = SETTABLE_KINDS;
+  escrowAutoApproveSats: "number", escrowOwnerChat: "string",
+} as const satisfies Partial<Record<keyof Settings, "strings" | "string" | "boolean" | "ice" | "number">>;
+export const SETTABLE: Record<string, "strings" | "string" | "boolean" | "ice" | "number"> = SETTABLE_KINDS;
 
 type Settable = keyof typeof SETTABLE_KINDS;
 /**
@@ -104,6 +106,7 @@ const SETTING_DEFAULTS: { [K in Settable as undefined extends Settings[K] ? K : 
   irohRelays: () => [...DEFAULT_IROH_RELAYS], hyperdhtRelay: () => DEFAULT_HYPERDHT_RELAY,
   publicProfiles: () => true, shareProfile: () => true, sendTyping: () => true, autoDownloads: () => true, serveFiles: () => true,
   daemonPresence: () => false,
+  escrowAutoApproveSats: () => 0, escrowOwnerChat: () => "",
 };
 
 /**
@@ -468,6 +471,7 @@ const METHODS: Record<string, Method> = {
   ...COMPANION_METHODS,
   ...APP_SERVE_METHODS,
   ...APP_CHAT_METHODS,
+  ...ESCROW_METHODS,
 
   async status(ctx) {
     const s = state(ctx);
@@ -536,6 +540,7 @@ const METHODS: Record<string, Method> = {
       if (kind === "strings" && !(Array.isArray(value) && value.every((v) => typeof v === "string"))) throw new CliError("bad_request", `${key} must be a list of strings`);
       if (kind === "string" && typeof value !== "string") throw new CliError("bad_request", `${key} must be a string`);
       if (kind === "boolean" && typeof value !== "boolean") throw new CliError("bad_request", `${key} must be true or false`);
+      if (kind === "number" && !(typeof value === "number" && Number.isSafeInteger(value) && value >= 0)) throw new CliError("bad_request", `${key} must be a whole number from 0 up`);
       // The engine keeps the relays it can read and drops the rest unsaid, and says "Enter at least one relay address"
       // for a list with none (node.ts `updateSettings`): the first one it can't read is named here, as the app's
       // Settings does (a blank entry is no relay, as a blank line there); an empty list stays the engine's to refuse.
@@ -1844,27 +1849,23 @@ async function groupPayTwinsOf(ctx: ApiContext, group: GroupView, page: readonly
   return groupPayTwins(rows, notes, payments, group);
 }
 
-/** Past this many originals outside a page, its history is read once instead of row by row. */
-const ORIGINAL_READS = 32;
-
 /** Each original a page's replies name, by its id: its row as it is now, or undefined when it is gone. */
 type Originals = ReadonlyMap<string, StoredMessage | undefined>;
 
 /**
  * The originals a page's replies found here when they came, as they are now: gone (deleted on this device, or for
  * everyone by their author: WISP 400 § Delete for everyone), or the row, edited since or not. Each is looked for in the
- * page, else read as its one row, one at a time (a burst of reads stalls fake-indexeddb's scheduler); `whole` is the
- * chat's whole history when it was read already. Before, such a reply still said `found`, with the original's text.
+ * page, else read as its one row, one at a time, however many: in rows.db a row is a few microseconds, so the cost
+ * follows the page, never the chat. Past 32 of them the whole history was read instead (a burst of reads stalled the
+ * fake-indexeddb store of then): 346 ms on the daemon's one thread at 100,000 messages, where 33 rows take under a millisecond. Before,
+ * such a reply still said `found`, with the original's text.
  */
-async function originalsNow(ctx: ApiContext, chat: string, page: readonly StoredMessage[], whole: readonly StoredMessage[] = page): Promise<Originals> {
-  const here = new Map(whole.map((m) => [m.id, m]));
-  const named = [...new Set(page.flatMap((m) => (m.replyTo?.messageId ? [m.replyTo.messageId] : [])))];
-  const asked = named.filter((id) => !here.has(id));
-  // Many (a long page of answers to old messages): the history once is cheaper than a burst of row reads.
-  if (whole === page && asked.length > ORIGINAL_READS) return originalsNow(ctx, chat, page, await node(ctx).getMessages(chat));
-  const originals = new Map<string, StoredMessage | undefined>(named.flatMap((id) => (here.has(id) ? [[id, here.get(id)]] : [])));
-  // The whole history read: what is not in it is gone.
-  for (const id of asked) originals.set(id, whole === page ? await node(ctx).getMessage(chat, id) : undefined);
+async function originalsNow(ctx: ApiContext, chat: string, page: readonly StoredMessage[]): Promise<Originals> {
+  const here = new Map(page.map((m) => [m.id, m]));
+  const originals = new Map<string, StoredMessage | undefined>();
+  for (const id of new Set(page.flatMap((m) => (m.replyTo?.messageId ? [m.replyTo.messageId] : [])))) {
+    originals.set(id, here.get(id) ?? await node(ctx).getMessage(chat, id));
+  }
   return originals;
 }
 

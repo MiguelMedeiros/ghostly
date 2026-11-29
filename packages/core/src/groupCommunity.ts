@@ -404,6 +404,26 @@ export function verifyCommunityCommit(
   before?: Iterable<CommunityCommit>,
   checkpoint?: { e: number; admitted?: Record<string, string> },
 ): { commit: CommunityCommit; roster: Roster } | { error: string } {
+  const result = verifyCommunityCommitUnsigned(raw, parent, parentRoster, groupId, before, checkpoint);
+  if ("error" in result) return result;
+  return verify(...commitSignature(result.commit)) ? result : { error: BAD_COMMIT_SIGNATURE };
+}
+
+const BAD_COMMIT_SIGNATURE = "Membership commit signature is invalid";
+/** What a commit's signature is checked over: the signature, the bytes signed and the signer's key. */
+function commitSignature(commit: CommunityCommit): [Uint8Array, Uint8Array, Uint8Array] {
+  return [fromBase64Url(commit.sig), utf8Encode(tuple(commit)), publicKeyFromZ32(commit.by)];
+}
+
+/** `verifyCommunityCommit` but for the signature, which the caller checks. */
+function verifyCommunityCommitUnsigned(
+  raw: unknown,
+  parent: CommunityCommit | null,
+  parentRoster: Roster | null,
+  groupId?: string,
+  before?: Iterable<CommunityCommit>,
+  checkpoint?: { e: number; admitted?: Record<string, string> },
+): { commit: CommunityCommit; roster: Roster } | { error: string } {
   const commit = parseCommit(raw);
   if (!commit) return { error: "Malformed membership commit" };
   if (groupId && commit.g !== groupId) return { error: "Commit for another group" };
@@ -423,7 +443,6 @@ export function verifyCommunityCommit(
   if (!roster) return { error: "Unauthorized or inconsistent membership change" };
   if (commit.k === "leave" && before && !leaveStands(commit, before, checkpoint)) return { error: "This leave is not for the member's current admission" };
   if (rosterHash(roster) !== commit.m) return { error: "The roster hash does not match the change" };
-  if (!verify(fromBase64Url(commit.sig), utf8Encode(tuple(commit)), publicKeyFromZ32(commit.by))) return { error: "Membership commit signature is invalid" };
   return { commit, roster };
 }
 
@@ -443,8 +462,18 @@ export function verifyCommunityChain(raw: unknown, groupId?: string): VerifiedCh
  * phone, so a history near `COMMUNITY_LIMITS.chain` checked at once was an app that drew nothing for 5 s and more.
  */
 export async function verifyCommunityChainPaced(raw: unknown, groupId?: string): Promise<VerifiedChain | { error: string }> {
-  const check = checkChain(raw, groupId), pause = pacer(CHAIN_SLICE_MS);
-  for (;;) { const step = check.next(); if (step.done) return step.value; await pause(); }
+  // Each commit's signature goes to `verifyAsync` (a page's WebCrypto, ~0.1 ms against noble's ~2.5): the checks asked
+  // during a slice are answered before the next one, and any no refuses the chain. A commit that breaks another rule
+  // waits for the answers about the ones before it, so the chain is refused for what the sync check finds first.
+  let asked: Promise<boolean>[] = [];
+  const answered = async () => { const all = await Promise.all(asked); asked = []; return all.every(Boolean); };
+  const check = checkChain(raw, groupId, commit => { asked.push(verifyAsync(...commitSignature(commit))); }), pause = pacer(CHAIN_SLICE_MS);
+  for (;;) {
+    const step = check.next();
+    if (step.done) return await answered() ? step.value : { error: BAD_COMMIT_SIGNATURE };
+    const paused = pause();
+    if (paused) { await paused; if (!await answered()) return { error: BAD_COMMIT_SIGNATURE }; }
+  }
 }
 
 /** `verifyCommunityChainPaced` checks commits for this long at most before it lets the thread go. */
@@ -454,14 +483,16 @@ const SEAL_SLICE_MS = 5;
 
 type VerifiedChain = { chain: CommunityCommit[]; roster: Roster; entry: string; rosters: Roster[] };
 
-/** The chain's checks, one commit per step. */
-function* checkChain(raw: unknown, groupId?: string): Generator<void, VerifiedChain | { error: string }> {
+/** The chain's checks, one commit per step. `signature`: who checks each commit's signature instead (the caller's answer counts). */
+function* checkChain(raw: unknown, groupId?: string, signature?: (commit: CommunityCommit) => void): Generator<void, VerifiedChain | { error: string }> {
   if (!Array.isArray(raw) || raw.length === 0 || raw.length > COMMUNITY_LIMITS.chain) return { error: "Malformed membership chain" };
   const chain: CommunityCommit[] = [], rosters: Roster[] = [];
   let entry = "";
   for (const entryRaw of raw) {
-    const result = verifyCommunityCommit(entryRaw, chain[chain.length - 1] ?? null, rosters[rosters.length - 1] ?? null, groupId);
+    const parent = chain[chain.length - 1] ?? null, parentRoster = rosters[rosters.length - 1] ?? null;
+    const result = signature ? verifyCommunityCommitUnsigned(entryRaw, parent, parentRoster, groupId) : verifyCommunityCommit(entryRaw, parent, parentRoster, groupId);
     if ("error" in result) return result;
+    signature?.(result.commit);
     chain.push(result.commit); rosters.push(result.roster);
     if (result.commit.x !== undefined) entry = result.commit.x;
     yield;

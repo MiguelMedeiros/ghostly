@@ -32,6 +32,9 @@ const notANumber = (name: string, option: OptionSpec, value: string) => new CliE
  * (`--voice 2s`, that option's value), and a word with a dash an id slot took (`chat history --limt 5 alice`, a
  * mistyped option, refused as it is after the chat).
  */
+/** A word written as an option is (`--limt`, `-limit`, `--sho-secret=true`): lowercase letters, digits and dashes. */
+const OPTION_SHAPED = /^--?[a-z][a-z0-9-]*(=|$)/;
+
 const lonelyValues = new WeakMap<readonly string[], { index: number; word: string; refusal: CliError }[]>();
 
 /** The refusal of a word taken as a positional that was an option's value (`--voice 2s`) or an option, else undefined. */
@@ -89,7 +92,8 @@ export function parseArgs(argv: readonly string[], spec: Record<string, OptionSp
     if (/^-\d/.test(arg) && parsing?.number?.(positionals.length) && !isOption(arg)) { positionals.push(arg); continue; }
     if (arg.startsWith("-") && arg.length > 2 && idSlot(positionals.length) && !isOption(arg)) {
       // An id unless the line has a word too many: then a mistyped option (`--limt 5 alice`), not "Too many arguments".
-      lonely.push({ index: positionals.length, word: arg, refusal: unknownOption(arg.startsWith("--") ? arg.split("=")[0] : arg, all, parsing) });
+      // Only a word written as an option name is: an id with capitals or `_` (`-wtTaj…`) is still too many, not an option.
+      if (OPTION_SHAPED.test(arg)) lonely.push({ index: positionals.length, word: arg, refusal: unknownOption(arg.startsWith("--") ? arg.split("=")[0] : arg, all, parsing) });
       positionals.push(arg);
       continue;
     }
@@ -219,7 +223,7 @@ function distance(a: string, b: string): number {
 }
 
 /** The kind of value each key `settings set` takes has (api.ts `SETTABLE`). */
-export type SettingKind = "strings" | "string" | "boolean" | "ice";
+export type SettingKind = "strings" | "string" | "boolean" | "ice" | "number";
 const SETTINGS_SET = "ghostly settings set <key> <json-value> [--force]";
 
 /**
@@ -237,6 +241,7 @@ export function checkSettingKey(key: string, kinds: Record<string, SettingKind>)
 /** A value of another kind than its key takes (`online maybe`): a usage error too, before the profile opens. */
 export function checkSettingValue(key: string, kind: SettingKind, value: unknown, typed: string): void {
   if (kind === "boolean" && typeof value !== "boolean") throw new CliError("usage", `${key} takes true or false, not ${shownValue(typed)}: ${SETTINGS_SET}`);
+  if (kind === "number" && !(typeof value === "number" && Number.isSafeInteger(value) && value >= 0)) throw new CliError("usage", `${key} takes a whole number from 0 up, not ${shownValue(typed)}: ${SETTINGS_SET}`);
   // Not echoed: a TURN password may be in it. An example instead: a list of addresses was "a JSON list of ICE servers".
   if (kind === "strings" && !(Array.isArray(value) && value.every((v) => typeof v === "string"))) throw new CliError("usage", `${key} takes a JSON list of strings, like '["https://relay.example.org"]': ${SETTINGS_SET}`);
   if (kind === "ice" && !(Array.isArray(value) && value.every((v) => v && typeof v === "object"))) throw new CliError("usage", `${key} takes a JSON list of ICE servers, each an object, like '[{"urls":"stun:stun.example.org:3478"}]' (a TURN one also has "username" and "credential"): ${SETTINGS_SET}`);

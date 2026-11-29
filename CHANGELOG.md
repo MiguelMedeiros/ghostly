@@ -4,6 +4,89 @@
 
 <!-- Notes for the next release. A new entry goes in docs/changelog/unreleased/ (one file per change, see docs/changelog/unreleased/README.md), not here: tools/scripts/bump-version.mjs adds those files below at release and turns this heading into the version. Editing a line already here is fine. -->
 
+## 1.16.0
+
+Ghostly 1.16 brings 2-of-3 Bitcoin Taproot escrows (WISP 208) on test networks to chats, groups, the CLI and a new built-in PLS Escrow Studio app, checks community membership history about fourteen times faster when joining by link, reconnects open chats right away when you return to the app, and hardens companion sync.
+
+### Security
+
+**Everywhere**
+
+- Desktop, Android and Iroh for browsers move `curve25519-dalek` to 5.1.0 (RUSTSEC-2026-0620).
+
+### For users
+
+**Chat**
+
+- Show live 2-of-3 Taproot escrow cards (`kind: "escrow"`, WISP 208) in 1:1 chats and groups, with independent Taproot address verification and mismatch blocking, Signet/Mutinynet/Testnet4 QR funding, role-aware WISP 406 signing prompts, 1-of-2 co-sign output breakdowns, and WISP 501/503 SHA-256 dispute evidence verification.
+
+**Apps**
+
+- Apps has a new built-in **PLS Escrow Studio** (test networks only): build a 2-of-3 Taproot escrow contract, inspect and verify an escrow lockbox address someone sent you, browse signed arbitrator listings, and hash dispute evidence on your device without uploading files.
+
+### Fixed
+
+**Android**
+
+- At Android's two largest font sizes, a chat's header grows to hold its name and the line under it: a group's name was cut by the top of the screen, and its members line ran over the header's edge.
+- Sharing several texts to Ghostly at once from another app no longer loses them: they open the Share to… picker one per line, and a share of only texts no longer does nothing.
+
+**Apps**
+
+- An app update that Update refuses because its publisher revoked it, or a store removed it, no longer stays offered: before, Update failed the same way at every press until the next update check.
+
+**Chat**
+
+- Returning to Ghostly from another app reconnects an open chat right away and clears discovery or connection errors left behind while the app was in the background, without needing to open Connection options and press Reconnect.
+- On a phone, a chat's event lines ("<name> joined the chat", and a group's "<name> joined", "You renamed the group to …" and the like) break a name of one long word inside the line; they ran off both sides of the screen, cutting off the name and the line's start and time, and a 1:1 line's ⋮ was out of reach.
+
+**Calls**
+
+- Sharing your screen in a 1:1 call, the notice that says whether its sound goes along reads as one sentence: in a narrow window "· Sharing its sound" no longer stands beside the sentence as a column of its own, and the small call window no longer cuts each half with its own "…".
+
+**CLI**
+
+- A group, draft or payment id that starts with a dash, on a line with a word too many (`ghostly group show -wtTajMuVtb91WDQOVyEcg extra`), is refused as `Too many arguments: <usage>` again. Since 1.15.0 it was `Unknown option -wtTajMuVtb91WDQOVyEcg`, which called the id itself a mistyped option. A mistyped option before the chat (`chat history --limt 5 alice`) is still refused as that option. Same `usage` code and exit 2; only the `message` changes.
+- `ghostly chat history`, `group history` and `saved list` stay quick in a long chat when many replies on a page answer older messages: they no longer read the whole chat to show those replies' quotes, which held the daemon for about a third of a second at 100,000 messages.
+- A refused `ghostly companion on` changes nothing. A line that mixed `--revoke Laptop` with a `--device` the command refused (a malformed key, this profile's own key, one device too many) still revoked Laptop: `companion status` kept listing it, `companion sync Laptop` said it had been revoked, and the next save wrote it so. Likewise, a refused line that enrolled a revoked device again took it off the revoked list.
+
+**Groups**
+
+- On the web, in the extension and in the desktop app, joining a community by its link checks the signature of each change in its membership history with the browser's built-in Ed25519, as its messages already are: a join into a history of about 1,900 changes took about 5.6 s of the app's time and now takes about 0.4 s. What a check accepts, and the reason it gives when it refuses a history, are unchanged.
+- Companion sync for groups now keeps a read group read when an older message is edited, clears the group's `@` mention mark when an edit removes a mention (and does not raise `@` for mentions added only in an edit), blanks reply quotes referencing messages deleted on another device, updates the chat list's latest reaction line on synced reactions and removals, and syncs group message pins and unpins across companion devices.
+- On a phone, a group's members list shows a member's whole key under a long name, instead of cutting its end (or, in Arabic, its start).
+
+**Devices**
+
+- Leaving a group or deleting a chat on one device no longer causes another connected device that still holds it to un-drop its companion sync scope and push it back, including after restarting the app.
+- With Companion sync on and a companion device behind on long chats, the app no longer walks their older synced history again with every update it shows: a companion away from chats of 70,000 messages in all cost about 1.7 ms each time.
+
+**Web**
+
+- On a phone with the browser's text set large, forwarding works again: the select bar's Forward ran off the screen's edge, where nothing scrolls to it, and the Forward to… dialog squeezed its "Pick up to 5" to a letter a line and cut Send at its edge. Their buttons now go under the line when it has no room for them.
+
+**Identities**
+
+- With many chats, contacts' apps connecting no longer have the app go over every chat's identities again for each one: only that chat is drawn again.
+
+**Wallets**
+
+- With the app left open for a long time in busy chats, a payment's sound (paid, failed, or a contact's request) no longer plays again, or shows its notification again, when another payment changes later.
+
+### For developers
+
+**Wallets**
+
+- Add WISP 208 (`docs/wisps/208-pls-escrow.md`) and the `pls-escrow/1` and `pls-market/1` core verifiers and codecs in `@ghostly/core` (`packages/core/src/plsEscrow.ts`, `packages/core/src/statusCards.ts`): deterministic 2-of-3 Bitcoin Taproot script-tree derivation (`taproot-v0` matching `pls-agent` 0.1.0 byte-for-byte, plus optional `taproot-csv-v1` timelock recovery), `verifyEscrowAddress` mismatch protection, `hashFromJSON` canonical contract digests, BIP-340 role-binding and BIP-342 Tapscript witness verification, spend fee and address-reuse guardrails, monotonic escrow state reduction, BIP-340 signed marketplace listings (`pls-market/1`), `escrow` status cards, and Signet/Mutinynet/Testnet policy enforcement (`ESCROW_MAINNET_ENABLED = false`).
+
+**CLI**
+
+- Add the engine `EscrowOps` manager, `ghostly escrow` CLI (`propose`, `join`, `status`, `list`, `fund`, `release`, `refund`, `dispute`, `arbitrate`, `cancel`, and `market post|list|close`), Signet/Mutinynet/Testnet4 Esplora watcher with `outspend` settlement verification, WISP 406 human-in-the-loop owner approval gate (`escrowAutoApproveSats` and `escrowOwnerChat`), and structured `escrow.*` events on `ghostly listen --turns` for WISP 208 2-of-3 Taproot escrows.
+
+**Tests**
+
+- `npm run test:affected` builds the import graph of the repository once per run instead of once for every unit project it plans, and the draft tier's four runners plan in about 1 s instead of 3.8 s. The same plans come out. tools/scripts' own affected.test.ts takes 17 s instead of 82 s.
+
 ## 1.15.0
 
 Ghostly 1.15 adds end-to-end companion sync with an always-on CLI peer, moves Desktop and CLI message history to native SQLite with fast full-text search, opens long chats without reading their whole history into memory, cuts the web app's first load by over 300 KB, and adds live Pkarr relay push subscriptions and batch reads.

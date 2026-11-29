@@ -1,7 +1,7 @@
 {
   "name": "@ghostly/core",
   "private": true,
-  "version": "1.15.0",
+  "version": "1.16.0",
   "type": "module",
   "description": "Shared Ghost protocol: identity, crypto, Pkarr records, services, WebRTC signaling and DataChannel framing",
   "main": "./src/index.ts",
@@ -11,6 +11,7 @@
     ".": "./src/index.ts",
     "./miniApp": "./src/miniApp.ts",
     "./groupFiles": "./src/groupFiles.ts",
+    "./plsEscrow": "./src/plsEscrow.ts",
     "./statusCards": "./src/statusCards.ts",
     "./voice": "./src/voice.ts"
   },

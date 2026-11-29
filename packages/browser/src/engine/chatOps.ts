@@ -28,7 +28,7 @@ import { idbStoragePort, type MessageSearchCursor, type MessageSearchPage, type 
 import { settleAhead } from "./arrival";
 import { pinKey } from "./groups";
 import { AUTHOR_ORDER_ROOM } from "./groupAuthorOrder";
-import { Reactions, latestReaction, noteAfterChange, noteIfStanding } from "./reactions";
+import { Reactions, latestReaction, noteAfterChange, noteIfStanding, reactionNote } from "./reactions";
 import { mayPinIn, myPin, pinnedRow, type PinsHost } from "./pins";
 import { parsePayLink } from "./communityPay";
 import { NotSent, Outbox } from "./outbox";
@@ -420,6 +420,30 @@ export class ChatOps {
     // A 1:1 chat keeps it on its record, written with `reactionsOut` (`react`); a group keeps none, and is read.
     lastMine: chat => chat.startsWith("group:") ? undefined : this.node.links.get(chat)?.stored.reactionsLast,
   });
+
+  /** Updates `reactionNotes` (`lastReaction`) when a reaction or removal arrives over `companion-sync/1`. */
+  async noteSyncedReaction(chat: string, message: StoredMessage, by: string, emoji: string, at: number): Promise<void> {
+    const shown = this.reactionNotes.get(chat);
+    if (emoji) {
+      if (shown && shown.at > at && !(shown.message === message.id && shown.by === by)) {
+        this.reactionNotesWhole.delete(chat);
+        return;
+      }
+      const next = reactionNote(message, by, emoji, at);
+      if (shown && (shown.message !== next.message || shown.by !== next.by)) {
+        const before = [...(this.reactionNotesBefore.get(chat) ?? []), shown];
+        if (before.length > REACTION_NOTES_KEPT) this.reactionNotesWhole.delete(chat);
+        this.reactionNotesBefore.set(chat, before.slice(-REACTION_NOTES_KEPT));
+      }
+      this.reactionNotes.set(chat, next);
+      this.node.historyChanged(chat);
+    } else if (shown?.message === message.id && shown.by === by) {
+      const before = await this.reactionNoteNow(chat, shown);
+      if (before) this.reactionNotes.set(chat, before);
+      else this.reactionNotes.delete(chat);
+      this.node.historyChanged(chat);
+    }
+  }
 
 
   /**
@@ -918,7 +942,13 @@ export class ChatOps {
     if (chat) this.node.hold.wake(chat);
     for (const [id, live] of this.node.links) live.link?.setChatActive(next.has(id));
     // Opening a chat is someone wanting to talk: reconnect now, not after the wait between attempts.
-    if (chat) this.node.links.get(chat)?.link?.wake();
+    if (chat) {
+      const live = this.node.links.get(chat);
+      const reconnect = !!live && this.node.networkOn && !live.stored.group && !!live.stored.pairedPeerKey
+        && live.stored.deliveryMode !== "dht" && !this.node.deviceOps.blockedChat(live.stored)
+        && (live.presence.online || live.pairing?.status === "error");
+      live?.link?.wake(reconnect ? { reconnect: true } : undefined);
+    }
     // The chat on screen carries its connection story in the state; only chats entering or leaving screen change view.
     for (const id of before) if (!next.has(id) && this.node.links.has(id)) this.node.chatChanged(id);
     for (const id of next) if (!before.has(id) && this.node.links.has(id)) this.node.chatChanged(id);
@@ -1368,7 +1398,10 @@ export class ChatOps {
       const next = withEdit(current, { seq: edit.e, at: heardTime(edit.ts, now), heardAt: now, text: edit.m, preview: edit.pv, card: edit.sc });
       return { text: next.text, edit: next.edit, preview: next.preview, card: next.card };
     });
-    if (updated) await this.node.messagesChanged(linkId, [message.id]);
+    if (updated) {
+      if (edit.sc?.kind === "escrow") void this.node.escrowOps.onPeerCardObserved(linkId, edit.sc).catch(() => {});
+      await this.node.messagesChanged(linkId, [message.id]);
+    }
   }
 
 
@@ -2913,6 +2946,7 @@ export class ChatOps {
     // Reactions that came before it are shown now, and a member's edit.
     await this.reactions.stored(message);
     await this.node.groupEdits.stored(message);
+    await this.node.escrowOps.onStoredMessage(message).catch(() => {});
     return true;
   }
 
