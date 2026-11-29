@@ -121,7 +121,7 @@ export const ENGINE_PARAMS: Readonly<Record<string, string>> = {
   walletTestCoins: "WalletTestCoins",
   walletSetupRetry: "{ type }",
   walletSetupDismiss: "{ type }",
-  wake: "{ network? }?",
+  wake: "{ network?, returned? }?",
   peekProfile: "{ profile, dbName }",
   walletSetPrimaryMint: "{ url }",
   walletRemoveMint: "{ url, acceptLoss? }",
