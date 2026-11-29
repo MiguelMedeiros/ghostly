@@ -1,5 +1,5 @@
 import { sha256 } from "@noble/hashes/sha2.js";
-import { databaseName } from "./idb";
+import { databaseName, dropMessageSpace } from "./idb";
 import { digestText, FILE_BYTES_STEP } from "./fileBytesCommon";
 
 /**
@@ -181,7 +181,10 @@ export async function removeFileBytes(prefix = ""): Promise<void> {
 /** A deleted profile's files, wherever they are. */
 export async function dropFileSpace(space: string): Promise<void> {
   if (!SPACE.test(space)) throw new Error("Invalid profile space");
-  await Promise.all([...makers.keys()].map(async (kind) => (await fileBytesOf(kind))?.dropSpace?.(space)));
+  await Promise.all([
+    dropMessageSpace(space).catch(() => {}),
+    ...[...makers.keys()].map(async (kind) => (await fileBytesOf(kind))?.dropSpace?.(space)),
+  ]);
 }
 
 /** Tests: forget what was made and which backend comes first. */

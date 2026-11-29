@@ -52,6 +52,7 @@ mod lnd;
 mod local_access;
 mod local_fetch;
 mod local_names;
+mod message_store;
 mod microphone;
 // Android and iOS: the Desktop-only modules' commands, refusing (`commands!` is one list for every platform).
 #[cfg(mobile)]
@@ -226,6 +227,12 @@ macro_rules! commands {
             linked_files::linked_files_pick,
             linked_files::linked_files_pick_cancel,
             linked_files::linked_files_read,
+            message_store::message_store_close,
+            message_store::message_store_delete,
+            message_store::message_store_drop,
+            message_store::message_store_open,
+            message_store::message_store_query,
+            message_store::message_store_write,
             native_call::native_call_accept,
             native_call::native_call_answer,
             native_call::native_call_camera,
@@ -424,6 +431,11 @@ pub fn run() {
             files.remove_staged_saves();
             files.remove_unfinished_saves();
             app.manage(files);
+            let messages = message_store::MessageStoreManager::new(
+                app.path().app_data_dir()?.join("messages"),
+            );
+            messages.keep_private();
+            app.manage(messages);
             // A video's Full screen button works in the Ghostly window (WKWebView has it off, WebView2 fills only
             // the webview).
             if let Some(main) = app.get_webview_window("main") {
@@ -534,6 +546,10 @@ fn page_started<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     // Its apps' file dialogs, still on screen: they keep nothing (`LinkedFiles::page_started`).
     if let Some(links) = app.try_state::<linked_files::LinkedFiles>() {
         links.page_started();
+    }
+    // Any SQLite message store opened by the previous page is locked and checkpointed before the new page runs.
+    if let Some(messages) = app.try_state::<message_store::MessageStoreManager>() {
+        messages.close_all();
     }
     // The cookie jars of its Pubky approvals, which it can no longer close (`pubky_session::page_started`).
     pubky_session::page_started();
@@ -815,6 +831,7 @@ mod tests {
             .manage(translate_models::ModelsState::default())
             .manage(oidc::OidcState::default())
             .manage(local_access::LocalAccess::default())
+            .manage(message_store::MessageStoreManager::default())
             .invoke_handler(only_main(commands!()))
             .build(tauri::generate_context!(test = true))
             .expect("app")
@@ -881,6 +898,8 @@ mod tests {
         arguments["tag"] = serde_json::json!("x");
         arguments["pair"] = serde_json::json!("pt-en");
         arguments["texts"] = serde_json::json!([]);
+        arguments["linkId"] = serde_json::json!("c");
+        arguments["query"] = serde_json::json!({"op": "getAllChatSummaries"});
         arguments
     }
 
@@ -1250,6 +1269,93 @@ mod tests {
         )
         .unwrap();
         assert_eq!(key.as_str().unwrap().len(), 43);
+    }
+
+    #[test]
+    fn only_the_main_window_reaches_the_message_store_and_app_windows_are_refused() {
+        let app = app();
+        let request = serde_json::from_value(serde_json::json!({
+            "app": "ana/chess", "title": "Chess", "entry": "<p>chess</p>",
+        }))
+        .unwrap();
+        let app_label = app_sandbox::open(app.handle(), request).unwrap();
+        let app_win = app.get_webview_window(&app_label).unwrap();
+        let runner = format!("{}://localhost/", app_sandbox::SCHEME);
+        let (svc_win, svc_url) = viewer(&app, "svc-msg");
+
+        for (cmd, body) in [
+            (
+                "message_store_open",
+                serde_json::json!({"space": "ghostly"}),
+            ),
+            (
+                "message_store_write",
+                serde_json::json!({"space": "ghostly", "messages": []}),
+            ),
+            (
+                "message_store_query",
+                serde_json::json!({"space": "ghostly", "query": {"op": "getAllChatSummaries"}}),
+            ),
+            (
+                "message_store_delete",
+                serde_json::json!({"space": "ghostly", "linkId": "c1"}),
+            ),
+            (
+                "message_store_close",
+                serde_json::json!({"space": "ghostly"}),
+            ),
+            (
+                "message_store_drop",
+                serde_json::json!({"space": "ghostly"}),
+            ),
+        ] {
+            let err_app = invoke(&app_win, &runner, cmd, body.clone())
+                .unwrap_err()
+                .to_string();
+            assert!(err_app.contains("not allowed"), "app {cmd}: {err_app}");
+            let err_svc = invoke(&svc_win, &svc_url, cmd, body)
+                .unwrap_err()
+                .to_string();
+            assert!(err_svc.contains("not allowed"), "svc {cmd}: {err_svc}");
+        }
+
+        let main = WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        let space = format!("ipc_test_{}", std::process::id());
+        let opened = invoke(
+            &main,
+            "tauri://localhost",
+            "message_store_open",
+            serde_json::json!({"space": space}),
+        )
+        .unwrap();
+        assert_eq!(opened["migratedFromLegacy"], false);
+        invoke(
+            &main,
+            "tauri://localhost",
+            "message_store_write",
+            serde_json::json!({
+                "space": space,
+                "messages": [{"linkId": "c1", "id": "m1", "timestamp": 1, "sender": "me", "text": "hello sqlite", "via": "datalink"}]
+            }),
+        )
+        .unwrap();
+        let rows = invoke(
+            &main,
+            "tauri://localhost",
+            "message_store_query",
+            serde_json::json!({"space": space, "query": {"op": "getMessages", "linkId": "c1"}}),
+        )
+        .unwrap();
+        assert_eq!(rows[0]["text"], "hello sqlite");
+        invoke(
+            &main,
+            "tauri://localhost",
+            "message_store_drop",
+            serde_json::json!({"space": space}),
+        )
+        .unwrap();
     }
 
     /// A contact's app window opened by the page before this one (another profile, or the same one before a reload)

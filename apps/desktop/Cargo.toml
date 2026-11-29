@@ -44,6 +44,12 @@ png = "0.18"
 tauri-plugin-dialog = "2"
 sha2 = "0.11"
 fs4 = { version = "1.1", features = ["sync"] }
+# Each profile's SQLite + trigram FTS5 message store (src/message_store.rs): bundled SQLite with FTS5, and the
+# crypto/Unicode crates already in the lockfile for row sealing (`ring`) and NFKD search folding (`icu_*`).
+rusqlite = { version = "0.43", default-features = false, features = ["bundled", "cache"] }
+ring = "0.17"
+icu_normalizer = "2"
+icu_properties = "2"
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }

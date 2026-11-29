@@ -9,6 +9,8 @@ import { unsealSeed } from "@ghostly/browser/engine/paymentAdapters/persistence"
 import { homeOf } from "@ghostly/browser/devices/walletHomes";
 import { createDatabase, databaseExists, putRows, restoreDatabase, snapshotDatabase, type DatabaseSnapshot, type StoreShape } from "@ghostly/browser/backup/database";
 import { DB_VERSION, databaseName, wrap, type StoredFile } from "@ghostly/browser/shared/idb";
+import { readExternalMessages } from "@ghostly/browser/platform/desktopSqliteStorage";
+import type { StoredMessage } from "@ghostly/browser/shared/types";
 import { RESTORED_WALLET_STORES, restoredWalletRow } from "@ghostly/browser/shared/restoredRows";
 import { FILE_BYTES_STEP, SMALL_FILE_BYTES, checkFileId, fileBytes, fileBytesOf, type FileBytes, type FileBytesKind } from "@ghostly/browser/shared/fileBytes";
 import { restoreArkDatabase, snapshotArkDatabase, type ArkDatabaseSnapshot } from "@ghostly/browser/engine/paymentAdapters/backup";
@@ -316,6 +318,22 @@ export async function writeProfileBackup(sink: BackupSink, { passphrase, id, loc
   // The pieces of large files are not read here: every file's bytes are read through file storage, a step at a time.
   const peer = await snapshotDatabase(space, ["fileChunks"]);
   const storeOf = (name: string) => peer?.stores.find((store) => store.name === name);
+  const externalMessages = peer ? await readExternalMessages(space) : null;
+  if (peer && externalMessages?.length) {
+    const messagesStore = storeOf("messages");
+    if (messagesStore) {
+      const byKey = new Map<string, StoredMessage>();
+      for (const value of messagesStore.values as StoredMessage[]) {
+        if (value?.linkId && value?.id) byKey.set(`${value.linkId.length}:${value.linkId}:${value.id}`, value);
+      }
+      for (const msg of externalMessages) {
+        byKey.set(`${msg.linkId.length}:${msg.linkId}:${msg.id}`, msg);
+      }
+      const merged = [...byKey.values()];
+      messagesStore.values = merged;
+      messagesStore.keys = merged.map((m) => [m.linkId, m.id]);
+    }
+  }
   // A chat's ratchet (WISP 4xx) is this device's alone: never in a backup, never moved by a handoff. A restored chat, or
   // the device that takes the profile, starts a new session with its contact on its first item.
   const linksStore = storeOf("links");
