@@ -36,7 +36,7 @@
     "pairButton": "Associer un compagnon",
     "pairSubmit": "Enregistrer le compagnon",
     "peerStats": "{{pending}} en attente · {{scopes}} portées",
-    "rePairNotice": "Secret renouvelé. Partagez le nouveau code avec\u00a0: {{devices}}",
+    "rePairNotice": "Secret renouvelé. Partagez le nouveau code avec : {{devices}}",
     "revokeButton": "Révoquer",
     "revokeConfirm": "Confirmer la révocation",
     "secretLabel": "Secret partagé (pour une clé seule)",
