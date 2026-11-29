@@ -573,8 +573,9 @@ export class WalletOps {
   async startWallets(): Promise<void> {
     // Which wallets are at home on another device (WISP 06 § Wallets that stay home): none of them opens here.
     await this.loadWalletHomes();
-    // Every single-writer wallet asks before it opens its SDK, its retries included (WISP 06 § Wallets).
-    setSingleWriterGate(() => this.node.singleWriterTurn());
+    // Every single-writer wallet asks before it opens its SDK, its retries included (WISP 06 § Wallets). Not before the
+    // home marks were read (`homesUnknown`): until then any of them may be at home on another device.
+    setSingleWriterGate(() => (this.homesUnknown ? Promise.resolve(false) : this.node.singleWriterTurn()));
     // Wallets stored the way they were before each had its own network take their network's key first. Nothing
     // is deleted: see walletNetworks.ts. The report names keys only.
     const migrated = await migrateWalletNetworks();
@@ -607,15 +608,26 @@ export class WalletOps {
   /** The wallets that exist, opened, and what was in flight looked at again: the second half. */
   openStartedWallets(fresh: boolean): void {
     void this.node.pollPaymentStatus().catch(()=>{});
-    for (const network of WALLET_NETWORKS) {
-      // The Bitcoin source the person set up, and the token wallet: not single-writer wallets.
-      void this.bitcoins[network].ensureReady();
-      if (this.node.options.automaticWallets !== false) void this.usdtWallets[network].ensureReady();
-    }
+    this.openSourceWallets();
     // A wallet with one writer in the world opens only after a good turn read under 60 seconds old (WISP 06 § Wallets).
     void this.node.openSingleWriters();
     // A new profile (nothing stored, no wallet, no chat) gets its default Mainnet wallets, in the background.
     void this.startWalletSetup(fresh && !this.walletView.wallets?.length && this.node.links.size === 0).catch(() => {});
+  }
+
+
+  /** Wallets whose start waits for the home marks (`homesUnknown`): opened by the first good read. */
+  sourcesWaiting = false;
+
+
+  /** The Bitcoin source the person set up, and the token wallet: not single-writer wallets, but they have homes too. */
+  openSourceWallets(): void {
+    if (this.homesUnknown) { this.sourcesWaiting = true; return; }
+    this.sourcesWaiting = false;
+    for (const network of WALLET_NETWORKS) {
+      void this.bitcoins[network].ensureReady();
+      if (this.node.options.automaticWallets !== false) void this.usdtWallets[network].ensureReady();
+    }
   }
 
 
@@ -684,26 +696,73 @@ export class WalletOps {
   /**
    * Reads the home marks and says which wallets are away from this device. A profile with no device set has no other
    * device: its marks are ignored, and every wallet is here.
+   *
+   * A read that fails (a storage error) never counts as "no marks", which would open here a wallet at home on another
+   * device. The marks and the away wallets of the last good read stay as they were. Before any good read (at start, or
+   * at the end of limited mode) there is nothing to keep, so it fails closed: `homesUnknown`, and no single-writer
+   * wallet opens (the gate says no, `openSingleWriters` waits) nor the Bitcoin source or the token wallet, none
+   * of them shown as away either. Either way it is read again, after 1 s, then twice as long each time up to a minute;
+   * the first good read opens what waited, the wallets away from this device staying closed.
    */
-  async loadWalletHomes(): Promise<void> {
-    this.walletHomes = await readWalletHomes().catch(() => ({}));
+  async loadWalletHomes(): Promise<boolean> {
+    let homes: Record<string, WalletHome>;
     const away = new Map<string, { device: string; key: string; expiresAt?: number }>();
-    if (!this.node.options.singleDevice) {
-      const record = await readDeviceRecord(databaseName()).catch(() => null);
-      const own = record?.ownSlot !== undefined ? record.deviceSet[record.ownSlot]?.key : undefined;
-      // A mark that names a device the set no longer lists (a removal that stopped before it cleared the marks): taken off.
-      const listed = new Set(record?.deviceSet.flatMap((slot) => (slot ? [slot.key] : [])) ?? []);
-      if (record?.state === "active" && own && Object.values(this.walletHomes).some((home) => !listed.has(home.key))) {
-        if (await clearWalletHomes((key) => !listed.has(key)).catch(() => false)) this.walletHomes = await readWalletHomes().catch(() => ({}));
+    try {
+      homes = await readWalletHomes();
+      if (!this.node.options.singleDevice) {
+        const record = await readDeviceRecord(databaseName());
+        const own = record?.ownSlot !== undefined ? record.deviceSet[record.ownSlot]?.key : undefined;
+        // A mark that names a device the set no longer lists (a removal that stopped before it cleared the marks): taken off.
+        const listed = new Set(record?.deviceSet.flatMap((slot) => (slot ? [slot.key] : [])) ?? []);
+        if (record?.state === "active" && own && Object.values(homes).some((home) => !listed.has(home.key))) {
+          if (await clearWalletHomes((key) => !listed.has(key)).catch(() => false)) homes = await readWalletHomes();
+        }
+        if (record && own) for (const [id, home] of Object.entries(homes)) {
+          if (home.key === own) continue;
+          const device = record.deviceSet.find((slot) => slot?.key === home.key)?.name ?? "";
+          away.set(id, { device, key: home.key, ...(home.expiresAt !== undefined ? { expiresAt: home.expiresAt } : {}) });
+        }
       }
-      if (record && own) for (const [id, home] of Object.entries(this.walletHomes)) {
-        if (home.key === own) continue;
-        const device = record.deviceSet.find((slot) => slot?.key === home.key)?.name ?? "";
-        away.set(id, { device, key: home.key, ...(home.expiresAt !== undefined ? { expiresAt: home.expiresAt } : {}) });
-      }
+    } catch {
+      if (!this.homesRead) this.homesUnknown = true;
+      this.readHomesAgain();
+      return false;
     }
+    this.walletHomes = homes;
     this.awayWallets = away;
     setAwayWallets(new Map([...away].map(([id, home]) => [id, home.device])));
+    this.homesRead = true;
+    this.homesUnknown = false;
+    this.homesTries = 0;
+    clearTimeout(this.homesTimer);
+    this.homesTimer = undefined;
+    if (this.walletsStarted && !this.node.limitedMode && !this.node.shuttingDown) {
+      if (this.sourcesWaiting) this.openSourceWallets();
+      if (this.node.singleWritersWaiting) void this.node.openSingleWriters();
+    }
+    return true;
+  }
+
+
+  /** A good read of the home marks was made (`loadWalletHomes`): a failed one keeps what it said. */
+  homesRead = false;
+
+  /** No good read of the home marks yet, and one failed: the wallets that may be away wait (`loadWalletHomes`). */
+  homesUnknown = false;
+
+  homesTries = 0;
+  homesTimer: ReturnType<typeof setTimeout> | undefined;
+
+
+  /** The home marks read again after a failed read, sooner the first times (1 s, 2 s, 4 s... a minute at most). */
+  readHomesAgain(): void {
+    if (this.homesTimer || this.node.shuttingDown) return;
+    const wait = Math.min(60_000, 1_000 * 2 ** this.homesTries++);
+    this.homesTimer = setTimeout(() => {
+      this.homesTimer = undefined;
+      if (this.node.shuttingDown) return;
+      void this.loadWalletHomes().then((read) => { if (read && this.walletsStarted) return this.node.refreshWallet(); }).catch(() => {});
+    }, wait);
   }
 
 
@@ -1597,6 +1656,7 @@ export class WalletOps {
     clearTimeout(this.awaitingTimer);
     clearTimeout(this.walletChangeTimer);
     clearInterval(this.staleReviewTimer);
+    clearTimeout(this.homesTimer);
     this.stopWatchingAdapters?.();
   }
 

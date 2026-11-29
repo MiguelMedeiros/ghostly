@@ -1247,7 +1247,7 @@ export class DeviceLinks implements DeviceLinkEngine {
       case "deviceTakeover": {
         const p = (params ?? {}) as { password?: unknown; name?: unknown; lost?: unknown };
         if ((await this.record())?.state === "moving") {
-          const outcome = await this.turnExclusive(async () => startOwnSet(await this.ownSetPorts(), { password: typeof p.password === "string" ? p.password : "", name: typeof p.name === "string" ? p.name : "" }));
+          const outcome = await startOwnSet(await this.ownSetPorts(), { password: typeof p.password === "string" ? p.password : "", name: typeof p.name === "string" ? p.name : "" });
           await this.afterOwnSet(outcome);
           return { kind: outcome };
         }
@@ -1302,6 +1302,8 @@ export class DeviceLinks implements DeviceLinkEngine {
       proves: (verifier, password) => provesHandoffPassword(verifier, password),
       signer: (bytes) => identity.key.sign(bytes),
       network: this.options.offline ? null : this.turnNetwork(),
+      // Its put and its count run alone among the turn's changes; its settle wait does not hold a `set-update` back.
+      exclusive: (work) => this.turnExclusive(work),
     };
   }
 
@@ -1315,7 +1317,7 @@ export class DeviceLinks implements DeviceLinkEngine {
 
   /** A device set of its own that was settling when the app stopped: it settles now. */
   private settleOwnSet(): void {
-    void this.turnExclusive(async () => resumeOwnSet(await this.ownSetPorts())).then((outcome) => this.afterOwnSet(outcome)).catch(() => {});
+    void this.ownSetPorts().then(resumeOwnSet).then((outcome) => this.afterOwnSet(outcome)).catch(() => {});
   }
 
   /** Says goodbye on every link and stops. */
