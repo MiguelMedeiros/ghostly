@@ -335,7 +335,7 @@ describe("links", () => {
     expect(networkChanged).toHaveBeenCalledTimes(1);
   });
 
-  it("returning from background clears stale discovery errors and auto-reconnects only the open pinned chat", async () => {
+  it("returning from background clears stale discovery errors, keeps directPath evidence, and auto-reconnects only the open pinned chat", async () => {
     const networkChanged = vi.fn();
     const { node } = engine({ transport: { ...fixture, networkChanged } });
     const openLink = stubLink({ isDataLinkOpen: false });
@@ -346,6 +346,9 @@ describe("links", () => {
     node["links"].get(openChat.id)!.discoveryError = "Could not read discovery: TypeError: Load failed";
     node["links"].get(idleChat.id)!.dataLink = "idle";
     node["links"].get(idleChat.id)!.discoveryError = "Could not publish discovery: TypeError: Load failed";
+    node.directPath.note("a", "no-public");
+    node.directPath.note("b", "no-public");
+    expect(node.directPath.blocked).toBe(true);
 
     node.setActiveLink({ linkId: openChat.id });
     openLink.wake.mockClear();
@@ -358,12 +361,18 @@ describe("links", () => {
     openLink.wake.mockClear();
     idleLink.wake.mockClear();
 
-    node.wake({ network: true });
+    // Foreground return resets relays and reconnects the open chat, while keeping directPath blocked evidence intact.
+    node.wake({ returned: true });
     expect(networkChanged).toHaveBeenCalledTimes(1);
+    expect(node.directPath.blocked).toBe(true);
     expect(node.getState().links.find((l) => l.id === openChat.id)?.discoveryError).toBeUndefined();
     expect(node.getState().links.find((l) => l.id === idleChat.id)?.discoveryError).toBeUndefined();
-    expect(openLink.wake).toHaveBeenCalledWith({ network: true, reconnect: true });
-    expect(idleLink.wake).toHaveBeenCalledWith({ network: true });
+    expect(openLink.wake).toHaveBeenCalledWith({ returned: true, reconnect: true });
+    expect(idleLink.wake).toHaveBeenCalledWith({ returned: true });
+
+    // Only a real network change clears directPath blocked evidence.
+    node.wake({ network: true });
+    expect(node.directPath.blocked).toBe(false);
   });
 
   it("renames with a trimmed, bounded label, and an empty one clears it", async () => {

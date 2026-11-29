@@ -16,14 +16,14 @@ export function useWakeOnReturn(): void {
   useEffect(() => {
     let last = 0;
     let wasHidden = document.visibilityState === "hidden";
-    const wakeNetwork = () => {
+    const wakeReturned = () => {
       wasHidden = false;
       last = Date.now();
-      void engine.call("wake", { network: true }).catch(() => {});
+      void engine.call("wake", { returned: true }).catch(() => {});
     };
     const wake = () => {
       if (document.visibilityState !== "visible") return;
-      if (wasHidden) { wakeNetwork(); return; }
+      if (wasHidden) { wakeReturned(); return; }
       if (Date.now() - last < 5_000) return;
       last = Date.now();
       void engine.call("wake").catch(() => {});
@@ -35,7 +35,7 @@ export function useWakeOnReturn(): void {
     const pageHide = () => { wasHidden = true; };
     const pageShow = (e: PageTransitionEvent) => {
       if (document.visibilityState !== "visible") return;
-      if (wasHidden || (e.persisted && Date.now() - last >= 1_000)) { wakeNetwork(); return; }
+      if (wasHidden || (e.persisted && Date.now() - last >= 1_000)) { wakeReturned(); return; }
       wake();
     };
     // Back online (another network, a VPN up or down): discovery forgets the relays that failed on the old one.
@@ -43,7 +43,7 @@ export function useWakeOnReturn(): void {
     let ticked = Date.now();
     const tick = setInterval(() => {
       const now = Date.now();
-      if (now - ticked > WAKE_TICK_MS + SLEPT_LATE_MS && document.visibilityState === "visible" && now - last >= 5_000) wakeNetwork();
+      if (now - ticked > WAKE_TICK_MS + SLEPT_LATE_MS && document.visibilityState === "visible" && now - last >= 5_000) wakeReturned();
       ticked = now;
     }, WAKE_TICK_MS);
     document.addEventListener("visibilitychange", visibility);

@@ -5313,11 +5313,11 @@ export class GhostLink {
 
   /**
    * Someone is here again (the chat was opened, the window came back): look now, and try at once rather
-   * than after the wait between failed attempts. `network`: the device's network just came back.
-   * `reconnect`: this chat is open on screen and dials now, whatever its key or cached presence.
+   * than after the wait between failed attempts. `network` / `returned`: the device's network came back or the app
+   * returned from the background. `reconnect`: this chat is open on screen and dials now, whatever its key or cached presence.
    */
-  wake(params: { network?: boolean; reconnect?: boolean } = {}): void {
-    if (params.network) { this.dht?.networkBack(); this.session.networkBack(); this.networkBack(); }
+  wake(params: { network?: boolean; returned?: boolean; reconnect?: boolean } = {}): void {
+    if (params.network || params.returned) { this.dht?.networkBack(); this.session.networkBack(); this.networkBack(); }
     else if (params.reconnect) this.clearTransientPairingError();
     this.autoConnectFailures = 0;
     this.lastAutoConnectAt = 0;

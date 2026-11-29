@@ -61,7 +61,7 @@ describe("Switching to another app and back", () => {
     act(() => { window.dispatchEvent(new Event("focus")); });
     expect(wakes(call)).toHaveLength(1);
 
-    // Switching to another app for 2 s and coming back bypasses the focus debounce and resets relay state once.
+    // Switching to another app for 2 s and coming back bypasses the focus debounce and marks a foreground return once.
     setVisibility("hidden");
     act(() => { document.dispatchEvent(new Event("visibilitychange")); });
     vi.setSystemTime(Date.now() + 2_000);
@@ -71,13 +71,14 @@ describe("Switching to another app and back", () => {
       window.dispatchEvent(new PageTransitionEvent("pageshow"));
       window.dispatchEvent(new Event("focus"));
     });
-    expect(wakes(call)).toEqual([["wake"], ["wake", { network: true }]]);
+    expect(wakes(call)).toEqual([["wake"], ["wake", { returned: true }]]);
 
-    // Back from the browser's page cache (pagehide -> pageshow) resets relay state once too.
+    // Back from the browser's page cache (pagehide -> pageshow) marks a foreground return once, while online marks a network change.
     act(() => { window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })); });
     vi.setSystemTime(Date.now() + 1_500);
     act(() => { window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })); });
-    expect(wakes(call)).toEqual([["wake"], ["wake", { network: true }], ["wake", { network: true }]]);
+    act(() => { window.dispatchEvent(new Event("online")); });
+    expect(wakes(call)).toEqual([["wake"], ["wake", { returned: true }], ["wake", { returned: true }], ["wake", { network: true }]]);
   });
 
   it("clears a background Load failed warning in the chat header and reconnects on return with zero clicks", async () => {
@@ -117,9 +118,9 @@ describe("Switching to another app and back", () => {
     });
     expect(screen.getByTestId("connection-options").dataset.state).toBe("failure");
 
-    // When wake({ network: true }) arrives, the engine clears the background error and dials the open chat live.
+    // When wake({ returned: true }) arrives, the engine clears the background error and dials the open chat live.
     view.engine.on("wake", (params) => {
-      if ((params as { network?: boolean } | undefined)?.network) {
+      if ((params as { returned?: boolean } | undefined)?.returned) {
         view.engine.update({ links: [linkView({ ...base, dataLink: "connecting", pairing: { status: "connecting", peerKey: "peer" } as Pairing })] });
         queueMicrotask(() => {
           view.engine.update({ links: [linkView({ ...base, dataLink: "open", pairing: { status: "ready", transport: "webrtc/1", peerKey: "peer" } as Pairing })] });
@@ -135,7 +136,7 @@ describe("Switching to another app and back", () => {
       await Promise.resolve();
     });
 
-    expect(view.engine.callsTo("wake")).toContainEqual({ network: true });
+    expect(view.engine.callsTo("wake")).toContainEqual({ returned: true });
     expect(view.engine.callsTo("connect")).toEqual([]);
     expect(screen.getByTestId("connection-options").dataset.state).toBe("connected");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();

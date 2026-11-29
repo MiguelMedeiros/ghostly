@@ -437,11 +437,14 @@ export class GhostlyNode implements EngineImplementation {
 
 
   /**
-   * The window or tab is back in front: every chat looks now, and dropped ones reconnect at once. Back online
-   * (`network`): relays left alone for failing on the old network are asked again at once.
+   * The window or tab is back in front: every chat looks now, and dropped ones reconnect at once (`returned`: back from
+   * hidden or sleep). Back online (`network`): what this run learnt about direct paths and group edges on the old
+   * network is forgotten too.
    */
-  wake(params: { network?: boolean } = {}): void {
-    if (params.network) { this.transport.networkChanged?.(); this.directPath.reset(); }
+  wake(params: { network?: boolean; returned?: boolean } = {}): void {
+    const resetRelays = Boolean(params.network || params.returned);
+    if (resetRelays) this.transport.networkChanged?.();
+    if (params.network) this.directPath.reset();
     // An edge held native on the old network may try WebRTC again on its member's next return.
     if (params.network) { for (const off of this.transportOps.edgeRtcOff.values()) off.held = false; this.transportOps.edgeRtcRetried.clear(); }
     // A group link whose native listener failed to start on the old network tries again at the next tick, its wait anew.
@@ -450,20 +453,24 @@ export class GhostlyNode implements EngineImplementation {
       if (id.startsWith("group:") && this.networkOn) this.transportOps.groupOnScreen(id.slice("group:".length));
     }
     for (const [linkId, live] of this.links) {
-      if (params.network && live.discoveryError && !live.link?.isDataLinkOpen) { live.discoveryError = undefined; this.chatChanged(linkId); }
-      const reconnect = Boolean(params.network) && this.networkOn && this.onScreen.has(linkId) && !live.stored.group
+      if (resetRelays && live.discoveryError && !live.link?.isDataLinkOpen) { live.discoveryError = undefined; this.chatChanged(linkId); }
+      const reconnect = resetRelays && this.networkOn && this.onScreen.has(linkId) && !live.stored.group
         && !!live.stored.pairedPeerKey && live.stored.deliveryMode !== "dht" && !this.deviceOps.blockedChat(live.stored);
       if (reconnect) {
         this.resumeTurns.now(linkId);
         void this.ensureNativeEndpoints(linkId);
       }
-      const wakeParams = params.network !== undefined || reconnect
-        ? { ...(params.network !== undefined && { network: params.network }), ...(reconnect && { reconnect: true }) }
+      const wakeParams = params.network !== undefined || params.returned !== undefined || reconnect
+        ? {
+            ...(params.network !== undefined && { network: params.network }),
+            ...(params.returned !== undefined && { returned: params.returned }),
+            ...(reconnect && { reconnect: true }),
+          }
         : undefined;
       live.link?.wake(wakeParams);
     }
     this.hold.wake();
-    if (this.options.enableAppCompanion !== false) this.deviceOps.companion.wake(Boolean(params.network));
+    if (this.options.enableAppCompanion !== false) this.deviceOps.companion.wake(resetRelays);
     // An Ark, Bark or Spark wallet whose server stopped answering reads (or connects) now, not at the end of its wait;
     // a Fedimint federation waiting to be opened (joined) again is tried now.
     for (const network of WALLET_NETWORKS) for (const wallets of [this.arkWallets, this.barkWallets, this.sparkWallets, this.fedimintWallets]) wallets[network].wake();

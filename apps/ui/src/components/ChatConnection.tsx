@@ -134,7 +134,7 @@ export function ChatConnection({ peerKey, contact: shownName, paired = true, myK
   const holding = !ready && !peerLost && link?.textDelivery === "hold";
   // A failed Reconnect (the contact's app was down) is over once the chat is live again by itself, or dials anew.
   // One that failed while live (a transport choice) stays: it is about that choice.
-  const recovering = ready || (!ready && link?.dataLink !== undefined && link.dataLink !== "idle");
+  const recovering = ready || (link?.dataLink !== undefined && link.dataLink !== "idle");
   const [wasRecovering, setWasRecovering] = useState(recovering);
   if (recovering !== wasRecovering) { setWasRecovering(recovering); if (recovering) setError(""); }
   const connectionFailure = error || (online && !peerLost ? pair?.transitionError || (pair?.status === "error" ? pair.error : "") || ((dht || textDht) ? link?.dhtDelivery?.error : "") : "");
