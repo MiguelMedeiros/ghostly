@@ -624,7 +624,18 @@ describe("CompanionManager unit, storage permissions, and Mainnet safety boundar
     expect(readFileSync(companionPath, "utf8")).not.toContain("STILL_PRESENT_TEXT");
     const afterRestart = await restarted.sync({ scopes: ["chat:alicechat1234567"] });
     expect((afterRestart.records as Record<string, { itemId: string }[]>)["chat:alicechat1234567"].map((r) => r.itemId)).toEqual(["m_store_edit"]);
+
+    // Verify close() on a live manager reconciles and flushes messages stored right before shutdown (with no EventHub event yet).
+    messages.alicechat1234567.push({
+      linkId: "alicechat1234567",
+      id: "m_right_before_stop",
+      text: "STORED_JUST_BEFORE_STOP",
+      sender: "peer",
+      timestamp: 3_000,
+      via: "datalink",
+    });
     await restarted.close();
+    expect(readFileSync(companionPath, "utf8")).toContain("STORED_JUST_BEFORE_STOP");
   });
 
   it("scans only scope keys on EngineState updates without building snapshots across 20,000 buffered items", async () => {
@@ -835,12 +846,13 @@ describe("ghostly companion CLI and two-daemon E2E sync over loopback", { timeou
 
     // Now start the Laptop daemon and run `ghostly companion sync` to converge all offline deltas!
     const laptopDaemon = await startDaemon(laptopHome);
-    // Wake Pi's link if it backed off while Laptop was offline, then run sync from Laptop.
-    void as(companionHome, ["companion", "sync", "--timeout", "15"]);
+    // Wake Pi's link if it backed off while Laptop was offline, then run sync from Laptop and await both calls cleanly.
+    const piWakeSync = as(companionHome, ["companion", "sync", "--timeout", "20"]);
     await listener.waitFor((e) => e.type === "companion.connected" && e.peerDeviceId === laptopDeviceId, 30_000);
 
-    const synced = ok(
-      await as(laptopHome, [
+    const [piWakeRes, laptopSyncRes] = await Promise.all([
+      piWakeSync,
+      as(laptopHome, [
         "companion",
         "sync",
         "--scope",
@@ -854,7 +866,9 @@ describe("ghostly companion CLI and two-daemon E2E sync over loopback", { timeou
         "--timeout",
         "20",
       ]),
-    );
+    ]);
+    ok(piWakeRes);
+    const synced = ok(laptopSyncRes);
     expect(synced.syncedDevices).toBe(1);
     const syncedPeer = (synced.devices as { deviceId: string; connected: boolean; synced: boolean; pendingDeltas: number }[])[0];
     expect(syncedPeer).toMatchObject({
@@ -1252,8 +1266,12 @@ describe("ghostly companion CLI and two-daemon E2E sync over loopback", { timeou
       const sentKeep = ok(await as(recPiHome, ["send", chatId, "KEEP_ACROSS_RECONCILE_789", "--wait", "delivered"]));
       const msgKeepId = String(sentKeep.messageId);
 
-      void as(recPiHome, ["companion", "sync", "--timeout", "15"]);
-      const initialLaptopSync = ok(await as(recLaptopHome, ["companion", "sync", "--scope", `chat:${chatId}`, "--timeout", "20"]));
+      const [initialPiRes, initialLaptopRes] = await Promise.all([
+        as(recPiHome, ["companion", "sync", "--scope", `chat:${chatId}`, "--timeout", "20"]),
+        as(recLaptopHome, ["companion", "sync", "--scope", `chat:${chatId}`, "--timeout", "20"]),
+      ]);
+      ok(initialPiRes);
+      const initialLaptopSync = ok(initialLaptopRes);
       const initialTexts = ((initialLaptopSync.records as Record<string, { payload: Record<string, unknown> }[]>)[`chat:${chatId}`] ?? []).map(
         (r) => r.payload.text,
       );
@@ -1280,9 +1298,12 @@ describe("ghostly companion CLI and two-daemon E2E sync over loopback", { timeou
         payload: {},
       });
 
-      void as(recPiHome, ["companion", "sync", "--timeout", "15"]);
-      const laptopAfterScenarioA = ok(await as(recLaptopHome, ["companion", "sync", "--scope", `chat:${chatId}`, "--timeout", "20"]));
-      const piAfterScenarioA = ok(await as(recPiHome, ["companion", "sync", "--scope", `chat:${chatId}`, "--timeout", "15"]));
+      const [piScenarioARes, laptopScenarioARes] = await Promise.all([
+        as(recPiHome, ["companion", "sync", "--scope", `chat:${chatId}`, "--timeout", "20"]),
+        as(recLaptopHome, ["companion", "sync", "--scope", `chat:${chatId}`, "--timeout", "20"]),
+      ]);
+      const piAfterScenarioA = ok(piScenarioARes);
+      const laptopAfterScenarioA = ok(laptopScenarioARes);
       const piTextsA = (
         (piAfterScenarioA.records as Record<string, { itemId: string; payload: Record<string, unknown> }[]>)[`chat:${chatId}`] ?? []
       ).map((r) => r.payload.text);
@@ -1300,8 +1321,12 @@ describe("ghostly companion CLI and two-daemon E2E sync over loopback", { timeou
       const hist = ok(await as(recPiHome, ["chat", "history", chatId])).messages as { id: string; text?: string }[];
       const msgOneshotId = hist.find((m) => m.text === "DELETE_ONESHOT_456")!.id;
 
-      void as(recPiHome, ["companion", "sync", "--timeout", "15"]);
-      const laptopWithOneshot = ok(await as(recLaptopHome, ["companion", "sync", "--scope", `chat:${chatId}`, "--timeout", "20"]));
+      const [piWithOneshotRes, laptopWithOneshotRes] = await Promise.all([
+        as(recPiHome, ["companion", "sync", "--scope", `chat:${chatId}`, "--timeout", "20"]),
+        as(recLaptopHome, ["companion", "sync", "--scope", `chat:${chatId}`, "--timeout", "20"]),
+      ]);
+      ok(piWithOneshotRes);
+      const laptopWithOneshot = ok(laptopWithOneshotRes);
       expect(
         ((laptopWithOneshot.records as Record<string, { payload: Record<string, unknown> }[]>)[`chat:${chatId}`] ?? []).map((r) => r.payload.text),
       ).toContain("DELETE_ONESHOT_456");
@@ -1327,9 +1352,12 @@ describe("ghostly companion CLI and two-daemon E2E sync over loopback", { timeou
         payload: {},
       });
 
-      void as(recPiHome, ["companion", "sync", "--timeout", "15"]);
-      const laptopAfterScenarioB = ok(await as(recLaptopHome, ["companion", "sync", "--scope", `chat:${chatId}`, "--timeout", "20"]));
-      const piAfterScenarioB = ok(await as(recPiHome, ["companion", "sync", "--scope", `chat:${chatId}`, "--timeout", "15"]));
+      const [piScenarioBRes, laptopScenarioBRes] = await Promise.all([
+        as(recPiHome, ["companion", "sync", "--scope", `chat:${chatId}`, "--timeout", "20"]),
+        as(recLaptopHome, ["companion", "sync", "--scope", `chat:${chatId}`, "--timeout", "20"]),
+      ]);
+      const piAfterScenarioB = ok(piScenarioBRes);
+      const laptopAfterScenarioB = ok(laptopScenarioBRes);
       const piItemsB = (piAfterScenarioB.records as Record<string, { itemId: string; payload: Record<string, unknown> }[]>)[`chat:${chatId}`] ?? [];
       const laptopItemsB =
         (laptopAfterScenarioB.records as Record<string, { itemId: string; payload: Record<string, unknown> }[]>)[`chat:${chatId}`] ?? [];
@@ -1544,6 +1572,299 @@ describe("ghostly companion CLI and two-daemon E2E sync over loopback", { timeou
         }),
         expect.objectContaining({ itemId: "rx:gm_010:me", payload: { messageId: "gm_010", by: "me", emoji: "✅" } }),
       ]);
+    } finally {
+      await Promise.all([pi.stop(), laptop.stop()]);
+      rmSync(piDir, { recursive: true, force: true });
+      rmSync(laptopDir, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves peer-authored items and newer peer edits across sync/close/restart and never resurrects remotely dropped scopes while links stay open", async () => {
+    const { createHyperEndpoint } = await import("../../../native/transports/hyperdht/endpoint.mjs");
+    const piDir = mkdtempSync(join(tmpdir(), "companion-peerpreserve-pi-"));
+    const laptopDir = mkdtempSync(join(tmpdir(), "companion-peerpreserve-laptop-"));
+    const peerIdentity = createIdentity();
+    let seenCounter = 0;
+
+    const activeState = {
+      links: [
+        {
+          id: "alicechat1234567",
+          peerPubKeyZ32: peerIdentity.pubKeyZ32,
+          label: "Alice",
+          peerNick: "Alice",
+          peerVerified: true,
+        },
+      ],
+      groups: [
+        {
+          id: "crewgroup123",
+          name: "Crew",
+          profile: "community",
+          status: "active",
+          members: [{ key: peerIdentity.pubKeyZ32, me: false }],
+        },
+      ],
+      settings: { online: true, nick: "Pi", shareProfile: true },
+      transport: { protocol: "pkarr", relays: [] },
+    } as unknown as EngineState;
+
+    const emptyState = {
+      links: [],
+      groups: [],
+      settings: { online: true, nick: "Pi", shareProfile: true },
+      transport: { protocol: "pkarr", relays: [] },
+    } as unknown as EngineState;
+
+    // Pi holds unedited v1 rows in its backing messages store (with `getMessage` enabled).
+    const piStub = stubEngine({
+      state: activeState,
+      messages: {
+        alicechat1234567: [
+          {
+            linkId: "alicechat1234567",
+            id: "m_shared",
+            text: "v1 local",
+            sender: "me",
+            timestamp: 1_000,
+            via: "datalink",
+          },
+        ],
+        "group:crewgroup123": [
+          {
+            linkId: "group:crewgroup123",
+            id: "gm_shared",
+            text: "group v1 local",
+            sender: "me",
+            timestamp: 1_100,
+            via: "datalink",
+          },
+        ],
+      },
+    });
+    const laptopStub = stubEngine();
+
+    const openManager = async (dir: string, engine: CompanionHostEngine) => {
+      const hub = new EventHub(join(dir, "events.jsonl"), Date.now, `seen-peerpreserve-${++seenCounter}`);
+      await hub.open();
+      const transport = new RelayTransport({ relays: relays.map((r) => r.url) });
+      const hyperFactory = (seedB64: string) =>
+        createHyperEndpoint(fromBase64Url(seedB64), { bootstrap: [dht.bootstrap], host: "127.0.0.1" });
+      const manager = new CompanionManager({
+        engine,
+        hub,
+        runtime: { webrtc: false, transport, createHyperEndpoint: hyperFactory },
+        profileDir: dir,
+        live: true,
+        saveDebounceMs: 20,
+      });
+      await manager.startLive();
+      return {
+        hub,
+        manager,
+        stop: async () => {
+          await manager.close();
+          (transport as { close?: () => void }).close?.();
+        },
+      };
+    };
+
+    let pi = await openManager(piDir, piStub.engine);
+    const laptop = await openManager(laptopDir, laptopStub.engine);
+
+    try {
+      const piOn = await pi.manager.enable({ showSecret: true });
+      const laptopOn = await laptop.manager.enable({
+        role: "client",
+        deviceSetSecret: piOn.deviceSetSecret!,
+        devices: [`companion:${piOn.deviceKey!}:Pi`],
+      });
+      await pi.manager.enable({ devices: [`client:${laptopOn.deviceKey!}:Laptop`] });
+
+      // Converge initial v1 rows to Laptop.
+      await Promise.all([laptop.manager.sync({ timeoutSeconds: 20 }), pi.manager.sync({ timeoutSeconds: 20 })]);
+
+      // 1 & 2) Laptop authors peer-only messages, reactions, and pin PLUS newer edits (edits: 1, revision: 2) for m_shared and gm_shared.
+      expect(
+        laptop.manager.recordDelta({
+          scope: "chat:alicechat1234567",
+          itemId: "m_from_laptop",
+          revision: 1,
+          kind: "chat.message",
+          timestamp: 2_000,
+          payload: { id: "m_from_laptop", from: "me", text: "SENT_ON_LAPTOP", timestamp: 2_000 },
+        }).ok,
+      ).toBe(true);
+      expect(
+        laptop.manager.recordDelta({
+          scope: "chat:alicechat1234567",
+          itemId: "rx:m_from_laptop:me",
+          revision: 1,
+          kind: "chat.reaction",
+          timestamp: 2_010,
+          payload: { messageId: "m_from_laptop", by: "me", emoji: "⭐" },
+        }).ok,
+      ).toBe(true);
+      expect(
+        laptop.manager.recordDelta({
+          scope: "chat:alicechat1234567",
+          itemId: "pin",
+          revision: 1,
+          kind: "chat.pin",
+          timestamp: 2_020,
+          payload: { messageId: "m_from_laptop", ref: "m_from_laptop", by: "me" },
+        }).ok,
+      ).toBe(true);
+      expect(
+        laptop.manager.recordDelta({
+          scope: "chat:alicechat1234567",
+          itemId: "m_shared",
+          revision: 2,
+          kind: "chat.edit",
+          timestamp: 2_030,
+          payload: { id: "m_shared", text: "v2 edited on laptop", edits: 1, timestamp: 1_000 },
+        }).ok,
+      ).toBe(true);
+      expect(
+        laptop.manager.recordDelta({
+          scope: "group:crewgroup123",
+          itemId: "gm_from_laptop",
+          revision: 1,
+          kind: "group.message",
+          timestamp: 2_100,
+          payload: { id: "gm_from_laptop", from: "me", text: "GROUP_ON_LAPTOP", timestamp: 2_100 },
+        }).ok,
+      ).toBe(true);
+      expect(
+        laptop.manager.recordDelta({
+          scope: "group:crewgroup123",
+          itemId: "rx:gm_from_laptop:me",
+          revision: 1,
+          kind: "group.reaction",
+          timestamp: 2_110,
+          payload: { messageId: "gm_from_laptop", by: "me", emoji: "🎯" },
+        }).ok,
+      ).toBe(true);
+      expect(
+        laptop.manager.recordDelta({
+          scope: "group:crewgroup123",
+          itemId: "gm_shared",
+          revision: 2,
+          kind: "group.edit",
+          timestamp: 2_120,
+          payload: { id: "gm_shared", text: "group v2 edited on laptop", edits: 1, timestamp: 1_100 },
+        }).ok,
+      ).toBe(true);
+
+      // Sync both peers, then run live sync(), close(), and full daemon restart on Pi while Pi's store still has only v1 rows!
+      await Promise.all([laptop.manager.sync({ timeoutSeconds: 20 }), pi.manager.sync({ timeoutSeconds: 20 })]);
+      await pi.stop();
+      pi = await openManager(piDir, piStub.engine);
+
+      const [piAfterRestart, laptopAfterRestart] = await Promise.all([
+        pi.manager.sync({ scopes: ["chat:alicechat1234567", "group:crewgroup123"], timeoutSeconds: 20 }),
+        laptop.manager.sync({ scopes: ["chat:alicechat1234567", "group:crewgroup123"], timeoutSeconds: 20 }),
+      ]);
+
+      for (const snap of [piAfterRestart, laptopAfterRestart]) {
+        const recs = snap.records as Record<string, { itemId: string; kind: string; payload: Record<string, unknown> }[]>;
+        const chatById = new Map(recs["chat:alicechat1234567"].map((r) => [r.itemId, r]));
+        expect(chatById.get("m_from_laptop")?.payload.text).toBe("SENT_ON_LAPTOP");
+        expect(chatById.get("rx:m_from_laptop:me")?.payload.emoji).toBe("⭐");
+        expect(chatById.get("pin")?.payload.messageId).toBe("m_from_laptop");
+        expect(chatById.get("m_shared")?.payload.text).toBe("v2 edited on laptop");
+
+        const groupById = new Map(recs["group:crewgroup123"].map((r) => [r.itemId, r]));
+        expect(groupById.get("gm_from_laptop")?.payload.text).toBe("GROUP_ON_LAPTOP");
+        expect(groupById.get("rx:gm_from_laptop:me")?.payload.emoji).toBe("🎯");
+        expect(groupById.get("gm_shared")?.payload.text).toBe("group v2 edited on laptop");
+      }
+
+      // 3) Laptop remotely removes BOTH the chat and the group (`contact.remove`) while Pi STILL holds them in `state.links` / `state.groups`!
+      expect(
+        laptop.manager.recordDelta({
+          scope: "contacts",
+          itemId: "contact:alicechat1234567",
+          revision: 5,
+          kind: "contact.remove",
+          timestamp: 3_000,
+          deleted: true,
+          payload: { chat: "alicechat1234567" },
+        }).ok,
+      ).toBe(true);
+      expect(
+        laptop.manager.recordDelta({
+          scope: "contacts",
+          itemId: "group:crewgroup123",
+          revision: 5,
+          kind: "contact.remove",
+          timestamp: 3_010,
+          deleted: true,
+          payload: { group: "crewgroup123" },
+        }).ok,
+      ).toBe(true);
+
+      await Promise.all([laptop.manager.sync({ timeoutSeconds: 20 }), pi.manager.sync({ timeoutSeconds: 20 })]);
+
+      // Run sync(), close(), and a full daemon restart on Pi while `activeState` and `piStub.messages` STILL hold both scopes!
+      await pi.manager.sync({ timeoutSeconds: 15 });
+      await pi.stop();
+      expect(readFileSync(join(piDir, "companion.json"), "utf8")).not.toContain("v1 local");
+      expect(readFileSync(join(piDir, "companion.json"), "utf8")).not.toContain("SENT_ON_LAPTOP");
+      expect(readFileSync(join(piDir, "companion.json"), "utf8")).not.toContain("GROUP_ON_LAPTOP");
+
+      pi = await openManager(piDir, piStub.engine);
+      const [piStillDropped, laptopStillDropped] = await Promise.all([
+        pi.manager.sync({ scopes: ["chat:alicechat1234567", "group:crewgroup123"], timeoutSeconds: 20 }),
+        laptop.manager.sync({ scopes: ["chat:alicechat1234567", "group:crewgroup123"], timeoutSeconds: 20 }),
+      ]);
+      expect((piStillDropped.records as Record<string, unknown[]>)["chat:alicechat1234567"]).toEqual([]);
+      expect((piStillDropped.records as Record<string, unknown[]>)["group:crewgroup123"]).toEqual([]);
+      expect((laptopStillDropped.records as Record<string, unknown[]>)["chat:alicechat1234567"]).toEqual([]);
+      expect((laptopStillDropped.records as Record<string, unknown[]>)["group:crewgroup123"]).toEqual([]);
+
+      // Locally removing and then newly re-adding the chat/group on Pi cleanly un-drops on Pi, and converges to Laptop once Laptop also re-adds locally!
+      piStub.setState(emptyState);
+      pi.hub.sink.post({ kind: "state", state: emptyState });
+      piStub.messages.alicechat1234567 = [
+        {
+          linkId: "alicechat1234567",
+          id: "m_readded",
+          text: "READDED_LOCALLY",
+          sender: "peer",
+          timestamp: 5_000,
+          via: "datalink",
+        },
+      ];
+      piStub.setState(activeState);
+      pi.hub.sink.post({ kind: "state", state: activeState });
+      pi.hub.emit("message.received", "message.received:alicechat1234567:m_readded", {
+        chat: "alicechat1234567",
+        message: { id: "m_readded", from: "peer", text: "READDED_LOCALLY", timestamp: 5_000 },
+      });
+
+      const [piReadded, beforeLaptopLocalReadd] = await Promise.all([
+        pi.manager.sync({ scopes: ["chat:alicechat1234567"], timeoutSeconds: 20 }),
+        laptop.manager.sync({ scopes: ["chat:alicechat1234567"], timeoutSeconds: 15 }),
+      ]);
+      expect(
+        ((piReadded.records as Record<string, { payload: Record<string, unknown> }[]>)[`chat:alicechat1234567`] ?? []).map(
+          (r) => r.payload.text,
+        ),
+      ).toContain("READDED_LOCALLY");
+      expect((beforeLaptopLocalReadd.records as Record<string, unknown[]>)[`chat:alicechat1234567`]).toEqual([]);
+
+      laptopStub.setState(activeState);
+      laptop.hub.sink.post({ kind: "state", state: activeState });
+      const [, laptopReadded] = await Promise.all([
+        pi.manager.sync({ timeoutSeconds: 20 }),
+        laptop.manager.sync({ scopes: ["chat:alicechat1234567"], timeoutSeconds: 20 }),
+      ]);
+      expect(
+        ((laptopReadded.records as Record<string, { payload: Record<string, unknown> }[]>)[`chat:alicechat1234567`] ?? []).map(
+          (r) => r.payload.text,
+        ),
+      ).toContain("READDED_LOCALLY");
     } finally {
       await Promise.all([pi.stop(), laptop.stop()]);
       rmSync(piDir, { recursive: true, force: true });
