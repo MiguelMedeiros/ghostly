@@ -627,6 +627,12 @@ export interface NodeOptions {
   /** Reactions on 1:1 chats (`react/1`, WISP 401 § Reactions). Default on; off only stands in for an older app in tests. */
   reactions?: boolean;
   /**
+   * Whether the app-side `companion-sync/1` peer (`deviceOps.companion`) runs inside `GhostlyNode`. Default `true` on
+   * browser, Desktop, and extension clients; `false` in the CLI daemon, where `ghostly companion` is the single CLI
+   * companion runtime.
+   */
+  enableAppCompanion?: boolean;
+  /**
    * Mini-apps in 1:1 chats (`apps/1`, WISP 1200 § In a chat): offered on paired sessions, and the `app*` calls. Default:
    * `APPS_ENABLED` (on from release 1.2). A host that runs no mini-app (the CLI, the extension, the Android app) pins it to false
    * whatever the flag says, and its app calls are refused as "not on this client"; tests turn it on. `"wire"` is a host
@@ -888,6 +894,7 @@ export const LIMITED_MODE_METHODS: ReadonlySet<string> = new Set<keyof EngineApi
   "savedMessages", "saveMessage",
   // A restored copy whose read found a tombstone: only the person can start it as a profile of its own.
   "deviceRestoreStartOwn",
+  "companionStatus",
 ]);
 
 

@@ -1062,7 +1062,7 @@ describe("ghostly companion CLI and two-daemon E2E sync over loopback", { timeou
       expect((piReloadInspect.records as Record<string, unknown[]>)["chat:alicechat1234567"]).toEqual([]);
       expect((piReloadInspect.records as Record<string, unknown[]>)["group:crewgroup123"]).toEqual([]);
 
-      // Re-adding the contact and re-joining the group at a newer revision cleanly resumes syncing new messages.
+      // A remote `contact.upsert` from Pi alone must NOT un-drop Laptop's purged scopes while Laptop still holds emptyState.
       piReload.setState(activeState);
       piReload.hub.sink.post({ kind: "state", state: activeState });
       piReload.hub.emit("message.received", "message.received:alicechat1234567:m2", {
@@ -1073,6 +1073,17 @@ describe("ghostly companion CLI and two-daemon E2E sync over loopback", { timeou
         group: "crewgroup123",
         message: { id: "gm2", from: "peer", text: "REJOINED_GROUP", timestamp: 9_100, member: peerIdentity.pubKeyZ32 },
       });
+
+      const beforeLocalRejoin = await laptopReload.manager.sync({
+        scopes: ["chat:alicechat1234567", "group:crewgroup123"],
+        timeoutSeconds: 15,
+      });
+      expect((beforeLocalRejoin.records as Record<string, unknown[]>)["chat:alicechat1234567"]).toEqual([]);
+      expect((beforeLocalRejoin.records as Record<string, unknown[]>)["group:crewgroup123"]).toEqual([]);
+
+      // Once Laptop also locally re-adds the contact and re-joins the group, catch-up resumes syncing new messages.
+      laptopReload.setState(activeState);
+      laptopReload.hub.sink.post({ kind: "state", state: activeState });
 
       const rejoinedLaptop = await laptopReload.manager.sync({
         scopes: ["chat:alicechat1234567", "group:crewgroup123"],

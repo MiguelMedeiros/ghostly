@@ -2200,12 +2200,21 @@ describe("companion-sync/1 multi-device convergence, idempotency, compaction, an
     expect(laptop.isScopeDropped("group:crew")).toBe(true);
     expect(laptop.isScopeDropped("chat:alice")).toBe(true);
 
-    // Step 4: Re-adding the chat and re-joining the group at a newer revision cleanly allows syncing new items again.
+    // Step 4: A remote `contact.upsert` from a sibling NEVER un-drops a scope this device purged; only local re-join (`undropScope`) does.
     laptop.appendDelta({ scope: "contacts", itemId: "contact:alice", revision: 3, kind: "contact.upsert", timestamp: 300, payload: { chat: "alice", label: "Alice Rejoined" } });
     laptop.appendDelta({ scope: "chat:alice", itemId: "m2", revision: 1, kind: "chat.message", timestamp: 301, payload: { text: "NEW_CHAT" } });
     laptop.appendDelta({ scope: "contacts", itemId: "group:crew", revision: 2, kind: "contact.upsert", timestamp: 300, payload: { group: "crew", name: "Crew" } });
     laptop.appendDelta({ scope: "group:crew", itemId: "gm2", revision: 1, kind: "group.message", timestamp: 302, payload: { text: "NEW_GROUP" } });
 
+    pullOneWay(laptop, piRestored);
+    expect(piRestored.isScopeDropped("chat:alice")).toBe(true);
+    expect(piRestored.isScopeDropped("group:crew")).toBe(true);
+    expect(piRestored.getScopeSnapshot("chat:alice")).toEqual([]);
+    expect(piRestored.getScopeSnapshot("group:crew")).toEqual([]);
+
+    // Once Pi locally re-adds the chat and re-joins the group, catch-up pulls the new items cleanly.
+    expect(piRestored.undropScope("chat:alice")).toBe(true);
+    expect(piRestored.undropScope("group:crew")).toBe(true);
     pullOneWay(laptop, piRestored);
     expect(piRestored.getScopeSnapshot("chat:alice").map((r) => r.payload.text)).toEqual(["NEW_CHAT"]);
     expect(piRestored.getScopeSnapshot("group:crew").map((r) => r.payload.text)).toEqual(["NEW_GROUP"]);

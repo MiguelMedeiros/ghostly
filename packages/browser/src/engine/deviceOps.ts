@@ -29,28 +29,132 @@ import { RESTORE_UNCHECKED_KEY, isRestoreUnchecked, peekTurn, restoreCheckOf, re
 import { createDeviceSigningKey } from "../devices/signingKey";
 import { afterStop, money, planHandoffWallets, type HandoffTakerFacts, type HandoffWalletPlan } from "../devices/handoffWallets";
 import { clearWalletHomes, readWalletHomes, writeWalletHomes } from "../devices/walletHomes";
+import { setAwayWallets } from "./paymentAdapters/away";
 import { PushRelayRefusal, postPush, profileWakeAfter, profileWakeOnRemoval, wakeOwnerOf } from "../devices/push";
 import { MAX_ALLOWED_TOKENS, forkTimes } from "../devices/state";
 import { lightningPaying } from "./paymentAdapters/providers/lightningService";
 import { COUNTER_RAISE_KEY, GROUP_ADMIN_OFF_KEY, PENDING_RAISE_KEY, applyCounterRaise, isCounterRaise, isGroupAdminOff, isPendingRaise, type PendingRaise } from "../devices/raise";
 import { FILE_BYTES_STEP, fileBytes } from "../shared/fileBytes";
 import { readStored, storedSize } from "../shared/storedFiles";
-import type { MessageFile, StoredLink, NetworkWalletsView, WalletView } from "../shared/types";
+import type { CompanionPairParams, CompanionStatusView, CompanionSyncResultView, MessageFile, StoredLink, NetworkWalletsView, WalletView } from "../shared/types";
 import type { PushRelayRefused, WakeSubscription } from "../shared/types";
 import { receivedPairedReply } from "../shared/replies";
 import { withSend } from "./messageDetails";
 import { HoldEngine, holdStoragePlace } from "./hold";
+import { lazyCompanionPeer } from "./lazyCompanionPeer";
 import { S3Store } from "../backup/s3";
 import type { HoldStore } from "../backup/storage";
-import { type LiveLink, STARTUP_QUIET_MS, type StartCheck, LIMITED_MODE_ERROR, blockedKeys, wireReply, ACTIVE_TURN_JITTER_MS, HANDOFF_VERIFIER } from "./nodeTypes";
+import { type LiveLink, STARTUP_QUIET_MS, type StartCheck, LIMITED_MODE_ERROR, blockedKeys, wireReply, withDeletedId, ACTIVE_TURN_JITTER_MS, HANDOFF_VERIFIER } from "./nodeTypes";
 import type { GhostlyNode } from "./node";
 
 
 export class DeviceOps {
   readonly node: GhostlyNode;
+  readonly companion: ReturnType<typeof lazyCompanionPeer>;
 
   constructor(node: GhostlyNode) {
     this.node = node;
+    this.companion = lazyCompanionPeer({
+      getState: () => this.node.getState(),
+      getSettings: () => this.node.settings,
+      online: () => this.node.networkOn,
+      ownName: () => this.node.settings.nick || "Ghostly",
+      transport: () => this.node.transport,
+      pollIntervals: () => this.node.pollIntervals,
+      createPeerConnection: () => this.devicePeerConnection(),
+      nativeTransports: () => this.node.deviceNativeFactories,
+      storage: () => this.node.storage,
+      hasChat: (linkId) => {
+        const live = this.node.links.get(linkId);
+        return Boolean(live && !live.stored.group && !live.stored.groupEntry);
+      },
+      contactShape: (linkId) => {
+        const live = this.node.links.get(linkId);
+        if (!live || live.stored.group || live.stored.groupEntry) return undefined;
+        const s = live.stored;
+        const verified = Boolean(s.pairedPeerKey && (s.peerTrust ? s.peerTrust.verifiedKey === s.pairedPeerKey : true));
+        return `${s.peerPubKeyZ32 ?? ""}|${s.label ?? ""}|${s.peerNick ?? ""}|${verified ? 1 : 0}`;
+      },
+      hasGroup: (groupId) => this.node.groups.holds(groupId),
+      resolveGroupReadAt: (groupId, upToTimestamp, messageId) =>
+        this.node.groups.effectiveReadCursorAt(groupId, upToTimestamp, messageId),
+      groupReadMessageId: (groupId) => this.node.groups.readMessageId(groupId),
+      isMessageDeleted: (linkId, messageId) => {
+        if (linkId.startsWith("group:")) return this.node.groups.isRemoved(linkId.slice(6), messageId);
+        const deleted = this.node.deletedIdsOf(linkId);
+        return deleted.includes(messageId) || (messageId.startsWith("peer_") && deleted.includes(messageId.slice(5)));
+      },
+      applyContactDelta: async ({ linkId, peer, label, peerNick, verified }) => {
+        const live = this.node.links.get(linkId);
+        if (!live || live.stored.group || live.stored.groupEntry) return false;
+        const patch: Partial<StoredLink> = {};
+        if (label !== null && label !== (live.stored.label ?? null)) patch.label = label || undefined;
+        if (peerNick !== null && peerNick !== (live.stored.peerNick ?? null)) patch.peerNick = peerNick;
+        const expectedPairedKey = live.stored.peerParticipationKeyZ32 ?? live.stored.peerPubKeyZ32;
+        if (
+          verified &&
+          peer !== null &&
+          peer === live.stored.peerPubKeyZ32 &&
+          live.stored.pairedPeerKey &&
+          live.stored.pairedPeerKey === expectedPairedKey &&
+          live.stored.peerTrust?.verifiedKey !== live.stored.pairedPeerKey
+        ) {
+          patch.peerTrust = { version: 1, verifiedKey: live.stored.pairedPeerKey, verifiedAt: Date.now() };
+        }
+        if (!Object.keys(patch).length) return false;
+        live.stored = { ...live.stored, ...patch };
+        await this.node.storage.patchLink(linkId, patch);
+        this.node.chatChanged(linkId);
+        return true;
+      },
+      applyChatPinDelta: async ({ linkId, pin }) => {
+        const live = this.node.links.get(linkId);
+        if (!live || live.stored.group || live.stored.groupEntry) return false;
+        if (JSON.stringify(live.stored.pin ?? null) === JSON.stringify(pin ?? null)) return false;
+        live.stored = { ...live.stored, pin };
+        await this.node.storage.patchLink(linkId, { pin });
+        this.node.chatChanged(linkId);
+        return true;
+      },
+      applySafeSettings: async (patch) => {
+        await this.node.updateSettings({ settings: patch });
+        return true;
+      },
+      noteSyncedMessage: async (linkId, message) => {
+        await this.node.storage.putMessage(message);
+        if (linkId.startsWith("group:")) {
+          await this.node.groups.noteSyncedMessage(linkId.slice(6), message);
+          this.node.historyChanged(linkId);
+        } else {
+          const live = this.node.links.get(linkId);
+          if (live) {
+            live.lastMessageAt = Math.max(live.lastMessageAt, message.timestamp);
+            this.node.chatChanged(linkId);
+          }
+        }
+      },
+      noteSyncedDelete: async (linkId, messageId, existed) => {
+        await this.node.storage.deleteMessage(linkId, messageId);
+        if (linkId.startsWith("group:")) {
+          const groupId = linkId.slice(6);
+          await this.node.groups.removed(groupId, messageId);
+          if (existed) await this.node.groups.unmark(groupId, existed);
+          this.node.historyChanged(linkId);
+        } else {
+          const live = this.node.links.get(linkId);
+          if (live) {
+            live.stored = { ...live.stored, deletedIds: withDeletedId(live.stored.deletedIds, messageId) };
+            await this.node.storage.patchLink(linkId, { deletedIds: live.stored.deletedIds });
+            live.lastMessageAt = (await this.node.storage.getMessagePage(linkId, { limit: 1 })).messages[0]?.timestamp ?? 0;
+            this.node.chatChanged(linkId);
+          }
+        }
+      },
+      notifyMessagesChanged: async (linkId, ids) => {
+        await this.node.messagesChanged(linkId, ids, { fromCompanionSync: true });
+      },
+      emitState: () => this.node.metaChanged(),
+    });
     this.hold = new HoldEngine({
     transport: this.node.transport,
     storage: () => {
@@ -1480,6 +1584,9 @@ export class DeviceOps {
       await this.node.storage.putSettings(this.node.settings);
     }
     if (await clearWalletHomes(key)) {
+      // The wallets at home on the removed device open here now, as the Remove dialog says, not at the next start: the
+      // next good read opens those it does not list away (a failed one keeps the last marks, and the read again opens them).
+      for (const [id, home] of this.node.walletOps.awayWallets) if (home.key === key) this.node.walletOps.cameHome.add(id);
       await this.node.walletOps.loadWalletHomes();
       await this.node.refreshWallet().catch(() => {});
     }
@@ -1538,6 +1645,17 @@ export class DeviceOps {
     let renamed: boolean;
     try { renamed = await work; } finally { this.settingMove = null; }
     if (renamed) this.deviceLinks?.hintTurn();
+    // A wallet at home on the device renamed says its new name ("Use it on <device>"). Only the name changes: the
+    // entries are renamed where they are, nothing read again (a read that failed would list no wallet away).
+    if (renamed) {
+      const homes = this.node.walletOps.awayWallets;
+      const there = [...homes].filter(([, home]) => home.key === key);
+      for (const [id, home] of there) homes.set(id, { ...home, device: clean });
+      if (there.length) {
+        setAwayWallets(new Map([...homes].map(([id, home]) => [id, home.device])));
+        await this.node.refreshWallet().catch(() => {});
+      }
+    }
     return this.node.deviceSet();
   }
 
@@ -1557,6 +1675,42 @@ export class DeviceOps {
 
   /** The device list after an accepted `set-update` is a standby's (`DeviceLinks`): the active device has none to show. */
   async deviceSetNoticeSeen(): Promise<void> {}
+
+  private assertAppCompanionEnabled(): void {
+    if (this.node.options.enableAppCompanion === false) {
+      throw new Error("Use ghostly companion on the CLI");
+    }
+  }
+
+  async companionStatus(params?: { showSecret?: boolean }): Promise<CompanionStatusView> {
+    this.assertAppCompanionEnabled();
+    return this.companion.status(params);
+  }
+
+  async pairCompanion(params: CompanionPairParams = {}): Promise<CompanionStatusView> {
+    this.assertAppCompanionEnabled();
+    return this.companion.pair(params);
+  }
+
+  async revokeCompanion(params: { device: string; rotateSecret?: boolean }): Promise<CompanionStatusView> {
+    this.assertAppCompanionEnabled();
+    return this.companion.revoke(params);
+  }
+
+  async companionSetEnabled(params: { enabled: boolean }): Promise<CompanionStatusView> {
+    this.assertAppCompanionEnabled();
+    return this.companion.setEnabled(params.enabled === true);
+  }
+
+  async syncCompanionNow(params?: { device?: string; scopes?: string[]; timeoutSeconds?: number }): Promise<CompanionSyncResultView> {
+    this.assertAppCompanionEnabled();
+    return this.companion.syncNow(params);
+  }
+
+  async companionMarkRead(params: { scope: string; upToTimestamp: number; messageId?: string }): Promise<void> {
+    this.assertAppCompanionEnabled();
+    return this.companion.markRead(params);
+  }
 
 
   /** A standby's screen asks for a turn read when it comes back (`DeviceLinks`); the active device reads on its own schedule. */

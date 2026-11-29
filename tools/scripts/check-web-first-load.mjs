@@ -50,6 +50,7 @@ const LATER = [
   "providerRegistry", "registry", "pubkyProof", "readers", "activity", "nostrSocial",
   "ContactIdentitiesPanel", "ComposerIdentities", "AddIdentityDialog", "LightningAddressPay",
   "apps", "appFetch", "webAppsRuntime", "Apps", "AppInstallDialog", "ChatAppPanel", "ChatAppsDialog", "AppCardView",
+  "companionPeer", "CompanionSyncSection",
 ];
 
 /**

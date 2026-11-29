@@ -37,7 +37,7 @@ import { type SetMovePorts } from "../devices/remove";
 import { isRestoreUnchecked, type TurnPeek } from "../devices/restoreGuard";
 import { type HandoffTakerFacts, type HandoffWalletPlan } from "../devices/handoffWallets";
 import { type GroupCallModerationResult, type GroupCallOccupancyResult, type GroupCallPass } from "./groupCall";
-import type { ContactLinkView, EngineState, GroupEdgeView, LinkView, MessageDetailsView, MessageFile, CardIndexRow, SavedMessage, MessagePage, MessageReply, GroupView, Settings, SettingsPatch, StoredLink, StoredMessage, StoredPin, StoredService, WalletCreate, WalletRemove, WalletTestCoins, TestCoinsResult, WalletInstanceView, WalletTx, WalletType, WalletView, PublicGraphView, PublicPostImageView, PublicPostsView } from "../shared/types";
+import type { CompanionPairParams, CompanionStatusView, CompanionSyncResultView, ContactLinkView, EngineState, GroupEdgeView, LinkView, MessageDetailsView, MessageFile, CardIndexRow, SavedMessage, MessagePage, MessageReply, GroupView, Settings, SettingsPatch, StoredLink, StoredMessage, StoredPin, StoredService, WalletCreate, WalletRemove, WalletTestCoins, TestCoinsResult, WalletInstanceView, WalletTx, WalletType, WalletView, PublicGraphView, PublicPostImageView, PublicPostsView } from "../shared/types";
 import type { WakeSubscription } from "../shared/types";
 import { EditQueue } from "./edits";
 import { type RemovedQuotes } from "./removals";
@@ -360,6 +360,7 @@ export class GhostlyNode implements EngineImplementation {
     this.transfersRestored = true;
     this.walletOps.awaitingSoon();
     this.publicProfiles.start();
+    if (!this.limitedMode && this.options.enableAppCompanion !== false) await this.deviceOps.companion.start().catch(() => {});
     await this.transportOps.startLinks(links.map((row) => row.id), (linkId) => {
       if (!this.links.get(linkId)?.stored.group) void this.refreshPublicProfiles({ linkId }).catch(() => {});
     });
@@ -403,6 +404,7 @@ export class GhostlyNode implements EngineImplementation {
     await Promise.allSettled([
       linksStopped,
       deviceLinks?.stop(),
+      this.deviceOps.companion.stop(),
       this.quoteSweeps.stop().then(() => this.groups.flush()),
       this.identities.published(),
       didClosed,
@@ -446,6 +448,7 @@ export class GhostlyNode implements EngineImplementation {
     if (params.network) for (const failed of this.nativeFailed.values()) { failed.at = 0; failed.wait = 0; }
     for (const live of this.links.values()) live.link?.wake({ network: params.network });
     this.hold.wake();
+    if (this.options.enableAppCompanion !== false) this.deviceOps.companion.wake(Boolean(params.network));
     // An Ark, Bark or Spark wallet whose server stopped answering reads (or connects) now, not at the end of its wait;
     // a Fedimint federation waiting to be opened (joined) again is tried now.
     for (const network of WALLET_NETWORKS) for (const wallets of [this.arkWallets, this.barkWallets, this.sparkWallets, this.fedimintWallets]) wallets[network].wake();
@@ -646,6 +649,7 @@ export class GhostlyNode implements EngineImplementation {
         }),
       );
       await this.deviceOps.stopDeviceSet();
+      if (this.options.enableAppCompanion !== false) await this.deviceOps.companion.onlineChanged(false);
     } else if (!wasOnline && this.networkOn && await this.deviceOps.turnBeforeOnline()) {
       await this.transportOps.startLinks([...this.links.keys()]);
       this.hold.start();
@@ -654,6 +658,7 @@ export class GhostlyNode implements EngineImplementation {
       this.announceOnline();
       void this.did.publishNow().catch(() => {});
       this.identities.networkBack();
+      if (this.options.enableAppCompanion !== false) void this.deviceOps.companion.onlineChanged(true);
       // As at a start online: the links to the other devices, on the good read just made.
       if (!this.options.singleDevice && knownDeviceGate()?.state === "active") void this.startDeviceSet({ justRead: true }).catch(() => {});
     } else if (wasOnline && this.networkOn && relayOnlyChanged) await this.transportOps.restartLinksForRelayOnly();
@@ -1121,6 +1126,12 @@ export class GhostlyNode implements EngineImplementation {
   deviceNewSecret(): Promise<DeviceSetView> { return this.deviceOps.deviceNewSecret(); }
   deviceSecretOfferDismiss(): Promise<void> { return this.deviceOps.deviceSecretOfferDismiss(); }
   deviceSetNoticeSeen(): Promise<void> { return this.deviceOps.deviceSetNoticeSeen(); }
+  companionStatus(arg0?: { showSecret?: boolean }): Promise<CompanionStatusView> { return this.deviceOps.companionStatus(arg0); }
+  pairCompanion(arg0?: CompanionPairParams): Promise<CompanionStatusView> { return this.deviceOps.pairCompanion(arg0); }
+  revokeCompanion(arg0: { device: string; rotateSecret?: boolean }): Promise<CompanionStatusView> { return this.deviceOps.revokeCompanion(arg0); }
+  companionSetEnabled(arg0: { enabled: boolean }): Promise<CompanionStatusView> { return this.deviceOps.companionSetEnabled(arg0); }
+  syncCompanionNow(arg0?: { device?: string; scopes?: string[]; timeoutSeconds?: number }): Promise<CompanionSyncResultView> { return this.deviceOps.syncCompanionNow(arg0); }
+  companionMarkRead(arg0: { scope: string; upToTimestamp: number; messageId?: string }): Promise<void> { return this.deviceOps.companionMarkRead(arg0); }
   deviceTurnCheck(): Promise<null> { return this.deviceOps.deviceTurnCheck(); }
   devicePushState(): Promise<null> { return this.deviceOps.devicePushState(); }
   devicePushSet(): Promise<void> { return this.deviceOps.devicePushSet(); }
@@ -1198,7 +1209,7 @@ export class GhostlyNode implements EngineImplementation {
   get nativeFailed() { return this.transportOps.nativeFailed; }
   retryNative(): void { return this.transportOps.retryNative(); }
   completeGroupMessage(message: StoredMessage): Promise<StoredMessage | void> { return this.groupOps.completeGroupMessage(message); }
-  messagesChanged(linkId: string, ids: readonly string[]): Promise<void> { return this.chatOps.messagesChanged(linkId, ids); }
+  messagesChanged(linkId: string, ids: readonly string[], options?: { fromCompanionSync?: boolean }): Promise<void> { return this.chatOps.messagesChanged(linkId, ids, options); }
   placed(message: StoredMessage, place?: number): StoredMessage { return this.chatOps.placed(message, place); }
   placeAgain(linkId: string, ids: readonly string[]): Promise<void> { return this.chatOps.placeAgain(linkId, ids); }
   placeAbove(linkId: string, id: string): Promise<number | undefined> { return this.chatOps.placeAbove(linkId, id); }

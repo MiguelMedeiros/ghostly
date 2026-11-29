@@ -401,7 +401,9 @@ export class GroupOps {
     // was cut at 48 code units without a word (through an emoji, at times), and its lines were joined with nothing between.
     const clean = groupName(name);
     if (!clean) throw new Error(`A group's name is 1 to ${MAX_GROUP_NAME_LENGTH} characters on one line`);
-    return { groupId: await this.groups.create(clean, profile === "mesh" ? "mesh" : "community") };
+    const groupId = await this.groups.create(clean, profile === "mesh" ? "mesh" : "community");
+    this.node.deviceOps.companion.onScopeAdded(`group:${groupId}`);
+    return { groupId };
   }
 
   inviteToGroup({ groupId, linkId }: { groupId: string; linkId: string }): Promise<void> {
@@ -412,7 +414,8 @@ export class GroupOps {
   /** Offline, every chat's link is down: said as this app's state, not as the inviter's (who may well be online). */
   async acceptGroupInvitation({ groupId }: { groupId: string }): Promise<void> {
     if (!this.node.networkOn) throw new Error("Go online to join a group");
-    return this.groups.accept(groupId);
+    await this.groups.accept(groupId);
+    this.node.deviceOps.companion.onScopeAdded(`group:${groupId}`);
   }
 
   declineGroupInvitation({ groupId }: { groupId: string }): Promise<void> { return this.groups.decline(groupId); }
@@ -431,7 +434,9 @@ export class GroupOps {
   async joinGroupByLink({ link }: { link: string }): Promise<{ groupId: string }> {
     if (typeof link !== "string") throw new Error("This is not a link to a group");
     if (!this.node.networkOn) throw new Error("Go online to join a group");
-    return { groupId: await this.groups.joinByLink(link) };
+    const groupId = await this.groups.joinByLink(link);
+    this.node.deviceOps.companion.onScopeAdded(`group:${groupId}`);
+    return { groupId };
   }
 
   async sendGroupMessage({ groupId, text: given, mentions, replyTo, card: raw, button }: { groupId: string; text: string; mentions?: GroupMention[]; replyTo?: string; card?: unknown; button?: string }): Promise<{ error: string | null; messageId?: string; refused?: boolean }> {
