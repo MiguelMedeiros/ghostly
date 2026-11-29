@@ -629,6 +629,37 @@ export class CompanionPeerManager {
     this.enabled = stored.enabled === true;
     this.initialized = true;
     this.loadError = null;
+    this.seedDroppedShapesFromState(this.host.getState());
+  }
+
+  /**
+   * Records current shapes for pre-existing links and groups whose companion scopes are already dropped or tombstoned,
+   * so app restarts or sync/stop passes do not treat remotely purged scopes as newly re-added locally.
+   */
+  private seedDroppedShapesFromState(state: EngineState): void {
+    if (!this.engine) return;
+    for (const link of state.links) {
+      if (this.contactShapes.has(link.id)) continue;
+      const chatScope = `chat:${link.id}`;
+      const itemId = safeCompanionItemId(`contact:${link.id}`);
+      if (
+        (isCompanionScope(chatScope) && this.engine.isScopeDropped(chatScope)) ||
+        this.engine.hasTombstone("contacts", itemId)
+      ) {
+        this.contactShapes.set(link.id, this.contactShapeOf(link));
+      }
+    }
+    for (const group of state.groups) {
+      if (this.groupShapes.has(group.id)) continue;
+      const groupScope = `group:${group.id}`;
+      const groupRefId = safeCompanionItemId(`group:${group.id}`);
+      if (
+        (isCompanionScope(groupScope) && this.engine.isScopeDropped(groupScope)) ||
+        this.engine.hasTombstone("contacts", groupRefId)
+      ) {
+        this.groupShapes.set(group.id, this.groupShapeOf(group));
+      }
+    }
   }
 
   private ensureInitialized(role?: CompanionRole, initialSecret?: Uint8Array): void {
@@ -1704,19 +1735,25 @@ export class CompanionPeerManager {
         }
 
         if (msgKind === "sync.delta") {
+          let droppedAny = false;
           for (const item of res.value.message.items) {
             if (item.scope !== "contacts") continue;
             if (typeof item.payload.chat === "string") {
               const chatScope = `chat:${item.payload.chat}`;
               if (isCompanionScope(chatScope) && this.engine.isScopeDropped(chatScope)) {
                 this.purgeScope(chatScope);
+                droppedAny = true;
               }
             } else if (typeof item.payload.group === "string") {
               const groupScope = `group:${item.payload.group}`;
               if (isCompanionScope(groupScope) && this.engine.isScopeDropped(groupScope)) {
                 this.purgeScope(groupScope);
+                droppedAny = true;
               }
             }
+          }
+          if (droppedAny) {
+            this.seedDroppedShapesFromState(this.host.getState());
           }
           if (res.value.message.items.length > 0) {
             const batchItems = res.value.message.items;
@@ -2274,11 +2311,12 @@ export class CompanionPeerManager {
   private async seedFromHostState(): Promise<void> {
     if (this.loadError || !this.enabled || !this.engine) return;
     const current = this.host.getState();
+    this.seedDroppedShapesFromState(current);
     this.captureStateDeltas(current, false);
 
     for (const link of current.links) {
       const scope = `chat:${link.id}`;
-      if (!isCompanionScope(scope) || !this.host.hasChat(link.id)) continue;
+      if (!isCompanionScope(scope) || this.engine.isScopeDropped(scope) || !this.host.hasChat(link.id)) continue;
       const page = await this.host
         .storage()
         .getMessagePage(link.id, { limit: 50 })
@@ -2290,7 +2328,7 @@ export class CompanionPeerManager {
 
     for (const group of current.groups) {
       const scope = `group:${group.id}`;
-      if (!isCompanionScope(scope) || !this.hostHasGroup(group.id)) continue;
+      if (!isCompanionScope(scope) || this.engine.isScopeDropped(scope) || !this.hostHasGroup(group.id)) continue;
       const storageLinkId = `group:${group.id}`;
       const page = await this.host
         .storage()
@@ -2355,20 +2393,27 @@ export class CompanionPeerManager {
 
     const isGroup = linkId.startsWith("group:");
     const scope = isGroup ? linkId : `chat:${linkId}`;
-    if (!isCompanionScope(scope)) return false;
+    if (!isCompanionScope(scope) || this.engine.isScopeDropped(scope)) return false;
 
     let changed = false;
+    const ownId = this.signer ? deviceKeyZ32(this.signer.publicKey) : "";
     const itemId = safeCompanionItemId(msg.id);
     const existing = this.engine.getItem(scope, itemId);
     const editSeq = msg.edit && !(msg.sender === "me" && msg.edit.restore) ? msg.edit.seq : 0;
+    const prevEdits = typeof existing?.payload.edits === "number" ? existing.payload.edits : 0;
     const kind = editSeq > 0 ? (isGroup ? "group.edit" : "chat.edit") : isGroup ? "group.message" : "chat.message";
     const minRev = 1 + editSeq;
 
-    const sameContent =
+    const holdPeerContent =
       existing !== undefined &&
-      existing.kind === kind &&
-      existing.payload.text === msg.text &&
-      (editSeq === 0 || existing.payload.edits === editSeq);
+      !existing.deleted &&
+      (prevEdits > editSeq || (existing.authorDevice !== ownId && prevEdits === editSeq));
+    const sameContent =
+      holdPeerContent ||
+      (existing !== undefined &&
+        existing.kind === kind &&
+        existing.payload.text === msg.text &&
+        (editSeq === 0 || existing.payload.edits === editSeq));
 
     if (!sameContent) {
       const payload = isGroup ? this.storedGroupPayload(msg, editSeq) : this.storedChatPayload(msg, editSeq);
@@ -2467,12 +2512,12 @@ export class CompanionPeerManager {
       const wasDropped =
         Boolean(isCompanionScope(chatScope) && this.engine?.isScopeDropped(chatScope)) ||
         Boolean(this.engine?.hasTombstone("contacts", itemId));
+      const shape = this.contactShapeOf(link);
+      const prev = this.contactShapes.get(link.id);
+      if (wasDropped && prev !== undefined) continue;
       if (isCompanionScope(chatScope)) {
         this.engine?.undropScope(chatScope);
       }
-
-      const shape = this.contactShapeOf(link);
-      const prev = this.contactShapes.get(link.id);
       if (prev !== shape || wasDropped) {
         const cur = !wasDropped ? this.engine?.getItem("contacts", itemId) : undefined;
         const holdForRemoteContact = Boolean(!prev && !wasDropped && cur && !cur.deleted && cur.authorDevice !== ownId);
@@ -2587,7 +2632,9 @@ export class CompanionPeerManager {
       const groupRefId = safeCompanionItemId(`group:${group.id}`);
       const wasDropped = Boolean(this.engine?.isScopeDropped(scope) || this.engine?.hasTombstone("contacts", groupRefId));
       const shape = this.groupShapeOf(group);
-      if (this.groupShapes.get(group.id) === shape && !wasDropped) continue;
+      const prevGroup = this.groupShapes.get(group.id);
+      if (wasDropped && prevGroup !== undefined) continue;
+      if (prevGroup === shape && !wasDropped) continue;
       this.groupShapes.set(group.id, shape);
       if (wasDropped) {
         this.engine?.undropScope(scope);
