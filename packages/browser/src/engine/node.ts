@@ -54,7 +54,7 @@ import { CATCH_UP_SLACK_MS, CLOCK_SAMPLES, messageAttention, writtenAt } from ".
 import { DEFAULT_HYPERDHT_RELAY, hyperdhtRelayProblem } from "../shared/hyperdhtRelay";
 import { pushRelayProblem } from "../shared/pushRelay";
 import { MAX_IROH_RELAYS, irohRelayProblem } from "../platform/irohWeb";
-import { CLEAR_WITHDRAW_MS, DEFAULT_SETTINGS, FEEDBACK_KEPT, type LiveLink, linkFilesFrom, type SpareInvite, STARTUP_QUIET_MS, newLiveLink, type NodeOptions, type NodeEvents, refusingWhileLimited, blockedKeys, outgoingFileId } from "./nodeTypes";
+import { CLEAR_WITHDRAW_MS, DEFAULT_SETTINGS, FEEDBACK_KEPT, type LiveLink, LinkMap, linkFilesFrom, type SpareInvite, STARTUP_QUIET_MS, newLiveLink, type NodeOptions, type NodeEvents, refusingWhileLimited, blockedKeys, outgoingFileId } from "./nodeTypes";
 import { StateSnapshot } from "./stateSnapshot";
 import { IdentityOps } from "./identityOps";
 import { DeviceOps } from "./deviceOps";
@@ -122,7 +122,7 @@ export class GhostlyNode implements EngineImplementation {
 
   readonly localFetch: LocalFetch;
 
-  readonly links = new Map<string, LiveLink>();
+  readonly links = new LinkMap();
 
   services: StoredService[] = [];
 
