@@ -579,6 +579,49 @@ export class Communities {
     if (await unmark(this.marks, group, groupId, this.store, removed, mentionOnly) && group) await this.store.putGroup(group);
   }
 
+  /** Updates list marks at arrival time (`came`) and persists `group.came` when a community message arrives over `companion-sync/1`. */
+  async noteSyncedMessage(groupId: string, message: StoredMessage): Promise<void> {
+    const group = this.stored.get(groupId);
+    if (!group || message.event || message.groupPay) return;
+    const peer = message.sender !== "me";
+    const mentioned = Boolean(message.mentioned);
+    const came = arrivalNow(this.now());
+    const before = group.came;
+    markCame(this.marks, groupId, message.id, came, peer, mentioned);
+    noteCame(group, came, peer, mentioned, this.marks.by.get(groupId));
+    if (group.came !== before) await this.store.putGroup(group);
+  }
+
+  /**
+   * Effective local read timestamp for an inbound `group.read` cursor: if the cursor covers the newest peer message
+   * (whose arrival mark `lastPeerMessageAt` may be later than its written timestamp due to catch-up), advances past
+   * `lastPeerMessageAt` and `lastMentionAt` so already-read caught-up messages clear unread.
+   */
+  async effectiveReadCursorAt(groupId: string, upToTimestamp: number, messageId?: string): Promise<number> {
+    if (!this.stored.has(groupId)) return upToTimestamp;
+    const by = this.marks.by.get(groupId);
+    const peerId = by?.peer;
+    if (!peerId) return Math.max(upToTimestamp, this.lastMessageAt.get(groupId) ?? 0);
+    if (messageId && peerId === messageId) {
+      return Math.max(
+        upToTimestamp,
+        this.lastPeerMessageAt.get(groupId) ?? 0,
+        this.lastMentionAt.get(groupId) ?? 0,
+        this.lastMessageAt.get(groupId) ?? 0,
+      );
+    }
+    const peerRow = await this.store.getMessage?.(`group:${groupId}`, peerId);
+    if (peerRow && peerRow.timestamp <= upToTimestamp) {
+      return Math.max(
+        upToTimestamp,
+        this.lastPeerMessageAt.get(groupId) ?? 0,
+        this.lastMentionAt.get(groupId) ?? 0,
+        this.lastMessageAt.get(groupId) ?? 0,
+      );
+    }
+    return upToTimestamp;
+  }
+
   views(): GroupView[] {
     return [...this.stored.values()].flatMap(group => this.viewOf(group));
   }

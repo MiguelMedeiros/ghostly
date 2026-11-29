@@ -1,0 +1,232 @@
+import { act, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createIdentity } from "@ghostly/core";
+import type { CompanionStatusView, CompanionSyncResultView } from "@ghostly/browser/shared/types";
+import { Sidebar } from "../../components/Sidebar";
+import { UpdateProvider } from "../../contexts/UpdateContext";
+import { groupReadAt } from "../../lib/groups";
+import * as shareLink from "../../lib/shareLink";
+import { addMessages, ensureSession, getUnreadCount, loadSession } from "../../lib/storage";
+import { Profile } from "../../pages/Profile";
+import { loadLocale } from "../../locales";
+import { fakeEngine, groupView, linkView } from "../fakeEngine";
+import { renderApp } from "../render";
+// covers: devices.companion.app
+
+const PEER_ID = "a".repeat(52);
+const PEER_KEY = "B".repeat(43);
+const OWN_ID = "c".repeat(52);
+const OWN_KEY = "D".repeat(43);
+const SECRET = "S".repeat(43);
+
+function makeStatus(patch: Partial<CompanionStatusView> = {}): CompanionStatusView {
+  const peer = {
+    deviceId: PEER_ID,
+    key: PEER_KEY,
+    role: "companion" as const,
+    name: "Home Pi",
+    connected: true,
+    peerCursors: { "chat:alice": 4, contacts: 1 },
+    ackedCursors: { "chat:alice": 2, contacts: 1 },
+    pendingDeltas: 0,
+  };
+  const companions = patch.companions ?? [peer];
+  return {
+    enabled: true,
+    running: true,
+    role: "client",
+    deviceId: OWN_ID,
+    deviceKey: OWN_KEY,
+    deviceSetSecret: "<hidden>",
+    pairingCode: null,
+    cliEnrollCommand: `ghostly companion on --device "client:${OWN_KEY}:App"`,
+    scopes: { "chat:alice": 2, contacts: 1 },
+    scopeCounts: { "chat:alice": 2, contacts: 1 },
+    bufferedDeltas: 3,
+    readCursors: {},
+    companions,
+    devices: companions,
+    ...patch,
+  };
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  localStorage.clear();
+  sessionStorage.clear();
+  fakeEngine.reset?.();
+});
+
+describe("Profile Companion Sync lazy UI", () => {
+  it("loads CompanionSyncSection on demand, pairs a companion, copies pairing code via copySecret (revealing on refusal), syncs now, and revokes", async () => {
+    const copySecretSpy = vi.spyOn(shareLink, "copySecret").mockResolvedValue();
+    const copyTextSpy = vi.spyOn(shareLink, "copyText").mockResolvedValue();
+
+    let current = makeStatus({
+      enabled: false,
+      running: false,
+      deviceId: null,
+      deviceKey: null,
+      cliEnrollCommand: null,
+      scopes: {},
+      scopeCounts: {},
+      bufferedDeltas: 0,
+      companions: [],
+      devices: [],
+    });
+
+    fakeEngine.on("deviceSet", () => ({ state: "single", devices: [] }));
+    fakeEngine.on("deviceHandoffView", () => null);
+    fakeEngine.on("companionStatus", (params) => ({
+      ...current,
+      deviceSetSecret: params?.showSecret && current.deviceId ? SECRET : "<hidden>",
+      pairingCode:
+        params?.showSecret && current.deviceId
+          ? `ghostly-companion:v1:${SECRET}:${OWN_KEY}:client:App`
+          : null,
+    }));
+    fakeEngine.on("pairCompanion", () => {
+      current = makeStatus();
+      return current;
+    });
+    fakeEngine.on("syncCompanionNow", (): CompanionSyncResultView => ({
+      enabled: current.enabled,
+      role: current.role,
+      deviceId: current.deviceId,
+      scopes: current.scopes,
+      scopeCounts: current.scopeCounts,
+      bufferedDeltas: current.bufferedDeltas,
+      readCursors: current.readCursors,
+      syncedDevices: current.companions.length,
+      companions: current.companions.map((c) => ({ ...c, synced: true })),
+      devices: current.companions.map((c) => ({ ...c, synced: true })),
+    }));
+    fakeEngine.on("companionSetEnabled", ({ enabled }) => {
+      current = { ...current, enabled, running: enabled };
+      return current;
+    });
+    fakeEngine.on("revokeCompanion", () => {
+      current = makeStatus({ companions: [] });
+      return current;
+    });
+
+    const { user } = renderApp(<Profile />);
+
+    // Before clicking Pair companion, companionStatus is not called eagerly on idle Profile mount.
+    const card = await screen.findByTestId("profile-companion");
+    expect(fakeEngine.callsTo("companionStatus")).toHaveLength(0);
+
+    await user.click(within(card).getByTestId("companion-open"));
+
+    // Lazy CompanionSyncSection mounts and shows the pairing form.
+    const codeInput = await screen.findByTestId("companion-input-code");
+    const pairingUri = `ghostly-companion:v1:${SECRET}:${PEER_KEY}:companion`;
+    await user.type(codeInput, pairingUri);
+    await user.type(screen.getByTestId("companion-input-name"), "Home Pi");
+    await user.click(screen.getByTestId("companion-pair-submit"));
+
+    await waitFor(() => expect(fakeEngine.callsTo("pairCompanion")).toHaveLength(1));
+    expect(fakeEngine.callsTo("pairCompanion")[0]).toMatchObject({
+      pairingCode: pairingUri,
+      name: "Home Pi",
+    });
+
+    const peerRow = await screen.findByTestId("companion-peer-row");
+    expect(peerRow).toHaveTextContent("Home Pi");
+    expect(within(peerRow).getByTestId("companion-peer-status")).toHaveAttribute("data-connected", "true");
+    expect(screen.getByTestId("companion-cli-command")).toHaveTextContent("ghostly companion on --device");
+
+    // Copy CLI command uses plain copyText (no secret in it).
+    await user.click(screen.getByTestId("companion-copy-cli"));
+    expect(copyTextSpy).toHaveBeenCalledWith(`ghostly companion on --device "client:${OWN_KEY}:App"`);
+    expect(copySecretSpy).not.toHaveBeenCalled();
+
+    // Reveal pairing code and copy via copySecret.
+    const expectedCode = `ghostly-companion:v1:${SECRET}:${OWN_KEY}:client:App`;
+    await user.click(screen.getByTestId("companion-toggle-secret"));
+    expect(await screen.findByTestId("companion-pairing-code")).toHaveTextContent(expectedCode);
+    await user.click(screen.getByTestId("companion-copy-code"));
+    expect(copySecretSpy).toHaveBeenCalledWith(expectedCode);
+
+    // If sensitive copy is refused by the host, keep the pairing code shown to copy by hand and surface the notice.
+    copySecretSpy.mockRejectedValueOnce(new Error("Sensitive clipboard refused"));
+    await user.click(screen.getByTestId("companion-copy-code"));
+    expect(await screen.findByTestId("companion-error")).toHaveTextContent(
+      "Could not copy. Select the code above and copy it.",
+    );
+    expect(screen.getByTestId("companion-pairing-code")).toHaveTextContent(expectedCode);
+
+    // Sync now
+    await user.click(within(peerRow).getByTestId("companion-sync-peer"));
+    await waitFor(() => expect(fakeEngine.callsTo("syncCompanionNow")).toHaveLength(1));
+    expect(await screen.findByTestId("companion-sync-done")).toBeInTheDocument();
+
+    // Revoke with confirmation
+    await user.click(within(peerRow).getByTestId("companion-revoke"));
+    await user.click(within(peerRow).getByTestId("companion-revoke-confirm"));
+    await waitFor(() => expect(fakeEngine.callsTo("revokeCompanion")).toHaveLength(1));
+    expect(screen.queryByTestId("companion-peer-row")).toBeNull();
+  });
+
+  it("applies inbound chat.read and group.read cursors from EngineState to clear unread counts", async () => {
+    const alice = createIdentity();
+    const me = createIdentity();
+    const sessionId = ensureSession({
+      seedB64: me.seedB64,
+      peerPubKeyB64: alice.pubKeyZ32,
+      encKeyB64: createIdentity().seedB64,
+      profile: "paired-chat/1",
+    });
+    addMessages(sessionId, [
+      { id: "peer_1", text: "first unread", sender: "peer", timestamp: 1_000 },
+      { id: "peer_2", text: "second unread", sender: "peer", timestamp: 2_000 },
+    ]);
+    expect(getUnreadCount(loadSession(sessionId)!)).toBe(2);
+
+    fakeEngine.update({
+      links: [linkView({ id: "link-alice", peerPubKeyZ32: alice.pubKeyZ32, lastMessageAt: 2_000 })],
+      groups: [groupView({ id: "grp-1", name: "Crew", lastMessageAt: 3_000, lastPeerMessageAt: 50_000 })],
+    });
+
+    renderApp(
+      <UpdateProvider>
+        <Sidebar />
+      </UpdateProvider>,
+    );
+    expect(await screen.findByTestId("chat-row-unread")).toHaveTextContent("2");
+    expect(groupReadAt("grp-1")).toBe(0);
+
+    // Companion sync delivers chat.read and group.read cursors covering both chats.
+    act(() => {
+      fakeEngine.update({
+        companion: {
+          enabled: true,
+          connectedPeers: 1,
+          totalPeers: 1,
+          pendingDeltas: 0,
+          readCursors: {
+            "chat:link-alice": { upToTimestamp: 2_000, messageId: "peer_2" },
+            "group:grp-1": { upToTimestamp: 50_000, messageId: "gm_1" },
+          },
+        },
+      });
+    });
+
+    await waitFor(() => expect(getUnreadCount(loadSession(sessionId)!)).toBe(0));
+    expect(groupReadAt("grp-1")).toBe(50_000);
+    await waitFor(() => expect(screen.queryByTestId("chat-row-unread")).toBeNull());
+  });
+
+  it("renders cleanly in Arabic RTL when companion sync is active", async () => {
+    await loadLocale("ar");
+    fakeEngine.on("deviceSet", () => ({ state: "single", devices: [] }));
+    fakeEngine.on("deviceHandoffView", () => null);
+    fakeEngine.on("companionStatus", () => makeStatus());
+    fakeEngine.update({ companion: { enabled: true, connectedPeers: 1, totalPeers: 1, pendingDeltas: 0 } });
+
+    renderApp(<Profile />, { language: "ar" });
+    const peerRow = await screen.findByTestId("companion-peer-row");
+    expect(peerRow).toHaveTextContent("Home Pi");
+    expect(document.documentElement).toHaveAttribute("dir", "rtl");
+  });
+});

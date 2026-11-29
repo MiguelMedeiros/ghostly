@@ -125,6 +125,7 @@ export class StateSnapshot {
       nostr: this.node.nostrSocial.state(),
       edges: [...[...this.node.links.values()].filter(live => live.stored.group && !live.stored.groupEntry).map(viewOf), ...pay],
       groups,
+      ...(this.node.deviceOps.companion.summary() && { companion: this.node.deviceOps.companion.summary() }),
     };
   }
 
@@ -413,7 +414,9 @@ export class StateSnapshot {
       this.stateTimer = null;
       // Asked for just before another device's turn stopped this engine: the pages keep the standby screen.
       if (this.node.deviceOps.gatedOut) return;
-      this.node.events.onState(this.node.pushedState());
+      const state = this.node.pushedState();
+      if (!this.node.deviceOps.applyingCompanionSync) this.node.deviceOps.companion.onStateEmitted(state);
+      this.node.events.onState(state);
       this.node.dropBriefViews();
       // A chat deleted or muted, a token made: the other devices learn which tokens the profile hands out.
       if (this.node.deviceLinks) this.node.syncDeviceTokens();
@@ -433,7 +436,9 @@ export class StateSnapshot {
     const stored = this.node.links.get(linkId)?.stored;
     if (!stored) this.groupViews = null;
     else if (stored.group) this.changedGroups.add(stored.group);
-    this.node.events.onState(this.node.pushedState());
+    const state = this.node.pushedState();
+    if (!this.node.deviceOps.applyingCompanionSync) this.node.deviceOps.companion.onStateEmitted(state);
+    this.node.events.onState(state);
     this.node.dropBriefViews();
   }
 

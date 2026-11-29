@@ -1,0 +1,1207 @@
+import "fake-indexeddb/auto";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  COMPANION_AUTH_INIT,
+  COMPANION_AUTH_RESP,
+  COMPANION_FRAME,
+  COMPANION_SYNC_CAPABILITY,
+  CompanionChannel,
+  CompanionRoster,
+  CompanionSyncEngine,
+  CompanionSyncSession,
+  DEVICES_CAPABILITY,
+  GhostLink,
+  createIdentity,
+  deviceEchoFrame,
+  deviceKeyZ32,
+  deviceLinkPairing,
+  fromBase64Url,
+  newDeviceSetSecret,
+  randomBytes,
+  seedSigner,
+  toBase64Url,
+  type CompanionPendingInitiator,
+  type DeviceFrame,
+  type NativeEndpoint,
+  type PollIntervals,
+} from "@ghostly/core";
+import { MemoryPkarr } from "../../core/test/support/pairingWorld";
+import { NativeWorld } from "../../core/test/support/nativeWorld";
+import {
+  COMPANION_SYNC_STORE_KEY,
+  CompanionPeerManager,
+  decodeCompanionPublicKey,
+  decodeCompanionSecret32,
+  encodeCompanionPairingCode,
+  parseCompanionDeviceSpec,
+  parseCompanionPairingCode,
+  type CompanionPeerHost,
+} from "../src/engine/companionPeer";
+import { db } from "../src/engine/db";
+import { GhostlyNode } from "../src/engine/node";
+import { STORES, clearProfileStores, committed, setDatabaseName, store, wrap } from "../src/shared/idb";
+import type { EngineState, Settings, StoredLink } from "../src/shared/types";
+// covers: devices.companion.app, devices.companion.protocol
+
+const FAST_POLL: PollIntervals = { active: 30, idle: 60, fast: 20, background: 80, connected: 200 };
+
+interface HeadlessCompanionSim {
+  readonly signer: ReturnType<typeof seedSigner>;
+  readonly deviceId: string;
+  readonly deviceKey: string;
+  readonly roster: CompanionRoster;
+  readonly engine: CompanionSyncEngine;
+  readonly link: GhostLink;
+  readonly endpoints: NativeEndpoint[];
+  session: CompanionSyncSession | undefined;
+  stop(): Promise<void>;
+  pushToClient(): void;
+}
+
+/**
+ * Runs the exact wire protocol, capabilities, initiator selection, and delta schemas of `packages/cli/src/companion.ts`
+ * (`ghostly companion`) over a real `GhostLink` + `CompanionChannel` + `CompanionSyncSession`.
+ */
+function startHeadlessCompanionPeer(params: {
+  pkarr: MemoryPkarr;
+  native: NativeWorld;
+  name: string;
+  deviceSetSecret: Uint8Array;
+  companionSigner?: ReturnType<typeof seedSigner>;
+  clientPublicKey: Uint8Array;
+  clientName?: string;
+  existingEngine?: CompanionSyncEngine;
+  existingRoster?: CompanionRoster;
+}): HeadlessCompanionSim {
+  const signer = params.companionSigner ?? seedSigner(randomBytes(32));
+  const ownId = deviceKeyZ32(signer.publicKey);
+  const clientId = deviceKeyZ32(params.clientPublicKey);
+  const roster =
+    params.existingRoster ??
+    new CompanionRoster(params.deviceSetSecret, [
+      { key: signer.publicKey, role: "companion", name: params.name },
+      { key: params.clientPublicKey, role: "client", name: params.clientName ?? "Desktop" },
+    ]);
+  const engine =
+    params.existingEngine ??
+    new CompanionSyncEngine({
+      deviceKey: signer.publicKey,
+      role: "companion",
+      roster,
+      defaultMaxBatchBytes: 32_768,
+      defaultMaxBatchItems: 64,
+    });
+
+  const pairing = deviceLinkPairing(roster.deviceSetSecret, signer, params.clientPublicKey);
+  let stopped = false;
+  let handshakeTranscript: string | undefined;
+  let pending: CompanionPendingInitiator | undefined;
+  let session: CompanionSyncSession | undefined;
+  const endpoints: NativeEndpoint[] = [];
+
+  const sendStartSync = () => {
+    if (!session || session.channel.isClosed) return;
+    const hello = session.startSync({ maxBatchBytes: 32_768, maxBatchItems: 64 });
+    if (hello.ok) link.sendDeviceFrame(hello.value as unknown as DeviceFrame);
+  };
+
+  const pushToClient = () => {
+    if (!session || session.channel.isClosed) return;
+    const pushed = session.pushUpdates({ maxBatchBytes: 32_768, maxBatchItems: 64 });
+    if (pushed.ok && pushed.value) link.sendDeviceFrame(pushed.value as unknown as DeviceFrame);
+  };
+
+  const link = new GhostLink({
+    ...pairing,
+    deviceCapabilities: [DEVICES_CAPABILITY, COMPANION_SYNC_CAPABILITY],
+    rtcAvailable: false,
+    native: { automatic: true },
+    packetTransports: true,
+    transport: params.pkarr.transport(),
+    pollIntervals: FAST_POLL,
+    madeAt: Date.now(),
+    autoConnect: true,
+    createPeerConnection: () => {
+      throw new ReferenceError("RTCPeerConnection is not defined");
+    },
+    localFetch: async () => {
+      throw new Error("A companion link serves no local web app");
+    },
+    getServices: () => [{ id: "chat", type: "chat" }],
+    getHostedHttpService: () => undefined,
+    events: {
+      onDeviceCapabilities: (agreed) => {
+        if (!agreed.includes(COMPANION_SYNC_CAPABILITY) || stopped) return;
+        if (ownId > clientId) return;
+        const transcriptHash = link.sessionTranscriptHash;
+        if (!transcriptHash || handshakeTranscript === transcriptHash) return;
+        handshakeTranscript = transcriptHash;
+        void CompanionChannel.initiate({
+          signer,
+          role: "companion",
+          peerKey: params.clientPublicKey,
+          transcriptHash,
+          roster,
+        }).then((res) => {
+          if (!res.ok || stopped) {
+            handshakeTranscript = undefined;
+            return;
+          }
+          pending = res.value.pending;
+          try {
+            link.sendDeviceFrame(res.value.initFrame as unknown as DeviceFrame);
+          } catch {
+            handshakeTranscript = undefined;
+            pending = undefined;
+          }
+        });
+      },
+      onDataLinkState: (st) => {
+        if (st !== "open") {
+          handshakeTranscript = undefined;
+          pending = undefined;
+          session?.channel.close();
+          session = undefined;
+        }
+      },
+      onDeviceFrame: (frame) => {
+        if (stopped) return;
+        const echo = deviceEchoFrame(frame);
+        if (echo) {
+          try { link.sendDeviceFrame(echo); } catch { /* ignore */ }
+          return;
+        }
+        if (frame.t === COMPANION_AUTH_INIT) {
+          const transcriptHash = link.sessionTranscriptHash;
+          if (!transcriptHash) return;
+          void CompanionChannel.respond(frame, {
+            signer,
+            role: "companion",
+            transcriptHash,
+            roster,
+          }).then((res) => {
+            if (!res.ok || stopped) return;
+            session?.channel.close();
+            pending = undefined;
+            handshakeTranscript = transcriptHash;
+            session = new CompanionSyncSession(res.value.channel, engine);
+            link.sendDeviceFrame(res.value.respFrame as unknown as DeviceFrame);
+            sendStartSync();
+          });
+          return;
+        }
+        if (frame.t === COMPANION_AUTH_RESP) {
+          if (!pending) return;
+          const p = pending;
+          pending = undefined;
+          const res = p.complete(frame);
+          if (!res.ok) {
+            handshakeTranscript = undefined;
+            return;
+          }
+          session?.channel.close();
+          session = new CompanionSyncSession(res.value, engine);
+          sendStartSync();
+          return;
+        }
+        if (frame.t === COMPANION_FRAME && session) {
+          const res = session.receiveFrameDetailed(frame);
+          if (!res.ok) return;
+          for (const reply of res.value.replies) {
+            try { link.sendDeviceFrame(reply as unknown as DeviceFrame); } catch { return; }
+          }
+          if (
+            res.value.message.type === "sync.delta" &&
+            !res.value.message.hasMore &&
+            res.value.message.items.length > 0 &&
+            engine.getPendingCountForPeer(clientId) > 0
+          ) {
+            pushToClient();
+          }
+        }
+      },
+    },
+  });
+
+  const ep = params.native.endpoint("iroh/1", params.name);
+  endpoints.push(ep);
+  link.registerEndpoint(ep);
+  setTimeout(() => {
+    if (!stopped) link.start();
+  }, 2);
+
+  return {
+    signer,
+    deviceId: ownId,
+    deviceKey: toBase64Url(signer.publicKey),
+    roster,
+    engine,
+    link,
+    endpoints,
+    get session() {
+      return session;
+    },
+    pushToClient,
+    async stop() {
+      stopped = true;
+      session?.channel.close();
+      session = undefined;
+      await link.stop(false).catch(() => {});
+      await Promise.all(endpoints.splice(0).map((e) => e.close().catch(() => {})));
+    },
+  };
+}
+
+describe("CompanionPeerManager pairing codes, sealed storage, and safety boundaries", () => {
+  let profileSeq = 0;
+
+  beforeEach(() => {
+    setDatabaseName(`companion-test-${++profileSeq}`);
+  });
+
+  afterEach(async () => {
+    await clearProfileStores();
+  });
+
+  it("parses pairing URIs, CLI --show-secret JSON, and sibling device specs, and seals secrets at rest", async () => {
+    const companionId = createIdentity();
+    const secret = newDeviceSetSecret();
+    const secretB64 = toBase64Url(secret);
+    const keyB64 = toBase64Url(companionId.publicKey);
+
+    const uri = encodeCompanionPairingCode({
+      deviceSetSecret: secretB64,
+      deviceKey: keyB64,
+      role: "companion",
+      name: "Home Pi",
+    });
+    const parsedUri = parseCompanionPairingCode(uri);
+    expect(toBase64Url(parsedUri.key)).toBe(keyB64);
+    expect(toBase64Url(parsedUri.deviceSetSecret!)).toBe(secretB64);
+    expect(parsedUri.role).toBe("companion");
+    expect(parsedUri.name).toBe("Home Pi");
+
+    // CLI JSON output from `ghostly companion on --show-secret`
+    const cliJson = JSON.stringify({
+      enabled: true,
+      role: "companion",
+      deviceId: companionId.pubKeyZ32,
+      deviceKey: keyB64,
+      deviceSetSecret: secretB64,
+    });
+    const parsedJson = parseCompanionPairingCode(cliJson);
+    expect(toBase64Url(parsedJson.key)).toBe(keyB64);
+    expect(toBase64Url(parsedJson.deviceSetSecret!)).toBe(secretB64);
+
+    // Masked `<hidden>` secret is rejected with an actionable message.
+    expect(() =>
+      parseCompanionPairingCode(JSON.stringify({ deviceKey: keyB64, deviceSetSecret: "<hidden>" })),
+    ).toThrow(/--show-secret/);
+
+    // Device specs matching `ghostly companion on --device`
+    expect(parseCompanionDeviceSpec(`${companionId.pubKeyZ32}:VPS`, "companion")).toMatchObject({
+      role: "companion",
+      name: "VPS",
+    });
+    expect(parseCompanionDeviceSpec(`client:${keyB64}:Laptop`, "companion")).toMatchObject({
+      role: "client",
+      name: "Laptop",
+    });
+    expect(toBase64Url(decodeCompanionPublicKey(companionId.pubKeyZ32))).toBe(keyB64);
+    expect(toBase64Url(decodeCompanionSecret32(Buffer.from(secret).toString("hex")))).toBe(secretB64);
+
+    const events = { onState: vi.fn(), onMessages: vi.fn(), onCallSignal: vi.fn(), onAttention: vi.fn(), onDeviceGate: vi.fn() };
+    const node = new GhostlyNode(events, {
+      automaticWallets: false,
+      singleDevice: true,
+      offline: true,
+      transport: { publish: async () => {}, resolve: async () => null, describe: () => ({ protocol: "mem", relays: [] }) },
+    });
+    await node.start();
+
+    try {
+      const paired = await node.pairCompanion({ pairingCode: uri });
+      expect(paired.enabled).toBe(true);
+      expect(paired.role).toBe("client");
+      expect(paired.deviceSetSecret).toBe("<hidden>");
+      expect(paired.pairingCode).toBeNull();
+      expect(paired.companions).toHaveLength(1);
+      expect(paired.companions[0]).toMatchObject({
+        deviceId: companionId.pubKeyZ32,
+        role: "companion",
+        name: "Home Pi",
+      });
+
+      // Verify IndexedDB record seals both deviceSeed and deviceSetSecret (never plaintext!).
+      const rawStored = await wrap<Record<string, unknown>>(
+        (await store(STORES.settings, "readonly")).get(COMPANION_SYNC_STORE_KEY),
+      );
+      expect(rawStored).toBeDefined();
+      const rawText = JSON.stringify(rawStored);
+      expect(rawText).not.toContain(secretB64);
+      expect(rawStored.deviceSeed).toHaveProperty("sealed");
+      expect(rawStored.deviceSetSecret).toHaveProperty("sealed");
+
+      const revealed = await node.companionStatus({ showSecret: true });
+      expect(revealed.deviceSetSecret).toBe(secretB64);
+      expect(revealed.pairingCode).toMatch(/^ghostly-companion:v1:/);
+      expect(revealed.cliEnrollCommand).toContain("ghostly companion on --device");
+    } finally {
+      await node.shutdown();
+    }
+  });
+
+  it("strictly refuses wallet scopes, Cashu proofs, private keys, seeds, S3 credentials, and Mainnet spend actions", async () => {
+    const stubHost: CompanionPeerHost = {
+      getState: () =>
+        ({
+          links: [
+            {
+              id: "alicechat123",
+              peerPubKeyZ32: createIdentity().pubKeyZ32,
+              label: "Alice",
+              peerNick: "Alice",
+              peerVerified: true,
+              inviteCode: "ghostly1secretinvite",
+              wakeToken: "secretwaketoken",
+            },
+          ],
+          groups: [],
+          settings: {
+            online: true,
+            nick: "SafeNick",
+            mints: ["https://mint.example"],
+            holdStorage: {
+              s3: {
+                endpoint: "https://s3.example",
+                bucket: "b",
+                region: "us-east-1",
+                accessKeyId: "AKIA_SECRET",
+                secretAccessKey: "SUPER_SECRET_S3_KEY",
+              },
+              space: "sp",
+            },
+          } as unknown as Settings,
+          transport: { protocol: "mem", relays: [] },
+        }) as unknown as EngineState,
+      getSettings: () => ({ online: true, nick: "SafeNick" }) as Settings,
+      online: () => false,
+      ownName: () => "Desktop",
+      transport: () => ({ publish: async () => {}, resolve: async () => null, describe: () => ({ protocol: "mem", relays: [] }) }),
+      pollIntervals: () => FAST_POLL,
+      createPeerConnection: () => undefined,
+      nativeTransports: () => ({}),
+      storage: () => db,
+      hasChat: () => true,
+      isMessageDeleted: () => false,
+      applyContactDelta: async () => false,
+      applyChatPinDelta: async () => false,
+      applySafeSettings: async () => false,
+      noteSyncedMessage: async () => {},
+      noteSyncedDelete: async () => {},
+      notifyMessagesChanged: async () => {},
+      emitState: () => {},
+    };
+
+    const manager = new CompanionPeerManager(stubHost);
+    const peer = createIdentity();
+    await manager.pair({ peerKey: `${peer.pubKeyZ32}:Pi` });
+
+    // Wallet & Mainnet policy refusals
+    expect(
+      manager.recordDelta(
+        { scope: "chat:alicechat123", itemId: "m1", revision: 1, kind: "chat.message", timestamp: 100, payload: { text: "hi" } },
+        { kind: "wallet.spend", network: "mainnet", explicitOwnerConfirm: true },
+      ),
+    ).toMatchObject({ ok: false, error: "walletMainnetForbidden" });
+
+    expect(
+      manager.recordDelta(
+        { scope: "chat:alicechat123", itemId: "m1", revision: 1, kind: "chat.message", timestamp: 100, payload: { text: "hi" } },
+        { kind: "wallet.key-sync", network: "testnet" },
+      ),
+    ).toMatchObject({ ok: false, error: "walletMainnetForbidden" });
+
+    // Ecash token, xprv, nsec, wallet settings, and secret material refusals
+    expect(
+      manager.recordDelta({
+        scope: "chat:alicechat123",
+        itemId: "ecash1",
+        revision: 1,
+        kind: "chat.message",
+        timestamp: 100,
+        payload: { text: `cashuA${"Q".repeat(32)}` },
+      }),
+    ).toEqual({ ok: false, error: "walletMainnetForbidden" });
+
+    expect(
+      manager.recordDelta({
+        scope: "settings",
+        itemId: "walletSeed",
+        revision: 1,
+        kind: "setting.set",
+        timestamp: 100,
+        payload: { value: "abandon abandon abandon" },
+      }),
+    ).toEqual({ ok: false, error: "walletMainnetForbidden" });
+
+    expect(
+      manager.recordDelta({
+        scope: "chat:alicechat123",
+        itemId: "ratchet1",
+        revision: 1,
+        kind: "chat.message",
+        timestamp: 100,
+        payload: { ratchetState: "raw-chain-key" },
+      }),
+    ).toEqual({ ok: false, error: "secretMaterialForbidden" });
+
+    await expect(manager.syncNow({ scopes: ["wallet:mainnet"] })).rejects.toThrow(/walletMainnetForbidden/);
+    await expect(manager.markRead({ scope: "cashu:proofs", upToTimestamp: 500 })).rejects.toThrow(/walletMainnetForbidden/);
+
+    // Verify seeded state never captured S3 credentials, mints, inviteCode, or wakeToken.
+    const rawStored = await wrap<Record<string, unknown>>(
+      (await store(STORES.settings, "readonly")).get(COMPANION_SYNC_STORE_KEY),
+    );
+    const dumped = JSON.stringify(rawStored);
+    expect(dumped).not.toContain("SUPER_SECRET_S3_KEY");
+    expect(dumped).not.toContain("AKIA_SECRET");
+    expect(dumped).not.toContain("ghostly1secretinvite");
+    expect(dumped).not.toContain("secretwaketoken");
+    expect(dumped).not.toContain("mint.example");
+
+    await manager.stop();
+  });
+});
+
+describe("GhostlyNode <-> Headless CLI Companion E2E catch-up, convergence, and revocation", { timeout: 30_000 }, () => {
+  let profileSeq = 100;
+  const activeNodes: GhostlyNode[] = [];
+  const activeSims: HeadlessCompanionSim[] = [];
+
+  beforeEach(() => {
+    setDatabaseName(`companion-e2e-${++profileSeq}`);
+  });
+
+  afterEach(async () => {
+    await Promise.all(activeSims.splice(0).map((s) => s.stop()));
+    await Promise.all(activeNodes.splice(0).map((n) => n.shutdown()));
+    await clearProfileStores();
+  });
+
+  it("catches up 100% of offline 1:1 & group messages, edits, tombstones, reactions, pins, contacts, safe settings, and read cursors without handoff blackouts", async () => {
+    const pkarr = new MemoryPkarr({ publishMs: 4, visibleAfterMs: 2, readMs: 4 });
+    const native = new NativeWorld();
+    native.latencyMs = 2;
+    native.dialMs = 5;
+    native.dialFailMs = 15;
+    native.hexIds = true;
+
+    const alice = createIdentity();
+    const chatId = "alice-chat-1";
+    const storedChat: StoredLink = {
+      id: chatId,
+      profile: "paired-chat/1",
+      seedB64: createIdentity().seedB64,
+      peerPubKeyZ32: alice.pubKeyZ32,
+      pairedPeerKey: alice.pubKeyZ32,
+      encKeyB64: toBase64Url(randomBytes(32)),
+      createdAt: 1_000,
+      label: "Alice",
+      peerNick: "Alice",
+    };
+    await db.putLink(storedChat);
+
+    // Pre-populate a message that existed before going offline so companion can delete it while primary sleeps!
+    await db.putMessage({
+      id: "peer_before_sleep",
+      wireId: "before_sleep",
+      linkId: chatId,
+      sender: "peer",
+      text: "Delete me while desktop sleeps",
+      timestamp: 1_500,
+      via: "datalink",
+    });
+
+    const onDeviceGate = vi.fn();
+    const messageChanges: { linkId: string; ids: string[]; deleted: string[] }[] = [];
+    const node = new GhostlyNode(
+      {
+        onState: () => {},
+        onMessages: () => {},
+        onMessageChanges: (linkId, ch) => {
+          messageChanges.push({ linkId, ids: ch.messages.map((m) => m.id), deleted: ch.deleted });
+        },
+        onCallSignal: () => {},
+        onAttention: () => {},
+        onDeviceGate,
+      },
+      {
+        automaticWallets: false,
+        singleDevice: true,
+        transport: pkarr.transport(),
+        pollIntervals: FAST_POLL,
+        nativeTransports: {
+          "iroh/1": async (seedB64) => native.endpoint("iroh/1", `desktop-${seedB64.slice(0, 8)}`),
+          "hyperdht/1": async (seedB64) => native.endpoint("hyperdht/1", `desktop-dht-${seedB64.slice(0, 8)}`),
+        },
+      },
+    );
+    activeNodes.push(node);
+    await node.start();
+
+    // Create a group on the primary node as well!
+    const createdGroup = await node.createGroup({ name: "Ops Crew" });
+    const groupId = createdGroup.groupId;
+
+    // Generate companion credentials and pair both sides!
+    const d = newDeviceSetSecret();
+    const companionSigner = seedSigner(randomBytes(32));
+    const pairedStatus = await node.pairCompanion({
+      peerKey: `companion:${toBase64Url(companionSigner.publicKey)}:Home Pi`,
+      deviceSetSecret: toBase64Url(d),
+      showSecret: true,
+    });
+    const appPublicKey = fromBase64Url(pairedStatus.deviceKey!);
+
+    const companion = startHeadlessCompanionPeer({
+      pkarr,
+      native,
+      name: "home-pi",
+      deviceSetSecret: d,
+      companionSigner,
+      clientPublicKey: appPublicKey,
+      clientName: "Desktop",
+    });
+    activeSims.push(companion);
+
+    // Wait for initial live companion connection & baseline sync - with ZERO Active/Standby handoff gate!
+    await vi.waitFor(
+      async () => {
+        const st = await node.companionStatus();
+        expect(st.companions[0]?.connected).toBe(true);
+      },
+      { timeout: 10_000, interval: 40 },
+    );
+    expect(onDeviceGate).not.toHaveBeenCalled();
+
+    const initialSync = await node.syncCompanionNow({ timeoutSeconds: 5 });
+    expect(initialSync.syncedDevices).toBe(1);
+    expect(companion.engine.getScopeSnapshot("contacts")).toHaveLength(1);
+
+    // --- PRIMARY GOES OFFLINE ---
+    await node.updateSettings({ settings: { online: false } });
+    await vi.waitFor(
+      async () => {
+        const st = await node.companionStatus();
+        expect(st.running).toBe(false);
+        expect(st.companions[0]?.connected).toBe(false);
+      },
+      { timeout: 5_000, interval: 30 },
+    );
+    await new Promise((r) => setTimeout(r, 40));
+
+    // --- WHILE PRIMARY IS OFFLINE, 24/7 COMPANION RECEIVES 1:1 & GROUP TRAFFIC, EDITS, DELETES, REACTIONS, PINS, READS ---
+    const chatScope = `chat:${chatId}` as const;
+    const groupScope = `group:${groupId}` as const;
+
+    // 1) Alice sends two new 1:1 messages while primary is offline
+    expect(
+      companion.engine.appendDelta({
+        scope: chatScope,
+        itemId: "peer_off_1",
+        revision: 1,
+        kind: "chat.message",
+        timestamp: 2_000,
+        payload: { id: "peer_off_1", from: "peer", text: "Offline ping 1 from Alice", timestamp: 2_000, nick: "Alice" },
+      }).ok,
+    ).toBe(true);
+
+    expect(
+      companion.engine.appendDelta({
+        scope: chatScope,
+        itemId: "peer_off_2",
+        revision: 1,
+        kind: "chat.message",
+        timestamp: 2_100,
+        payload: { id: "peer_off_2", from: "peer", text: "Typo before edit", timestamp: 2_100, replyToId: "peer_off_1" },
+      }).ok,
+    ).toBe(true);
+
+    // 2) Alice edits `peer_off_2` BEFORE primary comes back online (compacting rev 1 in companion's log!)
+    expect(
+      companion.engine.appendDelta({
+        scope: chatScope,
+        itemId: "peer_off_2",
+        revision: 2,
+        kind: "chat.edit",
+        timestamp: 2_200,
+        payload: { id: "peer_off_2", from: "peer", text: "Corrected offline message 2", edits: 1, timestamp: 2_100, replyToId: "peer_off_1" },
+      }).ok,
+    ).toBe(true);
+
+    // 3) `peer_before_sleep` is deleted while primary is offline!
+    expect(
+      companion.engine.appendDelta({
+        scope: chatScope,
+        itemId: "peer_before_sleep",
+        revision: 2,
+        kind: "chat.delete",
+        timestamp: 2_300,
+        deleted: true,
+        payload: { id: "peer_before_sleep" },
+      }).ok,
+    ).toBe(true);
+
+    // 4) Reaction + Pin + Read cursor in 1:1 chat
+    expect(
+      companion.engine.appendDelta({
+        scope: chatScope,
+        itemId: "rx:peer_off_1:peer",
+        revision: 1,
+        kind: "chat.reaction",
+        timestamp: 2_350,
+        payload: { messageId: "peer_off_1", by: "peer", emoji: "🔥" },
+      }).ok,
+    ).toBe(true);
+
+    expect(
+      companion.engine.appendDelta({
+        scope: chatScope,
+        itemId: "pin",
+        revision: 1,
+        kind: "chat.pin",
+        timestamp: 2_360,
+        payload: { messageId: "peer_off_1", ref: "off_1", by: "peer" },
+      }).ok,
+    ).toBe(true);
+
+    expect(
+      companion.engine.appendDelta({
+        scope: chatScope,
+        itemId: "read-state",
+        revision: 1,
+        kind: "chat.read",
+        timestamp: 2_400,
+        payload: { upToTimestamp: 2_200, messageId: "peer_off_2" },
+      }).ok,
+    ).toBe(true);
+
+    // 5) Group messages + group edit + group delete + group reaction + group read while primary is offline
+    const bobKey = createIdentity().pubKeyZ32;
+    expect(
+      companion.engine.appendDelta({
+        scope: groupScope,
+        itemId: "gm_off_1",
+        revision: 1,
+        kind: "group.message",
+        timestamp: 3_000,
+        payload: { id: "gm_off_1", from: "peer", text: "Group alert draft", timestamp: 3_000, member: bobKey, nick: "Bob" },
+      }).ok,
+    ).toBe(true);
+
+    expect(
+      companion.engine.appendDelta({
+        scope: groupScope,
+        itemId: "gm_off_1",
+        revision: 2,
+        kind: "group.edit",
+        timestamp: 3_100,
+        payload: { id: "gm_off_1", from: "peer", text: "Group alert v2 (edited offline)", edits: 1, timestamp: 3_000, member: bobKey, nick: "Bob" },
+      }).ok,
+    ).toBe(true);
+
+    expect(
+      companion.engine.appendDelta({
+        scope: groupScope,
+        itemId: "gm_off_deleted",
+        revision: 1,
+        kind: "group.message",
+        timestamp: 3_150,
+        payload: { id: "gm_off_deleted", from: "peer", text: "Ephemeral", timestamp: 3_150, member: bobKey },
+      }).ok,
+    ).toBe(true);
+
+    expect(
+      companion.engine.appendDelta({
+        scope: groupScope,
+        itemId: "gm_off_deleted",
+        revision: 2,
+        kind: "group.delete",
+        timestamp: 3_200,
+        deleted: true,
+        payload: { id: "gm_off_deleted" },
+      }).ok,
+    ).toBe(true);
+
+    expect(
+      companion.engine.appendDelta({
+        scope: groupScope,
+        itemId: "rx:gm_off_1:me",
+        revision: 1,
+        kind: "group.reaction",
+        timestamp: 3_250,
+        payload: { messageId: "gm_off_1", by: "me", emoji: "✅" },
+      }).ok,
+    ).toBe(true);
+
+    expect(
+      companion.engine.appendDelta({
+        scope: groupScope,
+        itemId: "read-state",
+        revision: 1,
+        kind: "group.read",
+        timestamp: 3_300,
+        payload: { upToTimestamp: 3_100, messageId: "gm_off_1" },
+      }).ok,
+    ).toBe(true);
+
+    // 6) Contact rename + safe setting update on companion
+    expect(
+      companion.engine.appendDelta({
+        scope: "contacts",
+        itemId: `contact:${chatId}`,
+        revision: 5,
+        kind: "contact.upsert",
+        timestamp: 3_400,
+        payload: { chat: chatId, peer: alice.pubKeyZ32, label: "Alice (Synced)", peerName: "Alice W", verified: true },
+      }).ok,
+    ).toBe(true);
+
+    expect(
+      companion.engine.appendDelta({
+        scope: "settings",
+        itemId: "nick",
+        revision: 5,
+        kind: "setting.set",
+        timestamp: 3_450,
+        payload: { key: "nick", value: "Captain Sync" },
+      }).ok,
+    ).toBe(true);
+
+    // --- PRIMARY RECONNECTS AND CATCHES UP 100% ---
+    const catchUpStartedAt = Date.now();
+    await node.updateSettings({ settings: { online: true } });
+    const getStateSpy = vi.spyOn(node, "getState");
+    const holdsSpy = vi.spyOn(node.groups, "holds");
+    const catchUp = await node.syncCompanionNow({ timeoutSeconds: 10 });
+    expect(holdsSpy).toHaveBeenCalledWith(groupId);
+    expect(getStateSpy).not.toHaveBeenCalled();
+    getStateSpy.mockRestore();
+    holdsSpy.mockRestore();
+    expect(catchUp.syncedDevices).toBe(1);
+    expect(onDeviceGate).not.toHaveBeenCalled();
+
+    // Verify 1:1 chat messages, edits, tombstone deletion, reactions, reply quote, and pin!
+    const chatMessages = await node.getMessages(chatId);
+    expect(chatMessages.map((m) => m.id)).toEqual(["peer_off_1", "peer_off_2"]);
+    expect(chatMessages[0]?.text).toBe("Offline ping 1 from Alice");
+    expect(chatMessages[0]?.reactions?.peer?.e).toBe("🔥");
+    expect(chatMessages[1]?.text).toBe("Corrected offline message 2");
+    expect(chatMessages[1]?.edit?.seq).toBe(1);
+    expect(chatMessages[1]?.replyTo?.messageId).toBe("peer_off_1");
+    expect(node.deletedIdsOf(chatId)).toContain("peer_before_sleep");
+
+    // Verify group messages, offline edit, tombstone deletion, and reaction!
+    const groupMessages = (await node.getMessages(`group:${groupId}`)).filter((m) => !m.event);
+    expect(groupMessages.map((m) => m.id)).toEqual(["gm_off_1"]);
+    expect(groupMessages[0]?.text).toBe("Group alert v2 (edited offline)");
+    expect(groupMessages[0]?.edit?.seq).toBe(1);
+    expect(groupMessages[0]?.reactions?.me?.e).toBe("✅");
+
+    // Verify contact label, pin, safe setting, group arrival mark (`came`), and read cursors!
+    const stateAfter = node.getState();
+    const groupViewAfter = stateAfter.groups.find((g) => g.id === groupId);
+    expect(groupViewAfter?.lastPeerMessageAt).toBeGreaterThanOrEqual(catchUpStartedAt);
+    const storedGroups = await db.getGroups();
+    expect(storedGroups.find((g) => g.id === groupId)?.came?.peer).toBeGreaterThanOrEqual(catchUpStartedAt);
+    const aliceView = stateAfter.links.find((l) => l.id === chatId);
+    expect(aliceView?.label).toBe("Alice (Synced)");
+    expect(aliceView?.pin?.id).toBe("off_1");
+    expect(stateAfter.settings.nick).toBe("Captain Sync");
+    expect(catchUp.readCursors[chatScope]).toEqual({ upToTimestamp: 2_200, messageId: "peer_off_2" });
+    expect(catchUp.readCursors[groupScope]).toEqual({ upToTimestamp: 3_100, messageId: "gm_off_1" });
+    expect(stateAfter.companion?.readCursors?.[chatScope]).toEqual({ upToTimestamp: 2_200, messageId: "peer_off_2" });
+    expect(stateAfter.companion?.readCursors?.[groupScope]?.upToTimestamp).toBeGreaterThanOrEqual(
+      groupViewAfter!.lastPeerMessageAt!,
+    );
+    expect(messageChanges.some((c) => c.linkId === chatId && c.ids.includes("peer_off_2"))).toBe(true);
+
+    // --- LIVE BIDIRECTIONAL CONVERGENCE & DETERMINISTIC CONFLICT RESOLUTION ---
+    // Send a live message on Primary -> streams automatically to Companion!
+    const sent = await node.sendMessage({ linkId: chatId, text: "Live reply from Desktop" });
+    expect(sent.messageId).toBeTruthy();
+
+    await vi.waitFor(
+      () => {
+        const item = companion.engine.getItem(chatScope, sent.messageId!);
+        expect(item?.payload.text).toBe("Live reply from Desktop");
+      },
+      { timeout: 5_000, interval: 30 },
+    );
+
+    // Edit that message on Primary -> converges to Companion with higher revision!
+    await node.editMessage({ linkId: chatId, messageId: sent.messageId!, text: "Live reply edited on Desktop" });
+    await vi.waitFor(
+      () => {
+        const item = companion.engine.getItem(chatScope, sent.messageId!);
+        expect(item?.payload.text).toBe("Live reply edited on Desktop");
+      },
+      { timeout: 5_000, interval: 30 },
+    );
+
+    // Delete that message on Primary -> tombstone converges to Companion!
+    await node.removeMessage({ linkId: chatId, messageId: sent.messageId! });
+    await vi.waitFor(
+      () => {
+        expect(companion.engine.getItem(chatScope, sent.messageId!)).toBeUndefined();
+      },
+      { timeout: 5_000, interval: 30 },
+    );
+
+    // --- INSTANT REVOCATION ---
+    const afterRevoke = await node.revokeCompanion({ device: companion.deviceId, rotateSecret: true });
+    expect(afterRevoke.companions).toEqual([]);
+
+    // Companion tries to push a post-revocation message -> Primary strictly rejects it!
+    companion.engine.appendDelta({
+      scope: chatScope,
+      itemId: "peer_after_revoke",
+      revision: 1,
+      kind: "chat.message",
+      timestamp: 9_000,
+      payload: { id: "peer_after_revoke", from: "peer", text: "Should never arrive", timestamp: 9_000 },
+    });
+    companion.pushToClient();
+    await new Promise((r) => setTimeout(r, 200));
+
+    const finalMessages = await node.getMessages(chatId);
+    expect(finalMessages.map((m) => m.id)).not.toContain("peer_after_revoke");
+    await expect(node.syncCompanionNow({ device: companion.deviceId })).rejects.toThrow(/deviceRevoked/);
+  });
+
+  it("converges bidirectional concurrent offline edits and deletes deterministically across primary and companion", async () => {
+    const pkarr = new MemoryPkarr({ publishMs: 4, visibleAfterMs: 2, readMs: 4 });
+    const native = new NativeWorld();
+    native.latencyMs = 2;
+    native.dialMs = 5;
+    native.dialFailMs = 15;
+    native.hexIds = true;
+
+    const alice = createIdentity();
+    const chatId = "alice-converge-1";
+    const chatScope = `chat:${chatId}` as const;
+    await db.putLink({
+      id: chatId,
+      profile: "paired-chat/1",
+      seedB64: createIdentity().seedB64,
+      peerPubKeyZ32: alice.pubKeyZ32,
+      pairedPeerKey: alice.pubKeyZ32,
+      encKeyB64: toBase64Url(randomBytes(32)),
+      createdAt: 1_000,
+      label: "Alice",
+    });
+
+    const node = new GhostlyNode(
+      { onState: () => {}, onMessages: () => {}, onCallSignal: () => {}, onAttention: () => {}, onDeviceGate: () => {} },
+      {
+        automaticWallets: false,
+        singleDevice: true,
+        transport: pkarr.transport(),
+        pollIntervals: FAST_POLL,
+        nativeTransports: {
+          "iroh/1": async (seedB64) => native.endpoint("iroh/1", `conv-${seedB64.slice(0, 8)}`),
+        },
+      },
+    );
+    activeNodes.push(node);
+    await node.start();
+
+    const mEdit = await node.sendMessage({ linkId: chatId, text: "Initial text" });
+    const mDeleteWins = await node.sendMessage({ linkId: chatId, text: "Will be deleted at same rev" });
+
+    const d = newDeviceSetSecret();
+    const companionSigner = seedSigner(randomBytes(32));
+    const pairedStatus = await node.pairCompanion({
+      peerKey: `companion:${toBase64Url(companionSigner.publicKey)}:Pi-Converge`,
+      deviceSetSecret: toBase64Url(d),
+    });
+
+    const companion = startHeadlessCompanionPeer({
+      pkarr,
+      native,
+      name: "pi-converge",
+      deviceSetSecret: d,
+      companionSigner,
+      clientPublicKey: fromBase64Url(pairedStatus.deviceKey!),
+      clientName: "Desktop",
+    });
+    activeSims.push(companion);
+
+    await vi.waitFor(
+      async () => expect((await node.companionStatus()).companions[0]?.connected).toBe(true),
+      { timeout: 10_000, interval: 40 },
+    );
+    await node.syncCompanionNow({ timeoutSeconds: 5 });
+
+    // Partition primary and companion!
+    await node.updateSettings({ settings: { online: false } });
+    await vi.waitFor(
+      async () => expect((await node.companionStatus()).companions[0]?.connected).toBe(false),
+      { timeout: 5_000, interval: 30 },
+    );
+    await new Promise((r) => setTimeout(r, 40));
+
+    // Primary edits `mEdit` once (rev 2) and deletes `mDeleteWins` (rev 2) while offline.
+    await node.editMessage({ linkId: chatId, messageId: mEdit.messageId!, text: "Desktop edit rev 2" });
+    await node.removeMessage({ linkId: chatId, messageId: mDeleteWins.messageId! });
+
+    // Companion concurrently edits `mEdit` twice (rev 3 - higher revision wins!) and edits `mDeleteWins` at rev 2
+    // with an equal/earlier timestamp so the tombstone deterministically wins!
+    expect(
+      companion.engine.appendDelta({
+        scope: chatScope,
+        itemId: mEdit.messageId!,
+        revision: 3,
+        kind: "chat.edit",
+        timestamp: Date.now() + 5_000,
+        payload: {
+          id: mEdit.messageId!,
+          from: "me",
+          text: "Companion edit rev 3 wins",
+          edits: 2,
+          timestamp: Date.now(),
+        },
+      }).ok,
+    ).toBe(true);
+
+    expect(
+      companion.engine.appendDelta({
+        scope: chatScope,
+        itemId: mDeleteWins.messageId!,
+        revision: 2,
+        kind: "chat.edit",
+        timestamp: 1_000,
+        payload: {
+          id: mDeleteWins.messageId!,
+          from: "me",
+          text: "Companion stale edit rev 2",
+          edits: 1,
+          timestamp: 1_000,
+        },
+      }).ok,
+    ).toBe(true);
+
+    // Reconnect and sync both directions!
+    await node.updateSettings({ settings: { online: true } });
+    const res = await node.syncCompanionNow({ timeoutSeconds: 10 });
+    expect(res.syncedDevices).toBe(1);
+    companion.pushToClient();
+    await node.syncCompanionNow({ timeoutSeconds: 5 });
+
+    // Both primary storage and companion engine converge identically!
+    const msgs = await node.getMessages(chatId);
+    expect(msgs.map((m) => m.id)).toEqual([mEdit.messageId]);
+    expect(msgs[0]?.text).toBe("Companion edit rev 3 wins");
+    expect(node.deletedIdsOf(chatId)).toContain(mDeleteWins.messageId!);
+    expect(companion.engine.getItem(chatScope, mEdit.messageId!)?.payload.text).toBe("Companion edit rev 3 wins");
+    expect(companion.engine.getItem(chatScope, mDeleteWins.messageId!)).toBeUndefined();
+  });
+
+  it("never resurrects removed 1:1 chats or left/forgotten groups on bidirectional catch-up, purges companion scopes, and guards tampered stores", async () => {
+    const pkarr = new MemoryPkarr({ publishMs: 4, visibleAfterMs: 2, readMs: 4 });
+    const native = new NativeWorld();
+    native.latencyMs = 2;
+    native.dialMs = 5;
+    native.dialFailMs = 15;
+    native.hexIds = true;
+
+    const alice = createIdentity();
+    const chatId = "alice-purge-1";
+    const chatScope = `chat:${chatId}` as const;
+    await db.putLink({
+      id: chatId,
+      profile: "paired-chat/1",
+      seedB64: createIdentity().seedB64,
+      peerPubKeyZ32: alice.pubKeyZ32,
+      pairedPeerKey: alice.pubKeyZ32,
+      encKeyB64: toBase64Url(randomBytes(32)),
+      createdAt: 1_000,
+      label: "Alice Secret",
+    });
+
+    const node = new GhostlyNode(
+      { onState: () => {}, onMessages: () => {}, onCallSignal: () => {}, onAttention: () => {}, onDeviceGate: () => {} },
+      {
+        automaticWallets: false,
+        singleDevice: true,
+        transport: pkarr.transport(),
+        pollIntervals: FAST_POLL,
+        nativeTransports: {
+          "iroh/1": async (seedB64) => native.endpoint("iroh/1", `purge-${seedB64.slice(0, 8)}`),
+        },
+      },
+    );
+    activeNodes.push(node);
+    await node.start();
+
+    await node.sendMessage({ linkId: chatId, text: "PRIVATE_CHAT_MSG" });
+    const groupRes = await node.createGroup({ name: "Secret Ops" });
+    const groupId = groupRes.groupId;
+    const groupScope = `group:${groupId}` as const;
+    await node.sendGroupMessage({ groupId, text: "PRIVATE_GROUP_MSG" });
+
+    const d = newDeviceSetSecret();
+    const companionSigner = seedSigner(randomBytes(32));
+    const pairedStatus = await node.pairCompanion({
+      peerKey: `companion:${toBase64Url(companionSigner.publicKey)}:Pi-Purge`,
+      deviceSetSecret: toBase64Url(d),
+    });
+
+    const companion = startHeadlessCompanionPeer({
+      pkarr,
+      native,
+      name: "pi-purge",
+      deviceSetSecret: d,
+      companionSigner,
+      clientPublicKey: fromBase64Url(pairedStatus.deviceKey!),
+      clientName: "Desktop",
+    });
+    activeSims.push(companion);
+
+    await vi.waitFor(
+      async () => expect((await node.companionStatus()).companions[0]?.connected).toBe(true),
+      { timeout: 10_000, interval: 40 },
+    );
+    await node.syncCompanionNow({ timeoutSeconds: 5 });
+
+    // Confirm both secret messages reached the companion before removal.
+    expect(JSON.stringify(companion.engine.getScopeSnapshot(chatScope))).toContain("PRIVATE_CHAT_MSG");
+    expect(JSON.stringify(companion.engine.getScopeSnapshot(groupScope))).toContain("PRIVATE_GROUP_MSG");
+
+    // Take primary offline so companion still holds the old chat + group AND receives new traffic for them!
+    await node.updateSettings({ settings: { online: false } });
+    await vi.waitFor(
+      async () => expect((await node.companionStatus()).companions[0]?.connected).toBe(false),
+      { timeout: 5_000, interval: 30 },
+    );
+    await new Promise((r) => setTimeout(r, 40));
+
+    // User removes the 1:1 chat and leaves/forgets the group on the primary app.
+    await node.removeLink({ linkId: chatId });
+    await node.leaveGroup({ groupId });
+    expect(node.getState().links).toEqual([]);
+    expect(node.getState().groups).toEqual([]);
+
+    // Meanwhile, the 24/7 companion buffers more messages in both scopes before hearing about the removals!
+    expect(
+      companion.engine.appendDelta({
+        scope: chatScope,
+        itemId: "peer_resurrect_chat",
+        revision: 1,
+        kind: "chat.message",
+        timestamp: Date.now() + 2_000,
+        payload: { id: "peer_resurrect_chat", from: "peer", text: "RESURRECT_ATTEMPT_CHAT", timestamp: Date.now() + 2_000 },
+      }).ok,
+    ).toBe(true);
+    expect(
+      companion.engine.appendDelta({
+        scope: groupScope,
+        itemId: "gm_resurrect_group",
+        revision: 1,
+        kind: "group.message",
+        timestamp: Date.now() + 2_100,
+        payload: { id: "gm_resurrect_group", from: "peer", text: "RESURRECT_ATTEMPT_GROUP", timestamp: Date.now() + 2_100 },
+      }).ok,
+    ).toBe(true);
+
+    // Primary reconnects and syncs in both directions!
+    await node.updateSettings({ settings: { online: true } });
+    const synced = await node.syncCompanionNow({ timeoutSeconds: 10 });
+    expect(synced.syncedDevices).toBe(1);
+    companion.pushToClient();
+    await node.syncCompanionNow({ timeoutSeconds: 5 });
+
+    // 1) Neither the removed chat, its messages, nor the left/forgotten group is resurrected on primary!
+    expect(node.getState().links).toEqual([]);
+    expect(node.getState().groups).toEqual([]);
+    expect(await db.getMessages(chatId)).toEqual([]);
+    expect(await db.getMessages(`group:${groupId}`)).toEqual([]);
+
+    // 2) Companion peer ALSO purged both scopes upon receiving the removal tombstones!
+    expect(companion.engine.getScopeSnapshot(chatScope)).toEqual([]);
+    expect(companion.engine.getScopeSnapshot(groupScope)).toEqual([]);
+    expect(companion.engine.isScopeDropped(chatScope)).toBe(true);
+    expect(companion.engine.isScopeDropped(groupScope)).toBe(true);
+
+    // 2b) Sibling that still holds the removed chat locally re-upserts `contacts` at a higher revision and pushes
+    // a new message: primary MUST keep `chatScope` dropped and never store the message in its snapshot at rest!
+    companion.engine.undropScope(chatScope);
+    const contactRev = companion.engine.getItemRevision("contacts", `contact:${chatId}`);
+    expect(
+      companion.engine.appendDelta({
+        scope: "contacts",
+        itemId: `contact:${chatId}`,
+        revision: contactRev + 1,
+        kind: "contact.upsert",
+        timestamp: Date.now() + 3_000,
+        payload: { chat: chatId, peer: alice.pubKeyZ32, label: "Alice Still On Sibling", verified: true },
+      }).ok,
+    ).toBe(true);
+    expect(
+      companion.engine.appendDelta({
+        scope: chatScope,
+        itemId: "peer_sibling_leak",
+        revision: 1,
+        kind: "chat.message",
+        timestamp: Date.now() + 3_100,
+        payload: { id: "peer_sibling_leak", from: "peer", text: "SIBLING_LEAK_ATTEMPT", timestamp: Date.now() + 3_100 },
+      }).ok,
+    ).toBe(true);
+    companion.pushToClient();
+    const afterSiblingUpsert = await node.syncCompanionNow({ timeoutSeconds: 5 });
+    expect(afterSiblingUpsert.scopeCounts[chatScope]).toBeUndefined();
+
+    // 3) Shut down primary and verify persisted companion snapshot purged all chat/group text at rest.
+    await companion.stop();
+    activeSims.length = 0;
+    await node.shutdown();
+    activeNodes.length = 0;
+
+    const rawStored = await wrap<{ snapshot: { scopes: Record<string, unknown>; droppedScopes?: string[] } }>(
+      (await store(STORES.settings, "readonly")).get(COMPANION_SYNC_STORE_KEY),
+    );
+    const dumped = JSON.stringify(rawStored);
+    expect(dumped).not.toContain("PRIVATE_CHAT_MSG");
+    expect(dumped).not.toContain("PRIVATE_GROUP_MSG");
+    expect(dumped).not.toContain("RESURRECT_ATTEMPT_CHAT");
+    expect(dumped).not.toContain("RESURRECT_ATTEMPT_GROUP");
+    expect(dumped).not.toContain("SIBLING_LEAK_ATTEMPT");
+    expect(rawStored.snapshot.droppedScopes).toEqual(expect.arrayContaining([chatScope, groupScope]));
+
+    // 4) Tamper with stored snapshot (`wallet:mainnet`): profile starts cleanly, surfaces `walletMainnetForbidden`
+    // on `companionStatus`, and refuses `pairCompanion` without overwriting the stored credentials!
+    rawStored.snapshot.scopes["wallet:mainnet"] = { headSeq: 1, minRetainedSeq: 1, log: [] };
+    const rw = await store(STORES.settings, "readwrite");
+    await committed(rw.put(rawStored, COMPANION_SYNC_STORE_KEY));
+
+    const node2 = new GhostlyNode(
+      { onState: () => {}, onMessages: () => {}, onCallSignal: () => {}, onAttention: () => {}, onDeviceGate: () => {} },
+      {
+        automaticWallets: false,
+        singleDevice: true,
+        offline: true,
+        transport: { publish: async () => {}, resolve: async () => null, describe: () => ({ protocol: "mem", relays: [] }) },
+      },
+    );
+    activeNodes.push(node2);
+    await expect(node2.start()).resolves.toBeUndefined();
+
+    const badStatus = await node2.companionStatus();
+    expect(badStatus.enabled).toBe(false);
+    expect(badStatus.error).toBe("walletMainnetForbidden");
+    await expect(node2.pairCompanion({ peerKey: `${createIdentity().pubKeyZ32}:Other` })).rejects.toThrow(
+      /walletMainnetForbidden/,
+    );
+  });
+});

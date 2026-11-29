@@ -1386,16 +1386,49 @@ function setReadCount(sessionId: string, count: number, lastId?: string): void {
   }
 }
 
+let sessionReadListener: ((sessionId: string, upToTimestamp: number, messageId?: string) => void) | null = null;
+
+export function setSessionReadListener(
+  listener: ((sessionId: string, upToTimestamp: number, messageId?: string) => void) | null,
+): void {
+  sessionReadListener = listener;
+}
+
 export function markSessionAsRead(sessionId: string): void {
   const session = readShown(sessionId)?.parsed;
   if (!session) return;
+  const prevRead = getLastReadCount(sessionId);
   const total = (session.older ?? 0) + session.messages.length;
   // While session sync is active and this chat has not hydrated from the engine yet, never lower its stored read mark.
-  if (syncActive && !engineBacked.has(getKey(sessionId)) && total < getLastReadCount(sessionId)) {
+  if (syncActive && !engineBacked.has(getKey(sessionId)) && total < prevRead) {
     return;
   }
-  const lastId = session.messages[session.messages.length - 1]?.id;
-  setReadCount(sessionId, total, lastId);
+  const newest = session.messages[session.messages.length - 1];
+  setReadCount(sessionId, total, newest?.id);
+  if (total > prevRead && newest && sessionReadListener) {
+    sessionReadListener(sessionId, newest.timestamp, newest.id);
+  }
+}
+
+/**
+ * Advances `sessionId`'s read mark to cover all stored messages up to `upToTimestamp` (or `messageId`), never lowering
+ * an already higher local read mark (`companion-sync/1` monotonic `chat.read` convergence). Returns true when advanced.
+ */
+export function advanceSessionReadTo(sessionId: string, upToTimestamp: number, messageId?: string): boolean {
+  const session = readShown(sessionId)?.parsed;
+  if (!session || (upToTimestamp <= 0 && !messageId)) return false;
+  let idx = -1;
+  for (let i = 0; i < session.messages.length; i++) {
+    const m = session.messages[i]!;
+    if ((messageId && m.id === messageId) || (upToTimestamp > 0 && m.timestamp <= upToTimestamp)) {
+      idx = i;
+    }
+  }
+  if (idx < 0) return false;
+  const nextRead = (session.older ?? 0) + idx + 1;
+  if (nextRead <= getLastReadCount(sessionId)) return false;
+  setReadCount(sessionId, nextRead, session.messages[idx]?.id);
+  return true;
 }
 
 /**

@@ -2040,6 +2040,78 @@ export interface PushRelayRefused {
   text?: string;
 }
 
+export type CompanionPeerRole = "client" | "companion";
+
+export interface CompanionReadCursor {
+  upToTimestamp: number;
+  messageId?: string;
+}
+
+export interface CompanionPeerDeviceView {
+  deviceId: string;
+  key: string;
+  role: CompanionPeerRole;
+  name: string | null;
+  connected: boolean;
+  peerCursors: Record<string, number>;
+  ackedCursors: Record<string, number>;
+  pendingDeltas: number;
+}
+
+export interface CompanionSummaryView {
+  enabled: boolean;
+  connectedPeers: number;
+  totalPeers: number;
+  pendingDeltas: number;
+  readCursors?: Record<string, CompanionReadCursor>;
+}
+
+export interface CompanionStatusView {
+  enabled: boolean;
+  running: boolean;
+  error?: string;
+  errorDetail?: string;
+  role: CompanionPeerRole;
+  deviceId: string | null;
+  deviceKey: string | null;
+  deviceSetSecret: string | null;
+  pairingCode: string | null;
+  cliEnrollCommand: string | null;
+  scopes: Record<string, number>;
+  scopeCounts: Record<string, number>;
+  bufferedDeltas: number;
+  readCursors: Record<string, CompanionReadCursor>;
+  companions: CompanionPeerDeviceView[];
+  devices: CompanionPeerDeviceView[];
+}
+
+export interface CompanionPairParams {
+  pairingCode?: string;
+  peerKey?: string;
+  deviceSetSecret?: string;
+  name?: string;
+  peerRole?: CompanionPeerRole;
+  role?: CompanionPeerRole;
+  showSecret?: boolean;
+}
+
+export interface CompanionSyncResultDevice extends CompanionPeerDeviceView {
+  synced: boolean;
+}
+
+export interface CompanionSyncResultView {
+  enabled: boolean;
+  role: CompanionPeerRole;
+  deviceId: string | null;
+  scopes: Record<string, number>;
+  scopeCounts: Record<string, number>;
+  bufferedDeltas: number;
+  readCursors: Record<string, CompanionReadCursor>;
+  syncedDevices: number;
+  companions: CompanionSyncResultDevice[];
+  devices: CompanionSyncResultDevice[];
+}
+
 export interface EngineState {
   settings: Settings;
   /**
@@ -2129,4 +2201,6 @@ export interface EngineState {
   groups: GroupView[];
   /** The links of groups' edges: not chats, but payments with a member travel on them. */
   edges?: LinkView[];
+  /** Present when 24/7 companion peer sync (`companion-sync/1`, WISP 07) is configured on this profile. */
+  companion?: CompanionSummaryView;
 }

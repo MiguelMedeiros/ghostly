@@ -17,7 +17,7 @@ import type { Translate } from "../locales/translate";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { engine } from "@ghostly/browser/platform/engine";
 import { NewGroupDialog } from "./NewGroupDialog";
-import { authorRoster, groupPath, groupReadAt, groupRouteId, invitationRow } from "../lib/groups";
+import { authorRoster, groupPath, groupReadAt, groupRouteId, invitationRow, markGroupRead } from "../lib/groups";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { useLabelsFit } from "../hooks/useLabelsFit";
 import { Menu, MenuItem } from "./Menu";
@@ -33,6 +33,7 @@ import { ListNotices } from "./ListNotices";
 import { InstallHint } from "./InstallApp";
 import { StorageKeeper } from "./StorageKeeper";
 import {
+  advanceSessionReadTo,
   isSessionPinned,
   setSessionPinned,
   deleteSession,
@@ -275,6 +276,30 @@ export function Sidebar() {
   useEffect(() => {
     if (activeSessionId && pageShown && !locked) markSessionAsRead(activeSessionId);
   }, [activeSessionId, pageShown, locked, sessions]);
+
+  const companionReadCursors = useEngineValue((s) => s?.companion?.readCursors);
+  useEffect(() => {
+    if (!companionReadCursors) return;
+    const links = engine.state?.links ?? [];
+    const currentSessions = listShownSessions();
+    let changed = false;
+    for (const [scope, cur] of Object.entries(companionReadCursors)) {
+      if (scope.startsWith("chat:")) {
+        const linkId = scope.slice(5);
+        const link = links.find((l) => l.id === linkId);
+        const target = currentSessions.find(
+          (s) => s.id === linkId || (link?.peerPubKeyZ32 && s.peerPubKeyB64 === link.peerPubKeyZ32),
+        );
+        if (target && advanceSessionReadTo(target.id, cur.upToTimestamp, cur.messageId)) {
+          changed = true;
+        }
+      } else if (scope.startsWith("group:")) {
+        const groupId = scope.slice(6);
+        if (cur.upToTimestamp > 0) markGroupRead(groupId, cur.upToTimestamp, false);
+      }
+    }
+    if (changed) refreshSessions();
+  }, [companionReadCursors, refreshSessions]);
 
   // The installed app's shortcuts (manifest.json): `#/new` opens the New menu, `#/scan` opens Join with Scan focused.
   // Any site can send the browser to either address, so neither does anything without a press: a chat made at `#/new`

@@ -20,6 +20,7 @@ const LATER = [
   "ContactIdentitiesPanel-j1.js", "ComposerIdentities-j2.js", "AddIdentityDialog-j3.js", "LightningAddressPay-j4.js",
   "apps-k1.js", "appFetch-k2.js", "webAppsRuntime-k3.js", "Apps-k4.js",
   "AppInstallDialog-k5.js", "ChatAppPanel-k6.js", "ChatAppsDialog-k7.js", "AppCardView-k8.js",
+  "companionPeer-l1.js", "CompanionSyncSection-l2.js",
 ];
 
 interface Page { src: string[]; preload?: string[] }

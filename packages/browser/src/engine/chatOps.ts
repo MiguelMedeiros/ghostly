@@ -918,6 +918,7 @@ export class ChatOps {
     for (const id of before) if (!next.has(id) && this.node.links.has(id)) this.node.chatChanged(id);
     for (const id of next) if (!before.has(id) && this.node.links.has(id)) this.node.chatChanged(id);
     if (chat && this.node.links.has(chat)) this.node.chatChanged(chat);
+    if (opened) this.node.deviceOps.companion.onScreenChanged(opened);
     this.node.metaChanged();
   }
 
@@ -2628,11 +2629,16 @@ export class ChatOps {
       }
     }
     const onChanges = this.node.events.onMessageChanges;
-    if (!onChanges) return this.node.events.onMessages(linkId, await this.node.getMessages(linkId));
+    const notifyCompanion = !this.node.deviceOps.applyingCompanionSync && this.node.deviceOps.companion.isActive();
+    if (!onChanges && !notifyCompanion) return this.node.events.onMessages(linkId, await this.node.getMessages(linkId));
     const unique = [...new Set(ids)];
     if (!unique.length) return;
     const rows = await Promise.all(unique.map(id => this.node.storage.getMessage(linkId, id)));
-    onChanges.call(this.node.events, linkId, { messages: rows.filter((row): row is StoredMessage => !!row).map(withoutFrame), deleted: unique.filter((_, i) => !rows[i]) });
+    const present = rows.filter((row): row is StoredMessage => !!row);
+    const deleted = unique.filter((_, i) => !rows[i]);
+    if (notifyCompanion) this.node.deviceOps.companion.onMessagesChanged(linkId, present, deleted);
+    if (!onChanges) return this.node.events.onMessages(linkId, await this.node.getMessages(linkId));
+    onChanges.call(this.node.events, linkId, { messages: present.map(withoutFrame), deleted });
   }
 
 

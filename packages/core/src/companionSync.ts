@@ -1492,18 +1492,16 @@ export class CompanionSyncEngine {
     let duplicates = 0;
     let stale = 0;
 
-    // Pass 1: apply `contacts` items first so winning `contact.remove` / `contact.upsert` records update `droppedScopes`
+    // Pass 1: apply `contacts` items first so winning `contact.remove` records update `droppedScopes`
     // before `chat:*` (alphabetically ahead of `contacts`) or `group:*` records in the same batch are evaluated.
+    // Remote records may only drop a scope, never un-drop one: un-dropping stays a local decision (`undropScope` / `appendDelta`).
     for (const item of validated) {
       if (item.scope !== "contacts") continue;
       const res = this.ingestValidated(item);
       if (res.status === "applied") {
         applied++;
         const target = contactTargetScope(item.payload);
-        if (target) {
-          if (item.deleted) this.dropScope(target);
-          else this.undropScope(target);
-        }
+        if (target && item.deleted) this.dropScope(target);
       } else if (res.status === "duplicate") {
         duplicates++;
       } else {
@@ -1597,9 +1595,19 @@ export class CompanionSyncEngine {
     return existed;
   }
 
-  /** Clears `scope` from `droppedScopes` when a chat is re-added or a group is re-joined. */
+  /** Clears `scope` from `droppedScopes` when a chat is locally re-added or a group is locally re-joined, resetting peer cursors for `scope`. */
   undropScope(scope: CompanionScope): boolean {
-    return this.droppedScopes.delete(scope);
+    const removed = this.droppedScopes.delete(scope);
+    if (removed) {
+      for (const [peerId, map] of this.peerCursors) {
+        map.delete(scope);
+        if (map.size === 0) this.peerCursors.delete(peerId);
+      }
+      for (const catchUp of this.peerCatchUp.values()) {
+        delete catchUp.cursors[scope];
+      }
+    }
+    return removed;
   }
 
   /** True when `scope` is currently marked purged in `droppedScopes`. */

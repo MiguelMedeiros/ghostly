@@ -1,5 +1,6 @@
 import {
   addMessages,
+  advanceSessionReadTo,
   deleteMessages,
   flushEngineUnreadCounts,
   getLastReadCount,
@@ -9,6 +10,7 @@ import {
   sessionRevision,
   sessionWrites,
   setEngineMessages,
+  setSessionReadListener,
   setSessionSyncActive,
   ensureSession,
   findSession,
@@ -379,6 +381,11 @@ function mirrorMessages(linkId: string, messages: StoredMessage[], changes?: Lis
   if (mirrorPeerNick(session, link)) changed = true;
   if (mirrorIdentityShare(session, link)) changed = true;
   if (dirty || added.length || changed) forget(session.id);
+  const companionCursor = engine.state?.companion?.readCursors?.[`chat:${linkId}`];
+  if (companionCursor && advanceSessionReadTo(session.id, companionCursor.upToTimestamp, companionCursor.messageId)) {
+    clearChatNotification(session.id);
+    changed = true;
+  }
   mirrored.set(linkId, { messages, sessionId: session.id, rev: sessionRevision(session.id), stored: storedSession(session.id) });
   if ((changed || unblockedHydration) && !changes) notifySoon();
   else if (changed) notifySessionsChanged();
@@ -734,12 +741,55 @@ function stopBlockedApps(): void {
   for (const link of engine.state?.links ?? []) if (link.blocked) stopAppsIn(link.id);
 }
 
+function applyCompanionReadCursors(): void {
+  const state = engine.state;
+  const cursors = state?.companion?.readCursors;
+  if (!state || !cursors) return;
+  let advanced = false;
+  for (const [scope, cur] of Object.entries(cursors)) {
+    if (scope.startsWith("chat:")) {
+      const linkId = scope.slice(5);
+      const link = state.links.find((l) => l.id === linkId);
+      const session = (link && mirroredSession(link.peerPubKeyZ32)) ?? loadShownSession(linkId) ?? undefined;
+      if (session && advanceSessionReadTo(session.id, cur.upToTimestamp, cur.messageId)) {
+        clearChatNotification(session.id);
+        advanced = true;
+      }
+    } else if (scope.startsWith("group:")) {
+      const groupId = scope.slice(6);
+      const key = `${getPrefix()}group_read_${groupId}`;
+      let prev = 0;
+      try { prev = Number(localStorage.getItem(key) ?? 0) || 0; } catch { /* ignore */ }
+      if (cur.upToTimestamp > prev) {
+        try { localStorage.setItem(key, String(cur.upToTimestamp)); } catch { /* ignore */ }
+        clearChatNotification(`group:${groupId}`);
+        advanced = true;
+      }
+    }
+  }
+  if (advanced) notifySessionsChanged();
+}
+
 let started = false;
 
 export function startSessionSync(): void {
   if (started) return;
   started = true;
   setSessionSyncActive(true);
+  setSessionReadListener((sessionId, upToTimestamp, messageId) => {
+    if (!engine.state?.companion?.enabled) return;
+    const session = loadShownSession(sessionId);
+    const link = session && engine.linkByPeer(session.peerPubKeyB64);
+    const linkId = link?.id ?? (engine.state.links.some((l) => l.id === sessionId) ? sessionId : undefined);
+    if (!linkId) return;
+    void engine
+      .call("companionMarkRead", {
+        scope: `chat:${linkId}`,
+        upToTimestamp,
+        ...(messageId ? { messageId } : {}),
+      })
+      .catch(() => {});
+  });
   scrubLegacyMark();
   engine.keepMarks({ read: readMark, keep: keepMark });
   engine.start();
@@ -751,6 +801,7 @@ export function startSessionSync(): void {
     // A list mirrored already, into a session nothing wrote since, has nothing new (reconcile mirrors the link's names).
     // One whose changes the tick still holds is mirrored when it ends, from what changed only.
     for (const [linkId, messages] of engine.messages) if (!engine.changing(linkId)) mirrorNew(linkId, messages);
+    applyCompanionReadCursors();
   });
   // Deleting a chat only touches localStorage; notice it without waiting for the peer to speak. An import that could
   // not finish may find its chats now.
