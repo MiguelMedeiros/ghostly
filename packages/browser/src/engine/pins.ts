@@ -26,17 +26,7 @@ const isGroup = (chat: string) => chat.startsWith("group:");
 
 /** What the pages and the CLI see of a pin (`id` "" once unpinned, and by whom). */
 export function pinView(pin: StoredPin | undefined): PinView | undefined {
-  return (
-    pin && {
-      id: pin.id,
-      by: pin.by,
-      at: pin.at,
-      ...(pin.messageId && { messageId: pin.messageId }),
-      ...(pin.n ? { n: pin.n } : {}),
-      ...(pin.k && { k: pin.k }),
-      ...(pin.sig && { sig: pin.sig }),
-    }
-  );
+  return pin && { id: pin.id, by: pin.by, at: pin.at, ...(pin.messageId && { messageId: pin.messageId }) };
 }
 
 /**

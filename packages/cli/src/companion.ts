@@ -47,7 +47,7 @@ import {
   type PkarrTransport,
   type Signer,
 } from "@ghostly/core";
-import type { EngineState, GroupView, LinkView, Settings, StoredMessage } from "@ghostly/browser/shared/types";
+import type { EngineState, GroupView, LinkView, PinView, Settings, StoredMessage, StoredPin } from "@ghostly/browser/shared/types";
 import { bool, callGone, list, num, onlyKeys, str, type Method } from "./apiKit";
 import { CliError, shownValue } from "./errors";
 import type { EventHub, GhostlyEvent } from "./events";
@@ -120,6 +120,7 @@ export interface CompanionHostEngine {
   getSettings(): Settings;
   messagePage(params: { linkId: string; limit: number; before?: string | number }): Promise<{ messages: readonly StoredMessage[]; more: boolean }>;
   getMessage?(linkId: string, id: string): Promise<StoredMessage | undefined>;
+  groups?: { pinShown(groupId: string): StoredPin | undefined };
 }
 
 export interface CompanionHost {
@@ -2174,8 +2175,9 @@ export class CompanionManager {
       if (!isCompanionScope(scope) || this.engine?.isScopeDropped(scope) || this.engine?.hasTombstone("contacts", groupRefId)) {
         continue;
       }
-      const removed = !group.pin.id;
-      const pinShape = `${group.pin.id}|${removed ? 1 : 0}|${group.pin.n ?? ""}|${group.pin.sig ?? ""}`;
+      const fullPin: Partial<StoredPin> & PinView = this.host.engine.groups?.pinShown(group.id) ?? group.pin;
+      const removed = !fullPin.id;
+      const pinShape = `${fullPin.id}|${removed ? 1 : 0}|${fullPin.n ?? ""}|${fullPin.sig ?? ""}`;
       if (this.groupPinShapes.get(group.id) === pinShape) continue;
       this.groupPinShapes.set(group.id, pinShape);
       const curPin = this.engine?.getItem(scope, "pin");
@@ -2183,9 +2185,9 @@ export class CompanionManager {
       const samePin =
         !removed &&
         curPin !== undefined &&
-        curPin.payload.ref === group.pin.id &&
-        (group.pin.n === undefined || curPin.payload.n === group.pin.n) &&
-        (group.pin.sig === undefined || curPin.payload.sig === group.pin.sig);
+        curPin.payload.ref === fullPin.id &&
+        (fullPin.n === undefined || curPin.payload.n === fullPin.n) &&
+        (fullPin.sig === undefined || curPin.payload.sig === fullPin.sig);
       if (!skipUnpinned && !samePin) {
         if (
           this.appendSafe(
@@ -2194,15 +2196,15 @@ export class CompanionManager {
               itemId: "pin",
               revision: this.nextRevision(scope, "pin"),
               kind: "group.meta",
-              timestamp: Math.max(1, Math.floor(group.pin.at || this.now()), curPin?.timestamp ?? 0),
+              timestamp: Math.max(1, Math.floor(fullPin.at || this.now()), curPin?.timestamp ?? 0),
               deleted: removed,
               payload: {
-                messageId: group.pin.messageId ?? null,
-                ref: group.pin.id || null,
-                by: group.pin.by ?? null,
-                ...(typeof group.pin.n === "number" ? { n: group.pin.n } : {}),
-                ...(typeof group.pin.k === "string" ? { k: group.pin.k } : {}),
-                ...(typeof group.pin.sig === "string" ? { sig: group.pin.sig } : {}),
+                messageId: fullPin.messageId ?? null,
+                ref: fullPin.id || null,
+                by: fullPin.by ?? null,
+                ...(typeof fullPin.n === "number" ? { n: fullPin.n } : {}),
+                ...(typeof fullPin.k === "string" ? { k: fullPin.k } : {}),
+                ...(typeof fullPin.sig === "string" ? { sig: fullPin.sig } : {}),
               },
             },
             persistEach,
@@ -2471,7 +2473,8 @@ export class CompanionManager {
       const scope = `group:${group}`;
       if (!isCompanionScope(scope)) return;
       const removed = event.removed === true;
-      const statePin = this.host.engine.getState().groups.find((g) => g.id === group)?.pin;
+      const statePin: Partial<StoredPin> | undefined =
+        this.host.engine.groups?.pinShown(group) ?? this.host.engine.getState().groups.find((g) => g.id === group)?.pin;
       const curPin = this.engine.getItem(scope, "pin");
       const pinTs = Math.max(1, now, curPin?.timestamp ?? 0);
       const sigFields = {

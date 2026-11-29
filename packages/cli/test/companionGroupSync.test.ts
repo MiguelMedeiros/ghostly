@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { CompanionDeltaRecord } from "@ghostly/core";
-import type { EngineState, Settings, StoredMessage } from "@ghostly/browser/shared/types";
+import type { EngineState, Settings, StoredMessage, StoredPin } from "@ghostly/browser/shared/types";
 import { CompanionManager, type CompanionHostEngine } from "../src/companion";
 import { EventHub } from "../src/events";
 // covers: headless.companion, devices.companion.protocol
@@ -12,6 +12,7 @@ import { EventHub } from "../src/events";
 function stubEngine(initial?: Partial<{ state: EngineState; messages: Record<string, StoredMessage[]> }>): {
   engine: CompanionHostEngine;
   setState(next: EngineState): void;
+  setGroupPin(groupId: string, pin: StoredPin | undefined): void;
 } {
   let currentState: EngineState =
     initial?.state ??
@@ -22,6 +23,7 @@ function stubEngine(initial?: Partial<{ state: EngineState; messages: Record<str
       transport: { protocol: "pkarr", relays: [] },
     } as unknown as EngineState);
   const messages = initial?.messages ?? {};
+  const groupPins: Record<string, StoredPin | undefined> = {};
   return {
     engine: {
       getState: () => currentState,
@@ -31,9 +33,15 @@ function stubEngine(initial?: Partial<{ state: EngineState; messages: Record<str
         more: false,
       }),
       getMessage: async (linkId, id) => (messages[linkId] ?? []).find((m) => m.id === id),
+      groups: {
+        pinShown: (groupId) => groupPins[groupId],
+      },
     },
     setState(next: EngineState) {
       currentState = next;
+    },
+    setGroupPin(groupId: string, pin: StoredPin | undefined) {
+      groupPins[groupId] = pin;
     },
   };
 }
@@ -64,7 +72,7 @@ describe("CLI CompanionManager group edit metadata, reaction removals, and group
         },
       ],
     };
-    const { engine, setState } = stubEngine({ messages });
+    const { engine, setState, setGroupPin } = stubEngine({ messages });
     const manager = new CompanionManager({
       engine,
       hub,
@@ -142,7 +150,8 @@ describe("CLI CompanionManager group edit metadata, reaction removals, and group
       removed: true,
     });
 
-    // 4) group.pinned carries n/k/sig when present in state.groups.
+    // 4) group.pinned carries n/k/sig when present in engine.groups.pinShown.
+    setGroupPin("g1", { id: "gm_2", messageId: "gm_2", by: "alicekey", at: 4_000, n: 4_005, k: "alicekey", sig: "sig_g1" });
     setState({
       links: [],
       groups: [
@@ -154,7 +163,7 @@ describe("CLI CompanionManager group edit metadata, reaction removals, and group
           members: [{ key: "alicekey", role: "admin" }],
           createdAt: 1_000,
           lastMessageAt: 2_000,
-          pin: { id: "gm_2", messageId: "gm_2", by: "alicekey", at: 4_000, n: 4_005, k: "alicekey", sig: "sig_g1" },
+          pin: { id: "gm_2", messageId: "gm_2", by: "alicekey", at: 4_000 },
         },
       ],
       settings: { online: true } as Settings,
@@ -228,6 +237,7 @@ describe("CLI CompanionManager group edit metadata, reaction removals, and group
     expect(syncEngine.hasTombstone("group:g1", "pin")).toBe(true);
 
     // State capture records own group pins with n/k/sig, and reconcileAndFlush emits reaction-removal payload when cleared in store.
+    setGroupPin("g2", { id: "gm_own_pin", messageId: "gm_own_pin", by: "me", at: 6_000, n: 6_001, k: "mekey", sig: "sig_own" });
     setState({
       links: [],
       groups: [
@@ -239,7 +249,7 @@ describe("CLI CompanionManager group edit metadata, reaction removals, and group
           members: [{ key: "mekey", role: "admin" }],
           createdAt: 1_000,
           lastMessageAt: 5_000,
-          pin: { id: "gm_own_pin", messageId: "gm_own_pin", by: "me", at: 6_000, n: 6_001, k: "mekey", sig: "sig_own" },
+          pin: { id: "gm_own_pin", messageId: "gm_own_pin", by: "me", at: 6_000 },
         },
       ],
       settings: { online: true } as Settings,

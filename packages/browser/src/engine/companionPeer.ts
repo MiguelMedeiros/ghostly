@@ -62,6 +62,7 @@ import type {
   GroupView,
   LinkView,
   MessageReaction,
+  PinView,
   Settings,
   StoredMessage,
   StoredPin,
@@ -2635,13 +2636,14 @@ export class CompanionPeerManager {
       if (link.pin !== undefined) {
         const scope = `chat:${link.id}`;
         if (isCompanionScope(scope)) {
-          const removed = !link.pin.id;
-          const pinShape = `${link.pin.id}|${removed ? 1 : 0}`;
+          const fullChatPin: Partial<StoredPin> & PinView = this.host.chatPin?.(link.id) ?? link.pin;
+          const removed = !fullChatPin.id;
+          const pinShape = `${fullChatPin.id}|${removed ? 1 : 0}`;
           if (this.chatPinShapes.get(link.id) !== pinShape) {
             this.chatPinShapes.set(link.id, pinShape);
             const curPin = this.engine?.getItem(scope, "pin");
             const skipUnpinned = removed && !curPin;
-            const samePin = !removed && curPin && curPin.payload.ref === link.pin.id;
+            const samePin = !removed && curPin && curPin.payload.ref === fullChatPin.id;
             if (!skipUnpinned && !samePin) {
               if (
                 this.appendSafe(
@@ -2650,13 +2652,13 @@ export class CompanionPeerManager {
                     itemId: "pin",
                     revision: this.nextRevision(scope, "pin"),
                     kind: "chat.pin",
-                    timestamp: Math.max(0, Math.floor(link.pin.at || this.now())),
+                    timestamp: Math.max(0, Math.floor(fullChatPin.at || this.now())),
                     deleted: removed,
                     payload: {
-                      messageId: link.pin.messageId ?? null,
-                      ref: link.pin.id || null,
-                      by: link.pin.by ?? null,
-                      ...(typeof link.pin.n === "number" ? { n: link.pin.n } : {}),
+                      messageId: fullChatPin.messageId ?? null,
+                      ref: fullChatPin.id || null,
+                      by: fullChatPin.by ?? null,
+                      ...(typeof fullChatPin.n === "number" ? { n: fullChatPin.n } : {}),
                     },
                   },
                   persistEach,
@@ -2763,7 +2765,7 @@ export class CompanionPeerManager {
       if (!isCompanionScope(scope) || this.engine?.isScopeDropped(scope) || this.engine?.hasTombstone("contacts", groupRefId)) {
         continue;
       }
-      const fullPin = this.host.groupPin?.(group.id) ?? group.pin;
+      const fullPin: Partial<StoredPin> & PinView = this.host.groupPin?.(group.id) ?? group.pin;
       const removed = !fullPin.id;
       const pinShape = `${fullPin.id}|${removed ? 1 : 0}|${fullPin.n ?? ""}|${fullPin.sig ?? ""}`;
       if (this.groupPinShapes.get(group.id) === pinShape) continue;
