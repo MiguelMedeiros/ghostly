@@ -123,6 +123,24 @@ export const UNIT_PROJECTS = [
       "{packages/cli/vite.config.ts,packages/cli/vitest.config.ts,packages/cli/test/support/cli.ts}": ["affected"],
       "{packages/cli/vite.config.ts,e2e/fixtures/chess/**}": ["storeKeys"],
       "{eslint.config.mjs,tools/eslint/**}": ["eslintRules"],
+      // The relays' servers run in their own folder (`spawn(process.execPath, ["server.mjs"], { cwd })`): no import.
+      "infra/services/{push-relay,hyperdht-relay}/server.mjs": ["relayListen", "relayLogWriteError", "relaySettings", "relayStop"],
+      "infra/services/pkarr-relay/server.mjs": ["pkarrRelay"],
+      "infra/services/hyperdht-relay/README.md": ["hyperdhtRelayLimitLines"],
+      "infra/services/hyperdht-relay/{Dockerfile,docker-compose.yml}": ["relaySettings"],
+      "apps/desktop/gen/android/app/src/main/AndroidManifest.xml": ["androidConfigChanges", "androidTaskAffinity"],
+      "apps/desktop/gen/android/app/build.gradle.kts": ["androidConfigChanges"],
+      "apps/desktop/Cargo.toml": ["updaterManifest"],
+      "apps/web/public/app-frame.html": ["webAppsTestFlag"],
+      "e2e/desktop/compat.spec.ts": ["fetchCompatDesktop"],
+      "e2e/infra/docker-compose.yml": ["e2eInfra"],
+      "e2e/infra/sfu-token/package.json": ["sfuToken"],
+      // Named through a list or a parameter, so the by-name guard can't see them.
+      "{infra/docker-compose.yml,apps/website/docker-compose.yml}": ["composePorts"],
+      "{packages/browser,packages/cli,native/transports/hyperdht,infra/services/hyperdht-relay}/{package.json,package-lock.json}": ["hyperdhtOneVersion"],
+      // Found by walking the tree: a Dockerfile's `FROM node:N`, and which folders hold a lockfile.
+      "**/Dockerfile": ["dependabotCoverage"],
+      "**/{package-lock.json,Cargo.lock}": ["dependabotCoverage", "securityScanCoverage"],
       // Each workspace's src and manifest (and the shared UI's src, the root's), listed by git: no path in its text.
       "{packages/*/src/**,packages/*/package.json,apps/extension/src/**,apps/extension/package.json,apps/mini/*/src/**,apps/mini/*/package.json,apps/web/src/**,apps/web/package.json,apps/ui/src/**}": ["workspaceDepsDeclared"],
     },
