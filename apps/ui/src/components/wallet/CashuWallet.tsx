@@ -33,6 +33,7 @@ import { providerLabel } from "./providers/providerText";
 const TX_LABEL = {
   "lightning-in": "wallet.cashu.tx.lightningIn",
   "lightning-out": "wallet.cashu.tx.lightningOut",
+  "onchain-out": "wallet.fedimint.kind.onchain",
   "ecash-in": "wallet.cashu.tx.ecashIn",
   "ecash-out": "wallet.cashu.tx.ecashOut",
   reclaimed: "wallet.cashu.tx.reclaimed",
