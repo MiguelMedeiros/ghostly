@@ -281,11 +281,15 @@ export const ENGINE_PARAMS: Readonly<Record<string, string>> = {
  */
 export const ENGINE_METHODS: readonly string[] = Object.keys(ENGINE_PARAMS);
 
-/** Reads the hosts use outside `EngineApi`: the whole state, and one chat's stored messages. */
-export const ENGINE_READS: readonly string[] = ["getState", "getMessages"];
+/** Reads the hosts use outside `EngineApi`: the whole state, one chat's stored messages, and bounded message search. */
+export const ENGINE_READS: readonly string[] = ["getState", "getMessages", "searchMessages"];
 
-/** What the two reads take, in `ENGINE_PARAMS`' words. */
-export const READ_PARAMS: Readonly<Record<string, string>> = { getState: "", getMessages: "{ linkId }" };
+/** What the reads take, in `ENGINE_PARAMS`' words. */
+export const READ_PARAMS: Readonly<Record<string, string>> = {
+  getState: "",
+  getMessages: "{ linkId }",
+  searchMessages: "{ query, linkId?, linkIds?, limit?, cursor?, maxScan? }",
+};
 
 /**
  * Keys whose kind is checked here too, for calls whose engine refuses any other: the CLI answers `bad_request` naming
