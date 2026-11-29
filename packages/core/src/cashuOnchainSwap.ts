@@ -69,6 +69,10 @@ export const CASHU_ONCHAIN_LIMITS = {
   defaultMaxTotalFeePercent: 25,
   /** Minimum remaining BOLT11 expiry window (seconds) required before melting Cashu proofs. */
   defaultMinInvoiceExpiryBufferSec: 60,
+  /** Maximum BOLT11 hold-invoice lifetime (24 hours) accepted by default to prevent proof-lockup griefing. */
+  defaultMaxInvoiceExpirySec: 86_400,
+  /** Hard upper ceiling (7 days) on caller-overridden `maxExpirySec`. */
+  maxAllowedInvoiceExpirySec: 604_800,
   /** Maximum serialized hex/JSON string size accepted by swap/quote parsers. */
   maxPayloadChars: 65_536,
   /** Maximum fee options accepted in a single NUT-30 `fee_options` response. */
@@ -467,15 +471,18 @@ export interface VerifyBoltzReverseInvoiceParams {
   nowSec?: number;
   /** Minimum remaining lifetime in seconds required on the BOLT11 invoice (defaults to `60`). */
   minExpiryBufferSec?: number;
+  /** Maximum total BOLT11 lifetime (`expiresAt - createdAt`) allowed in seconds (defaults to `86_400`, max `604_800`). */
+  maxExpirySec?: number;
   /** Explicit opt-in ONLY for fake-Lightning test mints (`testnut.cashu.space`) paying `lnbc` test invoices. */
   allowMainnetInvoiceInTestnet?: boolean;
 }
 
 /**
  * Verifies a Boltz Reverse Swap BOLT11 hold invoice BEFORE melting Cashu proofs:
+ * - Rejects mixed-case Bech32 BOLT11 strings, `x`-tag overflows, and multi-day hold-invoice lockup griefing.
  * - Enforces exact `decoded.paymentHash === sha256(preimage)` (`payment_hash_mismatch` hard block).
  * - Enforces exact `decoded.amountMsat === BigInt(expectedInvoiceAmountSats) * 1000n` (`invoice_amount_mismatch`).
- * - Enforces `testnet` vs `mainnet` network isolation and minimum remaining expiry buffer.
+ * - Enforces `testnet` / `signet` / `regtest` vs `mainnet` network isolation and minimum remaining expiry buffer.
  */
 export function verifyBoltzReverseSwapInvoice(
   params: VerifyBoltzReverseInvoiceParams,
@@ -486,6 +493,18 @@ export function verifyBoltzReverseSwapInvoice(
   if (!isWalletNetwork(params.walletMode)) {
     return { ok: false, code: "invalid_input", reason: "walletMode must be \"mainnet\" or \"testnet\"" };
   }
+  if (params.bitcoinNetwork !== undefined) {
+    if (typeof params.bitcoinNetwork !== "string" || !BITCOIN_NETWORKS.includes(params.bitcoinNetwork)) {
+      return { ok: false, code: "invalid_input", reason: "Unsupported Bitcoin network" };
+    }
+    if (walletModeForBitcoinNetwork(params.bitcoinNetwork) !== params.walletMode) {
+      return {
+        ok: false,
+        code: "network_mismatch",
+        reason: `Bitcoin network "${params.bitcoinNetwork}" cannot be used with walletMode "${params.walletMode}"`,
+      };
+    }
+  }
   if (!isPositiveSafeSats(params.expectedInvoiceAmountSats)) {
     return { ok: false, code: "invalid_input", reason: "expectedInvoiceAmountSats must be a positive safe integer" };
   }
@@ -494,6 +513,10 @@ export function verifyBoltzReverseSwapInvoice(
 
   if (typeof params.invoice !== "string" || params.invoice.trim().length === 0 || params.invoice.length > 8192) {
     return { ok: false, code: "invalid_invoice", reason: "Invalid or missing BOLT11 invoice string" };
+  }
+  const rawBody = params.invoice.trim().replace(/^lightning:/i, "");
+  if (rawBody.length === 0 || (rawBody !== rawBody.toLowerCase() && rawBody !== rawBody.toUpperCase())) {
+    return { ok: false, code: "invalid_invoice", reason: "Mixed-case BOLT11 invoice is invalid per BIP-173" };
   }
 
   const decoded = decodeBolt11(params.invoice);
@@ -546,6 +569,43 @@ export function verifyBoltzReverseSwapInvoice(
         reason: `Regtest swap requires an lnbcrt invoice (got ${decoded.network})`,
       };
     }
+    if (
+      (params.bitcoinNetwork === "signet" ||
+        params.bitcoinNetwork === "mutinynet" ||
+        params.bitcoinNetwork === "testnet") &&
+      decoded.network === "regtest"
+    ) {
+      return {
+        ok: false,
+        code: "network_mismatch",
+        reason: `Cannot pay a regtest (lnbcrt) invoice on ${params.bitcoinNetwork}`,
+      };
+    }
+  }
+
+  const maxExpirySec = params.maxExpirySec ?? CASHU_ONCHAIN_LIMITS.defaultMaxInvoiceExpirySec;
+  if (
+    typeof maxExpirySec !== "number" ||
+    !Number.isSafeInteger(maxExpirySec) ||
+    maxExpirySec <= 0 ||
+    maxExpirySec > CASHU_ONCHAIN_LIMITS.maxAllowedInvoiceExpirySec
+  ) {
+    return { ok: false, code: "invalid_input", reason: "Invalid maxExpirySec bound" };
+  }
+  if (
+    !Number.isSafeInteger(decoded.createdAt) ||
+    !Number.isSafeInteger(decoded.expiresAt) ||
+    decoded.createdAt <= 0
+  ) {
+    return { ok: false, code: "invalid_invoice", reason: "BOLT11 timestamp or expiry overflows safe integer bounds" };
+  }
+  const lifetimeSec = decoded.expiresAt - decoded.createdAt;
+  if (lifetimeSec <= 0 || lifetimeSec > maxExpirySec) {
+    return {
+      ok: false,
+      code: "invalid_invoice",
+      reason: `BOLT11 expiry duration (${lifetimeSec}s) is outside allowed range 1..${maxExpirySec}s`,
+    };
   }
 
   const nowSec = params.nowSec ?? Math.floor(Date.now() / 1000);
@@ -1304,6 +1364,7 @@ export function verifyBoltzReverseSwapResponse(params: {
   minTimeoutDeltaBlocks?: number;
   nowSec?: number;
   minInvoiceExpiryBufferSec?: number;
+  maxInvoiceExpirySec?: number;
   allowMainnetInvoiceInTestnet?: boolean;
 }): CashuOnchainResult<{ swap: VerifiedBoltzReverseSwap }> {
   if (!isPlainObject(params as unknown) || hasForbiddenKey(params as unknown as Record<string, unknown>)) {
@@ -1378,6 +1439,7 @@ export function verifyBoltzReverseSwapResponse(params: {
     bitcoinNetwork: params.bitcoinNetwork,
     nowSec: params.nowSec,
     minExpiryBufferSec: params.minInvoiceExpiryBufferSec,
+    maxExpirySec: params.maxInvoiceExpirySec,
     allowMainnetInvoiceInTestnet: params.allowMainnetInvoiceInTestnet,
   });
   if (!invCheck.ok) return invCheck;
@@ -1741,6 +1803,9 @@ export function buildBoltzReverseClaimTx(
     verifiedTree: tree,
     utxo,
     expectedDestinationAddress: dest.address,
+    minRelaySatPerVb: minRelayRate,
+    maxFeePercent,
+    ...(params.maxFeeSats !== undefined && { maxFeeSats: params.maxFeeSats }),
   });
   if (!selfCheck.ok) return selfCheck;
 
@@ -1792,9 +1857,23 @@ export function verifyBoltzReverseClaimTx(params: {
   verifiedTree: VerifiedBoltzReverseSwapTree;
   utxo: BoltzLockupUtxo;
   expectedDestinationAddress?: string;
+  minRelaySatPerVb?: number;
+  maxFeePercent?: number;
+  maxFeeSats?: number;
 }): CashuOnchainResult<{ payoutSats: number; feeSats: number; txid: string; preimageHex: string }> {
   if (!isPlainObject(params as unknown) || hasForbiddenKey(params as unknown as Record<string, unknown>)) {
     return { ok: false, code: "invalid_input", reason: "Invalid claim verification parameters" };
+  }
+  const minRelayRate = params.minRelaySatPerVb ?? CASHU_ONCHAIN_LIMITS.defaultMinRelaySatPerVb;
+  if (typeof minRelayRate !== "number" || !Number.isFinite(minRelayRate) || minRelayRate <= 0) {
+    return { ok: false, code: "invalid_input", reason: "Invalid minRelaySatPerVb" };
+  }
+  const maxFeePercent = params.maxFeePercent ?? CASHU_ONCHAIN_LIMITS.defaultMaxClaimFeePercent;
+  if (typeof maxFeePercent !== "number" || !Number.isFinite(maxFeePercent) || maxFeePercent <= 0 || maxFeePercent > 100) {
+    return { ok: false, code: "invalid_input", reason: "maxFeePercent must be in (0, 100]" };
+  }
+  if (params.maxFeeSats !== undefined && !isPositiveSafeSats(params.maxFeeSats)) {
+    return { ok: false, code: "invalid_input", reason: "maxFeeSats must be a positive safe integer" };
   }
   const { verifiedTree: tree, utxo } = params;
   if (
@@ -1871,7 +1950,21 @@ export function verifyBoltzReverseClaimTx(params: {
   }
 
   const inp = tx.inputs[0]!;
-  if (inp.sequence < 0xffffffff && tx.lockTime >= tree.timeoutBlockHeight) {
+  if (inp.sequence !== 0xfffffffd && inp.sequence !== 0xfffffffe && inp.sequence !== 0xffffffff) {
+    return {
+      ok: false,
+      code: "invalid_tx_or_witness",
+      reason: "Claim input sequence must be 0xfffffffd, 0xfffffffe, or 0xffffffff (BIP-68 relative locktimes are forbidden)",
+    };
+  }
+  if (tx.lockTime > 0 && inp.sequence === 0xffffffff) {
+    return {
+      ok: false,
+      code: "invalid_timelock",
+      reason: "Claim transaction with non-zero nLockTime cannot use final sequence 0xffffffff",
+    };
+  }
+  if (tx.lockTime >= tree.timeoutBlockHeight) {
     return {
       ok: false,
       code: "timelock_too_close",
@@ -1891,8 +1984,38 @@ export function verifyBoltzReverseClaimTx(params: {
       reason: "Claim output script is not one of P2TR, P2WPKH, P2WSH, P2PKH, or P2SH",
     };
   }
-  if (out.value < BigInt(CASHU_ONCHAIN_LIMITS.minDustSats) || out.value >= BigInt(utxo.amountSats)) {
-    return { ok: false, code: "dust_amount", reason: "Claim output value is below dust floor or >= input amount" };
+  if (out.value < BigInt(CASHU_ONCHAIN_LIMITS.minDustSats)) {
+    return { ok: false, code: "dust_amount", reason: "Claim output value is below 546-sat dust floor" };
+  }
+  if (out.value > BigInt(utxo.amountSats)) {
+    return { ok: false, code: "invalid_tx_or_witness", reason: "Claim output value exceeds lockup UTXO amount" };
+  }
+
+  const payoutSats = Number(out.value);
+  const feeSats = utxo.amountSats - payoutSats;
+  const weight = encodeTx(tx, false).length * 3 + encodeTx(tx, true).length;
+  const vsize = Math.ceil(weight / 4);
+  const minRelayFeeSats = Math.ceil(vsize * minRelayRate);
+  if (feeSats < minRelayFeeSats) {
+    return {
+      ok: false,
+      code: "fee_below_relay_floor",
+      reason: `Claim miner fee (${feeSats} sats) is below minimum relay floor (${minRelayFeeSats} sats for ${vsize} vB)`,
+    };
+  }
+  if (params.maxFeeSats !== undefined && feeSats > params.maxFeeSats) {
+    return {
+      ok: false,
+      code: "fee_above_cap",
+      reason: `Claim miner fee (${feeSats} sats) exceeds maxFeeSats (${params.maxFeeSats} sats)`,
+    };
+  }
+  if (feeSats * 100 > utxo.amountSats * maxFeePercent) {
+    return {
+      ok: false,
+      code: "fee_above_cap",
+      reason: `Claim miner fee (${feeSats} sats) exceeds ${maxFeePercent}% cap of ${utxo.amountSats} sats`,
+    };
   }
 
   if (params.expectedDestinationAddress !== undefined) {
@@ -1956,6 +2079,9 @@ export function verifyBoltzReverseClaimTx(params: {
     return { ok: false, code: "invalid_pubkey", reason: "Control block internal key is invalid" };
   }
   const tweakedPt = internalPt.add(secp256k1.Point.BASE.multiply(tweakScalar));
+  if (tweakedPt.equals(secp256k1.Point.ZERO)) {
+    return { ok: false, code: "invalid_tweak", reason: "Tweaked Taproot output key is point at infinity" };
+  }
   const expectedParity = (tweakedPt.y & 1n) === 1n ? 1 : 0;
   const tweakedXonly = numberToBytesBE(tweakedPt.x, 32);
   const recomputedSpk = concatBytes(Uint8Array.of(0x51, 0x20), tweakedXonly);
@@ -1979,8 +2105,6 @@ export function verifyBoltzReverseClaimTx(params: {
     return { ok: false, code: "invalid_signature", reason: "Invalid BIP-340 Schnorr signature on Taproot claim input" };
   }
 
-  const payoutSats = Number(out.value);
-  const feeSats = utxo.amountSats - payoutSats;
   const txid = toHex(txHash(tx).slice().reverse());
   return {
     ok: true,
@@ -2197,6 +2321,26 @@ function coerceSatsNumber(value: unknown): number | null {
   return res.valid && res.value !== null ? res.value : null;
 }
 
+function extractSegwitHrp(address: string, dest: ValidatedOnchainDestination): string | undefined {
+  if (dest.witnessVersion === undefined) return undefined;
+  const sep = address.lastIndexOf("1");
+  return sep > 0 ? address.slice(0, sep).toLowerCase() : undefined;
+}
+
+function validateDestinationAutoOrMode(
+  address: string,
+  walletMode?: WalletNetwork,
+  bitcoinNetwork?: BitcoinNetwork,
+): CashuOnchainResult<{ destination: ValidatedOnchainDestination }> {
+  if (walletMode !== undefined) {
+    return validateCashuOnchainDestination(address, walletMode, bitcoinNetwork);
+  }
+  const mainRes = validateCashuOnchainDestination(address, "mainnet");
+  if (mainRes.ok) return mainRes;
+  if (mainRes.code !== "network_mismatch") return mainRes;
+  return validateCashuOnchainDestination(address, "testnet", bitcoinNetwork);
+}
+
 /**
  * Validates and normalizes a Cashu `POST /v1/melt/quote/onchain` or `POST /v1/melt/onchain` response
  * (supporting both NUT-30 `fee_options` + `outpoint` and legacy NUT-05 `fee_reserve` + `txid` / `payment_preimage`).
@@ -2267,16 +2411,34 @@ export function parseCashuMeltQuoteOnchainResponse(
     }
   }
 
-  if (
-    typeof obj.request === "string" &&
-    typeof obj.address === "string" &&
-    obj.request.trim() !== obj.address.trim()
-  ) {
-    return {
-      ok: false,
-      code: "destination_mismatch",
-      reason: "Conflicting request and address fields in melt quote",
-    };
+  if (obj.request !== undefined && obj.request !== null) {
+    if (typeof obj.request !== "string" || obj.request.trim().length === 0) {
+      return { ok: false, code: "invalid_quote", reason: "Melt quote request field must be a non-empty Bitcoin address" };
+    }
+  }
+  if (obj.address !== undefined && obj.address !== null) {
+    if (typeof obj.address !== "string" || obj.address.trim().length === 0) {
+      return { ok: false, code: "invalid_quote", reason: "Melt quote address field must be a non-empty Bitcoin address" };
+    }
+  }
+  if (typeof obj.request === "string" && typeof obj.address === "string") {
+    const reqTrim = obj.request.trim();
+    const addrTrim = obj.address.trim();
+    const reqDecoded = validateDestinationAutoOrMode(reqTrim, expected?.walletMode, expected?.bitcoinNetwork);
+    if (!reqDecoded.ok) return reqDecoded;
+    const addrDecoded = validateDestinationAutoOrMode(addrTrim, expected?.walletMode, expected?.bitcoinNetwork);
+    if (!addrDecoded.ok) return addrDecoded;
+    if (
+      reqDecoded.destination.walletMode !== addrDecoded.destination.walletMode ||
+      !bytesEqual(reqDecoded.destination.scriptPubKey, addrDecoded.destination.scriptPubKey) ||
+      extractSegwitHrp(reqTrim, reqDecoded.destination) !== extractSegwitHrp(addrTrim, addrDecoded.destination)
+    ) {
+      return {
+        ok: false,
+        code: "destination_mismatch",
+        reason: "Conflicting request and address fields in melt quote",
+      };
+    }
   }
 
   const rawAddress =
@@ -2286,43 +2448,31 @@ export function parseCashuMeltQuoteOnchainResponse(
         ? obj.address.trim()
         : undefined;
 
-  if (rawAddress !== undefined && expected?.walletMode !== undefined) {
-    const addrRes = validateCashuOnchainDestination(
-      rawAddress,
-      expected.walletMode,
-      expected.bitcoinNetwork,
-    );
+  let validatedQuoteDest: ValidatedOnchainDestination | undefined;
+  if (rawAddress !== undefined) {
+    const addrRes = validateDestinationAutoOrMode(rawAddress, expected?.walletMode, expected?.bitcoinNetwork);
     if (!addrRes.ok) return addrRes;
-    if (expected.address !== undefined) {
-      const expRes = validateCashuOnchainDestination(
-        expected.address,
-        expected.walletMode,
-        expected.bitcoinNetwork,
-      );
-      if (!expRes.ok) return expRes;
-      if (!bytesEqual(addrRes.destination.scriptPubKey, expRes.destination.scriptPubKey)) {
+    validatedQuoteDest = addrRes.destination;
+  }
+
+  if (expected?.address !== undefined) {
+    const expTrimmed = typeof expected.address === "string" ? expected.address.trim() : "";
+    const expRes = validateDestinationAutoOrMode(expTrimmed, expected.walletMode, expected.bitcoinNetwork);
+    if (!expRes.ok) return expRes;
+    if (rawAddress !== undefined && validatedQuoteDest !== undefined) {
+      const gotHrp = extractSegwitHrp(rawAddress, validatedQuoteDest);
+      const expHrp = extractSegwitHrp(expTrimmed, expRes.destination);
+      if (
+        validatedQuoteDest.walletMode !== expRes.destination.walletMode ||
+        !bytesEqual(validatedQuoteDest.scriptPubKey, expRes.destination.scriptPubKey) ||
+        gotHrp !== expHrp
+      ) {
         return {
           ok: false,
           code: "destination_mismatch",
-          reason: "Mint melt quote destination scriptPubKey does not match requested address",
+          reason: "Mint melt quote destination address does not match requested address",
         };
       }
-    }
-  } else if (rawAddress !== undefined && expected?.address !== undefined) {
-    const decodeAny = (addr: string) => {
-      const m = validateCashuOnchainDestination(addr, "mainnet");
-      if (m.ok) return m.destination;
-      const t = validateCashuOnchainDestination(addr, "testnet");
-      return t.ok ? t.destination : null;
-    };
-    const gotDest = decodeAny(rawAddress);
-    const expDest = decodeAny(expected.address);
-    if (!gotDest || !expDest || !bytesEqual(gotDest.scriptPubKey, expDest.scriptPubKey) || gotDest.walletMode !== expDest.walletMode) {
-      return {
-        ok: false,
-        code: "destination_mismatch",
-        reason: "Mint melt quote destination address does not match requested address",
-      };
     }
   }
 
@@ -2514,12 +2664,45 @@ export function buildCashuMeltOnchainRequest(params: {
       !isPositiveSafeSats(p.amount) ||
       typeof p.secret !== "string" ||
       p.secret.length === 0 ||
-      p.secret.length > 4096 ||
-      typeof p.C !== "string" ||
-      !HEX66_COMPRESSED_RE.test(p.C)
+      p.secret.length > 4096
     ) {
       return { ok: false, code: "invalid_input", reason: `Malformed proof fields at index ${i}` };
     }
+    const parsedC = parseCompressedPubkey33(p.C, `inputs[${i}].C`);
+    if (!parsedC.ok) return parsedC;
+
+    if (p.witness !== undefined && (typeof p.witness !== "string" || p.witness.length > 16_384)) {
+      return { ok: false, code: "invalid_input", reason: `Malformed proof witness at index ${i}` };
+    }
+
+    let cleanDleq: { e: string; s: string; r?: string } | undefined;
+    if (p.dleq !== undefined) {
+      if (!isPlainObject(p.dleq as unknown) || hasForbiddenKey(p.dleq as unknown as Record<string, unknown>)) {
+        return { ok: false, code: "invalid_input", reason: `Invalid proof dleq object at index ${i}` };
+      }
+      for (const k of Object.keys(p.dleq)) {
+        if (k !== "e" && k !== "s" && k !== "r") {
+          return { ok: false, code: "invalid_input", reason: `Unexpected field "${k}" in proof dleq at index ${i}` };
+        }
+      }
+      if (
+        typeof p.dleq.e !== "string" ||
+        !HEX64_RE.test(p.dleq.e) ||
+        typeof p.dleq.s !== "string" ||
+        !HEX64_RE.test(p.dleq.s)
+      ) {
+        return { ok: false, code: "invalid_input", reason: `Invalid 64-hex dleq.e or dleq.s at index ${i}` };
+      }
+      if (p.dleq.r !== undefined && (typeof p.dleq.r !== "string" || !HEX64_RE.test(p.dleq.r))) {
+        return { ok: false, code: "invalid_input", reason: `Invalid 64-hex dleq.r at index ${i}` };
+      }
+      cleanDleq = {
+        e: p.dleq.e.toLowerCase(),
+        s: p.dleq.s.toLowerCase(),
+        ...(p.dleq.r !== undefined && { r: p.dleq.r.toLowerCase() }),
+      };
+    }
+
     inputSumSats += p.amount;
     if (inputSumSats > CASHU_ONCHAIN_LIMITS.maxSats) {
       return { ok: false, code: "amount_above_maximum", reason: "Proof input sum exceeds 21,000,000 BTC" };
@@ -2528,9 +2711,9 @@ export function buildCashuMeltOnchainRequest(params: {
       id: p.id,
       amount: p.amount,
       secret: p.secret,
-      C: p.C.toLowerCase(),
-      ...(typeof p.witness === "string" && { witness: p.witness }),
-      ...(p.dleq && { dleq: { ...p.dleq } }),
+      C: parsedC.compressedHex,
+      ...(p.witness !== undefined && { witness: p.witness }),
+      ...(cleanDleq !== undefined && { dleq: cleanDleq }),
     });
   }
 
@@ -2563,13 +2746,13 @@ export function buildCashuMeltOnchainRequest(params: {
         hasForbiddenKey(b as unknown as Record<string, unknown>) ||
         !isSafeSats(b.amount) ||
         typeof b.id !== "string" ||
-        !SAFE_ID_RE.test(b.id) ||
-        typeof b.B_ !== "string" ||
-        !HEX66_COMPRESSED_RE.test(b.B_)
+        !SAFE_ID_RE.test(b.id)
       ) {
         return { ok: false, code: "invalid_input", reason: `Invalid NUT-08 blinded message at index ${i}` };
       }
-      cleanOutputs.push({ amount: b.amount, id: b.id, B_: b.B_.toLowerCase() });
+      const parsedB = parseCompressedPubkey33(b.B_, `outputs[${i}].B_`);
+      if (!parsedB.ok) return parsedB;
+      cleanOutputs.push({ amount: b.amount, id: b.id, B_: parsedB.compressedHex });
     }
   }
 
@@ -2798,15 +2981,25 @@ export function calculateCashuL1WithdrawalQuote(
       };
     }
     const requiredLockup = targetReceive + params.claimMinerFeeSats;
-    // Invert `inv - ceil(inv * r) - lockupFee >= requiredLockup` cleanly and monotonically.
-    let cand = Math.ceil((requiredLockup + pair.lockupMinerFeeSats) / (1 - rateFraction));
-    while (cand > 1 && onchainFromInvoice(cand - 1).lockupSats >= requiredLockup) {
-      cand--;
+    if (onchainFromInvoice(CASHU_ONCHAIN_LIMITS.maxSats).lockupSats < requiredLockup) {
+      return {
+        ok: false,
+        code: "amount_above_maximum",
+        reason: "Required swap invoice amount exceeds 21,000,000 BTC maximum",
+      };
     }
-    while (onchainFromInvoice(cand).lockupSats < requiredLockup) {
-      cand++;
+    // Invert monotonic `inv - ceil(inv * r) - lockupFee >= requiredLockup` via bounded 51-step binary search.
+    let low = 1;
+    let high: number = CASHU_ONCHAIN_LIMITS.maxSats;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      if (onchainFromInvoice(mid).lockupSats >= requiredLockup) {
+        high = mid;
+      } else {
+        low = mid + 1;
+      }
     }
-    invoiceAmountSats = cand;
+    invoiceAmountSats = low;
     const computed = onchainFromInvoice(invoiceAmountSats);
     boltzServiceFeeSats = computed.serviceFee;
     onchainLockupSats = computed.lockupSats;

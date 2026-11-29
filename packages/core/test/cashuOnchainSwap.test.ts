@@ -116,6 +116,7 @@ function mintTestBolt11(opts: {
   paymentHashHex?: string;
   createdAtSec?: number;
   expirySec?: number;
+  expiryWordsRaw?: number[];
   description?: string;
 }): string {
   let amountPart = "";
@@ -136,7 +137,9 @@ function mintTestBolt11(opts: {
   if (opts.description !== undefined) {
     dataWords.push(...encodeTagField("d", bytesTo5BitWords(new TextEncoder().encode(opts.description))));
   }
-  if (opts.expirySec !== undefined) {
+  if (opts.expiryWordsRaw !== undefined) {
+    dataWords.push(...encodeTagField("x", opts.expiryWordsRaw));
+  } else if (opts.expirySec !== undefined) {
     dataWords.push(...encodeTagField("x", intTo5BitWords(opts.expirySec)));
   }
 
@@ -729,6 +732,104 @@ describe("WISP / v1.17 Cashu -> Bitcoin Layer 1 Swap Core (cashuOnchainSwap)", (
           minExpiryBufferSec: 60,
         }),
       ).toMatchObject({ ok: false, code: "invoice_expired" });
+
+      // Mixed-case Bech32 BOLT11 rejected, while all-uppercase (QR mode) with lightning: prefix succeeds
+      const validLowerInv = mintTestBolt11({
+        prefix: "tbs",
+        amountMsat: 50_000_000n,
+        paymentHashHex: secrets.preimageHashHex,
+        createdAtSec: 1_760_000_000,
+        expirySec: 3600,
+      });
+      const mixedInv = `Ln${validLowerInv.slice(2)}`;
+      expect(
+        verifyBoltzReverseSwapInvoice({
+          invoice: mixedInv,
+          expectedPreimageHash: secrets.preimageHash,
+          expectedInvoiceAmountSats: 50_000,
+          walletMode: "testnet",
+          nowSec: 1_760_000_100,
+        }),
+      ).toMatchObject({ ok: false, code: "invalid_invoice" });
+      expect(
+        verifyBoltzReverseSwapInvoice({
+          invoice: `lightning:${validLowerInv.toUpperCase()}`,
+          expectedPreimageHash: secrets.preimageHash,
+          expectedInvoiceAmountSats: 50_000,
+          walletMode: "testnet",
+          nowSec: 1_760_000_100,
+        }).ok,
+      ).toBe(true);
+
+      // x-tag Infinity overflow (>= 205 words), > MAX_SAFE_INTEGER (12 words), 0-sec, and multi-day hold-invoice griefing rejected
+      const infExpiryInv = mintTestBolt11({
+        prefix: "tbs",
+        amountMsat: 50_000_000n,
+        paymentHashHex: secrets.preimageHashHex,
+        expiryWordsRaw: new Array<number>(210).fill(31),
+      });
+      expect(decodeBolt11(infExpiryInv)?.expiresAt).toBe(Number.POSITIVE_INFINITY);
+      expect(
+        verifyBoltzReverseSwapInvoice({
+          invoice: infExpiryInv,
+          expectedPreimageHash: secrets.preimageHash,
+          expectedInvoiceAmountSats: 50_000,
+          walletMode: "testnet",
+          nowSec: 1_760_000_100,
+        }),
+      ).toMatchObject({ ok: false, code: "invalid_invoice" });
+
+      const unsafeExpiryInv = mintTestBolt11({
+        prefix: "tbs",
+        amountMsat: 50_000_000n,
+        paymentHashHex: secrets.preimageHashHex,
+        expiryWordsRaw: new Array<number>(12).fill(31),
+      });
+      expect(
+        verifyBoltzReverseSwapInvoice({
+          invoice: unsafeExpiryInv,
+          expectedPreimageHash: secrets.preimageHash,
+          expectedInvoiceAmountSats: 50_000,
+          walletMode: "testnet",
+          nowSec: 1_760_000_100,
+        }),
+      ).toMatchObject({ ok: false, code: "invalid_invoice" });
+
+      const multiWeekGriefInv = mintTestBolt11({
+        prefix: "tbs",
+        amountMsat: 50_000_000n,
+        paymentHashHex: secrets.preimageHashHex,
+        expirySec: 30 * 86_400,
+      });
+      expect(
+        verifyBoltzReverseSwapInvoice({
+          invoice: multiWeekGriefInv,
+          expectedPreimageHash: secrets.preimageHash,
+          expectedInvoiceAmountSats: 50_000,
+          walletMode: "testnet",
+          nowSec: 1_760_000_100,
+        }),
+      ).toMatchObject({ ok: false, code: "invalid_invoice" });
+
+      // Regtest (lnbcrt) invoice rejected on signet, mutinynet, and testnet
+      const regtestInv = mintTestBolt11({
+        prefix: "bcrt",
+        amountMsat: 50_000_000n,
+        paymentHashHex: secrets.preimageHashHex,
+        expirySec: 3600,
+      });
+      for (const net of ["signet", "mutinynet", "testnet"] as const) {
+        expect(
+          verifyBoltzReverseSwapInvoice({
+            invoice: regtestInv,
+            expectedPreimageHash: secrets.preimageHash,
+            expectedInvoiceAmountSats: 50_000,
+            walletMode: "testnet",
+            bitcoinNetwork: net,
+            nowSec: 1_760_000_100,
+          }),
+        ).toMatchObject({ ok: false, code: "network_mismatch" });
+      }
     });
 
     it("rejects tampered swapTree leaves, extra covenant leaves, swapped MuSig2 keys, and short/timestamp timelocks", () => {
@@ -1014,6 +1115,68 @@ describe("WISP / v1.17 Cashu -> Bitcoin Layer 1 Swap Core (cashuOnchainSwap)", (
           utxo,
         }),
       ).toMatchObject({ ok: false, code: "unsupported_address_type" });
+
+      // Reject BIP-68 relative locktime sequence (< 0x80000000) and final 0xffffffff sequence when lockTime > 0
+      const bip68SeqTx = decodeTx(fromHex(validClaim.claim.txHex));
+      bip68SeqTx.inputs[0]!.sequence = 5000;
+      expect(
+        verifyBoltzReverseClaimTx({
+          txHex: encodeTx(bip68SeqTx, true),
+          verifiedTree: validTree,
+          utxo,
+        }),
+      ).toMatchObject({ ok: false, code: "invalid_tx_or_witness" });
+
+      const finalSeqWithLocktimeTx = decodeTx(fromHex(validClaim.claim.txHex));
+      finalSeqWithLocktimeTx.lockTime = 200_000;
+      finalSeqWithLocktimeTx.inputs[0]!.sequence = 0xffffffff;
+      expect(
+        verifyBoltzReverseClaimTx({
+          txHex: encodeTx(finalSeqWithLocktimeTx, true),
+          verifiedTree: validTree,
+          utxo,
+        }),
+      ).toMatchObject({ ok: false, code: "invalid_timelock" });
+
+      // Standalone verifyBoltzReverseClaimTx enforces minRelaySatPerVb (1-sat & 0-sat fee) and maxFeePercent (99% burn) / maxFeeSats
+      const oneSatFeeTx = decodeTx(fromHex(validClaim.claim.txHex));
+      oneSatFeeTx.outputs[0]!.value = BigInt(utxo.amountSats - 1);
+      expect(
+        verifyBoltzReverseClaimTx({
+          txHex: encodeTx(oneSatFeeTx, true),
+          verifiedTree: validTree,
+          utxo,
+        }),
+      ).toMatchObject({ ok: false, code: "fee_below_relay_floor" });
+
+      const zeroFeeTx = decodeTx(fromHex(validClaim.claim.txHex));
+      zeroFeeTx.outputs[0]!.value = BigInt(utxo.amountSats);
+      expect(
+        verifyBoltzReverseClaimTx({
+          txHex: encodeTx(zeroFeeTx, true),
+          verifiedTree: validTree,
+          utxo,
+        }),
+      ).toMatchObject({ ok: false, code: "fee_below_relay_floor" });
+
+      const feeBurnTx = decodeTx(fromHex(validClaim.claim.txHex));
+      feeBurnTx.outputs[0]!.value = 546n;
+      expect(
+        verifyBoltzReverseClaimTx({
+          txHex: encodeTx(feeBurnTx, true),
+          verifiedTree: validTree,
+          utxo,
+        }),
+      ).toMatchObject({ ok: false, code: "fee_above_cap" });
+
+      expect(
+        verifyBoltzReverseClaimTx({
+          txHex: validClaim.claim.txHex,
+          verifiedTree: validTree,
+          utxo,
+          maxFeeSats: 150, // validClaim has feeSats = 200 > 150
+        }),
+      ).toMatchObject({ ok: false, code: "fee_above_cap" });
     });
   });
 
@@ -1202,15 +1365,65 @@ describe("WISP / v1.17 Cashu -> Bitcoin Layer 1 Swap Core (cashuOnchainSwap)", (
       expect(
         parseCashuMeltQuoteOnchainResponse(
           {
-            quote: "q-expired",
+            quote: "q-bad-b58",
             amount: 25_000,
             unit: "sat",
             fee_reserve: 300,
             state: "UNPAID",
-            expiry: 1_760_000_000,
+            expiry: 1_760_003_600,
             request: testAddrs.p2pkh.toLowerCase(),
           },
           { address: testAddrs.p2pkh, amountSats: 25_000 },
+        ),
+      ).toMatchObject({ ok: false, code: "invalid_address" });
+
+      // Validate request/address even when expected is omitted (reject blank, non-string, and P2A), and reject tb1 vs bcrt1 HRP substitution
+      const regAddrs = makeStandardAddresses("regtest");
+      expect(
+        parseCashuMeltQuoteOnchainResponse({
+          quote: "q-blank-req",
+          amount: 25_000,
+          unit: "sat",
+          fee_reserve: 300,
+          state: "UNPAID",
+          expiry: 1_760_003_600,
+          request: "   ",
+        }),
+      ).toMatchObject({ ok: false, code: "invalid_quote" });
+      expect(
+        parseCashuMeltQuoteOnchainResponse({
+          quote: "q-nonstring-req",
+          amount: 25_000,
+          unit: "sat",
+          fee_reserve: 300,
+          state: "UNPAID",
+          expiry: 1_760_003_600,
+          request: 12345,
+        }),
+      ).toMatchObject({ ok: false, code: "invalid_quote" });
+      expect(
+        parseCashuMeltQuoteOnchainResponse({
+          quote: "q-p2a-req",
+          amount: 25_000,
+          unit: "sat",
+          fee_reserve: 300,
+          state: "UNPAID",
+          expiry: 1_760_003_600,
+          request: "bc1pfeessrawgf",
+        }),
+      ).toMatchObject({ ok: false, code: "unsupported_address_type" });
+      expect(
+        parseCashuMeltQuoteOnchainResponse(
+          {
+            quote: "q-hrp-sub",
+            amount: 25_000,
+            unit: "sat",
+            fee_reserve: 300,
+            state: "UNPAID",
+            expiry: 1_760_003_600,
+            request: regAddrs.p2wpkh,
+          },
+          { address: testAddrs.p2wpkh, amountSats: 25_000 },
         ),
       ).toMatchObject({ ok: false, code: "destination_mismatch" });
 
@@ -1229,11 +1442,19 @@ describe("WISP / v1.17 Cashu -> Bitcoin Layer 1 Swap Core (cashuOnchainSwap)", (
         ),
       ).toMatchObject({ ok: false, code: "invalid_quote" });
 
-      // Build melt execution body
+      // Build melt execution body (with valid on-curve C/B_ and validated 64-hex dleq)
       const dummyC = toHex(secp256k1.getPublicKey(fromHex("81".repeat(32)), true));
       const execOk = buildCashuMeltOnchainRequest({
         quote: legacyQuoteRes.quote,
-        inputs: [{ id: "00ad268c4d1f5826", amount: 16_384, secret: "sec-1", C: dummyC }],
+        inputs: [
+          {
+            id: "00ad268c4d1f5826",
+            amount: 16_384,
+            secret: "sec-1",
+            C: dummyC,
+            dleq: { e: "ab".repeat(32), s: "cd".repeat(32), r: "ef".repeat(32) },
+          },
+        ],
         outputs: [{ amount: 0, id: "00ad268c4d1f5826", B_: dummyC }],
         keysetInputFeeSats: 2,
       });
@@ -1241,7 +1462,59 @@ describe("WISP / v1.17 Cashu -> Bitcoin Layer 1 Swap Core (cashuOnchainSwap)", (
       if (execOk.ok) {
         expect(execOk.requiredSats).toBe(15_302);
         expect(execOk.body.fee_index).toBe(0);
+        expect(execOk.body.inputs[0]?.dleq).toEqual({
+          e: "ab".repeat(32),
+          s: "cd".repeat(32),
+          r: "ef".repeat(32),
+        });
       }
+
+      // Off-curve C / B_ (x = 5 is not on secp256k1) and malformed dleq rejected
+      const offCurveHex = "020000000000000000000000000000000000000000000000000000000000000005";
+      expect(
+        buildCashuMeltOnchainRequest({
+          quote: legacyQuoteRes.quote,
+          inputs: [{ id: "00ad268c4d1f5826", amount: 16_384, secret: "sec-1", C: offCurveHex }],
+        }),
+      ).toMatchObject({ ok: false, code: "invalid_pubkey" });
+      expect(
+        buildCashuMeltOnchainRequest({
+          quote: legacyQuoteRes.quote,
+          inputs: [{ id: "00ad268c4d1f5826", amount: 16_384, secret: "sec-1", C: dummyC }],
+          outputs: [{ amount: 0, id: "00ad268c4d1f5826", B_: offCurveHex }],
+        }),
+      ).toMatchObject({ ok: false, code: "invalid_pubkey" });
+      expect(
+        buildCashuMeltOnchainRequest({
+          quote: legacyQuoteRes.quote,
+          inputs: [
+            {
+              id: "00ad268c4d1f5826",
+              amount: 16_384,
+              secret: "sec-1",
+              C: dummyC,
+              dleq: { e: "not-hex", s: "cd".repeat(32) },
+            },
+          ],
+        }),
+      ).toMatchObject({ ok: false, code: "invalid_input" });
+      expect(
+        buildCashuMeltOnchainRequest({
+          quote: legacyQuoteRes.quote,
+          inputs: [
+            {
+              id: "00ad268c4d1f5826",
+              amount: 16_384,
+              secret: "sec-1",
+              C: dummyC,
+              dleq: { e: "ab".repeat(32), s: "cd".repeat(32), extra: "bad" } as unknown as {
+                e: string;
+                s: string;
+              },
+            },
+          ],
+        }),
+      ).toMatchObject({ ok: false, code: "invalid_input" });
 
       // Insufficient proofs rejected
       expect(
@@ -1406,6 +1679,53 @@ describe("WISP / v1.17 Cashu -> Bitcoin Layer 1 Swap Core (cashuOnchainSwap)", (
           mintFeeReserveSats: 100,
         }),
       ).toMatchObject({ ok: false, code: "invalid_input" });
+
+      // Regression for near-100% Boltz feePercentage IEEE-754 ULP DoS (must finish in O(log(maxSats)) without hanging!)
+      const hostilePairRes = parseBoltzReversePairInfo({
+        BTC: {
+          BTC: {
+            hash: SAMPLE_BOLTZ_PAIR.pairHash,
+            limits: { minimal: 25_000, maximal: CASHU_ONCHAIN_LIMITS.maxSats },
+            fees: {
+              percentage: 99.99999999999,
+              minerFees: { lockup: 140, claim: 112 },
+            },
+          },
+        },
+      });
+      expect(hostilePairRes.ok).toBe(true);
+      if (hostilePairRes.ok) {
+        const startMs = Date.now();
+        const ulpRes = calculateCashuL1WithdrawalQuote({
+          route: "boltz_reverse_swap",
+          receiveOnchainSats: 50_000,
+          pair: hostilePairRes.pair,
+          claimMinerFeeSats: 150,
+          maxTotalFeePercent: 100,
+        });
+        expect(Date.now() - startMs).toBeLessThan(50);
+        expect(ulpRes).toMatchObject({ ok: false, code: "amount_above_maximum" });
+      }
+
+      // 51-step binary search solves high feePercentage (99.9999%) accurately in < 50ms
+      const highFeeQuote = calculateCashuL1WithdrawalQuote({
+        route: "boltz_reverse_swap",
+        receiveOnchainSats: 50_000,
+        pair: {
+          ...SAMPLE_BOLTZ_PAIR,
+          maxInvoiceSats: CASHU_ONCHAIN_LIMITS.maxSats,
+          feePercentage: 99.9999,
+        },
+        claimMinerFeeSats: 150,
+        maxTotalFeePercent: 100,
+      });
+      expect(highFeeQuote.ok).toBe(true);
+      if (highFeeQuote.ok) {
+        expect(highFeeQuote.quote.netReceiveOnchainSats).toBeGreaterThanOrEqual(50_000);
+        const prevInv = highFeeQuote.quote.invoiceAmountSats - 1;
+        const prevLockup = prevInv - Math.ceil(prevInv * 0.999999) - SAMPLE_BOLTZ_PAIR.lockupMinerFeeSats;
+        expect(prevLockup - 150).toBeLessThan(50_000);
+      }
 
       // Verify CScriptNum helper edge cases (0, -1, 1..16, >= 128 sign-bit padding, negative integers)
       expect(toHex(encodeBitcoinScriptIntPush(0))).toBe("00");
