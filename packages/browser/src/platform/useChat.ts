@@ -205,10 +205,14 @@ export const useChat: UseChatHook = (params) => {
       setHydratedForLink(linkId);
       return;
     }
+    // The rows are read again with it: the sync's `session-updated` for a whole history comes a moment later, and in
+    // between the chat was read (`loaded`) with none of them, so it said it had no messages.
     return engine.onMessages?.((id) => {
-      if (id === linkId) setHydratedForLink(id);
+      if (id !== linkId) return;
+      reload();
+      setHydratedForLink(id);
     });
-  }, [linkId]);
+  }, [linkId, reload]);
 
   /**
    * `replyTo`: the id of the message of this chat the text answers; the engine keeps the reply with it (WISP 400 § Replies).

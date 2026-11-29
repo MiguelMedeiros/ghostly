@@ -7,7 +7,7 @@ import { Sidebar } from "../../components/Sidebar";
 import { UpdateProvider } from "../../contexts/UpdateContext";
 import { resetAppBadge, setAppBadgeTarget, useAppBadge } from "../../lib/appBadge";
 import { areSessionsHydrated, HYDRATION_TIMEOUT_MS } from "../../lib/sessionHydration";
-import { addMessage, isEngineBacked, loadSession, markEngineSession, saveSession, setStorageProfile as setProfile, updateSessionLabel } from "../../lib/storage";
+import { addMessage, isEngineBacked, loadSession, markEngineSession, markJoinAnnounced, saveSession, setStorageProfile as setProfile, updateSessionLabel } from "../../lib/storage";
 import { Chat } from "../../pages/Chat";
 import { linkView, fakeEngine } from "../fakeEngine";
 import { renderApp } from "../render";
@@ -655,5 +655,61 @@ describe("Sidebar & AppBadge: initial 1:1 hydration and search", () => {
     expect(screen.getByTestId("chat-list")).not.toHaveAttribute("aria-busy");
     expect(screen.queryByText("No messages")).toBeNull();
     expect(screen.getByText("hello ana")).toBeInTheDocument();
+  });
+});
+
+// covers: chat.paired.storage
+/*
+ * After a reload an engine-backed 1:1 chat holds no rows in the page's storage: its history comes with the engine's
+ * first `messages` for it. Until then the open chat drew its empty-chat hint ("Send a message or wait for your
+ * contact"), so a chat with history said for a moment it had none. The hint waits for the chat's history to be read.
+ */
+describe("Chat: the empty-chat hint after a reload", () => {
+  const NOW = Date.now();
+  const PEER = "r".repeat(52);
+  const LINK = "link-reload";
+  const tick = () => act(() => new Promise((resolve) => setTimeout(resolve, MESSAGE_CHANGES_TICK_MS * 2)));
+
+  function open(lastMessageAt: number | undefined) {
+    saveSession({ id: "chat-r", profile: "paired-chat/1", mySeedB64: "c2VlZFI", peerPubKeyB64: PEER, encKeyB64: "a2V5Ug", label: "Ana", messages: [], createdAt: NOW - 60_000 });
+    localStorage.setItem("gb-sessions-imported", "1");
+    // Announced when it was first opened, before the reload.
+    markJoinAnnounced("chat-r");
+    const { engine } = renderApp(<Chat sessionId="chat-r" visible onCallChange={() => {}} callLayer={null} />, { route: "/chat/chat-r" });
+    engine.on("ensureLink", () => ({ linkId: LINK })).on("setActiveLink", () => undefined).on("sendMessage", () => ({ error: null }));
+    act(() => engine.update({
+      groupsLoaded: true,
+      groups: [],
+      links: [linkView({
+        id: LINK, peerPubKeyZ32: PEER, profile: "paired-chat/1", lastMessageAt, pairing: { status: "ready" }, peerParticipationKey: "p".repeat(52),
+        transportLog: [{ id: "t1", at: NOW - 30_000, event: { kind: "live", transport: "webrtc/1", started: true } }],
+      } as never)],
+    }));
+    return engine;
+  }
+
+  it("is never shown for a chat with history before the engine's first history for it", async () => {
+    const { startSessionSync } = await import("@ghostly/browser/platform/sync");
+    startSessionSync();
+    const engine = open(NOW - 1_000);
+    await tick();
+    expect(screen.queryByTestId("chat-empty")).toBeNull();
+
+    act(() => engine.messages(LINK, [{ linkId: LINK, id: "peer_1", text: "Coffee at ten?", sender: "peer", timestamp: NOW - 1_000, via: "datalink" } as StoredMessage]));
+    // Drawn with its rows in the same render: not "loaded" with no rows until the sync's `session-updated`.
+    expect(screen.queryByTestId("chat-empty")).toBeNull();
+    expect(await screen.findByText("Coffee at ten?")).toBeInTheDocument();
+    expect(screen.queryByTestId("chat-empty")).toBeNull();
+  });
+
+  it("is shown for a chat with no messages once its empty history came", async () => {
+    const { startSessionSync } = await import("@ghostly/browser/platform/sync");
+    startSessionSync();
+    const engine = open(undefined);
+    await tick();
+    expect(screen.queryByTestId("chat-empty")).toBeNull();
+
+    act(() => engine.messages(LINK, []));
+    expect(await screen.findByTestId("chat-empty")).toBeInTheDocument();
   });
 });
