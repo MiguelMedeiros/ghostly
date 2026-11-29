@@ -13,10 +13,12 @@ import {
   isPushUnsupportedStatus,
   MAX_INVALID_FRAMES_PER_CONN,
   PUSH_CAPABILITY_TTL_MS,
+  PUSH_HEALTHY_SESSION_MS,
   PUSH_IDLE_TIMEOUT_MS,
   PUSH_INVALID_FRAME_WINDOW_MS,
   PUSH_MAX_KEYS_PER_CONNECTION,
   PUSH_PING_INTERVAL_MS,
+  PUSH_RECONNECT_BASE_MS,
   PushCapabilityCache,
   RELAY_PAYLOAD_MIN_BYTES,
   RelayPushSubscriber,
@@ -1489,5 +1491,142 @@ describe("RelayPushSubscriber live WebSocket and SSE integration", () => {
     triggerTraffic!();
     expect(totalDelivered).toBe(PUSH_MAX_KEYS_PER_CONNECTION + 128);
     expect(socketOpens).toBe(1);
+  });
+
+  it("backs off exponentially when a WebSocket or SSE relay accepts the handshake and drops the stream shortly after, then resets after healthySessionMs", async () => {
+    vi.useFakeTimers();
+    const alice = createIdentity();
+    const bob = createIdentity();
+
+    // 1. WebSocket relay accepts upgrade, answers `subscribed`, and drops 50 ms later.
+    let wsOpens = 0;
+    let stayOpenWs = false;
+    let dropActiveWs: (() => void) | null = null;
+
+    const wsSub = new RelayPushSubscriber({
+      relays: ["https://flapping-ws.test"],
+      random: () => 0.5,
+      createWebSocket: () => {
+        wsOpens++;
+        const listeners: Record<string, Array<(ev?: unknown) => void>> = { open: [], message: [], error: [], close: [] };
+        const closeFromServer = () => {
+          if (ws.readyState === 3) return;
+          ws.readyState = 3;
+          for (const fn of listeners.close) fn({ code: 1001, reason: "Upstream drop" });
+        };
+        dropActiveWs = closeFromServer;
+        const ws: RelayWebSocketLike & { readyState: number } = {
+          readyState: 0,
+          send: (data: string) => {
+            const parsed = JSON.parse(data) as Record<string, unknown>;
+            const reqKeys = parsed.keys;
+            if (parsed.op === "subscribe" && Array.isArray(reqKeys)) {
+              queueMicrotask(() => {
+                if (ws.readyState !== 1) return;
+                for (const fn of listeners.message) {
+                  fn({ data: JSON.stringify({ op: "subscribed", keys: reqKeys, count: reqKeys.length }) });
+                }
+                if (!stayOpenWs) {
+                  setTimeout(closeFromServer, 50);
+                }
+              });
+            } else if (parsed.op === "ping") {
+              queueMicrotask(() => {
+                if (ws.readyState !== 1) return;
+                for (const fn of listeners.message) {
+                  fn({ data: JSON.stringify({ op: "pong" }) });
+                }
+              });
+            }
+          },
+          close: () => {
+            ws.readyState = 3;
+          },
+          addEventListener: (type, fn) => { listeners[type]?.push(fn as (ev?: unknown) => void); },
+        };
+        queueMicrotask(() => {
+          ws.readyState = 1;
+          for (const fn of listeners.open) fn();
+        });
+        return ws;
+      },
+    });
+    activeCleanups.push(() => wsSub.close());
+
+    wsSub.watch(alice.pubKeyZ32, () => {});
+    await vi.advanceTimersByTimeAsync(60_000);
+    // Bounded by exponential backoff (`375 -> 750 -> 1500 -> 3000 -> 6000 -> 12000 -> 22500 ms`): <= 8 opens over 60s.
+    expect(wsOpens).toBeGreaterThanOrEqual(6);
+    expect(wsOpens).toBeLessThanOrEqual(8);
+
+    // Relay stabilizes: let the pending backoff timer fire, watch a second key mid-window (must not postpone reset),
+    // stay open past `PUSH_HEALTHY_SESSION_MS`, then verify a single drop reconnects at base delay (`<= 500 ms`).
+    stayOpenWs = true;
+    const opensBeforeStable = wsOpens;
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(wsOpens).toBe(opensBeforeStable + 1);
+    expect(wsSub.isPushed(alice.pubKeyZ32)).toBe(true);
+
+    // Mid-session `subscribe` / `subscribed` for another key at +15s must not push the 30s healthy timer out to +45s.
+    await vi.advanceTimersByTimeAsync(15_000);
+    wsSub.watch(bob.pubKeyZ32, () => {});
+    await vi.advanceTimersByTimeAsync(1);
+    expect(wsSub.isPushed(bob.pubKeyZ32)).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(PUSH_HEALTHY_SESSION_MS - 15_000 + 50);
+    const opensWhenHealthy = wsOpens;
+    dropActiveWs!();
+    await vi.advanceTimersByTimeAsync(PUSH_RECONNECT_BASE_MS);
+    expect(wsOpens).toBe(opensWhenHealthy + 1);
+    wsSub.close();
+
+    // 2. SSE relay returns `200 text/event-stream` (`event: subscribed`) and closes the stream 50 ms later.
+    let sseFetches = 0;
+    let stayOpenSse = false;
+    let activeSseController: ReadableStreamDefaultController<Uint8Array> | null = null;
+
+    const sseSub = new RelayPushSubscriber({
+      relays: ["https://flapping-sse.test"],
+      createWebSocket: null,
+      random: () => 0.5,
+      fetch: (async (_url, init) => {
+        sseFetches++;
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            activeSseController = controller;
+            controller.enqueue(utf8Encode(`event: subscribed\ndata: {"keys":["${alice.pubKeyZ32}"],"count":1}\n\n`));
+            if (!stayOpenSse) {
+              setTimeout(() => {
+                try { controller.close(); } catch { /* already closed */ }
+              }, 50);
+            }
+            init?.signal?.addEventListener("abort", () => {
+              try { controller.close(); } catch { /* already closed */ }
+            });
+          },
+        });
+        return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+      }) as typeof fetch,
+    });
+    activeCleanups.push(() => sseSub.close());
+
+    sseSub.watch(alice.pubKeyZ32, () => {});
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sseFetches).toBeGreaterThanOrEqual(6);
+    expect(sseFetches).toBeLessThanOrEqual(8);
+
+    // Once SSE stays open past `PUSH_HEALTHY_SESSION_MS`, `attempt` resets cleanly so a subsequent drop redials in <= 500 ms.
+    stayOpenSse = true;
+    const fetchesBeforeStable = sseFetches;
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(sseFetches).toBe(fetchesBeforeStable + 1);
+    expect(sseSub.isPushed(alice.pubKeyZ32)).toBe(true);
+
+    activeSseController!.enqueue(utf8Encode(": ping\n\n"));
+    await vi.advanceTimersByTimeAsync(PUSH_HEALTHY_SESSION_MS + 50);
+    const fetchesWhenHealthy = sseFetches;
+    activeSseController!.close();
+    await vi.advanceTimersByTimeAsync(PUSH_RECONNECT_BASE_MS);
+    expect(sseFetches).toBe(fetchesWhenHealthy + 1);
   });
 });
