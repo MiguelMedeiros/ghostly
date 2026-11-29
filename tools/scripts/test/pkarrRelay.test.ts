@@ -2118,6 +2118,92 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
     // 4th request sees the open circuit breaker (503).
     upstreamMode = "normal";
     expect((await fetch(`${base}/${createIdentity().pubKeyZ32}`, { headers: { "X-Forwarded-For": "198.51.100.14" } })).status).toBe(503);
+
+    // Part E: Cheap spelling and key-count caps run before Ed25519 curve math, and uncached curve checks are
+    // bounded per IP by keyChecksPerMinutePerIp (default 1024) without affecting cached keys or other addresses.
+    const cpuRelay = await boot({
+      proxies: 1,
+      limits: {
+        unsubscribedIdleMs: 0,
+        bytesPerSecondPerIp: 4 * 1024 * 1024,
+        burstBytesPerIp: 4 * 1024 * 1024,
+      },
+    });
+    const cpuBase = `http://127.0.0.1:${cpuRelay.port}`;
+    const wsCpu1 = await openWs(`ws://127.0.0.1:${cpuRelay.port}/subscribe`, { "X-Forwarded-For": "198.51.100.41" });
+    closers.push(async () => wsCpu1.ws.close());
+
+    // 20 frames of 255 fresh valid keys + one malformed key ("!") perform zero curve checks.
+    const makeFreshKeys = (n: number) => Array.from({ length: n }, () => createIdentity().pubKeyZ32);
+    for (let round = 0; round < 20; round++) {
+      wsCpu1.ws.send(JSON.stringify({ op: "subscribe", keys: [...makeFreshKeys(255), "!"], initial: false }));
+      expect(await wsCpu1.nextMessage()).toMatchObject({ op: "error", code: "invalid_key" });
+    }
+    expect(cpuRelay.stats().curveChecks).toBe(0);
+
+    // Fill wsCpu1 (256 keys) and wsCpu2 (256 keys = 512 maxKeysPerIp).
+    const first256 = makeFreshKeys(256);
+    wsCpu1.ws.send(JSON.stringify({ op: "subscribe", keys: first256, initial: false }));
+    expect(await wsCpu1.nextMessage()).toMatchObject({ op: "subscribed", count: 256 });
+    expect(cpuRelay.stats().curveChecks).toBe(256);
+
+    // Exceeding maxKeysPerConnection performs zero curve checks.
+    for (let round = 0; round < 3; round++) {
+      wsCpu1.ws.send(JSON.stringify({ op: "subscribe", keys: makeFreshKeys(256), initial: false }));
+      expect(await wsCpu1.nextMessage()).toMatchObject({ op: "error", code: "max_keys_per_connection" });
+    }
+    expect(cpuRelay.stats().curveChecks).toBe(256);
+
+    const wsCpu2 = await openWs(`ws://127.0.0.1:${cpuRelay.port}/subscribe`, { "X-Forwarded-For": "198.51.100.41" });
+    closers.push(async () => wsCpu2.ws.close());
+    wsCpu2.ws.send(JSON.stringify({ op: "subscribe", keys: makeFreshKeys(256), initial: false }));
+    expect(await wsCpu2.nextMessage()).toMatchObject({ op: "subscribed", count: 256 });
+    expect(cpuRelay.stats().curveChecks).toBe(512);
+
+    // Exceeding maxKeysPerIp on a 3rd connection performs zero curve checks.
+    const wsCpu3 = await openWs(`ws://127.0.0.1:${cpuRelay.port}/subscribe`, { "X-Forwarded-For": "198.51.100.41" });
+    closers.push(async () => wsCpu3.ws.close());
+    for (let round = 0; round < 3; round++) {
+      wsCpu3.ws.send(JSON.stringify({ op: "subscribe", keys: makeFreshKeys(256), initial: false }));
+      expect(await wsCpu3.nextMessage()).toMatchObject({ op: "error", code: "max_keys_per_ip" });
+    }
+    expect(cpuRelay.stats().curveChecks).toBe(512);
+
+    // Cycling unsubscribe + subscribe with fresh keys caps at keyChecksPerMinutePerIp (1024), then returns rate_limited.
+    let current = first256;
+    for (let round = 0; round < 2; round++) {
+      wsCpu1.ws.send(JSON.stringify({ op: "unsubscribe", keys: current }));
+      expect(await wsCpu1.nextMessage()).toMatchObject({ op: "unsubscribed", count: 0 });
+      current = makeFreshKeys(256);
+      wsCpu1.ws.send(JSON.stringify({ op: "subscribe", keys: current, initial: false }));
+      expect(await wsCpu1.nextMessage()).toMatchObject({ op: "subscribed", count: 256 });
+    }
+    expect(cpuRelay.stats().curveChecks).toBe(1024);
+
+    wsCpu1.ws.send(JSON.stringify({ op: "unsubscribe", keys: current }));
+    expect(await wsCpu1.nextMessage()).toMatchObject({ op: "unsubscribed", count: 0 });
+    wsCpu1.ws.send(JSON.stringify({ op: "subscribe", keys: makeFreshKeys(256), initial: false }));
+    expect(await wsCpu1.nextMessage()).toMatchObject({ op: "error", code: "rate_limited" });
+    expect(cpuRelay.stats().curveChecks).toBe(1024);
+
+    // HTTP GET on an uncached key from the same IP is also bounded (429 + Retry-After).
+    const httpLimited = await fetch(`${cpuBase}/${createIdentity().pubKeyZ32}`, {
+      headers: { "X-Forwarded-For": "198.51.100.41" },
+    });
+    expect(httpLimited.status).toBe(429);
+    expect(Number(httpLimited.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
+    expect(cpuRelay.stats().curveChecks).toBe(1024);
+
+    // Cached keys from the same IP and fresh keys from another IP still work immediately.
+    wsCpu1.ws.send(JSON.stringify({ op: "subscribe", keys: [first256[0]], initial: false }));
+    expect(await wsCpu1.nextMessage()).toMatchObject({ op: "subscribed", count: 1 });
+    expect(cpuRelay.stats().curveChecks).toBe(1024);
+
+    const wsOther = await openWs(`ws://127.0.0.1:${cpuRelay.port}/subscribe`, { "X-Forwarded-For": "198.51.100.42" });
+    closers.push(async () => wsOther.ws.close());
+    wsOther.ws.send(JSON.stringify({ op: "subscribe", keys: makeFreshKeys(4), initial: false }));
+    expect(await wsOther.nextMessage()).toMatchObject({ op: "subscribed", count: 4 });
+    expect(cpuRelay.stats().curveChecks).toBe(1028);
   }, 20_000);
 
   it("enforces per-address fairness at maxConnections and closes idle unsubscribed WebSockets after unsubscribedIdleMs", async () => {

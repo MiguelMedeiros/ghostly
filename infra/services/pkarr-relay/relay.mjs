@@ -62,6 +62,8 @@ export const DEFAULT_LIMITS = Object.freeze({
   burstBytesPerIp: 256 * 1024,
   /** Maximum unseen (new) keys one IP may introduce per minute via PUT or Batch PUT. */
   newKeysPerMinutePerIp: 128,
+  /** Maximum uncached Ed25519 curve checks one IP may trigger per minute across HTTP, WS, and SSE. */
+  keyChecksPerMinutePerIp: 1024,
   /** Maximum cached Pkarr packets held in memory (Segmented LRU: one-shot probation vs established protected). */
   maxCacheEntries: 10_000,
   /** Maximum per-key monotonic high-water marks held in memory (defaults to 16x maxCacheEntries when scaled). */
@@ -184,6 +186,11 @@ export function decodeZ32PublicKey (z32) {
   return out
 }
 
+/** Fast syntax check: true iff `z32` is a canonical 52-char z-base32 string (without running curve math). */
+export function isValidZ32Spelling (z32) {
+  return decodeZ32PublicKey(z32) !== null
+}
+
 const VALID_Z32_CACHE_MAX = 4096
 const validZ32Cache = new Set()
 
@@ -262,7 +269,7 @@ function getEd25519KeyObject (z32, pubBytes) {
  */
 export function verifyPkarrPacket (pubKeyZ32, payload) {
   const pubBytes = decodeZ32PublicKey(pubKeyZ32)
-  if (!pubBytes || !isCanonicalNonSmallOrderEd25519Key(pubBytes)) {
+  if (!pubBytes || (!keyObjectCache.has(pubKeyZ32) && !isCanonicalNonSmallOrderEd25519Key(pubBytes))) {
     return { ok: false, code: 'invalid_key', error: 'Invalid public key' }
   }
   const buf = Buffer.isBuffer(payload) ? payload : Buffer.from(payload)
@@ -762,9 +769,11 @@ export function startRelay ({
       ? Math.max(limits.maxCacheEntries * 16, limits.maxCacheEntries)
       : Math.max(limits.maxHighWaterEntries, limits.maxCacheEntries)
   const highWater = createSegmentedLru(highWaterMax)
+  const validKeys = createSegmentedLru(VALID_Z32_CACHE_MAX)
   const negativeCache = createNegativeCache(limits.maxCacheEntries, limits.negativeCacheTtlMs)
   const reqCounts = minuteCounts(limits.requestsPerMinute, limits.trackedIps)
   const newKeyCounts = minuteCounts(limits.newKeysPerMinutePerIp, limits.trackedIps)
+  const curveCheckCounts = minuteCounts(limits.keyChecksPerMinutePerIp, limits.trackedIps)
   const upstreamCounts = minuteCounts(limits.upstreamFetchesPerMinutePerIp, limits.trackedIps)
   const upstreamRefreshCounts = minuteCounts(limits.upstreamRefreshPerMinutePerIp, limits.trackedIps)
   const connectCounts = minuteCounts(limits.connectsPerMinutePerIp, limits.trackedIps)
@@ -812,6 +821,42 @@ export function startRelay ({
     cacheHits: 0,
     upstreamFetches: 0,
     pushEventsSent: 0,
+    curveChecks: 0,
+  }
+
+  /**
+   * Validates canonical Ed25519 curve points for keys that already passed cheap z32 spelling.
+   * Known or cached keys cost zero curve math; uncached keys are bounded per IP by `keyChecksPerMinutePerIp`
+   * before running BigInt modular exponentiation, and valid keys enter the SLRU cache only once all keys pass.
+   */
+  function validateKeysOnCurve (ip, keys, now) {
+    const uncached = []
+    for (const key of keys) {
+      if (highWater.has(key) || cache.has(key)) continue
+      if (validKeys.get(key, now)) {
+        validKeys.promote(key)
+        continue
+      }
+      uncached.push(key)
+    }
+    if (uncached.length === 0) return { ok: true }
+    const rate = curveCheckCounts.takeMany(ip, uncached.length, now)
+    if (!rate.ok) {
+      return { ok: false, code: 'rate_limited', retryAfterSec: rate.retryAfterSec }
+    }
+    const passed = []
+    for (const key of uncached) {
+      const bytes = decodeZ32PublicKey(key)
+      statsCounters.curveChecks++
+      if (!bytes || !isCanonicalNonSmallOrderEd25519Key(bytes)) {
+        return { ok: false, code: 'invalid_key' }
+      }
+      passed.push(key)
+    }
+    for (const key of passed) {
+      validKeys.set(key, true)
+    }
+    return { ok: true }
   }
 
   function corsHeadersFor (req) {
@@ -1222,10 +1267,11 @@ export function startRelay ({
 
   function addSubscriberKeys (sub, rawKeys) {
     if (!Array.isArray(rawKeys)) return { ok: false, code: 'invalid_request', error: 'keys must be an array' }
+    // Run cheap z32 spelling and key-count caps before any Ed25519 curve math.
     const uniqueNew = []
     const seen = new Set()
     for (const k of rawKeys) {
-      if (!isValidZ32(k)) return { ok: false, code: 'invalid_key', error: 'Invalid public key' }
+      if (!isValidZ32Spelling(k)) return { ok: false, code: 'invalid_key', error: 'Invalid public key' }
       if (!sub.keys.has(k) && !seen.has(k)) {
         seen.add(k)
         uniqueNew.push(k)
@@ -1239,6 +1285,16 @@ export function startRelay ({
     if (ipTotal + uniqueNew.length > limits.maxKeysPerIp) {
       refusals.refuse('subscribe keys per IP', `(${limits.maxKeysPerIp} keys per address)`)
       return { ok: false, code: 'max_keys_per_ip', error: `At most ${limits.maxKeysPerIp} keys per address` }
+    }
+    if (uniqueNew.length > 0) {
+      const curve = validateKeysOnCurve(sub.ip, uniqueNew, monotonicNow())
+      if (!curve.ok) {
+        if (curve.code === 'rate_limited') {
+          refusals.refuse('key check rate', `(${limits.keyChecksPerMinutePerIp} uncached key checks a minute from one address)`)
+          return { ok: false, code: 'rate_limited', error: 'Too many uncached keys', retryAfterSec: curve.retryAfterSec }
+        }
+        return { ok: false, code: 'invalid_key', error: 'Invalid public key' }
+      }
     }
     for (const key of uniqueNew) {
       sub.keys.add(key)
@@ -1582,10 +1638,18 @@ export function startRelay ({
   }
 
   async function handleSingleGet (req, res, url, key, ip, cors, answerJson, refuse) {
-    if (!isValidZ32(key)) return refuse('invalid key', 400, { error: 'Invalid public key' })
-    const budget = byteBuckets.spend(ip, FRAME_COST_BYTES, monotonicNow())
+    if (!isValidZ32Spelling(key)) return refuse('invalid key', 400, { error: 'Invalid public key' })
+    const nowGet = monotonicNow()
+    const budget = byteBuckets.spend(ip, FRAME_COST_BYTES, nowGet)
     if (!budget.ok) {
       return refuse('byte rate', 429, { error: 'Bandwidth limit exceeded' }, undefined, { 'Retry-After': String(budget.retryAfterSec) })
+    }
+    const curve = validateKeysOnCurve(ip, [key], nowGet)
+    if (!curve.ok) {
+      if (curve.code === 'rate_limited') {
+        return refuse('key check rate', 429, { error: 'Too many uncached keys' }, `(${limits.keyChecksPerMinutePerIp} uncached key checks a minute from one address)`, { 'Retry-After': String(curve.retryAfterSec) })
+      }
+      return refuse('invalid key', 400, { error: 'Invalid public key' })
     }
     statsCounters.gets++
     const networkOnly = url.searchParams.get('policy') === 'NetworkOnly'
@@ -1635,15 +1699,23 @@ export function startRelay ({
   }
 
   async function handleSinglePut (req, res, key, ip, answerJson, refuse) {
-    if (!isValidZ32(key)) return refuse('invalid key', 400, { error: 'Invalid public key' })
+    if (!isValidZ32Spelling(key)) return refuse('invalid key', 400, { error: 'Invalid public key' })
     const read = await readRequestBody(req, RELAY_PAYLOAD_MAX_BYTES)
     if (!read.ok) {
       if (read.reason === 'size') return refuse('size', 413, { error: 'Packet too large' })
       return
     }
-    const budget = byteBuckets.spend(ip, read.body.length, monotonicNow())
+    const nowPutBudget = monotonicNow()
+    const budget = byteBuckets.spend(ip, read.body.length, nowPutBudget)
     if (!budget.ok) {
       return refuse('byte rate', 429, { error: 'Bandwidth limit exceeded' }, undefined, { 'Retry-After': String(budget.retryAfterSec) })
+    }
+    const curve = validateKeysOnCurve(ip, [key], nowPutBudget)
+    if (!curve.ok) {
+      if (curve.code === 'rate_limited') {
+        return refuse('key check rate', 429, { error: 'Too many uncached keys' }, `(${limits.keyChecksPerMinutePerIp} uncached key checks a minute from one address)`, { 'Retry-After': String(curve.retryAfterSec) })
+      }
+      return refuse('invalid key', 400, { error: 'Invalid public key' })
     }
     statsCounters.puts++
     const verified = verifyPkarrPacket(key, read.body)
@@ -1736,8 +1808,15 @@ export function startRelay ({
     const keys = []
     const seen = new Set()
     for (const k of rawKeys) {
-      if (!isValidZ32(k)) return refuse('invalid key', 400, { error: 'Invalid public key' })
+      if (!isValidZ32Spelling(k)) return refuse('invalid key', 400, { error: 'Invalid public key' })
       if (!seen.has(k)) { seen.add(k); keys.push(k) }
+    }
+    const curve = validateKeysOnCurve(ip, keys, monotonicNow())
+    if (!curve.ok) {
+      if (curve.code === 'rate_limited') {
+        return refuse('key check rate', 429, { error: 'Too many uncached keys' }, `(${limits.keyChecksPerMinutePerIp} uncached key checks a minute from one address)`, { 'Retry-After': String(curve.retryAfterSec) })
+      }
+      return refuse('invalid key', 400, { error: 'Invalid public key' })
     }
 
     statsCounters.batchGets++
@@ -1868,9 +1947,9 @@ export function startRelay ({
 
     statsCounters.batchPuts++
     const results = Object.create(null)
-    const validEntries = []
+    const candidates = []
     for (const [key, encoded] of entries) {
-      if (!isValidZ32(key)) {
+      if (!isValidZ32Spelling(key)) {
         results[key] = { status: 'invalid_key', error: 'Invalid public key' }
         continue
       }
@@ -1878,6 +1957,52 @@ export function startRelay ({
       if (!bytes) {
         results[key] = { status: 'invalid_packet', error: 'Invalid base64 packet' }
         continue
+      }
+      if (bytes.length < RELAY_PAYLOAD_MIN_BYTES) {
+        results[key] = { status: 'packet_too_short', error: 'Packet too short' }
+        continue
+      }
+      if (bytes.length > RELAY_PAYLOAD_MAX_BYTES) {
+        results[key] = { status: 'packet_too_large', error: 'Packet too large' }
+        continue
+      }
+      candidates.push({ key, bytes })
+    }
+
+    const nowPut = monotonicNow()
+    const uncachedKeys = []
+    for (const { key } of candidates) {
+      if (highWater.has(key) || cache.has(key)) continue
+      if (validKeys.get(key, nowPut)) {
+        validKeys.promote(key)
+        continue
+      }
+      uncachedKeys.push(key)
+    }
+    if (uncachedKeys.length > 0) {
+      const curveRate = curveCheckCounts.takeMany(ip, uncachedKeys.length, nowPut)
+      if (!curveRate.ok) {
+        return refuse(
+          'key check rate',
+          429,
+          { error: 'Too many uncached keys' },
+          `(${limits.keyChecksPerMinutePerIp} uncached key checks a minute from one address)`,
+          { 'Retry-After': String(curveRate.retryAfterSec) },
+        )
+      }
+    }
+
+    const validEntries = []
+    for (const { key, bytes } of candidates) {
+      const cachedValid = highWater.has(key) || cache.has(key) || validKeys.has(key)
+      if (!cachedValid) {
+        const pubBytes = decodeZ32PublicKey(key)
+        statsCounters.curveChecks++
+        if (!pubBytes || !isCanonicalNonSmallOrderEd25519Key(pubBytes)) {
+          results[key] = { status: 'invalid_key', error: 'Invalid public key' }
+          continue
+        }
+        validKeys.set(key, true)
       }
       const verified = verifyPkarrPacket(key, bytes)
       if (!verified.ok) {
@@ -1893,7 +2018,6 @@ export function startRelay ({
       validEntries.push({ key, verified })
     }
 
-    const nowPut = monotonicNow()
     const unseenCandidates = validEntries.filter(({ key }) => !highWater.has(key))
     if (unseenCandidates.length > 0) {
       const newRate = newKeyCounts.takeMany(ip, unseenCandidates.length, nowPut)
@@ -2028,7 +2152,8 @@ export function startRelay ({
     const added = addSubscriberKeys(sub, keys)
     if (!added.ok) {
       const status = added.code === 'invalid_key' ? 400 : 429
-      return writeJson(res, status, { error: added.error, code: added.code }, cors)
+      const extra = added.retryAfterSec ? { ...cors, 'Retry-After': String(added.retryAfterSec) } : cors
+      return writeJson(res, status, { error: added.error, code: added.code }, extra)
     }
     if (room && !room()) {
       removeSubscriberKeys(sub, added.added)
@@ -2086,11 +2211,27 @@ export function startRelay ({
       return rejectUpgrade(429, 'Too Many Requests', 'byte rate', undefined, { 'Retry-After': String(budget.retryAfterSec) })
     }
 
-    // Validate optional initial keys in query string before upgrading.
+    // Validate optional initial keys in query string before upgrading (cheap spelling + caps first, then bounded curve check).
     const param = url.searchParams.get('keys') ?? ''
     const initialKeys = param ? param.split(',').map(k => k.trim()).filter(Boolean) : []
+    const uniqueInitial = []
+    const seenInitial = new Set()
     for (const k of initialKeys) {
-      if (!isValidZ32(k)) return rejectUpgrade(400, 'Bad Request', 'invalid key')
+      if (!isValidZ32Spelling(k)) return rejectUpgrade(400, 'Bad Request', 'invalid key')
+      if (!seenInitial.has(k)) { seenInitial.add(k); uniqueInitial.push(k) }
+    }
+    if (
+      uniqueInitial.length > 0 &&
+      uniqueInitial.length <= limits.maxKeysPerConnection &&
+      (keysByIp.get(ip) ?? 0) + uniqueInitial.length <= limits.maxKeysPerIp
+    ) {
+      const curve = validateKeysOnCurve(ip, uniqueInitial, now)
+      if (!curve.ok) {
+        if (curve.code === 'rate_limited') {
+          return rejectUpgrade(429, 'Too Many Requests', 'key check rate', `(${limits.keyChecksPerMinutePerIp} uncached key checks a minute from one address)`, { 'Retry-After': String(curve.retryAfterSec) })
+        }
+        return rejectUpgrade(400, 'Bad Request', 'invalid key')
+      }
     }
 
     wss.handleUpgrade(req, socket, head, ws => {
@@ -2260,6 +2401,7 @@ export function startRelay ({
     const now = monotonicNow()
     reqCounts.prune(now)
     newKeyCounts.prune(now)
+    curveCheckCounts.prune(now)
     upstreamCounts.prune(now)
     upstreamRefreshCounts.prune(now)
     connectCounts.prune(now)
