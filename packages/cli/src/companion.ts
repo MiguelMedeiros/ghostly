@@ -804,7 +804,7 @@ export class CompanionManager {
       };
     }
 
-    if (!this.host.live) {
+    if (!this.host.live || typeof this.host.engine.getMessage === "function") {
       if (this.enabled) {
         await this.seedFromCurrentEngine();
       } else {
@@ -1338,11 +1338,19 @@ export class CompanionManager {
   async close(): Promise<void> {
     if (this.closed) return;
     if (!this.loadError && this.initialized && this.engine) {
-      const state = this.host.engine.getState();
-      const changed = this.enabled
-        ? this.captureStateDeltas(state, false)
-        : this.purgeRemovedStateScopes(state, false);
-      if (changed) this.scheduleSave();
+      if (this.host.live && typeof this.host.engine.getMessage === "function") {
+        if (this.enabled) {
+          await this.seedFromCurrentEngine();
+        } else {
+          await this.reconcileStoredScopes(this.host.engine.getState());
+        }
+      } else {
+        const state = this.host.engine.getState();
+        const changed = this.enabled
+          ? this.captureStateDeltas(state, false)
+          : this.purgeRemovedStateScopes(state, false);
+        if (changed) this.scheduleSave();
+      }
     }
     this.closed = true;
     for (const off of this.unsubscribes.splice(0)) off();

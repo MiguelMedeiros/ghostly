@@ -624,7 +624,18 @@ describe("CompanionManager unit, storage permissions, and Mainnet safety boundar
     expect(readFileSync(companionPath, "utf8")).not.toContain("STILL_PRESENT_TEXT");
     const afterRestart = await restarted.sync({ scopes: ["chat:alicechat1234567"] });
     expect((afterRestart.records as Record<string, { itemId: string }[]>)["chat:alicechat1234567"].map((r) => r.itemId)).toEqual(["m_store_edit"]);
+
+    // Verify close() on a live manager reconciles and flushes messages stored right before shutdown (with no EventHub event yet).
+    messages.alicechat1234567.push({
+      linkId: "alicechat1234567",
+      id: "m_right_before_stop",
+      text: "STORED_JUST_BEFORE_STOP",
+      sender: "peer",
+      timestamp: 3_000,
+      via: "datalink",
+    });
     await restarted.close();
+    expect(readFileSync(companionPath, "utf8")).toContain("STORED_JUST_BEFORE_STOP");
   });
 
   it("scans only scope keys on EngineState updates without building snapshots across 20,000 buffered items", async () => {
@@ -835,12 +846,13 @@ describe("ghostly companion CLI and two-daemon E2E sync over loopback", { timeou
 
     // Now start the Laptop daemon and run `ghostly companion sync` to converge all offline deltas!
     const laptopDaemon = await startDaemon(laptopHome);
-    // Wake Pi's link if it backed off while Laptop was offline, then run sync from Laptop.
-    void as(companionHome, ["companion", "sync", "--timeout", "15"]);
+    // Wake Pi's link if it backed off while Laptop was offline, then run sync from Laptop and await both calls cleanly.
+    const piWakeSync = as(companionHome, ["companion", "sync", "--timeout", "20"]);
     await listener.waitFor((e) => e.type === "companion.connected" && e.peerDeviceId === laptopDeviceId, 30_000);
 
-    const synced = ok(
-      await as(laptopHome, [
+    const [piWakeRes, laptopSyncRes] = await Promise.all([
+      piWakeSync,
+      as(laptopHome, [
         "companion",
         "sync",
         "--scope",
@@ -854,7 +866,9 @@ describe("ghostly companion CLI and two-daemon E2E sync over loopback", { timeou
         "--timeout",
         "20",
       ]),
-    );
+    ]);
+    ok(piWakeRes);
+    const synced = ok(laptopSyncRes);
     expect(synced.syncedDevices).toBe(1);
     const syncedPeer = (synced.devices as { deviceId: string; connected: boolean; synced: boolean; pendingDeltas: number }[])[0];
     expect(syncedPeer).toMatchObject({
@@ -1252,8 +1266,12 @@ describe("ghostly companion CLI and two-daemon E2E sync over loopback", { timeou
       const sentKeep = ok(await as(recPiHome, ["send", chatId, "KEEP_ACROSS_RECONCILE_789", "--wait", "delivered"]));
       const msgKeepId = String(sentKeep.messageId);
 
-      void as(recPiHome, ["companion", "sync", "--timeout", "15"]);
-      const initialLaptopSync = ok(await as(recLaptopHome, ["companion", "sync", "--scope", `chat:${chatId}`, "--timeout", "20"]));
+      const [initialPiRes, initialLaptopRes] = await Promise.all([
+        as(recPiHome, ["companion", "sync", "--scope", `chat:${chatId}`, "--timeout", "20"]),
+        as(recLaptopHome, ["companion", "sync", "--scope", `chat:${chatId}`, "--timeout", "20"]),
+      ]);
+      ok(initialPiRes);
+      const initialLaptopSync = ok(initialLaptopRes);
       const initialTexts = ((initialLaptopSync.records as Record<string, { payload: Record<string, unknown> }[]>)[`chat:${chatId}`] ?? []).map(
         (r) => r.payload.text,
       );
@@ -1280,9 +1298,12 @@ describe("ghostly companion CLI and two-daemon E2E sync over loopback", { timeou
         payload: {},
       });
 
-      void as(recPiHome, ["companion", "sync", "--timeout", "15"]);
-      const laptopAfterScenarioA = ok(await as(recLaptopHome, ["companion", "sync", "--scope", `chat:${chatId}`, "--timeout", "20"]));
-      const piAfterScenarioA = ok(await as(recPiHome, ["companion", "sync", "--scope", `chat:${chatId}`, "--timeout", "15"]));
+      const [piScenarioARes, laptopScenarioARes] = await Promise.all([
+        as(recPiHome, ["companion", "sync", "--scope", `chat:${chatId}`, "--timeout", "20"]),
+        as(recLaptopHome, ["companion", "sync", "--scope", `chat:${chatId}`, "--timeout", "20"]),
+      ]);
+      const piAfterScenarioA = ok(piScenarioARes);
+      const laptopAfterScenarioA = ok(laptopScenarioARes);
       const piTextsA = (
         (piAfterScenarioA.records as Record<string, { itemId: string; payload: Record<string, unknown> }[]>)[`chat:${chatId}`] ?? []
       ).map((r) => r.payload.text);
@@ -1300,8 +1321,12 @@ describe("ghostly companion CLI and two-daemon E2E sync over loopback", { timeou
       const hist = ok(await as(recPiHome, ["chat", "history", chatId])).messages as { id: string; text?: string }[];
       const msgOneshotId = hist.find((m) => m.text === "DELETE_ONESHOT_456")!.id;
 
-      void as(recPiHome, ["companion", "sync", "--timeout", "15"]);
-      const laptopWithOneshot = ok(await as(recLaptopHome, ["companion", "sync", "--scope", `chat:${chatId}`, "--timeout", "20"]));
+      const [piWithOneshotRes, laptopWithOneshotRes] = await Promise.all([
+        as(recPiHome, ["companion", "sync", "--scope", `chat:${chatId}`, "--timeout", "20"]),
+        as(recLaptopHome, ["companion", "sync", "--scope", `chat:${chatId}`, "--timeout", "20"]),
+      ]);
+      ok(piWithOneshotRes);
+      const laptopWithOneshot = ok(laptopWithOneshotRes);
       expect(
         ((laptopWithOneshot.records as Record<string, { payload: Record<string, unknown> }[]>)[`chat:${chatId}`] ?? []).map((r) => r.payload.text),
       ).toContain("DELETE_ONESHOT_456");
@@ -1327,9 +1352,12 @@ describe("ghostly companion CLI and two-daemon E2E sync over loopback", { timeou
         payload: {},
       });
 
-      void as(recPiHome, ["companion", "sync", "--timeout", "15"]);
-      const laptopAfterScenarioB = ok(await as(recLaptopHome, ["companion", "sync", "--scope", `chat:${chatId}`, "--timeout", "20"]));
-      const piAfterScenarioB = ok(await as(recPiHome, ["companion", "sync", "--scope", `chat:${chatId}`, "--timeout", "15"]));
+      const [piScenarioBRes, laptopScenarioBRes] = await Promise.all([
+        as(recPiHome, ["companion", "sync", "--scope", `chat:${chatId}`, "--timeout", "20"]),
+        as(recLaptopHome, ["companion", "sync", "--scope", `chat:${chatId}`, "--timeout", "20"]),
+      ]);
+      const piAfterScenarioB = ok(piScenarioBRes);
+      const laptopAfterScenarioB = ok(laptopScenarioBRes);
       const piItemsB = (piAfterScenarioB.records as Record<string, { itemId: string; payload: Record<string, unknown> }[]>)[`chat:${chatId}`] ?? [];
       const laptopItemsB =
         (laptopAfterScenarioB.records as Record<string, { itemId: string; payload: Record<string, unknown> }[]>)[`chat:${chatId}`] ?? [];
