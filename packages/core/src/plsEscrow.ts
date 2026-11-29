@@ -2,7 +2,19 @@ import { schnorr, secp256k1 } from "@noble/curves/secp256k1.js";
 import { bytesToHex as toHex, bytesToNumberBE, hexToBytes as fromHex, numberToBytesBE } from "@noble/curves/utils.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bech32m } from "@scure/base";
-import { decodeBitcoinAddress, type Tx, type TxOutput, compactSize, u32, u64, varBytes } from "./bitcoinScript";
+import {
+  ByteReader,
+  decodeBitcoinAddress,
+  decodeTx,
+  encodeTx,
+  type BitcoinAddressInfo,
+  type Tx,
+  type TxOutput,
+  compactSize,
+  u32,
+  u64,
+  varBytes,
+} from "./bitcoinScript";
 import { bytesEqual, concatBytes, isZ32Key, utf8Encode } from "./bytes";
 import { PLS_ESCROW_CAPABILITY } from "./pairedCapabilities";
 import { MESSAGE_CLOCK_SKEW_MS } from "./messageTime";
@@ -82,6 +94,10 @@ export const ESCROW_LIMITS = {
   maxMarketTitleChars: 140,
   maxMarketSummaryChars: 280,
   maxMarketDescriptionChars: 2000,
+  /** Upper ceiling on `pls-market/1` Unix-second `createdAt` (`< 1e10`, rejecting ms values and `MAX_SAFE_INTEGER`). */
+  maxMarketCreatedAtSec: 9_999_999_999,
+  /** Default future clock skew tolerance in seconds (`300s`, matching `MESSAGE_CLOCK_SKEW_MS`). */
+  marketClockSkewSec: Math.floor(MESSAGE_CLOCK_SKEW_MS / 1000),
 } as const;
 
 export type EscrowErrorCode =
@@ -110,12 +126,12 @@ export type EscrowErrorCode =
   | "invalid_transition";
 
 export class PlsEscrowError extends Error {
-  constructor(
-    public readonly code: EscrowErrorCode,
-    message: string,
-  ) {
+  readonly code: EscrowErrorCode;
+
+  constructor(code: EscrowErrorCode, message: string) {
     super(message);
     this.name = "PlsEscrowError";
+    this.code = code;
   }
 }
 
@@ -196,7 +212,7 @@ const HEX64_ANY_RE = /^[0-9a-fA-F]{64}$/;
 const HEX66_ANY_RE = /^0[23][0-9a-fA-F]{64}$/;
 const HEX128_ANY_RE = /^[0-9a-fA-F]{128}$/;
 const CONTRACT_ID_RE = /^esc_[a-z0-9]{8,48}$/;
-const PROPOSAL_ID_RE = /^sp_[a-z0-9]{8,48}$/;
+const PROPOSAL_ID_RE = /^sp_[a-z0-9_-]{8,48}$/;
 const SAFE_TOKEN_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const TAPLEAF_VERSION = 0xc0;
@@ -410,6 +426,9 @@ export function derivePlsEscrowTaproot(
   spec: PlsEscrowSpec,
   options?: EscrowPolicyOptions,
 ): PlsEscrowTaprootTree {
+  if (!spec || typeof spec !== "object") {
+    throw new PlsEscrowError("invalid_frame", "Escrow spec must be an object");
+  }
   const net = resolveEscrowNetwork(spec.network, options);
 
   if (typeof spec.termsHash !== "string" || !HEX64_ANY_RE.test(spec.termsHash.trim())) {
@@ -457,12 +476,20 @@ export function derivePlsEscrowTaproot(
     throw new PlsEscrowError("duplicate_pubkey", "Buyer and seller public keys must be distinct");
   }
 
-  const rawArbitrators =
-    spec.arbitrators !== undefined
-      ? [...spec.arbitrators]
-      : spec.arbitratorXonly !== undefined
-        ? [spec.arbitratorXonly]
-        : [];
+  const rawArbitrators: string[] = [];
+  if (spec.arbitrators !== undefined) {
+    if (!Array.isArray(spec.arbitrators)) {
+      throw new PlsEscrowError("invalid_quorum", "arbitrators must be an array of public keys");
+    }
+    for (let i = 0; i < spec.arbitrators.length; i++) {
+      if (!(i in spec.arbitrators)) {
+        throw new PlsEscrowError("invalid_pubkey", "Sparse arbitrators array is forbidden");
+      }
+      rawArbitrators.push(spec.arbitrators[i]!);
+    }
+  } else if (spec.arbitratorXonly !== undefined) {
+    rawArbitrators.push(spec.arbitratorXonly);
+  }
   if (rawArbitrators.length < 1 || rawArbitrators.length > ESCROW_LIMITS.maxArbitrators) {
     throw new PlsEscrowError(
       "invalid_quorum",
@@ -692,7 +719,13 @@ function writePlsCanonicalJson(value: unknown, depth: number): string {
   }
   if (typeof value === "string") return JSON.stringify(value);
   if (Array.isArray(value)) {
-    const entries: [string, unknown][] = value.map((item, i) => [String(i), item]);
+    const entries: [string, unknown][] = [];
+    for (let i = 0; i < value.length; i++) {
+      if (!(i in value)) {
+        throw new PlsEscrowError("invalid_frame", "Sparse arrays are forbidden in PLS canonical JSON");
+      }
+      entries.push([String(i), value[i]]);
+    }
     return writePlsObjectEntries(entries, depth + 1);
   }
   if (isPlainObject(value)) {
@@ -794,6 +827,9 @@ export function buildPlsUnsignedContract(
 
 /** Formats a signed contract identically to `pls-core::Contract::to_file_string` (4-space indent, no trailing newline). */
 export function formatPlsContractFile(contract: PlsSignedContract): string {
+  if (!contract || typeof contract !== "object" || !isPlainObject(contract.signatures)) {
+    throw new PlsEscrowError("invalid_frame", "Invalid signed PLS contract object");
+  }
   const orderedSigs: Record<string, string> = {};
   for (const k of Object.keys(contract.signatures).sort(compareUtf16Units)) {
     orderedSigs[k] = contract.signatures[k]!;
@@ -985,8 +1021,8 @@ function checkCsvRecoveryInputConsensus(
   inputIndex: number,
   timelockBlocks: number,
 ): { ok: true } | { ok: false; code: "invalid_timelock"; reason: string } {
-  // BIP-68 / BIP-112 require nVersion >= 2 for relative locktime consensus enforcement.
-  if (tx.version < 2) {
+  // BIP-68 / BIP-112 EvalCheckSequenceVerify fails if unsigned uint32 nVersion < 2.
+  if ((tx.version >>> 0) < 2) {
     return {
       ok: false,
       code: "invalid_timelock",
@@ -1010,6 +1046,50 @@ function checkCsvRecoveryInputConsensus(
   return { ok: true };
 }
 
+function isValidTxShape(tx: unknown): tx is Tx {
+  if (!tx || typeof tx !== "object") return false;
+  const cand = tx as Partial<Tx>;
+  if (typeof cand.version !== "number" || !Number.isSafeInteger(cand.version)) return false;
+  if (typeof cand.lockTime !== "number" || !Number.isSafeInteger(cand.lockTime) || cand.lockTime < 0 || cand.lockTime > 0xffffffff) {
+    return false;
+  }
+  if (!Array.isArray(cand.inputs) || !Array.isArray(cand.outputs)) return false;
+  for (let i = 0; i < cand.inputs.length; i++) {
+    if (!(i in cand.inputs)) return false;
+    const inp = cand.inputs[i];
+    if (
+      !inp ||
+      typeof inp !== "object" ||
+      !(inp.txid instanceof Uint8Array) ||
+      inp.txid.length !== 32 ||
+      typeof inp.vout !== "number" ||
+      !Number.isSafeInteger(inp.vout) ||
+      inp.vout < 0 ||
+      inp.vout > 0xffffffff ||
+      !(inp.scriptSig instanceof Uint8Array) ||
+      typeof inp.sequence !== "number" ||
+      !Number.isSafeInteger(inp.sequence)
+    ) {
+      return false;
+    }
+  }
+  for (let i = 0; i < cand.outputs.length; i++) {
+    if (!(i in cand.outputs)) return false;
+    const out = cand.outputs[i];
+    if (
+      !out ||
+      typeof out !== "object" ||
+      typeof out.value !== "bigint" ||
+      out.value < 0n ||
+      out.value > BigInt(ESCROW_LIMITS.maxSats) ||
+      !(out.script instanceof Uint8Array)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Verifies either a 1-of-2 partial Tapscript co-signature across all inputs of `tx` OR a finalized `tx` witness stack
  * (`[...sigsReversed, leafScript, controlBlock]`) against the recomputed `PlsEscrowTaprootTree`.
@@ -1020,12 +1100,32 @@ export function verifyEscrowCosign(params: {
   prevoutValuesSats: readonly number[];
   proof: EscrowCosignProof;
 }): { ok: true; leaf: PlsTaprootLeaf } | { ok: false; code: EscrowErrorCode; reason: string } {
+  if (!params || typeof params !== "object") {
+    return { ok: false, code: "invalid_psbt_or_tx", reason: "Invalid cosign verification parameters" };
+  }
   const { derived, tx, prevoutValuesSats, proof } = params;
+  if (
+    !derived ||
+    typeof derived !== "object" ||
+    !(derived.scriptPubKey instanceof Uint8Array) ||
+    !Array.isArray(derived.leaves) ||
+    !isValidTxShape(tx) ||
+    !Array.isArray(prevoutValuesSats) ||
+    !proof ||
+    typeof proof !== "object" ||
+    (proof.mode !== "partial" && proof.mode !== "finalized_witness")
+  ) {
+    return { ok: false, code: "invalid_psbt_or_tx", reason: "Malformed derived tree, transaction, prevouts, or proof" };
+  }
   if (tx.inputs.length === 0 || tx.inputs.length !== prevoutValuesSats.length) {
     return { ok: false, code: "invalid_psbt_or_tx", reason: "Input count does not match prevoutValuesSats" };
   }
-  for (const val of prevoutValuesSats) {
-    if (!Number.isSafeInteger(val) || val <= 0 || val > ESCROW_LIMITS.maxSats) {
+  for (let i = 0; i < prevoutValuesSats.length; i++) {
+    if (!(i in prevoutValuesSats)) {
+      return { ok: false, code: "invalid_psbt_or_tx", reason: "Sparse prevoutValuesSats array" };
+    }
+    const val = prevoutValuesSats[i];
+    if (typeof val !== "number" || !Number.isSafeInteger(val) || val <= 0 || val > ESCROW_LIMITS.maxSats) {
       return { ok: false, code: "amount_out_of_range", reason: "Invalid prevout satoshi value" };
     }
   }
@@ -1049,21 +1149,28 @@ export function verifyEscrowCosign(params: {
     if (!leaf.keys.includes(signer)) {
       return { ok: false, code: "invalid_signature", reason: "Signer public key is not part of the selected Tapscript leaf" };
     }
-    if (proof.signaturesHex.length !== tx.inputs.length) {
+    if (!Array.isArray(proof.signaturesHex) || proof.signaturesHex.length !== tx.inputs.length) {
       return { ok: false, code: "invalid_signature", reason: "Partial signature count does not match input count" };
     }
     for (let i = 0; i < tx.inputs.length; i++) {
+      if (!(i in proof.signaturesHex)) {
+        return { ok: false, code: "invalid_signature", reason: `Missing partial signature on input ${i}` };
+      }
       if (leaf.kind === "csv_recovery") {
         const csvCheck = checkCsvRecoveryInputConsensus(tx, i, derived.timelockBlocks);
         if (!csvCheck.ok) return csvCheck;
       }
-      const sigHex = proof.signaturesHex[i]!;
+      const sigHex = proof.signaturesHex[i];
       if (typeof sigHex !== "string" || !HEX128_ANY_RE.test(sigHex)) {
         return { ok: false, code: "invalid_signature", reason: `Input ${i} signature must be 64-byte SIGHASH_DEFAULT hex` };
       }
-      const sighash = computeTapscriptSighash(tx, prevouts, i, leaf.leafHash, SIGHASH_DEFAULT);
-      if (!schnorr.verify(fromHex(sigHex.toLowerCase()), sighash, fromHex(signer))) {
-        return { ok: false, code: "invalid_signature", reason: `Invalid BIP-342 Schnorr signature on input ${i}` };
+      try {
+        const sighash = computeTapscriptSighash(tx, prevouts, i, leaf.leafHash, SIGHASH_DEFAULT);
+        if (!schnorr.verify(fromHex(sigHex.toLowerCase()), sighash, fromHex(signer))) {
+          return { ok: false, code: "invalid_signature", reason: `Invalid BIP-342 Schnorr signature on input ${i}` };
+        }
+      } catch {
+        return { ok: false, code: "invalid_signature", reason: `Failed to verify partial signature on input ${i}` };
       }
     }
     return { ok: true, leaf };
@@ -1072,8 +1179,13 @@ export function verifyEscrowCosign(params: {
   let matchedLeaf: PlsTaprootLeaf | undefined;
   for (let i = 0; i < tx.inputs.length; i++) {
     const w = tx.inputs[i]!.witness;
-    if (w.length < 3) {
+    if (!Array.isArray(w) || w.length < 3) {
       return { ok: false, code: "invalid_psbt_or_tx", reason: `Input ${i} witness has fewer than 3 elements` };
+    }
+    for (let k = 0; k < w.length; k++) {
+      if (!(k in w) || !(w[k] instanceof Uint8Array)) {
+        return { ok: false, code: "invalid_psbt_or_tx", reason: `Input ${i} witness element ${k} is not a Uint8Array` };
+      }
     }
     const controlBlock = w[w.length - 1]!;
     const scriptBytes = w[w.length - 2]!;
@@ -1096,7 +1208,12 @@ export function verifyEscrowCosign(params: {
     if (sigCount !== leaf.keys.length) {
       return { ok: false, code: "incomplete_signatures", reason: `Expected ${leaf.keys.length} witness signatures, got ${sigCount}` };
     }
-    const sighash = computeTapscriptSighash(tx, prevouts, i, leaf.leafHash, SIGHASH_DEFAULT);
+    let sighash: Uint8Array;
+    try {
+      sighash = computeTapscriptSighash(tx, prevouts, i, leaf.leafHash, SIGHASH_DEFAULT);
+    } catch {
+      return { ok: false, code: "invalid_psbt_or_tx", reason: `Failed to compute TapSighash on input ${i}` };
+    }
     // Witness stack pushes signatures in reverse key order so the first key in script pops the top signature.
     const reversedKeys = [...leaf.keys].reverse();
     for (let s = 0; s < reversedKeys.length; s++) {
@@ -1104,12 +1221,340 @@ export function verifyEscrowCosign(params: {
       if (sigBytes.length !== 64) {
         return { ok: false, code: "invalid_signature", reason: `Input ${i} signature ${s} is not 64-byte SIGHASH_DEFAULT` };
       }
-      if (!schnorr.verify(sigBytes, sighash, fromHex(reversedKeys[s]!))) {
-        return { ok: false, code: "invalid_signature", reason: `Invalid finalized witness signature for key ${reversedKeys[s]!.slice(0, 8)}...` };
+      try {
+        if (!schnorr.verify(sigBytes, sighash, fromHex(reversedKeys[s]!))) {
+          return { ok: false, code: "invalid_signature", reason: `Invalid finalized witness signature for key ${reversedKeys[s]!.slice(0, 8)}...` };
+        }
+      } catch {
+        return { ok: false, code: "invalid_signature", reason: `Malformed finalized witness signature on input ${i}` };
       }
     }
   }
   return { ok: true, leaf: matchedLeaf! };
+}
+
+// ---- BIP-174 / BIP-371 PSBT Codec for Tapscript Escrow Co-Signing ----
+
+const PSBT_MAGIC = Uint8Array.of(0x70, 0x73, 0x62, 0x74, 0xff);
+
+export interface DecodedEscrowPsbtInput {
+  witnessUtxo: TxOutput;
+  tapLeafScripts: {
+    controlBlock: Uint8Array;
+    script: Uint8Array;
+    leafVersion: number;
+  }[];
+  tapScriptSigs: {
+    pubkeyXonly: string;
+    leafHash: Uint8Array;
+    leafHashHex: string;
+    signature: Uint8Array;
+    signatureHex: string;
+  }[];
+}
+
+export interface DecodedEscrowPsbt {
+  tx: Tx;
+  inputs: DecodedEscrowPsbtInput[];
+}
+
+function readPsbtKeyValueMap(r: ByteReader): { key: Uint8Array; val: Uint8Array }[] {
+  const entries: { key: Uint8Array; val: Uint8Array }[] = [];
+  const seenKeys = new Set<string>();
+  for (;;) {
+    const keyLen = r.compactSize();
+    if (keyLen === 0) break;
+    const key = r.take(keyLen);
+    const keyHex = toHex(key);
+    if (seenKeys.has(keyHex)) {
+      throw new PlsEscrowError("invalid_psbt_or_tx", "Duplicate key in PSBT map");
+    }
+    seenKeys.add(keyHex);
+    const val = r.varBytes();
+    entries.push({ key, val });
+  }
+  return entries;
+}
+
+/**
+ * Strictly decodes a BIP-174 / BIP-371 PSBT (v0) carrying an unsigned transaction, per-input `witnessUtxo`,
+ * `tapLeafScript` (`0x16`), and `tapScriptSig` (`0x14`) entries, rejecting non-default sighashes and key-path sigs.
+ */
+export function decodeEscrowPsbt(
+  psbtBytesOrHex: Uint8Array | string,
+): { ok: true; psbt: DecodedEscrowPsbt } | { ok: false; code: EscrowErrorCode; reason: string } {
+  let rawBytes: Uint8Array;
+  if (typeof psbtBytesOrHex === "string") {
+    if (
+      psbtBytesOrHex.length < 10 ||
+      psbtBytesOrHex.length > ESCROW_LIMITS.maxPsbtHexChars ||
+      psbtBytesOrHex.length % 2 !== 0 ||
+      !/^[0-9a-fA-F]+$/.test(psbtBytesOrHex)
+    ) {
+      return { ok: false, code: "invalid_psbt_or_tx", reason: "PSBT must be valid even-length hex within size bounds" };
+    }
+    rawBytes = fromHex(psbtBytesOrHex);
+  } else if (psbtBytesOrHex instanceof Uint8Array) {
+    if (psbtBytesOrHex.length < 5 || psbtBytesOrHex.length > ESCROW_LIMITS.maxPsbtHexChars / 2) {
+      return { ok: false, code: "invalid_psbt_or_tx", reason: "PSBT byte length out of bounds" };
+    }
+    rawBytes = psbtBytesOrHex;
+  } else {
+    return { ok: false, code: "invalid_psbt_or_tx", reason: "PSBT must be a hex string or Uint8Array" };
+  }
+
+  try {
+    const r = new ByteReader(rawBytes);
+    const magic = r.take(5);
+    if (!bytesEqual(magic, PSBT_MAGIC)) {
+      return { ok: false, code: "invalid_psbt_or_tx", reason: "Missing BIP-174 PSBT magic bytes" };
+    }
+    const globalEntries = readPsbtKeyValueMap(r);
+    let unsignedTxBytes: Uint8Array | undefined;
+    for (const { key, val } of globalEntries) {
+      if (key[0] === 0x00) {
+        if (key.length !== 1) {
+          return { ok: false, code: "invalid_psbt_or_tx", reason: "Malformed PSBT_GLOBAL_UNSIGNED_TX key" };
+        }
+        unsignedTxBytes = val;
+      } else if (key[0] === 0xfb) {
+        if (key.length !== 1 || val.length !== 4 || new DataView(val.buffer, val.byteOffset, 4).getUint32(0, true) !== 0) {
+          return { ok: false, code: "invalid_psbt_or_tx", reason: "Unsupported PSBT version (expected BIP-174 v0)" };
+        }
+      }
+    }
+    if (!unsignedTxBytes) {
+      return { ok: false, code: "invalid_psbt_or_tx", reason: "PSBT is missing PSBT_GLOBAL_UNSIGNED_TX" };
+    }
+    const tx = decodeTx(unsignedTxBytes);
+    if (tx.inputs.length === 0 || tx.inputs.length > ESCROW_LIMITS.maxUtxos) {
+      return { ok: false, code: "invalid_psbt_or_tx", reason: "PSBT input count out of bounds" };
+    }
+    if (tx.outputs.length === 0 || tx.outputs.length > ESCROW_LIMITS.maxOutputs) {
+      return { ok: false, code: "invalid_psbt_or_tx", reason: "PSBT output count out of bounds" };
+    }
+    if (tx.inputs.some((inp) => inp.scriptSig.length !== 0 || inp.witness.length !== 0)) {
+      return { ok: false, code: "invalid_psbt_or_tx", reason: "PSBT_GLOBAL_UNSIGNED_TX must have empty scriptSig and witness" };
+    }
+
+    const inputs: DecodedEscrowPsbtInput[] = [];
+    for (let i = 0; i < tx.inputs.length; i++) {
+      const inEntries = readPsbtKeyValueMap(r);
+      let witnessUtxo: TxOutput | undefined;
+      const tapLeafScripts: DecodedEscrowPsbtInput["tapLeafScripts"] = [];
+      const tapScriptSigs: DecodedEscrowPsbtInput["tapScriptSigs"] = [];
+
+      for (const { key, val } of inEntries) {
+        const keyType = key[0]!;
+        if (keyType === 0x01) {
+          if (key.length !== 1) {
+            return { ok: false, code: "invalid_psbt_or_tx", reason: "Malformed PSBT_IN_WITNESS_UTXO key" };
+          }
+          const ur = new ByteReader(val);
+          const value = ur.u64();
+          const script = ur.varBytes();
+          ur.end();
+          witnessUtxo = { value, script };
+        } else if (keyType === 0x03) {
+          if (key.length !== 1 || val.length !== 4 || new DataView(val.buffer, val.byteOffset, 4).getUint32(0, true) !== SIGHASH_DEFAULT) {
+            return { ok: false, code: "invalid_signature", reason: "Only SIGHASH_DEFAULT (0x00) is permitted in PSBT inputs" };
+          }
+        } else if (keyType === 0x13) {
+          return { ok: false, code: "invalid_psbt_or_tx", reason: "Key-path Taproot spends are forbidden in PLS escrow PSBTs" };
+        } else if (keyType === 0x14) {
+          if (key.length !== 65) {
+            return { ok: false, code: "invalid_psbt_or_tx", reason: "Malformed PSBT_IN_TAP_SCRIPT_SIG key length" };
+          }
+          const pubkeyXonly = normalizeEscrowXonlyPubkey(toHex(key.slice(1, 33)));
+          const leafHash = key.slice(33, 65);
+          if (val.length !== 64) {
+            return {
+              ok: false,
+              code: "invalid_signature",
+              reason: "Only 64-byte SIGHASH_DEFAULT Tapscript signatures are permitted in PSBT",
+            };
+          }
+          tapScriptSigs.push({
+            pubkeyXonly,
+            leafHash,
+            leafHashHex: toHex(leafHash),
+            signature: val,
+            signatureHex: toHex(val),
+          });
+        } else if (keyType === 0x16) {
+          const controlBlock = key.slice(1);
+          if (controlBlock.length < 33 || (controlBlock.length - 33) % 32 !== 0 || val.length < 1) {
+            return { ok: false, code: "invalid_psbt_or_tx", reason: "Malformed PSBT_IN_TAP_LEAF_SCRIPT entry" };
+          }
+          const script = val.slice(0, val.length - 1);
+          const leafVersion = val[val.length - 1]!;
+          tapLeafScripts.push({ controlBlock, script, leafVersion });
+        }
+      }
+
+      if (!witnessUtxo) {
+        return { ok: false, code: "invalid_psbt_or_tx", reason: `PSBT input ${i} is missing witness_utxo` };
+      }
+      inputs.push({ witnessUtxo, tapLeafScripts, tapScriptSigs });
+    }
+
+    for (let j = 0; j < tx.outputs.length; j++) {
+      readPsbtKeyValueMap(r);
+    }
+    r.end();
+    return { ok: true, psbt: { tx, inputs } };
+  } catch (err) {
+    if (err instanceof PlsEscrowError) return { ok: false, code: err.code, reason: err.message };
+    return { ok: false, code: "invalid_psbt_or_tx", reason: err instanceof Error ? err.message : "Invalid PSBT encoding" };
+  }
+}
+
+/** Serializes a canonical BIP-174 / BIP-371 v0 PSBT matching `pls-bitcoin-lib` and `rust-bitcoin`. */
+export function encodeEscrowPsbt(params: {
+  tx: Tx;
+  witnessUtxos: readonly TxOutput[];
+  leaf: Pick<PlsTaprootLeaf, "script" | "controlBlock">;
+  tapScriptSigs?: readonly (readonly { pubkeyXonly: string; leafHash: Uint8Array; signatureHex: string }[])[];
+}): Uint8Array {
+  if (!isValidTxShape(params.tx) || params.tx.inputs.length === 0 || params.witnessUtxos.length !== params.tx.inputs.length) {
+    throw new PlsEscrowError("invalid_psbt_or_tx", "Invalid transaction or witnessUtxos for PSBT encoding");
+  }
+  const unsignedTx: Tx = {
+    version: params.tx.version,
+    lockTime: params.tx.lockTime,
+    inputs: params.tx.inputs.map((inp) => ({ ...inp, scriptSig: new Uint8Array(0), witness: [] })),
+    outputs: params.tx.outputs,
+  };
+  const unsignedBytes = encodeTx(unsignedTx, false);
+  const parts: Uint8Array[] = [
+    PSBT_MAGIC,
+    varBytes(Uint8Array.of(0x00)),
+    varBytes(unsignedBytes),
+    Uint8Array.of(0x00),
+  ];
+
+  const leafKey = concatBytes(Uint8Array.of(0x16), params.leaf.controlBlock);
+  const leafVal = concatBytes(params.leaf.script, Uint8Array.of(TAPLEAF_VERSION));
+
+  for (let i = 0; i < unsignedTx.inputs.length; i++) {
+    const wu = params.witnessUtxos[i]!;
+    const inKv: { key: Uint8Array; val: Uint8Array }[] = [
+      { key: Uint8Array.of(0x01), val: concatBytes(u64(wu.value), varBytes(wu.script)) },
+      { key: leafKey, val: leafVal },
+    ];
+    const sigsForInput = params.tapScriptSigs?.[i] ?? [];
+    for (const s of sigsForInput) {
+      const normPub = normalizeEscrowXonlyPubkey(s.pubkeyXonly);
+      if (!(s.leafHash instanceof Uint8Array) || s.leafHash.length !== 32 || !HEX128_ANY_RE.test(s.signatureHex)) {
+        throw new PlsEscrowError("invalid_signature", "Invalid Tapscript signature entry for PSBT");
+      }
+      inKv.push({
+        key: concatBytes(Uint8Array.of(0x14), fromHex(normPub), s.leafHash),
+        val: fromHex(s.signatureHex.toLowerCase()),
+      });
+    }
+    inKv.sort((a, b) => compareBytes(a.key, b.key));
+    for (const kv of inKv) {
+      parts.push(varBytes(kv.key), varBytes(kv.val));
+    }
+    parts.push(Uint8Array.of(0x00));
+  }
+
+  for (let j = 0; j < unsignedTx.outputs.length; j++) {
+    parts.push(Uint8Array.of(0x00));
+  }
+  return concatBytes(...parts);
+}
+
+/**
+ * Builds 1-of-2 signed `psbtsMetadata` entries matching `pls_core::spend::start` across all Tapscript
+ * multisig leaves containing `secretKey`'s x-only public key (or restricted to `leafKinds`).
+ */
+export function buildSignedEscrowPsbtMetadata(
+  params: {
+    secretKey: Uint8Array;
+    derived: PlsEscrowTaprootTree;
+    utxos: readonly EscrowUtxo[];
+    outputs: readonly EscrowOutput[];
+    lockTime?: number;
+    sequence?: number;
+    leafKinds?: readonly PlsTapLeafKind[];
+  },
+  options?: EscrowPolicyOptions,
+): EscrowPsbtMetaWire[] {
+  assertSecretKey32(params.secretKey);
+  const signerXonly = escrowXonlyPubkeyFromSecret(params.secretKey);
+  const allowedKinds = params.leafKinds ?? (["cooperative", "buyer_dispute", "seller_dispute"] as const);
+  const candidateLeaves = params.derived.leaves.filter(
+    (l) => allowedKinds.includes(l.kind) && l.keys.includes(signerXonly),
+  );
+  if (candidateLeaves.length === 0) {
+    throw new PlsEscrowError("invalid_pubkey", "Signer key does not participate in any matching Tapscript leaf");
+  }
+  if (!Array.isArray(params.utxos) || params.utxos.length === 0) {
+    throw new PlsEscrowError("invalid_psbt_or_tx", "utxos must not be empty");
+  }
+  if (!Array.isArray(params.outputs) || params.outputs.length === 0) {
+    throw new PlsEscrowError("invalid_psbt_or_tx", "outputs must not be empty");
+  }
+  const lockTime = params.lockTime ?? 0;
+  if (!Number.isSafeInteger(lockTime) || lockTime < 0 || lockTime > 0xffffffff) {
+    throw new PlsEscrowError("invalid_psbt_or_tx", "Invalid transaction lockTime");
+  }
+  const defaultSequence = lockTime > 0 ? 0xfffffffd : 0xffffffff;
+  const sequence = params.sequence ?? defaultSequence;
+
+  const txInputs = params.utxos.map((u) => {
+    if (typeof u.txid !== "string" || !HEX64_ANY_RE.test(u.txid) || !Number.isSafeInteger(u.vout) || u.vout < 0 || u.vout > 0xffffffff) {
+      throw new PlsEscrowError("invalid_psbt_or_tx", "Invalid UTXO outpoint");
+    }
+    if (!Number.isSafeInteger(u.sats) || u.sats <= 0 || u.sats > ESCROW_LIMITS.maxSats) {
+      throw new PlsEscrowError("amount_out_of_range", "Invalid UTXO sats");
+    }
+    const txidInternal = fromHex(u.txid.toLowerCase()).slice().reverse();
+    return {
+      txid: txidInternal,
+      vout: u.vout,
+      scriptSig: new Uint8Array(0),
+      sequence,
+      witness: [] as Uint8Array[],
+    };
+  });
+  const witnessUtxos: TxOutput[] = params.utxos.map((u) => ({
+    value: BigInt(u.sats),
+    script: params.derived.scriptPubKey,
+  }));
+  const txOutputs: TxOutput[] = params.outputs.map((o) => {
+    const addrRes = decodeAllowedEscrowAddress(o.address, params.derived.network, options);
+    if (!addrRes.ok) throw new PlsEscrowError(addrRes.code, addrRes.reason);
+    if (!Number.isSafeInteger(o.sats) || o.sats <= 0 || o.sats > ESCROW_LIMITS.maxSats) {
+      throw new PlsEscrowError("dust_amount", "Invalid output sats");
+    }
+    return { value: BigInt(o.sats), script: addrRes.info.scriptPubKey };
+  });
+  const unsignedTx: Tx = {
+    version: 2,
+    inputs: txInputs,
+    outputs: txOutputs,
+    lockTime,
+  };
+
+  return candidateLeaves.map((leaf) => {
+    const signed = signEscrowTapscriptSpend(params.secretKey, unsignedTx, witnessUtxos, leaf.leafHash);
+    const tapScriptSigs = signed.signaturesHex.map((signatureHex) => [
+      { pubkeyXonly: signed.signerXonly, leafHash: leaf.leafHash, signatureHex },
+    ]);
+    const psbtBytes = encodeEscrowPsbt({
+      tx: unsignedTx,
+      witnessUtxos,
+      leaf,
+      tapScriptSigs,
+    });
+    return {
+      psbtHex: toHex(psbtBytes),
+      pubkeys: leaf.keys.map((k) => `02${k}`),
+    };
+  });
 }
 
 // ---- Spend Plan, Fee Bounds & Address-Reuse Guardrails ----
@@ -1125,6 +1570,55 @@ export interface EscrowUtxo {
 export interface EscrowOutput {
   address: string;
   sats: number;
+}
+
+function decodeAllowedEscrowAddress(
+  address: unknown,
+  expectedNetwork?: EscrowNetwork | "bitcoin",
+  options?: EscrowPolicyOptions,
+): { ok: true; info: BitcoinAddressInfo } | { ok: false; code: EscrowErrorCode; reason: string } {
+  if (typeof address !== "string" || address.length < 14 || address.length > 90) {
+    return { ok: false, code: "invalid_address", reason: "Invalid Bitcoin address" };
+  }
+  const allowMainnet = expectedNetwork === "bitcoin" && (ESCROW_MAINNET_ENABLED || Boolean(options?.__unsafeAllowMainnetForTests));
+  if (!allowMainnet && !ESCROW_MAINNET_ENABLED && !options?.__unsafeAllowMainnetForTests) {
+    try {
+      decodeBitcoinAddress(address, "mainnet");
+      return { ok: false, code: "mainnet_disabled", reason: "Mainnet Bitcoin address is disabled by policy" };
+    } catch {
+      // Not a mainnet address; continue to testnet decode.
+    }
+  }
+  const proofNetwork = expectedNetwork === "bitcoin" ? "mainnet" : "testnet";
+  let info: BitcoinAddressInfo;
+  try {
+    info = decodeBitcoinAddress(address, proofNetwork);
+  } catch (err) {
+    return {
+      ok: false,
+      code: "invalid_address",
+      reason: err instanceof Error ? err.message : "Invalid Bitcoin address",
+    };
+  }
+  // Reject SegWit v2..v16 and non-32-byte v1 witness programs (`witness-unknown` is anyone-can-spend pre-softfork).
+  if (info.type === "witness-unknown") {
+    return {
+      ok: false,
+      code: "invalid_address",
+      reason: "Unsupported SegWit witness version or program length (witness-unknown refused)",
+    };
+  }
+  if (expectedNetwork !== undefined && info.witnessVersion !== undefined) {
+    const expectedHrp = expectedNetwork === "bitcoin" ? "bc" : expectedNetwork === "regtest" ? "bcrt" : "tb";
+    if (!address.toLowerCase().startsWith(`${expectedHrp}1`)) {
+      return {
+        ok: false,
+        code: "network_mismatch",
+        reason: `Address ${address} does not match ${expectedNetwork} HRP "${expectedHrp}"`,
+      };
+    }
+  }
+  return { ok: true, info };
 }
 
 /** Matches `pls_core::spend::estimate_vsize` for a Tapscript leaf spend. */
@@ -1147,10 +1641,46 @@ export function estimateEscrowSpendVsize(params: {
 export function checkEscrowAddressReuse(params: {
   observedUtxos: readonly Pick<EscrowUtxo, "txid" | "vout" | "sats">[];
   allowedOutpoints?: ReadonlySet<string>;
-}): { ok: true } | { ok: false; code: "address_in_use"; reason: string } {
-  for (const u of params.observedUtxos) {
+}): { ok: true } | { ok: false; code: "address_in_use" | "invalid_psbt_or_tx"; reason: string } {
+  if (!params || typeof params !== "object" || !Array.isArray(params.observedUtxos)) {
+    return { ok: false, code: "invalid_psbt_or_tx", reason: "observedUtxos must be an array" };
+  }
+  let normalizedAllowed: Set<string> | undefined;
+  if (params.allowedOutpoints !== undefined) {
+    if (!(params.allowedOutpoints instanceof Set)) {
+      return { ok: false, code: "invalid_psbt_or_tx", reason: "allowedOutpoints must be a Set" };
+    }
+    normalizedAllowed = new Set<string>();
+    for (const item of params.allowedOutpoints) {
+      if (typeof item !== "string") {
+        return { ok: false, code: "invalid_psbt_or_tx", reason: "allowedOutpoints entries must be strings" };
+      }
+      normalizedAllowed.add(item.toLowerCase());
+    }
+  }
+  for (let i = 0; i < params.observedUtxos.length; i++) {
+    if (!(i in params.observedUtxos)) {
+      return { ok: false, code: "invalid_psbt_or_tx", reason: "Sparse observedUtxos array" };
+    }
+    const u = params.observedUtxos[i];
+    if (
+      !u ||
+      typeof u !== "object" ||
+      typeof u.txid !== "string" ||
+      !HEX64_ANY_RE.test(u.txid) ||
+      typeof u.vout !== "number" ||
+      !Number.isSafeInteger(u.vout) ||
+      u.vout < 0 ||
+      u.vout > 0xffffffff ||
+      typeof u.sats !== "number" ||
+      !Number.isSafeInteger(u.sats) ||
+      u.sats < 0 ||
+      u.sats > ESCROW_LIMITS.maxSats
+    ) {
+      return { ok: false, code: "invalid_psbt_or_tx", reason: "Malformed UTXO in checkEscrowAddressReuse" };
+    }
     const key = `${u.txid.toLowerCase()}:${u.vout}`;
-    if (!params.allowedOutpoints?.has(key)) {
+    if (!normalizedAllowed?.has(key)) {
       return {
         ok: false,
         code: "address_in_use",
@@ -1189,14 +1719,27 @@ export function validateEscrowSpendPlan(
   },
   options?: EscrowPolicyOptions,
 ): ValidateEscrowSpendResult {
+  if (!params || typeof params !== "object") {
+    return { ok: false, code: "invalid_psbt_or_tx", reason: "Invalid spend plan parameters" };
+  }
   const { derived, utxos, outputs } = params;
+  if (
+    !derived ||
+    typeof derived !== "object" ||
+    typeof derived.scriptPubKeyHex !== "string" ||
+    !(derived.scriptPubKey instanceof Uint8Array) ||
+    !Array.isArray(derived.leaves) ||
+    derived.leaves.length === 0
+  ) {
+    return { ok: false, code: "invalid_psbt_or_tx", reason: "Invalid derived Taproot tree" };
+  }
   if (derived.network === "bitcoin" && !ESCROW_MAINNET_ENABLED && !options?.__unsafeAllowMainnetForTests) {
     return { ok: false, code: "mainnet_disabled", reason: "Mainnet spends are disabled by policy" };
   }
-  if (utxos.length === 0 || utxos.length > ESCROW_LIMITS.maxUtxos) {
+  if (!Array.isArray(utxos) || utxos.length === 0 || utxos.length > ESCROW_LIMITS.maxUtxos) {
     return { ok: false, code: "invalid_psbt_or_tx", reason: `utxos must contain 1 to ${ESCROW_LIMITS.maxUtxos} entries` };
   }
-  if (outputs.length === 0 || outputs.length > ESCROW_LIMITS.maxOutputs) {
+  if (!Array.isArray(outputs) || outputs.length === 0 || outputs.length > ESCROW_LIMITS.maxOutputs) {
     return { ok: false, code: "invalid_psbt_or_tx", reason: `outputs must contain 1 to ${ESCROW_LIMITS.maxOutputs} entries` };
   }
 
@@ -1207,8 +1750,21 @@ export function validateEscrowSpendPlan(
 
   const seenOutpoints = new Set<string>();
   let inputsSats = 0;
-  for (const u of utxos) {
-    if (typeof u.txid !== "string" || !HEX64_ANY_RE.test(u.txid) || !Number.isSafeInteger(u.vout) || u.vout < 0 || u.vout > 0xffffffff) {
+  for (let i = 0; i < utxos.length; i++) {
+    if (!(i in utxos)) {
+      return { ok: false, code: "invalid_psbt_or_tx", reason: "Sparse utxos array" };
+    }
+    const u = utxos[i];
+    if (
+      !u ||
+      typeof u !== "object" ||
+      typeof u.txid !== "string" ||
+      !HEX64_ANY_RE.test(u.txid) ||
+      typeof u.vout !== "number" ||
+      !Number.isSafeInteger(u.vout) ||
+      u.vout < 0 ||
+      u.vout > 0xffffffff
+    ) {
       return { ok: false, code: "invalid_psbt_or_tx", reason: "Malformed UTXO outpoint" };
     }
     const key = `${u.txid.toLowerCase()}:${u.vout}`;
@@ -1216,11 +1772,15 @@ export function validateEscrowSpendPlan(
       return { ok: false, code: "invalid_psbt_or_tx", reason: `Duplicate UTXO outpoint ${key}` };
     }
     seenOutpoints.add(key);
-    if (!Number.isSafeInteger(u.sats) || u.sats <= 0 || u.sats > ESCROW_LIMITS.maxSats) {
+    if (typeof u.sats !== "number" || !Number.isSafeInteger(u.sats) || u.sats <= 0 || u.sats > ESCROW_LIMITS.maxSats) {
       return { ok: false, code: "amount_out_of_range", reason: "UTXO satoshi amount out of bounds" };
     }
-    if (u.scriptPubKeyHex !== undefined && u.scriptPubKeyHex.toLowerCase() !== derived.scriptPubKeyHex) {
-      return { ok: false, code: "foreign_utxo", reason: "UTXO scriptPubKey does not belong to this escrow contract" };
+    if (typeof u.scriptPubKeyHex !== "string" || u.scriptPubKeyHex.toLowerCase() !== derived.scriptPubKeyHex) {
+      return {
+        ok: false,
+        code: "foreign_utxo",
+        reason: "UTXO scriptPubKeyHex is missing or does not belong to this escrow contract",
+      };
     }
     inputsSats += u.sats;
     if (inputsSats > ESCROW_LIMITS.maxSats) {
@@ -1228,46 +1788,29 @@ export function validateEscrowSpendPlan(
     }
   }
 
-  const proofNetwork = derived.network === "bitcoin" ? "mainnet" : "testnet";
+  const decodedOutputSpks: Uint8Array[] = [];
   const outputScriptLengths: number[] = [];
   let outputsSats = 0;
-  for (const o of outputs) {
-    if (typeof o.address !== "string") {
-      return { ok: false, code: "invalid_address", reason: "Output address must be a string" };
+  for (let i = 0; i < outputs.length; i++) {
+    if (!(i in outputs)) {
+      return { ok: false, code: "invalid_psbt_or_tx", reason: "Sparse outputs array" };
     }
-    if (proofNetwork === "testnet" && !ESCROW_MAINNET_ENABLED && !options?.__unsafeAllowMainnetForTests) {
-      try {
-        decodeBitcoinAddress(o.address, "mainnet");
-        return { ok: false, code: "mainnet_disabled", reason: "Mainnet output address refused by policy" };
-      } catch {
-        // Not a mainnet address; continue to testnet decode.
-      }
+    const o = outputs[i];
+    if (!o || typeof o !== "object") {
+      return { ok: false, code: "invalid_address", reason: "Output entry must be an object" };
     }
-    let info;
-    try {
-      info = decodeBitcoinAddress(o.address, proofNetwork);
-    } catch (err) {
-      return { ok: false, code: "invalid_address", reason: err instanceof Error ? err.message : "Invalid output address" };
-    }
-    // Enforce exact regtest vs testnet/signet HRP match on SegWit outputs so funds never cross `tb1` <-> `bcrt1`.
-    if (info.witnessVersion !== undefined) {
-      const lowerAddr = o.address.toLowerCase();
-      if (!lowerAddr.startsWith(`${derived.hrp}1`)) {
-        return {
-          ok: false,
-          code: "network_mismatch",
-          reason: `Output address ${o.address} does not match contract HRP "${derived.hrp}"`,
-        };
-      }
-    }
+    const addrRes = decodeAllowedEscrowAddress(o.address, derived.network, options);
+    if (!addrRes.ok) return addrRes;
+    const { info } = addrRes;
     const minOutSats = info.type === "p2tr" ? ESCROW_LIMITS.p2trOutputDustSats : ESCROW_LIMITS.dustSats;
-    if (!Number.isSafeInteger(o.sats) || o.sats < minOutSats || o.sats > ESCROW_LIMITS.maxSats) {
+    if (typeof o.sats !== "number" || !Number.isSafeInteger(o.sats) || o.sats < minOutSats || o.sats > ESCROW_LIMITS.maxSats) {
       return {
         ok: false,
         code: "dust_amount",
-        reason: `Output to ${o.address} (${o.sats} sats) is below ${minOutSats}-sat dust minimum`,
+        reason: `Output to ${o.address} (${String(o.sats)} sats) is below ${minOutSats}-sat dust minimum`,
       };
     }
+    decodedOutputSpks.push(info.scriptPubKey);
     outputScriptLengths.push(info.scriptPubKey.length);
     outputsSats += o.sats;
   }
@@ -1276,40 +1819,109 @@ export function validateEscrowSpendPlan(
     return { ok: false, code: "amount_out_of_range", reason: `Outputs (${outputsSats} sats) exceed inputs (${inputsSats} sats)` };
   }
 
-  if (params.candidateOutputsList) {
-    const canonical = JSON.stringify(outputs.map((o) => ({ a: o.address.toLowerCase(), s: o.sats })));
-    for (const candidate of params.candidateOutputsList) {
-      const cur = JSON.stringify(candidate.map((o) => ({ a: o.address.toLowerCase(), s: o.sats })));
-      if (cur !== canonical) {
+  if (params.candidateOutputsList !== undefined) {
+    if (!Array.isArray(params.candidateOutputsList)) {
+      return { ok: false, code: "invalid_psbt_or_tx", reason: "candidateOutputsList must be an array" };
+    }
+    for (let c = 0; c < params.candidateOutputsList.length; c++) {
+      if (!(c in params.candidateOutputsList) || !Array.isArray(params.candidateOutputsList[c])) {
+        return { ok: false, code: "invalid_psbt_or_tx", reason: "Invalid entry in candidateOutputsList" };
+      }
+      const candidate = params.candidateOutputsList[c]!;
+      if (candidate.length !== outputs.length) {
         return {
           ok: false,
           code: "mismatched_outputs",
-          reason: "Candidate PSBTs pay different outputs; refusing to sign",
+          reason: "Candidate PSBTs pay different output counts; refusing to sign",
         };
+      }
+      for (let j = 0; j < candidate.length; j++) {
+        if (!(j in candidate) || !candidate[j] || typeof candidate[j] !== "object") {
+          return { ok: false, code: "invalid_psbt_or_tx", reason: "Invalid candidate output entry" };
+        }
+        const co = candidate[j]!;
+        const coAddrRes = decodeAllowedEscrowAddress(co.address, derived.network, options);
+        if (!coAddrRes.ok) return coAddrRes;
+        if (
+          typeof co.sats !== "number" ||
+          !Number.isSafeInteger(co.sats) ||
+          co.sats !== outputs[j]!.sats ||
+          !bytesEqual(coAddrRes.info.scriptPubKey, decodedOutputSpks[j]!)
+        ) {
+          return {
+            ok: false,
+            code: "mismatched_outputs",
+            reason: "Candidate PSBTs pay different outputs; refusing to sign",
+          };
+        }
       }
     }
   }
-  if (params.candidateLockTimes && params.candidateLockTimes.length > 1) {
-    const firstLock = params.candidateLockTimes[0]!;
-    if (params.candidateLockTimes.some((lt) => lt !== firstLock)) {
-      return { ok: false, code: "mismatched_outputs", reason: "Candidate PSBTs carry different lock_time values" };
+  if (params.candidateLockTimes !== undefined) {
+    if (!Array.isArray(params.candidateLockTimes)) {
+      return { ok: false, code: "invalid_psbt_or_tx", reason: "candidateLockTimes must be an array" };
+    }
+    for (let i = 0; i < params.candidateLockTimes.length; i++) {
+      const lt = params.candidateLockTimes[i];
+      if (!(i in params.candidateLockTimes) || typeof lt !== "number" || !Number.isSafeInteger(lt) || lt < 0 || lt > 0xffffffff) {
+        return { ok: false, code: "invalid_psbt_or_tx", reason: "Invalid lockTime in candidateLockTimes" };
+      }
+    }
+    if (params.candidateLockTimes.length > 1) {
+      const firstLock = params.candidateLockTimes[0]!;
+      if (params.candidateLockTimes.some((lt) => lt !== firstLock)) {
+        return { ok: false, code: "mismatched_outputs", reason: "Candidate PSBTs carry different lock_time values" };
+      }
     }
   }
 
-  if (params.expectedRecipient) {
-    const paid = outputs
-      .filter((o) => o.address.toLowerCase() === params.expectedRecipient!.address.toLowerCase())
-      .reduce((acc, o) => acc + o.sats, 0);
-    if (paid < params.expectedRecipient.minSats) {
+  if (params.expectedRecipient !== undefined) {
+    if (!params.expectedRecipient || typeof params.expectedRecipient !== "object") {
+      return { ok: false, code: "invalid_psbt_or_tx", reason: "expectedRecipient must be an object" };
+    }
+    const { minSats } = params.expectedRecipient;
+    if (typeof minSats !== "number" || !Number.isSafeInteger(minSats) || minSats < 0 || minSats > ESCROW_LIMITS.maxSats) {
+      return { ok: false, code: "amount_out_of_range", reason: "expectedRecipient.minSats must be a non-negative safe integer" };
+    }
+    const expAddrRes = decodeAllowedEscrowAddress(params.expectedRecipient.address, derived.network, options);
+    if (!expAddrRes.ok) return expAddrRes;
+    let paid = 0;
+    for (let i = 0; i < outputs.length; i++) {
+      if (bytesEqual(decodedOutputSpks[i]!, expAddrRes.info.scriptPubKey)) {
+        paid += outputs[i]!.sats;
+      }
+    }
+    if (paid < minSats) {
       return {
         ok: false,
         code: "mismatched_outputs",
-        reason: `Expected recipient ${params.expectedRecipient.address} receives ${paid} sats, need >= ${params.expectedRecipient.minSats}`,
+        reason: `Expected recipient ${params.expectedRecipient.address} receives ${paid} sats, need >= ${minSats}`,
       };
     }
   }
 
-  const leavesToMeasure = params.candidateLeaves?.length ? params.candidateLeaves : derived.leaves;
+  let leavesToMeasure: readonly Pick<PlsTaprootLeaf, "keys" | "script" | "controlBlock">[] = derived.leaves;
+  if (params.candidateLeaves !== undefined) {
+    if (!Array.isArray(params.candidateLeaves)) {
+      return { ok: false, code: "invalid_psbt_or_tx", reason: "candidateLeaves must be an array" };
+    }
+    for (let i = 0; i < params.candidateLeaves.length; i++) {
+      const lf = params.candidateLeaves[i];
+      if (
+        !(i in params.candidateLeaves) ||
+        !lf ||
+        typeof lf !== "object" ||
+        !Array.isArray(lf.keys) ||
+        !(lf.script instanceof Uint8Array) ||
+        !(lf.controlBlock instanceof Uint8Array)
+      ) {
+        return { ok: false, code: "invalid_psbt_or_tx", reason: "Invalid leaf in candidateLeaves" };
+      }
+    }
+    if (params.candidateLeaves.length > 0) {
+      leavesToMeasure = params.candidateLeaves;
+    }
+  }
   const maxVsize = Math.max(
     ...leavesToMeasure.map((leaf) =>
       estimateEscrowSpendVsize({ inputCount: utxos.length, leaf, outputScriptLengths }),
@@ -1471,45 +2083,17 @@ function cleanLine(value: unknown, max: number): string | undefined {
 /**
  * Validates a Bitcoin payout address for Testnet/Signet/Regtest escrow contracts.
  * Rejects Mainnet SegWit (`bc1...`) and Mainnet Base58 (`1...`, `3...`) with `mainnet_disabled`,
- * malformed strings with `invalid_address`, and cross-network SegWit HRPs (`bcrt1` vs `tb1`) with `network_mismatch`.
+ * SegWit v2..v16 or non-32-byte v1 (`witness-unknown`) and malformed strings with `invalid_address`,
+ * and cross-network SegWit HRPs (`bcrt1` vs `tb1`) with `network_mismatch`.
  */
 export function validateEscrowPayoutAddress(
   address: unknown,
   network?: EscrowNetwork,
   options?: EscrowPolicyOptions,
 ): { ok: true; address: string } | { ok: false; code: EscrowErrorCode; reason: string } {
-  if (typeof address !== "string" || address.length < 14 || address.length > 90) {
-    return { ok: false, code: "invalid_address", reason: "Invalid Bitcoin payout address" };
-  }
-  if (!ESCROW_MAINNET_ENABLED && !options?.__unsafeAllowMainnetForTests) {
-    try {
-      decodeBitcoinAddress(address, "mainnet");
-      return { ok: false, code: "mainnet_disabled", reason: "Mainnet payout address is disabled by policy" };
-    } catch {
-      // Expected for test-network or malformed addresses; verify testnet encoding next.
-    }
-  }
-  let info;
-  try {
-    info = decodeBitcoinAddress(address, "testnet");
-  } catch (err) {
-    return {
-      ok: false,
-      code: "invalid_address",
-      reason: err instanceof Error ? err.message : "Invalid test-network Bitcoin payout address",
-    };
-  }
-  if (network !== undefined && info.witnessVersion !== undefined) {
-    const expectedHrp = network === "regtest" ? "bcrt" : "tb";
-    if (!address.toLowerCase().startsWith(`${expectedHrp}1`)) {
-      return {
-        ok: false,
-        code: "network_mismatch",
-        reason: `Payout address ${address} does not match ${network} HRP "${expectedHrp}"`,
-      };
-    }
-  }
-  return { ok: true, address };
+  const checked = decodeAllowedEscrowAddress(address, network, options);
+  if (!checked.ok) return checked;
+  return { ok: true, address: address as string };
 }
 
 function parseRoleSlot(
@@ -1524,8 +2108,11 @@ function parseRoleSlot(
   }
   const out: EscrowRoleSlotWire = { peer: raw.peer };
   if (raw.xonly !== undefined) {
+    if (typeof raw.xonly !== "string") {
+      return { ok: false, code: "invalid_pubkey", reason: "Invalid x-only public key in role slot" };
+    }
     try {
-      out.xonly = normalizeEscrowXonlyPubkey(String(raw.xonly));
+      out.xonly = normalizeEscrowXonlyPubkey(raw.xonly);
     } catch {
       return { ok: false, code: "invalid_pubkey", reason: "Invalid x-only public key in role slot" };
     }
@@ -1551,6 +2138,9 @@ function parseRoleSlot(
 }
 
 export function encodeEscrowFrame(frame: EscrowWireFrame): string {
+  if (!frame || typeof frame !== "object") {
+    throw new PlsEscrowError("invalid_frame", "Escrow frame must be an object");
+  }
   const json = JSON.stringify(frame);
   if (utf8Encode(json).length > ESCROW_LIMITS.maxFrameBytes) {
     throw new PlsEscrowError("invalid_frame", `Escrow frame exceeds ${ESCROW_LIMITS.maxFrameBytes} bytes`);
@@ -1560,9 +2150,12 @@ export function encodeEscrowFrame(frame: EscrowWireFrame): string {
 
 /** Strict wire parser for `escrow.*` frames; rejects oversized, malformed, prototype-polluted, or Mainnet payloads. */
 export function parseEscrowFrame(
-  input: string | Record<string, unknown>,
+  input: unknown,
   now = Date.now(),
 ): { ok: true; frame: EscrowWireFrame } | { ok: false; code: EscrowErrorCode; reason: string } {
+  if (typeof now !== "number" || !Number.isFinite(now)) {
+    return { ok: false, code: "invalid_frame", reason: "Invalid reference timestamp" };
+  }
   let raw: unknown;
   if (typeof input === "string") {
     if (utf8Encode(input).length > ESCROW_LIMITS.maxFrameBytes) {
@@ -1573,7 +2166,7 @@ export function parseEscrowFrame(
     } catch {
       return { ok: false, code: "invalid_frame", reason: "Escrow frame is not valid JSON" };
     }
-  } else {
+  } else if (isPlainObject(input)) {
     raw = input;
     try {
       if (utf8Encode(JSON.stringify(raw) ?? "").length > ESCROW_LIMITS.maxFrameBytes) {
@@ -1582,6 +2175,8 @@ export function parseEscrowFrame(
     } catch {
       return { ok: false, code: "invalid_frame", reason: "Unserializable escrow frame" };
     }
+  } else {
+    return { ok: false, code: "invalid_frame", reason: "Escrow frame must be a JSON string or plain object" };
   }
 
   if (!isPlainObject(raw) || hasForbiddenKey(raw)) {
@@ -1652,6 +2247,47 @@ export function parseEscrowFrame(
     if (new Set([buyer.peer, seller.peer, arbitrator.peer]).size !== 3) {
       return { ok: false, code: "duplicate_pubkey", reason: "Buyer, seller, and arbitrator peers must be distinct" };
     }
+
+    const termsHashLower = raw.termsHash.toLowerCase();
+    const slotsByRole: Record<EscrowRole, EscrowRoleSlotWire> = { buyer, seller, arbitrator };
+    const boundRoles: EscrowRole[] = [];
+    for (const r of ESCROW_ROLES) {
+      const sl = slotsByRole[r];
+      if ((sl.xonly !== undefined) !== (sl.roleBindSig !== undefined)) {
+        return { ok: false, code: "invalid_signature", reason: "Proposer xonly and roleBindSig must be provided together" };
+      }
+      if (sl.xonly !== undefined) boundRoles.push(r);
+    }
+    if (boundRoles.length === 0) {
+      return { ok: false, code: "invalid_signature", reason: "escrow.propose must carry proposer xonly and roleBindSig" };
+    }
+    if (boundRoles.length > 1) {
+      return { ok: false, code: "invalid_signature", reason: "escrow.propose may only bind the proposer role's key" };
+    }
+    const boundProposer = boundRoles[0]!;
+    const proposerSlot = slotsByRole[boundProposer];
+    if (
+      !verifyEscrowRoleBind({
+        xonly: proposerSlot.xonly!,
+        roleBindSig: proposerSlot.roleBindSig!,
+        contractId: raw.id,
+        role: boundProposer,
+        ghostlyPeerKey: proposerSlot.peer,
+        termsHash: termsHashLower,
+      })
+    ) {
+      return { ok: false, code: "invalid_signature", reason: "Invalid proposer roleBindSig in escrow.propose" };
+    }
+    for (const r of ESCROW_ROLES) {
+      if (r !== boundProposer && slotsByRole[r].payoutAddress !== undefined) {
+        return {
+          ok: false,
+          code: "invalid_frame",
+          reason: `escrow.propose may only set payoutAddress on the proposer (${boundProposer}) slot`,
+        };
+      }
+    }
+
     const cardMsgId = raw.cardMsgId !== undefined ? (typeof raw.cardMsgId === "string" && SAFE_TOKEN_RE.test(raw.cardMsgId) ? raw.cardMsgId : null) : undefined;
     if (cardMsgId === null) return { ok: false, code: "invalid_frame", reason: "Invalid cardMsgId" };
     const termsFileId = raw.termsFileId !== undefined ? (typeof raw.termsFileId === "string" && SAFE_TOKEN_RE.test(raw.termsFileId) ? raw.termsFileId : null) : undefined;
@@ -1673,7 +2309,7 @@ export function parseEscrowFrame(
         minConfirmations,
         timelockBlocks,
         ...(deadlineAt !== undefined && { deadlineAt }),
-        termsHash: raw.termsHash.toLowerCase(),
+        termsHash: termsHashLower,
         ...(termsFileId && { termsFileId }),
         quorum: 1,
         roles: { buyer, seller, arbitrator },
@@ -1685,9 +2321,12 @@ export function parseEscrowFrame(
     if (typeof raw.role !== "string" || !(ESCROW_ROLES as readonly string[]).includes(raw.role)) {
       return { ok: false, code: "invalid_frame", reason: "Invalid role in escrow.join" };
     }
+    if (typeof raw.xonly !== "string") {
+      return { ok: false, code: "invalid_pubkey", reason: "Invalid xonly pubkey" };
+    }
     let xonly: string;
     try {
-      xonly = normalizeEscrowXonlyPubkey(String(raw.xonly));
+      xonly = normalizeEscrowXonlyPubkey(raw.xonly);
     } catch (err) {
       return { ok: false, code: "invalid_pubkey", reason: err instanceof Error ? err.message : "Invalid xonly pubkey" };
     }
@@ -1728,7 +2367,11 @@ export function parseEscrowFrame(
       return { ok: false, code: "invalid_frame", reason: "Invalid utxos list in escrow.tx_status" };
     }
     const utxos: EscrowTxStatusFrame["utxos"] = [];
-    for (const u of raw.utxos) {
+    for (let i = 0; i < raw.utxos.length; i++) {
+      if (!(i in raw.utxos)) {
+        return { ok: false, code: "invalid_frame", reason: "Sparse utxos list in escrow.tx_status" };
+      }
+      const u = raw.utxos[i];
       if (!isPlainObject(u) || typeof u.txid !== "string" || !HEX64_ANY_RE.test(u.txid)) {
         return { ok: false, code: "invalid_frame", reason: "Invalid txid in escrow.tx_status" };
       }
@@ -1764,22 +2407,31 @@ export function parseEscrowFrame(
       return { ok: false, code: "invalid_frame", reason: "Invalid outputs in escrow.cosign" };
     }
     const outputs: EscrowOutput[] = [];
-    for (const o of raw.outputs) {
+    for (let i = 0; i < raw.outputs.length; i++) {
+      if (!(i in raw.outputs)) {
+        return { ok: false, code: "invalid_frame", reason: "Sparse outputs in escrow.cosign" };
+      }
+      const o = raw.outputs[i];
       if (!isPlainObject(o)) {
         return { ok: false, code: "invalid_address", reason: "Invalid output entry" };
       }
-      const outAddrCheck = validateEscrowPayoutAddress(o.address);
+      const outAddrCheck = decodeAllowedEscrowAddress(o.address);
       if (!outAddrCheck.ok) return outAddrCheck;
-      if (typeof o.sats !== "number" || !Number.isSafeInteger(o.sats) || o.sats < ESCROW_LIMITS.p2trOutputDustSats || o.sats > ESCROW_LIMITS.maxSats) {
+      const minOutSats = outAddrCheck.info.type === "p2tr" ? ESCROW_LIMITS.p2trOutputDustSats : ESCROW_LIMITS.dustSats;
+      if (typeof o.sats !== "number" || !Number.isSafeInteger(o.sats) || o.sats < minOutSats || o.sats > ESCROW_LIMITS.maxSats) {
         return { ok: false, code: "dust_amount", reason: "Output sats below dust floor" };
       }
-      outputs.push({ address: outAddrCheck.address, sats: o.sats });
+      outputs.push({ address: o.address as string, sats: o.sats });
     }
     if (!Array.isArray(raw.psbtsMetadata) || raw.psbtsMetadata.length === 0 || raw.psbtsMetadata.length > ESCROW_LIMITS.maxPsbtCandidates) {
       return { ok: false, code: "invalid_psbt_or_tx", reason: "Invalid psbtsMetadata array" };
     }
     const psbtsMetadata: EscrowPsbtMetaWire[] = [];
-    for (const m of raw.psbtsMetadata) {
+    for (let i = 0; i < raw.psbtsMetadata.length; i++) {
+      if (!(i in raw.psbtsMetadata)) {
+        return { ok: false, code: "invalid_psbt_or_tx", reason: "Sparse psbtsMetadata array" };
+      }
+      const m = raw.psbtsMetadata[i];
       if (!isPlainObject(m) || typeof m.psbtHex !== "string" || m.psbtHex.length < 20 || m.psbtHex.length > ESCROW_LIMITS.maxPsbtHexChars || m.psbtHex.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(m.psbtHex)) {
         return { ok: false, code: "invalid_psbt_or_tx", reason: "Invalid psbtHex in psbtsMetadata" };
       }
@@ -1787,9 +2439,12 @@ export function parseEscrowFrame(
         return { ok: false, code: "invalid_psbt_or_tx", reason: "Invalid pubkeys in psbtsMetadata" };
       }
       const pubkeys: string[] = [];
-      for (const pk of m.pubkeys) {
+      for (let k = 0; k < m.pubkeys.length; k++) {
+        if (!(k in m.pubkeys) || typeof m.pubkeys[k] !== "string") {
+          return { ok: false, code: "invalid_pubkey", reason: "Invalid pubkey in psbtsMetadata" };
+        }
         try {
-          const x = normalizeEscrowXonlyPubkey(String(pk));
+          const x = normalizeEscrowXonlyPubkey(m.pubkeys[k] as string);
           pubkeys.push(`02${x}`);
         } catch {
           return { ok: false, code: "invalid_pubkey", reason: "Invalid pubkey in psbtsMetadata" };
@@ -1830,7 +2485,11 @@ export function parseEscrowFrame(
       return { ok: false, code: "invalid_frame", reason: "Invalid evidence list" };
     }
     const evidence: EscrowEvidenceWire[] = [];
-    for (const ev of raw.evidence) {
+    for (let i = 0; i < raw.evidence.length; i++) {
+      if (!(i in raw.evidence)) {
+        return { ok: false, code: "invalid_frame", reason: "Sparse evidence list" };
+      }
+      const ev = raw.evidence[i];
       if (!isPlainObject(ev) || typeof ev.fileId !== "string" || !SAFE_TOKEN_RE.test(ev.fileId)) {
         return { ok: false, code: "invalid_frame", reason: "Invalid evidence fileId" };
       }
@@ -1852,7 +2511,11 @@ export function parseEscrowFrame(
         return { ok: false, code: "invalid_frame", reason: "Invalid requestedSplit" };
       }
       requestedSplit = [];
-      for (const s of raw.requestedSplit) {
+      for (let i = 0; i < raw.requestedSplit.length; i++) {
+        if (!(i in raw.requestedSplit)) {
+          return { ok: false, code: "invalid_frame", reason: "Sparse requestedSplit" };
+        }
+        const s = raw.requestedSplit[i];
         if (!isPlainObject(s) || (s.role !== "buyer" && s.role !== "seller") || typeof s.sats !== "number" || !Number.isSafeInteger(s.sats) || s.sats < 0 || s.sats > ESCROW_LIMITS.maxSats) {
           return { ok: false, code: "invalid_frame", reason: "Invalid requestedSplit entry" };
         }
@@ -1896,6 +2559,9 @@ export function parseEscrowFrame(
 
   if (raw.op === "escrow.cancel") {
     const reason = raw.reason !== undefined ? cleanLine(raw.reason, ESCROW_LIMITS.maxReasonChars) : undefined;
+    if (raw.reason !== undefined && reason === undefined) {
+      return { ok: false, code: "invalid_frame", reason: "Invalid cancel reason" };
+    }
     return { ok: true, frame: { ...base, op: "escrow.cancel", ...(reason && { reason }) } };
   }
 
@@ -1931,10 +2597,20 @@ export interface EscrowMachineState {
   /** Advisory peer hint only; never advances state without a `chain.*` event. */
   peerClaimedTxid?: string;
   activeProposal?: EscrowCosignFrame;
+  /** Latest verified cooperative client (`buyer`/`seller`) spend proposal. */
+  clientProposal?: EscrowCosignFrame;
+  /** Latest verified `arbitrator` `dispute_award` ruling proposal. */
+  arbitratorProposal?: EscrowCosignFrame;
   dispute?: EscrowDisputeFrame;
   settlementTxid?: string;
   resolution?: EscrowSpendIntent;
   cancelReason?: string;
+  /** Mutual cancel approvals recorded in `joined` before collateral is observed on-chain. */
+  cancelApprovals?: Partial<Record<"buyer" | "seller", { ts: number; reason?: string }>>;
+  /** Monotonic per-`(role:op)` timestamp watermarks preventing frame replay rollback. */
+  lastFrameTsByRoleOp?: Record<string, number>;
+  /** Digests of previously accepted `proposalId`s so IDs cannot be replayed or reused with mutated contents. */
+  seenProposalDigests?: Record<string, string>;
   updatedAt: number;
 }
 
@@ -1945,6 +2621,8 @@ export type EscrowMachineEvent =
       at: number;
       address: string;
       utxos: readonly EscrowUtxo[];
+      observedUtxos?: readonly Pick<EscrowUtxo, "txid" | "vout" | "sats">[];
+      allowedOutpoints?: ReadonlySet<string>;
     }
   | {
       type: "chain.settlement_verified";
@@ -1953,6 +2631,15 @@ export type EscrowMachineEvent =
       resolution: EscrowSpendIntent;
       confirmations: number;
     };
+
+export interface ReduceEscrowOptions extends EscrowPolicyOptions {
+  /** Local policy ceiling on miner fee share of collateral (defaults to `ESCROW_LIMITS.defaultMaxFeePercent` = 10%). */
+  maxFeePercent?: number;
+  /** Optional chain-observed UTXOs on `recomputedAddress` checked via `checkEscrowAddressReuse` before `joined` or funding. */
+  observedUtxos?: readonly Pick<EscrowUtxo, "txid" | "vout" | "sats">[];
+  /** Outpoints (`txid:vout`) owned by this contract when checking `observedUtxos` for address reuse. */
+  allowedOutpoints?: ReadonlySet<string>;
+}
 
 export type ReduceEscrowResult =
   | { ok: true; state: EscrowMachineState }
@@ -1963,67 +2650,101 @@ export function createEscrowMachineState(
   authorPeer: string,
   propose: EscrowProposeFrame,
 ): ReduceEscrowResult {
-  const proposerRole = ESCROW_ROLES.find((r) => propose.roles[r].peer === authorPeer);
+  if (typeof authorPeer !== "string" || !SAFE_TOKEN_RE.test(authorPeer)) {
+    return { ok: false, code: "invalid_frame", reason: "Invalid proposer peer identifier" };
+  }
+  if (!propose || typeof propose !== "object") {
+    return { ok: false, code: "invalid_frame", reason: "Invalid escrow.propose frame" };
+  }
+  const refTs = typeof propose.ts === "number" && Number.isFinite(propose.ts) ? propose.ts : 0;
+  const parsedRes = parseEscrowFrame(propose as unknown as Record<string, unknown>, refTs);
+  if (!parsedRes.ok) return parsedRes;
+  if (parsedRes.frame.op !== "escrow.propose") {
+    return { ok: false, code: "invalid_frame", reason: "Expected escrow.propose frame" };
+  }
+  const validPropose = parsedRes.frame;
+
+  const proposerRole = ESCROW_ROLES.find((r) => validPropose.roles[r].peer === authorPeer);
   if (!proposerRole) {
     return { ok: false, code: "invalid_transition", reason: "Proposer peer is not one of the contract roles" };
   }
-  const roles: Record<EscrowRole, EscrowBoundRoleState> = {
-    buyer: { peer: propose.roles.buyer.peer, payoutAddress: propose.roles.buyer.payoutAddress },
-    seller: { peer: propose.roles.seller.peer, payoutAddress: propose.roles.seller.payoutAddress },
-    arbitrator: { peer: propose.roles.arbitrator.peer, payoutAddress: propose.roles.arbitrator.payoutAddress },
-  };
-
   for (const role of ESCROW_ROLES) {
-    const slot = propose.roles[role];
-    if (slot.payoutAddress !== undefined) {
-      const addrCheck = validateEscrowPayoutAddress(slot.payoutAddress, propose.network);
-      if (!addrCheck.ok) return addrCheck;
-    }
-    if (slot.xonly || slot.roleBindSig) {
-      if (role !== proposerRole) {
+    const slot = validPropose.roles[role];
+    if (role !== proposerRole) {
+      if (slot.xonly !== undefined || slot.roleBindSig !== undefined) {
         return { ok: false, code: "invalid_signature", reason: "Proposer may only bind its own x-only key in escrow.propose" };
       }
-      if (!slot.xonly || !slot.roleBindSig) {
-        return { ok: false, code: "invalid_signature", reason: "Proposer xonly and roleBindSig must be provided together" };
+      if (slot.payoutAddress !== undefined) {
+        return { ok: false, code: "invalid_frame", reason: "Proposer may only set its own payoutAddress in escrow.propose" };
       }
-      if (
-        !verifyEscrowRoleBind({
-          xonly: slot.xonly,
-          roleBindSig: slot.roleBindSig,
-          contractId: propose.id,
-          role,
-          ghostlyPeerKey: slot.peer,
-          termsHash: propose.termsHash,
-        })
-      ) {
-        return { ok: false, code: "invalid_signature", reason: "Invalid proposer roleBindSig" };
-      }
-      roles[role].xonly = slot.xonly;
-      roles[role].roleBindSig = slot.roleBindSig;
     }
   }
+  const ownSlot = validPropose.roles[proposerRole];
+  if (!ownSlot.xonly || !ownSlot.roleBindSig) {
+    return { ok: false, code: "invalid_signature", reason: "escrow.propose must carry proposer xonly and roleBindSig" };
+  }
+  if (
+    !verifyEscrowRoleBind({
+      xonly: ownSlot.xonly,
+      roleBindSig: ownSlot.roleBindSig,
+      contractId: validPropose.id,
+      role: proposerRole,
+      ghostlyPeerKey: ownSlot.peer,
+      termsHash: validPropose.termsHash,
+    })
+  ) {
+    return { ok: false, code: "invalid_signature", reason: "Invalid proposer roleBindSig" };
+  }
+
+  // Only the proposer's own slot may supply `payoutAddress` here; other roles bind theirs in `escrow.join`.
+  const roles: Record<EscrowRole, EscrowBoundRoleState> = {
+    buyer: { peer: validPropose.roles.buyer.peer },
+    seller: { peer: validPropose.roles.seller.peer },
+    arbitrator: { peer: validPropose.roles.arbitrator.peer },
+  };
+  roles[proposerRole] = {
+    peer: ownSlot.peer,
+    xonly: ownSlot.xonly,
+    roleBindSig: ownSlot.roleBindSig,
+    ...(ownSlot.payoutAddress !== undefined && { payoutAddress: ownSlot.payoutAddress }),
+  };
 
   return {
     ok: true,
     state: {
-      id: propose.id,
+      id: validPropose.id,
       state: "proposed",
-      title: propose.title,
-      network: propose.network,
-      collateralType: propose.collateralType,
-      amountSats: propose.amountSats,
-      sellerBondSats: propose.sellerBondSats,
-      totalCollateralSats: propose.amountSats + propose.sellerBondSats,
-      minConfirmations: propose.minConfirmations,
-      timelockBlocks: propose.timelockBlocks,
-      termsHash: propose.termsHash,
+      title: validPropose.title,
+      network: validPropose.network,
+      collateralType: validPropose.collateralType,
+      amountSats: validPropose.amountSats,
+      sellerBondSats: validPropose.sellerBondSats,
+      totalCollateralSats: validPropose.amountSats + validPropose.sellerBondSats,
+      minConfirmations: validPropose.minConfirmations,
+      timelockBlocks: validPropose.timelockBlocks,
+      termsHash: validPropose.termsHash,
       quorum: 1,
       roles,
       verifiedUtxos: [],
       confirmations: 0,
-      updatedAt: propose.ts,
+      lastFrameTsByRoleOp: { [`${proposerRole}:escrow.propose`]: validPropose.ts },
+      seenProposalDigests: {},
+      updatedAt: validPropose.ts,
     },
   };
+}
+
+function hashCosignProposalContents(authorRole: EscrowRole, frame: EscrowCosignFrame): string {
+  return plsHashFromJsonHex({
+    authorRole,
+    deliveryDigest: frame.deliveryDigest ?? "",
+    deliveryFileId: frame.deliveryFileId ?? "",
+    feeSats: frame.feeSats,
+    intent: frame.intent,
+    maxFeePermille: Math.round(frame.maxFeePercent * 1000),
+    outputs: frame.outputs.map((o) => ({ address: o.address, sats: o.sats })),
+    psbtsMetadata: frame.psbtsMetadata.map((m) => ({ psbtHex: m.psbtHex, pubkeys: [...m.pubkeys] })),
+  });
 }
 
 /**
@@ -2034,23 +2755,127 @@ export function createEscrowMachineState(
 export function reduceEscrowState(
   current: EscrowMachineState,
   event: EscrowMachineEvent,
+  options?: ReduceEscrowOptions,
 ): ReduceEscrowResult {
-  if (current.state === "settled" || current.state === "cancelled") {
-    return { ok: false, code: "invalid_transition", reason: `Escrow ${current.id} is already terminal (${current.state})` };
+  if (!current || typeof current !== "object" || !current.roles || typeof current.roles !== "object" || !event || typeof event !== "object") {
+    return { ok: false, code: "invalid_frame", reason: "Invalid escrow reducer state or event" };
+  }
+  if (current.state === "settled") {
+    return { ok: false, code: "invalid_transition", reason: `Escrow ${current.id} is already terminal (settled)` };
+  }
+  if (current.state === "cancelled" && !(event.type === "chain.funding_verified" && current.recomputedAddress !== undefined)) {
+    return { ok: false, code: "invalid_transition", reason: `Escrow ${current.id} is already terminal (cancelled)` };
   }
 
   if (event.type === "chain.funding_verified") {
-    if (
-      current.state !== "joined" &&
-      current.state !== "funded_mempool" &&
-      current.state !== "funded_confirmed"
-    ) {
+    const canApplyFunding =
+      current.state === "joined" ||
+      current.state === "funded_mempool" ||
+      current.state === "funded_confirmed" ||
+      current.state === "disputed" ||
+      current.state === "settling" ||
+      (current.state === "cancelled" && current.recomputedAddress !== undefined);
+    if (!canApplyFunding) {
       return { ok: false, code: "invalid_transition", reason: `Cannot apply funding in state ${current.state}` };
     }
-    if (!current.recomputedAddress || event.address.toLowerCase() !== current.recomputedAddress) {
+    if (typeof event.at !== "number" || !Number.isSafeInteger(event.at) || event.at <= 0) {
+      return { ok: false, code: "invalid_frame", reason: "Invalid chain.funding_verified timestamp" };
+    }
+    if (!current.recomputedAddress || typeof event.address !== "string" || event.address.toLowerCase() !== current.recomputedAddress) {
       return { ok: false, code: "address_mismatch", reason: "Verified chain address does not match recomputedAddress" };
     }
-    const total = event.utxos.reduce((sum, u) => sum + u.sats, 0);
+    if (!Array.isArray(event.utxos) || event.utxos.length === 0 || event.utxos.length > ESCROW_LIMITS.maxUtxos) {
+      return { ok: false, code: "invalid_psbt_or_tx", reason: "Verified chain UTXOs must be a non-empty bounded array" };
+    }
+    let derived: PlsEscrowTaprootTree;
+    try {
+      derived = derivePlsEscrowTaproot(
+        {
+          buyerXonly: current.roles.buyer.xonly!,
+          sellerXonly: current.roles.seller.xonly!,
+          arbitratorXonly: current.roles.arbitrator.xonly!,
+          quorum: 1,
+          termsHash: current.termsHash,
+          amountSats: current.amountSats,
+          sellerBondSats: current.sellerBondSats,
+          timelockBlocks: current.timelockBlocks,
+          collateralType: current.collateralType,
+          network: current.network,
+        },
+        options,
+      );
+    } catch (err) {
+      if (err instanceof PlsEscrowError) return { ok: false, code: err.code, reason: err.message };
+      return { ok: false, code: "invalid_pubkey", reason: "Failed to derive Taproot tree for funding check" };
+    }
+    if (derived.address !== current.recomputedAddress) {
+      return { ok: false, code: "address_mismatch", reason: "Derived Taproot address does not match recomputedAddress" };
+    }
+
+    const observedForReuse = event.observedUtxos ?? options?.observedUtxos;
+    const allowedForReuse = event.allowedOutpoints ?? options?.allowedOutpoints;
+    if (observedForReuse !== undefined) {
+      const reuseCheck = checkEscrowAddressReuse({
+        observedUtxos: observedForReuse,
+        allowedOutpoints: allowedForReuse,
+      });
+      if (!reuseCheck.ok) return reuseCheck;
+    } else if (allowedForReuse !== undefined) {
+      const reuseCheck = checkEscrowAddressReuse({
+        observedUtxos: event.utxos,
+        allowedOutpoints: allowedForReuse,
+      });
+      if (!reuseCheck.ok) return reuseCheck;
+    }
+
+    const seenOutpoints = new Set<string>();
+    const normalizedUtxos: EscrowUtxo[] = [];
+    let total = 0;
+    for (let i = 0; i < event.utxos.length; i++) {
+      if (!(i in event.utxos)) {
+        return { ok: false, code: "invalid_psbt_or_tx", reason: "Sparse UTXO list in chain.funding_verified" };
+      }
+      const u = event.utxos[i];
+      if (
+        !u ||
+        typeof u !== "object" ||
+        typeof u.txid !== "string" ||
+        !HEX64_ANY_RE.test(u.txid) ||
+        typeof u.vout !== "number" ||
+        !Number.isSafeInteger(u.vout) ||
+        u.vout < 0 ||
+        u.vout > 0xffffffff
+      ) {
+        return { ok: false, code: "invalid_psbt_or_tx", reason: "Malformed UTXO outpoint in chain.funding_verified" };
+      }
+      const outKey = `${u.txid.toLowerCase()}:${u.vout}`;
+      if (seenOutpoints.has(outKey)) {
+        return { ok: false, code: "invalid_psbt_or_tx", reason: `Duplicate UTXO outpoint ${outKey}` };
+      }
+      seenOutpoints.add(outKey);
+      if (typeof u.sats !== "number" || !Number.isSafeInteger(u.sats) || u.sats <= 0 || u.sats > ESCROW_LIMITS.maxSats) {
+        return { ok: false, code: "amount_out_of_range", reason: "Invalid UTXO sats in chain.funding_verified" };
+      }
+      if (u.scriptPubKeyHex !== undefined && (typeof u.scriptPubKeyHex !== "string" || u.scriptPubKeyHex.toLowerCase() !== derived.scriptPubKeyHex)) {
+        return { ok: false, code: "foreign_utxo", reason: "UTXO scriptPubKeyHex does not match recomputedScriptPubKey" };
+      }
+      const confs = u.confirmations ?? 0;
+      if (typeof confs !== "number" || !Number.isSafeInteger(confs) || confs < 0 || confs > 10_000_000) {
+        return { ok: false, code: "invalid_frame", reason: "Invalid UTXO confirmations in chain.funding_verified" };
+      }
+      total += u.sats;
+      if (total > ESCROW_LIMITS.maxSats) {
+        return { ok: false, code: "amount_out_of_range", reason: "Total funded sats exceed 21,000,000 BTC" };
+      }
+      normalizedUtxos.push({
+        txid: u.txid.toLowerCase(),
+        vout: u.vout,
+        sats: u.sats,
+        scriptPubKeyHex: derived.scriptPubKeyHex,
+        confirmations: confs,
+      });
+    }
+
     if (total < current.totalCollateralSats) {
       return {
         ok: false,
@@ -2058,22 +2883,30 @@ export function reduceEscrowState(
         reason: `Verified chain balance (${total} sats) is below required ${current.totalCollateralSats} sats`,
       };
     }
-    const minConfs = Math.min(...event.utxos.map((u) => u.confirmations ?? 0));
-    const nextState: EscrowState =
-      minConfs >= current.minConfirmations ? "funded_confirmed" : "funded_mempool";
-    if (current.state === "funded_confirmed" && nextState === "funded_mempool") {
+    const minConfs = Math.min(...normalizedUtxos.map((u) => u.confirmations ?? 0));
+    const wasConfirmed = current.state === "funded_confirmed" || current.confirmations >= current.minConfirmations;
+    if (wasConfirmed && minConfs < current.minConfirmations) {
       return { ok: false, code: "invalid_transition", reason: "Confirmed escrow cannot regress to mempool" };
     }
-    return {
-      ok: true,
-      state: {
-        ...current,
-        state: nextState,
-        verifiedUtxos: event.utxos.map((u) => ({ ...u })),
-        confirmations: minConfs,
-        updatedAt: Math.max(current.updatedAt, event.at),
-      },
+    const nextState: EscrowState =
+      current.state === "disputed" || current.state === "settling"
+        ? current.state
+        : minConfs >= current.minConfirmations
+          ? "funded_confirmed"
+          : "funded_mempool";
+
+    const nextMachineState: EscrowMachineState = {
+      ...current,
+      state: nextState,
+      verifiedUtxos: normalizedUtxos,
+      confirmations: minConfs,
+      updatedAt: Math.max(current.updatedAt, event.at),
     };
+    if (current.state === "cancelled" || current.state === "joined") {
+      delete nextMachineState.cancelReason;
+      delete nextMachineState.cancelApprovals;
+    }
+    return { ok: true, state: nextMachineState };
   }
 
   if (event.type === "chain.settlement_verified") {
@@ -2085,8 +2918,17 @@ export function reduceEscrowState(
     ) {
       return { ok: false, code: "invalid_transition", reason: `Cannot settle from state ${current.state}` };
     }
-    if (!HEX64_ANY_RE.test(event.settlementTxid)) {
+    if (typeof event.at !== "number" || !Number.isSafeInteger(event.at) || event.at <= 0) {
+      return { ok: false, code: "invalid_frame", reason: "Invalid chain.settlement_verified timestamp" };
+    }
+    if (typeof event.settlementTxid !== "string" || !HEX64_ANY_RE.test(event.settlementTxid)) {
       return { ok: false, code: "invalid_psbt_or_tx", reason: "Invalid settlementTxid" };
+    }
+    if (typeof event.resolution !== "string" || !(ESCROW_SPEND_INTENTS as readonly string[]).includes(event.resolution)) {
+      return { ok: false, code: "invalid_frame", reason: "Invalid settlement resolution" };
+    }
+    if (typeof event.confirmations !== "number" || !Number.isSafeInteger(event.confirmations) || event.confirmations < 0) {
+      return { ok: false, code: "invalid_frame", reason: "Invalid settlement confirmations" };
     }
     return {
       ok: true,
@@ -2095,24 +2937,55 @@ export function reduceEscrowState(
         state: "settled",
         settlementTxid: event.settlementTxid.toLowerCase(),
         resolution: event.resolution,
-        confirmations: Math.max(0, event.confirmations),
+        confirmations: event.confirmations,
         updatedAt: Math.max(current.updatedAt, event.at),
       },
     };
   }
 
-  const { authorPeer, frame } = event;
-  if (frame.id !== current.id) {
+  if (event.type !== "wire") {
+    return { ok: false, code: "invalid_frame", reason: "Unhandled escrow event" };
+  }
+
+  const { authorPeer } = event;
+  if (typeof authorPeer !== "string" || !SAFE_TOKEN_RE.test(authorPeer)) {
+    return { ok: false, code: "invalid_frame", reason: "Invalid wire event authorPeer" };
+  }
+  if (!event.frame || typeof event.frame !== "object") {
+    return { ok: false, code: "invalid_frame", reason: "Invalid wire event frame" };
+  }
+  if (event.frame.id !== current.id) {
     return { ok: false, code: "invalid_frame", reason: "Frame contract id mismatch" };
   }
   const authorRole = ESCROW_ROLES.find((r) => current.roles[r].peer === authorPeer);
   if (!authorRole) {
     return { ok: false, code: "invalid_transition", reason: "Frame author is not a party in this contract" };
   }
+  if (event.frame.op === "escrow.propose") {
+    return { ok: false, code: "invalid_transition", reason: "Contract is already proposed" };
+  }
 
+  const frameTsRef = typeof event.frame.ts === "number" && Number.isFinite(event.frame.ts) ? event.frame.ts : 0;
+  const parsedWire = parseEscrowFrame(event.frame as unknown as Record<string, unknown>, frameTsRef);
+  if (!parsedWire.ok) return parsedWire;
+  const frame = parsedWire.frame;
   if (frame.op === "escrow.propose") {
     return { ok: false, code: "invalid_transition", reason: "Contract is already proposed" };
   }
+
+  const roleOpKey = `${authorRole}:${frame.op}`;
+  const prevRoleOpTs = current.lastFrameTsByRoleOp?.[roleOpKey];
+  if (prevRoleOpTs !== undefined && frame.ts <= prevRoleOpTs) {
+    return {
+      ok: false,
+      code: "invalid_transition",
+      reason: `Replay or out-of-order ${frame.op} from ${authorRole} (ts ${frame.ts} <= ${prevRoleOpTs})`,
+    };
+  }
+  const nextLastFrameTs: Record<string, number> = {
+    ...current.lastFrameTsByRoleOp,
+    [roleOpKey]: frame.ts,
+  };
 
   if (frame.op === "escrow.cancel") {
     if ((current.state !== "proposed" && current.state !== "joined") || current.verifiedUtxos.length > 0) {
@@ -2121,12 +2994,32 @@ export function reduceEscrowState(
     if (authorRole !== "buyer" && authorRole !== "seller") {
       return { ok: false, code: "invalid_transition", reason: "Only buyer or seller may cancel before funding" };
     }
+    if (current.state === "proposed") {
+      return {
+        ok: true,
+        state: {
+          ...current,
+          state: "cancelled",
+          ...(frame.reason && { cancelReason: frame.reason }),
+          lastFrameTsByRoleOp: nextLastFrameTs,
+          updatedAt: Math.max(current.updatedAt, frame.ts),
+        },
+      };
+    }
+    // In `joined` (once the 2-of-3 Taproot address is live), require mutual buyer + seller cancellation.
+    const nextApprovals: Partial<Record<"buyer" | "seller", { ts: number; reason?: string }>> = {
+      ...current.cancelApprovals,
+      [authorRole]: { ts: frame.ts, ...(frame.reason && { reason: frame.reason }) },
+    };
+    const bothClientsCancelled = Boolean(nextApprovals.buyer && nextApprovals.seller);
     return {
       ok: true,
       state: {
         ...current,
-        state: "cancelled",
+        state: bothClientsCancelled ? "cancelled" : "joined",
+        cancelApprovals: nextApprovals,
         ...(frame.reason && { cancelReason: frame.reason }),
+        lastFrameTsByRoleOp: nextLastFrameTs,
         updatedAt: Math.max(current.updatedAt, frame.ts),
       },
     };
@@ -2140,8 +3033,19 @@ export function reduceEscrowState(
       return { ok: false, code: "invalid_signature", reason: "Peer attempted to join a role assigned to another peer" };
     }
     if (frame.payoutAddress !== undefined) {
-      const payoutCheck = validateEscrowPayoutAddress(frame.payoutAddress, current.network);
+      const payoutCheck = decodeAllowedEscrowAddress(frame.payoutAddress, current.network, options);
       if (!payoutCheck.ok) return payoutCheck;
+      const existingPayout = current.roles[authorRole].payoutAddress;
+      if (existingPayout !== undefined) {
+        const existingRes = decodeAllowedEscrowAddress(existingPayout, current.network, options);
+        if (!existingRes.ok || !bytesEqual(existingRes.info.scriptPubKey, payoutCheck.info.scriptPubKey)) {
+          return {
+            ok: false,
+            code: "invalid_transition",
+            reason: `${authorRole} payoutAddress cannot be changed once bound`,
+          };
+        }
+      }
     }
     const existingXonly = current.roles[authorRole].xonly;
     if (existingXonly && existingXonly !== frame.xonly) {
@@ -2185,24 +3089,35 @@ export function reduceEscrowState(
     if (allKeysPresent) {
       let built;
       try {
-        built = buildPlsUnsignedContract({
-          buyerXonly: nextRoles.buyer.xonly!,
-          sellerXonly: nextRoles.seller.xonly!,
-          arbitratorXonly: nextRoles.arbitrator.xonly!,
-          quorum: 1,
-          termsHash: current.termsHash,
-          amountSats: current.amountSats,
-          sellerBondSats: current.sellerBondSats,
-          timelockBlocks: current.timelockBlocks,
-          collateralType: current.collateralType,
-          network: current.network,
-        });
+        built = buildPlsUnsignedContract(
+          {
+            buyerXonly: nextRoles.buyer.xonly!,
+            sellerXonly: nextRoles.seller.xonly!,
+            arbitratorXonly: nextRoles.arbitrator.xonly!,
+            quorum: 1,
+            termsHash: current.termsHash,
+            amountSats: current.amountSats,
+            sellerBondSats: current.sellerBondSats,
+            timelockBlocks: current.timelockBlocks,
+            collateralType: current.collateralType,
+            network: current.network,
+          },
+          options,
+        );
       } catch (err) {
         if (err instanceof PlsEscrowError) return { ok: false, code: err.code, reason: err.message };
         return { ok: false, code: "invalid_pubkey", reason: "Failed to derive Taproot contract" };
       }
       recomputedAddress = built.derived.address;
       unsignedContractDigestHex = built.digestHex;
+
+      if (options?.observedUtxos !== undefined) {
+        const reuseCheck = checkEscrowAddressReuse({
+          observedUtxos: options.observedUtxos,
+          allowedOutpoints: options.allowedOutpoints,
+        });
+        if (!reuseCheck.ok) return reuseCheck;
+      }
 
       if (frame.recomputedAddress && frame.recomputedAddress.toLowerCase() !== recomputedAddress) {
         return {
@@ -2227,6 +3142,13 @@ export function reduceEscrowState(
         nextRoles.seller.contractSig &&
         nextRoles.arbitrator.contractSig,
     );
+    if (allSigned && (!nextRoles.buyer.payoutAddress || !nextRoles.seller.payoutAddress)) {
+      return {
+        ok: false,
+        code: "invalid_address",
+        reason: "Buyer and seller must each bind a payoutAddress before entering joined",
+      };
+    }
     return {
       ok: true,
       state: {
@@ -2235,6 +3157,7 @@ export function reduceEscrowState(
         roles: nextRoles,
         ...(recomputedAddress && { recomputedAddress }),
         ...(unsignedContractDigestHex && { unsignedContractDigestHex }),
+        lastFrameTsByRoleOp: nextLastFrameTs,
         updatedAt: Math.max(current.updatedAt, frame.ts),
       },
     };
@@ -2247,6 +3170,7 @@ export function reduceEscrowState(
       state: {
         ...current,
         peerClaimedTxid: frame.utxos[0]!.txid,
+        lastFrameTsByRoleOp: nextLastFrameTs,
         updatedAt: Math.max(current.updatedAt, frame.ts),
       },
     };
@@ -2259,6 +3183,7 @@ export function reduceEscrowState(
       state: {
         ...current,
         peerClaimedTxid: frame.settlementTxid,
+        lastFrameTsByRoleOp: nextLastFrameTs,
         updatedAt: Math.max(current.updatedAt, frame.ts),
       },
     };
@@ -2271,6 +3196,13 @@ export function reduceEscrowState(
       current.state !== "disputed"
     ) {
       return { ok: false, code: "invalid_transition", reason: `Cannot propose spend in state ${current.state}` };
+    }
+    if (current.verifiedUtxos.length === 0 || current.confirmations < current.minConfirmations) {
+      return {
+        ok: false,
+        code: "invalid_transition",
+        reason: `Collateral requires at least ${current.minConfirmations} confirmation(s) before proposing a spend (currently ${current.confirmations})`,
+      };
     }
     if ((frame.intent === "dispute_award") !== (authorRole === "arbitrator")) {
       return {
@@ -2294,35 +3226,317 @@ export function reduceEscrowState(
           reason: "Arbitrator may only propose or replace dispute_award during a dispute",
         };
       }
-    } else if (current.activeProposal?.intent === "dispute_award") {
+    } else if (current.state === "settling" && current.activeProposal?.intent === "dispute_award") {
+      // Unilateral client cosign cannot clobber an active ruling in `settling`, whereas once re-disputed (`state === "disputed"`)
+      // a client cooperative proposal may supersede `activeProposal` so buyer + seller are never locked out.
       return {
         ok: false,
         code: "invalid_transition",
-        reason: "Client spend proposal cannot overwrite an active arbitrator dispute_award",
+        reason: "Client spend proposal cannot overwrite an active arbitrator dispute_award in settling",
       };
     }
-    const derived = derivePlsEscrowTaproot({
-      buyerXonly: current.roles.buyer.xonly!,
-      sellerXonly: current.roles.seller.xonly!,
-      arbitratorXonly: current.roles.arbitrator.xonly!,
-      quorum: 1,
-      termsHash: current.termsHash,
-      amountSats: current.amountSats,
-      sellerBondSats: current.sellerBondSats,
-      timelockBlocks: current.timelockBlocks,
-      collateralType: current.collateralType,
-      network: current.network,
-    });
-    const spendCheck = validateEscrowSpendPlan({
-      derived,
-      utxos: current.verifiedUtxos,
-      outputs: frame.outputs,
-      maxFeePercent: frame.maxFeePercent,
-    });
+
+    if (current.activeProposal && frame.ts <= current.activeProposal.ts) {
+      return {
+        ok: false,
+        code: "invalid_transition",
+        reason: `Stale cosign frame timestamp (${frame.ts}) is not newer than activeProposal (${current.activeProposal.ts})`,
+      };
+    }
+    if (current.state === "disputed" && current.dispute && frame.ts <= current.dispute.ts) {
+      return {
+        ok: false,
+        code: "invalid_transition",
+        reason: `Stale cosign frame timestamp (${frame.ts}) is not newer than active dispute (${current.dispute.ts})`,
+      };
+    }
+    const proposalDigest = hashCosignProposalContents(authorRole, frame);
+    const existingProposalDigest = current.seenProposalDigests?.[frame.proposalId];
+    if (existingProposalDigest !== undefined) {
+      return {
+        ok: false,
+        code: "invalid_transition",
+        reason:
+          existingProposalDigest !== proposalDigest
+            ? `proposalId ${frame.proposalId} was already used with different spend contents`
+            : `Duplicate replay of proposalId ${frame.proposalId}`,
+      };
+    }
+
+    let derived: PlsEscrowTaprootTree;
+    try {
+      derived = derivePlsEscrowTaproot(
+        {
+          buyerXonly: current.roles.buyer.xonly!,
+          sellerXonly: current.roles.seller.xonly!,
+          arbitratorXonly: current.roles.arbitrator.xonly!,
+          quorum: 1,
+          termsHash: current.termsHash,
+          amountSats: current.amountSats,
+          sellerBondSats: current.sellerBondSats,
+          timelockBlocks: current.timelockBlocks,
+          collateralType: current.collateralType,
+          network: current.network,
+        },
+        options,
+      );
+    } catch (err) {
+      if (err instanceof PlsEscrowError) return { ok: false, code: err.code, reason: err.message };
+      return { ok: false, code: "invalid_pubkey", reason: "Failed to derive Taproot tree for cosign verification" };
+    }
+
+    const buyerPayout = current.roles.buyer.payoutAddress;
+    const sellerPayout = current.roles.seller.payoutAddress;
+    if (!buyerPayout || !sellerPayout) {
+      return {
+        ok: false,
+        code: "mismatched_outputs",
+        reason: "Buyer and seller payout addresses must be bound before proposing a spend",
+      };
+    }
+    const buyerAddrRes = decodeAllowedEscrowAddress(buyerPayout, current.network, options);
+    if (!buyerAddrRes.ok) return buyerAddrRes;
+    const sellerAddrRes = decodeAllowedEscrowAddress(sellerPayout, current.network, options);
+    if (!sellerAddrRes.ok) return sellerAddrRes;
+
+    const decodedFrameOutputSpks: Uint8Array[] = [];
+    for (const o of frame.outputs) {
+      const oRes = decodeAllowedEscrowAddress(o.address, current.network, options);
+      if (!oRes.ok) return oRes;
+      if (
+        !bytesEqual(oRes.info.scriptPubKey, buyerAddrRes.info.scriptPubKey) &&
+        !bytesEqual(oRes.info.scriptPubKey, sellerAddrRes.info.scriptPubKey)
+      ) {
+        return {
+          ok: false,
+          code: "mismatched_outputs",
+          reason: `Spend output address ${o.address} does not belong to bound buyer or seller payoutAddress`,
+        };
+      }
+      decodedFrameOutputSpks.push(oRes.info.scriptPubKey);
+    }
+
+    const localMaxFeePercent = options?.maxFeePercent ?? ESCROW_LIMITS.defaultMaxFeePercent;
+    if (
+      typeof localMaxFeePercent !== "number" ||
+      !Number.isFinite(localMaxFeePercent) ||
+      localMaxFeePercent <= 0 ||
+      localMaxFeePercent > 100
+    ) {
+      return { ok: false, code: "fee_above_cap", reason: "Invalid local maxFeePercent cap" };
+    }
+    const effectiveMaxFeePercent = Math.min(frame.maxFeePercent, localMaxFeePercent);
+
+    const normalizedVerifiedUtxos: EscrowUtxo[] = current.verifiedUtxos.map((u) => ({
+      ...u,
+      scriptPubKeyHex: u.scriptPubKeyHex ?? derived.scriptPubKeyHex,
+    }));
+
+    const expectedRecipient =
+      frame.intent === "release"
+        ? { address: sellerPayout, minSats: Math.max(0, current.totalCollateralSats - frame.feeSats) }
+        : frame.intent === "refund"
+          ? { address: buyerPayout, minSats: Math.max(0, current.amountSats - frame.feeSats) }
+          : undefined;
+
+    const preSpendCheck = validateEscrowSpendPlan(
+      {
+        derived,
+        utxos: normalizedVerifiedUtxos,
+        outputs: frame.outputs,
+        maxFeePercent: effectiveMaxFeePercent,
+        ...(expectedRecipient && { expectedRecipient }),
+      },
+      options,
+    );
+    if (!preSpendCheck.ok) return preSpendCheck;
+    if (preSpendCheck.feeSats !== frame.feeSats) {
+      return { ok: false, code: "mismatched_outputs", reason: "Frame feeSats does not equal inputs minus outputs" };
+    }
+
+    // Decode every candidate PSBT, verify exact inputs == verifiedUtxos, outputs == frame.outputs, lockTime equality,
+    // contract leaf membership, and the proposer's BIP-342 Tapscript signature.
+    const authorXonly = current.roles[authorRole].xonly;
+    if (!authorXonly) {
+      return { ok: false, code: "incomplete_signatures", reason: `${authorRole} x-only key is not bound` };
+    }
+    const utxoByOutpoint = new Map<string, EscrowUtxo>();
+    for (const u of normalizedVerifiedUtxos) {
+      utxoByOutpoint.set(`${u.txid.toLowerCase()}:${u.vout}`, u);
+    }
+
+    const candidateLeaves: PlsTaprootLeaf[] = [];
+    const candidateOutputsList: EscrowOutput[][] = [];
+    const candidateLockTimes: number[] = [];
+    const seenLeafIndices = new Set<number>();
+
+    for (const meta of frame.psbtsMetadata) {
+      const psbtRes = decodeEscrowPsbt(meta.psbtHex);
+      if (!psbtRes.ok) return psbtRes;
+      const { psbt } = psbtRes;
+
+      if (psbt.tx.inputs.length !== normalizedVerifiedUtxos.length) {
+        return { ok: false, code: "invalid_psbt_or_tx", reason: "PSBT input count does not match verifiedUtxos" };
+      }
+      const seenPsbtInputs = new Set<string>();
+      const prevoutValuesSats: number[] = [];
+      let candidateLeaf: PlsTaprootLeaf | undefined;
+
+      for (let i = 0; i < psbt.tx.inputs.length; i++) {
+        const txIn = psbt.tx.inputs[i]!;
+        const psbtIn = psbt.inputs[i]!;
+        const displayTxid = toHex(txIn.txid.slice().reverse());
+        const outKey = `${displayTxid}:${txIn.vout}`;
+        if (seenPsbtInputs.has(outKey)) {
+          return { ok: false, code: "invalid_psbt_or_tx", reason: `Duplicate input ${outKey} in PSBT` };
+        }
+        seenPsbtInputs.add(outKey);
+        const matchedUtxo = utxoByOutpoint.get(outKey);
+        if (!matchedUtxo) {
+          return { ok: false, code: "foreign_utxo", reason: `PSBT spends unverified outpoint ${outKey}` };
+        }
+        if (!bytesEqual(psbtIn.witnessUtxo.script, derived.scriptPubKey)) {
+          return { ok: false, code: "foreign_utxo", reason: `PSBT input ${i} witness_utxo script does not match escrow contract` };
+        }
+        if (psbtIn.witnessUtxo.value !== BigInt(matchedUtxo.sats)) {
+          return { ok: false, code: "invalid_psbt_or_tx", reason: `PSBT input ${i} witness_utxo amount does not match verified UTXO` };
+        }
+        prevoutValuesSats.push(matchedUtxo.sats);
+
+        if (psbtIn.tapLeafScripts.length !== 1) {
+          return { ok: false, code: "invalid_psbt_or_tx", reason: `PSBT input ${i} must specify exactly one Tapscript leaf` };
+        }
+        const leafEntry = psbtIn.tapLeafScripts[0]!;
+        if (leafEntry.leafVersion !== TAPLEAF_VERSION) {
+          return { ok: false, code: "invalid_psbt_or_tx", reason: `Unsupported Tapscript leaf version ${leafEntry.leafVersion}` };
+        }
+        const matchedTreeLeaf = derived.leaves.find(
+          (l) => bytesEqual(l.script, leafEntry.script) && bytesEqual(l.controlBlock, leafEntry.controlBlock),
+        );
+        if (!matchedTreeLeaf) {
+          return { ok: false, code: "invalid_psbt_or_tx", reason: `PSBT input ${i} leaf script or control block does not belong to this contract` };
+        }
+        if (candidateLeaf && candidateLeaf.index !== matchedTreeLeaf.index) {
+          return { ok: false, code: "invalid_psbt_or_tx", reason: "PSBT inputs spend through inconsistent Tapscript leaves" };
+        }
+        candidateLeaf = matchedTreeLeaf;
+      }
+
+      if (!candidateLeaf) {
+        return { ok: false, code: "invalid_psbt_or_tx", reason: "PSBT has no matched Tapscript leaf" };
+      }
+      if (candidateLeaf.kind === "csv_recovery") {
+        return { ok: false, code: "invalid_psbt_or_tx", reason: "Unilateral csv_recovery leaf is not valid in 2-of-2 escrow.cosign" };
+      }
+      if (seenLeafIndices.has(candidateLeaf.index)) {
+        return { ok: false, code: "invalid_psbt_or_tx", reason: "Duplicate Tapscript leaf candidate in psbtsMetadata" };
+      }
+      seenLeafIndices.add(candidateLeaf.index);
+
+      const metaXonlyKeys = meta.pubkeys.map(normalizeEscrowXonlyPubkey);
+      if (
+        metaXonlyKeys.length !== candidateLeaf.keys.length ||
+        metaXonlyKeys.some((k, idx) => k !== candidateLeaf!.keys[idx])
+      ) {
+        return { ok: false, code: "invalid_psbt_or_tx", reason: "psbtsMetadata pubkeys do not match PSBT Tapscript leaf keys" };
+      }
+      if (!candidateLeaf.keys.includes(authorXonly)) {
+        return { ok: false, code: "invalid_signature", reason: "PSBT candidate leaf does not contain proposer's public key" };
+      }
+
+      if (psbt.tx.outputs.length !== frame.outputs.length) {
+        return { ok: false, code: "mismatched_outputs", reason: "PSBT output count does not match frame.outputs" };
+      }
+      const mappedOutputs: EscrowOutput[] = [];
+      for (let j = 0; j < psbt.tx.outputs.length; j++) {
+        const txOut = psbt.tx.outputs[j]!;
+        if (
+          txOut.value !== BigInt(frame.outputs[j]!.sats) ||
+          !bytesEqual(txOut.script, decodedFrameOutputSpks[j]!)
+        ) {
+          return { ok: false, code: "mismatched_outputs", reason: `PSBT output ${j} does not match frame.outputs[${j}]` };
+        }
+        mappedOutputs.push({ address: frame.outputs[j]!.address, sats: Number(txOut.value) });
+      }
+
+      // Verify every Tapscript signature carried on the PSBT and ensure the proposer signed every input.
+      const sigsBySigner = new Map<string, string[]>();
+      for (let i = 0; i < psbt.inputs.length; i++) {
+        const seenSignersOnInput = new Set<string>();
+        for (const sigEntry of psbt.inputs[i]!.tapScriptSigs) {
+          if (sigEntry.leafHashHex !== candidateLeaf.leafHashHex || !candidateLeaf.keys.includes(sigEntry.pubkeyXonly)) {
+            return { ok: false, code: "invalid_signature", reason: "PSBT carries signature for a key or leaf outside its path" };
+          }
+          if (seenSignersOnInput.has(sigEntry.pubkeyXonly)) {
+            return { ok: false, code: "invalid_signature", reason: "Duplicate signer on PSBT input" };
+          }
+          seenSignersOnInput.add(sigEntry.pubkeyXonly);
+          let arr = sigsBySigner.get(sigEntry.pubkeyXonly);
+          if (!arr) {
+            arr = new Array<string>(psbt.inputs.length);
+            sigsBySigner.set(sigEntry.pubkeyXonly, arr);
+          }
+          arr[i] = sigEntry.signatureHex;
+        }
+      }
+      if (!sigsBySigner.has(authorXonly)) {
+        return { ok: false, code: "invalid_signature", reason: "Proposer signature is missing from PSBT" };
+      }
+      for (const [signerPub, sigsHex] of sigsBySigner) {
+        for (let i = 0; i < psbt.inputs.length; i++) {
+          if (!(i in sigsHex) || typeof sigsHex[i] !== "string") {
+            return { ok: false, code: "incomplete_signatures", reason: `Signer ${signerPub.slice(0, 8)}... did not sign all PSBT inputs` };
+          }
+        }
+        const cosignVerify = verifyEscrowCosign({
+          derived,
+          tx: psbt.tx,
+          prevoutValuesSats,
+          proof: {
+            mode: "partial",
+            signerXonly: signerPub,
+            leafHashHex: candidateLeaf.leafHashHex,
+            signaturesHex: sigsHex,
+          },
+        });
+        if (!cosignVerify.ok) return cosignVerify;
+      }
+
+      candidateLeaves.push(candidateLeaf);
+      candidateOutputsList.push(mappedOutputs);
+      candidateLockTimes.push(psbt.tx.lockTime);
+    }
+
+    if (frame.intent !== "dispute_award" && !candidateLeaves.some((l) => l.kind === "cooperative")) {
+      return {
+        ok: false,
+        code: "invalid_psbt_or_tx",
+        reason: "Cooperative release/refund proposal must include the buyer+seller cooperative Tapscript leaf",
+      };
+    }
+
+    const spendCheck = validateEscrowSpendPlan(
+      {
+        derived,
+        utxos: normalizedVerifiedUtxos,
+        outputs: frame.outputs,
+        candidateLeaves,
+        candidateOutputsList,
+        candidateLockTimes,
+        maxFeePercent: effectiveMaxFeePercent,
+        ...(expectedRecipient && { expectedRecipient }),
+      },
+      options,
+    );
     if (!spendCheck.ok) return spendCheck;
     if (spendCheck.feeSats !== frame.feeSats) {
       return { ok: false, code: "mismatched_outputs", reason: "Frame feeSats does not equal inputs minus outputs" };
     }
+
+    const nextSeenDigests: Record<string, string> = {
+      ...current.seenProposalDigests,
+      [frame.proposalId]: proposalDigest,
+    };
 
     return {
       ok: true,
@@ -2330,6 +3544,9 @@ export function reduceEscrowState(
         ...current,
         state: current.state === "disputed" && frame.intent !== "dispute_award" ? "disputed" : "settling",
         activeProposal: frame,
+        ...(frame.intent === "dispute_award" ? { arbitratorProposal: frame } : { clientProposal: frame }),
+        lastFrameTsByRoleOp: nextLastFrameTs,
+        seenProposalDigests: nextSeenDigests,
         updatedAt: Math.max(current.updatedAt, frame.ts),
       },
     };
@@ -2339,7 +3556,8 @@ export function reduceEscrowState(
     if (
       current.state !== "funded_mempool" &&
       current.state !== "funded_confirmed" &&
-      current.state !== "settling"
+      current.state !== "settling" &&
+      current.state !== "disputed"
     ) {
       return { ok: false, code: "invalid_transition", reason: `Cannot open dispute in state ${current.state}` };
     }
@@ -2349,12 +3567,27 @@ export function reduceEscrowState(
     if (frame.openedBy !== authorRole) {
       return { ok: false, code: "invalid_signature", reason: "openedBy does not match authenticated frame author" };
     }
+    if (current.dispute && frame.ts <= current.dispute.ts) {
+      return {
+        ok: false,
+        code: "invalid_transition",
+        reason: `Stale dispute frame timestamp (${frame.ts}) is not newer than active dispute (${current.dispute.ts})`,
+      };
+    }
+    if (current.state === "settling" && current.activeProposal && frame.ts <= current.activeProposal.ts) {
+      return {
+        ok: false,
+        code: "invalid_transition",
+        reason: `Stale dispute frame timestamp (${frame.ts}) is not newer than activeProposal (${current.activeProposal.ts})`,
+      };
+    }
     return {
       ok: true,
       state: {
         ...current,
         state: "disputed",
         dispute: frame,
+        lastFrameTsByRoleOp: nextLastFrameTs,
         updatedAt: Math.max(current.updatedAt, frame.ts),
       },
     };
@@ -2398,6 +3631,26 @@ export interface PlsMarketListingFrame {
   ghostlyPeer?: string;
   createdAt: number;
   sig: string;
+}
+
+export interface PlsMarketVerifyOptions {
+  /** Authenticated Ghostly z32 peer key of the message sender from the paired/group transport. */
+  senderPeer?: string;
+  /** Reference Unix timestamp in seconds (defaults to `Math.floor(Date.now() / 1000)`). */
+  now?: number;
+  /** Maximum future clock skew in seconds (defaults to `ESCROW_LIMITS.marketClockSkewSec` = `300`). */
+  maxSkewSec?: number;
+  /** When true, rejects any listing carrying `ghostlyPeer` unless `senderPeer` is provided and matches. */
+  requireSenderPeer?: boolean;
+}
+
+export interface PlsMarketSourcedEntry {
+  /** Authenticated Ghostly z32 peer key of the message sender. */
+  senderPeer: string;
+  /** Raw chat/group message text or parsed listing object. */
+  content?: unknown;
+  text?: string;
+  listing?: unknown;
 }
 
 const PLS_MARKET_ID_RE = /^pls-[a-z0-9_-]{4,48}$/;
@@ -2490,8 +3743,17 @@ function validateMarketUnsignedFields(
     }
     ghostlyPeer = raw.ghostlyPeer;
   }
-  if (typeof raw.createdAt !== "number" || !Number.isSafeInteger(raw.createdAt) || raw.createdAt < 0) {
-    return { ok: false, code: "invalid_frame", reason: "createdAt must be a non-negative safe integer (Unix seconds)" };
+  if (
+    typeof raw.createdAt !== "number" ||
+    !Number.isSafeInteger(raw.createdAt) ||
+    raw.createdAt < 0 ||
+    raw.createdAt > ESCROW_LIMITS.maxMarketCreatedAtSec
+  ) {
+    return {
+      ok: false,
+      code: "invalid_frame",
+      reason: `createdAt must be a Unix-seconds safe integer between 0 and ${ESCROW_LIMITS.maxMarketCreatedAtSec}`,
+    };
   }
 
   return {
@@ -2549,6 +3811,9 @@ export function signPlsMarketListing(
   input: Omit<PlsMarketListingUnsigned, "authorXonly"> & { authorXonly?: string },
 ): PlsMarketListingFrame {
   assertSecretKey32(secretKey);
+  if (!input || typeof input !== "object") {
+    throw new PlsEscrowError("invalid_frame", "pls-market listing input must be an object");
+  }
   const derivedAuthorXonly = toHex(schnorr.getPublicKey(secretKey));
   if (input.authorXonly !== undefined) {
     if (typeof input.authorXonly !== "string" || !HEX64_ANY_RE.test(input.authorXonly)) {
@@ -2580,6 +3845,8 @@ export function signPlsMarketListing(
 
 function validateSignedPlsMarketListing(
   candidate: unknown,
+  options?: PlsMarketVerifyOptions,
+  enforceClockBound = true,
 ): { ok: true; listing: PlsMarketListingFrame } | { ok: false; code: EscrowErrorCode; reason: string } {
   if (!isPlainObject(candidate) || hasForbiddenKey(candidate)) {
     return { ok: false, code: "invalid_frame", reason: "pls-market listing must be a plain object" };
@@ -2592,6 +3859,41 @@ function validateSignedPlsMarketListing(
   }
   const checked = validateMarketUnsignedFields(candidate, true);
   if (!checked.ok) return checked;
+
+  if (enforceClockBound) {
+    const nowSec = options?.now !== undefined ? options.now : Math.floor(Date.now() / 1000);
+    const skewSec = options?.maxSkewSec !== undefined ? options.maxSkewSec : ESCROW_LIMITS.marketClockSkewSec;
+    if (typeof nowSec !== "number" || !Number.isFinite(nowSec) || nowSec < 0 || typeof skewSec !== "number" || !Number.isFinite(skewSec) || skewSec < 0) {
+      return { ok: false, code: "invalid_frame", reason: "Invalid pls-market clock verification bounds" };
+    }
+    if (checked.unsigned.createdAt > nowSec + skewSec) {
+      return {
+        ok: false,
+        code: "invalid_frame",
+        reason: `pls-market createdAt (${checked.unsigned.createdAt}) exceeds upper bound (${Math.floor(nowSec + skewSec)})`,
+      };
+    }
+  }
+
+  if (options?.senderPeer !== undefined) {
+    if (!isZ32Key(options.senderPeer)) {
+      return { ok: false, code: "invalid_frame", reason: "Invalid authenticated senderPeer z32 key" };
+    }
+    if (checked.unsigned.ghostlyPeer !== undefined && checked.unsigned.ghostlyPeer !== options.senderPeer) {
+      return {
+        ok: false,
+        code: "invalid_signature",
+        reason: "pls-market ghostlyPeer does not match authenticated transport senderPeer",
+      };
+    }
+  } else if (options?.requireSenderPeer && checked.unsigned.ghostlyPeer !== undefined) {
+    return {
+      ok: false,
+      code: "invalid_signature",
+      reason: "pls-market ghostlyPeer requires an authenticated senderPeer",
+    };
+  }
+
   const digest = computePlsMarketListingDigest(checked.unsigned);
   const sigLower = candidate.sig.toLowerCase();
   if (!schnorr.verify(fromHex(sigLower), digest, fromHex(checked.unsigned.authorXonly))) {
@@ -2606,64 +3908,98 @@ function validateSignedPlsMarketListing(
   };
 }
 
-/** Verifies schema bounds, optional `ghostlyPeer` z32 key, `authorXonly`, and BIP-340 signature on a `pls-market/1` listing. */
-export function verifyPlsMarketListing(candidate: unknown): candidate is PlsMarketListingFrame {
-  return validateSignedPlsMarketListing(candidate).ok;
+/** Verifies schema bounds, clock skew, optional `senderPeer` == `ghostlyPeer` binding, `authorXonly`, and BIP-340 signature. */
+export function verifyPlsMarketListing(
+  candidate: unknown,
+  options?: PlsMarketVerifyOptions,
+): candidate is PlsMarketListingFrame {
+  return validateSignedPlsMarketListing(candidate, options, true).ok;
 }
 
 /** Formats a verified `pls-market/1` listing as a fenced ```` ```pls-market ```` markdown block for chat/group messages. */
 export function formatPlsMarketBlock(listing: PlsMarketListingFrame): string {
-  const verified = validateSignedPlsMarketListing(listing);
+  const verified = validateSignedPlsMarketListing(listing, undefined, false);
   if (!verified.ok) {
     throw new PlsEscrowError(verified.code, verified.reason);
   }
   return `\`\`\`pls-market\n${JSON.stringify(verified.listing)}\n\`\`\``;
 }
 
+function parseCommonMarkFenceLine(line: string): {
+  fenceChar: "`" | "~";
+  fenceLen: number;
+  rest: string;
+} | null {
+  let i = 0;
+  while (i < line.length && line.charCodeAt(i) === 0x20 && i < 4) i++;
+  // 4+ leading spaces denote an indented code block line, not a top-level fence.
+  if (i >= 4 || i >= line.length) return null;
+  const ch = line[i];
+  if (ch !== "`" && ch !== "~") return null;
+  let fenceLen = 0;
+  while (i + fenceLen < line.length && line[i + fenceLen] === ch) {
+    fenceLen++;
+  }
+  if (fenceLen < 3) return null;
+  return { fenceChar: ch, fenceLen, rest: line.slice(i + fenceLen) };
+}
+
 function extractPlsMarketFenceBodies(text: string): string[] | null {
   const blocks: string[] = [];
   const lines = text.split("\n");
-  let inBlock = false;
+  let activeFence:
+    | { kind: "pls-market"; fenceChar: "`"; fenceLen: 3 }
+    | { kind: "other"; fenceChar: "`" | "~"; fenceLen: number }
+    | null = null;
   let bodyLines: string[] = [];
 
   for (const rawLine of lines) {
     const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
-    if (!inBlock) {
-      if (line.trim() === "```pls-market") {
-        inBlock = true;
+    if (!activeFence) {
+      const f = parseCommonMarkFenceLine(line);
+      if (!f) continue;
+      // Per CommonMark, a backtick fence opening info string cannot contain backticks (inline code span).
+      if (f.fenceChar === "`" && f.rest.includes("`")) continue;
+      const info = f.rest.trim();
+      if (f.fenceChar === "`" && f.fenceLen === 3 && info === "pls-market") {
+        activeFence = { kind: "pls-market", fenceChar: "`", fenceLen: 3 };
         bodyLines = [];
+      } else {
+        activeFence = { kind: "other", fenceChar: f.fenceChar, fenceLen: f.fenceLen };
       }
       continue;
     }
-    const trimmedEnd = line.trimEnd();
-    if (trimmedEnd.trimStart() === "```") {
-      blocks.push(bodyLines.join("\n"));
-      inBlock = false;
-      bodyLines = [];
-    } else if (trimmedEnd.endsWith("```")) {
-      bodyLines.push(trimmedEnd.slice(0, -3));
-      blocks.push(bodyLines.join("\n"));
-      inBlock = false;
-      bodyLines = [];
-    } else {
+
+    const f = parseCommonMarkFenceLine(line);
+    if (f && f.fenceChar === activeFence.fenceChar && f.fenceLen >= activeFence.fenceLen && f.rest.trim().length === 0) {
+      if (activeFence.kind === "pls-market") {
+        blocks.push(bodyLines.join("\n"));
+        bodyLines = [];
+      }
+      activeFence = null;
+      continue;
+    }
+
+    if (activeFence.kind === "pls-market") {
       bodyLines.push(line);
     }
   }
 
-  if (inBlock) return null;
+  if (activeFence?.kind === "pls-market") return null;
   return blocks;
 }
 
-/** Extracts, parses, and cryptographically verifies a ```` ```pls-market ```` fenced listing block from chat or group text. */
+/** Extracts, parses, and cryptographically verifies a top-level ```` ```pls-market ```` fenced listing block from chat or group text. */
 export function parsePlsMarketBlock(
   text: string,
+  options?: PlsMarketVerifyOptions,
 ): { ok: true; listing: PlsMarketListingFrame } | { ok: false; code: EscrowErrorCode; reason: string } {
   if (typeof text !== "string" || utf8Encode(text).length > ESCROW_LIMITS.maxFrameBytes) {
     return { ok: false, code: "invalid_frame", reason: "pls-market message is empty or exceeds 32 KiB limit" };
   }
   const bodies = extractPlsMarketFenceBodies(text);
   if (!bodies || bodies.length === 0) {
-    return { ok: false, code: "invalid_frame", reason: "No ```pls-market fenced block found" };
+    return { ok: false, code: "invalid_frame", reason: "No top-level ```pls-market fenced block found" };
   }
   if (bodies.length > 1) {
     return { ok: false, code: "invalid_frame", reason: "Multiple ```pls-market blocks in one message are rejected" };
@@ -2674,19 +4010,57 @@ export function parsePlsMarketBlock(
   } catch {
     return { ok: false, code: "invalid_frame", reason: "Invalid JSON inside ```pls-market block" };
   }
-  return validateSignedPlsMarketListing(parsed);
+  return validateSignedPlsMarketListing(parsed, options, true);
+}
+
+function isPlsMarketSourcedEntry(entry: unknown): entry is PlsMarketSourcedEntry {
+  return (
+    isPlainObject(entry) &&
+    typeof entry.senderPeer === "string" &&
+    entry.kind !== PLS_MARKET_KIND &&
+    ("content" in entry || "text" in entry || "listing" in entry)
+  );
 }
 
 /**
- * Deduplicates signed `pls-market/1` listings (objects or ```` ```pls-market ```` message texts) by `${authorXonly}:${id}`,
+ * Deduplicates signed `pls-market/1` listings (objects, ```` ```pls-market ```` message texts, or `{ senderPeer, content }` envelopes)
+ * by `${authorXonly}:${id}`, enforcing `createdAt <= now + maxSkewSec` and `ghostlyPeer === senderPeer` when sender provenance is provided,
  * keeping the newest `createdAt` (with `"closed"` beating `"active"` at equal timestamps so same-second closes win),
  * ignoring invalid/unsigned entries, and returning active listings newest-first.
  */
-export function reducePlsMarketListings(listings: Iterable<unknown>): PlsMarketListingFrame[] {
+export function reducePlsMarketListings(
+  listings: Iterable<unknown>,
+  options?: PlsMarketVerifyOptions,
+): PlsMarketListingFrame[] {
+  if (listings == null || typeof (listings as Iterable<unknown>)[Symbol.iterator] !== "function") {
+    return [];
+  }
+  const items = [...listings];
+  const hasSourcedEntries = items.some(isPlsMarketSourcedEntry);
   const byKey = new Map<string, PlsMarketListingFrame>();
-  for (const entry of listings) {
+
+  for (const entry of items) {
+    let payload: unknown = entry;
+    let entryOptions: PlsMarketVerifyOptions | undefined = options;
+
+    if (isPlsMarketSourcedEntry(entry)) {
+      payload = entry.content !== undefined ? entry.content : entry.text !== undefined ? entry.text : entry.listing;
+      entryOptions = {
+        ...options,
+        senderPeer: entry.senderPeer,
+        requireSenderPeer: true,
+      };
+    } else if (hasSourcedEntries && options?.senderPeer === undefined) {
+      entryOptions = {
+        ...options,
+        requireSenderPeer: true,
+      };
+    }
+
     const res =
-      typeof entry === "string" ? parsePlsMarketBlock(entry) : validateSignedPlsMarketListing(entry);
+      typeof payload === "string"
+        ? parsePlsMarketBlock(payload, entryOptions)
+        : validateSignedPlsMarketListing(payload, entryOptions, true);
     if (!res.ok) continue;
     const cand = res.listing;
     const key = `${cand.authorXonly}:${cand.id}`;
