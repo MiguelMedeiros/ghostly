@@ -111,8 +111,8 @@ describe("the argument parser", () => {
       expect(parseArgs(argv, command.options ?? {}, takesId).positionals, name).toEqual(argv);
       slots.forEach((slot, i) => { if (takesId(i)) named.add(slot.replace(/\?$/, "")); });
     }
-    // Every kind of generated id a command takes: drafts, proofs, payments, messages, files, groups, calls, …
-    expect([...named].sort()).toEqual(["call...", "card", "chat", "draft", "file", "group", "id", "member", "message", "message...", "payment", "service"]);
+    // Every kind of generated id a command takes: drafts, proofs, payments, messages, files, groups, calls, devices, …
+    expect([...named].sort()).toEqual(["call...", "card", "chat", "device", "draft", "file", "group", "id", "member", "message", "message...", "payment", "service"]);
     // forward: several messages, and --to once per chat or group, a dash-leading id either way.
     expect(parseArgs(["alice", HYPHEN_KEY, DOUBLE_DASH_ID, "--to", "bob", `--to=${HYPHEN_KEY}`, "--to", DOUBLE_DASH_ID, "--wait", "sent"], COMMANDS.forward!.options!, idSlot(COMMANDS.forward!)))
       .toEqual({ positionals: ["alice", HYPHEN_KEY, DOUBLE_DASH_ID], options: { to: ["bob", HYPHEN_KEY, DOUBLE_DASH_ID], wait: "sent" } });
