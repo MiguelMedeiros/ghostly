@@ -171,13 +171,14 @@ Every limit in `DEFAULT_LIMITS` can be overridden with `GHOSTLY_RELAY_<SCREAMING
 | `GHOSTLY_RELAY_MAX_BATCH_BODY_BYTES` | `131072` (128 KiB) | Max HTTP body bytes for batch requests. |
 | `GHOSTLY_RELAY_REQUESTS_PER_MINUTE` | `120` | Max HTTP requests per minute per IP (IPv6 counted by `/64`). |
 | `GHOSTLY_RELAY_CONNECTS_PER_MINUTE_PER_IP` | `30` | Max WS/SSE subscribe opens per minute per IP. |
-| `GHOSTLY_RELAY_MAX_CONNECTIONS` | `1024` | Max concurrent push connections (WS + SSE) globally. |
+| `GHOSTLY_RELAY_MAX_CONNECTIONS` | `1024` | Max concurrent push connections (WS + SSE) globally; when full, an address with fewer connections than the heaviest holder evicts that holder's oldest connection to get a fair share. |
 | `GHOSTLY_RELAY_MAX_CONNECTIONS_PER_IP` | `16` | Max concurrent push connections per IP. |
 | `GHOSTLY_RELAY_MAX_KEYS_PER_CONNECTION` | `256` | Max subscribed keys per connection. |
 | `GHOSTLY_RELAY_MAX_KEYS_PER_IP` | `512` | Max subscribed keys across all connections from one IP. |
 | `GHOSTLY_RELAY_BYTES_PER_SECOND_PER_IP` | `131072` (128 KiB/s) | Sustained per-IP byte budget for inbound traffic and (separately) outbound GET/batch/snapshot traffic (persists across reconnects). |
 | `GHOSTLY_RELAY_BURST_BYTES_PER_IP` | `262144` (256 KiB) | Burst per-IP byte budget for inbound and outbound traffic (never reset on reconnect). |
 | `GHOSTLY_RELAY_NEW_KEYS_PER_MINUTE_PER_IP` | `128` | Max unseen (new) keys one IP may introduce per minute via `PUT` or `PUT /batch`. |
+| `GHOSTLY_RELAY_KEY_CHECKS_PER_MINUTE_PER_IP` | `1024` | Max uncached Ed25519 curve checks one IP may trigger per minute across HTTP, WS, and SSE (syntax and key-count caps run before curve math). |
 | `GHOSTLY_RELAY_MAX_CACHE_ENTRIES` | `10000` | Max cached packets held in Segmented LRU memory (20% one-shot probation, 80% established protected). |
 | `GHOSTLY_RELAY_MAX_HIGH_WATER_ENTRIES` | `160000` | Max per-key monotonic high-water marks held in Segmented LRU memory (scales to `16x` `maxCacheEntries` when only cache size is overridden). |
 | `GHOSTLY_RELAY_CACHE_TTL_MS` | `300000` (5 min) | Cache TTL before refreshing from upstream (unused in standalone mode, where records stay until SLRU eviction). |
@@ -187,6 +188,7 @@ Every limit in `DEFAULT_LIMITS` can be overridden with `GHOSTLY_RELAY_<SCREAMING
 | `GHOSTLY_RELAY_TRACKED_IPS` | `10000` | Max IPs kept in rate and byte-budget tables. |
 | `GHOSTLY_RELAY_REQUEST_MS` | `15000` | HTTP header/body read timeout. |
 | `GHOSTLY_RELAY_PING_MS` | `30000` | WS ping and SSE keepalive interval (also how long an unread cached snapshot may wait before the subscriber is dropped). |
+| `GHOSTLY_RELAY_UNSUBSCRIBED_IDLE_MS` | `15000` | Grace window before closing a WebSocket connection that holds zero subscribed keys, including after a refused `subscribe` behind a shared NAT (`0` disables). |
 | `GHOSTLY_RELAY_WS_MAX_PAYLOAD_BYTES` | `32768` (32 KiB) | Max incoming WebSocket frame size. |
 | `GHOSTLY_RELAY_WS_QUEUED_BYTES` | `262144` (256 KiB) | Max buffered outbound bytes per subscriber before dropping slow consumers (live updates; cached snapshots are written with backpressure). |
 | `GHOSTLY_RELAY_UPSTREAM_TIMEOUT_MS` | `5000` | Timeout per upstream HTTP call. |
@@ -194,7 +196,7 @@ Every limit in `DEFAULT_LIMITS` can be overridden with `GHOSTLY_RELAY_<SCREAMING
 | `GHOSTLY_RELAY_UPSTREAM_QUEUE_MAX` | `64` | Max queued upstream requests waiting for a slot (`503` + `Retry-After` past this). |
 | `GHOSTLY_RELAY_UPSTREAM_FETCHES_PER_MINUTE_PER_IP` | `120` | Max interactive cache-miss / `NetworkOnly` upstream lookups or writes per minute per IP. |
 | `GHOSTLY_RELAY_UPSTREAM_REFRESH_PER_MINUTE_PER_IP` | `512` | Max background upstream refreshes per minute charged to one subscriber IP (separate from interactive HTTP budget). |
-| `GHOSTLY_RELAY_UPSTREAM_BREAKER_THRESHOLD` | `5` | Consecutive upstream failures to open circuit breaker. |
+| `GHOSTLY_RELAY_UPSTREAM_BREAKER_THRESHOLD` | `5` | Consecutive upstream health failures (`5xx`, `408`, `429`, timeouts, network errors; never client `4xx` refusals) to open circuit breaker. |
 | `GHOSTLY_RELAY_UPSTREAM_BREAKER_COOLDOWN_MS` | `30000` | Circuit breaker cooldown before half-open probe. |
 | `GHOSTLY_RELAY_UPSTREAM_REFRESH_MS` | `30000` | Background upstream refresh interval for subscribed keys (`0` disables). |
 | `GHOSTLY_RELAY_UPSTREAM_REFRESH_MAX_KEYS_PER_CYCLE` | `1024` | Max due subscribed keys refreshed per `upstreamRefreshMs` cycle (fair per-IP round-robin, bounded by `upstreamConcurrency` and per-IP refresh budgets). |
