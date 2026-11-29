@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { MAX_AVATAR_LENGTH, MAX_AVATAR_SIDE, MAX_GROUP_CALL_SFU, NO_PICTURE_METADATA, groupCallSfu, sanitizeAvatar, stripPictureMetadata } from "@ghostly/core";
 import type { GroupView } from "@ghostly/browser/shared/types";
-import { bool, contactKeyOf, groupById, groupNameOf, groupOf, node, nobodyJoined, notInYet, ownChatOf, settingsOf, str, type ApiContext, type Method, type Params } from "./apiKit";
+import { bool, contactKeyOf, groupById, groupCalled, groupNameOf, groupOf, node, nobodyJoined, notInYet, ownChatOf, settingsOf, str, type ApiContext, type Method, type Params } from "./apiKit";
 import { CliError, localFileError, shownRelay, shownValue } from "./errors";
 import { shellWord } from "./shellWord";
 import { guardText } from "./secretGuard";
@@ -157,6 +157,21 @@ export const withUrl = (group: string, link: string | null) => ({ group, link, .
 
 const view = (ctx: ApiContext, id: string, params: Params) => groupJson(groupOf(ctx, { group: id }), bool(params, "showSecret"));
 
+/** A community's hand-over with no edge to a member to carry it (the engine's `makeAdmin`, as its leave). */
+const NOBODY_FOR_ADMIN = "Nobody in the group is connected right now to take the hand-over. Try again in a moment.";
+
+/**
+ * A community's hand-over nobody was connected to take, said with the CLI's next step as `group leave` says its own
+ * (`nobodyForLeave`): a one-shot has no edge yet when it runs. The code stays the engine's. Undefined for other errors.
+ */
+function nobodyForAdmin(ctx: ApiContext, group: GroupView, params: Params, key: string, error: unknown): CliError | undefined {
+  if (!(error instanceof Error) || error.message !== NOBODY_FOR_ADMIN) return undefined;
+  const shown = shellWord(str(params, "group", true), group.id), show = `ghostly group show ${shown} says who is`;
+  return new CliError("engine", ctx.mode === "one-shot"
+    ? `Nobody in ${groupCalled(group)} is connected to take the hand-over, and a command without a daemon has no connection yet: keep this profile online (ghostly daemon --detach), then ghostly group admin ${shown} ${key} once a member is (${show})`
+    : `Nobody in ${groupCalled(group)} is connected to take the hand-over: try again when a member is online (${show})`);
+}
+
 export const GROUP_ADMIN_METHODS: Record<string, Method> = {
   async "group.invite"(ctx, params) {
     const group = joined(ctx, params);
@@ -184,7 +199,9 @@ export const GROUP_ADMIN_METHODS: Record<string, Method> = {
   },
   async "group.admin"(ctx, params) {
     const group = joined(ctx, params);
-    await node(ctx).makeGroupAdmin({ groupId: group.id, key: member(ctx, group, params, true).key });
+    const to = member(ctx, group, params, true);
+    // Awaited in a try, not `.catch`: a fake engine (and a raw `engine` call's stub) may answer without a promise.
+    try { await node(ctx).makeGroupAdmin({ groupId: group.id, key: to.key }); } catch (error) { throw nobodyForAdmin(ctx, group, params, to.key, error) ?? error; }
     return view(ctx, group.id, params);
   },
   async "group.hub"(ctx, params) {

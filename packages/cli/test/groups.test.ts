@@ -8,6 +8,7 @@ import { callApi, type ApiContext } from "../src/api";
 import { parseArgs } from "../src/args";
 import { COMMANDS, TEXT_COMMANDS, idSlot, positionals } from "../src/commands";
 import { EventHub, type GhostlyEvent } from "../src/events";
+import { CliError, EXIT } from "../src/errors";
 import { openPersistentIndexedDb } from "../src/runtime/storage";
 import { pageOf } from "./support/messagePage";
 import { groupViewOf } from "./support/chatView";
@@ -708,12 +709,16 @@ describe("a group not joined yet, said the same by every command", () => {
     // Found in a bug hunt: a one-shot's `group leave` has no edge yet, so a community's leave was always refused with the
     // engine's "Try again in a moment", code `engine`, which no retry could pass.
     const NOBODY = "Nobody in the group is connected right now to take your leave. Try again in a moment.";
+    // The engine's hand-over refused the same way: before, `group admin` exited 0 with the role gone from this device
+    // and its commit reaching nobody until this profile next had an edge.
+    const NOBODY_FOR_ADMIN = "Nobody in the group is connected right now to take the hand-over. Try again in a moment.";
     const community = (isAdmin: boolean, connected: number) => ({ ...group, profile: "community", status: "active", isAdmin, community: { hub: false, hubs: 0, connected },
       members: group.members.map((m) => ({ ...m, role: m.me === isAdmin ? "admin" : "member", online: m.me || connected > 0 })) }) as unknown as GroupView;
     function held(view: GroupView, mode: "one-shot" | "daemon", refuse: boolean) {
       const { ctx, node } = fake();
       node.getState = () => ({ links: [], groups: [view], settings: {}, transport: {} }) as unknown as EngineState;
-      const engine = { leaveGroup: vi.fn(async () => { if (refuse) throw new Error(NOBODY); return {}; }), forgetGroup: vi.fn(async () => { if (refuse) throw new Error(NOBODY); }) };
+      const engine = { leaveGroup: vi.fn(async () => { if (refuse) throw new Error(NOBODY); return {}; }), forgetGroup: vi.fn(async () => { if (refuse) throw new Error(NOBODY); }),
+        makeGroupAdmin: vi.fn(async () => { if (refuse) throw new Error(NOBODY_FOR_ADMIN); }) };
       Object.assign(node, engine);
       return { ctx: { ...ctx, mode } as ApiContext, ...engine };
     }
@@ -728,6 +733,26 @@ describe("a group not joined yet, said the same by every command", () => {
       // The admin's forget is the same leave first, refused the same way.
       await expect(callApi(held(community(true, 0), "daemon", true).ctx, "group.forget", { group: "Crew", yes: true })).rejects.toMatchObject({ code: "engine",
         message: "Nobody in Crew is connected to take your leave: try again when a member is online (ghostly group show Crew says who is)" });
+    });
+
+    it("a hand-over says it waits for a member online, with the step a one-shot needs, as a leave does", async () => {
+      await expect(callApi(held(community(true, 0), "one-shot", true).ctx, "group.admin", { group: "Crew", member: "anakey" })).rejects.toMatchObject({ code: "engine",
+        message: "Nobody in Crew is connected to take the hand-over, and a command without a daemon has no connection yet: keep this profile online (ghostly daemon --detach), then ghostly group admin Crew anakey once a member is (ghostly group show Crew says who is)" });
+      await expect(callApi(held(community(true, 0), "daemon", true).ctx, "group.admin", { group: "Crew", member: "anakey" })).rejects.toMatchObject({ code: "engine",
+        message: "Nobody in Crew is connected to take the hand-over: try again when a member is online (ghostly group show Crew says who is)" });
+      // What a script reads: `{"error": {code, message}}` and exit 1, as the leave's refusal (it was exit 0 and the group).
+      const refused = await callApi(held(community(true, 0), "daemon", true).ctx, "group.admin", { group: "Crew", member: "anakey" }).catch((e: CliError) => e);
+      expect(refused).toBeInstanceOf(CliError);
+      expect((refused as CliError).toJSON()).toEqual({ code: "engine", message: "Nobody in Crew is connected to take the hand-over: try again when a member is online (ghostly group show Crew says who is)" });
+      expect(EXIT[(refused as CliError).code]).toBe(1);
+      // With a member connected the engine hands it on, and the answer is the group as before.
+      const ok = held(community(true, 1), "daemon", false);
+      await expect(callApi(ok.ctx, "group.admin", { group: "Crew", member: "anakey" })).resolves.toMatchObject({ id: "g1" });
+      expect(ok.makeGroupAdmin).toHaveBeenCalledWith({ groupId: "g1", key: "anakey" });
+      // Any other refusal keeps the engine's words.
+      const other = held(community(true, 1), "daemon", false);
+      other.makeGroupAdmin.mockRejectedValueOnce(new Error("Only the admin can do that"));
+      await expect(callApi(other.ctx, "group.admin", { group: "Crew", member: "anakey" })).rejects.toThrow(/^Only the admin can do that$/);
     });
   });
 

@@ -21,7 +21,9 @@ describe("a joiner whose admission lost a fork and was let in again", { timeout:
     // The admin is cut off and hands the role to Carol; on the other side Bob lets a joiner in.
     world.part = (p: Peer) => p === admin ? 0 : 1;
     await world.run(60_000);
-    await admin.groups.makeAdmin(id, carolKey);
+    // The engine refuses a hand-over with no edge to carry it; one said the instant before the cut (its edge still
+    // ready when checked) forks the same way, so the session's own call stands in for it.
+    await admin.groups.communities.session(id)!.transferAdmin(carolKey);
     const joiner = world.add("joiner");
     await joiner.groups.joinByLink(link);
     await world.until(() => world.view(carol, id)?.members.length === 4 && world.view(bob, id)?.members.length === 4, 5 * 60_000);

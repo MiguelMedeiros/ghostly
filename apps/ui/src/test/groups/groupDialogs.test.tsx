@@ -89,6 +89,18 @@ describe("GroupMembersDialog", () => {
     expect(engine.callsTo("removeGroupMember")).toEqual([{ groupId: "group-1", key: BOB }]);
   });
 
+  // A community's hand-over with nobody connected: it said "Alice is now the admin" though the role reached nobody.
+  it("says why a community's hand-over was refused when nobody is connected, and announces no new admin", async () => {
+    const { user, engine } = members_(groupView({ status: "active", isAdmin: true, profile: "community", members }));
+    engine.on("makeGroupAdmin", () => { throw new Error("Nobody in the group is connected right now to take the hand-over. Try again in a moment."); });
+    await user.click(within(row(ALICE)).getByTestId("group-make-admin"));
+    await user.click(screen.getByTestId("group-make-admin-confirm"));
+    const dialog = screen.getByTestId("group-members-dialog");
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Nobody is online to take the hand-over" + "Try again in a moment.");
+    expect(screen.getByTestId("group-members-live")).toBeEmptyDOMElement();
+    expect(within(row(ALICE)).getByTestId("group-make-admin")).toBeEnabled();
+  });
+
   it("asks before removing a member, naming them; Cancel and Escape remove nobody and keep the list open", async () => {
     const { user, engine, onClose } = members_(groupView({ status: "active", isAdmin: true, members }));
     engine.on("removeGroupMember", () => undefined);
