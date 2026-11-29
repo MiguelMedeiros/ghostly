@@ -1338,7 +1338,7 @@ export class Groups {
     if (!stale.length) return;
     for (const [linkId] of stale) this.answered(group, linkId);
     await this.store.putGroup(group);
-    this.host.emit();
+    this.host.emit(undefined, group.id);
   }
 
   async accept(groupId: string): Promise<void> {
@@ -1378,7 +1378,7 @@ export class Groups {
     if (kept.length >= MAX_OTHER_GROUPS) { if ("linkId" in other) this.sayDecline(group.id, other.linkId); return; }
     group.others = [...kept, other];
     await this.store.putGroup(group);
-    this.host.emit();
+    this.host.emit(undefined, group.id);
   }
 
   /** The others under a group's id go, each contact who invited told no (best effort: its invitation ages out otherwise). */
@@ -1393,7 +1393,7 @@ export class Groups {
     if (!group?.others) return;
     this.declineOthers(group);
     await this.store.putGroup(group);
-    this.host.emit();
+    this.host.emit(undefined, groupId);
   }
 
   /**
@@ -1414,7 +1414,7 @@ export class Groups {
       ...(declined ? { declined } : {}) };
     this.stored.set(groupId, invitation);
     await this.store.putGroup(invitation);
-    this.host.emit();
+    this.host.emit(undefined, groupId);
   }
 
   /** An invitation goes from the list: declined here (`owed`: the answer, when it could not be sent), or taken back by who sent it. */
@@ -1431,7 +1431,7 @@ export class Groups {
     this.stored.set(group.id, previous);
     if (previous.state) this.attach(previous.state);
     await this.store.putGroup(previous);
-    this.host.emit();
+    this.host.emit(undefined, group.id);
   }
 
   /**
@@ -1450,7 +1450,7 @@ export class Groups {
     const kept = [...this.stored.values()].filter(x => x.invitation?.takenBack && !x.state && x.invitation.linkId === invitation.linkId)
       .reverse().sort((a, b) => b.invitation!.takenBack! - a.invitation!.takenBack!);
     for (const old of kept.slice(MAX_INVITATIONS_PER_CHAT)) await this.forget(old.id, false);
-    this.host.emit();
+    this.host.emit(undefined, group.id);
   }
 
   /** Invitee side: says no to an invitation. With the inviter's chat down (its app is closed, say), returns the answer owed, said when that chat is next up. */
@@ -1944,7 +1944,7 @@ export class Groups {
     // The new admin never invited them, and I can let nobody in any more.
     this.takeBack(groupId, group);
     await this.store.putGroup(group);
-    this.host.emit();
+    this.host.emit(undefined, groupId);
   }
   /**
    * The admin pins a member of a private group as a hub, excludes one from being a hub, or leaves it to the member's
@@ -2156,7 +2156,7 @@ export class Groups {
     const group: StoredGroup = { id: link.g, createdAt: Date.now(), invitation: { name: "", admin: "", linkId, e: 0, n: 0, seedB64, pieces: [], entry: link.host }, ...(owedBye ? { owedBye } : {}), ...(declined ? { declined } : {}) };
     this.stored.set(link.g, group);
     await this.store.putGroup(group);
-    this.host.emit();
+    this.host.emit(undefined, link.g);
     traceJoin(link.g, "join.start");
     void this.knock(group).catch(() => {});
     return link.g;
@@ -2295,7 +2295,7 @@ export class Groups {
     // answers nothing when it cannot let me in): the row offers the answer again, in place of "Joining…" for good.
     if (said.n >= ACCEPT_AGAINS && !said.down && !said.unanswered && !invitation.entry && now - said.at >= ACCEPT_AGAIN_MS) {
       this.acceptSaid.set(group.id, { ...said, unanswered: true });
-      this.host.emit();
+      this.host.emit(undefined, group.id);
     }
     if (said.n >= ACCEPT_AGAINS || (!said.down && now - said.at < ACCEPT_AGAIN_MS)) return;
     // The pieces of a welcome that came only in part: the one this accept brings comes whole.
@@ -2417,7 +2417,7 @@ export class Groups {
     countWaitingJoin(this.host, group.id, now, false);
     traceJoin(group.id, "join.unanswered");
     await this.host.closeEdge(group.invitation!.linkId).catch(() => {});
-    this.host.emit();
+    this.host.emit(undefined, group.id);
   }
 
   /** A link join given up (`giveUpJoin`) knocks again, as when the link was opened: Try again. */
@@ -2426,7 +2426,7 @@ export class Groups {
     this.knockingSince.set(group.id, now);
     this.lastKnock.delete(group.id); this.knocked.delete(group.id); this.othersKnocked.delete(group.id); this.knockRewrites.delete(group.id);
     await this.reopenEntry(group);
-    this.host.emit();
+    this.host.emit(undefined, group.id);
     void this.knock(group, now).catch(() => {});
   }
 
@@ -2449,11 +2449,11 @@ export class Groups {
     // Others knocked lately (a waiting joiner writes its knock again once it is `KNOCK_REFRESH_MS` old): the admin's app
     // may be letting them in, its relay minute spent, and the joining page says so rather than that the app is closed.
     const crowd = existing.some(k => k.key !== key && now - k.ts < KNOCK_REFRESH_MS + this.timings.knockMs);
-    if (crowd !== this.othersKnocked.has(group.id)) { if (crowd) this.othersKnocked.add(group.id); else this.othersKnocked.delete(group.id); this.host.emit(); }
+    if (crowd !== this.othersKnocked.has(group.id)) { if (crowd) this.othersKnocked.add(group.id); else this.othersKnocked.delete(group.id); this.host.emit(undefined, group.id); }
     // Still there and fresh: the admin's app reads it as it is. One another joiner's write replaced goes again.
     if (mine && now - mine.ts >= 0 && now - mine.ts < KNOCK_REFRESH_MS) {
       this.knockRewrites.delete(group.id);
-      if (!this.knocked.has(group.id)) { this.knocked.add(group.id); this.host.emit(); }
+      if (!this.knocked.has(group.id)) { this.knocked.add(group.id); this.host.emit(undefined, group.id); }
       return;
     }
     await this.host.publish(identity, knockRecords(link, mergeKnocks(existing, { key, ts: now }, now)));
@@ -2463,7 +2463,7 @@ export class Groups {
     this.knockRewrites.set(group.id, rewrites);
     if (rewrites <= KNOCK_VERIFIES && now - group.createdAt <= this.timings.patienceMs) this.knockCheckAt.set(group.id, now + KNOCK_VERIFY_MS + gossipStart(key) % KNOCK_VERIFY_SPREAD_MS);
     traceJoin(group.id, "knock.published", { ms: Date.now() - started });
-    if (!this.knocked.has(group.id)) { this.knocked.add(group.id); this.host.emit(); }
+    if (!this.knocked.has(group.id)) { this.knocked.add(group.id); this.host.emit(undefined, group.id); }
   }
 
   /**
@@ -2564,7 +2564,7 @@ export class Groups {
     const before = this.unansweredEntries.get(groupId) ?? [];
     const times = [...before.filter(at => now - at <= JAMMED_WINDOW_MS), ...Array<number>(count).fill(now)];
     if (times.length) this.unansweredEntries.set(groupId, times); else this.unansweredEntries.delete(groupId);
-    if ((before.length >= JAMMED_ENTRIES) !== (times.length >= JAMMED_ENTRIES)) this.host.emit();
+    if ((before.length >= JAMMED_ENTRIES) !== (times.length >= JAMMED_ENTRIES)) this.host.emit(undefined, groupId);
   }
 
   /** The admin's entry session this link is, and whom it is pinned to. */
@@ -2613,7 +2613,7 @@ export class Groups {
           this.toldFull.delete(g);
           traceJoin(g, "invite.received");
           this.host.sendOnLink(linkId, { t: "group-accept", g, key: identityFromSeedB64(existing.invitation.seedB64!).pubKeyZ32 });
-          this.host.emit();
+          this.host.emit(undefined, g);
           return;
         }
         if (existing?.state && existing.state.status === "active") {
@@ -2651,7 +2651,7 @@ export class Groups {
         this.stored.set(g, invitation);
         this.acceptSaid.delete(g);
         await this.store.putGroup(invitation);
-        this.host.emit();
+        this.host.emit(undefined, g);
         return;
       }
       case "group-full": {
@@ -2663,7 +2663,7 @@ export class Groups {
         if ((n as number) < 0 || (n as number) > (max as number)) return;
         this.toldFull.set(g, { n: n as number, max: max as number, update: frame.why === "update", at: this.now() });
         traceJoin(g, "full.received");
-        this.host.emit();
+        this.host.emit(undefined, g);
         return;
       }
       case "group-accept": {
@@ -2729,7 +2729,7 @@ export class Groups {
             if (this.host.entries(g).get(entryPeer) === linkId) void this.host.closeEdge(linkId);
           }, ENTRY_LINGER_MS);
         }
-        this.host.emit();
+        this.host.emit(undefined, g);
         return;
       }
       case "group-decline": {
@@ -2742,7 +2742,7 @@ export class Groups {
           mine.others = mine.others.filter(o => !("linkId" in o) || o.linkId !== linkId);
           if (!mine.others.length) delete mine.others;
           await this.store.putGroup(mine);
-          this.host.emit();
+          this.host.emit(undefined, g);
         }
         const entryPeer = this.hostEntry(g, linkId);
         if (entryPeer) { this.pendingEntries.get(g)?.delete(entryPeer); await this.host.closeEdge(linkId); }
@@ -2750,7 +2750,7 @@ export class Groups {
         if (group && await this.declinedUnseen(g, group, linkId)) return;
         if (!group || !this.answered(group, linkId)) return;
         await this.store.putGroup(group);
-        this.host.emit();
+        this.host.emit(undefined, g);
         return;
       }
       case "group-chain": {
@@ -2776,7 +2776,7 @@ export class Groups {
           group.invitation.pieces = [];
           this.acceptSaid.delete(g);
           await this.store.putGroup(group);
-          this.host.emit();
+          this.host.emit(undefined, g);
           return;
         }
         const viaLink = !!group.invitation.entry;
@@ -2808,7 +2808,7 @@ export class Groups {
           if (this.host.linkReady(linkId, GROUP_VERSION_SIGNALS)) this.signals.keep(g, linkId);
         }
         this.reconcileEdges(g);
-        this.host.emit();
+        this.host.emit(undefined, g);
         return;
       }
       case "group-commit": {
@@ -3125,7 +3125,7 @@ export class Groups {
     group.unseen = unseen.length ? unseen : undefined;
     await this.remove(groupId, key).catch(() => {});
     await this.store.putGroup(group);
-    this.host.emit();
+    this.host.emit(undefined, groupId);
     return true;
   }
 

@@ -383,7 +383,7 @@ export function checkTypes(types: readonly string[], warn: (line: string) => voi
   }
 }
 
-/** The environment a hook runs in: this one's, less the backup passphrase (a hook, and what it runs, never needs it). */
+/** The environment a hook runs in: this one's, less `SECRET_ENV` (a hook, and what it runs, never needs them). */
 export function hookEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return childEnv(env);
 }

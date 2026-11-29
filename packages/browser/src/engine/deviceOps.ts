@@ -29,6 +29,7 @@ import { RESTORE_UNCHECKED_KEY, isRestoreUnchecked, peekTurn, restoreCheckOf, re
 import { createDeviceSigningKey } from "../devices/signingKey";
 import { afterStop, money, planHandoffWallets, type HandoffTakerFacts, type HandoffWalletPlan } from "../devices/handoffWallets";
 import { clearWalletHomes, readWalletHomes, writeWalletHomes } from "../devices/walletHomes";
+import { setAwayWallets } from "./paymentAdapters/away";
 import { PushRelayRefusal, postPush, profileWakeAfter, profileWakeOnRemoval, wakeOwnerOf } from "../devices/push";
 import { MAX_ALLOWED_TOKENS, forkTimes } from "../devices/state";
 import { lightningPaying } from "./paymentAdapters/providers/lightningService";
@@ -396,10 +397,11 @@ export class DeviceOps {
   /**
    * Opens the wallets whose SDK database has one writer in the world (Fedimint, Spark and the Breez source, Ark, Bark),
    * once a good turn read under 60 seconds old says this device is the active one. Without one they wait, and the next
-   * good read opens them.
+   * good read opens them. So they do while the wallets' home marks could not be read (`homesUnknown`): the first good
+   * read of those opens them.
    */
   async openSingleWriters(): Promise<void> {
-    if (!(await this.node.singleWriterTurn())) { this.singleWritersWaiting = true; return; }
+    if (!(await this.node.singleWriterTurn()) || this.node.walletOps.homesUnknown) { this.singleWritersWaiting = true; return; }
     if (this.node.shuttingDown) return;
     this.singleWritersWaiting = false;
     // Federations joined before: opened (and the notes a contact sent that an interruption left unredeemed, redeemed).
@@ -1537,6 +1539,17 @@ export class DeviceOps {
     let renamed: boolean;
     try { renamed = await work; } finally { this.settingMove = null; }
     if (renamed) this.deviceLinks?.hintTurn();
+    // A wallet at home on the device renamed says its new name ("Use it on <device>"). Only the name changes: the
+    // entries are renamed where they are, nothing read again (a read that failed would list no wallet away).
+    if (renamed) {
+      const homes = this.node.walletOps.awayWallets;
+      const there = [...homes].filter(([, home]) => home.key === key);
+      for (const [id, home] of there) homes.set(id, { ...home, device: clean });
+      if (there.length) {
+        setAwayWallets(new Map([...homes].map(([id, home]) => [id, home.device])));
+        await this.node.refreshWallet().catch(() => {});
+      }
+    }
     return this.node.deviceSet();
   }
 
