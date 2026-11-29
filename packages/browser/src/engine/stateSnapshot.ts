@@ -172,7 +172,7 @@ export class StateSnapshot {
   wakeTokensByGroup(only?: string): Map<string, string[]> {
     const tokens = new Map<string, string[]>();
     if (!this.node.settings.wake) return tokens;
-    for (const live of this.node.links.values()) {
+    for (const live of only === undefined ? this.node.links.values() : this.node.links.ofGroup(only)) {
       const { group, wakeToken } = live.stored;
       if (!group || !wakeToken || (only !== undefined && group !== only) || !this.node.deviceOps.meshEdge(live.stored)) continue;
       const list = tokens.get(group);
@@ -220,7 +220,7 @@ export class StateSnapshot {
    */
   edgesByMember(only?: string): Map<string, Map<string, LiveLink>> {
     const edges = new Map<string, Map<string, LiveLink>>();
-    for (const live of this.node.links.values()) {
+    for (const live of only === undefined ? this.node.links.values() : this.node.links.ofGroup(only)) {
       const { group, groupPeer, groupEntry } = live.stored;
       if (!group || !groupPeer || groupEntry || (only !== undefined && group !== only)) continue;
       const members = edges.get(group) ?? new Map<string, LiveLink>();

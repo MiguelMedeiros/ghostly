@@ -130,7 +130,7 @@ export class GroupOps {
     edges: groupId => this.groupEdges(groupId),
     entries: groupId => {
       const entries = new Map<string, string>();
-      for (const live of this.node.links.values()) if (live.stored.group === groupId && live.stored.groupPeer && live.stored.groupEntry) entries.set(live.stored.groupPeer, live.stored.id);
+      for (const live of this.node.links.ofGroup(groupId)) if (live.stored.groupPeer && live.stored.groupEntry) entries.set(live.stored.groupPeer, live.stored.id);
       return entries;
     },
     openEntry: (link, role, seedB64, peer) => this.node.openEntry(link, role, seedB64, peer),
@@ -345,7 +345,7 @@ export class GroupOps {
    */
   groupEdges(groupId: string): Map<string, string> {
     const edges = new Map<string, string>();
-    for (const live of this.node.links.values()) if (live.stored.group === groupId && live.stored.groupPeer && !live.stored.groupEntry) edges.set(live.stored.groupPeer, live.stored.id);
+    for (const live of this.node.links.ofGroup(groupId)) if (live.stored.groupPeer && !live.stored.groupEntry) edges.set(live.stored.groupPeer, live.stored.id);
     return edges;
   }
 
@@ -368,8 +368,8 @@ export class GroupOps {
 
   /** A group's roster changed: an edge kept to someone now out of it (closed, waiting for them) stops carrying my name. */
   quietOutsideEdges(groupId: string): void {
-    for (const live of this.node.links.values()) {
-      if (live.stored.group !== groupId || !live.link || !this.node.deviceOps.meshEdge(live.stored)) continue;
+    for (const live of this.node.links.ofGroup(groupId)) {
+      if (!live.link || !this.node.deviceOps.meshEdge(live.stored)) continue;
       const id = live.stored.id;
       if (this.quietEdge(live.stored)) {
         // One still open closes in a moment (its last commit is on its way): nothing more is said on it, not even this.
