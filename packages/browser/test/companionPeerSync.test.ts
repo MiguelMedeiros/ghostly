@@ -510,6 +510,8 @@ describe("GhostlyNode <-> Headless CLI Companion E2E catch-up, convergence, and 
       createdAt: 1_000,
       label: "Alice",
       peerNick: "Alice",
+      // My highest reaction number here, as this device keeps it: my other device's reaction synced below passes it.
+      reactionsLast: 5_000,
     };
     await db.putLink(storedChat);
 
@@ -666,6 +668,18 @@ describe("GhostlyNode <-> Headless CLI Companion E2E catch-up, convergence, and 
       }).ok,
     ).toBe(true);
 
+    // A reaction of mine my other device made, numbered past what this device keeps.
+    expect(
+      companion.engine.appendDelta({
+        scope: chatScope,
+        itemId: "rx:peer_off_1:me",
+        revision: 7_000,
+        kind: "chat.reaction",
+        timestamp: 2_355,
+        payload: { messageId: "peer_off_1", by: "me", emoji: "👍" },
+      }).ok,
+    ).toBe(true);
+
     expect(
       companion.engine.appendDelta({
         scope: chatScope,
@@ -807,6 +821,9 @@ describe("GhostlyNode <-> Headless CLI Companion E2E catch-up, convergence, and 
     expect(chatMessages.map((m) => m.id)).toEqual(["peer_off_1", "peer_off_2"]);
     expect(chatMessages[0]?.text).toBe("Offline ping 1 from Alice");
     expect(chatMessages[0]?.reactions?.peer?.e).toBe("🔥");
+    // Mine from the other device: this device's next reaction in the chat goes past it, in this run and the next.
+    expect(chatMessages[0]?.reactions?.me).toMatchObject({ e: "👍", n: 7_000 });
+    expect((await db.getLinks()).find((l) => l.id === chatId)?.reactionsLast).toBe(7_000);
     expect(chatMessages[1]?.text).toBe("Corrected offline message 2");
     expect(chatMessages[1]?.edit?.seq).toBe(1);
     expect(chatMessages[1]?.replyTo?.messageId).toBe("peer_off_1");

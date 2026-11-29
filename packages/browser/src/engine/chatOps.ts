@@ -417,6 +417,8 @@ export class ChatOps {
       const groupId = chat.startsWith("group:") ? chat.slice("group:".length) : undefined;
       return groupId && !this.node.groups.isCommunityGroup(groupId) ? this.node.membership(groupId)?.me : undefined;
     },
+    // A 1:1 chat keeps it on its record, written with `reactionsOut` (`react`); a group keeps none, and is read.
+    lastMine: chat => chat.startsWith("group:") ? undefined : this.node.links.get(chat)?.stored.reactionsLast,
   });
 
 
@@ -2252,10 +2254,27 @@ export class ChatOps {
     const result = await this.reactions.mine(linkId, messageId, emoji, live.stored.reactionsOut);
     if ("error" in result) return result;
     const reactionsOut = queueReaction(live.stored.reactionsOut ?? [], result.reaction);
-    live.stored = { ...live.stored, reactionsOut };
-    await this.node.storage.patchLink(linkId, { reactionsOut });
+    // My highest number, in the same write: the next run's first reaction here reads no history for it.
+    const reactionsLast = Math.max(live.stored.reactionsLast ?? 0, result.reaction.n);
+    live.stored = { ...live.stored, reactionsOut, reactionsLast };
+    await this.node.storage.patchLink(linkId, { reactionsOut, reactionsLast });
     this.flushReactions(linkId);
     return { error: null };
+  }
+
+
+  /**
+   * A reaction of mine numbered `n` came onto a row of a chat or group from my other device (companion sync): the next
+   * one here goes past it, in this run and, in a 1:1 chat that keeps my highest number, the next. One that keeps none
+   * yet is read from its history, this row in it, as before.
+   */
+  async mineSynced(linkId: string, n: number): Promise<void> {
+    this.reactions.syncedMine(linkId, n);
+    const live = linkId.startsWith("group:") ? undefined : this.node.links.get(linkId);
+    const kept = live?.stored.reactionsLast;
+    if (!live || kept === undefined || n <= kept) return;
+    live.stored = { ...live.stored, reactionsLast: n };
+    await this.node.storage.patchLink(linkId, { reactionsLast: n });
   }
 
 
