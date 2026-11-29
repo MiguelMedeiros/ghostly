@@ -1397,4 +1397,21 @@ describe("per chat", () => {
     await p.engines.a.frame("chat", { t: "idp-hello", providers: ["fake-key"] });
     expect(host.emit).not.toHaveBeenCalled();
   });
+
+  /**
+   * Each contact says hello on each connection, and an emit has the engine look over every chat's proofs again (the DID's
+   * list, the public profiles kept): ~2 ms at 2,000 chats, so seconds when they all connect. The hello redraws its chat.
+   */
+  it("the contact's hello builds only that chat's view again, with no emit", async () => {
+    const p = pair();
+    await clearStorage();
+    const host = { ...p.host("a"), redraw: vi.fn() };
+    p.engines.a = new IdentityProofs(host, () => p.state.providers.a);
+    await p.engines.a.load(); await p.engines.b.load();
+    vi.mocked(host.emit).mockClear();
+    p.engines.b.ready("chat");
+    await vi.waitFor(() => expect(host.redraw).toHaveBeenCalledWith("chat"));
+    expect(p.engines.a.linkView("chat", true)!.contactProviders).toEqual(["fake-key"]);
+    expect(host.emit).not.toHaveBeenCalled();
+  });
 });
