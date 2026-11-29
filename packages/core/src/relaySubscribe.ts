@@ -20,6 +20,8 @@ export const PUSH_IDLE_TIMEOUT_MS = 75_000;
 export const PUSH_RECONNECT_BASE_MS = 500;
 /** Maximum reconnect backoff cap in ms before jitter. */
 export const PUSH_RECONNECT_MAX_MS = 30_000;
+/** Minimum continuous connected duration in ms before resetting reconnect backoff (`conn.attempt = 0`). */
+export const PUSH_HEALTHY_SESSION_MS = 30_000;
 /**
  * WebSocket `subscribe` frames one connection sends at once; past them, one a second (`PUSH_SUBSCRIBE_GAP_MS`) with
  * every key added meanwhile. At most 70 in a minute: pkarr-relay refuses those past 120 (`DEFAULT_LIMITS.wsOpsPerMinute`).
@@ -97,6 +99,8 @@ export interface RelayPushSubscriberOptions {
   connectTimeoutMs?: number;
   reconnectBaseMs?: number;
   reconnectMaxMs?: number;
+  /** Minimum continuous connected duration in ms before resetting reconnect backoff (`PUSH_HEALTHY_SESSION_MS` = 30s). */
+  healthySessionMs?: number;
   futureSkewMs?: number;
   /** Client WebSocket `{"op":"ping"}` interval in ms (`PUSH_PING_INTERVAL_MS` = 30s by default; `0` disables). */
   pingIntervalMs?: number;
@@ -401,6 +405,7 @@ export class RelayPushSubscriber {
   private readonly connectTimeoutMs: number;
   private readonly reconnectBaseMs: number;
   private readonly reconnectMaxMs: number;
+  private readonly healthySessionMs: number;
   private readonly futureSkewMs: number;
   private readonly pingIntervalMs: number;
   private readonly idleTimeoutMs: number;
@@ -427,6 +432,7 @@ export class RelayPushSubscriber {
     this.connectTimeoutMs = Math.max(50, options.connectTimeoutMs ?? PUSH_CONNECT_TIMEOUT_MS);
     this.reconnectBaseMs = Math.max(10, options.reconnectBaseMs ?? PUSH_RECONNECT_BASE_MS);
     this.reconnectMaxMs = Math.max(this.reconnectBaseMs, options.reconnectMaxMs ?? PUSH_RECONNECT_MAX_MS);
+    this.healthySessionMs = Math.max(0, options.healthySessionMs ?? PUSH_HEALTHY_SESSION_MS);
     this.futureSkewMs = Math.max(0, options.futureSkewMs ?? PKARR_FUTURE_SKEW_MS);
     this.pingIntervalMs = Math.max(0, options.pingIntervalMs ?? PUSH_PING_INTERVAL_MS);
     this.idleTimeoutMs = Math.max(0, options.idleTimeoutMs ?? PUSH_IDLE_TIMEOUT_MS);
@@ -773,19 +779,26 @@ export class RelayPushSubscriber {
   }
 
   private markHandshakeHealthy(conn: RelayConn, gen: number): void {
-    if (!conn.budgetTripped) {
+    if (conn.attempt === 0 && !conn.budgetTripped) {
+      return;
+    }
+    const holdMs = conn.budgetTripped
+      ? Math.max(this.healthySessionMs, this.invalidFrameWindowMs)
+      : this.healthySessionMs;
+    if (holdMs <= 0) {
+      conn.budgetTripped = false;
       conn.attempt = 0;
       return;
     }
     if (conn.cleanSessionTimer !== null) {
-      clearTimeout(conn.cleanSessionTimer);
+      return;
     }
     conn.cleanSessionTimer = setTimeout(() => {
       conn.cleanSessionTimer = null;
-      if (conn.generation !== gen || this.closed) return;
+      if (conn.generation !== gen || this.closed || !this.isLiveConnected(conn)) return;
       conn.budgetTripped = false;
       conn.attempt = 0;
-    }, this.invalidFrameWindowMs);
+    }, holdMs);
     unrefTimer(conn.cleanSessionTimer);
   }
 
@@ -1308,7 +1321,6 @@ export class RelayPushSubscriber {
       }
 
       this.capability.mark(conn.relay, "sse", this.now());
-      this.markHandshakeHealthy(conn, gen);
       for (const k of requestedKeys) {
         if (this.watched.has(k)) conn.syncedKeys.add(k);
       }
@@ -1324,22 +1336,15 @@ export class RelayPushSubscriber {
         }
       }
 
+      this.markHandshakeHealthy(conn, gen);
       await this.consumeSseBody(conn, gen, response.body, abort);
     } catch {
       // Handled below if this generation is still active.
     }
 
     if (conn.generation !== gen || this.closed) return;
-    if (conn.connectTimer !== null) {
-      clearTimeout(conn.connectTimer);
-      conn.connectTimer = null;
-    }
-    if (conn.idleTimer !== null) {
-      clearTimeout(conn.idleTimer);
-      conn.idleTimer = null;
-    }
     conn.sseAbort = null;
-    conn.syncedKeys.clear();
+    this.teardownSocketOnly(conn);
     if (this.watched.size === 0) {
       this.setConnState(conn, "idle", null);
       return;
