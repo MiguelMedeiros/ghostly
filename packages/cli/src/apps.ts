@@ -687,7 +687,7 @@ const isInside = (dir: string, path: string) => isUnder(dir, path) || isUnder(re
 
 const isFolder = (path: string) => { try { return lstatSync(path).isDirectory(); } catch { return false; } };
 /** The files of a profile's store (./runtime/storage.ts): two of them in one folder are a store, whatever it is called. */
-const STORE_FILES = ["snapshot.bin", "journal.bin", "rows.db"];
+const STORE_FILES = ["snapshot.bin", "journal.bin", "rows.db", "messages.sqlite", "profile-key.json"];
 /**
  * A Ghostly home (its `current` file beside `profiles/`), a profile's folder (`profiles/<name>/` with its store in
  * `db/`), of any home, or a store's own folder under any name: the store is not encrypted at rest, and its snapshot

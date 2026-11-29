@@ -228,8 +228,13 @@ type FileStateFields = Partial<Pick<StoredFile, "bytes" | "digest" | "transfer" 
 type FileState = { id: string } & FileStateFields;
 
 let dbPromise: Promise<IDBDatabase> | null = null;
+let dbFactory: IDBFactory | undefined;
 
 export function openDb(): Promise<IDBDatabase> {
+  if (dbFactory !== indexedDB) {
+    dbPromise = null;
+    dbFactory = indexedDB;
+  }
   dbPromise ??= new Promise((resolve, reject) => {
     let settled = false;
     let blocked: ReturnType<typeof setTimeout> | undefined;

@@ -1393,6 +1393,10 @@ async function clearProfile(ctx: ApiContext, force: boolean): Promise<{ cleared:
   const { links, groups } = state(ctx);
   if (!force) noRemovalOnItsWay(ctx, links.map((link) => link.id), true);
   await node(ctx).clearProfileData();
+  if (ctx.runtime.messageStore) {
+    ctx.runtime.messageStore.clearAllMessages();
+    ctx.runtime.messageStore.scrub();
+  }
   const cleared = { chats: links.length, groups: groups.length };
   if (ctx.mode !== "daemon" || !ctx.stop) return { cleared };
   setTimeout(() => ctx.stop!(), 10);
