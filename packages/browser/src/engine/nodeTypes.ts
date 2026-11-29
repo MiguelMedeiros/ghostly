@@ -895,6 +895,7 @@ export const LIMITED_MODE_METHODS: ReadonlySet<string> = new Set<keyof EngineApi
   // A restored copy whose read found a tombstone: only the person can start it as a profile of its own.
   "deviceRestoreStartOwn",
   "companionStatus",
+  "escrowStatus", "escrowList", "escrowMarketList",
 ]);
 
 

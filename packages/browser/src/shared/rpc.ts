@@ -15,8 +15,21 @@ import type { LinkParams, LinkPreview, PairedTransport, DeliveryMode } from "@gh
 import type { CardIndexRow, CashuInspection, CompanionPairParams, CompanionStatusView, CompanionSyncResultView, EngineState, MessageDetailsView, MessageFile, MessagePage, PublicGraphView, PublicPostImageView, PublicPostsView, SavedMessage, SettingsPatch, StoredMessage, WalletCreate, WalletInstanceView, WalletRemove, WalletTestCoins, WalletType, TestCoinsResult, WakeSubscription } from "./types";
 import type { NostrDraft, NostrDraftRequest, NostrLookupRequest, NostrLookupResult, NostrNoteView, NostrPublishResult } from "../nostr/types";
 import type { MessageChanges } from "./messageChanges";
-import type { GroupCallModerationAct, GroupCallSource } from "@ghostly/core";
+import type { GroupCallModerationAct, GroupCallSource, PlsMarketListingFrame, PlsMarketListingType } from "@ghostly/core";
 import type { GroupCallModerationResult, GroupCallOccupancyResult } from "../engine/groupCall";
+import type {
+  EscrowActionResult,
+  EscrowArbitrateRequest,
+  EscrowCommandResult,
+  EscrowDisputeRequest,
+  EscrowFundRequest,
+  EscrowJoinRequest,
+  EscrowMarketPostRequest,
+  EscrowMarketPostResult,
+  EscrowProposeRequest,
+  EscrowSettleRequest,
+  EscrowView,
+} from "../engine/escrowOps";
 
 /** UI → engine calls. The extension carries them over a runtime port, the web app calls the peer in the same page. */
 export interface EngineApi {
@@ -702,6 +715,19 @@ export interface EngineApi {
   appDataExport(params: { ref: string }): import("../engine/apps").AppDataExport[];
   /** `appDataExport` with each value as its stored JSON text, for a file written as is. */
   appDataExportText(params: { ref: string }): import("../engine/apps").AppDataExportText[];
+  escrowPropose(params: EscrowProposeRequest): EscrowCommandResult;
+  escrowJoin(params: EscrowJoinRequest): EscrowCommandResult;
+  escrowStatus(params: { id: string; linkId?: string; refresh?: boolean; esploraUrl?: string }): EscrowView;
+  escrowList(params?: { linkId?: string; state?: string }): EscrowView[];
+  escrowFund(params: EscrowFundRequest): EscrowActionResult;
+  escrowRelease(params: EscrowSettleRequest): EscrowActionResult;
+  escrowRefund(params: EscrowSettleRequest): EscrowActionResult;
+  escrowDispute(params: EscrowDisputeRequest): EscrowCommandResult;
+  escrowArbitrate(params: EscrowArbitrateRequest): EscrowActionResult;
+  escrowCancel(params: { id: string; linkId?: string; reason?: string }): EscrowCommandResult;
+  escrowMarketPost(params: EscrowMarketPostRequest): EscrowMarketPostResult;
+  escrowMarketList(params?: { linkId?: string; listingType?: PlsMarketListingType; search?: string }): PlsMarketListingFrame[];
+  escrowMarketClose(params: { linkId: string; id: string }): EscrowMarketPostResult;
 }
 
 /** What the engine implements: any call may be answered asynchronously. */

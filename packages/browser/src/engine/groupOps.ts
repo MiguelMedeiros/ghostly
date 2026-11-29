@@ -224,7 +224,13 @@ export class GroupOps {
       await this.groups.setRemovals(groupId, patched.list);
       return patched.row;
     },
-    changed: (chat, id) => this.node.messagesChanged(chat, [id]),
+    changed: async (chat, id) => {
+      const updated = await this.node.storage.getMessage(chat, id);
+      if (updated?.sender === "peer" && updated.card?.kind === "escrow") {
+        void this.node.escrowOps.onPeerCardObserved(chat, updated.card).catch(() => {});
+      }
+      await this.node.messagesChanged(chat, [id]);
+    },
     membership: groupId => {
       const view = this.groups.view(groupId), membership = membershipOf(view);
       return membership && { ...membership, community: this.groups.isCommunityGroup(groupId), admin: !!view?.isAdmin };

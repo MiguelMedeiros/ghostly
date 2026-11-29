@@ -1368,7 +1368,10 @@ export class ChatOps {
       const next = withEdit(current, { seq: edit.e, at: heardTime(edit.ts, now), heardAt: now, text: edit.m, preview: edit.pv, card: edit.sc });
       return { text: next.text, edit: next.edit, preview: next.preview, card: next.card };
     });
-    if (updated) await this.node.messagesChanged(linkId, [message.id]);
+    if (updated) {
+      if (edit.sc?.kind === "escrow") void this.node.escrowOps.onPeerCardObserved(linkId, edit.sc).catch(() => {});
+      await this.node.messagesChanged(linkId, [message.id]);
+    }
   }
 
 
@@ -2913,6 +2916,7 @@ export class ChatOps {
     // Reactions that came before it are shown now, and a member's edit.
     await this.reactions.stored(message);
     await this.node.groupEdits.stored(message);
+    await this.node.escrowOps.onStoredMessage(message).catch(() => {});
     return true;
   }
 
