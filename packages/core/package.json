@@ -11,6 +11,7 @@
     ".": "./src/index.ts",
     "./miniApp": "./src/miniApp.ts",
     "./groupFiles": "./src/groupFiles.ts",
+    "./plsEscrow": "./src/plsEscrow.ts",
     "./statusCards": "./src/statusCards.ts",
     "./voice": "./src/voice.ts"
   },

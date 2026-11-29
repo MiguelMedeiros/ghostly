@@ -180,6 +180,15 @@
     "numberAssignment": "defined"
   },
   {
+    "oldId": "none",
+    "id": "208",
+    "oldFile": "208-pls-escrow.md",
+    "file": "208-pls-escrow.md",
+    "kind": "Adapter",
+    "displayNumber": "208",
+    "numberAssignment": "defined"
+  },
+  {
     "oldId": "09",
     "id": "300",
     "oldFile": "09-peer-proofs.md",
