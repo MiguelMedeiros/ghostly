@@ -40,6 +40,8 @@ describe("settings get", () => {
       ...["publicProfiles", "online", "shareProfile", "sendTyping", "autoDownloads", "serveFiles"].flatMap((key) => [[key, false], [key, true]] as [string, boolean][]),
       // Off by default: turned on, then back off.
       ["daemonPresence", true], ["daemonPresence", false],
+      ["escrowAutoApproveSats", 5000], ["escrowAutoApproveSats", 0],
+      ["escrowOwnerChat", "owner"], ["escrowOwnerChat", ""],
     ];
     // Each key of the table is set at least once.
     expect([...new Set(values.map(([key]) => key))].sort()).toEqual(Object.keys(SETTABLE).sort());

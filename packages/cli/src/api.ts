@@ -31,6 +31,7 @@ import { CALL_LOOKUPS, CALL_METHODS } from "./calls/api";
 import { COMPANION_METHODS } from "./companion";
 import { APP_SERVE_METHODS } from "./appServe";
 import { APP_CHAT_METHODS } from "./appChat";
+import { ESCROW_METHODS } from "./escrow";
 import { mintUrlShape, PAYMENT_LOOKUPS, payShape, tokenShape, WALLET_METHODS } from "./wallets";
 import { checkOwnStatus, statusJson } from "./ownStatus";
 import { TRANSPORT_NAMES } from "./words";
@@ -91,8 +92,9 @@ const SETTABLE_KINDS = {
   relays: "strings", irohRelays: "strings", hyperdhtRelay: "string",
   iceServers: "ice", publicProfiles: "boolean", online: "boolean", shareProfile: "boolean", sendTyping: "boolean", nick: "string",
   autoDownloads: "boolean", serveFiles: "boolean", daemonPresence: "boolean",
-} as const satisfies Partial<Record<keyof Settings, "strings" | "string" | "boolean" | "ice">>;
-export const SETTABLE: Record<string, "strings" | "string" | "boolean" | "ice"> = SETTABLE_KINDS;
+  escrowAutoApproveSats: "number", escrowOwnerChat: "string",
+} as const satisfies Partial<Record<keyof Settings, "strings" | "string" | "boolean" | "ice" | "number">>;
+export const SETTABLE: Record<string, "strings" | "string" | "boolean" | "ice" | "number"> = SETTABLE_KINDS;
 
 type Settable = keyof typeof SETTABLE_KINDS;
 /**
@@ -104,6 +106,7 @@ const SETTING_DEFAULTS: { [K in Settable as undefined extends Settings[K] ? K : 
   irohRelays: () => [...DEFAULT_IROH_RELAYS], hyperdhtRelay: () => DEFAULT_HYPERDHT_RELAY,
   publicProfiles: () => true, shareProfile: () => true, sendTyping: () => true, autoDownloads: () => true, serveFiles: () => true,
   daemonPresence: () => false,
+  escrowAutoApproveSats: () => 0, escrowOwnerChat: () => "",
 };
 
 /**
@@ -468,6 +471,7 @@ const METHODS: Record<string, Method> = {
   ...COMPANION_METHODS,
   ...APP_SERVE_METHODS,
   ...APP_CHAT_METHODS,
+  ...ESCROW_METHODS,
 
   async status(ctx) {
     const s = state(ctx);
@@ -536,6 +540,7 @@ const METHODS: Record<string, Method> = {
       if (kind === "strings" && !(Array.isArray(value) && value.every((v) => typeof v === "string"))) throw new CliError("bad_request", `${key} must be a list of strings`);
       if (kind === "string" && typeof value !== "string") throw new CliError("bad_request", `${key} must be a string`);
       if (kind === "boolean" && typeof value !== "boolean") throw new CliError("bad_request", `${key} must be true or false`);
+      if (kind === "number" && !(typeof value === "number" && Number.isSafeInteger(value) && value >= 0)) throw new CliError("bad_request", `${key} must be a whole number from 0 up`);
       // The engine keeps the relays it can read and drops the rest unsaid, and says "Enter at least one relay address"
       // for a list with none (node.ts `updateSettings`): the first one it can't read is named here, as the app's
       // Settings does (a blank entry is no relay, as a blank line there); an empty list stays the engine's to refuse.

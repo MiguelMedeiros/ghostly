@@ -273,6 +273,19 @@ export const ENGINE_PARAMS: Readonly<Record<string, string>> = {
   appStorageKeys: "{ ref, scope, digest? }",
   appDataExport: "{ ref }",
   appDataExportText: "{ ref }",
+  escrowPropose: "EscrowProposeRequest",
+  escrowJoin: "EscrowJoinRequest",
+  escrowStatus: "{ id, linkId?, refresh?, esploraUrl? }",
+  escrowList: "{ linkId?, state? }?",
+  escrowFund: "EscrowFundRequest",
+  escrowRelease: "EscrowSettleRequest",
+  escrowRefund: "EscrowSettleRequest",
+  escrowDispute: "EscrowDisputeRequest",
+  escrowArbitrate: "EscrowArbitrateRequest",
+  escrowCancel: "{ id, linkId?, reason? }",
+  escrowMarketPost: "EscrowMarketPostRequest",
+  escrowMarketList: "{ linkId?, listingType?, search? }?",
+  escrowMarketClose: "{ linkId, id }",
 };
 
 /**
