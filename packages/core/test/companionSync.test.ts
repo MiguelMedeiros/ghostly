@@ -1,6 +1,6 @@
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { sha256 } from "@noble/hashes/sha2.js";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   COMPANION_AUTH_INIT,
   COMPANION_AUTH_RESP,
@@ -1360,6 +1360,31 @@ describe("companion-sync/1 multi-device convergence, idempotency, compaction, an
     expect(freshPeer.getItem("chat:perf", "m-5")?.payload).toEqual({ i: 5, edited: true });
     expect(freshPeer.getItem("chat:perf", "m-10")).toBeUndefined();
     expect(freshPeer.getScopeSnapshot("chat:perf")).toHaveLength(total - 1);
+  });
+
+  it("counts a lagging peer's pending items past the log from the cached seq index, not a walk of every item per call", () => {
+    const { desktop, companion, makeRoster } = createFixture();
+    const source = new CompanionSyncEngine({ deviceKey: companion.publicKey, role: "companion", roster: makeRoster(), maxEntriesPerScope: 4_096 });
+    const total = 20_000;
+    for (let i = 1; i <= total; i++) {
+      source.appendDelta({ scope: "chat:perf", itemId: `m-${i}`, revision: 1, kind: "chat.message", timestamp: i, payload: { i } });
+    }
+    // An evicted item deleted: its tombstone is not compacted, so it is still owed.
+    source.appendDelta({ scope: "chat:perf", itemId: "m-10", revision: 2, kind: "chat.delete", timestamp: total + 1, deleted: true, payload: {} });
+    const peer = deviceKeyZ32(desktop.publicKey);
+
+    // The browser engine's state asks this for every companion with every state it sends (`summary`).
+    const walks = vi.spyOn(Map.prototype, "values");
+    try {
+      for (let i = 0; i < 50; i++) expect(source.getPendingCountForPeer(peer)).toBe(total);
+      expect(walks.mock.calls.length).toBeLessThanOrEqual(1);
+    } finally {
+      walks.mockRestore();
+    }
+
+    // A new message moves the log on: the count follows it.
+    source.appendDelta({ scope: "chat:perf", itemId: `m-${total + 1}`, revision: 1, kind: "chat.message", timestamp: total + 2, payload: {} });
+    expect(source.getPendingCountForPeer(peer)).toBe(total + 1);
   });
 
   it("stays strictly within maxBatchBytes across 128 chat scopes when existing hello cursors grow wider in decimal digits", { timeout: 30_000 }, () => {
