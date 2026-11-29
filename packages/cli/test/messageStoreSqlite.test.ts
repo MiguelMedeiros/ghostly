@@ -171,6 +171,9 @@ describe("SqliteStoragePort contract, cursor pagination, secondary indexes, and 
     expect(await port.addMessage(makeMsg({ linkId: "c1", id: "m1", timestamp: 100, text: "first", wireId: "w-shared" }))).toBe(true);
     expect(await port.addMessage(makeMsg({ linkId: "c1", id: "m1", timestamp: 999, text: "ignored duplicate" }))).toBe(false);
     expect((await port.getMessage("c1", "m1"))?.text).toBe("first");
+    const batch = await port.getMessagesById("c1", ["missing_before", "m1", "missing_after"]);
+    expect(0 in batch && 2 in batch).toBe(true);
+    expect(batch.map((m) => m?.id ?? "none")).toEqual(["none", "m1", "none"]);
 
     await port.putMessage(makeMsg({ linkId: "c1", id: "m2_a", timestamp: 200, text: "tie A", wireId: "w-shared" }));
     store.putMessages([
