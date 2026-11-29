@@ -1736,17 +1736,27 @@ export class CompanionPeerManager {
 
         if (msgKind === "sync.delta") {
           let droppedAny = false;
+          const undroppedScopes: CompanionScope[] = [];
           for (const item of res.value.message.items) {
             if (item.scope !== "contacts") continue;
             if (typeof item.payload.chat === "string") {
-              const chatScope = `chat:${item.payload.chat}`;
-              if (isCompanionScope(chatScope) && this.engine.isScopeDropped(chatScope)) {
+              const chatId = item.payload.chat;
+              const chatScope = `chat:${chatId}`;
+              if (!isCompanionScope(chatScope) || !this.engine.isScopeDropped(chatScope)) continue;
+              if (!item.deleted && this.host.hasChat(chatId) && this.engine.getItem("contacts", item.itemId)) {
+                if (this.engine.undropScope(chatScope)) undroppedScopes.push(chatScope);
+              } else {
                 this.purgeScope(chatScope);
                 droppedAny = true;
               }
             } else if (typeof item.payload.group === "string") {
-              const groupScope = `group:${item.payload.group}`;
-              if (isCompanionScope(groupScope) && this.engine.isScopeDropped(groupScope)) {
+              const groupId = item.payload.group;
+              const groupScope = `group:${groupId}`;
+              if (!isCompanionScope(groupScope) || !this.engine.isScopeDropped(groupScope)) continue;
+              if (!item.deleted && this.hostHasGroup(groupId) && this.engine.getItem("contacts", item.itemId)) {
+                this.groupShapes.delete(groupId);
+                if (this.engine.undropScope(groupScope)) undroppedScopes.push(groupScope);
+              } else {
                 this.purgeScope(groupScope);
                 droppedAny = true;
               }
@@ -1754,6 +1764,12 @@ export class CompanionPeerManager {
           }
           if (droppedAny) {
             this.seedDroppedShapesFromState(this.host.getState());
+          }
+          if (undroppedScopes.length > 0) {
+            const uniqueScopes = [...new Set(undroppedScopes)];
+            for (const linkState of this.links.values()) {
+              this.sendStartSync(linkState, uniqueScopes);
+            }
           }
           if (res.value.message.items.length > 0) {
             const batchItems = res.value.message.items;
@@ -2514,9 +2530,11 @@ export class CompanionPeerManager {
         Boolean(this.engine?.hasTombstone("contacts", itemId));
       const shape = this.contactShapeOf(link);
       const prev = this.contactShapes.get(link.id);
-      if (wasDropped && prev !== undefined) continue;
-      if (isCompanionScope(chatScope)) {
-        this.engine?.undropScope(chatScope);
+      if (wasDropped && prev !== undefined && !this.engine?.getItem("contacts", itemId)) continue;
+      if (isCompanionScope(chatScope) && this.engine?.undropScope(chatScope)) {
+        for (const linkState of this.links.values()) {
+          this.sendStartSync(linkState, [chatScope]);
+        }
       }
       if (prev !== shape || wasDropped) {
         const cur = !wasDropped ? this.engine?.getItem("contacts", itemId) : undefined;
@@ -2633,25 +2651,31 @@ export class CompanionPeerManager {
       const wasDropped = Boolean(this.engine?.isScopeDropped(scope) || this.engine?.hasTombstone("contacts", groupRefId));
       const shape = this.groupShapeOf(group);
       const prevGroup = this.groupShapes.get(group.id);
-      if (wasDropped && prevGroup !== undefined) continue;
+      if (wasDropped && prevGroup !== undefined && !this.engine?.getItem("contacts", groupRefId)) continue;
       if (prevGroup === shape && !wasDropped) continue;
       this.groupShapes.set(group.id, shape);
       if (wasDropped) {
-        this.engine?.undropScope(scope);
-        if (
-          this.appendSafe(
-            {
-              scope: "contacts",
-              itemId: groupRefId,
-              revision: this.nextRevision("contacts", groupRefId),
-              kind: "contact.upsert",
-              timestamp: this.now(),
-              payload: { group: group.id, name: group.name ?? null },
-            },
-            persistEach,
-          )
-        ) {
-          changed = true;
+        if (this.engine?.undropScope(scope)) {
+          for (const linkState of this.links.values()) {
+            this.sendStartSync(linkState, [scope]);
+          }
+        }
+        if (!this.engine?.getItem("contacts", groupRefId)) {
+          if (
+            this.appendSafe(
+              {
+                scope: "contacts",
+                itemId: groupRefId,
+                revision: this.nextRevision("contacts", groupRefId),
+                kind: "contact.upsert",
+                timestamp: this.now(),
+                payload: { group: group.id, name: group.name ?? null },
+              },
+              persistEach,
+            )
+          ) {
+            changed = true;
+          }
         }
       }
       const existing = this.engine?.getItem(scope, "meta");

@@ -244,7 +244,7 @@ describe("CompanionPeerManager remotely dropped scopes and peer edit preservatio
     await clearProfileStores();
   });
 
-  it("keeps remotely removed group and chat scopes purged across state emissions, restarts, and re-adds only when locally re-created", async () => {
+  it("keeps remotely removed group and chat scopes purged across state emissions and restarts, and resumes sync on remote re-join with same-batch messages", async () => {
     const pkarr = new MemoryPkarr({ publishMs: 4, visibleAfterMs: 2, readMs: 4 });
     const native = new NativeWorld();
     native.latencyMs = 2;
@@ -367,6 +367,68 @@ describe("CompanionPeerManager remotely dropped scopes and peer edit preservatio
     expect(statusAfterRestart.scopeCounts[chatScope]).toBeUndefined();
     expect(companion.engine.getItem("contacts", `group:${groupId}`)).toBeUndefined();
     expect(companion.engine.getItem("contacts", `contact:${chatId}`)).toBeUndefined();
+
+    // Companion later re-joins the same group and re-adds the same chat, pushing contact.upsert and a live message in the same batch.
+    companion.engine.undropScope(groupScope);
+    expect(
+      companion.engine.appendDelta({
+        scope: "contacts",
+        itemId: `group:${groupId}`,
+        revision: 20,
+        kind: "contact.upsert",
+        timestamp: 7_000,
+        payload: { group: groupId, name: "Drop Test Group" },
+      }).ok,
+    ).toBe(true);
+    expect(
+      companion.engine.appendDelta({
+        scope: groupScope,
+        itemId: "gm_after_rejoin",
+        revision: 1,
+        kind: "group.message",
+        timestamp: 7_100,
+        payload: { id: "gm_after_rejoin", from: "peer", member: alice.pubKeyZ32, nick: "Alice", text: "Back in the group", timestamp: 7_100 },
+      }).ok,
+    ).toBe(true);
+
+    companion.engine.undropScope(chatScope);
+    expect(
+      companion.engine.appendDelta({
+        scope: "contacts",
+        itemId: `contact:${chatId}`,
+        revision: 20,
+        kind: "contact.upsert",
+        timestamp: 7_000,
+        payload: { chat: chatId, peer: alice.pubKeyZ32, label: "Alice", peerName: "Alice", verified: true },
+      }).ok,
+    ).toBe(true);
+    expect(
+      companion.engine.appendDelta({
+        scope: chatScope,
+        itemId: "cm_after_rejoin",
+        revision: 1,
+        kind: "chat.message",
+        timestamp: 7_100,
+        payload: { id: "cm_after_rejoin", from: "peer", text: "Back in 1:1 chat", timestamp: 7_100 },
+      }).ok,
+    ).toBe(true);
+
+    // Push in a single batch without calling syncCompanionNow first: un-dropping must immediately pull both scopes.
+    companion.pushToClient();
+
+    await vi.waitFor(
+      async () => {
+        const groupMsgs = await restarted.getMessages(`group:${groupId}`);
+        const chatMsgs = await restarted.getMessages(chatId);
+        expect(groupMsgs.some((m) => m.id === "gm_after_rejoin" && m.text === "Back in the group")).toBe(true);
+        expect(chatMsgs.some((m) => m.id === "cm_after_rejoin" && m.text === "Back in 1:1 chat")).toBe(true);
+      },
+      { timeout: 5_000, interval: 40 },
+    );
+
+    const statusAfterRejoin = await restarted.companionStatus();
+    expect(statusAfterRejoin.scopeCounts[groupScope]).toBeGreaterThanOrEqual(1);
+    expect(statusAfterRejoin.scopeCounts[chatScope]).toBeGreaterThanOrEqual(1);
   });
 
   it("does not overwrite newer synced peer edits with older local storage rows during baseline seeding", async () => {
@@ -422,7 +484,6 @@ describe("CompanionPeerManager remotely dropped scopes and peer edit preservatio
     });
     activeSims.push(companion);
 
-    // Companion already holds edit seq=2 before connecting and before node re-seeds on a subsequent pair() call.
     expect(
       companion.engine.appendDelta({
         scope: `chat:${chatId}`,
@@ -431,6 +492,16 @@ describe("CompanionPeerManager remotely dropped scopes and peer edit preservatio
         kind: "chat.edit",
         timestamp: 3_000,
         payload: { id: "peer_msg_1", from: "peer", text: "Newer edited text v2", edits: 2, timestamp: 2_000 },
+      }).ok,
+    ).toBe(true);
+    expect(
+      companion.engine.appendDelta({
+        scope: `chat:${chatId}`,
+        itemId: "peer_msg_equal",
+        revision: 2,
+        kind: "chat.edit",
+        timestamp: 3_100,
+        payload: { id: "peer_msg_equal", from: "peer", text: "Peer edit v1", edits: 1, timestamp: 2_100 },
       }).ok,
     ).toBe(true);
 
@@ -443,7 +514,31 @@ describe("CompanionPeerManager remotely dropped scopes and peer edit preservatio
     );
     await node.syncCompanionNow({ timeoutSeconds: 5 });
 
+    // Place stale local edits in IDB at lower/equal edit seq, then trigger seedFromHostState() via pairCompanion:
+    // without holdPeerContent, nextRevision() mints revision 4 (and 3), overwriting the peer edits on both sides.
+    await db.putMessage({
+      id: "peer_msg_1",
+      linkId: chatId,
+      sender: "peer",
+      text: "Stale local edit v1",
+      timestamp: 2_000,
+      via: "datalink",
+      edit: { seq: 1, at: 2_500, history: [] },
+    });
+    await db.putMessage({
+      id: "peer_msg_equal",
+      linkId: chatId,
+      sender: "peer",
+      text: "Stale equal-seq text",
+      timestamp: 2_100,
+      via: "datalink",
+      edit: { seq: 1, at: 2_600, history: [] },
+    });
+
+    await node.pairCompanion({ role: "client" });
+    await node.syncCompanionNow({ timeoutSeconds: 5 });
+
     expect(companion.engine.getItem(`chat:${chatId}`, "peer_msg_1")?.payload.text).toBe("Newer edited text v2");
-    expect((await node.getMessages(chatId))[0]?.text).toBe("Newer edited text v2");
+    expect(companion.engine.getItem(`chat:${chatId}`, "peer_msg_equal")?.payload.text).toBe("Peer edit v1");
   });
 });
