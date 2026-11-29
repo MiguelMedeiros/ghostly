@@ -1,7 +1,7 @@
 {
   "title": "PLS Escrow Studio",
   "subtitle": "Contratti Bitcoin Taproot 2-su-3 (WISP 208), ispettore dell'albero di script, elenco firmato di arbitri e verificatore SHA-256.",
-  "policyBannerTitle": "Solo Testnet e Signet (ESCROW_MAINNET_ENABLED = false)",
+  "policyBannerTitle": "Solo reti di test (Signet, Mutinynet e Testnet4)",
   "policyBannerBody": "I contratti operano esclusivamente su Signet, Mutinynet e Testnet4 con sat di prova privi di valore monetario. Gli indirizzi Mainnet (bc1, 1..., 3...) sono bloccati per criterio.",
   "chatContextLabel": "Chat attiva con {{name}}",
   "chatBlockedNotice": "Questo contatto è bloccato. Puoi ispezionare e copiare blocchi in locale, ma l'invio in questa chat è disattivato.",
@@ -60,7 +60,9 @@
     "copyEscrowBlock": "Copia Blocco pls-escrow",
     "copyContractJson": "Copia JSON pls-agent",
     "sendEscrowToChat": "Invia Proposta nella Chat",
-    "openInInspector": "Ispeziona Albero di Script"
+    "openInInspector": "Ispeziona Albero di Script",
+    "enterKeysPrompt": "Inserisci sopra le chiavi pubbliche x-only di Acquirente, Venditore e Arbitro per derivare l’indirizzo del contratto.",
+    "sampleKeyWarning": "Chiavi di esempio attive: chiunque può spendere questo indirizzo. Non finanziarlo; Copia e Invia sono disattivati."
   },
   "inspector": {
     "treeHeading": "Albero di Script Taproot BIP-341 / BIP-342 in Tempo Reale",
@@ -131,7 +133,9 @@
     "generateTestKey": "Genera Chiave di Prova",
     "signListingButton": "Firma e Anteprima Blocco pls-market",
     "copyMarketBlock": "Copia Blocco pls-market",
-    "sendMarketToChat": "Invia Annuncio nella Chat"
+    "sendMarketToChat": "Invia Annuncio nella Chat",
+    "showSecret": "Mostra",
+    "hideSecret": "Nascondi"
   },
   "evidence": {
     "heading": "Prove di Controversia WISP 501 / 503 e Verificatore SHA-256",
@@ -162,6 +166,7 @@
     "stepDigest": "3. Impronta Canonica UnsignedContract (hashFromJSON)",
     "stepLockbox": "4. Indirizzo Cassaforte Taproot Witness v1",
     "stepEvidence": "5. Impronta del Pacchetto Prove di Controversia",
-    "fileSizeError": "File {{name}} rifiutato. I file di prova devono essere compresi tra 1 byte e 100 MiB."
+    "fileSizeError": "File {{name}} rifiutato. I file di prova devono essere compresi tra 1 byte e 100 MiB.",
+    "filesDroppedNotice": "{{dropped}} file aggiuntivi ignorati; sono mantenute al massimo {{max}} prove per controversia."
   }
 }

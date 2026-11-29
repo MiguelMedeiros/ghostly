@@ -142,7 +142,7 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
 
     await user.click(screen.getByTestId("studio-app-pls-escrow-open"));
     expect(await screen.findByTestId("pls-escrow-studio")).toBeInTheDocument();
-    expect(screen.getByTestId("pls-testnet-banner")).toHaveTextContent("ESCROW_MAINNET_ENABLED = false");
+    expect(screen.getByTestId("pls-testnet-banner")).toHaveTextContent("Test networks only");
 
     await user.click(screen.getByTestId("pls-studio-close"));
     await waitFor(() => expect(screen.queryByTestId("pls-escrow-studio")).toBeNull());
@@ -219,7 +219,9 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     });
     const tamperedBlock = valid.block.replace(valid.derived.address, other.derived.address);
 
-    const { user } = renderApp(<PlsEscrowStudio initialTab="inspector" onClose={() => {}} />);
+    const { user } = renderApp(<PlsEscrowStudio onClose={() => {}} />);
+    await user.click(screen.getByTestId("pls-load-golden"));
+    await user.click(screen.getByTestId("pls-tab-inspector"));
     await user.click(screen.getByTestId("pls-verify-load-current"));
     expect(screen.getByTestId("pls-verify-result")).toHaveAttribute("data-verified", "true");
 
@@ -230,7 +232,7 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     expect(failed).toHaveAttribute("data-error-code", "address_mismatch");
   });
 
-  it("verifies BIP-340 pls-market/1 listings, selects an arbitrator into Builder, and closes listings cleanly", async () => {
+  it("blocks Copy/Send on empty or sample keys, defers messagePage until Market opens, hides Select on demo arbitrators, and sends once 3 fresh keys are entered", async () => {
     const sent = vi.fn((_params: { linkId: string; text: string }) => ({ error: null }));
     fakeEngine.on("sendMessage", sent);
     const myPeerKey = toZ32(new Uint8Array(32).fill(31));
@@ -245,10 +247,13 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
           dataLink: "ready",
         } as never,
       ],
+      groups: [{ id: "group-1", name: "Builders" } as never],
     });
-    const customSk = demoTestSecretKey("unit-test-arb");
-    const customSigned = signPlsMarketListing(customSk, {
-      id: "pls-unit-arb-99",
+    const customSk = sha256HexUtf8("fresh-non-demo-arb-seed");
+    const customSkBytes = new Uint8Array(32);
+    for (let i = 0; i < 32; i++) customSkBytes[i] = Number.parseInt(customSk.slice(i * 2, i * 2 + 2), 16);
+    const customSigned = signPlsMarketListing(customSkBytes, {
+      id: "pls-demo-spoofed-prefix-99",
       listingType: "arbitrator",
       status: "active",
       title: "Mutinynet Rust Security Arbitrator",
@@ -265,35 +270,76 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
 
     const { user } = renderApp(<ChatAppsDialog linkId="link-1" name="Ana" onClose={() => {}} />);
     await user.click(await screen.findByTestId("chat-studio-pls-escrow-open"));
-    await user.click(await screen.findByTestId("pls-tab-market"));
+    expect(await screen.findByTestId("pls-escrow-studio")).toBeInTheDocument();
 
-    // Discovers the sender-bound signed listing from chat messages and keeps its BIP-340 Verified badge
-    const pickBtn = await screen.findByTestId("pls-select-arbitrator-pls-unit-arb-99");
+    // 1. No messagePage calls occur while on Contract Builder before Market opens
+    expect(fakeEngine.callsTo("messagePage")).toEqual([]);
+
+    // 2. Right after opening (empty keys): Send and Copy are disabled
+    expect(screen.getByTestId("pls-enter-keys-prompt")).toBeInTheDocument();
+    expect(screen.getByTestId("pls-send-escrow-chat")).toBeDisabled();
+    expect(screen.getByTestId("pls-copy-escrow-block")).toBeDisabled();
+    expect(screen.getByTestId("pls-copy-contract-json")).toBeDisabled();
+
+    // 3. After "Fill Sample Test Keys": warning shown, Send and Copy remain disabled
+    await user.click(screen.getByTestId("pls-fill-demo-keys"));
+    expect(screen.getByTestId("pls-sample-key-warning")).toBeInTheDocument();
+    expect(screen.getByTestId("pls-send-escrow-chat")).toBeDisabled();
+    expect(screen.getByTestId("pls-copy-escrow-block")).toBeDisabled();
+
+    // 4. After "Load WISP 208 Golden Vector": warning shown, Send and Copy remain disabled
+    await user.click(screen.getByTestId("pls-load-golden"));
+    expect(screen.getByTestId("pls-sample-key-warning")).toBeInTheDocument();
+    expect(screen.getByTestId("pls-send-escrow-chat")).toBeDisabled();
+    expect(screen.getByTestId("pls-copy-escrow-block")).toBeDisabled();
+
+    // 5. Enter two fresh non-sample client keys + a seeded demo arbitrator pubkey -> Send still disabled
+    const freshBuyer = escrowXonlyPubkeyFromSecret(new Uint8Array(32).fill(0x11));
+    const freshSeller = escrowXonlyPubkeyFromSecret(new Uint8Array(32).fill(0x22));
+    const demoArbPub = escrowXonlyPubkeyFromSecret(demoTestSecretKey("arb-civic-desk"));
+    fireEvent.change(screen.getByTestId("pls-input-buyer-key"), { target: { value: freshBuyer } });
+    fireEvent.change(screen.getByTestId("pls-input-seller-key"), { target: { value: freshSeller } });
+    fireEvent.change(screen.getByTestId("pls-input-arbitrator-key"), { target: { value: demoArbPub } });
+    expect(screen.getByTestId("pls-sample-key-warning")).toBeInTheDocument();
+    expect(screen.getByTestId("pls-send-escrow-chat")).toBeDisabled();
+    expect(screen.getByTestId("pls-copy-escrow-block")).toBeDisabled();
+
+    // 6. Opening Market triggers messagePage; seeded demo arbitrators have NO Select button, while real peer arbitrator (even with pls-demo- id prefix) is selectable & has no Demo badge
+    await user.click(screen.getByTestId("pls-tab-market"));
+    const pickBtn = await screen.findByTestId("pls-select-arbitrator-pls-demo-spoofed-prefix-99");
+    expect(fakeEngine.callsTo("messagePage").length).toBeGreaterThan(0);
+    expect(screen.queryByTestId("pls-select-arbitrator-pls-demo-arb-signet-1")).toBeNull();
+    expect(screen.queryByTestId("pls-select-arbitrator-pls-demo-arb-agents-2")).toBeNull();
     expect(screen.getAllByTestId("pls-market-verified-badge").length).toBeGreaterThanOrEqual(4);
 
-    // 1-click Select Arbitrator switches to Builder with xonly pubkey + fee populated
+    // 7. Selecting the real non-demo arbitrator completes 3 fresh non-sample keys -> Send & Copy become enabled!
     await user.click(pickBtn);
     expect(await screen.findByTestId("pls-input-arbitrator-key")).toHaveValue(customSigned.authorXonly);
     expect(screen.getByTestId("pls-input-arbitrator-fee")).toHaveValue(2200);
+    expect(screen.queryByTestId("pls-sample-key-warning")).toBeNull();
+    expect(screen.getByTestId("pls-send-escrow-chat")).toBeEnabled();
+    expect(screen.getByTestId("pls-copy-escrow-block")).toBeEnabled();
 
-    // Send formatted pls-escrow block directly to the active 1:1 chat and verify buyerPeer == myPeerKey
     await user.click(screen.getByTestId("pls-send-escrow-chat"));
     await waitFor(() => expect(sent).toHaveBeenCalledTimes(1));
     const sentBlock = sent.mock.calls[0]![0].text;
     const sentParsed = parsePlsEscrowBlock(sentBlock);
     expect(sentParsed.ok).toBe(true);
+    // Built from pubkeys without a user secret key: propose is omitted (never forged with sample keys)
     if (sentParsed.ok) {
-      expect(sentParsed.propose?.roles.buyer.peer).toBe(myPeerKey);
-      expect(sentParsed.propose?.roles.seller.peer).toBe("open:seller");
-      expect(sentParsed.propose?.roles.arbitrator.peer).toBe("open:arbitrator");
+      expect(sentParsed.propose).toBeUndefined();
     }
 
-    // Secret-key input in Market composer is masked password with autocomplete off & CSPRNG-seeded
+    // 8. Secret-key input in Market composer is masked password with reveal toggle, autocomplete off & CSPRNG-seeded
     await user.click(screen.getByTestId("pls-tab-market"));
     const skInput = screen.getByTestId("pls-pub-secret") as HTMLInputElement;
     expect(skInput.type).toBe("password");
     expect(skInput.getAttribute("autocomplete")).toBe("off");
     expect(skInput.value).toMatch(/^[0-9a-f]{64}$/);
+    await user.click(screen.getByTestId("pls-pub-secret-toggle"));
+    expect(skInput.type).toBe("text");
+    await user.click(screen.getByTestId("pls-pub-secret-toggle"));
+    expect(skInput.type).toBe("password");
     const initialSkVal = skInput.value;
     await user.click(screen.getByTestId("pls-pub-gen-key"));
     expect(skInput.value).toMatch(/^[0-9a-f]{64}$/);
@@ -346,15 +392,24 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     expect(await screen.findByTestId("pls-evidence-file-error")).toBeInTheDocument();
     expect(hugeBufSpy).not.toHaveBeenCalled();
     expect(screen.getAllByTestId("pls-evidence-item")).toHaveLength(2);
+
+    // Selecting more files than remaining slots (6 remaining out of 8) slices BEFORE reading extras & shows notice
+    const batchFiles = Array.from({ length: 8 }, (_, idx) => new File([`item-${idx}`], `ev-${idx}.txt`, { type: "text/plain" }));
+    const skippedSliceSpy = vi.spyOn(batchFiles[7]!, "slice");
+    fireEvent.change(screen.getByTestId("pls-evidence-file-input"), { target: { files: batchFiles } });
+    expect(await screen.findByTestId("pls-evidence-dropped-notice")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getAllByTestId("pls-evidence-item")).toHaveLength(8));
+    expect(skippedSliceSpy).not.toHaveBeenCalled();
     expect(fetchSpy).not.toHaveBeenCalled();
 
     unmount();
 
-    // Verify Arabic RTL rendering translates Studio headings cleanly
+    // Verify Arabic RTL rendering translates Studio headings cleanly without raw code constants
     const ar = studioTranslatorFor("ar");
     renderApp(<PlsEscrowStudio onClose={() => {}} />, { language: "ar" });
     expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(ar("title"));
-    expect(screen.getByTestId("pls-testnet-banner")).toHaveTextContent("ESCROW_MAINNET_ENABLED = false");
+    expect(screen.getByTestId("pls-testnet-banner")).toHaveTextContent(ar("policyBannerTitle"));
+    expect(screen.getByTestId("pls-testnet-banner").textContent).not.toContain("ESCROW_MAINNET_ENABLED");
   });
 
   it("ignores pls-escrow and pls-market fences nested inside outer markdown code blocks", () => {
@@ -475,8 +530,32 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     futureTsEnvelope.propose!.ts = Number.MAX_SAFE_INTEGER;
     expect(parsePlsEscrowBlock(JSON.stringify(futureTsEnvelope)).ok).toBe(false);
 
-    // Dispute preview carries `by` and valid BIP-340 `sig`
+    // Sample keys without proposerSecretKey emit NO propose frame
+    const unsignedSampleBlock = formatPlsEscrowBlock({
+      buyerXonly,
+      sellerXonly: WISP208_GOLDEN_VECTOR.sellerXonly,
+      arbitratorXonly: WISP208_GOLDEN_VECTOR.arbitratorXonly,
+      termsHash: WISP208_GOLDEN_VECTOR.termsHash,
+      amountSats: 50_000,
+      timelockBlocks: 0,
+      collateralType: "taproot-v0",
+      network: "signet",
+      title: "Unsigned Sample Check",
+    });
+    expect(unsignedSampleBlock.envelope.propose).toBeUndefined();
+
+    // Unsigned dispute preview (no signerSecretKey) omits sig; signed dispute preview carries `by` and valid BIP-340 `sig`
     const evItem = buildStudioEvidenceFromBytes("log.txt", new TextEncoder().encode("build ok"), 0);
+    const unsignedDispute = buildStudioDisputePreview({
+      contractId: p.id,
+      openedBy: "buyer",
+      reason: "Checksum mismatch",
+      evidence: [evItem],
+    });
+    expect(unsignedDispute.ok).toBe(true);
+    if (unsignedDispute.ok) {
+      expect(unsignedDispute.frame.sig).toBeUndefined();
+    }
     const dispute = buildStudioDisputePreview({
       contractId: p.id,
       openedBy: "buyer",

@@ -1,7 +1,7 @@
 {
   "title": "PLS Escrow Studio",
   "subtitle": "WISP 208 2-of-3 Bitcoin Taproot contracts, script-tree inspector, signed arbitrator directory, and SHA-256 evidence verifier.",
-  "policyBannerTitle": "Testnet & Signet Only (ESCROW_MAINNET_ENABLED = false)",
+  "policyBannerTitle": "Test networks only (Signet, Mutinynet, and Testnet4)",
   "policyBannerBody": "Contracts run exclusively on Signet, Mutinynet, and Testnet4 using test sats with zero monetary value. Mainnet addresses (bc1, 1..., 3...) are blocked by policy.",
   "chatContextLabel": "Active chat with {{name}}",
   "chatBlockedNotice": "This contact is blocked. You can inspect and copy blocks locally, but sending to this chat is disabled.",
@@ -60,7 +60,9 @@
     "copyEscrowBlock": "Copy pls-escrow Block",
     "copyContractJson": "Copy pls-agent JSON",
     "sendEscrowToChat": "Send Proposal to Chat",
-    "openInInspector": "Inspect Script Tree"
+    "openInInspector": "Inspect Script Tree",
+    "enterKeysPrompt": "Enter Buyer, Seller, and Arbitrator x-only public keys above to derive a contract address.",
+    "sampleKeyWarning": "Sample keys active: anyone can spend this address. Do not fund it; Copy and Send are disabled."
   },
   "inspector": {
     "treeHeading": "Live BIP-341 / BIP-342 Taproot Script Tree",
@@ -131,7 +133,9 @@
     "generateTestKey": "Generate Test Key",
     "signListingButton": "Sign & Preview pls-market Block",
     "copyMarketBlock": "Copy pls-market Block",
-    "sendMarketToChat": "Send Listing to Chat"
+    "sendMarketToChat": "Send Listing to Chat",
+    "showSecret": "Show",
+    "hideSecret": "Hide"
   },
   "evidence": {
     "heading": "WISP 501 / 503 Dispute Evidence & SHA-256 Verifier",
@@ -162,6 +166,7 @@
     "stepDigest": "3. Canonical UnsignedContract Digest (hashFromJSON)",
     "stepLockbox": "4. Witness v1 Taproot Lockbox Address",
     "stepEvidence": "5. Dispute Evidence Bundle Digest",
-    "fileSizeError": "Rejected {{name}}. Evidence files must be between 1 byte and 100 MiB."
+    "fileSizeError": "Rejected {{name}}. Evidence files must be between 1 byte and 100 MiB.",
+    "filesDroppedNotice": "Skipped {{dropped}} extra file(s); at most {{max}} evidence items are kept per dispute."
   }
 }

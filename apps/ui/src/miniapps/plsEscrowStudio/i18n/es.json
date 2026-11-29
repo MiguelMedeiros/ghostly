@@ -1,7 +1,7 @@
 {
   "title": "PLS Escrow Studio",
   "subtitle": "Contratos Bitcoin Taproot 2-de-3 (WISP 208), inspector de árbol de scripts, directorio firmado de árbitros y verificador SHA-256.",
-  "policyBannerTitle": "Solo Testnet y Signet (ESCROW_MAINNET_ENABLED = false)",
+  "policyBannerTitle": "Solo redes de prueba (Signet, Mutinynet y Testnet4)",
   "policyBannerBody": "Los contratos se ejecutan exclusivamente en Signet, Mutinynet y Testnet4 usando sats de prueba sin valor monetario. Las direcciones Mainnet (bc1, 1..., 3...) están bloqueadas por política.",
   "chatContextLabel": "Chat activo con {{name}}",
   "chatBlockedNotice": "Este contacto está bloqueado. Puedes inspeccionar y copiar bloques localmente, pero el envío en este chat está desactivado.",
@@ -60,7 +60,9 @@
     "copyEscrowBlock": "Copiar Bloque pls-escrow",
     "copyContractJson": "Copiar JSON pls-agent",
     "sendEscrowToChat": "Enviar Propuesta al Chat",
-    "openInInspector": "Inspeccionar Árbol de Scripts"
+    "openInInspector": "Inspeccionar Árbol de Scripts",
+    "enterKeysPrompt": "Introduce arriba las claves públicas x-only de Comprador, Vendedor y Árbitro para derivar la dirección del contrato.",
+    "sampleKeyWarning": "Claves de ejemplo activas: cualquiera puede gastar esta dirección. No envíes fondos; Copiar y Enviar están desactivados."
   },
   "inspector": {
     "treeHeading": "Árbol de Scripts Taproot BIP-341 / BIP-342 en Vivo",
@@ -131,7 +133,9 @@
     "generateTestKey": "Generar Clave de Prueba",
     "signListingButton": "Firmar y Previsualizar Bloque pls-market",
     "copyMarketBlock": "Copiar Bloque pls-market",
-    "sendMarketToChat": "Enviar Anuncio al Chat"
+    "sendMarketToChat": "Enviar Anuncio al Chat",
+    "showSecret": "Mostrar",
+    "hideSecret": "Ocultar"
   },
   "evidence": {
     "heading": "Evidencias de Disputa WISP 501 / 503 y Verificador SHA-256",
@@ -162,6 +166,7 @@
     "stepDigest": "3. Resumen Canónico UnsignedContract (hashFromJSON)",
     "stepLockbox": "4. Dirección de Bóveda Taproot Witness v1",
     "stepEvidence": "5. Resumen del Paquete de Evidencias de Disputa",
-    "fileSizeError": "Archivo {{name}} rechazado. Los archivos de evidencia deben tener entre 1 byte y 100 MiB."
+    "fileSizeError": "Archivo {{name}} rechazado. Los archivos de evidencia deben tener entre 1 byte y 100 MiB.",
+    "filesDroppedNotice": "Se omitieron {{dropped}} archivo(s) adicionales; se conservan como máximo {{max}} evidencias por disputa."
   }
 }

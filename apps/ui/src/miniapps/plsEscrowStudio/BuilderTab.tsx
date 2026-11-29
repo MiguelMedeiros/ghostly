@@ -52,6 +52,7 @@ export interface DerivedContractFailure {
   code: EscrowErrorCode;
   reason: string;
   mainnetField?: string;
+  missingRoleKeys?: boolean;
   termsHash: string;
 }
 
@@ -64,6 +65,7 @@ export function BuilderTab({
   onLoadGolden,
   onFillDemoKeys,
   outcome,
+  usesSampleKey,
   canSendToChat,
   sendingToChat,
   onCopyBlock,
@@ -79,6 +81,7 @@ export function BuilderTab({
   onLoadGolden: () => void;
   onFillDemoKeys: () => void;
   outcome: BuilderOutcome;
+  usesSampleKey: boolean;
   canSendToChat: boolean;
   sendingToChat: boolean;
   onCopyBlock: (text: string) => void;
@@ -440,17 +443,30 @@ export function BuilderTab({
         </div>
       </section>
 
-      {/* Validation error OR Derived Lockbox output */}
+      {/* Sample-key warning whenever any role uses a golden-vector or seeded demo key */}
+      {usesSampleKey && (
+        <Notice tone="warning" testId="pls-sample-key-warning">
+          <span className="[overflow-wrap:anywhere]">{s("builder.sampleKeyWarning")}</span>
+        </Notice>
+      )}
+
+      {/* Validation status OR Derived Lockbox output */}
       {!outcome.ok ? (
-        <div role="alert" data-testid="pls-builder-error" data-error-code={outcome.code} className="min-w-0">
-          <Notice tone="error">
-            <span className="[overflow-wrap:anywhere]">
-              {outcome.code === "mainnet_disabled" && outcome.mainnetField
-                ? s("builder.mainnetBlockedAlert", { field: outcome.mainnetField })
-                : s("builder.validationErrorAlert", { code: outcome.code, reason: outcome.reason })}
-            </span>
+        outcome.missingRoleKeys ? (
+          <Notice testId="pls-enter-keys-prompt">
+            <span className="[overflow-wrap:anywhere]">{s("builder.enterKeysPrompt")}</span>
           </Notice>
-        </div>
+        ) : (
+          <div role="alert" data-testid="pls-builder-error" data-error-code={outcome.code} className="min-w-0">
+            <Notice tone="error">
+              <span className="[overflow-wrap:anywhere]">
+                {outcome.code === "mainnet_disabled" && outcome.mainnetField
+                  ? s("builder.mainnetBlockedAlert", { field: outcome.mainnetField })
+                  : s("builder.validationErrorAlert", { code: outcome.code, reason: outcome.reason })}
+              </span>
+            </Notice>
+          </div>
+        )
       ) : (
         <section
           aria-labelledby={`${idPrefix}-derived`}
@@ -492,30 +508,46 @@ export function BuilderTab({
               </code>
             </div>
           </div>
-
-          <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <Button variant="primary" data-testid="pls-copy-escrow-block" onClick={() => onCopyBlock(outcome.block)}>
-              {s("builder.copyEscrowBlock")}
-            </Button>
-            {canSendToChat && (
-              <Button
-                variant="primary"
-                data-testid="pls-send-escrow-chat"
-                loading={sendingToChat}
-                onClick={() => onSendBlockToChat(outcome.block)}
-              >
-                {s("builder.sendEscrowToChat")}
-              </Button>
-            )}
-            <Button data-testid="pls-copy-contract-json" onClick={() => onCopyContractJson(outcome.contractJson)}>
-              {s("builder.copyContractJson")}
-            </Button>
-            <Button data-testid="pls-jump-inspector" onClick={onOpenInspector}>
-              {s("builder.openInInspector")}
-            </Button>
-          </div>
         </section>
       )}
+
+      <div className="flex flex-wrap items-center gap-2 min-w-0">
+        <Button
+          variant="primary"
+          data-testid="pls-copy-escrow-block"
+          disabled={!outcome.ok || usesSampleKey}
+          onClick={() => {
+            if (outcome.ok && !usesSampleKey) onCopyBlock(outcome.block);
+          }}
+        >
+          {s("builder.copyEscrowBlock")}
+        </Button>
+        {canSendToChat && (
+          <Button
+            variant="primary"
+            data-testid="pls-send-escrow-chat"
+            disabled={!outcome.ok || usesSampleKey || sendingToChat}
+            loading={sendingToChat}
+            onClick={() => {
+              if (outcome.ok && !usesSampleKey) onSendBlockToChat(outcome.block);
+            }}
+          >
+            {s("builder.sendEscrowToChat")}
+          </Button>
+        )}
+        <Button
+          data-testid="pls-copy-contract-json"
+          disabled={!outcome.ok || usesSampleKey}
+          onClick={() => {
+            if (outcome.ok && !usesSampleKey) onCopyContractJson(outcome.contractJson);
+          }}
+        >
+          {s("builder.copyContractJson")}
+        </Button>
+        <Button data-testid="pls-jump-inspector" onClick={onOpenInspector}>
+          {s("builder.openInInspector")}
+        </Button>
+      </div>
     </div>
   );
 }

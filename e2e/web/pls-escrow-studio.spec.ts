@@ -46,12 +46,15 @@ test(
     await ana.page.getByTestId("studio-app-pls-escrow-open").click();
     const studio = ana.page.getByTestId("pls-escrow-studio");
     await expect(studio).toBeVisible();
-    await expect(ana.page.getByTestId("pls-testnet-banner")).toContainText("ESCROW_MAINNET_ENABLED = false");
+    await expect(ana.page.getByTestId("pls-testnet-banner")).toContainText("Test networks only");
+    await expect(ana.page.getByTestId("pls-copy-escrow-block")).toBeDisabled();
 
-    // 1. Contract Builder: pinned WISP 208 golden vector & Mainnet address rejection
+    // 1. Contract Builder: pinned WISP 208 golden vector (Copy stays disabled on sample keys) & Mainnet address rejection
     await ana.page.getByTestId("pls-load-golden").click();
     await expect(ana.page.getByTestId("pls-derived-address")).toHaveText(GOLDEN_ADDRESS);
     await expect(ana.page.getByTestId("pls-derived-digest")).toHaveText(GOLDEN_DIGEST);
+    await expect(ana.page.getByTestId("pls-sample-key-warning")).toBeVisible();
+    await expect(ana.page.getByTestId("pls-copy-escrow-block")).toBeDisabled();
 
     if (shotsDir) {
       await ana.page.screenshot({ path: join(shotsDir, "02-builder-en-dark-desktop.png") });
@@ -73,13 +76,15 @@ test(
     await ana.page.getByTestId("pls-verify-load-current").click();
     await expect(ana.page.getByTestId("pls-verify-result")).toHaveAttribute("data-verified", "true");
 
-    // 3. Arbitrator Directory: BIP-340 verified listings & 1-click selection
+    // 3. Arbitrator Directory: demo arbitrators cannot be selected; freshly signed CSPRNG listing can be selected
     await ana.page.getByTestId("pls-tab-market").click();
     await expect(ana.page.getByTestId("pls-market-verified-badge").first()).toBeVisible();
+    await expect(ana.page.getByTestId("pls-select-arbitrator-pls-demo-arb-signet-1")).toHaveCount(0);
     if (shotsDir) {
       await ana.page.screenshot({ path: join(shotsDir, "04-market-en-dark-desktop.png") });
     }
-    await ana.page.getByTestId("pls-select-arbitrator-pls-demo-arb-signet-1").click();
+    await ana.page.getByTestId("pls-pub-sign").click();
+    await ana.page.getByTestId("pls-select-arbitrator-pls-arb-signet-custom").click();
     await expect(ana.page.getByTestId("pls-studio-panel-builder")).toBeVisible();
 
     // 4. Dispute Evidence: local SHA-256 hashing
@@ -124,6 +129,7 @@ test(
     await ana.page.goto("/#/apps");
     await ana.page.getByTestId("studio-app-pls-escrow-open").click();
     await expect(ana.page.getByTestId("pls-escrow-studio")).toBeVisible();
+    await ana.page.getByTestId("pls-load-golden").click();
     for (const width of [375, 320]) {
       await ana.page.setViewportSize({ width, height: 812 });
       for (const tab of ["builder", "inspector", "market", "evidence"] as const) {

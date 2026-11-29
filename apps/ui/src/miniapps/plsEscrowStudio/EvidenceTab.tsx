@@ -6,7 +6,7 @@ import {
   MAX_EVIDENCE_FILE_BYTES,
   buildStudioDisputePreview,
   buildStudioEvidenceFromBytes,
-  resolveStudioDemoSecretKeyForRole,
+  hashFileChunkedEvidence,
   sha256HexUtf8,
   studioUtf8Encode,
   type EscrowEvidenceWire,
@@ -26,6 +26,7 @@ export function EvidenceTab({
   const idPrefix = useId();
   const [items, setItems] = useState<EscrowEvidenceWire[]>([]);
   const [fileError, setFileError] = useState<string | null>(null);
+  const [droppedNotice, setDroppedNotice] = useState<string | null>(null);
   const [statementText, setStatementText] = useState("");
   const [statementName, setStatementName] = useState("delivery-statement.txt");
   const [expectedHash, setExpectedHash] = useState("");
@@ -39,21 +40,43 @@ export function EvidenceTab({
     const fileList = e.target.files;
     if (!fileList || fileList.length === 0) return;
     const files = Array.from(fileList);
-    for (const f of files) {
+    const remainingSlots = Math.max(0, ESCROW_LIMITS.maxEvidence - items.length);
+    const toProcess = files.slice(0, remainingSlots);
+    const droppedCount = files.length - toProcess.length;
+
+    for (const f of toProcess) {
       if (f.size <= 0 || f.size > MAX_EVIDENCE_FILE_BYTES) {
         setFileError(s("evidence.fileSizeError", { name: f.name || "file" }));
+        setDroppedNotice(null);
         e.target.value = "";
         return;
       }
     }
-    setFileError(null);
-    const built: EscrowEvidenceWire[] = [];
-    for (let i = 0; i < files.length; i++) {
-      const f = files[i]!;
-      const bytes = new Uint8Array(await f.arrayBuffer());
-      built.push(buildStudioEvidenceFromBytes(f.name, bytes, items.length + i));
+    if (remainingSlots === 0 && files.length > 0) {
+      for (const f of files) {
+        if (f.size <= 0 || f.size > MAX_EVIDENCE_FILE_BYTES) {
+          setFileError(s("evidence.fileSizeError", { name: f.name || "file" }));
+          e.target.value = "";
+          return;
+        }
+      }
     }
-    setItems((prev) => [...prev, ...built].slice(0, ESCROW_LIMITS.maxEvidence));
+
+    setFileError(null);
+    setDroppedNotice(
+      droppedCount > 0
+        ? s("evidence.filesDroppedNotice", { dropped: droppedCount, max: ESCROW_LIMITS.maxEvidence })
+        : null,
+    );
+
+    const built: EscrowEvidenceWire[] = [];
+    for (let i = 0; i < toProcess.length; i++) {
+      const f = toProcess[i]!;
+      built.push(await hashFileChunkedEvidence(f, items.length + i));
+    }
+    if (built.length > 0) {
+      setItems((prev) => [...prev, ...built].slice(0, ESCROW_LIMITS.maxEvidence));
+    }
     e.target.value = "";
   };
 
@@ -78,25 +101,14 @@ export function EvidenceTab({
   const disputePreview = useMemo(() => {
     const buyerSplit = buyerSplitInput.trim() ? Number(buyerSplitInput.trim()) : undefined;
     const sellerSplit = sellerSplitInput.trim() ? Number(sellerSplitInput.trim()) : undefined;
-    const roleXonly = outcome.ok
-      ? openedBy === "buyer"
-        ? outcome.derived.buyerXonly
-        : outcome.derived.sellerXonly
-      : "";
-    const matchedSk = roleXonly ? resolveStudioDemoSecretKeyForRole(openedBy, roleXonly) : undefined;
-    try {
-      return buildStudioDisputePreview({
-        contractId: outcome.ok ? (outcome.envelope.propose?.id ?? `esc_${outcome.envelope.unsignedContractDigest.slice(0, 16)}`) : "esc_studio00000001",
-        openedBy,
-        reason,
-        evidence: items,
-        ...(matchedSk ? { signerSecretKey: matchedSk } : {}),
-        ...(buyerSplit !== undefined && Number.isSafeInteger(buyerSplit) && buyerSplit > 0 ? { buyerSplitSats: buyerSplit } : {}),
-        ...(sellerSplit !== undefined && Number.isSafeInteger(sellerSplit) && sellerSplit > 0 ? { sellerSplitSats: sellerSplit } : {}),
-      });
-    } finally {
-      matchedSk?.fill(0);
-    }
+    return buildStudioDisputePreview({
+      contractId: outcome.ok ? (outcome.envelope.propose?.id ?? `esc_${outcome.envelope.unsignedContractDigest.slice(0, 16)}`) : "esc_studio00000001",
+      openedBy,
+      reason,
+      evidence: items,
+      ...(buyerSplit !== undefined && Number.isSafeInteger(buyerSplit) && buyerSplit > 0 ? { buyerSplitSats: buyerSplit } : {}),
+      ...(sellerSplit !== undefined && Number.isSafeInteger(sellerSplit) && sellerSplit > 0 ? { sellerSplitSats: sellerSplit } : {}),
+    });
   }, [outcome, openedBy, reason, items, buyerSplitInput, sellerSplitInput]);
 
   return (
@@ -125,6 +137,11 @@ export function EvidenceTab({
           {fileError && (
             <Notice tone="error" testId="pls-evidence-file-error">
               <span className="[overflow-wrap:anywhere]">{fileError}</span>
+            </Notice>
+          )}
+          {droppedNotice && (
+            <Notice tone="warning" testId="pls-evidence-dropped-notice">
+              <span className="[overflow-wrap:anywhere]">{droppedNotice}</span>
             </Notice>
           )}
         </div>

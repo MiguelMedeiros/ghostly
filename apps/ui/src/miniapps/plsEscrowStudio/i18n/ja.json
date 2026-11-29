@@ -1,7 +1,7 @@
 {
   "title": "PLS Escrow Studio",
   "subtitle": "WISP 208 2-of-3 Bitcoin Taproot 契約作成、スクリプトツリー検査、署名付き仲裁人ディレクトリ、SHA-256 証拠検証ツール。",
-  "policyBannerTitle": "Testnet / Signet 専用 (ESCROW_MAINNET_ENABLED = false)",
+  "policyBannerTitle": "テストネットワーク専用 (Signet・Mutinynet・Testnet4)",
   "policyBannerBody": "契約は金銭的価値のないテスト sat を用い、Signet・Mutinynet・Testnet4 上でのみ動作します。Mainnet アドレス (bc1, 1..., 3...) はポリシーにより拒否されます。",
   "chatContextLabel": "{{name}} とのチャットで開いています",
   "chatBlockedNotice": "この連絡先はブロック中です。ローカルでの検証やコピーは可能ですが、チャットへの送信は無効です。",
@@ -60,7 +60,9 @@
     "copyEscrowBlock": "pls-escrow ブロックをコピー",
     "copyContractJson": "pls-agent JSON をコピー",
     "sendEscrowToChat": "提案をチャットに送信",
-    "openInInspector": "スクリプトツリーを検査"
+    "openInInspector": "スクリプトツリーを検査",
+    "enterKeysPrompt": "買い手・売り手・仲裁人の x-only 公開鍵を上に入力すると契約アドレスを導出します。",
+    "sampleKeyWarning": "サンプル鍵が使用中です。誰でもこのアドレスから送金できるため入金しないでください（コピーと送信は無効です）。"
   },
   "inspector": {
     "treeHeading": "ライブ BIP-341 / BIP-342 Taproot スクリプトツリー",
@@ -131,7 +133,9 @@
     "generateTestKey": "テスト鍵を生成",
     "signListingButton": "署名して pls-market ブロックを生成",
     "copyMarketBlock": "pls-market ブロックをコピー",
-    "sendMarketToChat": "掲載をチャットに送信"
+    "sendMarketToChat": "掲載をチャットに送信",
+    "showSecret": "表示",
+    "hideSecret": "非表示"
   },
   "evidence": {
     "heading": "WISP 501 / 503 紛争証拠・SHA-256 検証",
@@ -162,6 +166,7 @@
     "stepDigest": "3. 正規 UnsignedContract ダイジェスト (hashFromJSON)",
     "stepLockbox": "4. Witness v1 Taproot ロックボックスアドレス",
     "stepEvidence": "5. 紛争証拠バンドルダイジェスト",
-    "fileSizeError": "{{name}} は拒否されました。証拠ファイルのサイズは 1 バイト以上 100 MiB 以下である必要があります。"
+    "fileSizeError": "{{name}} は拒否されました。証拠ファイルのサイズは 1 バイト以上 100 MiB 以下である必要があります。",
+    "filesDroppedNotice": "上限 {{max}} 件を超えたため {{dropped}} 個のファイルをスキップしました。"
   }
 }

@@ -1,7 +1,7 @@
 {
   "title": "استوديو الضمان PLS",
   "subtitle": "عقود بيتكوين Taproot بصيغة 2 من 3 (WISP 208)، وفاحص شجرة السكربت، ودليل المحكّمين الموقّع، ومدقق SHA-256.",
-  "policyBannerTitle": "شبكات الاختبار وSignet فقط (\u2066ESCROW_MAINNET_ENABLED = false\u2069)",
+  "policyBannerTitle": "شبكات الاختبار فقط (Signet وMutinynet وTestnet4)",
   "policyBannerBody": "تعمل العقود حصريًا على Signet وMutinynet وTestnet4 باستخدام وحدات ساتوشي تجريبية بلا قيمة مالية. عناوين الشبكة الرئيسية (\u2066bc1\u2069 و\u20661...\u2069 و\u20663...\u2069) محظورة بموجب السياسة.",
   "chatContextLabel": "محادثة نشطة مع {{name}}",
   "chatBlockedNotice": "جهة الاتصال هذه محظورة. يمكنك فحص الكتل ونسخها محليًا، لكن الإرسال في هذه المحادثة معطّل.",
@@ -60,7 +60,9 @@
     "copyEscrowBlock": "نسخ كتلة pls-escrow",
     "copyContractJson": "نسخ JSON بصيغة pls-agent",
     "sendEscrowToChat": "إرسال المقترح إلى المحادثة",
-    "openInInspector": "فحص شجرة السكربت"
+    "openInInspector": "فحص شجرة السكربت",
+    "enterKeysPrompt": "أدخل المفاتيح العامة x-only للمشتري والبائع والمحكّم أعلاه لاشتقاق عنوان العقد.",
+    "sampleKeyWarning": "مفاتيح تجريبية نشطة: يمكن لأي شخص إنفاق هذا العنوان. لا تموّله؛ تم تعطيل النسخ والإرسال."
   },
   "inspector": {
     "treeHeading": "شجرة سكربت Taproot المباشرة (BIP-341 / BIP-342)",
@@ -141,7 +143,9 @@
     "generateTestKey": "توليد مفتاح تجريبي",
     "signListingButton": "توقيع ومعاينة كتلة pls-market",
     "copyMarketBlock": "نسخ كتلة pls-market",
-    "sendMarketToChat": "إرسال الإعلان إلى المحادثة"
+    "sendMarketToChat": "إرسال الإعلان إلى المحادثة",
+    "showSecret": "إظهار",
+    "hideSecret": "إخفاء"
   },
   "evidence": {
     "heading": "أدلة النزاع WISP 501 / 503 ومدقق SHA-256",
@@ -172,6 +176,7 @@
     "stepDigest": "3. البصمة القياسية UnsignedContract (hashFromJSON)",
     "stepLockbox": "4. عنوان خزنة Taproot من الإصدار Witness v1",
     "stepEvidence": "5. بصمة حزمة أدلة النزاع",
-    "fileSizeError": "تم رفض الملف {{name}}. يجب أن يتراوح حجم ملفات الأدلة بين 1 بايت و100 ميغابايت."
+    "fileSizeError": "تم رفض الملف {{name}}. يجب أن يتراوح حجم ملفات الأدلة بين 1 بايت و100 ميغابايت.",
+    "filesDroppedNotice": "تم تخطي {{dropped}} ملف(ات) إضافية؛ يُحتفظ بحد أقصى {{max}} عناصر أدلة لكل نزاع."
   }
 }

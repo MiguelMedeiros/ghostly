@@ -8,6 +8,7 @@ import {
   extractPlsMarketBlocksFromText,
   formatPlsMarketBlock,
   hexToBytesStrict,
+  isSeededDemoMarketListing,
   reducePlsMarketListings,
   signPlsMarketListing,
   verifyPlsMarketListing,
@@ -69,6 +70,7 @@ export function MarketTab({
   const [pubDesc, setPubDesc] = useState("Verifies WISP 501/503 SHA-256 deliverable digests against contract terms.");
   const [pubPrice, setPubPrice] = useState("1200");
   const [pubSecretHex, setPubSecretHex] = useState(generateRandomSecretKeyHex);
+  const [showSecret, setShowSecret] = useState(false);
   const [signedBlock, setSignedBlock] = useState<string | null>(null);
   const [composerError, setComposerError] = useState<string | null>(null);
 
@@ -190,7 +192,7 @@ export function MarketTab({
           <ul data-testid="pls-market-list" className="space-y-2.5 min-w-0">
             {visible.map((item) => {
               const verified = verifyPlsMarketListing(item, { allowUnboundSender: true });
-              const isDemo = item.id.startsWith("pls-demo-");
+              const isDemo = isSeededDemoMarketListing(item);
               const typeLabel = s(`market.type_${item.listingType}`);
               return (
                 <li
@@ -246,7 +248,7 @@ export function MarketTab({
                         {item.authorXonly}
                       </code>
                     </div>
-                    {item.listingType === "arbitrator" ? (
+                    {item.listingType === "arbitrator" && !isDemo ? (
                       <Button
                         variant="primary"
                         data-testid={`pls-select-arbitrator-${item.id}`}
@@ -254,7 +256,7 @@ export function MarketTab({
                       >
                         {s("market.selectArbitrator")}
                       </Button>
-                    ) : (
+                    ) : !isDemo ? (
                       <Button
                         variant="secondary"
                         data-testid={`pls-copy-listing-${item.id}`}
@@ -262,7 +264,7 @@ export function MarketTab({
                       >
                         {s("market.copyMarketBlock")}
                       </Button>
-                    )}
+                    ) : null}
                   </div>
                 </li>
               );
@@ -422,14 +424,19 @@ export function MarketTab({
             <label htmlFor={`${idPrefix}-pub-sk`} className="text-xs font-medium text-text-secondary [overflow-wrap:anywhere]">
               {s("market.publishSecretLabel")}
             </label>
-            <Button data-testid="pls-pub-gen-key" onClick={handleGenerateKey}>
-              {s("market.generateTestKey")}
-            </Button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button data-testid="pls-pub-secret-toggle" onClick={() => setShowSecret((v) => !v)}>
+                {showSecret ? s("market.hideSecret") : s("market.showSecret")}
+              </Button>
+              <Button data-testid="pls-pub-gen-key" onClick={handleGenerateKey}>
+                {s("market.generateTestKey")}
+              </Button>
+            </div>
           </div>
           <input
             id={`${idPrefix}-pub-sk`}
             data-testid="pls-pub-secret"
-            type="password"
+            type={showSecret ? "text" : "password"}
             autoComplete="off"
             dir="ltr"
             spellCheck={false}

@@ -1,7 +1,7 @@
 {
   "title": "PLS 托管工作室",
   "subtitle": "WISP 208 2-of-3 比特币 Taproot 合约构建器、脚本树检查器、签名仲裁员目录与 SHA-256 证据校验器。",
-  "policyBannerTitle": "仅限 Testnet 与 Signet (ESCROW_MAINNET_ENABLED = false)",
+  "policyBannerTitle": "仅限测试网络 (Signet、Mutinynet 与 Testnet4)",
   "policyBannerBody": "合约仅在 Signet、Mutinynet 和 Testnet4 上使用无货币价值的测试聪运行。策略强制拦截主网地址 (bc1, 1..., 3...)。",
   "chatContextLabel": "当前会话联系人：{{name}}",
   "chatBlockedNotice": "该联系人已被屏蔽。你可以在本地检查和复制代码块，但无法发送到此聊天。",
@@ -60,7 +60,9 @@
     "copyEscrowBlock": "复制 pls-escrow 代码块",
     "copyContractJson": "复制 pls-agent JSON",
     "sendEscrowToChat": "发送提案到聊天",
-    "openInInspector": "查看脚本树详情"
+    "openInInspector": "查看脚本树详情",
+    "enterKeysPrompt": "请在上方输入买方、卖方与仲裁员的 x-only 公钥以派生合约地址。",
+    "sampleKeyWarning": "当前使用示例密钥：任何人都可花费该地址资金。请勿注资；复制与发送已禁用。"
   },
   "inspector": {
     "treeHeading": "实时 BIP-341 / BIP-342 Taproot 脚本树",
@@ -131,7 +133,9 @@
     "generateTestKey": "生成测试私钥",
     "signListingButton": "签名并预览 pls-market 代码块",
     "copyMarketBlock": "复制 pls-market 代码块",
-    "sendMarketToChat": "发送条目到聊天"
+    "sendMarketToChat": "发送条目到聊天",
+    "showSecret": "显示",
+    "hideSecret": "隐藏"
   },
   "evidence": {
     "heading": "WISP 501 / 503 争议证据与 SHA-256 校验器",
@@ -162,6 +166,7 @@
     "stepDigest": "3. 规范 UnsignedContract 摘要 (hashFromJSON)",
     "stepLockbox": "4. Witness v1 Taproot 锁箱地址",
     "stepEvidence": "5. 争议证据包汇总摘要",
-    "fileSizeError": "已拒绝 {{name}}。证据文件大小必须介于 1 字节至 100 MiB 之间。"
+    "fileSizeError": "已拒绝 {{name}}。证据文件大小必须介于 1 字节至 100 MiB 之间。",
+    "filesDroppedNotice": "已跳过 {{dropped}} 个超出上限的文件；每次争议最多保留 {{max}} 项证据。"
   }
 }

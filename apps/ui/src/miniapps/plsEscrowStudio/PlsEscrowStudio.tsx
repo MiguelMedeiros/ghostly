@@ -14,6 +14,8 @@ import {
   formatPlsContractFile,
   formatPlsEscrowBlock,
   getSeededDemoMarketListings,
+  isKnownStudioSampleXonly,
+  isSeededDemoMarketListing,
   isValidZ32PeerKey,
   sha256HexUtf8,
   validateStudioPayoutInput,
@@ -59,11 +61,11 @@ function initialBuilderDraft(): BuilderDraftState {
     termsText: first.defaultTerms,
     customTermsHashMode: false,
     customTermsHash: "",
-    buyerXonly: demoSampleXonly("studio-default-buyer"),
+    buyerXonly: "",
     buyerPayoutAddress: "",
-    sellerXonly: demoSampleXonly("studio-default-seller"),
+    sellerXonly: "",
     sellerPayoutAddress: "",
-    arbitratorXonly: demoSampleXonly("arb-civic-desk"),
+    arbitratorXonly: "",
     arbitratorPayoutAddress: "",
     arbitratorFeeInput: "1500",
   };
@@ -89,6 +91,7 @@ export function PlsEscrowStudio({
   });
 
   const [tab, setTab] = useState<StudioTabId>(initialTab);
+  const [marketOpened, setMarketOpened] = useState(() => initialTab === "market");
   const [draft, setDraft] = useState<BuilderDraftState>(initialBuilderDraft);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [sendingToChat, setSendingToChat] = useState(false);
@@ -97,6 +100,13 @@ export function PlsEscrowStudio({
   const [marketEntries, setMarketEntries] = useState<readonly unknown[]>(() => [...getSeededDemoMarketListings()]);
 
   useEffect(() => {
+    if (tab === "market" && !marketOpened) {
+      setMarketOpened(true);
+    }
+  }, [tab, marketOpened]);
+
+  useEffect(() => {
+    if (!marketOpened) return;
     let active = true;
     const linkIds: string[] = [];
     if (chat?.linkId) linkIds.push(chat.linkId);
@@ -136,7 +146,7 @@ export function PlsEscrowStudio({
     return () => {
       active = false;
     };
-  }, [chat?.linkId]);
+  }, [marketOpened, chat?.linkId]);
 
   const patchDraft = useCallback((patch: Partial<BuilderDraftState>) => {
     setDraft((prev) => ({ ...prev, ...patch }));
@@ -191,6 +201,17 @@ export function PlsEscrowStudio({
     }));
   }, []);
 
+  const usesSampleKey = useMemo(
+    () =>
+      isKnownStudioSampleXonly(draft.buyerXonly) ||
+      isKnownStudioSampleXonly(draft.sellerXonly) ||
+      isKnownStudioSampleXonly(draft.arbitratorXonly),
+    [draft.buyerXonly, draft.sellerXonly, draft.arbitratorXonly],
+  );
+
+  const activeLinkView = chat?.linkId ? engine.state?.links.find((l) => l.id === chat.linkId) : undefined;
+  const chatBuyerPeer = isValidZ32PeerKey(activeLinkView?.participationKey) ? activeLinkView.participationKey : undefined;
+
   const outcome = useMemo<BuilderOutcome>(() => {
     const termsHash = draft.customTermsHashMode
       ? draft.customTermsHash.trim().toLowerCase()
@@ -215,15 +236,22 @@ export function PlsEscrowStudio({
       }
     }
 
+    if (!draft.buyerXonly.trim() || !draft.sellerXonly.trim() || !draft.arbitratorXonly.trim()) {
+      return {
+        ok: false,
+        code: "invalid_pubkey",
+        reason: s("builder.enterKeysPrompt"),
+        missingRoleKeys: true,
+        termsHash,
+      };
+    }
+
     const amountSats = Number(draft.amountSatsInput.trim());
     const sellerBondSats = draft.collateralType === "taproot-v0" ? Number(draft.sellerBondSatsInput.trim() || "0") : 0;
     const minConfirmations = Number(draft.minConfirmationsInput.trim() || "1");
     const timelockBlocks = draft.collateralType === "taproot-csv-v1" ? Number(draft.timelockBlocksInput.trim() || "0") : 0;
     const arbFeeRaw = draft.arbitratorFeeInput.trim();
     const arbitratorFeeSats = arbFeeRaw === "" ? undefined : Number(arbFeeRaw);
-
-    const activeLinkView = chat?.linkId ? engine.state?.links.find((l) => l.id === chat.linkId) : undefined;
-    const chatBuyerPeer = isValidZ32PeerKey(activeLinkView?.participationKey) ? activeLinkView.participationKey : undefined;
 
     try {
       const formatted = formatPlsEscrowBlock({
@@ -270,7 +298,7 @@ export function PlsEscrowStudio({
         termsHash,
       };
     }
-  }, [draft, s]);
+  }, [draft, s, chatBuyerPeer]);
 
   const copyText = useCallback(
     async (text: string) => {
@@ -309,6 +337,7 @@ export function PlsEscrowStudio({
 
   const handleSelectArbitrator = useCallback(
     (listing: PlsMarketListingFrame) => {
+      if (isSeededDemoMarketListing(listing)) return;
       setDraft((prev) => ({
         ...prev,
         arbitratorXonly: listing.authorXonly,
@@ -452,11 +481,21 @@ export function PlsEscrowStudio({
               onLoadGolden={handleLoadGolden}
               onFillDemoKeys={handleFillDemoKeys}
               outcome={outcome}
+              usesSampleKey={usesSampleKey}
               canSendToChat={canSendToChat}
               sendingToChat={sendingToChat}
-              onCopyBlock={(txt) => void copyText(txt)}
-              onCopyContractJson={(txt) => void copyText(txt)}
-              onSendBlockToChat={(txt) => void sendToChat(txt)}
+              onCopyBlock={(txt) => {
+                if (!outcome.ok || usesSampleKey) return;
+                void copyText(txt);
+              }}
+              onCopyContractJson={(txt) => {
+                if (!outcome.ok || usesSampleKey) return;
+                void copyText(txt);
+              }}
+              onSendBlockToChat={(txt) => {
+                if (!outcome.ok || usesSampleKey) return;
+                void sendToChat(txt);
+              }}
               onOpenInspector={() => setTab("inspector")}
               s={s}
               language={language}

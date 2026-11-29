@@ -1,7 +1,7 @@
 {
   "title": "PLS Escrow Studio",
   "subtitle": "Contrats Bitcoin Taproot 2-sur-3 (WISP 208), inspecteur d'arbre de scripts, annuaire signé d'arbitres et vérificateur SHA-256.",
-  "policyBannerTitle": "Testnet et Signet uniquement (ESCROW_MAINNET_ENABLED = false)",
+  "policyBannerTitle": "Réseaux de test uniquement (Signet, Mutinynet et Testnet4)",
   "policyBannerBody": "Les contrats fonctionnent exclusivement sur Signet, Mutinynet et Testnet4 avec des sats de test sans valeur monétaire. Les adresses Mainnet (bc1, 1..., 3...) sont bloquées par politique.",
   "chatContextLabel": "Discussion active avec {{name}}",
   "chatBlockedNotice": "Ce contact est bloqué. Vous pouvez inspecter et copier des blocs localement, mais l'envoi dans cette discussion est désactivé.",
@@ -60,7 +60,9 @@
     "copyEscrowBlock": "Copier le Bloc pls-escrow",
     "copyContractJson": "Copier le JSON pls-agent",
     "sendEscrowToChat": "Envoyer la Proposition",
-    "openInInspector": "Inspecter l'Arbre de Scripts"
+    "openInInspector": "Inspecter l'Arbre de Scripts",
+    "enterKeysPrompt": "Saisissez ci-dessus les clés publiques x-only Acheteur, Vendeur et Arbitre pour dériver une adresse de contrat.",
+    "sampleKeyWarning": "Clés d’exemple actives : tout le monde peut dépenser cette adresse. Ne la financez pas ; Copier et Envoyer sont désactivés."
   },
   "inspector": {
     "treeHeading": "Arbre de Scripts Taproot BIP-341 / BIP-342 en Direct",
@@ -131,7 +133,9 @@
     "generateTestKey": "Générer une Clé de Test",
     "signListingButton": "Signer et Prévisualiser le Bloc pls-market",
     "copyMarketBlock": "Copier le Bloc pls-market",
-    "sendMarketToChat": "Envoyer l'Annonce"
+    "sendMarketToChat": "Envoyer l'Annonce",
+    "showSecret": "Afficher",
+    "hideSecret": "Masquer"
   },
   "evidence": {
     "heading": "Preuves de Litige WISP 501 / 503 et Vérificateur SHA-256",
@@ -162,6 +166,7 @@
     "stepDigest": "3. Empreinte Canonique UnsignedContract (hashFromJSON)",
     "stepLockbox": "4. Adresse du Coffre Taproot Witness v1",
     "stepEvidence": "5. Empreinte du Dossier de Preuves de Litige",
-    "fileSizeError": "Fichier {{name}} refusé. Les pièces de preuve doivent faire entre 1 octet et 100 Mio."
+    "fileSizeError": "Fichier {{name}} refusé. Les pièces de preuve doivent faire entre 1 octet et 100 Mio.",
+    "filesDroppedNotice": "{{dropped}} fichier(s) supplémentaire(s) ignoré(s) ; {{max}} preuves maximum sont conservées par litige."
   }
 }

@@ -282,25 +282,51 @@ export interface PlsEscrowBlockEnvelope {
   propose?: StudioProposeFrame;
 }
 
-const STUDIO_KNOWN_BUYER_SEEDS = ["studio-default-buyer", "studio-sample-buyer"] as const;
-const STUDIO_KNOWN_SELLER_SEEDS = ["studio-default-seller", "studio-sample-seller"] as const;
-
-/** Resolves a Studio test-only secret key when `buyerXonly` matches one of Studio's generated sample buyer keys. */
-export function resolveStudioDemoSecretKeyForXonly(buyerXonly: string): Uint8Array | undefined {
-  return resolveStudioDemoSecretKeyForRole("buyer", buyerXonly);
-}
-
-/** Resolves a Studio test-only secret key for `buyer` or `seller` when `xonly` matches a Studio sample key. */
-export function resolveStudioDemoSecretKeyForRole(role: "buyer" | "seller", xonly: string): Uint8Array | undefined {
-  const lower = xonly.trim().toLowerCase();
-  if (!/^[0-9a-f]{64}$/.test(lower)) return undefined;
-  const seeds = role === "buyer" ? STUDIO_KNOWN_BUYER_SEEDS : STUDIO_KNOWN_SELLER_SEEDS;
-  for (const label of seeds) {
-    const sk = demoTestSecretKey(label);
-    if (escrowXonlyPubkeyFromSecret(sk) === lower) return sk;
+function demoPubkeyFromLabel(label: string): string {
+  const sk = demoTestSecretKey(label);
+  try {
+    return escrowXonlyPubkeyFromSecret(sk);
+  } finally {
     sk.fill(0);
   }
-  return undefined;
+}
+
+/** Author x-only pubkeys of the 3 built-in Signet sample market listings (public secrets; never selectable into contracts). */
+export const SEEDED_DEMO_AUTHOR_XONLY_KEYS: ReadonlySet<string> = new Set([
+  demoPubkeyFromLabel("arb-civic-desk"),
+  demoPubkeyFromLabel("arb-code-audit"),
+  demoPubkeyFromLabel("offer-svg-design"),
+]);
+
+export function isSeededDemoMarketListing(item: Pick<PlsMarketListingFrame, "authorXonly">): boolean {
+  return SEEDED_DEMO_AUTHOR_XONLY_KEYS.has(item.authorXonly.trim().toLowerCase());
+}
+
+/**
+ * Every sample or spec-vector x-only pubkey shipped in Studio (`WISP208_GOLDEN_VECTOR`, seeded market authors, and
+ * `"Fill Sample Test Keys"`). Any contract referencing one of these keys disables Copy and Send so sample lockboxes
+ * can never be shared or funded.
+ */
+export const STUDIO_SAMPLE_XONLY_PUBKEYS: ReadonlySet<string> = new Set([
+  WISP208_GOLDEN_VECTOR.buyerXonly,
+  WISP208_GOLDEN_VECTOR.sellerXonly,
+  WISP208_GOLDEN_VECTOR.arbitratorXonly,
+  ...SEEDED_DEMO_AUTHOR_XONLY_KEYS,
+  demoPubkeyFromLabel("studio-default-buyer"),
+  demoPubkeyFromLabel("studio-default-seller"),
+  demoPubkeyFromLabel("studio-sample-buyer"),
+  demoPubkeyFromLabel("studio-sample-seller"),
+]);
+
+export function isKnownStudioSampleXonly(rawPubkey: string): boolean {
+  const trimmed = rawPubkey.trim();
+  if (!trimmed) return false;
+  try {
+    const normalized = normalizeEscrowXonlyPubkey(trimmed);
+    return STUDIO_SAMPLE_XONLY_PUBKEYS.has(normalized);
+  } catch {
+    return STUDIO_SAMPLE_XONLY_PUBKEYS.has(trimmed.toLowerCase());
+  }
 }
 
 export const signStudioPayoutBind = signEscrowPayoutBind;
@@ -429,87 +455,82 @@ export function formatPlsEscrowBlock(params: {
     arbPayout = c.address;
   }
 
-  const resolvedAutoSk = params.proposerSecretKey ? undefined : resolveStudioDemoSecretKeyForXonly(built.derived.buyerXonly);
-  const proposerSk = params.proposerSecretKey ?? resolvedAutoSk;
+  const proposerSk = params.proposerSecretKey;
   let verifiedPropose: StudioProposeFrame | undefined;
-  try {
-    if (proposerSk && escrowXonlyPubkeyFromSecret(proposerSk) === built.derived.buyerXonly) {
-      const safeTokenRe = /^[A-Za-z0-9_.:-]{1,128}$/;
-      const buyerPeer =
-        params.buyerPeer && safeTokenRe.test(params.buyerPeer)
-          ? params.buyerPeer
-          : `buyer_${built.derived.buyerXonly.slice(0, 16)}`;
-      const sellerPeer =
-        params.sellerPeer && safeTokenRe.test(params.sellerPeer)
-          ? params.sellerPeer
-          : "open:seller";
-      const arbitratorPeer =
-        params.arbitratorPeer && safeTokenRe.test(params.arbitratorPeer)
-          ? params.arbitratorPeer
-          : "open:arbitrator";
-      const { roleBindSig } = signEscrowRoleBind(proposerSk, {
-        contractId: id,
-        role: "buyer",
-        ghostlyPeerKey: buyerPeer,
-        termsHash: built.derived.termsHash,
-      });
-      const payoutBindSig = buyerPayout
-        ? signStudioPayoutBind(proposerSk, {
-            contractId: id,
-            role: "buyer",
-            payoutAddress: buyerPayout,
-            termsHash: built.derived.termsHash,
-          }).payoutBindSig
-        : undefined;
-      const rawPropose: StudioProposeFrame = {
-        t: "escrow",
-        v: 1,
-        op: "escrow.propose",
-        id,
-        ts,
-        title: cleanTitle,
-        network: params.network,
-        collateralType: params.collateralType,
-        amountSats: built.derived.amountSats,
-        sellerBondSats: built.derived.sellerBondSats,
-        minConfirmations,
-        timelockBlocks: built.derived.timelockBlocks,
-        termsHash: built.derived.termsHash,
-        quorum: 1,
-        roles: {
-          buyer: {
-            peer: buyerPeer,
-            xonly: built.derived.buyerXonly,
-            roleBindSig,
-            ...(buyerPayout && { payoutAddress: buyerPayout }),
-            ...(payoutBindSig && { payoutBindSig }),
-          },
-          seller: {
-            peer: sellerPeer,
-          },
-          arbitrator: {
-            peer: arbitratorPeer,
-            ...(params.arbitratorFeeSats !== undefined && params.arbitratorFeeSats >= 0 && { feeSats: params.arbitratorFeeSats }),
-          },
+  if (proposerSk && escrowXonlyPubkeyFromSecret(proposerSk) === built.derived.buyerXonly) {
+    const safeTokenRe = /^[A-Za-z0-9_.:-]{1,128}$/;
+    const buyerPeer =
+      params.buyerPeer && safeTokenRe.test(params.buyerPeer)
+        ? params.buyerPeer
+        : `buyer_${built.derived.buyerXonly.slice(0, 16)}`;
+    const sellerPeer =
+      params.sellerPeer && safeTokenRe.test(params.sellerPeer)
+        ? params.sellerPeer
+        : "open:seller";
+    const arbitratorPeer =
+      params.arbitratorPeer && safeTokenRe.test(params.arbitratorPeer)
+        ? params.arbitratorPeer
+        : "open:arbitrator";
+    const { roleBindSig } = signEscrowRoleBind(proposerSk, {
+      contractId: id,
+      role: "buyer",
+      ghostlyPeerKey: buyerPeer,
+      termsHash: built.derived.termsHash,
+    });
+    const payoutBindSig = buyerPayout
+      ? signStudioPayoutBind(proposerSk, {
+          contractId: id,
+          role: "buyer",
+          payoutAddress: buyerPayout,
+          termsHash: built.derived.termsHash,
+        }).payoutBindSig
+      : undefined;
+    const rawPropose: StudioProposeFrame = {
+      t: "escrow",
+      v: 1,
+      op: "escrow.propose",
+      id,
+      ts,
+      title: cleanTitle,
+      network: params.network,
+      collateralType: params.collateralType,
+      amountSats: built.derived.amountSats,
+      sellerBondSats: built.derived.sellerBondSats,
+      minConfirmations,
+      timelockBlocks: built.derived.timelockBlocks,
+      termsHash: built.derived.termsHash,
+      quorum: 1,
+      roles: {
+        buyer: {
+          peer: buyerPeer,
+          xonly: built.derived.buyerXonly,
+          roleBindSig,
+          ...(buyerPayout && { payoutAddress: buyerPayout }),
+          ...(payoutBindSig && { payoutBindSig }),
         },
-      };
-      const checked = parseEscrowFrame(encodeEscrowFrame(rawPropose as EscrowProposeFrame), Date.now());
-      if (!checked.ok || checked.frame.op !== "escrow.propose") {
-        throw new PlsEscrowError(checked.ok ? "invalid_frame" : checked.code, checked.ok ? "Unexpected op" : checked.reason);
-      }
-      verifiedPropose = {
-        ...checked.frame,
-        roles: {
-          ...checked.frame.roles,
-          buyer: {
-            ...checked.frame.roles.buyer,
-            ...(payoutBindSig && { payoutBindSig }),
-          },
+        seller: {
+          peer: sellerPeer,
         },
-      };
+        arbitrator: {
+          peer: arbitratorPeer,
+          ...(params.arbitratorFeeSats !== undefined && params.arbitratorFeeSats >= 0 && { feeSats: params.arbitratorFeeSats }),
+        },
+      },
+    };
+    const checked = parseEscrowFrame(encodeEscrowFrame(rawPropose as EscrowProposeFrame), Date.now());
+    if (!checked.ok || checked.frame.op !== "escrow.propose") {
+      throw new PlsEscrowError(checked.ok ? "invalid_frame" : checked.code, checked.ok ? "Unexpected op" : checked.reason);
     }
-  } finally {
-    resolvedAutoSk?.fill(0);
+    verifiedPropose = {
+      ...checked.frame,
+      roles: {
+        ...checked.frame.roles,
+        buyer: {
+          ...checked.frame.roles.buyer,
+          ...(payoutBindSig && { payoutBindSig }),
+        },
+      },
+    };
   }
 
   const envelope: PlsEscrowBlockEnvelope = {
@@ -1098,27 +1119,62 @@ export function extractPlsMarketBlocksFromText(raw: string): {
   return { valid, errors };
 }
 
+const EVIDENCE_HASH_CHUNK_BYTES = 1024 * 1024; // 1 MiB
+
+function sanitizeEvidenceName(name: string, index: number): string {
+  return (
+    name
+      .replace(/[/\\]/g, "_")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, ESCROW_LIMITS.maxFileNameChars) || `evidence-${index + 1}.bin`
+  );
+}
+
 /** Builds a WISP 501/503 content-addressed evidence entry (`EscrowEvidenceWire`) from non-empty local bytes (`1 B .. 100 MiB`). */
 export function buildStudioEvidenceFromBytes(name: string, bytes: Uint8Array, index: number): EscrowEvidenceWire {
   if (!(bytes instanceof Uint8Array) || bytes.length <= 0 || bytes.length > MAX_EVIDENCE_FILE_BYTES) {
     throw new PlsEscrowError("invalid_frame", "Evidence file size must be between 1 byte and 100 MiB");
   }
   const digest = sha256HexBytes(bytes);
-  const cleanName =
-    name
-      .replace(/[/\\]/g, "_")
-      .replace(/\s+/g, " ")
-      .trim()
-      .slice(0, ESCROW_LIMITS.maxFileNameChars) || `evidence-${index + 1}.bin`;
   return {
     fileId: `ev_${digest.slice(0, 16)}`,
-    name: cleanName,
+    name: sanitizeEvidenceName(name, index),
     size: bytes.length,
     sha256: digest,
   };
 }
 
-/** Builds, validates, and BIP-340-signs (`by` + `sig`) an `escrow.dispute` wire frame preview from Studio inputs. */
+/**
+ * Hashes a local `File` (`1 B .. 100 MiB`) incrementally in `1 MiB` slices using `sha256.create()` / `.update()`,
+ * yielding between chunks so large evidence files never read whole into memory or block the UI thread.
+ */
+export async function hashFileChunkedEvidence(file: File, index: number): Promise<EscrowEvidenceWire> {
+  if (!file || file.size <= 0 || file.size > MAX_EVIDENCE_FILE_BYTES) {
+    throw new PlsEscrowError("invalid_frame", "Evidence file size must be between 1 byte and 100 MiB");
+  }
+  const hasher = sha256.create();
+  for (let offset = 0; offset < file.size; offset += EVIDENCE_HASH_CHUNK_BYTES) {
+    const end = Math.min(offset + EVIDENCE_HASH_CHUNK_BYTES, file.size);
+    const chunkBuf = await file.slice(offset, end).arrayBuffer();
+    hasher.update(new Uint8Array(chunkBuf));
+    if (end < file.size) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    }
+  }
+  const digest = bytesToHexLower(hasher.digest());
+  return {
+    fileId: `ev_${digest.slice(0, 16)}`,
+    name: sanitizeEvidenceName(file.name, index),
+    size: file.size,
+    sha256: digest,
+  };
+}
+
+/**
+ * Builds and validates an `escrow.dispute` wire frame preview from Studio inputs.
+ * Signs `by` + `sig` ONLY when an explicit user `signerSecretKey` is supplied; never auto-signs with sample secrets.
+ */
 export function buildStudioDisputePreview(params: {
   contractId: string;
   openedBy: "buyer" | "seller";
@@ -1127,7 +1183,7 @@ export function buildStudioDisputePreview(params: {
   buyerSplitSats?: number;
   sellerSplitSats?: number;
   signerSecretKey?: Uint8Array;
-}): { ok: true; frame: StudioDisputeFrame; signerXonly: string; encoded: string } | { ok: false; code: EscrowErrorCode; reason: string } {
+}): { ok: true; frame: StudioDisputeFrame; signerXonly?: string; encoded: string } | { ok: false; code: EscrowErrorCode; reason: string } {
   const requestedSplit: { role: "buyer" | "seller"; sats: number }[] = [];
   if (params.buyerSplitSats !== undefined && params.buyerSplitSats > 0) {
     requestedSplit.push({ role: "buyer", sats: params.buyerSplitSats });
@@ -1158,10 +1214,8 @@ export function buildStudioDisputePreview(params: {
     return { ok: false, code: checked.ok ? "invalid_frame" : checked.code, reason: checked.ok ? "Invalid dispute frame" : checked.reason };
   }
 
-  const tempSk = params.signerSecretKey ? undefined : demoTestSecretKey(`studio-dispute-preview-${params.openedBy}`);
-  const signerSk = params.signerSecretKey ?? tempSk!;
-  try {
-    const { xonly: signerXonly, sig } = signStudioDispute(signerSk, {
+  if (params.signerSecretKey) {
+    const { xonly: signerXonly, sig } = signStudioDispute(params.signerSecretKey, {
       id: checked.frame.id,
       ts: checked.frame.ts,
       openedBy: checked.frame.openedBy,
@@ -1179,7 +1233,11 @@ export function buildStudioDisputePreview(params: {
       signerXonly,
       encoded: JSON.stringify(signedFrame, null, 2),
     };
-  } finally {
-    tempSk?.fill(0);
   }
+
+  return {
+    ok: true,
+    frame: checked.frame,
+    encoded: JSON.stringify(checked.frame, null, 2),
+  };
 }

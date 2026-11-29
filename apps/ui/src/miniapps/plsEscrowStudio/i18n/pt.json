@@ -1,7 +1,7 @@
 {
   "title": "PLS Escrow Studio",
   "subtitle": "Contratos Bitcoin Taproot 2-de-3 (WISP 208), inspetor de árvore de scripts, diretório assinado de árbitros e verificador SHA-256.",
-  "policyBannerTitle": "Apenas Testnet e Signet (ESCROW_MAINNET_ENABLED = false)",
+  "policyBannerTitle": "Apenas redes de teste (Signet, Mutinynet e Testnet4)",
   "policyBannerBody": "Os contratos rodam exclusivamente na Signet, Mutinynet e Testnet4 usando sats de teste sem valor monetário. Endereços Mainnet (bc1, 1..., 3...) são bloqueados por política.",
   "chatContextLabel": "Conversa ativa com {{name}}",
   "chatBlockedNotice": "Este contato está bloqueado. Você pode inspecionar e copiar blocos localmente, mas o envio nesta conversa está desativado.",
@@ -60,7 +60,9 @@
     "copyEscrowBlock": "Copiar Bloco pls-escrow",
     "copyContractJson": "Copiar JSON pls-agent",
     "sendEscrowToChat": "Enviar Proposta na Conversa",
-    "openInInspector": "Inspecionar Árvore de Scripts"
+    "openInInspector": "Inspecionar Árvore de Scripts",
+    "enterKeysPrompt": "Informe as chaves públicas x-only de Comprador, Vendedor e Árbitro acima para derivar o endereço do contrato.",
+    "sampleKeyWarning": "Chaves de exemplo ativas: qualquer pessoa pode gastar deste endereço. Não envie fundos; Copiar e Enviar estão desativados."
   },
   "inspector": {
     "treeHeading": "Árvore de Scripts Taproot BIP-341 / BIP-342 ao Vivo",
@@ -131,7 +133,9 @@
     "generateTestKey": "Gerar Chave de Teste",
     "signListingButton": "Assinar e Pré-visualizar Bloco pls-market",
     "copyMarketBlock": "Copiar Bloco pls-market",
-    "sendMarketToChat": "Enviar Anúncio na Conversa"
+    "sendMarketToChat": "Enviar Anúncio na Conversa",
+    "showSecret": "Mostrar",
+    "hideSecret": "Ocultar"
   },
   "evidence": {
     "heading": "Evidências de Disputa WISP 501 / 503 e Verificador SHA-256",
@@ -162,6 +166,7 @@
     "stepDigest": "3. Resumo Canônico UnsignedContract (hashFromJSON)",
     "stepLockbox": "4. Endereço do Cofre Taproot Witness v1",
     "stepEvidence": "5. Resumo do Pacote de Evidências de Disputa",
-    "fileSizeError": "Arquivo {{name}} rejeitado. Arquivos de evidência devem ter entre 1 byte e 100 MiB."
+    "fileSizeError": "Arquivo {{name}} rejeitado. Arquivos de evidência devem ter entre 1 byte e 100 MiB.",
+    "filesDroppedNotice": "{{dropped}} arquivo(s) extra ignorado(s); no máximo {{max}} itens de evidência são mantidos por disputa."
   }
 }
