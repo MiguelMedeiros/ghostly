@@ -32,6 +32,9 @@ const notANumber = (name: string, option: OptionSpec, value: string) => new CliE
  * (`--voice 2s`, that option's value), and a word with a dash an id slot took (`chat history --limt 5 alice`, a
  * mistyped option, refused as it is after the chat).
  */
+/** A word written as an option is (`--limt`, `-limit`, `--sho-secret=true`): lowercase letters, digits and dashes. */
+const OPTION_SHAPED = /^--?[a-z][a-z0-9-]*(=|$)/;
+
 const lonelyValues = new WeakMap<readonly string[], { index: number; word: string; refusal: CliError }[]>();
 
 /** The refusal of a word taken as a positional that was an option's value (`--voice 2s`) or an option, else undefined. */
@@ -89,7 +92,8 @@ export function parseArgs(argv: readonly string[], spec: Record<string, OptionSp
     if (/^-\d/.test(arg) && parsing?.number?.(positionals.length) && !isOption(arg)) { positionals.push(arg); continue; }
     if (arg.startsWith("-") && arg.length > 2 && idSlot(positionals.length) && !isOption(arg)) {
       // An id unless the line has a word too many: then a mistyped option (`--limt 5 alice`), not "Too many arguments".
-      lonely.push({ index: positionals.length, word: arg, refusal: unknownOption(arg.startsWith("--") ? arg.split("=")[0] : arg, all, parsing) });
+      // Only a word written as an option name is: an id with capitals or `_` (`-wtTaj…`) is still too many, not an option.
+      if (OPTION_SHAPED.test(arg)) lonely.push({ index: positionals.length, word: arg, refusal: unknownOption(arg.startsWith("--") ? arg.split("=")[0] : arg, all, parsing) });
       positionals.push(arg);
       continue;
     }

@@ -703,12 +703,14 @@ export class CompanionManager {
     const peerById = new Map<string, PersistedPeerDevice>();
     for (const p of this.peers) peerById.set(deviceKeyZ32(fromBase64Url(p.key)), { ...p });
 
+    // Changed on a copy, kept only once every check below passed: a refused line revokes or re-enrolls nothing.
+    const revokedIds = new Set(this.revokedIds);
     const newlyRevoked: string[] = [];
     for (const rawRevoke of options.revoke ?? []) {
       const targetId = this.resolvePeerTarget(rawRevoke, peerById);
       if (targetId === ownId) throw new CliError("bad_request", "Cannot revoke this profile's own companion device key");
       peerById.delete(targetId);
-      this.revokedIds.add(targetId);
+      revokedIds.add(targetId);
       newlyRevoked.push(targetId);
     }
 
@@ -718,7 +720,7 @@ export class CompanionManager {
         throw new CliError("bad_request", "Cannot enroll this profile's own companion device key");
       }
       const peerId = deviceKeyZ32(parsed.key);
-      this.revokedIds.delete(peerId);
+      revokedIds.delete(peerId);
       peerById.set(peerId, {
         key: toBase64Url(parsed.key),
         role: parsed.role,
@@ -744,6 +746,7 @@ export class CompanionManager {
     const roleChanged = nextRole !== this.role;
     this.role = nextRole;
     this.peers = updatedPeers;
+    this.revokedIds = revokedIds;
     roster.rotateDeviceSet(secretToUse, activeEntries);
     secretToUse.fill(0);
     for (const revId of this.revokedIds) roster.revokeDevice(revId);
