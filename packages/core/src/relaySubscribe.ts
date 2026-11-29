@@ -40,6 +40,12 @@ export const PUSH_VERIFY_RATE_PER_SEC = 512;
 export const PUSH_FRAME_BURST_PER_CONN = 1_024;
 /** Default sustained per-connection inbound messages/events processed per second. */
 export const PUSH_FRAME_RATE_PER_SEC = 1_024;
+/** Default per-connection inbound byte burst capacity (covers a 256-key initial snapshot plus live updates). */
+export const PUSH_MAX_INBOUND_BURST_BYTES = 512 * 1024;
+/** Default sustained per-connection inbound byte refill rate per second. */
+export const PUSH_MAX_INBOUND_BYTES_PER_SEC = 64 * 1024;
+/** Consecutive WebSocket connection budget trips before demoting the relay transport to SSE for its capability TTL. */
+export const PUSH_WS_BUDGET_TRIPS_BEFORE_SSE = 2;
 /** Maximum incoming WebSocket text frame or SSE event size in bytes (matches pkarr-relay `wsMaxPayloadBytes`). */
 export const PUSH_MAX_FRAME_BYTES = 32 * 1024;
 /** Maximum buffered incomplete SSE line bytes (after draining complete lines) before aborting an oversize stream. */
@@ -118,6 +124,10 @@ export interface RelayPushSubscriberOptions {
   frameBurstPerConn?: number;
   /** Sustained per-connection inbound frames per second (`PUSH_FRAME_RATE_PER_SEC` = 1,024). */
   frameRatePerSec?: number;
+  /** Per-connection inbound byte burst token capacity (`PUSH_MAX_INBOUND_BURST_BYTES` = 512 KiB). */
+  maxInboundBurstBytes?: number;
+  /** Sustained per-connection inbound bytes per second (`PUSH_MAX_INBOUND_BYTES_PER_SEC` = 64 KiB/s). */
+  maxInboundBytesPerSec?: number;
   /** Custom WebSocket factory; pass `null` to disable WebSocket and use SSE directly. */
   createWebSocket?: ((url: string) => RelayWebSocketLike) | null;
   fetch?: typeof fetch;
@@ -172,6 +182,35 @@ function unrefTimer(timer: unknown): void {
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function utf8ByteLength(str: string): number {
+  let bytes = str.length;
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    if (code < 0x80) continue;
+    if (code < 0x800) {
+      bytes += 1;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+      const next = str.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 2;
+        i++;
+      } else {
+        bytes += 2;
+      }
+    } else {
+      bytes += 2;
+    }
+  }
+  return bytes;
+}
+
+function nonTextFrameByteLength(data: unknown): number | null {
+  if (data instanceof ArrayBuffer) return data.byteLength;
+  if (ArrayBuffer.isView(data)) return data.byteLength;
+  if (typeof Blob !== "undefined" && data instanceof Blob) return data.size;
+  return null;
 }
 
 function parseCanonicalUint64(value: unknown): bigint | null {
@@ -337,7 +376,7 @@ interface TokenBucketState {
   lastRefillMs: number;
 }
 
-function takeToken(bucket: TokenBucketState, burst: number, ratePerSec: number, nowMs: number): boolean {
+function takeTokens(bucket: TokenBucketState, burst: number, ratePerSec: number, nowMs: number, cost = 1): boolean {
   if (burst <= 0 || ratePerSec <= 0) return true;
   if (nowMs > bucket.lastRefillMs) {
     const elapsedSec = (nowMs - bucket.lastRefillMs) / 1000;
@@ -346,8 +385,9 @@ function takeToken(bucket: TokenBucketState, burst: number, ratePerSec: number, 
   } else if (nowMs < bucket.lastRefillMs) {
     bucket.lastRefillMs = nowMs;
   }
-  if (bucket.tokens < 1) return false;
-  bucket.tokens -= 1;
+  if (cost <= 0) return true;
+  if (bucket.tokens < cost) return false;
+  bucket.tokens -= cost;
   return true;
 }
 
@@ -368,10 +408,14 @@ interface RelayConn {
   invalidFramesAt: number[];
   /** Per-connection inbound frame rate token bucket. */
   frameBucket: TokenBucketState;
+  /** Per-relay inbound byte rate token bucket (retained across reconnects). */
+  byteBucket: TokenBucketState;
   /** Per-connection signature verification rate token bucket. */
   verifyBucket: TokenBucketState;
-  /** True after closing due to invalid-frame or verification-rate limits so `attempt` escalates across reconnects. */
+  /** True after closing due to connection validation or rate limits so `attempt` escalates across reconnects. */
   budgetTripped: boolean;
+  /** Consecutive WebSocket connection budget trips since the last healthy session or `networkChanged()`. */
+  wsBudgetTrips: number;
   connectTimer: ReturnType<typeof setTimeout> | null;
   reconnectTimer: ReturnType<typeof setTimeout> | null;
   subscribeRetryTimer: ReturnType<typeof setTimeout> | null;
@@ -415,6 +459,8 @@ export class RelayPushSubscriber {
   private readonly verifyRatePerSec: number;
   private readonly frameBurstPerConn: number;
   private readonly frameRatePerSec: number;
+  private readonly maxInboundBurstBytes: number;
+  private readonly maxInboundBytesPerSec: number;
   private readonly createWebSocket: ((url: string) => RelayWebSocketLike) | null;
   private readonly fetchFn: typeof fetch;
   private readonly now: () => number;
@@ -447,6 +493,9 @@ export class RelayPushSubscriber {
     const defaultFrameBurst = Math.max(PUSH_FRAME_BURST_PER_CONN, this.verifyBurstPerConn * 2);
     this.frameBurstPerConn = Math.max(1, Math.floor(options.frameBurstPerConn ?? defaultFrameBurst));
     this.frameRatePerSec = Math.max(1, options.frameRatePerSec ?? PUSH_FRAME_RATE_PER_SEC);
+    const defaultByteBurst = Math.max(PUSH_MAX_INBOUND_BURST_BYTES, this.maxKeysPerConnection * 2_048);
+    this.maxInboundBurstBytes = Math.max(1, Math.floor(options.maxInboundBurstBytes ?? defaultByteBurst));
+    this.maxInboundBytesPerSec = Math.max(1, options.maxInboundBytesPerSec ?? PUSH_MAX_INBOUND_BYTES_PER_SEC);
     this.now = options.now ?? Date.now;
     this.random = options.random ?? Math.random;
     this.capability = new PushCapabilityCache(this.capabilityTtlMs);
@@ -583,10 +632,13 @@ export class RelayPushSubscriber {
   networkChanged(): void {
     if (this.closed) return;
     this.capability.clear();
+    const now = this.now();
     for (const conn of this.connections.values()) {
       conn.attempt = 0;
       conn.subscribeAttempt = 0;
       conn.budgetTripped = false;
+      conn.wsBudgetTrips = 0;
+      conn.byteBucket = { tokens: this.maxInboundBurstBytes, lastRefillMs: now };
       conn.serverMaxKeys = null;
       this.teardownConn(conn, this.watched.size > 0 ? "reconnecting" : "idle");
     }
@@ -629,7 +681,9 @@ export class RelayPushSubscriber {
       clearTimeout(conn.reconnectTimer);
       conn.reconnectTimer = null;
     }
-    conn.attempt = 0;
+    if (!conn.budgetTripped) {
+      conn.attempt = 0;
+    }
     this.openConnection(conn);
   }
 
@@ -722,8 +776,10 @@ export class RelayPushSubscriber {
         subscribesSentAt: [],
         invalidFramesAt: [],
         frameBucket: { tokens: this.frameBurstPerConn, lastRefillMs: now },
+        byteBucket: { tokens: this.maxInboundBurstBytes, lastRefillMs: now },
         verifyBucket: { tokens: this.verifyBurstPerConn, lastRefillMs: now },
         budgetTripped: false,
+        wsBudgetTrips: 0,
         connectTimer: null,
         reconnectTimer: null,
         subscribeRetryTimer: null,
@@ -750,15 +806,24 @@ export class RelayPushSubscriber {
   }
 
   private spendInboundFrame(conn: RelayConn): boolean {
-    if (takeToken(conn.frameBucket, this.frameBurstPerConn, this.frameRatePerSec, this.now())) {
+    if (takeTokens(conn.frameBucket, this.frameBurstPerConn, this.frameRatePerSec, this.now())) {
       return true;
     }
     this.tripConnectionBudget(conn);
     return false;
   }
 
+  private spendInboundBytes(conn: RelayConn, byteCount: number): boolean {
+    if (takeTokens(conn.byteBucket, this.maxInboundBurstBytes, this.maxInboundBytesPerSec, this.now(), byteCount)) {
+      return true;
+    }
+    conn.byteBucket.tokens = 0;
+    this.tripConnectionBudget(conn);
+    return false;
+  }
+
   private spendVerification(conn: RelayConn): boolean {
-    return takeToken(conn.verifyBucket, this.verifyBurstPerConn, this.verifyRatePerSec, this.now());
+    return takeTokens(conn.verifyBucket, this.verifyBurstPerConn, this.verifyRatePerSec, this.now());
   }
 
   private recordInvalidFrame(conn: RelayConn): void {
@@ -773,13 +838,20 @@ export class RelayPushSubscriber {
   }
 
   private tripConnectionBudget(conn: RelayConn): void {
+    const wasWs = conn.transport === "ws" || conn.ws !== null;
     conn.budgetTripped = true;
+    if (wasWs) {
+      conn.wsBudgetTrips++;
+      if (conn.wsBudgetTrips >= PUSH_WS_BUDGET_TRIPS_BEFORE_SSE) {
+        this.capability.mark(conn.relay, "sse", this.now());
+      }
+    }
     this.teardownSocketOnly(conn, 1008);
     this.scheduleReconnect(conn);
   }
 
   private markHandshakeHealthy(conn: RelayConn, gen: number): void {
-    if (conn.attempt === 0 && !conn.budgetTripped) {
+    if (conn.attempt === 0 && !conn.budgetTripped && conn.wsBudgetTrips === 0) {
       return;
     }
     const holdMs = conn.budgetTripped
@@ -787,6 +859,7 @@ export class RelayPushSubscriber {
       : this.healthySessionMs;
     if (holdMs <= 0) {
       conn.budgetTripped = false;
+      conn.wsBudgetTrips = 0;
       conn.attempt = 0;
       return;
     }
@@ -797,6 +870,7 @@ export class RelayPushSubscriber {
       conn.cleanSessionTimer = null;
       if (conn.generation !== gen || this.closed || !this.isLiveConnected(conn)) return;
       conn.budgetTripped = false;
+      conn.wsBudgetTrips = 0;
       conn.attempt = 0;
     }, holdMs);
     unrefTimer(conn.cleanSessionTimer);
@@ -858,7 +932,7 @@ export class RelayPushSubscriber {
     if (this.closed) return;
     if (this.watched.size === 0) {
       for (const conn of this.connections.values()) {
-        conn.attempt = 0;
+        if (!conn.budgetTripped) conn.attempt = 0;
         conn.subscribeAttempt = 0;
         this.teardownConn(conn, "idle");
       }
@@ -931,7 +1005,11 @@ export class RelayPushSubscriber {
       this.markConnUnsupported(conn);
       return;
     }
-    if (capState === "sse" || !this.createWebSocket) {
+    if (
+      capState === "sse"
+      || (this.capabilityTtlMs === 0 && conn.wsBudgetTrips >= PUSH_WS_BUDGET_TRIPS_BEFORE_SSE)
+      || !this.createWebSocket
+    ) {
       this.connectSse(conn);
       return;
     }
@@ -1005,12 +1083,33 @@ export class RelayPushSubscriber {
     socket.addEventListener("message", (event) => {
       if (conn.generation !== gen || this.closed) return;
       this.resetIdleTimer(conn, gen);
-      if (!this.spendInboundFrame(conn)) return;
-      if (typeof event.data !== "string" || event.data.length > PUSH_MAX_FRAME_BYTES) {
+      const data = event.data;
+      if (typeof data !== "string") {
+        const binBytes = nonTextFrameByteLength(data);
+        if (binBytes === null || binBytes > PUSH_MAX_FRAME_BYTES) {
+          conn.byteBucket.tokens = 0;
+          this.tripConnectionBudget(conn);
+          return;
+        }
+        if (!this.spendInboundFrame(conn)) return;
+        if (!this.spendInboundBytes(conn, binBytes)) return;
         this.recordInvalidFrame(conn);
         return;
       }
-      this.handleWsTextFrame(conn, gen, event.data);
+      if (data.length > PUSH_MAX_FRAME_BYTES) {
+        conn.byteBucket.tokens = 0;
+        this.tripConnectionBudget(conn);
+        return;
+      }
+      const byteLen = utf8ByteLength(data);
+      if (byteLen > PUSH_MAX_FRAME_BYTES) {
+        conn.byteBucket.tokens = 0;
+        this.tripConnectionBudget(conn);
+        return;
+      }
+      if (!this.spendInboundFrame(conn)) return;
+      if (!this.spendInboundBytes(conn, byteLen)) return;
+      this.handleWsTextFrame(conn, gen, data);
     });
 
     socket.addEventListener("error", () => {
@@ -1397,8 +1496,9 @@ export class RelayPushSubscriber {
       dataLines = [];
       pendingDataBytes = 0;
       if (!this.spendInboundFrame(conn)) return;
-      if (data.length > PUSH_MAX_FRAME_BYTES) {
-        this.recordInvalidFrame(conn);
+      if (data.length > PUSH_MAX_FRAME_BYTES || utf8ByteLength(data) > PUSH_MAX_FRAME_BYTES) {
+        conn.byteBucket.tokens = 0;
+        this.tripConnectionBudget(conn);
         return;
       }
       this.handleSseEvent(conn, kind, data);
@@ -1429,12 +1529,16 @@ export class RelayPushSubscriber {
         if (field === "event") {
           eventType = val;
           if (eventType.length > 256) {
-            throw new Error("SSE event name exceeded limit");
+            conn.byteBucket.tokens = 0;
+            this.tripConnectionBudget(conn);
+            return;
           }
         } else if (field === "data") {
           pendingDataBytes += val.length + (dataLines.length > 0 ? 1 : 0);
           if (pendingDataBytes > PUSH_MAX_FRAME_BYTES) {
-            throw new Error("SSE event data exceeded limit");
+            conn.byteBucket.tokens = 0;
+            this.tripConnectionBudget(conn);
+            return;
           }
           dataLines.push(val);
         }
@@ -1459,12 +1563,18 @@ export class RelayPushSubscriber {
           offset += SSE_DECODE_SLICE_BYTES
         ) {
           const slice = value.subarray(offset, Math.min(value.byteLength, offset + SSE_DECODE_SLICE_BYTES));
+          if (!this.spendInboundBytes(conn, slice.byteLength)) {
+            await reader.cancel().catch(() => {});
+            return;
+          }
           buffer += decoder.decode(slice, { stream: true });
           drainLines(false);
           if (conn.generation !== gen || this.closed) break;
           if (buffer.length > MAX_SSE_BUFFER_BYTES || pendingDataBytes > PUSH_MAX_FRAME_BYTES) {
+            conn.byteBucket.tokens = 0;
+            this.tripConnectionBudget(conn);
             await reader.cancel().catch(() => {});
-            throw new Error("SSE incomplete event exceeded limit");
+            return;
           }
         }
       }
