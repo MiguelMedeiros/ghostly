@@ -908,12 +908,14 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
   say(`${base}: ${queued.length} in line, ${batches.length} batch(es) open.`);
   /**
    * A pull request read again right before it lands, at the head `sha` the run read: its labels, draft and head, and a
-   * review that started on that head since (its comments, read again too). `out`: closed, pushed to, or out of the line.
+   * review that started on that head since (its comments, read again too). `out`: closed, pushed to, moved to another
+   * base, or out of the line. GitHub merges into the base it has when asked (the merge's `sha` guards only the head), and
+   * the run read its events, where a move shows (`baseChangedAfterQueue`), before it: moved since, it lands no more here.
    */
   const readAgain = async (n, sha) => {
     const read = await gh.pull(n);
     if (read.open && read.sha === sha && !onHold(read)) read.review = reviewHold(await gh.comments(n), read.sha, now, read.labels.includes(LABEL.priority));
-    read.out = !read.open || read.sha !== sha || !(inLine(read.labels) || also.includes(n));
+    read.out = !read.open || read.sha !== sha || read.base !== base || !(inLine(read.labels) || also.includes(n));
     return read;
   };
 
@@ -1214,9 +1216,11 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
     /**
      * The same check on a fresh read, right before it lands: a hold put on (or `queue` taken off) while this run reads
      * the line and lands the ones ahead of it counts too. Returns that read when it changed or left the line, else null.
+     * Out of the line, it is out of this run too, as in `landAlone`: the rest of the line goes on without it.
      */
     const leftSince = async (s) => {
       const read = await readAgain(s.number, s.sha);
+      if (read.out) gone.add(s.number);
       return read.out || isHeld(read) || (bySquash && read.draft) ? read : null;
     };
 
