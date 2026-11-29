@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { CliError } from "../src/errors";
 import { oneShotJoinWait } from "../src/main";
 
-const session = (wait: () => Promise<unknown>, get: (params: { chat: string }) => Promise<unknown> = async () => ({ id: "c1", stage: "waiting" })) => ({
+const session = (wait: () => Promise<unknown>, get: (params: { chat: string }) => Promise<unknown> = async () => ({ id: "c1", stage: "waiting", progress: { stage: "waiting" } })) => ({
   call: async (method: string, params?: unknown) => method === "chat.wait" ? wait() : method === "chat.get" ? get(params as { chat: string }) : Promise.reject(new Error(method)),
 });
 
@@ -32,14 +32,15 @@ describe("one-shot invite join", () => {
     // Found in a bug hunt: a second join with the same `--label alice` (a new invite after one that never paired) was
     // told `chat wait alice --until paired`, which answered that "alice" names more than one chat.
     const s = session(async () => { throw new CliError("timeout", "t"); }, async ({ chat }) => {
-      if (chat === "c2") return { id: "c2", stage: "failed" };
+      if (chat === "c2") return { id: "c2", stage: "failed", progress: { stage: "failed" } };
       throw new CliError("bad_request", `${JSON.stringify(chat)} names more than one chat: use its id`);
     });
     expect((await oneShotJoinWait(s, { chat: "c2" }, "alice")).note).toMatch(/ghostly chat wait c2 --until paired$/);
   });
 
   it("says a paired chat paired, without a note", async () => {
-    const s = session(async () => ({ id: "c1", stage: "live" }));
+    // The summary's `stage` is null once paired: the answer says the engine's (`progress`), `live`.
+    const s = session(async () => ({ id: "c1", stage: null }), async () => ({ id: "c1", stage: null, progress: { stage: "live" } }));
     expect(await oneShotJoinWait(s, { chat: "c1" })).toEqual({ answer: { chat: "c1", paired: true, stage: "live" } });
   });
 });

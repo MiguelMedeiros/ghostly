@@ -1,0 +1,5 @@
+---
+section: Fixed / CLI
+release: 1.15
+---
+- A chat's `stage` is given only while its first pairing is under way, and is null once it is over (it got to `live`, the pairing is `ready`, or the contact is kept, as on a chat paired over the DHT). This is every answer that gives a chat: `ghostly chat list`, `chat show`, `chat wait`, `chat connect`, `chat disconnect`, `chat rename`, `chat verify` and `chat transport`, and the socket methods `chat.list`, `chat.get`, `chat.wait`, `chat.connect`, `chat.disconnect`, `chat.rename`, `chat.verify` and `chat.transport`. Before, a chat paired by this daemon kept `stage: "live"` after its contact went away (`live: false`, `pairing: "connecting"`), and one paired over the DHT kept `"on-dht"` (or `"knocking"`), while the same chat on a daemon restarted since said `stage: null`; `chat wait --until live --json` answered `stage: "live"` on a chat paired by this daemon and now answers `null`, as `--until paired` does once paired. `live` and `pairing` say the connection now; `chat show`'s `progress`, the `chat.pairing` events and the `invite join` answer (`stage: "live"` once paired) are as before.
