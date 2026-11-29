@@ -58,6 +58,7 @@ afterEach(() => {
   localStorage.removeItem("ghostly_group_call_mini");
   FakeRoom.others = [];
   FakeRoom.mine = undefined;
+  FakeRoom.last = undefined;
   lockedCall.isLocked = false;
   endOtherCalls(Symbol("none"));
 });
@@ -260,12 +261,14 @@ class FakeRoom {
   static others: { identity: string; name: string }[] = [];
   /** What the node lets this device publish (`canPublishSources`), none set = everything. */
   static mine: { canPublish: boolean; canPublishSources: number[] } | undefined;
+  static last: FakeRoom | undefined;
+  constructor() { FakeRoom.last = this; }
   readonly remoteParticipants = new Map(FakeRoom.others.map((p) => [p.identity, {
     ...p, isMicrophoneEnabled: true, isCameraEnabled: false, isScreenShareEnabled: false, isSpeaking: false, getTrackPublication: () => undefined,
   }]));
   readonly activeSpeakers = [];
   private readonly listeners = new Map<string, () => void>();
-  readonly localParticipant = {
+  readonly localParticipant: { permissions?: typeof FakeRoom.mine; [key: string]: unknown } = {
     identity: ME, name: "Me", isMicrophoneEnabled: false, isCameraEnabled: false, isScreenShareEnabled: false, isSpeaking: false,
     trackPublications: new Map(), getTrackPublication: () => undefined, setMicrophoneEnabled: vi.fn(async () => {}),
     permissions: FakeRoom.mine,
@@ -273,6 +276,11 @@ class FakeRoom {
   readonly connect = vi.fn(async () => {});
   readonly disconnect = vi.fn(async () => this.listeners.get("disconnected")?.());
   on(event: string, listener: () => void) { this.listeners.set(event, listener); return this; }
+  /** The node changing what this device may publish (`ParticipantPermissionsChanged`), as the admin's mute or allow. */
+  permit(permissions: typeof FakeRoom.mine) {
+    this.localParticipant.permissions = permissions;
+    (this.listeners.get("ParticipantPermissionsChanged") as ((before: unknown, who: unknown) => void) | undefined)?.(undefined, this.localParticipant);
+  }
 }
 const ME = "me".padEnd(52, "y");
 const RoomEvent = new Proxy({}, { get: (_, name) => (name === "Disconnected" ? "disconnected" : String(name)) });
@@ -315,5 +323,21 @@ describe("Join call, as the admin or a member", () => {
     expect(mute).toHaveAttribute("aria-disabled", "true");
     await user.click(mute);
     expect(screen.getByTestId("group-call-mic")).toHaveAttribute("title", "Muted by the admin");
+  });
+
+  it("the admin muting me and then allowing me mid-call redraws the lock screen's Mute both ways", async () => {
+    await join(false);
+    lockedCall.isLocked = true;
+    const { user } = renderApp(<LockScreen />);
+    const mute = () => screen.getByTestId("lock-on-call-mute");
+    expect(mute()).toHaveAccessibleName("Unmute");
+    await act(async () => FakeRoom.last!.permit({ canPublish: true, canPublishSources: [1, 3] }));
+    await waitFor(() => expect(mute()).toHaveAccessibleName("Muted by the admin"));
+    expect(mute()).toHaveAttribute("aria-disabled", "true");
+    await act(async () => FakeRoom.last!.permit({ canPublish: true, canPublishSources: [] }));
+    await waitFor(() => expect(mute()).toHaveAccessibleName("Unmute"));
+    expect(mute()).not.toHaveAttribute("aria-disabled");
+    await user.click(mute());
+    expect(FakeRoom.last!.localParticipant.setMicrophoneEnabled).toHaveBeenCalledWith(true, expect.anything());
   });
 });
