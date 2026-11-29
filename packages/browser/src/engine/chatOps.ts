@@ -2608,7 +2608,7 @@ export class ChatOps {
    * The pages hear what changed in a chat or group: these rows as stored now (one not there any more is deleted), never
    * the whole history. A host that takes whole histories only (no `onMessageChanges`) gets the whole history, as before.
    */
-  async messagesChanged(linkId: string, ids: readonly string[]): Promise<void> {
+  async messagesChanged(linkId: string, ids: readonly string[], options?: { fromCompanionSync?: boolean }): Promise<void> {
     this.chatSearch.changed(linkId, ids);
     await this.pinnedRowCame(linkId, ids);
     // The chat list's reaction line quotes its message: an edit of that message changes the quote too, and a delete (here
@@ -2629,7 +2629,7 @@ export class ChatOps {
       }
     }
     const onChanges = this.node.events.onMessageChanges;
-    const notifyCompanion = !this.node.deviceOps.applyingCompanionSync && this.node.deviceOps.companion.isActive();
+    const notifyCompanion = !options?.fromCompanionSync && this.node.deviceOps.companion.isActive();
     if (!onChanges && !notifyCompanion) return this.node.events.onMessages(linkId, await this.node.getMessages(linkId));
     const unique = [...new Set(ids)];
     if (!unique.length) return;

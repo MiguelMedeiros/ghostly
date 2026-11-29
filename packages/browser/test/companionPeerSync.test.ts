@@ -915,8 +915,30 @@ describe("GhostlyNode <-> Headless CLI Companion E2E catch-up, convergence, and 
       { timeout: 5_000, interval: 30 },
     );
 
-    // Edit that message on Primary -> converges to Companion with higher revision!
-    await node.editMessage({ linkId: chatId, messageId: sent.messageId!, text: "Live reply edited on Desktop" });
+    // Edit that message on Primary WHILE an inbound batch for another scope is materializing asynchronously on IndexedDB:
+    // local outbound edits must NEVER be dropped when overlapping with inbound materialization!
+    const origGetMessage = node.storage.getMessage.bind(node.storage);
+    const slowGroupRead = vi.spyOn(node.storage, "getMessage").mockImplementation(async (lId, mId) => {
+      if (lId === `group:${groupId}` && mId === "gm_concurrent_in") {
+        await new Promise((r) => setTimeout(r, 35));
+      }
+      return origGetMessage(lId, mId);
+    });
+    expect(
+      companion.engine.appendDelta({
+        scope: groupScope,
+        itemId: "gm_concurrent_in",
+        revision: 1,
+        kind: "group.message",
+        timestamp: 3_600,
+        payload: { id: "gm_concurrent_in", from: "peer", text: "Inbound during local edit", timestamp: 3_600, member: bobKey, nick: "Bob" },
+      }).ok,
+    ).toBe(true);
+    companion.pushToClient();
+    await new Promise((r) => setTimeout(r, 10));
+    const edited = await node.editMessage({ linkId: chatId, messageId: sent.messageId!, text: "Live reply edited on Desktop" });
+    expect(edited.error).toBeNull();
+    slowGroupRead.mockRestore();
     await vi.waitFor(
       () => {
         const item = companion.engine.getItem(chatScope, sent.messageId!);

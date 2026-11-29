@@ -415,7 +415,7 @@ export class StateSnapshot {
       // Asked for just before another device's turn stopped this engine: the pages keep the standby screen.
       if (this.node.deviceOps.gatedOut) return;
       const state = this.node.pushedState();
-      if (!this.node.deviceOps.applyingCompanionSync) this.node.deviceOps.companion.onStateEmitted(state);
+      this.node.deviceOps.companion.onStateEmitted(state);
       this.node.events.onState(state);
       this.node.dropBriefViews();
       // A chat deleted or muted, a token made: the other devices learn which tokens the profile hands out.
@@ -437,7 +437,7 @@ export class StateSnapshot {
     if (!stored) this.groupViews = null;
     else if (stored.group) this.changedGroups.add(stored.group);
     const state = this.node.pushedState();
-    if (!this.node.deviceOps.applyingCompanionSync) this.node.deviceOps.companion.onStateEmitted(state);
+    this.node.deviceOps.companion.onStateEmitted(state);
     this.node.events.onState(state);
     this.node.dropBriefViews();
   }

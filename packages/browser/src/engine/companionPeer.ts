@@ -352,7 +352,7 @@ export class CompanionPeerManager {
   private dirty = false;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private saveChain: Promise<void> = Promise.resolve();
-  private applyingInbound = false;
+  private inboundChain: Promise<void> = Promise.resolve();
   private closed = false;
   private unwatchDataKey: (() => void) | null = null;
 
@@ -1226,7 +1226,7 @@ export class CompanionPeerManager {
   }
 
   onScreenChanged(linkId: string | null): void {
-    if (!linkId || !this.enabled || !this.engine || this.applyingInbound) return;
+    if (!linkId || !this.enabled || !this.engine) return;
     const scope = linkId.startsWith("group:") ? linkId : `chat:${linkId}`;
     if (!isCompanionScope(scope)) return;
     void this.host
@@ -1589,7 +1589,10 @@ export class CompanionPeerManager {
           }
         }
         if (res.value.message.items.length > 0) {
-          await this.materializeInboundDeltaBatch(res.value.message.items);
+          const batchItems = res.value.message.items;
+          const run = () => this.materializeInboundDeltaBatch(batchItems);
+          this.inboundChain = this.inboundChain.then(run, run);
+          await this.inboundChain;
         }
       }
 
@@ -1670,14 +1673,12 @@ export class CompanionPeerManager {
 
   private async materializeInboundDeltaBatch(items: readonly CompanionDeltaRecord[]): Promise<void> {
     if (!this.engine) return;
-    this.applyingInbound = true;
-    try {
-      const ownId = this.signer ? deviceKeyZ32(this.signer.publicKey) : "";
-      const changedMsgIds = new Map<string, Set<string>>();
-      const changedGroupReadScopes = new Set<CompanionScope>();
-      let stateTouched = false;
-      const settingsPatch: Partial<Settings> = {};
-      let hasSettingsPatch = false;
+    const ownId = this.signer ? deviceKeyZ32(this.signer.publicKey) : "";
+    const changedMsgIds = new Map<string, Set<string>>();
+    const changedGroupReadScopes = new Set<CompanionScope>();
+    let stateTouched = false;
+    const settingsPatch: Partial<Settings> = {};
+    let hasSettingsPatch = false;
 
       const markMsgChanged = (linkId: string, msgId: string) => {
         let set = changedMsgIds.get(linkId);
@@ -1943,9 +1944,6 @@ export class CompanionPeerManager {
       if (stateTouched) {
         this.host.emitState();
       }
-    } finally {
-      this.applyingInbound = false;
-    }
   }
 
   private async buildSyncedChatMessage(
@@ -2147,7 +2145,7 @@ export class CompanionPeerManager {
   }
 
   onMessagesChanged(linkId: string, messages: readonly StoredMessage[], deletedIds: readonly string[]): void {
-    if (this.loadError || !this.enabled || !this.engine || this.applyingInbound) return;
+    if (this.loadError || !this.enabled || !this.engine) return;
     const isGroup = linkId.startsWith("group:");
     const scope = isGroup ? linkId : `chat:${linkId}`;
     if (!isCompanionScope(scope) || this.engine.isScopeDropped(scope)) return;
@@ -2159,6 +2157,7 @@ export class CompanionPeerManager {
     }
     for (const deletedId of deletedIds) {
       const itemId = safeCompanionItemId(deletedId);
+      if (this.engine.hasTombstone(scope, itemId)) continue;
       if (
         this.appendSafe(
           {
@@ -2184,7 +2183,7 @@ export class CompanionPeerManager {
   }
 
   onStateEmitted(state: EngineState): void {
-    if (this.loadError || !this.enabled || !this.engine || this.applyingInbound) return;
+    if (this.loadError || !this.enabled || !this.engine) return;
     if (this.captureStateDeltas(state, false)) {
       this.scheduleSave();
       this.pushToConnectedPeers();

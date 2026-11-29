@@ -49,7 +49,6 @@ import type { GhostlyNode } from "./node";
 
 export class DeviceOps {
   readonly node: GhostlyNode;
-  applyingCompanionSync = false;
   readonly companion: ReturnType<typeof lazyCompanionPeer>;
 
   constructor(node: GhostlyNode) {
@@ -102,13 +101,8 @@ export class DeviceOps {
         return true;
       },
       applySafeSettings: async (patch) => {
-        this.applyingCompanionSync = true;
-        try {
-          await this.node.updateSettings({ settings: patch });
-          return true;
-        } finally {
-          this.applyingCompanionSync = false;
-        }
+        await this.node.updateSettings({ settings: patch });
+        return true;
       },
       noteSyncedMessage: async (linkId, message) => {
         await this.node.storage.putMessage(message);
@@ -141,12 +135,7 @@ export class DeviceOps {
         }
       },
       notifyMessagesChanged: async (linkId, ids) => {
-        this.applyingCompanionSync = true;
-        try {
-          await this.node.messagesChanged(linkId, ids);
-        } finally {
-          this.applyingCompanionSync = false;
-        }
+        await this.node.messagesChanged(linkId, ids, { fromCompanionSync: true });
       },
       emitState: () => this.node.metaChanged(),
     });
