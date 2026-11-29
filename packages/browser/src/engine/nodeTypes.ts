@@ -258,6 +258,12 @@ export const FEEDBACK_KEPT = 4096;
 /** A second press of one message's buttons waits this long (WISP 406 · Message Buttons). */
 export const BUTTON_PRESS_MS = 1_000;
 
+/**
+ * The most cards of mine whose `once` presses are kept (`ChatOps.cardPresses`), as many as the presses paced
+ * (`pressedAt`): past it the card pressed longest ago goes, read again from the history at its next press.
+ */
+export const CARD_PRESSES_MAX = 500;
+
 
 export interface LiveLink {
   /** The chat's layer-0 capability record exchange (WISP 03); paired chats only. */
