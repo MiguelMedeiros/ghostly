@@ -128,6 +128,22 @@ describe("CompanionManager unit, storage permissions, and Mainnet safety boundar
     await manager.close();
   });
 
+  it("leaves the revoked devices as they were when companion on is refused", async () => {
+    const { manager } = await createUnitManager();
+    const laptop = createIdentity(), phone = createIdentity();
+    const own = (await manager.enable({ devices: [`${laptop.pubKeyZ32}:Laptop`, `${phone.pubKeyZ32}:Phone`] })).deviceKey!;
+    // Before, the refused line had revoked Laptop already: the next save wrote it revoked, and sync said so.
+    await expect(manager.enable({ revoke: ["Laptop"], devices: ["bogus"] })).rejects.toThrow("--device takes a 52-char z-base-32 deviceId");
+    await manager.enable({});
+    expect(manager.status().devices.map((d) => d.name).sort()).toEqual(["Laptop", "Phone"]);
+    await expect(manager.sync({ device: laptop.pubKeyZ32 })).resolves.toBeDefined();
+    // And a refused line that enrolls a revoked device again had taken it off the revoked list.
+    await manager.enable({ revoke: ["Phone"] });
+    await expect(manager.enable({ devices: [phone.pubKeyZ32, own] })).rejects.toThrow("Cannot enroll this profile's own companion device key");
+    await expect(manager.sync({ device: phone.pubKeyZ32 })).rejects.toThrow("has been revoked");
+    await manager.close();
+  });
+
   it("parses sibling device specs in z32, base64url, and explicit role forms", () => {
     const peer = createIdentity();
     expect(parseCompanionDeviceSpec(peer.pubKeyZ32, "client")).toMatchObject({ role: "client" });

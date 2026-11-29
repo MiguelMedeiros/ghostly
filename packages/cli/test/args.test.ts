@@ -178,6 +178,23 @@ describe("the argument parser", () => {
     expect(() => run("file send", ["bob", "v.wav", "--voice", "2s"])).toThrow(new CliError("usage", "--voice takes a length in milliseconds, not \"2s\""));
   });
 
+  it("answers an id that starts with a dash on a line with a word too many as too many, not as an unknown option", () => {
+    const run = (name: string, argv: string[]) => {
+      const command = COMMANDS[name];
+      const parsed = parseArgs(argv, command.options ?? {}, idSlot(command), { command: name, text: takesText(command), number: numberSlot(command) });
+      return positionals(command, parsed.positionals);
+    };
+    // Before, "Unknown option -wtTajMuVtb91WDQOVyEcg for ghostly group show": the group's own id named an option.
+    for (const [name, argv] of [
+      ["group show", [HYPHEN_DRAFT, "extra"]],
+      ["chat history", [HYPHEN_KEY, "bob"]],
+      ["chat history", [DOUBLE_DASH_ID, "5", "bob"]],
+    ] as const) expect(() => run(name, [...argv]), `${name} ${argv.join(" ")}`).toThrow(/^Too many arguments: ghostly /);
+    // A word written as an option is (`--limt`, `-limit`, `--sho-secret=true`) is still refused as one.
+    expect(() => run("chat history", ["-limit", "5", "alice"])).toThrow(/^Unknown option -limit for ghostly chat history /);
+    expect(() => run("group show", ["--sho-secret=true", "team"])).toThrow(/^Unknown option --sho-secret for ghostly group show /);
+  });
+
   it("answers --voice \"$MS\" with MS unset as --voice's empty value, not a word too many or a missing <path>", () => {
     const send = COMMANDS["file send"]!;
     const run = (argv: string[]) => { const parsed = parseArgs(argv, send.options!, idSlot(send)); return positionals(send, parsed.positionals); };
