@@ -696,6 +696,8 @@ describe("Chat: the empty-chat hint after a reload", () => {
     expect(screen.queryByTestId("chat-empty")).toBeNull();
 
     act(() => engine.messages(LINK, [{ linkId: LINK, id: "peer_1", text: "Coffee at ten?", sender: "peer", timestamp: NOW - 1_000, via: "datalink" } as StoredMessage]));
+    // Drawn with its rows in the same render: not "loaded" with no rows until the sync's `session-updated`.
+    expect(screen.queryByTestId("chat-empty")).toBeNull();
     expect(await screen.findByText("Coffee at ten?")).toBeInTheDocument();
     expect(screen.queryByTestId("chat-empty")).toBeNull();
   });
