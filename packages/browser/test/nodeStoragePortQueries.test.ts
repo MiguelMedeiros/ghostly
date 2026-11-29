@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto";
 import { IDBIndex, IDBObjectStore } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createIdentity, createLink, dhtFileId, identityFromSeedB64, readStatusCard } from "@ghostly/core";
+import { CommunitySession, createIdentity, createLink, dhtFileId, identityFromSeedB64, readStatusCard } from "@ghostly/core";
 import { SEARCH_KEPT_MS } from "../src/engine/chatSearch";
 import { db } from "../src/engine/db";
 import { Groups, type GroupStore, type GroupsHost } from "../src/engine/groups";
@@ -1737,4 +1737,117 @@ describe("state recovery across >1,024 / >2,000 rows without full-history scans"
       await node2.shutdown();
     }
   }, 60_000);
+
+  it("prunes deleted unresolved community replies in forgetGroupMessage, cancels armed quoteSweeps on groupHistoryGone, and pages settleHistory", async () => {
+    const commState = CommunitySession.create("Quote Prune Community", 1_000);
+    const groupId = commState.id;
+    const chat = `group:${groupId}`;
+    await db.putGroup({ id: groupId, createdAt: 1_000, community: commState });
+    await db.putSettings({ online: false, nick: "", relays: [], iceServers: [], mints: [], mintsInitialized: true });
+
+    const node = new GhostlyNode(
+      { onState: vi.fn(), onMessages: vi.fn(), onMessageChanges: vi.fn(), onCallSignal: vi.fn() },
+      { transport: fixtureTransport as never, automaticWallets: false, nativeTransports: {}, singleDevice: true, apps: false },
+    );
+    try {
+      await node.start();
+      const internals = node as unknown as {
+        storeNewMessage(m: StoredMessage): Promise<boolean>;
+        forgetGroupMessage(c: string, id: string): Promise<void>;
+        chatOps: {
+          unresolvedQuoteOrder: Map<string, Map<string, string>>;
+          quotesOverflowed: Set<string>;
+        };
+        quoteSweeps: { chats: Map<string, unknown> };
+        groups: { flush(): Promise<void> };
+      };
+      const author = commState.chain[0]!.by;
+      for (let i = 0; i < UNRESOLVED_QUOTES_MAX; i++) {
+        await internals.storeNewMessage({
+          id: `${author}:0:0000000000000000:r${String(i).padStart(4, "0")}`,
+          linkId: chat,
+          sender: "peer",
+          member: author,
+          text: `unresolved reply ${i}`,
+          timestamp: 2_000 + i,
+          via: "datalink",
+          replyTo: { id: `${author}:0:0000000000000000:orig${i}`, author, snippet: `quote ${i}` },
+        });
+      }
+      expect(internals.chatOps.unresolvedQuoteOrder.get(chat)?.size).toBe(UNRESOLVED_QUOTES_MAX);
+      expect(internals.chatOps.quotesOverflowed.has(chat)).toBe(false);
+
+      // Delete two unresolved replies for everyone -> frees 2 slots without triggering overflow when 2 new ones arrive!
+      await internals.forgetGroupMessage(chat, `${author}:0:0000000000000000:r0000`);
+      await internals.forgetGroupMessage(chat, `${author}:0:0000000000000000:r0001`);
+      expect(internals.chatOps.unresolvedQuoteOrder.get(chat)?.size).toBe(UNRESOLVED_QUOTES_MAX - 2);
+
+      for (let i = UNRESOLVED_QUOTES_MAX; i < UNRESOLVED_QUOTES_MAX + 2; i++) {
+        await internals.storeNewMessage({
+          id: `${author}:0:0000000000000000:r${String(i).padStart(4, "0")}`,
+          linkId: chat,
+          sender: "peer",
+          member: author,
+          text: `unresolved reply ${i}`,
+          timestamp: 2_000 + i,
+          via: "datalink",
+          replyTo: { id: `${author}:0:0000000000000000:orig${i}`, author, snippet: `quote ${i}` },
+        });
+      }
+      expect(internals.chatOps.unresolvedQuoteOrder.get(chat)?.size).toBe(UNRESOLVED_QUOTES_MAX);
+      expect(internals.chatOps.quotesOverflowed.has(chat)).toBe(false);
+      await internals.groups.flush();
+      const savedGroup = (await db.getGroups()).find(g => g.id === groupId)!;
+      expect(savedGroup.unresolvedQuotes?.[`${author}:0:0000000000000000:orig0`]).toBeUndefined();
+      expect(savedGroup.unresolvedQuotesOverflowed).toBeUndefined();
+
+      // Leaving the community cancels the armed 250 ms quoteSweeps entry immediately.
+      await internals.forgetGroupMessage(chat, `${author}:0:0000000000000000:orig10`);
+      await internals.forgetGroupMessage(chat, `${author}:0:0000000000000000:orig11`);
+      expect(internals.quoteSweeps.chats.has(chat)).toBe(true);
+      await node.leaveGroup({ groupId });
+      expect(internals.quoteSweeps.chats.has(chat)).toBe(false);
+    } finally {
+      await node.shutdown();
+    }
+
+    // Booting with a pre-upgrade future-clock row (`timestamp > Date.now()`, `sentAt === undefined`) settles via `getMessagePage`, never `getMessages`.
+    const aheadGroup = CommunitySession.create("Ahead Settle Community", 1_000);
+    const aheadChat = `group:${aheadGroup.id}`;
+    await db.putGroup({ id: aheadGroup.id, createdAt: 1_000, community: aheadGroup });
+    await db.putMessage({
+      id: `${aheadGroup.chain[0]!.by}:0:0000000000000000:1`,
+      linkId: aheadChat,
+      sender: "peer",
+      member: aheadGroup.chain[0]!.by,
+      text: "older row",
+      timestamp: Date.now() - 5_000,
+      sentAt: Date.now() - 5_000,
+      via: "datalink",
+    });
+    const futureTs = Date.now() + 60_000;
+    await db.putMessage({
+      id: `${aheadGroup.chain[0]!.by}:0:0000000000000000:2`,
+      linkId: aheadChat,
+      sender: "peer",
+      member: aheadGroup.chain[0]!.by,
+      text: "future clock row",
+      timestamp: futureTs,
+      via: "datalink",
+    });
+    const getMessagesSpy = vi.spyOn(db, "getMessages");
+    const nodeAhead = new GhostlyNode(
+      { onState: vi.fn(), onMessages: vi.fn(), onMessageChanges: vi.fn(), onCallSignal: vi.fn() },
+      { transport: fixtureTransport as never, automaticWallets: false, nativeTransports: {}, singleDevice: true, apps: false },
+    );
+    try {
+      await nodeAhead.start();
+      const settled = await db.getMessage(aheadChat, `${aheadGroup.chain[0]!.by}:0:0000000000000000:2`);
+      expect(settled?.sentAt).toBe(futureTs);
+      expect(settled!.timestamp).toBeLessThanOrEqual(Date.now());
+      expect(getMessagesSpy).not.toHaveBeenCalled();
+    } finally {
+      await nodeAhead.shutdown();
+    }
+  });
 });
