@@ -105,8 +105,9 @@ interface SnapshotStore { name: string; keyPath: string | string[] | null; autoI
  * `journal`: the name a journal that follows this snapshot begins with (absent in one an older version wrote).
  * `format`: 1, every value inline; 2, the stores kept on disk have their values in `rows.db`; 3, their records and index
  * entries too. An older ghostly refuses 2 and 3.
+ * `messagesSqlite`: set once this profile's messages live in `messages.sqlite` so a missing or empty file is refused.
  */
-interface Snapshot { format: 1 | 2 | 3; journal?: string; databases: { name: string; version: number; stores: SnapshotStore[] }[] }
+interface Snapshot { format: 1 | 2 | 3; journal?: string; messagesSqlite?: true; databases: { name: string; version: number; stores: SnapshotStore[] }[] }
 
 const SNAPSHOT = "snapshot.bin";
 const JOURNAL = "journal.bin";
@@ -199,6 +200,8 @@ export interface StoreOptions {
   rowsOnDisk?: (db: string, store: string) => boolean;
   /** Native SQLite message store owning `"ghostly"`/`"messages"`; when set, IndexedDB stops mirroring or journaling messages. */
   messageStore?: SqliteMessageStore;
+  /** True on the first start of a profile just unpacked by `profile restore` (`RESTORED_MARK`), before its `messages.sqlite` exists. */
+  restored?: boolean;
 }
 
 /**
@@ -311,6 +314,12 @@ export async function openPersistentIndexedDb(dir: string, options: StoreOptions
   if (folded) { rmSync(journalPath, { force: true }); journal = null; }
 
   const savedMessagesStore = saved?.databases.find((d) => d.name === "ghostly")?.stores.find((s) => s.name === "messages");
+  if (!options.restored && saved?.messagesSqlite && messageStore && !messageStore.existedAtOpen) {
+    trees?.db.close();
+    if (!rowsFound) for (const file of [rowsPath, `${rowsPath}-wal`, `${rowsPath}-shm`]) rmSync(file, { force: true });
+    throw new Error("This profile's store is missing messages.sqlite (beside snapshot.bin): its messages cannot be read. Restore the profile from a backup.");
+  }
+  const holdsMessagesSqlite = Boolean(messageStore || saved?.messagesSqlite);
   const hadLegacyMessages = messageStore !== undefined && (
     Boolean(savedMessagesStore && (savedMessagesStore.onDisk || savedMessagesStore.rows || savedMessagesStore.records.length > 0))
     || Boolean(journal && journalTouchesStore(journal, "ghostly", "messages"))
@@ -354,7 +363,8 @@ export async function openPersistentIndexedDb(dir: string, options: StoreOptions
   holdsRatchet = !!journal?.includes(RATCHET);
   holdsDelete = replayed.deletes;
   const kept = !!journal && named !== undefined && named === snapshotName && replayed.end === journal.length && journal.length <= KEEP_BYTES && !ratchetDue() && !deleteDue();
-  const rewrite = (journal && !kept) || !snapshotFound || moved || hadLegacyMessages || messageDeleteDue();
+  const needsSqliteMark = messageStore !== undefined && !saved?.messagesSqlite;
+  const rewrite = (journal && !kept) || !snapshotFound || moved || hadLegacyMessages || needsSqliteMark || messageDeleteDue();
   if (rewrite) await writeSnapshot(hadLegacyMessages);
   rows?.close();
   // Format 2's rows: in the trees now, and the snapshot that named them is gone.
@@ -695,7 +705,12 @@ export async function openPersistentIndexedDb(dir: string, options: StoreOptions
    */
   async function capture(journalName: string): Promise<{ snapshot: Snapshot; upTo: number }> {
     await unwritten();
-    const snapshot: Snapshot = { format: 1, journal: journalName, databases: [] };
+    const snapshot: Snapshot = {
+      format: 1,
+      journal: journalName,
+      ...(holdsMessagesSqlite ? { messagesSqlite: true } : {}),
+      databases: [],
+    };
     const held: SnapshotStore[] = [];
     for (const db of raw._databases.values()) {
       if (db.name === PROBE) continue;

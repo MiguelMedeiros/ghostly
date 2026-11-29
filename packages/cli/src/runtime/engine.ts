@@ -324,13 +324,18 @@ export async function startRuntime(paths: ProfilePaths, options: RuntimeOptions 
   // The store a backup wrote for itself (`profile.backup`) and a killed process left: every message and key in the
   // clear, past what was deleted since. This process holds the profile now, so no backup of it is running.
   for (const name of existsSync(paths.db) ? readdirSync(paths.db) : []) if (/^backup-store-.*\.bin$/.test(name)) rmSync(join(paths.db, name), { force: true });
+  const restored = join(paths.dir, RESTORED_MARK);
+  const freshlyRestored = existsSync(restored);
   const { sqliteStore: messageStore, releaseKeys } = await openCliMessageStore(paths, {
     passphrase: options.passphrase,
     storageKey: options.storageKey,
   });
   let store: PersistentIndexedDb;
   try {
-    store = await openPersistentIndexedDb(paths.db, messageStore ? { messageStore } : {});
+    store = await openPersistentIndexedDb(paths.db, {
+      ...(messageStore ? { messageStore } : {}),
+      ...(freshlyRestored ? { restored: true } : {}),
+    });
   } catch (error) {
     messageStore?.close();
     releaseKeys();
@@ -345,8 +350,7 @@ export async function startRuntime(paths: ProfilePaths, options: RuntimeOptions 
   // A profile a restore made, started for the first time: its store is the backup's, as old as the backup. Its ecash
   // is checked with the mints and its unfinished payment attempts authorize nothing, as in the app's restore. Done
   // before the engine reads any of it; the mark goes only once that is on disk, so a start cut short does it again.
-  const restored = join(paths.dir, RESTORED_MARK);
-  if (existsSync(restored)) {
+  if (freshlyRestored) {
     try {
       const rows = await import("@ghostly/browser/shared/restoredRows");
       await rows.markRestoredWallet();

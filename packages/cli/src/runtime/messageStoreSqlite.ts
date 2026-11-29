@@ -225,6 +225,8 @@ export function openSqliteMessageStoreSync(
 
 export class SqliteMessageStore {
   readonly sealed: boolean;
+  /** Whether `messages.sqlite` already held an initialized schema (`schema_version`) before this instance opened. */
+  readonly existedAtOpen: boolean;
   /** Whether `migrated_from_legacy` was already set in `meta` before this `SqliteMessageStore` instance opened. */
   readonly wasMigratedAtOpen: boolean;
   private readonly seal: MessageStoreSeal;
@@ -279,6 +281,7 @@ export class SqliteMessageStore {
     }
     this.sealed = wantSealed;
     this.seal = new MessageStoreSeal(this.sealed);
+    this.existedAtOpen = storedVersion !== undefined;
     this.wasMigratedAtOpen = this.isMigratedFromLegacy();
 
     if (storedVersion !== undefined && storedVersion < SCHEMA_VERSION) {
