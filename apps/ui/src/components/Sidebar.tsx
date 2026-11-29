@@ -14,7 +14,7 @@ import type { GroupView } from "@ghostly/browser/shared/types";
 import { formatListTime } from "../lib/chatList";
 import { foldText, searchText } from "../lib/chatSearch";
 import type { Translate } from "../locales/translate";
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useLayoutEffect, useRef } from "react";
 import { engine } from "@ghostly/browser/platform/engine";
 import { NewGroupDialog } from "./NewGroupDialog";
 import { authorRoster, groupPath, groupReadAt, groupRouteId, invitationRow } from "../lib/groups";
@@ -147,7 +147,8 @@ export function Sidebar() {
   const isMobile = useIsMobile();
   const { settings: { chatListDensity: density, chatListCollapsed }, updateChatListCollapsed } = useSettings();
   const [sessions, setSessions] = useState<ChatSession[]>(() => listShownSessions());
-  const [, setHydrationTick] = useState(0);
+  // Whether `sessions` was read once the chats' histories had come (`areSessionsHydrated`), as they are drawn.
+  const [readHydrated, setReadHydrated] = useState(() => areSessionsHydrated());
   const [typed, setSearch] = useState("");
   // Folded to a rail of pictures, where there is a side list; a phone's list is the whole screen and never folds.
   const collapsed = !isMobile && chatListCollapsed;
@@ -189,7 +190,10 @@ export function Sidebar() {
   const groups = engineState.groups;
   // The list waits for both the engine's groups and the initial hydration of engine-backed 1:1 chats, drawing once
   // every row has its last message, unread count, and sort timestamp.
-  const listReady = engineState.groupsLoaded && areSessionsHydrated();
+  const hydrated = engineState.groupsLoaded && areSessionsHydrated();
+  // ...and for its rows to be read after that: the chats read before their histories came said "No messages" until the
+  // sync's `session-updated`, 50 ms later (read again below, before the list is painted).
+  const listReady = hydrated && readHydrated;
   const activeGroupId = groupRouteId(location.pathname);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   // A chat a call is on or rings in is not deleted under it: the dialog says to end the call first.
@@ -250,10 +254,15 @@ export function Sidebar() {
     if (onlyIfChanged && last?.hydrated === hydrated && last.extras === extras && last.sessions.length === updated.length && updated.every((s, i) => s === last.sessions[i])) return;
 
     setSessions(updated);
-    if (last?.hydrated !== hydrated) setHydrationTick((n) => n + 1);
+    setReadHydrated(hydrated);
     // A chat deleted elsewhere takes its pending "Delete?" with it.
     setConfirmDeleteId((id) => (id && !updated.some((s) => s.id === id) ? null : id));
   }, []);
+
+  // The histories came (or the engine started again): the rows are read as they are now, before this draw is painted.
+  useLayoutEffect(() => {
+    if (hydrated !== readHydrated) refreshSessions();
+  }, [hydrated, readHydrated, refreshSessions]);
 
   useEffect(() => {
     refreshSessions();

@@ -33,7 +33,7 @@ import { mayPinIn, myPin, pinnedRow, type PinsHost } from "./pins";
 import { parsePayLink } from "./communityPay";
 import { NotSent, Outbox } from "./outbox";
 import { CLOCK_SAMPLES, writtenAt } from "./attention";
-import { withRemovedRef, withDeletedId, CARD_RESTORE_MOST, CARD_RESTORE_MS, UNRESOLVED_QUOTES_MAX, cardRestoreTiming, REACTION_RESEND_MS, DHT_EDIT_WAITS, DHT_TEXT_WAITS, FILES_END_MS, REACTION_NOTES_KEPT, BUTTON_PRESS_MS, type LiveLink, pkarrSeenAt, waitsForLive, cardDue, isOutboxPending, byMessageTimeAndId, contactJoinRow, CHAT_BOOT_WINDOW, CHAT_BOOT_MAX_ROWS, contactJoinRowStored, participationKeyOf, linkFilesFrom, type SpareInvite, SPARE_INVITE_WARM_EVERY_MS, SPARE_INVITE_WARM_AFTER_TAKE_MS, SPARE_INVITE_MIN_AGE_MS, SPARE_INVITE_MAX_AGE_MS, WARM_DATED_BACK_MS, newLiveLink, linkPinShown, LIMITED_MODE_ERROR, PAYMENT_LINE_ID, wireReply, dhtByChoice, cardToSend, removes, cardCapability, outgoingFileId, TIMER_MAX_MS } from "./nodeTypes";
+import { withRemovedRef, withDeletedId, CARD_RESTORE_MOST, CARD_RESTORE_MS, UNRESOLVED_QUOTES_MAX, cardRestoreTiming, REACTION_RESEND_MS, DHT_EDIT_WAITS, DHT_TEXT_WAITS, FILES_END_MS, REACTION_NOTES_KEPT, BUTTON_PRESS_MS, CARD_PRESSES_MAX, type LiveLink, pkarrSeenAt, waitsForLive, cardDue, isOutboxPending, byMessageTimeAndId, contactJoinRow, CHAT_BOOT_WINDOW, CHAT_BOOT_MAX_ROWS, contactJoinRowStored, participationKeyOf, linkFilesFrom, type SpareInvite, SPARE_INVITE_WARM_EVERY_MS, SPARE_INVITE_WARM_AFTER_TAKE_MS, SPARE_INVITE_MIN_AGE_MS, SPARE_INVITE_MAX_AGE_MS, WARM_DATED_BACK_MS, newLiveLink, linkPinShown, LIMITED_MODE_ERROR, PAYMENT_LINE_ID, wireReply, dhtByChoice, cardToSend, removes, cardCapability, outgoingFileId, TIMER_MAX_MS } from "./nodeTypes";
 import type { GhostlyNode } from "./node";
 export interface HistoryReaderSelf {
   storage?: StoragePort;
@@ -163,7 +163,8 @@ export class ChatOps {
    * The presses taken on each message of mine with a `once` button (`resolveReply`), by chat and message id: each
    * member's replies that pressed it and the button. Read from the history once, at the message's first press here,
    * then added to as presses are taken (only `resolveReply` gives a row its press). Rows it names are read again
-   * before they refuse a press: one deleted since answers nothing.
+   * before they refuse a press: one deleted since answers nothing. A cache: the newest `CARD_PRESSES_MAX` cards
+   * pressed are kept, and a chat's go with it (`forgetCardPresses`); one not here is read from the history again.
    */
   readonly cardPresses = new Map<string, Map<string, { id: string; button: string }[]>>();
 
@@ -848,6 +849,7 @@ export class ChatOps {
     this.reactionNotesBefore.delete(linkId);
     this.reactionNotesWhole.delete(linkId);
     this.chatSearch.forget(linkId);
+    this.forgetCardPresses(linkId);
     if (filesEnded) setTimeout(() => void live.link?.stop(true), FILES_END_MS);
     else void live.link?.stop(true);
     void live.caps?.stop();
@@ -1173,7 +1175,11 @@ export class ChatOps {
   async oncePress(reply: StoredMessage, original: StoredMessage): Promise<MessagePress | undefined> {
     const key = `${reply.linkId}\n${original.id}`;
     let presses = this.cardPresses.get(key);
-    if (!presses) {
+    if (presses) {
+      // The card pressed last goes last (`CARD_PRESSES_MAX`).
+      this.cardPresses.delete(key);
+      this.cardPresses.set(key, presses);
+    } else {
       const read = new Map<string, { id: string; button: string }[]>();
       for (const row of await this.node.storage.findByReplyTo(reply.linkId, original.id)) {
         if (row.sender !== "peer" || row.press?.messageId !== original.id) continue;
@@ -1182,6 +1188,11 @@ export class ChatOps {
       // Two first presses at once both read; the one kept first stays, so no press taken meanwhile is lost.
       presses = this.cardPresses.get(key) ?? read;
       this.cardPresses.set(key, presses);
+      // Past the bound, the card pressed longest ago goes: its next press reads it again from the history.
+      for (const oldest of this.cardPresses.keys()) {
+        if (this.cardPresses.size <= CARD_PRESSES_MAX) break;
+        this.cardPresses.delete(oldest);
+      }
     }
     const member = reply.member ?? "", card = messageButtons(original);
     const earlier = (presses.get(member) ?? []).filter(p => p.id !== reply.id && card?.buttons.find(b => b.id === p.button)?.once).map(p => p.id);
@@ -1189,6 +1200,15 @@ export class ChatOps {
     const press = buttonPress(reply, original, rows);
     if (press) presses.set(member, [...(presses.get(member) ?? []).filter(p => p.id !== reply.id), { id: reply.id, button: press.button }]);
     return press;
+  }
+
+  /**
+   * What `cardPresses` keeps of a chat's cards (a deleted chat, a group that ended here), or of one message of it (gone,
+   * or edited: its buttons may have changed): one pressed again is read from the history again.
+   */
+  forgetCardPresses(linkId: string, messageId?: string): void {
+    if (messageId !== undefined) { this.cardPresses.delete(`${linkId}\n${messageId}`); return; }
+    for (const key of this.cardPresses.keys()) if (key.startsWith(`${linkId}\n`)) this.cardPresses.delete(key);
   }
 
   /**
@@ -1230,7 +1250,11 @@ export class ChatOps {
     if (typeof linkId === "string" && linkId.startsWith("group:")) {
       if (card && typeof params.messageId === "string" && !removes(card, await this.node.storage.getMessage(linkId, params.messageId))) return refuse(notRemoved);
       const mentions = Array.isArray(params.mentions) ? params.mentions : [];
-      return card ? this.node.groupEdits.edit(linkId.slice("group:".length), params.messageId, params.text, mentions, card) : this.node.groupEdits.edit(linkId.slice("group:".length), params.messageId, params.text, mentions);
+      const groupId = linkId.slice("group:".length);
+      const done = await (card ? this.node.groupEdits.edit(groupId, params.messageId, params.text, mentions, card) : this.node.groupEdits.edit(groupId, params.messageId, params.text, mentions));
+      // Its buttons may have changed: a press after is weighed against the history again (`oncePress`).
+      if (!done.error && typeof done.messageId === "string") this.forgetCardPresses(linkId, done.messageId);
+      return done;
     }
     const live = this.node.links.get(linkId);
     if (!live) return refuse("No such chat");
@@ -1264,6 +1288,7 @@ export class ChatOps {
     if (tooBig && dhtByChoice(live)) return refuse(tooBig);
     const edited = withEdit(message, { seq, at, text, preview, card, pending: true });
     await this.node.storage.patchMessage(linkId, message.id, () => ({ text: edited.text, edit: edited.edit, preview: edited.preview, card: edited.card }));
+    this.forgetCardPresses(linkId, message.id);
     await this.notePendingEdit(linkId, message.id, true);
     await this.node.messagesChanged(linkId, [message.id]);
     const edits = this.node.editsFor(linkId);
@@ -1870,6 +1895,7 @@ export class ChatOps {
   async forgetMessage(linkId: string, messageId: string, removed: StoredMessage | boolean = false): Promise<void> {
     const live = this.node.links.get(linkId);
     if (!live) return;
+    this.forgetCardPresses(linkId, messageId);
     const ref = removed ? replyRef(removed === true ? { id: messageId, linkId } : removed) : undefined;
     const hadPendingEdit = !!live.stored.pendingEdits?.includes(messageId);
     const nextPendingEdits = hadPendingEdit ? live.stored.pendingEdits!.filter(id => id !== messageId) : undefined;
