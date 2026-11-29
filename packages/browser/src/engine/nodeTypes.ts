@@ -537,19 +537,20 @@ export class LinkMap extends Map<string, LiveLink> {
   private readonly byGroup = new Map<string, Map<string, LiveLink>>();
 
   override set(id: string, live: LiveLink): this {
-    const before = super.get(id)?.stored.group;
-    if (before && before !== live.stored.group) this.unindex(before, id);
+    // `stored?`: a test's stand-in link may have none.
+    const before = super.get(id)?.stored?.group, groupId = live.stored?.group;
+    if (before && before !== groupId) this.unindex(before, id);
     super.set(id, live);
-    if (live.stored.group) {
-      const group = this.byGroup.get(live.stored.group);
+    if (groupId) {
+      const group = this.byGroup.get(groupId);
       if (group) group.set(id, live);
-      else this.byGroup.set(live.stored.group, new Map([[id, live]]));
+      else this.byGroup.set(groupId, new Map([[id, live]]));
     }
     return this;
   }
 
   override delete(id: string): boolean {
-    const group = super.get(id)?.stored.group;
+    const group = super.get(id)?.stored?.group;
     if (group) this.unindex(group, id);
     return super.delete(id);
   }
