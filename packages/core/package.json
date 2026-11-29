@@ -9,6 +9,7 @@
   "sideEffects": false,
   "exports": {
     ".": "./src/index.ts",
+    "./cashuOnchainSwap": "./src/cashuOnchainSwap.ts",
     "./miniApp": "./src/miniApp.ts",
     "./groupFiles": "./src/groupFiles.ts",
     "./plsEscrow": "./src/plsEscrow.ts",
