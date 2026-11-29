@@ -136,8 +136,10 @@ export const ESCROW_METHODS: Record<string, Method> = {
     if (terms !== undefined) guardText(terms, force, "terms", "propose it");
 
     const roleRaw = str(params, "role");
-    if (roleRaw !== undefined && roleRaw !== "buyer" && roleRaw !== "seller") {
-      throw new CliError("bad_request", "role must be buyer or seller");
+    if (roleRaw !== undefined && roleRaw !== "buyer") {
+      throw new CliError("refused", "escrow propose requires proposer role buyer (sellers advertise via escrow market post and join via escrow join)", {
+        reason: "invalid_frame",
+      });
     }
     const collateralRaw = str(params, "collateralType");
     if (

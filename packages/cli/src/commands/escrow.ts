@@ -5,8 +5,8 @@ import type { OptionSpec } from "../args";
 const chatOpt: OptionSpec = { type: "string", description: "Chat or group (id, prefix, name, or group:<id>)" };
 const esploraOpt: OptionSpec = { type: "string", description: "Custom Testnet/Signet Esplora base URL (https://..., or http://127.0.0.1 for regtest)" };
 const ownerGateOptions: Record<string, OptionSpec> = {
-  "owner-chat": { type: "string", description: "Private owner chat where WISP 406 Approve/Reject buttons are posted" },
-  "auto-approve-sats": { type: "number", description: "Auto-approve threshold in test sats (default: escrowAutoApproveSats setting, 0)" },
+  "owner-chat": { type: "string", description: "Private 1:1 owner chat for WISP 406 Approve/Reject buttons (must match escrowOwnerChat when set)" },
+  "auto-approve-sats": { type: "number", description: "Stricter per-call auto-approve cap in test sats (clamped to <= escrowAutoApproveSats)" },
   "approval-id": { type: "string", description: "Approved WISP 406 approval id to consume" },
   confirm: { type: "boolean", description: "Confirm interactive owner approval when no ownerChat is configured" },
   "wait-approval": { type: "boolean", description: "Wait in-place for the owner's WISP 406 Approve/Reject tap" },
@@ -236,8 +236,8 @@ export const commands: Record<string, Command> = {
   "escrow propose": {
     method: "escrow.propose",
     args: ["chat", "amount"],
-    usage: "escrow propose <chat|group> <sats> --title <text> [--id <id>] [--network mutinynet|signet|testnet4|testnet|regtest] [--collateral-type taproot-v0|taproot-csv-v1] [--seller-bond <sats>] [--min-confirmations n] [--timelock-blocks n] [--deadline-at ms] [--terms <text>] [--terms-file <path>] [--terms-hash <hex>] [--terms-file-id <id>] [--stdin] [--role buyer|seller] [--buyer <peer>] [--seller <peer>] [--arbitrator <peer>] [--payout-address <addr>] [--allow-shared-address] [--esplora <url>] [--force]",
-    summary: "Propose a 3-party 2-of-3 Taproot script-path escrow (WISP 208, Testnet/Signet only) with a live status card",
+    usage: "escrow propose <chat|group> <sats> --title <text> [--id <id>] [--network mutinynet|signet|testnet4|testnet|regtest] [--collateral-type taproot-v0|taproot-csv-v1] [--seller-bond <sats>] [--min-confirmations n] [--timelock-blocks n] [--deadline-at ms] [--terms <text>] [--terms-file <path>] [--terms-hash <hex>] [--terms-file-id <id>] [--stdin] [--role buyer] [--seller <peer>] [--arbitrator <peer>] [--payout-address <addr>] [--allow-shared-address] [--esplora <url>] [--force]",
+    summary: "Propose a 3-party 2-of-3 Taproot script-path escrow as buyer (WISP 208, Testnet/Signet only) with a live status card",
     options: {
       title: { type: "string", description: "Contract title (1 to 140 characters)" },
       id: { type: "string", description: "Explicit esc_... contract id" },
@@ -252,11 +252,10 @@ export const commands: Record<string, Command> = {
       "terms-hash": { type: "string", description: "Precomputed 64-hex SHA-256 terms digest" },
       "terms-file-id": { type: "string", description: "Optional Ghostly file id carrying the full contract terms" },
       stdin: { type: "boolean", description: "Read plaintext contract terms from stdin" },
-      role: { type: "string", choices: ["buyer", "seller"], description: "Proposer role: buyer (default) or seller" },
-      buyer: { type: "string", description: "Pinned buyer Ghostly peer/member key (or * in groups)" },
+      role: { type: "string", choices: ["buyer"], description: "Proposer role: buyer (sellers post offers via escrow market post and join via escrow join)" },
       seller: { type: "string", description: "Pinned seller Ghostly peer/member key (or * in groups)" },
       arbitrator: { type: "string", description: "Pinned arbitrator Ghostly peer/member key (default *)" },
-      "payout-address": { type: "string", description: "Testnet/Signet payout address for your role" },
+      "payout-address": { type: "string", description: "Testnet/Signet payout address for buyer" },
       "allow-shared-address": { type: "boolean", description: "Allow reusing an address with prior UTXOs" },
       esplora: esploraOpt,
       force,
@@ -281,7 +280,6 @@ export const commands: Record<string, Command> = {
         termsFileId: nonEmptyFlag(options, "terms-file-id", "a file id"),
         stdin: options.stdin === true ? true : undefined,
         role: options.role,
-        buyer: nonEmptyFlag(options, "buyer", "a peer key"),
         seller: nonEmptyFlag(options, "seller", "a peer key"),
         arbitrator: nonEmptyFlag(options, "arbitrator", "a peer key"),
         payoutAddress: nonEmptyFlag(options, "payout-address", "a payout address"),

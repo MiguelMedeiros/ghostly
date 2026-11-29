@@ -47,6 +47,9 @@ export function normalizeEscrowEsploraUrl(rawUrl: string, network: EscrowNetwork
   if (parsed.username || parsed.password) {
     throw new PlsEscrowError("invalid_frame", "Esplora URL must not embed credentials");
   }
+  if (parsed.search || parsed.hash) {
+    throw new PlsEscrowError("invalid_frame", "Esplora URL must not contain query parameters or fragments");
+  }
   const local = isLocalhostHost(parsed.hostname);
   if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && local)) {
     throw new PlsEscrowError("invalid_frame", "Esplora URL must use https:// (or http:// on localhost)");
@@ -54,7 +57,8 @@ export function normalizeEscrowEsploraUrl(rawUrl: string, network: EscrowNetwork
   if (network === "regtest" && !local) {
     throw new PlsEscrowError("invalid_frame", "Regtest Esplora URL must point to localhost or 127.0.0.1");
   }
-  return parsed.toString().replace(/\/+$/u, "");
+  const cleanPath = parsed.pathname.replace(/\/+$/u, "");
+  return `${parsed.origin}${cleanPath}`;
 }
 
 /** Asserts that `network` is an allowed WISP 208 test network and refuses Mainnet (`ESCROW_MAINNET_ENABLED = false`). */
@@ -83,10 +87,16 @@ export function assertAllowedEscrowNetwork(network: unknown): EscrowNetwork {
 export function escrowExplorerTxUrl(network: EscrowNetwork, txid: string, customBaseUrl?: string): string | undefined {
   const cleanTxid = txid.trim().toLowerCase();
   if (!HEX64_RE.test(cleanTxid)) return undefined;
-  if (customBaseUrl) {
-    const root = customBaseUrl.replace(/\/api\/?$/u, "").replace(/\/+$/u, "");
-    if (root.startsWith("https://")) return `${root}/tx/${cleanTxid}`;
-    return undefined;
+  if (customBaseUrl !== undefined && customBaseUrl.trim() !== "") {
+    try {
+      const normalized = normalizeEscrowEsploraUrl(customBaseUrl, network);
+      const parsed = new URL(normalized);
+      if (parsed.protocol !== "https:") return undefined;
+      const basePath = parsed.pathname.replace(/\/api\/?$/u, "").replace(/\/+$/u, "");
+      return `${parsed.origin}${basePath}/tx/${cleanTxid}`;
+    } catch {
+      return undefined;
+    }
   }
   switch (network) {
     case "mutinynet":
@@ -421,6 +431,44 @@ export class EscrowEsploraClient {
       },
     );
     return { outspend: result, baseUrl };
+  }
+
+  /** Verifies via `GET /tx/:txid` that `txid` exists on-chain and spends the specified `(prevTxid, prevVout)`. */
+  async verifyTxSpendsOutpoint(params: {
+    network: EscrowNetwork;
+    txid: string;
+    prevTxid: string;
+    prevVout: number;
+    esploraUrl?: string;
+    signal?: AbortSignal;
+  }): Promise<boolean> {
+    if (!HEX64_RE.test(params.txid) || !HEX64_RE.test(params.prevTxid)) return false;
+    const cleanTxid = params.txid.toLowerCase();
+    const cleanPrev = params.prevTxid.toLowerCase();
+    try {
+      const { result } = await this.requestWithFallback(
+        params.network,
+        params.esploraUrl,
+        params.signal,
+        async (endpoint) => {
+          const res = await this.requestSingle(endpoint, `/tx/${cleanTxid}`, { method: "GET" }, params.signal);
+          if (res.status < 200 || res.status >= 300) {
+            throw new Error(`Esplora ${endpoint}/tx HTTP ${res.status}`);
+          }
+          const parsed = JSON.parse(res.body) as { vin?: { txid?: unknown; vout?: unknown }[] };
+          if (!Array.isArray(parsed?.vin)) return false;
+          return parsed.vin.some(
+            (inp) =>
+              typeof inp?.txid === "string" &&
+              inp.txid.toLowerCase() === cleanPrev &&
+              inp.vout === params.prevVout,
+          );
+        },
+      );
+      return result;
+    } catch {
+      return false;
+    }
   }
 
   /** Broadcasts a raw hex transaction on Testnet/Signet/Regtest (`POST /tx`). */

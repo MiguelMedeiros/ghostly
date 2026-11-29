@@ -86,6 +86,27 @@ describe("ghostly escrow CLI & structured listen --turns events", () => {
       );
       expect(mainnetErr.message).toMatch(/Mainnet escrow is disabled/i);
 
+      // 1b. Seller-initiated `escrow propose --role seller` is refused (`pls-agent` parity: only buyer proposes).
+      const sellerPropErr = error(
+        await ghostly([
+          "--home",
+          dir,
+          "escrow",
+          "propose",
+          groupRef,
+          "50000",
+          "--title",
+          "Seller propose forbidden",
+          "--role",
+          "seller",
+          "--terms",
+          "nope",
+        ]),
+        "usage",
+        2,
+      );
+      expect(sellerPropErr.code).toBe("usage");
+
       // 2. Propose with `--stdin` terms (safe against shell injection and leading dashes).
       const proposed = ok(
         await ghostly(
