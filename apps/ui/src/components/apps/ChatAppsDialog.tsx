@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useId, useRef, useState } from "react";
 import type { BuiltInAppOffer, InstalledAppView } from "@ghostly/browser/engine/apps";
 import { useBackdropDismiss, useDialogFocus } from "../../hooks/useDismiss";
 import { useI18n } from "../../contexts/I18nContext";
@@ -15,6 +15,11 @@ import { appErrorText, appErrorView } from "../../lib/apps/errors";
 import { ownDirection } from "../../lib/ownDirection";
 import { isolate } from "../../lib/ownStatus";
 import { sameNameForm } from "../../lib/groups";
+import { studioLauncherCopy } from "../../miniapps/studioRegistry";
+
+const LazyPlsEscrowStudioHost = lazy(() =>
+  import("../../miniapps/PlsEscrowStudioHost").then((m) => ({ default: m.PlsEscrowStudioHost })),
+);
 
 /** Open is offered for an app that may run, and for one whose files are missing here (a restored profile): opening it fetches them. */
 const opens = (app: InstalledAppView) => !appStopped(app);
@@ -40,7 +45,9 @@ export function ChatAppsDialog({ linkId, name, waiting, blocked = false, error: 
   /** Why the app `title` failed, once it shows over this dialog: the chat says it over the app. */
   onCovered?: (why: string, title: string) => void;
 }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const studioCopy = studioLauncherCopy(language);
+  const [studioOpen, setStudioOpen] = useState(false);
   const nav = useAppNavigation();
   const installed = useInstalledApps(true);
   const builtIns = useBuiltInApps(true);
@@ -103,6 +110,14 @@ export function ChatAppsDialog({ linkId, name, waiting, blocked = false, error: 
     }
   };
 
+  if (studioOpen) {
+    return (
+      <Suspense fallback={null}>
+        <LazyPlsEscrowStudioHost chat={{ linkId, contactName: name, blocked }} onClose={onClose} />
+      </Suspense>
+    );
+  }
+
   return (
     <>
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 sm:p-4 animate-fade-in" {...backdrop}>
@@ -157,6 +172,16 @@ export function ChatAppsDialog({ linkId, name, waiting, blocked = false, error: 
               <Button variant="primary" data-testid="chat-built-in-app-open" className="ms-auto" aria-label={t("apps.builtIn.openNamed", { title: isolate(app.title) })} disabled={blocked || busy !== null} loading={busy === app.ref} onClick={() => setFirst(app)}>{t("apps.page.open")}</Button>
             </div>
           ))}
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3" data-testid="chat-studio-pls-escrow">
+            <div className="flex items-center gap-3 min-w-0 flex-[1_1_12rem]">
+              <AppIcon size={36} />
+              <div className="min-w-0 flex-1">
+                <p dir="auto" className="text-match-parent text-sm text-text-primary truncate">{studioCopy.title}</p>
+                <p dir="auto" className="text-match-parent text-xs text-text-muted truncate">{studioCopy.tagline}</p>
+              </div>
+            </div>
+            <Button variant="primary" data-testid="chat-studio-pls-escrow-open" className="ms-auto" aria-label={t("apps.builtIn.openNamed", { title: isolate(studioCopy.title) })} disabled={blocked || busy !== null} onClick={() => setStudioOpen(true)}>{t("apps.page.open")}</Button>
+          </div>
           <button type="button" data-testid="chat-apps-browse" onClick={() => { onClose(); nav.open("/apps"); }}
             className="w-full px-4 py-3 text-sm text-text-secondary hover:text-accent hover:bg-surface-alt text-start cursor-pointer rounded-b-xl">
             {t("apps.composer.browse")}

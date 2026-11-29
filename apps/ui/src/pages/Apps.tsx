@@ -1,4 +1,4 @@
-import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, Suspense, lazy, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Navigate } from "react-router-dom";
 import { engine } from "@ghostly/browser/platform/engine";
 import type { AppStoreSummary, BuiltInAppOffer, InstalledAppView } from "@ghostly/browser/engine/apps";
@@ -27,6 +27,11 @@ import { appErrorCode, appErrorText, appErrorView, appStoreProblemText } from ".
 import { date } from "../lib/identities";
 import { listParts } from "../lib/listText";
 import { isolate } from "../lib/ownStatus";
+import { studioLauncherCopy } from "../miniapps/studioRegistry";
+
+const LazyPlsEscrowStudioHost = lazy(() =>
+  import("../miniapps/PlsEscrowStudioHost").then((m) => ({ default: m.PlsEscrowStudioHost })),
+);
 
 /*
  * Apps (WISP 1200 § Discovery, § Stores, § Updates), a page beside the chat list as Wallets and Identities are: the
@@ -149,6 +154,26 @@ const BuiltInRow = memo(function BuiltInRow({ app, busy, onOpen, onRemove }: { a
           </div>
         </div>
       )}
+    </div>
+  );
+});
+
+const StudioRow = memo(function StudioRow({ onOpen }: { onOpen: () => void }) {
+  const { t, language } = useI18n();
+  const studioCopy = studioLauncherCopy(language);
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3" data-testid="studio-app-pls-escrow">
+      <div className="flex items-center gap-3 min-w-0 flex-[1_1_12rem]">
+        <AppIcon />
+        <span className="min-w-0">
+          <span className="flex flex-wrap items-baseline gap-1.5 text-sm text-text-primary">
+            <span dir="auto" className="truncate min-w-0">{studioCopy.title}</span>
+            <span dir="ltr" translate="no" className="shrink-0 rounded bg-test-money/15 px-1.5 py-0.5 text-[11px] font-medium text-test-money-ink">{studioCopy.badge}</span>
+          </span>
+          <span dir="auto" className="text-match-parent block text-xs text-text-muted [overflow-wrap:anywhere]">{studioCopy.tagline}</span>
+        </span>
+      </div>
+      <Button variant="primary" data-testid="studio-app-pls-escrow-open" className="ms-auto" aria-label={t("apps.builtIn.openNamed", { title: isolate(studioCopy.title) })} onClick={onOpen}>{t("apps.page.open")}</Button>
     </div>
   );
 });
@@ -432,7 +457,9 @@ const NO_APPS: readonly InstalledAppView[] = [];
 export function Apps() {
   const state = useAppsState();
   const available = state === "on";
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const studioCopy = studioLauncherCopy(language);
+  const [studioOpen, setStudioOpen] = useState(false);
   const installed = useInstalledApps(available);
   const builtIns = useBuiltInApps(available);
   const installedFailure = useInstalledAppsFailure(available);
@@ -540,6 +567,7 @@ export function Apps() {
     if (app.view === "full") void openApp(app.ref, null, options).catch(fail);
     else setPicking({ app, ...(options && { options }) });
   }, [fail]);
+  const openStudio = useCallback(() => setStudioOpen(true), []);
   // Removed, never opened: nothing to export, and the store still has it. It is not offered again.
   const removeBuiltIn = useCallback(async (app: BuiltInAppOffer) => {
     setRemoving(true);
@@ -563,6 +591,9 @@ export function Apps() {
               {builtIns.map((app) => <BuiltInRow key={app.ref} app={app} busy={removing} onOpen={setFirst} onRemove={removeBuiltIn} />)}
             </>}
       </Section>
+      <Section title={studioCopy.section} testId="apps-studios">
+        <StudioRow onOpen={openStudio} />
+      </Section>
       <Section title={t("apps.page.stores")} testId="apps-stores">
         {storesFailure != null && <ReadFailed error={storesFailure} testId="apps-stores-error" onRetry={() => { setRetried("stores"); return reloadStores(); }} />}
         {stores === null ? <Block><Notice>{t("apps.page.loading")}</Notice></Block>
@@ -581,6 +612,11 @@ export function Apps() {
       {installing && (
         <AppInstallDialog source={{ store: installing.store, ref: installing.listing.ref }} title={installing.listing.title} onClose={() => setInstalling(null)}
           onInstalled={(app) => setJustInstalled(app.ref)} />
+      )}
+      {studioOpen && (
+        <Suspense fallback={null}>
+          <LazyPlsEscrowStudioHost onClose={() => setStudioOpen(false)} />
+        </Suspense>
       )}
     </Page>
   );
