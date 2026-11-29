@@ -690,10 +690,15 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
     ws2.ws.send(JSON.stringify({ op: "subscribe", keys: [id4.pubKeyZ32] }));
     expect(await ws2.nextMessage()).toMatchObject({ op: "error", code: "max_keys_per_ip" });
 
-    // Global maxConnections=3: one more IP fits, fourth connection rejected with 503
+    // Global maxConnections=3: IP .2 takes the 3rd slot; IP .3 gets fair share by evicting IP .1's oldest socket;
+    // once every connected IP holds only 1 socket, IP .4 is rejected with 503.
     const ws3 = await openWs(`ws://127.0.0.1:${relay.port}/subscribe`, { "X-Forwarded-For": "198.51.100.2" });
     closers.push(async () => ws3.ws.close());
-    await expect(openWs(`ws://127.0.0.1:${relay.port}/subscribe`, { "X-Forwarded-For": "198.51.100.3" })).rejects.toThrow(/503/);
+    const ws1Closed = new Promise<number>((done) => ws1.ws.once("close", (code) => done(code)));
+    const ws4 = await openWs(`ws://127.0.0.1:${relay.port}/subscribe`, { "X-Forwarded-For": "198.51.100.3" });
+    closers.push(async () => ws4.ws.close());
+    expect(await ws1Closed).toBe(1013);
+    await expect(openWs(`ws://127.0.0.1:${relay.port}/subscribe`, { "X-Forwarded-For": "198.51.100.4" })).rejects.toThrow(/503/);
   });
 
   it("persists shared per-IP byte budget across disconnects/reconnects and throttles connect loops", async () => {
@@ -1972,6 +1977,319 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
     goneUp1.store.set(id.pubKeyZ32, pOld.payload);
     await new Promise((r) => setTimeout(r, 90));
     expect((await fetch(`${goneBase}/${id.pubKeyZ32}`)).status).toBe(502);
+  }, 20_000);
+
+  it("validates Ed25519 curve points locally and does not count upstream 4xx client refusals against the shared circuit breaker", async () => {
+    // Part A: isValidZ32 rejects off-curve points, y >= p, non-canonical x=0/sign=1, and small-order keys.
+    const offCurveBuf = Buffer.alloc(32, 0);
+    offCurveBuf[0] = 2; // y = 2 has no square root for x^2 = (y^2 - 1)/(d*y^2 + 1) mod p
+    const offCurveZ32 = encodeZ32(offCurveBuf);
+    const yEqPBuf = Buffer.alloc(32, 0xff);
+    yEqPBuf[0] = 0xed;
+    yEqPBuf[31] = 0x7f;
+    const nonCanonZeroBuf = Buffer.alloc(32, 0);
+    nonCanonZeroBuf[0] = 1;
+    nonCanonZeroBuf[31] = 0x80;
+    const smallOrderBuf = Buffer.alloc(32, 0);
+
+    expect(isValidZ32(offCurveZ32)).toBe(false);
+    expect(isValidZ32(encodeZ32(yEqPBuf))).toBe(false);
+    expect(isValidZ32(encodeZ32(nonCanonZeroBuf))).toBe(false);
+    expect(isValidZ32(encodeZ32(smallOrderBuf))).toBe(false);
+    expect(isValidZ32(createIdentity().pubKeyZ32)).toBe(true);
+
+    // Part B: Off-curve key is rejected locally with 400 across GET, PUT, Batch GET, Batch PUT, WS, and SSE with 0 upstream calls.
+    const goodPkt = makePacket(createIdentity(), "healthy-record");
+    const putOkPkt = makePacket(createIdentity(), "put-ok");
+    const badUpstreamKeys = new Set(Array.from({ length: 8 }, () => createIdentity().pubKeyZ32));
+    const badPutPkts = Array.from({ length: 8 }, (_, i) => makePacket(createIdentity(), `bad-put-${i}`));
+    const badPutKeys = new Set(badPutPkts.map((p) => p.key));
+    let upstreamMode: "normal" | "429" | "408" = "normal";
+    let upstreamHits = 0;
+
+    const upstream = await startMockUpstream(async (req, res, store) => {
+      upstreamHits++;
+      const key = new URL(req.url ?? "/", "http://upstream").pathname.slice(1);
+      if (upstreamMode === "429") {
+        for await (const _ of req) { /* drain */ }
+        res.writeHead(429);
+        res.end();
+        return;
+      }
+      if (upstreamMode === "408") {
+        for await (const _ of req) { /* drain */ }
+        res.writeHead(408);
+        res.end();
+        return;
+      }
+      if (req.method === "PUT") {
+        const chunks: Buffer[] = [];
+        for await (const c of req) chunks.push(c as Buffer);
+        if (badPutKeys.has(key)) {
+          res.writeHead(400);
+          res.end("invalid dns");
+          return;
+        }
+        store.set(key, Buffer.concat(chunks));
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      if (badUpstreamKeys.has(key)) {
+        res.writeHead(400);
+        res.end("rejected key");
+        return;
+      }
+      const payload = store.get(key);
+      if (!payload) { res.writeHead(404); res.end(); return; }
+      res.writeHead(200, { "Content-Type": "application/octet-stream" });
+      res.end(payload);
+    });
+    closers.push(() => upstream.close());
+    upstream.store.set(goodPkt.key, goodPkt.payload);
+
+    const relay = await boot({
+      upstreams: [upstream.url],
+      proxies: 1,
+      limits: {
+        upstreamBreakerThreshold: 3,
+        upstreamBreakerCooldownMs: 30_000,
+        upstreamRefreshMs: 0,
+      },
+    });
+    const base = `http://127.0.0.1:${relay.port}`;
+
+    // Off-curve key returns 400 locally without calling upstream.
+    expect((await fetch(`${base}/${offCurveZ32}`)).status).toBe(400);
+    expect((await fetch(`${base}/${offCurveZ32}`, { method: "PUT", body: goodPkt.payload })).status).toBe(400);
+    expect((await fetch(`${base}/batch?keys=${offCurveZ32}`)).status).toBe(400);
+    expect((await fetch(`${base}/batch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ keys: [offCurveZ32] }),
+    })).status).toBe(400);
+    const batchPutOffCurve = await fetch(`${base}/batch`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ packets: { [offCurveZ32]: goodPkt.payload.toString("base64") } }),
+    });
+    expect(batchPutOffCurve.status).toBe(200);
+    expect(await batchPutOffCurve.json()).toEqual({
+      results: { [offCurveZ32]: { status: "invalid_key", error: "Invalid public key" } },
+    });
+    expect((await fetch(`${base}/subscribe?keys=${offCurveZ32}`)).status).toBe(400);
+    await expect(openWs(`ws://127.0.0.1:${relay.port}/subscribe?keys=${offCurveZ32}`)).rejects.toThrow(/400/);
+    expect(upstreamHits).toBe(0);
+
+    // Part C: Upstream 400 responses on GET, Batch GET, and PUT (well past breaker threshold 3) never trip the breaker.
+    const badList = [...badUpstreamKeys];
+    const batchBad = await fetch(`${base}/batch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Forwarded-For": "198.51.100.10" },
+      body: JSON.stringify({ keys: badList }),
+    });
+    expect(batchBad.status).toBe(502);
+    for (const p of badPutPkts) {
+      const r = await fetch(`${base}/${p.key}`, {
+        method: "PUT",
+        headers: { "X-Forwarded-For": "198.51.100.11" },
+        body: p.payload,
+      });
+      expect(r.status).toBe(502);
+    }
+
+    // Another client's GET and PUT still succeed immediately (breaker remained closed, never 503).
+    const healthyGet = await fetch(`${base}/${goodPkt.key}`, { headers: { "X-Forwarded-For": "198.51.100.12" } });
+    expect(healthyGet.status).toBe(200);
+    expect(Buffer.from(await healthyGet.arrayBuffer())).toEqual(goodPkt.payload);
+    const healthyPut = await fetch(`${base}/${putOkPkt.key}`, {
+      method: "PUT",
+      headers: { "X-Forwarded-For": "198.51.100.12" },
+      body: putOkPkt.payload,
+    });
+    expect(healthyPut.status).toBe(204);
+
+    // Part D: Upstream 429 and 408 DO still count as upstream health failures and open the breaker at threshold 3.
+    upstreamMode = "429";
+    for (let i = 0; i < 2; i++) {
+      expect((await fetch(`${base}/${createIdentity().pubKeyZ32}`, { headers: { "X-Forwarded-For": "198.51.100.13" } })).status).toBe(502);
+    }
+    upstreamMode = "408";
+    expect((await fetch(`${base}/${createIdentity().pubKeyZ32}`, { headers: { "X-Forwarded-For": "198.51.100.13" } })).status).toBe(502);
+    // 4th request sees the open circuit breaker (503).
+    upstreamMode = "normal";
+    expect((await fetch(`${base}/${createIdentity().pubKeyZ32}`, { headers: { "X-Forwarded-For": "198.51.100.14" } })).status).toBe(503);
+
+    // Part E: Cheap spelling and key-count caps run before Ed25519 curve math, and uncached curve checks are
+    // bounded per IP by keyChecksPerMinutePerIp (default 1024) without affecting cached keys or other addresses.
+    const cpuRelay = await boot({
+      proxies: 1,
+      limits: {
+        unsubscribedIdleMs: 0,
+        bytesPerSecondPerIp: 4 * 1024 * 1024,
+        burstBytesPerIp: 4 * 1024 * 1024,
+      },
+    });
+    const cpuBase = `http://127.0.0.1:${cpuRelay.port}`;
+    const wsCpu1 = await openWs(`ws://127.0.0.1:${cpuRelay.port}/subscribe`, { "X-Forwarded-For": "198.51.100.41" });
+    closers.push(async () => wsCpu1.ws.close());
+
+    // 20 frames of 255 fresh valid keys + one malformed key ("!") perform zero curve checks.
+    const makeFreshKeys = (n: number) => Array.from({ length: n }, () => createIdentity().pubKeyZ32);
+    for (let round = 0; round < 20; round++) {
+      wsCpu1.ws.send(JSON.stringify({ op: "subscribe", keys: [...makeFreshKeys(255), "!"], initial: false }));
+      expect(await wsCpu1.nextMessage()).toMatchObject({ op: "error", code: "invalid_key" });
+    }
+    expect(cpuRelay.stats().curveChecks).toBe(0);
+
+    // Fill wsCpu1 (256 keys) and wsCpu2 (256 keys = 512 maxKeysPerIp).
+    const first256 = makeFreshKeys(256);
+    wsCpu1.ws.send(JSON.stringify({ op: "subscribe", keys: first256, initial: false }));
+    expect(await wsCpu1.nextMessage()).toMatchObject({ op: "subscribed", count: 256 });
+    expect(cpuRelay.stats().curveChecks).toBe(256);
+
+    // Exceeding maxKeysPerConnection performs zero curve checks.
+    for (let round = 0; round < 3; round++) {
+      wsCpu1.ws.send(JSON.stringify({ op: "subscribe", keys: makeFreshKeys(256), initial: false }));
+      expect(await wsCpu1.nextMessage()).toMatchObject({ op: "error", code: "max_keys_per_connection" });
+    }
+    expect(cpuRelay.stats().curveChecks).toBe(256);
+
+    const wsCpu2 = await openWs(`ws://127.0.0.1:${cpuRelay.port}/subscribe`, { "X-Forwarded-For": "198.51.100.41" });
+    closers.push(async () => wsCpu2.ws.close());
+    wsCpu2.ws.send(JSON.stringify({ op: "subscribe", keys: makeFreshKeys(256), initial: false }));
+    expect(await wsCpu2.nextMessage()).toMatchObject({ op: "subscribed", count: 256 });
+    expect(cpuRelay.stats().curveChecks).toBe(512);
+
+    // Exceeding maxKeysPerIp on a 3rd connection performs zero curve checks.
+    const wsCpu3 = await openWs(`ws://127.0.0.1:${cpuRelay.port}/subscribe`, { "X-Forwarded-For": "198.51.100.41" });
+    closers.push(async () => wsCpu3.ws.close());
+    for (let round = 0; round < 3; round++) {
+      wsCpu3.ws.send(JSON.stringify({ op: "subscribe", keys: makeFreshKeys(256), initial: false }));
+      expect(await wsCpu3.nextMessage()).toMatchObject({ op: "error", code: "max_keys_per_ip" });
+    }
+    expect(cpuRelay.stats().curveChecks).toBe(512);
+
+    // Cycling unsubscribe + subscribe with fresh keys caps at keyChecksPerMinutePerIp (1024), then returns rate_limited.
+    let current = first256;
+    for (let round = 0; round < 2; round++) {
+      wsCpu1.ws.send(JSON.stringify({ op: "unsubscribe", keys: current }));
+      expect(await wsCpu1.nextMessage()).toMatchObject({ op: "unsubscribed", count: 0 });
+      current = makeFreshKeys(256);
+      wsCpu1.ws.send(JSON.stringify({ op: "subscribe", keys: current, initial: false }));
+      expect(await wsCpu1.nextMessage()).toMatchObject({ op: "subscribed", count: 256 });
+    }
+    expect(cpuRelay.stats().curveChecks).toBe(1024);
+
+    wsCpu1.ws.send(JSON.stringify({ op: "unsubscribe", keys: current }));
+    expect(await wsCpu1.nextMessage()).toMatchObject({ op: "unsubscribed", count: 0 });
+    wsCpu1.ws.send(JSON.stringify({ op: "subscribe", keys: makeFreshKeys(256), initial: false }));
+    expect(await wsCpu1.nextMessage()).toMatchObject({ op: "error", code: "rate_limited" });
+    expect(cpuRelay.stats().curveChecks).toBe(1024);
+
+    // HTTP GET on an uncached key from the same IP is also bounded (429 + Retry-After).
+    const httpLimited = await fetch(`${cpuBase}/${createIdentity().pubKeyZ32}`, {
+      headers: { "X-Forwarded-For": "198.51.100.41" },
+    });
+    expect(httpLimited.status).toBe(429);
+    expect(Number(httpLimited.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
+    expect(cpuRelay.stats().curveChecks).toBe(1024);
+
+    // Cached keys from the same IP and fresh keys from another IP still work immediately.
+    wsCpu1.ws.send(JSON.stringify({ op: "subscribe", keys: [first256[0]], initial: false }));
+    expect(await wsCpu1.nextMessage()).toMatchObject({ op: "subscribed", count: 1 });
+    expect(cpuRelay.stats().curveChecks).toBe(1024);
+
+    const wsOther = await openWs(`ws://127.0.0.1:${cpuRelay.port}/subscribe`, { "X-Forwarded-For": "198.51.100.42" });
+    closers.push(async () => wsOther.ws.close());
+    wsOther.ws.send(JSON.stringify({ op: "subscribe", keys: makeFreshKeys(4), initial: false }));
+    expect(await wsOther.nextMessage()).toMatchObject({ op: "subscribed", count: 4 });
+    expect(cpuRelay.stats().curveChecks).toBe(1028);
+  }, 20_000);
+
+  it("enforces per-address fairness at maxConnections and closes idle unsubscribed WebSockets after unsubscribedIdleMs", async () => {
+    // Part A: When maxConnections is full across multi-connection addresses, a fresh address evicts the oldest
+    // connection from the heaviest holder (code 1013) and connects cleanly; an invalid upgrade never evicts anyone.
+    const relay = await boot({
+      proxies: 1,
+      limits: {
+        maxConnections: 6,
+        maxConnectionsPerIp: 4,
+        connectsPerMinutePerIp: 30,
+        unsubscribedIdleMs: 0,
+      },
+    });
+
+    const keyA = createIdentity().pubKeyZ32;
+    const heldA: Array<{ ws: WebSocket; closed: Promise<number> }> = [];
+    const heldB: Array<{ ws: WebSocket; closed: Promise<number> }> = [];
+    for (let i = 0; i < 3; i++) {
+      const cA = await openWs(`ws://127.0.0.1:${relay.port}/subscribe?keys=${keyA}&initial=0`, { "X-Forwarded-For": "198.51.100.21" });
+      await cA.nextMessage();
+      heldA.push({ ws: cA.ws, closed: new Promise<number>((done) => cA.ws.once("close", (code) => done(code))) });
+      closers.push(async () => cA.ws.close());
+
+      const cB = await openWs(`ws://127.0.0.1:${relay.port}/subscribe?keys=${keyA}&initial=0`, { "X-Forwarded-For": "198.51.100.22" });
+      await cB.nextMessage();
+      heldB.push({ ws: cB.ws, closed: new Promise<number>((done) => cB.ws.once("close", (code) => done(code))) });
+      closers.push(async () => cB.ws.close());
+    }
+    expect(relay.stats().subscribers).toBe(6);
+
+    // Invalid upgrade query key must NOT evict any existing subscriber.
+    await expect(openWs(`ws://127.0.0.1:${relay.port}/subscribe?keys=badkey`, { "X-Forwarded-For": "198.51.100.23" })).rejects.toThrow(/400/);
+    expect(relay.stats().subscribers).toBe(6);
+    expect(heldA[0].ws.readyState).toBe(WebSocket.OPEN);
+
+    // Fresh address .23 connects cleanly by evicting oldest socket of heaviest holder (.21).
+    const fresh1 = await openWs(`ws://127.0.0.1:${relay.port}/subscribe?keys=${keyA}&initial=0`, { "X-Forwarded-For": "198.51.100.23" });
+    closers.push(async () => fresh1.ws.close());
+    expect(await fresh1.nextMessage()).toMatchObject({ op: "subscribed", count: 1 });
+    expect(await heldA[0].closed).toBe(1013);
+    expect(relay.stats().subscribers).toBe(6);
+
+    // Next fresh address .24 evicts oldest socket of .22 (now the heaviest holder with 3).
+    const fresh2 = await openWs(`ws://127.0.0.1:${relay.port}/subscribe?keys=${keyA}&initial=0`, { "X-Forwarded-For": "198.51.100.24" });
+    closers.push(async () => fresh2.ws.close());
+    expect(await fresh2.nextMessage()).toMatchObject({ op: "subscribed", count: 1 });
+    expect(await heldB[0].closed).toBe(1013);
+    expect(relay.stats().subscribers).toBe(6);
+
+    // Part B: Unsubscribed WebSocket closes after unsubscribedIdleMs even when pinging; subscribed sockets stay open;
+    // unsubscribing down to 0 keys arms the idle timer again.
+    const idleRelay = await boot({
+      proxies: 1,
+      limits: { unsubscribedIdleMs: 140, pingMs: 5_000 },
+    });
+
+    const idleClient = await openWs(`ws://127.0.0.1:${idleRelay.port}/subscribe`, { "X-Forwarded-For": "198.51.100.31" });
+    closers.push(async () => idleClient.ws.close());
+    const idleClosed = new Promise<{ code: number; reason: string }>((done) => {
+      idleClient.ws.once("close", (code, reason) => done({ code, reason: reason.toString("utf8") }));
+    });
+    // Sending op:ping does not satisfy the subscription requirement.
+    idleClient.ws.send(JSON.stringify({ op: "ping" }));
+    expect(await idleClient.nextMessage()).toEqual({ op: "pong" });
+
+    // Subscribed client stays open well past unsubscribedIdleMs.
+    const subClient = await openWs(`ws://127.0.0.1:${idleRelay.port}/subscribe`, { "X-Forwarded-For": "198.51.100.32" });
+    closers.push(async () => subClient.ws.close());
+    subClient.ws.send(JSON.stringify({ op: "subscribe", keys: [keyA], initial: false }));
+    expect(await subClient.nextMessage()).toMatchObject({ op: "subscribed", count: 1 });
+
+    expect(await idleClosed).toEqual({ code: 1000, reason: "Idle without subscriptions" });
+    await new Promise((r) => setTimeout(r, 120));
+    expect(subClient.ws.readyState).toBe(WebSocket.OPEN);
+    expect(idleRelay.stats().subscribers).toBe(1);
+
+    // Unsubscribing down to 0 keys closes subClient after unsubscribedIdleMs.
+    const subClosed = new Promise<{ code: number; reason: string }>((done) => {
+      subClient.ws.once("close", (code, reason) => done({ code, reason: reason.toString("utf8") }));
+    });
+    subClient.ws.send(JSON.stringify({ op: "unsubscribe", keys: [keyA] }));
+    expect(await subClient.nextMessage()).toMatchObject({ op: "unsubscribed", count: 0 });
+    expect(await subClosed).toEqual({ code: 1000, reason: "Idle without subscriptions" });
+    expect(idleRelay.stats().subscribers).toBe(0);
   }, 20_000);
 
   it("parses settings, flags typos, formats listenProblem, and shuts down server.mjs cleanly on SIGTERM", async () => {
