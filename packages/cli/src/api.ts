@@ -1844,27 +1844,23 @@ async function groupPayTwinsOf(ctx: ApiContext, group: GroupView, page: readonly
   return groupPayTwins(rows, notes, payments, group);
 }
 
-/** Past this many originals outside a page, its history is read once instead of row by row. */
-const ORIGINAL_READS = 32;
-
 /** Each original a page's replies name, by its id: its row as it is now, or undefined when it is gone. */
 type Originals = ReadonlyMap<string, StoredMessage | undefined>;
 
 /**
  * The originals a page's replies found here when they came, as they are now: gone (deleted on this device, or for
  * everyone by their author: WISP 400 § Delete for everyone), or the row, edited since or not. Each is looked for in the
- * page, else read as its one row, one at a time (a burst of reads stalls fake-indexeddb's scheduler); `whole` is the
- * chat's whole history when it was read already. Before, such a reply still said `found`, with the original's text.
+ * page, else read as its one row, one at a time, however many: in rows.db a row is a few microseconds, so the cost
+ * follows the page, never the chat. Past 32 of them the whole history was read instead (a burst of reads stalled the
+ * fake-indexeddb store of then): 346 ms on the daemon's one thread at 100,000 messages, where 33 rows take under a millisecond. Before,
+ * such a reply still said `found`, with the original's text.
  */
-async function originalsNow(ctx: ApiContext, chat: string, page: readonly StoredMessage[], whole: readonly StoredMessage[] = page): Promise<Originals> {
-  const here = new Map(whole.map((m) => [m.id, m]));
-  const named = [...new Set(page.flatMap((m) => (m.replyTo?.messageId ? [m.replyTo.messageId] : [])))];
-  const asked = named.filter((id) => !here.has(id));
-  // Many (a long page of answers to old messages): the history once is cheaper than a burst of row reads.
-  if (whole === page && asked.length > ORIGINAL_READS) return originalsNow(ctx, chat, page, await node(ctx).getMessages(chat));
-  const originals = new Map<string, StoredMessage | undefined>(named.flatMap((id) => (here.has(id) ? [[id, here.get(id)]] : [])));
-  // The whole history read: what is not in it is gone.
-  for (const id of asked) originals.set(id, whole === page ? await node(ctx).getMessage(chat, id) : undefined);
+async function originalsNow(ctx: ApiContext, chat: string, page: readonly StoredMessage[]): Promise<Originals> {
+  const here = new Map(page.map((m) => [m.id, m]));
+  const originals = new Map<string, StoredMessage | undefined>();
+  for (const id of new Set(page.flatMap((m) => (m.replyTo?.messageId ? [m.replyTo.messageId] : [])))) {
+    originals.set(id, here.get(id) ?? await node(ctx).getMessage(chat, id));
+  }
   return originals;
 }
 
