@@ -379,6 +379,22 @@ ghostly chat pay-request alice <payment id>        # pay the contact's request
 
 A complete payment bot: the package's `examples/payment-bot.mjs`.
 
+### 2-of-3 Taproot escrow and arbitrator marketplace (Testnet/Signet only, WISP 208)
+
+```bash
+ghostly settings set escrowOwnerChat '"owner"'     # WISP 406 owner approval chat (escrowAutoApproveSats defaults to 0)
+ghostly escrow propose alice 50000 --title "Logo milestone" --network mutinynet --terms "Deliver SVG logo"
+ghostly escrow join esc_0123456789abcdef --chat alice --role seller
+ghostly escrow status esc_0123456789abcdef --refresh
+ghostly escrow fund esc_0123456789abcdef --wait-approval --timeout 120
+ghostly escrow release esc_0123456789abcdef --wait-approval --timeout 120
+ghostly escrow market post crew --type arbitrator --title "Security audit arbitrator" --price-sats 1000
+ghostly escrow market list --chat crew --type arbitrator
+```
+
+- `listen --turns` also delivers verified `escrow.*` turns (`escrow.proposed`, `escrow.joined`, `escrow.funded`, `escrow.cosign_requested`, `escrow.disputed`, `escrow.settled`, `escrow.cancelled`) with peer-supplied strings isolated under `untrusted`.
+- Mainnet is disabled by policy (`ESCROW_MAINNET_ENABLED = false`). Never fund or co-sign an escrow whose `addressMismatch` is `true`, and never trust an advisory `escrow.settled` frame before Esplora `outspend` confirms the collateral outpoint is spent.
+
 ### Voice calls, identities and shared services
 
 ```bash

@@ -189,6 +189,7 @@ function chatFileOnly(method: string, params: Record<string, unknown>): boolean 
 
 /** A command whose `chat` may name a group as well: a one-shot for it starts the groups' sessions. */
 function chatOrGroup(method: string, params: Record<string, unknown>): boolean {
+  if (method.startsWith("escrow.")) return true;
   // A status card's or a button's (WISP 405 · Status Cards), and a usage report's to a named chat.
   if (method.startsWith("task.") || method.startsWith("routine.") || method.startsWith("button.") || method === "usage.send") return true;
   // So may `message delete --everyone`'s: a group's removal goes over its members' edges, which a one-shot that left
@@ -297,11 +298,13 @@ const READS: ReadonlySet<string> = new Set([
   "status", "profile.get", "settings.get", "events.replay", "companion.status", "chat.list", "chat.get", "chat.history", "chat.details",
   "group.list", "group.get", "group.history", "file.list", "wallet.list", "wallet.history", "payment.list", "identity.list", "identity.providers",
   "identity.contact", "service.list", "service.peer", "call.list", "app.served", "x401.credential.list", "saved.list", "status.get",
+  "escrow.list", "escrow.market.list",
 ]);
 
 /** Whether a one-shot for this call opens the profile offline; test/readOnlyCommands.test.ts names every table command. */
 export function readOnly(method: string, params: Record<string, unknown>): boolean {
   if (method === "engine.call") return typeof params.method === "string" && ENGINE_READS.includes(params.method);
+  if (method === "escrow.status") return params.refresh !== true;
   // `call auto` with no on|off says what auto-answer is.
   if (method === "call.auto") return params.on === undefined;
   // `group auto` with no on|off says what auto-join is.
@@ -333,7 +336,7 @@ const LOCAL_WRITES: ReadonlySet<string> = new Set([
  * Settings of this device only: no contact and no relay hears of them (nick, avatar and the relays' do). A one-shot
  * says no presence (`daemonPresence`): only a daemon does, from its start or at once when it is the one that sets it.
  */
-export const LOCAL_SETTINGS: ReadonlySet<string> = new Set(["sendTyping", "autoDownloads", "serveFiles", "daemonPresence"]);
+export const LOCAL_SETTINGS: ReadonlySet<string> = new Set(["sendTyping", "autoDownloads", "serveFiles", "daemonPresence", "escrowAutoApproveSats", "escrowOwnerChat"]);
 
 /**
  * Said on a live session only (WISP 401 § Typing, WISP 902 · Group Mesh § Typing). A one-shot starts the chat or group
@@ -675,7 +678,7 @@ export const SPECIAL: [usage: string, summary: string, options?: Record<string, 
     translate,
   }],
   ["settings get [--show-secret]", "The profile's settings: each key settings set takes with its value in effect (unset: the default)", { "show-secret": o("boolean", "Show credentials too") }],
-  ["settings set <key> <json-value> [--force]", "Change one: relays, irohRelays, hyperdhtRelay, iceServers, publicProfiles, online, shareProfile, sendTyping, autoDownloads, serveFiles, daemonPresence, nick. daemonPresence true: contacts see this profile online while a daemon runs it (off by default). hyperdhtRelay is kept for the apps: this CLI's own HyperDHT does not dial through it. <json-value> - (or none, piped) reads it from stdin: a TURN password stays out of ps", { force: o("boolean", "Set a nick even if it looks like a seed, a key or ecash") }],
+  ["settings set <key> <json-value> [--force]", "Change one: relays, irohRelays, hyperdhtRelay, iceServers, publicProfiles, online, shareProfile, sendTyping, autoDownloads, serveFiles, daemonPresence, nick, escrowAutoApproveSats, escrowOwnerChat. daemonPresence true: contacts see this profile online while a daemon runs it (off by default). hyperdhtRelay is kept for the apps: this CLI's own HyperDHT does not dial through it. <json-value> - (or none, piped) reads it from stdin: a TURN password stays out of ps", { force: o("boolean", "Set a nick even if it looks like a seed, a key or ecash") }],
   ["engine <method> [json-params | -] [--confirm-real] [--show-secret] [--yes] [--force]", "Any call of the app's engine, with its own parameters (engine --list --verbose names them)", { "confirm-real": o("boolean", "Confirm a Mainnet (real money) spend"), "show-secret": o("boolean", "Print a call's secrets"), yes: o("boolean", "Confirm a call that deletes chats or groups"), force: o("boolean", "Send a text that looks like a secret, or remove a chat (or clear the profile) while a delete for everyone has not reached the contact") }],
   ["engine --list [--verbose]", "The engine's calls", { verbose: o("boolean", "With what each call takes: { linkId, label }, ? for an optional one") }],
   ["call pipe [<chat|call>]", "A call's audio on stdin/stdout: raw s16le mono PCM at the call's rate (e.g. with sox or ffmpeg)"],
@@ -1812,6 +1815,29 @@ async function tableCommand(name: string, argv: string[]): Promise<void> {
     if (!cleanedSecret) throw new CliError("bad_request", `${file === "-" ? "stdin" : file} is empty: expected a 32-byte base64url or hex secret`);
     params.deviceSetSecret = cleanedSecret;
     delete params.secretFile;
+  }
+  if (command.method === "escrow.propose") {
+    if (params.termsFile !== undefined) {
+      if (params.terms !== undefined || params.stdin) throw new CliError("usage", "Give contract terms once: --terms, --terms-file or --stdin");
+      try { params.terms = readInput(params.termsFile as string); } catch (error) { throw localFileError(error, params.termsFile as string) ?? error; }
+      delete params.termsFile;
+    } else if (params.stdin) {
+      if (params.terms !== undefined) throw new CliError("usage", "Give contract terms once: --terms or --stdin");
+      params.terms = await readStdin();
+      delete params.stdin;
+    }
+  } else if (command.method === "escrow.fund" && params.stdin) {
+    if (params.txHex !== undefined) throw new CliError("usage", "Give raw transaction hex once: --tx-hex or --stdin");
+    params.txHex = (await readStdin()).trim();
+    delete params.stdin;
+  } else if ((command.method === "escrow.dispute" || command.method === "escrow.cancel") && params.stdin) {
+    if (params.reason !== undefined) throw new CliError("usage", "Give --reason or --stdin, not both");
+    params.reason = (await readStdin()).trim();
+    delete params.stdin;
+  } else if (command.method === "escrow.market.post" && params.stdin) {
+    if (params.description !== undefined) throw new CliError("usage", "Give --description or --stdin, not both");
+    params.description = (await readStdin()).trim();
+    delete params.stdin;
   }
   // Before stdin adds its own: only the --value names came on the command line.
   const lineValues = command.method === "wallet.create" ? Object.keys((params.values as Record<string, string> | undefined) ?? {}) : [];
