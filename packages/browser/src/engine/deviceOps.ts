@@ -153,6 +153,7 @@ export class DeviceOps {
       notifyMessagesChanged: async (linkId, ids) => {
         await this.node.messagesChanged(linkId, ids, { fromCompanionSync: true });
       },
+      noteSyncedMine: (linkId, n) => this.node.chatOps.mineSynced(linkId, n),
       emitState: () => this.node.metaChanged(),
     });
     this.hold = new HoldEngine({

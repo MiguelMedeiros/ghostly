@@ -174,6 +174,8 @@ export interface CompanionPeerHost {
   applySafeSettings(patch: Partial<Settings>): Promise<boolean>;
   noteSyncedMessage(linkId: string, message: StoredMessage): Promise<void>;
   noteSyncedDelete(linkId: string, messageId: string, existed?: StoredMessage): Promise<void>;
+  /** A reaction of mine numbered `n` came from my other device onto a row of `linkId`: my next one there goes past it. */
+  noteSyncedMine?(linkId: string, n: number): Promise<void>;
   notifyMessagesChanged(linkId: string, ids: readonly string[]): Promise<void>;
   emitState(): void;
   now?: () => number;
@@ -1975,6 +1977,8 @@ export class CompanionPeerManager {
                 return { reactions: { ...(stored.reactions ?? {}), [by]: nextReaction } };
               });
               if (patched) markMsgChanged(linkId, msgId);
+              const mine = by === "me" ? patched?.reactions?.me?.n : undefined;
+              if (mine !== undefined) await this.host.noteSyncedMine?.(linkId, mine);
               continue;
             }
 
@@ -2048,6 +2052,8 @@ export class CompanionPeerManager {
                 return { reactions: { ...(stored.reactions ?? {}), [by]: nextReaction } };
               });
               if (patched) markMsgChanged(storageLinkId, msgId);
+              const mine = by === "me" ? patched?.reactions?.me?.n : undefined;
+              if (mine !== undefined) await this.host.noteSyncedMine?.(storageLinkId, mine);
               continue;
             }
 

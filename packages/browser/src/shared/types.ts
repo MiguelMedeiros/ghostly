@@ -136,6 +136,12 @@ export interface StoredLink {
   withdrawnFiles?: string[];
   /** This side's reactions the contact has not confirmed yet (WISP 401 § Reactions), in the order of their numbers. */
   reactionsOut?: WireReaction[];
+  /**
+   * My highest reaction number in this chat, written with each reaction of mine (and raised by one of mine synced from
+   * my other device): the next goes past it, so the first reaction of a run reads no history for it. Absent on a chat
+   * from before it was kept: read from the history once, then kept. An app from before leaves it as it is.
+   */
+  reactionsLast?: number;
   /** The contact's reactions to messages not here yet, confirmed to them: kept here until their message lands or their wait ends. */
   reactionsWaiting?: WaitingReaction[];
   /** The chat's pinned message (WISP 400 § Pinned message): the latest pin, either side's; `id` "" once unpinned. */
