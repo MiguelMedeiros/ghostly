@@ -51,8 +51,7 @@
     "arbitratorAddressLabel": "Adresse de l'Arbitre (tb1... facultatif)",
     "arbitratorFeeLabel": "Frais de l'Arbitre (sats de test, facultatif)",
     "addressPlaceholder": "tb1p... ou tb1q... (Signet / Testnet uniquement)",
-    "mainnetBlockedAlert": "Mainnet désactivé (mainnet_disabled) : {{field}} utilise une adresse Bitcoin Mainnet. Utilisez une adresse tb1... Signet, Mutinynet ou Testnet4.",
-    "validationErrorAlert": "Validation du contrat ({{code}}) : {{reason}}",
+    "mainnetBlockedAlert": "Les adresses Mainnet sont bloquées dans {{field}}.",
     "readyHeading": "Coffre Taproot 2-sur-3 Dérivé",
     "lockboxAddressLabel": "Adresse Taproot Déterministe (bech32m)",
     "contractDigestLabel": "Empreinte Canonique UnsignedContract (hashFromJSON)",
@@ -62,7 +61,10 @@
     "sendEscrowToChat": "Envoyer la Proposition",
     "openInInspector": "Inspecter l'Arbre de Scripts",
     "enterKeysPrompt": "Saisissez ci-dessus les clés publiques x-only Acheteur, Vendeur et Arbitre pour dériver une adresse de contrat.",
-    "sampleKeyWarning": "Clés d’exemple actives : tout le monde peut dépenser cette adresse. Ne la financez pas ; Copier et Envoyer sont désactivés."
+    "sampleKeyWarning": "Clés d’exemple actives : tout le monde peut dépenser cette adresse. Ne la financez pas ; Copier et Envoyer sont désactivés.",
+    "mainnetBlockedNext": "Saisissez une adresse tb1... Signet, Mutinynet ou Testnet4.",
+    "validationErrorTitle": "Les champs du contrat doivent être corrigés.",
+    "validationErrorNext": "Vérifiez les montants de garantie, les clés et les adresses de paiement ci-dessus."
   },
   "inspector": {
     "treeHeading": "Arbre de Scripts Taproot BIP-341 / BIP-342 en Direct",
@@ -87,10 +89,16 @@
     "verifyPlaceholder": "Collez ```pls-escrow ... ``` ou le JSON du contrat ici",
     "loadCurrentBlock": "Charger le Bloc du Créateur",
     "verifyButton": "Vérifier l'Adresse du Coffre",
-    "verifyOkTitle": "Vérifié : L'Adresse Taproot Recalculée Correspond",
+    "verifyOkTitle": "L'adresse correspond à ces clés",
     "verifyOkBody": "La dérivation indépendante a confirmé {{address}} sur {{network}} (empreinte {{digest}}).",
-    "verifyFailTitle": "Échec de Vérification d'Adresse ({{code}}) : Ne Déposez Pas",
-    "verifyFailClaimed": "Annoncée : {{claimed}} · Recalculée : {{recomputed}}"
+    "verifyFailTitle": "La vérification de l'adresse a échoué. Ne financez pas cette adresse.",
+    "verifyFailNext": "Demandez un bloc d'entiercement intact à votre interlocuteur ou reconstruisez-le ensemble.",
+    "roleBuyer": "Clé x-only de l'acheteur",
+    "roleSeller": "Clé x-only du vendeur",
+    "roleArbitrator": "Clé x-only de l'arbitre",
+    "matchesBuilderBadge": "Présente dans le Constructeur",
+    "notInBuilderBadge": "Absente du Constructeur",
+    "verifyCheckKeysNote": "Vérifiez que votre propre clé et l'arbitre convenu figurent dans la liste avant de déposer des fonds."
   },
   "market": {
     "heading": "Annuaire Vérifié d'Arbitres et d'Offres (pls-market/1)",
@@ -118,7 +126,6 @@
     "importPlaceholder": "```pls-market\n{\"kind\":\"pls-market/1\", ...}\n```",
     "importButton": "Vérifier et Ajouter à l'Annuaire",
     "importSuccess": "{{count}} annonce(s) signée(s) pls-market/1 vérifiée(s).",
-    "importError": "Bloc rejeté ({{code}}) : {{reason}}",
     "publishHeading": "Publier ou Fermer une Annonce Signée",
     "publishIdLabel": "Identifiant d'Annonce (pls-...)",
     "publishTypeLabel": "Type d'Annonce",
@@ -135,7 +142,14 @@
     "copyMarketBlock": "Copier le Bloc pls-market",
     "sendMarketToChat": "Envoyer l'Annonce",
     "showSecret": "Afficher",
-    "hideSecret": "Masquer"
+    "hideSecret": "Masquer",
+    "importErrorTitle": "Impossible de vérifier le bloc collé.",
+    "importErrorNext": "Collez un bloc pls-market signé et non modifié.",
+    "composerErrorTitle": "Impossible de signer l'annonce.",
+    "composerErrorNext": "Vérifiez les frais, les champs et la clé secrète hexadécimale de 64 caractères.",
+    "saveKeyTitle": "Enregistrez cette clé de signature maintenant.",
+    "saveKeyNext": "Sans elle, vous ne pourrez ni trancher les litiges ni fermer cette annonce plus tard.",
+    "copySecretKey": "Copier la clé de signature"
   },
   "evidence": {
     "heading": "Preuves de Litige WISP 501 / 503 et Vérificateur SHA-256",
@@ -167,6 +181,10 @@
     "stepLockbox": "4. Adresse du Coffre Taproot Witness v1",
     "stepEvidence": "5. Empreinte du Dossier de Preuves de Litige",
     "fileSizeError": "Fichier {{name}} refusé. Les pièces de preuve doivent faire entre 1 octet et 100 Mio.",
-    "filesDroppedNotice": "{{dropped}} fichier(s) supplémentaire(s) ignoré(s) ; {{max}} preuves maximum sont conservées par litige."
-  }
+    "filesDroppedNotice": "{{dropped}} fichier(s) supplémentaire(s) ignoré(s) ; {{max}} preuves maximum sont conservées par litige.",
+    "disputeErrorTitle": "L'aperçu du litige est incomplet.",
+    "disputeErrorNext": "Saisissez un motif de litige et ajoutez au moins une preuve ci-dessus."
+  },
+  "copyFailedTitle": "Impossible de copier dans le presse-papiers.",
+  "copyFailedNext": "Sélectionnez le texte et copiez-le vous-même."
 }

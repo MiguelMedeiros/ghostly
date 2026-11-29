@@ -94,6 +94,7 @@ export function PlsEscrowStudio({
   const [marketOpened, setMarketOpened] = useState(() => initialTab === "market");
   const [draft, setDraft] = useState<BuilderDraftState>(initialBuilderDraft);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [copyErrorDetails, setCopyErrorDetails] = useState<string | null>(null);
   const [sendingToChat, setSendingToChat] = useState(false);
 
   // Market directory sources: seeded BIP-340 demo listings + chat/group message scans + user imports/publications
@@ -189,6 +190,7 @@ export function PlsEscrowStudio({
       sellerPayoutAddress: "",
       arbitratorPayoutAddress: "",
     }));
+    setCopyErrorDetails(null);
     setStatusMessage(s("builder.goldenLoaded"));
   }, [s]);
 
@@ -303,11 +305,16 @@ export function PlsEscrowStudio({
   const copyText = useCallback(
     async (text: string) => {
       try {
+        if (!navigator.clipboard?.writeText) {
+          throw new Error("Clipboard API unavailable");
+        }
         await navigator.clipboard.writeText(text);
-      } catch {
-        // Clipboard unavailable in restricted test environments; status still confirms action.
+        setCopyErrorDetails(null);
+        setStatusMessage(s("copiedBlock"));
+      } catch (err) {
+        setStatusMessage(null);
+        setCopyErrorDetails(err instanceof Error ? err.message : String(err));
       }
-      setStatusMessage(s("copiedBlock"));
     },
     [s],
   );
@@ -324,9 +331,11 @@ export function PlsEscrowStudio({
           text,
           timestamp: Date.now(),
         });
+        setCopyErrorDetails(null);
         if (res.error) setStatusMessage(s("sendFailed"));
         else setStatusMessage(s("sentToChat"));
       } catch {
+        setCopyErrorDetails(null);
         setStatusMessage(s("sendFailed"));
       } finally {
         setSendingToChat(false);
@@ -344,6 +353,7 @@ export function PlsEscrowStudio({
         ...(listing.priceSats != null && listing.priceSats >= 0 ? { arbitratorFeeInput: String(listing.priceSats) } : {}),
       }));
       setTab("builder");
+      setCopyErrorDetails(null);
       setStatusMessage(s("market.selectedToast", { title: isolate(listing.title) }));
     },
     [s],
@@ -413,6 +423,16 @@ export function PlsEscrowStudio({
           </Notice>
         )}
 
+        {copyErrorDetails && (
+          <Notice
+            tone="error"
+            testId="pls-studio-copy-error"
+            title={s("copyFailedTitle")}
+            next={s("copyFailedNext")}
+            details={copyErrorDetails}
+          />
+        )}
+
         {statusMessage && (
           <div
             role="status"
@@ -466,62 +486,81 @@ export function PlsEscrowStudio({
           })}
         </div>
 
-        {/* Active Tab Panel */}
+        {/* Tab Panels (kept mounted and hidden when inactive so switching tabs preserves state & in-flight work) */}
         <div
-          id={`pls-tabpanel-${tab}`}
+          id="pls-tabpanel-builder"
           role="tabpanel"
-          aria-labelledby={`pls-tab-${tab}`}
+          aria-labelledby="pls-tab-builder"
+          hidden={tab !== "builder"}
           className="min-w-0 pb-2"
         >
-          {tab === "builder" && (
-            <BuilderTab
-              draft={draft}
-              onPatch={patchDraft}
-              onSelectTemplate={handleSelectTemplate}
-              onLoadGolden={handleLoadGolden}
-              onFillDemoKeys={handleFillDemoKeys}
-              outcome={outcome}
-              usesSampleKey={usesSampleKey}
-              canSendToChat={canSendToChat}
-              sendingToChat={sendingToChat}
-              onCopyBlock={(txt) => {
-                if (!outcome.ok || usesSampleKey) return;
-                void copyText(txt);
-              }}
-              onCopyContractJson={(txt) => {
-                if (!outcome.ok || usesSampleKey) return;
-                void copyText(txt);
-              }}
-              onSendBlockToChat={(txt) => {
-                if (!outcome.ok || usesSampleKey) return;
-                void sendToChat(txt);
-              }}
-              onOpenInspector={() => setTab("inspector")}
-              s={s}
-              language={language}
-            />
-          )}
-          {tab === "inspector" && <InspectorTab outcome={outcome} s={s} />}
-          {tab === "market" && (
-            <MarketTab
-              entries={marketEntries}
-              onAddEntries={(added) => setMarketEntries((prev) => [...prev, ...added])}
-              onSelectArbitrator={handleSelectArbitrator}
-              canSendToChat={canSendToChat}
-              sendingToChat={sendingToChat}
-              onCopyBlock={(txt) => void copyText(txt)}
-              onSendBlockToChat={(txt) => void sendToChat(txt)}
-              s={s}
-              language={language}
-            />
-          )}
-          {tab === "evidence" && (
-            <EvidenceTab
-              outcome={outcome}
-              onCopyText={(txt) => void copyText(txt)}
-              s={s}
-            />
-          )}
+          <BuilderTab
+            draft={draft}
+            onPatch={patchDraft}
+            onSelectTemplate={handleSelectTemplate}
+            onLoadGolden={handleLoadGolden}
+            onFillDemoKeys={handleFillDemoKeys}
+            outcome={outcome}
+            usesSampleKey={usesSampleKey}
+            canSendToChat={canSendToChat}
+            sendingToChat={sendingToChat}
+            onCopyBlock={(txt) => {
+              if (!outcome.ok || usesSampleKey) return;
+              void copyText(txt);
+            }}
+            onCopyContractJson={(txt) => {
+              if (!outcome.ok || usesSampleKey) return;
+              void copyText(txt);
+            }}
+            onSendBlockToChat={(txt) => {
+              if (!outcome.ok || usesSampleKey) return;
+              void sendToChat(txt);
+            }}
+            onOpenInspector={() => setTab("inspector")}
+            s={s}
+            language={language}
+          />
+        </div>
+        <div
+          id="pls-tabpanel-inspector"
+          role="tabpanel"
+          aria-labelledby="pls-tab-inspector"
+          hidden={tab !== "inspector"}
+          className="min-w-0 pb-2"
+        >
+          <InspectorTab outcome={outcome} draft={draft} s={s} />
+        </div>
+        <div
+          id="pls-tabpanel-market"
+          role="tabpanel"
+          aria-labelledby="pls-tab-market"
+          hidden={tab !== "market"}
+          className="min-w-0 pb-2"
+        >
+          <MarketTab
+            entries={marketEntries}
+            onAddEntries={(added) => setMarketEntries((prev) => [...prev, ...added])}
+            onSelectArbitrator={handleSelectArbitrator}
+            canSendToChat={canSendToChat}
+            sendingToChat={sendingToChat}
+            onCopyBlock={(txt) => void copyText(txt)}
+            onSendBlockToChat={(txt) => void sendToChat(txt)}
+            s={s}
+            language={language}
+          />
+        </div>
+        <div
+          id="pls-tabpanel-evidence"
+          role="tabpanel"
+          aria-labelledby="pls-tab-evidence"
+          hidden={tab !== "evidence"}
+          className="min-w-0 pb-2"
+        >
+          <EvidenceTab
+            outcome={outcome}
+            onCopyText={(txt) => void copyText(txt)}
+            s={s}
+          />
         </div>
       </div>
     </div>

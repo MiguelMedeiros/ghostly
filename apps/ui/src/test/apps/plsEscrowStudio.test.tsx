@@ -18,6 +18,7 @@ import {
   demoTestSecretKey,
   escrowXonlyPubkeyFromSecret,
   extractPlsMarketBlocksFromText,
+  formatPlsContractFile,
   formatPlsEscrowBlock,
   formatPlsMarketBlock,
   parsePlsEscrowBlock,
@@ -174,7 +175,11 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     });
     const alert = await screen.findByTestId("pls-builder-error");
     expect(alert).toHaveAttribute("data-error-code", "mainnet_disabled");
-    expect(alert).toHaveTextContent("mainnet_disabled");
+    expect(alert).toHaveTextContent("Mainnet addresses are blocked");
+    // Raw error code + reason sit behind Notice's info button
+    expect(screen.queryByTestId("pls-builder-error-notice-details")).toBeNull();
+    await user.click(screen.getByTestId("pls-builder-error-notice-info"));
+    expect(screen.getByTestId("pls-builder-error-notice-details")).toHaveTextContent("mainnet_disabled");
     expect(screen.queryByTestId("pls-derived-address")).toBeNull();
 
     // Clearing Mainnet address restores valid Signet derivation; CSV template switches to 4-leaf Taproot tree
@@ -205,6 +210,19 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
       claimedAddress: WISP208_GOLDEN_VECTOR.expectedAddress,
       unsignedContractDigest: WISP208_GOLDEN_VECTOR.expectedDigest,
     });
+    // Case 2: raw PLS version-0 contract JSON (Copy Contract JSON output) verifies cleanly including communication
+    const contractFileJson = formatPlsContractFile({ ...valid.contract, signatures: {} });
+    expect(parsePlsEscrowBlock(contractFileJson)).toMatchObject({
+      ok: true,
+      claimedAddress: WISP208_GOLDEN_VECTOR.expectedAddress,
+      unsignedContractDigest: WISP208_GOLDEN_VECTOR.expectedDigest,
+    });
+    expect(
+      parsePlsEscrowBlock(JSON.stringify({ ...JSON.parse(contractFileJson), communication: "bad" })),
+    ).toMatchObject({
+      ok: false,
+      code: "invalid_frame",
+    });
 
     // Tamper the claimed address to another valid bech32m Signet P2TR address (e.g. swapped buyer/seller order)
     const other = formatPlsEscrowBlock({
@@ -219,11 +237,45 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     });
     const tamperedBlock = valid.block.replace(valid.derived.address, other.derived.address);
 
+    // Block made from three foreign keys unrelated to the Builder draft
+    const foreignBuyer = escrowXonlyPubkeyFromSecret(new Uint8Array(32).fill(0x41));
+    const foreignSeller = escrowXonlyPubkeyFromSecret(new Uint8Array(32).fill(0x42));
+    const foreignArb = escrowXonlyPubkeyFromSecret(new Uint8Array(32).fill(0x43));
+    const foreignBlock = formatPlsEscrowBlock({
+      title: "Foreign Keys Block",
+      network: "signet",
+      collateralType: "taproot-v0",
+      amountSats: 60_000,
+      termsHash: WISP208_GOLDEN_VECTOR.termsHash,
+      buyerXonly: foreignBuyer,
+      sellerXonly: foreignSeller,
+      arbitratorXonly: foreignArb,
+    });
+
     const { user } = renderApp(<PlsEscrowStudio onClose={() => {}} />);
     await user.click(screen.getByTestId("pls-load-golden"));
     await user.click(screen.getByTestId("pls-tab-inspector"));
     await user.click(screen.getByTestId("pls-verify-load-current"));
     expect(screen.getByTestId("pls-verify-result")).toHaveAttribute("data-verified", "true");
+    expect(screen.getByTestId("pls-verify-key-buyer")).toHaveTextContent(WISP208_GOLDEN_VECTOR.buyerXonly);
+    expect(screen.getByTestId("pls-verify-key-status-buyer")).toHaveAttribute("data-matched", "true");
+    expect(screen.getByTestId("pls-verify-key-status-seller")).toHaveAttribute("data-matched", "true");
+    expect(screen.getByTestId("pls-verify-key-status-arbitrator")).toHaveAttribute("data-matched", "true");
+    expect(screen.getByTestId("pls-verify-check-keys-note")).toBeInTheDocument();
+
+    // Pasting a block of foreign keys shows all three role keys, marks them unmatched against Builder, and warns to check keys before funding
+    fireEvent.change(screen.getByTestId("pls-verify-textarea"), { target: { value: foreignBlock.block } });
+    await user.click(screen.getByTestId("pls-verify-submit"));
+    expect(screen.getByTestId("pls-verify-result")).toHaveAttribute("data-verified", "true");
+    expect(screen.getByTestId("pls-verify-key-buyer")).toHaveTextContent(foreignBuyer);
+    expect(screen.getByTestId("pls-verify-key-seller")).toHaveTextContent(foreignSeller);
+    expect(screen.getByTestId("pls-verify-key-arbitrator")).toHaveTextContent(foreignArb);
+    expect(screen.getByTestId("pls-verify-key-status-buyer")).toHaveAttribute("data-matched", "false");
+    expect(screen.getByTestId("pls-verify-key-status-seller")).toHaveAttribute("data-matched", "false");
+    expect(screen.getByTestId("pls-verify-key-status-arbitrator")).toHaveAttribute("data-matched", "false");
+    expect(screen.getByTestId("pls-verify-check-keys-note")).toHaveTextContent(
+      "Check that your own key and the arbitrator you agreed on are listed before you fund.",
+    );
 
     fireEvent.change(screen.getByTestId("pls-verify-textarea"), { target: { value: tamperedBlock } });
     await user.click(screen.getByTestId("pls-verify-submit"));
@@ -345,10 +397,36 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     expect(skInput.value).toMatch(/^[0-9a-f]{64}$/);
     expect(skInput.value).not.toBe(initialSkVal);
 
-    // Sign and then close a listing in the Market composer
+    // Sign a listing, verify save-key warning + Copy Key button, switch tabs and return: key & signed block persist
+    const signedSecretBeforeSwitch = skInput.value;
     await user.click(screen.getByTestId("pls-pub-sign"));
     expect(await screen.findByTestId("pls-select-arbitrator-pls-arb-signet-custom")).toBeInTheDocument();
+    expect(screen.getByTestId("pls-pub-save-key-warning")).toBeInTheDocument();
+    expect(screen.getByTestId("pls-pub-copy-secret")).toBeInTheDocument();
+    const signedBlockBeforeSwitch = screen.getByTestId("pls-pub-preview").textContent;
+    await user.click(screen.getByTestId("pls-tab-builder"));
+    await user.click(screen.getByTestId("pls-tab-market"));
+    expect((screen.getByTestId("pls-pub-secret") as HTMLInputElement).value).toBe(signedSecretBeforeSwitch);
+    expect(screen.getByTestId("pls-pub-preview").textContent).toBe(signedBlockBeforeSwitch);
 
+    // Clipboard failure reports an error Notice with details behind info button instead of claiming "Copied to clipboard."
+    await user.click(screen.getByTestId("pls-tab-builder"));
+    const writeTextMock = vi.fn().mockRejectedValueOnce(new Error("Write permission denied")).mockResolvedValueOnce(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+    await user.click(screen.getByTestId("pls-copy-escrow-block"));
+    expect(await screen.findByTestId("pls-studio-copy-error")).toHaveTextContent("Could not copy to clipboard.");
+    expect(screen.queryByTestId("pls-studio-status")).toBeNull();
+    await user.click(screen.getByTestId("pls-studio-copy-error-info"));
+    expect(screen.getByTestId("pls-studio-copy-error-details")).toHaveTextContent("Write permission denied");
+
+    await user.click(screen.getByTestId("pls-copy-escrow-block"));
+    expect(await screen.findByTestId("pls-studio-status")).toHaveTextContent("Copied to clipboard.");
+    expect(screen.queryByTestId("pls-studio-copy-error")).toBeNull();
+
+    await user.click(screen.getByTestId("pls-tab-market"));
     const closeRadio = within(screen.getByRole("radiogroup", { name: "Listing Action" })).getByRole("radio", {
       name: /Close Listing/,
     });
@@ -371,6 +449,12 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     expect(await screen.findByTestId("pls-evidence-sha256-0")).toHaveTextContent(expectedSha);
     expect(screen.getByTestId("pls-evidence-hash-check")).toHaveAttribute("data-matched", "true");
     expect(screen.getByTestId("pls-timeline-evidence-digest")).toBeInTheDocument();
+
+    // Switching tabs to Contract Builder and back preserves Evidence state and hashed items
+    await user.click(screen.getByTestId("pls-tab-builder"));
+    await user.click(screen.getByTestId("pls-tab-evidence"));
+    expect(screen.getAllByTestId("pls-evidence-item")).toHaveLength(1);
+    expect(screen.getByTestId("pls-evidence-sha256-0")).toHaveTextContent(expectedSha);
 
     const fileBytes = new TextEncoder().encode("raw-binary-artifact-payload");
     const file = new File([fileBytes], "patch.diff", { type: "text/plain" });

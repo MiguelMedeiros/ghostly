@@ -457,14 +457,24 @@ export function BuilderTab({
             <span className="[overflow-wrap:anywhere]">{s("builder.enterKeysPrompt")}</span>
           </Notice>
         ) : (
-          <div role="alert" data-testid="pls-builder-error" data-error-code={outcome.code} className="min-w-0">
-            <Notice tone="error">
-              <span className="[overflow-wrap:anywhere]">
-                {outcome.code === "mainnet_disabled" && outcome.mainnetField
-                  ? s("builder.mainnetBlockedAlert", { field: outcome.mainnetField })
-                  : s("builder.validationErrorAlert", { code: outcome.code, reason: outcome.reason })}
-              </span>
-            </Notice>
+          <div data-testid="pls-builder-error" data-error-code={outcome.code} className="min-w-0">
+            {outcome.code === "mainnet_disabled" && outcome.mainnetField ? (
+              <Notice
+                tone="error"
+                testId="pls-builder-error-notice"
+                title={s("builder.mainnetBlockedAlert", { field: outcome.mainnetField })}
+                next={s("builder.mainnetBlockedNext")}
+                details={`${outcome.code}: ${outcome.reason}`}
+              />
+            ) : (
+              <Notice
+                tone="error"
+                testId="pls-builder-error-notice"
+                title={s("builder.validationErrorTitle")}
+                next={s("builder.validationErrorNext")}
+                details={`${outcome.code}: ${outcome.reason}`}
+              />
+            )}
           </div>
         )
       ) : (

@@ -51,8 +51,7 @@
     "arbitratorAddressLabel": "عنوان استلام المحكّم (\u2066tb1...\u2069 اختياري)",
     "arbitratorFeeLabel": "أتعاب المحكّم (ساتوشي تجريبي، اختياري)",
     "addressPlaceholder": "\u2066tb1p...\u2069 أو \u2066tb1q...\u2069 (Signet / Testnet فقط)",
-    "mainnetBlockedAlert": "الشبكة الرئيسية معطّلة (\u2066mainnet_disabled\u2069): الحقل {{field}} يستخدم عنوان بيتكوين على الشبكة الرئيسية. استخدم عنوان \u2066tb1...\u2069 على Signet أو Mutinynet أو Testnet4.",
-    "validationErrorAlert": "تحقق العقد ({{code}}): {{reason}}",
+    "mainnetBlockedAlert": "عناوين الشبكة الرئيسية محظورة في {{field}}.",
     "readyHeading": "خزنة Taproot المشتقة (2 من 3)",
     "lockboxAddressLabel": "عنوان Taproot الحتمي (bech32m)",
     "contractDigestLabel": "البصمة القياسية UnsignedContract (hashFromJSON)",
@@ -62,7 +61,10 @@
     "sendEscrowToChat": "إرسال المقترح إلى المحادثة",
     "openInInspector": "فحص شجرة السكربت",
     "enterKeysPrompt": "أدخل المفاتيح العامة x-only للمشتري والبائع والمحكّم أعلاه لاشتقاق عنوان العقد.",
-    "sampleKeyWarning": "مفاتيح تجريبية نشطة: يمكن لأي شخص إنفاق هذا العنوان. لا تموّله؛ تم تعطيل النسخ والإرسال."
+    "sampleKeyWarning": "مفاتيح تجريبية نشطة: يمكن لأي شخص إنفاق هذا العنوان. لا تموّله؛ تم تعطيل النسخ والإرسال.",
+    "mainnetBlockedNext": "أدخل عنوان tb1... لشبكة Signet أو Mutinynet أو Testnet4.",
+    "validationErrorTitle": "تحتاج حقول العقد إلى مراجعة.",
+    "validationErrorNext": "تحقّق من مبالغ الضمان والمفاتيح وعناوين السداد أعلاه."
   },
   "inspector": {
     "treeHeading": "شجرة سكربت Taproot المباشرة (BIP-341 / BIP-342)",
@@ -92,10 +94,16 @@
     "verifyPlaceholder": "الصق كتلة \u2066```pls-escrow ... ```\u2069 أو JSON العقد هنا",
     "loadCurrentBlock": "تحميل كتلة المنشئ",
     "verifyButton": "التحقق من عنوان الخزنة",
-    "verifyOkTitle": "تم التحقق: عنوان Taproot المعاد حسابه متطابق",
+    "verifyOkTitle": "يطابق العنوان هذه المفاتيح",
     "verifyOkBody": "أكد الاشتقاق المستقل العنوان {{address}} على {{network}} (البصمة {{digest}}).",
-    "verifyFailTitle": "فشل التحقق من العنوان ({{code}}): لا تقم بالإيداع",
-    "verifyFailClaimed": "المُعلن: {{claimed}} · المعاد حسابه: {{recomputed}}"
+    "verifyFailTitle": "فشل التحقّق من العنوان. لا تموّل هذا العنوان.",
+    "verifyFailNext": "اطلب من الطرف الآخر كتلة ضمان غير معدّلة أو أعيدا إنشاء العقد معًا.",
+    "roleBuyer": "مفتاح المشتري (x-only)",
+    "roleSeller": "مفتاح البائع (x-only)",
+    "roleArbitrator": "مفتاح المحكّم (x-only)",
+    "matchesBuilderBadge": "يطابق منشئ العقد",
+    "notInBuilderBadge": "غير موجود في منشئ العقد",
+    "verifyCheckKeysNote": "تحقّق من إدراج مفتاحك الخاص والمحكّم الذي اتفقتما عليه قبل إيداع أي أموال."
   },
   "market": {
     "heading": "دليل المحكّمين والعروض الموثّق (\u2066pls-market/1\u2069)",
@@ -128,7 +136,6 @@
     "importSuccess_few": "تم التحقق من {{count}} إعلانات موقّعة بصيغة \u2066pls-market/1\u2069.",
     "importSuccess_many": "تم التحقق من {{count}} إعلانًا موقّعًا بصيغة \u2066pls-market/1\u2069.",
     "importSuccess_other": "تم التحقق من {{count}} إعلان موقّع بصيغة \u2066pls-market/1\u2069.",
-    "importError": "تم رفض الكتلة ({{code}}): {{reason}}",
     "publishHeading": "نشر أو إغلاق إعلان موقّع",
     "publishIdLabel": "معرّف الإعلان (\u2066pls-...\u2069)",
     "publishTypeLabel": "نوع الإعلان",
@@ -145,7 +152,14 @@
     "copyMarketBlock": "نسخ كتلة pls-market",
     "sendMarketToChat": "إرسال الإعلان إلى المحادثة",
     "showSecret": "إظهار",
-    "hideSecret": "إخفاء"
+    "hideSecret": "إخفاء",
+    "importErrorTitle": "تعذّر التحقّق من الكتلة الملصقة.",
+    "importErrorNext": "الصق كتلة pls-market موقّعة وغير معدّلة.",
+    "composerErrorTitle": "تعذّر توقيع الإعلان.",
+    "composerErrorNext": "تحقّق من مبلغ الرسوم والحقول ومفتاح التوقيع الست عشري المكوّن من 64 محرفًا.",
+    "saveKeyTitle": "احفظ مفتاح التوقيع هذا الآن.",
+    "saveKeyNext": "من دونه لن تتمكّن من الفصل في النزاعات أو إغلاق هذا الإعلان لاحقًا.",
+    "copySecretKey": "نسخ مفتاح التوقيع"
   },
   "evidence": {
     "heading": "أدلة النزاع WISP 501 / 503 ومدقق SHA-256",
@@ -177,6 +191,10 @@
     "stepLockbox": "4. عنوان خزنة Taproot من الإصدار Witness v1",
     "stepEvidence": "5. بصمة حزمة أدلة النزاع",
     "fileSizeError": "تم رفض الملف {{name}}. يجب أن يتراوح حجم ملفات الأدلة بين 1 بايت و100 ميغابايت.",
-    "filesDroppedNotice": "تم تخطي {{dropped}} ملف(ات) إضافية؛ يُحتفظ بحد أقصى {{max}} عناصر أدلة لكل نزاع."
-  }
+    "filesDroppedNotice": "تم تخطي {{dropped}} ملف(ات) إضافية؛ يُحتفظ بحد أقصى {{max}} عناصر أدلة لكل نزاع.",
+    "disputeErrorTitle": "معاينة النزاع غير مكتملة.",
+    "disputeErrorNext": "أدخل سبب النزاع وأضف دليلًا واحدًا على الأقل أعلاه."
+  },
+  "copyFailedTitle": "تعذّر النسخ إلى الحافظة.",
+  "copyFailedNext": "حدّد النص وانسخه بنفسك."
 }

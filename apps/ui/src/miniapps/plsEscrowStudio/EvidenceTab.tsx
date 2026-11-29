@@ -336,9 +336,13 @@ export function EvidenceTab({
             </Button>
           </div>
         ) : (
-          <Notice tone="error">
-            <span className="[overflow-wrap:anywhere]">{disputePreview.reason}</span>
-          </Notice>
+          <Notice
+            tone="error"
+            testId="pls-dispute-error-notice"
+            title={s("evidence.disputeErrorTitle")}
+            next={s("evidence.disputeErrorNext")}
+            details={`${disputePreview.code}: ${disputePreview.reason}`}
+          />
         )}
       </section>
 

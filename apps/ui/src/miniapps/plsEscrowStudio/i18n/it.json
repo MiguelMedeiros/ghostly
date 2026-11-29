@@ -51,8 +51,7 @@
     "arbitratorAddressLabel": "Indirizzo Arbitro (tb1... facoltativo)",
     "arbitratorFeeLabel": "Commissione Arbitro (sat di prova, facoltativo)",
     "addressPlaceholder": "tb1p... o tb1q... (solo Signet / Testnet)",
-    "mainnetBlockedAlert": "Mainnet Disattivata (mainnet_disabled): {{field}} usa un indirizzo Bitcoin Mainnet. Usa un indirizzo tb1... Signet, Mutinynet o Testnet4.",
-    "validationErrorAlert": "Convalida contratto ({{code}}): {{reason}}",
+    "mainnetBlockedAlert": "Gli indirizzi Mainnet sono bloccati in {{field}}.",
     "readyHeading": "Cassaforte Taproot 2-su-3 Derivata",
     "lockboxAddressLabel": "Indirizzo Taproot Deterministico (bech32m)",
     "contractDigestLabel": "Impronta Canonica UnsignedContract (hashFromJSON)",
@@ -62,7 +61,10 @@
     "sendEscrowToChat": "Invia Proposta nella Chat",
     "openInInspector": "Ispeziona Albero di Script",
     "enterKeysPrompt": "Inserisci sopra le chiavi pubbliche x-only di Acquirente, Venditore e Arbitro per derivare l’indirizzo del contratto.",
-    "sampleKeyWarning": "Chiavi di esempio attive: chiunque può spendere questo indirizzo. Non finanziarlo; Copia e Invia sono disattivati."
+    "sampleKeyWarning": "Chiavi di esempio attive: chiunque può spendere questo indirizzo. Non finanziarlo; Copia e Invia sono disattivati.",
+    "mainnetBlockedNext": "Inserisci un indirizzo tb1... di Signet, Mutinynet o Testnet4.",
+    "validationErrorTitle": "I campi del contratto richiedono attenzione.",
+    "validationErrorNext": "Controlla gli importi di garanzia, le chiavi e gli indirizzi di pagamento qui sopra."
   },
   "inspector": {
     "treeHeading": "Albero di Script Taproot BIP-341 / BIP-342 in Tempo Reale",
@@ -87,10 +89,16 @@
     "verifyPlaceholder": "Incolla ```pls-escrow ... ``` o il JSON del contratto qui",
     "loadCurrentBlock": "Carica Blocco dal Generatore",
     "verifyButton": "Verifica Indirizzo Cassaforte",
-    "verifyOkTitle": "Verificato: L'Indirizzo Taproot Ricalcolato Corrisponde",
+    "verifyOkTitle": "L'indirizzo corrisponde a queste chiavi",
     "verifyOkBody": "La derivazione indipendente ha confermato {{address}} su {{network}} (impronta {{digest}}).",
-    "verifyFailTitle": "Verifica Indirizzo Fallita ({{code}}): Non Finanziare",
-    "verifyFailClaimed": "Dichiarato: {{claimed}} · Ricalcolato: {{recomputed}}"
+    "verifyFailTitle": "Verifica dell'indirizzo non riuscita. Non inviare fondi a questo indirizzo.",
+    "verifyFailNext": "Chiedi alla controparte un blocco di garanzia non modificato o ricreatelo insieme.",
+    "roleBuyer": "Chiave x-only dell'acquirente",
+    "roleSeller": "Chiave x-only del venditore",
+    "roleArbitrator": "Chiave x-only dell'arbitro",
+    "matchesBuilderBadge": "Corrisponde al Generatore",
+    "notInBuilderBadge": "Non nel Generatore",
+    "verifyCheckKeysNote": "Controlla che la tua chiave e l'arbitro concordato siano elencati prima di inviare fondi."
   },
   "market": {
     "heading": "Elenco Verificato di Arbitri e Offerte (pls-market/1)",
@@ -118,7 +126,6 @@
     "importPlaceholder": "```pls-market\n{\"kind\":\"pls-market/1\", ...}\n```",
     "importButton": "Verifica e Aggiungi all'Elenco",
     "importSuccess": "Verificati {{count}} annunci firmati pls-market/1.",
-    "importError": "Blocco rifiutato ({{code}}): {{reason}}",
     "publishHeading": "Pubblica o Chiudi Annuncio Firmato",
     "publishIdLabel": "ID Annuncio (pls-...)",
     "publishTypeLabel": "Tipo di Annuncio",
@@ -135,7 +142,14 @@
     "copyMarketBlock": "Copia Blocco pls-market",
     "sendMarketToChat": "Invia Annuncio nella Chat",
     "showSecret": "Mostra",
-    "hideSecret": "Nascondi"
+    "hideSecret": "Nascondi",
+    "importErrorTitle": "Impossibile verificare il blocco incollato.",
+    "importErrorNext": "Incolla un blocco pls-market firmato e non modificato.",
+    "composerErrorTitle": "Impossibile firmare l'annuncio.",
+    "composerErrorNext": "Controlla la commissione, i campi e la chiave segreta esadecimale di 64 caratteri.",
+    "saveKeyTitle": "Salva ora questa chiave di firma.",
+    "saveKeyNext": "Senza di essa non potrai decidere sulle controversie né chiudere l'annuncio in seguito.",
+    "copySecretKey": "Copia chiave di firma"
   },
   "evidence": {
     "heading": "Prove di Controversia WISP 501 / 503 e Verificatore SHA-256",
@@ -167,6 +181,10 @@
     "stepLockbox": "4. Indirizzo Cassaforte Taproot Witness v1",
     "stepEvidence": "5. Impronta del Pacchetto Prove di Controversia",
     "fileSizeError": "File {{name}} rifiutato. I file di prova devono essere compresi tra 1 byte e 100 MiB.",
-    "filesDroppedNotice": "{{dropped}} file aggiuntivi ignorati; sono mantenute al massimo {{max}} prove per controversia."
-  }
+    "filesDroppedNotice": "{{dropped}} file aggiuntivi ignorati; sono mantenute al massimo {{max}} prove per controversia.",
+    "disputeErrorTitle": "L'anteprima della controversia è incompleta.",
+    "disputeErrorNext": "Inserisci il motivo della controversia e aggiungi almeno una prova qui sopra."
+  },
+  "copyFailedTitle": "Impossibile copiare negli appunti.",
+  "copyFailedNext": "Seleziona il testo e copialo manualmente."
 }

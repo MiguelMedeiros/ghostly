@@ -51,8 +51,7 @@
     "arbitratorAddressLabel": "仲裁员收款地址 (tb1... 可选)",
     "arbitratorFeeLabel": "仲裁费用 (测试聪，可选)",
     "addressPlaceholder": "tb1p... 或 tb1q... (仅限 Signet / Testnet)",
-    "mainnetBlockedAlert": "主网已禁用 (mainnet_disabled)：{{field}} 使用了比特币主网地址。请改用 Signet、Mutinynet 或 Testnet4 的 tb1... 地址。",
-    "validationErrorAlert": "合约校验失败 ({{code}})：{{reason}}",
+    "mainnetBlockedAlert": "{{field}} 中已拦截主网地址。",
     "readyHeading": "派生的 2-of-3 Taproot 托管锁箱",
     "lockboxAddressLabel": "确定性 Taproot 地址 (bech32m)",
     "contractDigestLabel": "规范 UnsignedContract 摘要 (hashFromJSON)",
@@ -62,7 +61,10 @@
     "sendEscrowToChat": "发送提案到聊天",
     "openInInspector": "查看脚本树详情",
     "enterKeysPrompt": "请在上方输入买方、卖方与仲裁员的 x-only 公钥以派生合约地址。",
-    "sampleKeyWarning": "当前使用示例密钥：任何人都可花费该地址资金。请勿注资；复制与发送已禁用。"
+    "sampleKeyWarning": "当前使用示例密钥：任何人都可花费该地址资金。请勿注资；复制与发送已禁用。",
+    "mainnetBlockedNext": "请输入 Signet、Mutinynet 或 Testnet4 的 tb1... 地址。",
+    "validationErrorTitle": "请检查合约字段。",
+    "validationErrorNext": "请核对上方的抵押金额、公钥与收款地址。"
   },
   "inspector": {
     "treeHeading": "实时 BIP-341 / BIP-342 Taproot 脚本树",
@@ -87,10 +89,16 @@
     "verifyPlaceholder": "在此粘贴 ```pls-escrow ... ``` 或合约 JSON",
     "loadCurrentBlock": "载入构建器代码块",
     "verifyButton": "校验锁箱地址",
-    "verifyOkTitle": "校验通过：重算的 Taproot 地址完全一致",
+    "verifyOkTitle": "该地址与以下公钥一致",
     "verifyOkBody": "本地独立派生已确认 {{network}} 上的 {{address}} (摘要 {{digest}})。",
-    "verifyFailTitle": "地址校验失败 ({{code}})：请勿注资",
-    "verifyFailClaimed": "声明地址：{{claimed}} · 本地重算：{{recomputed}}"
+    "verifyFailTitle": "地址验证失败。请勿向该地址转入资金。",
+    "verifyFailNext": "请向对方索取未修改的托管块，或双方重新构建合约。",
+    "roleBuyer": "买方 x-only 公钥",
+    "roleSeller": "卖方 x-only 公钥",
+    "roleArbitrator": "仲裁员 x-only 公钥",
+    "matchesBuilderBadge": "与构建器一致",
+    "notInBuilderBadge": "不在构建器中",
+    "verifyCheckKeysNote": "注资前，请确认列表中包含您自己的公钥以及双方约定的仲裁员公钥。"
   },
   "market": {
     "heading": "经签名验证的仲裁员与服务目录 (pls-market/1)",
@@ -118,7 +126,6 @@
     "importPlaceholder": "```pls-market\n{\"kind\":\"pls-market/1\", ...}\n```",
     "importButton": "校验并加入目录",
     "importSuccess": "已校验并导入 {{count}} 条签名 pls-market/1 条目。",
-    "importError": "代码块被拒绝 ({{code}})：{{reason}}",
     "publishHeading": "发布或关闭签名目录项",
     "publishIdLabel": "条目 ID (pls-...)",
     "publishTypeLabel": "条目类型",
@@ -135,7 +142,14 @@
     "copyMarketBlock": "复制 pls-market 代码块",
     "sendMarketToChat": "发送条目到聊天",
     "showSecret": "显示",
-    "hideSecret": "隐藏"
+    "hideSecret": "隐藏",
+    "importErrorTitle": "无法验证粘贴的市场块。",
+    "importErrorNext": "请粘贴未经修改的已签名 pls-market 块。",
+    "composerErrorTitle": "无法签署列表。",
+    "composerErrorNext": "请检查费用金额、字段和 64 位十六进制签名私钥。",
+    "saveKeyTitle": "请立即保存此签名私钥。",
+    "saveKeyNext": "若丢失该密钥，您将无法裁决争议或关闭此列表。",
+    "copySecretKey": "复制签名私钥"
   },
   "evidence": {
     "heading": "WISP 501 / 503 争议证据与 SHA-256 校验器",
@@ -167,6 +181,10 @@
     "stepLockbox": "4. Witness v1 Taproot 锁箱地址",
     "stepEvidence": "5. 争议证据包汇总摘要",
     "fileSizeError": "已拒绝 {{name}}。证据文件大小必须介于 1 字节至 100 MiB 之间。",
-    "filesDroppedNotice": "已跳过 {{dropped}} 个超出上限的文件；每次争议最多保留 {{max}} 项证据。"
-  }
+    "filesDroppedNotice": "已跳过 {{dropped}} 个超出上限的文件；每次争议最多保留 {{max}} 项证据。",
+    "disputeErrorTitle": "争议预览尚未完整。",
+    "disputeErrorNext": "请输入争议原因并在上方至少添加一项证据。"
+  },
+  "copyFailedTitle": "无法复制到剪贴板。",
+  "copyFailedNext": "请手动选中文本并复制。"
 }

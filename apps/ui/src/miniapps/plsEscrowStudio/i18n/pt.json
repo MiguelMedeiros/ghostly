@@ -51,8 +51,7 @@
     "arbitratorAddressLabel": "Endereço do Árbitro (tb1... opcional)",
     "arbitratorFeeLabel": "Taxa do Árbitro (sats de teste, opcional)",
     "addressPlaceholder": "tb1p... ou tb1q... (apenas Signet / Testnet)",
-    "mainnetBlockedAlert": "Mainnet Desativada (mainnet_disabled): {{field}} usa um endereço Bitcoin Mainnet. Use um endereço tb1... de Signet, Mutinynet ou Testnet4.",
-    "validationErrorAlert": "Validação do contrato ({{code}}): {{reason}}",
+    "mainnetBlockedAlert": "Endereços da Mainnet estão bloqueados em {{field}}.",
     "readyHeading": "Cofre Taproot 2-de-3 Derivado",
     "lockboxAddressLabel": "Endereço Taproot Determinístico (bech32m)",
     "contractDigestLabel": "Resumo Canônico UnsignedContract (hashFromJSON)",
@@ -62,7 +61,10 @@
     "sendEscrowToChat": "Enviar Proposta na Conversa",
     "openInInspector": "Inspecionar Árvore de Scripts",
     "enterKeysPrompt": "Informe as chaves públicas x-only de Comprador, Vendedor e Árbitro acima para derivar o endereço do contrato.",
-    "sampleKeyWarning": "Chaves de exemplo ativas: qualquer pessoa pode gastar deste endereço. Não envie fundos; Copiar e Enviar estão desativados."
+    "sampleKeyWarning": "Chaves de exemplo ativas: qualquer pessoa pode gastar deste endereço. Não envie fundos; Copiar e Enviar estão desativados.",
+    "mainnetBlockedNext": "Informe um endereço tb1... de Signet, Mutinynet ou Testnet4.",
+    "validationErrorTitle": "Os campos do contrato precisam de revisão.",
+    "validationErrorNext": "Confira os valores de garantia, as chaves e os endereços de pagamento acima."
   },
   "inspector": {
     "treeHeading": "Árvore de Scripts Taproot BIP-341 / BIP-342 ao Vivo",
@@ -87,10 +89,16 @@
     "verifyPlaceholder": "Cole ```pls-escrow ... ``` ou o JSON do contrato aqui",
     "loadCurrentBlock": "Carregar Bloco do Criador",
     "verifyButton": "Verificar Endereço do Cofre",
-    "verifyOkTitle": "Verificado: Endereço Taproot Recalculado Confere",
+    "verifyOkTitle": "O endereço corresponde a estas chaves",
     "verifyOkBody": "A derivação independente confirmou {{address}} em {{network}} (resumo {{digest}}).",
-    "verifyFailTitle": "Falha na Verificação do Endereço ({{code}}): Não Financie",
-    "verifyFailClaimed": "Informado: {{claimed}} · Recalculado: {{recomputed}}"
+    "verifyFailTitle": "A verificação do endereço falhou. Não envie fundos para este endereço.",
+    "verifyFailNext": "Peça um bloco de custódia sem alterações ou reconstrua o contrato junto com a contraparte.",
+    "roleBuyer": "Chave x-only do comprador",
+    "roleSeller": "Chave x-only do vendedor",
+    "roleArbitrator": "Chave x-only do árbitro",
+    "matchesBuilderBadge": "Coincide com o Construtor",
+    "notInBuilderBadge": "Fora do Construtor",
+    "verifyCheckKeysNote": "Confira se a sua própria chave e o árbitro combinado aparecem listados antes de depositar."
   },
   "market": {
     "heading": "Diretório Verificado de Árbitros e Ofertas (pls-market/1)",
@@ -118,7 +126,6 @@
     "importPlaceholder": "```pls-market\n{\"kind\":\"pls-market/1\", ...}\n```",
     "importButton": "Verificar e Adicionar ao Diretório",
     "importSuccess": "{{count}} anúncio(s) assinado(s) pls-market/1 verificado(s).",
-    "importError": "Bloco rejeitado ({{code}}): {{reason}}",
     "publishHeading": "Publicar ou Encerrar Anúncio Assinado",
     "publishIdLabel": "ID do Anúncio (pls-...)",
     "publishTypeLabel": "Tipo de Anúncio",
@@ -135,7 +142,14 @@
     "copyMarketBlock": "Copiar Bloco pls-market",
     "sendMarketToChat": "Enviar Anúncio na Conversa",
     "showSecret": "Mostrar",
-    "hideSecret": "Ocultar"
+    "hideSecret": "Ocultar",
+    "importErrorTitle": "Não foi possível verificar o bloco colado.",
+    "importErrorNext": "Cole um bloco pls-market assinado e sem alterações.",
+    "composerErrorTitle": "Não foi possível assinar o anúncio.",
+    "composerErrorNext": "Confira a taxa, os campos e a chave secreta hexadecimal de 64 caracteres.",
+    "saveKeyTitle": "Guarde esta chave de assinatura agora.",
+    "saveKeyNext": "Sem ela, você não poderá decidir disputas nem encerrar este anúncio depois.",
+    "copySecretKey": "Copiar chave de assinatura"
   },
   "evidence": {
     "heading": "Evidências de Disputa WISP 501 / 503 e Verificador SHA-256",
@@ -167,6 +181,10 @@
     "stepLockbox": "4. Endereço do Cofre Taproot Witness v1",
     "stepEvidence": "5. Resumo do Pacote de Evidências de Disputa",
     "fileSizeError": "Arquivo {{name}} rejeitado. Arquivos de evidência devem ter entre 1 byte e 100 MiB.",
-    "filesDroppedNotice": "{{dropped}} arquivo(s) extra ignorado(s); no máximo {{max}} itens de evidência são mantidos por disputa."
-  }
+    "filesDroppedNotice": "{{dropped}} arquivo(s) extra ignorado(s); no máximo {{max}} itens de evidência são mantidos por disputa.",
+    "disputeErrorTitle": "A prévia da disputa está incompleta.",
+    "disputeErrorNext": "Informe o motivo da disputa e adicione pelo menos uma evidência acima."
+  },
+  "copyFailedTitle": "Não foi possível copiar para a área de transferência.",
+  "copyFailedNext": "Selecione o texto e copie manualmente."
 }

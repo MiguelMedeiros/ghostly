@@ -59,7 +59,9 @@ export function MarketTab({
 
   // Import box state
   const [importText, setImportText] = useState("");
-  const [importFeedback, setImportFeedback] = useState<{ ok: boolean; message: string } | null>(null);
+  const [importFeedback, setImportFeedback] = useState<
+    { ok: true; message: string } | { ok: false; details: string } | null
+  >(null);
 
   // Composer state
   const [pubId, setPubId] = useState("pls-arb-signet-custom");
@@ -97,7 +99,7 @@ export function MarketTab({
       const first = res.errors[0]!;
       setImportFeedback({
         ok: false,
-        message: s("market.importError", { code: first.code, reason: first.reason }),
+        details: `${first.code}: ${first.reason}`,
       });
       return;
     }
@@ -110,6 +112,7 @@ export function MarketTab({
 
   const handleGenerateKey = () => {
     setPubSecretHex(generateRandomSecretKeyHex());
+    setSignedBlock(null);
     setComposerError(null);
   };
 
@@ -118,13 +121,13 @@ export function MarketTab({
     const trimmedPrice = pubPrice.trim();
     const parsedPrice = trimmedPrice === "" ? null : Number(trimmedPrice);
     if (parsedPrice !== null && (!Number.isSafeInteger(parsedPrice) || parsedPrice < 0)) {
-      setComposerError(s("market.importError", { code: "amount_out_of_range", reason: "Invalid feeSats" }));
+      setComposerError("amount_out_of_range: Invalid feeSats");
       return;
     }
     const sk = hexToBytesStrict(pubSecretHex);
     if (!sk || sk.length !== 32) {
       sk?.fill(0);
-      setComposerError(s("market.importError", { code: "invalid_pubkey", reason: "Secret key must be 64 hex chars" }));
+      setComposerError("invalid_pubkey: Secret key must be 64 hex chars");
       return;
     }
     try {
@@ -144,7 +147,7 @@ export function MarketTab({
     } catch (err) {
       const code = err instanceof PlsEscrowError ? err.code : "invalid_frame";
       const reason = err instanceof Error ? err.message : String(err);
-      setComposerError(s("market.importError", { code, reason }));
+      setComposerError(`${code}: ${reason}`);
     } finally {
       sk.fill(0);
     }
@@ -298,10 +301,20 @@ export function MarketTab({
           {s("market.importButton")}
         </Button>
         {importFeedback && (
-          <div role={importFeedback.ok ? "status" : "alert"} data-testid="pls-market-import-feedback" className="min-w-0">
-            <Notice tone={importFeedback.ok ? undefined : "error"}>
-              <span className="[overflow-wrap:anywhere]">{importFeedback.message}</span>
-            </Notice>
+          <div role={importFeedback.ok ? "status" : undefined} data-testid="pls-market-import-feedback" className="min-w-0">
+            {importFeedback.ok ? (
+              <Notice>
+                <span className="[overflow-wrap:anywhere]">{importFeedback.message}</span>
+              </Notice>
+            ) : (
+              <Notice
+                tone="error"
+                testId="pls-market-import-error"
+                title={s("market.importErrorTitle")}
+                next={s("market.importErrorNext")}
+                details={importFeedback.details}
+              />
+            )}
           </div>
         )}
       </section>
@@ -441,16 +454,50 @@ export function MarketTab({
             dir="ltr"
             spellCheck={false}
             value={pubSecretHex}
-            onChange={(e) => setPubSecretHex(e.target.value)}
+            onChange={(e) => {
+              setPubSecretHex(e.target.value);
+              setSignedBlock(null);
+            }}
             className={`${input} font-mono text-xs`}
           />
         </div>
 
         {composerError && (
-          <div role="alert" data-testid="pls-pub-error" className="min-w-0">
-            <Notice tone="error">
-              <span className="[overflow-wrap:anywhere]">{composerError}</span>
-            </Notice>
+          <div data-testid="pls-pub-error" className="min-w-0">
+            <Notice
+              tone="error"
+              testId="pls-pub-error-notice"
+              title={s("market.composerErrorTitle")}
+              next={s("market.composerErrorNext")}
+              details={composerError}
+            />
+          </div>
+        )}
+
+        {signedBlock && (
+          <div
+            data-testid="pls-pub-save-key-box"
+            className="rounded-lg border border-test-money/50 bg-test-money/10 p-3 space-y-2 min-w-0"
+          >
+            <Notice
+              tone="warning"
+              testId="pls-pub-save-key-warning"
+              title={s("market.saveKeyTitle")}
+              next={s("market.saveKeyNext")}
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+              <code
+                dir="ltr"
+                translate="no"
+                data-testid="pls-pub-signed-key"
+                className="flex-1 min-w-0 font-mono text-xs text-text-primary [overflow-wrap:anywhere]"
+              >
+                {showSecret ? pubSecretHex : "•".repeat(32)}
+              </code>
+              <Button data-testid="pls-pub-copy-secret" onClick={() => onCopyBlock(pubSecretHex)}>
+                {s("market.copySecretKey")}
+              </Button>
+            </div>
           </div>
         )}
 

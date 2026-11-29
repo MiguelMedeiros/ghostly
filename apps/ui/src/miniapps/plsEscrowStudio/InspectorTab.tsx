@@ -1,12 +1,13 @@
-import { useId, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { Button, Notice, input } from "../../components/wallet/ui";
 import {
   PLS_INTERNAL_PUBKEY_XONLY,
   parsePlsEscrowBlock,
+  tryNormalizeStudioXonly,
   type ParsePlsEscrowBlockResult,
   type PlsTapLeafKind,
 } from "./codec";
-import type { BuilderOutcome } from "./BuilderTab";
+import type { BuilderDraftState, BuilderOutcome } from "./BuilderTab";
 import type { StudioTranslate } from "./i18n";
 
 function leafTitle(kind: PlsTapLeafKind, timelockBlocks: number, s: StudioTranslate): string {
@@ -18,14 +19,25 @@ function leafTitle(kind: PlsTapLeafKind, timelockBlocks: number, s: StudioTransl
 
 export function InspectorTab({
   outcome,
+  draft,
   s,
 }: {
   outcome: BuilderOutcome;
+  draft: Pick<BuilderDraftState, "buyerXonly" | "sellerXonly" | "arbitratorXonly">;
   s: StudioTranslate;
 }) {
   const idPrefix = useId();
   const [pasteText, setPasteText] = useState("");
   const [verifyResult, setVerifyResult] = useState<ParsePlsEscrowBlockResult | null>(null);
+
+  const draftKeySet = useMemo(() => {
+    const out = new Set<string>();
+    for (const raw of [draft.buyerXonly, draft.sellerXonly, draft.arbitratorXonly]) {
+      const norm = tryNormalizeStudioXonly(raw);
+      if (norm) out.add(norm);
+    }
+    return out;
+  }, [draft.buyerXonly, draft.sellerXonly, draft.arbitratorXonly]);
 
   const tree = outcome.ok ? outcome.derived : null;
 
@@ -86,12 +98,17 @@ export function InspectorTab({
                 </code>
               </div>
             </>
-          ) : (
-            <Notice tone="error">
-              <span className="[overflow-wrap:anywhere]">
-                {s("builder.validationErrorAlert", { code: outcome.code, reason: outcome.reason })}
-              </span>
+          ) : outcome.missingRoleKeys ? (
+            <Notice>
+              <span className="[overflow-wrap:anywhere]">{s("builder.enterKeysPrompt")}</span>
             </Notice>
+          ) : (
+            <Notice
+              tone="error"
+              title={s("builder.validationErrorTitle")}
+              next={s("builder.validationErrorNext")}
+              details={`${outcome.code}: ${outcome.reason}`}
+            />
           )}
         </div>
 
@@ -199,33 +216,97 @@ export function InspectorTab({
 
         {verifyResult && (
           <div
-            role={verifyResult.ok ? "status" : "alert"}
+            role={verifyResult.ok ? "status" : undefined}
             data-testid="pls-verify-result"
             data-verified={verifyResult.ok ? "true" : "false"}
             data-error-code={!verifyResult.ok ? verifyResult.code : undefined}
-            className={`rounded-lg border p-3 space-y-1.5 min-w-0 ${
+            className={`rounded-lg border p-3 space-y-2.5 min-w-0 ${
               verifyResult.ok ? "border-success/50 bg-success/10" : "border-danger/60 bg-danger/10"
             }`}
           >
-            <p className={`text-sm font-semibold [overflow-wrap:anywhere] ${verifyResult.ok ? "text-text-primary" : "text-danger-ink"}`}>
-              {verifyResult.ok ? s("inspector.verifyOkTitle") : s("inspector.verifyFailTitle", { code: verifyResult.code })}
-            </p>
-            <p className="text-xs text-text-secondary [overflow-wrap:anywhere]">
-              {verifyResult.ok
-                ? s("inspector.verifyOkBody", {
+            {verifyResult.ok ? (
+              <>
+                <p className="text-sm font-semibold text-text-primary [overflow-wrap:anywhere]">
+                  {s("inspector.verifyOkTitle")}
+                </p>
+                <p className="text-xs text-text-secondary [overflow-wrap:anywhere]">
+                  {s("inspector.verifyOkBody", {
                     address: verifyResult.derived.address,
                     network: verifyResult.derived.network,
                     digest: verifyResult.unsignedContractDigest,
-                  })
-                : verifyResult.reason}
-            </p>
-            {!verifyResult.ok && verifyResult.claimedAddress && verifyResult.recomputedAddress && (
-              <p dir="ltr" translate="no" className="text-xs font-mono text-danger-ink [overflow-wrap:anywhere]">
-                {s("inspector.verifyFailClaimed", {
-                  claimed: verifyResult.claimedAddress,
-                  recomputed: verifyResult.recomputedAddress,
-                })}
-              </p>
+                  })}
+                </p>
+                <dl
+                  data-testid="pls-verify-role-keys"
+                  className="rounded-lg border border-border bg-surface p-2.5 space-y-2 min-w-0"
+                >
+                  {(
+                    [
+                      ["buyer", s("inspector.roleBuyer"), verifyResult.derived.buyerXonly],
+                      ["seller", s("inspector.roleSeller"), verifyResult.derived.sellerXonly],
+                      ...verifyResult.derived.arbitrators.map(
+                        (arb, idx) =>
+                          [
+                            idx === 0 ? "arbitrator" : `arbitrator-${idx}`,
+                            s("inspector.roleArbitrator"),
+                            arb,
+                          ] as const,
+                      ),
+                    ] as const
+                  ).map(([roleKey, roleLabel, pubkey]) => {
+                    const matched = draftKeySet.has(pubkey);
+                    return (
+                      <div key={roleKey} className="space-y-0.5 min-w-0">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5 min-w-0">
+                          <dt className="text-[11px] font-medium text-text-secondary [overflow-wrap:anywhere]">
+                            {roleLabel}
+                          </dt>
+                          <span
+                            data-testid={`pls-verify-key-status-${roleKey}`}
+                            data-matched={matched ? "true" : "false"}
+                            className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${
+                              matched ? "bg-success/20 text-text-primary" : "bg-test-money/20 text-test-money-ink"
+                            }`}
+                          >
+                            {matched ? s("inspector.matchesBuilderBadge") : s("inspector.notInBuilderBadge")}
+                          </span>
+                        </div>
+                        <dd className="m-0 min-w-0">
+                          <code
+                            dir="ltr"
+                            translate="no"
+                            data-testid={`pls-verify-key-${roleKey}`}
+                            className="block font-mono text-[11px] text-text-primary [overflow-wrap:anywhere]"
+                          >
+                            {pubkey}
+                          </code>
+                        </dd>
+                      </div>
+                    );
+                  })}
+                </dl>
+                <p
+                  data-testid="pls-verify-check-keys-note"
+                  className="text-xs font-medium text-test-money-ink [overflow-wrap:anywhere]"
+                >
+                  {s("inspector.verifyCheckKeysNote")}
+                </p>
+              </>
+            ) : (
+              <Notice
+                tone="error"
+                testId="pls-verify-error-notice"
+                title={s("inspector.verifyFailTitle")}
+                next={s("inspector.verifyFailNext")}
+                details={[
+                  `${verifyResult.code}: ${verifyResult.reason}`,
+                  verifyResult.claimedAddress && verifyResult.recomputedAddress
+                    ? `claimed=${verifyResult.claimedAddress} recomputed=${verifyResult.recomputedAddress}`
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join("\n")}
+              />
             )}
           </div>
         )}

@@ -51,8 +51,7 @@
     "arbitratorAddressLabel": "仲裁人受取アドレス (tb1... 任意)",
     "arbitratorFeeLabel": "仲裁手数料 (テスト sat、任意)",
     "addressPlaceholder": "tb1p... または tb1q... (Signet / Testnet のみ)",
-    "mainnetBlockedAlert": "Mainnet 無効 (mainnet_disabled): {{field}} に Mainnet アドレスが入力されています。Signet・Mutinynet・Testnet4 の tb1... アドレスを使用してください。",
-    "validationErrorAlert": "契約検証エラー ({{code}}): {{reason}}",
+    "mainnetBlockedAlert": "{{field}} で Mainnet アドレスはブロックされています。",
     "readyHeading": "導出された 2-of-3 Taproot ロックボックス",
     "lockboxAddressLabel": "決定論的 Taproot アドレス (bech32m)",
     "contractDigestLabel": "正規 UnsignedContract ダイジェスト (hashFromJSON)",
@@ -62,7 +61,10 @@
     "sendEscrowToChat": "提案をチャットに送信",
     "openInInspector": "スクリプトツリーを検査",
     "enterKeysPrompt": "買い手・売り手・仲裁人の x-only 公開鍵を上に入力すると契約アドレスを導出します。",
-    "sampleKeyWarning": "サンプル鍵が使用中です。誰でもこのアドレスから送金できるため入金しないでください（コピーと送信は無効です）。"
+    "sampleKeyWarning": "サンプル鍵が使用中です。誰でもこのアドレスから送金できるため入金しないでください（コピーと送信は無効です）。",
+    "mainnetBlockedNext": "Signet、Mutinynet、または Testnet4 の tb1... アドレスを入力してください。",
+    "validationErrorTitle": "契約の入力内容を確認してください。",
+    "validationErrorNext": "上の担保額、公開鍵、支払い先アドレスを確認してください。"
   },
   "inspector": {
     "treeHeading": "ライブ BIP-341 / BIP-342 Taproot スクリプトツリー",
@@ -87,10 +89,16 @@
     "verifyPlaceholder": "```pls-escrow ... ``` または契約 JSON をここに貼り付け",
     "loadCurrentBlock": "ビルダーのブロックを読込",
     "verifyButton": "ロックボックスアドレスを検証",
-    "verifyOkTitle": "検証完了: 再計算された Taproot アドレスと一致しました",
+    "verifyOkTitle": "アドレスは以下の公開鍵と一致しています",
     "verifyOkBody": "独立導出により {{network}} 上の {{address}} を確認しました (ダイジェスト {{digest}})。",
-    "verifyFailTitle": "アドレス検証失敗 ({{code}}): 送金しないでください",
-    "verifyFailClaimed": "提示値: {{claimed}} · 再計算値: {{recomputed}}"
+    "verifyFailTitle": "アドレスの検証に失敗しました。このアドレスには送金しないでください。",
+    "verifyFailNext": "改変されていないブロックを相手に求めるか、契約を作り直してください。",
+    "roleBuyer": "買い手の x-only 公開鍵",
+    "roleSeller": "売り手の x-only 公開鍵",
+    "roleArbitrator": "仲裁人の x-only 公開鍵",
+    "matchesBuilderBadge": "作成画面と一致",
+    "notInBuilderBadge": "作成画面に未設定",
+    "verifyCheckKeysNote": "送金する前に、ご自身の公開鍵と合意した仲裁人の公開鍵が記載されているか確認してください。"
   },
   "market": {
     "heading": "署名検証済み仲裁人・オファーディレクトリ (pls-market/1)",
@@ -118,7 +126,6 @@
     "importPlaceholder": "```pls-market\n{\"kind\":\"pls-market/1\", ...}\n```",
     "importButton": "検証してディレクトリに追加",
     "importSuccess": "{{count}} 件の署名付き pls-market/1 掲載を検証しました。",
-    "importError": "ブロック拒否 ({{code}}): {{reason}}",
     "publishHeading": "署名付き掲載の公開・終了",
     "publishIdLabel": "掲載 ID (pls-...)",
     "publishTypeLabel": "掲載種別",
@@ -135,7 +142,14 @@
     "copyMarketBlock": "pls-market ブロックをコピー",
     "sendMarketToChat": "掲載をチャットに送信",
     "showSecret": "表示",
-    "hideSecret": "非表示"
+    "hideSecret": "非表示",
+    "importErrorTitle": "貼り付けたブロックを検証できませんでした。",
+    "importErrorNext": "改変されていない署名済み pls-market ブロックを貼り付けてください。",
+    "composerErrorTitle": "掲載データに署名できませんでした。",
+    "composerErrorNext": "手数料、入力項目、64文字の16進秘密鍵を確認してください。",
+    "saveKeyTitle": "この署名用秘密鍵を今すぐ保存してください。",
+    "saveKeyNext": "紛失すると、紛争の裁定や掲載の終了ができなくなります。",
+    "copySecretKey": "署名鍵をコピー"
   },
   "evidence": {
     "heading": "WISP 501 / 503 紛争証拠・SHA-256 検証",
@@ -167,6 +181,10 @@
     "stepLockbox": "4. Witness v1 Taproot ロックボックスアドレス",
     "stepEvidence": "5. 紛争証拠バンドルダイジェスト",
     "fileSizeError": "{{name}} は拒否されました。証拠ファイルのサイズは 1 バイト以上 100 MiB 以下である必要があります。",
-    "filesDroppedNotice": "上限 {{max}} 件を超えたため {{dropped}} 個のファイルをスキップしました。"
-  }
+    "filesDroppedNotice": "上限 {{max}} 件を超えたため {{dropped}} 個のファイルをスキップしました。",
+    "disputeErrorTitle": "紛争プレビューの入力が不足しています。",
+    "disputeErrorNext": "紛争理由を入力し、上で証拠を1件以上追加してください。"
+  },
+  "copyFailedTitle": "クリップボードにコピーできませんでした。",
+  "copyFailedNext": "テキストを選択して手動でコピーしてください。"
 }

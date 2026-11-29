@@ -971,9 +971,13 @@ export function parsePlsEscrowBlock(input: string, now = Date.now()): ParsePlsEs
       };
     }
     const built = buildPlsUnsignedContract(spec);
+    const comm = obj.communication !== undefined ? obj.communication : built.contract.communication;
+    if (!isSafePlainObject(comm)) {
+      return { ok: false, code: "invalid_frame", reason: "Contract communication must be an object" };
+    }
     let rawUnsignedDigest: string;
     try {
-      rawUnsignedDigest = plsHashFromJsonHex({ version: 0, collateral: col, document: doc });
+      rawUnsignedDigest = plsHashFromJsonHex({ version: 0, collateral: col, communication: comm, document: doc });
     } catch {
       return { ok: false, code: "invalid_frame", reason: "Contract JSON is not canonically hashable" };
     }
@@ -999,6 +1003,17 @@ export function parsePlsEscrowBlock(input: string, now = Date.now()): ParsePlsEs
     code: "invalid_frame",
     reason: "Unrecognized payload: expected a ```pls-escrow block or PLS version-0 contract JSON",
   };
+}
+
+/** Normalizes a 64-hex x-only or 66-hex compressed pubkey to lowercase 64-hex x-only, or returns null if invalid. */
+export function tryNormalizeStudioXonly(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    return normalizeEscrowXonlyPubkey(trimmed);
+  } catch {
+    return null;
+  }
 }
 
 /** Deterministic 32-byte test-only secret key from a label so seeded demo listings have real BIP-340 signatures. */
