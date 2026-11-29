@@ -1016,11 +1016,9 @@ export class RelayTransport implements PkarrTransport {
     this.sawTimestamp(key, packet.timestampMicros);
     this.newest.set(key, next);
     this.missing.delete(key);
+    // A pushed frame proves the persistent stream is alive, not that HTTP GET/PUT answers: leave the HTTP
+    // circuit breaker, GET network cool-down, slow demotion, and unanswering timestamps untouched.
     const now = Date.now();
-    this.answeredAt.set(meta.relay, now);
-    this.networkCooldown.delete(`GET ${meta.relay}`);
-    this.slowUntil.delete(meta.relay);
-    this.breaker.success(meta.relay, this.relays);
     this.lastRelay = meta.relay;
     this.answeredRead(key);
     this.markRelayRead(meta.relay, key, now);
