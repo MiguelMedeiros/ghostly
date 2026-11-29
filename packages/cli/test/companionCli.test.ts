@@ -3,8 +3,8 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { createIdentity, fromBase64Url, RelayTransport, toBase64Url } from "@ghostly/core";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { CompanionSyncEngine, createIdentity, fromBase64Url, RelayTransport, toBase64Url } from "@ghostly/core";
 import type { EngineState, Settings, StoredMessage } from "@ghostly/browser/shared/types";
 import { CompanionManager, parseCompanionDeviceSpec, type CompanionHostEngine } from "../src/companion";
 import { EventHub } from "../src/events";
@@ -625,6 +625,93 @@ describe("CompanionManager unit, storage permissions, and Mainnet safety boundar
     const afterRestart = await restarted.sync({ scopes: ["chat:alicechat1234567"] });
     expect((afterRestart.records as Record<string, { itemId: string }[]>)["chat:alicechat1234567"].map((r) => r.itemId)).toEqual(["m_store_edit"]);
     await restarted.close();
+  });
+
+  it("scans only scope keys on EngineState updates without building snapshots across 20,000 buffered items", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "companion-state-perf-"));
+    dirs.push(dir);
+    const hub = new EventHub(join(dir, "events.jsonl"), Date.now, `seen-state-perf-${++dbCounter}`);
+    await hub.open();
+    const sibling = createIdentity();
+
+    const chatIds = Array.from({ length: 20 }, (_, i) => `chat_${String(i).padStart(2, "0")}_perf`);
+    const makeState = (ids: readonly string[]) =>
+      ({
+        links: ids.map((id) => ({
+          id,
+          peerPubKeyZ32: sibling.pubKeyZ32,
+          label: id,
+          peerNick: id,
+          peerVerified: true,
+        })),
+        groups: [],
+        settings: { online: true, nick: "Pi", shareProfile: true },
+        transport: { protocol: "pkarr", relays: [] },
+      }) as unknown as EngineState;
+
+    const fullState = makeState(chatIds);
+    const { engine, setState } = stubEngine({ state: fullState, messages: {} });
+    const manager = new CompanionManager({
+      engine,
+      hub,
+      runtime: { webrtc: false, transport: null, createHyperEndpoint: null },
+      profileDir: dir,
+      live: true,
+      saveDebounceMs: 500,
+    });
+    await manager.enable({ devices: [`${sibling.pubKeyZ32}:Laptop`] });
+
+    for (const id of chatIds) {
+      for (let m = 0; m < 1_000; m++) {
+        manager.recordDelta({
+          scope: `chat:${id}`,
+          itemId: `m_${m}`,
+          revision: 1,
+          kind: "chat.message",
+          timestamp: 10_000 + m,
+          payload: { id: `m_${m}`, from: "peer", text: `line ${m}`, timestamp: 10_000 + m },
+        });
+      }
+    }
+
+    const spyAll = vi.spyOn(CompanionSyncEngine.prototype, "getAllSnapshots");
+    const spyScope = vi.spyOn(CompanionSyncEngine.prototype, "getScopeSnapshot");
+    try {
+      const enabledStates = Array.from({ length: 10 }, () => makeState(chatIds));
+      const t0 = performance.now();
+      for (const st of enabledStates) {
+        hub.sink.post({ kind: "state", state: st });
+      }
+      const enabledElapsedMs = performance.now() - t0;
+
+      await manager.disable();
+      const disabledStates = Array.from({ length: 10 }, () => makeState(chatIds));
+      const t1 = performance.now();
+      for (const st of disabledStates) {
+        hub.sink.post({ kind: "state", state: st });
+      }
+      const disabledElapsedMs = performance.now() - t1;
+
+      expect(spyAll).toHaveBeenCalledTimes(0);
+      expect(spyScope).toHaveBeenCalledTimes(0);
+      expect(enabledElapsedMs).toBeLessThan(20);
+      expect(disabledElapsedMs).toBeLessThan(20);
+
+      // Removing one chat while disabled (or enabled) still purges that scope in O(scopes) without getAllSnapshots.
+      const reducedIds = chatIds.filter((id) => id !== "chat_07_perf");
+      const reducedState = makeState(reducedIds);
+      setState(reducedState);
+      hub.sink.post({ kind: "state", state: reducedState });
+
+      expect(spyAll).toHaveBeenCalledTimes(0);
+      expect(spyScope).toHaveBeenCalledTimes(0);
+      expect(manager.status().scopeCounts["chat:chat_07_perf"]).toBeUndefined();
+      expect(manager.status().scopeCounts["chat:chat_00_perf"]).toBe(1_000);
+    } finally {
+      spyAll.mockRestore();
+      spyScope.mockRestore();
+      await manager.close();
+    }
   });
 });
 
