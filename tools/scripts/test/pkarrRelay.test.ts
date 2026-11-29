@@ -9,6 +9,7 @@ import WebSocket from "ws";
 // covers: transport.pkarr-relay
 import { createIdentity } from "../../../packages/core/src/identity";
 import { createRelayPayload, parseRelayPayload } from "../../../packages/core/src/pkarr";
+import { RelayPool } from "../../../packages/core/src/relay";
 import { parseBatchResponse } from "../../../packages/core/src/relayBatch";
 import {
   batchResponseMaxBytes,
@@ -2037,4 +2038,257 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
     expect(lines.some((l) => l.includes("Ghostly Pkarr relay stopping (1 subscriber)"))).toBe(true);
     expect(lines.at(-1)).toMatch(/Ghostly Pkarr relay stopped$/);
   }, 20_000);
+
+  it("allows If-Match in CORS preflight, enforces If-Match CAS in standalone mode, and forwards If-Match + 412/428 in proxy mode", async () => {
+    const id = createIdentity();
+    const absentId = createIdentity();
+    const baseSeq = BigInt(Date.now()) * 1000n;
+    const p1 = makePacket(id, "v1", baseSeq);
+    const p2 = makePacket(id, "v2", baseSeq + 1_000n);
+    const p3 = makePacket(id, "v3", baseSeq + 2_000n);
+    const p4 = makePacket(id, "v4", baseSeq + 3_000n);
+
+    // 1. Standalone relay: CORS preflight + If-Match CAS + RelayPool.turnPut
+    const standalone = await boot();
+    const sBase = `http://127.0.0.1:${standalone.port}`;
+
+    // CORS preflight for PUT with If-Match must advertise If-Match in Access-Control-Allow-Headers.
+    const preflight = await fetch(`${sBase}/${id.pubKeyZ32}`, {
+      method: "OPTIONS",
+      headers: {
+        Origin: "https://ghostly.example",
+        "Access-Control-Request-Method": "PUT",
+        "Access-Control-Request-Headers": "if-match",
+      },
+    });
+    expect(preflight.status).toBe(204);
+    const allowHeaders = (preflight.headers.get("access-control-allow-headers") ?? "")
+      .split(",")
+      .map((h) => h.trim().toLowerCase());
+    expect(allowHeaders).toContain("if-match");
+
+    // Absent key with If-Match fails 412 (both specific seq and wildcard *).
+    expect((await fetch(`${sBase}/${absentId.pubKeyZ32}`, {
+      method: "PUT",
+      headers: { "If-Match": baseSeq.toString() },
+      body: makePacket(absentId, "nope", baseSeq + 10n).payload,
+    })).status).toBe(412);
+    expect((await fetch(`${sBase}/${absentId.pubKeyZ32}`, {
+      method: "PUT",
+      headers: { "If-Match": "*" },
+      body: makePacket(absentId, "nope", baseSeq + 20n).payload,
+    })).status).toBe(412);
+
+    // Malformed If-Match headers are rejected with 400.
+    for (const bad of ["not-a-seq", "", "-1", "18446744073709551616", "123\r\nX-Inject: 1"]) {
+      const badRes = await fetch(`${sBase}/${id.pubKeyZ32}`, {
+        method: "PUT",
+        headers: { "If-Match": bad.replace(/\r|\n/g, " ") },
+        body: p1.payload,
+      });
+      expect(badRes.status).toBe(400);
+    }
+
+    // Seed S1 unconditionally -> 204, subscribe via WS to ensure rejected 412 puts never fan out.
+    expect((await fetch(`${sBase}/${id.pubKeyZ32}`, { method: "PUT", body: p1.payload })).status).toBe(204);
+    const { ws, nextMessage } = await openWs(`ws://127.0.0.1:${standalone.port}/subscribe`);
+    ws.send(JSON.stringify({ op: "subscribe", keys: [id.pubKeyZ32] }));
+    expect((await nextMessage()).op).toBe("subscribed");
+    expect((await nextMessage()).seq).toBe(p1.seq.toString());
+
+    // Device A puts S2 with matching If-Match: S1 -> 204.
+    expect((await fetch(`${sBase}/${id.pubKeyZ32}`, {
+      method: "PUT",
+      headers: { "If-Match": p1.seq.toString() },
+      body: p2.payload,
+    })).status).toBe(204);
+    expect((await nextMessage()).seq).toBe(p2.seq.toString());
+
+    // Racing Device B puts S3 with stale If-Match: S1 -> 412, relay keeps S2!
+    expect((await fetch(`${sBase}/${id.pubKeyZ32}`, {
+      method: "PUT",
+      headers: { "If-Match": p1.seq.toString() },
+      body: p3.payload,
+    })).status).toBe(412);
+    const stillS2 = Buffer.from(await (await fetch(`${sBase}/${id.pubKeyZ32}`)).arrayBuffer());
+    expect(parseRelayPayload(id.pubKeyZ32, stillS2).timestampMicros).toBe(p2.seq);
+
+    // Quoted If-Match and wildcard * both succeed against S2.
+    expect((await fetch(`${sBase}/${id.pubKeyZ32}`, {
+      method: "PUT",
+      headers: { "If-Match": `"${p2.seq.toString()}"` },
+      body: p3.payload,
+    })).status).toBe(204);
+    expect((await nextMessage()).seq).toBe(p3.seq.toString());
+    ws.close();
+
+    // RelayPool.turnPut against loopback standalone relay enforces CAS.
+    const pool = new RelayPool({ relays: [sBase], log: () => {} });
+    const staleTurn = await pool.turnPut(id.pubKeyZ32, p4.payload, { [sBase]: p1.seq.toString() });
+    expect(staleTurn).toEqual([{ source: sBase, outcome: "refused", detail: "HTTP 412" }]);
+    const okTurn = await pool.turnPut(id.pubKeyZ32, p4.payload, { [sBase]: p3.seq.toString() });
+    expect(okTurn).toEqual([{ source: sBase, outcome: "stored", detail: "HTTP 204" }]);
+
+    // Batch PUT with optional per-key conditions enforces CAS in standalone mode.
+    const p5 = makePacket(id, "v5", baseSeq + 4_000n);
+    const batchStale = await fetch(`${sBase}/batch`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        packets: { [id.pubKeyZ32]: p5.payload.toString("base64") },
+        conditions: { [id.pubKeyZ32]: p2.seq.toString() },
+      }),
+    });
+    expect(batchStale.status).toBe(200);
+    expect((await batchStale.json() as { results: Record<string, { status: string }> }).results[id.pubKeyZ32].status).toBe("precondition_failed");
+    const batchOk = await fetch(`${sBase}/batch`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        packets: { [id.pubKeyZ32]: p5.payload.toString("base64") },
+        conditions: { [id.pubKeyZ32]: p4.seq.toString() },
+      }),
+    });
+    expect(batchOk.status).toBe(200);
+    expect((await batchOk.json() as { results: Record<string, { status: string }> }).results[id.pubKeyZ32].status).toBe("ok");
+
+    // 2. Proxy relay: forwards If-Match upstream, propagates 412 and 428 without caching or tripping breaker.
+    const seenIfMatch: Array<string | undefined> = [];
+    let force428 = false;
+    const upstream = await startMockUpstream(async (req, res, store) => {
+      const key = new URL(req.url ?? "/", "http://upstream").pathname.slice(1);
+      if (req.method === "PUT") {
+        const cond = req.headers["if-match"] as string | undefined;
+        seenIfMatch.push(cond);
+        const chunks: Buffer[] = [];
+        for await (const c of req) chunks.push(c as Buffer);
+        const body = Buffer.concat(chunks);
+        if (force428) {
+          res.writeHead(428);
+          res.end();
+          return;
+        }
+        const held = store.get(key);
+        if (cond !== undefined) {
+          const heldSeq = held ? held.readBigUInt64BE(64).toString() : null;
+          if (cond === "*" ? !held : heldSeq !== cond) {
+            res.writeHead(412);
+            res.end();
+            return;
+          }
+        }
+        store.set(key, body);
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      if (req.method === "GET") {
+        const held = store.get(key);
+        res.writeHead(held ? 200 : 404, held ? { "Content-Type": "application/octet-stream" } : undefined);
+        res.end(held);
+        return;
+      }
+      res.writeHead(405);
+      res.end();
+    });
+    closers.push(upstream.close);
+
+    // Seed upstream directly with p1 so the proxy starts with an empty cache (like after a restart).
+    upstream.store.set(id.pubKeyZ32, p1.payload);
+    const proxy = await boot({
+      upstreams: [upstream.url],
+      limits: { upstreamBreakerThreshold: 2, upstreamRefreshMs: 0 },
+    });
+    const pBase = `http://127.0.0.1:${proxy.port}`;
+
+    // Proxy forwards If-Match to upstream even when local cache is empty -> 204!
+    expect((await fetch(`${pBase}/${id.pubKeyZ32}`, {
+      method: "PUT",
+      headers: { "If-Match": p1.seq.toString() },
+      body: p2.payload,
+    })).status).toBe(204);
+    expect(seenIfMatch).toEqual([p1.seq.toString()]);
+
+    // Repeated 412s (> upstreamBreakerThreshold) must propagate 412, NOT overwrite cache, and NOT trip breaker!
+    const proxyPool = new RelayPool({ relays: [pBase], log: () => {} });
+    for (let i = 0; i < 4; i++) {
+      const res = await proxyPool.turnPut(id.pubKeyZ32, p3.payload, { [pBase]: p1.seq.toString() });
+      expect(res).toEqual([{ source: pBase, outcome: "refused", detail: "HTTP 412" }]);
+    }
+    const cachedAfter412 = Buffer.from(await (await fetch(`${pBase}/${id.pubKeyZ32}`)).arrayBuffer());
+    expect(parseRelayPayload(id.pubKeyZ32, cachedAfter412).timestampMicros).toBe(p2.seq);
+
+    // Repeated 428s (> upstreamBreakerThreshold) must propagate 428, NOT overwrite cache, and NOT trip breaker!
+    force428 = true;
+    for (let i = 0; i < 3; i++) {
+      const res = await proxyPool.turnPut(id.pubKeyZ32, p3.payload, { [pBase]: p2.seq.toString() });
+      expect(res).toEqual([{ source: pBase, outcome: "refused", detail: "HTTP 428" }]);
+    }
+    force428 = false;
+
+    // Upstream breaker is still closed: valid conditional PUT p3 succeeds!
+    const afterRes = await proxyPool.turnPut(id.pubKeyZ32, p3.payload, { [pBase]: p2.seq.toString() });
+    expect(afterRes).toEqual([{ source: pBase, outcome: "stored", detail: "HTTP 204" }]);
+    expect(upstream.store.get(id.pubKeyZ32)?.equals(p3.payload)).toBe(true);
+  });
+
+  it("answers NetworkOnly single, batch, turnRead, and chained proxy reads from the standalone store", async () => {
+    const id = createIdentity();
+    const missing = createIdentity();
+    const baseSeq = BigInt(Date.now()) * 1000n;
+    const p1 = makePacket(id, "turn-1", baseSeq);
+    const p2 = makePacket(id, "turn-2", baseSeq + 1_000n);
+
+    const standalone = await boot();
+    const sBase = `http://127.0.0.1:${standalone.port}`;
+
+    // Before PUT, NetworkOnly returns 404.
+    expect((await fetch(`${sBase}/${id.pubKeyZ32}?policy=NetworkOnly`)).status).toBe(404);
+
+    // Seed standalone store.
+    expect((await fetch(`${sBase}/${id.pubKeyZ32}`, { method: "PUT", body: p1.payload })).status).toBe(204);
+
+    // Single GET ?policy=NetworkOnly returns 200 with stored packet.
+    const singleNet = await fetch(`${sBase}/${id.pubKeyZ32}?policy=NetworkOnly`);
+    expect(singleNet.status).toBe(200);
+    expect(Buffer.from(await singleNet.arrayBuffer()).equals(p1.payload)).toBe(true);
+
+    // GET /batch?keys=...&policy=NetworkOnly returns stored packet.
+    const batchGetNet = await fetch(`${sBase}/batch?keys=${id.pubKeyZ32},${missing.pubKeyZ32}&policy=NetworkOnly`);
+    expect(batchGetNet.status).toBe(200);
+    const batchGetBody = await batchGetNet.json() as { packets: Record<string, string | null> };
+    expect(batchGetBody.packets[id.pubKeyZ32]).toBe(p1.payload.toString("base64"));
+    expect(batchGetBody.packets[missing.pubKeyZ32]).toBeNull();
+
+    // POST /batch { policy: "NetworkOnly" } returns stored packet.
+    const batchPostNet = await fetch(`${sBase}/batch`, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain" },
+      body: JSON.stringify({ keys: [id.pubKeyZ32, missing.pubKeyZ32], policy: "NetworkOnly" }),
+    });
+    expect(batchPostNet.status).toBe(200);
+    const batchPostBody = await batchPostNet.json() as { packets: Record<string, string | null> };
+    expect(batchPostBody.packets[id.pubKeyZ32]).toBe(p1.payload.toString("base64"));
+    expect(batchPostBody.packets[missing.pubKeyZ32]).toBeNull();
+
+    // RelayPool.turnRead against loopback standalone relay finds the stored record, enabling CAS turnPut.
+    const pool = new RelayPool({ relays: [sBase], log: () => {} });
+    const turn = await pool.turnRead(id.pubKeyZ32);
+    expect(turn).toHaveLength(1);
+    expect(turn[0].answered).toBe(true);
+    expect(turn[0].payloads).toHaveLength(1);
+    expect(parseRelayPayload(id.pubKeyZ32, turn[0].payloads[0]).timestampMicros).toBe(p1.seq);
+    const casPut = await pool.turnPut(id.pubKeyZ32, p2.payload, { [sBase]: p1.seq.toString() });
+    expect(casPut).toEqual([{ source: sBase, outcome: "stored", detail: "HTTP 204" }]);
+
+    // Chained proxy in front of standalone relay: NetworkOnly and plain GET both see p2 (no negative 404 caching).
+    const chainedProxy = await boot({ upstreams: [sBase], limits: { upstreamRefreshMs: 0 } });
+    const cBase = `http://127.0.0.1:${chainedProxy.port}`;
+    const cNet = await fetch(`${cBase}/${id.pubKeyZ32}?policy=NetworkOnly`);
+    expect(cNet.status).toBe(200);
+    expect(Buffer.from(await cNet.arrayBuffer()).equals(p2.payload)).toBe(true);
+    const cPlain = await fetch(`${cBase}/${id.pubKeyZ32}`);
+    expect(cPlain.status).toBe(200);
+    expect(Buffer.from(await cPlain.arrayBuffer()).equals(p2.payload)).toBe(true);
+  });
 });
