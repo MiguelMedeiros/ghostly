@@ -25,6 +25,22 @@
     "submitJoin": "ربط المفتاح والانضمام",
     "verifyFile": "التحقق من الملف"
   },
+  "bar": {
+    "amountNetwork": "{{sats}} ساتوشي تجريبي · {{network}}",
+    "blocked": "تنبيه العنوان",
+    "collapse": "إخفاء تفاصيل الضمان",
+    "ctaArbitrate": "تحكيم",
+    "ctaCosign": "توقيع مشترك",
+    "ctaFund": "تمويل",
+    "ctaRefund": "رد",
+    "ctaRelease": "تحرير",
+    "expand": "عرض تفاصيل الضمان",
+    "keysProgress": "{{count}}/3 مفاتيح",
+    "minimize": "تصغير شريط الضمان",
+    "restorePill": "ضمان",
+    "settledCheck": "تمت التسوية ✓",
+    "settling": "قيد التسوية"
+  },
   "card": {
     "addressLabel": "خزنة Taproot من 2 من 3",
     "bondPlus": "+ {{sats}} ساتوشي ضمان إضافي",
@@ -80,6 +96,7 @@
     "rawTxPlaceholder": "020000000001..."
   },
   "join": {
+    "customPayoutToggle": "عنوان استلام مخصص (اختياري)",
     "modalBody": "الانضمام يربط مفتاح BIP-340 x-only جديدا بدور {{role}} ويوقع بصمة العقد القياسية فور اكتمال المفاتيح الثلاثة.",
     "modalTitle": "الانضمام إلى الضمان بدور {{role}}",
     "payoutHint": "اتركه فارغا لاشتقاق عنوان استلام Taproot مخصص لهذا العقد.",

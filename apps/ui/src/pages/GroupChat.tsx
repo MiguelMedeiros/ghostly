@@ -25,7 +25,7 @@ import { useJumpTo } from "../hooks/useJumpTo";
 import { RoutineStack } from "../components/chat/RoutineCard";
 import type { MemberFaceOf } from "../components/chat/SenderAvatar";
 import { AdminMark } from "../components/chat/AdminMark";
-import { panelCard, routineStacksReader } from "../lib/statusCards";
+import { isHiddenPlsEscrowProtocolMessage, panelCard, routineStacksReader } from "../lib/statusCards";
 import { rowPicker } from "../lib/chatRows";
 import { useComposerTranslation } from "../hooks/useComposerTranslation";
 import { keepSentOriginal } from "../lib/sentOriginals";
@@ -78,6 +78,7 @@ import { useChatSearch } from "../hooks/useChatSearch";
 import { usePageShown } from "../hooks/usePageShown";
 import { ChatSearchBar, SearchIcon } from "../components/chat/ChatSearch";
 import { PinnedBar } from "../components/chat/PinnedBar";
+import { EscrowBarSlot } from "../components/chat/EscrowBarSlot";
 import { OfflineBanner } from "../components/OfflineBanner";
 import { ReconnectingBanner } from "../components/ReconnectingBanner";
 import { MessageAnnouncer } from "../components/chat/MessageAnnouncer";
@@ -445,14 +446,18 @@ export function GroupChat() {
   // groups the last one's messages would still be here (the timeline would open on them, and never find where this
   // group was left). Until this group's own list comes, what the engine last sent for it.
   const [loaded, setLoaded] = useState<{ groupId: string; list: StoredMessage[] }>({ groupId: "", list: NO_MESSAGES });
-  const messages = loaded.groupId === groupId ? loaded.list : engine.messages.get(`group:${groupId}`) ?? NO_MESSAGES;
+  const rawMessages = loaded.groupId === groupId ? loaded.list : engine.messages.get(`group:${groupId}`) ?? NO_MESSAGES;
+  const [pickVisibleMessage] = useState(() =>
+    rowPicker<StoredMessage, StoredMessage>(m => isHiddenPlsEscrowProtocolMessage(m) ? undefined : m),
+  );
+  const messages = useMemo(() => pickVisibleMessage(rawMessages), [pickVisibleMessage, rawMessages]);
   /** This group's history is here: what comes in it from now on is news to a screen reader (MessageAnnouncer). */
   const historyIn = loaded.groupId === groupId || engine.messages.has(`group:${groupId}`);
   // A group with a history whose rows have not come yet (shown at start, the engine still starting): it says it is
   // loading, not an empty group.
   const reading = !historyIn && (group?.lastMessageAt ?? 0) > 0;
   const [readReplies] = useState(() => replyIndexer(true));
-  const quoteIndex = useMemo(() => readReplies(messages), [messages, readReplies]);
+  const quoteIndex = useMemo(() => readReplies(rawMessages), [rawMessages, readReplies]);
   /**
    * The message the composer answers (WISP 902 § Replies), read as the group has it now (as a 1:1 chat's, Chat.tsx): an
    * edit shows in the bar, and a message deleted (for everyone, by its author or an admin) lets the bar go.
@@ -481,7 +486,7 @@ export function GroupChat() {
   useEffect(() => { if (closed) { setReplyingTo(null); setEditing(null); } }, [closed, setEditing]);
   // A bot's buttons (WISP 406 · Message Buttons): which one was chosen, and whether I may still press, from my replies.
   const [pickButtonRow] = useState(() => rowPicker<StoredMessage, StoredMessage>(m => m.card?.kind === "buttons" || m.replyTo ? m : undefined));
-  const buttonRows = useMemo(() => pickButtonRow(messages), [pickButtonRow, messages]);
+  const buttonRows = useMemo(() => pickButtonRow(rawMessages), [pickButtonRow, rawMessages]);
   const buttonsOf = useMemo(() => buttonsViews(buttonRows, m => replyRef(m, true)), [buttonRows]);
   const presses = useMemo(() => compactPresses(buttonRows, m => replyRef(m, true)), [buttonRows]);
   const [showMembers, setShowMembers] = useState(false);
@@ -847,7 +852,7 @@ export function GroupChat() {
   // Decline, and has nothing a member has (a field, Search, a folder). Over the history kept for a member invited back.
   const invited = !!group.invitation && !group.invitation.viaLink;
   // A member invited back keeps what was said while they were in (the engine gives such a group no status).
-  const invitedFresh = invited && !group.status && messages.length === 0;
+  const invitedFresh = invited && !group.status && rawMessages.length === 0;
   const noTimeline = joiningByLink || invitedFresh;
   const knockingAgain = !!group.invitation?.viaLink && !!group.status;
   const waitingWith = group.invitation?.waiting ?? 0;
@@ -999,6 +1004,7 @@ export function GroupChat() {
       {!noTimeline && <ChatSearchBar search={search} nameOf={m => m.sender === "me" ? t("chat.reply.you") : m.nick ?? (group.name || t("group.chat.unnamed"))}
         noteLine={note => ownNotes.has(note.id) ? null : groupPayNoteLine(note, group, t)} />}
       {!noTimeline && <PinnedBar pin={group.pin} index={quoteIndex} onUnpin={canPin ? () => pinMessage(undefined, true) : undefined} returnFocus={optionsRef} />}
+      {!noTimeline && <EscrowBarSlot linkId={`group:${groupId}`} returnFocus={optionsRef} />}
 
       {connecting && !error &&<div role="status" data-testid="group-connecting" className="px-4 py-2 text-xs bg-surface-alt text-text-secondary border-b border-border">
         {community ? t("group.chat.connectingCommunity") : t("group.chat.connectingMembers")}

@@ -1660,4 +1660,145 @@ describe("EscrowOps WISP 208 Engine Manager", () => {
     sellerOps.stop();
     arbOps.stop();
   });
+
+  it("auto-derives domain-separated BIP-341 P2TR payout addresses for blank/omitted payoutAddress, tracks boundKeysCount/roleSlots, and handles idempotent join + pls-escrow-card edits", async () => {
+    const chain: MockChainState = {
+      tipHeight: 850_100,
+      utxosByAddress: new Map(),
+      outspends: new Map(),
+      broadcastedTxs: [],
+      failFirstEndpoint: false,
+      abortedCalls: 0,
+    };
+    const { groupLinkId, peers } = createFourPeerGroupHarness(chain);
+
+    const proposed = await peers.buyer.ops.escrowPropose({
+      linkId: groupLinkId,
+      title: "1-Click Auto Payout Escrow",
+      network: "signet",
+      amountSats: 42_000,
+      terms: "Deliver release candidate tarballs.",
+      payoutAddress: "   ",
+    });
+    const escrowId = proposed.escrow.id;
+    expect(proposed.escrow.roles.buyer.payoutAddress).toMatch(/^tb1p[ac-hj-np-z02-9]{58}$/);
+    expect(proposed.escrow.roles.buyer.payoutBindSig).toMatch(/^[0-9a-f]{128}$/);
+    expect(
+      verifyEscrowPayoutBind({
+        contractId: escrowId,
+        role: "buyer",
+        payoutAddress: proposed.escrow.roles.buyer.payoutAddress!,
+        xonly: proposed.escrow.roles.buyer.xonly!,
+        payoutBindSig: proposed.escrow.roles.buyer.payoutBindSig!,
+        termsHash: proposed.escrow.termsHash,
+      }),
+    ).toBe(true);
+
+    // Summary tracks 1/3 bound keys and open role slots immediately
+    const sum1 = peers.seller.ops.summaries().find((s) => s.id === escrowId)!;
+    expect(sum1.boundKeysCount).toBe(1);
+    expect(sum1.roleSlots?.buyer.bound).toBe(true);
+    expect(sum1.roleSlots?.seller).toMatchObject({ bound: false, open: true });
+    expect(sum1.roleSlots?.arbitrator).toMatchObject({ bound: false, open: true });
+
+    // Buyer cannot also claim Seller role
+    await expect(
+      peers.buyer.ops.escrowJoin({ linkId: groupLinkId, id: escrowId, role: "seller" }),
+    ).rejects.toThrow(PlsEscrowError);
+
+    // Seller joins in 1 click with empty string payoutAddress -> auto-derives distinct tb1p... address!
+    const sellerJoin1 = await peers.seller.ops.escrowJoin({
+      linkId: groupLinkId,
+      id: escrowId,
+      role: "seller",
+      payoutAddress: "",
+    });
+    expect(sellerJoin1.escrow.roles.seller.payoutAddress).toMatch(/^tb1p[ac-hj-np-z02-9]{58}$/);
+    expect(sellerJoin1.escrow.roles.seller.payoutAddress).not.toBe(
+      proposed.escrow.roles.buyer.payoutAddress,
+    );
+    expect(
+      verifyEscrowPayoutBind({
+        contractId: escrowId,
+        role: "seller",
+        payoutAddress: sellerJoin1.escrow.roles.seller.payoutAddress!,
+        xonly: sellerJoin1.escrow.roles.seller.xonly!,
+        payoutBindSig: sellerJoin1.escrow.roles.seller.payoutBindSig!,
+        termsHash: sellerJoin1.escrow.termsHash,
+      }),
+    ).toBe(true);
+
+    // Idempotent double-click on same role returns cleanly without throwing
+    const sellerJoin2 = await peers.seller.ops.escrowJoin({
+      linkId: groupLinkId,
+      id: escrowId,
+      role: "seller",
+    });
+    expect(sellerJoin2.escrow.myRole).toBe("seller");
+
+    const sum2 = peers.arbitrator.ops.summaries().find((s) => s.id === escrowId)!;
+    expect(sum2.boundKeysCount).toBe(2);
+    expect(sum2.roleSlots?.seller.bound).toBe(true);
+
+    // Arbitrator joins in 1 click without payoutAddress -> all 3 contractSigs complete -> `joined`!
+    await peers.arbitrator.ops.escrowJoin({
+      linkId: groupLinkId,
+      id: escrowId,
+      role: "arbitrator",
+    });
+    await vi.waitFor(async () => {
+      expect((await peers.buyer.ops.escrowStatus({ id: escrowId })).state).toBe("joined");
+      expect((await peers.seller.ops.escrowStatus({ id: escrowId })).state).toBe("joined");
+      expect((await peers.arbitrator.ops.escrowStatus({ id: escrowId })).state).toBe("joined");
+    });
+    const finalStatus = await peers.buyer.ops.escrowStatus({ id: escrowId });
+    expect(finalStatus.state).toBe("joined");
+    expect(finalStatus.recomputedAddress).toMatch(/^tb1p[ac-hj-np-z02-9]{58}$/);
+    // Payout addresses use domain "ghostly-pls-escrow-payout-v1", never colliding with the 2-of-3 vault address!
+    expect(finalStatus.roles.buyer.payoutAddress).not.toBe(finalStatus.recomputedAddress);
+    expect(finalStatus.roles.seller.payoutAddress).not.toBe(finalStatus.recomputedAddress);
+
+    const sum3 = peers.buyer.ops.summaries().find((s) => s.id === escrowId)!;
+    expect(sum3.boundKeysCount).toBe(3);
+    expect(sum3.roleSlots?.buyer.signed).toBe(true);
+    expect(sum3.roleSlots?.seller.signed).toBe(true);
+    expect(sum3.roleSlots?.arbitrator.signed).toBe(true);
+
+    // Also verify regtest auto-derives bcrt1p... Taproot payout address AND `pls-escrow-card` text edits trigger mismatch shield
+    const regProposed = await peers.buyer.ops.escrowPropose({
+      linkId: groupLinkId,
+      title: "Regtest Auto Payout",
+      network: "regtest",
+      amountSats: 15_000,
+      terms: "Regtest smoke check.",
+    });
+    expect(regProposed.escrow.roles.buyer.payoutAddress).toMatch(/^bcrt1p[ac-hj-np-z02-9]{58}$/);
+
+    // Simulate a spoofed `pls-escrow-card` fenced edit observed from a peer
+    const spoofedCardJson = JSON.stringify({
+      kind: "escrow",
+      id: escrowId,
+      title: "1-Click Auto Payout Escrow",
+      state: "joined",
+      network: "signet",
+      amountSats: 42_000,
+      termsHash: finalStatus.termsHash,
+      address: "tb1pqqqqp399et2xygdj5xreqhjjvcmzhxw4aywxecjdzew6hylgvsesf3hn0c",
+      roles: {
+        buyer: { label: "Buyer", signed: true },
+        seller: { label: "Seller", signed: true },
+        arbitrator: { label: "Arbitrator", signed: true },
+      },
+    });
+    await peers.buyer.ops.onPeerTextCardEdited(
+      groupLinkId,
+      `[escrow ${escrowId}]\n\`\`\`pls-escrow-card\n${spoofedCardJson}\n\`\`\``,
+    );
+    expect((await peers.buyer.ops.escrowStatus({ id: escrowId })).addressMismatch).toBe(true);
+
+    peers.buyer.ops.stop();
+    peers.seller.ops.stop();
+    peers.arbitrator.ops.stop();
+    peers.attacker.ops.stop();
+  });
 });

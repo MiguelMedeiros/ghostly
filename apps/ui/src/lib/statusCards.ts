@@ -332,3 +332,120 @@ export function appCardLine(card: StatusCard | Pick<AppCard, "kind" | "ref" | "t
   const { title, version } = installed?.find((app) => app.ref === card.ref) ?? card;
   return `🧩 ${t("apps.card.label", { title: version ? `${isolate(title)} ${isolate(version)}` : isolate(title) })}`;
 }
+
+const PLS_GENERATED_SUMMARY_RE = /^(?:🔒|🤝|✍️|🔑|📝|⛓️|✅|⚖️|⏱️|🚫|⚠️)\s/u;
+const PLS_CARD_HEADER_FIELD_RE = /^(?:state|role|address|funding|settlement|link|terms):/i;
+
+function parsePlsEscrowFences(text: string): { validEscrowFences: number; outsideLines: string[] } | null {
+  const lines = text.split("\n");
+  const outsideLines: string[] = [];
+  let activeFence:
+    | { target: true; tag: "pls-escrow" | "pls-escrow-card"; buf: string[] }
+    | { target: false; ch: "`" | "~"; len: number }
+    | null = null;
+  let validEscrowFences = 0;
+
+  for (const rawLine of lines) {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    let indent = 0;
+    while (indent < line.length && line.charCodeAt(indent) === 0x20 && indent < 4) indent++;
+    const ch = indent < 4 && indent < line.length ? line[indent] : "";
+    let len = 0;
+    if (ch === "`" || ch === "~") {
+      while (indent + len < line.length && line[indent + len] === ch) len++;
+    }
+    const isFence = len >= 3;
+    const rest = isFence ? line.slice(indent + len).trim() : "";
+
+    if (!activeFence) {
+      if (isFence && !(ch === "`" && rest.includes("`"))) {
+        if (ch === "`" && len === 3 && (rest === "pls-escrow" || rest === "pls-escrow-card")) {
+          activeFence = { target: true, tag: rest, buf: [] };
+        } else {
+          activeFence = { target: false, ch: ch as "`" | "~", len };
+        }
+        continue;
+      }
+      const trimmed = line.trim();
+      if (trimmed) outsideLines.push(trimmed);
+      continue;
+    }
+
+    if (
+      isFence &&
+      ((activeFence.target && ch === "`" && len >= 3) ||
+        (!activeFence.target && ch === activeFence.ch && len >= activeFence.len)) &&
+      rest.length === 0
+    ) {
+      if (activeFence.target) {
+        try {
+          const parsed = JSON.parse(activeFence.buf.join("\n").trim()) as Record<string, unknown>;
+          if (
+            parsed &&
+            typeof parsed === "object" &&
+            !Array.isArray(parsed) &&
+            (parsed.t === "escrow" || parsed.kind === "escrow")
+          ) {
+            validEscrowFences++;
+          }
+        } catch {
+          return null;
+        }
+      }
+      activeFence = null;
+      continue;
+    }
+
+    if (activeFence.target) {
+      activeFence.buf.push(line);
+    }
+  }
+
+  if (activeFence?.target) return null;
+  return { validEscrowFences, outsideLines };
+}
+
+/**
+ * Fast synchronous check identifying pure WISP 208 (`pls-escrow/1`) protocol transport messages
+ * so they are ingested by `EscrowOps` into the sticky top `ActiveEscrowBar` without cluttering
+ * the chat or group message scroll with raw JSON code blocks or duplicate inline cards.
+ * Human prose messages explaining or quoting a block in documentation remain visible (`false`).
+ */
+export function isHiddenPlsEscrowProtocolMessage(message: {
+  text: string;
+  card?: { kind?: string };
+  event?: unknown;
+  systemEvent?: unknown;
+  callEvent?: unknown;
+}): boolean {
+  if (message.event || message.systemEvent || message.callEvent) return false;
+  if (message.card?.kind === "escrow") return true;
+  if (typeof message.text !== "string" || !message.text.includes("```pls-escrow")) return false;
+  if (message.text.length > 96_000) return false;
+
+  const parsed = parsePlsEscrowFences(message.text);
+  if (!parsed || parsed.validEscrowFences === 0) return false;
+
+  const { outsideLines } = parsed;
+  if (outsideLines.length === 0) return true;
+
+  if (/^\[escrow\s+esc_[a-z0-9]{8,48}\]/i.test(outsideLines[0]!) && outsideLines.length <= 10) {
+    return outsideLines.slice(1).every((l) => PLS_CARD_HEADER_FIELD_RE.test(l));
+  }
+
+  if (outsideLines.length === 1 && outsideLines[0]!.length <= 240) {
+    return PLS_GENERATED_SUMMARY_RE.test(outsideLines[0]!);
+  }
+
+  return false;
+}
+
+/** Clean 1-line summary for sidebar previews when the newest row is a WISP 208 protocol frame. */
+export function plsEscrowPreviewLine(text: string): string | undefined {
+  if (!text.includes("```pls-escrow")) return undefined;
+  const parsed = parsePlsEscrowFences(text);
+  if (!parsed || parsed.validEscrowFences === 0) return undefined;
+  const head = parsed.outsideLines[0];
+  if (head && !/^\[escrow\s/i.test(head)) return head;
+  return "🔒 Taproot Escrow";
+}

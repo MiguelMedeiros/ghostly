@@ -25,6 +25,22 @@
     "submitJoin": "鍵を紐付けて参加",
     "verifyFile": "ファイルを検証"
   },
+  "bar": {
+    "amountNetwork": "{{sats}} テストsats · {{network}}",
+    "blocked": "アドレス警告",
+    "collapse": "エスクロー詳細を隠す",
+    "ctaArbitrate": "仲裁する",
+    "ctaCosign": "共同署名",
+    "ctaFund": "入金",
+    "ctaRefund": "返金",
+    "ctaRelease": "送金",
+    "expand": "エスクロー詳細を表示",
+    "keysProgress": "{{count}}/3 鍵",
+    "minimize": "エスクローバーを最小化",
+    "restorePill": "エスクロー",
+    "settledCheck": "決済完了 ✓",
+    "settling": "決済中"
+  },
   "card": {
     "addressLabel": "2-of-3 Taproot ロックボックス",
     "bondPlus": "+ {{sats}} sats 保証金",
@@ -80,6 +96,7 @@
     "rawTxPlaceholder": "020000000001..."
   },
   "join": {
+    "customPayoutToggle": "カスタム受取アドレス (任意)",
     "modalBody": "参加すると新しい BIP-340 x-only 公開鍵が {{role}} 枠に紐付けられ、3者の鍵が揃うと契約ダイジェストに署名します。",
     "modalTitle": "{{role}}としてエスクローに参加",
     "payoutHint": "空欄のままにすると、この契約専用のTaproot受取アドレスを自動生成します。",

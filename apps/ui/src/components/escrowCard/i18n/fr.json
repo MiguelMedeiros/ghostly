@@ -25,6 +25,22 @@
     "submitJoin": "Lier la Clé et Rejoindre",
     "verifyFile": "Vérifier le Fichier"
   },
+  "bar": {
+    "amountNetwork": "{{sats}} sats de test · {{network}}",
+    "blocked": "Alerte d'Adresse",
+    "collapse": "Masquer les détails du séquestre",
+    "ctaArbitrate": "Arbitrer",
+    "ctaCosign": "Cosigner",
+    "ctaFund": "Financer",
+    "ctaRefund": "Rembourser",
+    "ctaRelease": "Libérer",
+    "expand": "Afficher les détails du séquestre",
+    "keysProgress": "{{count}}/3 Clés",
+    "minimize": "Réduire la barre de séquestre",
+    "restorePill": "Séquestre",
+    "settledCheck": "Réglé ✓",
+    "settling": "Règlement"
+  },
   "card": {
     "addressLabel": "Coffre Taproot 2-sur-3",
     "bondPlus": "+ {{sats}} sats de caution",
@@ -80,6 +96,7 @@
     "rawTxPlaceholder": "020000000001..."
   },
   "join": {
+    "customPayoutToggle": "Adresse de paiement personnalisée (facultatif)",
     "modalBody": "Rejoindre lie une nouvelle clé x-only BIP-340 à votre rôle {{role}} et signe l'empreinte canonique dès que les 3 clés sont présentes.",
     "modalTitle": "Rejoindre le Séquestre comme {{role}}",
     "payoutHint": "Laissez vide pour dériver une adresse Taproot dédiée à ce contrat.",

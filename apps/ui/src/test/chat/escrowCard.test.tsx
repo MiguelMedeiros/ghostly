@@ -10,7 +10,13 @@ import {
   type EscrowCosignFrame,
   type EscrowDisputeFrame,
 } from "@ghostly/core";
-import type { EscrowActionResult, EscrowView } from "@ghostly/browser/engine/escrowOps";
+import type {
+  EscrowActionResult,
+  EscrowSummaryView,
+  EscrowView,
+} from "@ghostly/browser/engine/escrowOps";
+import { ActiveEscrowBar } from "../../components/ActiveEscrowBar";
+import { pickFeaturedEscrow } from "../../components/escrowCard/activeBarModel";
 import { EscrowCard } from "../../components/EscrowCard";
 import {
   ESCROW_CARD_LOCALES,
@@ -26,7 +32,12 @@ import {
 } from "../../components/escrowCard/verify";
 import { MessageBubble } from "../../components/MessageBubble";
 import { LANGUAGE_OPTIONS } from "../../lib/settings";
-import { cardLabel, cardLine, showsCard } from "../../lib/statusCards";
+import {
+  cardLabel,
+  cardLine,
+  isHiddenPlsEscrowProtocolMessage,
+  showsCard,
+} from "../../lib/statusCards";
 import { linkView } from "../fakeEngine";
 import { renderApp } from "../render";
 
@@ -157,8 +168,8 @@ function flattenDict(obj: unknown, prefix = ""): Map<string, unknown> {
   return out;
 }
 
-describe("EscrowCard status helpers and lazy MessageBubble integration", () => {
-  it("recognizes kind=escrow in showsCard, cardLine, and cardLabel, and renders lazily in 1:1 and group chats", async () => {
+describe("EscrowCard status helpers and zero-spam MessageBubble filtering", () => {
+  it("recognizes kind=escrow in showsCard, cardLine, and cardLabel, hides WISP 208 protocol frames from MessageBubble, and keeps human prose visible", async () => {
     const parsed = readStatusCard(makeCard({ address: undefined, state: "proposed" }));
     expect(parsed?.kind).toBe("escrow");
     expect(showsCard(parsed)).toBe(true);
@@ -168,53 +179,60 @@ describe("EscrowCard status helpers and lazy MessageBubble integration", () => {
     const fakeT = ((k: string) => k) as never;
     expect(cardLabel(fakeT, parsed as EscrowCardModel)).toContain("85,000 sats");
 
-    const oneToOne = renderApp(
-      <MessageBubble
-        linkId="link-1"
-        peerPubKey="peer_seller"
-        message={{
-          id: "m_esc_1",
-          sender: "me",
-          text: "Escrow fallback",
-          timestamp: 1_760_000_000_000,
-          delivery: "sent",
-          card: parsed,
-        }}
-      />,
+    // 1. Pure `card.kind === "escrow"` row renders nothing in scrolling timeline
+    const cardMsg = {
+      id: "m_esc_1",
+      sender: "me" as const,
+      text: "🔒 Proposed Taproot escrow",
+      timestamp: 1_760_000_000_000,
+      delivery: "sent" as const,
+      card: parsed,
+    };
+    expect(isHiddenPlsEscrowProtocolMessage(cardMsg)).toBe(true);
+    const cardBubble = renderApp(
+      <MessageBubble linkId="link-1" peerPubKey="peer_seller" message={cardMsg} />,
     );
-    expect(await screen.findByTestId("escrow-card")).toHaveAttribute(
-      "data-state",
-      "proposed",
-    );
-    expect(screen.getByTestId("escrow-card-network")).toHaveTextContent("Signet");
-    oneToOne.unmount();
+    expect(screen.queryByTestId("escrow-card")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("message-text")).not.toBeInTheDocument();
+    cardBubble.unmount();
 
-    renderApp(
-      <MessageBubble
-        linkId="group:grp_1"
-        author={{ key: "member_buyer", name: "Alice", first: true, last: true }}
-        message={{
-          id: "m_esc_grp",
-          sender: "peer",
-          text: "Escrow fallback",
-          timestamp: 1_760_000_000_000,
-          card: makeCard({
-            network: "mutinynet",
-            sellerBondSats: 5_000,
-            state: "funded_confirmed",
-            confirmations: 2,
-            minConfirmations: 2,
-          }),
-        }}
-      />,
+    // 2. Raw `pls-escrow` and `pls-escrow-card` transport frames also hide from timeline
+    const rawFrameMsg = {
+      id: "m_esc_frame",
+      sender: "peer" as const,
+      text: '🤝 Joined Taproot escrow as seller · esc_unit01abcdef\n```pls-escrow\n{"t":"escrow","v":1,"op":"escrow.join","id":"esc_unit01abcdef"}\n```',
+      timestamp: 1_760_000_001_000,
+    };
+    const cliCardMsg = {
+      id: "m_esc_cli_card",
+      sender: "peer" as const,
+      text: '[escrow esc_unit01abcdef] Landing page copy\nstate: proposed\nrole: buyer\n```pls-escrow-card\n{"kind":"escrow","id":"esc_unit01abcdef"}\n```',
+      timestamp: 1_760_000_002_000,
+    };
+    expect(isHiddenPlsEscrowProtocolMessage(rawFrameMsg)).toBe(true);
+    expect(isHiddenPlsEscrowProtocolMessage(cliCardMsg)).toBe(true);
+
+    const frameBubble = renderApp(
+      <MessageBubble linkId="group:grp_1" message={rawFrameMsg} />,
     );
-    expect(await screen.findByTestId("escrow-card")).toHaveAttribute(
-      "data-network",
-      "mutinynet",
+    expect(screen.queryByTestId("message-text")).not.toBeInTheDocument();
+    frameBubble.unmount();
+
+    // 3. Human prose explaining a `pls-escrow` snippet in documentation stays visible!
+    const humanDocMsg = {
+      id: "m_human_doc",
+      sender: "peer" as const,
+      text: 'Here is an example of how WISP 208 frames look on the wire:\n```pls-escrow\n{"t":"escrow","v":1,"op":"escrow.join","id":"esc_unit01abcdef"}\n```\nLet me know if that makes sense!',
+      timestamp: 1_760_000_003_000,
+    };
+    expect(isHiddenPlsEscrowProtocolMessage(humanDocMsg)).toBe(false);
+    const docBubble = renderApp(
+      <MessageBubble linkId="group:grp_1" message={humanDocMsg} />,
     );
-    expect(screen.getByTestId("escrow-card-network")).toHaveTextContent("Mutinynet");
-    expect(screen.getByTestId("escrow-card-bond")).toHaveTextContent("+ 5,000 sats bond");
-    expect(screen.getByTestId("escrow-card-confirmations")).toHaveTextContent("2/2 conf");
+    expect(await screen.findByTestId("message-text")).toHaveTextContent(
+      "Here is an example of how WISP 208 frames look on the wire:",
+    );
+    docBubble.unmount();
   });
 
   it("renders all 8 escrow states with expected status badges and settlement txid", () => {
@@ -357,7 +375,7 @@ describe("Hard cryptographic Taproot address verification shield", () => {
 });
 
 describe("Role-aware interactive actions, QR funding sheet, WISP 406 confirmation, and 1-of-2 co-signing", () => {
-  it("lets unbound group participant join as Seller and rejects Mainnet bc1 payout addresses", async () => {
+  it("lets unbound group participant join as Seller in 1 click (omitting payoutAddress) and validates optional custom payout address", async () => {
     const proposedCard = makeCard({
       state: "proposed",
       address: undefined,
@@ -379,11 +397,11 @@ describe("Role-aware interactive actions, QR funding sheet, WISP 406 confirmatio
     });
 
     const joinCalls: unknown[] = [];
-    const { user, engine } = renderApp(
+    const first = renderApp(
       <EscrowCard card={proposedCard} linkId="group:grp_test" />,
     );
-    engine.on("escrowStatus", () => initialView);
-    engine.on("escrowJoin", (params) => {
+    first.engine.on("escrowStatus", () => initialView);
+    first.engine.on("escrowJoin", (params) => {
       joinCalls.push(params);
       return {
         escrow: makeView(proposedCard, { myRole: "seller" }),
@@ -391,29 +409,50 @@ describe("Role-aware interactive actions, QR funding sheet, WISP 406 confirmatio
       };
     });
 
+    // 1. Default 1-click Join as Seller immediately invokes escrowJoin without opening a modal
     const joinBtn = await screen.findByTestId("escrow-action-join-seller");
-    await user.click(joinBtn);
-
-    const modal = screen.getByTestId("escrow-join-modal");
-    await user.type(
-      within(modal).getByTestId("escrow-join-payout"),
-      "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
-    );
-    await user.click(within(modal).getByTestId("escrow-join-submit"));
-    expect(within(modal).getByTestId("escrow-join-error")).toBeVisible();
-    expect(joinCalls).toHaveLength(0);
-
-    await user.clear(within(modal).getByTestId("escrow-join-payout"));
-    await user.type(within(modal).getByTestId("escrow-join-payout"), SELLER_PAYOUT);
-    await user.click(within(modal).getByTestId("escrow-join-submit"));
-
+    await first.user.click(joinBtn);
     await waitFor(() => expect(joinCalls).toHaveLength(1));
-    expect(joinCalls[0]).toMatchObject({
+    expect(joinCalls[0]).toEqual({
+      id: proposedCard.id,
+      linkId: "group:grp_test",
+      role: "seller",
+    });
+    first.unmount();
+
+    // 2. Optional collapsible custom payout disclosure rejects Mainnet `bc1...` and accepts `tb1p...`
+    const customJoinCalls: unknown[] = [];
+    const second = renderApp(
+      <EscrowCard card={proposedCard} linkId="group:grp_test" />,
+    );
+    second.engine.on("escrowStatus", () => initialView);
+    second.engine.on("escrowJoin", (params) => {
+      customJoinCalls.push(params);
+      return {
+        escrow: makeView(proposedCard, { myRole: "seller" }),
+        messageId: "m_join_2",
+      };
+    });
+
+    await second.user.click(await screen.findByTestId("escrow-custom-payout-toggle"));
+    const payoutInput = screen.getByTestId("escrow-join-payout");
+    await second.user.type(payoutInput, "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4");
+    await second.user.click(screen.getByTestId("escrow-action-join-seller"));
+    expect(screen.getByTestId("escrow-join-error")).toBeVisible();
+    expect(customJoinCalls).toHaveLength(0);
+
+    await second.user.clear(payoutInput);
+    await second.user.type(payoutInput, SELLER_PAYOUT);
+    await second.user.click(screen.getByTestId("escrow-action-join-seller"));
+
+    await waitFor(() => expect(customJoinCalls).toHaveLength(1));
+    expect(customJoinCalls[0]).toMatchObject({
       id: proposedCard.id,
       linkId: "group:grp_test",
       role: "seller",
       payoutAddress: SELLER_PAYOUT,
     });
+    second.unmount();
   });
 
   it("opens verified Signet QR funding sheet and enforces WISP 406 human confirmation before broadcasting", async () => {
@@ -1099,6 +1138,267 @@ describe("Security & UX hardening invariants (< 3 keys, expectedContract, disput
     expect(screen.getByTestId("escrow-settlement-txid")).toHaveAttribute(
       "translate",
       "no",
+    );
+  });
+});
+
+describe("ActiveEscrowBar sticky top contract bar, smart selection, 1-click Join, dropdown, and minimize pill", () => {
+  function makeSummary(
+    overrides: Partial<EscrowSummaryView> = {},
+  ): EscrowSummaryView {
+    return {
+      id: "esc_sticky01ab",
+      linkId: "group:grp_sticky",
+      title: "Mutinynet Design Milestone",
+      state: "proposed",
+      network: "mutinynet",
+      collateralType: "taproot-v0",
+      amountSats: 10_000,
+      sellerBondSats: 0,
+      totalCollateralSats: 10_000,
+      confirmations: 0,
+      minConfirmations: 1,
+      timelockBlocks: 0,
+      termsHash: TERMS_HASH,
+      addressMismatch: false,
+      boundKeysCount: 1,
+      roleSlots: {
+        buyer: { label: "Buyer", bound: true, signed: false, open: false },
+        seller: { label: "Open", bound: false, signed: false, open: true },
+        arbitrator: { label: "Open", bound: false, signed: false, open: true },
+      },
+      updatedAt: 1_760_000_100_000,
+      ...overrides,
+    };
+  }
+
+  it("prioritizes newest active escrow over older cancelled/settled escrows and shows Settled check when latest settled", () => {
+    const scope = "group:grp_sticky";
+    const cancelledOld = makeSummary({
+      id: "esc_old_cancel",
+      state: "cancelled",
+      updatedAt: 1_760_000_500_000,
+    });
+    const activeNew = makeSummary({
+      id: "esc_active_now",
+      state: "proposed",
+      updatedAt: 1_760_000_200_000,
+    });
+    const otherChat = makeSummary({
+      id: "esc_other_chat",
+      linkId: "group:grp_other",
+      state: "disputed",
+      updatedAt: 1_760_000_999_000,
+    });
+
+    const pickedActive = pickFeaturedEscrow(
+      [cancelledOld, activeNew, otherChat],
+      scope,
+    );
+    expect(pickedActive.featured?.id).toBe("esc_active_now");
+    expect(pickedActive.activeCount).toBe(1);
+
+    const settledLatest = makeSummary({
+      id: "esc_settled_latest",
+      state: "settled",
+      updatedAt: 1_760_000_600_000,
+    });
+    const pickedSettled = pickFeaturedEscrow([cancelledOld, settledLatest], scope);
+    expect(pickedSettled.featured?.id).toBe("esc_settled_latest");
+  });
+
+  it("tracks 1/3 -> 2/3 -> Ready to Fund -> Settled check, executes 1-click Join, toggles floating dropdown, minimizes to restore pill, and re-appears on new signature turn", async () => {
+    sessionStorage.clear();
+    const scope = "group:grp_sticky";
+    const escrowId = "esc_sticky01ab";
+
+    const proposedSummary = makeSummary();
+    let currentView: EscrowView = makeView(
+      makeCard({
+        id: escrowId,
+        title: proposedSummary.title,
+        state: "proposed",
+        network: "mutinynet",
+        amountSats: 10_000,
+        address: undefined,
+      }),
+      {
+        id: escrowId,
+        linkId: scope,
+        state: "proposed",
+        network: "mutinynet",
+        amountSats: 10_000,
+        myRole: undefined,
+        recomputedAddress: undefined,
+        roles: {
+          buyer: { peer: "peer_buyer", xonly: BUYER_XONLY },
+          seller: { peer: "open:seller" },
+          arbitrator: { peer: "open:arbitrator" },
+        },
+      },
+    );
+
+    const joinCalls: unknown[] = [];
+    const { user, engine } = renderApp(<ActiveEscrowBar linkId={scope} />);
+    engine.on("escrowStatus", () => currentView);
+    engine.on("escrowJoin", (params) => {
+      joinCalls.push(params);
+      currentView = {
+        ...currentView,
+        myRole: "seller",
+        roles: {
+          ...currentView.roles,
+          seller: {
+            peer: "peer_seller",
+            xonly: SELLER_XONLY,
+            payoutAddress: SELLER_PAYOUT,
+          },
+        },
+      };
+      return { escrow: currentView, messageId: "m_bar_join_1" };
+    });
+
+    engine.setState({ escrows: [proposedSummary] });
+
+    const bar = await screen.findByTestId("active-escrow-bar");
+    expect(bar).toHaveAttribute("data-state", "proposed");
+    expect(screen.getByTestId("active-escrow-step")).toHaveTextContent("1/3 Keys");
+    expect(screen.getByTestId("active-escrow-meta")).toHaveTextContent(
+      "10,000 test sats · Mutinynet",
+    );
+
+    // 1-click Join as Seller right from the docked bar -> advances to 2/3 Keys!
+    await user.click(screen.getByTestId("active-escrow-join-seller"));
+    await waitFor(() => expect(joinCalls).toHaveLength(1));
+    expect(joinCalls[0]).toEqual({
+      id: escrowId,
+      linkId: scope,
+      role: "seller",
+    });
+    expect(screen.getByTestId("active-escrow-step")).toHaveTextContent("2/3 Keys");
+
+    // Expand `▾` -> floating dropdown card opens; click `▴` -> folds back into compact bar
+    await user.click(screen.getByTestId("active-escrow-toggle"));
+    expect(screen.getByTestId("active-escrow-dropdown")).toBeVisible();
+    expect(screen.getByTestId("escrow-card")).toBeVisible();
+    await user.click(screen.getByTestId("active-escrow-toggle"));
+    expect(screen.queryByTestId("active-escrow-dropdown")).not.toBeInTheDocument();
+
+    // Minimize `✕` -> collapses to compact `🔒 Escrow` restore pill
+    await user.click(screen.getByTestId("active-escrow-minimize"));
+    expect(screen.queryByTestId("active-escrow-bar")).not.toBeInTheDocument();
+    const restorePill = screen.getByTestId("active-escrow-restore-pill");
+    expect(restorePill).toHaveTextContent("Escrow");
+
+    // Passive update (Arbitrator joins -> `joined` Ready to Fund, Seller has no action yet) stays minimized!
+    const derivedMutiny = derivePlsEscrowTaproot({
+      buyerXonly: BUYER_XONLY,
+      sellerXonly: SELLER_XONLY,
+      arbitratorXonly: ARBITRATOR_XONLY,
+      quorum: 1,
+      termsHash: TERMS_HASH,
+      amountSats: 10_000,
+      sellerBondSats: 0,
+      timelockBlocks: 0,
+      collateralType: "taproot-v0",
+      network: "mutinynet",
+    });
+    currentView = {
+      ...currentView,
+      state: "joined",
+      recomputedAddress: derivedMutiny.address,
+      roles: {
+        buyer: {
+          peer: "peer_buyer",
+          xonly: BUYER_XONLY,
+          payoutAddress: BUYER_PAYOUT,
+          contractSig: "aa".repeat(64),
+        },
+        seller: {
+          peer: "peer_seller",
+          xonly: SELLER_XONLY,
+          payoutAddress: SELLER_PAYOUT,
+          contractSig: "bb".repeat(64),
+        },
+        arbitrator: {
+          peer: "peer_arb",
+          xonly: ARBITRATOR_XONLY,
+          payoutAddress: BUYER_PAYOUT,
+          contractSig: "cc".repeat(64),
+        },
+      },
+      updatedAt: 1_760_000_200_000,
+    };
+    engine.setState({
+      escrows: [
+        makeSummary({
+          state: "joined",
+          myRole: "seller",
+          boundKeysCount: 3,
+          recomputedAddress: derivedMutiny.address,
+          updatedAt: 1_760_000_200_000,
+        }),
+      ],
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("active-escrow-restore-pill")).toHaveTextContent(
+        "Ready to Fund",
+      ),
+    );
+    expect(screen.queryByTestId("active-escrow-bar")).not.toBeInTheDocument();
+
+    // Advance to `funded_confirmed` where Seller now has `Refund` action -> bar automatically re-appears!
+    currentView = {
+      ...currentView,
+      state: "funded_confirmed",
+      confirmations: 1,
+      updatedAt: 1_760_000_300_000,
+    };
+    engine.setState({
+      escrows: [
+        makeSummary({
+          state: "funded_confirmed",
+          myRole: "seller",
+          boundKeysCount: 3,
+          confirmations: 1,
+          recomputedAddress: derivedMutiny.address,
+          updatedAt: 1_760_000_300_000,
+        }),
+      ],
+    });
+    expect(await screen.findByTestId("active-escrow-bar")).toHaveAttribute(
+      "data-state",
+      "funded_confirmed",
+    );
+    expect(screen.getByTestId("active-escrow-cta-refund")).toBeVisible();
+
+    // Minimize once more, then tap `🔒 Escrow` restore pill -> re-opens bar in 1 tap; then `settled` shows `Settled ✓`!
+    await user.click(screen.getByTestId("active-escrow-minimize"));
+    await user.click(screen.getByTestId("active-escrow-restore-pill"));
+    expect(screen.getByTestId("active-escrow-bar")).toBeVisible();
+
+    currentView = {
+      ...currentView,
+      state: "settled",
+      settlementTxid: "ff".repeat(32),
+      updatedAt: 1_760_000_400_000,
+    };
+    engine.setState({
+      escrows: [
+        makeSummary({
+          state: "settled",
+          myRole: "seller",
+          boundKeysCount: 3,
+          recomputedAddress: derivedMutiny.address,
+          settlementTxid: "ff".repeat(32),
+          updatedAt: 1_760_000_400_000,
+        }),
+      ],
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("active-escrow-step")).toHaveTextContent(
+        "Settled ✓",
+      ),
     );
   });
 });

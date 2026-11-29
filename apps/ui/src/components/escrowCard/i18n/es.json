@@ -25,6 +25,22 @@
     "submitJoin": "Vincular Clave y Unirse",
     "verifyFile": "Verificar Archivo"
   },
+  "bar": {
+    "amountNetwork": "{{sats}} sats de prueba · {{network}}",
+    "blocked": "Alerta de Dirección",
+    "collapse": "Ocultar detalles de custodia",
+    "ctaArbitrate": "Arbitrar",
+    "ctaCosign": "Cofirmar",
+    "ctaFund": "Financiar",
+    "ctaRefund": "Reembolsar",
+    "ctaRelease": "Liberar",
+    "expand": "Mostrar detalles de custodia",
+    "keysProgress": "{{count}}/3 Claves",
+    "minimize": "Minimizar barra de custodia",
+    "restorePill": "Custodia",
+    "settledCheck": "Liquidada ✓",
+    "settling": "Liquidando"
+  },
   "card": {
     "addressLabel": "Bóveda Taproot 2-de-3",
     "bondPlus": "+ {{sats}} sats de fianza",
@@ -80,6 +96,7 @@
     "rawTxPlaceholder": "020000000001..."
   },
   "join": {
+    "customPayoutToggle": "Dirección de cobro personalizada (opcional)",
     "modalBody": "Unirse vincula una nueva clave x-only BIP-340 a su rol de {{role}} y firma el resumen canónico cuando las 3 claves están presentes.",
     "modalTitle": "Unirse a la Custodia como {{role}}",
     "payoutHint": "Déjelo vacío para derivar una dirección Taproot dedicada para este contrato.",

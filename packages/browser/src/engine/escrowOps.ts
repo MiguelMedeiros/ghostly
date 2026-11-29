@@ -1,5 +1,5 @@
-import { schnorr } from "@noble/curves/secp256k1.js";
-import { bytesToHex as toHex, bytesToNumberBE, hexToBytes as fromHex } from "@noble/curves/utils.js";
+import { schnorr, secp256k1 } from "@noble/curves/secp256k1.js";
+import { bytesToHex as toHex, bytesToNumberBE, hexToBytes as fromHex, numberToBytesBE } from "@noble/curves/utils.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bech32m } from "@scure/base";
 import {
@@ -168,6 +168,16 @@ export interface EscrowSummaryView {
   disputeReason?: string;
   evidenceNames?: string[];
   cancelReason?: string;
+  boundKeysCount?: number;
+  roleSlots?: Record<
+    EscrowRole,
+    {
+      label: string;
+      bound: boolean;
+      signed: boolean;
+      open: boolean;
+    }
+  >;
   updatedAt: number;
 }
 
@@ -359,9 +369,20 @@ function deriveScalar32(domain: string, seedHex: string, ...parts: string[]): Ui
 }
 
 function p2trAddressFromSecret(secretKey: Uint8Array, network: EscrowNetwork): string {
-  const xonly = schnorr.getPublicKey(secretKey);
+  const internalXonly = schnorr.getPublicKey(secretKey);
+  const tweak = schnorr.utils.taggedHash("TapTweak", internalXonly);
+  const tweakScalar = bytesToNumberBE(tweak);
+  if (tweakScalar === 0n || tweakScalar >= secp256k1.Point.Fn.ORDER) {
+    throw new Error("TapTweak scalar out of curve order");
+  }
+  const internalPoint = schnorr.utils.lift_x(bytesToNumberBE(internalXonly));
+  const outputPoint = internalPoint.add(secp256k1.Point.BASE.multiply(tweakScalar));
+  if (outputPoint.equals(secp256k1.Point.ZERO)) {
+    throw new Error("Tweaked Taproot output point at infinity");
+  }
+  const tweakedXonly = numberToBytesBE(outputPoint.x, 32);
   const hrp = network === "regtest" ? "bcrt" : "tb";
-  return bech32m.encode(hrp, [1, ...bech32m.toWords(xonly)]);
+  return bech32m.encode(hrp, [1, ...bech32m.toWords(tweakedXonly)]);
 }
 
 function approvalCommitment(params: {
@@ -881,13 +902,21 @@ export class EscrowOps {
     return deriveScalar32("ghostly-pls-escrow/1 contract-key", seedHex, contractId, role);
   }
 
+  async payoutSecretKey(
+    network: EscrowNetwork,
+    contractId: string,
+    role: EscrowRole,
+  ): Promise<Uint8Array> {
+    const seedHex = await this.getMasterSeedHex();
+    return deriveScalar32("ghostly-pls-escrow-payout-v1", seedHex, network, contractId, role);
+  }
+
   private async defaultPayoutAddress(
     network: EscrowNetwork,
     contractId: string,
     role: EscrowRole,
   ): Promise<string> {
-    const seedHex = await this.getMasterSeedHex();
-    const sk = deriveScalar32("ghostly-pls-escrow/1 payout-key", seedHex, network, contractId, role);
+    const sk = await this.payoutSecretKey(network, contractId, role);
     return p2trAddressFromSecret(sk, network);
   }
 
@@ -1112,6 +1141,30 @@ export class EscrowOps {
   private summaryOf(record: EscrowStoredRecord): EscrowSummaryView {
     const m = record.machine;
     const primary = m.verifiedUtxos[0];
+    const roleSlots: NonNullable<EscrowSummaryView["roleSlots"]> = {
+      buyer: {
+        label: this.labelForPeer(record.linkId, m.roles.buyer.peer, m.roles.buyer.label),
+        bound: Boolean(m.roles.buyer.xonly),
+        signed: Boolean(m.roles.buyer.contractSig),
+        open: isUnpinnedEscrowPeer(m.roles.buyer.peer, "buyer") && !m.roles.buyer.xonly,
+      },
+      seller: {
+        label: this.labelForPeer(record.linkId, m.roles.seller.peer, m.roles.seller.label),
+        bound: Boolean(m.roles.seller.xonly),
+        signed: Boolean(m.roles.seller.contractSig),
+        open: isUnpinnedEscrowPeer(m.roles.seller.peer, "seller") && !m.roles.seller.xonly,
+      },
+      arbitrator: {
+        label: this.labelForPeer(record.linkId, m.roles.arbitrator.peer, m.roles.arbitrator.label),
+        bound: Boolean(m.roles.arbitrator.xonly),
+        signed: Boolean(m.roles.arbitrator.contractSig),
+        open: isUnpinnedEscrowPeer(m.roles.arbitrator.peer, "arbitrator") && !m.roles.arbitrator.xonly,
+      },
+    };
+    const boundKeysCount =
+      (roleSlots.buyer.bound ? 1 : 0) +
+      (roleSlots.seller.bound ? 1 : 0) +
+      (roleSlots.arbitrator.bound ? 1 : 0);
     return {
       id: m.id,
       linkId: record.linkId,
@@ -1144,6 +1197,8 @@ export class EscrowOps {
         evidenceNames: m.dispute.evidence.map((e) => e.name),
       }),
       ...(m.cancelReason && { cancelReason: m.cancelReason }),
+      boundKeysCount,
+      roleSlots,
       updatedAt: m.updatedAt,
     };
   }
@@ -1216,6 +1271,14 @@ export class EscrowOps {
         this.node.emitState();
       }
     });
+  }
+
+  /** Inspects peer-edited message text for inline `pls-escrow-card` blocks so tampered in-place edits latch `addressMismatch`. */
+  async onPeerTextCardEdited(linkId: string, text: string): Promise<void> {
+    if (this.stopped || typeof text !== "string" || !text.includes("```pls-escrow-card")) return;
+    for (const inlineCard of extractInlineEscrowCards(text)) {
+      await this.onPeerCardObserved(linkId, inlineCard);
+    }
   }
 
   /** Called whenever a chat or group message is stored (`storeNewMessage`). Never throws into message ingestion. */
@@ -1538,17 +1601,22 @@ export class EscrowOps {
 
     const mePeer = this.myPeerKeyIn(record.linkId);
     if (!mePeer) return;
+    const effectivePayout =
+      mySlot.payoutAddress?.trim() ||
+      (myRole === "buyer" || myRole === "seller"
+        ? await this.defaultPayoutAddress(m.network, m.id, myRole)
+        : undefined);
     const roleBind = signEscrowRoleBind(mySk, {
       contractId: m.id,
       role: myRole,
       ghostlyPeerKey: mePeer,
       termsHash: m.termsHash,
     });
-    const payoutBind = mySlot.payoutAddress
+    const payoutBind = effectivePayout
       ? signEscrowPayoutBind(mySk, {
           contractId: m.id,
           role: myRole,
-          payoutAddress: mySlot.payoutAddress,
+          payoutAddress: effectivePayout,
           termsHash: m.termsHash,
         })
       : undefined;
@@ -1563,7 +1631,7 @@ export class EscrowOps {
       peer: mePeer,
       label: this.labelForPeer(record.linkId, mePeer),
       xonly: roleBind.xonly,
-      ...(mySlot.payoutAddress && { payoutAddress: mySlot.payoutAddress }),
+      ...(effectivePayout && { payoutAddress: effectivePayout }),
       ...(payoutBind && { payoutBindSig: payoutBind.payoutBindSig }),
       roleBindSig: roleBind.roleBindSig,
       recomputedAddress: built.derived.address,
@@ -2231,8 +2299,9 @@ export class EscrowOps {
     const minConfirmations = params.minConfirmations ?? 1;
 
     const mySk = await this.contractSecretKey(id, "buyer");
+    const explicitPayout = params.payoutAddress?.trim();
     const payoutAddress =
-      params.payoutAddress ?? (await this.defaultPayoutAddress(network, id, "buyer"));
+      explicitPayout || (await this.defaultPayoutAddress(network, id, "buyer"));
     const payoutCheck = validateEscrowPayoutAddress(payoutAddress, network);
     if (!payoutCheck.ok) throw new PlsEscrowError(payoutCheck.code, payoutCheck.reason);
 
@@ -2361,6 +2430,13 @@ export class EscrowOps {
     if (m.state !== "proposed") {
       throw new PlsEscrowError("invalid_transition", `Escrow ${m.id} is already in state ${m.state}`);
     }
+    const existingMyRole = this.myRoleIn(rec);
+    if (existingMyRole && existingMyRole !== params.role) {
+      throw new PlsEscrowError(
+        "duplicate_pubkey",
+        `You are already bound as ${existingMyRole} on escrow ${m.id}; another participant must join as ${params.role}`,
+      );
+    }
     const currentSlotPeer = m.roles[params.role].peer;
     if (!isUnpinnedEscrowPeer(currentSlotPeer, params.role) && currentSlotPeer !== mePeer) {
       throw new PlsEscrowError("invalid_signature", `Role ${params.role} is pinned to another participant`);
@@ -2368,12 +2444,34 @@ export class EscrowOps {
 
     const mySk = await this.contractSecretKey(m.id, params.role);
     const myXonly = escrowXonlyPubkeyFromSecret(mySk);
+    const explicitPayout = params.payoutAddress?.trim();
     const payoutAddress =
-      params.payoutAddress ??
-      m.roles[params.role].payoutAddress ??
+      explicitPayout ||
+      m.roles[params.role].payoutAddress?.trim() ||
       (await this.defaultPayoutAddress(m.network, m.id, params.role));
     const payoutCheck = validateEscrowPayoutAddress(payoutAddress, m.network);
     if (!payoutCheck.ok) throw new PlsEscrowError(payoutCheck.code, payoutCheck.reason);
+
+    // Check if joining completes all 3 x-only keys so we can compute and sign `UnsignedContract` immediately.
+    const nextXonly: Record<EscrowRole, string | undefined> = {
+      buyer: m.roles.buyer.xonly,
+      seller: m.roles.seller.xonly,
+      arbitrator: m.roles.arbitrator.xonly,
+      [params.role]: myXonly,
+    };
+    const allThreeKeysReady = Boolean(nextXonly.buyer && nextXonly.seller && nextXonly.arbitrator);
+
+    if (
+      m.roles[params.role].peer === mePeer &&
+      m.roles[params.role].xonly === myXonly &&
+      (!explicitPayout ||
+        explicitPayout.toLowerCase() === m.roles[params.role].payoutAddress?.toLowerCase()) &&
+      (Boolean(m.roles[params.role].contractSig) || !allThreeKeysReady)
+    ) {
+      return {
+        escrow: this.viewOf(rec),
+      };
+    }
 
     const roleBind = signEscrowRoleBind(mySk, {
       contractId: m.id,
@@ -2388,13 +2486,6 @@ export class EscrowOps {
       termsHash: m.termsHash,
     });
 
-    // Check if joining completes all 3 x-only keys so we can compute and sign `UnsignedContract` immediately.
-    const nextXonly: Record<EscrowRole, string | undefined> = {
-      buyer: m.roles.buyer.xonly,
-      seller: m.roles.seller.xonly,
-      arbitrator: m.roles.arbitrator.xonly,
-      [params.role]: myXonly,
-    };
     let recomputedAddress: string | undefined;
     let contractSig: string | undefined;
     if (nextXonly.buyer && nextXonly.seller && nextXonly.arbitrator) {

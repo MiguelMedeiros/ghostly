@@ -25,6 +25,22 @@
     "submitJoin": "绑定密钥并加入",
     "verifyFile": "校验文件"
   },
+  "bar": {
+    "amountNetwork": "{{sats}} 测试聪 · {{network}}",
+    "blocked": "地址告警",
+    "collapse": "收起托管详情",
+    "ctaArbitrate": "仲裁",
+    "ctaCosign": "联签",
+    "ctaFund": "注资",
+    "ctaRefund": "退款",
+    "ctaRelease": "释放",
+    "expand": "展开托管详情",
+    "keysProgress": "{{count}}/3 密钥",
+    "minimize": "最小化托管栏",
+    "restorePill": "托管",
+    "settledCheck": "已结算 ✓",
+    "settling": "结算中"
+  },
   "card": {
     "addressLabel": "2-of-3 Taproot 托管仓",
     "bondPlus": "+ {{sats}} 聪保证金",
@@ -80,6 +96,7 @@
     "rawTxPlaceholder": "020000000001..."
   },
   "join": {
+    "customPayoutToggle": "自定义收款地址 (可选)",
     "modalBody": "加入将为您的 {{role}} 席位绑定全新 BIP-340 x-only 公钥，并在三方密钥齐备时签名标准合约摘要。",
     "modalTitle": "作为 {{role}} 加入托管",
     "payoutHint": "留空将自动为本合约派生专属 Taproot 收款地址。",

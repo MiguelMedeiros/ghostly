@@ -25,6 +25,22 @@
     "submitJoin": "Vincular Chave e Entrar",
     "verifyFile": "Verificar Arquivo"
   },
+  "bar": {
+    "amountNetwork": "{{sats}} sats de teste · {{network}}",
+    "blocked": "Alerta de Endereço",
+    "collapse": "Ocultar detalhes da custódia",
+    "ctaArbitrate": "Arbitrar",
+    "ctaCosign": "Coassinar",
+    "ctaFund": "Financiar",
+    "ctaRefund": "Reembolsar",
+    "ctaRelease": "Liberar",
+    "expand": "Mostrar detalhes da custódia",
+    "keysProgress": "{{count}}/3 Chaves",
+    "minimize": "Minimizar barra de custódia",
+    "restorePill": "Custódia",
+    "settledCheck": "Liquidada ✓",
+    "settling": "Liquidando"
+  },
   "card": {
     "addressLabel": "Cofre Taproot 2-de-3",
     "bondPlus": "+ {{sats}} sats de caução",
@@ -80,6 +96,7 @@
     "rawTxPlaceholder": "020000000001..."
   },
   "join": {
+    "customPayoutToggle": "Endereço de recebimento personalizado (opcional)",
     "modalBody": "Entrar vincula uma nova chave x-only BIP-340 à sua vaga de {{role}} e assina o resumo canônico assim que as 3 chaves estiverem presentes.",
     "modalTitle": "Entrar na Custódia como {{role}}",
     "payoutHint": "Deixe em branco para derivar um endereço Taproot dedicado a este contrato.",

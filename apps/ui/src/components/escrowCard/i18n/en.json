@@ -25,6 +25,22 @@
     "submitJoin": "Bind Key & Join",
     "verifyFile": "Verify File"
   },
+  "bar": {
+    "amountNetwork": "{{sats}} test sats · {{network}}",
+    "blocked": "Address Alert",
+    "collapse": "Hide escrow details",
+    "ctaArbitrate": "Arbitrate",
+    "ctaCosign": "Co-sign",
+    "ctaFund": "Fund",
+    "ctaRefund": "Refund",
+    "ctaRelease": "Release",
+    "expand": "Show escrow details",
+    "keysProgress": "{{count}}/3 Keys",
+    "minimize": "Minimize escrow bar",
+    "restorePill": "Escrow",
+    "settledCheck": "Settled ✓",
+    "settling": "Settling"
+  },
   "card": {
     "addressLabel": "2-of-3 Taproot Lockbox",
     "bondPlus": "+ {{sats}} sats bond",
@@ -80,6 +96,7 @@
     "rawTxPlaceholder": "020000000001..."
   },
   "join": {
+    "customPayoutToggle": "Custom payout address (optional)",
     "modalBody": "Joining binds a fresh BIP-340 x-only key to your {{role}} slot and signs the canonical contract digest once all 3 keys are present.",
     "modalTitle": "Join Escrow as {{role}}",
     "payoutHint": "Leave empty to derive a dedicated Taproot payout address for this contract.",
