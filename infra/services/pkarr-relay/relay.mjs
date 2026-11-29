@@ -36,6 +36,8 @@ const TIMER_MAX_MS = 2 ** 31 - 1
  * half of `wsQueuedBytes`, so live updates written meanwhile stay under the slow-consumer limit).
  */
 const SNAPSHOT_HIGH_WATER_BYTES = 64 * 1024
+/** Minimum interval (ms) before one address may make room at the global push connection cap again. */
+const ROOM_MS = 10_000
 
 export const DEFAULT_LIMITS = Object.freeze({
   /** Maximum keys allowed in a single Batch GET or Batch PUT request. */
@@ -78,6 +80,8 @@ export const DEFAULT_LIMITS = Object.freeze({
   requestMs: 15_000,
   /** Interval for WebSocket ping and SSE keepalive comments (ms). */
   pingMs: 30_000,
+  /** Grace period (ms) before closing a WebSocket connection that holds zero subscribed keys (0 disables). */
+  unsubscribedIdleMs: 15_000,
   /** Maximum incoming WebSocket frame payload size (bytes). */
   wsMaxPayloadBytes: 32 * 1024,
   /** Maximum buffered outbound bytes per push subscriber before dropping as slow consumer (cached snapshots wait for the client instead). */
@@ -102,7 +106,7 @@ export const DEFAULT_LIMITS = Object.freeze({
   upstreamRefreshMaxKeysPerCycle: 1024,
 })
 
-const ZERO_ALLOWED_LIMITS = new Set(['upstreamRefreshMs', 'negativeCacheTtlMs', 'snapshotCooldownMs'])
+const ZERO_ALLOWED_LIMITS = new Set(['upstreamRefreshMs', 'negativeCacheTtlMs', 'snapshotCooldownMs', 'unsubscribedIdleMs'])
 
 const Z32_ALPHABET = 'ybndrfg8ejkmcpqxot1uwisza345h769'
 const Z32_LOOKUP = new Int8Array(128).fill(-1)
@@ -110,8 +114,23 @@ for (let i = 0; i < Z32_ALPHABET.length; i++) Z32_LOOKUP[Z32_ALPHABET.charCodeAt
 
 /** SubjectPublicKeyInfo prefix for an Ed25519 public key (RFC 8410). */
 const ED25519_SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex')
-/** Ed25519 field prime p = 2^255 - 19 for canonical y-coordinate validation. */
+/** Ed25519 curve constants (RFC 8032 section 5.1.3) for canonical on-curve point validation. */
 const ED25519_P = (1n << 255n) - 19n
+const ED25519_D = 37095705934669439343138083508754565189542113879843219016388785533085940283555n
+const ED25519_SQRT_M1 = 19681161376707505956807079304988542015446066515923890162744021073123829784752n
+const ED25519_EXP = (ED25519_P - 5n) >> 3n
+const modP = a => { const r = a % ED25519_P; return r < 0n ? r + ED25519_P : r }
+function modPowP (base, exp) {
+  let result = 1n
+  let b = modP(base)
+  let e = exp
+  while (e > 0n) {
+    if (e & 1n) result = (result * b) % ED25519_P
+    b = (b * b) % ED25519_P
+    e >>= 1n
+  }
+  return result
+}
 /** Canonical encodings of the 8 small-order Ed25519 points (rejected as public keys). */
 const ED25519_SMALL_ORDER = new Set([
   '0000000000000000000000000000000000000000000000000000000000000000',
@@ -165,21 +184,47 @@ export function decodeZ32PublicKey (z32) {
   return out
 }
 
-/** True iff `z32` is a valid canonical 52-char z-base32 Ed25519 public key. */
+const VALID_Z32_CACHE_MAX = 4096
+const validZ32Cache = new Set()
+
+/** True iff `z32` is a canonical 52-char z-base32 encoding of a valid non-small-order Ed25519 curve point. */
 export function isValidZ32 (z32) {
-  return decodeZ32PublicKey(z32) !== null
+  if (typeof z32 !== 'string' || z32.length !== 52) return false
+  if (validZ32Cache.has(z32)) return true
+  const bytes = decodeZ32PublicKey(z32)
+  if (!bytes || !isCanonicalNonSmallOrderEd25519Key(bytes)) return false
+  if (validZ32Cache.size >= VALID_Z32_CACHE_MAX) {
+    validZ32Cache.delete(validZ32Cache.values().next().value)
+  }
+  validZ32Cache.add(z32)
+  return true
 }
 
 function isCanonicalNonSmallOrderEd25519Key (pubBytes) {
   if (pubBytes.length !== 32) return false
   if (ED25519_SMALL_ORDER.has(pubBytes.toString('hex'))) return false
-  // Little-endian 255-bit y coordinate (clear sign bit in top byte).
+  // Little-endian 255-bit y coordinate (clear sign bit in top byte) and RFC 8032 section 5.1.3 decompression check.
+  const sign = (pubBytes[31] >> 7) & 1
   let y = 0n
   for (let i = 31; i >= 0; i--) {
     const byte = i === 31 ? pubBytes[i] & 0x7f : pubBytes[i]
     y = (y << 8n) | BigInt(byte)
   }
-  return y < ED25519_P
+  if (y >= ED25519_P) return false
+  const y2 = (y * y) % ED25519_P
+  const u = modP(y2 - 1n)
+  const v = modP(ED25519_D * y2 + 1n)
+  const v2 = (v * v) % ED25519_P
+  const v3 = (v2 * v) % ED25519_P
+  const v7 = (((v3 * v3) % ED25519_P) * v) % ED25519_P
+  let x = (((u * v3) % ED25519_P) * modPowP((u * v7) % ED25519_P, ED25519_EXP)) % ED25519_P
+  const vx2 = (v * ((x * x) % ED25519_P)) % ED25519_P
+  if (vx2 !== u) {
+    if (vx2 !== modP(-u)) return false
+    x = (x * ED25519_SQRT_M1) % ED25519_P
+  }
+  if (x === 0n && sign === 1) return false
+  return true
 }
 
 // Bounded cache of parsed Ed25519 KeyObjects (keyed by z32) to keep verification fast under load.
@@ -745,10 +790,12 @@ export function startRelay ({
   const keySubscribers = new Map()
   // All active subscribers (WS and SSE).
   const subscribers = new Set()
-  // ip -> active push connection count
-  const connectionsByIp = new Map()
+  // ip -> Set<subscriber> in connection arrival order (oldest first)
+  const subscribersByIp = new Map()
   // ip -> total subscribed keys across all active push connections of that IP
   const keysByIp = new Map()
+  // ip -> monotonic timestamp when that address last made room at maxConnections
+  const madeRoom = new Map()
 
   let stopping = false
   let hintedProxy = false
@@ -996,7 +1043,9 @@ export function startRelay ({
             return { kind: 'ok', verified }
           }
           response.body?.cancel().catch(() => {})
-          breakerFail(b, monotonicNow(), `http_${response.status}`)
+          if (!(response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429)) {
+            breakerFail(b, monotonicNow(), `http_${response.status}`)
+          }
           return { kind: 'error' }
         } catch (error) {
           breakerFail(b, monotonicNow(), classifyFetchError(error))
@@ -1074,7 +1123,7 @@ export function startRelay ({
           } else if (response.status === 409) {
             breakerSuccess(b)
             sawConflict = true
-          } else {
+          } else if (!(response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429)) {
             breakerFail(b, monotonicNow(), `put_http_${response.status}`)
           }
         } catch (error) {
@@ -1116,17 +1165,43 @@ export function startRelay ({
 
   // --- Subscriber lifecycle & isolation ---
 
+  function clearUnsubscribedIdleTimer (sub) {
+    if (sub.idleTimer) {
+      clearTimeout(sub.idleTimer)
+      sub.idleTimer = null
+    }
+  }
+
+  function armUnsubscribedIdleTimer (sub) {
+    clearUnsubscribedIdleTimer(sub)
+    if (sub.kind !== 'ws' || !subscribers.has(sub) || limits.unsubscribedIdleMs <= 0 || sub.keys.size > 0) return
+    sub.idleTimer = setTimeout(() => {
+      sub.idleTimer = null
+      if (!subscribers.has(sub) || sub.keys.size > 0) return
+      refusals.refuse('unsubscribed idle')
+      unregisterSubscriber(sub)
+      if (sub.ws.readyState === 1) sub.ws.close(1000, 'Idle without subscriptions')
+      else sub.ws.terminate()
+    }, limits.unsubscribedIdleMs)
+    sub.idleTimer.unref?.()
+  }
+
   function registerSubscriber (sub) {
     subscribers.add(sub)
-    connectionsByIp.set(sub.ip, (connectionsByIp.get(sub.ip) ?? 0) + 1)
+    let held = subscribersByIp.get(sub.ip)
+    if (!held) { held = new Set(); subscribersByIp.set(sub.ip, held) }
+    held.add(sub)
   }
 
   function unregisterSubscriber (sub) {
+    clearUnsubscribedIdleTimer(sub)
     if (!subscribers.delete(sub)) return
     stopSnapshot(sub)
-    const prevConns = connectionsByIp.get(sub.ip) ?? 0
-    if (prevConns <= 1) connectionsByIp.delete(sub.ip)
-    else connectionsByIp.set(sub.ip, prevConns - 1)
+    const held = subscribersByIp.get(sub.ip)
+    if (held) {
+      held.delete(sub)
+      if (held.size === 0) subscribersByIp.delete(sub.ip)
+    }
 
     let removed = 0
     for (const key of sub.keys) {
@@ -1174,6 +1249,7 @@ export function startRelay ({
       highWater.promote(key)
     }
     if (uniqueNew.length > 0) keysByIp.set(sub.ip, ipTotal + uniqueNew.length)
+    if (sub.keys.size > 0) clearUnsubscribedIdleTimer(sub)
     return { ok: true, added: uniqueNew }
   }
 
@@ -1197,6 +1273,7 @@ export function startRelay ({
       if (prevKeys <= removed.length) keysByIp.delete(sub.ip)
       else keysByIp.set(sub.ip, prevKeys - removed.length)
     }
+    if (sub.keys.size === 0) armUnsubscribedIdleTimer(sub)
     return { ok: true, removed }
   }
 
@@ -1301,30 +1378,74 @@ export function startRelay ({
     return false
   }
 
+  /**
+   * Finds a subscriber to evict when total connections reach `maxConnections`: an incoming address holding fewer
+   * connections than the heaviest holder (`most.size > own + 1`) gets a fair share by evicting the oldest unsubscribed
+   * socket (or oldest socket overall) of the heaviest holder.
+   */
+  function findRoomVictim (ip) {
+    const own = subscribersByIp.get(ip)?.size ?? 0
+    let most = null
+    for (const held of subscribersByIp.values()) {
+      if (!most || held.size > most.size) most = held
+    }
+    if (!most || most.size <= own + 1) return null
+    for (const sub of most) {
+      if (sub.keys.size === 0) return sub
+    }
+    return most.values().next().value ?? null
+  }
+
+  function makeRoom (ip, now) {
+    if (now - (madeRoom.get(ip) ?? -Infinity) < ROOM_MS) return null
+    if (!findRoomVictim(ip)) return null
+    return () => {
+      if (subscribers.size < limits.maxConnections) return true
+      const victim = findRoomVictim(ip)
+      if (!victim) return false
+      if (madeRoom.size >= limits.trackedIps && !madeRoom.has(ip)) {
+        madeRoom.delete(madeRoom.keys().next().value)
+      }
+      madeRoom.set(ip, monotonicNow())
+      victim.evict()
+      return true
+    }
+  }
+
   function checkConnectionLimits (ip, now) {
-    if (stopping) return { status: 503, why: 'stopping', error: 'Relay is stopping' }
+    if (stopping) return { blocked: { status: 503, why: 'stopping', error: 'Relay is stopping' }, room: null }
     const connRate = connectCounts.take(ip, now)
     if (!connRate.ok) {
       return {
-        status: 429,
-        why: 'connect rate',
-        detail: `(${limits.connectsPerMinutePerIp} connects a minute from one address)`,
-        error: 'Too many connections',
-        headers: { 'Retry-After': String(connRate.retryAfterSec) },
+        blocked: {
+          status: 429,
+          why: 'connect rate',
+          detail: `(${limits.connectsPerMinutePerIp} connects a minute from one address)`,
+          error: 'Too many connections',
+          headers: { 'Retry-After': String(connRate.retryAfterSec) },
+        },
+        room: null,
       }
     }
-    if (subscribers.size >= limits.maxConnections) {
-      return { status: 503, why: 'max connections', error: 'Relay at connection capacity' }
-    }
-    if ((connectionsByIp.get(ip) ?? 0) >= limits.maxConnectionsPerIp) {
+    if ((subscribersByIp.get(ip)?.size ?? 0) >= limits.maxConnectionsPerIp) {
       return {
-        status: 429,
-        why: 'connections per IP',
-        detail: `(${limits.maxConnectionsPerIp} connections from one address)`,
-        error: 'Too many concurrent connections',
+        blocked: {
+          status: 429,
+          why: 'connections per IP',
+          detail: `(${limits.maxConnectionsPerIp} connections from one address)`,
+          error: 'Too many concurrent connections',
+        },
+        room: null,
       }
     }
-    return null
+    let room = null
+    if (subscribers.size >= limits.maxConnections) {
+      room = makeRoom(ip, now)
+      if (!room) {
+        return { blocked: { status: 503, why: 'max connections', error: 'Relay at connection capacity' }, room: null }
+      }
+    }
+    return { blocked: null, room }
   }
 
   // --- HTTP & WebSocket Server ---
@@ -1845,7 +1966,7 @@ export function startRelay ({
 
   function handleSseSubscribe (req, res, url, ip, cors, refuse) {
     const now = monotonicNow()
-    const blocked = checkConnectionLimits(ip, now)
+    const { blocked, room } = checkConnectionLimits(ip, now)
     if (blocked) {
       return refuse(blocked.why, blocked.status, { error: blocked.error }, blocked.detail, blocked.headers)
     }
@@ -1865,6 +1986,7 @@ export function startRelay ({
       keys: new Set(),
       snapshot: null,
       snapshotted: new Map(),
+      idleTimer: null,
       open: () => !res.writableEnded && !res.destroyed,
       buffered: () => res.writableLength,
       write: (_wsFrame, sseFrame, flushed) => { res.write(sseFrame, flushed) },
@@ -1872,6 +1994,11 @@ export function startRelay ({
         refusals.refuse('slow consumer')
         cleanup()
         res.destroy()
+      },
+      evict: () => {
+        refusals.refuse('evicted for capacity')
+        cleanup()
+        if (!res.writableEnded && !res.destroyed) res.end()
       },
       sendUpdate: (_wsFrame, sseFrame) => {
         if (!sub.open()) { cleanup(); return }
@@ -1897,13 +2024,17 @@ export function startRelay ({
 
     const cleanup = () => unregisterSubscriber(sub)
 
-    registerSubscriber(sub)
+    // Validate and register keys before evicting any existing subscriber to make room.
     const added = addSubscriberKeys(sub, keys)
     if (!added.ok) {
-      unregisterSubscriber(sub)
       const status = added.code === 'invalid_key' ? 400 : 429
       return writeJson(res, status, { error: added.error, code: added.code }, cors)
     }
+    if (room && !room()) {
+      removeSubscriberKeys(sub, added.added)
+      return refuse('max connections', 503, { error: 'Relay at connection capacity' })
+    }
+    registerSubscriber(sub)
 
     // SSE connections live longer than requestMs.
     req.setTimeout(0)
@@ -1946,7 +2077,7 @@ export function startRelay ({
 
     const ip = resolveIp(req)
     const now = monotonicNow()
-    const blocked = checkConnectionLimits(ip, now)
+    const { blocked, room } = checkConnectionLimits(ip, now)
     if (blocked) {
       return rejectUpgrade(blocked.status, blocked.status === 429 ? 'Too Many Requests' : 'Service Unavailable', blocked.why, blocked.detail, blocked.headers)
     }
@@ -1977,6 +2108,7 @@ export function startRelay ({
         keys: new Set(),
         snapshot: null,
         snapshotted: new Map(),
+        idleTimer: null,
         open: () => ws.readyState === 1,
         buffered: () => ws.bufferedAmount,
         write: (wsFrame, _sseFrame, flushed) => { ws.send(wsFrame, flushed) },
@@ -1984,6 +2116,12 @@ export function startRelay ({
           refusals.refuse('slow consumer')
           ws.close(1008, 'Slow consumer')
           stopSnapshot(sub)
+        },
+        evict: () => {
+          refusals.refuse('evicted for capacity')
+          unregisterSubscriber(sub)
+          if (ws.readyState === 1) ws.close(1013, 'Connection capacity')
+          else ws.terminate()
         },
         sendUpdate: (wsFrame) => {
           if (ws.readyState !== 1) return
@@ -2026,20 +2164,33 @@ export function startRelay ({
         ws.send(JSON.stringify(obj))
       }
 
-      registerSubscriber(sub)
-
+      let initialAdded = null
       if (initialKeys.length > 0) {
         const added = addSubscriberKeys(sub, initialKeys)
         if (!added.ok) {
           sendWs({ op: 'error', code: added.code, error: added.error })
-          unregisterSubscriber(sub)
           ws.close(1008, added.error)
           return
         }
-        sendWs({ op: 'subscribed', keys: added.added, count: sub.keys.size })
+        initialAdded = added.added
+      }
+
+      if (room && !room()) {
+        if (initialAdded) removeSubscriberKeys(sub, initialAdded)
+        refusals.refuse('max connections')
+        ws.close(1013, 'Relay at connection capacity')
+        return
+      }
+
+      registerSubscriber(sub)
+
+      if (initialAdded) {
+        sendWs({ op: 'subscribed', keys: initialAdded, count: sub.keys.size })
         if (url.searchParams.get('initial') !== '0') {
-          sendCachedSnapshot(sub, added.added)
+          sendCachedSnapshot(sub, initialAdded)
         }
+      } else {
+        armUnsubscribedIdleTimer(sub)
       }
 
       ws.on('pong', () => { alive = true })
@@ -2116,6 +2267,9 @@ export function startRelay ({
     egressBuckets.prune(now)
     cache.prune(now)
     negativeCache.prune(now)
+    for (const [addr, at] of madeRoom) {
+      if (now - at >= ROOM_MS) madeRoom.delete(addr)
+    }
     flush()
   }, 60_000)
   maintenanceTimer.unref?.()
