@@ -1481,6 +1481,9 @@ export class DeviceOps {
       await this.node.storage.putSettings(this.node.settings);
     }
     if (await clearWalletHomes(key)) {
+      // The wallets at home on the removed device open here now, as the Remove dialog says, not at the next start: the
+      // next good read opens those it does not list away (a failed one keeps the last marks, and the read again opens them).
+      for (const [id, home] of this.node.walletOps.awayWallets) if (home.key === key) this.node.walletOps.cameHome.add(id);
       await this.node.walletOps.loadWalletHomes();
       await this.node.refreshWallet().catch(() => {});
     }
