@@ -52,6 +52,8 @@ test("on a phone at a doubled text size, the select bar and Forward to… keep t
 
   for (const language of ["en", "fr", "ar"]) {
     await useLanguage(page, language);
+    // Still 32 px after the reload: at 16 px every check below would pass on the old layout too.
+    await expect.poll(() => page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize))).toBe(32);
     await row.hover();
     await row.getByTestId("message-options").click({ force: true });
     await page.getByTestId("message-select-start").click();
