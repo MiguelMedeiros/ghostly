@@ -655,8 +655,16 @@ export class WalletOps {
 
 
   /**
+   * Wallets at home on a device just removed (`afterDeviceRemoved`), by `walletHomes.ts` id: the next good read of the
+   * home marks (`loadWalletHomes`) opens those it does not list away, so a read that fails opens none and the read
+   * again opens them.
+   */
+  cameHome = new Set<string>();
+
+
+  /**
    * Opens the wallets these ids name (`walletHomes.ts` ids), as start opens them: wallets at home on a device just
-   * removed, here again (`afterDeviceRemoved`). Each still asks for its turn read where it has one writer in the world.
+   * removed, here again (`cameHome`). Each still asks for its turn read where it has one writer in the world.
    */
   openCameHome(ids: string[]): void {
     if (!this.walletsStarted || this.node.limitedMode || this.node.shuttingDown) return;
@@ -739,6 +747,11 @@ export class WalletOps {
     if (this.walletsStarted && !this.node.limitedMode && !this.node.shuttingDown) {
       if (this.sourcesWaiting) this.openSourceWallets();
       if (this.node.singleWritersWaiting) void this.node.openSingleWriters();
+      if (this.cameHome.size) {
+        const ids = [...this.cameHome].filter((id) => !away.has(id));
+        this.cameHome.clear();
+        this.openCameHome(ids);
+      }
     }
     return true;
   }

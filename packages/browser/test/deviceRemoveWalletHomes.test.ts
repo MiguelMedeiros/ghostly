@@ -78,11 +78,39 @@ describe("removing a wallet's home device", () => {
     node.walletsStarted = true;
     expect(awayFrom("arkade:testnet")).toBe("Tablet");
 
-    // The Phone is removed, and the read of the record after it fails: no wallet is listed away for a moment.
+    // The Phone is removed, and the read of the record after it fails: the last marks stay, and nothing opens yet.
     await putDeviceRecord(record([SET[0]!, { key: TABLET, name: "Tablet" }], 2));
     failRead.next = true;
     await inside.afterDeviceRemoved(PHONE);
-    await vi.waitFor(() => expect(connect).toHaveBeenCalled(), { timeout: 2_000 });
+    expect(connect).not.toHaveBeenCalled();
+    // The read again (after 1 s) is good: the Phone's wallet opens, never the Tablet's.
+    await vi.waitFor(() => expect(connect).toHaveBeenCalled(), { timeout: 4_000 });
     expect(connect.mock.calls.map(([config]) => config.provider), "only the wallet at home on the Phone").toEqual(["https://ark-main.test"]);
+    expect(awayFrom("arkade:testnet")).toBe("Tablet");
+  });
+
+  it("with automatic wallets off, only the wallets start opens then open", async () => {
+    const node = new GhostlyNode({ onState: vi.fn(), onMessages: vi.fn(), onCallSignal: vi.fn() }, { transport, automaticWallets: false });
+    nodes.push(node);
+    const inside = node as unknown as Inside;
+    inside.ownDeviceKey = DESKTOP;
+    await node.walletOps.loadWalletHomes();
+    await node.walletOps.arkWallets.testnet.start();
+    node.walletsStarted = true;
+    const opened = vi.spyOn(node.walletOps, "openCameHome");
+
+    await putDeviceRecord(record([SET[0]!], 2));
+    await inside.afterDeviceRemoved(PHONE);
+    expect(opened).toHaveBeenCalledWith(["arkade:testnet"]);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(connect, "an Ark wallet start does not open").not.toHaveBeenCalled();
+
+    // The Bitcoin source, a Lightning card and Fedimint open at start without automatic wallets: here too.
+    const ops = node.walletOps;
+    const spies = [vi.spyOn(ops.bitcoins.mainnet, "ensureReady").mockResolvedValue(undefined as never), vi.spyOn(ops.lightnings.mainnet, "recover").mockResolvedValue(undefined as never), vi.spyOn(ops.lightnings.mainnet, "ensureReady").mockResolvedValue(undefined as never), vi.spyOn(ops.fedimintWallets.mainnet, "ensureReady").mockResolvedValue(undefined as never)];
+    const usdt = vi.spyOn(ops.usdtWallets.mainnet, "ensureReady").mockResolvedValue(undefined as never);
+    ops.openCameHome(["bitcoin:mainnet", "lightning:mainnet", "fedimint:mainnet", "usdt:mainnet"]);
+    await vi.waitFor(() => { for (const spy of spies) expect(spy).toHaveBeenCalled(); });
+    expect(usdt).not.toHaveBeenCalled();
   });
 });
