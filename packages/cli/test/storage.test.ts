@@ -8,6 +8,7 @@ import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { keyOrder, openPersistentIndexedDb, peekStores, type PersistentIndexedDb } from "../src/runtime/storage";
 import { openSqliteMessageStore } from "../src/runtime/messageStoreSqlite";
+import { loadSqlite } from "../src/runtime/rows";
 import { openTreeFile, openTreeReader, TreeFile } from "../src/runtime/sqlTree";
 // covers: headless.storage
 
@@ -1347,19 +1348,42 @@ describe("messages kept in rows.db", () => {
   });
 
   it("with SqliteMessageStore attached, edited and deleted messages leave zero FTS trigrams in db/ after the fold and once an hour old", async () => {
-    const EDIT_SECRET = "q7x9v2b4n6m8k1j3h5g0fzpwyq";
-    const DEL_SECRET = "z8w6r4y2p0q9x7c5v3b1nmkjhz";
-    const LINK_SECRET = "j9k7h5g3f1d0z8x6c4v2bnpqmj";
-    const HOURLY_SECRET = "w9q7z5x3c1v0b8n6m4k2jhgfdw";
+    const sqlite = (await loadSqlite())!;
+    // Each trigram starts with a distinct 3-byte or 4-byte NFKD-invariant UTF-8 lead byte (0xE0..0xEA, 0xED, 0xEF, 0xF0),
+    // so FTS5 never prefix-compresses them and every 3-codepoint trigram is 9-10 UTF-8 bytes (72-80 bits), avoiding 3-byte
+    // ASCII false positives against SQLite page headers, WAL checksums, and B-tree pointers.
+    const EDIT_SECRET = "\u0915\u10d0\u2200\u3042\u4e00\u9900\u9a00";
+    const DEL_SECRET = "\u5200\u6000\u7000\u8000\u9000\u9b00\u9c00";
+    const LINK_SECRET = "\ua000\ud7b0\ufa0e\u{1f680}\u9d00\u9e00";
+    const HOURLY_SECRET = "\u0915\u10d0\u2200\u3042\u4e00\u5200\u6000\u7000\u8000\u9000\ua000\ud7b0\ufa0e\u{1f680}\u9f00\u9f10";
 
-    const trigramsOf = (secret: string): string[] =>
-      Array.from({ length: secret.length - 2 }, (_, i) => secret.slice(i, i + 3));
-    const trigramsInDir = (dir: string, secret: string): string[] => {
-      const files = readdirSync(dir).map((name) => readFileSync(join(dir, name)));
+    const trigramsOf = (secret: string): string[] => {
+      const chars = [...secret];
+      return Array.from({ length: chars.length - 2 }, (_, i) => chars.slice(i, i + 3).join(""));
+    };
+    const ftsTermsInDb = (targetDir: string, secret: string): string[] => {
+      const ro = new sqlite.DatabaseSync(join(targetDir, "messages.sqlite"), { readOnly: true });
+      try {
+        ro.exec("CREATE VIRTUAL TABLE temp.fts_terms USING fts5vocab(main, 'messages_fts', 'row')");
+        const terms = new Set((ro.prepare("SELECT term FROM temp.fts_terms").all() as { term: string }[]).map((r) => r.term));
+        return trigramsOf(secret).filter((tri) => terms.has(tri));
+      } finally {
+        ro.close();
+      }
+    };
+    const trigramsInDir = (targetDir: string, secret: string): string[] => {
+      const files = readdirSync(targetDir).map((name) => readFileSync(join(targetDir, name)));
       return trigramsOf(secret).filter((tri) => {
         const u8 = Buffer.from(tri, "utf8");
-        const u16 = Buffer.from(tri, "utf16le");
-        return files.some((bytes) => bytes.includes(u8) || bytes.includes(u16));
+        return files.some((bytes) => bytes.includes(u8));
+      });
+    };
+    const hasSecretInDir = (targetDir: string, secret: string): boolean => {
+      const u8 = Buffer.from(secret, "utf8");
+      const u16 = Buffer.from(secret, "utf16le");
+      return readdirSync(targetDir).some((name) => {
+        const bytes = readFileSync(join(targetDir, name));
+        return bytes.includes(u8) || bytes.includes(u16);
       });
     };
 
@@ -1375,9 +1399,15 @@ describe("messages kept in rows.db", () => {
     ms.putMessage({ linkId: "chat-gone", id: "m_link", text: LINK_SECRET, sender: "peer", timestamp: 402, via: "datalink" });
     ms.sync();
 
-    expect(trigramsInDir(dir, EDIT_SECRET)).toHaveLength(24);
-    expect(trigramsInDir(dir, DEL_SECRET)).toHaveLength(24);
-    expect(trigramsInDir(dir, LINK_SECRET)).toHaveLength(24);
+    expect(ftsTermsInDb(dir, EDIT_SECRET)).toHaveLength(5);
+    expect(ftsTermsInDb(dir, DEL_SECRET)).toHaveLength(5);
+    expect(ftsTermsInDb(dir, LINK_SECRET)).toHaveLength(4);
+    expect(trigramsInDir(dir, EDIT_SECRET)).toHaveLength(5);
+    expect(trigramsInDir(dir, DEL_SECRET)).toHaveLength(5);
+    expect(trigramsInDir(dir, LINK_SECRET)).toHaveLength(4);
+    expect(hasSecretInDir(dir, EDIT_SECRET)).toBe(true);
+    expect(hasSecretInDir(dir, DEL_SECRET)).toBe(true);
+    expect(hasSecretInDir(dir, LINK_SECRET)).toBe(true);
     expect(ms.deletedTextSince()).toBeUndefined();
 
     // Delivery update alone does not mark deleted FTS text.
@@ -1393,15 +1423,22 @@ describe("messages kept in rows.db", () => {
     ms.sync();
 
     expect(ms.deletedTextSince()).toBeTypeOf("number");
-    // Before the fold, contentless_delete FTS5 segments still hold trigrams of the edited and deleted secrets.
-    expect(trigramsInDir(dir, EDIT_SECRET).length).toBeGreaterThan(0);
-    expect(trigramsInDir(dir, DEL_SECRET).length).toBeGreaterThan(0);
+    // Before the fold, contentless_delete FTS5 segments still hold all trigrams of the edited and deleted secrets.
+    expect(trigramsInDir(dir, EDIT_SECRET)).toHaveLength(5);
+    expect(trigramsInDir(dir, DEL_SECRET)).toHaveLength(5);
+    expect(trigramsInDir(dir, LINK_SECRET)).toHaveLength(4);
 
     await store.compact();
     expect(ms.deletedTextSince()).toBeUndefined();
+    expect(ftsTermsInDb(dir, EDIT_SECRET)).toEqual([]);
+    expect(ftsTermsInDb(dir, DEL_SECRET)).toEqual([]);
+    expect(ftsTermsInDb(dir, LINK_SECRET)).toEqual([]);
     expect(trigramsInDir(dir, EDIT_SECRET)).toEqual([]);
     expect(trigramsInDir(dir, DEL_SECRET)).toEqual([]);
     expect(trigramsInDir(dir, LINK_SECRET)).toEqual([]);
+    expect(hasSecretInDir(dir, EDIT_SECRET)).toBe(false);
+    expect(hasSecretInDir(dir, DEL_SECRET)).toBe(false);
+    expect(hasSecretInDir(dir, LINK_SECRET)).toBe(false);
     await store.close();
 
     // 2. Automatic 1-hour fold (`DELETE_FOLD_MS`) across restart, write, and close, persisted in SQLite `meta`.
@@ -1417,6 +1454,7 @@ describe("messages kept in rows.db", () => {
       );
       subMs.putMessage({ linkId: "chat-h", id: "h_sec", text: HOURLY_SECRET, sender: "peer", timestamp: 500, via: "datalink" });
       subMs.sync();
+      expect(ftsTermsInDb(sub, HOURLY_SECRET)).toHaveLength(14);
       subMs.patchMessage("chat-h", "h_sec", () => ({ text: "ordinary replacement" }));
       subMs.putMessages(
         Array.from({ length: 300 }, (_, i) => ({ linkId: "chat-h", id: `h_${300 + i}`, text: `ordinary line ${300 + i}`, sender: "peer" as const, timestamp: 600 + i, via: "datalink" as const })),
@@ -1428,12 +1466,12 @@ describe("messages kept in rows.db", () => {
 
     // Younger than an hour: `deletedTextSince` survives restart in `meta` without folding prematurely.
     const freshDir = await makeDirty();
-    expect(trigramsInDir(freshDir, HOURLY_SECRET).length).toBeGreaterThan(0);
+    expect(trigramsInDir(freshDir, HOURLY_SECRET)).toHaveLength(14);
     const freshMs = await openSqliteMessageStore(join(freshDir, "messages.sqlite"));
     expect(freshMs.deletedTextSince()).toBeTypeOf("number");
     const freshStore = await openPersistentIndexedDb(freshDir, { messageStore: freshMs });
     expect(freshMs.deletedTextSince()).toBeTypeOf("number");
-    expect(trigramsInDir(freshDir, HOURLY_SECRET).length).toBeGreaterThan(0);
+    expect(trigramsInDir(freshDir, HOURLY_SECRET)).toHaveLength(14);
     await freshStore.close();
 
     const startDir = await makeDirty();
@@ -1453,6 +1491,7 @@ describe("messages kept in rows.db", () => {
       const startMs = await openSqliteMessageStore(join(startDir, "messages.sqlite"));
       const startStore = await openPersistentIndexedDb(startDir, { messageStore: startMs });
       expect(startMs.deletedTextSince()).toBeUndefined();
+      expect(ftsTermsInDb(startDir, HOURLY_SECRET)).toEqual([]);
       expect(trigramsInDir(startDir, HOURLY_SECRET)).toEqual([]);
       await startStore.close();
 
@@ -1460,12 +1499,14 @@ describe("messages kept in rows.db", () => {
       await tx(writeDb, ["settings"], (s) => { s.settings.put("v", "k"); });
       await writeStore.flush();
       expect(writeMs.deletedTextSince()).toBeUndefined();
+      expect(ftsTermsInDb(writeDir, HOURLY_SECRET)).toEqual([]);
       expect(trigramsInDir(writeDir, HOURLY_SECRET)).toEqual([]);
       writeDb.close();
       await writeStore.close();
 
       // At close.
       await closeStore.close();
+      expect(ftsTermsInDb(closeDir, HOURLY_SECRET)).toEqual([]);
       expect(trigramsInDir(closeDir, HOURLY_SECRET)).toEqual([]);
     } finally {
       nowSpy.mockRestore();
@@ -1482,17 +1523,19 @@ describe("messages kept in rows.db", () => {
       );
       idleMs.putMessage({ linkId: "chat-i", id: "i_sec", text: HOURLY_SECRET, sender: "peer", timestamp: 500, via: "datalink" });
       idleMs.sync();
+      expect(ftsTermsInDb(idleDir, HOURLY_SECRET)).toHaveLength(14);
       idleMs.deleteMessage("chat-i", "i_sec");
       idleMs.putMessages(
         Array.from({ length: 300 }, (_, i) => ({ linkId: "chat-i", id: `i_${300 + i}`, text: `ordinary line ${300 + i}`, sender: "peer" as const, timestamp: 600 + i, via: "datalink" as const })),
       );
       idleMs.sync();
-      expect(trigramsInDir(idleDir, HOURLY_SECRET).length).toBeGreaterThan(0);
+      expect(trigramsInDir(idleDir, HOURLY_SECRET)).toHaveLength(14);
 
       vi.advanceTimersByTime(60 * 60_000 + 100);
       vi.useRealTimers();
       await idleStore.flush();
       expect(idleMs.deletedTextSince()).toBeUndefined();
+      expect(ftsTermsInDb(idleDir, HOURLY_SECRET)).toEqual([]);
       expect(trigramsInDir(idleDir, HOURLY_SECRET)).toEqual([]);
       await idleStore.close();
     } finally {
