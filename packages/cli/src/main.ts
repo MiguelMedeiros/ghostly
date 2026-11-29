@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { connect } from "node:net";
-import { closeSync, fstatSync, openSync, readFileSync, readSync, rmSync, statSync } from "node:fs";
-import { dirname, sep } from "node:path";
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, rmSync, statSync } from "node:fs";
+import { dirname, join, sep } from "node:path";
 import packageJson from "../package.json" with { type: "json" };
 import { checkSettingKey, checkSettingValue, GLOBAL_OPTIONS, globalOption, liftGlobals, nearest, parseArgs, shownWord, unknownGlobalOption, type OptionSpec, type Parsed } from "./args";
 import { connectDaemon, DaemonClient, endedUnanswered, endedUnsent, isNotTheDaemon, notTheDaemon } from "./client";
@@ -508,7 +508,11 @@ async function openOneShot(g: Globals, options: RuntimeOptions = {}, mode: Host[
   // The process that holds the profile, as last seen, and since when; the kind of holder the terminal was told of.
   let holder: unknown, since = from, told: string | undefined;
   for (;;) {
-    try { return await openHost(g.paths, mode, VERSION, options); }
+    try {
+      const host = await openHost(g.paths, mode, VERSION, options);
+      delete process.env.GHOSTLY_PROFILE_PASSPHRASE;
+      return host;
+    }
     catch (error) {
       if (!(error instanceof CliError) || error.code !== "busy") throw error;
       // Read before the socket is tried: a daemon whose socket listens in between is found by the try.
@@ -1121,20 +1125,20 @@ async function runDaemon(g: Globals, seconds: number): Promise<void> {
   requireProfile(g);
   const detached = process.env[DETACHED_CHILD] === "1";
   delete process.env[DETACHED_CHILD]; // not handed to the hooks it runs
-  dropSecretEnv(); // a backup's passphrase comes as a call parameter: nothing the daemon runs gets it
+  const passphrase = process.env.GHOSTLY_PROFILE_PASSPHRASE || undefined;
+  dropSecretEnv(); // backup passphrase, profile passphrase and webhook URL: nothing the daemon runs gets them
   const { keepServing, openHost, serve } = await engineHost();
   const until = performance.now() + seconds * 1000;
   let host: Host;
   for (;;) {
     await noDaemonAnswers(g, detached);
-    try { host = await openHost(g.paths, "daemon", VERSION); break; }
+    try { host = await openHost(g.paths, "daemon", VERSION, { passphrase }); break; }
     catch (error) {
       if (detached) throw childAnswer(detached, error);
       if (!(error instanceof CliError) || error.code !== "busy" || performance.now() >= until) throw error;
       await new Promise((resolve) => setTimeout(resolve, Math.max(0, Math.min(100, until - performance.now()))));
     }
   }
-  delete process.env.GHOSTLY_PROFILE_PASSPHRASE; // unlocked: nothing the daemon spawns later gets it
   let served: Awaited<ReturnType<typeof serve>>;
   try { served = await serve(host); } catch (error) { await host.close(); throw childAnswer(detached, error); }
   keepServing();
@@ -1367,7 +1371,13 @@ async function startDetached(g: Globals, seconds: number) {
 /** `startDetached`'s child, or null when another process took the profile ahead of it and there is time to try again. */
 async function spawnDaemon(g: Globals, until: number) {
   const log = openSync(g.paths.log, "a", 0o600), logFrom = fstatSync(log).size;
-  const child = spawn(process.execPath, [...process.execArgv, process.argv[1], "daemon", "--home", g.home, "--profile", g.profile], { detached: true, stdio: ["ignore", log, log], env: { ...childEnv(process.env), [DETACHED_CHILD]: "1" } });
+  const passphrase = process.env.GHOSTLY_PROFILE_PASSPHRASE;
+  const env: NodeJS.ProcessEnv = {
+    ...childEnv(process.env),
+    ...(passphrase !== undefined && existsSync(join(g.paths.dir, "profile-key.json")) ? { GHOSTLY_PROFILE_PASSPHRASE: passphrase } : {}),
+    [DETACHED_CHILD]: "1",
+  };
+  const child = spawn(process.execPath, [...process.execArgv, process.argv[1], "daemon", "--home", g.home, "--profile", g.profile], { detached: true, stdio: ["ignore", log, log], env });
   closeSync(log); // the child has its own
   child.unref();
   const spawned = { error: null as Error | null };
@@ -1463,6 +1473,8 @@ async function listenCommand(argv: string[]): Promise<void> {
   // every local account's to read. Read once, here; no hook or other child gets it (SECRET_ENV).
   const envWebhook = process.env.GHOSTLY_WEBHOOK;
   delete process.env.GHOSTLY_WEBHOOK;
+  const passphrase = process.env.GHOSTLY_PROFILE_PASSPHRASE || undefined;
+  delete process.env.GHOSTLY_PROFILE_PASSPHRASE;
   if (envWebhook !== undefined && parsed.options.webhook !== undefined) throw new CliError("usage", "A webhook is set in GHOSTLY_WEBHOOK and --webhook was given: choose one");
   if (blank(envWebhook)) throw new CliError("usage", "GHOSTLY_WEBHOOK is empty: it holds the webhook's URL");
   const webhook = (parsed.options.webhook as string | undefined) ?? envWebhook;
@@ -1520,7 +1532,7 @@ async function listenCommand(argv: string[]): Promise<void> {
   // With no daemon, this process becomes it (the socket too, so hooks can answer with `ghostly send`). A profile held
   // is waited for as a one-shot waits (`openOneShot`): a daemon starting answers on its socket in a moment, and is
   // followed. A listen started a second too early used to die busy, while one started after followed it for good.
-  const opened = await connectDaemon(g.paths) ?? await openOneShot(g, {}, "daemon");
+  const opened = await connectDaemon(g.paths) ?? await openOneShot(g, { passphrase }, "daemon");
   if (opened instanceof DaemonClient) {
     const client = opened;
     await warnVersion(client);
