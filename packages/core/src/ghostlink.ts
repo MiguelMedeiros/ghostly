@@ -2910,7 +2910,7 @@ export class GhostLink {
     // Only where the chat dials again on its own (`redial`): otherwise the dial goes on to its end.
     if (this.channel || this.stopped || this.leaving || this.streamBlocked || this.keyStopped || !this.options.autoConnect) return;
     const dial = this.nativeDial;
-    const brokenNative = !!dial && dial.epoch === this.connectionEpoch && this.dialing;
+    const brokenNative = !!dial?.offline && dial.epoch === this.connectionEpoch && this.dialing;
     const brokenOffer = !brokenNative && this.dataLink.state === "offering" && (this.offerUnsent || hadSignalError);
     if (!brokenNative && !brokenOffer) return;
     if (dial) traceLink(this.myPubKeyZ32, "offline-dial", { transport: dial.transport });
@@ -5346,7 +5346,10 @@ export class GhostLink {
     if (this.stopped || this.leaving || this.yielding || this.streamBlocked || this.keyStopped || this.securityRejected) return false;
     if (!this.options.autoConnect || !this.options.params.profile || !this.options.pairing?.credentials.peerKey || this.takenFromUs) return false;
     if (this.channel || this.dialing || this.dataLink.state !== "idle" || !this.anythingToDial()) return false;
-    if (this.resuming && this.resuming !== "webrtc/1" && !this.endpoints.has(this.resuming) && Date.now() < this.resumeWaitUntil) return false;
+    const lastPacketAt = this.session.peerPresence.lastPacketAt, now = Date.now();
+    if (this.departed && lastPacketAt === this.departed.packet && now < this.departed.until) return false;
+    if (this.yielded && lastPacketAt === this.yielded.packet && now < this.yielded.until) return false;
+    if (this.resuming && this.resuming !== "webrtc/1" && !this.endpoints.has(this.resuming) && now < this.resumeWaitUntil) return false;
     return true;
   }
 

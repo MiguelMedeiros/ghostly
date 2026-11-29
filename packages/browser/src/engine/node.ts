@@ -451,8 +451,8 @@ export class GhostlyNode implements EngineImplementation {
     }
     for (const [linkId, live] of this.links) {
       if (params.network && live.discoveryError && !live.link?.isDataLinkOpen) { live.discoveryError = undefined; this.chatChanged(linkId); }
-      const reconnect = this.networkOn && this.onScreen.has(linkId) && !live.stored.group && !!live.stored.pairedPeerKey
-        && live.stored.deliveryMode !== "dht" && !this.deviceOps.blockedChat(live.stored);
+      const reconnect = Boolean(params.network) && this.networkOn && this.onScreen.has(linkId) && !live.stored.group
+        && !!live.stored.pairedPeerKey && live.stored.deliveryMode !== "dht" && !this.deviceOps.blockedChat(live.stored);
       if (reconnect) {
         this.resumeTurns.now(linkId);
         void this.ensureNativeEndpoints(linkId);

@@ -351,6 +351,13 @@ describe("links", () => {
     openLink.wake.mockClear();
     idleLink.wake.mockClear();
 
+    // Plain window focus (no hidden transition or network change) wakes without forcing an unconditional dial.
+    node.wake();
+    expect(openLink.wake).toHaveBeenCalledWith(undefined);
+    expect(idleLink.wake).toHaveBeenCalledWith(undefined);
+    openLink.wake.mockClear();
+    idleLink.wake.mockClear();
+
     node.wake({ network: true });
     expect(networkChanged).toHaveBeenCalledTimes(1);
     expect(node.getState().links.find((l) => l.id === openChat.id)?.discoveryError).toBeUndefined();

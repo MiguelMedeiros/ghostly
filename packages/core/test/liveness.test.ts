@@ -3,6 +3,7 @@ import { GhostLink, LIVENESS_MISSED_PINGS, LIVENESS_PING_MS, PONG_WAIT_MS, WAKE_
 import { LinkSession, RELAY_POLL_INTERVALS, AWAITING_PEER_MS } from "../src/link";
 import { createLink } from "../src/invite";
 import { createIdentity, identityFromSeedB64 } from "../src/identity";
+import type { NativeEndpoint } from "../src/pairedTransports";
 // covers: core.liveness, chat.paired.reconnect
 
 afterEach(() => { vi.useRealTimers(); });
@@ -268,6 +269,46 @@ it("the higher key still resumes on wake after a background close, and an open p
   expect(dial).toHaveBeenCalledTimes(3);
   expect(onPairingState).toHaveBeenCalledWith({ status: "connecting" });
   expect(onPairingState).not.toHaveBeenCalledWith(expect.objectContaining({ status: "error" }));
+
+  // A contact that explicitly said goodbye is not redialled while its goodbye packet still stands.
+  vi.spyOn(link.session, "peerPresence", "get").mockReturnValue({ online: false, lastPacketAt: 7, services: null });
+  (link as unknown as { departed: { packet: number; until: number } }).departed = { packet: 7, until: Date.now() + 60_000 };
+  link.wake({ network: true, reconnect: true });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(dial).toHaveBeenCalledTimes(3);
+
+  await link.stop(false);
+});
+
+it("a native dial started online goes on to its end across wake({ network: true }), and is not torn down", async () => {
+  vi.useFakeTimers();
+  let made = createLink();
+  while (identityFromSeedB64(made.mine.seedB64).pubKeyZ32 > made.mine.peerPubKeyZ32) made = createLink();
+  const link = new GhostLink({
+    params: { ...made.mine, profile: "paired-chat/1" }, rtcAvailable: false, autoConnect: true, offline: () => false,
+    pairing: { credentials: { seedB64: createIdentity().seedB64, peerKey: createIdentity().pubKeyZ32 }, pinPeer: async () => {} },
+    native: { fallback: true, automatic: true },
+    transport: { publish: async () => {}, resolve: async () => null, describe: () => ({ protocol: "none", relays: [] }) },
+    createPeerConnection: () => { throw new Error("no WebRTC here"); },
+    localFetch: vi.fn(), getServices: () => [], getHostedHttpService: () => undefined,
+  });
+  Object.defineProperty(link.session, "peerPresence", { get: () => ({ online: true, lastPacketAt: Date.now(), services: null }) });
+  link.learnPeerTransports(["iroh/1"], { "iroh/1": { id: "a" } });
+  const calls: number[] = [];
+  const slowIroh: NativeEndpoint = {
+    transport: "iroh/1", descriptor: { id: "iroh/1" }, onConnection: null, onDescriptor: null,
+    connect: () => { calls.push(Date.now()); return new Promise((_, reject) => setTimeout(() => reject(new Error("timed out")), 20_000)); },
+    close: async () => {},
+  };
+  link.registerEndpoint(slowIroh);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(calls).toHaveLength(1);
+
+  // Three seconds into the online dial, the user switches apps and comes back: the dial keeps going instead of restarting.
+  await vi.advanceTimersByTimeAsync(3_000);
+  link.wake({ network: true, reconnect: true });
+  await vi.advanceTimersByTimeAsync(100);
+  expect(calls).toHaveLength(1);
 
   await link.stop(false);
 });
