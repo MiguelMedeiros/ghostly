@@ -22,6 +22,7 @@ import { CASHU_REQUEST_TIMEOUT_MS, MELT_REQUEST_TIMEOUT_MS, SWAP_SETTLED_MS, key
 import {
   CashuOnchainManager,
   CashuOnchainSwapError,
+  isTerminalOnchainSwapState,
   type CashuOnchainOptions,
   type CashuOnchainQuoteRequest,
   type CashuOnchainQuoteView,
@@ -2351,7 +2352,7 @@ export class CashuWallet {
         const { getEncodedToken } = await loadCashu();
         return outlayAt(wallet, proofs, neededSats, inOneFrame(getEncodedToken, mint));
       },
-      prepareAndPersistNut05Melt: ({ mint, parsedQuote, feeIndex, buildSwap }) =>
+      prepareAndPersistNut05Melt: ({ mint, parsedQuote, feeIndex, maxOutlaySats, buildSwap }) =>
         this.locked(mint, async () => {
           const wallet = await this.wallet(mint);
           const { Amount, OutputData, getEncodedToken } = await loadCashu();
@@ -2362,6 +2363,12 @@ export class CashuWallet {
             throw new CashuOnchainSwapError(
               "insufficient_funds",
               `Not enough spendable Cashu sats at ${new URL(mint).host} for ${needed} sats`,
+            );
+          }
+          if (maxOutlaySats !== undefined && outlay > maxOutlaySats) {
+            throw new CashuOnchainSwapError(
+              "fee_above_cap",
+              `Required Cashu spend (${outlay} sats) exceeds requested send budget (${maxOutlaySats} sats)`,
             );
           }
           const { inputs, keep, send, swap: splitSwap } = await this.split(mint, needed, proofs);
@@ -2540,7 +2547,7 @@ export class CashuWallet {
           this.events.onChange();
           return failedSwap;
         }),
-      prepareAndPersistBoltzMelt: ({ mint, meltQuote, note, buildSwap }) =>
+      prepareAndPersistBoltzMelt: ({ mint, meltQuote, maxOutlaySats, note, buildSwap }) =>
         this.locked(mint, async () => {
           const wallet = await this.wallet(mint);
           const { OutputData, getEncodedToken } = await loadCashu();
@@ -2555,6 +2562,12 @@ export class CashuWallet {
             throw new CashuOnchainSwapError(
               "insufficient_funds",
               `Not enough spendable Cashu sats at ${new URL(mint).host} for ${needed} sats`,
+            );
+          }
+          if (maxOutlaySats !== undefined && outlay > maxOutlaySats) {
+            throw new CashuOnchainSwapError(
+              "fee_above_cap",
+              `Required Cashu spend (${outlay} sats) exceeds requested send budget (${maxOutlaySats} sats)`,
             );
           }
           const { inputs, keep, send, swap: splitSwap } = await this.split(mint, needed, proofs);
@@ -2660,13 +2673,18 @@ export class CashuWallet {
           return settled;
         }),
       recordBoltzClaimed: async ({ swap, storageKey, tx }) => {
-        const { sealedSecrets: _wiped, ...cleanSwap } = swap;
+        const storedSwap: StoredOnchainSwap = isTerminalOnchainSwapState(swap.state)
+          ? (() => {
+              const { sealedSecrets: _wiped, ...cleanSwap } = swap;
+              return cleanSwap;
+            })()
+          : swap;
         await transact([STORES.settings, STORES.walletTx], (stores) => {
-          stores[STORES.settings].put(cleanSwap, storageKey);
+          stores[STORES.settings].put(storedSwap, storageKey);
           stores[STORES.walletTx].put(tx);
         });
         this.events.onChange();
-        return cleanSwap;
+        return storedSwap;
       },
       notifyChanged: () => this.events.onChange(),
     };

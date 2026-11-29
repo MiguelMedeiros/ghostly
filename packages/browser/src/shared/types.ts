@@ -922,7 +922,7 @@ export interface NetworkWalletsView {
   swapsAmount?: number;
   /** Cashu: sats in swaps whose inputs read spent at a mint that cannot say what it gave for them. Not in `setAside`. */
   unconfirmed?: number;
-  /** Cashu -> Bitcoin Layer 1 withdrawals currently in flight (`melting`, `lockup_seen`, `claiming`). */
+  /** Cashu -> Bitcoin Layer 1 withdrawals currently in flight (`melting`, `lockup_seen`, `claiming`, `claim_pending`). */
   pendingOnchainSwaps?: PendingOnchainSwapView[];
   /** This network's history, newest first. */
   history: WalletTx[];
