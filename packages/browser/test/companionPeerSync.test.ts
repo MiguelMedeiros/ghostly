@@ -780,11 +780,20 @@ describe("GhostlyNode <-> Headless CLI Companion E2E catch-up, convergence, and 
     ).toBe(true);
 
     // --- PRIMARY RECONNECTS AND CATCHES UP 100% ---
+    // Simulate a slow IDB contact write during catch-up while a state emission fires mid-batch and an ack arrives early:
+    // syncCompanionNow must wait for inbound materialization to finish and never clobber incoming settings.nick.
+    const origPatchLink = node.storage.patchLink.bind(node.storage);
+    const slowPatchLink = vi.spyOn(node.storage, "patchLink").mockImplementation(async (lId, patch) => {
+      const res = await origPatchLink(lId, patch);
+      await new Promise((r) => setTimeout(r, 25));
+      return res;
+    });
     const catchUpStartedAt = Date.now();
     await node.updateSettings({ settings: { online: true } });
     const getStateSpy = vi.spyOn(node, "getState");
     const holdsSpy = vi.spyOn(node.groups, "holds");
     const catchUp = await node.syncCompanionNow({ timeoutSeconds: 10 });
+    slowPatchLink.mockRestore();
     expect(holdsSpy).toHaveBeenCalledWith(groupId);
     expect(getStateSpy).not.toHaveBeenCalled();
     getStateSpy.mockRestore();

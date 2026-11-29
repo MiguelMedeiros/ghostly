@@ -353,6 +353,7 @@ export class CompanionPeerManager {
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private saveChain: Promise<void> = Promise.resolve();
   private inboundChain: Promise<void> = Promise.resolve();
+  private pendingInboundBatches = 0;
   private closed = false;
   private unwatchDataKey: (() => void) | null = null;
 
@@ -1123,6 +1124,7 @@ export class CompanionPeerManager {
       }
 
       const allConverged = () =>
+        this.pendingInboundBatches === 0 &&
         targetIds.every((peerId) => {
           const st = this.links.get(peerId);
           return Boolean(
@@ -1135,6 +1137,9 @@ export class CompanionPeerManager {
 
       if (!allConverged()) {
         await this.waitUntil(allConverged, timeoutMs);
+      }
+      if (this.pendingInboundBatches > 0) {
+        await this.inboundChain;
       }
       await this.flushSave();
 
@@ -1590,10 +1595,19 @@ export class CompanionPeerManager {
         }
         if (res.value.message.items.length > 0) {
           const batchItems = res.value.message.items;
-          const run = () => this.materializeInboundDeltaBatch(batchItems);
+          this.pendingInboundBatches++;
+          const run = async () => {
+            try {
+              await this.materializeInboundDeltaBatch(batchItems);
+            } finally {
+              this.pendingInboundBatches--;
+            }
+          };
           this.inboundChain = this.inboundChain.then(run, run);
           await this.inboundChain;
         }
+      } else if (this.pendingInboundBatches > 0) {
+        await this.inboundChain;
       }
 
       const nextPeer = JSON.stringify(this.engine.getPeerCursors(state.deviceId));
@@ -2183,7 +2197,7 @@ export class CompanionPeerManager {
   }
 
   onStateEmitted(state: EngineState): void {
-    if (this.loadError || !this.enabled || !this.engine) return;
+    if (this.loadError || !this.enabled || !this.engine || this.pendingInboundBatches > 0) return;
     if (this.captureStateDeltas(state, false)) {
       this.scheduleSave();
       this.pushToConnectedPeers();
