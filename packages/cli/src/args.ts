@@ -27,12 +27,14 @@ export const decimalNumber = (value: string): number => /^-?\d+(\.\d+)?$/.test(v
 const notANumber = (name: string, option: OptionSpec, value: string) => new CliError("usage", `--${name} takes ${option.takes ?? "a number"}, not ${shownValue(value)}`);
 
 /**
- * The word right after an option that stood alone because it was no number (`--voice 2s`), by the positionals a parse
- * returned: should the line have one too many, that word was the option's value, and `strayValue` says so.
+ * Words a parse took as positionals that a line with one too many shows were something else, by the positionals it
+ * returned, for `strayValue` to say so: the word right after an option that stood alone because it was no number
+ * (`--voice 2s`, that option's value), and a word with a dash an id slot took (`chat history --limt 5 alice`, a
+ * mistyped option, refused as it is after the chat).
  */
 const lonelyValues = new WeakMap<readonly string[], { index: number; word: string; refusal: CliError }[]>();
 
-/** The refusal of an option's value that was taken as a positional (`--voice 2s`), else undefined. */
+/** The refusal of a word taken as a positional that was an option's value (`--voice 2s`) or an option, else undefined. */
 export function strayValue(values: readonly string[]): CliError | undefined {
   return lonelyValues.get(values)?.find(({ index, word }) => values[index] === word)?.refusal;
 }
@@ -85,7 +87,12 @@ export function parseArgs(argv: readonly string[], spec: Record<string, OptionSp
     const arg = argv[i];
     if (arg === "--") { positionals.push(...argv.slice(i + 1)); break; }
     if (/^-\d/.test(arg) && parsing?.number?.(positionals.length) && !isOption(arg)) { positionals.push(arg); continue; }
-    if (arg.startsWith("-") && arg.length > 2 && idSlot(positionals.length) && !isOption(arg)) { positionals.push(arg); continue; }
+    if (arg.startsWith("-") && arg.length > 2 && idSlot(positionals.length) && !isOption(arg)) {
+      // An id unless the line has a word too many: then a mistyped option (`--limt 5 alice`), not "Too many arguments".
+      lonely.push({ index: positionals.length, word: arg, refusal: unknownOption(arg.startsWith("--") ? arg.split("=")[0] : arg, all, parsing) });
+      positionals.push(arg);
+      continue;
+    }
     if (arg.startsWith("--") || (arg.startsWith("-") && arg.length === 2 && arg !== "-")) {
       let name: string, inline: string | undefined;
       if (arg.startsWith("--")) {
