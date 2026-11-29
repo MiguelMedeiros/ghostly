@@ -243,7 +243,7 @@ export class TransportOps {
     this.node.settings = { ...this.node.settings, groupTransports: next };
     if (!Object.keys(next).length) delete this.node.settings.groupTransports;
     await this.node.storage.putSettings(this.node.settings);
-    const edges = [...this.node.links.values()].filter(live => live.stored.group === groupId && !live.stored.groupEntry);
+    const edges = [...this.node.links.ofGroup(groupId)].filter(live => !live.stored.groupEntry);
     await Promise.all(edges.filter(live => live.link).map(live => this.restartEdge(live.stored.id)));
     for (const live of edges) this.node.chatChanged(live.stored.id);
     this.node.groupChanged(groupId);
@@ -1659,7 +1659,7 @@ export class TransportOps {
         Number(!!mesh && lead.get(peer) === 1), Number(native.some(t => live.link!.availableTransports.includes(t))),
         live.link!.groupsSupport ? now : Math.max(presenceSeenAt(live.presence), live.lastSyncAt)];
     };
-    const edges = [...this.node.links.values()].filter(live => live.stored.group === groupId && !live.stored.groupEntry && live.link && this.node["keepsGroupNative"](live.stored));
+    const edges = [...this.node.links.ofGroup(groupId)].filter(live => !live.stored.groupEntry && live.link && this.node["keepsGroupNative"](live.stored));
     const ranks = new Map(edges.map(live => [live, rank(live)]));
     return edges.sort((a, b) => {
       const x = ranks.get(a)!, y = ranks.get(b)!;
