@@ -4,6 +4,11 @@ import {
   CommunitySession,
   GroupSession,
   createIdentity,
+  encodeCommunityLink,
+  encodeGroupEntryLink,
+  identityFromSeedB64,
+  knockIdentity,
+  knockRecords,
   type CommunityState,
   type GhostLinkOptions,
   type GroupState,
@@ -416,6 +421,149 @@ describe("granular EngineState invalidation", () => {
     // 5. Renaming 16-member community comm1 via Communities engine
     await node.renameGroup({ groupId: comm1.id, name: "Community One Renamed" });
     expectOnlyGroupRebuilt(comm1.id);
+  });
+
+  /**
+   * The joins, knocks and admissions of one group: each frame or step rebuilds that group's view only (one not listed
+   * before is added), and the state pushed after it is the one a full rebuild makes. What a step sets going settles
+   * first (the state's own timer, an edge's start), and counts with it.
+   */
+  function oneGroupAtATime(node: GhostlyNode, baseline: EngineState) {
+    let prev = baseline;
+    const fullEmit = vi.spyOn(node as unknown as { emitState(): void }, "emitState");
+    const viewOfSpy = vi.spyOn(node as unknown as { viewOf(live: { stored: StoredLink }): unknown }, "viewOf");
+    const groupViewSpy = vi.spyOn(node as unknown as { groupStateView(group: { id: string }): unknown }, "groupStateView");
+    return async (groupId: string) => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(fullEmit).not.toHaveBeenCalled();
+      const next = flushScheduled(node);
+      // Only that group's view was built again: no other group's, and no 1:1 chat's (its own edges may be).
+      expect([...new Set(groupViewSpy.mock.calls.map(([g]) => g.id))]).toEqual([groupId]);
+      expect(viewOfSpy.mock.calls.map(([live]) => live.stored).filter((s) => !s.group)).toHaveLength(0);
+      for (const group of next.groups) if (group.id !== groupId) expect(group).toBe(prev.groups.find((g) => g.id === group.id));
+      expect(next.groups.filter((g) => g.id === groupId)).toHaveLength(1);
+      prev = assertMatchesFreshState(node, next);
+      viewOfSpy.mockClear();
+      groupViewSpy.mockClear();
+      return prev.groups.find((g) => g.id === groupId)!;
+    };
+  }
+
+  /** The edges a step opened for a group (a welcome's first edge): up before the next state is looked at. */
+  async function edgesOpened(node: GhostlyNode, groupId: string, count: number) {
+    await vi.waitFor(() => {
+      expect([...node["links"].values()].filter((l) => l.stored.group === groupId && !l.stored.groupEntry && l.link)).toHaveLength(count);
+    }, { timeout: 15_000 });
+  }
+
+  type GroupsInside = {
+    knocked: Set<string>;
+    sessions: Map<string, GroupSession>;
+    pollKnocks(group: StoredGroup, session: GroupSession, now: number): Promise<void>;
+    noteUnanswered(groupId: string, now: number, count: number): void;
+  };
+  type CommunitiesInside = {
+    knocked: Set<string>;
+    live: Map<string, { session: CommunitySession; pendingEntries: Map<string, number>; doorKey?: string }>;
+  };
+
+  it("a private group joined by its link: the knock, the full and invite frames and the welcome rebuild only its view", async () => {
+    const { node, baseline } = await seedMixedWorld();
+    const expectOnly = oneGroupAtATime(node, baseline);
+    const groups = node.groups as unknown as GroupsInside;
+    // The admin's app is elsewhere: its own session answers as that app would.
+    const admin = new GroupSession(GroupSession.create("Linked", Date.now()), { save: async () => {}, send: () => {}, message: () => {}, changed: () => {} });
+    const g = admin.id;
+
+    // Opened, and knocking: a group not listed before is added, every other view kept.
+    await node.groups.joinByLink(encodeGroupEntryLink({ g, host: createIdentity().pubKeyZ32 }));
+    await vi.waitFor(() => expect(groups.knocked.has(g)).toBe(true));
+    expect((await expectOnly(g)).invitation?.viaLink).toBe(true);
+    const entry = node.groups.record(g)!.invitation!;
+
+    // The admin's side says the group has no room yet.
+    await node.groups.handleContactFrame(entry.linkId, { t: "group-full", g, n: 3, max: 3 });
+    expect((await expectOnly(g)).invitation?.full).toEqual({ n: 3, max: 3 });
+
+    // It invites: the joiner accepts at once.
+    await node.groups.handleContactFrame(entry.linkId, { ...admin.inviteFrame() });
+    expect((await expectOnly(g)).invitation?.stage).toBe("admitted");
+
+    // The welcome: the invitation becomes the group, under the same id, with its first edge.
+    const joiner = identityFromSeedB64(entry.seedB64!).pubKeyZ32;
+    for (const piece of await admin.admit(joiner)) await node.groups.handleContactFrame(entry.linkId, { ...piece });
+    await edgesOpened(node, g, 1);
+    const member = await expectOnly(g);
+    expect(member).toMatchObject({ status: "active", myKey: joiner });
+    expect(member.invitation).toBeUndefined();
+  });
+
+  it("a private group's admin: a knock let in, entries jammed and a contact's invitation rebuild only that group's view", async () => {
+    const { node, chatA, mesh1 } = await seedMixedWorld();
+    await node.groups.enableLink(mesh1.id);
+    const expectOnly = oneGroupAtATime(node, flushScheduled(node));
+    const groups = node.groups as unknown as GroupsInside;
+    const record = node.groups.record(mesh1.id)!;
+    const link = { g: mesh1.id, host: identityFromSeedB64(record.entry!.seedB64).pubKeyZ32 };
+    const joiner = createIdentity().pubKeyZ32;
+    vi.spyOn(node.groupTransport, "resolve").mockImplementation(async (key) =>
+      (key === knockIdentity(link).pubKeyZ32 ? { records: knockRecords(link, [{ key: joiner, ts: Date.now() }]) } : null) as never);
+
+    // A knock read: the entry session opens; the admin's app invites on it, and the joiner accepts.
+    await groups.pollKnocks(record, groups.sessions.get(mesh1.id)!, Date.now());
+    const entryId = [...node["links"].values()].find((l) => l.stored.groupEntry === "host" && l.stored.groupPeer === joiner)!.stored.id;
+    node.groups.entryReady(mesh1.id, entryId, joiner);
+    await node.groups.handleContactFrame(entryId, { t: "group-accept", g: mesh1.id, key: joiner });
+    expect((await expectOnly(mesh1.id)).members.map((m) => m.key)).toContain(joiner);
+
+    // Entry sessions nobody answered: the admin is told the link may be jammed.
+    groups.noteUnanswered(mesh1.id, Date.now(), 8);
+    expect((await expectOnly(mesh1.id)).entryJammed).toBe(true);
+
+    // A contact's invitation to a group not held here: added to the list, every other view kept.
+    const invited = GroupSession.create("Invited", Date.now()).id;
+    await node.groups.handleContactFrame(chatA.id, { t: "group-invite", g: invited, name: "Invited", admin: createIdentity().pubKeyZ32, e: 0, n: 3 });
+    expect((await expectOnly(invited)).invitation?.linkId).toBe(chatA.id);
+  });
+
+  it("a community joined by its link: the knock, the full and invite frames and the welcome rebuild only its view", async () => {
+    const { node, baseline } = await seedMixedWorld();
+    const expectOnly = oneGroupAtATime(node, baseline);
+    const communities = node.groups.communities as unknown as CommunitiesInside;
+    const door = new CommunitySession(CommunitySession.create("Open", Date.now()), { save: async () => {}, broadcast: () => {}, direct: () => {}, addressed: () => {}, message: () => {}, changed: () => {} });
+    const g = door.id;
+
+    await node.groups.joinByLink(encodeCommunityLink({ g, host: door.entryKey }));
+    await vi.waitFor(() => expect(communities.knocked.has(g)).toBe(true));
+    expect((await expectOnly(g)).invitation?.viaLink).toBe(true);
+    const joining = node.groups.record(g)!.joining!;
+
+    await node.groups.handleContactFrame(joining.linkId, { t: "group-full", v: 2, g, n: 10, max: 10 });
+    expect((await expectOnly(g)).invitation?.full).toEqual({ n: 10, max: 10 });
+
+    await node.groups.handleContactFrame(joining.linkId, { ...door.inviteFrame() });
+    expect((await expectOnly(g)).invitation?.stage).toBe("admitted");
+
+    const joiner = identityFromSeedB64(joining.seedB64).pubKeyZ32;
+    for (const piece of await door.admit(joiner)) await node.groups.handleContactFrame(joining.linkId, { ...piece });
+    await edgesOpened(node, g, 1);
+    const member = await expectOnly(g);
+    expect(member).toMatchObject({ status: "active", myKey: joiner, profile: "community" });
+    expect(member.invitation).toBeUndefined();
+  });
+
+  it("a community's hub letting a joiner in rebuilds only that community's view", async () => {
+    const { node, baseline, comm1 } = await seedMixedWorld();
+    const expectOnly = oneGroupAtATime(node, baseline);
+    const live = (node.groups.communities as unknown as CommunitiesInside).live.get(comm1.id)!;
+    const s = live.session, joiner = createIdentity().pubKeyZ32;
+    // At the door: the joiner's knock answered with an entry session (as `answerKnocks` opens it), the invite sent on it.
+    const entryId = await node.openEntry({ g: comm1.id, host: s.entryKey }, "host", s.state.entry.seedB64!, joiner);
+    live.pendingEntries.set(joiner, Date.now());
+    live.doorKey = s.entryKey;
+    node.groups.entryReady(comm1.id, entryId, joiner);
+    await node.groups.handleContactFrame(entryId, { t: "group-accept", v: 2, g: comm1.id, key: joiner });
+    expect((await expectOnly(comm1.id)).members.map((m) => m.key)).toContain(joiner);
   });
 
   it("true global lifecycle transitions still invalidate all chat and group views", async () => {

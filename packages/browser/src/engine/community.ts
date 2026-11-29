@@ -731,7 +731,7 @@ export class Communities {
     group.joining = { g: link.g, host: link.host, seedB64, linkId, name: group.community?.name ?? "", inviter: "", pieces: [], since, ...(check && { check: true }), ...(check && opened && { opened }) };
     this.stored.set(link.g, group);
     await this.store.putGroup(group);
-    this.host.emit();
+    this.host.emit(undefined, link.g);
     traceJoin(link.g, "join.start");
     void this.knock(group, since).catch(() => {});
   }
@@ -743,7 +743,7 @@ export class Communities {
     this.knockingSince.set(groupId, now);
     this.lastKnock.delete(groupId); this.knocked.delete(groupId); this.knockRead.delete(groupId);
     await this.reopenEntry(group.joining);
-    this.host.emit();
+    this.host.emit(undefined, groupId);
     void this.knock(group, now).catch(() => {});
   }
 
@@ -760,7 +760,7 @@ export class Communities {
     traceJoin(g, "join.replaced");
     await this.store.putGroup(group);
     await this.host.closeEdge(joining.linkId);
-    this.host.emit();
+    this.host.emit(undefined, g);
   }
 
   /** The joiner's side of the link's entry session, opened again where it is gone (the same key, so the same session). */
@@ -778,7 +778,7 @@ export class Communities {
     this.knockingWith.delete(group.id); this.knockRead.delete(group.id);
     await this.host.closeEdge(joining.linkId);
     await this.store.putGroup(group);
-    this.host.emit();
+    this.host.emit(undefined, group.id);
   }
 
   /** Whether a message of mine could go to the group now: the refusal `send` would answer for not being in it, or null. */
@@ -1098,7 +1098,7 @@ export class Communities {
           countWaitingJoin(this.host, group.id, now, false);
           traceJoin(group.id, "join.unanswered");
           await this.host.closeEdge(group.joining.linkId).catch(() => {});
-          this.host.emit();
+          this.host.emit(undefined, group.id);
           continue;
         }
         // Nobody answering: less often the longer it waits, at one pace with the app's other joins (`joinKnockWait`).
@@ -2234,7 +2234,7 @@ export class Communities {
     const others = knocks.filter(k => k.key !== me && now - k.ts < 2 * this.timings.slowKnockMs).length;
     const moved = (this.knockingWith.get(group.id) ?? 0) !== others;
     this.knockingWith.set(group.id, others);
-    if (!this.knocked.has(group.id) || moved) { this.knocked.add(group.id); this.host.emit(); }
+    if (!this.knocked.has(group.id) || moved) { this.knocked.add(group.id); this.host.emit(undefined, group.id); }
   }
 
   /**
@@ -2305,7 +2305,7 @@ export class Communities {
         traceJoin(g, "invite.received");
         await this.store.putGroup(group);
         this.host.sendOnLink(linkId, { t: "group-accept", v: 2, g, key: identityFromSeedB64(joining.seedB64).pubKeyZ32 });
-        this.host.emit();
+        this.host.emit(undefined, g);
         return;
       }
       case "group-full": {
@@ -2316,7 +2316,7 @@ export class Communities {
         if ((max as number) < 1 || (max as number) > COMMUNITY_LIMITS.members || (n as number) < 0 || (n as number) > (max as number)) return;
         this.toldFull.set(g, { n: n as number, max: max as number, at: this.now() });
         traceJoin(g, "full.received");
-        this.host.emit();
+        this.host.emit(undefined, g);
         return;
       }
       case "group-accept": {
@@ -2349,7 +2349,7 @@ export class Communities {
           if (!this.host.edges(g).has(peer)) live.expect.add(peer);
           await this.reconcile(g, live, this.now());
         }
-        this.host.emit();
+        this.host.emit(undefined, g);
         return;
       }
       case "group-chain": {
@@ -2422,7 +2422,7 @@ export class Communities {
         this.knockRead.delete(g);
         await this.host.closeEdge(linkId);
         await this.reconcile(g, live, now);
-        this.host.emit();
+        this.host.emit(undefined, g);
         return;
       }
       case "group-decline": {
