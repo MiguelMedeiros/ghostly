@@ -1536,6 +1536,11 @@ export class DeviceOps {
     let renamed: boolean;
     try { renamed = await work; } finally { this.settingMove = null; }
     if (renamed) this.deviceLinks?.hintTurn();
+    // A wallet at home on the device renamed says its new name ("Use it on <device>").
+    if (renamed && [...this.node.walletOps.awayWallets.values()].some((home) => home.key === key)) {
+      await this.node.walletOps.loadWalletHomes();
+      await this.node.refreshWallet().catch(() => {});
+    }
     return this.node.deviceSet();
   }
 
