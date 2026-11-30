@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   BATCH_CAPABILITY_TTL_MS,
   BATCH_MAX_KEYS,
+  BATCH_UNSUPPORTED_STATUSES,
   BREAKER_THRESHOLD,
   BatchCapabilityCache,
   DiscoveryBudgetError,
@@ -110,6 +111,8 @@ describe("relay batch wire helpers", () => {
     expect(isBatchUnsupportedStatus(405)).toBe(true);
     expect(isBatchUnsupportedStatus(501)).toBe(true);
     for (const other of [200, 400, 403, 429, 500, 502, 503]) expect(isBatchUnsupportedStatus(other)).toBe(false);
+    expect(BATCH_UNSUPPORTED_STATUSES).toEqual([404, 405, 501]);
+    for (const status of BATCH_UNSUPPORTED_STATUSES) expect(isBatchUnsupportedStatus(status)).toBe(true);
 
     const cache = new BatchCapabilityCache(10_000);
     expect(cache.get("https://a.test", 1_000)).toBe("unknown");
