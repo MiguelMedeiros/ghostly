@@ -471,9 +471,10 @@ const WALLETS: Record<string, Method> = {
     if (!amount) throw new CliError("bad_request", "amount is required");
     const n = network(params);
     const quoteOnly = bool(params, "quoteOnly");
-    const confirmed = bool(params, "confirmReal") || bool(params, "confirm");
+    // Only the real-money word confirms Mainnet, as for every other spend: a plain `confirm` is the CLI's generic yes.
+    const confirmed = bool(params, "confirmReal");
     if (!quoteOnly && n === "mainnet" && !confirmed) {
-      throw new CliError("confirm", "This withdraws real money (Mainnet): pass --confirm or --confirm-real to confirm this withdrawal");
+      throw new CliError("confirm", "This withdraws real money (Mainnet): pass --confirm-real to confirm this withdrawal");
     }
     const rawMint = str(params, "mint");
     const mint = rawMint !== undefined ? mintUrlShape({ url: rawMint }) : undefined;
