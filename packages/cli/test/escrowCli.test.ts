@@ -246,7 +246,7 @@ describe("ghostly escrow CLI & structured listen --turns events", () => {
 
         const closedArb = ok(
           await ghostly(["--home", dir, "escrow", "market", "close", groupRef, "pls-arb-cli01"]),
-        ) as { listing: { status: string } };
+        ) as { listing: { status: string }; messageId: string };
         expect(closedArb.listing.status).toBe("closed");
 
         const afterClose = ok(
@@ -263,6 +263,29 @@ describe("ghostly escrow CLI & structured listen --turns events", () => {
           ]),
         ) as { listings: unknown[] };
         expect(afterClose.listings).toEqual([]);
+
+        // 6b. Only an active listing of mine closes. A typo is not_found (exit 3) naming `escrow market list` and posts
+        // nothing; closing mine again answers as the first close did and posts nothing either.
+        const closingLines = async () =>
+          (ok(await ghostly(["--home", dir, "group", "history", createdGroup.group, "--limit", "200"])).messages as { id: string; text?: string }[])
+            .filter((m) => m.text?.startsWith("🔒 Closed marketplace listing"))
+            .map((m) => m.id);
+        const arbClosing = closedArb.messageId;
+        expect(await closingLines()).toEqual([arbClosing]);
+        ok(await ghostly(["--home", dir, "escrow", "market", "post", groupRef, "--id", "pls-icons", "--type", "offer", "--title", "Icons"]));
+        const typo = error(await ghostly(["--home", dir, "escrow", "market", "close", groupRef, "pls-icnos"]), "not_found", 3);
+        expect(typo.message).toContain("ghostly escrow market list");
+        expect(typo.message).toContain('"pls-icnos"');
+        expect(await closingLines()).toEqual([arbClosing]);
+        const closedIcons = ok(await ghostly(["--home", dir, "escrow", "market", "close", groupRef, "pls-icons"])) as {
+          listing: { id: string; title: string; status: string };
+          messageId: string;
+        };
+        expect(closedIcons.listing).toMatchObject({ id: "pls-icons", title: "Icons", status: "closed" });
+        expect(await closingLines()).toEqual([arbClosing, closedIcons.messageId]);
+        const closedAgain = ok(await ghostly(["--home", dir, "escrow", "market", "close", groupRef, "pls-icons"]));
+        expect(closedAgain).toEqual(closedIcons);
+        expect(await closingLines()).toEqual([arbClosing, closedIcons.messageId]);
       } finally {
         await daemon.stop();
       }
