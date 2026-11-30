@@ -22,7 +22,6 @@ export function loadProviderRegistry(): Promise<ProviderRegistry> {
   });
 }
 
-export const providerRegistryLoaded = (): boolean => !!registry;
 export const loadedProviderRegistry = (): ProviderRegistry | undefined => registry;
 
 /** True when any network has a saved custom Lightning card/source or any saved on-chain Bitcoin source. */
