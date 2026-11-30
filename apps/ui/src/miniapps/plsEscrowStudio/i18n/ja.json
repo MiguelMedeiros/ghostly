@@ -170,6 +170,7 @@
     "itemsHeading": "固定された証拠項目 ({{count}} / {{max}})",
     "noItems": "まだ証拠項目がありません。ローカルファイルを選択するか、上で声明をハッシュ化してください。",
     "removeItem": "削除",
+    "removeItemNamed": "{{name}}を削除",
     "disputeHeading": "2-of-3 紛争フレームプレビュー (escrow.dispute)",
     "openedByLabel": "紛争申立人",
     "role_buyer": "買い手",
