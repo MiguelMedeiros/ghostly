@@ -516,7 +516,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
         addSystemMessage({ id: `me_${timestamp}`, text, sender: "me", timestamp, paymentId });
         return null;
       } catch (e) {
-        return problemText(e, t);
+        return problemText(e, t, "generic", network);
       }
     },
     [wallet, peerKey, addSystemMessage, t],

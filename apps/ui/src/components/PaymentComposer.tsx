@@ -284,7 +284,7 @@ export function PaymentComposer({ balance, onSend, onRequest, onClose, onDone = 
         const err = await onSend(value, memo, network, confirmedReal || undefined);
         if (err) setError(typeof err === "string" ? { tone: "error", title: err } : err); else onDone();
       }
-    } catch (e) { setError(e instanceof Error ? problemText(e, t) : { tone: "error", title: t("payments.composer.error.prepare") }); }
+    } catch (e) { setError(e instanceof Error ? problemText(e, t, "generic", network) : { tone: "error", title: t("payments.composer.error.prepare") }); }
     finally { setBusy(null); }
   };
   // The contact's app answers an ask with a request: review it here, as Pay on that request would. The wait is the ask's
@@ -327,7 +327,7 @@ export function PaymentComposer({ balance, onSend, onRequest, onClose, onDone = 
     try {
       const err = await onRequest(method === "usdt" ? parsePaymentAmount(amount, decimals) : value, memo, method, rail, network, ...(card?.card ? [card.card] : []));
       if (err) setError(typeof err === "string" ? { tone: "error", title: err } : err); else onDone();
-    } catch (e) { setError(e instanceof Error ? problemText(e, t) : { tone: "error", title: t("payments.composer.error.request") }); }
+    } catch (e) { setError(e instanceof Error ? problemText(e, t, "generic", network) : { tone: "error", title: t("payments.composer.error.request") }); }
     finally { setBusy(null); }
   };
 

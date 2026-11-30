@@ -2,7 +2,9 @@ import { parseEngineError, type EngineErrorCode } from "@ghostly/core";
 import type { Translate, TranslationKey } from "../contexts/I18nContext";
 import { formatAmount } from "./amount";
 import { english } from "./english";
+import type { WalletNetwork } from "./platform";
 import { SERVICE_LOCKED } from "./serviceWindows";
+import { satsIn } from "../components/NetworkTag";
 
 /*
  * An error said in the app's language. The engine, the platform layer and the extension throw plain English (they
@@ -16,7 +18,10 @@ interface Rule {
   match: RegExp;
   /** The title: what happened, in a few words. */
   key: TranslationKey;
-  /** What goes into the translation, from the match's named groups (all of them, as they are, by default). */
+  /**
+   * What goes into the translation, from the match's named groups (all of them, as they are, by default). `{{unit}}` is
+   * there too: the sats of the network the error is shown for (NetworkTag `satsIn`), "test sats" on Testnet.
+   */
   params?: (groups: Record<string, string>, t: Translate) => Params;
   /** The next line under the title: what to do, or what is safe ("Nothing was sent"). */
   next?: TranslationKey;
@@ -342,7 +347,7 @@ const RULES: readonly Rule[] = [
   { match: /^Keyset '[^']*' is not a keyset of this mint$/, key: "errors.cashu.unknownKeyset", next: "errors.cashu.unknownKeysetNext" },
   exact("Add a mint in Settings first", "errors.cashu.addMint"),
   exact("Not enough sats in your wallet", "errors.cashu.notEnough"),
-  { match: /^Not enough sats in your wallet: (?<amount>\d[\d.,\s']*?) sats leave room for the fee$/, key: "errors.cashu.notEnoughForFee", params: ({ amount }, t) => ({ amount: sats(amount, t) }) },
+  { match: /^Not enough sats in your wallet: (?<amount>\d[\d.,\s']*?) sats leave room for the fee$/, key: "errors.cashu.notEnoughForFee", params: ({ amount }, t) => ({ room: sats(amount, t) }) },
   exact("None of your mints can pay an invoice with no amount", "errors.cashu.mintsNoAnyAmount", "errors.cashu.mintsNoAnyAmountNext"),
   exact("This invoice is already being paid", "errors.cashu.alreadyPaying"),
   exact("The mint quoted another amount than this invoice's. Nothing was paid.", "errors.cashu.quoteMismatch", "errors.cashu.quoteMismatchNext"),
@@ -949,14 +954,17 @@ export function rawError(cause: unknown): string {
   return text.replace(/^(?:(?:[A-Z][A-Za-z]*)?Error: )+/, "").trim();
 }
 
-/** `cause` said in `t`'s language when it is a known error, else as it came (see above). */
-export function errorText(cause: unknown, t: Translate = english): string {
-  return knownErrorText(cause, t) ?? rawError(cause);
+/**
+ * `cause` said in `t`'s language when it is a known error, else as it came (see above). `network`: the money's, where
+ * the place showing the error knows it: the sats it names are "test sats" on Testnet (the engine's English says "sats").
+ */
+export function errorText(cause: unknown, t: Translate = english, network?: WalletNetwork): string {
+  return knownErrorText(cause, t, network) ?? rawError(cause);
 }
 
 /** `cause` said in `t`'s language, its title and next line as one, when it is a known error; else null. */
-export function knownErrorText(cause: unknown, t: Translate = english): string | null {
-  const parts = knownErrorParts(cause, t);
+export function knownErrorText(cause: unknown, t: Translate = english, network?: WalletNetwork): string | null {
+  const parts = knownErrorParts(cause, t, network);
   return parts ? sentences(parts.title, parts.next, t) : null;
 }
 
@@ -983,28 +991,31 @@ export function readable(raw: string): boolean {
 }
 
 /** A nested reason as a line: in the language when known, as it came when readable (first letter up), else none. */
-function reasonLine(reason: string, t: Translate): string | undefined {
-  const line = knownNested(reason, t) ?? (readable(reason) ? reason : undefined);
+function reasonLine(reason: string, t: Translate, network?: WalletNetwork): string | undefined {
+  const line = knownNested(reason, t, network) ?? (readable(reason) ? reason : undefined);
   // Its first letter up, as a line of its own: not a host's ("mint.example did not answer").
   return line && (/^[^\s]*[.:]\S/.test(line) ? line : line.charAt(0).toUpperCase() + line.slice(1));
 }
 
 /** `reason` known, with or without the final period the message around it may have taken (see nestedError). */
-function knownNested(reason: string, t: Translate): string | null {
-  return knownErrorText(reason, t) ?? (reason.endsWith(".") ? null : knownErrorText(`${reason}.`, t));
+function knownNested(reason: string, t: Translate, network?: WalletNetwork): string | null {
+  return knownErrorText(reason, t, network) ?? (reason.endsWith(".") ? null : knownErrorText(`${reason}.`, t, network));
 }
 
-/** `cause` in three parts when it is a known error (see ErrorParts), else null (lib/problemText.ts gives it a generic title). */
-export function knownErrorParts(cause: unknown, t: Translate = english): ErrorParts | null {
+/**
+ * `cause` in three parts when it is a known error (see ErrorParts), else null (lib/problemText.ts gives it a generic
+ * title). `network`: see errorText; Mainnet's plain "sats" when not given.
+ */
+export function knownErrorParts(cause: unknown, t: Translate = english, network?: WalletNetwork): ErrorParts | null {
   const raw = rawError(cause);
   for (const rule of RULES) {
     const found = raw.match(rule.match);
     if (!found) continue;
     const groups = { ...found.groups };
-    const params = rule.params ? rule.params(groups, t) : groups;
+    const params = { unit: satsIn(t, network ?? "mainnet"), ...(rule.params ? rule.params(groups, t) : groups) };
     const fixed = rule.next ? t(rule.next, params) : undefined;
     if (!rule.reason) return { title: t(rule.key, params), ...(fixed && { next: fixed }), ...(rule.detail && { detail: raw }), ...(rule.info && { info: t(rule.info, params) }) };
-    const reason = reasonLine(groups.reason ?? "", t);
+    const reason = reasonLine(groups.reason ?? "", t, network);
     const detail = reason === undefined ? { detail: raw } : {};
     if (rule.reason === "title" && reason) return { title: reason, ...(fixed && { next: fixed }) };
     const said = rule.reason === "next" ? reason : undefined;

@@ -7,7 +7,7 @@ import { fileMoment, fileMomentLine, fileOfferLine, type FileMoment } from "../.
 import { isGroupFile } from "../../lib/fileStatus";
 import { servicesPlatform, type ChatPayment } from "../../lib/platform";
 import type { ChatFile } from "../../lib/types";
-import { paymentLine, paymentStateLine } from "../paymentWords";
+import { paymentLine, paymentNetwork, paymentStateLine } from "../paymentWords";
 import { appCardsShown } from "../../lib/statusCards";
 import { useAppsAvailable } from "../../lib/apps/flag";
 import { short, spoken } from "./spokenMessage";
@@ -69,8 +69,9 @@ interface PaymentHeard { paymentId: string; line: string | null; language?: stri
 /** A message whose payment's state is followed: a group's note says its own (`noteLine`). */
 const paid = (m: Announceable): m is Announceable & { paymentId: string } => !!m.paymentId && !m.groupPay;
 const paymentNow = (paymentId: string, t: Translate): PaymentHeard => {
-  const payment = servicesPlatform?.wallet?.getPayment(paymentId);
-  return { paymentId, line: payment ? paymentStateLine(t, payment) : null, language: t.language, payment: payment ?? undefined };
+  const wallet = servicesPlatform?.wallet;
+  const payment = wallet?.getPayment(paymentId);
+  return { paymentId, line: payment ? paymentStateLine(t, payment, false, paymentNetwork(payment, wallet!.getState())) : null, language: t.language, payment: payment ?? undefined };
 };
 
 /** Where a group's payment note stands, in no language: a member named again is no step of it. */
@@ -185,7 +186,7 @@ export function MessageAnnouncer({ chat, linkId, messages, nameOf, noteLine, act
       const payment = wallet?.getPayment(heard.paymentId);
       if (!payment || (payment === heard.payment && heard.language === t.language)) continue;
       heard.payment = payment;
-      const line = paymentStateLine(t, payment);
+      const line = paymentStateLine(t, payment, false, paymentNetwork(payment, wallet!.getState()));
       if (line === heard.line && heard.language === t.language) continue;
       const before = heard.line, sameLanguage = heard.language === t.language;
       heard.line = line;
