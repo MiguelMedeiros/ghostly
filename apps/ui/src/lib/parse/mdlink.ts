@@ -106,8 +106,8 @@ const BY_WIDTH = ["\u200a", "\u2006", "\u2009\u202f", "\u2008\u205f", "\u2005", 
   },
 );
 
-/** A run of letters and their marks: a word, read on its own. */
-const WORD = /[\p{L}\p{M}]+/gu;
+/** A run of letters and their marks, read on its own as a Vietnamese syllable or not. */
+const LETTER_RUN = /[\p{L}\p{M}]+/gu;
 /**
  * A Vietnamese syllable in the low tone, decomposed (NFD) and in lower case: its dot below is a tone mark on its vowel
  * ("Bệnh", "Mạng", "Lịch"), not a dot. Initial consonant, up to two vowels, the toned vowel (horn, dot below, then
@@ -142,7 +142,7 @@ const CONTROL = /(?!\t)\p{Cc}/u;
 export function labelMisleads(label: string, url: string): boolean {
   // A letter with a dot below ("ḷ") is drawn as the letter and U+0323, which reads as a dot: split it into both.
   // A Vietnamese word keeps its letters whole ("Lịch" is a word, not "li.ch").
-  label = label.normalize("NFD").replace(WORD, (word) => (VIETNAMESE_LOW_TONE.test(word.toLowerCase()) ? word.normalize("NFC") : word));
+  label = label.normalize("NFD").replace(LETTER_RUN, (word) => (VIETNAMESE_LOW_TONE.test(word.toLowerCase()) ? word.normalize("NFC") : word));
   const target = hostOf(url);
   if (!target) return true;
   if (CONTROL.test(label) || new RegExp(INVISIBLE.source, "u").test(label.replace(EMOJI, ""))) return true;
