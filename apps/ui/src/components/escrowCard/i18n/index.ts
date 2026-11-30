@@ -59,3 +59,49 @@ export function useEscrowCardI18n(): {
   const e = useMemo(() => escrowCardTranslatorFor(language), [language]);
   return { e, language, dir };
 }
+
+const LOCALIZED_ERROR_CODES = new Set<keyof EscrowCardDict["errors"]>([
+  "address_in_use",
+  "address_mismatch",
+  "amount_out_of_range",
+  "duplicate_pubkey",
+  "dust_amount",
+  "fee_above_cap",
+  "fee_below_relay_floor",
+  "invalid_address",
+  "invalid_psbt_or_tx",
+  "invalid_signature",
+  "invalid_terms_hash",
+  "invalid_timelock",
+  "invalid_transition",
+  "mainnet_disabled",
+  "network_mismatch",
+  "unknown_network",
+]);
+
+/** Maps `PlsEscrowError` / `validateEscrowPayoutAddress` error codes (and port-serialized messages) to localized strings. */
+export function localizeEscrowError(err: unknown, e: EscrowCardTranslate): string {
+  if (err && typeof err === "object") {
+    const rawCode = (err as { code?: unknown }).code;
+    if (
+      typeof rawCode === "string" &&
+      LOCALIZED_ERROR_CODES.has(rawCode as keyof EscrowCardDict["errors"])
+    ) {
+      return e(`errors.${rawCode as keyof EscrowCardDict["errors"]}`);
+    }
+  }
+  const msg =
+    err instanceof Error
+      ? err.message
+      : err && typeof err === "object" && typeof (err as { reason?: unknown }).reason === "string"
+        ? String((err as { reason: string }).reason)
+        : String(err);
+  if (/mainnet.+disabled|bc1/i.test(msg)) return e("errors.mainnet_disabled");
+  if (/network mismatch|hrp|prefix/i.test(msg)) return e("errors.network_mismatch");
+  if (/already bound as|duplicate/i.test(msg)) return e("errors.duplicate_pubkey");
+  if (/pinned to another participant/i.test(msg)) return e("errors.invalid_signature");
+  if (/already used by escrow|address_in_use/i.test(msg)) return e("errors.address_in_use");
+  if (/dust/i.test(msg)) return e("errors.dust_amount");
+  if (/payout address|valid.+address|bech32/i.test(msg)) return e("errors.invalid_address");
+  return msg;
+}

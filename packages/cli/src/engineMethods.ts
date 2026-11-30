@@ -287,6 +287,7 @@ export const ENGINE_PARAMS: Readonly<Record<string, string>> = {
   escrowDispute: "EscrowDisputeRequest",
   escrowArbitrate: "EscrowArbitrateRequest",
   escrowCancel: "{ id, linkId?, reason? }",
+  escrowSweepPayout: "EscrowSweepRequest",
   escrowMarketPost: "EscrowMarketPostRequest",
   escrowMarketList: "{ linkId?, listingType?, search? }?",
   escrowMarketClose: "{ linkId, id }",

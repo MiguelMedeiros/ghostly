@@ -21,6 +21,7 @@ import { pairedWireReply, replyRef, replyTo as replyToOriginal } from "../shared
 import { paymentAlias } from "../shared/paymentIds";
 import { buttonPress, buttonsState, messageButtons } from "../shared/buttons";
 import { canEdit, canRemove, isJoinNotice, takesPeerEdit, withEdit } from "../shared/edits";
+import { isPurePlsEscrowEnvelope } from "../shared/plsEscrowFilter";
 import { CardEditPacer, EditBuffer, EditQueue } from "./edits";
 import { QuotePurges, QuoteSweeps, removalNumber, removalRow, withRemoval, type Removal, type RemovedQuotes } from "./removals";
 import { composeDetails, pathSnapshot, withSend, type PathSnapshot } from "./messageDetails";
@@ -1400,6 +1401,7 @@ export class ChatOps {
     });
     if (updated) {
       if (edit.sc?.kind === "escrow") void this.node.escrowOps.onPeerCardObserved(linkId, edit.sc).catch(() => {});
+      if (updated.text.includes("```pls-escrow-card")) void this.node.escrowOps.onPeerTextCardEdited(linkId, updated.text).catch(() => {});
       await this.node.messagesChanged(linkId, [message.id]);
     }
   }
@@ -2913,6 +2915,14 @@ export class ChatOps {
     else if (message.sender === "me" && message.paymentId && !message.delivery && live && !message.details?.sends) {
       const at = Date.now();
       message = { ...message, details: { ...withSend(message.details, { at, ...pathSnapshot(live, message.via), result: "sent" }), sentAt: at } };
+    }
+    if (isPurePlsEscrowEnvelope(message)) {
+      const accepted = await this.node.escrowOps
+        .ingestIncomingProtocolBeforeStore(message)
+        .catch(() => false);
+      if (accepted !== undefined) {
+        message = { ...message, escrowProtocol: accepted };
+      }
     }
     if (!(await this.addRowWhile(message, kept))) return false;
     this.trackUnresolvedQuote(message, true);

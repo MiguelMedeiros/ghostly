@@ -76,6 +76,7 @@ import {
   type EscrowMarketPostResult,
   type EscrowProposeRequest,
   type EscrowSettleRequest,
+  type EscrowSweepRequest,
   type EscrowView,
 } from "./escrowOps";
 import type { PlsMarketListingFrame, PlsMarketListingType } from "@ghostly/core";
@@ -1290,6 +1291,7 @@ export class GhostlyNode implements EngineImplementation {
   escrowDispute(params: EscrowDisputeRequest): Promise<EscrowCommandResult> { return this.escrowOps.escrowDispute(params); }
   escrowArbitrate(params: EscrowArbitrateRequest): Promise<EscrowActionResult> { return this.escrowOps.escrowArbitrate(params); }
   escrowCancel(params: { id: string; linkId?: string; reason?: string }): Promise<EscrowCommandResult> { return this.escrowOps.escrowCancel(params); }
+  escrowSweepPayout(params: EscrowSweepRequest): Promise<EscrowActionResult> { return this.escrowOps.escrowSweepPayout(params); }
   escrowMarketPost(params: EscrowMarketPostRequest): Promise<EscrowMarketPostResult> { return this.escrowOps.escrowMarketPost(params); }
   escrowMarketList(params?: { linkId?: string; listingType?: PlsMarketListingType; search?: string }): Promise<PlsMarketListingFrame[]> { return this.escrowOps.escrowMarketList(params); }
   escrowMarketClose(params: { linkId: string; id: string }): Promise<EscrowMarketPostResult> { return this.escrowOps.escrowMarketClose(params); }

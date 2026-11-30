@@ -6,6 +6,7 @@
     "connectingCommunity": "Sei dentro. I messaggi partono appena si raggiunge un membro.",
     "connectingMembers": "Sei dentro. I messaggi partono appena si raggiunge un membro.",
     "editFailed": "Impossibile modificare il messaggio",
+    "escrowNeedThree": "Il deposito a garanzia richiede almeno 3 membri nel gruppo",
     "gone": "Questo gruppo non è più su questo dispositivo.",
     "invitation": "Invito da {{contact}}",
     "invitationUnknown": "Invito da un contatto",

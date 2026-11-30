@@ -9,7 +9,7 @@ import { callApi, type ApiContext } from "../src/api";
 import { CliError } from "../src/errors";
 import { EventHub, type GhostlyEvent } from "../src/events";
 import { eventHandler, toEscrowTurn } from "../src/listen";
-import { error, ghostly, home, ok } from "./support/cli";
+import { Running, error, ghostly, home, ok } from "./support/cli";
 
 function baseEngineState(escrows: EscrowSummaryView[] = []): EngineState {
   return {
@@ -60,186 +60,219 @@ describe("ghostly escrow CLI & structured listen --turns events", () => {
     async () => {
       const dir = home("escrow-cli");
       ok(await ghostly(["--home", dir, "settings", "set", "online", "false"]));
-      const createdGroup = ok(await ghostly(["--home", dir, "group", "create", "MarketDesk", "--mesh"])) as {
-        group: string;
-      };
-      const groupRef = `group:${createdGroup.group}`;
+      const daemon = new Running(["--home", dir, "daemon"]);
+      try {
+        await daemon.waitFor((line) => line.daemon === "ready");
+        const createdGroup = ok(await ghostly(["--home", dir, "group", "create", "MarketDesk", "--mesh"])) as {
+          group: string;
+        };
+        const groupRef = `group:${createdGroup.group}`;
 
-      // 1. Mainnet is strictly refused (`ESCROW_MAINNET_ENABLED = false` -> exit 1 `refused`).
-      const mainnetErr = error(
-        await ghostly([
-          "--home",
-          dir,
-          "escrow",
-          "propose",
-          groupRef,
-          "50000",
-          "--title",
-          "Mainnet attempt",
-          "--network",
-          "mainnet",
-          "--terms",
-          "Should be blocked",
-        ]),
-        "refused",
-        1,
-      );
-      expect(mainnetErr.message).toMatch(/Mainnet escrow is disabled/i);
-
-      // 1b. Seller-initiated `escrow propose --role seller` is refused (`pls-agent` parity: only buyer proposes).
-      const sellerPropErr = error(
-        await ghostly([
-          "--home",
-          dir,
-          "escrow",
-          "propose",
-          groupRef,
-          "50000",
-          "--title",
-          "Seller propose forbidden",
-          "--role",
-          "seller",
-          "--terms",
-          "nope",
-        ]),
-        "usage",
-        2,
-      );
-      expect(sellerPropErr.code).toBe("usage");
-
-      // 2. Propose with `--stdin` terms (safe against shell injection and leading dashes).
-      const proposed = ok(
-        await ghostly(
-          [
+        // 1. Mainnet is strictly refused (`ESCROW_MAINNET_ENABLED = false` -> exit 1 `refused`).
+        const mainnetErr = error(
+          await ghostly([
             "--home",
             dir,
             "escrow",
             "propose",
             groupRef,
-            "75000",
+            "50000",
             "--title",
-            "Audit milestone",
+            "Mainnet attempt",
             "--network",
-            "mutinynet",
-            "--stdin",
-          ],
-          { input: "--deliver-signed-report-v1\n" },
-        ),
-      ) as { escrow: { id: string; state: string; amountSats: number; network: string } };
-      expect(proposed.escrow.id).toMatch(/^esc_[a-z0-9]{16}$/);
-      expect(proposed.escrow.state).toBe("proposed");
-      expect(proposed.escrow.amountSats).toBe(75_000);
-      expect(proposed.escrow.network).toBe("mutinynet");
+            "mainnet",
+            "--terms",
+            "Should be blocked",
+          ]),
+          "refused",
+          1,
+        );
+        expect(mainnetErr.message).toMatch(/Mainnet escrow is disabled/i);
 
-      const escrowId = proposed.escrow.id;
+        // 1b. Non-buyer `escrow propose --role arbitrator` and `--role seller` are refused (`usage` exit 2) for v1.16.0 wire compatibility!
+        const arbPropErr = error(
+          await ghostly([
+            "--home",
+            dir,
+            "escrow",
+            "propose",
+            groupRef,
+            "50000",
+            "--title",
+            "Arbitrator propose forbidden",
+            "--role",
+            "arbitrator",
+            "--terms",
+            "nope",
+          ]),
+          "usage",
+          2,
+        );
+        expect(arbPropErr.code).toBe("usage");
 
-      // 3. Also test `--terms-file` proposal.
-      const tmp = mkdtempSync(join(tmpdir(), "ghostly-escrow-terms-"));
-      const termsPath = join(tmp, "terms.txt");
-      writeFileSync(termsPath, "Milestone 2 contract specification", "utf8");
-      const proposed2 = ok(
-        await ghostly([
-          "--home",
-          dir,
-          "escrow",
-          "propose",
-          groupRef,
-          "25000",
-          "--title",
-          "Docs milestone",
-          "--terms-file",
-          termsPath,
-        ]),
-      ) as { escrow: { id: string } };
-      expect(proposed2.escrow.id).toMatch(/^esc_/);
+        const sellerPropErr = error(
+          await ghostly([
+            "--home",
+            dir,
+            "escrow",
+            "propose",
+            groupRef,
+            "30000",
+            "--title",
+            "Seller offer contract",
+            "--role",
+            "seller",
+            "--terms",
+            "Deliver signed release package",
+          ]),
+          "usage",
+          2,
+        );
+        expect(sellerPropErr.code).toBe("usage");
 
-      // 4. `escrow status` and `escrow list` (read-only offline one-shots).
-      const status = ok(await ghostly(["--home", dir, "escrow", "status", escrowId])) as {
-        id: string;
-        state: string;
-      };
-      expect(status.id).toBe(escrowId);
-      expect(status.state).toBe("proposed");
+        // 2. Propose with `--stdin` terms (safe against shell injection and leading dashes).
+        const proposed = ok(
+          await ghostly(
+            [
+              "--home",
+              dir,
+              "escrow",
+              "propose",
+              groupRef,
+              "75000",
+              "--title",
+              "Audit milestone",
+              "--network",
+              "mutinynet",
+              "--stdin",
+            ],
+            { input: "--deliver-signed-report-v1\n" },
+          ),
+        ) as { escrow: { id: string; state: string; amountSats: number; network: string } };
+        expect(proposed.escrow.id).toMatch(/^esc_[a-z0-9]{16}$/);
+        expect(proposed.escrow.state).toBe("proposed");
+        expect(proposed.escrow.amountSats).toBe(75_000);
+        expect(proposed.escrow.network).toBe("mutinynet");
 
-      const listed = ok(
-        await ghostly(["--home", dir, "escrow", "list", "--chat", groupRef, "--state", "proposed"]),
-      ) as { escrows: { id: string }[] };
-      expect(listed.escrows.map((e) => e.id)).toContain(escrowId);
+        const escrowId = proposed.escrow.id;
 
-      // 5. Cancel unfunded proposal with `--stdin` reason.
-      const cancelled = ok(
-        await ghostly(["--home", dir, "escrow", "cancel", escrowId, "--stdin"], {
-          input: "Scope merged into milestone 2",
-        }),
-      ) as { escrow: { state: string; cancelReason: string } };
-      expect(cancelled.escrow.state).toBe("cancelled");
-      expect(cancelled.escrow.cancelReason).toBe("Scope merged into milestone 2");
+        // 3. Also test `--terms-file` proposal.
+        const tmp = mkdtempSync(join(tmpdir(), "ghostly-escrow-terms-"));
+        const termsPath = join(tmp, "terms.txt");
+        writeFileSync(termsPath, "Milestone 2 contract specification", "utf8");
+        const proposed2 = ok(
+          await ghostly([
+            "--home",
+            dir,
+            "escrow",
+            "propose",
+            groupRef,
+            "25000",
+            "--title",
+            "Docs milestone",
+            "--terms-file",
+            termsPath,
+          ]),
+        ) as { escrow: { id: string } };
+        expect(proposed2.escrow.id).toMatch(/^esc_/);
 
-      // 6. Post, filter (`--type arbitrator`, `--search`), and close signed `pls-market/1` listings!
-      const postedArb = ok(
-        await ghostly(
-          [
+        // 4. `escrow status` and `escrow list`.
+        const status = ok(await ghostly(["--home", dir, "escrow", "status", escrowId])) as {
+          id: string;
+          state: string;
+        };
+        expect(status.id).toBe(escrowId);
+        expect(status.state).toBe("proposed");
+
+        const listed = ok(
+          await ghostly(["--home", dir, "escrow", "list", "--chat", groupRef, "--state", "proposed"]),
+        ) as { escrows: { id: string }[] };
+        expect(listed.escrows.map((e) => e.id)).toContain(escrowId);
+
+        // 5. Cancel unfunded proposal with `--stdin` reason.
+        const cancelled = ok(
+          await ghostly(["--home", dir, "escrow", "cancel", escrowId, "--stdin"], {
+            input: "Scope merged into milestone 2",
+          }),
+        ) as { escrow: { state: string; cancelReason: string } };
+        expect(cancelled.escrow.state).toBe("cancelled");
+        expect(cancelled.escrow.cancelReason).toBe("Scope merged into milestone 2");
+
+        // 6. Post, filter (`--type arbitrator`, `--search`), and close signed `pls-market/1` listings!
+        const postedArb = ok(
+          await ghostly(
+            [
+              "--home",
+              dir,
+              "escrow",
+              "market",
+              "post",
+              groupRef,
+              "--id",
+              "pls-arb-cli01",
+              "--type",
+              "arbitrator",
+              "--title",
+              "Signet Taproot Arbitrator",
+              "--summary",
+              "Fast 2-of-3 dispute resolution",
+              "--price-sats",
+              "1200",
+              "--stdin",
+            ],
+            { input: "Available daily for Mutinynet and Signet contracts." },
+          ),
+        ) as { listing: { id: string; listingType: string; sig: string } };
+        expect(postedArb.listing.id).toBe("pls-arb-cli01");
+        expect(postedArb.listing.listingType).toBe("arbitrator");
+        expect(postedArb.listing.sig).toMatch(/^[0-9a-f]{128}$/);
+
+        const marketList = ok(
+          await ghostly([
             "--home",
             dir,
             "escrow",
             "market",
-            "post",
+            "list",
+            "--chat",
             groupRef,
-            "--id",
-            "pls-arb-cli01",
             "--type",
             "arbitrator",
-            "--title",
-            "Signet Taproot Arbitrator",
-            "--summary",
-            "Fast 2-of-3 dispute resolution",
-            "--price-sats",
-            "1200",
-            "--stdin",
-          ],
-          { input: "Available daily for Mutinynet and Signet contracts." },
-        ),
-      ) as { listing: { id: string; listingType: string; sig: string } };
-      expect(postedArb.listing.id).toBe("pls-arb-cli01");
-      expect(postedArb.listing.listingType).toBe("arbitrator");
-      expect(postedArb.listing.sig).toMatch(/^[0-9a-f]{128}$/);
+            "--search",
+            "taproot",
+          ]),
+        ) as { listings: { id: string }[] };
+        expect(marketList.listings.map((l) => l.id)).toEqual(["pls-arb-cli01"]);
 
-      const marketList = ok(
-        await ghostly([
-          "--home",
-          dir,
-          "escrow",
-          "market",
-          "list",
-          "--chat",
-          groupRef,
-          "--type",
-          "arbitrator",
-          "--search",
-          "taproot",
-        ]),
-      ) as { listings: { id: string }[] };
-      expect(marketList.listings.map((l) => l.id)).toEqual(["pls-arb-cli01"]);
+        const closedArb = ok(
+          await ghostly(["--home", dir, "escrow", "market", "close", groupRef, "pls-arb-cli01"]),
+        ) as { listing: { status: string } };
+        expect(closedArb.listing.status).toBe("closed");
 
-      const closedArb = ok(
-        await ghostly(["--home", dir, "escrow", "market", "close", groupRef, "pls-arb-cli01"]),
-      ) as { listing: { status: string } };
-      expect(closedArb.listing.status).toBe("closed");
+        const afterClose = ok(
+          await ghostly([
+            "--home",
+            dir,
+            "escrow",
+            "market",
+            "list",
+            "--chat",
+            groupRef,
+            "--type",
+            "arbitrator",
+          ]),
+        ) as { listings: unknown[] };
+        expect(afterClose.listings).toEqual([]);
+      } finally {
+        await daemon.stop();
+      }
 
-      const afterClose = ok(
-        await ghostly([
-          "--home",
-          dir,
-          "escrow",
-          "market",
-          "list",
-          "--chat",
-          groupRef,
-          "--type",
-          "arbitrator",
-        ]),
-      ) as { listings: unknown[] };
-      expect(afterClose.listings).toEqual([]);
+      // 7. Verify cold one-shot read-only persistence after daemon stop.
+      const persistedList = ok(
+        await ghostly(["--home", dir, "escrow", "list", "--state", "cancelled"]),
+      ) as { escrows: { state: string }[] };
+      expect(persistedList.escrows).toHaveLength(1);
+      expect(persistedList.escrows[0]!.state).toBe("cancelled");
     },
   );
 
@@ -274,6 +307,11 @@ describe("ghostly escrow CLI & structured listen --turns events", () => {
         escrow: { id: "esc_gate00001" },
         preview: { escrowId: "esc_gate00001", action: "arbitrate" },
       })),
+      escrowSweepPayout: vi.fn(async () => ({
+        status: "approval_required",
+        escrow: { id: "esc_gate00001" },
+        preview: { escrowId: "esc_gate00001", action: "sweep" },
+      })),
     };
     const ctx = { runtime: { server: { node: fakeNode } } } as unknown as ApiContext;
 
@@ -282,6 +320,7 @@ describe("ghostly escrow CLI & structured listen --turns events", () => {
       ["escrow.release", {}],
       ["escrow.refund", {}],
       ["escrow.arbitrate", { award: "seller" }],
+      ["escrow.sweep", { toAddress: "tb1p0nhum0qksu4ryzq7z03vgvf3hth0j4r8yhtgpcmma8ms704f97wq74qx9k" }],
     ] as const) {
       let caught: unknown;
       try {

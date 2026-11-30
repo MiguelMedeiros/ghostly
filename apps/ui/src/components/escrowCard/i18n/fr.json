@@ -17,16 +17,37 @@
     "fundEscrow": "Financer le Séquestre Signet",
     "fundFromWallet": "Financer depuis le Portefeuille Testnet",
     "joinArbitrator": "Rejoindre comme Arbitre",
+    "joinBuyer": "Rejoindre comme acheteur",
     "joinSeller": "Rejoindre comme Vendeur",
     "openDispute": "Ouvrir un Litige",
     "refundBuyer": "Rembourser l'Acheteur",
     "releaseSeller": "Libérer au Vendeur",
     "submitDispute": "Envoyer le Litige",
-    "submitJoin": "Lier la Clé et Rejoindre",
+    "sweepPayout": "Transférer le paiement",
     "verifyFile": "Vérifier le Fichier"
   },
+  "bar": {
+    "amountNetwork": "{{sats}} sats de test · {{network}}",
+    "blocked": "Alerte d'Adresse",
+    "chooseRole": "Rejoindre",
+    "collapse": "Masquer les détails du séquestre",
+    "ctaArbitrate": "Arbitrer",
+    "ctaCosign": "Cosigner",
+    "ctaFund": "Financer",
+    "ctaRefund": "Rembourser",
+    "ctaRelease": "Libérer",
+    "ctaSweep": "Transférer",
+    "expand": "Afficher les détails du séquestre",
+    "keysProgress": "{{count}}/3 Clés",
+    "minimize": "Réduire la barre de séquestre",
+    "nextEscrow": "Contrat escrow suivant",
+    "prevEscrow": "Contrat escrow précédent",
+    "restorePill": "Séquestre",
+    "settledCheck": "Réglé ✓",
+    "settling": "Règlement",
+    "switcherLabel": "{{current}}/{{total}}"
+  },
   "card": {
-    "addressLabel": "Coffre Taproot 2-sur-3",
     "bondPlus": "+ {{sats}} sats de caution",
     "collateral": "{{sats}} sats de test",
     "confirmations": "{{current}}/{{min}} conf",
@@ -43,12 +64,37 @@
   },
   "cosign": {
     "awaitingPeer": "En attente de cosignature de la contrepartie (1/2 signé)",
-    "feeLine": "Frais de minage\u00a0: {{sats}} sats",
+    "feeLine": "Frais de minage : {{sats}} sats",
     "intentAward": "Décision arbitrale du litige",
     "intentRefund": "Remboursement coopératif à l'Acheteur",
     "intentRelease": "Libération coopérative au Vendeur",
     "pendingTitle": "Proposition 1-sur-2 en Attente de Cosignature",
     "reviewPrompt": "Vérifiez l'adresse exacte du destinataire, le montant en sats et les frais de minage avant de cosigner."
+  },
+  "create": {
+    "advancedToggle": "Options avancées",
+    "amountLabel": "Montant (sats de test)",
+    "arbitratorInvalid": "La clé de l'arbitre doit compter 52 caractères valides (ou laissez vide pour qu'un membre rejoigne).",
+    "arbitratorLabel": "Clé de l'arbitre (z32)",
+    "arbitratorPlaceholder": "Collez la clé Ghostly de 52 caractères",
+    "csvBlocksHint": "Blocs avant le remboursement unilatéral de l'acheteur (~144 blocs = 1 jour).",
+    "csvBlocksLabel": "Délai CSV (blocs)",
+    "errorAmount": "Entrez un montant entier d'au moins 546 sats de test.",
+    "errorCsvBlocks": "Le délai CSV doit être compris entre 1 et 52560 blocs.",
+    "errorTerms": "Décrivez les conditions du contrat (1 à 500 caractères).",
+    "modalTitle": "Nouveau contrat Escrow",
+    "mode2of3": "2-sur-3 avec arbitre",
+    "mode2of3Csv": "2-sur-3 + Délai CSV",
+    "mode2of3CsvHint": "Coffre 2-sur-3 avec arbitre plus récupération CSV unilatérale de l'acheteur.",
+    "mode2of3Hint": "Coffre acheteur, vendeur et arbitre avec arbitrage 2-sur-3.",
+    "modeLabel": "Modèle de contrat",
+    "networkBadge": "Testnet / {{network}}",
+    "networkLabel": "Réseau de test",
+    "payoutHint": "Laissez vide pour recevoir sur votre portefeuille Bitcoin connecté ou une adresse Taproot récupérable.",
+    "payoutLabel": "Adresse de paiement personnalisée (facultatif)",
+    "submit": "Créer le contrat",
+    "termsLabel": "Conditions et livrables",
+    "termsPlaceholder": "Décrivez le livrable et les conditions de libération..."
   },
   "dispute": {
     "addEvidenceHash": "Ajouter Réf SHA-256",
@@ -69,10 +115,28 @@
     "verifiedMatch": "Correspondance SHA-256 vérifiée",
     "verifiedMismatch": "Empreinte SHA-256 différente"
   },
+  "errors": {
+    "address_in_use": "Cette adresse Taproot a déjà été utilisée par un autre contrat de séquestre.",
+    "address_mismatch": "Échec de la vérification de l'adresse Taproot. N'envoyez pas de fonds.",
+    "amount_out_of_range": "Le montant de la garantie est hors de la plage autorisée.",
+    "duplicate_pubkey": "Vous occupez déjà un rôle dans ce contrat de séquestre.",
+    "dust_amount": "Le montant est inférieur au seuil minimal de 546 sats.",
+    "fee_above_cap": "Les frais de minage dépassent le plafond autorisé.",
+    "fee_below_relay_floor": "Les frais de minage sont inférieurs au seuil de relais.",
+    "invalid_address": "Saisissez une adresse Bitcoin Testnet ou Signet valide.",
+    "invalid_psbt_or_tx": "Transaction Bitcoin ou PSBT invalide.",
+    "invalid_signature": "Ce rôle est réservé à un autre participant.",
+    "invalid_terms_hash": "Fournissez des conditions valides ou un hachage SHA-256 de 64 caractères.",
+    "invalid_timelock": "Le nombre de blocs CSV est hors limites.",
+    "invalid_transition": "Cette action n'est pas disponible dans l'état actuel du contrat.",
+    "mainnet_disabled": "Les adresses Bitcoin Mainnet sont désactivées (Testnet/Signet uniquement).",
+    "network_mismatch": "L'adresse de paiement ne correspond pas au réseau Testnet sélectionné.",
+    "unknown_network": "Réseau Bitcoin non pris en charge."
+  },
   "fund": {
-    "amountExact": "Dépôt exact\u00a0: {{sats}} sats de test",
+    "amountExact": "Dépôt exact : {{sats}} sats de test",
     "broadcastRaw": "Diffuser la Tx Brute",
-    "faucetHint": "Testnet uniquement\u00a0: obtenez des pièces de test via le robinet {{network}} ou scannez avec un portefeuille Signet Taproot.",
+    "faucetHint": "Testnet uniquement : obtenez des pièces de test via le robinet {{network}} ou scannez avec un portefeuille Signet Taproot.",
     "faucetLink": "Ouvrir le Robinet {{network}}",
     "modalTitle": "Financer le Séquestre Taproot Signet",
     "qrTitle": "QR de l'adresse de séquestre Taproot 2-sur-3 vérifiée",
@@ -80,8 +144,7 @@
     "rawTxPlaceholder": "020000000001..."
   },
   "join": {
-    "modalBody": "Rejoindre lie une nouvelle clé x-only BIP-340 à votre rôle {{role}} et signe l'empreinte canonique dès que les 3 clés sont présentes.",
-    "modalTitle": "Rejoindre le Séquestre comme {{role}}",
+    "customPayoutToggle": "Adresse de paiement personnalisée (facultatif)",
     "payoutHint": "Laissez vide pour dériver une adresse Taproot dédiée à ce contrat.",
     "payoutLabel": "Adresse de paiement {{network}} facultative",
     "payoutPlaceholder": "tb1p..."
@@ -97,17 +160,18 @@
     "awaitingOwner": "En attente de l'approbation WISP 406 du propriétaire ({{id}})",
     "confirmBody": "Vérifiez les sorties exactes sur la chaîne et les frais de minage ci-dessous avant de signer.",
     "confirmTitle": "Confirmer {{action}}",
-    "nonceLabel": "Nonce\u00a0: {{nonce}}",
-    "totalAmount": "Garantie totale\u00a0: {{sats}} sats de test"
+    "nonceLabel": "Nonce : {{nonce}}",
+    "totalAmount": "Garantie totale : {{sats}} sats de test"
   },
   "roles": {
     "arbitrator": "Arbitre",
     "bound": "Clé liée",
     "buyer": "Acheteur",
+    "me": "Vous",
     "observer": "Observateur",
     "open": "Place ouverte",
     "seller": "Vendeur",
-    "youRole": "Vous\u00a0: {{role}}"
+    "youRole": "Vous : {{role}}"
   },
   "state": {
     "cancelled": "Annulé",
@@ -118,5 +182,14 @@
     "proposed": "En Attente",
     "settled": "Réglé",
     "settling": "Cosignature"
+  },
+  "sweep": {
+    "addressLabel": "Adresse {{network}} de destination",
+    "addressPlaceholder": "tb1p... ou tb1q...",
+    "body": "Transférez les fonds réglés depuis votre adresse Taproot déterministe vers un portefeuille externe.",
+    "doneTx": "Transfert diffusé : {{txid}}",
+    "modalTitle": "Transférer le paiement Escrow",
+    "sourceLabel": "Adresse Taproot de secours",
+    "submit": "Vérifier le transfert"
   }
 }

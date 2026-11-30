@@ -2606,8 +2606,10 @@ export class Communities {
           return false;
         }
         const came = m.sender === session.myKey ? timestamp : cameAt(timestamp, stored, arrivalNow(this.now()));
-        markCame(this.marks, id, m.id, came, m.sender !== session.myKey, mentioned);
-        noteCame(this.stored.get(id), came, m.sender !== session.myKey, mentioned, this.marks.by.get(id));
+        if (!this.host.isEscrowProtocol?.(MESSAGE_LINK(id), m.id)) {
+          markCame(this.marks, id, m.id, came, m.sender !== session.myKey, mentioned);
+          noteCame(this.stored.get(id), came, m.sender !== session.myKey, mentioned, this.marks.by.get(id));
+        }
         // A new row's marks (the list's order, unread) moved after its state was asked for: this group's view, named again.
         if (stored !== false) this.host.emit(undefined, id);
         // On its row now. A copy I had already changes no row: the state keeps its frame.
