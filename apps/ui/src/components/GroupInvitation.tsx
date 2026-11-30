@@ -20,7 +20,9 @@ type Invitation = NonNullable<GroupView["invitation"]>;
  */
 export function invitationLine(invitation: Invitation, t: Translate): string {
   const members = invitation.members === 1 ? t("group.chat.memberOne") : t("group.chat.memberCount", { count: invitation.members });
-  return invitation.takenBack ? t("sidebar.group.takenBack") : invitation.unanswered ? t("sidebar.group.unanswered") : invitation.accepted ? t("group.chat.joining")
+  // Its contact blocked here: Accept would send nothing (the engine refuses it), so the line says why, and Decline is left.
+  const blocked = invitation.blocked && (invitation.contact ? t("sidebar.group.inviterBlocked", { contact: isolate(invitation.contact) }) : t("sidebar.group.inviterBlockedUnknown"));
+  return invitation.takenBack ? t("sidebar.group.takenBack") : blocked ? blocked : invitation.unanswered ? t("sidebar.group.unanswered") : invitation.accepted ? t("group.chat.joining")
     : invitation.contact ? t("sidebar.group.invitedBy", { contact: isolate(invitation.contact), members }) : t("sidebar.group.invitedByUnknown", { members });
 }
 
@@ -40,9 +42,10 @@ export const invitationWaitsForMe = (invitation: Invitation) => answerable(invit
 
 /**
  * Whether Accept and Decline are offered: not answered yet, or accepted with no answer from the inviter's app. Not once
- * taken back, nor for a join through a link (a link nobody answered offers Try again, `LinkTryAgain`).
+ * taken back, nor for a join through a link (a link nobody answered offers Try again, `LinkTryAgain`). One whose contact
+ * is blocked here offers Decline alone (`InvitationButtons`), whatever its accept did: it clears the invitation.
  */
-export const answerable = (invitation: Invitation | undefined) => !!invitation && !invitation.takenBack && !invitation.viaLink && (!invitation.accepted || !!invitation.unanswered);
+export const answerable = (invitation: Invitation | undefined) => !!invitation && !invitation.takenBack && !invitation.viaLink && (!invitation.accepted || !!invitation.unanswered || !!invitation.blocked);
 
 /** Who took the invitation back, and what to do: the words of a taken-back invitation's page. */
 function takenBackWords(group: GroupView, t: Translate): { title: string; next: string } {
@@ -154,13 +157,16 @@ type AnswerProps = Pick<ReturnType<typeof useInvitationAnswer>, "busy" | "answer
 /** A chat list row's answer buttons: small on a desktop; a thumb's height on a phone, where the list is the home screen. */
 const ROW_BUTTON = "px-3 py-1 text-xs max-md:min-h-11 max-md:px-4";
 
-/** Accept and Decline, small (a chat list row) or a thumb's height (the invitation's own page). */
-export function InvitationButtons({ busy, answer, describedBy, large = false }: AnswerProps & { large?: boolean }) {
+/**
+ * Accept and Decline, small (a chat list row) or a thumb's height (the invitation's own page). `blocked`: its contact is
+ * blocked here, and Decline alone is offered: the line above says why there is no Accept.
+ */
+export function InvitationButtons({ busy, answer, describedBy, large = false, blocked = false }: AnswerProps & { large?: boolean; blocked?: boolean }) {
   const { t } = useI18n();
   const size = large ? "min-h-11 px-5 text-sm" : ROW_BUTTON;
   return <>
-    <button {...answering(busy, describedBy)} data-testid="group-accept" onClick={e => { e.stopPropagation(); void answer("acceptGroupInvitation"); }}
-      className={`rounded-lg bg-accent font-semibold text-panel-header hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] aria-disabled:opacity-40 ${size}`}>{t("chat.file.accept")}</button>
+    {!blocked && <button {...answering(busy, describedBy)} data-testid="group-accept" onClick={e => { e.stopPropagation(); void answer("acceptGroupInvitation"); }}
+      className={`rounded-lg bg-accent font-semibold text-panel-header hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] aria-disabled:opacity-40 ${size}`}>{t("chat.file.accept")}</button>}
     <button {...answering(busy, describedBy)} data-testid="group-decline" onClick={e => { e.stopPropagation(); void answer("declineGroupInvitation"); }}
       className={`rounded-lg text-text-secondary hover:bg-surface-hover aria-disabled:opacity-40 ${size}`}>{t("chat.file.decline")}</button>
   </>;
@@ -192,7 +198,7 @@ export function GroupInvitationCard({ group, compact = false, returnFocus }: { g
   // The band keeps its page: a member invited back keeps the group and its history.
   const { busy, refused, answer } = useInvitationAnswer(group, compact ? undefined : nav.home, returnFocus);
   const invitation = group.invitation!;
-  const buttons = invitation.takenBack ? <TakenBackDelete busy={busy} answer={answer} large /> : answerable(invitation) && <InvitationButtons busy={busy} answer={answer} large />;
+  const buttons = invitation.takenBack ? <TakenBackDelete busy={busy} answer={answer} large /> : answerable(invitation) && <InvitationButtons busy={busy} answer={answer} large blocked={!!invitation.blocked} />;
   // Taken back by who sent it: who did, and what to do, where the invitation was.
   const taken = invitation.takenBack ? takenBackWords(group, t) : undefined;
   const line = taken ? <span data-testid="group-taken-back"><span className="block font-medium text-text-primary">{taken.title}</span>{taken.next}</span> : invitationLine(invitation, t);

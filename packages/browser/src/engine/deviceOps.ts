@@ -758,9 +758,12 @@ export class DeviceOps {
       // Blocked: the contact forgets how to wake this app (now, or on its next session); unblocked: it gets a new token.
       await this.node.shareWake(live.stored.id);
     }
+    // A group's invitation over the chat says whether its contact is blocked (`GroupView.invitation.blocked`).
     for (const live of this.node.links.values()) {
-      if (!live.stored.group && live.stored.peerPubKeyZ32 === peerPubKeyZ32) this.node.chatChanged(live.stored.id);
+      if (!live.stored.group && live.stored.peerPubKeyZ32 === peerPubKeyZ32) this.node.stateSnapshot.contactNamed(live.stored.id);
     }
+    // My invitations still unanswered over the chats are taken back: their accept would be dropped, and each held a place.
+    if (blocked) await this.node.groups.takeBackBlocked().catch(() => {});
     this.node.metaChanged();
   }
 

@@ -215,6 +215,45 @@ describe("group auto", () => {
     expect(lines).toEqual([`group auto: accepted the invitation to group ${g} from chat chat-owner (another contact's under the same id declined)`]);
   });
 
+  it("skips a granted chat whose contact is blocked: its invitation is not accepted, and another granted chat's beside it is taken", async () => {
+    // Both chats granted; the one whose invitation is held got blocked later. Its accept would go nowhere (the engine
+    // refuses it): the other granted contact's invitation under the same id is the one taken, and the blocked one's declined.
+    const admin = createIdentity().pubKeyZ32, g = "B".repeat(22), alone = "A".repeat(22);
+    const frames: [string, Record<string, unknown>][] = [];
+    const store: GroupStore = { getGroups: async () => [], putGroup: async () => {}, deleteGroup: async () => {}, getMessages: async () => [] };
+    const blocked = new Set<string>();
+    const host = { sendOnLink: (linkId: string, frame: Record<string, unknown>) => { frames.push([linkId, frame]); }, linkReady: () => true, contactName: () => undefined, chatBlocked: (linkId: string) => blocked.has(linkId),
+      edges: () => new Map(), entries: () => new Map(), openEdge: async () => "", closeEdge: async () => {},
+      openEntry: async () => "", publish: async () => {}, resolve: async () => null, edgeNick: () => undefined, storeMessage: async () => {}, emit: () => {} } as unknown as GroupsHost;
+    const groups = new Groups(host, store);
+    const links = [link("chat-owner", OWNER, { label: "Miguel" }), link("chat-other", OTHER, { label: "Ana" })];
+    const state = () => ({ links, groups: groups.views() }) as unknown as EngineState;
+    const engine = { chatView: chatViewOf, getState: state, acceptGroupInvitation: vi.fn(({ groupId }: { groupId: string }) => groups.accept(groupId)),
+      switchGroup: vi.fn(({ groupId, to }: { groupId: string; to: string }) => groups.switchGroup(groupId, to)) };
+    const lines: string[] = [];
+    const auto = new GroupAutoJoin({ engine, profileDir: mkdtempSync(join(tmpdir(), "ghostly-group-auto-")), joins: true, log: (line) => lines.push(line) });
+    auto.set({ on: true, from: ["Ana", "Miguel"] });
+    await groups.handleContactFrame("chat-other", { t: "group-invite", g, name: "Team", admin, e: 0, n: 3 });
+    await groups.handleContactFrame("chat-owner", { t: "group-invite", g, name: "Team", admin, e: 0, n: 3 });
+    await groups.handleContactFrame("chat-other", { t: "group-invite", g: alone, name: "Theirs", admin, e: 0, n: 2 });
+    blocked.add("chat-other");
+    (links[1] as { blocked?: boolean }).blocked = true;
+    expect(auto.autoJoins("chat-other")).toBe(false);
+    expect(auto.autoJoins("chat-owner")).toBe(true);
+    // `group show` says why the held one waits.
+    expect(groupJson(groups.views().find((x) => x.id === alone)!)).toMatchObject({ invitation: { chat: "chat-other", blocked: true } });
+
+    auto.check(state());
+    await vi.waitFor(() => expect(engine.acceptGroupInvitation).toHaveBeenCalledWith({ groupId: g }));
+    expect(engine.switchGroup).toHaveBeenCalledWith({ groupId: g, to: "chat-owner" });
+    expect(engine.acceptGroupInvitation).toHaveBeenCalledTimes(1);
+    expect(groups.views().find((x) => x.id === g)).toMatchObject({ invitation: { linkId: "chat-owner", accepted: true } });
+    expect(groups.views().find((x) => x.id === alone)).toMatchObject({ invitation: { linkId: "chat-other", accepted: false, blocked: true } });
+    // No accept goes to the blocked contact; it hears the decline of the one replaced.
+    expect(frames.map(([linkId, frame]) => [linkId, frame.t])).toEqual([["chat-other", "group-decline"], ["chat-owner", "group-accept"]]);
+    expect(lines).toEqual([`group auto: accepted the invitation to group ${g} from chat chat-owner (another contact's under the same id declined)`]);
+  });
+
   it("an invitation over a granted chat beside a re-invitation that keeps a group this device was in is not taken: the group and its history stay", async () => {
     // The engine with the wiring `openHost` makes: removed from a group, invited to it again over another chat, then a
     // granted contact's invitation comes under the same id with an admin of its own.

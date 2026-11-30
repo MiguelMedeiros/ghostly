@@ -550,7 +550,7 @@ const SameGroupRow = memo(function SameGroupRow({ group, active, density, onOpen
         {/* On a phone, a thumb's height and apart: a Decline that went is said to the inviter. Outside the open button,
             each is described by the group's name, or two invitations' buttons all sounded alike ("Accept", "Accept"). */}
         {invitation?.takenBack && <div className="mt-1.5 flex gap-2 max-md:gap-3"><TakenBackDelete busy={busy} answer={answer} describedBy={nameId} /></div>}
-        {invitation && answerable(invitation) && <div className="mt-1.5 flex gap-2 max-md:gap-3"><InvitationButtons busy={busy} answer={answer} describedBy={nameId} /></div>}
+        {invitation && answerable(invitation) && <div className="mt-1.5 flex gap-2 max-md:gap-3"><InvitationButtons busy={busy} answer={answer} describedBy={nameId} blocked={!!invitation.blocked} /></div>}
         {invitation?.viaLink && invitation.unanswered && <div className="mt-1.5 flex gap-2 max-md:gap-3"><LinkTryAgain busy={busy} answer={answer} describedBy={nameId} /></div>}
         {invitation && refused && <InvitationRefusal refused={refused} className="mt-1" />}
       </div>
