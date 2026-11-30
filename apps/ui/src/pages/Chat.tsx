@@ -25,7 +25,7 @@ import { ChatAppResumeSlot, ChatAppSlot } from "../components/apps/ChatAppSlot";
 import { appWithContact, chatAppOver, takeOpenRequest, useChatAppCovers, useOpenRequested } from "../lib/apps/running";
 import { useToast } from "../hooks/useToast";
 import { Toast } from "../components/ui/Toast";
-import { openAppInChat } from "../lib/apps/installed";
+import { openAppInChat, useInstalledApps } from "../lib/apps/installed";
 import { rowDaysReader } from "../lib/chatDays";
 import { readContactNick, rowPicker, type NickRead } from "../lib/chatRows";
 import { useAppsAvailable } from "../lib/apps/flag";
@@ -610,6 +610,9 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   const appsOn = useAppsAvailable();
   // An app card shows as a card here, so its quote and the pinned bar read it as one; else its text (appCardsShown).
   const appCards = appCardsShown(paired ? chatLink?.id : undefined, appsOn);
+  // They name an app installed here as its card does, read again when the list is (ChatRow's line, Saved).
+  const hasAppCard = useMemo(() => appCards && rawMessages.some((m) => m.card?.kind === "app"), [appCards, rawMessages]);
+  const installed = useInstalledApps(hasAppCard);
   const [showApps, setShowApps] = useState(false);
   // The app open in this chat, if one is: beside the chat, or over its whole width (ChatAppPanel.tsx; a full-screen
   // app always is).
@@ -946,7 +949,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   const truncatedPeerKey = publicKeyLabel(params.peerPubKeyB64);
   // A reply's quote and the composer's bar name the author as this chat does.
   const nameOf: NameOf = (from) => from === "me" ? t("chat.reply.you") : from === "peer" ? lineName : undefined;
-  const replyBar = replyingTo ? { key: replyingTo.id, name: nameOf(replyingTo.sender === "me" ? "me" : "peer"), snippet: messageSnippet(replyingTo, t, appCards),
+  const replyBar = replyingTo ? { key: replyingTo.id, name: nameOf(replyingTo.sender === "me" ? "me" : "peer"), snippet: messageSnippet(replyingTo, t, appCards, installed),
     mine: replyingTo.sender === "me", onCancel: () => setReplyingTo(null) } : undefined;
   // Until live: the connection icon tells the pairing; the "connected" moment belongs to the scene.
   const pairingShown = pairing.show && !!pairing.progress && pairing.progress.stage !== "live";
@@ -1287,7 +1290,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
       )}
       <ChatSearchBar search={search} nameOf={m => nameOf(m.sender === "me" ? "me" : "peer") ?? shownName} appCards={appCards} />
       {appHere && <ChatAppResumeSlot linkId={appHere} />}
-      <PinnedBar pin={pin} index={quoteIndex} onUnpin={() => pinMessage(undefined, true)} returnFocus={optionsRef} appCards={appCards} />
+      <PinnedBar pin={pin} index={quoteIndex} onUnpin={() => pinMessage(undefined, true)} returnFocus={optionsRef} appCards={appCards} installed={installed} />
       <EscrowBarSlot linkId={paired ? chatLink?.id : undefined} returnFocus={optionsRef} />
 
       <PeerServices peerPubKey={params.peerPubKeyB64} showLink={!paired} onManage={() => setShowServices(true)} />
@@ -1358,7 +1361,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
                 // Only a paired chat carries replies; a compatibility chat's contact would see the text alone.
                 onReply={paired && replyTarget(row.message) ? () => { setEditing(null); setReplyingTo(row.message); } : undefined}
                 onEdit={paired && chatLink && editableText(row.message) ? () => { setReplyingTo(null); setEditing(row.message); } : undefined}
-                quote={paired && row.message.replyTo ? quoteFor(row.message.replyTo, quoteIndex, nameOf, t, appCards) : undefined}
+                quote={paired && row.message.replyTo ? quoteFor(row.message.replyTo, quoteIndex, nameOf, t, appCards, installed) : undefined}
                 // A press is a reply: only a paired chat carries one.
                 buttons={paired ? buttonsOf.get(row.message.id) : undefined}
                 compactPress={paired && presses.has(row.message.id)}
