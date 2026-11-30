@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type ComponentType, type RefObject } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ComponentType, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useT } from "../contexts/I18nContext";
 import { useBackdropDismiss, useDialogFocus } from "../hooks/useDismiss";
@@ -12,6 +12,8 @@ export interface LazyPartOptions<P> {
   closeOf?: (props: P) => (() => void) | undefined;
   /** Optional element ref to return focus to when `dialog` closes after its opener menu row unmounted. */
   fallbackOf?: (props: P) => RefObject<HTMLElement | null> | undefined;
+  /** Optional placeholder drawn while its file loads (nothing by default). */
+  pending?: ReactNode;
 }
 
 export type LazyPartProps<P> = P & {
@@ -21,7 +23,7 @@ export type LazyPartProps<P> = P & {
 
 /**
  * A sub-surface loaded on demand (Companion Sync on Profile, the composer's identity picker, Add an identity,
- * a Lightning address's payment steps). Once loaded, it renders immediately with no Suspense reveal delay.
+ * a Lightning address's payment steps, a chat's Apps, an app's card and panel, a group's Create escrow). Once loaded, it renders immediately with no Suspense reveal delay.
  *
  * When its file cannot be fetched (the connection dropped before its first use, or a deploy replaced the build's
  * files under an open tab), it catches the failure in its own place and offers Try again (plus Reload once that
@@ -86,7 +88,7 @@ export function lazyPart<P extends object>(
     }, [Shown]);
 
     if (Shown) return <Shown {...props} />;
-    if (!failed) return null;
+    if (!failed) return options?.pending ?? null;
 
     const close = onNotLoadedClose ?? options?.closeOf?.(props);
     return (

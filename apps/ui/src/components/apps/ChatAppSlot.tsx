@@ -1,5 +1,6 @@
-import { lazy, Suspense, useEffect, useRef, useState, type ComponentType, type KeyboardEvent, type RefObject } from "react";
+import { Suspense, useEffect, useRef, useState, type ComponentType, type KeyboardEvent, type RefObject } from "react";
 import { useI18n } from "../../contexts/I18nContext";
+import { lazyPart } from "../LazyPart";
 import { useIsMobile } from "../../hooks/useIsMobile";
 import { takedownText } from "../../lib/apps/open";
 import { isolate } from "../../lib/ownStatus";
@@ -48,7 +49,11 @@ export interface ChatAppPanelChromeProps extends ChatAppPanelProps {
   modal: boolean;
 }
 
-const LazyChatAppPanelChrome = lazy(() => import("./ChatAppPanel").then((m) => ({ default: m.ChatAppPanelChrome })));
+// Close, while its file did not load, does what the panel's own Close does.
+const LazyChatAppPanelChrome = lazyPart(() => import("./ChatAppPanel").then((m) => m.ChatAppPanelChrome), {
+  pending: <div role="status" />,
+  closeOf: ({ app, linkId }) => () => { if (app.stopped) setChatApp(linkId, null); else app.running.stop(); },
+});
 
 export function ChatAppShell({
   Chrome,

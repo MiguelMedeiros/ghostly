@@ -20,7 +20,8 @@ import { shownContactName, useChosenProfile, useContactFace } from "../component
 import { providerLabel } from "../lib/identities";
 import { IdentityShareLine } from "../components/identities/IdentityShareLine";
 import { ChatServicesDialog } from "../components/ChatServicesDialog";
-const ChatAppsDialog = lazy(() => import("../components/apps/ChatAppsDialog").then((m) => ({ default: m.ChatAppsDialog })));
+const ChatAppsDialog = lazyPart(() => import("../components/apps/ChatAppsDialog").then((m) => m.ChatAppsDialog), { dialog: true, closeOf: (p) => p.onClose });
+import { lazyPart } from "../components/LazyPart";
 import { ChatAppResumeSlot, ChatAppSlot } from "../components/apps/ChatAppSlot";
 import { appWithContact, chatAppOver, takeOpenRequest, useChatAppCovers, useOpenRequested } from "../lib/apps/running";
 import { useToast } from "../hooks/useToast";
@@ -1518,10 +1519,8 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
       )}
 
       {showApps && appsOn && chatLink && params && (
-        <Suspense fallback={null}>
-          <ChatAppsDialog linkId={chatLink.id} name={shownName} blocked={!!chatLink.blocked} error={appsError} onClose={() => { setShowApps(false); setAppsError(null); }} onCovered={sayAppWhy}
-            waiting={appsComposerHint(platform?.getPeer(params.peerPubKeyB64), shownName, t)} />
-        </Suspense>
+        <ChatAppsDialog linkId={chatLink.id} name={shownName} blocked={!!chatLink.blocked} error={appsError} onClose={() => { setShowApps(false); setAppsError(null); }} onCovered={sayAppWhy}
+          waiting={appsComposerHint(platform?.getPeer(params.peerPubKeyB64), shownName, t)} />
       )}
       {showServices && params && (
         <ChatServicesDialog peerPubKey={params.peerPubKeyB64} name={shownName} onClose={() => setShowServices(false)} />
