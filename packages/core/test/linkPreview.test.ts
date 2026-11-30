@@ -48,6 +48,12 @@ describe("linksIn", () => {
     expect(linksIn("هل رأيت https://a.example/x؟ «https://b.example/y»")).toEqual(["https://a.example/x", "https://b.example/y"]);
   });
 
+  // The closing quote stayed in the link: the bubble opened and the preview fetched "…/a%E2%80%9C".
+  it("ends a link before a German, Czech or Danish closing quote", () => {
+    for (const [open, close] of [["„", "“"], ["‚", "‘"], ["»", "«"], ["›", "‹"], ["‹", "›"]])
+      expect(linksIn(`Lies ${open}https://x.example/a${close}.`), close).toEqual(["https://x.example/a"]);
+  });
+
   // The bubble drew both links; the second was never read, so it could get no preview.
   it("finds a link written right after that punctuation with no space, as the bubble does", () => {
     expect(linksIn("見て https://a.example/x。https://b.example/y")).toEqual(["https://a.example/x", "https://b.example/y"]);
