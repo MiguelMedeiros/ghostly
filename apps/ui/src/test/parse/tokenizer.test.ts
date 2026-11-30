@@ -76,6 +76,23 @@ describe("formatting markers", () => {
   it("allows the same style inside itself", () => {
     expect(inline("*a *b* c*")).toBe("<bold:a <bold:b> c>");
   });
+
+  it("leans on an emoji as on any other symbol", () => {
+    // Most emoji are two UTF-16 units; the marker reads the whole emoji, not half of it.
+    expect(inline("*nice*🔥")).toBe("<bold:nice>🔥");
+    expect(inline("🔥*nice*")).toBe("🔥<bold:nice>");
+    expect(inline("_hi_😀 there")).toBe("<italic:hi>😀 there");
+    expect(inline("~~old~~👍")).toBe("<strike:old>👍");
+    expect(inline("||secret||🤫")).toBe("<spoiler:secret>🤫");
+    expect(inline("*a*😀*b*")).toBe("<bold:a>😀<bold:b>");
+    // An emoji with a variation selector or a skin tone ends in a mark or a modifier, still part of the emoji.
+    expect(inline("❤️*love*")).toBe("❤️<bold:love>");
+    expect(inline("👍🏽*yes*")).toBe("👍🏽<bold:yes>");
+    // A letter with a combining accent is still a word: no marker opens after it.
+    expect(inline("café*x*")).toBe("café*x*");
+    // Next to a code span or a link, an emoji is read the same way.
+    expect(inline("*see `x`*🔥")).toBe("<bold:see <code:x>>🔥");
+  });
 });
 
 describe("code", () => {
