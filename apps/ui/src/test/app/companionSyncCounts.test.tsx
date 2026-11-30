@@ -14,7 +14,7 @@ const LOCALES = join(import.meta.dirname, "../../locales");
 
 /** One companion paired and connected, one of everything: the counts a plural form would say wrong. */
 function paired(): CompanionStatusView {
-  const peer = { deviceId: "a".repeat(52), key: PEER_KEY, role: "companion" as const, name: "Home Pi", connected: true, peerCursors: {}, ackedCursors: { contacts: { upToTimestamp: 1 } }, pendingDeltas: 1 };
+  const peer = { deviceId: "a".repeat(52), key: PEER_KEY, role: "companion" as const, name: "Home Pi", connected: true, peerCursors: {}, ackedCursors: { contacts: 1 }, pendingDeltas: 1 };
   return {
     enabled: true,
     running: true,
@@ -30,7 +30,7 @@ function paired(): CompanionStatusView {
     readCursors: {},
     companions: [peer],
     devices: [peer],
-  } as CompanionStatusView;
+  };
 }
 
 afterEach(() => {
