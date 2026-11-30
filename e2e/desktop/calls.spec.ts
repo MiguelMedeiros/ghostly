@@ -132,7 +132,49 @@ async function selfViewPlays(p: DesktopPerson, when: string): Promise<void> {
 const speaking = (p: DesktopPerson, avatar: "call-peer-avatar" | "call-self-avatar") => p.app.execute<string | null>(`
   return document.querySelector('[data-testid="' + arguments[0] + '"]')?.getAttribute("data-speaking") ?? null;`, avatar);
 
-const callWindows = (p: DesktopPerson) => p.app.execute<number>(`return document.querySelectorAll('[data-testid="call-window"]').length;`);
+/**
+ * Why a ring is not on, for a failure's report. Each null `speaking` reads the same, and they are different faults: an
+ * avatar not there (the window shows a picture in its place), one there with no `data-speaking` (its ring never read a
+ * level: no level source, or a page out of sight), or a page whose timers stand still (the ring is read every 80 ms).
+ * So: each avatar's marks, the peer's picture, the page's sight and focus, how many 80 ms ticks a second of this page
+ * gives, the call window's text, and what Rust says of the call.
+ */
+const whySilent = (p: DesktopPerson) => p.app.executeAsync<string>(`
+  const done = arguments[arguments.length - 1];
+  const avatar = (id) => {
+    const el = document.querySelector('[data-testid="' + id + '"]');
+    return el && { speaking: el.getAttribute("data-speaking"), level: el.style.getPropertyValue("--voice-level"), muted: el.getAttribute("data-muted") };
+  };
+  const video = document.querySelector('[data-testid="remote-video"]');
+  const seen = {
+    peer: avatar("call-peer-avatar"),
+    self: avatar("call-self-avatar"),
+    picture: video && { shown: !video.classList.contains("hidden"), width: video.videoWidth },
+    visibility: document.visibilityState,
+    focused: document.hasFocus(),
+    window: document.querySelector('[data-testid="call-window"]')?.innerText ?? null,
+  };
+  let ticks = 0;
+  const timer = setInterval(() => ticks++, 80);
+  setTimeout(() => {
+    clearInterval(timer);
+    seen.ticks = ticks;
+    const said = (stats) => done(JSON.stringify({ ...seen, stats }));
+    window.__TAURI_INTERNALS__.invoke("native_call_stats", {}).then(said, (error) => said(String(error)));
+  }, 1000);`);
+
+/** The ring of who is speaking is `on` on that avatar; when it is not, the report says what the window had instead. */
+async function marksSpeaking(p: DesktopPerson, avatar: "call-peer-avatar" | "call-self-avatar", on: "true" | "false", message: string): Promise<void> {
+  try {
+    await expect.poll(() => speaking(p, avatar), { timeout: 30_000, message }).toBe(on);
+  } catch (error) {
+    test.info().annotations.push({ type: `${p.name}'s rings`, description: await whySilent(p).catch((failed) => String(failed)) });
+    await test.info().attach(`${p.name}'s output`, { body: output.get(p.name)?.() || "(nothing)", contentType: "text/plain" });
+    throw error;
+  }
+}
+
+const callWindows = (p: DesktopPerson) =>p.app.execute<number>(`return document.querySelectorAll('[data-testid="call-window"]').length;`);
 
 /** The call window's clock: the call is connected. No word boundary: WebKit's innerText runs the title into it. */
 const connected = (p: DesktopPerson) => p.app.execute<boolean>(`
@@ -268,16 +310,16 @@ test("two Linux Desktops call each other: decline, then sound and pictures both 
     await a.press("Accept audio call");
     for (const p of [a, b]) {
       await expect.poll(() => connected(p), { timeout: 60_000, message: `${p.name}'s voice call connects` }).toBe(true);
-      await expect.poll(() => speaking(p, "call-peer-avatar"), { timeout: 30_000, message: `${p.name} sees the other speaking` }).toBe("true");
-      await expect.poll(() => speaking(p, "call-self-avatar"), { timeout: 30_000, message: `${p.name} sees their own voice` }).toBe("true");
+      await marksSpeaking(p, "call-peer-avatar", "true", `${p.name} sees the other speaking`);
+      await marksSpeaking(p, "call-self-avatar", "true", `${p.name} sees their own voice`);
     }
     // Muted, ana's ring is gone on both sides; bia's goes on.
     await a.press("Mute");
     await expect.poll(() => speaking(a, "call-self-avatar"), { message: "ana's own ring is off while muted" }).toBeNull();
-    await expect.poll(() => speaking(b, "call-peer-avatar"), { timeout: 30_000, message: "bia sees ana fall silent" }).toBe("false");
+    await marksSpeaking(b, "call-peer-avatar", "false", "bia sees ana fall silent");
     expect(await speaking(a, "call-peer-avatar")).toBe("true");
     await a.press("Unmute");
-    await expect.poll(() => speaking(b, "call-peer-avatar"), { timeout: 30_000, message: "bia sees ana speak again" }).toBe("true");
+    await marksSpeaking(b, "call-peer-avatar", "true", "bia sees ana speak again");
     await b.press("End call");
     for (const p of [a, b]) {
       await expect.poll(() => callWindows(p), { timeout: 60_000, message: `${p.name}'s voice call window closes` }).toBe(0);
