@@ -243,3 +243,56 @@ describe("the chat list's reaction line of a message deleted here", () => {
     expect(Object.keys(localStorage).filter((k) => localStorage.getItem(k)?.includes("message 0"))).toEqual([]);
   });
 });
+
+/*
+ * The reaction the chat list quotes, taken back: the engine's note is then the reaction before it that still stands (an
+ * older one), or none. The session took only newer notes, so it kept quoting the reaction taken back until a reload.
+ */
+describe("the chat list's reaction line of a reaction taken back", () => {
+  const NOW = Date.now();
+  const tick = () => act(() => new Promise((resolve) => setTimeout(resolve, MESSAGE_CHANGES_TICK_MS * 2)));
+
+  it("goes back to the reaction before it that still stands, or none, as the engine says", async () => {
+    const id = "t", peer = id.repeat(52), linkId = `link-${id}`;
+    const row = (i: number): StoredMessage => ({ linkId, id: `peer_${i}`, text: `message ${i}`, sender: "peer", timestamp: NOW - (5 - i) * 1_000 }) as StoredMessage;
+    const note = (i: number, at: number, emoji = "👍"): ReactionNote => ({ at, by: "me", emoji, snippet: `message ${i}`, mine: false, message: `peer_${i}` });
+    const link = (lastReaction?: ReactionNote) => linkView({ id: linkId, peerPubKeyZ32: peer, profile: "paired-chat/1", ...(lastReaction && { lastReaction }) });
+    saveSession({ id, profile: "paired-chat/1", mySeedB64: `seed-${id}`, peerPubKeyB64: peer, encKeyB64: "enc", messages: [], createdAt: NOW - 10_000 });
+    fakeEngine.update({ links: [link(note(0, NOW - 5_000))] });
+    const { startSessionSync } = await import("@ghostly/browser/platform/sync");
+    startSessionSync();
+    fakeEngine.messages(linkId, [row(0), row(1), row(2)]);
+    await tick();
+    fakeEngine.update({ links: [link(note(2, NOW, "❤️"))] });
+    await tick();
+    expect(loadSession(id)!.lastReaction).toMatchObject({ emoji: "❤️", snippet: "message 2" });
+
+    // ❤️ taken back: the engine's note is the 👍 before it, older.
+    fakeEngine.update({ links: [link(note(0, NOW - 5_000))] });
+    await tick();
+    expect(loadSession(id)!.lastReaction).toMatchObject({ emoji: "👍", snippet: "message 0" });
+
+    // 👍 taken back too: none stands, and the line goes.
+    fakeEngine.update({ links: [link()] });
+    await tick();
+    expect(loadSession(id)!.lastReaction).toBeUndefined();
+  });
+
+  it("keeps a line the session holds from before a start while the engine says none or an older one", async () => {
+    const id = "u", peer = id.repeat(52), linkId = `link-${id}`;
+    const row = (i: number): StoredMessage => ({ linkId, id: `peer_${i}`, text: `message ${i}`, sender: "peer", timestamp: NOW - (5 - i) * 1_000 }) as StoredMessage;
+    const note = (i: number, at: number): ReactionNote => ({ at, by: "me", emoji: "👍", snippet: `message ${i}`, mine: false, message: `peer_${i}` });
+    const link = (lastReaction?: ReactionNote) => linkView({ id: linkId, peerPubKeyZ32: peer, profile: "paired-chat/1", ...(lastReaction && { lastReaction }) });
+    // Kept from the last run; the engine's first page of a long chat holds no reaction, or an older one.
+    saveSession({ id, profile: "paired-chat/1", mySeedB64: `seed-${id}`, peerPubKeyB64: peer, encKeyB64: "enc", messages: [], createdAt: NOW - 10_000, lastReaction: note(2, NOW) });
+    fakeEngine.update({ links: [link()] });
+    const { startSessionSync } = await import("@ghostly/browser/platform/sync");
+    startSessionSync();
+    fakeEngine.messages(linkId, [row(0), row(1), row(2)]);
+    await tick();
+    expect(loadSession(id)!.lastReaction).toMatchObject({ snippet: "message 2" });
+    fakeEngine.update({ links: [link(note(0, NOW - 5_000))] });
+    await tick();
+    expect(loadSession(id)!.lastReaction).toMatchObject({ snippet: "message 2" });
+  });
+});
