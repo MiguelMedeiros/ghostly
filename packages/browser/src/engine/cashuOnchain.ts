@@ -3120,6 +3120,12 @@ export class CashuOnchainManager {
       return swap;
     }
 
+    // A lockup out but not yet mined: Boltz holds the Lightning payment until the claim shows the preimage, so the melt
+    // is pending by construction and the mint has nothing to tell yet (the wallet's own melt poll still asks it).
+    if (this.unconfirmedLockups.has(swap.id) && !inspected.terminalFailure) {
+      return swap;
+    }
+
     // Check if the swap expired or failed without an active claim, and reconcile Cashu proofs with the mint.
     const forceAnswered = Boolean(inspected.terminalFailure);
     const reconciled = await this.host.reconcileBoltzMelt({
