@@ -1,5 +1,7 @@
 import { useId, useMemo, useState, type ChangeEvent } from "react";
+import { useI18n } from "../../contexts/I18nContext";
 import { formatFileSize } from "../../lib/format";
+import { isolate } from "../../lib/ownStatus";
 import { Button, Notice, Segmented, input } from "../../components/wallet/ui";
 import {
   ESCROW_LIMITS,
@@ -23,6 +25,7 @@ export function EvidenceTab({
   onCopyText: (text: string) => void;
   s: StudioTranslate;
 }) {
+  const { t } = useI18n();
   const idPrefix = useId();
   const [items, setItems] = useState<EscrowEvidenceWire[]>([]);
   const [fileError, setFileError] = useState<string | null>(null);
@@ -32,7 +35,8 @@ export function EvidenceTab({
   const [expectedHash, setExpectedHash] = useState("");
 
   const [openedBy, setOpenedBy] = useState<"buyer" | "seller">("buyer");
-  const [reason, setReason] = useState("Deliverable checksum differs from agreed specification.");
+  const [reason, setReason] = useState<string | null>(null);
+  const shownReason = reason ?? s("evidence.defaultDisputeReason");
   const [buyerSplitInput, setBuyerSplitInput] = useState("");
   const [sellerSplitInput, setSellerSplitInput] = useState("");
 
@@ -46,7 +50,7 @@ export function EvidenceTab({
 
     for (const f of toProcess) {
       if (f.size <= 0 || f.size > MAX_EVIDENCE_FILE_BYTES) {
-        setFileError(s("evidence.fileSizeError", { name: f.name || "file" }));
+        setFileError(s("evidence.fileSizeError", { name: isolate(f.name || s("evidence.unnamedFile")) }));
         setDroppedNotice(null);
         e.target.value = "";
         return;
@@ -55,7 +59,7 @@ export function EvidenceTab({
     if (remainingSlots === 0 && files.length > 0) {
       for (const f of files) {
         if (f.size <= 0 || f.size > MAX_EVIDENCE_FILE_BYTES) {
-          setFileError(s("evidence.fileSizeError", { name: f.name || "file" }));
+          setFileError(s("evidence.fileSizeError", { name: isolate(f.name || s("evidence.unnamedFile")) }));
           e.target.value = "";
           return;
         }
@@ -65,7 +69,7 @@ export function EvidenceTab({
     setFileError(null);
     setDroppedNotice(
       droppedCount > 0
-        ? s("evidence.filesDroppedNotice", { dropped: droppedCount, max: ESCROW_LIMITS.maxEvidence })
+        ? s("evidence.filesDroppedNotice", { count: droppedCount, max: ESCROW_LIMITS.maxEvidence })
         : null,
     );
 
@@ -104,12 +108,12 @@ export function EvidenceTab({
     return buildStudioDisputePreview({
       contractId: outcome.ok ? (outcome.envelope.propose?.id ?? `esc_${outcome.envelope.unsignedContractDigest.slice(0, 16)}`) : "esc_studio00000001",
       openedBy,
-      reason,
+      reason: shownReason,
       evidence: items,
       ...(buyerSplit !== undefined && Number.isSafeInteger(buyerSplit) && buyerSplit > 0 ? { buyerSplitSats: buyerSplit } : {}),
       ...(sellerSplit !== undefined && Number.isSafeInteger(sellerSplit) && sellerSplit > 0 ? { sellerSplitSats: sellerSplit } : {}),
     });
-  }, [outcome, openedBy, reason, items, buyerSplitInput, sellerSplitInput]);
+  }, [outcome, openedBy, shownReason, items, buyerSplitInput, sellerSplitInput]);
 
   return (
     <div data-testid="pls-studio-panel-evidence" className="space-y-4 min-w-0">
@@ -132,7 +136,7 @@ export function EvidenceTab({
             type="file"
             multiple
             onChange={(e) => void handleFilesSelected(e)}
-            className="block w-full min-w-0 text-xs text-text-secondary file:me-3 file:min-h-9 file:rounded-lg file:border file:border-border file:bg-surface-alt file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-text-primary hover:file:bg-surface-hover file:cursor-pointer"
+            className="block w-full min-w-0 max-md:min-h-[44px] text-xs text-text-secondary file:me-3 file:min-h-9 max-md:file:min-h-[44px] file:rounded-lg file:border file:border-border file:bg-surface-alt file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-text-primary hover:file:bg-surface-hover file:cursor-pointer"
           />
           {fileError && (
             <Notice tone="error" testId="pls-evidence-file-error">
@@ -236,7 +240,7 @@ export function EvidenceTab({
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
                     <span dir="auto" className="text-sm font-medium text-text-primary [overflow-wrap:anywhere]">
-                      {it.name} ({formatFileSize(it.size)})
+                      {it.name} ({formatFileSize(it.size, t)})
                     </span>
                     <Button
                       data-testid={`pls-evidence-remove-${idx}`}
@@ -288,7 +292,7 @@ export function EvidenceTab({
             data-testid="pls-dispute-reason"
             type="text"
             maxLength={ESCROW_LIMITS.maxReasonChars}
-            value={reason}
+            value={shownReason}
             onChange={(e) => setReason(e.target.value)}
             className={input}
           />

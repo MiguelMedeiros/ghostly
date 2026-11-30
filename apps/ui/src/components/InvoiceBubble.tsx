@@ -1,8 +1,12 @@
-import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { MoneyQr } from "./MoneyQr";
 import { parseEngineError, type Bolt11Invoice, type LightningDestination, type PaymentMethodName } from "@ghostly/core";
-const LightningAddressPay = lazy(() => import("./wallet/LightningAddressPay").then(m => ({ default: m.LightningAddressPay })));
+import { lazyPart } from "./LazyPart";
+const LightningAddressPay = lazyPart(
+  () => import("./wallet/LightningAddressPay").then((m) => m.LightningAddressPay),
+  { closeOf: (p) => p.onDone },
+);
 import { CASHU_MINT_SOURCE, holdsLess, lightningNetworkFor } from "./walletCardData";
 import { NetworkTag, satsIn, unitFor } from "./NetworkTag";
 import { useI18n, type Translate } from "../contexts/I18nContext";
@@ -359,7 +363,7 @@ function LightningAddressCard({ destination, mine, off }: { destination: Lightni
       <p className="m-0 mt-0.5 leading-tight"><span className="text-accent me-1">⚡</span><span className="chat-text-pay-title font-semibold break-all" data-testid="lnurl-text">{destination.text}</span></p>
       <p className="chat-text-pay-detail leading-snug m-0 mt-1 text-text-primary/80">{t("payments.invoice.paysThrough", { domain: destination.domain })}</p>
       {paying && wallet ? (
-        <div className="mt-2"><Suspense fallback={null}><LightningAddressPay wallet={wallet} text={destination.text} dense onDone={() => setPaying(false)} /></Suspense></div>
+        <div className="mt-2"><LightningAddressPay wallet={wallet} text={destination.text} dense onDone={() => setPaying(false)} /></div>
       ) : (
         <div className="flex flex-wrap gap-1.5 mt-2">
           {wallet && !mine && !off && <LightningPayWith payer={lightningPayer} unit={satsIn(t, network)} testId="lnurl-lightning-card" />}
