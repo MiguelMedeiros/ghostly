@@ -330,22 +330,23 @@ const fedimintNetwork = (network: string | undefined): WalletNetwork => network 
 const distinct = <T>(each: PerNetwork<T>): T[] => [...new Set(WALLET_NETWORKS.map((n) => each[n]))];
 /**
  * Every payment this device keeps, with the copy of them the pages get. The copy is made again only after a payment
- * changed: a state about anything else (typing, a file's progress) carries the one already made. Each payment's own
- * copy is made again only after that payment changed: whoever reads them (GroupPayments) tells a changed one by its object.
+ * changed: a state about anything else (typing, a file's progress) carries the one already made. In it, each payment
+ * that did not change keeps its view object: the extension's port sends a page only the views that are not the ones it
+ * sent last (`copyingSink`), and one status flip sent all 5,000 payments again (1.6 MB per page).
  */
 class PaymentBook extends Map<string, StoredPayment> {
   private shown: Record<string, PaymentView> | null = null;
-  private readonly copies = new Map<string, PaymentView>();
-  override set(id: string, payment: StoredPayment): this { this.shown = null; this.copies.delete(id); return super.set(id, payment); }
-  override delete(id: string): boolean { this.shown = null; this.copies.delete(id); return super.delete(id); }
-  override clear(): void { this.shown = null; this.copies.clear(); super.clear(); }
+  private readonly viewOf = new Map<string, PaymentView>();
+  override set(id: string, payment: StoredPayment): this { this.shown = null; this.viewOf.delete(id); return super.set(id, payment); }
+  override delete(id: string): boolean { this.shown = null; this.viewOf.delete(id); return super.delete(id); }
+  override clear(): void { this.shown = null; this.viewOf.clear(); super.clear(); }
   views(): Record<string, PaymentView> {
     // The token is money: it stays with the peer and never reaches a page.
-    return this.shown ??= Object.fromEntries([...this].map(([id, payment]) => {
-      let view = this.copies.get(id);
-      if (!view) { const { token: _token, ...rest } = payment; this.copies.set(id, view = rest); }
-      return [id, view];
-    }));
+    const made = (id: string, { token: _token, ...view }: StoredPayment): PaymentView => {
+      this.viewOf.set(id, view);
+      return view;
+    };
+    return this.shown ??= Object.fromEntries([...this].map(([id, payment]) => [id, this.viewOf.get(id) ?? made(id, payment)]));
   }
 }
 /** How many looks at the wallet's invoices a chat's "I paid your invoice" frames make every 3 s (`receiveInvoicePaid`). */
