@@ -306,9 +306,9 @@ export function InspectorTab({
               <Notice
                 tone="error"
                 testId="pls-verify-error-notice"
-                // A paste that is no escrow block has no address to warn about.
-                title={s(verifyResult.code === "invalid_frame" ? "inspector.notABlockTitle" : "inspector.verifyFailTitle")}
-                next={s(verifyResult.code === "invalid_frame" ? "inspector.notABlockNext" : "inspector.verifyFailNext")}
+                // A paste with no escrow payload has no address to warn about; a recognised block keeps the warning.
+                title={s(verifyResult.noBlock ? "inspector.notABlockTitle" : "inspector.verifyFailTitle")}
+                next={s(verifyResult.noBlock ? "inspector.notABlockNext" : "inspector.verifyFailNext")}
                 details={[
                   `${verifyResult.code}: ${verifyResult.reason}`,
                   verifyResult.claimedAddress && verifyResult.recomputedAddress

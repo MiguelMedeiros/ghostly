@@ -659,6 +659,8 @@ export type ParsePlsEscrowBlockResult =
       reason: string;
       claimedAddress?: string;
       recomputedAddress?: string;
+      /** Set when no escrow payload was found at all (no block, not JSON, unrecognised object): nothing here to fund. */
+      noBlock?: true;
     };
 
 /**
@@ -668,16 +670,16 @@ export type ParsePlsEscrowBlockResult =
  */
 export function parsePlsEscrowBlock(input: string, now = Date.now()): ParsePlsEscrowBlockResult {
   if (typeof input !== "string" || studioUtf8Encode(input).length > ESCROW_LIMITS.maxFrameBytes) {
-    return { ok: false, code: "invalid_frame", reason: "Input is empty or exceeds 32 KiB limit" };
+    return { ok: false, code: "invalid_frame", reason: "Input is empty or exceeds 32 KiB limit", noBlock: true };
   }
   const trimmed = input.trim();
   if (!trimmed) {
-    return { ok: false, code: "invalid_frame", reason: "Paste a pls-escrow block or contract JSON to verify" };
+    return { ok: false, code: "invalid_frame", reason: "Paste a pls-escrow block or contract JSON to verify", noBlock: true };
   }
 
   const fence = extractSingleFence(trimmed, PLS_ESCROW_FENCE);
   if (fence.unclosed) {
-    return { ok: false, code: "invalid_frame", reason: "Unclosed ```pls-escrow code fence" };
+    return { ok: false, code: "invalid_frame", reason: "Unclosed ```pls-escrow code fence", noBlock: true };
   }
   if (fence.multiple) {
     return { ok: false, code: "invalid_frame", reason: "Multiple ```pls-escrow blocks in a single input are rejected" };
@@ -688,10 +690,17 @@ export function parsePlsEscrowBlock(input: string, now = Date.now()): ParsePlsEs
   try {
     parsed = JSON.parse(jsonBody);
   } catch {
-    return { ok: false, code: "invalid_frame", reason: "Input is not valid JSON or a valid ```pls-escrow block" };
+    return { ok: false, code: "invalid_frame", reason: "Input is not valid JSON or a valid ```pls-escrow block", noBlock: true };
   }
   if (!isSafePlainObject(parsed) || hasForbiddenKeysDeep(parsed)) {
-    return { ok: false, code: "invalid_frame", reason: "Escrow payload must be a safe JSON object" };
+    // An object with forbidden keys may still be a (tampered) escrow block, so only a non-object counts as no block.
+    const notAnObject = typeof parsed !== "object" || parsed === null || Array.isArray(parsed);
+    return {
+      ok: false,
+      code: "invalid_frame",
+      reason: "Escrow payload must be a safe JSON object",
+      ...(notAnObject && { noBlock: true as const }),
+    };
   }
   const obj = parsed;
 
@@ -1002,6 +1011,7 @@ export function parsePlsEscrowBlock(input: string, now = Date.now()): ParsePlsEs
     ok: false,
     code: "invalid_frame",
     reason: "Unrecognized payload: expected a ```pls-escrow block or PLS version-0 contract JSON",
+    noBlock: true,
   };
 }
 
