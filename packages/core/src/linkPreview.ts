@@ -56,7 +56,8 @@ const LINK_STOP = new RegExp(`[${LINK_STOP_CHARS}]`);
 
 /**
  * What a link leaves out at its end: a sentence's punctuation ("…", "»", "”" too), never a path's "/". The closing
- * quotes are each language's: "“", "‘", "«" and "‹" close a quote in German, Czech or Danish ("„…“", "»…«").
+ * quotes are each language's: "“", "‘", "«" and "‹" close a quote in German, Czech or Danish ("„…“", "»…«"), "›" a
+ * Swiss or French one ("‹…›").
  */
 export const LINK_TRAILING = /[.,;:!?'"*_>…»’”“‘«‹›]/;
 
