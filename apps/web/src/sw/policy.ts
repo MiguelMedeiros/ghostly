@@ -107,19 +107,32 @@ const ONLINE_ONLY_MODULES = [
 export const STUDIO_LANGUAGE_MODULE = /\/apps\/ui\/src\/miniapps\/plsEscrowStudio\/i18n\/([a-z]{2})\.json$/;
 
 /**
- * A language's dictionaries, each a chunk of its own: the app's (`loadLocale`; English is in the entry) and the
- * Studio's. The Studio's chunk is the app's to precache, so a Studio language is one of the language's files: the
- * install takes the person's own, and the Studio opens offline in it.
+ * The escrow card's strings in one language (the bar and the create dialog, `loadEscrowCardLocale`), named
+ * `escrowCard_<language>-<hash>.js` the same way. English is in the card's chunk.
  */
-const LANGUAGE_MODULES = [/\/apps\/ui\/src\/locales\/([a-z]{2})\/index\.ts$/, STUDIO_LANGUAGE_MODULE];
+export const ESCROW_CARD_LANGUAGE_MODULE = /\/apps\/ui\/src\/components\/escrowCard\/i18n\/([a-z]{2})\.json$/;
 
 /**
- * A chunk's file name in the web build: `assets/[name]-[hash].js`, Vite's own, but a Studio language's (see
- * `STUDIO_LANGUAGE_MODULE`).
+ * A language's dictionaries, each a chunk of its own: the app's (`loadLocale`; English is in the entry), the Studio's
+ * and the escrow card's. Their chunks are the app's to precache, so their languages are the language's files: the
+ * install takes the person's own, and they open offline in it.
+ */
+const LANGUAGE_MODULES = [/\/apps\/ui\/src\/locales\/([a-z]{2})\/index\.ts$/, STUDIO_LANGUAGE_MODULE, ESCROW_CARD_LANGUAGE_MODULE];
+
+/** The file name of the languages that are not the app's own, by their module. */
+const NAMED_LANGUAGES: readonly [RegExp, string][] = [[STUDIO_LANGUAGE_MODULE, "plsEscrowStudio"], [ESCROW_CARD_LANGUAGE_MODULE, "escrowCard"]];
+
+/**
+ * A chunk's file name in the web build: `assets/[name]-[hash].js`, Vite's own, but a Studio or escrow card language's
+ * (see `STUDIO_LANGUAGE_MODULE`).
  */
 export function chunkFileName(chunk: { facadeModuleId?: string | null }): string {
-  const language = STUDIO_LANGUAGE_MODULE.exec(chunk.facadeModuleId?.replace(/\\/g, "/") ?? "")?.[1];
-  return language ? `assets/plsEscrowStudio_${language}-[hash].js` : "assets/[name]-[hash].js";
+  const id = chunk.facadeModuleId?.replace(/\\/g, "/") ?? "";
+  for (const [module, name] of NAMED_LANGUAGES) {
+    const language = module.exec(id)?.[1];
+    if (language) return `assets/${name}_${language}-[hash].js`;
+  }
+  return "assets/[name]-[hash].js";
 }
 
 /** The language every build carries in its entry, so it has no files of its own to precache. */
