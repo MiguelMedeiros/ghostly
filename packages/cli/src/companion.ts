@@ -2232,8 +2232,11 @@ export class CompanionManager {
       const pinShape = `${pin.id}|${pin.at}`;
       if (this.chatPinShapes.get(link.id) === pinShape) continue;
       this.chatPinShapes.set(link.id, pinShape);
-      const curPin = this.engine?.getItem(scope, "pin");
-      if (removed ? !curPin : curPin?.payload.ref === pin.id && curPin.payload.by === "me") continue;
+      // Written only when newer than what the store holds: this state never takes a pin or unpin made on another
+      // device, so after a restart (the shapes are in memory only) its older pin must not come back over theirs.
+      const stored = this.engine?.getWinning(scope, "pin");
+      if (removed && (!stored || stored.deleted)) continue;
+      if (stored && stored.timestamp >= pin.at) continue;
       if (
         this.appendSafe(
           {
@@ -2241,7 +2244,7 @@ export class CompanionManager {
             itemId: "pin",
             revision: this.nextRevision(scope, "pin"),
             kind: "chat.pin",
-            timestamp: Math.max(1, Math.floor(pin.at || this.now()), curPin?.timestamp ?? 0),
+            timestamp: Math.max(1, Math.floor(pin.at)),
             deleted: removed,
             payload: removed ? {} : { messageId: pin.messageId ?? null, ref: pin.id, by: "me" },
           },
