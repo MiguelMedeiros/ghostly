@@ -715,6 +715,21 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["This key uses RSA with a 65-bit public exponent, which Ghostly does not accept. Use a key made by GnuPG (exponent 65537).", `${BROWSER}/proofs/openpgp.ts`, "-bit public exponent, which Ghostly does not accept. Use a key made by GnuPG (exponent 65537)."],
   ["This is an OpenPGP v5 key, which Ghostly does not accept. Use a v4 key (gpg makes Ed25519 ones) or a v6 key.", `${BROWSER}/proofs/openpgp.ts`, " key, which Ghostly does not accept. Use a v4 key (gpg makes Ed25519 ones) or a v6 key."],
   ["This copy of the key has no user IDs (keys.openpgp.org leaves them out until you confirm an email there), so it cannot be checked. Paste your public key instead.", `${BROWSER}/proofs/openpgp.ts`, "This copy of the key has no user IDs (keys.openpgp.org leaves them out until you confirm an email there), so it cannot be checked. Paste your public key instead."],
+  // Companion sync's Save companion (Profile): what the code, key, shared secret and name fields can be refused with.
+  ["companion-bad-key: peerKey must be a 52-char z-base-32 deviceId or 43-char base64url Ed25519 key.", `${BROWSER}/engine/companionPeer.ts`, "`companion-bad-key: ${label} must be a 52-char z-base-32 deviceId or 43-char base64url Ed25519 key.`"],
+  ["companion-bad-key: deviceKey must be a 52-char z-base-32 deviceId or 43-char base64url Ed25519 key.", `${BROWSER}/engine/companionPeer.ts`, "`companion-bad-key: ${label} must be a 52-char z-base-32 deviceId or 43-char base64url Ed25519 key.`"],
+  ["companion-bad-code: Malformed ghostly-companion pairing code.", `${BROWSER}/engine/companionPeer.ts`],
+  ["companion-bad-code: Invalid role in pairing code.", `${BROWSER}/engine/companionPeer.ts`],
+  ["companion-bad-code: Invalid device name in pairing code.", `${BROWSER}/engine/companionPeer.ts`],
+  ["companion-bad-code: Pairing JSON could not be parsed.", `${BROWSER}/engine/companionPeer.ts`],
+  ["companion-bad-code: Pairing JSON must be an object.", `${BROWSER}/engine/companionPeer.ts`],
+  ["companion-bad-code: Pairing JSON is missing deviceKey or deviceId.", `${BROWSER}/engine/companionPeer.ts`],
+  ["companion-bad-secret: deviceSetSecret must be 32 bytes encoded as 43-char base64url or 64-char hex.", `${BROWSER}/engine/companionPeer.ts`, "`companion-bad-secret: ${label} must be 32 bytes encoded as 43-char base64url or 64-char hex.`"],
+  ["companion-secret-hidden: Pass --show-secret to ghostly companion status/on to reveal deviceSetSecret.", `${BROWSER}/engine/companionPeer.ts`, "`companion-secret-hidden: Pass --show-secret to ghostly companion status/on to reveal ${label}.`"],
+  ["companion-bad-name: Enter a non-empty device name after ':'.", `${BROWSER}/engine/companionPeer.ts`],
+  ["companion-bad-name: Device name must be 64 characters or fewer.", `${BROWSER}/engine/companionPeer.ts`],
+  ["companion-self-key: Cannot pair this device with its own companion key.", `${BROWSER}/engine/companionPeer.ts`],
+  ["companion-roster-full: A companion roster holds at most 5 devices.",`${BROWSER}/engine/companionPeer.ts`, "`companion-roster-full: A companion roster holds at most ${COMPANION_SYNC_LIMITS.maxDevices} devices.`"],
 ];
 
 const translators = Object.fromEntries(LANGUAGES.map((l) => [l, translateWith(LOCALES[l], l)]));
@@ -777,6 +792,12 @@ describe("errors in the app's language", () => {
     const raw = "Not enough space on this device (QuotaExceededError)";
     expect(problemText(new Error(raw), t)).toEqual({ tone: "error", title: t("errors.app.noRoom"), next: t("errors.app.noRoomNext"), detail: raw });
     expect(problemText(new Error(raw), t).title).not.toBe(t("errors.generic"));
+  });
+
+  it.each(LANGUAGES)("a key Save companion refuses says so in %s, the engine's code and English behind the ⓘ only", (language) => {
+    const t = translators[language];
+    const raw = "companion-bad-key: peerKey must be a 52-char z-base-32 deviceId or 43-char base64url Ed25519 key.";
+    expect(problemText(new Error(raw), t)).toEqual({ tone: "error", title: t("errors.devices.companionBadKey"), next: t("errors.devices.companionBadKeyNext"), detail: raw });
   });
 
   it.each(LANGUAGES)("an AT Protocol server that offers only full access says so in %s, not \"Something went wrong\"", (language) => {

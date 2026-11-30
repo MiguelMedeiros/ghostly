@@ -69,6 +69,19 @@
     "tooLongNext": "اختصرها أو أرسلها كملف."
   },
   "devices": {
+    "companionBadCode": "رمز الإقران هذا تالف",
+    "companionBadCodeNext": "انسخ الرمز كاملًا مرة أخرى من المرافق.",
+    "companionBadKey": "هذا ليس مفتاح مرافق ولا رمز إقران",
+    "companionBadKeyNext": "انسخ رمز الإقران مرة أخرى من المرافق.",
+    "companionBadSecret": "هذا السر المشترك غير صالح",
+    "companionBadSecretNext": "انسخه مرة أخرى، أو اتركه فارغًا عند لصق رمز إقران.",
+    "companionEmptyName": "لا يوجد اسم بعد النقطتين",
+    "companionEmptyNameNext": "أضف اسمًا، أو احذف النقطتين.",
+    "companionFull": "تتسع مزامنة المرافق لـ {{max}} أجهزة على الأكثر",
+    "companionFullNext": "ألغِ اعتماد جهاز قبل إقران آخر.",
+    "companionHiddenSecretNext": "نُسخ وهو مخفي. على المرافق، شغّل ghostly companion status --show-secret وانسخه من هناك.",
+    "companionLongName": "يمكن أن يتكون اسم المرافق من 64 حرفًا على الأكثر",
+    "companionSelfKey": "هذا مفتاح هذا الجهاز نفسه",
     "digitsEnded": "انتهت عملية إضافة هذا الجهاز",
     "digitsEndedNext": "ابدأ من جديد من «إضافة جهاز».",
     "onlyUnfinished": "لا يُزال هنا إلا جهاز لم يكمل الانضمام"
