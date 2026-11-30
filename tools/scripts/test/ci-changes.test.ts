@@ -685,11 +685,15 @@ describe("a ready pull request labelled queue", () => {
   const sha = "6".repeat(40);
   type Open = { number: number; labels: string[]; draft?: boolean; fork?: boolean; branch?: string };
   /** `line`: the base's open pull requests, one page or a list of pages. */
-  const fake = (labels: string[], behind: number | undefined, base = "dev", line: Open[] | Open[][] = []) => {
+  /** `comments`: the pull request's comment bodies, one page or a list of pages. */
+  const fake = (labels: string[], behind: number | undefined, base = "dev", line: Open[] | Open[][] = [], comments: string[] | string[][] = []) => {
     const asked: string[] = [];
     const pages = (Array.isArray(line[0]) ? line : [line]) as Open[][];
+    const said = (Array.isArray(comments[0]) ? comments : [comments]) as string[][];
     const api = async (path: string) => {
       asked.push(path);
+      const comment = path.match(/^issues\/7\/comments\?per_page=100&page=(\d+)$/);
+      if (comment) return (said[Number(comment[1]) - 1] ?? []).map((body) => ({ body }));
       if (path === "pulls/7") return { labels: labels.map((name) => ({ name })), base: { ref: base } };
       if (path === `compare/${base}...${sha}`) return { behind_by: behind };
       const page = path.match(/^pulls\?base=(.+)&state=open&per_page=100&page=(\d+)$/);
@@ -749,7 +753,30 @@ describe("a ready pull request labelled queue", () => {
     ];
     const { api, asked } = fake(["queue"], 0, "epic/calls", line);
     expect(await queuedBehind({ pull: 7, sha, api, repo: "o/r" })).toEqual({ behind: 0, line: [20, 21] });
-    expect(asked).toEqual(["pulls/7", `compare/epic/calls...${sha}`, "pulls?base=epic/calls&state=open&per_page=100&page=1"]);
+    expect(asked).toEqual(["pulls/7", `compare/epic/calls...${sha}`, "pulls?base=epic/calls&state=open&per_page=100&page=1", "issues/7/comments?per_page=100&page=1"]);
+  });
+
+  // The train sends one alone when the others in line cannot board yet (CI pending, a review hold), rebased onto the tip
+  // with a fresh commit, and lands it only on that commit's full run: planned fast, it never would, and nothing else
+  // boards while it flies.
+  it("keeps the full tier for the merge train's own rebase of a lone pull request, whoever is in line", async () => {
+    const { positionText } = await import("../merge-train.mjs");
+    const line = [{ number: 20, labels: ["queue"] }];
+    const pr = { number: 7, sha: "5".repeat(40) };
+    const flying = positionText("dev", pr, 0, 0, pr.sha, { sha, baseSha: "4".repeat(40), at: "2026-11-30T15:00:00.000Z", retried: false });
+    expect(flying).toContain(sha);
+    expect(await queuedBehind({ pull: 7, sha, api: fake(["queue"], 0, "dev", line, ["Review: approved", flying]).api, repo: "o/r" })).toBe(null);
+    // Its mark for another head (an earlier flight, an author's push since), one that does not read, or the mark
+    // outside the train's position comment say nothing.
+    const earlier = positionText("dev", pr, 0, 0, pr.sha, { sha: "3".repeat(40), baseSha: "4".repeat(40), at: "2026-11-30T15:00:00.000Z", retried: false });
+    for (const comments of [[earlier], ["<!-- merge-train:position --> <!-- merge-train:alone {sha: nope} -->"], [`<!-- merge-train:alone {"sha":"${sha}"} -->`]]) {
+      expect(await queuedBehind({ pull: 7, sha, api: fake(["queue"], 0, "dev", line, comments).api, repo: "o/r" })).toEqual({ behind: 0, line: [20] });
+    }
+    // More comments than it reads: a doubt, so everything runs.
+    const full = Array.from({ length: 100 }, () => "LGTM");
+    const { api, asked } = fake(["queue"], 0, "dev", line, [full, full, full]);
+    expect(await queuedBehind({ pull: 7, sha, api, repo: "o/r" })).toBe(null);
+    expect(asked.filter((p) => p.startsWith("issues/"))).toHaveLength(3);
   });
 
   it("reads the line past a full page, and at most three pages: past them it plans everything", async () => {
@@ -793,6 +820,7 @@ describe("a ready pull request labelled queue", () => {
         if (path === `compare/dev...${sha}`) return { behind_by: behind };
         if (path === "pulls?base=dev&state=open&per_page=100&page=1")
           return line.map((number) => ({ number, draft: false, labels: [{ name: "queue" }], head: { ref: `issue-${number}`, repo: { full_name: repo } } }));
+        if (path === "issues/7/comments?per_page=100&page=1") return [];
         if (path === runsPath) return { workflow_runs: runs };
         const job = path.match(/^actions\/runs\/(\d+)\/jobs\?per_page=100$/);
         if (job) return { jobs: [{ name: gate, conclusion: "success" }] };
@@ -821,7 +849,7 @@ describe("a ready pull request labelled queue", () => {
       const { ask, asked, settled } = waiting([{}, {}, { labels: ["queue"] }], { behind: 0, line: [20] });
       expect(await ask()).toEqual({ behind: 0, line: [20] });
       expect(settled()).toBe(2);
-      expect(asked.slice(0, 3)).toEqual(["pulls/7", `compare/dev...${sha}`, "pulls?base=dev&state=open&per_page=100&page=1"]);
+      expect(asked.slice(0, 4)).toEqual(["pulls/7", `compare/dev...${sha}`, "pulls?base=dev&state=open&per_page=100&page=1", "issues/7/comments?per_page=100&page=1"]);
     });
 
     it("runs everything when `queue` does not come in time", async () => {
