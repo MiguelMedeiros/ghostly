@@ -185,6 +185,7 @@
     "stepLockbox": "4. Witness v1 Taproot 锁箱地址",
     "stepEvidence": "5. 争议证据包汇总摘要",
     "fileSizeError": "已拒绝 {{name}}。证据文件大小必须介于 1 字节至 100 MiB 之间。",
+    "fileReadError": "无法读取 {{name}}。请重新选择，或选择保存在此设备上的副本。",
     "filesDroppedNotice": "已跳过 {{count}} 个超出上限的文件；每次争议最多保留 {{max}} 项证据。",
     "disputeErrorTitle": "争议预览尚未完整。",
     "disputeErrorNext": "请输入争议原因并在上方至少添加一项证据。",

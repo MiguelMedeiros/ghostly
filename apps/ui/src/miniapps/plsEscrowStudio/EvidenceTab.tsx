@@ -73,10 +73,19 @@ export function EvidenceTab({
         : null,
     );
 
+    // A file the browser can no longer read (moved or deleted since the pick, a cloud placeholder) is named, and the
+    // pick's other files are kept.
     const built: EscrowEvidenceWire[] = [];
-    for (let i = 0; i < toProcess.length; i++) {
-      const f = toProcess[i]!;
-      built.push(await hashFileChunkedEvidence(f, items.length + i));
+    let unreadable: File | null = null;
+    for (const f of toProcess) {
+      try {
+        built.push(await hashFileChunkedEvidence(f, items.length + built.length));
+      } catch {
+        unreadable ??= f;
+      }
+    }
+    if (unreadable) {
+      setFileError(s("evidence.fileReadError", { name: isolate(unreadable.name || s("evidence.unnamedFile")) }));
     }
     if (built.length > 0) {
       setItems((prev) => [...prev, ...built].slice(0, ESCROW_LIMITS.maxEvidence));

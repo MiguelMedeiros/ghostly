@@ -185,6 +185,7 @@
     "stepLockbox": "4. Dirección de Bóveda Taproot Witness v1",
     "stepEvidence": "5. Resumen del Paquete de Evidencias de Disputa",
     "fileSizeError": "Archivo {{name}} rechazado. Los archivos de evidencia deben tener entre 1 byte y 100 MiB.",
+    "fileReadError": "No se pudo leer {{name}}. Elígelo de nuevo, o una copia guardada en este dispositivo.",
     "filesDroppedNotice": "Se omitieron {{count}} archivos adicionales; se conservan como máximo {{max}} evidencias por disputa.",
     "disputeErrorTitle": "La vista previa de la disputa está incompleta.",
     "disputeErrorNext": "Escribe un motivo de disputa y añade al menos una prueba arriba.",
