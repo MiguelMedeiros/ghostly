@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type ComponentType } from "react";
+import { createElement, useEffect, useRef, useState, useSyncExternalStore, type ComponentType } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "../contexts/I18nContext";
 import { useIsLocked } from "../contexts/LockScreenContext";
@@ -24,6 +24,14 @@ const subscribeStudio = (listener: () => void) => {
 let LoadedStudio: ComponentType<StudioProps> | null = null;
 let studioInFlight: Promise<ComponentType<StudioProps>> | null = null;
 let studioFailures = 0;
+
+function isStudioLoaded(): boolean {
+  return LoadedStudio !== null;
+}
+
+function LoadedStudioView(props: StudioProps) {
+  return LoadedStudio ? createElement(LoadedStudio, props) : null;
+}
 
 function requestStudio(): Promise<ComponentType<StudioProps>> {
   if (LoadedStudio) return Promise.resolve(LoadedStudio);
@@ -61,7 +69,7 @@ export function PlsEscrowStudioHost({
   const locked = useIsLocked();
   const dialogRef = useRef<HTMLDivElement>(null);
   const backdrop = useBackdropDismiss(onClose);
-  const Shown = useSyncExternalStore(subscribeStudio, () => LoadedStudio);
+  const studioReady = useSyncExternalStore(subscribeStudio, isStudioLoaded);
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState<"retry" | "reload" | null>(null);
   const [failedAgain, setFailedAgain] = useState(false);
@@ -73,9 +81,8 @@ export function PlsEscrowStudioHost({
   }, [locked, onClose]);
 
   useEffect(() => {
-    if (LoadedStudio) return;
+    if (studioReady) return;
     let active = true;
-    setFailed(false);
     requestStudio().catch(() => {
       if (!active) return;
       setFailed(true);
@@ -84,10 +91,10 @@ export function PlsEscrowStudioHost({
     return () => {
       active = false;
     };
-  }, [Shown]);
+  }, [studioReady]);
 
   useEffect(() => {
-    if (!Shown) return;
+    if (!studioReady) return;
     const dialog = dialogRef.current;
     if (!dialog) return;
     if (document.activeElement === dialog || focusLost()) {
@@ -96,7 +103,7 @@ export function PlsEscrowStudioHost({
         dialog.querySelector<HTMLElement>("[data-testid='pls-studio-close']")
       )?.focus({ preventScroll: true });
     }
-  }, [Shown]);
+  }, [studioReady]);
 
   const retry = async () => {
     if (busy) return;
@@ -132,8 +139,8 @@ export function PlsEscrowStudioHost({
         aria-label={copy.title}
         className="flex flex-col max-h-[92dvh] w-full sm:max-w-3xl min-w-0 overflow-hidden rounded-t-2xl sm:rounded-2xl border border-border bg-panel-header shadow-2xl focus:outline-none pb-[env(safe-area-inset-bottom)]"
       >
-        {Shown ? (
-          <Shown chat={chat} initialTab={initialTab} onClose={onClose} />
+        {studioReady ? (
+          <LoadedStudioView chat={chat} initialTab={initialTab} onClose={onClose} />
         ) : failed ? (
           <div
             role="alert"
