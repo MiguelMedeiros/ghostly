@@ -196,7 +196,8 @@ export function GroupShareDialog({ group, created = false, onClose, returnFocus 
     <div className="mb-4 text-center">
       <GroupAvatar picture={group.picture} size={64} testId="group-share-avatar" className="mx-auto mb-3 bg-accent/15" />
       <h2 id={`${id}-title`} className="break-words text-lg font-semibold">{created ? (group.name ? withName(t("group.share.ready", { name: NAME }), group.name) : t("group.share.readyUnnamed")) : (group.name ? withName(t("group.share.title", { name: NAME }), group.name) : t("group.share.titleUnnamed"))}</h2>
-      <p className="mt-1 text-sm text-text-muted">{created ? t("group.share.createdHint") : t("group.share.hint")}</p>
+      {/* What opening the link does, while there is one: turned off under the open dialog, the panel says so instead. */}
+      {linkOn && <p className="mt-1 text-sm text-text-muted">{created ? t("group.share.createdHint") : t("group.share.hint")}</p>}
     </div>
     <GroupLinkPanel group={group} large />
     {/* The way out stays in view at the dialog's foot while the rest scrolls: on a phone it was under the fold. It is
