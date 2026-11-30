@@ -214,7 +214,7 @@ export function InspectorTab({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 min-w-0">
-          <Button variant="primary" data-testid="pls-verify-submit" onClick={handleVerify}>
+          <Button variant="primary" data-testid="pls-verify-submit" disabled={!pasteText.trim()} onClick={handleVerify}>
             {s("inspector.verifyButton")}
           </Button>
           {outcome.ok && (
@@ -306,8 +306,9 @@ export function InspectorTab({
               <Notice
                 tone="error"
                 testId="pls-verify-error-notice"
-                title={s("inspector.verifyFailTitle")}
-                next={s("inspector.verifyFailNext")}
+                // A paste that is no escrow block has no address to warn about.
+                title={s(verifyResult.code === "invalid_frame" ? "inspector.notABlockTitle" : "inspector.verifyFailTitle")}
+                next={s(verifyResult.code === "invalid_frame" ? "inspector.notABlockNext" : "inspector.verifyFailNext")}
                 details={[
                   `${verifyResult.code}: ${verifyResult.reason}`,
                   verifyResult.claimedAddress && verifyResult.recomputedAddress
