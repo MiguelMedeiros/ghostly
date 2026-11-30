@@ -554,6 +554,21 @@ describe("mentions carried into an edited text", () => {
     expect(carryMentions(before, "nobody", [], false)).toEqual([]);
   });
 
+  it("stay only on a whole word, as the composer names one", () => {
+    const ann = createIdentity().pubKeyZ32;
+    // "@Ann" grown into "@Annabel" is no longer Ann: she is not named (nor woken) by the edit.
+    expect(carryMentions({ text: "hi @Ann", mentions: [{ k: ann, o: 3, l: 4 }] }, "hi @Annabel", [], false)).toEqual([]);
+    expect(carryMentions({ text: "hi @Ann", mentions: [{ k: ann, o: 3, l: 4 }] }, "hi @Ann_2 and @Ann9", [], false)).toEqual([]);
+    expect(carryMentions({ text: "hi @Ann", mentions: [{ k: ann, o: 3, l: 4 }] }, "hi @Annélie", [], false)).toEqual([]);
+    // A longer word first, the real "@Ann" later: the mention moves to the real one.
+    expect(carryMentions({ text: "@Ann hi", mentions: [{ k: ann, o: 0, l: 4 }] }, "@Annabel and @Ann hi", [], false)).toEqual([{ k: ann, o: 13, l: 4 }]);
+    // Ended by a space, punctuation, an emoji or the end of the text, it still stands.
+    expect(carryMentions({ text: "hi @Ann", mentions: [{ k: ann, o: 3, l: 4 }] }, "hi @Ann, @Ann", [], false)).toEqual([{ k: ann, o: 3, l: 4 }]);
+    expect(carryMentions({ text: "hi @Ann", mentions: [{ k: ann, o: 3, l: 4 }] }, "@Ann🙂 hi", [], false)).toEqual([{ k: ann, o: 0, l: 4 }]);
+    // A name of several words: only what follows its last word counts.
+    expect(carryMentions({ text: "hi @Ann Lee", mentions: [{ k: ann, o: 3, l: 8 }] }, "hi @Ann Leeds, @Ann Lee!", [], false)).toEqual([{ k: ann, o: 15, l: 8 }]);
+  });
+
   it("take those added while editing, which win where they overlap", () => {
     const dave = createIdentity().pubKeyZ32;
     expect(carryMentions(before, "hi @Bob and @Dave", [{ k: dave, o: 12, l: 5 }], false)).toEqual([{ k: bob, o: 3, l: 4 }, { k: dave, o: 12, l: 5 }]);

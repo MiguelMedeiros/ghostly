@@ -1,4 +1,4 @@
-import { MENTION_EVERYONE, MENTION_LIMITS, type GroupMention } from "@ghostly/core";
+import { MENTION_EVERYONE, MENTION_LIMITS, MENTION_WORD_CHAR, type GroupMention } from "@ghostly/core";
 import type { Atom, Detector } from "./types";
 
 /*
@@ -78,8 +78,6 @@ export function mentionLabel(name: string): string {
   return Array.from(clean).slice(0, MENTION_LIMITS.chars - 1).join("").trim() || "member";
 }
 
-const wordChar = /[\p{L}\p{N}_]/u;
-
 /**
  * The chosen mentions of a field whose text went from `before` to `after`, each moved with the text around it: one
  * whose token the change touched is dropped (edited away). `caret`, where the caret is after the change, tells where
@@ -124,7 +122,7 @@ export function composeMentions(text: string, chosen: readonly ChosenMention[]):
   const found: { at: number; end: number; key: string }[] = [];
   const whole = (at: number, label: string) => {
     const end = at + label.length + 1;
-    return at >= 0 && trimmed.startsWith(`@${label}`, at) && !(end < trimmed.length && wordChar.test(trimmed[end]));
+    return at >= 0 && trimmed.startsWith(`@${label}`, at) && !(end < trimmed.length && MENTION_WORD_CHAR.test(trimmed[end]));
   };
   const take = (at: number, label: string, key: string) => {
     const end = at + label.length + 1;
