@@ -136,6 +136,29 @@ describe("a share into the app", () => {
       for (const [text, url] of other) expect(shareText(share({ text, url }))).toBe(`${text}\n${url}`);
     });
 
+    it("its link is not repeated when the text spells it as typed and the url as the browser writes it", () => {
+      // A page's share sends its url encoded: the draft read "Look …/Bücher\n…/B%C3%BCcher".
+      const same: [string, string][] = [
+        ["Look https://de.example/wiki/Bücher", "https://de.example/wiki/B%C3%BCcher"],
+        ["Look https://de.example/wiki/B%C3%BCcher.", "https://de.example/wiki/Bücher"],
+        ["Look https://bücher.example/p", "https://xn--bcher-kva.example/p"],
+        ["Look (https://a.example:443/p)", "https://a.example/p"],
+        [`${"x/https://a.example/q ".repeat(40)}see https://a.example/Bücher`, "https://a.example/B%C3%BCcher"],
+      ];
+      for (const [text, url] of same) expect(shareText(share({ text, url })), url).toBe(text);
+      // Inside a longer address, or another page, it is not the link.
+      expect(shareText(share({ text: "Look https://a.example/Bücher2", url: "https://a.example/B%C3%BCcher" })))
+        .toBe("Look https://a.example/Bücher2\nhttps://a.example/B%C3%BCcher");
+      expect(shareText(share({ text: "Look x/https://a.example/Bücher", url: "https://a.example/B%C3%BCcher" })))
+        .toBe("Look x/https://a.example/Bücher\nhttps://a.example/B%C3%BCcher");
+      // Only the first 64 web links are read (any website can post a share).
+      const started = performance.now();
+      const many = `${"https://a.example/x ".repeat(200_000)}https://a.example/Bücher`;
+      expect(shareText(share({ text: many, url: "https://a.example/B%C3%BCcher" })).endsWith("\nhttps://a.example/B%C3%BCcher")).toBe(true);
+      expect(shareText(share({ text: "http".repeat(1_000_000), url: "https://a.example/p" })).endsWith("\nhttps://a.example/p")).toBe(true);
+      expect(performance.now() - started).toBeLessThan(1_000);
+    });
+
     it("a text where the link turns up at every character is read at once, not once per place (any website can post one)", () => {
       const started = performance.now();
       expect(shareText(share({ text: "(".repeat(60_000), url: "(" })).startsWith("(".repeat(60_000))).toBe(true);
