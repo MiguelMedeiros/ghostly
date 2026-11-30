@@ -713,6 +713,18 @@ function sameRecord(now: InstalledApp | undefined, was: InstalledApp | undefined
     && now.bytes === was.bytes && now.equivocation?.digest === was.equivocation?.digest;
 }
 
+/**
+ * The record written with the store its updates come from now (`store`: a store's key; none, from anywhere), for a
+ * write that does not set it (the update check: the app pinned, moved or unpinned meanwhile). A newer version waiting
+ * on it was found under the store the record had: pinned or moved since, it was found under another rule and does not
+ * wait (as `versionRecord` keeps one only while the store is unchanged; Update would say the store no longer lists it);
+ * unpinned since, it waits (a valid newer version is one under that rule too, as `removeStore` keeps it).
+ */
+function storedUnder(app: InstalledApp, store: string | undefined): InstalledApp {
+  const { store: found, pending, ...rest } = app;
+  return { ...rest, ...(store !== undefined && { store }), ...(pending && (store === undefined || store === found) && { pending }) };
+}
+
 /** Whether two records of an app differ in nothing but `checkedAt`. */
 function sameExceptChecked(a: InstalledApp, b: InstalledApp): boolean {
   try { return canonicalJson({ ...a, checkedAt: 0 }) === canonicalJson({ ...b, checkedAt: 0 }); } catch { return false; }
@@ -1172,8 +1184,9 @@ export class Apps {
    * the ones this profile kept (`APP_REVOCATIONS_KEY`), judged here too. Every revocation of this app the stores hold
    * is kept there at the write.
    * `pinned` is for the update check, which does not set the record's store: one changed since `was` (pinned, moved or
-   * unpinned meanwhile) is the one written. "version": the write brings a version found under the store as it was, so
-   * the record pinned or moved meanwhile is not written at all.
+   * unpinned meanwhile) is the one written, with the update waiting only under the rule it was found under
+   * (`storedUnder`). "version": the write brings a version found under the store as it was, so the record pinned or
+   * moved meanwhile is not written at all.
    */
   private async putAppIfUnchanged(app: InstalledApp, was: InstalledApp | undefined, pinned?: "kept" | "version"): Promise<boolean> {
     const stores = await this.records();
@@ -1186,8 +1199,7 @@ export class Apps {
       if (!sameRecord(now, was)) return;
       if (pinned && now && now.store !== was?.store) {
         if (pinned === "version" && now.store !== undefined) return;
-        const { store: _s, ...rest } = app;
-        app = { ...rest, ...(now.store !== undefined && { store: now.store }) };
+        app = storedUnder(app, now.store);
       }
       const had = new Set((was?.revocations ?? []).map((r) => canonicalJson(r)));
       app = withRevocations(app, (now?.revocations ?? []).filter((r) => !had.has(canonicalJson(r))));
@@ -2521,9 +2533,17 @@ export class Apps {
     const carried = stopping(versions, stores.flatMap((s) => s.index?.revoked ?? []));
     const merged = new Map([...stays, ...(revocations ?? []), ...carried].map((r) => [canonicalJson(r), r]));
     // Removed meanwhile: not put back, and the files this check fetched go too. Pinned, moved or unpinned meanwhile: the
-    // record keeps the store it has at the write.
+    // record keeps the store it has at the write, and an update this check found under the store it looked at waits
+    // only under that rule (`storedUnder`): its files go once the record without it is written.
     const current = await this.app(app.ref);
-    if (current?.store !== stored.store) { const { store: _s, ...rest } = app; app = { ...rest, ...(current?.store !== undefined && { store: current.store }) }; }
+    if (current?.store !== stored.store) {
+      const found = app.pending;
+      app = storedUnder(app, current?.store);
+      if (found && !app.pending) {
+        dropped.push(found);
+        if (outcome === "ask") outcome = "none";
+      }
+    }
     // None of its publisher's files answered (no network on the device, the host's own trouble): not marked checked, so
     // the check at start does not take it as fresh and the scheduled one tries again soon. One not there is an answer.
     const unreached = reach.failed && !reach.answered;
