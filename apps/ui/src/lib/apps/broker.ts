@@ -329,12 +329,13 @@ function readRange(value: unknown): { offset: number; length: number } {
 }
 
 /**
- * How many bytes a `storage.keys` answer takes as JSON, escapes included: a key is bounded by its UTF-8 bytes, but a
- * control character, one byte kept, is six as JSON (`\u0001`), so a full scope's list reaches about 3.7 MB.
+ * How many bytes a `storage.keys` answer takes as JSON, escapes included, in UTF-8 as every answer is counted: a key is
+ * bounded by its UTF-8 bytes, but a control character, one byte kept, is six as JSON (`\u0001`), so a full scope's list
+ * reaches about 3.7 MB.
  */
-function keysBytes(keys: readonly string[]): number {
+export function keysBytes(keys: readonly string[]): number {
   let bytes = 2;
-  for (const key of keys) bytes += JSON.stringify(key).length + 1;
+  for (const key of keys) bytes += utf8Bytes(JSON.stringify(key)) + 1;
   return bytes;
 }
 
