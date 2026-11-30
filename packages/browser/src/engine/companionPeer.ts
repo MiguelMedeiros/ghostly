@@ -810,20 +810,13 @@ export class CompanionPeerManager {
     };
   }
 
+  // Counted in place: Devices asks for the status every 5 s, and a copy of the whole store took ~27 ms at 50,000 rows.
   private bufferedDeltaCount(): number {
-    if (!this.engine) return 0;
-    const snap = this.engine.exportSnapshot();
-    let total = 0;
-    for (const scope of Object.values(snap.scopes)) total += scope.log.length;
-    return total;
+    return this.engine ? this.engine.getBufferedLogCount() : 0;
   }
 
   private scopeCounts(): Record<string, number> {
-    if (!this.engine) return {};
-    const all = this.engine.getAllSnapshots();
-    const out: Record<string, number> = {};
-    for (const [scope, items] of Object.entries(all)) out[scope] = items.length;
-    return out;
+    return this.engine ? this.engine.getLiveItemCounts() : {};
   }
 
   private serializeReadCursors(): Record<string, CompanionReadCursor> {
