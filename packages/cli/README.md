@@ -202,7 +202,7 @@ The rows are in alphabetical order of their first command, and every command of 
 | `version` | This CLI's version, `{"version":"…"}` (also `ghostly --version`) |
 | `wallet create <type> [--network testnet] [--provider id] [--value name=value]… [--stdin] [--invite code] [--api-key key]` | A wallet: `cashu`, `lightning` (a card: its source's form in `--value`), `arkade`, `spark` (on Mainnet, `--api-key` is your Breez API key), `bitcoin` (BDK), `fedimint` (`--invite` is the federation's invite code), `usdt`. With `--stdin`, secret fields come as `name=value` lines on stdin (`api-key=…` too), out of `ps` and the shell's history; a `--value` the source's form marks secret (an NWC URI, a macaroon, a rune, an RPC password) is warned about |
 | `wallet faucet <type>`, `wallet add-mint <url> [--primary]` | Test coins; another Cashu mint. Refused (`no_wallet`) with no Testnet Cashu wallet to ask the test mint with |
-| `wallet list [--network n]` | Wallets and balances, and what `wallet create` can make on each network |
+| `wallet list [--network n]` | Wallets and balances, what `wallet create` can make on each network, and `withdrawals`: the on-chain withdrawals (`wallet withdraw-onchain`) not ended yet, newest first, as that command answers them |
 | `wallet receive <sats>`, `wallet address <type>`, `wallet redeem [<token> \| -]`, `wallet history` | Receive, and what came and went. `wallet receive` with no Cashu wallet (and no other Lightning source) of the network, and `wallet address` with no wallet of its type, are refused (`no_wallet`) naming the `wallet create` to run. `wallet redeem` reads the token from stdin when none is given or `-`, which keeps it out of `ps` and the shell's history |
 | `wallet remove <type> [--network n] [--card id] [--accept-loss]` | Refused while it holds money or waits for some, unless `--accept-loss` |
 | `wallet withdraw-onchain <sats> [<address>] [--mint <url>] [--network testnet\|mainnet] [--fee-rate n] [--quote-only] [--confirm-real]` | Withdraw Cashu ecash to Bitcoin Layer 1 (direct NUT-05 `onchain` melt when advertised by the mint, else a non-custodial Boltz v2 Taproot Reverse Swap). `<address>` defaults to a fresh receive address from your BDK wallet (`bdk`). `--quote-only` prints the route and fee breakdown without spending proofs; Mainnet withdrawals require `--confirm-real` |
@@ -323,6 +323,15 @@ thread, with one database file per federation in the profile's `fedimint/` folde
 is paid): a bot that pays one says which chat it came from with `pay <invoice> --chat <chat>`; on a real mint, the mint's answer decides. A Testnet wallet pays a Bitcoin (`lnbc`) invoice only through
 the public test mint, as in the app: a mint on this machine may have real sats behind it. A local test mint with a fake
 Lightning backend (a regtest or e2e stack) is declared with `GHOSTLY_TEST_MINTS=<url,…>`.
+
+`wallet withdraw-onchain` answers the withdrawal: `pending` false once it ended (`state` `claimed`, with its `txid`),
+true while it has not (the mint or Boltz has not said it paid, the claim has not gone out, or its transaction has no
+confirmation yet), with a `note` that says so, as `pay` says `paid: false`: what is set aside for it, and that the
+wallet finishes it by itself while the profile runs (a one-shot's process ends first: `ghostly daemon --detach` keeps it
+running; the next start resumes it). Exit 0 either way. `wallet list` lists those not ended under `withdrawals`, in the
+same shape. `expectedOnchainAmountSats` is what reaches the address on both routes (on Boltz, the amount asked until
+the claim says its own, and `null` in `wallet list` before that); `lockupSats` is Boltz's lockup, that plus the claim's
+miner fee. The person's words for one made in the app are its `memo`.
 
 ### Secrets
 

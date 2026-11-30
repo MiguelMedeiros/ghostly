@@ -91,7 +91,7 @@ export const commands: Record<string, Command> = {
     options: { network: net, limit: { type: "number", description: "Entries (default 50)" } }, params: ({ options }) => ({ network: options.network, limit: pageLimit(options) }),
   },
   "wallet list": {
-    method: "wallet.list", usage: "wallet list [--network mainnet|testnet]", summary: "Wallets with their balances, and what New can make",
+    method: "wallet.list", usage: "wallet list [--network mainnet|testnet]", summary: "Wallets with their balances, what New can make, and on-chain withdrawals not ended yet",
     options: { network: net }, params: ({ options }) => ({ network: options.network }),
   },
   "wallet receive": {
