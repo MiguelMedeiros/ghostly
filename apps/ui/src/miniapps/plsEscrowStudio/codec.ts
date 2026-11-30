@@ -210,11 +210,6 @@ export function sha256HexUtf8(text: string): string {
   return sha256HexBytes(studioUtf8Encode(text));
 }
 
-export function shortHex(hex: string, edge = 8): string {
-  if (hex.length <= edge * 2 + 3) return hex;
-  return `${hex.slice(0, edge)}...${hex.slice(-edge)}`;
-}
-
 /**
  * Validates an optional Bitcoin payout address in the Studio builder.
  * Explicitly flags Mainnet SegWit (`bc1...`) and Mainnet Base58 (`1...`, `3...`) inputs as `mainnet_disabled`,
