@@ -2689,9 +2689,10 @@ export class Apps {
    */
   async file({ ref, path, digest }: { ref: string; path: string; digest?: string }): Promise<Uint8Array> {
     // Its icon still shows on the Apps page and in chats once it is stopped: a picture the publisher signed, nothing more.
-    const app = path === APP_ICON_PATH ? await this.installedOrFail(ref) : await this.runningOrFail(ref, digest);
+    // A frame names the version it runs (`digest`): its icon is judged as its other files are.
+    const app = path === APP_ICON_PATH && digest === undefined ? await this.installedOrFail(ref) : await this.runningOrFail(ref, digest);
     // A version that runs on after its update: its bundle went with the update, and the installed one's files are not its own.
-    if (path !== APP_ICON_PATH && digest !== undefined && digest !== app.digest) fail("no-file", "No such file in this app");
+    if (digest !== undefined && digest !== app.digest) fail("no-file", "No such file in this app");
     if (path === APP_ICON_PATH) {
       const icon = this.icons.has(app.digest) ? this.icons.get(app.digest) : await this.storedIcon(app);
       if (!icon) fail("no-file", "No such file in this app");
