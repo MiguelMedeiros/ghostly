@@ -846,7 +846,7 @@ export class EventHub {
     else if (transfer.state === "failed") { const key = `file.failed:${id}:${this.now()}`; emit = (messageId) => { told(); this.emit("file.failed", key, { ...fields, messageId, retry: !!transfer.retry }); }; }
     else if (transfer.stage === "asking" && fields.direction === "in") { const key = `file.offered:${id}:${this.now()}`; emit = (messageId) => this.emit("file.offered", key, { ...fields, messageId, room: transfer.room ?? null }); }
     else if (transfer.stage) {
-      const key = `file.stage:${id}:${transfer.stage}:${this.now()}`, stage = { stage: transfer.stage, ...(transfer.pausedBy ? { pausedBy: transfer.pausedBy } : {}) };
+      const key = `file.stage:${id}:${transfer.stage}:${this.now()}`, stage = { stage: transfer.stage, ...(transfer.pausedBy ? { pausedBy: transfer.pausedBy } : {}), ...(transfer.blocked ? { blocked: true } : {}) };
       emit = (messageId) => this.emit("file.stage", key, { ...fields, messageId, ...stage });
     }
     if (emit) this.fileEvent(id, emit, chat ?? (group ? `group:${group}` : null));

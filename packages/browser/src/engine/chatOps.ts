@@ -627,7 +627,7 @@ export class ChatOps {
     // files/3 transfers go on where they stopped, once the chat is live again. One that ended before is settled in its
     // message, so the chat connecting reads nothing for it; only a sent one whose receipt never came is looked at then.
     const unreceipted = new Set(fileMessages.flatMap(m => m.sender === "me" && m.file && m.delivery !== "delivered" ? [m.file.id] : []));
-    this.node.fileDesk.restore(stored.id, storedFiles, unreceipted);
+    this.node.fileDesk.restore(stored.id, storedFiles, unreceipted, this.node.deviceOps.blockedChat(stored));
     const files = linkFilesFrom(stored.id, storedFiles, fileMessages);
     const newest = messages[messages.length - 1]?.timestamp ?? 0;
     // A chat left unstarted at start keeps its live link: what this run did with it since stays.

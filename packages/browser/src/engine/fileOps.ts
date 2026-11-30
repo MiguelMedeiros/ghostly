@@ -62,6 +62,7 @@ export class FileOps {
     },
     // One room for both: an offer is decided beside the group files still coming, and a group file beside a chat's.
     groupsComing: (): number => this.node.groups.files?.stillComing() ?? 0,
+    blocked: (linkId) => this.node.deviceOps.blockedChat(this.node.links.get(linkId)?.stored),
   });
 
 

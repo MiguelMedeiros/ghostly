@@ -131,7 +131,10 @@ export function fileStatus(file: ChatFile, transfer: FileTransferState | null, n
       return transfer.transferred > 0 ? tr("chat.file.waitingDone", { done }) : tr("chat.file.waitingSize", { size });
     case "asking": return incoming ? tr("chat.file.askingYou", { size }) : tr("chat.file.askingThem", { name: peerName, size });
     case "queued": return incoming ? tr("chat.file.queuedHere", { done }) : tr("chat.file.queuedThere", { name: peerName, done });
-    case "paused": return `${transfer.pausedBy === "peer" ? tr("chat.file.pausedBy", { name: peerName }) : tr("chat.file.paused")} · ${of}`;
+    case "paused":
+      // Held for a contact blocked here: why, and what moves it (no Resume or Ask again beside it).
+      if (transfer.blocked) return tr("chat.file.blocked", { progress: of });
+      return `${transfer.pausedBy === "peer" ? tr("chat.file.pausedBy", { name: peerName }) : tr("chat.file.paused")} · ${of}`;
     // Sent from here, it arrived: what is left is the contact's check (and too late to cancel).
     case "verifying": return transfer.direction === "out" ? tr("chat.file.verifyingThere", { name: peerName, size }) : tr("chat.file.verifying", { size });
   }
@@ -153,7 +156,7 @@ export function fileStatus(file: ChatFile, transfer: FileTransferState | null, n
  */
 export function stalledAction(transfer: FileTransferState | null, tr: Translate = englishT): { action: Extract<FileAction, "resend" | "request">; label: string; hint: string } | null {
   if (transfer?.state === "failed" && transfer.direction === "in" && transfer.retry) return { action: "request", label: tr("chat.file.askAgain"), hint: tr("chat.file.askGroupAgainHint") };
-  if (transfer?.state !== "transferring" || !transfer.stalled || !transfer.direction) return null;
+  if (transfer?.state !== "transferring" || !transfer.stalled || !transfer.direction || transfer.blocked) return null;
   return transfer.direction === "out"
     ? { action: "resend", label: tr("chat.message.retry"), hint: tr("chat.file.resendHint") }
     : { action: "request", label: tr("chat.file.askAgain"), hint: tr(transfer.wait === "damaged" ? "chat.file.askAgainDamagedHint" : "chat.file.askAgainHint") };
