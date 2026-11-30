@@ -1,3 +1,4 @@
+// covers: payments.escrow.engine
 import { describe, expect, it } from "vitest";
 import { messageAttention } from "../src/engine/attention";
 import { formatPlsEscrowBlock } from "../src/engine/escrowOps";
