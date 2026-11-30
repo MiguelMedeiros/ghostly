@@ -1326,7 +1326,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
       if (url.endsWith("/fee-estimates")) return jsonResponse({ "3": 2 });
       if (url === `${mintA}/v1/melt/quote/onchain` || url === `${mintB}/v1/melt/quote/onchain`) {
         return jsonResponse({
-          quote: url.startsWith(mintA) ? "qa_20k" : "qb_20k",
+          quote: url === `${mintA}/v1/melt/quote/onchain` ? "qa_20k" : "qb_20k",
           amount: 20_000,
           unit: "sat",
           state: "UNPAID",
