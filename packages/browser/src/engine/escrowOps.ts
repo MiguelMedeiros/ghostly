@@ -12,6 +12,7 @@ import {
   bytesEqual,
   checkEscrowAddressReuse,
   checkStatusCard,
+  computeTaprootKeyPathSighash,
   concatBytes,
   createEscrowMachineState,
   decodeBitcoinAddress,
@@ -411,33 +412,6 @@ export interface DerivedTaprootKeyPathPayout {
   address: string;
 }
 
-function u32le(value: number): Uint8Array {
-  const out = new Uint8Array(4);
-  new DataView(out.buffer).setUint32(0, value >>> 0, true);
-  return out;
-}
-
-function u64le(value: bigint): Uint8Array {
-  const out = new Uint8Array(8);
-  new DataView(out.buffer).setBigUint64(0, value, true);
-  return out;
-}
-
-function varBytes(bytes: Uint8Array): Uint8Array {
-  const len = bytes.length;
-  if (len < 0xfd) return concatBytes(Uint8Array.of(len), bytes);
-  if (len <= 0xffff) {
-    const hdr = new Uint8Array(3);
-    hdr[0] = 0xfd;
-    new DataView(hdr.buffer).setUint16(1, len, true);
-    return concatBytes(hdr, bytes);
-  }
-  const hdr = new Uint8Array(5);
-  hdr[0] = 0xfe;
-  new DataView(hdr.buffer).setUint32(1, len >>> 0, true);
-  return concatBytes(hdr, bytes);
-}
-
 /**
  * Derives a BIP-341 key-path P2TR output key and its signing scalar.
  * Negates `d0` when `d0 * G` has odd Y so `d * G === lift_x(internalXonly)`.
@@ -496,42 +470,6 @@ export function deriveTaprootKeyPathPayout(
 
 function p2trAddressFromSecret(secretKey: Uint8Array, network: EscrowNetwork): string {
   return deriveTaprootKeyPathPayout(secretKey, network).address;
-}
-
-/** BIP-341 `TapSighash` for key-path spends (`ext_flag = 0`, no annex, `SIGHASH_DEFAULT = 0x00`). */
-export function computeTaprootKeyPathSighash(
-  tx: Tx,
-  prevouts: readonly TxOutput[],
-  inputIndex: number,
-): Uint8Array {
-  if (tx.inputs.length === 0 || prevouts.length !== tx.inputs.length) {
-    throw new PlsEscrowError("invalid_psbt_or_tx", "prevouts length must equal tx.inputs length");
-  }
-  if (!Number.isSafeInteger(inputIndex) || inputIndex < 0 || inputIndex >= tx.inputs.length) {
-    throw new PlsEscrowError("invalid_psbt_or_tx", "inputIndex out of range");
-  }
-  const shaPrevouts = sha256(concatBytes(...tx.inputs.map((i) => concatBytes(i.txid, u32le(i.vout)))));
-  const shaAmounts = sha256(concatBytes(...prevouts.map((o) => u64le(o.value))));
-  const shaScriptPubKeys = sha256(concatBytes(...prevouts.map((o) => varBytes(o.script))));
-  const shaSequences = sha256(concatBytes(...tx.inputs.map((i) => u32le(i.sequence))));
-  const shaOutputs = sha256(
-    concatBytes(...tx.outputs.map((o) => concatBytes(u64le(o.value), varBytes(o.script)))),
-  );
-  return schnorr.utils.taggedHash(
-    "TapSighash",
-    concatBytes(
-      Uint8Array.of(0x00, 0x00), // epoch = 0x00, hash_type = SIGHASH_DEFAULT (0x00)
-      u32le(tx.version),
-      u32le(tx.lockTime),
-      shaPrevouts,
-      shaAmounts,
-      shaScriptPubKeys,
-      shaSequences,
-      shaOutputs,
-      Uint8Array.of(0x00), // spend_type = (ext_flag = 0) * 2 + (annex_present = 0)
-      u32le(inputIndex),
-    ),
-  );
 }
 
 /** Builds and self-verifies a BIP-341 key-path sweep transaction spending `utxos` at `secretKey`'s P2TR output. */
