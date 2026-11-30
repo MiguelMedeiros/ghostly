@@ -1,10 +1,10 @@
-import { useId, useState, type FormEvent, type ReactNode } from "react";
+import { useId, useState, type FormEvent, type ReactNode, type Ref } from "react";
 import { useOptionalI18n } from "../../contexts/I18nContext";
 
 /** A titled group of rows on a card, like the sections of Settings. */
-export function Section({ title, children, testId }: { title: ReactNode; children: ReactNode; testId?: string }) {
+export function Section({ title, children, testId, ref }: { title: ReactNode; children: ReactNode; testId?: string; ref?: Ref<HTMLElement> }) {
   return (
-    <section className="space-y-3" data-testid={testId}>
+    <section ref={ref} className="space-y-3" data-testid={testId}>
       <h2 className="text-sm font-semibold text-accent uppercase tracking-wide">{title}</h2>
       <div className="bg-surface rounded-xl divide-y divide-border">{children}</div>
     </section>
