@@ -380,6 +380,18 @@ describe("escrow index of the IndexedDB message store (escrow list without a cha
     expect(read).not.toHaveBeenCalled();
   });
 
+  it("builds again an index whose build never finished (the tab closed between its steps)", async () => {
+    await transact([STORES.messages], (s) => {
+      for (const [id, timestamp] of [["a", 1], ["b", 2]] as const) s[STORES.messages].put({ id, linkId: "c1", sender: "peer", timestamp, text: "```pls-market\n{}\n```" });
+    });
+    await transact([STORES.escrowBlocks], (s) => {
+      s[STORES.escrowBlocks].put({ version: ESCROW_BLOCK_INDEX_VERSION, built: false, run: "closed" }, ESCROW_BLOCK_STAMP);
+      s[STORES.escrowBlocks].put(1, ["c1", "a"]);
+    });
+    expect((await db.getEscrowBlockMessages!("c1")).map((m) => m.id)).toEqual(["a", "b"]);
+    expect(await stampOf()).toMatchObject({ version: ESCROW_BLOCK_INDEX_VERSION, built: true });
+  });
+
   it("takes a deleted group's rows out", async () => {
     await db.addMessage({ id: "a", linkId: "group:g", sender: "peer", timestamp: 1, text: "```pls-market\n{}\n```", member: "k" } as StoredMessage);
     await db.addMessage({ id: "a", linkId: "group:g2", sender: "peer", timestamp: 1, text: "```pls-market\n{}\n```", member: "k" } as StoredMessage);
