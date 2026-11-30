@@ -470,8 +470,11 @@ export class SqliteMessageStore {
     const lCol = this.seal.linkCol(linkId), fCol = this.seal.optTag(`file:${linkId}`, fileId);
     if (fCol === null) return undefined;
     if (!this.sealed) {
-      const row = this.stmt("SELECT id, payload FROM messages WHERE link_id = ? AND file_id = ? ORDER BY sort_ts ASC, id ASC LIMIT 1").get(lCol, fCol) as { id: string; payload: Uint8Array } | undefined;
-      return row ? this.seal.decodeRow(lCol, row.id, row.payload) : undefined;
+      const row = this.stmt("SELECT sort_ts, id, payload FROM messages WHERE link_id = ? AND file_id = ? ORDER BY sort_ts ASC, id ASC LIMIT 1").get(lCol, fCol) as { sort_ts: number; id: string; payload: Uint8Array } | undefined;
+      // An ASCII id comes first in UTF-8 and UTF-16 alike; a non-ASCII one may not, so its tied rows are ordered in JS.
+      if (!row || !nonAscii(row.id)) return row ? this.seal.decodeRow(lCol, row.id, row.payload) : undefined;
+      const ties = this.stmt("SELECT id, payload FROM messages WHERE link_id = ? AND file_id = ? AND sort_ts = ?").all(lCol, fCol, row.sort_ts) as { id: string; payload: Uint8Array }[];
+      return ties.map((tie) => this.seal.decodeRow(lCol, tie.id, tie.payload)).sort(sortMessagesAsc)[0];
     }
     const rows = this.stmt("SELECT id, payload FROM messages WHERE link_id = ? AND file_id = ?").all(lCol, fCol) as { id: string; payload: Uint8Array }[];
     return rows.map((row) => this.seal.decodeRow(lCol, row.id, row.payload)).sort(sortMessagesAsc)[0];
@@ -484,7 +487,7 @@ export class SqliteMessageStore {
     if (pCol === null) return undefined;
     const rows = this.stmt("SELECT id, payload FROM messages WHERE link_id = ? AND payment_id = ? ORDER BY sort_ts ASC, id ASC").all(lCol, pCol) as { id: string; payload: Uint8Array }[];
     const decoded = rows.map((row) => this.seal.decodeRow(lCol, row.id, row.payload));
-    if (this.sealed) decoded.sort(sortMessagesAsc);
+    if (this.sealed || rows.some((row) => nonAscii(row.id))) decoded.sort(sortMessagesAsc);
     return options?.sender ? decoded.find((m) => m.sender === options.sender) : decoded[0];
   }
 
@@ -495,7 +498,7 @@ export class SqliteMessageStore {
     if (wCol === null) return [];
     const rows = this.stmt("SELECT link_id, id, payload FROM messages WHERE scope_id = ? AND wire_id = ? ORDER BY sort_ts ASC, id ASC").all(sCol, wCol) as { link_id: string; id: string; payload: Uint8Array }[];
     const decoded = rows.map((row) => this.seal.decodeRow(row.link_id, row.id, row.payload));
-    return this.sealed ? decoded.sort(sortMessagesAsc) : decoded;
+    return this.sealed || rows.some((row) => nonAscii(row.id)) ? decoded.sort(sortMessagesAsc) : decoded;
   }
 
   findByReplyTo(linkId: string, targetMessageId: string): StoredMessage[] {
@@ -505,7 +508,7 @@ export class SqliteMessageStore {
     if (rCol === null) return [];
     const rows = this.stmt("SELECT id, payload FROM messages WHERE link_id = ? AND reply_to = ? ORDER BY sort_ts ASC, id ASC").all(lCol, rCol) as { id: string; payload: Uint8Array }[];
     const decoded = rows.map((row) => this.seal.decodeRow(lCol, row.id, row.payload));
-    return this.sealed ? decoded.sort(sortMessagesAsc) : decoded;
+    return this.sealed || rows.some((row) => nonAscii(row.id)) ? decoded.sort(sortMessagesAsc) : decoded;
   }
 
   findByReplyRef(linkId: string, replyRef: string): StoredMessage[] {
@@ -515,7 +518,7 @@ export class SqliteMessageStore {
     if (rCol === null) return [];
     const rows = this.stmt("SELECT id, payload FROM messages WHERE link_id = ? AND reply_ref = ? ORDER BY sort_ts ASC, id ASC").all(lCol, rCol) as { id: string; payload: Uint8Array }[];
     const decoded = rows.map((row) => this.seal.decodeRow(lCol, row.id, row.payload));
-    return this.sealed ? decoded.sort(sortMessagesAsc) : decoded;
+    return this.sealed || rows.some((row) => nonAscii(row.id)) ? decoded.sort(sortMessagesAsc) : decoded;
   }
 
   getCardMessages(): StoredMessage[] {
@@ -1040,9 +1043,6 @@ export class SqliteMessageStore {
       return stopped && lastInspected ? { messages: matches, nextCursor: lastInspected } : { messages: matches };
     }
 
-    const iterAll = this.stmt("SELECT sort_ts, id, payload FROM messages WHERE link_id = ? ORDER BY sort_ts DESC, id DESC");
-    const iterBefore = this.stmt("SELECT sort_ts, id, payload FROM messages WHERE link_id = ? AND (sort_ts, id) < (?, ?) ORDER BY sort_ts DESC, id DESC");
-
     outer: for (let at = 0; at < scopes.length; at++) {
       const scopeId = scopes[at]!;
       const bound = cursor && at === 0 && cursor.linkId === scopeId ? cursor : undefined;
@@ -1053,10 +1053,7 @@ export class SqliteMessageStore {
         if (!inspectMetaList(scopeId, metas, bound)) break;
         continue;
       }
-      const stream = (bound
-        ? iterBefore.iterate(scopeId, bound.timestamp, bound.id)
-        : iterAll.iterate(scopeId)
-      ) as Iterable<{ sort_ts: number; id: string; payload: Uint8Array }>;
+      const stream = this.rowsNewestFirst(scopeId, bound);
       let misses = 0;
       let switchedToFts = false;
       for (const row of stream) {
@@ -1102,16 +1099,10 @@ export class SqliteMessageStore {
     let stopped = false;
 
     if (!this.sealed) {
-      const iterAll = this.stmt("SELECT sort_ts, id, payload FROM messages WHERE link_id = ? ORDER BY sort_ts DESC, id DESC");
-      const iterBefore = this.stmt("SELECT sort_ts, id, payload FROM messages WHERE link_id = ? AND (sort_ts, id) < (?, ?) ORDER BY sort_ts DESC, id DESC");
       outerUnsealed: for (let at = 0; at < scopes.length; at++) {
         const scopeId = scopes[at]!;
         const bound = cursor && at === 0 && cursor.linkId === scopeId ? cursor : undefined;
-        const stream = (bound
-          ? iterBefore.iterate(scopeId, bound.timestamp, bound.id)
-          : iterAll.iterate(scopeId)
-        ) as Iterable<{ sort_ts: number; id: string; payload: Uint8Array }>;
-        for (const row of stream) {
+        for (const row of this.rowsNewestFirst(scopeId, bound)) {
           if (matches.length >= limit || (maxScan !== undefined && scanned >= maxScan)) {
             stopped = true;
             break outerUnsealed;
@@ -1286,6 +1277,32 @@ export class SqliteMessageStore {
       if (f.mentionAt > 0) lastMentionAt ??= f.mentionAt;
     }
     return { lastMessageAt: lastMessageAt ?? 0, lastSaidAt: lastSaidAt ?? 0, lastPeerAt: lastPeerAt ?? 0, lastMentionAt: lastMentionAt ?? 0 };
+  }
+
+  /**
+   * An unsealed chat's rows newest first, strictly below `bound` when given, streamed lazily. Each `sort_ts` tie group is
+   * held until the next row shows it complete and is ordered in JS (UTF-16) when one of its ids is non-ASCII.
+   */
+  private *rowsNewestFirst(linkCol: string, bound?: MessageCursor): Generator<{ sort_ts: number; id: string; payload: Uint8Array }> {
+    type Row = { sort_ts: number; id: string; payload: Uint8Array };
+    const stream = (bound
+      ? this.stmt("SELECT sort_ts, id, payload FROM messages WHERE link_id = ? AND sort_ts <= ? ORDER BY sort_ts DESC, id DESC").iterate(linkCol, bound.timestamp)
+      : this.stmt("SELECT sort_ts, id, payload FROM messages WHERE link_id = ? ORDER BY sort_ts DESC, id DESC").iterate(linkCol)
+    ) as Iterable<Row>;
+    const settle = (ties: Row[]): Row[] => {
+      const kept = bound?.id === undefined ? ties
+        : ties.filter((row) => Number(row.sort_ts) < bound.timestamp || row.id < bound.id!);
+      return kept.some((row) => nonAscii(row.id)) ? kept.sort((a, b) => (b.id < a.id ? -1 : b.id > a.id ? 1 : 0)) : kept;
+    };
+    let ties: Row[] = [];
+    for (const row of stream) {
+      if (ties.length && Number(ties[0]!.sort_ts) !== Number(row.sort_ts)) {
+        yield* settle(ties);
+        ties = [];
+      }
+      ties.push(row);
+    }
+    yield* settle(ties);
   }
 
   /** A page whose ties at one `sort_ts` are ordered in JS (UTF-16), as sealed id tags and non-ASCII ids need. */
