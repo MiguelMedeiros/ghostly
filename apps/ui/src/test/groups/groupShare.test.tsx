@@ -218,6 +218,22 @@ describe("GroupShareDialog", () => {
     expect(screen.getByTestId("group-options")).toHaveFocus();
   });
 
+  it("no longer says that whoever opens the link joins once the link is off, for the admin, a new group or a community member", async () => {
+    const member = admin({ isAdmin: false, profile: "community", entryLink: LINK, members: [{ ...me, role: "member" }] });
+    for (const [group, created] of [[admin({ entryLink: LINK }), false], [admin({ entryLink: LINK }), true], [member, false]] as const) {
+      const { user, unmount } = openGroup(group, created ? { share: "created" } : undefined);
+      if (!created) await user.click(screen.getByTestId("group-share"));
+      const dialog = await screen.findByTestId("group-share-dialog");
+      expect(dialog).toHaveTextContent(created ? "Share its link to bring people in" : "Whoever opens this link joins the group.");
+      act(() => fakeEngine.update({ groups: [{ ...group, entryLink: undefined }] }));
+      expect(within(dialog).getByTestId("group-link")).toHaveAttribute("data-state", "off");
+      expect(dialog).toHaveTextContent(group.isAdmin ? "The link is off" : "turned the link off");
+      expect(dialog).not.toHaveTextContent("Whoever opens this link joins the group.");
+      expect(dialog).not.toHaveTextContent("Share its link to bring people in");
+      unmount();
+    }
+  });
+
   it("closes when a community member is removed under it, rather than say the admin turned the link off, and gives the focus to the line that says why", async () => {
     const member = admin({ isAdmin: false, profile: "community", entryLink: LINK, members: [{ ...me, role: "member" }] });
     const { user } = openGroup(member);
