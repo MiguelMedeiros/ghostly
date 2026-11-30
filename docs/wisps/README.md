@@ -26,7 +26,7 @@ A WISP (Wire Interoperability Specification Proposal) is a design document for o
 | 205 | Payments | [Lightning Addresses and LNURL-pay](205-lnurl.md) | Adapter | Draft | Available |
 | 206 | Payments | [Spark payments](206-spark.md) | Adapter | Draft | Available |
 | 207 | Payments | [Fedimint ecash and Lightning through a federation](207-fedimint.md) | Adapter | Draft | Available |
-| 208 | Payments | [Taproot Escrow and Agent Settlement Cards](208-pls-escrow.md) | Adapter | Draft | Planned |
+| 208 | Payments | [Taproot Escrow and Agent Settlement Cards](208-pls-escrow.md) | Adapter | Draft | Available |
 | 300 | Identity | [Identity Proofs](300-peer-proofs.md) | Contract | Draft | Available |
 | 301 | Identity | [Nostr](301-nostr.md) | Adapter | Draft | Available |
 | 3xx | Identity | [Pubky identity (approved in Pubky Ring or Pubky Passport)](302-pubky.md) | Adapter | Draft | Available |
