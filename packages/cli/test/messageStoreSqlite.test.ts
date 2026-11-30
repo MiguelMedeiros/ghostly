@@ -728,6 +728,41 @@ describe("SqliteMessageStore ids are UTF-16 strings, as in the browser store", (
         .toEqual(asc.slice(1, -1));
     }
   });
+
+  it("lookups and searches order ties by UTF-16 code unit too, and page through them once each", async () => {
+    const ts = 1_700_000_000_000;
+    const [first, second] = [`b${GRIN}`, `b${FFFD}`];
+    expect([second, first].sort()).toEqual([first, second]);
+    const tie = (id: string) => makeMsg({
+      linkId: "L", id, timestamp: ts, wireId: "w1", paymentId: "p1",
+      file: { id: "f1" } as StoredMessage["file"], replyTo: { messageId: "t1", id: "r1" } as StoredMessage["replyTo"],
+    });
+    // Search skips payment and file rows, so it walks chat S; 300 older matches make the 3+ character search stream it.
+    const older = Array.from({ length: 300 }, (_, i) => makeMsg({ linkId: "S", id: `o${String(i).padStart(3, "0")}`, timestamp: ts - 1 - i, text: `xyz ${i}` }));
+    const walk = (store: SqliteMessageStore, query: string): string[] => {
+      const seen: string[] = [];
+      let cursor: MessageSearchCursor | undefined;
+      for (;;) {
+        const page = store.searchMessages(query, { linkId: "S", limit: 1, cursor });
+        seen.push(...page.messages.map((m) => m.id));
+        if (!page.nextCursor) return seen;
+        cursor = page.nextCursor;
+      }
+    };
+    for (const store of await openBoth()) {
+      store.putMessages([tie(second), tie(first), ...[second, first].map((id) => makeMsg({ linkId: "S", id, timestamp: ts, text: `xyz ${id}` })), ...older]);
+      expect(store.findByWireId("L", "w1").map((m) => m.id)).toEqual([first, second]);
+      expect(store.findByReplyTo("L", "t1").map((m) => m.id)).toEqual([first, second]);
+      expect(store.findByReplyRef("L", "r1").map((m) => m.id)).toEqual([first, second]);
+      expect(store.findByFileId("L", "f1")?.id).toBe(first);
+      expect(store.findByPaymentId("L", "p1")?.id).toBe(first);
+      const newest = [second, first, ...older.map((m) => m.id)];
+      for (const query of ["xy", "xyz"]) {
+        expect(store.searchMessages(query, { linkId: "S", limit: 2 }).messages.map((m) => m.id)).toEqual([second, first]);
+        expect(walk(store, query)).toEqual(newest);
+      }
+    }
+  });
 });
 
 describe("SqliteMessageStore 50,000-message performance", () => {
