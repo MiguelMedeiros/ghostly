@@ -3783,7 +3783,9 @@ export class Groups {
         if (stored === false && !completed && this.isRemoved(state.id, m.id)) { this.typings.messageFrom(state.id, m.sender); return; }
         const came = m.sender === session.myKey ? timestamp : cameAt(timestamp, stored, arrivalNow(this.now()));
         // Completing a row an edit took meanwhile: the original's mention marks only if the edit still names me as it did.
-        const marked = mentioned && (!edited || marksMention(edited));
+        // So does a new row whose edit came first (`GroupEdits.stored`, as it was stored): it may name me no more.
+        const early = mentioned && !completed && stored !== false ? await this.store.getMessage?.(message.linkId, m.id) : undefined;
+        const marked = mentioned && (!edited || marksMention(edited)) && (!early || marksMention(early));
         const quietProtocol =
           Boolean(this.host.isEscrowProtocol?.(MESSAGE_LINK(state.id), m.id)) ||
           isHiddenPlsEscrowProtocolMessage(message);
