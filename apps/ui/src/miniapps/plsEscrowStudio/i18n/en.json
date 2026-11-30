@@ -125,7 +125,7 @@
     "importLabel": "Paste one or more ```pls-market fenced blocks from a group or chat",
     "importPlaceholder": "```pls-market\n{\"kind\":\"pls-market/1\", ...}\n```",
     "importButton": "Verify & Add to Directory",
-    "importSuccess": "Verified {{count}} signed pls-market/1 listing(s).",
+    "importSuccess": "Verified {{count}} signed pls-market/1 listings.",
     "publishHeading": "Publish or Close Signed Listing",
     "publishIdLabel": "Listing ID (pls-...)",
     "publishTypeLabel": "Listing Type",
@@ -149,12 +149,16 @@
     "composerErrorNext": "Check the fee amount, fields, and 64-character hex signing key.",
     "saveKeyTitle": "Save this signing key now.",
     "saveKeyNext": "Without it, you cannot rule on disputes or close this listing later.",
-    "copySecretKey": "Copy Signing Key"
+    "copySecretKey": "Copy Signing Key",
+    "defaultPubTitle": "Signet Technical Escrow Arbitrator",
+    "defaultPubSummary": "Independent 2-of-3 Signet & Testnet4 dispute review.",
+    "defaultPubDesc": "Verifies WISP 501/503 SHA-256 deliverable digests against contract terms.",
+    "importSuccess_one": "Verified {{count}} signed pls-market/1 listing."
   },
   "evidence": {
     "heading": "WISP 501 / 503 Dispute Evidence & SHA-256 Verifier",
     "help": "Hash local files or text statements entirely in your browser with SHA-256. Nothing is uploaded to any external server.",
-    "filePickerLabel": "Hash Local Evidence File(s) (zero upload)",
+    "filePickerLabel": "Hash Local Evidence Files (zero upload)",
     "statementLabel": "Statement or Deliverable Text to Hash",
     "statementPlaceholder": "Paste delivery notes, build log, or arbitration statement...",
     "statementNameLabel": "Statement Attachment Name",
@@ -181,9 +185,12 @@
     "stepLockbox": "4. Witness v1 Taproot Lockbox Address",
     "stepEvidence": "5. Dispute Evidence Bundle Digest",
     "fileSizeError": "Rejected {{name}}. Evidence files must be between 1 byte and 100 MiB.",
-    "filesDroppedNotice": "Skipped {{dropped}} extra file(s); at most {{max}} evidence items are kept per dispute.",
+    "filesDroppedNotice": "Skipped {{count}} extra files; at most {{max}} evidence items are kept per dispute.",
     "disputeErrorTitle": "Dispute preview is incomplete.",
-    "disputeErrorNext": "Enter a dispute reason and add at least one evidence item above."
+    "disputeErrorNext": "Enter a dispute reason and add at least one evidence item above.",
+    "defaultDisputeReason": "Deliverable checksum differs from agreed specification.",
+    "unnamedFile": "unnamed file",
+    "filesDroppedNotice_one": "Skipped {{count}} extra file; at most {{max}} evidence items are kept per dispute."
   },
   "copyFailedTitle": "Could not copy to clipboard.",
   "copyFailedNext": "Select the text and copy it yourself."
