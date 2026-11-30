@@ -127,6 +127,9 @@ export const IDENTITY_DRAFT_TTL_MS = 30 * 60_000;
 export const IDENTITY_MAX_DRAFTS = 4;
 const MAX_PROOFS = 32;
 const now = () => Math.floor(Date.now() / 1000);
+/** A stored proof's id (its statement's hash), worked out once per binding: `own` runs at every emit, once per identity the DID lists. */
+const ids = new WeakMap<IdentityBinding, string>();
+const proofId = (b: IdentityBinding) => { let id = ids.get(b); if (id === undefined) ids.set(b, id = identityStatement(b).id); return id; };
 
 /**
  * A share of mine as every reader gets it (the app, the CLI, `getState`): its reason only in words this app writes
@@ -662,6 +665,18 @@ export class IdentityProofs {
     const sharedWith = this.sharedWith();
     return this.proofs.map(p => this.viewOf(p, sharedWith));
   }
+  /**
+   * The profile's proofs as the DID and the public profiles read them, at every emit: no chat's ledger is read (`views`
+   * counts the chats each is shared in). Built from `views`, every emit went over every chat once per identity the DID
+   * lists, twice: ~50 ms at 2,000 chats with 32 listed.
+   */
+  own(): { id: string; provider: string; subject: string; expiresAt: number; publicUri?: string }[] {
+    return this.proofs.map(p => {
+      const publicUri = this.publicUri(p);
+      return { id: proofId(p.binding), provider: p.binding.provider, subject: p.verified.subject,
+        expiresAt: Math.min(p.binding.expiresAt, p.verified.expiresAt ?? Infinity), ...(publicUri ? { publicUri } : {}) };
+    });
+  }
   /** The subjects of the profile's own proofs of one provider, without building their views (no chat's ledger is read). */
   subjects(provider: string): string[] {
     return this.proofs.filter(p => p.binding.provider === provider).map(p => p.binding.subject);
@@ -677,7 +692,7 @@ export class IdentityProofs {
     return counts;
   }
   private viewOf(p: StoredIdentityProof, shared = this.sharedWith()): IdentityProofView {
-    const id = identityStatement(p.binding).id;
+    const id = proofId(p.binding);
     const sharedWith = shared.get(id) ?? 0;
     const publicUri = this.publicUri(p);
     const expiresAt = Math.min(p.binding.expiresAt, p.verified.expiresAt ?? Infinity);
