@@ -139,7 +139,7 @@ export const UNIT_PROJECTS = [
       "{infra/docker-compose.yml,apps/website/docker-compose.yml}": ["composePorts"],
       "{packages/browser,packages/cli,native/transports/hyperdht,infra/services/hyperdht-relay}/{package.json,package-lock.json}": ["hyperdhtOneVersion"],
       // Found by walking the tree: a Dockerfile's `FROM node:N`, and which folders hold a lockfile.
-      "**/Dockerfile": ["dependabotCoverage"],
+      "{**/Dockerfile,**/settings.gradle,**/settings.gradle.kts,.github/actions/*/action.yml,.github/actions/*/action.yaml}": ["dependabotCoverage"],
       "**/{package-lock.json,Cargo.lock}": ["dependabotCoverage", "securityScanCoverage"],
       // The Android build has no lockfile: the scan reads the Maven coordinates of its build files.
       "**/*.{gradle,gradle.kts}": ["securityScanCoverage", "securityScanAllowlist"],

@@ -381,9 +381,16 @@ describe("the daemon's version", { timeout: 120_000 }, () => {
     const listen = new Running(["--home", own, "listen", "--since", "0"], env);
     try {
       await listen.waitFor((l) => l.type === "daemon.started" && l.listen === true && l.pid === listen.child.pid);
-      // A `daemon --detach` refused as "A daemon already runs" is looked up here: the restart that would end the listen is not a surprise.
+      // A `daemon --detach` refused for the listen is looked up here: the restart that would end the listen is not a surprise.
       expect(ok(await ghostly(["--home", own, "daemon", "status"], { env }))).toMatchObject({ running: true, pid: listen.child.pid, listen: true });
       expect(ok(await ghostly(["--home", own, "status"], { env }))).toMatchObject({ mode: "daemon", pid: listen.child.pid, listen: true });
+      // Found in a bug hunt: `daemon --detach` (and `daemon`) said "A daemon already runs profile default" of a listen
+      // nobody started as one, with no pid and no way out. It names the listen and the step that puts a daemon in its place.
+      for (const args of [["daemon", "--detach"], ["daemon"]]) {
+        const refused = error(await ghostly(["--home", own, ...args], { env }), "busy", 1) as { message: string; details?: unknown };
+        expect(refused.message).toBe(`Profile default is run by a ghostly listen (process ${listen.child.pid}) as its daemon, not by a daemon: ghostly daemon restart starts one in its place and ends that listen; then listen again, through the daemon`);
+        expect(refused.details).toEqual({ pid: listen.child.pid, listen: true });
+      }
     } finally {
       await listen.stop();
     }

@@ -286,6 +286,8 @@ export interface AppStoreSummary {
   fetchedAt?: number;
   apps: AppListing[];
   removed: AppRemoval[];
+  /** The versions its index revokes (absent: none): the Apps page leaves them out of its listing, as the website's store page does. */
+  revoked?: SignedAppRevocation[];
   equivocation?: { sequence: number; at: number };
   problem?: string;
   problemStatus?: number;
@@ -1728,6 +1730,7 @@ export class Apps {
       ...(s.fetchedAt !== undefined && { fetchedAt: s.fetchedAt }),
       apps: index?.apps ?? [],
       removed: index?.removed ?? [],
+      ...(index?.revoked.length && { revoked: index.revoked }),
       ...(s.equivocation && { equivocation: { sequence: s.equivocation.sequence, at: s.equivocation.at } }),
       ...(s.problem && { problem: s.problem }),
       ...(s.problemStatus !== undefined && { problemStatus: s.problemStatus }),
@@ -2176,7 +2179,9 @@ export class Apps {
     const formerSources = formerSourcesOf(installed);
     const kept = installed?.pending && installed.pending.sequence > manifest.sequence && installed.store === store ? installed.pending : undefined;
     // What it adds is worked out again against this version: the person is shown, and grants, only what is new to it.
-    const keepPending = kept && { ...kept, added: addedAppPermissions(manifest.permissions, kept.manifest.permissions) as AppPermission[] };
+    // Adding nothing any more, it waits for no one: the next check installs it as any update that adds nothing.
+    const added = kept && addedAppPermissions(manifest.permissions, kept.manifest.permissions) as AppPermission[];
+    const keepPending = kept && added?.length ? { ...kept, added } : undefined;
     return {
       ref: appRef(manifest.publisher, manifest.name), publisher: manifest.publisher, name: manifest.name,
       sequence: manifest.sequence, digest, permissions: [...manifest.permissions], manifest, bytes: files.bytes,
@@ -2354,6 +2359,13 @@ export class Apps {
     if (app.store !== undefined && !stores.some((s) => s.key === app.store)) { const { store: _s, ...unpinned } = app; app = unpinned; }
     // A waiting update its store no longer lists goes, so the version the store lists now is looked at instead.
     if (app.store !== undefined && app.pending && stores.find((s) => s.key === app.store)?.index && this.pinnedListing(app, stores)?.digest !== app.pending.digest) {
+      dropped.push(app.pending);
+      const { pending: _p, ...rest } = app;
+      app = rest;
+    }
+    // One that adds nothing any more (kept so by an earlier version, beside a version installed meanwhile) waits for no
+    // one: it goes, so it is found again and installed as any update that adds nothing.
+    if (app.pending && !app.pending.added.length) {
       dropped.push(app.pending);
       const { pending: _p, ...rest } = app;
       app = rest;
@@ -2783,13 +2795,20 @@ export class Apps {
     return key;
   }
 
-  /** One scope's writes, one after another, so the count of bytes used stays true. */
+  /**
+   * One scope's writes, one after another, so the count of bytes used stays true. A write takes its turn when it is
+   * asked, before anything is awaited, and a read waits for the writes asked before it (`writesBefore`): the broker
+   * forwards an app's calls in order, so a `storage.set` not awaited and then a `storage.get` read the old value.
+   */
   private serial<T>(id: string, work: () => Promise<T>): Promise<T> {
     const run = (this.queues.get(id) ?? Promise.resolve()).then(work, work);
     const settled = run.catch(() => {});
     this.queues.set(id, settled);
     void settled.then(() => { if (this.queues.get(id) === settled) this.queues.delete(id); });
     return run;
+  }
+  private writesBefore(id: string): Promise<unknown> {
+    return this.queues.get(id) ?? Promise.resolve();
   }
 
   /**
@@ -2829,6 +2848,7 @@ export class Apps {
   }
 
   async storageGet({ ref, scope, key, digest }: { ref: string; scope: string; key: string; digest?: string }): Promise<{ value: JsonValue } | null> {
+    await this.writesBefore(`${ref}\0${scope}`);
     const app = await this.runningOrFail(ref, digest);
     const row = await this.rowOf(app.ref, this.scopeOf(scope), this.keyOf(key));
     return row ? { value: JSON.parse(row.value) as JsonValue } : null;
@@ -2875,15 +2895,16 @@ export class Apps {
    */
   async storageSet({ ref, scope, key, value, digest }: { ref: string; scope: string; key: string; value: unknown; digest?: string }): Promise<void> {
     const uninstalls = this.uninstalls.get(ref);
-    const app = await this.runningOrFail(ref, digest);
-    const where = this.scopeOf(scope), name = this.keyOf(key);
+    // The value as it was asked, not as it is at the write's turn.
     let text: string | undefined;
     try { text = JSON.stringify(value); } catch { text = undefined; }
-    if (typeof text !== "string") fail("bad-value", "A value is JSON");
-    const valueBytes = byteLength(text);
-    if (valueBytes > APP_STORAGE_LIMITS.valueBytes) fail("too-large", "A value is at most 64 KiB");
-    const size = byteLength(name) + valueBytes;
-    await this.serial(`${app.ref}\0${where}`, async () => {
+    await this.serial(`${ref}\0${scope}`, async () => {
+      const app = await this.runningOrFail(ref, digest);
+      const where = this.scopeOf(scope), name = this.keyOf(key);
+      if (typeof text !== "string") fail("bad-value", "A value is JSON");
+      const valueBytes = byteLength(text);
+      if (valueBytes > APP_STORAGE_LIMITS.valueBytes) fail("too-large", "A value is at most 64 KiB");
+      const size = byteLength(name) + valueBytes;
       const used = await this.usageOf(app.ref, where);
       // A key kept with a lone surrogate that the app writes by its listed form is the same key: its row is replaced, not
       // kept beside the new one, listed twice and read back once the new one is deleted.
@@ -2915,9 +2936,9 @@ export class Apps {
 
   async storageDelete({ ref, scope, key, digest }: { ref: string; scope: string; key: string; digest?: string }): Promise<void> {
     const uninstalls = this.uninstalls.get(ref);
-    const app = await this.runningOrFail(ref, digest);
-    const where = this.scopeOf(scope), name = this.keyOf(key);
-    await this.serial(`${app.ref}\0${where}`, async () => {
+    await this.serial(`${ref}\0${scope}`, async () => {
+      const app = await this.runningOrFail(ref, digest);
+      const where = this.scopeOf(scope), name = this.keyOf(key);
       const used = await this.usageOf(app.ref, where);
       const old = await this.rowOf(app.ref, where, name);
       if (!old) return;
@@ -2941,6 +2962,7 @@ export class Apps {
   }
 
   async storageKeys({ ref, scope, digest }: { ref: string; scope: string; digest?: string }): Promise<string[]> {
+    await this.writesBefore(`${ref}\0${scope}`);
     const app = await this.runningOrFail(ref, digest);
     const where = this.scopeOf(scope);
     return this.keysOnce(`${app.ref}\0${where}`, async () => {

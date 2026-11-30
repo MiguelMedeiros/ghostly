@@ -221,6 +221,17 @@ function textResponse(body: string, status = 200): Response {
   });
 }
 
+const SIGNET_GENESIS = "00000008819873e925422c1ff0f99f7cc9bbb232af63a077a480a3633bee1ef6";
+
+/** Block 0 of the chain a test Esplora serves (`/block-height/0`): local ones are regtest, public ones by host and path. */
+function blockZero(url: string): Response {
+  const base = url.slice(0, -"/block-height/0".length);
+  if (base.startsWith("http://127.0.0.1")) return textResponse("0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206");
+  if (base.includes("mutinynet") || base.includes("/signet")) return textResponse(SIGNET_GENESIS);
+  if (base.includes("/testnet")) return textResponse("000000000933ea01ad0ee984209779baaec3ced90fa3f408719526f8d77f4943");
+  return textResponse("000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f");
+}
+
 describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", () => {
   beforeEach(async () => {
     vi.clearAllMocks();
@@ -277,6 +288,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
 
     const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = String(input);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
       if (url.endsWith("/fee-estimates")) {
         return jsonResponse({ "3": 2 });
       }
@@ -427,6 +439,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
 
     const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = String(input);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
       if (url === `${esploraUrl}/fee-estimates`) return jsonResponse({ "3": 2 });
       if (url === `${esploraUrl}/blocks/tip/height`) return textResponse("500");
       if (url === `${boltzUrl}/v2/swap/reverse` && (!init?.method || init.method === "GET")) {
@@ -477,7 +490,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
       if (url.startsWith(`${esploraUrl}/address/`) && url.endsWith("/utxo")) {
         if (!lockupUtxo) return jsonResponse([]);
         return jsonResponse([
-          { txid: lockupUtxo.txid, vout: lockupUtxo.vout, value: lockupUtxo.amountSats },
+          { txid: lockupUtxo.txid, vout: lockupUtxo.vout, value: lockupUtxo.amountSats, status: { confirmed: true, block_height: 499 } },
         ]);
       }
       if (url === `${boltzUrl}/v2/chain/BTC/transaction` && init?.method === "POST") {
@@ -610,6 +623,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
 
     const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = String(input);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
       if (url === `${esploraUrl}/fee-estimates`) return jsonResponse({ "3": 2 });
       if (url === `${esploraUrl}/blocks/tip/height`) return textResponse("510");
       if (url === `${boltzUrl}/v2/swap/reverse` && (!init?.method || init.method === "GET")) {
@@ -659,7 +673,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
       }
       if (url.startsWith(`${esploraUrl}/address/`) && url.endsWith("/utxo")) {
         if (!lockupVisibleInMempool || !lockupUtxo) return jsonResponse([]);
-        return jsonResponse([{ txid: lockupUtxo.txid, vout: lockupUtxo.vout, value: lockupUtxo.amountSats }]);
+        return jsonResponse([{ txid: lockupUtxo.txid, vout: lockupUtxo.vout, value: lockupUtxo.amountSats, status: { confirmed: true, block_height: 499 } }]);
       }
       if (url.includes("/v2/swap/") && !url.endsWith("/reverse")) {
         return jsonResponse({ status: "invoice.set" });
@@ -776,6 +790,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
 
     const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = String(input);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
       if (url === `${esploraUrl}/fee-estimates`) return jsonResponse({ "3": 2 });
       if (url === `${esploraUrl}/blocks/tip/height`) return textResponse("500");
       if (url === `${boltzUrl}/v2/swap/reverse` && (!init?.method || init.method === "GET")) {
@@ -924,6 +939,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
 
     const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = String(input);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
       if (url === `${esploraUrl}/fee-estimates`) return jsonResponse({ "3": 2 });
       if (url === `${esploraUrl}/blocks/tip/height`) return textResponse(swapExpiredOnBoltz ? "700" : "500");
       if (url === `${boltzUrl}/v2/swap/reverse` && (!init?.method || init.method === "GET")) {
@@ -1039,6 +1055,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
 
     const mockFetch = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
       const url = String(input);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
       if (url.endsWith("/fee-estimates")) return jsonResponse({ "3": 3 });
       if (url === `${TEST_MINT}/v1/melt/quote/onchain`) {
         return jsonResponse({
@@ -1155,6 +1172,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
 
     const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = String(input);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
       if (url === `${esploraUrl}/fee-estimates`) return jsonResponse({ "3": 2 });
       if (url === `${esploraUrl}/blocks/tip/height`) return textResponse(String(tipHeight));
       if (url === `${boltzUrl}/v2/swap/reverse` && (!init?.method || init.method === "GET")) {
@@ -1204,7 +1222,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
       }
       if (url.startsWith(`${esploraUrl}/address/`) && url.endsWith("/utxo")) {
         if (!lockupUtxo) return jsonResponse([]);
-        return jsonResponse([{ txid: lockupUtxo.txid, vout: lockupUtxo.vout, value: lockupUtxo.amountSats }]);
+        return jsonResponse([{ txid: lockupUtxo.txid, vout: lockupUtxo.vout, value: lockupUtxo.amountSats, status: { confirmed: true, block_height: 499 } }]);
       }
       if (url === `${esploraUrl}/tx` && init?.method === "POST") {
         const txHex = String(init.body);
@@ -1329,6 +1347,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
 
     const mockFetch = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
       const url = String(input);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
       if (url.endsWith("/fee-estimates")) return jsonResponse({ "3": 2 });
       if (url === `${mintA}/v1/melt/quote/onchain` || url === `${mintB}/v1/melt/quote/onchain`) {
         return jsonResponse({
@@ -1420,6 +1439,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
 
     const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = String(input);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
       if (url === `${esploraUrl}/fee-estimates`) return jsonResponse({ "3": 2 });
       if (url === `${esploraUrl}/blocks/tip/height`) return textResponse("500");
       if (url === `${boltzUrl}/v2/swap/reverse` && (!init?.method || init.method === "GET")) {
@@ -1469,7 +1489,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
       }
       if (url.startsWith(`${esploraUrl}/address/`) && url.endsWith("/utxo")) {
         if (!lockupUtxo) return jsonResponse([]);
-        return jsonResponse([{ txid: lockupUtxo.txid, vout: lockupUtxo.vout, value: lockupUtxo.amountSats }]);
+        return jsonResponse([{ txid: lockupUtxo.txid, vout: lockupUtxo.vout, value: lockupUtxo.amountSats, status: { confirmed: true, block_height: 499 } }]);
       }
       if (url === `${esploraUrl}/tx` && init?.method === "POST") {
         esploraPostAttempts += 1;
@@ -1571,6 +1591,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
 
     const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = String(input);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
       if (url === `${esploraUrl}/fee-estimates`) return jsonResponse({ "3": 2 });
       if (url === `${esploraUrl}/blocks/tip/height`) return textResponse("500");
       if (url === `${boltzUrl}/v2/swap/reverse` && (!init?.method || init.method === "GET")) {
@@ -1689,11 +1710,12 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
     const boltzUrl = "http://127.0.0.1:9001";
     const esploraUrl = "http://127.0.0.1:47002";
 
-    // 11a. SSRF & query/fragment filtering on custom boltzUrl / esploraUrls.
+    // 11a. SSRF & query/fragment filtering on custom boltzUrl / esploraUrls (offline: nothing here may reach the network).
     const baseWallet = new CashuWallet(
       () => [TEST_MINT],
       { onChange: vi.fn(), onTestMintNeeded: vi.fn(), onQuotePaid: vi.fn(), onMeltResolved: vi.fn() },
       () => [TEST_MINT],
+      { fetch: vi.fn(async () => Promise.reject(new TypeError("offline"))) as unknown as typeof fetch },
     );
     for (const badUrl of [
       "https://10.0.0.1/api",
@@ -1731,6 +1753,8 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
     let boltzTimeoutHeight = 1_020; // delta = 20 < 36 when tip = 1000!
     const tipCheckFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = String(input);
+      // This local Esplora stands for a Mutinynet one: a signet's block 0.
+      if (url.endsWith("/block-height/0")) return textResponse(SIGNET_GENESIS);
       if (url === `${esploraUrl}/fee-estimates`) return jsonResponse({ "3": 2 });
       if (url === `${esploraUrl}/blocks/tip/height`) {
         return esploraTipOk ? textResponse("1000") : textResponse("down", 503);
@@ -1822,6 +1846,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
     const sendBudget = 10_000;
     const sendFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = String(input);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
       if (url.endsWith("/fee-estimates")) return jsonResponse({ "3": 2 });
       if (url === `${TEST_MINT}/v1/melt/quote/onchain`) {
         const req = JSON.parse(String(init?.body)) as { amount: number };
@@ -1905,6 +1930,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
     let boltzSendSwapCounter = 0;
     const boltzSendFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = String(input);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
       if (url === `${esploraUrl}/fee-estimates`) return jsonResponse({ "3": 2 });
       if (url === `${esploraUrl}/blocks/tip/height`) return textResponse("500");
       if (url === `${boltzUrl}/v2/swap/reverse` && (!init?.method || init.method === "GET")) {
@@ -2085,6 +2111,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
 
     const r3Fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = String(input);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
       if (url === `${esploraUrl}/fee-estimates`) return jsonResponse({ "3": 2 });
       if (url === `${esploraUrl}/blocks/tip/height`) return textResponse(String(tipHeight));
       if (url === `${boltzUrl}/v2/swap/reverse` && (!init?.method || init.method === "GET")) {
@@ -2137,7 +2164,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
       }
       if (url.startsWith(`${esploraUrl}/address/`) && url.endsWith("/utxo")) {
         if (!lockupUtxo || tx1MinedBeforeBumpPost) return jsonResponse([]);
-        return jsonResponse([{ txid: lockupUtxo.txid, vout: lockupUtxo.vout, value: lockupUtxo.amountSats }]);
+        return jsonResponse([{ txid: lockupUtxo.txid, vout: lockupUtxo.vout, value: lockupUtxo.amountSats, status: { confirmed: true, block_height: 499 } }]);
       }
       if (url === `${esploraUrl}/tx` && init?.method === "POST") {
         const txHex = String(init.body);
@@ -2288,6 +2315,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
     let outspendMode: "our_claim" | "boltz_refund" = "our_claim";
     const outspendFetch = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
       const url = String(input);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
       if (url === `${esploraUrl}/blocks/tip/height`) return textResponse("555");
       if (url.startsWith(`${esploraUrl}/address/`) && url.endsWith("/utxo")) return jsonResponse([]);
       if (url === `${esploraUrl}/tx/${lockupUtxo!.txid}/outspend/${lockupUtxo!.vout}`) {
@@ -2378,6 +2406,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
 
     const umbrelFetch = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
       const url = String(input);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
       if (url === "https://blockstream.info/api/fee-estimates") return jsonResponse({ "3": 4 });
       if (url === "https://mutinynet.com/api/fee-estimates") return jsonResponse({ "3": 2 });
       if (url === `${MAINNET_MINT}/v1/melt/quote/onchain`) {

@@ -202,10 +202,10 @@ The rows are in alphabetical order of their first command, and every command of 
 | `version` | This CLI's version, `{"version":"…"}` (also `ghostly --version`) |
 | `wallet create <type> [--network testnet] [--provider id] [--value name=value]… [--stdin] [--invite code] [--api-key key]` | A wallet: `cashu`, `lightning` (a card: its source's form in `--value`), `arkade`, `spark` (on Mainnet, `--api-key` is your Breez API key), `bitcoin` (BDK), `fedimint` (`--invite` is the federation's invite code), `usdt`. With `--stdin`, secret fields come as `name=value` lines on stdin (`api-key=…` too), out of `ps` and the shell's history; a `--value` the source's form marks secret (an NWC URI, a macaroon, a rune, an RPC password) is warned about |
 | `wallet faucet <type>`, `wallet add-mint <url> [--primary]` | Test coins; another Cashu mint. Refused (`no_wallet`) with no Testnet Cashu wallet to ask the test mint with |
-| `wallet list [--network n]` | Wallets and balances, and what `wallet create` can make on each network |
+| `wallet list [--network n]` | Wallets and balances, what `wallet create` can make on each network, and `withdrawals`: the on-chain withdrawals (`wallet withdraw-onchain`) not ended yet, newest first, as that command answers them |
 | `wallet receive <sats>`, `wallet address <type>`, `wallet redeem [<token> \| -]`, `wallet history` | Receive, and what came and went. `wallet receive` with no Cashu wallet (and no other Lightning source) of the network, and `wallet address` with no wallet of its type, are refused (`no_wallet`) naming the `wallet create` to run. `wallet redeem` reads the token from stdin when none is given or `-`, which keeps it out of `ps` and the shell's history |
 | `wallet remove <type> [--network n] [--card id] [--accept-loss]` | Refused while it holds money or waits for some, unless `--accept-loss` |
-| `wallet withdraw-onchain <sats> [<address>] [--mint <url>] [--network testnet\|mainnet] [--fee-rate n] [--quote-only] [--confirm] [--confirm-real]` | Withdraw Cashu ecash to Bitcoin Layer 1 (direct NUT-05 `onchain` melt when advertised by the mint, else a non-custodial Boltz v2 Taproot Reverse Swap). `<address>` defaults to a fresh receive address from your BDK wallet (`bdk`). `--quote-only` prints the route and fee breakdown without spending proofs; Mainnet withdrawals require `--confirm` or `--confirm-real` |
+| `wallet withdraw-onchain <sats> [<address>] [--mint <url>] [--network testnet\|mainnet] [--fee-rate n] [--quote-only] [--confirm-real]` | Withdraw Cashu ecash to Bitcoin Layer 1 (direct NUT-05 `onchain` melt when advertised by the mint, else a non-custodial Boltz v2 Taproot Reverse Swap). `<address>` defaults to a fresh receive address from your BDK wallet (`bdk`). `--quote-only` prints the route and fee breakdown without spending proofs; Mainnet withdrawals require `--confirm-real` |
 | `x401 credential add <file\|-> [--label name]`, `x401 credential list [--show-secret]`, `x401 credential remove <id>` | x401 credentials ([WISP 3xx](../../docs/wisps/3xx-x401.md), a draft: test credentials only): keep an issued SD-JWT VC bound to a key from `x401 key new` (a label is up to 80 characters on one line), list them (claim paths; values only with `--show-secret`), remove one with its key. Never shared with contacts |
 | `x401 key new` | A fresh P-256 holder key, one per credential: give its public JWK to the issuer. The 8 newest keys wait for a credential; a ninth drops the oldest (`dropped` names it) |
 
@@ -324,6 +324,15 @@ is paid): a bot that pays one says which chat it came from with `pay <invoice> -
 the public test mint, as in the app: a mint on this machine may have real sats behind it. A local test mint with a fake
 Lightning backend (a regtest or e2e stack) is declared with `GHOSTLY_TEST_MINTS=<url,…>`.
 
+`wallet withdraw-onchain` answers the withdrawal: `pending` false once it ended (`state` `claimed`, with its `txid`),
+true while it has not (the mint or Boltz has not said it paid, the claim has not gone out, or its transaction has no
+confirmation yet), with a `note` that says so, as `pay` says `paid: false`: what is set aside for it, and that the
+wallet finishes it by itself while the profile runs (a one-shot's process ends first: `ghostly daemon --detach` keeps it
+running; the next start resumes it). Exit 0 either way. `wallet list` lists those not ended under `withdrawals`, in the
+same shape. `expectedOnchainAmountSats` is what reaches the address on both routes (on Boltz, the amount asked until
+the claim says its own, and `null` in `wallet list` before that); `lockupSats` is Boltz's lockup, that plus the claim's
+miner fee. The person's words for one made in the app are its `memo`.
+
 ### Secrets
 
 Nothing prints a seed, a key, a wallet phrase or ecash unless asked with `--show-secret`: `settings get` masks
@@ -368,7 +377,8 @@ unless `--show-secret`.
   `chat.released` (`chat disconnect --hold`), `identity.received` and `identity.status` (what a contact
   showed, as checked here: `identity` with `status`, and `error`, why it is not verified, or null; each change of
   status is a new `identity.status`, even back to one it had before; one a newer proof of the same identity replaced
-  is told `withdrawn`), `identity.approval` and `identity.progress` (a signer waits on a link or a code; `request`: the id the `identity.add` call gave, when it gave one), `group.deleted` (`{group, messageId}`: a group's message deleted, not the group), `group.removed`, `payment.created` and
+  is told `withdrawn`; a proof is `identity.received` once, across restarts, and shared again after it left the list it
+  is an `identity.status`), `identity.approval` and `identity.progress` (a signer waits on a link or a code; `request`: the id the `identity.add` call gave, when it gave one), `group.deleted` (`{group, messageId}`: a group's message deleted, not the group), `group.removed`, `payment.created` and
   `payment.updated` (`payment`: id, chat, kind request|payment, direction in|out, amount, memo, state pending|
   settled|failed, network, method, and `group` for a group's payment, whichever member's link it went over), `call.incoming`, `call.outgoing`, `call.connected` and `call.ended` (voice
   calls: see [Calls](#calls)), `app.opened` (`chat`, `app`, `version`), `app.closed` (`chat`, `app`, and `offline`

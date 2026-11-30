@@ -37,9 +37,9 @@ const focusLost = () => !document.activeElement || document.activeElement === do
 const HUB_ROLES = ["auto", "pin", "exclude"] as const;
 
 /** Of each 1:1 chat's link, what the panel reads: its name and picture, and whether its contact can be invited. */
-type DialogLink = Pick<LinkView, "id" | "label" | "peerNick" | "peerPubKeyZ32" | "peerAvatar" | "profile" | "groups" | "dataLink">;
-const dialogLink = ({ id, label, peerNick, peerPubKeyZ32, peerAvatar, profile, groups, dataLink }: LinkView): DialogLink =>
-  ({ id, label, peerNick, peerPubKeyZ32, peerAvatar, profile, groups, dataLink });
+type DialogLink = Pick<LinkView, "id" | "label" | "peerNick" | "peerPubKeyZ32" | "peerAvatar" | "profile" | "groups" | "dataLink" | "blocked">;
+const dialogLink = ({ id, label, peerNick, peerPubKeyZ32, peerAvatar, profile, groups, dataLink, blocked }: LinkView): DialogLink =>
+  ({ id, label, peerNick, peerPubKeyZ32, peerAvatar, profile, groups, dataLink, blocked });
 
 
 /** Who is in a group, with what role; what the admin can do about it; whom to invite; and who can read what. */
@@ -145,8 +145,9 @@ export function GroupMembersDialog({ group, onClose, focusKey, returnFocus }: { 
       if (document.activeElement === from || focusLost()) inviteList.current?.querySelector<HTMLElement>(`[data-link="${CSS.escape(linkId)}"]`)?.focus();
     });
   };
-  // Contacts: paired chats, minus members and pending invitations. Those without groups are shown, and say why.
-  const contacts = (links ?? []).filter(l => l.profile && !live.memberLinks[l.id]);
+  // Contacts: paired chats, minus members and pending invitations. Those without groups are shown, and say why. A blocked
+  // contact is not: my app drops its accept, so its invitation would wait for nothing.
+  const contacts = (links ?? []).filter(l => l.profile && !l.blocked && !live.memberLinks[l.id]);
   const invited = new Set(live.invited), full = live.members.length + live.invited.length >= MAX_GROUP_MEMBERS;
   // A member who is also a contact: the identities they shared in that chat. Community members are not contacts.
   const contactOf = (key: string) => {
