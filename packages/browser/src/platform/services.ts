@@ -22,6 +22,7 @@ import {
 } from "@ghostly/core";
 import type { ServicesPlatform, WalletPlatform } from "../../../../apps/ui/src/lib/platform";
 import type { WalletNetwork } from "@ghostly/core";
+import type { PaymentView } from "../shared/types";
 import { fileStore } from "../shared/idb";
 import { SMALL_FILE_BYTES, blobDigest, fileBytes, fileBytesOf } from "../shared/fileBytes";
 import { removeStored, storedBlob, waitingGroupFile } from "../shared/storedFiles";
@@ -167,6 +168,31 @@ async function saveStaged(blob: Blob, name: string): Promise<boolean | null> {
   }
 }
 
+/** A state's payments by what they answer: the contact's request by the ask it answers, their payment on its way by our request. */
+interface PaymentAnswers { toAsk: Map<string | undefined, PaymentView>; onItsWay: Map<string | undefined, PaymentView> }
+
+/** Per payments object of a state (kept as it was while no payment changed), made once for it, not per lookup. */
+const answersOf = new WeakMap<Record<string, PaymentView>, PaymentAnswers>();
+
+/**
+ * The payments answering an ask or a request of ours, in one pass over `payments`: each of our expired requests looks
+ * for the contact's payment on its way on every engine state, and a pass over every stored payment for each cost
+ * N requests x M payments. The first that matches, as `find` over `Object.values` gave.
+ */
+function paymentAnswers(payments: Record<string, PaymentView> | undefined): PaymentAnswers | undefined {
+  if (!payments) return undefined;
+  let answers = answersOf.get(payments);
+  if (answers) return answers;
+  answers = { toAsk: new Map(), onItsWay: new Map() };
+  for (const p of Object.values(payments)) {
+    if (p.direction !== "in") continue;
+    if (p.kind === "request" && !answers.toAsk.has(p.ask)) answers.toAsk.set(p.ask, p);
+    else if (p.kind === "payment" && p.state === "pending" && !answers.onItsWay.has(p.requestId)) answers.onItsWay.set(p.requestId, p);
+  }
+  answersOf.set(payments, answers);
+  return answers;
+}
+
 /** Ephemeral services for the shared UI, backed by the browser peer. */
 /**
  * The wallet calls, acting on one network's wallets when bound to it (the card they are made on), else on the
@@ -308,8 +334,8 @@ function walletPlatform(network?: WalletNetwork, card?: string): WalletPlatform 
       if (!link) throw new Error("Ghostly is still starting. Try again in a moment.");
       return engine.call("askToPay", { linkId: link.id, amount, method, memo, timestamp: Date.now(), ...(network?{network}:{}) });
     },
-    answerTo: (askId) => Object.values(engine.state?.payments ?? {}).find((p) => p.ask === askId && p.kind === "request" && p.direction === "in") ?? null,
-    paymentOnItsWay: (requestId) => Object.values(engine.state?.payments ?? {}).find((p) => p.requestId === requestId && p.kind === "payment" && p.direction === "in" && p.state === "pending") ?? null,
+    answerTo: (askId) => paymentAnswers(engine.state?.payments)?.toAsk.get(askId) ?? null,
+    paymentOnItsWay: (requestId) => paymentAnswers(engine.state?.payments)?.onItsWay.get(requestId) ?? null,
   };
 }
 
