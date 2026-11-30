@@ -738,8 +738,10 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   const pageShown = usePageShown();
   // (Under the lock a ringing call would only hold the keys here too: the lock screen shows the call instead.)
   const locked = useIsLocked();
-  // Under the lock, the call's end is said by the lock screen: the region below is outside its modal dialog.
-  useSayOnLockScreen(callEndSaid, locked);
+  // Under the lock, the call's end is said by the lock screen: the region below is outside its modal dialog. So is
+  // "No answer" (our call rang out with the lock on, Lock Now): its card went with nothing said, and its notice was gone
+  // by the unlock.
+  useSayOnLockScreen(webrtc.noAnswer ? t("calls.noAnswer") : callEndSaid, locked);
   const seen = visible && pageShown && !locked;
   useEffect(() => {
     seenRef.current = seen;
