@@ -1,7 +1,8 @@
 import { generateMnemonic } from "@scure/bip39";
 import { wordlist } from "@scure/bip39/wordlists/english.js";
 import { parsePaymentAmount, type WalletNetwork } from "@ghostly/core";
-import type { EngineState, NetworkWalletsView, PaymentView, WalletInstanceView, WalletOffer, WalletType } from "@ghostly/browser/shared/types";
+import type { EngineState, NetworkWalletsView, PaymentView, PendingOnchainSwapView, WalletInstanceView, WalletOffer, WalletType } from "@ghostly/browser/shared/types";
+import { isTerminalOnchainSwapState } from "@ghostly/browser/engine/cashuOnchainRows";
 import { bool, chatOf, inviteTaken, node, num, oneOf, ownChatOf, sentAt, state, str, type ApiContext, type Lookup, type Method, type Params } from "./apiKit";
 import { paymentNetwork } from "@ghostly/browser/engine/paymentAdapters/walletInstances";
 import { CASHU_MINT_SOURCE } from "@ghostly/browser/engine/paymentAdapters/providers/cashuMint";
@@ -369,6 +370,59 @@ function paymentToReclaim(ctx: ApiContext, params: Params): void {
 /** What a one-shot looks up before any chat starts (api.ts `startOnceFound`). */
 export const PAYMENT_LOOKUPS: Record<string, Lookup> = { "payment.reclaim": paymentToReclaim };
 
+/**
+ * A Cashu to Bitcoin Layer 1 withdrawal as `wallet withdraw-onchain` answers it and `wallet list` lists it: the engine's
+ * view, field by field (a withdrawal the engine left open is answered as it stored it, with more in it). `pending`: it
+ * has not ended (`state` is not `claimed`, `refunded` or `failed`), and the wallet goes on with it while the profile
+ * runs. The view's `expectedOnchainAmountSats` is the payout on the NUT-05 route but Boltz's lockup (the payout plus
+ * the claim's miner fee) on the Boltz route: here it is the payout on both (on Boltz the amount asked, then the claim's
+ * own; null in a list before the claim is built, which is when Boltz's is known), and Boltz's lockup is `lockupSats`.
+ * The view's own `note` (the person's words for it) is `memo`, as a payment's: `note` is what the CLI says of it.
+ */
+export function withdrawalJson(view: PendingOnchainSwapView, asked?: number) {
+  const boltz = view.route === "boltz_reverse_swap";
+  return {
+    id: view.id, route: view.route, state: view.state, pending: !isTerminalOnchainSwapState(view.state),
+    network: view.network, bitcoinNetwork: view.bitcoinNetwork, mint: view.mint,
+    destinationAddress: view.destinationAddress, destinationSource: view.destinationSource, invoiceAmountSats: view.invoiceAmountSats,
+    expectedOnchainAmountSats: boltz ? view.payoutSats ?? asked ?? null : view.expectedOnchainAmountSats,
+    ...(boltz ? { lockupSats: view.expectedOnchainAmountSats } : {}),
+    ...(view.payoutSats !== undefined ? { payoutSats: view.payoutSats } : {}),
+    totalCashuSats: view.totalCashuSats, ...(view.totalFeeSats !== undefined ? { totalFeeSats: view.totalFeeSats } : {}),
+    feeRateSatPerVb: view.feeRateSatPerVb, meltQuoteId: view.meltQuoteId,
+    ...(view.lockupAddress !== undefined ? { lockupAddress: view.lockupAddress } : {}),
+    ...(view.timeoutBlockHeight !== undefined ? { timeoutBlockHeight: view.timeoutBlockHeight } : {}),
+    ...(view.lockupTxid !== undefined ? { lockupTxid: view.lockupTxid, lockupVout: view.lockupVout ?? null } : {}),
+    ...(view.txid !== undefined ? { txid: view.txid } : {}),
+    ...(view.note !== undefined ? { memo: view.note } : {}),
+    ...(view.error !== undefined ? { error: view.error } : {}),
+    createdAt: view.createdAt, updatedAt: view.updatedAt, ...(view.settledAt !== undefined ? { settledAt: view.settledAt } : {}),
+  };
+}
+
+/**
+ * What `wallet withdraw-onchain` says with `pending: true`, as `pay` says `paid: false` (`notPaidYet`): the withdrawal
+ * has not ended. The engine answers so when the mint or Boltz has not said it paid (no answer, an answer it cannot read,
+ * a claim that did not go out, a watch that ran out of time) and keeps on with it while the profile runs: a one-shot's
+ * ends with the process, so the next start (a daemon) resumes it. Before, the command answered the bare view, exit 0,
+ * and nothing listed it afterwards.
+ */
+function notSettledYet(ctx: ApiContext, w: ReturnType<typeof withdrawalJson>): string {
+  const running = ctx.mode === "one-shot" ? " while this profile runs (`ghostly daemon --detach` keeps it running)" : "";
+  const unit = w.network === "testnet" ? "test sat" : "sat";
+  const sats = (n: number) => `${n} ${unit}${n === 1 ? "" : "s"}`;
+  const listed = "`ghostly wallet list` shows it under `withdrawals` until it ends.";
+  const why = w.error ? ` (${w.error})` : "";
+  if (w.state === "claim_pending" && w.txid) {
+    return `Not confirmed yet: the transaction ${w.txid} pays it to ${w.destinationAddress}, and waits for its first confirmation. The wallet watches it${running}. ${listed}`;
+  }
+  if (w.state === "lockup_seen" || w.state === "claiming") {
+    return `Not settled yet: Boltz has locked up the coins for this withdrawal, and the transaction that claims them to your address has not gone out${why}. The wallet tries again${running}. ${listed}`;
+  }
+  const one = w.totalCashuSats === 1;
+  return `Not settled yet: ${w.route === "nut05_onchain" ? "the mint" : "the swap"} has not paid this withdrawal out (it is pending, or its answer was lost)${why}. ${sats(w.totalCashuSats)} ${one ? "is" : "are"} set aside for it, out of the balance: ${one ? "it leaves with the withdrawal, or comes back" : "they leave with the withdrawal, or come back"} to the balance if it fails. It settles by itself: the wallet keeps asking${running} and never pays it twice. ${listed}`;
+}
+
 const WALLETS: Record<string, Method> = {
   async "wallet.list"(ctx, params) {
     await node(ctx).loadWalletProviders?.();
@@ -381,7 +435,13 @@ const WALLETS: Record<string, Method> = {
       return { type: o.type, network: o.network, available: o.available && !gap, reason: gap ?? o.reason ?? null, exists: !!o.exists, several: !!o.several, needs: o.needs ?? null,
         ...(o.providers ? { providers: nodeSources(o)!.map((p) => ({ id: p.id, label: p.label, fields: p.fields.map((f) => ({ name: f.name, label: f.label, kind: f.kind, optional: !!f.optional })) })) } : {}) };
     });
-    return { wallets, offers };
+    // The on-chain withdrawals not ended yet, newest first (the view's `pendingOnchainSwaps`): before, no command listed them.
+    const withdrawals = NETWORKS.filter((n) => !only || n === only)
+      .flatMap((n) => netView(s, n)?.pendingOnchainSwaps ?? [])
+      .filter((w) => !isTerminalOnchainSwapState(w.state))
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .map((w) => withdrawalJson(w));
+    return { wallets, offers, withdrawals };
   },
 
   async "wallet.create"(ctx, params) {
@@ -491,10 +551,12 @@ const WALLETS: Record<string, Method> = {
     if (quoteOnly) {
       return node(ctx).quoteCashuToOnchain(base);
     }
-    return node(ctx).withdrawCashuToOnchain({
+    const swap = await node(ctx).withdrawCashuToOnchain({
       ...base,
       ...(confirmed ? { confirmedReal: true } : {}),
     });
+    const withdrawal = withdrawalJson(swap, amount);
+    return withdrawal.pending ? { ...withdrawal, note: notSettledYet(ctx, withdrawal) } : withdrawal;
   },
 
   async "wallet.mint.add"(ctx, params) {

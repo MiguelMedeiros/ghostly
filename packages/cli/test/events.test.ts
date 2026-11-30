@@ -300,6 +300,67 @@ describe("the event stream", () => {
     expect(new Set(events.map((e) => e.id)).size).toBe(events.length);
   });
 
+  it("a contact's proof shared again after a restart has an id of its own; a replay keeps each event's id", async () => {
+    const proof = (id: string, status: string) => ({ id, provider: "ssh", subject: "SHA256:abc", status, verified: { subject: "SHA256:abc" }, verifiedAt: 1, checkedAt: 1, expiresAt: 0, recheckDue: false });
+    const received = (...proofs: ReturnType<typeof proof>[]) => link("c1", { identities: { support: true, shared: [], received: proofs } } as never);
+    const first = await hub("identity-restart.jsonl");
+    first.h.baseline(state([link("c1")]), new Map());
+    first.h.sink.post({ kind: "state", state: state([received(proof("p1", "verified"))]) });
+    // p2 replaces p1, which leaves the list: told withdrawn.
+    first.h.sink.post({ kind: "state", state: state([received(proof("p2", "verified"))]) });
+    await new Promise((r) => setTimeout(r, 50));
+    first.h.release();
+
+    // The daemon starts again: its first state is quiet, and p1, shared again, is the fourth event.
+    const second = await hub("identity-restart.jsonl");
+    second.h.baseline(state([received(proof("p2", "verified"))]), new Map());
+    second.h.sink.post({ kind: "state", state: state([received(proof("p1", "verified"))]) });
+    const all = [...first.events, ...second.events];
+    expect(all.map((e) => ({ type: e.type, id: (e.identity as { id: string }).id, status: (e.identity as { status: string }).status }))).toEqual([
+      { type: "identity.received", id: "p1", status: "verified" },
+      { type: "identity.received", id: "p2", status: "verified" },
+      { type: "identity.status", id: "p1", status: "withdrawn" },
+      { type: "identity.status", id: "p1", status: "verified" },
+      // p1 now replaces p2.
+      { type: "identity.status", id: "p2", status: "withdrawn" },
+    ]);
+    // A listener that dedupes by id (README) keeps the re-share: its id is not its first event's.
+    expect(all[3]!.id).not.toBe(all[0]!.id);
+    expect(new Set(all.map((e) => e.id)).size).toBe(all.length);
+    // A replay (`listen --since`) gives each event with the id it was told with, so a listener that resumes from a
+    // cursor drops what it handled and keeps nothing twice.
+    expect(second.h.replay(0).map((e) => e.id)).toEqual(all.map((e) => e.id));
+    expect(second.h.replay(all[2]!.seq).map((e) => e.id)).toEqual([all[3]!.id, all[4]!.id]);
+    second.h.release();
+  });
+
+  it("a contact's proof that left the list while the daemon was down, shared again, has an id of its own", async () => {
+    const proof = (id: string, status: string) => ({ id, provider: "ssh", subject: "SHA256:abc", status, verified: { subject: "SHA256:abc" }, verifiedAt: 1, checkedAt: 1, expiresAt: 0, recheckDue: false });
+    const received = (...proofs: ReturnType<typeof proof>[]) => link("c1", { identities: { support: true, shared: [], received: proofs } } as never);
+    const first = await hub("identity-down.jsonl");
+    first.h.baseline(state([link("c1")]), new Map());
+    first.h.sink.post({ kind: "state", state: state([received(proof("p1", "verified"))]) });
+    await new Promise((r) => setTimeout(r, 50));
+    first.h.release();
+    // p2 replaced p1 while nothing derived events; a start finds p2, and p1 comes back.
+    const second = await hub("identity-down.jsonl");
+    second.h.baseline(state([received(proof("p2", "verified"))]), new Map());
+    await new Promise((r) => setTimeout(r, 50));
+    second.h.release();
+    // A start that finds p2 already there (no event told it), then p1 back and p2 gone: p2 is known, p1 a re-share.
+    const third = await hub("identity-down.jsonl");
+    third.h.baseline(state([link("c1")]), new Map());
+    third.h.sink.post({ kind: "state", state: state([received(proof("p1", "verified"), proof("p2", "verified"))]) });
+    const all = [...first.events, ...second.events, ...third.events];
+    expect(all.map((e) => [e.type, (e.identity as { id: string }).id])).toEqual([
+      ["identity.received", "p1"],
+      ["identity.status", "p1"],
+      ["identity.status", "p2"],
+    ]);
+    expect(new Set(all.map((e) => e.id)).size).toBe(all.length);
+    third.h.release();
+  });
+
   it("says when a member of a group starts and stops typing, with what it does, once per change", async () => {
     const { h, events } = await hub("group-typing.jsonl");
     const group = (typing?: unknown[]) => ({ id: "g1", status: "active", members: [{ key: "ana" }, { key: "bo" }], ...(typing ? { typing } : {}) });
