@@ -397,9 +397,15 @@ function isSpendableEscrowRecord(rec: unknown): rec is Record<string, unknown> {
   if (typeof state !== "string") return false;
   if (SPENDABLE_ESCROW_STATES.has(state)) return true;
   if (state === "settled") {
-    return (
-      (rec as { usesFallbackPayout?: unknown }).usesFallbackPayout === true &&
-      !(rec as { payoutSweptTxid?: unknown }).payoutSweptTxid
+    if ((rec as { payoutSweptTxid?: unknown }).payoutSweptTxid) return false;
+    const flag = (rec as { usesFallbackPayout?: unknown }).usesFallbackPayout;
+    if (flag === false) return false;
+    if (flag === true) return true;
+    // Fail safe for 1.16.0 records upgraded before EscrowOps computed `usesFallbackPayout`.
+    const roles = (machine as { roles?: Record<string, { payoutAddress?: unknown }> }).roles;
+    return Boolean(
+      (typeof roles?.buyer?.payoutAddress === "string" && roles.buyer.payoutAddress) ||
+        (typeof roles?.seller?.payoutAddress === "string" && roles.seller.payoutAddress),
     );
   }
   return false;

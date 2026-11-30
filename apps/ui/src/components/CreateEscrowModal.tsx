@@ -11,7 +11,11 @@ const Z32_KEY_RE = /^[ybndrfg8ejkmcpqxot1uwisza345h769]{52}$/;
 import { engine } from "@ghostly/browser/platform/engine";
 import { useBackdropDismiss, useDialogFocus } from "../hooks/useDismiss";
 import { Button, chosenInForcedColors, input as fieldInput } from "./wallet/ui";
-import { useEscrowCardI18n, type EscrowCardKey } from "./escrowCard/i18n";
+import {
+  localizeEscrowError,
+  useEscrowCardI18n,
+  type EscrowCardKey,
+} from "./escrowCard/i18n";
 import { formatEscrowSats } from "./escrowCard/verify";
 
 const QUICK_AMOUNTS = [5_000, 21_000, 100_000] as const;
@@ -29,7 +33,6 @@ export function CreateEscrowModal({ linkId, onClose }: CreateEscrowModalProps) {
   const backdrop = useBackdropDismiss(onClose);
   useDialogFocus(panelRef, onClose);
 
-  const [role, setRole] = useState<"buyer" | "seller">("buyer");
   const [amountInput, setAmountInput] = useState("21000");
   const [termsInput, setTermsInput] = useState("");
   const [network, setNetwork] = useState<EscrowNetwork>("signet");
@@ -98,7 +101,7 @@ export function CreateEscrowModal({ linkId, onClose }: CreateEscrowModalProps) {
       const payoutCheck = validateEscrowPayoutAddress(trimmedPayout, network);
       if (!payoutCheck.ok) {
         setAdvancedOpen(true);
-        setError(payoutCheck.reason);
+        setError(localizeEscrowError(payoutCheck, e));
         return;
       }
     }
@@ -112,7 +115,6 @@ export function CreateEscrowModal({ linkId, onClose }: CreateEscrowModalProps) {
         linkId,
         title: derivedTitle,
         terms: trimmedTerms,
-        role,
         amountSats,
         network,
         collateralType,
@@ -122,7 +124,7 @@ export function CreateEscrowModal({ linkId, onClose }: CreateEscrowModalProps) {
       });
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(localizeEscrowError(err, e));
     } finally {
       setSubmitting(false);
     }
@@ -155,37 +157,6 @@ export function CreateEscrowModal({ linkId, onClose }: CreateEscrowModalProps) {
           >
             {e("create.networkBadge", { network: networkLabel })}
           </span>
-        </div>
-
-        {/* My Role Toggle */}
-        <div className="mt-3.5 space-y-1.5 min-w-0">
-          <span className="block text-xs font-medium text-text-secondary">
-            {e("create.roleLabel")}
-          </span>
-          <div className="grid grid-cols-2 gap-2 min-w-0">
-            {(["buyer", "seller"] as const).map((r) => {
-              const active = role === r;
-              return (
-                <button
-                  key={r}
-                  type="button"
-                  data-testid={`create-escrow-role-${r}`}
-                  aria-pressed={active}
-                  onClick={() => {
-                    setError(null);
-                    setRole(r);
-                  }}
-                  className={`tap-target min-h-10 min-w-0 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${
-                    active
-                      ? `border-accent bg-accent/15 text-text-primary ${chosenInForcedColors}`
-                      : "border-border bg-surface-alt text-text-secondary hover:bg-surface-hover hover:text-text-primary"
-                  }`}
-                >
-                  {e(`roles.${r}`)}
-                </button>
-              );
-            })}
-          </div>
         </div>
 
         {/* Amount (sats) + Quick Chips */}

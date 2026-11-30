@@ -2,10 +2,12 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import {
+  PlsEscrowError,
   buildSignedEscrowPsbtMetadata,
   derivePlsEscrowTaproot,
   escrowXonlyPubkeyFromSecret,
   readStatusCard,
+  statusCardText,
   type EscrowCard as EscrowCardModel,
   type EscrowCosignFrame,
   type EscrowDisputeFrame,
@@ -16,8 +18,9 @@ import type {
   EscrowView,
 } from "@ghostly/browser/engine/escrowOps";
 import { ActiveEscrowBar } from "../../components/ActiveEscrowBar";
+import { ChatRow, type ChatRowProps } from "../../components/ChatRow";
 import { CreateEscrowModal } from "../../components/CreateEscrowModal";
-import { pickFeaturedEscrow } from "../../components/escrowCard/activeBarModel";
+import { pickFeaturedEscrow, summaryToEscrowCard } from "../../components/escrowCard/activeBarModel";
 import { EscrowCard } from "../../components/EscrowCard";
 import {
   ESCROW_CARD_LOCALES,
@@ -34,10 +37,12 @@ import {
 import { MessageBubble } from "../../components/MessageBubble";
 import { previewText } from "../../lib/chatList";
 import { LANGUAGE_OPTIONS } from "../../lib/settings";
+import { getUnreadCount, markSessionAsRead, saveSession } from "../../lib/storage";
 import {
   cardLabel,
   cardLine,
   isHiddenPlsEscrowProtocolMessage,
+  isPurePlsEscrowEnvelope,
   plsEscrowPreviewLine,
   showsCard,
 } from "../../lib/statusCards";
@@ -182,11 +187,11 @@ describe("EscrowCard status helpers and zero-spam MessageBubble filtering", () =
     const fakeT = ((k: string) => k) as never;
     expect(cardLabel(fakeT, parsed as EscrowCardModel)).toContain("85,000 sats");
 
-    // 1. Pure `card.kind === "escrow"` row renders nothing in scrolling timeline when ingested in `state.escrows`
+    // 1. Pure `card.kind === "escrow"` row (matching `statusCardText`) renders nothing in scrolling timeline when ingested in `state.escrows`
     const cardMsg = {
       id: "m_esc_1",
       sender: "me" as const,
-      text: "🔒 Proposed Taproot escrow",
+      text: statusCardText(parsed!),
       timestamp: 1_760_000_000_000,
       delivery: "sent" as const,
       card: parsed,
@@ -204,7 +209,29 @@ describe("EscrowCard status helpers and zero-spam MessageBubble filtering", () =
     expect(screen.queryByTestId("escrow-card")).not.toBeInTheDocument();
     cardBubble.unmount();
 
-    // 2. Valid `pls-escrow` and `pls-escrow-card` transport frames hide ONLY when ingested in `state.escrows` for `linkId`
+    // 1b. Attaching `card: { kind: "escrow" }` onto arbitrary human prose NEVER hides the human prose!
+    const proseWithEscrowCard = {
+      id: "m_esc_prose",
+      sender: "peer" as const,
+      text: "Please review these custom delivery notes before joining.",
+      timestamp: 1_760_000_000_500,
+      card: parsed,
+    };
+    expect(
+      isHiddenPlsEscrowProtocolMessage(proseWithEscrowCard, new Set(["esc_unit01abcdef"])),
+    ).toBe(false);
+    const proseBubble = renderApp(
+      <MessageBubble linkId="link-1" peerPubKey="peer_seller" message={proseWithEscrowCard} />,
+    );
+    proseBubble.engine.setState({
+      escrows: [makeView(parsed as EscrowCardModel, { id: "esc_unit01abcdef", linkId: "link-1" })],
+    });
+    expect(await screen.findByTestId("message-text")).toHaveTextContent(
+      "Please review these custom delivery notes before joining.",
+    );
+    proseBubble.unmount();
+
+    // 2. Valid `pls-escrow` and `pls-escrow-card` transport frames hide ONLY when accepted (`escrowProtocol: true`)
     const validCancelWire = JSON.stringify({
       t: "escrow",
       v: 1,
@@ -218,16 +245,28 @@ describe("EscrowCard status helpers and zero-spam MessageBubble filtering", () =
       sender: "peer" as const,
       text: `🚫 Cancelled Taproot escrow esc_unit01abcdef\n\`\`\`pls-escrow\n${validCancelWire}\n\`\`\``,
       timestamp: 1_760_000_001_000,
+      escrowProtocol: true,
     };
     const cliCardMsg = {
       id: "m_esc_cli_card",
       sender: "peer" as const,
       text: `[escrow esc_unit01abcdef] Landing page copy\nstate: proposed\nrole: buyer\n\`\`\`pls-escrow-card\n${JSON.stringify(parsed)}\n\`\`\``,
       timestamp: 1_760_000_002_000,
+      escrowProtocol: true,
     };
     expect(isHiddenPlsEscrowProtocolMessage(rawFrameMsg)).toBe(true);
     expect(isHiddenPlsEscrowProtocolMessage(cliCardMsg)).toBe(true);
-    expect(isHiddenPlsEscrowProtocolMessage(rawFrameMsg, new Set(["esc_other"]))).toBe(false);
+    // Unsigned / rejected frame (`escrowProtocol: false` or omitted) naming a LIVE escrow ID stays VISIBLE!
+    const rejectedLiveCancel = {
+      id: "m_esc_rejected_live",
+      sender: "peer" as const,
+      text: rawFrameMsg.text,
+      timestamp: 1_760_000_001_200,
+      escrowProtocol: false,
+    };
+    expect(
+      isHiddenPlsEscrowProtocolMessage(rejectedLiveCancel, new Set(["esc_unit01abcdef"])),
+    ).toBe(false);
 
     const frameBubble = renderApp(
       <MessageBubble linkId="group:grp_1" message={rawFrameMsg} />,
@@ -239,6 +278,17 @@ describe("EscrowCard status helpers and zero-spam MessageBubble filtering", () =
       expect(screen.queryByTestId("message-text")).not.toBeInTheDocument(),
     );
     frameBubble.unmount();
+
+    const rejectedBubble = renderApp(
+      <MessageBubble linkId="group:grp_1" message={rejectedLiveCancel} />,
+    );
+    rejectedBubble.engine.setState({
+      escrows: [makeView(parsed as EscrowCardModel, { id: "esc_unit01abcdef", linkId: "group:grp_1" })],
+    });
+    expect(await screen.findByTestId("message-text")).toHaveTextContent(
+      "Cancelled Taproot escrow esc_unit01abcdef",
+    );
+    rejectedBubble.unmount();
 
     // 2b. Un-ingested / unknown escrow ID stays VISIBLE in timeline so rejected frames never vanish silently!
     const unknownWire = JSON.stringify({
@@ -1244,7 +1294,7 @@ describe("ActiveEscrowBar sticky top contract bar, smart selection, 1-click Join
       scope,
     );
     expect(pickedActive.featured?.id).toBe("esc_active_now");
-    expect(pickedActive.activeCount).toBe(1);
+    expect(pickedActive.selectable).toHaveLength(1);
 
     const settledLatest = makeSummary({
       id: "esc_settled_latest",
@@ -1559,7 +1609,7 @@ describe("ActiveEscrowBar sticky top contract bar, smart selection, 1-click Join
   });
 
   it("hardens isHiddenPlsEscrowProtocolMessage & plsEscrowPreviewLine, sweeps fallback payouts, encodes BIP-21 QR, and submits CreateEscrowModal", async () => {
-    // 1. Anti-spoofing filter & localized preview checks
+    // 1. Anti-spoofing filter, Path B line cap, 64 KiB byte cap, ChatRow preview & 1:1 unread checks
     const validCancelJson = JSON.stringify({
       t: "escrow",
       v: 1,
@@ -1570,19 +1620,136 @@ describe("ActiveEscrowBar sticky top contract bar, smart selection, 1-click Join
     });
     const validMsg = {
       text: `🚫 Cancelled Taproot escrow esc_valid01abcde\n\`\`\`pls-escrow\n${validCancelJson}\n\`\`\``,
+      escrowProtocol: true,
     };
     expect(isHiddenPlsEscrowProtocolMessage(validMsg)).toBe(true);
     expect(plsEscrowPreviewLine(validMsg)).toBe("🔒 Taproot Escrow");
+    // Unaccepted / bare string does NOT masquerade as `"🔒 Taproot Escrow"` in `previewText` or `plsEscrowPreviewLine`!
+    expect(plsEscrowPreviewLine({ text: validMsg.text, escrowProtocol: false })).toBeUndefined();
+    expect(previewText(validMsg.text)).not.toBe("🔒 Taproot Escrow");
+
+    // Path B `[escrow ...]` line-length cap (`<= 240`) and 64 KiB UTF-8 byte cap
+    const longTermsLine = `terms: ${"a".repeat(250)}`;
     expect(
-      previewText(
-        validMsg.text,
-        ((k: string) => (k === "chat.preview.escrow" ? "🔒 Contrato Taproot" : k)) as never,
-      ),
-    ).toBe("🔒 Contrato Taproot");
+      isPurePlsEscrowEnvelope({
+        text: `[escrow esc_valid01abcde] Title\n${longTermsLine}\n\`\`\`pls-escrow\n${validCancelJson}\n\`\`\``,
+      }),
+    ).toBe(false);
+    expect(
+      isPurePlsEscrowEnvelope({
+        text: `🚫 Cancelled Taproot escrow esc_valid01abcde\n\`\`\`pls-escrow\n${validCancelJson}\n\`\`\`\n\`\`\`txt\n${"x".repeat(66_000)}\n\`\`\``,
+      }),
+    ).toBe(false);
+
+    // 1:1 `getUnreadCount` stays `0` on accepted `escrowProtocol: true` rows while counting normal/rejected peer messages!
+    const unreadSession = {
+      id: "chat-escrow-unread",
+      mySeedB64: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      peerPubKeyB64: "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
+      encKeyB64: "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=",
+      createdAt: 1_000,
+      messages: [
+        {
+          id: "m_read_0",
+          sender: "peer" as const,
+          text: "Initial hello",
+          timestamp: 1_000,
+        },
+      ],
+    };
+    saveSession(unreadSession);
+    markSessionAsRead(unreadSession.id);
+    expect(getUnreadCount(unreadSession)).toBe(0);
+
+    const sessionWithAcceptedEscrow = {
+      ...unreadSession,
+      messages: [
+        ...unreadSession.messages,
+        {
+          id: "m_proto_hidden",
+          sender: "peer" as const,
+          text: validMsg.text,
+          timestamp: 2_000,
+          escrowProtocol: true,
+        },
+      ],
+    };
+    saveSession(sessionWithAcceptedEscrow);
+    expect(getUnreadCount(sessionWithAcceptedEscrow)).toBe(0);
+
+    const sessionWithRejectedEscrow = {
+      ...sessionWithAcceptedEscrow,
+      messages: [
+        ...sessionWithAcceptedEscrow.messages,
+        {
+          id: "m_proto_rejected",
+          sender: "peer" as const,
+          text: `⚠️ Send payment now esc_unknown999999\n\`\`\`pls-escrow\n${validCancelJson}\n\`\`\``,
+          timestamp: 3_000,
+          escrowProtocol: false,
+        },
+      ],
+    };
+    saveSession(sessionWithRejectedEscrow);
+    expect(getUnreadCount(sessionWithRejectedEscrow)).toBe(1);
+
+    // `ChatRow` renders localized `"🔒 Contrato Taproot"` ONLY on accepted `escrowProtocol: true` rows, and real text on rejected rows!
+    const baseRowProps: ChatRowProps = {
+      chatId: "chat-row-escrow",
+      density: "compact",
+      active: false,
+      label: "Ana",
+      named: true,
+      keyLabel: "abcdef...uvwxyz",
+      peerPubKey: "peer_ana",
+      time: "12:00",
+      unread: 0,
+      pinned: false,
+      syncing: false,
+      creator: false,
+      onOpen: () => {},
+      onTogglePin: () => {},
+      onDelete: () => {},
+      deleteLabel: "Delete",
+    };
+    const acceptedRowRender = renderApp(
+      <ChatRow
+        {...baseRowProps}
+        lastMessage={{
+          id: "m_acc",
+          sender: "peer",
+          text: validMsg.text,
+          timestamp: 2_000,
+          escrowProtocol: true,
+        }}
+      />,
+      { language: "pt" },
+    );
+    expect(screen.getByTestId("chat-row")).toHaveTextContent("Contrato Taproot");
+    acceptedRowRender.unmount();
+
+    const rejectedRowRender = renderApp(
+      <ChatRow
+        {...baseRowProps}
+        lastMessage={{
+          id: "m_rej",
+          sender: "peer",
+          text: `⚠️ Send payment now esc_unknown999999\n\`\`\`pls-escrow\n${validCancelJson}\n\`\`\``,
+          timestamp: 3_000,
+          escrowProtocol: false,
+        }}
+      />,
+      { language: "pt" },
+    );
+    expect(screen.getByTestId("chat-row")).not.toHaveTextContent("Contrato Taproot");
+    expect(screen.getByTestId("chat-row")).toHaveTextContent("Send payment now esc_unknown999999");
+    rejectedRowRender.unmount();
+
     // Incomplete stub lacking `parseEscrowFrame` fields (`ts`, `roleBindSig`, etc.) is rejected!
     expect(
       isHiddenPlsEscrowProtocolMessage({
         text: '🔒 Stub frame esc_valid01abcde\n```pls-escrow\n{"t":"escrow","v":1,"op":"escrow.propose","id":"esc_valid01abcde"}\n```',
+        escrowProtocol: true,
       }),
     ).toBe(false);
     expect(
@@ -1594,11 +1761,13 @@ describe("ActiveEscrowBar sticky top contract bar, smart selection, 1-click Join
     expect(
       isHiddenPlsEscrowProtocolMessage({
         text: `🔒 Urgent @alice https://phish.example esc_valid01abcde\n\`\`\`pls-escrow\n${validCancelJson}\n\`\`\``,
+        escrowProtocol: true,
       }),
     ).toBe(false);
     expect(
       isHiddenPlsEscrowProtocolMessage({
         text: '🔒 Fake schema esc_valid01abcde\n```pls-escrow\n{"hello":"world"}\n```',
+        escrowProtocol: true,
       }),
     ).toBe(false);
 
@@ -1693,6 +1862,7 @@ describe("ActiveEscrowBar sticky top contract bar, smart selection, 1-click Join
     const onCloseModal = vi.fn();
     const groupModalRender = renderApp(
       <CreateEscrowModal linkId="group:grp_1" onClose={onCloseModal} />,
+      { language: "en" },
     );
     groupModalRender.engine.on("escrowPropose", (params) => {
       proposeCalls.push(params);
@@ -1736,12 +1906,63 @@ describe("ActiveEscrowBar sticky top contract bar, smart selection, 1-click Join
     await waitFor(() => expect(onCloseModal).toHaveBeenCalledTimes(1));
     expect(proposeCalls[0]).toMatchObject({
       linkId: "group:grp_1",
-      role: "buyer",
       amountSats: 100_000,
       network: "signet",
       collateralType: "taproot-csv-v1",
       timelockBlocks: 144,
     });
+    expect((proposeCalls[0] as { role?: unknown }).role).toBeUndefined();
     groupModalRender.unmount();
+
+    // 4. `ActiveEscrowBar` 1-click Join rejection renders `role="alert"` (`active-escrow-bar-error`) visibly even when expanded, with localized PlsEscrowError copy + localized `roles.me` / `roles.open`!
+    const ptTranslator = escrowCardTranslatorFor("pt");
+    const ptCardModel = summaryToEscrowCard(
+      makeSummary({
+        id: "esc_joinerr01abc",
+        linkId: "group:grp_err",
+        state: "proposed",
+        roleSlots: {
+          buyer: { label: "", bound: true, signed: false, open: false, isMe: true },
+          seller: { label: "", bound: false, signed: false, open: true },
+          arbitrator: { label: "", bound: false, signed: false, open: true },
+        },
+      }),
+      ptTranslator,
+    );
+    expect(ptCardModel.roles.buyer.label).toBe("Você");
+    expect(ptCardModel.roles.seller.label).toBe(ptTranslator("roles.open"));
+
+    const errBarRender = renderApp(<ActiveEscrowBar linkId="group:grp_err" />, {
+      language: "pt",
+    });
+    const errSummary = makeSummary({
+      id: "esc_joinerr01abc",
+      linkId: "group:grp_err",
+      state: "proposed",
+      network: "signet",
+      amountSats: 50_000,
+      totalCollateralSats: 50_000,
+      roleSlots: {
+        buyer: { label: "Alice", bound: true, signed: false, open: false },
+        seller: { label: "", bound: false, signed: false, open: true },
+        arbitrator: { label: "", bound: false, signed: false, open: true },
+      },
+    });
+    errBarRender.engine.on("escrowStatus", () => {
+      throw new Error("not cached");
+    });
+    errBarRender.engine.on("escrowJoin", () => {
+      throw new PlsEscrowError("duplicate_pubkey", "Already bound");
+    });
+    errBarRender.engine.setState({ escrows: [errSummary] });
+
+    const quickJoinSellerBtn = await screen.findByTestId("active-escrow-join-seller");
+    await errBarRender.user.click(quickJoinSellerBtn);
+    const barAlert = await screen.findByTestId("active-escrow-bar-error");
+    expect(barAlert).toBeVisible();
+    expect(barAlert).toHaveAttribute("role", "alert");
+    expect(barAlert).toHaveTextContent(ptTranslator("errors.duplicate_pubkey"));
+    expect(screen.getByTestId("active-escrow-bar")).toHaveAttribute("data-expanded", "true");
+    errBarRender.unmount();
   });
 });

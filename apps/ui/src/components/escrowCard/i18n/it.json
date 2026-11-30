@@ -48,7 +48,6 @@
     "switcherLabel": "{{current}}/{{total}}"
   },
   "card": {
-    "addressLabel": "Cassaforte Taproot 2-su-3",
     "bondPlus": "+ {{sats}} sats di cauzione",
     "collateral": "{{sats}} sats di prova",
     "confirmations": "{{current}}/{{min}} conf",
@@ -93,7 +92,6 @@
     "networkLabel": "Rete di test",
     "payoutHint": "Lascia vuoto per ricevere nel portafoglio Bitcoin connesso o su un indirizzo Taproot recuperabile.",
     "payoutLabel": "Indirizzo di incasso personalizzato (opzionale)",
-    "roleLabel": "Il mio ruolo",
     "submit": "Crea Contratto",
     "termsLabel": "Termini e consegne",
     "termsPlaceholder": "Descrivi cosa verrà consegnato e quando rilasciare i fondi..."
@@ -116,6 +114,24 @@
     "statementPlaceholder": "Dichiarazione facoltativa da sottoporre a SHA-256...",
     "verifiedMatch": "Corrispondenza SHA-256 verificata",
     "verifiedMismatch": "Impronta SHA-256 non corrispondente"
+  },
+  "errors": {
+    "address_in_use": "Questo indirizzo Taproot è già stato usato da un altro contratto escrow.",
+    "address_mismatch": "Verifica dell'indirizzo Taproot non riuscita. Non inviare fondi.",
+    "amount_out_of_range": "L'importo della garanzia è fuori dall'intervallo consentito.",
+    "duplicate_pubkey": "Hai già assunto un ruolo in questo contratto escrow.",
+    "dust_amount": "L'importo è inferiore alla soglia minima di 546 sat.",
+    "fee_above_cap": "La commissione di rete supera il limite massimo.",
+    "fee_below_relay_floor": "La commissione di rete è inferiore al minimo di inoltro.",
+    "invalid_address": "Inserisci un indirizzo Bitcoin Testnet o Signet valido.",
+    "invalid_psbt_or_tx": "Transazione Bitcoin o PSBT non valida.",
+    "invalid_signature": "Questo ruolo è assegnato a un altro partecipante.",
+    "invalid_terms_hash": "Inserisci termini validi o un hash SHA-256 di 64 caratteri.",
+    "invalid_timelock": "I blocchi di timelock CSV sono fuori intervallo.",
+    "invalid_transition": "Questa azione non è disponibile nello stato attuale del contratto.",
+    "mainnet_disabled": "Gli indirizzi Bitcoin Mainnet sono disabilitati (solo Testnet/Signet).",
+    "network_mismatch": "L'indirizzo di pagamento non corrisponde alla rete Testnet selezionata.",
+    "unknown_network": "Rete Bitcoin non supportata."
   },
   "fund": {
     "amountExact": "Deposito esatto: {{sats}} sats di prova",
@@ -151,6 +167,7 @@
     "arbitrator": "Arbitro",
     "bound": "Chiave collegata",
     "buyer": "Compratore",
+    "me": "Tu",
     "observer": "Osservatore",
     "open": "Posto libero",
     "seller": "Venditore",

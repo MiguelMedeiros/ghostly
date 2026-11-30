@@ -20,6 +20,7 @@ import {
   summaryToEscrowCard,
 } from "./escrowCard/activeBarModel";
 import {
+  localizeEscrowError,
   useEscrowCardI18n,
   type EscrowCardKey,
 } from "./escrowCard/i18n";
@@ -499,7 +500,7 @@ export function ActiveEscrowBar({ linkId, returnFocus }: ActiveEscrowBarProps) {
       });
       if (res.escrow) setView(res.escrow);
     } catch (err) {
-      setBarError(err instanceof Error ? err.message : String(err));
+      setBarError(localizeEscrowError(err, e));
       setExpanded(true);
     } finally {
       setJoiningRole(null);
@@ -885,7 +886,7 @@ export function ActiveEscrowBar({ linkId, returnFocus }: ActiveEscrowBarProps) {
         </div>
       </div>
 
-      {barError && !expanded && (
+      {barError && (
         <p
           role="alert"
           data-testid="active-escrow-bar-error"

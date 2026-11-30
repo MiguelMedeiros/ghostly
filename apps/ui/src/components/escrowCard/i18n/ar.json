@@ -48,7 +48,6 @@
     "switcherLabel": "{{current}}/{{total}}"
   },
   "card": {
-    "addressLabel": "خزنة Taproot من 2 من 3",
     "bondPlus": "+ {{sats}} ساتوشي ضمان إضافي",
     "collateral": "{{sats}} ساتوشي تجريبي",
     "confirmations": "{{current}}/{{min}} تأكيد",
@@ -93,7 +92,6 @@
     "networkLabel": "شبكة الاختبار",
     "payoutHint": "اتركه فارغا للاستلام مباشرة في محفظة البيتكوين المتصلة أو عنوان Taproot قابل للسحب.",
     "payoutLabel": "عنوان استلام مخصص (اختياري)",
-    "roleLabel": "دوري",
     "submit": "إنشاء العقد",
     "termsLabel": "الشروط والتسليمات",
     "termsPlaceholder": "اشرح ما سيتم تسليمه ومتى يتم تحرير الأموال..."
@@ -116,6 +114,24 @@
     "statementPlaceholder": "بيان اختياري لحساب بصمة SHA-256...",
     "verifiedMatch": "تم التحقق من تطابق SHA-256",
     "verifiedMismatch": "بصمة SHA-256 غير متطابقة"
+  },
+  "errors": {
+    "address_in_use": "تم استخدام عنوان Taproot هذا مسبقاً في عقد ضمان آخر.",
+    "address_mismatch": "فشل التحقق من عنوان Taproot. لا ترسل أي أموال.",
+    "amount_out_of_range": "مبلغ الضمان خارج النطاق المسموح به.",
+    "duplicate_pubkey": "لقد حجزت دوراً بالفعل في عقد الضمان هذا.",
+    "dust_amount": "المبلغ أقل من الحد الأدنى البالغ 546 ساتوشي.",
+    "fee_above_cap": "رسوم التعدين تتجاوز الحد الأقصى المسموح به.",
+    "fee_below_relay_floor": "رسوم التعدين أقل من الحد الأدنى للنقل.",
+    "invalid_address": "أدخل عنوان استلام صالحاً لشبكة Bitcoin Testnet أو Signet.",
+    "invalid_psbt_or_tx": "معاملة بيتكوين أو بيانات PSBT غير صالحة.",
+    "invalid_signature": "هذا الدور مخصص لمشارك آخر.",
+    "invalid_terms_hash": "أدخل شروط عقد صالحة أو تجزئة SHA-256 من 64 حرفاً.",
+    "invalid_timelock": "عدد كتل المهلة الزمنية CSV خارج النطاق.",
+    "invalid_transition": "هذا الإجراء غير متاح في الحالة الحالية للعقد.",
+    "mainnet_disabled": "عناوين شبكة Bitcoin الرئيسية معطلة (Testnet/Signet فقط).",
+    "network_mismatch": "عنوان الاستلام لا يطابق شبكة الاختبار المحددة.",
+    "unknown_network": "شبكة بيتكوين غير مدعومة."
   },
   "fund": {
     "amountExact": "الإيداع الدقيق: {{sats}} ساتوشي تجريبي",
@@ -151,6 +167,7 @@
     "arbitrator": "المحكم",
     "bound": "مفتاح مربوط",
     "buyer": "المشتري",
+    "me": "أنت",
     "observer": "مراقب",
     "open": "مقعد متاح",
     "seller": "البائع",

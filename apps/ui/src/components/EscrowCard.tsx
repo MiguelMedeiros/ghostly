@@ -35,6 +35,7 @@ import { externalLinkProps } from "../lib/externalLink";
 import { copyText } from "../lib/shareLink";
 import { Button, input as fieldInput } from "./wallet/ui";
 import {
+  localizeEscrowError,
   useEscrowCardI18n,
   type EscrowCardKey,
   type EscrowCardTranslate,
@@ -307,6 +308,8 @@ export function EscrowCard({
   const [confirmError, setConfirmError] = useState<string | null>(null);
 
   const [disputeModalOpen, setDisputeModalOpen] = useState(false);
+  const customPayoutInputId = useId();
+  const sweepAddressInputId = useId();
   const [disputeReason, setDisputeReason] = useState("");
   const [disputeStatement, setDisputeStatement] = useState("");
   const [manualFileId, setManualFileId] = useState("");
@@ -790,7 +793,7 @@ export function EscrowCard({
       }
       await refreshView();
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      setActionError(localizeEscrowError(err, e));
     } finally {
       setBusyAction(null);
     }
@@ -804,7 +807,7 @@ export function EscrowCard({
     if (trimmedPayout) {
       const payoutCheck = validateEscrowPayoutAddress(trimmedPayout, effectiveNetwork);
       if (!payoutCheck.ok) {
-        setJoinError(payoutCheck.reason);
+        setJoinError(localizeEscrowError(payoutCheck, e));
         setCustomPayoutOpen(true);
         return;
       }
@@ -822,7 +825,7 @@ export function EscrowCard({
       setJoinPayout("");
       await refreshView();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = localizeEscrowError(err, e);
       setJoinError(msg);
       setActionError(msg);
     } finally {
@@ -857,7 +860,7 @@ export function EscrowCard({
         await refreshView(true);
       }
     } catch (err) {
-      setFundError(err instanceof Error ? err.message : String(err));
+      setFundError(localizeEscrowError(err, e));
     } finally {
       setBusyAction(null);
     }
@@ -870,7 +873,7 @@ export function EscrowCard({
     if (trimmedDest) {
       const check = validateEscrowPayoutAddress(trimmedDest, effectiveNetwork);
       if (!check.ok) {
-        setSweepError(check.reason);
+        setSweepError(localizeEscrowError(check, e));
         return;
       }
     }
@@ -897,7 +900,7 @@ export function EscrowCard({
         await refreshView();
       }
     } catch (err) {
-      setSweepError(err instanceof Error ? err.message : String(err));
+      setSweepError(localizeEscrowError(err, e));
     } finally {
       setBusyAction(null);
     }
@@ -1347,6 +1350,12 @@ export function EscrowCard({
                 ? sellerBound
                 : arbitratorBound;
           const isMeRole = myRole === role;
+          const viewSlot = scopedView?.roleSlots?.[role];
+          const resolvedSlotLabel = !bound && (viewSlot?.open || cardSlot.label === "*" || cardSlot.label === "Open")
+            ? e("roles.open")
+            : viewSlot?.isMe || isMeRole
+              ? viewSlot?.label || (cardSlot.label && cardSlot.label !== "*" && cardSlot.label !== "Open" && cardSlot.label !== "Me" ? cardSlot.label : e("roles.me"))
+              : viewSlot?.label || (cardSlot.label && cardSlot.label !== "*" && cardSlot.label !== "Open" ? cardSlot.label : roleLabelFor(role));
 
           return (
             <div
@@ -1372,9 +1381,7 @@ export function EscrowCard({
                   {roleLabelFor(role)}:
                 </span>
                 <bdi className="min-w-0 truncate text-text-secondary">
-                  {bound && (cardSlot.label === "Open" || cardSlot.label === e("roles.open"))
-                    ? roleLabelFor(role)
-                    : cardSlot.label}
+                  {resolvedSlotLabel}
                 </bdi>
               </div>
               <span
@@ -1808,10 +1815,14 @@ export function EscrowCard({
               data-testid="escrow-custom-payout-box"
               className="mt-1.5 space-y-1 rounded-xl border border-border bg-surface-alt/60 p-2.5 text-xs"
             >
-              <label className="block text-[11px] font-medium text-text-secondary">
+              <label
+                htmlFor={customPayoutInputId}
+                className="block text-[11px] font-medium text-text-secondary"
+              >
                 {e("join.payoutLabel", { network: networkLabel })}
               </label>
               <input
+                id={customPayoutInputId}
                 type="text"
                 dir="ltr"
                 translate="no"
@@ -2388,10 +2399,14 @@ export function EscrowCard({
           )}
 
           <div className="mt-3 space-y-1">
-            <label className="block text-xs font-medium text-text-secondary">
+            <label
+              htmlFor={sweepAddressInputId}
+              className="block text-xs font-medium text-text-secondary"
+            >
               {e("sweep.addressLabel", { network: networkLabel })}
             </label>
             <input
+              id={sweepAddressInputId}
               type="text"
               dir="ltr"
               translate="no"

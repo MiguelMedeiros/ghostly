@@ -48,7 +48,6 @@
     "switcherLabel": "{{current}}/{{total}}"
   },
   "card": {
-    "addressLabel": "Bóveda Taproot 2-de-3",
     "bondPlus": "+ {{sats}} sats de fianza",
     "collateral": "{{sats}} sats de prueba",
     "confirmations": "{{current}}/{{min}} conf",
@@ -93,7 +92,6 @@
     "networkLabel": "Red de prueba",
     "payoutHint": "Déjelo vacío para recibir en su billetera Bitcoin conectada o dirección Taproot recuperable.",
     "payoutLabel": "Dirección de cobro personalizada (opcional)",
-    "roleLabel": "Mi rol",
     "submit": "Crear Contrato",
     "termsLabel": "Términos y entregables",
     "termsPlaceholder": "Describa qué se entregará y cuándo se liberan los fondos..."
@@ -116,6 +114,24 @@
     "statementPlaceholder": "Declaración opcional para calcular hash SHA-256...",
     "verifiedMatch": "Coincidencia SHA-256 verificada",
     "verifiedMismatch": "Discrepancia de resumen SHA-256"
+  },
+  "errors": {
+    "address_in_use": "Esta dirección Taproot ya fue usada por otro contrato de custodia.",
+    "address_mismatch": "Falló la verificación de la dirección Taproot. No envíes fondos.",
+    "amount_out_of_range": "El importe de garantía está fuera del rango permitido.",
+    "duplicate_pubkey": "Ya ocupaste un rol en este contrato de custodia.",
+    "dust_amount": "El importe está por debajo del mínimo de 546 sats.",
+    "fee_above_cap": "La comisión minera supera el límite máximo.",
+    "fee_below_relay_floor": "La comisión minera está por debajo del mínimo de retransmisión.",
+    "invalid_address": "Introduce una dirección Bitcoin Testnet o Signet válida.",
+    "invalid_psbt_or_tx": "Transacción Bitcoin o PSBT no válida.",
+    "invalid_signature": "Este rol está asignado a otro participante.",
+    "invalid_terms_hash": "Indica términos válidos o un hash SHA-256 de 64 caracteres.",
+    "invalid_timelock": "Los bloques de bloqueo CSV están fuera de rango.",
+    "invalid_transition": "Esta acción no está disponible en el estado actual del contrato.",
+    "mainnet_disabled": "Las direcciones Bitcoin Mainnet están deshabilitadas (solo Testnet/Signet).",
+    "network_mismatch": "La dirección de pago no coincide con la red Testnet seleccionada.",
+    "unknown_network": "Red Bitcoin no compatible."
   },
   "fund": {
     "amountExact": "Depósito exacto: {{sats}} sats de prueba",
@@ -151,6 +167,7 @@
     "arbitrator": "Árbitro",
     "bound": "Clave vinculada",
     "buyer": "Comprador",
+    "me": "Tú",
     "observer": "Observador",
     "open": "Rol abierto",
     "seller": "Vendedor",

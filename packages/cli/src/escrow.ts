@@ -136,8 +136,8 @@ export const ESCROW_METHODS: Record<string, Method> = {
     if (terms !== undefined) guardText(terms, force, "terms", "propose it");
 
     const roleRaw = str(params, "role");
-    if (roleRaw !== undefined && roleRaw !== "buyer" && roleRaw !== "seller") {
-      throw new CliError("refused", "escrow propose requires proposer role buyer or seller", {
+    if (roleRaw !== undefined && roleRaw !== "buyer") {
+      throw new CliError("refused", "escrow propose requires proposer role buyer (sellers advertise via escrow market post and join via escrow join)", {
         reason: "invalid_frame",
       });
     }
@@ -166,7 +166,6 @@ export const ESCROW_METHODS: Record<string, Method> = {
         termsHash: str(params, "termsHash"),
         termsFileId: str(params, "termsFileId"),
         role: roleRaw,
-        buyerPeer: str(params, "buyer"),
         sellerPeer: str(params, "seller"),
         arbitratorPeer: str(params, "arbitrator"),
         payoutAddress: str(params, "payoutAddress"),

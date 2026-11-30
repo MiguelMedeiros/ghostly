@@ -1,10 +1,19 @@
-import { checkStatusCard, parseEscrowFrame } from "@ghostly/core";
+import {
+  ESCROW_LIMITS,
+  checkStatusCard,
+  parseEscrowFrame,
+  statusCardText,
+  utf8Encode,
+  type StatusCard,
+} from "@ghostly/core";
 
 const ESCROW_ID_RE = /^esc_[a-z0-9]{8,48}$/;
 const ESCROW_ID_WORD_RE = /\besc_[a-z0-9]{8,48}\b/;
 const PLS_GENERATED_SUMMARY_RE = /^(?:🔒|🤝|✍️|🔑|📝|⛓️|✅|⚖️|⏱️|🚫|⚠️)\s/u;
 const PLS_CARD_HEADER_FIELD_RE = /^(?:state|role|address|funding|settlement|terms):/i;
 const URL_RE = /https?:\/\//i;
+const MAX_PROTOCOL_TEXT_BYTES = ESCROW_LIMITS.maxFrameBytes * 2;
+const MAX_OUTSIDE_LINE_CHARS = 240;
 
 interface ParsedEscrowFences {
   validEscrowFences: number;
@@ -119,26 +128,25 @@ function parsePlsEscrowFences(text: string, refNow: number): ParsedEscrowFences 
   return { validEscrowFences, escrowIds, firstOp, outsideLines };
 }
 
+export interface PlsEscrowCandidateMessage {
+  text: string;
+  timestamp?: number;
+  escrowProtocol?: boolean;
+  edit?: { seq?: number; history?: readonly unknown[] };
+  card?: { kind?: string; id?: string };
+  file?: unknown;
+  paymentId?: unknown;
+  event?: unknown;
+  systemEvent?: unknown;
+  callEvent?: unknown;
+}
+
 /**
- * Fast synchronous check identifying pure WISP 208 (`pls-escrow/1`) protocol transport messages.
- * When `ingestedEscrowIds` is supplied (timeline views in `Chat`, `GroupChat`, `MessageBubble`),
- * a row is hidden ONLY if every referenced escrow `id` is actually ingested in `state.escrows`
- * for that `linkId`, so rejected/unknown escrow frames remain visible as normal chat bubbles.
- * Never hides messages carrying files, payments, URLs, `@` mentions, or human prose.
+ * Structural envelope check for pure WISP 208 (`pls-escrow/1`) protocol messages.
+ * Rejects messages carrying files, payments, system/call events, URLs, `@` mentions,
+ * human prose, or edits of previously visible messages (`edit` on fence rows or non-empty `edit.history` on cards).
  */
-export function isHiddenPlsEscrowProtocolMessage(
-  message: {
-    text: string;
-    timestamp?: number;
-    card?: { kind?: string; id?: string };
-    file?: unknown;
-    paymentId?: unknown;
-    event?: unknown;
-    systemEvent?: unknown;
-    callEvent?: unknown;
-  },
-  ingestedEscrowIds?: ReadonlySet<string> | null,
-): boolean {
+export function isPurePlsEscrowEnvelope(message: PlsEscrowCandidateMessage): boolean {
   if (
     message.event ||
     message.systemEvent ||
@@ -148,15 +156,6 @@ export function isHiddenPlsEscrowProtocolMessage(
   ) {
     return false;
   }
-  if (message.card?.kind === "escrow") {
-    const cardId = message.card.id;
-    if (typeof cardId !== "string" || !ESCROW_ID_RE.test(cardId)) return false;
-    return ingestedEscrowIds ? ingestedEscrowIds.has(cardId) : true;
-  }
-  if (typeof message.text !== "string" || !message.text.includes("```pls-escrow")) {
-    return false;
-  }
-  if (message.text.length > 96_000) return false;
 
   const refNow = Math.max(
     Date.now(),
@@ -164,11 +163,28 @@ export function isHiddenPlsEscrowProtocolMessage(
       ? message.timestamp
       : 0,
   );
-  const parsed = parsePlsEscrowFences(message.text, refNow);
-  if (!parsed || parsed.validEscrowFences === 0 || parsed.escrowIds.length === 0) {
+
+  if (message.card?.kind === "escrow") {
+    if ((message.edit?.history?.length ?? 0) > 0) return false;
+    const cardId = message.card.id;
+    if (typeof cardId !== "string" || !ESCROW_ID_RE.test(cardId)) return false;
+    const rawText = typeof message.text === "string" ? message.text : "";
+    if (!rawText.trim()) return true;
+    if (rawText === `⚠️ Address verification failed: do not fund (${cardId})`) {
+      return true;
+    }
+    const checked = checkStatusCard(message.card, refNow);
+    return "card" in checked && rawText === statusCardText(checked.card as StatusCard);
+  }
+
+  if (message.edit !== undefined) return false;
+  if (typeof message.text !== "string" || !message.text.includes("```pls-escrow")) {
     return false;
   }
-  if (ingestedEscrowIds && !parsed.escrowIds.every((id) => ingestedEscrowIds.has(id))) {
+  if (utf8Encode(message.text).length > MAX_PROTOCOL_TEXT_BYTES) return false;
+
+  const parsed = parsePlsEscrowFences(message.text, refNow);
+  if (!parsed || parsed.validEscrowFences === 0 || parsed.escrowIds.length === 0) {
     return false;
   }
 
@@ -176,28 +192,58 @@ export function isHiddenPlsEscrowProtocolMessage(
   if (outsideLines.length === 0) return true;
 
   const head = outsideLines[0]!;
-  if (URL_RE.test(head) || head.includes("@")) return false;
+  if (head.length > MAX_OUTSIDE_LINE_CHARS || URL_RE.test(head) || head.includes("@")) {
+    return false;
+  }
 
   if (/^\[escrow\s+esc_[a-z0-9]{8,48}\]/i.test(head) && outsideLines.length <= 10) {
     return outsideLines
       .slice(1)
-      .every((l) => PLS_CARD_HEADER_FIELD_RE.test(l) && !URL_RE.test(l) && !l.includes("@"));
+      .every(
+        (l) =>
+          l.length <= MAX_OUTSIDE_LINE_CHARS &&
+          PLS_CARD_HEADER_FIELD_RE.test(l) &&
+          !URL_RE.test(l) &&
+          !l.includes("@"),
+      );
   }
 
-  if (outsideLines.length === 1 && head.length <= 240) {
+  if (outsideLines.length === 1) {
     return PLS_GENERATED_SUMMARY_RE.test(head) && ESCROW_ID_WORD_RE.test(head);
   }
 
   return false;
 }
 
-/** Localized 1-line summary for sidebar previews when the newest row is a pure WISP 208 protocol frame (never echoes untrusted text). */
+/**
+ * Shared predicate across timeline (`Chat`, `GroupChat`, `MessageBubble`), sidebar preview (`ChatRow`),
+ * audio chimes (`attention.ts`), and unread counters (`storage.ts`, `groups.ts`, `community.ts`, `db.ts`):
+ * returns `true` ONLY when `message` has pure WISP 208 envelope shape AND was emitted or accepted by `EscrowOps`
+ * (`message.escrowProtocol === true`, or an unedited `card.kind === "escrow"` row belonging to `ingestedEscrowIds`).
+ */
+export function isHiddenPlsEscrowProtocolMessage(
+  message: PlsEscrowCandidateMessage,
+  ingestedEscrowIds?: ReadonlySet<string> | null,
+): boolean {
+  if (!isPurePlsEscrowEnvelope(message)) return false;
+  if (message.escrowProtocol === true) return true;
+  if (message.escrowProtocol === false) return false;
+  if (message.card?.kind === "escrow" && typeof message.card.id === "string") {
+    return Boolean(ingestedEscrowIds?.has(message.card.id));
+  }
+  return false;
+}
+
+/** Localized 1-line summary for sidebar previews when the newest row is an accepted WISP 208 protocol message. */
 export function plsEscrowPreviewLine(
-  input: string | { text?: string | null },
+  input: string | (Omit<PlsEscrowCandidateMessage, "text"> & { text?: string | null }),
   localizedLabel = "🔒 Taproot Escrow",
+  ingestedEscrowIds?: ReadonlySet<string> | null,
 ): string | undefined {
-  const text = typeof input === "string" ? input : input.text;
-  if (typeof text !== "string" || !isHiddenPlsEscrowProtocolMessage({ text })) {
+  if (typeof input === "string" || typeof input.text !== "string") {
+    return undefined;
+  }
+  if (!isHiddenPlsEscrowProtocolMessage({ ...input, text: input.text }, ingestedEscrowIds)) {
     return undefined;
   }
   return localizedLabel;

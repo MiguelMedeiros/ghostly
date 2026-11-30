@@ -6,6 +6,7 @@
     "connectingCommunity": "Vous êtes dans le groupe. Les messages partent dès qu'un membre est joint.",
     "connectingMembers": "Vous êtes dans le groupe. Les messages partent dès qu'un membre est joint.",
     "editFailed": "Impossible de modifier le message",
+    "escrowNeedThree": "Le séquestre nécessite au moins 3 membres dans le groupe",
     "gone": "Ce groupe n'est plus sur cet appareil.",
     "invitation": "Invitation de {{contact}}",
     "invitationUnknown": "Invitation d'un contact",

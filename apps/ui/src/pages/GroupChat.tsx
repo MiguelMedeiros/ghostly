@@ -127,6 +127,7 @@ function toChatMessage(message: StoredMessage, names: RosterNames): ChatMessage 
     nick: message.sender === "peer" && message.member ? names.author(message.member) : undefined,
     ...(mentions.length ? { mentions } : {}), ...(message.replyTo && { replyTo: message.replyTo }), ...(message.reactions && { reactions: message.reactions }),
     ...(message.edit && { edit: message.edit }), ...(message.forwarded && { forwarded: message.forwarded }), ...(message.card && { card: message.card }),
+    ...(message.escrowProtocol !== undefined && { escrowProtocol: message.escrowProtocol }),
     // A file or voice message a member announced (WISP 503): its bubble, its bytes fetched from whoever holds them.
     ...(message.file && { file: message.file }) };
 }
@@ -1143,7 +1144,7 @@ export function GroupChat() {
         onSendFile={platform?.sendGroupFile ? sendFile : undefined}
         paymentsUnavailable={others.length === 0 ? t("group.chat.nobodyElse") : undefined}
         paymentComposer={close => <GroupPaymentComposer group={group} onClose={close} />}
-        escrow={group.canSend ? { onOpen: () => setShowCreateEscrowModal(true), unavailable: others.length === 0 ? t("group.chat.nobodyElse") : undefined } : undefined} />}
+        escrow={group.canSend ? { onOpen: () => setShowCreateEscrowModal(true), unavailable: others.length === 0 ? t("group.chat.nobodyElse") : others.length < 2 ? t("group.chat.escrowNeedThree") : undefined } : undefined} />}
       {/* Translate's question for a model that is not here yet. */}
       {translateQuestion}
 

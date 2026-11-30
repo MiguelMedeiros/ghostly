@@ -6,15 +6,6 @@ import { escrowCardTranslatorFor, type EscrowCardTranslate } from "./i18n";
 
 const defaultEscrowTranslate = escrowCardTranslatorFor("en");
 
-const ACTIVE_STATES: ReadonlySet<EscrowState> = new Set([
-  "proposed",
-  "joined",
-  "funded_mempool",
-  "funded_confirmed",
-  "settling",
-  "disputed",
-]);
-
 const FUNDED_AT_STAKE_STATES: ReadonlySet<EscrowState> = new Set([
   "disputed",
   "settling",
@@ -47,7 +38,6 @@ export function escrowPriorityTier(item: EscrowSummaryView): number {
 
 export interface FeaturedEscrowSelection {
   featured: EscrowSummaryView | undefined;
-  activeCount: number;
   selectable: EscrowSummaryView[];
   selectedIndex: number;
 }
@@ -65,7 +55,6 @@ export function pickFeaturedEscrow(
   if (!escrows || escrows.length === 0) {
     return {
       featured: undefined,
-      activeCount: 0,
       selectable: [],
       selectedIndex: 0,
     };
@@ -81,12 +70,10 @@ export function pickFeaturedEscrow(
   if (inScope.length === 0) {
     return {
       featured: undefined,
-      activeCount: 0,
       selectable: [],
       selectedIndex: 0,
     };
   }
-  const activeCount = inScope.filter((item) => ACTIVE_STATES.has(item.state)).length;
   const nonCancelled = inScope.filter((item) => item.state !== "cancelled");
   const selectable = nonCancelled.length > 0 ? nonCancelled : inScope;
 
@@ -95,7 +82,6 @@ export function pickFeaturedEscrow(
     if (idx >= 0) {
       return {
         featured: selectable[idx],
-        activeCount,
         selectable,
         selectedIndex: idx,
       };
@@ -103,7 +89,6 @@ export function pickFeaturedEscrow(
   }
   return {
     featured: selectable[0],
-    activeCount,
     selectable,
     selectedIndex: 0,
   };
@@ -131,11 +116,12 @@ export function summaryToEscrowCard(
 
   const slotLabel = (
     slot: NonNullable<EscrowSummaryView["roleSlots"]>[EscrowRole] | undefined,
-    fallbackKey: "roles.buyer" | "roles.open",
+    role: EscrowRole,
   ): string => {
-    if (!slot) return e(fallbackKey);
-    if (slot.open || slot.label === "Open") return e("roles.open");
-    return slot.label || e(fallbackKey);
+    if (!slot) return role === "buyer" ? e("roles.buyer") : e("roles.open");
+    if (slot.open) return e("roles.open");
+    if (slot.isMe) return slot.label || e("roles.me");
+    return slot.label || e(`roles.${role}`);
   };
 
   return {
@@ -151,15 +137,15 @@ export function summaryToEscrowCard(
     ...(safeAddress && { address: safeAddress }),
     roles: {
       buyer: {
-        label: slotLabel(summary.roleSlots?.buyer, "roles.buyer"),
+        label: slotLabel(summary.roleSlots?.buyer, "buyer"),
         signed: Boolean(summary.roleSlots?.buyer.signed),
       },
       seller: {
-        label: slotLabel(summary.roleSlots?.seller, "roles.open"),
+        label: slotLabel(summary.roleSlots?.seller, "seller"),
         signed: Boolean(summary.roleSlots?.seller.signed),
       },
       arbitrator: {
-        label: slotLabel(summary.roleSlots?.arbitrator, "roles.open"),
+        label: slotLabel(summary.roleSlots?.arbitrator, "arbitrator"),
         signed: Boolean(summary.roleSlots?.arbitrator.signed),
       },
     },

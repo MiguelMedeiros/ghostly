@@ -48,7 +48,6 @@
     "switcherLabel": "{{current}}/{{total}}"
   },
   "card": {
-    "addressLabel": "Cofre Taproot 2-de-3",
     "bondPlus": "+ {{sats}} sats de caução",
     "collateral": "{{sats}} sats de teste",
     "confirmations": "{{current}}/{{min}} conf",
@@ -93,7 +92,6 @@
     "networkLabel": "Rede de teste",
     "payoutHint": "Deixe em branco para receber direto na sua carteira Bitcoin conectada ou em endereço Taproot resgatável.",
     "payoutLabel": "Endereço de recebimento personalizado (opcional)",
-    "roleLabel": "Meu papel",
     "submit": "Criar Contrato",
     "termsLabel": "Termos e entregáveis",
     "termsPlaceholder": "Descreva o que será entregue e quando liberar os fundos..."
@@ -116,6 +114,24 @@
     "statementPlaceholder": "Declaração opcional para gerar hash SHA-256...",
     "verifiedMatch": "SHA-256 verificado com sucesso",
     "verifiedMismatch": "Divergência no resumo SHA-256"
+  },
+  "errors": {
+    "address_in_use": "Este endereço Taproot já foi utilizado por outro contrato escrow.",
+    "address_mismatch": "Falha na verificação do endereço Taproot. Não envie fundos.",
+    "amount_out_of_range": "O valor da garantia está fora do intervalo permitido.",
+    "duplicate_pubkey": "Você já assumiu um papel neste contrato escrow.",
+    "dust_amount": "O valor está abaixo do limite mínimo de 546 sats.",
+    "fee_above_cap": "A taxa de mineração excede o limite máximo.",
+    "fee_below_relay_floor": "A taxa de mineração está abaixo do mínimo de retransmissão.",
+    "invalid_address": "Informe um endereço de recebimento Bitcoin Testnet ou Signet válido.",
+    "invalid_psbt_or_tx": "Transação Bitcoin ou PSBT inválida.",
+    "invalid_signature": "Este papel está reservado para outro participante.",
+    "invalid_terms_hash": "Informe termos válidos ou um hash SHA-256 de 64 caracteres.",
+    "invalid_timelock": "Os blocos de timelock CSV estão fora do intervalo permitido.",
+    "invalid_transition": "Esta ação não está disponível no estado atual do contrato.",
+    "mainnet_disabled": "Endereços Bitcoin Mainnet estão desativados (apenas Testnet/Signet).",
+    "network_mismatch": "O endereço de recebimento não corresponde à rede Testnet selecionada.",
+    "unknown_network": "Rede Bitcoin não suportada."
   },
   "fund": {
     "amountExact": "Depósito exato: {{sats}} sats de teste",
@@ -151,6 +167,7 @@
     "arbitrator": "Árbitro",
     "bound": "Chave vinculada",
     "buyer": "Comprador",
+    "me": "Você",
     "observer": "Observador",
     "open": "Vaga aberta",
     "seller": "Vendedor",

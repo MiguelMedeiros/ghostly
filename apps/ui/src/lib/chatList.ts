@@ -2,7 +2,6 @@ import { formatVideoDuration, formatVoiceDuration } from "@ghostly/core";
 import { findMoney } from "./money";
 import { plainText } from "./parse";
 import { invoicePreview, moreMoneyPreview } from "./parse/money-preview";
-import { plsEscrowPreviewLine } from "./statusCards";
 import { englishT, type Translate } from "../locales/translate";
 import { formatAt } from "./time";
 import type { Language } from "./settings";
@@ -37,8 +36,6 @@ export function previewText(text: string, t: Translate = englishT): string {
 }
 
 function readPreview(text: string, t: Translate): string {
-  const escrowLine = plsEscrowPreviewLine(text, t("chat.preview.escrow"));
-  if (escrowLine) return escrowLine;
   const money = findMoney(text);
   if (!money) return plainText(text);
   if (money.type === "cashu") return t("chat.preview.ecash");

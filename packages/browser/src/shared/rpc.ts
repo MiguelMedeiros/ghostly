@@ -781,6 +781,7 @@ export interface RpcResponse {
   id: number;
   result?: unknown;
   error?: string;
+  code?: string;
 }
 
 /**

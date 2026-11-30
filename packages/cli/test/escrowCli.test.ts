@@ -89,7 +89,7 @@ describe("ghostly escrow CLI & structured listen --turns events", () => {
         );
         expect(mainnetErr.message).toMatch(/Mainnet escrow is disabled/i);
 
-        // 1b. Arbitrator-initiated `escrow propose --role arbitrator` is refused (`usage` exit 2), while `--role seller` succeeds!
+        // 1b. Non-buyer `escrow propose --role arbitrator` and `--role seller` are refused (`usage` exit 2) for v1.16.0 wire compatibility!
         const arbPropErr = error(
           await ghostly([
             "--home",
@@ -110,7 +110,7 @@ describe("ghostly escrow CLI & structured listen --turns events", () => {
         );
         expect(arbPropErr.code).toBe("usage");
 
-        const sellerProp = ok(
+        const sellerPropErr = error(
           await ghostly([
             "--home",
             dir,
@@ -125,8 +125,10 @@ describe("ghostly escrow CLI & structured listen --turns events", () => {
             "--terms",
             "Deliver signed release package",
           ]),
-        ) as { escrow: { id: string; myRole: string } };
-        expect(sellerProp.escrow.myRole).toBe("seller");
+          "usage",
+          2,
+        );
+        expect(sellerPropErr.code).toBe("usage");
 
         // 2. Propose with `--stdin` terms (safe against shell injection and leading dashes).
         const proposed = ok(

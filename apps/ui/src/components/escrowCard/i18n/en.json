@@ -48,7 +48,6 @@
     "switcherLabel": "{{current}}/{{total}}"
   },
   "card": {
-    "addressLabel": "2-of-3 Taproot Lockbox",
     "bondPlus": "+ {{sats}} sats bond",
     "collateral": "{{sats}} test sats",
     "confirmations": "{{current}}/{{min}} conf",
@@ -93,7 +92,6 @@
     "networkLabel": "Testnet chain",
     "payoutHint": "Leave blank to receive in your connected Bitcoin wallet or sweepable Taproot backup address.",
     "payoutLabel": "Custom payout address (optional)",
-    "roleLabel": "My role",
     "submit": "Create Contract",
     "termsLabel": "Terms and deliverables",
     "termsPlaceholder": "Describe what will be delivered and when funds release..."
@@ -116,6 +114,24 @@
     "statementPlaceholder": "Optional statement text to hash with SHA-256...",
     "verifiedMatch": "SHA-256 match verified",
     "verifiedMismatch": "SHA-256 digest mismatch"
+  },
+  "errors": {
+    "address_in_use": "This Taproot address was already used by another escrow contract.",
+    "address_mismatch": "Taproot address verification failed. Do not send funds.",
+    "amount_out_of_range": "Collateral amount is outside the allowed range.",
+    "duplicate_pubkey": "You already claimed a role in this escrow contract.",
+    "dust_amount": "Amount is below the 546-sat dust floor.",
+    "fee_above_cap": "Miner fee exceeds the maximum fee cap.",
+    "fee_below_relay_floor": "Miner fee is below the relay floor.",
+    "invalid_address": "Enter a valid Bitcoin Testnet or Signet payout address.",
+    "invalid_psbt_or_tx": "Invalid Bitcoin transaction or PSBT payload.",
+    "invalid_signature": "This role is pinned to another participant.",
+    "invalid_terms_hash": "Provide valid contract terms or a 64-character SHA-256 hash.",
+    "invalid_timelock": "CSV timelock blocks are out of range.",
+    "invalid_transition": "This action is not available in the current contract state.",
+    "mainnet_disabled": "Mainnet Bitcoin addresses are disabled (Testnet/Signet only).",
+    "network_mismatch": "Payout address does not match the selected Testnet chain.",
+    "unknown_network": "Unsupported Bitcoin network."
   },
   "fund": {
     "amountExact": "Exact deposit: {{sats}} test sats",
@@ -151,6 +167,7 @@
     "arbitrator": "Arbitrator",
     "bound": "Key bound",
     "buyer": "Buyer",
+    "me": "You",
     "observer": "Observer",
     "open": "Open slot",
     "seller": "Seller",

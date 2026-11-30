@@ -236,7 +236,7 @@ export const commands: Record<string, Command> = {
   "escrow propose": {
     method: "escrow.propose",
     args: ["chat", "amount"],
-    usage: "escrow propose <chat|group> <sats> --title <text> [--id <id>] [--network mutinynet|signet|testnet4|testnet|regtest] [--collateral-type taproot-v0|taproot-csv-v1] [--seller-bond <sats>] [--min-confirmations n] [--timelock-blocks n] [--deadline-at ms] [--terms <text>] [--terms-file <path>] [--terms-hash <hex>] [--terms-file-id <id>] [--stdin] [--role buyer|seller] [--buyer <peer>] [--seller <peer>] [--arbitrator <peer>] [--payout-address <addr>] [--allow-shared-address] [--esplora <url>] [--force]",
+    usage: "escrow propose <chat|group> <sats> --title <text> [--id <id>] [--network mutinynet|signet|testnet4|testnet|regtest] [--collateral-type taproot-v0|taproot-csv-v1] [--seller-bond <sats>] [--min-confirmations n] [--timelock-blocks n] [--deadline-at ms] [--terms <text>] [--terms-file <path>] [--terms-hash <hex>] [--terms-file-id <id>] [--stdin] [--role buyer] [--seller <peer>] [--arbitrator <peer>] [--payout-address <addr>] [--allow-shared-address] [--esplora <url>] [--force]",
     summary: "Propose a 3-party 2-of-3 Taproot script-path escrow as buyer (WISP 208, Testnet/Signet only) with a live status card",
     options: {
       title: { type: "string", description: "Contract title (1 to 140 characters)" },
@@ -252,8 +252,7 @@ export const commands: Record<string, Command> = {
       "terms-hash": { type: "string", description: "Precomputed 64-hex SHA-256 terms digest" },
       "terms-file-id": { type: "string", description: "Optional Ghostly file id carrying the full contract terms" },
       stdin: { type: "boolean", description: "Read plaintext contract terms from stdin" },
-      role: { type: "string", choices: ["buyer", "seller"], description: "Proposer role: buyer (default) or seller" },
-      buyer: { type: "string", description: "Pinned buyer Ghostly peer/member key when proposing as seller" },
+      role: { type: "string", choices: ["buyer"], description: "Proposer role: buyer (sellers post offers via escrow market post and join via escrow join)" },
       seller: { type: "string", description: "Pinned seller Ghostly peer/member key (or * in groups)" },
       arbitrator: { type: "string", description: "Pinned arbitrator Ghostly peer/member key (default *)" },
       "payout-address": { type: "string", description: "Testnet/Signet payout address for buyer" },
@@ -281,7 +280,6 @@ export const commands: Record<string, Command> = {
         termsFileId: nonEmptyFlag(options, "terms-file-id", "a file id"),
         stdin: options.stdin === true ? true : undefined,
         role: options.role,
-        buyer: nonEmptyFlag(options, "buyer", "a peer key"),
         seller: nonEmptyFlag(options, "seller", "a peer key"),
         arbitrator: nonEmptyFlag(options, "arbitrator", "a peer key"),
         payoutAddress: nonEmptyFlag(options, "payout-address", "a payout address"),

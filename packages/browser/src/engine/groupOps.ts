@@ -153,6 +153,7 @@ export class GroupOps {
     },
     edgeNick: linkId => this.node.links.get(linkId)?.presence.nick || undefined,
     storeMessage: (message, live, place) => this.node.storeNewMessage(message, live, place),
+    isEscrowProtocol: (linkId, id) => this.node.escrowOps.isAcceptedProtocolMessage(linkId, id),
     completeMessage: message => this.node.completeGroupMessage(message),
     // A row of its own, small: written with no disk sync of its own (the frame is a copy others hold too).
     forgetFrame: async (linkId, id) => { await this.node.storage.patchMessage(linkId, id, stored => stored.frame ? { frame: undefined } : null, true); },

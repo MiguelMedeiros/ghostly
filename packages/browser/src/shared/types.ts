@@ -1179,6 +1179,8 @@ export interface StoredMessage {
    * another row as history loads or rows go. Any other row in those words is an ordinary message.
    */
   joinLine?: true;
+  /** Set `true` when `EscrowOps` emitted or accepted this pure WISP 208 (`pls-escrow/1`) protocol message (`false` when rejected). */
+  escrowProtocol?: boolean;
 }
 
 /**

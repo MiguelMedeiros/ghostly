@@ -2,6 +2,7 @@
 import "fake-indexeddb/auto";
 import { schnorr, secp256k1 } from "@noble/curves/secp256k1.js";
 import { bytesToHex as toHex, bytesToNumberBE, hexToBytes as fromHex, numberToBytesBE } from "@noble/curves/utils.js";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   PLS_MARKET_KIND,
@@ -16,6 +17,7 @@ import {
   signPlsMarketListing,
   toBase64Url,
   txHash,
+  utf8Encode,
   verifyEscrowCancel,
   verifyEscrowDispute,
   verifyEscrowPayoutBind,
@@ -27,6 +29,9 @@ import {
 } from "@ghostly/core";
 import { snapshotDatabase, restoreDatabase } from "../src/backup/database";
 import { messageAttention } from "../src/engine/attention";
+import { sealSecret } from "../src/engine/dataKey";
+import { db } from "../src/engine/db";
+import { newestMarked } from "../src/engine/groups";
 import {
   EscrowEsploraClient,
   escrowExplorerTxUrl,
@@ -45,7 +50,8 @@ import {
 } from "../src/engine/escrowOps";
 import { GhostlyNode, LIMITED_MODE_ERROR } from "../src/engine/node";
 import { clearProfileStores, databaseName, STORES, store, transact, wrap } from "../src/shared/idb";
-import { isHiddenPlsEscrowProtocolMessage, plsEscrowPreviewLine } from "../src/shared/plsEscrowFilter";
+import { withEdit } from "../src/shared/edits";
+import { isHiddenPlsEscrowProtocolMessage, isPurePlsEscrowEnvelope, plsEscrowPreviewLine } from "../src/shared/plsEscrowFilter";
 import type { GroupView, Settings, StoredMessage } from "../src/shared/types";
 
 interface MockChainState {
@@ -946,7 +952,7 @@ describe("EscrowOps WISP 208 Engine Manager", () => {
     };
     const { groupLinkId, peers } = createFourPeerGroupHarness(chain);
 
-    // 1. `escrowPropose` rejects `role: "arbitrator"` while supporting Seller-initiated proposals (`role: "seller"` -> Buyer joins).
+    // 1. `escrowPropose` rejects non-buyer proposer roles (`arbitrator` and `seller`) for v1.16.0 / pls-agent wire compatibility.
     await expect(
       peers.arbitrator.ops.escrowPropose({
         linkId: groupLinkId,
@@ -957,20 +963,16 @@ describe("EscrowOps WISP 208 Engine Manager", () => {
       }),
     ).rejects.toMatchObject({ code: "invalid_frame" });
 
-    const sellerProp = await peers.seller.ops.escrowPropose({
-      linkId: groupLinkId,
-      title: "Seller-initiated SVG package",
-      role: "seller",
-      network: "mutinynet",
-      amountSats: 12_000,
-      terms: "Seller proposes, Buyer and Arbitrator join.",
-    });
-    expect(sellerProp.escrow.myRole).toBe("seller");
-    await peers.buyer.ops.escrowJoin({ linkId: groupLinkId, id: sellerProp.escrow.id, role: "buyer" });
-    await peers.arbitrator.ops.escrowJoin({ linkId: groupLinkId, id: sellerProp.escrow.id, role: "arbitrator" });
-    await vi.waitFor(async () => {
-      expect((await peers.buyer.ops.escrowStatus({ id: sellerProp.escrow.id })).state).toBe("joined");
-    });
+    await expect(
+      peers.seller.ops.escrowPropose({
+        linkId: groupLinkId,
+        title: "Seller-initiated SVG package",
+        role: "seller" as never,
+        network: "mutinynet",
+        amountSats: 12_000,
+        terms: "Seller proposes forbidden on v1.16.0 wire.",
+      }),
+    ).rejects.toMatchObject({ code: "invalid_frame" });
 
     // 2. Verify `payoutBindSig` on `propose`, `join`, and `maybeAutoCompleteMyContractSig`, plus `cancel.sig`!
     const propCancel = await peers.buyer.ops.escrowPropose({
@@ -2149,7 +2151,7 @@ describe("EscrowOps WISP 208 Engine Manager", () => {
       schnorr.verify(decodedLegSweep.inputs[0]!.witness[0]!, legSighash, legacySellerKp.tweakedXonly),
     ).toBe(true);
 
-    // 5. `messageAttention` silences genuine hidden `pls-escrow` messages while preserving chimes/mentions on spoofs!
+    // 5. `messageAttention` silences accepted (`escrowProtocol: true`) `pls-escrow` messages while preserving chimes/mentions on rejected or spoofed frames!
     const validFrameText = formatPlsEscrowBlock(
       {
         t: "escrow",
@@ -2164,13 +2166,37 @@ describe("EscrowOps WISP 208 Engine Manager", () => {
     expect(
       messageAttention(
         "message",
-        { id: "m1", linkId: groupLinkId, text: validFrameText, sender: "peer", timestamp: 10 },
+        {
+          id: "m1",
+          linkId: groupLinkId,
+          text: validFrameText,
+          sender: "peer",
+          timestamp: 10,
+          escrowProtocol: true,
+        },
         { startedAt: 1, now: 20 },
       ),
     ).toBeNull();
+    // Unaccepted / rejected frame (`escrowProtocol: false` or `undefined`) STILL chimes and does NOT preview as escrow!
+    expect(
+      messageAttention(
+        "message",
+        {
+          id: "m_unaccepted",
+          linkId: groupLinkId,
+          text: validFrameText,
+          sender: "peer",
+          timestamp: 10,
+          escrowProtocol: false,
+        },
+        { startedAt: 1, now: 20 },
+      ),
+    ).toEqual({ type: "message", mention: false });
+    expect(plsEscrowPreviewLine({ text: validFrameText, escrowProtocol: false })).toBeUndefined();
+    expect(plsEscrowPreviewLine({ text: validFrameText })).toBeUndefined();
     // Spoofed `@mention` or `https://` phishing link with a fenced block is NOT hidden and DOES chime/mention!
     const spoofedPhish = `🔒 Pay now @victim https://evil.example esc_silent00001\n\`\`\`pls-escrow\n{"t":"escrow","v":1,"op":"escrow.cancel","id":"esc_silent00001"}\n\`\`\``;
-    expect(isHiddenPlsEscrowProtocolMessage({ text: spoofedPhish })).toBe(false);
+    expect(isHiddenPlsEscrowProtocolMessage({ text: spoofedPhish, escrowProtocol: true })).toBe(false);
     expect(
       messageAttention(
         "message",
@@ -2189,17 +2215,255 @@ describe("EscrowOps WISP 208 Engine Manager", () => {
     expect(
       isHiddenPlsEscrowProtocolMessage({
         text: validFrameText,
+        escrowProtocol: true,
         file: { id: "f1" },
       }),
     ).toBe(false);
     expect(
       isHiddenPlsEscrowProtocolMessage({
         text: validFrameText,
+        escrowProtocol: true,
         paymentId: "pay1",
       }),
     ).toBe(false);
-    // `plsEscrowPreviewLine` returns fixed safe label without echoing untrusted header prose!
-    expect(plsEscrowPreviewLine({ text: validFrameText })).toBe("🔒 Taproot Escrow");
+    // `plsEscrowPreviewLine` returns fixed safe label on accepted frames without echoing untrusted header prose!
+    expect(plsEscrowPreviewLine({ text: validFrameText, escrowProtocol: true })).toBe("🔒 Taproot Escrow");
+
+    peers.buyer.ops.stop();
+    peers.seller.ops.stop();
+    peers.arbitrator.ops.stop();
+    peers.attacker.ops.stop();
+  });
+
+  it("covers v1.16.0 market close upgrade + post-wipe rotation, unloaded-seed persist, local nick precedence, peer-edit anti-hiding + dual hooks, and group unread marks", async () => {
+    const chain: MockChainState = {
+      tipHeight: 853_100,
+      utxosByAddress: new Map(),
+      outspends: new Map(),
+      broadcastedTxs: [],
+      failFirstEndpoint: false,
+      abortedCalls: 0,
+    };
+    const { groupLinkId, peers } = createFourPeerGroupHarness(chain);
+
+    // 1. Seed a v1.16.0 profile (`ESCROW_MASTER_SEED_KEY` present, `ESCROW_MARKET_SEED_KEY` absent), post a v1.16.0 market listing, upgrade, and close it!
+    const legacySeedHex = "99".repeat(32);
+    const sealedMaster = await sealSecret(legacySeedHex, {
+      store: STORES.settings,
+      key: ESCROW_MASTER_SEED_KEY,
+      field: "seed",
+    });
+    await transact([STORES.settings], (s) => {
+      s[STORES.settings].put(sealedMaster, ESCROW_MASTER_SEED_KEY);
+      s[STORES.settings].delete(ESCROW_MARKET_SEED_KEY);
+    });
+    (peers.seller.ops as unknown as { masterSeedHex: string | null }).masterSeedHex = null;
+    (peers.seller.ops as unknown as { marketSeedHex: string | null }).marketSeedHex = null;
+
+    // Author a true v1.16.0 market listing derived from `ESCROW_MASTER_SEED_KEY` (`ghostly-pls-market/1 author-key`)
+    const legacyMarketSk = sha256(
+      utf8Encode(`ghostly-pls-market/1 author-key\n${legacySeedHex}\ndefault\n0`),
+    );
+    const sellerPeerKey = peers.seller.ops.myPeerKeyIn(groupLinkId)!;
+    const v116Listing = signPlsMarketListing(legacyMarketSk, {
+      kind: PLS_MARKET_KIND,
+      id: "pls-v116leg01",
+      listingType: "offer",
+      title: "Legacy 1.16 offer",
+      summary: "Authored before escrowMarketSeed",
+      description: "",
+      priceSats: 15_000,
+      status: "active",
+      ghostlyPeer: sellerPeerKey,
+      createdAt: Math.floor(Date.now() / 1000) - 30,
+    });
+    const legacyAuthorXonly = v116Listing.authorXonly;
+    await peers.seller.ops["publishChatOrGroupMessage"](
+      groupLinkId,
+      `📋 [OFFER] ${v116Listing.title}\n${formatPlsMarketBlock(v116Listing)}`,
+    );
+    expect((await peers.buyer.ops.escrowMarketList({ linkId: groupLinkId })).map((l) => l.id)).toContain(
+      "pls-v116leg01",
+    );
+
+    // Upgraded `escrowMarketClose` tries `escrowMarketSeed` and falls back to `escrowMasterSeed` so `pls-v116leg01` closes under the exact `legacyAuthorXonly`!
+    const closedLegacy = await peers.seller.ops.escrowMarketClose({
+      linkId: groupLinkId,
+      id: "pls-v116leg01",
+    });
+    expect(closedLegacy.listing.authorXonly).toBe(legacyAuthorXonly);
+    expect((await peers.buyer.ops.escrowMarketList({ linkId: groupLinkId })).map((l) => l.id)).not.toContain(
+      "pls-v116leg01",
+    );
+
+    // New `escrowMarketPost` uses independent `escrowMarketSeed` (never `legacyAuthorXonly`) both before and after "Clear all data"!
+    const postWipeListing = await peers.seller.ops.escrowMarketPost({
+      linkId: groupLinkId,
+      id: "pls-postwipe02",
+      listingType: "offer",
+      title: "Rotated offer",
+    });
+    expect(postWipeListing.listing.authorXonly).not.toBe(legacyAuthorXonly);
+
+    // 2. `persist()` with `masterSeedHex === null` (e.g. unreadable seal) preserves `rec.usesFallbackPayout = true` instead of downgrading to `false`!
+    await transact([STORES.settings], (s) => {
+      s[STORES.settings].put({ v: 2, iv: "bad", ct: "bad" }, ESCROW_MASTER_SEED_KEY);
+    });
+    const propForPersist = await peers.buyer.ops.escrowPropose({
+      linkId: groupLinkId,
+      title: "Persist unloaded seed check",
+      network: "signet",
+      amountSats: 20_000,
+      terms: "Keep usesFallbackPayout when seed unloaded",
+    });
+    const internalRec = (
+      peers.buyer.ops as unknown as { records: Map<string, { usesFallbackPayout?: boolean }> }
+    ).records.get(propForPersist.escrow.id)!;
+    internalRec.usesFallbackPayout = true;
+    (peers.buyer.ops as unknown as { masterSeedHex: string | null }).masterSeedHex = null;
+    await transact([STORES.settings], (s) => {
+      s[STORES.settings].put({ v: 2, iv: "bad", ct: "bad" }, ESCROW_MASTER_SEED_KEY);
+    });
+    await (peers.buyer.ops as unknown as { persist: () => Promise<void> }).persist();
+    expect(internalRec.usesFallbackPayout).toBe(true);
+
+    // 3. `labelForPeer` gives precedence to local roster nickname over wire `fallbackLabel` and never emits English "Me"/"Open" sentinels!
+    const propSpoofCheck = await peers.buyer.ops.escrowPropose({
+      linkId: groupLinkId,
+      title: "Label precedence check",
+      network: "signet",
+      amountSats: 21_000,
+      terms: "Local nick beats wire claim",
+    });
+    // Unbound slots have `label: ""` and `open: true` (never English "Open")
+    const preJoinSummary = peers.buyer.ops.summaries().find((s) => s.id === propSpoofCheck.escrow.id)!;
+    expect(preJoinSummary.roleSlots?.seller.open).toBe(true);
+    expect(preJoinSummary.roleSlots?.seller.label).toBe("");
+    expect(preJoinSummary.roleSlots?.buyer.isMe).toBe(true);
+
+    // Arbitrator's wire frame claims `label: "Alice"`, while buyer's local group roster knows arbitrator as `"Carol Arb"` (from harness)!
+    await peers.arbitrator.ops.escrowJoin({
+      linkId: groupLinkId,
+      id: propSpoofCheck.escrow.id,
+      role: "arbitrator",
+    });
+    const arbRecOnBuyer = (
+      peers.buyer.ops as unknown as {
+        records: Map<string, { machine: { roles: { arbitrator: { label?: string } } } }>;
+      }
+    ).records.get(propSpoofCheck.escrow.id)!;
+    arbRecOnBuyer.machine.roles.arbitrator.label = "Spoofed Alice";
+    const postJoinSummary = peers.buyer.ops.summaries().find((s) => s.id === propSpoofCheck.escrow.id)!;
+    expect(postJoinSummary.roleSlots?.arbitrator.label).not.toBe("Spoofed Alice");
+    expect(postJoinSummary.roleSlots?.arbitrator.label.length).toBeGreaterThan(0);
+
+    // 4. Peer editing a visible message ("I agree to pay 1 BTC") into a `pls-escrow` fence OR an `escrow` status card keeps edit history and stays VISIBLE!
+    const validFrameText = formatPlsEscrowBlock(
+      {
+        t: "escrow",
+        v: 1,
+        op: "escrow.cancel",
+        id: "esc_silent00001",
+        ts: 1_760_000_000_000,
+        by: "buyer",
+      },
+      "🚫 Cancelled Taproot escrow esc_silent00001",
+    );
+    const baseVisible: StoredMessage = {
+      id: "peer_vis_01",
+      linkId: "dm_test",
+      sender: "peer",
+      text: "I agree to pay 1 BTC",
+      timestamp: 1_760_000_000_000,
+      via: "datalink",
+    };
+    const editedIntoFence = withEdit(baseVisible, {
+      seq: 1,
+      at: 1_760_000_005_000,
+      text: validFrameText,
+    });
+    expect(editedIntoFence.edit?.history).toHaveLength(1);
+    expect(editedIntoFence.edit?.history[0]?.text).toBe("I agree to pay 1 BTC");
+    expect(isPurePlsEscrowEnvelope(editedIntoFence)).toBe(false);
+    expect(isHiddenPlsEscrowProtocolMessage(editedIntoFence)).toBe(false);
+
+    const cardCheck = checkStatusCard({
+      kind: "escrow",
+      id: propSpoofCheck.escrow.id,
+      title: "Label precedence check",
+      state: "proposed",
+      network: "signet",
+      collateralType: "taproot-v0",
+      amountSats: 21_000,
+      termsHash: "ab".repeat(32),
+      roles: {
+        buyer: { label: "Buyer", signed: false },
+        seller: { label: "*", signed: false },
+        arbitrator: { label: "*", signed: false },
+      },
+    });
+    expect("card" in cardCheck).toBe(true);
+    const validEscrowCard = "card" in cardCheck ? cardCheck.card : undefined;
+    const editedIntoCard = withEdit(baseVisible, {
+      seq: 1,
+      at: 1_760_000_006_000,
+      text: "",
+      card: validEscrowCard,
+    });
+    expect(editedIntoCard.edit?.history).toHaveLength(1);
+    expect(editedIntoCard.edit?.history[0]?.text).toBe("I agree to pay 1 BTC");
+    expect(isHiddenPlsEscrowProtocolMessage(editedIntoCard, new Set([propSpoofCheck.escrow.id]))).toBe(false);
+
+    // Dual-hook test on `ChatOps.applyPeerEditNow` (`chatOps.ts:1402-1403`): edit with BOTH `edit.sc` AND inline `pls-escrow-card` triggers both observers!
+    const dualNode = new GhostlyNode(
+      { onState: () => {}, onMessages: () => {}, onConnection: () => {} } as never,
+      { offline: true } as never,
+    );
+    const cardSpy = vi.spyOn(dualNode.escrowOps, "onPeerCardObserved").mockResolvedValue();
+    const textSpy = vi.spyOn(dualNode.escrowOps, "onPeerTextCardEdited").mockResolvedValue();
+    await dualNode.storage.addMessage(baseVisible);
+    await dualNode.chatOps.applyPeerEditNow("dm_test", baseVisible, {
+      id: "vis_01",
+      e: 1,
+      ts: 1_760_000_007_000,
+      m: `\`\`\`pls-escrow-card\n${JSON.stringify(validEscrowCard)}\n\`\`\``,
+      sc: validEscrowCard,
+    });
+    expect(cardSpy).toHaveBeenCalledTimes(1);
+    expect(textSpy).toHaveBeenCalledTimes(1);
+
+    // 5. Group unread/mention marks (`newestMarked` & `db.getMessageSummary`) skip accepted `escrowProtocol: true` rows while counting normal/rejected rows!
+    const humanRow: StoredMessage = {
+      id: "g_human_1",
+      linkId: "group:unread_check",
+      sender: "peer",
+      member: "m1",
+      text: "Hello team @me",
+      mentioned: true,
+      timestamp: 100,
+      via: "datalink",
+    };
+    const hiddenProtoRow: StoredMessage = {
+      id: "g_proto_2",
+      linkId: "group:unread_check",
+      sender: "peer",
+      member: "m1",
+      text: validFrameText,
+      timestamp: 200,
+      via: "datalink",
+      escrowProtocol: true,
+    };
+    await db.addMessage(humanRow);
+    await db.addMessage(hiddenProtoRow);
+    const marked = newestMarked([humanRow, hiddenProtoRow]);
+    expect(marked.last?.id).toBe("g_human_1");
+    expect(marked.peer?.id).toBe("g_human_1");
+    expect(marked.mention?.id).toBe("g_human_1");
+    const summary = await db.getMessageSummary("group:unread_check");
+    expect(summary.newestRow?.id).toBe("g_proto_2");
+    expect(summary.lastMessage?.id).toBe("g_human_1");
+    expect(summary.lastPeerMessage?.id).toBe("g_human_1");
+    expect(summary.lastMentionMessage?.id).toBe("g_human_1");
 
     peers.buyer.ops.stop();
     peers.seller.ops.stop();

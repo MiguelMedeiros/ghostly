@@ -48,7 +48,6 @@
     "switcherLabel": "{{current}}/{{total}}"
   },
   "card": {
-    "addressLabel": "2-of-3 Taproot ロックボックス",
     "bondPlus": "+ {{sats}} sats 保証金",
     "collateral": "{{sats}} テストsats",
     "confirmations": "{{current}}/{{min}} 承認",
@@ -93,7 +92,6 @@
     "networkLabel": "テストネット",
     "payoutHint": "空欄のままにすると接続中のBitcoinウォレットまたは回収可能なTaprootアドレスで受け取ります。",
     "payoutLabel": "カスタム受取アドレス (任意)",
-    "roleLabel": "自分の役割",
     "submit": "契約を作成",
     "termsLabel": "契約条件と納品内容",
     "termsPlaceholder": "納品物と資金解放の条件を記入してください..."
@@ -116,6 +114,24 @@
     "statementPlaceholder": "SHA-256化する任意のテキスト...",
     "verifiedMatch": "SHA-256一致を確認しました",
     "verifiedMismatch": "SHA-256ダイジェストが一致しません"
+  },
+  "errors": {
+    "address_in_use": "この Taproot アドレスは別のエスクロー契約ですでに使用されています。",
+    "address_mismatch": "Taproot アドレスの検証に失敗しました。送金しないでください。",
+    "amount_out_of_range": "担保額が許可された範囲外です。",
+    "duplicate_pubkey": "このエスクロー契約ではすでに役割に参加しています。",
+    "dust_amount": "金額が 546 sat のダスト下限を下回っています。",
+    "fee_above_cap": "マイナー手数料が上限を超えています。",
+    "fee_below_relay_floor": "マイナー手数料がリレー下限を下回っています。",
+    "invalid_address": "有効な Bitcoin Testnet または Signet の受取アドレスを入力してください。",
+    "invalid_psbt_or_tx": "無効な Bitcoin トランザクションまたは PSBT です。",
+    "invalid_signature": "この役割は別の参加者に固定されています。",
+    "invalid_terms_hash": "有効な契約条件または 64 文字の SHA-256 ハッシュを指定してください。",
+    "invalid_timelock": "CSV タイムロックのブロック数が範囲外です。",
+    "invalid_transition": "現在の契約状態ではこの操作を実行できません。",
+    "mainnet_disabled": "Mainnet の Bitcoin アドレスは無効です（Testnet/Signet のみ）。",
+    "network_mismatch": "受取アドレスが選択した Testnet チェーンと一致しません。",
+    "unknown_network": "サポートされていない Bitcoin ネットワークです。"
   },
   "fund": {
     "amountExact": "正確な入金額: {{sats}} テストsats",
@@ -151,6 +167,7 @@
     "arbitrator": "仲裁人",
     "bound": "鍵登録済み",
     "buyer": "買い手",
+    "me": "あなた",
     "observer": "閲覧者",
     "open": "空き枠",
     "seller": "売り手",

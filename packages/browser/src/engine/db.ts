@@ -2,6 +2,7 @@ import { emptyIdentityLedger, emptyProofLedger, type IdentityLedger, type ProofL
 import { APP_STORAGE_CHAT_INDEX, CARD_INDEX, FILE_INDEX, FRAME_INDEX, GROUP_LIGHT_RANGE, GROUP_LIVE_RANGE, PAYMENT_INDEX, REPLY_INDEX, STORES, WIRE_INDEX, fileStore, groupLightKey, groupLiveKey, store, wrap, committed, openDb } from "../shared/idb";
 import { removeFileBytes } from "../shared/fileBytes";
 import { withoutFrame } from "../shared/messageChanges";
+import { isHiddenPlsEscrowProtocolMessage } from "../shared/plsEscrowFilter";
 import type { GroupLight, GroupLive, MessagePage, Settings, StoredGroup, StoredLink, StoredMessage, StoredService } from "../shared/types";
 import { openRow, openRows, RowSeals, sealRow } from "./sealedRows";
 import {
@@ -512,11 +513,11 @@ export const db: StoragePort = {
         if (scanned >= scanLimit) { truncated = true; resolve(); return; }
         scanned++;
         newestRow ??= row;
-        if (!row.event && !row.groupPay) {
+        if (!row.event && !row.groupPay && !isHiddenPlsEscrowProtocolMessage(row)) {
           lastMessage ??= row;
           if (row.sender !== "me") lastPeerMessage ??= row;
         }
-        if (needMention && row.mentioned && !row.mentionedByEdit) {
+        if (needMention && row.mentioned && !row.mentionedByEdit && !isHiddenPlsEscrowProtocolMessage(row)) {
           lastMentionMessage ??= row;
         }
         if (allFound()) { resolve(); return; }

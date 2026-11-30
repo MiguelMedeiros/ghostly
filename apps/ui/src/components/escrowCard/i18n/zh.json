@@ -48,7 +48,6 @@
     "switcherLabel": "{{current}}/{{total}}"
   },
   "card": {
-    "addressLabel": "2-of-3 Taproot 托管仓",
     "bondPlus": "+ {{sats}} 聪保证金",
     "collateral": "{{sats}} 测试聪",
     "confirmations": "{{current}}/{{min}} 确认",
@@ -93,7 +92,6 @@
     "networkLabel": "测试网络",
     "payoutHint": "留空则直接收款至已连接的比特币钱包或可提取的 Taproot 备份地址。",
     "payoutLabel": "自定义收款地址 (可选)",
-    "roleLabel": "我的角色",
     "submit": "创建合约",
     "termsLabel": "条款与交付内容",
     "termsPlaceholder": "描述交付物及释放资金的条件..."
@@ -116,6 +114,24 @@
     "statementPlaceholder": "可选声明文本，将计算 SHA-256...",
     "verifiedMatch": "SHA-256 校验一致",
     "verifiedMismatch": "SHA-256 摘要不匹配"
+  },
+  "errors": {
+    "address_in_use": "该 Taproot 地址已被另一个托管合约使用。",
+    "address_mismatch": "Taproot 地址验证失败，请勿发送资金。",
+    "amount_out_of_range": "抵押金额超出允许范围。",
+    "duplicate_pubkey": "您已在此托管合约中绑定了角色。",
+    "dust_amount": "金额低于 546 聪粉尘下限。",
+    "fee_above_cap": "矿工费超过最高上限。",
+    "fee_below_relay_floor": "矿工费低于最低转发要求。",
+    "invalid_address": "请输入有效的 Bitcoin Testnet 或 Signet 收款地址。",
+    "invalid_psbt_or_tx": "无效的比特币交易或 PSBT 数据。",
+    "invalid_signature": "该角色已绑定给其他参与者。",
+    "invalid_terms_hash": "请提供有效的合约条款或 64 位 SHA-256 哈希值。",
+    "invalid_timelock": "CSV 时间锁区块数超出范围。",
+    "invalid_transition": "当前合约状态下无法执行此操作。",
+    "mainnet_disabled": "已禁用比特币主网地址（仅支持 Testnet/Signet）。",
+    "network_mismatch": "收款地址与所选测试网链不匹配。",
+    "unknown_network": "不支持的比特币网络。"
   },
   "fund": {
     "amountExact": "准确注资额：{{sats}} 测试聪",
@@ -151,6 +167,7 @@
     "arbitrator": "仲裁员",
     "bound": "密钥已绑定",
     "buyer": "买方",
+    "me": "你",
     "observer": "观察者",
     "open": "空缺席位",
     "seller": "卖方",

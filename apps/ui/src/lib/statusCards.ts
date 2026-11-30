@@ -326,5 +326,6 @@ export function appCardLine(card: StatusCard | Pick<AppCard, "kind" | "ref" | "t
 
 export {
   isHiddenPlsEscrowProtocolMessage,
+  isPurePlsEscrowEnvelope,
   plsEscrowPreviewLine,
 } from "@ghostly/browser/shared/plsEscrowFilter";

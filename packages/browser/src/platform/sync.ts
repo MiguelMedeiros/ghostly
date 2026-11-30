@@ -148,6 +148,7 @@ export function toChatMessage(message: StoredMessage, peerPubKeyZ32: string, myP
     ...(message.forwarded && { forwarded: message.forwarded }),
     ...(message.unconfirmed && { unconfirmed: true as const }),
     ...(message.card && { card: message.card }),
+    ...(message.escrowProtocol !== undefined && { escrowProtocol: message.escrowProtocol }),
     meta: modern ? undefined : {
       dhtKey: peerPubKeyZ32,
       encryptedPayloadLength: 0,
@@ -323,6 +324,10 @@ function mirrorMessages(linkId: string, messages: StoredMessage[], changes?: Lis
       // A contact request's text, confirmed by its requester's app since (WISP 8xx § Accept).
       if (!!previous.unconfirmed !== !!message.unconfirmed) {
         if (message.unconfirmed) change().unconfirmed = true; else delete change().unconfirmed;
+      }
+      if (previous.escrowProtocol !== message.escrowProtocol) {
+        if (message.escrowProtocol !== undefined) change().escrowProtocol = message.escrowProtocol;
+        else delete change().escrowProtocol;
       }
       // Only a joined line has one; the others are not mapped again. A row of the contact's is that line only as the
       // engine says (`isJoinLine`): one mirrored as it from its words alone is their message again.

@@ -1,4 +1,5 @@
 import { MAX_NICK_LENGTH, sanitizeDisplayText, type LinkParams } from "@ghostly/core";
+import { isHiddenPlsEscrowProtocolMessage } from "@ghostly/browser/shared/plsEscrowFilter";
 import type { ChatMessage, ChatSession } from "./types";
 
 /**
@@ -1458,7 +1459,11 @@ export function flushEngineUnreadCounts(): void {
  */
 function countsAsUnread(message: ChatMessage): boolean {
   if (message.callEvent) return message.callEvent.type === "call_missed";
-  return message.sender !== "me" && message.systemEvent?.type !== "join";
+  return (
+    message.sender !== "me" &&
+    message.systemEvent?.type !== "join" &&
+    !isHiddenPlsEscrowProtocolMessage(message)
+  );
 }
 
 /** The most calls one line says it stands for: a stored count past it (a damaged or hand-edited copy) reads as this. */
