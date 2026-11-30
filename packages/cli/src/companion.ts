@@ -2364,8 +2364,10 @@ export class CompanionManager {
       const edits = typeof event.edits === "number" ? event.edits : 1;
       const text = typeof msg?.text === "string" ? msg.text : "";
       const prevEdits = typeof existing?.payload.edits === "number" ? existing.payload.edits : 0;
-      const mentioned = typeof msg?.mentioned === "boolean" ? msg.mentioned : undefined;
-      if (existing && existing.payload.text === text && edits <= prevEdits && existing.payload.mentioned === mentioned) return;
+      // The event's message is messageJson, which writes `mentioned` only when true: on an edit, no field is an edit
+      // that names me no more, and the item says so (as storedGroupPayload does), or the app keeps the "@".
+      const mentioned = msg?.mentioned === true;
+      if (existing && existing.payload.text === text && edits <= prevEdits && (existing.payload.mentioned === true) === mentioned) return;
       const from =
         msg?.from === "me" || msg?.from === "peer"
           ? msg.from
@@ -2391,7 +2393,7 @@ export class CompanionManager {
           timestamp: typeof msg?.timestamp === "number" ? Math.max(0, Math.floor(msg.timestamp)) : (typeof existing?.payload.timestamp === "number" ? existing.payload.timestamp : now),
           ...(member ? { member } : {}),
           ...(nick ? { nick } : {}),
-          ...(mentioned !== undefined ? { mentioned } : {}),
+          mentioned,
           ...(mentionedByEdit ? { mentionedByEdit: true } : {}),
         },
       });
