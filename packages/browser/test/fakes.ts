@@ -40,6 +40,11 @@ function objectStore(target: Map<string, Map<string, Row>>, name: string) {
     count: () => t.size,
     // A store with no key path (`settings`) is given the key, as IndexedDB's.
     put: (value: Row, key?: IDBValidKey) => void t.set(String(key ?? value[KEYS[name]]), structuredClone(value)),
+    add: (value: Row, key?: IDBValidKey) => {
+      const k = String(key ?? value[KEYS[name]]);
+      if (t.has(k)) throw new Error("ConstraintError");
+      t.set(k, structuredClone(value));
+    },
     delete: (key: string) => void t.delete(key),
   };
 }

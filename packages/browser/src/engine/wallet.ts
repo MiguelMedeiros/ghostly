@@ -379,7 +379,7 @@ const MINT_QUOTE_STATE = /\/v1\/mint\/quote\/bolt11\/[^/]+$/;
  * What `melt` and `settleMelt` ask under the mint's lock: where a Lightning payment's quote stands, and the keysets its
  * change may be on. Nothing is paid on a read: one cut short is asked again (`melt` before it pays, `pollMelts` after).
  */
-const MELT_QUOTE_STATE = /\/v1\/melt\/quote\/(bolt11|onchain)(\/[^/]+)?$/;
+const MELT_QUOTE_STATE = /\/v1\/melt\/quote\/(bolt11|onchain)\/[^/]+$/;
 const KEYSET_REQUESTS = /\/v1\/(keysets|keys(\/[^/]+)?)$/;
 
 /** How long a request to this path may last, its retries included; undefined: cashu-ts' defaults. */
@@ -2163,12 +2163,17 @@ export class CashuWallet {
     const inFlight = async () => {
       const melts = await this.readMelts();
       if (melts.some((m) => at.has(m.mint))) throw new Error("A Lightning payment from this wallet is still in flight: wait for it to settle, then remove the wallet.");
-      if (await this.onchain.hasActiveSwapsAtMints(mints)) throw new Error("An on-chain Bitcoin withdrawal from this wallet is still in flight: wait for it to settle, then remove the wallet.");
+      if (this.onchain.running && await this.onchain.hasActiveSwapsAtMints(mints)) {
+        throw new Error("An on-chain Bitcoin withdrawal from this wallet is still in flight: wait for it to settle, then remove the wallet.");
+      }
     };
     await inFlight();
     // A swap still written down may hold ecash of these mints. They are asked once more, and a swap they cannot
     // settle now is not cut off: the removal is refused until it is. One that holds nothing any more goes with the rest.
     await this.pollSwaps(mints).catch(() => {});
+    if (await this.onchain.hasActiveSwapsAtMints(mints)) {
+      await this.onchain.recoverPendingOnchainSwaps().catch(() => {});
+    }
     // Checked again and deleted under every one of these mints' locks: a payment or a send that was splitting its ecash
     // meanwhile (no payment written down yet) ends its turn first, and one that went on to the mint refuses the removal
     // instead of losing its reserved ecash.
@@ -2178,6 +2183,13 @@ export class CashuWallet {
       // One that may never settle (its mint is gone, or cannot say what it signed) goes only when the person, shown
       // what it is about, agreed to let it go.
       if (open.length > 0 && !acceptLoss) throw new Error("An exchange of ecash with this wallet's mint is not finished yet: wait for the mint to answer, or confirm that what it would bring is lost to remove the wallet.");
+      const hasOpenOnchain = await this.onchain.hasActiveSwapsAtMints(mints);
+      if (hasOpenOnchain && !acceptLoss) {
+        throw new Error("An on-chain Bitcoin withdrawal from this wallet is still in flight: wait for it to settle, or confirm that what it would bring is lost to remove the wallet.");
+      }
+      if (hasOpenOnchain && acceptLoss) {
+        await this.onchain.deleteSwapsAtMints(mints);
+      }
       const proofs = (await this.allProofs()).filter((p) => at.has(p.mint));
       const quotes = (await wrap<StoredQuote[]>((await store(STORES.quotes, "readonly")).getAll())).filter((q) => at.has(q.mint));
       const swaps = (await this.readSwaps()).filter((s) => at.has(s.mint));
@@ -2352,8 +2364,12 @@ export class CashuWallet {
         const { getEncodedToken } = await loadCashu();
         return outlayAt(wallet, proofs, neededSats, inOneFrame(getEncodedToken, mint));
       },
-      prepareAndPersistNut05Melt: ({ mint, parsedQuote, feeIndex, maxOutlaySats, buildSwap }) =>
+      prepareAndPersistNut05Melt: ({ mint, storageKey, parsedQuote, feeIndex, maxOutlaySats, buildSwap }) =>
         this.locked(mint, async () => {
+          const existing = await wrap<unknown>((await store(STORES.settings, "readonly")).get(storageKey));
+          if (existing !== undefined) {
+            throw new CashuOnchainSwapError("swap_failed", "An on-chain swap with this quote identifier is already stored");
+          }
           const wallet = await this.wallet(mint);
           const { Amount, OutputData, getEncodedToken } = await loadCashu();
           const needed = parsedQuote.amountSats + parsedQuote.feeReserveSats;
@@ -2372,14 +2388,7 @@ export class CashuWallet {
             );
           }
           const { inputs, keep, send, swap: splitSwap } = await this.split(mint, needed, proofs);
-          let preview: Awaited<ReturnType<Wallet["prepareMelt"]>>;
-          try {
-            preview = await wallet.prepareMelt(
-              "onchain",
-              { quote: parsedQuote.quote, amount: Amount.from(parsedQuote.amountSats) },
-              send,
-            );
-          } catch (error) {
+          const rollbackSplit = async () => {
             await this.sealedTransact(
               [STORES.proofs, STORES.swaps],
               { [STORES.proofs]: [...keep, ...send] },
@@ -2388,6 +2397,16 @@ export class CashuWallet {
                 if (splitSwap) stores[STORES.swaps].delete(splitSwap.id);
               },
             );
+          };
+          let preview: Awaited<ReturnType<Wallet["prepareMelt"]>>;
+          try {
+            preview = await wallet.prepareMelt(
+              "onchain",
+              { quote: parsedQuote.quote, amount: Amount.from(parsedQuote.amountSats) },
+              send,
+            );
+          } catch (error) {
+            await rollbackSplit();
             throw error;
           }
 
@@ -2412,37 +2431,41 @@ export class CashuWallet {
             keysetInputFeeSats,
           });
           if (!reqRes.ok) {
-            await this.sealedTransact(
-              [STORES.proofs, STORES.swaps],
-              { [STORES.proofs]: [...keep, ...send] },
-              (stores) => {
-                this.queueReplace(stores[STORES.proofs], mint, inputs, [...keep, ...send]);
-                if (splitSwap) stores[STORES.swaps].delete(splitSwap.id);
-              },
-            );
+            await rollbackSplit();
             throw new CashuOnchainSwapError(reqRes.code, reqRes.reason);
           }
 
           const outlaySats = total(inputs) - sats(keep);
           const serializedOutputs = preview.outputData.map((o) => OutputData.serialize(o as OutputData));
-          const built = await buildSwap({
-            outlaySats,
-            inputSumSats: sats(send),
-            keysetInputFeeSats,
-            secrets: send.map((p) => p.secret),
-            serializedOutputs,
-          });
+          let built: Awaited<ReturnType<typeof buildSwap>>;
+          try {
+            built = await buildSwap({
+              outlaySats,
+              inputSumSats: sats(send),
+              keysetInputFeeSats,
+              secrets: send.map((p) => p.secret),
+              serializedOutputs,
+            });
+          } catch (error) {
+            await rollbackSplit();
+            throw error;
+          }
 
-          await this.sealedTransact(
-            [STORES.proofs, STORES.swaps, STORES.settings],
-            { [STORES.proofs]: [...keep, ...send] },
-            (stores) => {
-              this.queueReplace(stores[STORES.proofs], mint, inputs, keep);
-              for (const p of send) stores[STORES.proofs].put(toStored(mint, p, true));
-              if (splitSwap) stores[STORES.swaps].delete(splitSwap.id);
-              stores[STORES.settings].put(built.swap, built.storageKey);
-            },
-          );
+          try {
+            await this.sealedTransact(
+              [STORES.proofs, STORES.swaps, STORES.settings],
+              { [STORES.proofs]: [...keep, ...send] },
+              (stores) => {
+                this.queueReplace(stores[STORES.proofs], mint, inputs, keep);
+                for (const p of send) stores[STORES.proofs].put(toStored(mint, p, true));
+                if (splitSwap) stores[STORES.swaps].delete(splitSwap.id);
+                stores[STORES.settings].add(built.swap, storageKey);
+              },
+            );
+          } catch (error) {
+            await rollbackSplit();
+            throw new CashuOnchainSwapError("swap_failed", "Failed to store new on-chain swap record", { cause: error });
+          }
           this.events.onChange();
           return { swap: built.swap, requestBody: reqRes.body };
         }),
@@ -2547,8 +2570,12 @@ export class CashuWallet {
           this.events.onChange();
           return failedSwap;
         }),
-      prepareAndPersistBoltzMelt: ({ mint, meltQuote, maxOutlaySats, note, buildSwap }) =>
+      prepareAndPersistBoltzMelt: ({ mint, storageKey, meltQuote, maxOutlaySats, note, buildSwap }) =>
         this.locked(mint, async () => {
+          const existing = await wrap<unknown>((await store(STORES.settings, "readonly")).get(storageKey));
+          if (existing !== undefined) {
+            throw new CashuOnchainSwapError("swap_failed", "An on-chain swap with this identifier is already stored");
+          }
           const wallet = await this.wallet(mint);
           const { OutputData, getEncodedToken } = await loadCashu();
           const inFlight = await this.readMelts();
@@ -2571,10 +2598,7 @@ export class CashuWallet {
             );
           }
           const { inputs, keep, send, swap: splitSwap } = await this.split(mint, needed, proofs);
-          let preview: MeltPreview<MeltQuoteBolt11Response>;
-          try {
-            preview = await wallet.prepareMelt("bolt11", meltQuote, send);
-          } catch (error) {
+          const rollbackSplit = async () => {
             await this.sealedTransact(
               [STORES.proofs, STORES.swaps],
               { [STORES.proofs]: [...keep, ...send] },
@@ -2583,12 +2607,24 @@ export class CashuWallet {
                 if (splitSwap) stores[STORES.swaps].delete(splitSwap.id);
               },
             );
+          };
+          let preview: MeltPreview<MeltQuoteBolt11Response>;
+          try {
+            preview = await wallet.prepareMelt("bolt11", meltQuote, send);
+          } catch (error) {
+            await rollbackSplit();
             throw error;
           }
 
           const outlaySats = total(inputs) - sats(keep);
           const secrets = send.map((p) => p.secret);
-          const built = await buildSwap({ outlaySats, secrets });
+          let built: Awaited<ReturnType<typeof buildSwap>>;
+          try {
+            built = await buildSwap({ outlaySats, secrets });
+          } catch (error) {
+            await rollbackSplit();
+            throw error;
+          }
           const melt: PendingMelt = {
             quote: meltQuote.quote,
             mint,
@@ -2601,17 +2637,22 @@ export class CashuWallet {
             onchainSwapId: built.swap.id,
             createdAt: this.stamp(),
           };
-          await this.sealedTransact(
-            [STORES.proofs, STORES.melts, STORES.swaps, STORES.settings],
-            { [STORES.proofs]: [...keep, ...send], [STORES.melts]: [melt] },
-            (stores) => {
-              this.queueReplace(stores[STORES.proofs], mint, inputs, keep);
-              for (const p of send) stores[STORES.proofs].put(toStored(mint, p, true));
-              stores[STORES.melts].put(melt);
-              if (splitSwap) stores[STORES.swaps].delete(splitSwap.id);
-              stores[STORES.settings].put(built.swap, built.storageKey);
-            },
-          );
+          try {
+            await this.sealedTransact(
+              [STORES.proofs, STORES.melts, STORES.swaps, STORES.settings],
+              { [STORES.proofs]: [...keep, ...send], [STORES.melts]: [melt] },
+              (stores) => {
+                this.queueReplace(stores[STORES.proofs], mint, inputs, keep);
+                for (const p of send) stores[STORES.proofs].put(toStored(mint, p, true));
+                stores[STORES.melts].put(melt);
+                if (splitSwap) stores[STORES.swaps].delete(splitSwap.id);
+                stores[STORES.settings].add(built.swap, storageKey);
+              },
+            );
+          } catch (error) {
+            await rollbackSplit();
+            throw new CashuOnchainSwapError("swap_failed", "Failed to store new on-chain swap record", { cause: error });
+          }
           this.events.onChange();
           return { swap: built.swap, preview };
         }),

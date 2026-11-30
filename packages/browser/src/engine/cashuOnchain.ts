@@ -164,6 +164,7 @@ type SwapSecretPayload = SealedBoltzSecrets | SealedNut05Secrets;
 
 export interface StoredOnchainSwap extends PendingOnchainSwapView {
   outlaySats: number;
+  boltzSwapId?: string;
   boltzUrl?: string;
   esploraUrls?: string[];
   invoice?: string;
@@ -174,6 +175,7 @@ export interface StoredOnchainSwap extends PendingOnchainSwapView {
   lockupAmountSats?: number;
   lockupScriptPubKeyHex?: string;
   claimTxHex?: string;
+  claimTxids?: string[];
   claimFeeSats?: number;
   claimFeeRateSatPerVb?: number;
   nut05FeeIndex?: number;
@@ -190,6 +192,7 @@ export interface CashuWalletOnchainHost {
   estimateOutlay(mint: string, wallet: Wallet, proofs: StoredProof[], neededSats: number): Promise<number | undefined>;
   prepareAndPersistNut05Melt(params: {
     mint: string;
+    storageKey: string;
     parsedQuote: ParsedCashuMeltQuoteOnchain;
     feeIndex: number;
     maxOutlaySats?: number;
@@ -223,6 +226,7 @@ export interface CashuWalletOnchainHost {
   }): Promise<StoredOnchainSwap | null>;
   prepareAndPersistBoltzMelt(params: {
     mint: string;
+    storageKey: string;
     meltQuote: MeltQuoteBolt11Response;
     maxOutlaySats?: number;
     note?: string;
@@ -588,6 +592,17 @@ export class CashuOnchainManager {
     return all.some((s) => wanted.has(s.mint) && !isTerminalOnchainSwapState(s.state));
   }
 
+  async deleteSwapsAtMints(mints: readonly string[]): Promise<void> {
+    const wanted = new Set(mints);
+    const all = await this.readAllStoredSwaps();
+    const targets = all.filter((s) => wanted.has(s.mint));
+    if (targets.length === 0) return;
+    const s = await store(STORES.settings, "readwrite");
+    for (const swap of targets) {
+      await committed(s.delete(swapStorageKey(swap.id)));
+    }
+  }
+
   private async readAllStoredSwaps(): Promise<StoredOnchainSwap[]> {
     const s = await store(STORES.settings, "readonly");
     const range = swapRange();
@@ -639,13 +654,15 @@ export class CashuOnchainManager {
   }> {
     const rawDest = params.destination?.trim();
     const useBdk = !rawDest || rawDest.toLowerCase() === "bdk";
-    const configuredCtx = this.options.configuredChainContext?.(params.network);
     let resolvedAddress: string;
     let destinationSource: CashuOnchainDestinationSource;
-    let hintedBitcoinNetwork: BitcoinNetwork | undefined = params.bitcoinNetwork ?? configuredCtx?.bitcoinNetwork;
-    let bdkEsploras: readonly string[] = configuredCtx?.esploraUrls ?? [];
+    let hintedBitcoinNetwork: BitcoinNetwork | undefined = params.bitcoinNetwork;
+    let bdkEsploras: readonly string[] = [];
 
     if (useBdk) {
+      const configuredCtx = this.options.configuredChainContext?.(params.network);
+      hintedBitcoinNetwork ??= configuredCtx?.bitcoinNetwork;
+      bdkEsploras = configuredCtx?.esploraUrls ?? [];
       if (!this.options.resolveBdkDestination) {
         throw new CashuOnchainSwapError(
           "no_bitcoin_wallet",
@@ -693,10 +710,23 @@ export class CashuOnchainManager {
     const rawBoltzUrl = params.boltzUrl ?? DEFAULT_BOLTZ_URLS[finalBitcoinNetwork];
     const boltzUrl = rawBoltzUrl !== undefined ? normalizeServiceUrl(rawBoltzUrl, "Boltz API URL", params.network) : undefined;
 
-    const candidateEsploras = params.esploraUrls?.length
-      ? [...params.esploraUrls]
-      : [...bdkEsploras, ...DEFAULT_ESPLORA_URLS[finalBitcoinNetwork]];
-    const esploraUrls = [...new Set(candidateEsploras.map((u) => normalizeServiceUrl(u, "Esplora URL", params.network)))];
+    let esploraUrls: string[];
+    if (params.esploraUrls?.length) {
+      esploraUrls = [...new Set(params.esploraUrls.map((u) => normalizeServiceUrl(u, "Esplora URL", params.network)))];
+    } else {
+      const safeBdkEsploras: string[] = [];
+      for (const candidate of bdkEsploras) {
+        try {
+          safeBdkEsploras.push(normalizeServiceUrl(candidate, "Esplora URL", params.network));
+        } catch {
+          // Drop local/non-public BDK server (e.g. local Umbrel HTTP) and fall back to public Esplora defaults.
+        }
+      }
+      const defaults = DEFAULT_ESPLORA_URLS[finalBitcoinNetwork].map((u) =>
+        normalizeServiceUrl(u, "Esplora URL", params.network),
+      );
+      esploraUrls = [...new Set([...safeBdkEsploras, ...defaults])];
+    }
 
     return {
       destination: validated.destination,
@@ -1217,7 +1247,11 @@ export class CashuOnchainManager {
   async withdrawCashuToOnchain(request: CashuOnchainWithdrawRequest): Promise<CashuOnchainSwapView> {
     const network: WalletNetwork = request.network ?? "testnet";
     // Hard Mainnet confirmation gate before contacting Boltz, Esplora, or any mint.
-    assertConfirmedReal(network, request.confirmedReal);
+    try {
+      assertConfirmedReal(network, request.confirmedReal);
+    } catch (error) {
+      throw new CashuOnchainSwapError("unconfirmed_real_money", cleanErrorMessage(error), { cause: error });
+    }
 
     if (!Number.isSafeInteger(request.amountSats) || request.amountSats <= 0) {
       throw new CashuOnchainSwapError("invalid_input", "amountSats must be a positive whole number of sats");
@@ -1380,8 +1414,10 @@ export class CashuOnchainManager {
       }));
 
     const swapId = `nut05-${parsedQuote.quote}`;
+    const storageKey = swapStorageKey(swapId);
     const prepared = await this.host.prepareAndPersistNut05Melt({
       mint: params.mint,
+      storageKey,
       parsedQuote,
       feeIndex,
       ...(params.amountMode === "send" ? { maxOutlaySats: params.amountSats } : {}),
@@ -1428,7 +1464,7 @@ export class CashuOnchainManager {
           createdAt: now,
           updatedAt: now,
         };
-        return { swap, storageKey: swapStorageKey(swapId) };
+        return { swap, storageKey };
       },
     });
 
@@ -1715,9 +1751,12 @@ export class CashuOnchainManager {
 
       // Durable write-ahead: seal preimage + claimSecretKey and commit PendingOnchainSwap + PendingMelt
       // BEFORE initiating completeMelt on the Cashu mint.
+      const swapId = `boltz-${verifiedSwap.id}`;
+      const storageKey = swapStorageKey(swapId);
       const claimSecretKeyHex = bytesToHex(secrets.claimSecretKey);
       const prepared = await this.host.prepareAndPersistBoltzMelt({
         mint: params.mint,
+        storageKey,
         meltQuote,
         ...(params.amountMode === "send" ? { maxOutlaySats: params.amountSats } : {}),
         note: params.note,
@@ -1733,10 +1772,11 @@ export class CashuOnchainManager {
             preimageHex: secrets.preimageHex,
             claimSecretKeyHex,
           };
-          const sealedSecrets = await sealSecret(JSON.stringify(secretPayload), secretPlace(verifiedSwap.id));
+          const sealedSecrets = await sealSecret(JSON.stringify(secretPayload), secretPlace(swapId));
           const now = Date.now();
           const swap: StoredOnchainSwap = {
-            id: verifiedSwap.id,
+            id: swapId,
+            boltzSwapId: verifiedSwap.id,
             route: "boltz_reverse_swap",
             state: "melting",
             network: params.network,
@@ -1765,7 +1805,7 @@ export class CashuOnchainManager {
             createdAt: now,
             updatedAt: now,
           };
-          return { swap, storageKey: swapStorageKey(verifiedSwap.id) };
+          return { swap, storageKey };
         },
       });
 
@@ -2035,11 +2075,12 @@ export class CashuOnchainManager {
     // 2. Query Boltz ONLY to learn candidate `txid` or terminal failure status; NEVER sign or reveal `preimage`
     // unless independent `esploraUrls` confirms `GET /tx/{txid}/hex` + `GET /tx/{txid}/outspend/{vout}` (`spent: false`).
     if (boltzUrl) {
+      const remoteSwapId = swap.boltzSwapId ?? swap.id.replace(/^boltz-/, "");
       const candidateTxids = new Set<string>();
       try {
         const txRes = await boundedFetch(
           this.fetcher,
-          `${boltzUrl}/v2/swap/reverse/${encodeURIComponent(swap.id)}/transaction`,
+          `${boltzUrl}/v2/swap/reverse/${encodeURIComponent(remoteSwapId)}/transaction`,
           {},
           this.httpTimeoutMs,
           signal,
@@ -2073,7 +2114,7 @@ export class CashuOnchainManager {
       try {
         const statusRes = await boundedFetch(
           this.fetcher,
-          `${boltzUrl}/v2/swap/${encodeURIComponent(swap.id)}`,
+          `${boltzUrl}/v2/swap/${encodeURIComponent(remoteSwapId)}`,
           {},
           this.httpTimeoutMs,
           signal,
@@ -2173,6 +2214,203 @@ export class CashuOnchainManager {
     return bumpedRate;
   }
 
+  /**
+   * Inspects `/tx/{lockupTxid}/outspend/{lockupVout}` on independent Esplora endpoints when the lockup output
+   * is no longer unspent, verifying the spending transaction's raw hex via `verifyBoltzReverseClaimTx` against
+   * `swap.destinationAddress` so our mined claim (`our_claim`) is always distinguished from Boltz's refund (`boltz_refund`).
+   */
+  private async inspectSpentLockupOnEsplora(
+    swap: StoredOnchainSwap,
+    verifiedTree: VerifiedBoltzReverseSwapTree,
+    esploraUrls: readonly string[],
+  ): Promise<
+    | {
+        kind: "our_claim";
+        txid: string;
+        txHex: string;
+        payoutSats: number;
+        feeSats: number;
+        confirmed: boolean;
+      }
+    | { kind: "boltz_refund"; txid: string }
+    | undefined
+  > {
+    if (!swap.lockupTxid || swap.lockupVout === undefined) return undefined;
+    const lockupTxid = swap.lockupTxid.trim().toLowerCase();
+    const lockupVout = swap.lockupVout;
+    const lockupAmountSats = swap.lockupAmountSats ?? swap.expectedOnchainAmountSats;
+
+    for (const esplora of esploraUrls) {
+      try {
+        const outspendRes = await boundedFetch(
+          this.fetcher,
+          `${esplora}/tx/${lockupTxid}/outspend/${lockupVout}`,
+          {},
+          this.httpTimeoutMs,
+        );
+        if (outspendRes.status !== 200) continue;
+        const outspend = parseJsonSafe(outspendRes.body, "Esplora /tx/outspend") as {
+          spent?: unknown;
+          txid?: unknown;
+          status?: { confirmed?: unknown };
+        };
+        if (outspend?.spent !== true || typeof outspend.txid !== "string" || !/^[0-9a-fA-F]{64}$/.test(outspend.txid)) {
+          continue;
+        }
+        const spendingTxid = outspend.txid.toLowerCase();
+        const hexRes = await boundedFetch(this.fetcher, `${esplora}/tx/${spendingTxid}/hex`, {}, this.httpTimeoutMs);
+        if (hexRes.status !== 200) continue;
+        const spendingHex = hexRes.body.trim().toLowerCase();
+
+        let confirmed = outspend.status?.confirmed === true;
+        if (!confirmed) {
+          const st = await this.checkEsploraTxStatus(spendingTxid, [esplora]);
+          confirmed = st.confirmed;
+        }
+
+        const verified = verifyBoltzReverseClaimTx({
+          txHex: spendingHex,
+          verifiedTree,
+          utxo: {
+            txid: lockupTxid,
+            vout: lockupVout,
+            amountSats: lockupAmountSats,
+            scriptPubKeyHex: verifiedTree.scriptPubKeyHex,
+          },
+          expectedDestinationAddress: swap.destinationAddress,
+        });
+        if (verified.ok && verified.txid === spendingTxid) {
+          return {
+            kind: "our_claim",
+            txid: verified.txid,
+            txHex: spendingHex,
+            payoutSats: verified.payoutSats,
+            feeSats: verified.feeSats,
+            confirmed,
+          };
+        }
+        if (confirmed && /^(?:[0-9a-f]{2})+$/.test(spendingHex) && spendingHex.length <= CASHU_ONCHAIN_LIMITS.maxPayloadChars) {
+          const decoded = decodeTx(hexToBytes(spendingHex));
+          const computedTxid = bytesToHex(txHash(decoded).slice().reverse());
+          const spendsLockup = decoded.inputs.some(
+            (inp) => bytesToHex(inp.txid.slice().reverse()) === lockupTxid && inp.vout === lockupVout && inp.sequence < 0xffffffff,
+          );
+          if (computedTxid === spendingTxid && spendsLockup && decoded.lockTime >= verifiedTree.timeoutBlockHeight) {
+            return { kind: "boltz_refund", txid: spendingTxid };
+          }
+        }
+      } catch {
+        // Try next Esplora.
+      }
+    }
+    return undefined;
+  }
+
+  private async resolveClaimPayoutOnEsplora(
+    swap: StoredOnchainSwap,
+    txid: string,
+    verifiedTree: VerifiedBoltzReverseSwapTree | undefined,
+    esploraUrls: readonly string[],
+  ): Promise<{ payoutSats: number; txHex?: string; feeSats?: number } | undefined> {
+    if (txid === swap.txid && swap.payoutSats !== undefined) {
+      return { payoutSats: swap.payoutSats, txHex: swap.claimTxHex, feeSats: swap.claimFeeSats };
+    }
+    if (!verifiedTree || !swap.lockupTxid || swap.lockupVout === undefined) {
+      return swap.payoutSats !== undefined ? { payoutSats: swap.payoutSats } : undefined;
+    }
+    const lockupAmountSats = swap.lockupAmountSats ?? swap.expectedOnchainAmountSats;
+    for (const esplora of esploraUrls) {
+      try {
+        const hexRes = await boundedFetch(this.fetcher, `${esplora}/tx/${txid}/hex`, {}, this.httpTimeoutMs);
+        if (hexRes.status !== 200) continue;
+        const rawHex = hexRes.body.trim().toLowerCase();
+        const verified = verifyBoltzReverseClaimTx({
+          txHex: rawHex,
+          verifiedTree,
+          utxo: {
+            txid: swap.lockupTxid,
+            vout: swap.lockupVout,
+            amountSats: lockupAmountSats,
+            scriptPubKeyHex: verifiedTree.scriptPubKeyHex,
+          },
+          expectedDestinationAddress: swap.destinationAddress,
+        });
+        if (verified.ok) {
+          return { payoutSats: verified.payoutSats, txHex: rawHex, feeSats: verified.feeSats };
+        }
+      } catch {
+        // Try next Esplora.
+      }
+    }
+    return swap.payoutSats !== undefined ? { payoutSats: swap.payoutSats } : undefined;
+  }
+
+  private async finalizeBoltzClaimState(params: {
+    swap: StoredOnchainSwap;
+    txid: string;
+    payoutSats: number;
+    confirmed: boolean;
+    claimTxHex?: string;
+    claimFeeSats?: number;
+    claimFeeRateSatPerVb?: number;
+    claimTxids?: string[];
+    actualCashuSpentSats?: number;
+  }): Promise<StoredOnchainSwap> {
+    const { swap } = params;
+    let actualSpent = params.actualCashuSpentSats ?? swap.cashuSettledSpentSats;
+    if (actualSpent === undefined) {
+      const reconciled = await this.host
+        .reconcileBoltzMelt({ mint: swap.mint, meltQuoteId: swap.meltQuoteId })
+        .catch(() => ({ outcome: "pending" as const, actualSpentSats: undefined }));
+      if (reconciled.actualSpentSats !== undefined) {
+        actualSpent = reconciled.actualSpentSats;
+      }
+    }
+    const nextState: CashuOnchainSwapState = params.confirmed ? "claimed" : "claim_pending";
+    const effectiveSpent = actualSpent ?? swap.outlaySats;
+    const totalFeeSats = Math.max(0, effectiveSpent - params.payoutSats);
+    const now = Date.now();
+    const mergedTxids = [
+      ...new Set([...(swap.claimTxids ?? []), ...(swap.txid ? [swap.txid] : []), ...(params.claimTxids ?? []), params.txid]),
+    ];
+    const nextRecord: StoredOnchainSwap = {
+      ...swap,
+      state: nextState,
+      txid: params.txid,
+      payoutSats: params.payoutSats,
+      ...(params.claimTxHex !== undefined ? { claimTxHex: params.claimTxHex } : {}),
+      ...(params.claimFeeSats !== undefined ? { claimFeeSats: params.claimFeeSats } : {}),
+      ...(params.claimFeeRateSatPerVb !== undefined ? { claimFeeRateSatPerVb: params.claimFeeRateSatPerVb } : {}),
+      claimTxids: mergedTxids,
+      totalCashuSats: effectiveSpent,
+      totalFeeSats,
+      ...(actualSpent !== undefined ? { cashuSettledSpentSats: actualSpent } : {}),
+      error: undefined,
+      updatedAt: now,
+      ...(nextState === "claimed" ? { settledAt: swap.settledAt ?? now } : {}),
+    };
+    const tx: WalletTx = {
+      id: `onchain-${swap.id}`,
+      timestamp: nextRecord.settledAt ?? swap.settledAt ?? swap.createdAt,
+      mint: swap.mint,
+      kind: "onchain-out",
+      amount: params.payoutSats,
+      fee: totalFeeSats,
+      quote: swap.meltQuoteId,
+      txid: params.txid,
+      ...(swap.note ? { note: swap.note } : {}),
+    };
+    const saved = await this.host.recordBoltzClaimed({
+      swap: nextRecord,
+      storageKey: swapStorageKey(swap.id),
+      tx,
+    });
+    if (saved.state !== "claimed") {
+      this.scheduleRecovery();
+    }
+    return saved;
+  }
+
   private async buildAndBroadcastBoltzClaim(params: {
     swap: StoredOnchainSwap;
     verifiedTree: VerifiedBoltzReverseSwapTree;
@@ -2188,6 +2426,9 @@ export class CashuOnchainManager {
     const preimageBytes = hexToBytes(params.preimageHex.toLowerCase());
     const claimSecretBytes = hexToBytes(params.claimSecretKeyHex.toLowerCase());
     const esploraUrls = swap.esploraUrls ?? DEFAULT_ESPLORA_URLS[swap.bitcoinNetwork];
+    const hadAcceptedClaimPending = swap.state === "claim_pending" && Boolean(swap.txid);
+    const hasExistingClaimForUtxo =
+      Boolean(swap.txid) && swap.lockupTxid === params.utxo.txid && swap.lockupVout === params.utxo.vout;
 
     try {
       let claimTxHex = params.forceFeeRateSatPerVb === undefined ? swap.claimTxHex : undefined;
@@ -2219,6 +2460,8 @@ export class CashuOnchainManager {
         claimTxid = undefined;
       }
 
+      let nextClaimTxids = [...new Set([...(swap.claimTxids ?? []), ...(swap.txid ? [swap.txid] : [])])];
+
       if (!claimTxHex || !claimTxid || payoutSats === undefined) {
         if (params.tipHeight !== undefined && params.tipHeight >= params.verifiedTree.timeoutBlockHeight) {
           throw new CashuOnchainSwapError(
@@ -2246,25 +2489,80 @@ export class CashuOnchainManager {
         claimTxid = built.claim.txid;
         payoutSats = built.claim.payoutSats;
         claimFeeSats = built.claim.feeSats;
+        nextClaimTxids = [...new Set([...nextClaimTxids, claimTxid])];
 
-        // Persist the signed claim tx BEFORE network broadcast so retries never sign a different txid unless bumping fee.
-        swap = await this.putStoredSwap({
-          ...swap,
-          state: "claiming",
-          lockupTxid: params.utxo.txid,
-          lockupVout: params.utxo.vout,
-          lockupAmountSats: params.utxo.amountSats,
-          claimTxHex,
-          txid: claimTxid,
-          payoutSats,
-          claimFeeSats,
-          claimFeeRateSatPerVb: targetFeeRateSatPerVb,
-          error: undefined,
-          updatedAt: Date.now(),
-        });
+        if (hadAcceptedClaimPending || hasExistingClaimForUtxo) {
+          // Never overwrite the already-signed `swap.txid` / `claim_pending` state BEFORE `tx2` is accepted:
+          // if `tx1` just confirmed in a block, `tx2` will be rejected (`missingorspent`) and `tx1` stays authoritative.
+          swap = await this.putStoredSwap({
+            ...swap,
+            claimTxids: nextClaimTxids,
+            updatedAt: Date.now(),
+          });
+        } else {
+          // First claim attempt: persist the signed claim tx BEFORE network broadcast so retries reuse the same txid.
+          swap = await this.putStoredSwap({
+            ...swap,
+            state: "claiming",
+            lockupTxid: params.utxo.txid,
+            lockupVout: params.utxo.vout,
+            lockupAmountSats: params.utxo.amountSats,
+            claimTxHex,
+            txid: claimTxid,
+            claimTxids: nextClaimTxids,
+            payoutSats,
+            claimFeeSats,
+            claimFeeRateSatPerVb: targetFeeRateSatPerVb,
+            error: undefined,
+            updatedAt: Date.now(),
+          });
+        }
+      } else {
+        nextClaimTxids = [...new Set([...nextClaimTxids, claimTxid])];
       }
 
-      await this.broadcastRawClaimTx(claimTxHex, claimTxid, swap.boltzUrl, esploraUrls);
+      try {
+        await this.broadcastRawClaimTx(claimTxHex, claimTxid, swap.boltzUrl, esploraUrls);
+      } catch (broadcastErr) {
+        // If an RBF replacement lost the race to an earlier claim tx (`tx1` just mined), check `swap.txid` + all `claimTxids`
+        // and `/tx/{lockup}/outspend/{vout}` immediately so we transition straight to `claimed` on `tx1`!
+        const orderedCandidates = [
+          ...new Set([...(swap.txid ? [swap.txid] : []), ...nextClaimTxids.slice().reverse()]),
+        ];
+        for (const candidateId of orderedCandidates) {
+          const st = await this.checkEsploraTxStatus(candidateId, esploraUrls);
+          if (st.seen && st.confirmed) {
+            const resolved = await this.resolveClaimPayoutOnEsplora(swap, candidateId, params.verifiedTree, esploraUrls);
+            if (resolved) {
+              return await this.finalizeBoltzClaimState({
+                swap,
+                txid: candidateId,
+                payoutSats: resolved.payoutSats,
+                confirmed: true,
+                claimTxHex: resolved.txHex,
+                claimFeeSats: resolved.feeSats,
+                claimTxids: nextClaimTxids,
+              });
+            }
+          }
+        }
+        const spent = await this.inspectSpentLockupOnEsplora(swap, params.verifiedTree, esploraUrls);
+        if (spent?.kind === "our_claim") {
+          return await this.finalizeBoltzClaimState({
+            swap,
+            txid: spent.txid,
+            payoutSats: spent.payoutSats,
+            confirmed: spent.confirmed,
+            claimTxHex: spent.txHex,
+            claimFeeSats: spent.feeSats,
+            claimTxids: nextClaimTxids,
+          });
+        }
+        if (hadAcceptedClaimPending) {
+          return swap;
+        }
+        throw broadcastErr;
+      }
 
       // Give the concurrent HODL melt a moment to settle now that Boltz has the preimage on-chain, or reconcile once.
       let actualCashuSpentSats = params.getMeltActualSpentSats?.() ?? swap.cashuSettledSpentSats;
@@ -2277,52 +2575,24 @@ export class CashuOnchainManager {
           actualCashuSpentSats = settledMelt.actualSpentSats;
         }
       }
-      if (actualCashuSpentSats === undefined) {
-        const reconciled = await this.host
-          .reconcileBoltzMelt({ mint: swap.mint, meltQuoteId: swap.meltQuoteId })
-          .catch(() => ({ outcome: "pending" as const, actualSpentSats: undefined }));
-        if (reconciled.actualSpentSats !== undefined) {
-          actualCashuSpentSats = reconciled.actualSpentSats;
-        }
-      }
 
       const txStatus = await this.checkEsploraTxStatus(claimTxid, esploraUrls);
-      const nextState: CashuOnchainSwapState = txStatus.confirmed ? "claimed" : "claim_pending";
-      const effectiveSpent = actualCashuSpentSats ?? swap.outlaySats;
-      const totalFeeSats = Math.max(0, effectiveSpent - payoutSats);
-      const now = Date.now();
-      const nextRecord: StoredOnchainSwap = {
-        ...swap,
-        state: nextState,
+      return await this.finalizeBoltzClaimState({
+        swap: {
+          ...swap,
+          lockupTxid: params.utxo.txid,
+          lockupVout: params.utxo.vout,
+          lockupAmountSats: params.utxo.amountSats,
+        },
         txid: claimTxid,
         payoutSats,
-        totalCashuSats: effectiveSpent,
-        totalFeeSats,
-        ...(actualCashuSpentSats !== undefined ? { cashuSettledSpentSats: actualCashuSpentSats } : {}),
-        error: undefined,
-        updatedAt: now,
-        ...(nextState === "claimed" ? { settledAt: swap.settledAt ?? now } : {}),
-      };
-      const tx: WalletTx = {
-        id: `onchain-${swap.id}`,
-        timestamp: swap.settledAt ?? swap.createdAt,
-        mint: swap.mint,
-        kind: "onchain-out",
-        amount: payoutSats,
-        fee: totalFeeSats,
-        quote: swap.meltQuoteId,
-        txid: claimTxid,
-        ...(swap.note ? { note: swap.note } : {}),
-      };
-      const saved = await this.host.recordBoltzClaimed({
-        swap: nextRecord,
-        storageKey: swapStorageKey(swap.id),
-        tx,
+        confirmed: txStatus.confirmed,
+        claimTxHex,
+        claimFeeSats,
+        claimFeeRateSatPerVb: targetFeeRateSatPerVb,
+        claimTxids: nextClaimTxids,
+        actualCashuSpentSats,
       });
-      if (saved.state !== "claimed") {
-        this.scheduleRecovery();
-      }
-      return saved;
     } finally {
       zeroizeSwapSecret(preimageBytes);
       zeroizeSwapSecret(claimSecretBytes);
@@ -2426,8 +2696,9 @@ export class CashuOnchainManager {
   /**
    * Crash & expiry recovery: runs automatically on wallet start and periodically while any non-terminal
    * `PendingOnchainSwap` exists in IndexedDB.
-   * - Polls `claim_pending` transactions until confirmed (`confirmed: true`), rebroadcasting on mempool eviction (`404`)
-   *   and RBF fee-bumping when `timeoutBlockHeight - currentTipHeight <= 18`.
+   * - Polls all candidate `claimTxids` until confirmed (`confirmed: true`), rebroadcasting on mempool eviction (`404`),
+   *   verifying spent lockup outputs via `/tx/{lockup}/outspend/{vout}` + `verifyBoltzReverseClaimTx`, and RBF fee-bumping
+   *   when `timeoutBlockHeight - currentTipHeight <= 18`.
    * - Rebuilds and broadcasts `buildBoltzReverseClaimTx` whenever an Esplora-verified unspent lockup UTXO is found
    *   at `lockupAddress` before `timeoutBlockHeight`.
    * - Reconciles expired/failed swaps with `CashuWallet` so `UNSPENT` Cashu proofs are automatically unreserved.
@@ -2543,50 +2814,43 @@ export class CashuOnchainManager {
           walletMode: swap.network,
         })
       : undefined;
+    const verifiedTree = verifiedTreeRes?.ok ? verifiedTreeRes.tree : undefined;
 
-    // 1. Check status of an already-signed claim transaction (`claiming` or `claim_pending`).
-    if (swap.claimTxHex && swap.txid && swap.payoutSats !== undefined) {
-      const txStatus = await this.checkEsploraTxStatus(swap.txid, esploraUrls);
-      if (txStatus.seen && txStatus.confirmed) {
-        const reconciled = await this.host
-          .reconcileBoltzMelt({ mint: swap.mint, meltQuoteId: swap.meltQuoteId })
-          .catch(() => ({ outcome: "pending" as const, actualSpentSats: undefined }));
-        const spent = reconciled.actualSpentSats ?? swap.cashuSettledSpentSats ?? swap.outlaySats;
-        const fee = Math.max(0, spent - swap.payoutSats);
-        const now = Date.now();
-        const claimedRecord: StoredOnchainSwap = {
-          ...swap,
-          state: "claimed",
-          totalCashuSats: spent,
-          totalFeeSats: fee,
-          ...(reconciled.actualSpentSats !== undefined ? { cashuSettledSpentSats: reconciled.actualSpentSats } : {}),
-          error: undefined,
-          updatedAt: now,
-          settledAt: swap.settledAt ?? now,
-        };
-        return this.host.recordBoltzClaimed({
-          swap: claimedRecord,
-          storageKey: swapStorageKey(swap.id),
-          tx: {
-            id: `onchain-${swap.id}`,
-            timestamp: claimedRecord.settledAt!,
-            mint: swap.mint,
-            kind: "onchain-out",
-            amount: swap.payoutSats,
-            fee,
-            quote: swap.meltQuoteId,
-            txid: swap.txid,
-            ...(swap.note ? { note: swap.note } : {}),
-          },
-        });
+    // 1. Check status across ALL signed candidate `claimTxids` (`claiming` or `claim_pending`), checking `swap.txid` first.
+    const candidateClaimTxids = [
+      ...new Set([...(swap.txid ? [swap.txid] : []), ...(swap.claimTxids ?? []).slice().reverse()]),
+    ];
+    if (candidateClaimTxids.length > 0) {
+      let seenUnconfirmedTxid: string | undefined;
+      for (const candidateId of candidateClaimTxids) {
+        const txStatus = await this.checkEsploraTxStatus(candidateId, esploraUrls);
+        if (txStatus.seen && txStatus.confirmed) {
+          const resolved = await this.resolveClaimPayoutOnEsplora(swap, candidateId, verifiedTree, esploraUrls);
+          if (resolved) {
+            return this.finalizeBoltzClaimState({
+              swap,
+              txid: candidateId,
+              payoutSats: resolved.payoutSats,
+              confirmed: true,
+              claimTxHex: resolved.txHex,
+              claimFeeSats: resolved.feeSats,
+              claimTxids: candidateClaimTxids,
+            });
+          }
+        }
+        if (txStatus.seen && !txStatus.confirmed && !seenUnconfirmedTxid) {
+          seenUnconfirmedTxid = candidateId;
+        }
       }
 
-      if (txStatus.seen && !txStatus.confirmed) {
+      if (seenUnconfirmedTxid) {
         // Unconfirmed in mempool: ensure state is `claim_pending` and fee-bump via RBF if approaching timeoutBlockHeight.
-        if (swap.state !== "claim_pending") {
+        if (swap.state !== "claim_pending" || swap.txid !== seenUnconfirmedTxid) {
           swap = await this.putStoredSwap({
             ...swap,
             state: "claim_pending",
+            txid: seenUnconfirmedTxid,
+            claimTxids: candidateClaimTxids,
             error: undefined,
             updatedAt: Date.now(),
           });
@@ -2594,7 +2858,7 @@ export class CashuOnchainManager {
         }
         const tipHeight = await this.fetchCurrentBlockHeight(esploraUrls);
         if (
-          verifiedTreeRes?.ok &&
+          verifiedTree &&
           tipHeight !== undefined &&
           swap.timeoutBlockHeight !== undefined &&
           tipHeight < swap.timeoutBlockHeight &&
@@ -2603,17 +2867,17 @@ export class CashuOnchainManager {
           swap.lockupVout !== undefined &&
           swap.lockupAmountSats !== undefined
         ) {
-          const secretPayload = (await this.openSwapSecrets(swap)) as SealedBoltzSecrets | undefined;
-          const bumpedRate = this.computeRbfBumpedFeeRate(swap, verifiedTreeRes.tree, swap.lockupAmountSats);
+          const secretPayload = (await this.openSwapSecrets(swap).catch(() => undefined)) as SealedBoltzSecrets | undefined;
+          const bumpedRate = this.computeRbfBumpedFeeRate(swap, verifiedTree, swap.lockupAmountSats);
           if (secretPayload?.kind === "boltz" && bumpedRate !== undefined) {
             return this.buildAndBroadcastBoltzClaim({
               swap,
-              verifiedTree: verifiedTreeRes.tree,
+              verifiedTree,
               utxo: {
                 txid: swap.lockupTxid,
                 vout: swap.lockupVout,
                 amountSats: swap.lockupAmountSats,
-                scriptPubKeyHex: verifiedTreeRes.tree.scriptPubKeyHex,
+                scriptPubKeyHex: verifiedTree.scriptPubKeyHex,
               },
               preimageHex: secretPayload.preimageHex,
               claimSecretKeyHex: secretPayload.claimSecretKeyHex,
@@ -2624,27 +2888,27 @@ export class CashuOnchainManager {
         }
         return swap;
       }
-      // `!txStatus.seen` (`404` on Esplora): either never broadcast (`claiming`) or evicted from mempool (`claim_pending`).
-      // Fall through below to re-inspect `/address/{lockupAddress}/utxo` (handling Boltz lockup RBF too) and rebroadcast!
+      // None of `candidateClaimTxids` returned `/tx/{id}/status` 200: either evicted from mempool (`404`) or
+      // replaced/spent on-chain -> fall through to inspect `/address/{lockupAddress}/utxo` and `/tx/{lockup}/outspend/{vout}`!
     }
 
-    if (!verifiedTreeRes?.ok || swap.timeoutBlockHeight === undefined) {
+    if (!verifiedTree || swap.timeoutBlockHeight === undefined) {
       return swap;
     }
 
-    const secretPayload = (await this.openSwapSecrets(swap)) as SealedBoltzSecrets | undefined;
-    const inspected = await this.inspectBoltzLockup(swap, verifiedTreeRes.tree);
+    const inspected = await this.inspectBoltzLockup(swap, verifiedTree);
 
-    if (inspected.utxo && secretPayload?.kind === "boltz") {
-      if (inspected.tipHeight === undefined || inspected.tipHeight < swap.timeoutBlockHeight) {
+    if (inspected.utxo) {
+      const secretPayload = (await this.openSwapSecrets(swap).catch(() => undefined)) as SealedBoltzSecrets | undefined;
+      if (secretPayload?.kind === "boltz" && (inspected.tipHeight === undefined || inspected.tipHeight < swap.timeoutBlockHeight)) {
         const urgentRbfRate =
           inspected.tipHeight !== undefined &&
           swap.timeoutBlockHeight - inspected.tipHeight <= URGENT_RBF_HEADROOM_BLOCKS
-            ? this.computeRbfBumpedFeeRate(swap, verifiedTreeRes.tree, inspected.utxo.amountSats)
+            ? this.computeRbfBumpedFeeRate(swap, verifiedTree, inspected.utxo.amountSats)
             : undefined;
         return this.buildAndBroadcastBoltzClaim({
           swap,
-          verifiedTree: verifiedTreeRes.tree,
+          verifiedTree,
           utxo: inspected.utxo,
           preimageHex: secretPayload.preimageHex,
           claimSecretKeyHex: secretPayload.claimSecretKeyHex,
@@ -2652,6 +2916,34 @@ export class CashuOnchainManager {
           ...(urgentRbfRate !== undefined ? { forceFeeRateSatPerVb: urgentRbfRate } : {}),
         });
       }
+    }
+
+    // Check `/tx/{lockupTxid}/outspend/{lockupVout}` via `verifyBoltzReverseClaimTx` so our mined claim is
+    // ALWAYS distinguished from Boltz's post-timeout refund even if an unseen/older claim tx spent the lockup output.
+    const spentLockup = await this.inspectSpentLockupOnEsplora(swap, verifiedTree, esploraUrls);
+    if (spentLockup?.kind === "our_claim") {
+      return this.finalizeBoltzClaimState({
+        swap,
+        txid: spentLockup.txid,
+        payoutSats: spentLockup.payoutSats,
+        confirmed: spentLockup.confirmed,
+        claimTxHex: spentLockup.txHex,
+        claimFeeSats: spentLockup.feeSats,
+      });
+    }
+    if (spentLockup?.kind === "boltz_refund") {
+      await this.host
+        .reconcileBoltzMelt({ mint: swap.mint, meltQuoteId: swap.meltQuoteId, forceAnswered: true })
+        .catch(() => {});
+      const refunded = await this.putStoredSwap({
+        ...swap,
+        state: "refunded",
+        error: `Boltz refunded lockup output on-chain (${spentLockup.txid})`,
+        updatedAt: Date.now(),
+        settledAt: Date.now(),
+      });
+      this.host.notifyChanged();
+      return refunded;
     }
 
     // Never mark a swap that already reached `claim_pending` / `claiming` as failed without timeout expiry.
