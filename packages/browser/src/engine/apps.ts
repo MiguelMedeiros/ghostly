@@ -286,6 +286,8 @@ export interface AppStoreSummary {
   fetchedAt?: number;
   apps: AppListing[];
   removed: AppRemoval[];
+  /** The versions its index revokes (absent: none): the Apps page leaves them out of its listing, as the website's store page does. */
+  revoked?: SignedAppRevocation[];
   equivocation?: { sequence: number; at: number };
   problem?: string;
   problemStatus?: number;
@@ -1728,6 +1730,7 @@ export class Apps {
       ...(s.fetchedAt !== undefined && { fetchedAt: s.fetchedAt }),
       apps: index?.apps ?? [],
       removed: index?.removed ?? [],
+      ...(index?.revoked.length && { revoked: index.revoked }),
       ...(s.equivocation && { equivocation: { sequence: s.equivocation.sequence, at: s.equivocation.at } }),
       ...(s.problem && { problem: s.problem }),
       ...(s.problemStatus !== undefined && { problemStatus: s.problemStatus }),
