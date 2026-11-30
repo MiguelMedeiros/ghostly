@@ -1,6 +1,7 @@
+import { ESCROW_STATES } from "@ghostly/core";
 import { CliError } from "../errors";
-import { type Command, force, here, sats } from "./shared";
-import type { OptionSpec } from "../args";
+import { type Command, force, here, inRange, sats, timeout } from "./shared";
+import type { OptionSpec, Parsed } from "../args";
 
 const chatOpt: OptionSpec = { type: "string", description: "Chat or group (id, prefix, name, or group:<id>)" };
 const esploraOpt: OptionSpec = { type: "string", description: "Custom Testnet/Signet Esplora base URL (https://..., or http://127.0.0.1 for regtest)" };
@@ -18,6 +19,19 @@ function nonEmptyFlag(options: Record<string, unknown>, flag: string, label: str
   if (v === "") throw new CliError("usage", `--${flag} needs ${label}`);
   return typeof v === "string" ? v : undefined;
 }
+
+/**
+ * The number flags in the API's own ranges, as usage errors that name the flag before the profile opens. Before, the
+ * API answered once it had opened, exit 1, in its parameter's words ("feeRate must be a number from 1 to
+ * 9007199254740991" for `--fee-rate 0.5`).
+ */
+const UP = Number.MAX_SAFE_INTEGER;
+const feeRate = (options: Parsed["options"]) => inRange(options, "fee-rate", "a fee rate in sat/vB", 1, UP);
+const maxFeePercent = (options: Parsed["options"]) => inRange(options, "max-fee-percent", "a percent", 0.1, 10);
+const satsFlag = (options: Parsed["options"], flag: string, min: number) => inRange(options, flag, "a whole number of sats", min, UP, true);
+const missingReason = (): never => {
+  throw new CliError("usage", "Missing --reason: ghostly escrow dispute <escrow> --reason <text> (or the reason on stdin with --stdin)");
+};
 
 /** WISP 208 2-of-3 Taproot escrow and signed pls-market/1 commands, in strict alphabetical order. */
 export const commands: Record<string, Command> = {
@@ -44,15 +58,15 @@ export const commands: Record<string, Command> = {
       output: options.output,
       restTo: nonEmptyFlag(options, "rest-to", "an address"),
       proposalId: nonEmptyFlag(options, "proposal-id", "a proposal id"),
-      feeRate: options["fee-rate"],
-      maxFeePercent: options["max-fee-percent"],
+      feeRate: feeRate(options),
+      maxFeePercent: maxFeePercent(options),
       esplora: nonEmptyFlag(options, "esplora", "an Esplora URL"),
       ownerChat: nonEmptyFlag(options, "owner-chat", "an owner chat"),
-      autoApproveSats: options["auto-approve-sats"],
+      autoApproveSats: satsFlag(options, "auto-approve-sats", 0),
       approvalId: nonEmptyFlag(options, "approval-id", "an approval id"),
       confirm: options.confirm === true,
       waitApproval: options["wait-approval"] === true,
-      timeout: options.timeout,
+      timeout: timeout(options),
     }),
   },
 
@@ -79,7 +93,7 @@ export const commands: Record<string, Command> = {
   "escrow dispute": {
     method: "escrow.dispute",
     args: ["escrow"],
-    usage: "escrow dispute <escrow> [--chat <chat|group>] [--reason <text>] [--stdin] [--evidence name:sha256:size]... [--split role:sats]... [--force]",
+    usage: "escrow dispute <escrow> (--reason <text> | --stdin) [--chat <chat|group>] [--evidence name:sha256:size]... [--split role:sats]... [--force]",
     summary: "Open a dispute on a funded Taproot escrow with reason and optional SHA-256 evidence descriptors",
     options: {
       chat: chatOpt,
@@ -89,10 +103,11 @@ export const commands: Record<string, Command> = {
       split: { type: "list", description: "Requested split as buyer:<sats> or seller:<sats>" },
       force,
     },
+    // A dispute needs its reason: without one the API answered "reason is required" (exit 1) after the profile opened.
     params: ({ options }, a) => ({
       escrow: a.escrow,
       chat: nonEmptyFlag(options, "chat", "a chat or group"),
-      reason: options.reason,
+      reason: options.stdin === true ? options.reason : nonEmptyFlag(options, "reason", "a reason") ?? missingReason(),
       stdin: options.stdin === true ? true : undefined,
       evidence: options.evidence,
       split: options.split,
@@ -118,18 +133,18 @@ export const commands: Record<string, Command> = {
     params: ({ options }, a) => ({
       escrow: a.escrow,
       chat: nonEmptyFlag(options, "chat", "a chat or group"),
-      amount: options.amount,
+      amount: satsFlag(options, "amount", 1),
       txHex: nonEmptyFlag(options, "tx-hex", "transaction hex"),
       stdin: options.stdin === true ? true : undefined,
-      feeRate: options["fee-rate"],
+      feeRate: feeRate(options),
       allowSharedAddress: options["allow-shared-address"] === true,
       esplora: nonEmptyFlag(options, "esplora", "an Esplora URL"),
       ownerChat: nonEmptyFlag(options, "owner-chat", "an owner chat"),
-      autoApproveSats: options["auto-approve-sats"],
+      autoApproveSats: satsFlag(options, "auto-approve-sats", 0),
       approvalId: nonEmptyFlag(options, "approval-id", "an approval id"),
       confirm: options.confirm === true,
       waitApproval: options["wait-approval"] === true,
-      timeout: options.timeout,
+      timeout: timeout(options),
     }),
   },
 
@@ -167,7 +182,8 @@ export const commands: Record<string, Command> = {
     summary: "List PLS Taproot escrows in a chat, group or across the profile, newest update first",
     options: {
       chat: chatOpt,
-      state: { type: "string", description: "Filter by lifecycle state (proposed, joined, funded_mempool, funded_confirmed, settling, disputed, settled, cancelled)" },
+      // A state no escrow has (`--state funded`) listed nothing, exit 0, as if there were no escrows.
+      state: { type: "string", choices: ESCROW_STATES, description: "Filter by lifecycle state (proposed, joined, funded_mempool, funded_confirmed, settling, disputed, settled, cancelled)" },
     },
     params: ({ options }) => ({
       chat: nonEmptyFlag(options, "chat", "a chat or group"),
@@ -227,7 +243,7 @@ export const commands: Record<string, Command> = {
         summary: options.summary,
         description: options.description,
         stdin: options.stdin === true ? true : undefined,
-        priceSats: options["price-sats"],
+        priceSats: satsFlag(options, "price-sats", 0),
         force: options.force === true,
       };
     },
@@ -270,10 +286,10 @@ export const commands: Record<string, Command> = {
         id: nonEmptyFlag(options, "id", "an escrow id"),
         network: nonEmptyFlag(options, "network", "a network"),
         collateralType: options["collateral-type"],
-        sellerBond: options["seller-bond"],
-        minConfirmations: options["min-confirmations"],
-        timelockBlocks: options["timelock-blocks"],
-        deadlineAt: options["deadline-at"],
+        sellerBond: satsFlag(options, "seller-bond", 0),
+        minConfirmations: inRange(options, "min-confirmations", "a whole number", 0, 144, true),
+        timelockBlocks: inRange(options, "timelock-blocks", "a number of blocks", 0, 65_535, true),
+        deadlineAt: inRange(options, "deadline-at", "a time in milliseconds", 0, UP, true),
         terms: options.terms,
         termsFile: here(options["terms-file"]),
         termsHash: nonEmptyFlag(options, "terms-hash", "a 64-hex SHA-256 digest"),
@@ -308,16 +324,16 @@ export const commands: Record<string, Command> = {
       escrow: a.escrow,
       chat: nonEmptyFlag(options, "chat", "a chat or group"),
       proposalId: nonEmptyFlag(options, "proposal-id", "a proposal id"),
-      feeRate: options["fee-rate"],
-      maxFeePercent: options["max-fee-percent"],
+      feeRate: feeRate(options),
+      maxFeePercent: maxFeePercent(options),
       csvRecovery: options["csv-recovery"] === true,
       esplora: nonEmptyFlag(options, "esplora", "an Esplora URL"),
       ownerChat: nonEmptyFlag(options, "owner-chat", "an owner chat"),
-      autoApproveSats: options["auto-approve-sats"],
+      autoApproveSats: satsFlag(options, "auto-approve-sats", 0),
       approvalId: nonEmptyFlag(options, "approval-id", "an approval id"),
       confirm: options.confirm === true,
       waitApproval: options["wait-approval"] === true,
-      timeout: options.timeout,
+      timeout: timeout(options),
     }),
   },
 
@@ -342,15 +358,15 @@ export const commands: Record<string, Command> = {
       proposalId: nonEmptyFlag(options, "proposal-id", "a proposal id"),
       deliveryDigest: nonEmptyFlag(options, "delivery-digest", "a 64-hex SHA-256 digest"),
       deliveryFileId: nonEmptyFlag(options, "delivery-file-id", "a file id"),
-      feeRate: options["fee-rate"],
-      maxFeePercent: options["max-fee-percent"],
+      feeRate: feeRate(options),
+      maxFeePercent: maxFeePercent(options),
       esplora: nonEmptyFlag(options, "esplora", "an Esplora URL"),
       ownerChat: nonEmptyFlag(options, "owner-chat", "an owner chat"),
-      autoApproveSats: options["auto-approve-sats"],
+      autoApproveSats: satsFlag(options, "auto-approve-sats", 0),
       approvalId: nonEmptyFlag(options, "approval-id", "an approval id"),
       confirm: options.confirm === true,
       waitApproval: options["wait-approval"] === true,
-      timeout: options.timeout,
+      timeout: timeout(options),
     }),
   },
 
@@ -388,15 +404,15 @@ export const commands: Record<string, Command> = {
       escrow: a.escrow,
       toAddress: a.toAddress,
       chat: nonEmptyFlag(options, "chat", "a chat or group"),
-      feeRate: options["fee-rate"],
-      maxFeePercent: options["max-fee-percent"],
+      feeRate: feeRate(options),
+      maxFeePercent: maxFeePercent(options),
       esplora: nonEmptyFlag(options, "esplora", "an Esplora URL"),
       ownerChat: nonEmptyFlag(options, "owner-chat", "an owner chat"),
-      autoApproveSats: options["auto-approve-sats"],
+      autoApproveSats: satsFlag(options, "auto-approve-sats", 0),
       approvalId: nonEmptyFlag(options, "approval-id", "an approval id"),
       confirm: options.confirm === true,
       waitApproval: options["wait-approval"] === true,
-      timeout: options.timeout,
+      timeout: timeout(options),
     }),
   },
 };

@@ -1,4 +1,4 @@
-import { type Command, net, card, memo, confirmReal, force, sats, pageLimit, pairs } from "./shared";
+import { type Command, net, card, memo, confirmReal, force, sats, inRange, pageLimit, pairs } from "./shared";
 import { ADDRESS_TYPES, CHAT_METHODS, PAY_METHODS, WALLET_TYPES } from "../words";
 import { CliError, shownValue } from "../errors";
 
@@ -122,7 +122,7 @@ export const commands: Record<string, Command> = {
       address: a.address,
       mint: options.mint,
       network: options.network,
-      feeRate: options["fee-rate"],
+      feeRate: inRange(options, "fee-rate", "a fee rate in sat/vB", 1, 5000),
       quoteOnly: options["quote-only"] === true,
       confirmReal: options["confirm-real"] === true || options.confirm === true,
     }),

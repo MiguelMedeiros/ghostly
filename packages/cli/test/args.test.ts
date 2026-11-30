@@ -550,6 +550,48 @@ describe("the argument parser", () => {
     expect(params("forward", ["g1", "m1", "m2", "--to", "bob"])).toMatchObject({ chat: "g1", messages: ["m1", "m2"], to: ["bob"] });
   });
 
+  it("says an escrow or on-chain withdrawal flag left out or out of range as a usage error that names the flag", () => {
+    const params = (name: string, argv: string[]) => {
+      const command = COMMANDS[name];
+      const parsed = parseArgs(argv, command.options ?? {}, idSlot(command), { command: name, number: numberSlot(command) });
+      return command.params!(parsed, positionals(command, parsed.positionals));
+    };
+    const usage = (name: string, argv: string[], message: string) => {
+      let error: unknown;
+      try { params(name, argv); } catch (caught) { error = caught; }
+      expect(error, `${name} ${argv.join(" ")}`).toBeInstanceOf(CliError);
+      expect((error as CliError).code, `${name} ${argv.join(" ")}`).toBe("usage");
+      expect((error as CliError).message, `${name} ${argv.join(" ")}`).toBe(message);
+    };
+    // Before, the API answered once the profile had opened, exit 1, in its parameter's words: "feeRate must be a number
+    // from 1 to 9007199254740991", "reason is required"; and `escrow list --state funded` listed nothing, exit 0.
+    for (const [name, argv] of [
+      ["escrow fund", ["e1"]], ["escrow release", ["e1"]], ["escrow refund", ["e1"]], ["escrow arbitrate", ["e1"]], ["escrow sweep", ["e1", "tb1qx"]],
+    ] as const) {
+      usage(name, [...argv, "--fee-rate", "0.5"], "--fee-rate takes a fee rate in sat/vB from 1 up, not 0.5");
+      usage(name, [...argv, "--auto-approve-sats", "-1"], "--auto-approve-sats takes a whole number of sats from 0 up, not -1");
+      usage(name, [...argv, "--timeout", "0"], "--timeout takes a number of seconds from 1 to 3600, not 0");
+      expect(params(name, [...argv, "--fee-rate", "2", "--auto-approve-sats", "0", "--timeout", "3600"])).toMatchObject({ feeRate: 2, autoApproveSats: 0, timeout: 3600 });
+      if (name !== "escrow fund") usage(name, [...argv, "--max-fee-percent", "20"], "--max-fee-percent takes a percent from 0.1 to 10, not 20");
+    }
+    usage("escrow fund", ["e1", "--amount", "0"], "--amount takes a whole number of sats from 1 up, not 0");
+    const propose = ["bob", "1000", "--title", "Logo"];
+    usage("escrow propose", [...propose, "--seller-bond", "1.5"], "--seller-bond takes a whole number of sats from 0 up, not 1.5");
+    usage("escrow propose", [...propose, "--min-confirmations", "145"], "--min-confirmations takes a whole number from 0 to 144, not 145");
+    usage("escrow propose", [...propose, "--timelock-blocks", "65536"], "--timelock-blocks takes a number of blocks from 0 to 65535, not 65536");
+    usage("escrow propose", [...propose, "--deadline-at", "-1"], "--deadline-at takes a time in milliseconds from 0 up, not -1");
+    usage("escrow market post", ["bob", "--type", "offer", "--title", "Logo", "--price-sats", "-5"], "--price-sats takes a whole number of sats from 0 up, not -5");
+    usage("escrow list", ["--state", "funded"], "--state takes proposed, joined, funded_mempool, funded_confirmed, settling, disputed, settled or cancelled, not \"funded\"");
+    expect(params("escrow list", ["--state", "funded_confirmed"])).toMatchObject({ state: "funded_confirmed" });
+    const noReason = "Missing --reason: ghostly escrow dispute <escrow> --reason <text> (or the reason on stdin with --stdin)";
+    usage("escrow dispute", ["e1"], noReason);
+    usage("escrow dispute", ["e1", "--reason", ""], "--reason needs a reason");
+    expect(params("escrow dispute", ["e1", "--stdin"])).toMatchObject({ reason: undefined, stdin: true });
+    expect(params("escrow dispute", ["e1", "--reason", "Late"])).toMatchObject({ reason: "Late" });
+    usage("wallet withdraw-onchain", ["1000", "--fee-rate", "0"], "--fee-rate takes a fee rate in sat/vB from 1 to 5000, not 0");
+    expect(params("wallet withdraw-onchain", ["1000", "--fee-rate", "12"])).toMatchObject({ feeRate: 12 });
+  });
+
   it("says a flag left out or out of range as a usage error that names the flag, not the API's parameter", () => {
     const params = (name: string, argv: string[]) => {
       const command = COMMANDS[name];

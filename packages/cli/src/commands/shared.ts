@@ -278,13 +278,14 @@ export const HOLD_MINUTES = 10_080, WAIT_SECONDS = 3600, LONG_WAIT_SECONDS = 86_
 /**
  * A number flag out of the range the API takes: a usage error (exit 2) that names the flag, before the profile opens.
  * Before, the API's own check answered once it had opened (a one-shot went online first), in its parameter's words
- * ("hold must be a number from 0 to 10080", exit 1). The API keeps its check for socket callers.
+ * ("hold must be a number from 0 to 10080", exit 1). The API keeps its check for socket callers. A `max` of
+ * `Number.MAX_SAFE_INTEGER` (the API's own "no limit") is said as "from <min> up".
  */
 export function inRange(options: Parsed["options"], flag: string, what: string, min: number, max: number, whole = false): number | undefined {
   const value = options[flag];
   if (value === undefined) return undefined;
   if (typeof value !== "number" || !(value >= min && value <= max) || (whole && !Number.isInteger(value)))
-    throw new CliError("usage", `--${flag} takes ${what} from ${min} to ${max}, not ${shownValue(value)}`);
+    throw new CliError("usage", `--${flag} takes ${what} from ${min} ${max >= Number.MAX_SAFE_INTEGER ? "up" : `to ${max}`}, not ${shownValue(value)}`);
   return value;
 }
 
