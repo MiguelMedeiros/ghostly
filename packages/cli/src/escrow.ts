@@ -445,6 +445,13 @@ export const ESCROW_METHODS: Record<string, Method> = {
     try {
       return await node(ctx).escrowMarketClose({ linkId, id });
     } catch (error) {
+      // The engine's `MarketListingNotFoundError` (by its name): no active listing of mine has that id there.
+      if (error instanceof Error && error.name === "MarketListingNotFoundError") {
+        throw new CliError(
+          "not_found",
+          `No active marketplace listing of yours with id ${shownValue(id)} in that chat or group (ghostly escrow market list)`,
+        );
+      }
       toEscrowCliError(error);
     }
   },
