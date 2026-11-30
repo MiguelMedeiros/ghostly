@@ -652,6 +652,29 @@ describe("HttpClient", () => {
     expect(await body).toBe("timeout");
   });
 
+  it("keeps an event stream open through a quiet spell while its reader waits, and times out one nobody reads", async () => {
+    vi.useFakeTimers();
+    const c = client();
+    const events = [["Content-Type", "text/event-stream; charset=utf-8"]] as [string, string][];
+    const pending = c.client.request("atlas", { method: "GET", path: "/events" });
+    c.client.handleResponse({ t: "res", id: 1, st: 200, h: events, b: true });
+    const iterator = (await pending).body[Symbol.asyncIterator]();
+    c.client.handleChunk({ kind: CHUNK_KIND.responseBody, id: 1, end: false, payload: utf8Encode("data: 1\n\n") });
+    expect(utf8Decode((await iterator.next()).value!)).toBe("data: 1\n\n");
+    const next = iterator.next();
+    await vi.advanceTimersByTimeAsync(LIMITS.bodyIdleTimeoutMs * 3);
+    c.client.handleChunk({ kind: CHUNK_KIND.responseBody, id: 1, end: false, payload: utf8Encode("data: 2\n\n") });
+    expect(utf8Decode((await next).value!)).toBe("data: 2\n\n");
+    expect(c.controls().filter((f) => f.t === "rst")).toEqual([]);
+
+    // Its reader gone, the stream is let go after a quiet spell like any other body.
+    const unread = c.client.request("atlas", { method: "GET", path: "/events" });
+    c.client.handleResponse({ t: "res", id: 2, st: 200, h: events, b: true });
+    await unread;
+    await vi.advanceTimersByTimeAsync(LIMITS.bodyIdleTimeoutMs);
+    expect(c.controls().at(-1)).toEqual({ t: "rst", id: 2, d: "q", e: "Response body timed out" });
+  });
+
   it("aborts on the caller's signal and tells the peer", async () => {
     const c = client();
     const controller = new AbortController();

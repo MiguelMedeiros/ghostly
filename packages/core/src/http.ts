@@ -757,6 +757,8 @@ interface ClientStream {
   queue: BodyQueue | null;
   received: number;
   maxBytes: number;
+  /** A `text/event-stream` answer: its server may be quiet for minutes between events. */
+  events?: boolean;
 }
 
 class BodyQueue implements AsyncIterable<Uint8Array> {
@@ -799,6 +801,11 @@ class BodyQueue implements AsyncIterable<Uint8Array> {
     this.error = error;
     this.fail(error);
     this.wake?.();
+  }
+
+  /** A reader is waiting for the next chunk. */
+  get awaited(): boolean {
+    return this.wake !== null;
   }
 
   async *[Symbol.asyncIterator](): AsyncIterator<Uint8Array> {
@@ -918,6 +925,7 @@ export class HttpClient {
 
     const queue = new BodyQueue(this.unread);
     stream.queue = queue;
+    stream.events = frame.h.some(([name, value]) => name.toLowerCase() === "content-type" && /^\s*text\/event-stream\b/i.test(value));
     if (frame.b) this.armIdleTimer(frame.id, stream);
     else this.finish(frame.id);
 
@@ -987,12 +995,16 @@ export class HttpClient {
     for (const wake of this.waiting.splice(0)) wake();
   }
 
+  /**
+   * A body quiet for `bodyIdleTimeoutMs` is let go, but an event stream stays open while its reader waits for the next
+   * event, as a browser keeps it: cut, its EventSource would reconnect every quiet spell and lose what came in between.
+   */
   private armIdleTimer(id: number, stream: ClientStream): void {
     clearTimeout(stream.idleTimer);
-    stream.idleTimer = setTimeout(
-      () => this.abort(id, new GhostlyHttpError("timeout", "Response body timed out")),
-      LIMITS.bodyIdleTimeoutMs,
-    );
+    stream.idleTimer = setTimeout(() => {
+      if (stream.events && stream.queue?.awaited) return this.armIdleTimer(id, stream);
+      this.abort(id, new GhostlyHttpError("timeout", "Response body timed out"));
+    }, LIMITS.bodyIdleTimeoutMs);
   }
 
   private finish(id: number): void {
