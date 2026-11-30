@@ -33,12 +33,27 @@ import {
   type WalletNetwork,
 } from "@ghostly/core";
 import type { MeltPreview, MeltQuoteBolt11Response, SerializedBlindedSignature, Wallet } from "@cashu/cashu-ts";
-import { STORES, committed, store, transact, wrap } from "../shared/idb";
+import { STORES, committed, store, wrap } from "../shared/idb";
 import { mintNetwork } from "../shared/mints";
 import { normalizeMintUrl } from "./wallet";
 import { assertConfirmedReal } from "./paymentAdapters/walletInstances";
 import { openSecret, sealSecret, type SealedSecret } from "./dataKey";
 import type { StoredProof, WalletTx } from "../shared/types";
+import {
+  CashuOnchainSwapError,
+  deleteOnchainSwapsAtMints,
+  hasActiveOnchainSwapsAtMints,
+  isTerminalOnchainSwapState,
+  listStoredOnchainSwaps,
+  readStoredOnchainSwaps,
+  swapStorageKey,
+  toSwapView,
+} from "./cashuOnchainRows";
+
+// Kept importable from here: the rows module holds them so a wallet reads its stored withdrawals without this engine.
+export { CashuOnchainSwapError, isTerminalOnchainSwapState, swapStorageKey };
+/** For the wallet's NUT-05 melt, built only once this engine is loaded (the codec is core's, which loads with it). */
+export { buildCashuMeltOnchainRequest };
 
 export type CashuOnchainRoute = "nut05_onchain" | "boltz_reverse_swap";
 
@@ -61,20 +76,6 @@ export type CashuOnchainErrorCode =
   | "insufficient_funds"
   | "network_unreachable"
   | "swap_failed";
-
-export class CashuOnchainSwapError extends Error {
-  readonly cause?: unknown;
-
-  constructor(
-    readonly code: CashuOnchainErrorCode,
-    message: string,
-    options?: { cause?: unknown },
-  ) {
-    super(message);
-    this.name = "CashuOnchainSwapError";
-    if (options?.cause !== undefined) this.cause = options.cause;
-  }
-}
 
 export interface CashuOnchainQuoteRequest {
   amountSats: number;
@@ -269,10 +270,6 @@ export interface CashuOnchainOptions {
   httpTimeoutMs?: number;
 }
 
-const SWAP_PREFIX = "cashuOnchainSwap-";
-export const swapStorageKey = (id: string): string => `${SWAP_PREFIX}${id}`;
-const swapRange = (): IDBKeyRange | undefined =>
-  typeof IDBKeyRange !== "undefined" ? IDBKeyRange.bound(SWAP_PREFIX, `${SWAP_PREFIX}\uffff`) : undefined;
 const secretPlace = (id: string) => ({ store: STORES.settings, key: swapStorageKey(id), field: "secrets" }) as const;
 
 const DEFAULT_POLL_INTERVAL_MS = 1_500;
@@ -298,11 +295,6 @@ const DEFAULT_ESPLORA_URLS: Record<BitcoinNetwork, readonly string[]> = {
 };
 
 const URGENT_RBF_HEADROOM_BLOCKS = 18;
-const TERMINAL_STATES: ReadonlySet<CashuOnchainSwapState> = new Set(["claimed", "refunded", "failed"]);
-
-export function isTerminalOnchainSwapState(state: CashuOnchainSwapState): boolean {
-  return TERMINAL_STATES.has(state);
-}
 
 function isLocalHostname(hostname: string): boolean {
   return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]" || hostname === "::1";
@@ -342,36 +334,6 @@ function normalizeServiceUrl(raw: string, label: string, walletMode: WalletNetwo
     );
   }
   return cleaned;
-}
-
-function toSwapView(swap: StoredOnchainSwap): PendingOnchainSwapView {
-  return {
-    id: swap.id,
-    route: swap.route,
-    state: swap.state,
-    network: swap.network,
-    bitcoinNetwork: swap.bitcoinNetwork,
-    mint: swap.mint,
-    destinationAddress: swap.destinationAddress,
-    destinationSource: swap.destinationSource,
-    invoiceAmountSats: swap.invoiceAmountSats,
-    expectedOnchainAmountSats: swap.expectedOnchainAmountSats,
-    ...(swap.payoutSats !== undefined ? { payoutSats: swap.payoutSats } : {}),
-    totalCashuSats: swap.totalCashuSats,
-    ...(swap.totalFeeSats !== undefined ? { totalFeeSats: swap.totalFeeSats } : {}),
-    feeRateSatPerVb: swap.feeRateSatPerVb,
-    meltQuoteId: swap.meltQuoteId,
-    ...(swap.lockupAddress !== undefined ? { lockupAddress: swap.lockupAddress } : {}),
-    ...(swap.timeoutBlockHeight !== undefined ? { timeoutBlockHeight: swap.timeoutBlockHeight } : {}),
-    ...(swap.lockupTxid !== undefined ? { lockupTxid: swap.lockupTxid } : {}),
-    ...(swap.lockupVout !== undefined ? { lockupVout: swap.lockupVout } : {}),
-    ...(swap.txid !== undefined ? { txid: swap.txid } : {}),
-    ...(swap.note !== undefined ? { note: swap.note } : {}),
-    ...(swap.error !== undefined ? { error: swap.error } : {}),
-    createdAt: swap.createdAt,
-    updatedAt: swap.updatedAt,
-    ...(swap.settledAt !== undefined ? { settledAt: swap.settledAt } : {}),
-  };
 }
 
 function cleanErrorMessage(error: unknown): string {
@@ -578,43 +540,19 @@ export class CashuOnchainManager {
     network?: WalletNetwork;
     includeTerminal?: boolean;
   }): Promise<PendingOnchainSwapView[]> {
-    const all = await this.readAllStoredSwaps();
-    const includeTerminal = params?.includeTerminal === true;
-    return all
-      .filter((s) => (!params?.network || s.network === params.network) && (includeTerminal || !isTerminalOnchainSwapState(s.state)))
-      .sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt)
-      .map(toSwapView);
+    return listStoredOnchainSwaps(params);
   }
 
   async hasActiveSwapsAtMints(mints: readonly string[]): Promise<boolean> {
-    const wanted = new Set(mints);
-    const all = await this.readAllStoredSwaps();
-    return all.some((s) => wanted.has(s.mint) && !isTerminalOnchainSwapState(s.state));
+    return hasActiveOnchainSwapsAtMints(mints);
   }
 
   async deleteSwapsAtMints(mints: readonly string[]): Promise<void> {
-    const wanted = new Set(mints);
-    const all = await this.readAllStoredSwaps();
-    const targets = all.filter((s) => wanted.has(s.mint));
-    if (targets.length === 0) return;
-    // One transaction for every row: `committed` waits for the transaction to end, so a delete after it would fail.
-    await transact([STORES.settings], (stores) => {
-      for (const swap of targets) stores[STORES.settings].delete(swapStorageKey(swap.id));
-    });
+    return deleteOnchainSwapsAtMints(mints);
   }
 
   private async readAllStoredSwaps(): Promise<StoredOnchainSwap[]> {
-    const s = await store(STORES.settings, "readonly");
-    const range = swapRange();
-    const rows = await wrap<unknown[]>(range ? s.getAll(range) : s.getAll());
-    return rows.filter(
-      (row): row is StoredOnchainSwap =>
-        !!row &&
-        typeof row === "object" &&
-        typeof (row as StoredOnchainSwap).id === "string" &&
-        ((row as StoredOnchainSwap).route === "nut05_onchain" || (row as StoredOnchainSwap).route === "boltz_reverse_swap") &&
-        typeof (row as StoredOnchainSwap).mint === "string",
-    );
+    return readStoredOnchainSwaps();
   }
 
   private async readStoredSwap(id: string): Promise<StoredOnchainSwap | undefined> {
