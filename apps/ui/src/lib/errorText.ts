@@ -328,7 +328,7 @@ const RULES: readonly Rule[] = [
   exact("That is not a valid mint URL", "errors.cashu.badMintUrl"),
   exact("Mints must use https", "errors.cashu.mintHttps"),
   exact("Enter an amount in sats", "errors.cashu.enterAmount"),
-  { match: /^Amounts above (?<max>[\d.,\s\u00a0\u202f]+) sats are not supported$/, key: "errors.cashu.amountTooHigh" },
+  { match: /^Amounts above (?<max>[\d.,\s\u00a0\u202f]+) sats are not supported$/, key: "errors.cashu.amountTooHigh", params: ({ max }, t) => ({ max: sats(max, t) }) },
   { match: new RegExp(`^Could not reach ${HOST}\\. Check the address: it should be a Cashu mint\\.$`), key: "errors.cashu.unreachable", next: "errors.cashu.unreachableNext" },
   { match: new RegExp(`^${HOST} has not paid its test coins yet: they show up here once it does$`), key: "errors.cashu.testCoinsPending", next: "errors.cashu.testCoinsPendingNext" },
   { match: new RegExp(`^Ecash from ${HOST} is not accepted$`), key: "errors.cashu.mintNotAccepted" },
