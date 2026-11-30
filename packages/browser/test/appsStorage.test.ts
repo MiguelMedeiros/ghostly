@@ -113,6 +113,23 @@ describe("storage", () => {
     expect(total).toBeLessThanOrEqual(APP_STORAGE_LIMITS.scopeBytes);
   });
 
+  it("a read sees the writes of its scope asked before it, though not awaited: the broker forwards an app's calls in order", async () => {
+    const { store, app } = await installed();
+    const { ref } = app;
+    await store.storageSet({ ref, scope: "chat-1", key: "k", value: 1 });
+    const set = store.storageSet({ ref, scope: "chat-1", key: "k", value: 2 });
+    const got = store.storageGet({ ref, scope: "chat-1", key: "k" });
+    const added = store.storageSet({ ref, scope: "chat-1", key: "n", value: 1 });
+    const keys = store.storageKeys({ ref, scope: "chat-1" });
+    const gone = store.storageDelete({ ref, scope: "chat-1", key: "n" });
+    const after = store.storageKeys({ ref, scope: "chat-1" });
+    const refused = store.storageSet({ ref, scope: "chat-1", key: "k", value: undefined }).catch(() => "refused");
+    const still = store.storageGet({ ref, scope: "chat-1", key: "k" });
+    // Another scope does not wait for this one's writes, nor this one for its.
+    const other = store.storageGet({ ref, scope: "chat-2", key: "k" });
+    expect(await Promise.all([set, got, added, keys, gone, after, refused, still, other])).toEqual([undefined, { value: 2 }, undefined, ["k", "n"], undefined, ["k"], "refused", { value: 2 }, null]);
+  });
+
   /**
    * Rows as `storageSet` writes them, put straight in the store: `big` values of 64 KiB under keys `b00`, `b01`…, which
    * take most of a scope in a few rows, then `small` values of one byte under keys `k0000`, `k0001`…, then `long` values
