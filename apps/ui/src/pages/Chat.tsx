@@ -607,6 +607,8 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     if (appHere) showAppWhy(why, { title: appWithContact(title, appHere, t) });
   }, [appHere, showAppWhy, t]);
   const openRequested = useOpenRequested(appHere);
+  const blockedNow = useRef(!!chatLink?.blocked);
+  blockedNow.current = !!chatLink?.blocked;
   useEffect(() => {
     if (!visible || !appHere || !openRequested) return;
     const request = takeOpenRequest(appHere);
@@ -614,6 +616,8 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     // Nothing opens with a blocked contact: + → Apps says why.
     if (chatLink?.blocked) { setShowApps(true); return; }
     void openAppInChat(request.app, appHere, request.options).catch(async (e: unknown) => {
+      // Refused as the contact was blocked meanwhile (the chat did not close): + → Apps says only that.
+      if (blockedNow.current) { setShowApps(true); return; }
       const { appErrorText } = await import("../lib/apps/errors");
       const why = appErrorText(e, t);
       if (chatAppOver(appHere)) sayAppWhy(why, request.app.title);
