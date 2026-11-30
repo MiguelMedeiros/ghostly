@@ -652,7 +652,8 @@ export const db: StoragePort = {
       request.onsuccess = () => {
         if (request.result !== undefined) return;
         messages.put(message);
-        indexEscrowBlock(tx.objectStore(STORES.escrowBlocks), message);
+        // A new row has no entry to take out: only one that carries a block writes to the index.
+        if (carriesEscrowBlock(message)) indexEscrowBlock(tx.objectStore(STORES.escrowBlocks), message);
         added = true;
       };
       await new Promise<void>((resolve, reject) => {

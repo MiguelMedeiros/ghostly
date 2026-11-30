@@ -9,7 +9,7 @@ import {
   randomBytes,
   signPlsMarketListing,
 } from "@ghostly/core";
-import { restoreDatabase, snapshotDatabase } from "../src/backup/database";
+import { createDatabase, putRows, restoreDatabase, snapshotDatabase } from "../src/backup/database";
 import { ESCROW_INDEX_BUILD, db } from "../src/engine/db";
 import { ESCROW_MARKET_SEED_KEY, ESCROW_MASTER_SEED_KEY, EscrowOps } from "../src/engine/escrowOps";
 import type { GhostlyNode } from "../src/engine/node";
@@ -285,6 +285,15 @@ describe("escrow index of the IndexedDB message store (escrow list without a cha
     expect(first.approval).toBe("approved");
     expect(first.marketAll.map((l) => l.id).sort()).toEqual(["pls-1to1", "pls-arb-1", "pls-gone", "pls-offer-1"]);
 
+    // New rows on the index the reads above built, by the engine (addMessage) and by device sync (putMessage): the
+    // everyday case, a listing or an escrow that arrives after the list was first read.
+    await db.addMessage({ id: "l_new_add", linkId: "c_arb", sender: "peer", timestamp: 1_700_000_600_000, text: listing("pls-new-add", keys.arbitrator) } as StoredMessage);
+    await db.putMessage({ id: "l_new_put", linkId: "c_seller", sender: "peer", timestamp: 1_700_000_600_001, text: listing("pls-new-put", keys.seller) } as StoredMessage);
+    const afterNew = await compare("after new rows on a built index");
+    expect(afterNew.marketAll.map((l) => l.id)).toEqual(expect.arrayContaining(["pls-new-add", "pls-new-put"]));
+    await db.deleteMessage("c_arb", "l_new_add");
+    await db.deleteMessage("c_seller", "l_new_put");
+
     // Edits: a filler row gains a market block (patchMessage), the seller's group listing loses its block (patchMessages,
     // as a bulk edit), a delivery update rewrites a carrying row, and a reaction from the companion patches another.
     const edited = filler("c_arb", 2, 7, keys);
@@ -445,6 +454,24 @@ describe("a profile the escrow index did not come with", () => {
       expect((await restored.getEscrowBlockMessages!("c1")).map((m) => m.id)).toEqual(["a", "z"]);
     } finally {
       (await idb.openDb()).close();
+      setDatabaseName("ghostly");
+    }
+
+    // The streaming restore backups and handoffs use (`createDatabase`, then `putRows` per store) takes no index rows either.
+    const streamed = `ghostly-streamed-${crypto.randomUUID()}`;
+    const target = await createDatabase(streamed, snapshot.version, snapshot.stores.map(({ keys: _k, values: _v, ...shape }) => shape));
+    try {
+      for (const store of snapshot.stores) await putRows(target, store.name, store.keys, store.values);
+      await putRows(target, STORES.escrowBlocks, [ESCROW_BLOCK_STAMP, [GROUP, "stale"]], [{ version: ESCROW_BLOCK_INDEX_VERSION, built: true, run: "x" }, 1]);
+      expect(await wrap(target.transaction(STORES.escrowBlocks).objectStore(STORES.escrowBlocks).count())).toBe(0);
+    } finally {
+      target.close();
+    }
+    const again = await opened(streamed);
+    try {
+      expect((await again.db.getEscrowBlockMessages!("c1")).map((m) => m.id)).toEqual(["a", "z"]);
+    } finally {
+      (await again.idb.openDb()).close();
       setDatabaseName("ghostly");
     }
   });
