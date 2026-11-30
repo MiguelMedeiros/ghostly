@@ -11,11 +11,11 @@ import {
   isSeededDemoMarketListing,
   reducePlsMarketListings,
   signPlsMarketListing,
-  verifyPlsMarketListing,
   type PlsMarketListingFrame,
   type PlsMarketListingType,
   type PlsMarketStatus,
 } from "./codec";
+import { isPlsMarketListingVerified } from "./marketVerified";
 import type { StudioTranslate } from "./i18n";
 import type { Language } from "../../lib/settings";
 
@@ -80,6 +80,8 @@ export function MarketTab({
   const [composerError, setComposerError] = useState<string | null>(null);
 
   const reduced = useMemo(() => reducePlsMarketListings(entries, { requireSenderPeer: true }), [entries]);
+  // The Verified badge, checked once per listing (cached by its signed content), never at each render.
+  const verified = useMemo(() => new Set(reduced.filter(isPlsMarketListingVerified)), [reduced]);
 
   const visible = useMemo(() => {
     const q = search.trim().toLocaleLowerCase();
@@ -197,7 +199,7 @@ export function MarketTab({
         ) : (
           <ul data-testid="pls-market-list" className="space-y-2.5 min-w-0">
             {visible.map((item) => {
-              const verified = verifyPlsMarketListing(item, { allowUnboundSender: true });
+              const isVerified = verified.has(item);
               const isDemo = isSeededDemoMarketListing(item);
               const typeLabel = s(`market.type_${item.listingType}`);
               return (
@@ -211,7 +213,7 @@ export function MarketTab({
                     <span className="rounded-md bg-accent/15 px-2 py-0.5 text-[11px] font-medium text-accent">
                       {typeLabel}
                     </span>
-                    {verified && (
+                    {isVerified && (
                       <span
                         data-testid="pls-market-verified-badge"
                         className="rounded-md bg-success/15 px-2 py-0.5 text-[11px] font-medium text-text-primary"
