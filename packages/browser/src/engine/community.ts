@@ -2606,9 +2606,12 @@ export class Communities {
           return false;
         }
         const came = m.sender === session.myKey ? timestamp : cameAt(timestamp, stored, arrivalNow(this.now()));
+        // An edit that came before it was applied as it was stored (`GroupEdits.stored`): it may name me no more.
+        const early = mentioned && stored !== false ? await this.store.getMessage?.(MESSAGE_LINK(id), m.id) : undefined;
+        const marked = mentioned && (!early || (!!early.mentioned && !early.mentionedByEdit));
         if (!this.host.isEscrowProtocol?.(MESSAGE_LINK(id), m.id)) {
-          markCame(this.marks, id, m.id, came, m.sender !== session.myKey, mentioned);
-          noteCame(this.stored.get(id), came, m.sender !== session.myKey, mentioned, this.marks.by.get(id));
+          markCame(this.marks, id, m.id, came, m.sender !== session.myKey, marked);
+          noteCame(this.stored.get(id), came, m.sender !== session.myKey, marked, this.marks.by.get(id));
         }
         // A new row's marks (the list's order, unread) moved after its state was asked for: this group's view, named again.
         if (stored !== false) this.host.emit(undefined, id);
