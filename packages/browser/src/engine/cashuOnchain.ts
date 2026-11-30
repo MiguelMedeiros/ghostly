@@ -33,7 +33,7 @@ import {
   type WalletNetwork,
 } from "@ghostly/core";
 import type { MeltPreview, MeltQuoteBolt11Response, SerializedBlindedSignature, Wallet } from "@cashu/cashu-ts";
-import { STORES, committed, store, wrap } from "../shared/idb";
+import { STORES, committed, store, transact, wrap } from "../shared/idb";
 import { mintNetwork } from "../shared/mints";
 import { normalizeMintUrl } from "./wallet";
 import { assertConfirmedReal } from "./paymentAdapters/walletInstances";
@@ -597,10 +597,10 @@ export class CashuOnchainManager {
     const all = await this.readAllStoredSwaps();
     const targets = all.filter((s) => wanted.has(s.mint));
     if (targets.length === 0) return;
-    const s = await store(STORES.settings, "readwrite");
-    for (const swap of targets) {
-      await committed(s.delete(swapStorageKey(swap.id)));
-    }
+    // One transaction for every row: `committed` waits for the transaction to end, so a delete after it would fail.
+    await transact([STORES.settings], (stores) => {
+      for (const swap of targets) stores[STORES.settings].delete(swapStorageKey(swap.id));
+    });
   }
 
   private async readAllStoredSwaps(): Promise<StoredOnchainSwap[]> {
