@@ -170,6 +170,7 @@
     "itemsHeading": "Elementi di Prova Fissati ({{count}} / {{max}})",
     "noItems": "Nessuna prova ancora sottoposta a hash. Scegli un file locale o calcola l'hash di una dichiarazione sopra.",
     "removeItem": "Rimuovi",
+    "removeItemNamed": "Rimuovi {{name}}",
     "disputeHeading": "Anteprima Trama di Controversia 2-su-3 (escrow.dispute)",
     "openedByLabel": "Controversia Aperta Da",
     "role_buyer": "Acquirente",

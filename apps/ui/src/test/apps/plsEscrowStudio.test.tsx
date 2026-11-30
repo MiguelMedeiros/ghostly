@@ -225,6 +225,35 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     expect(screen.getByTestId("pls-tab-builder")).toHaveFocus();
   });
 
+  it("names each evidence Remove after its item and keeps the keyboard focus in the list, not on the page's body", async () => {
+    const { user } = renderApp(<PlsEscrowStudio initialTab="evidence" onClose={() => {}} />);
+    const addStatement = async (name: string, text: string) => {
+      fireEvent.change(screen.getByTestId("pls-evidence-stmt-name"), { target: { value: name } });
+      fireEvent.change(screen.getByTestId("pls-evidence-stmt-text"), { target: { value: text } });
+      await user.click(screen.getByTestId("pls-evidence-add-stmt"));
+    };
+    await addStatement("delivery.txt", "Delivered on time");
+    await addStatement("receipt.txt", "Paid in full");
+    expect(screen.getAllByTestId("pls-evidence-item")).toHaveLength(2);
+
+    // Two Removes, each named with its item: not two identical "Remove" buttons.
+    expect(screen.getByTestId("pls-evidence-remove-0")).toHaveAccessibleName(/^Remove .*delivery\.txt/);
+    expect(screen.getByTestId("pls-evidence-remove-1")).toHaveAccessibleName(/^Remove .*receipt\.txt/);
+
+    // Removing the first: the focus is on the next item's Remove, which now names the second statement.
+    screen.getByTestId("pls-evidence-remove-0").focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getAllByTestId("pls-evidence-item")).toHaveLength(1);
+    expect(screen.getByTestId("pls-evidence-remove-0")).toHaveFocus();
+    expect(screen.getByTestId("pls-evidence-remove-0")).toHaveAccessibleName(/^Remove .*receipt\.txt/);
+
+    // Removing the last: the list is gone, the focus is on the control that adds files to it.
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("pls-evidence-empty")).toBeInTheDocument();
+    expect(screen.getByTestId("pls-evidence-file-input")).toHaveFocus();
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
   it("verifies valid pls-escrow blocks and rejects tampered addresses in the Paste-to-Verify shield", async () => {
     const valid = formatPlsEscrowBlock({
       title: WISP208_GOLDEN_VECTOR.title,

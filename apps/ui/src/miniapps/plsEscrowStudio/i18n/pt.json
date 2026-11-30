@@ -170,6 +170,7 @@
     "itemsHeading": "Itens de Evidência Fixados ({{count}} / {{max}})",
     "noItems": "Nenhuma evidência adicionada ainda. Escolha um arquivo local ou gere o hash de uma declaração acima.",
     "removeItem": "Remover",
+    "removeItemNamed": "Remover {{name}}",
     "disputeHeading": "Prévia do Quadro de Disputa 2-de-3 (escrow.dispute)",
     "openedByLabel": "Disputa Aberta Por",
     "role_buyer": "Comprador",
