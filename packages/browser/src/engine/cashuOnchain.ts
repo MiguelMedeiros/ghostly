@@ -1966,6 +1966,10 @@ export class CashuOnchainManager {
         meltDefinitivelyUnpaid ??= { unpaid: true, reason: found.terminalFailure };
         break;
       }
+      // The lockup is out but not yet mined, which takes a block (about 10 minutes): the claim waits for it in
+      // recovery, which asks once a minute (`LOCKUP_CONFIRMATION_PACE_CAP_MS`), not on this watch's every poll. The
+      // withdrawal stays `melting`, and is returned as pending.
+      if (this.unconfirmedLockups.has(swap.id)) break;
       if (stopWatch.signal.aborted || this.stopped) break;
       await this.sleepOrAbort(this.pollIntervalMs, stopWatch.signal);
     }
