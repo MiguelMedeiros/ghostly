@@ -33,6 +33,13 @@ export const PUSH_HEALTHY_SESSION_MS = 30_000;
  */
 export const PUSH_SUBSCRIBE_BURST = 10;
 export const PUSH_SUBSCRIBE_GAP_MS = 1_000;
+/**
+ * An SSE stream carries its keys in its URL: keys watched later open it again, with every key added meanwhile, no
+ * sooner than this after its last opening. Each opening is one of the relay's connects (30 a minute from one address,
+ * `DEFAULT_LIMITS.connectsPerMinutePerIp`) and brings every key's snapshot again: 40 chats starting 100 ms apart opened
+ * it 31 times, took 505 snapshot frames for 40 keys, and the relay refused the stream for a minute.
+ */
+export const PUSH_SSE_REOPEN_GAP_MS = 5_000;
 /** Maximum invalid packet or signature frames accepted per push connection within `PUSH_INVALID_FRAME_WINDOW_MS`. */
 export const MAX_INVALID_FRAMES_PER_CONN = 5;
 /** Sliding window in ms for counting invalid inbound frames on a push connection before reconnecting with backoff. */
@@ -119,6 +126,8 @@ export interface RelayPushSubscriberOptions {
   idleTimeoutMs?: number;
   /** How long a stream kept across a return has to answer its ping (`PUSH_RETURN_PONG_TIMEOUT_MS` = 5s). */
   returnPongTimeoutMs?: number;
+  /** Least time between two openings of an SSE stream for keys watched later (`PUSH_SSE_REOPEN_GAP_MS` = 5s). */
+  sseReopenGapMs?: number;
   /** Maximum invalid inbound frames per connection within `invalidFrameWindowMs` (`MAX_INVALID_FRAMES_PER_CONN` = 5). */
   maxInvalidFramesPerConn?: number;
   /** Sliding window in ms for counting invalid inbound frames (`PUSH_INVALID_FRAME_WINDOW_MS` = 60s). */
@@ -411,6 +420,8 @@ interface RelayConn {
   pendingSubscribes: string[][];
   /** When each `subscribe` frame went on the current socket, the last minute's (`PUSH_SUBSCRIBE_BURST`). */
   subscribesSentAt: number[];
+  /** When this SSE stream was last asked for (`PUSH_SSE_REOPEN_GAP_MS`). */
+  sseOpenedAt: number;
   /** Timestamps of invalid frames received on the current connection within `invalidFrameWindowMs`. */
   invalidFramesAt: number[];
   /** Per-connection inbound frame rate token bucket. */
@@ -466,6 +477,7 @@ export class RelayPushSubscriber {
   private readonly pingIntervalMs: number;
   private readonly idleTimeoutMs: number;
   private readonly returnPongTimeoutMs: number;
+  private readonly sseReopenGapMs: number;
   private readonly maxInvalidFramesPerConn: number;
   private readonly invalidFrameWindowMs: number;
   private readonly verifyBurstPerConn: number;
@@ -496,6 +508,7 @@ export class RelayPushSubscriber {
     this.pingIntervalMs = Math.max(0, options.pingIntervalMs ?? PUSH_PING_INTERVAL_MS);
     this.idleTimeoutMs = Math.max(0, options.idleTimeoutMs ?? PUSH_IDLE_TIMEOUT_MS);
     this.returnPongTimeoutMs = Math.max(1, options.returnPongTimeoutMs ?? PUSH_RETURN_PONG_TIMEOUT_MS);
+    this.sseReopenGapMs = Math.max(0, options.sseReopenGapMs ?? PUSH_SSE_REOPEN_GAP_MS);
     this.maxInvalidFramesPerConn = Math.max(
       1,
       Math.floor(options.maxInvalidFramesPerConn ?? MAX_INVALID_FRAMES_PER_CONN),
@@ -827,6 +840,7 @@ export class RelayPushSubscriber {
         syncedKeys: new Set(),
         pendingSubscribes: [],
         subscribesSentAt: [],
+        sseOpenedAt: 0,
         invalidFramesAt: [],
         frameBucket: { tokens: this.frameBurstPerConn, lastRefillMs: now },
         byteBucket: { tokens: this.maxInboundBurstBytes, lastRefillMs: now },
@@ -1028,10 +1042,7 @@ export class RelayPushSubscriber {
             break;
           }
         }
-        if (needsAddedKey) {
-          this.teardownConn(conn, "connecting");
-          this.connectSse(conn);
-        }
+        if (needsAddedKey) this.reopenSseForAddedKeys(conn);
         continue;
       }
 
@@ -1410,6 +1421,7 @@ export class RelayPushSubscriber {
     const gen = ++conn.generation;
     conn.syncedKeys.clear();
     this.resetConnectionBudgets(conn);
+    conn.sseOpenedAt = this.now();
     const abort = new AbortController();
     conn.sseAbort = abort;
     this.setConnState(conn, conn.attempt > 0 ? "reconnecting" : "connecting", "sse");
@@ -1422,6 +1434,28 @@ export class RelayPushSubscriber {
 
     const url = toRelaySseUrl(conn.relay, desired, true);
     void this.runSseLoop(conn, gen, url, desired, abort);
+  }
+
+  /**
+   * Opens a live SSE stream again for keys it lacks, at once when it last opened `sseReopenGapMs` ago or more, else at
+   * that turn with every key added meanwhile; the keys it carries stay pushed until then.
+   */
+  private reopenSseForAddedKeys(conn: RelayConn): void {
+    if (conn.subscribeRetryTimer !== null) return;
+    // The clock gone back: the turn would wait as long.
+    const wait = Math.min(this.sseReopenGapMs, conn.sseOpenedAt + this.sseReopenGapMs - this.now());
+    if (wait <= 0) {
+      this.teardownConn(conn, "connecting");
+      this.connectSse(conn);
+      return;
+    }
+    const gen = conn.generation;
+    conn.subscribeRetryTimer = setTimeout(() => {
+      conn.subscribeRetryTimer = null;
+      if (conn.generation !== gen || this.closed) return;
+      this.flushSync();
+    }, wait);
+    unrefTimer(conn.subscribeRetryTimer);
   }
 
   private async runSseLoop(
@@ -1485,13 +1519,12 @@ export class RelayPushSubscriber {
       }
       this.setConnState(conn, "connected", "sse");
 
-      // If more keys arrived while the SSE handshake was in flight, reopen once with the coalesced key set.
+      // Keys that came while the SSE handshake was in flight: the stream opens again for them at its next turn.
       const latestDesired = this.desiredKeysFor(conn);
       for (const k of latestDesired) {
         if (!conn.syncedKeys.has(k)) {
-          this.teardownSocketOnly(conn);
-          this.connectSse(conn);
-          return;
+          this.reopenSseForAddedKeys(conn);
+          break;
         }
       }
 

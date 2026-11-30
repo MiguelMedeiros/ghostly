@@ -22,6 +22,7 @@ import {
   PUSH_MAX_KEYS_PER_CONNECTION,
   PUSH_PING_INTERVAL_MS,
   PUSH_RECONNECT_BASE_MS,
+  PUSH_SSE_REOPEN_GAP_MS,
   PUSH_WS_BUDGET_TRIPS_BEFORE_SSE,
   PushCapabilityCache,
   RELAY_PAYLOAD_MIN_BYTES,
@@ -742,7 +743,7 @@ describe("RelayPushSubscriber live WebSocket and SSE integration", () => {
 
   it("falls back automatically to SSE when WebSocket upgrade is blocked and handles split CRLF chunks", async () => {
     const relay = await startMockPushRelay({ wsUpgradeStatus: 403, splitSseCrLf: true });
-    const sub = new RelayPushSubscriber({ relays: [relay.url] });
+    const sub = new RelayPushSubscriber({ relays: [relay.url], sseReopenGapMs: 0 });
     activeCleanups.push(() => sub.close());
 
     const alice = createIdentity();
@@ -1124,6 +1125,59 @@ describe("RelayPushSubscriber live WebSocket and SSE integration", () => {
     ));
     await vi.advanceTimersByTimeAsync(1);
     expect(got).toEqual([88n]);
+  });
+
+  it("opens an SSE stream again for keys watched one after another once per PUSH_SSE_REOPEN_GAP_MS, with every key added meanwhile", async () => {
+    vi.useFakeTimers();
+    const ids = Array.from({ length: 10 }, () => createIdentity());
+    const urls: string[] = [];
+
+    const sub = new RelayPushSubscriber({
+      relays: ["https://sse-adds.test"],
+      createWebSocket: null,
+      fetch: (async (url, init) => {
+        urls.push(String(url));
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            init?.signal?.addEventListener("abort", () => {
+              try { controller.close(); } catch { /* already closed */ }
+            });
+          },
+        });
+        return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+      }) as typeof fetch,
+    });
+    activeCleanups.push(() => sub.close());
+
+    sub.watch(ids[0].pubKeyZ32, () => {});
+    await vi.advanceTimersByTimeAsync(1);
+    expect(urls).toHaveLength(1);
+    expect(sub.isPushed(ids[0].pubKeyZ32)).toBe(true);
+
+    // Chats starting one after another: each key reopened the stream at once, the relay sent every key's snapshot
+    // again each time, and past its 30 connects a minute it refused the stream for a minute (40 keys 100 ms apart:
+    // 31 opens, 505 snapshot frames, the last keys pushed after 60 s).
+    for (const id of ids.slice(1)) {
+      sub.watch(id.pubKeyZ32, () => {});
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    expect(urls).toHaveLength(1);
+    // The keys already pushed stay pushed while the others wait for the stream's next opening.
+    expect(sub.isPushed(ids[0].pubKeyZ32)).toBe(true);
+    expect(sub.isPushed(ids[9].pubKeyZ32)).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(PUSH_SSE_REOPEN_GAP_MS - 900);
+    expect(urls).toHaveLength(2);
+    expect(new URL(urls[1]).searchParams.get("keys")!.split(",").sort()).toEqual(ids.map((id) => id.pubKeyZ32).sort());
+    expect(ids.every((id) => sub.isPushed(id.pubKeyZ32))).toBe(true);
+
+    // A key added after a quiet spell opens the stream again at once.
+    await vi.advanceTimersByTimeAsync(PUSH_SSE_REOPEN_GAP_MS);
+    const late = createIdentity();
+    sub.watch(late.pubKeyZ32, () => {});
+    await vi.advanceTimersByTimeAsync(1);
+    expect(urls).toHaveLength(3);
+    expect(sub.isPushed(late.pubKeyZ32)).toBe(true);
   });
 
   it("sends default 30s WebSocket pings and reconnects silent half-open WebSockets on pong or idle timeout", async () => {

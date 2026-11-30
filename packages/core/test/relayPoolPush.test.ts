@@ -898,6 +898,7 @@ describe("RelayPool live push integration with pkarr-relay", () => {
     const ssePool = new RelayPool({
       relays: [url],
       createWebSocket: null,
+      pushSseReopenGapMs: 0,
       freshReadMs: 500,
       pushPollIntervalMs: 60_000,
       requestsPerMinute: Infinity,
