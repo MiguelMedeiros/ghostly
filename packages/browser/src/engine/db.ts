@@ -1,8 +1,8 @@
 import { emptyIdentityLedger, emptyProofLedger, type IdentityLedger, type ProofLedger } from "@ghostly/core";
-import { APP_STORAGE_CHAT_INDEX, CARD_INDEX, FILE_INDEX, FRAME_INDEX, GROUP_LIGHT_RANGE, GROUP_LIVE_RANGE, PAYMENT_INDEX, REPLY_INDEX, STORES, WIRE_INDEX, fileStore, groupLightKey, groupLiveKey, store, wrap, committed, openDb } from "../shared/idb";
+import { APP_STORAGE_CHAT_INDEX, CARD_INDEX, ESCROW_BLOCK_STAMP, FILE_INDEX, FRAME_INDEX, GROUP_LIGHT_RANGE, GROUP_LIVE_RANGE, PAYMENT_INDEX, REPLY_INDEX, STORES, WIRE_INDEX, fileStore, groupLightKey, groupLiveKey, store, wrap, committed, openDb } from "../shared/idb";
 import { removeFileBytes } from "../shared/fileBytes";
 import { withoutFrame } from "../shared/messageChanges";
-import { isHiddenPlsEscrowProtocolMessage } from "../shared/plsEscrowFilter";
+import { carriesEscrowBlock, ESCROW_BLOCK_INDEX_VERSION, isHiddenPlsEscrowProtocolMessage } from "../shared/plsEscrowFilter";
 import type { GroupLight, GroupLive, MessagePage, Settings, StoredGroup, StoredLink, StoredMessage, StoredService } from "../shared/types";
 import { openRow, openRows, RowSeals, sealRow } from "./sealedRows";
 import {
@@ -114,6 +114,84 @@ async function pinnedKey(linkId: string, key: string) {
   return { seals, pinned: (link?: StoredLink): string | undefined | typeof CHANGED => (JSON.stringify(link?.pairedPeerKey) === then ? opened?.pairedPeerKey : CHANGED) };
 }
 
+/** A chat's or group's keys, in the messages store and in the escrow index alike: from `[linkId]` to `[linkId, []]`. */
+const historyRange = (linkId: string): IDBKeyRange => IDBKeyRange.bound([linkId], [linkId, []]);
+
+/**
+ * The escrow index's stamp (`ESCROW_BLOCK_STAMP` in `STORES.escrowBlocks`): the `ESCROW_BLOCK_INDEX_VERSION` it was built
+ * under, whether its build finished, and the build that wrote it.
+ */
+interface EscrowBlockStamp { version: number; built: boolean; run: string }
+
+/**
+ * Puts `row` in the escrow index (`STORES.escrowBlocks`) or takes it out, by `carriesEscrowBlock`, in the transaction
+ * that writes it: every write of the messages store below goes through here or `reindexEscrowBlock`, so the index
+ * follows the rows whoever writes them through this store (the engine, device sync, the companion, a group's payment
+ * notes placed again).
+ */
+function indexEscrowBlock(index: IDBObjectStore, row: StoredMessage): IDBRequest {
+  const key = [row.linkId, row.id];
+  return carriesEscrowBlock(row) ? index.put(1, key) : index.delete(key);
+}
+
+/** `indexEscrowBlock` for a row rewritten from `before`, read in the same transaction: only when it changes side. */
+function reindexEscrowBlock(index: IDBObjectStore, before: StoredMessage, row: StoredMessage): void {
+  if (carriesEscrowBlock(before) !== carriesEscrowBlock(row)) indexEscrowBlock(index, row);
+}
+
+/** A chat's or a group's whole history and its rows in the escrow index, each by key range, in one transaction. */
+function deleteHistory(linkId: string): Promise<void> {
+  return written(linkId, async () => {
+    const tx = (await openDb()).transaction([STORES.messages, STORES.escrowBlocks], "readwrite");
+    tx.objectStore(STORES.messages).delete(historyRange(linkId));
+    await committed(tx.objectStore(STORES.escrowBlocks).delete(historyRange(linkId)));
+  });
+}
+
+/** Rows the escrow index is built from per transaction (`step`): a long history is built in steps, with writes going on between. */
+export const ESCROW_INDEX_BUILD = { step: 2_000 };
+let escrowBuild: Promise<void> | null = null;
+
+/**
+ * Builds the escrow index from the messages store, as a database from before version 19, a restored backup (which carries
+ * none), "Clear all data" or another `ESCROW_BLOCK_INDEX_VERSION` leave it: emptied and stamped as this run's, then
+ * filled a step of rows at a time in key order, each step a transaction of its own. A write between steps keeps its row
+ * in step itself, and a row a later step reads is read as it stands then. Stamped built by the last step, and only while
+ * the stamp is still this run's: one cleared meanwhile stays unbuilt, for the next read to build again.
+ */
+function buildEscrowIndex(): Promise<void> {
+  escrowBuild ??= (async () => {
+    const run = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+    const stamp: EscrowBlockStamp = { version: ESCROW_BLOCK_INDEX_VERSION, built: false, run };
+    const start = (await openDb()).transaction(STORES.escrowBlocks, "readwrite");
+    start.objectStore(STORES.escrowBlocks).clear();
+    await committed(start.objectStore(STORES.escrowBlocks).put(stamp, ESCROW_BLOCK_STAMP));
+    const step = ESCROW_INDEX_BUILD.step;
+    let after: IDBValidKey | null = null;
+    for (let done = false, ours = true; ours && !done;) {
+      const tx = (await openDb()).transaction([STORES.messages, STORES.escrowBlocks], "readwrite");
+      const index = tx.objectStore(STORES.escrowBlocks);
+      const now = index.get(ESCROW_BLOCK_STAMP);
+      now.onsuccess = () => {
+        if ((now.result as EscrowBlockStamp | undefined)?.run !== run) { ours = false; return; }
+        const read = tx.objectStore(STORES.messages).getAll(after === null ? null : IDBKeyRange.lowerBound(after, true), step);
+        read.onsuccess = () => {
+          const rows = read.result as StoredMessage[];
+          // Emptied by this run, the index holds only what writes since put in (and took out again) for their own rows.
+          for (const row of rows) if (carriesEscrowBlock(row)) index.put(1, [row.linkId, row.id]);
+          if (rows.length) after = [rows[rows.length - 1]!.linkId, rows[rows.length - 1]!.id];
+          if (rows.length < step) { done = true; index.put({ ...stamp, built: true } satisfies EscrowBlockStamp, ESCROW_BLOCK_STAMP); }
+        };
+      };
+      await new Promise<void>((resolve, reject) => {
+        tx.oncomplete = () => resolve();
+        tx.onerror = tx.onabort = () => reject(tx.error ?? new Error("The escrow index could not be built"));
+      });
+    }
+  })().finally(() => { escrowBuild = null; });
+  return escrowBuild;
+}
+
 /**
  * Durable local state of the browser peer. Identity seeds live here the same
  * way Desktop keeps them in its WebView storage: local to this profile, never
@@ -220,7 +298,7 @@ export const db: StoragePort = {
   async deleteLink(linkId: string): Promise<void> {
     await committed((await store(STORES.links, "readwrite")).delete(linkId));
     // By key range, inside IndexedDB: a chat of many rows builds no key list and no request per row on this thread.
-    await written(linkId, async () => committed((await store(STORES.messages, "readwrite")).delete(IDBKeyRange.bound([linkId], [linkId, []]))));
+    await deleteHistory(linkId);
     await fileStore.deleteForLink(linkId);
     await removeFileBytes(`${linkId}-in-`);
     await removeFileBytes(`${linkId}-out-`);
@@ -359,6 +437,30 @@ export const db: StoragePort = {
     const index = (await store(STORES.messages, "readonly")).index(FRAME_INDEX);
     const messages = await openRows(STORES.messages, await wrap<StoredMessage[]>(index.getAll(IDBKeyRange.bound([linkId], [linkId, []]))));
     return messages.sort(byMessageOrder);
+  },
+  /**
+   * A chat's or a group's rows that `carriesEscrowBlock` accepts, in `getMessages`' order, read through the escrow index
+   * (`STORES.escrowBlocks`): an escrow list without a chat reads the rows that carry an escrow or a listing, not every
+   * history whole. An index not built yet, or built under another `ESCROW_BLOCK_INDEX_VERSION`, is built from the
+   * messages first; one a clear took away meanwhile has the history read whole instead, as a store without the index is.
+   */
+  async getEscrowBlockMessages(linkId: string): Promise<StoredMessage[]> {
+    for (let built = false; ; built = true) {
+      const tx = (await openDb()).transaction([STORES.messages, STORES.escrowBlocks], "readonly");
+      const index = tx.objectStore(STORES.escrowBlocks);
+      const stamp = await wrap<EscrowBlockStamp | undefined>(index.get(ESCROW_BLOCK_STAMP));
+      if (stamp?.version === ESCROW_BLOCK_INDEX_VERSION && stamp.built) {
+        // Keys in key order, the rows read by them, then by time: the order `getMessages` reads them in.
+        const keys = await wrap(index.getAllKeys(historyRange(linkId)));
+        const messages = tx.objectStore(STORES.messages);
+        const rows = await Promise.all(keys.map((key) => wrap<StoredMessage | undefined>(messages.get(key))));
+        const listed = await openRows(STORES.messages, rows.filter((row): row is StoredMessage => !!row && carriesEscrowBlock(row)));
+        return listed.sort((a, b) => a.timestamp - b.timestamp);
+      }
+      if (built) break;
+      await buildEscrowIndex();
+    }
+    return (await db.getMessages(linkId)).filter((row) => carriesEscrowBlock(row));
   },
   /**
    * Point lookup of the message carrying `fileId` in `linkId`, via `FILE_INDEX` (`["linkId", "file.id"]`). Reads only
@@ -543,13 +645,15 @@ export const db: StoragePort = {
   /** Returns false when the message was already stored. */
   addMessage(message: StoredMessage): Promise<boolean> {
     return written(message.linkId, async () => {
-      const tx = (await openDb()).transaction(STORES.messages, "readwrite");
+      const tx = (await openDb()).transaction([STORES.messages, STORES.escrowBlocks], "readwrite");
       const messages = tx.objectStore(STORES.messages);
       let added = false;
       const request = messages.getKey([message.linkId, message.id]);
       request.onsuccess = () => {
         if (request.result !== undefined) return;
         messages.put(message);
+        // A new row has no entry to take out: only one that carries a block writes to the index.
+        if (carriesEscrowBlock(message)) indexEscrowBlock(tx.objectStore(STORES.escrowBlocks), message);
         added = true;
       };
       await new Promise<void>((resolve, reject) => {
@@ -561,13 +665,17 @@ export const db: StoragePort = {
   },
   /** Writes a message whether or not it is there: lines of history that change as what they tell changes. */
   async putMessage(message: StoredMessage): Promise<void> {
-    await written(message.linkId, async () => committed((await store(STORES.messages, "readwrite")).put(message)));
+    await written(message.linkId, async () => {
+      const tx = (await openDb()).transaction([STORES.messages, STORES.escrowBlocks], "readwrite");
+      tx.objectStore(STORES.messages).put(message);
+      await committed(indexEscrowBlock(tx.objectStore(STORES.escrowBlocks), message));
+    });
   },
   updateDelivery(linkId: string, id: string, delivery: NonNullable<StoredMessage["delivery"]>, deliveryError?: string, extra?: Partial<Pick<StoredMessage, "via" | "resendUntil">>): Promise<void> {
     return written(linkId, async () => {
       // `sent` and `delivered` are relaxed (written, with no disk sync of their own): a mark lost to a power cut is made
       // again, the outbox sends what is not `delivered` once more under the same id and the receipt comes back.
-      const tx = (await openDb()).transaction(STORES.messages, "readwrite", delivery === "sent" || delivery === "delivered" ? RELAXED : undefined);
+      const tx = (await openDb()).transaction([STORES.messages, STORES.escrowBlocks], "readwrite", delivery === "sent" || delivery === "delivered" ? RELAXED : undefined);
       const messages = tx.objectStore(STORES.messages);
       const request = messages.get([linkId, id]);
       request.onsuccess = () => {
@@ -580,7 +688,9 @@ export const db: StoragePort = {
         const same = message.delivery === delivery && message.deliveryError === deliveryError
           && Object.entries(extra ?? {}).every(([key, value]) => message[key as keyof StoredMessage] === value);
         if (same) return;
-        messages.put({ ...message, ...extra, delivery, deliveryError });
+        const row = { ...message, ...extra, delivery, deliveryError };
+        messages.put(row);
+        reindexEscrowBlock(tx.objectStore(STORES.escrowBlocks), message, row);
       };
       await new Promise<void>((resolve, reject) => {
         tx.oncomplete = () => resolve();
@@ -596,7 +706,7 @@ export const db: StoragePort = {
    */
   patchMessage(linkId: string, id: string, change: (message: StoredMessage) => Partial<StoredMessage> | null, relaxed = false): Promise<StoredMessage | undefined> {
     return written(linkId, async () => {
-      const tx = (await openDb()).transaction(STORES.messages, "readwrite", relaxed ? RELAXED : undefined);
+      const tx = (await openDb()).transaction([STORES.messages, STORES.escrowBlocks], "readwrite", relaxed ? RELAXED : undefined);
       const messages = tx.objectStore(STORES.messages);
       const request = messages.get([linkId, id]);
       let result: StoredMessage | undefined;
@@ -607,6 +717,7 @@ export const db: StoragePort = {
         if (!patch) return;
         result = { ...message, ...patch };
         messages.put(result);
+        reindexEscrowBlock(tx.objectStore(STORES.escrowBlocks), message, result);
       };
       await new Promise<void>((resolve, reject) => {
         tx.oncomplete = () => resolve();
@@ -621,7 +732,7 @@ export const db: StoragePort = {
    */
   patchMessages(linkId: string, ids: readonly string[], change: (message: StoredMessage) => Partial<StoredMessage> | null): Promise<StoredMessage[]> {
     return written(linkId, async () => {
-      const tx = (await openDb()).transaction(STORES.messages, "readwrite");
+      const tx = (await openDb()).transaction([STORES.messages, STORES.escrowBlocks], "readwrite");
       const messages = tx.objectStore(STORES.messages);
       const results: (StoredMessage | undefined)[] = [];
       ids.forEach((id, i) => {
@@ -631,6 +742,7 @@ export const db: StoragePort = {
           const patch = message && change(message);
           if (!patch) return;
           messages.put((results[i] = { ...message, ...patch }));
+          reindexEscrowBlock(tx.objectStore(STORES.escrowBlocks), message, results[i]!);
         };
       });
       await new Promise<void>((resolve, reject) => {
@@ -641,7 +753,11 @@ export const db: StoragePort = {
     });
   },
   async deleteMessage(linkId: string, messageId: string): Promise<void> {
-    await written(linkId, async () => committed((await store(STORES.messages, "readwrite")).delete([linkId, messageId])));
+    await written(linkId, async () => {
+      const tx = (await openDb()).transaction([STORES.messages, STORES.escrowBlocks], "readwrite");
+      tx.objectStore(STORES.messages).delete([linkId, messageId]);
+      await committed(tx.objectStore(STORES.escrowBlocks).delete([linkId, messageId]));
+    });
   },
 
   async getGroups(): Promise<StoredGroup[]> {
@@ -687,8 +803,7 @@ export const db: StoragePort = {
     tx.objectStore(STORES.settings).delete(groupLightKey(groupId));
     await committed(tx.objectStore(STORES.settings).delete(groupLiveKey(groupId)));
     // By key range, as a chat's (`deleteLink`): one request, not one per message of a long group.
-    const link = `group:${groupId}`;
-    await written(link, async () => committed((await store(STORES.messages, "readwrite")).delete(IDBKeyRange.bound([link], [link, []]))));
+    await deleteHistory(`group:${groupId}`);
   },
 
   async getServices(): Promise<StoredService[]> {
