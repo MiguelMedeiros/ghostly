@@ -169,6 +169,10 @@ describe("a one-shot about one chat", { timeout: 180_000 }, () => {
       expect(readsNoHistory(method, {}), method).toBe(true);
       expect(readsNoHistory(method, { on: true, from: ["carol"] }), method).toBe(false);
     }
+    // The escrow engine reads its blocks from the store itself: the start read every 1:1 chat whole before it did. Not
+    // `escrow status --refresh`, which goes online.
+    for (const method of ["escrow.list", "escrow.market.list", "escrow.status"]) expect(readsNoHistory(method), method).toBe(true);
+    expect(readsNoHistory("escrow.status", { refresh: true })).toBe(false);
     // A chat's own read restores the chat it names (`startNamedChats`); a read across chats may need what their histories say.
     for (const method of ["chat.history", "file.list", "events.replay", "chat.send"]) expect(readsNoHistory(method), method).toBe(false);
   });
