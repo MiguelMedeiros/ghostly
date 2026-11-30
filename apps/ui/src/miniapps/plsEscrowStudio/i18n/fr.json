@@ -170,6 +170,7 @@
     "itemsHeading": "Éléments de Preuve Épinglés ({{count}} / {{max}})",
     "noItems": "Aucune preuve hachée pour l'instant. Choisissez un fichier local ou hachez une déclaration ci-dessus.",
     "removeItem": "Retirer",
+    "removeItemNamed": "Retirer {{name}}",
     "disputeHeading": "Aperçu de Trame de Litige 2-sur-3 (escrow.dispute)",
     "openedByLabel": "Litige Ouvert Par",
     "role_buyer": "Acheteur",
