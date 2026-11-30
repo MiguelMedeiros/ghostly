@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { ENGINE_ERRORS, engineText, type EngineErrorCode } from "@ghostly/core";
 import { ERROR_RULES, errorText, knownErrorParts, knownErrorText, rawError } from "../../lib/errorText";
 import { english } from "../../lib/english";
+import { formatAmount } from "../../lib/amount";
 import { failedReason, failedStatus } from "../../lib/fileStatus";
 import { problemLine, problemText, sentences } from "../../lib/problemText";
 import { liveAttemptText } from "../../lib/transportEvents";
@@ -1082,6 +1083,15 @@ describe("errors in the app's language", () => {
   it("each rule has a sample, so none stops matching unseen", () => {
     const covered = new Set(SAMPLES.map(([text]) => matched(text)));
     expect(ERROR_RULES.filter((rule) => !covered.has(rule)).map((rule) => String(rule.match))).toEqual([]);
+  });
+
+  it("the most a wallet sends or asks for is written with the language's digit grouping, not the engine's English one", () => {
+    for (const [message, max] of [["Amounts above 1,000,000 sats are not supported", 1_000_000], ["Amounts above 10,000,000 sats are not supported", 10_000_000]] as const) {
+      for (const language of LANGUAGES) {
+        expect(errorText(message, translators[language]), language).toContain(formatAmount(max, language));
+      }
+    }
+    expect(errorText("Amounts above 1,000,000 sats are not supported", translators.pt)).toBe("Valores acima de 1.000.000 sats não são aceitos");
   });
 
   it("a message nested in another is said in the language too, and the numbers and names stay", () => {
