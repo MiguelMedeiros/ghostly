@@ -683,12 +683,23 @@ describe("a draft run whose pull request left draft after its event", () => {
 // tier, since the train lands a lone pull request on its own run there.
 describe("a ready pull request labelled queue", () => {
   const sha = "6".repeat(40);
-  const fake = (labels: string[], behind: number | undefined, base = "dev") => {
+  type Open = { number: number; labels: string[]; draft?: boolean; fork?: boolean; branch?: string };
+  /** `line`: the base's open pull requests, one page or a list of pages. */
+  const fake = (labels: string[], behind: number | undefined, base = "dev", line: Open[] | Open[][] = []) => {
     const asked: string[] = [];
+    const pages = (Array.isArray(line[0]) ? line : [line]) as Open[][];
     const api = async (path: string) => {
       asked.push(path);
       if (path === "pulls/7") return { labels: labels.map((name) => ({ name })), base: { ref: base } };
       if (path === `compare/${base}...${sha}`) return { behind_by: behind };
+      const page = path.match(/^pulls\?base=(.+)&state=open&per_page=100&page=(\d+)$/);
+      if (page && page[1] === base)
+        return (pages[Number(page[2]) - 1] ?? []).map((p) => ({
+          number: p.number,
+          draft: p.draft ?? false,
+          labels: p.labels.map((name) => ({ name })),
+          head: { ref: p.branch ?? `issue-${p.number}`, repo: { full_name: p.fork ? "fork/r" : "o/r" } },
+        }));
       throw new Error(path);
     };
     return { api, asked };
@@ -696,22 +707,59 @@ describe("a ready pull request labelled queue", () => {
 
   it("plans the fast tier when its head is behind its base", async () => {
     const { api, asked } = fake(["kind:fix", "queue"], 3);
-    expect(await queuedBehind({ pull: 7, sha, api })).toBe(3);
+    expect(await queuedBehind({ pull: 7, sha, api })).toEqual({ behind: 3, line: [] });
     expect(asked).toEqual(["pulls/7", `compare/dev...${sha}`]);
-    expect(await queuedBehind({ pull: 7, sha, api: fake(["queue"], 1, "epic/calls").api })).toBe(1);
+    expect(await queuedBehind({ pull: 7, sha, api: fake(["queue"], 1, "epic/calls").api })).toEqual({ behind: 1, line: [] });
   });
 
   it("keeps the full tier without `queue`, so the merge train never sees a ready one it did not queue on the fast tier", async () => {
     for (const labels of [[], ["queue:priority"], ["queue:hold"], ["queue:failed"]]) {
       const { api, asked } = fake(labels, 3);
-      expect(await queuedBehind({ pull: 7, sha, api })).toBe(0);
+      expect(await queuedBehind({ pull: 7, sha, api })).toBe(null);
       expect(asked).toEqual(["pulls/7"]);
     }
   });
 
-  it("keeps the full tier at the base's tip: a lone pull request, rebased there by the train, lands on its own run", async () => {
-    expect(await queuedBehind({ pull: 7, sha, api: fake(["queue"], 0).api })).toBe(0);
-    expect(await queuedBehind({ pull: 7, sha, api: fake(["queue"], undefined).api })).toBe(0);
+  it("keeps the full tier at the base's tip with nobody else in line: a lone pull request lands on its own run there", async () => {
+    const { api, asked } = fake(["queue"], 0);
+    expect(await queuedBehind({ pull: 7, sha, api })).toBe(null);
+    expect(asked).toEqual(["pulls/7", `compare/dev...${sha}`, "pulls?base=dev&state=open&per_page=100&page=1"]);
+    expect(await queuedBehind({ pull: 7, sha, api: fake(["queue"], undefined).api })).toBe(null);
+    // Who is not in line: itself, held, a draft, not queued, a fork (never boards), the train's own batch.
+    const notInLine = [
+      { number: 7, labels: ["queue"] },
+      { number: 8, labels: ["queue", "queue:hold"] },
+      { number: 9, labels: ["queue"], draft: true },
+      { number: 10, labels: ["queue:priority"] },
+      { number: 11, labels: ["queue"], fork: true },
+      { number: 12, labels: ["queue"], branch: "batch/dev-20261130120000" },
+    ];
+    expect(await queuedBehind({ pull: 7, sha, api: fake(["queue"], 0, "dev", notInLine).api, repo: "o/r" })).toBe(null);
+  });
+
+  // The train lands a pull request alone on its own run only when it is the front of a short line: behind another one
+  // in line, it rides the next batch, which cancels that run (2026-11-30: 22 full runs at dev's tip with others in
+  // line, 1,084 runner-min, none landed alone).
+  it("plans the fast tier at the base's tip when others are in line, and says who", async () => {
+    const line = [
+      { number: 7, labels: ["queue"] },
+      { number: 20, labels: ["kind:fix", "queue"] },
+      { number: 21, labels: ["queue", "queue:priority"] },
+      { number: 22, labels: ["queue", "queue:hold"] },
+    ];
+    const { api, asked } = fake(["queue"], 0, "epic/calls", line);
+    expect(await queuedBehind({ pull: 7, sha, api, repo: "o/r" })).toEqual({ behind: 0, line: [20, 21] });
+    expect(asked).toEqual(["pulls/7", `compare/epic/calls...${sha}`, "pulls?base=epic/calls&state=open&per_page=100&page=1"]);
+  });
+
+  it("reads the line past a full page, and at most three pages: past them it plans everything", async () => {
+    const page = (from: number) => Array.from({ length: 100 }, (_, i) => ({ number: from + i, labels: ["kind:fix"] }));
+    const pages = [page(100), page(200), [{ number: 300, labels: ["queue"] }]];
+    expect(await queuedBehind({ pull: 7, sha, api: fake(["queue"], 0, "dev", pages).api, repo: "o/r" })).toEqual({ behind: 0, line: [300] });
+    const far = [page(100), page(200), page(300), [{ number: 400, labels: ["queue"] }]];
+    const { api, asked } = fake(["queue"], 0, "dev", far);
+    expect(await queuedBehind({ pull: 7, sha, api, repo: "o/r" })).toBe(null);
+    expect(asked.filter((p) => p.startsWith("pulls?"))).toHaveLength(3);
   });
 
   // Leaving draft once its fast tier passed: the feeder adds `queue` on its next pass, and the train would cancel a full
@@ -732,7 +780,7 @@ describe("a ready pull request labelled queue", () => {
       ...over,
     });
     /** `reads`: the pull request as each read of it finds it. */
-    const waiting = (reads: { labels?: string[]; draft?: boolean; head?: string }[], { behind = 3, runs = [draftRun()], gate = "CI Success (draft)" } = {}) => {
+    const waiting = (reads: { labels?: string[]; draft?: boolean; head?: string }[], { behind = 3, runs = [draftRun()], gate = "CI Success (draft)", line = [] as number[] } = {}) => {
       const asked: string[] = [];
       let settled = 0;
       let read = 0;
@@ -743,6 +791,8 @@ describe("a ready pull request labelled queue", () => {
           return { labels: (pr.labels ?? []).map((name) => ({ name })), draft: pr.draft ?? false, head: { sha: pr.head ?? sha }, base: { ref: "dev" } };
         }
         if (path === `compare/dev...${sha}`) return { behind_by: behind };
+        if (path === "pulls?base=dev&state=open&per_page=100&page=1")
+          return line.map((number) => ({ number, draft: false, labels: [{ name: "queue" }], head: { ref: `issue-${number}`, repo: { full_name: repo } } }));
         if (path === runsPath) return { workflow_runs: runs };
         const job = path.match(/^actions\/runs\/(\d+)\/jobs\?per_page=100$/);
         if (job) return { jobs: [{ name: gate, conclusion: "success" }] };
@@ -761,26 +811,34 @@ describe("a ready pull request labelled queue", () => {
 
     it("plans the fast tier when the feeder adds `queue` while it waits", async () => {
       const { ask, asked, settled } = waiting([{}, {}, { labels: ["queue"] }]);
-      expect(await ask()).toBe(3);
+      expect(await ask()).toEqual({ behind: 3, line: [] });
       expect(settled()).toBe(2);
       expect(asked.slice(0, 4)).toEqual(["pulls/7", `compare/dev...${sha}`, runsPath, "actions/runs/899/jobs?per_page=100"]);
     });
 
+    // 2026-11-30: #9522, #9469, #9468, #9498 and #9472 got `queue` 1 to 51 s after planning everything at dev's tip.
+    it("waits at the base's tip too when others are in line", async () => {
+      const { ask, asked, settled } = waiting([{}, {}, { labels: ["queue"] }], { behind: 0, line: [20] });
+      expect(await ask()).toEqual({ behind: 0, line: [20] });
+      expect(settled()).toBe(2);
+      expect(asked.slice(0, 3)).toEqual(["pulls/7", `compare/dev...${sha}`, "pulls?base=dev&state=open&per_page=100&page=1"]);
+    });
+
     it("runs everything when `queue` does not come in time", async () => {
       const { ask, settled } = waiting([{}]);
-      expect(await ask()).toBe(0);
+      expect(await ask()).toBe(null);
       expect(settled()).toBe(4);
     });
 
     it("stops waiting, and runs everything, on `queue:hold`, a draft again or another head", async () => {
       for (const then of [{ labels: ["queue:hold"] }, { draft: true }, { head: "7".repeat(40) }]) {
         const { ask, settled } = waiting([{}, then, { labels: ["queue"] }]);
-        expect(await ask()).toBe(0);
+        expect(await ask()).toBe(null);
         expect(settled()).toBe(1);
       }
     });
 
-    it("does not wait at the base's tip, held, or without a green fast tier of this pull request on this head", async () => {
+    it("does not wait at the base's tip with nobody in line, held, or without a green fast tier of this pull request on this head", async () => {
       for (const [reads, opts] of [
         [[{}], { behind: 0 }],
         [[{ labels: ["queue:hold"] }], {}],
@@ -795,7 +853,7 @@ describe("a ready pull request labelled queue", () => {
         [[{}], { runs: [draftRun({ path: ".github/workflows/other.yml" })] }],
       ] as const) {
         const { ask, settled } = waiting([...reads, { labels: ["queue"] }], opts);
-        expect(await ask(), JSON.stringify([reads, opts])).toBe(0);
+        expect(await ask(), JSON.stringify([reads, opts])).toBe(null);
         expect(settled()).toBe(0);
       }
     });
@@ -804,7 +862,7 @@ describe("a ready pull request labelled queue", () => {
   it("names the queue and the batch in its notice, not leaving draft", () => {
     const notice = plan(["apps/website/app/page.tsx"], { draft: true, queued: true }).why.find((w) => w.startsWith("Queued"));
     expect(notice).toBe(
-      "Queued and behind its base: the fast tier only (lint and types, the affected unit tests, Website). The merge train boards it on this run, and its batch's full run is the gate",
+      "Queued, behind its base or behind others in line: the fast tier only (lint and types, the affected unit tests, Website). The merge train boards it on this run, and its batch's full run is the gate",
     );
     expect(plan(["apps/ui/src/App.tsx"], { draft: true, queued: true })).toMatchObject({ full: false, affected: true, packages: false, app: false });
   });

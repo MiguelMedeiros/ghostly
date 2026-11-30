@@ -15,9 +15,9 @@
 // draft, whose run (ready_for_review) plans everything again. Drafts are pushed often, by many sessions at once: the
 // full run is about 14 jobs, 2 of them on macOS, and the free plan runs about 20 jobs at a time, 5 on macOS.
 //
-// A ready pull request that already has `queue` and is behind its base gets the fast tier too (queuedBehind, ci.yml
-// passes --draft=true --queued=true): the merge train's batch, built on the base's tip, runs everything for it. One whose
-// fast tier already passed on its head waits a few minutes for `queue` first.
+// A ready pull request that already has `queue` and is behind its base, or at its tip with others in line, gets the fast
+// tier too (queuedBehind, ci.yml passes --draft=true --queued=true): the merge train's batch, built on the base's tip,
+// runs everything for it. One whose fast tier already passed on its head waits a few minutes for `queue` first.
 
 import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -341,35 +341,66 @@ export async function draftGreen({ sha, run, pull, repo, api }) {
   return null;
 }
 
+/** How many pages of a base's open pull requests `inLine` reads (100 each): past them it does not know, so it says none. */
+export const LINE_PAGES = 3;
+
 /**
- * How many commits of its base a ready pull request labelled `queue` lacks, or 0. Behind its base, it runs the fast tier
- * as a draft does: the merge train boards it on its green "CI Success (draft)" and builds the batch on the base's tip,
- * whose full run is the gate, and it cancels the pull request's own full run, which it would never land on. At the
- * base's tip it runs everything: the train lands a lone pull request on its own run there, and rebases one that is
- * behind onto the tip first, so that run plans everything. Without `queue` (`queue:priority` alone too) it runs
- * everything, as before, but one whose fast tier is already green on this head (it left draft once that passed) first
- * waits up to QUEUE_POLLS for the feeder's `queue`: it stops waiting, and runs everything, as soon as it gets
- * `queue:hold`, turns back into a draft or gets another head.
+ * The other pull requests into `base` in the merge train's line: labelled `queue`, not `queue:hold`, not drafts, not
+ * from a fork (they never board), not the train's own batches. Up to LINE_PAGES pages: one found past a full last page
+ * cannot be told from none, and none is the answer that plans everything.
+ * @param {{ pull: number, base: string, repo?: string, api: (path: string) => Promise<any> }} pr
+ * @returns {Promise<number[]>}
+ */
+export async function inLine({ pull, base, repo, api }) {
+  for (let page = 1; page <= LINE_PAGES; page++) {
+    const open = await api(`pulls?base=${base}&state=open&per_page=100&page=${page}`);
+    const line = open
+      .filter((p) => {
+        const has = (name) => p.labels?.some((l) => l.name === name);
+        const fork = repo !== undefined && p.head?.repo?.full_name !== repo;
+        return p.number !== pull && has(QUEUE) && !has(HOLD) && !p.draft && !fork && !p.head?.ref?.startsWith("batch/");
+      })
+      .map((p) => p.number);
+    if (line.length) return line;
+    if (open.length < 100) return [];
+  }
+  return [];
+}
+
+/**
+ * Whether a ready pull request labelled `queue` runs the fast tier as a draft does, or null: the merge train boards it
+ * on its green "CI Success (draft)" and builds the batch on the base's tip, whose full run is the gate, and it cancels
+ * the pull request's own full run, which it would never land on. So when its head is behind its base (`behind`
+ * commits), and at the base's tip when others are already in line (`line`): the train lands a pull request alone on
+ * its own run only as the front of a short line (merge-train.mjs's holdBatch), so behind another one it rides the next
+ * batch. At the tip with nobody else in line it runs everything: the train lands it alone on that run. Should the
+ * others leave the line first, the train rebases a head at the tip with no full run onto a fresh commit, which runs
+ * everything (goAlone). Without `queue` (`queue:priority` alone too) it runs everything, as before, but one whose fast
+ * tier is already green on this head (it left draft once that passed) first waits up to QUEUE_POLLS for the feeder's
+ * `queue`: it stops waiting, and runs everything, as soon as it gets `queue:hold`, turns back into a draft or gets
+ * another head.
  * @param {{ pull: number, sha: string, api: (path: string) => Promise<any>, run?: number, repo?: string, settle?: () => Promise<void>, polls?: number }} pr
  *   `pull` is the pull request's number, `run` this run's id; without `run` it does not wait
- * @returns {Promise<number>}
+ * @returns {Promise<{ behind: number, line: number[] } | null>}
  */
 export async function queuedBehind({ pull, sha, api, run, repo, settle = () => new Promise((r) => setTimeout(r, SETTLE_MS)), polls = QUEUE_POLLS }) {
   let pr = await api(`pulls/${pull}`);
   const has = (name) => pr.labels?.some((l) => l.name === name);
   const waits = () => !has(HOLD) && !pr.draft && pr.head?.sha === sha;
-  if (!has(QUEUE) && !(run && waits())) return 0;
+  if (!has(QUEUE) && !(run && waits())) return null;
   const { behind_by: behind } = await api(`compare/${pr.base.ref}...${sha}`);
-  if (!(Number.isInteger(behind) && behind > 0)) return 0;
-  if (has(QUEUE)) return behind;
-  if (!(await draftGreen({ sha, run, pull, repo, api }))) return 0;
+  if (!(Number.isInteger(behind) && behind >= 0)) return null;
+  const line = behind > 0 ? [] : await inLine({ pull, base: pr.base.ref, repo, api });
+  if (behind === 0 && !line.length) return null;
+  if (has(QUEUE)) return { behind, line };
+  if (!(await draftGreen({ sha, run, pull, repo, api }))) return null;
   for (let i = 0; i < polls; i++) {
     await settle();
     pr = await api(`pulls/${pull}`);
-    if (!waits()) return 0;
-    if (has(QUEUE)) return behind;
+    if (!waits()) return null;
+    if (has(QUEUE)) return { behind, line };
   }
-  return 0;
+  return null;
 }
 
 // A writer's base change, and GitHub's own when the old base branch was deleted (it tried: failed counts too).
@@ -393,7 +424,7 @@ async function retargeted(api, pulls) {
  * @param {string[] | null} files  null: the files are not known (a push, a list too long to read): every path gate is on
  * @param {{ draft: boolean, queued?: boolean, tested?: boolean, superseded?: boolean }} options  tested: a push to dev
  *   whose tree a green run already tested; superseded: one a newer push's run covers (supersededBy), planned as tested;
- *   queued: a ready pull request with `queue` behind its base (queuedBehind), planned as a draft
+ *   queued: a ready pull request with `queue` behind its base or others in line (queuedBehind), planned as a draft
  */
 export function plan(files, { draft, queued = false, tested = false, superseded = false }) {
   // Only Tauri Backend runs: only a push to dev saves the Cargo cache that pull requests restore. It looks the cache up
@@ -425,7 +456,7 @@ export function plan(files, { draft, queued = false, tested = false, superseded 
     const fast = ["lint and types", "the affected unit tests", ...(site ? ["Website"] : []), ...(rust ? ["Tauri Backend"] : [])];
     why.push(
       queued
-        ? `Queued and behind its base: the fast tier only (${fast.join(", ")}). The merge train boards it on this run, and its batch's full run is the gate`
+        ? `Queued, behind its base or behind others in line: the fast tier only (${fast.join(", ")}). The merge train boards it on this run, and its batch's full run is the gate`
         : `Draft: the fast tier only (${fast.join(", ")}). Leaving draft runs everything`,
     );
   }
@@ -465,15 +496,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     process.exit(behind ? 0 : 1);
   }
   // A ready pull request: exits 0 when it has `queue` (or gets it soon after its fast tier passed on this head) and its
-  // head is behind its base (see queuedBehind), else 1. Any doubt is a 1: the run plans everything, as before.
+  // head is behind its base, or at the tip with others in line (see queuedBehind), else 1. Any doubt is a 1: the run
+  // plans everything, as before.
   if (process.argv.includes("--queued-behind")) {
     const { PR_HEAD_SHA: sha, PR_NUMBER: pull, GITHUB_RUN_ID: run, GITHUB_REPOSITORY: repo } = process.env;
-    const behind = await queuedBehind({ pull: Number(pull), sha, api, run: Number(run), repo }).catch((e) => {
+    const queued = await queuedBehind({ pull: Number(pull), sha, api, run: Number(run), repo }).catch((e) => {
       console.log(`::notice::Could not read whether this pull request is queued behind its base (${e.message}): everything runs`);
-      return 0;
+      return null;
     });
-    if (behind) console.log(`::notice::This pull request has \`${QUEUE}\` and its head is ${behind} commit(s) behind its base: the merge train's batch runs everything, so this run runs the fast tier`);
-    process.exit(behind ? 0 : 1);
+    if (queued?.behind) console.log(`::notice::This pull request has \`${QUEUE}\` and its head is ${queued.behind} commit(s) behind its base: the merge train's batch runs everything, so this run runs the fast tier`);
+    else if (queued) console.log(`::notice::This pull request has \`${QUEUE}\` at its base's tip, behind ${queued.line.map((n) => `#${n}`).join(", ")} in line: the merge train boards it with them, and their batch runs everything, so this run runs the fast tier`);
+    process.exit(queued ? 0 : 1);
   }
   const queued = process.argv.includes("--queued=true");
   let files = null;
