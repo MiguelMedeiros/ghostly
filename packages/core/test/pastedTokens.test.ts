@@ -17,6 +17,8 @@ const PASTES = [
   "code: X", "Join our group: X.", "Here: <X>.", "  X  \n", "Link → X !",
   // A `/` a link ends with, typed or added by a chat app's linkifier: `inviteRouteCode` drops it from an invite's route.
   "X/", "X//", "<X/>.",
+  // German, Czech or Danish quotes: "„X“" was "a typo".
+  "„X“", "‚X‘", "»X«", "› X ‹", "Hier: „X“.",
 ];
 const NOW = Math.floor(Date.now() / 1000);
 const web = (code: string) => `https://ghostly.tools/#${code}`;
