@@ -29,6 +29,12 @@ import { InspectorTab } from "./InspectorTab";
 import { MarketTab } from "./MarketTab";
 import { EvidenceTab } from "./EvidenceTab";
 
+/** For the host's loader (`loadPlsEscrowStudio`): the Studio opens once the app language's strings are here too. */
+// It has to come from this chunk, the one the loader imports (a second import would split i18n out into a chunk of its
+// own); editing this file in dev reloads the page instead of hot-swapping it.
+// eslint-disable-next-line react-refresh/only-export-components
+export { loadStudioLocale } from "./i18n";
+
 export interface StudioChatContext {
   linkId: string;
   contactName: string;
