@@ -84,8 +84,9 @@ const STORE_READ_PARALLEL = 4;
 const REVOCATIONS_SLICE_MS = 10;
 /**
  * `ghostly-revoke.json` files whose result for one app is kept, so an unchanged one is not read again (the oldest dropped
- * first): at most this many, and of the lists held at most one file's limit of bytes in all. A publisher's file is
- * small; nine large ones beside one app's URLs, or one that changes at every check, would stay for the engine's life.
+ * first): at most this many, or the ones the last update check read, and of the lists held at most one file's limit of
+ * bytes in all. A publisher's file is small; nine large ones beside one app's URLs, or one that changes at every check,
+ * would stay for the engine's life.
  */
 const REVOCATION_FILES_KEPT = { max: 64, bytes: APP_FETCH_LIMITS.revocationsBytes } as const;
 /**
@@ -884,6 +885,13 @@ export class Apps {
   private readonly behindReads = new Map<string, { url: string; index: AppStoreIndex; digest: string }>();
   /** `ghostly-revoke.json` files checked, by the SHA-256 of their bytes and the app read (`<digest> <ref>`): that app's revocations in it, and the bytes the list counts for. */
   private readonly revocationFiles = new Map<string, { revocations: SignedAppRevocation[]; bytes: number }>();
+  /**
+   * The `revocationFiles` the last update check read, and the one running now (null outside a check): past
+   * `REVOCATION_FILES_KEPT.max` only the others go. With the oldest going first, a check of more files than that (22
+   * apps with three places each) dropped each before it was read again, and every file was parsed again at each check.
+   */
+  private revocationFilesChecked = new Set<string>();
+  private revocationFilesRead: Set<string> | null = null;
   /** Whether every entry of a `ghostly-revoke.json` verified, by the SHA-256 of its bytes: at most `REVOCATION_VERDICTS_KEPT`. */
   private readonly revocationVerdicts = new Map<string, boolean>();
   /**
@@ -1641,6 +1649,7 @@ export class Apps {
     const verdict = this.revocationVerdicts.get(id);
     if (verdict === false) return null;
     const key = `${id} ${ref}`;
+    this.revocationFilesRead?.add(key);
     const known = this.revocationFiles.get(key);
     if (known !== undefined) {
       this.revocationFiles.delete(key);
@@ -1654,7 +1663,9 @@ export class Apps {
     let held = 0;
     for (const file of this.revocationFiles.values()) held += file.bytes;
     for (const [old, file] of this.revocationFiles) {
-      if (this.revocationFiles.size <= REVOCATION_FILES_KEPT.max && held <= REVOCATION_FILES_KEPT.bytes) break;
+      const tooLarge = held > REVOCATION_FILES_KEPT.bytes;
+      if (this.revocationFiles.size <= REVOCATION_FILES_KEPT.max && !tooLarge) break;
+      if (!tooLarge && (this.revocationFilesRead?.has(old) || this.revocationFilesChecked.has(old))) continue;
       this.revocationFiles.delete(old);
       held -= file.bytes;
     }
@@ -2297,8 +2308,11 @@ export class Apps {
     this.revocationReads = new Map();
     const read = new Set<string>();
     this.listingsRead = read;
+    const filesRead = new Set<string>();
+    this.revocationFilesRead = filesRead;
     try {
       const out = (await Promise.all(pooled(apps, APP_CHECK_PARALLEL, (app) => this.checkApp(app, stores).catch(() => null)))).filter((r) => r !== null);
+      this.revocationFilesChecked = filesRead;
       this.unreachedChecks = out.some((r) => r.unreached) ? this.unreachedChecks + 1 : 0;
       for (const missed of this.listingMisses.keys()) if (!read.has(missed)) this.listingMisses.delete(missed);
       // A file at a commit no installed app's places name any more (uninstalled, or past its kept earlier places) goes.
@@ -2316,6 +2330,7 @@ export class Apps {
       this.revocationSplits = null;
       this.revocationReads = null;
       this.listingsRead = null;
+      this.revocationFilesRead = null;
     }
   }
 
