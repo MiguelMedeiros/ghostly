@@ -100,6 +100,12 @@ export function PlsEscrowStudio({
   // Market directory sources: seeded BIP-340 demo listings + chat/group message scans + user imports/publications
   const [marketEntries, setMarketEntries] = useState<readonly unknown[]>(() => [...getSeededDemoMarketListings()]);
 
+  // A button that switches tabs sits in the panel it hides: the focus goes to the tab it shows, not to the page.
+  const showTab = useCallback((next: StudioTabId) => {
+    setTab(next);
+    tabRefs.current[next]?.focus();
+  }, []);
+
   useEffect(() => {
     if (tab === "market" && !marketOpened) {
       setMarketOpened(true);
@@ -352,11 +358,11 @@ export function PlsEscrowStudio({
         arbitratorXonly: listing.authorXonly,
         ...(listing.priceSats != null && listing.priceSats >= 0 ? { arbitratorFeeInput: String(listing.priceSats) } : {}),
       }));
-      setTab("builder");
+      showTab("builder");
       setCopyErrorDetails(null);
       setStatusMessage(s("market.selectedToast", { title: isolate(listing.title) }));
     },
-    [s],
+    [s, showTab],
   );
 
   const onTabKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -371,9 +377,7 @@ export function PlsEscrowStudio({
     else if (e.key === "End") nextIdx = TABS.length - 1;
     if (nextIdx >= 0) {
       e.preventDefault();
-      const nextTab = TABS[nextIdx]!;
-      setTab(nextTab);
-      tabRefs.current[nextTab]?.focus();
+      showTab(TABS[nextIdx]!);
     }
   };
 
@@ -516,7 +520,7 @@ export function PlsEscrowStudio({
               if (!outcome.ok || usesSampleKey) return;
               void sendToChat(txt);
             }}
-            onOpenInspector={() => setTab("inspector")}
+            onOpenInspector={() => showTab("inspector")}
             s={s}
             language={language}
           />
