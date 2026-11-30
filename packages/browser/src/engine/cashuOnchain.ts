@@ -302,6 +302,30 @@ const DEFAULT_ESPLORA_URLS: Record<BitcoinNetwork, readonly string[]> = {
 
 const URGENT_RBF_HEADROOM_BLOCKS = 18;
 
+const MAINNET_GENESIS = "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f";
+const TESTNET3_GENESIS = "000000000933ea01ad0ee984209779baaec3ced90fa3f408719526f8d77f4943";
+const TESTNET4_GENESIS = "00000000da84f2bafbbc53dee25a72ae507ff4914b867c565be350b0da8bf043";
+/** Every signet, Mutinynet too, starts from the same block 0 (BIP 325). */
+const SIGNET_GENESIS = "00000008819873e925422c1ff0f99f7cc9bbb232af63a077a480a3633bee1ef6";
+const REGTEST_GENESIS = "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206";
+
+/**
+ * The block 0 an Esplora server must answer (`/block-height/0`) to be read for a withdrawal on each network: the
+ * same hashes the BDK provider names chains by. `testnet` is testnet3 or testnet4: the providers file both as it.
+ */
+const GENESIS_BY_NETWORK: Record<BitcoinNetwork, readonly string[]> = {
+  bitcoin: [MAINNET_GENESIS],
+  testnet: [TESTNET3_GENESIS, TESTNET4_GENESIS],
+  signet: [SIGNET_GENESIS],
+  mutinynet: [SIGNET_GENESIS],
+  regtest: [REGTEST_GENESIS],
+};
+
+/** Path segments that name a test network on a shared explorer host (`mempool.space/testnet4/api`, `/api/signet`). */
+const TEST_NETWORK_PATH = /(?:^|\/)(?:testnet|testnet3|testnet4|signet|mutinynet|regtest)(?:\/|$)/i;
+/** Public Mainnet Esplora hosts: their API outside a test-network path serves Mainnet. */
+const MAINNET_ESPLORA_HOSTS = new Set(["blockstream.info", "www.blockstream.info", "mempool.space", "www.mempool.space"]);
+
 function isLocalHostname(hostname: string): boolean {
   return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]" || hostname === "::1";
 }
@@ -320,12 +344,16 @@ function normalizeServiceUrl(raw: string, label: string, walletMode: WalletNetwo
     throw new CashuOnchainSwapError("invalid_input", `${label} must not include query parameters or fragments`);
   }
   const host = parsed.hostname.toLowerCase().replace(/\.+$/, "");
+  const testPath = TEST_NETWORK_PATH.test(parsed.pathname);
   if (walletMode === "testnet" && host === "api.boltz.exchange") {
     throw new CashuOnchainSwapError("network_mismatch", "Refusing to contact Mainnet Boltz endpoint in Testnet mode");
   }
+  if (walletMode === "testnet" && MAINNET_ESPLORA_HOSTS.has(host) && !testPath) {
+    throw new CashuOnchainSwapError("network_mismatch", "Refusing to contact a Mainnet explorer in Testnet mode");
+  }
   if (
     walletMode === "mainnet" &&
-    (host.includes("mutinynet") || host.includes("testnet") || host.includes("signet") || isLocalHostname(host))
+    (host.includes("mutinynet") || host.includes("testnet") || host.includes("signet") || testPath || isLocalHostname(host))
   ) {
     throw new CashuOnchainSwapError("network_mismatch", "Refusing to contact Testnet/local endpoint in Mainnet mode");
   }
@@ -507,6 +535,11 @@ export class CashuOnchainManager {
   private recoveryPaces?: AskBackoff<string>;
   /** Each withdrawal's row as the last recovery pass left it (`state|updatedAt`): a row changed since asks at once. */
   private readonly recoveryMarks = new Map<string, string>();
+  /**
+   * The block 0 hash each Esplora server answered, asked once per run. A server that could not be asked is not kept:
+   * it is left out until a later read gets its answer.
+   */
+  private readonly esploraGeneses = new Map<string, Promise<string | undefined>>();
 
   constructor(
     private readonly host: CashuWalletOnchainHost,
@@ -549,6 +582,7 @@ export class CashuOnchainManager {
     // A start asks every stored withdrawal at once, whatever pace an earlier run had reached.
     this.recoveryPaces = undefined;
     this.recoveryMarks.clear();
+    this.esploraGeneses.clear();
     void this.recoverPendingOnchainSwaps().catch(() => {});
   }
 
@@ -753,6 +787,7 @@ export class CashuOnchainManager {
     requestedFeeRate: number | undefined,
     boltzUrl: string | undefined,
     esploraUrls: readonly string[],
+    bitcoinNetwork: BitcoinNetwork,
   ): Promise<number> {
     if (requestedFeeRate !== undefined) {
       if (typeof requestedFeeRate !== "number" || !Number.isFinite(requestedFeeRate) || requestedFeeRate < 1 || requestedFeeRate > 5_000) {
@@ -760,7 +795,7 @@ export class CashuOnchainManager {
       }
       return requestedFeeRate;
     }
-    for (const esplora of esploraUrls) {
+    for (const esplora of await this.esplorasOnChain(esploraUrls, bitcoinNetwork)) {
       try {
         const res = await boundedFetch(this.fetcher, `${esplora}/fee-estimates`, {}, 6_000);
         if (res.status === 200) {
@@ -789,6 +824,39 @@ export class CashuOnchainManager {
       }
     }
     return 2;
+  }
+
+  /**
+   * The servers of `esploraUrls`, in their order, that are on `bitcoinNetwork`'s chain: each answers its block 0 once
+   * per run (`/block-height/0`). One on another chain is left out for the run; one that could not be asked is left out
+   * of this read and asked again by the next. None left: nothing is read from Esplora, as when every server is down.
+   */
+  private async esplorasOnChain(esploraUrls: readonly string[], bitcoinNetwork: BitcoinNetwork): Promise<string[]> {
+    const wanted = GENESIS_BY_NETWORK[bitcoinNetwork];
+    const answers = await Promise.all(esploraUrls.map((esplora) => this.esploraGenesis(esplora)));
+    return esploraUrls.filter((_, i) => answers[i] !== undefined && wanted.includes(answers[i]));
+  }
+
+  /** The Esplora servers a stored withdrawal is read from: its own (or its network's defaults) that are on its chain. */
+  private swapEsploras(swap: StoredOnchainSwap): Promise<string[]> {
+    return this.esplorasOnChain(swap.esploraUrls ?? DEFAULT_ESPLORA_URLS[swap.bitcoinNetwork], swap.bitcoinNetwork);
+  }
+
+  private esploraGenesis(esplora: string): Promise<string | undefined> {
+    const known = this.esploraGeneses.get(esplora);
+    if (known) return known;
+    const asked = boundedFetch(this.fetcher, `${esplora}/block-height/0`, {}, 6_000)
+      .then((res) => {
+        const hash = res.body.trim().toLowerCase();
+        return res.status === 200 && /^[0-9a-f]{64}$/.test(hash) ? hash : undefined;
+      })
+      .catch(() => undefined)
+      .then((hash) => {
+        if (hash === undefined && this.esploraGeneses.get(esplora) === asked) this.esploraGeneses.delete(esplora);
+        return hash;
+      });
+    this.esploraGeneses.set(esplora, asked);
+    return asked;
   }
 
   private async fetchCurrentBlockHeight(esploraUrls: readonly string[]): Promise<number | undefined> {
@@ -1134,7 +1202,7 @@ export class CashuOnchainManager {
       });
 
     const mints = this.resolveCandidateMints(network, request.mint);
-    const feeRateSatPerVb = await this.estimateFeeRate(request.feeRateSatPerVb, boltzUrl, esploraUrls);
+    const feeRateSatPerVb = await this.estimateFeeRate(request.feeRateSatPerVb, boltzUrl, esploraUrls, bitcoinNetwork);
 
     let lastError: unknown;
     let cachedPair: BoltzReversePairInfo | undefined;
@@ -1247,7 +1315,7 @@ export class CashuOnchainManager {
       });
 
     const mints = this.resolveCandidateMints(network, request.mint);
-    const feeRateSatPerVb = await this.estimateFeeRate(request.feeRateSatPerVb, boltzUrl, esploraUrls);
+    const feeRateSatPerVb = await this.estimateFeeRate(request.feeRateSatPerVb, boltzUrl, esploraUrls, bitcoinNetwork);
 
     let chosenMint: string | undefined;
     let chosenWallet: Wallet | undefined;
@@ -1605,7 +1673,9 @@ export class CashuOnchainManager {
   }): Promise<StoredOnchainSwap> {
     const pair = params.pair ?? (await this.fetchBoltzPairInfo(params.boltzUrl));
     // Fail closed if Esplora cannot confirm current chain tip height (never trust Boltz for tip height).
-    const currentBlockHeight = await this.fetchCurrentBlockHeight(params.esploraUrls);
+    const currentBlockHeight = await this.fetchCurrentBlockHeight(
+      await this.esplorasOnChain(params.esploraUrls, params.bitcoinNetwork),
+    );
     if (currentBlockHeight === undefined) {
       throw new CashuOnchainSwapError(
         "network_unreachable",
@@ -2003,7 +2073,7 @@ export class CashuOnchainManager {
     verifiedTree: VerifiedBoltzReverseSwapTree,
     signal?: AbortSignal,
   ): Promise<{ utxo?: BoltzLockupUtxo; tipHeight?: number; terminalFailure?: string }> {
-    const esploraUrls = swap.esploraUrls ?? DEFAULT_ESPLORA_URLS[swap.bitcoinNetwork];
+    const esploraUrls = await this.swapEsploras(swap);
     const boltzUrl = swap.boltzUrl;
     const tipHeight = await this.fetchCurrentBlockHeight(esploraUrls);
 
@@ -2409,7 +2479,7 @@ export class CashuOnchainManager {
     let { swap } = params;
     const preimageBytes = hexToBytes(params.preimageHex.toLowerCase());
     const claimSecretBytes = hexToBytes(params.claimSecretKeyHex.toLowerCase());
-    const esploraUrls = swap.esploraUrls ?? DEFAULT_ESPLORA_URLS[swap.bitcoinNetwork];
+    const esploraUrls = await this.swapEsploras(swap);
     const hadAcceptedClaimPending = swap.state === "claim_pending" && Boolean(swap.txid);
     const hasExistingClaimForUtxo =
       Boolean(swap.txid) && swap.lockupTxid === params.utxo.txid && swap.lockupVout === params.utxo.vout;
@@ -2692,7 +2762,11 @@ export class CashuOnchainManager {
    * - Reconciles expired/failed swaps with `CashuWallet` so `UNSPENT` Cashu proofs are automatically unreserved.
    * - Wipes sealed secrets from storage only once terminal (`claimed`, `refunded`, `failed`).
    */
-  async recoverPendingOnchainSwaps(params?: { network?: WalletNetwork }): Promise<PendingOnchainSwapView[]> {
+  async recoverPendingOnchainSwaps(params?: {
+    network?: WalletNetwork;
+    /** Only the withdrawals of these mints (a mint's removal waits for its own, not for every mint's). */
+    mints?: readonly string[];
+  }): Promise<PendingOnchainSwapView[]> {
     return this.recoveryPass(params, true);
   }
 
@@ -2708,7 +2782,7 @@ export class CashuOnchainManager {
    * the earliest one.
    */
   private async recoveryPass(
-    params: { network?: WalletNetwork } | undefined,
+    params: { network?: WalletNetwork; mints?: readonly string[] } | undefined,
     everyOne: boolean,
   ): Promise<PendingOnchainSwapView[]> {
     const stored = await this.readAllStoredSwaps();
@@ -2716,21 +2790,24 @@ export class CashuOnchainManager {
     const openIds = new Set(open.map((s) => s.id));
     this.recoveryPace.keepOnly(openIds);
     for (const id of this.recoveryMarks.keys()) if (!openIds.has(id)) this.recoveryMarks.delete(id);
-    const pending = open.filter((s) => !params?.network || s.network === params.network);
+    const wantedMints = params?.mints ? new Set(params.mints) : undefined;
+    const pending = open.filter(
+      (s) => (!params?.network || s.network === params.network) && (!wantedMints || wantedMints.has(s.mint)),
+    );
     const rowMark = (s: StoredOnchainSwap) => `${s.state}|${s.updatedAt}`;
     let nextAt = Number.POSITIVE_INFINITY;
 
-    for (const swap of pending) {
+    const recoverOne = async (swap: StoredOnchainSwap): Promise<void> => {
       if (this.activeSwaps.has(swap.id)) {
         nextAt = Math.min(nextAt, Date.now() + this.recoveryIntervalMs);
-        continue;
+        return;
       }
       const mark = rowMark(swap);
       // Changed since the last pass (a watch, a background settle): asked at once.
       if (this.recoveryMarks.get(swap.id) !== mark) this.recoveryPace.forget(swap.id);
       if (!everyOne && !this.recoveryPace.due(swap.id, Date.now())) {
         nextAt = Math.min(nextAt, this.recoveryPace.at(swap.id, Date.now()));
-        continue;
+        return;
       }
       let updated: StoredOnchainSwap | null;
       try {
@@ -2744,13 +2821,29 @@ export class CashuOnchainManager {
       if (updated && isTerminalOnchainSwapState(updated.state)) {
         this.recoveryPace.forget(swap.id);
         this.recoveryMarks.delete(swap.id);
-        continue;
+        return;
       }
       const after = updated ? rowMark(updated) : mark;
       this.recoveryPace.missed(swap.id, Date.now(), after !== mark);
       this.recoveryMarks.set(swap.id, after);
       nextAt = Math.min(nextAt, this.recoveryPace.at(swap.id, Date.now()));
+    };
+
+    // One mint that hangs (up to 20 s an ask) holds up only its own withdrawals: a mint's NUT-05 withdrawals are asked
+    // one after another, in stored order, while other mints' lines and each Boltz withdrawal (it waits on its own swap
+    // at Boltz and on Esplora) run beside them.
+    const lines = new Map<string, StoredOnchainSwap[]>();
+    for (const swap of pending) {
+      const line = swap.route === "nut05_onchain" ? `mint ${swap.mint}` : `boltz ${swap.id}`;
+      const queued = lines.get(line);
+      if (queued) queued.push(swap);
+      else lines.set(line, [swap]);
     }
+    await Promise.allSettled(
+      [...lines.values()].map(async (line) => {
+        for (const swap of line) await recoverOne(swap);
+      }),
+    );
 
     if (nextAt !== Number.POSITIVE_INFINITY && !this.stopped) {
       this.scheduleRecovery(nextAt - Date.now());
@@ -2815,7 +2908,7 @@ export class CashuOnchainManager {
   }
 
   private async recoverSingleBoltzSwap(swap: StoredOnchainSwap): Promise<StoredOnchainSwap> {
-    const esploraUrls = swap.esploraUrls ?? DEFAULT_ESPLORA_URLS[swap.bitcoinNetwork];
+    const esploraUrls = await this.swapEsploras(swap);
 
     const hasTreeMetadata =
       Boolean(swap.swapTree) &&
