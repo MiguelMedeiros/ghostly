@@ -100,6 +100,18 @@ const BASE_POLL_MS = 15_000;
 const MAX_BACKOFF_MS = 120_000;
 const APPROVAL_TTL_MS = 30 * 60_000;
 
+/**
+ * Esplora poll interval for an escrow that has gone `quietMs` without a change: 15 s right after one, then backing
+ * off so an escrow left joined, funded or disputed for days does not read the same address every 15 s. Frames about
+ * the escrow reset the quiet time and poll at once.
+ */
+function watchIntervalMs(state: EscrowMachineState["state"], quietMs: number): number {
+  if (quietMs < 10 * 60_000) return BASE_POLL_MS;
+  if (quietMs < 60 * 60_000) return 60_000;
+  if (quietMs < 24 * 60 * 60_000) return 5 * 60_000;
+  return state === "joined" ? 60 * 60_000 : 15 * 60_000;
+}
+
 export type EscrowGatedAction = "fund" | "release" | "refund" | "arbitrate" | "sweep";
 
 export interface EscrowStoredRecord {
@@ -1031,6 +1043,8 @@ export class EscrowOps {
   private abortController = new AbortController();
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private inFlightPolls = new Map<string, Promise<EscrowView | undefined>>();
+  /** When each escrow last changed (a frame or a chain change), pacing its Esplora polls by `watchIntervalMs`. */
+  private watchChangedAt = new Map<string, number>();
   private lastEmittedTs = 0;
   private started = false;
   private stopped = false;
@@ -1071,6 +1085,7 @@ export class EscrowOps {
           for (const rec of storedRecords) {
             if (rec && typeof rec.id === "string" && rec.machine) {
               this.records.set(rec.id, rec);
+              this.watchChangedAt.set(rec.id, Math.min(rec.machine.updatedAt, Date.now()));
             }
           }
         }
@@ -1123,7 +1138,9 @@ export class EscrowOps {
 
   wake(): void {
     if (this.stopped || !this.started) return;
+    // Only an escrow whose last poll failed polls at once; the others keep their pace (an app return is no news).
     for (const rec of this.records.values()) {
+      if (rec.pollFailures === 0) continue;
       rec.pollFailures = 0;
       rec.nextPollAt = 0;
     }
@@ -2167,6 +2184,8 @@ export class EscrowOps {
 
     existing.machine = nextMachine;
     this.queueCardEditIfMine(existing);
+    this.watchChangedAt.set(existing.id, Date.now());
+    existing.nextPollAt = 0;
 
     const pollNow =
       (frame.op === "escrow.tx_status" || frame.op === "escrow.settled" || nextMachine.state === "joined") &&
@@ -2276,6 +2295,16 @@ export class EscrowOps {
       s === "settling" ||
       s === "disputed"
     );
+  }
+
+  private watchIntervalOf(rec: EscrowStoredRecord): number {
+    const now = Date.now();
+    let since = this.watchChangedAt.get(rec.id);
+    if (since === undefined || !Number.isFinite(since)) {
+      since = now;
+      this.watchChangedAt.set(rec.id, since);
+    }
+    return watchIntervalMs(rec.machine.state, Math.max(0, now - since));
   }
 
   private scheduleWatcher(delayMs?: number): void {
@@ -2464,9 +2493,10 @@ export class EscrowOps {
         });
       }
 
+      if (changed) this.watchChangedAt.set(record.id, Date.now());
       record.pollFailures = 0;
       record.lastPolledAt = Date.now();
-      record.nextPollAt = Date.now() + BASE_POLL_MS;
+      record.nextPollAt = Date.now() + this.watchIntervalOf(record);
       if (changed) this.node.emitState();
     } catch {
       record.pollFailures++;
@@ -2474,7 +2504,7 @@ export class EscrowOps {
         MAX_BACKOFF_MS,
         BASE_POLL_MS * 2 ** Math.min(4, record.pollFailures - 1),
       );
-      record.nextPollAt = Date.now() + backoff;
+      record.nextPollAt = Date.now() + Math.max(backoff, this.watchIntervalOf(record));
     }
     return this.viewOf(record);
   }
