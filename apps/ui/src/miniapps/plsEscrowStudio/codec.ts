@@ -1,5 +1,3 @@
-/* eslint-disable-next-line @typescript-eslint/triple-slash-reference */
-/// <reference path="./plsEscrowLazy.d.ts" />
 import { sha256 } from "@noble/hashes/sha2.js";
 import { isZ32Key as isValidZ32PeerKey } from "@ghostly/core";
 import {
@@ -48,7 +46,7 @@ import {
   type PlsMarketStatus,
   type PlsTapLeafKind,
   type PlsUnsignedContract,
-} from "../../../../../packages/core/src/plsEscrow.ts?plsStudio";
+} from "@ghostly/core/plsEscrow";
 
 const UTF8_ENCODER = new TextEncoder();
 export function studioUtf8Encode(text: string): Uint8Array {
