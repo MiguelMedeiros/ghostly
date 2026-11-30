@@ -29,15 +29,11 @@ export function CreateEscrowModal({ linkId, onClose }: CreateEscrowModalProps) {
   const backdrop = useBackdropDismiss(onClose);
   useDialogFocus(panelRef, onClose);
 
-  const isGroup = linkId.startsWith("group:");
-
   const [role, setRole] = useState<"buyer" | "seller">("buyer");
   const [amountInput, setAmountInput] = useState("21000");
   const [termsInput, setTermsInput] = useState("");
   const [network, setNetwork] = useState<EscrowNetwork>("signet");
-  const [collateralType, setCollateralType] = useState<EscrowCollateralType>(
-    isGroup ? "taproot-v0" : "taproot-csv-v1",
-  );
+  const [collateralType, setCollateralType] = useState<EscrowCollateralType>("taproot-v0");
   const [csvBlocksInput, setCsvBlocksInput] = useState("144");
   const [payoutAddress, setPayoutAddress] = useState("");
   const [arbitratorPeer, setArbitratorPeer] = useState("");
@@ -54,9 +50,6 @@ export function CreateEscrowModal({ linkId, onClose }: CreateEscrowModalProps) {
   const handleSelectMode = (nextMode: EscrowCollateralType) => {
     setError(null);
     setCollateralType(nextMode);
-    if (!isGroup && nextMode === "taproot-v0") {
-      setAdvancedOpen(true);
-    }
   };
 
   const handleSubmit = async () => {
@@ -94,14 +87,9 @@ export function CreateEscrowModal({ linkId, onClose }: CreateEscrowModalProps) {
     }
 
     const trimmedArbitrator = arbitratorPeer.trim();
-    if (!isGroup && collateralType === "taproot-v0" && !trimmedArbitrator) {
-      setAdvancedOpen(true);
-      setError(e("create.arbitratorRequired"));
-      return;
-    }
     if (trimmedArbitrator && !Z32_KEY_RE.test(trimmedArbitrator)) {
       setAdvancedOpen(true);
-      setError(e("create.arbitratorRequired"));
+      setError(e("create.arbitratorInvalid"));
       return;
     }
 
@@ -283,18 +271,14 @@ export function CreateEscrowModal({ linkId, onClose }: CreateEscrowModalProps) {
             {e("create.modeLabel")}
           </span>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 min-w-0">
-            {(
-              isGroup
-                ? (["taproot-v0", "taproot-csv-v1"] as const)
-                : (["taproot-csv-v1", "taproot-v0"] as const)
-            ).map((mode) => {
+            {(["taproot-v0", "taproot-csv-v1"] as const).map((mode) => {
               const active = collateralType === mode;
               const titleKey =
-                mode === "taproot-v0" ? "create.mode2of3" : "create.mode2of2Csv";
+                mode === "taproot-v0" ? "create.mode2of3" : "create.mode2of3Csv";
               const hintKey =
                 mode === "taproot-v0"
                   ? "create.mode2of3Hint"
-                  : "create.mode2of2CsvHint";
+                  : "create.mode2of3CsvHint";
               return (
                 <button
                   key={mode}
@@ -397,30 +381,28 @@ export function CreateEscrowModal({ linkId, onClose }: CreateEscrowModalProps) {
                 </div>
               )}
 
-              {(!isGroup || collateralType === "taproot-v0") && (
-                <div className="space-y-1 min-w-0">
-                  <label
-                    htmlFor={`${titleId}-arb`}
-                    className="block text-[11px] font-medium text-text-secondary"
-                  >
-                    {e("create.arbitratorLabel")}
-                  </label>
-                  <input
-                    id={`${titleId}-arb`}
-                    type="text"
-                    dir="ltr"
-                    translate="no"
-                    data-testid="create-escrow-arbitrator"
-                    value={arbitratorPeer}
-                    onChange={(ev) => {
-                      setError(null);
-                      setArbitratorPeer(ev.target.value);
-                    }}
-                    placeholder={e("create.arbitratorPlaceholder")}
-                    className={`${fieldInput} font-mono text-xs`}
-                  />
-                </div>
-              )}
+              <div className="space-y-1 min-w-0">
+                <label
+                  htmlFor={`${titleId}-arb`}
+                  className="block text-[11px] font-medium text-text-secondary"
+                >
+                  {e("create.arbitratorLabel")}
+                </label>
+                <input
+                  id={`${titleId}-arb`}
+                  type="text"
+                  dir="ltr"
+                  translate="no"
+                  data-testid="create-escrow-arbitrator"
+                  value={arbitratorPeer}
+                  onChange={(ev) => {
+                    setError(null);
+                    setArbitratorPeer(ev.target.value);
+                  }}
+                  placeholder={e("create.arbitratorPlaceholder")}
+                  className={`${fieldInput} font-mono text-xs`}
+                />
+              </div>
 
               <div className="space-y-1 min-w-0">
                 <label

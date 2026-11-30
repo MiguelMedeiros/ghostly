@@ -27,7 +27,6 @@ import {
 } from "@ghostly/core";
 import { snapshotDatabase, restoreDatabase } from "../src/backup/database";
 import { messageAttention } from "../src/engine/attention";
-import { sealSecret } from "../src/engine/dataKey";
 import {
   EscrowEsploraClient,
   escrowExplorerTxUrl,
@@ -35,6 +34,7 @@ import {
   type EsploraOutspend,
 } from "../src/engine/escrowEsplora";
 import {
+  ESCROW_MARKET_SEED_KEY,
   ESCROW_MASTER_SEED_KEY,
   EscrowOps,
   buildSignedTaprootKeyPathSweepTx,
@@ -1905,32 +1905,23 @@ describe("EscrowOps WISP 208 Engine Manager", () => {
     expect(receiveAddrSpy).toHaveBeenCalledTimes(1);
     expect(walletProp.escrow.roles.buyer.payoutAddress).toBe(walletExternalKp.address);
 
-    // 3. Deterministic `escrowMasterSeed` from `profileDid` across wiped IDB + backup snapshot/restore + Clear All Data!
-    const identity = createIdentity();
-    const sealedDidSeed = await sealSecret(identity.seedB64, {
-      store: STORES.settings,
-      key: "profileDid",
-      field: "did.seed",
-    });
+    // 3. Lazy random `escrowMasterSeed` (unlinked from `profileDid` & `pls-market/1`), preserved in backups, and `pls-market/1` author rotation on Clear All Data!
     await transact([STORES.settings], (s) => {
       s[STORES.settings].delete(ESCROW_MASTER_SEED_KEY);
-      s[STORES.settings].put(
-        {
-          seed: sealedDidSeed,
-          publicKey: toBase64Url(identity.publicKey),
-          createdAt: Date.now(),
-          listed: [],
-        },
-        "profileDid",
-      );
+      s[STORES.settings].delete(ESCROW_MARKET_SEED_KEY);
+      s[STORES.settings].delete("escrowRecords");
     });
-    (peers.seller.ops.node as unknown as { did?: { deviceSetSeed: () => Promise<Uint8Array> } }).did = {
-      deviceSetSeed: async () => new Uint8Array(identity.seed),
-    };
     peers.seller.ops["masterSeedHex"] = null;
-    const addrRun1 = await peers.seller.ops.fallbackPayoutAddress("signet", "esc_detseed0001", "seller");
+    peers.seller.ops["marketSeedHex"] = null;
 
-    // Snapshot & restore database to a fresh DB name and verify `ESCROW_MASTER_SEED_KEY` is preserved!
+    // Reading/listing without proposing or joining does NOT create `ESCROW_MASTER_SEED_KEY`!
+    await peers.seller.ops.escrowList({ linkId: groupLinkId });
+    expect(
+      await wrap((await store(STORES.settings, "readonly")).get(ESCROW_MASTER_SEED_KEY)),
+    ).toBeUndefined();
+
+    // Deriving a fallback payout lazily seals random `ESCROW_MASTER_SEED_KEY` and preserves it across snapshot/restore!
+    const addrRun1 = await peers.seller.ops.fallbackPayoutAddress("signet", "esc_detseed0001", "seller");
     const snap = await snapshotDatabase(databaseName());
     expect(snap).not.toBeNull();
     const restoredDbName = `ghostly_escrow_backup_${Date.now()}`;
@@ -1938,18 +1929,55 @@ describe("EscrowOps WISP 208 Engine Manager", () => {
     const settingsSnap = snap!.stores.find((st) => st.name === STORES.settings)!;
     expect(settingsSnap.keys).toContain(ESCROW_MASTER_SEED_KEY);
 
-    // Clear all profile data (`clearProfileStores`) MUST keep `ESCROW_MASTER_SEED_KEY` intact like wallet records!
-    await clearProfileStores();
-    const keptSeed = await wrap((await store(STORES.settings, "readonly")).get(ESCROW_MASTER_SEED_KEY));
-    expect(keptSeed).toBeDefined();
-
-    // Even if `ESCROW_MASTER_SEED_KEY` is missing on a fresh device restored from `profileDid` seed alone, it derives the exact same key!
-    await transact([STORES.settings], (s) => {
-      s[STORES.settings].delete(ESCROW_MASTER_SEED_KEY);
+    // `pls-market/1` author key uses separate `ESCROW_MARKET_SEED_KEY` and rotates on `clearProfileStores()` even when a spendable escrow retains `ESCROW_MASTER_SEED_KEY`!
+    const marketBefore = await peers.seller.ops.escrowMarketPost({
+      linkId: groupLinkId,
+      listingType: "offer",
+      title: "Pre-wipe listing",
     });
+    await transact([STORES.settings], (s) => {
+      s[STORES.settings].put(
+        [
+          {
+            id: "esc_activekeep01",
+            linkId: groupLinkId,
+            machine: {
+              id: "esc_activekeep01",
+              state: "funded_confirmed",
+              roles: {
+                buyer: { peer: "b1", label: "BuyerName" },
+                seller: { peer: "s1", label: "SellerName" },
+                arbitrator: { peer: "a1", label: "ArbName" },
+              },
+            },
+          },
+        ],
+        "escrowRecords",
+      );
+    });
+    await clearProfileStores();
     peers.seller.ops["masterSeedHex"] = null;
-    const addrRun2 = await peers.seller.ops.fallbackPayoutAddress("signet", "esc_detseed0001", "seller");
-    expect(addrRun2).toBe(addrRun1);
+    peers.seller.ops["marketSeedHex"] = null;
+    const addrAfterRetainedClear = await peers.seller.ops.fallbackPayoutAddress("signet", "esc_detseed0001", "seller");
+    expect(addrAfterRetainedClear).toBe(addrRun1);
+    const marketAfter = await peers.seller.ops.escrowMarketPost({
+      linkId: groupLinkId,
+      listingType: "offer",
+      title: "Post-wipe listing",
+    });
+    expect(marketAfter.listing.authorXonly).not.toBe(marketBefore.listing.authorXonly);
+
+    // When zero spendable escrows remain, `clearProfileStores()` wipes `ESCROW_MASTER_SEED_KEY` too so new profile has zero linkability!
+    await transact([STORES.settings], (s) => {
+      s[STORES.settings].delete("escrowRecords");
+    });
+    await clearProfileStores();
+    expect(
+      await wrap((await store(STORES.settings, "readonly")).get(ESCROW_MASTER_SEED_KEY)),
+    ).toBeUndefined();
+    peers.seller.ops["masterSeedHex"] = null;
+    const addrFreshProfile = await peers.seller.ops.fallbackPayoutAddress("signet", "esc_detseed0001", "seller");
+    expect(addrFreshProfile).not.toBe(addrRun1);
 
     // 4. End-to-end `escrowSweepPayout` (including `LIMITED_MODE_ERROR` and WISP 406 owner approval gate)!
     const sweepProp = await peers.buyer.ops.escrowPropose({

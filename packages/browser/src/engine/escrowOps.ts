@@ -23,7 +23,6 @@ import {
   escrowXonlyPubkeyFromSecret,
   estimateEscrowSpendVsize,
   formatPlsMarketBlock,
-  fromBase64Url,
   isUnpinnedEscrowPeer,
   isZ32Key,
   normalizeEscrowXonlyPubkey,
@@ -76,7 +75,7 @@ import {
   type Tx,
   type TxOutput,
 } from "@ghostly/core";
-import { ESCROW_MASTER_SEED_KEY, STORES, store, transact, wrap } from "../shared/idb";
+import { ESCROW_MARKET_SEED_KEY, ESCROW_MASTER_SEED_KEY, STORES, store, transact, wrap } from "../shared/idb";
 import { buttonPress } from "../shared/buttons";
 import type { StoredMessage } from "../shared/types";
 import { openSecret, sealSecret, whenDataKeyDropped, type SealedSecret } from "./dataKey";
@@ -88,7 +87,7 @@ import {
 import type { GhostlyNode } from "./node";
 import { LIMITED_MODE_ERROR, participationKeyOf } from "./nodeTypes";
 
-export { ESCROW_MASTER_SEED_KEY };
+export { ESCROW_MARKET_SEED_KEY, ESCROW_MASTER_SEED_KEY };
 
 const ESCROW_RECORDS_KEY = "escrowRecords";
 const ESCROW_APPROVALS_KEY = "escrowApprovals";
@@ -1010,6 +1009,7 @@ export class EscrowOps {
   >();
 
   private masterSeedHex: string | null = null;
+  private marketSeedHex: string | null = null;
   private offDataKeyDrop: (() => void) | null = null;
   private abortController = new AbortController();
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1027,6 +1027,7 @@ export class EscrowOps {
     });
     this.offDataKeyDrop = whenDataKeyDropped(() => {
       this.masterSeedHex = null;
+      this.marketSeedHex = null;
     });
   }
 
@@ -1086,7 +1087,7 @@ export class EscrowOps {
         // Storage unavailable in minimal harnesses; continue with in-memory maps.
       }
       if (this.records.size > 0) {
-        await this.getMasterSeedHex().catch(() => {});
+        await this.loadExistingMasterSeedHex().catch(() => {});
       }
       this.started = true;
     });
@@ -1110,6 +1111,7 @@ export class EscrowOps {
       this.pollTimer = null;
     }
     this.masterSeedHex = null;
+    this.marketSeedHex = null;
     this.offDataKeyDrop?.();
     this.offDataKeyDrop = null;
     for (const waiters of this.approvalWaiters.values()) {
@@ -1135,38 +1137,7 @@ export class EscrowOps {
     }
   }
 
-  private async readIdentitySeedBytes(): Promise<Uint8Array | null> {
-    try {
-      const didObj = (this.node as { did?: { deviceSetSeed?: () => Promise<Uint8Array> } }).did;
-      if (typeof didObj?.deviceSetSeed === "function") {
-        const seed = await didObj.deviceSetSeed();
-        if (seed instanceof Uint8Array && seed.length >= 32) {
-          return seed.subarray(0, 32);
-        }
-      }
-    } catch {
-      // Fall through to direct settings read when `did.load()` was not called yet.
-    }
-    try {
-      const storedDid = await wrap<{ seed?: SealedSecret } | undefined>(
-        (await store(STORES.settings, "readonly")).get("profileDid"),
-      );
-      if (storedDid?.seed) {
-        const seedB64 = await openSecret(storedDid.seed, {
-          store: STORES.settings,
-          key: "profileDid",
-          field: "did.seed",
-        });
-        const bytes = fromBase64Url(seedB64);
-        if (bytes.length >= 32) return bytes.subarray(0, 32);
-      }
-    } catch {
-      // Minimal test harnesses without a profile DID fall back below.
-    }
-    return null;
-  }
-
-  private async getMasterSeedHex(): Promise<string> {
+  private async loadExistingMasterSeedHex(): Promise<string | null> {
     if (this.masterSeedHex) return this.masterSeedHex;
     const place = { store: STORES.settings, key: ESCROW_MASTER_SEED_KEY, field: "seed" } as const;
     try {
@@ -1181,12 +1152,16 @@ export class EscrowOps {
         }
       }
     } catch {
-      // Derive deterministically from backed-up identity seed below if none stored.
+      // No stored master seed yet.
     }
-    const identitySeed = await this.readIdentitySeedBytes();
-    const fresh = identitySeed
-      ? toHex(deriveScalar32("ghostly-pls-escrow-master-seed-v1", toHex(identitySeed)))
-      : toHex(randomBytes(32));
+    return null;
+  }
+
+  private async getMasterSeedHex(): Promise<string> {
+    const existing = await this.loadExistingMasterSeedHex();
+    if (existing) return existing;
+    const place = { store: STORES.settings, key: ESCROW_MASTER_SEED_KEY, field: "seed" } as const;
+    const fresh = toHex(randomBytes(32));
     try {
       const sealed = await sealSecret(fresh, place);
       await transact([STORES.settings], (s) => {
@@ -1196,6 +1171,36 @@ export class EscrowOps {
       // Keep in-memory for ephemeral test nodes without IDB.
     }
     this.masterSeedHex = fresh;
+    return fresh;
+  }
+
+  private async getMarketSeedHex(): Promise<string> {
+    if (this.marketSeedHex) return this.marketSeedHex;
+    const place = { store: STORES.settings, key: ESCROW_MARKET_SEED_KEY, field: "seed" } as const;
+    try {
+      const existing = await wrap<SealedSecret | undefined>(
+        (await store(STORES.settings, "readonly")).get(ESCROW_MARKET_SEED_KEY),
+      );
+      if (existing) {
+        const opened = await openSecret(existing, place);
+        if (/^[0-9a-f]{64}$/.test(opened)) {
+          this.marketSeedHex = opened;
+          return opened;
+        }
+      }
+    } catch {
+      // Generate fresh market seed below.
+    }
+    const fresh = toHex(randomBytes(32));
+    try {
+      const sealed = await sealSecret(fresh, place);
+      await transact([STORES.settings], (s) => {
+        s[STORES.settings].put(sealed, ESCROW_MARKET_SEED_KEY);
+      });
+    } catch {
+      // Keep in-memory for ephemeral test nodes without IDB.
+    }
+    this.marketSeedHex = fresh;
     return fresh;
   }
 
@@ -1295,7 +1300,7 @@ export class EscrowOps {
   }
 
   private async marketSecretKey(): Promise<Uint8Array> {
-    const seedHex = await this.getMasterSeedHex();
+    const seedHex = await this.getMarketSeedHex();
     return deriveScalar32("ghostly-pls-market/1 author-key", seedHex, "default");
   }
 
@@ -2953,7 +2958,7 @@ export class EscrowOps {
   }
 
   async escrowStatus(params: { id: string; linkId?: string; refresh?: boolean; esploraUrl?: string }): Promise<EscrowView> {
-    await this.getMasterSeedHex().catch(() => {});
+    await this.loadExistingMasterSeedHex().catch(() => {});
     const rec = await this.requireRecordAsync(params.id, params.linkId);
     if (params.esploraUrl) rec.esploraUrl = params.esploraUrl;
     if (params.refresh) {
@@ -2963,7 +2968,7 @@ export class EscrowOps {
   }
 
   async escrowList(params?: { linkId?: string; state?: string }): Promise<EscrowView[]> {
-    await this.getMasterSeedHex().catch(() => {});
+    await this.loadExistingMasterSeedHex().catch(() => {});
     await this.syncHistoryScopes(params?.linkId);
     return [...this.records.values()]
       .filter((r) => (!params?.linkId || r.linkId === params.linkId) && (!params?.state || r.machine.state === params.state))
@@ -3721,7 +3726,7 @@ export class EscrowOps {
     if (this.node.limitedMode) {
       throw new Error(LIMITED_MODE_ERROR);
     }
-    await this.getMasterSeedHex().catch(() => {});
+    await this.loadExistingMasterSeedHex().catch(() => {});
     const rec = await this.requireRecordAsync(params.id, params.linkId);
     this.assertNotMismatched(rec);
     if (params.esploraUrl) rec.esploraUrl = params.esploraUrl;

@@ -1266,7 +1266,7 @@ describe("ActiveEscrowBar sticky top contract bar, smart selection, 1-click Join
     expect(bar).toHaveAttribute("data-state", "proposed");
     expect(screen.getByTestId("active-escrow-step")).toHaveTextContent("1/3 Keys");
     expect(screen.getByTestId("active-escrow-meta")).toHaveTextContent(
-      "10,000 test sats · Mutinynet",
+      "10,000 test sats · \u2068Mutinynet\u2069",
     );
 
     // 1-click Join as Seller right from the docked bar -> advances to 2/3 Keys!
@@ -1622,16 +1622,26 @@ describe("ActiveEscrowBar sticky top contract bar, smart selection, 1-click Join
     expect(sweepCalls).toHaveLength(2);
     sweepRender.unmount();
 
-    // 3. CreateEscrowModal defaults 1:1 chats to `taproot-csv-v1` (144 blocks) and Groups to `taproot-v0`
+    // 3. CreateEscrowModal defaults to `taproot-v0` (2-of-3 Arbitrated) and supports `taproot-csv-v1` (2-of-3 + CSV Timeout, 144 blocks)
     const proposeCalls: unknown[] = [];
-    const onCloseDm = vi.fn();
-    const dmModalRender = renderApp(
-      <CreateEscrowModal linkId="dm_link_1" onClose={onCloseDm} />,
+    const onCloseModal = vi.fn();
+    const groupModalRender = renderApp(
+      <CreateEscrowModal linkId="group:grp_1" onClose={onCloseModal} />,
     );
-    dmModalRender.engine.on("escrowPropose", (params) => {
+    groupModalRender.engine.on("escrowPropose", (params) => {
       proposeCalls.push(params);
       return { escrow: makeView(settledCard) };
     });
+    expect(screen.getByTestId("create-escrow-mode-taproot-v0")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("create-escrow-mode-taproot-csv-v1")).toHaveTextContent(
+      "2-of-3 + CSV Timeout",
+    );
+    await groupModalRender.user.click(
+      screen.getByTestId("create-escrow-mode-taproot-csv-v1"),
+    );
     expect(screen.getByTestId("create-escrow-mode-taproot-csv-v1")).toHaveAttribute(
       "aria-pressed",
       "true",
@@ -1647,25 +1657,25 @@ describe("ActiveEscrowBar sticky top contract bar, smart selection, 1-click Join
       "aria-pressed",
       "false",
     );
-    await dmModalRender.user.click(screen.getByTestId("create-escrow-chip-100000"));
+    await groupModalRender.user.click(screen.getByTestId("create-escrow-chip-100000"));
     expect(screen.getByTestId("create-escrow-chip-100000")).toHaveAttribute(
       "aria-pressed",
       "true",
     );
-    await dmModalRender.user.type(
+    await groupModalRender.user.type(
       screen.getByTestId("create-escrow-terms"),
       "Logo design source files and vector export",
     );
-    await dmModalRender.user.click(screen.getByTestId("create-escrow-submit"));
-    await waitFor(() => expect(onCloseDm).toHaveBeenCalledTimes(1));
+    await groupModalRender.user.click(screen.getByTestId("create-escrow-submit"));
+    await waitFor(() => expect(onCloseModal).toHaveBeenCalledTimes(1));
     expect(proposeCalls[0]).toMatchObject({
-      linkId: "dm_link_1",
+      linkId: "group:grp_1",
       role: "buyer",
       amountSats: 100_000,
       network: "signet",
       collateralType: "taproot-csv-v1",
       timelockBlocks: 144,
     });
-    dmModalRender.unmount();
+    groupModalRender.unmount();
   });
 });

@@ -10,6 +10,7 @@ import type { EscrowView } from "@ghostly/browser/engine/escrowOps";
 import { engine } from "@ghostly/browser/platform/engine";
 import { focusLost } from "../lib/focus";
 import { useEngineValue } from "../lib/engineState";
+import { isolate } from "../lib/ownStatus";
 import {
   EscrowCard,
   type EscrowCardActionTrigger,
@@ -678,7 +679,7 @@ export function ActiveEscrowBar({ linkId, returnFocus }: ActiveEscrowBarProps) {
             >
               {e("bar.amountNetwork", {
                 sats: formatEscrowSats(amountSats, language),
-                network: networkLabel,
+                network: isolate(networkLabel),
               })}
             </div>
           </div>

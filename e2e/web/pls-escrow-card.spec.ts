@@ -421,6 +421,9 @@ test(
     await buyer.page.getByTestId("composer-escrow").click();
     const createModal = buyer.page.getByTestId("create-escrow-modal");
     await expect(createModal).toBeVisible();
+    await expect(
+      createModal.getByTestId("create-escrow-mode-taproot-csv-v1"),
+    ).toContainText("2-of-3 + CSV Timeout");
     await createModal.getByTestId("create-escrow-amount").fill("85000");
     await expect(createModal.getByTestId("create-escrow-chip-21000")).toHaveAttribute(
       "aria-pressed",
