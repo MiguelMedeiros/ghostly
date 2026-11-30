@@ -79,11 +79,15 @@ export async function readStoredOnchainSwaps(): Promise<StoredOnchainSwap[]> {
   );
 }
 
-/** How many withdrawal rows are stored, by their keys alone: none means the engine has nothing to resume. */
-export async function countStoredOnchainSwaps(): Promise<number> {
-  const range = swapRange();
-  if (!range) return (await readStoredOnchainSwaps()).length;
-  return wrap<number>((await store(STORES.settings, "readonly")).count(range));
+/**
+ * Whether a stored withdrawal is still open (on this network, at one of these mints, when given): a settled one leaves
+ * the engine nothing to resume.
+ */
+export async function hasOpenStoredOnchainSwap(network?: WalletNetwork, mints?: readonly string[]): Promise<boolean> {
+  const wanted = mints ? new Set(mints) : undefined;
+  return (await readStoredOnchainSwaps()).some(
+    (s) => (!network || s.network === network) && (!wanted || wanted.has(s.mint)) && !isTerminalOnchainSwapState(s.state),
+  );
 }
 
 /** Whether a withdrawal row is stored under this id. */

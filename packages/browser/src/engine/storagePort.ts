@@ -1,5 +1,6 @@
 import type { IdentityLedger, ProofLedger } from "@ghostly/core";
 import { foldText } from "../shared/fold";
+import { isHiddenPlsEscrowProtocolMessage } from "../shared/plsEscrowFilter";
 import { isSealedField } from "../shared/profileKey";
 import { isSystemLine } from "../shared/systemLines";
 import type {
@@ -113,10 +114,12 @@ export function normalizeSearchQuery(query: string): string {
 
 /**
  * Whether `message` matches a normalized query (`normalizeSearchQuery`). Skips payments, group membership/payment
- * lines, system lines (join notices, refused payment lines), and any non-string/sealed content field.
+ * lines, system lines (join notices, refused payment lines), escrow protocol lines the chat hides
+ * (`isHiddenPlsEscrowProtocolMessage`), and any non-string/sealed content field.
  */
 export function messageMatchesSearch(message: StoredMessage, normalizedQuery: string): boolean {
   if (!normalizedQuery || message.paymentId || message.event || message.groupPay || isSystemLine(message)) return false;
+  if (isHiddenPlsEscrowProtocolMessage(message)) return false;
   if (message.file) {
     const name: unknown = message.file.name;
     return typeof name === "string" && loose(foldText(name)).includes(normalizedQuery);
