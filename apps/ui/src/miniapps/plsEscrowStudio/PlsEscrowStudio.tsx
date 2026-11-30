@@ -440,7 +440,7 @@ export function PlsEscrowStudio({
               data-testid="pls-studio-dev-toggle"
               aria-pressed={true}
               onClick={() => setMode("simple")}
-              className={`min-h-[36px] max-md:min-h-[44px] rounded-full border border-accent bg-accent/15 px-3 text-xs font-semibold text-accent hover:bg-accent/25 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${chosenInForcedColors}`}
+              className={`min-h-[36px] max-md:min-h-[44px] rounded-full border border-accent bg-accent/15 px-3 text-xs font-semibold text-accent hover:bg-accent/20 hover:text-accent-hover cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${chosenInForcedColors}`}
             >
               {s("simple.backToSimple")}
             </button>
