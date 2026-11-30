@@ -14,7 +14,7 @@ import { useI18n } from "../../contexts/I18nContext";
 export function LightningCardSettings({ wallet, state }: { wallet: WalletPlatform; state: WalletState }) {
   const { t } = useI18n();
   const ln = state.lightning;
-  const { busy, running, error, run } = useRun();
+  const { busy, running, error, run } = useRun(state.mode === "testnet" ? "testnet" : "mainnet");
   const [name, setName] = useState(ln?.name ?? "");
   if (!ln?.card || (state.lightnings?.length ?? 0) < 2) return null;
   const receive = !!ln.receive, changed = name.trim() !== "" && name.trim() !== ln.name;

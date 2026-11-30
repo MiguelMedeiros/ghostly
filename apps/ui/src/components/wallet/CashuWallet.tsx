@@ -104,7 +104,9 @@ export function CashuWallet({ wallet, state, rail, sharedWith, onOpenCashu, focu
   // The amount takes the focus when the person chose this wallet (`focusAmount`), chose Receive here, or pressed Done or
   // New amount.
   const [actionChosen, setActionChosen] = useState(false);
-  const { busy, running, error, failed, setError, run } = useRun();
+  // Its errors in its own money: "Not enough test sats" on a Testnet card, as its amount field says.
+  const cardNetwork: WalletNetwork = state.mode === "testnet" ? "testnet" : "mainnet";
+  const { busy, running, error, failed, setError, run } = useRun(cardNetwork);
   const [amount, setAmount] = useState("");
   const [invoice, setInvoice] = useState<string | null>(null);
   const [paymentHash, setPaymentHash] = useState<string | undefined>();
@@ -236,7 +238,7 @@ export function CashuWallet({ wallet, state, rail, sharedWith, onOpenCashu, focu
   const chosen = choosing && pasted && pasted.expiresAt * 1000 >= Date.now() ? Number(payAmount) : 0;
   /** A Lightning address or LNURL: resolved and paid step by step, through the same source. */
   const destination = route.kind === "destination" ? route.text : null;
-  const destinationError = route.kind === "bad-destination" ? problemText(route.error, t).title : "";
+  const destinationError = route.kind === "bad-destination" ? problemText(route.error, t, "generic", cardNetwork).title : "";
 
   // The invoice and the quote take the place of the form that had the focus: the focus goes to their first line, so the
   // keys go on from there (to Copy, to Pay) and a screen reader says what came. Not when it went somewhere else meanwhile.
@@ -332,7 +334,7 @@ export function CashuWallet({ wallet, state, rail, sharedWith, onOpenCashu, focu
             <bdi className="text-4xl font-semibold tabular-nums">{ln?.balance === undefined ? "—" : formatAmount(ln.balance, t.language)}</bdi>
             <span className="text-text-muted text-sm ms-2">{t("wallet.lightning.balanceSource", { unit: ln?.balance === undefined ? unit : unitFor(t, unit, ln.balance), source: sourceName ?? t("wallet.lightning.theSource") })}</span>
             {sharedLine}
-            {ln?.status !== "ready" && <span className="block text-xs text-warn-ink mt-1" data-testid="lightning-source-state">{ln?.error ? problemLine(ln.error, t) : t("wallet.lightning.connecting")}</span>}
+            {ln?.status !== "ready" && <span className="block text-xs text-warn-ink mt-1" data-testid="lightning-source-state">{ln?.error ? problemLine(ln.error, t, "generic", cardNetwork) : t("wallet.lightning.connecting")}</span>}
           </p>
         )}
         <Actions value={action} onChange={choose} actions={rail === "cashu" ? ["receive", "send", "history"] : ["receive", "send"]} />
@@ -481,7 +483,7 @@ export function CashuWallet({ wallet, state, rail, sharedWith, onOpenCashu, focu
             <Section title={t("wallet.lightning.recent")} testId="lightning-recent">
               {ln.recent.map((op) => (
                 <Row key={`${op.direction}-${op.paymentHash}`} testId="lightning-op" label={t(op.direction === "in" ? "wallet.lightning.recentIn" : "wallet.lightning.recentOut", { amount: formatAmount(op.amount, t.language), unit })}
-                  hint={`${formatAtWithYear(op.createdAt, MOVED_AT, t.language)} · ${lightningStateLabel(t, op.state)}${op.fee ? ` · ${t("wallet.cashu.history.fee", { amount: formatAmount(op.fee, t.language), unit })}` : ""}${op.error ? ` · ${problemLine(op.error, t)}` : ""}`} />
+                  hint={`${formatAtWithYear(op.createdAt, MOVED_AT, t.language)} · ${lightningStateLabel(t, op.state)}${op.fee ? ` · ${t("wallet.cashu.history.fee", { amount: formatAmount(op.fee, t.language), unit })}` : ""}${op.error ? ` · ${problemLine(op.error, t, "generic", cardNetwork)}` : ""}`} />
               ))}
             </Section>
           )}

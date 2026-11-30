@@ -1138,6 +1138,32 @@ describe("errors in the app's language", () => {
     expect(errorText(lines[1], translators.ar, "testnet")).toContain("sats تجريبية");
   });
 
+  // The same sats in an engine code's line and in a mint's "the sats come back" lines: a Testnet card or composer said
+  // "sats" there too.
+  it("the sats an engine code's line or a mint's line names are test sats on Testnet, in every language", () => {
+    const lines = [
+      engineText("paymentTakenBack"),
+      engineText("reviewedSatsGone"),
+      "The payment never reached the mint: nothing was sent, and the sats are back in your wallet. You can pay again.",
+      "testnut.cashu.space has not answered yet. The payment was not made. The sats set aside for it return to your wallet a few minutes after the mint answers.",
+    ];
+    for (const language of LANGUAGES) {
+      const translate = translators[language];
+      const test = translate("wallet.sats.testnet");
+      for (const line of lines) {
+        expect(errorText(line, translate, "testnet"), `${language}: ${line}`).toContain(test);
+        expect(errorText(line, translate, "mainnet"), `${language}: ${line}`).not.toContain(test);
+        expect(errorText(line, translate), `${language}: ${line}`).not.toContain("{{");
+      }
+    }
+    const en = translators.en;
+    expect(errorText(lines[0], en, "testnet")).toBe("This payment was taken back. The test sats are in your wallet.");
+    expect(errorText(lines[0], en)).toBe("This payment was taken back. The sats are in your wallet.");
+    expect(errorText(lines[1], en, "testnet")).toBe("These test sats went to another payment. Nothing was sent. Review it again.");
+    expect(errorText(lines[2], translators.pt, "testnet")).toContain("os sats de teste voltaram");
+    expect(errorText(lines[3], translators.ar, "testnet")).toContain("الـ sats تجريبية");
+  });
+
   it("the \"Error: \" String(error) adds on the way through the extension goes, and an unknown message stays as it came", () => {
     expect(rawError("Error: The Ghostly peer did not start. Reopen the extension to retry.")).toBe("The Ghostly peer did not start. Reopen the extension to retry.");
     expect(errorText(new Error("Error: Ghostly needs your permission to reach that local address"), translators.pt))
