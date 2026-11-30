@@ -79,6 +79,9 @@ export const ESCROW_LIMITS = {
   minRelaySatPerVb: 1,
   /** Maximum relative CSV timelock (~1 year at 10-minute blocks). */
   maxTimelockBlocks: 52_560,
+  /** Bounds of an escrow's `minConfirmations` (144 blocks is about a day). */
+  minMinConfirmations: 1,
+  maxMinConfirmations: 144,
   /** Highest block-height `nLockTime` before Bitcoin consensus interprets `>= 500_000_000` as Unix time. */
   maxBlockHeightLockTime: 499_999_999,
   /** Bounds `C(arbitrators, quorum)` leaf generation so peers cannot trigger combinatorial tree DoS. */
@@ -2836,8 +2839,8 @@ export function parseEscrowFrame(
       return { ok: false, code: "dust_amount", reason: "sellerBondSats must be 0 or >= 546 sats" };
     }
     const minConfirmations = raw.minConfirmations ?? 1;
-    if (typeof minConfirmations !== "number" || !Number.isSafeInteger(minConfirmations) || minConfirmations < 1 || minConfirmations > 144) {
-      return { ok: false, code: "invalid_frame", reason: "minConfirmations must be 1..144" };
+    if (typeof minConfirmations !== "number" || !Number.isSafeInteger(minConfirmations) || minConfirmations < ESCROW_LIMITS.minMinConfirmations || minConfirmations > ESCROW_LIMITS.maxMinConfirmations) {
+      return { ok: false, code: "invalid_frame", reason: `minConfirmations must be ${ESCROW_LIMITS.minMinConfirmations}..${ESCROW_LIMITS.maxMinConfirmations}` };
     }
     const timelockBlocks = raw.timelockBlocks ?? 0;
     if (typeof timelockBlocks !== "number" || !Number.isSafeInteger(timelockBlocks) || timelockBlocks < 0 || timelockBlocks > ESCROW_LIMITS.maxTimelockBlocks) {
