@@ -31,12 +31,23 @@ import {
   verifyStudioPayoutBind,
   type PlsMarketSourcedEntry,
 } from "../../miniapps/plsEscrowStudio/codec";
-import { STUDIO_LOCALES, studioTranslatorFor } from "../../miniapps/plsEscrowStudio/i18n";
+import {
+  loadStudioLocale,
+  loadedStudioLocale,
+  studioTranslatorFor,
+  type StudioDict,
+} from "../../miniapps/plsEscrowStudio/i18n";
+import type { Language } from "../../lib/settings";
 import { fakeEngine } from "../fakeEngine";
 import { LANGUAGES, flatten } from "../i18n/locales";
 import { renderApp } from "../render";
 
 // covers: apps.pls-escrow-studio, payments.escrow.protocol
+
+// Every language's Studio strings, loaded the way the host loads the app language's before it shows the Studio: these
+// tests render the Studio, and check its strings, in each.
+await Promise.all(LANGUAGES.map(loadStudioLocale));
+const STUDIO_LOCALES = Object.fromEntries(LANGUAGES.map((lang) => [lang, loadedStudioLocale(lang)])) as Record<Language, StudioDict>;
 
 vi.mock("../../lib/apps/runnerCheck", () => ({
   runnerAvailable: vi.fn(async () => true),
@@ -80,6 +91,7 @@ describe("PLS Escrow Studio lazy registration & i18n invariants", () => {
 
     for (const lang of LANGUAGES) {
       expect(studioLauncherCopy(lang).title.trim().length, lang).toBeGreaterThan(0);
+      expect(STUDIO_LOCALES[lang], `${lang} Studio strings loaded`).toBeDefined();
       const map = flatten(STUDIO_LOCALES[lang]);
       const missing = [...enMap.keys()].filter((k) => {
         const val = map.get(k);
