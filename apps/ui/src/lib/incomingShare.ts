@@ -245,6 +245,9 @@ function opensLink(text: string, at: number): boolean {
  * place. Past those, the link goes in once more, which says nothing wrong.
  * A web address is the same one read as a URL: a site's root with or without its "/", the scheme and host in any case
  * ("HTTPS://A.EXAMPLE" carries "https://a.example/"); its path's case is the page's own. Anything else is as typed.
+ * The same address spelled another way is found too, among the text's first `MAX_LINK_LOOKS` web links: a page's
+ * share puts its link in `url` as the browser writes it ("https://a.example/B%C3%BCcher", "https://xn--bcher-kva.example")
+ * and in `text` as typed ("https://a.example/Bücher", "https://bücher.example").
  */
 function carriesLink(text: string, url: string): boolean {
   const web = webAddress(url) !== null;
@@ -252,15 +255,24 @@ function carriesLink(text: string, url: string): boolean {
   // Looked for as a plain string, never a RegExp of the link: a link has any length, and a RegExp's source does not.
   const within = web ? foldCase(text) : text;
   const sought = web ? foldCase(stem) : stem;
-  const word = new RegExp(`[^\\s${LINK_STOP_CHARS}]{0,${url.length + MAX_LINK_TAIL}}`, "y");
   const address = (link: string) => webAddress(link) ?? link;
   const own = address(linkEnd(url));
-  for (let at = within.indexOf(sought), looks = 0; at >= 0 && looks < MAX_LINK_LOOKS; at = within.indexOf(sought, at + 1), looks += 1) {
-    if (!opensLink(text, at)) continue;
+  const carriedAt = (at: number, longest: number): boolean => {
+    if (!opensLink(text, at)) return false;
+    const word = new RegExp(`[^\\s${LINK_STOP_CHARS}]{0,${longest + MAX_LINK_TAIL}}`, "y");
     word.lastIndex = at;
     const link = word.exec(text)![0];
-    if (!LINK_AFTER.test(text[at + link.length] ?? " ")) continue;
-    if (address(linkEnd(link)) === own) return true;
+    return LINK_AFTER.test(text[at + link.length] ?? " ") && address(linkEnd(link)) === own;
+  };
+  for (let at = within.indexOf(sought), looks = 0; at >= 0 && looks < MAX_LINK_LOOKS; at = within.indexOf(sought, at + 1), looks += 1) {
+    if (carriedAt(at, url.length)) return true;
+  }
+  if (!web) return false;
+  // Another spelling is never longer than the address the browser reads, whose every character is escaped or ASCII.
+  for (let at = within.indexOf("http"), looks = 0; at >= 0 && looks < MAX_LINK_LOOKS; at = within.indexOf("http", at + 1)) {
+    if (!/^https?:\/\//.test(within.slice(at, at + 8))) continue;
+    looks += 1;
+    if (carriedAt(at, own.length)) return true;
   }
   return false;
 }
