@@ -131,7 +131,7 @@
     "importPlaceholder": "\u2066```pls-market\u2069\n{\"kind\":\"pls-market/1\", ...}\n\u2066```\u2069",
     "importButton": "التحقق والإضافة إلى الدليل",
     "importSuccess": "تم التحقق من {{count}} إعلانات موقّعة بصيغة \u2066pls-market/1\u2069.",
-    "importSuccess_one": "تم التحقق من إعلان موقّع واحد بصيغة \u2066pls-market/1\u2069.",
+    "importSuccess_one": "تم التحقق من {{count}} إعلان موقّع بصيغة \u2066pls-market/1\u2069.",
     "importSuccess_two": "تم التحقق من إعلانين موقّعين بصيغة \u2066pls-market/1\u2069.",
     "importSuccess_few": "تم التحقق من {{count}} إعلانات موقّعة بصيغة \u2066pls-market/1\u2069.",
     "importSuccess_many": "تم التحقق من {{count}} إعلانًا موقّعًا بصيغة \u2066pls-market/1\u2069.",
@@ -159,7 +159,10 @@
     "composerErrorNext": "تحقّق من مبلغ الرسوم والحقول ومفتاح التوقيع الست عشري المكوّن من 64 محرفًا.",
     "saveKeyTitle": "احفظ مفتاح التوقيع هذا الآن.",
     "saveKeyNext": "من دونه لن تتمكّن من الفصل في النزاعات أو إغلاق هذا الإعلان لاحقًا.",
-    "copySecretKey": "نسخ مفتاح التوقيع"
+    "copySecretKey": "نسخ مفتاح التوقيع",
+    "defaultPubTitle": "محكّم ضمان تقني على Signet",
+    "defaultPubSummary": "مراجعة مستقلة للنزاعات بصيغة 2 من 3 على Signet وTestnet4.",
+    "defaultPubDesc": "يتحقق من بصمات SHA-256 للتسليمات وفق WISP 501/503 مقابل شروط العقد."
   },
   "evidence": {
     "heading": "أدلة النزاع WISP 501 / 503 ومدقق SHA-256",
@@ -191,9 +194,16 @@
     "stepLockbox": "4. عنوان خزنة Taproot من الإصدار Witness v1",
     "stepEvidence": "5. بصمة حزمة أدلة النزاع",
     "fileSizeError": "تم رفض الملف {{name}}. يجب أن يتراوح حجم ملفات الأدلة بين 1 بايت و100 ميغابايت.",
-    "filesDroppedNotice": "تم تخطي {{dropped}} ملف(ات) إضافية؛ يُحتفظ بحد أقصى {{max}} عناصر أدلة لكل نزاع.",
+    "filesDroppedNotice": "تم تخطي {{count}} ملفات إضافية؛ يُحتفظ بحد أقصى {{max}} عناصر أدلة لكل نزاع.",
     "disputeErrorTitle": "معاينة النزاع غير مكتملة.",
-    "disputeErrorNext": "أدخل سبب النزاع وأضف دليلًا واحدًا على الأقل أعلاه."
+    "disputeErrorNext": "أدخل سبب النزاع وأضف دليلًا واحدًا على الأقل أعلاه.",
+    "defaultDisputeReason": "بصمة الملف المسلّم تختلف عن المواصفات المتفق عليها.",
+    "unnamedFile": "ملف بدون اسم",
+    "filesDroppedNotice_one": "تم تخطي {{count}} ملف إضافي؛ يُحتفظ بحد أقصى {{max}} عناصر أدلة لكل نزاع.",
+    "filesDroppedNotice_two": "تم تخطي ملفين إضافيين؛ يُحتفظ بحد أقصى {{max}} عناصر أدلة لكل نزاع.",
+    "filesDroppedNotice_few": "تم تخطي {{count}} ملفات إضافية؛ يُحتفظ بحد أقصى {{max}} عناصر أدلة لكل نزاع.",
+    "filesDroppedNotice_many": "تم تخطي {{count}} ملفًا إضافيًا؛ يُحتفظ بحد أقصى {{max}} عناصر أدلة لكل نزاع.",
+    "filesDroppedNotice_other": "تم تخطي {{count}} ملف إضافي؛ يُحتفظ بحد أقصى {{max}} عناصر أدلة لكل نزاع."
   },
   "copyFailedTitle": "تعذّر النسخ إلى الحافظة.",
   "copyFailedNext": "حدّد النص وانسخه بنفسك."

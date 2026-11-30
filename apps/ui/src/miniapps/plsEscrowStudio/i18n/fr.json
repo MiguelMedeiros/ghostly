@@ -125,7 +125,7 @@
     "importLabel": "Collez un ou plusieurs blocs ```pls-market d'un groupe ou d'une discussion",
     "importPlaceholder": "```pls-market\n{\"kind\":\"pls-market/1\", ...}\n```",
     "importButton": "Vérifier et Ajouter à l'Annuaire",
-    "importSuccess": "{{count}} annonce(s) signée(s) pls-market/1 vérifiée(s).",
+    "importSuccess": "{{count}} annonces signées pls-market/1 vérifiées.",
     "publishHeading": "Publier ou Fermer une Annonce Signée",
     "publishIdLabel": "Identifiant d'Annonce (pls-...)",
     "publishTypeLabel": "Type d'Annonce",
@@ -149,7 +149,11 @@
     "composerErrorNext": "Vérifiez les frais, les champs et la clé secrète hexadécimale de 64 caractères.",
     "saveKeyTitle": "Enregistrez cette clé de signature maintenant.",
     "saveKeyNext": "Sans elle, vous ne pourrez ni trancher les litiges ni fermer cette annonce plus tard.",
-    "copySecretKey": "Copier la clé de signature"
+    "copySecretKey": "Copier la clé de signature",
+    "defaultPubTitle": "Arbitre Technique d'Entiercement Signet",
+    "defaultPubSummary": "Examen indépendant de litiges 2-sur-3 sur Signet et Testnet4.",
+    "defaultPubDesc": "Vérifie les empreintes SHA-256 WISP 501/503 des livrables par rapport aux termes du contrat.",
+    "importSuccess_one": "{{count}} annonce signée pls-market/1 vérifiée."
   },
   "evidence": {
     "heading": "Preuves de Litige WISP 501 / 503 et Vérificateur SHA-256",
@@ -181,9 +185,12 @@
     "stepLockbox": "4. Adresse du Coffre Taproot Witness v1",
     "stepEvidence": "5. Empreinte du Dossier de Preuves de Litige",
     "fileSizeError": "Fichier {{name}} refusé. Les pièces de preuve doivent faire entre 1 octet et 100 Mio.",
-    "filesDroppedNotice": "{{dropped}} fichier(s) supplémentaire(s) ignoré(s) ; {{max}} preuves maximum sont conservées par litige.",
+    "filesDroppedNotice": "{{count}} fichiers supplémentaires ignorés ; {{max}} preuves maximum sont conservées par litige.",
     "disputeErrorTitle": "L'aperçu du litige est incomplet.",
-    "disputeErrorNext": "Saisissez un motif de litige et ajoutez au moins une preuve ci-dessus."
+    "disputeErrorNext": "Saisissez un motif de litige et ajoutez au moins une preuve ci-dessus.",
+    "defaultDisputeReason": "L'empreinte du livrable diffère de la spécification convenue.",
+    "unnamedFile": "fichier sans nom",
+    "filesDroppedNotice_one": "{{count}} fichier supplémentaire ignoré ; {{max}} preuves maximum sont conservées par litige."
   },
   "copyFailedTitle": "Impossible de copier dans le presse-papiers.",
   "copyFailedNext": "Sélectionnez le texte et copiez-le vous-même."

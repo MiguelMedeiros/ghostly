@@ -67,9 +67,12 @@ export function MarketTab({
   const [pubId, setPubId] = useState("pls-arb-signet-custom");
   const [pubType, setPubType] = useState<PlsMarketListingType>("arbitrator");
   const [pubStatus, setPubStatus] = useState<PlsMarketStatus>("active");
-  const [pubTitle, setPubTitle] = useState("Signet Technical Escrow Arbitrator");
-  const [pubSummary, setPubSummary] = useState("Independent 2-of-3 Signet & Testnet4 dispute review.");
-  const [pubDesc, setPubDesc] = useState("Verifies WISP 501/503 SHA-256 deliverable digests against contract terms.");
+  const [pubTitle, setPubTitle] = useState<string | null>(null);
+  const [pubSummary, setPubSummary] = useState<string | null>(null);
+  const [pubDesc, setPubDesc] = useState<string | null>(null);
+  const shownPubTitle = pubTitle ?? s("market.defaultPubTitle");
+  const shownPubSummary = pubSummary ?? s("market.defaultPubSummary");
+  const shownPubDesc = pubDesc ?? s("market.defaultPubDesc");
   const [pubPrice, setPubPrice] = useState("1200");
   const [pubSecretHex, setPubSecretHex] = useState(generateRandomSecretKeyHex);
   const [showSecret, setShowSecret] = useState(false);
@@ -135,9 +138,9 @@ export function MarketTab({
         id: pubId.trim(),
         listingType: pubType,
         status: pubStatus,
-        title: pubTitle.trim(),
-        summary: pubSummary.trim(),
-        description: pubDesc.trim(),
+        title: shownPubTitle.trim(),
+        summary: shownPubSummary.trim(),
+        description: shownPubDesc.trim(),
         priceSats: parsedPrice,
         createdAt: Math.floor(Date.now() / 1000),
       });
@@ -396,7 +399,7 @@ export function MarketTab({
             data-testid="pls-pub-title"
             type="text"
             maxLength={ESCROW_LIMITS.maxMarketTitleChars}
-            value={pubTitle}
+            value={shownPubTitle}
             onChange={(e) => setPubTitle(e.target.value)}
             className={input}
           />
@@ -411,7 +414,7 @@ export function MarketTab({
             data-testid="pls-pub-summary"
             type="text"
             maxLength={ESCROW_LIMITS.maxMarketSummaryChars}
-            value={pubSummary}
+            value={shownPubSummary}
             onChange={(e) => setPubSummary(e.target.value)}
             className={input}
           />
@@ -426,7 +429,7 @@ export function MarketTab({
             data-testid="pls-pub-desc"
             rows={2}
             maxLength={ESCROW_LIMITS.maxMarketDescriptionChars}
-            value={pubDesc}
+            value={shownPubDesc}
             onChange={(e) => setPubDesc(e.target.value)}
             className={`${input} resize-y`}
           />
