@@ -44,6 +44,19 @@ describe("PLS Escrow Studio i18n, RTL bidi isolation, plurals, and phone file in
     }
   });
 
+  it("signs and previews a default Market listing across all 8 locales without bidi format-char rejection", async () => {
+    for (const lang of LANGUAGES) {
+      const { user } = renderApp(<PlsEscrowStudio initialTab="market" onClose={() => {}} />, { language: lang });
+      await user.click(screen.getByTestId("pls-pub-gen-key"));
+      await user.click(screen.getByTestId("pls-pub-sign"));
+      expect(screen.queryByTestId("pls-pub-error"), `${lang} default market composer error`).not.toBeInTheDocument();
+      const preview = screen.getByTestId("pls-pub-preview");
+      expect(preview.textContent, `${lang} signed pls-market block`).toContain("```pls-market");
+      expect(preview.textContent, `${lang} pls-market/1 kind`).toContain('"kind":"pls-market/1"');
+      cleanup();
+    }
+  });
+
   it("formats evidence file sizes in the active locale, isolates filenames in RTL errors, and enforces 44px phone height on file input", async () => {
     renderApp(<PlsEscrowStudio initialTab="evidence" onClose={() => {}} />, { language: "fr" });
     const fileInput = screen.getByTestId("pls-evidence-file-input");

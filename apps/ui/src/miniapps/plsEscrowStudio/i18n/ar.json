@@ -162,7 +162,7 @@
     "copySecretKey": "نسخ مفتاح التوقيع",
     "defaultPubTitle": "محكّم ضمان تقني على Signet",
     "defaultPubSummary": "مراجعة مستقلة للنزاعات بصيغة 2 من 3 على Signet وTestnet4.",
-    "defaultPubDesc": "يتحقق من بصمات SHA-256 للتسليمات وفق \u2066WISP 501/503\u2069 مقابل شروط العقد."
+    "defaultPubDesc": "يتحقق من بصمات SHA-256 للتسليمات وفق WISP 501/503 مقابل شروط العقد."
   },
   "evidence": {
     "heading": "أدلة النزاع WISP 501 / 503 ومدقق SHA-256",
