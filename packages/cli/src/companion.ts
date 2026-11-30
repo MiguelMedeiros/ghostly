@@ -304,6 +304,7 @@ export class CompanionManager {
   async startLive(): Promise<void> {
     if (!this.host.live || this.loadError || !this.initialized) return;
     this.seedDroppedShapesFromState(this.host.engine.getState());
+    this.seedSiblingRecordShapes(this.host.engine.getState());
     if (this.enabled) {
       await this.seedFromCurrentEngine();
     } else {
@@ -340,6 +341,40 @@ export class CompanionManager {
         this.engine.hasTombstone("contacts", groupRefId)
       ) {
         this.groupShapes.set(group.id, this.groupShapeOf(group));
+      }
+    }
+  }
+
+  /**
+   * Records as already captured what a sibling's newer record holds over: this device's contacts, group meta and safe
+   * settings it has not taken in. The CLI never applies a sibling's contact, group or setting change to its own engine,
+   * so after a start these always differ from the stored record, and writing them again would put this device's older
+   * value back over the sibling's newer one on every device. Settings this device wrote last are known by their value,
+   * so a change made while nothing captured still goes out. Only fills what is not known yet.
+   */
+  private seedSiblingRecordShapes(state: EngineState): void {
+    if (!this.engine || !this.signer) return;
+    const ownId = deviceKeyZ32(this.signer.publicKey);
+    for (const link of state.links) {
+      if (this.contactShapes.has(link.id)) continue;
+      const item = this.engine.getItem("contacts", safeItemId(`contact:${link.id}`));
+      if (item && !item.deleted && item.authorDevice !== ownId) this.contactShapes.set(link.id, this.contactShapeOf(link));
+    }
+    for (const group of state.groups) {
+      if (this.groupShapes.has(group.id)) continue;
+      const scope = `group:${group.id}`;
+      if (!isCompanionScope(scope)) continue;
+      const meta = this.engine.getItem(scope, "meta");
+      if (meta && !meta.deleted && meta.authorDevice !== ownId) this.groupShapes.set(group.id, this.groupShapeOf(group));
+    }
+    for (const key of SAFE_SETTING_KEYS) {
+      if (this.settingShapes.has(key)) continue;
+      const item = this.engine.getItem("settings", key);
+      if (!item || item.deleted) continue;
+      if (item.authorDevice === ownId) {
+        this.settingShapes.set(key, JSON.stringify(item.payload.value));
+      } else if (state.settings[key] !== undefined) {
+        this.settingShapes.set(key, JSON.stringify(state.settings[key]));
       }
     }
   }
@@ -523,6 +558,7 @@ export class CompanionManager {
     // Keep deviceSeed for future saves without exposing it outside this module.
     this.deviceSeedB64 = parsed.deviceSeed.trim();
     this.seedDroppedShapesFromState(this.host.engine.getState());
+    this.seedSiblingRecordShapes(this.host.engine.getState());
   }
 
   private deviceSeedB64: string | null = null;
