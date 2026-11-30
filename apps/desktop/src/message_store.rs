@@ -672,10 +672,16 @@ fn msg_id(msg: &Value) -> &str {
     msg.get("id").and_then(Value::as_str).unwrap_or("")
 }
 
+/// Ids compare as the app's strings do, by UTF-16 code unit (the web store's order). That is byte order for ASCII ids,
+/// but a character past U+FFFF (an emoji) comes before one in U+E000..U+FFFF in UTF-16 and after it in UTF-8 (SQL).
+fn cmp_ids(a: &str, b: &str) -> std::cmp::Ordering {
+    a.encode_utf16().cmp(b.encode_utf16())
+}
+
 fn sort_messages_asc(a: &Value, b: &Value) -> std::cmp::Ordering {
     msg_timestamp(a)
         .total_cmp(&msg_timestamp(b))
-        .then_with(|| msg_id(a).cmp(msg_id(b)))
+        .then_with(|| cmp_ids(msg_id(a), msg_id(b)))
 }
 
 fn sort_messages_desc(a: &Value, b: &Value) -> std::cmp::Ordering {
@@ -1373,7 +1379,7 @@ impl SqliteMessageStore {
             let (row_id, payload) = row.map_err(|e| e.to_string())?;
             messages.push(self.seal.decode_row(&l_col, &row_id, &payload)?);
         }
-        if self.seal.sealed {
+        if self.seal.sealed || messages.iter().any(|m| !msg_id(m).is_ascii()) {
             messages.sort_by(sort_messages_asc);
         }
         Ok(messages)
@@ -1460,6 +1466,14 @@ impl SqliteMessageStore {
                     .map_err(|e| e.to_string())?
             }
         };
+        // An ASCII id sorts the same in SQL (UTF-8) and UTF-16; a non-ASCII one may not, so its ties are ordered here.
+        if before
+            .and_then(|b| b.id.as_deref())
+            .is_some_and(|id| !id.is_ascii())
+            || pairs.iter().any(|(row_id, _)| !row_id.is_ascii())
+        {
+            return self.sealed_message_page(&l_col, limit, before);
+        }
         let more = pairs.len() > limit;
         let mut messages = Vec::with_capacity(pairs.len().min(limit));
         for (row_id, payload) in pairs.into_iter().take(limit) {
@@ -1486,7 +1500,10 @@ impl SqliteMessageStore {
             || (after.timestamp == upper
                 && (after.id.is_none()
                     || before.and_then(|b| b.id.as_ref()).is_none()
-                    || after.id.as_ref() >= before.and_then(|b| b.id.as_ref())))
+                    || matches!(
+                        (after.id.as_deref(), before.and_then(|b| b.id.as_deref())),
+                        (Some(a), Some(b)) if cmp_ids(a, b).is_ge()
+                    )))
         {
             return Ok(MessagePage {
                 messages: Vec::new(),
@@ -1534,6 +1551,15 @@ impl SqliteMessageStore {
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
+        // As in get_message_page: a non-ASCII id may sort otherwise in SQL, so its ties are ordered here.
+        if [after.id.as_deref(), before.and_then(|b| b.id.as_deref())]
+            .into_iter()
+            .flatten()
+            .any(|id| !id.is_ascii())
+            || pairs.iter().any(|(row_id, _)| !row_id.is_ascii())
+        {
+            return self.sealed_message_page_after(&l_col, limit, after, before);
+        }
         let more = pairs.len() > limit;
         let mut messages = Vec::with_capacity(pairs.len().min(limit));
         for (row_id, payload) in pairs.into_iter().take(limit) {
@@ -3208,6 +3234,7 @@ impl SqliteMessageStore {
         ))
     }
 
+    /// A page whose ties at one `sort_ts` are ordered here (UTF-16), as sealed id tags and non-ASCII ids need.
     fn sealed_message_page(
         &self,
         link_col: &str,
@@ -3229,7 +3256,7 @@ impl SqliteMessageStore {
             let mut ties: Vec<Value> = self
                 .collect_decoded_link_rows(&mut stmt, params![link_col, timestamp], link_col)?
                 .into_iter()
-                .filter(|m| msg_id(m) < before_id.as_str())
+                .filter(|m| cmp_ids(msg_id(m), before_id).is_lt())
                 .collect();
             ties.sort_by(sort_messages_desc);
             collected.extend(ties);
@@ -3337,7 +3364,9 @@ impl SqliteMessageStore {
             let ts = msg_timestamp(m);
             match &b.id {
                 None => ts < b.timestamp,
-                Some(bid) => ts < b.timestamp || (ts == b.timestamp && msg_id(m) < bid.as_str()),
+                Some(bid) => {
+                    ts < b.timestamp || (ts == b.timestamp && cmp_ids(msg_id(m), bid).is_lt())
+                }
             }
         };
 
@@ -3352,7 +3381,7 @@ impl SqliteMessageStore {
             let mut ties: Vec<Value> = self
                 .collect_decoded_link_rows(&mut stmt, params![link_col, after.timestamp], link_col)?
                 .into_iter()
-                .filter(|m| msg_id(m) > after_id.as_str() && within_before(m))
+                .filter(|m| cmp_ids(msg_id(m), after_id).is_gt() && within_before(m))
                 .collect();
             ties.sort_by(sort_messages_asc);
             collected.extend(ties);
@@ -4683,6 +4712,72 @@ mod tests {
                 (s.message_count, s.last_message_at, s.last_mention_at),
                 (29, 129.0, 105.0),
                 "sealed={sealed}"
+            );
+        }
+    }
+
+    #[test]
+    fn ties_at_one_timestamp_order_by_utf16_code_unit_as_in_the_web_store() {
+        let (ff10, grin) = ("\u{ff10}", "\u{1f600}");
+        let ids = ["a", ff10, grin, "b\u{fffd}", "b\u{1f600}"];
+        // The web store's (JS string) order: an astral id's surrogates come before U+FFxx, though UTF-8 puts it after.
+        let asc = ["a", "b\u{1f600}", "b\u{fffd}", grin, ff10];
+        let cursor = |id: &str| MessageCursor {
+            timestamp: 50.0,
+            id: Some(id.into()),
+        };
+        let page_ids = |page: MessagePage| -> Vec<String> {
+            page.messages
+                .iter()
+                .map(|m| msg_id(m).to_string())
+                .collect()
+        };
+        for sealed in [false, true] {
+            let mut store = SqliteMessageStore::open_in_memory(SqliteStoreOptions {
+                sealed,
+                key: sealed.then_some([5u8; SEAL_KEY_BYTES]),
+                busy_timeout_ms: None,
+            })
+            .unwrap();
+            let mut rows: Vec<Value> = ids.iter().map(|id| msg("L", id, 50, "tie")).collect();
+            rows.push(msg("L", "z", 51, "after"));
+            store.put_messages(&rows).unwrap();
+
+            let all: Vec<String> = store
+                .get_messages("L")
+                .unwrap()
+                .iter()
+                .map(|m| msg_id(m).to_string())
+                .collect();
+            let mut want: Vec<String> = asc.iter().map(|id| id.to_string()).collect();
+            want.push("z".into());
+            assert_eq!(all, want, "getMessages sealed={sealed}");
+
+            let tail = store.get_message_page("L", 2, None, None).unwrap();
+            assert!(tail.more, "sealed={sealed}");
+            assert_eq!(page_ids(tail), vec![ff10, "z"], "tail sealed={sealed}");
+
+            for at in 1..asc.len() {
+                let older = store
+                    .get_message_page("L", 1, Some(&cursor(asc[at])), None)
+                    .unwrap();
+                assert_eq!(
+                    page_ids(older),
+                    vec![asc[at - 1]],
+                    "before {at} sealed={sealed}"
+                );
+                let newer = store
+                    .get_message_page("L", 1, None, Some(&cursor(asc[at - 1])))
+                    .unwrap();
+                assert_eq!(page_ids(newer), vec![asc[at]], "after {at} sealed={sealed}");
+            }
+            let between = store
+                .get_message_page("L", 10, Some(&cursor(ff10)), Some(&cursor("a")))
+                .unwrap();
+            assert_eq!(
+                page_ids(between),
+                asc[1..asc.len() - 1].to_vec(),
+                "between sealed={sealed}"
             );
         }
     }
