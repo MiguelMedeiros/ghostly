@@ -56,6 +56,27 @@ describe("the days of a chat's rows as its list changes", () => {
   });
 });
 
+describe("the names of a chat's days after the zone changed", () => {
+  it("name an older day by its date in the new zone, and the times under the messages in it", async () => {
+    // The formatters are module state: a fresh copy, so none built by another test is kept.
+    vi.resetModules();
+    const { dayLabel, dayOf, rowDaysReader: reader } = await import("../../lib/chatDays");
+    const { clockTime } = await import("../../lib/time");
+    const { translateWith } = await import("../../locales/translate");
+    const { default: en } = await import("../../locales/en");
+    const t = translateWith(en, "en");
+    const read = reader<number>(at => at);
+    // Monday, November 23 at 12:00 UTC: 09:00 in São Paulo, 12:00 in Lisbon, the same day in both.
+    const rows = [Date.UTC(2026, 10, 23, 12), utc(17)];
+    const names = () => read(rows).map(day => dayLabel(day, dayOf(Date.now()), "en", t));
+    expect(names()).toEqual(["Monday, November 23", "Today"]);
+    expect(clockTime(utc(17), "en")).toBe("02:00 PM");
+    setZone("Europe/Lisbon");
+    expect(names()).toEqual(["Monday, November 23", "Today"]);
+    expect(clockTime(utc(17), "en")).toBe("05:00 PM");
+  });
+});
+
 describe("a 1:1 chat open while the zone changes", () => {
   const PEER = "peer".padEnd(52, "p");
   const message = (n: number, timestamp: number): ChatMessage => ({ id: `peer_m${n}`, ref: `m${n}`, sender: "peer", timestamp, text: `Message ${n}` });

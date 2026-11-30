@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { zoneNow } from "../lib/chatDays";
+import { forgetFormats } from "../lib/time";
 
 /** Calls `check` each time the page comes back (shown or focused); gives what stops it. */
 export function onPageBack(check: () => void): () => void {
@@ -20,7 +21,10 @@ export function useZone(): string {
   const [zone, setZone] = useState(zoneNow);
   useEffect(() => onPageBack(() => {
     const now = zoneNow();
-    if (now !== zone) setZone(now);
+    if (now === zone) return;
+    // Day names and times are written by formatters kept in the zone they were built in (`forgetFormats`).
+    forgetFormats();
+    setZone(now);
   }), [zone]);
   return zone;
 }

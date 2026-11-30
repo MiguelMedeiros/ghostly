@@ -1,7 +1,7 @@
 import type { Translate } from "../locales/translate";
 import { sharedRows, sharedTail } from "./chatRows";
 import type { Language } from "./settings";
-import { formatAt } from "./time";
+import { forgetFormats, formatAt } from "./time";
 
 /** The local midnight starting the day `at` is on. */
 export function dayOf(at: number): number {
@@ -51,6 +51,8 @@ export function rowDaysReader<R>(timeOf: (row: R) => number): (rows: readonly R[
     const now = zoneNow();
     if (now !== zone) {
       zone = now;
+      // The days are named by formatters kept in the zone they were built in: built again in this one.
+      forgetFormats();
       list = [];
       days = [];
     }
