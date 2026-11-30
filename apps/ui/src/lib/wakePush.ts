@@ -309,6 +309,9 @@ export function useWakeTableSync(text: WakeWords): void {
     if (!push || !held) return;
     const profile = activeProfileId();
     let muteEnds: ReturnType<typeof setTimeout> | undefined;
+    // The table as last written: each message that comes or goes says `session-updated`, and most change nothing in it,
+    // so the worker's database is written only when it would hold something else (it is a transaction over every row).
+    let written: string | undefined;
     const write = () => {
       clearTimeout(muteEnds);
       // The engine's chats as they are now.
@@ -341,13 +344,21 @@ export function useWakeTableSync(text: WakeWords): void {
           for (const token of group.wakeTokens ?? []) entries.push({ token, path: groupPath(group.id), ...(until !== undefined && { mutedUntil: until }) });
         }
       }
-      void push.syncTable(profile, entries, JSON.parse(words) as WakeWords).catch(() => {});
+      const table = JSON.stringify(entries);
+      if (table !== written) {
+        written = table;
+        void push.syncTable(profile, entries, JSON.parse(words) as WakeWords).catch(() => { if (written === table) written = undefined; });
+      }
       // A mute that ends by itself: the contact is told to wake this chat again when it does, with no state to wait for.
       if (soonest !== Infinity) muteEnds = setTimeout(write, Math.min(Math.max(soonest - Date.now(), 0) + 50, 2 ** 31 - 1));
     };
     // Another tab's write of this profile's keys (a mute, a chat), or the storage cleared. Not another profile's: a tab
     // running one stores its chats a few times per text it gets, and each would rewrite this profile's table.
-    const stored = (event: StorageEvent) => { if (event.key === null || ownsKey(event.key)) write(); };
+    // The storage cleared (Clear all data) is written whatever the table holds.
+    const stored = (event: StorageEvent) => {
+      if (event.key === null) written = undefined;
+      if (event.key === null || ownsKey(event.key)) write();
+    };
     write();
     window.addEventListener(MUTE_EVENT, write);
     window.addEventListener("storage", stored);

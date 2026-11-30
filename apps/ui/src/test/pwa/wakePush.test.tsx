@@ -227,9 +227,37 @@ describe("wake-ups by push", () => {
       await act(async () => { fakeEngine.setState(state("tokenzzzzzzzzzzzzzzzzz", "21")); });
       await waitFor(() => expect(platform.syncTable).toHaveBeenCalledTimes(2));
       expect(platform.syncTable.mock.lastCall![1]).toEqual([{ token: "tokenzzzzzzzzzzzzzzzzz", path: "/chat/chata" }, { token: "tokenmember1aaaaaaaaaa", path: "/group/g1" }]);
-      // A chat saved on this page (a first pairing gives it its contact) and a mute still write it at once.
+      // Each message that comes or goes says `session-updated`: one that changes nothing in the table writes nothing.
+      for (let i = 0; i < 20; i++) window.dispatchEvent(new Event("session-updated"));
+      expect(platform.syncTable).toHaveBeenCalledTimes(2);
+      // A chat saved on this page (a first pairing gives it its contact's name) and a mute still write it at once.
+      saveSession({ id: "chata", mySeedB64: "s", peerPubKeyB64: "peer-a", encKeyB64: "e", createdAt: 1, messages: [], label: "Ana" } as unknown as ChatSession);
       window.dispatchEvent(new Event("session-updated"));
       expect(platform.syncTable).toHaveBeenCalledTimes(3);
+      expect(platform.syncTable.mock.lastCall![1][0]).toEqual({ token: "tokenzzzzzzzzzzzzzzzzz", path: "/chat/chata", name: "Ana" });
+      setChatMute("chata", "forever");
+      expect(platform.syncTable).toHaveBeenCalledTimes(4);
+      expect(platform.syncTable.mock.lastCall![1][0]).toMatchObject({ path: "/chat/chata", mutedUntil: "forever" });
+    });
+
+    it("a write that failed is made again at the next message, even with nothing changed", async () => {
+      let fail = true;
+      const platform = fakePlatform({ syncTable: vi.fn(async () => { if (fail) throw new Error("quota"); }) });
+      setPushPlatform(platform);
+      session("chata", "peer-a");
+      fakeEngine.setState(engineState({
+        settings: { online: true, nick: "Ghost", relays: [], iceServers: [], mints: [], mintsInitialized: true, wake: { ...keys, vapid: generateVapidKeys() } },
+        links: [linkView({ id: "l-a", peerPubKeyZ32: "peer-a", wakeToken: "tokenaaaaaaaaaaaaaaaaa" })],
+      }));
+      renderHook(() => useWakeTableSync({ title: "Ghostly", body: "New message" }));
+      await waitFor(() => expect(platform.syncTable).toHaveBeenCalledTimes(1));
+      await moment();
+      fail = false;
+      window.dispatchEvent(new Event("session-updated"));
+      expect(platform.syncTable).toHaveBeenCalledTimes(2);
+      await moment();
+      window.dispatchEvent(new Event("session-updated"));
+      expect(platform.syncTable).toHaveBeenCalledTimes(2);
     });
 
     it("is not written again for what another profile's tab stores, only for this profile's keys", async () => {
@@ -254,6 +282,7 @@ describe("wake-ups by push", () => {
       expect(platform.syncTable).toHaveBeenCalledTimes(1);
 
       // This profile's own keys (a mute), and the whole storage cleared, still write it.
+      localStorage.setItem("ghostly_mute_chata", "forever");
       other("ghostly_mute_chata");
       expect(platform.syncTable).toHaveBeenCalledTimes(2);
       window.dispatchEvent(new StorageEvent("storage", { key: null }));
@@ -287,12 +316,14 @@ describe("wake-ups by push", () => {
         removeItem: (key: string) => real.removeItem(key),
         clear: () => real.clear(),
       });
+      saveSession({ id: "chat39", mySeedB64: "s", peerPubKeyB64: "peer-39", encKeyB64: "e", createdAt: 1, messages: [], label: "Zoe" } as unknown as ChatSession);
+      walked = 0;
       window.dispatchEvent(new Event("session-updated"));
       vi.unstubAllGlobals();
       expect(platform.syncTable).toHaveBeenCalledTimes(2);
       expect(walked).toBeLessThanOrEqual(2 * real.length);
       expect(platform.syncTable.mock.lastCall![1]).toHaveLength(40);
-      expect(platform.syncTable.mock.lastCall![1][39]).toEqual({ token: `token${"39".padStart(17, "a")}`, path: "/chat/chat39", name: "Contact 39" });
+      expect(platform.syncTable.mock.lastCall![1][39]).toEqual({ token: `token${"39".padStart(17, "a")}`, path: "/chat/chat39", name: "Zoe" });
     });
 
     it("a mute that ends by itself: the contact is told to wake the chat again, with no new state to wait for", async () => {
