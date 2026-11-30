@@ -556,7 +556,7 @@ export function passphraseForms(given: string): string[] {
  * next call, where the disk's ENOSPC comes. A write that takes nothing is the same full disk, as ENOSPC says it,
  * naming `file` when given.
  */
-async function writeAll(handle: FileHandle, chunk: Uint8Array, position?: number, file?: string): Promise<void> {
+export async function writeAll(handle: FileHandle, chunk: Uint8Array, position?: number, file?: string): Promise<void> {
   for (let at = 0; at < chunk.length;) {
     const { bytesWritten } = await handle.write(chunk, at, chunk.length - at, position === undefined ? null : position + at);
     if (!bytesWritten) throw localFileError(Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC", syscall: "write" }), file)!;
