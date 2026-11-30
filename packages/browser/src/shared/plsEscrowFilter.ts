@@ -184,6 +184,32 @@ export function isHiddenPlsEscrowProtocolMessage(
   return false;
 }
 
+/** The stored fields `carriesEscrowBlock` reads. */
+export interface EscrowBlockCandidate {
+  text?: unknown;
+  card?: { kind?: string } | null;
+}
+
+/**
+ * Bumped whenever `carriesEscrowBlock` changes which rows it accepts: a message store that keeps an index of those rows
+ * (`StoragePort.getEscrowBlockMessages`) stamps it with this version and rebuilds the index from its rows when the
+ * stamp differs.
+ */
+export const ESCROW_BLOCK_INDEX_VERSION = 1;
+
+/**
+ * Whether a stored row carries something the escrow engine reads when it goes through history again
+ * (`EscrowOps.onStoredMessage`): a ```` ```pls-escrow ````, ```` ```pls-escrow-card ```` or ```` ```pls-market ```` block in
+ * its text, or an escrow status card. The engine's history read and the stores' escrow index both decide with this one
+ * test, so the index holds exactly the rows a whole-history read would act on (owner approval presses, plain replies,
+ * are found through the reply index instead).
+ */
+export function carriesEscrowBlock(message: EscrowBlockCandidate): boolean {
+  const text = message.text;
+  if (typeof text === "string" && (text.includes("```pls-escrow") || text.includes("```pls-market"))) return true;
+  return message.card?.kind === "escrow";
+}
+
 /** Localized 1-line summary for sidebar previews when the newest row is an accepted WISP 208 protocol message. */
 export function plsEscrowPreviewLine(
   input: string | (Omit<PlsEscrowCandidateMessage, "text"> & { text?: string | null }),

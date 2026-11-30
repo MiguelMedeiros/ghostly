@@ -79,7 +79,7 @@ import {
 } from "@ghostly/core";
 import { ESCROW_MARKET_SEED_KEY, ESCROW_MASTER_SEED_KEY, STORES, store, transact, wrap } from "../shared/idb";
 import { buttonPress } from "../shared/buttons";
-import { isPurePlsEscrowEnvelope } from "../shared/plsEscrowFilter";
+import { carriesEscrowBlock, isPurePlsEscrowEnvelope } from "../shared/plsEscrowFilter";
 import type { StoredMessage } from "../shared/types";
 import { openSecret, sealSecret, whenDataKeyDropped, type SealedSecret } from "./dataKey";
 import {
@@ -2789,17 +2789,42 @@ export class EscrowOps {
       }
     }
     for (const scope of scopes) {
-      const msgs = await this.node.storage.getMessages(scope).catch(() => []);
-      for (const m of msgs) {
-        if (
-          (typeof m.text === "string" && (m.text.includes("```pls-escrow") || m.text.includes("```pls-market"))) ||
-          m.card?.kind === "escrow" ||
-          Boolean(m.replyTo?.messageId)
-        ) {
-          await this.onStoredMessage(m);
-        }
+      for (const m of await this.escrowHistoryOf(scope)) {
+        if (carriesEscrowBlock(m)) await this.onStoredMessage(m);
+      }
+      await this.replayApprovalReplies(scope);
+    }
+  }
+
+  /**
+   * An owner's Approve/Reject press is a peer's reply, in the owner's 1:1 chat, to the prompt of a pending approval: those
+   * replies are read through the store's reply index (`findByReplyTo`), not the chat's history. A reply that carries an
+   * escrow block came with `escrowHistoryOf` and went through `onStoredMessage` already.
+   */
+  private async replayApprovalReplies(scope: string): Promise<void> {
+    if (scope.startsWith("group:")) return;
+    const storage = this.node.storage;
+    for (const approval of [...this.approvals.values()]) {
+      if (this.stopped) return;
+      if (approval.status !== "pending" || approval.ownerLinkId !== scope) continue;
+      const replies = await (storage.findByReplyTo
+        ? storage.findByReplyTo(scope, approval.messageId)
+        : storage.getMessages(scope).then((all) => all.filter((m) => m.replyTo?.messageId === approval.messageId))
+      ).catch(() => []);
+      for (const reply of replies) {
+        if (reply.sender === "peer" && !carriesEscrowBlock(reply)) await this.handlePotentialApprovalReply(reply);
       }
     }
+  }
+
+  /**
+   * The rows of a chat or group (`group:<id>`) that `onStoredMessage` can learn from, oldest first: from the store's
+   * escrow index when it keeps one (`StoragePort.getEscrowBlockMessages`), else the whole history (callers filter).
+   */
+  private async escrowHistoryOf(scope: string): Promise<StoredMessage[]> {
+    const storage = this.node.storage;
+    const rows = storage.getEscrowBlockMessages ? storage.getEscrowBlockMessages(scope) : storage.getMessages(scope);
+    return rows.catch(() => []);
   }
 
   private async requireRecordAsync(id: string, linkId?: string): Promise<EscrowStoredRecord> {
@@ -4039,8 +4064,7 @@ export class EscrowOps {
     for (const scope of scopes) {
       const cached = this.liveMarketByScope.get(scope);
       if (cached) candidates.push(...cached);
-      const msgs = await this.node.storage.getMessages(scope).catch(() => []);
-      for (const m of msgs) {
+      for (const m of await this.escrowHistoryOf(scope)) {
         if (typeof m.text === "string" && m.text.includes("```pls-market")) {
           const sender = this.senderPeerOf(m);
           if (sender && isZ32Key(sender)) {
@@ -4127,8 +4151,7 @@ export class EscrowOps {
     authors: readonly string[],
   ): Promise<EscrowMarketPostResult | null> {
     let found: EscrowMarketPostResult | null = null;
-    const msgs = await this.node.storage.getMessages(linkId).catch(() => []);
-    for (const m of msgs) {
+    for (const m of await this.escrowHistoryOf(linkId)) {
       if (typeof m.text !== "string" || !m.text.includes("```pls-market")) continue;
       const sender = this.senderPeerOf(m);
       if (!sender || !isZ32Key(sender)) continue;
