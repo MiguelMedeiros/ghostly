@@ -99,8 +99,28 @@ const ONLINE_ONLY_MODULES = [
   "/paymentAdapters/usdt.ts", "/paymentAdapters/arkade.ts", "/hooks/groupCallLivekit.ts",
 ];
 
-/** A language's dictionary, a chunk of its own (`loadLocale`). English is in the entry. */
-const LANGUAGE_MODULE = /\/apps\/ui\/src\/locales\/([a-z]{2})\/index\.ts$/;
+/**
+ * The PLS Escrow Studio's strings in one language, a chunk of its own (`loadStudioLocale`). English is in the Studio's
+ * chunk. The build names these `plsEscrowStudio_<language>-<hash>.js` (`chunkFileName`): left to their module's name
+ * they were `fr-<hash>.js`, the name of the app's own French, and one language's files looked like another's.
+ */
+export const STUDIO_LANGUAGE_MODULE = /\/apps\/ui\/src\/miniapps\/plsEscrowStudio\/i18n\/([a-z]{2})\.json$/;
+
+/**
+ * A language's dictionaries, each a chunk of its own: the app's (`loadLocale`; English is in the entry) and the
+ * Studio's. The Studio's chunk is the app's to precache, so a Studio language is one of the language's files: the
+ * install takes the person's own, and the Studio opens offline in it.
+ */
+const LANGUAGE_MODULES = [/\/apps\/ui\/src\/locales\/([a-z]{2})\/index\.ts$/, STUDIO_LANGUAGE_MODULE];
+
+/**
+ * A chunk's file name in the web build: `assets/[name]-[hash].js`, Vite's own, but a Studio language's (see
+ * `STUDIO_LANGUAGE_MODULE`).
+ */
+export function chunkFileName(chunk: { facadeModuleId?: string | null }): string {
+  const language = STUDIO_LANGUAGE_MODULE.exec(chunk.facadeModuleId?.replace(/\\/g, "/") ?? "")?.[1];
+  return language ? `assets/plsEscrowStudio_${language}-[hash].js` : "assets/[name]-[hash].js";
+}
 
 /** The language every build carries in its entry, so it has no files of its own to precache. */
 export const ENTRY_LANGUAGE = "en";
@@ -140,7 +160,7 @@ export function optionalFiles(bundle: Iterable<BundleFile>): { onlineOnly: strin
   const files = [...bundle];
   const chunks = new Map(files.filter((file) => file.type === "chunk").map((file) => [file.fileName, file]));
   const facade = (file: BundleFile) => file.facadeModuleId?.replace(/\\/g, "/") ?? "";
-  const languageOf = (file: BundleFile) => LANGUAGE_MODULE.exec(facade(file))?.[1];
+  const languageOf = (file: BundleFile) => LANGUAGE_MODULES.map((module) => module.exec(facade(file))?.[1]).find(Boolean);
   const door = (file: BundleFile) => languageOf(file) !== undefined || ONLINE_ONLY_MODULES.some((id) => facade(file).includes(id));
   const walk = (from: readonly string[], seen: Set<string>, stopAtDoors: boolean) => {
     const queue = [...from];
@@ -158,7 +178,9 @@ export function optionalFiles(bundle: Iterable<BundleFile>): { onlineOnly: strin
   for (const file of chunks.values()) {
     const language = languageOf(file);
     if (language === undefined || kept.has(file.fileName)) continue;
-    languages[language] = [...walk([file.fileName], new Set(), false)].filter((name) => !kept.has(name)).sort();
+    // A language may have several (the app's and the Studio's): its files are all of theirs.
+    const own = [...walk([file.fileName], new Set(), false)].filter((name) => !kept.has(name));
+    languages[language] = [...new Set([...(languages[language] ?? []), ...own])].sort();
   }
   const ofLanguages = new Set(Object.values(languages).flat());
   const onlineChunks = [...chunks.keys()].filter((name) => !kept.has(name) && !ofLanguages.has(name));
