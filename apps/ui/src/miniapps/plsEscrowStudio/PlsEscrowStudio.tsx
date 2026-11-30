@@ -378,13 +378,13 @@ export function PlsEscrowStudio({
   };
 
   return (
-    <div data-testid="pls-escrow-studio" className="flex flex-col max-h-[92dvh] w-full min-w-0 bg-panel-header text-text-primary">
+    <div data-testid="pls-escrow-studio" className="flex flex-col flex-1 min-h-0 max-h-[92dvh] w-full min-w-0 bg-panel-header text-text-primary">
       {/* Header */}
-      <header className="flex items-start justify-between gap-3 border-b border-border px-4 py-3.5 shrink-0 min-w-0">
-        <div className="flex items-start gap-3 min-w-0">
+      <header className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-border px-4 py-3 shrink-0 min-w-0">
+        <div className="flex items-center gap-2.5 flex-[1_1_9rem] min-w-0">
           <span
             aria-hidden="true"
-            className="mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-accent text-on-accent"
+            className="grid h-[36px] w-[36px] shrink-0 place-items-center rounded-xl bg-accent text-on-accent"
           >
             <AppGlyph size={18} />
           </span>
@@ -392,9 +392,8 @@ export function PlsEscrowStudio({
             <h2 id={headingId} className="text-base font-semibold text-text-primary leading-snug [overflow-wrap:anywhere]">
               {s("title")}
             </h2>
-            <p className="text-xs text-text-secondary mt-0.5 [overflow-wrap:anywhere]">{s("subtitle")}</p>
             {chat && (
-              <p data-testid="pls-studio-chat-context" className="text-xs text-accent font-medium mt-1 [overflow-wrap:anywhere]">
+              <p data-testid="pls-studio-chat-context" className="text-xs text-accent font-medium mt-0.5 [overflow-wrap:anywhere]">
                 {s("chatContextLabel", { name: isolate(chat.contactName) })}
               </p>
             )}
@@ -406,7 +405,8 @@ export function PlsEscrowStudio({
       </header>
 
       {/* Scrollable Studio Body */}
-      <div className="overflow-y-auto px-4 py-3.5 space-y-3.5 min-w-0">
+      <div data-testid="pls-studio-body" className="flex-1 min-h-0 overflow-y-auto px-4 py-3.5 space-y-3.5 min-w-0">
+        <p className="text-xs text-text-secondary [overflow-wrap:anywhere]">{s("subtitle")}</p>
         {/* Persistent Testnet / Signet Only Policy Banner */}
         <div
           role="note"
