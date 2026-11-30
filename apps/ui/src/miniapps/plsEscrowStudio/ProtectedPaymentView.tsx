@@ -1,0 +1,809 @@
+import { useCallback, useEffect, useId, useMemo, useState, type ChangeEvent, type FormEvent } from "react";
+import { useLocation } from "react-router-dom";
+import { ESCROW_LIMITS, groupName } from "@ghostly/core";
+import { engine } from "@ghostly/browser/platform/engine";
+import type { GroupMemberView, GroupView, LinkView } from "@ghostly/browser/shared/types";
+import { useI18n } from "../../contexts/I18nContext";
+import { useAppNavigation } from "../../hooks/useAppNavigation";
+import { formatAmount } from "../../lib/amount";
+import { useEngineValue } from "../../lib/engineState";
+import { groupPath, groupRouteId, invitationRow, memberName, sameNamed } from "../../lib/groups";
+import { contactName as chatName, usePeerChats } from "../../lib/identities";
+import { initial } from "../../lib/initial";
+import { isolate } from "../../lib/ownStatus";
+import { contactTag } from "../../lib/publicKeyLabel";
+import { Select } from "../../components/ui/Select";
+import { Button, Notice, chosenInForcedColors } from "../../components/wallet/ui";
+import { reducePlsMarketListings } from "./codec";
+import type { StudioChatContext } from "./PlsEscrowStudio";
+import type { StudioTranslate } from "./i18n";
+import type { Language } from "../../lib/settings";
+
+type ContactLink = Pick<
+  LinkView,
+  "id" | "label" | "peerNick" | "peerPubKeyZ32" | "profile" | "groups" | "dataLink" | "blocked"
+>;
+
+const pickContactLink = ({
+  id,
+  label,
+  peerNick,
+  peerPubKeyZ32,
+  profile,
+  groups,
+  dataLink,
+  blocked,
+}: LinkView): ContactLink => ({
+  id,
+  label,
+  peerNick,
+  peerPubKeyZ32,
+  profile,
+  groups,
+  dataLink,
+  blocked,
+});
+
+const AMOUNT_PRESETS = [25_000, 50_000, 100_000] as const;
+const DEFAULT_TIMELOCK_BLOCKS = 144;
+
+interface GroupArbChoice {
+  id: string;
+  label: string;
+  arbitratorPeer?: string;
+}
+
+interface OneToOneArbChoice {
+  id: string;
+  label: string;
+  kind: "shared-group" | "contact" | "invite-later";
+  sharedGroupId?: string;
+  sharedSellerMemberKey?: string;
+  sharedArbMemberKey?: string;
+  contactLinkId?: string;
+}
+
+function cleanSingleLineTitle(raw: string): string {
+  return raw.replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim().slice(0, ESCROW_LIMITS.maxTitleChars);
+}
+
+function cleanGroupTitle(raw: string, fallback: string): string {
+  const candidate = cleanSingleLineTitle(raw).slice(0, 48);
+  return groupName(candidate) || groupName(fallback.slice(0, 48)) || "Protected Payment";
+}
+
+export function ProtectedPaymentView({
+  chat,
+  marketEntries,
+  onClose,
+  s,
+  language,
+}: {
+  chat?: StudioChatContext | null;
+  marketEntries: readonly unknown[];
+  onClose: () => void;
+  s: StudioTranslate;
+  language: Language;
+}) {
+  const { t } = useI18n();
+  const nav = useAppNavigation();
+  const location = useLocation();
+  const amountInputId = useId();
+  const descInputId = useId();
+  const groupSelectId = useId();
+
+  const groups = useEngineValue((st) => st?.groups);
+  const links = useEngineValue((st) => st?.links.map(pickContactLink));
+  const myNick = useEngineValue((st) => st?.settings.nick);
+  const peerChats = usePeerChats(Boolean(links?.length), links);
+
+  const contactDisplayName = useCallback(
+    (link: ContactLink): string =>
+      chatName(peerChats.get(link.peerPubKeyZ32)) ||
+      link.label ||
+      link.peerNick ||
+      t("common.unnamedContact", { key: contactTag(link.peerPubKeyZ32) }),
+    [peerChats, t],
+  );
+
+  const eligibleGroups = useMemo<GroupView[]>(
+    () =>
+      (groups ?? []).filter(
+        (g) =>
+          !invitationRow(g) &&
+          g.status !== "lost" &&
+          g.canSend &&
+          g.members.filter((m) => !m.me).length >= 2,
+      ),
+    [groups],
+  );
+
+  const pairedContacts = useMemo<ContactLink[]>(
+    () => (links ?? []).filter((l) => !l.id.startsWith("group:") && !l.blocked && Boolean(l.peerPubKeyZ32)),
+    [links],
+  );
+
+  const verifiedMarketPeers = useMemo(() => {
+    const set = new Set<string>();
+    for (const listing of reducePlsMarketListings(marketEntries)) {
+      if (listing.listingType === "arbitrator" && listing.ghostlyPeer) {
+        set.add(listing.ghostlyPeer);
+      }
+    }
+    return set;
+  }, [marketEntries]);
+
+  // Determine active context: explicit group chat, explicit 1:1 chat, or standalone (#/apps)
+  const routeGrpId = groupRouteId(location.pathname);
+  const explicitGroupId = chat?.linkId?.startsWith("group:")
+    ? chat.linkId.slice("group:".length)
+    : !chat?.linkId && routeGrpId
+      ? routeGrpId
+      : null;
+
+  const isExplicitOneToOne = Boolean(chat?.linkId && !chat.linkId.startsWith("group:"));
+
+  const [selectedGroupId, setSelectedGroupId] = useState<string>("");
+  const activeGroup: GroupView | undefined = useMemo(() => {
+    if (explicitGroupId) {
+      return (groups ?? []).find((g) => g.id === explicitGroupId);
+    }
+    if (isExplicitOneToOne) return undefined;
+    if (eligibleGroups.length === 0) return undefined;
+    return eligibleGroups.find((g) => g.id === selectedGroupId) ?? eligibleGroups[0];
+  }, [explicitGroupId, isExplicitOneToOne, groups, eligibleGroups, selectedGroupId]);
+
+  const useGroupRoster = Boolean(activeGroup && activeGroup.members.filter((m) => !m.me).length >= 2);
+  const useContactFlow = !useGroupRoster && (isExplicitOneToOne || pairedContacts.length > 0);
+
+  // ---- Group Roster State ----
+  const groupOtherMembers = useMemo<GroupMemberView[]>(
+    () => (activeGroup ? activeGroup.members.filter((m) => !m.me) : []),
+    [activeGroup],
+  );
+  const groupDupes = useMemo(
+    () => (activeGroup ? sameNamed(activeGroup.members, myNick ?? "") : new Set<string>()),
+    [activeGroup, myNick],
+  );
+
+  const [selectedSellerMemberKey, setSelectedSellerMemberKey] = useState<string>("");
+  const [sellerPickerOpen, setSellerPickerOpen] = useState(false);
+  const [arbPickerOpen, setArbPickerOpen] = useState(false);
+
+  const activeSellerMember = useMemo<GroupMemberView | undefined>(() => {
+    if (!useGroupRoster || groupOtherMembers.length === 0) return undefined;
+    return groupOtherMembers.find((m) => m.key === selectedSellerMemberKey) ?? groupOtherMembers[0];
+  }, [useGroupRoster, groupOtherMembers, selectedSellerMemberKey]);
+
+  const groupArbChoices = useMemo<GroupArbChoice[]>(() => {
+    if (!useGroupRoster || !activeSellerMember) return [];
+    const remaining = groupOtherMembers.filter((m) => m.key !== activeSellerMember.key);
+    const sorted = [...remaining].sort((a, b) => {
+      const aVer = verifiedMarketPeers.has(a.key) ? 0 : 1;
+      const bVer = verifiedMarketPeers.has(b.key) ? 0 : 1;
+      return aVer - bVer;
+    });
+    const choices: GroupArbChoice[] = sorted.map((m) => ({
+      id: `member:${m.key}`,
+      label: memberName(m, t, groupDupes),
+      arbitratorPeer: m.key,
+    }));
+    choices.push({
+      id: "open",
+      label: s("simple.arbitratorOpen"),
+      arbitratorPeer: undefined,
+    });
+    return choices;
+  }, [useGroupRoster, activeSellerMember, groupOtherMembers, verifiedMarketPeers, t, groupDupes, s]);
+
+  const [selectedGroupArbId, setSelectedGroupArbId] = useState<string>("");
+  const activeGroupArb = useMemo<GroupArbChoice | undefined>(() => {
+    if (groupArbChoices.length === 0) return undefined;
+    return groupArbChoices.find((c) => c.id === selectedGroupArbId) ?? groupArbChoices[0];
+  }, [groupArbChoices, selectedGroupArbId]);
+
+  // ---- 1:1 / Standalone Contact Flow State ----
+  const [selectedContactSellerId, setSelectedContactSellerId] = useState<string>("");
+  const activeContactSeller = useMemo<{ linkId: string; name: string; peerPubKeyZ32?: string } | undefined>(() => {
+    if (!useContactFlow) return undefined;
+    if (isExplicitOneToOne && chat) {
+      const match = links?.find((l) => l.id === chat.linkId);
+      return {
+        linkId: chat.linkId,
+        name: chat.contactName,
+        peerPubKeyZ32: match?.peerPubKeyZ32,
+      };
+    }
+    const chosen = pairedContacts.find((c) => c.id === selectedContactSellerId) ?? pairedContacts[0];
+    if (!chosen) return undefined;
+    return {
+      linkId: chosen.id,
+      name: contactDisplayName(chosen),
+      peerPubKeyZ32: chosen.peerPubKeyZ32,
+    };
+  }, [useContactFlow, isExplicitOneToOne, chat, links, pairedContacts, selectedContactSellerId, contactDisplayName]);
+
+  const contactArbChoices = useMemo<OneToOneArbChoice[]>(() => {
+    if (!useContactFlow || !activeContactSeller) return [];
+    const out: OneToOneArbChoice[] = [];
+    const seenNames = new Set<string>();
+
+    for (const grp of eligibleGroups) {
+      const sellerMemberKey = grp.memberLinks?.[activeContactSeller.linkId];
+      if (!sellerMemberKey || !grp.members.some((m) => m.key === sellerMemberKey)) continue;
+      const dupes = sameNamed(grp.members, myNick ?? "");
+      for (const m of grp.members) {
+        if (m.me || m.key === sellerMemberKey) continue;
+        const mLabel = memberName(m, t, dupes);
+        out.push({
+          id: `shared:${grp.id}:${m.key}`,
+          label: mLabel,
+          kind: "shared-group",
+          sharedGroupId: grp.id,
+          sharedSellerMemberKey: sellerMemberKey,
+          sharedArbMemberKey: m.key,
+        });
+        seenNames.add(`${grp.id}:${m.key}`);
+      }
+    }
+
+    for (const c of pairedContacts) {
+      if (c.id === activeContactSeller.linkId) continue;
+      if (activeContactSeller.peerPubKeyZ32 && c.peerPubKeyZ32 === activeContactSeller.peerPubKeyZ32) continue;
+      const sharedGrp = eligibleGroups.find((grp) => {
+        const sKey = grp.memberLinks?.[activeContactSeller.linkId];
+        const aKey = grp.memberLinks?.[c.id];
+        return (
+          Boolean(sKey && aKey && sKey !== aKey) &&
+          grp.members.some((m) => m.key === sKey) &&
+          grp.members.some((m) => m.key === aKey)
+        );
+      });
+      if (sharedGrp) {
+        const aKey = sharedGrp.memberLinks![c.id]!;
+        if (seenNames.has(`${sharedGrp.id}:${aKey}`)) continue;
+      }
+      out.push({
+        id: `contact:${c.id}`,
+        label: contactDisplayName(c),
+        kind: "contact",
+        contactLinkId: c.id,
+      });
+    }
+
+    out.push({
+      id: "invite-later",
+      label: s("simple.arbitratorInviteLater"),
+      kind: "invite-later",
+    });
+    return out;
+  }, [useContactFlow, activeContactSeller, eligibleGroups, pairedContacts, myNick, t, s, contactDisplayName]);
+
+  const [selectedContactArbId, setSelectedContactArbId] = useState<string>("");
+  const activeContactArb = useMemo<OneToOneArbChoice | undefined>(() => {
+    if (contactArbChoices.length === 0) return undefined;
+    return contactArbChoices.find((c) => c.id === selectedContactArbId) ?? contactArbChoices[0];
+  }, [contactArbChoices, selectedContactArbId]);
+
+  // ---- Amount & Description State ----
+  const [rawAmountDigits, setRawAmountDigits] = useState<string>("50000");
+  const [description, setDescription] = useState<string>("");
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSubmitError(null);
+  }, [rawAmountDigits, description, selectedGroupId, selectedSellerMemberKey, selectedGroupArbId, selectedContactSellerId, selectedContactArbId]);
+
+  const amountSats = rawAmountDigits === "" ? 0 : Number(rawAmountDigits);
+  const amountValid =
+    rawAmountDigits !== "" &&
+    Number.isSafeInteger(amountSats) &&
+    amountSats >= ESCROW_LIMITS.dustSats &&
+    amountSats <= ESCROW_LIMITS.maxSats;
+  const amountDisplay =
+    rawAmountDigits === ""
+      ? ""
+      : Number.isSafeInteger(amountSats)
+        ? formatAmount(amountSats, language)
+        : rawAmountDigits;
+
+  const handleAmountChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const digitsOnly = e.target.value.replace(/[^\d]/g, "").replace(/^0+(?=\d)/, "").slice(0, 15);
+    setRawAmountDigits(digitsOnly);
+  };
+
+  const trimmedDescription = description.replace(/[\u2066-\u2069]/g, "").trim();
+  const hasParticipants = useGroupRoster ? Boolean(activeGroup && activeSellerMember) : Boolean(activeContactSeller);
+  const canSubmit = Boolean(!chat?.blocked && hasParticipants && amountValid && trimmedDescription.length > 0);
+
+  const shownCounterpartyName = useGroupRoster
+    ? activeSellerMember
+      ? memberName(activeSellerMember, t, groupDupes)
+      : ""
+    : activeContactSeller?.name ?? "";
+
+  const shownArbitratorName = useGroupRoster
+    ? activeGroupArb?.label ?? s("simple.arbitratorOpen")
+    : activeContactArb?.label ?? s("simple.arbitratorInviteLater");
+
+  const youInitial = initial(myNick?.trim() || s("simple.youLabel"));
+  const peerInitial = shownCounterpartyName ? initial(shownCounterpartyName) : "?";
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!canSubmit || submitting) return;
+    setSubmitting(true);
+    setSubmitError(null);
+
+    try {
+      const title = cleanSingleLineTitle(trimmedDescription);
+      let targetGroupId: string;
+      let sellerPeer: string | undefined;
+      let arbitratorPeer: string | undefined;
+
+      if (useGroupRoster && activeGroup && activeSellerMember) {
+        targetGroupId = activeGroup.id;
+        sellerPeer = activeSellerMember.key;
+        arbitratorPeer = activeGroupArb?.arbitratorPeer;
+      } else if (useContactFlow && activeContactSeller) {
+        if (
+          activeContactArb?.kind === "shared-group" &&
+          activeContactArb.sharedGroupId &&
+          activeContactArb.sharedSellerMemberKey
+        ) {
+          targetGroupId = activeContactArb.sharedGroupId;
+          sellerPeer = activeContactArb.sharedSellerMemberKey;
+          arbitratorPeer = activeContactArb.sharedArbMemberKey;
+        } else {
+          const reusableGroup =
+            activeContactArb?.kind === "contact" && activeContactArb.contactLinkId
+              ? eligibleGroups.find((grp) => {
+                  const sKey = grp.memberLinks?.[activeContactSeller.linkId];
+                  const aKey = grp.memberLinks?.[activeContactArb.contactLinkId!];
+                  return (
+                    Boolean(sKey && aKey && sKey !== aKey) &&
+                    grp.members.some((m) => m.key === sKey) &&
+                    grp.members.some((m) => m.key === aKey)
+                  );
+                })
+              : undefined;
+
+          if (reusableGroup && activeContactArb?.contactLinkId) {
+            targetGroupId = reusableGroup.id;
+            sellerPeer = reusableGroup.memberLinks?.[activeContactSeller.linkId];
+            arbitratorPeer = reusableGroup.memberLinks?.[activeContactArb.contactLinkId];
+          } else {
+            const grpName = cleanGroupTitle(title, s("simple.title"));
+            const created = await engine.call("createGroup", { name: grpName, profile: "mesh" });
+            targetGroupId = created.groupId;
+            await engine.call("enableGroupLink", { groupId: targetGroupId }).catch(() => {});
+            await engine.call("inviteToGroup", { groupId: targetGroupId, linkId: activeContactSeller.linkId }).catch(() => {});
+            if (activeContactArb?.kind === "contact" && activeContactArb.contactLinkId) {
+              await engine
+                .call("inviteToGroup", { groupId: targetGroupId, linkId: activeContactArb.contactLinkId })
+                .catch(() => {});
+            }
+            const freshGroup = engine.state?.groups.find((g) => g.id === targetGroupId);
+            const mappedSeller = freshGroup?.memberLinks?.[activeContactSeller.linkId];
+            const mappedArb =
+              activeContactArb?.kind === "contact" && activeContactArb.contactLinkId
+                ? freshGroup?.memberLinks?.[activeContactArb.contactLinkId]
+                : undefined;
+            sellerPeer = mappedSeller && freshGroup?.members.some((m) => m.key === mappedSeller) ? mappedSeller : undefined;
+            arbitratorPeer = mappedArb && freshGroup?.members.some((m) => m.key === mappedArb) ? mappedArb : undefined;
+          }
+        }
+      } else {
+        setSubmitting(false);
+        return;
+      }
+
+      await engine.call("escrowPropose", {
+        linkId: `group:${targetGroupId}`,
+        amountSats,
+        title,
+        terms: trimmedDescription,
+        collateralType: "taproot-csv-v1",
+        timelockBlocks: DEFAULT_TIMELOCK_BLOCKS,
+        network: "mutinynet",
+        ...(sellerPeer ? { sellerPeer } : {}),
+        ...(arbitratorPeer ? { arbitratorPeer } : {}),
+      });
+
+      const targetPath = groupPath(targetGroupId);
+      onClose();
+      if (location.pathname !== targetPath) {
+        nav.conversation(targetPath);
+      }
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : String(err));
+      setSubmitting(false);
+    }
+  };
+
+  const canSwitchGroup = !explicitGroupId && !isExplicitOneToOne && eligibleGroups.length > 1;
+  const canSwitchSellerInGroup = useGroupRoster && groupOtherMembers.length > 1;
+  const canSwitchSellerInContacts = useContactFlow && !isExplicitOneToOne && pairedContacts.length > 1;
+  const canSwitchSeller = canSwitchSellerInGroup || canSwitchSellerInContacts;
+  const arbOptions = useGroupRoster ? groupArbChoices : contactArbChoices;
+  const currentArbId = useGroupRoster ? activeGroupArb?.id ?? "" : activeContactArb?.id ?? "";
+  const canSwitchArb = arbOptions.length > 1;
+
+  const sellerOptions = useMemo(() => {
+    if (canSwitchSellerInGroup) {
+      return groupOtherMembers.map((m) => ({ value: m.key, label: memberName(m, t, groupDupes) }));
+    }
+    if (canSwitchSellerInContacts) {
+      return pairedContacts.map((c) => ({ value: c.id, label: contactDisplayName(c) }));
+    }
+    return [];
+  }, [canSwitchSellerInGroup, canSwitchSellerInContacts, groupOtherMembers, pairedContacts, t, groupDupes, contactDisplayName]);
+
+  const currentSellerValue = canSwitchSellerInGroup
+    ? activeSellerMember?.key ?? ""
+    : canSwitchSellerInContacts
+      ? activeContactSeller?.linkId ?? ""
+      : "";
+
+  return (
+    <form
+      data-testid="pls-protected-payment"
+      onSubmit={(e) => void handleSubmit(e)}
+      className="flex flex-col flex-1 min-h-0 gap-3.5 min-w-0"
+    >
+      {/* Card 1: Connected Avatars + Auto Arbitrator */}
+      <section
+        data-testid="pls-protected-avatars-card"
+        className="rounded-2xl border border-border-bright bg-surface p-4 space-y-3.5 min-w-0"
+      >
+        {!explicitGroupId && !isExplicitOneToOne && activeGroup && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2.5 min-w-0">
+            <label htmlFor={groupSelectId} className="text-xs font-semibold text-text-secondary">
+              {s("simple.groupSelectLabel")}
+            </label>
+            {canSwitchGroup ? (
+              <Select
+                id={groupSelectId}
+                data-testid="pls-protected-group-select"
+                size="sm"
+                fit
+                value={activeGroup.id}
+                options={eligibleGroups.map((g) => ({ value: g.id, label: g.name }))}
+                onChange={(val) => {
+                  setSelectedGroupId(val);
+                  setSellerPickerOpen(false);
+                  setArbPickerOpen(false);
+                }}
+              />
+            ) : (
+              <span data-testid="pls-protected-group-name" className="text-xs font-semibold text-text-primary [overflow-wrap:anywhere]">
+                {isolate(activeGroup.name)}
+              </span>
+            )}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-start justify-between gap-2 sm:gap-3 min-w-0">
+          {/* Left Avatar: You */}
+          <div className="flex flex-col items-center text-center gap-1.5 w-[5.5rem] shrink-0 min-w-0">
+            <span
+              aria-hidden="true"
+              className="grid h-[48px] w-[48px] shrink-0 place-items-center rounded-full border-2 border-accent/45 bg-accent/15 text-lg font-bold text-accent"
+            >
+              {youInitial}
+            </span>
+            <div className="min-w-0 w-full">
+              <span className="block text-sm font-bold text-text-primary leading-tight [overflow-wrap:anywhere]">
+                {s("simple.youLabel")}
+              </span>
+              <span className="block text-[11px] text-text-secondary leading-tight mt-0.5 [overflow-wrap:anywhere]">
+                {s("simple.youSub")}
+              </span>
+            </div>
+          </div>
+
+          {/* Center Lock Line */}
+          <div className="flex-1 min-w-[4.5rem] pt-2 flex flex-col items-center gap-1.5">
+            <div className="w-full flex items-center" aria-hidden="true">
+              <div className="flex-1 h-[2px] bg-accent/40" />
+              <span className="grid h-[32px] w-[32px] shrink-0 place-items-center rounded-full border border-accent/45 bg-accent/15 text-sm">
+                🔒
+              </span>
+              <div className="flex-1 h-[2px] bg-accent/40" />
+            </div>
+            <span className="text-[11px] font-semibold text-accent text-center leading-tight [overflow-wrap:anywhere]">
+              {s("simple.heldSafely")}
+            </span>
+          </div>
+
+          {/* Right Avatar: Counterparty */}
+          <div className="flex flex-col items-center text-center gap-1.5 w-[5.5rem] shrink-0 min-w-0">
+            <span
+              aria-hidden="true"
+              className="grid h-[48px] w-[48px] shrink-0 place-items-center rounded-full border-2 border-member-8/50 bg-member-8/15 text-lg font-bold text-text-primary"
+            >
+              {peerInitial}
+            </span>
+            <div className="min-w-0 w-full">
+              {canSwitchSeller ? (
+                <button
+                  type="button"
+                  data-testid="pls-protected-seller-toggle"
+                  aria-expanded={sellerPickerOpen}
+                  onClick={() => {
+                    setSellerPickerOpen((v) => !v);
+                    setArbPickerOpen(false);
+                  }}
+                  className="inline-flex items-center justify-center gap-1 max-w-full min-h-[28px] max-md:min-h-[44px] px-1 rounded-md cursor-pointer hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                >
+                  <span
+                    data-testid="pls-protected-seller-name"
+                    className="text-sm font-bold text-text-primary leading-tight [overflow-wrap:anywhere]"
+                  >
+                    {isolate(shownCounterpartyName)}
+                  </span>
+                  <span aria-hidden="true" className="text-xs font-bold text-accent shrink-0">▾</span>
+                </button>
+              ) : (
+                <span
+                  data-testid="pls-protected-seller-name"
+                  className="block text-sm font-bold text-text-primary leading-tight [overflow-wrap:anywhere]"
+                >
+                  {shownCounterpartyName ? isolate(shownCounterpartyName) : s("simple.counterpartyLabel")}
+                </span>
+              )}
+              <span className="block text-[11px] text-text-secondary leading-tight mt-0.5 [overflow-wrap:anywhere]">
+                {s("simple.counterpartySub")}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Inline Counterparty Picker (when expanded) */}
+        {canSwitchSeller && sellerPickerOpen && (
+          <div
+            role="radiogroup"
+            aria-label={s("simple.counterpartyLabel")}
+            data-testid="pls-protected-seller-options"
+            className="flex flex-wrap justify-center gap-1.5 rounded-xl border border-border bg-surface-alt p-2 min-w-0"
+          >
+            {sellerOptions.map((opt) => {
+              const chosen = opt.value === currentSellerValue;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={chosen}
+                  data-testid="pls-protected-seller-option"
+                  data-value={opt.value}
+                  onClick={() => {
+                    if (canSwitchSellerInGroup) setSelectedSellerMemberKey(opt.value);
+                    else setSelectedContactSellerId(opt.value);
+                    setSellerPickerOpen(false);
+                  }}
+                  className={`min-h-[34px] max-md:min-h-[44px] rounded-full border px-3 py-1 text-xs font-semibold cursor-pointer [overflow-wrap:anywhere] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${
+                    chosen
+                      ? `border-accent bg-accent/15 text-accent font-bold ${chosenInForcedColors}`
+                      : "border-border-bright bg-surface text-text-secondary hover:bg-surface-hover hover:text-text-primary"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Auto Arbitrator Pill or No-Peers Prompt */}
+        {hasParticipants ? (
+          <div className="space-y-2 min-w-0">
+            <div className="flex justify-center min-w-0">
+              {canSwitchArb ? (
+                <button
+                  type="button"
+                  data-testid="pls-protected-arb-pill"
+                  aria-expanded={arbPickerOpen}
+                  onClick={() => {
+                    setArbPickerOpen((v) => !v);
+                    setSellerPickerOpen(false);
+                  }}
+                  className="inline-flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 max-w-full min-h-[36px] max-md:min-h-[44px] rounded-full border border-border-bright bg-surface-alt px-3.5 py-1.5 text-xs text-text-secondary cursor-pointer hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                >
+                  <span aria-hidden="true">🛡️</span>
+                  <span className="font-medium text-text-primary [overflow-wrap:anywhere]">
+                    {s("simple.autoArbitrator", { name: isolate(shownArbitratorName) })}
+                  </span>
+                  <span className="font-semibold text-accent whitespace-nowrap">
+                    {s("simple.changeAction")} <span aria-hidden="true">▾</span>
+                  </span>
+                </button>
+              ) : (
+                <div
+                  data-testid="pls-protected-arb-pill"
+                  className="inline-flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 max-w-full rounded-full border border-border-bright bg-surface-alt px-3.5 py-1.5 text-xs text-text-secondary"
+                >
+                  <span aria-hidden="true">🛡️</span>
+                  <span className="font-medium text-text-primary [overflow-wrap:anywhere]">
+                    {s("simple.autoArbitrator", { name: isolate(shownArbitratorName) })}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {canSwitchArb && arbPickerOpen && (
+              <div
+                role="radiogroup"
+                aria-label={s("simple.arbitratorSelectLabel")}
+                data-testid="pls-protected-arb-options"
+                className="flex flex-wrap justify-center gap-1.5 rounded-xl border border-border bg-surface-alt p-2 min-w-0"
+              >
+                {arbOptions.map((opt) => {
+                  const chosen = opt.id === currentArbId;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={chosen}
+                      data-testid="pls-protected-arb-option"
+                      data-value={opt.id}
+                      onClick={() => {
+                        if (useGroupRoster) setSelectedGroupArbId(opt.id);
+                        else setSelectedContactArbId(opt.id);
+                        setArbPickerOpen(false);
+                      }}
+                      className={`min-h-[34px] max-md:min-h-[44px] rounded-full border px-3 py-1 text-xs font-semibold cursor-pointer [overflow-wrap:anywhere] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${
+                        chosen
+                          ? `border-accent bg-accent/15 text-accent font-bold ${chosenInForcedColors}`
+                          : "border-border-bright bg-surface text-text-secondary hover:bg-surface-hover hover:text-text-primary"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : (
+          <p
+            data-testid="pls-protected-no-peers"
+            className="rounded-xl border border-border bg-surface-alt px-3 py-2.5 text-xs text-text-secondary text-center [overflow-wrap:anywhere]"
+          >
+            {s("simple.noPeersPrompt")}
+          </p>
+        )}
+      </section>
+
+      {/* Card 2: Amount + Quick Chips */}
+      <section
+        data-testid="pls-protected-amount-card"
+        className="rounded-2xl border border-border-bright bg-surface p-4 space-y-2.5 min-w-0 focus-within:border-accent focus-within:ring-2 focus-within:ring-focus-ring"
+      >
+        <label htmlFor={amountInputId} className="block text-xs font-semibold text-text-secondary [overflow-wrap:anywhere]">
+          {s("simple.amountLabel")}
+        </label>
+        <div className="flex items-baseline justify-between gap-2 min-w-0">
+          <input
+            id={amountInputId}
+            data-testid="pls-protected-amount"
+            type="text"
+            inputMode="numeric"
+            dir="ltr"
+            autoComplete="off"
+            spellCheck={false}
+            value={amountDisplay}
+            onChange={handleAmountChange}
+            className="w-full min-w-0 bg-transparent text-2xl sm:text-3xl font-extrabold tracking-tight text-text-primary placeholder-text-muted focus:outline-none"
+          />
+          <span className="shrink-0 text-sm font-bold text-accent">{s("simple.satsUnit")}</span>
+        </div>
+
+        <div className="grid grid-cols-3 gap-2 pt-0.5 min-w-0">
+          {AMOUNT_PRESETS.map((preset) => {
+            const active = amountSats === preset && rawAmountDigits !== "";
+            return (
+              <button
+                key={preset}
+                type="button"
+                data-testid={`pls-protected-chip-${preset}`}
+                aria-pressed={active}
+                onClick={() => setRawAmountDigits(String(preset))}
+                className={`min-w-0 min-h-[34px] max-md:min-h-[44px] rounded-full border px-2 py-1 text-xs font-semibold cursor-pointer break-words focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${
+                  active
+                    ? `border-accent bg-accent/15 text-accent font-bold ${chosenInForcedColors}`
+                    : "border-border-bright bg-surface-alt text-text-secondary hover:bg-surface-hover hover:text-text-primary"
+                }`}
+              >
+                {formatAmount(preset, language)}
+              </button>
+            );
+          })}
+        </div>
+
+        {rawAmountDigits !== "" && !amountValid && (
+          <p data-testid="pls-protected-amount-hint" className="text-xs text-danger-ink [overflow-wrap:anywhere]">
+            {s("simple.amountMinHint", { min: formatAmount(ESCROW_LIMITS.dustSats, language) })}
+          </p>
+        )}
+      </section>
+
+      {/* Card 3: Agreement Description */}
+      <section
+        data-testid="pls-protected-desc-card"
+        className="rounded-2xl border border-border-bright bg-surface p-4 space-y-1.5 min-w-0 focus-within:border-accent focus-within:ring-2 focus-within:ring-focus-ring"
+      >
+        <label htmlFor={descInputId} className="block text-xs font-semibold text-text-secondary [overflow-wrap:anywhere]">
+          {s("simple.descriptionLabel")}
+        </label>
+        <input
+          id={descInputId}
+          data-testid="pls-protected-description"
+          type="text"
+          dir="auto"
+          required
+          maxLength={ESCROW_LIMITS.maxReasonChars}
+          placeholder={s("simple.descriptionPlaceholder")}
+          value={description}
+          onChange={(e) => setDescription(e.target.value)}
+          className="w-full min-w-0 bg-transparent text-sm sm:text-base font-medium text-text-primary placeholder-text-muted focus:outline-none"
+        />
+      </section>
+
+      {/* Row 4: 2 Human Safety Guarantee Cards */}
+      <div data-testid="pls-protected-guarantees" className="grid grid-cols-1 min-[340px]:grid-cols-2 gap-2.5 min-w-0">
+        <div className="rounded-xl border border-border bg-surface p-3 space-y-0.5 min-w-0">
+          <p className="flex items-center gap-1.5 text-xs font-bold text-text-primary [overflow-wrap:anywhere]">
+            <span
+              aria-hidden="true"
+              className="inline-grid h-[18px] w-[18px] shrink-0 place-items-center rounded-full bg-success/20 text-[11px] font-extrabold text-success"
+            >
+              ✓
+            </span>
+            <span>{s("simple.guaranteeReleaseTitle")}</span>
+          </p>
+          <p className="text-xs text-text-secondary [overflow-wrap:anywhere]">{s("simple.guaranteeReleaseBody")}</p>
+        </div>
+
+        <div className="rounded-xl border border-border bg-surface p-3 space-y-0.5 min-w-0">
+          <p className="flex items-center gap-1.5 text-xs font-bold text-text-primary [overflow-wrap:anywhere]">
+            <span
+              aria-hidden="true"
+              className="inline-grid h-[18px] w-[18px] shrink-0 place-items-center rounded-full bg-accent/20 text-[11px] font-extrabold text-accent"
+            >
+              ↺
+            </span>
+            <span>{s("simple.guaranteeRefundTitle")}</span>
+          </p>
+          <p className="text-xs text-text-secondary [overflow-wrap:anywhere]">{s("simple.guaranteeRefundBody")}</p>
+        </div>
+      </div>
+
+      {submitError && (
+        <Notice
+          tone="error"
+          testId="pls-protected-error"
+          title={s("simple.proposeErrorTitle")}
+          next={s("simple.proposeErrorNext")}
+          details={submitError}
+        />
+      )}
+
+      {/* Primary Bottom Action */}
+      <div className="mt-auto pt-1.5 min-w-0">
+        <Button
+          type="submit"
+          variant="primary"
+          data-testid="pls-protected-submit"
+          loading={submitting}
+          disabled={!canSubmit}
+          className="w-full min-h-[48px] rounded-xl text-sm sm:text-base font-bold justify-center shadow-sm"
+        >
+          {s("simple.submitButton")}
+        </Button>
+      </div>
+    </form>
+  );
+}

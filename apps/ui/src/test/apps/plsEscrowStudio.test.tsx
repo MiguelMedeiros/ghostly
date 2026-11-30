@@ -136,13 +136,21 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     vi.restoreAllMocks();
   });
 
-  it("opens lazily from the Apps page while keeping apps-none intact", async () => {
+  it("opens lazily from the Apps page onto Protected Payment by default and toggles Developer tools", async () => {
     const { user } = renderApp(<Apps />);
     expect(await screen.findByTestId("apps-none")).toBeInTheDocument();
     expect(screen.getByTestId("studio-app-pls-escrow")).toBeInTheDocument();
 
     await user.click(screen.getByTestId("studio-app-pls-escrow-open"));
     expect(await screen.findByTestId("pls-escrow-studio")).toBeInTheDocument();
+    const simpleView = screen.getByTestId("pls-protected-payment");
+    expect(simpleView).toBeInTheDocument();
+    expect(within(screen.getByTestId("pls-escrow-studio")).getByRole("heading", { level: 2 })).toHaveTextContent(
+      "Protected Payment",
+    );
+    expect(simpleView.textContent).not.toMatch(/Taproot|2-of-3|CSV|x-only|Mutinynet|PSBT|WISP/i);
+
+    await user.click(screen.getByTestId("pls-studio-dev-toggle"));
     expect(screen.getByTestId("pls-testnet-banner")).toHaveTextContent("Test networks only");
 
     await user.click(screen.getByTestId("pls-studio-close"));
@@ -150,7 +158,7 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
   });
 
   it("derives the exact WISP 208 golden vector and blocks Mainnet bc1 / 1... / 3... payout addresses", async () => {
-    const { user } = renderApp(<PlsEscrowStudio onClose={() => {}} />);
+    const { user } = renderApp(<PlsEscrowStudio initialMode="advanced" onClose={() => {}} />);
 
     await user.click(screen.getByTestId("pls-load-golden"));
     expect(screen.getByTestId("pls-derived-address")).toHaveTextContent(WISP208_GOLDEN_VECTOR.expectedAddress);
@@ -252,7 +260,7 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
       arbitratorXonly: foreignArb,
     });
 
-    const { user } = renderApp(<PlsEscrowStudio onClose={() => {}} />);
+    const { user } = renderApp(<PlsEscrowStudio initialMode="advanced" onClose={() => {}} />);
     await user.click(screen.getByTestId("pls-load-golden"));
     await user.click(screen.getByTestId("pls-tab-inspector"));
     await user.click(screen.getByTestId("pls-verify-load-current"));
@@ -324,7 +332,9 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     await user.click(await screen.findByTestId("chat-studio-pls-escrow-open"));
     expect(await screen.findByTestId("pls-escrow-studio")).toBeInTheDocument();
 
-    // 1. No messagePage calls occur while on Contract Builder before Market opens
+    // 1. Opens in Protected Payment mode with zero messagePage calls; switching to Developer tools -> Contract Builder also keeps messagePage deferred
+    expect(fakeEngine.callsTo("messagePage")).toEqual([]);
+    await user.click(screen.getByTestId("pls-studio-dev-toggle"));
     expect(fakeEngine.callsTo("messagePage")).toEqual([]);
 
     // 2. Right after opening (empty keys): Send and Copy are disabled
@@ -488,9 +498,11 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
 
     unmount();
 
-    // Verify Arabic RTL rendering translates Studio headings cleanly without raw code constants
+    // Verify Arabic RTL rendering translates both default Protected Payment and Developer Studio headings cleanly without raw code constants
     const ar = studioTranslatorFor("ar");
-    renderApp(<PlsEscrowStudio onClose={() => {}} />, { language: "ar" });
+    const arView = renderApp(<PlsEscrowStudio onClose={() => {}} />, { language: "ar" });
+    expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(ar("simple.title"));
+    await arView.user.click(screen.getByTestId("pls-studio-dev-toggle"));
     expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(ar("title"));
     expect(screen.getByTestId("pls-testnet-banner")).toHaveTextContent(ar("policyBannerTitle"));
     expect(screen.getByTestId("pls-testnet-banner").textContent).not.toContain("ESCROW_MAINNET_ENABLED");
@@ -685,5 +697,219 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     const authenticEntry: PlsMarketSourcedEntry = { senderPeer: realPeer, content: peerBoundBlock };
     expect(reducePlsMarketListings([spoofedEntry], { requireSenderPeer: true })).toEqual([]);
     expect(reducePlsMarketListings([authenticEntry], { requireSenderPeer: true }).map((x) => x.id)).toEqual(["pls-sourced-arb-1"]);
+  });
+
+  it("proposes a Protected Payment directly in a 3+ member group with connected avatars, auto arbitrator, dust guard, and omitted payoutAddress", async () => {
+    const meKey = toZ32(new Uint8Array(32).fill(1));
+    const cerebroKey = toZ32(new Uint8Array(32).fill(2));
+    const omarchyKey = toZ32(new Uint8Array(32).fill(3));
+    const zeroKey = toZ32(new Uint8Array(32).fill(4));
+
+    const proposeSpy = vi.fn(async () => ({
+      escrow: { id: "esc-grp-1" },
+      messageId: "m-esc-1",
+      cardMessageId: "m-card-1",
+    }));
+    fakeEngine.on("escrowPropose", proposeSpy as never);
+    fakeEngine.setState({
+      settings: { nick: "Miguel" } as never,
+      links: [],
+      groups: [
+        {
+          id: "grp-sala",
+          name: "Sala de Maquinas",
+          profile: "mesh",
+          status: "active",
+          canSend: true,
+          isAdmin: true,
+          createdAt: 1,
+          lastMessageAt: 1,
+          invited: [],
+          memberLinks: {},
+          members: [
+            { key: meKey, role: "admin", me: true, nick: "Miguel", online: true, missing: 0 },
+            { key: cerebroKey, role: "member", me: false, nick: "Cerebro", online: true, missing: 0 },
+            { key: omarchyKey, role: "member", me: false, nick: "Omarchy", online: true, missing: 0 },
+            { key: zeroKey, role: "member", me: false, nick: "Zero", online: true, missing: 0 },
+          ],
+        } as never,
+      ],
+    });
+
+    const onClose = vi.fn();
+    const { user } = renderApp(
+      <PlsEscrowStudio
+        chat={{ linkId: "group:grp-sala", contactName: "Sala de Maquinas" }}
+        onClose={onClose}
+      />,
+      { route: "/group/grp-sala", language: "pt" },
+    );
+
+    expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent("Pagamento Protegido");
+    expect(screen.getByTestId("pls-protected-seller-name")).toHaveTextContent("Cerebro");
+    expect(screen.getByTestId("pls-protected-arb-pill")).toHaveTextContent("Omarchy");
+
+    // Zero technical jargon on Protected Payment view
+    expect(screen.getByTestId("pls-protected-payment").textContent).not.toMatch(
+      /Taproot|2-of-3|2-de-3|CSV|x-only|Mutinynet|Signet|PSBT|WISP/i,
+    );
+
+    // Dust check (< 546 sats) disables submit and shows human minimum hint
+    fireEvent.change(screen.getByTestId("pls-protected-amount"), { target: { value: "400" } });
+    fireEvent.change(screen.getByTestId("pls-protected-description"), { target: { value: "Entrega do pacote de icones" } });
+    expect(screen.getByTestId("pls-protected-amount-hint")).toHaveTextContent("546");
+    expect(screen.getByTestId("pls-protected-submit")).toBeDisabled();
+
+    // Quick chip selects 100.000 sats and switching arbitrator to Zero updates the pill
+    await user.click(screen.getByTestId("pls-protected-chip-100000"));
+    expect((screen.getByTestId("pls-protected-amount") as HTMLInputElement).value).toBe("100.000");
+    await user.click(screen.getByTestId("pls-protected-arb-pill"));
+    const zeroOpt = screen
+      .getAllByTestId("pls-protected-arb-option")
+      .find((el) => el.getAttribute("data-value") === `member:${zeroKey}`)!;
+    await user.click(zeroOpt);
+    expect(screen.getByTestId("pls-protected-arb-pill")).toHaveTextContent("Zero");
+
+    await user.click(screen.getByTestId("pls-protected-submit"));
+    await waitFor(() => expect(proposeSpy).toHaveBeenCalledTimes(1));
+    expect(proposeSpy).toHaveBeenCalledWith({
+      linkId: "group:grp-sala",
+      amountSats: 100_000,
+      title: "Entrega do pacote de icones",
+      terms: "Entrega do pacote de icones",
+      collateralType: "taproot-csv-v1",
+      timelockBlocks: 144,
+      network: "mutinynet",
+      sellerPeer: cerebroKey,
+      arbitratorPeer: zeroKey,
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("handles 1:1 chat Protected Payment seamlessly by reusing a shared 3-member group or auto-creating one", async () => {
+    const cerebroPub = toZ32(new Uint8Array(32).fill(12));
+    const omarchyPub = toZ32(new Uint8Array(32).fill(13));
+    const createGroupSpy = vi.fn(async () => ({ groupId: "grp-auto-99" }));
+    const enableLinkSpy = vi.fn(async () => ({ link: "group1/grp-auto-99/k" }));
+    const inviteSpy = vi.fn(async () => undefined);
+    const proposeSpy = vi.fn(async () => ({
+      escrow: { id: "esc-auto-1" },
+      messageId: "m-1",
+      cardMessageId: "c-1",
+    }));
+
+    fakeEngine.on("createGroup", createGroupSpy);
+    fakeEngine.on("enableGroupLink", enableLinkSpy);
+    fakeEngine.on("inviteToGroup", inviteSpy);
+    fakeEngine.on("escrowPropose", proposeSpy as never);
+    fakeEngine.setState({
+      settings: { nick: "Miguel" } as never,
+      links: [
+        {
+          id: "link-cerebro",
+          peerPubKeyZ32: cerebroPub,
+          label: "Cerebro",
+          profile: "paired-chat/1",
+          dataLink: "open",
+        } as never,
+        {
+          id: "link-omarchy",
+          peerPubKeyZ32: omarchyPub,
+          label: "Omarchy",
+          profile: "paired-chat/1",
+          dataLink: "open",
+        } as never,
+      ],
+      groups: [],
+    });
+
+    const onClose = vi.fn();
+    const { user, unmount } = renderApp(
+      <PlsEscrowStudio
+        chat={{ linkId: "link-cerebro", contactName: "Cerebro" }}
+        onClose={onClose}
+      />,
+      { route: "/chat/link-cerebro" },
+    );
+
+    expect(screen.getByTestId("pls-protected-seller-name")).toHaveTextContent("Cerebro");
+    expect(screen.getByTestId("pls-protected-arb-pill")).toHaveTextContent(/Auto arbitrator:.*Omarchy/);
+
+    fireEvent.change(screen.getByTestId("pls-protected-description"), {
+      target: { value: "Delivery of icon pack" },
+    });
+    await user.click(screen.getByTestId("pls-protected-submit"));
+
+    await waitFor(() => expect(proposeSpy).toHaveBeenCalledTimes(1));
+    expect(createGroupSpy).toHaveBeenCalledWith({
+      name: "Delivery of icon pack",
+      profile: "mesh",
+    });
+    expect(inviteSpy).toHaveBeenCalledWith({ groupId: "grp-auto-99", linkId: "link-cerebro" });
+    expect(inviteSpy).toHaveBeenCalledWith({ groupId: "grp-auto-99", linkId: "link-omarchy" });
+    expect(proposeSpy).toHaveBeenCalledWith({
+      linkId: "group:grp-auto-99",
+      amountSats: 50_000,
+      title: "Delivery of icon pack",
+      terms: "Delivery of icon pack",
+      collateralType: "taproot-csv-v1",
+      timelockBlocks: 144,
+      network: "mutinynet",
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    unmount();
+
+    // Case 2: When an active 3-member group already shares {me, link-cerebro, link-omarchy}, reuse it without createGroup
+    createGroupSpy.mockClear();
+    proposeSpy.mockClear();
+    const meMem = toZ32(new Uint8Array(32).fill(21));
+    const cerMem = toZ32(new Uint8Array(32).fill(22));
+    const omaMem = toZ32(new Uint8Array(32).fill(23));
+    fakeEngine.setState({
+      settings: { nick: "Miguel" } as never,
+      links: [
+        { id: "link-cerebro", peerPubKeyZ32: cerebroPub, label: "Cerebro", profile: "paired-chat/1", dataLink: "open" } as never,
+        { id: "link-omarchy", peerPubKeyZ32: omarchyPub, label: "Omarchy", profile: "paired-chat/1", dataLink: "open" } as never,
+      ],
+      groups: [
+        {
+          id: "grp-existing",
+          name: "Existing Deal Room",
+          profile: "mesh",
+          status: "active",
+          canSend: true,
+          isAdmin: true,
+          createdAt: 1,
+          lastMessageAt: 1,
+          invited: [],
+          memberLinks: { "link-cerebro": cerMem, "link-omarchy": omaMem },
+          members: [
+            { key: meMem, role: "admin", me: true, nick: "Miguel", online: true, missing: 0 },
+            { key: cerMem, role: "member", me: false, nick: "Cerebro", online: true, missing: 0 },
+            { key: omaMem, role: "member", me: false, nick: "Omarchy", online: true, missing: 0 },
+          ],
+        } as never,
+      ],
+    });
+
+    const view2 = renderApp(
+      <PlsEscrowStudio chat={{ linkId: "link-cerebro", contactName: "Cerebro" }} onClose={() => {}} />,
+      { route: "/chat/link-cerebro" },
+    );
+    fireEvent.change(screen.getByTestId("pls-protected-description"), { target: { value: "Logo V2" } });
+    await view2.user.click(screen.getByTestId("pls-protected-submit"));
+    await waitFor(() => expect(proposeSpy).toHaveBeenCalledTimes(1));
+    expect(createGroupSpy).not.toHaveBeenCalled();
+    expect(proposeSpy).toHaveBeenCalledWith({
+      linkId: "group:grp-existing",
+      amountSats: 50_000,
+      title: "Logo V2",
+      terms: "Logo V2",
+      collateralType: "taproot-csv-v1",
+      timelockBlocks: 144,
+      network: "mutinynet",
+      sellerPeer: cerMem,
+      arbitratorPeer: omaMem,
+    });
   });
 });

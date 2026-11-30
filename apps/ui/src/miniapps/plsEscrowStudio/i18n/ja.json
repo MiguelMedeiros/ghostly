@@ -193,5 +193,34 @@
     "filesDroppedNotice_one": "上限 {{max}} 件を超えたため {{count}} 個のファイルをスキップしました。"
   },
   "copyFailedTitle": "クリップボードにコピーできませんでした。",
-  "copyFailedNext": "テキストを選択して手動でコピーしてください。"
+  "copyFailedNext": "テキストを選択して手動でコピーしてください。",
+  "simple": {
+    "title": "保護付き支払い",
+    "devToolsLabel": "開発者ツール",
+    "backToSimple": "シンプル表示",
+    "groupSelectLabel": "グループ",
+    "youLabel": "あなた",
+    "youSub": "今すぐ預ける",
+    "heldSafely": "安全に保管",
+    "counterpartyLabel": "受取人",
+    "counterpartySub": "承認後に受取",
+    "autoArbitrator": "自動仲裁人: {{name}}",
+    "arbitratorSelectLabel": "仲裁人",
+    "arbitratorOpen": "グループの任意のメンバー",
+    "arbitratorInviteLater": "あとで招待",
+    "changeAction": "変更",
+    "noPeersPrompt": "保護付き支払いを送るには、先に連絡先を追加するか3人以上のグループを開いてください。",
+    "amountLabel": "金額",
+    "satsUnit": "sats",
+    "amountMinHint": "最小金額は {{min}} sats です。",
+    "descriptionLabel": "合意内容",
+    "descriptionPlaceholder": "アイコンセットの納品",
+    "guaranteeReleaseTitle": "あなたの承認で送金",
+    "guaranteeReleaseBody": "納品を確認してから承認",
+    "guaranteeRefundTitle": "安全な自動返金",
+    "guaranteeRefundBody": "期限切れ時はあなたに返金",
+    "submitButton": "支払いを保護する",
+    "proposeErrorTitle": "保護付き支払いを開始できませんでした。",
+    "proposeErrorNext": "金額と参加者を確認して、もう一度お試しください。"
+  }
 }

@@ -193,5 +193,34 @@
     "filesDroppedNotice_one": "Skipped {{count}} extra file; at most {{max}} evidence items are kept per dispute."
   },
   "copyFailedTitle": "Could not copy to clipboard.",
-  "copyFailedNext": "Select the text and copy it yourself."
+  "copyFailedNext": "Select the text and copy it yourself.",
+  "simple": {
+    "title": "Protected Payment",
+    "devToolsLabel": "Developer tools",
+    "backToSimple": "Simple view",
+    "groupSelectLabel": "Group",
+    "youLabel": "You",
+    "youSub": "Pays now",
+    "heldSafely": "Held safely",
+    "counterpartyLabel": "Recipient",
+    "counterpartySub": "Paid on your OK",
+    "autoArbitrator": "Auto arbitrator: {{name}}",
+    "arbitratorSelectLabel": "Arbitrator",
+    "arbitratorOpen": "Any group member",
+    "arbitratorInviteLater": "Invite later",
+    "changeAction": "Change",
+    "noPeersPrompt": "Add a contact or open a 3-person group first to send a protected payment.",
+    "amountLabel": "Amount",
+    "satsUnit": "sats",
+    "amountMinHint": "Minimum amount is {{min}} sats.",
+    "descriptionLabel": "Agreement description",
+    "descriptionPlaceholder": "Delivery of icon pack",
+    "guaranteeReleaseTitle": "Releases on your OK",
+    "guaranteeReleaseBody": "You approve when delivered",
+    "guaranteeRefundTitle": "Safe auto-refund",
+    "guaranteeRefundBody": "Returns to you if it expires",
+    "submitButton": "Protect Payment",
+    "proposeErrorTitle": "Could not start protected payment.",
+    "proposeErrorNext": "Check the amount and participants, then try again."
+  }
 }
