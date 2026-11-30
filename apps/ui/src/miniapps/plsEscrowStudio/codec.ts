@@ -1091,14 +1091,16 @@ export function buildStudioEvidenceFromBytes(name: string, bytes: Uint8Array, in
 
 /**
  * Hashes a local `File` (`1 B .. 100 MiB`) incrementally in `1 MiB` slices using `sha256.create()` / `.update()`,
- * yielding between chunks so large evidence files never read whole into memory or block the UI thread.
+ * yielding between chunks so large evidence files never read whole into memory or block the UI thread. Once `signal`
+ * aborts (the Studio closed), it reads no further slice and rejects with the abort's reason.
  */
-export async function hashFileChunkedEvidence(file: File, index: number): Promise<EscrowEvidenceWire> {
+export async function hashFileChunkedEvidence(file: File, index: number, signal?: AbortSignal): Promise<EscrowEvidenceWire> {
   if (!file || file.size <= 0 || file.size > MAX_EVIDENCE_FILE_BYTES) {
     throw new PlsEscrowError("invalid_frame", "Evidence file size must be between 1 byte and 100 MiB");
   }
   const hasher = sha256.create();
   for (let offset = 0; offset < file.size; offset += EVIDENCE_HASH_CHUNK_BYTES) {
+    signal?.throwIfAborted();
     const end = Math.min(offset + EVIDENCE_HASH_CHUNK_BYTES, file.size);
     const chunkBuf = await file.slice(offset, end).arrayBuffer();
     hasher.update(new Uint8Array(chunkBuf));
