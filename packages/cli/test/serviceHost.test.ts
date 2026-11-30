@@ -312,7 +312,7 @@ describe("an opened service's host and link", () => {
 
   it("each HTML page of the app runs the clipboard guard first, its hash allowed by the contact's policy; a page it cannot go into runs no script, on an origin of its own", async () => {
     const pages: Record<string, [string, string][]> = {
-      "/": [["content-type", "text/html; charset=utf-8"], ["content-security-policy", "script-src 'self'"], ["content-length", "28"]],
+      "/": [["content-type", "text/html; charset=utf-8"], ["content-security-policy", "script-src 'self'"], ["content-length", "24"]],
       "/utf16": [["content-type", "text/html; charset=utf-16"]],
       "/gzip": [["content-type", "text/html"], ["content-encoding", "gzip"]],
       "/untyped": [],
