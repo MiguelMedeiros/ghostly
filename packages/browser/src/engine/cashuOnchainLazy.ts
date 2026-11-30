@@ -11,13 +11,11 @@ import type {
 } from "./cashuOnchain";
 import {
   CashuOnchainSwapError,
-  countStoredOnchainSwaps,
   deleteOnchainSwapsAtMints,
   hasActiveOnchainSwapsAtMints,
+  hasOpenStoredOnchainSwap,
   hasStoredOnchainSwap,
-  isTerminalOnchainSwapState,
   listStoredOnchainSwaps,
-  readStoredOnchainSwaps,
 } from "./cashuOnchainRows";
 
 type CashuOnchainModule = typeof import("./cashuOnchain");
@@ -76,7 +74,7 @@ export class LazyCashuOnchain {
     return this.manager?.running ?? false;
   }
 
-  /** Resumes what a crash or a closed app left stored; with no withdrawal row stored, the engine stays unloaded. */
+  /** Resumes what a crash or a closed app left open; with no open withdrawal stored (settled ones stay listed), the engine stays unloaded. */
   start(): void {
     this.stopped = false;
     const turn = ++this.turn;
@@ -84,8 +82,8 @@ export class LazyCashuOnchain {
       this.manager.start();
       return;
     }
-    void countStoredOnchainSwaps().then(async (stored) => {
-      if (stored === 0 || turn !== this.turn) return;
+    void hasOpenStoredOnchainSwap().then(async (open) => {
+      if (!open || turn !== this.turn) return;
       const made = await this.load();
       if (turn === this.turn) made.start();
     }).catch(() => {});
@@ -120,11 +118,8 @@ export class LazyCashuOnchain {
 
   /** With nothing pending stored (and no engine loaded), there is nothing to drive: the stored list is the answer. */
   async recoverPendingOnchainSwaps(params?: { network?: WalletNetwork }): Promise<PendingOnchainSwapView[]> {
-    if (!this.manager && !this.making) {
-      const pending = (await readStoredOnchainSwaps()).some(
-        (s) => (!params?.network || s.network === params.network) && !isTerminalOnchainSwapState(s.state),
-      );
-      if (!pending) return listStoredOnchainSwaps({ network: params?.network, includeTerminal: true });
+    if (!this.manager && !this.making && !(await hasOpenStoredOnchainSwap(params?.network))) {
+      return listStoredOnchainSwaps({ network: params?.network, includeTerminal: true });
     }
     return (await this.load()).recoverPendingOnchainSwaps(params);
   }
