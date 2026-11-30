@@ -546,6 +546,8 @@ export interface RelayTransportOptions {
   pushPingIntervalMs?: number;
   /** Optional stream idle timeout in ms (`PUSH_IDLE_TIMEOUT_MS` by default; `0` disables). */
   pushIdleTimeoutMs?: number;
+  /** Least time between two openings of an SSE push stream for keys watched later (`PUSH_SSE_REOPEN_GAP_MS`). */
+  pushSseReopenGapMs?: number;
   /** Custom WebSocket factory for push streams; pass `null` to disable WebSocket and use SSE directly. */
   createWebSocket?: ((url: string) => RelayWebSocketLike) | null;
   /** Optional observer invoked whenever a relay's push connection state changes. */
@@ -790,6 +792,7 @@ export class RelayTransport implements PkarrTransport {
     reconnectMaxMs: number;
     pingIntervalMs?: number;
     idleTimeoutMs?: number;
+    sseReopenGapMs?: number;
     createWebSocket: ((url: string) => RelayWebSocketLike) | null;
     onRelayState?: (event: RelayPushStateEvent) => void;
   };
@@ -824,6 +827,7 @@ export class RelayTransport implements PkarrTransport {
       reconnectMaxMs: Math.max(10, options.pushReconnectMaxMs ?? PUSH_RECONNECT_MAX_MS),
       pingIntervalMs: options.pushPingIntervalMs,
       idleTimeoutMs: options.pushIdleTimeoutMs,
+      sseReopenGapMs: options.pushSseReopenGapMs,
       createWebSocket: options.createWebSocket === undefined ? defaultPushWebSocket(options.fetch !== undefined) : options.createWebSocket,
       onRelayState: options.onPushState,
     };
