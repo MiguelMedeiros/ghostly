@@ -44,6 +44,7 @@ const json = (body: unknown, status = 200) =>
 function network(statusFails: boolean) {
   return vi.fn(async (input: string | URL | Request) => {
     const url = String(input);
+    if (url.endsWith("/block-height/0")) return new Response("0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206");
     if (url.endsWith("/blocks/tip/height")) return new Response("100");
     if (url.includes("/address/")) return json([]);
     if (url === `${BOLTZ}/v2/swap/reverse/swap1/transaction`) return json({ id: LOCKUP_TXID });
@@ -73,8 +74,8 @@ describe("a Boltz withdrawal's lockup check", () => {
 
     expect(result).toEqual({ tipHeight: 100 });
     expect(txAsks).toEqual(ESPLORAS.map((esplora) => `${esplora}/tx/${LOCKUP_TXID}/hex`));
-    // tip height, the address on each Esplora, Boltz's transaction and status, the transaction on each Esplora.
-    expect(urls).toHaveLength(7);
+    // block 0 and tip height, the address on each Esplora, Boltz's transaction and status, the transaction on each Esplora.
+    expect(urls).toHaveLength(9);
   });
 
   it("still asks each Esplora once about Boltz's lockup when its status call fails", async () => {
