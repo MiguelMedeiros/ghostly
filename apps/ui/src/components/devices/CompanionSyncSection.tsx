@@ -3,6 +3,8 @@ import { engine } from "@ghostly/browser/platform/engine";
 import type { CompanionPeerDeviceView, CompanionStatusView } from "@ghostly/browser/shared/types";
 import { useI18n } from "../../contexts/I18nContext";
 import { useSettings } from "../../contexts/SettingsContext";
+import { useFocusKept } from "../../hooks/useFocusKept";
+import { useFocusLanding } from "../../hooks/useFocusLanding";
 import { tryLockPassword, waitSeconds } from "../../lib/lockAttempts";
 import { problemText, type Problem } from "../../lib/problemText";
 import { activeProfileId } from "../../lib/profiles";
@@ -14,7 +16,11 @@ import { DeviceGlyph } from "./DeviceGlyph";
 const REFRESH_MS = 5_000;
 type ProtectedAction = "pair" | "reveal" | "copy";
 
-export function CompanionSyncSection() {
+/**
+ * `takeFocus`: Profile's Pair companion opened it, and that button went with it: the focus goes to the code field once
+ * the form opens (to Pair companion here when it doesn't), not to the page.
+ */
+export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolean }) {
   const { t } = useI18n();
   const { settings } = useSettings();
   const passwordHash = settings.lockScreen.passwordHash || null;
@@ -40,6 +46,12 @@ export function CompanionSyncSection() {
   const [error, setError] = useState<Problem | null>(null);
   const didInitRef = useRef(false);
   const lockInputRef = useRef<HTMLInputElement>(null);
+  const box = useRef<HTMLElement>(null);
+  const focusOnLoad = useRef(takeFocus);
+  const [landing, setLanding] = useState<string | null>(null);
+  useFocusLanding(landing, () => setLanding(null));
+  // Save companion and Cancel close the form, Confirm revoke takes its row: the focus goes to Pair companion.
+  useFocusKept(box, () => box.current?.querySelector<HTMLElement>("[data-testid=companion-pair-open]") ?? null);
 
   const needsPassword = Boolean(passwordHash && unlockedForHash !== passwordHash);
 
@@ -64,6 +76,10 @@ export function CompanionSyncSection() {
         if (loaded.companions.length === 0 && !loaded.enabled) {
           setPairingOpen(true);
         }
+      }
+      if (focusOnLoad.current) {
+        focusOnLoad.current = false;
+        setLanding(loaded?.companions.length === 0 && !loaded.enabled ? "#companion-code-field" : "[data-testid=companion-pair-open]");
       }
     });
   }, [loadStatus]);
@@ -270,7 +286,7 @@ export function CompanionSyncSection() {
   const scopeCount = status ? Object.keys(status.scopes).length : 0;
 
   return (
-    <Section title={t("devices.companion.title")} testId="profile-companion">
+    <Section ref={box} title={t("devices.companion.title")} testId="profile-companion">
       <Row
         label={t("devices.companion.lead")}
         hint={t("devices.companion.leadHint")}
@@ -281,7 +297,7 @@ export function CompanionSyncSection() {
             testId="companion-enable-switch"
             label={t("devices.companion.lead")}
             checked={status.enabled}
-            disabled={busy}
+            busy={busy}
             onChange={(next) => void toggleEnabled(next)}
           />
         ) : null}
