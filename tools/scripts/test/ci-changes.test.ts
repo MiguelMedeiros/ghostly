@@ -686,12 +686,17 @@ describe("a ready pull request labelled queue", () => {
   type Open = { number: number; labels: string[]; draft?: boolean; fork?: boolean; branch?: string };
   /** `line`: the base's open pull requests, one page or a list of pages. */
   /** `comments`: the pull request's comment bodies, one page or a list of pages. */
-  const fake = (labels: string[], behind: number | undefined, base = "dev", line: Open[] | Open[][] = [], comments: string[] | string[][] = []) => {
+  type File = { filename: string; previous_filename?: string };
+  /** `files`: what the pull request changes, one page or a list of pages. */
+  const fake = (labels: string[], behind: number | undefined, base = "dev", line: Open[] | Open[][] = [], comments: string[] | string[][] = [], files: File[] | File[][] = []) => {
     const asked: string[] = [];
     const pages = (Array.isArray(line[0]) ? line : [line]) as Open[][];
     const said = (Array.isArray(comments[0]) ? comments : [comments]) as string[][];
+    const changed = (Array.isArray(files[0]) ? files : [files]) as File[][];
     const api = async (path: string) => {
       asked.push(path);
+      const file = path.match(/^pulls\/7\/files\?per_page=100&page=(\d+)$/);
+      if (file) return changed[Number(file[1]) - 1] ?? [];
       const comment = path.match(/^issues\/7\/comments\?per_page=100&page=(\d+)$/);
       if (comment) return (said[Number(comment[1]) - 1] ?? []).map((body) => ({ body }));
       if (path === "pulls/7") return { labels: labels.map((name) => ({ name })), base: { ref: base } };
@@ -753,7 +758,34 @@ describe("a ready pull request labelled queue", () => {
     ];
     const { api, asked } = fake(["queue"], 0, "epic/calls", line);
     expect(await queuedBehind({ pull: 7, sha, api, repo: "o/r" })).toEqual({ behind: 0, line: [20, 21] });
-    expect(asked).toEqual(["pulls/7", `compare/epic/calls...${sha}`, "pulls?base=epic/calls&state=open&per_page=100&page=1", "issues/7/comments?per_page=100&page=1"]);
+    expect(asked).toEqual([
+      "pulls/7",
+      `compare/epic/calls...${sha}`,
+      "pulls?base=epic/calls&state=open&per_page=100&page=1",
+      "pulls/7/files?per_page=100&page=1",
+      "issues/7/comments?per_page=100&page=1",
+    ]);
+  });
+
+  // The train never boards or rebases one that changes a workflow (the queue app may not push workflows): it lands it
+  // only alone on its own CI Success at the tip, and nothing would start that run again.
+  it("keeps the full tier at the base's tip for one that changes a workflow, whoever is in line", async () => {
+    const line = [{ number: 20, labels: ["queue"] }];
+    const app = { filename: "apps/ui/src/App.tsx" };
+    for (const files of [
+      [app, { filename: ".github/workflows/ci.yml" }],
+      [{ filename: ".github/workflows/new.yml", previous_filename: ".github/old.yml" }],
+      [{ filename: ".github/old.yml", previous_filename: ".github/workflows/old.yml" }],
+      // More files than it reads: a doubt.
+      [Array(100).fill(app), Array(100).fill(app), Array(100).fill(app)],
+    ] as (File[] | File[][])[]) {
+      expect(await queuedBehind({ pull: 7, sha, api: fake(["queue"], 0, "dev", line, [], files).api, repo: "o/r" }), JSON.stringify(files).slice(0, 80)).toBe(null);
+    }
+    // Others in .github/ are no workflow; behind its base the answer is today's (the train sends it to a person).
+    expect(await queuedBehind({ pull: 7, sha, api: fake(["queue"], 0, "dev", line, [], [{ filename: ".github/dependabot.yml" }]).api, repo: "o/r" })).toEqual({ behind: 0, line: [20] });
+    const { api, asked } = fake(["queue"], 2, "dev", line, [], [{ filename: ".github/workflows/ci.yml" }]);
+    expect(await queuedBehind({ pull: 7, sha, api, repo: "o/r" })).toEqual({ behind: 2, line: [] });
+    expect(asked.some((p) => p.includes("/files"))).toBe(false);
   });
 
   // The train sends one alone when the others in line cannot board yet (CI pending, a review hold), rebased onto the tip
@@ -821,6 +853,7 @@ describe("a ready pull request labelled queue", () => {
         if (path === "pulls?base=dev&state=open&per_page=100&page=1")
           return line.map((number) => ({ number, draft: false, labels: [{ name: "queue" }], head: { ref: `issue-${number}`, repo: { full_name: repo } } }));
         if (path === "issues/7/comments?per_page=100&page=1") return [];
+        if (path === "pulls/7/files?per_page=100&page=1") return [{ filename: "apps/ui/src/App.tsx" }];
         if (path === runsPath) return { workflow_runs: runs };
         const job = path.match(/^actions\/runs\/(\d+)\/jobs\?per_page=100$/);
         if (job) return { jobs: [{ name: gate, conclusion: "success" }] };
@@ -849,7 +882,13 @@ describe("a ready pull request labelled queue", () => {
       const { ask, asked, settled } = waiting([{}, {}, { labels: ["queue"] }], { behind: 0, line: [20] });
       expect(await ask()).toEqual({ behind: 0, line: [20] });
       expect(settled()).toBe(2);
-      expect(asked.slice(0, 4)).toEqual(["pulls/7", `compare/dev...${sha}`, "pulls?base=dev&state=open&per_page=100&page=1", "issues/7/comments?per_page=100&page=1"]);
+      expect(asked.slice(0, 5)).toEqual([
+        "pulls/7",
+        `compare/dev...${sha}`,
+        "pulls?base=dev&state=open&per_page=100&page=1",
+        "pulls/7/files?per_page=100&page=1",
+        "issues/7/comments?per_page=100&page=1",
+      ]);
     });
 
     it("runs everything when `queue` does not come in time", async () => {

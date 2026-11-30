@@ -396,6 +396,22 @@ export async function trainRebased({ pull, sha, api }) {
 }
 
 /**
+ * Whether a pull request changes a workflow (a file under .github/workflows/, by its name now or before a rename). The
+ * merge train never boards such a one or rebases it (the queue app may not push workflows): it lands it only alone, on
+ * its own CI Success at the tip. A file list past LINE_PAGES pages is a doubt, and counts as yes.
+ * @param {{ pull: number, api: (path: string) => Promise<any> }} pr
+ */
+export async function changesWorkflow({ pull, api }) {
+  const workflow = (name) => typeof name === "string" && name.startsWith(".github/workflows/");
+  for (let page = 1; page <= LINE_PAGES; page++) {
+    const files = await api(`pulls/${pull}/files?per_page=100&page=${page}`);
+    if (files.some((f) => workflow(f.filename) || workflow(f.previous_filename))) return true;
+    if (files.length < 100) return false;
+  }
+  return true;
+}
+
+/**
  * Whether a ready pull request labelled `queue` runs the fast tier as a draft does, or null: the merge train boards it
  * on its green "CI Success (draft)" and builds the batch on the base's tip, whose full run is the gate, and it cancels
  * the pull request's own full run, which it would never land on. So when its head is behind its base (`behind`
@@ -404,7 +420,8 @@ export async function trainRebased({ pull, sha, api }) {
  * batch. At the tip with nobody else in line it runs everything: the train lands it alone on that run. So does the
  * train's own rebase of a lone pull request (trainRebased), whoever is in line: the train sends one alone when the others
  * cannot board yet, and lands it only on its full run; planned fast, it was rebased again every 20 minutes and held the
- * line for good. That is also how one at the tip with no full run gets it, should the others leave the line first. Without `queue` (`queue:priority` alone too) it runs everything, as before, but one whose fast
+ * line for good. That is also how one at the tip with no full run gets it, should the others leave the line first. And
+ * so does one that changes a workflow (changesWorkflow): the train lands it only alone, on its own full run at the tip. Without `queue` (`queue:priority` alone too) it runs everything, as before, but one whose fast
  * tier is already green on this head (it left draft once that passed) first waits up to QUEUE_POLLS for the feeder's
  * `queue`: it stops waiting, and runs everything, as soon as it gets `queue:hold`, turns back into a draft or gets
  * another head.
@@ -420,7 +437,7 @@ export async function queuedBehind({ pull, sha, api, run, repo, settle = () => n
   const { behind_by: behind } = await api(`compare/${pr.base.ref}...${sha}`);
   if (!(Number.isInteger(behind) && behind >= 0)) return null;
   const line = behind > 0 ? [] : await inLine({ pull, base: pr.base.ref, repo, api });
-  if (behind === 0 && (!line.length || (await trainRebased({ pull, sha, api })))) return null;
+  if (behind === 0 && (!line.length || (await changesWorkflow({ pull, api })) || (await trainRebased({ pull, sha, api })))) return null;
   if (has(QUEUE)) return { behind, line };
   if (!(await draftGreen({ sha, run, pull, repo, api }))) return null;
   for (let i = 0; i < polls; i++) {
