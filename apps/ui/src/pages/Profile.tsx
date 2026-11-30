@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { hasVisible } from "@ghostly/core";
 import { InputGroup, LinkRow, Page } from "../components/layout";
@@ -14,9 +14,10 @@ import { askNameIn } from "../lib/nameStep";
 import { Block, Button, Notice, Row, Section, Segmented, Switch, input } from "../components/wallet/ui";
 import { ProfileBackups } from "../components/ProfileBackups";
 import { DevicesSection } from "../components/devices/DevicesSection";
+import { lazyPart } from "../components/LazyPart";
 
-const CompanionSyncSection = lazy(() =>
-  import("../components/devices/CompanionSyncSection").then((m) => ({ default: m.CompanionSyncSection })),
+const CompanionSyncSection = lazyPart(() =>
+  import("../components/devices/CompanionSyncSection").then((m) => m.CompanionSyncSection),
 );
 import { useEngineValue } from "../lib/engineState";
 import { useIdentityAttention } from "../lib/identities";
@@ -215,9 +216,7 @@ export function Profile() {
       <DevicesSection />
 
       {companionActive || companionOpen ? (
-        <Suspense fallback={null}>
-          <CompanionSyncSection />
-        </Suspense>
+        <CompanionSyncSection onNotLoadedClose={!companionActive ? () => setCompanionOpen(false) : undefined} />
       ) : (
         <Section title={t("devices.companion.title")} testId="profile-companion">
           <Row
