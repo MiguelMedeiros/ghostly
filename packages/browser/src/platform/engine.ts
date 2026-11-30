@@ -149,6 +149,11 @@ class EngineClient {
    * document replaced): what the peer before said is not what this one knows (a long chat's first page, read at its start).
    */
   lost = 0;
+  /**
+   * `lost` when the state this page holds came: until the next peer posts its own, `state` is still the one before's,
+   * and what is read from it (a chat renamed meanwhile, a try to connect that failed) is that peer's word, not the new one's.
+   */
+  stateLost = 0;
 
   private connection: EngineConnection | null = null;
   private connecting: Promise<void> | null = null;
@@ -481,6 +486,7 @@ class EngineClient {
         this.startFailure = null;
         this.deviceGate = null;
         this.state = keptState(message.state, this.state);
+        this.stateLost = this.lost;
         for (const listener of this.stateListeners) listener();
         break;
       case "messages":

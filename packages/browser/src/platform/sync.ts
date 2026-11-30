@@ -440,8 +440,8 @@ function firstHeld(session: ChatSession): number {
 }
 
 /**
- * Each chat's reaction note as the engine last said it, by link, and on which connection (`engine.lost` then): what tells
- * a take-back from a line kept from before. A peer started again under this page (the extension's) never said it.
+ * Each chat's reaction note as the engine last said it, by link, and from which connection's state (`engine.stateLost`):
+ * what tells a take-back from a line kept from before. A peer started again under this page (the extension's) never said it.
  */
 const engineNotes = new Map<string, { note: ReactionNote; lost: number }>();
 
@@ -457,8 +457,8 @@ const sameReaction = (a: ReactionNote | undefined, b: ReactionNote | undefined) 
 function noteReaction(session: ChatSession, link: LinkView): boolean {
   const note = link.lastReaction;
   const heard = engineNotes.get(link.id);
-  const said = heard && heard.lost === engine.lost ? heard.note : undefined;
-  if (note) engineNotes.set(link.id, { note, lost: engine.lost });
+  const said = heard && heard.lost === engine.stateLost ? heard.note : undefined;
+  if (note) engineNotes.set(link.id, { note, lost: engine.stateLost });
   else engineNotes.delete(link.id);
   const deleted = (n: ReactionNote | undefined) => !!n?.message && !!session.deletedIds?.includes(n.message);
   const shown = deleted(session.lastReaction) ? undefined : session.lastReaction;
