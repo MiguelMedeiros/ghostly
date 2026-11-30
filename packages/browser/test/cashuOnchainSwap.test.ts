@@ -2540,6 +2540,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
 
     const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = String(input);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
       if (url === `${esploraUrl}/fee-estimates`) return jsonResponse({ "3": 2 });
       if (url === `${esploraUrl}/blocks/tip/height`) return textResponse(String(tipHeight));
       if (url === `${boltzUrl}/v2/swap/reverse` && (!init?.method || init.method === "GET")) {
