@@ -2620,19 +2620,32 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
     expect(broadcastedTxs[2]!.payoutSats).toBeLessThan(broadcastedTxs[1]!.payoutSats);
     expect(afterBump.find((s) => s.id === "boltz-boltz_late_swap")?.txid).toBe(broadcastedTxs[2]!.txid);
 
-    // A swap that never signed a claim keeps its preimage in past the timeout block.
+    // A claim only signed (`claiming`: its first broadcast was refused) and a melt not settled: the preimage never went
+    // out, so past the timeout block it stays in.
     const stored = await wrap<StoredOnchainSwap | undefined>(
       (await store(STORES.settings, "readonly")).get(swapStorageKey("boltz-boltz_late_swap")),
     );
+    expect(stored?.txid).toBeTruthy();
     await transact([STORES.settings], (stores) => {
       stores[STORES.settings].put(
-        { ...stored!, state: "lockup_seen", txid: undefined, claimTxids: undefined, claimTxHex: undefined, payoutSats: undefined },
+        { ...stored!, state: "claiming", cashuSettledSpentSats: undefined },
         swapStorageKey("boltz-boltz_late_swap"),
       );
     });
     statusMode = "evicted";
     await wallet.recoverPendingOnchainSwaps({ network: "testnet" });
     expect(broadcastedTxs).toHaveLength(3);
+
+    // The same `claiming` row once the melt settled paid (the broadcast's answer was lost, but Boltz got the preimage):
+    // the claim goes out.
+    await transact([STORES.settings], (stores) => {
+      stores[STORES.settings].put(
+        { ...stored!, state: "claiming", cashuSettledSpentSats: 10_300 },
+        swapStorageKey("boltz-boltz_late_swap"),
+      );
+    });
+    await wallet.recoverPendingOnchainSwaps({ network: "testnet" });
+    expect(broadcastedTxs).toHaveLength(4);
     await wallet.stop();
   });
 });

@@ -353,9 +353,12 @@ function isAlreadyInChainOrMempool(body: string): boolean {
   );
 }
 
-/** A claim was signed for this swap, so its preimage may already be out (it is written before it is sent). */
-function claimSigned(swap: StoredOnchainSwap): boolean {
-  return Boolean(swap.txid) || (swap.claimTxids?.length ?? 0) > 0;
+/**
+ * This swap's preimage is out: a claim was accepted once (`claim_pending`), or the melt settled paid. A claim only
+ * signed (`claiming`, its broadcast refused) published nothing.
+ */
+function claimWentOut(swap: StoredOnchainSwap): boolean {
+  return swap.state === "claim_pending" || swap.cashuSettledSpentSats !== undefined;
 }
 
 interface HttpResponse {
@@ -2447,7 +2450,7 @@ export class CashuOnchainManager {
         if (
           params.tipHeight !== undefined &&
           params.tipHeight >= params.verifiedTree.timeoutBlockHeight &&
-          !claimSigned(swap)
+          !claimWentOut(swap)
         ) {
           throw new CashuOnchainSwapError(
             "timelock_too_close",
@@ -2920,11 +2923,11 @@ export class CashuOnchainManager {
 
     if (inspected.utxo) {
       const secretPayload = (await this.openSwapSecrets(swap).catch(() => undefined)) as SealedBoltzSecrets | undefined;
-      // Past the timeout block a claim is sent only when one was signed before: its preimage may be out (the melt
-      // paid), so the claim racing Boltz's refund is the only way to the coins. One never signed keeps the preimage in.
+      // Past the timeout block a claim is sent only when the preimage is already out (the melt paid): the claim racing
+      // Boltz's refund is then the only way to the coins. Otherwise the preimage stays in.
       if (
         secretPayload?.kind === "boltz" &&
-        (inspected.tipHeight === undefined || inspected.tipHeight < swap.timeoutBlockHeight || claimSigned(swap))
+        (inspected.tipHeight === undefined || inspected.tipHeight < swap.timeoutBlockHeight || claimWentOut(swap))
       ) {
         const urgentRbfRate =
           inspected.tipHeight !== undefined &&
