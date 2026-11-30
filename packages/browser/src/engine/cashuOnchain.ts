@@ -387,6 +387,14 @@ function isAlreadyInChainOrMempool(body: string): boolean {
   );
 }
 
+/**
+ * This swap's preimage is out: a claim was accepted once (`claim_pending`), or the melt settled paid. A claim only
+ * signed (`claiming`, its broadcast refused) published nothing.
+ */
+function claimWentOut(swap: StoredOnchainSwap): boolean {
+  return swap.state === "claim_pending" || swap.cashuSettledSpentSats !== undefined;
+}
+
 interface HttpResponse {
   status: number;
   body: string;
@@ -2545,7 +2553,11 @@ export class CashuOnchainManager {
       let nextClaimTxids = [...new Set([...(swap.claimTxids ?? []), ...(swap.txid ? [swap.txid] : [])])];
 
       if (!claimTxHex || !claimTxid || payoutSats === undefined) {
-        if (params.tipHeight !== undefined && params.tipHeight >= params.verifiedTree.timeoutBlockHeight) {
+        if (
+          params.tipHeight !== undefined &&
+          params.tipHeight >= params.verifiedTree.timeoutBlockHeight &&
+          !claimWentOut(swap)
+        ) {
           throw new CashuOnchainSwapError(
             "timelock_too_close",
             `Current block height (${params.tipHeight}) reached swap timeoutBlockHeight (${params.verifiedTree.timeoutBlockHeight})`,
@@ -3006,7 +3018,7 @@ export class CashuOnchainManager {
           verifiedTree &&
           tipHeight !== undefined &&
           swap.timeoutBlockHeight !== undefined &&
-          tipHeight < swap.timeoutBlockHeight &&
+          // Past the timeout block too: Boltz's refund now races this claim, whose preimage is out.
           swap.timeoutBlockHeight - tipHeight <= URGENT_RBF_HEADROOM_BLOCKS &&
           swap.lockupTxid &&
           swap.lockupVout !== undefined &&
@@ -3045,7 +3057,12 @@ export class CashuOnchainManager {
 
     if (inspected.utxo) {
       const secretPayload = (await this.openSwapSecrets(swap).catch(() => undefined)) as SealedBoltzSecrets | undefined;
-      if (secretPayload?.kind === "boltz" && (inspected.tipHeight === undefined || inspected.tipHeight < swap.timeoutBlockHeight)) {
+      // Past the timeout block a claim is sent only when the preimage is already out (the melt paid): the claim racing
+      // Boltz's refund is then the only way to the coins. Otherwise the preimage stays in.
+      if (
+        secretPayload?.kind === "boltz" &&
+        (inspected.tipHeight === undefined || inspected.tipHeight < swap.timeoutBlockHeight || claimWentOut(swap))
+      ) {
         const urgentRbfRate =
           inspected.tipHeight !== undefined &&
           swap.timeoutBlockHeight - inspected.tipHeight <= URGENT_RBF_HEADROOM_BLOCKS
