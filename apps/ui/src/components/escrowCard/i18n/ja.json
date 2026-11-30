@@ -17,29 +17,36 @@
     "fundEscrow": "Signetエスクローへ入金",
     "fundFromWallet": "Testnetウォレットから入金",
     "joinArbitrator": "仲裁人として参加",
+    "joinBuyer": "買い手として参加",
     "joinSeller": "売り手として参加",
     "openDispute": "紛争を申し立て",
     "refundBuyer": "買い手へ返金",
     "releaseSeller": "売り手へ送金",
     "submitDispute": "紛争を送信",
     "submitJoin": "鍵を紐付けて参加",
+    "sweepPayout": "受取金を送金",
     "verifyFile": "ファイルを検証"
   },
   "bar": {
     "amountNetwork": "{{sats}} テストsats · {{network}}",
     "blocked": "アドレス警告",
+    "chooseRole": "参加",
     "collapse": "エスクロー詳細を隠す",
     "ctaArbitrate": "仲裁する",
     "ctaCosign": "共同署名",
     "ctaFund": "入金",
     "ctaRefund": "返金",
     "ctaRelease": "送金",
+    "ctaSweep": "送金",
     "expand": "エスクロー詳細を表示",
     "keysProgress": "{{count}}/3 鍵",
     "minimize": "エスクローバーを最小化",
+    "nextEscrow": "次のエスクロー契約",
+    "prevEscrow": "前のエスクロー契約",
     "restorePill": "エスクロー",
     "settledCheck": "決済完了 ✓",
-    "settling": "決済中"
+    "settling": "決済中",
+    "switcherLabel": "{{current}}/{{total}}"
   },
   "card": {
     "addressLabel": "2-of-3 Taproot ロックボックス",
@@ -65,6 +72,32 @@
     "intentRelease": "売り手への合意送金",
     "pendingTitle": "保留中の 1-of-2 共同署名提案",
     "reviewPrompt": "共同署名する前に受取アドレス、sats金額、マイナー手数料を確認してください。"
+  },
+  "create": {
+    "advancedToggle": "詳細オプション",
+    "amountLabel": "金額 (テスト sats)",
+    "arbitratorLabel": "仲裁者の公開鍵 (z32)",
+    "arbitratorPlaceholder": "52文字のGhostlyピア鍵を貼り付け",
+    "arbitratorRequired": "1対1チャットで2-of-3を使うには仲裁者の鍵を入力するか、2-of-2 + CSVタイムアウトを選択してください。",
+    "csvBlocksHint": "買い手の単独返金が解放されるまでのブロック数 (約144ブロック = 1日)。",
+    "csvBlocksLabel": "CSVタイムアウト (ブロック数)",
+    "errorAmount": "546テストsats以上の整数を入力してください。",
+    "errorCsvBlocks": "CSVタイムアウトは1から52560ブロックの間で指定してください。",
+    "errorTerms": "契約条件を入力してください (1〜500文字)。",
+    "modalTitle": "新規エスクロー契約",
+    "mode2of2Csv": "2-of-2 + CSVタイムアウト",
+    "mode2of2CsvHint": "買い手と売り手の共同署名とCSVタイムアウト回収。",
+    "mode2of3": "2-of-3 仲裁付き",
+    "mode2of3Hint": "買い手・売り手・仲裁者による2-of-3マルチシグ。",
+    "modeLabel": "契約テンプレート",
+    "networkBadge": "テストネット / {{network}}",
+    "networkLabel": "テストネット",
+    "payoutHint": "空欄のままにすると接続中のBitcoinウォレットまたは回収可能なTaprootアドレスで受け取ります。",
+    "payoutLabel": "カスタム受取アドレス (任意)",
+    "roleLabel": "自分の役割",
+    "submit": "契約を作成",
+    "termsLabel": "契約条件と納品内容",
+    "termsPlaceholder": "納品物と資金解放の条件を記入してください..."
   },
   "dispute": {
     "addEvidenceHash": "SHA-256参照を追加",
@@ -135,5 +168,14 @@
     "proposed": "参加待ち",
     "settled": "決済完了",
     "settling": "共同署名中"
+  },
+  "sweep": {
+    "addressLabel": "送金先 {{network}} アドレス",
+    "addressPlaceholder": "tb1p... または tb1q...",
+    "body": "決済済みの資金を決定論的Taprootバックアップアドレスから外部ウォレットへ送金します。",
+    "doneTx": "送金トランザクションを送信しました: {{txid}}",
+    "modalTitle": "エスクロー受取金の送金",
+    "sourceLabel": "バックアップ受取アドレス",
+    "submit": "送金内容を確認"
   }
 }

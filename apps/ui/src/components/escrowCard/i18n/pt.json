@@ -17,29 +17,36 @@
     "fundEscrow": "Financiar Custódia Signet",
     "fundFromWallet": "Financiar pela Carteira Testnet",
     "joinArbitrator": "Entrar como Árbitro",
+    "joinBuyer": "Entrar como Comprador",
     "joinSeller": "Entrar como Vendedor",
     "openDispute": "Abrir Disputa",
     "refundBuyer": "Reembolsar Comprador",
     "releaseSeller": "Liberar ao Vendedor",
     "submitDispute": "Enviar Disputa",
     "submitJoin": "Vincular Chave e Entrar",
+    "sweepPayout": "Resgatar Pagamento",
     "verifyFile": "Verificar Arquivo"
   },
   "bar": {
     "amountNetwork": "{{sats}} sats de teste · {{network}}",
     "blocked": "Alerta de Endereço",
+    "chooseRole": "Entrar",
     "collapse": "Ocultar detalhes da custódia",
     "ctaArbitrate": "Arbitrar",
     "ctaCosign": "Coassinar",
     "ctaFund": "Financiar",
     "ctaRefund": "Reembolsar",
     "ctaRelease": "Liberar",
+    "ctaSweep": "Resgatar",
     "expand": "Mostrar detalhes da custódia",
     "keysProgress": "{{count}}/3 Chaves",
     "minimize": "Minimizar barra de custódia",
+    "nextEscrow": "Próximo contrato escrow",
+    "prevEscrow": "Contrato escrow anterior",
     "restorePill": "Custódia",
     "settledCheck": "Liquidada ✓",
-    "settling": "Liquidando"
+    "settling": "Liquidando",
+    "switcherLabel": "{{current}}/{{total}}"
   },
   "card": {
     "addressLabel": "Cofre Taproot 2-de-3",
@@ -65,6 +72,32 @@
     "intentRelease": "Liberação cooperativa ao Vendedor",
     "pendingTitle": "Proposta 1-de-2 Pendente de Coassinatura",
     "reviewPrompt": "Verifique o endereço de destino, os sats de pagamento e a taxa de mineração antes de coassinar."
+  },
+  "create": {
+    "advancedToggle": "Opções avançadas",
+    "amountLabel": "Valor (sats de teste)",
+    "arbitratorLabel": "Chave do árbitro (z32)",
+    "arbitratorPlaceholder": "Cole a chave Ghostly de 52 caracteres",
+    "arbitratorRequired": "Informe a chave do árbitro para o modo 2-de-3 em conversa 1:1 ou escolha 2-de-2 + Timeout CSV.",
+    "csvBlocksHint": "Blocos até liberar o reembolso unilateral do comprador (~144 blocos = 1 dia).",
+    "csvBlocksLabel": "Timeout CSV (blocos)",
+    "errorAmount": "Digite um valor inteiro de pelo menos 546 sats de teste.",
+    "errorCsvBlocks": "O timeout CSV deve ficar entre 1 e 52560 blocos.",
+    "errorTerms": "Descreva os termos do contrato (1 a 500 caracteres).",
+    "modalTitle": "Novo Contrato Escrow",
+    "mode2of2Csv": "2-de-2 + Timeout CSV",
+    "mode2of2CsvHint": "Assinatura de Comprador + Vendedor com recuperação CSV por tempo.",
+    "mode2of3": "2-de-3 com Árbitro",
+    "mode2of3Hint": "Cofre entre Comprador, Vendedor e Árbitro com resolução 2-de-3.",
+    "modeLabel": "Modelo de contrato",
+    "networkBadge": "Testnet / {{network}}",
+    "networkLabel": "Rede de teste",
+    "payoutHint": "Deixe em branco para receber direto na sua carteira Bitcoin conectada ou em endereço Taproot resgatável.",
+    "payoutLabel": "Endereço de recebimento personalizado (opcional)",
+    "roleLabel": "Meu papel",
+    "submit": "Criar Contrato",
+    "termsLabel": "Termos e entregáveis",
+    "termsPlaceholder": "Descreva o que será entregue e quando liberar os fundos..."
   },
   "dispute": {
     "addEvidenceHash": "Adicionar Ref SHA-256",
@@ -135,5 +168,14 @@
     "proposed": "Aguardando Adesão",
     "settled": "Liquidada",
     "settling": "Coassinando"
+  },
+  "sweep": {
+    "addressLabel": "Endereço {{network}} de destino",
+    "addressPlaceholder": "tb1p... ou tb1q...",
+    "body": "Transfira os fundos liquidados do endereço Taproot determinístico para qualquer carteira externa.",
+    "doneTx": "Resgate transmitido: {{txid}}",
+    "modalTitle": "Resgatar Pagamento do Escrow",
+    "sourceLabel": "Endereço Taproot de recebimento",
+    "submit": "Revisar Resgate"
   }
 }

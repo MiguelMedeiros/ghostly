@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { CueChat } from "../lib/cues";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { engine } from "@ghostly/browser/platform/engine";
@@ -79,6 +79,7 @@ import { usePageShown } from "../hooks/usePageShown";
 import { ChatSearchBar, SearchIcon } from "../components/chat/ChatSearch";
 import { PinnedBar } from "../components/chat/PinnedBar";
 import { EscrowBarSlot } from "../components/chat/EscrowBarSlot";
+const CreateEscrowModal = lazy(() => import("../components/CreateEscrowModal").then((m) => ({ default: m.CreateEscrowModal })));
 import { OfflineBanner } from "../components/OfflineBanner";
 import { ReconnectingBanner } from "../components/ReconnectingBanner";
 import { MessageAnnouncer } from "../components/chat/MessageAnnouncer";
@@ -490,6 +491,7 @@ export function GroupChat() {
   const buttonsOf = useMemo(() => buttonsViews(buttonRows, m => replyRef(m, true)), [buttonRows]);
   const presses = useMemo(() => compactPresses(buttonRows, m => replyRef(m, true)), [buttonRows]);
   const [showMembers, setShowMembers] = useState(false);
+  const [showCreateEscrowModal, setShowCreateEscrowModal] = useState(false);
   /** The member whose name or picture above a message opened the members, marked there. */
   const [focusMember, setFocusMember] = useState<string>();
   /** The group's picture, large (AvatarViewer.tsx), and the header's avatar that opened it. */
@@ -1126,11 +1128,17 @@ export function GroupChat() {
         } : undefined}
         onSendFile={platform?.sendGroupFile ? sendFile : undefined}
         paymentsUnavailable={others.length === 0 ? t("group.chat.nobodyElse") : undefined}
-        paymentComposer={close => <GroupPaymentComposer group={group} onClose={close} />} />}
+        paymentComposer={close => <GroupPaymentComposer group={group} onClose={close} />}
+        escrow={group.canSend ? { onOpen: () => setShowCreateEscrowModal(true), unavailable: others.length === 0 ? t("group.chat.nobodyElse") : undefined } : undefined} />}
       {/* Translate's question for a model that is not here yet. */}
       {translateQuestion}
 
       {showMembers && <GroupMembersDialog group={group} focusKey={focusMember} returnFocus={optionsRef} onClose={() => { setShowMembers(false); setFocusMember(undefined); }} />}
+      {showCreateEscrowModal && (
+        <Suspense fallback={null}>
+          <CreateEscrowModal linkId={`group:${groupId}`} onClose={() => setShowCreateEscrowModal(false)} />
+        </Suspense>
+      )}
       {viewingPicture && group.picture && <AvatarViewer src={group.picture} name={group.name || t("group.chat.unnamed")} returnFocus={avatarButton} onClose={() => setViewingPicture(false)} />}
       {sharing && (group.entryLink || shareShown) && <GroupShareDialog group={group} created={sharing === "created"} returnFocus={shareBack} onClose={closeShare} />}
       {confirmLeave && <LeaveGroupDialog group={group} returnFocus={optionsRef} onClose={() => setConfirmLeave(false)}

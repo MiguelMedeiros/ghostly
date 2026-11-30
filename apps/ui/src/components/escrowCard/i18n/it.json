@@ -17,29 +17,36 @@
     "fundEscrow": "Finanzia Deposito Signet",
     "fundFromWallet": "Finanzia dal Portafoglio Testnet",
     "joinArbitrator": "Unisciti come Arbitro",
+    "joinBuyer": "Unisciti come Acquirente",
     "joinSeller": "Unisciti come Venditore",
     "openDispute": "Apri Contestazione",
     "refundBuyer": "Rimborsa Compratore",
     "releaseSeller": "Rilascia al Venditore",
     "submitDispute": "Invia Contestazione",
     "submitJoin": "Collega Chiave e Unisciti",
+    "sweepPayout": "Trasferisci Pagamento",
     "verifyFile": "Verifica File"
   },
   "bar": {
     "amountNetwork": "{{sats}} sats di prova · {{network}}",
     "blocked": "Avviso Indirizzo",
+    "chooseRole": "Unisciti",
     "collapse": "Nascondi dettagli deposito",
     "ctaArbitrate": "Arbitra",
     "ctaCosign": "Controfirma",
     "ctaFund": "Finanzia",
     "ctaRefund": "Rimborsa",
     "ctaRelease": "Rilascia",
+    "ctaSweep": "Trasferisci",
     "expand": "Mostra dettagli deposito",
     "keysProgress": "{{count}}/3 Chiavi",
     "minimize": "Riduci barra deposito",
+    "nextEscrow": "Contratto escrow successivo",
+    "prevEscrow": "Contratto escrow precedente",
     "restorePill": "Deposito",
     "settledCheck": "Regolato ✓",
-    "settling": "Regolamento"
+    "settling": "Regolamento",
+    "switcherLabel": "{{current}}/{{total}}"
   },
   "card": {
     "addressLabel": "Cassaforte Taproot 2-su-3",
@@ -65,6 +72,32 @@
     "intentRelease": "Rilascio cooperativo al Venditore",
     "pendingTitle": "Proposta 1-su-2 in Attesa di Controfirma",
     "reviewPrompt": "Verifica l'indirizzo esatto del destinatario, l'importo in sats e la commissione prima di controfirmare."
+  },
+  "create": {
+    "advancedToggle": "Opzioni avanzate",
+    "amountLabel": "Importo (sats di test)",
+    "arbitratorLabel": "Chiave dell'arbitro (z32)",
+    "arbitratorPlaceholder": "Incolla la chiave Ghostly di 52 caratteri",
+    "arbitratorRequired": "Inserisci la chiave dell'arbitro per la modalità 2-su-3 in chat 1:1 o scegli 2-su-2 + Timeout CSV.",
+    "csvBlocksHint": "Blocchi prima dello sblocco del rimborso unilaterale dell'acquirente (~144 blocchi = 1 giorno).",
+    "csvBlocksLabel": "Timeout CSV (blocchi)",
+    "errorAmount": "Inserisci un intero di almeno 546 sats di test.",
+    "errorCsvBlocks": "Il timeout CSV deve essere compreso tra 1 e 52560 blocchi.",
+    "errorTerms": "Descrivi i termini del contratto (da 1 a 500 caratteri).",
+    "modalTitle": "Nuovo Contratto Escrow",
+    "mode2of2Csv": "2-su-2 + Timeout CSV",
+    "mode2of2CsvHint": "Cofirma Acquirente + Venditore con recupero CSV dopo la scadenza.",
+    "mode2of3": "2-su-3 con Arbitro",
+    "mode2of3Hint": "Cassaforte Acquirente, Venditore e Arbitro con arbitrato 2-su-3.",
+    "modeLabel": "Modello di contratto",
+    "networkBadge": "Testnet / {{network}}",
+    "networkLabel": "Rete di test",
+    "payoutHint": "Lascia vuoto per ricevere nel portafoglio Bitcoin connesso o su un indirizzo Taproot recuperabile.",
+    "payoutLabel": "Indirizzo di incasso personalizzato (opzionale)",
+    "roleLabel": "Il mio ruolo",
+    "submit": "Crea Contratto",
+    "termsLabel": "Termini e consegne",
+    "termsPlaceholder": "Descrivi cosa verrà consegnato e quando rilasciare i fondi..."
   },
   "dispute": {
     "addEvidenceHash": "Aggiungi Rif SHA-256",
@@ -135,5 +168,14 @@
     "proposed": "In Attesa di Adesione",
     "settled": "Regolato",
     "settling": "Controfirma"
+  },
+  "sweep": {
+    "addressLabel": "Indirizzo {{network}} di destinazione",
+    "addressPlaceholder": "tb1p... o tb1q...",
+    "body": "Trasferisci i fondi regolati dal tuo indirizzo Taproot deterministico a qualsiasi portafoglio esterno.",
+    "doneTx": "Trasferimento trasmesso: {{txid}}",
+    "modalTitle": "Trasferisci Pagamento Escrow",
+    "sourceLabel": "Indirizzo Taproot di riserva",
+    "submit": "Verifica Trasferimento"
   }
 }

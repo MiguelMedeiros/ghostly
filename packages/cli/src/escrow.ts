@@ -136,8 +136,8 @@ export const ESCROW_METHODS: Record<string, Method> = {
     if (terms !== undefined) guardText(terms, force, "terms", "propose it");
 
     const roleRaw = str(params, "role");
-    if (roleRaw !== undefined && roleRaw !== "buyer") {
-      throw new CliError("refused", "escrow propose requires proposer role buyer (sellers advertise via escrow market post and join via escrow join)", {
+    if (roleRaw !== undefined && roleRaw !== "buyer" && roleRaw !== "seller") {
+      throw new CliError("refused", "escrow propose requires proposer role buyer or seller", {
         reason: "invalid_frame",
       });
     }
@@ -364,6 +364,32 @@ export const ESCROW_METHODS: Record<string, Method> = {
     if (reason !== undefined) guardText(reason, bool(params, "force"), "reason", "cancel it");
     try {
       return await node(ctx).escrowCancel({ id, linkId, reason });
+    } catch (error) {
+      toEscrowCliError(error);
+    }
+  },
+
+  async "escrow.sweep"(ctx, params) {
+    const id = str(params, "escrow", true);
+    const toAddress = str(params, "toAddress", true);
+    const linkId = optionalScopeLinkId(ctx, params);
+    const timeoutSec = params.timeout !== undefined ? num(params, "timeout", 60, { min: 1, max: 3600 }) : 60;
+    try {
+      const res = await node(ctx).escrowSweepPayout({
+        id,
+        linkId,
+        toAddress,
+        feeRate: params.feeRate !== undefined ? num(params, "feeRate", 1.2, { min: 1 }) : undefined,
+        maxFeePercent: params.maxFeePercent !== undefined ? num(params, "maxFeePercent", 10, { min: 0.1, max: 10 }) : undefined,
+        esploraUrl: str(params, "esplora"),
+        ownerLinkId: str(params, "ownerChat"),
+        autoApproveSats: params.autoApproveSats !== undefined ? num(params, "autoApproveSats", 0, { min: 0, whole: true }) : undefined,
+        approvalId: str(params, "approvalId"),
+        confirmedOwner: bool(params, "confirm"),
+        waitForApproval: bool(params, "waitApproval"),
+        approvalTimeoutMs: timeoutSec * 1000,
+      });
+      return checkApprovalOutcome(res, "sweep");
     } catch (error) {
       toEscrowCliError(error);
     }

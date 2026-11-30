@@ -17,29 +17,36 @@
     "fundEscrow": "تمويل ضمان Signet",
     "fundFromWallet": "تمويل من محفظة Testnet",
     "joinArbitrator": "الانضمام كمحكم",
+    "joinBuyer": "انضم كمشتري",
     "joinSeller": "الانضمام كبائع",
     "openDispute": "فتح نزاع",
     "refundBuyer": "رد المبلغ للمشتري",
     "releaseSeller": "تحرير المبلغ للبائع",
     "submitDispute": "إرسال النزاع",
     "submitJoin": "ربط المفتاح والانضمام",
+    "sweepPayout": "سحب الدفعة",
     "verifyFile": "التحقق من الملف"
   },
   "bar": {
     "amountNetwork": "{{sats}} ساتوشي تجريبي · {{network}}",
     "blocked": "تنبيه العنوان",
+    "chooseRole": "انضمام",
     "collapse": "إخفاء تفاصيل الضمان",
     "ctaArbitrate": "تحكيم",
     "ctaCosign": "توقيع مشترك",
     "ctaFund": "تمويل",
     "ctaRefund": "رد",
     "ctaRelease": "تحرير",
+    "ctaSweep": "سحب",
     "expand": "عرض تفاصيل الضمان",
     "keysProgress": "{{count}}/3 مفاتيح",
     "minimize": "تصغير شريط الضمان",
+    "nextEscrow": "عقد الضمان التالي",
+    "prevEscrow": "عقد الضمان السابق",
     "restorePill": "ضمان",
     "settledCheck": "تمت التسوية ✓",
-    "settling": "قيد التسوية"
+    "settling": "قيد التسوية",
+    "switcherLabel": "{{current}}/{{total}}"
   },
   "card": {
     "addressLabel": "خزنة Taproot من 2 من 3",
@@ -65,6 +72,32 @@
     "intentRelease": "تحرير تعاوني للبائع",
     "pendingTitle": "مقترح توقيع مشترك 1 من 2 قيد الانتظار",
     "reviewPrompt": "تحقق من عنوان المستلم الدقيق ومبلغ الساتوشي ورسوم التعدين قبل التوقيع المشترك."
+  },
+  "create": {
+    "advancedToggle": "خيارات متقدمة",
+    "amountLabel": "المبلغ (ساتوشي تجريبي)",
+    "arbitratorLabel": "مفتاح المحكم (z32)",
+    "arbitratorPlaceholder": "الصق مفتاح Ghostly المكون من 52 حرفا",
+    "arbitratorRequired": "أدخل مفتاح محكم لوضع 2 من 3 في محادثة ثنائية أو اختر 2 من 2 مع مهلة CSV.",
+    "csvBlocksHint": "عدد الكتل قبل فتح استرداد المشتري التلقائي (144 كتلة تقارب يوما واحدا).",
+    "csvBlocksLabel": "مهلة CSV (كتل)",
+    "errorAmount": "أدخل عددا صحيحا لا يقل عن 546 ساتوشي تجريبي.",
+    "errorCsvBlocks": "يجب أن تكون مهلة CSV بين 1 و52560 كتلة.",
+    "errorTerms": "اكتب شروط العقد (من 1 إلى 500 حرف).",
+    "modalTitle": "عقد ضمان جديد",
+    "mode2of2Csv": "2 من 2 + مهلة CSV",
+    "mode2of2CsvHint": "توقيع مشترك بين المشتري والبائع مع استرداد CSV بعد المهلة.",
+    "mode2of3": "2 من 3 مع محكم",
+    "mode2of3Hint": "خزنة بين المشتري والبائع والمحكم مع تحكيم 2 من 3.",
+    "modeLabel": "نموذج العقد",
+    "networkBadge": "شبكة تجريبية / {{network}}",
+    "networkLabel": "شبكة الاختبار",
+    "payoutHint": "اتركه فارغا للاستلام مباشرة في محفظة البيتكوين المتصلة أو عنوان Taproot قابل للسحب.",
+    "payoutLabel": "عنوان استلام مخصص (اختياري)",
+    "roleLabel": "دوري",
+    "submit": "إنشاء العقد",
+    "termsLabel": "الشروط والتسليمات",
+    "termsPlaceholder": "اشرح ما سيتم تسليمه ومتى يتم تحرير الأموال..."
   },
   "dispute": {
     "addEvidenceHash": "إضافة مرجع SHA-256",
@@ -135,5 +168,14 @@
     "proposed": "بانتظار الانضمام",
     "settled": "تمت التسوية",
     "settling": "قيد التوقيع المشترك"
+  },
+  "sweep": {
+    "addressLabel": "عنوان {{network}} المستلم",
+    "addressPlaceholder": "tb1p... أو tb1q...",
+    "body": "اسحب الأموال المسواة من عنوان Taproot الاحتياطي الحتمي إلى أي محفظة خارجية.",
+    "doneTx": "تم بث معاملة السحب: {{txid}}",
+    "modalTitle": "سحب دفعة الضمان",
+    "sourceLabel": "عنوان Taproot الاحتياطي",
+    "submit": "مراجعة السحب"
   }
 }

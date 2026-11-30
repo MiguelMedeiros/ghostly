@@ -17,29 +17,36 @@
     "fundEscrow": "Fund Signet Escrow",
     "fundFromWallet": "Fund from Testnet Wallet",
     "joinArbitrator": "Join as Arbitrator",
+    "joinBuyer": "Join as Buyer",
     "joinSeller": "Join as Seller",
     "openDispute": "Open Dispute",
     "refundBuyer": "Refund Buyer",
     "releaseSeller": "Release to Seller",
     "submitDispute": "Submit Dispute",
     "submitJoin": "Bind Key & Join",
+    "sweepPayout": "Sweep Payout",
     "verifyFile": "Verify File"
   },
   "bar": {
     "amountNetwork": "{{sats}} test sats · {{network}}",
     "blocked": "Address Alert",
+    "chooseRole": "Join",
     "collapse": "Hide escrow details",
     "ctaArbitrate": "Arbitrate",
     "ctaCosign": "Co-sign",
     "ctaFund": "Fund",
     "ctaRefund": "Refund",
     "ctaRelease": "Release",
+    "ctaSweep": "Sweep Payout",
     "expand": "Show escrow details",
     "keysProgress": "{{count}}/3 Keys",
     "minimize": "Minimize escrow bar",
+    "nextEscrow": "Next escrow contract",
+    "prevEscrow": "Previous escrow contract",
     "restorePill": "Escrow",
     "settledCheck": "Settled ✓",
-    "settling": "Settling"
+    "settling": "Settling",
+    "switcherLabel": "{{current}}/{{total}}"
   },
   "card": {
     "addressLabel": "2-of-3 Taproot Lockbox",
@@ -65,6 +72,32 @@
     "intentRelease": "Cooperative release to Seller",
     "pendingTitle": "Pending 1-of-2 Co-sign Proposal",
     "reviewPrompt": "Verify exact recipient address, payout sats, and miner fee before co-signing."
+  },
+  "create": {
+    "advancedToggle": "Advanced options",
+    "amountLabel": "Amount (test sats)",
+    "arbitratorLabel": "Arbitrator peer key (z32)",
+    "arbitratorPlaceholder": "Paste 52-char Ghostly peer key",
+    "arbitratorRequired": "Enter an arbitrator peer key for 2-of-3 mode in a 1:1 chat, or choose 2-of-2 + CSV Timeout.",
+    "csvBlocksHint": "Blocks before unilateral buyer refund unlocks (~144 blocks = 1 day).",
+    "csvBlocksLabel": "CSV Timeout (blocks)",
+    "errorAmount": "Enter an integer amount of at least 546 test sats.",
+    "errorCsvBlocks": "CSV timeout must be between 1 and 52560 blocks.",
+    "errorTerms": "Describe the contract terms (1 to 500 characters).",
+    "modalTitle": "New Escrow Contract",
+    "mode2of2Csv": "2-of-2 + CSV Timeout",
+    "mode2of2CsvHint": "Buyer + Seller co-sign, with CSV timeout buyer recovery.",
+    "mode2of3": "2-of-3 Arbitrated",
+    "mode2of3Hint": "Buyer, Seller, and Arbitrator lockbox with 2-of-3 dispute resolution.",
+    "modeLabel": "Contract template",
+    "networkBadge": "Testnet / {{network}}",
+    "networkLabel": "Testnet chain",
+    "payoutHint": "Leave blank to receive in your connected Bitcoin wallet or sweepable Taproot backup address.",
+    "payoutLabel": "Custom payout address (optional)",
+    "roleLabel": "My role",
+    "submit": "Create Contract",
+    "termsLabel": "Terms and deliverables",
+    "termsPlaceholder": "Describe what will be delivered and when funds release..."
   },
   "dispute": {
     "addEvidenceHash": "Add SHA-256 Ref",
@@ -135,5 +168,14 @@
     "proposed": "Awaiting Join",
     "settled": "Settled",
     "settling": "Co-signing"
+  },
+  "sweep": {
+    "addressLabel": "Destination {{network}} address",
+    "addressPlaceholder": "tb1p... or tb1q...",
+    "body": "Sweep settled funds from your deterministic Taproot fallback payout address to any external wallet.",
+    "doneTx": "Swept payout broadcast: {{txid}}",
+    "modalTitle": "Sweep Escrow Payout",
+    "sourceLabel": "Fallback payout address",
+    "submit": "Preview Sweep"
   }
 }

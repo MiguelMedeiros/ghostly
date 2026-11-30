@@ -89,8 +89,8 @@ describe("ghostly escrow CLI & structured listen --turns events", () => {
         );
         expect(mainnetErr.message).toMatch(/Mainnet escrow is disabled/i);
 
-        // 1b. Seller-initiated `escrow propose --role seller` is refused (`pls-agent` parity: only buyer proposes).
-        const sellerPropErr = error(
+        // 1b. Arbitrator-initiated `escrow propose --role arbitrator` is refused (`usage` exit 2), while `--role seller` succeeds!
+        const arbPropErr = error(
           await ghostly([
             "--home",
             dir,
@@ -99,16 +99,34 @@ describe("ghostly escrow CLI & structured listen --turns events", () => {
             groupRef,
             "50000",
             "--title",
-            "Seller propose forbidden",
+            "Arbitrator propose forbidden",
             "--role",
-            "seller",
+            "arbitrator",
             "--terms",
             "nope",
           ]),
           "usage",
           2,
         );
-        expect(sellerPropErr.code).toBe("usage");
+        expect(arbPropErr.code).toBe("usage");
+
+        const sellerProp = ok(
+          await ghostly([
+            "--home",
+            dir,
+            "escrow",
+            "propose",
+            groupRef,
+            "30000",
+            "--title",
+            "Seller offer contract",
+            "--role",
+            "seller",
+            "--terms",
+            "Deliver signed release package",
+          ]),
+        ) as { escrow: { id: string; myRole: string } };
+        expect(sellerProp.escrow.myRole).toBe("seller");
 
         // 2. Propose with `--stdin` terms (safe against shell injection and leading dashes).
         const proposed = ok(
@@ -287,6 +305,11 @@ describe("ghostly escrow CLI & structured listen --turns events", () => {
         escrow: { id: "esc_gate00001" },
         preview: { escrowId: "esc_gate00001", action: "arbitrate" },
       })),
+      escrowSweepPayout: vi.fn(async () => ({
+        status: "approval_required",
+        escrow: { id: "esc_gate00001" },
+        preview: { escrowId: "esc_gate00001", action: "sweep" },
+      })),
     };
     const ctx = { runtime: { server: { node: fakeNode } } } as unknown as ApiContext;
 
@@ -295,6 +318,7 @@ describe("ghostly escrow CLI & structured listen --turns events", () => {
       ["escrow.release", {}],
       ["escrow.refund", {}],
       ["escrow.arbitrate", { award: "seller" }],
+      ["escrow.sweep", { toAddress: "tb1p0nhum0qksu4ryzq7z03vgvf3hth0j4r8yhtgpcmma8ms704f97wq74qx9k" }],
     ] as const) {
       let caught: unknown;
       try {

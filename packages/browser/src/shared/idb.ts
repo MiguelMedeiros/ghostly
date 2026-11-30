@@ -372,6 +372,12 @@ export const GROUP_LIGHT_RANGE = (): IDBKeyRange => IDBKeyRange.bound(groupLight
  * storage credentials for held items, the push subscription and who holds it) and goes.
  */
 export const WALLET_SETTINGS_FIELDS = ["mints", "mintsInitialized", "walletSetup", "backupReminders"] as const;
+/**
+ * The sealed master seed backing Taproot escrow contract and fallback payout keys (`engine/escrowOps.ts`). Kept out of
+ * `PROFILE_SETTINGS_KEYS` like wallet records so "Clear all data" never wipes spendable escrow keys, and carried intact
+ * by profile backups (`backup/database.ts`, `lib/profileBackup.ts`).
+ */
+export const ESCROW_MASTER_SEED_KEY = "escrowMasterSeed";
 
 /**
  * "Clear all data" (WISP 04): everything of the profile in its peer database except its wallets. The chats' stores are

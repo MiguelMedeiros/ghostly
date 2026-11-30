@@ -12,6 +12,7 @@ import {
   bytesEqual,
   checkEscrowAddressReuse,
   checkStatusCard,
+  concatBytes,
   createEscrowMachineState,
   decodeBitcoinAddress,
   decodeEscrowPsbt,
@@ -22,6 +23,7 @@ import {
   escrowXonlyPubkeyFromSecret,
   estimateEscrowSpendVsize,
   formatPlsMarketBlock,
+  fromBase64Url,
   isUnpinnedEscrowPeer,
   isZ32Key,
   normalizeEscrowXonlyPubkey,
@@ -74,7 +76,7 @@ import {
   type Tx,
   type TxOutput,
 } from "@ghostly/core";
-import { STORES, store, transact, wrap } from "../shared/idb";
+import { ESCROW_MASTER_SEED_KEY, STORES, store, transact, wrap } from "../shared/idb";
 import { buttonPress } from "../shared/buttons";
 import type { StoredMessage } from "../shared/types";
 import { openSecret, sealSecret, whenDataKeyDropped, type SealedSecret } from "./dataKey";
@@ -84,20 +86,21 @@ import {
   escrowExplorerTxUrl,
 } from "./escrowEsplora";
 import type { GhostlyNode } from "./node";
-import { participationKeyOf } from "./nodeTypes";
+import { LIMITED_MODE_ERROR, participationKeyOf } from "./nodeTypes";
+
+export { ESCROW_MASTER_SEED_KEY };
 
 const ESCROW_RECORDS_KEY = "escrowRecords";
 const ESCROW_APPROVALS_KEY = "escrowApprovals";
 const ESCROW_USED_ADDRESSES_KEY = "escrowUsedAddresses";
 const ESCROW_PROCESSED_MSGS_KEY = "escrowProcessedMsgs";
-const ESCROW_MASTER_SEED_KEY = "escrowMasterSeed";
 
 const SECP256K1_ORDER = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
 const BASE_POLL_MS = 15_000;
 const MAX_BACKOFF_MS = 120_000;
 const APPROVAL_TTL_MS = 30 * 60_000;
 
-export type EscrowGatedAction = "fund" | "release" | "refund" | "arbitrate";
+export type EscrowGatedAction = "fund" | "release" | "refund" | "arbitrate" | "sweep";
 
 export interface EscrowStoredRecord {
   id: string;
@@ -110,6 +113,7 @@ export interface EscrowStoredRecord {
   addressMismatch: boolean;
   addressMismatchReason?: string;
   claimedCardAddress?: string;
+  payoutSweptTxid?: string;
   explorerUrls: string[];
   rejectedFrames: number;
   pollFailures: number;
@@ -169,6 +173,9 @@ export interface EscrowSummaryView {
   evidenceNames?: string[];
   cancelReason?: string;
   boundKeysCount?: number;
+  fallbackPayoutAddress?: string;
+  canSweepFallbackPayout?: boolean;
+  payoutSweptTxid?: string;
   roleSlots?: Record<
     EscrowRole,
     {
@@ -285,6 +292,21 @@ export interface EscrowArbitrateRequest {
   approvalTimeoutMs?: number;
 }
 
+export interface EscrowSweepRequest {
+  id: string;
+  linkId?: string;
+  toAddress?: string;
+  feeRate?: number;
+  maxFeePercent?: number;
+  esploraUrl?: string;
+  ownerLinkId?: string;
+  autoApproveSats?: number;
+  approvalId?: string;
+  confirmedOwner?: boolean;
+  waitForApproval?: boolean;
+  approvalTimeoutMs?: number;
+}
+
 export interface EscrowMarketPostRequest {
   linkId: string;
   id?: string;
@@ -368,21 +390,264 @@ function deriveScalar32(domain: string, seedHex: string, ...parts: string[]): Ui
   throw new Error("Failed to derive valid secp256k1 key");
 }
 
-function p2trAddressFromSecret(secretKey: Uint8Array, network: EscrowNetwork): string {
-  const internalXonly = schnorr.getPublicKey(secretKey);
+export interface DerivedTaprootKeyPathPayout {
+  internalXonly: Uint8Array;
+  tweakedXonly: Uint8Array;
+  tweakedSecretKey: Uint8Array;
+  scriptPubKey: Uint8Array;
+  address: string;
+}
+
+function u32le(value: number): Uint8Array {
+  const out = new Uint8Array(4);
+  new DataView(out.buffer).setUint32(0, value >>> 0, true);
+  return out;
+}
+
+function u64le(value: bigint): Uint8Array {
+  const out = new Uint8Array(8);
+  new DataView(out.buffer).setBigUint64(0, value, true);
+  return out;
+}
+
+function varBytes(bytes: Uint8Array): Uint8Array {
+  const len = bytes.length;
+  if (len < 0xfd) return concatBytes(Uint8Array.of(len), bytes);
+  if (len <= 0xffff) {
+    const hdr = new Uint8Array(3);
+    hdr[0] = 0xfd;
+    new DataView(hdr.buffer).setUint16(1, len, true);
+    return concatBytes(hdr, bytes);
+  }
+  const hdr = new Uint8Array(5);
+  hdr[0] = 0xfe;
+  new DataView(hdr.buffer).setUint32(1, len >>> 0, true);
+  return concatBytes(hdr, bytes);
+}
+
+/**
+ * Derives an unscripted BIP-86 / BIP-341 key-path P2TR output key and its tweaked signing scalar.
+ * Negates `d0` when `d0 * G` has odd Y so `d * G === lift_x(internalXonly)` before adding `TapTweak(internalXonly)`.
+ */
+export function deriveTaprootKeyPathPayout(
+  secretKey: Uint8Array,
+  network: EscrowNetwork,
+): DerivedTaprootKeyPathPayout {
+  if (!(secretKey instanceof Uint8Array) || secretKey.length !== 32) {
+    throw new PlsEscrowError("invalid_pubkey", "Taproot payout secret key must be 32 bytes");
+  }
+  const d0 = bytesToNumberBE(secretKey);
+  if (d0 <= 0n || d0 >= SECP256K1_ORDER) {
+    throw new PlsEscrowError("invalid_pubkey", "Taproot payout secret key scalar out of range");
+  }
+  const internalPointFull = secp256k1.Point.BASE.multiply(d0);
+  const internalXonly = numberToBytesBE(internalPointFull.x, 32);
+  const evenScalar = (internalPointFull.y & 1n) === 1n ? SECP256K1_ORDER - d0 : d0;
+
   const tweak = schnorr.utils.taggedHash("TapTweak", internalXonly);
   const tweakScalar = bytesToNumberBE(tweak);
-  if (tweakScalar === 0n || tweakScalar >= secp256k1.Point.Fn.ORDER) {
+  if (tweakScalar === 0n || tweakScalar >= SECP256K1_ORDER) {
     throw new Error("TapTweak scalar out of curve order");
   }
-  const internalPoint = schnorr.utils.lift_x(bytesToNumberBE(internalXonly));
-  const outputPoint = internalPoint.add(secp256k1.Point.BASE.multiply(tweakScalar));
+  const tweakedScalar = (evenScalar + tweakScalar) % SECP256K1_ORDER;
+  if (tweakedScalar === 0n) {
+    throw new Error("Tweaked Taproot secret key is zero");
+  }
+  const tweakedSecretKey = numberToBytesBE(tweakedScalar, 32);
+  const outputPoint = secp256k1.Point.BASE.multiply(tweakedScalar);
   if (outputPoint.equals(secp256k1.Point.ZERO)) {
     throw new Error("Tweaked Taproot output point at infinity");
   }
   const tweakedXonly = numberToBytesBE(outputPoint.x, 32);
+  const scriptPubKey = concatBytes(Uint8Array.of(0x51, 0x20), tweakedXonly);
   const hrp = network === "regtest" ? "bcrt" : "tb";
-  return bech32m.encode(hrp, [1, ...bech32m.toWords(tweakedXonly)]);
+  const address = bech32m.encode(hrp, [1, ...bech32m.toWords(tweakedXonly)]);
+  return {
+    internalXonly,
+    tweakedXonly,
+    tweakedSecretKey,
+    scriptPubKey,
+    address,
+  };
+}
+
+function p2trAddressFromSecret(secretKey: Uint8Array, network: EscrowNetwork): string {
+  return deriveTaprootKeyPathPayout(secretKey, network).address;
+}
+
+/** BIP-341 `TapSighash` for key-path spends (`ext_flag = 0`, no annex, `SIGHASH_DEFAULT = 0x00`). */
+export function computeTaprootKeyPathSighash(
+  tx: Tx,
+  prevouts: readonly TxOutput[],
+  inputIndex: number,
+): Uint8Array {
+  if (tx.inputs.length === 0 || prevouts.length !== tx.inputs.length) {
+    throw new PlsEscrowError("invalid_psbt_or_tx", "prevouts length must equal tx.inputs length");
+  }
+  if (!Number.isSafeInteger(inputIndex) || inputIndex < 0 || inputIndex >= tx.inputs.length) {
+    throw new PlsEscrowError("invalid_psbt_or_tx", "inputIndex out of range");
+  }
+  const shaPrevouts = sha256(concatBytes(...tx.inputs.map((i) => concatBytes(i.txid, u32le(i.vout)))));
+  const shaAmounts = sha256(concatBytes(...prevouts.map((o) => u64le(o.value))));
+  const shaScriptPubKeys = sha256(concatBytes(...prevouts.map((o) => varBytes(o.script))));
+  const shaSequences = sha256(concatBytes(...tx.inputs.map((i) => u32le(i.sequence))));
+  const shaOutputs = sha256(
+    concatBytes(...tx.outputs.map((o) => concatBytes(u64le(o.value), varBytes(o.script)))),
+  );
+  return schnorr.utils.taggedHash(
+    "TapSighash",
+    concatBytes(
+      Uint8Array.of(0x00, 0x00), // epoch = 0x00, hash_type = SIGHASH_DEFAULT (0x00)
+      u32le(tx.version),
+      u32le(tx.lockTime),
+      shaPrevouts,
+      shaAmounts,
+      shaScriptPubKeys,
+      shaSequences,
+      shaOutputs,
+      Uint8Array.of(0x00), // spend_type = (ext_flag = 0) * 2 + (annex_present = 0)
+      u32le(inputIndex),
+    ),
+  );
+}
+
+/** Builds and self-verifies a BIP-341 key-path sweep transaction spending `utxos` at `secretKey`'s P2TR output. */
+export function buildSignedTaprootKeyPathSweepTx(params: {
+  secretKey: Uint8Array;
+  network: EscrowNetwork;
+  utxos: readonly EscrowUtxo[];
+  toAddress: string;
+  feeRate?: number;
+  maxFeePercent?: number;
+}): {
+  txHex: string;
+  txid: string;
+  feeSats: number;
+  outputSats: number;
+  totalInputSats: number;
+  outputs: EscrowOutput[];
+  tweakedXonly: Uint8Array;
+} {
+  if (params.utxos.length === 0) {
+    throw new PlsEscrowError("invalid_transition", "No unspent payout UTXOs found to sweep");
+  }
+  if (params.utxos.length > ESCROW_LIMITS.maxUtxos) {
+    throw new PlsEscrowError("invalid_psbt_or_tx", `Too many payout UTXOs (${params.utxos.length})`);
+  }
+  if (
+    params.feeRate !== undefined &&
+    (!Number.isFinite(params.feeRate) || params.feeRate < ESCROW_LIMITS.minRelaySatPerVb)
+  ) {
+    throw new PlsEscrowError(
+      "fee_below_relay_floor",
+      `feeRate must be >= ${ESCROW_LIMITS.minRelaySatPerVb} sat/vB`,
+    );
+  }
+  const destCheck = validateEscrowPayoutAddress(params.toAddress, params.network);
+  if (!destCheck.ok) {
+    throw new PlsEscrowError(destCheck.code, destCheck.reason);
+  }
+  const kp = deriveTaprootKeyPathPayout(params.secretKey, params.network);
+  if (destCheck.address.toLowerCase() === kp.address.toLowerCase()) {
+    throw new PlsEscrowError(
+      "invalid_address",
+      "Sweep destination must be an external wallet address, not the fallback payout address itself",
+    );
+  }
+  const destSpk = decodeBitcoinAddress(destCheck.address, "testnet").scriptPubKey;
+
+  const totalInputSats = params.utxos.reduce((sum, u) => sum + u.sats, 0);
+  const baseInputs = params.utxos.map((u) => ({
+    txid: fromHex(u.txid.toLowerCase()).slice().reverse(),
+    vout: u.vout,
+    scriptSig: new Uint8Array(0),
+    sequence: 0xfffffffd,
+    witness: [] as Uint8Array[],
+  }));
+  const dummyOut: TxOutput = { value: BigInt(ESCROW_LIMITS.dustSats), script: destSpk };
+  const baseBytes = encodeTx({ version: 2, lockTime: 0, inputs: baseInputs, outputs: [dummyOut] }).length;
+  const totalBytes = encodeTx({
+    version: 2,
+    lockTime: 0,
+    inputs: baseInputs.map((i) => ({ ...i, witness: [new Uint8Array(64)] })),
+    outputs: [dummyOut],
+  }).length;
+  const vsize = Math.ceil((baseBytes * 3 + totalBytes) / 4);
+  const rate = Math.max(ESCROW_LIMITS.minRelaySatPerVb, params.feeRate ?? 1.2);
+  const feeSats = Math.ceil(vsize * rate);
+  const maxFeePct = params.maxFeePercent ?? ESCROW_LIMITS.defaultMaxFeePercent;
+  const feeCapSats = Math.max(Math.ceil(vsize * 2.5), Math.floor((totalInputSats * maxFeePct) / 100));
+  if (feeSats > feeCapSats) {
+    throw new PlsEscrowError(
+      "fee_above_cap",
+      `Sweep miner fee (${feeSats} sats) exceeds safety cap (${feeCapSats} sats)`,
+    );
+  }
+  const outputSats = totalInputSats - feeSats;
+  if (outputSats < ESCROW_LIMITS.dustSats) {
+    throw new PlsEscrowError(
+      "dust_amount",
+      `Sweep output (${outputSats} sats after ${feeSats}-sat fee) is below ${ESCROW_LIMITS.dustSats}-sat dust floor`,
+    );
+  }
+
+  const unsignedTx: Tx = {
+    version: 2,
+    lockTime: 0,
+    inputs: baseInputs,
+    outputs: [{ value: BigInt(outputSats), script: destSpk }],
+  };
+  const prevouts: TxOutput[] = params.utxos.map((u) => ({
+    value: BigInt(u.sats),
+    script: kp.scriptPubKey,
+  }));
+  const signedInputs = unsignedTx.inputs.map((inp, idx) => {
+    const sighash = computeTaprootKeyPathSighash(unsignedTx, prevouts, idx);
+    const sig = schnorr.sign(sighash, kp.tweakedSecretKey);
+    if (!schnorr.verify(sig, sighash, kp.tweakedXonly)) {
+      throw new PlsEscrowError(
+        "invalid_signature",
+        `BIP-341 key-path Schnorr signature self-verification failed for input ${idx}`,
+      );
+    }
+    return { ...inp, witness: [sig] };
+  });
+  const finalizedTx: Tx = { ...unsignedTx, inputs: signedInputs };
+  const outputs: EscrowOutput[] = [{ address: destCheck.address, sats: outputSats }];
+  return {
+    txHex: toHex(encodeTx(finalizedTx)),
+    txid: toHex(Uint8Array.from(txHash(finalizedTx)).reverse()),
+    feeSats,
+    outputSats,
+    totalInputSats,
+    outputs,
+    tweakedXonly: kp.tweakedXonly,
+  };
+}
+
+function roleMayHaveReceivedSettlement(
+  m: EscrowMachineState,
+  role: "buyer" | "seller",
+  payoutAddress: string,
+): boolean {
+  const lowerAddr = payoutAddress.toLowerCase();
+  const matchingProposal =
+    m.resolution === "dispute_award"
+      ? (m.arbitratorProposal ??
+          (m.activeProposal?.intent === "dispute_award" ? m.activeProposal : undefined))
+      : m.activeProposal?.intent === m.resolution
+        ? m.activeProposal
+        : m.clientProposal?.intent === m.resolution
+          ? m.clientProposal
+          : undefined;
+  if (matchingProposal && matchingProposal.outputs.length > 0) {
+    return matchingProposal.outputs.some(
+      (o) => o.sats > 0 && o.address.toLowerCase() === lowerAddr,
+    );
+  }
+  if (m.resolution === "release") return role === "seller";
+  if (m.resolution === "refund") return role === "buyer";
+  return true;
 }
 
 function approvalCommitment(params: {
@@ -820,6 +1085,7 @@ export class EscrowOps {
       } catch {
         // Storage unavailable in minimal harnesses; continue with in-memory maps.
       }
+      await this.getMasterSeedHex().catch(() => {});
       this.started = true;
     });
     this.scheduleWatcher(250);
@@ -867,6 +1133,37 @@ export class EscrowOps {
     }
   }
 
+  private async readIdentitySeedBytes(): Promise<Uint8Array | null> {
+    try {
+      const didObj = (this.node as { did?: { deviceSetSeed?: () => Promise<Uint8Array> } }).did;
+      if (typeof didObj?.deviceSetSeed === "function") {
+        const seed = await didObj.deviceSetSeed();
+        if (seed instanceof Uint8Array && seed.length >= 32) {
+          return seed.subarray(0, 32);
+        }
+      }
+    } catch {
+      // Fall through to direct settings read when `did.load()` was not called yet.
+    }
+    try {
+      const storedDid = await wrap<{ seed?: SealedSecret } | undefined>(
+        (await store(STORES.settings, "readonly")).get("profileDid"),
+      );
+      if (storedDid?.seed) {
+        const seedB64 = await openSecret(storedDid.seed, {
+          store: STORES.settings,
+          key: "profileDid",
+          field: "did.seed",
+        });
+        const bytes = fromBase64Url(seedB64);
+        if (bytes.length >= 32) return bytes.subarray(0, 32);
+      }
+    } catch {
+      // Minimal test harnesses without a profile DID fall back below.
+    }
+    return null;
+  }
+
   private async getMasterSeedHex(): Promise<string> {
     if (this.masterSeedHex) return this.masterSeedHex;
     const place = { store: STORES.settings, key: ESCROW_MASTER_SEED_KEY, field: "seed" } as const;
@@ -882,9 +1179,12 @@ export class EscrowOps {
         }
       }
     } catch {
-      // Generate fresh seed below if none stored.
+      // Derive deterministically from backed-up identity seed below if none stored.
     }
-    const fresh = toHex(randomBytes(32));
+    const identitySeed = await this.readIdentitySeedBytes();
+    const fresh = identitySeed
+      ? toHex(deriveScalar32("ghostly-pls-escrow-master-seed-v1", toHex(identitySeed)))
+      : toHex(randomBytes(32));
     try {
       const sealed = await sealSecret(fresh, place);
       await transact([STORES.settings], (s) => {
@@ -911,13 +1211,85 @@ export class EscrowOps {
     return deriveScalar32("ghostly-pls-escrow-payout-v1", seedHex, network, contractId, role);
   }
 
-  private async defaultPayoutAddress(
+  private fallbackPayoutAddressSync(
+    network: EscrowNetwork,
+    contractId: string,
+    role: EscrowRole,
+  ): string | undefined {
+    if (!this.masterSeedHex) return undefined;
+    const sk = deriveScalar32(
+      "ghostly-pls-escrow-payout-v1",
+      this.masterSeedHex,
+      network,
+      contractId,
+      role,
+    );
+    return p2trAddressFromSecret(sk, network);
+  }
+
+  async fallbackPayoutAddress(
     network: EscrowNetwork,
     contractId: string,
     role: EscrowRole,
   ): Promise<string> {
     const sk = await this.payoutSecretKey(network, contractId, role);
     return p2trAddressFromSecret(sk, network);
+  }
+
+  private isCompatibleWalletChain(providerNetwork: string, escrowNetwork: EscrowNetwork, activeId?: string): boolean {
+    if (escrowNetwork === "regtest") return providerNetwork === "regtest";
+    if (escrowNetwork === "testnet" || escrowNetwork === "testnet4") {
+      return providerNetwork === "testnet" || providerNetwork === "testnet4";
+    }
+    if (escrowNetwork === "signet") return providerNetwork === "signet";
+    if (escrowNetwork === "mutinynet") {
+      return providerNetwork === "mutinynet" || (providerNetwork === "signet" && activeId !== "bdk");
+    }
+    return false;
+  }
+
+  private async tryConnectedWalletReceiveAddress(network: EscrowNetwork): Promise<string | undefined> {
+    const bitcoinSvc = (
+      this.node as {
+        bitcoins?: {
+          testnet?: {
+            sources?: {
+              active?: { info: () => Promise<{ network: string }> };
+              activeId?: string;
+            };
+            receiveAddress?: () => Promise<string>;
+          };
+        };
+      }
+    ).bitcoins?.testnet;
+    const active = bitcoinSvc?.sources?.active;
+    if (!bitcoinSvc || !active || typeof bitcoinSvc.receiveAddress !== "function") {
+      return undefined;
+    }
+    try {
+      const info = await active.info();
+      if (!this.isCompatibleWalletChain(info.network, network, bitcoinSvc.sources?.activeId)) {
+        return undefined;
+      }
+      const addr = (await bitcoinSvc.receiveAddress())?.trim();
+      if (!addr) return undefined;
+      const checked = validateEscrowPayoutAddress(addr, network);
+      return checked.ok ? checked.address : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  async resolveAutoPayoutAddress(
+    network: EscrowNetwork,
+    contractId: string,
+    role: EscrowRole,
+  ): Promise<string> {
+    if (role === "buyer" || role === "seller") {
+      const walletAddr = await this.tryConnectedWalletReceiveAddress(network);
+      if (walletAddr) return walletAddr;
+    }
+    return this.fallbackPayoutAddress(network, contractId, role);
   }
 
   private async marketSecretKey(): Promise<Uint8Array> {
@@ -1165,6 +1537,21 @@ export class EscrowOps {
       (roleSlots.buyer.bound ? 1 : 0) +
       (roleSlots.seller.bound ? 1 : 0) +
       (roleSlots.arbitrator.bound ? 1 : 0);
+    const myRole = this.myRoleIn(record);
+    const fallbackPayoutAddress =
+      myRole === "buyer" || myRole === "seller"
+        ? this.fallbackPayoutAddressSync(m.network, m.id, myRole)
+        : undefined;
+    const canSweepFallbackPayout =
+      m.state === "settled" &&
+      !record.payoutSweptTxid &&
+      (myRole === "buyer" || myRole === "seller") &&
+      Boolean(
+        fallbackPayoutAddress &&
+          m.roles[myRole].payoutAddress?.toLowerCase() ===
+            fallbackPayoutAddress.toLowerCase() &&
+          roleMayHaveReceivedSettlement(m, myRole, fallbackPayoutAddress),
+      );
     return {
       id: m.id,
       linkId: record.linkId,
@@ -1182,7 +1569,7 @@ export class EscrowOps {
       ...(m.recomputedAddress && { recomputedAddress: m.recomputedAddress }),
       addressMismatch: record.addressMismatch,
       ...(record.addressMismatchReason && { addressMismatchReason: record.addressMismatchReason }),
-      ...(this.myRoleIn(record) && { myRole: this.myRoleIn(record) }),
+      ...(myRole && { myRole }),
       ...(record.cardMessageId && { cardMessageId: record.cardMessageId }),
       ...(primary && { fundingTxid: primary.txid, fundingVout: primary.vout }),
       ...(m.settlementTxid && { settlementTxid: m.settlementTxid }),
@@ -1198,6 +1585,9 @@ export class EscrowOps {
       }),
       ...(m.cancelReason && { cancelReason: m.cancelReason }),
       boundKeysCount,
+      ...(fallbackPayoutAddress && { fallbackPayoutAddress }),
+      ...(canSweepFallbackPayout && { canSweepFallbackPayout: true }),
+      ...(record.payoutSweptTxid && { payoutSweptTxid: record.payoutSweptTxid }),
       roleSlots,
       updatedAt: m.updatedAt,
     };
@@ -1480,8 +1870,8 @@ export class EscrowOps {
         existing.rejectedFrames++;
         return { changed: false, pollNow: false, checkAutoSign: false };
       }
-      // Match `pls-agent` `EscrowRecord::from_propose_authenticated`: only Buyer proposes (`roles.buyer.peer === senderPeer`).
-      if (frame.roles.buyer.peer !== senderPeer) {
+      // Authenticated Buyer or Seller may propose (`createEscrowMachineState` verifies proposer xonly + roleBindSig).
+      if (frame.roles.buyer.peer !== senderPeer && frame.roles.seller.peer !== senderPeer) {
         return { changed: false, pollNow: false, checkAutoSign: false };
       }
       const created = createEscrowMachineState(senderPeer, frame);
@@ -1604,7 +1994,7 @@ export class EscrowOps {
     const effectivePayout =
       mySlot.payoutAddress?.trim() ||
       (myRole === "buyer" || myRole === "seller"
-        ? await this.defaultPayoutAddress(m.network, m.id, myRole)
+        ? await this.resolveAutoPayoutAddress(m.network, m.id, myRole)
         : undefined);
     const roleBind = signEscrowRoleBind(mySk, {
       contractId: m.id,
@@ -2265,10 +2655,11 @@ export class EscrowOps {
   }
 
   async escrowPropose(params: EscrowProposeRequest): Promise<EscrowCommandResult> {
-    if (params.role !== undefined && params.role !== "buyer") {
+    const proposerRole: "buyer" | "seller" = params.role ?? "buyer";
+    if (proposerRole !== "buyer" && proposerRole !== "seller") {
       throw new PlsEscrowError(
         "invalid_frame",
-        "escrow.propose requires proposer role buyer; sellers advertise via pls-market and join via escrow.join",
+        "escrow.propose requires proposer role buyer or seller",
       );
     }
     const network = assertAllowedEscrowNetwork(params.network ?? "mutinynet");
@@ -2298,34 +2689,40 @@ export class EscrowOps {
     const sellerBondSats = params.sellerBondSats ?? 0;
     const minConfirmations = params.minConfirmations ?? 1;
 
-    const mySk = await this.contractSecretKey(id, "buyer");
+    const mySk = await this.contractSecretKey(id, proposerRole);
     const explicitPayout = params.payoutAddress?.trim();
     const payoutAddress =
-      explicitPayout || (await this.defaultPayoutAddress(network, id, "buyer"));
+      explicitPayout || (await this.resolveAutoPayoutAddress(network, id, proposerRole));
     const payoutCheck = validateEscrowPayoutAddress(payoutAddress, network);
     if (!payoutCheck.ok) throw new PlsEscrowError(payoutCheck.code, payoutCheck.reason);
 
     const roleBind = signEscrowRoleBind(mySk, {
       contractId: id,
-      role: "buyer",
+      role: proposerRole,
       ghostlyPeerKey: mePeer,
       termsHash,
     });
     const payoutBind = signEscrowPayoutBind(mySk, {
       contractId: id,
-      role: "buyer",
+      role: proposerRole,
       payoutAddress: payoutCheck.address,
       termsHash,
     });
 
-    // Determine counterparty peer slots: in 1:1 chats the contact is the seller; in groups use distinct `"open:<role>"` tokens.
+    // Determine counterparty peer slots: in 1:1 chats the contact takes the opposite client slot; in groups use `"open:<role>"`.
     let defaultOtherClient: string | undefined;
     if (!params.linkId.startsWith("group:")) {
       const live = this.node.links.get(params.linkId);
       if (live) defaultOtherClient = this.remotePeerKeyOfLink(live);
     }
-    const buyerPeer = mePeer;
-    const sellerPeer = normalizeSlotPeer(params.sellerPeer ?? defaultOtherClient, "seller");
+    const buyerPeer =
+      proposerRole === "buyer"
+        ? mePeer
+        : normalizeSlotPeer(params.buyerPeer ?? defaultOtherClient, "buyer");
+    const sellerPeer =
+      proposerRole === "seller"
+        ? mePeer
+        : normalizeSlotPeer(params.sellerPeer ?? defaultOtherClient, "seller");
     const arbitratorPeer = normalizeSlotPeer(params.arbitratorPeer, "arbitrator");
 
     const initialCard: EscrowCard = {
@@ -2364,7 +2761,7 @@ export class EscrowOps {
       throw new Error(cardSent.error ?? "Failed to post escrow status card");
     }
 
-    const buyerSlot = {
+    const ownProposerSlot = {
       peer: mePeer,
       label: this.labelForPeer(params.linkId, mePeer),
       xonly: roleBind.xonly,
@@ -2391,8 +2788,8 @@ export class EscrowOps {
       ...(params.termsFileId && { termsFileId: params.termsFileId }),
       quorum: 1,
       roles: {
-        buyer: buyerSlot,
-        seller: { peer: sellerPeer },
+        buyer: proposerRole === "buyer" ? ownProposerSlot : { peer: buyerPeer },
+        seller: proposerRole === "seller" ? ownProposerSlot : { peer: sellerPeer },
         arbitrator: { peer: arbitratorPeer },
       },
     };
@@ -2448,7 +2845,7 @@ export class EscrowOps {
     const payoutAddress =
       explicitPayout ||
       m.roles[params.role].payoutAddress?.trim() ||
-      (await this.defaultPayoutAddress(m.network, m.id, params.role));
+      (await this.resolveAutoPayoutAddress(m.network, m.id, params.role));
     const payoutCheck = validateEscrowPayoutAddress(payoutAddress, m.network);
     if (!payoutCheck.ok) throw new PlsEscrowError(payoutCheck.code, payoutCheck.reason);
 
@@ -2554,6 +2951,7 @@ export class EscrowOps {
   }
 
   async escrowStatus(params: { id: string; linkId?: string; refresh?: boolean; esploraUrl?: string }): Promise<EscrowView> {
+    await this.getMasterSeedHex().catch(() => {});
     const rec = await this.requireRecordAsync(params.id, params.linkId);
     if (params.esploraUrl) rec.esploraUrl = params.esploraUrl;
     if (params.refresh) {
@@ -2563,6 +2961,7 @@ export class EscrowOps {
   }
 
   async escrowList(params?: { linkId?: string; state?: string }): Promise<EscrowView[]> {
+    await this.getMasterSeedHex().catch(() => {});
     await this.syncHistoryScopes(params?.linkId);
     return [...this.records.values()]
       .filter((r) => (!params?.linkId || r.linkId === params.linkId) && (!params?.state || r.machine.state === params.state))
@@ -2856,7 +3255,7 @@ export class EscrowOps {
         );
       }
       const recipient =
-        m.roles.buyer.payoutAddress ?? (await this.defaultPayoutAddress(m.network, m.id, "buyer"));
+        m.roles.buyer.payoutAddress ?? (await this.resolveAutoPayoutAddress(m.network, m.id, "buyer"));
       const { outputs, feeSats } = this.computeDefaultSinglePayoutOutputs({
         derived,
         utxos,
@@ -3313,6 +3712,107 @@ export class EscrowOps {
     return {
       escrow: this.viewOf(this.requireRecord(rec.id, rec.linkId)),
       messageId: sent.messageId,
+    };
+  }
+
+  async escrowSweepPayout(params: EscrowSweepRequest): Promise<EscrowActionResult> {
+    if (this.node.limitedMode) {
+      throw new Error(LIMITED_MODE_ERROR);
+    }
+    await this.getMasterSeedHex().catch(() => {});
+    const rec = await this.requireRecordAsync(params.id, params.linkId);
+    this.assertNotMismatched(rec);
+    if (params.esploraUrl) rec.esploraUrl = params.esploraUrl;
+
+    const m = rec.machine;
+    assertAllowedEscrowNetwork(m.network);
+    if (m.state !== "settled") {
+      throw new PlsEscrowError(
+        "invalid_transition",
+        `Escrow ${m.id} must be settled before sweeping fallback payout UTXOs (current state: ${m.state})`,
+      );
+    }
+    const myRole = this.myRoleIn(rec);
+    if (myRole !== "buyer" && myRole !== "seller") {
+      throw new PlsEscrowError("invalid_transition", "Only buyer or seller may sweep a fallback escrow payout");
+    }
+    const payoutSk = await this.payoutSecretKey(m.network, m.id, myRole);
+    const kp = deriveTaprootKeyPathPayout(payoutSk, m.network);
+    const boundPayout = m.roles[myRole].payoutAddress?.trim();
+    if (!boundPayout || boundPayout.toLowerCase() !== kp.address.toLowerCase()) {
+      throw new PlsEscrowError(
+        "invalid_address",
+        `Role ${myRole} payout address (${boundPayout ?? "none"}) was provided by your external/connected wallet, not the fallback escrow payout address`,
+      );
+    }
+
+    const resolvedDest =
+      params.toAddress?.trim() || (await this.tryConnectedWalletReceiveAddress(m.network));
+    if (!resolvedDest) {
+      throw new PlsEscrowError(
+        "invalid_address",
+        "Provide a destination Testnet/Signet Bitcoin address (or connect a Testnet Bitcoin wallet first)",
+      );
+    }
+
+    const { utxos } = await this.esplora.fetchAddressUtxos({
+      network: m.network,
+      address: kp.address,
+      esploraUrl: params.esploraUrl ?? rec.esploraUrl,
+      signal: this.abortController.signal,
+    });
+    if (utxos.length === 0) {
+      throw new PlsEscrowError(
+        "invalid_transition",
+        `No unspent payout UTXOs found at fallback address ${kp.address}`,
+      );
+    }
+
+    // Build and verify every BIP-341 key-path Schnorr signature BEFORE `enforceOwnerApprovalGate` so invalid calls never consume an approval.
+    const signedSweep = buildSignedTaprootKeyPathSweepTx({
+      secretKey: payoutSk,
+      network: m.network,
+      utxos,
+      toAddress: resolvedDest,
+      feeRate: params.feeRate,
+      maxFeePercent: params.maxFeePercent,
+    });
+
+    const gate = await this.enforceOwnerApprovalGate({
+      record: rec,
+      action: "sweep",
+      amountSats: signedSweep.totalInputSats,
+      feeSats: signedSweep.feeSats,
+      outputs: signedSweep.outputs,
+      ownerLinkId: params.ownerLinkId,
+      autoApproveSats: params.autoApproveSats,
+      approvalId: params.approvalId,
+      confirmedOwner: params.confirmedOwner,
+      waitForApproval: params.waitForApproval,
+      approvalTimeoutMs: params.approvalTimeoutMs,
+    });
+    if (gate.outcome === "pending_owner_approval") {
+      return { status: "pending_owner_approval", escrow: this.viewOf(rec), pendingApproval: gate.pending };
+    }
+    if (gate.outcome === "approval_required") {
+      return { status: "approval_required", escrow: this.viewOf(rec), preview: gate.preview };
+    }
+
+    const bcast = await this.esplora.broadcastTx({
+      network: m.network,
+      txHex: signedSweep.txHex,
+      esploraUrl: params.esploraUrl ?? rec.esploraUrl,
+      signal: this.abortController.signal,
+    });
+    await this.serial(async () => {
+      rec.payoutSweptTxid = bcast.txid;
+      await this.persist();
+    });
+    this.node.emitState();
+    return {
+      status: "completed",
+      escrow: this.viewOf(rec),
+      txid: bcast.txid,
     };
   }
 

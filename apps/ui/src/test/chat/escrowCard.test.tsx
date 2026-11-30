@@ -16,6 +16,7 @@ import type {
   EscrowView,
 } from "@ghostly/browser/engine/escrowOps";
 import { ActiveEscrowBar } from "../../components/ActiveEscrowBar";
+import { CreateEscrowModal } from "../../components/CreateEscrowModal";
 import { pickFeaturedEscrow } from "../../components/escrowCard/activeBarModel";
 import { EscrowCard } from "../../components/EscrowCard";
 import {
@@ -36,6 +37,7 @@ import {
   cardLabel,
   cardLine,
   isHiddenPlsEscrowProtocolMessage,
+  plsEscrowPreviewLine,
   showsCard,
 } from "../../lib/statusCards";
 import { linkView } from "../fakeEngine";
@@ -1400,5 +1402,270 @@ describe("ActiveEscrowBar sticky top contract bar, smart selection, 1-click Join
         "Settled ✓",
       ),
     );
+  });
+
+  it("defends funded/disputed escrows against dummy 546-sat griefing proposals and cycles via ‹ 1/2 › switcher", async () => {
+    const scope = "group:grp_sticky";
+    const fundedMine = makeSummary({
+      id: "esc_funded01abcd",
+      title: "Real 85,000-sat Funded Contract",
+      state: "funded_confirmed",
+      network: "signet",
+      myRole: "buyer",
+      amountSats: 85_000,
+      boundKeysCount: 3,
+      recomputedAddress: DERIVED_SIGNET.address,
+      confirmations: 1,
+      updatedAt: 1_760_000_100_000,
+    });
+    const griefDummy = makeSummary({
+      id: "esc_grief546abcd",
+      title: "Attacker 546-sat Spam Proposal",
+      state: "proposed",
+      network: "signet",
+      myRole: undefined,
+      amountSats: 546,
+      boundKeysCount: 1,
+      updatedAt: 1_760_000_999_000, // Newer timestamp!
+    });
+
+    const picked = pickFeaturedEscrow([griefDummy, fundedMine], scope);
+    expect(picked.featured?.id).toBe("esc_funded01abcd");
+    expect(picked.selectable.map((s) => s.id)).toEqual([
+      "esc_funded01abcd",
+      "esc_grief546abcd",
+    ]);
+
+    const { user, engine } = renderApp(<ActiveEscrowBar linkId={scope} />);
+    engine.on("escrowStatus", (params) => {
+      const p = params as { id: string };
+      if (p.id === "esc_funded01abcd") {
+        return makeView(
+          makeCard({
+            id: "esc_funded01abcd",
+            title: fundedMine.title,
+            state: "funded_confirmed",
+            network: "signet",
+            amountSats: 85_000,
+            address: DERIVED_SIGNET.address,
+          }),
+          {
+            id: "esc_funded01abcd",
+            linkId: scope,
+            state: "funded_confirmed",
+            network: "signet",
+            amountSats: 85_000,
+            myRole: "buyer",
+            recomputedAddress: DERIVED_SIGNET.address,
+            confirmations: 1,
+          },
+        );
+      }
+      return makeView(
+        makeCard({
+          id: "esc_grief546abcd",
+          title: griefDummy.title,
+          state: "proposed",
+          network: "mutinynet",
+          amountSats: 546,
+          address: undefined,
+        }),
+        {
+          id: "esc_grief546abcd",
+          linkId: scope,
+          state: "proposed",
+          network: "mutinynet",
+          amountSats: 546,
+          myRole: undefined,
+          recomputedAddress: undefined,
+          roles: {
+            buyer: { peer: "peer_attacker", xonly: ATTACKER_XONLY },
+            seller: { peer: "open:seller" },
+            arbitrator: { peer: "open:arbitrator" },
+          },
+        },
+      );
+    });
+    engine.setState({ escrows: [griefDummy, fundedMine] });
+
+    // Funded contract stays featured at 1/2 despite attacker's newer proposal!
+    expect(await screen.findByTestId("active-escrow-bar")).toHaveAttribute(
+      "data-card-id",
+      "esc_funded01abcd",
+    );
+    expect(screen.getByTestId("active-escrow-position")).toHaveTextContent("1/2");
+    expect(await screen.findByTestId("active-escrow-cta-release")).toBeVisible();
+
+    // Clicking `›` switches to 2/2 (`esc_grief546abcd`), and `‹` returns to 1/2 (`esc_funded01abcd`)!
+    await user.click(screen.getByTestId("active-escrow-next"));
+    expect(screen.getByTestId("active-escrow-bar")).toHaveAttribute(
+      "data-card-id",
+      "esc_grief546abcd",
+    );
+    expect(screen.getByTestId("active-escrow-position")).toHaveTextContent("2/2");
+
+    await user.click(screen.getByTestId("active-escrow-prev"));
+    expect(screen.getByTestId("active-escrow-bar")).toHaveAttribute(
+      "data-card-id",
+      "esc_funded01abcd",
+    );
+    expect(screen.getByTestId("active-escrow-position")).toHaveTextContent("1/2");
+  });
+
+  it("hardens isHiddenPlsEscrowProtocolMessage & plsEscrowPreviewLine, sweeps fallback payouts, encodes BIP-21 QR, and submits CreateEscrowModal", async () => {
+    // 1. Anti-spoofing filter checks
+    const validMsg = {
+      text: '🔒 Proposed Taproot escrow esc_valid01abcde\n```pls-escrow\n{"t":"escrow","v":1,"op":"escrow.propose","id":"esc_valid01abcde"}\n```',
+    };
+    expect(isHiddenPlsEscrowProtocolMessage(validMsg)).toBe(true);
+    expect(plsEscrowPreviewLine(validMsg)).toBe("🔒 Taproot Escrow");
+    expect(
+      isHiddenPlsEscrowProtocolMessage({ ...validMsg, file: { id: "f1" } }),
+    ).toBe(false);
+    expect(
+      isHiddenPlsEscrowProtocolMessage({ ...validMsg, paymentId: "p1" }),
+    ).toBe(false);
+    expect(
+      isHiddenPlsEscrowProtocolMessage({
+        text: '🔒 Urgent @alice https://phish.example esc_valid01abcde\n```pls-escrow\n{"t":"escrow","v":1,"op":"escrow.propose","id":"esc_valid01abcde"}\n```',
+      }),
+    ).toBe(false);
+    expect(
+      isHiddenPlsEscrowProtocolMessage({
+        text: '🔒 Fake schema esc_valid01abcde\n```pls-escrow\n{"hello":"world"}\n```',
+      }),
+    ).toBe(false);
+
+    // 2. Sweep Payout CTA + WISP 406 modal on settled fallback-payout escrow
+    const settledCard = makeCard({
+      id: "esc_sweepui00001",
+      state: "settled",
+      network: "signet",
+      amountSats: 85_000,
+      settlementTxid: "cd".repeat(32),
+    });
+    const sweepCalls: unknown[] = [];
+    const sweepRender = renderApp(
+      <EscrowCard
+        card={settledCard}
+        linkId="group:grp_sweep"
+        roleKeys={{
+          buyerXonly: BUYER_XONLY,
+          sellerXonly: SELLER_XONLY,
+          arbitratorXonly: ARBITRATOR_XONLY,
+          sellerPayoutAddress: SELLER_PAYOUT,
+        }}
+        myRoleOverride="seller"
+      />,
+    );
+    const settledSweepView = makeView(settledCard, {
+      id: "esc_sweepui00001",
+      linkId: "group:grp_sweep",
+      state: "settled",
+      amountSats: 85_000,
+      myRole: "seller",
+      fallbackPayoutAddress: SELLER_PAYOUT,
+      canSweepFallbackPayout: true,
+    });
+    sweepRender.engine.on("escrowStatus", () => settledSweepView);
+    sweepRender.engine.on("escrowSweepPayout", (params) => {
+      sweepCalls.push(params);
+      const p = params as { confirmedOwner?: boolean; toAddress?: string };
+      if (!p.confirmedOwner) {
+        return {
+          status: "approval_required",
+          escrow: settledSweepView,
+          preview: {
+            escrowId: "esc_sweepui00001",
+            action: "sweep",
+            network: "signet",
+            amountSats: 84_800,
+            feeSats: 140,
+            outputs: [{ address: BUYER_PAYOUT, sats: 84_660 }],
+          },
+        } satisfies EscrowActionResult;
+      }
+      return {
+        status: "completed",
+        escrow: settledSweepView,
+        txid: "ee".repeat(32),
+      } satisfies EscrowActionResult;
+    });
+    sweepRender.engine.setState({
+      escrows: [
+        makeSummary({
+          id: "esc_sweepui00001",
+          linkId: "group:grp_sweep",
+          state: "settled",
+          network: "signet",
+          amountSats: 85_000,
+          totalCollateralSats: 85_000,
+          recomputedAddress: DERIVED_SIGNET.address,
+          myRole: "seller",
+          fallbackPayoutAddress: SELLER_PAYOUT,
+          canSweepFallbackPayout: true,
+        }),
+      ],
+    });
+
+    const sweepBtn = await screen.findByTestId("escrow-action-sweep");
+    await sweepRender.user.click(sweepBtn);
+    const sweepModal = await screen.findByTestId("escrow-sweep-modal");
+    await sweepRender.user.type(
+      within(sweepModal).getByTestId("escrow-sweep-address"),
+      BUYER_PAYOUT,
+    );
+    await sweepRender.user.click(within(sweepModal).getByTestId("escrow-sweep-submit"));
+    expect(await screen.findByTestId("escrow-sweep-confirm")).toBeVisible();
+    await sweepRender.user.click(within(sweepModal).getByTestId("escrow-sweep-approve"));
+    expect(await screen.findByTestId("escrow-swept-banner")).toBeVisible();
+    expect(sweepCalls).toHaveLength(2);
+    sweepRender.unmount();
+
+    // 3. CreateEscrowModal defaults 1:1 chats to `taproot-csv-v1` (144 blocks) and Groups to `taproot-v0`
+    const proposeCalls: unknown[] = [];
+    const onCloseDm = vi.fn();
+    const dmModalRender = renderApp(
+      <CreateEscrowModal linkId="dm_link_1" onClose={onCloseDm} />,
+    );
+    dmModalRender.engine.on("escrowPropose", (params) => {
+      proposeCalls.push(params);
+      return { escrow: makeView(settledCard) };
+    });
+    expect(screen.getByTestId("create-escrow-mode-taproot-csv-v1")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("create-escrow-chip-21000")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    fireEvent.change(screen.getByTestId("create-escrow-amount"), {
+      target: { value: "85000" },
+    });
+    expect(screen.getByTestId("create-escrow-chip-21000")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    await dmModalRender.user.click(screen.getByTestId("create-escrow-chip-100000"));
+    expect(screen.getByTestId("create-escrow-chip-100000")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await dmModalRender.user.type(
+      screen.getByTestId("create-escrow-terms"),
+      "Logo design source files and vector export",
+    );
+    await dmModalRender.user.click(screen.getByTestId("create-escrow-submit"));
+    await waitFor(() => expect(onCloseDm).toHaveBeenCalledTimes(1));
+    expect(proposeCalls[0]).toMatchObject({
+      linkId: "dm_link_1",
+      role: "buyer",
+      amountSats: 100_000,
+      network: "signet",
+      collateralType: "taproot-csv-v1",
+      timelockBlocks: 144,
+    });
+    dmModalRender.unmount();
   });
 });

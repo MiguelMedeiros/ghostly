@@ -415,19 +415,44 @@ test(
     ]);
 
     // -------------------------------------------------------------------------
-    // Scenario A: Sticky Bar + 1-Click Join + Minimize/Restore + Dispute -> Settled
+    // Scenario A: Human `+` -> `Escrow Contract` Modal + Sticky Bar + 1-Click Join + Minimize/Restore + Dispute -> Settled
     // -------------------------------------------------------------------------
-    const escrowDisputeId = "esc_e2edispute01";
-    await callTestBridge(buyer, "escrowPropose", {
-      linkId: groupLinkId,
-      id: escrowDisputeId,
-      title: "Signet SVG Design & Audit Milestone",
-      network: "signet",
-      amountSats: 85_000,
-      minConfirmations: 1,
-      terms: "Deliver responsive dark/light SVG bundle with SHA-256 manifest.",
-      role: "buyer",
+    await buyer.page.getByTestId("composer-more").click();
+    await buyer.page.getByTestId("composer-escrow").click();
+    const createModal = buyer.page.getByTestId("create-escrow-modal");
+    await expect(createModal).toBeVisible();
+    await createModal.getByTestId("create-escrow-amount").fill("85000");
+    await expect(createModal.getByTestId("create-escrow-chip-21000")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    await createModal
+      .getByTestId("create-escrow-terms")
+      .fill(
+        "Signet SVG Design & Audit Milestone\nDeliver responsive dark/light SVG bundle with SHA-256 manifest.",
+      );
+    if (shotsDir) {
+      await buyer.page.screenshot({
+        path: join(shotsDir, "10-create-escrow-modal-en-dark-desktop.png"),
+        animations: "disabled",
+      });
+      await buyer.page.setViewportSize({ width: 375, height: 812 });
+      await expect(createModal).toBeVisible();
+      await buyer.page.screenshot({
+        path: join(shotsDir, "11-create-escrow-modal-en-dark-mobile-375.png"),
+        animations: "disabled",
+      });
+      await buyer.page.setViewportSize({ width: 1280, height: 880 });
+    }
+    await createModal.getByTestId("create-escrow-submit").click();
+    await expect(createModal).toHaveCount(0);
+
+    const buyerFirstBar = buyer.page.getByTestId("active-escrow-bar");
+    await expect(buyerFirstBar).toHaveAttribute("data-state", "proposed", {
+      timeout: 60_000,
     });
+    const escrowDisputeId = (await buyerFirstBar.getAttribute("data-card-id")) ?? "";
+    expect(escrowDisputeId).toMatch(/^esc_[a-z0-9]{8,48}$/);
 
     // Single sticky bar appears on all 3 peers at `1/3 Keys` with zero timeline spam!
     for (const p of [buyer, seller, arbitrator]) {
@@ -441,6 +466,13 @@ test(
       ).toHaveText("1/3 Keys");
       await assertCleanTimelineNoProtocolSpam(p);
     }
+
+    // Verify mobile < 480px shows single `Join ▾` (`active-escrow-choose-role`) when both Seller & Arbitrator slots are open!
+    await arbitrator.page.setViewportSize({ width: 375, height: 812 });
+    await expect(
+      barById(arbitrator, escrowDisputeId).getByTestId("active-escrow-choose-role"),
+    ).toBeVisible();
+    await arbitrator.page.setViewportSize({ width: 1280, height: 880 });
 
     // Seller clicks `Join as Seller` directly in the docked sticky bar (1 click, no payout input needed!)
     await barById(seller, escrowDisputeId)
@@ -824,6 +856,9 @@ test(
       "proposed",
       { timeout: 60_000 },
     );
+    await expect(
+      barById(seller, escrowTamperId).getByTestId("active-escrow-position"),
+    ).toHaveText("1/3");
     await barById(seller, escrowTamperId)
       .getByTestId("active-escrow-join-seller")
       .click();

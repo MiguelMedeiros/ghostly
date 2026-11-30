@@ -1400,6 +1400,7 @@ export class ChatOps {
     });
     if (updated) {
       if (edit.sc?.kind === "escrow") void this.node.escrowOps.onPeerCardObserved(linkId, edit.sc).catch(() => {});
+      else if (updated.text.includes("```pls-escrow-card")) void this.node.escrowOps.onPeerTextCardEdited(linkId, updated.text).catch(() => {});
       await this.node.messagesChanged(linkId, [message.id]);
     }
   }

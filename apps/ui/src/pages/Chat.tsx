@@ -21,6 +21,7 @@ import { providerLabel } from "../lib/identities";
 import { IdentityShareLine } from "../components/identities/IdentityShareLine";
 import { ChatServicesDialog } from "../components/ChatServicesDialog";
 const ChatAppsDialog = lazy(() => import("../components/apps/ChatAppsDialog").then((m) => ({ default: m.ChatAppsDialog })));
+const CreateEscrowModal = lazy(() => import("../components/CreateEscrowModal").then((m) => ({ default: m.CreateEscrowModal })));
 import { ChatAppResumeSlot, ChatAppSlot } from "../components/apps/ChatAppSlot";
 import { appWithContact, chatAppOver, takeOpenRequest, useChatAppCovers, useOpenRequested } from "../lib/apps/running";
 import { useToast } from "../hooks/useToast";
@@ -595,6 +596,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   // An app card shows as a card here, so its quote and the pinned bar read it as one; else its text (appCardsShown).
   const appCards = appCardsShown(paired ? chatLink?.id : undefined, appsOn);
   const [showApps, setShowApps] = useState(false);
+  const [showCreateEscrowModal, setShowCreateEscrowModal] = useState(false);
   // The app open in this chat, if one is: beside the chat, or over its whole width (ChatAppPanel.tsx; a full-screen
   // app always is).
   const appHere = paired && appsOn && chatLink?.id ? chatLink.id : undefined;
@@ -1437,6 +1439,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
         // The apps this contact and you share, chosen per chat: always reachable here, even before anything is shared.
         services={composerServices(t, platform, params.peerPubKeyB64, shownName, () => setShowServices(true))}
         apps={appsOn && paired && chatLink ? { onOpen: () => setShowApps(true), hint: appsComposerHint(platform?.getPeer(params.peerPubKeyB64), shownName, t) ?? undefined } : undefined}
+        escrow={paired && chatLink ? { onOpen: () => setShowCreateEscrowModal(true), unavailable: chatStop ?? (engine.state?.settings.online === false ? t("chat.disabledPlaceholder") : undefined) } : undefined}
       />
       </div>
       {/* Translate's question for a model that is not here yet. */}
@@ -1505,6 +1508,11 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
         <Suspense fallback={null}>
           <ChatAppsDialog linkId={chatLink.id} name={shownName} blocked={!!chatLink.blocked} error={appsError} onClose={() => { setShowApps(false); setAppsError(null); }} onCovered={sayAppWhy}
             waiting={appsComposerHint(platform?.getPeer(params.peerPubKeyB64), shownName, t)} />
+        </Suspense>
+      )}
+      {showCreateEscrowModal && paired && chatLink && (
+        <Suspense fallback={null}>
+          <CreateEscrowModal linkId={chatLink.id} onClose={() => setShowCreateEscrowModal(false)} />
         </Suspense>
       )}
       {showServices && params && (
