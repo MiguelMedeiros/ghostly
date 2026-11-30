@@ -230,15 +230,6 @@ export function showsCard(card: StatusCard | undefined): card is ShownCard {
   return card?.kind === "task" || card?.kind === "routine" || card?.kind === "usage" || card?.kind === "escrow";
 }
 
-/** Status edge stripe colour for a 2-of-3 Taproot escrow card. */
-export function escrowEdgeTone(card: EscrowCard): string {
-  if (card.state === "disputed") return "bg-danger";
-  if (card.state === "settled" || card.state === "funded_confirmed") return "bg-success";
-  if (card.state === "funded_mempool" || card.state === "settling") return "bg-amber-500";
-  if (card.state === "cancelled") return "bg-text-muted";
-  return "bg-accent";
-}
-
 /** A card the Tasks panel and board follow: a task or a routine. A bot's usage is its chat's meter instead. */
 export type PanelCard = TaskCard | RoutineCard;
 
@@ -332,3 +323,9 @@ export function appCardLine(card: StatusCard | Pick<AppCard, "kind" | "ref" | "t
   const { title, version } = installed?.find((app) => app.ref === card.ref) ?? card;
   return `🧩 ${t("apps.card.label", { title: version ? `${isolate(title)} ${isolate(version)}` : isolate(title) })}`;
 }
+
+export {
+  isHiddenPlsEscrowProtocolMessage,
+  isPurePlsEscrowEnvelope,
+  plsEscrowPreviewLine,
+} from "@ghostly/browser/shared/plsEscrowFilter";

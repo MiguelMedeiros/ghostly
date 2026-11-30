@@ -1,4 +1,5 @@
 import type { AttentionCue } from "../shared/rpc";
+import { isHiddenPlsEscrowProtocolMessage } from "../shared/plsEscrowFilter";
 import type { StoredMessage } from "../shared/types";
 import { groupCue } from "./cues";
 
@@ -66,7 +67,7 @@ export interface AttentionContext {
 
 /** What a newly stored row says, or null when it is quiet. `type`: "message" for the contact's, "sent" for mine. */
 export function messageAttention(type: "message" | "sent", message: StoredMessage, { startedAt, newest, now, lateAt }: AttentionContext): MessageAttention | null {
-  if (message.timestamp < startedAt || message.file || message.paymentId || joinLine(type, message)) return null;
+  if (message.timestamp < startedAt || message.file || message.paymentId || joinLine(type, message) || isHiddenPlsEscrowProtocolMessage(message)) return null;
   // A line of a group's history: only the one that says I made the group or joined it, as it always was.
   if (message.event) {
     const cue = groupCue(message);

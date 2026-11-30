@@ -1,4 +1,6 @@
-import { wrap } from "../shared/idb";
+import { ESCROW_MASTER_SEED_KEY, wrap } from "../shared/idb";
+
+export { ESCROW_MASTER_SEED_KEY };
 
 export interface StoreSnapshot {
   name: string;
