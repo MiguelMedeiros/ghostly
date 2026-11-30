@@ -17,16 +17,37 @@
     "fundEscrow": "Financiar Custódia Signet",
     "fundFromWallet": "Financiar pela Carteira Testnet",
     "joinArbitrator": "Entrar como Árbitro",
+    "joinBuyer": "Entrar como Comprador",
     "joinSeller": "Entrar como Vendedor",
     "openDispute": "Abrir Disputa",
     "refundBuyer": "Reembolsar Comprador",
     "releaseSeller": "Liberar ao Vendedor",
     "submitDispute": "Enviar Disputa",
-    "submitJoin": "Vincular Chave e Entrar",
+    "sweepPayout": "Resgatar Pagamento",
     "verifyFile": "Verificar Arquivo"
   },
+  "bar": {
+    "amountNetwork": "{{sats}} sats de teste · {{network}}",
+    "blocked": "Alerta de Endereço",
+    "chooseRole": "Entrar",
+    "collapse": "Ocultar detalhes da custódia",
+    "ctaArbitrate": "Arbitrar",
+    "ctaCosign": "Coassinar",
+    "ctaFund": "Financiar",
+    "ctaRefund": "Reembolsar",
+    "ctaRelease": "Liberar",
+    "ctaSweep": "Resgatar",
+    "expand": "Mostrar detalhes da custódia",
+    "keysProgress": "{{count}}/3 Chaves",
+    "minimize": "Minimizar barra de custódia",
+    "nextEscrow": "Próximo contrato escrow",
+    "prevEscrow": "Contrato escrow anterior",
+    "restorePill": "Custódia",
+    "settledCheck": "Liquidada ✓",
+    "settling": "Liquidando",
+    "switcherLabel": "{{current}}/{{total}}"
+  },
   "card": {
-    "addressLabel": "Cofre Taproot 2-de-3",
     "bondPlus": "+ {{sats}} sats de caução",
     "collateral": "{{sats}} sats de teste",
     "confirmations": "{{current}}/{{min}} conf",
@@ -50,6 +71,31 @@
     "pendingTitle": "Proposta 1-de-2 Pendente de Coassinatura",
     "reviewPrompt": "Verifique o endereço de destino, os sats de pagamento e a taxa de mineração antes de coassinar."
   },
+  "create": {
+    "advancedToggle": "Opções avançadas",
+    "amountLabel": "Valor (sats de teste)",
+    "arbitratorInvalid": "A chave do árbitro deve ter 52 caracteres válidos (ou deixe em branco para qualquer membro assumir).",
+    "arbitratorLabel": "Chave do árbitro (z32)",
+    "arbitratorPlaceholder": "Cole a chave Ghostly de 52 caracteres",
+    "csvBlocksHint": "Blocos até liberar o reembolso unilateral do comprador (~144 blocos = 1 dia).",
+    "csvBlocksLabel": "Timeout CSV (blocos)",
+    "errorAmount": "Digite um valor inteiro de pelo menos 546 sats de teste.",
+    "errorCsvBlocks": "O timeout CSV deve ficar entre 1 e 52560 blocos.",
+    "errorTerms": "Descreva os termos do contrato (1 a 500 caracteres).",
+    "modalTitle": "Novo Contrato Escrow",
+    "mode2of3": "2-de-3 com Árbitro",
+    "mode2of3Csv": "2-de-3 + Timeout CSV",
+    "mode2of3CsvHint": "Cofre 2-de-3 com árbitro mais recuperação unilateral CSV pelo comprador.",
+    "mode2of3Hint": "Cofre entre Comprador, Vendedor e Árbitro com resolução 2-de-3.",
+    "modeLabel": "Modelo de contrato",
+    "networkBadge": "Testnet / {{network}}",
+    "networkLabel": "Rede de teste",
+    "payoutHint": "Deixe em branco para receber direto na sua carteira Bitcoin conectada ou em endereço Taproot resgatável.",
+    "payoutLabel": "Endereço de recebimento personalizado (opcional)",
+    "submit": "Criar Contrato",
+    "termsLabel": "Termos e entregáveis",
+    "termsPlaceholder": "Descreva o que será entregue e quando liberar os fundos..."
+  },
   "dispute": {
     "addEvidenceHash": "Adicionar Ref SHA-256",
     "addStatement": "Gerar Hash do Texto",
@@ -69,6 +115,24 @@
     "verifiedMatch": "SHA-256 verificado com sucesso",
     "verifiedMismatch": "Divergência no resumo SHA-256"
   },
+  "errors": {
+    "address_in_use": "Este endereço Taproot já foi utilizado por outro contrato escrow.",
+    "address_mismatch": "Falha na verificação do endereço Taproot. Não envie fundos.",
+    "amount_out_of_range": "O valor da garantia está fora do intervalo permitido.",
+    "duplicate_pubkey": "Você já assumiu um papel neste contrato escrow.",
+    "dust_amount": "O valor está abaixo do limite mínimo de 546 sats.",
+    "fee_above_cap": "A taxa de mineração excede o limite máximo.",
+    "fee_below_relay_floor": "A taxa de mineração está abaixo do mínimo de retransmissão.",
+    "invalid_address": "Informe um endereço de recebimento Bitcoin Testnet ou Signet válido.",
+    "invalid_psbt_or_tx": "Transação Bitcoin ou PSBT inválida.",
+    "invalid_signature": "Este papel está reservado para outro participante.",
+    "invalid_terms_hash": "Informe termos válidos ou um hash SHA-256 de 64 caracteres.",
+    "invalid_timelock": "Os blocos de timelock CSV estão fora do intervalo permitido.",
+    "invalid_transition": "Esta ação não está disponível no estado atual do contrato.",
+    "mainnet_disabled": "Endereços Bitcoin Mainnet estão desativados (apenas Testnet/Signet).",
+    "network_mismatch": "O endereço de recebimento não corresponde à rede Testnet selecionada.",
+    "unknown_network": "Rede Bitcoin não suportada."
+  },
   "fund": {
     "amountExact": "Depósito exato: {{sats}} sats de teste",
     "broadcastRaw": "Transmitir Tx Bruta",
@@ -80,8 +144,7 @@
     "rawTxPlaceholder": "020000000001..."
   },
   "join": {
-    "modalBody": "Entrar vincula uma nova chave x-only BIP-340 à sua vaga de {{role}} e assina o resumo canônico assim que as 3 chaves estiverem presentes.",
-    "modalTitle": "Entrar na Custódia como {{role}}",
+    "customPayoutToggle": "Endereço de recebimento personalizado (opcional)",
     "payoutHint": "Deixe em branco para derivar um endereço Taproot dedicado a este contrato.",
     "payoutLabel": "Endereço de recebimento {{network}} opcional",
     "payoutPlaceholder": "tb1p..."
@@ -104,6 +167,7 @@
     "arbitrator": "Árbitro",
     "bound": "Chave vinculada",
     "buyer": "Comprador",
+    "me": "Você",
     "observer": "Observador",
     "open": "Vaga aberta",
     "seller": "Vendedor",
@@ -118,5 +182,14 @@
     "proposed": "Aguardando Adesão",
     "settled": "Liquidada",
     "settling": "Coassinando"
+  },
+  "sweep": {
+    "addressLabel": "Endereço {{network}} de destino",
+    "addressPlaceholder": "tb1p... ou tb1q...",
+    "body": "Transfira os fundos liquidados do endereço Taproot determinístico para qualquer carteira externa.",
+    "doneTx": "Resgate transmitido: {{txid}}",
+    "modalTitle": "Resgatar Pagamento do Escrow",
+    "sourceLabel": "Endereço Taproot de recebimento",
+    "submit": "Revisar Resgate"
   }
 }

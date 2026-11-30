@@ -412,6 +412,7 @@
     "arkAddress": "عنوان Ark",
     "bitcoinAddress": "₿ عنوان Bitcoin",
     "ecash": "⚡ Ecash",
+    "escrow": "🔒 ضمان Taproot",
     "invoice": "⚡ فاتورة Lightning",
     "lightningAddress": "عنوان Lightning",
     "lightningOffer": "⚡ عرض Lightning",

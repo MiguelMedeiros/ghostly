@@ -248,17 +248,42 @@ async function waitGroupMemberCount(
     .toBe(expected);
 }
 
-function cardById(peer: Peer, escrowId: string): Locator {
-  return chat(peer)
-    .locator(`[data-testid="escrow-card"][data-card-id="${escrowId}"]`)
-    .first();
+function barById(peer: Peer, escrowId: string): Locator {
+  return peer.page.locator(
+    `[data-testid="active-escrow-bar"][data-card-id="${escrowId}"]`,
+  );
 }
 
-async function centerCard(card: Locator): Promise<void> {
-  await expect(card).toBeVisible({ timeout: 60_000 });
-  await card.evaluate((el) => {
-    el.scrollIntoView({ block: "center", behavior: "instant" });
-  });
+async function ensureDropdownOpen(peer: Peer, escrowId: string): Promise<Locator> {
+  const bar = barById(peer, escrowId);
+  await expect(bar).toBeVisible({ timeout: 60_000 });
+  const expanded = await bar.getAttribute("data-expanded");
+  if (expanded !== "true") {
+    await bar.getByTestId("active-escrow-toggle").click();
+  }
+  const card = bar
+    .getByTestId("active-escrow-dropdown")
+    .locator(`[data-testid="escrow-card"][data-card-id="${escrowId}"]`);
+  await expect(card).toBeVisible({ timeout: 30_000 });
+  return card;
+}
+
+async function ensureDropdownClosed(peer: Peer, escrowId: string): Promise<void> {
+  const bar = barById(peer, escrowId);
+  await expect(bar).toBeVisible({ timeout: 60_000 });
+  const expanded = await bar.getAttribute("data-expanded");
+  if (expanded === "true") {
+    await bar.getByTestId("active-escrow-toggle").click();
+  }
+  await expect(bar.getByTestId("active-escrow-dropdown")).toHaveCount(0);
+}
+
+async function assertCleanTimelineNoProtocolSpam(peer: Peer): Promise<void> {
+  const list = chat(peer);
+  await expect(list.locator('[data-testid="escrow-card"]')).toHaveCount(0);
+  const text = await list.innerText();
+  expect(text).not.toContain("pls-escrow");
+  expect(text).not.toContain('"op":');
 }
 
 async function setAppearance(
@@ -285,20 +310,43 @@ async function setAppearance(
 }
 
 async function expectZeroOverflow(page: Page, escrowId: string, label: string): Promise<void> {
-  const metrics = await page.evaluate((id) => {
-    const docOverflow = document.documentElement.scrollWidth - window.innerWidth;
-    const card = document.querySelector<HTMLElement>(
-      `[data-testid="escrow-card"][data-card-id="${id}"]`,
-    );
-    const cardOverflow = card ? card.scrollWidth - card.clientWidth : 0;
-    return { docOverflow, cardOverflow };
-  }, escrowId);
-  expect(metrics.docOverflow, `${label}: document overflow`).toBeLessThanOrEqual(1);
-  expect(metrics.cardOverflow, `${label}: card overflow`).toBeLessThanOrEqual(1);
+  await expect
+    .poll(
+      async () =>
+        page.evaluate(
+          (id) =>
+            new Promise<{
+              docOverflow: number;
+              barOverflow: number;
+              cardOverflow: number;
+            }>((resolve) => {
+              requestAnimationFrame(() => {
+                const docOverflow =
+                  document.documentElement.scrollWidth - window.innerWidth;
+                const bar = document.querySelector<HTMLElement>(
+                  `[data-testid="active-escrow-bar"][data-card-id="${id}"]`,
+                );
+                const barOverflow = bar ? bar.scrollWidth - bar.clientWidth : 0;
+                const card = document.querySelector<HTMLElement>(
+                  `[data-testid="escrow-card"][data-card-id="${id}"]`,
+                );
+                const cardOverflow = card ? card.scrollWidth - card.clientWidth : 0;
+                resolve({
+                  docOverflow: Math.max(0, docOverflow),
+                  barOverflow: Math.max(0, barOverflow),
+                  cardOverflow: Math.max(0, cardOverflow),
+                });
+              });
+            }),
+          escrowId,
+        ),
+      { message: label, timeout: 10_000 },
+    )
+    .toEqual({ docOverflow: 0, barOverflow: 0, cardOverflow: 0 });
 }
 
 test(
-  "3-peer Taproot EscrowCard walks propose -> join -> address verify -> fund -> SHA-256 dispute -> arbitrator award -> settled, cooperative release, and tampered address shield",
+  "3-peer sticky ActiveEscrowBar hides WISP 208 protocol spam, runs 1-click Join with auto P2TR payout, minimizes/restores, verifies Taproot, funds, arbitrates SHA-256 dispute, co-signs release, and blocks spoofed addresses",
   { tag: ["@feature:payments.escrow.card"] },
   async ({ peer }) => {
     test.setTimeout(8 * 60_000);
@@ -351,12 +399,14 @@ test(
       { timeout: 180_000 },
     );
 
-    await say(seller, "Seller online");
-    await say(arbitrator, "Arbitrator online");
-    await expect(chat(buyer).getByText("Seller online")).toBeVisible({ timeout: 90_000 });
-    await expect(chat(buyer).getByText("Arbitrator online")).toBeVisible({
-      timeout: 90_000,
-    });
+    await say(seller, "Seller online and ready for the SVG milestone.");
+    await say(arbitrator, "Arbitrator online for neutral 2-of-3 review.");
+    await expect(
+      chat(buyer).getByText("Seller online and ready for the SVG milestone."),
+    ).toBeVisible({ timeout: 90_000 });
+    await expect(
+      chat(buyer).getByText("Arbitrator online for neutral 2-of-3 review."),
+    ).toBeVisible({ timeout: 90_000 });
 
     await Promise.all([
       waitGroupMemberCount(buyer, groupId, 3),
@@ -365,90 +415,154 @@ test(
     ]);
 
     // -------------------------------------------------------------------------
-    // Scenario A: Full Dispute + SHA-256 Evidence + Arbitrator Award -> Settled
+    // Scenario A: Human `+` -> `Escrow Contract` Modal + Sticky Bar + 1-Click Join + Minimize/Restore + Dispute -> Settled
     // -------------------------------------------------------------------------
-    const escrowDisputeId = "esc_e2edispute01";
-    await callTestBridge(buyer, "escrowPropose", {
-      linkId: groupLinkId,
-      id: escrowDisputeId,
-      title: "Signet SVG Design & Audit Milestone",
-      network: "signet",
-      amountSats: 85_000,
-      minConfirmations: 1,
-      terms: "Deliver responsive dark/light SVG bundle with SHA-256 manifest.",
-      role: "buyer",
-    });
+    await buyer.page.getByTestId("composer-more").click();
+    await buyer.page.getByTestId("composer-escrow").click();
+    const createModal = buyer.page.getByTestId("create-escrow-modal");
+    await expect(createModal).toBeVisible();
+    await expect(
+      createModal.getByTestId("create-escrow-mode-taproot-csv-v1"),
+    ).toContainText("2-of-3 + CSV Timeout");
+    await createModal.getByTestId("create-escrow-amount").fill("85000");
+    await expect(createModal.getByTestId("create-escrow-chip-21000")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    await createModal
+      .getByTestId("create-escrow-terms")
+      .fill(
+        "Signet SVG Design & Audit Milestone\nDeliver responsive dark/light SVG bundle with SHA-256 manifest.",
+      );
+    if (shotsDir) {
+      await buyer.page.screenshot({
+        path: join(shotsDir, "10-create-escrow-modal-en-dark-desktop.png"),
+        animations: "disabled",
+      });
+      await buyer.page.setViewportSize({ width: 375, height: 812 });
+      await expect(createModal).toBeVisible();
+      await buyer.page.screenshot({
+        path: join(shotsDir, "11-create-escrow-modal-en-dark-mobile-375.png"),
+        animations: "disabled",
+      });
+      await buyer.page.setViewportSize({ width: 1280, height: 880 });
+    }
+    await createModal.getByTestId("create-escrow-submit").click();
+    await expect(createModal).toHaveCount(0);
 
-    // Live card appears on all 3 peers in `proposed`
+    const buyerFirstBar = buyer.page.getByTestId("active-escrow-bar");
+    await expect(buyerFirstBar).toHaveAttribute("data-state", "proposed", {
+      timeout: 60_000,
+    });
+    const escrowDisputeId = (await buyerFirstBar.getAttribute("data-card-id")) ?? "";
+    expect(escrowDisputeId).toMatch(/^esc_[a-z0-9]{8,48}$/);
+
+    // Single sticky bar appears on all 3 peers at `1/3 Keys` with zero timeline spam!
     for (const p of [buyer, seller, arbitrator]) {
-      await expect(cardById(p, escrowDisputeId)).toHaveAttribute(
+      await expect(barById(p, escrowDisputeId)).toHaveAttribute(
         "data-state",
         "proposed",
         { timeout: 60_000 },
       );
+      await expect(
+        barById(p, escrowDisputeId).getByTestId("active-escrow-step"),
+      ).toHaveText("1/3 Keys");
+      await assertCleanTimelineNoProtocolSpam(p);
     }
 
-    // Seller joins via UI sheet
-    await cardById(seller, escrowDisputeId)
-      .getByTestId("escrow-action-join-seller")
-      .click();
-    await seller.page
-      .getByTestId("escrow-join-modal")
-      .getByTestId("escrow-join-submit")
-      .click();
-    await expect(seller.page.getByTestId("escrow-join-modal")).toHaveCount(0);
+    // Verify mobile < 480px shows single `Join ▾` (`active-escrow-choose-role`) when both Seller & Arbitrator slots are open!
+    await arbitrator.page.setViewportSize({ width: 375, height: 812 });
+    await expect(
+      barById(arbitrator, escrowDisputeId).getByTestId("active-escrow-choose-role"),
+    ).toBeVisible();
+    await arbitrator.page.setViewportSize({ width: 1280, height: 880 });
 
-    // Arbitrator joins via UI sheet
-    await cardById(arbitrator, escrowDisputeId)
-      .getByTestId("escrow-action-join-arbitrator")
+    // Seller clicks `Join as Seller` directly in the docked sticky bar (1 click, no payout input needed!)
+    await barById(seller, escrowDisputeId)
+      .getByTestId("active-escrow-join-seller")
       .click();
-    await arbitrator.page
-      .getByTestId("escrow-join-modal")
-      .getByTestId("escrow-join-submit")
-      .click();
-    await expect(arbitrator.page.getByTestId("escrow-join-modal")).toHaveCount(0);
+    await expect(
+      barById(arbitrator, escrowDisputeId).getByTestId("active-escrow-step"),
+    ).toHaveText("2/3 Keys", { timeout: 60_000 });
 
-    // All 3 peers independently verify the 2-of-3 Signet Taproot address!
+    // Arbitrator clicks `Join as Arbitrator` in 1 click -> all 3 contractSigs complete -> `Ready to Fund`!
+    await barById(arbitrator, escrowDisputeId)
+      .getByTestId("active-escrow-join-arbitrator")
+      .click();
+
     for (const p of [buyer, seller, arbitrator]) {
-      await expect(cardById(p, escrowDisputeId)).toHaveAttribute(
+      await expect(barById(p, escrowDisputeId)).toHaveAttribute(
         "data-state",
         "joined",
         { timeout: 60_000 },
       );
       await expect(
-        cardById(p, escrowDisputeId).getByTestId("escrow-verified-shield"),
-      ).toBeVisible({ timeout: 30_000 });
+        barById(p, escrowDisputeId).getByTestId("active-escrow-step"),
+      ).toHaveText("Ready to Fund");
+      await assertCleanTimelineNoProtocolSpam(p);
     }
 
+    // Verify `✕` Minimize collapses to compact `🔒 Escrow` pill and 1-tap restores!
+    await barById(seller, escrowDisputeId)
+      .getByTestId("active-escrow-minimize")
+      .click();
+    await expect(barById(seller, escrowDisputeId)).toHaveCount(0);
+    const sellerRestorePill = seller.page.getByTestId("active-escrow-restore-pill");
+    await expect(sellerRestorePill).toBeVisible();
+    await sellerRestorePill.click();
+    await expect(barById(seller, escrowDisputeId)).toBeVisible();
+
+    // Expand `▾` on all 3 peers to verify identical derived `tb1p...` Signet Taproot address
+    const buyerJoinedCard = await ensureDropdownOpen(buyer, escrowDisputeId);
+    const sellerJoinedCard = await ensureDropdownOpen(seller, escrowDisputeId);
+    const arbJoinedCard = await ensureDropdownOpen(arbitrator, escrowDisputeId);
+
+    await expect(buyerJoinedCard.getByTestId("escrow-verified-shield")).toBeVisible({
+      timeout: 30_000,
+    });
     const derivedAddr = (
-      await cardById(buyer, escrowDisputeId)
-        .getByTestId("escrow-verified-address")
-        .innerText()
+      await buyerJoinedCard.getByTestId("escrow-verified-address").innerText()
     ).trim();
     expect(derivedAddr).toMatch(/^tb1p[0-9a-z]{58}$/u);
-    await expect(
-      cardById(seller, escrowDisputeId).getByTestId("escrow-verified-address"),
-    ).toHaveText(derivedAddr);
-    await expect(
-      cardById(arbitrator, escrowDisputeId).getByTestId("escrow-verified-address"),
-    ).toHaveText(derivedAddr);
+    await expect(sellerJoinedCard.getByTestId("escrow-verified-address")).toHaveText(
+      derivedAddr,
+    );
+    await expect(arbJoinedCard.getByTestId("escrow-verified-address")).toHaveText(
+      derivedAddr,
+    );
 
     if (shotsDir) {
-      await centerCard(cardById(buyer, escrowDisputeId));
       await buyer.page.screenshot({
-        path: join(shotsDir, "01-escrow-joined-verified-en-dark-desktop.png"),
+        path: join(shotsDir, "01-sticky-bar-expanded-verified-en-dark-desktop.png"),
       });
     }
 
-    // Buyer opens Fund Signet Escrow sheet (QR + address + faucet + WISP 406 confirm)
-    await cardById(buyer, escrowDisputeId).getByTestId("escrow-action-fund").click();
+    // Fold dropdown back (`▴`) and verify human conversation stays crisp underneath the compact sticky bar!
+    await ensureDropdownClosed(buyer, escrowDisputeId);
+    await ensureDropdownClosed(seller, escrowDisputeId);
+    await ensureDropdownClosed(arbitrator, escrowDisputeId);
+
+    await say(buyer, "All 3 Taproot keys verified! Locking 85,000 test sats now.");
+    await expect(
+      chat(seller).getByText("All 3 Taproot keys verified! Locking 85,000 test sats now."),
+    ).toBeVisible({ timeout: 60_000 });
+    await assertCleanTimelineNoProtocolSpam(buyer);
+
+    if (shotsDir) {
+      await buyer.page.screenshot({
+        path: join(shotsDir, "02-sticky-bar-docked-clean-chat-en-dark-desktop.png"),
+      });
+    }
+
+    // Buyer clicks `Fund` CTA directly in the sticky bar -> opens QR funding sheet + WISP 406 confirm
+    await barById(buyer, escrowDisputeId).getByTestId("active-escrow-cta-fund").click();
     const fundModal = buyer.page.getByTestId("escrow-fund-modal");
     await expect(fundModal.getByTestId("escrow-fund-qr")).toBeVisible();
     await expect(fundModal.getByTestId("escrow-fund-address")).toHaveText(derivedAddr);
 
     if (shotsDir) {
       await buyer.page.screenshot({
-        path: join(shotsDir, "02-escrow-fund-qr-sheet-en-dark-desktop.png"),
+        path: join(shotsDir, "03-sticky-bar-fund-qr-sheet-en-dark-desktop.png"),
       });
     }
 
@@ -458,6 +572,7 @@ test(
     await expect(fundModal.getByTestId("escrow-wisp406-confirm")).toBeVisible();
     await fundModal.getByTestId("escrow-wisp406-approve").click();
     await expect(fundModal).toHaveCount(0);
+    await ensureDropdownClosed(buyer, escrowDisputeId);
 
     // Trigger Esplora refresh on Seller & Arbitrator so we don't wait 15s for background timer
     await Promise.all([
@@ -474,15 +589,16 @@ test(
     ]);
 
     for (const p of [buyer, seller, arbitrator]) {
-      await expect(cardById(p, escrowDisputeId)).toHaveAttribute(
+      await expect(barById(p, escrowDisputeId)).toHaveAttribute(
         "data-state",
         "funded_confirmed",
         { timeout: 60_000 },
       );
     }
 
-    // Buyer opens Dispute with WISP 501/503 SHA-256 evidence
-    await cardById(buyer, escrowDisputeId).getByTestId("escrow-action-dispute").click();
+    // Buyer opens Dispute with WISP 501/503 SHA-256 evidence via dropdown card
+    const buyerFundedCard = await ensureDropdownOpen(buyer, escrowDisputeId);
+    await buyerFundedCard.getByTestId("escrow-action-dispute").click();
     const disputeModal = buyer.page.getByTestId("escrow-dispute-modal");
     await disputeModal
       .getByTestId("escrow-dispute-reason")
@@ -494,62 +610,56 @@ test(
     await expect(disputeModal.getByTestId("escrow-dispute-staged-0")).toBeVisible();
     await disputeModal.getByTestId("escrow-dispute-submit").click();
     await expect(disputeModal).toHaveCount(0);
+    await ensureDropdownClosed(buyer, escrowDisputeId);
 
-    // All 3 peers show Disputed state + SHA-256 evidence hash pill
+    // All 3 peers show Disputed state on the sticky bar, and Arbitrator sees `Arbitrate` CTA!
     for (const p of [buyer, seller, arbitrator]) {
-      await expect(cardById(p, escrowDisputeId)).toHaveAttribute(
+      await expect(barById(p, escrowDisputeId)).toHaveAttribute(
         "data-state",
         "disputed",
         { timeout: 60_000 },
       );
-      await expect(
-        cardById(p, escrowDisputeId).getByTestId("escrow-evidence-hash-0"),
-      ).toBeVisible({ timeout: 30_000 });
     }
+    await barById(arbitrator, escrowDisputeId)
+      .getByTestId("active-escrow-cta-arbitrate")
+      .click();
+    const arbDisputeCard = barById(arbitrator, escrowDisputeId)
+      .getByTestId("active-escrow-dropdown")
+      .getByTestId("escrow-card");
+    await expect(arbDisputeCard.getByTestId("escrow-evidence-hash-0")).toBeVisible({
+      timeout: 30_000,
+    });
 
     if (shotsDir) {
-      await expect(
-        chat(arbitrator).getByText(`Opened dispute on Taproot escrow ${escrowDisputeId}`),
-      ).toBeVisible({ timeout: 30_000 });
-      await centerCard(cardById(arbitrator, escrowDisputeId));
       await arbitrator.page.screenshot({
-        path: join(shotsDir, "03-escrow-disputed-arbitrator-en-dark-desktop.png"),
+        path: join(shotsDir, "04-sticky-bar-disputed-arbitrator-en-dark-desktop.png"),
       });
     }
 
     // Arbitrator awards collateral to Seller (1st signature of 2-of-3 dispute leaf)
-    await cardById(arbitrator, escrowDisputeId)
-      .getByTestId("escrow-action-award-seller")
-      .click();
+    await arbDisputeCard.getByTestId("escrow-action-award-seller").click();
     const arbConfirm = arbitrator.page.getByTestId("escrow-action-modal");
     await expect(arbConfirm.getByTestId("escrow-confirm-outputs")).toBeVisible();
     await expect(arbConfirm.getByTestId("escrow-confirm-fee")).toBeVisible();
     await arbConfirm.getByTestId("escrow-confirm-submit").click();
     await expect(arbConfirm).toHaveCount(0);
+    await ensureDropdownClosed(arbitrator, escrowDisputeId);
 
-    // Seller sees Pending 1-of-2 Co-sign Proposal with output breakdown & co-signs!
-    const sellerCosignBanner = cardById(seller, escrowDisputeId).getByTestId(
-      "escrow-cosign-banner",
-    );
-    await expect(sellerCosignBanner).toBeVisible({ timeout: 60_000 });
+    // Seller sees `Co-sign` CTA directly in the sticky bar -> clicks it -> reviews outputs & co-signs!
     await expect(
-      sellerCosignBanner.getByTestId("escrow-cosign-output-0"),
-    ).toBeVisible();
+      barById(seller, escrowDisputeId).getByTestId("active-escrow-cta-cosign"),
+    ).toBeVisible({ timeout: 60_000 });
+    await barById(seller, escrowDisputeId)
+      .getByTestId("active-escrow-cta-cosign")
+      .click();
 
-    if (shotsDir) {
-      await centerCard(cardById(seller, escrowDisputeId));
-      await seller.page.screenshot({
-        path: join(shotsDir, "04-escrow-cosign-breakdown-en-dark-desktop.png"),
-      });
-    }
-
-    await sellerCosignBanner.getByTestId("escrow-action-cosign").click();
     const sellerConfirm = seller.page.getByTestId("escrow-action-modal");
     await expect(sellerConfirm.getByTestId("escrow-confirm-outputs")).toBeVisible();
     await sellerConfirm.getByTestId("escrow-confirm-submit").click();
     await expect(sellerConfirm).toHaveCount(0);
+    await ensureDropdownClosed(seller, escrowDisputeId);
 
-    // Refresh Esplora outspend check across Buyer & Arbitrator -> all 3 reach `settled`!
+    // Refresh Esplora outspend check across Buyer & Arbitrator -> all 3 reach `settled` (`Settled ✓`)!
     await Promise.all([
       callTestBridge(buyer, "escrowStatus", {
         id: escrowDisputeId,
@@ -564,18 +674,19 @@ test(
     ]);
 
     for (const p of [buyer, seller, arbitrator]) {
-      await expect(cardById(p, escrowDisputeId)).toHaveAttribute(
+      await expect(barById(p, escrowDisputeId)).toHaveAttribute(
         "data-state",
         "settled",
         { timeout: 60_000 },
       );
       await expect(
-        cardById(p, escrowDisputeId).getByTestId("escrow-settlement-txid"),
-      ).toHaveText(/^[0-9a-f]{64}$/u);
+        barById(p, escrowDisputeId).getByTestId("active-escrow-step"),
+      ).toHaveText("Settled ✓");
+      await assertCleanTimelineNoProtocolSpam(p);
     }
 
     // -------------------------------------------------------------------------
-    // Scenario B: Cooperative Release (Buyer proposes -> Seller co-signs -> Settled)
+    // Scenario B: Cooperative Release (Smart Selection replaces settled contract!)
     // -------------------------------------------------------------------------
     const escrowCoopId = "esc_e2ecoop02abc";
     await callTestBridge(buyer, "escrowPropose", {
@@ -589,34 +700,31 @@ test(
       role: "buyer",
     });
 
-    await expect(cardById(seller, escrowCoopId)).toHaveAttribute(
+    await expect(barById(seller, escrowCoopId)).toHaveAttribute(
       "data-state",
       "proposed",
       { timeout: 60_000 },
     );
-    await cardById(seller, escrowCoopId).getByTestId("escrow-action-join-seller").click();
-    await seller.page
-      .getByTestId("escrow-join-modal")
-      .getByTestId("escrow-join-submit")
+    await barById(seller, escrowCoopId)
+      .getByTestId("active-escrow-join-seller")
       .click();
 
-    await expect(cardById(arbitrator, escrowCoopId)).toBeVisible({ timeout: 60_000 });
-    await cardById(arbitrator, escrowCoopId)
-      .getByTestId("escrow-action-join-arbitrator")
-      .click();
-    await arbitrator.page
-      .getByTestId("escrow-join-modal")
-      .getByTestId("escrow-join-submit")
+    await expect(
+      barById(arbitrator, escrowCoopId).getByTestId("active-escrow-join-arbitrator"),
+    ).toBeVisible({ timeout: 60_000 });
+    await barById(arbitrator, escrowCoopId)
+      .getByTestId("active-escrow-join-arbitrator")
       .click();
 
-    await expect(cardById(buyer, escrowCoopId)).toHaveAttribute("data-state", "joined", {
+    await expect(barById(buyer, escrowCoopId)).toHaveAttribute("data-state", "joined", {
       timeout: 60_000,
     });
+    const buyerCoopCard = await ensureDropdownOpen(buyer, escrowCoopId);
     const coopAddr = (
-      await cardById(buyer, escrowCoopId)
-        .getByTestId("escrow-verified-address")
-        .innerText()
+      await buyerCoopCard.getByTestId("escrow-verified-address").innerText()
     ).trim();
+    await ensureDropdownClosed(buyer, escrowCoopId);
+
     const { txHex: coopFundHex } = buildSignetFundingTxHex(coopAddr, 50_000, 0x52);
     await callTestBridge(buyer, "escrowFund", {
       id: escrowCoopId,
@@ -629,47 +737,110 @@ test(
       linkId: groupLinkId,
       refresh: true,
     });
-    await expect(cardById(buyer, escrowCoopId)).toHaveAttribute(
+    await expect(barById(buyer, escrowCoopId)).toHaveAttribute(
       "data-state",
       "funded_confirmed",
       { timeout: 60_000 },
     );
-    await expect(cardById(seller, escrowCoopId)).toHaveAttribute(
+    await expect(barById(seller, escrowCoopId)).toHaveAttribute(
       "data-state",
       "funded_confirmed",
       { timeout: 60_000 },
     );
 
-    // Buyer clicks Release to Seller
-    await cardById(buyer, escrowCoopId).getByTestId("escrow-action-release").click();
+    // Buyer clicks `Release` right in the sticky bar -> confirms
+    await barById(buyer, escrowCoopId).getByTestId("active-escrow-cta-release").click();
     const buyerReleaseModal = buyer.page.getByTestId("escrow-action-modal");
     await expect(buyerReleaseModal.getByTestId("escrow-confirm-outputs")).toBeVisible();
     await buyerReleaseModal.getByTestId("escrow-confirm-submit").click();
     await expect(buyerReleaseModal).toHaveCount(0);
+    await ensureDropdownClosed(buyer, escrowCoopId);
 
-    // Seller co-signs cooperative release -> settled!
-    const coopCosign = cardById(seller, escrowCoopId).getByTestId(
-      "escrow-cosign-banner",
-    );
-    await expect(coopCosign).toBeVisible({ timeout: 60_000 });
-    await coopCosign.getByTestId("escrow-action-cosign").click();
-    await seller.page
-      .getByTestId("escrow-action-modal")
-      .getByTestId("escrow-confirm-submit")
+    // Seller clicks `Co-sign` right in the sticky bar -> cooperative release settles!
+    await expect(
+      barById(seller, escrowCoopId).getByTestId("active-escrow-cta-cosign"),
+    ).toBeVisible({ timeout: 60_000 });
+    await barById(seller, escrowCoopId)
+      .getByTestId("active-escrow-cta-cosign")
       .click();
+    const sellerCoopModal = seller.page.getByTestId("escrow-action-modal");
+    await sellerCoopModal.getByTestId("escrow-confirm-submit").click();
+    await expect(sellerCoopModal).toHaveCount(0);
+    await ensureDropdownClosed(seller, escrowCoopId);
+
     await callTestBridge(buyer, "escrowStatus", {
       id: escrowCoopId,
       linkId: groupLinkId,
       refresh: true,
     });
-    await expect(cardById(buyer, escrowCoopId)).toHaveAttribute(
+    await expect(barById(buyer, escrowCoopId)).toHaveAttribute(
       "data-state",
       "settled",
       { timeout: 60_000 },
     );
 
     // -------------------------------------------------------------------------
-    // Scenario C: Tampered card.address triggers hard red Security Block Shield!
+    // Scenario C: 375px & 320px Mobile + English LTR & Arabic RTL + Light/Dark
+    // -------------------------------------------------------------------------
+    for (const width of [375, 320]) {
+      await buyer.page.setViewportSize({ width, height: 812 });
+      await expectZeroOverflow(buyer.page, escrowCoopId, `en dark ${width}px bar`);
+      await ensureDropdownOpen(buyer, escrowCoopId);
+      await expectZeroOverflow(buyer.page, escrowCoopId, `en dark ${width}px expanded`);
+      if (shotsDir && width === 375) {
+        await buyer.page.screenshot({
+          path: join(shotsDir, "06-sticky-bar-en-dark-375px.png"),
+        });
+      }
+      await ensureDropdownClosed(buyer, escrowCoopId);
+    }
+
+    await setAppearance(buyer.page, "en", "light");
+    await buyer.page.setViewportSize({ width: 375, height: 812 });
+    await buyer.page.goto(`/#/group/${groupId}`);
+    await expect(barById(buyer, escrowCoopId)).toBeVisible({ timeout: 60_000 });
+    await ensureDropdownOpen(buyer, escrowCoopId);
+    await expectZeroOverflow(buyer.page, escrowCoopId, "en light 375px");
+    if (shotsDir) {
+      await buyer.page.screenshot({
+        path: join(shotsDir, "07-sticky-bar-en-light-375px.png"),
+      });
+    }
+
+    await setAppearance(buyer.page, "ar", "dark");
+    await buyer.page.setViewportSize({ width: 375, height: 812 });
+    await buyer.page.goto(`/#/group/${groupId}`);
+    await expect(barById(buyer, escrowCoopId)).toBeVisible({ timeout: 60_000 });
+    await ensureDropdownOpen(buyer, escrowCoopId);
+    await expectZeroOverflow(buyer.page, escrowCoopId, "ar dark 375px");
+    if (shotsDir) {
+      await buyer.page.screenshot({
+        path: join(shotsDir, "08-sticky-bar-ar-dark-375px.png"),
+      });
+    }
+
+    await setAppearance(buyer.page, "ar", "light");
+    for (const width of [375, 320]) {
+      await buyer.page.setViewportSize({ width, height: 812 });
+      await buyer.page.goto(`/#/group/${groupId}`);
+      await expect(barById(buyer, escrowCoopId)).toBeVisible({ timeout: 60_000 });
+      await ensureDropdownOpen(buyer, escrowCoopId);
+      await expectZeroOverflow(buyer.page, escrowCoopId, `ar light ${width}px`);
+      if (shotsDir && width === 375) {
+        await buyer.page.screenshot({
+          path: join(shotsDir, "09-sticky-bar-ar-light-375px.png"),
+        });
+      }
+    }
+
+    // Restore Buyer to English dark desktop for Scenario D tamper shield check
+    await setAppearance(buyer.page, "en", "dark");
+    await buyer.page.setViewportSize({ width: 1280, height: 880 });
+    await buyer.page.goto(`/#/group/${groupId}`);
+    await expect(barById(buyer, escrowCoopId)).toBeVisible({ timeout: 60_000 });
+
+    // -------------------------------------------------------------------------
+    // Scenario D: Tampered card.address auto-expands hard red Security Block Shield!
     // -------------------------------------------------------------------------
     const escrowTamperId = "esc_e2etamper03a";
     await callTestBridge(buyer, "escrowPropose", {
@@ -683,36 +854,34 @@ test(
       role: "buyer",
     });
 
-    await expect(cardById(seller, escrowTamperId)).toHaveAttribute(
+    await expect(barById(seller, escrowTamperId)).toHaveAttribute(
       "data-state",
       "proposed",
       { timeout: 60_000 },
     );
-    await cardById(seller, escrowTamperId).getByTestId("escrow-action-join-seller").click();
-    await seller.page
-      .getByTestId("escrow-join-modal")
-      .getByTestId("escrow-join-submit")
+    await expect(
+      barById(seller, escrowTamperId).getByTestId("active-escrow-position"),
+    ).toHaveText("1/3");
+    await barById(seller, escrowTamperId)
+      .getByTestId("active-escrow-join-seller")
       .click();
 
-    await expect(cardById(arbitrator, escrowTamperId)).toBeVisible({ timeout: 60_000 });
-    await cardById(arbitrator, escrowTamperId)
-      .getByTestId("escrow-action-join-arbitrator")
-      .click();
-    await arbitrator.page
-      .getByTestId("escrow-join-modal")
-      .getByTestId("escrow-join-submit")
+    await expect(
+      barById(arbitrator, escrowTamperId).getByTestId("active-escrow-join-arbitrator"),
+    ).toBeVisible({ timeout: 60_000 });
+    await barById(arbitrator, escrowTamperId)
+      .getByTestId("active-escrow-join-arbitrator")
       .click();
 
-    await expect(cardById(buyer, escrowTamperId)).toHaveAttribute(
+    await expect(barById(buyer, escrowTamperId)).toHaveAttribute(
       "data-state",
       "joined",
       { timeout: 60_000 },
     );
     await expect(
-      cardById(buyer, escrowTamperId).getByTestId("escrow-action-fund"),
+      barById(buyer, escrowTamperId).getByTestId("active-escrow-cta-fund"),
     ).toBeVisible();
 
-    // Forge a valid Signet P2TR address derived from attacker keys !== contract's 3 bound keys
     const attackerAddress = derivePlsEscrowTaproot({
       buyerXonly: escrowXonlyPubkeyFromSecret(new Uint8Array(32).fill(0x71)),
       sellerXonly: escrowXonlyPubkeyFromSecret(new Uint8Array(32).fill(0x72)),
@@ -748,76 +917,30 @@ test(
       card: spoofedCard,
     });
 
-    // Buyer's card immediately latches the hard red Security Block Banner and hides Fund!
-    await expect(
-      cardById(buyer, escrowTamperId).getByTestId("escrow-mismatch-banner"),
-    ).toBeVisible({ timeout: 60_000 });
-    await expect(cardById(buyer, escrowTamperId)).toHaveAttribute(
+    // Buyer's sticky bar latches data-blocked="true", hides Fund, and auto-expands the red mismatch banner!
+    await expect(barById(buyer, escrowTamperId)).toHaveAttribute(
       "data-blocked",
       "true",
+      { timeout: 60_000 },
     );
     await expect(
-      cardById(buyer, escrowTamperId).getByTestId("escrow-action-fund"),
+      barById(buyer, escrowTamperId).getByTestId("active-escrow-cta-fund"),
     ).toHaveCount(0);
+    await expect(
+      barById(buyer, escrowTamperId)
+        .getByTestId("active-escrow-dropdown")
+        .getByTestId("escrow-mismatch-banner"),
+    ).toBeVisible({ timeout: 30_000 });
+    await assertCleanTimelineNoProtocolSpam(buyer);
 
     if (shotsDir) {
-      await cardById(buyer, escrowTamperId).scrollIntoViewIfNeeded();
       await buyer.page.screenshot({
-        path: join(shotsDir, "05-escrow-mismatch-shield-en-dark-desktop.png"),
+        path: join(shotsDir, "05-sticky-bar-mismatch-shield-en-dark-desktop.png"),
       });
     }
 
-    // -------------------------------------------------------------------------
-    // Scenario D: 375px & 320px Mobile + English LTR & Arabic RTL + Light/Dark
-    // -------------------------------------------------------------------------
-    for (const width of [375, 320]) {
-      await buyer.page.setViewportSize({ width, height: 812 });
-      await cardById(buyer, escrowDisputeId).scrollIntoViewIfNeeded();
-      await expectZeroOverflow(buyer.page, escrowDisputeId, `en dark ${width}px settled`);
-      await cardById(buyer, escrowTamperId).scrollIntoViewIfNeeded();
-      await expectZeroOverflow(buyer.page, escrowTamperId, `en dark ${width}px mismatch`);
-      if (shotsDir && width === 375) {
-        await buyer.page.screenshot({
-          path: join(shotsDir, "06-escrow-cards-en-dark-375px.png"),
-        });
-      }
-    }
-
-    await setAppearance(buyer.page, "en", "light");
-    await buyer.page.setViewportSize({ width: 375, height: 812 });
-    await buyer.page.goto(`/#/group/${groupId}`);
-    await expect(cardById(buyer, escrowTamperId)).toBeVisible({ timeout: 60_000 });
-    await cardById(buyer, escrowTamperId).scrollIntoViewIfNeeded();
-    await expectZeroOverflow(buyer.page, escrowTamperId, "en light 375px");
-    if (shotsDir) {
-      await buyer.page.screenshot({
-        path: join(shotsDir, "07-escrow-cards-en-light-375px.png"),
-      });
-    }
-
-    await setAppearance(buyer.page, "ar", "dark");
-    await buyer.page.setViewportSize({ width: 375, height: 812 });
-    await buyer.page.goto(`/#/group/${groupId}`);
-    await centerCard(cardById(buyer, escrowCoopId));
-    await expectZeroOverflow(buyer.page, escrowCoopId, "ar dark 375px");
-    if (shotsDir) {
-      await buyer.page.screenshot({
-        path: join(shotsDir, "08-escrow-cards-ar-dark-375px.png"),
-      });
-    }
-
-    await setAppearance(buyer.page, "ar", "light");
-    for (const width of [375, 320]) {
-      await buyer.page.setViewportSize({ width, height: 812 });
-      await buyer.page.goto(`/#/group/${groupId}`);
-      await expect(cardById(buyer, escrowTamperId)).toBeVisible({ timeout: 60_000 });
-      await cardById(buyer, escrowTamperId).scrollIntoViewIfNeeded();
-      await expectZeroOverflow(buyer.page, escrowTamperId, `ar light ${width}px`);
-      if (shotsDir && width === 375) {
-        await buyer.page.screenshot({
-          path: join(shotsDir, "09-escrow-cards-ar-light-375px.png"),
-        });
-      }
-    }
+    // Also verify 320px zero-overflow on the blocked banner
+    await buyer.page.setViewportSize({ width: 320, height: 812 });
+    await expectZeroOverflow(buyer.page, escrowTamperId, "en dark 320px mismatch");
   },
 );

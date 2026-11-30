@@ -6,6 +6,7 @@ import {
   type GhostRecord, type PeerPresence, type PollIntervals, type GroupEdit, type GroupIncomingEdit, type GroupMention, type WireReply, type StatusCard, type WireReaction, type WirePin, type GroupPinFrame, type GroupCommit, type GroupEdgeFrame, type GroupEntryLink, type GroupMeta, type GroupMetaChange, type GroupState, type Identity, type Roster, type TypingActivity,
 } from "@ghostly/core";
 import type { GroupEvent, GroupJoinStage, GroupLight, GroupLive, GroupView, MessagePage, OtherGroup, StoredGroup, StoredMessage, StoredPin } from "../shared/types";
+import { isHiddenPlsEscrowProtocolMessage } from "../shared/plsEscrowFilter";
 import type { Removal } from "./removals";
 import { groupReply } from "../shared/replies";
 import { droppedPin, pinOfFormerMember, pinView } from "./pins";
@@ -131,6 +132,8 @@ export interface GroupsHost {
    * `place`: the one `placeAbove` gave it, else it goes where it comes.
    */
   storeMessage(message: StoredMessage, live?: boolean, place?: number): Promise<boolean | void>;
+  /** True when `EscrowOps` accepted `(linkId, id)` as a quiet WISP 208 protocol row so unread/mention marks stay unchanged. */
+  isEscrowProtocol?(linkId: string, id: string): boolean;
   /**
    * A message stored from a copy that was not whole, now whole: its mentions, reply and hop count join the stored one
    * (stored now if it is not there). Absent: `storeMessage`, which keeps the first. Resolves to the row as it is now when
@@ -375,11 +378,12 @@ export async function noteSyncedGroupMessage(
 ): Promise<void> {
   if (!group || message.event || message.groupPay) return;
   if (previous) {
-    if (previous.mentioned && !previous.mentionedByEdit && !message.mentioned) {
+    if (previous.mentioned && !previous.mentionedByEdit && !marksMention(message)) {
       await unmarkFn(previous, true);
     }
     return;
   }
+  if (isHiddenPlsEscrowProtocolMessage(message)) return;
   const by = marks.by.get(groupId);
   const peer = message.sender !== "me";
   const mentioned = Boolean(message.mentioned) && !message.mentionedByEdit;
@@ -470,11 +474,11 @@ export async function resolveSummaryMarks(
       !mention && group.came.mentionId ? store.getMessage(linkId, group.came.mentionId) : undefined,
     ]);
     if (!last && group.came.lastId) {
-      if (savedLast && !savedLast.event && !savedLast.groupPay) last = savedLast;
+      if (savedLast && countsInGroupMarks(savedLast)) last = savedLast;
       else needPage = true;
     }
     if (!peer && group.came.peerId) {
-      if (savedPeer && !savedPeer.event && !savedPeer.groupPay && savedPeer.sender !== "me") peer = savedPeer;
+      if (savedPeer && countsInGroupMarks(savedPeer) && savedPeer.sender !== "me") peer = savedPeer;
       else needPage = true;
     }
     if (!mention && group.came.mentionId) {
@@ -493,7 +497,7 @@ export async function resolveSummaryMarks(
       const page = await store.getMessagePage(linkId, { limit: GROUP_BOOT_WINDOW, before });
       for (let i = page.messages.length - 1; i >= 0; i--) {
         const m = page.messages[i]!;
-        if (!m.event && !m.groupPay) {
+        if (countsInGroupMarks(m)) {
           last ??= m;
           if (m.sender !== "me") peer ??= m;
         }
@@ -545,12 +549,16 @@ export function dropMarks(marks: GroupMarks, groupId: string): void {
   marks.lastMessageAt.delete(groupId); marks.lastPeerMessageAt.delete(groupId); marks.lastMentionAt.delete(groupId); marks.by.delete(groupId);
 }
 
+const countsInGroupMarks = (m: StoredMessage): boolean =>
+  !m.event && !m.groupPay && !isHiddenPlsEscrowProtocolMessage(m);
+
 /** A row that moves the group's "@": it named me as it came, not only since an edit (`mentionedByEdit`). */
-const marksMention = (m: StoredMessage): boolean => !!m.mentioned && !m.mentionedByEdit;
+const marksMention = (m: StoredMessage): boolean =>
+  !!m.mentioned && !m.mentionedByEdit && !isHiddenPlsEscrowProtocolMessage(m);
 
 /** The newest rows `load` reads the marks from: a group's last message, last of a member's, last mentioning me. */
 export function newestMarked(history: StoredMessage[]): { last?: StoredMessage; peer?: StoredMessage; mention?: StoredMessage } {
-  const said = history.filter(m => !m.event && !m.groupPay);
+  const said = history.filter(countsInGroupMarks);
   return { last: said[said.length - 1], peer: [...said].reverse().find(m => m.sender !== "me"), mention: [...history].reverse().find(marksMention) };
 }
 
@@ -577,7 +585,7 @@ export async function newestMarkedOf(store: Pick<GroupStore, "getMessages" | "ge
     const page = await store.getMessagePage(linkId, { limit: UNMARK_PAGE, before });
     for (const m of [...page.messages].reverse()) {
       if (m.id === skip) continue;
-      if (!m.event && !m.groupPay) { found.last ??= m; if (m.sender !== "me") found.peer ??= m; }
+      if (countsInGroupMarks(m)) { found.last ??= m; if (m.sender !== "me") found.peer ??= m; }
       if (marksMention(m)) found.mention ??= m;
     }
     const oldest = page.messages[0];
@@ -3776,8 +3784,13 @@ export class Groups {
         const came = m.sender === session.myKey ? timestamp : cameAt(timestamp, stored, arrivalNow(this.now()));
         // Completing a row an edit took meanwhile: the original's mention marks only if the edit still names me as it did.
         const marked = mentioned && (!edited || marksMention(edited));
-        markCame(this.marks, state.id, m.id, came, m.sender !== session.myKey, marked);
-        noteCame(this.stored.get(state.id), came, m.sender !== session.myKey, marked, this.marks.by.get(state.id));
+        const quietProtocol =
+          Boolean(this.host.isEscrowProtocol?.(MESSAGE_LINK(state.id), m.id)) ||
+          isHiddenPlsEscrowProtocolMessage(message);
+        if (!quietProtocol) {
+          markCame(this.marks, state.id, m.id, came, m.sender !== session.myKey, marked);
+          noteCame(this.stored.get(state.id), came, m.sender !== session.myKey, marked, this.marks.by.get(state.id));
+        }
         // A new row's marks (the list's order, unread) moved after its state was asked for: this group's view, named again.
         if (stored !== false) this.host.emit(undefined, state.id);
         // What the member was typing arrived: it is not typing any more.

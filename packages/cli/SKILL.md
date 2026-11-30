@@ -388,6 +388,7 @@ ghostly escrow join esc_0123456789abcdef --chat alice --role seller
 ghostly escrow status esc_0123456789abcdef --refresh
 ghostly escrow fund esc_0123456789abcdef --wait-approval --timeout 120
 ghostly escrow release esc_0123456789abcdef --wait-approval --timeout 120
+ghostly escrow sweep esc_0123456789abcdef tb1p... --wait-approval --timeout 120
 ghostly escrow market post crew --type arbitrator --title "Security audit arbitrator" --price-sats 1000
 ghostly escrow market list --chat crew --type arbitrator
 ```

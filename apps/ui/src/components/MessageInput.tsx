@@ -22,7 +22,7 @@ import { findSecret, type SecretFinding } from "../lib/parse/secrets";
 import { ExpressionPanel } from "./composer/ExpressionPanel";
 import { CameraCapture, cameraByFileInput, useHasCamera } from "./composer/CameraCapture";
 import { openAppSettings, useCameraRefusal } from "../desktop/androidCameraRefusal";
-import { AppsGlyph, CameraGlyph, DocumentGlyph, IdentityGlyph, MediaGlyph, PaymentGlyph, ServicesGlyph, SmileIcon, TranslateIcon } from "./composer/icons";
+import { AppsGlyph, CameraGlyph, DocumentGlyph, EscrowGlyph, IdentityGlyph, MediaGlyph, PaymentGlyph, ServicesGlyph, SmileIcon, TranslateIcon } from "./composer/icons";
 import type { ComposerServices } from "./composer/servicesRow";
 import { useMentionPicker, type ComposerMentions } from "./composer/MentionPicker";
 import { dhtTextBytes, type GroupMention } from "@ghostly/core";
@@ -110,6 +110,8 @@ interface MessageInputProps {
   services?: ComposerServices;
   /** A 1:1 chat's mini-apps (WISP 1200), from the + menu where Apps shows: one to open with this contact. */
   apps?: { onOpen: () => void; hint?: string };
+  /** A 1:1 chat's or group's WISP 208 Taproot Escrow Contract creator, opened from the + menu. */
+  escrow?: { onOpen: () => void; unavailable?: string };
   /** Who reads what is sent here, for the secret guard's Cashu question (a group's name); the contact otherwise. */
   recipient?: string;
   /** A group's members: "@" opens a picker of them, and a choice names the member by key. */
@@ -182,6 +184,7 @@ export function MessageInput({
   identities,
   services,
   apps,
+  escrow,
   mentions,
   fileUnavailable,
   paymentsUnavailable,
@@ -1022,6 +1025,9 @@ export function MessageInput({
   const paymentsConfigurable = !paymentComposer && !!payments?.onSaveMethods;
   if (payments || paymentComposer) actions.push({ id: "payment", label: t("composer.payment"), icon: <PaymentGlyph />, testId: "payment-button",
     unavailable: paymentsConfigurable ? undefined : paymentsUnavailable, hint: paymentsConfigurable ? paymentsUnavailable : undefined, onSelect: () => setShowPayment(true) });
+  if (escrow) actions.push({ id: "escrow", label: t("composer.escrow"), icon: <EscrowGlyph />, testId: "composer-escrow",
+    unavailable: escrow.unavailable, oneLine: true,
+    onSelect: () => { plusRef.current?.focus({ preventScroll: true }); escrow.onOpen(); } });
   if (identities) actions.push({ id: "identity", label: t("composer.identity"), icon: <IdentityGlyph />, testId: "composer-identities-button",
     hint: sharedIdentities ? t("composer.identityShared", { count: String(sharedIdentities) }) : undefined, data: { "data-count": sharedIdentities },
     onSelect: () => setShowIdentities(true) });

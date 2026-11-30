@@ -6,6 +6,7 @@
     "connectingCommunity": "Ya estás dentro. Los mensajes salen cuando se alcance a un miembro.",
     "connectingMembers": "Ya estás dentro. Los mensajes salen cuando se alcance a un miembro.",
     "editFailed": "No se pudo editar el mensaje",
+    "escrowNeedThree": "El depósito en garantía requiere al menos 3 miembros en el grupo",
     "gone": "Este grupo ya no está en este dispositivo.",
     "invitation": "Invitación de {{contact}}",
     "invitationUnknown": "Invitación de un contacto",

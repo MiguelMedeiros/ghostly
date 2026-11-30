@@ -17,16 +17,37 @@
     "fundEscrow": "注资 Signet 托管",
     "fundFromWallet": "从测试网钱包注资",
     "joinArbitrator": "作为仲裁员加入",
+    "joinBuyer": "作为买家加入",
     "joinSeller": "作为卖方加入",
     "openDispute": "发起争议",
     "refundBuyer": "退还买方",
     "releaseSeller": "释放给卖方",
     "submitDispute": "提交争议",
-    "submitJoin": "绑定密钥并加入",
+    "sweepPayout": "提取收款",
     "verifyFile": "校验文件"
   },
+  "bar": {
+    "amountNetwork": "{{sats}} 测试聪 · {{network}}",
+    "blocked": "地址告警",
+    "chooseRole": "加入",
+    "collapse": "收起托管详情",
+    "ctaArbitrate": "仲裁",
+    "ctaCosign": "联签",
+    "ctaFund": "注资",
+    "ctaRefund": "退款",
+    "ctaRelease": "释放",
+    "ctaSweep": "提取",
+    "expand": "展开托管详情",
+    "keysProgress": "{{count}}/3 密钥",
+    "minimize": "最小化托管栏",
+    "nextEscrow": "下一个托管合约",
+    "prevEscrow": "上一个托管合约",
+    "restorePill": "托管",
+    "settledCheck": "已结算 ✓",
+    "settling": "结算中",
+    "switcherLabel": "{{current}}/{{total}}"
+  },
   "card": {
-    "addressLabel": "2-of-3 Taproot 托管仓",
     "bondPlus": "+ {{sats}} 聪保证金",
     "collateral": "{{sats}} 测试聪",
     "confirmations": "{{current}}/{{min}} 确认",
@@ -50,6 +71,31 @@
     "pendingTitle": "待处理 1-of-2 联签提案",
     "reviewPrompt": "联签前请核对收款地址、聪金额与矿工费。"
   },
+  "create": {
+    "advancedToggle": "高级选项",
+    "amountLabel": "金额 (测试聪)",
+    "arbitratorInvalid": "仲裁员密钥须为有效的 52 位 Ghostly 密钥 (留空则允许群成员认领)。",
+    "arbitratorLabel": "仲裁员节点密钥 (z32)",
+    "arbitratorPlaceholder": "粘贴 52 位 Ghostly 节点密钥",
+    "csvBlocksHint": "解锁买家单方退款前的区块数 (约 144 区块 = 1 天)。",
+    "csvBlocksLabel": "CSV 超时 (区块)",
+    "errorAmount": "请输入不少于 546 测试聪的整数金额。",
+    "errorCsvBlocks": "CSV 超时区块数须在 1 到 52560 之间。",
+    "errorTerms": "请填写合约条款 (1 至 500 个字符)。",
+    "modalTitle": "新建托管合约",
+    "mode2of3": "2-of-3 仲裁托管",
+    "mode2of3Csv": "2-of-3 + CSV 超时",
+    "mode2of3CsvHint": "2-of-3 仲裁多签托管，并支持到期 CSV 买家单方取回。",
+    "mode2of3Hint": "买家、卖家与仲裁员三方 2-of-3 多签托管。",
+    "modeLabel": "合约模板",
+    "networkBadge": "测试网 / {{network}}",
+    "networkLabel": "测试网络",
+    "payoutHint": "留空则直接收款至已连接的比特币钱包或可提取的 Taproot 备份地址。",
+    "payoutLabel": "自定义收款地址 (可选)",
+    "submit": "创建合约",
+    "termsLabel": "条款与交付内容",
+    "termsPlaceholder": "描述交付物及释放资金的条件..."
+  },
   "dispute": {
     "addEvidenceHash": "添加 SHA-256 引用",
     "addStatement": "计算声明哈希",
@@ -69,6 +115,24 @@
     "verifiedMatch": "SHA-256 校验一致",
     "verifiedMismatch": "SHA-256 摘要不匹配"
   },
+  "errors": {
+    "address_in_use": "该 Taproot 地址已被另一个托管合约使用。",
+    "address_mismatch": "Taproot 地址验证失败，请勿发送资金。",
+    "amount_out_of_range": "抵押金额超出允许范围。",
+    "duplicate_pubkey": "您已在此托管合约中绑定了角色。",
+    "dust_amount": "金额低于 546 聪粉尘下限。",
+    "fee_above_cap": "矿工费超过最高上限。",
+    "fee_below_relay_floor": "矿工费低于最低转发要求。",
+    "invalid_address": "请输入有效的 Bitcoin Testnet 或 Signet 收款地址。",
+    "invalid_psbt_or_tx": "无效的比特币交易或 PSBT 数据。",
+    "invalid_signature": "该角色已绑定给其他参与者。",
+    "invalid_terms_hash": "请提供有效的合约条款或 64 位 SHA-256 哈希值。",
+    "invalid_timelock": "CSV 时间锁区块数超出范围。",
+    "invalid_transition": "当前合约状态下无法执行此操作。",
+    "mainnet_disabled": "已禁用比特币主网地址（仅支持 Testnet/Signet）。",
+    "network_mismatch": "收款地址与所选测试网链不匹配。",
+    "unknown_network": "不支持的比特币网络。"
+  },
   "fund": {
     "amountExact": "准确注资额：{{sats}} 测试聪",
     "broadcastRaw": "广播原始交易",
@@ -80,8 +144,7 @@
     "rawTxPlaceholder": "020000000001..."
   },
   "join": {
-    "modalBody": "加入将为您的 {{role}} 席位绑定全新 BIP-340 x-only 公钥，并在三方密钥齐备时签名标准合约摘要。",
-    "modalTitle": "作为 {{role}} 加入托管",
+    "customPayoutToggle": "自定义收款地址 (可选)",
     "payoutHint": "留空将自动为本合约派生专属 Taproot 收款地址。",
     "payoutLabel": "可选 {{network}} 收款地址",
     "payoutPlaceholder": "tb1p..."
@@ -104,6 +167,7 @@
     "arbitrator": "仲裁员",
     "bound": "密钥已绑定",
     "buyer": "买方",
+    "me": "你",
     "observer": "观察者",
     "open": "空缺席位",
     "seller": "卖方",
@@ -118,5 +182,14 @@
     "proposed": "待加入",
     "settled": "已结算",
     "settling": "联签中"
+  },
+  "sweep": {
+    "addressLabel": "目标 {{network}} 地址",
+    "addressPlaceholder": "tb1p... 或 tb1q...",
+    "body": "将已结算资金从确定性 Taproot 备用收款地址提取至任意外部钱包。",
+    "doneTx": "提取交易已广播: {{txid}}",
+    "modalTitle": "提取托管收款",
+    "sourceLabel": "备用 Taproot 收款地址",
+    "submit": "预览提取交易"
   }
 }

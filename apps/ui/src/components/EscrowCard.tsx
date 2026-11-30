@@ -29,11 +29,13 @@ import type {
 } from "@ghostly/browser/engine/escrowOps";
 import { engine } from "@ghostly/browser/platform/engine";
 import { useBackdropDismiss, useDialogFocus } from "../hooks/useDismiss";
+import { useHandler } from "../hooks/useHandler";
 import { useEngineValue } from "../lib/engineState";
 import { externalLinkProps } from "../lib/externalLink";
 import { copyText } from "../lib/shareLink";
 import { Button, input as fieldInput } from "./wallet/ui";
 import {
+  localizeEscrowError,
   useEscrowCardI18n,
   type EscrowCardKey,
   type EscrowCardTranslate,
@@ -52,6 +54,12 @@ import {
   type ExpectedEscrowContractParams,
 } from "./escrowCard/verify";
 
+export interface EscrowCardActionTrigger {
+  escrowId: string;
+  kind: "fund" | "release" | "refund" | "cosign" | "sweep";
+  seq: number;
+}
+
 export interface EscrowCardProps {
   card: EscrowCardModel & { addressMismatch?: boolean; addressMismatchReason?: string };
   linkId?: string;
@@ -63,6 +71,8 @@ export interface EscrowCardProps {
   myRoleOverride?: EscrowRole;
   activeProposalOverride?: EscrowCosignFrame;
   disputeOverride?: EscrowDisputeFrame;
+  requestedAction?: EscrowCardActionTrigger | null;
+  onRequestedActionConsumed?: (seq: number) => void;
 }
 
 const STATE_TONE: Record<
@@ -253,6 +263,8 @@ export function EscrowCard({
   myRoleOverride,
   activeProposalOverride,
   disputeOverride,
+  requestedAction,
+  onRequestedActionConsumed,
 }: EscrowCardProps) {
   const { e, language, dir } = useEscrowCardI18n();
   const modalTitleId = useId();
@@ -268,7 +280,7 @@ export function EscrowCard({
   const [actionError, setActionError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
 
-  const [joinRoleModal, setJoinRoleModal] = useState<"seller" | "arbitrator" | null>(null);
+  const [customPayoutOpen, setCustomPayoutOpen] = useState(false);
   const [joinPayout, setJoinPayout] = useState("");
   const [joinError, setJoinError] = useState<string | null>(null);
 
@@ -279,6 +291,14 @@ export function EscrowCard({
   >(null);
   const [fundError, setFundError] = useState<string | null>(null);
 
+  const [sweepModalOpen, setSweepModalOpen] = useState(false);
+  const [sweepToAddress, setSweepToAddress] = useState("");
+  const [sweepPreview, setSweepPreview] = useState<
+    NonNullable<EscrowActionResult["preview"]> | null
+  >(null);
+  const [sweepError, setSweepError] = useState<string | null>(null);
+  const [sweptTxid, setSweptTxid] = useState<string | null>(null);
+
   const [confirmModal, setConfirmModal] = useState<PendingActionKind | null>(null);
   const [confirmPreview, setConfirmPreview] = useState<{
     outputs: EscrowOutput[];
@@ -288,6 +308,8 @@ export function EscrowCard({
   const [confirmError, setConfirmError] = useState<string | null>(null);
 
   const [disputeModalOpen, setDisputeModalOpen] = useState(false);
+  const customPayoutInputId = useId();
+  const sweepAddressInputId = useId();
   const [disputeReason, setDisputeReason] = useState("");
   const [disputeStatement, setDisputeStatement] = useState("");
   const [manualFileId, setManualFileId] = useState("");
@@ -314,7 +336,7 @@ export function EscrowCard({
 
   const scopedView = view && (!linkId || view.linkId === linkId) ? view : null;
 
-  const statusLoadKey = `${card.id}\n${effectiveScope ?? ""}`;
+  const statusLoadKey = `${card.id}\n${effectiveScope ?? ""}\n${summary?.state ?? card.state}\n${summary?.boundKeysCount ?? ""}`;
   const keysLoaded =
     roleKeys !== undefined || !effectiveScope || statusFetchedForKey === statusLoadKey;
 
@@ -443,6 +465,7 @@ export function EscrowCard({
   useEffect(() => {
     if (security.blocked) {
       setFundModalOpen(false);
+      setSweepModalOpen(false);
       setConfirmModal(null);
       setPendingOwnerApproval(null);
       setPendingOwnerProposalId(null);
@@ -506,25 +529,53 @@ export function EscrowCard({
 
   const roleLabelFor = (role: EscrowRole): string => e(`roles.${role}`);
 
-  const buyerBound = Boolean(mergedRoleKeys.buyerXonly || card.roles.buyer.signed);
-  const sellerBound = Boolean(mergedRoleKeys.sellerXonly || card.roles.seller.signed);
-  const arbitratorBound = Boolean(
-    mergedRoleKeys.arbitratorXonly || card.roles.arbitrator.signed,
+  const buyerBound = Boolean(
+    mergedRoleKeys.buyerXonly || summary?.roleSlots?.buyer.bound || card.roles.buyer.signed,
   );
+  const sellerBound = Boolean(
+    mergedRoleKeys.sellerXonly || summary?.roleSlots?.seller.bound || card.roles.seller.signed,
+  );
+  const arbitratorBound = Boolean(
+    mergedRoleKeys.arbitratorXonly ||
+      summary?.roleSlots?.arbitrator.bound ||
+      card.roles.arbitrator.signed,
+  );
+
+  const buyerSlotOpen = scopedView
+    ? isOpenRolePeer(scopedView.roles.buyer.peer)
+    : Boolean(summary?.roleSlots?.buyer.open);
+  const sellerSlotOpen = scopedView
+    ? isOpenRolePeer(scopedView.roles.seller.peer)
+    : (summary?.roleSlots?.seller.open ?? true);
+  const arbitratorSlotOpen = scopedView
+    ? isOpenRolePeer(scopedView.roles.arbitrator.peer)
+    : (summary?.roleSlots?.arbitrator.open ?? true);
+
+  const canJoinBuyer =
+    !security.blocked &&
+    effectiveState === "proposed" &&
+    !buyerBound &&
+    (myRole === "buyer" || (myRole === undefined && buyerSlotOpen));
 
   const canJoinSeller =
     !security.blocked &&
     effectiveState === "proposed" &&
     !sellerBound &&
-    (myRole === "seller" ||
-      (myRole === undefined && isOpenRolePeer(scopedView?.roles.seller.peer)));
+    (myRole === "seller" || (myRole === undefined && sellerSlotOpen));
 
   const canJoinArbitrator =
     !security.blocked &&
     effectiveState === "proposed" &&
     !arbitratorBound &&
-    (myRole === "arbitrator" ||
-      (myRole === undefined && isOpenRolePeer(scopedView?.roles.arbitrator.peer)));
+    (myRole === "arbitrator" || (myRole === undefined && arbitratorSlotOpen));
+
+  const fallbackPayoutAddress =
+    scopedView?.fallbackPayoutAddress ?? summary?.fallbackPayoutAddress;
+  const canSweepPayout =
+    !security.blocked &&
+    effectiveState === "settled" &&
+    Boolean(scopedView?.canSweepFallbackPayout ?? summary?.canSweepFallbackPayout) &&
+    !sweptTxid;
 
   const canFund =
     !security.blocked &&
@@ -713,6 +764,20 @@ export function EscrowCard({
           ...(pendingOwnerProposalId ? { proposalId: pendingOwnerProposalId } : {}),
           approvalId: pendingOwnerApproval.approvalId,
         });
+      } else if (act === "sweep") {
+        res = await engine.call("escrowSweepPayout", {
+          id: card.id,
+          ...(effectiveScope ? { linkId: effectiveScope } : {}),
+          ...(sweepToAddress.trim()
+            ? { toAddress: sweepToAddress.trim() }
+            : pendingOwnerApproval.outputs[0]?.address
+              ? { toAddress: pendingOwnerApproval.outputs[0].address }
+              : {}),
+          approvalId: pendingOwnerApproval.approvalId,
+        });
+        if (res.status === "completed" && res.txid) {
+          setSweptTxid(res.txid);
+        }
       } else {
         res = await engine.call("escrowArbitrate", {
           id: card.id,
@@ -728,37 +793,41 @@ export function EscrowCard({
       }
       await refreshView();
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      setActionError(localizeEscrowError(err, e));
     } finally {
       setBusyAction(null);
     }
   };
 
-  const submitJoin = async () => {
-    if (!joinRoleModal || security.blocked || !effectiveScope) return;
+  const submitJoinRole = async (role: EscrowRole) => {
+    if (security.blocked || !effectiveScope) return;
     setJoinError(null);
+    setActionError(null);
     const trimmedPayout = joinPayout.trim();
     if (trimmedPayout) {
       const payoutCheck = validateEscrowPayoutAddress(trimmedPayout, effectiveNetwork);
       if (!payoutCheck.ok) {
-        setJoinError(payoutCheck.reason);
+        setJoinError(localizeEscrowError(payoutCheck, e));
+        setCustomPayoutOpen(true);
         return;
       }
     }
-    setBusyAction("join");
+    setBusyAction(`join-${role}`);
     try {
       const res = await engine.call("escrowJoin", {
         linkId: effectiveScope,
         id: card.id,
-        role: joinRoleModal,
+        role,
         ...(trimmedPayout ? { payoutAddress: trimmedPayout } : {}),
       });
       if (res.escrow) setView(res.escrow);
-      setJoinRoleModal(null);
+      setCustomPayoutOpen(false);
       setJoinPayout("");
       await refreshView();
     } catch (err) {
-      setJoinError(err instanceof Error ? err.message : String(err));
+      const msg = localizeEscrowError(err, e);
+      setJoinError(msg);
+      setActionError(msg);
     } finally {
       setBusyAction(null);
     }
@@ -791,7 +860,47 @@ export function EscrowCard({
         await refreshView(true);
       }
     } catch (err) {
-      setFundError(err instanceof Error ? err.message : String(err));
+      setFundError(localizeEscrowError(err, e));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const initiateSweep = async (confirmedOwner: boolean) => {
+    if (security.blocked) return;
+    setSweepError(null);
+    const trimmedDest = sweepToAddress.trim();
+    if (trimmedDest) {
+      const check = validateEscrowPayoutAddress(trimmedDest, effectiveNetwork);
+      if (!check.ok) {
+        setSweepError(localizeEscrowError(check, e));
+        return;
+      }
+    }
+    setBusyAction("sweep");
+    try {
+      const res = await engine.call("escrowSweepPayout", {
+        id: card.id,
+        ...(effectiveScope ? { linkId: effectiveScope } : {}),
+        ...(trimmedDest ? { toAddress: trimmedDest } : {}),
+        ...(confirmedOwner ? { confirmedOwner: true } : {}),
+      });
+      if (res.escrow) setView(res.escrow);
+      if (res.status === "approval_required" && res.preview) {
+        setSweepPreview(res.preview);
+      } else if (res.status === "pending_owner_approval" && res.pendingApproval) {
+        setPendingOwnerApproval(res.pendingApproval);
+        setPendingOwnerProposalId(null);
+        setSweepModalOpen(false);
+        setSweepPreview(null);
+      } else {
+        if (res.txid) setSweptTxid(res.txid);
+        setSweepModalOpen(false);
+        setSweepPreview(null);
+        await refreshView();
+      }
+    } catch (err) {
+      setSweepError(localizeEscrowError(err, e));
     } finally {
       setBusyAction(null);
     }
@@ -951,6 +1060,72 @@ export function EscrowCard({
     }
   };
 
+  const triggerOpenConfirm = useHandler(openConfirmFor);
+  const consumeTrigger = useHandler((seq: number) => {
+    onRequestedActionConsumed?.(seq);
+  });
+  const lastHandledTriggerSeq = useRef<number>(0);
+  useEffect(() => {
+    if (
+      !requestedAction ||
+      requestedAction.escrowId !== card.id ||
+      requestedAction.seq === lastHandledTriggerSeq.current
+    ) {
+      return;
+    }
+    if (security.blocked) return;
+    if (requestedAction.kind === "sweep" && canSweepPayout) {
+      lastHandledTriggerSeq.current = requestedAction.seq;
+      consumeTrigger(requestedAction.seq);
+      setSweepError(null);
+      setSweepPreview(null);
+      setSweepModalOpen(true);
+      return;
+    }
+    if (!security.verified) return;
+    if (requestedAction.kind === "fund" && canFund) {
+      lastHandledTriggerSeq.current = requestedAction.seq;
+      consumeTrigger(requestedAction.seq);
+      setFundError(null);
+      setFundPreview(null);
+      setFundModalOpen(true);
+    } else if (requestedAction.kind === "release" && canRelease) {
+      lastHandledTriggerSeq.current = requestedAction.seq;
+      consumeTrigger(requestedAction.seq);
+      void triggerOpenConfirm({ kind: "release" });
+    } else if (requestedAction.kind === "refund" && canRefund) {
+      lastHandledTriggerSeq.current = requestedAction.seq;
+      consumeTrigger(requestedAction.seq);
+      void triggerOpenConfirm({ kind: "refund" });
+    } else if (
+      requestedAction.kind === "cosign" &&
+      activeProposal &&
+      proposalInfo.canCosign
+    ) {
+      lastHandledTriggerSeq.current = requestedAction.seq;
+      consumeTrigger(requestedAction.seq);
+      void triggerOpenConfirm({
+        kind: "cosign",
+        method: proposalInfo.cosignMethod,
+        proposal: activeProposal,
+      });
+    }
+  }, [
+    card.id,
+    requestedAction,
+    security.blocked,
+    security.verified,
+    canFund,
+    canRelease,
+    canRefund,
+    canSweepPayout,
+    activeProposal,
+    proposalInfo.canCosign,
+    proposalInfo.cosignMethod,
+    triggerOpenConfirm,
+    consumeTrigger,
+  ]);
+
   const tone = STATE_TONE[effectiveState];
   const stateLabel = e(`state.${effectiveState}`);
   const roleBadgeLabel = myRole
@@ -958,10 +1133,20 @@ export function EscrowCard({
     : e("roles.observer");
 
   const settlementLink = safeHttpsUrl(
-    card.links?.find((l) => l.label?.toLowerCase().includes("settle"))?.url,
+    card.links?.find(
+      (l) =>
+        l.label === e("card.settlementTx") ||
+        l.label?.toLowerCase().includes("settle") ||
+        (effectiveSettlementTxid ? l.url.includes(effectiveSettlementTxid) : false),
+    )?.url,
   );
   const fundingLink = safeHttpsUrl(
-    card.links?.find((l) => l.label?.toLowerCase().includes("fund"))?.url,
+    card.links?.find(
+      (l) =>
+        l.label === e("card.fundingTx") ||
+        l.label?.toLowerCase().includes("fund") ||
+        (effectiveFundingTxid ? l.url.includes(effectiveFundingTxid) : false),
+    )?.url,
   );
 
   const faucetUrl = safeHttpsUrl(networkFaucetUrl(effectiveNetwork));
@@ -984,7 +1169,7 @@ export function EscrowCard({
       data-state={effectiveState}
       data-network={effectiveNetwork}
       data-blocked={security.blocked ? "true" : undefined}
-      className="w-full min-w-0 px-3.5 pt-2.5 pb-2 text-start"
+      className="w-full min-w-0 overflow-x-hidden px-3.5 pt-2.5 pb-2 text-start"
     >
       {/* Header: contract title + live state pill */}
       <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
@@ -1089,13 +1274,13 @@ export function EscrowCard({
           role="alert"
           data-testid="escrow-mismatch-banner"
           data-error-code={security.code ?? "address_mismatch"}
-          className="mt-2.5 rounded-xl border-2 border-danger bg-danger/15 p-3 text-danger-ink"
+          className="mt-2.5 min-w-0 overflow-hidden rounded-xl border-2 border-danger bg-danger/15 p-3 text-danger-ink"
         >
-          <div className="flex items-start gap-2">
+          <div className="flex min-w-0 items-start gap-2">
             <span aria-hidden="true" className="shrink-0 text-sm font-bold">
               ✕
             </span>
-            <div className="min-w-0 flex-1 space-y-1">
+            <div className="min-w-0 flex-1 overflow-hidden space-y-1">
               <p className="m-0 text-xs font-bold leading-snug [overflow-wrap:anywhere]">
                 {e("card.mismatchTitle")}
               </p>
@@ -1106,7 +1291,7 @@ export function EscrowCard({
                 <p
                   dir="ltr"
                   translate="no"
-                  className="m-0 font-mono text-[10px] opacity-85 [overflow-wrap:anywhere]"
+                  className="m-0 min-w-0 break-all font-mono text-[10px] opacity-85 [overflow-wrap:anywhere]"
                 >
                   {security.reason}
                 </p>
@@ -1165,6 +1350,12 @@ export function EscrowCard({
                 ? sellerBound
                 : arbitratorBound;
           const isMeRole = myRole === role;
+          const viewSlot = scopedView?.roleSlots?.[role];
+          const resolvedSlotLabel = !bound && (viewSlot?.open || cardSlot.label === "*" || cardSlot.label === "Open")
+            ? e("roles.open")
+            : viewSlot?.isMe || isMeRole
+              ? viewSlot?.label || (cardSlot.label && cardSlot.label !== "*" && cardSlot.label !== "Open" && cardSlot.label !== "Me" ? cardSlot.label : e("roles.me"))
+              : viewSlot?.label || (cardSlot.label && cardSlot.label !== "*" && cardSlot.label !== "Open" ? cardSlot.label : roleLabelFor(role));
 
           return (
             <div
@@ -1190,9 +1381,7 @@ export function EscrowCard({
                   {roleLabelFor(role)}:
                 </span>
                 <bdi className="min-w-0 truncate text-text-secondary">
-                  {bound && cardSlot.label === "Open"
-                    ? roleLabelFor(role)
-                    : cardSlot.label}
+                  {resolvedSlotLabel}
                 </bdi>
               </div>
               <span
@@ -1446,7 +1635,8 @@ export function EscrowCard({
 
       {/* Role-Aware Interactive Action Bar (HARD-HIDDEN when security.blocked) */}
       {!security.blocked &&
-        (canJoinSeller ||
+        (canJoinBuyer ||
+          canJoinSeller ||
           canJoinArbitrator ||
           canFund ||
           effectiveState === "funded_mempool" ||
@@ -1454,35 +1644,53 @@ export function EscrowCard({
           canRefund ||
           canOpenDispute ||
           canArbitrate ||
+          canSweepPayout ||
           canCancel) && (
           <div
             data-testid="escrow-actions"
             className="mt-2.5 flex min-w-0 flex-wrap items-center gap-2"
           >
-            {canJoinSeller && (
+            {canJoinBuyer && (
               <Button
                 variant="primary"
+                data-testid="escrow-action-join-buyer"
+                loading={busyAction === "join-buyer"}
+                onClick={() => void submitJoinRole("buyer")}
+              >
+                {e("actions.joinBuyer")}
+              </Button>
+            )}
+            {canJoinSeller && (
+              <Button
+                variant={canJoinBuyer ? "secondary" : "primary"}
                 data-testid="escrow-action-join-seller"
-                onClick={() => {
-                  setJoinError(null);
-                  setJoinPayout("");
-                  setJoinRoleModal("seller");
-                }}
+                loading={busyAction === "join-seller"}
+                onClick={() => void submitJoinRole("seller")}
               >
                 {e("actions.joinSeller")}
               </Button>
             )}
             {canJoinArbitrator && (
               <Button
-                variant={canJoinSeller ? "secondary" : "primary"}
+                variant={canJoinBuyer || canJoinSeller ? "secondary" : "primary"}
                 data-testid="escrow-action-join-arbitrator"
-                onClick={() => {
-                  setJoinError(null);
-                  setJoinPayout("");
-                  setJoinRoleModal("arbitrator");
-                }}
+                loading={busyAction === "join-arbitrator"}
+                onClick={() => void submitJoinRole("arbitrator")}
               >
                 {e("actions.joinArbitrator")}
+              </Button>
+            )}
+            {canSweepPayout && (
+              <Button
+                variant="primary"
+                data-testid="escrow-action-sweep"
+                onClick={() => {
+                  setSweepError(null);
+                  setSweepPreview(null);
+                  setSweepModalOpen(true);
+                }}
+              >
+                {e("actions.sweepPayout")}
               </Button>
             )}
             {canFund && (
@@ -1578,6 +1786,70 @@ export function EscrowCard({
           </div>
         )}
 
+      {sweptTxid && (
+        <div
+          data-testid="escrow-swept-banner"
+          className="mt-2 rounded-xl border border-success/35 bg-success/10 px-2.5 py-1.5 text-xs text-success [overflow-wrap:anywhere]"
+        >
+          {e("sweep.doneTx", { txid: shortenMiddle(sweptTxid, 10, 8) })}
+        </div>
+      )}
+
+      {!security.blocked && (canJoinBuyer || canJoinSeller || canJoinArbitrator) && (
+        <div className="mt-2 min-w-0">
+          <button
+            type="button"
+            data-testid="escrow-custom-payout-toggle"
+            aria-expanded={customPayoutOpen}
+            onClick={() => {
+              setJoinError(null);
+              setCustomPayoutOpen((prev) => !prev);
+            }}
+            className="inline-flex items-center gap-1 text-[11px] font-medium text-text-muted hover:text-text-primary cursor-pointer focus-visible:outline-2 focus-visible:outline-accent"
+          >
+            <span>{e("join.customPayoutToggle")}</span>
+            <span aria-hidden="true">{customPayoutOpen ? "▴" : "▾"}</span>
+          </button>
+          {customPayoutOpen && (
+            <div
+              data-testid="escrow-custom-payout-box"
+              className="mt-1.5 space-y-1 rounded-xl border border-border bg-surface-alt/60 p-2.5 text-xs"
+            >
+              <label
+                htmlFor={customPayoutInputId}
+                className="block text-[11px] font-medium text-text-secondary"
+              >
+                {e("join.payoutLabel", { network: networkLabel })}
+              </label>
+              <input
+                id={customPayoutInputId}
+                type="text"
+                dir="ltr"
+                translate="no"
+                data-testid="escrow-join-payout"
+                value={joinPayout}
+                onChange={(ev) => {
+                  setJoinError(null);
+                  setJoinPayout(ev.target.value);
+                }}
+                placeholder={e("join.payoutPlaceholder")}
+                className={`${fieldInput} font-mono text-xs`}
+              />
+              <p className="m-0 text-[11px] text-text-muted">{e("join.payoutHint")}</p>
+              {joinError && (
+                <p
+                  role="alert"
+                  data-testid="escrow-join-error"
+                  className="m-0 text-xs text-danger-ink [overflow-wrap:anywhere]"
+                >
+                  {joinError}
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       {actionError && (
         <p
           role="alert"
@@ -1654,61 +1926,6 @@ export function EscrowCard({
         )}
       </div>
 
-      {/* Modal 1: Join as Seller / Arbitrator */}
-      {joinRoleModal && !security.blocked && (
-        <EscrowModalFrame
-          testId="escrow-join-modal"
-          titleId={modalTitleId}
-          onClose={() => setJoinRoleModal(null)}
-          dir={dir}
-        >
-          <h2 id={modalTitleId} className="m-0 text-base font-semibold">
-            {e("join.modalTitle", { role: roleLabelFor(joinRoleModal) })}
-          </h2>
-          <p className="m-0 mt-1.5 text-xs leading-relaxed text-text-secondary">
-            {e("join.modalBody", { role: roleLabelFor(joinRoleModal) })}
-          </p>
-          <div className="mt-3 space-y-1.5">
-            <label className="block text-xs font-medium text-text-primary">
-              {e("join.payoutLabel", { network: networkLabel })}
-            </label>
-            <input
-              type="text"
-              dir="ltr"
-              translate="no"
-              data-testid="escrow-join-payout"
-              value={joinPayout}
-              onChange={(ev) => setJoinPayout(ev.target.value)}
-              placeholder={e("join.payoutPlaceholder")}
-              className={fieldInput}
-            />
-            <p className="m-0 text-[11px] text-text-muted">{e("join.payoutHint")}</p>
-          </div>
-          {joinError && (
-            <p
-              role="alert"
-              data-testid="escrow-join-error"
-              className="m-0 mt-2 text-xs text-danger-ink [overflow-wrap:anywhere]"
-            >
-              {joinError}
-            </p>
-          )}
-          <div className="mt-4 flex flex-wrap justify-end gap-2">
-            <Button variant="secondary" onClick={() => setJoinRoleModal(null)}>
-              {e("actions.cancel")}
-            </Button>
-            <Button
-              variant="primary"
-              data-testid="escrow-join-submit"
-              loading={busyAction === "join"}
-              onClick={() => void submitJoin()}
-            >
-              {e("actions.submitJoin")}
-            </Button>
-          </div>
-        </EscrowModalFrame>
-      )}
-
       {/* Modal 2: Fund Signet Taproot Escrow Sheet */}
       {fundModalOpen && !security.blocked && security.verified && security.derivedAddress && (
         <EscrowModalFrame
@@ -1745,7 +1962,7 @@ export function EscrowCard({
               className="rounded-xl bg-white p-3 max-w-full forced-color-adjust-none [&_svg]:max-w-full [&_svg]:h-auto"
             >
               <QRCodeSVG
-                value={security.derivedAddress}
+                value={`bitcoin:${security.derivedAddress}?amount=${(depositTargetSats / 100_000_000).toFixed(8).replace(/\.?0+$/, "")}`}
                 size={176}
                 marginSize={2}
                 title={e("fund.qrTitle")}
@@ -2138,6 +2355,130 @@ export function EscrowCard({
             >
               {e("actions.submitDispute")}
             </Button>
+          </div>
+        </EscrowModalFrame>
+      )}
+
+      {/* Modal 5: BIP-341 Key-Path Sweep Payout Sheet */}
+      {sweepModalOpen && !security.blocked && (
+        <EscrowModalFrame
+          testId="escrow-sweep-modal"
+          titleId={modalTitleId}
+          onClose={() => {
+            setSweepModalOpen(false);
+            setSweepPreview(null);
+          }}
+          dir={dir}
+        >
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+            <h2 id={modalTitleId} className="m-0 text-base font-semibold">
+              {e("sweep.modalTitle")}
+            </h2>
+            <span className="rounded-md border border-accent/30 bg-accent/10 px-2 py-0.5 text-xs font-semibold text-accent">
+              {networkLabel}
+            </span>
+          </div>
+          <p className="m-0 mt-1.5 text-xs text-text-secondary">
+            {e("sweep.body")}
+          </p>
+
+          {fallbackPayoutAddress && (
+            <div className="mt-3 rounded-xl border border-border bg-surface-alt/60 p-2.5 text-xs">
+              <div className="text-[11px] font-medium text-text-muted">
+                {e("sweep.sourceLabel")}
+              </div>
+              <div
+                dir="ltr"
+                translate="no"
+                data-testid="escrow-sweep-source"
+                className="mt-0.5 font-mono text-xs text-text-primary [overflow-wrap:anywhere]"
+              >
+                {fallbackPayoutAddress}
+              </div>
+            </div>
+          )}
+
+          <div className="mt-3 space-y-1">
+            <label
+              htmlFor={sweepAddressInputId}
+              className="block text-xs font-medium text-text-secondary"
+            >
+              {e("sweep.addressLabel", { network: networkLabel })}
+            </label>
+            <input
+              id={sweepAddressInputId}
+              type="text"
+              dir="ltr"
+              translate="no"
+              data-testid="escrow-sweep-address"
+              value={sweepToAddress}
+              onChange={(ev) => {
+                setSweepError(null);
+                setSweepPreview(null);
+                setSweepToAddress(ev.target.value);
+              }}
+              placeholder={e("sweep.addressPlaceholder")}
+              className={`${fieldInput} font-mono text-xs`}
+            />
+          </div>
+
+          {sweepPreview && (
+            <div
+              data-testid="escrow-sweep-confirm"
+              className="mt-3 rounded-xl border border-accent/40 bg-accent/10 p-3 text-xs"
+            >
+              <div className="font-semibold text-accent">
+                {e("ownerApproval.confirmBody")}
+              </div>
+              <OutputBreakdownBox
+                outputs={sweepPreview.outputs}
+                feeSats={sweepPreview.feeSats}
+                e={e}
+                language={language}
+                testIdPrefix="escrow-sweep-preview"
+              />
+            </div>
+          )}
+
+          {sweepError && (
+            <p
+              role="alert"
+              data-testid="escrow-sweep-error"
+              className="m-0 mt-2 text-xs text-danger-ink [overflow-wrap:anywhere]"
+            >
+              {sweepError}
+            </p>
+          )}
+
+          <div className="mt-4 flex flex-wrap justify-end gap-2">
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setSweepModalOpen(false);
+                setSweepPreview(null);
+              }}
+            >
+              {e("actions.close")}
+            </Button>
+            {sweepPreview ? (
+              <Button
+                variant="primary"
+                data-testid="escrow-sweep-approve"
+                loading={busyAction === "sweep"}
+                onClick={() => void initiateSweep(true)}
+              >
+                {e("actions.confirmBroadcast")}
+              </Button>
+            ) : (
+              <Button
+                variant="primary"
+                data-testid="escrow-sweep-submit"
+                loading={busyAction === "sweep"}
+                onClick={() => void initiateSweep(false)}
+              >
+                {e("sweep.submit")}
+              </Button>
+            )}
           </div>
         </EscrowModalFrame>
       )}
