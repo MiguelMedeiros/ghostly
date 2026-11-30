@@ -22,6 +22,7 @@ import { openPersistentIndexedDb, type PersistentIndexedDb } from "../src/runtim
 const dirs: string[] = [];
 const stores: SqliteMessageStore[] = [];
 const legacyStores: PersistentIndexedDb[] = [];
+const FFFD = String.fromCharCode(0xfffd), HIGH = String.fromCharCode(0xd800), LOW = String.fromCharCode(0xdc00);
 
 function tempDir(prefix = "ghostly-msg-sqlite-"): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -170,6 +171,9 @@ describe("SqliteStoragePort contract, cursor pagination, secondary indexes, and 
     expect(await port.addMessage(makeMsg({ linkId: "c1", id: "m1", timestamp: 100, text: "first", wireId: "w-shared" }))).toBe(true);
     expect(await port.addMessage(makeMsg({ linkId: "c1", id: "m1", timestamp: 999, text: "ignored duplicate" }))).toBe(false);
     expect((await port.getMessage("c1", "m1"))?.text).toBe("first");
+    const batch = await port.getMessagesById("c1", ["missing_before", "m1", "missing_after"]);
+    expect(0 in batch && 2 in batch).toBe(true);
+    expect(batch.map((m) => m?.id ?? "none")).toEqual(["none", "m1", "none"]);
 
     await port.putMessage(makeMsg({ linkId: "c1", id: "m2_a", timestamp: 200, text: "tie A", wireId: "w-shared" }));
     store.putMessages([
@@ -291,6 +295,44 @@ describe("SqliteStoragePort contract, cursor pagination, secondary indexes, and 
     expect(deletedGroups).toEqual(["g1"]);
     expect(await fullPort.getMessages("c1")).toEqual([]);
     expect(await fullPort.getMessages("group:g1")).toEqual([]);
+  });
+
+  it("recomputes only the summary timestamps a delete or a lowering write can have dropped, without decoding the whole chat", async () => {
+    for (const sealed of [false, true]) {
+      const dir = tempDir();
+      const store = await openStore(join(dir, "messages.db"), sealed ? { sealed: true, key: randomBytes(32) } : undefined);
+      const decodes = <T>(fn: () => T): number => {
+        const seal = (store as unknown as { seal: { decodeRow: (l: string, id: string, p: Uint8Array) => StoredMessage } }).seal;
+        const orig = seal.decodeRow.bind(seal);
+        let decoded = 0;
+        seal.decodeRow = (l, id, p) => { decoded++; return orig(l, id, p); };
+        try { fn(); } finally { seal.decodeRow = orig; }
+        return decoded;
+      };
+      const ROWS = 500;
+      store.putMessages(Array.from({ length: ROWS }, (_, i) =>
+        makeMsg({ linkId: "c1", id: `m${String(i).padStart(4, "0")}`, timestamp: 1_000 + i, sender: i % 2 ? "peer" : "me" })));
+      expect(store.getChatSummary("c1")).toMatchObject({ lastMessageAt: 1_499, lastSaidAt: 1_499, lastPeerAt: 1_499, lastMentionAt: 0 });
+
+      // A 1:1 chat has no mention: deleting its newest message (from the peer) decodes that row and the next two only.
+      expect(decodes(() => store.deleteMessage("c1", "m0499"))).toBeLessThanOrEqual(3);
+      expect(store.getChatSummary("c1")).toMatchObject({ messageCount: ROWS - 1, lastMessageAt: 1_498, lastSaidAt: 1_498, lastPeerAt: 1_497, lastMentionAt: 0 });
+
+      // A write that moves the newest message back recomputes from the rows, still without reading the whole chat.
+      expect(decodes(() => store.putMessages([makeMsg({ linkId: "c1", id: "m0498", timestamp: 500, sender: "me" })]))).toBeLessThanOrEqual(4);
+      expect(store.getChatSummary("c1")).toMatchObject({ lastMessageAt: 1_497, lastSaidAt: 1_497, lastPeerAt: 1_497, lastMentionAt: 0 });
+
+      // Deleting the newest mention still finds the older one.
+      store.putMessages([
+        makeMsg({ linkId: "c1", id: "x1", timestamp: 1_100, text: "@me early", mentioned: true }),
+        makeMsg({ linkId: "c1", id: "x2", timestamp: 1_200, text: "@me late", mentioned: true }),
+      ]);
+      expect(store.getChatSummary("c1")?.lastMentionAt).toBe(1_200);
+      store.deleteMessage("c1", "x2");
+      expect(store.getChatSummary("c1")).toMatchObject({ lastMessageAt: 1_497, lastPeerAt: 1_497, lastMentionAt: 1_100 });
+      store.deleteMessage("c1", "x1");
+      expect(store.getChatSummary("c1")).toMatchObject({ lastMessageAt: 1_497, lastSaidAt: 1_497, lastMentionAt: 0 });
+    }
   });
 });
 
@@ -598,6 +640,128 @@ describe("importLegacyCliMessages non-destructive migration", () => {
     expect(resFmt1).toEqual({ imported: 6, chats: 2, skippedAlreadyMigrated: false, sourceFormat: 1 });
     expect(sealedTarget.getMessage("chat-keep", "k5")?.text).toBe("journaled on fmt1");
     expect(sealedTarget.ftsRowCount()).toBe(0);
+  });
+
+  it("skips legacy rows whose id or chat id has a lone surrogate and still imports the rest and marks the store migrated", async () => {
+    const legacyDir = tempDir();
+    const ops = [["a", "chat"], [`x${HIGH}`, "chat"], ["y", `chat${LOW}`], ["b", "chat"]].map(([id, linkId]) => ({
+      db: "ghostly", store: "messages", kind: "put", key: [linkId, id], value: makeMsg({ linkId: linkId!, id: id!, text: `t-${id}` }),
+    }));
+    const payload = serialize(ops);
+    const header = Buffer.alloc(4);
+    header.writeUInt32BE(payload.length);
+    writeFileSync(join(legacyDir, "journal.bin"), Buffer.concat([header, payload]));
+
+    const target = await openStore(join(tempDir(), "migrated.db"));
+    expect(await importLegacyCliMessages(legacyDir, target, { batchSize: 1 })).toEqual({ imported: 2, chats: 1, skippedAlreadyMigrated: false, sourceFormat: 0 });
+    expect(target.getMessages("chat").map((m) => m.id)).toEqual(["a", "b"]);
+    expect(target.getMessages(`chat${FFFD}`)).toEqual([]);
+    expect(target.isMigratedFromLegacy()).toBe(true);
+  });
+});
+
+describe("SqliteMessageStore ids are UTF-16 strings, as in the browser store", () => {
+  const FF10 = String.fromCharCode(0xff10), GRIN = String.fromCodePoint(0x1f600);
+  const openBoth = async () => {
+    const dir = tempDir();
+    return [await openStore(join(dir, "plain.db")), await openStore(join(dir, "sealed.db"), { sealed: true, key: randomBytes(32) })];
+  };
+
+  it("refuses ids with a lone surrogate instead of folding them into the U+FFFD row", async () => {
+    const chat = `chat${FFFD}`;
+    for (const store of await openBoth()) {
+      const kept = makeMsg({
+        linkId: chat, id: `x${FFFD}`, text: "kept", paymentId: "p1", wireId: "w1",
+        file: { id: "file1" } as StoredMessage["file"], replyTo: { messageId: "t1", id: "r1" } as StoredMessage["replyTo"], frame: { t: "f1" } as unknown as StoredMessage["frame"],
+      });
+      store.putMessage(kept);
+      expect(() => store.putMessage(makeMsg({ linkId: chat, id: `x${HIGH}`, text: "high" }))).toThrow(/lone surrogate/);
+      expect(() => store.putMessages([makeMsg({ linkId: chat, id: `x${LOW}`, text: "low" })])).toThrow(/lone surrogate/);
+      expect(() => store.addMessage(makeMsg({ linkId: `chat${HIGH}`, id: "y", text: "chat" }))).toThrow(/lone surrogate/);
+
+      expect(store.getMessages(chat).map((m) => m.text)).toEqual(["kept"]);
+      expect(store.getMessage(chat, `x${HIGH}`)).toBeUndefined();
+      expect(store.hasMessage(chat, `x${LOW}`)).toBe(false);
+      expect(store.getMessagesById(chat, [`x${HIGH}`, `x${FFFD}`]).map((m) => m?.text)).toEqual([undefined, "kept"]);
+      expect(store.getFileMessages(chat).map((m) => m.text)).toEqual(["kept"]);
+      expect(store.findByFileId(chat, "file1")?.text).toBe("kept");
+      expect(store.findByReplyTo(chat, "t1").map((m) => m.text)).toEqual(["kept"]);
+
+      const lone = `chat${HIGH}`;
+      expect(store.getMessages(lone)).toEqual([]);
+      expect(store.getMessagePage(lone, { limit: 5 })).toEqual({ messages: [], more: false });
+      expect(store.getChatSummary(lone)).toBeUndefined();
+      expect(store.getFileMessages(lone)).toEqual([]);
+      expect(store.getFramedMessages(lone)).toEqual([]);
+      expect(store.findByFileId(lone, "file1")).toBeUndefined();
+      expect(store.findByPaymentId(lone, "p1")).toBeUndefined();
+      expect(store.findByReplyTo(lone, "t1")).toEqual([]);
+      expect(store.findByReplyRef(lone, "r1")).toEqual([]);
+      expect(store.findByWireId(lone, "w1")).toEqual([]);
+      expect(store.getMessageSummary(lone).newestRow).toBeUndefined();
+      store.deleteMessage(chat, `x${HIGH}`);
+      store.deleteMessagesForLink(`chat${LOW}`);
+      expect(store.getChatSummary(chat)?.messageCount).toBe(1);
+
+      store.putMessage(makeMsg({ linkId: chat, id: "y", text: "plain" }));
+      expect(store.searchChats([chat], "pl")).toEqual([chat]);
+      expect(store.searchChats([lone], "pl")).toEqual([]);
+      expect(store.searchMessages("pl", { linkId: lone, limit: 5 }).messages).toEqual([]);
+      expect(store.searchMessages("pl", { linkIds: [lone], limit: 5 }).messages).toEqual([]);
+    }
+  });
+
+  it("orders ties at one timestamp by UTF-16 code unit, astral ids before U+FFxx ones", async () => {
+    const ts = 1_700_000_000_000;
+    const ids = ["a", FF10, GRIN, `b${FFFD}`, `b${GRIN}`];
+    const asc = [...ids].sort();
+    expect(asc).toEqual(["a", `b${GRIN}`, `b${FFFD}`, GRIN, FF10]);
+    for (const store of await openBoth()) {
+      store.putMessages([...ids.map((id) => makeMsg({ linkId: "L", id, timestamp: ts })), makeMsg({ linkId: "L", id: "z", timestamp: ts + 1 })]);
+      expect(store.getMessages("L").map((m) => m.id)).toEqual([...asc, "z"]);
+      expect(store.getMessagePage("L", { limit: 2 })).toMatchObject({ messages: [{ id: FF10 }, { id: "z" }], more: true });
+      for (let at = 1; at < asc.length; at++) {
+        expect(store.getMessagePage("L", { limit: 1, before: { timestamp: ts, id: asc[at]! } }).messages.map((m) => m.id)).toEqual([asc[at - 1]]);
+        expect(store.getMessagePageAfter("L", { limit: 1, after: { timestamp: ts, id: asc[at - 1]! } }).messages.map((m) => m.id)).toEqual([asc[at]]);
+      }
+      expect(store.getMessagePageAfter("L", { limit: 10, after: { timestamp: ts, id: "a" }, before: { timestamp: ts, id: FF10 } }).messages.map((m) => m.id))
+        .toEqual(asc.slice(1, -1));
+    }
+  });
+
+  it("lookups and searches order ties by UTF-16 code unit too, and page through them once each", async () => {
+    const ts = 1_700_000_000_000;
+    const [first, second] = [`b${GRIN}`, `b${FFFD}`];
+    expect([second, first].sort()).toEqual([first, second]);
+    const tie = (id: string) => makeMsg({
+      linkId: "L", id, timestamp: ts, wireId: "w1", paymentId: "p1",
+      file: { id: "f1" } as StoredMessage["file"], replyTo: { messageId: "t1", id: "r1" } as StoredMessage["replyTo"],
+    });
+    // Search skips payment and file rows, so it walks chat S; 300 older matches make the 3+ character search stream it.
+    const older = Array.from({ length: 300 }, (_, i) => makeMsg({ linkId: "S", id: `o${String(i).padStart(3, "0")}`, timestamp: ts - 1 - i, text: `xyz ${i}` }));
+    const walk = (store: SqliteMessageStore, query: string): string[] => {
+      const seen: string[] = [];
+      let cursor: MessageSearchCursor | undefined;
+      for (;;) {
+        const page = store.searchMessages(query, { linkId: "S", limit: 1, cursor });
+        seen.push(...page.messages.map((m) => m.id));
+        if (!page.nextCursor) return seen;
+        cursor = page.nextCursor;
+      }
+    };
+    for (const store of await openBoth()) {
+      store.putMessages([tie(second), tie(first), ...[second, first].map((id) => makeMsg({ linkId: "S", id, timestamp: ts, text: `xyz ${id}` })), ...older]);
+      expect(store.findByWireId("L", "w1").map((m) => m.id)).toEqual([first, second]);
+      expect(store.findByReplyTo("L", "t1").map((m) => m.id)).toEqual([first, second]);
+      expect(store.findByReplyRef("L", "r1").map((m) => m.id)).toEqual([first, second]);
+      expect(store.findByFileId("L", "f1")?.id).toBe(first);
+      expect(store.findByPaymentId("L", "p1")?.id).toBe(first);
+      const newest = [second, first, ...older.map((m) => m.id)];
+      for (const query of ["xy", "xyz"]) {
+        expect(store.searchMessages(query, { linkId: "S", limit: 2 }).messages.map((m) => m.id)).toEqual([second, first]);
+        expect(walk(store, query)).toEqual(newest);
+      }
+    }
   });
 });
 

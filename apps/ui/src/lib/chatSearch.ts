@@ -1,4 +1,5 @@
 import { foldText } from "@ghostly/browser/shared/fold";
+import { isHiddenPlsEscrowProtocolMessage } from "@ghostly/browser/shared/plsEscrowFilter";
 import { englishT, type Translate } from "../locales/translate";
 import { parseMessage, type Block, type ListBlock, type MdLinkData, type Segment } from "./parse";
 import { markMentions, type MentionView } from "./parse/mentions";
@@ -87,10 +88,11 @@ export type TranslatedText = (message: ChatMessage) => string | undefined;
 /**
  * What a message offers search: a file's name and its kind in `t`'s language and in English, a text's text as its
  * bubble shows it (`translated`, where it is shown translated; a group's mentions by the names they show); nothing for
- * notices, call lines and payments.
+ * notices, call lines, payments and the escrow protocol lines the chat hides (the chat list's search reads this too).
  */
 export function searchText(message: ChatMessage, t: Translate = englishT, translated?: TranslatedText): string | undefined {
   if (message.sender === "system" || message.systemEvent || message.callEvent || message.paymentId) return undefined;
+  if (isHiddenPlsEscrowProtocolMessage(message)) return undefined;
   if (!message.file) {
     const translation = translated?.(message);
     return translation !== undefined ? shownText(translation) : shownText(message.text, message.mentions);

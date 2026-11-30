@@ -4,7 +4,7 @@ import type { HandoffFile, HandoffSource, HandoffStaging, HandoffStagingHost } f
 import type { HandoffProfileHost } from "@ghostly/browser/devices/handoffHost";
 import { memorySink } from "@ghostly/browser/backup/stream";
 import { databaseExists } from "@ghostly/browser/backup/database";
-import { databaseName, wrap, type StoredFile } from "@ghostly/browser/shared/idb";
+import { databaseName, dropMessageSpace, wrap, type StoredFile } from "@ghostly/browser/shared/idb";
 import { bundleLength } from "@ghostly/browser/shared/appBundleLength";
 import { FILE_BYTES_STEP, SMALL_FILE_BYTES, digestText, dropFileSpace, fileBytes, fileBytesOf, type FileBytes, type FileBytesKind } from "@ghostly/browser/shared/fileBytes";
 import { fileSource, restoreHandoffBundle, writeProfileBackup, type FileSource } from "./profileBackup";
@@ -544,6 +544,7 @@ class Staging implements HandoffStaging {
   }
 
   async dropRest(): Promise<void> {
+    await dropMessageSpace(this.database).catch(() => {});
     if (await databaseExists(this.database)) await dropDatabase(this.database);
     dropKeys(this.ns);
   }

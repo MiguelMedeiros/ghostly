@@ -8,6 +8,7 @@
     { "package": "zvariant", "id": "RUSTSEC-2026-0370", "until": "2026-11-30", "why": "Unmaintained, not vulnerable: merged into zbus 6.0.0 (2026-10-16). Linux D-Bus only, via zbus 5 in apps/desktop and in notify-rust, tauri-plugin-notification and tauri-plugin-single-instance, whose latest releases still require zbus 5. Move to zbus 6 when they do." },
     { "package": "zbus_names", "id": "RUSTSEC-2026-0371", "until": "2026-11-30", "why": "Same as RUSTSEC-2026-0370 (merged into zbus 6)." },
     { "package": "zvariant_derive", "id": "RUSTSEC-2026-0372", "until": "2026-11-30", "why": "Same as RUSTSEC-2026-0370 (merged into zbus 6)." },
+    { "package": "org.jetbrains.kotlin:kotlin-gradle-plugin", "id": "GHSA-r937-wjx7-w2jp", "until": "2026-12-31", "why": "Moderate, build-time only: the Kotlin Gradle plugin of the Android app's build (apps/desktop/gen/android/build.gradle.kts) runs on the build machine and does not ship in the app. Update it past the fix with Dependabot's Gradle pull request." },
     { "package": "chrono", "id": "RUSTSEC-2026-0543", "until": "2027-02-28", "why": "Unmaintained, not a vulnerability, and no release fixes it yet. Comes in only through tauri -> tauri-utils -> serde_with and iroh -> netwatch -> wmi (Windows network watch), in Cargo.lock and native/transports/iroh-web/Cargo.lock. Replace it (time or jiff, upstream) or re-check by the date." }
   ]
 }

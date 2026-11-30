@@ -534,7 +534,7 @@ export class RelaysAndDht implements PkarrTransport {
   }
   subscribe(listener: Parameters<RelayTransport["subscribe"]>[0]): () => void { return this.relays.subscribe(listener); }
   subscribeKey(...args: Parameters<RelayTransport["subscribeKey"]>): () => void { return this.relays.subscribeKey(...args); }
-  networkChanged(): void { this.relays.networkChanged(); }
+  networkChanged(...args: Parameters<RelayTransport["networkChanged"]>): void { this.relays.networkChanged(...args); }
   close(): void { this.relays.close(); }
   /** A relay's answer only: a packet the DHT hands back when the relays are down may be older than one already read. */
   readAnsweredAt(pubKeyZ32: string): number | undefined { return this.relays.readAnsweredAt(pubKeyZ32); }

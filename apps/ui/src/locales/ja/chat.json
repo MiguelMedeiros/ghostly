@@ -365,6 +365,7 @@
     "arkAddress": "Ark アドレス",
     "bitcoinAddress": "₿ Bitcoin アドレス",
     "ecash": "⚡ Ecash",
+    "escrow": "🔒 Taproot エスクロー",
     "invoice": "⚡ Lightning 請求書",
     "lightningAddress": "Lightning アドレス",
     "lightningOffer": "⚡ Lightning オファー",

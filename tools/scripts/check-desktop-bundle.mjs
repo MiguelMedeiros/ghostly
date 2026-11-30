@@ -75,21 +75,30 @@ if (!/\bregisterPlatformHost\s*\(\s*desktopPlatformHost\s*\)/.test(mainSource)) 
 }
 
 // 2. What Desktop's own modules ask of Rust survived into the built app.
-const own = [join(root, "apps/ui/src/main.tsx"), ...walk(join(root, "apps/ui/src/desktop"))].filter((path) => /\.tsx?$/.test(path));
+const own = [
+  join(root, "apps/ui/src/main.tsx"),
+  join(root, "packages/browser/src/platform/desktopSqliteStorage.ts"),
+  ...walk(join(root, "apps/ui/src/desktop")),
+].filter((path) => /\.tsx?$/.test(path));
 const wanted = new Map();
 const flagged = new Set();
+// A call into Rust by its name: Tauri's `invoke`, or the `ask` translate.ts sends each of its commands through.
+const INVOCATION = /\b(?:invoke|ask)\s*(?:<[\s\S]*?>)?\s*\(\s*"([^"]+)"/g;
 for (const [path, flag] of Object.entries(BEHIND_A_BUILD_FLAG)) {
   if (!existsSync(join(root, path))) problems.push(`${path} is gone - drop it from BEHIND_A_BUILD_FLAG.`);
-  else if (process.env[flag] !== "1") flagged.add(join(root, path));
+  else if (![...readFileSync(join(root, path), "utf8").matchAll(INVOCATION)].length) {
+    // Flag on or off: with none found, the flag would ask nothing of the bundle.
+    problems.push(`${path} is behind ${flag}, and the check finds no command of it - has its call into Rust changed shape?`);
+  } else if (process.env[flag] !== "1") flagged.add(join(root, path));
 }
 for (const path of own) {
   const source = readFileSync(path, "utf8");
   if (flagged.has(path)) {
-    for (const [, needle] of source.matchAll(/\binvoke\s*(?:<[\s\S]*?>)?\s*\(\s*"([^"]+)"/g)) wanted.set(needle, null);
+    for (const [, needle] of source.matchAll(INVOCATION)) wanted.set(needle, null);
     continue;
   }
   const found = [
-    ...source.matchAll(/\binvoke\s*(?:<[\s\S]*?>)?\s*\(\s*"([^"]+)"/g),
+    ...source.matchAll(INVOCATION),
     ...source.matchAll(/\bprotocol:\s*"([^"]+)"/g),
   ];
   for (const [, needle] of found) wanted.set(needle, relative(root, path));
@@ -118,6 +127,21 @@ if (bundle.length === 0) {
   if (!bundle.includes(BOOT_GUARD_MARK)) {
     problems.push("PlatformHost runtime boot guard is missing from apps/ui/dist/.");
   }
+}
+
+// 4. Desktop SQLite message-store commands are granted exclusively to the `main` window and never to `app-*` windows.
+const defaultCap = JSON.parse(readFileSync(join(root, "apps/desktop/capabilities/default.json"), "utf8"));
+const appCap = JSON.parse(readFileSync(join(root, "apps/desktop/capabilities/app.json"), "utf8"));
+if (JSON.stringify(defaultCap.windows) !== JSON.stringify(["main"])) {
+  problems.push("apps/desktop/capabilities/default.json must stay scoped to windows: [\"main\"].");
+}
+const defaultPerms = new Set(defaultCap.permissions ?? []);
+const appPerms = new Set(appCap.permissions ?? []);
+for (const cmd of wanted.keys()) {
+  if (!cmd.startsWith("message_store_")) continue;
+  const perm = `allow-${cmd.replaceAll("_", "-")}`;
+  if (!defaultPerms.has(perm)) problems.push(`${perm} is missing from apps/desktop/capabilities/default.json.`);
+  if (appPerms.has(perm)) problems.push(`${perm} must never be granted in apps/desktop/capabilities/app.json.`);
 }
 
 if (problems.length > 0) {

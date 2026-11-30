@@ -127,6 +127,9 @@ export const IDENTITY_DRAFT_TTL_MS = 30 * 60_000;
 export const IDENTITY_MAX_DRAFTS = 4;
 const MAX_PROOFS = 32;
 const now = () => Math.floor(Date.now() / 1000);
+/** A stored proof's id (its statement's hash), worked out once per binding: `own` runs at every emit, once per identity the DID lists. */
+const ids = new WeakMap<IdentityBinding, string>();
+const proofId = (b: IdentityBinding) => { let id = ids.get(b); if (id === undefined) ids.set(b, id = identityStatement(b).id); return id; };
 
 /**
  * A share of mine as every reader gets it (the app, the CLI, `getState`): its reason only in words this app writes
@@ -662,6 +665,18 @@ export class IdentityProofs {
     const sharedWith = this.sharedWith();
     return this.proofs.map(p => this.viewOf(p, sharedWith));
   }
+  /**
+   * The profile's proofs as the DID and the public profiles read them, at every emit: no chat's ledger is read (`views`
+   * counts the chats each is shared in). Built from `views`, every emit went over every chat once per identity the DID
+   * lists, twice: ~50 ms at 2,000 chats with 32 listed.
+   */
+  own(): { id: string; provider: string; subject: string; expiresAt: number; publicUri?: string }[] {
+    return this.proofs.map(p => {
+      const publicUri = this.publicUri(p);
+      return { id: proofId(p.binding), provider: p.binding.provider, subject: p.verified.subject,
+        expiresAt: Math.min(p.binding.expiresAt, p.verified.expiresAt ?? Infinity), ...(publicUri ? { publicUri } : {}) };
+    });
+  }
   /** The subjects of the profile's own proofs of one provider, without building their views (no chat's ledger is read). */
   subjects(provider: string): string[] {
     return this.proofs.filter(p => p.binding.provider === provider).map(p => p.binding.subject);
@@ -677,7 +692,7 @@ export class IdentityProofs {
     return counts;
   }
   private viewOf(p: StoredIdentityProof, shared = this.sharedWith()): IdentityProofView {
-    const id = identityStatement(p.binding).id;
+    const id = proofId(p.binding);
     const sharedWith = shared.get(id) ?? 0;
     const publicUri = this.publicUri(p);
     const expiresAt = Math.min(p.binding.expiresAt, p.verified.expiresAt ?? Infinity);
@@ -766,11 +781,15 @@ export class IdentityProofs {
     // record kept from an earlier withdraw already reads withdrawn, and that check's own frame read it so on arrival.
     const checking = () => frame.t === "idp-withdraw" && !!this.host.ledger(linkId)?.challenges.some(c => c.id === id && !c.withdrawn);
     const before = withdrawn() && !checking();
-    // The contact's hello changes nothing stored, only what this chat's view says the contact verifies.
+    // The contact's hello changes nothing stored, only what this chat's view says the contact verifies: that view alone is
+    // built again. An emit has the DID and the public profiles look over every chat's proofs (~2 ms at 2,000 chats), and
+    // each contact says hello on each connection.
     const said = frame.t === "idp-hello" ? String(x.contactProviders) : undefined;
     const handled = x.receive(frame).then(() => {
       if (id && !before && withdrawn()) this.afterWithdrawal(linkId, id);
-      if (said !== undefined && String(x.contactProviders) !== said) this.host.emit(linkId);
+      if (said !== undefined && String(x.contactProviders) !== said) {
+        if (this.host.redraw) this.host.redraw(linkId); else this.host.emit(linkId);
+      }
     });
     // A presentation's check waits on a host the contact chose (up to 30 s): it is not waited for here, so the
     // contact's texts, pings and other frames go on meanwhile. Its outcome is written and sent when it ends.

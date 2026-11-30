@@ -6,7 +6,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { hexToBytes } from "@noble/hashes/utils.js";
 import { bytesEqual, concatBytes, fromBase64Url, randomBytes, toBase64Url, utf8Decode, utf8Encode } from "./bytes";
 import { canonicalJson, canonicalJsonBytes, type JsonValue } from "./canonicalJson";
-import { deviceKeyZ32, deviceLinkSecret } from "./deviceLink";
+import { COMPANION_SYNC_CAPABILITY, deviceKeyZ32, deviceLinkSecret } from "./deviceLink";
 import { verify } from "./identity";
 import type { Signer } from "./signer";
 
@@ -18,7 +18,7 @@ import type { Signer } from "./signer";
  * secret material, and revoked or un-enrolled devices are refused at both local and wire boundaries.
  */
 
-export const COMPANION_SYNC_CAPABILITY = "companion-sync/1" as const;
+export { COMPANION_SYNC_CAPABILITY };
 export const COMPANION_SYNC_VERSION = 1 as const;
 
 export const COMPANION_AUTH_INIT = "companion-auth-init" as const;
@@ -42,6 +42,7 @@ export const COMPANION_SYNC_LIMITS = {
   maxPayloadDepth: 6,
   maxPayloadKeys: 64,
   defaultMaxEntriesPerScope: 4_096,
+  maxDroppedScopes: 4_096,
   maxDevices: 5,
 } as const;
 
@@ -1266,6 +1267,18 @@ function upperBoundSeq(records: readonly CompanionDeltaRecord[], sinceSeq: numbe
   return lo;
 }
 
+function contactTargetScope(payload: { [key: string]: JsonValue }): CompanionScope | null {
+  if (typeof payload.chat === "string") {
+    const scope = `chat:${payload.chat}`;
+    return isCompanionScope(scope) ? scope : null;
+  }
+  if (typeof payload.group === "string") {
+    const scope = `group:${payload.group}`;
+    return isCompanionScope(scope) ? scope : null;
+  }
+  return null;
+}
+
 interface ScopeLogState {
   headSeq: number;
   minRetainedSeq: number;
@@ -1276,6 +1289,18 @@ interface ScopeLogState {
   compactedTombstones: Set<string>;
   /** Lazily built `seq`-ordered array of winning records behind `firstLogSeq`, invalidated on eviction/supersede/compaction. */
   evictedIndex: CompanionDeltaRecord[] | null;
+}
+
+/** `state.evictedIndex`, built from `state.items` when it was invalidated: the winners behind `firstLogSeq`, compacted tombstones left out. */
+function evictedIndexOf(state: ScopeLogState, firstLogSeq: number): CompanionDeltaRecord[] {
+  if (state.evictedIndex !== null) return state.evictedIndex;
+  const built: CompanionDeltaRecord[] = [];
+  for (const item of state.items.values()) {
+    if (item.seq >= firstLogSeq) break;
+    if (!(item.deleted && state.compactedTombstones.has(item.itemId))) built.push(item);
+  }
+  state.evictedIndex = built;
+  return built;
 }
 
 export interface CompanionSyncEngineOptions {
@@ -1293,6 +1318,27 @@ export interface CompanionApplySummary {
   stale: number;
 }
 
+export interface CompanionScopeSnapshot {
+  headSeq: number;
+  minRetainedSeq: number;
+  log: CompanionDeltaRecord[];
+  /** Winning records (active or deleted) whose log slots were evicted or compacted, sorted by `seq`. */
+  evicted?: CompanionDeltaRecord[];
+  /** Deleted items whose log slots were evicted or compacted, retained for revision-floor protection. */
+  tombstones?: CompanionDeltaRecord[];
+  /** Item ids of tombstones compacted after required-peer acknowledgement. */
+  compactedTombstones?: string[];
+}
+
+export interface CompanionEngineSnapshot {
+  version: typeof COMPANION_SYNC_VERSION;
+  scopes: Record<string, CompanionScopeSnapshot>;
+  peerCursors: Record<string, Record<string, number>>;
+  ackedByPeer: Record<string, Record<string, number>>;
+  /** Bounded set (`<= maxDroppedScopes` newest) of purged `chat:*` / `group:*` scopes refused on sibling catch-up. */
+  droppedScopes?: CompanionScope[];
+}
+
 /**
  * Append-only per-scope monotonic delta log and cursor catch-up convergence engine (`companion-sync/1`).
  * Deduplicates idempotently by `(scope, itemId, revision)` with a deterministic canonical tie-breaker, bounds batch
@@ -1306,6 +1352,8 @@ export class CompanionSyncEngine {
   private readonly defaultMaxBatchBytes: number;
   private readonly defaultMaxBatchItems: number;
   private readonly scopes = new Map<CompanionScope, ScopeLogState>();
+  /** Bounded insertion-ordered set of purged `chat:*` / `group:*` scopes so sibling catch-up never resurrects them. */
+  private readonly droppedScopes = new Set<CompanionScope>();
   /** Highest sequence in `peerDeviceId`'s log per scope that THIS node has applied. */
   private readonly peerCursors = new Map<string, Map<CompanionScope, number>>();
   /** Highest sequence in THIS node's log per scope that `peerDeviceId` has acknowledged. */
@@ -1318,6 +1366,7 @@ export class CompanionSyncEngine {
       maxBatchBytes: number;
       maxBatchItems: number;
       cursors: Record<string, number>;
+      prefix: "b-" | "p-";
       inFlight?: string;
     }
   >();
@@ -1418,7 +1467,16 @@ export class CompanionSyncEngine {
       input.payload,
     );
     if (!checked.ok) return checked;
-    return ok(this.ingestValidated(checked.value).record);
+    if (this.droppedScopes.has(checked.value.scope)) return err("invalidPayload", "Scope was removed");
+    const res = this.ingestValidated(checked.value);
+    if (res.status === "applied" && checked.value.scope === "contacts") {
+      const target = contactTargetScope(checked.value.payload);
+      if (target) {
+        if (checked.value.deleted) this.dropScope(target);
+        else this.undropScope(target);
+      }
+    }
+    return ok(res.record);
   }
 
   /** Applies an array of delta entries idempotently (out-of-order and duplicate safe). */
@@ -1445,7 +1503,31 @@ export class CompanionSyncEngine {
     let applied = 0;
     let duplicates = 0;
     let stale = 0;
+
+    // Pass 1: apply `contacts` items first so winning `contact.remove` records update `droppedScopes`
+    // before `chat:*` (alphabetically ahead of `contacts`) or `group:*` records in the same batch are evaluated.
+    // Remote records may only drop a scope, never un-drop one: un-dropping stays a local decision (`undropScope` / `appendDelta`).
     for (const item of validated) {
+      if (item.scope !== "contacts") continue;
+      const res = this.ingestValidated(item);
+      if (res.status === "applied") {
+        applied++;
+        const target = contactTargetScope(item.payload);
+        if (target && item.deleted) this.dropScope(target);
+      } else if (res.status === "duplicate") {
+        duplicates++;
+      } else {
+        stale++;
+      }
+    }
+
+    // Pass 2: apply all remaining scopes, skipping any scope currently marked dropped.
+    for (const item of validated) {
+      if (item.scope === "contacts") continue;
+      if (this.droppedScopes.has(item.scope)) {
+        stale++;
+        continue;
+      }
       const res = this.ingestValidated(item);
       if (res.status === "applied") applied++;
       else if (res.status === "duplicate") duplicates++;
@@ -1495,6 +1577,66 @@ export class CompanionSyncEngine {
     return removed;
   }
 
+  private markScopeDropped(scope: CompanionScope): void {
+    if (scope === "contacts" || scope === "settings") return;
+    this.droppedScopes.delete(scope);
+    this.droppedScopes.add(scope);
+    while (this.droppedScopes.size > COMPANION_SYNC_LIMITS.maxDroppedScopes) {
+      const oldest = this.droppedScopes.values().next().value;
+      if (oldest === undefined) break;
+      this.droppedScopes.delete(oldest);
+    }
+  }
+
+  /** Purges `scope`, its retained log, its materialized items, and its per-peer cursors, and records it in `droppedScopes`. */
+  dropScope(scope: CompanionScope): boolean {
+    const existed = this.scopes.delete(scope);
+    for (const [peerId, map] of this.peerCursors) {
+      map.delete(scope);
+      if (map.size === 0) this.peerCursors.delete(peerId);
+    }
+    for (const [peerId, map] of this.ackedByPeer) {
+      map.delete(scope);
+      if (map.size === 0) this.ackedByPeer.delete(peerId);
+    }
+    for (const catchUp of this.peerCatchUp.values()) {
+      delete catchUp.cursors[scope];
+      if (catchUp.scopes) catchUp.scopes = catchUp.scopes.filter((s) => s !== scope);
+    }
+    this.markScopeDropped(scope);
+    return existed;
+  }
+
+  /** Clears `scope` from `droppedScopes` when a chat is locally re-added or a group is locally re-joined, resetting peer cursors for `scope`. */
+  undropScope(scope: CompanionScope): boolean {
+    const removed = this.droppedScopes.delete(scope);
+    if (removed) {
+      for (const [peerId, map] of this.peerCursors) {
+        map.delete(scope);
+        if (map.size === 0) this.peerCursors.delete(peerId);
+      }
+      for (const catchUp of this.peerCatchUp.values()) {
+        delete catchUp.cursors[scope];
+      }
+    }
+    return removed;
+  }
+
+  /** True when `scope` is currently marked purged in `droppedScopes`. */
+  isScopeDropped(scope: CompanionScope): boolean {
+    return this.droppedScopes.has(scope);
+  }
+
+  /** Returns the winning revision of `(scope, itemId)` including deleted tombstones, or `0` if unseen. */
+  getItemRevision(scope: CompanionScope, itemId: string): number {
+    return this.scopes.get(scope)?.items.get(itemId)?.revision ?? 0;
+  }
+
+  /** True when `(scope, itemId)` currently resolves to a winning deleted tombstone. */
+  hasTombstone(scope: CompanionScope, itemId: string): boolean {
+    return Boolean(this.scopes.get(scope)?.items.get(itemId)?.deleted);
+  }
+
   /** Returns the current materialized non-deleted record for `(scope, itemId)`, or undefined. */
   getItem(scope: CompanionScope, itemId: string): CompanionDeltaRecord | undefined {
     const item = this.scopes.get(scope)?.items.get(itemId);
@@ -1518,6 +1660,52 @@ export class CompanionSyncEngine {
       if (items.length) out[scope] = items;
     }
     return out;
+  }
+
+  /** Returns all currently tracked scope names in `O(scopes)` without copying or sorting items. */
+  listScopes(): CompanionScope[] {
+    return [...this.scopes.keys()];
+  }
+
+  /** True when `scope` holds at least one non-deleted item authored by `authorDevice`, without copying or sorting. */
+  scopeHasAuthor(scope: CompanionScope, authorDevice: string): boolean {
+    const state = this.scopes.get(scope);
+    if (!state) return false;
+    for (const item of state.items.values()) {
+      if (!item.deleted && item.authorDevice === authorDevice) return true;
+    }
+    return false;
+  }
+
+  /** True when `scope` holds at least one non-deleted item (optionally ignoring `excludeItemId`), without sorting. */
+  hasLiveItems(scope: CompanionScope, excludeItemId?: string): boolean {
+    const state = this.scopes.get(scope);
+    if (!state) return false;
+    for (const item of state.items.values()) {
+      if (!item.deleted && item.itemId !== excludeItemId) return true;
+    }
+    return false;
+  }
+
+  /** Returns non-deleted item counts per non-empty scope without copying or sorting item records. */
+  getLiveItemCounts(): Record<string, number> {
+    const out: Record<string, number> = {};
+    for (const scope of [...this.scopes.keys()].sort()) {
+      const state = this.scopes.get(scope)!;
+      let count = 0;
+      for (const item of state.items.values()) {
+        if (!item.deleted) count++;
+      }
+      if (count > 0) out[scope] = count;
+    }
+    return out;
+  }
+
+  /** Returns the total number of retained delta log entries across all scopes in `O(scopes)`. */
+  getBufferedLogCount(): number {
+    let total = 0;
+    for (const state of this.scopes.values()) total += state.log.length;
+    return total;
   }
 
   /** Returns the local log head sequence per scope. */
@@ -1549,6 +1737,215 @@ export class CompanionSyncEngine {
       out[scope] = seq;
     }
     return out;
+  }
+
+  /** Counts retained entries (including evicted winning records and uncompacted tombstones) past `peerDeviceId`'s acked cursor. */
+  getPendingCountForPeer(peerDeviceId: string, scopes?: readonly CompanionScope[]): number {
+    const ackMap = this.ackedByPeer.get(peerDeviceId);
+    const targetScopes = scopes ? [...new Set(scopes)] : [...this.scopes.keys()];
+    let count = 0;
+    for (const scope of targetScopes) {
+      const state = this.scopes.get(scope);
+      if (!state || state.headSeq === 0) continue;
+      const acked = ackMap?.get(scope) ?? 0;
+      if (acked >= state.headSeq) continue;
+      const firstLogSeq = state.log.length ? state.log[0].seq : state.headSeq + 1;
+      // From the cached seq index, as `buildNextBatch` reads it: the browser engine asks this for every companion with
+      // every state it sends, and a peer behind the log walked every evicted item of every scope each time.
+      if (acked + 1 < firstLogSeq) {
+        const evicted = evictedIndexOf(state, firstLogSeq);
+        count += evicted.length - upperBoundSeq(evicted, acked);
+      }
+      count += state.log.length - upperBoundSeq(state.log, acked);
+    }
+    return count;
+  }
+
+  /** Exports a serializable snapshot of all retained delta logs, evicted/tombstone winners, peer cursors, and acked cursors. */
+  exportSnapshot(): CompanionEngineSnapshot {
+    const scopes: Record<string, CompanionScopeSnapshot> = {};
+    for (const scope of [...this.scopes.keys()].sort()) {
+      const state = this.scopes.get(scope)!;
+      if (state.headSeq === 0 && !state.log.length && state.items.size === 0) continue;
+      const logIds = new Set(state.log.map((e) => e.itemId));
+      const evicted = [...state.items.values()]
+        .filter((item) => !logIds.has(item.itemId))
+        .sort((a, b) => a.seq - b.seq)
+        .map((entry) => ({ ...entry, payload: { ...entry.payload } }));
+      const compactedTombstones = [...state.compactedTombstones].sort();
+      scopes[scope] = {
+        headSeq: state.headSeq,
+        minRetainedSeq: state.minRetainedSeq,
+        log: state.log.map((entry) => ({ ...entry, payload: { ...entry.payload } })),
+        ...(evicted.length ? { evicted } : {}),
+        ...(compactedTombstones.length ? { compactedTombstones } : {}),
+      };
+    }
+    const peerCursors: Record<string, Record<string, number>> = {};
+    for (const peerId of [...this.peerCursors.keys()].sort()) {
+      const cursors = this.getPeerCursors(peerId);
+      if (Object.keys(cursors).length) peerCursors[peerId] = cursors;
+    }
+    const ackedByPeer: Record<string, Record<string, number>> = {};
+    for (const peerId of [...this.ackedByPeer.keys()].sort()) {
+      const acked = this.getAckedCursors(peerId);
+      if (Object.keys(acked).length) ackedByPeer[peerId] = acked;
+    }
+    return {
+      version: COMPANION_SYNC_VERSION,
+      scopes,
+      peerCursors,
+      ackedByPeer,
+      ...(this.droppedScopes.size ? { droppedScopes: [...this.droppedScopes] } : {}),
+    };
+  }
+
+  /** Validates and restores a serialized snapshot atomically, rejecting Mainnet wallet/secret or tampered entries. */
+  restoreSnapshot(raw: unknown): CompanionResult<true> {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return err("invalidPayload", "Snapshot must be an object");
+    const snap = raw as Record<string, unknown>;
+    for (const key of Object.getOwnPropertyNames(snap)) {
+      if (PROTO_KEYS.has(key)) return err("invalidPayload");
+    }
+    if (snap.version !== COMPANION_SYNC_VERSION) return err("unsupportedVersion");
+    if (!snap.scopes || typeof snap.scopes !== "object" || Array.isArray(snap.scopes)) {
+      return err("invalidPayload", "Invalid snapshot scopes");
+    }
+    if (!snap.peerCursors || typeof snap.peerCursors !== "object" || Array.isArray(snap.peerCursors)) {
+      return err("invalidPayload", "Invalid snapshot peerCursors");
+    }
+    if (!snap.ackedByPeer || typeof snap.ackedByPeer !== "object" || Array.isArray(snap.ackedByPeer)) {
+      return err("invalidPayload", "Invalid snapshot ackedByPeer");
+    }
+
+    const nextScopes = new Map<CompanionScope, ScopeLogState>();
+    for (const scopeKey of Object.getOwnPropertyNames(snap.scopes)) {
+      if (PROTO_KEYS.has(scopeKey)) return err("invalidPayload");
+      if (!isCompanionScope(scopeKey)) return err(classifyScopeError(scopeKey));
+      const rawScope = (snap.scopes as Record<string, unknown>)[scopeKey];
+      if (!rawScope || typeof rawScope !== "object" || Array.isArray(rawScope)) return err("invalidPayload");
+      const s = rawScope as Record<string, unknown>;
+      if (!Number.isSafeInteger(s.headSeq) || (s.headSeq as number) < 0) return err("invalidPayload", "Invalid headSeq");
+      if (!Number.isSafeInteger(s.minRetainedSeq) || (s.minRetainedSeq as number) < 1) {
+        return err("invalidPayload", "Invalid minRetainedSeq");
+      }
+      if (!Array.isArray(s.log) || s.log.length > this.maxEntriesPerScope) return err("invalidPayload", "Invalid scope log");
+
+      const headSeq = s.headSeq as number;
+      const minRetainedSeq = s.minRetainedSeq as number;
+      const log: CompanionDeltaRecord[] = [];
+      const winnersByItem = new Map<string, CompanionDeltaRecord>();
+      const compactedTombstones = new Set<string>();
+      let prevSeq = 0;
+
+      for (const rawEntry of s.log) {
+        if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) return err("invalidPayload");
+        const r = rawEntry as Record<string, unknown>;
+        if (r.scope !== scopeKey) return err("invalidPayload", "Entry scope mismatch");
+        if (!Number.isSafeInteger(r.seq) || (r.seq as number) <= prevSeq || (r.seq as number) > headSeq) {
+          return err("invalidPayload", "Invalid entry sequence");
+        }
+        const checked = validateDeltaFields(r.scope, r.itemId, r.revision, r.kind, r.timestamp, r.authorDevice, r.deleted, r.payload);
+        if (!checked.ok) return checked;
+        if (r.digest !== checked.value.digest) return err("invalidPayload", "Entry digest mismatch");
+        prevSeq = r.seq as number;
+        const record: CompanionDeltaRecord = { ...checked.value, seq: prevSeq };
+        log.push(record);
+        const existing = winnersByItem.get(record.itemId);
+        if (!existing || compareWinner(record, existing) > 0) winnersByItem.set(record.itemId, record);
+      }
+
+      const validateExtraRecords = (list: unknown, requireDeleted: boolean): CompanionResult<true> => {
+        if (!Array.isArray(list)) return err("invalidPayload", "Invalid scope evicted records");
+        for (const rawItem of list) {
+          if (!rawItem || typeof rawItem !== "object" || Array.isArray(rawItem)) return err("invalidPayload");
+          const r = rawItem as Record<string, unknown>;
+          if (r.scope !== scopeKey || (requireDeleted && r.deleted !== true)) {
+            return err("invalidPayload", "Invalid evicted record");
+          }
+          if (!Number.isSafeInteger(r.seq) || (r.seq as number) < 1 || (r.seq as number) > headSeq) {
+            return err("invalidPayload", "Invalid evicted sequence");
+          }
+          const checked = validateDeltaFields(r.scope, r.itemId, r.revision, r.kind, r.timestamp, r.authorDevice, r.deleted, r.payload);
+          if (!checked.ok) return checked;
+          if (r.digest !== checked.value.digest) return err("invalidPayload", "Evicted digest mismatch");
+          const record: CompanionDeltaRecord = { ...checked.value, seq: r.seq as number };
+          const existing = winnersByItem.get(record.itemId);
+          if (!existing || compareWinner(record, existing) > 0) winnersByItem.set(record.itemId, record);
+        }
+        return ok(true);
+      };
+
+      if (s.evicted !== undefined) {
+        const evCheck = validateExtraRecords(s.evicted, false);
+        if (!evCheck.ok) return evCheck;
+      }
+      if (s.tombstones !== undefined) {
+        const tbCheck = validateExtraRecords(s.tombstones, true);
+        if (!tbCheck.ok) return tbCheck;
+      }
+
+      if (s.compactedTombstones !== undefined) {
+        if (!Array.isArray(s.compactedTombstones)) return err("invalidPayload", "Invalid compactedTombstones");
+        for (const id of s.compactedTombstones) {
+          if (typeof id !== "string" || !ITEM_ID.test(id)) return err("invalidPayload", "Invalid compactedTombstone itemId");
+          compactedTombstones.add(id);
+        }
+      }
+
+      if (log.length > 0 && minRetainedSeq > log[0].seq) return err("invalidPayload", "minRetainedSeq exceeds first log entry");
+
+      // Maintain strictly ascending `seq` insertion order in `items` so `buildNextBatch` scans evicted winners in `O(N)`.
+      const items = new Map<string, CompanionDeltaRecord>();
+      for (const winner of [...winnersByItem.values()].sort((a, b) => a.seq - b.seq)) {
+        items.set(winner.itemId, winner);
+      }
+      nextScopes.set(scopeKey, { headSeq, minRetainedSeq, log, items, compactedTombstones, evictedIndex: null });
+    }
+
+    const parsePeerMap = (source: Record<string, unknown>): CompanionResult<Map<string, Map<CompanionScope, number>>> => {
+      const out = new Map<string, Map<CompanionScope, number>>();
+      for (const peerId of Object.getOwnPropertyNames(source)) {
+        if (PROTO_KEYS.has(peerId) || !DEVICE_Z32.test(peerId)) return err("invalidPayload", "Invalid peer deviceId");
+        const checked = validateCursorsMap(source[peerId], COMPANION_SYNC_LIMITS.maxTrackedScopesPerPeer);
+        if (!checked.ok) return checked;
+        const inner = new Map<CompanionScope, number>();
+        for (const [sc, seq] of Object.entries(checked.value)) inner.set(sc as CompanionScope, seq);
+        out.set(peerId, inner);
+      }
+      return ok(out);
+    };
+
+    const nextPeerCursors = parsePeerMap(snap.peerCursors as Record<string, unknown>);
+    if (!nextPeerCursors.ok) return nextPeerCursors;
+    const nextAckedByPeer = parsePeerMap(snap.ackedByPeer as Record<string, unknown>);
+    if (!nextAckedByPeer.ok) return nextAckedByPeer;
+
+    const nextDroppedScopes: CompanionScope[] = [];
+    if (snap.droppedScopes !== undefined) {
+      if (!Array.isArray(snap.droppedScopes) || snap.droppedScopes.length > COMPANION_SYNC_LIMITS.maxDroppedScopes) {
+        return err("invalidPayload", "Invalid snapshot droppedScopes");
+      }
+      for (const rawDropped of snap.droppedScopes) {
+        if (!isCompanionScope(rawDropped)) return err(classifyScopeError(rawDropped));
+        if (rawDropped === "contacts" || rawDropped === "settings") {
+          return err("invalidPayload", "Metadata scopes cannot be dropped");
+        }
+        if (!nextScopes.has(rawDropped)) nextDroppedScopes.push(rawDropped);
+      }
+    }
+
+    this.scopes.clear();
+    for (const [k, v] of nextScopes) this.scopes.set(k, v);
+    this.droppedScopes.clear();
+    for (const s of nextDroppedScopes) this.markScopeDropped(s);
+    this.peerCursors.clear();
+    for (const [k, v] of nextPeerCursors.value) this.peerCursors.set(k, v);
+    this.ackedByPeer.clear();
+    for (const [k, v] of nextAckedByPeer.value) this.ackedByPeer.set(k, v);
+    this.peerCatchUp.clear();
+    this.pendingHello.clear();
+    return ok(true);
   }
 
   /** Builds a single `sync.hello` message bounded by both `maxScopesPerHello` and `maxFrameBytes`. */
@@ -1727,7 +2124,7 @@ export class CompanionSyncEngine {
     );
     const scopes = options.scopes ? [...options.scopes] : null;
     const knownCursors = this.getAckedCursors(peerDeviceId);
-    const batch = this.buildNextBatch(knownCursors, scopes, maxBatchBytes, maxBatchItems);
+    const batch = this.buildNextBatch(knownCursors, scopes, maxBatchBytes, maxBatchItems, "p-");
     if (batch.items.length === 0) return ok(null);
     const active = this.peerCatchUp.get(peerDeviceId);
     if (active) {
@@ -1743,6 +2140,7 @@ export class CompanionSyncEngine {
       maxBatchBytes,
       maxBatchItems,
       cursors: knownCursors,
+      prefix: "p-",
       inFlight: batch.batchId,
     });
     return ok(batch);
@@ -1753,8 +2151,9 @@ export class CompanionSyncEngine {
     scopeFilter: CompanionScope[] | null,
     maxBatchBytes: number,
     maxBatchItems: number,
+    prefix: "b-" | "p-" = "b-",
   ): CompanionDeltaMessage {
-    const batchId = `b-${++this.batchCounter}`;
+    const batchId = `${prefix}${++this.batchCounter}`;
     const targetScopes = (scopeFilter ? [...new Set(scopeFilter)] : [...this.scopes.keys()]).sort();
     const cursors: Record<string, number> = {};
     const compactedFrom: Record<string, number> = {};
@@ -1844,18 +2243,9 @@ export class CompanionSyncEngine {
       // paginated catch-up across tens of thousands of evicted items runs in `O(N)` total instead of `O(N^2)`.
       const firstLogSeq = state.log.length ? state.log[0].seq : state.headSeq + 1;
       if (since + 1 < firstLogSeq) {
-        if (state.evictedIndex === null) {
-          const built: CompanionDeltaRecord[] = [];
-          for (const item of state.items.values()) {
-            if (item.seq >= firstLogSeq) break;
-            if (!(item.deleted && state.compactedTombstones.has(item.itemId))) {
-              built.push(item);
-            }
-          }
-          state.evictedIndex = built;
-        }
-        const startEvicted = upperBoundSeq(state.evictedIndex, since);
-        if (!packSegment(scope, state.evictedIndex, startEvicted)) {
+        const evicted = evictedIndexOf(state, firstLogSeq);
+        const startEvicted = upperBoundSeq(evicted, since);
+        if (!packSegment(scope, evicted, startEvicted)) {
           if (addedCompactedFrom && cursors[scope] === undefined) {
             delete compactedFrom[scope];
             envelopeOverheadBytes -= scope.length + 32;
@@ -1989,12 +2379,13 @@ export class CompanionSyncEngine {
       const maxBatchItems = Math.min(message.maxBatchItems ?? this.defaultMaxBatchItems, this.defaultMaxBatchItems);
       const scopes = staged ? (staged.scopes ? [...staged.scopes] : null) : (message.scopes ?? null);
       const knownCursors: Record<string, number> = staged ? staged.cursors : { ...message.cursors };
-      const batch = this.buildNextBatch(knownCursors, scopes, maxBatchBytes, maxBatchItems);
+      const batch = this.buildNextBatch(knownCursors, scopes, maxBatchBytes, maxBatchItems, "b-");
       this.peerCatchUp.set(peerDeviceId, {
         scopes,
         maxBatchBytes,
         maxBatchItems,
         cursors: knownCursors,
+        prefix: "b-",
         inFlight: batch.batchId,
       });
       return ok([batch]);
@@ -2045,7 +2436,7 @@ export class CompanionSyncEngine {
     if (catchUp.inFlight !== undefined && message.batchId !== catchUp.inFlight) return ok([]);
 
     // Check whether more deltas remain past the peer's merged known cursors.
-    const next = this.buildNextBatch(catchUp.cursors, catchUp.scopes, catchUp.maxBatchBytes, catchUp.maxBatchItems);
+    const next = this.buildNextBatch(catchUp.cursors, catchUp.scopes, catchUp.maxBatchBytes, catchUp.maxBatchItems, catchUp.prefix);
     const cursorAdvanced = Object.entries(next.cursors).some(([scope, seq]) => seq > (catchUp.cursors[scope] ?? 0));
     if (!next.items.length && !cursorAdvanced) {
       this.peerCatchUp.delete(peerDeviceId);
@@ -2091,8 +2482,10 @@ export class CompanionSyncSession {
     return this.channel.seal(batch.value);
   }
 
-  /** Opens an incoming encrypted wire frame, advances any segmented `sync.hello`, runs `engine.handleMessage`, and seals replies. */
-  receiveFrame(rawFrame: unknown): CompanionResult<CompanionEncryptedFrame[]> {
+  /** Opens an incoming encrypted wire frame, advances any segmented `sync.hello`, runs `engine.handleMessage`, and returns the decoded message plus sealed replies. */
+  receiveFrameDetailed(
+    rawFrame: unknown,
+  ): CompanionResult<{ message: CompanionSyncMessage; replies: CompanionEncryptedFrame[] }> {
     const opened = this.channel.open(rawFrame);
     if (!opened.ok) return opened;
     if (
@@ -2103,7 +2496,7 @@ export class CompanionSyncSession {
       const nextHello = this.pendingHellos.shift()!;
       const frame = this.channel.seal(nextHello);
       if (!frame.ok) return frame;
-      return ok([frame.value]);
+      return ok({ message: opened.value, replies: [frame.value] });
     }
     const replies = this.engine.handleMessage(this.channel.peerDeviceId, opened.value);
     if (!replies.ok) return replies;
@@ -2113,6 +2506,12 @@ export class CompanionSyncSession {
       if (!frame.ok) return frame;
       sealed.push(frame.value);
     }
-    return ok(sealed);
+    return ok({ message: opened.value, replies: sealed });
+  }
+
+  /** Opens an incoming encrypted wire frame, advances any segmented `sync.hello`, runs `engine.handleMessage`, and seals replies. */
+  receiveFrame(rawFrame: unknown): CompanionResult<CompanionEncryptedFrame[]> {
+    const detailed = this.receiveFrameDetailed(rawFrame);
+    return detailed.ok ? ok(detailed.value.replies) : detailed;
   }
 }

@@ -182,7 +182,7 @@ describe("what the bubble says", () => {
 
   it.each([
     ["No route to the recipient within the fee limit", "Nenhuma rota até o destinatário dentro do limite de taxa"],
-    ["The wallet refused the payment: Not enough sats in your wallet", "A carteira recusou o pagamento. Sats insuficientes na sua carteira"],
+    ["The wallet refused the payment: Not enough sats in your wallet", "A carteira recusou o pagamento. Não há sats suficientes na sua carteira"],
     ["Insufficient token balance", "Saldo de tokens insuficiente"],
     ["The mint did not confirm the ecash", "O mint não confirmou o ecash"],
   ])("says why a payment failed in the app's language: %s", (reason, said) => {
@@ -234,6 +234,15 @@ describe("test sats", () => {
   ])("counts %s in %s", (_, payment, expected) => {
     show({ direction: "out", ...payment });
     expect(unit()).toHaveTextContent(new RegExp(`^${expected}$`));
+  });
+
+  // The engine's English says "sats" on every network: its error under a test request named real-looking sats.
+  it.each([
+    [TEST_MINT, "Not enough test sats in your wallet: 9,998 leave room for the fee"],
+    [REAL_MINT, "Not enough sats in your wallet: 9,998 leave room for the fee"],
+  ])("names the request's own sats in its error (%s)", (provider, line) => {
+    show(incomingRequest({ state: "failed", error: "Not enough sats in your wallet: 9998 sats leave room for the fee", target: target({ method: "cashu", network: provider === TEST_MINT ? "cashu-test" : "bitcoin", provider }) }));
+    expect(status()).toHaveTextContent(line);
   });
 
   it("uses invoices that decode as the networks they claim", () => {

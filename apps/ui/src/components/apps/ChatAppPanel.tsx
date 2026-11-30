@@ -9,6 +9,7 @@ import { appsBlock } from "../../lib/apps/availability";
 import { servicesPlatform } from "../../lib/platform";
 import { ChatOnScreen } from "../../lib/chatOnScreen";
 import { ownDirection } from "../../lib/ownDirection";
+import { isolate } from "../../lib/ownStatus";
 import { chatApp, setChatApp, updateChatApp } from "../../lib/apps/running";
 import { PeerAvatar } from "../Avatar";
 import { ChatConnection } from "../ChatConnection";
@@ -200,7 +201,10 @@ export function ChatAppPanelChrome({
           its words: Back, where the focus goes then, is described by it. */}
       <div role="status">
         {shown && app.stopped && <p id={stoppedId} data-testid="mini-app-stopped" className="m-0 p-6 text-center text-sm text-text-secondary">
-          {takedownText(title, app.stopped, t)}
+          {/* Its contact blocked: Open again is not offered, so the line does not ask for it, and says why. */}
+          {blocked && app.stopped.why === "unresponsive"
+            ? t("apps.view.stoppedUnresponsiveBlocked", { title: isolate(title), name: isolate(name) })
+            : takedownText(title, app.stopped, t)}
         </p>}
       </div>
       {/* Stopped by the watchdog: it may run fine once started again, and the person decides. */}

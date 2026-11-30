@@ -1,5 +1,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { callApi, type ApiContext } from "../src/api";
+import { CliError } from "../src/errors";
 import { error, ghostly, home, ok } from "./support/cli";
 // covers: headless.cli
 
@@ -31,7 +33,7 @@ describe("settings set", () => {
   it("refuses an unknown key or a value of the wrong kind as a usage error, before the profile opens", { timeout: 60_000 }, async () => {
     // Both opened the profile, asked the Pkarr relays, then answered bad_request (exit 1) with no "did you mean".
     const dir = home("settings-usage");
-    const keys = "relays, irohRelays, hyperdhtRelay, iceServers, publicProfiles, online, shareProfile, sendTyping, nick, autoDownloads, serveFiles, daemonPresence";
+    const keys = "relays, irohRelays, hyperdhtRelay, iceServers, publicProfiles, online, shareProfile, sendTyping, nick, autoDownloads, serveFiles, daemonPresence, escrowAutoApproveSats, escrowOwnerChat";
     const usage = (args: string[]) => ghostly(["--home", dir, "settings", "set", ...args]);
     expect(error(await usage(["sendtyping", "false"]), "usage", 2).message).toBe(`sendtyping is not a setting the CLI changes (did you mean sendTyping?): ghostly settings set takes ${keys} (ghostly help settings set)`);
     expect(error(await usage(["SENDTYPING", "false"]), "usage", 2).message).toContain("(did you mean sendTyping?)");
@@ -50,6 +52,22 @@ describe("settings set", () => {
     expect(error(await usage(["iceServers", '{"urls":"stun:127.0.0.1:3478"}']), "usage", 2).message).toBe(ice);
     // Nothing was made of the home: the profile never opened.
     expect(existsSync(dir) ? readdirSync(dir) : []).toEqual([]);
+  });
+
+  it("names escrowAutoApproveSats' range when a value is past the engine's cap", { timeout: 60_000 }, async () => {
+    // 9007199254740991 passed the CLI's "from 0 up" and the engine refused it as `engine` (exit 1): "is a non-negative
+    // integer number of test sats", which it is, without naming the cap of 2,100,000,000,000,000 (21M BTC in sats).
+    const dir = home("settings-escrow-cap");
+    const settings = "ghostly settings set <key> <json-value> [--force]";
+    for (const value of ["9007199254740991", "2100000000000001"]) {
+      expect(error(await ghostly(["--home", dir, "settings", "set", "escrowAutoApproveSats", value]), "usage", 2).message).toBe(`escrowAutoApproveSats takes a whole number from 0 to 2100000000000000, not "${value}": ${settings}`);
+    }
+    // A socket's caller (`settings.set`) is told the same range, as bad_request.
+    const api = callApi({} as ApiContext, "settings.set", { escrowAutoApproveSats: 9_007_199_254_740_991 });
+    await expect(api).rejects.toBeInstanceOf(CliError);
+    await expect(api).rejects.toMatchObject({ code: "bad_request", message: "escrowAutoApproveSats must be a whole number from 0 to 2100000000000000" });
+    // The cap itself is taken.
+    expect(ok(await ghostly(["--home", dir, "settings", "set", "escrowAutoApproveSats", "2100000000000000"])).escrowAutoApproveSats).toBe(2_100_000_000_000_000);
   });
 
   it("says a TURN server the CLI does not use on stderr: stdout holds the settings alone", { timeout: 60_000 }, async () => {

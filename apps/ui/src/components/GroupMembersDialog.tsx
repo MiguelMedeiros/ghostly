@@ -37,9 +37,9 @@ const focusLost = () => !document.activeElement || document.activeElement === do
 const HUB_ROLES = ["auto", "pin", "exclude"] as const;
 
 /** Of each 1:1 chat's link, what the panel reads: its name and picture, and whether its contact can be invited. */
-type DialogLink = Pick<LinkView, "id" | "label" | "peerNick" | "peerPubKeyZ32" | "peerAvatar" | "profile" | "groups" | "dataLink">;
-const dialogLink = ({ id, label, peerNick, peerPubKeyZ32, peerAvatar, profile, groups, dataLink }: LinkView): DialogLink =>
-  ({ id, label, peerNick, peerPubKeyZ32, peerAvatar, profile, groups, dataLink });
+type DialogLink = Pick<LinkView, "id" | "label" | "peerNick" | "peerPubKeyZ32" | "peerAvatar" | "profile" | "groups" | "dataLink" | "blocked">;
+const dialogLink = ({ id, label, peerNick, peerPubKeyZ32, peerAvatar, profile, groups, dataLink, blocked }: LinkView): DialogLink =>
+  ({ id, label, peerNick, peerPubKeyZ32, peerAvatar, profile, groups, dataLink, blocked });
 
 
 /** Who is in a group, with what role; what the admin can do about it; whom to invite; and who can read what. */
@@ -145,8 +145,9 @@ export function GroupMembersDialog({ group, onClose, focusKey, returnFocus }: { 
       if (document.activeElement === from || focusLost()) inviteList.current?.querySelector<HTMLElement>(`[data-link="${CSS.escape(linkId)}"]`)?.focus();
     });
   };
-  // Contacts: paired chats, minus members and pending invitations. Those without groups are shown, and say why.
-  const contacts = (links ?? []).filter(l => l.profile && !live.memberLinks[l.id]);
+  // Contacts: paired chats, minus members and pending invitations. Those without groups are shown, and say why. A blocked
+  // contact is not: my app drops its accept, so its invitation would wait for nothing.
+  const contacts = (links ?? []).filter(l => l.profile && !l.blocked && !live.memberLinks[l.id]);
   const invited = new Set(live.invited), full = live.members.length + live.invited.length >= MAX_GROUP_MEMBERS;
   // A member who is also a contact: the identities they shared in that chat. Community members are not contacts.
   const contactOf = (key: string) => {
@@ -330,8 +331,11 @@ const MemberRow = memo(function MemberRow({ member: m, focused, out, viaHub, pho
     <MemberAvatar src={photo} name={myNick || memberName(m, t)} />
     {/* The name keeps room for about 16 characters: the badges and an admin's buttons go under it when the row is narrower (a phone, a long word in another language). */}
     <span className="contact-row min-w-[8.5rem] flex-1">
-      <span className="flex min-w-0 items-center gap-1.5 text-sm"><span dir="auto" data-testid="group-member-name" className="min-w-0 truncate">{memberName(m, t)}</span>{!m.me && <ContactMarks peerKey={peerKey} testId="group-member-marks" />}{/* An unnamed member's name is its key already ("Member 3r69cg...d51a"): the key again was cut to one character on a phone. */}
-        {(m.me || m.nick) && <span data-testid="group-member-key" className="min-w-0 shrink-[100] truncate font-mono text-[10px] text-text-muted">{publicKeyLabel(m.key)}</span>}</span>
+      {/* The key is never cut: its start is what a contact with no name goes by, its end what the @ list and two members
+          of one name are told apart by. It went from one end or the other (its start in Arabic) beside a long name: it
+          goes under the name now, left to right in every language. */}
+      <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-sm"><span dir="auto" data-testid="group-member-name" className="min-w-0 truncate">{memberName(m, t)}</span>{!m.me && <ContactMarks peerKey={peerKey} testId="group-member-marks" />}{/* An unnamed member's name is its key already ("Member 3r69cg...d51a"): the key again was cut to one character on a phone. */}
+        {(m.me || m.nick) && <span dir="ltr" data-testid="group-member-key" className="shrink-0 font-mono text-[10px] text-text-muted">{publicKeyLabel(m.key)}</span>}</span>
       {status && <span className="block truncate text-[11px] text-text-muted" data-testid="group-member-status">{status}</span>}
       {/* A whole phrase under the status: "2 missing" beside a name read as two members missing, its meaning only in a tooltip. */}
       {m.missing > 0 && <span className="block text-[11px] text-warn-ink" data-testid="group-member-missing">{t(m.missing === 1 ? "group.members.missingOne" : "group.members.missing", { count: m.missing })}</span>}

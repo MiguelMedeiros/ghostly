@@ -1,7 +1,7 @@
 import { isZ32Key } from "./bytes";
 import type { Identity } from "./identity";
 import { createRelayPayload, newerPacket, openRelayPayload, parseRelayPayload, PKARR_FUTURE_SKEW_MS, readOwnRelayPayload, RELAY_PAYLOAD_MAX_BYTES, type GhostRecord, type SignedPacket } from "./pkarr";
-import { BATCH_CAPABILITY_TTL_MS, BATCH_MAX_KEYS, BATCH_WINDOW_MS, BatchCapabilityCache, batchResponseMaxBytes, encodeBatchRequest, isBatchUnsupportedStatus, parseBatchResponse, type BatchCapabilityState, type BatchKeyResult } from "./relayBatch";
+import { BATCH_CAPABILITY_TTL_MS, BATCH_MAX_KEYS, BATCH_RESPONSE_OVERHEAD_BYTES, BATCH_WINDOW_MS, BatchCapabilityCache, batchResponseMaxBytes, encodeBatchRequest, isBatchUnsupportedStatus, parseBatchMaxKeysError, parseBatchResponse, type BatchCapabilityState, type BatchKeyResult } from "./relayBatch";
 import { RelayBreaker, type DiscoveryStatus, type RelayBreakerOptions, type RelayFailure } from "./relayBreaker";
 import { PUSH_CAPABILITY_TTL_MS, PUSH_COALESCE_MS, PUSH_CONNECT_TIMEOUT_MS, PUSH_MAX_KEYS_PER_CONNECTION, PUSH_RECONNECT_BASE_MS, PUSH_RECONNECT_MAX_MS, RelayPushSubscriber, type PushCapabilityState, type RelayPushCallback, type RelayPushDeliveryMeta, type RelayPushStateEvent, type RelayWebSocketLike, type WatchKeyOptions } from "./relaySubscribe";
 import { DiscoveryBudgetError, isDiscoveryBudgetError, PublishFailedError, publishedNowhere, type DiscoveryChange, type PkarrRequestOptions, type PkarrTransport, type ServerTime } from "./transport";
@@ -800,6 +800,10 @@ export class RelayTransport implements PkarrTransport {
   private readonly pushedUnread = new Set<string>();
   /** Per relay and key (`${relay} ${key}`), when that relay last pushed or answered a read (`PUSH_SAFETY_POLL_MS`). */
   private readonly relayReadAt = new Map<string, number>();
+  /** Relays whose push stream is currently in the `"connected"` state. */
+  private readonly pushConnectedRelays = new Set<string>();
+  /** Timestamp when each relay's push stream last left `"connected"`, guarding pre-disconnect in-flight HTTP reads. */
+  private readonly pushDisconnectedAt = new Map<string, number>();
   private closed = false;
 
   constructor(options: RelayTransportOptions = {}) {
@@ -838,11 +842,13 @@ export class RelayTransport implements PkarrTransport {
       ...options.breaker,
       onTrip: (relay, reason, forMs) => {
         log(`relay ${new URL(relay).host} ${reason === "no answer" ? "did not answer" : reason === "slow" ? "answered too slowly" : `failed (${reason})`}; asked again in ${Math.round(forMs / 1000)} s`);
+        this.pushSubscriber?.suspendRelay(relay, forMs);
         options.breaker?.onTrip?.(relay, reason, forMs);
         this.changed("tripped");
       },
       onRecover: (relay) => {
         log(`relay ${new URL(relay).host} answers again`);
+        this.pushSubscriber?.resumeRelay(relay);
         options.breaker?.onRecover?.(relay);
         this.changed("recovered");
       },
@@ -858,15 +864,19 @@ export class RelayTransport implements PkarrTransport {
     return { path: this.lastRelay ? { via: "relay", relay: this.lastRelay } : null, relays };
   }
 
-  /** Back online on some network: relays that failed (or rate limited this address) on the old one are asked again. */
-  networkChanged(): void {
+  /**
+   * Back online on some network: relays that failed (or rate limited this address) on the old one are asked again.
+   * `returned`: the app is back in front on the same network: the pushed streams still up stay as they are, and what
+   * each relay can do (batch reads, push) is still known.
+   */
+  networkChanged(params: { returned?: boolean } = {}): void {
     if (this.closed) return;
     this.breaker.reset();
     this.networkCooldown.clear();
     this.coolingDown.clear();
     this.slowUntil.clear();
-    this.batchCapability.clear();
-    this.pushSubscriber?.networkChanged();
+    if (!params.returned) this.batchCapability.clear();
+    this.pushSubscriber?.networkChanged(params);
     this.changed("recovered");
   }
 
@@ -950,6 +960,10 @@ export class RelayTransport implements PkarrTransport {
     }
     this.keyListeners.delete(pubKeyZ32);
     this.pushedUnread.delete(pubKeyZ32);
+    this.readAt.delete(pubKeyZ32);
+    for (const slot of this.relayReadAt.keys()) {
+      if (slot.slice(slot.lastIndexOf(" ") + 1) === pubKeyZ32) this.relayReadAt.delete(slot);
+    }
     const unsub = this.keyUnsubscribers.get(pubKeyZ32);
     if (unsub) {
       this.keyUnsubscribers.delete(pubKeyZ32);
@@ -983,6 +997,8 @@ export class RelayTransport implements PkarrTransport {
     this.keyUnsubscribers.clear();
     this.pushedUnread.clear();
     this.relayReadAt.clear();
+    this.pushConnectedRelays.clear();
+    this.pushDisconnectedAt.clear();
     if (this.pushSubscriber) {
       this.pushSubscriber.close();
       this.pushSubscriber = null;
@@ -991,13 +1007,58 @@ export class RelayTransport implements PkarrTransport {
 
   private ensurePushSubscriber(): RelayPushSubscriber {
     if (!this.pushSubscriber) {
+      const userOnState = this.pushOptions.onRelayState;
       this.pushSubscriber = new RelayPushSubscriber({
         relays: this.relays,
         fetch: this.fetchFn,
+        blockedFor: (relay) => this.breaker.blockedFor(relay),
         ...this.pushOptions,
+        onRelayState: (event) => {
+          this.handlePushRelayState(event);
+          userOnState?.(event);
+        },
       });
     }
     return this.pushSubscriber;
+  }
+
+  private handlePushRelayState(event: RelayPushStateEvent): void {
+    if (event.state === "connected") {
+      this.pushConnectedRelays.add(event.relay);
+      return;
+    }
+    if (this.pushConnectedRelays.delete(event.relay)) {
+      this.dropRelayPushFreshness(event.relay);
+    }
+  }
+
+  /**
+   * Drops push freshness marks (`relayReadAt`) for `relay` when its push connection disconnects, and recomputes or
+   * clears `readAt` / `pushedUnread` for keys whose freshness came solely from `relay` so the first read after a
+   * reconnect queries the relay (warming a restarted proxy relay's cold cache from upstream).
+   */
+  private dropRelayPushFreshness(relay: string): void {
+    this.pushDisconnectedAt.set(relay, Date.now());
+    const prefix = `${relay} `;
+    for (const slot of this.relayReadAt.keys()) {
+      if (!slot.startsWith(prefix)) continue;
+      const key = slot.slice(prefix.length);
+      this.relayReadAt.delete(slot);
+      let latestOther: number | undefined;
+      for (const other of this.relays) {
+        if (other === relay) continue;
+        const at = this.relayReadAt.get(`${other} ${key}`);
+        if (at !== undefined && (latestOther === undefined || at > latestOther)) {
+          latestOther = at;
+        }
+      }
+      if (latestOther !== undefined) {
+        this.readAt.set(key, latestOther);
+      } else {
+        this.readAt.delete(key);
+        this.pushedUnread.delete(key);
+      }
+    }
   }
 
   private handlePushedPacket(packet: SignedPacket, meta: RelayPushDeliveryMeta): void {
@@ -1009,11 +1070,9 @@ export class RelayTransport implements PkarrTransport {
     this.sawTimestamp(key, packet.timestampMicros);
     this.newest.set(key, next);
     this.missing.delete(key);
+    // A pushed frame proves the persistent stream is alive, not that HTTP GET/PUT answers: leave the HTTP
+    // circuit breaker, GET network cool-down, slow demotion, and unanswering timestamps untouched.
     const now = Date.now();
-    this.answeredAt.set(meta.relay, now);
-    this.networkCooldown.delete(`GET ${meta.relay}`);
-    this.slowUntil.delete(meta.relay);
-    this.breaker.success(meta.relay, this.relays);
     this.lastRelay = meta.relay;
     this.answeredRead(key);
     this.markRelayRead(meta.relay, key, now);
@@ -1078,6 +1137,7 @@ export class RelayTransport implements PkarrTransport {
     const keep = new Set(this.relays);
     this.batchCapability.prune(keep);
     for (const slot of this.relayReadAt.keys()) if (!keep.has(slot.slice(0, slot.lastIndexOf(" ")))) this.relayReadAt.delete(slot);
+    for (const r of this.pushDisconnectedAt.keys()) if (!keep.has(r)) this.pushDisconnectedAt.delete(r);
     if (!this.closed) this.pushSubscriber?.setRelays(this.relays);
   }
 
@@ -1647,7 +1707,9 @@ export class RelayTransport implements PkarrTransport {
       }
       this.lastRelay = relay;
       this.answeredRead(pubKeyZ32);
-      this.markRelayRead(relay, pubKeyZ32);
+      if (attempt.started >= (this.pushDisconnectedAt.get(relay) ?? 0)) {
+        this.markRelayRead(relay, pubKeyZ32);
+      }
       this.readFrom(pubKeyZ32, relay);
       return this.newest.get(pubKeyZ32) ?? null;
     }
@@ -1737,9 +1799,15 @@ export class RelayTransport implements PkarrTransport {
     }
   }
 
+  /** Effective maximum keys coalesced into one `POST /batch` on `relay` (client cap bounded by any learned relay cap). */
+  private effectiveBatchMaxKeys(relay: string): number {
+    const relayCap = this.batchCapability.maxKeys(relay);
+    return relayCap === undefined ? this.batchMaxKeys : Math.min(this.batchMaxKeys, relayCap);
+  }
+
   /** Whether `relay` may coalesce reads into `POST /batch` (enabled, cap >= 2, and not cached as unsupported). */
   private canBatch(relay: string): boolean {
-    return this.batchEnabled && this.batchMaxKeys >= 2 && this.batchCapability.get(relay) !== "unsupported";
+    return this.batchEnabled && this.effectiveBatchMaxKeys(relay) >= 2 && this.batchCapability.get(relay) !== "unsupported";
   }
 
   /** Whether a new batch may open on `relay`: never opens a second concurrent probe while an `unknown` probe is in flight. */
@@ -1748,11 +1816,11 @@ export class RelayTransport implements PkarrTransport {
     return this.batchCapability.get(relay) === "supported" || !this.batchProbing.has(relay);
   }
 
-  /** An open coalescing batch for `(relay, lane)` that can accept `pubKeyZ32` without exceeding `batchMaxKeys`. */
+  /** An open coalescing batch for `(relay, lane)` that can accept `pubKeyZ32` without exceeding `effectiveBatchMaxKeys`. */
   private openBatchFor(relay: string, lane: BatchLane, pubKeyZ32: string): PendingBatch | undefined {
     const batch = this.pendingBatches.get(`${relay} ${lane}`);
     if (!batch || batch.flushed) return undefined;
-    if (batch.waiters.size >= this.batchMaxKeys && !batch.waiters.has(pubKeyZ32)) return undefined;
+    if (batch.waiters.size >= this.effectiveBatchMaxKeys(relay) && !batch.waiters.has(pubKeyZ32)) return undefined;
     return batch;
   }
 
@@ -1793,7 +1861,7 @@ export class RelayTransport implements PkarrTransport {
     }
     // If the batch reached its key cap, detach it from pendingBatches so further reads open a fresh batch,
     // and flush immediately when a timer window is active.
-    if (batch.waiters.size >= this.batchMaxKeys) {
+    if (batch.waiters.size >= this.effectiveBatchMaxKeys(batch.relay)) {
       const slot = `${batch.relay} ${batch.lane}`;
       if (this.pendingBatches.get(slot) === batch) this.pendingBatches.delete(slot);
       if (batch.timer) this.flushBatch(batch);
@@ -1957,6 +2025,9 @@ export class RelayTransport implements PkarrTransport {
         async (r, signal) => {
           status = r.status;
           if (r.ok) rawBody = await readRelayBody(r, signal, batchResponseMaxBytes(keys.length));
+          else if (r.status === 400 || r.status === 413) {
+            rawBody = await readRelayBody(r, signal, BATCH_RESPONSE_OVERHEAD_BYTES).catch(() => undefined);
+          }
         },
         fetchController.signal,
       );
@@ -1973,6 +2044,24 @@ export class RelayTransport implements PkarrTransport {
         return;
       }
       if (!response.ok || !rawBody) {
+        if (status === 400 || status === 413) {
+          const reportedCap = parseBatchMaxKeysError(rawBody);
+          if (reportedCap !== null || !batch.isProbe) {
+            const prevCap = this.effectiveBatchMaxKeys(relay);
+            const nextCap = reportedCap !== null && reportedCap < prevCap
+              ? Math.min(this.batchMaxKeys, reportedCap)
+              : Math.min(prevCap - 1, Math.floor(keys.length / 2));
+            if (nextCap < 2) {
+              fallbackUnsupported();
+              return;
+            }
+            this.batchCapability.mark(relay, true, Date.now(), nextCap);
+            this.breaker.cancel(relay);
+            batch.refund?.();
+            this.fallbackBatchToSingle(relay, active, false);
+            return;
+          }
+        }
         // While capability is unknown (probe), only 429/5xx counts as a relay failure; other 4xx/non-JSON responses fall back.
         if (batch.isProbe && status < 500) {
           fallbackUnsupported();

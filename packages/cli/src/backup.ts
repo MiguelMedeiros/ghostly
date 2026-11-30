@@ -230,6 +230,7 @@ export const BACKUP_METHODS: Record<string, Method> = {
     const passphrase = str(params, "passphrase"), unsealed = bool(params, "noPassphrase");
     if (!passphrase && !unsealed) throw new CliError("bad_request", "passphrase is required (or noPassphrase: true for a backup anyone can read)");
     if (passphrase && unsealed) throw new CliError("bad_request", "Give a passphrase or noPassphrase, not both");
+    if (unsealed && ctx.runtime.messageStore?.sealed) throw new CliError("refused", "This profile is encrypted: back it up with a passphrase, not --no-passphrase");
     // The folder it goes in, checked first: a missing one is named, not the file written beside `path`.
     const folder = dirname(path);
     if (!(await stat(folder)).isDirectory()) throw new CliError("not_found", `${folder} is a file, not a folder`);
@@ -555,7 +556,7 @@ export function passphraseForms(given: string): string[] {
  * next call, where the disk's ENOSPC comes. A write that takes nothing is the same full disk, as ENOSPC says it,
  * naming `file` when given.
  */
-async function writeAll(handle: FileHandle, chunk: Uint8Array, position?: number, file?: string): Promise<void> {
+export async function writeAll(handle: FileHandle, chunk: Uint8Array, position?: number, file?: string): Promise<void> {
   for (let at = 0; at < chunk.length;) {
     const { bytesWritten } = await handle.write(chunk, at, chunk.length - at, position === undefined ? null : position + at);
     if (!bytesWritten) throw localFileError(Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC", syscall: "write" }), file)!;

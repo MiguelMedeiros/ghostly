@@ -153,6 +153,7 @@ function memoryStore(messages: StoredMessage[]): GroupStore {
     },
     deleteGroup: async id => { groups.delete(id); live.delete(id); light.delete(id); for (let i = messages.length - 1; i >= 0; i--) if (messages[i].linkId === `group:${id}`) messages.splice(i, 1); },
     getMessages: async linkId => messages.filter(m => m.linkId === linkId).sort((a, b) => a.timestamp - b.timestamp),
+    getMessage: async (linkId, id) => messages.find(m => m.linkId === linkId && m.id === id),
     getGroupLive: async () => structuredClone(live),
     putGroupLive: async (id, row) => { live.set(id, structuredClone(row)); },
     getGroupLight: async () => structuredClone(light),

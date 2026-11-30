@@ -22,5 +22,12 @@ export function settingsPatchProblem(patch: Record<string, unknown>): string | n
   const hold = patch.holdStorage;
   if (hold !== undefined && hold !== null && !isObject(hold)) return "holdStorage is the S3 storage and its space, or null";
   if (patch.nostr !== undefined && !isObject(patch.nostr)) return "nostr is an object of Nostr settings";
+  if (
+    patch.escrowAutoApproveSats !== undefined &&
+    !(typeof patch.escrowAutoApproveSats === "number" && Number.isSafeInteger(patch.escrowAutoApproveSats) && patch.escrowAutoApproveSats >= 0 && patch.escrowAutoApproveSats <= 2_100_000_000_000_000)
+  ) {
+    return "escrowAutoApproveSats is a whole number of test sats from 0 to 2100000000000000";
+  }
+  if (patch.escrowOwnerChat !== undefined && typeof patch.escrowOwnerChat !== "string") return "escrowOwnerChat is a text";
   return null;
 }

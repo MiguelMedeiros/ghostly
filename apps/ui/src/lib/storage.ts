@@ -1,4 +1,5 @@
 import { MAX_NICK_LENGTH, sanitizeDisplayText, type LinkParams } from "@ghostly/core";
+import { isHiddenPlsEscrowProtocolMessage } from "@ghostly/browser/shared/plsEscrowFilter";
 import type { ChatMessage, ChatSession } from "./types";
 
 /**
@@ -578,6 +579,15 @@ function tellUnsaved(): void {
  */
 export function saveSession(session: ChatSession): boolean {
   const key = getKey(session.id);
+  if (engineSessions.has(key)) {
+    let existingRaw: string | null;
+    try { existingRaw = readKey(key); } catch { existingRaw = engineSessions.get(key)?.metaRaw ?? null; }
+    if (existingRaw === null) {
+      engineBacked.delete(key);
+      engineSessions.delete(key);
+      engineMessageIds.delete(key);
+    }
+  }
   if (engineBacked.has(key)) {
     const clean = normalizedNames(session);
     const next: ChatSession = { ...clean, messages: clean.messages.slice() };
@@ -1377,16 +1387,49 @@ function setReadCount(sessionId: string, count: number, lastId?: string): void {
   }
 }
 
+let sessionReadListener: ((sessionId: string, upToTimestamp: number, messageId?: string) => void) | null = null;
+
+export function setSessionReadListener(
+  listener: ((sessionId: string, upToTimestamp: number, messageId?: string) => void) | null,
+): void {
+  sessionReadListener = listener;
+}
+
 export function markSessionAsRead(sessionId: string): void {
   const session = readShown(sessionId)?.parsed;
   if (!session) return;
+  const prevRead = getLastReadCount(sessionId);
   const total = (session.older ?? 0) + session.messages.length;
   // While session sync is active and this chat has not hydrated from the engine yet, never lower its stored read mark.
-  if (syncActive && !engineBacked.has(getKey(sessionId)) && total < getLastReadCount(sessionId)) {
+  if (syncActive && !engineBacked.has(getKey(sessionId)) && total < prevRead) {
     return;
   }
-  const lastId = session.messages[session.messages.length - 1]?.id;
-  setReadCount(sessionId, total, lastId);
+  const newest = session.messages[session.messages.length - 1];
+  setReadCount(sessionId, total, newest?.id);
+  if (total > prevRead && newest && sessionReadListener) {
+    sessionReadListener(sessionId, newest.timestamp, newest.id);
+  }
+}
+
+/**
+ * Advances `sessionId`'s read mark for an inbound `companion-sync/1` `chat.read` cursor, never lowering an already
+ * higher local read mark. When `messageId` is held locally, advances to that row only; `upToTimestamp` is used only as
+ * fallback when `messageId` is absent or unknown locally.
+ */
+export function advanceSessionReadTo(sessionId: string, upToTimestamp: number, messageId?: string): boolean {
+  const session = readShown(sessionId)?.parsed;
+  if (!session || (upToTimestamp <= 0 && !messageId)) return false;
+  let idx = messageId ? session.messages.findIndex((m) => m.id === messageId) : -1;
+  if (idx < 0 && upToTimestamp > 0) {
+    for (let i = 0; i < session.messages.length; i++) {
+      if (session.messages[i]!.timestamp <= upToTimestamp) idx = i;
+    }
+  }
+  if (idx < 0) return false;
+  const nextRead = (session.older ?? 0) + idx + 1;
+  if (nextRead <= getLastReadCount(sessionId)) return false;
+  setReadCount(sessionId, nextRead, session.messages[idx]?.id);
+  return true;
 }
 
 /**
@@ -1416,7 +1459,11 @@ export function flushEngineUnreadCounts(): void {
  */
 function countsAsUnread(message: ChatMessage): boolean {
   if (message.callEvent) return message.callEvent.type === "call_missed";
-  return message.sender !== "me" && message.systemEvent?.type !== "join";
+  return (
+    message.sender !== "me" &&
+    message.systemEvent?.type !== "join" &&
+    !isHiddenPlsEscrowProtocolMessage(message)
+  );
 }
 
 /** The most calls one line says it stands for: a stored count past it (a damaged or hand-edited copy) reads as this. */

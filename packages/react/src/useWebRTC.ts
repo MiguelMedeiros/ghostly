@@ -1041,8 +1041,9 @@ export function useWebRTC({
         letGo();
         throw error;
       }
-      // Hung up while the track was swapped (the Linux Desktop opens the device meanwhile): the call's tracks were stopped without this one.
-      if (attemptRef.current !== attempt || !localStreamRef.current) {
+      // Hung up while the track was swapped (the Linux Desktop opens the device meanwhile): the call's tracks were stopped
+      // without this one. Or something else was asked for meanwhile (the camera turned on): that one wins.
+      if (attemptRef.current !== attempt || !localStreamRef.current || pictureRequestRef.current !== request) {
         letGo();
         return;
       }
@@ -1059,7 +1060,7 @@ export function useWebRTC({
       const voice = localStreamRef.current?.getAudioTracks()[0];
       const audioSender = audioTransceiver(pc)?.sender;
       const { mixAudio } = mediaRef.current;
-      if (sound && voice && audioSender && mixAudio && attemptRef.current === attempt) {
+      if (sound && voice && audioSender && mixAudio && attemptRef.current === attempt && pictureRequestRef.current === request) {
         let mix: CallAudioMix | null = null;
         try {
           mix = mixAudio(voice, sound);
@@ -1078,6 +1079,17 @@ export function useWebRTC({
       }
       if (attemptRef.current !== attempt || !localStreamRef.current) {
         track?.stop();
+        return;
+      }
+      // Something else was asked for while the sound went on (the camera turned on): that one wins. This screen's
+      // mix, when the other one did not let it go already, goes here, and the microphone alone goes out again.
+      if (pictureRequestRef.current !== request) {
+        if (sound && screenSoundRef.current?.sound === sound) {
+          letScreenSoundGo(screenSoundRef);
+          setScreenSound(false);
+          await audioSender?.replaceTrack(localStreamRef.current.getAudioTracks()[0] ?? null).catch(() => {});
+        }
+        letGo();
         return;
       }
 
@@ -1105,6 +1117,9 @@ export function useWebRTC({
       // The camera is on now: a note still up that it is off would say the opposite.
       if (next === "camera") setMediaProblemShownState((shown) => (shown?.id === cameraOffShownRef.current ? null : shown));
       publishPicture(next);
+      // The browser's "Stop sharing" pressed while the share was set up ended the track before anyone listened, and
+      // the listener would wait for this share to finish anyway (one share action at a time): it stops now.
+      if (next === "screen" && track?.readyState === "ended") await stopSharingRef.current().catch(() => {});
     },
     [setPicture, publishPicture, captureFrom],
   );
@@ -1555,7 +1570,11 @@ export function useWebRTC({
       // While a screen's sound is mixed in, the mix stays on the sender and takes the new microphone in.
       const mixed = screenSoundRef.current;
       if (mixed) mixed.mix.setVoice(track);
-      else await sender.replaceTrack(track);
+      else {
+        await sender.replaceTrack(track);
+        // A screen's sound mixed in meanwhile took the microphone the call had then, which goes below: it takes this one.
+        screenSoundRef.current?.mix.setVoice(track);
+      }
     } catch (error) {
       track.stop();
       throw error;

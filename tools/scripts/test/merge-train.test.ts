@@ -3717,6 +3717,145 @@ describe("a pull request on hold (queue:hold)", () => {
   });
 });
 
+describe("a pull request moved to another base while the run reads the line", () => {
+  // GitHub merges a pull request into the base it has when asked, and the merge's `sha` guards only the head: the read
+  // right before a landing must still find the base this run reads the line for. The run read its events before the
+  // move, so the check at the start of the run (`baseChangedAfterQueue`) does not see it.
+  const meanwhile = (repo: ReturnType<typeof fakeRepo>, change: () => void) => {
+    const lastEditors = repo.gh.lastEditors;
+    repo.gh.lastEditors = async (ids) => (change(), (repo.gh.lastEditors = lastEditors), lastEditors(ids));
+  };
+  /** GitHub logs the move, past the events the run already read (a new list: the run keeps the one it read). */
+  const retarget = (repo: ReturnType<typeof fakeRepo>, n: number, to: string) => {
+    repo.pulls.get(n)!.base = to;
+    repo.events.set(n, [...repo.events.get(n)!, { event: "base_ref_changed", created_at: "2026-10-09T10:00:00Z" }]);
+  };
+  const left = (n: number) => `#${n} changed or left the line since this run read it, so it does not land alone.`;
+
+  it("never merges a lone one up to date and green into the base it was moved to", async () => {
+    const repo = fakeRepo();
+    repo.tips.main = "dev0"; // main at dev's commit, as right after a release: GitHub would merge it there
+    repo.add(11);
+    meanwhile(repo, () => retarget(repo, 11, "main"));
+    const r = await repo.run();
+    expect(repo.merges).toEqual([]);
+    expect(r).toMatchObject({ merged: [], dropped: [], inFlight: null });
+    expect(r.log).toContain(left(11));
+    expect(repo.tips).toMatchObject({ dev: "dev0", main: "dev0" });
+    expect(repo.pulls.get(11)).toMatchObject({ open: true, base: "main" });
+  });
+
+  it("never merges a lone one in flight on its rebase into the base it was moved to", async () => {
+    const repo = fakeRepo();
+    repo.add(11, { behind: true });
+    await repo.run();
+    repo.settle();
+    repo.tips.main = repo.tips.dev;
+    meanwhile(repo, () => retarget(repo, 11, "main"));
+    const r = await repo.run();
+    expect(repo.merges).toEqual([]);
+    expect(r.merged).toEqual([]);
+    expect(r.log).toContain(left(11));
+    expect(repo.tips).toMatchObject({ dev: "dev0", main: "dev0" });
+  });
+
+  it("leaves one moved to another train's base to that train, which takes it out as one whose base changed", async () => {
+    const repo = fakeRepo();
+    repo.tips["epic/x"] = "dev0";
+    repo.add(11);
+    meanwhile(repo, () => retarget(repo, 11, "epic/x"));
+    expect((await repo.run()).merged).toEqual([]);
+    const r = await repo.run({ base: "epic/x" });
+    expect(r.dropped).toEqual([11]);
+    expect(r.log.join("\n")).toMatch(/DROP #11 \(base changed since it was queued\)/);
+    expect(repo.comments.get(11)!.at(-1)!.body).toMatch(/base of this pull request changed after it was queued/);
+    expect(repo.landed).toEqual([]);
+  });
+
+  it("still takes out one moved before the run reads the line, as before", async () => {
+    const repo = fakeRepo();
+    repo.tips["epic/x"] = "dev0";
+    repo.add(11);
+    retarget(repo, 11, "epic/x");
+    expect((await repo.run()).merged).toEqual([]); // dev's run no longer lists it
+    const r = await repo.run({ base: "epic/x" });
+    expect(r.dropped).toEqual([11]);
+    expect(repo.merges).toEqual([]);
+    expect(repo.landed).toEqual([]);
+  });
+
+  it("never merges one that changes a workflow, up to date and green, into the base it was moved to, nor sends it to a coordinator", async () => {
+    const repo = fakeRepo();
+    repo.tips.main = "dev0";
+    repo.add(12);
+    repo.files.set(12, [".github/workflows/ci.yml"]);
+    meanwhile(repo, () => retarget(repo, 12, "main"));
+    const r = await repo.run();
+    expect(repo.merges).toEqual([]);
+    expect(r).toMatchObject({ merged: [], dropped: [] });
+    expect(r.log).toContain(left(12));
+    expect(repo.pulls.get(12)!.labels).toEqual([LABEL.queue]);
+  });
+
+  it("never merges a queue:priority one going ahead of a held batch into the base it was moved to", async () => {
+    const repo = fakeRepo();
+    for (const n of [11, 12]) repo.add(n);
+    await repo.run();
+    repo.runs.set("dev0", red);
+    repo.settle([11, 12]);
+    expect((await repo.run()).log.join("\n")).toMatch(/HOLD #9000: .*itself is red/);
+    repo.tips.main = "dev0";
+    repo.add(13, { priority: true });
+    meanwhile(repo, () => retarget(repo, 13, "main"));
+    const r = await repo.run();
+    expect(repo.merges).toEqual([]);
+    expect(r.merged).toEqual([]);
+    expect(r.log).toContain(left(13));
+    expect(r.inFlight).toBe(9000);
+    expect(repo.members()).toEqual([11, 12]);
+  });
+
+  it("lands the ones of a green batch ahead of a member moved to another base, never that one, and the rest go on without it", async () => {
+    const repo = fakeRepo();
+    for (const n of [11, 12, 13]) repo.add(n);
+    await repo.run();
+    const b = repo.batch()!.number;
+    repo.settle();
+    repo.tips.main = "s11"; // where dev is once #11 landed: GitHub would squash #12 there
+    meanwhile(repo, () => retarget(repo, 12, "main"));
+    const r = await repo.run();
+    expect(repo.merges).toEqual(["squash #11"]);
+    expect(r.merged).toEqual([11]);
+    expect(repo.tips).toMatchObject({ dev: "s11", main: "s11" });
+    expect(repo.comments.get(b)!.at(-1)!.body).toMatch(/#11 landed on `dev`, and the landing stopped there: #12 changed or left the line\. #12 #13 did not land/);
+    expect(repo.pulls.get(12)).toMatchObject({ open: true, base: "main" });
+    expect(repo.pulls.get(12)!.merged).toBeUndefined();
+    expect(repo.batch()).toBeUndefined(); // #12 boards no new batch on dev in this run
+    expect(r.inFlight).toBe(13); // alone now, rebased onto dev
+    repo.settle();
+    expect((await repo.run()).merged).toEqual([13]);
+    expect(repo.landed).toEqual(["#11", "#13"]);
+  });
+
+  it("never closes as merged a member of an epic's batch moved to another base: the batch closes, and the rest land on the epic", async () => {
+    const repo = fakeRepo();
+    for (const n of [11, 12]) repo.add(n, { base: "epic/x" });
+    await repo.run({ base: "epic/x" });
+    const b = repo.batch()!.number;
+    repo.settle();
+    meanwhile(repo, () => retarget(repo, 12, "dev"));
+    const r = await repo.run({ base: "epic/x" });
+    expect(r.closed).toContain(b);
+    expect(repo.comments.get(b)!.map((c) => c.body)).toContain("Merge train: #12 changed or left the line, so this batch closes; the rest go back to the line.");
+    expect(repo.pulls.get(12)).toMatchObject({ open: true, base: "dev" });
+    expect(repo.pulls.get(12)!.merged).toBeUndefined();
+    expect(repo.comments.get(12)!.map((c) => c.body)).not.toContain(`Merged via #${b}.`);
+    expect(repo.landed).toEqual(["#11"]);
+    expect(r.merged).toEqual([11]);
+    expect(repo.tips.dev).toBe("dev0");
+  });
+});
+
 describe("a pull request with a review running (Review: in progress)", () => {
   const said = (repo: ReturnType<typeof fakeRepo>, n: number) => repo.comments.get(n)!.filter((c) => c.user?.login === "train").at(-1)!.body;
   const start = Date.parse("2026-11-17T19:45:00Z");

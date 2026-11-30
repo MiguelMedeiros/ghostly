@@ -14,7 +14,11 @@ import { setCallNoPath, useCallNoPath } from "../lib/callNoPath";
 import { asksEachAlone } from "../desktop/androidMediaDenied";
 import { createPortal } from "react-dom";
 import { ChatHoldDialog, ChatHoldLine } from "../components/ChatHoldDialog";
-const ContactIdentitiesPanel = lazy(() => import("../components/identities/ContactIdentitiesPanel").then(m => ({ default: m.ContactIdentitiesPanel })));
+const ContactIdentitiesPanel = lazyPart(
+  () => import("../components/identities/ContactIdentitiesPanel").then(m => m.ContactIdentitiesPanel),
+  { dialog: true, closeOf: p => p.onClose },
+);
+import { lazyPart } from "../components/LazyPart";
 import { FaceCorner, IdentityMenuItem, IdentityStack } from "../components/identities/ContactMarks";
 import { shownContactName, useChosenProfile, useContactFace } from "../components/identities/contactFace";
 import { providerLabel } from "../lib/identities";
@@ -25,7 +29,7 @@ import { ChatAppResumeSlot, ChatAppSlot } from "../components/apps/ChatAppSlot";
 import { appWithContact, chatAppOver, takeOpenRequest, useChatAppCovers, useOpenRequested } from "../lib/apps/running";
 import { useToast } from "../hooks/useToast";
 import { Toast } from "../components/ui/Toast";
-import { openAppInChat } from "../lib/apps/installed";
+import { openAppInChat, useInstalledApps } from "../lib/apps/installed";
 import { rowDaysReader } from "../lib/chatDays";
 import { readContactNick, rowPicker, type NickRead } from "../lib/chatRows";
 import { useAppsAvailable } from "../lib/apps/flag";
@@ -127,11 +131,12 @@ import { useForwarding } from "../hooks/useForwarding";
 import { useChatSearch } from "../hooks/useChatSearch";
 import { ChatSearchBar, SearchIcon } from "../components/chat/ChatSearch";
 import { PinnedBar } from "../components/chat/PinnedBar";
+import { EscrowBarSlot } from "../components/chat/EscrowBarSlot";
 import { ChatBlockedLine } from "../components/chat/ChatBlockedLine";
 import { OfflineBanner } from "../components/OfflineBanner";
 import { ReconnectingBanner } from "../components/ReconnectingBanner";
 import { TasksButton } from "../components/chat/TasksButton";
-import { cardEntries, goingCardCount } from "../lib/statusCards";
+import { appCardsShown, cardEntries, goingCardCount, isHiddenPlsEscrowProtocolMessage, panelCard, routineStacksReader } from "../lib/statusCards";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { usePhoneHeader } from "../hooks/usePhoneHeader";
 import { UsageButton } from "../components/chat/UsageMeter";
@@ -140,7 +145,6 @@ import { WorkingLine } from "../components/chat/WorkingMark";
 import { useWorkingOf } from "../hooks/useWorking";
 import { useJumpTo } from "../hooks/useJumpTo";
 import { RoutineStack } from "../components/chat/RoutineCard";
-import { appCardsShown, panelCard, routineStacksReader } from "../lib/statusCards";
 import { scrollIntoViewGently } from "../lib/motion";
 import { MessageAnnouncer } from "../components/chat/MessageAnnouncer";
 import { usePageShown } from "../hooks/usePageShown";
@@ -237,7 +241,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   );
 
   const {
-    messages,
+    messages: rawMessages,
     loaded,
     status,
     sendMessage,
@@ -255,6 +259,26 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     deleteMessage,
     setNick,
   } = useChat(params);
+  const peerKeyForEscrows = params?.peerPubKeyB64;
+  const ingestedEscrowKey = useEngineValue((s) => {
+    if (!peerKeyForEscrows || !s?.escrows?.length) return "";
+    const linkId = s.links.find((l) => l.peerPubKeyZ32 === peerKeyForEscrows)?.id;
+    if (!linkId) return "";
+    return s.escrows
+      .filter((e) => e.linkId === linkId)
+      .map((e) => e.id)
+      .sort()
+      .join(",");
+  });
+  const ingestedEscrowIds = useMemo(
+    () => new Set(ingestedEscrowKey ? ingestedEscrowKey.split(",") : []),
+    [ingestedEscrowKey],
+  );
+  const pickVisibleMessage = useMemo(
+    () => rowPicker<ChatMessage, ChatMessage>((m) => (isHiddenPlsEscrowProtocolMessage(m, ingestedEscrowIds) ? undefined : m)),
+    [ingestedEscrowIds],
+  );
+  const messages = useMemo(() => pickVisibleMessage(rawMessages), [pickVisibleMessage, rawMessages]);
   // The composer's Translate, in a chat that translates and has a language of its own.
   const { translation: composerTranslation, question: translateQuestion } = useComposerTranslation(sessionId);
 
@@ -429,7 +453,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   const peerKey = params?.peerPubKeyB64;
   // Read without its older messages (just started, the engine's history not in yet): a quote's original may be among them.
   const [readReplies] = useState(() => replyIndexer());
-  const quoteIndex = useMemo(() => readReplies(messages, !!(sessionId && loadShownSession(sessionId)?.older)), [messages, sessionId, readReplies]);
+  const quoteIndex = useMemo(() => readReplies(rawMessages, !!(sessionId && loadShownSession(sessionId)?.older)), [rawMessages, sessionId, readReplies]);
   /**
    * The message the composer answers (WISP 400 § Replies): a paired chat's only. Read as the chat has it now: the
    * contact's edit shows in the bar, and a message deleted (here, or for everyone) lets the bar go, its words with it.
@@ -516,7 +540,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
         addSystemMessage({ id: `me_${timestamp}`, text, sender: "me", timestamp, paymentId });
         return null;
       } catch (e) {
-        return problemText(e, t);
+        return problemText(e, t, "generic", network);
       }
     },
     [wallet, peerKey, addSystemMessage, t],
@@ -590,6 +614,9 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   const appsOn = useAppsAvailable();
   // An app card shows as a card here, so its quote and the pinned bar read it as one; else its text (appCardsShown).
   const appCards = appCardsShown(paired ? chatLink?.id : undefined, appsOn);
+  // They name an app installed here as its card does, read again when the list is (ChatRow's line, Saved).
+  const hasAppCard = useMemo(() => appCards && rawMessages.some((m) => m.card?.kind === "app"), [appCards, rawMessages]);
+  const installed = useInstalledApps(hasAppCard);
   const [showApps, setShowApps] = useState(false);
   // The app open in this chat, if one is: beside the chat, or over its whole width (ChatAppPanel.tsx; a full-screen
   // app always is).
@@ -634,7 +661,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   // A bot's buttons (WISP 406 · Message Buttons): which one was chosen, and whether I may still press, from my replies.
   // Both read only the questions with buttons and the replies, found in the rows that changed.
   const [pickButtonRow] = useState(() => rowPicker<ChatMessage, ChatMessage>(m => m.card?.kind === "buttons" || m.replyTo ? m : undefined));
-  const buttonRows = useMemo(() => pickButtonRow(messages), [pickButtonRow, messages]);
+  const buttonRows = useMemo(() => pickButtonRow(rawMessages), [pickButtonRow, rawMessages]);
   const buttonsOf = useMemo(() => buttonsViews(buttonRows, m => m.ref), [buttonRows]);
   const presses = useMemo(() => compactPresses(buttonRows, m => m.ref), [buttonRows]);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -661,10 +688,10 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
 
   const nickRead = useRef<NickRead | undefined>(undefined);
   useEffect(() => {
-    nickRead.current = readContactNick(messages, nickRead.current);
+    nickRead.current = readContactNick(rawMessages, nickRead.current);
     const nick = nickRead.current.nick && peerDisplayName(nickRead.current.nick);
     if (nick && nick !== peerNick) setPeerNick(nick);
-  }, [messages, peerNick]);
+  }, [rawMessages, peerNick]);
 
   const startEditLabel = () => {
     setLabelDraft(chatLabel);
@@ -742,14 +769,16 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   const pageShown = usePageShown();
   // (Under the lock a ringing call would only hold the keys here too: the lock screen shows the call instead.)
   const locked = useIsLocked();
-  // Under the lock, the call's end is said by the lock screen: the region below is outside its modal dialog.
-  useSayOnLockScreen(callEndSaid, locked);
+  // Under the lock, the call's end is said by the lock screen: the region below is outside its modal dialog. So is
+  // "No answer" (our call rang out with the lock on, Lock Now): its card went with nothing said, and its notice was gone
+  // by the unlock.
+  useSayOnLockScreen(webrtc.noAnswer ? t("calls.noAnswer") : callEndSaid, locked);
   const seen = visible && pageShown && !locked;
   useEffect(() => {
     seenRef.current = seen;
     if (!seen) return;
     markSessionAsRead(sessionId);
-  }, [seen, sessionId, messages.length]);
+  }, [seen, sessionId, rawMessages.length]);
   // Its notification goes once the window has the focus too: one on screen behind another app's has just been told of
   // the message (AttentionFeedback), and taking it back then would take it back before anyone saw it. The window is
   // asked as it is now (`useWindowAway` runs this again when it comes back): its watch may start after this mounts.
@@ -760,7 +789,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     clearChatNotification(sessionId);
     // The installed web app: this chat's wake-up notices too (a ringing call's stays).
     closeWakeNotices(chatPath(sessionId));
-  }, [visible, locked, away, sessionId, messages.length]);
+  }, [visible, locked, away, sessionId, rawMessages.length]);
   // Nor does the icon count it meanwhile: a message landing here would show on it until the line above ran (appBadge).
   useEffect(() => (seen ? showChatOnScreen(sessionId) : undefined), [seen, sessionId]);
 
@@ -930,7 +959,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   const truncatedPeerKey = publicKeyLabel(params.peerPubKeyB64);
   // A reply's quote and the composer's bar name the author as this chat does.
   const nameOf: NameOf = (from) => from === "me" ? t("chat.reply.you") : from === "peer" ? lineName : undefined;
-  const replyBar = replyingTo ? { key: replyingTo.id, name: nameOf(replyingTo.sender === "me" ? "me" : "peer"), snippet: messageSnippet(replyingTo, t, appCards),
+  const replyBar = replyingTo ? { key: replyingTo.id, name: nameOf(replyingTo.sender === "me" ? "me" : "peer"), snippet: messageSnippet(replyingTo, t, appCards, installed),
     mine: replyingTo.sender === "me", onCancel: () => setReplyingTo(null) } : undefined;
   // Until live: the connection icon tells the pairing; the "connected" moment belongs to the scene.
   const pairingShown = pairing.show && !!pairing.progress && pairing.progress.stage !== "live";
@@ -1271,7 +1300,8 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
       )}
       <ChatSearchBar search={search} nameOf={m => nameOf(m.sender === "me" ? "me" : "peer") ?? shownName} appCards={appCards} />
       {appHere && <ChatAppResumeSlot linkId={appHere} />}
-      <PinnedBar pin={pin} index={quoteIndex} onUnpin={() => pinMessage(undefined, true)} returnFocus={optionsRef} appCards={appCards} />
+      <PinnedBar pin={pin} index={quoteIndex} onUnpin={() => pinMessage(undefined, true)} returnFocus={optionsRef} appCards={appCards} installed={installed} />
+      <EscrowBarSlot linkId={paired ? chatLink?.id : undefined} returnFocus={optionsRef} />
 
       <PeerServices peerPubKey={params.peerPubKeyB64} showLink={!paired} onManage={() => setShowServices(true)} />
 
@@ -1303,10 +1333,12 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
               retry={() => void pairing.retry()} retrying={pairing.retrying} retryError={pairing.retryError} />
           )}
           {inviteCode && (
-            <InviteCard code={inviteCode} shown={!pairedReady && !invitePast && messages.length === 0} />
+            <InviteCard code={inviteCode} shown={!pairedReady && !invitePast && rawMessages.length === 0} />
           )}
           </div></div>
-          {!inviteCode && !pairing.show && messages.length === 0 && (
+          {/* Only once the chat's history was read: after a reload an engine-backed chat has no rows until the engine's
+              first history for it, and a chat with history said it had none for a moment (`loaded`). */}
+          {loaded && !inviteCode && !pairing.show && rawMessages.length === 0 && (
             <div className="flex items-center justify-center min-h-[200px]">
               <div className="bg-surface-alt/90 rounded-lg px-4 py-2 text-center">
                 <p data-testid="chat-empty" className="text-text-muted chat-text-system">
@@ -1339,7 +1371,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
                 // Only a paired chat carries replies; a compatibility chat's contact would see the text alone.
                 onReply={paired && replyTarget(row.message) ? () => { setEditing(null); setReplyingTo(row.message); } : undefined}
                 onEdit={paired && chatLink && editableText(row.message) ? () => { setReplyingTo(null); setEditing(row.message); } : undefined}
-                quote={paired && row.message.replyTo ? quoteFor(row.message.replyTo, quoteIndex, nameOf, t, appCards) : undefined}
+                quote={paired && row.message.replyTo ? quoteFor(row.message.replyTo, quoteIndex, nameOf, t, appCards, installed) : undefined}
                 // A press is a reply: only a paired chat carries one.
                 buttons={paired ? buttonsOf.get(row.message.id) : undefined}
                 compactPress={paired && presses.has(row.message.id)}
@@ -1560,10 +1592,8 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     {/* Why an app did not open here, over the app that covers the chat: over the whole window, above its panel. */}
     <Toast toast={appWhy} onDismiss={dismissAppWhy} testId="chat-app-why" />
     {showIdentities && params && (
-      <Suspense fallback={null}>
-        <ContactIdentitiesPanel key={identityCard ? `${identityCard.side}:${identityCard.id}` : "panel"} peerKey={params.peerPubKeyB64} name={shownName}
-          card={identityCard} onClose={() => setShowIdentities(false)} />
-      </Suspense>
+      <ContactIdentitiesPanel key={identityCard ? `${identityCard.side}:${identityCard.id}` : "panel"} peerKey={params.peerPubKeyB64} name={shownName}
+        card={identityCard} onClose={() => setShowIdentities(false)} />
     )}
     </div>
     </NowPlayingChat.Provider>

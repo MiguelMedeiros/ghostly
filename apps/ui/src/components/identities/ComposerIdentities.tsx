@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { identityRefusal } from "@ghostly/core";
 import { engine } from "@ghostly/browser/platform/engine";
@@ -13,7 +13,11 @@ import { ComposerSheet, ComposerSheetHead, ForwardArrow } from "../ComposerSheet
 import { Deck } from "../deck/Deck";
 import { CardFlip, FlipTurnButton } from "../deck/Flip";
 import { useCardFlip } from "../deck/useCardFlip";
-const AddIdentityDialog = lazy(() => import("./AddIdentityDialog").then(m => ({ default: m.AddIdentityDialog })));
+import { lazyPart } from "../LazyPart";
+const AddIdentityDialog = lazyPart(
+  () => import("./AddIdentityDialog").then((m) => m.AddIdentityDialog),
+  { dialog: true, closeOf: (p) => p.onClose },
+);
 import { AddIdCardFace, IdCardFace, IdCardMark } from "./IdCardFace";
 import { GHOSTLY, ghostlyCard, idCard, idCardTone, machineLine, type IdCardContent } from "./idCard";
 import { ProviderMark } from "./ProviderMark";
@@ -217,7 +221,7 @@ export function IdentityPicker({ peerKey, contact, initial, onManage, onAdding, 
   // The card turned over, while it is still there (an identity removed elsewhere meanwhile gives the cards back).
   const showing = side === "back" && !entry.add ? entry : undefined;
 
-  if (adding) return createPortal(<Suspense fallback={null}><AddIdentityDialog onClose={() => setAdding(false)} /></Suspense>, document.body);
+  if (adding) return createPortal(<AddIdentityDialog onClose={() => setAdding(false)} />, document.body);
   const blocked = why(entry);
   return (
     frame({ side: showing ? "back" : "cards", tone: tone(entry) }, <div ref={ref} className="identity-picker">

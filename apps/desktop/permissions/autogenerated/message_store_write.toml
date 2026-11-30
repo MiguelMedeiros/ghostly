@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-message-store-write"
+description = "Enables the message_store_write command without any pre-configured scope."
+commands.allow = ["message_store_write"]
+
+[[permission]]
+identifier = "deny-message-store-write"
+description = "Denies the message_store_write command without any pre-configured scope."
+commands.deny = ["message_store_write"]

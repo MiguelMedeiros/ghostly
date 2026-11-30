@@ -1,14 +1,17 @@
 import {
   addMessages,
+  advanceSessionReadTo,
   deleteMessages,
   flushEngineUnreadCounts,
   getLastReadCount,
   getLastReadId,
   isEngineBacked,
+  isSessionSyncActive,
   saveSession,
   sessionRevision,
   sessionWrites,
   setEngineMessages,
+  setSessionReadListener,
   setSessionSyncActive,
   ensureSession,
   findSession,
@@ -145,6 +148,7 @@ export function toChatMessage(message: StoredMessage, peerPubKeyZ32: string, myP
     ...(message.forwarded && { forwarded: message.forwarded }),
     ...(message.unconfirmed && { unconfirmed: true as const }),
     ...(message.card && { card: message.card }),
+    ...(message.escrowProtocol !== undefined && { escrowProtocol: message.escrowProtocol }),
     meta: modern ? undefined : {
       dhtKey: peerPubKeyZ32,
       encryptedPayloadLength: 0,
@@ -220,6 +224,7 @@ function mirrorMessages(linkId: string, messages: StoredMessage[], changes?: Lis
   if (!link || !shown) return;
   const paired = !!link.profile;
   const firstHydration = mirrored.get(linkId)?.sessionId !== shown.id;
+  const unblockedHydration = !isEngineBacked(shown.id) && getLastReadCount(shown.id) > (shown.older ?? 0) + shown.messages.length;
   const incremental = changes && !shown.older && mirrored.get(linkId)?.messages === changes.from && untouched(linkId, shown.id) ? changes : undefined;
   // Claim the session for the engine with the mirrorable message ids: scrubs only engine-held rows from `localStorage`
   // while keeping page-only rows (call lines and any legacy pre-engine rows).
@@ -320,6 +325,10 @@ function mirrorMessages(linkId: string, messages: StoredMessage[], changes?: Lis
       if (!!previous.unconfirmed !== !!message.unconfirmed) {
         if (message.unconfirmed) change().unconfirmed = true; else delete change().unconfirmed;
       }
+      if (previous.escrowProtocol !== message.escrowProtocol) {
+        if (message.escrowProtocol !== undefined) change().escrowProtocol = message.escrowProtocol;
+        else delete change().escrowProtocol;
+      }
       // Only a joined line has one; the others are not mapped again. A row of the contact's is that line only as the
       // engine says (`isJoinLine`): one mirrored as it from its words alone is their message again.
       const systemEvent = isJoinLine(message) ? mapped().systemEvent : undefined;
@@ -351,9 +360,10 @@ function mirrorMessages(linkId: string, messages: StoredMessage[], changes?: Lis
     added.push(mapped());
   }
   if (moved) session.messages.sort((a, b) => a.timestamp - b.timestamp);
-  // On first hydration from the engine, reflect the link's own last message timestamp when no messages were added yet.
-  if (firstHydration && !added.length && (link.lastMessageAt ?? 0) > (session.lastSyncAt ?? 0)) {
-    session.lastSyncAt = link.lastMessageAt;
+  // On first hydration from the engine, reflect the latest known message or call-line timestamp when no rows were added.
+  const latestAt = Math.max(link.lastMessageAt ?? 0, session.messages[session.messages.length - 1]?.timestamp ?? 0);
+  if (firstHydration && !added.length && latestAt > (session.lastSyncAt ?? 0)) {
+    session.lastSyncAt = latestAt;
     dirty = true;
   }
   const noted = noteReaction(session, link);
@@ -377,8 +387,9 @@ function mirrorMessages(linkId: string, messages: StoredMessage[], changes?: Lis
   if (mirrorPeerNick(session, link)) changed = true;
   if (mirrorIdentityShare(session, link)) changed = true;
   if (dirty || added.length || changed) forget(session.id);
+  if (applyCompanionReadCursors(false)) changed = true;
   mirrored.set(linkId, { messages, sessionId: session.id, rev: sessionRevision(session.id), stored: storedSession(session.id) });
-  if (changed && !changes) notifySoon();
+  if ((changed || unblockedHydration) && !changes) notifySoon();
   else if (changed) notifySessionsChanged();
 }
 
@@ -428,6 +439,13 @@ function firstHeld(session: ChatSession): number {
   return session.messages.find((m) => !m.callEvent)?.timestamp ?? Infinity;
 }
 
+/** Each chat's reaction note as the engine last said it, by link: what tells a take-back from a line kept from before. */
+const engineNotes = new Map<string, ReactionNote>();
+
+/** The same reaction: who, on which message, which emoji, when (its line may quote an edit since). */
+const sameReaction = (a: ReactionNote | undefined, b: ReactionNote | undefined) =>
+  !!a && !!b && a.by === b.by && a.message === b.message && a.emoji === b.emoji && a.at === b.at;
+
 /**
  * The chat's latest reaction, for the chat list: its note, and its place, as a message would move it. Not a message,
  * so the unread count stays. Put on this session, not saved: whoever holds it saves it. A note that quotes a message
@@ -435,10 +453,20 @@ function firstHeld(session: ChatSession): number {
  */
 function noteReaction(session: ChatSession, link: LinkView): boolean {
   const note = link.lastReaction;
+  const said = engineNotes.get(link.id);
+  if (note) engineNotes.set(link.id, note);
+  else engineNotes.delete(link.id);
   const deleted = (n: ReactionNote | undefined) => !!n?.message && !!session.deletedIds?.includes(n.message);
   const shown = deleted(session.lastReaction) ? undefined : session.lastReaction;
+  // The engine said the one shown and now says an older one, or none: that reaction was taken back. A line the session
+  // kept from before a start, which the engine never said (a long chat's first page holds no reaction), stays.
+  const takenBack = !!shown && sameReaction(said, shown) && !sameReaction(note, shown);
   // A newer reaction, or the same one whose message was edited since (its line quotes the text).
-  if (!note || deleted(note) || note.at < (shown?.at ?? 0) || (note.at === shown?.at && note.snippet === shown.snippet)) {
+  if (!note || deleted(note) || (!takenBack && (note.at < (shown?.at ?? 0) || (note.at === shown?.at && note.snippet === shown.snippet)))) {
+    if (takenBack) {
+      delete session.lastReaction;
+      return true;
+    }
     if (shown === session.lastReaction) return false;
     delete session.lastReaction;
     return true;
@@ -732,12 +760,86 @@ function stopBlockedApps(): void {
   for (const link of engine.state?.links ?? []) if (link.blocked) stopAppsIn(link.id);
 }
 
+const MAX_READ_CURSOR_SKEW_MS = 60_000;
+let appliedCompanionPrefix = "";
+const appliedCompanionCursors = new Map<string, string>();
+
+export function resetCompanionReadCursors(): void {
+  appliedCompanionPrefix = "";
+  appliedCompanionCursors.clear();
+}
+
+export function applyCompanionReadCursors(notify = true): boolean {
+  const prefix = getPrefix();
+  if (appliedCompanionPrefix !== prefix) {
+    appliedCompanionPrefix = prefix;
+    appliedCompanionCursors.clear();
+  }
+  const state = engine.state;
+  const cursors = state?.companion?.readCursors;
+  if (!state || !cursors) {
+    appliedCompanionCursors.clear();
+    return false;
+  }
+  for (const known of [...appliedCompanionCursors.keys()]) {
+    if (!(known in cursors)) appliedCompanionCursors.delete(known);
+  }
+  const maxAllowedTs = Date.now() + MAX_READ_CURSOR_SKEW_MS;
+  let advanced = false;
+  for (const [scope, cur] of Object.entries(cursors)) {
+    if (!Number.isSafeInteger(cur.upToTimestamp) || cur.upToTimestamp < 0) continue;
+    const boundedTs = Math.min(cur.upToTimestamp, maxAllowedTs);
+    const token = `${boundedTs}:${cur.messageId ?? ""}`;
+    if (appliedCompanionCursors.get(scope) === token) continue;
+    if (scope.startsWith("chat:")) {
+      const linkId = scope.slice(5);
+      if (engine.changing(linkId)) continue;
+      const link = state.links.find((l) => l.id === linkId);
+      const session = (link && mirroredSession(link.peerPubKeyZ32)) ?? loadShownSession(linkId) ?? undefined;
+      if (!session) continue;
+      if (isSessionSyncActive() && !isEngineBacked(session.id)) continue;
+      appliedCompanionCursors.set(scope, token);
+      if (advanceSessionReadTo(session.id, boundedTs, cur.messageId)) {
+        clearChatNotification(session.id);
+        advanced = true;
+      }
+    } else if (scope.startsWith("group:")) {
+      const groupId = scope.slice(6);
+      appliedCompanionCursors.set(scope, token);
+      const key = `${prefix}group_read_${groupId}`;
+      let prev = 0;
+      try { prev = Number(localStorage.getItem(key) ?? 0) || 0; } catch { /* ignore */ }
+      if (boundedTs > prev) {
+        try { localStorage.setItem(key, String(boundedTs)); } catch { /* ignore */ }
+        clearChatNotification(`group:${groupId}`);
+        advanced = true;
+      }
+    }
+  }
+  if (advanced && notify) notifySessionsChanged();
+  return advanced;
+}
+
 let started = false;
 
 export function startSessionSync(): void {
   if (started) return;
   started = true;
   setSessionSyncActive(true);
+  setSessionReadListener((sessionId, upToTimestamp, messageId) => {
+    if (!engine.state?.companion?.enabled) return;
+    const session = loadShownSession(sessionId);
+    const link = session && engine.linkByPeer(session.peerPubKeyB64);
+    const linkId = link?.id ?? (engine.state.links.some((l) => l.id === sessionId) ? sessionId : undefined);
+    if (!linkId) return;
+    void engine
+      .call("companionMarkRead", {
+        scope: `chat:${linkId}`,
+        upToTimestamp,
+        ...(messageId ? { messageId } : {}),
+      })
+      .catch(() => {});
+  });
   scrubLegacyMark();
   engine.keepMarks({ read: readMark, keep: keepMark });
   engine.start();
@@ -749,6 +851,7 @@ export function startSessionSync(): void {
     // A list mirrored already, into a session nothing wrote since, has nothing new (reconcile mirrors the link's names).
     // One whose changes the tick still holds is mirrored when it ends, from what changed only.
     for (const [linkId, messages] of engine.messages) if (!engine.changing(linkId)) mirrorNew(linkId, messages);
+    applyCompanionReadCursors();
   });
   // Deleting a chat only touches localStorage; notice it without waiting for the peer to speak. An import that could
   // not finish may find its chats now.
@@ -761,6 +864,13 @@ export function startSessionSync(): void {
       notifySessionsChanged();
     }
   });
-  window.addEventListener("pagehide", () => flushEngineUnreadCounts());
+  const flushUnread = () => flushEngineUnreadCounts();
+  window.addEventListener("pagehide", flushUnread);
+  window.addEventListener("beforeunload", flushUnread);
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") flushEngineUnreadCounts();
+    });
+  }
   setInterval(() => void reconcile(), 5_000);
 }

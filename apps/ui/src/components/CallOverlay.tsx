@@ -369,14 +369,17 @@ export function CallOverlay({
             <path d="M8 21h8M12 17v4" />
           </svg>
           {/* The whole sentence, on two lines if need be: cut to one, "… está compartiendo su p…" lost what is shared. */}
-          <span className="call-notice-words min-w-0 break-words">{sharingNotice}</span>
-          {/* What your contact gets of your screen's sound: all the system plays (but this page), or nothing when the
-              browser gave the picture alone (or the sound was left unticked). */}
-          {isScreenSharing && (
-            <span data-testid="call-sharing-sound" data-sound={screenSound} className="call-notice-words min-w-0 break-words">
-              {` · ${t(screenSound ? "calls.sharing.withSound" : "calls.sharing.noSound")}`}
-            </span>
-          )}
+          <span className="call-notice-words min-w-0 break-words">
+            {sharingNotice}
+            {/* What your contact gets of your screen's sound: all the system plays (but this page), or nothing when the
+                browser gave the picture alone (or the sound was left unticked). Inside the sentence's words, it follows
+                them: a box of its own stood beside them as a column, and the small window cut each with its own "…". */}
+            {isScreenSharing && (
+              <span data-testid="call-sharing-sound" data-sound={screenSound}>
+                {` · ${t(screenSound ? "calls.sharing.withSound" : "calls.sharing.noSound")}`}
+              </span>
+            )}
+          </span>
         </p>
       )}
 

@@ -1,8 +1,8 @@
-import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, Suspense, lazy, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Navigate } from "react-router-dom";
 import { engine } from "@ghostly/browser/platform/engine";
 import type { AppStoreSummary, BuiltInAppOffer, InstalledAppView } from "@ghostly/browser/engine/apps";
-import type { AppListing } from "@ghostly/core";
+import { appRevocationFor, type AppListing } from "@ghostly/core";
 import { Block, Page, PageAction, Section } from "../components/layout";
 import { Button, Notice } from "../components/wallet/ui";
 import { Toast } from "../components/ui/Toast";
@@ -27,6 +27,11 @@ import { appErrorCode, appErrorText, appErrorView, appStoreProblemText } from ".
 import { date } from "../lib/identities";
 import { listParts } from "../lib/listText";
 import { isolate } from "../lib/ownStatus";
+import { studioLauncherCopy } from "../miniapps/studioRegistry";
+
+const LazyPlsEscrowStudioHost = lazy(() =>
+  import("../miniapps/PlsEscrowStudioHost").then((m) => ({ default: m.PlsEscrowStudioHost })),
+);
 
 /*
  * Apps (WISP 1200 § Discovery, § Stores, § Updates), a page beside the chat list as Wallets and Identities are: the
@@ -153,6 +158,26 @@ const BuiltInRow = memo(function BuiltInRow({ app, busy, onOpen, onRemove }: { a
   );
 });
 
+const StudioRow = memo(function StudioRow({ onOpen }: { onOpen: () => void }) {
+  const { t, language } = useI18n();
+  const studioCopy = studioLauncherCopy(language);
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3" data-testid="studio-app-pls-escrow">
+      <div className="flex items-center gap-3 min-w-0 flex-[1_1_12rem]">
+        <AppIcon />
+        <span className="min-w-0">
+          <span className="flex flex-wrap items-baseline gap-1.5 text-sm text-text-primary">
+            <span dir="auto" className="truncate min-w-0">{studioCopy.title}</span>
+            <span dir="ltr" translate="no" className="shrink-0 rounded bg-test-money/15 px-1.5 py-0.5 text-[11px] font-medium text-test-money-ink">{studioCopy.badge}</span>
+          </span>
+          <span dir="auto" className="text-match-parent block text-xs text-text-muted [overflow-wrap:anywhere]">{studioCopy.tagline}</span>
+        </span>
+      </div>
+      <Button variant="primary" data-testid="studio-app-pls-escrow-open" className="ms-auto" aria-label={t("apps.builtIn.openNamed", { title: isolate(studioCopy.title) })} onClick={onOpen}>{t("apps.page.open")}</Button>
+    </div>
+  );
+});
+
 /**
  * A line naming apps ("It lists apps you installed: Chess!, Notes (beta)."): each title keeps its own direction, the
  * language's "and" between them. Shared with the sentence, "Chess!" read "!Chess" in Arabic, and an Arabic title took
@@ -168,6 +193,15 @@ const LISTING_PAGE = 50;
 
 /** A store that lists this many apps or fewer shows them without being asked, beside other stores too. */
 const LISTING_FEW = 6;
+
+/**
+ * The listings a store's block shows: a version its own index revokes is left out, as the website's store page leaves
+ * it out (the install screen would only refuse it), by the check that refuses it (`appRevocationFor`).
+ */
+function listedOf(store: AppStoreSummary): AppListing[] {
+  const revoked = store.revoked ?? [];
+  return revoked.length ? store.apps.filter((l) => !appRevocationFor(l, revoked)) : store.apps;
+}
 
 /**
  * One app a store lists: drawn again only when what it shows changed (its listing, the app installed under its ref, the
@@ -243,7 +277,8 @@ const StoreBlock = memo(function StoreBlock({ store, alone, installed, onInstall
   // Its apps show from the start when it is the only store or lists a few: nothing told a person on a phone that the
   // name opens them. Once the person closed or opened it, that stays.
   const [chosen, setChosen] = useState<boolean | null>(null);
-  const open = chosen ?? (store.apps.length > 0 && (alone || store.apps.length <= LISTING_FEW));
+  const listed = useMemo(() => listedOf(store), [store]);
+  const open = chosen ?? (listed.length > 0 && (alone || listed.length <= LISTING_FEW));
   const [busy, setBusy] = useState(false);
   // Which button started the work in progress: that one shows it is going (Refresh, Remove).
   const [pending, setPending] = useState<"refresh" | "remove" | null>(null);
@@ -272,7 +307,7 @@ const StoreBlock = memo(function StoreBlock({ store, alone, installed, onInstall
   const [limit, setLimit] = useState(LISTING_PAGE);
   const [filter, setFilter] = useState("");
   // The search box shows only past one page: a store read again with fewer listings takes the search away with it.
-  const searchable = store.apps.length > LISTING_PAGE;
+  const searchable = listed.length > LISTING_PAGE;
   if (!searchable && filter) setFilter("");
   // Show more goes under the listings it adds, and away after the last ones: the focus goes to the first listing it
   // added (its Install, or the row when it has none), so Tab goes on from there and not from the top of the page.
@@ -288,8 +323,8 @@ const StoreBlock = memo(function StoreBlock({ store, alone, installed, onInstall
   const removals = useMemo(() => new Map(store.removed.map((r) => [`${r.ref} ${r.digest}`, r])), [store.removed]);
   const matching = useMemo(() => {
     const words = filter.trim().toLocaleLowerCase();
-    return words ? store.apps.filter((l) => `${l.title}\n${l.tagline}`.toLocaleLowerCase().includes(words)) : store.apps;
-  }, [store.apps, filter]);
+    return words ? listed.filter((l) => `${l.title}\n${l.tagline}`.toLocaleLowerCase().includes(words)) : listed;
+  }, [listed, filter]);
   // The installed apps it took down, listed or not: removed, its takedown ends with it (only the person's stores are
   // checked, WISP 1200 § Takedowns), so the question names them. Those it vouches for and did not take down: removed,
   // it no longer brings their updates or takedowns.
@@ -313,7 +348,7 @@ const StoreBlock = memo(function StoreBlock({ store, alone, installed, onInstall
     const failed = now ? appStoreProblemText(now, t) : null;
     if (failed) onProblem(failed);
     else if (now?.expired) onProblem(t("apps.store.stale", { date: date(now.expires ?? 0, t.language) }));
-    else if (now) onRead(t("apps.store.readDone", { name: `\u2068${now.name ?? now.url}\u2069`, apps: t("apps.store.count", { count: now.apps.length }) }));
+    else if (now) onRead(t("apps.store.readDone", { name: `\u2068${now.name ?? now.url}\u2069`, apps: t("apps.store.count", { count: listedOf(now).length }) }));
   };
   const toggle = () => {
     setChosen(!open);
@@ -337,7 +372,7 @@ const StoreBlock = memo(function StoreBlock({ store, alone, installed, onInstall
           </span>
           <span className="flex flex-wrap items-center gap-x-2 text-xs text-text-muted">
             {kind && <span>{kind}</span>}
-            {read && <span>{t("apps.store.count", { count: store.apps.length })}</span>}
+            {read && <span>{t("apps.store.count", { count: listed.length })}</span>}
             <Fingerprint value={store.fingerprint} />
           </span>
           {!read && <span className="block text-xs text-text-muted">{t("apps.store.notRead")}</span>}
@@ -385,8 +420,8 @@ const StoreBlock = memo(function StoreBlock({ store, alone, installed, onInstall
       )}
       {open && (
         <ul ref={list} className="border-t border-border divide-y divide-border bg-surface-alt/40" data-testid="app-store-listing">
-          {store.apps.length === 0 && <li className="px-4 py-3 text-xs text-text-muted">{t("apps.store.empty")}</li>}
-          {store.apps.length > 0 && matching.length === 0 && <li className="px-4 py-3 text-xs text-text-muted">{t("apps.store.noMatch")}</li>}
+          {listed.length === 0 && <li className="px-4 py-3 text-xs text-text-muted">{t("apps.store.empty")}</li>}
+          {listed.length > 0 && matching.length === 0 && <li className="px-4 py-3 text-xs text-text-muted">{t("apps.store.noMatch")}</li>}
           {matching.slice(0, limit).map((listing, i) => (
             <ListingRow key={listing.ref} listing={listing} app={have.get(listing.ref)} removed={removals.get(`${listing.ref} ${listing.digest}`)}
               storeName={store.name ?? ""} focusable={i === added} onInstall={install} />
@@ -432,7 +467,9 @@ const NO_APPS: readonly InstalledAppView[] = [];
 export function Apps() {
   const state = useAppsState();
   const available = state === "on";
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const studioCopy = studioLauncherCopy(language);
+  const [studioOpen, setStudioOpen] = useState(false);
   const installed = useInstalledApps(available);
   const builtIns = useBuiltInApps(available);
   const installedFailure = useInstalledAppsFailure(available);
@@ -540,6 +577,7 @@ export function Apps() {
     if (app.view === "full") void openApp(app.ref, null, options).catch(fail);
     else setPicking({ app, ...(options && { options }) });
   }, [fail]);
+  const openStudio = useCallback(() => setStudioOpen(true), []);
   // Removed, never opened: nothing to export, and the store still has it. It is not offered again.
   const removeBuiltIn = useCallback(async (app: BuiltInAppOffer) => {
     setRemoving(true);
@@ -563,6 +601,9 @@ export function Apps() {
               {builtIns.map((app) => <BuiltInRow key={app.ref} app={app} busy={removing} onOpen={setFirst} onRemove={removeBuiltIn} />)}
             </>}
       </Section>
+      <Section title={studioCopy.section} testId="apps-studios">
+        <StudioRow onOpen={openStudio} />
+      </Section>
       <Section title={t("apps.page.stores")} testId="apps-stores">
         {storesFailure != null && <ReadFailed error={storesFailure} testId="apps-stores-error" onRetry={() => { setRetried("stores"); return reloadStores(); }} />}
         {stores === null ? <Block><Notice>{t("apps.page.loading")}</Notice></Block>
@@ -581,6 +622,11 @@ export function Apps() {
       {installing && (
         <AppInstallDialog source={{ store: installing.store, ref: installing.listing.ref }} title={installing.listing.title} onClose={() => setInstalling(null)}
           onInstalled={(app) => setJustInstalled(app.ref)} />
+      )}
+      {studioOpen && (
+        <Suspense fallback={null}>
+          <LazyPlsEscrowStudioHost onClose={() => setStudioOpen(false)} />
+        </Suspense>
       )}
     </Page>
   );

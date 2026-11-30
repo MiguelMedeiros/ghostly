@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { ENGINE_ERRORS, engineText, type EngineErrorCode } from "@ghostly/core";
 import { ERROR_RULES, errorText, knownErrorParts, knownErrorText, rawError } from "../../lib/errorText";
 import { english } from "../../lib/english";
+import { formatAmount } from "../../lib/amount";
 import { failedReason, failedStatus } from "../../lib/fileStatus";
 import { problemLine, problemText, sentences } from "../../lib/problemText";
 import { liveAttemptText } from "../../lib/transportEvents";
@@ -101,21 +102,21 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["The membership history forked. Membership changes are halted; the admin must re-form the group.", "packages/core/src/groupSession.ts", "Membership changes are halted; the admin must re-form the group."],
   ["The membership history forked", "packages/browser/src/engine/groups.ts"],
   // What every call outside LIMITED_MODE_METHODS is answered with in limited mode (engine/server.ts): a file, a group, a device action.
-  ["Ghostly could not check which device is active yet. This works once it can.", "packages/browser/src/engine/node.ts"],
-  ["Listener given to a chat in use: this one was quiet. Open this chat to take one back; your messages and transport identity are saved.", "packages/browser/src/engine/node.ts"],
-  ["Listener released for another chat. Open this chat to restore it; your messages and transport identity are saved.", "packages/browser/src/engine/node.ts"],
-  ["Native adapter could not start. Reopen this chat to retry.", "packages/browser/src/engine/node.ts"],
+  ["Ghostly could not check which device is active yet. This works once it can.", "packages/browser/src/engine/nodeTypes.ts"],
+  ["Listener given to a chat in use: this one was quiet. Open this chat to take one back; your messages and transport identity are saved.", "packages/browser/src/engine/transportOps.ts"],
+  ["Listener released for another chat. Open this chat to restore it; your messages and transport identity are saved.", "packages/browser/src/engine/transportOps.ts"],
+  ["Native adapter could not start. Reopen this chat to retry.", "packages/browser/src/engine/transportOps.ts"],
   ["At most 64 items can wait for this contact. Wait until some are picked up.", `${BROWSER}/engine/hold.ts`, " items can wait for this contact. Wait until some are picked up."],
   ["Items waiting for this contact would exceed 64 MB. Wait until some are picked up.", `${BROWSER}/engine/hold.ts`, "Items waiting for this contact would exceed ${"],
-  ["Message exceeds 16384 UTF-8 bytes.", "packages/browser/src/engine/node.ts", "Message exceeds ${LIMITS.maxChatMessageBytes} UTF-8 bytes."],
+  ["Message exceeds 16384 UTF-8 bytes.", "packages/browser/src/engine/chatOps.ts", "Message exceeds ${LIMITS.maxChatMessageBytes} UTF-8 bytes."],
   ["Message exceeds 4096 UTF-8 bytes.", "packages/browser/src/engine/groupEdits.ts", "Message exceeds ${GROUP_EDIT_TEXT_BYTES} UTF-8 bytes."],
   ["Message too long once encoded. Shorten it or send it as a file.", `${CORE}/ghostlink.ts`],
   ["Text and authentication exceed the DHT packet budget. Shorten the message.", `${CORE}/sendRefusals.ts`],
-  ["This message was edited 100 times, the most one takes.", "packages/browser/src/engine/node.ts", "This message was edited ${most} times, the most one takes."],
-  ["That message is not in this chat, or cannot be replied to", "packages/browser/src/engine/node.ts"],
-  ["That message cannot be replied to", "packages/browser/src/engine/node.ts"],
-  ["That message is not in this chat", "packages/browser/src/engine/node.ts"],
-  ["No message to forward", "packages/browser/src/engine/node.ts"],
+  ["This message was edited 100 times, the most one takes.", "packages/browser/src/engine/chatOps.ts", "This message was edited ${most} times, the most one takes."],
+  ["That message is not in this chat, or cannot be replied to", "packages/browser/src/engine/chatOps.ts"],
+  ["That message cannot be replied to", "packages/browser/src/engine/chatOps.ts"],
+  ["That message is not in this chat", "packages/browser/src/engine/chatOps.ts"],
+  ["No message to forward", "packages/browser/src/engine/chatOps.ts"],
   ["There is no room left on this device for a new chat", "apps/ui/src/lib/storage.ts"],
   ["This invite's keys belong to another chat on this device", "apps/ui/src/lib/storage.ts"],
   // Any engine call whose storage write the browser refused for want of space (engine/server.ts): Chromium's message is empty.
@@ -164,7 +165,7 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["HyperDHT runtime stopped", "apps/desktop/src/hyperdht.rs"],
   ["Native runtime stopped", "apps/desktop/src/hyperdht.rs"],
   ["HyperDHT failed", "apps/desktop/src/hyperdht.rs"],
-  ["It did not connect", `${BROWSER}/engine/node.ts`],
+  ["It did not connect", `${BROWSER}/engine/transportOps.ts`],
   ["The peer closed this connection. Check that both transport preferences allow a common transport, then reconnect.", `${CORE}/ghostlink.ts`],
   ["Your contact needs an updated app to negotiate a transport change.", `${CORE}/ghostlink.ts`],
   ["Calls need a live connection", `${CORE}/ghostlink.ts`],
@@ -178,8 +179,8 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["Your contact's app cannot take calls", `${CORE}/ghostlink.ts`],
   ["Your contact needs an updated Ghostly for calls", `${CORE}/ghostlink.ts`],
   ["Calls are not available in this app", `${CORE}/ghostlink.ts`],
-  ["You blocked this contact. Unblock them to call", `${BROWSER}/engine/node.ts`],
-  ["All native connection slots are in use. This chat takes one once a chat live over one has been quiet for 2 minutes. Disconnect a native connection in another chat to free one now.", "packages/browser/src/engine/node.ts"],
+  ["You blocked this contact. Unblock them to call", `${BROWSER}/engine/stateSnapshot.ts`],
+  ["All native connection slots are in use. This chat takes one once a chat live over one has been quiet for 2 minutes. Disconnect a native connection in another chat to free one now.", "packages/browser/src/engine/transportOps.ts"],
   ["Could not reach the HyperDHT relay", `${BROWSER}/platform/hyperdhtRelay.ts`],
   ["The HyperDHT relay did not answer", `${BROWSER}/platform/hyperdhtRelay.ts`],
   ["The HyperDHT relay closed the connection", `${BROWSER}/platform/hyperdhtRelay.ts`],
@@ -224,7 +225,7 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["Only services on this machine can be shared (localhost, 127.0.0.1 or [::1])", `${CORE}/http.ts`],
   ["The target cannot contain a query or fragment", `${CORE}/http.ts`],
   ["Port 0 is not a port a web app can listen on", `${CORE}/http.ts`],
-  ["Give the service a name", `${BROWSER}/engine/node.ts`],
+  ["Give the service a name", `${BROWSER}/engine/appOps.ts`],
   ["Pick a Lightning card first", `${BROWSER}/platform/services.ts`],
   ["This client cannot install updates", `${BROWSER}/platform/updates.ts`],
   ["Connect to an updated peer to send files", `${BROWSER}/platform/services.ts`],
@@ -238,7 +239,7 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   // A large file whose copy into this device failed before it was sent: nothing stored, the file is picked again.
   ["Could not read the file: The file changed while it was being copied", `${BROWSER}/platform/services.ts`, "`Could not read the file: ${reason}`"],
   ["Not enough space on this device to send it", `${BROWSER}/platform/services.ts`],
-  ["Held messages need S3 storage (Profile → Backups) and a contact that allows them.", `${BROWSER}/engine/node.ts`],
+  ["Held messages need S3 storage (Profile → Backups) and a contact that allows them.", `${BROWSER}/engine/chatOps.ts`],
   ["Not enough space on your contact's device for this file (2.0 MB free).", `${BROWSER}/platform/services.ts`, "Not enough space on your contact's device for this file ("],
   ["That file is too large for your contact's app (max 64 MB). Larger files need an updated Ghostly on their side.", `${BROWSER}/platform/services.ts`, ". Larger files need an updated Ghostly on their side."],
   ["Not enough space on your contact's device (1.1 MB free)", `${CORE}/chatFiles.ts`, "Not enough space on your contact's device ("],
@@ -309,7 +310,7 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["Both peers need on-chain Bitcoin on a connected data link", `${BROWSER}/engine/payments.ts`],
   ["Join a federation first (Wallet → New → Testnet Fedimint)", `${BROWSER}/engine/payments.ts`, "Join a federation first (Wallet → New → "],
   ["You have no Mainnet Cashu wallet: create one in Wallet → New", `${BROWSER}/engine/payments.ts`, " wallet: create one in Wallet → New"],
-  ["This is a Testnet payment, and you have no Testnet Ark wallet: create one in Wallet → New", `${BROWSER}/engine/node.ts`, " payment, and you have no "],
+  ["This is a Testnet payment, and you have no Testnet Ark wallet: create one in Wallet → New", `${BROWSER}/engine/walletOps.ts`, " payment, and you have no "],
   ["Your contact has no Testnet on-chain Bitcoin wallet", `${BROWSER}/engine/payments.ts`, "Your contact has no "],
   ["Mainnet Lightning is off in this chat", `${BROWSER}/engine/payments.ts`, " is off in this chat"],
   ["Lightning is not allowed by both of you here", `${BROWSER}/engine/payments.ts`, " is not allowed by both of you here"],
@@ -357,7 +358,7 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["This pays with real money: confirm it with Send real money first. Nothing was sent.", CODES],
   ["Could not create the Spark wallet: the network is down. Nothing was saved; try again.", `${BROWSER}/engine/paymentAdapters/walletInstances.ts`, ". Nothing was saved; try again."],
   ["You were removed from this group", `${CORE}/groupSession.ts`],
-  ["A group's name is 1 to 64 characters on one line", `${BROWSER}/engine/node.ts`, "A group's name is 1 to "],
+  ["A group's name is 1 to 64 characters on one line", `${BROWSER}/engine/groupOps.ts`, "A group's name is 1 to "],
   ["A group's name is 1 to 64 characters", `${CORE}/groupMeta.ts`, "A group's name is 1 to "],
   ["This picture cannot be used", `${CORE}/groupMeta.ts`],
   ["This hub setting cannot be used", `${CORE}/groupMeta.ts`],
@@ -395,7 +396,7 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["You have an invitation to this group. Answer it first.", `${BROWSER}/engine/groups.ts`],
   ["You are out of this group and its history is still here. Delete it from this device to join with a link.", `${BROWSER}/engine/groups.ts`],
   ["This link names a private group of yours, not a community", `${BROWSER}/engine/groups.ts`],
-  ["Go online to join a group", `${BROWSER}/engine/node.ts`],
+  ["Go online to join a group", `${BROWSER}/engine/groupOps.ts`],
   ["Only the admin can change the members of this group", `${CORE}/groupSession.ts`],
   ["Only the admin can renew the group's secret", `${CORE}/groupSession.ts`],
   ["Only the admin can hand the admin role over", `${CORE}/groupSession.ts`],
@@ -421,7 +422,7 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["Every copy of this file arrived damaged and was deleted. Ask for it again later.", `${BROWSER}/engine/groupFiles.ts`],
   ["An empty file cannot go to a group", `${BROWSER}/platform/services.ts`],
   ["This app takes no group files", `${BROWSER}/engine/groups.ts`],
-  ["A group takes files of up to 100.0 MB", `${BROWSER}/engine/node.ts`, "A group takes files of up to "],
+  ["A group takes files of up to 100.0 MB", `${BROWSER}/engine/groupOps.ts`, "A group takes files of up to "],
   ["No route to the recipient within the fee limit", `${BROWSER}/engine/paymentAdapters/providers/lnd.ts`],
   ["Not enough outbound liquidity in the node's channels", `${BROWSER}/engine/paymentAdapters/providers/lnd.ts`],
   ["The node gave up finding a route", `${BROWSER}/engine/paymentAdapters/providers/lnd.ts`],
@@ -553,15 +554,15 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["This device cannot decode the recording", "apps/ui/src/lib/voiceMp3.ts"],
   ["That update is no longer available", "apps/ui/src/desktop/updates.ts"],
   ["The video took too long", "apps/ui/src/lib/videoPoster.ts"],
-  ["You already have a Testnet Cashu wallet", `${BROWSER}/engine/node.ts`, "You already have a "],
-  ["The Testnet Ark wallet did not come up. Nothing was lost: try again.", `${BROWSER}/engine/node.ts`, " wallet did not come up. Nothing was lost: try again."],
-  ["It did not answer in time", `${BROWSER}/engine/node.ts`],
-  ["No mint answered", `${BROWSER}/engine/node.ts`],
-  ["Paste the federation's invite code (fed11…)", `${BROWSER}/engine/node.ts`],
-  ["Choose a Lightning source that runs on Testnet", `${BROWSER}/engine/node.ts`, " source that runs on "],
-  ["This wallet cannot be made here", `${BROWSER}/engine/node.ts`],
-  ["No Lightning source runs on Mainnet here yet", `${BROWSER}/engine/node.ts`, "No Lightning source runs on "],
-  ["No on-chain wallet runs on Mainnet here yet", `${BROWSER}/engine/node.ts`, "No on-chain wallet runs on "],
+  ["You already have a Testnet Cashu wallet", `${BROWSER}/engine/walletOps.ts`, "You already have a "],
+  ["The Testnet Ark wallet did not come up. Nothing was lost: try again.", `${BROWSER}/engine/walletOps.ts`, " wallet did not come up. Nothing was lost: try again."],
+  ["It did not answer in time", `${BROWSER}/engine/walletOps.ts`],
+  ["No mint answered", `${BROWSER}/engine/walletOps.ts`],
+  ["Paste the federation's invite code (fed11…)", `${BROWSER}/engine/walletOps.ts`],
+  ["Choose a Lightning source that runs on Testnet", `${BROWSER}/engine/walletOps.ts`, " source that runs on "],
+  ["This wallet cannot be made here", `${BROWSER}/engine/walletOps.ts`],
+  ["No Lightning source runs on Mainnet here yet", `${BROWSER}/engine/walletOps.ts`, "No Lightning source runs on "],
+  ["No on-chain wallet runs on Mainnet here yet", `${BROWSER}/engine/walletOps.ts`, "No on-chain wallet runs on "],
   ["The Bark server is not answering", `${BROWSER}/engine/paymentAdapters/bark.ts`],
   ["Could not join the federation: its guardians did not answer, or the invite code is not valid", `${BROWSER}/engine/paymentAdapters/fedimintSdk.ts`],
   ["That Ark provider runs on bitcoin, not mutinynet", `${BROWSER}/engine/paymentAdapters/arkWallet.ts`, "That Ark provider runs on "],
@@ -714,6 +715,22 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["This key uses RSA with a 65-bit public exponent, which Ghostly does not accept. Use a key made by GnuPG (exponent 65537).", `${BROWSER}/proofs/openpgp.ts`, "-bit public exponent, which Ghostly does not accept. Use a key made by GnuPG (exponent 65537)."],
   ["This is an OpenPGP v5 key, which Ghostly does not accept. Use a v4 key (gpg makes Ed25519 ones) or a v6 key.", `${BROWSER}/proofs/openpgp.ts`, " key, which Ghostly does not accept. Use a v4 key (gpg makes Ed25519 ones) or a v6 key."],
   ["This copy of the key has no user IDs (keys.openpgp.org leaves them out until you confirm an email there), so it cannot be checked. Paste your public key instead.", `${BROWSER}/proofs/openpgp.ts`, "This copy of the key has no user IDs (keys.openpgp.org leaves them out until you confirm an email there), so it cannot be checked. Paste your public key instead."],
+  // Companion sync's Save companion (Profile): what the code, key, shared secret and name fields can be refused with.
+  ["companion-bad-key: peerKey must be a 52-char z-base-32 deviceId or 43-char base64url Ed25519 key.", `${BROWSER}/engine/companionPeer.ts`, "`companion-bad-key: ${label} must be a 52-char z-base-32 deviceId or 43-char base64url Ed25519 key.`"],
+  ["companion-bad-key: deviceKey must be a 52-char z-base-32 deviceId or 43-char base64url Ed25519 key.", `${BROWSER}/engine/companionPeer.ts`, "`companion-bad-key: ${label} must be a 52-char z-base-32 deviceId or 43-char base64url Ed25519 key.`"],
+  ["companion-bad-code: Malformed ghostly-companion pairing code.", `${BROWSER}/engine/companionPeer.ts`],
+  ["companion-bad-code: Invalid role in pairing code.", `${BROWSER}/engine/companionPeer.ts`],
+  ["companion-bad-code: Invalid deviceSetSecret in pairing code.", `${BROWSER}/engine/companionPeer.ts`],
+  ["companion-bad-code: Invalid device name in pairing code.", `${BROWSER}/engine/companionPeer.ts`],
+  ["companion-bad-code: Pairing JSON could not be parsed.", `${BROWSER}/engine/companionPeer.ts`],
+  ["companion-bad-code: Pairing JSON must be an object.", `${BROWSER}/engine/companionPeer.ts`],
+  ["companion-bad-code: Pairing JSON is missing deviceKey or deviceId.", `${BROWSER}/engine/companionPeer.ts`],
+  ["companion-bad-secret: deviceSetSecret must be 32 bytes encoded as 43-char base64url or 64-char hex.", `${BROWSER}/engine/companionPeer.ts`, "`companion-bad-secret: ${label} must be 32 bytes encoded as 43-char base64url or 64-char hex.`"],
+  ["companion-secret-hidden: Pass --show-secret to ghostly companion status/on to reveal deviceSetSecret.", `${BROWSER}/engine/companionPeer.ts`, "`companion-secret-hidden: Pass --show-secret to ghostly companion status/on to reveal ${label}.`"],
+  ["companion-bad-name: Enter a non-empty device name after ':'.", `${BROWSER}/engine/companionPeer.ts`],
+  ["companion-bad-name: Device name must be 64 characters or fewer.", `${BROWSER}/engine/companionPeer.ts`],
+  ["companion-self-key: Cannot pair this device with its own companion key.", `${BROWSER}/engine/companionPeer.ts`],
+  ["companion-roster-full: A companion roster holds at most 5 devices.",`${BROWSER}/engine/companionPeer.ts`, "`companion-roster-full: A companion roster holds at most ${COMPANION_SYNC_LIMITS.maxDevices} devices.`"],
 ];
 
 const translators = Object.fromEntries(LANGUAGES.map((l) => [l, translateWith(LOCALES[l], l)]));
@@ -776,6 +793,18 @@ describe("errors in the app's language", () => {
     const raw = "Not enough space on this device (QuotaExceededError)";
     expect(problemText(new Error(raw), t)).toEqual({ tone: "error", title: t("errors.app.noRoom"), next: t("errors.app.noRoomNext"), detail: raw });
     expect(problemText(new Error(raw), t).title).not.toBe(t("errors.generic"));
+  });
+
+  it.each(LANGUAGES)("a key Save companion refuses says so in %s, the engine's code and English behind the ⓘ only", (language) => {
+    const t = translators[language];
+    const raw = "companion-bad-key: peerKey must be a 52-char z-base-32 deviceId or 43-char base64url Ed25519 key.";
+    expect(problemText(new Error(raw), t)).toEqual({ tone: "error", title: t("errors.devices.companionBadKey"), next: t("errors.devices.companionBadKeyNext"), detail: raw });
+  });
+
+  it.each(LANGUAGES)("a pairing code whose secret is damaged is a damaged code in %s, not a bad Shared secret the person never typed", (language) => {
+    const t = translators[language];
+    const raw = "companion-bad-code: Invalid deviceSetSecret in pairing code.";
+    expect(problemText(new Error(raw), t)).toEqual({ tone: "error", title: t("errors.devices.companionBadCode"), next: t("errors.devices.companionBadCodeNext"), detail: raw });
   });
 
   it.each(LANGUAGES)("an AT Protocol server that offers only full access says so in %s, not \"Something went wrong\"", (language) => {
@@ -986,6 +1015,18 @@ describe("errors in the app's language", () => {
     expect(errorText("That is not a valid domain name", english)).toBe("That is not a valid domain name");
   });
 
+  it("a refused relay or TURN address reads left to right in Arabic, its final / after it, not before it", () => {
+    const ar = translators.ar;
+    // U+2066 … U+2069: the address keeps its own direction at the end of a right-to-left sentence.
+    const kept = (address: string) => `\u2066${address}\u2069`;
+    expect(errorText("Not a relay address: relay .example.org/", ar)).toBe(`ليس عنوان مرحّل: ${kept("relay .example.org/")}`);
+    expect(errorText("Use an https:// relay address: http://push.example.org/", ar)).toBe(`استخدم \u2066https://\u2069 في عنوان المرحّل: ${kept("http://push.example.org/")}`);
+    expect(errorText(`Use a shorter relay address: https://${"a".repeat(60)}.example.org/`, ar)).toBe(`استخدم عنوان مرحّل أقصر: ${kept(`https://${"a".repeat(60)}.example.org/`)}`);
+    expect(errorText("“turns:/relay.example.org/” is not a TURN or STUN address (turn:host:port)", ar)).toBe(`ليس عنوان TURN أو STUN (مثل \u2066turn:host:port\u2069): ${kept("turns:/relay.example.org/")}`);
+    // In a left-to-right language the line is as before.
+    expect(errorText("Not a relay address: relay .example.org/", english)).toBe("Not a relay address: relay .example.org/");
+  });
+
   // agents#2541: these were "Something went wrong", or the English title, in every language.
   it.each(LANGUAGES)("a domain proof the record, file, resolver or host refused says why and what to do in %s, the English behind the ⓘ", (language) => {
     const t = translators[language];
@@ -1072,6 +1113,15 @@ describe("errors in the app's language", () => {
     expect(ERROR_RULES.filter((rule) => !covered.has(rule)).map((rule) => String(rule.match))).toEqual([]);
   });
 
+  it("the most a wallet sends or asks for is written with the language's digit grouping, not the engine's English one", () => {
+    for (const [message, max] of [["Amounts above 1,000,000 sats are not supported", 1_000_000], ["Amounts above 10,000,000 sats are not supported", 10_000_000]] as const) {
+      for (const language of LANGUAGES) {
+        expect(errorText(message, translators[language]), language).toContain(formatAmount(max, language));
+      }
+    }
+    expect(errorText("Amounts above 1,000,000 sats are not supported", translators.pt)).toBe("Valores acima de 1.000.000 sats não são aceitos");
+  });
+
   it("a message nested in another is said in the language too, and the numbers and names stay", () => {
     const pt = translators.pt;
     expect(errorText("No mint could create an invoice: mint.example did not answer", pt)).toBe("Nenhum mint conseguiu criar uma fatura. mint.example não respondeu");
@@ -1085,6 +1135,61 @@ describe("errors in the app's language", () => {
     expect(errorText("You sent many files to this group just now. Wait 7 minutes.", pt)).toBe("Você enviou muitos arquivos a este grupo agora há pouco. Espere 7 minutos e envie de novo.");
     expect(errorText("Both peers need on-chain Bitcoin on a connected data link", pt)).toBe("Você e seu contato precisam de Bitcoin on-chain, com a conversa ao vivo");
     expect(errorText("This pays with real money: confirm it with Send real money first. Nothing was sent.", pt)).toContain("Enviar dinheiro real");
+  });
+
+  // The engine's English says "sats" on every network: a Testnet request bubble, review or composer read "150 sats".
+  it("the sats a payment's error names are test sats on Testnet, in every language", () => {
+    const lines = [
+      "Refused: Already paid by another member of the group. 150 sats came back; the mint kept 1 as its fee.",
+      "Refused: Already paid by another member of the group. All 150 sats came back.",
+      "Refused: Already paid by another member of the group. The sats came back.",
+      "Not enough sats in your wallet: 9998 sats leave room for the fee",
+      "Not enough sats in your wallet",
+      "Amounts above 1,000,000 sats are not supported",
+      "The Lightning payment did not go through. The sats are back in your wallet, less 2 sats the mint kept as its fee.",
+      "The Lightning payment did not go through. The sats are back in your wallet.",
+    ];
+    for (const language of LANGUAGES) {
+      const translate = translators[language];
+      const test = translate("wallet.sats.testnet");
+      for (const line of lines) {
+        expect(errorText(line, translate, "testnet"), `${language}: ${line}`).toContain(test);
+        expect(errorText(line, translate, "mainnet"), `${language}: ${line}`).not.toContain(test);
+      }
+    }
+    const en = translators.en;
+    expect(errorText(lines[0], en, "testnet")).toBe("The payment was refused. Already paid by another member of the group. 150 test sats came back; the mint kept 1.");
+    expect(errorText(lines[3], en, "testnet")).toBe("Not enough test sats in your wallet: 9,998 leave room for the fee");
+    expect(errorText(lines[5], en, "testnet")).toBe("Amounts above 1,000,000 test sats are not supported");
+    expect(errorText(lines[0], en)).toBe("The payment was refused. Already paid by another member of the group. 150 sats came back; the mint kept 1.");
+    expect(errorText("Refused: Already paid by another member of the group. 1 sat came back; the mint kept 1 as its fee.", en, "testnet")).toContain(" 1 test sat came back");
+    expect(errorText(lines[1], translators.ar, "testnet")).toContain("sats تجريبية");
+  });
+
+  // The same sats in an engine code's line and in a mint's "the sats come back" lines: a Testnet card or composer said
+  // "sats" there too.
+  it("the sats an engine code's line or a mint's line names are test sats on Testnet, in every language", () => {
+    const lines = [
+      engineText("paymentTakenBack"),
+      engineText("reviewedSatsGone"),
+      "The payment never reached the mint: nothing was sent, and the sats are back in your wallet. You can pay again.",
+      "testnut.cashu.space has not answered yet. The payment was not made. The sats set aside for it return to your wallet a few minutes after the mint answers.",
+    ];
+    for (const language of LANGUAGES) {
+      const translate = translators[language];
+      const test = translate("wallet.sats.testnet");
+      for (const line of lines) {
+        expect(errorText(line, translate, "testnet"), `${language}: ${line}`).toContain(test);
+        expect(errorText(line, translate, "mainnet"), `${language}: ${line}`).not.toContain(test);
+        expect(errorText(line, translate), `${language}: ${line}`).not.toContain("{{");
+      }
+    }
+    const en = translators.en;
+    expect(errorText(lines[0], en, "testnet")).toBe("This payment was taken back. The test sats are in your wallet.");
+    expect(errorText(lines[0], en)).toBe("This payment was taken back. The sats are in your wallet.");
+    expect(errorText(lines[1], en, "testnet")).toBe("These test sats went to another payment. Nothing was sent. Review it again.");
+    expect(errorText(lines[2], translators.pt, "testnet")).toContain("os sats de teste voltaram");
+    expect(errorText(lines[3], translators.ar, "testnet")).toContain("الـ sats تجريبية");
   });
 
   it("the \"Error: \" String(error) adds on the way through the extension goes, and an unknown message stays as it came", () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it, afterEach, beforeEach, vi } from "vitest";
-import { MAX_PAST_LIMIT_NAMES, MAX_SHARED_FILES, MAX_SHARE_BYTES, SHARE_TARGET_PATH, assetAnswer, classify, desktopOnlyFiles, installList, optionalFiles, precacheList, pushNotice, serviceWorkerFiles, pushScope, pushScopeProfile, readShare, readShareBody, wakeNotice, DEVICE_NOTICE_DEFAULTS, type NoticeDevice } from "../../../../web/src/sw/policy";
+import { MAX_PAST_LIMIT_NAMES, MAX_SHARED_FILES, MAX_SHARE_BYTES, SHARE_TARGET_PATH, assetAnswer, chunkFileName, classify, desktopOnlyFiles, installList, optionalFiles, precacheList, pushNotice, serviceWorkerFiles, pushScope, pushScopeProfile, readShare, readShareBody, wakeNotice, DEVICE_NOTICE_DEFAULTS, type NoticeDevice } from "../../../../web/src/sw/policy";
 import { SHARE_LOCK_LOOK_MS, type FromWorker } from "../../../../web/src/sw/messages";
 import { deviceNoticeWords } from "../../../../web/src/sw/deviceWords";
 
@@ -225,7 +225,66 @@ describe("the worker's policy", () => {
       expect(languages).toEqual({ fr: ["/assets/fr-abc.js"], ja: ["/assets/ja-abc.js"] });
     });
 
-    const LANGUAGES = { fr: ["/assets/fr-abc.js"], ja: ["/assets/ja-abc.js", "/assets/ja-extra-abc.js"], pt: ["/assets/pt-abc.js"] };
+    /**
+     * The PLS Escrow Studio loads its strings in one language (a chunk per language, `loadStudioLocale`). Left to the walk
+     * as any dynamic import of the precached Studio, the install took all seven, under the names of the app's own
+     * languages (`fr-<hash>.js`), which the e2e check of the install (e2e/web/pwa.spec.ts) reads as the app's.
+     */
+    it("not the PLS Escrow Studio's other languages: each is its language's file, which the install takes for the person's language only", () => {
+      const studio = `${app}/miniapps/plsEscrowStudio`;
+      const bundle = [
+        ...BUNDLE.map((file) => file.fileName === "assets/Chat-abc.js" ? { ...file, dynamicImports: ["assets/sodium-abc.js", "assets/PlsEscrowStudio-abc.js"] } : file),
+        chunk("assets/PlsEscrowStudio-abc.js", `${studio}/PlsEscrowStudio.tsx`, ["assets/vendor-abc.js"], ["assets/plsEscrowStudio_fr-abc.js", "assets/plsEscrowStudio_zh-abc.js"]),
+        chunk("assets/plsEscrowStudio_fr-abc.js", `${studio}/i18n/fr.json`),
+        chunk("assets/plsEscrowStudio_zh-abc.js", "C:\\ghostly\\apps\\ui\\src\\miniapps\\plsEscrowStudio\\i18n\\zh.json"),
+      ];
+      const { precache, languages, lazy } = serviceWorkerFiles(["manifest.json"], bundle);
+      // The Studio opens offline, as the app's other screens do; its English rides in its chunk.
+      expect(precache).toContain("/assets/PlsEscrowStudio-abc.js");
+      // e2e/web/pwa.spec.ts's check of the install, and the Studio's languages by their own name.
+      expect(precache.filter((path) => /^\/assets\/(pubky|keet-identity-key|usdt|ar|es|fr|it|ja|pt|zh)-/.test(path))).toEqual([]);
+      expect(precache.filter((path) => path.includes("plsEscrowStudio_"))).toEqual([]);
+      expect(languages).toEqual({ fr: ["/assets/fr-abc.js", "/assets/plsEscrowStudio_fr-abc.js"], ja: ["/assets/ja-abc.js"], zh: ["/assets/plsEscrowStudio_zh-abc.js"] });
+      expect(lazy).not.toContain("/assets/plsEscrowStudio_fr-abc.js");
+      // A browser in French installs the app's French and the Studio's; one in English, neither.
+      expect(installList(precache, languages, ["fr-FR"])).toEqual([...precache, "/assets/fr-abc.js", "/assets/plsEscrowStudio_fr-abc.js"]);
+      expect(installList(precache, languages, ["en-US"])).toEqual(precache);
+      // A page that opened the Studio in Chinese has its file in the cache: the next build's install takes Chinese again.
+      expect(installList(precache, languages, ["en-US"], ["/", "/assets/plsEscrowStudio_zh-old.js"])).toEqual([...precache, "/assets/plsEscrowStudio_zh-abc.js"]);
+    });
+
+    it("names the Studio's language chunks apart from the app's languages, and every other chunk as Vite does", () => {
+      expect(chunkFileName({ facadeModuleId: `${app}/miniapps/plsEscrowStudio/i18n/fr.json` })).toBe("assets/plsEscrowStudio_fr-[hash].js");
+      expect(chunkFileName({ facadeModuleId: "C:\\ghostly\\apps\\ui\\src\\miniapps\\plsEscrowStudio\\i18n\\pt.json" })).toBe("assets/plsEscrowStudio_pt-[hash].js");
+      expect(chunkFileName({ facadeModuleId: `${app}/locales/fr/index.ts` })).toBe("assets/[name]-[hash].js");
+      expect(chunkFileName({ facadeModuleId: `${app}/miniapps/plsEscrowStudio/PlsEscrowStudio.tsx` })).toBe("assets/[name]-[hash].js");
+      expect(chunkFileName({ facadeModuleId: null })).toBe("assets/[name]-[hash].js");
+    });
+
+    /**
+     * The escrow card (the bar over a chat with an escrow, and the create dialog) loads its strings the same way
+     * (`loadEscrowCardLocale`): the install, which precaches the card's chunk, took all eight in it.
+     */
+    it("not the escrow card's other languages: each is its language's file, named apart from the app's", () => {
+      const card = `${app}/components/escrowCard`;
+      const bundle = [
+        ...BUNDLE.map((file) => file.fileName === "assets/Chat-abc.js" ? { ...file, dynamicImports: ["assets/sodium-abc.js", "assets/ActiveEscrowBar-abc.js", "assets/i18n-abc.js"] } : file),
+        chunk("assets/ActiveEscrowBar-abc.js", `${app}/components/ActiveEscrowBar.tsx`, ["assets/i18n-abc.js"]),
+        chunk("assets/i18n-abc.js", `${card}/i18n/index.ts`, ["assets/vendor-abc.js"], ["assets/escrowCard_ar-abc.js", "assets/escrowCard_fr-abc.js"]),
+        chunk("assets/escrowCard_ar-abc.js", `${card}/i18n/ar.json`),
+        chunk("assets/escrowCard_fr-abc.js", "C:\\ghostly\\apps\\ui\\src\\components\\escrowCard\\i18n\\fr.json"),
+      ];
+      const { precache, languages } = serviceWorkerFiles(["manifest.json"], bundle);
+      expect(precache).toEqual(expect.arrayContaining(["/assets/ActiveEscrowBar-abc.js", "/assets/i18n-abc.js"]));
+      expect(precache.filter((path) => path.includes("escrowCard_"))).toEqual([]);
+      expect(languages).toEqual({ ar: ["/assets/escrowCard_ar-abc.js"], fr: ["/assets/escrowCard_fr-abc.js", "/assets/fr-abc.js"], ja: ["/assets/ja-abc.js"] });
+      expect(installList(precache, languages, ["ar"])).toEqual([...precache, "/assets/escrowCard_ar-abc.js"]);
+      expect(chunkFileName({ facadeModuleId: `${card}/i18n/ar.json` })).toBe("assets/escrowCard_ar-[hash].js");
+      expect(chunkFileName({ facadeModuleId: "C:\\ghostly\\apps\\ui\\src\\components\\escrowCard\\i18n\\zh.json" })).toBe("assets/escrowCard_zh-[hash].js");
+      expect(chunkFileName({ facadeModuleId: `${card}/i18n/index.ts` })).toBe("assets/[name]-[hash].js");
+    });
+
+    const LANGUAGES ={ fr: ["/assets/fr-abc.js"], ja: ["/assets/ja-abc.js", "/assets/ja-extra-abc.js"], pt: ["/assets/pt-abc.js"] };
     const PRECACHE = ["/", "/assets/index-abc.js"];
 
     it("the install takes the browser's language, the first of its languages the app speaks", () => {

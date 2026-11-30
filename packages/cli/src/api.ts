@@ -1,4 +1,4 @@
-import { AWAITING_PEER_MS, COMMUNITY_LIMITS, DHT_EDIT_FITS, DHT_PACKET_BUDGET, DHT_TEXT_FITS, decodeCommunityLink, decodeGroupEntryLink, GROUP_EDIT_TEXT_BYTES, GROUP_LIMITS, inviteLink, LIMITS, MENTION_EVERYONE, MENTION_LIMITS, normalizeRelayUrl, ownInviteRefusal, parseLinkPreview, relayUrlProblem, replySnippet, STATUS_CARD_LIMITS, statusCardBytes, TYPING_KINDS, type GroupMention, type LinkPreview, type TypingKind } from "@ghostly/core";
+import { AWAITING_PEER_MS, COMMUNITY_LIMITS, DHT_EDIT_FITS, DHT_PACKET_BUDGET, DHT_TEXT_FITS, decodeCommunityLink, decodeGroupEntryLink, ESCROW_LIMITS, GROUP_EDIT_TEXT_BYTES, GROUP_LIMITS, inviteLink, LIMITS, MENTION_EVERYONE, MENTION_LIMITS, normalizeRelayUrl, ownInviteRefusal, parseLinkPreview, relayUrlProblem, replySnippet, STATUS_CARD_LIMITS, statusCardBytes, TYPING_KINDS, type GroupMention, type LinkPreview, type TypingKind } from "@ghostly/core";
 import type { EngineState, GroupView, LinkView, Settings, StoredMessage } from "@ghostly/browser/shared/types";
 import { iceServerProblem, iceServerSetting } from "@ghostly/browser/shared/ice";
 import { shownAddress } from "@ghostly/browser/shared/shownAddress";
@@ -28,8 +28,10 @@ import { X401_METHODS } from "./x401";
 import { closeServicesOf, SERVICE_LOOKUPS, SERVICE_METHODS, serviceShape } from "./services";
 import { BACKUP_METHODS } from "./backup";
 import { CALL_LOOKUPS, CALL_METHODS } from "./calls/api";
+import { COMPANION_METHODS } from "./companion";
 import { APP_SERVE_METHODS } from "./appServe";
 import { APP_CHAT_METHODS } from "./appChat";
+import { ESCROW_METHODS } from "./escrow";
 import { mintUrlShape, PAYMENT_LOOKUPS, payShape, tokenShape, WALLET_METHODS } from "./wallets";
 import { checkOwnStatus, statusJson } from "./ownStatus";
 import { TRANSPORT_NAMES } from "./words";
@@ -90,8 +92,14 @@ const SETTABLE_KINDS = {
   relays: "strings", irohRelays: "strings", hyperdhtRelay: "string",
   iceServers: "ice", publicProfiles: "boolean", online: "boolean", shareProfile: "boolean", sendTyping: "boolean", nick: "string",
   autoDownloads: "boolean", serveFiles: "boolean", daemonPresence: "boolean",
-} as const satisfies Partial<Record<keyof Settings, "strings" | "string" | "boolean" | "ice">>;
-export const SETTABLE: Record<string, "strings" | "string" | "boolean" | "ice"> = SETTABLE_KINDS;
+  escrowAutoApproveSats: "number", escrowOwnerChat: "string",
+} as const satisfies Partial<Record<keyof Settings, "strings" | "string" | "boolean" | "ice" | "number">>;
+export const SETTABLE: Record<string, "strings" | "string" | "boolean" | "ice" | "number"> = SETTABLE_KINDS;
+/**
+ * The highest value a number setting takes, said in its refusal (`settings set`, here and in main.ts): the engine's
+ * own cap (settingsPatch.ts), which refused `escrowAutoApproveSats 9007199254740991` as `engine` without naming it.
+ */
+export const SETTING_MAX: Readonly<Record<string, number>> = { escrowAutoApproveSats: ESCROW_LIMITS.maxSats };
 
 type Settable = keyof typeof SETTABLE_KINDS;
 /**
@@ -103,6 +111,7 @@ const SETTING_DEFAULTS: { [K in Settable as undefined extends Settings[K] ? K : 
   irohRelays: () => [...DEFAULT_IROH_RELAYS], hyperdhtRelay: () => DEFAULT_HYPERDHT_RELAY,
   publicProfiles: () => true, shareProfile: () => true, sendTyping: () => true, autoDownloads: () => true, serveFiles: () => true,
   daemonPresence: () => false,
+  escrowAutoApproveSats: () => 0, escrowOwnerChat: () => "",
 };
 
 /**
@@ -464,8 +473,10 @@ const METHODS: Record<string, Method> = {
   ...SERVICE_METHODS,
   ...BACKUP_METHODS,
   ...CALL_METHODS,
+  ...COMPANION_METHODS,
   ...APP_SERVE_METHODS,
   ...APP_CHAT_METHODS,
+  ...ESCROW_METHODS,
 
   async status(ctx) {
     const s = state(ctx);
@@ -534,6 +545,10 @@ const METHODS: Record<string, Method> = {
       if (kind === "strings" && !(Array.isArray(value) && value.every((v) => typeof v === "string"))) throw new CliError("bad_request", `${key} must be a list of strings`);
       if (kind === "string" && typeof value !== "string") throw new CliError("bad_request", `${key} must be a string`);
       if (kind === "boolean" && typeof value !== "boolean") throw new CliError("bad_request", `${key} must be true or false`);
+      if (kind === "number") {
+        const max = Object.hasOwn(SETTING_MAX, key) ? SETTING_MAX[key] : undefined;
+        if (!(typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && (max === undefined || value <= max))) throw new CliError("bad_request", `${key} must be a whole number from 0 ${max === undefined ? "up" : `to ${max}`}`);
+      }
       // The engine keeps the relays it can read and drops the rest unsaid, and says "Enter at least one relay address"
       // for a list with none (node.ts `updateSettings`): the first one it can't read is named here, as the app's
       // Settings does (a blank entry is no relay, as a blank line there); an empty list stays the engine's to refuse.
@@ -699,6 +714,7 @@ const METHODS: Record<string, Method> = {
     const edits = message?.edit?.seq ?? 0;
     // It answered `edits` as before with no flag, so a script could not tell it from an edit that went.
     const unchanged = !!message && edits === (before ?? 0);
+    if (!unchanged && message) ctx.companion?.noteStoredMessage(`chat:${link.id}`, message);
     if (wait === "confirmed" && message?.edit?.pending) message = await waitForEdit(ctx, link.id, id, ms);
     const confirmed = !!message && !message.edit?.pending;
     // Too long for the DHT packet as an edit: it waits for the live session (`note`), refused where none comes.
@@ -964,6 +980,7 @@ const METHODS: Record<string, Method> = {
       if (!message) throw deleteNotMine(ctx, target, ref, theirs, { group: target.group, ref: str(params, "chat", true) }, purge);
       const result = await node(ctx).removeMessage({ linkId: target.linkId, messageId: message.id });
       if (result.error) throw new CliError(result.refused ? "refused" : "unavailable", result.error);
+      ctx.companion?.noteMessageDeleted(target.group ? `group:${target.id}` : `chat:${target.id}`, message.id);
       // Gone here at once: the fold need not wait for the contact or an edge.
       if (purge) await purgeMessage(ctx, message);
       // A wait that ends short: the message is gone here all the same (out of the folder with `--purge`), so its timeout
@@ -1011,6 +1028,7 @@ const METHODS: Record<string, Method> = {
     // A waiting text of mine is cancelled; one the outbox already handed to the link may be out, so the engine deletes it
     // for everyone instead, and `everyone` says so.
     const { everyone } = node(ctx).deleteMessage({ linkId: link.id, messageId });
+    ctx.companion?.noteMessageDeleted(`chat:${link.id}`, messageId);
     if (purge) await purgeMessage(ctx, message);
     return { chat: link.id, messageId, deleted: messageId, everyone, ...purged };
   }),
@@ -1224,6 +1242,7 @@ const METHODS: Record<string, Method> = {
     // The text the message already has: no edit was made and nothing went. It answered `sent: true` before, for a
     // message never edited, as if an edit had gone.
     if (edits === before) return { group: group.id, messageId, edits, sent: false, edges: 0, unchanged: true };
+    if (message) ctx.companion?.noteStoredMessage(`group:${group.id}`, message);
     // An edit waiting for the pace is not said yet: `--wait sent` waits for that too, then for an edge to take it.
     const edges = !edits ? 0 : wait === "sent" ? await waitForGroupFrame(ctx, group.id, messageId, edits, ms)
       : node(ctx).groupTaken({ groupId: group.id, messageId, edit: edits });
@@ -1391,6 +1410,10 @@ async function clearProfile(ctx: ApiContext, force: boolean): Promise<{ cleared:
   const { links, groups } = state(ctx);
   if (!force) noRemovalOnItsWay(ctx, links.map((link) => link.id), true);
   await node(ctx).clearProfileData();
+  if (ctx.runtime.messageStore) {
+    ctx.runtime.messageStore.clearAllMessages();
+    ctx.runtime.messageStore.scrub();
+  }
   const cleared = { chats: links.length, groups: groups.length };
   if (ctx.mode !== "daemon" || !ctx.stop) return { cleared };
   setTimeout(() => ctx.stop!(), 10);
@@ -1834,27 +1857,23 @@ async function groupPayTwinsOf(ctx: ApiContext, group: GroupView, page: readonly
   return groupPayTwins(rows, notes, payments, group);
 }
 
-/** Past this many originals outside a page, its history is read once instead of row by row. */
-const ORIGINAL_READS = 32;
-
 /** Each original a page's replies name, by its id: its row as it is now, or undefined when it is gone. */
 type Originals = ReadonlyMap<string, StoredMessage | undefined>;
 
 /**
  * The originals a page's replies found here when they came, as they are now: gone (deleted on this device, or for
  * everyone by their author: WISP 400 § Delete for everyone), or the row, edited since or not. Each is looked for in the
- * page, else read as its one row, one at a time (a burst of reads stalls fake-indexeddb's scheduler); `whole` is the
- * chat's whole history when it was read already. Before, such a reply still said `found`, with the original's text.
+ * page, else read as its one row, one at a time, however many: in rows.db a row is a few microseconds, so the cost
+ * follows the page, never the chat. Past 32 of them the whole history was read instead (a burst of reads stalled the
+ * fake-indexeddb store of then): 346 ms on the daemon's one thread at 100,000 messages, where 33 rows take under a millisecond. Before,
+ * such a reply still said `found`, with the original's text.
  */
-async function originalsNow(ctx: ApiContext, chat: string, page: readonly StoredMessage[], whole: readonly StoredMessage[] = page): Promise<Originals> {
-  const here = new Map(whole.map((m) => [m.id, m]));
-  const named = [...new Set(page.flatMap((m) => (m.replyTo?.messageId ? [m.replyTo.messageId] : [])))];
-  const asked = named.filter((id) => !here.has(id));
-  // Many (a long page of answers to old messages): the history once is cheaper than a burst of row reads.
-  if (whole === page && asked.length > ORIGINAL_READS) return originalsNow(ctx, chat, page, await node(ctx).getMessages(chat));
-  const originals = new Map<string, StoredMessage | undefined>(named.flatMap((id) => (here.has(id) ? [[id, here.get(id)]] : [])));
-  // The whole history read: what is not in it is gone.
-  for (const id of asked) originals.set(id, whole === page ? await node(ctx).getMessage(chat, id) : undefined);
+async function originalsNow(ctx: ApiContext, chat: string, page: readonly StoredMessage[]): Promise<Originals> {
+  const here = new Map(page.map((m) => [m.id, m]));
+  const originals = new Map<string, StoredMessage | undefined>();
+  for (const id of new Set(page.flatMap((m) => (m.replyTo?.messageId ? [m.replyTo.messageId] : [])))) {
+    originals.set(id, here.get(id) ?? await node(ctx).getMessage(chat, id));
+  }
   return originals;
 }
 

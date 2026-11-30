@@ -227,6 +227,15 @@ export class FileDesk {
 
   handle(linkId: string, frame: Record<string, unknown>): Promise<void> {
     const chat = this.chat(linkId);
+    // The contact's room comes after the session opened: the chat's view (`peerFileRoom`) is built again with it.
+    if (frame.t === "pf-room") {
+      const before = chat.files.peerRoom;
+      return chat.files.handle(frame).then(() => {
+        if (chat.files.peerRoom === before) return;
+        if (this.deps.changedIn) this.deps.changedIn(linkId);
+        else this.deps.changed();
+      });
+    }
     // A file said on the floor and deleted on the sender's side before it went live: its bubble says so here.
     if (frame.t === "pf-abort" && typeof frame.id === "string" && chat.announced.has(frame.id) && !chat.files.get("in", frame.id)) {
       this.withdrawn(chat, frame.id, "Cancelled by the sender");

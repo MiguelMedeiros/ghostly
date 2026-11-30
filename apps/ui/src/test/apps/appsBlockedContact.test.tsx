@@ -90,6 +90,15 @@ describe("Apps in a blocked contact's chat", () => {
     expect(opened).not.toHaveBeenCalled();
   });
 
+  it("+ → Apps is described by why, so a screen reader opening it hears it before every Open it finds off", async () => {
+    const { user } = openChat(true);
+    await user.click(await screen.findByTestId("composer-more"));
+    await user.click(await screen.findByTestId("composer-apps"));
+    const dialog = await screen.findByTestId("chat-apps");
+    expect(dialog).toHaveFocus();
+    expect(dialog).toHaveAccessibleDescription(BLOCKED_LINE);
+  });
+
   it("blocked with an app that comes with Ghostly on its install screen: Allow and open opens nothing with them", async () => {
     const carried: AppPreview = { ...PREVIEW, ref: SNAKE.ref, digest: SNAKE.digest, from: SNAKE.url, carried: true, unknownPublisher: false,
       manifest: { ...PREVIEW.manifest, name: "snake", title: "Snake", tagline: "Eat, grow." } };
@@ -262,6 +271,22 @@ describe("Apps in a blocked contact's chat", () => {
       expect(await screen.findByTestId("mini-app-open-again")).toBeInTheDocument();
       expect(screen.queryByTestId("mini-app-open-again-error")).toBeNull();
     });
+  });
+
+  // Its line asked to open it again with no Open again there, and nothing in the panel said the contact was blocked
+  // (bug hunt, 2026-11-28).
+  it("an app the watchdog stopped, with them blocked: its line says why there is no Open again, until the unblock", async () => {
+    fakeEngine.setState({ links: [linkView({ id: "link-1", peerPubKeyZ32: "peer", label: "Ana", ...LIVE, blocked: true } as never)] });
+    setChatApp("link-1", { ref: REF, title: "Chess", shown: true, wide: false, view: "chat", running: { stop: () => {} } as unknown as RunningApp, stopped: { why: "unresponsive" } });
+    renderApp(<ChatAppPanel linkId="link-1" sessionId="chat-1" contact={{ name: "Ana", named: true }} peerKey="peer" />);
+    const line = await screen.findByTestId("mini-app-stopped");
+    expect(line).toHaveTextContent("⁨Chess⁩ stopped responding and was closed, so your chats keep working. You blocked ⁨Ana⁩: unblock them to open it again.");
+    expect(screen.queryByTestId("mini-app-open-again")).toBeNull();
+
+    act(() => fakeEngine.update({ links: [linkView({ id: "link-1", peerPubKeyZ32: "peer", label: "Ana", ...LIVE } as never)] }));
+    expect(await screen.findByTestId("mini-app-open-again")).toBeInTheDocument();
+    expect(line).toHaveTextContent("Open it again, or tell its publisher if it keeps happening.");
+    expect(line).not.toHaveTextContent("blocked");
   });
 
   it("unblocked, + → Apps opens apps with them again", async () => {

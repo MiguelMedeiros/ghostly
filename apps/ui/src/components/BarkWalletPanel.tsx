@@ -37,7 +37,7 @@ export function BarkWalletPanel({ wallet, state, backupNow = false }: { wallet: 
  const bark = state.bark;
  const { t } = useI18n();
  // The button pressed is busy while it works and keeps the keys (`loading`, by the key `run` was given); the others wait.
- const { busy, running, error, run } = useRun();
+ const { busy, running, error, run } = useRun(bark?.network === "bitcoin" ? "mainnet" : "testnet");
  const [action, setAction] = useState<Action>("receive");
  const [via, setVia] = useState<"ark" | "onchain">("ark");
  const [address, setAddress] = useState(""), [amount, setAmount] = useState(""), [review, setReview] = useState<Review | null>(null);
