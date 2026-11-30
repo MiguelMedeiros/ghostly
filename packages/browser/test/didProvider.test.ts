@@ -373,6 +373,32 @@ describe("resolving a did:web", () => {
     await resolveDid(WEB, opts(net.fetch));
     expect(net.asked.filter(a => a.url.endsWith("/did.json"))).toHaveLength(1);
   });
+
+  it("a lookup called off by the check that started it leaves a check that joined it its own answer", async () => {
+    const net = webNetwork();
+    net.files.set("/.well-known/did.json", JSON.stringify(document(WEB, [{ fragment: "k", jwk: k.jwk }])));
+    // A slow server: did.json comes when the test says, or the fetch ends with its caller's abort.
+    let answer!: () => void;
+    const answered = new Promise<void>(resolve => { answer = resolve; });
+    let waiting = 0;
+    const slow: IdentityFetch = async (url, o) => {
+      if (url.endsWith("/did.json")) await new Promise<void>((resolve, reject) => {
+        waiting += 1;
+        void answered.then(resolve);
+        o?.signal?.addEventListener("abort", () => reject(o.signal!.reason), { once: true });
+      });
+      return net.fetch(url, o);
+    };
+    const first = new AbortController();
+    const firstCheck = resolveDid(WEB, { fetch: slow, signal: first.signal }).catch((e: unknown) => e);
+    const joined = resolveDid(WEB, opts(slow));
+    await vi.waitFor(() => expect(waiting).toBe(1));
+    // The first card scrolled away, or its check ran out of time: the other still waits for the server.
+    first.abort();
+    await firstCheck;
+    answer();
+    await expect(joined).resolves.toMatchObject({ method: "web", host: HOST });
+  });
 });
 
 describe("resolving a did:dht", () => {
