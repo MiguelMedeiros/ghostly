@@ -365,6 +365,16 @@ export const GROUP_LIVE_RANGE = (): IDBKeyRange => IDBKeyRange.bound(groupLiveKe
 /** A private group's pin and deletions for everyone, while its record is behind on them (`GroupLight`): the profile's too. */
 export const groupLightKey = (groupId: string): string => `groupLight:${groupId}`;
 export const GROUP_LIGHT_RANGE = (): IDBKeyRange => IDBKeyRange.bound(groupLightKey(""), `${groupLightKey("")}￿`);
+/**
+ * Companion sync's saved state (`engine/companionPeer.ts`), the profile's too: a small row (identity, roster, cursors)
+ * and one row per scope beside it, so a message rewrites its own chat's row and not every chat's. `companionSync` (in
+ * `PROFILE_SETTINGS_KEYS`) is the single record earlier versions kept.
+ */
+export const COMPANION_SYNC_META_KEY = "companionSync:meta";
+export const companionSyncScopeKey = (scope: string): string => `companionSync:scope:${scope}`;
+export const COMPANION_SYNC_SCOPE_RANGE = (): IDBKeyRange => IDBKeyRange.bound(companionSyncScopeKey(""), `${companionSyncScopeKey("")}￿`);
+/** Every row of that state, its small row and the scopes' (not the earlier versions' `companionSync`). */
+export const COMPANION_SYNC_RANGE = (): IDBKeyRange => IDBKeyRange.bound("companionSync:", "companionSync:￿");
 
 /**
  * The fields of the peer's `settings` record that are a wallet's, kept by "Clear all data": the mint list, the first-run
@@ -470,6 +480,7 @@ async function clearStoresOf(db: IDBDatabase): Promise<void> {
     for (const key of PROFILE_SETTINGS_KEYS) settings.delete(key);
     settings.delete(GROUP_LIVE_RANGE());
     settings.delete(GROUP_LIGHT_RANGE());
+    settings.delete(COMPANION_SYNC_RANGE());
     const read = settings.get("settings");
     read.onsuccess = () => {
       const record = read.result as Record<string, unknown> | undefined;

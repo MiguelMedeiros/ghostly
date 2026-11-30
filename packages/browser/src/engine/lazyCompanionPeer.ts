@@ -1,4 +1,4 @@
-import { STORES, store, wrap } from "../shared/idb";
+import { COMPANION_SYNC_META_KEY, STORES, store, wrap } from "../shared/idb";
 import type {
   CompanionPairParams,
   CompanionStatusView,
@@ -31,8 +31,9 @@ const EMPTY_STATUS: CompanionStatusView = {
 async function hasSavedState(): Promise<boolean> {
   try {
     const s = await store(STORES.settings, "readonly");
-    const saved = await wrap<unknown>(s.get(STORE_KEY));
-    return Boolean(saved && typeof saved === "object");
+    // The small row of the per-scope layout, or the single record of earlier versions (converted at the first save).
+    const [meta, legacy] = await Promise.all([wrap<unknown>(s.get(COMPANION_SYNC_META_KEY)), wrap<unknown>(s.get(STORE_KEY))]);
+    return [meta, legacy].some((saved) => Boolean(saved && typeof saved === "object"));
   } catch {
     // Unknown is not "none": the manager's own read then reports the failure instead of an empty, switched-off view.
     return true;
