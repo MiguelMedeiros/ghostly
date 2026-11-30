@@ -106,7 +106,7 @@ export const commands: Record<string, Command> = {
   },
   "wallet withdraw-onchain": {
     method: "wallet.withdrawOnchain",
-    usage: "wallet withdraw-onchain <sats> [<address>] [--mint <url>] [--network testnet|mainnet] [--fee-rate n] [--quote-only] [--confirm] [--confirm-real]",
+    usage: "wallet withdraw-onchain <sats> [<address>] [--mint <url>] [--network testnet|mainnet] [--fee-rate n] [--quote-only] [--confirm-real]",
     summary: "Withdraw Cashu ecash to Bitcoin Layer 1 (NUT-05 onchain melt when supported, else Boltz v2 Taproot Reverse Swap); defaults <address> to your BDK wallet",
     args: ["amount", "address?"],
     options: {
@@ -114,7 +114,6 @@ export const commands: Record<string, Command> = {
       network: net,
       "fee-rate": { type: "number", description: "Target Bitcoin Layer 1 fee rate in sat/vB" },
       "quote-only": { type: "boolean", description: "Quote fees and route without spending proofs" },
-      confirm: { type: "boolean", description: "Confirm Mainnet withdrawal" },
       "confirm-real": confirmReal,
     },
     params: ({ options }, a) => ({
@@ -124,7 +123,7 @@ export const commands: Record<string, Command> = {
       network: options.network,
       feeRate: options["fee-rate"],
       quoteOnly: options["quote-only"] === true,
-      confirmReal: options["confirm-real"] === true || options.confirm === true,
+      confirmReal: options["confirm-real"] === true,
     }),
   },
 };
