@@ -255,7 +255,8 @@ describe("EscrowCard status helpers and zero-spam MessageBubble filtering", () =
       escrowProtocol: true,
     };
     expect(isHiddenPlsEscrowProtocolMessage(rawFrameMsg)).toBe(true);
-    expect(isHiddenPlsEscrowProtocolMessage(cliCardMsg)).toBe(true);
+    // No client writes a `[escrow …]` head with field lines: that text is the sender's own, so it shows.
+    expect(isHiddenPlsEscrowProtocolMessage(cliCardMsg)).toBe(false);
     // Unsigned / rejected frame (`escrowProtocol: false` or omitted) naming a LIVE escrow ID stays VISIBLE!
     const rejectedLiveCancel = {
       id: "m_esc_rejected_live",
