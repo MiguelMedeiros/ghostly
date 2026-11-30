@@ -1027,6 +1027,8 @@ export class EscrowOps {
 
   private masterSeedHex: string | null = null;
   private marketSeedHex: string | null = null;
+  /** Payout keys derived from the master seed, by seed, domain, contract and role: each is two point multiplications, and every state's summaries ask again. */
+  private readonly payoutKeys = new Map<string, { address: string; secretKey: Uint8Array }>();
   private offDataKeyDrop: (() => void) | null = null;
   private abortController = new AbortController();
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1045,6 +1047,7 @@ export class EscrowOps {
     this.offDataKeyDrop = whenDataKeyDropped(() => {
       this.masterSeedHex = null;
       this.marketSeedHex = null;
+      this.payoutKeys.clear();
     });
   }
 
@@ -1139,6 +1142,7 @@ export class EscrowOps {
     }
     this.masterSeedHex = null;
     this.marketSeedHex = null;
+    this.payoutKeys.clear();
     this.offDataKeyDrop?.();
     this.offDataKeyDrop = null;
     for (const waiters of this.approvalWaiters.values()) {
@@ -1268,30 +1272,34 @@ export class EscrowOps {
     role: "buyer" | "seller",
     boundPayout?: string,
   ): { address: string; tweaked: boolean; secretKey: Uint8Array } | undefined {
-    if (!this.masterSeedHex) return undefined;
-    const v1Sk = deriveScalar32(
-      "ghostly-pls-escrow-payout-v1",
-      this.masterSeedHex,
-      network,
-      contractId,
-      role,
-    );
-    const v1Kp = deriveTaprootKeyPathPayout(v1Sk, network, { tweaked: true });
-    if (!boundPayout || boundPayout.toLowerCase() === v1Kp.address.toLowerCase()) {
-      return { address: v1Kp.address, tweaked: true, secretKey: v1Sk };
+    const v1 = this.payoutKeySync("ghostly-pls-escrow-payout-v1", network, contractId, role, true);
+    if (!v1) return undefined;
+    if (!boundPayout || boundPayout.toLowerCase() === v1.address.toLowerCase()) {
+      return { address: v1.address, tweaked: true, secretKey: v1.secretKey };
     }
-    const legacySk = deriveScalar32(
-      "ghostly-pls-escrow/1 payout-key",
-      this.masterSeedHex,
-      network,
-      contractId,
-      role,
-    );
-    const legacyKp = deriveTaprootKeyPathPayout(legacySk, network, { tweaked: false });
-    if (boundPayout.toLowerCase() === legacyKp.address.toLowerCase()) {
-      return { address: legacyKp.address, tweaked: false, secretKey: legacySk };
+    const legacy = this.payoutKeySync("ghostly-pls-escrow/1 payout-key", network, contractId, role, false);
+    if (legacy && boundPayout.toLowerCase() === legacy.address.toLowerCase()) {
+      return { address: legacy.address, tweaked: false, secretKey: legacy.secretKey };
     }
     return undefined;
+  }
+
+  private payoutKeySync(
+    domain: string,
+    network: EscrowNetwork,
+    contractId: string,
+    role: EscrowRole,
+    tweaked: boolean,
+  ): { address: string; secretKey: Uint8Array } | undefined {
+    if (!this.masterSeedHex) return undefined;
+    const key = `${this.masterSeedHex}\n${domain}\n${network}\n${contractId}\n${role}\n${tweaked}`;
+    let derived = this.payoutKeys.get(key);
+    if (!derived) {
+      const secretKey = deriveScalar32(domain, this.masterSeedHex, network, contractId, role);
+      derived = { address: deriveTaprootKeyPathPayout(secretKey, network, { tweaked }).address, secretKey };
+      this.payoutKeys.set(key, derived);
+    }
+    return derived;
   }
 
   private recordUsesFallbackPayoutSync(rec: EscrowStoredRecord): boolean {
@@ -1313,15 +1321,7 @@ export class EscrowOps {
     contractId: string,
     role: EscrowRole,
   ): string | undefined {
-    if (!this.masterSeedHex) return undefined;
-    const sk = deriveScalar32(
-      "ghostly-pls-escrow-payout-v1",
-      this.masterSeedHex,
-      network,
-      contractId,
-      role,
-    );
-    return p2trAddressFromSecret(sk, network);
+    return this.payoutKeySync("ghostly-pls-escrow-payout-v1", network, contractId, role, true)?.address;
   }
 
   async fallbackPayoutAddress(
