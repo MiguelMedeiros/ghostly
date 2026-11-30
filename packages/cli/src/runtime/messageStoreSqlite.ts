@@ -157,8 +157,8 @@ const LONE_SURROGATE = /\p{Cs}/u;
 const NON_ASCII = /[^\0-\x7F]/;
 const META_FTS_DELETED_SINCE = "fts_deleted_since";
 const META_ESCROW_BLOCK_INDEX = "escrow_block_index";
-// A trigger's own `OR IGNORE` gives way to the firing statement's conflict clause (`writeBatch` writes `OR FAIL`), so the
-// queue insert skips a queued row with `WHERE NOT EXISTS` instead.
+// A trigger's own `OR IGNORE` gives way to the firing statement's conflict clause (a writer's `OR REPLACE` or `OR FAIL`),
+// so the queue insert skips a queued row with `WHERE NOT EXISTS` instead.
 const QUEUE_NEW_ROW = "INSERT INTO escrow_block_pending (rowid) SELECT new.rowid WHERE NOT EXISTS (SELECT 1 FROM escrow_block_pending WHERE rowid = new.rowid)";
 const ESCROW_BLOCK_SCHEMA = [
   ["table", "escrow_block_rows", "CREATE TABLE IF NOT EXISTS escrow_block_rows (rowid INTEGER PRIMARY KEY, link_id TEXT NOT NULL)"],
@@ -1217,13 +1217,16 @@ export class SqliteMessageStore {
     }
 
     const findExisting = this.stmt("SELECT rowid, payload FROM messages WHERE link_id = ? AND id = ?");
-    // `OR FAIL`: the `escrow_block_*` triggers make each of these a multi-table write, which under the default `ABORT`
-    // opens a statement journal, and with it a savepoint that flushes FTS5's pending terms on every row (3x slower bulk
-    // writes). Every write here runs in `inTx`, whose rollback undoes a failed batch whole either way.
-    const insertRow = this.stmt(`INSERT OR FAIL INTO messages (link_id, scope_id, id, sort_ts, sender, file_id, payment_id, wire_id, reply_to, reply_ref, card_kind, frame_t, waiting_send, card_due, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-    const updateRow = this.stmt(`UPDATE OR FAIL messages SET scope_id = ?, sort_ts = ?, sender = ?, file_id = ?, payment_id = ?, wire_id = ?, reply_to = ?, reply_ref = ?, card_kind = ?, frame_t = ?, waiting_send = ?, card_due = ?, payload = ? WHERE rowid = ?`);
+    const insertRow = this.stmt(`INSERT INTO messages (link_id, scope_id, id, sort_ts, sender, file_id, payment_id, wire_id, reply_to, reply_ref, card_kind, frame_t, waiting_send, card_due, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    const updateRow = this.stmt(`UPDATE messages SET scope_id = ?, sort_ts = ?, sender = ?, file_id = ?, payment_id = ?, wire_id = ?, reply_to = ?, reply_ref = ?, card_kind = ?, frame_t = ?, waiting_send = ?, card_due = ?, payload = ? WHERE rowid = ?`);
     const deleteFts = this.stmt("DELETE FROM messages_fts WHERE rowid = ?");
     const insertFts = this.stmt("INSERT INTO messages_fts (rowid, scope_tok, body) VALUES (?, ?, ?)");
+    // The batch's FTS writes run after all of its `messages` writes. A write that fires the `escrow_block_*` triggers
+    // opens a statement journal (on SQLite 3.54 even under `OR FAIL`), whose savepoint makes FTS5 flush its pending terms
+    // into a new segment: interleaved, that is one segment per row and an automerge every few rows (bulk writes 3x
+    // slower, and the segments of edited or deleted text merged before the fold that scrubs them). In order, a batch
+    // flushes once. `[rowid, scope token, body]`; a `null` body deletes the row's terms.
+    const ftsWrites: [rowid: number | bigint, scopeTok: string, body: string | null][] = [];
 
     const summaries = new Map<string, SummaryAcc>();
     for (const message of dedup.values()) {
@@ -1248,7 +1251,7 @@ export class SqliteMessageStore {
       const existing = findExisting.get(lCol, iCol) as { rowid: bigint; payload: Uint8Array } | undefined;
       if (!existing) {
         const res = insertRow.run(lCol, sCol, iCol, flags.ts, senderCol, fileCol, payCol, wireCol, replyCol, replyRefCol, cardCol, frameCol, flags.waitingSend, flags.cardDue, payload);
-        if (!this.sealed) { const body = ftsBodyOf(message); if (body) insertFts.run(res.lastInsertRowid, ftsScopeToken(linkId), body); }
+        if (!this.sealed) { const body = ftsBodyOf(message); if (body) ftsWrites.push([res.lastInsertRowid, ftsScopeToken(linkId), body]); }
         acc.dCount += 1; acc.dFile += flags.hasFile; acc.dFrame += flags.hasFrame;
         acc.dWaiting += flags.waitingSend; acc.dCardDue += flags.cardDue; acc.dUndelivered += flags.undelivered;
       } else {
@@ -1258,10 +1261,10 @@ export class SqliteMessageStore {
           const prevBody = ftsBodyOf(prev), nextBody = ftsBodyOf(message);
           if (prevBody !== nextBody) {
             if (prevBody) {
-              deleteFts.run(existing.rowid);
+              ftsWrites.push([existing.rowid, "", null]);
               this.noteDeletedText();
             }
-            if (nextBody) insertFts.run(existing.rowid, ftsScopeToken(linkId), nextBody);
+            if (nextBody) ftsWrites.push([existing.rowid, ftsScopeToken(linkId), nextBody]);
           } else if (
             (prev.text && prev.text !== message.text)
             || (prev.replyTo?.snippet && prev.replyTo.snippet !== message.replyTo?.snippet)
@@ -1281,6 +1284,10 @@ export class SqliteMessageStore {
       if (flags.saidAt > acc.maxSaidAt) acc.maxSaidAt = flags.saidAt;
       if (flags.peerAt > acc.maxPeerAt) acc.maxPeerAt = flags.peerAt;
       if (flags.mentionAt > acc.maxMentionAt) acc.maxMentionAt = flags.mentionAt;
+    }
+    for (const [rowid, scopeTok, body] of ftsWrites) {
+      if (body === null) deleteFts.run(rowid);
+      else insertFts.run(rowid, scopeTok, body);
     }
 
     for (const acc of summaries.values()) this.flushSummaryAcc(acc);
