@@ -137,7 +137,9 @@ export function ChatAppPanelChrome({
       (withBack ? back.current : panel)?.focus({ preventScroll: true });
     }, (error: unknown) => {
       console.warn(`[apps] ${title} did not open again`, error);
-      setAgain({ of, error: appErrorText(error, t) });
+      // Refused as the contact was blocked meanwhile: the panel says nothing more, and nothing after Unblock.
+      if (appsBlock(servicesPlatform?.getPeer(peerKey)) === "blocked") setAgain(null);
+      else setAgain({ of, error: appErrorText(error, t) });
     });
   };
   const againHere = again && again.of === app.running ? again : null;

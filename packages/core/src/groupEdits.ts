@@ -1,6 +1,6 @@
 import { utf8Encode } from "./bytes";
 import { MEMBER_KEY } from "./groupCommits";
-import { MENTION_LIMITS, validMentions, type GroupMention } from "./groupMentions";
+import { MENTION_LIMITS, MENTION_WORD_CHAR, validMentions, type GroupMention } from "./groupMentions";
 import { validEditNumber, validRemovalNumber } from "./pairedEdits";
 import { cardEditNumber, readStatusCard, type StatusCard } from "./statusCards";
 
@@ -108,8 +108,10 @@ export function carryMentions(before: { text: string; mentions?: readonly GroupM
   for (const m of [...(before.mentions ?? [])].sort((a, b) => a.o - b.o)) {
     const words = was.slice(m.o, m.o + m.l);
     // The first place with its words that no mention carried already holds: "@Bob … @Bob" keeps both, in either order.
+    // A place a word goes on from is not one: "@Ann" grown into "@Annabel" names no Ann (the composer's rule).
     for (let at = indexOf(now, words, 0); at >= 0; at = indexOf(now, words, at + 1)) {
       const place = { k: m.k, o: at, l: m.l };
+      if (at + m.l < now.length && MENTION_WORD_CHAR.test(now[at + m.l])) continue;
       if (carried.some(c => overlaps(c, place))) continue;
       carried.push(place);
       break;

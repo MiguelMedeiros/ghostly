@@ -12,6 +12,7 @@ import { forgetSentOriginals } from "./sentOriginals";
 import { forgetTranslateSend } from "./chatTranslateSend";
 import type { GroupEdgeView, GroupMemberView, GroupView, LinkView } from "@ghostly/browser/shared/types";
 import { publicKeyLabel } from "./publicKeyLabel";
+import { forgetKeptReply } from "./keptReplies";
 import { transportName } from "./connection";
 import { ago } from "./time";
 import { english } from "./english";
@@ -317,6 +318,8 @@ export function forgetGroupLocal(groupId: string): void {
   forgetSentOriginals(groupChat(groupId));
   forgetChatLanguage(groupChat(groupId));
   setChatFolder(groupChat(groupId), undefined);
+  // The message its composer answered goes with the draft (lib/keptReplies.ts): never a bar over the group joined again.
+  forgetKeptReply(groupChat(groupId));
 }
 
 /**

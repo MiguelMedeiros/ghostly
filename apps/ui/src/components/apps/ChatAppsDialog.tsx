@@ -99,6 +99,8 @@ export function ChatAppsDialog({ linkId, name, waiting, blocked = false, error: 
       if (ref.current?.contains(document.activeElement)) document.querySelector<HTMLElement>(".chat-column textarea")?.focus({ preventScroll: true });
       onClose();
     } catch (e) {
+      // Refused as the contact was blocked meanwhile (the chat did not close): `waiting` says why.
+      if (blockedNow.current) return;
       const why = appErrorText(e, t);
       // The app opened over this dialog (a phone, a full-screen app) and then the card failed: why is said over the app,
       // and this goes, never to come up with it once the person goes Back.

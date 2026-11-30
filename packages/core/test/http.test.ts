@@ -467,6 +467,8 @@ describe("http over the data link", () => {
     const locations: Record<string, string> = {
       "/docs": "http://localhost:3400/docs/",
       "/relative": "next",
+      "/v4": "http://127.0.0.1:3400/login",
+      "/v4-other-port": "http://127.0.0.1:22/",
       "/out": "http://localhost:22/",
       "/far": "https://example.com/",
       "/sneaky": "//example.com/",
@@ -480,7 +482,9 @@ describe("http over the data link", () => {
     expect(redirect.status).toBe(307);
     expect(redirect.headers).toEqual([["location", "/docs/"]]);
     expect((await client.request("atlas", { method: "GET", path: "/relative" })).headers).toEqual([["location", "/next"]]);
-    for (const path of ["/out", "/far", "/sneaky"]) {
+    // An app whose base URL names the other loopback name: the same port on this machine, handed back as a path.
+    expect((await client.request("atlas", { method: "GET", path: "/v4" })).headers).toEqual([["location", "/login"]]);
+    for (const path of ["/v4-other-port", "/out", "/far", "/sneaky"]) {
       const blocked = await client.request("atlas", { method: "GET", path });
       expect(blocked.status, path).toBe(502);
       expect(blocked.headers).toContainEqual(["x-ghostly-error", "redirect-blocked"]);

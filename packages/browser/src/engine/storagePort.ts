@@ -115,11 +115,15 @@ export function normalizeSearchQuery(query: string): string {
 /**
  * Whether `message` matches a normalized query (`normalizeSearchQuery`). Skips payments, group membership/payment
  * lines, system lines (join notices, refused payment lines), escrow protocol lines the chat hides
- * (`isHiddenPlsEscrowProtocolMessage`), and any non-string/sealed content field.
+ * (`isHiddenPlsEscrowProtocolMessage`), and any non-string/sealed content field. The escrow check parses the row's
+ * fences, so it runs only on a row whose words match: a search reads every row of a chat it does not find.
  */
 export function messageMatchesSearch(message: StoredMessage, normalizedQuery: string): boolean {
   if (!normalizedQuery || message.paymentId || message.event || message.groupPay || isSystemLine(message)) return false;
-  if (isHiddenPlsEscrowProtocolMessage(message)) return false;
+  return wordsMatch(message, normalizedQuery) && !isHiddenPlsEscrowProtocolMessage(message);
+}
+
+function wordsMatch(message: StoredMessage, normalizedQuery: string): boolean {
   if (message.file) {
     const name: unknown = message.file.name;
     return typeof name === "string" && loose(foldText(name)).includes(normalizedQuery);
@@ -173,6 +177,12 @@ export interface StoragePort {
   searchMessages(query: string, options: SearchMessagesOptions): Promise<MessageSearchPage>;
   /** Bounded newest-back summary read (`newestRow`, `lastMessage`, `lastPeerMessage`, `lastMentionMessage`) for boot. */
   getMessageSummary(linkId: string, options?: MessageSummaryOptions): Promise<ChatMessageSummary>;
+  /**
+   * Optional: the rows of `linkId` that `carriesEscrowBlock` (`shared/plsEscrowFilter`) accepts, oldest first, read from
+   * an index the store derives from its rows (and rebuilds from them), whatever wrote them. A store without it is read
+   * whole by the escrow engine.
+   */
+  getEscrowBlockMessages?(linkId: string): Promise<StoredMessage[]>;
 
   addMessage(message: StoredMessage): Promise<boolean>;
   putMessage(message: StoredMessage): Promise<void>;
