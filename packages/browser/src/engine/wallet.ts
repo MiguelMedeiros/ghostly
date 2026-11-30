@@ -2172,7 +2172,8 @@ export class CashuWallet {
     // settle now is not cut off: the removal is refused until it is. One that holds nothing any more goes with the rest.
     await this.pollSwaps(mints).catch(() => {});
     if (await this.onchain.hasActiveSwapsAtMints(mints)) {
-      await this.onchain.recoverPendingOnchainSwaps().catch(() => {});
+      // Only these mints' withdrawals: another mint that hangs does not hold up this removal.
+      await this.onchain.recoverPendingOnchainSwaps({ mints }).catch(() => {});
     }
     // Checked again and deleted under every one of these mints' locks: a payment or a send that was splitting its ecash
     // meanwhile (no payment written down yet) ends its turn first, and one that went on to the mint refuses the removal

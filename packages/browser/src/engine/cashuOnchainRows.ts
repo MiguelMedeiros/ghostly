@@ -79,10 +79,14 @@ export async function readStoredOnchainSwaps(): Promise<StoredOnchainSwap[]> {
   );
 }
 
-/** Whether a stored withdrawal is still open (on this network, when given): a settled one leaves the engine nothing to resume. */
-export async function hasOpenStoredOnchainSwap(network?: WalletNetwork): Promise<boolean> {
+/**
+ * Whether a stored withdrawal is still open (on this network, at one of these mints, when given): a settled one leaves
+ * the engine nothing to resume.
+ */
+export async function hasOpenStoredOnchainSwap(network?: WalletNetwork, mints?: readonly string[]): Promise<boolean> {
+  const wanted = mints ? new Set(mints) : undefined;
   return (await readStoredOnchainSwaps()).some(
-    (s) => (!network || s.network === network) && !isTerminalOnchainSwapState(s.state),
+    (s) => (!network || s.network === network) && (!wanted || wanted.has(s.mint)) && !isTerminalOnchainSwapState(s.state),
   );
 }
 
