@@ -463,7 +463,9 @@ export class GhostlyNode implements EngineImplementation {
    */
   wake(params: { network?: boolean; returned?: boolean } = {}): void {
     const resetRelays = Boolean(params.network || params.returned);
-    if (resetRelays) this.transport.networkChanged?.();
+    // A return on the same network keeps the relays' pushed streams that are still up: opening them again had the relay
+    // send a snapshot of every chat's key at each return.
+    if (resetRelays) this.transport.networkChanged?.(params.network ? undefined : { returned: true });
     if (params.network) this.directPath.reset();
     // An edge held native on the old network may try WebRTC again on its member's next return.
     if (params.network) { for (const off of this.transportOps.edgeRtcOff.values()) off.held = false; this.transportOps.edgeRtcRetried.clear(); }
