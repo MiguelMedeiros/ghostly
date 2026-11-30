@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState, type ChangeEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { flushSync } from "react-dom";
 import { useI18n } from "../../contexts/I18nContext";
 import { formatFileSize } from "../../lib/format";
@@ -37,6 +37,13 @@ export function EvidenceTab({
       [...prev, ...added.map((item) => ({ key: nextRowKey.current++, item }))].slice(0, ESCROW_LIMITS.maxEvidence),
     );
   const hashSectionRef = useRef<HTMLElement>(null);
+  // A pick still hashing when the Studio closes (up to 8 files of 100 MiB) reads no further slice.
+  const mounted = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    mounted.current = controller;
+    return () => controller.abort();
+  }, []);
   // Remove keeps the focus in the list: on the next item's Remove, else the previous one's, else on the file picker.
   const removeItem = (idx: number) => {
     const left = rows.length - 1;
@@ -98,10 +105,12 @@ export function EvidenceTab({
     // pick's other files are kept.
     const built: EscrowEvidenceWire[] = [];
     let unreadable: File | null = null;
+    const signal = mounted.current?.signal;
     for (const f of toProcess) {
       try {
-        built.push(await hashFileChunkedEvidence(f, items.length + built.length));
+        built.push(await hashFileChunkedEvidence(f, items.length + built.length, signal));
       } catch {
+        if (signal?.aborted) return;
         unreadable ??= f;
       }
     }
