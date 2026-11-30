@@ -872,6 +872,46 @@ describe("RelayPushSubscriber live WebSocket and SSE integration", () => {
     await waitFor(() => relay.wsClients.size === 0);
   });
 
+  it("a return to the app keeps a connected stream as it is, and a network change opens it again", async () => {
+    const relay = await startMockPushRelay();
+    const sub = new RelayPushSubscriber({ relays: [relay.url] });
+    activeCleanups.push(() => sub.close());
+    const alice = createIdentity();
+    const bob = createIdentity();
+    sub.watch(alice.pubKeyZ32, () => {});
+    sub.watch(bob.pubKeyZ32, () => {});
+    await waitFor(() => relay.wsClients.size === 1 && [...relay.wsClients][0].keys.size === 2);
+    const [client] = [...relay.wsClients];
+    const upgrades = relay.wsUpgrades.length;
+
+    // The stream still up: no new connection, so the relay sends no snapshot of its keys again.
+    sub.networkChanged({ returned: true });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(relay.wsUpgrades.length).toBe(upgrades);
+    expect([...relay.wsClients]).toEqual([client]);
+    expect(sub.isPushed(alice.pubKeyZ32) && sub.isPushed(bob.pubKeyZ32)).toBe(true);
+
+    // Another network: the old stream may be gone without a word, so it is opened again.
+    sub.networkChanged();
+    await waitFor(() => relay.wsUpgrades.length === upgrades + 1 && relay.wsClients.size === 1 && [...relay.wsClients][0].keys.size === 2);
+    expect([...relay.wsClients][0]).not.toBe(client);
+  });
+
+  it("a return to the app reconnects a dropped stream now, not after its wait between attempts", async () => {
+    const relay = await startMockPushRelay();
+    const sub = new RelayPushSubscriber({ relays: [relay.url], reconnectBaseMs: 60_000, reconnectMaxMs: 60_000, random: () => 0.5 });
+    activeCleanups.push(() => sub.close());
+    const alice = createIdentity();
+    sub.watch(alice.pubKeyZ32, () => {});
+    await waitFor(() => relay.wsClients.size === 1 && [...relay.wsClients][0].keys.size === 1);
+    const upgrades = relay.wsUpgrades.length;
+    relay.dropAllConnections(1001);
+    await waitFor(() => !sub.isPushed(alice.pubKeyZ32) && relay.wsClients.size === 0);
+
+    sub.networkChanged({ returned: true });
+    await waitFor(() => relay.wsUpgrades.length === upgrades + 1 && sub.isPushed(alice.pubKeyZ32), 1_000);
+  });
+
   it("adapts when a relay enforces a smaller server-side max_keys_per_connection", async () => {
     const relay = await startMockPushRelay({ maxKeysPerConnection: 2 });
     const sub = new RelayPushSubscriber({ relays: [relay.url], maxKeysPerConnection: 10 });
