@@ -1109,6 +1109,35 @@ describe("errors in the app's language", () => {
     expect(errorText("This pays with real money: confirm it with Send real money first. Nothing was sent.", pt)).toContain("Enviar dinheiro real");
   });
 
+  // The engine's English says "sats" on every network: a Testnet request bubble, review or composer read "150 sats".
+  it("the sats a payment's error names are test sats on Testnet, in every language", () => {
+    const lines = [
+      "Refused: Already paid by another member of the group. 150 sats came back; the mint kept 1 as its fee.",
+      "Refused: Already paid by another member of the group. All 150 sats came back.",
+      "Refused: Already paid by another member of the group. The sats came back.",
+      "Not enough sats in your wallet: 9998 sats leave room for the fee",
+      "Not enough sats in your wallet",
+      "Amounts above 1,000,000 sats are not supported",
+      "The Lightning payment did not go through. The sats are back in your wallet, less 2 sats the mint kept as its fee.",
+      "The Lightning payment did not go through. The sats are back in your wallet.",
+    ];
+    for (const language of LANGUAGES) {
+      const translate = translators[language];
+      const test = translate("wallet.sats.testnet");
+      for (const line of lines) {
+        expect(errorText(line, translate, "testnet"), `${language}: ${line}`).toContain(test);
+        expect(errorText(line, translate, "mainnet"), `${language}: ${line}`).not.toContain(test);
+      }
+    }
+    const en = translators.en;
+    expect(errorText(lines[0], en, "testnet")).toBe("The payment was refused. Already paid by another member of the group. 150 test sats came back; the mint kept 1.");
+    expect(errorText(lines[3], en, "testnet")).toBe("Not enough test sats in your wallet: 9,998 leave room for the fee");
+    expect(errorText(lines[5], en, "testnet")).toBe("Amounts above 1,000,000 test sats are not supported");
+    expect(errorText(lines[0], en)).toBe("The payment was refused. Already paid by another member of the group. 150 sats came back; the mint kept 1.");
+    expect(errorText("Refused: Already paid by another member of the group. 1 sat came back; the mint kept 1 as its fee.", en, "testnet")).toContain(" 1 test sat came back");
+    expect(errorText(lines[1], translators.ar, "testnet")).toContain("sats تجريبية");
+  });
+
   it("the \"Error: \" String(error) adds on the way through the extension goes, and an unknown message stays as it came", () => {
     expect(rawError("Error: The Ghostly peer did not start. Reopen the extension to retry.")).toBe("The Ghostly peer did not start. Reopen the extension to retry.");
     expect(errorText(new Error("Error: Ghostly needs your permission to reach that local address"), translators.pt))
