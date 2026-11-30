@@ -628,12 +628,17 @@ export class RelayPushSubscriber {
     }
   }
 
-  /** Clears negative/transport capability caches, resets backoff, and immediately reconnects active subscriptions. */
-  networkChanged(): void {
+  /**
+   * Clears negative/transport capability caches, resets backoff, and immediately reconnects active subscriptions.
+   * `returned` (the app back in front on the same network): a stream still connected stays as it is, so the relay sends
+   * no snapshot of its keys again (each return to the app did, one per chat); only one down or waiting reconnects now.
+   */
+  networkChanged(params: { returned?: boolean } = {}): void {
     if (this.closed) return;
-    this.capability.clear();
+    if (!params.returned) this.capability.clear();
     const now = this.now();
     for (const conn of this.connections.values()) {
+      if (params.returned && this.isLiveConnected(conn)) continue;
       conn.attempt = 0;
       conn.subscribeAttempt = 0;
       conn.budgetTripped = false;
