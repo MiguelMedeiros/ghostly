@@ -2,6 +2,7 @@ import { createElement, useEffect, useRef, useState, useSyncExternalStore, type 
 import { createPortal } from "react-dom";
 import { useI18n } from "../contexts/I18nContext";
 import { useIsLocked } from "../contexts/LockScreenContext";
+import type { Language } from "../lib/settings";
 import { useBackdropDismiss, useDialogFocus } from "../hooks/useDismiss";
 import { focusLost } from "../lib/focus";
 import { reloadIfServed } from "../lib/reloadIfServed";
@@ -33,10 +34,10 @@ function LoadedStudioView(props: StudioProps) {
   return LoadedStudio ? createElement(LoadedStudio, props) : null;
 }
 
-function requestStudio(): Promise<ComponentType<StudioProps>> {
+function requestStudio(language: Language): Promise<ComponentType<StudioProps>> {
   if (LoadedStudio) return Promise.resolve(LoadedStudio);
   if (!studioInFlight) {
-    studioInFlight = loadPlsEscrowStudio().then(
+    studioInFlight = loadPlsEscrowStudio(language).then(
       (mod) => {
         studioInFlight = null;
         LoadedStudio = mod.PlsEscrowStudio;
@@ -83,7 +84,7 @@ export function PlsEscrowStudioHost({
   useEffect(() => {
     if (studioReady) return;
     let active = true;
-    requestStudio().catch(() => {
+    requestStudio(language).catch(() => {
       if (!active) return;
       setFailed(true);
       setFailedAgain(studioFailures > 1);
@@ -91,7 +92,7 @@ export function PlsEscrowStudioHost({
     return () => {
       active = false;
     };
-  }, [studioReady]);
+  }, [studioReady, language]);
 
   useEffect(() => {
     if (!studioReady) return;
@@ -109,7 +110,7 @@ export function PlsEscrowStudioHost({
     if (busy) return;
     setBusy("retry");
     try {
-      await requestStudio();
+      await requestStudio(language);
       setFailed(false);
       setBusy(null);
     } catch {
