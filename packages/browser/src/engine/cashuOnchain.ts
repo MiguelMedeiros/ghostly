@@ -2015,6 +2015,9 @@ export class CashuOnchainManager {
     if (boltzUrl) {
       const remoteSwapId = swap.boltzSwapId ?? swap.id.replace(/^boltz-/, "");
       const candidateTxids = new Set<string>();
+      // Candidates already looked up on Esplora in this check: one Boltz names but Esplora does not have yet (mempool
+      // lag) is not asked about twice, once in the status block and again after it.
+      const checkedTxids = new Set<string>();
       try {
         const txRes = await boundedFetch(
           this.fetcher,
@@ -2073,6 +2076,7 @@ export class CashuOnchainManager {
             }
           }
           for (const candidateTxid of candidateTxids) {
+            checkedTxids.add(candidateTxid);
             const verifiedOnEsplora = await this.verifyLockupCandidateOnEsplora({
               candidateTxid,
               expectedScriptPubKeyHex: verifiedTree.scriptPubKeyHex,
@@ -2097,6 +2101,7 @@ export class CashuOnchainManager {
       }
 
       for (const candidateTxid of candidateTxids) {
+        if (checkedTxids.has(candidateTxid)) continue;
         const verifiedOnEsplora = await this.verifyLockupCandidateOnEsplora({
           candidateTxid,
           expectedScriptPubKeyHex: verifiedTree.scriptPubKeyHex,
