@@ -50,8 +50,8 @@ function payloadBytes(words: number[]): number | null {
 }
 
 /** What a token is copied with before it, and after it (packages/core/src/text.ts `unwrapPasted`). */
-const PASTE_OPENERS = "\"'“‘«‹<[({`";
-const PASTE_CLOSERS = "\"'”’»›>])}`.,!?;:…";
+const PASTE_OPENERS = "\"'“‘«‹„‚»›<[({`";
+const PASTE_CLOSERS = "\"'”’»›“‘«‹>])}`.,!?;:…";
 const PASTE_SPACES = " \t\n\r  ";
 
 function trimEnd(text: string, chars: string): string {
