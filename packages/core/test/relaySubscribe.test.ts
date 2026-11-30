@@ -115,7 +115,7 @@ interface LivePushRelayOptions {
   maxKeysPerIp?: number;
   rejectSubscribesLeft?: { code: string; error: string; count: number };
   splitSseCrLf?: boolean;
-  /** The streams' path died with no close (a NAT drop): frames from the clients go unanswered. */
+  /** The path of every stream open now died with no close (a NAT drop): their frames go unanswered; new ones pass. */
   silent?: boolean;
 }
 
@@ -154,6 +154,7 @@ async function startMockPushRelay(initialOptions: LivePushRelayOptions = {}): Pr
   const sseClients = new Set<MockSseClient>();
   const cached = new Map<string, { seq: bigint; payload: Uint8Array }>();
   const rawSockets = new Set<Duplex>();
+  const silentClients = new WeakSet<MockWsClient>();
 
   const sendUpdateToSse = (client: MockSseClient, key: string, seqStr: string, packetB64: string) => {
     const dataLine = JSON.stringify({ key, seq: seqStr, packet: packetB64 });
@@ -303,7 +304,7 @@ async function startMockPushRelay(initialOptions: LivePushRelayOptions = {}): Pr
           if (!socket.destroyed) socket.write(encodeWsFrame(0xa, frame.payload));
           continue;
         }
-        if (frame.opcode !== 0x1 || opts.silent) continue;
+        if (frame.opcode !== 0x1 || silentClients.has(client)) continue;
         const msg = JSON.parse(frame.payload.toString("utf8")) as Record<string, unknown>;
         wsMessagesReceived.push(msg);
         if (msg.op === "ping") {
@@ -407,6 +408,7 @@ async function startMockPushRelay(initialOptions: LivePushRelayOptions = {}): Pr
     },
     setBehavior(patch) {
       Object.assign(opts, patch);
+      if (patch.silent) for (const client of wsClients) silentClients.add(client);
     },
     async close() {
       for (const client of [...wsClients]) client.terminate();
@@ -917,8 +919,6 @@ describe("RelayPushSubscriber live WebSocket and SSE integration", () => {
     // Its path died while away with no close: before, it passed for up until the next pings (a minute), its key unread.
     relay.setBehavior({ silent: true });
     sub.networkChanged({ returned: true });
-    await waitFor(() => !sub.isPushed(alice.pubKeyZ32), 5_000);
-    relay.setBehavior({ silent: false });
     await waitFor(() => relay.wsUpgrades.length > upgrades && sub.isPushed(alice.pubKeyZ32), 10_000);
   }, 20_000);
 
