@@ -115,6 +115,7 @@ export const UNIT_PROJECTS = [
       "e2e/playwright.config.ts": ["e2eWorkflow"],
       ".github/security-allowlist.json": ["securityScanAllowlist"],
       "rust-toolchain.toml": ["rustToolchain"],
+      ".github/actions/node-npm/action.yml": ["npmCacheWorkflow"],
       "Cargo.toml": ["androidNativeWorkflow"],
       "{apps/desktop/tauri.e2e.conf.json,tsconfig.json}": ["desktopMacBuild"],
       // Its postinstall: matched even when its "scripts" alone changed (a change elsewhere in it runs everything).
@@ -122,6 +123,26 @@ export const UNIT_PROJECTS = [
       "{packages/cli/vite.config.ts,packages/cli/vitest.config.ts,packages/cli/test/support/cli.ts}": ["affected"],
       "{packages/cli/vite.config.ts,e2e/fixtures/chess/**}": ["storeKeys"],
       "{eslint.config.mjs,tools/eslint/**}": ["eslintRules"],
+      // The relays' servers run in their own folder (`spawn(process.execPath, ["server.mjs"], { cwd })`): no import.
+      "infra/services/{push-relay,hyperdht-relay}/server.mjs": ["relayListen", "relayLogWriteError", "relaySettings", "relayStop"],
+      "infra/services/pkarr-relay/server.mjs": ["pkarrRelay"],
+      "infra/services/hyperdht-relay/README.md": ["hyperdhtRelayLimitLines"],
+      "infra/services/hyperdht-relay/{Dockerfile,docker-compose.yml}": ["relaySettings"],
+      "apps/desktop/gen/android/app/src/main/AndroidManifest.xml": ["androidConfigChanges", "androidTaskAffinity"],
+      "apps/desktop/gen/android/app/build.gradle.kts": ["androidConfigChanges"],
+      "apps/desktop/Cargo.toml": ["updaterManifest"],
+      "apps/web/public/app-frame.html": ["webAppsTestFlag"],
+      "e2e/desktop/compat.spec.ts": ["fetchCompatDesktop"],
+      "e2e/infra/docker-compose.yml": ["e2eInfra"],
+      "e2e/infra/sfu-token/package.json": ["sfuToken"],
+      // Named through a list or a parameter, so the by-name guard can't see them.
+      "{infra/docker-compose.yml,apps/website/docker-compose.yml}": ["composePorts"],
+      "{packages/browser,packages/cli,native/transports/hyperdht,infra/services/hyperdht-relay}/{package.json,package-lock.json}": ["hyperdhtOneVersion"],
+      // Found by walking the tree: a Dockerfile's `FROM node:N`, and which folders hold a lockfile.
+      "{**/Dockerfile,**/settings.gradle,**/settings.gradle.kts,.github/actions/*/action.yml,.github/actions/*/action.yaml}": ["dependabotCoverage"],
+      "**/{package-lock.json,Cargo.lock}": ["dependabotCoverage", "securityScanCoverage"],
+      // The Android build has no lockfile: the scan reads the Maven coordinates of its build files.
+      "**/*.{gradle,gradle.kts}": ["securityScanCoverage", "securityScanAllowlist"],
       // Each workspace's src and manifest (and the shared UI's src, the root's), listed by git: no path in its text.
       "{packages/*/src/**,packages/*/package.json,apps/extension/src/**,apps/extension/package.json,apps/mini/*/src/**,apps/mini/*/package.json,apps/web/src/**,apps/web/package.json,apps/ui/src/**}": ["workspaceDepsDeclared"],
     },
@@ -153,13 +174,16 @@ export const UNIT_PROJECTS = [
     tests: [],
   },
   {
-    // CI's path gates (tools/scripts/ci-changes.mjs) must cover every file the website's scripts, the packages' and the
-    // extension's code and the crates' Rust name. Its test reads those from disk for the paths they name, which no import
-    // graph shows, so a change to one runs it (whole: that one file, about 150 ms). A draft's tier is all the merge train
-    // waits for: without this, a website script naming an uncovered file went red only in batches (2026-11-03).
+    // CI's path gates (tools/scripts/ci-changes.mjs) must cover every file the website's scripts and code (browser
+    // checks, lib, app, components), the packages' and the extension's code and the crates' Rust name, every local
+    // action CI's workflows use, and every file a document the site publishes links to. Its test reads those from disk
+    // for the paths they name, which no import graph shows, so a change to one runs it (whole: that one file, about
+    // 150 ms). A draft's tier is all the merge train waits for: without this, a website script naming an uncovered file
+    // went red only in batches (2026-11-03). A workflow change runs it through the scripts project, which holds it and
+    // runs whole.
     name: "ci gates", cwd: ".", args: ["-c", "tools/scripts/vitest.config.ts", "test/ci-changes.test.ts"],
     sources: [],
-    whole: ["apps/website/scripts/**", "packages/**/*.{ts,tsx,mts,js,mjs}", "apps/extension/**/*.{ts,tsx,mts,js,mjs}", "apps/desktop/**/*.rs", "native/transports/**/*.rs"],
+    whole: ["apps/website/scripts/**", "apps/website/**/*.{ts,tsx,mts,js,mjs}", "docs/wisps/**", "docs/{PROTOCOL,SDK,USDT-INTEGRATION,DHT-DELIVERY}.md", "packages/**/*.{ts,tsx,mts,js,mjs}", "apps/extension/**/*.{ts,tsx,mts,js,mjs}", "apps/desktop/**/*.rs", "native/transports/**/*.rs", ".github/actions/**"],
     tests: [],
   },
   {
@@ -388,15 +412,7 @@ export function specsImporting(changed, e2eFiles) {
  * @returns {string[]} those test files, sorted
  */
 export function testsReaching(changed, files, tests, packages) {
-  const importers = new Map();
-  for (const [path, text] of Object.entries(files)) {
-    for (const dep of [...relativeImports(path, text), ...packageImports(text, packages).filter((d) => d !== CORE_INDEX)]) {
-      for (const key of [dep, `${dep}/index`]) {
-        if (!importers.has(key)) importers.set(key, new Set());
-        importers.get(key).add(path);
-      }
-    }
-  }
+  const importers = importersOf(files, packages);
   const wanted = tests.map(globToRegExp);
   const seen = new Set(changed);
   const queue = changed.map(stripExt);
@@ -410,6 +426,28 @@ export function testsReaching(changed, files, tests, packages) {
     }
   }
   return [...out].sort();
+}
+
+/** testsReaching's graphs, by `files` record and exports map: plan() asks once per unit project with the same two. */
+const importerGraphs = new WeakMap();
+
+/** Module (no extension, and its `/index`) → the files that import it. `files` is read once: change none after. */
+function importersOf(files, packages) {
+  let graphs = importerGraphs.get(files);
+  if (!graphs) importerGraphs.set(files, (graphs = new Map()));
+  let importers = graphs.get(packages);
+  if (importers) return importers;
+  importers = new Map();
+  for (const [path, text] of Object.entries(files)) {
+    for (const dep of [...relativeImports(path, text), ...packageImports(text, packages).filter((d) => d !== CORE_INDEX)]) {
+      for (const key of [dep, `${dep}/index`]) {
+        if (!importers.has(key)) importers.set(key, new Set());
+        importers.get(key).add(path);
+      }
+    }
+  }
+  graphs.set(packages, importers);
+  return importers;
 }
 
 /**

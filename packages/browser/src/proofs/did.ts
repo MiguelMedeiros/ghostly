@@ -41,7 +41,7 @@ export interface DidResolveOptions {
 
 /** Resolutions are shared for this long: back-to-back checks and the add dialog's preview, never a stale key for long. */
 const CACHE_MS = 30_000;
-const cache = new Map<string, { until: number; result: Promise<DidResolution> }>();
+const cache = new Map<string, { until: number; signal?: AbortSignal; result: Promise<DidResolution> }>();
 /** The last document seen per DID, without expiry, for the signer's instructions (which cannot wait). */
 const seen = new Map<string, DidResolution>();
 
@@ -94,8 +94,16 @@ export async function resolveDid(input: string, options: DidResolveOptions): Pro
   const { did, method } = parseDid(input);
   const now = options.now ?? Date.now;
   const hit = cache.get(did);
-  if (hit && hit.until > now()) return hit.result;
-  const entry = { until: now() + CACHE_MS, result: resolve(did, method, options) };
+  // A lookup runs under the signal of the check that started it: called off there (a card gone, a check out of time),
+  // it is not this check's answer, so this one looks up again on its own.
+  if (hit && hit.until > now()) {
+    return hit.result.catch((e: unknown) => {
+      if (!hit.signal?.aborted || options.signal?.aborted) throw e;
+      if (cache.get(did) === hit) cache.delete(did);
+      return resolveDid(did, options);
+    });
+  }
+  const entry = { until: now() + CACHE_MS, signal: options.signal, result: resolve(did, method, options) };
   cache.set(did, entry);
   if (cache.size > 64) cache.delete(cache.keys().next().value!);
   try {

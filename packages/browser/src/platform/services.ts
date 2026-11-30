@@ -22,6 +22,7 @@ import {
 } from "@ghostly/core";
 import type { ServicesPlatform, WalletPlatform } from "../../../../apps/ui/src/lib/platform";
 import type { WalletNetwork } from "@ghostly/core";
+import type { PaymentView } from "../shared/types";
 import { fileStore } from "../shared/idb";
 import { SMALL_FILE_BYTES, blobDigest, fileBytes, fileBytesOf } from "../shared/fileBytes";
 import { removeStored, storedBlob, waitingGroupFile } from "../shared/storedFiles";
@@ -110,7 +111,10 @@ function noRoom(error: unknown): boolean {
  */
 async function copying<T>(copy: Promise<T>): Promise<T> {
   try { return await copy; } catch (error) {
-    throw new Error(noRoom(error) ? "Not enough space on this device to send it" : `Could not read the file: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+    throw Object.assign(
+      new Error(noRoom(error) ? "Not enough space on this device to send it" : `Could not read the file: ${error instanceof Error ? error.message : String(error)}`),
+      { cause: error },
+    );
   }
 }
 /**
@@ -162,6 +166,31 @@ async function saveStaged(blob: Blob, name: string): Promise<boolean | null> {
   } finally {
     await native.remove(copy).catch(() => {});
   }
+}
+
+/** A state's payments by what they answer: the contact's request by the ask it answers, their payment on its way by our request. */
+interface PaymentAnswers { toAsk: Map<string | undefined, PaymentView>; onItsWay: Map<string | undefined, PaymentView> }
+
+/** Per payments object of a state (kept as it was while no payment changed), made once for it, not per lookup. */
+const answersOf = new WeakMap<Record<string, PaymentView>, PaymentAnswers>();
+
+/**
+ * The payments answering an ask or a request of ours, in one pass over `payments`: each of our expired requests looks
+ * for the contact's payment on its way on every engine state, and a pass over every stored payment for each cost
+ * N requests x M payments. The first that matches, as `find` over `Object.values` gave.
+ */
+function paymentAnswers(payments: Record<string, PaymentView> | undefined): PaymentAnswers | undefined {
+  if (!payments) return undefined;
+  let answers = answersOf.get(payments);
+  if (answers) return answers;
+  answers = { toAsk: new Map(), onItsWay: new Map() };
+  for (const p of Object.values(payments)) {
+    if (p.direction !== "in") continue;
+    if (p.kind === "request" && !answers.toAsk.has(p.ask)) answers.toAsk.set(p.ask, p);
+    else if (p.kind === "payment" && p.state === "pending" && !answers.onItsWay.has(p.requestId)) answers.onItsWay.set(p.requestId, p);
+  }
+  answersOf.set(payments, answers);
+  return answers;
 }
 
 /** Ephemeral services for the shared UI, backed by the browser peer. */
@@ -248,6 +277,7 @@ function walletPlatform(network?: WalletNetwork, card?: string): WalletPlatform 
     receiveLightning: (amount, via) => engine.call("walletReceiveLightning", { amount, via, ...ln }),
     watchInvoice: (invoice) => engine.call("walletWatchInvoice", { invoice, ...on }),
     quoteInvoice: (invoice, via, amount) => engine.call("walletQuoteInvoice", { invoice, via, amount, ...ln }),
+    loadProviders: () => engine.call("loadWalletProviders"),
     lightningSetSource: (providerId, values) => engine.call("lightningSetSource", { providerId, values, ...ln }),
     lightningClearSource: () => engine.call("lightningClearSource", ln),
     lightningRetrySource: () => engine.call("lightningRetrySource", ln),
@@ -272,6 +302,10 @@ function walletPlatform(network?: WalletNetwork, card?: string): WalletPlatform 
     receiveToken: async (token) => { const { amount, fee } = await engine.call("walletReceiveToken", { token }); return { amount, fee: fee ?? 0 }; },
     inspectCashu: async (text) => (await engine.call("walletInspectCashu", { text })).inspection,
     exportTokens: () => engine.call("walletExport", on),
+    quoteCashuToOnchain: (params) => engine.call("quoteCashuToOnchain", { ...params, ...(network ? { network } : {}) }),
+    withdrawCashuToOnchain: (params) => engine.call("withdrawCashuToOnchain", { ...params, ...(network ? { network } : {}) }),
+    listPendingOnchainSwaps: (includeTerminal) => engine.call("listPendingOnchainSwaps", { ...(network ? { network } : {}), ...(includeTerminal !== undefined ? { includeTerminal } : {}) }),
+    recoverPendingOnchainSwaps: () => engine.call("recoverPendingOnchainSwaps", on),
     backupReminder: (event) => engine.call("walletBackupReminder", event),
     async send(peerPubKeyZ32, amount, memo, confirmedReal) {
       const link = engine.linkByPeer(peerPubKeyZ32);
@@ -300,8 +334,8 @@ function walletPlatform(network?: WalletNetwork, card?: string): WalletPlatform 
       if (!link) throw new Error("Ghostly is still starting. Try again in a moment.");
       return engine.call("askToPay", { linkId: link.id, amount, method, memo, timestamp: Date.now(), ...(network?{network}:{}) });
     },
-    answerTo: (askId) => Object.values(engine.state?.payments ?? {}).find((p) => p.ask === askId && p.kind === "request" && p.direction === "in") ?? null,
-    paymentOnItsWay: (requestId) => Object.values(engine.state?.payments ?? {}).find((p) => p.requestId === requestId && p.kind === "payment" && p.direction === "in" && p.state === "pending") ?? null,
+    answerTo: (askId) => paymentAnswers(engine.state?.payments)?.toAsk.get(askId) ?? null,
+    paymentOnItsWay: (requestId) => paymentAnswers(engine.state?.payments)?.onItsWay.get(requestId) ?? null,
   };
 }
 
@@ -334,7 +368,7 @@ export const servicesPlatform: ServicesPlatform | null = {
       const granted = await host.requestLocalAccess(pattern, origin);
       if (!granted) break;
       if (!host.withLocalAccess) return add();
-      if (await host.withLocalAccess(pattern, add)) return;
+      if (await host.withLocalAccess(pattern, origin, add)) return;
     }
     throw new Error("Ghostly needs your permission to reach that local address");
   },
@@ -369,7 +403,7 @@ export const servicesPlatform: ServicesPlatform | null = {
 
   getPeer(peerPubKeyZ32) {
     const link = engine.linkByPeer(peerPubKeyZ32);
-    return link ? { id: link.id, deliveryMode: link.deliveryMode, textDelivery: link.textDelivery, canSendText: link.canSendText, dhtDelivery: link.dhtDelivery, hold: link.hold, capabilities: link.capabilities, sessionOffers: link.sessionOffers, callsUnavailable: link.callsUnavailable, paymentMethods: link.paymentMethods, paymentNetworks: link.paymentNetworks, pairing: link.pairing, transportWait: link.transportWait, dataLink: link.dataLink, online: link.peerOnline, services: link.peerServices } : null;
+    return link ? { id: link.id, deliveryMode: link.deliveryMode, textDelivery: link.textDelivery, canSendText: link.canSendText, dhtDelivery: link.dhtDelivery, hold: link.hold, capabilities: link.capabilities, sessionOffers: link.sessionOffers, callsUnavailable: link.callsUnavailable, ...(link.blocked && { blocked: true as const }), paymentMethods: link.paymentMethods, paymentNetworks: link.paymentNetworks, pairing: link.pairing, transportWait: link.transportWait, dataLink: link.dataLink, online: link.peerOnline, services: link.peerServices } : null;
   },
   async setChatPaymentMethods(peerPubKeyZ32, methods, networks) {
     const link = engine.linkByPeer(peerPubKeyZ32);

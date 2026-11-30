@@ -646,6 +646,18 @@ describe("ChatConnection: what the panel does", () => {
     expect(screen.queryByTestId("connection-failure")).not.toBeInTheDocument();
   });
 
+  it("forgets a failed Reconnect as soon as a new attempt starts, before the chat is live", async () => {
+    const away = { dataLink: "idle", peerOnline: false, peerParticipationKey: "saved" } as Partial<LinkView>;
+    const { user, engine } = banner(away);
+    engine.on("connect", () => { throw new Error("Could not connect to the peer"); });
+    await user.click(screen.getByRole("button", { name: "Reconnect" }));
+    expect(await screen.findByTestId("connection-failure")).toHaveTextContent("Could not connect to the peer");
+    expect(header()).toMatchObject({ kind: "failure", name: "Connection issue" });
+    act(() => engine.update({ links: [linkView({ availableTransports: all, ...away, dataLink: "offering", peerOnline: true, pairing: { status: "connecting", peerKey: "peer" } as Pairing })] }));
+    expect(header()).toMatchObject({ kind: "waiting", name: "Connecting…" });
+    expect(screen.queryByTestId("connection-failure")).not.toBeInTheDocument();
+  });
+
   // The engine's dial waits up to 90 s for an away contact: Reconnect held the whole panel off for that long (DHT only,
   // Fallback, Reconnect), said nothing, and dropped the focus to the page. Measured on a web build: 90 s.
   it("leaves the panel usable while Reconnect waits for the contact, and a choice meanwhile takes over", async () => {
@@ -1606,6 +1618,27 @@ describe("the connection Details of a contact with no name", () => {
   it("keeps the contact's name when there is one", () => {
     panel({ liveDialer: "contact", peerNick: "Bea" });
     expect(lines("connection-not-live").slice(1)).toEqual(["Bea's app connects to this one: this app answers.", "No attempt of Bea's has reached this app yet."]);
+  });
+
+  // A name given to the chat on this device is kept in the page's stored chat, not in the engine's link: the panel said
+  // "Your contact's app…" (or the contact's own "Bea's") while the header and the chat's lines said "Mom".
+  it("names the contact as the chat does, a name given on this device first", () => {
+    const view = renderApp(<ChatConnection peerKey="peer" contact="Mom" />);
+    act(() => view.engine.update({ links: [linkView({ availableTransports: ["webrtc/1", "iroh/1"], ...onDht, liveDialer: "contact", peerNick: "Bea",
+      transportWait: { transport: "iroh/1", by: "contact", reason: "starting", failures: 0 } as Wait,
+      transportHistory: [{ at: 1, kind: "chose", cause: "contact", target: "iroh/1" }] })] }));
+    expect(lines("connection-not-live").slice(1)).toEqual(["Mom's app connects to this one: this app answers.", "No attempt of Mom's has reached this app yet."]);
+    expect(screen.getByTestId("connection-waiting-why")).toHaveTextContent("Mom chose Iroh. Mom's Iroh is starting.");
+    expect(screen.getByTestId("connection-history-event")).toHaveTextContent("Mom chose Iroh");
+  });
+
+  // The chat's header quoted a contact named "You", the mini-app's did not: their choice read as mine, "You chose Iroh".
+  it.each([["the chat", "You", ""], ["the contact", undefined, "You"]])("quotes a contact %s names as the app calls me", (_, given, peerNick) => {
+    const view = renderApp(<ChatConnection peerKey="peer" contact={given} />);
+    act(() => view.engine.update({ links: [linkView({ availableTransports: ["webrtc/1", "iroh/1"], ...onDht, liveDialer: "contact", peerNick,
+      transportHistory: [{ at: 1, kind: "chose", cause: "contact", target: "iroh/1" }] })] }));
+    expect(screen.getByTestId("connection-history-event")).toHaveTextContent("“You” chose Iroh");
+    expect(lines("connection-not-live").slice(1)[0]).toBe("“You”'s app connects to this one: this app answers.");
   });
 });
 

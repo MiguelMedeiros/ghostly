@@ -29,15 +29,18 @@
     "save": "Salva audio",
     "tooLarge": "Troppo grande per riprodurlo qui. Scaricalo per ascoltarlo."
   },
+  "block": {
+    "blocked": "Hai bloccato questo contatto",
+    "body": "Non potrà più chiamarti né inviarti nulla, e niente glielo dice. La chat resta. Sbloccalo da questo menu o in Opzioni → Privacy e sicurezza.",
+    "confirm": "Blocca",
+    "title": "Bloccare {{name}}?"
+  },
   "compat": {
     "burned": "La chat è stata distrutta",
     "continued": "Hai invitato il tuo contatto in una nuova chat.",
     "hint": "Questa chat è stata creata con un codice di Ghostly 0.4. Testo e chiamate continuano a funzionare in entrambe le direzioni; una nuova chat aggiunge file, pagamenti e messaggi trattenuti.",
     "label": "Chat di compatibilità · Ghostly precedente",
-    "open": "Apri la nuova chat",
-    "overLimit": "Impossibile pubblicare il messaggio: superato il limite della DHT.",
-    "sendFailed": "Invio del messaggio non riuscito. Controlla la connessione.",
-    "tooLarge": "Troppo lungo per la DHT ({{bytes}} di {{max}} byte). Accorcialo o invia un link."
+    "open": "Apri la nuova chat"
   },
   "connecting": "connessione",
   "createdHere": "Hai creato questa chat",
@@ -279,6 +282,7 @@
     "wantsToSend": "{{name}} vuole inviarlo · restano {{size}}"
   },
   "menu": {
+    "block": "Blocca contatto",
     "continueNew": "Continua in una nuova chat",
     "hold": "Trattieni messaggi…",
     "more": "Altro…",
@@ -288,6 +292,7 @@
     "pin": "Fissa chat",
     "refresh": "Aggiorna",
     "techInfo": "Info tecniche",
+    "unblock": "Sblocca contatto",
     "unpin": "Sblocca chat"
   },
   "message": {
@@ -361,6 +366,7 @@
     "arkAddress": "Indirizzo Ark",
     "bitcoinAddress": "₿ Indirizzo Bitcoin",
     "ecash": "⚡ Ecash",
+    "escrow": "🔒 Deposito Taproot",
     "invoice": "⚡ Fattura Lightning",
     "lightningAddress": "Indirizzo Lightning",
     "lightningOffer": "⚡ Offerta Lightning",

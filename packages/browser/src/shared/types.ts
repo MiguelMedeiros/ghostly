@@ -20,6 +20,29 @@ import type { ProofLedger, ProofAdapter } from "@ghostly/core";
 import type { IdentityDisplay, IdentityLedger, IdentityStatus, IdentityTimelineEntry, SharedIdentity, VerifiedIdentity } from "@ghostly/core";
 import type { DataLinkState, LinkStatus, LiveAttempt, ServiceAd, PairingState, NativeTransport, PairedTransport, TransportDescriptors, TransportWait } from "@ghostly/core";
 import type { CommunityState, GroupByeFrame, GroupCommit, GroupRole, GroupState, GroupStatus } from "@ghostly/core";
+import type { EscrowSummaryView } from "../engine/escrowOps";
+import type {
+  CashuOnchainDestinationSource,
+  CashuOnchainQuoteRequest,
+  CashuOnchainQuoteView,
+  CashuOnchainRoute,
+  CashuOnchainSwapState,
+  CashuOnchainSwapView,
+  CashuOnchainWithdrawRequest,
+  PendingOnchainSwapView,
+} from "../engine/cashuOnchain";
+
+export type {
+  CashuOnchainDestinationSource,
+  CashuOnchainQuoteRequest,
+  CashuOnchainQuoteView,
+  CashuOnchainRoute,
+  CashuOnchainSwapState,
+  CashuOnchainSwapView,
+  CashuOnchainWithdrawRequest,
+  EscrowSummaryView,
+  PendingOnchainSwapView,
+};
 
 /** A reaction to a message not here yet (WISP 401 § Reactions), from `by`, waiting for it until `until`. */
 export interface WaitingReaction { by: string; reaction: WireReaction; until: number }
@@ -111,6 +134,18 @@ export interface StoredLink {
   peerSpoke?: true;
   /** My messages I deleted for everyone, their removal on its way to the contact (`engine/removals.ts`). */
   removals?: Removal[];
+  /** Set once `restoreChat` has backfilled pending state across history older than the boot window. */
+  bootIndexed?: 1;
+  /** My messages whose edit is still on its way to the contact (`StoredMessage.edit.pending`), by row id. */
+  pendingEdits?: string[];
+  /** My non-hold messages not yet terminal in the outbox (`sending`, `sent`, `queued`, `waiting`), by row id. */
+  pendingOutbox?: string[];
+  /** My messages whose card went bare and is due to restore live (`cardDue`), by row id. */
+  pendingCardsDue?: string[];
+  /** Bounded map (newest 500 replies) of unresolved incoming replies (`replyTo` without `messageId`), wire ref to quoting row ids. */
+  unresolvedQuotes?: Record<string, string[]>;
+  /** Set once >500 unresolved incoming replies evicted older entries so `forgetQuotes` falls back to `getMessagePage` for missed refs. */
+  unresolvedQuotesOverflowed?: true;
   /**
    * The ids both sides know (`replyRef`) of the messages deleted for everyone, mine or the contact's, here or not, the
    * newest 500: a pin naming one shows as unpinned, the pin kept as it came and marked (`StoredPin.removed`), so no
@@ -124,6 +159,12 @@ export interface StoredLink {
   withdrawnFiles?: string[];
   /** This side's reactions the contact has not confirmed yet (WISP 401 § Reactions), in the order of their numbers. */
   reactionsOut?: WireReaction[];
+  /**
+   * My highest reaction number in this chat, written with each reaction of mine (and raised by one of mine synced from
+   * my other device): the next goes past it, so the first reaction of a run reads no history for it. Absent on a chat
+   * from before it was kept: read from the history once, then kept. An app from before leaves it as it is.
+   */
+  reactionsLast?: number;
   /** The contact's reactions to messages not here yet, confirmed to them: kept here until their message lands or their wait ends. */
   reactionsWaiting?: WaitingReaction[];
   /** The chat's pinned message (WISP 400 § Pinned message): the latest pin, either side's; `id` "" once unpinned. */
@@ -277,9 +318,23 @@ export interface StoredGroup {
   pin?: StoredPin;
   /**
    * When the latest message of another member (`peer`) and the latest one that names me (`mention`) reached this
-   * device, where that is later than the message's own time (`cameAt`): what makes the group unread survives a restart.
+   * device, where that is later than the message's own time (`cameAt`), plus the row ids that moved the group's marks
+   * (`lastId`, `peerId`, `mentionId`) so bounded boot hydration recovers marks >1,024 rows back.
    */
-  came?: { peer?: number; mention?: number };
+  came?: {
+    peer?: number;
+    mention?: number;
+    lastId?: string;
+    peerId?: string;
+    mentionId?: string;
+    scanned?: true;
+  };
+  /** Bounded map (newest 500 replies) of unresolved incoming replies (`replyTo` without `messageId`), kept on `GroupLight`. */
+  unresolvedQuotes?: Record<string, string[]>;
+  /** Set once `forgetQuotes` has indexed unresolved quotes across the group's older history (`GroupLight`). */
+  quotesIndexed?: true;
+  /** Set once >500 unresolved incoming replies evicted older entries (`GroupLight`). */
+  unresolvedQuotesOverflowed?: true;
   /**
    * Where `state.seq` was raised to when `state` was last written whole (`engine/groupRows.ts`), in epoch `e`: the numbers
    * below `n` are this app's to send at, and the group's small row (`GroupLive`) says how far it went. An app from before
@@ -318,7 +373,18 @@ export interface GroupLive {
  * them. `of`: what the record held of them when the row was written (a hash); a record that holds something else now
  * was written by an app from before since, and counts. Absent in rows from before it.
  */
-export interface GroupLight { pin?: StoredPin; removedIds: string[]; removals: Removal[]; hubs?: string[]; large?: string[]; relayEdits?: GroupEditFrame[]; of?: string }
+export interface GroupLight {
+  pin?: StoredPin;
+  removedIds: string[];
+  removals: Removal[];
+  hubs?: string[];
+  large?: string[];
+  relayEdits?: GroupEditFrame[];
+  unresolvedQuotes?: Record<string, string[]>;
+  quotesIndexed?: true;
+  unresolvedQuotesOverflowed?: true;
+  of?: string;
+}
 
 export interface GroupMemberView {
   key: string;
@@ -630,6 +696,8 @@ export interface PendingMelt {
   answeredAt?: number;
   /** Came with a restored copy of the profile: its change is as old as the copy, and is checked like the copy's ecash. */
   restored?: boolean;
+  /** Set when this BOLT11 melt funds a Boltz v2 Reverse Submarine Swap (`PendingOnchainSwap` id). */
+  onchainSwapId?: string;
 }
 
 /**
@@ -803,6 +871,7 @@ export interface MintInfoView {
 export type WalletTxKind =
   | "lightning-in"
   | "lightning-out"
+  | "onchain-out"
   | "ecash-in" // from a contact, or a pasted token
   | "ecash-out"
   | "reclaimed"
@@ -823,6 +892,8 @@ export interface WalletTx {
    * the `fee` of a failed one: its melt quote, so a payment left pending on screen knows how it ended. Absent on older records.
    */
   quote?: string;
+  /** `onchain-out`: Bitcoin Layer 1 transaction id (direct NUT-05 melt or Boltz Reverse Swap claim tx). */
+  txid?: string;
 }
 
 /** The kinds of wallet a profile can have: each is one card of the deck, on one network. */
@@ -851,6 +922,8 @@ export interface NetworkWalletsView {
   swapsAmount?: number;
   /** Cashu: sats in swaps whose inputs read spent at a mint that cannot say what it gave for them. Not in `setAside`. */
   unconfirmed?: number;
+  /** Cashu -> Bitcoin Layer 1 withdrawals currently in flight (`melting`, `lockup_seen`, `claiming`, `claim_pending`). */
+  pendingOnchainSwaps?: PendingOnchainSwapView[];
   /** This network's history, newest first. */
   history: WalletTx[];
   feesPaid: number;
@@ -1010,6 +1083,7 @@ export interface WalletView {
   openSwaps?: number;
   swapsAmount?: number;
   unconfirmed?: number;
+  pendingOnchainSwaps?: PendingOnchainSwapView[];
   /** Newest first. */
   history: WalletTx[];
   feesPaid: number;
@@ -1074,6 +1148,11 @@ export interface StoredMessage {
   /** A group message someone else sent that names me (or everyone). */
   mentioned?: true;
   /**
+   * `mentioned` by an edit, not as it came: never a new mention (WISP 902), so it moves no "@" in the list, live or as
+   * a restart reads the history (`newestMarked`).
+   */
+  mentionedByEdit?: true;
+  /**
    * A private group's message from another member, or a community's from anyone: the frame it came in (sealed, signed
    * by its author), kept on the group's newest rows to hand on to members who were away (`GROUP_LIMITS.relay`,
    * `COMMUNITY_LIMITS.store`). The engine's own: a row goes to a page without it (`withoutFrame`).
@@ -1128,6 +1207,8 @@ export interface StoredMessage {
    * another row as history loads or rows go. Any other row in those words is an ordinary message.
    */
   joinLine?: true;
+  /** Set `true` when `EscrowOps` emitted or accepted this pure WISP 208 (`pls-escrow/1`) protocol message (`false` when rejected). */
+  escrowProtocol?: boolean;
 }
 
 /**
@@ -1596,6 +1677,10 @@ export interface Settings {
   pushRelay?: string;
   /** The backup reminder of each Mainnet wallet (see `shared/backupReminder`). Only the engine writes it: a settings patch cannot. */
   backupReminders?: BackupReminders;
+  /** Auto-approve threshold in test sats for PLS Taproot escrow actions (WISP 208). Absent or 0 requires explicit owner approval. */
+  escrowAutoApproveSats?: number;
+  /** Private owner chat (`linkId`, contact key/name, or `group:<id>`) where WISP 406 approval prompts are posted for PLS escrow actions above `escrowAutoApproveSats`. */
+  escrowOwnerChat?: string;
 }
 
 /** A browser push subscription and the VAPID key pair it was made with. */
@@ -1998,6 +2083,80 @@ export interface PushRelayRefused {
   text?: string;
 }
 
+export type CompanionPeerRole = "client" | "companion";
+
+export interface CompanionReadCursor {
+  upToTimestamp: number;
+  messageId?: string;
+}
+
+export interface CompanionPeerDeviceView {
+  deviceId: string;
+  key: string;
+  role: CompanionPeerRole;
+  name: string | null;
+  connected: boolean;
+  needsRePair?: boolean;
+  peerCursors: Record<string, number>;
+  ackedCursors: Record<string, number>;
+  pendingDeltas: number;
+}
+
+export interface CompanionSummaryView {
+  enabled: boolean;
+  connectedPeers: number;
+  totalPeers: number;
+  pendingDeltas: number;
+  readCursors?: Record<string, CompanionReadCursor>;
+}
+
+export interface CompanionStatusView {
+  enabled: boolean;
+  running: boolean;
+  error?: string;
+  errorDetail?: string;
+  role: CompanionPeerRole;
+  deviceId: string | null;
+  deviceKey: string | null;
+  deviceSetSecret: string | null;
+  pairingCode: string | null;
+  cliEnrollCommand: string | null;
+  scopes: Record<string, number>;
+  scopeCounts: Record<string, number>;
+  bufferedDeltas: number;
+  readCursors: Record<string, CompanionReadCursor>;
+  rePairNeeded?: string[];
+  companions: CompanionPeerDeviceView[];
+  devices: CompanionPeerDeviceView[];
+}
+
+export interface CompanionPairParams {
+  pairingCode?: string;
+  peerKey?: string;
+  deviceSetSecret?: string;
+  name?: string;
+  peerRole?: CompanionPeerRole;
+  role?: CompanionPeerRole;
+  showSecret?: boolean;
+}
+
+export interface CompanionSyncResultDevice extends CompanionPeerDeviceView {
+  synced: boolean;
+}
+
+export interface CompanionSyncResultView {
+  enabled: boolean;
+  role: CompanionPeerRole;
+  deviceId: string | null;
+  scopes: Record<string, number>;
+  scopeCounts: Record<string, number>;
+  bufferedDeltas: number;
+  readCursors: Record<string, CompanionReadCursor>;
+  syncedDevices: number;
+  companions: CompanionSyncResultDevice[];
+  devices: CompanionSyncResultDevice[];
+}
+
 export interface EngineState {
   settings: Settings;
   /**
@@ -2087,4 +2246,8 @@ export interface EngineState {
   groups: GroupView[];
   /** The links of groups' edges: not chats, but payments with a member travel on them. */
   edges?: LinkView[];
+  /** Present when 24/7 companion peer sync (`companion-sync/1`, WISP 07) is configured on this profile. */
+  companion?: CompanionSummaryView;
+  /** Active and settled PLS Taproot escrows (WISP 208), newest update first. */
+  escrows?: EscrowSummaryView[];
 }

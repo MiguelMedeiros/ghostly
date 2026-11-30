@@ -29,15 +29,18 @@
     "save": "音声を保存",
     "tooLarge": "大きすぎてここでは再生できません。ダウンロードして聴いてください。"
   },
+  "block": {
+    "blocked": "この連絡先をブロックしました",
+    "body": "相手はあなたに電話も送信もできなくなり、そのことは相手に知らされません。チャットは残ります。このメニューか「設定 → プライバシーとセキュリティ」で解除できます。",
+    "confirm": "ブロック",
+    "title": "{{name}} をブロックしますか？"
+  },
   "compat": {
     "burned": "チャットは消去されました",
     "continued": "相手を新しいチャットに招待しました。",
     "hint": "このチャットは Ghostly 0.4 のコードで作成されました。テキストと通話は双方向で引き続き使えます。新しいチャットではファイル、支払い、保留メッセージも使えます。",
     "label": "互換チャット · 旧バージョンの Ghostly",
-    "open": "新しいチャットを開く",
-    "overLimit": "メッセージを公開できませんでした。DHT の上限を超えています。",
-    "sendFailed": "メッセージを送信できませんでした。接続を確認してください。",
-    "tooLarge": "DHT には長すぎます（{{bytes}} / {{max}} バイト）。短くするかリンクを送ってください。"
+    "open": "新しいチャットを開く"
   },
   "connecting": "接続中",
   "createdHere": "このチャットはあなたが作成しました",
@@ -278,6 +281,7 @@
     "wantsToSend": "{{name}} が送ろうとしています · 残り {{size}}"
   },
   "menu": {
+    "block": "連絡先をブロック",
     "continueNew": "新しいチャットで続ける",
     "hold": "メッセージを保留…",
     "more": "その他…",
@@ -287,6 +291,7 @@
     "pin": "チャットをピン留め",
     "refresh": "更新",
     "techInfo": "技術情報",
+    "unblock": "連絡先のブロックを解除",
     "unpin": "ピン留めを解除"
   },
   "message": {
@@ -360,6 +365,7 @@
     "arkAddress": "Ark アドレス",
     "bitcoinAddress": "₿ Bitcoin アドレス",
     "ecash": "⚡ Ecash",
+    "escrow": "🔒 Taproot エスクロー",
     "invoice": "⚡ Lightning 請求書",
     "lightningAddress": "Lightning アドレス",
     "lightningOffer": "⚡ Lightning オファー",

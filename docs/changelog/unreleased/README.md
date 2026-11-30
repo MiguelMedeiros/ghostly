@@ -20,8 +20,13 @@ section: For users / Chat
   that does not exist yet is added at the end of its heading. The headings come out in the order Security, For users,
   Fixed, For developers, whatever the files' names. The check refuses any other heading, or one in another case.
 - The text is one or more list items, written for the people who read release notes. Plain English, no em dashes, and
-  no line that starts with `#` or `<!--`: the release would copy it as a heading or a note.
+  no line that starts with `#` or `<!--`, or is only `-` or `=`: the release would copy it as a heading, a note or a
+  rule. An item is `- ` with its text right after it (one space). A line that does not start with `- ` is indented two
+  spaces (or a tab) under its item: one outside every item (such as `**Calls**`) would be a group of its own, and a
+  line with only a no-break space counts as text, not as a blank line.
 - Entries of one section go in the files' name order.
+- Only a `<slug>.md` file right in this folder is an entry (a lowercase `.md`, not `.MD` or `.markdown`, and not in
+  a subfolder): the bump would leave any other out of the release, so the check refuses it.
 - `release: <major>.<minor>` (optional, after `section`) holds the entry for that release, for a change that ships
   behind a flag until then. A bump to an older version leaves the file here (`release: 1.2` stays through every
   1.1.x patch), and the bump to 1.2.0 or later takes it. Without it, the next release takes the entry. A release that

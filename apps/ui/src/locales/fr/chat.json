@@ -29,15 +29,18 @@
     "save": "Enregistrer l'audio",
     "tooLarge": "Trop volumineux pour être lu ici. Téléchargez-le pour l'écouter."
   },
+  "block": {
+    "blocked": "Vous avez bloqué ce contact",
+    "body": "Cette personne ne peut plus vous appeler ni rien vous envoyer, et rien ne l’en avertit. La conversation reste. Débloquez-la depuis ce menu ou dans Réglages → Confidentialité et sécurité.",
+    "confirm": "Bloquer",
+    "title": "Bloquer {{name}} ?"
+  },
   "compat": {
     "burned": "La discussion a été détruite",
     "continued": "Vous avez invité votre contact dans une nouvelle discussion.",
     "hint": "Cette discussion a été créée avec un code Ghostly 0.4. Le texte et les appels continuent de fonctionner dans les deux sens ; une nouvelle discussion ajoute les fichiers, les paiements et les messages retenus.",
     "label": "Discussion de compatibilité · ancien Ghostly",
-    "open": "Ouvrir la nouvelle discussion",
-    "overLimit": "Impossible de publier le message : limite de la DHT dépassée.",
-    "sendFailed": "Échec de l'envoi du message. Vérifiez votre connexion.",
-    "tooLarge": "Trop long pour la DHT ({{bytes}} sur {{max}} octets). Raccourcissez ou envoyez un lien."
+    "open": "Ouvrir la nouvelle discussion"
   },
   "connecting": "connexion",
   "createdHere": "Vous avez créé cette discussion",
@@ -279,6 +282,7 @@
     "wantsToSend": "{{name}} veut l'envoyer · il reste {{size}}"
   },
   "menu": {
+    "block": "Bloquer le contact",
     "continueNew": "Continuer dans une nouvelle discussion",
     "hold": "Retenir les messages…",
     "more": "Plus…",
@@ -288,6 +292,7 @@
     "pin": "Épingler la discussion",
     "refresh": "Actualiser",
     "techInfo": "Infos techniques",
+    "unblock": "Débloquer le contact",
     "unpin": "Désépingler la discussion"
   },
   "message": {
@@ -361,6 +366,7 @@
     "arkAddress": "Adresse Ark",
     "bitcoinAddress": "₿ Adresse Bitcoin",
     "ecash": "⚡ Ecash",
+    "escrow": "🔒 Séquestre Taproot",
     "invoice": "⚡ Facture Lightning",
     "lightningAddress": "Adresse Lightning",
     "lightningOffer": "⚡ Offre Lightning",

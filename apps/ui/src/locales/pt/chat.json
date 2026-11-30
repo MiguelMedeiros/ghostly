@@ -29,15 +29,18 @@
     "save": "Salvar áudio",
     "tooLarge": "Grande demais para tocar aqui. Baixe para ouvir."
   },
+  "block": {
+    "blocked": "Você bloqueou este contato",
+    "body": "Essa pessoa não poderá mais ligar nem enviar nada para você, e nada avisa a ela. A conversa fica. Desbloqueie por este menu ou em Ajustes → Privacidade e segurança.",
+    "confirm": "Bloquear",
+    "title": "Bloquear {{name}}?"
+  },
   "compat": {
     "burned": "A conversa foi apagada",
     "continued": "Você convidou seu contato para uma nova conversa.",
     "hint": "Esta conversa foi criada com um código do Ghostly 0.4. Texto e chamadas continuam funcionando nos dois sentidos; uma nova conversa acrescenta arquivos, pagamentos e mensagens guardadas.",
     "label": "Conversa de compatibilidade · Ghostly antigo",
-    "open": "Abrir a nova conversa",
-    "overLimit": "Não foi possível publicar a mensagem: limite da DHT excedido.",
-    "sendFailed": "Falha ao enviar a mensagem. Verifique sua conexão.",
-    "tooLarge": "Longa demais para a DHT ({{bytes}} de {{max}} bytes). Encurte ou envie um link."
+    "open": "Abrir a nova conversa"
   },
   "connecting": "conectando",
   "createdHere": "Você criou esta conversa",
@@ -278,6 +281,7 @@
     "wantsToSend": "{{name}} quer enviar · sobram {{size}}"
   },
   "menu": {
+    "block": "Bloquear contato",
     "continueNew": "Continuar numa nova conversa",
     "hold": "Reter mensagens…",
     "more": "Mais…",
@@ -287,6 +291,7 @@
     "pin": "Fixar conversa",
     "refresh": "Atualizar",
     "techInfo": "Informações técnicas",
+    "unblock": "Desbloquear contato",
     "unpin": "Desafixar conversa"
   },
   "message": {
@@ -360,6 +365,7 @@
     "arkAddress": "Endereço Ark",
     "bitcoinAddress": "₿ Endereço Bitcoin",
     "ecash": "⚡ Ecash",
+    "escrow": "🔒 Contrato Taproot",
     "invoice": "⚡ Fatura Lightning",
     "lightningAddress": "Endereço Lightning",
     "lightningOffer": "⚡ Oferta Lightning",

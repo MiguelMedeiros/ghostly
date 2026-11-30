@@ -550,7 +550,7 @@ html[data-standalone="true"] {
   left: calc(1rem + env(safe-area-inset-left));
 }
 
-/* The group call's tiles (its grid, or the shared screen and the faces beside it): 1rem from the sides past the notch
+/* The group call's tiles (its grid, or the faces over a shared screen): 1rem from the sides past the notch
    or Dynamic Island of a phone on its side, where the window is the wide layout and 16 px put a tile's muted mark under
    it. They end 1rem above the controls, which a phone lifts over its home bar (see below). */
 .call-tiles {
@@ -980,6 +980,15 @@ html[data-standalone="true"] {
   padding-bottom: 0.5rem;
 }
 
+/* A chat's, a group's and the chat list's header (`h-14`): one 3.5rem line at least, taller when its text needs it.
+   Android's font size reaches the WebView as textZoom (MainActivity.kt), which grows every font, px ones too, but no
+   rem box: at its two largest sizes a group's name and members line took 70px of a 56px header, the name cut by the
+   top of the screen and the line run over the header's edge. */
+.header-safe {
+  height: auto;
+  min-height: 3.5rem;
+}
+
 @keyframes sheet-up {
   from { transform: translateY(100%); }
   to { transform: translateY(0); }
@@ -1015,7 +1024,7 @@ html[data-standalone="true"] {
   }
 
   .header-safe {
-    height: calc(3.5rem + env(safe-area-inset-top));
+    min-height: calc(3.5rem + env(safe-area-inset-top));
     padding-top: env(safe-area-inset-top);
   }
 
@@ -1025,7 +1034,7 @@ html[data-standalone="true"] {
     padding-top: calc(0.375rem + env(safe-area-inset-top));
   }
   .now-playing-top ~ main .header-safe {
-    height: 3.5rem;
+    min-height: 3.5rem;
     padding-top: 0;
   }
 
@@ -1986,6 +1995,15 @@ button[data-held] { opacity: 0.4; }
   padding-inline-end: env(safe-area-inset-left);
 }
 
+/* The chat page's outer container (Chat.tsx): lays the chat column beside a mini-app (chat-app-panel.css) and the
+   contact's identities panel (contact-panel.css). Kept in the initial stylesheet because the panels load lazily. */
+.chat-pane {
+  container: chat-pane / inline-size;
+  position: relative;
+  display: flex;
+  min-width: 0;
+}
+
 /* An app opened alone covers the whole screen: its bar keeps clear of a phone's status bar and notch (webOpener.ts). */
 .alone-bar {
   padding-top: max(0.5rem, env(safe-area-inset-top));
@@ -2008,6 +2026,11 @@ button[data-held] { opacity: 0.4; }
     height: auto;
   }
 }
+
+/* A control that is off but keeps the keyboard focus (`aria-disabled`, so its reason is still heard) is faded with
+   `opacity`, and the opacity fades its focus mark with it: the chat header's call buttons' ring read 2:1 at 30%. While
+   it has the keyboard focus it shows whole; its title, its cursor and what a press says still tell it is off. */
+[aria-disabled="true"]:focus-visible { opacity: 1 !important; }
 
 /* Forced colors (Windows Contrast themes, Edge and Chrome's forced colors): the keyboard focus's mark. Most controls
    show the focus with a Tailwind ring alone (`focus-visible:outline-none focus-visible:ring-2`), a box-shadow, which

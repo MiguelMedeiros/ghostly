@@ -35,16 +35,19 @@ export function useForwarding(from: string | undefined, messages: readonly ChatM
   // "Forward to…" open on it forwards the rest (the engine refuses a forward with a message it no longer has, for every
   // chat), or closes when none is left. One edited meanwhile is held as it reads now: the engine forwards its new text,
   // and the seed/key question must judge that text, not the one it had when Forward was pressed.
+  // The chat is indexed only while something is chosen or forwarded: each message, mark or reaction that came indexed
+  // the whole history for nothing, 2 ms at 30,000 messages.
   useEffect(() => {
-    const here = new Map(messages.map(m => [m.id, m]));
+    let index: Map<string, ChatMessage> | undefined;
+    const here = () => (index ??= new Map(messages.map(m => [m.id, m])));
     setSelected(now => {
       if (!now) return now;
-      const rest = now.filter(id => here.has(id));
+      const rest = now.filter(id => here().has(id));
       return rest.length === now.length ? now : rest.length ? rest : null;
     });
     setForwarding(now => {
       if (!now) return now;
-      const rest = now.flatMap(m => here.get(m.id) ?? []);
+      const rest = now.flatMap(m => here().get(m.id) ?? []);
       return rest.length === now.length && rest.every((m, i) => m === now[i]) ? now : rest.length ? rest : null;
     });
   }, [messages]);
@@ -99,16 +102,18 @@ export function useForwarding(from: string | undefined, messages: readonly ChatM
   };
 
   const count = selected?.length ?? 0;
+  // Forward takes a line of its own (at the end) when the count's line has no room for it, as at a phone's largest text
+  // size: kept on it, it ran off the screen's edge, where nothing scrolls to it.
   const bar = selected && (
     <div ref={barRef} data-testid="select-bar" role="toolbar" aria-label={t("chat.forward.selected", { count: String(count) })}
-      className="flex items-center gap-3 px-4 py-2 min-h-[62px] bg-panel-header border-t border-border">
+      className="flex flex-wrap items-center gap-3 px-4 py-2 min-h-[62px] bg-panel-header border-t border-border">
       <button type="button" data-testid="select-cancel" onClick={() => setSelected(null)} title={t("common.cancel")} aria-label={t("common.cancel")}
         className="tap-target p-2 rounded-full text-text-secondary hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent cursor-pointer">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
       </button>
       <span data-testid="select-count" className="flex-1 text-sm text-text-primary" aria-live="polite">{t("chat.forward.selected", { count: String(count) })}</span>
       <button type="button" data-testid="select-forward" onClick={() => setForwarding(chosen())} disabled={!count}
-        className="inline-flex items-center gap-2 min-h-10 max-md:min-h-11 rounded-lg bg-accent forced-colors:border forced-colors:border-[color:ButtonText] forced-colors:disabled:border-[color:GrayText] px-4 text-sm font-medium text-on-accent hover:bg-accent-hover disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-accent cursor-pointer">
+        className="ms-auto inline-flex items-center gap-2 min-h-10 max-md:min-h-11 rounded-lg bg-accent forced-colors:border forced-colors:border-[color:ButtonText] forced-colors:disabled:border-[color:GrayText] px-4 text-sm font-medium text-on-accent hover:bg-accent-hover disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-accent cursor-pointer">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="rtl:-scale-x-100"><path d="m15 14 5-5-5-5" /><path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5 5.5 5.5 0 0 0 9.5 20H13" /></svg>
         {t("chat.forward.forward")}
       </button>

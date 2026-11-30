@@ -14,7 +14,7 @@ export function databaseName(): string {
   return dbName;
 }
 /** The schema this build reads and writes. A database stored at a higher one is a newer build's: it is never opened. */
-export const DB_VERSION = 17;
+export const DB_VERSION = 18;
 
 /**
  * Why the profile's database did not open. `newer`: a newer Ghostly stored it (IndexedDB never opens a database below
@@ -137,6 +137,12 @@ export const FILE_INDEX = "byLinkFile";
  * group (`linkId`, `frame.t`): what `db.getFramedMessages` reads.
  */
 export const FRAME_INDEX = "byLinkFrame";
+/** The messages store's index of rows that carry a payment id (`linkId`, `paymentId`): what `db.findByPaymentId` reads. */
+export const PAYMENT_INDEX = "byLinkPayment";
+/** The messages store's index of rows that carry a wire id (`linkId`, `wireId`): what `db.findByWireId` reads. */
+export const WIRE_INDEX = "byLinkWire";
+/** The messages store's index of replies by resolved original (`linkId`, `replyTo.messageId`): what `db.findByReplyTo` reads. */
+export const REPLY_INDEX = "byLinkReplyTo";
 /** The wallet history's index by (mint, time): what `newestWalletTx` reads. */
 export const WALLET_TX_INDEX = "byMintTime";
 
@@ -222,8 +228,13 @@ type FileStateFields = Partial<Pick<StoredFile, "bytes" | "digest" | "transfer" 
 type FileState = { id: string } & FileStateFields;
 
 let dbPromise: Promise<IDBDatabase> | null = null;
+let dbFactory: IDBFactory | undefined;
 
 export function openDb(): Promise<IDBDatabase> {
+  if (dbFactory !== indexedDB) {
+    dbPromise = null;
+    dbFactory = indexedDB;
+  }
   dbPromise ??= new Promise((resolve, reject) => {
     let settled = false;
     let blocked: ReturnType<typeof setTimeout> | undefined;
@@ -301,6 +312,11 @@ export function openDb(): Promise<IDBDatabase> {
       // v17: the rows of a group that hold the frame their message came in, so a group's start takes the frames it hands
       // on without reading its whole history. A row without a frame (a 1:1 chat's, or one that gave it up) is not in it.
       if (!messages.indexNames.contains(FRAME_INDEX)) messages.createIndex(FRAME_INDEX, ["linkId", "frame.t"]);
+      // v18: secondary indexes on payment id, wire id and resolved reply target, so point lookups never scan a chat's
+      // whole history. Rows without those fields are omitted from the corresponding index.
+      if (!messages.indexNames.contains(PAYMENT_INDEX)) messages.createIndex(PAYMENT_INDEX, ["linkId", "paymentId"]);
+      if (!messages.indexNames.contains(WIRE_INDEX)) messages.createIndex(WIRE_INDEX, ["linkId", "wireId"]);
+      if (!messages.indexNames.contains(REPLY_INDEX)) messages.createIndex(REPLY_INDEX, ["linkId", "replyTo.messageId"]);
     };
     request.onsuccess = () => {
       // Opened after it was said to be blocked: nobody uses this connection, and it must not block the next open.
@@ -339,7 +355,7 @@ export const PROFILE_STORES = [STORES.links, STORES.messages, STORES.files, STOR
  * rather than of what stays, on purpose: every other record of that store is a wallet's (seeds, configuration, pending
  * operations), and a wallet record a newer version adds must never be deleted by mistake.
  */
-export const PROFILE_SETTINGS_KEYS = ["profileDid", "identityProofs", "identityRevocations", "identityRevocationsCheckedAt", "identityRevocationsRound", "identityWithdrawnLookups", "nostrSocial", "publicProfiles", "appBuiltIns", "appBundles", "appRevocations", "x401Credentials", "contactLinks", "contactAsks", "savedMessages", "departedAtStop"] as const;
+export const PROFILE_SETTINGS_KEYS = ["profileDid", "identityProofs", "identityRevocations", "identityRevocationsCheckedAt", "identityRevocationsRound", "identityWithdrawnLookups", "nostrSocial", "publicProfiles", "appBuiltIns", "appBundles", "appRevocations", "x401Credentials", "contactLinks", "contactAsks", "savedMessages", "companionSync", "escrowMarketSeed", "escrowApprovals", "escrowProcessedMsgs", "departedAtStop"] as const;
 /** The mark this app's goodbye leaves in the settings store for its next start (`GhostlyNode.lastRunDeparted`). */
 export const DEPARTED_KEY = "departedAtStop";
 
@@ -356,6 +372,66 @@ export const GROUP_LIGHT_RANGE = (): IDBKeyRange => IDBKeyRange.bound(groupLight
  * storage credentials for held items, the push subscription and who holds it) and goes.
  */
 export const WALLET_SETTINGS_FIELDS = ["mints", "mintsInitialized", "walletSetup", "backupReminders"] as const;
+/**
+ * The sealed master seed backing Taproot escrow contract and fallback payout keys (`engine/escrowOps.ts`). Kept by
+ * "Clear all data" only when active/funded, un-swept settled or cancelled-with-a-live-address escrows remain so spendable escrow keys are never lost,
+ * wiped otherwise alongside profile state, and carried intact by profile backups (`backup/database.ts`, `lib/profileBackup.ts`).
+ */
+export const ESCROW_MASTER_SEED_KEY = "escrowMasterSeed";
+/** The sealed seed for public `pls-market/1` listing signatures (`engine/escrowOps.ts`), rotated on "Clear all data". */
+export const ESCROW_MARKET_SEED_KEY = "escrowMarketSeed";
+
+const SPENDABLE_ESCROW_STATES: ReadonlySet<string> = new Set([
+  "joined",
+  "funded_mempool",
+  "funded_confirmed",
+  "settling",
+  "disputed",
+]);
+
+function isSpendableEscrowRecord(rec: unknown): rec is Record<string, unknown> {
+  if (!rec || typeof rec !== "object") return false;
+  const machine = (rec as { machine?: unknown }).machine;
+  if (!machine || typeof machine !== "object") return false;
+  const state = (machine as { state?: unknown }).state;
+  if (typeof state !== "string") return false;
+  if (SPENDABLE_ESCROW_STATES.has(state)) return true;
+  // A cancel after `joined` leaves the 2-of-3 address live: core lifts it back to funded if coins arrive there.
+  if (state === "cancelled") {
+    const address = (machine as { recomputedAddress?: unknown }).recomputedAddress;
+    return typeof address === "string" && address.length > 0;
+  }
+  if (state === "settled") {
+    if ((rec as { payoutSweptTxid?: unknown }).payoutSweptTxid) return false;
+    const flag = (rec as { usesFallbackPayout?: unknown }).usesFallbackPayout;
+    if (flag === false) return false;
+    if (flag === true) return true;
+    // Fail safe for 1.16.0 records upgraded before EscrowOps computed `usesFallbackPayout`.
+    const roles = (machine as { roles?: Record<string, { payoutAddress?: unknown }> }).roles;
+    return Boolean(
+      (typeof roles?.buyer?.payoutAddress === "string" && roles.buyer.payoutAddress) ||
+        (typeof roles?.seller?.payoutAddress === "string" && roles.seller.payoutAddress),
+    );
+  }
+  return false;
+}
+
+function scrubRetainedEscrowRecord(rec: Record<string, unknown>): Record<string, unknown> {
+  const cloned = structuredClone(rec);
+  delete cloned.cardMessageId;
+  const machine = cloned.machine as Record<string, unknown> | undefined;
+  if (machine && typeof machine === "object") {
+    const roles = machine.roles as Record<string, Record<string, unknown>> | undefined;
+    if (roles && typeof roles === "object") {
+      for (const slot of Object.values(roles)) {
+        if (slot && typeof slot === "object") {
+          delete slot.label;
+        }
+      }
+    }
+  }
+  return cloned;
+}
 
 /**
  * "Clear all data" (WISP 04): everything of the profile in its peer database except its wallets. The chats' stores are
@@ -365,7 +441,20 @@ export const WALLET_SETTINGS_FIELDS = ["mints", "mintsInitialized", "walletSetup
  * `database`: another peer database of the profile than the one this page runs on (a fork a handoff kept), opened as
  * stored and closed after; the caller checks it is there, since opening it by name would make it.
  */
+let messageSpaceDropper: ((space: string) => Promise<void>) | null = null;
+
+/** Registers how external per-profile message storage (Desktop SQLite) is removed on profile wipe or deletion. */
+export function registerMessageSpaceDropper(dropper: ((space: string) => Promise<void>) | null): void {
+  messageSpaceDropper = dropper;
+}
+
+/** Removes any external message store for `space` (`ghostly` or `ghostly_<ns>`). */
+export async function dropMessageSpace(space: string): Promise<void> {
+  if (messageSpaceDropper) await messageSpaceDropper(space);
+}
+
 export async function clearProfileStores(database?: string): Promise<void> {
+  await dropMessageSpace(database ?? dbName).catch(() => {});
   if (typeof indexedDB === "undefined") return;
   const db = database ? await wrap(indexedDB.open(database)) : await openDb();
   try { await clearStoresOf(db); } finally { if (database) db.close(); }
@@ -387,6 +476,40 @@ async function clearStoresOf(db: IDBDatabase): Promise<void> {
       if (!record || typeof record !== "object") return;
       const kept = Object.fromEntries(WALLET_SETTINGS_FIELDS.filter((field) => field in record).map((field) => [field, record[field]]));
       settings.put(kept, "settings");
+    };
+    const escrowRead = settings.get("escrowRecords");
+    escrowRead.onsuccess = () => {
+      const raw = escrowRead.result;
+      const keptEscrows = Array.isArray(raw)
+        ? raw.filter(isSpendableEscrowRecord).map(scrubRetainedEscrowRecord)
+        : [];
+      if (keptEscrows.length > 0) {
+        settings.put(keptEscrows, "escrowRecords");
+        const keptIds = new Set(
+          keptEscrows
+            .map((r) => (typeof r.id === "string" ? r.id : ""))
+            .filter(Boolean),
+        );
+        const usedRead = settings.get("escrowUsedAddresses");
+        usedRead.onsuccess = () => {
+          const usedRaw = usedRead.result as Record<string, unknown> | undefined;
+          if (!usedRaw || typeof usedRaw !== "object") return;
+          const prunedUsed = Object.fromEntries(
+            Object.entries(usedRaw).filter(
+              ([, cid]) => typeof cid === "string" && keptIds.has(cid),
+            ),
+          );
+          if (Object.keys(prunedUsed).length > 0) {
+            settings.put(prunedUsed, "escrowUsedAddresses");
+          } else {
+            settings.delete("escrowUsedAddresses");
+          }
+        };
+      } else {
+        settings.delete("escrowRecords");
+        settings.delete("escrowUsedAddresses");
+        settings.delete(ESCROW_MASTER_SEED_KEY);
+      }
     };
   }
   await new Promise<void>((resolve, reject) => {

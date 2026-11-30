@@ -53,12 +53,15 @@ export interface FileDeskDeps {
   transfers: Map<string, FileTransferView>;
   changed(delayMs?: number): void;
   /**
-   * A transfer's progress in this chat, and nothing else of it: the next state (after `changed`'s 250 ms) builds this
-   * chat's view again, not every chat's. Absent: `changed(250)`.
+   * A transfer of this chat's changed (its offer, its progress, any other step): the next state (after `delayMs`) builds
+   * this chat's view again, not every chat's. Absent: `changed(delayMs)`.
    */
-  progressed?(linkId: string): void;
-  /** The state to the app now, not after `changed`'s wait: for a transfer the app must have before its message. */
-  flush?(): void;
+  changedIn?(linkId: string, delayMs?: number): void;
+  /**
+   * The state to the app now, not after `changed`'s wait: for a transfer the app must have before its message. It builds
+   * this chat's view again, not every chat's.
+   */
+  flush?(linkId: string): void;
   /** A transfer ended, either way: its local file id and how (for the message's details). */
   /** `seen`: this desk saw the transfer under way before it ended (not a finished one shown again on a restart). */
   settled?(linkId: string, fileId: string, record: FileTransferRecord, seen: boolean): void;
@@ -111,6 +114,9 @@ const ANNOUNCED_FOR_MS = 7 * 24 * 60 * 60_000;
  */
 const floorRefusal = (why: unknown): string =>
   why === "no-room" ? "No room on this device for this file" : why === "too-many" ? "Too many files are waiting here" : "It was refused here";
+
+/** The files/3 frames a receiver sends about a file it is sent (`ChatFiles.handle`'s answers to the sender). */
+const ANSWERS_TO_MINE = new Set<unknown>(["pf-accept", "pf-wait", "pf-got", "pf-done", "pf-refuse"]);
 
 /** Progress is written to the database at most this often; every change of state is written at once. */
 const SAVE_EVERY_MS = 2_000;
@@ -215,11 +221,21 @@ export class FileDesk {
     // Cut: what was confirmed last is kept now, before a restart can come, not up to 2 s of it lost.
     if (!open) for (const [id, { record }] of [...chat.unsaved]) this.save(chat, id, record);
     for (const record of chat.files.records()) this.show(linkId, chat, record, chat.files.transferred(record.direction, record.id));
-    this.deps.changed();
+    if (this.deps.changedIn) this.deps.changedIn(linkId);
+    else this.deps.changed();
   }
 
   handle(linkId: string, frame: Record<string, unknown>): Promise<void> {
     const chat = this.chat(linkId);
+    // The contact's room comes after the session opened: the chat's view (`peerFileRoom`) is built again with it.
+    if (frame.t === "pf-room") {
+      const before = chat.files.peerRoom;
+      return chat.files.handle(frame).then(() => {
+        if (chat.files.peerRoom === before) return;
+        if (this.deps.changedIn) this.deps.changedIn(linkId);
+        else this.deps.changed();
+      });
+    }
     // A file said on the floor and deleted on the sender's side before it went live: its bubble says so here.
     if (frame.t === "pf-abort" && typeof frame.id === "string" && chat.announced.has(frame.id) && !chat.files.get("in", frame.id)) {
       this.withdrawn(chat, frame.id, "Cancelled by the sender");
@@ -239,6 +255,26 @@ export class FileDesk {
     chat.places.set(id, this.deps.place(linkId));
     // An offer that was refused has no message: its place is let go.
     return chat.files.handle(frame).finally(() => { if (!chat.local.has(id)) chat.places.delete(id); });
+  }
+
+  /**
+   * Whether a frame answers a file this chat sends (taken, waited for, confirmed, checked, refused), or says the room the
+   * contact has for them: what a blocked contact still sends that reaches this desk (`GhostlyNode`'s `onFilesFrame`). One
+   * that names no file sent here is not about one of mine, and stays unanswered as the rest of its frames do.
+   */
+  answersMine(linkId: string, frame: Record<string, unknown>): boolean {
+    if (frame.t === "pf-room") return true;
+    if (!ANSWERS_TO_MINE.has(frame.t) || typeof frame.id !== "string") return false;
+    return !!this.chats.get(linkId)?.files.get("out", frame.id);
+  }
+
+  /**
+   * Whether a frame this side sends is a receiver's (an answer about a file the contact sends, or the room here): what a
+   * blocked contact's chat does not say (`GhostlyNode`'s `send`). Said, a file arriving from it when it was blocked was
+   * asked for again every quiet spell (`pf-accept`), and the contact sent its bytes again each time, all dropped here.
+   */
+  receiverFrame(frame: Record<string, unknown>): boolean {
+    return frame.t === "pf-room" || ANSWERS_TO_MINE.has(frame.t);
   }
 
   /**
@@ -622,8 +658,6 @@ export class FileDesk {
   private changed(linkId: string, record: FileTransferRecord, transferred: number, progress: boolean): void {
     const chat = this.chat(linkId);
     const said = record.direction === "in" ? chat.announced.get(record.id) : undefined;
-    // Bytes moving on a transfer already shown: its view (`transfers`) and its chat's are all that change.
-    const moving = progress && !said && (record.direction === "out" || chat.local.has(record.id));
     if (said) {
       // The offer of a file said on the floor: it takes over the bubble that waited for it, in its place. What the
       // offer says is what the file is.
@@ -666,7 +700,7 @@ export class FileDesk {
     this.show(linkId, chat, record, transferred, progress);
     // The app has a new file's transfer before its message: a file shown with neither a transfer nor its bytes reads
     // as gone, and one that arrived within `changed`'s wait (250 ms behind another's progress) said "No longer available".
-    if (offered) this.deps.flush?.();
+    if (offered) this.deps.flush?.(linkId);
     const id = record.direction === "out" ? outgoingFileId(linkId, record.id) : chat.local.get(record.id)!;
     const now = elapsed(), last = chat.lastSaved.get(id) ?? -Infinity;
     if (!progress || now - last >= SAVE_EVERY_MS) this.save(chat, id, record);
@@ -683,7 +717,9 @@ export class FileDesk {
       }
     }
     if (record.state === "done" && record.direction === "in") this.deps.wireIds(linkId)?.add(record.id);
-    if (moving && this.deps.progressed) this.deps.progressed(linkId);
+    // Its view (`transfers`) and its chat's are all that change, at every step (queued, asked, taken, paused, ended), not
+    // only its progress: each step built every chat's and group's view, four times for each small file sent.
+    if (this.deps.changedIn) this.deps.changedIn(linkId, progress ? 250 : 50);
     else this.deps.changed(progress ? 250 : 50);
   }
 

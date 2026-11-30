@@ -26,6 +26,7 @@ import { DiscoveryHealth } from "./DiscoveryHealth";
 import { DirectBlockedHint } from "./DirectBlockedHint";
 import { ClockOffHint } from "./ClockOffHint";
 import { rawError } from "../lib/errorText";
+import { othersName } from "../lib/groups";
 import { problemText, problemLine } from "../lib/problemText";
 import { Notice } from "./ui/Notice";
 import { useWindowAway } from "../lib/windowAway";
@@ -79,8 +80,13 @@ const SAID_BESIDE_SCENE = new Set<LabelState>(["offline", "issue", "publication"
  * not keep it off (a contact who called again as soon as one was declined kept the chat on its direct link): DHT only
  * declines it first (`declineRingIn`), while the live link is there for the decline to cross.
  */
-export function ChatConnection({ peerKey, paired = true, myKey, status, pairing, scene = false, testIdPrefix = "", phone, callOn = false, declineRingIn }: {
+export function ChatConnection({ peerKey, contact: shownName, paired = true, myKey, status, pairing, scene = false, testIdPrefix = "", phone, callOn = false, declineRingIn }: {
   peerKey: string;
+  /**
+   * The contact's name as the chat shows it (a name given on this device first), or none when it shows only their key.
+   * Without it, the name the contact shared.
+   */
+  contact?: string;
   paired?: boolean;
   /** This side's key in the chat. */
   myKey?: string;
@@ -126,10 +132,11 @@ export function ChatConnection({ peerKey, paired = true, myKey, status, pairing,
   const dht = link?.deliveryMode === "dht", textDht = link?.textDelivery === "dht", ready = online && !peerLost && pair?.status === "ready" && link?.dataLink === "open" && !!pair.transport;
   // Messages held for the contact (WISP 404): they take the DHT's place for text while nothing is live.
   const holding = !ready && !peerLost && link?.textDelivery === "hold";
-  // A failed Reconnect (the contact's app was down) is over once the chat is live again by itself. One that failed
-  // while live (a transport choice) stays: it is about that choice.
-  const [wasReady, setWasReady] = useState(ready);
-  if (ready !== wasReady) { setWasReady(ready); if (ready) setError(""); }
+  // A failed Reconnect (the contact's app was down) is over once the chat is live again by itself, or dials anew.
+  // One that failed while live (a transport choice) stays: it is about that choice.
+  const recovering = ready || (link?.dataLink !== undefined && link.dataLink !== "idle");
+  const [wasRecovering, setWasRecovering] = useState(recovering);
+  if (recovering !== wasRecovering) { setWasRecovering(recovering); if (recovering) setError(""); }
   const connectionFailure = error || (online && !peerLost ? pair?.transitionError || (pair?.status === "error" ? pair.error : "") || ((dht || textDht) ? link?.dhtDelivery?.error : "") : "");
   const discoveryFailure = !ready && online && !peerLost ? link?.discoveryError : "";
   const failure = connectionFailure || discoveryFailure;
@@ -142,9 +149,12 @@ export function ChatConnection({ peerKey, paired = true, myKey, status, pairing,
   const pinned = !!link?.peerParticipationKey, canCompare = !!pair?.code && !!pair.peerKey && (pair.status === "ready" || pair.status === "waiting");
   const awaitingJoin = !pinned && !pair?.peerKey && link?.dataLink === "idle";
   const clock = (at: number) => clockTime(at, language);
-  // The contact's name; none when they shared none, and the Details text then says "your contact" in sentences of its
-  // own: a fallback name dropped into a sentence read "No attempt of Your contact's", "L'app di Il tuo contatto".
-  const contact = link?.peerNick || undefined;
+  // The contact's name, as the header and the chat's lines say it; none when the chat has only their key, and the
+  // Details text then says "your contact" in sentences of its own: a fallback name dropped into a sentence read "No
+  // attempt of Your contact's", "L'app di Il tuo contatto". A contact named as the app calls me is quoted
+  // (`othersName`): their "“You” chose Iroh" is not my "You chose Iroh".
+  const contactName = shownName || link?.peerNick;
+  const contact = contactName ? othersName(contactName, t) : undefined;
   // Their name in the waiting and not-live boxes: its own <bdi>, put where the line has `CONTACT`.
   const named = (text: string) => fillNames(text, { contact: contact ?? "" });
   // A chosen transport not reached yet (WISP 100): waited for, never a connection issue. `waitOff`: nothing else may

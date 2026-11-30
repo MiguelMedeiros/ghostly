@@ -465,7 +465,7 @@ describe("an edited message holding money", () => {
       const info = (text: string) => ({ id: `id-${text}`, kind: "address", text, domain: "example.com", callbackDomain: "example.com", minSat: 1, maxSat: 100_000, description: text, commentAllowed: 0 }) as LightningAddressInfo;
       view.engine.on("lnurlResolve", (params) => info((params as { text: string }).text)).on("lnurlInvoice", () => ({ invoice: "lnbc-invoice", note: "" }));
       await view.user.click(screen.getByTestId("lnurl-pay-open"));
-      await view.user.click(screen.getByTestId("lnurl-lookup"));
+      await view.user.click(await screen.findByTestId("lnurl-lookup"));
       expect(await screen.findByTestId("lnurl-amount")).toBeInTheDocument();
 
       view.rerender(<MessageBubble message={message("bob@example.com")} peerPubKey="peer" />);

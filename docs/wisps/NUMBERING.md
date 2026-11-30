@@ -1,6 +1,6 @@
 # WISP numbering and compatibility
 
-All 62 specifications have the document status Draft; each says in its header what is implemented, and the [index](README.md) lists them all. Family numbering was approved on 2026-09-22. This migration is editorial: wire capability names, versions, storage keys and implemented protocol behavior are unchanged.
+All 64 specifications have the document status Draft; each says in its header what is implemented, and the [index](README.md) lists them all. Family numbering was approved on 2026-09-22. This migration is editorial: wire capability names, versions, storage keys and implemented protocol behavior are unchanged.
 
 ## Independent families
 
@@ -35,6 +35,7 @@ Generated from [numbering.json](numbering.json); edit that source instead of thi
 | none | [04](04-profiles.md) |
 | none | [05](05-backups.md) |
 | none | [06](06-devices.md) |
+| none | [07](07-companion-sync.md) |
 | 05 | [100](100-transports.md) |
 | 06 | [101](101-webrtc.md) |
 | 07 | [102](102-iroh.md) |
@@ -47,6 +48,7 @@ Generated from [numbering.json](numbering.json); edit that source instead of thi
 | 205 | [205](205-lnurl.md) |
 | 2xx-spark | [206](206-spark.md) |
 | 2xx-fedimint | [207](207-fedimint.md) |
+| none | [208](208-pls-escrow.md) |
 | 09 | [300](300-peer-proofs.md) |
 | 10 | [301](301-nostr.md) |
 | 11 | [3xx · pubky · number to be defined](302-pubky.md) |

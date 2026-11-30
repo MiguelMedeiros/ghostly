@@ -2,9 +2,10 @@ import { decodeBolt11, engineError } from "@ghostly/core";
 import type { WalletMode } from "../../../shared/mints";
 import type { CashuWallet } from "../../wallet";
 import type { LightningInvoice, LightningPaymentRef, LightningProvider, LightningProviderDescriptor } from "./lightning";
+import { CASHU_MINT_SOURCE } from "./ids";
 import { NothingSpentError, PROVIDER_PLATFORMS } from "./types";
 
-export const CASHU_MINT_SOURCE = "cashu-mint";
+export { CASHU_MINT_SOURCE };
 
 interface MintRef { mint: string; quote: string }
 const parseRef = (ref: string | undefined): MintRef => {

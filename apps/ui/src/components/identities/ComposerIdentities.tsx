@@ -13,7 +13,11 @@ import { ComposerSheet, ComposerSheetHead, ForwardArrow } from "../ComposerSheet
 import { Deck } from "../deck/Deck";
 import { CardFlip, FlipTurnButton } from "../deck/Flip";
 import { useCardFlip } from "../deck/useCardFlip";
-import { AddIdentityDialog } from "./AddIdentityDialog";
+import { lazyPart } from "../LazyPart";
+const AddIdentityDialog = lazyPart(
+  () => import("./AddIdentityDialog").then((m) => m.AddIdentityDialog),
+  { dialog: true, closeOf: (p) => p.onClose },
+);
 import { AddIdCardFace, IdCardFace, IdCardMark } from "./IdCardFace";
 import { GHOSTLY, ghostlyCard, idCard, idCardTone, machineLine, type IdCardContent } from "./idCard";
 import { ProviderMark } from "./ProviderMark";
@@ -24,17 +28,11 @@ import { deckArrows } from "../deck/arrows";
 import { ownDirection } from "../../lib/ownDirection";
 import { problemLine } from "../../lib/problemText";
 
+export { useSharedIdentityCount } from "./sharedIdentityCount";
+
 type Shared = NonNullable<LinkView["identities"]>["shared"][number];
 /** Shared in this chat, or about to be: what the card shows as shared. */
 const isOn = (s?: Shared) => !!s && s.status !== "withdrawn" && s.status !== "withdrawal-pending";
-
-/**
- * How many of this profile's identities the chat's contact sees: the + menu's Identity row says it. The composer asks,
- * always on screen in a chat: it draws again when the count changes, not on every engine state.
- */
-export function useSharedIdentityCount(peerKey?: string): number {
-  return useEngineValue(state => state?.links.find(l => !!peerKey && l.peerPubKeyZ32 === peerKey)?.identities?.shared.filter(isOn).length ?? 0);
-}
 
 /** The last card: a blank one that adds an identity. */
 const ADD = "add";

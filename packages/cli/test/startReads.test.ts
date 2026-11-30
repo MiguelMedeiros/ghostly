@@ -28,7 +28,7 @@ const T0 = Date.now() - 10 * 86_400_000;
 const row = (linkId: string, i: number): StoredMessage => ({ linkId, id: `peer_${i}`, text: `message ${i}`, sender: "peer", timestamp: T0 + i * 1000, via: "datalink" });
 
 interface Tools {
-  db: typeof import("@ghostly/browser/engine/db").db;
+  db: import("@ghostly/browser/engine/storagePort").StoragePort;
   wholeReads: (chat: string) => number;
   /** The newest pages the host read itself (`messagePage`). */
   pageReads: (chat: string) => number;
@@ -52,8 +52,8 @@ async function run<T>(paths: ProfilePaths, work: (host: import("../src/host").Ho
   const { EventHub } = await import("../src/events");
   const seen = vi.spyOn(EventHub.prototype, "loadSeen");
   const { openHost } = await import("../src/host");
-  const { db } = await import("@ghostly/browser/engine/db");
   const host = await openHost(paths, mode, "test", options);
+  const db = host.ctx.runtime.storagePort;
   // Every message event the profile ever reported, this start's included.
   const reported = () => host.ctx.hub.replay(0).filter((event) => event.type.startsWith("message.")).map((event) => event.id);
   const calls = (spy: typeof whole | typeof page, chat: string) => spy.mock.calls.filter(([id]) => (typeof id === "string" ? id : id.linkId) === chat).length;

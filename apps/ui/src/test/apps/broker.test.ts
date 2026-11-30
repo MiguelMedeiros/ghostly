@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { MINI_APP_LIMITS } from "@ghostly/core/miniApp";
-import { BROKER_REQUESTS, createBroker, PICK_AFTER_CANCEL_MS, PING_EVERY_MS, STOP_REQUESTS_PER_SECOND, UNRESPONSIVE_AFTER_MS, hasLoneSurrogate, jsonValueOf, runnerFor, watchApp, withoutLoneSurrogates, type AppLaunch, type AppStopReason } from "../../lib/apps/broker";
+import { BROKER_REQUESTS, createBroker, PICK_AFTER_CANCEL_MS, PING_EVERY_MS, STOP_REQUESTS_PER_SECOND, UNRESPONSIVE_AFTER_MS, hasLoneSurrogate, jsonValueOf, keysBytes, runnerFor, watchApp, withoutLoneSurrogates, type AppLaunch, type AppStopReason } from "../../lib/apps/broker";
 import { memoryAppId, memoryHost } from "../../lib/apps/memoryHost";
 
 // covers: apps.web-sandbox
@@ -537,6 +537,31 @@ describe("requests", () => {
     clock.t += 1_001;
     broker.message({ id: 100, type: "storage.keys", args: [] });
     await vi.waitFor(() => expect(posted.find((p) => p.message.id === 100)?.message).toMatchObject({ ok: true }));
+  });
+
+  it("storage.keys answers count their UTF-8 bytes, as every answer: a CJK or emoji key is not counted low", async () => {
+    // 85 x U+4E2D is 255 bytes kept, 257 as JSON with its quotes, and the comma after it.
+    expect(keysBytes(["中".repeat(85)])).toBe(2 + 258);
+    // ASCII as before: its length, escapes included.
+    expect(keysBytes(["ab", "\u0001"])).toBe(2 + 5 + 9);
+    expect(keysBytes(["😀"])).toBe(2 + 7);
+    expect(keysBytes([])).toBe(2);
+  });
+
+  it("storage.keys: a full list of CJK keys spends the 16 MiB a second by its UTF-8 bytes, three times its UTF-16 length", async () => {
+    const { host, broker, run, posted, clock } = setup();
+    run();
+    const keys = Array.from({ length: 2_400 }, (_, i) => String.fromCodePoint(0x4e00 + i) + "中".repeat(84));
+    for (const key of keys) await host.storage.set(REF, LINK, key, 1);
+    const listBytes = new TextEncoder().encode(JSON.stringify(keys)).byteLength;
+    clock.t += 1_001;
+    for (let id = 1; id <= 50; id++) broker.message({ id, type: "storage.keys", args: [] });
+    await vi.waitFor(() => expect(posted.filter((p) => (p.message.id as number) >= 1).length).toBe(50));
+    const answers = posted.filter((p) => (p.message.id as number) >= 1).map((p) => p.message);
+    const lists = Math.ceil(MINI_APP_LIMITS.fileBytesPerSecond / listBytes);
+    expect(lists).toBeLessThan(50);
+    expect(answers.filter((a) => a.ok === true).length).toBe(lists);
+    expect(answers.filter((a) => a.error === "too-fast").length).toBe(50 - lists);
   });
 
   it("close ends the app, and closes it in the chat", async () => {

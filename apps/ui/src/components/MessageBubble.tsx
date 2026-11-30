@@ -1,5 +1,5 @@
 import { contactTag, publicKeyLabel } from "../lib/publicKeyLabel";
-import React, { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import React, { Suspense, lazy, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { sameValue } from "../lib/sameValue";
 import { clockTime } from "../lib/time";
 import { useI18n } from "../contexts/I18nContext";
@@ -20,7 +20,7 @@ import { RichText } from "./rich/RichText";
 import { EntityCards } from "./chat/EntityCards";
 import { MessageLinkCards } from "./LinkPreviewBubble";
 import { CardTime, StatusCardView } from "./chat/StatusCard";
-import { STATUS_TONE, appCardsShown, cardLabel, showsCard, type ShownCard } from "../lib/statusCards";
+import { STATUS_TONE, appCardsShown, cardLabel, isHiddenPlsEscrowProtocolMessage, isPurePlsEscrowEnvelope, showsCard, type ShownCard } from "../lib/statusCards";
 import { engine } from "@ghostly/browser/platform/engine";
 import { playCue, useCueChat } from "../lib/cues";
 import { ConverterNotLoaded, downloadFile, downloadName, downloadState, Unconverted, type DownloadFormat } from "../lib/fileDownload";
@@ -58,7 +58,7 @@ import { pictureLinkRead, pictureLinkUrl, type PictureRead } from "../lib/pictur
 import { SenderAvatar, type MessageAuthor } from "./chat/SenderAvatar";
 import { AdminMark } from "./chat/AdminMark";
 import { useMemberText } from "../contexts/MemberColorsContext";
-import { AppCardView } from "./apps/AppCardView";
+const AppCardView = lazy(() => import("./apps/AppCardView").then((m) => ({ default: m.AppCardView })));
 import { useAppsAvailable } from "../lib/apps/flag";
 import { useInstalledApp } from "../lib/apps/installed";
 import { SavedIcon } from "./saved/SavedIcon";
@@ -727,7 +727,7 @@ function MessageMenu({ onDelete, onDeleteForEveryone, group, peerPubKey, onDetai
   const ref = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   // A right-click on the message: this menu, at the pointer, with the focus on ⋮ as a click on it would leave it (the
-  // keys work, Escape goes back there). Each one opens it afresh: the press that asked closes a menu open before.
+  // keys work, Escape goes back there). Each one opens it afresh, and closes any other menu open (Menu.tsx's openMenus).
   const [pointed, setPointed] = useState<MenuPoint & { n: number }>();
   useContextMenu(ref, "[data-message-row]", (at) => {
     button.current?.focus({ preventScroll: true });
@@ -768,8 +768,8 @@ function MessageMenu({ onDelete, onDeleteForEveryone, group, peerPubKey, onDetai
         onClick={() => { setPointed(undefined); setOpen((v) => !v); }}
         // Faint but always reachable by touch; on a pointer it waits for the message to be hovered. The pseudo-element takes
         // its 22 px to the 24 px a finger needs without moving the row, and on a phone to a thumb's 44 px: away from the
-        // message, which is drawn over its own side.
-        className={`relative p-1 rounded-full before:absolute before:-inset-px max-md:before:-inset-y-3 ${align === "left" ? "max-md:before:-start-[22px]" : "max-md:before:-end-[22px]"} before:content-[''] transition-all cursor-pointer hover:text-text-primary md:group-hover:opacity-100 md:focus-visible:opacity-100 ${
+        // message, which is drawn over its own side. With the keyboard's focus it is whole at every width: faint, its ring was too.
+        className={`relative p-1 rounded-full before:absolute before:-inset-px max-md:before:-inset-y-3 ${align === "left" ? "max-md:before:-start-[22px]" : "max-md:before:-end-[22px]"} before:content-[''] transition-all cursor-pointer hover:text-text-primary md:group-hover:opacity-100 focus-visible:opacity-100 ${
           open || confirm ? "text-text-primary opacity-100" : "text-text-muted max-md:opacity-40 md:opacity-0"
         }`}
       >
@@ -884,6 +884,27 @@ export function MessageBubble(props: MessageBubbleProps) {
     reactionName: (by: string) => latest.current.reactionName?.(by) ?? by.slice(0, 8),
   }), []);
   const { message, selection } = props;
+  const needEscrowLookup =
+    message.escrowProtocol === undefined &&
+    message.card?.kind === "escrow" &&
+    isPurePlsEscrowEnvelope(message);
+  const legacyCardIngested = useEngineValue((s) => {
+    if (!needEscrowLookup || !s?.escrows?.length) return false;
+    const targetLinkId = props.linkId;
+    const cardId = message.card?.id;
+    return Boolean(
+      cardId &&
+        s.escrows.some((e) => (!targetLinkId || e.linkId === targetLinkId) && e.id === cardId),
+    );
+  });
+  if (
+    isHiddenPlsEscrowProtocolMessage(
+      message,
+      legacyCardIngested && message.card?.id ? new Set([message.card.id]) : undefined,
+    )
+  ) {
+    return null;
+  }
   // Only a message of mine without its own delivery state reads the contact's acknowledgement: one number per bubble.
   const acked = ackedBy(props);
   const names = message.reactions ? Object.keys(message.reactions).map(stable.reactionName).join("\n") : "";
@@ -937,12 +958,26 @@ const SameBubble = memo(function SameBubble(props: BubbleViewProps) {
   );
 }, sameBubble);
 
-function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "", contactName, onDelete: deleteIt, onDeleteForEveryone: deleteForEveryoneIt, linkId, onReply: replyIt, quote, onEdit: editIt, onReact: reactIt, reactionName, onForward: forwardIt, onSelect: selectIt, onPin: pinIt, pinned, onSave: saveIt, saved, selection, names, highlight, author, onOpenAuthor, payee, buttons, compactPress }: BubbleViewProps) {
+function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "", contactName, onDelete: deleteIt, onDeleteForEveryone: deleteForEveryoneIt, linkId, onReply: replyIt, quote, onEdit: editIt, onReact: reactIt, reactionName, onForward: forwardIt, onSelect: selectIt, onPin: pinIt, pinned, onSave: saveIt, saved, selection: choice, names, highlight, author, onOpenAuthor, payee, buttons, compactPress }: BubbleViewProps) {
+  // A file of mine whose bytes did not go has the red mark, not ticks beside its "Not sent". While they move, the
+  // message keeps its own mark: the bytes' progress is the file's to show (held files travel by hold/1, not files/3).
+  // One whose copy into this device failed never left it: the red mark too, but nothing to send again.
+  // So only a transfer that failed is read here: read while it moved, each step of its progress drew the whole
+  // message again (its mark, reactions and menu), up to 20 a second.
+  const failedTransfer = useTransferValue(message.sender === "me" ? message.file?.id : undefined, (transfer) => (transfer?.state === "failed" ? transfer : null));
+  const fileRetry = !!message.file && canRetryFile(message.file, failedTransfer, servicesPlatform);
+  const fileUnsent = !!message.file && fileNeverSent(failedTransfer);
+  const fileFailed = fileRetry || fileUnsent;
+  // One that never left is a row the page made alone: the engine has none to reply to, react to, pin, forward or delete
+  // for everyone, save or choose for a forward, and would refuse each (React, Pin and Save with nothing said; a forward
+  // with it in fails whole). In a choice it is drawn as a row that cannot be chosen.
+  const selection = fileUnsent && choice ? { selected: choice.selected } : choice;
   // While the chat is choosing messages, a row is a checkbox: nothing else on it answers.
   const choosing = !!selection;
-  const onPin = choosing ? undefined : pinIt, onSave = choosing ? undefined : saveIt;
-  const onDelete = choosing ? undefined : deleteIt, onDeleteForEveryone = choosing ? undefined : deleteForEveryoneIt, onReply = choosing ? undefined : replyIt, onEdit = choosing ? undefined : editIt;
-  const onReact = choosing ? undefined : reactIt, onForward = choosing ? undefined : forwardIt, onSelect = choosing ? undefined : selectIt;
+  const kept = choosing || fileUnsent;
+  const onPin = kept ? undefined : pinIt, onSave = kept ? undefined : saveIt;
+  const onDelete = choosing ? undefined : deleteIt, onDeleteForEveryone = kept ? undefined : deleteForEveryoneIt, onReply = kept ? undefined : replyIt, onEdit = choosing ? undefined : editIt;
+  const onReact = kept ? undefined : reactIt, onForward = kept ? undefined : forwardIt, onSelect = kept ? undefined : selectIt;
   const { t, language, dir } = useI18n();
   const memberText = useMemberText();
   const chat = useCueChat();
@@ -956,7 +991,8 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
   );
   // A button press (WISP 406 · Message Buttons) reads "↩ Yes": its label is never a sum, a picture or a quote.
   const pressed = !!compactPress && isButtonPress(message);
-  const money = useMemo(() => (message.paymentId || message.file || pressed || showsCard(message.card) ? null : findMoney(message.text)), [message.paymentId, message.file, pressed, message.card, message.text]);
+  const drawnCard = showsCard(message.card) && message.card.kind !== "escrow";
+  const money = useMemo(() => (message.paymentId || message.file || pressed || drawnCard ? null : findMoney(message.text)), [message.paymentId, message.file, pressed, drawnCard, message.text]);
   const [details, setDetails] = useState(false);
   // Its row stays in the page while its details are open, however many messages come meanwhile.
   useEffect(() => (details ? holdRow(message.id) : undefined), [details, message.id]);
@@ -994,7 +1030,7 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
     if (!control || !e.currentTarget.contains(control)) openDetails();
   };
   // What Copy under a long press copies: a message's own words, not a file's name, a payment's or a card's.
-  const copyable = message.file || message.paymentId || pressed || showsCard(message.card) ? "" : message.text.trim();
+  const copyable = message.file || message.paymentId || pressed || drawnCard ? "" : message.text.trim();
   const optionsButton = () => rowRef.current?.querySelector<HTMLElement>("[data-testid=message-options]") ?? rowRef.current;
   const [copyNote, copy, closeCopyNote] = useMessageCopy(optionsButton);
   // The reactions' quick bar: from the React button or the ⋮ (`button`), or a long press (`press`, with Details under it).
@@ -1030,15 +1066,6 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
   // The original in place of the sent text, with its own mention places: the message's are the translation's.
   const original = sent && showingOriginal ? sent.original.trim() : undefined;
   const originalMarks = useMemo(() => original === undefined ? undefined : originalMentions(original, message.text, message.mentions), [original, message.text, message.mentions]);
-  // A file of mine whose bytes did not go has the red mark, not ticks beside its "Not sent". While they move, the
-  // message keeps its own mark: the bytes' progress is the file's to show (held files travel by hold/1, not files/3).
-  // One whose copy into this device failed never left it: the red mark too, but nothing to send again.
-  // So only a transfer that failed is read here: read while it moved, each step of its progress drew the whole
-  // message again (its mark, reactions and menu), up to 20 a second.
-  const failedTransfer = useTransferValue(isMe ? message.file?.id : undefined, (transfer) => (transfer?.state === "failed" ? transfer : null));
-  const fileRetry = !!message.file && canRetryFile(message.file, failedTransfer, servicesPlatform);
-  const fileUnsent = !!message.file && fileNeverSent(failedTransfer);
-  const fileFailed = fileRetry || fileUnsent;
   const shown = fileFailed ? "failed" as const : message.delivery;
   // A file waiting in a DHT-only chat waits for a live connection, not for the contact to be online.
   const live = waitsForLive(isMe && !fileFailed ? message : undefined, useDhtOnly(peerPubKey));
@@ -1068,8 +1095,7 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
     if (link) void engine.call("deleteMessage", { linkId: link.id, messageId: message.id }).catch(refuse(shown));
   };
   /** Delete for everyone, confirmed: a refused one stays, with why under it, as a refused Send again. */
-  // Not a file whose copy into this device failed: it never left, the engine has no row of it and would refuse.
-  const deleteForEveryone = fileUnsent ? undefined : onDeleteForEveryone && (() => {
+  const deleteForEveryone = onDeleteForEveryone && (() => {
     setRefused(null);
     void Promise.resolve(onDeleteForEveryone()).catch(refuse(shown));
   });
@@ -1084,7 +1110,7 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
   const shownAt = shownTime(message);
   const time = clockTime(shownAt, language);
   const detected = failed === message.text.trim() || message.file || message.paymentId || pressed ? "text" : detectContentType(message.text);
-  const linked = detected === "image" && !isSystem && !showsCard(message.card) && !appCard ? message.text.trim() : null;
+  const linked = detected === "image" && !isSystem && !drawnCard && !appCard ? message.text.trim() : null;
   // Hide my IP from contacts: a picture link someone else chose is never read, as a contact's public profile pictures
   // are not (engine/publicProfiles.ts): its server would learn this device's address. It stays a link that says why.
   const hiddenIp = linked !== null && relayOnly && (!isMe || !!message.forwarded) && !needsNoClick(linked);
@@ -1109,7 +1135,7 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
   }, [readHere]);
   // A contact's or member's plain text, read in the app's language where the chat translates (docs/AUTO-TRANSLATE.md
   // § UI): asked for once the bubble is near the screen. Never a picture, a card, money, a file or emoji alone.
-  const plainText = !isMe && !isSystem && contentType === "text" && !pressed && !money && !message.file && !message.paymentId && !showsCard(message.card) && !appCard && !isOnlyEmojis(message.text);
+  const plainText = !isMe && !isSystem && contentType === "text" && !pressed && !money && !message.file && !message.paymentId && !drawnCard && !appCard && !isOnlyEmojis(message.text);
   const translation = useTranslation(message, bubbleRef, plainText);
   const translatedText = translation && !translation.original ? translation.text : undefined;
   // Read before (the chat opened again, the row drawn again): in the first frame, so nothing above a remembered place
@@ -1170,9 +1196,11 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
     const name = mine ? "" : peerNick || message.nick || "";
     const pubKeyShort = joiner ? publicKeyLabel(joiner) : "";
 
+    // The pill's tint is laid on the theme's surface, not on the wallpaper: through a see-through tint the light
+    // wallpaper's pattern took the words and their time under 4.5:1 (3.7-4.4:1 in every light theme).
     return (
       <div {...rowProps} data-message-row data-sender="system" className={`group flex items-center justify-center gap-1 mb-3.5 message-row-x system-row-x ${enter}`}>
-        <div data-testid="join-line" title={joiner || undefined} className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg chat-text-system bg-blue-500/10 text-link ${details ? "outline-2 outline-accent outline-offset-2" : ""}`}>
+        <div data-testid="join-line" title={joiner || undefined} className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg chat-text-system bg-[color-mix(in_srgb,var(--color-blue-500)_10%,var(--color-surface))] text-link ${details ? "outline-2 outline-accent outline-offset-2" : ""}`}>
           <svg
             width="14"
             height="14"
@@ -1190,7 +1218,8 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
             <line x1="15" y1="12" x2="3" y2="12" />
           </svg>
           {mine ? <span>{t("chat.youJoined")}</span> : (
-            <span>
+            // A name of one long word breaks inside the line: unbroken, the centred line ran off both sides of a phone.
+            <span className="min-w-0 [overflow-wrap:anywhere]">
               {name ? <span className="font-semibold" dir="auto">{name}</span> : <span className="font-mono font-semibold">{pubKeyShort}</span>}
               {" "}{t("chat.joined")}
             </span>
@@ -1257,7 +1286,7 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
       onForward={onForward} onSelect={onSelect} align={isMe ? "left" : "right"} download={download} sender={isMe ? "me" : "peer"} {...(isMe ? sending : {})} />
   );
 
-  if (showsCard(message.card) || appCard) {
+  if (drawnCard || appCard) {
     // A bot's task or routine (WISP 405 · Status Cards), or an app a person opened or shared here: not a bubble but a
     // card of its own, standing for the text (its fallback). Updates are its normal life, so no "edited": when it last
     // changed, in the card.
@@ -1303,8 +1332,8 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
             {quote && <div className="px-2 pt-2"><ReplyQuote quote={quote} /></div>}
             {appCard
               // A contact with no name goes by what the chat calls them ("Contact · 1kwb54"); "Anonymous" is my own profile's word.
-              ? <AppCardView card={appCard} mine={isMe} contact={contactName || peerNick || t("common.unnamedContact", { key: contactTag(peerPubKey) })} linkId={linkId!} peerKey={peerPubKey} time={time} marks={marks} />
-              : <StatusCardView card={card as ShownCard} time={time} marks={marks} end={message.edit?.at ?? message.timestamp} />}
+              ? <Suspense fallback={null}><AppCardView card={appCard} mine={isMe} contact={contactName || peerNick || t("common.unnamedContact", { key: contactTag(peerPubKey) })} linkId={linkId!} peerKey={peerPubKey} time={time} marks={marks} /></Suspense>
+              : <StatusCardView card={card as Exclude<ShownCard, import("@ghostly/core").EscrowCard>} time={time} marks={marks} end={message.edit?.at ?? message.timestamp} />}
           </div>
           {refusal}
           <ReactionChips chips={chips} onReact={onReact} align={isMe ? "end" : "start"} />

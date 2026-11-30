@@ -14,6 +14,8 @@ import { initial } from "../lib/initial";
 import { errorText } from "../lib/errorText";
 import { fillNames } from "../lib/fillNodes";
 import { callWindowShown, watchWindowFilled, windowFilledNow } from "../lib/serviceWindows";
+// `mm:ss`, or `h:mm:ss` past the hour (an hour and five minutes read 65:00 before); the lock screen shows it too.
+import { callTime as formatDuration } from "../lib/callUnderLock";
 
 interface CallOverlayProps {
   callState: CallState;
@@ -24,6 +26,8 @@ interface CallOverlayProps {
   isVideoOff: boolean;
   /** We are sending our screen instead of the camera. */
   isScreenSharing?: boolean;
+  /** The shared screen's sound goes with it, or not (the picture alone): the sharing notice says which. */
+  screenSound?: boolean;
   /** Offer the camera button: the call has a video lane our side may send on. */
   canSendVideo?: boolean;
   /** The share button works: that lane, in a browser that can capture the screen. */
@@ -79,15 +83,6 @@ function Grips({ handleProps }: { handleProps: (corner: Corner) => Record<string
   );
 }
 
-/** `mm:ss`, or `h:mm:ss` past the hour: an hour and five minutes read 65:00. */
-function formatDuration(seconds: number): string {
-  const h = Math.floor(seconds / 3600);
-  const m = Math.floor((seconds % 3600) / 60);
-  const s = seconds % 60;
-  const mmss = `${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
-  return h ? `${h}:${mmss}` : mmss;
-}
-
 export function CallOverlay({
   callState,
   localStream,
@@ -95,6 +90,7 @@ export function CallOverlay({
   isMuted,
   isVideoOff,
   isScreenSharing = false,
+  screenSound = true,
   canSendVideo = false,
   canShareScreen = false,
   screenShareUnavailable = null,
@@ -116,7 +112,8 @@ export function CallOverlay({
   notices,
 }: CallOverlayProps) {
   const { t } = useI18n();
-  // A shared screen has to be seen whole; a face can be cropped to fill the window.
+  // A shared screen has to be seen whole; a face can be cropped to fill the window. A screen is one whatever its size:
+  // a window or a busy link's 960 × 540 was cropped to its middle, 26% of it on a phone held upright.
   const [remoteIsWide, setRemoteIsWide] = useState(false);
   const localVideoRef = useRef<HTMLVideoElement>(null);
   const remoteVideoRef = useRef<HTMLVideoElement>(null);
@@ -312,7 +309,7 @@ export function CallOverlay({
         muted
         data-testid="remote-video"
         onResize={(e) => setRemoteIsWide(e.currentTarget.videoWidth >= 1000)}
-        className={`absolute inset-0 w-full h-full bg-black ${remoteIsWide ? "object-contain" : "object-cover"} ${showRemoteVideo ? "" : "hidden"}`}
+        className={`absolute inset-0 w-full h-full bg-black ${remoteIsWide || remoteIsScreenSharing ? "object-contain" : "object-cover"} ${showRemoteVideo ? "" : "hidden"}`}
       />
       
       {/* Placeholder when no remote video */}
@@ -337,14 +334,17 @@ export function CallOverlay({
         </div>
       )}
 
-      {/* Status. Over the contact's picture (`data-over-picture`) it is white with a shadow (index.css). */}
-      <div className="call-top absolute top-8 left-0 right-0 text-center z-10">
+      {/* Status. Over the contact's picture (`data-over-picture`) it is white with a shadow (index.css). The whole window
+          keeps it clear of the corner button (44 px at 1rem past the safe area) on both sides, so it stays centred: on
+          a 320 px phone "Llamada de audio  Reconectando..." started at 49 px, under the button, which ends at 60. */}
+      <div className={`call-top absolute top-8 left-0 right-0 text-center z-10 ${mini ? "" : "px-[calc(3.75rem+env(safe-area-inset-left))]"}`}>
         <p className="text-text-muted text-sm" data-testid="call-status" data-over-picture={showRemoteVideo ? true : undefined} data-state={callState} data-reconnecting={reconnecting || undefined} role={callState === "connected" ? undefined : "status"}>
           {!remoteHasVideo && isVideoOff && callState === "connected" && (
-            <span className="text-accent">{t("calls.audio")}</span>
+            <span className="inline-block text-accent">{t("calls.audio")}</span>
           )}
+          {/* Each part a block of its own: wrapped, the line breaks between "Llamada de audio" and "Reconectando...". */}
           {statusText && (
-            <span className={callState === "connected" ? "ms-2" : ""}>
+            <span className={`inline-block ${callState === "connected" ? "ms-2" : ""}`}>
               {statusText}
             </span>
           )}
@@ -369,7 +369,17 @@ export function CallOverlay({
             <path d="M8 21h8M12 17v4" />
           </svg>
           {/* The whole sentence, on two lines if need be: cut to one, "… está compartiendo su p…" lost what is shared. */}
-          <span className="call-notice-words min-w-0 break-words">{sharingNotice}</span>
+          <span className="call-notice-words min-w-0 break-words">
+            {sharingNotice}
+            {/* What your contact gets of your screen's sound: all the system plays (but this page), or nothing when the
+                browser gave the picture alone (or the sound was left unticked). Inside the sentence's words, it follows
+                them: a box of its own stood beside them as a column, and the small window cut each with its own "…". */}
+            {isScreenSharing && (
+              <span data-testid="call-sharing-sound" data-sound={screenSound}>
+                {` · ${t(screenSound ? "calls.sharing.withSound" : "calls.sharing.noSound")}`}
+              </span>
+            )}
+          </span>
         </p>
       )}
 

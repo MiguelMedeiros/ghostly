@@ -128,6 +128,26 @@ describe("a call's end, said to a screen reader", () => {
     expect(within(dialog).getByTestId("lock-call-end-spoken")).toHaveTextContent("Missed video call");
   });
 
+  it("says No answer on the lock screen when our call rang out under it: its notice is in the chat, outside the dialog", async () => {
+    localStorage.setItem("ghostly_app_settings", JSON.stringify({ lockScreen: { enabled: true, passwordHash: "x", timeoutMinutes: 5 } }));
+    const locked = () => <LockScreenProvider><LockScreen /><Chat {...props} visible={false} /></LockScreenProvider>;
+    // Locked (Lock Now) while our call rang out: the lock screen showed it, and its card goes as it ends.
+    hook.callState = "offering";
+    const view = renderApp(locked());
+    const dialog = screen.getByRole("dialog", { name: "Ghostly is locked" });
+    await act(async () => { hook.line!("call_unanswered", false); });
+    hook.noAnswer = true;
+    hook.callState = "idle";
+    view.rerender(locked());
+    await act(async () => {});
+    expect(within(dialog).getByTestId("lock-call-end-spoken")).toHaveTextContent("No answer");
+    // Gone with its notice (NO_ANSWER_SHOWN_MS): the same words after the next call are a change again.
+    hook.noAnswer = false;
+    view.rerender(locked());
+    await act(async () => {});
+    expect(within(dialog).getByTestId("lock-call-end-spoken")).toHaveTextContent("");
+  });
+
   it("is in the person's language", async () => {
     hook.callState = "offering";
     const view = renderApp(<Chat {...props} visible />, { language: "pt" });

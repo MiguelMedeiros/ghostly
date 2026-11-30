@@ -70,6 +70,7 @@ export function Wallet() {
   const { t } = useI18n();
   // The page draws again when the wallets change, not on every engine state (a file moving, a chat, a call).
   const wallet = useWalletPlatform();
+  useEffect(() => { void wallet?.loadProviders?.().catch(() => {}); }, [wallet]);
   const state = wallet?.getState();
   const cards = state ? walletCards(state, { t }) : [];
   // The tab chosen on this visit; before that, the one shown last on this device while it has wallets (another

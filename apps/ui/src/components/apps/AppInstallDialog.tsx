@@ -15,7 +15,7 @@ import { NAME, SECOND_NAME, withName, withNames } from "./aroundName";
 import { removedLine } from "./removedLine";
 import { stopReason, stoppedSaid } from "./stoppedSaid";
 import { appErrorCode, appErrorRetryable, appErrorText, appErrorView, appUpdateErrorView, type AppErrorView } from "../../lib/apps/errors";
-import { appStopped, refreshInstalledApps } from "../../lib/apps/installed";
+import { appStopped, refreshInstalledApps, refreshInstalledAppsAfter } from "../../lib/apps/installed";
 import { useTryAgain } from "../../lib/apps/tryAgain";
 import { saveAppData } from "../../lib/apps/exportData";
 import { webKitAppLeak } from "../../lib/apps/flag";
@@ -266,10 +266,19 @@ function Head({ titleId, title, version, tagline, icon, installed }: { titleId: 
 
 const sameSet = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x) => b.includes(x));
 
-/** An app read again is what the screen showed: the same version, from a publisher shown the same, asking the same. */
+/**
+ * An app read again is what the screen showed: the same version, from a publisher shown the same, asking the same, and
+ * ending the same store's hold (or none): a hold that ends only on the read again was never said before Install.
+ */
 function sameScreen(a: AppPreview, b: AppPreview): boolean {
   return a.digest === b.digest && a.install === b.install && a.run.status === b.run.status && a.unknownPublisher === b.unknownPublisher
-    && sameSet(a.asks, b.asks) && sameSet(a.manifest.permissions, b.manifest.permissions);
+    && sameSet(a.asks, b.asks) && sameSet(a.manifest.permissions, b.manifest.permissions)
+    && a.leavesStore?.key === b.leavesStore?.key && a.leavesStore?.to === b.leavesStore?.to;
+}
+
+/** A version this screen cannot install (revoked, removed, older, an equivocation, already installed): its line says why. */
+function cannotInstall(p: AppPreview): boolean {
+  return p.run.status === "revoked" || p.run.status === "removed" || p.install === "rollback" || p.install === "equivocation" || p.install === "same";
 }
 
 /**
@@ -326,7 +335,7 @@ export function AppInstallDialog({ source, fetched, title, sentBy, onClose, onIn
   // shows is not what Install would be asked to grant, so Install waits until Try again reads it.
   const [stale, setStale] = useState(false);
   // Why it waits for Try again (what the read again was for): the screen says that, not that it is ready.
-  const [staleFor, setStaleFor] = useState<"asks" | "expired">("asks");
+  const [staleFor, setStaleFor] = useState<"asks" | "store" | "expired">("asks");
   const [rechecking, setRechecking] = useState(false);
   const retryButton = useRef<HTMLButtonElement>(null), confirmButton = useRef<HTMLButtonElement>(null);
   // Busy while it reads, its line read out again when it fails again (lib/apps/tryAgain.ts). Once it reads (or fails in
@@ -340,14 +349,19 @@ export function AppInstallDialog({ source, fetched, title, sentBy, onClose, onIn
     const active = document.activeElement;
     if (!active || active === document.body) (confirmButton.current ?? screenOf.current)?.focus({ preventScroll: true });
   }, [readAgain.tries]);
-  // Why the screen is read again: what it asks changed, or the engine no longer holds what it fetched (`expired`).
-  const rereadFor = useRef<"asks" | "expired">("asks");
+  // Why the screen is read again: what it asks changed, the store's hold it ends changed (`store`), or the engine no
+  // longer holds what it fetched (`expired`).
+  const rereadFor = useRef<"asks" | "store" | "expired">("asks");
   const recheck = async (): Promise<AppPreview | null> => {
     try {
       const again = await engine.call("appPreview", source);
       const was = preview;
       setPreview(again); setStale(false);
-      if (rereadFor.current === "asks") setError({ text: t(again.install === "update" ? "apps.errors.permissionsChanged" : "apps.install.asksChanged") });
+      // Read again as one that cannot be installed (revoked meanwhile, installed in another tab): its own line says so, and
+      // "look at it again before you install it" next to it pointed at an Install that is gone.
+      if (cannotInstall(again)) setError(null);
+      else if (rereadFor.current === "asks") setError({ text: t(again.install === "update" ? "apps.errors.permissionsChanged" : "apps.install.asksChanged") });
+      else if (rereadFor.current === "store") setError({ text: t("apps.errors.storeChanged") });
       // Read again as it was: nothing new to look at, Install takes it. Another version, or other words: look at it first.
       else if (was && sameScreen(was, again)) { setError(null); return again; }
       else setError({ text: t("apps.errors.expired") });
@@ -384,7 +398,10 @@ export function AppInstallDialog({ source, fetched, title, sentBy, onClose, onIn
     } catch (e) {
       // It asks for more than this screen listed (the app uninstalled since it opened, a version that dropped a permission
       // installed by the check): the screen shows what it asks now, and Install grants only that.
-      if (appErrorCode(e) === "permissions-changed") { rereadFor.current = "asks"; await recheck(); }
+      // Or it would end a store's hold on the app's updates this screen did not name (pinned since, in another tab): the
+      // screen says it now, and the next press takes it as said.
+      const code = appErrorCode(e);
+      if (code === "permissions-changed" || code === "store-changed") { rereadFor.current = code === "store-changed" ? "store" : "asks"; await recheck(); }
       else setError(appErrorView(e, t));
     } finally { setBusy(false); }
   };
@@ -405,7 +422,7 @@ export function AppInstallDialog({ source, fetched, title, sentBy, onClose, onIn
   const close = () => { if (!busy) onClose(); };
 
   const shownTitle = preview?.manifest.title ?? title ?? t("apps.title");
-  const blocked = preview && (preview.run.status === "revoked" || preview.run.status === "removed" || preview.install === "rollback" || preview.install === "equivocation" || preview.install === "same");
+  const blocked = preview && cannotInstall(preview);
   // A version the person has (a newer one, this one, another copy of it) says so after a revocation too: "Look for a
   // newer version from its publisher" was said to someone who has it.
   const kept = preview && HAVE[preview.install];
@@ -417,7 +434,7 @@ export function AppInstallDialog({ source, fetched, title, sentBy, onClose, onIn
   // while Try again reads or fails again.
   const saidId = useId();
   const said = !preview ? !error && t("apps.install.fetching") : blocked ? why
-    : stale ? t(staleFor === "expired" ? "apps.errors.expired" : preview.install === "update" ? "apps.errors.permissionsChanged" : "apps.install.asksChanged")
+    : stale ? t(staleFor === "expired" ? "apps.errors.expired" : staleFor === "store" ? "apps.errors.storeChanged" : preview.install === "update" ? "apps.errors.permissionsChanged" : "apps.install.asksChanged")
       : t(preview.install === "update" ? "apps.install.readyUpdate" : "apps.install.ready");
   return (
     <Shell titleId={titleId} describedBy={saidId} onClose={close} testId="app-install">
@@ -534,7 +551,7 @@ export function InstalledAppDialog({ app, onClose, onOpen, onUninstalled }: {
   const act = async (work: () => Promise<unknown>, close = false, which: string | null = null, view = appErrorView) => {
     focusBack();
     setBusy(true); setPending(which); setError(null);
-    try { await work(); await refreshInstalledApps(); if (close) onClose(); } catch (e) { setError(view(e, t)); void refreshInstalledApps(); } finally { setBusy(false); setPending(null); }
+    try { await refreshInstalledAppsAfter(work); if (close) onClose(); } catch (e) { setError(view(e, t)); void refreshInstalledApps(); } finally { setBusy(false); setPending(null); }
   };
   // No link it came from answered with its files (offline, the host down, each holding another version): the engine
   // says so only by its run status, which was still `needs-files`. Said on the screen, or it looked as before.

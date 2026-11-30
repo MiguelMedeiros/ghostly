@@ -1,4 +1,5 @@
 import { MAX_GROUP_NAME_BYTES, MAX_GROUP_NAME_LENGTH, decodeCommunityLink, decodeGroupEntryLink, groupEntryUrl, type PairedTransport } from "@ghostly/core";
+import { engine } from "@ghostly/browser/platform/engine";
 import { utf8Bytes } from "./fitText";
 import { getPrefix, setSessionDraft } from "./storage";
 import { appLinkOrigin, decodePart } from "./url";
@@ -46,7 +47,7 @@ const lookalikeForm = (s: string) => foldLookalikes(foldLookalikes(s.normalize("
  * (…k1p0aa)" are all "Alice". Look-alikes are folded both before NFKC (which turns Greek Ϲ into Σ) and after it (which
  * turns 𝚨 into Α). Only the comparison: the name is shown as chosen.
  */
-const sameNameForm = (nick: string) => lookalikeForm(
+export const sameNameForm = (nick: string) => lookalikeForm(
   lookalikeForm(nick).normalize("NFKC").replace(DRAWS_NOTHING, "").replace(/\s*\(\s*\.\.\.[^()]*\)\s*$/u, "").replace(/\s+/gu, " ").trim(),
 ).normalize("NFC");
 
@@ -290,8 +291,14 @@ export function groupUnreadAt(group: { lastMessageAt: number; lastPeerMessageAt?
 export function groupReadAt(groupId: string): number {
   try { return Number(localStorage.getItem(`${getPrefix()}group_read_${groupId}`) ?? 0) || 0; } catch { return 0; }
 }
-export function markGroupRead(groupId: string, at = Date.now()): void {
-  try { localStorage.setItem(`${getPrefix()}group_read_${groupId}`, String(at)); } catch { /* private mode: nothing is remembered */ }
+export function markGroupRead(groupId: string, at = Date.now(), syncCompanion = true): void {
+  let prev = 0;
+  try { prev = Number(localStorage.getItem(`${getPrefix()}group_read_${groupId}`) ?? 0) || 0; } catch { /* ignore */ }
+  const next = Math.max(prev, at);
+  try { localStorage.setItem(`${getPrefix()}group_read_${groupId}`, String(next)); } catch { /* private mode: nothing is remembered */ }
+  if (syncCompanion && next > prev && engine.state?.companion?.enabled) {
+    void engine.call("companionMarkRead", { scope: `group:${groupId}`, upToTimestamp: next }).catch(() => {});
+  }
 }
 
 /**

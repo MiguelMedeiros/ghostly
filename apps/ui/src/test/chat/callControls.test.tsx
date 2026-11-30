@@ -146,6 +146,20 @@ describe("sharing the screen from inside a call", () => {
     expect(onToggleScreenShare).toHaveBeenCalledOnce();
   });
 
+  it("says, after You're sharing your screen, whether the screen's sound goes out too", () => {
+    const { rerender } = overlay({ isScreenSharing: true, screenSound: false });
+    expect(screen.getByTestId("call-sharing").textContent).toBe("You're sharing your screen · Shared without sound");
+    rerender(<CallOverlay callState="connected" localStream={null} remoteStream={null} isMuted={false} isVideoOff canSendVideo canShareScreen remoteHasVideo={false}
+      callStartedAt={Date.now()} peerName="Ana" onHangUp={vi.fn()} onToggleMute={vi.fn()} onToggleVideo={vi.fn()} isScreenSharing screenSound />);
+    expect(screen.getByTestId("call-sharing").textContent).toBe("You're sharing your screen · Sharing its sound");
+  });
+
+  it("says nothing of the sound when only your contact shares", () => {
+    overlay({ remoteIsScreenSharing: true, screenSound: false });
+    expect(screen.getByTestId("call-sharing").textContent).toBe("Ana is sharing their screen");
+    expect(screen.queryByTestId("call-sharing-sound")).toBeNull();
+  });
+
   it("is offered in a video call", () => {
     overlay({ isVideoOff: false });
     expect(screen.getByTestId("share-screen")).toBeEnabled();
@@ -182,6 +196,27 @@ describe("sharing the screen from inside a call", () => {
     overlay({ remoteHasVideo: true, remoteIsScreenSharing: true });
     expect(screen.getByTestId("call-sharing")).toHaveTextContent("Ana is sharing their screen");
     expect(screen.getByTestId("call-sharing")).toHaveAttribute("data-peer", "true");
+  });
+
+  // A shared window, or a screen a busy link sends at 960 × 540, was cropped to its middle like a face: 26% of it showed
+  // on a phone held upright (measured in Chromium against the viewport).
+  it.each([[960, 540], [1920, 1080], [640, 480]])("in the whole window, shows the other side's %i × %i screen whole, fitted to the window", (width, height) => {
+    overlay({ remoteHasVideo: true, remoteIsScreenSharing: true });
+    const video = screen.getByTestId("remote-video");
+    Object.defineProperty(video, "videoWidth", { configurable: true, value: width });
+    Object.defineProperty(video, "videoHeight", { configurable: true, value: height });
+    fireEvent(video, new Event("resize"));
+    expect(screen.getByTestId("call-window")).toHaveAttribute("data-mini", "false");
+    expect(video).toHaveClass("absolute", "inset-0", "w-full", "h-full", "object-contain");
+    expect(video).not.toHaveClass("object-cover");
+  });
+
+  it("still fills the window with a camera's picture, cropped", () => {
+    overlay({ remoteHasVideo: true });
+    const video = screen.getByTestId("remote-video");
+    Object.defineProperty(video, "videoWidth", { configurable: true, value: 640 });
+    fireEvent(video, new Event("resize"));
+    expect(video).toHaveClass("object-cover");
   });
 
   // agents#1630: a phone's camera held upright gives a 3:4 picture, 160 px high from 64 px down: the notice at a fixed

@@ -2,6 +2,7 @@ import { CliError, shownValue } from "../errors";
 import { commands as apps } from "./apps";
 import { commands as calls } from "./calls";
 import { commands as chats } from "./chats";
+import { commands as escrow } from "./escrow";
 import { commands as files } from "./files";
 import { commands as general } from "./general";
 import { commands as groups } from "./groups";
@@ -24,6 +25,7 @@ export const COMMANDS: Record<string, Command> = {
   ...groups,
   ...files,
   ...payments,
+  ...escrow,
   ...identities,
   ...services,
   ...calls,
@@ -57,7 +59,7 @@ export const TEXT_COMMANDS: Record<string, { method: string; target: "chat" | "g
  * in these a word that starts with a dash is the value. A mistyped flag there names nothing and fails as not found;
  * text, names and paths stay strict.
  */
-const ID_ARGS = new Set(["chat", "message", "group", "member", "payment", "file", "draft", "id", "card", "service", "call"]);
+const ID_ARGS = new Set(["chat", "message", "group", "member", "payment", "file", "draft", "id", "card", "service", "call", "device", "escrow"]);
 
 /**
  * The positionals that may be left out ahead of a required one (`chat?` in `[<chat>] <file>`): left out, they shift the
