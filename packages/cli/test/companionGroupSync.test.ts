@@ -321,6 +321,55 @@ describe("CLI CompanionManager group edit metadata, reaction removals, and group
     expect(syncEngine.hasTombstone("group:g2", "pin")).toBe(true);
   });
 
+  it("a 1:1 chat's pin and unpin made here sync as the contact's do", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cli-companion-group-"));
+    dirs.push(dir);
+    const hub = new EventHub(join(dir, "events.jsonl"), Date.now, `seen-cli-group-${++seq}`);
+    await hub.open();
+    hub.onEvent(() => {});
+    const message = (id: string, sender: "me" | "peer", timestamp: number): StoredMessage =>
+      ({ id, linkId: "c1", sender, text: id, timestamp, via: "datalink" }) as StoredMessage;
+    const { engine, setState } = stubEngine({ messages: { c1: [message("m_me_1", "me", 1_000), message("m_peer_1", "peer", 2_000)] } });
+    const manager = new CompanionManager({
+      engine,
+      hub,
+      runtime: { webrtc: false, transport: null, createHyperEndpoint: null },
+      profileDir: dir,
+      live: false,
+    });
+    await manager.enable({ role: "companion" });
+    const syncEngine = (manager as unknown as { engine: { getItem(s: string, id: string): { payload: Record<string, unknown> } | undefined; hasTombstone(s: string, id: string): boolean } }).engine;
+    const withPin = (pin: { id: string; by: string; at: number; messageId?: string }) =>
+      setState({
+        links: [{ id: "c1", label: "Bob", peerPubKeyZ32: "bobkey", pin }],
+        groups: [],
+        settings: { online: true } as Settings,
+        transport: { protocol: "pkarr", relays: [] },
+      } as unknown as EngineState);
+
+    withPin({ id: "wire_me_1", by: "me", at: 3_000, messageId: "m_me_1" });
+    await manager.reconcileAndFlush();
+    expect(syncEngine.getItem("chat:c1", "pin")?.payload).toEqual({ messageId: "m_me_1", ref: "wire_me_1", by: "me" });
+
+    // The contact pins another: its event says so, the state follows.
+    (hub as unknown as { emit(t: string, i: string, f: Record<string, unknown>): void }).emit("chat.pinned", "chat.pinned:c1:wire_peer_1:4000", {
+      chat: "c1",
+      messageId: "m_peer_1",
+      ref: "wire_peer_1",
+      by: "peer",
+      removed: false,
+    });
+    withPin({ id: "wire_peer_1", by: "peer", at: 4_000, messageId: "m_peer_1" });
+    await manager.reconcileAndFlush();
+    expect(syncEngine.getItem("chat:c1", "pin")?.payload).toMatchObject({ ref: "wire_peer_1", by: "peer" });
+
+    // I unpin it here.
+    withPin({ id: "", by: "me", at: 5_000 });
+    await manager.reconcileAndFlush();
+    expect(syncEngine.getItem("chat:c1", "pin")).toBeUndefined();
+    expect(syncEngine.hasTombstone("chat:c1", "pin")).toBe(true);
+  });
+
   it("an edit event whose message names me no more (messageJson writes no `mentioned`) syncs mentioned: false", async () => {
     const dir = mkdtempSync(join(tmpdir(), "cli-companion-group-"));
     dirs.push(dir);
