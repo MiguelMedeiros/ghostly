@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createIdentity, type GhostRecord, type Identity, type PkarrTransport } from "@ghostly/core";
 import { GhostlyNode } from "../src/engine/node";
 import { db } from "../src/engine/db";
-import { STORES, store, transact, wrap } from "../src/shared/idb";
+import { COMPANION_SYNC_META_KEY, STORES, store, transact, wrap } from "../src/shared/idb";
 // covers: devices.companion.app, devices.turn.limited
 
 /*
@@ -37,7 +37,7 @@ function engine(limited: boolean): GhostlyNode {
 
 async function storedRecord(): Promise<unknown> {
   const s = await store(STORES.settings, "readonly");
-  return wrap<unknown>(s.get("companionSync"));
+  return wrap<unknown>(s.get(COMPANION_SYNC_META_KEY));
 }
 
 /** Node A, started properly: companion sync on and paired with one companion; returns its device id and the companion's. */
@@ -151,7 +151,7 @@ describe("companion sync while the engine is limited", () => {
     await made.start();
     const original = IDBObjectStore.prototype.get;
     const failing = vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(function (this: IDBObjectStore, key: IDBValidKey | IDBKeyRange) {
-      if (key === "companionSync") throw new DOMException("The read failed", "UnknownError");
+      if (key === "companionSync" || key === COMPANION_SYNC_META_KEY) throw new DOMException("The read failed", "UnknownError");
       return original.call(this, key);
     });
 
