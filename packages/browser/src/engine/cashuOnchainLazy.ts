@@ -119,10 +119,14 @@ export class LazyCashuOnchain {
   }
 
   /** With nothing pending stored (and no engine loaded), there is nothing to drive: the stored list is the answer. */
-  async recoverPendingOnchainSwaps(params?: { network?: WalletNetwork }): Promise<PendingOnchainSwapView[]> {
+  async recoverPendingOnchainSwaps(params?: { network?: WalletNetwork; mints?: readonly string[] }): Promise<PendingOnchainSwapView[]> {
     if (!this.manager && !this.making) {
+      const wanted = params?.mints ? new Set(params.mints) : undefined;
       const pending = (await readStoredOnchainSwaps()).some(
-        (s) => (!params?.network || s.network === params.network) && !isTerminalOnchainSwapState(s.state),
+        (s) =>
+          (!params?.network || s.network === params.network) &&
+          (!wanted || wanted.has(s.mint)) &&
+          !isTerminalOnchainSwapState(s.state),
       );
       if (!pending) return listStoredOnchainSwaps({ network: params?.network, includeTerminal: true });
     }
