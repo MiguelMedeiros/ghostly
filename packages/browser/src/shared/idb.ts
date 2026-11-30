@@ -374,7 +374,7 @@ export const GROUP_LIGHT_RANGE = (): IDBKeyRange => IDBKeyRange.bound(groupLight
 export const WALLET_SETTINGS_FIELDS = ["mints", "mintsInitialized", "walletSetup", "backupReminders"] as const;
 /**
  * The sealed master seed backing Taproot escrow contract and fallback payout keys (`engine/escrowOps.ts`). Kept by
- * "Clear all data" only when active/funded or un-swept settled escrows remain so spendable escrow keys are never lost,
+ * "Clear all data" only when active/funded, un-swept settled or cancelled-with-a-live-address escrows remain so spendable escrow keys are never lost,
  * wiped otherwise alongside profile state, and carried intact by profile backups (`backup/database.ts`, `lib/profileBackup.ts`).
  */
 export const ESCROW_MASTER_SEED_KEY = "escrowMasterSeed";
@@ -396,6 +396,11 @@ function isSpendableEscrowRecord(rec: unknown): rec is Record<string, unknown> {
   const state = (machine as { state?: unknown }).state;
   if (typeof state !== "string") return false;
   if (SPENDABLE_ESCROW_STATES.has(state)) return true;
+  // A cancel after `joined` leaves the 2-of-3 address live: core lifts it back to funded if coins arrive there.
+  if (state === "cancelled") {
+    const address = (machine as { recomputedAddress?: unknown }).recomputedAddress;
+    return typeof address === "string" && address.length > 0;
+  }
   if (state === "settled") {
     if ((rec as { payoutSweptTxid?: unknown }).payoutSweptTxid) return false;
     const flag = (rec as { usesFallbackPayout?: unknown }).usesFallbackPayout;

@@ -241,3 +241,46 @@ it("retains funded and un-swept settled escrows with scrubbed labels while wipin
   expect(retained[1]!.machine.roles.seller!.label).toBeUndefined();
   expect(retained[2]!.machine.roles.seller!.label).toBeUndefined();
 });
+
+it("keeps the escrow seed for a cancelled escrow whose 2-of-3 address was already live", async () => {
+  setDatabaseName(`ghostly_clear_${Date.now()}_4`);
+  await db.putSettings({ online: true, nick: "Alice", relays: [], iceServers: [], mints: ["https://mint.test"], mintsInitialized: true });
+  // A joined escrow both clients cancelled: its address exists, coins sent there late still need this device's key.
+  const address = "tb1pqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq4m8s9r";
+  await transact([STORES.settings], (s) => {
+    s[STORES.settings].put({ ct: "sealed-master" }, ESCROW_MASTER_SEED_KEY);
+    s[STORES.settings].put({ [address]: "esc_live0007", tb1pother: "esc_canc0008" }, "escrowUsedAddresses");
+    s[STORES.settings].put(
+      [
+        {
+          id: "esc_live0007",
+          linkId: "group:g1",
+          machine: {
+            id: "esc_live0007",
+            state: "cancelled",
+            recomputedAddress: address,
+            roles: {
+              buyer: { peer: "p1", label: "Alice" },
+              seller: { peer: "p2", label: "Bob" },
+              arbitrator: { peer: "p3", label: "Carol" },
+            },
+          },
+        },
+        {
+          id: "esc_canc0008",
+          linkId: "group:g1",
+          machine: { id: "esc_canc0008", state: "cancelled", roles: { buyer: { peer: "p1" }, seller: { peer: "*:seller" }, arbitrator: { peer: "*:arbitrator" } } },
+        },
+      ],
+      "escrowRecords",
+    );
+  });
+
+  await clearProfileStores();
+
+  const settings = await store(STORES.settings, "readonly");
+  expect(await wrap(settings.get(ESCROW_MASTER_SEED_KEY))).toEqual({ ct: "sealed-master" });
+  expect(await wrap(settings.get("escrowUsedAddresses"))).toEqual({ [address]: "esc_live0007" });
+  const retained = (await wrap(settings.get("escrowRecords"))) as Array<{ id: string }>;
+  expect(retained.map((r) => r.id)).toEqual(["esc_live0007"]);
+});
