@@ -159,6 +159,10 @@ test("forced colors still mark my reaction, under the message and in the quick b
     await alice.page.emulateMedia({ forcedColors: "active", colorScheme: scheme });
     expect.soft(await fillAgainstPage(mine), `my chip (${scheme}): a fill that stands out`).toBeGreaterThanOrEqual(3);
     expect.soft(await fillAgainstPage(theirs), `the contact's chip (${scheme}): no fill`).toBe(1);
+    // The keyboard's focus on it (a Highlight outline, as the fill) stands off the fill, or the two are one.
+    await alice.page.keyboard.press("Shift");
+    await mine.focus();
+    expect.soft(await mine.evaluate((el) => el.matches(":focus-visible") && parseFloat(getComputedStyle(el).outlineOffset)), `my chip (${scheme}): its focus stands off the fill`).toBeGreaterThan(0);
   }
   // The quick bar on the message I reacted to: my emoji is the chosen one.
   await row("lunch at one?").hover();
@@ -168,5 +172,10 @@ test("forced colors still mark my reaction, under the message and in the quick b
   for (const scheme of ["dark", "light"] as const) {
     await alice.page.emulateMedia({ forcedColors: "active", colorScheme: scheme });
     expect.soft(await fillAgainstPage(chosen), `the quick bar's chosen emoji (${scheme}): a fill that stands out`).toBeGreaterThanOrEqual(3);
+    await chosen.hover();
+    expect.soft(await fillAgainstPage(chosen), `the quick bar's chosen emoji (${scheme}), hovered: the fill stays`).toBeGreaterThanOrEqual(3);
+    await alice.page.keyboard.press("Shift");
+    await chosen.focus();
+    expect.soft(await chosen.evaluate((el) => el.matches(":focus-visible") && parseFloat(getComputedStyle(el).outlineOffset)), `the quick bar's chosen emoji (${scheme}): its focus stands off the fill`).toBeGreaterThan(0);
   }
 });
