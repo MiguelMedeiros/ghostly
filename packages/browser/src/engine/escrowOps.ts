@@ -369,6 +369,20 @@ export interface EscrowMarketPostResult {
   messageId: string;
 }
 
+/**
+ * `escrowMarketClose` of an id that names no listing of mine in that chat or group (a typo, another member's listing,
+ * one that was never posted there): nothing is posted. The CLI answers it as `not_found`.
+ */
+export class MarketListingNotFoundError extends Error {
+  readonly listingId: string;
+
+  constructor(listingId: string) {
+    super(`No active marketplace listing of yours with id ${JSON.stringify(listingId)} in this chat or group`);
+    this.name = "MarketListingNotFoundError";
+    this.listingId = listingId;
+  }
+}
+
 function generateEscrowId(): string {
   const alphabet = "0123456789abcdefghijklmnopqrstuvwxyz";
   const bytes = randomBytes(16);
@@ -4059,11 +4073,13 @@ export class EscrowOps {
     const myXonly = escrowXonlyPubkeyFromSecret(sk);
     const allListings = await this.escrowMarketList({ linkId: params.linkId });
     let current = allListings.find((l) => l.id === params.id && l.authorXonly === myXonly);
+    const myAuthors = [myXonly];
     if (!current) {
       const existingMaster = await this.loadExistingMasterSeedHex().catch(() => null);
       if (existingMaster) {
         const legacySk = deriveScalar32("ghostly-pls-market/1 author-key", existingMaster, "default");
         const legacyXonly = escrowXonlyPubkeyFromSecret(legacySk);
+        myAuthors.push(legacyXonly);
         const legacyMatch = allListings.find(
           (l) => l.id === params.id && l.authorXonly === legacyXonly,
         );
@@ -4073,17 +4089,25 @@ export class EscrowOps {
         }
       }
     }
+    if (!current) {
+      // No listing of mine is open under that id here. One I closed already answers as that close did (its closed
+      // frame and message), so a retry after a lost answer posts nothing; any other id (a typo, another member's
+      // listing, one never posted here) is not found, and nothing is posted either.
+      const closedBefore = await this.myClosedMarketListingIn(params.linkId, params.id, myAuthors);
+      if (closedBefore) return closedBefore;
+      throw new MarketListingNotFoundError(params.id);
+    }
     const myPeer = this.myPeerKeyIn(params.linkId);
     const nowSec = Math.floor(Date.now() / 1000);
-    const createdAt = current ? Math.max(nowSec, current.createdAt) : nowSec;
+    const createdAt = Math.max(nowSec, current.createdAt);
     const closed = signPlsMarketListing(sk, {
       kind: PLS_MARKET_KIND,
       id: params.id,
-      listingType: current?.listingType ?? "offer",
-      title: current?.title ?? params.id,
-      summary: current?.summary ?? "",
-      description: current?.description ?? "",
-      ...(current?.priceSats !== undefined && { priceSats: current.priceSats }),
+      listingType: current.listingType,
+      title: current.title,
+      summary: current.summary,
+      description: current.description,
+      ...(current.priceSats !== undefined && { priceSats: current.priceSats }),
       status: "closed",
       ...(myPeer && isZ32Key(myPeer) && { ghostlyPeer: myPeer }),
       createdAt,
@@ -4094,5 +4118,26 @@ export class EscrowOps {
       throw new Error(sent.error ?? "Failed to post closed pls-market listing");
     }
     return { listing: closed, messageId: sent.messageId };
+  }
+
+  /** The newest closed `pls-market/1` frame by one of `authors` for `id` in `linkId`'s history, with its message. */
+  private async myClosedMarketListingIn(
+    linkId: string,
+    id: string,
+    authors: readonly string[],
+  ): Promise<EscrowMarketPostResult | null> {
+    let found: EscrowMarketPostResult | null = null;
+    const msgs = await this.node.storage.getMessages(linkId).catch(() => []);
+    for (const m of msgs) {
+      if (typeof m.text !== "string" || !m.text.includes("```pls-market")) continue;
+      const sender = this.senderPeerOf(m);
+      if (!sender || !isZ32Key(sender)) continue;
+      const parsed = parsePlsMarketBlock(m.text, { senderPeer: sender, requireSenderPeer: true });
+      if (!parsed.ok) continue;
+      const l = parsed.listing;
+      if (l.id !== id || l.status !== "closed" || !authors.includes(l.authorXonly)) continue;
+      if (!found || l.createdAt >= found.listing.createdAt) found = { listing: l, messageId: m.id };
+    }
+    return found;
   }
 }
