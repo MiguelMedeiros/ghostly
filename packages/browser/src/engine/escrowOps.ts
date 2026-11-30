@@ -921,6 +921,9 @@ function buildFinalizedCsvRecoveryTx(params: {
   };
 }
 
+/** The group views one pass has read, by group id (`summaries` reads each escrow's roster several times). */
+type GroupViewMemo = Map<string, ReturnType<GhostlyNode["groups"]["view"]>>;
+
 /**
  * Engine manager for WISP 208 (`pls-escrow/1` and `pls-market/1`):
  * - Authenticates inbound frames against Ghostly sender peer/member keys
@@ -945,8 +948,9 @@ export class EscrowOps {
   >();
 
   private masterSeedHex: string | null = null;
-  /** `fallbackPayoutSync`'s addresses, from `masterSeedHex`: cleared with it. */
+  /** `fallbackPayoutAddressOf`'s addresses, from `fallbackPayoutSeedHex` (`masterSeedHex`): cleared with it. */
   private readonly fallbackPayoutAddresses = new Map<string, string>();
+  private fallbackPayoutSeedHex: string | null = null;
   private marketSeedHex: string | null = null;
   private offDataKeyDrop: (() => void) | null = null;
   private abortController = new AbortController();
@@ -968,6 +972,7 @@ export class EscrowOps {
     this.offDataKeyDrop = whenDataKeyDropped(() => {
       this.masterSeedHex = null;
       this.fallbackPayoutAddresses.clear();
+      this.fallbackPayoutSeedHex = null;
       this.marketSeedHex = null;
     });
   }
@@ -1066,6 +1071,7 @@ export class EscrowOps {
     }
     this.masterSeedHex = null;
     this.fallbackPayoutAddresses.clear();
+    this.fallbackPayoutSeedHex = null;
     this.marketSeedHex = null;
     this.offDataKeyDrop?.();
     this.offDataKeyDrop = null;
@@ -1190,26 +1196,41 @@ export class EscrowOps {
     return deriveScalar32("ghostly-pls-escrow/1 payout-key", seedHex, network, contractId, role);
   }
 
-  /**
-   * A fallback payout key and its address. The address costs one or two curve multiplications (~0.3 ms each), and every
-   * engine state asks for each escrow's (`summaries`), so it is kept per contract and role until the seed is dropped.
-   */
-  private fallbackPayoutSync(
+  private fallbackPayoutSecretKeySync(
     seedHex: string,
     tweaked: boolean,
     network: EscrowNetwork,
     contractId: string,
     role: EscrowRole,
-  ): { address: string; secretKey: Uint8Array } {
+  ): Uint8Array {
     const domain = tweaked ? "ghostly-pls-escrow-payout-v1" : "ghostly-pls-escrow/1 payout-key";
-    const secretKey = deriveScalar32(domain, seedHex, network, contractId, role);
-    const key = `${domain}\n${network}\n${contractId}\n${role}`;
+    return deriveScalar32(domain, seedHex, network, contractId, role);
+  }
+
+  /**
+   * A fallback payout address. It costs a hash and one or two curve multiplications (~0.3 ms each), and every engine
+   * state asks for each escrow's (`summaries`), so it is kept per seed, network, contract and role until the seed is
+   * dropped. Only the address is kept: the secret key is derived again where a spend needs it.
+   */
+  private fallbackPayoutAddressOf(
+    seedHex: string,
+    tweaked: boolean,
+    network: EscrowNetwork,
+    contractId: string,
+    role: EscrowRole,
+  ): string {
+    if (this.fallbackPayoutSeedHex !== seedHex) {
+      this.fallbackPayoutAddresses.clear();
+      this.fallbackPayoutSeedHex = seedHex;
+    }
+    const key = `${tweaked ? "v1" : "legacy"}\n${network}\n${contractId}\n${role}`;
     let address = this.fallbackPayoutAddresses.get(key);
     if (address === undefined) {
+      const secretKey = this.fallbackPayoutSecretKeySync(seedHex, tweaked, network, contractId, role);
       address = deriveTaprootKeyPathPayout(secretKey, network, { tweaked }).address;
       this.fallbackPayoutAddresses.set(key, address);
     }
-    return { address, secretKey };
+    return address;
   }
 
   private matchingFallbackPayoutSync(
@@ -1217,15 +1238,15 @@ export class EscrowOps {
     contractId: string,
     role: "buyer" | "seller",
     boundPayout?: string,
-  ): { address: string; tweaked: boolean; secretKey: Uint8Array } | undefined {
+  ): { address: string; tweaked: boolean } | undefined {
     if (!this.masterSeedHex) return undefined;
-    const v1 = this.fallbackPayoutSync(this.masterSeedHex, true, network, contractId, role);
-    if (!boundPayout || boundPayout.toLowerCase() === v1.address.toLowerCase()) {
-      return { ...v1, tweaked: true };
+    const v1 = this.fallbackPayoutAddressOf(this.masterSeedHex, true, network, contractId, role);
+    if (!boundPayout || boundPayout.toLowerCase() === v1.toLowerCase()) {
+      return { address: v1, tweaked: true };
     }
-    const legacy = this.fallbackPayoutSync(this.masterSeedHex, false, network, contractId, role);
-    if (boundPayout.toLowerCase() === legacy.address.toLowerCase()) {
-      return { ...legacy, tweaked: false };
+    const legacy = this.fallbackPayoutAddressOf(this.masterSeedHex, false, network, contractId, role);
+    if (boundPayout.toLowerCase() === legacy.toLowerCase()) {
+      return { address: legacy, tweaked: false };
     }
     return undefined;
   }
@@ -1250,7 +1271,7 @@ export class EscrowOps {
     role: EscrowRole,
   ): string | undefined {
     if (!this.masterSeedHex) return undefined;
-    return this.fallbackPayoutSync(this.masterSeedHex, true, network, contractId, role).address;
+    return this.fallbackPayoutAddressOf(this.masterSeedHex, true, network, contractId, role);
   }
 
   async fallbackPayoutAddress(
@@ -1324,15 +1345,20 @@ export class EscrowOps {
   }
 
   /** Authenticates our Ghostly peer or group member key for `linkId` (matching `participationKeyOf(live)` on 1:1 paired sessions). */
-  myPeerKeyIn(linkId: string): string | undefined {
+  myPeerKeyIn(linkId: string, views?: GroupViewMemo): string | undefined {
     if (linkId.startsWith("group:")) {
-      const groupId = linkId.slice("group:".length);
-      const group = this.node.groups.view(groupId);
+      const group = this.groupViewOf(linkId.slice("group:".length), views);
       return group?.members.find((m) => m.me)?.key;
     }
     const live = this.node.links.get(linkId);
     if (!live || live.stored.group) return undefined;
     return participationKeyOf(live) ?? live.myPubKeyZ32;
+  }
+
+  private groupViewOf(groupId: string, views?: GroupViewMemo): ReturnType<GhostlyNode["groups"]["view"]> {
+    if (!views) return this.node.groups.view(groupId);
+    if (!views.has(groupId)) views.set(groupId, this.node.groups.view(groupId));
+    return views.get(groupId);
   }
 
   private remotePeerKeyOfLink(live: NonNullable<ReturnType<GhostlyNode["links"]["get"]>>): string | undefined {
@@ -1362,10 +1388,10 @@ export class EscrowOps {
       : this.remotePeerKeyOfLink(live);
   }
 
-  private labelForPeer(linkId: string, peerKey: string, fallbackLabel?: string): string {
+  private labelForPeer(linkId: string, peerKey: string, fallbackLabel?: string, views?: GroupViewMemo): string {
     if (isUnpinnedEscrowPeer(peerKey)) return "";
     if (linkId.startsWith("group:")) {
-      const group = this.node.groups.view(linkId.slice("group:".length));
+      const group = this.groupViewOf(linkId.slice("group:".length), views);
       const member = group?.members.find((m) => m.key === peerKey);
       if (member?.me) return this.node.settings.nick?.trim() || "";
       if (member?.nick?.trim()) return member.nick.trim();
@@ -1395,8 +1421,8 @@ export class EscrowOps {
     );
   }
 
-  private myRoleIn(record: EscrowStoredRecord): EscrowRole | undefined {
-    const me = this.myPeerKeyIn(record.linkId);
+  private myRoleIn(record: EscrowStoredRecord, views?: GroupViewMemo): EscrowRole | undefined {
+    const me = this.myPeerKeyIn(record.linkId, views);
     if (!me) return undefined;
     return ESCROW_ROLES.find(
       (r) => !isUnpinnedEscrowPeer(record.machine.roles[r].peer) && record.machine.roles[r].peer === me,
@@ -1540,20 +1566,21 @@ export class EscrowOps {
 
   /** Summary list included in `EngineState.escrows` for UI views and `EventHub` / `listen --turns`. */
   summaries(): EscrowSummaryView[] {
+    const views: GroupViewMemo = new Map();
     return [...this.records.values()]
-      .map((rec) => this.summaryOf(rec))
+      .map((rec) => this.summaryOf(rec, views))
       .sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   }
 
-  private summaryOf(record: EscrowStoredRecord): EscrowSummaryView {
+  private summaryOf(record: EscrowStoredRecord, views: GroupViewMemo = new Map()): EscrowSummaryView {
     const m = record.machine;
     const primary = m.verifiedUtxos[0];
-    const me = this.myPeerKeyIn(record.linkId);
+    const me = this.myPeerKeyIn(record.linkId, views);
     const buildSlot = (role: EscrowRole) => {
       const peer = m.roles[role].peer;
       const isMe = Boolean(me && !isUnpinnedEscrowPeer(peer, role) && peer === me);
       return {
-        label: this.labelForPeer(record.linkId, peer, m.roles[role].label),
+        label: this.labelForPeer(record.linkId, peer, m.roles[role].label, views),
         bound: Boolean(m.roles[role].xonly),
         signed: Boolean(m.roles[role].contractSig),
         open: isUnpinnedEscrowPeer(peer, role) && !m.roles[role].xonly,
@@ -1569,7 +1596,7 @@ export class EscrowOps {
       (roleSlots.buyer.bound ? 1 : 0) +
       (roleSlots.seller.bound ? 1 : 0) +
       (roleSlots.arbitrator.bound ? 1 : 0);
-    const myRole = this.myRoleIn(record);
+    const myRole = this.myRoleIn(record, views);
     const boundMyPayout =
       myRole === "buyer" || myRole === "seller"
         ? m.roles[myRole].payoutAddress?.trim()
@@ -3933,15 +3960,18 @@ export class EscrowOps {
     }
     await this.loadExistingMasterSeedHex().catch(() => null);
     const boundPayout = m.roles[myRole].payoutAddress?.trim();
-    const matched = boundPayout
+    // Taken before any await, so the key derived below is the one `matched` came from.
+    const seedHex = this.masterSeedHex;
+    const matched = boundPayout && seedHex
       ? this.matchingFallbackPayoutSync(m.network, m.id, myRole, boundPayout)
       : undefined;
-    if (!boundPayout || !matched) {
+    if (!boundPayout || !seedHex || !matched) {
       throw new PlsEscrowError(
         "invalid_address",
         `Role ${myRole} payout address (${boundPayout ?? "none"}) was provided by your external/connected wallet, not the fallback escrow payout address`,
       );
     }
+    const payoutSecretKey = this.fallbackPayoutSecretKeySync(seedHex, matched.tweaked, m.network, m.id, myRole);
 
     const resolvedDest =
       params.toAddress?.trim() || (await this.tryConnectedWalletReceiveAddress(m.network));
@@ -3967,7 +3997,7 @@ export class EscrowOps {
 
     // Build and verify every BIP-341 key-path Schnorr signature BEFORE `enforceOwnerApprovalGate` so invalid calls never consume an approval.
     const signedSweep = buildSignedTaprootKeyPathSweepTx({
-      secretKey: matched.secretKey,
+      secretKey: payoutSecretKey,
       tweaked: matched.tweaked,
       network: m.network,
       utxos,
