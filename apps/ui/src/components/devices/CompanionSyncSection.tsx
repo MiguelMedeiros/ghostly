@@ -3,6 +3,7 @@ import { engine } from "@ghostly/browser/platform/engine";
 import type { CompanionPeerDeviceView, CompanionStatusView } from "@ghostly/browser/shared/types";
 import { useI18n } from "../../contexts/I18nContext";
 import { useSettings } from "../../contexts/SettingsContext";
+import { namesText } from "../../lib/listText";
 import { tryLockPassword, waitSeconds } from "../../lib/lockAttempts";
 import { problemText, type Problem } from "../../lib/problemText";
 import { activeProfileId } from "../../lib/profiles";
@@ -300,7 +301,7 @@ export function CompanionSyncSection() {
       {status?.rePairNeeded && status.rePairNeeded.length > 0 && (
         <div className="px-4 py-3">
           <Notice tone="warning" testId="companion-repair-notice">
-            {t("devices.companion.rePairNotice", { devices: status.rePairNeeded.join(", ") })}
+            {t("devices.companion.rePairNotice", { devices: namesText(status.rePairNeeded, t) })}
           </Notice>
         </div>
       )}
