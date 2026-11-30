@@ -296,6 +296,44 @@ describe("SqliteStoragePort contract, cursor pagination, secondary indexes, and 
     expect(await fullPort.getMessages("c1")).toEqual([]);
     expect(await fullPort.getMessages("group:g1")).toEqual([]);
   });
+
+  it("recomputes only the summary timestamps a delete or a lowering write can have dropped, without decoding the whole chat", async () => {
+    for (const sealed of [false, true]) {
+      const dir = tempDir();
+      const store = await openStore(join(dir, "messages.db"), sealed ? { sealed: true, key: randomBytes(32) } : undefined);
+      const decodes = <T>(fn: () => T): number => {
+        const seal = (store as unknown as { seal: { decodeRow: (l: string, id: string, p: Uint8Array) => StoredMessage } }).seal;
+        const orig = seal.decodeRow.bind(seal);
+        let decoded = 0;
+        seal.decodeRow = (l, id, p) => { decoded++; return orig(l, id, p); };
+        try { fn(); } finally { seal.decodeRow = orig; }
+        return decoded;
+      };
+      const ROWS = 500;
+      store.putMessages(Array.from({ length: ROWS }, (_, i) =>
+        makeMsg({ linkId: "c1", id: `m${String(i).padStart(4, "0")}`, timestamp: 1_000 + i, sender: i % 2 ? "peer" : "me" })));
+      expect(store.getChatSummary("c1")).toMatchObject({ lastMessageAt: 1_499, lastSaidAt: 1_499, lastPeerAt: 1_499, lastMentionAt: 0 });
+
+      // A 1:1 chat has no mention: deleting its newest message (from the peer) decodes that row and the next two only.
+      expect(decodes(() => store.deleteMessage("c1", "m0499"))).toBeLessThanOrEqual(3);
+      expect(store.getChatSummary("c1")).toMatchObject({ messageCount: ROWS - 1, lastMessageAt: 1_498, lastSaidAt: 1_498, lastPeerAt: 1_497, lastMentionAt: 0 });
+
+      // A write that moves the newest message back recomputes from the rows, still without reading the whole chat.
+      expect(decodes(() => store.putMessages([makeMsg({ linkId: "c1", id: "m0498", timestamp: 500, sender: "me" })]))).toBeLessThanOrEqual(4);
+      expect(store.getChatSummary("c1")).toMatchObject({ lastMessageAt: 1_497, lastSaidAt: 1_497, lastPeerAt: 1_497, lastMentionAt: 0 });
+
+      // Deleting the newest mention still finds the older one.
+      store.putMessages([
+        makeMsg({ linkId: "c1", id: "x1", timestamp: 1_100, text: "@me early", mentioned: true }),
+        makeMsg({ linkId: "c1", id: "x2", timestamp: 1_200, text: "@me late", mentioned: true }),
+      ]);
+      expect(store.getChatSummary("c1")?.lastMentionAt).toBe(1_200);
+      store.deleteMessage("c1", "x2");
+      expect(store.getChatSummary("c1")).toMatchObject({ lastMessageAt: 1_497, lastPeerAt: 1_497, lastMentionAt: 1_100 });
+      store.deleteMessage("c1", "x1");
+      expect(store.getChatSummary("c1")).toMatchObject({ lastMessageAt: 1_497, lastSaidAt: 1_497, lastMentionAt: 0 });
+    }
+  });
 });
 
 describe("SqliteMessageStore trigram FTS5 substring search and ChatTextSearch / StoragePort parity", () => {

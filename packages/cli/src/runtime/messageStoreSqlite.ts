@@ -122,8 +122,13 @@ interface SummaryRow {
 interface SummaryAcc {
   linkId: string; linkCol: string; dCount: number; dFile: number; dFrame: number; dWaiting: number;
   dCardDue: number; dUndelivered: number; maxMessageAt: number; maxSaidAt: number; maxPeerAt: number;
-  maxMentionAt: number; recomputeTs: boolean;
+  maxMentionAt: number; recompute: SummaryRecompute;
 }
+interface SummaryTimestamps { lastMessageAt: number; lastSaidAt: number; lastPeerAt: number; lastMentionAt: number }
+/** The summary timestamps a write or a delete can have dropped: only those are read back from the rows. */
+type SummaryRecompute = { [K in keyof SummaryTimestamps]: boolean };
+const RECOMPUTE_NONE: Readonly<SummaryRecompute> = { lastMessageAt: false, lastSaidAt: false, lastPeerAt: false, lastMentionAt: false };
+const RECOMPUTE_ALL: Readonly<SummaryRecompute> = { lastMessageAt: true, lastSaidAt: true, lastPeerAt: true, lastMentionAt: true };
 interface CandidateMeta {
   rowid: bigint;
   link_id: string;
@@ -1177,7 +1182,7 @@ export class SqliteMessageStore {
 
       let acc = summaries.get(lCol);
       if (!acc) {
-        acc = { linkId, linkCol: lCol, dCount: 0, dFile: 0, dFrame: 0, dWaiting: 0, dCardDue: 0, dUndelivered: 0, maxMessageAt: 0, maxSaidAt: 0, maxPeerAt: 0, maxMentionAt: 0, recomputeTs: false };
+        acc = { linkId, linkCol: lCol, dCount: 0, dFile: 0, dFrame: 0, dWaiting: 0, dCardDue: 0, dUndelivered: 0, maxMessageAt: 0, maxSaidAt: 0, maxPeerAt: 0, maxMentionAt: 0, recompute: { ...RECOMPUTE_NONE } };
         summaries.set(lCol, acc);
       }
 
@@ -1208,7 +1213,10 @@ export class SqliteMessageStore {
         acc.dFile += flags.hasFile - prevFlags.hasFile; acc.dFrame += flags.hasFrame - prevFlags.hasFrame;
         acc.dWaiting += flags.waitingSend - prevFlags.waitingSend; acc.dCardDue += flags.cardDue - prevFlags.cardDue;
         acc.dUndelivered += flags.undelivered - prevFlags.undelivered;
-        if (flags.ts < prevFlags.ts || flags.saidAt < prevFlags.saidAt || flags.peerAt < prevFlags.peerAt || flags.mentionAt < prevFlags.mentionAt) acc.recomputeTs = true;
+        if (flags.ts < prevFlags.ts) acc.recompute.lastMessageAt = true;
+        if (flags.saidAt < prevFlags.saidAt) acc.recompute.lastSaidAt = true;
+        if (flags.peerAt < prevFlags.peerAt) acc.recompute.lastPeerAt = true;
+        if (flags.mentionAt < prevFlags.mentionAt) acc.recompute.lastMentionAt = true;
       }
       if (flags.ts > acc.maxMessageAt) acc.maxMessageAt = flags.ts;
       if (flags.saidAt > acc.maxSaidAt) acc.maxSaidAt = flags.saidAt;
@@ -1221,22 +1229,25 @@ export class SqliteMessageStore {
 
   private flushSummaryAcc(acc: SummaryAcc): void {
     const cur = this.stmt("SELECT * FROM chat_summaries WHERE link_id = ?").get(acc.linkCol) as SummaryRow | undefined;
+    const recomputing = Object.values(acc.recompute).some(Boolean);
     if (!cur) {
-      const ts = acc.recomputeTs ? this.scanSummaryTimestamps(acc.linkCol) : {
+      const batched: SummaryTimestamps = {
         lastMessageAt: acc.maxMessageAt, lastSaidAt: acc.maxSaidAt, lastPeerAt: acc.maxPeerAt, lastMentionAt: acc.maxMentionAt,
       };
+      const ts = recomputing ? this.scanSummaryTimestamps(acc.linkCol, RECOMPUTE_ALL, batched) : batched;
       this.stmt(`INSERT INTO chat_summaries (link_id, link_label, message_count, file_count, framed_count, waiting_send_count, card_due_count, undelivered_count, last_message_at, last_said_at, last_peer_at, last_mention_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(acc.linkCol, this.seal.encodeSummaryLabel(acc.linkCol, acc.linkId), acc.dCount, acc.dFile, acc.dFrame, acc.dWaiting, acc.dCardDue, acc.dUndelivered, ts.lastMessageAt, ts.lastSaidAt, ts.lastPeerAt, ts.lastMentionAt);
       return;
     }
     const nextCount = Number(cur.message_count) + acc.dCount;
     if (nextCount <= 0) { this.stmt("DELETE FROM chat_summaries WHERE link_id = ?").run(acc.linkCol); return; }
-    const ts = acc.recomputeTs ? this.scanSummaryTimestamps(acc.linkCol) : {
+    const kept: SummaryTimestamps = {
       lastMessageAt: Math.max(Number(cur.last_message_at), acc.maxMessageAt),
       lastSaidAt: Math.max(Number(cur.last_said_at), acc.maxSaidAt),
       lastPeerAt: Math.max(Number(cur.last_peer_at), acc.maxPeerAt),
       lastMentionAt: Math.max(Number(cur.last_mention_at), acc.maxMentionAt),
     };
+    const ts = recomputing ? this.scanSummaryTimestamps(acc.linkCol, acc.recompute, kept) : kept;
     this.stmt(`UPDATE chat_summaries SET message_count = ?, file_count = ?, framed_count = ?, waiting_send_count = ?, card_due_count = ?, undelivered_count = ?, last_message_at = ?, last_said_at = ?, last_peer_at = ?, last_mention_at = ? WHERE link_id = ?`)
       .run(nextCount, Math.max(0, Number(cur.file_count) + acc.dFile), Math.max(0, Number(cur.framed_count) + acc.dFrame), Math.max(0, Number(cur.waiting_send_count) + acc.dWaiting), Math.max(0, Number(cur.card_due_count) + acc.dCardDue), Math.max(0, Number(cur.undelivered_count) + acc.dUndelivered), ts.lastMessageAt, ts.lastSaidAt, ts.lastPeerAt, ts.lastMentionAt, acc.linkCol);
   }
@@ -1245,23 +1256,34 @@ export class SqliteMessageStore {
     const cur = this.stmt("SELECT * FROM chat_summaries WHERE link_id = ?").get(linkCol) as SummaryRow | undefined;
     if (!cur) return;
     if (Number(cur.message_count) <= 1) { this.stmt("DELETE FROM chat_summaries WHERE link_id = ?").run(linkCol); return; }
-    const recomputeTs = prev.ts >= Number(cur.last_message_at) || (prev.saidAt > 0 && prev.saidAt >= Number(cur.last_said_at))
-      || (prev.peerAt > 0 && prev.peerAt >= Number(cur.last_peer_at)) || (prev.mentionAt > 0 && prev.mentionAt >= Number(cur.last_mention_at));
+    const recompute: SummaryRecompute = {
+      lastMessageAt: prev.ts >= Number(cur.last_message_at),
+      lastSaidAt: prev.saidAt > 0 && prev.saidAt >= Number(cur.last_said_at),
+      lastPeerAt: prev.peerAt > 0 && prev.peerAt >= Number(cur.last_peer_at),
+      lastMentionAt: prev.mentionAt > 0 && prev.mentionAt >= Number(cur.last_mention_at),
+    };
     this.flushSummaryAcc({
       linkId, linkCol, dCount: -1, dFile: -prev.hasFile, dFrame: -prev.hasFrame, dWaiting: -prev.waitingSend,
-      dCardDue: -prev.cardDue, dUndelivered: -prev.undelivered, maxMessageAt: 0, maxSaidAt: 0, maxPeerAt: 0, maxMentionAt: 0, recomputeTs,
+      dCardDue: -prev.cardDue, dUndelivered: -prev.undelivered, maxMessageAt: 0, maxSaidAt: 0, maxPeerAt: 0, maxMentionAt: 0, recompute,
     });
   }
 
-  private scanSummaryTimestamps(linkCol: string): { lastMessageAt: number; lastSaidAt: number; lastPeerAt: number; lastMentionAt: number } {
-    let lastMessageAt: number | undefined, lastSaidAt: number | undefined, lastPeerAt: number | undefined, lastMentionAt: number | undefined;
+  /**
+   * Reads the timestamps in `recompute` back from the chat's rows, newest first, and stops once each is found; the
+   * others keep their `kept` value. A 1:1 chat has no mention, so scanning for one would decode every row.
+   */
+  private scanSummaryTimestamps(linkCol: string, recompute: Readonly<SummaryRecompute>, kept: SummaryTimestamps): SummaryTimestamps {
+    let lastMessageAt = recompute.lastMessageAt ? undefined : kept.lastMessageAt;
+    let lastSaidAt = recompute.lastSaidAt ? undefined : kept.lastSaidAt;
+    let lastPeerAt = recompute.lastPeerAt ? undefined : kept.lastPeerAt;
+    let lastMentionAt = recompute.lastMentionAt ? undefined : kept.lastMentionAt;
     for (const row of this.stmt("SELECT id, payload FROM messages WHERE link_id = ? ORDER BY sort_ts DESC, id DESC").iterate(linkCol) as Iterable<{ id: string; payload: Uint8Array }>) {
+      if (lastMessageAt !== undefined && lastSaidAt !== undefined && lastPeerAt !== undefined && lastMentionAt !== undefined) break;
       const f = rowFlags(this.seal.decodeRow(linkCol, row.id, row.payload));
       lastMessageAt ??= f.ts;
       if (f.saidAt > 0) lastSaidAt ??= f.saidAt;
       if (f.peerAt > 0) lastPeerAt ??= f.peerAt;
       if (f.mentionAt > 0) lastMentionAt ??= f.mentionAt;
-      if (lastMessageAt !== undefined && lastSaidAt !== undefined && lastPeerAt !== undefined && lastMentionAt !== undefined) break;
     }
     return { lastMessageAt: lastMessageAt ?? 0, lastSaidAt: lastSaidAt ?? 0, lastPeerAt: lastPeerAt ?? 0, lastMentionAt: lastMentionAt ?? 0 };
   }
