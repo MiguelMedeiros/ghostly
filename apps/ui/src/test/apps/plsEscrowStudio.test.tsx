@@ -303,9 +303,17 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     expect(failed).toHaveAttribute("data-error-code", "address_mismatch");
     expect(failed).toHaveTextContent("Address verification failed. Do not fund this address.");
 
-    // A recognised contract or two blocks in one paste carry an address, so an `invalid_frame` refusal keeps the warning.
+    // A recognised contract or envelope, two blocks in one paste, or any paste naming an address keeps the warning on `invalid_frame`.
     const badCommunication = JSON.stringify({ ...JSON.parse(contractFileJson), communication: "bad" });
-    for (const paste of [badCommunication, `${valid.block}\n${other.block}`]) {
+    const noDocument = JSON.stringify({ ...valid.envelope, contract: { ...valid.envelope.contract, document: undefined } });
+    const protoKey = JSON.stringify(valid.envelope).replace(/^\{/, '{"__proto__":{},');
+    for (const paste of [
+      badCommunication,
+      `${valid.block}\n${other.block}`,
+      noDocument,
+      protoKey,
+      `Fund ${other.derived.address} today`,
+    ]) {
       fireEvent.change(screen.getByTestId("pls-verify-textarea"), { target: { value: paste } });
       await user.click(screen.getByTestId("pls-verify-submit"));
       const refused = screen.getByTestId("pls-verify-result");
