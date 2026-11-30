@@ -986,6 +986,18 @@ describe("errors in the app's language", () => {
     expect(errorText("That is not a valid domain name", english)).toBe("That is not a valid domain name");
   });
 
+  it("a refused relay or TURN address reads left to right in Arabic, its final / after it, not before it", () => {
+    const ar = translators.ar;
+    // U+2066 … U+2069: the address keeps its own direction at the end of a right-to-left sentence.
+    const kept = (address: string) => `\u2066${address}\u2069`;
+    expect(errorText("Not a relay address: relay .example.org/", ar)).toBe(`ليس عنوان مرحّل: ${kept("relay .example.org/")}`);
+    expect(errorText("Use an https:// relay address: http://push.example.org/", ar)).toBe(`استخدم \u2066https://\u2069 في عنوان المرحّل: ${kept("http://push.example.org/")}`);
+    expect(errorText(`Use a shorter relay address: https://${"a".repeat(60)}.example.org/`, ar)).toBe(`استخدم عنوان مرحّل أقصر: ${kept(`https://${"a".repeat(60)}.example.org/`)}`);
+    expect(errorText("“turns:/relay.example.org/” is not a TURN or STUN address (turn:host:port)", ar)).toBe(`ليس عنوان TURN أو STUN (مثل \u2066turn:host:port\u2069): ${kept("turns:/relay.example.org/")}`);
+    // In a left-to-right language the line is as before.
+    expect(errorText("Not a relay address: relay .example.org/", english)).toBe("Not a relay address: relay .example.org/");
+  });
+
   // agents#2541: these were "Something went wrong", or the English title, in every language.
   it.each(LANGUAGES)("a domain proof the record, file, resolver or host refused says why and what to do in %s, the English behind the ⓘ", (language) => {
     const t = translators[language];
