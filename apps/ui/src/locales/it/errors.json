@@ -69,6 +69,19 @@
     "tooLongNext": "Accorcialo o invialo come file."
   },
   "devices": {
+    "companionBadCode": "Questo codice di associazione è danneggiato",
+    "companionBadCodeNext": "Copia di nuovo il codice intero dal tuo companion.",
+    "companionBadKey": "Questa non è una chiave companion né un codice di associazione",
+    "companionBadKeyNext": "Copia di nuovo il codice di associazione dal tuo companion.",
+    "companionBadSecret": "Questo segreto condiviso non è valido",
+    "companionBadSecretNext": "Copialo di nuovo, o lascialo vuoto quando incolli un codice di associazione.",
+    "companionEmptyName": "Non c'è un nome dopo i due punti",
+    "companionEmptyNameNext": "Aggiungi un nome, o togli i due punti.",
+    "companionFull": "La sincronizzazione companion accetta al massimo {{max}} dispositivi",
+    "companionFullNext": "Revocane uno prima di associarne un altro.",
+    "companionHiddenSecretNext": "È stato copiato nascosto. Sul tuo companion, esegui ghostly companion status --show-secret e copialo da lì.",
+    "companionLongName": "Il nome di un companion può avere al massimo 64 caratteri",
+    "companionSelfKey": "Questa è la chiave di questo stesso dispositivo",
     "digitsEnded": "L'aggiunta di questo dispositivo è terminata",
     "digitsEndedNext": "Ricomincia da Aggiungi un dispositivo.",
     "onlyUnfinished": "Qui si rimuove solo un dispositivo che non ha finito di unirsi"
