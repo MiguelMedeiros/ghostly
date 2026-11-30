@@ -78,7 +78,7 @@ describe("PLS Escrow Studio lazy registration & i18n invariants", () => {
       join(fileURLToPath(import.meta.url), "../../../pages/Chat.tsx"),
       "utf8",
     );
-    expect(chatSource).toMatch(/lazy\(\(\)\s*=>\s*import\(["']\.\.\/components\/apps\/ChatAppsDialog["']\)/);
+    expect(chatSource).toMatch(/lazyPart\(\(\)\s*=>\s*import\(["']\.\.\/components\/apps\/ChatAppsDialog["']\)/);
     expect(chatSource).not.toMatch(/^import\s+.*ChatAppsDialog/m);
     expect(chatSource).not.toContain("studioRegistry");
   });

@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { CueChat } from "../lib/cues";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { engine } from "@ghostly/browser/platform/engine";
@@ -79,7 +79,8 @@ import { usePageShown } from "../hooks/usePageShown";
 import { ChatSearchBar, SearchIcon } from "../components/chat/ChatSearch";
 import { PinnedBar } from "../components/chat/PinnedBar";
 import { EscrowBarSlot } from "../components/chat/EscrowBarSlot";
-const CreateEscrowModal = lazy(() => import("../components/CreateEscrowModal").then((m) => ({ default: m.CreateEscrowModal })));
+import { lazyPart } from "../components/LazyPart";
+const CreateEscrowModal = lazyPart(() => import("../components/CreateEscrowModal").then((m) => m.CreateEscrowModal), { dialog: true, closeOf: (p) => p.onClose });
 import { OfflineBanner } from "../components/OfflineBanner";
 import { ReconnectingBanner } from "../components/ReconnectingBanner";
 import { MessageAnnouncer } from "../components/chat/MessageAnnouncer";
@@ -1149,11 +1150,7 @@ export function GroupChat() {
       {translateQuestion}
 
       {showMembers && <GroupMembersDialog group={group} focusKey={focusMember} returnFocus={optionsRef} onClose={() => { setShowMembers(false); setFocusMember(undefined); }} />}
-      {showCreateEscrowModal && (
-        <Suspense fallback={null}>
-          <CreateEscrowModal linkId={`group:${groupId}`} onClose={() => setShowCreateEscrowModal(false)} />
-        </Suspense>
-      )}
+      {showCreateEscrowModal && <CreateEscrowModal linkId={`group:${groupId}`} onClose={() => setShowCreateEscrowModal(false)} />}
       {viewingPicture && group.picture && <AvatarViewer src={group.picture} name={group.name || t("group.chat.unnamed")} returnFocus={avatarButton} onClose={() => setViewingPicture(false)} />}
       {sharing && (group.entryLink || shareShown) && <GroupShareDialog group={group} created={sharing === "created"} returnFocus={shareBack} onClose={closeShare} />}
       {confirmLeave && <LeaveGroupDialog group={group} returnFocus={optionsRef} onClose={() => setConfirmLeave(false)}

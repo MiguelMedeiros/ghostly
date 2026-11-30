@@ -1,5 +1,7 @@
-import { lazy, Suspense, useEffect, useRef, useState, type ComponentType, type KeyboardEvent, type RefObject } from "react";
+import { Suspense, useEffect, useRef, useState, type ComponentType, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { useI18n } from "../../contexts/I18nContext";
+import { useTabTrap } from "../../hooks/useDismiss";
+import { lazyPart } from "../LazyPart";
 import { useIsMobile } from "../../hooks/useIsMobile";
 import { takedownText } from "../../lib/apps/open";
 import { isolate } from "../../lib/ownStatus";
@@ -48,7 +50,40 @@ export interface ChatAppPanelChromeProps extends ChatAppPanelProps {
   modal: boolean;
 }
 
-const LazyChatAppPanelChrome = lazy(() => import("./ChatAppPanel").then((m) => ({ default: m.ChatAppPanelChrome })));
+// Close, while its file did not load, does what the panel's own Close does.
+const LazyChatAppPanelChrome = lazyPart(() => import("./ChatAppPanel").then((m) => m.ChatAppPanelChrome), {
+  pending: <div role="status" />,
+  closeOf: ({ app, linkId }) => () => { if (app.stopped) setChatApp(linkId, null); else app.running.stop(); },
+  notLoadedIn: ({ app, root, modal }, notice) => <PanelNotLoaded shown={!!app.shown} root={root} modal={modal}>{notice}</PanelNotLoaded>,
+});
+
+/**
+ * The panel's "did not load" notice holds the chat as its Chrome would: over the chat on a phone, the chat under it is
+ * out of reach (Tab, a screen reader), and the focus goes into the panel while it shows and back into the chat after.
+ */
+function PanelNotLoaded({ shown, root, modal, children }: { shown: boolean; root: RefObject<HTMLElement | null>; modal: boolean; children: ReactNode }) {
+  // Before the focus effect, so the focus can go back into the chat as the panel goes.
+  useEffect(() => {
+    if (!modal) return;
+    const column = root.current?.parentElement?.querySelector<HTMLElement>(":scope > .chat-column");
+    if (!column) return;
+    column.inert = true;
+    return () => { column.inert = false; };
+  }, [modal, root]);
+  useTabTrap(root, modal);
+  useEffect(() => {
+    if (!shown) return;
+    const panel = root.current;
+    panel?.focus({ preventScroll: true });
+    return () => {
+      const active = document.activeElement;
+      // Never pulled from where the person went meanwhile.
+      if (active && active !== document.body && !panel?.contains(active)) return;
+      panel?.parentElement?.querySelector<HTMLElement>(":scope > .chat-column textarea")?.focus({ preventScroll: true });
+    };
+  }, [shown, root]);
+  return children;
+}
 
 export function ChatAppShell({
   Chrome,
