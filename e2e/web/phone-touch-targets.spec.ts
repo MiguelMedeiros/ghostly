@@ -550,6 +550,23 @@ test("on a phone a received audio file's Play, speed pill and Save are 44 px tar
   expect(small, "an audio file's controls under 44 × 44 px on a phone").toEqual([]);
 });
 
+/** A video in the chat, which no screen above shows either: its round Save in the corner took taps on 32 × 32 px. */
+test("on a phone a received video's Play and Save are 44 px targets", { tag: ["@feature:app.mobile-layout", "@feature:files.video.play"] }, async ({ peer }, testInfo) => {
+  test.setTimeout(3 * 60_000);
+  const [alice, bob] = await Promise.all([peer("video-phone-alice", { mobile: true, viewport: { width: 375, height: 667 } }), peer("video-phone-bob")]);
+  await pair(alice, bob);
+  const { page } = alice;
+
+  await bob.page.getByTestId("file-input").setInputFiles(fileURLToPath(new URL("../support/video-fixtures/ghosts-h264.mp4", import.meta.url)));
+  const received = chat(alice).getByTestId("video-bubble").last();
+  await expect(received.getByTestId("video-save")).toBeVisible({ timeout: 30_000 });
+  await received.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath("video-received.png") });
+
+  const small = (await smallTargets(page)).filter((target) => /video-/.test(target.name)).map((target) => `${target.name} ${target.width}×${target.height} (${target.stops})`);
+  expect(small, "a video's controls under 44 × 44 px on a phone").toEqual([]);
+});
+
 /**
  * Settings' on/off switches, in every section and on the Profile page, on a phone: 48 × 24 px drawn, and a tap landed on
  * 64 × 40 px of it, short of the 44 the rest of the app gives a thumb.
