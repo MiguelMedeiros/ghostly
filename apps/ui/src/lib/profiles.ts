@@ -426,10 +426,35 @@ export function recoverProfilePointer(id: string, records: readonly { profile: s
 export const prefixOf = (id: string) => (namespaceOf(id) ? `ghostly_${namespaceOf(id)}_` : "ghostly_");
 
 /**
- * The places a profile can be left on and come back to. A chat or a group by its id, never an address that
- * carries keys (an invite, a group link), which must not be written down.
+ * Every route of the app's router (Root.tsx) and where a profile left on it comes back to when switched back to: the
+ * pattern of the addresses it reopens, or null for one it never does. A chat or a group by its id, never an address
+ * that carries keys (an invite, a group link), which must not be written down. A test reads the router and fails on a
+ * route missing here: Settings' sections, Saved, Tasks and Apps were once left out and opened the chat list instead.
  */
-const RETURNABLE = /^\/(?:wallet|services|profile|identities|settings|chat\/[^/]+|group\/[^/]+)?$/;
+export const ROUTE_RETURNS: Readonly<Record<string, string | null>> = {
+  "/": "/",
+  // A chat by its id alone: what can follow it (`/chat/<seed>/<key>/…`) carries keys.
+  "/chat/:id/*": "/chat/[^/]+",
+  "/group/:groupId": "/group/[^/]+",
+  // The menu or one of its sections; a name it does not know shows the menu.
+  "/settings/:section?": "/settings(?:/[a-z-]+)?",
+  "/wallet": "/wallet",
+  "/services": "/services",
+  "/profile": "/profile",
+  "/identities": "/identities",
+  // Where Apps does not show, the page itself sends the person home.
+  "/apps": "/apps",
+  "/tasks": "/tasks",
+  "/saved": "/saved",
+  // Leads to Services, which is kept as itself.
+  "/share": null,
+  // What another app shared: handed to that page once (a share that goes along is carried apart, `carryIncomingShare`).
+  "/shared": null,
+  // The installed app's shortcuts: each opens its menu once, on a press (Sidebar).
+  "/new": null,
+  "/scan": null,
+};
+const RETURNABLE = new RegExp(`^(?:${Object.values(ROUTE_RETURNS).filter((source) => source !== null).join("|")})$`);
 const lastRouteKey = (id: string) => `${prefixOf(id)}last_route`;
 /** Where this profile was when it was last left: switching back to it opens there. */
 export function lastRouteOf(id: string): string {
