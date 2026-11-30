@@ -194,6 +194,25 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     expect(screen.getByTestId("pls-leaf-csv_recovery")).toBeInTheDocument();
   });
 
+  it("gives the keyboard focus to the tab a panel's button opens, not to the page's body", async () => {
+    const { user } = renderApp(<PlsEscrowStudio onClose={() => {}} />);
+
+    // Builder → Open in Inspector: the button is hidden with the Builder's panel.
+    screen.getByTestId("pls-jump-inspector").focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("pls-tab-inspector")).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByTestId("pls-tab-inspector")).toHaveFocus();
+
+    // Market → an arbitrator's Select: back on the Builder, its tab has the focus.
+    await user.click(screen.getByTestId("pls-tab-market"));
+    await user.click(screen.getByTestId("pls-pub-sign"));
+    const select = await screen.findByTestId("pls-select-arbitrator-pls-arb-signet-custom");
+    select.focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("pls-tab-builder")).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByTestId("pls-tab-builder")).toHaveFocus();
+  });
+
   it("verifies valid pls-escrow blocks and rejects tampered addresses in the Paste-to-Verify shield", async () => {
     const valid = formatPlsEscrowBlock({
       title: WISP208_GOLDEN_VECTOR.title,
