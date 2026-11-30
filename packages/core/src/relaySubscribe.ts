@@ -16,6 +16,11 @@ export const PUSH_CONNECT_TIMEOUT_MS = 5_000;
 export const PUSH_PING_INTERVAL_MS = 30_000;
 /** Default stream liveness timeout in ms (2.5x the 30s relay keepalive interval) before reconnecting a silent stream. */
 export const PUSH_IDLE_TIMEOUT_MS = 75_000;
+/**
+ * How long a WebSocket stream kept across a return to the app (`networkChanged({ returned: true })`) has to answer the
+ * ping sent then before it is taken as dead: one whose path died silently meanwhile (no close) looked up for a minute.
+ */
+export const PUSH_RETURN_PONG_TIMEOUT_MS = 5_000;
 /** Initial reconnect delay in ms before jittered exponential backoff. */
 export const PUSH_RECONNECT_BASE_MS = 500;
 /** Maximum reconnect backoff cap in ms before jitter. */
@@ -112,6 +117,8 @@ export interface RelayPushSubscriberOptions {
   pingIntervalMs?: number;
   /** Stream idle timeout in ms on WebSocket and SSE (`PUSH_IDLE_TIMEOUT_MS` = 75s by default; `0` disables). */
   idleTimeoutMs?: number;
+  /** How long a stream kept across a return has to answer its ping (`PUSH_RETURN_PONG_TIMEOUT_MS` = 5s). */
+  returnPongTimeoutMs?: number;
   /** Maximum invalid inbound frames per connection within `invalidFrameWindowMs` (`MAX_INVALID_FRAMES_PER_CONN` = 5). */
   maxInvalidFramesPerConn?: number;
   /** Sliding window in ms for counting invalid inbound frames (`PUSH_INVALID_FRAME_WINDOW_MS` = 60s). */
@@ -422,6 +429,8 @@ interface RelayConn {
   unsupportedTimer: ReturnType<typeof setTimeout> | null;
   pingTimer: ReturnType<typeof setInterval> | null;
   idleTimer: ReturnType<typeof setTimeout> | null;
+  /** The wait for an answer to the ping sent at a return to the app (`PUSH_RETURN_PONG_TIMEOUT_MS`). */
+  returnPongTimer: ReturnType<typeof setTimeout> | null;
   cleanSessionTimer: ReturnType<typeof setTimeout> | null;
   awaitingPong: boolean;
   attempt: number;
@@ -453,6 +462,7 @@ export class RelayPushSubscriber {
   private readonly futureSkewMs: number;
   private readonly pingIntervalMs: number;
   private readonly idleTimeoutMs: number;
+  private readonly returnPongTimeoutMs: number;
   private readonly maxInvalidFramesPerConn: number;
   private readonly invalidFrameWindowMs: number;
   private readonly verifyBurstPerConn: number;
@@ -482,6 +492,7 @@ export class RelayPushSubscriber {
     this.futureSkewMs = Math.max(0, options.futureSkewMs ?? PKARR_FUTURE_SKEW_MS);
     this.pingIntervalMs = Math.max(0, options.pingIntervalMs ?? PUSH_PING_INTERVAL_MS);
     this.idleTimeoutMs = Math.max(0, options.idleTimeoutMs ?? PUSH_IDLE_TIMEOUT_MS);
+    this.returnPongTimeoutMs = Math.max(1, options.returnPongTimeoutMs ?? PUSH_RETURN_PONG_TIMEOUT_MS);
     this.maxInvalidFramesPerConn = Math.max(
       1,
       Math.floor(options.maxInvalidFramesPerConn ?? MAX_INVALID_FRAMES_PER_CONN),
@@ -632,24 +643,56 @@ export class RelayPushSubscriber {
    * Clears negative/transport capability caches, resets backoff, and immediately reconnects active subscriptions.
    * `returned` (the app back in front on the same network): a stream still connected stays as it is, so the relay sends
    * no snapshot of its keys again (each return to the app did, one per chat); only one down or waiting reconnects now.
+   * A kept WebSocket is pinged at once: one whose path died silently while away (no close came) reconnects when it does
+   * not answer within `returnPongTimeoutMs`, rather than passing for up for a minute with its keys unread.
    */
   networkChanged(params: { returned?: boolean } = {}): void {
     if (this.closed) return;
     if (!params.returned) this.capability.clear();
-    const now = this.now();
     for (const conn of this.connections.values()) {
-      if (params.returned && this.isLiveConnected(conn)) continue;
-      conn.attempt = 0;
-      conn.subscribeAttempt = 0;
-      conn.budgetTripped = false;
-      conn.wsBudgetTrips = 0;
-      conn.byteBucket = { tokens: this.maxInboundBurstBytes, lastRefillMs: now };
-      conn.serverMaxKeys = null;
-      this.teardownConn(conn, this.watched.size > 0 ? "reconnecting" : "idle");
+      if (params.returned && this.isLiveConnected(conn)) {
+        this.checkKeptStream(conn);
+        continue;
+      }
+      this.reconnectNow(conn);
     }
     if (this.watched.size > 0) {
       this.flushSync();
     }
+  }
+
+  /** Pings a WebSocket stream kept across a return; no frame back within `returnPongTimeoutMs` reconnects it. */
+  private checkKeptStream(conn: RelayConn): void {
+    const ws = conn.ws;
+    if (!ws || conn.returnPongTimer !== null) return;
+    const gen = conn.generation;
+    conn.awaitingPong = true;
+    try {
+      ws.send(encodePingFrame());
+    } catch {
+      this.reconnectNow(conn);
+      if (this.watched.size > 0) this.flushSync();
+      return;
+    }
+    conn.returnPongTimer = setTimeout(() => {
+      conn.returnPongTimer = null;
+      if (conn.generation !== gen || this.closed || !conn.awaitingPong) return;
+      this.reconnectNow(conn);
+      if (this.watched.size > 0) this.flushSync();
+    }, this.returnPongTimeoutMs);
+    unrefTimer(conn.returnPongTimer);
+  }
+
+  /** Forgets `conn`'s backoff and budgets and closes its stream, to open again at the next sync. */
+  private reconnectNow(conn: RelayConn): void {
+    const now = this.now();
+    conn.attempt = 0;
+    conn.subscribeAttempt = 0;
+    conn.budgetTripped = false;
+    conn.wsBudgetTrips = 0;
+    conn.byteBucket = { tokens: this.maxInboundBurstBytes, lastRefillMs: now };
+    conn.serverMaxKeys = null;
+    this.teardownConn(conn, this.watched.size > 0 ? "reconnecting" : "idle");
   }
 
   /**
@@ -791,6 +834,7 @@ export class RelayPushSubscriber {
         unsupportedTimer: null,
         pingTimer: null,
         idleTimer: null,
+        returnPongTimer: null,
         cleanSessionTimer: null,
         awaitingPong: false,
         attempt: 0,
@@ -1724,6 +1768,10 @@ export class RelayPushSubscriber {
     if (conn.idleTimer !== null) {
       clearTimeout(conn.idleTimer);
       conn.idleTimer = null;
+    }
+    if (conn.returnPongTimer !== null) {
+      clearTimeout(conn.returnPongTimer);
+      conn.returnPongTimer = null;
     }
     if (conn.cleanSessionTimer !== null) {
       clearTimeout(conn.cleanSessionTimer);
