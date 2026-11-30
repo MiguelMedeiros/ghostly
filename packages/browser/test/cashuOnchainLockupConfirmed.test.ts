@@ -212,3 +212,38 @@ describe("the recovery pace of a Boltz withdrawal waiting for its lockup's confi
     expect(addressAsks()).toBe(10);
   });
 });
+
+// While the lockup waits for its confirmation, Boltz holds the Lightning payment: the melt is pending by construction,
+// so recovery's once-a-minute ask does not also ask the mint about it (each such ask refreshed the whole wallet).
+describe("the melt check of a Boltz withdrawal waiting for its lockup's confirmation", () => {
+  const reconciles = () => vi.mocked(host.reconcileBoltzMelt).mock.calls.length;
+
+  beforeEach(() => {
+    vi.mocked(host.reconcileBoltzMelt).mockClear();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], now: 1_700_000_000_000 });
+  });
+
+  it.each([
+    ["Esplora lists the lockup in the mempool", false],
+    ["Boltz names the lockup, Esplora has it unconfirmed", true],
+  ])("%s: an hour of asks, no melt check, then the claim once it is mined", async (_, named) => {
+    if (named) chain.named = true;
+    else chain.listed = true;
+    (await newManager(named)).start();
+    await flush();
+    await elapse(HOUR);
+    expect(addressAsks()).toBeGreaterThanOrEqual(59);
+    expect(reconciles()).toBe(0);
+
+    chain.confirmed = true;
+    await elapse(60_000);
+    expect(claim).toHaveBeenCalledTimes(1);
+  });
+
+  it("still checks the melt of a withdrawal whose lockup is not seen at all", async () => {
+    (await newManager(false)).start();
+    await flush();
+    await elapse(HOUR);
+    expect(reconciles()).toBe(10);
+  });
+});
