@@ -76,6 +76,8 @@ export function lazyCompanionPeer(host: CompanionPeerHost) {
 
   return {
     async start(): Promise<void> {
+      // Once: a start after limited mode (`DeviceOps.leaveLimited`) must not load the stored state over the live one.
+      if (started || stopped) return;
       started = true;
       if (instance) {
         await instance.start();

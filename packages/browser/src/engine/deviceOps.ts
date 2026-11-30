@@ -532,6 +532,8 @@ export class DeviceOps {
         this.node.openStartedWallets(false);
       }
     } catch (error) { failure = error ?? new Error("The wallets did not start"); }
+    // Companion sync, which the limited start left out as it did the wallets.
+    if (this.node.options.enableAppCompanion !== false) await this.companion.start().catch(() => {});
     if (this.node.networkOn) {
       await this.node.transportOps.startLinks([...this.node.links.keys()]);
       this.hold.start();
