@@ -14,7 +14,11 @@ import { setCallNoPath, useCallNoPath } from "../lib/callNoPath";
 import { asksEachAlone } from "../desktop/androidMediaDenied";
 import { createPortal } from "react-dom";
 import { ChatHoldDialog, ChatHoldLine } from "../components/ChatHoldDialog";
-const ContactIdentitiesPanel = lazy(() => import("../components/identities/ContactIdentitiesPanel").then(m => ({ default: m.ContactIdentitiesPanel })));
+const ContactIdentitiesPanel = lazyPart(
+  () => import("../components/identities/ContactIdentitiesPanel").then(m => m.ContactIdentitiesPanel),
+  { dialog: true, closeOf: p => p.onClose },
+);
+import { lazyPart } from "../components/LazyPart";
 import { FaceCorner, IdentityMenuItem, IdentityStack } from "../components/identities/ContactMarks";
 import { shownContactName, useChosenProfile, useContactFace } from "../components/identities/contactFace";
 import { providerLabel } from "../lib/identities";
@@ -1560,10 +1564,8 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     {/* Why an app did not open here, over the app that covers the chat: over the whole window, above its panel. */}
     <Toast toast={appWhy} onDismiss={dismissAppWhy} testId="chat-app-why" />
     {showIdentities && params && (
-      <Suspense fallback={null}>
-        <ContactIdentitiesPanel key={identityCard ? `${identityCard.side}:${identityCard.id}` : "panel"} peerKey={params.peerPubKeyB64} name={shownName}
-          card={identityCard} onClose={() => setShowIdentities(false)} />
-      </Suspense>
+      <ContactIdentitiesPanel key={identityCard ? `${identityCard.side}:${identityCard.id}` : "panel"} peerKey={params.peerPubKeyB64} name={shownName}
+        card={identityCard} onClose={() => setShowIdentities(false)} />
     )}
     </div>
     </NowPlayingChat.Provider>
