@@ -1500,6 +1500,73 @@ describe("ActiveEscrowBar sticky top contract bar, smart selection, 1-click Join
     );
   });
 
+  it("keeps the keyboard focus in the bar when the restore pill opens it again", async () => {
+    sessionStorage.clear();
+    const summary = makeSummary({ id: "esc_restore_focus" });
+    const { user, engine } = renderApp(
+      <ActiveEscrowBar linkId="group:grp_sticky" />,
+    );
+    engine.on("escrowStatus", () => {
+      throw new Error("not yet");
+    });
+    engine.setState({ escrows: [summary] });
+
+    (await screen.findByTestId("active-escrow-minimize")).focus();
+    await user.keyboard("{Enter}");
+    const pill = await screen.findByTestId("active-escrow-restore-pill");
+    await waitFor(() => expect(pill).toHaveFocus());
+
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("active-escrow-bar")).toBeVisible();
+    await waitFor(() =>
+      expect(screen.getByTestId("active-escrow-toggle")).toHaveFocus(),
+    );
+  });
+
+  it("keeps the keyboard focus in the bar when a 1-click Join takes its button away", async () => {
+    sessionStorage.clear();
+    const summary = makeSummary({ id: "esc_join_focus" });
+    const { user, engine } = renderApp(
+      <ActiveEscrowBar linkId="group:grp_sticky" />,
+    );
+    engine.on("escrowStatus", () => {
+      throw new Error("not yet");
+    });
+    engine.on("escrowJoin", () => ({
+      escrow: makeView(
+        makeCard({
+          id: summary.id,
+          title: summary.title,
+          state: "proposed",
+          network: "mutinynet",
+          amountSats: 10_000,
+          address: undefined,
+        }),
+        {
+          linkId: summary.linkId,
+          myRole: "seller",
+          recomputedAddress: undefined,
+          roles: {
+            buyer: { peer: "peer_buyer", xonly: BUYER_XONLY },
+            seller: { peer: "peer_seller", xonly: SELLER_XONLY, payoutAddress: SELLER_PAYOUT },
+            arbitrator: { peer: "open:arbitrator" },
+          },
+        },
+      ),
+      messageId: "m_join_focus",
+    }));
+    engine.setState({ escrows: [summary] });
+    const join = await screen.findByTestId("active-escrow-join-seller");
+    join.focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(screen.queryByTestId("active-escrow-join-seller")).toBeNull(),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("active-escrow-toggle")).toHaveFocus(),
+    );
+  });
+
   it("defends funded/disputed escrows against dummy 546-sat griefing proposals and cycles via ‹ 1/2 › switcher", async () => {
     const scope = "group:grp_sticky";
     const fundedMine = makeSummary({
