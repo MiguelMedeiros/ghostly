@@ -1,3 +1,4 @@
+// covers: payments.escrow.engine
 import { describe, expect, it } from "vitest";
 import { DEFAULT_ESCROW_ESPLORA_URLS, EscrowEsploraClient } from "../src/engine/escrowEsplora";
 import { PUBLIC_ESPLORA } from "../src/engine/paymentAdapters/providers/bdkProvider";
