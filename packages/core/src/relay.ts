@@ -864,15 +864,19 @@ export class RelayTransport implements PkarrTransport {
     return { path: this.lastRelay ? { via: "relay", relay: this.lastRelay } : null, relays };
   }
 
-  /** Back online on some network: relays that failed (or rate limited this address) on the old one are asked again. */
-  networkChanged(): void {
+  /**
+   * Back online on some network: relays that failed (or rate limited this address) on the old one are asked again.
+   * `returned`: the app is back in front on the same network: the pushed streams still up stay as they are, and what
+   * each relay can do (batch reads, push) is still known.
+   */
+  networkChanged(params: { returned?: boolean } = {}): void {
     if (this.closed) return;
     this.breaker.reset();
     this.networkCooldown.clear();
     this.coolingDown.clear();
     this.slowUntil.clear();
-    this.batchCapability.clear();
-    this.pushSubscriber?.networkChanged();
+    if (!params.returned) this.batchCapability.clear();
+    this.pushSubscriber?.networkChanged(params);
     this.changed("recovered");
   }
 

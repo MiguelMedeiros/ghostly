@@ -333,6 +333,7 @@ describe("links", () => {
     expect(networkChanged).not.toHaveBeenCalled();
     node.wake({ network: true });
     expect(networkChanged).toHaveBeenCalledTimes(1);
+    expect(networkChanged).toHaveBeenCalledWith(undefined);
   });
 
   it("returning from background clears stale discovery errors, keeps directPath evidence, and auto-reconnects only the open pinned chat", async () => {
@@ -362,8 +363,10 @@ describe("links", () => {
     idleLink.wake.mockClear();
 
     // Foreground return resets relays and reconnects the open chat, while keeping directPath blocked evidence intact.
+    // It says it is a return, so the relays' pushed streams still up are kept (each return opened them again).
     node.wake({ returned: true });
     expect(networkChanged).toHaveBeenCalledTimes(1);
+    expect(networkChanged).toHaveBeenCalledWith({ returned: true });
     expect(node.directPath.blocked).toBe(true);
     expect(node.getState().links.find((l) => l.id === openChat.id)?.discoveryError).toBeUndefined();
     expect(node.getState().links.find((l) => l.id === idleChat.id)?.discoveryError).toBeUndefined();
@@ -372,6 +375,7 @@ describe("links", () => {
 
     // Only a real network change clears directPath blocked evidence.
     node.wake({ network: true });
+    expect(networkChanged).toHaveBeenLastCalledWith(undefined);
     expect(node.directPath.blocked).toBe(false);
   });
 
