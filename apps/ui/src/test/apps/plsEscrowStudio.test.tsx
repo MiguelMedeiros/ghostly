@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toZ32 } from "@ghostly/core";
+import { PlsEscrowError, parseEscrowFrame } from "@ghostly/core/plsEscrow";
 import { Apps } from "../../pages/Apps";
 import { ChatAppsDialog } from "../../components/apps/ChatAppsDialog";
 import { forgetAppsAvailable } from "../../lib/apps/flag";
@@ -12,6 +13,7 @@ import { setAppOpener } from "../../lib/apps/open";
 import { BUILT_IN_STUDIO_MINIAPPS, PLS_ESCROW_STUDIO_ID, studioLauncherCopy } from "../../miniapps/studioRegistry";
 import { PlsEscrowStudio } from "../../miniapps/plsEscrowStudio/PlsEscrowStudio";
 import {
+  PlsEscrowError as StudioPlsEscrowError,
   WISP208_GOLDEN_VECTOR,
   buildStudioDisputePreview,
   buildStudioEvidenceFromBytes,
@@ -21,6 +23,7 @@ import {
   formatPlsContractFile,
   formatPlsEscrowBlock,
   formatPlsMarketBlock,
+  parseEscrowFrame as studioParseEscrowFrame,
   parsePlsEscrowBlock,
   reducePlsMarketListings,
   sha256HexUtf8,
@@ -81,6 +84,11 @@ describe("PLS Escrow Studio lazy registration & i18n invariants", () => {
     expect(chatSource).toMatch(/lazy\(\(\)\s*=>\s*import\(["']\.\.\/components\/apps\/ChatAppsDialog["']\)/);
     expect(chatSource).not.toMatch(/^import\s+.*ChatAppsDialog/m);
     expect(chatSource).not.toContain("studioRegistry");
+  });
+
+  it("shares one plsEscrow module with the escrow card, so the build carries one copy and one PlsEscrowError", () => {
+    expect(StudioPlsEscrowError).toBe(PlsEscrowError);
+    expect(studioParseEscrowFrame).toBe(parseEscrowFrame);
   });
 
   it("wires complete, placeholder-aligned, dash-clean translations across all 8 UI locales", () => {
