@@ -50,7 +50,7 @@ describe("the site's invite reader agrees with the app's", () => {
   it("on a code copied with the sentence around it, as a link ghostly.tools/#ghostly1…. or …) brings it", () => {
     const typo = inviteCode.slice(0, 20) + (inviteCode[20] === "q" ? "p" : "q") + inviteCode.slice(21);
     for (const code of [inviteCode, inviteCode.toUpperCase(), typo]) {
-      for (const wrapped of [`${code}.`, `${code})`, `${code}).`, `${code}!`, `${code}…`, `<${code}>`, `«${code}»`, `"${code}",`, `Join me: ${code}`]) same(wrapped);
+      for (const wrapped of [`${code}.`, `${code})`, `${code}).`, `${code}!`, `${code}…`, `<${code}>`, `«${code}»`, `„${code}“`, `‚${code}‘`, `»${code}«`, `Hier: „${code}“.`, `${code}“`, `"${code}",`, `Join me: ${code}`]) same(wrapped);
     }
     expect(checkInvite(`${inviteCode}).`)).toEqual({ ok: true, code: inviteCode });
     expect(checkInvite(`${typo}.`)).toEqual({ ok: false, reason: "typo" });
