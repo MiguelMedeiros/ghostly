@@ -272,6 +272,7 @@ export class CompanionManager {
   private contactShapes = new Map<string, string>();
   private groupShapes = new Map<string, string>();
   private groupPinShapes = new Map<string, string>();
+  private chatPinShapes = new Map<string, string>();
   private settingShapes = new Map<string, string>();
   private fallbackTransport: PkarrTransport | null = null;
   private dirty = false;
@@ -1964,6 +1965,8 @@ export class CompanionManager {
     const dropped = this.engine?.dropScope(scope) ?? false;
     if (scope.startsWith("group:")) {
       this.groupPinShapes.delete(scope.slice(6));
+    } else if (scope.startsWith("chat:")) {
+      this.chatPinShapes.delete(scope.slice(5));
     }
     let removedRevs = false;
     const prefix = `${scope}\0`;
@@ -2251,6 +2254,40 @@ export class CompanionManager {
         ) {
           changed = true;
         }
+      }
+    }
+
+    // A 1:1 chat's pin or unpin made here: the contact's come as `chat.pinned` events, this profile's own only show in
+    // the state (the hub says nothing of them).
+    for (const link of state.links) {
+      const pin = link.pin;
+      if (!pin || pin.by !== "me") continue;
+      const scope = `chat:${link.id}`;
+      if (!isCompanionScope(scope) || this.engine?.isScopeDropped(scope)) continue;
+      const removed = !pin.id;
+      const pinShape = `${pin.id}|${pin.at}`;
+      if (this.chatPinShapes.get(link.id) === pinShape) continue;
+      this.chatPinShapes.set(link.id, pinShape);
+      // Written only when newer than what the store holds: this state never takes a pin or unpin made on another
+      // device, so after a restart (the shapes are in memory only) its older pin must not come back over theirs.
+      const stored = this.engine?.getWinning(scope, "pin");
+      if (removed && (!stored || stored.deleted)) continue;
+      if (stored && stored.timestamp >= pin.at) continue;
+      if (
+        this.appendSafe(
+          {
+            scope,
+            itemId: "pin",
+            revision: this.nextRevision(scope, "pin"),
+            kind: "chat.pin",
+            timestamp: Math.max(1, Math.floor(pin.at)),
+            deleted: removed,
+            payload: removed ? {} : { messageId: pin.messageId ?? null, ref: pin.id, by: "me" },
+          },
+          persistEach,
+        )
+      ) {
+        changed = true;
       }
     }
 
