@@ -787,11 +787,18 @@ export class EventHub {
         const key = `${link.id}:${identity.id}`, shape = identity.status, was = (before?.shown.get(identity.id) ?? before?.gone.get(identity.id))?.status;
         const json = { id: identity.id, provider: identity.provider, subject: identity.subject, status: identity.status, verified: identity.verified, error: identity.error ?? null };
         shown.set(identity.id, json);
+        // Its `identity.received` is told once, across restarts: each proof this side has known is noted (`said`), the
+        // ones a quiet start finds too. One an earlier run knew that is not in the list this run began with left it
+        // since, and shared again it is a change of status, as within a run: its first id again was dropped by a
+        // listener that dedupes by id.
+        const noted = this.said(link.id, `identity:${identity.id}`);
+        if (!noted) this.markSaid(link.id, `identity:${identity.id}`);
         if (quiet || was === shape) continue;
+        const first = was === undefined && !noted;
         // A proof can come back to a status it had (a record removed and restored, a re-share after a withdraw): each
         // change is a new fact, so its id carries the time and the sequence, as a typing change does.
-        const id = was === undefined ? `identity.received:${key}:${shape}` : `identity.status:${key}:${shape}:${this.now()}:${this.seq + 1}`;
-        this.emit(was === undefined ? "identity.received" : "identity.status", id, { chat: link.id, identity: json });
+        const id = first ? `identity.received:${key}:${shape}` : `identity.status:${key}:${shape}:${this.now()}:${this.seq + 1}`;
+        this.emit(first ? "identity.received" : "identity.status", id, { chat: link.id, identity: json });
       }
       // A newer proof of the same identity replaces the older one, which leaves the chat's list: the engine's timeline
       // says it stopped, withdrawn, and so does its owner's side. One that had ended already (withdrawn, revoked,
