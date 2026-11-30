@@ -59,6 +59,58 @@ test("forced colors draw a message's bubble with an edge, on a plain wallpaper a
   }
 });
 
+/** The contrast (WCAG 2) of a found word's ink against its mark as drawn, over what is behind it. */
+const markLook = (mark: Locator) => mark.evaluate((node) => {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 1;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
+  type RGBA = [number, number, number, number];
+  const parse = (css: string): RGBA => {
+    ctx.clearRect(0, 0, 1, 1);
+    ctx.fillStyle = "rgba(0,0,0,0)";
+    ctx.fillStyle = css;
+    ctx.fillRect(0, 0, 1, 1);
+    const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
+    return [r, g, b, a / 255];
+  };
+  const over = (top: RGBA, below: RGBA): RGBA => [0, 1, 2].map((i) => top[i] * top[3] + below[i] * (1 - top[3])).concat(1) as RGBA;
+  const luminance = ([r, g, b]: RGBA) => {
+    const channel = (c: number) => ((c /= 255) <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+    return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+  };
+  // What is behind it: every background from the page down to the mark's own, each over the one below.
+  const chain: Element[] = [];
+  for (let at: Element | null = node; at; at = at.parentElement) chain.unshift(at);
+  const back = chain.reduce<RGBA>((below, at) => over(parse(getComputedStyle(at).backgroundColor), below), [255, 255, 255, 1]);
+  const [hi, lo] = [luminance(parse(getComputedStyle(node).color)), luminance(back)].sort((x, y) => y - x);
+  return Math.round(((hi + 0.05) / (lo + 0.05)) * 100) / 100;
+});
+
+/*
+ * A chat search marks the words it found with a faint tint of the accent. Forced colors keep the tint's 25% (of the
+ * system's Mark) but draw the words in MarkText: in a dark Contrast theme, black on a dark olive, about 2:1. There the
+ * mark is the system's own, MarkText on a whole Mark.
+ */
+test("forced colors keep a chat search's found words readable, in a dark Contrast theme too", { tag: ["@feature:app.accessibility", "@feature:chat.search"] }, async ({ peer }) => {
+  const [alice, bob] = await Promise.all([peer("fc-search-alice"), peer("fc-search-bob")]);
+  await pair(alice, bob);
+  await say(bob, "dinner at eight?");
+  await say(alice, "yes, dinner at eight");
+  await expect(chat(alice).getByText("dinner at eight?")).toBeVisible();
+  await alice.page.getByTestId("chat-options").click();
+  await alice.page.getByTestId("chat-search-open").click();
+  await alice.page.getByTestId("chat-search-input").fill("dinner");
+  await expect(alice.page.getByTestId("chat-search-count")).toHaveText("1 of 2");
+  const marks = chat(alice).locator("[data-search-match]");
+  await expect(marks).toHaveCount(2);
+  for (const scheme of ["dark", "light"] as const) {
+    await alice.page.emulateMedia({ forcedColors: "active", colorScheme: scheme });
+    for (const [name, mark] of [["theirs", marks.first()], ["mine", marks.last()]] as const) {
+      expect.soft(await markLook(mark), `${name} (${scheme}): the found word against its mark`).toBeGreaterThanOrEqual(4.5);
+    }
+  }
+});
+
 test("forced colors keep an edge on a large file offer's Accept and Decline", { tag: ["@feature:app.accessibility", "@feature:files.large.offer"] }, async ({ peer }, testInfo) => {
   test.setTimeout(150_000);
   const [alice, bob] = await Promise.all([peer("fc-offer-alice"), peer("fc-offer-bob")]);
