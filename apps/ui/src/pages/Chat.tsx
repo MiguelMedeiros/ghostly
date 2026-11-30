@@ -66,6 +66,7 @@ import { MessageBubble, sameMessageRow } from "../components/MessageBubble";
 import { MessageInput } from "../components/MessageInput";
 import { heldOriginal, messageSnippet, quoteFor, replyIndexer, replyTarget, sentReply, type NameOf } from "../lib/replies";
 import { useKeptEdit } from "../lib/keptEdits";
+import { readReply, replyNow, useKeptReply } from "../lib/keptReplies";
 import { buttonsViews, compactPresses } from "../lib/buttons";
 import { ChatOnScreen } from "../lib/chatOnScreen";
 import { DHT_EDIT_FITS, DHT_TEXT_FITS, replySnippet, type RoutineCard } from "@ghostly/core";
@@ -457,22 +458,22 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   /**
    * The message the composer answers (WISP 400 § Replies): a paired chat's only. Read as the chat has it now: the
    * contact's edit shows in the bar, and a message deleted (here, or for everyone) lets the bar go, its words with it.
+   * Kept per chat with its draft (lib/keptReplies.ts): another chat opened meanwhile, the bar is there again on return,
+   * also before the chat's messages are read again (none yet), and goes then if its original went meanwhile.
    */
-  const [chosenReply, setReplyingTo] = useState<ChatMessage | null>(null);
-  const replyingTo = useMemo(() => (chosenReply && heldOriginal(chosenReply, quoteIndex)) ?? null, [chosenReply, quoteIndex]);
-  useEffect(() => { if (chosenReply && !replyingTo) setReplyingTo(null); }, [chosenReply, replyingTo]);
+  const [chosenReply, setReplyingTo, repliedIn] = useKeptReply<ChatMessage>(sessionId);
+  const replyingTo = useMemo(() => (chosenReply && (messages.length ? heldOriginal(chosenReply, quoteIndex) : chosenReply)) ?? null,
+    [chosenReply, quoteIndex, messages.length]);
+  useEffect(() => { if (chosenReply && !replyingTo) setReplyingTo(null); }, [chosenReply, replyingTo, setReplyingTo]);
   /**
    * The reply as it is when something is sent, not as a render's closure saw it: a recording or a sheet of files
    * started earlier goes with the reply set now. The first thing sent after Reply carries it (a text, a voice note, a
    * file; of several files, the first), and nothing after it does: a caption after its files does not quote again.
+   * Read for the chat it is sent in (`replyNow`): what is still queued in a chat left answers that chat's reply.
    */
-  const replyingRef = useRef(replyingTo);
-  replyingRef.current = replyingTo;
+  readReply(sessionId, replyingTo);
   /** Sent with the reply: the bar goes, unless another message was chosen meanwhile (an edit is the same one). */
-  const replied = useCallback((answering: ChatMessage) => {
-    if (replyingRef.current?.id === answering.id) replyingRef.current = null;
-    setReplyingTo(current => current?.id === answering.id ? null : current);
-  }, [setReplyingTo]);
+  const replied = useCallback((chat: string, answering: ChatMessage) => repliedIn(chat, answering.id), [repliedIn]);
   const sendFile = useCallback(
     async (source: File, voice?: VoiceMeta): Promise<string | null> => {
       if (!platform || !peerKey) return null;
@@ -482,7 +483,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
         : source.size > platform.maxFileBytes ? t("chat.fileTooLarge", { size: formatFileSize(platform.maxFileBytes, t) }) : null;
       if (tooLarge) return tooLarge;
       // A file answers as a text does: the engine keeps the reply and sends it with the file (files/2, files/3, held).
-      const answering = paired ? replyingRef.current : null;
+      const answering = paired ? replyNow<ChatMessage>(sessionId) : null;
       const reply = answering ? sentReply(answering) : undefined;
       try {
         // A video goes with its length, size and first frame, so the contact sees it before it arrives.
@@ -490,13 +491,13 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
         const { timestamp, file } = await platform.sendFile(peerKey, source, { voice, ...(video && { video }), ...(answering && reply && { replyTo: answering.id }) });
         // This side's copy quotes it at once, as the engine keeps it: the engine's own row of a file is not copied here.
         addSystemMessage({ id: `me_${timestamp}`, text: fileMessageText(file), sender: "me", timestamp, file, ...(reply && { replyTo: reply }) });
-        if (answering) replied(answering);
+        if (answering) replied(sessionId, answering);
         return null;
       } catch (e) {
         return problemLine(e, t);
       }
     },
-    [platform, peerKey, paired, addSystemMessage, replied, t],
+    [platform, peerKey, paired, sessionId, addSystemMessage, replied, t],
   );
 
   /**
@@ -722,7 +723,6 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     setConfirmDelete(false);
     setCodeCopied(false);
     setMenuOpen(false);
-    setReplyingTo(null);
   }, [sessionId]);
 
   const closeMenu = () => setMenuOpen(false);
@@ -1411,12 +1411,12 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
         onTyping={paired ? onTyping : undefined}
         // A paired chat has no mentions; a link preview made in the composer goes with the text, and so does a reply.
         onSend={async (text, _mentions, extra) => {
-          const answering = replyingRef.current;
+          const answering = replyNow<ChatMessage>(sessionId);
           // A translation sent: its original is kept beside it, on this device only.
           const { translated, ...rest } = extra ?? {};
           const options = translated ? { ...rest, onSent: (id: string) => keepSentOriginal(sessionId, id, translated) } : extra;
           const error = await sendMessage(text, answering ? { ...options, replyTo: answering.id } : options);
-          if (!error && answering) replied(answering);
+          if (!error && answering) replied(sessionId, answering);
           // The engine says why in English: said here in the app's language (lib/errorText.ts), as a group's composer does.
           // A text the DHT packet cannot carry in a chat on DHT only, as the count said it before Send (lib/delivery.ts).
           return error && refusalLine(error, t, deliveryPeer, false);

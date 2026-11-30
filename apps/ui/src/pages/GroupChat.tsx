@@ -72,6 +72,7 @@ import { publicKeyLabel } from "../lib/publicKeyLabel";
 import { videoMetaOf } from "../lib/videoPoster";
 import { heldOriginal, messageSnippet, quoteFor, replyIndexer, replyTarget, type NameOf, type QuoteView } from "../lib/replies";
 import { useKeptEdit } from "../lib/keptEdits";
+import { readReply, replyNow, useKeptReply } from "../lib/keptReplies";
 import { buttonsViews, compactPresses } from "../lib/buttons";
 import { useForwarding } from "../hooks/useForwarding";
 import { useChatSearch } from "../hooks/useChatSearch";
@@ -484,17 +485,21 @@ export function GroupChat() {
   const quoteIndex = useMemo(() => readReplies(rawMessages), [rawMessages, readReplies]);
   /**
    * The message the composer answers (WISP 902 § Replies), read as the group has it now (as a 1:1 chat's, Chat.tsx): an
-   * edit shows in the bar, and a message deleted (for everyone, by its author or an admin) lets the bar go.
+   * edit shows in the bar, and a message deleted (for everyone, by its author or an admin) lets the bar go. Kept per
+   * group with its draft while the page is away or on another group (lib/keptReplies.ts), as an edit is; until this
+   * group's own list is read again, it stays as it was kept.
    */
-  const [chosenReply, setReplyingTo] = useState<StoredMessage | null>(null);
-  const replyingTo = useMemo(() => (chosenReply && heldOriginal(chosenReply, quoteIndex, true)) ?? null, [chosenReply, quoteIndex]);
-  useEffect(() => { if (chosenReply && !replyingTo) setReplyingTo(null); }, [chosenReply, replyingTo]);
+  const chat = `group:${groupId}`;
+  const [chosenReply, setReplyingTo, repliedIn] = useKeptReply<StoredMessage>(chat);
+  const replyingTo = useMemo(() => (chosenReply && (loaded.groupId !== groupId ? chosenReply : heldOriginal(chosenReply, quoteIndex, true))) ?? null,
+    [chosenReply, quoteIndex, loaded.groupId, groupId]);
+  useEffect(() => { if (chosenReply && !replyingTo) setReplyingTo(null); }, [chosenReply, replyingTo, setReplyingTo]);
   /**
    * The reply as it is when a message goes, not as a render's closure saw it: the composer sends what was queued one
-   * after the other, and only the first of them after Reply carries it.
+   * after the other, and only the first of them after Reply carries it. Read for the group it goes to (`replyNow`):
+   * what is still queued in a group left answers that group's reply, never the one chosen in the group open now.
    */
-  const replyingRef = useRef(replyingTo);
-  replyingRef.current = replyingTo;
+  readReply(chat, replyingTo);
   /**
    * The message of mine the composer edits (WISP 902 § Edits). Only while the group has it: deleted meanwhile, the edit
    * ends, its words with it, and the draft set aside comes back. Kept per group while the page is away or on another
@@ -503,11 +508,10 @@ export function GroupChat() {
   const [chosenEdit, setEditing] = useKeptEdit<StoredMessage>(`group:${groupId}`);
   const editing = chosenEdit && (loaded.groupId !== groupId || heldOriginal(chosenEdit, quoteIndex, true)) ? chosenEdit : null;
   useEffect(() => { if (chosenEdit && !editing) setEditing(null); }, [chosenEdit, editing, setEditing]);
-  useEffect(() => { setReplyingTo(null); }, [groupId]);
   // The group no longer takes my messages (removed, left on another device): the composer under the bars is off, and
   // they go. Not while it is off for a moment in a group still active (a join or removal past 16 members).
   const closed = !!rosterGroup && !rosterGroup.canSend && rosterGroup.status !== "active";
-  useEffect(() => { if (closed) { setReplyingTo(null); setEditing(null); } }, [closed, setEditing]);
+  useEffect(() => { if (closed) { setReplyingTo(null); setEditing(null); } }, [closed, setReplyingTo, setEditing]);
   // A bot's buttons (WISP 406 · Message Buttons): which one was chosen, and whether I may still press, from my replies.
   const [pickButtonRow] = useState(() => rowPicker<StoredMessage, StoredMessage>(m => m.card?.kind === "buttons" || m.replyTo ? m : undefined));
   const buttonRows = useMemo(() => pickButtonRow(rawMessages), [pickButtonRow, rawMessages]);
@@ -694,19 +698,16 @@ export function GroupChat() {
 
   /** `extra.translated`: a translation from the composer's preview, whose original is kept beside it on this device. */
   const send = useCallback(async (text: string, mentions?: GroupMention[], extra?: { translated?: SentTranslation }): Promise<string | null> => {
-    const answering = replyingRef.current;
+    const answering = replyNow<StoredMessage>(`group:${groupId}`);
     try {
       const { error, messageId } = await engine.call("sendGroupMessage", { groupId, text, ...(mentions?.length && { mentions }), ...(answering && { replyTo: answering.id }) });
       if (!error && messageId && extra?.translated) keepSentOriginal(`group:${groupId}`, messageId, extra.translated);
-      if (!error && answering) {
-        if (replyingRef.current?.id === answering.id) replyingRef.current = null;
-        setReplyingTo(current => current?.id === answering.id ? null : current);
-      }
+      if (!error && answering) repliedIn(`group:${groupId}`, answering.id);
       // The engine says why in English: said here in the app's language (lib/errorText.ts).
       return error && problemLine(error, t);
     }
     catch (e) { return e instanceof Error ? problemLine(e, t) : t("group.chat.sendFailed"); }
-  }, [groupId, t]);
+  }, [groupId, repliedIn, t]);
   const { translation: composerTranslation, question: translateQuestion } = useComposerTranslation(`group:${groupId}`);
 
   // Files and voice messages (WISP 503): the 1:1 composer's, within the group's limit. The first thing sent after
@@ -715,18 +716,15 @@ export function GroupChat() {
   const sendFile = useCallback(async (source: File, voice?: VoiceMeta): Promise<string | null> => {
     if (!platform?.sendGroupFile) return null;
     if (source.size > GROUP_FILE_LIMITS.maxBytes) return t("chat.fileTooLarge", { size: formatFileSize(GROUP_FILE_LIMITS.maxBytes, t) });
-    const answering = replyingRef.current;
+    const answering = replyNow<StoredMessage>(`group:${groupId}`);
     try {
       // A video goes with its length, size and first frame, so members see it before they fetch it.
       const video = !voice && isPlayableVideoType(source.type) ? await videoMetaOf(source).catch(() => undefined) : undefined;
       await platform.sendGroupFile(groupId, source, { ...(voice && { voice }), ...(video && { video }), ...(answering && { replyTo: answering.id }) });
-      if (answering) {
-        if (replyingRef.current?.id === answering.id) replyingRef.current = null;
-        setReplyingTo(current => current?.id === answering.id ? null : current);
-      }
+      if (answering) repliedIn(`group:${groupId}`, answering.id);
       return null;
     } catch (e) { return problemLine(e, t); }
-  }, [platform, groupId, t]);
+  }, [platform, groupId, repliedIn, t]);
 
   // Typing (WISP 902 · Group Mesh § Typing): private groups only; a community does not carry it yet.
   const onTyping = useGroupTypingSender(rosterGroup?.profile === "mesh" && rosterGroup.status === "active" ? groupId : undefined);
