@@ -115,6 +115,8 @@ interface LivePushRelayOptions {
   maxKeysPerIp?: number;
   rejectSubscribesLeft?: { code: string; error: string; count: number };
   splitSseCrLf?: boolean;
+  /** The path of every stream open now died with no close (a NAT drop): their frames go unanswered; new ones pass. */
+  silent?: boolean;
 }
 
 interface LivePushRelay {
@@ -152,6 +154,7 @@ async function startMockPushRelay(initialOptions: LivePushRelayOptions = {}): Pr
   const sseClients = new Set<MockSseClient>();
   const cached = new Map<string, { seq: bigint; payload: Uint8Array }>();
   const rawSockets = new Set<Duplex>();
+  const silentClients = new WeakSet<MockWsClient>();
 
   const sendUpdateToSse = (client: MockSseClient, key: string, seqStr: string, packetB64: string) => {
     const dataLine = JSON.stringify({ key, seq: seqStr, packet: packetB64 });
@@ -301,7 +304,7 @@ async function startMockPushRelay(initialOptions: LivePushRelayOptions = {}): Pr
           if (!socket.destroyed) socket.write(encodeWsFrame(0xa, frame.payload));
           continue;
         }
-        if (frame.opcode !== 0x1) continue;
+        if (frame.opcode !== 0x1 || silentClients.has(client)) continue;
         const msg = JSON.parse(frame.payload.toString("utf8")) as Record<string, unknown>;
         wsMessagesReceived.push(msg);
         if (msg.op === "ping") {
@@ -405,6 +408,7 @@ async function startMockPushRelay(initialOptions: LivePushRelayOptions = {}): Pr
     },
     setBehavior(patch) {
       Object.assign(opts, patch);
+      if (patch.silent) for (const client of wsClients) silentClients.add(client);
     },
     async close() {
       for (const client of [...wsClients]) client.terminate();
@@ -896,6 +900,27 @@ describe("RelayPushSubscriber live WebSocket and SSE integration", () => {
     await waitFor(() => relay.wsUpgrades.length === upgrades + 1 && relay.wsClients.size === 1 && [...relay.wsClients][0].keys.size === 2);
     expect([...relay.wsClients][0]).not.toBe(client);
   });
+
+  it("a return to the app pings the stream it keeps, and one that does not answer is opened again", async () => {
+    const relay = await startMockPushRelay();
+    const sub = new RelayPushSubscriber({ relays: [relay.url], returnPongTimeoutMs: 1_000 });
+    activeCleanups.push(() => sub.close());
+    const alice = createIdentity();
+    sub.watch(alice.pubKeyZ32, () => {});
+    await waitFor(() => relay.wsClients.size === 1 && [...relay.wsClients][0].keys.size === 1);
+    const upgrades = relay.wsUpgrades.length;
+
+    // It answers: kept as it is.
+    sub.networkChanged({ returned: true });
+    await waitFor(() => relay.wsMessagesReceived.some((m) => m.op === "ping"));
+    await new Promise((r) => setTimeout(r, 1_200));
+    expect(relay.wsUpgrades.length).toBe(upgrades);
+
+    // Its path died while away with no close: before, it passed for up until the next pings (a minute), its key unread.
+    relay.setBehavior({ silent: true });
+    sub.networkChanged({ returned: true });
+    await waitFor(() => relay.wsUpgrades.length > upgrades && sub.isPushed(alice.pubKeyZ32), 10_000);
+  }, 20_000);
 
   it("a return to the app reconnects a dropped stream now, not after its wait between attempts", async () => {
     const relay = await startMockPushRelay();
