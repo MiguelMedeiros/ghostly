@@ -5239,22 +5239,44 @@ mod tests {
     }
 
     #[test]
-    fn a_bulk_write_flushes_its_fts_terms_once_with_the_escrow_triggers_in_place() {
-        let mut store = SqliteMessageStore::open_in_memory(SqliteStoreOptions::default()).unwrap();
-        let rows: Vec<Value> = (0..400).map(|i| filler("c_bulk", i)).collect();
-        store.put_messages(&rows).unwrap();
-        let segments: i64 = store
-            .conn
-            .query_row("SELECT count(*) FROM messages_fts_data", [], |r| r.get(0))
-            .unwrap();
-        assert!(segments < 40, "{segments} FTS5 data rows for one batch");
-        assert_eq!(
+    fn the_escrow_triggers_leave_a_batch_s_fts_segments_as_they_were() {
+        // A write that fires the triggers opens a statement journal; FTS terms written between such writes are flushed at
+        // each one. A store without the triggers (the build before them) is the yardstick.
+        let dir = scratch("escrow-fts-bulk");
+        let fts_rows = |with_triggers: bool| -> i64 {
+            let path = dir
+                .join(if with_triggers { "with" } else { "without" })
+                .join("messages.sqlite");
+            let mut store = SqliteMessageStore::open(&path, SqliteStoreOptions::default()).unwrap();
+            if !with_triggers {
+                store
+                    .conn
+                    .execute_batch(
+                        "DROP TRIGGER escrow_block_inserted; DROP TRIGGER escrow_block_rewritten; DROP TRIGGER escrow_block_deleted;",
+                    )
+                    .unwrap();
+            }
+            let rows: Vec<Value> = (0..400).map(|i| filler("c_bulk", i)).collect();
+            store.put_messages(&rows).unwrap();
+            let edited: Vec<Value> = rows
+                .iter()
+                .map(|m| {
+                    let mut m = m.clone();
+                    m["text"] = json!(format!("{} edited", m["text"].as_str().unwrap()));
+                    m
+                })
+                .collect();
+            store.put_messages(&edited).unwrap();
+            let found = store
+                .search_messages("message 399 in c_bulk edited", Some("c_bulk"), None, 5, None, None)
+                .unwrap();
+            assert_eq!(ids(found.messages), vec!["f_c_bulk_399"]);
             store
-                .search_messages("message 399", Some("c_bulk"), None, 5, None, None)
+                .conn
+                .query_row("SELECT count(*) FROM messages_fts_data", [], |r| r.get(0))
                 .unwrap()
-                .messages
-                .len(),
-            1
-        );
+        };
+        assert_eq!(fts_rows(true), fts_rows(false));
+        let _ = fs::remove_dir_all(&dir);
     }
 }
