@@ -105,9 +105,6 @@ const HOLD_FULL_ITEMS = /^At most (?<max>\d+) items can wait for this contact\. 
 const HOLD_FULL_BYTES = /^Items waiting for this contact would exceed (?<max>\d+) MB\. Wait until some are picked up\.$/;
 export const holdFull = (cause: unknown) => [HOLD_FULL_ITEMS, HOLD_FULL_BYTES].some((full) => full.test(rawError(cause)));
 
-/** What prints a CLI companion's device key, and its secret too with `--show-secret` (packages/cli): a command, the same in every language. */
-export const COMPANION_STATUS_COMMAND = "ghostly companion status";
-
 const NETWORK = "(?<network>Mainnet|Testnet)";
 const HOST = "(?<host>[^\\s:/]+(?::\\d+)?)";
 
@@ -644,21 +641,24 @@ const RULES: readonly Rule[] = [
   // Add a device's They match after the enrollment ended, and Remove on a device that finished joining (engine/node.ts, devices/).
   exact("There are no digits to confirm", "errors.devices.digitsEnded", "errors.devices.digitsEndedNext"),
   exact("Only an enrollment that did not finish is removed here", "errors.devices.onlyUnfinished"),
-  // Companion sync (engine/companionPeer.ts): `companion-<code>: <English>`, read by the code, the part that stays. What
-  // Pair companion refuses in its fields first, then its saved settings; any other code goes behind the ⓘ.
-  { match: /^companion-(?:bad-key|bad-code): /, key: "errors.companion.notCode", next: "errors.companion.notCodeNext", params: () => ({ command: COMPANION_STATUS_COMMAND }) },
-  { match: /^companion-secret-hidden: /, key: "errors.companion.secretHidden", next: "errors.companion.secretHiddenNext", params: () => ({ command: `${COMPANION_STATUS_COMMAND} --show-secret` }) },
-  { match: /^companion-bad-secret: /, key: "errors.companion.badSecret", next: "errors.companion.badSecretNext", params: () => ({ command: `${COMPANION_STATUS_COMMAND} --show-secret` }) },
-  { match: /^companion-self-key: /, key: "errors.companion.ownKey", next: "errors.companion.ownKeyNext" },
-  { match: /^companion-bad-name: Device name must be (?<max>\d+) characters or fewer\.$/, key: "errors.companion.nameTooLong" },
-  { match: /^companion-bad-name: /, key: "errors.companion.nameEmpty", next: "errors.companion.nameEmptyNext" },
-  { match: /^companion-roster-full: A companion roster holds at most (?<max>\d+) devices\.$/, key: "errors.companion.tooMany", next: "errors.companion.tooManyNext" },
-  { match: /^companion-not-initialized: /, key: "errors.companion.notSetUp", next: "errors.companion.notSetUpNext" },
-  { match: /^companion-(?:not-found|deviceRevoked): /, key: "errors.companion.notPaired" },
-  { match: /^companion-(?:storeUnavailable|notLoaded): /, key: "errors.companion.storeUnread", next: "errors.companion.storeUnreadNext" },
-  { match: /^companion-corrupt: /, key: "errors.companion.storeDamaged", detail: true },
-  { match: /^companion-unsupportedVersion: /, key: "errors.companion.storeNewer", next: "errors.companion.storeNewerNext" },
-  { match: /^companion-[A-Za-z-]+: /, key: "errors.companion.refused", detail: true },
+  // Companion sync's Save companion (engine/companionPeer.ts): the code, key, secret or name pasted. They showed as thrown,
+  // code first, in English in every language; which part was wrong stays behind the ⓘ.
+  { match: /^companion-bad-key: [\s\S]+$/, key: "errors.devices.companionBadKey", next: "errors.devices.companionBadKeyNext", detail: true },
+  { match: /^companion-bad-code: [\s\S]+$/, key: "errors.devices.companionBadCode", next: "errors.devices.companionBadCodeNext", detail: true },
+  { match: /^companion-bad-secret: [\s\S]+$/, key: "errors.devices.companionBadSecret", next: "errors.devices.companionBadSecretNext", detail: true },
+  { match: /^companion-secret-hidden: [\s\S]+$/, key: "errors.devices.companionBadSecret", next: "errors.devices.companionHiddenSecretNext", detail: true },
+  exact("companion-bad-name: Enter a non-empty device name after ':'.", "errors.devices.companionEmptyName", "errors.devices.companionEmptyNameNext"),
+  exact("companion-bad-name: Device name must be 64 characters or fewer.", "errors.devices.companionLongName"),
+  exact("companion-self-key: Cannot pair this device with its own companion key.", "errors.devices.companionSelfKey", "errors.devices.companionBadKeyNext"),
+  { match: /^companion-roster-full: A companion roster holds at most (?<max>\d+) devices\.$/, key: "errors.devices.companionFull", next: "errors.devices.companionFullNext" },
+  // Its other codes (engine/companionPeer.ts): the saved settings and a device no longer paired; any code not read here
+  // goes behind the ⓘ, not shown as thrown.
+  { match: /^companion-not-initialized: /, key: "errors.devices.companionNotSetUp", next: "errors.devices.companionNotSetUpNext" },
+  { match: /^companion-(?:not-found|deviceRevoked): /, key: "errors.devices.companionNotPaired" },
+  { match: /^companion-(?:storeUnavailable|notLoaded): /, key: "errors.devices.companionStoreUnread", next: "errors.devices.companionStoreUnreadNext" },
+  { match: /^companion-corrupt: /, key: "errors.devices.companionStoreDamaged", detail: true },
+  { match: /^companion-unsupportedVersion: /, key: "errors.devices.companionStoreNewer", next: "errors.devices.companionStoreNewerNext" },
+  { match: /^companion-[A-Za-z-]+: /, key: "errors.devices.companionRefused", detail: true },
   exact("Give the profile a name", "errors.profile.giveName"),
   exact("That profile already exists", "errors.profile.exists"),
   { match: /^The first profile cannot be (?:removed|deleted)$/, key: "errors.profile.firstStays" },

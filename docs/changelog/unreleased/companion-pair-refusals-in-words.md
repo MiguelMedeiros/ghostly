@@ -1,4 +1,4 @@
 ---
 section: Fixed / Devices
 ---
-- In Companion sync, a pairing code or key that Pair companion refuses is said in your language right under the field it is about (not a pairing code, this device's own key, an empty or too long name after ":", a bad shared secret), and that field is marked and takes the focus back. It showed the engine's English with its code ("companion-bad-key: peerKey must be …") at the foot of the section in every language. Errors reading the saved Companion sync settings are said in your language too.
+- Profile → Companion sync: a pairing code, key, name or shared secret that Pair companion refuses is said right under the field it is about, and that field is marked and takes the focus back, the engine's English behind the line's ⓘ. It was said at the foot of the section, away from the field. The rest of Companion sync's errors (not set up, a device no longer paired, its saved settings unread, damaged or from a newer Ghostly, any other) are said in your language too, not as the engine's English with its code in front.

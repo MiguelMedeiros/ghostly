@@ -7,7 +7,7 @@ import { useFocusKept } from "../../hooks/useFocusKept";
 import { useFocusLanding } from "../../hooks/useFocusLanding";
 import { tryLockPassword, waitSeconds } from "../../lib/lockAttempts";
 import { problemText, type Problem } from "../../lib/problemText";
-import { errorText, rawError } from "../../lib/errorText";
+import { rawError } from "../../lib/errorText";
 import { focusToRetype } from "../../lib/focus";
 import { activeProfileId } from "../../lib/profiles";
 import { copySecret, copyText } from "../../lib/shareLink";
@@ -19,7 +19,7 @@ const REFRESH_MS = 5_000;
 type ProtectedAction = "pair" | "reveal" | "copy";
 /** What Pair companion refuses in what was typed (engine/companionPeer.ts): said under the field, not under the section. */
 const TYPED_REFUSAL = /^companion-(?:bad-key|bad-code|bad-name|bad-secret|secret-hidden|self-key): /;
-type PairRefusal = { at: "code" | "secret"; line: string };
+type PairRefusal = { at: "code" | "secret"; problem: Problem };
 
 /**
  * `takeFocus`: Profile's Pair companion opened it, and that button went with it: the focus goes to the code field once
@@ -152,7 +152,7 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
       // A bad secret is the Shared secret field's when one was typed there, else the pasted code's.
       if (TYPED_REFUSAL.test(rawError(cause))) {
         const at = /^companion-bad-secret: /.test(rawError(cause)) && sharedSecret.trim() ? "secret" : "code";
-        setRefusal({ at, line: errorText(cause, t) });
+        setRefusal({ at, problem: problemText(cause, t) });
       } else {
         setError(problemText(cause, t));
       }
@@ -508,9 +508,12 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
                 autoComplete="off"
                 spellCheck={false}
               />
-              <FieldError id={`${fieldId}-code-error`} testId="companion-code-error">
-                {refusal?.at === "code" ? refusal.line : null}
-              </FieldError>
+              {/* As Take over's: the line in the app's language, the engine's English behind its ⓘ (errorText.ts). */}
+              {refusal?.at === "code" && (
+                <div id={`${fieldId}-code-error`} data-testid="companion-code-error" className="mt-1">
+                  <Notice problem={refusal.problem} testId="companion-code-refusal" />
+                </div>
+              )}
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1">
@@ -533,9 +536,11 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
                   }}
                   autoComplete="off"
                 />
-                <FieldError id={`${fieldId}-secret-error`} testId="companion-secret-error">
-                  {refusal?.at === "secret" ? refusal.line : null}
-                </FieldError>
+                {refusal?.at === "secret" && (
+                  <div id={`${fieldId}-secret-error`} data-testid="companion-secret-error" className="mt-1">
+                    <Notice problem={refusal.problem} testId="companion-secret-refusal" />
+                  </div>
+                )}
               </div>
               <div className="space-y-1">
                 <label htmlFor="companion-name-field" className="block text-xs font-medium text-text-secondary">

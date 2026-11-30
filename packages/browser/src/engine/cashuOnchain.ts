@@ -38,6 +38,7 @@ import { mintNetwork } from "../shared/mints";
 import { normalizeMintUrl } from "./wallet";
 import { assertConfirmedReal } from "./paymentAdapters/walletInstances";
 import { openSecret, sealSecret, type SealedSecret } from "./dataKey";
+import { AskBackoff } from "./askBackoff";
 import type { StoredProof, WalletTx } from "../shared/types";
 import {
   CashuOnchainSwapError,
@@ -275,6 +276,11 @@ const secretPlace = (id: string) => ({ store: STORES.settings, key: swapStorageK
 const DEFAULT_POLL_INTERVAL_MS = 1_500;
 const DEFAULT_WATCH_TIMEOUT_MS = 120_000;
 const DEFAULT_RECOVERY_INTERVAL_MS = 30_000;
+/**
+ * The longest wait between two recovery asks about one stored withdrawal that keeps giving no news (its mint forgot
+ * the quote, is down or hangs, or keeps a slow on-chain melt PENDING): the wait doubles from the recovery interval.
+ */
+const RECOVERY_BACKOFF_CAP_MS = 10 * 60_000;
 const DEFAULT_HTTP_TIMEOUT_MS = 20_000;
 const MAX_HTTP_RESPONSE_CHARS = 256 * 1024;
 const MELT_ONCHAIN_HTTP_TIMEOUT_MS = 120_000;
@@ -483,7 +489,16 @@ const BOLTZ_FAILED_STATUSES = new Set([
 export class CashuOnchainManager {
   private stopped = false;
   private recoveryTimer: ReturnType<typeof setTimeout> | null = null;
+  /** When `recoveryTimer` fires: a pass due sooner replaces it, one due later leaves it. */
+  private recoveryTimerAt = 0;
   private readonly activeSwaps = new Map<string, Promise<StoredOnchainSwap>>();
+  /**
+   * Each stored withdrawal's own recovery pace: asked at the recovery interval, then twice as late after every pass
+   * that brought no news about it, up to `RECOVERY_BACKOFF_CAP_MS`. In memory: an app start asks every one at once.
+   */
+  private recoveryPaces?: AskBackoff<string>;
+  /** Each withdrawal's row as the last recovery pass left it (`state|updatedAt`): a row changed since asks at once. */
+  private readonly recoveryMarks = new Map<string, string>();
 
   constructor(
     private readonly host: CashuWalletOnchainHost,
@@ -506,6 +521,13 @@ export class CashuOnchainManager {
     return this.options.recoveryIntervalMs ?? DEFAULT_RECOVERY_INTERVAL_MS;
   }
 
+  private get recoveryPace(): AskBackoff<string> {
+    return (this.recoveryPaces ??= new AskBackoff<string>(
+      this.recoveryIntervalMs,
+      Math.max(this.recoveryIntervalMs, RECOVERY_BACKOFF_CAP_MS),
+    ));
+  }
+
   private get httpTimeoutMs(): number {
     return this.options.httpTimeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS;
   }
@@ -516,6 +538,9 @@ export class CashuOnchainManager {
 
   start(): void {
     this.stopped = false;
+    // A start asks every stored withdrawal at once, whatever pace an earlier run had reached.
+    this.recoveryPaces = undefined;
+    this.recoveryMarks.clear();
     void this.recoverPendingOnchainSwaps().catch(() => {});
   }
 
@@ -528,12 +553,20 @@ export class CashuOnchainManager {
     await Promise.allSettled([...this.activeSwaps.values()]);
   }
 
+  /** Runs a recovery pass in `delayMs`, unless one is already set to run by then. */
   private scheduleRecovery(delayMs = this.recoveryIntervalMs): void {
-    if (this.stopped || this.recoveryTimer) return;
+    if (this.stopped) return;
+    const wait = Math.max(50, delayMs);
+    const at = Date.now() + wait;
+    if (this.recoveryTimer) {
+      if (this.recoveryTimerAt <= at) return;
+      clearTimeout(this.recoveryTimer);
+    }
+    this.recoveryTimerAt = at;
     this.recoveryTimer = setTimeout(() => {
       this.recoveryTimer = null;
-      if (!this.stopped) void this.recoverPendingOnchainSwaps().catch(() => {});
-    }, Math.max(50, delayMs));
+      if (!this.stopped) void this.recoverDueOnchainSwaps().catch(() => {});
+    }, wait);
   }
 
   async listPendingOnchainSwaps(params?: {
@@ -2015,6 +2048,9 @@ export class CashuOnchainManager {
     if (boltzUrl) {
       const remoteSwapId = swap.boltzSwapId ?? swap.id.replace(/^boltz-/, "");
       const candidateTxids = new Set<string>();
+      // Candidates already looked up on Esplora in this check: one Boltz names but Esplora does not have yet (mempool
+      // lag) is not asked about twice, once in the status block and again after it.
+      const checkedTxids = new Set<string>();
       try {
         const txRes = await boundedFetch(
           this.fetcher,
@@ -2073,6 +2109,7 @@ export class CashuOnchainManager {
             }
           }
           for (const candidateTxid of candidateTxids) {
+            checkedTxids.add(candidateTxid);
             const verifiedOnEsplora = await this.verifyLockupCandidateOnEsplora({
               candidateTxid,
               expectedScriptPubKeyHex: verifiedTree.scriptPubKeyHex,
@@ -2097,6 +2134,7 @@ export class CashuOnchainManager {
       }
 
       for (const candidateTxid of candidateTxids) {
+        if (checkedTxids.has(candidateTxid)) continue;
         const verifiedOnEsplora = await this.verifyLockupCandidateOnEsplora({
           candidateTxid,
           expectedScriptPubKeyHex: verifiedTree.scriptPubKeyHex,
@@ -2643,32 +2681,67 @@ export class CashuOnchainManager {
    * - Wipes sealed secrets from storage only once terminal (`claimed`, `refunded`, `failed`).
    */
   async recoverPendingOnchainSwaps(params?: { network?: WalletNetwork }): Promise<PendingOnchainSwapView[]> {
+    return this.recoveryPass(params, true);
+  }
+
+  /** The recovery timer's pass: asks only the withdrawals whose own pace is due (see `recoveryPace`). */
+  private recoverDueOnchainSwaps(): Promise<PendingOnchainSwapView[]> {
+    return this.recoveryPass(undefined, false);
+  }
+
+  /**
+   * One recovery pass. `everyOne`: an app start, or a caller asking now (the wallet's check, a mint's removal), asks
+   * every stored withdrawal whatever its pace. Each asked withdrawal's next timer ask is due at the recovery interval
+   * when the pass moved it, else twice as late as the last one, up to `RECOVERY_BACKOFF_CAP_MS`; the timer is set for
+   * the earliest one.
+   */
+  private async recoveryPass(
+    params: { network?: WalletNetwork } | undefined,
+    everyOne: boolean,
+  ): Promise<PendingOnchainSwapView[]> {
     const stored = await this.readAllStoredSwaps();
-    const pending = stored.filter(
-      (s) => (!params?.network || s.network === params.network) && !isTerminalOnchainSwapState(s.state),
-    );
-    let hasRemaining = false;
+    const open = stored.filter((s) => !isTerminalOnchainSwapState(s.state));
+    const openIds = new Set(open.map((s) => s.id));
+    this.recoveryPace.keepOnly(openIds);
+    for (const id of this.recoveryMarks.keys()) if (!openIds.has(id)) this.recoveryMarks.delete(id);
+    const pending = open.filter((s) => !params?.network || s.network === params.network);
+    const rowMark = (s: StoredOnchainSwap) => `${s.state}|${s.updatedAt}`;
+    let nextAt = Number.POSITIVE_INFINITY;
 
     for (const swap of pending) {
       if (this.activeSwaps.has(swap.id)) {
-        hasRemaining = true;
+        nextAt = Math.min(nextAt, Date.now() + this.recoveryIntervalMs);
         continue;
       }
+      const mark = rowMark(swap);
+      // Changed since the last pass (a watch, a background settle): asked at once.
+      if (this.recoveryMarks.get(swap.id) !== mark) this.recoveryPace.forget(swap.id);
+      if (!everyOne && !this.recoveryPace.due(swap.id, Date.now())) {
+        nextAt = Math.min(nextAt, this.recoveryPace.at(swap.id, Date.now()));
+        continue;
+      }
+      let updated: StoredOnchainSwap | null;
       try {
-        const updated =
+        updated =
           swap.route === "nut05_onchain"
             ? await this.recoverSingleNut05Swap(swap)
             : await this.recoverSingleBoltzSwap(swap);
-        if (!updated || !isTerminalOnchainSwapState(updated.state)) {
-          hasRemaining = true;
-        }
       } catch {
-        hasRemaining = true;
+        updated = null;
       }
+      if (updated && isTerminalOnchainSwapState(updated.state)) {
+        this.recoveryPace.forget(swap.id);
+        this.recoveryMarks.delete(swap.id);
+        continue;
+      }
+      const after = updated ? rowMark(updated) : mark;
+      this.recoveryPace.missed(swap.id, Date.now(), after !== mark);
+      this.recoveryMarks.set(swap.id, after);
+      nextAt = Math.min(nextAt, this.recoveryPace.at(swap.id, Date.now()));
     }
 
-    if (hasRemaining && !this.stopped) {
-      this.scheduleRecovery();
+    if (nextAt !== Number.POSITIVE_INFINITY && !this.stopped) {
+      this.scheduleRecovery(nextAt - Date.now());
     }
     return this.listPendingOnchainSwaps({ network: params?.network, includeTerminal: true });
   }

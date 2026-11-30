@@ -73,6 +73,8 @@ export interface GroupCall extends GroupCallState {
    * another device (one that took over while this one had not read it yet) or another window. LiveKit keeps one per key.
    */
   joinedElsewhere: boolean;
+  /** From the join until the microphone and camera it opens by itself are on, or refused: their permission asks may be up. */
+  joinAsking: boolean;
   /** Your microphone's capture, muted or not; null before it was first turned on. Never played: the device checks read it. */
   micTrack: MediaStreamTrack | null;
   toggleMic: () => Promise<void>;
@@ -367,6 +369,7 @@ export function useGroupCall({ url, token, iceServers, relayOnly = false, e2ee, 
   const [error, setError] = useState<GroupCallError | null>(null);
   const [removedByAdmin, setRemovedByAdmin] = useState(false);
   const [joinedElsewhere, setJoinedElsewhere] = useState(false);
+  const [joinAsking, setJoinAsking] = useState(false);
   const session = useRef<Session | null>(null);
   // Read at the join: a new array for the same pass is not a new call.
   const ice = useRef(iceServers);
@@ -420,6 +423,7 @@ export function useGroupCall({ url, token, iceServers, relayOnly = false, e2ee, 
     setError(null);
     setRemovedByAdmin(false);
     setJoinedElsewhere(false);
+    setJoinAsking(true);
 
     void (async () => {
       try {
@@ -555,8 +559,10 @@ export function useGroupCall({ url, token, iceServers, relayOnly = false, e2ee, 
           if (!s.sealedStill()) return;
           s.refresh();
         }
+        if (live) setJoinAsking(false);
       } catch (cause) {
         if (!live) return;
+        setJoinAsking(false);
         await endSession(s);
         setStatus("failed");
         setError({ action: "join", message: messageOf(cause), cause });
@@ -702,5 +708,5 @@ export function useGroupCall({ url, token, iceServers, relayOnly = false, e2ee, 
     setStatus("left");
   }, []);
 
-  return { ...state, status, error, removedByAdmin, joinedElsewhere, toggleMic, toggleCamera, toggleScreen, switchMicrophone, switchCamera, leave };
+  return { ...state, status, error, removedByAdmin, joinedElsewhere, joinAsking, toggleMic, toggleCamera, toggleScreen, switchMicrophone, switchCamera, leave };
 }

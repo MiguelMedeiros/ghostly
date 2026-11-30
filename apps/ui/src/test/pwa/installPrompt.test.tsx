@@ -512,5 +512,23 @@ describe("the install prompt", () => {
       expect(() => dismissInstallHint()).not.toThrow();
       expect(installHintShown(installState(), true)).toBe(false);
     });
+
+    it("where storage refuses, Safari's steps closed with Got it bring back no hint that was used or put away", () => {
+      vi.spyOn(localStorage, "getItem").mockImplementation(() => { throw new DOMException("denied", "SecurityError"); });
+      vi.spyOn(localStorage, "setItem").mockImplementation(() => { throw new DOMException("denied", "SecurityError"); });
+      watchInstallPrompt();
+      asBrowser(SAFARI_MAC(18));
+      // Install from the hint: its steps, then Got it.
+      startInstall();
+      closeInstallSteps();
+      expect(installHintShown(installState(), true)).toBe(false);
+      // Not now, then Install from the account menu and Got it.
+      resetInstallPrompt();
+      watchInstallPrompt();
+      dismissInstallHint();
+      startInstall();
+      closeInstallSteps();
+      expect(installHintShown(installState(), true)).toBe(false);
+    });
   });
 });

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { LOCKFILES, allowlistReport, cargoPackages, npmPackages } from "../security-scan.mjs";
+import { LOCKFILES, allowlistReport, packagesOf } from "../security-scan.mjs";
 
 /**
  * An entry in .github/security-allowlist.json accepts one advisory on one package. Once no lockfile has an affected
@@ -58,7 +58,7 @@ describe("The dependency scan's allowlist", () => {
   });
 
   it("names only packages some scanned lockfile has", () => {
-    const names = new Set(LOCKFILES.flatMap(({ ecosystem, file }: { ecosystem: string; file: string }) => (ecosystem === "npm" ? npmPackages(file) : cargoPackages(file))).map((p: { name: string }) => p.name));
+    const names = new Set(LOCKFILES.flatMap(packagesOf).map((p: { name: string }) => p.name));
     const { accepted } = JSON.parse(readFileSync(join(root, ".github/security-allowlist.json"), "utf8")) as { accepted: Entry[] };
     expect(accepted.filter((a) => !names.has(a.package)).map((a) => `${a.package} ${a.id}`)).toEqual([]);
   });

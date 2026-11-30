@@ -15,9 +15,9 @@ import { fakeEngine } from "../fakeEngine";
 import { renderApp } from "../render";
 
 /*
- * Pair companion's refusals of what was typed (agents#9893): the engine's own line, `companion-bad-key: peerKey must be
- * a 52-char z-base-32 deviceId…`, showed at the foot of the section in every language. Each is said in the app's
- * language right under the field it is about, which is marked invalid, points at it and takes the focus back.
+ * Pair companion's refusals of what was typed (agents#9893): said in the app's language (errorText.ts, ghostly#9484),
+ * they still showed at the foot of the section. Each is said right under the field it is about, which is marked
+ * invalid, points at it and takes the focus back; the engine's English stays behind the line's ⓘ.
  */
 
 const OWN_KEY = "A".repeat(43);
@@ -74,30 +74,31 @@ const TYPED = {
   nameTooLong: `client:${PEER_KEY}:${"a".repeat(70)}`,
 } as const;
 
-const SAID: Record<"en" | "pt" | "ar", Record<keyof typeof TYPED, string>> = {
+/** The line's title, then its next step when it has one. */
+const SAID: Record<"en" | "pt" | "ar", Record<keyof typeof TYPED, readonly [string, string?]>> = {
   en: {
-    notCode: "This is not a pairing code or a device key. Paste the pairing code another device shows, or the device key ghostly companion status prints on your companion.",
-    badCode: "This is not a pairing code or a device key",
-    badJson: "This is not a pairing code or a device key",
-    ownKey: "That is this device's own key. Paste the code or key of the device to pair with.",
-    nameEmpty: "The name after ':' is empty. Write a name after it, or take the ':' out.",
-    nameTooLong: "The name after ':' is longer than 64 characters",
+    notCode: ["This is not a companion key or pairing code", "Copy the pairing code again from your companion."],
+    badCode: ["This pairing code is damaged", "Copy the whole code again from your companion."],
+    badJson: ["This pairing code is damaged", "Copy the whole code again from your companion."],
+    ownKey: ["This is this device's own key", "Copy the pairing code again from your companion."],
+    nameEmpty: ["There is no name after the colon", "Add a name, or take the colon out."],
+    nameTooLong: ["A companion's name can be at most 64 characters"],
   },
   pt: {
-    notCode: "Isto não é um código de pareamento nem uma chave de dispositivo",
-    badCode: "Isto não é um código de pareamento nem uma chave de dispositivo",
-    badJson: "Isto não é um código de pareamento nem uma chave de dispositivo",
-    ownKey: "Essa é a chave deste próprio dispositivo. Cole o código ou a chave do dispositivo com que quer parear.",
-    nameEmpty: "O nome depois de ':' está vazio. Escreva um nome depois dele, ou tire o ':'.",
-    nameTooLong: "O nome depois de ':' tem mais de 64 caracteres",
+    notCode: ["Isto não é uma chave de companion nem um código de pareamento", "Copie o código de pareamento de novo do seu companion."],
+    badCode: ["Este código de pareamento está danificado", "Copie o código inteiro de novo do seu companion."],
+    badJson: ["Este código de pareamento está danificado", "Copie o código inteiro de novo do seu companion."],
+    ownKey: ["Esta é a chave deste próprio dispositivo", "Copie o código de pareamento de novo do seu companion."],
+    nameEmpty: ["Não há nome depois dos dois-pontos", "Escreva um nome, ou tire os dois-pontos."],
+    nameTooLong: ["O nome de um companion pode ter no máximo 64 caracteres"],
   },
   ar: {
-    notCode: "هذا ليس رمز إقران ولا مفتاح جهاز",
-    badCode: "هذا ليس رمز إقران ولا مفتاح جهاز",
-    badJson: "هذا ليس رمز إقران ولا مفتاح جهاز",
-    ownKey: "هذا مفتاح هذا الجهاز نفسه",
-    nameEmpty: "الاسم بعد «:» فارغ",
-    nameTooLong: "الاسم بعد «:» أطول من 64 حرفًا",
+    notCode: ["هذا ليس مفتاح مرافق ولا رمز إقران", "انسخ رمز الإقران مرة أخرى من المرافق."],
+    badCode: ["رمز الإقران هذا تالف", "انسخ الرمز كاملًا مرة أخرى من المرافق."],
+    badJson: ["رمز الإقران هذا تالف", "انسخ الرمز كاملًا مرة أخرى من المرافق."],
+    ownKey: ["هذا مفتاح هذا الجهاز نفسه", "انسخ رمز الإقران مرة أخرى من المرافق."],
+    nameEmpty: ["لا يوجد اسم بعد النقطتين", "أضف اسمًا، أو احذف النقطتين."],
+    nameTooLong: ["يمكن أن يتكون اسم المرافق من 64 حرفًا على الأكثر"],
   },
 };
 
@@ -118,7 +119,9 @@ describe("Pair companion says what it refuses under the field, in the app's lang
     await user.click(screen.getByTestId("companion-pair-submit"));
 
     const line = await screen.findByTestId("companion-code-error");
-    expect(line.textContent).toContain(said);
+    expect(screen.getByTestId("companion-code-refusal-title")).toHaveTextContent(said[0]);
+    if (said[1]) expect(screen.getByTestId("companion-code-refusal-next")).toHaveTextContent(said[1]);
+    else expect(screen.queryByTestId("companion-code-refusal-next")).toBeNull();
     expect(code).toHaveAttribute("aria-invalid", "true");
     expect(code).toHaveAttribute("aria-describedby", line.id);
     await waitFor(() => expect(code).toHaveFocus());
@@ -127,6 +130,16 @@ describe("Pair companion says what it refuses under the field, in the app's lang
     expect(section.textContent).not.toMatch(/companion-|peerKey|deviceId|z-base-32|base64url/);
     expect(screen.queryByTestId("companion-error")).toBeNull();
     expect(screen.queryByTestId("companion-secret-error")).toBeNull();
+  });
+
+  it("the engine's English for a refused code is behind the line's ⓘ, as at the foot of the section it was", async () => {
+    const { user, code } = await openPairing("ar");
+    await user.click(code);
+    await user.paste("hello world");
+    await user.click(screen.getByTestId("companion-pair-submit"));
+
+    await user.click(await screen.findByTestId("companion-code-refusal-info"));
+    expect(screen.getByTestId("companion-code-refusal-details")).toHaveTextContent(/^companion-bad-key: peerKey must be/);
   });
 
   it("the line goes, and the field is no longer marked, once the person types again", async () => {
@@ -152,7 +165,8 @@ describe("Pair companion says what it refuses under the field, in the app's lang
     await user.click(screen.getByTestId("companion-pair-submit"));
 
     const line = await screen.findByTestId("companion-secret-error");
-    expect(line.textContent).toBe("O segredo compartilhado não é válido. Cole-o inteiro, como ghostly companion status --show-secret mostra no seu companion.");
+    expect(line).toHaveTextContent("Este segredo compartilhado não é válido");
+    expect(line).toHaveTextContent("Copie de novo, ou deixe em branco ao colar um código de pareamento.");
     expect(secret).toHaveAttribute("aria-invalid", "true");
     expect(secret).toHaveAttribute("aria-describedby", line.id);
     await waitFor(() => expect(secret).toHaveFocus());
