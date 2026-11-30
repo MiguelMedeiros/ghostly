@@ -220,7 +220,7 @@ export function keepShareFor(chat: string, share: IncomingShare): void {
 const MAX_LINK_LOOKS = 64;
 const MAX_LINK_TAIL = 64;
 /** What may stand right before and right after a link of its own in a shared text. */
-const LINK_BEFORE = new RegExp(`[\\s\\p{Ps}\\p{Pi}"'${LINK_STOP_CHARS}]`, "u");
+const LINK_BEFORE = new RegExp(`[\\s\\p{Ps}\\p{Pi}\\p{Pf}"'${LINK_STOP_CHARS}]`, "u");
 const LINK_AFTER = new RegExp(`[\\s${LINK_STOP_CHARS}]`);
 /**
  * A bold, italic, strike or spoiler marker ("*https://a.example/p*", lib/parse/inline.ts) or "<": the bubble draws the

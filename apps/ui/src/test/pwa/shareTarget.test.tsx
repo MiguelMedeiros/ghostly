@@ -56,6 +56,10 @@ describe("a share into the app", () => {
       expect(shareText(share({ text: "Look at https://a.example/p.", url: "https://a.example/p" }))).toBe("Look at https://a.example/p.");
       expect(shareText(share({ text: "Look (https://a.example/p)", url: "https://a.example/p" }))).toBe("Look (https://a.example/p)");
       expect(shareText(share({ text: "https://a.example/p\nvia app", url: "https://a.example/p" }))).toBe("https://a.example/p\nvia app");
+      // Nor in a language's own quotes: »…« and ›…‹ open on a closing quote.
+      for (const text of ["Lies „https://a.example/p“.", "Lies ‚https://a.example/p‘.", "Lies »https://a.example/p«.", "Lies ›https://a.example/p‹.", "Lire ‹https://a.example/p›."]) {
+        expect(shareText(share({ text, url: "https://a.example/p" }))).toBe(text);
+      }
     });
 
     it("its link is not repeated when the text carries it between CJK or Arabic punctuation, which no address holds", () => {
