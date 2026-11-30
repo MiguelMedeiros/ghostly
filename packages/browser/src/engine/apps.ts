@@ -2792,13 +2792,20 @@ export class Apps {
     return key;
   }
 
-  /** One scope's writes, one after another, so the count of bytes used stays true. */
+  /**
+   * One scope's writes, one after another, so the count of bytes used stays true. A write takes its turn when it is
+   * asked, before anything is awaited, and a read waits for the writes asked before it (`writesBefore`): the broker
+   * forwards an app's calls in order, so a `storage.set` not awaited and then a `storage.get` read the old value.
+   */
   private serial<T>(id: string, work: () => Promise<T>): Promise<T> {
     const run = (this.queues.get(id) ?? Promise.resolve()).then(work, work);
     const settled = run.catch(() => {});
     this.queues.set(id, settled);
     void settled.then(() => { if (this.queues.get(id) === settled) this.queues.delete(id); });
     return run;
+  }
+  private writesBefore(id: string): Promise<unknown> {
+    return this.queues.get(id) ?? Promise.resolve();
   }
 
   /**
@@ -2838,6 +2845,7 @@ export class Apps {
   }
 
   async storageGet({ ref, scope, key, digest }: { ref: string; scope: string; key: string; digest?: string }): Promise<{ value: JsonValue } | null> {
+    await this.writesBefore(`${ref}\0${scope}`);
     const app = await this.runningOrFail(ref, digest);
     const row = await this.rowOf(app.ref, this.scopeOf(scope), this.keyOf(key));
     return row ? { value: JSON.parse(row.value) as JsonValue } : null;
@@ -2884,15 +2892,16 @@ export class Apps {
    */
   async storageSet({ ref, scope, key, value, digest }: { ref: string; scope: string; key: string; value: unknown; digest?: string }): Promise<void> {
     const uninstalls = this.uninstalls.get(ref);
-    const app = await this.runningOrFail(ref, digest);
-    const where = this.scopeOf(scope), name = this.keyOf(key);
+    // The value as it was asked, not as it is at the write's turn.
     let text: string | undefined;
     try { text = JSON.stringify(value); } catch { text = undefined; }
-    if (typeof text !== "string") fail("bad-value", "A value is JSON");
-    const valueBytes = byteLength(text);
-    if (valueBytes > APP_STORAGE_LIMITS.valueBytes) fail("too-large", "A value is at most 64 KiB");
-    const size = byteLength(name) + valueBytes;
-    await this.serial(`${app.ref}\0${where}`, async () => {
+    await this.serial(`${ref}\0${scope}`, async () => {
+      const app = await this.runningOrFail(ref, digest);
+      const where = this.scopeOf(scope), name = this.keyOf(key);
+      if (typeof text !== "string") fail("bad-value", "A value is JSON");
+      const valueBytes = byteLength(text);
+      if (valueBytes > APP_STORAGE_LIMITS.valueBytes) fail("too-large", "A value is at most 64 KiB");
+      const size = byteLength(name) + valueBytes;
       const used = await this.usageOf(app.ref, where);
       // A key kept with a lone surrogate that the app writes by its listed form is the same key: its row is replaced, not
       // kept beside the new one, listed twice and read back once the new one is deleted.
@@ -2924,9 +2933,9 @@ export class Apps {
 
   async storageDelete({ ref, scope, key, digest }: { ref: string; scope: string; key: string; digest?: string }): Promise<void> {
     const uninstalls = this.uninstalls.get(ref);
-    const app = await this.runningOrFail(ref, digest);
-    const where = this.scopeOf(scope), name = this.keyOf(key);
-    await this.serial(`${app.ref}\0${where}`, async () => {
+    await this.serial(`${ref}\0${scope}`, async () => {
+      const app = await this.runningOrFail(ref, digest);
+      const where = this.scopeOf(scope), name = this.keyOf(key);
       const used = await this.usageOf(app.ref, where);
       const old = await this.rowOf(app.ref, where, name);
       if (!old) return;
@@ -2950,6 +2959,7 @@ export class Apps {
   }
 
   async storageKeys({ ref, scope, digest }: { ref: string; scope: string; digest?: string }): Promise<string[]> {
+    await this.writesBefore(`${ref}\0${scope}`);
     const app = await this.runningOrFail(ref, digest);
     const where = this.scopeOf(scope);
     return this.keysOnce(`${app.ref}\0${where}`, async () => {
