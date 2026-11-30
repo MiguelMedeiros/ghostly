@@ -14,6 +14,8 @@ export interface LazyPartOptions<P> {
   fallbackOf?: (props: P) => RefObject<HTMLElement | null> | undefined;
   /** Optional placeholder drawn while its file loads (nothing by default). */
   pending?: ReactNode;
+  /** Optional place the failure notice is drawn in, read from the component's own props (e.g. a modal panel's focus). */
+  notLoadedIn?: (props: P, notice: ReactNode) => ReactNode;
 }
 
 export type LazyPartProps<P> = P & {
@@ -91,7 +93,7 @@ export function lazyPart<P extends object>(
     if (!failed) return options?.pending ?? null;
 
     const close = onNotLoadedClose ?? options?.closeOf?.(props);
-    return (
+    const notice = (
       <PartNotLoaded
         again={() => request().then(() => undefined)}
         retried={failures > 1}
@@ -100,6 +102,7 @@ export function lazyPart<P extends object>(
         fallback={options?.fallbackOf?.(props)}
       />
     );
+    return options?.notLoadedIn ? options.notLoadedIn(props, notice) : notice;
   };
 }
 

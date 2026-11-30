@@ -127,6 +127,8 @@ describe("Apps and Create escrow parts whose file did not load", () => {
     const stop = vi.fn(() => setChatApp("link-1", null));
     const running = { frame: document.createElement("iframe"), phase: "running", stop } as unknown as RunningApp;
     act(() => setChatApp("link-1", { ref: REF, title: "Chess", shown: true, wide: false, view: "chat", running }));
+    // While its file loads, the panel keeps its empty status line before the frame, as with no app.
+    expect(frame.previousElementSibling).toHaveAttribute("role", "status");
 
     const notice = await screen.findByTestId("part-not-loaded");
     expect(notice).toHaveTextContent("Part of Ghostly did not load.");
@@ -137,6 +139,40 @@ describe("Apps and Create escrow parts whose file did not load", () => {
     await user.click(within(notice).getByTestId("part-not-loaded-close"));
     expect(stop).toHaveBeenCalledOnce();
     expect(screen.getByTestId("mini-app")).toHaveAttribute("hidden");
+  });
+
+  it("on a phone, the panel's notice over the chat holds the chat out of reach and the focus, and gives both back on Close", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.doMock("../../components/apps/ChatAppPanel", notLoaded);
+
+    const { renderApp, ErrorBoundary, setChatApp } = await setupFreshApp();
+    const [{ ChatAppSlot }, { windowIs }] = await Promise.all([import("../../components/apps/ChatAppSlot"), import("../viewport")]);
+    windowIs(true);
+    const { user } = renderApp(
+      <ErrorBoundary>
+        <div className="chat-pane">
+          <div className="chat-column"><textarea aria-label="Message" /></div>
+          <ChatAppSlot linkId="link-1" sessionId="s1" contact={{ name: "Ana", named: true }} peerKey={PEER} />
+        </div>
+      </ErrorBoundary>,
+    );
+    const column = document.querySelector<HTMLElement>(".chat-column")!;
+
+    const stop = vi.fn(() => setChatApp("link-1", null));
+    const running = { frame: document.createElement("iframe"), phase: "running", stop } as unknown as RunningApp;
+    act(() => setChatApp("link-1", { ref: REF, title: "Chess", shown: true, wide: false, view: "chat", running }));
+
+    const notice = await screen.findByTestId("part-not-loaded");
+    const panel = screen.getByTestId("mini-app");
+    expect(panel).toHaveAttribute("aria-modal", "true");
+    expect(column.inert).toBe(true);
+    expect(panel).toHaveFocus();
+
+    await user.click(within(notice).getByTestId("part-not-loaded-close"));
+    expect(stop).toHaveBeenCalledOnce();
+    expect(column.inert).toBe(false);
+    expect(screen.getByRole("textbox", { name: "Message" })).toHaveFocus();
   });
 
   it("a group's + → Create escrow says so in a dialog that Close closes, and the group stays", async () => {
