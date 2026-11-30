@@ -1131,6 +1131,17 @@ describe("status", () => {
     Object.assign(ctx, { mode: "one-shot" });
     expect((await callApi(ctx, "status", {}) as { discovery: unknown }).discovery).toEqual({ protocol: "p", relays: relays.map((r) => r.relay) });
   });
+
+  // The engine marks a relay that refused this app's origin for the apps' Network settings; `status --json` keeps its
+  // documented fields, without that mark.
+  it("leaves a relay's origin refusal out of a daemon's health", async () => {
+    const { ctx, node } = fake();
+    const relays = [{ relay: "https://relay-one.test", state: "failing", until: 1_000_000, reason: "HTTP 403", refused: "origin" }];
+    const was = node.getState;
+    node.getState = () => ({ ...was(), transport: { protocol: "p", relays: ["https://relay-one.test"], discovery: { path: null, relays } } }) as unknown as EngineState;
+    const { discovery } = await callApi(ctx, "status", {}) as { discovery: { health: object[] } };
+    expect(discovery.health).toEqual([{ relay: "https://relay-one.test", state: "failing", until: 1_000_000, reason: "HTTP 403" }]);
+  });
 });
 
 describe("invite create", () => {
