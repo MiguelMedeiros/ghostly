@@ -1026,6 +1026,8 @@ export class EscrowOps {
   >();
 
   private masterSeedHex: string | null = null;
+  /** `fallbackPayoutSync`'s addresses, from `masterSeedHex`: cleared with it. */
+  private readonly fallbackPayoutAddresses = new Map<string, string>();
   private marketSeedHex: string | null = null;
   private offDataKeyDrop: (() => void) | null = null;
   private abortController = new AbortController();
@@ -1044,6 +1046,7 @@ export class EscrowOps {
     });
     this.offDataKeyDrop = whenDataKeyDropped(() => {
       this.masterSeedHex = null;
+      this.fallbackPayoutAddresses.clear();
       this.marketSeedHex = null;
     });
   }
@@ -1138,6 +1141,7 @@ export class EscrowOps {
       this.pollTimer = null;
     }
     this.masterSeedHex = null;
+    this.fallbackPayoutAddresses.clear();
     this.marketSeedHex = null;
     this.offDataKeyDrop?.();
     this.offDataKeyDrop = null;
@@ -1262,6 +1266,28 @@ export class EscrowOps {
     return deriveScalar32("ghostly-pls-escrow/1 payout-key", seedHex, network, contractId, role);
   }
 
+  /**
+   * A fallback payout key and its address. The address costs one or two curve multiplications (~0.3 ms each), and every
+   * engine state asks for each escrow's (`summaries`), so it is kept per contract and role until the seed is dropped.
+   */
+  private fallbackPayoutSync(
+    seedHex: string,
+    tweaked: boolean,
+    network: EscrowNetwork,
+    contractId: string,
+    role: EscrowRole,
+  ): { address: string; secretKey: Uint8Array } {
+    const domain = tweaked ? "ghostly-pls-escrow-payout-v1" : "ghostly-pls-escrow/1 payout-key";
+    const secretKey = deriveScalar32(domain, seedHex, network, contractId, role);
+    const key = `${domain}\n${network}\n${contractId}\n${role}`;
+    let address = this.fallbackPayoutAddresses.get(key);
+    if (address === undefined) {
+      address = deriveTaprootKeyPathPayout(secretKey, network, { tweaked }).address;
+      this.fallbackPayoutAddresses.set(key, address);
+    }
+    return { address, secretKey };
+  }
+
   private matchingFallbackPayoutSync(
     network: EscrowNetwork,
     contractId: string,
@@ -1269,27 +1295,13 @@ export class EscrowOps {
     boundPayout?: string,
   ): { address: string; tweaked: boolean; secretKey: Uint8Array } | undefined {
     if (!this.masterSeedHex) return undefined;
-    const v1Sk = deriveScalar32(
-      "ghostly-pls-escrow-payout-v1",
-      this.masterSeedHex,
-      network,
-      contractId,
-      role,
-    );
-    const v1Kp = deriveTaprootKeyPathPayout(v1Sk, network, { tweaked: true });
-    if (!boundPayout || boundPayout.toLowerCase() === v1Kp.address.toLowerCase()) {
-      return { address: v1Kp.address, tweaked: true, secretKey: v1Sk };
+    const v1 = this.fallbackPayoutSync(this.masterSeedHex, true, network, contractId, role);
+    if (!boundPayout || boundPayout.toLowerCase() === v1.address.toLowerCase()) {
+      return { ...v1, tweaked: true };
     }
-    const legacySk = deriveScalar32(
-      "ghostly-pls-escrow/1 payout-key",
-      this.masterSeedHex,
-      network,
-      contractId,
-      role,
-    );
-    const legacyKp = deriveTaprootKeyPathPayout(legacySk, network, { tweaked: false });
-    if (boundPayout.toLowerCase() === legacyKp.address.toLowerCase()) {
-      return { address: legacyKp.address, tweaked: false, secretKey: legacySk };
+    const legacy = this.fallbackPayoutSync(this.masterSeedHex, false, network, contractId, role);
+    if (boundPayout.toLowerCase() === legacy.address.toLowerCase()) {
+      return { ...legacy, tweaked: false };
     }
     return undefined;
   }
@@ -1314,14 +1326,7 @@ export class EscrowOps {
     role: EscrowRole,
   ): string | undefined {
     if (!this.masterSeedHex) return undefined;
-    const sk = deriveScalar32(
-      "ghostly-pls-escrow-payout-v1",
-      this.masterSeedHex,
-      network,
-      contractId,
-      role,
-    );
-    return p2trAddressFromSecret(sk, network);
+    return this.fallbackPayoutSync(this.masterSeedHex, true, network, contractId, role).address;
   }
 
   async fallbackPayoutAddress(
