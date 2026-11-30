@@ -1,6 +1,7 @@
 import { MAX_NICK_LENGTH, sanitizeDisplayText, type LinkParams } from "@ghostly/core";
 import { isHiddenPlsEscrowProtocolMessage } from "@ghostly/browser/shared/plsEscrowFilter";
 import type { ChatMessage, ChatSession } from "./types";
+import { forgetKeptReply } from "./keptReplies";
 
 /**
  * The name a peer goes by in the sidebar and the chat header. It comes from
@@ -847,6 +848,8 @@ export function deleteSession(sessionId: string): void {
   revisions.delete(sessionKey);
   // A draft typed in its last moments is not written back after it.
   unsavedDrafts.delete(sessionId);
+  // Nor the message its composer answered (lib/keptReplies.ts), kept beside it while the app runs.
+  forgetKeptReply(sessionId);
   for (const key of [
     // So do the card and network tab the payment sheet last used with them (lib/chatPayments.ts), kept by their key.
     ...(lastOfPeer ? [`${getPrefix()}face_${peer}`, `${getPrefix()}payment_rail_${peer}`, `${getPrefix()}payment_network_${peer}`] : []),
