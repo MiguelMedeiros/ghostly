@@ -2585,7 +2585,11 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
         );
       }
       if (url.startsWith(`${esploraUrl}/address/`) && url.endsWith("/utxo")) {
-        return jsonResponse(lockupUtxo ? [{ txid: lockupUtxo.txid, vout: lockupUtxo.vout, value: lockupUtxo.amountSats }] : []);
+        return jsonResponse(
+          lockupUtxo
+            ? [{ txid: lockupUtxo.txid, vout: lockupUtxo.vout, value: lockupUtxo.amountSats, status: { confirmed: true, block_height: 499 } }]
+            : [],
+        );
       }
       if (lockupUtxo && url === `${esploraUrl}/tx/${lockupUtxo.txid}/outspend/${lockupUtxo.vout}`) {
         return jsonResponse({ spent: false });
