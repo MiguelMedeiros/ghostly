@@ -733,7 +733,24 @@ struct SummaryAcc {
     max_said_at: f64,
     max_peer_at: f64,
     max_mention_at: f64,
-    recompute_ts: bool,
+    recompute: SummaryRecompute,
+}
+
+/// Which of a summary's timestamps may have dropped and are read back from the rows; the others keep the summary's
+/// value (or the batch's newer one). A chat nobody was ever mentioned in never looks for a mention, so the scan stops
+/// a few rows back instead of reading the whole chat.
+#[derive(Default, Clone, Copy)]
+struct SummaryRecompute {
+    message: bool,
+    said: bool,
+    peer: bool,
+    mention: bool,
+}
+
+impl SummaryRecompute {
+    fn any(self) -> bool {
+        self.message || self.said || self.peer || self.mention
+    }
 }
 
 struct SummaryRow {
@@ -2921,13 +2938,10 @@ impl SqliteMessageStore {
                 acc.d_waiting += flags.waiting_send - prev_flags.waiting_send;
                 acc.d_card_due += flags.card_due - prev_flags.card_due;
                 acc.d_undelivered += flags.undelivered - prev_flags.undelivered;
-                if flags.ts < prev_flags.ts
-                    || flags.said_at < prev_flags.said_at
-                    || flags.peer_at < prev_flags.peer_at
-                    || flags.mention_at < prev_flags.mention_at
-                {
-                    acc.recompute_ts = true;
-                }
+                acc.recompute.message |= flags.ts < prev_flags.ts;
+                acc.recompute.said |= flags.said_at < prev_flags.said_at;
+                acc.recompute.peer |= flags.peer_at < prev_flags.peer_at;
+                acc.recompute.mention |= flags.mention_at < prev_flags.mention_at;
             } else {
                 let rowid = {
                     let mut stmt = self
@@ -2999,16 +3013,8 @@ impl SqliteMessageStore {
     fn flush_summary_acc(&self, acc: &SummaryAcc) -> Result<(), String> {
         let cur = self.read_summary_row(&acc.link_col)?;
         let Some(cur) = cur else {
-            let (last_msg, last_said, last_peer, last_mention) = if acc.recompute_ts {
-                self.scan_summary_timestamps(&acc.link_col)?
-            } else {
-                (
-                    acc.max_message_at,
-                    acc.max_said_at,
-                    acc.max_peer_at,
-                    acc.max_mention_at,
-                )
-            };
+            let (last_msg, last_said, last_peer, last_mention) =
+                self.summary_timestamps(acc, (0.0, 0.0, 0.0, 0.0))?;
             let label = self
                 .seal
                 .encode_summary_label(&acc.link_col, &acc.link_id)?;
@@ -3046,16 +3052,15 @@ impl SqliteMessageStore {
                 .map_err(|e| e.to_string())?;
             return Ok(());
         }
-        let (last_msg, last_said, last_peer, last_mention) = if acc.recompute_ts {
-            self.scan_summary_timestamps(&acc.link_col)?
-        } else {
+        let (last_msg, last_said, last_peer, last_mention) = self.summary_timestamps(
+            acc,
             (
-                cur.last_message_at.max(acc.max_message_at),
-                cur.last_said_at.max(acc.max_said_at),
-                cur.last_peer_at.max(acc.max_peer_at),
-                cur.last_mention_at.max(acc.max_mention_at),
-            )
-        };
+                cur.last_message_at,
+                cur.last_said_at,
+                cur.last_peer_at,
+                cur.last_mention_at,
+            ),
+        )?;
         let mut stmt = self
             .conn
             .prepare_cached(
@@ -3096,10 +3101,12 @@ impl SqliteMessageStore {
             stmt.execute(params![link_col]).map_err(|e| e.to_string())?;
             return Ok(());
         }
-        let recompute_ts = prev.ts >= cur.last_message_at
-            || (prev.said_at > 0.0 && prev.said_at >= cur.last_said_at)
-            || (prev.peer_at > 0.0 && prev.peer_at >= cur.last_peer_at)
-            || (prev.mention_at > 0.0 && prev.mention_at >= cur.last_mention_at);
+        let recompute = SummaryRecompute {
+            message: prev.ts >= cur.last_message_at,
+            said: prev.said_at > 0.0 && prev.said_at >= cur.last_said_at,
+            peer: prev.peer_at > 0.0 && prev.peer_at >= cur.last_peer_at,
+            mention: prev.mention_at > 0.0 && prev.mention_at >= cur.last_mention_at,
+        };
         self.flush_summary_acc(&SummaryAcc {
             link_id: link_id.to_string(),
             link_col: link_col.to_string(),
@@ -3109,12 +3116,55 @@ impl SqliteMessageStore {
             d_waiting: -prev.waiting_send,
             d_card_due: -prev.card_due,
             d_undelivered: -prev.undelivered,
-            recompute_ts,
+            recompute,
             ..SummaryAcc::default()
         })
     }
 
-    fn scan_summary_timestamps(&self, link_col: &str) -> Result<(f64, f64, f64, f64), String> {
+    /// The summary's timestamps after `acc`: those that may have dropped read back from the rows, the others the
+    /// newer of `cur` (the stored summary's, zeros for a new one) and the batch's.
+    fn summary_timestamps(
+        &self,
+        acc: &SummaryAcc,
+        cur: (f64, f64, f64, f64),
+    ) -> Result<(f64, f64, f64, f64), String> {
+        let need = acc.recompute;
+        let scanned = if need.any() {
+            self.scan_summary_timestamps(&acc.link_col, need)?
+        } else {
+            (0.0, 0.0, 0.0, 0.0)
+        };
+        Ok((
+            if need.message {
+                scanned.0
+            } else {
+                cur.0.max(acc.max_message_at)
+            },
+            if need.said {
+                scanned.1
+            } else {
+                cur.1.max(acc.max_said_at)
+            },
+            if need.peer {
+                scanned.2
+            } else {
+                cur.2.max(acc.max_peer_at)
+            },
+            if need.mention {
+                scanned.3
+            } else {
+                cur.3.max(acc.max_mention_at)
+            },
+        ))
+    }
+
+    /// Reads the chat's rows newest first until each timestamp `need` names is found (or the rows run out); the
+    /// others come back as 0.
+    fn scan_summary_timestamps(
+        &self,
+        link_col: &str,
+        need: SummaryRecompute,
+    ) -> Result<(f64, f64, f64, f64), String> {
         let mut last_msg: Option<f64> = None;
         let mut last_said: Option<f64> = None;
         let mut last_peer: Option<f64> = None;
@@ -3142,10 +3192,10 @@ impl SqliteMessageStore {
             if f.mention_at > 0.0 && last_mention.is_none() {
                 last_mention = Some(f.mention_at);
             }
-            if last_msg.is_some()
-                && last_said.is_some()
-                && last_peer.is_some()
-                && last_mention.is_some()
+            if (!need.message || last_msg.is_some())
+                && (!need.said || last_said.is_some())
+                && (!need.peer || last_peer.is_some())
+                && (!need.mention || last_mention.is_some())
             {
                 break;
             }
@@ -4551,5 +4601,89 @@ mod tests {
 
         manager.close_all();
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A row the summary scan must not read: it no longer decodes, so a scan reaching it fails the write or delete.
+    fn damage_row(store: &SqliteMessageStore, link_id: &str, id: &str) {
+        let changed = store
+            .conn
+            .execute(
+                "UPDATE messages SET payload = x'00' WHERE link_id = ?1 AND id = ?2",
+                params![store.seal.link_col(link_id), store.seal.id_col(link_id, id)],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+    }
+
+    #[test]
+    fn summary_recompute_reads_only_back_to_the_fields_that_dropped() {
+        for sealed in [false, true] {
+            let mut store = SqliteMessageStore::open_in_memory(SqliteStoreOptions {
+                sealed,
+                key: sealed.then_some([5u8; SEAL_KEY_BYTES]),
+                busy_timeout_ms: None,
+            })
+            .unwrap();
+            // A 1:1 chat, mine and the peer's in turn: nobody is ever mentioned in it.
+            let rows: Vec<Value> = (0..40)
+                .map(|i| {
+                    let mut m = msg("chat-1", &format!("m{i:02}"), 100 + i, "hello");
+                    if i % 2 == 0 {
+                        m["sender"] = json!("me");
+                    }
+                    m
+                })
+                .collect();
+            store.put_messages(&rows).unwrap();
+            damage_row(&store, "chat-1", "m00");
+
+            // The newest (the peer's), then the newest again (mine): two rows back hold every timestamp left.
+            store.delete_message("chat-1", "m39").unwrap();
+            store.delete_message("chat-1", "m38").unwrap();
+            let s = store.get_chat_summary("chat-1").unwrap().unwrap();
+            assert_eq!(
+                (
+                    s.message_count,
+                    s.last_message_at,
+                    s.last_said_at,
+                    s.last_peer_at,
+                    s.last_mention_at
+                ),
+                (38, 137.0, 137.0, 137.0, 0.0),
+                "sealed={sealed}"
+            );
+
+            // An update that moves the newest row back in time.
+            let mut moved = rows[37].clone();
+            moved["timestamp"] = json!(50);
+            store.put_messages(&[moved]).unwrap();
+            let s = store.get_chat_summary("chat-1").unwrap().unwrap();
+            assert_eq!(
+                (
+                    s.last_message_at,
+                    s.last_said_at,
+                    s.last_peer_at,
+                    s.last_mention_at
+                ),
+                (136.0, 136.0, 135.0, 0.0),
+                "sealed={sealed}"
+            );
+
+            // A group whose only other mention is far back: the scan goes as far as that row, and finds it.
+            let mut group: Vec<Value> = (0..30)
+                .map(|i| msg("group:g1", &format!("g{i:02}"), 100 + i, "hi"))
+                .collect();
+            group[5]["mentioned"] = json!(true);
+            group[25]["mentioned"] = json!(true);
+            store.put_messages(&group).unwrap();
+            damage_row(&store, "group:g1", "g00");
+            store.delete_message("group:g1", "g25").unwrap();
+            let s = store.get_chat_summary("group:g1").unwrap().unwrap();
+            assert_eq!(
+                (s.message_count, s.last_message_at, s.last_mention_at),
+                (29, 129.0, 105.0),
+                "sealed={sealed}"
+            );
+        }
     }
 }
