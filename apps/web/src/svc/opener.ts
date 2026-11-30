@@ -247,7 +247,7 @@ export async function serve(port: MessagePort, data: unknown, send: ServiceSend,
     const cookie = jar.header(path);
     const headers = request.headers.filter(([name]) => name.toLowerCase() !== "cookie");
     if (cookie) headers.push(["cookie", cookie]);
-    const answer = await send({ method: request.method, path: request.path, headers, body: request.body ? new Uint8Array(request.body) : null, maxResponseBytes: MAX_RESPONSE_BYTES, signal: stop.signal });
+    const answer = await send({ method: request.method, path: request.path, headers, body: request.body ? new Uint8Array(request.body) : null, maxResponseBytes: MAX_RESPONSE_BYTES, signal: stop.signal, stream: true });
     const hostError = words.hostError(answer.headers);
     if (hostError !== null) {
       stop.abort();

@@ -656,7 +656,7 @@ describe("HttpClient", () => {
     vi.useFakeTimers();
     const c = client();
     const events = [["Content-Type", "text/event-stream; charset=utf-8"]] as [string, string][];
-    const pending = c.client.request("atlas", { method: "GET", path: "/events" });
+    const pending = c.client.request("atlas", { method: "GET", path: "/events", stream: true });
     c.client.handleResponse({ t: "res", id: 1, st: 200, h: events, b: true });
     const iterator = (await pending).body[Symbol.asyncIterator]();
     c.client.handleChunk({ kind: CHUNK_KIND.responseBody, id: 1, end: false, payload: utf8Encode("data: 1\n\n") });
@@ -668,12 +668,54 @@ describe("HttpClient", () => {
     expect(c.controls().filter((f) => f.t === "rst")).toEqual([]);
 
     // Its reader gone, the stream is let go after a quiet spell like any other body.
-    const unread = c.client.request("atlas", { method: "GET", path: "/events" });
+    const unread = c.client.request("atlas", { method: "GET", path: "/events", stream: true });
     c.client.handleResponse({ t: "res", id: 2, st: 200, h: events, b: true });
     await unread;
     await vi.advanceTimersByTimeAsync(LIMITS.bodyIdleTimeoutMs);
     expect(c.controls().at(-1)).toEqual({ t: "rst", id: 2, d: "q", e: "Response body timed out" });
   });
+
+  it("resets a quiet event stream after 30 s when it is not asked for as a stream, read whole or as it comes", async () => {
+    vi.useFakeTimers();
+    const c = client();
+    const events = [["content-type", "text/event-stream"]] as [string, string][];
+    // The Desktop service window and the extension collect the answer whole: a quiet stream there would hold its slot.
+    const collected = c.client.request("atlas", { method: "GET", path: "/events" });
+    c.client.handleResponse({ t: "res", id: 1, st: 200, h: events, b: true });
+    const whole = (await collected).bytes().catch((error: GhostlyHttpError) => error.code);
+    const plain = c.client.request("atlas", { method: "GET", path: "/events" });
+    c.client.handleResponse({ t: "res", id: 2, st: 200, h: events, b: true });
+    const read = (await plain).body[Symbol.asyncIterator]().next().catch((error: GhostlyHttpError) => error.code);
+    await vi.advanceTimersByTimeAsync(LIMITS.bodyIdleTimeoutMs);
+    expect(await whole).toBe("timeout");
+    expect(await read).toBe("timeout");
+    expect(c.controls().filter((f) => f.t === "rst").map((f) => f.id)).toEqual([1, 2]);
+  });
+
+  it("lets go of an event stream that brings nothing for 10 minutes, its reader waiting or not", async () => {
+    vi.useFakeTimers();
+    const c = client();
+    const pending = c.client.request("atlas", { method: "GET", path: "/events", stream: true });
+    c.client.handleResponse({ t: "res", id: 1, st: 200, h: [["Content-Type", "TEXT/Event-Stream"]], b: true });
+    const next = (await pending).body[Symbol.asyncIterator]().next().catch((error: GhostlyHttpError) => error.code);
+    await vi.advanceTimersByTimeAsync(LIMITS.eventStreamIdleTimeoutMs - 1);
+    expect(c.controls().filter((f) => f.t === "rst")).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await next).toBe("timeout");
+  });
+
+  it.each(["text/event-stream-x", "text/event-stream.v2", "application/x-text/event-stream", "text/event-streamx"])(
+    "takes %s for an ordinary body",
+    async (type) => {
+      vi.useFakeTimers();
+      const c = client();
+      const pending = c.client.request("atlas", { method: "GET", path: "/events", stream: true });
+      c.client.handleResponse({ t: "res", id: 1, st: 200, h: [["content-type", type]], b: true });
+      const next = (await pending).body[Symbol.asyncIterator]().next().catch((error: GhostlyHttpError) => error.code);
+      await vi.advanceTimersByTimeAsync(LIMITS.bodyIdleTimeoutMs);
+      expect(await next).toBe("timeout");
+    },
+  );
 
   it("aborts on the caller's signal and tells the peer", async () => {
     const c = client();

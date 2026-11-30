@@ -724,6 +724,11 @@ export interface ClientRequest {
   body?: Uint8Array | null;
   signal?: AbortSignal;
   maxResponseBytes?: number;
+  /**
+   * The caller hands the body on as it comes and lets go of it on `signal` (a page's own fetch): a `text/event-stream`
+   * answer is then kept open through quiet spells while it is read. One collected whole (`bytes()`) is not.
+   */
+  stream?: boolean;
 }
 
 export interface ClientResponse {
@@ -757,7 +762,9 @@ interface ClientStream {
   queue: BodyQueue | null;
   received: number;
   maxBytes: number;
-  /** A `text/event-stream` answer: its server may be quiet for minutes between events. */
+  /** Asked for as a stream (`ClientRequest.stream`). */
+  stream?: boolean;
+  /** A `text/event-stream` answer to a `stream` request: its server may be quiet for minutes between events. */
   events?: boolean;
 }
 
@@ -882,6 +889,7 @@ export class HttpClient {
         queue: null,
         received: 0,
         maxBytes: request.maxResponseBytes ?? LIMITS.maxResponseBodyBytes,
+        stream: request.stream,
       };
       this.streams.set(id, stream);
       stream.headersTimer = setTimeout(
@@ -925,7 +933,7 @@ export class HttpClient {
 
     const queue = new BodyQueue(this.unread);
     stream.queue = queue;
-    stream.events = frame.h.some(([name, value]) => name.toLowerCase() === "content-type" && /^\s*text\/event-stream\b/i.test(value));
+    stream.events = stream.stream && frame.h.some(([name, value]) => name.toLowerCase() === "content-type" && /^\s*text\/event-stream\s*(;|$)/i.test(value));
     if (frame.b) this.armIdleTimer(frame.id, stream);
     else this.finish(frame.id);
 
@@ -996,13 +1004,17 @@ export class HttpClient {
   }
 
   /**
-   * A body quiet for `bodyIdleTimeoutMs` is let go, but an event stream stays open while its reader waits for the next
-   * event, as a browser keeps it: cut, its EventSource would reconnect every quiet spell and lose what came in between.
+   * A body quiet for `bodyIdleTimeoutMs` is let go, but an event stream asked for as a stream stays open while its reader
+   * waits for the next event, as a browser keeps it, up to `eventStreamIdleTimeoutMs`: cut, its EventSource would
+   * reconnect every quiet spell and lose what came in between. `quiet`: the spells it has been quiet already.
    */
-  private armIdleTimer(id: number, stream: ClientStream): void {
+  private armIdleTimer(id: number, stream: ClientStream, quiet = 0): void {
     clearTimeout(stream.idleTimer);
     stream.idleTimer = setTimeout(() => {
-      if (stream.events && stream.queue?.awaited) return this.armIdleTimer(id, stream);
+      const waited = (quiet + 1) * LIMITS.bodyIdleTimeoutMs;
+      if (stream.events && stream.queue?.awaited && waited < LIMITS.eventStreamIdleTimeoutMs) {
+        return this.armIdleTimer(id, stream, quiet + 1);
+      }
       this.abort(id, new GhostlyHttpError("timeout", "Response body timed out"));
     }, LIMITS.bodyIdleTimeoutMs);
   }
