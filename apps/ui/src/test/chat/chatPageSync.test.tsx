@@ -380,7 +380,10 @@ describe("Sidebar & AppBadge: initial 1:1 hydration and search", () => {
     return children;
   }
 
-  afterEach(() => { setAppBadgeTarget(null); vi.restoreAllMocks(); });
+  afterEach(() => { setAppBadgeTarget(null); vi.restoreAllMocks(); vi.useRealTimers(); });
+  /** The 3 s refresh polls of the chat list and the badge (`REFRESH_MS = 3000`) run on fake time: the rest stays real. */
+  const fakePolls = () => vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setInterval", "clearInterval"] });
+  const pastPolls = () => act(() => vi.advanceTimersByTimeAsync(3_200));
 
   it("holds chat-list aria-busy and preserves appBadge until engine-backed 1:1 chats hydrate, never flashing 'No messages' or 0 unread", async () => {
     const { startSessionSync } = await import("@ghostly/browser/platform/sync");
@@ -494,6 +497,7 @@ describe("Sidebar & AppBadge: initial 1:1 hydration and search", () => {
       clearAppBadge: async () => { badgeCalls.push(0); },
     });
 
+    fakePolls();
     startSessionSync();
     const linkAna = linkView({ id: LINK_A, peerPubKeyZ32: PEER_A, profile: "paired-chat/1", lastMessageAt: NOW - 1_000 } as never);
     fakeEngine.update({ groupsLoaded: true, groups: [], links: [linkAna] });
@@ -522,8 +526,8 @@ describe("Sidebar & AppBadge: initial 1:1 hydration and search", () => {
       links: [linkAna, { ...linkCara, lastMessageAt: NOW + 10, identitySharedAt: NOW + 10 }],
     }));
 
-    // Wait past Sidebar's 3 s refresh poll (`REFRESH_MS = 3000`).
-    await act(() => new Promise((resolve) => setTimeout(resolve, 3_200)));
+    // Past Sidebar's 3 s refresh poll.
+    await pastPolls();
 
     expect(isEngineBacked("cara")).toBe(false);
     expect(areSessionsHydrated()).toBe(true);
@@ -555,6 +559,7 @@ describe("Sidebar & AppBadge: initial 1:1 hydration and search", () => {
       clearAppBadge: async () => { badgeCalls.push(0); },
     });
 
+    fakePolls();
     startSessionSync();
     fakeEngine.update({ groupsLoaded: undefined, groups: [], links: [] });
     const { engine } = renderApp(<UpdateProvider><AppIcon><Sidebar /></AppIcon></UpdateProvider>);
@@ -572,7 +577,7 @@ describe("Sidebar & AppBadge: initial 1:1 hydration and search", () => {
     // `restoreChat` then publishes Ana's live link with `lastMessageAt` set before `messages` arrives.
     const linkAna = linkView({ id: LINK_A, peerPubKeyZ32: PEER_A, profile: "paired-chat/1", lastMessageAt: NOW - 1_000 } as never);
     act(() => engine.update({ groupsLoaded: true, groups: [], links: [linkAna] }));
-    await act(() => new Promise((resolve) => setTimeout(resolve, 3_200)));
+    await pastPolls();
 
     expect(areSessionsHydrated()).toBe(false);
     expect(screen.getByTestId("chat-list")).toHaveAttribute("aria-busy", "true");
