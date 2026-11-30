@@ -28,6 +28,7 @@ import type {
   EscrowMarketPostResult,
   EscrowProposeRequest,
   EscrowSettleRequest,
+  EscrowSweepRequest,
   EscrowView,
 } from "../engine/escrowOps";
 
@@ -730,6 +731,7 @@ export interface EngineApi {
   escrowDispute(params: EscrowDisputeRequest): EscrowCommandResult;
   escrowArbitrate(params: EscrowArbitrateRequest): EscrowActionResult;
   escrowCancel(params: { id: string; linkId?: string; reason?: string }): EscrowCommandResult;
+  escrowSweepPayout(params: EscrowSweepRequest): EscrowActionResult;
   escrowMarketPost(params: EscrowMarketPostRequest): EscrowMarketPostResult;
   escrowMarketList(params?: { linkId?: string; listingType?: PlsMarketListingType; search?: string }): PlsMarketListingFrame[];
   escrowMarketClose(params: { linkId: string; id: string }): EscrowMarketPostResult;
@@ -783,6 +785,7 @@ export interface RpcResponse {
   id: number;
   result?: unknown;
   error?: string;
+  code?: string;
 }
 
 /**

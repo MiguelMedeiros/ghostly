@@ -247,6 +247,8 @@ export class EngineServer implements PeerServer {
       else if (tell) response.result = await method.call(this.node, params);
     } catch (error) {
       response.error = errorLine(error);
+      const code = (error as { code?: unknown } | undefined)?.code;
+      if (typeof code === "string") response.code = code;
     }
     try {
       client.post(response);

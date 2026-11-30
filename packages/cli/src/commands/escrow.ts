@@ -371,4 +371,32 @@ export const commands: Record<string, Command> = {
       esplora: nonEmptyFlag(options, "esplora", "an Esplora URL"),
     }),
   },
+
+  "escrow sweep": {
+    method: "escrow.sweep",
+    args: ["escrow", "toAddress"],
+    usage: "escrow sweep <escrow> <to-address> [--chat <chat|group>] [--fee-rate n] [--max-fee-percent n] [--esplora <url>] [--owner-chat <chat>] [--auto-approve-sats n] [--approval-id <id>] [--confirm] [--wait-approval] [--timeout s]",
+    summary: "Sweep settled fallback auto-payout UTXOs via BIP-341 Taproot key-path Schnorr spend to an external Testnet/Signet address",
+    options: {
+      chat: chatOpt,
+      "fee-rate": { type: "number", description: "Miner fee rate in sat/vB (>= 1)" },
+      "max-fee-percent": { type: "number", description: "Maximum miner fee cap as percentage of payout (<= 10)" },
+      esplora: esploraOpt,
+      ...ownerGateOptions,
+    },
+    params: ({ options }, a) => ({
+      escrow: a.escrow,
+      toAddress: a.toAddress,
+      chat: nonEmptyFlag(options, "chat", "a chat or group"),
+      feeRate: options["fee-rate"],
+      maxFeePercent: options["max-fee-percent"],
+      esplora: nonEmptyFlag(options, "esplora", "an Esplora URL"),
+      ownerChat: nonEmptyFlag(options, "owner-chat", "an owner chat"),
+      autoApproveSats: options["auto-approve-sats"],
+      approvalId: nonEmptyFlag(options, "approval-id", "an approval id"),
+      confirm: options.confirm === true,
+      waitApproval: options["wait-approval"] === true,
+      timeout: options.timeout,
+    }),
+  },
 };

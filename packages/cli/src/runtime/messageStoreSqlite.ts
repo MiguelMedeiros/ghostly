@@ -18,6 +18,7 @@ import {
 } from "@ghostly/browser/engine/storagePort";
 import { foldText } from "@ghostly/browser/shared/fold";
 import { withoutFrame } from "@ghostly/browser/shared/messageChanges";
+import { isHiddenPlsEscrowProtocolMessage } from "@ghostly/browser/shared/plsEscrowFilter";
 import { isSealedField } from "@ghostly/browser/shared/profileKey";
 import { isSystemLine } from "@ghostly/browser/shared/systemLines";
 import type { MessagePage, StoredMessage } from "@ghostly/browser/shared/types";
@@ -564,11 +565,13 @@ export class SqliteMessageStore {
         if (scanned >= scanLimit) { truncated = true; break outer; }
         scanned++;
         newestRow ??= row;
-        if (!row.event && !row.groupPay) {
+        if (!row.event && !row.groupPay && !isHiddenPlsEscrowProtocolMessage(row)) {
           lastMessage ??= row;
           if (row.sender !== "me") lastPeerMessage ??= row;
         }
-        if (needMention && row.mentioned && !row.mentionedByEdit) lastMentionMessage ??= row;
+        if (needMention && row.mentioned && !row.mentionedByEdit && !isHiddenPlsEscrowProtocolMessage(row)) {
+          lastMentionMessage ??= row;
+        }
         if (allFound()) break outer;
       }
       if (!page.more) break;
