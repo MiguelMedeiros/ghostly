@@ -117,10 +117,10 @@ export function trimEndOf(text: string, chars: string): string {
   return end === text.length ? text : text.slice(0, end);
 }
 
-/** What a token is copied with before it: quotes, guillemets, brackets, a backtick. */
-const PASTE_OPENERS = "\"'“‘«‹<[({`";
-/** What a token is copied with after it: those closed, and a sentence's marks. */
-const PASTE_CLOSERS = "\"'”’»›>])}`.,!?;:…";
+/** What a token is copied with before it: quotes and guillemets (German "„", "‚" and "»" too), brackets, a backtick. */
+const PASTE_OPENERS = "\"'“‘«‹„‚»›<[({`";
+/** What a token is copied with after it: those closed ("“", "‘", "«", "‹" in German), and a sentence's marks. */
+const PASTE_CLOSERS = "\"'”’»›“‘«‹>])}`.,!?;:…";
 const PASTE_SPACES = " \t\n\r\u00a0\u202f";
 
 /**
