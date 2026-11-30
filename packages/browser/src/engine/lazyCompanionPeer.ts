@@ -34,7 +34,8 @@ async function hasSavedState(): Promise<boolean> {
     const saved = await wrap<unknown>(s.get(STORE_KEY));
     return Boolean(saved && typeof saved === "object");
   } catch {
-    return false;
+    // Unknown is not "none": the manager's own read then reports the failure instead of an empty, switched-off view.
+    return true;
   }
 }
 
@@ -49,29 +50,37 @@ export function lazyCompanionPeer(host: CompanionPeerHost) {
   let started = false;
   let stopped = false;
 
+  const make = async (): Promise<CompanionPeerManager> => {
+    const { CompanionPeerManager: Manager } = await import("./companionPeer");
+    const made = new Manager(host);
+    if (stopped) {
+      await made.stop();
+      instance = made;
+      return made;
+    }
+    try {
+      // Not started (a limited engine): read the stored record anyway, so status, pair and turning it on act on the
+      // stored pairing; a manager that never read it would make a new identity and save it over the stored one.
+      // `started` is read again after the read: a start (leaving limited mode) that lands while it runs only awaits
+      // this same `ensure()`, so it has to start the manager here or its companions are never dialled.
+      await made.load();
+      if (started && !stopped) await made.start();
+    } catch (error) {
+      await made.stop();
+      throw error;
+    }
+    if (stopped) await made.stop();
+    instance = made;
+    host.emitState();
+    return made;
+  };
+
   const ensure = (): Promise<CompanionPeerManager> => {
     if (instance) return Promise.resolve(instance);
-    return (loading ??= import("./companionPeer").then(
-      async ({ CompanionPeerManager: Manager }) => {
-        const made = new Manager(host);
-        if (stopped) {
-          await made.stop();
-          instance = made;
-          return made;
-        }
-        if (started) {
-          await made.start();
-          if (stopped) await made.stop();
-        }
-        instance = made;
-        host.emitState();
-        return made;
-      },
-      (error: unknown) => {
-        loading = undefined;
-        throw error;
-      },
-    ));
+    return (loading ??= make().catch((error: unknown) => {
+      loading = undefined;
+      throw error;
+    }));
   };
 
   return {
