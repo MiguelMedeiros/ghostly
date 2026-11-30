@@ -1,4 +1,4 @@
-import { AWAITING_PEER_MS, COMMUNITY_LIMITS, DHT_EDIT_FITS, DHT_PACKET_BUDGET, DHT_TEXT_FITS, decodeCommunityLink, decodeGroupEntryLink, GROUP_EDIT_TEXT_BYTES, GROUP_LIMITS, inviteLink, LIMITS, MENTION_EVERYONE, MENTION_LIMITS, normalizeRelayUrl, ownInviteRefusal, parseLinkPreview, relayUrlProblem, replySnippet, STATUS_CARD_LIMITS, statusCardBytes, TYPING_KINDS, type GroupMention, type LinkPreview, type TypingKind } from "@ghostly/core";
+import { AWAITING_PEER_MS, COMMUNITY_LIMITS, DHT_EDIT_FITS, DHT_PACKET_BUDGET, DHT_TEXT_FITS, decodeCommunityLink, decodeGroupEntryLink, ESCROW_LIMITS, GROUP_EDIT_TEXT_BYTES, GROUP_LIMITS, inviteLink, LIMITS, MENTION_EVERYONE, MENTION_LIMITS, normalizeRelayUrl, ownInviteRefusal, parseLinkPreview, relayUrlProblem, replySnippet, STATUS_CARD_LIMITS, statusCardBytes, TYPING_KINDS, type GroupMention, type LinkPreview, type TypingKind } from "@ghostly/core";
 import type { EngineState, GroupView, LinkView, Settings, StoredMessage } from "@ghostly/browser/shared/types";
 import { iceServerProblem, iceServerSetting } from "@ghostly/browser/shared/ice";
 import { shownAddress } from "@ghostly/browser/shared/shownAddress";
@@ -95,6 +95,11 @@ const SETTABLE_KINDS = {
   escrowAutoApproveSats: "number", escrowOwnerChat: "string",
 } as const satisfies Partial<Record<keyof Settings, "strings" | "string" | "boolean" | "ice" | "number">>;
 export const SETTABLE: Record<string, "strings" | "string" | "boolean" | "ice" | "number"> = SETTABLE_KINDS;
+/**
+ * The highest value a number setting takes, said in its refusal (`settings set`, here and in main.ts): the engine's
+ * own cap (settingsPatch.ts), which refused `escrowAutoApproveSats 9007199254740991` as `engine` without naming it.
+ */
+export const SETTING_MAX: Readonly<Record<string, number>> = { escrowAutoApproveSats: ESCROW_LIMITS.maxSats };
 
 type Settable = keyof typeof SETTABLE_KINDS;
 /**
@@ -540,7 +545,10 @@ const METHODS: Record<string, Method> = {
       if (kind === "strings" && !(Array.isArray(value) && value.every((v) => typeof v === "string"))) throw new CliError("bad_request", `${key} must be a list of strings`);
       if (kind === "string" && typeof value !== "string") throw new CliError("bad_request", `${key} must be a string`);
       if (kind === "boolean" && typeof value !== "boolean") throw new CliError("bad_request", `${key} must be true or false`);
-      if (kind === "number" && !(typeof value === "number" && Number.isSafeInteger(value) && value >= 0)) throw new CliError("bad_request", `${key} must be a whole number from 0 up`);
+      if (kind === "number") {
+        const max = Object.hasOwn(SETTING_MAX, key) ? SETTING_MAX[key] : undefined;
+        if (!(typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && (max === undefined || value <= max))) throw new CliError("bad_request", `${key} must be a whole number from 0 ${max === undefined ? "up" : `to ${max}`}`);
+      }
       // The engine keeps the relays it can read and drops the rest unsaid, and says "Enter at least one relay address"
       // for a list with none (node.ts `updateSettings`): the first one it can't read is named here, as the app's
       // Settings does (a blank entry is no relay, as a blank line there); an empty list stays the engine's to refuse.

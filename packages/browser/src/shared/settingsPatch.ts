@@ -26,7 +26,7 @@ export function settingsPatchProblem(patch: Record<string, unknown>): string | n
     patch.escrowAutoApproveSats !== undefined &&
     !(typeof patch.escrowAutoApproveSats === "number" && Number.isSafeInteger(patch.escrowAutoApproveSats) && patch.escrowAutoApproveSats >= 0 && patch.escrowAutoApproveSats <= 2_100_000_000_000_000)
   ) {
-    return "escrowAutoApproveSats is a non-negative integer number of test sats";
+    return "escrowAutoApproveSats is a whole number of test sats from 0 to 2100000000000000";
   }
   if (patch.escrowOwnerChat !== undefined && typeof patch.escrowOwnerChat !== "string") return "escrowOwnerChat is a text";
   return null;
