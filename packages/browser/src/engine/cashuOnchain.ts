@@ -2680,7 +2680,11 @@ export class CashuOnchainManager {
    * - Reconciles expired/failed swaps with `CashuWallet` so `UNSPENT` Cashu proofs are automatically unreserved.
    * - Wipes sealed secrets from storage only once terminal (`claimed`, `refunded`, `failed`).
    */
-  async recoverPendingOnchainSwaps(params?: { network?: WalletNetwork }): Promise<PendingOnchainSwapView[]> {
+  async recoverPendingOnchainSwaps(params?: {
+    network?: WalletNetwork;
+    /** Only the withdrawals of these mints (a mint's removal waits for its own, not for every mint's). */
+    mints?: readonly string[];
+  }): Promise<PendingOnchainSwapView[]> {
     return this.recoveryPass(params, true);
   }
 
@@ -2696,7 +2700,7 @@ export class CashuOnchainManager {
    * the earliest one.
    */
   private async recoveryPass(
-    params: { network?: WalletNetwork } | undefined,
+    params: { network?: WalletNetwork; mints?: readonly string[] } | undefined,
     everyOne: boolean,
   ): Promise<PendingOnchainSwapView[]> {
     const stored = await this.readAllStoredSwaps();
@@ -2704,21 +2708,24 @@ export class CashuOnchainManager {
     const openIds = new Set(open.map((s) => s.id));
     this.recoveryPace.keepOnly(openIds);
     for (const id of this.recoveryMarks.keys()) if (!openIds.has(id)) this.recoveryMarks.delete(id);
-    const pending = open.filter((s) => !params?.network || s.network === params.network);
+    const wantedMints = params?.mints ? new Set(params.mints) : undefined;
+    const pending = open.filter(
+      (s) => (!params?.network || s.network === params.network) && (!wantedMints || wantedMints.has(s.mint)),
+    );
     const rowMark = (s: StoredOnchainSwap) => `${s.state}|${s.updatedAt}`;
     let nextAt = Number.POSITIVE_INFINITY;
 
-    for (const swap of pending) {
+    const recoverOne = async (swap: StoredOnchainSwap): Promise<void> => {
       if (this.activeSwaps.has(swap.id)) {
         nextAt = Math.min(nextAt, Date.now() + this.recoveryIntervalMs);
-        continue;
+        return;
       }
       const mark = rowMark(swap);
       // Changed since the last pass (a watch, a background settle): asked at once.
       if (this.recoveryMarks.get(swap.id) !== mark) this.recoveryPace.forget(swap.id);
       if (!everyOne && !this.recoveryPace.due(swap.id, Date.now())) {
         nextAt = Math.min(nextAt, this.recoveryPace.at(swap.id, Date.now()));
-        continue;
+        return;
       }
       let updated: StoredOnchainSwap | null;
       try {
@@ -2732,13 +2739,29 @@ export class CashuOnchainManager {
       if (updated && isTerminalOnchainSwapState(updated.state)) {
         this.recoveryPace.forget(swap.id);
         this.recoveryMarks.delete(swap.id);
-        continue;
+        return;
       }
       const after = updated ? rowMark(updated) : mark;
       this.recoveryPace.missed(swap.id, Date.now(), after !== mark);
       this.recoveryMarks.set(swap.id, after);
       nextAt = Math.min(nextAt, this.recoveryPace.at(swap.id, Date.now()));
+    };
+
+    // One mint that hangs (up to 20 s an ask) holds up only its own withdrawals: a mint's NUT-05 withdrawals are asked
+    // one after another, in stored order, while other mints' lines and each Boltz withdrawal (it waits on its own swap
+    // at Boltz and on Esplora) run beside them.
+    const lines = new Map<string, StoredOnchainSwap[]>();
+    for (const swap of pending) {
+      const line = swap.route === "nut05_onchain" ? `mint ${swap.mint}` : `boltz ${swap.id}`;
+      const queued = lines.get(line);
+      if (queued) queued.push(swap);
+      else lines.set(line, [swap]);
     }
+    await Promise.allSettled(
+      [...lines.values()].map(async (line) => {
+        for (const swap of line) await recoverOne(swap);
+      }),
+    );
 
     if (nextAt !== Number.POSITIVE_INFINITY && !this.stopped) {
       this.scheduleRecovery(nextAt - Date.now());
