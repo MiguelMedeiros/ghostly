@@ -205,6 +205,7 @@ The rows are in alphabetical order of their first command, and every command of 
 | `wallet list [--network n]` | Wallets and balances, and what `wallet create` can make on each network |
 | `wallet receive <sats>`, `wallet address <type>`, `wallet redeem [<token> \| -]`, `wallet history` | Receive, and what came and went. `wallet receive` with no Cashu wallet (and no other Lightning source) of the network, and `wallet address` with no wallet of its type, are refused (`no_wallet`) naming the `wallet create` to run. `wallet redeem` reads the token from stdin when none is given or `-`, which keeps it out of `ps` and the shell's history |
 | `wallet remove <type> [--network n] [--card id] [--accept-loss]` | Refused while it holds money or waits for some, unless `--accept-loss` |
+| `wallet withdraw-onchain <sats> [<address>] [--mint <url>] [--network testnet\|mainnet] [--fee-rate n] [--quote-only] [--confirm] [--confirm-real]` | Withdraw Cashu ecash to Bitcoin Layer 1 (direct NUT-05 `onchain` melt when advertised by the mint, else a non-custodial Boltz v2 Taproot Reverse Swap). `<address>` defaults to a fresh receive address from your BDK wallet (`bdk`). `--quote-only` prints the route and fee breakdown without spending proofs; Mainnet withdrawals require `--confirm` or `--confirm-real` |
 | `x401 credential add <file\|-> [--label name]`, `x401 credential list [--show-secret]`, `x401 credential remove <id>` | x401 credentials ([WISP 3xx](../../docs/wisps/3xx-x401.md), a draft: test credentials only): keep an issued SD-JWT VC bound to a key from `x401 key new` (a label is up to 80 characters on one line), list them (claim paths; values only with `--show-secret`), remove one with its key. Never shared with contacts |
 | `x401 key new` | A fresh P-256 holder key, one per credential: give its public JWK to the issuer. The 8 newest keys wait for a credential; a ninth drops the oldest (`dropped` names it) |
 
@@ -476,7 +477,7 @@ The daemon listens on a Unix socket in the profile's folder (`daemon.sock`, 0600
 Methods: `status`, `status.get|set|clear`, `profile.get|set`, `settings.get|set`, `invite.create|join`, `chat.list|get|history|send|retry|
 delete|details|rename|remove|transport|connect|disconnect|verify|wait|pay|request|payRequest|accept|edit|react|pin|forward|typing`,
 `group.create|join|list|get|history|send|edit|react|leave|forget|accept|decline|typing|auto`, `wallet.list|create|remove|faucet|history|
-receive|address|redeem`, `wallet.mint.add`, `lightning.default|rename`, `pay`, `payment.list|check|reclaim`,
+receive|address|redeem|withdrawOnchain`, `wallet.mint.add`, `lightning.default|rename`, `pay`, `payment.list|check|reclaim`,
 `file.send|list|action|wait|save`, `group.invite|remove|admin|rotate|link|picture|call|hub|rename`, `profile.picture|backup`,
 `saved.add|list|remove`, `button.press|update`, `task.send|update`, `routine.send|update`, `usage.send`,
 `identity.providers|list|add|complete|cancel|remove|share|withdraw|contact|recheck`, `x401.key.new`,

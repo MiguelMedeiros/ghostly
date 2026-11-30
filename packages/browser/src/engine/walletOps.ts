@@ -19,7 +19,7 @@ import { hasSavedCustomProviders, loadedProviderRegistry, loadProviderRegistry }
 import type { ProviderRegistry } from "./paymentAdapters/providers/registry";
 import { onAdaptersChanged, registeredLightningProviders, registeredOnchainProviders } from "../plugins/registry";
 import type { EngineApi } from "../shared/rpc";
-import { TEST_USDT_FAUCET_AMOUNT, WALLET_NETWORKS, walletNetworkOf, type PaymentNetworks, type PaymentReview, type PaymentTarget, type WalletNetwork } from "@ghostly/core";
+import { BITCOIN_NETWORKS, TEST_USDT_FAUCET_AMOUNT, WALLET_NETWORKS, walletNetworkOf, type BitcoinNetwork, type PaymentNetworks, type PaymentReview, type PaymentTarget, type WalletNetwork } from "@ghostly/core";
 import { ModeChanged, networkLabel, WrongNetworkError } from "./paymentAdapters/modeGate";
 import { assertConfirmedReal, createTiming, WALLET_NAMES, createFailure, crossNetwork, paymentNetwork, paymentNetworksOf, walletInstances } from "./paymentAdapters/walletInstances";
 import { migrateWalletNetworks } from "./paymentAdapters/walletNetworks";
@@ -34,7 +34,27 @@ import { awayFrom, setAwayWallets, setSingleWriterGate, refuseAway } from "./pay
 import { breezDatabaseInUse } from "./paymentAdapters/providers/breezDatabases";
 import { journaledPayment } from "./paymentAdapters/providers/lightningService";
 import { DEFAULT_MINTS, TEST_MINT, mintNetwork } from "../shared/mints";
-import type { StoredLink, StoredPayment, NetworkWalletsView, WalletAwaitingView, MintView, WalletCreate, WalletRemove, WalletTestCoins, TestCoinsResult, WalletInstanceView, WalletOffer, WalletTx, WalletType, WalletView } from "../shared/types";
+import type {
+  CashuOnchainQuoteRequest,
+  CashuOnchainQuoteView,
+  CashuOnchainSwapView,
+  CashuOnchainWithdrawRequest,
+  MintView,
+  NetworkWalletsView,
+  PendingOnchainSwapView,
+  StoredLink,
+  StoredPayment,
+  TestCoinsResult,
+  WalletAwaitingView,
+  WalletCreate,
+  WalletInstanceView,
+  WalletOffer,
+  WalletRemove,
+  WalletTestCoins,
+  WalletTx,
+  WalletType,
+  WalletView,
+} from "../shared/types";
 import { WALLET_TYPES } from "../shared/types";
 import { forgetWallet, mainnetBalances, markBackedUp, observeBalances, putOff, type BackupReminders } from "../shared/backupReminder";
 import { ENGLISH_REMOVAL, removalRisksFunds, walletRemoval } from "../shared/walletRemoval";
@@ -196,17 +216,53 @@ export class WalletOps {
     return this.node.settings.mints.filter((mint) => mintNetwork(mint) === wanted);
   }
 
-  readonly wallet = new CashuWallet((network) => this.node.networkMints(network), {
-    onChange: () => this.walletChanged(),
-    // The mints settle their own invoices and payments; the Lightning journal learns it from here.
-    onQuotePaid: (quote) => void this.lightnings[mintNetwork(quote.mint)].reportInvoicePaid(quote.invoice, { paymentId: quote.paymentId, mint: quote.mint }),
-    onMeltResolved: (melt, paid, fee) => void this.lightnings[mintNetwork(melt.mint)].reportPaymentResolved(melt.request, paid, { paymentId: melt.paymentId, mint: melt.mint, fee }),
-    onTestMintNeeded: async (mint) => void (await this.node.walletAddMint({ url: mint })),
-    // A redeem finished after its call was over: the chat it belongs to learns of it, and ecash of ours that came
-    // back this way ends its review as any ecash taken back does. The wallet waits for this before it lets the swap go.
-    onSwapSettled: (swap, done) => this.desk.onSwapSettled(swap, done).then(() => (swap.payment?.direction === "out" ? this.reviewTakenBack(swap.payment.id) : undefined)),
-    requestClosed: (paymentId) => this.node.requestClosed(paymentId),
-  }, () => this.node.settings.mints);
+  readonly wallet = new CashuWallet(
+    (network) => this.node.networkMints(network),
+    {
+      onChange: () => this.walletChanged(),
+      // The mints settle their own invoices and payments; the Lightning journal learns it from here.
+      onQuotePaid: (quote) => void this.lightnings[mintNetwork(quote.mint)].reportInvoicePaid(quote.invoice, { paymentId: quote.paymentId, mint: quote.mint }),
+      onMeltResolved: (melt, paid, fee) => void this.lightnings[mintNetwork(melt.mint)].reportPaymentResolved(melt.request, paid, { paymentId: melt.paymentId, mint: melt.mint, fee }),
+      onTestMintNeeded: async (mint) => void (await this.node.walletAddMint({ url: mint })),
+      // A redeem finished after its call was over: the chat it belongs to learns of it, and ecash of ours that came
+      // back this way ends its review as any ecash taken back does. The wallet waits for this before it lets the swap go.
+      onSwapSettled: (swap, done) => this.desk.onSwapSettled(swap, done).then(() => (swap.payment?.direction === "out" ? this.reviewTakenBack(swap.payment.id) : undefined)),
+      requestClosed: (paymentId) => this.node.requestClosed(paymentId),
+    },
+    () => this.node.settings.mints,
+    {
+      fetch: (...request) => (this.node.options.lnurlFetch ?? globalThis.fetch)(...request),
+      resolveBdkDestination: async (network) => {
+        await this.ensureProviders();
+        const address = await this.bitcoins[network].receiveAddress();
+        const view = this.bitcoins[network].view;
+        const bitcoinNetwork =
+          view.network && BITCOIN_NETWORKS.includes(view.network as BitcoinNetwork)
+            ? (view.network as BitcoinNetwork)
+            : undefined;
+        const esplora = view.config?.esplora?.trim();
+        return {
+          address,
+          ...(bitcoinNetwork ? { bitcoinNetwork } : {}),
+          ...(esplora ? { esploraUrls: [esplora] } : {}),
+        };
+      },
+      configuredChainContext: (network) => {
+        const view = this.bitcoins[network]?.view;
+        if (!view) return undefined;
+        const bitcoinNetwork =
+          view.network && BITCOIN_NETWORKS.includes(view.network as BitcoinNetwork)
+            ? (view.network as BitcoinNetwork)
+            : undefined;
+        const esplora = view.config?.esplora?.trim();
+        if (!bitcoinNetwork && !esplora) return undefined;
+        return {
+          ...(bitcoinNetwork ? { bitcoinNetwork } : {}),
+          ...(esplora ? { esploraUrls: [esplora] } : {}),
+        };
+      },
+    },
+  );
 
   /** A chat request of ours that nobody is meant to pay any more: its invoice is asked about only once it expired. */
   requestClosed(paymentId: string): boolean {
@@ -483,7 +539,7 @@ export class WalletOps {
       everything = everything.concat(view.history);
       // A network's own story: test ecash is not mixed into the story of real money, nor the reverse.
       const history = view.history.filter((tx) => !tx.mint || mintNetwork(tx.mint) === network);
-      networks[network] = { mints: this.withWaits(view.mints, awaiting.mints), balance: view.balance, setAside: view.setAside, openSwaps: view.openSwaps, swapsAmount: view.swapsAmount, unconfirmed: view.unconfirmed, history, feesPaid: history.reduce((sum, tx) => sum + tx.fee, 0),
+      networks[network] = { mints: this.withWaits(view.mints, awaiting.mints), balance: view.balance, setAside: view.setAside, openSwaps: view.openSwaps, swapsAmount: view.swapsAmount, unconfirmed: view.unconfirmed, ...(view.pendingOnchainSwaps ? { pendingOnchainSwaps: view.pendingOnchainSwaps } : {}), history, feesPaid: history.reduce((sum, tx) => sum + tx.fee, 0),
         ark: this.arkWallets[network].view, bark: this.barkWallets[network].view, fedimint: this.fedimintWallets[network].view, spark: this.sparkWallets[network].view,
         usdt: this.usdtWallets[network].view, lightning: this.lightnings[network].view, lightnings: this.lightnings[network].views(), bitcoin: this.bitcoins[network].view, awaiting: awaiting.networks[network] };
     }
@@ -501,7 +557,7 @@ export class WalletOps {
       if (this.node.walletFeedbackReady && fresh && tx.amount > 0 && tx.timestamp >= this.node.feedbackStartedAt) {
         // Get test coins is a Lightning receipt: ecash in carries a contact's memo, which may read the same.
         if (tx.kind === "lightning-in" || tx.kind === "ecash-in") this.node.feedback("coin", tx.id, undefined, false, tx.kind === "lightning-in" && tx.note === TEST_COINS_NOTE ? "testcoins" : undefined);
-        if (tx.kind === "lightning-out") this.node.feedback("confirmed", tx.id);
+        if (tx.kind === "lightning-out" || tx.kind === "onchain-out") this.node.feedback("confirmed", tx.id);
       }
     }
     this.node.walletFeedbackReady = true;
@@ -1660,6 +1716,26 @@ export class WalletOps {
   async reclaimPayment({ paymentId }: { paymentId: string }): Promise<void> {
     await this.desk.reclaim(paymentId);
     await this.reviewTakenBack(paymentId);
+  }
+
+  async quoteCashuToOnchain(params: CashuOnchainQuoteRequest): Promise<CashuOnchainQuoteView> {
+    return this.wallet.quoteCashuToOnchain(params);
+  }
+
+  async withdrawCashuToOnchain(params: CashuOnchainWithdrawRequest): Promise<CashuOnchainSwapView> {
+    const view = await this.wallet.withdrawCashuToOnchain(params);
+    await this.node.refreshWallet();
+    return view;
+  }
+
+  async listPendingOnchainSwaps(params?: { network?: WalletNetwork; includeTerminal?: boolean }): Promise<PendingOnchainSwapView[]> {
+    return this.wallet.listPendingOnchainSwaps(params);
+  }
+
+  async recoverPendingOnchainSwaps(params?: { network?: WalletNetwork }): Promise<PendingOnchainSwapView[]> {
+    const swaps = await this.wallet.recoverPendingOnchainSwaps(params);
+    await this.node.refreshWallet();
+    return swaps;
   }
 
 

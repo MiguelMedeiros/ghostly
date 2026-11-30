@@ -297,6 +297,33 @@ const engineCode = (error: unknown) => error instanceof Error ? (error as { engi
 const NO_MINT = /^(No mint could create an invoice: No mint configured|You have no (Mainnet|Testnet) Cashu wallet: create one in Wallet → New)$/;
 function walletRefusal(error: unknown): unknown {
   if (!(error instanceof Error) || error instanceof CliError) return error;
+  if (error.name === "CashuOnchainSwapError") {
+    const swapCode = (error as { code?: unknown }).code;
+    if (swapCode === "unconfirmed_real_money") return new CliError("confirm", error.message);
+    if (swapCode === "network_unreachable" || swapCode === "no_mint" || swapCode === "no_bitcoin_wallet") {
+      return new CliError("unavailable", error.message);
+    }
+    if (
+      swapCode === "network_mismatch" ||
+      swapCode === "insufficient_funds" ||
+      swapCode === "fee_above_cap" ||
+      swapCode === "unsupported_onchain_melt"
+    ) {
+      return new CliError("refused", error.message);
+    }
+    if (
+      swapCode === "invalid_input" ||
+      swapCode === "invalid_address" ||
+      swapCode === "unsupported_address_type" ||
+      swapCode === "dust_amount" ||
+      swapCode === "amount_below_minimum" ||
+      swapCode === "amount_above_maximum" ||
+      swapCode === "fee_below_relay_floor"
+    ) {
+      return new CliError("bad_request", error.message);
+    }
+    return new CliError("engine", error.message);
+  }
   // A mint asked for a swap that has not answered (the engine's `SwapUnsettledError`, by its name, or a chat payment's
   // error that carries it as `unsettled`): nothing is known to have failed, try again later, as a mint that cannot be
   // reached at all is `unavailable`.
@@ -437,6 +464,36 @@ const WALLETS: Record<string, Method> = {
 
   async "wallet.redeem"(ctx, params) {
     return node(ctx).walletReceiveToken({ token: await tokenShape(params) }).catch((error: unknown) => { throw mintNotOffered(error) ?? mintNotAdded(error) ?? error; });
+  },
+
+  async "wallet.withdrawOnchain"(ctx, params) {
+    const amount = num(params, "amount", 0, { min: 1, whole: true });
+    if (!amount) throw new CliError("bad_request", "amount is required");
+    const n = network(params);
+    const quoteOnly = bool(params, "quoteOnly");
+    const confirmed = bool(params, "confirmReal") || bool(params, "confirm");
+    if (!quoteOnly && n === "mainnet" && !confirmed) {
+      throw new CliError("confirm", "This withdraws real money (Mainnet): pass --confirm or --confirm-real to confirm this withdrawal");
+    }
+    const rawMint = str(params, "mint");
+    const mint = rawMint !== undefined ? mintUrlShape({ url: rawMint }) : undefined;
+    const address = str(params, "address")?.trim() || undefined;
+    const feeRate = params.feeRate === undefined ? undefined : num(params, "feeRate", 0, { min: 1, max: 5000 });
+    await federationsOpen(ctx);
+    const base = {
+      amountSats: amount,
+      network: n,
+      ...(address ? { destination: address } : { destination: "bdk" }),
+      ...(mint ? { mint } : {}),
+      ...(feeRate !== undefined ? { feeRateSatPerVb: feeRate } : {}),
+    };
+    if (quoteOnly) {
+      return node(ctx).quoteCashuToOnchain(base);
+    }
+    return node(ctx).withdrawCashuToOnchain({
+      ...base,
+      ...(confirmed ? { confirmedReal: true } : {}),
+    });
   },
 
   async "wallet.mint.add"(ctx, params) {

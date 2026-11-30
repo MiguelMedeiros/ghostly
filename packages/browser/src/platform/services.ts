@@ -276,6 +276,10 @@ function walletPlatform(network?: WalletNetwork, card?: string): WalletPlatform 
     receiveToken: async (token) => { const { amount, fee } = await engine.call("walletReceiveToken", { token }); return { amount, fee: fee ?? 0 }; },
     inspectCashu: async (text) => (await engine.call("walletInspectCashu", { text })).inspection,
     exportTokens: () => engine.call("walletExport", on),
+    quoteCashuToOnchain: (params) => engine.call("quoteCashuToOnchain", { ...params, ...(network ? { network } : {}) }),
+    withdrawCashuToOnchain: (params) => engine.call("withdrawCashuToOnchain", { ...params, ...(network ? { network } : {}) }),
+    listPendingOnchainSwaps: (includeTerminal) => engine.call("listPendingOnchainSwaps", { ...(network ? { network } : {}), ...(includeTerminal !== undefined ? { includeTerminal } : {}) }),
+    recoverPendingOnchainSwaps: () => engine.call("recoverPendingOnchainSwaps", on),
     backupReminder: (event) => engine.call("walletBackupReminder", event),
     async send(peerPubKeyZ32, amount, memo, confirmedReal) {
       const link = engine.linkByPeer(peerPubKeyZ32);
