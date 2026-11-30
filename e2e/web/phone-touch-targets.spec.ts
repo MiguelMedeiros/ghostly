@@ -144,6 +144,38 @@ test("on a 320 px phone the chat's Back and the composer's + and smiley are 44 p
 });
 
 /**
+ * A group's link turned off, on a phone: the admin's Turn on the link, in the Share dialog and in the members panel, was
+ * 36 px tall, while Share, Copy, New link and Turn off beside it are 44 px targets.
+ */
+test("on a phone a group link's Turn on is a 44 px target", { tag: ["@feature:app.mobile-layout", "@feature:groups.link.share"] }, async ({ peer }, testInfo) => {
+  test.setTimeout(3 * 60_000);
+  const { page } = await peer("link-off-targets", { mobile: true, viewport: { width: 375, height: 667 } });
+  const small: string[] = [];
+  const measure = async (screen: string) => {
+    for (const target of await smallTargets(page)) small.push(`${screen}: ${target.name} ${target.width}×${target.height} (${target.stops})`);
+  };
+  await page.getByTestId("sidebar-new-more").click();
+  await page.getByTestId("new-group").click();
+  await page.getByTestId("new-group-name").fill("Link off");
+  await page.getByTestId("new-group-create").click();
+  const share = page.getByTestId("group-share-dialog");
+  await measure("Share dialog, link on");
+  await share.getByTestId("group-link-disable").click();
+  await page.getByTestId("group-link-ask-confirm").click();
+  await expect(share.getByTestId("group-link")).toHaveAttribute("data-state", "off");
+  await expect(share.getByTestId("group-link-enable")).toBeVisible();
+  await measure("Share dialog, link off");
+  await page.screenshot({ path: testInfo.outputPath("share-link-off.png") });
+  await share.getByTestId("group-share-done").click();
+  await page.getByTestId("group-members").click();
+  const members = page.getByTestId("group-members-dialog");
+  await expect(members.getByTestId("group-link-enable")).toBeVisible();
+  await measure("members panel, link off");
+  await page.screenshot({ path: testInfo.outputPath("members-link-off.png") });
+  expect(small, "controls under 44 × 44 px on a phone").toEqual([]);
+});
+
+/**
  * A system line long enough to wrap (the contact's "joined the chat", in Japanese at 375 px: "<key> がチャットに参加しました")
  * took the row's whole width, which put its ⋮ against the screen's edge: the edge cut where a tap lands on it to 33 px
  * wide. A system row keeps the room the ⋮'s hit area takes, on both sides: in Arabic the ⋮ is on the left.
