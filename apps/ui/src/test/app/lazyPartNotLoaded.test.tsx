@@ -24,6 +24,7 @@ async function setupFreshApp() {
 afterEach(() => {
   vi.doUnmock("../../components/devices/CompanionSyncSection");
   vi.doUnmock("../../components/identities/AddIdentityDialog");
+  vi.doUnmock("../../components/identities/ComposerIdentities");
   vi.doUnmock("../../components/wallet/LightningAddressPay");
   vi.restoreAllMocks();
   localStorage.clear();
@@ -225,5 +226,53 @@ describe("lazy sub-surfaces whose chunk fails to load", () => {
     await user.click(within(notice).getByTestId("part-not-loaded-close"));
     expect(screen.queryByTestId("part-not-loaded")).not.toBeInTheDocument();
     expect(screen.getByTestId("lnurl-pay-open")).toHaveFocus();
+  });
+
+  it("MessageInput ComposerIdentityPicker chunk failure opens as a modal dialog instead of squeezing the composer row, and Escape returns focus to +", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    let online = false;
+    vi.doMock("../../components/identities/ComposerIdentities", () => {
+      if (!online) throw new TypeError("Failed to fetch dynamically imported module");
+      return {
+        ComposerIdentityPicker: ({ onClose }: { onClose: () => void }) => (
+          <div role="dialog" data-testid="composer-identities-loaded">
+            <button type="button" onClick={onClose}>Close identities</button>
+          </div>
+        ),
+      };
+    });
+
+    const { renderApp, ErrorBoundary } = await setupFreshApp();
+    const { MessageInput } = await import("../../components/MessageInput");
+
+    const { user } = renderApp(
+      <ErrorBoundary>
+        <MessageInput
+          onSend={async () => null}
+          identities={{ peerKey: "p".repeat(52), contact: "Ana" }}
+        />
+      </ErrorBoundary>,
+    );
+
+    await user.click(screen.getByTestId("composer-more"));
+    await user.click(await screen.findByTestId("composer-identities-button"));
+
+    const dialog = await screen.findByTestId("part-not-loaded-dialog");
+    expect(dialog).toHaveAttribute("role", "dialog");
+    expect(dialog.closest(".composer-row")).toBeNull();
+    expect(screen.queryByTestId("app-error")).not.toBeInTheDocument();
+
+    // Escape dismisses the modal notice and restores focus to the + button.
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByTestId("part-not-loaded-dialog")).not.toBeInTheDocument());
+    expect(screen.getByTestId("composer-more")).toHaveFocus();
+
+    // Reopening from + once online loads ComposerIdentityPicker cleanly.
+    online = true;
+    await user.click(screen.getByTestId("composer-more"));
+    await user.click(await screen.findByTestId("composer-identities-button"));
+    expect(await screen.findByTestId("composer-identities-loaded")).toBeInTheDocument();
   });
 });

@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type ComponentType } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ComponentType, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import { useT } from "../contexts/I18nContext";
 import { useBackdropDismiss, useDialogFocus } from "../hooks/useDismiss";
 import { reloadIfServed } from "../lib/reloadIfServed";
@@ -9,6 +10,8 @@ export interface LazyPartOptions<P> {
   dialog?: boolean;
   /** Optional close handler read from the component's own props (e.g. `onClose`, `onDone`). */
   closeOf?: (props: P) => (() => void) | undefined;
+  /** Optional element ref to return focus to when `dialog` closes after its opener menu row unmounted. */
+  fallbackOf?: (props: P) => RefObject<HTMLElement | null> | undefined;
 }
 
 export type LazyPartProps<P> = P & {
@@ -92,6 +95,7 @@ export function lazyPart<P extends object>(
         retried={failures > 1}
         dialog={options?.dialog}
         onClose={close}
+        fallback={options?.fallbackOf?.(props)}
       />
     );
   };
@@ -102,11 +106,13 @@ function PartNotLoaded({
   retried,
   dialog = false,
   onClose,
+  fallback,
 }: {
   again: () => Promise<void>;
   retried: boolean;
   dialog?: boolean;
   onClose?: () => void;
+  fallback?: RefObject<HTMLElement | null>;
 }) {
   const t = useT();
   const [busy, setBusy] = useState<"retry" | "reload" | null>(null);
@@ -174,18 +180,26 @@ function PartNotLoaded({
   );
 
   if (!dialog) return content;
-  return <PartNotLoadedDialog onClose={onClose}>{content}</PartNotLoadedDialog>;
+  return <PartNotLoadedDialog onClose={onClose} fallback={fallback}>{content}</PartNotLoadedDialog>;
 }
 
-function PartNotLoadedDialog({ onClose, children }: { onClose?: () => void; children: React.ReactNode }) {
+function PartNotLoadedDialog({
+  onClose,
+  fallback,
+  children,
+}: {
+  onClose?: () => void;
+  fallback?: RefObject<HTMLElement | null>;
+  children: React.ReactNode;
+}) {
   const t = useT();
   const noop = () => {};
   const close = onClose ?? noop;
   const dialogRef = useRef<HTMLDivElement>(null);
   const backdrop = useBackdropDismiss(close);
-  useDialogFocus(dialogRef, close);
+  useDialogFocus(dialogRef, close, () => true, fallback);
 
-  return (
+  return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 sm:p-4 animate-fade-in"
       {...backdrop}
@@ -201,6 +215,7 @@ function PartNotLoadedDialog({ onClose, children }: { onClose?: () => void; chil
       >
         {children}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

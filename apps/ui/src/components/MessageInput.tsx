@@ -6,7 +6,7 @@ import { useSharedIdentityCount } from "./identities/sharedIdentityCount";
 import { lazyPart } from "./LazyPart";
 const ComposerIdentityPicker = lazyPart(
   () => import("./identities/ComposerIdentities").then((m) => m.ComposerIdentityPicker),
-  { closeOf: (p) => p.onClose },
+  { dialog: true, closeOf: (p) => p.onClose, fallbackOf: (p) => p.anchorRef },
 );
 import { VoiceRecorderButton } from "./voice/VoiceRecorderButton";
 import { canRecordVoice } from "../lib/voiceRecorder";
