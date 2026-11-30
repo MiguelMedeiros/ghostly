@@ -2446,9 +2446,7 @@ impl SqliteMessageStore {
             let names = stmt
                 .query_map([], |r| r.get::<_, String>(0))
                 .map_err(|e| e.to_string())?;
-            names
-                .collect::<Result<_, _>>()
-                .map_err(|e| e.to_string())?
+            names.collect::<Result<_, _>>().map_err(|e| e.to_string())?
         };
         let complete = ESCROW_BLOCK_SCHEMA
             .iter()
@@ -2478,7 +2476,9 @@ impl SqliteMessageStore {
     fn index_pending_escrow_blocks(&self) -> Result<(), String> {
         let queued: Option<i64> = self
             .conn
-            .query_row("SELECT 1 FROM escrow_block_pending LIMIT 1", [], |r| r.get(0))
+            .query_row("SELECT 1 FROM escrow_block_pending LIMIT 1", [], |r| {
+                r.get(0)
+            })
             .optional()
             .map_err(|e| e.to_string())?;
         if queued.is_none() {
@@ -2497,7 +2497,9 @@ impl SqliteMessageStore {
                 )
                 .map_err(|e| e.to_string())?;
             let mut keep = tx
-                .prepare("INSERT OR REPLACE INTO escrow_block_rows (rowid, link_id) VALUES (?1, ?2)")
+                .prepare(
+                    "INSERT OR REPLACE INTO escrow_block_rows (rowid, link_id) VALUES (?1, ?2)",
+                )
                 .map_err(|e| e.to_string())?;
             let mut drop = tx
                 .prepare("DELETE FROM escrow_block_rows WHERE rowid = ?1")
@@ -4972,7 +4974,12 @@ mod tests {
         } else {
             format!("message {i} in {link_id}")
         };
-        let mut m = msg(link_id, &format!("f_{link_id}_{i}"), 1_000 + i as i64, &text);
+        let mut m = msg(
+            link_id,
+            &format!("f_{link_id}_{i}"),
+            1_000 + i as i64,
+            &text,
+        );
         if i % 11 == 0 {
             m["replyTo"] = json!({"id": "w", "messageId": format!("f_{link_id}_{}", i.max(1) - 1), "snippet": "earlier"});
         }
@@ -5030,9 +5037,15 @@ mod tests {
             (json!({"text": escrow_frame("esc_1")}), true),
             (json!({"text": market_frame("pls-1")}), true),
             (json!({"text": "```pls-market"}), true),
-            (json!({"text": "", "card": {"kind": "escrow", "id": "esc_1"}}), true),
+            (
+                json!({"text": "", "card": {"kind": "escrow", "id": "esc_1"}}),
+                true,
+            ),
             (json!({"card": {"kind": "escrow"}}), true),
-            (json!({"text": "pls-escrow and pls-market without a fence"}), false),
+            (
+                json!({"text": "pls-escrow and pls-market without a fence"}),
+                false,
+            ),
             (json!({"text": "``` pls-escrow\n{}\n```"}), false),
             (json!({"text": "x", "card": {"kind": "task"}}), false),
             (json!({"text": 7, "card": [{"kind": "escrow"}]}), false),
@@ -5053,16 +5066,25 @@ mod tests {
             let rows: Vec<Value> = (0..120).map(|i| filler(scope, i)).collect();
             store.put_messages(&rows).unwrap();
         }
-        assert_eq!(index_and_scan(&store, &scopes), vec![Vec::<String>::new(); 5]);
+        assert_eq!(
+            index_and_scan(&store, &scopes),
+            vec![Vec::<String>::new(); 5]
+        );
 
         // Group escrow rows reach the store by every path that writes them: the engine's own (add_message), device sync
         // (a one-row put), the companion/bulk store (put_messages), a group payment note re-placed (get, then put keeping
         // the stored timestamp), and an older build that knows nothing of the index (a raw row INSERT).
         let mut traded: Vec<Value> = Vec::new();
         for i in 0..12 {
-            let mut m = msg("group:desk", &format!("g_{i}"), 5_000 + i, &escrow_frame(&format!("esc_{i}")));
+            let mut m = msg(
+                "group:desk",
+                &format!("g_{i}"),
+                5_000 + i,
+                &escrow_frame(&format!("esc_{i}")),
+            );
             if i % 3 == 0 {
-                m["card"] = json!({"kind": "escrow", "id": format!("esc_{i}"), "status": "proposed"});
+                m["card"] =
+                    json!({"kind": "escrow", "id": format!("esc_{i}"), "status": "proposed"});
             }
             if i == 5 {
                 m["text"] = json!(market_frame("pls-offer-1"));
@@ -5116,7 +5138,10 @@ mod tests {
         assert_eq!(first[0].len(), 12);
         assert_eq!(first[1], vec!["l_1to1"]);
         assert_eq!(first[3], vec!["l_gone"]);
-        assert!(first[4].is_empty(), "a plain reply is found through the reply index, not this one");
+        assert!(
+            first[4].is_empty(),
+            "a plain reply is found through the reply index, not this one"
+        );
 
         // Edits: a filler row gains a market block (an older build's raw UPDATE), the group listing loses its block
         // (a rewrite), and a delivery update rewrites a carrying row unchanged.
@@ -5182,7 +5207,9 @@ mod tests {
         assert_eq!(escrow_index_rows(&store), indexed_rows);
         let queued: i64 = store
             .conn
-            .query_row("SELECT count(*) FROM escrow_block_pending", [], |r| r.get(0))
+            .query_row("SELECT count(*) FROM escrow_block_pending", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(queued, 0);
         drop(store);
@@ -5212,10 +5239,21 @@ mod tests {
                 card,
             ])
             .unwrap();
-        assert_eq!(ids(store.get_escrow_block_messages("secret-chat-c1").unwrap()), vec!["a"]);
-        assert_eq!(ids(store.get_escrow_block_messages("group:secret-desk").unwrap()), vec!["e"]);
+        assert_eq!(
+            ids(store.get_escrow_block_messages("secret-chat-c1").unwrap()),
+            vec!["a"]
+        );
+        assert_eq!(
+            ids(store
+                .get_escrow_block_messages("group:secret-desk")
+                .unwrap()),
+            vec!["e"]
+        );
         let blinded: Vec<String> = {
-            let mut stmt = store.conn.prepare("SELECT link_id FROM escrow_block_rows").unwrap();
+            let mut stmt = store
+                .conn
+                .prepare("SELECT link_id FROM escrow_block_rows")
+                .unwrap();
             let rows = stmt.query_map([], |r| r.get(0)).unwrap();
             rows.collect::<Result<_, _>>().unwrap()
         };
@@ -5229,11 +5267,16 @@ mod tests {
         drop(store);
         store = SqliteMessageStore::open(&path, sealed(None)).unwrap();
         assert_eq!(
-            store.get_escrow_block_messages("secret-chat-c1").unwrap_err(),
+            store
+                .get_escrow_block_messages("secret-chat-c1")
+                .unwrap_err(),
             LOCKED_ERROR
         );
         store.unlock(&key).unwrap();
-        assert_eq!(ids(store.get_escrow_block_messages("secret-chat-c1").unwrap()), vec!["a"]);
+        assert_eq!(
+            ids(store.get_escrow_block_messages("secret-chat-c1").unwrap()),
+            vec!["a"]
+        );
         drop(store);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -5268,7 +5311,14 @@ mod tests {
                 .collect();
             store.put_messages(&edited).unwrap();
             let found = store
-                .search_messages("message 399 in c_bulk edited", Some("c_bulk"), None, 5, None, None)
+                .search_messages(
+                    "message 399 in c_bulk edited",
+                    Some("c_bulk"),
+                    None,
+                    5,
+                    None,
+                    None,
+                )
                 .unwrap();
             assert_eq!(ids(found.messages), vec!["f_c_bulk_399"]);
             store

@@ -17,6 +17,7 @@ import type {
 import { fileSpace } from "../shared/fileBytes";
 import { STORES, committed, openDb, wrap } from "../shared/idb";
 import { withoutFrame } from "../shared/messageChanges";
+import { carriesEscrowBlock } from "../shared/plsEscrowFilter";
 import type { MessagePage, StoredMessage } from "../shared/types";
 
 export type DesktopSqliteInvoke = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
@@ -34,6 +35,7 @@ export type DesktopMessageStoragePort = Pick<
   | "getCardMessages"
   | "getFileMessages"
   | "getFramedMessages"
+  | "getEscrowBlockMessages"
   | "findByFileId"
   | "findByPaymentId"
   | "findByWireId"
@@ -469,6 +471,16 @@ export class DesktopSqliteMessageStore implements DesktopMessageStoragePort {
     return this.query<StoredMessage[]>({ op: "getFramedMessages", linkId });
   }
 
+  /** The rows `carriesEscrowBlock` accepts, from the Rust store's escrow index (`escrow_block_rows`). */
+  async getEscrowBlockMessages(linkId: string): Promise<StoredMessage[]> {
+    if ((await this.ensureReady()) === "fallback") {
+      const fallback = this.fallbackPort;
+      if (fallback.getEscrowBlockMessages) return fallback.getEscrowBlockMessages(linkId);
+      return (await fallback.getMessages(linkId)).filter(carriesEscrowBlock);
+    }
+    return this.query<StoredMessage[]>({ op: "getEscrowBlockMessages", linkId });
+  }
+
   async findByFileId(linkId: string, fileId: string): Promise<StoredMessage | undefined> {
     if ((await this.ensureReady()) === "fallback") return this.fallbackPort.findByFileId(linkId, fileId);
     if (typeof fileId !== "string" || !fileId) return undefined;
@@ -745,6 +757,7 @@ export function createDesktopSqliteStoragePort(
     getCardMessages: () => msgPort.getCardMessages(),
     getFileMessages: (linkId) => msgPort.getFileMessages(linkId),
     getFramedMessages: (linkId) => msgPort.getFramedMessages(linkId),
+    getEscrowBlockMessages: (linkId) => msgPort.getEscrowBlockMessages(linkId),
     findByFileId: (linkId, fileId) => msgPort.findByFileId(linkId, fileId),
     findByPaymentId: (linkId, paymentId, findOptions) => msgPort.findByPaymentId(linkId, paymentId, findOptions),
     findByWireId: (linkId, wireId) => msgPort.findByWireId(linkId, wireId),
