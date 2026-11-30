@@ -195,6 +195,15 @@ export function GroupCallButton({ group, loadLivekit }: { group: GroupView; load
     return () => { live = false; clearTimeout(timer); };
   }, [joined, sealed, epoch, readable, groupId]);
 
+  // Sealing turned on during the call in a browser that can't seal call media: the call ends with Join call's reason,
+  // the unsealed room already left (`useGroupCall` waits for the key out of it, never joining it again unsealed).
+  useEffect(() => {
+    if (!joined || !unsealable) return;
+    leave();
+    setProblem(noSealingProblem);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only sealing turned on while in the call ends it
+  }, [joined, unsealable]);
+
   // On the app's calls while in the room: a 1:1 call answered meanwhile ("End and answer") leaves it.
   const on = !!joined && (call.status === "connecting" || call.status === "connected");
   // The speaker, microphone and camera chosen in Settings, followed through the call as a 1:1 call does.
