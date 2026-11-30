@@ -715,6 +715,20 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["This key uses RSA with a 65-bit public exponent, which Ghostly does not accept. Use a key made by GnuPG (exponent 65537).", `${BROWSER}/proofs/openpgp.ts`, "-bit public exponent, which Ghostly does not accept. Use a key made by GnuPG (exponent 65537)."],
   ["This is an OpenPGP v5 key, which Ghostly does not accept. Use a v4 key (gpg makes Ed25519 ones) or a v6 key.", `${BROWSER}/proofs/openpgp.ts`, " key, which Ghostly does not accept. Use a v4 key (gpg makes Ed25519 ones) or a v6 key."],
   ["This copy of the key has no user IDs (keys.openpgp.org leaves them out until you confirm an email there), so it cannot be checked. Paste your public key instead.", `${BROWSER}/proofs/openpgp.ts`, "This copy of the key has no user IDs (keys.openpgp.org leaves them out until you confirm an email there), so it cannot be checked. Paste your public key instead."],
+  // Companion sync's refusals (engine/companionPeer.ts), read by their `companion-<code>: ` prefix.
+  ["companion-bad-key: peerKey must be a 52-char z-base-32 deviceId or 43-char base64url Ed25519 key.", `${BROWSER}/engine/companionPeer.ts`, "companion-bad-key: ${label} must be a 52-char z-base-32 deviceId or 43-char base64url Ed25519 key."],
+  ["companion-secret-hidden: Pass --show-secret to ghostly companion status/on to reveal deviceSetSecret.", `${BROWSER}/engine/companionPeer.ts`, "companion-secret-hidden: Pass --show-secret to ghostly companion status/on to reveal ${label}."],
+  ["companion-bad-secret: deviceSetSecret must be 32 bytes encoded as 43-char base64url or 64-char hex.", `${BROWSER}/engine/companionPeer.ts`, "companion-bad-secret: ${label} must be 32 bytes encoded as 43-char base64url or 64-char hex."],
+  ["companion-self-key: Cannot pair this device with its own companion key.", `${BROWSER}/engine/companionPeer.ts`],
+  ["companion-bad-name: Device name must be 64 characters or fewer.", `${BROWSER}/engine/companionPeer.ts`],
+  ["companion-bad-name: Enter a non-empty device name after ':'.", `${BROWSER}/engine/companionPeer.ts`],
+  ["companion-roster-full: A companion roster holds at most 5 devices.", `${BROWSER}/engine/companionPeer.ts`, "companion-roster-full: A companion roster holds at most ${COMPANION_SYNC_LIMITS.maxDevices} devices."],
+  ["companion-not-initialized: Companion sync is not configured on this profile.", `${BROWSER}/engine/companionPeer.ts`],
+  ["companion-not-found: No enrolled companion device matching Home Pi.", `${BROWSER}/engine/companionPeer.ts`, "companion-not-found: No enrolled companion device matching ${options.device}."],
+  ["companion-storeUnavailable: Could not read the saved companion sync settings; nothing was changed. Try again.", `${BROWSER}/engine/companionPeer.ts`, "Could not read the saved companion sync settings; nothing was changed. Try again."],
+  ["companion-corrupt: Corrupt companion store: invalid role", `${BROWSER}/engine/companionPeer.ts`, "Corrupt companion store: invalid role"],
+  ["companion-unsupportedVersion: Unsupported companion store version", `${BROWSER}/engine/companionPeer.ts`, "Unsupported companion store version"],
+  ["companion-bad-role: Role must be client or companion.", `${BROWSER}/engine/companionPeer.ts`],
 ];
 
 const translators = Object.fromEntries(LANGUAGES.map((l) => [l, translateWith(LOCALES[l], l)]));
