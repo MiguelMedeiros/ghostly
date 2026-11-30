@@ -659,6 +659,8 @@ describe("the rest", () => {
       ["infra/services/hyperdht-relay/package-lock.json", "hyperdhtOneVersion.test.ts"],
       ["native/transports/hyperdht/package-lock.json", "hyperdhtOneVersion.test.ts"],
       ["infra/services/pkarr-relay/Dockerfile", "dependabotCoverage.test.ts"],
+      ["apps/desktop/gen/android/settings.gradle", "dependabotCoverage.test.ts"],
+      [".github/actions/playwright-chromium/action.yml", "dependabotCoverage.test.ts"],
       ["infra/services/pkarr-relay/package-lock.json", "securityScanCoverage.test.ts"],
     ];
     for (const [file, test] of cases) {
