@@ -217,7 +217,8 @@ const CONTRACT_ID_RE = /^esc_[a-z0-9]{8,48}$/;
 const PROPOSAL_ID_RE = /^sp_[a-z0-9_-]{8,48}$/;
 const SAFE_TOKEN_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-const TAPLEAF_VERSION = 0xc0;
+/** BIP-342 Tapscript leaf version (`0xc0`), shared with the Cashu-L1 Boltz swap tree. */
+export const TAPLEAF_VERSION = 0xc0;
 const SIGHASH_DEFAULT = 0x00;
 const INTERNAL_XONLY_BYTES = fromHex(PLS_INTERNAL_PUBKEY_XONLY);
 
@@ -229,13 +230,15 @@ function compareBytes(a: Uint8Array, b: Uint8Array): number {
   return a.length - b.length;
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
+/** Safe-JSON guard: a plain `{}` / `Object.create(null)` object (no array, class instance or exotic prototype). */
+export function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const proto = Object.getPrototypeOf(value);
   return proto === Object.prototype || proto === null;
 }
 
-function hasForbiddenKey(obj: Record<string, unknown>): boolean {
+/** Safe-JSON guard: true when `obj` has an own `__proto__`, `constructor` or `prototype` key. */
+export function hasForbiddenKey(obj: Record<string, unknown>): boolean {
   for (const k of Object.keys(obj)) {
     if (FORBIDDEN_KEYS.has(k)) return true;
   }
@@ -1139,13 +1142,37 @@ export function computeTapscriptSighash(
   if (hashType !== SIGHASH_DEFAULT) {
     throw new PlsEscrowError("invalid_signature", "Only SIGHASH_DEFAULT (0x00) is permitted in PLS escrow spends");
   }
+  return computeTaprootSighashDefault(tx, prevouts, inputIndex, { leafHash });
+}
+
+/** BIP-341 `TapSighash` for key-path spends (`ext_flag = 0`, no annex, `SIGHASH_DEFAULT = 0x00`). */
+export function computeTaprootKeyPathSighash(
+  tx: Tx,
+  prevouts: readonly TxOutput[],
+  inputIndex: number,
+): Uint8Array {
+  return computeTaprootSighashDefault(tx, prevouts, inputIndex, null);
+}
+
+/**
+ * The one BIP-341 `SIGHASH_DEFAULT` message body behind both entry points above: `scriptPath === null` is the key
+ * path (`spend_type = 0x00`, the message ends at `input_index`); otherwise BIP-342 appends `tapleaf_hash`,
+ * `key_version = 0x00` and `codesep_pos = 0xffffffff` (`spend_type = 0x02`).
+ */
+function computeTaprootSighashDefault(
+  tx: Tx,
+  prevouts: readonly TxOutput[],
+  inputIndex: number,
+  scriptPath: { leafHash: Uint8Array } | null,
+): Uint8Array {
   if (tx.inputs.length === 0 || prevouts.length !== tx.inputs.length) {
     throw new PlsEscrowError("invalid_psbt_or_tx", "prevouts length must equal tx.inputs length");
   }
   if (!Number.isSafeInteger(inputIndex) || inputIndex < 0 || inputIndex >= tx.inputs.length) {
     throw new PlsEscrowError("invalid_psbt_or_tx", "inputIndex out of range");
   }
-  if (!(leafHash instanceof Uint8Array) || leafHash.length !== 32) {
+  const leafHash = scriptPath?.leafHash;
+  if (scriptPath !== null && (!(leafHash instanceof Uint8Array) || leafHash.length !== 32)) {
     throw new PlsEscrowError("invalid_psbt_or_tx", "leafHash must be 32 bytes");
   }
 
@@ -1158,7 +1185,7 @@ export function computeTapscriptSighash(
   return schnorr.utils.taggedHash(
     "TapSighash",
     concatBytes(
-      Uint8Array.of(0x00, hashType),
+      Uint8Array.of(0x00, SIGHASH_DEFAULT), // epoch = 0x00, hash_type
       u32(tx.version),
       u32(tx.lockTime),
       shaPrevouts,
@@ -1166,11 +1193,16 @@ export function computeTapscriptSighash(
       shaScriptPubKeys,
       shaSequences,
       shaOutputs,
-      Uint8Array.of(0x02), // spend_type = (ext_flag = 1) * 2 + (annex_present = 0)
+      // spend_type = ext_flag * 2 + (annex_present = 0): ext_flag = 1 on the script path, 0 on the key path
+      Uint8Array.of(leafHash === undefined ? 0x00 : 0x02),
       u32(inputIndex),
-      leafHash,
-      Uint8Array.of(0x00), // key_version = 0
-      u32(0xffffffff), // codesep_pos = none
+      ...(leafHash === undefined
+        ? []
+        : [
+            leafHash,
+            Uint8Array.of(0x00), // key_version = 0
+            u32(0xffffffff), // codesep_pos = none
+          ]),
     ),
   );
 }
