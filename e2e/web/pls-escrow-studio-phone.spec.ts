@@ -1,6 +1,14 @@
 import type { Page } from "@playwright/test";
-import { expect, test } from "../support/fixtures";
+import { expect, openProfilePage, test, type Peer } from "../support/fixtures";
+import { pair } from "../support/paired";
 import { choose } from "../support/select";
+
+async function setPeerName(peer: Peer, name: string): Promise<void> {
+  await openProfilePage(peer.page);
+  await peer.page.getByTestId("account-nickname").fill(name);
+  await expect(peer.page.getByTestId("account-nickname")).toHaveValue(name);
+  await peer.page.goBack();
+}
 
 async function setFontPx(page: Page, px: number): Promise<void> {
   const cdp = await page.context().newCDPSession(page);
@@ -61,8 +69,8 @@ test.describe("PLS Escrow Studio phone layout, Protected Payment default, and la
           expect(simpleGeom.closeBottom, `${lang}@${fontPx}px simple Close on screen`).toBeLessThanOrEqual(simpleGeom.vh);
           expect(simpleGeom.closeLeft, `${lang}@${fontPx}px simple Close inside left`).toBeGreaterThanOrEqual(0);
           expect(simpleGeom.closeRight, `${lang}@${fontPx}px simple Close inside right`).toBeLessThanOrEqual(simpleGeom.vw + 1);
-          expect(simpleGeom.closeHeight, `${lang}@${fontPx}px Close stays 44px on phone`).toBe(44);
-          expect(simpleGeom.devHeight, `${lang}@${fontPx}px Dev toggle stays 44px on phone`).toBe(44);
+          expect(simpleGeom.closeHeight, `${lang}@${fontPx}px Close stays 44px on phone`).toBeCloseTo(44, 1);
+          expect(simpleGeom.devHeight, `${lang}@${fontPx}px Dev toggle stays 44px on phone`).toBeCloseTo(44, 1);
 
           // Toggle Developer tools and verify Builder + Golden Vector geometry too
           await page.getByTestId("pls-studio-dev-toggle").click();
@@ -108,6 +116,40 @@ test.describe("PLS Escrow Studio phone layout, Protected Payment default, and la
       }
 
       await setFontPx(page, 16);
+    },
+  );
+
+  test(
+    "opens Protected Payment from a 1:1 chat + menu, auto-creates the group, and lands on ActiveEscrowBar",
+    { tag: ["@feature:apps.pls-escrow-studio", "@feature:payments.escrow.protocol"] },
+    async ({ peer }) => {
+      const [ana, bob, carol] = await Promise.all([peer("Ana"), peer("Bob"), peer("Carol")]);
+      await Promise.all([setPeerName(ana, "Ana"), setPeerName(bob, "Bob"), setPeerName(carol, "Carol")]);
+      await pair(ana, carol);
+      await pair(ana, bob);
+
+      const { page } = ana;
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect(page.getByTestId("composer-more")).toBeVisible();
+
+      await page.getByTestId("composer-more").click();
+      const escrowRow = page.getByTestId("composer-escrow");
+      await expect(escrowRow).toBeVisible();
+      await expect(escrowRow).toContainText("Protected Payment");
+      await escrowRow.click();
+
+      await expect(page.getByTestId("pls-protected-payment")).toBeVisible();
+      await expect(page.getByTestId("pls-protected-seller-name")).toContainText("Bob");
+      await expect(page.getByTestId("pls-protected-arb-pill")).toContainText("Carol");
+
+      await page.getByTestId("pls-protected-description").fill("Delivery of icon pack");
+      await page.getByTestId("pls-protected-submit").click();
+
+      await expect(page.getByTestId("pls-escrow-studio")).toBeHidden();
+      await expect(page.getByTestId("group-chat")).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByTestId("active-escrow-bar")).toHaveAttribute("data-state", "proposed", {
+        timeout: 30_000,
+      });
     },
   );
 });

@@ -428,7 +428,6 @@ export function PlsEscrowStudio({
               data-testid="pls-studio-dev-toggle"
               aria-label={s("simple.devToolsLabel")}
               title={s("simple.devToolsLabel")}
-              aria-pressed={false}
               onClick={() => setMode("advanced")}
               className="grid h-[36px] w-[36px] max-md:h-[44px] max-md:w-[44px] shrink-0 place-items-center rounded-full border border-border-bright bg-surface font-mono text-xs font-bold text-text-secondary hover:bg-surface-hover hover:text-text-primary cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
             >
@@ -438,7 +437,6 @@ export function PlsEscrowStudio({
             <button
               type="button"
               data-testid="pls-studio-dev-toggle"
-              aria-pressed={true}
               onClick={() => setMode("simple")}
               className={`min-h-[36px] max-md:min-h-[44px] rounded-full border border-accent bg-accent/15 px-3 text-xs font-semibold text-accent hover:bg-accent/20 hover:text-accent-hover cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${chosenInForcedColors}`}
             >

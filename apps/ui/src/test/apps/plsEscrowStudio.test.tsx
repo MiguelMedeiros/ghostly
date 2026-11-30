@@ -749,24 +749,37 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     expect(screen.getByTestId("pls-protected-seller-name")).toHaveTextContent("Cerebro");
     expect(screen.getByTestId("pls-protected-arb-pill")).toHaveTextContent("Omarchy");
 
-    // Zero technical jargon on Protected Payment view
+    // Zero technical jargon on Protected Payment view, and dev toggle uses switched accessible name without aria-pressed
     expect(screen.getByTestId("pls-protected-payment").textContent).not.toMatch(
       /Taproot|2-of-3|2-de-3|CSV|x-only|Mutinynet|Signet|PSBT|WISP/i,
     );
+    expect(screen.getByTestId("pls-studio-dev-toggle")).not.toHaveAttribute("aria-pressed");
+
+    // Decimal paste ("500,00" in PT) is refused by useAmountText rather than silently multiplied by 100
+    fireEvent.change(screen.getByTestId("pls-protected-amount"), { target: { value: "500,00" } });
+    fireEvent.change(screen.getByTestId("pls-protected-description"), {
+      target: { value: "\u200EEntrega\u202A do pacote de icones\uFEFF" },
+    });
+    expect(screen.getByTestId("pls-protected-amount-hint")).toBeInTheDocument();
+    expect(screen.getByTestId("pls-protected-submit")).toBeDisabled();
+
+    // Arabic-Indic digits ("٥٠٠٠٠") are accepted by useAmountText as 50,000 sats
+    fireEvent.change(screen.getByTestId("pls-protected-amount"), { target: { value: "٥٠٠٠٠" } });
+    expect(screen.queryByTestId("pls-protected-amount-hint")).toBeNull();
+    expect(screen.getByTestId("pls-protected-submit")).toBeEnabled();
 
     // Dust check (< 546 sats) disables submit and shows human minimum hint
     fireEvent.change(screen.getByTestId("pls-protected-amount"), { target: { value: "400" } });
-    fireEvent.change(screen.getByTestId("pls-protected-description"), { target: { value: "Entrega do pacote de icones" } });
     expect(screen.getByTestId("pls-protected-amount-hint")).toHaveTextContent("546");
     expect(screen.getByTestId("pls-protected-submit")).toBeDisabled();
 
-    // Quick chip selects 100.000 sats and switching arbitrator to Zero updates the pill
+    // Quick chip selects 100.000 sats and radiogroup roving tabIndex + click switches arbitrator to Zero
     await user.click(screen.getByTestId("pls-protected-chip-100000"));
     expect((screen.getByTestId("pls-protected-amount") as HTMLInputElement).value).toBe("100.000");
     await user.click(screen.getByTestId("pls-protected-arb-pill"));
-    const zeroOpt = screen
-      .getAllByTestId("pls-protected-arb-option")
-      .find((el) => el.getAttribute("data-value") === `member:${zeroKey}`)!;
+    const arbRadios = screen.getAllByTestId("pls-protected-arb-option");
+    expect(arbRadios.filter((r) => r.tabIndex === 0)).toHaveLength(1);
+    const zeroOpt = arbRadios.find((el) => el.getAttribute("data-value") === `member:${zeroKey}`)!;
     await user.click(zeroOpt);
     expect(screen.getByTestId("pls-protected-arb-pill")).toHaveTextContent("Zero");
 

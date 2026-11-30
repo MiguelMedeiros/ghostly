@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useId, useMemo, useState, type ChangeEvent, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useMemo, useState, type FormEvent } from "react";
 import { useLocation } from "react-router-dom";
 import { ESCROW_LIMITS, groupName } from "@ghostly/core";
 import { engine } from "@ghostly/browser/platform/engine";
 import type { GroupMemberView, GroupView, LinkView } from "@ghostly/browser/shared/types";
 import { useI18n } from "../../contexts/I18nContext";
+import { useAmountText } from "../../hooks/useAmountText";
 import { useAppNavigation } from "../../hooks/useAppNavigation";
 import { formatAmount } from "../../lib/amount";
 import { useEngineValue } from "../../lib/engineState";
@@ -12,6 +13,7 @@ import { contactName as chatName, usePeerChats } from "../../lib/identities";
 import { initial } from "../../lib/initial";
 import { isolate } from "../../lib/ownStatus";
 import { contactTag } from "../../lib/publicKeyLabel";
+import { radioGroupKeys, radioTabStop } from "../../lib/radioGroup";
 import { Select } from "../../components/ui/Select";
 import { Button, Notice, chosenInForcedColors } from "../../components/wallet/ui";
 import { reducePlsMarketListings } from "./codec";
@@ -63,8 +65,16 @@ interface OneToOneArbChoice {
   contactLinkId?: string;
 }
 
+function stripUnsafeFormatChars(raw: string): string {
+  return raw
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (c) => (c === "\u200c" || c === "\u200d" ? c : ""))
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function cleanSingleLineTitle(raw: string): string {
-  return raw.replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim().slice(0, ESCROW_LIMITS.maxTitleChars);
+  return stripUnsafeFormatChars(raw).slice(0, ESCROW_LIMITS.maxTitleChars);
 }
 
 function cleanGroupTitle(raw: string, fallback: string): string {
@@ -287,33 +297,24 @@ export function ProtectedPaymentView({
 
   // ---- Amount & Description State ----
   const [rawAmountDigits, setRawAmountDigits] = useState<string>("50000");
+  const amountField = useAmountText(rawAmountDigits, setRawAmountDigits, language, 0, t);
   const [description, setDescription] = useState<string>("");
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   useEffect(() => {
     setSubmitError(null);
-  }, [rawAmountDigits, description, selectedGroupId, selectedSellerMemberKey, selectedGroupArbId, selectedContactSellerId, selectedContactArbId]);
+  }, [rawAmountDigits, amountField.text, description, selectedGroupId, selectedSellerMemberKey, selectedGroupArbId, selectedContactSellerId, selectedContactArbId]);
 
   const amountSats = rawAmountDigits === "" ? 0 : Number(rawAmountDigits);
   const amountValid =
+    !amountField.problem &&
     rawAmountDigits !== "" &&
     Number.isSafeInteger(amountSats) &&
     amountSats >= ESCROW_LIMITS.dustSats &&
     amountSats <= ESCROW_LIMITS.maxSats;
-  const amountDisplay =
-    rawAmountDigits === ""
-      ? ""
-      : Number.isSafeInteger(amountSats)
-        ? formatAmount(amountSats, language)
-        : rawAmountDigits;
 
-  const handleAmountChange = (e: ChangeEvent<HTMLInputElement>) => {
-    const digitsOnly = e.target.value.replace(/[^\d]/g, "").replace(/^0+(?=\d)/, "").slice(0, 15);
-    setRawAmountDigits(digitsOnly);
-  };
-
-  const trimmedDescription = description.replace(/[\u2066-\u2069]/g, "").trim();
+  const trimmedDescription = stripUnsafeFormatChars(description);
   const hasParticipants = useGroupRoster ? Boolean(activeGroup && activeSellerMember) : Boolean(activeContactSeller);
   const canSubmit = Boolean(!chat?.blocked && hasParticipants && amountValid && trimmedDescription.length > 0);
 
@@ -446,6 +447,13 @@ export function ProtectedPaymentView({
       ? activeContactSeller?.linkId ?? ""
       : "";
 
+  const sellerTabStop = radioTabStop(
+    sellerOptions.map((o) => ({ checked: o.value === currentSellerValue, disabled: false })),
+  );
+  const arbTabStop = radioTabStop(
+    arbOptions.map((o) => ({ checked: o.id === currentArbId, disabled: false })),
+  );
+
   return (
     <form
       data-testid="pls-protected-payment"
@@ -566,9 +574,10 @@ export function ProtectedPaymentView({
             role="radiogroup"
             aria-label={s("simple.counterpartyLabel")}
             data-testid="pls-protected-seller-options"
+            onKeyDown={(e) => radioGroupKeys(e)}
             className="flex flex-wrap justify-center gap-1.5 rounded-xl border border-border bg-surface-alt p-2 min-w-0"
           >
-            {sellerOptions.map((opt) => {
+            {sellerOptions.map((opt, idx) => {
               const chosen = opt.value === currentSellerValue;
               return (
                 <button
@@ -576,6 +585,7 @@ export function ProtectedPaymentView({
                   type="button"
                   role="radio"
                   aria-checked={chosen}
+                  tabIndex={idx === sellerTabStop ? 0 : -1}
                   data-testid="pls-protected-seller-option"
                   data-value={opt.value}
                   onClick={() => {
@@ -637,9 +647,10 @@ export function ProtectedPaymentView({
                 role="radiogroup"
                 aria-label={s("simple.arbitratorSelectLabel")}
                 data-testid="pls-protected-arb-options"
+                onKeyDown={(e) => radioGroupKeys(e)}
                 className="flex flex-wrap justify-center gap-1.5 rounded-xl border border-border bg-surface-alt p-2 min-w-0"
               >
-                {arbOptions.map((opt) => {
+                {arbOptions.map((opt, idx) => {
                   const chosen = opt.id === currentArbId;
                   return (
                     <button
@@ -647,6 +658,7 @@ export function ProtectedPaymentView({
                       type="button"
                       role="radio"
                       aria-checked={chosen}
+                      tabIndex={idx === arbTabStop ? 0 : -1}
                       data-testid="pls-protected-arb-option"
                       data-value={opt.id}
                       onClick={() => {
@@ -694,8 +706,8 @@ export function ProtectedPaymentView({
             dir="ltr"
             autoComplete="off"
             spellCheck={false}
-            value={amountDisplay}
-            onChange={handleAmountChange}
+            value={amountField.text}
+            onChange={(e) => amountField.change(e.target.value)}
             className="w-full min-w-0 bg-transparent text-2xl sm:text-3xl font-extrabold tracking-tight text-text-primary placeholder-text-muted focus:outline-none"
           />
           <span className="shrink-0 text-sm font-bold text-accent">{s("simple.satsUnit")}</span>
@@ -703,14 +715,14 @@ export function ProtectedPaymentView({
 
         <div className="grid grid-cols-3 gap-2 pt-0.5 min-w-0">
           {AMOUNT_PRESETS.map((preset) => {
-            const active = amountSats === preset && rawAmountDigits !== "";
+            const active = !amountField.problem && amountSats === preset && rawAmountDigits !== "";
             return (
               <button
                 key={preset}
                 type="button"
                 data-testid={`pls-protected-chip-${preset}`}
                 aria-pressed={active}
-                onClick={() => setRawAmountDigits(String(preset))}
+                onClick={() => amountField.change(formatAmount(preset, language))}
                 className={`min-w-0 min-h-[34px] max-md:min-h-[44px] rounded-full border px-2 py-1 text-xs font-semibold cursor-pointer break-words focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${
                   active
                     ? `border-accent bg-accent/15 text-accent font-bold ${chosenInForcedColors}`
@@ -723,11 +735,15 @@ export function ProtectedPaymentView({
           })}
         </div>
 
-        {rawAmountDigits !== "" && !amountValid && (
+        {amountField.problem && amountField.hint ? (
+          <p data-testid="pls-protected-amount-hint" className="text-xs text-danger-ink [overflow-wrap:anywhere]">
+            {amountField.hint}
+          </p>
+        ) : rawAmountDigits !== "" && !amountValid ? (
           <p data-testid="pls-protected-amount-hint" className="text-xs text-danger-ink [overflow-wrap:anywhere]">
             {s("simple.amountMinHint", { min: formatAmount(ESCROW_LIMITS.dustSats, language) })}
           </p>
-        )}
+        ) : null}
       </section>
 
       {/* Card 3: Agreement Description */}
