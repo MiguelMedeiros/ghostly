@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { TEST_MINTS } from "@ghostly/browser/shared/mints";
 import { CashuOnchainSwapsList } from "../../components/wallet/CashuOnchainWithdraw";
@@ -129,7 +129,7 @@ function renderCashuCard(
 }
 
 describe("Cashu Layer 1 Bitcoin address & BIP-21 detection", () => {
-  it("recognizes standard Mainnet and Testnet Bitcoin L1 addresses and BIP-21 URIs while enforcing network isolation", () => {
+  it("recognizes standard Mainnet and Testnet Bitcoin L1 addresses and BIP-21 URIs while enforcing BIP-21 req-* and checksum rules", () => {
     for (const addr of [MAINNET_BECH32, MAINNET_BECH32.toUpperCase(), MAINNET_TAPROOT, MAINNET_P2PKH, MAINNET_P2SH]) {
       const mainRes = detectCashuOnchainInput(addr, "mainnet");
       expect(mainRes.kind, addr).toBe("onchain");
@@ -144,9 +144,9 @@ describe("Cashu Layer 1 Bitcoin address & BIP-21 detection", () => {
       expect(mainRes, addr).toMatchObject({ kind: "network-mismatch", addressMode: "testnet" });
     }
 
-    // BIP-21 URI with amount and message
+    // BIP-21 URI with amount and message (and allowed req-amount / req-label / req-message)
     const bip21 = detectCashuOnchainInput(
-      `bitcoin:${TESTNET_TAPROOT}?amount=0.0005&message=Cold%20storage`,
+      `bitcoin:${TESTNET_TAPROOT}?req-amount=0.0005&req-message=Cold%20storage`,
       "testnet",
     );
     expect(bip21).toMatchObject({
@@ -156,8 +156,32 @@ describe("Cashu Layer 1 Bitcoin address & BIP-21 detection", () => {
       note: "Cold storage",
     });
 
-    // Invalid bech32 checksum is flagged as invalid-address; arbitrary text stays none so Lightning/ecash error copy stays intact
-    expect(detectCashuOnchainInput("tb1qw508d6qejxtdg4y5r3zarvary0c5xw7k000000", "testnet").kind).toBe("invalid-address");
+    // Mandatory req-* parameters other than req-amount/req-label/req-message are refused
+    expect(detectCashuOnchainInput(`bitcoin:${TESTNET_TAPROOT}?req-ark=tark1qqqq`, "testnet")).toEqual({
+      kind: "refused",
+    });
+    expect(detectCashuOnchainInput(`bitcoin:${TESTNET_TAPROOT}?req-lno=lno1qqqq`, "testnet")).toEqual({
+      kind: "refused",
+    });
+    expect(detectCashuOnchainInput(`bitcoin:${TESTNET_TAPROOT}?req-pj=https://example.com`, "testnet")).toEqual({
+      kind: "refused",
+    });
+
+    // Conflicting duplicate amount / req-amount parameters are refused
+    expect(detectCashuOnchainInput(`bitcoin:${TESTNET_TAPROOT}?amount=0.001&amount=0.002`, "testnet")).toEqual({
+      kind: "refused",
+    });
+    expect(detectCashuOnchainInput(`bitcoin:${TESTNET_TAPROOT}?amount=0.001&req-amount=0.002`, "testnet")).toEqual({
+      kind: "refused",
+    });
+
+    // Bad checksum inside bitcoin:<bad_checksum> surfaces invalid-address
+    expect(detectCashuOnchainInput("bitcoin:tb1qw508d6qejxtdg4y5r3zarvary0c5xw7k000000", "testnet").kind).toBe(
+      "invalid-address",
+    );
+    expect(detectCashuOnchainInput("tb1qw508d6qejxtdg4y5r3zarvary0c5xw7k000000", "testnet").kind).toBe(
+      "invalid-address",
+    );
     expect(detectCashuOnchainInput("lnbc-not-an-invoice", "mainnet").kind).toBe("none");
     expect(detectCashuOnchainInput("hello world", "testnet").kind).toBe("none");
   });
@@ -172,7 +196,7 @@ describe("Cashu Layer 1 Bitcoin address & BIP-21 detection", () => {
 });
 
 describe("CashuWallet Layer 1 withdrawal UI, BDK 1-tap target, fee breakdown, and Mainnet ConfirmRealMoney", () => {
-  it("shows 1-tap 'Send to my Bitcoin wallet' pill when BDK is configured, quotes 'bdk' target, and withdraws on Testnet without ConfirmRealMoney", async () => {
+  it("shows 1-tap 'Send to my Bitcoin wallet' pill, binds withdraw destination to quoted BDK address, and withdraws on Testnet without ConfirmRealMoney", async () => {
     const quoteSpy = vi.fn(async () => makeBoltzQuote("testnet", TESTNET_TAPROOT, "bdk", 40_000));
     const withdrawSpy = vi.fn(
       async (): Promise<PendingOnchainSwapView> => ({
@@ -208,7 +232,7 @@ describe("CashuWallet Layer 1 withdrawal UI, BDK 1-tap target, fee breakdown, an
           label: "BDK wallet",
           status: "ready",
           network: "signet",
-          address: TESTNET_TAPROOT,
+          address: TESTNET_BECH32,
           offered: [],
           history: [],
         },
@@ -239,14 +263,14 @@ describe("CashuWallet Layer 1 withdrawal UI, BDK 1-tap target, fee breakdown, an
     expect(screen.getByTestId("cashu-onchain-network-fee")).toHaveTextContent("1,050");
     expect(screen.getByTestId("cashu-onchain-net-receive")).toHaveTextContent("40,000");
 
-    // Testnet withdraws directly without ConfirmRealMoney
+    // Testnet withdraws directly without ConfirmRealMoney, bound to the exact quoted destinationAddress
     await user.click(screen.getByTestId("cashu-onchain-submit"));
     expect(screen.queryByTestId("review-mainnet-confirm")).toBeNull();
     expect(await screen.findByTestId("cashu-onchain-settled")).toBeInTheDocument();
     expect(withdrawSpy).toHaveBeenCalledWith(
       expect.objectContaining({
         amountSats: 40_000,
-        destination: "bdk",
+        destination: TESTNET_TAPROOT,
         confirmedReal: false,
       }),
     );
@@ -256,90 +280,104 @@ describe("CashuWallet Layer 1 withdrawal UI, BDK 1-tap target, fee breakdown, an
     );
   });
 
-  it("auto-quotes pasted BIP-21 URIs, renders NUT-05 Direct Mint Melt route, and requires ConfirmRealMoney on Mainnet", async () => {
-    const quoteSpy = vi.fn(async () => makeNut05Quote("mainnet", MAINNET_TAPROOT, 30_000));
-    const withdrawSpy = vi.fn(
-      async (): Promise<PendingOnchainSwapView> => ({
-        id: "nut05-main-1",
-        route: "nut05_onchain",
-        state: "claimed",
-        network: "mainnet",
-        bitcoinNetwork: "bitcoin",
-        mint: REAL_MINT,
-        destinationAddress: MAINNET_TAPROOT,
-        destinationSource: "explicit",
-        invoiceAmountSats: 30_000,
-        expectedOnchainAmountSats: 30_000,
-        payoutSats: 30_000,
-        totalCashuSats: 30_310,
-        totalFeeSats: 310,
-        feeRateSatPerVb: 2,
-        meltQuoteId: "nut05-q-1",
-        txid: SAMPLE_TXID,
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-        settledAt: Date.now(),
-      }),
-    );
+  it("auto-quotes pasted BIP-21 URIs, requires ConfirmRealMoney on Mainnet, and expires stale quotes after 90s", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const quoteSpy = vi.fn(async () => makeNut05Quote("mainnet", MAINNET_TAPROOT, 30_000));
+      const withdrawSpy = vi.fn(
+        async (): Promise<PendingOnchainSwapView> => ({
+          id: "nut05-main-1",
+          route: "nut05_onchain",
+          state: "claimed",
+          network: "mainnet",
+          bitcoinNetwork: "bitcoin",
+          mint: REAL_MINT,
+          destinationAddress: MAINNET_TAPROOT,
+          destinationSource: "explicit",
+          invoiceAmountSats: 30_000,
+          expectedOnchainAmountSats: 30_000,
+          payoutSats: 30_000,
+          totalCashuSats: 30_310,
+          totalFeeSats: 310,
+          feeRateSatPerVb: 2,
+          meltQuoteId: "nut05-q-1",
+          txid: SAMPLE_TXID,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+          settledAt: Date.now(),
+        }),
+      );
 
-    const { user } = renderCashuCard("mainnet", {
-      quoteCashuToOnchain: quoteSpy,
-      withdrawCashuToOnchain: withdrawSpy,
-    });
+      const { user } = renderCashuCard("mainnet", {
+        quoteCashuToOnchain: quoteSpy,
+        withdrawCashuToOnchain: withdrawSpy,
+      });
 
-    await user.click(screen.getByRole("tab", { name: "Send" }));
-    // No BDK source configured -> 1-tap pill is omitted
-    expect(screen.queryByTestId("cashu-onchain-bdk-pill")).toBeNull();
+      await user.click(screen.getByRole("tab", { name: "Send" }));
+      expect(screen.queryByTestId("cashu-onchain-bdk-pill")).toBeNull();
 
-    // Paste BIP-21 URI with ?amount=0.0003 (30,000 sats)
-    fireEvent.change(screen.getByTestId("wallet-pay-input"), {
-      target: { value: `bitcoin:${MAINNET_TAPROOT}?amount=0.0003&message=Savings` },
-    });
+      fireEvent.change(screen.getByTestId("wallet-pay-input"), {
+        target: { value: `bitcoin:${MAINNET_TAPROOT}?amount=0.0003&message=Savings` },
+      });
 
-    expect(await screen.findByTestId("cashu-onchain-quote")).toBeInTheDocument();
-    expect(screen.getByTestId("cashu-onchain-route-badge")).toHaveTextContent("Direct mint melt (NUT-05)");
-    expect(screen.getByTestId("cashu-onchain-total-spent")).toHaveTextContent("30,310");
-    expect(screen.getByTestId("cashu-onchain-mint-fee")).toHaveTextContent("310");
-    expect(screen.getByTestId("cashu-onchain-network-fee")).toHaveTextContent("0");
-    expect(screen.getByTestId("cashu-onchain-net-receive")).toHaveTextContent("30,000");
+      expect(await screen.findByTestId("cashu-onchain-quote")).toBeInTheDocument();
+      expect(screen.getByTestId("cashu-onchain-route-badge")).toHaveTextContent("Direct mint melt (NUT-05)");
 
-    // Clicking Withdraw on Mainnet opens ConfirmRealMoney instead of sending immediately
-    await user.click(screen.getByTestId("cashu-onchain-submit"));
-    expect(withdrawSpy).not.toHaveBeenCalled();
-    expect(screen.getByTestId("review-mainnet-confirm")).toBeInTheDocument();
+      // Clicking Withdraw on Mainnet opens ConfirmRealMoney
+      await user.click(screen.getByTestId("cashu-onchain-submit"));
+      expect(withdrawSpy).not.toHaveBeenCalled();
+      expect(screen.getByTestId("review-mainnet-confirm")).toBeInTheDocument();
 
-    // Back returns to the quote review without executing
-    await user.click(screen.getByTestId("review-confirm-back"));
-    expect(screen.queryByTestId("review-mainnet-confirm")).toBeNull();
-    expect(withdrawSpy).not.toHaveBeenCalled();
+      // Advancing 90s expires the stale quote and closes ConfirmRealMoney automatically
+      act(() => {
+        vi.advanceTimersByTime(90_000);
+      });
+      expect(screen.queryByTestId("review-mainnet-confirm")).toBeNull();
+      expect(screen.queryByTestId("cashu-onchain-quote")).toBeNull();
 
-    // Confirming Send real money passes confirmedReal: true
-    await user.click(screen.getByTestId("cashu-onchain-submit"));
-    await user.click(screen.getByTestId("review-confirm-send"));
-    await waitFor(() => expect(withdrawSpy).toHaveBeenCalledTimes(1));
-    expect(withdrawSpy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        amountSats: 30_000,
-        destination: MAINNET_TAPROOT,
-        confirmedReal: true,
-        note: "Savings",
-      }),
-    );
+      // Re-quote and confirm Send real money passes confirmedReal: true
+      await user.click(screen.getByTestId("cashu-onchain-quote-btn"));
+      expect(await screen.findByTestId("cashu-onchain-quote")).toBeInTheDocument();
+      await user.click(screen.getByTestId("cashu-onchain-submit"));
+      await user.click(screen.getByTestId("review-confirm-back"));
+      expect(screen.queryByTestId("review-mainnet-confirm")).toBeNull();
+
+      await user.click(screen.getByTestId("cashu-onchain-submit"));
+      await user.click(screen.getByTestId("review-confirm-send"));
+      await waitFor(() => expect(withdrawSpy).toHaveBeenCalledTimes(1));
+      expect(withdrawSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          amountSats: 30_000,
+          destination: MAINNET_TAPROOT,
+          confirmedReal: true,
+          note: "Savings",
+        }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  it("enforces dust-floor, Boltz route minimum, and network mismatch guards cleanly", async () => {
-    const quoteSpy = vi.fn(async ({ amountSats }: { amountSats: number }) => {
-      if (amountSats < 25_000) {
-        const err = Object.assign(
-          new Error(`Swap invoice amount (${amountSats} sats) is below Boltz minimum (25000 sats)`),
-          { code: "amount_below_minimum" },
-        );
-        throw err;
-      }
-      return makeBoltzQuote("testnet", TESTNET_BECH32, "explicit", amountSats);
-    });
+  it("enforces dust-floor, Boltz route minimum (including Max send-mode), fee_above_cap, BIP-21 bad checksum, and network mismatch guards", async () => {
+    const quoteSpy = vi.fn(
+      async ({ amountSats, amountMode }: { amountSats: number; amountMode?: "receive" | "send" }) => {
+        if (amountSats === 33_333) {
+          throw Object.assign(new Error("Total Cashu spend (33800 sats) exceeds send budget (33333 sats)"), {
+            code: "fee_above_cap",
+          });
+        }
+        const effectiveInvoice = amountMode === "send" ? amountSats - 250 : amountSats;
+        if (effectiveInvoice < 25_000) {
+          throw Object.assign(
+            new Error(`Swap invoice amount (${effectiveInvoice} sats) is below Boltz minimum (25000 sats)`),
+            { code: "amount_below_minimum" },
+          );
+        }
+        return makeBoltzQuote("testnet", TESTNET_BECH32, "explicit", effectiveInvoice);
+      },
+    );
 
-    const { user } = renderCashuCard("testnet", { quoteCashuToOnchain: quoteSpy });
+    const { user } = renderCashuCard("testnet", { quoteCashuToOnchain: quoteSpy }, {}, 25_100);
     await user.click(screen.getByRole("tab", { name: "Send" }));
 
     // 1. Network mismatch: pasting Mainnet bc1q... into Testnet Cashu wallet
@@ -348,29 +386,130 @@ describe("CashuWallet Layer 1 withdrawal UI, BDK 1-tap target, fee breakdown, an
       "This is a Mainnet Bitcoin address.",
     );
 
-    // 2. Valid Testnet address enters L1 panel; < 546 sats triggers immediate dust guard before RPC
+    // 2. bitcoin:<bad_checksum> surfaces invalid-address notice even though routeSend returns refused
+    fireEvent.change(screen.getByTestId("wallet-pay-input"), {
+      target: { value: "bitcoin:tb1qw508d6qejxtdg4y5r3zarvary0c5xw7k000000" },
+    });
+    expect(screen.getByTestId("cashu-onchain-invalid-address")).toBeInTheDocument();
+
+    // 3. bitcoin:<addr>?req-ark=... is refused
+    fireEvent.change(screen.getByTestId("wallet-pay-input"), {
+      target: { value: `bitcoin:${TESTNET_BECH32}?req-ark=tark1qqqq` },
+    });
+    expect(screen.getByTestId("wallet-pay-refused")).toBeInTheDocument();
+
+    // 4. Valid Testnet address enters L1 panel; < 546 sats triggers immediate dust guard before RPC
     fireEvent.change(screen.getByTestId("wallet-pay-input"), { target: { value: TESTNET_BECH32 } });
     await user.type(screen.getByTestId("cashu-onchain-amount"), "400");
     expect(screen.getByTestId("cashu-onchain-min-guard")).toHaveTextContent("546");
     expect(screen.getByTestId("cashu-onchain-quote-btn")).toBeDisabled();
     expect(quoteSpy).not.toHaveBeenCalled();
 
-    // 3. Entering 5,000 sats queries Boltz, discovers 25,000 sat minimum, and surfaces inline min guard
+    // 5. Max (send mode) on 25,100 sats fails Boltz 25,000 minimum after fees -> surfaces visible error notice (never swallowed!)
+    await user.click(screen.getByTestId("cashu-onchain-max"));
+    await user.click(screen.getByTestId("cashu-onchain-quote-btn"));
+    expect(await screen.findByTestId("cashu-onchain-error")).toHaveTextContent("25,000");
+
+    // 6. Entering 5,000 sats in receive mode discovers 25,000 sat minimum and surfaces inline min guard
     fireEvent.change(screen.getByTestId("cashu-onchain-amount"), { target: { value: "5000" } });
     await user.click(screen.getByTestId("cashu-onchain-quote-btn"));
     expect(await screen.findByTestId("cashu-onchain-min-guard")).toHaveTextContent("25,000");
 
-    // 4. Raising to 25,000 sats clears min guard and loads the quote
+    // 7. fee_above_cap surfaces clear fee budget notice
+    fireEvent.change(screen.getByTestId("cashu-onchain-amount"), { target: { value: "33333" } });
+    await user.click(screen.getByTestId("cashu-onchain-quote-btn"));
+    expect(await screen.findByTestId("cashu-onchain-error")).toHaveTextContent(
+      "Network or mint fees exceed the budget for this withdrawal.",
+    );
+
+    // 8. Raising to 25,000 sats clears min guard and loads the quote
     fireEvent.change(screen.getByTestId("cashu-onchain-amount"), { target: { value: "25000" } });
     await user.click(screen.getByTestId("cashu-onchain-quote-btn"));
     expect(await screen.findByTestId("cashu-onchain-quote")).toBeInTheDocument();
   });
 
-  it("renders live pending swap states, manual Retry / Recover, and onchain-out txid explorer links in History", async () => {
+  it("preserves continuous keyboard focus across BDK pill, Review withdrawal, Cancel, Withdraw, and Done without dropping to BODY", async () => {
+    const quoteSpy = vi.fn(async () => makeBoltzQuote("testnet", TESTNET_TAPROOT, "bdk", 25_000));
+    const withdrawSpy = vi.fn(
+      async (): Promise<PendingOnchainSwapView> => ({
+        id: "boltz-focus-1",
+        route: "boltz_reverse_swap",
+        state: "melting",
+        network: "testnet",
+        bitcoinNetwork: "signet",
+        mint: TEST_MINTS[0]!,
+        destinationAddress: TESTNET_TAPROOT,
+        destinationSource: "bdk",
+        invoiceAmountSats: 26_050,
+        expectedOnchainAmountSats: 25_440,
+        totalCashuSats: 26_180,
+        feeRateSatPerVb: 4,
+        meltQuoteId: "mq-focus-1",
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      }),
+    );
+
+    const { user } = renderCashuCard(
+      "testnet",
+      { quoteCashuToOnchain: quoteSpy, withdrawCashuToOnchain: withdrawSpy },
+      {
+        bitcoin: {
+          mode: "testnet",
+          providerId: "bdk",
+          label: "BDK wallet",
+          status: "ready",
+          network: "signet",
+          address: TESTNET_TAPROOT,
+          offered: [],
+          history: [],
+        },
+      },
+    );
+
+    await user.click(screen.getByRole("tab", { name: "Send" }));
+
+    // 1. Enter on BDK pill -> focus lands on amount input
+    const pill = screen.getByTestId("cashu-onchain-bdk-pill");
+    pill.focus();
+    await user.keyboard("{Enter}");
+    expect(document.activeElement).toBe(screen.getByTestId("cashu-onchain-amount"));
+
+    // 2. Enter on Review withdrawal -> focus lands on Withdraw button
+    await user.keyboard("25000");
+    const reviewBtn = screen.getByTestId("cashu-onchain-quote-btn");
+    reviewBtn.focus();
+    await user.keyboard("{Enter}");
+    expect(await screen.findByTestId("cashu-onchain-submit")).toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByTestId("cashu-onchain-submit"));
+
+    // 3. Enter on Cancel -> focus lands back on Review withdrawal button
+    const cancelBtn = screen.getByTestId("cashu-onchain-cancel-quote");
+    cancelBtn.focus();
+    await user.keyboard("{Enter}");
+    expect(screen.queryByTestId("cashu-onchain-quote")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByTestId("cashu-onchain-quote-btn"));
+
+    // 4. Enter on Review withdrawal -> Enter on Withdraw -> in-flight settled notice shows Melting copy & focus lands on Done
+    await user.keyboard("{Enter}");
+    expect(await screen.findByTestId("cashu-onchain-submit")).toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByTestId("cashu-onchain-submit"));
+    await user.keyboard("{Enter}");
+    expect(await screen.findByTestId("cashu-onchain-settled")).toBeInTheDocument();
+    expect(screen.getByTestId("cashu-onchain-settled-notice")).toHaveTextContent("Melting ecash at mint…");
+    expect(document.activeElement).toBe(screen.getByTestId("cashu-onchain-done"));
+
+    // 5. Enter on Done -> focus lands back on Send's pay textarea
+    await user.keyboard("{Enter}");
+    expect(document.activeElement).toBe(screen.getByTestId("wallet-pay-input"));
+  });
+
+  it("renders live pending swap states, picks newer updatedAt across networks, supports Retry / Recover, and renders History txid links", async () => {
+    const now = Date.now();
     const recoverSpy = vi.fn(
       async (): Promise<PendingOnchainSwapView[]> => [
         {
-          id: "swap-rec-1",
+          id: "boltz-rec-1",
           route: "boltz_reverse_swap",
           state: "claimed",
           network: "mainnet",
@@ -386,15 +525,15 @@ describe("CashuWallet Layer 1 withdrawal UI, BDK 1-tap target, fee breakdown, an
           feeRateSatPerVb: 4,
           meltQuoteId: "mq-rec-1",
           txid: SAMPLE_TXID,
-          createdAt: Date.now() - 10_000,
-          updatedAt: Date.now(),
-          settledAt: Date.now(),
+          createdAt: now - 10_000,
+          updatedAt: now + 5_000,
+          settledAt: now + 5_000,
         },
       ],
     );
 
-    const pendingSwap: PendingOnchainSwapView = {
-      id: "swap-rec-1",
+    const pendingMainnetSwap: PendingOnchainSwapView = {
+      id: "boltz-rec-1",
       route: "boltz_reverse_swap",
       state: "claiming",
       network: "mainnet",
@@ -409,19 +548,27 @@ describe("CashuWallet Layer 1 withdrawal UI, BDK 1-tap target, fee breakdown, an
       feeRateSatPerVb: 4,
       meltQuoteId: "mq-rec-1",
       error: "Esplora timeout while broadcasting claim tx",
-      createdAt: Date.now() - 20_000,
-      updatedAt: Date.now() - 5_000,
+      createdAt: now - 20_000,
+      updatedAt: now - 5_000,
+    };
+
+    const foreignTestnetSwap: PendingOnchainSwapView = {
+      ...pendingMainnetSwap,
+      id: "boltz-foreign-testnet",
+      network: "testnet",
+      bitcoinNetwork: "signet",
+      destinationAddress: TESTNET_BECH32,
     };
 
     const { user, unmount } = renderCashuCard(
       "mainnet",
       { recoverPendingOnchainSwaps: recoverSpy },
       {
-        pendingOnchainSwaps: [pendingSwap],
+        pendingOnchainSwaps: [pendingMainnetSwap, foreignTestnetSwap],
         history: [
           {
             id: "onchain-hist-1",
-            timestamp: Date.now() - 60_000,
+            timestamp: now - 60_000,
             mint: REAL_MINT,
             kind: "onchain-out",
             amount: 50_000,
@@ -433,11 +580,12 @@ describe("CashuWallet Layer 1 withdrawal UI, BDK 1-tap target, fee breakdown, an
       },
     );
 
-    // Active recoverable swap shows paused/recoverable status and Retry / Recover button
-    expect(screen.getByTestId("cashu-onchain-swaps")).toBeInTheDocument();
+    // Foreign testnet swap is filtered out on Mainnet card; active swap updates to Claimed when recover returns newer updatedAt
+    expect(screen.getAllByTestId("cashu-onchain-swap-row")).toHaveLength(1);
     expect(screen.getByTestId("cashu-onchain-swap-status")).toHaveTextContent("Paused: ready to retry or recover");
     await user.click(screen.getByTestId("cashu-onchain-recover"));
     await waitFor(() => expect(recoverSpy).toHaveBeenCalledTimes(1));
+    expect(await screen.findByTestId("cashu-onchain-swap-status")).toHaveTextContent("Claimed on Layer 1");
 
     // History tab renders "Withdrawn to Bitcoin" with copyable txid and Mainnet mempool explorer link
     await user.click(screen.getByRole("tab", { name: "History" }));

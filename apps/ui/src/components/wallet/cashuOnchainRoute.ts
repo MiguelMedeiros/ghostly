@@ -4,7 +4,7 @@ import {
   type WalletNetwork,
 } from "@ghostly/core";
 import type { PendingOnchainSwapView } from "../../lib/platform";
-import { findBip21, hasLongBip21, onchainFromBip21 } from "../../lib/parse/money-bitcoin";
+import { btcToSats, findBip21, hasLongBip21 } from "../../lib/parse/money-bitcoin";
 import { cut } from "../../lib/parse/money-text";
 
 export type CashuOnchainUiSwapState =
@@ -19,7 +19,7 @@ export type CashuOnchainSwapItem = Omit<PendingOnchainSwapView, "state"> & {
 };
 
 export type CashuOnchainTarget =
-  | { source: "bdk" }
+  | { source: "bdk"; openedViaPill?: boolean }
   | {
       source: "explicit";
       address: string;
@@ -30,6 +30,7 @@ export type CashuOnchainTarget =
 
 export type CashuOnchainInputRoute =
   | { kind: "none" }
+  | { kind: "refused" }
   | {
       kind: "onchain";
       address: string;
@@ -47,9 +48,19 @@ export type CashuOnchainInputRoute =
       reason: string;
     };
 
+const ALLOWED_BIP21_REQ_PARAMS = new Set(["req-amount", "req-label", "req-message"]);
+
 const CANDIDATE_ADDRESS_RE =
   /^(?:(?:bc|tb|bcrt)1[02-9ac-hj-np-z]{6,90}|(?:BC|TB|BCRT)1[02-9AC-HJ-NP-Z]{6,90}|[123mn][1-9A-HJ-NP-Za-km-z]{24,36})$/;
 const BECH32_PREFIX_RE = /^(?:bc|tb|bcrt)1/i;
+
+function decodeBip21ParamValue(raw: string): string {
+  try {
+    return decodeURIComponent(raw.replace(/\+/g, "%20"));
+  } catch {
+    return raw;
+  }
+}
 
 /**
  * Inspects Cashu Send text for a Bitcoin Layer 1 address or `bitcoin:` BIP-21 URI (without `lightning=`),
@@ -60,40 +71,62 @@ export function detectCashuOnchainInput(input: string, walletMode: WalletNetwork
   if (!trimmed) return { kind: "none" };
 
   if (/^bitcoin:/i.test(trimmed)) {
-    if (hasLongBip21(trimmed)) return { kind: "none" };
+    if (hasLongBip21(trimmed)) return { kind: "refused" };
     const links = findBip21(trimmed);
     if (links.length !== 1) return { kind: "none" };
     const link = links[0]!;
     if (cut(trimmed, link.index, link.uri.length).trim() !== "") return { kind: "none" };
-    if (!link.address) return { kind: "none" };
     // If a `lightning=` parameter was supplied, `routeSend` owns validating or rejecting it.
-    if (link.params.has("lightning")) return { kind: "none" };
+    if (link.params.has("lightning") || link.params.has("req-lightning")) return { kind: "none" };
+    if (!link.address) return { kind: "refused" };
 
-    const parsed = onchainFromBip21(link);
-    if (!parsed) {
-      return { kind: "invalid-address", reason: "Invalid Bitcoin address in bitcoin: URI" };
+    const body = link.uri.slice("bitcoin:".length);
+    const queryIdx = body.indexOf("?");
+    let parsedAmountSat: number | undefined;
+    if (queryIdx >= 0) {
+      for (const pair of body.slice(queryIdx + 1).split("&")) {
+        if (!pair) continue;
+        const eq = pair.indexOf("=");
+        const name = (eq < 0 ? pair : pair.slice(0, eq)).toLowerCase();
+        const value = eq < 0 ? "" : decodeBip21ParamValue(pair.slice(eq + 1));
+
+        // BIP-21: reject any mandatory `req-*` parameter other than `req-amount`, `req-label`, `req-message`.
+        if (name.startsWith("req-") && !ALLOWED_BIP21_REQ_PARAMS.has(name)) {
+          return { kind: "refused" };
+        }
+        // Reject unreadable or duplicate conflicting `amount` / `req-amount` values.
+        if (name === "amount" || name === "req-amount") {
+          const sats = btcToSats(value);
+          if (sats === null) return { kind: "refused" };
+          if (parsedAmountSat !== undefined && parsedAmountSat !== sats) {
+            return { kind: "refused" };
+          }
+          parsedAmountSat = sats;
+        }
+      }
     }
-    if (parsed.unsupported?.length) return { kind: "none" };
 
-    const validated = validateCashuOnchainDestination(parsed.address, walletMode);
+    const validated = validateCashuOnchainDestination(link.address, walletMode);
     if (!validated.ok) {
       if (validated.code === "network_mismatch") {
         return {
           kind: "network-mismatch",
-          address: parsed.address,
+          address: link.address,
           addressMode: walletMode === "mainnet" ? "testnet" : "mainnet",
         };
       }
       return { kind: "invalid-address", reason: validated.reason };
     }
+
+    const note = (link.params.get("message") ?? link.params.get("label") ?? "").trim();
     return {
       kind: "onchain",
       address: validated.destination.address,
       ...(validated.destination.bitcoinNetwork !== undefined
         ? { bitcoinNetwork: validated.destination.bitcoinNetwork }
         : {}),
-      ...(parsed.amountSat !== undefined ? { amountSat: parsed.amountSat } : {}),
-      ...(parsed.message ?? parsed.label ? { note: parsed.message ?? parsed.label } : {}),
+      ...(parsedAmountSat !== undefined ? { amountSat: parsedAmountSat } : {}),
+      ...(note ? { note } : {}),
     };
   }
 

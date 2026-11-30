@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { CASHU_ONCHAIN_LIMITS, type WalletNetwork } from "@ghostly/core";
 import type {
   CashuOnchainQuoteView,
@@ -12,6 +12,7 @@ import { holdsLess } from "../walletCardData";
 import { useI18n, type Translate } from "../../contexts/I18nContext";
 import { formatAmount } from "../../lib/amount";
 import { externalLinkProps } from "../../lib/externalLink";
+import { focusInPlace, focusLost } from "../../lib/focus";
 import { useCopyKey } from "../../hooks/useCopyKey";
 import { FocusSafeButton } from "../ui/FocusSafeButton";
 import { Amount, Button, Notice } from "./ui";
@@ -24,14 +25,20 @@ import {
   type CashuOnchainUiSwapState,
 } from "./cashuOnchainRoute";
 
+const QUOTE_EXPIRY_MS = 90_000;
+
 function extractMinSatsFromError(error: unknown): number | null {
-  const code = typeof error === "object" && error !== null && "code" in error ? String((error as { code?: unknown }).code) : "";
+  const code =
+    typeof error === "object" && error !== null && "code" in error
+      ? String((error as { code?: unknown }).code)
+      : "";
   const msg = error instanceof Error ? error.message : String(error);
   const dustMatch = /below\s+(\d+)-sat\s+dust\s+floor/i.exec(msg);
   if (code === "dust_amount" || dustMatch) {
     return dustMatch ? Number(dustMatch[1]) : CASHU_ONCHAIN_LIMITS.minDustSats;
   }
-  const minMatch = /below\s+[^()]*minimum\s*\((\d+)\s*sats\)/i.exec(msg) ?? /minimum[:\s]+(\d+)\s*sats/i.exec(msg);
+  const minMatch =
+    /below\s+[^()]*minimum\s*\((\d+)\s*sats\)/i.exec(msg) ?? /minimum[:\s]+(\d+)\s*sats/i.exec(msg);
   if (code === "amount_below_minimum" || minMatch) {
     const parsed = minMatch ? Number(minMatch[1]) : NaN;
     return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 25_000;
@@ -43,8 +50,12 @@ function classifyOnchainError(
   error: unknown,
   t: Translate,
   walletMode: WalletNetwork,
+  unit: string,
 ): { title: string; next?: string; details: string } {
-  const code = typeof error === "object" && error !== null && "code" in error ? String((error as { code?: unknown }).code) : "";
+  const code =
+    typeof error === "object" && error !== null && "code" in error
+      ? String((error as { code?: unknown }).code)
+      : "";
   const msg = error instanceof Error ? error.message : String(error);
   if (code === "no_bitcoin_wallet" || /No .*Bitcoin wallet is configured/i.test(msg)) {
     return { title: t("wallet.cashu.onchain.noBitcoinWallet"), details: msg };
@@ -57,6 +68,19 @@ function classifyOnchainError(
           : t("wallet.cashu.onchain.networkMismatchMainnet"),
       details: msg,
     };
+  }
+  const discoveredMin = extractMinSatsFromError(error);
+  if (discoveredMin !== null) {
+    return {
+      title: t("wallet.cashu.onchain.minAmount", {
+        amount: formatAmount(discoveredMin, t.language),
+        unit: unitFor(t, unit, discoveredMin),
+      }),
+      details: msg,
+    };
+  }
+  if (code === "fee_above_cap" || /exceeds send budget|Required Cashu spend|fee_above_cap/i.test(msg)) {
+    return { title: t("wallet.cashu.onchain.feeAboveCap"), details: msg };
   }
   return {
     title: t("wallet.cashu.onchain.errorTitle"),
@@ -91,7 +115,7 @@ export function TxidInlineActions({
         type="button"
         onClick={copy}
         data-testid={copyTestId}
-        className="min-h-6 max-md:min-h-9 rounded-md px-2 py-0.5 text-[11px] font-medium text-accent bg-surface-alt hover:bg-surface-hover cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        className="min-h-6 max-md:min-h-11 inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-medium text-accent bg-surface-alt hover:bg-surface-hover cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
       >
         {copied ? t("wallet.cashu.onchain.txidCopied") : t("wallet.cashu.onchain.copyTxid")}
       </button>
@@ -99,7 +123,7 @@ export function TxidInlineActions({
         <a
           {...externalLinkProps(explorerUrl)}
           data-testid={explorerTestId}
-          className="min-h-6 max-md:min-h-9 inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-medium text-accent bg-surface-alt hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          className="min-h-6 max-md:min-h-11 inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-medium text-accent bg-surface-alt hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
         >
           {t("wallet.cashu.onchain.explorerLink")}
         </a>
@@ -129,7 +153,8 @@ export function CashuOnchainWithdrawPanel({
   const unit = satsIn(t, walletMode);
   const { busy, running, run } = useRun();
 
-  const initialAmount = target.source === "explicit" && target.initialAmountSat !== undefined ? String(target.initialAmountSat) : "";
+  const initialAmount =
+    target.source === "explicit" && target.initialAmountSat !== undefined ? String(target.initialAmountSat) : "";
   const [amountText, setAmountText] = useState(initialAmount);
   const [amountMode, setAmountMode] = useState<"receive" | "send">("receive");
   const [routeMinSats, setRouteMinSats] = useState<number>(CASHU_ONCHAIN_LIMITS.minDustSats);
@@ -139,11 +164,62 @@ export function CashuOnchainWithdrawPanel({
   const [settledSwap, setSettledSwap] = useState<PendingOnchainSwapView | null>(null);
   const autoQuotedKey = useRef<string | null>(null);
 
+  const panelRef = useRef<HTMLDivElement>(null);
+  const reviewButtonRef = useRef<HTMLButtonElement>(null);
+  const submitButtonRef = useRef<HTMLButtonElement>(null);
+  const quoteBoxRef = useRef<HTMLDivElement>(null);
+  const doneButtonRef = useRef<HTMLButtonElement>(null);
+  const focusReviewNext = useRef(false);
+  const focusSubmitNext = useRef(false);
+
   const destinationParam = target.source === "bdk" ? "bdk" : target.address;
   const noteParam = target.source === "explicit" ? target.initialNote : undefined;
   const parsedAmount = Number(amountText);
   const validPositiveSats = Number.isSafeInteger(parsedAmount) && parsedAmount > 0;
-  const belowMinGuard = validPositiveSats && parsedAmount < routeMinSats;
+  const belowMinGuard = amountMode === "receive" && validPositiveSats && parsedAmount < routeMinSats;
+  const over = quoteView ? holdsLess("cashu", state, quoteView.quote.totalCashuSats) : undefined;
+
+  // Hand focus into the amount field when this panel replaces SendScan (e.g. after pressing the BDK pill).
+  useLayoutEffect(() => {
+    if ((target.source === "bdk" && target.openedViaPill) || focusLost()) {
+      focusInPlace(panelRef.current?.querySelector<HTMLInputElement>("[data-testid=cashu-onchain-amount]"));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Keep keyboard focus continuous across Review -> Quote, Cancel -> Review, Back -> Withdraw, and Withdraw -> Done.
+  useLayoutEffect(() => {
+    if (settledSwap) {
+      if (focusLost()) focusInPlace(doneButtonRef.current);
+      return;
+    }
+    if (quoteView) {
+      if (focusSubmitNext.current) {
+        focusSubmitNext.current = false;
+        focusInPlace(submitButtonRef.current ?? quoteBoxRef.current);
+      } else if (focusLost()) {
+        focusInPlace(over === undefined ? submitButtonRef.current : quoteBoxRef.current);
+      }
+      return;
+    }
+    if (focusReviewNext.current) {
+      focusReviewNext.current = false;
+      focusInPlace(reviewButtonRef.current);
+    }
+  }, [settledSwap, quoteView, confirming, over]);
+
+  // Expire stale quotes (and close ConfirmRealMoney) after 90 seconds so fees/rates never execute stale.
+  useEffect(() => {
+    if (!quoteView || busy) return;
+    const timer = setTimeout(() => {
+      if (focusLost() || document.activeElement?.closest("[data-testid=cashu-onchain-quote]")) {
+        focusReviewNext.current = true;
+      }
+      setQuoteView(null);
+      setConfirming(false);
+    }, QUOTE_EXPIRY_MS);
+    return () => clearTimeout(timer);
+  }, [quoteView, busy]);
 
   const requestQuote = (satsAmount: number, mode: "receive" | "send") => {
     if (!wallet.quoteCashuToOnchain) return;
@@ -163,11 +239,11 @@ export function CashuOnchainWithdrawPanel({
       } catch (err) {
         setQuoteView(null);
         const discoveredMin = extractMinSatsFromError(err);
-        if (discoveredMin !== null) {
+        if (discoveredMin !== null && mode === "receive" && satsAmount < discoveredMin) {
           setRouteMinSats((prev) => Math.max(prev, discoveredMin));
           return;
         }
-        setPanelError(classifyOnchainError(err, t, walletMode));
+        setPanelError(classifyOnchainError(err, t, walletMode, unit));
       }
     }, "onchain-quote");
   };
@@ -193,7 +269,7 @@ export function CashuOnchainWithdrawPanel({
       try {
         const created = await wallet.withdrawCashuToOnchain!({
           amountSats: amountMode === "send" ? quoteView.quote.totalCashuSats : quoteView.quote.netReceiveOnchainSats,
-          destination: destinationParam,
+          destination: quoteView.destinationAddress,
           amountMode: amountMode === "send" ? "send" : "receive",
           mint: quoteView.mint,
           bitcoinNetwork: quoteView.bitcoinNetwork,
@@ -207,24 +283,33 @@ export function CashuOnchainWithdrawPanel({
         setConfirming(false);
         setSettledSwap(created);
       } catch (err) {
+        setConfirming(false);
         const discoveredMin = extractMinSatsFromError(err);
-        if (discoveredMin !== null) {
+        if (discoveredMin !== null && amountMode === "receive" && parsedAmount < discoveredMin) {
+          if (focusLost() || document.activeElement?.closest("[data-testid=cashu-onchain-quote]")) {
+            focusReviewNext.current = true;
+          }
+          setQuoteView(null);
           setRouteMinSats((prev) => Math.max(prev, discoveredMin));
-          setConfirming(false);
           return;
         }
-        setPanelError(classifyOnchainError(err, t, walletMode));
+        setPanelError(classifyOnchainError(err, t, walletMode, unit));
       }
     }, "onchain-withdraw");
   };
 
   if (settledSwap) {
+    const broadcastOrClaimed = settledSwap.state === "claimed" || settledSwap.state === "claim_pending";
     return (
       <div className="space-y-3" data-testid="cashu-onchain-settled">
         <Notice
           tone={settledSwap.state === "claimed" ? "success" : "wait"}
           testId="cashu-onchain-settled-notice"
-          title={t("wallet.cashu.onchain.settledDone")}
+          title={
+            broadcastOrClaimed
+              ? t("wallet.cashu.onchain.settledDone")
+              : swapStepText(t, settledSwap.state, Boolean(settledSwap.error))
+          }
         />
         {settledSwap.txid && (
           <TxidInlineActions
@@ -236,6 +321,7 @@ export function CashuOnchainWithdrawPanel({
           />
         )}
         <Button
+          ref={doneButtonRef}
           data-testid="cashu-onchain-done"
           onClick={() => {
             setSettledSwap(null);
@@ -248,14 +334,13 @@ export function CashuOnchainWithdrawPanel({
     );
   }
 
-  const over = quoteView ? holdsLess("cashu", state, quoteView.quote.totalCashuSats) : undefined;
   const mintFeeTotal = quoteView ? quoteView.quote.cashuMeltFeeReserveSats + quoteView.quote.keysetInputFeeSats : 0;
   const swapAndMinerFeeTotal = quoteView
     ? quoteView.quote.boltzServiceFeeSats + quoteView.quote.boltzLockupMinerFeeSats + quoteView.quote.claimMinerFeeSats
     : 0;
 
   return (
-    <div className="space-y-3" data-testid="cashu-onchain-panel">
+    <div ref={panelRef} className="space-y-3" data-testid="cashu-onchain-panel">
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface-alt px-3 py-2">
         <div className="min-w-0 flex-1 space-y-0.5" data-testid="cashu-onchain-target">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -309,6 +394,7 @@ export function CashuOnchainWithdrawPanel({
           }}
           unit={unit}
           testId="cashu-onchain-amount"
+          autoFocus={target.source === "bdk" && Boolean(target.openedViaPill)}
         />
 
         <p className="text-xs m-0 flex flex-wrap items-center gap-2" data-testid="cashu-onchain-balance">
@@ -347,6 +433,7 @@ export function CashuOnchainWithdrawPanel({
 
         {!quoteView && (
           <Button
+            ref={reviewButtonRef}
             type="submit"
             variant="primary"
             className="w-full !whitespace-normal"
@@ -360,7 +447,12 @@ export function CashuOnchainWithdrawPanel({
       </form>
 
       {quoteView && (
-        <div className="rounded-xl border border-border bg-surface-alt p-3.5 space-y-2.5" data-testid="cashu-onchain-quote">
+        <div
+          ref={quoteBoxRef}
+          tabIndex={-1}
+          className="rounded-xl border border-border bg-surface-alt p-3.5 space-y-2.5 focus:outline-none"
+          data-testid="cashu-onchain-quote"
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span
               data-testid="cashu-onchain-route-badge"
@@ -436,11 +528,15 @@ export function CashuOnchainWithdrawPanel({
               })}
               busy={busy}
               onSend={() => executeWithdraw(true)}
-              onBack={() => setConfirming(false)}
+              onBack={() => {
+                focusSubmitNext.current = true;
+                setConfirming(false);
+              }}
             />
           ) : (
             <div className="flex flex-wrap gap-2 pt-1">
               <Button
+                ref={submitButtonRef}
                 variant="primary"
                 className="flex-1 !whitespace-normal"
                 data-testid="cashu-onchain-submit"
@@ -459,6 +555,7 @@ export function CashuOnchainWithdrawPanel({
                 data-testid="cashu-onchain-cancel-quote"
                 disabled={busy}
                 onClick={() => {
+                  focusReviewNext.current = true;
                   setQuoteView(null);
                   setConfirming(false);
                 }}

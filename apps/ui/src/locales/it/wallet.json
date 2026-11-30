@@ -225,6 +225,7 @@
       "errorNext": "Controlla il saldo e la connessione di rete, poi riprova.",
       "errorTitle": "Impossibile preparare il prelievo Bitcoin.",
       "explorerLink": "Vedi sull'esploratore",
+      "feeAboveCap": "Le commissioni di rete o del mint superano il budget per questo prelievo.",
       "heading": "Prelievo su Bitcoin Layer 1",
       "invalidAddress": "Non è un indirizzo Bitcoin on-chain valido.",
       "minAmount": "Minimo su questo percorso: {{amount}} {{unit}}.",

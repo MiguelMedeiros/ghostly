@@ -225,6 +225,7 @@
       "errorNext": "Confira seu saldo e sua conexão de rede e tente novamente.",
       "errorTitle": "Não foi possível preparar o saque em Bitcoin.",
       "explorerLink": "Ver no explorador",
+      "feeAboveCap": "As taxas da rede ou do mint excedem o limite deste saque.",
       "heading": "Saque para Bitcoin Layer 1",
       "invalidAddress": "Não é um endereço Bitcoin on-chain válido.",
       "minAmount": "Mínimo nesta rota: {{amount}} {{unit}}.",

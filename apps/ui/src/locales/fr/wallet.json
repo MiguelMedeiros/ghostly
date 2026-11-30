@@ -225,6 +225,7 @@
       "errorNext": "Vérifiez votre solde et votre connexion réseau, puis réessayez.",
       "errorTitle": "Impossible de préparer le retrait Bitcoin.",
       "explorerLink": "Voir dans l'explorateur",
+      "feeAboveCap": "Les frais du réseau ou du mint dépassent le budget de ce retrait.",
       "heading": "Retrait vers Bitcoin couche 1",
       "invalidAddress": "Ce n'est pas une adresse Bitcoin on-chain valide.",
       "minAmount": "Minimum sur cette route : {{amount}} {{unit}}.",

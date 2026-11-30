@@ -223,6 +223,7 @@
       "errorNext": "请检查余额与网络连接后重试。",
       "errorTitle": "无法准备比特币提现。",
       "explorerLink": "在区块浏览器查看",
+      "feeAboveCap": "网络或铸币厂手续费超出此次提现预算。",
       "heading": "提现至比特币一层",
       "invalidAddress": "不是有效的比特币链上地址。",
       "minAmount": "此路径最低金额：{{amount}} {{unit}}。",

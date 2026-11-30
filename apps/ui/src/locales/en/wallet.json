@@ -223,6 +223,7 @@
       "errorNext": "Check your balance and network connection, then try again.",
       "errorTitle": "Could not prepare Bitcoin withdrawal.",
       "explorerLink": "View on explorer",
+      "feeAboveCap": "Network or mint fees exceed the budget for this withdrawal.",
       "heading": "Bitcoin Layer 1 withdrawal",
       "invalidAddress": "Not a valid Bitcoin on-chain address.",
       "minAmount": "Minimum on this route: {{amount}} {{unit}}.",

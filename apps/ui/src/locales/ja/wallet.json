@@ -223,6 +223,7 @@
       "errorNext": "残高とネットワーク接続を確認してから、もう一度お試しください。",
       "errorTitle": "Bitcoin 出金の準備ができませんでした。",
       "explorerLink": "エクスプローラーで表示",
+      "feeAboveCap": "ネットワークまたはミントの手数料がこの出金の上限を超えています。",
       "heading": "Bitcoin レイヤー1 への出金",
       "invalidAddress": "有効な Bitcoin オンチェーンアドレスではありません。",
       "minAmount": "この経路の最小額: {{amount}} {{unit}}。",

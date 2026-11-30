@@ -223,6 +223,7 @@
       "errorNext": "Revisa tu saldo y tu conexión de red e inténtalo de nuevo.",
       "errorTitle": "No se pudo preparar el retiro a Bitcoin.",
       "explorerLink": "Ver en el explorador",
+      "feeAboveCap": "Las comisiones de red o del mint superan el presupuesto de este retiro.",
       "heading": "Retiro a Bitcoin Capa 1",
       "invalidAddress": "No es una dirección Bitcoin on-chain válida.",
       "minAmount": "Mínimo en esta ruta: {{amount}} {{unit}}.",

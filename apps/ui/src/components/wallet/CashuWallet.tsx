@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { parseEngineError, paymentUri, type Bolt11Invoice, type PaymentReview as Review } from "@ghostly/core";
 import type { PendingOnchainSwapView, WalletNetwork, WalletPlatform, WalletState } from "../../lib/platform";
 import {
@@ -36,6 +36,7 @@ import { formatAmount } from "../../lib/amount";
 import { formatAtWithYear } from "../../lib/time";
 import { problemLine, problemText } from "../../lib/problemText";
 import { exactText } from "../../lib/exactText";
+import { focusInPlace } from "../../lib/focus";
 import { copySecret } from "../../lib/shareLink";
 import { FocusSafeButton } from "../ui/FocusSafeButton";
 import { providerLabel } from "./providers/providerText";
@@ -158,6 +159,7 @@ export function CashuWallet({ wallet, state, rail, sharedWith, onOpenCashu, focu
   const [removingMint, setRemovingMint] = useState<string | null>(null);
   const [review, setReview] = useState<Review | null>(null);
   const [bdkSelected, setBdkSelected] = useState(false);
+  const focusPayFieldNext = useRef(false);
   const [trackedSwaps, setTrackedSwaps] = useState<PendingOnchainSwapView[]>([]);
   const [setAsideInfo, setSetAsideInfo] = useState(false);
   const [unconfirmedInfo, setUnconfirmedInfo] = useState(false);
@@ -175,11 +177,10 @@ export function CashuWallet({ wallet, state, rail, sharedWith, onOpenCashu, focu
 
   const mergedOnchainSwaps = useMemo<CashuOnchainSwapItem[]>(() => {
     const byId = new Map<string, CashuOnchainSwapItem>();
-    for (const s of state.pendingOnchainSwaps ?? []) {
-      byId.set(s.id, s);
-    }
-    for (const s of trackedSwaps) {
-      if (!byId.has(s.id) && s.network === walletMode) {
+    for (const s of [...(state.pendingOnchainSwaps ?? []), ...trackedSwaps]) {
+      if (s.network !== walletMode) continue;
+      const prev = byId.get(s.id);
+      if (!prev || s.updatedAt >= prev.updatedAt) {
         byId.set(s.id, s);
       }
     }
@@ -207,12 +208,15 @@ export function CashuWallet({ wallet, state, rail, sharedWith, onOpenCashu, focu
   // What Send was given (typed, pasted, scanned or read from a picture): an invoice, an address or LNURL, a token, or (Cashu) an L1 Bitcoin address.
   const route = routeSend(payInput);
   const isToken = route.kind === "token";
-  const onchainInput = rail === "cashu" && route.kind === "unknown" ? detectCashuOnchainInput(payInput, walletMode) : { kind: "none" as const };
+  const onchainInput =
+    rail === "cashu" && (route.kind === "unknown" || route.kind === "refused")
+      ? detectCashuOnchainInput(payInput, walletMode)
+      : { kind: "none" as const };
   const onchainTarget: CashuOnchainTarget | null =
     rail !== "cashu"
       ? null
       : bdkSelected
-        ? { source: "bdk" }
+        ? { source: "bdk", openedViaPill: true }
         : onchainInput.kind === "onchain"
           ? {
               source: "explicit",
@@ -222,6 +226,13 @@ export function CashuWallet({ wallet, state, rail, sharedWith, onOpenCashu, focu
               ...(onchainInput.note !== undefined ? { initialNote: onchainInput.note } : {}),
             }
           : null;
+  const hasOnchainTarget = onchainTarget !== null;
+  useLayoutEffect(() => {
+    if (!hasOnchainTarget && focusPayFieldNext.current) {
+      focusPayFieldNext.current = false;
+      focusInPlace(payField.current);
+    }
+  }, [hasOnchainTarget]);
   const payQuote = (payable: { quote: string; mint: string }, confirmedReal: boolean) => void run(async () => {
     const paid = await wallet.payQuote(payable.quote, payable.mint, undefined, confirmedReal);
     // What a pending one is followed by: the Cashu card's melt quote, a Lightning card's invoice in its journal.
@@ -446,15 +457,17 @@ export function CashuWallet({ wallet, state, rail, sharedWith, onOpenCashu, focu
               </div>
             ) : onchainTarget ? (
               <CashuOnchainWithdrawPanel
-                key={onchainTarget.source === "bdk" ? "bdk" : onchainTarget.address}
+                key={`${walletMode}:${state.bitcoin?.providerId ?? ""}:${state.bitcoin?.network ?? ""}:${state.bitcoin?.alias ?? ""}:${
+                  onchainTarget.source === "bdk" ? "bdk" : onchainTarget.address
+                }`}
                 wallet={wallet}
                 state={state}
                 target={onchainTarget}
                 spendableBalance={spendableBalance}
                 onClearTarget={() => {
+                  focusPayFieldNext.current = true;
                   setBdkSelected(false);
                   setPayInput("");
-                  requestAnimationFrame(() => payField.current?.focus());
                 }}
                 onSwapCreated={(swap) =>
                   setTrackedSwaps((prev) => [swap, ...prev.filter((item) => item.id !== swap.id)])
@@ -502,7 +515,7 @@ export function CashuWallet({ wallet, state, rail, sharedWith, onOpenCashu, focu
                 {!destination && <Button ref={sendSubmit} type="submit" variant="primary" className="w-full !whitespace-normal" loading={running === "send"} disabled={busy || !payInput.trim() || (!isToken && route.kind !== "invoice" && !chosen)}>
                   {busy ? t("wallet.cashu.working") : isToken ? t("wallet.cashu.redeem") : chosen ? t("wallet.cashu.payAmount", { amount: formatAmount(chosen, t.language), unit }) : pasted?.amountSat ? t("wallet.cashu.payAmount", { amount: formatAmount(pasted.amountSat, t.language), unit }) : t("wallet.lightning.pay")}
                 </Button>}
-                {destinationError ? <Notice tone="error">{destinationError}</Notice> : onchainInput.kind === "network-mismatch" ? <Notice tone="error" testId="cashu-onchain-network-mismatch">{testnet ? t("wallet.cashu.onchain.networkMismatchTestnet") : t("wallet.cashu.onchain.networkMismatchMainnet")}</Notice> : onchainInput.kind === "invalid-address" ? <Notice tone="error" testId="cashu-onchain-invalid-address" details={onchainInput.reason}>{t("wallet.cashu.onchain.invalidAddress")}</Notice> : choosing ? <Notice testId="wallet-pay-choose">{t("wallet.send.chooseAmount")}</Notice> : route.kind === "no-amount" ? <Notice tone="error" testId="wallet-pay-no-amount">{t("wallet.send.noAmount")}</Notice> : route.kind === "refused" ? <Notice tone="error" testId="wallet-pay-refused">{t("payments.formats.unsupported")}</Notice>: route.kind === "unknown" ? <Notice tone="error">{t("wallet.lightning.notInvoice")}</Notice> : !destination && <Notice>{t("wallet.cashu.contactHint")}</Notice>}
+                {destinationError ? <Notice tone="error">{destinationError}</Notice> : onchainInput.kind === "refused" ? <Notice tone="error" testId="wallet-pay-refused">{t("payments.formats.unsupported")}</Notice> : onchainInput.kind === "network-mismatch" ? <Notice tone="error" testId="cashu-onchain-network-mismatch">{testnet ? t("wallet.cashu.onchain.networkMismatchTestnet") : t("wallet.cashu.onchain.networkMismatchMainnet")}</Notice> : onchainInput.kind === "invalid-address" ? <Notice tone="error" testId="cashu-onchain-invalid-address" details={onchainInput.reason}>{t("wallet.cashu.onchain.invalidAddress")}</Notice> : choosing ? <Notice testId="wallet-pay-choose">{t("wallet.send.chooseAmount")}</Notice> : route.kind === "no-amount" ? <Notice tone="error" testId="wallet-pay-no-amount">{t("wallet.send.noAmount")}</Notice> : route.kind === "refused" ? <Notice tone="error" testId="wallet-pay-refused">{t("payments.formats.unsupported")}</Notice>: route.kind === "unknown" ? <Notice tone="error">{t("wallet.lightning.notInvoice")}</Notice> : !destination && <Notice>{t("wallet.cashu.contactHint")}</Notice>}
               </form>
               </SendScan>
             )}
