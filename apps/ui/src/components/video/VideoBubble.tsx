@@ -407,13 +407,14 @@ export function VideoBubble({ file, sender, peerName: named }: { file: ChatFile;
               {durationMs ? formatVideoDuration(durationMs) : formatFileSize(file.size, t)}
             </span>
             {ready && (
+              // On a phone a tap lands on 44 × 44 px around it (.tap-target), all inside the video: 6 px from its corner.
               <button
                 type="button"
                 data-testid="video-save"
                 title={t("common.save")}
                 aria-label={t("chat.video.save")}
                 onClick={save}
-                className="absolute top-[6px] end-[6px] w-8 h-8 rounded-full bg-black/50 hover:bg-black/70 text-white flex items-center justify-center border-none cursor-pointer"
+                className="tap-target absolute top-[6px] end-[6px] w-8 h-8 rounded-full bg-black/50 hover:bg-black/70 text-white flex items-center justify-center border-none cursor-pointer"
               >
                 <DownloadIcon size={16} />
               </button>
