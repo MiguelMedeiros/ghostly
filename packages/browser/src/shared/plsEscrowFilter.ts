@@ -2,6 +2,7 @@ import {
   ESCROW_LIMITS,
   checkStatusCard,
   parseEscrowFrame,
+  scanCommonMarkFences,
   statusCardText,
   utf8Encode,
   type StatusCard,
@@ -60,70 +61,29 @@ function validateFenceBody(
   return { ok: false };
 }
 
+const ESCROW_FENCE_INFOS = ["pls-escrow", "pls-escrow-card"] as const;
+
 function parsePlsEscrowFences(text: string, refNow: number): ParsedEscrowFences | null {
-  const lines = text.split("\n");
-  const outsideLines: string[] = [];
+  // Core's one fence scan, the same the engine and PLS Escrow Studio read messages with.
+  const scan = scanCommonMarkFences(text, ESCROW_FENCE_INFOS);
+  if (scan.unclosed) return null;
   const escrowIds: string[] = [];
-  let activeFence:
-    | { target: true; tag: "pls-escrow" | "pls-escrow-card"; buf: string[] }
-    | { target: false; ch: "`" | "~"; len: number }
-    | null = null;
   let validEscrowFences = 0;
   let firstOp: string | undefined;
 
-  for (const rawLine of lines) {
-    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
-    let indent = 0;
-    while (indent < line.length && line.charCodeAt(indent) === 0x20 && indent < 4) indent++;
-    const ch = indent < 4 && indent < line.length ? line[indent] : "";
-    let len = 0;
-    if (ch === "`" || ch === "~") {
-      while (indent + len < line.length && line[indent + len] === ch) len++;
-    }
-    const isFence = len >= 3;
-    const rest = isFence ? line.slice(indent + len).trim() : "";
-
-    if (!activeFence) {
-      if (isFence && !(ch === "`" && rest.includes("`"))) {
-        if (ch === "`" && len === 3 && (rest === "pls-escrow" || rest === "pls-escrow-card")) {
-          activeFence = { target: true, tag: rest, buf: [] };
-        } else {
-          activeFence = { target: false, ch: ch as "`" | "~", len };
-        }
-        continue;
-      }
-      const trimmed = line.trim();
-      if (trimmed) outsideLines.push(trimmed);
-      continue;
-    }
-
-    if (
-      isFence &&
-      ((activeFence.target && ch === "`" && len >= 3) ||
-        (!activeFence.target && ch === activeFence.ch && len >= activeFence.len)) &&
-      rest.length === 0
-    ) {
-      if (activeFence.target) {
-        const checked = validateFenceBody(
-          activeFence.tag,
-          activeFence.buf.join("\n").trim(),
-          refNow,
-        );
-        if (!checked.ok) return null;
-        validEscrowFences++;
-        escrowIds.push(checked.id);
-        firstOp ??= checked.op;
-      }
-      activeFence = null;
-      continue;
-    }
-
-    if (activeFence.target) {
-      activeFence.buf.push(line);
-    }
+  for (const block of scan.blocks) {
+    const checked = validateFenceBody(
+      block.info as (typeof ESCROW_FENCE_INFOS)[number],
+      block.bodyLines.join("\n").trim(),
+      refNow,
+    );
+    if (!checked.ok) return null;
+    validEscrowFences++;
+    escrowIds.push(checked.id);
+    firstOp ??= checked.op;
   }
 
-  if (activeFence?.target) return null;
+  const outsideLines = scan.outsideLines.map((line) => line.trim()).filter((line) => line.length > 0);
   return { validEscrowFences, escrowIds, firstOp, outsideLines };
 }
 
