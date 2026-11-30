@@ -23,7 +23,6 @@
     "refundBuyer": "Reembolsar al Comprador",
     "releaseSeller": "Liberar al Vendedor",
     "submitDispute": "Enviar Disputa",
-    "submitJoin": "Vincular Clave y Unirse",
     "sweepPayout": "Transferir Pago",
     "verifyFile": "Verificar Archivo"
   },
@@ -130,8 +129,6 @@
   },
   "join": {
     "customPayoutToggle": "Dirección de cobro personalizada (opcional)",
-    "modalBody": "Unirse vincula una nueva clave x-only BIP-340 a su rol de {{role}} y firma el resumen canónico cuando las 3 claves están presentes.",
-    "modalTitle": "Unirse a la Custodia como {{role}}",
     "payoutHint": "Déjelo vacío para derivar una dirección Taproot dedicada para este contrato.",
     "payoutLabel": "Dirección de cobro {{network}} opcional",
     "payoutPlaceholder": "tb1p..."

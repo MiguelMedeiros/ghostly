@@ -86,9 +86,24 @@ it("wipes escrowMasterSeed, escrowMarketSeed, approvals, processedMsgs, and non-
         {
           id: "esc_swept0003",
           linkId: "group:g1",
+          usesFallbackPayout: true,
           payoutSweptTxid: "ab".repeat(32),
           machine: {
             id: "esc_swept0003",
+            state: "settled",
+            roles: {
+              buyer: { peer: "p1", label: "Alice" },
+              seller: { peer: "p2", label: "Bob" },
+              arbitrator: { peer: "p3", label: "Carol" },
+            },
+          },
+        },
+        {
+          id: "esc_extwallet04",
+          linkId: "group:g1",
+          usesFallbackPayout: false,
+          machine: {
+            id: "esc_extwallet04",
             state: "settled",
             roles: {
               buyer: { peer: "p1", label: "Alice" },
@@ -138,6 +153,20 @@ it("retains funded and un-swept settled escrows with scrubbed labels while wipin
           },
         },
         {
+          id: "esc_unswept03",
+          linkId: "group:g1",
+          usesFallbackPayout: true,
+          machine: {
+            id: "esc_unswept03",
+            state: "settled",
+            roles: {
+              buyer: { peer: "p1", label: "Alice Secret Nick" },
+              seller: { peer: "p2", label: "Bob Secret Nick" },
+              arbitrator: { peer: "p3", label: "Carol Secret Nick" },
+            },
+          },
+        },
+        {
           id: "esc_canc0002",
           linkId: "group:g1",
           machine: {
@@ -169,10 +198,10 @@ it("retains funded and un-swept settled escrows with scrubbed labels while wipin
     cardMessageId?: string;
     machine: { roles: Record<string, { peer: string; label?: string }> };
   }>;
-  expect(retained).toHaveLength(1);
-  expect(retained[0]!.id).toBe("esc_fund0001");
+  expect(retained.map((r) => r.id)).toEqual(["esc_fund0001", "esc_unswept03"]);
   expect(retained[0]!.cardMessageId).toBeUndefined();
   expect(retained[0]!.machine.roles.buyer!.label).toBeUndefined();
   expect(retained[0]!.machine.roles.seller!.label).toBeUndefined();
   expect(retained[0]!.machine.roles.arbitrator!.label).toBeUndefined();
+  expect(retained[1]!.machine.roles.seller!.label).toBeUndefined();
 });

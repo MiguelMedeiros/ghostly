@@ -23,7 +23,6 @@
     "refundBuyer": "Rimborsa Compratore",
     "releaseSeller": "Rilascia al Venditore",
     "submitDispute": "Invia Contestazione",
-    "submitJoin": "Collega Chiave e Unisciti",
     "sweepPayout": "Trasferisci Pagamento",
     "verifyFile": "Verifica File"
   },
@@ -130,8 +129,6 @@
   },
   "join": {
     "customPayoutToggle": "Indirizzo di incasso personalizzato (facoltativo)",
-    "modalBody": "Partecipando colleghi una nuova chiave x-only BIP-340 al ruolo {{role}} e firmi l'impronta canonica appena tutte e 3 le chiavi sono presenti.",
-    "modalTitle": "Unisciti al Deposito come {{role}}",
     "payoutHint": "Lascia vuoto per derivare un indirizzo Taproot dedicato a questo contratto.",
     "payoutLabel": "Indirizzo di incasso {{network}} facoltativo",
     "payoutPlaceholder": "tb1p..."

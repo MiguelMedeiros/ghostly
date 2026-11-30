@@ -189,8 +189,8 @@ export function ActiveEscrowBar({ linkId, returnFocus }: ActiveEscrowBarProps) {
   ]);
 
   const cardModel = useMemo(
-    () => (featured ? summaryToEscrowCard(featured) : null),
-    [featured],
+    () => (featured ? summaryToEscrowCard(featured, e) : null),
+    [featured, e],
   );
 
   const roleKeys: EscrowRoleKeysInput | undefined = useMemo(() => {

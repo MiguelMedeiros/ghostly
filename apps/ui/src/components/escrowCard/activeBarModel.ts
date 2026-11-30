@@ -1,7 +1,10 @@
-import type { EscrowState } from "@ghostly/core/plsEscrow";
+import type { EscrowRole, EscrowState } from "@ghostly/core/plsEscrow";
 import type { EscrowCard as EscrowCardModel } from "@ghostly/core/statusCards";
 import type { EscrowSummaryView } from "@ghostly/browser/engine/escrowOps";
 import { escrowExplorerTxUrl } from "@ghostly/browser/engine/escrowEsplora";
+import { escrowCardTranslatorFor, type EscrowCardTranslate } from "./i18n";
+
+const defaultEscrowTranslate = escrowCardTranslatorFor("en");
 
 const ACTIVE_STATES: ReadonlySet<EscrowState> = new Set([
   "proposed",
@@ -108,15 +111,16 @@ export function pickFeaturedEscrow(
 
 export function summaryToEscrowCard(
   summary: EscrowSummaryView,
+  e: EscrowCardTranslate = defaultEscrowTranslate,
 ): EscrowCardModel & { addressMismatch?: boolean; addressMismatchReason?: string } {
   const links: { url: string; label: string }[] = [];
   if (summary.fundingTxid) {
     const fundUrl = escrowExplorerTxUrl(summary.network, summary.fundingTxid);
-    if (fundUrl) links.push({ url: fundUrl, label: "Funding TX" });
+    if (fundUrl) links.push({ url: fundUrl, label: e("card.fundingTx") });
   }
   if (summary.settlementTxid) {
     const settleUrl = escrowExplorerTxUrl(summary.network, summary.settlementTxid);
-    if (settleUrl) links.push({ url: settleUrl, label: "Settlement TX" });
+    if (settleUrl) links.push({ url: settleUrl, label: e("card.settlementTx") });
   }
   const safeAddress =
     !summary.addressMismatch &&
@@ -124,6 +128,15 @@ export function summaryToEscrowCard(
     summary.recomputedAddress
       ? summary.recomputedAddress
       : undefined;
+
+  const slotLabel = (
+    slot: NonNullable<EscrowSummaryView["roleSlots"]>[EscrowRole] | undefined,
+    fallbackKey: "roles.buyer" | "roles.open",
+  ): string => {
+    if (!slot) return e(fallbackKey);
+    if (slot.open || slot.label === "Open") return e("roles.open");
+    return slot.label || e(fallbackKey);
+  };
 
   return {
     kind: "escrow",
@@ -138,15 +151,15 @@ export function summaryToEscrowCard(
     ...(safeAddress && { address: safeAddress }),
     roles: {
       buyer: {
-        label: summary.roleSlots?.buyer.label ?? "Buyer",
+        label: slotLabel(summary.roleSlots?.buyer, "roles.buyer"),
         signed: Boolean(summary.roleSlots?.buyer.signed),
       },
       seller: {
-        label: summary.roleSlots?.seller.label ?? "Open",
+        label: slotLabel(summary.roleSlots?.seller, "roles.open"),
         signed: Boolean(summary.roleSlots?.seller.signed),
       },
       arbitrator: {
-        label: summary.roleSlots?.arbitrator.label ?? "Open",
+        label: slotLabel(summary.roleSlots?.arbitrator, "roles.open"),
         signed: Boolean(summary.roleSlots?.arbitrator.signed),
       },
     },

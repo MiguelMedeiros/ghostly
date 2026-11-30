@@ -448,8 +448,22 @@ export function GroupChat() {
   // group was left). Until this group's own list comes, what the engine last sent for it.
   const [loaded, setLoaded] = useState<{ groupId: string; list: StoredMessage[] }>({ groupId: "", list: NO_MESSAGES });
   const rawMessages = loaded.groupId === groupId ? loaded.list : engine.messages.get(`group:${groupId}`) ?? NO_MESSAGES;
-  const [pickVisibleMessage] = useState(() =>
-    rowPicker<StoredMessage, StoredMessage>(m => isHiddenPlsEscrowProtocolMessage(m) ? undefined : m),
+  const groupEscrowScope = `group:${groupId}`;
+  const ingestedEscrowKey = useEngineValue((s) => {
+    if (!s?.escrows?.length) return "";
+    return s.escrows
+      .filter((e) => e.linkId === groupEscrowScope)
+      .map((e) => e.id)
+      .sort()
+      .join(",");
+  });
+  const ingestedEscrowIds = useMemo(
+    () => new Set(ingestedEscrowKey ? ingestedEscrowKey.split(",") : []),
+    [ingestedEscrowKey],
+  );
+  const pickVisibleMessage = useMemo(
+    () => rowPicker<StoredMessage, StoredMessage>((m) => (isHiddenPlsEscrowProtocolMessage(m, ingestedEscrowIds) ? undefined : m)),
+    [ingestedEscrowIds],
   );
   const messages = useMemo(() => pickVisibleMessage(rawMessages), [pickVisibleMessage, rawMessages]);
   /** This group's history is here: what comes in it from now on is news to a screen reader (MessageAnnouncer). */

@@ -1,3 +1,5 @@
+import { checkStatusCard, parseEscrowFrame } from "@ghostly/core";
+
 const ESCROW_ID_RE = /^esc_[a-z0-9]{8,48}$/;
 const ESCROW_ID_WORD_RE = /\besc_[a-z0-9]{8,48}\b/;
 const PLS_GENERATED_SUMMARY_RE = /^(?:🔒|🤝|✍️|🔑|📝|⛓️|✅|⚖️|⏱️|🚫|⚠️)\s/u;
@@ -6,44 +8,54 @@ const URL_RE = /https?:\/\//i;
 
 interface ParsedEscrowFences {
   validEscrowFences: number;
+  escrowIds: string[];
   firstOp?: string;
   outsideLines: string[];
 }
 
-function isValidFencePayload(
+function validateFenceBody(
   tag: "pls-escrow" | "pls-escrow-card",
-  parsed: unknown,
-): { ok: true; op?: string } | { ok: false } {
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return { ok: false };
-  }
-  const obj = parsed as Record<string, unknown>;
+  rawBody: string,
+  refNow: number,
+): { ok: true; id: string; op: string } | { ok: false } {
   if (tag === "pls-escrow") {
-    if (
-      obj.t === "escrow" &&
-      obj.v === 1 &&
-      typeof obj.op === "string" &&
-      obj.op.startsWith("escrow.") &&
-      typeof obj.id === "string" &&
-      ESCROW_ID_RE.test(obj.id)
-    ) {
-      return { ok: true, op: obj.op };
+    let parsedTs = 0;
+    try {
+      const cand = JSON.parse(rawBody) as { ts?: unknown } | null;
+      if (
+        cand &&
+        typeof cand === "object" &&
+        typeof cand.ts === "number" &&
+        Number.isSafeInteger(cand.ts) &&
+        cand.ts > 0
+      ) {
+        parsedTs = cand.ts;
+      }
+    } catch {
+      return { ok: false };
     }
-    return { ok: false };
+    const effectiveNow = Math.max(refNow, parsedTs);
+    const frameRes = parseEscrowFrame(rawBody, effectiveNow);
+    if (!frameRes.ok) return { ok: false };
+    return { ok: true, id: frameRes.frame.id, op: frameRes.frame.op };
   }
-  if (
-    obj.kind === "escrow" &&
-    typeof obj.id === "string" &&
-    ESCROW_ID_RE.test(obj.id)
-  ) {
-    return { ok: true, op: "escrow.card" };
+
+  try {
+    const parsed: unknown = JSON.parse(rawBody);
+    const res = checkStatusCard(parsed, refNow);
+    if ("card" in res && res.card.kind === "escrow" && ESCROW_ID_RE.test(res.card.id)) {
+      return { ok: true, id: res.card.id, op: "escrow.card" };
+    }
+  } catch {
+    // Malformed JSON in pls-escrow-card fence.
   }
   return { ok: false };
 }
 
-function parsePlsEscrowFences(text: string): ParsedEscrowFences | null {
+function parsePlsEscrowFences(text: string, refNow: number): ParsedEscrowFences | null {
   const lines = text.split("\n");
   const outsideLines: string[] = [];
+  const escrowIds: string[] = [];
   let activeFence:
     | { target: true; tag: "pls-escrow" | "pls-escrow-card"; buf: string[] }
     | { target: false; ch: "`" | "~"; len: number }
@@ -84,15 +96,15 @@ function parsePlsEscrowFences(text: string): ParsedEscrowFences | null {
       rest.length === 0
     ) {
       if (activeFence.target) {
-        try {
-          const parsed: unknown = JSON.parse(activeFence.buf.join("\n").trim());
-          const checked = isValidFencePayload(activeFence.tag, parsed);
-          if (!checked.ok) return null;
-          validEscrowFences++;
-          firstOp ??= checked.op;
-        } catch {
-          return null;
-        }
+        const checked = validateFenceBody(
+          activeFence.tag,
+          activeFence.buf.join("\n").trim(),
+          refNow,
+        );
+        if (!checked.ok) return null;
+        validEscrowFences++;
+        escrowIds.push(checked.id);
+        firstOp ??= checked.op;
       }
       activeFence = null;
       continue;
@@ -104,24 +116,29 @@ function parsePlsEscrowFences(text: string): ParsedEscrowFences | null {
   }
 
   if (activeFence?.target) return null;
-  return { validEscrowFences, firstOp, outsideLines };
+  return { validEscrowFences, escrowIds, firstOp, outsideLines };
 }
 
 /**
- * Fast synchronous check identifying pure WISP 208 (`pls-escrow/1`) protocol transport messages
- * so they are ingested by `EscrowOps` into the sticky top `ActiveEscrowBar` without cluttering
- * scrolling timelines or ringing background message chimes.
+ * Fast synchronous check identifying pure WISP 208 (`pls-escrow/1`) protocol transport messages.
+ * When `ingestedEscrowIds` is supplied (timeline views in `Chat`, `GroupChat`, `MessageBubble`),
+ * a row is hidden ONLY if every referenced escrow `id` is actually ingested in `state.escrows`
+ * for that `linkId`, so rejected/unknown escrow frames remain visible as normal chat bubbles.
  * Never hides messages carrying files, payments, URLs, `@` mentions, or human prose.
  */
-export function isHiddenPlsEscrowProtocolMessage(message: {
-  text: string;
-  card?: { kind?: string };
-  file?: unknown;
-  paymentId?: unknown;
-  event?: unknown;
-  systemEvent?: unknown;
-  callEvent?: unknown;
-}): boolean {
+export function isHiddenPlsEscrowProtocolMessage(
+  message: {
+    text: string;
+    timestamp?: number;
+    card?: { kind?: string; id?: string };
+    file?: unknown;
+    paymentId?: unknown;
+    event?: unknown;
+    systemEvent?: unknown;
+    callEvent?: unknown;
+  },
+  ingestedEscrowIds?: ReadonlySet<string> | null,
+): boolean {
   if (
     message.event ||
     message.systemEvent ||
@@ -131,14 +148,29 @@ export function isHiddenPlsEscrowProtocolMessage(message: {
   ) {
     return false;
   }
-  if (message.card?.kind === "escrow") return true;
+  if (message.card?.kind === "escrow") {
+    const cardId = message.card.id;
+    if (typeof cardId !== "string" || !ESCROW_ID_RE.test(cardId)) return false;
+    return ingestedEscrowIds ? ingestedEscrowIds.has(cardId) : true;
+  }
   if (typeof message.text !== "string" || !message.text.includes("```pls-escrow")) {
     return false;
   }
   if (message.text.length > 96_000) return false;
 
-  const parsed = parsePlsEscrowFences(message.text);
-  if (!parsed || parsed.validEscrowFences === 0) return false;
+  const refNow = Math.max(
+    Date.now(),
+    typeof message.timestamp === "number" && Number.isSafeInteger(message.timestamp)
+      ? message.timestamp
+      : 0,
+  );
+  const parsed = parsePlsEscrowFences(message.text, refNow);
+  if (!parsed || parsed.validEscrowFences === 0 || parsed.escrowIds.length === 0) {
+    return false;
+  }
+  if (ingestedEscrowIds && !parsed.escrowIds.every((id) => ingestedEscrowIds.has(id))) {
+    return false;
+  }
 
   const { outsideLines } = parsed;
   if (outsideLines.length === 0) return true;
@@ -159,26 +191,14 @@ export function isHiddenPlsEscrowProtocolMessage(message: {
   return false;
 }
 
-const SAFE_OP_PREVIEW: Readonly<Record<string, string>> = {
-  "escrow.propose": "🔒 Taproot Escrow",
-  "escrow.join": "🔒 Taproot Escrow",
-  "escrow.tx_status": "🔒 Taproot Escrow",
-  "escrow.cosign": "🔒 Taproot Escrow",
-  "escrow.dispute": "🔒 Taproot Escrow",
-  "escrow.settled": "🔒 Taproot Escrow",
-  "escrow.cancel": "🔒 Taproot Escrow",
-  "escrow.card": "🔒 Taproot Escrow",
-};
-
-/** Fixed safe 1-line summary for sidebar previews when the newest row is a pure WISP 208 protocol frame (never echoes untrusted text). */
+/** Localized 1-line summary for sidebar previews when the newest row is a pure WISP 208 protocol frame (never echoes untrusted text). */
 export function plsEscrowPreviewLine(
   input: string | { text?: string | null },
+  localizedLabel = "🔒 Taproot Escrow",
 ): string | undefined {
   const text = typeof input === "string" ? input : input.text;
   if (typeof text !== "string" || !isHiddenPlsEscrowProtocolMessage({ text })) {
     return undefined;
   }
-  const parsed = parsePlsEscrowFences(text);
-  if (!parsed || parsed.validEscrowFences === 0) return undefined;
-  return (parsed.firstOp && SAFE_OP_PREVIEW[parsed.firstOp]) ?? "🔒 Taproot Escrow";
+  return localizedLabel;
 }

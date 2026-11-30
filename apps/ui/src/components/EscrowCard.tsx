@@ -1130,10 +1130,20 @@ export function EscrowCard({
     : e("roles.observer");
 
   const settlementLink = safeHttpsUrl(
-    card.links?.find((l) => l.label?.toLowerCase().includes("settle"))?.url,
+    card.links?.find(
+      (l) =>
+        l.label === e("card.settlementTx") ||
+        l.label?.toLowerCase().includes("settle") ||
+        (effectiveSettlementTxid ? l.url.includes(effectiveSettlementTxid) : false),
+    )?.url,
   );
   const fundingLink = safeHttpsUrl(
-    card.links?.find((l) => l.label?.toLowerCase().includes("fund"))?.url,
+    card.links?.find(
+      (l) =>
+        l.label === e("card.fundingTx") ||
+        l.label?.toLowerCase().includes("fund") ||
+        (effectiveFundingTxid ? l.url.includes(effectiveFundingTxid) : false),
+    )?.url,
   );
 
   const faucetUrl = safeHttpsUrl(networkFaucetUrl(effectiveNetwork));
@@ -1362,7 +1372,7 @@ export function EscrowCard({
                   {roleLabelFor(role)}:
                 </span>
                 <bdi className="min-w-0 truncate text-text-secondary">
-                  {bound && cardSlot.label === "Open"
+                  {bound && (cardSlot.label === "Open" || cardSlot.label === e("roles.open"))
                     ? roleLabelFor(role)
                     : cardSlot.label}
                 </bdi>

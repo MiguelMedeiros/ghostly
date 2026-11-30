@@ -23,7 +23,6 @@
     "refundBuyer": "Reembolsar Comprador",
     "releaseSeller": "Liberar ao Vendedor",
     "submitDispute": "Enviar Disputa",
-    "submitJoin": "Vincular Chave e Entrar",
     "sweepPayout": "Resgatar Pagamento",
     "verifyFile": "Verificar Arquivo"
   },
@@ -130,8 +129,6 @@
   },
   "join": {
     "customPayoutToggle": "Endereço de recebimento personalizado (opcional)",
-    "modalBody": "Entrar vincula uma nova chave x-only BIP-340 à sua vaga de {{role}} e assina o resumo canônico assim que as 3 chaves estiverem presentes.",
-    "modalTitle": "Entrar na Custódia como {{role}}",
     "payoutHint": "Deixe em branco para derivar um endereço Taproot dedicado a este contrato.",
     "payoutLabel": "Endereço de recebimento {{network}} opcional",
     "payoutPlaceholder": "tb1p..."

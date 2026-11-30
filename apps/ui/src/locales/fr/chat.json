@@ -366,6 +366,7 @@
     "arkAddress": "Adresse Ark",
     "bitcoinAddress": "₿ Adresse Bitcoin",
     "ecash": "⚡ Ecash",
+    "escrow": "🔒 Séquestre Taproot",
     "invoice": "⚡ Facture Lightning",
     "lightningAddress": "Adresse Lightning",
     "lightningOffer": "⚡ Offre Lightning",

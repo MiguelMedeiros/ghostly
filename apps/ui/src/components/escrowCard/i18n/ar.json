@@ -23,7 +23,6 @@
     "refundBuyer": "رد المبلغ للمشتري",
     "releaseSeller": "تحرير المبلغ للبائع",
     "submitDispute": "إرسال النزاع",
-    "submitJoin": "ربط المفتاح والانضمام",
     "sweepPayout": "سحب الدفعة",
     "verifyFile": "التحقق من الملف"
   },
@@ -130,8 +129,6 @@
   },
   "join": {
     "customPayoutToggle": "عنوان استلام مخصص (اختياري)",
-    "modalBody": "الانضمام يربط مفتاح BIP-340 x-only جديدا بدور {{role}} ويوقع بصمة العقد القياسية فور اكتمال المفاتيح الثلاثة.",
-    "modalTitle": "الانضمام إلى الضمان بدور {{role}}",
     "payoutHint": "اتركه فارغا لاشتقاق عنوان استلام Taproot مخصص لهذا العقد.",
     "payoutLabel": "عنوان استلام {{network}} اختياري",
     "payoutPlaceholder": "tb1p..."

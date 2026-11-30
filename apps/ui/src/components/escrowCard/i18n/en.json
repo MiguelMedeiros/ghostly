@@ -23,7 +23,6 @@
     "refundBuyer": "Refund Buyer",
     "releaseSeller": "Release to Seller",
     "submitDispute": "Submit Dispute",
-    "submitJoin": "Bind Key & Join",
     "sweepPayout": "Sweep Payout",
     "verifyFile": "Verify File"
   },
@@ -130,8 +129,6 @@
   },
   "join": {
     "customPayoutToggle": "Custom payout address (optional)",
-    "modalBody": "Joining binds a fresh BIP-340 x-only key to your {{role}} slot and signs the canonical contract digest once all 3 keys are present.",
-    "modalTitle": "Join Escrow as {{role}}",
     "payoutHint": "Leave empty to derive a dedicated Taproot payout address for this contract.",
     "payoutLabel": "Optional {{network}} payout address",
     "payoutPlaceholder": "tb1p..."

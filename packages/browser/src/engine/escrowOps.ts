@@ -112,6 +112,7 @@ export interface EscrowStoredRecord {
   addressMismatch: boolean;
   addressMismatchReason?: string;
   claimedCardAddress?: string;
+  usesFallbackPayout?: boolean;
   payoutSweptTxid?: string;
   explorerUrls: string[];
   rejectedFrames: number;
@@ -425,12 +426,15 @@ function varBytes(bytes: Uint8Array): Uint8Array {
 }
 
 /**
- * Derives an unscripted BIP-86 / BIP-341 key-path P2TR output key and its tweaked signing scalar.
- * Negates `d0` when `d0 * G` has odd Y so `d * G === lift_x(internalXonly)` before adding `TapTweak(internalXonly)`.
+ * Derives a BIP-341 key-path P2TR output key and its signing scalar.
+ * Negates `d0` when `d0 * G` has odd Y so `d * G === lift_x(internalXonly)`.
+ * When `options?.tweaked !== false` (default), adds `TapTweak(internalXonly)` (BIP-86);
+ * when `options?.tweaked === false`, derives the legacy `v1.16.0` untweaked key-path scalar directly.
  */
 export function deriveTaprootKeyPathPayout(
   secretKey: Uint8Array,
   network: EscrowNetwork,
+  options?: { tweaked?: boolean },
 ): DerivedTaprootKeyPathPayout {
   if (!(secretKey instanceof Uint8Array) || secretKey.length !== 32) {
     throw new PlsEscrowError("invalid_pubkey", "Taproot payout secret key must be 32 bytes");
@@ -443,21 +447,28 @@ export function deriveTaprootKeyPathPayout(
   const internalXonly = numberToBytesBE(internalPointFull.x, 32);
   const evenScalar = (internalPointFull.y & 1n) === 1n ? SECP256K1_ORDER - d0 : d0;
 
-  const tweak = schnorr.utils.taggedHash("TapTweak", internalXonly);
-  const tweakScalar = bytesToNumberBE(tweak);
-  if (tweakScalar === 0n || tweakScalar >= SECP256K1_ORDER) {
-    throw new Error("TapTweak scalar out of curve order");
+  let tweakedSecretKey: Uint8Array;
+  let tweakedXonly: Uint8Array;
+  if (options?.tweaked === false) {
+    tweakedSecretKey = numberToBytesBE(evenScalar, 32);
+    tweakedXonly = internalXonly;
+  } else {
+    const tweak = schnorr.utils.taggedHash("TapTweak", internalXonly);
+    const tweakScalar = bytesToNumberBE(tweak);
+    if (tweakScalar === 0n || tweakScalar >= SECP256K1_ORDER) {
+      throw new Error("TapTweak scalar out of curve order");
+    }
+    const tweakedScalar = (evenScalar + tweakScalar) % SECP256K1_ORDER;
+    if (tweakedScalar === 0n) {
+      throw new Error("Tweaked Taproot secret key is zero");
+    }
+    tweakedSecretKey = numberToBytesBE(tweakedScalar, 32);
+    const outputPoint = secp256k1.Point.BASE.multiply(tweakedScalar);
+    if (outputPoint.equals(secp256k1.Point.ZERO)) {
+      throw new Error("Tweaked Taproot output point at infinity");
+    }
+    tweakedXonly = numberToBytesBE(outputPoint.x, 32);
   }
-  const tweakedScalar = (evenScalar + tweakScalar) % SECP256K1_ORDER;
-  if (tweakedScalar === 0n) {
-    throw new Error("Tweaked Taproot secret key is zero");
-  }
-  const tweakedSecretKey = numberToBytesBE(tweakedScalar, 32);
-  const outputPoint = secp256k1.Point.BASE.multiply(tweakedScalar);
-  if (outputPoint.equals(secp256k1.Point.ZERO)) {
-    throw new Error("Tweaked Taproot output point at infinity");
-  }
-  const tweakedXonly = numberToBytesBE(outputPoint.x, 32);
   const scriptPubKey = concatBytes(Uint8Array.of(0x51, 0x20), tweakedXonly);
   const hrp = network === "regtest" ? "bcrt" : "tb";
   const address = bech32m.encode(hrp, [1, ...bech32m.toWords(tweakedXonly)]);
@@ -518,6 +529,7 @@ export function buildSignedTaprootKeyPathSweepTx(params: {
   toAddress: string;
   feeRate?: number;
   maxFeePercent?: number;
+  tweaked?: boolean;
 }): {
   txHex: string;
   txid: string;
@@ -546,7 +558,9 @@ export function buildSignedTaprootKeyPathSweepTx(params: {
   if (!destCheck.ok) {
     throw new PlsEscrowError(destCheck.code, destCheck.reason);
   }
-  const kp = deriveTaprootKeyPathPayout(params.secretKey, params.network);
+  const kp = deriveTaprootKeyPathPayout(params.secretKey, params.network, {
+    tweaked: params.tweaked,
+  });
   if (destCheck.address.toLowerCase() === kp.address.toLowerCase()) {
     throw new PlsEscrowError(
       "invalid_address",
@@ -1122,6 +1136,9 @@ export class EscrowOps {
 
   private async persist(): Promise<void> {
     try {
+      for (const rec of this.records.values()) {
+        rec.usesFallbackPayout = this.recordUsesFallbackPayoutSync(rec);
+      }
       const recordsArr = [...this.records.values()];
       const usedObj = Object.fromEntries(this.usedAddresses.entries());
       const approvalsArr = [...this.approvals.values()].slice(-256);
@@ -1216,6 +1233,61 @@ export class EscrowOps {
   ): Promise<Uint8Array> {
     const seedHex = await this.getMasterSeedHex();
     return deriveScalar32("ghostly-pls-escrow-payout-v1", seedHex, network, contractId, role);
+  }
+
+  async legacyPayoutSecretKey(
+    network: EscrowNetwork,
+    contractId: string,
+    role: EscrowRole,
+  ): Promise<Uint8Array> {
+    const seedHex = await this.getMasterSeedHex();
+    return deriveScalar32("ghostly-pls-escrow/1 payout-key", seedHex, network, contractId, role);
+  }
+
+  private matchingFallbackPayoutSync(
+    network: EscrowNetwork,
+    contractId: string,
+    role: "buyer" | "seller",
+    boundPayout?: string,
+  ): { address: string; tweaked: boolean; secretKey: Uint8Array } | undefined {
+    if (!this.masterSeedHex) return undefined;
+    const v1Sk = deriveScalar32(
+      "ghostly-pls-escrow-payout-v1",
+      this.masterSeedHex,
+      network,
+      contractId,
+      role,
+    );
+    const v1Kp = deriveTaprootKeyPathPayout(v1Sk, network, { tweaked: true });
+    if (!boundPayout || boundPayout.toLowerCase() === v1Kp.address.toLowerCase()) {
+      return { address: v1Kp.address, tweaked: true, secretKey: v1Sk };
+    }
+    const legacySk = deriveScalar32(
+      "ghostly-pls-escrow/1 payout-key",
+      this.masterSeedHex,
+      network,
+      contractId,
+      role,
+    );
+    const legacyKp = deriveTaprootKeyPathPayout(legacySk, network, { tweaked: false });
+    if (boundPayout.toLowerCase() === legacyKp.address.toLowerCase()) {
+      return { address: legacyKp.address, tweaked: false, secretKey: legacySk };
+    }
+    return undefined;
+  }
+
+  private recordUsesFallbackPayoutSync(rec: EscrowStoredRecord): boolean {
+    const m = rec.machine;
+    const myRole = this.myRoleIn(rec);
+    if (myRole !== "buyer" && myRole !== "seller") return false;
+    const boundPayout = m.roles[myRole].payoutAddress?.trim();
+    if (!boundPayout) return false;
+    const matched = this.matchingFallbackPayoutSync(m.network, m.id, myRole, boundPayout);
+    if (!matched) return false;
+    if (m.state === "settled") {
+      return !rec.payoutSweptTxid && roleMayHaveReceivedSettlement(m, myRole, matched.address);
+    }
+    return true;
   }
 
   private fallbackPayoutAddressSync(
@@ -1545,19 +1617,27 @@ export class EscrowOps {
       (roleSlots.seller.bound ? 1 : 0) +
       (roleSlots.arbitrator.bound ? 1 : 0);
     const myRole = this.myRoleIn(record);
-    const fallbackPayoutAddress =
+    const boundMyPayout =
       myRole === "buyer" || myRole === "seller"
-        ? this.fallbackPayoutAddressSync(m.network, m.id, myRole)
+        ? m.roles[myRole].payoutAddress?.trim()
         : undefined;
+    const matchedFallback =
+      myRole === "buyer" || myRole === "seller"
+        ? this.matchingFallbackPayoutSync(m.network, m.id, myRole, boundMyPayout)
+        : undefined;
+    const fallbackPayoutAddress =
+      matchedFallback?.address ??
+      (myRole === "buyer" || myRole === "seller"
+        ? this.fallbackPayoutAddressSync(m.network, m.id, myRole)
+        : undefined);
     const canSweepFallbackPayout =
       m.state === "settled" &&
       !record.payoutSweptTxid &&
       (myRole === "buyer" || myRole === "seller") &&
       Boolean(
-        fallbackPayoutAddress &&
-          m.roles[myRole].payoutAddress?.toLowerCase() ===
-            fallbackPayoutAddress.toLowerCase() &&
-          roleMayHaveReceivedSettlement(m, myRole, fallbackPayoutAddress),
+        boundMyPayout &&
+          matchedFallback &&
+          roleMayHaveReceivedSettlement(m, myRole, matchedFallback.address),
       );
     return {
       id: m.id,
@@ -3743,10 +3823,11 @@ export class EscrowOps {
     if (myRole !== "buyer" && myRole !== "seller") {
       throw new PlsEscrowError("invalid_transition", "Only buyer or seller may sweep a fallback escrow payout");
     }
-    const payoutSk = await this.payoutSecretKey(m.network, m.id, myRole);
-    const kp = deriveTaprootKeyPathPayout(payoutSk, m.network);
     const boundPayout = m.roles[myRole].payoutAddress?.trim();
-    if (!boundPayout || boundPayout.toLowerCase() !== kp.address.toLowerCase()) {
+    const matched = boundPayout
+      ? this.matchingFallbackPayoutSync(m.network, m.id, myRole, boundPayout)
+      : undefined;
+    if (!boundPayout || !matched) {
       throw new PlsEscrowError(
         "invalid_address",
         `Role ${myRole} payout address (${boundPayout ?? "none"}) was provided by your external/connected wallet, not the fallback escrow payout address`,
@@ -3764,20 +3845,21 @@ export class EscrowOps {
 
     const { utxos } = await this.esplora.fetchAddressUtxos({
       network: m.network,
-      address: kp.address,
+      address: matched.address,
       esploraUrl: params.esploraUrl ?? rec.esploraUrl,
       signal: this.abortController.signal,
     });
     if (utxos.length === 0) {
       throw new PlsEscrowError(
         "invalid_transition",
-        `No unspent payout UTXOs found at fallback address ${kp.address}`,
+        `No unspent payout UTXOs found at fallback address ${matched.address}`,
       );
     }
 
     // Build and verify every BIP-341 key-path Schnorr signature BEFORE `enforceOwnerApprovalGate` so invalid calls never consume an approval.
     const signedSweep = buildSignedTaprootKeyPathSweepTx({
-      secretKey: payoutSk,
+      secretKey: matched.secretKey,
+      tweaked: matched.tweaked,
       network: m.network,
       utxos,
       toAddress: resolvedDest,

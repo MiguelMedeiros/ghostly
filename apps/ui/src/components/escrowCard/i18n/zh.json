@@ -23,7 +23,6 @@
     "refundBuyer": "退还买方",
     "releaseSeller": "释放给卖方",
     "submitDispute": "提交争议",
-    "submitJoin": "绑定密钥并加入",
     "sweepPayout": "提取收款",
     "verifyFile": "校验文件"
   },
@@ -130,8 +129,6 @@
   },
   "join": {
     "customPayoutToggle": "自定义收款地址 (可选)",
-    "modalBody": "加入将为您的 {{role}} 席位绑定全新 BIP-340 x-only 公钥，并在三方密钥齐备时签名标准合约摘要。",
-    "modalTitle": "作为 {{role}} 加入托管",
     "payoutHint": "留空将自动为本合约派生专属 Taproot 收款地址。",
     "payoutLabel": "可选 {{network}} 收款地址",
     "payoutPlaceholder": "tb1p..."

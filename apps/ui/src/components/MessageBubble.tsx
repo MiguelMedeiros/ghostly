@@ -884,7 +884,20 @@ export function MessageBubble(props: MessageBubbleProps) {
     reactionName: (by: string) => latest.current.reactionName?.(by) ?? by.slice(0, 8),
   }), []);
   const { message, selection } = props;
-  if (isHiddenPlsEscrowProtocolMessage(message)) return null;
+  const maybeEscrowProtocol = isHiddenPlsEscrowProtocolMessage(message);
+  const escrowIngested = useEngineValue((s) => {
+    if (!maybeEscrowProtocol || !s?.escrows?.length) return false;
+    const targetLinkId = props.linkId;
+    return isHiddenPlsEscrowProtocolMessage(
+      message,
+      new Set(
+        s.escrows
+          .filter((e) => !targetLinkId || e.linkId === targetLinkId)
+          .map((e) => e.id),
+      ),
+    );
+  });
+  if (escrowIngested) return null;
   // Only a message of mine without its own delivery state reads the contact's acknowledgement: one number per bubble.
   const acked = ackedBy(props);
   const names = message.reactions ? Object.keys(message.reactions).map(stable.reactionName).join("\n") : "";

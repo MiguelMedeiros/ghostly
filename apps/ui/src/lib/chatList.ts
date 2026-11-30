@@ -37,7 +37,7 @@ export function previewText(text: string, t: Translate = englishT): string {
 }
 
 function readPreview(text: string, t: Translate): string {
-  const escrowLine = plsEscrowPreviewLine(text);
+  const escrowLine = plsEscrowPreviewLine(text, t("chat.preview.escrow"));
   if (escrowLine) return escrowLine;
   const money = findMoney(text);
   if (!money) return plainText(text);

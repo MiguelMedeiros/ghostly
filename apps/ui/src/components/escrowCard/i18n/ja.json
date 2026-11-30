@@ -23,7 +23,6 @@
     "refundBuyer": "買い手へ返金",
     "releaseSeller": "売り手へ送金",
     "submitDispute": "紛争を送信",
-    "submitJoin": "鍵を紐付けて参加",
     "sweepPayout": "受取金を送金",
     "verifyFile": "ファイルを検証"
   },
@@ -130,8 +129,6 @@
   },
   "join": {
     "customPayoutToggle": "カスタム受取アドレス (任意)",
-    "modalBody": "参加すると新しい BIP-340 x-only 公開鍵が {{role}} 枠に紐付けられ、3者の鍵が揃うと契約ダイジェストに署名します。",
-    "modalTitle": "{{role}}としてエスクローに参加",
     "payoutHint": "空欄のままにすると、この契約専用のTaproot受取アドレスを自動生成します。",
     "payoutLabel": "任意の {{network}} 受取アドレス",
     "payoutPlaceholder": "tb1p..."

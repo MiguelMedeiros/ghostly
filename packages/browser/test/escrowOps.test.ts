@@ -2083,6 +2083,72 @@ describe("EscrowOps WISP 208 Engine Manager", () => {
       true,
     );
 
+    // 4b. Backwards-compatible `v1.16.0` untweaked `"ghostly-pls-escrow/1 payout-key"` sweep!
+    const legacyProp = await peers.buyer.ops.escrowPropose({
+      linkId: groupLinkId,
+      title: "Legacy v1.16.0 Untweaked Payout Escrow",
+      network: "signet",
+      amountSats: 30_000,
+      terms: "Verify legacy untweaked payout-key sweep.",
+    });
+    const legacyId = legacyProp.escrow.id;
+    const legacySellerSk = await peers.seller.ops.legacyPayoutSecretKey("signet", legacyId, "seller");
+    const legacySellerKp = deriveTaprootKeyPathPayout(legacySellerSk, "signet", { tweaked: false });
+    await peers.seller.ops.escrowJoin({
+      linkId: groupLinkId,
+      id: legacyId,
+      role: "seller",
+      payoutAddress: legacySellerKp.address,
+    });
+    await peers.arbitrator.ops.escrowJoin({ linkId: groupLinkId, id: legacyId, role: "arbitrator" });
+    await vi.waitFor(async () => {
+      expect((await peers.seller.ops.escrowStatus({ id: legacyId })).state).toBe("joined");
+    });
+    const legacyDerived = peers.buyer.ops["buildDerivedTree"](
+      peers.buyer.ops["records"].get(legacyId)!.machine,
+    )!;
+    const { txHex: legFundHex, txid: legFundTxid } = buildFundingTxHex(
+      legacyDerived.scriptPubKeyHex,
+      30_000,
+      0xb6,
+    );
+    chain.utxosByAddress.set(legacyDerived.address.toLowerCase(), [
+      { txid: legFundTxid, vout: 0, sats: 30_000, confirmations: 2 },
+    ]);
+    await peers.buyer.ops.escrowFund({ id: legacyId, txHex: legFundHex });
+    await peers.seller.ops.pollEscrowNow(legacyId);
+    await peers.buyer.ops.escrowRelease({ id: legacyId, confirmedOwner: true });
+    const legRelDone = await peers.seller.ops.escrowRelease({ id: legacyId, confirmedOwner: true });
+    expect(legRelDone.status).toBe("completed");
+    chain.utxosByAddress.set(legacyDerived.address.toLowerCase(), []);
+    chain.outspends.set(`${legFundTxid}:0`, {
+      spent: true,
+      txid: legRelDone.txid!,
+      vin: 0,
+      confirmations: 1,
+    });
+    chain.utxosByAddress.set(legacySellerKp.address.toLowerCase(), [
+      { txid: legRelDone.txid!, vout: 0, sats: 29_750, confirmations: 1 },
+    ]);
+    const settledLegacyView = await peers.seller.ops.escrowStatus({ id: legacyId, refresh: true });
+    expect(settledLegacyView.canSweepFallbackPayout).toBe(true);
+    const legSweepDone = await peers.seller.ops.escrowSweepPayout({
+      id: legacyId,
+      toAddress: destKp.address,
+      confirmedOwner: true,
+    });
+    expect(legSweepDone.status).toBe("completed");
+    const legSweepHex = chain.broadcastedTxs[chain.broadcastedTxs.length - 1]!;
+    const decodedLegSweep = decodeTx(fromHex(legSweepHex));
+    const legSighash = computeTaprootKeyPathSighash(
+      decodedLegSweep,
+      [{ value: 29_750n, script: legacySellerKp.scriptPubKey }],
+      0,
+    );
+    expect(
+      schnorr.verify(decodedLegSweep.inputs[0]!.witness[0]!, legSighash, legacySellerKp.tweakedXonly),
+    ).toBe(true);
+
     // 5. `messageAttention` silences genuine hidden `pls-escrow` messages while preserving chimes/mentions on spoofs!
     const validFrameText = formatPlsEscrowBlock(
       {

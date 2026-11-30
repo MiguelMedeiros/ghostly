@@ -396,8 +396,11 @@ function isSpendableEscrowRecord(rec: unknown): rec is Record<string, unknown> {
   const state = (machine as { state?: unknown }).state;
   if (typeof state !== "string") return false;
   if (SPENDABLE_ESCROW_STATES.has(state)) return true;
-  if (state === "settled" && !(rec as { payoutSweptTxid?: unknown }).payoutSweptTxid) {
-    return true;
+  if (state === "settled") {
+    return (
+      (rec as { usesFallbackPayout?: unknown }).usesFallbackPayout === true &&
+      !(rec as { payoutSweptTxid?: unknown }).payoutSweptTxid
+    );
   }
   return false;
 }

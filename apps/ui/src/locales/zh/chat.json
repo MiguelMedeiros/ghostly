@@ -365,6 +365,7 @@
     "arkAddress": "Ark 地址",
     "bitcoinAddress": "₿ 比特币地址",
     "ecash": "⚡ Ecash",
+    "escrow": "🔒 Taproot 托管",
     "invoice": "⚡ Lightning 发票",
     "lightningAddress": "Lightning 地址",
     "lightningOffer": "⚡ Lightning 报价",

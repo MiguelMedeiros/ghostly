@@ -23,7 +23,6 @@
     "refundBuyer": "Rembourser l'Acheteur",
     "releaseSeller": "Libérer au Vendeur",
     "submitDispute": "Envoyer le Litige",
-    "submitJoin": "Lier la Clé et Rejoindre",
     "sweepPayout": "Transférer le paiement",
     "verifyFile": "Vérifier le Fichier"
   },
@@ -130,8 +129,6 @@
   },
   "join": {
     "customPayoutToggle": "Adresse de paiement personnalisée (facultatif)",
-    "modalBody": "Rejoindre lie une nouvelle clé x-only BIP-340 à votre rôle {{role}} et signe l'empreinte canonique dès que les 3 clés sont présentes.",
-    "modalTitle": "Rejoindre le Séquestre comme {{role}}",
     "payoutHint": "Laissez vide pour dériver une adresse Taproot dédiée à ce contrat.",
     "payoutLabel": "Adresse de paiement {{network}} facultative",
     "payoutPlaceholder": "tb1p..."

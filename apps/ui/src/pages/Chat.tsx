@@ -255,8 +255,24 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     deleteMessage,
     setNick,
   } = useChat(params);
-  const [pickVisibleMessage] = useState(() =>
-    rowPicker<ChatMessage, ChatMessage>(m => isHiddenPlsEscrowProtocolMessage(m) ? undefined : m),
+  const peerKeyForEscrows = params?.peerPubKeyB64;
+  const ingestedEscrowKey = useEngineValue((s) => {
+    if (!peerKeyForEscrows || !s?.escrows?.length) return "";
+    const linkId = s.links.find((l) => l.peerPubKeyZ32 === peerKeyForEscrows)?.id;
+    if (!linkId) return "";
+    return s.escrows
+      .filter((e) => e.linkId === linkId)
+      .map((e) => e.id)
+      .sort()
+      .join(",");
+  });
+  const ingestedEscrowIds = useMemo(
+    () => new Set(ingestedEscrowKey ? ingestedEscrowKey.split(",") : []),
+    [ingestedEscrowKey],
+  );
+  const pickVisibleMessage = useMemo(
+    () => rowPicker<ChatMessage, ChatMessage>((m) => (isHiddenPlsEscrowProtocolMessage(m, ingestedEscrowIds) ? undefined : m)),
+    [ingestedEscrowIds],
   );
   const messages = useMemo(() => pickVisibleMessage(rawMessages), [pickVisibleMessage, rawMessages]);
   // The composer's Translate, in a chat that translates and has a language of its own.
