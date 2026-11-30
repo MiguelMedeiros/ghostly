@@ -2469,7 +2469,7 @@ export class CommunitySession {
       if (rosterHas(this.roster, memberKey)) throw new Error("Already a member");
       if (this.roster.length >= COMMUNITY_LIMITS.members) throw new Error(`The group is full (${COMMUNITY_LIMITS.members} members)`);
       const { hash } = await this.commit("add", { s: memberKey }, now);
-      return this.welcomeFor(memberKey, hash);
+      return await this.welcomeFor(memberKey, hash);
     });
   }
 
@@ -2484,19 +2484,25 @@ export class CommunitySession {
       const cp = this.state.checkpoint;
       for (let i = this.state.chain.length - 1; i >= (cp ? 1 : 0); i--) {
         const c = this.state.chain[i];
-        if (c.k === "add" && c.s === memberKey) return this.welcomeFor(memberKey, this.hashOf(c));
+        if (c.k === "add" && c.s === memberKey) return await this.welcomeFor(memberKey, this.hashOf(c));
       }
       if (cp && rosterHas(cp.roster, memberKey) && cp.admitted[memberKey] !== communityCommitHash(cp.genesis))
-        return this.welcomeFor(memberKey, cp.h);
+        return await this.welcomeFor(memberKey, cp.h);
       throw new Error("Not a member");
     });
   }
 
-  /** The chain, the secrets from the admitting commit on, the rendezvous secret and the entry seed, for one newcomer. */
-  private welcomeFor(memberKey: string, admittedAt: string): (CommunityChainFrame | CommunityWelcomeFrame)[] {
+  /**
+   * The chain, the secrets from the admitting commit on, the rendezvous secret and the entry seed, for one newcomer. The
+   * secrets sealed a slice at a time, as a commit's (`commit`): a welcome sent again 63 admissions on held the page 100 ms.
+   */
+  private async welcomeFor(memberKey: string, admittedAt: string): Promise<(CommunityChainFrame | CommunityWelcomeFrame)[]> {
     const chain = this.state.chain, cp = this.state.checkpoint, from = this.mainIndex.get(admittedAt)!;
-    const secrets = chain.slice(from).map(c => this.hashOf(c)).filter(h => this.state.secrets[h])
-      .map(h => ({ h, s: sealSecret(memberKey, fromBase64Url(this.state.secrets[h]), secretAad(this.id, h, memberKey)) }));
+    const secrets: { h: string; s: SealedSecret }[] = [], pause = pacer(SEAL_SLICE_MS);
+    for (const h of chain.slice(from).map(c => this.hashOf(c)).filter(h => this.state.secrets[h])) {
+      secrets.push({ h, s: sealSecret(memberKey, fromBase64Url(this.state.secrets[h]), secretAad(this.id, h, memberKey)) });
+      await pause();
+    }
     const wireCommits = cp ? chain.slice(1) : chain;
     const piece = COMMUNITY_LIMITS.chainPiece, frames: (CommunityChainFrame | CommunityWelcomeFrame)[] = [];
     for (let i = 0; i < wireCommits.length - piece; i += piece) frames.push({ t: "group-chain", v: 2, g: this.id, commits: wireCommits.slice(i, i + piece) });
@@ -3586,18 +3592,26 @@ export class CommunitySession {
     }
     // Nothing of the epoch that took them out or later, on any branch (`readsAt`).
     const out = this.outEpoch(from);
+    // Each secret sealed to them is an agreement, as a commit's (`commit`): a slice at a time, or a member back 63
+    // admissions on held the page 130 ms in one go.
+    const pause = pacer(SEAL_SLICE_MS);
     for (let i = start; i < this.state.chain.length; i++) {
       const commit = this.state.chain[i], h = this.hashOf(commit);
       answer.push({ t: "group-commit", v: 2, g: this.id, commit });
       const secret = this.state.secrets[h];
-      if (secret && this.readsAt(h, from, out) && FRESH.has(commit.k))
+      if (secret && this.readsAt(h, from, out) && FRESH.has(commit.k)) {
         answer.push({ t: "group-secret", v: 2, g: this.id, to: from, h, s: sealSecret(from, fromBase64Url(secret), secretAad(this.id, h, from)) });
+        await pause();
+      }
     }
     // Secrets of the window they were in and lack (derived ones included: they may lack the parent).
     const held = new Set(Array.isArray(frame.secrets) ? frame.secrets.filter(x => typeof x === "string") : []);
-    const secrets = this.state.chain.slice(-COMMUNITY_LIMITS.window - 1).map(c => this.hashOf(c))
-      .filter(h => this.state.secrets[h] && !held.has(shortHash(h)) && this.readsAt(h, from, out))
-      .map(h => ({ h, s: sealSecret(from, fromBase64Url(this.state.secrets[h]), secretAad(this.id, h, from)) }));
+    const secrets: { h: string; s: SealedSecret }[] = [];
+    for (const h of this.state.chain.slice(-COMMUNITY_LIMITS.window - 1).map(c => this.hashOf(c))) {
+      if (!this.state.secrets[h] || held.has(shortHash(h)) || !this.readsAt(h, from, out)) continue;
+      secrets.push({ h, s: sealSecret(from, fromBase64Url(this.state.secrets[h]), secretAad(this.id, h, from)) });
+      await pause();
+    }
     if (secrets.length) answer.push({ t: "group-secrets", v: 2, g: this.id, secrets: secrets.slice(-COMMUNITY_LIMITS.secrets) });
     // What was said while they were away, by anyone, for epochs they were in.
     const have = frame.have && typeof frame.have === "object" ? frame.have as Record<string, Record<string, unknown>> : {};
