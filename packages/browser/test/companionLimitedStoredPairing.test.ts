@@ -113,6 +113,35 @@ describe("companion sync while the engine is limited", () => {
     expect(companionIds(status)).toEqual([companion, second].sort());
   });
 
+  it("leaving limited mode while a limited read of the stored record is running still starts companion sync", async () => {
+    const { deviceId } = await pairedProfile();
+    const made = engine(true);
+    await made.start();
+
+    const { CompanionPeerManager } = await import("../src/engine/companionPeer");
+    const realLoad = CompanionPeerManager.prototype.load;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let loadEntered!: () => void;
+    const entered = new Promise<void>((resolve) => { loadEntered = resolve; });
+    vi.spyOn(CompanionPeerManager.prototype, "load").mockImplementation(async function (this: InstanceType<typeof CompanionPeerManager>) {
+      loadEntered();
+      await gate;
+      return realLoad.call(this);
+    });
+    const started = vi.spyOn(CompanionPeerManager.prototype, "start");
+
+    // The Companion sync section asks for the status (the limited read starts), then the first good turn read lands.
+    const status = made.companionStatus();
+    await entered;
+    const left = made.leaveLimited();
+    release();
+    await Promise.all([status, left]);
+
+    expect(started).toHaveBeenCalledTimes(1);
+    expect((await made.companionStatus()).deviceId).toBe(deviceId);
+  });
+
   it("a read of the stored record that fails refuses and leaves the record as it was", async () => {
     const { deviceId, companion } = await pairedProfile();
     const saved = await storedRecord();

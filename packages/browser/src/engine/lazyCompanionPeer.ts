@@ -61,8 +61,10 @@ export function lazyCompanionPeer(host: CompanionPeerHost) {
     try {
       // Not started (a limited engine): read the stored record anyway, so status, pair and turning it on act on the
       // stored pairing; a manager that never read it would make a new identity and save it over the stored one.
-      if (started) await made.start();
-      else await made.load();
+      // `started` is read again after the read: a start (leaving limited mode) that lands while it runs only awaits
+      // this same `ensure()`, so it has to start the manager here or its companions are never dialled.
+      await made.load();
+      if (started && !stopped) await made.start();
     } catch (error) {
       await made.stop();
       throw error;
