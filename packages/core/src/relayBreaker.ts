@@ -31,6 +31,8 @@ export interface RelayHealth {
   until?: number;
   /** What went wrong last, in a few words; never a key. */
   reason?: string;
+  /** `origin`: its last answer refused this app's origin (a self-hosted relay's `403 Origin not allowed`), whatever `state` says. */
+  refused?: "origin";
 }
 
 /**

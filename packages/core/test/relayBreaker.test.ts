@@ -326,6 +326,24 @@ describe("relay transport with a breaker", () => {
     for (let i = 0; i < 5; i++) expect(await relay.resolve(id.pubKeyZ32)).toBeNull();
     expect(relay.discovery().relays).toEqual([{ relay: "https://a.test", state: "ok" }]);
   });
+  it("a relay that refuses this app's origin (403 Origin not allowed) is said as such, read or write, until it answers otherwise; another 403 is not", async () => {
+    let answer = () => new Response(JSON.stringify({ error: "Origin not allowed" }), { status: 403, headers: { "content-type": "application/json" } });
+    const { relay } = transport({ "self.test": () => answer(), "a.test": () => new Response("", { status: 404 }), "b.test": () => new Response("Forbidden", { status: 403 }) });
+    const changes = vi.fn();
+    relay.subscribe(changes);
+    for (let i = 0; i < 3; i++) await relay.resolve(id.pubKeyZ32).catch(() => {});
+    expect(relay.discovery().relays.map((r) => r.refused)).toEqual(["origin", undefined, undefined]);
+    expect(changes).toHaveBeenCalled();
+    // Its write is refused the same way: still said, not taken for an answer.
+    answer = () => new Response(JSON.stringify({ error: "Origin not allowed" }), { status: 403 });
+    relay.setRelays(["https://self.test"]);
+    await relay.publish(id, [{ label: "_x", value: "1" }]).catch(() => {});
+    expect(relay.discovery().relays[0]).toMatchObject({ relay: "https://self.test", refused: "origin" });
+    // Its origins fixed: the next answer takes the note away.
+    answer = () => new Response(null, { status: 204 });
+    await relay.publish(id, [{ label: "_x", value: "2" }]);
+    expect(relay.discovery().relays[0].refused).toBeUndefined();
+  });
   it("every relay answering 500: one probe every 15 s, and the links hear when one answers again", async () => {
     vi.useFakeTimers();
     try {

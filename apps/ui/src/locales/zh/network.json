@@ -33,6 +33,7 @@
   "relaysHint": "每行一个。它们只能看到已签名的加密数据包。",
   "relaysInfoDirect": "网页版和扩展中的联系人无法访问 Mainline DHT,只能通过中继读取,因此本应用也会写入中继。",
   "relaysInfoWeb": "浏览器无法访问 Mainline DHT，由中继代为访问。中继从不传送你的消息、通话或服务。列表中的所有中继都会使用。",
+  "relaysOrigin": "{{host}} 不允许本应用接入 (HTTP 403)，因此不会通过它读取或写入任何内容。请让运行它的人把 {{origin}} 加入允许的来源 (GHOSTLY_RELAY_ORIGINS)。",
   "reset": "重置",
   "resetIroh": "将 Iroh 中继重置为默认值",
   "resetRelays": "重置为默认值",
