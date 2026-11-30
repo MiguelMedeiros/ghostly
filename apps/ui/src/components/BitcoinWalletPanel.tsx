@@ -33,7 +33,7 @@ export function BitcoinWalletPanel({ wallet, state }: { wallet: WalletPlatform; 
   // Its source's name in the app's language ("Carteira BDK"); a plugin's stays its own.
   const label = bt?.providerId && bt.label ? providerLabel(t, bt.providerId, bt.label) : bt?.label;
   // The button pressed is busy while it works and keeps the keys (`loading`, by the key `run` was given); the others wait.
-  const { busy, running, error, run } = useRun();
+  const { busy, running, error, run } = useRun(bt?.network && bt.network !== "bitcoin" ? "testnet" : "mainnet");
   const [action, setAction] = useState<Action>("receive");
   const [address, setAddress] = useState(""), [amount, setAmount] = useState(""), [feeCap, setFeeCap] = useState(String(DEFAULT_FEE_CAP));
   const [review, setReview] = useState<Review | null>(null);
