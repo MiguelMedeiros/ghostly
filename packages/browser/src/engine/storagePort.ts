@@ -177,6 +177,12 @@ export interface StoragePort {
   searchMessages(query: string, options: SearchMessagesOptions): Promise<MessageSearchPage>;
   /** Bounded newest-back summary read (`newestRow`, `lastMessage`, `lastPeerMessage`, `lastMentionMessage`) for boot. */
   getMessageSummary(linkId: string, options?: MessageSummaryOptions): Promise<ChatMessageSummary>;
+  /**
+   * Optional: the rows of `linkId` that `carriesEscrowBlock` (`shared/plsEscrowFilter`) accepts, oldest first, read from
+   * an index the store derives from its rows (and rebuilds from them), whatever wrote them. A store without it is read
+   * whole by the escrow engine.
+   */
+  getEscrowBlockMessages?(linkId: string): Promise<StoredMessage[]>;
 
   addMessage(message: StoredMessage): Promise<boolean>;
   putMessage(message: StoredMessage): Promise<void>;
