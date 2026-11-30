@@ -298,7 +298,10 @@ export function ActiveEscrowBar({ linkId, returnFocus }: ActiveEscrowBarProps) {
   // Android's back gesture (the browser's Back) closes the open dropdown alone, as every sheet's: the chat stays.
   useBackCloses(() => {
     setExpanded(false);
-    if (focusLost()) toggleBtnRef.current?.focus({ preventScroll: true });
+    // After the dropdown unmounts: a control inside it that held the focus has dropped it to the body by then.
+    requestAnimationFrame(() => {
+      if (focusLost()) toggleBtnRef.current?.focus({ preventScroll: true });
+    });
   }, expanded && Boolean(featured));
 
   const myRole: EscrowRole | undefined = scopedView?.myRole ?? featured?.myRole;

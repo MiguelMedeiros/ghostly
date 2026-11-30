@@ -1975,16 +1975,23 @@ describe("ActiveEscrowBar sticky top contract bar, smart selection, 1-click Join
     });
     engine.setState({ escrows: [makeSummary()] });
 
-    await user.click(await screen.findByTestId("active-escrow-toggle"));
+    const toggle = await screen.findByTestId("active-escrow-toggle");
+    await user.click(toggle);
     const bar = screen.getByTestId("active-escrow-bar");
     expect(bar).toHaveAttribute("data-expanded", "true");
     await waitFor(() =>
       expect(typeof (history.state as Record<string, unknown> | null)?.ghostlyLayer).toBe("number"),
     );
+    // The focus on a control inside the dropdown: it unmounts with it, so the focus comes back to the toggle.
+    const inside = screen.getByTestId("active-escrow-dropdown").querySelector("button");
+    expect(inside).not.toBeNull();
+    inside!.focus();
+    expect(document.activeElement).toBe(inside);
 
     history.back();
     await waitFor(() => expect(bar).toHaveAttribute("data-expanded", "false"));
     expect(location.hash).toBe("#/group/grp_sticky");
+    await waitFor(() => expect(document.activeElement).toBe(toggle));
     unmount();
   });
 });
