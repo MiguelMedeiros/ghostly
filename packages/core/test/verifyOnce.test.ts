@@ -37,6 +37,35 @@ describe("verifyOnce", () => {
     expect(calls).toBe(5);
   });
 
+  it("answers verifyAsync from the same answers, so a community's frames and chains are checked once too", async () => {
+    let calls = 0;
+    const { verify, verifyAsync } = verifyOnce({ ...identity, verifyAsync: async (...args) => { calls++; return identity.verifyAsync(...args); } });
+    for (let i = 0; i < 5; i++) expect(await verifyAsync(signature, message, signer.publicKey)).toBe(true);
+    expect(verify(signature, message, signer.publicKey)).toBe(true);
+    expect(calls).toBe(1);
+    expect(await verifyAsync(signature, message, other.publicKey)).toBe(false);
+    expect(await verifyAsync(signature, message, other.publicKey)).toBe(false);
+    expect(calls).toBe(2);
+  });
+
+  it("answers verifyAsync calls asked together, as members on one network take a frame, from one check", async () => {
+    let calls = 0;
+    const { verify, verifyAsync } = verifyOnce({ ...identity, verifyAsync: async (...args) => { calls++; return identity.verifyAsync(...args); } });
+    const together = Array.from({ length: 5 }, () => verifyAsync(Uint8Array.from(signature), message, signer.publicKey));
+    // A sync check asked meanwhile still answers, by itself.
+    expect(verify(signature, message, signer.publicKey)).toBe(true);
+    expect(await Promise.all(together)).toEqual([true, true, true, true, true]);
+    expect(await Promise.all([verifyAsync(signature, message, other.publicKey), verifyAsync(signature, message, other.publicKey)])).toEqual([false, false]);
+    expect(calls).toBe(2);
+  });
+
+  it("answers every signature check identity exports, so none goes past it to pure-JS Ed25519", () => {
+    const wrapped = verifyOnce(identity) as unknown as Record<string, unknown>;
+    const checks = Object.entries(identity).filter(([name, value]) => /^verify/.test(name) && typeof value === "function");
+    expect(checks.map(([name]) => name).sort()).toEqual(["verify", "verifyAsync"]);
+    expect(checks.filter(([name, value]) => wrapped[name] === value).map(([name]) => name)).toEqual([]);
+  });
+
   it("keeps what it answered from the caller's arrays changing after", () => {
     const { verify } = verifyOnce(identity);
     const mutable = Uint8Array.from(message);
