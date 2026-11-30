@@ -2713,7 +2713,8 @@ export class CashuWallet {
           if (!current) return { outcome: "gone" as const };
           const target = forceAnswered ? await this.meltAnswered(current) : current;
           const settled = await this.settleMeltDetailed(target, Boolean(forceAnswered));
-          this.events.onChange();
+          // Pending: nothing moved, so the wallet is not read again.
+          if (settled.outcome !== "pending") this.events.onChange();
           return settled;
         }),
       recordBoltzClaimed: async ({ swap, storageKey, tx }) => {
