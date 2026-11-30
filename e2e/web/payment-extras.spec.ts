@@ -310,9 +310,10 @@ test("ecash paid to a request and taken back leaves the request to be paid again
   await sent.getByRole("button", { name: "Take it back" }).click();
   await expect(sent.getByTestId("payment-state")).toHaveText(/^Taken back/);
 
-  // The review says what happened, never "settled", and stays so after the engine asked the mint again.
+  // The review says what happened, never "settled", and stays so after the engine asked the mint again. A Testnet
+  // wallet's review says its sats are test sats.
   const review = request.getByTestId("payment-review");
-  await expect(review).toContainText("This payment was taken back. The sats are in your wallet.");
+  await expect(review).toContainText("This payment was taken back. The test sats are in your wallet.");
   await alice.page.waitForTimeout(12_000);
   await expect(review.getByTestId("review-status")).toHaveText("failed");
   await expect(request.getByTestId("payment-state")).toHaveText(/Waiting for payment/);
