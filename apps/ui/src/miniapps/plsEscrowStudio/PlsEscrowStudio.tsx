@@ -480,7 +480,9 @@ export function PlsEscrowStudio({
                 aria-controls={`pls-tabpanel-${id}`}
                 tabIndex={selected ? 0 : -1}
                 onClick={() => setTab(id)}
-                className={`min-w-0 min-h-10 max-md:min-h-11 rounded-lg px-2.5 py-2 text-xs font-semibold cursor-pointer break-words focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                // The focus: an accent outline 2px off the tab, so the list's surface shows between it and the chosen
+                // tab's accent fill (a ring on the edge read as the fill). Forced colors keep the offset (index.css).
+                className={`min-w-0 min-h-10 max-md:min-h-11 rounded-lg px-2.5 py-2 text-xs font-semibold cursor-pointer break-words focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
                   selected
                     ? `bg-accent text-on-accent ${chosenInForcedColors}`
                     : "text-text-secondary hover:bg-surface-hover hover:text-text-primary"
