@@ -45,6 +45,7 @@
   },
   "card": {
     "ask": "Pide a {{name}} un enlace",
+    "blocked": "Bloqueaste a {{name}}. Desbloquéalo para usar apps juntos",
     "contactCannot": "La app de {{name}} aún no ejecuta apps",
     "installed": "Instalada",
     "join": "Unirse",
@@ -95,6 +96,7 @@
     "status": "No hay nada en ese enlace.",
     "storage": "Este navegador no puede guardar apps aquí (¿navegación privada?). Prueba una ventana normal.",
     "storageInfo": "Ghostly guarda los archivos de cada app en este dispositivo. Las ventanas privadas, como la Navegación privada de Safari, no lo permiten, y un disco lleno también lo impide.",
+    "storeChanged": "Cambió de dónde recibe esta app sus actualizaciones. Revísala de nuevo antes de instalarla.",
     "storeKey": "Esa tienda está firmada con otra clave.",
     "tooLarge": "Demasiado grande.",
     "unlistedVersion": "El enlace tiene una versión que esta tienda aún no lista.",
@@ -224,6 +226,7 @@
     "stoppedRemoved": "{{title}} se detuvo: {{store}} retiró esta versión",
     "stoppedRevoked": "{{title}} se detuvo: su editor revocó esta versión",
     "stoppedUnresponsive": "{{title}} dejó de responder y se cerró, para que tus chats sigan funcionando. Ábrela de nuevo o, si sigue pasando, avisa a su editor.",
+    "stoppedUnresponsiveBlocked": "{{title}} dejó de responder y se cerró, para que tus chats sigan funcionando. Bloqueaste a {{name}}: desbloquéalo para abrirla de nuevo.",
     "with": "{{title}} con {{name}}",
     "withName": "con {{name}}",
     "withSharing": "{{title}} · compartiendo un archivo con {{name}}"

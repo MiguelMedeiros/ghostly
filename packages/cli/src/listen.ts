@@ -4,7 +4,7 @@ import { dirname, resolve } from "node:path";
 import { contactKeyOf, groupPrefixed, nameKey, namedByThem, sharedGroupIds } from "./apiKit";
 import { childEnv } from "./childEnv";
 import { connectDaemon, type DaemonAddress, type DaemonClient } from "./client";
-import { CliError, localFileError } from "./errors";
+import { CliError, localFileError, shownValue } from "./errors";
 import { shellWord } from "./shellWord";
 import type { GhostlyEvent } from "./events";
 import { jsonOut } from "./jsonOut";
@@ -63,6 +63,8 @@ class CursorError extends Error {
  */
 export class Allowlist {
   private readonly peers = new Map<string, string>();
+  /** Lookups not answered yet, one per chat. */
+  private readonly asking = new Map<string, Promise<string | undefined>>();
 
   /** `peerOf`: a chat's contact key (null when it has none yet, or the chat is gone). */
   constructor(private readonly chats: ReadonlySet<string>, private readonly keys: ReadonlySet<string>, private readonly groups: ReadonlySet<string>, private readonly peerOf: (chat: string) => Promise<string | null>) {}
@@ -70,11 +72,32 @@ export class Allowlist {
   async allows(event: GhostlyEvent): Promise<boolean> {
     const known = this.decided(event);
     if (known !== undefined) return known;
-    // Kept once known: a chat's contact key does not change. One not paired yet is asked again next time.
-    const chat = event.chat as string;
-    const key = (await this.peerOf(chat).catch(() => null)) || undefined;
-    if (key) this.peers.set(chat, key);
+    const key = await this.keyOf(event.chat as string);
     return !!key && this.keys.has(key);
+  }
+
+  /**
+   * `decided`, and for a chat whose contact key is not known yet, its lookup started now: asked only in the chain, it
+   * waited behind a slow hook, and every event of that chat meanwhile counted toward MAX_BEHIND.
+   */
+  decide(event: GhostlyEvent): boolean | undefined {
+    const known = this.decided(event);
+    if (known === undefined) void this.keyOf(event.chat as string);
+    return known;
+  }
+
+  /** Kept once known: a chat's contact key does not change. One not paired yet is asked again next time. */
+  private keyOf(chat: string): Promise<string | undefined> {
+    let asked = this.asking.get(chat);
+    if (!asked) {
+      asked = this.peerOf(chat).catch(() => null).then((key) => {
+        this.asking.delete(chat);
+        if (key) this.peers.set(chat, key);
+        return key || undefined;
+      });
+      this.asking.set(chat, asked);
+    }
+    return asked;
   }
 
   /** `allows` when it needs no lookup; undefined for a chat whose contact key is not known yet. */
@@ -129,7 +152,7 @@ async function fromChat(ref: string, call: (method: string, params: Record<strin
 
 /** `--group`'s refusal: `ref` found `group` only by its name or a prefix of its id, both chosen by others. */
 function namedByAdmin(ref: string, group: { id: string; name?: string | null }): CliError {
-  return new CliError("bad_request", `${JSON.stringify(ref)} names a group only by what others chose (its name, a prefix of its id): use its id: ghostly listen --group ${shellWord(group.id, group.id)}`, { group: group.id, name: group.name ?? null });
+  return new CliError("bad_request", `${shownValue(ref)} names a group only by what others chose (its name, a prefix of its id): use its id: ghostly listen --group ${shellWord(group.id, group.id)}`, { group: group.id, name: group.name ?? null });
 }
 
 /**
@@ -145,13 +168,13 @@ async function otherFlag(lookup: Promise<unknown>, ref: string, flag: "--from" |
     // group lookup: a `not_found` with `matches` may hold chats (`group:<name>` a chat's label has).
     if (flag === "--from" && error instanceof CliError && error.code === "not_found" && Array.isArray(error.details?.matches)) {
       const shared = await call("group.get", { group: ref }).then(() => undefined, sharedGroupIds);
-      if (shared) throw new CliError("not_found", `${JSON.stringify(ref)} names more than one group, not a chat: ghostly listen --group <group>, with the id of the group meant (ghostly group list)`, { matches: shared });
+      if (shared) throw new CliError("not_found", `${shownValue(ref)} names more than one group, not a chat: ghostly listen --group <group>, with the id of the group meant (ghostly group list)`, { matches: shared });
     }
     if (!(error instanceof CliError) || error.code !== "not_found" || typeof error.details?.[other] !== "string") throw error;
     if (other === "chat" && contactKeyOf(ref) === undefined) await fromChat(ref, call);
     const named = error.details[other] as string;
     const shown = shellWord(named, error.details[other] as string);
-    throw new CliError("not_found", `${JSON.stringify(ref)} is a ${other}, not a ${flag === "--from" ? "chat" : "group"}: ghostly listen ${flag === "--from" ? "--group" : "--from"} ${shown}`, error.details);
+    throw new CliError("not_found", `${shownValue(ref)} is a ${other}, not a ${flag === "--from" ? "chat" : "group"}: ghostly listen ${flag === "--from" ? "--group" : "--from"} ${shown}`, error.details);
   }
 }
 
@@ -181,6 +204,46 @@ export interface AgentTurn extends GhostlyEvent {
   untrusted: { text: string; name: string | null; messageId: string; replyTo?: { id: string; snippet: string }; file?: { id: string; name: string; size: number; mime: string; voice: boolean }; translation?: { from: string; text: string } };
 }
 
+export type EscrowTurnType =
+  | "escrow.proposed"
+  | "escrow.joined"
+  | "escrow.funded"
+  | "escrow.cosign_requested"
+  | "escrow.disputed"
+  | "escrow.settled"
+  | "escrow.cancelled";
+
+const ESCROW_TURN_TYPES = new Set<string>([
+  "escrow.proposed",
+  "escrow.joined",
+  "escrow.funded",
+  "escrow.cosign_requested",
+  "escrow.disputed",
+  "escrow.settled",
+  "escrow.cancelled",
+]);
+
+/**
+ * Structured WISP 208 escrow lifecycle turn emitted on `listen --turns`: engine-verified Taproot state at top level,
+ * with peer-supplied strings (`title`, `reason`, `evidenceNames`, `cancelReason`) isolated strictly under `untrusted`.
+ */
+export interface EscrowTurn extends GhostlyEvent {
+  type: EscrowTurnType;
+  chat?: string;
+  group?: string;
+  escrowId: string;
+  state: string;
+  network: string;
+  collateralType: string;
+  amountSats: number;
+  untrusted: {
+    title: string;
+    reason?: string;
+    evidenceNames?: string[];
+    cancelReason?: string;
+  };
+}
+
 interface TurnMessage { id: string; text: string; timestamp: number; nick: string | null; member?: string; mentioned?: boolean; replyTo?: { id: string; snippet: string }; press?: Omit<NonNullable<AgentTurn["press"]>, "by">; file?: { id: string; name: string; size: number; mime: string; voice?: unknown }; translation?: { from: string; text: string } }
 
 /**
@@ -188,6 +251,28 @@ interface TurnMessage { id: string; text: string; timestamp: number; nick: strin
  * sent (`press` is set only on a press of mine, `buttonPress`). A press on another member's question is theirs to answer.
  */
 const forMe = (message: TurnMessage): boolean => !!message.mentioned || !!message.press;
+
+/**
+ * Converts a WISP 208 `escrow.*` event into a sanitized turn with peer-supplied strings isolated under `untrusted`.
+ */
+export function toEscrowTurn(event: GhostlyEvent): EscrowTurn | null {
+  if (!ESCROW_TURN_TYPES.has(event.type) || typeof event.escrowId !== "string") return null;
+  const rawUntrusted = (event.untrusted && typeof event.untrusted === "object" ? event.untrusted : {}) as Record<string, unknown>;
+  const untrusted: EscrowTurn["untrusted"] = {
+    title: typeof rawUntrusted.title === "string" ? rawUntrusted.title : "",
+    ...(typeof rawUntrusted.reason === "string" && { reason: rawUntrusted.reason }),
+    ...(Array.isArray(rawUntrusted.evidenceNames) && {
+      evidenceNames: rawUntrusted.evidenceNames.filter((x): x is string => typeof x === "string"),
+    }),
+    ...(typeof rawUntrusted.cancelReason === "string" && { cancelReason: rawUntrusted.cancelReason }),
+  };
+  const { title: _t, reason: _r, evidenceNames: _e, cancelReason: _c, ...safeTop } = event;
+  return {
+    ...(safeTop as EscrowTurn),
+    type: event.type as EscrowTurnType,
+    untrusted,
+  };
+}
 
 /**
  * The turn an event starts, or null: only a contact's message, and a group message that mentions this profile or
@@ -327,7 +412,9 @@ export const EVENT_TYPES: readonly string[] = [
   "button.pressed",
   "call.connected", "call.ended", "call.incoming", "call.outgoing", "call.resumed", "call.stalled",
   "chat.announced", "chat.connection", "chat.created", "chat.held", "chat.joined", "chat.pairing", "chat.pinned", "chat.released", "chat.removed", "chat.renamed",
+  "companion.connected", "companion.disabled", "companion.disconnected", "companion.enabled", "companion.revoked", "companion.synced",
   "daemon.started",
+  "escrow.cancelled", "escrow.cosign_requested", "escrow.disputed", "escrow.funded", "escrow.joined", "escrow.proposed", "escrow.settled",
   "events.gap",
   "file.done", "file.failed", "file.offered", "file.stage",
   "group.created", "group.deleted", "group.event", "group.members", "group.mentioned", "group.message", "group.message.edited", "group.pinned", "group.reaction",
@@ -359,7 +446,7 @@ export function checkTypes(types: readonly string[], warn: (line: string) => voi
   }
 }
 
-/** The environment a hook runs in: this one's, less the backup passphrase (a hook, and what it runs, never needs it). */
+/** The environment a hook runs in: this one's, less `SECRET_ENV` (a hook, and what it runs, never needs them). */
 export function hookEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return childEnv(env);
 }
@@ -501,15 +588,28 @@ export function eventHandler(options: ListenOptions): EventHandler {
   const slowMs = options.execSlowMs ?? EXEC_SLOW_MS, stopMs = options.stopMs ?? EXEC_STOP_MS;
   /** The last event the cursor says, and the last one `--type` dropped while others were still being handled. */
   let kept = -1, dropped = -1;
+  /** When the cursor was last written, and the write past dropped events that waits for `CURSOR_WRITE_MS`. */
+  let wroteAt = 0, later: ReturnType<typeof setTimeout> | undefined;
   const keep = (seq: number) => {
-    if (!options.cursor) return;
+    // Typing and app frames carry the last journaled event's number: each one wrote that same number again.
+    if (!options.cursor || seq === kept) return;
     try { writeCursor(options.cursor, seq); } catch (error) { throw new CursorError(error); }
     kept = Math.max(kept, seq);
+    wroteAt = Date.now();
   };
-  /** The cursor past events dropped meanwhile, once nothing before them is left to handle. */
-  const keepDropped = () => {
+  /**
+   * The cursor past events dropped meanwhile, once nothing before them is left to handle; at most once per
+   * `CURSOR_WRITE_MS` (`now`: at once, a stop's). Before, each dropped event wrote it: a busy group not on --group, or a
+   * contact's app frames, cost a file write and rename (0.2 ms of a blocked loop) per event. One lost to a crash in
+   * between is dropped again at the next start.
+   */
+  const keepDropped = (now = false) => {
     // Once stopped, never past an event whose hook the stop ended.
     if (stopped || behind > 0 || dropped <= kept) return;
+    const wait = wroteAt + CURSOR_WRITE_MS - Date.now();
+    if (!now && wait > 0) { later ??= setTimeout(() => { later = undefined; keepDropped(); }, wait); return; }
+    clearTimeout(later);
+    later = undefined;
     try { keep(dropped); } catch (failed) {
       if (!(failed instanceof CursorError) || !options.cursorFailed) return;
       stopped = true;
@@ -527,9 +627,11 @@ export function eventHandler(options: ListenOptions): EventHandler {
     // that messages were lost across a crash or a trim. Before, it was dropped and the cursor moved past it.
     const gap = type === "events.gap";
     // What the allowlist or --turns surely drops goes the same way: a group not on --group, a chat not on --from (but one whose
-    // contact key is still to be asked), what is no turn. Counted, a busy group it was never asked for filled the bound
-    // behind a slow hook, paused the feed, and could push an allowed chat's event out of the daemon's journal.
-    const passes = gap || (matches(event, options.types) && options.allow?.decided(event) !== false && !(options.turns && !toTurn(event)));
+    // contact key is still to be asked: asked now, so its later events are decided as they come), what is no turn.
+    // Counted, a busy group it was never asked for filled the bound behind a slow hook, paused the feed, and could push
+    // an allowed chat's event out of the daemon's journal.
+    const turnOf = (e: GhostlyEvent) => toTurn(e) ?? toEscrowTurn(e);
+    const passes = gap || (matches(event, options.types) && !(options.turns && !turnOf(event)) && options.allow?.decide(event) !== false);
     if (!passes) { dropped = Math.max(dropped, seq); keepDropped(); return; }
     behind++;
     chain = chain.then(async () => {
@@ -538,9 +640,9 @@ export function eventHandler(options: ListenOptions): EventHandler {
       if (options.allow && !(await options.allow.allows(event))) return skip();
       // What --turns drops is dropped before the translation: a contact's edits and a group's messages that name nobody
       // went through the model one by one, 16 KiB each, every turn behind them waiting, to be thrown away.
-      if (options.turns && !gap && !toTurn(event)) return skip();
+      if (options.turns && !gap && !turnOf(event)) return skip();
       if (options.translate) event = await options.translate(event);
-      if (options.turns && !gap) event = toTurn(event)!;
+      if (options.turns && !gap) event = turnOf(event)!;
       const full = options.print && options.write(jsonOut(event)) === false;
       if (options.exec) {
         const hook = running = runExec(options.exec, event, options.print, options.profile);
@@ -577,6 +679,7 @@ export function eventHandler(options: ListenOptions): EventHandler {
   };
   const within = (promise: Promise<unknown>, ms: number) => Promise.race([promise.then(() => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), ms).unref())]);
   const stop = async () => {
+    keepDropped(true);
     stopped = true;
     const hook = running;
     if (!hook) return;
@@ -597,6 +700,9 @@ export function eventHandler(options: ListenOptions): EventHandler {
   };
   return Object.assign(handle, { behind: () => behind, idle: () => chain, stop });
 }
+
+/** The least time between two cursor writes past events a listener drops (`keepDropped`). */
+export const CURSOR_WRITE_MS = 100;
 
 /** Events a listener takes ahead of its output and hooks before it stops taking more (a few MB at most). */
 export const MAX_BEHIND = 1_000;

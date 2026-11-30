@@ -1,4 +1,4 @@
-import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, Suspense, lazy, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Navigate } from "react-router-dom";
 import { engine } from "@ghostly/browser/platform/engine";
 import type { AppStoreSummary, BuiltInAppOffer, InstalledAppView } from "@ghostly/browser/engine/apps";
@@ -19,13 +19,19 @@ import { AddAppDialog } from "../components/apps/AddAppDialog";
 import { AppChatPicker } from "../components/apps/AppChatPicker";
 import { NAME, withName } from "../components/apps/aroundName";
 import { useAppsState } from "../lib/apps/flag";
-import { appStopped, refreshInstalledApps, useBuiltInApps, useInstalledApps, useInstalledAppsFailure } from "../lib/apps/installed";
+import { appStopped, refreshInstalledApps, refreshInstalledAppsAfter, useBuiltInApps, useInstalledApps, useInstalledAppsFailure } from "../lib/apps/installed";
 import { useTryAgain } from "../lib/apps/tryAgain";
 import { kept } from "../lib/apps/kept";
 import { openApp, type OpenAppOptions } from "../lib/apps/open";
 import { appErrorCode, appErrorText, appErrorView, appStoreProblemText } from "../lib/apps/errors";
 import { date } from "../lib/identities";
 import { listParts } from "../lib/listText";
+import { isolate } from "../lib/ownStatus";
+import { studioLauncherCopy } from "../miniapps/studioRegistry";
+
+const LazyPlsEscrowStudioHost = lazy(() =>
+  import("../miniapps/PlsEscrowStudioHost").then((m) => ({ default: m.PlsEscrowStudioHost })),
+);
 
 /*
  * Apps (WISP 1200 § Discovery, § Stores, § Updates), a page beside the chat list as Wallets and Identities are: the
@@ -66,7 +72,9 @@ const InstalledRow = memo(function InstalledRow({ app, onDetails, onOpen }: { ap
   const color = { muted: "text-text-muted", warning: "text-test-money-ink", danger: "text-danger-ink" }[hint.tone];
   // Named with all it shows, in its order, then "details": "Chess 1.2.0 Stopped: details". A voice saying what is on
   // screen finds it (Label in Name), and a screen reader hears the line under the title (Stopped, an update that asks).
-  const shown = [app.title, app.version, hint.lead && `${hint.lead} ·`, hint.text].filter(Boolean).join(" ");
+  // The title, version and line (a tagline is the app's words) are isolated, each in its own direction: in Arabic
+  // "Hunt!" read as "!Hunt".
+  const shown = [isolate(app.title), isolate(app.version), hint.lead && `${hint.lead} ·`, hint.text && isolate(hint.text)].filter(Boolean).join(" ");
   // Open goes when the app stops (an update check found it revoked or removed): its focus would drop to the page. The
   // ref's cleanup runs while the button is still there; the row's name, which now says why, takes the focus, never
   // taken from where the person went meanwhile.
@@ -98,7 +106,7 @@ const InstalledRow = memo(function InstalledRow({ app, onDetails, onOpen }: { ap
           <HintLine testId="installed-app-hint" className={color} lead={hint.lead} text={hint.text} />
         </span>
       </button>
-      {app.run.status === "ok" && <Button ref={openRef} data-testid="installed-app-open" className="ms-auto" aria-label={t("apps.builtIn.openNamed", { title: app.title })} onClick={() => onOpen(app)}>{t("apps.page.open")}</Button>}
+      {app.run.status === "ok" && <Button ref={openRef} data-testid="installed-app-open" className="ms-auto" aria-label={t("apps.builtIn.openNamed", { title: isolate(app.title) })} onClick={() => onOpen(app)}>{t("apps.page.open")}</Button>}
     </div>
   );
 });
@@ -131,8 +139,8 @@ const BuiltInRow = memo(function BuiltInRow({ app, busy, onOpen, onRemove }: { a
       </div>
       {!asking && (
         <div className="flex items-center gap-2 ms-auto">
-          <Button ref={remove} data-testid="built-in-app-remove" disabled={busy} aria-label={t("apps.builtIn.removeNamed", { title: app.title })} onClick={() => setAsking(true)}>{t("apps.builtIn.remove")}</Button>
-          <Button variant="primary" data-testid="built-in-app-open" disabled={busy} aria-label={t("apps.builtIn.openNamed", { title: app.title })} onClick={() => onOpen(app)}>{t("apps.page.open")}</Button>
+          <Button ref={remove} data-testid="built-in-app-remove" disabled={busy} aria-label={t("apps.builtIn.removeNamed", { title: isolate(app.title) })} onClick={() => setAsking(true)}>{t("apps.builtIn.remove")}</Button>
+          <Button variant="primary" data-testid="built-in-app-open" disabled={busy} aria-label={t("apps.builtIn.openNamed", { title: isolate(app.title) })} onClick={() => onOpen(app)}>{t("apps.page.open")}</Button>
         </div>
       )}
       {asking && (
@@ -146,6 +154,26 @@ const BuiltInRow = memo(function BuiltInRow({ app, busy, onOpen, onRemove }: { a
           </div>
         </div>
       )}
+    </div>
+  );
+});
+
+const StudioRow = memo(function StudioRow({ onOpen }: { onOpen: () => void }) {
+  const { t, language } = useI18n();
+  const studioCopy = studioLauncherCopy(language);
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3" data-testid="studio-app-pls-escrow">
+      <div className="flex items-center gap-3 min-w-0 flex-[1_1_12rem]">
+        <AppIcon />
+        <span className="min-w-0">
+          <span className="flex flex-wrap items-baseline gap-1.5 text-sm text-text-primary">
+            <span dir="auto" className="truncate min-w-0">{studioCopy.title}</span>
+            <span dir="ltr" translate="no" className="shrink-0 rounded bg-test-money/15 px-1.5 py-0.5 text-[11px] font-medium text-test-money-ink">{studioCopy.badge}</span>
+          </span>
+          <span dir="auto" className="text-match-parent block text-xs text-text-muted [overflow-wrap:anywhere]">{studioCopy.tagline}</span>
+        </span>
+      </div>
+      <Button variant="primary" data-testid="studio-app-pls-escrow-open" className="ms-auto" aria-label={t("apps.builtIn.openNamed", { title: isolate(studioCopy.title) })} onClick={onOpen}>{t("apps.page.open")}</Button>
     </div>
   );
 });
@@ -212,7 +240,7 @@ const ListingRow = memo(function ListingRow({ listing, app, removed, storeName, 
         </span>
       </span>
       {app ? <span className="ms-auto text-xs text-text-muted">{t("apps.store.installed")}</span>
-        : !removed && <Button ref={installRef} data-testid="app-listing-install" className="ms-auto" aria-label={t("apps.install.installNamed", { title: listing.title })} onClick={() => onInstall(listing)}>{t("apps.install.install")}</Button>}
+        : !removed && <Button ref={installRef} data-testid="app-listing-install" className="ms-auto" aria-label={t("apps.install.installNamed", { title: isolate(listing.title) })} onClick={() => onInstall(listing)}>{t("apps.install.install")}</Button>}
     </li>
   );
 });
@@ -345,9 +373,9 @@ const StoreBlock = memo(function StoreBlock({ store, alone, installed, onInstall
           <div className="flex flex-wrap items-center gap-2 ms-auto">
             {/* A store read again or removed can stop an installed app (a removal) or change who lists it: both lists again.
                 Each named with its store: every page has two stores once one is added, and two bare Removes. */}
-            <Button data-testid="app-store-refresh" disabled={busy} loading={pending === "refresh"} aria-label={t(read ? "apps.store.refreshNamed" : "apps.store.readNamed", { name: storeName })}
+            <Button data-testid="app-store-refresh" disabled={busy} loading={pending === "refresh"} aria-label={t(read ? "apps.store.refreshNamed" : "apps.store.readNamed", { name: isolate(storeName) })}
               onClick={() => void work(refresh, undefined, "refresh")}>{read ? t("apps.store.refresh") : t("apps.store.read")}</Button>
-            <Button ref={remove} variant="danger" data-testid="app-store-remove" disabled={busy} aria-label={t("apps.store.removeNamed", { name: storeName })} onClick={() => setAsking(true)}>{t("apps.store.remove")}</Button>
+            <Button ref={remove} variant="danger" data-testid="app-store-remove" disabled={busy} aria-label={t("apps.store.removeNamed", { name: isolate(storeName) })} onClick={() => setAsking(true)}>{t("apps.store.remove")}</Button>
           </div>
         )}
         {asking && (
@@ -429,7 +457,9 @@ const NO_APPS: readonly InstalledAppView[] = [];
 export function Apps() {
   const state = useAppsState();
   const available = state === "on";
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const studioCopy = studioLauncherCopy(language);
+  const [studioOpen, setStudioOpen] = useState(false);
   const installed = useInstalledApps(available);
   const builtIns = useBuiltInApps(available);
   const installedFailure = useInstalledAppsFailure(available);
@@ -526,7 +556,8 @@ export function Apps() {
     void reloadStores();
     // The update check, as the page opens (WISP 1200 § Updates): nothing goes out while no app is installed. The engine
     // tells every page that it ran (`apps-checked`), and the installed apps are read again for that, not here a second time.
-    void engine.call("appCheckUpdates").then(() => reloadStores(), () => {});
+    // The stores are read again only after a check that checked an app: with none installed it read no store.
+    void engine.call("appCheckUpdates").then((results) => { if (results.length) void reloadStores(); }, () => {});
   }, [available, reloadStores]);
 
   // The rows' callbacks stay the same across the page's draws (a toast, a screen opening), so a row is drawn again only
@@ -536,10 +567,11 @@ export function Apps() {
     if (app.view === "full") void openApp(app.ref, null, options).catch(fail);
     else setPicking({ app, ...(options && { options }) });
   }, [fail]);
+  const openStudio = useCallback(() => setStudioOpen(true), []);
   // Removed, never opened: nothing to export, and the store still has it. It is not offered again.
   const removeBuiltIn = useCallback(async (app: BuiltInAppOffer) => {
     setRemoving(true);
-    try { await engine.call("appUninstall", { ref: app.ref }); setGone({ app: app.ref }); await refreshInstalledApps(); } catch (e) { fail(e); } finally { setRemoving(false); }
+    try { await refreshInstalledAppsAfter(async () => { await engine.call("appUninstall", { ref: app.ref }); setGone({ app: app.ref }); }); } catch (e) { fail(e); } finally { setRemoving(false); }
   }, [fail]);
 
   if (state === "checking") return null;
@@ -559,6 +591,9 @@ export function Apps() {
               {builtIns.map((app) => <BuiltInRow key={app.ref} app={app} busy={removing} onOpen={setFirst} onRemove={removeBuiltIn} />)}
             </>}
       </Section>
+      <Section title={studioCopy.section} testId="apps-studios">
+        <StudioRow onOpen={openStudio} />
+      </Section>
       <Section title={t("apps.page.stores")} testId="apps-stores">
         {storesFailure != null && <ReadFailed error={storesFailure} testId="apps-stores-error" onRetry={() => { setRetried("stores"); return reloadStores(); }} />}
         {stores === null ? <Block><Notice>{t("apps.page.loading")}</Notice></Block>
@@ -577,6 +612,11 @@ export function Apps() {
       {installing && (
         <AppInstallDialog source={{ store: installing.store, ref: installing.listing.ref }} title={installing.listing.title} onClose={() => setInstalling(null)}
           onInstalled={(app) => setJustInstalled(app.ref)} />
+      )}
+      {studioOpen && (
+        <Suspense fallback={null}>
+          <LazyPlsEscrowStudioHost onClose={() => setStudioOpen(false)} />
+        </Suspense>
       )}
     </Page>
   );

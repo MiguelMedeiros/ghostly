@@ -45,6 +45,7 @@
   },
   "card": {
     "ask": "Demandez un lien à {{name}}",
+    "blocked": "Vous avez bloqué {{name}}. Débloquez ce contact pour utiliser des apps ensemble",
     "contactCannot": "L'app de {{name}} ne lance pas encore d'apps",
     "installed": "Installée",
     "join": "Rejoindre",
@@ -95,6 +96,7 @@
     "status": "Rien à ce lien.",
     "storage": "Ce navigateur ne peut pas garder d'apps ici (navigation privée ?). Essayez une fenêtre normale.",
     "storageInfo": "Ghostly garde les fichiers de chaque app sur cet appareil. Les fenêtres privées, comme la Navigation privée de Safari, ne le permettent pas, et un disque plein l'empêche aussi.",
+    "storeChanged": "L'endroit d'où cette app reçoit ses mises à jour a changé. Revoyez-la avant de l'installer.",
     "storeKey": "Cette boutique est signée par une autre clé.",
     "tooLarge": "Trop volumineux.",
     "unlistedVersion": "Le lien contient une version que cette boutique ne propose pas encore.",
@@ -224,6 +226,7 @@
     "stoppedRemoved": "{{title}} a été arrêtée : {{store}} a retiré cette version",
     "stoppedRevoked": "{{title}} a été arrêtée : son éditeur a révoqué cette version",
     "stoppedUnresponsive": "{{title}} ne répondait plus et a été fermée, pour que vos discussions continuent de fonctionner. Rouvrez-la ou, si cela se reproduit, prévenez son éditeur.",
+    "stoppedUnresponsiveBlocked": "{{title}} ne répondait plus et a été fermée, pour que vos discussions continuent de fonctionner. Vous avez bloqué {{name}} : débloquez ce contact pour la rouvrir.",
     "with": "{{title}} avec {{name}}",
     "withName": "avec {{name}}",
     "withSharing": "{{title}} · partage un fichier avec {{name}}"

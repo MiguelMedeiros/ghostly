@@ -11,7 +11,7 @@ import { LEGACY_JOIN_PREFIX, originalKeyOwner, retryUnsaved, unreadUnder } from 
 import { clearPeek, peekFresh, storeKey as peekStoreKey } from "./profilePeek";
 import { lockRetryAt, tryLockPassword, waitMessage } from "./lockAttempts";
 import { pushPlatform } from "./wakePush";
-import { linkedFilesDatabase } from "./apps/webFiles";
+import { linkedFilesDatabase } from "./apps/linkedFilesDb";
 import { resetIncomingShare } from "./incomingShare";
 import { forgetGifSearchesOf } from "./gifSearch";
 
@@ -283,9 +283,9 @@ export function changesGlance(key: string | null, id: string): "glance" | "unrea
   if (key === null || key === registryKey() || key === peekStoreKey() || key === settingsKeyFor(id)) return "glance";
   const prefix = prefixOf(id);
   if (!key.startsWith(prefix)) return undefined;
-  // As `unreadUnder` reads them: a chat is `<prefix><chat id>`, its read mark `<prefix>read_<chat id>`.
+  // As `unreadUnder` reads them: a chat is `<prefix><chat id>`, its read mark `<prefix>read_<chat id>` or `<prefix>unread_<chat id>`.
   const rest = key.slice(prefix.length);
-  return !rest.includes("_") || /^read_[^_]+$/.test(rest) ? "unread" : undefined;
+  return !rest.includes("_") || /^(?:read|unread)_[^_]+$/.test(rest) ? "unread" : undefined;
 }
 /** A glance with its unread count read again, without opening the profile's database: a locked or standby one shows none. */
 export const recounted = (id: string, glance: ProfileGlance): ProfileGlance => (glance.locked || glance.standby ? glance : { ...glance, unread: unreadUnder(prefixOf(id)) });

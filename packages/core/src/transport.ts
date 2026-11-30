@@ -1,6 +1,7 @@
 import type { DiscoveryStatus } from "./relayBreaker";
 import type { Identity } from "./identity";
 import type { GhostRecord, SignedPacket } from "./pkarr";
+import type { RelayPushCallback, WatchKeyOptions } from "./relaySubscribe";
 import type { TurnConditions, TurnSourceAnswer, TurnSourcePut } from "./turnRead";
 
 /**
@@ -98,7 +99,7 @@ export function withRequestOptions(transport: PkarrTransport, extra: PkarrReques
   if (transport.publishPayload) wrapped.publishPayload = (pubKeyZ32, payload, options) => transport.publishPayload!(pubKeyZ32, payload, { ...options, ...extra });
   if (transport.discovery) wrapped.discovery = () => transport.discovery!();
   if (transport.subscribe) wrapped.subscribe = (listener) => transport.subscribe!(listener);
-  if (transport.networkChanged) wrapped.networkChanged = () => transport.networkChanged!();
+  if (transport.networkChanged) wrapped.networkChanged = (params) => transport.networkChanged!(params);
   if (transport.readAnsweredAt) wrapped.readAnsweredAt = (pubKeyZ32) => transport.readAnsweredAt!(pubKeyZ32);
   if (transport.readHeldBackFor) wrapped.readHeldBackFor = (pubKeyZ32) => transport.readHeldBackFor!(pubKeyZ32);
   if (transport.publishHeld) wrapped.publishHeld = (pubKeyZ32, options) => transport.publishHeld!(pubKeyZ32, { ...options, ...extra });
@@ -108,6 +109,8 @@ export function withRequestOptions(transport: PkarrTransport, extra: PkarrReques
   if (transport.turnPut) wrapped.turnPut = (pubKeyZ32, payload, conditions) => transport.turnPut!(pubKeyZ32, payload, conditions);
   if (transport.turnWarm) wrapped.turnWarm = () => transport.turnWarm!();
   if (transport.forget) wrapped.forget = (keys) => transport.forget!(keys);
+  if (transport.subscribeKey) wrapped.subscribeKey = (pubKeyZ32, onRecord, options) => transport.subscribeKey!(pubKeyZ32, onRecord, options);
+  if (transport.close) wrapped.close = () => transport.close!();
   return wrapped;
 }
 
@@ -204,8 +207,11 @@ export interface PkarrTransport {
    * answered again after failing: links then look and publish at once rather than at their pace. Returns the unsubscribe.
    */
   subscribe?(listener: (change?: DiscoveryChange) => void): () => void;
-  /** The device changed networks (back online): what was learnt about failing relays is forgotten, and links look again. */
-  networkChanged?(): void;
+  /**
+   * The device changed networks (back online): what was learnt about failing relays is forgotten, and links look again.
+   * `returned`: the app is back in front on the same network; what is still up (a pushed stream) stays as it is.
+   */
+  networkChanged?(params?: { returned?: boolean }): void;
   /**
    * When the network last answered a read of this key (this clock), whatever it answered. A `resolve` may hand back a
    * copy it kept (the budget held the read, every relay was resting, the same key was read a moment ago): a caller
@@ -256,4 +262,11 @@ export interface PkarrTransport {
    * per key for them (the last packet put, its dates, each relay's last put) goes. Absent where nothing is kept.
    */
   forget?(keys: Iterable<string>): void;
+  /**
+   * Subscribes `onRecord` to live verified push updates for `pubKeyZ32` across push-capable relays, returning an
+   * unsubscribe function. Absent or a no-op where push streaming is unavailable or disabled.
+   */
+  subscribeKey?(pubKeyZ32: string, onRecord: RelayPushCallback, options?: WatchKeyOptions & { automatic?: boolean }): () => void;
+  /** Closes persistent transport streams and background timers. */
+  close?(): void;
 }

@@ -115,12 +115,34 @@ export const UNIT_PROJECTS = [
       "e2e/playwright.config.ts": ["e2eWorkflow"],
       ".github/security-allowlist.json": ["securityScanAllowlist"],
       "rust-toolchain.toml": ["rustToolchain"],
+      ".github/actions/node-npm/action.yml": ["npmCacheWorkflow"],
       "Cargo.toml": ["androidNativeWorkflow"],
+      "{apps/desktop/tauri.e2e.conf.json,tsconfig.json}": ["desktopMacBuild"],
       // Its postinstall: matched even when its "scripts" alone changed (a change elsewhere in it runs everything).
       "package.json": ["releaseInstallScripts", "webAppsTestFlag"],      "{native/transports/Cargo.toml,native/transports/iroh-web/**,packages/iroh-web/pkg/**}": ["irohWebBuild"],
       "{packages/cli/vite.config.ts,packages/cli/vitest.config.ts,packages/cli/test/support/cli.ts}": ["affected"],
       "{packages/cli/vite.config.ts,e2e/fixtures/chess/**}": ["storeKeys"],
       "{eslint.config.mjs,tools/eslint/**}": ["eslintRules"],
+      // The relays' servers run in their own folder (`spawn(process.execPath, ["server.mjs"], { cwd })`): no import.
+      "infra/services/{push-relay,hyperdht-relay}/server.mjs": ["relayListen", "relayLogWriteError", "relaySettings", "relayStop"],
+      "infra/services/pkarr-relay/server.mjs": ["pkarrRelay"],
+      "infra/services/hyperdht-relay/README.md": ["hyperdhtRelayLimitLines"],
+      "infra/services/hyperdht-relay/{Dockerfile,docker-compose.yml}": ["relaySettings"],
+      "apps/desktop/gen/android/app/src/main/AndroidManifest.xml": ["androidConfigChanges", "androidTaskAffinity"],
+      "apps/desktop/gen/android/app/build.gradle.kts": ["androidConfigChanges"],
+      "apps/desktop/Cargo.toml": ["updaterManifest"],
+      "apps/web/public/app-frame.html": ["webAppsTestFlag"],
+      "e2e/desktop/compat.spec.ts": ["fetchCompatDesktop"],
+      "e2e/infra/docker-compose.yml": ["e2eInfra"],
+      "e2e/infra/sfu-token/package.json": ["sfuToken"],
+      // Named through a list or a parameter, so the by-name guard can't see them.
+      "{infra/docker-compose.yml,apps/website/docker-compose.yml}": ["composePorts"],
+      "{packages/browser,packages/cli,native/transports/hyperdht,infra/services/hyperdht-relay}/{package.json,package-lock.json}": ["hyperdhtOneVersion"],
+      // Found by walking the tree: a Dockerfile's `FROM node:N`, and which folders hold a lockfile.
+      "{**/Dockerfile,**/settings.gradle,**/settings.gradle.kts,.github/actions/*/action.yml,.github/actions/*/action.yaml}": ["dependabotCoverage"],
+      "**/{package-lock.json,Cargo.lock}": ["dependabotCoverage", "securityScanCoverage"],
+      // The Android build has no lockfile: the scan reads the Maven coordinates of its build files.
+      "**/*.{gradle,gradle.kts}": ["securityScanCoverage", "securityScanAllowlist"],
       // Each workspace's src and manifest (and the shared UI's src, the root's), listed by git: no path in its text.
       "{packages/*/src/**,packages/*/package.json,apps/extension/src/**,apps/extension/package.json,apps/mini/*/src/**,apps/mini/*/package.json,apps/web/src/**,apps/web/package.json,apps/ui/src/**}": ["workspaceDepsDeclared"],
     },
@@ -152,13 +174,16 @@ export const UNIT_PROJECTS = [
     tests: [],
   },
   {
-    // CI's path gates (tools/scripts/ci-changes.mjs) must cover every file the website's scripts, the packages' and the
-    // extension's code and the crates' Rust name. Its test reads those from disk for the paths they name, which no import
-    // graph shows, so a change to one runs it (whole: that one file, about 150 ms). A draft's tier is all the merge train
-    // waits for: without this, a website script naming an uncovered file went red only in batches (2026-11-03).
+    // CI's path gates (tools/scripts/ci-changes.mjs) must cover every file the website's scripts and code (browser
+    // checks, lib, app, components), the packages' and the extension's code and the crates' Rust name, every local
+    // action CI's workflows use, and every file a document the site publishes links to. Its test reads those from disk
+    // for the paths they name, which no import graph shows, so a change to one runs it (whole: that one file, about
+    // 150 ms). A draft's tier is all the merge train waits for: without this, a website script naming an uncovered file
+    // went red only in batches (2026-11-03). A workflow change runs it through the scripts project, which holds it and
+    // runs whole.
     name: "ci gates", cwd: ".", args: ["-c", "tools/scripts/vitest.config.ts", "test/ci-changes.test.ts"],
     sources: [],
-    whole: ["apps/website/scripts/**", "packages/**/*.{ts,tsx,mts,js,mjs}", "apps/extension/**/*.{ts,tsx,mts,js,mjs}", "apps/desktop/**/*.rs", "native/transports/**/*.rs"],
+    whole: ["apps/website/scripts/**", "apps/website/**/*.{ts,tsx,mts,js,mjs}", "docs/wisps/**", "docs/{PROTOCOL,SDK,USDT-INTEGRATION,DHT-DELIVERY}.md", "packages/**/*.{ts,tsx,mts,js,mjs}", "apps/extension/**/*.{ts,tsx,mts,js,mjs}", "apps/desktop/**/*.rs", "native/transports/**/*.rs", ".github/actions/**"],
     tests: [],
   },
   {
@@ -222,19 +247,23 @@ export const LINT = {
 };
 
 /**
- * Type checks, one per tsconfig `npm run typecheck` checks. `sources`: this package and the ones it imports, so a
- * change to @ghostly/core rechecks its importers too (an API change breaks them, not core).
+ * Type checks: every tsc program `npm run typecheck` runs (tools/scripts/typecheck.mjs), one per tsconfig.
+ * `sources`: every file the program reaches from its tsconfig's `include` (its package and what that imports), so a
+ * change to @ghostly/core rechecks its importers too (an API change breaks them, not core); affected.test.ts walks the
+ * imports and names a file left out. `seconds`: about what each took alone on a 4-core machine, so
+ * `npm run typecheck` starts the longest first.
  */
 export const TYPECHECKS = [
-  { name: "core", cmd: ["npx", "tsc", "--noEmit", "-p", "packages/core/tsconfig.json"], sources: ["packages/core/**"] },
-  { name: "browser", cmd: ["npx", "tsc", "--noEmit", "-p", "packages/browser/tsconfig.json"], sources: ["packages/core/src/**", "packages/browser/**"] },
-  { name: "sdk", cmd: ["npx", "tsc", "--noEmit", "-p", "packages/sdk/tsconfig.json"], sources: ["packages/core/src/**", "packages/browser/src/**", "packages/sdk/**"] },
-  { name: "ui (root tsconfig)", cmd: ["npx", "tsc", "--noEmit"], sources: ["packages/core/src/**", "packages/browser/src/**", "packages/react/**", "apps/ui/src/**", "tsconfig.json", "apps/ui/vite-env.d.ts"] },
-  { name: "extension", cmd: ["npx", "tsc", "--noEmit", "-p", "apps/extension/tsconfig.json"], sources: ["packages/core/src/**", "packages/browser/src/**", "packages/react/src/**", "apps/ui/src/**", "apps/extension/src/**", "apps/extension/tsconfig.json"] },
-  { name: "extension tests", cmd: ["npx", "tsc", "--noEmit", "-p", "apps/extension/tsconfig.test.json"], sources: ["packages/core/src/**", "packages/browser/src/**", "apps/ui/src/**", "apps/extension/**"] },
-  { name: "web", cmd: ["npx", "tsc", "--noEmit", "-p", "apps/web/tsconfig.json"], sources: ["packages/core/src/**", "packages/browser/src/**", "packages/react/src/**", "apps/ui/src/**", "apps/web/**"] },
-  { name: "e2e", cmd: ["npx", "tsc", "--noEmit", "-p", "e2e"], sources: ["e2e/**", "packages/core/src/**"] },
-  { name: "chess", cmd: ["npx", "tsc", "--noEmit", "-p", "apps/mini/chess/tsconfig.json"], sources: ["packages/core/src/**", "apps/mini/chess/**"] },
+  { name: "core", cmd: ["npx", "tsc", "--noEmit", "-p", "packages/core/tsconfig.json"], sources: ["packages/core/**", "apps/website/lib/invite.ts"], seconds: 24 },
+  { name: "browser", cmd: ["npx", "tsc", "--noEmit", "-p", "packages/browser/tsconfig.json"], sources: ["packages/core/src/**", "packages/browser/**", "apps/ui/src/{contexts,hooks,lib,locales}/**", "packages/iroh-web/pkg/**"], seconds: 18 },
+  { name: "sdk", cmd: ["npx", "tsc", "--noEmit", "-p", "packages/sdk/tsconfig.json"], sources: ["packages/core/src/**", "packages/browser/src/**", "packages/sdk/**"], seconds: 8 },
+  { name: "ui (root tsconfig)", cmd: ["npx", "tsc", "--noEmit"], sources: ["packages/core/src/**", "packages/browser/src/**", "packages/react/**", "apps/ui/src/**", "apps/ui/scripts/built-in-apps.mjs", "apps/web/**", "packages/iroh-web/pkg/**", "tsconfig.json", "apps/ui/vite-env.d.ts"], seconds: 76 },
+  { name: "extension", cmd: ["npx", "tsc", "--noEmit", "-p", "apps/extension/tsconfig.json"], sources: ["packages/core/src/**", "packages/browser/src/**", "packages/react/src/**", "apps/ui/src/**", "packages/iroh-web/pkg/**", "apps/extension/src/**", "apps/extension/tsconfig.json"], seconds: 40 },
+  { name: "extension tests", cmd: ["npx", "tsc", "--noEmit", "-p", "apps/extension/tsconfig.test.json"], sources: ["packages/core/src/**", "packages/browser/**", "packages/react/src/**", "apps/ui/src/**", "packages/iroh-web/pkg/**", "tools/vitest.shared.ts", "apps/extension/**"], seconds: 63 },
+  { name: "web", cmd: ["npx", "tsc", "--noEmit", "-p", "apps/web/tsconfig.json"], sources: ["packages/core/src/**", "packages/browser/src/**", "packages/react/src/**", "apps/ui/src/**", "packages/iroh-web/pkg/**", "apps/web/**"], seconds: 55 },
+  { name: "cli", cmd: ["npx", "tsc", "--noEmit", "-p", "packages/cli/tsconfig.json"], sources: ["packages/core/{src,test/support}/**", "packages/browser/{src,test/helpers}/**", "apps/ui/src/**", "apps/web/appsTestFlag.ts", "packages/iroh-web/pkg/**", "native/transports/hyperdht/**", "native/translation/package.json", "tools/vitest.{shared,shards}.ts", "packages/cli/**"], seconds: 28 },
+  { name: "e2e", cmd: ["npx", "tsc", "--noEmit", "-p", "e2e"], sources: ["e2e/**", "packages/core/src/**", "packages/browser/{src,test/helpers}/**", "packages/cli/test/support/**", "apps/extension/test/atlas.mjs", "apps/ui/src/lib/mp3Encode.ts", "apps/ui/src/test/**", "apps/web/{appsTestFlag,runnerPolicy}.ts", "tools/vitest.shared.ts"], seconds: 21 },
+  { name: "chess", cmd: ["npx", "tsc", "--noEmit", "-p", "apps/mini/chess/tsconfig.json"], sources: ["packages/core/src/**", "apps/mini/chess/**", "tools/vitest.shared.ts"], seconds: 3 },
 ];
 export const TYPECHECK_WHOLE = ["tsconfig.json", "packages/*/tsconfig*.json"];
 
@@ -383,15 +412,7 @@ export function specsImporting(changed, e2eFiles) {
  * @returns {string[]} those test files, sorted
  */
 export function testsReaching(changed, files, tests, packages) {
-  const importers = new Map();
-  for (const [path, text] of Object.entries(files)) {
-    for (const dep of [...relativeImports(path, text), ...packageImports(text, packages).filter((d) => d !== CORE_INDEX)]) {
-      for (const key of [dep, `${dep}/index`]) {
-        if (!importers.has(key)) importers.set(key, new Set());
-        importers.get(key).add(path);
-      }
-    }
-  }
+  const importers = importersOf(files, packages);
   const wanted = tests.map(globToRegExp);
   const seen = new Set(changed);
   const queue = changed.map(stripExt);
@@ -405,6 +426,28 @@ export function testsReaching(changed, files, tests, packages) {
     }
   }
   return [...out].sort();
+}
+
+/** testsReaching's graphs, by `files` record and exports map: plan() asks once per unit project with the same two. */
+const importerGraphs = new WeakMap();
+
+/** Module (no extension, and its `/index`) → the files that import it. `files` is read once: change none after. */
+function importersOf(files, packages) {
+  let graphs = importerGraphs.get(files);
+  if (!graphs) importerGraphs.set(files, (graphs = new Map()));
+  let importers = graphs.get(packages);
+  if (importers) return importers;
+  importers = new Map();
+  for (const [path, text] of Object.entries(files)) {
+    for (const dep of [...relativeImports(path, text), ...packageImports(text, packages).filter((d) => d !== CORE_INDEX)]) {
+      for (const key of [dep, `${dep}/index`]) {
+        if (!importers.has(key)) importers.set(key, new Set());
+        importers.get(key).add(path);
+      }
+    }
+  }
+  graphs.set(packages, importers);
+  return importers;
 }
 
 /**
@@ -544,7 +587,7 @@ export function usingStrings(changed, files, strings) {
  * through a workspace package (packageImports: `@ghostly/core` is core's barrel, `@ghostly/browser/x` is
  * packages/browser/src/x). A module not in `files` (a .json, a deleted file) is kept but not followed.
  *
- * @param {string} entry  the bundle's entry file
+ * @param {string | string[]} entry  the bundle's entry file, or several (a tsc program's included files)
  * @param {Record<string, string>} files  path → text of the files to follow
  * @param {Record<string, [string, string][]>} [packages]  the workspaces' exports (workspaceExports)
  * @returns {Set<string>}
@@ -552,7 +595,7 @@ export function usingStrings(changed, files, strings) {
 export function bundleReaches(entry, files, packages) {
   const byModule = new Map(Object.keys(files).map((p) => [stripExt(p), p]));
   const out = new Set();
-  const queue = [stripExt(entry)];
+  const queue = [entry].flat().map(stripExt);
   while (queue.length) {
     const mod = queue.pop();
     const path = byModule.get(mod) ?? byModule.get(`${mod}/index`);

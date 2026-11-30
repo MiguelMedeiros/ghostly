@@ -1,17 +1,17 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { connect } from "node:net";
-import { closeSync, fstatSync, openSync, readFileSync, readSync, rmSync } from "node:fs";
-import { dirname, sep } from "node:path";
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, rmSync, statSync } from "node:fs";
+import { dirname, join, sep } from "node:path";
 import packageJson from "../package.json" with { type: "json" };
 import { checkSettingKey, checkSettingValue, GLOBAL_OPTIONS, globalOption, liftGlobals, nearest, parseArgs, shownWord, unknownGlobalOption, type OptionSpec, type Parsed } from "./args";
 import { connectDaemon, DaemonClient, endedUnanswered, endedUnsent, isNotTheDaemon, notTheDaemon } from "./client";
 import { childEnv, dropSecretEnv } from "./childEnv";
 import { COMMANDS, idSlot, noMoreThan, numberSlot, positionals, takesText, TEXT_COMMANDS } from "./commands";
 import { callRef } from "./commands/calls";
-import { here, inRange, INPUT_BYTES, listAtMost, localStat, readInput, since as sinceOf, STDIN_TOO_BIG, timeout, translate } from "./commands/shared";
+import { fileHere, here, inRange,INPUT_BYTES, listAtMost, localStat, noteTerminalRead, readInput, since as sinceOf, STDIN_TOO_BIG, timeout, translate } from "./commands/shared";
 import { ENGINE_METHODS, ENGINE_PARAMS, ENGINE_READS, READ_PARAMS, SECRET_RESULTS, hideSecretFields } from "./engineMethods";
-import { asCliError, CliError, type ErrorCode, EXIT, localFileError, SINGLE_DEVICE } from "./errors";
+import { asCliError, CliError, type ErrorCode, EXIT, localFileError, secretFileError, SINGLE_DEVICE } from "./errors";
 import type { GhostlyEvent } from "./events";
 import type { Host } from "./host";
 import { identityWaitLines } from "./identityWait";
@@ -175,11 +175,21 @@ export function chatOnly(method: string, params: Record<string, unknown>): boole
   // A usage report to every 1:1 chat (`--all`) needs no group.
   if (method === "usage.send") return params.all === true;
   if (chatOrGroup(method, params)) return false;
-  return method.startsWith("chat.") || (params.chat !== undefined && params.group === undefined && !method.startsWith("group."));
+  return method.startsWith("chat.") || chatFileOnly(method, params) || (params.chat !== undefined && params.group === undefined && !method.startsWith("group."));
+}
+
+/**
+ * A 1:1 chat's file named by its id alone (`file save <file>`, `file wait`, `file accept`…): the id starts with its chat's
+ * (`<chat>-in-`, `<chat>-out-`), so the call is about that chat, as with `<chat>` given, and `startNamedChats` starts it.
+ * Read as about none, a one-shot started every saved chat and group: with 20 chats, 20 relay requests and 0.6-2 s more.
+ */
+function chatFileOnly(method: string, params: Record<string, unknown>): boolean {
+  return method.startsWith("file.") && params.chat === undefined && typeof params.file === "string" && !params.file.startsWith("group-");
 }
 
 /** A command whose `chat` may name a group as well: a one-shot for it starts the groups' sessions. */
 function chatOrGroup(method: string, params: Record<string, unknown>): boolean {
+  if (method.startsWith("escrow.")) return true;
   // A status card's or a button's (WISP 405 · Status Cards), and a usage report's to a named chat.
   if (method.startsWith("task.") || method.startsWith("routine.") || method.startsWith("button.") || method === "usage.send") return true;
   // So may `message delete --everyone`'s: a group's removal goes over its members' edges, which a one-shot that left
@@ -211,7 +221,7 @@ export function newChatOnly(method: string): boolean {
  * whose chat may name a group (`chatOrGroup`: a bot's `task send`): the groups start for it, the other 1:1 chats do not.
  */
 export function oneChatOnly(method: string, params: Record<string, unknown>): boolean {
-  return newChatOnly(method) || ((chatOnly(method, params) || chatOrGroup(method, params)) && typeof params.chat === "string");
+  return newChatOnly(method) || chatFileOnly(method, params) || ((chatOnly(method, params) || chatOrGroup(method, params)) && typeof params.chat === "string");
 }
 
 /**
@@ -245,7 +255,7 @@ export function oneGroupOnly(method: string): boolean {
  * the chat's record: 1.2 s instead of 0.7 s with 30,000 messages, nothing saved.
  */
 const NO_HISTORY_READS: ReadonlySet<string> = new Set([
-  "status", "profile.get", "settings.get", "status.get", "chat.list", "group.list", "group.get", "group.history",
+  "status", "profile.get", "settings.get", "status.get", "companion.status", "chat.list", "group.list", "group.get", "group.history",
   "call.list", "service.list", "identity.list", "x401.credential.list", "app.served", "wallet.list", "wallet.history",
   "payment.list", "identity.providers", "saved.list",
 ]);
@@ -260,9 +270,17 @@ const NO_HISTORY_READS: ReadonlySet<string> = new Set([
  * that is open; one away hears when their chat opens.
  */
 const NO_HISTORY_WRITES: ReadonlySet<string> = new Set([
-  "status.set", "status.clear", "x401.key.new", "x401.credential.add", "x401.credential.remove", "service.add", "identity.cancel",
-  "app.serve", "app.unserve", "call.answer", "call.flush", "wallet.address", "lightning.rename", "lightning.default", "wallet.remove",
+  "status.set", "status.clear", "companion.off", "x401.key.new", "x401.credential.add", "x401.credential.remove", "service.add", "identity.cancel",
+  "app.serve", "app.unserve", "call.answer", "call.flush", "wallet.address", "lightning.rename", "lightning.default", "wallet.remove", "wallet.withdrawOnchain",
 ]);
+
+/**
+ * Calls that name their thing by an id of no chat (a proof, a service, a payment, a call) and need the chats once it is
+ * found (a proof is withdrawn from each; a call may ring in any): a one-shot for one leaves every saved chat and group
+ * unstarted, looks the id up, and starts them only when it names something (api.ts `startOnceFound`). Each started every
+ * saved chat first, then said not_found for a typo: with 20 chats, 20 relay requests and 0.4-0.7 s more.
+ */
+const LOOKED_UP_FIRST: ReadonlySet<string> = new Set(["identity.remove", "service.enable", "service.remove", "payment.reclaim", "call.hangup"]);
 
 /** Whether a one-shot for this call leaves every saved chat unstarted, its history unread (`NO_HISTORY_READS`, `NO_HISTORY_WRITES`). */
 export function readsNoHistory(method: string, params: Record<string, unknown> = {}): boolean {
@@ -277,14 +295,16 @@ export function readsNoHistory(method: string, params: Record<string, unknown> =
  * answer, and each read spent ~5 relay requests per chat of the relays' per-address budget.
  */
 const READS: ReadonlySet<string> = new Set([
-  "status", "profile.get", "settings.get", "events.replay", "chat.list", "chat.get", "chat.history", "chat.details",
+  "status", "profile.get", "settings.get", "events.replay", "companion.status", "chat.list", "chat.get", "chat.history", "chat.details",
   "group.list", "group.get", "group.history", "file.list", "wallet.list", "wallet.history", "payment.list", "identity.list", "identity.providers",
   "identity.contact", "service.list", "service.peer", "call.list", "app.served", "x401.credential.list", "saved.list", "status.get",
+  "escrow.list", "escrow.market.list",
 ]);
 
 /** Whether a one-shot for this call opens the profile offline; test/readOnlyCommands.test.ts names every table command. */
 export function readOnly(method: string, params: Record<string, unknown>): boolean {
   if (method === "engine.call") return typeof params.method === "string" && ENGINE_READS.includes(params.method);
+  if (method === "escrow.status") return params.refresh !== true;
   // `call auto` with no on|off says what auto-answer is.
   if (method === "call.auto") return params.on === undefined;
   // `group auto` with no on|off says what auto-join is.
@@ -302,7 +322,7 @@ export function readOnly(method: string, params: Record<string, unknown>): boole
  * online: it settles a file offer already on the DHT.
  */
 const LOCAL_WRITES: ReadonlySet<string> = new Set([
-  "chat.rename", "chat.remove", "call.auto", "group.auto", "identity.cancel", "service.add", "x401.key.new", "x401.credential.add", "x401.credential.remove",
+  "chat.rename", "chat.remove", "call.auto", "group.auto", "companion.on", "companion.off", "identity.cancel", "service.add", "x401.key.new", "x401.credential.add", "x401.credential.remove",
   "saved.add", "saved.remove", "app.serve", "app.unserve",
   // A Lightning card's name and its network's default for receiving: this device's settings store only.
   "lightning.rename", "lightning.default",
@@ -316,7 +336,7 @@ const LOCAL_WRITES: ReadonlySet<string> = new Set([
  * Settings of this device only: no contact and no relay hears of them (nick, avatar and the relays' do). A one-shot
  * says no presence (`daemonPresence`): only a daemon does, from its start or at once when it is the one that sets it.
  */
-export const LOCAL_SETTINGS: ReadonlySet<string> = new Set(["sendTyping", "autoDownloads", "serveFiles", "daemonPresence"]);
+export const LOCAL_SETTINGS: ReadonlySet<string> = new Set(["sendTyping", "autoDownloads", "serveFiles", "daemonPresence", "escrowAutoApproveSats", "escrowOwnerChat"]);
 
 /**
  * Said on a live session only (WISP 401 § Typing, WISP 902 · Group Mesh § Typing). A one-shot starts the chat or group
@@ -341,16 +361,30 @@ export function offlineCall(method: string, params: Record<string, unknown>): bo
 }
 
 /** How long a daemon gets to answer before a command gives up: a read is in memory (15 s); a call that waits for the
- *  contact carries its own `--timeout` (or the daemon's default for it), plus a margin; anything else may take as long
- *  as it takes, once the daemon has answered the version check sent ahead of it (session()). */
+ *  contact carries its own `--timeout` (or the daemon's default for it), plus a margin (a file send, plus the time to
+ *  copy the file in); anything else may take as long as it takes, once the daemon has answered the version check sent
+ *  ahead of it (session()). */
 const ANSWER_MS = 15_000;
 export function answerWithin(method: string, params: Record<string, unknown>): number | undefined {
   // A `--timeout` outside the daemon's range (1 to 3600 s, 86 400 for `chat wait` and `file wait`) is refused by the
   // daemon at once (bad_request); the deadline only has to be a timer Node takes (-10 s fired at once, 1e12 after 1 ms).
   const waits = typeof params.timeout === "number" ? Math.min(Math.max(params.timeout, 1), 86_400) : waitsFor(method, params);
-  if (waits !== undefined) return (waits + 10) * 1000;
+  if (waits !== undefined) return (waits + 10 + stagingSeconds(method, params)) * 1000;
   if (readOnly(method, params)) return ANSWER_MS;
   return undefined;
+}
+
+/**
+ * A `file send` copies the file into the profile before its wait starts (files.ts `stageWhileAsked`), 6-30 s for 1 GiB:
+ * its deadline adds a second per `STAGED_BYTES_PER_SECOND` of the file, well past that. Counted against the wait's
+ * own, a large file with a short `--timeout` failed as "The daemon did not answer" (exit 4) while it was still copied
+ * in, and the copy then stopped with the command gone: nothing was sent. A file it cannot read adds nothing (the
+ * daemon refuses it at once).
+ */
+const STAGED_BYTES_PER_SECOND = 8 * 1024 * 1024;
+function stagingSeconds(method: string, params: Record<string, unknown>): number {
+  if (method !== "file.send" || typeof params.path !== "string") return 0;
+  try { return Math.ceil(statSync(params.path).size / STAGED_BYTES_PER_SECOND); } catch { return 0; }
 }
 
 /**
@@ -363,12 +397,15 @@ async function session(g: Globals, options: RuntimeOptions, again = true, first?
   const anew = again ? () => session(g, options, false) : undefined;
   const client = await connectDaemon(g.paths);
   if (client) return throughDaemon(client, anew);
-  const [, { callApi, refuseBeforeStart, startNamedChats }] = await Promise.all([engineHost(), engineApi()]);
+  const [, { callApi, refuseBeforeStart, startNamedChats, startOnceFound }] = await Promise.all([engineHost(), engineApi()]);
   if (first) await refuseBeforeStart(first.method, first.params);
-  const host = await openOneShot(g, options);
+  const lookup = first && LOOKED_UP_FIRST.has(first.method) ? first.method : undefined;
+  const host = await openOneShot(g, lookup ? { ...options, deferChats: true } : options);
   if (host instanceof DaemonClient) return throughDaemon(host, anew);
+  let looked = false;
   const call = async (m: string, p?: unknown) => {
-    if (options.deferChats && p && typeof p === "object") await startNamedChats(host.ctx, m, p as Record<string, unknown>, READS.has(m));
+    if (m === lookup && !looked && p && typeof p === "object") { await startOnceFound(host.ctx, m, p as Record<string, unknown>); looked = true; }
+    else if (options.deferChats && p && typeof p === "object") await startNamedChats(host.ctx, m, p as Record<string, unknown>, READS.has(m));
     return callApi(host.ctx, m, p ?? {});
   };
   return { mode: "one-shot", call, close: () => host.close(), abort: () => host.close() };
@@ -440,8 +477,11 @@ function throughDaemon(client: DaemonClient, again?: () => Promise<Session>): Se
   };
 }
 
-/** How long a one-shot waits for another process to let go of the profile: a one-shot leaves in well under a second. */
-const HOLDER_WAIT_MS = 5_000;
+/**
+ * How long a one-shot waits for another process to let go of the profile: a one-shot leaves in well under a second.
+ * GHOSTLY_TEST_HOLDER_WAIT_MS: a test of one-shots at once, whose holders on a loaded CI runner kept it past 5 s.
+ */
+const HOLDER_WAIT_MS = Number(process.env.GHOSTLY_TEST_HOLDER_WAIT_MS) || 5_000;
 /** How long it waits for the profile's daemon that is starting (`startingDaemon`): its engine takes seconds on a large profile. */
 const STARTING_WAIT_MS = 30_000;
 /**
@@ -471,7 +511,11 @@ async function openOneShot(g: Globals, options: RuntimeOptions = {}, mode: Host[
   // The process that holds the profile, as last seen, and since when; the kind of holder the terminal was told of.
   let holder: unknown, since = from, told: string | undefined;
   for (;;) {
-    try { return await openHost(g.paths, mode, VERSION, options); }
+    try {
+      const host = await openHost(g.paths, mode, VERSION, options);
+      delete process.env.GHOSTLY_PROFILE_PASSPHRASE;
+      return host;
+    }
     catch (error) {
       if (!(error instanceof CliError) || error.code !== "busy") throw error;
       // Read before the socket is tried: a daemon whose socket listens in between is found by the try.
@@ -591,6 +635,8 @@ export async function oneShotJoinWait(s: Pick<Session, "call">, result: Record<s
  * answered "The daemon went away".
  */
 async function readStdin(onData?: () => void): Promise<string> {
+  // A reader that refuses a terminal says so before it gets here; the others say how to end what is typed.
+  noteTerminalRead();
   const chunks: Buffer[] = [];
   let bytes = 0;
   for await (const chunk of process.stdin) {
@@ -632,7 +678,7 @@ export const SPECIAL: [usage: string, summary: string, options?: Record<string, 
     translate,
   }],
   ["settings get [--show-secret]", "The profile's settings: each key settings set takes with its value in effect (unset: the default)", { "show-secret": o("boolean", "Show credentials too") }],
-  ["settings set <key> <json-value> [--force]", "Change one: relays, irohRelays, hyperdhtRelay, iceServers, publicProfiles, online, shareProfile, sendTyping, autoDownloads, serveFiles, daemonPresence, nick. daemonPresence true: contacts see this profile online while a daemon runs it (off by default). hyperdhtRelay is kept for the apps: this CLI's own HyperDHT does not dial through it. <json-value> - (or none, piped) reads it from stdin: a TURN password stays out of ps", { force: o("boolean", "Set a nick even if it looks like a seed, a key or ecash") }],
+  ["settings set <key> <json-value> [--force]", "Change one: relays, irohRelays, hyperdhtRelay, iceServers, publicProfiles, online, shareProfile, sendTyping, autoDownloads, serveFiles, daemonPresence, nick, escrowAutoApproveSats, escrowOwnerChat. daemonPresence true: contacts see this profile online while a daemon runs it (off by default). hyperdhtRelay is kept for the apps: this CLI's own HyperDHT does not dial through it. <json-value> - (or none, piped) reads it from stdin: a TURN password stays out of ps", { force: o("boolean", "Set a nick even if it looks like a seed, a key or ecash") }],
   ["engine <method> [json-params | -] [--confirm-real] [--show-secret] [--yes] [--force]", "Any call of the app's engine, with its own parameters (engine --list --verbose names them)", { "confirm-real": o("boolean", "Confirm a Mainnet (real money) spend"), "show-secret": o("boolean", "Print a call's secrets"), yes: o("boolean", "Confirm a call that deletes chats or groups"), force: o("boolean", "Send a text that looks like a secret, or remove a chat (or clear the profile) while a delete for everyone has not reached the contact") }],
   ["engine --list [--verbose]", "The engine's calls", { verbose: o("boolean", "With what each call takes: { linkId, label }, ? for an optional one") }],
   ["call pipe [<chat|call>]", "A call's audio on stdin/stdout: raw s16le mono PCM at the call's rate (e.g. with sox or ffmpeg)"],
@@ -1032,7 +1078,7 @@ async function backupPassphrase(file: unknown, missing = BACKUP_PASSPHRASE): Pro
   if (file === "-" && process.stdin.isTTY) throw new CliError("usage", "--passphrase-file - reads stdin: pipe the passphrase in (… | ghostly profile …), or name a file");
   let value: string;
   if (file === "-") value = (await readStdin()).replace(/\r?\n$/, "");
-  else try { value = readFileSync(here(file) as string, "utf8").replace(/\r?\n$/, ""); } catch (error) { throw localFileError(error, file) ?? error; }
+  else try { value = readFileSync(here(file) as string, "utf8").replace(/\r?\n$/, ""); } catch (error) { throw secretFileError(error, file, "--passphrase-file", "the passphrase") ?? error; }
   if (!value) throw new CliError("bad_request", `${file === "-" ? "Stdin" : file} is empty: it holds the backup's passphrase`);
   return value;
 }
@@ -1082,13 +1128,14 @@ async function runDaemon(g: Globals, seconds: number): Promise<void> {
   requireProfile(g);
   const detached = process.env[DETACHED_CHILD] === "1";
   delete process.env[DETACHED_CHILD]; // not handed to the hooks it runs
-  dropSecretEnv(); // a backup's passphrase comes as a call parameter: nothing the daemon runs gets it
+  const passphrase = process.env.GHOSTLY_PROFILE_PASSPHRASE || undefined;
+  dropSecretEnv(); // backup passphrase, profile passphrase and webhook URL: nothing the daemon runs gets them
   const { keepServing, openHost, serve } = await engineHost();
   const until = performance.now() + seconds * 1000;
   let host: Host;
   for (;;) {
     await noDaemonAnswers(g, detached);
-    try { host = await openHost(g.paths, "daemon", VERSION); break; }
+    try { host = await openHost(g.paths, "daemon", VERSION, { passphrase }); break; }
     catch (error) {
       if (detached) throw childAnswer(detached, error);
       if (!(error instanceof CliError) || error.code !== "busy" || performance.now() >= until) throw error;
@@ -1219,11 +1266,16 @@ async function startedDaemon(g: Globals, seconds: number): Promise<DaemonClient 
   }
 }
 
-/** `--timeout <s>`, or `fallback` without one: seconds above 0 (0 or less would not wait at all). */
+/**
+ * `--timeout <s>`, or `fallback` without one: seconds above 0 (0 or less would not wait at all), at most a day, as the
+ * socket calls' waits (`answerWithin`): past about 24.8 days a Node timer fires after 1 ms, and `daemon stop` sent a
+ * healthy daemon SIGTERM at once.
+ */
 function seconds(parsed: Parsed, fallback: number): number {
   const value = parsed.options.timeout;
   if (value === undefined) return fallback;
   if (typeof value !== "number" || !(value > 0)) throw new CliError("usage", "--timeout takes a number of seconds above 0");
+  if (value > 86_400) throw new CliError("usage", `--timeout takes at most 86400 seconds (a day), not ${value}`);
   return value;
 }
 
@@ -1322,7 +1374,13 @@ async function startDetached(g: Globals, seconds: number) {
 /** `startDetached`'s child, or null when another process took the profile ahead of it and there is time to try again. */
 async function spawnDaemon(g: Globals, until: number) {
   const log = openSync(g.paths.log, "a", 0o600), logFrom = fstatSync(log).size;
-  const child = spawn(process.execPath, [...process.execArgv, process.argv[1], "daemon", "--home", g.home, "--profile", g.profile], { detached: true, stdio: ["ignore", log, log], env: { ...childEnv(process.env), [DETACHED_CHILD]: "1" } });
+  const passphrase = process.env.GHOSTLY_PROFILE_PASSPHRASE;
+  const env: NodeJS.ProcessEnv = {
+    ...childEnv(process.env),
+    ...(passphrase !== undefined && existsSync(join(g.paths.dir, "profile-key.json")) ? { GHOSTLY_PROFILE_PASSPHRASE: passphrase } : {}),
+    [DETACHED_CHILD]: "1",
+  };
+  const child = spawn(process.execPath, [...process.execArgv, process.argv[1], "daemon", "--home", g.home, "--profile", g.profile], { detached: true, stdio: ["ignore", log, log], env });
   closeSync(log); // the child has its own
   child.unref();
   const spawned = { error: null as Error | null };
@@ -1418,6 +1476,8 @@ async function listenCommand(argv: string[]): Promise<void> {
   // every local account's to read. Read once, here; no hook or other child gets it (SECRET_ENV).
   const envWebhook = process.env.GHOSTLY_WEBHOOK;
   delete process.env.GHOSTLY_WEBHOOK;
+  const passphrase = process.env.GHOSTLY_PROFILE_PASSPHRASE || undefined;
+  delete process.env.GHOSTLY_PROFILE_PASSPHRASE;
   if (envWebhook !== undefined && parsed.options.webhook !== undefined) throw new CliError("usage", "A webhook is set in GHOSTLY_WEBHOOK and --webhook was given: choose one");
   if (blank(envWebhook)) throw new CliError("usage", "GHOSTLY_WEBHOOK is empty: it holds the webhook's URL");
   const webhook = (parsed.options.webhook as string | undefined) ?? envWebhook;
@@ -1436,7 +1496,7 @@ async function listenCommand(argv: string[]): Promise<void> {
   if (turns && types.length) throw new CliError("usage", "--turns takes the place of --type: a turn is a message received, or a group message that mentions you");
   checkTypes(types, (line) => process.stderr.write(line + "\n"));
   const from = (parsed.options.from as string[] | undefined) ?? [], groups = (parsed.options.group as string[] | undefined) ?? [];
-  const cursor = here(parsed.options.cursor);
+  const cursor = fileHere(parsed.options.cursor);
   // Before the profile opens: a cursor that cannot be written is no per-event warning.
   checkCursor(cursor);
   const starting = startAt(sinceOf(parsed.options), cursor, (line) => process.stderr.write(line + "\n")), since = starting.from;
@@ -1475,7 +1535,7 @@ async function listenCommand(argv: string[]): Promise<void> {
   // With no daemon, this process becomes it (the socket too, so hooks can answer with `ghostly send`). A profile held
   // is waited for as a one-shot waits (`openOneShot`): a daemon starting answers on its socket in a moment, and is
   // followed. A listen started a second too early used to die busy, while one started after followed it for good.
-  const opened = await connectDaemon(g.paths) ?? await openOneShot(g, {}, "daemon");
+  const opened = await connectDaemon(g.paths) ?? await openOneShot(g, { passphrase }, "daemon");
   if (opened instanceof DaemonClient) {
     const client = opened;
     await warnVersion(client);
@@ -1593,7 +1653,8 @@ async function settingsCommand(sub: string | undefined, argv: string[]): Promise
     if (!key) throw new CliError("usage", "Missing <key>: ghostly settings set <key> <json-value> [--force]");
     noMoreThan(2, parsed.positionals, "settings set <key> <json-value> [--force]");
     // readRelays stays the API's to refuse: it says why the CLI does not follow it.
-    const kind = key === "readRelays" ? undefined : checkSettingKey(key, (await engineApi()).SETTABLE);
+    const api = key === "readRelays" ? undefined : await engineApi();
+    const kind = api && checkSettingKey(key, api.SETTABLE);
     // `-`, or no value on a pipe: the value from stdin, out of ps and the shell's history (a TURN password).
     const { value, warning } = await settingValue(key, given, readStdin, process.stdin.isTTY === true, (note) => process.stderr.write(`ghostly: ${note}\n`));
     if (warning) process.stderr.write(`ghostly: ${warning}\n`);
@@ -1601,7 +1662,7 @@ async function settingsCommand(sub: string | undefined, argv: string[]): Promise
     try { parsedValue = JSON.parse(value); } catch { parsedValue = value; }
     // A text setting (nick) keeps the word as given when it reads as JSON of another kind (2024, true, null).
     if (kind === "string" && typeof parsedValue !== "string") parsedValue = value;
-    if (kind) checkSettingValue(key, kind, parsedValue, value);
+    if (kind) checkSettingValue(key, kind, parsedValue, value, api && Object.hasOwn(api.SETTING_MAX, key) ? api.SETTING_MAX[key] : undefined);
     const force = parsed.options.force === true ? { force: true } : {};
     printAnswer(await withSession(g, (s) => s.call("settings.set", { [key]: parsedValue, ...force }), { offline: LOCAL_SETTINGS.has(key) }) as Record<string, unknown>);
     return;
@@ -1734,9 +1795,50 @@ async function tableCommand(name: string, argv: string[]): Promise<void> {
     // terminal) as a join or a redeem says it, a usage error.
     try { params.credential = params.file === "-" ? await credentialFromStdin(readStdin, process.stdin.isTTY === true) : readInput(params.file as string); }
     // A file not there, a folder, one not allowed: said as every other file the CLI reads.
-    catch (error) { throw (error instanceof CliError && error) || localFileError(error, params.file as string) || new CliError("usage", `Cannot read the credential: ${error instanceof Error ? error.message : String(error)}`); }
+    catch (error) { throw (error instanceof CliError && error) || secretFileError(error, params.file as string, "<file>", "the SD-JWT VC the issuer sent, or - to read it from stdin") || new CliError("usage", `Cannot read the credential: ${error instanceof Error ? error.message : String(error)}`); }
     if (!params.credential) throw new CliError("bad_request", `${params.file as string} is empty: it holds the SD-JWT VC the issuer sent`);
     delete params.file;
+  }
+  if (command.method === "companion.on" && params.secretFile !== undefined) {
+    const file = params.secretFile as string;
+    let rawSecret: string;
+    try {
+      if (file === "-") {
+        if (process.stdin.isTTY === true) throw new CliError("usage", "Missing device-set secret: pipe it in (… | ghostly companion on --secret-file -) or give a file path");
+        rawSecret = await readStdin();
+      } else {
+        rawSecret = readInput(file);
+      }
+    } catch (error) {
+      throw (error instanceof CliError && error) || secretFileError(error, file, "--secret-file", "the 32-byte device-set secret, or - to read it from stdin") || new CliError("usage", `Cannot read --secret-file: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    const cleanedSecret = rawSecret.trim();
+    if (!cleanedSecret) throw new CliError("bad_request", `${file === "-" ? "stdin" : file} is empty: expected a 32-byte base64url or hex secret`);
+    params.deviceSetSecret = cleanedSecret;
+    delete params.secretFile;
+  }
+  if (command.method === "escrow.propose") {
+    if (params.termsFile !== undefined) {
+      if (params.terms !== undefined || params.stdin) throw new CliError("usage", "Give contract terms once: --terms, --terms-file or --stdin");
+      try { params.terms = readInput(params.termsFile as string); } catch (error) { throw localFileError(error, params.termsFile as string) ?? error; }
+      delete params.termsFile;
+    } else if (params.stdin) {
+      if (params.terms !== undefined) throw new CliError("usage", "Give contract terms once: --terms or --stdin");
+      params.terms = await readStdin();
+      delete params.stdin;
+    }
+  } else if (command.method === "escrow.fund" && params.stdin) {
+    if (params.txHex !== undefined) throw new CliError("usage", "Give raw transaction hex once: --tx-hex or --stdin");
+    params.txHex = (await readStdin()).trim();
+    delete params.stdin;
+  } else if ((command.method === "escrow.dispute" || command.method === "escrow.cancel") && params.stdin) {
+    if (params.reason !== undefined) throw new CliError("usage", "Give --reason or --stdin, not both");
+    params.reason = (await readStdin()).trim();
+    delete params.stdin;
+  } else if (command.method === "escrow.market.post" && params.stdin) {
+    if (params.description !== undefined) throw new CliError("usage", "Give --description or --stdin, not both");
+    params.description = (await readStdin()).trim();
+    delete params.stdin;
   }
   // Before stdin adds its own: only the --value names came on the command line.
   const lineValues = command.method === "wallet.create" ? Object.keys((params.values as Record<string, string> | undefined) ?? {}) : [];
@@ -1797,7 +1899,13 @@ async function callPipeCommand(argv: string[]): Promise<void> {
   }
   const audio = call.audio;
   const socket = connect(audio.socket);
-  await new Promise<void>((resolve, reject) => { socket.once("connect", resolve); socket.once("error", reject); });
+  // The call ended between `call.get` and here: its socket is gone, or a file stays where nothing listens. It said
+  // "No such file or folder: the path", or Node's raw "connect ECONNREFUSED …".
+  await new Promise<void>((resolve, reject) => { socket.once("connect", resolve); socket.once("error", reject); }).catch((error: unknown) => {
+    client.close();
+    const code = (error as { code?: unknown }).code;
+    throw code === "ENOENT" || code === "ECONNREFUSED" ? new CliError("not_found", `No call ${call.call}: it ended (ghostly call list)`) : error;
+  });
   // The call's token first: until it comes, the socket is nobody's (WISP 1100 § Calls).
   socket.write(`${audio.token}\n`);
   process.stderr.write(`ghostly: call ${call.call}: s16le mono ${audio.rate} Hz on stdin/stdout\n`);
@@ -1812,8 +1920,21 @@ async function callPipeCommand(argv: string[]): Promise<void> {
     process.stderr.write(`ghostly: call ${call.call}: nothing reads its audio any more; the call goes on\n`);
     socket.destroy();
   });
+  // Ctrl-C stops the pipe, not the call: it says so, with how to end the call, and leaves with 130 as a command stopped
+  // with Ctrl-C does. It died by the signal with no word, and the contact went on hearing silence.
+  let stopped = false;
+  process.once("SIGINT", () => {
+    stopped = true;
+    const words = `stopped (Ctrl-C); the call goes on (ghostly call hangup ${call.call} ends it)`;
+    process.stderr.write(`ghostly: call ${call.call}: ${words}\n`);
+    failures.write(jsonOut({ error: new CliError("interrupted", words[0].toUpperCase() + words.slice(1)).toJSON() }, pretty ? 2 : undefined) + "\n");
+    socket.destroy();
+    client.close();
+    exit(EXIT.interrupted);
+  });
   socket.pipe(process.stdout);
   socket.on("close", () => void (async () => {
+    if (stopped) return;
     if (!readerGone) process.stderr.write(`ghostly: call ${call.call}: ${await whyClosed()}\n`);
     client.close();
     exit(0);

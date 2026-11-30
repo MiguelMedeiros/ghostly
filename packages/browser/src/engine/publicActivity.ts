@@ -1,8 +1,11 @@
 import { boundedIdentityFetch } from "../proofs/verify";
 import type { IdentityFetch } from "../proofs/contract";
-import { ACTIVITY_READERS, readPostImage, type ActivityReader, type PublicGraph, type PublicPost } from "../profiles/activity";
+import type { ActivityReader, PublicGraph, PublicPost } from "../profiles/activity";
 import type { PublicGraphView, PublicPostImageView, PublicPostsView } from "../shared/types";
 import { profileFetch, type ProfileSubject } from "./publicProfiles";
+
+/** Built-in providers whose identities have posts and follows (`ACTIVITY_READERS` keys). */
+export const ACTIVITY_PROVIDERS: ReadonlySet<string> = new Set(["nostr", "pubky", "atproto"]);
 
 /** What the engine gives the posts-and-follows cache. */
 export interface PublicActivityHost {
@@ -61,18 +64,28 @@ export class PublicActivity {
   private failures = new Map<string, Failure>();
   private inflight = new Map<string, Promise<unknown>>();
   private readonly fetch: IdentityFetch;
+  private loadedReaders?: Readonly<Record<string, ActivityReader>>;
 
   constructor(private host: PublicActivityHost) {
     this.fetch = host.fetch ?? boundedIdentityFetch({ online: host.online });
   }
 
   private get now() { return Math.floor((this.host.now?.() ?? Date.now()) / 1000); }
-  private get readers() { return this.host.readers ?? ACTIVITY_READERS; }
-  private reader(s: ProfileSubject): ActivityReader | undefined {
-    return Object.prototype.hasOwnProperty.call(this.readers, s.provider) ? this.readers[s.provider] : undefined;
+  private hasReader(provider: string): boolean {
+    return this.host.readers ? Object.prototype.hasOwnProperty.call(this.host.readers, provider) : ACTIVITY_PROVIDERS.has(provider);
+  }
+  private loadedReader(s: ProfileSubject): ActivityReader | undefined {
+    const readers = this.host.readers ?? this.loadedReaders;
+    return readers && Object.prototype.hasOwnProperty.call(readers, s.provider) ? readers[s.provider] : undefined;
+  }
+  private async readerFor(s: ProfileSubject): Promise<ActivityReader | undefined> {
+    const existing = this.loadedReader(s);
+    if (existing || this.host.readers || !ACTIVITY_PROVIDERS.has(s.provider)) return existing;
+    this.loadedReaders ??= (await import("../profiles/activity")).ACTIVITY_READERS;
+    return this.loadedReaders[s.provider];
   }
   private allowed(s: ProfileSubject): boolean {
-    return this.host.enabled() && !!this.reader(s) && this.host.eligible().some(e => e.provider === s.provider && e.subject === s.subject);
+    return this.host.enabled() && this.hasReader(s.provider) && this.host.eligible().some(e => e.provider === s.provider && e.subject === s.subject);
   }
   /** A contact's identity, while Hide my IP from contacts is on, is read only from hosts this app names (`profileFetch`). */
   private ctx(s: ProfileSubject, signal = AbortSignal.timeout(ASK_TIMEOUT_MS)) {
@@ -117,7 +130,7 @@ export class PublicActivity {
       fetchedAt: e.fetchedAt,
     };
     if (shown.length < e.posts.length) view.hidden = e.posts.length - shown.length;
-    const profileUrl = this.reader(s)?.profileUrl(s.subject);
+    const profileUrl = this.loadedReader(s)?.profileUrl(s.subject);
     if (profileUrl) view.profileUrl = profileUrl;
     return view;
   }
@@ -137,7 +150,8 @@ export class PublicActivity {
     if (s.more && !kept?.cursor) return kept ? this.postsView(s, kept) : null;
     const failed = this.recentFailure(`posts\n${key}`);
     if (failed && !s.more) { if (kept) return this.postsView(s, kept); throw new Error(failed.message); }
-    const reader = this.reader(s)!;
+    const reader = await this.readerFor(s);
+    if (!reader) return null;
     await this.once(`posts\n${key}${s.more ? "\nmore" : ""}`, async () => {
       const page = await reader.posts(s.subject, this.ctx(s), s.more ? kept?.cursor : undefined);
       // The proof may have gone, or the setting been turned off, while the host answered.
@@ -208,7 +222,8 @@ export class PublicActivity {
     }
     const failed = this.recentFailure(`graph\n${key}`);
     if (failed) { if (kept) return this.graphView(s, kept); throw new Error(failed.message); }
-    const reader = this.reader(s)!;
+    const reader = await this.readerFor(s);
+    if (!reader) return null;
     await this.once(`graph\n${key}`, async () => {
       const g = await reader.graph(s.subject, this.ctx(s));
       if (!this.allowed(s)) return;
@@ -231,6 +246,7 @@ export class PublicActivity {
     if (kept) { kept.used = Date.now(); return kept.view; }
     if (!this.host.online()) throw new Error("Offline: turn the network on first");
     return this.once(`image\n${key}`, async () => {
+      const { readPostImage } = await import("../profiles/activity");
       const r = await readPostImage(image.source, this.ctx(s));
       const view: PublicPostImageView = { hosts: r.hosts, ...(r.avatar ? { src: r.avatar } : {}), ...(r.miss ? { miss: r.miss } : {}) };
       const size = r as { width?: number; height?: number };

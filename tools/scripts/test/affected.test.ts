@@ -1,10 +1,10 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { codeFiles as repoCode, knownFiles, workspacePackages } from "../affected/files.mjs";
-import { bundleReaches, checkPaths, featureGrep, globToRegExp, integrationReached, namedPaths, packageImports, parseUnitGroup, plan, specsImporting, testsReaching, throughCoreBarrel, UNIT_ALONE, UNIT_HALVED, UNIT_PROJECTS, unitGroupOf, unitPartsOf, workspaceExports } from "../affected/select.mjs";
+import { bundleReaches, checkPaths, featureGrep, globToRegExp, integrationReached, namedPaths, packageImports, parseUnitGroup, plan, specsImporting, testsReaching, throughCoreBarrel, TYPECHECK_WHOLE, TYPECHECKS, UNIT_ALONE, UNIT_HALVED, UNIT_PROJECTS, unitGroupOf, unitPartsOf, workspaceExports } from "../affected/select.mjs";
 import { shardByTime, TimedShards } from "../../vitest.shards.ts";
 
 // A small repository: a few features, a paths map, specs tagged with them, and core modules behind a barrel.
@@ -241,6 +241,25 @@ describe("tests that import across workspaces", () => {
     expect(testsReaching(["apps/ui/src/components/ChatConnection.tsx"], codeFiles, ["e2e/matrix/*"])).toEqual([]);
   });
 
+  it("reads each file's imports once, however many projects a plan asks about", () => {
+    // plan() asks once per unit project (test-affected.mjs once more each for the integration files), and each call
+    // scanned every code file of the repository again: 1.8 s of a run's 2.6 s CPU, in every draft runner's group.
+    const reads = new Map<string, number>();
+    const counted: Record<string, string> = Object.defineProperties(
+      {},
+      Object.fromEntries(Object.entries(codeFiles).map(([path, text]) => [path, { enumerable: true, get: () => (reads.set(path, (reads.get(path) ?? 0) + 1), text) }])),
+    );
+    for (const tests of [["packages/browser/test/**"], ["e2e/matrix/*"], ["packages/browser/test/**"]]) {
+      expect(testsReaching(["apps/ui/src/contexts/I18nContext.tsx"], counted, tests)).toEqual(tests[0] === "e2e/matrix/*" ? [] : ["packages/browser/test/chatConnection.test.ts"]);
+    }
+    expect([...reads.values()]).toEqual(Object.keys(codeFiles).map(() => 1));
+    // Another exports map is another graph: a package name it maps is followed there.
+    const pkgs = { "@ghostly/ui-chat": [[".", "apps/ui/src/components/ChatConnection.tsx"]] } as Record<string, [string, string][]>;
+    const withName: Record<string, string> = { ...codeFiles, "e2e/matrix/chat.test.ts": `import { ChatConnection } from "@ghostly/ui-chat";` };
+    expect(testsReaching(["apps/ui/src/components/ChatConnection.tsx"], withName, ["e2e/matrix/*"])).toEqual([]);
+    expect(testsReaching(["apps/ui/src/components/ChatConnection.tsx"], withName, ["e2e/matrix/*"], pkgs)).toEqual(["e2e/matrix/chat.test.ts"]);
+  });
+
   it("names the integration test files a project's plan reaches, which test:affected runs only with --integration", () => {
     const list = ["packages/cli/test/twoPeers.test.ts", "packages/cli/test/daemon.test.ts", "packages/browser/test/dhtNode.test.ts"];
     const files = {
@@ -459,6 +478,32 @@ describe("the real repository's import graph", () => {
     expect(realPlan("apps/ui/src/locales/en/chat.json").ui.files).toEqual(expect.arrayContaining(["apps/ui/src/lib/fileAnnounce.ts", "apps/ui/src/test/i18n/keys.test.ts"]));
     expect(realPlan("apps/ui/src/locales/ja/home.json").ui.files).not.toContain("apps/ui/src/lib/fileAnnounce.ts");
   });
+
+  // A tsc program runs only when a changed file matches its `sources`, so they have to name every file it reaches from
+  // its tsconfig's `include`: the browser one compiles 71 apps/ui/src files and was skipped when one of them changed.
+  it("each type check's sources hold every file its tsc program reaches", { timeout: 60_000 }, () => {
+    const { codeFiles, packages } = load();
+    const known = new Set(knownFiles(root));
+    const whole = TYPECHECK_WHOLE.map(globToRegExp);
+    const byModule = new Map(Object.keys(codeFiles).map((p) => [p.replace(/\.(?:d\.ts|[cm]?[jt]sx?)$/, ""), p]));
+    const outside: Record<string, string[]> = {};
+    for (const t of TYPECHECKS as { name: string; cmd: string[]; sources: string[] }[]) {
+      const p = t.cmd.indexOf("-p");
+      const target = p < 0 ? "tsconfig.json" : t.cmd[p + 1];
+      const config = target.endsWith(".json") ? target : `${target}/tsconfig.json`;
+      const dir = config.slice(0, config.lastIndexOf("/") + 1);
+      const include: string[] = JSON.parse(readFileSync(join(root, config), "utf8")).include;
+      const roots = include.map((i) => globToRegExp(`${dir}${/[*.]/.test(i.split("/").pop() ?? "") ? i : `${i}/**`}`));
+      const entries = Object.keys(codeFiles).filter((f) => /\.tsx?$/.test(f) && roots.some((re) => re.test(f)));
+      expect(entries.length, t.name).toBeGreaterThan(0);
+      const sources = [...t.sources.map(globToRegExp), ...whole];
+      outside[t.name] = [...bundleReaches(entries, codeFiles, packages)]
+        .map((m) => byModule.get(m) ?? byModule.get(`${m}/index`) ?? m)
+        .filter((f) => known.has(f) && !sources.some((re) => re.test(f)))
+        .sort();
+    }
+    expect(Object.fromEntries(Object.entries(outside).filter(([, files]) => files.length))).toEqual({});
+  });
 });
 
 describe("fallbacks", () => {
@@ -599,6 +644,8 @@ describe("the rest", () => {
       ["apps/desktop/src/translate.rs", "translationRuntimes.test.ts"],
       ["e2e/playwright.config.ts", "e2eWorkflow.test.ts"],
       ["rust-toolchain.toml", "rustToolchain.test.ts"],
+      // Read through a constant (`read(ACTION)`), so the by-name guard below can't see it.
+      [".github/actions/node-npm/action.yml", "npmCacheWorkflow.test.ts"],
       ["native/transports/iroh-web/src/lib.rs", "irohWebBuild.test.ts"],
       ["packages/iroh-web/pkg/ghostly_iroh_web_bg.wasm", "irohWebBuild.test.ts"],
       // It lists the files with git, so no path of them is in its text: an import added or a dependency dropped.
@@ -606,6 +653,15 @@ describe("the rest", () => {
       ["packages/browser/package.json", "workspaceDepsDeclared.test.ts"],
       ["apps/ui/src/components/rich/highlight.ts", "workspaceDepsDeclared.test.ts"],
       ["apps/mini/chess/package.json", "workspaceDepsDeclared.test.ts"],
+      // Named through a list or a parameter (`ports(file)`, COPIES), or found by walking the tree.
+      ["infra/docker-compose.yml", "composePorts.test.ts"],
+      ["apps/website/docker-compose.yml", "composePorts.test.ts"],
+      ["infra/services/hyperdht-relay/package-lock.json", "hyperdhtOneVersion.test.ts"],
+      ["native/transports/hyperdht/package-lock.json", "hyperdhtOneVersion.test.ts"],
+      ["infra/services/pkarr-relay/Dockerfile", "dependabotCoverage.test.ts"],
+      ["apps/desktop/gen/android/settings.gradle", "dependabotCoverage.test.ts"],
+      [".github/actions/playwright-chromium/action.yml", "dependabotCoverage.test.ts"],
+      ["infra/services/pkarr-relay/package-lock.json", "securityScanCoverage.test.ts"],
     ];
     for (const [file, test] of cases) {
       const p = scripts(file);
@@ -614,18 +670,36 @@ describe("the rest", () => {
     }
     // Only those: a doc no scripts test reads still runs nothing.
     expect(scripts("docs/TESTING.md").mode).toBe("skip");
+    expect(scripts("infra/services/push-relay/README.md").mode).toBe("skip");
   });
 
   it("every repository file a scripts test reads by name runs that test", () => {
     // `read("x")`, `json("x")`, `readFileSync(join(root, "x"))` and the like, for an existing file outside
     // tools/scripts (vitest related sees those): a new read must come with an entry in the scripts project's `reads`.
+    // So must a path from the test's own folder (`new URL("../../../x", import.meta.url)`, `resolve(__dirname,
+    // "../../../x")`), and a script a test runs with node in a folder it names: `spawn(process.execPath, ["server.mjs"],
+    // { cwd: resolve(SERVICES, service) })`, with SERVICES and each service a literal of the file.
     const root = join(import.meta.dirname, "..", "..", "..");
     const dir = join(root, "tools/scripts/test");
     const read = /\b(?:read|json|readFileSync|copyFileSync|cpSync)\(\s*(?:(?:join|resolve)\(\s*root\s*,\s*)?["'`]([^"'`$]+)["'`]/g;
+    const near = /(?:\bnew URL\(|\b(?:join|resolve)\(\s*(?:import\.meta\.dirname|__dirname)\s*,)\s*["'`](\.\.?\/[^"'`$]+)["'`]/g;
+    const runs = /\bprocess\.execPath\s*,\s*\[?\s*["'`]([^"'`$]+)["'`]/g;
+    const literal = /["'`]([\w./-]+)["'`]/g;
+    const is = (path: string, kind: "isFile" | "isDirectory") => !/^(?:\.\.|\/)/.test(path) && existsSync(join(root, path)) && statSync(join(root, path))[kind]();
     const missed = new Set<string>();
     for (const name of readdirSync(dir).filter((n) => n.endsWith(".test.ts"))) {
-      for (const [, file] of readFileSync(join(dir, name), "utf8").matchAll(read)) {
-        if (file.startsWith("tools/scripts/") || !existsSync(join(root, file)) || !statSync(join(root, file)).isFile()) continue;
+      const text = readFileSync(join(dir, name), "utf8");
+      const files = [...text.matchAll(read)].map((m) => m[1]);
+      for (const [, path] of text.matchAll(near)) files.push(relative(root, resolve(dir, path)));
+      const scripts = [...text.matchAll(runs)].map((m) => m[1]);
+      if (scripts.length) {
+        const names = [...new Set([...text.matchAll(literal)].map((m) => m[1]))];
+        const folders = ["", ...names.flatMap((n) => [n, relative(root, resolve(dir, n))])].filter((f) => f === "" || is(f, "isDirectory"));
+        const subs = ["", ...names.filter((n) => /^[\w-][\w.-]*$/.test(n))];
+        for (const folder of folders) for (const sub of subs) for (const script of scripts) files.push(join(folder, sub, script));
+      }
+      for (const file of new Set(files)) {
+        if (file.startsWith("tools/scripts/") || !is(file, "isFile")) continue;
         const p = byName(plan({ changed: changed(file), inventory, e2eFiles }).unit).scripts;
         if (p.mode !== "whole" && !p.files?.includes(`tools/scripts/test/${name}`)) missed.add(`${name} reads ${file}`);
       }
@@ -758,14 +832,21 @@ for (const doc of [...DOCS, "docs/CLI.md"]) readFileSync(resolve(ROOT, doc), "ut
   });
 
   it("a file whose named paths CI's gates must cover runs the check of them, which reads it from disk", () => {
-    // ci-changes.test.ts reads the website's scripts, the packages' code and the crates' Rust for the paths they name:
+    // ci-changes.test.ts reads the website's scripts, the packages' code, the crates' Rust and the published documents
+    // (with their WISPs' change files) for the paths they name or link to:
     // no import graph shows it. A draft's tier is all the train waits for, so a website script naming an uncovered
-    // file went red only in the train's batches (2026-11-03, three in a row).
+    // file went red only in the train's batches (2026-11-03, three in a row). It reads the rest of the site's code too
+    // (browser checks, lib, app, components) for the paths they open from a folder.
     const mode = (...files: string[]) => byName(plan({ changed: changed(...files), inventory, e2eFiles }).unit)["ci gates"]?.mode;
-    for (const file of ["apps/website/scripts/privacy-hosts.test.mjs", "packages/browser/src/proofs/domain.ts", "packages/cli/test/x.test.ts", "apps/extension/src/background.ts", "apps/desktop/src/lib.rs", "native/transports/src/lib.rs"]) {
+    for (const file of ["apps/website/scripts/privacy-hosts.test.mjs", "apps/website/e2e/agents-page.spec.ts", "apps/website/lib/release.ts", "apps/website/app/privacy/page.tsx", "packages/browser/src/proofs/domain.ts", "packages/cli/test/x.test.ts", "apps/extension/src/background.ts", "apps/desktop/src/lib.rs", "native/transports/src/lib.rs", "docs/PROTOCOL.md", "docs/DHT-DELIVERY.md", "docs/wisps/1200-marketplace.md", "docs/wisps/numbering.json", "docs/wisps/changes/1200-marketplace/2026-11-20-files-grant-starts-empty.md"]) {
       expect(mode(file), file).toBe("whole");
     }
-    for (const file of ["apps/website/app/privacy/page.tsx", "apps/ui/src/App.tsx", "docs/TESTING.md", "apps/desktop/gen/android/build.gradle.kts"]) expect(mode(file), file).toBe("skip");
+    // It also follows every local action the CI workflow and the workflows it calls use: a change to one ran it only
+    // in batches. Those workflows themselves run it through the scripts project, which holds it and runs whole.
+    expect(mode(".github/actions/node-npm/action.yml")).toBe("whole");
+    const scripts = (file: string) => byName(plan({ changed: changed(file), inventory, e2eFiles }).unit).scripts.mode;
+    for (const file of [".github/workflows/ci.yml", ".github/workflows/desktop-macos.yml"]) expect(scripts(file), file).toBe("whole");
+    for (const file of ["apps/website/app/globals.css", "apps/ui/src/App.tsx", "docs/TESTING.md", "apps/desktop/gen/android/build.gradle.kts"]) expect(mode(file), file).toBe("skip");
   });
 
   it("Rust runs for the Desktop crates, and Cargo.lock runs it", () => {

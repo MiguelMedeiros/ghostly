@@ -2,7 +2,11 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { MoneyQr } from "./MoneyQr";
 import { parseEngineError, type Bolt11Invoice, type LightningDestination, type PaymentMethodName } from "@ghostly/core";
-import { LightningAddressPay } from "./wallet/LightningAddressPay";
+import { lazyPart } from "./LazyPart";
+const LightningAddressPay = lazyPart(
+  () => import("./wallet/LightningAddressPay").then((m) => m.LightningAddressPay),
+  { closeOf: (p) => p.onDone },
+);
 import { CASHU_MINT_SOURCE, holdsLess, lightningNetworkFor } from "./walletCardData";
 import { NetworkTag, satsIn, unitFor } from "./NetworkTag";
 import { useI18n, type Translate } from "../contexts/I18nContext";

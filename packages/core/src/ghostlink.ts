@@ -1,6 +1,7 @@
 import type { RatchetBox } from "./ratchet";
 import { DhtDelivery, DHT_PACKET_BUDGET, DHT_TEXT_TOO_LONG, type DeliveryMode, type DhtDeliveryState, type DhtDeliveryView , type DhtPacketFacts } from "./dhtDelivery";
 import type { DhtFileAnnouncement, DhtFileOffer } from "./dhtFiles";
+import { MESSAGE_PACED } from "./sendRefusals";
 import { PairedFiles } from "./pairedFiles";
 import { TransportSwitch, allowedTransports, type SwitchPlan } from "./transportSwitch";
 import { proofHash, type ProofAdapter, type ProofScope } from "./peerProofs";
@@ -362,8 +363,7 @@ export const MAX_PAIRED_MESSAGE_FRAME = 56 * 1024;
  * resends with backoff), so a catch-up only slows.
  */
 export const MESSAGE_RECEIVE_LIMITS = { burst: 200, burstWindowMs: 10_000, hourly: 1_800, hourWindowMs: 3_600_000 } as const;
-/** What `sendMessage` says of a text the contact's windows have no room for yet: it did not go (`MessagePace`). */
-export const MESSAGE_PACED = "Your contact takes a limited number of texts at a time. It goes by itself once they can take more.";
+export { MESSAGE_PACED } from "./sendRefusals";
 /** How long a text sent with no receipt yet counts as taken past its send: one in flight is taken when it lands. */
 const PACE_UNANSWERED_MS = 60_000;
 
@@ -855,6 +855,12 @@ export interface GhostLinkOptions {
    */
   resume?: PairedTransport;
   /**
+   * This app's last run ended with no goodbye (it crashed, or was killed): the contact still holds the session `resume`
+   * names, and answers the resume over WebRTC only once it finds that gone, seconds on. The looks for that answer share
+   * the relays' minute with the other such offers' (`OFFER_LOOKS_PER_MINUTE`), rather than spend it before it comes.
+   */
+  resumeUnannounced?: boolean;
+  /**
    * When the session that was live when this app last ran began (ms). A contact's offer made before it is the one that
    * set that session up, or an older one, read from a relay that never got the packet clearing it: it is not answered,
    * and a resumed link dials instead. An offer made after it (the contact noticed the session go, during a long
@@ -1233,6 +1239,8 @@ export class GhostLink {
   private lastLiveOn: PairedTransport | undefined;
   /** `resuming` is a wake's, not a restart's. */
   private resumingWoke = false;
+  /** The offer this dial makes is a resume whose looks share the relays' minute (`resumeUnannounced`). */
+  private offerShares = false;
   /** Until then, a session that ends was lost while the app was away (`WAKE_LOST_MS`). */
   private wokeUntil = 0;
   /** Back after a restart, the first automatic dial is still to go (`INSTANT_FAIL_MS`). */
@@ -1426,11 +1434,13 @@ export class GhostLink {
         if (this.stopped) return;
         // A one-exchange link connected: it closes in a moment, and a packet clearing its offer would only spend the relays' budget.
         if (!signal && options.oneShot && this.dataLink.state === "open") return;
+        const signalStarted = Date.now();
         const report = (error: unknown) => {
           // The relays' request budget held it back: the session publishes it once the budget frees a request, and
           // the pairing goes on meanwhile. Waiting for the budget is no connection issue.
           if (isDiscoveryBudgetError(error)) return;
           if (!signal || !options.params.profile) return;
+          if (signalStarted < Math.min(this.networkBackAt, Date.now())) return;
           this.signalPublishFailed = true;
           this.sayPairingState({ status: "error",
             error: publishFailure(error) });
@@ -1461,7 +1471,8 @@ export class GhostLink {
       },
       // An offer to a saved contact: its answer may be a while (the contact may still hold this app's old session),
       // so the look for it slows after its first seconds (`OFFER_FAST_MS`). A first pairing looks fast throughout.
-      setFastPoll: (fast, offer) => this.session.setFastPoll(fast, !!offer && !!options.pairing?.credentials.peerKey),
+      // A resume after a run that ended with no goodbye shares its looks (`resumeUnannounced`).
+      setFastPoll: (fast, offer) => this.session.setFastPoll(fast, !!offer && !!options.pairing?.credentials.peerKey, !!offer && this.offerShares),
       // An answer that did not connect is made again only while the contact's packet still carries that offer.
       offerStanding: ts => !this.leaving && !this.stopped && !this.streamBlocked && this.peerOfferTs() === ts,
       onAnswerReplaced: () => this.redial(),
@@ -1488,7 +1499,7 @@ export class GhostLink {
         // contact's connection may hold on for half a minute (node-datachannel never says `disconnected`). The side
         // whose key does not dial resumes as after an absence: it dials once, and the contact's offer, should one cross
         // it, is settled by key. It waited for the contact's connection to give up: 31-34 s offline with a CLI contact.
-        if (this.dataLink.state === "idle" && this.awaitsContactDial()) this.resumeAfterAbsence();
+        if (this.dataLink.state === "idle" && this.awaitsContactDial()) this.resumeAfterAbsence(false);
         this.peerLost("closed");
       },
       onState: (state) => {
@@ -1886,9 +1897,21 @@ export class GhostLink {
    * DHT-only chat asks for it again, and one that changed nothing builds no engine state (bug hunt 1109-chat-perf).
    */
   private saidDeliveryState: string | undefined;
+  private pairingFailed = false;
   private sayPairingState(state: PairingState): void {
     this.saidDeliveryState = undefined;
+    this.pairingFailed = state.status === "error";
     this.options.events?.onPairingState?.(state);
+  }
+  /**
+   * Clears a non-security pairing error left behind while away or from an earlier failed attempt once the network is
+   * back or the person returns to reconnect this chat.
+   */
+  private clearTransientPairingError(): void {
+    if (this.stopped || this.keyStopped || this.securityRejected) return;
+    if (this.signalPublishFailed) { this.publishRecovered(); return; }
+    if (!this.pairingFailed || this.streamBlocked || this.paired) return;
+    this.sayPairingState({ status: "connecting" });
   }
   private emitDeliveryState(): void {
     if (!this.streamBlocked) return;
@@ -2548,7 +2571,12 @@ export class GhostLink {
       if (this.knocking === knocking) this.knocking = null;
       if (epoch === this.connectionEpoch) { this.dialing = false; this.settleCrossed(); }
     }
-    if (!this.channel) this.maybeAutoConnect(this.presence);
+    const reconnect = this.reconnectAfterKnock;
+    this.reconnectAfterKnock = false;
+    if (!this.channel) {
+      if (reconnect && this.canReconnectOnWake()) this.autoDial();
+      else this.maybeAutoConnect(this.presence);
+    }
   }
   /**
    * This side's listener on `transport` is up again after it was let go while the contact was away (the engine's
@@ -2677,8 +2705,12 @@ export class GhostLink {
     // is currently offline.
     if (!this.isDataLinkOpen) {
       // Invalidate an older, incomplete attempt. A late native dial must not
-      // install a session using preferences that have since been changed.
-      if (this.channel || this.dialing || this.dataLink.state !== "idle") this.disconnect();
+      // install a session using preferences that have since been changed. Not this side's answer to the contact's
+      // offer while WebRTC may carry the chat: leaving DHT only answers it (`streamBlockChanged`) just before the menu
+      // applies the transport picked, and cancelled, the contact's offer waited out its 90 s before it offered again.
+      // A session it opens elsewhere than chosen moves there (the switch intent).
+      const answering = this.attempt?.side === "answered" && (fallback || preferred === "webrtc/1");
+      if (!answering && (this.channel || this.dialing || this.dataLink.state !== "idle")) this.disconnect();
       // Someone chose: the dialling side tries at once, the choice first.
       if (automatic || choice) this.dialNow();
       return;
@@ -2743,6 +2775,8 @@ export class GhostLink {
           const offeredAt = standing?.at ?? Date.now();
           this.offered = fallback ? standing ?? { epoch, at: offeredAt, ...(resume && { resume }), ...(woke && { woke }), ...(knockMissed && { knockMissed }) } : undefined;
           this.offerMade = { epoch, at: offeredAt };
+          // The restart's own resume only: one a wake starts later in the run (`resumeAfterAbsence`) looks at its own pace.
+          this.offerShares = resume && !woke && !!this.options.resumeUnannounced;
           const gate = this.dialGate;
           this.dialGate = undefined;
           // The contact's offer, read while this one still gathers, is answered in its place: the dial is over then, not
@@ -2871,11 +2905,15 @@ export class GhostLink {
    */
   private networkBack(): void {
     this.networkBackAt = Date.now();
-    const dial = this.nativeDial;
-    if (!dial?.offline || dial.epoch !== this.connectionEpoch || !this.dialing || this.channel) return;
+    const hadSignalError = this.signalPublishFailed;
+    this.clearTransientPairingError();
     // Only where the chat dials again on its own (`redial`): otherwise the dial goes on to its end.
-    if (this.stopped || this.leaving || this.streamBlocked || this.keyStopped || !this.options.autoConnect) return;
-    traceLink(this.myPubKeyZ32, "offline-dial", { transport: dial.transport });
+    if (this.channel || this.stopped || this.leaving || this.streamBlocked || this.keyStopped || !this.options.autoConnect) return;
+    const dial = this.nativeDial;
+    const brokenNative = !!dial?.offline && dial.epoch === this.connectionEpoch && this.dialing;
+    const brokenOffer = !brokenNative && this.dataLink.state === "offering" && (this.offerUnsent || hadSignalError);
+    if (!brokenNative && !brokenOffer) return;
+    if (dial) traceLink(this.myPubKeyZ32, "offline-dial", { transport: dial.transport });
     this.nativeDial = null;
     if (this.dataLink.state !== "idle") this.disconnect();
     else {
@@ -2886,7 +2924,7 @@ export class GhostLink {
     }
     this.autoConnectFailures = 0;
     this.lastAutoConnectAt = 0;
-    this.redial();
+    if (brokenNative || !this.awaitsContactDial()) this.redial();
   }
 
   /** A WebRTC attempt this side dialled ended without opening: the next ranked transports, in order. */
@@ -4715,6 +4753,8 @@ export class GhostLink {
           // (the contact reloaded, or came back) is dialled again as soon as the contact is seen.
           this.autoConnectFailures = 0;
           this.lastAutoConnectAt = 0;
+          this.lastLiveOn = undefined;
+          this.reconnectAfterKnock = false;
           this.resumeKnockMissed = false;
           traceLink(this.myPubKeyZ32, "paired-ready");
           this.attempt = null;
@@ -5269,12 +5309,16 @@ export class GhostLink {
     this.session.lookNow();
   }
 
+  private reconnectAfterKnock = false;
+
   /**
    * Someone is here again (the chat was opened, the window came back): look now, and try at once rather
-   * than after the wait between failed attempts. `network`: the device's network just came back.
+   * than after the wait between failed attempts. `network` / `returned`: the device's network came back or the app
+   * returned from the background. `reconnect`: this chat is open on screen and dials now, whatever its key or cached presence.
    */
-  wake(params: { network?: boolean } = {}): void {
-    if (params.network) { this.dht?.networkBack(); this.networkBack(); }
+  wake(params: { network?: boolean; returned?: boolean; reconnect?: boolean } = {}): void {
+    if (params.network || params.returned) { this.dht?.networkBack(); this.session.networkBack(); this.networkBack(); }
+    else if (params.reconnect) this.clearTransientPairingError();
     this.autoConnectFailures = 0;
     this.lastAutoConnectAt = 0;
     this.session.pollNow();
@@ -5285,11 +5329,28 @@ export class GhostLink {
       this.probeAfterWake(this.channel);
     } else {
       this.resumeAfterAbsence();
-      // The side that does not dial makes sure the other one sees it here, fresh — unless it just did:
+      // The side that does not dial makes sure the other one sees it here, fresh, unless it just did:
       // a second packet right behind the first is one relays hold back for seconds.
       if (!this.session.publishedRecently(RECENTLY_PUBLISHED_MS)) void this.session.refreshAdvertisement();
-      this.maybeAutoConnect(this.presence);
+      if (params.reconnect && this.canReconnectOnWake()) this.autoDial();
+      else {
+        if (params.reconnect && this.resuming && this.resuming !== "webrtc/1" && !this.endpoints.has(this.resuming) && Date.now() < this.resumeWaitUntil) {
+          this.reconnectAfterKnock = true;
+        }
+        this.maybeAutoConnect(this.presence);
+      }
     }
+  }
+
+  private canReconnectOnWake(): boolean {
+    if (this.stopped || this.leaving || this.yielding || this.streamBlocked || this.keyStopped || this.securityRejected) return false;
+    if (!this.options.autoConnect || !this.options.params.profile || !this.options.pairing?.credentials.peerKey || this.takenFromUs) return false;
+    if (this.channel || this.dialing || this.dataLink.state !== "idle" || !this.anythingToDial()) return false;
+    const lastPacketAt = this.session.peerPresence.lastPacketAt, now = Date.now();
+    if (this.departed && lastPacketAt === this.departed.packet && now < this.departed.until) return false;
+    if (this.yielded && lastPacketAt === this.yielded.packet && now < this.yielded.until) return false;
+    if (this.resuming && this.resuming !== "webrtc/1" && !this.endpoints.has(this.resuming) && now < this.resumeWaitUntil) return false;
+    return true;
   }
 
   /**
@@ -5299,11 +5360,11 @@ export class GhostLink {
    * restart (WISP 100, "Back after a restart"): this side dials whatever its key, on the transport it was live on, and
    * knocks on the contact's other transports as its offer goes out, which reaches the contact at once.
    */
-  private resumeAfterAbsence(): void {
+  private resumeAfterAbsence(fromWake = true): void {
     const transport = this.lastLiveOn;
     // A contact that said it was going did notice: it dials or offers when it is back, as after any goodbye.
     if (!transport || this.resuming || this.departed || !this.options.pairing?.credentials.peerKey || !this.options.params.profile || this.deliveryMode === "dht") return;
-    this.lastLiveOn = undefined;
+    if (fromWake) this.lastLiveOn = undefined;
     this.resuming = transport;
     this.resumingWoke = true;
     // A knock goes once per attempt (`knockedEarly`, by epoch), and a session that the contact closed leaves the epoch

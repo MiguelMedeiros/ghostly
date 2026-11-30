@@ -1,22 +1,8 @@
 import { verifyEvent, type Event } from 'nostr-tools/pure';
-import { hasVisible, isZ32Key, stripHidden, type ProofAdapter, type ProofRecord } from '@ghostly/core';
+import { hasVisible, isZ32Key, stripHidden, type ProofAdapter } from '@ghostly/core';
+import { currentProfileProof, PROFILE_RETRY, PROFILE_TTL, selectedProfile, type ProfileChoice, type PublicProfile } from './proof';
 
-export interface PublicProfile {
-  adapter: ProofAdapter; key: string; name?: string; avatar?: string;
-  fetchedAt: number; checkedAt?: number; source: 'nostr-signed' | 'pubky-index' | 'unavailable';
-  eventAt?: number; eventId?: string;
-}
-export type ProfileChoice = 'auto' | 'ghostly' | ProofAdapter;
-export const PROFILE_TTL = 24 * 60 * 60 * 1000;
-export const PROFILE_RETRY = 5 * 60 * 1000;
-export function currentProfileProof(r: ProofRecord, subject?: string, audience?: string, now = Date.now()): boolean {
-  return r.status === 'accepted' && r.challenge.expiresAt * 1000 > now && r.challenge.subject === subject && r.challenge.audience === audience;
-}
-export function selectedProfile(profiles: PublicProfile[] = [], proofs: ProofRecord[] = [], choice: ProfileChoice = 'auto', subject?: string, audience?: string, now = Date.now()): PublicProfile | undefined {
-  if (choice === 'ghostly') return;
-  return profiles.filter(p => (p.name || p.avatar) && (choice === 'auto' || choice === p.adapter) && proofs.some(r => r.challenge.adapter === p.adapter && r.challenge.externalKey === p.key && currentProfileProof(r, subject, audience, now)))
-    .sort((a,b) => a.adapter.localeCompare(b.adapter))[0];
-}
+export { currentProfileProof, PROFILE_RETRY, PROFILE_TTL, selectedProfile, type ProfileChoice, type PublicProfile };
 export function profileName(value: unknown): string | undefined {
   if (typeof value !== 'string' || value.length > 256) return;
   // One line of plain text, as core's display text: no control, invisible, bidi or line-separator character; never HTML.

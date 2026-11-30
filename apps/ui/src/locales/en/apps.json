@@ -45,6 +45,7 @@
   },
   "card": {
     "ask": "Ask {{name}} for a link to it",
+    "blocked": "You blocked {{name}}. Unblock them to use apps together",
     "contactCannot": "{{name}}'s app can't run apps yet",
     "installed": "Installed",
     "join": "Join",
@@ -95,6 +96,7 @@
     "status": "Nothing found at that link.",
     "storage": "This browser can't keep apps here (private browsing?). Try a normal window.",
     "storageInfo": "Ghostly keeps each app's files on this device. Private windows, like Safari's Private Browsing, don't let it, and a full disk stops it too.",
+    "storeChanged": "Where this app gets its updates from changed. Look at it again before you install it.",
     "storeKey": "That store is signed by a different key.",
     "tooLarge": "Too large.",
     "unlistedVersion": "The link holds a version this store has not listed yet.",
@@ -224,6 +226,7 @@
     "stoppedRemoved": "{{title}} was stopped: {{store}} removed this version",
     "stoppedRevoked": "{{title}} was stopped: its publisher revoked this version",
     "stoppedUnresponsive": "{{title}} stopped responding and was closed, so your chats keep working. Open it again, or tell its publisher if it keeps happening.",
+    "stoppedUnresponsiveBlocked": "{{title}} stopped responding and was closed, so your chats keep working. You blocked {{name}}: unblock them to open it again.",
     "with": "{{title}} with {{name}}",
     "withName": "with {{name}}",
     "withSharing": "{{title}} · sharing a file with {{name}}"

@@ -623,6 +623,32 @@ describe("a file in a private group", { timeout: 120_000 }, () => {
     expect(sha(t.got(bob, id, auto.messageId).bytes!)).toBe(auto.meta.d);
   });
 
+  it("resuming a paused file checks room against the bytes still to come, not its whole size", async () => {
+    const t = new FilesWorld();
+    const { peers: [alice, bob], id } = await t.mesh(["alice", "bob"]);
+    const store = t.files.get(bob)!.store;
+    const total = 400_000, cut = 256 * 1024;
+    let holding = true;
+    t.hold = (from, to, frame) => holding && from === alice && to === bob && frame.t === "pf-data" && (frame.offset as number) >= cut;
+    const sent = await t.send(alice, id, pattern(total, 11));
+    await t.world.until(() => (t.got(bob, id, sent.messageId).transfer?.transferred ?? 0) >= cut, 60_000);
+    const fileId = t.got(bob, id, sent.messageId).message!.file!.id;
+    await bob.groups.haltFile(fileId, true);
+    await t.world.run(1_000);
+    holding = false;
+    const left = total - (t.got(bob, id, sent.messageId).transfer?.transferred ?? 0);
+    expect(left).toBeGreaterThan(0);
+    // Less than the bytes still to come: refused.
+    store.roomLeft = left - 1;
+    await expect(bob.groups.downloadFile(fileId)).rejects.toThrow("Not enough space on this device for this file");
+    // More than the bytes still to come, though less than the whole file: resumes and finishes.
+    store.roomLeft = left + 10_000;
+    expect(store.roomLeft).toBeLessThan(total);
+    await bob.groups.downloadFile(fileId);
+    await t.world.until(() => t.done(bob, id, sent.messageId), 60_000);
+    expect(sha(t.got(bob, id, sent.messageId).bytes!)).toBe(sent.meta.d);
+  });
+
   /**
    * Each file fetched by itself was checked against the room alone, not beside the files already coming: six 8 MiB files
    * with 38.9 MiB free were all asked for, and the two past the room ended "Not enough space". Each counts the ones
@@ -776,6 +802,26 @@ describe("a file in a private group", { timeout: 120_000 }, () => {
     expect(sha(t.got(carol, id, messageId).bytes!)).toBe(meta.d);
     const fromBob = t.seen.filter(s => s.from === "bob" && s.to === "carol" && s.frame.t === "pf-data").map(s => s.frame.offset as number);
     expect(fromBob.filter(offset => offset < cut).length).toBe(cut / (16 * 1024));
+  });
+
+  it("a file cut mid-way by a restart shows the bytes stored here while it waits for a holder, and counts only the rest as still to come", async () => {
+    const t = new FilesWorld();
+    const { peers: [alice, bob], id } = await t.mesh(["alice", "bob"]);
+    const size = 600_000, cut = 256 * 1024;
+    t.hold = (from, to, frame) => from === alice && to === bob && frame.t === "pf-data" && (frame.offset as number) >= cut;
+    const { messageId, meta } = await t.send(alice, id, pattern(size, 11));
+    await t.world.until(() => (t.got(bob, id, messageId).transfer?.transferred ?? 0) >= cut, 5 * 60_000);
+    // Alice's app closes (the transfer ends, what came is kept), then Bob's starts again: nobody holds the file in reach.
+    alice.online = false;
+    t.hold = null;
+    await t.world.run(10_000);
+    await t.restart(bob);
+    await t.world.run(10_000);
+    expect(t.got(bob, id, messageId).transfer).toMatchObject({ state: "transferring", stage: "waiting", transferred: cut, size });
+    expect(bob.groups.files!.stillComing()).toBe(size - cut);
+    t.world.reopen(alice);
+    await t.world.until(() => t.done(bob, id, messageId), 5 * 60_000);
+    expect(sha(t.got(bob, id, messageId).bytes!)).toBe(meta.d);
   });
 
   it("a holder serving bad bytes then stalling does not get the next holder blamed", async () => {

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { parseDid } from "@ghostly/core";
-import { PUBKY_RELAYS, pubkyHomeserver } from "@ghostly/browser/proofs/pubky";
+import { PUBKY_RELAYS } from "@ghostly/browser/proofs/pubkyRelays";
 import { boundedIdentityFetch } from "@ghostly/browser/proofs/verify";
 import { isGood, type BadgeState } from "../identities/contactBadges";
 import { ProviderMark, StatusPill } from "../identities/ProviderMark";
@@ -67,6 +67,7 @@ export function IdentityEntityCard({ provider, subject, peerPubKey, othersChoice
     try {
       let facts: readonly { label: string; value: string }[];
       if (provider === "pubky") {
+        const { pubkyHomeserver } = await import("@ghostly/browser/proofs/pubky");
         const { homeserver, endpoint } = await pubkyHomeserver(subject, fetchForCard, current.signal);
         facts = [{ label: t("chat.entity.homeserver"), value: shortSubject("pubky", homeserver) }, { label: t("chat.entity.address"), value: endpoint.host }];
       } else {

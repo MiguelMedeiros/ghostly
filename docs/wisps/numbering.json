@@ -63,6 +63,15 @@
     "numberAssignment": "defined"
   },
   {
+    "oldId": "none",
+    "id": "07",
+    "oldFile": "07-companion-sync.md",
+    "file": "07-companion-sync.md",
+    "kind": "Contract",
+    "displayNumber": "07",
+    "numberAssignment": "defined"
+  },
+  {
     "oldId": "05",
     "id": "100",
     "oldFile": "05-transports.md",
@@ -168,6 +177,15 @@
     "file": "207-fedimint.md",
     "kind": "Adapter",
     "displayNumber": "207",
+    "numberAssignment": "defined"
+  },
+  {
+    "oldId": "none",
+    "id": "208",
+    "oldFile": "208-pls-escrow.md",
+    "file": "208-pls-escrow.md",
+    "kind": "Adapter",
+    "displayNumber": "208",
     "numberAssignment": "defined"
   },
   {

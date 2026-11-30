@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { LocalTrackPublication, Participant, RemoteTrackPublication, Room, Track, TrackPublication } from "livekit-client";
 import { callRtcConfig } from "@ghostly/core";
-import { screenShareErrorMessage } from "@ghostly/react";
+import { captureScreen, screenShareErrorMessage } from "@ghostly/react";
 import { preferredDevice, trackDevice } from "../lib/mediaDevices";
 import type { GroupCallParticipant, GroupCallState } from "../components/GroupCallView";
 
@@ -50,6 +50,8 @@ export interface UseGroupCallOptions extends GroupCallJoin {
   loadLivekit?: () => Promise<LivekitModule>;
   /** How long a sealed room may take after its connect to say it seals (`SEAL_WAIT_MS`); only tests set it. */
   sealWaitMs?: number;
+  /** How long sealing turned on during the call waits for its key, out of the room (`KEY_WAIT_MS`); only tests set it. */
+  keyWaitMs?: number;
 }
 
 export type GroupCallStatus = "idle" | "connecting" | "connected" | "left" | "failed";
@@ -66,6 +68,13 @@ export interface GroupCall extends GroupCallState {
   error: GroupCallError | null;
   /** The status is "left" because the group's admin took you out of the room (WISP 602 § Moderation), not by your own Leave. */
   removedByAdmin: boolean;
+  /**
+   * The status is "left" because a participant with your key came into the room from elsewhere: the same profile on
+   * another device (one that took over while this one had not read it yet) or another window. LiveKit keeps one per key.
+   */
+  joinedElsewhere: boolean;
+  /** From the join until the microphone and camera it opens by itself are on, or refused: their permission asks may be up. */
+  joinAsking: boolean;
   /** Your microphone's capture, muted or not; null before it was first turned on. Never played: the device checks read it. */
   micTrack: MediaStreamTrack | null;
   toggleMic: () => Promise<void>;
@@ -95,6 +104,13 @@ export const NOT_SEALED = "This call could not be sealed end to end, so this app
 
 /** How long a sealed room may take, after its connect, for its E2EE worker to say it seals this device's media. */
 export const SEAL_WAIT_MS = 10_000;
+
+/**
+ * How long sealing turned on during a call waits for the group's call key, out of the unsealed room it left: as long as
+ * the call's button asks for the key again (GroupCallButton's KEY_RETRIES every KEY_RETRY_MS). Then it fails as a
+ * join without the key does (`NO_CALL_KEY`).
+ */
+export const KEY_WAIT_MS = 30_000;
 
 /** LiveKit's mark on a sender whose encoded frames go through its E2EE worker (`E2EE_FLAG`, livekit-client e2ee/constants.ts). */
 const LIVEKIT_SEALED_SENDER = "lk_e2ee";
@@ -146,6 +162,8 @@ const PROTO_SOURCE = { mic: 2, camera: 1, screen: 3 } as const;
 
 /** LiveKit's `DisconnectReason.PARTICIPANT_REMOVED`: the node took this device out of the room (`RemoveParticipant`). */
 const PARTICIPANT_REMOVED = 4;
+/** LiveKit's `DisconnectReason.DUPLICATE_IDENTITY`: another participant joined the room under this device's identity. */
+const DUPLICATE_IDENTITY = 2;
 
 /**
  * What the group's admin took away from someone in this call (WISP 602 § Moderation): a source left out of their
@@ -179,6 +197,8 @@ interface Session {
   sealedStill: () => boolean;
   ended: boolean;
   screen: MediaStreamTrack | null;
+  /** The shared screen's sound (a tab's or the system's), when the browser gave one: it goes and stops with the screen. */
+  screenAudio: MediaStreamTrack | null;
   screenEnded: (() => void) | null;
   screenAsking: boolean;
   refresh: () => void;
@@ -208,12 +228,13 @@ function personOf(p: Participant, lk: LivekitModule, local: boolean, sealed: boo
     mic: p.isMicrophoneEnabled,
     camera: p.isCameraEnabled,
     screen: p.isScreenShareEnabled,
+    screenSound: p.isScreenShareEnabled && !!p.getTrackPublication(Source.ScreenShareAudio),
     speaking: p.isSpeaking,
     byAdmin: heldOf(p),
-    // Your own voice is never handed out: nothing can play it back to you.
+    // Your own voice, and your own screen's sound, are never handed out: nothing plays them back to you.
     tracks: local
       ? { camera: track(Source.Camera), screen: track(Source.ScreenShare) }
-      : { audio: track(Source.Microphone), camera: track(Source.Camera), screen: track(Source.ScreenShare) },
+      : { audio: track(Source.Microphone), camera: track(Source.Camera), screen: track(Source.ScreenShare), screenAudio: track(Source.ScreenShareAudio) },
   };
 }
 
@@ -244,19 +265,23 @@ async function switchInput(room: Room, source: Track.Source, deviceId: string | 
   }
 }
 
-/** Takes the shared screen down and stops it; safe to call twice. */
+/** Takes the shared screen and its sound down and stops them; safe to call twice. */
 async function stopScreen(session: Session): Promise<void> {
   const track = session.screen;
   if (!track) return;
+  const sound = session.screenAudio;
   session.screen = null;
+  session.screenAudio = null;
   if (session.screenEnded) track.removeEventListener("ended", session.screenEnded);
   session.screenEnded = null;
-  try {
-    await session.room?.localParticipant.unpublishTrack(track, true);
-  } catch {
-    // already gone from the room (it ended the share itself, or the room is closed)
+  for (const t of sound ? [track, sound] : [track]) {
+    try {
+      await session.room?.localParticipant.unpublishTrack(t, true);
+    } catch {
+      // already gone from the room (it ended the share itself, or the room is closed)
+    }
+    t.stop();
   }
-  track.stop();
 }
 
 /**
@@ -335,13 +360,16 @@ function admit(pub: RemoteTrackPublication): void {
  * `GROUP_CALL_MUTED_ABOVE` people. A new url or token leaves the old room first; unmounting leaves it too. `relayOnly`
  * turned on during a call joins the room again under the relay policy, with the microphone and camera as they were. With
  * `e2ee` set, the room is joined sealed with LiveKit's E2EE (a shared key per epoch, `GroupCallKeyProvider`), or not
- * at all: never unsealed. Sealing turned on or off for the group joins the room again.
+ * at all: never unsealed. Sealing turned on or off for the group joins the room again; turned on before its key is here
+ * (`e2ee` null), the unsealed room is left at once and joined sealed when the key comes, or failed after `KEY_WAIT_MS`.
  */
-export function useGroupCall({ url, token, iceServers, relayOnly = false, e2ee, newest, loadLivekit, sealWaitMs = SEAL_WAIT_MS }: UseGroupCallOptions): GroupCall {
+export function useGroupCall({ url, token, iceServers, relayOnly = false, e2ee, newest, loadLivekit, sealWaitMs = SEAL_WAIT_MS, keyWaitMs = KEY_WAIT_MS }: UseGroupCallOptions): GroupCall {
   const [state, setState] = useState<Snapshot>(EMPTY);
   const [status, setStatus] = useState<GroupCallStatus>("idle");
   const [error, setError] = useState<GroupCallError | null>(null);
   const [removedByAdmin, setRemovedByAdmin] = useState(false);
+  const [joinedElsewhere, setJoinedElsewhere] = useState(false);
+  const [joinAsking, setJoinAsking] = useState(false);
   const session = useRef<Session | null>(null);
   // Read at the join: a new array for the same pass is not a new call.
   const ice = useRef(iceServers);
@@ -354,7 +382,11 @@ export function useGroupCall({ url, token, iceServers, relayOnly = false, e2ee, 
   seal.current = e2ee;
   const sealWait = useRef(sealWaitMs);
   sealWait.current = sealWaitMs;
+  const keyWait = useRef(keyWaitMs);
+  keyWait.current = keyWaitMs;
   const sealed = e2ee !== undefined;
+  // The key a sealed call waited for came: the room is joined, sealed.
+  const keyed = !!e2ee;
   const latest = useRef(newest);
   latest.current = newest;
   // "Hide my IP from contacts" turned on in a room joined without it: the room is joined again, relay only. A room's
@@ -362,6 +394,8 @@ export function useGroupCall({ url, token, iceServers, relayOnly = false, e2ee, 
   const [rejoin, setRejoin] = useState(0);
   const carry = useRef<{ mic: boolean; camera: boolean } | null>(null);
   const again = useRef(false);
+  /** The session the join effect last left was still on: sealing turned on in it waits for the key, not fails. */
+  const wasOn = useRef(false);
 
   useEffect(() => {
     const s = session.current;
@@ -373,18 +407,23 @@ export function useGroupCall({ url, token, iceServers, relayOnly = false, e2ee, 
   }, [relayOnly]);
 
   useEffect(() => {
+    const going = wasOn.current;
+    wasOn.current = false;
     if (!url || !token) return;
     let live = true;
+    let keyTimer: ReturnType<typeof setTimeout> | undefined;
     const kept = carry.current;
     carry.current = null;
     const pass = (again.current && latest.current?.()) || { url, token, iceServers: ice.current };
     again.current = false;
-    const s: Session = { relayed: relay.current, ended: false, screen: null, screenEnded: null, screenAsking: false, refresh: () => {}, sealedStill: () => true };
+    const s: Session = { relayed: relay.current, ended: false, screen: null, screenAudio: null, screenEnded: null, screenAsking: false, refresh: () => {}, sealedStill: () => true };
     session.current = s;
     setState(EMPTY);
     setStatus("connecting");
     setError(null);
     setRemovedByAdmin(false);
+    setJoinedElsewhere(false);
+    setJoinAsking(true);
 
     void (async () => {
       try {
@@ -392,8 +431,13 @@ export function useGroupCall({ url, token, iceServers, relayOnly = false, e2ee, 
         const rtcConfig = s.relayed ? groupCallRelayConfig(servers) : servers?.length ? { iceServers: servers } : undefined;
         // Nothing to relay through: joining would hand the node this device's address.
         if (s.relayed && !rtcConfig?.iceServers?.length) throw new Error(NO_RELAY);
-        // A sealed call without its key is not joined: in the room the media would go unsealed, or not be heard.
-        if (sealed && !seal.current) throw new Error(NO_CALL_KEY);
+        // A sealed call without its key is not joined: in the room the media would go unsealed, or not be heard. Sealing
+        // turned on in the room left it at once (unsealed); the key, asked then, joins it again sealed when it comes.
+        if (sealed && !seal.current) {
+          if (going) await new Promise((done) => { keyTimer = setTimeout(done, keyWait.current); });
+          if (!live) return;
+          throw new Error(NO_CALL_KEY);
+        }
         const lk = await (load.current ?? loadLivekitClient)();
         if (!live) return;
         let encryption: { keyProvider: InstanceType<LivekitModule["GroupCallKeyProvider"]>; worker: Worker } | undefined;
@@ -468,6 +512,7 @@ export function useGroupCall({ url, token, iceServers, relayOnly = false, e2ee, 
           void endSession(s);
           if (!live) return;
           setRemovedByAdmin(reason === PARTICIPANT_REMOVED);
+          setJoinedElsewhere(reason === DUPLICATE_IDENTITY);
           setStatus("left");
         });
         const connectOptions = { ...(rtcConfig && { rtcConfig }), ...(encryption && { autoSubscribe: false }) };
@@ -514,8 +559,10 @@ export function useGroupCall({ url, token, iceServers, relayOnly = false, e2ee, 
           if (!s.sealedStill()) return;
           s.refresh();
         }
+        if (live) setJoinAsking(false);
       } catch (cause) {
         if (!live) return;
+        setJoinAsking(false);
         await endSession(s);
         setStatus("failed");
         setError({ action: "join", message: messageOf(cause), cause });
@@ -524,10 +571,19 @@ export function useGroupCall({ url, token, iceServers, relayOnly = false, e2ee, 
 
     return () => {
       live = false;
+      clearTimeout(keyTimer);
+      wasOn.current = !s.ended;
+      if (!s.ended) {
+        // Sealing turned on in the room: joined again sealed with the microphone and camera as they were, through the
+        // wait for its key too (a session with no room yet passes them on).
+        const me = s.room?.localParticipant;
+        if (!me) carry.current ??= kept;
+        else if (!sealed && seal.current !== undefined) carry.current = { mic: me.isMicrophoneEnabled, camera: me.isCameraEnabled };
+      }
       void endSession(s);
       if (session.current === s) session.current = null;
     };
-  }, [url, token, sealed, rejoin]);
+  }, [url, token, sealed, keyed, rejoin]);
 
   // The group moved to a new epoch: its key goes into the call; everyone in the room does the same (WISP 602).
   const sealEpoch = e2ee?.epoch;
@@ -588,7 +644,7 @@ export function useGroupCall({ url, token, iceServers, relayOnly = false, e2ee, 
     const asked = Date.now();
     let stream: MediaStream;
     try {
-      stream = await media.getDisplayMedia({ video: true, audio: false });
+      stream = await captureScreen((options) => media.getDisplayMedia(options));
     } catch (cause) {
       s.screenAsking = false;
       // null: the person closed the picker, nothing to say
@@ -598,18 +654,32 @@ export function useGroupCall({ url, token, iceServers, relayOnly = false, e2ee, 
     }
     s.screenAsking = false;
     const [track, ...rest] = stream.getVideoTracks();
-    for (const other of [...rest, ...stream.getAudioTracks()]) other.stop();
-    if (!track) return;
-    if (s.ended) {
-      track.stop();
+    const [sound, ...more] = stream.getAudioTracks();
+    for (const other of [...rest, ...more]) other.stop();
+    if (!track || s.ended) {
+      track?.stop();
+      sound?.stop();
       return;
     }
     s.screen = track;
+    s.screenAudio = sound ?? null;
     // The browser's own "Stop sharing" bar ends the track: take it out of the room as the button would.
     s.screenEnded = () => void stopScreen(s).then(s.refresh);
     track.addEventListener("ended", s.screenEnded);
     try {
       await s.room.localParticipant.publishTrack(track, { source: s.lk.Track.Source.ScreenShare });
+      // Stopped while it went out: LiveKit had nothing to take down then (it waits only for a LocalTrack's publish).
+      if (s.screen !== track) await s.room.localParticipant.unpublishTrack(track, true).catch(() => {});
+      // Its sound goes as the screen's own (LiveKit's ScreenShareAudio), unless the share ended meanwhile; as a
+      // sound, not a voice (no DTX cutting its quiet passages, no RED). A sound the room will not take leaves the
+      // picture shared, without its sound.
+      if (sound && s.screenAudio === sound) {
+        await s.room.localParticipant.publishTrack(sound, { source: s.lk.Track.Source.ScreenShareAudio, dtx: false, red: false }).catch(() => {
+          if (s.screenAudio === sound) s.screenAudio = null;
+          sound.stop();
+        });
+        if (s.screenAudio !== sound) await s.room.localParticipant.unpublishTrack(sound, true).catch(() => {});
+      }
       // Not over a seal check's reason: a screen that went out unsealed left the call (`sealedStill`).
       if (!s.ended) setError(null);
     } catch (cause) {
@@ -638,5 +708,5 @@ export function useGroupCall({ url, token, iceServers, relayOnly = false, e2ee, 
     setStatus("left");
   }, []);
 
-  return { ...state, status, error, removedByAdmin, toggleMic, toggleCamera, toggleScreen, switchMicrophone, switchCamera, leave };
+  return { ...state, status, error, removedByAdmin, joinedElsewhere, joinAsking, toggleMic, toggleCamera, toggleScreen, switchMicrophone, switchCamera, leave };
 }

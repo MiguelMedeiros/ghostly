@@ -550,7 +550,7 @@ html[data-standalone="true"] {
   left: calc(1rem + env(safe-area-inset-left));
 }
 
-/* The group call's tiles (its grid, or the shared screen and the faces beside it): 1rem from the sides past the notch
+/* The group call's tiles (its grid, or the faces over a shared screen): 1rem from the sides past the notch
    or Dynamic Island of a phone on its side, where the window is the wide layout and 16 px put a tile's muted mark under
    it. They end 1rem above the controls, which a phone lifts over its home bar (see below). */
 .call-tiles {
@@ -980,6 +980,15 @@ html[data-standalone="true"] {
   padding-bottom: 0.5rem;
 }
 
+/* A chat's, a group's and the chat list's header (`h-14`): one 3.5rem line at least, taller when its text needs it.
+   Android's font size reaches the WebView as textZoom (MainActivity.kt), which grows every font, px ones too, but no
+   rem box: at its two largest sizes a group's name and members line took 70px of a 56px header, the name cut by the
+   top of the screen and the line run over the header's edge. */
+.header-safe {
+  height: auto;
+  min-height: 3.5rem;
+}
+
 @keyframes sheet-up {
   from { transform: translateY(100%); }
   to { transform: translateY(0); }
@@ -1015,7 +1024,7 @@ html[data-standalone="true"] {
   }
 
   .header-safe {
-    height: calc(3.5rem + env(safe-area-inset-top));
+    min-height: calc(3.5rem + env(safe-area-inset-top));
     padding-top: env(safe-area-inset-top);
   }
 
@@ -1025,7 +1034,7 @@ html[data-standalone="true"] {
     padding-top: calc(0.375rem + env(safe-area-inset-top));
   }
   .now-playing-top ~ main .header-safe {
-    height: 3.5rem;
+    min-height: 3.5rem;
     padding-top: 0;
   }
 
@@ -1139,6 +1148,12 @@ html[data-standalone="true"] {
     padding-top: calc(1.5rem + env(safe-area-inset-top));
     padding-bottom: calc(1.5rem + env(safe-area-inset-bottom));
     overflow-y: auto;
+  }
+
+  /* Delete chat goes beside the answers, not under them: under End and answer's words it was 48 px below a 320 px screen. */
+  .incoming-call-answers {
+    flex-direction: row;
+    justify-content: center;
   }
 }
 
@@ -1304,6 +1319,26 @@ html[data-standalone="true"] {
     padding-top: max(0.5rem, env(safe-area-inset-top));
     padding-bottom: 0.5rem;
   }
+}
+
+/* A menu's sheet with a field in it (the reaction picker's search, components/chat/Reactions.tsx): a tap in the field
+   brings the keyboard up over the sheet, the field and every emoji found under it. While the field has the focus the
+   sheet stands on the keyboard, as `.sheet` does, and the picker is no taller than what is left below the notch. Only
+   a sheet that holds a field: one of rows alone takes the keyboard down as it opens (components/Menu.tsx), and would
+   jump up and back where its first row gets the focus before the keyboard has gone.
+   `--keyboard-room` passes the visible height down to the picker: `--app-height` itself is not inherited. */
+.menu-sheet {
+  --keyboard-room: var(--app-height, 100dvh);
+}
+
+html[data-keyboard="true"] .menu-sheet:has(input):focus-within {
+  bottom: calc(100% - var(--app-height, 100%));
+  max-height: calc(var(--app-height, 100dvh) - env(safe-area-inset-top) - 0.5rem);
+  padding-bottom: 0.25rem;
+}
+
+html[data-keyboard="true"] .menu-sheet:has(input):focus-within .reaction-picker {
+  max-height: calc(var(--keyboard-room, 100dvh) - env(safe-area-inset-top) - 2.5rem);
 }
 
 /* In a chat's header (`toast-place-header`, the call buttons' why): just under the header, over the top of the chat's
@@ -1960,6 +1995,15 @@ button[data-held] { opacity: 0.4; }
   padding-inline-end: env(safe-area-inset-left);
 }
 
+/* The chat page's outer container (Chat.tsx): lays the chat column beside a mini-app (chat-app-panel.css) and the
+   contact's identities panel (contact-panel.css). Kept in the initial stylesheet because the panels load lazily. */
+.chat-pane {
+  container: chat-pane / inline-size;
+  position: relative;
+  display: flex;
+  min-width: 0;
+}
+
 /* An app opened alone covers the whole screen: its bar keeps clear of a phone's status bar and notch (webOpener.ts). */
 .alone-bar {
   padding-top: max(0.5rem, env(safe-area-inset-top));
@@ -1982,6 +2026,11 @@ button[data-held] { opacity: 0.4; }
     height: auto;
   }
 }
+
+/* A control that is off but keeps the keyboard focus (`aria-disabled`, so its reason is still heard) is faded with
+   `opacity`, and the opacity fades its focus mark with it: the chat header's call buttons' ring read 2:1 at 30%. While
+   it has the keyboard focus it shows whole; its title, its cursor and what a press says still tell it is off. */
+[aria-disabled="true"]:focus-visible { opacity: 1 !important; }
 
 /* Forced colors (Windows Contrast themes, Edge and Chrome's forced colors): the keyboard focus's mark. Most controls
    show the focus with a Tailwind ring alone (`focus-visible:outline-none focus-visible:ring-2`), a box-shadow, which

@@ -357,12 +357,12 @@ export class GroupEdits {
     return this.apply(chat, membership.me, sender, message, edit);
   }
 
-  /** A member's message was stored: an edit that came before it is shown now. */
-  async stored(message: StoredMessage): Promise<void> {
-    if (message.sender !== "peer" || !message.linkId.startsWith("group:")) return;
+  /** A member's message was stored: an edit that came before it is shown now. True when it changed the row. */
+  async stored(message: StoredMessage): Promise<boolean> {
+    if (message.sender !== "peer" || !message.linkId.startsWith("group:")) return false;
     const early = this.buffer.take(message.linkId, message.id);
     const membership = early && this.host.membership(message.linkId.slice("group:".length));
-    if (early && membership?.members.has(early.sender)) await this.apply(message.linkId, membership.me, early.sender, message, early);
+    return !!early && !!membership?.members.has(early.sender) && await this.apply(message.linkId, membership.me, early.sender, message, early) === "applied";
   }
 
   private async apply(chat: string, me: string, sender: string, message: StoredMessage, edit: GroupEdit): Promise<"applied" | "stale" | "dropped"> {
@@ -374,8 +374,10 @@ export class GroupEdits {
       if (!takes(current) || (current.edit?.seq ?? 0) >= edit.e) return null;
       wasMentioned = !!current.mentioned;
       const next = withEdit(current, { seq: edit.e, at: heardTime(edit.ts), heardAt: this.now(), text: edit.m, card: edit.sc });
-      // Who it names now shows as such; an edit that names me is never a new mention (no sound, no @ in the list).
-      return { text: next.text, edit: next.edit, card: next.card, mentions: edit.k?.length ? edit.k : undefined, mentioned: mentionsMember(edit.k, me) ? true : undefined };
+      // Who it names now shows as such; an edit that names me is never a new mention (no sound, no @ in the list), and
+      // is noted so a restart reads none from it either. One that kept me named since it came stays the mention it was.
+      const names = mentionsMember(edit.k, me), byEdit = names && (!current.mentioned || !!current.mentionedByEdit);
+      return { text: next.text, edit: next.edit, card: next.card, mentions: edit.k?.length ? edit.k : undefined, mentioned: names ? true : undefined, mentionedByEdit: byEdit ? true : undefined };
     });
     if (!updated) return "stale";
     // One that names me no more takes its "@" out of the list too, as a restart reads it from the history.

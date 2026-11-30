@@ -14,6 +14,11 @@ import { askNameIn } from "../lib/nameStep";
 import { Block, Button, Notice, Row, Section, Segmented, Switch, input } from "../components/wallet/ui";
 import { ProfileBackups } from "../components/ProfileBackups";
 import { DevicesSection } from "../components/devices/DevicesSection";
+import { lazyPart } from "../components/LazyPart";
+
+const CompanionSyncSection = lazyPart(() =>
+  import("../components/devices/CompanionSyncSection").then((m) => m.CompanionSyncSection),
+);
 import { useEngineValue } from "../lib/engineState";
 import { useIdentityAttention } from "../lib/identities";
 import { DeleteProfileDialog } from "../components/DeleteProfileDialog";
@@ -141,6 +146,10 @@ export function Profile() {
 
   // Its groups are chats too, as the chat list shows them.
   const groups = useEngineValue(state => state?.groups.length ?? 0);
+  const companionActive = useEngineValue(
+    state => Boolean(state?.companion?.enabled || (state?.companion?.totalPeers ?? 0) > 0),
+  );
+  const [companionOpen, setCompanionOpen] = useState(false);
   const chats = useStoredSessions(chatCount, Object.is) + groups;
   const attempt = (work: () => void) => { try { work(); setError(null); } catch (e) { setError(problemText(e, t)); } };
   const saveName = () => { if (name.trim() && name.trim() !== plain) attempt(() => { renameProfile(current.id, name); setNameSaved(true); }); };
@@ -205,6 +214,22 @@ export function Profile() {
       </Section>
 
       <DevicesSection />
+
+      {companionActive || companionOpen ? (
+        <CompanionSyncSection takeFocus={companionOpen} onNotLoadedClose={!companionActive ? () => setCompanionOpen(false) : undefined} />
+      ) : (
+        <Section title={t("devices.companion.title")} testId="profile-companion">
+          <Row
+            label={t("devices.companion.lead")}
+            hint={t("devices.companion.leadHint")}
+            info={t("devices.companion.info")}
+          >
+            <Button data-testid="companion-open" onClick={() => setCompanionOpen(true)}>
+              {t("devices.companion.pairButton")}
+            </Button>
+          </Row>
+        </Section>
+      )}
 
       <ProfileBackups canSwitch={canSwitch} openBackup={wantsBackup} />
 

@@ -2,13 +2,13 @@ import { generateMnemonic } from "@scure/bip39";
 import { wordlist } from "@scure/bip39/wordlists/english.js";
 import { parsePaymentAmount, type WalletNetwork } from "@ghostly/core";
 import type { EngineState, NetworkWalletsView, PaymentView, WalletInstanceView, WalletOffer, WalletType } from "@ghostly/browser/shared/types";
-import { bool, chatOf, inviteTaken, node, num, oneOf, ownChatOf, sentAt, state, str, type ApiContext, type Method, type Params } from "./apiKit";
+import { bool, chatOf, inviteTaken, node, num, oneOf, ownChatOf, sentAt, state, str, type ApiContext, type Lookup, type Method, type Params } from "./apiKit";
 import { paymentNetwork } from "@ghostly/browser/engine/paymentAdapters/walletInstances";
 import { CASHU_MINT_SOURCE } from "@ghostly/browser/engine/paymentAdapters/providers/cashuMint";
 import { normalizeMintUrl } from "@ghostly/browser/engine/wallet";
-import { CliError, type ErrorCode } from "./errors";
+import { CliError, shownValue, type ErrorCode } from "./errors";
 import { ADDRESS_TYPES, CHAT_METHODS, PAY_METHODS, WALLET_TYPES } from "./words";
-import { findSecret, secretWords } from "./secretGuard";
+import { checkGuardedSize, findSecret, secretWords } from "./secretGuard";
 import { shellWord } from "./shellWord";
 import { isLocalHost } from "../../../apps/ui/src/lib/localHost";
 
@@ -52,7 +52,8 @@ function createChecked(type: WalletType, n: WalletNetwork, offer: WalletOffer | 
   if (!sources?.length) return;
   if (!provider) throw new CliError("bad_request", `${type} needs --provider: one of ${sources.map((p) => p.id).join(", ")} (ghostly wallet list)`);
   const source = sources.find((p) => p.id === provider);
-  if (!source) throw new CliError("bad_request", `No ${type} source ${JSON.stringify(provider)} on ${n} (ghostly wallet list)`);
+  // A value that names no source is said as `shownValue` says it: a connection link typed here carries its secret.
+  if (!source) throw new CliError("bad_request", `No ${type} source ${shownValue(provider)} on ${n} (ghostly wallet list)`);
   const unknown = Object.keys(values).find((name) => !source.fields.some((f) => f.name === name));
   // Never the name itself: a secret given with no name= but with a base64 `=` (a macaroon, a rune) reads as one (`pairs`).
   if (unknown) throw new CliError("bad_request", `one --value names no field of ${provider}: ${source.fields.length ? `its fields are ${source.fields.map((f) => f.name).join(", ")}` : "it has no fields"}`);
@@ -72,7 +73,7 @@ function netView(s: EngineState, n: WalletNetwork): NetworkWalletsView | undefin
 /** A Lightning card named by `card` on the network asked: one that is not there is not_found, before the engine is asked. */
 function lightningCard(ctx: ApiContext, params: Params): void {
   const n = network(params), card = str(params, "card", true);
-  if (!netView(state(ctx), n)?.lightnings?.some((c) => c.card === card)) throw new CliError("not_found", `No Lightning card ${JSON.stringify(card)} on ${n} (ghostly wallet list)`);
+  if (!netView(state(ctx), n)?.lightnings?.some((c) => c.card === card)) throw new CliError("not_found", `No Lightning card ${shownValue(card)} on ${n} (ghostly wallet list)`);
 }
 
 /**
@@ -179,18 +180,6 @@ export function paymentJson(p: PaymentView) {
   };
 }
 
-/**
- * A Lightning invoice's network by its prefix (BOLT 11), for a hint only: test mints issue `lnbc` invoices too, so
- * the paying wallet's network is always named by the caller.
- */
-export function invoiceNetwork(invoice: string): WalletNetwork | null {
-  const lower = invoice.trim().toLowerCase().replace(/^lightning:/, "");
-  if (!lower.startsWith("ln")) return null;
-  if (/^lnbcrt/.test(lower)) return "testnet";
-  if (/^lnbc\d|^lnbc1/.test(lower)) return "mainnet";
-  return /^ln(tb|tbs|sb)/.test(lower) ? "testnet" : null;
-}
-
 const isInvoice = (text: string) => /^(lightning:)?ln(bc|tb|tbs|sb|bcrt)[0-9a-z]+$/i.test(text.trim());
 const isLnurl = (text: string) => /^(lightning:)?lnurl[0-9a-z]+$/i.test(text.trim()) || /^[a-z0-9._+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(text.trim());
 
@@ -203,6 +192,7 @@ const isLnurl = (text: string) => /^(lightning:)?lnurl[0-9a-z]+$/i.test(text.tri
 function memoOf(params: Params, verb: string, field: "memo" | "comment" = "memo"): string | undefined {
   const memo = str(params, field);
   if (memo && !bool(params, "force")) {
+    checkGuardedSize(memo, `The ${field}`);
     const secret = findSecret(memo);
     if (secret) throw new CliError("confirm", `The ${field} looks like ${secretWords(secret)}; ${verb} with --force if you mean to`, { kind: secret.kind });
   }
@@ -307,6 +297,33 @@ const engineCode = (error: unknown) => error instanceof Error ? (error as { engi
 const NO_MINT = /^(No mint could create an invoice: No mint configured|You have no (Mainnet|Testnet) Cashu wallet: create one in Wallet → New)$/;
 function walletRefusal(error: unknown): unknown {
   if (!(error instanceof Error) || error instanceof CliError) return error;
+  if (error.name === "CashuOnchainSwapError") {
+    const swapCode = (error as { code?: unknown }).code;
+    if (swapCode === "unconfirmed_real_money") return new CliError("confirm", error.message);
+    if (swapCode === "network_unreachable" || swapCode === "no_mint" || swapCode === "no_bitcoin_wallet") {
+      return new CliError("unavailable", error.message);
+    }
+    if (
+      swapCode === "network_mismatch" ||
+      swapCode === "insufficient_funds" ||
+      swapCode === "fee_above_cap" ||
+      swapCode === "unsupported_onchain_melt"
+    ) {
+      return new CliError("refused", error.message);
+    }
+    if (
+      swapCode === "invalid_input" ||
+      swapCode === "invalid_address" ||
+      swapCode === "unsupported_address_type" ||
+      swapCode === "dust_amount" ||
+      swapCode === "amount_below_minimum" ||
+      swapCode === "amount_above_maximum" ||
+      swapCode === "fee_below_relay_floor"
+    ) {
+      return new CliError("bad_request", error.message);
+    }
+    return new CliError("engine", error.message);
+  }
   // A mint asked for a swap that has not answered (the engine's `SwapUnsettledError`, by its name, or a chat payment's
   // error that carries it as `unsettled`): nothing is known to have failed, try again later, as a mint that cannot be
   // reached at all is `unavailable`.
@@ -343,8 +360,18 @@ function mintNotOffered(error: unknown): CliError | undefined {
   return new CliError("engine", `${words}: its mint is not one of yours, and it is on this machine or a local network (add a mint there only if you run it yourself)`);
 }
 
+/** The payment `payment reclaim` names, one this profile keeps. */
+function paymentToReclaim(ctx: ApiContext, params: Params): void {
+  const id = str(params, "payment", true);
+  if (!state(ctx).payments[id]) throw new CliError("not_found", `No payment ${shownValue(id)} (ghostly payment list)`);
+}
+
+/** What a one-shot looks up before any chat starts (api.ts `startOnceFound`). */
+export const PAYMENT_LOOKUPS: Record<string, Lookup> = { "payment.reclaim": paymentToReclaim };
+
 const WALLETS: Record<string, Method> = {
   async "wallet.list"(ctx, params) {
+    await node(ctx).loadWalletProviders?.();
     await federationsOpen(ctx);
     const s = state(ctx);
     const only = params.network === undefined ? null : network(params);
@@ -362,7 +389,8 @@ const WALLETS: Record<string, Method> = {
     const n = network(params);
     const gap = NODE_GAPS[type];
     if (gap) throw new CliError("unavailable", gap);
-    // A Fedimint Lightning card needs its federation open.
+    // A Fedimint Lightning card needs its federation open, and source validation needs the provider descriptors.
+    await node(ctx).loadWalletProviders?.();
     await federationsOpen(ctx);
     const values: Record<string, string> = {};
     const raw = params.values ?? {};
@@ -436,6 +464,36 @@ const WALLETS: Record<string, Method> = {
 
   async "wallet.redeem"(ctx, params) {
     return node(ctx).walletReceiveToken({ token: await tokenShape(params) }).catch((error: unknown) => { throw mintNotOffered(error) ?? mintNotAdded(error) ?? error; });
+  },
+
+  async "wallet.withdrawOnchain"(ctx, params) {
+    const amount = num(params, "amount", 0, { min: 1, whole: true });
+    if (!amount) throw new CliError("bad_request", "amount is required");
+    const n = network(params);
+    const quoteOnly = bool(params, "quoteOnly");
+    const confirmed = bool(params, "confirmReal") || bool(params, "confirm");
+    if (!quoteOnly && n === "mainnet" && !confirmed) {
+      throw new CliError("confirm", "This withdraws real money (Mainnet): pass --confirm or --confirm-real to confirm this withdrawal");
+    }
+    const rawMint = str(params, "mint");
+    const mint = rawMint !== undefined ? mintUrlShape({ url: rawMint }) : undefined;
+    const address = str(params, "address")?.trim() || undefined;
+    const feeRate = params.feeRate === undefined ? undefined : num(params, "feeRate", 0, { min: 1, max: 5000 });
+    await federationsOpen(ctx);
+    const base = {
+      amountSats: amount,
+      network: n,
+      ...(address ? { destination: address } : { destination: "bdk" }),
+      ...(mint ? { mint } : {}),
+      ...(feeRate !== undefined ? { feeRateSatPerVb: feeRate } : {}),
+    };
+    if (quoteOnly) {
+      return node(ctx).quoteCashuToOnchain(base);
+    }
+    return node(ctx).withdrawCashuToOnchain({
+      ...base,
+      ...(confirmed ? { confirmedReal: true } : {}),
+    });
   },
 
   async "wallet.mint.add"(ctx, params) {
@@ -544,7 +602,7 @@ const WALLETS: Record<string, Method> = {
     if (request?.linkId === link.id && request.kind !== "request") {
       throw new CliError("not_found", `${JSON.stringify(paymentId)} is ${request.direction === "out" ? "a payment you sent" : "a payment you received"}, not a request: chat pay-request pays a request the contact made of you ${listed}`);
     }
-    if (!request || request.linkId !== link.id) throw new CliError("not_found", `No request ${JSON.stringify(paymentId)} in this chat ${listed}`);
+    if (!request || request.linkId !== link.id) throw new CliError("not_found", `No request ${shownValue(paymentId)} in this chat ${listed}`);
     // One I made is the contact's to pay: the engine knew it only as "Unknown payment request" (engine, exit 1).
     if (request.direction !== "in") throw new CliError("bad_request", `${JSON.stringify(paymentId)} is your own request: the contact pays it`);
     // The request says which network it is paid on: real money or test coins, never the choice of the payer.
@@ -590,7 +648,7 @@ const WALLETS: Record<string, Method> = {
     const s = state(ctx);
     const link = chatOf(ctx, params, s);
     const p = s.payments[str(params, "payment", true)];
-    if (p?.linkId !== link.id) throw new CliError("not_found", `No payment ${JSON.stringify(str(params, "payment", true))} in this chat (ghostly payment list --chat ${link.id})`);
+    if (p?.linkId !== link.id) throw new CliError("not_found", `No payment ${shownValue(str(params, "payment", true))} in this chat (ghostly payment list --chat ${link.id})`);
     // The contact's app is asked to look for a request it made: one of mine, or a payment, has nothing to look for.
     if (p.kind !== "request" || p.direction !== "in") throw new CliError("bad_request", `${JSON.stringify(p.id)} is ${p.kind === "request" ? "your own request" : p.direction === "out" ? "a payment you sent" : "a payment you received"}: payment check is for a request the contact made of you`);
     await node(ctx).checkPayment({ linkId: link.id, paymentId: str(params, "payment", true) });
@@ -598,7 +656,7 @@ const WALLETS: Record<string, Method> = {
   },
 
   async "payment.reclaim"(ctx, params) {
-    if (!state(ctx).payments[str(params, "payment", true)]) throw new CliError("not_found", `No payment ${JSON.stringify(str(params, "payment", true))} (ghostly payment list)`);
+    paymentToReclaim(ctx, params);
     await node(ctx).reclaimPayment({ paymentId: str(params, "payment", true) });
     const p = state(ctx).payments[str(params, "payment", true)];
     return p ? paymentJson(p) : { paymentId: str(params, "payment", true) };

@@ -61,7 +61,9 @@ the profile.
 To join someone else's invite: `printf '%s' "$INVITE" | ghostly invite join --label bob` (stdin keeps it out of `ps`
 and the shell's history; `ghostly invite join <ghostly1… or link>` works too, with a warning). With no invite given,
 a join whose stdin stays empty says so on stderr after 2 s and gives up with a usage error after 60 s; `invite join -`
-waits for stdin as long as it takes. Any command that reads stdin takes at most 16 MiB there, the most a daemon's
+waits for stdin as long as it takes. A command that reads what you type at a terminal (`send --stdin`,
+`engine <method> -`, `app send … -`, a card's `--json -`) first says on stderr how to end it (Ctrl-D). Any command
+that reads stdin takes at most 16 MiB there, the most a daemon's
 request line holds: more is refused as it comes (`bad_request`), and so is a file a request carries (a card's `--json`,
 `identity complete --evidence-file`, `x401 credential add`). A request whose JSON passes 16 MiB all the same (a text's
 escapes) is refused before it goes to the daemon. The invite is the app's own, so
@@ -269,6 +271,7 @@ reactions, typing). An `events.gap` still comes through as it is: turns may have
 | Identities | `identity providers\|list\|add\|complete\|cancel\|remove` (`add --stdin` takes a signer's fields as `name=value` lines, a NIP-46 `bunker://` link out of `ps` and the shell's history), `identity share\|withdraw\|recheck <chat> <id>`, `identity contact <chat>` |
 | Shared services | `service add <name> http://127.0.0.1:<port>`, `service share <service> <chat>`, `service peer\|open\|close` |
 | Voice calls | `call start <chat>`, `call answer`, `call auto on [--from <chat>]`, `call hangup\|list\|flush`, `call pipe`: the audio as raw PCM on a Unix socket per call, for a program of yours |
+| Companion sync | `companion status [--show-secret]`, `companion on [--role companion\|client] [--device <key>[:<name>]]… [--revoke <device>]… [--secret-file <file\|->]`, `companion off`, `companion sync [<device>] [--scope <scope>]… [--timeout s]` ([WISP 07](wisps/07-companion-sync.md)) |
 
 A chat is named by its id, its contact's key, the label you gave it, or (only when no label matches) a unique prefix
 of its id or the name the contact gave itself; a group by its id, its name, or a unique
@@ -284,6 +287,11 @@ key), which every answer and event carries. What the CLI does when names meet:
 - `group:<ref>` is a group in every command, never a chat: a chat-only command answers it as a group (exit 3,
   `not_found`). `chat rename` and `invite create --label` refuse a name starting with `group:` (exit 1, `bad_request`);
   a chat named so before is named by its id (or its contact's key) and renamed with `ghostly chat rename <id> <name>`.
+- A name with nothing that shows once cleaned as it is stored (spaces only, a zero-width space, only invisible or
+  direction-changing characters) is refused before the profile opens, as a usage error (exit 2) that names the
+  argument or option: the `<name>` of `group create`, `group rename` and `service add`, and `--label` of `invite
+  create|join` and the `<name>` of `chat rename`, where a blank one (spaces, or `""`) stays no label: the name the
+  contact gave itself shows. The socket's methods refuse the same names as `bad_request`.
 - A label you gave a chat wins over an id prefix: a contact can choose how a chat's id begins (yours is made from
   their invite code). A prefix that fits one chat and the name a contact gave another is refused.
 - A whole chat's id (16 characters, as `chat` prints it) is that chat or a label you gave, never a contact's own name
@@ -310,12 +318,13 @@ Safety rules the CLI enforces:
 - **Secret guard.** `send` (and `edit`, `forward`, the task, routine and usage cards, the memo of `chat pay` and
   `chat request`, the comment of `pay` to a Lightning address, the name of `group create` and `group rename`, the
   name contacts see in `profile set`, `profile create --name` and `settings set nick`, a file's name and type in `file send`,
-  the `--reason` of `app revoke`, and the engine's own `sendMessage`, `sendGroupMessage`, `editMessage`,
+  the name of `service add`, the `--reason` of `app revoke`, and the engine's own `sendMessage`, `sendGroupMessage`, `editMessage`,
   `forwardMessages`, `sendGroupFile` caption and file name, `sendFile`'s file name, payment memos of `sendPayment`,
   `requestPayment`, `requestGroupPayment`, `askToPay` and `preparePayment`, `fedimintInvoice`'s memo,
-  `lnurlInvoice`'s comment, the name of `createGroup` and `renameGroup`, `updateSettings`' nick, `setOwnStatus`'
+  `lnurlInvoice`'s comment, the name of `createGroup`, `renameGroup` and `addService`, `updateSettings`' nick, `setOwnStatus`'
   text and the note or profile fields of `nostrDraft` through `ghostly engine`) refuses text that looks like a recovery phrase, a private key or a Cashu token (exit 5) unless
-  `--force`, before anything is sent or asked of a server.
+  `--force`, before anything is sent or asked of a server. A text it would read past 16 KiB of UTF-8 (the most any
+  text Ghostly sends carries; a memo goes as its first 140 characters) is refused with its size instead (`bad_request`).
 - **Secrets stay hidden.** Seeds, keys, wallet phrases, backups, group entry links and a pending chat's invite code are printed only with `--show-secret` (or `group create` and `group link`, for a group's link, and `invite create`, for the invite it makes).
 
 Errors print `{"error":{"code","message"}}` and exit with 1 (failed), 2 (usage), 3 (not found), 4 (timed out),
@@ -445,7 +454,8 @@ The audio contract, one Unix socket per call:
   `rejected`, `unanswered`, `crossed`, `failed`, `stopped`).
 - **Silence.** `call.stalled` says the contact's packets stopped for 5 s (its side may have died), `call.resumed` that
   they came back; after 15 s with none the call ends as `failed`.
-- **Shell pipelines.** `ghostly call pipe` puts a call's audio on stdin and stdout, for sox or ffmpeg.
+- **Shell pipelines.** `ghostly call pipe` puts a call's audio on stdin and stdout, for sox or ffmpeg. Ctrl-C stops
+  the pipe, not the call (exit 130, and stderr says how to end it: `ghostly call hangup <call>`).
 
 **When a call does not connect** (it stays `connecting`, then ends `failed`): the daemon's log lists the candidates
 each side offered and every ICE state, and `call list` shows `stats.ice` (the state and the pair). A VPN that is the
@@ -483,6 +493,32 @@ A daemon stays online, so in a private group past 16 members it offers to be a h
 members connect to it and it passes the group's messages on ([WISP 902 · Group Mesh § Hubs](wisps/902-group-mesh.md#hubs)).
 `GHOSTLY_HUB=0` keeps a daemon a plain member (on a laptop that sleeps, say). The admin decides over both with
 `ghostly group hub <group> <member> --pin | --exclude | --auto`.
+
+## Companion peer (24/7 end-to-end sync)
+
+A `ghostly` daemon on a home computer, Raspberry Pi or private server can run as an enrolled 24/7 companion peer for
+sibling devices under `companion-sync/1` ([WISP 07](wisps/07-companion-sync.md)), with no central server:
+
+```bash
+ghostly daemon --detach
+ghostly companion on --show-secret                            # initializes companion.json (0600) and prints deviceKey + deviceSetSecret
+printf '%s\n' "$SECRET" | ghostly --profile laptop companion on --role client --secret-file - --device "$COMPANION_KEY:Home Pi"
+ghostly companion on --device "$LAPTOP_KEY:Laptop"            # enrolls the sibling device key
+ghostly companion status                                      # cursors, buffered delta count, connected devices
+ghostly companion sync                                        # exchanges pending deltas and cursors (or inspects pending counts offline)
+ghostly listen --type companion.                              # companion.enabled, companion.connected, companion.synced, companion.revoked…
+```
+
+- **State on disk.** Stored in `<profile>/companion.json` (`0600`). `deviceSetSecret` prints as `<hidden>` unless
+  `--show-secret` is passed, and `--secret-file <file|->` reads an existing 32-byte secret from a file or stdin so it
+  stays out of `ps` and shell history.
+- **Scopes and safety boundaries.** Companion sync replicates `chat:<id>`, `group:<id>`, `contacts` and safe non-secret
+  `settings` over forward-secret XChaCha20-Poly1305 `CompanionChannel` sessions pinned to enrolled Ed25519 device keys.
+  Wallet keys, ecash proofs, payment state, Mainnet spends and raw secret material never enter the delta log and are
+  refused (`walletMainnetForbidden`, `secretMaterialForbidden`).
+- **Revocation.** `ghostly companion on --revoke <device>` immediately revokes a removed device (`deviceRevoked`),
+  closing any open channel so it can neither pull deltas nor inject frames. `ghostly companion off` closes active
+  channels while keeping buffered deltas and cursors on disk.
 
 ## Not there yet
 

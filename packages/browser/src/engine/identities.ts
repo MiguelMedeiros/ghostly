@@ -46,7 +46,7 @@ export interface IdentityLinkHost {
   relayFetcher?: typeof fetch;
   /** Settings → Hide my IP from contacts: a contact's proof is then checked only on hosts this app names (`fixedIdentityHosts`). */
   relayOnly?(): boolean;
-  emit(): void;
+  emit(linkId?: string): void;
   /** One chat's view is to be built again: a contact's proof it shows expired, or its re-check fell due, by the time alone. */
   redraw?(linkId: string): void;
   /** The public profile kept for an identity (PUBLIC-PROFILES.md), shown only while its proof is current and verified. */
@@ -127,6 +127,9 @@ export const IDENTITY_DRAFT_TTL_MS = 30 * 60_000;
 export const IDENTITY_MAX_DRAFTS = 4;
 const MAX_PROOFS = 32;
 const now = () => Math.floor(Date.now() / 1000);
+/** A stored proof's id (its statement's hash), worked out once per binding: `own` runs at every emit, once per identity the DID lists. */
+const ids = new WeakMap<IdentityBinding, string>();
+const proofId = (b: IdentityBinding) => { let id = ids.get(b); if (id === undefined) ids.set(b, id = identityStatement(b).id); return id; };
 
 /**
  * A share of mine as every reader gets it (the app, the CLI, `getState`): its reason only in words this app writes
@@ -174,6 +177,8 @@ export class IdentityProofs {
   private wakeRecheck: (() => void) | undefined;
   /** Revocations not published because the app was offline: published when the network comes back (`networkBack`). */
   private unpublished = new Set<string>();
+  /** A removal's revocation still on its way to the relays: the engine's shutdown waits for it (`published`). */
+  private publishing = new Set<Promise<void>>();
   private running = false;
   /** "Clear all data" (`revokeAll`): a revocation lookup or a proof's save still on its way writes nothing. */
   private ended = false;
@@ -421,8 +426,13 @@ export class IdentityProofs {
     await this.save((proofs, revocations) => proofs.some(p => identityStatement(p.binding).id === id)
       ? [proofs.filter(p => identityStatement(p.binding).id !== id), wasShared ? [...revocations, revocation] : revocations]
       : [proofs, revocations]);
-    if (wasShared) void this.publishRevocation(revocation).catch(() => {});
-    else { this.seeds.get(id)?.fill(0); this.seeds.delete(id); }
+    if (wasShared) {
+      // Not waited for here, but at the shutdown: a CLI one-shot `identity remove` ended before it reached any relay,
+      // and the next start of a daemon was the first to publish it.
+      const publish = this.publishRevocation(revocation).catch(() => {});
+      this.publishing.add(publish);
+      void publish.finally(() => this.publishing.delete(publish));
+    } else { this.seeds.get(id)?.fill(0); this.seeds.delete(id); }
   }
 
   /**
@@ -448,6 +458,11 @@ export class IdentityProofs {
   private everShared(p: StoredIdentityProof): boolean {
     const id = identityStatement(p.binding).id;
     return !!p.shared || this.host.linkIds().some(l => this.host.ledger(l)?.shared.some(s => s.id === id));
+  }
+
+  /** Ends once every removal's revocation still on its way to the relays went or failed. */
+  async published(): Promise<void> {
+    await Promise.allSettled([...this.publishing]);
   }
 
   private async publishRevocation(r: Revocation): Promise<void> {
@@ -650,6 +665,18 @@ export class IdentityProofs {
     const sharedWith = this.sharedWith();
     return this.proofs.map(p => this.viewOf(p, sharedWith));
   }
+  /**
+   * The profile's proofs as the DID and the public profiles read them, at every emit: no chat's ledger is read (`views`
+   * counts the chats each is shared in). Built from `views`, every emit went over every chat once per identity the DID
+   * lists, twice: ~50 ms at 2,000 chats with 32 listed.
+   */
+  own(): { id: string; provider: string; subject: string; expiresAt: number; publicUri?: string }[] {
+    return this.proofs.map(p => {
+      const publicUri = this.publicUri(p);
+      return { id: proofId(p.binding), provider: p.binding.provider, subject: p.verified.subject,
+        expiresAt: Math.min(p.binding.expiresAt, p.verified.expiresAt ?? Infinity), ...(publicUri ? { publicUri } : {}) };
+    });
+  }
   /** The subjects of the profile's own proofs of one provider, without building their views (no chat's ledger is read). */
   subjects(provider: string): string[] {
     return this.proofs.filter(p => p.binding.provider === provider).map(p => p.binding.subject);
@@ -665,7 +692,7 @@ export class IdentityProofs {
     return counts;
   }
   private viewOf(p: StoredIdentityProof, shared = this.sharedWith()): IdentityProofView {
-    const id = identityStatement(p.binding).id;
+    const id = proofId(p.binding);
     const sharedWith = shared.get(id) ?? 0;
     const publicUri = this.publicUri(p);
     const expiresAt = Math.min(p.binding.expiresAt, p.verified.expiresAt ?? Infinity);
@@ -696,13 +723,13 @@ export class IdentityProofs {
         send: frame => { const c = this.host.channel(linkId); if (!c) throw new Error("Connect to this contact first"); c.send(frame); },
         storage: {
           read: () => this.host.ledger(linkId) ?? emptyIdentityLedger(),
-          update: async change => { await this.host.updateLedger(linkId, change); this.host.emit(); },
+          update: async change => { await this.host.updateLedger(linkId, change); this.host.emit(linkId); },
         },
         providers: () => this.providers().map(p => p.id),
         localProof: id => this.local(id),
         verify: this.verifyContact,
         revoked: this.revoked,
-        onError: error => { this.errors.set(linkId, error); this.host.emit(); },
+        onError: error => { this.errors.set(linkId, error); this.host.emit(linkId); },
       });
       this.exchanges.set(linkId, x);
     }
@@ -740,7 +767,7 @@ export class IdentityProofs {
     // Held to the rule a proof's own display is (no hidden or direction-changing characters in its name).
     const display = boundIdentityDisplay(found);
     await this.host.updateLedger(linkId, l => ({ ...l, received: l.received.map(x => x.id === id && x.verified.subject === r.verified.subject ? { ...x, display } : x) }));
-    this.host.emit();
+    this.host.emit(linkId);
   }
 
   async frame(linkId: string, frame: Record<string, unknown>): Promise<void> {
@@ -754,7 +781,16 @@ export class IdentityProofs {
     // record kept from an earlier withdraw already reads withdrawn, and that check's own frame read it so on arrival.
     const checking = () => frame.t === "idp-withdraw" && !!this.host.ledger(linkId)?.challenges.some(c => c.id === id && !c.withdrawn);
     const before = withdrawn() && !checking();
-    const handled = x.receive(frame).then(() => { if (id && !before && withdrawn()) this.afterWithdrawal(linkId, id); });
+    // The contact's hello changes nothing stored, only what this chat's view says the contact verifies: that view alone is
+    // built again. An emit has the DID and the public profiles look over every chat's proofs (~2 ms at 2,000 chats), and
+    // each contact says hello on each connection.
+    const said = frame.t === "idp-hello" ? String(x.contactProviders) : undefined;
+    const handled = x.receive(frame).then(() => {
+      if (id && !before && withdrawn()) this.afterWithdrawal(linkId, id);
+      if (said !== undefined && String(x.contactProviders) !== said) {
+        if (this.host.redraw) this.host.redraw(linkId); else this.host.emit(linkId);
+      }
+    });
     // A presentation's check waits on a host the contact chose (up to 30 s): it is not waited for here, so the
     // contact's texts, pings and other frames go on meanwhile. Its outcome is written and sent when it ends.
     if (frame.t === "idp-present") void handled.catch(() => {});

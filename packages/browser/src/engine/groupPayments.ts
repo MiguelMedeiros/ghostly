@@ -218,6 +218,32 @@ export function paymentsMembership(view: Pick<GroupView, "status" | "myKey" | "m
 /** The keys a note of mine names: one of them is mine as the member I was when I said it. */
 const named = (frame: GroupPayFrame): string[] => [frame.f, frame.to, ...(frame.by ? [frame.by] : [])];
 
+/** What the last pass saw of one record (`GroupPayments.author`): what it was, and where it sat. */
+interface Seen {
+  view: PaymentView;
+  /** Its id on the wire: its note's, in the group it sits in. */
+  wire: string;
+  /** The federation whose network alone says whether it is test money (`testOf`), if one does. */
+  federation?: string;
+  /** Where it sat (`placement`): none when in no group I am in. */
+  groupId?: string;
+  me?: string;
+  peer?: string;
+  /** Its note there, as `<group> <wire id>`. */
+  note?: string;
+  /** The pass that last saw it in the desk. */
+  pass: number;
+}
+
+const sameMembers = (a: ReadonlySet<string>, b: ReadonlySet<string>): boolean => a.size === b.size && [...a].every(k => b.has(k));
+/** Adds `id` under `key` in `map`, or takes it out (and the key once empty). */
+const index = (map: Map<string, Set<string>>, key: string | undefined, id: string, add: boolean): void => {
+  if (key === undefined) return;
+  const ids = map.get(key);
+  if (add) { if (ids) ids.add(id); else map.set(key, new Set([id])); return; }
+  if (ids?.delete(id) && !ids.size) map.delete(key);
+};
+
 export class GroupPayments {
   private readonly notes = new Map<string, Map<string, GroupPayNote>>();
   /** Per group, the ids of others' notes still `undescribed`, oldest first. */
@@ -227,8 +253,30 @@ export class GroupPayments {
   /** Per group, how many times it was forgotten in this run: notes read from its history before that are not kept. */
   private readonly ends = new Map<string, number>();
   private queue = Promise.resolve();
+  /** A `sync` pass queued and not started yet, while nothing was queued after it. */
+  private waitingPass?: Promise<void>;
+  /**
+   * A pass says again only what may have changed since the last one (`author`): a record that is another object now,
+   * one that sits elsewhere, the requests and payments that name each other, and a note written or dropped since. Every
+   * record was said again on every payment change: 30-60 ms with 5,000 group payments, to find the one that changed.
+   */
+  private readonly seen = new Map<string, Seen>();
+  /** Per request id, the records the last pass saw answer it (`requestId`). */
+  private readonly answering = new Map<string, Set<string>>();
+  /** Per note (`Seen.note`), the records the last pass saw under it: one alias of a payment reads what another wrote. */
+  private readonly sharing = new Map<string, Set<string>>();
+  /** Per group, who was in it at the last pass: whoever joins or leaves changes what may be said of every payment in it. */
+  private readonly rosters = new Map<string, ReadonlySet<string>>();
+  /** Per federation a record names, its network at the last pass. */
+  private readonly networks = new Map<string, string | undefined>();
+  /** Notes written or dropped since the last pass began, as `<group> <wire id>`: what a record says reads its note. */
+  private touched = new Set<string>();
+  /** The next pass says every record: the first of this run, after a group was forgotten, or after a pass failed. */
+  private everything = true;
+  private passes = 0;
 
-  constructor(private readonly host: GroupPaymentsHost) {}
+  /** `every`: each pass says every record again, as the first of a run does (what the tests hold the others to). */
+  constructor(private readonly host: GroupPaymentsHost, private readonly every = false) {}
 
   /** A `group-pay` frame from the member an edge is pinned to. */
   receive(groupId: string, author: string, raw: unknown): Promise<void> {
@@ -243,7 +291,14 @@ export class GroupPayments {
   }
 
   /** Says what changed about this device's own payments in groups. The engine calls it whenever payments change. */
-  sync(): Promise<void> { return this.run(() => this.author()); }
+  sync(): Promise<void> {
+    // A pass still waiting, last in line, reads the payments when it starts: it says this change too. Twenty saves in a
+    // row each queueing its own pass took 370 ms with 3,000 group payments, to say nothing new.
+    if (this.waitingPass) return this.waitingPass;
+    const pass = this.run(() => { if (this.waitingPass === pass) this.waitingPass = undefined; return this.author(); });
+    this.waitingPass = pass;
+    return pass;
+  }
 
   /** An edge came up: the member hears again what I said lately, in case it missed it. */
   edgeReady(groupId: string, linkId: string): Promise<void> {
@@ -266,9 +321,12 @@ export class GroupPayments {
     this.waiting.delete(groupId);
     this.ends.set(groupId, (this.ends.get(groupId) ?? 0) + 1);
     this.forgotten++;
+    this.everything = true;
   }
 
   private run(task: () => Promise<void>): Promise<void> {
+    // Anything queued after a waiting pass is not seen by it: the next change queues a pass of its own.
+    this.waitingPass = undefined;
     const next = this.queue.then(task, task);
     this.queue = next.catch(() => {});
     return next;
@@ -278,18 +336,111 @@ export class GroupPayments {
     const all = this.host.payments();
     // Once per group per pass: a device may keep many payments, in few groups.
     const known = new Map<string, ReturnType<GroupPaymentsHost["membership"]>>();
+    const rostersChanged = new Set<string>();
     let forgotten = this.forgotten;
     const membership = (groupId: string) => {
       // A group left while this pass ran: asked again, so nothing more is said in it.
       if (forgotten !== this.forgotten) { known.clear(); forgotten = this.forgotten; }
-      if (!known.has(groupId)) known.set(groupId, this.host.membership(groupId));
+      if (!known.has(groupId)) {
+        const m = this.host.membership(groupId), before = this.rosters.get(groupId);
+        known.set(groupId, m);
+        if (m && before && !sameMembers(before, m.members)) rostersChanged.add(groupId);
+        if (m) this.rosters.set(groupId, m.members);
+      }
       return known.get(groupId);
     };
+    const every = this.every || this.everything, touched = this.touched;
+    this.everything = false;
+    this.touched = new Set();
+    try {
+      const changed = this.changed(all, membership, rostersChanged, touched);
+      if (!every && !changed.size) return;
+      await this.say(all, every ? undefined : changed, membership);
+    } catch (error) {
+      // Whatever this pass did not get to is said by the next one.
+      this.everything = true;
+      throw error;
+    }
+  }
+
+  /**
+   * The records the last pass saw otherwise, by id: another object, gone, or sitting elsewhere; in a group whose roster
+   * changed; naming a federation whose network changed; whose note was written or dropped since (`touched`); and the
+   * requests and payments these name, both ways (a request says who paid it from its payments).
+   */
+  private changed(all: readonly PaymentView[], membership: GroupPaymentsHost["membership"], rostersChanged: ReadonlySet<string>, touched: ReadonlySet<string>): Set<string> {
+    const pass = ++this.passes, changed = new Set<string>();
+    const edges = new Map<string, ReturnType<GroupPaymentsHost["edgeOf"]>>();
+    const edgeOf = (linkId: string) => { if (!edges.has(linkId)) edges.set(linkId, this.host.edgeOf(linkId)); return edges.get(linkId); };
+    const networksChanged = new Set<string>(), asked = new Set<string>();
+    const answer = (requestId: string | undefined, id: string, add: boolean) => {
+      if (!requestId) return;
+      if (!add) changed.add(requestId);
+      index(this.answering, requestId, id, add);
+    };
+    let present = 0;
+    for (const p of all) {
+      let seen = this.seen.get(p.id);
+      if (seen?.view !== p) {
+        if (seen) answer(seen.view.requestId, p.id, false);
+        else this.seen.set(p.id, seen = { view: p, wire: paymentWireId(p.id), pass: 0 });
+        seen.view = p;
+        seen.federation = !p.target && !p.network ? federationOf(p) : undefined;
+        answer(p.requestId, p.id, true);
+        changed.add(p.id);
+      }
+      if (seen.pass !== pass) { seen.pass = pass; present++; }
+      const at = this.placement(p, membership, edgeOf);
+      if (seen.groupId !== at?.groupId || seen.me !== at?.me || seen.peer !== at?.peer) {
+        const note = at && `${at.groupId} ${seen.wire}`;
+        if (note !== seen.note) { index(this.sharing, seen.note, p.id, false); index(this.sharing, note, p.id, true); }
+        Object.assign(seen, { groupId: at?.groupId, me: at?.me, peer: at?.peer, note });
+        changed.add(p.id);
+      }
+      if (seen.note && touched.has(seen.note)) changed.add(p.id);
+      if (seen.federation && !asked.has(seen.federation)) {
+        asked.add(seen.federation);
+        const network = this.host.federationNetwork?.(seen.federation);
+        if (this.networks.has(seen.federation) && this.networks.get(seen.federation) !== network) networksChanged.add(seen.federation);
+        this.networks.set(seen.federation, network);
+      }
+    }
+    if (present !== this.seen.size) {
+      for (const [id, seen] of this.seen) {
+        if (seen.pass === pass) continue;
+        this.seen.delete(id);
+        answer(seen.view.requestId, id, false);
+        index(this.sharing, seen.note, id, false);
+      }
+    }
+    if (rostersChanged.size || networksChanged.size) {
+      for (const [id, seen] of this.seen) {
+        if ((seen.groupId && rostersChanged.has(seen.groupId)) || (seen.federation && networksChanged.has(seen.federation))) changed.add(id);
+      }
+    }
+    for (const id of [...changed]) {
+      const requestId = this.seen.get(id)?.view.requestId;
+      if (requestId) changed.add(requestId);
+      for (const answerId of this.answering.get(id) ?? []) changed.add(answerId);
+    }
+    return changed;
+  }
+
+  /** Says what this device says about `only` of its records (every one when none), in the order the desk keeps them. */
+  private async say(all: readonly PaymentView[], only: ReadonlySet<string> | undefined, membership: GroupPaymentsHost["membership"]): Promise<void> {
+    // Another record under the note of one said now reads it as written: said too when it was, before its turn.
+    const sharing = new Set<string>();
+    if (only) for (const id of only) { const note = this.seen.get(id)?.note; for (const other of (note && this.sharing.get(note)) || []) if (!only.has(other)) sharing.add(other); }
+    const saidNow = (id: string) => !only || only.has(id) || sharing.has(id);
     // A request's payments, found once per pass: each request searching every record made a pass with 1,000 group
     // requests among 5,000 payments take 32 ms, on every payment change.
-    const answers = new Map<string, PaymentView[]>();
-    for (const x of all) if (x.requestId) { const list = answers.get(x.requestId); if (list) list.push(x); else answers.set(x.requestId, [x]); }
-    for (const p of all) {
+    const answers = new Map<string, PaymentView[]>(), saying: PaymentView[] = [];
+    for (const x of all) {
+      if (x.requestId && saidNow(x.requestId)) { const list = answers.get(x.requestId); if (list) list.push(x); else answers.set(x.requestId, [x]); }
+      if (saidNow(x.id)) saying.push(x);
+    }
+    for (const p of saying) {
+      if (sharing.has(p.id) && !this.touched.has(this.seen.get(p.id)?.note ?? "")) continue;
       const at = this.placement(p, membership);
       if (!at) continue;
       const notes = await this.load(at.groupId);
@@ -310,13 +461,13 @@ export class GroupPayments {
     }
   }
 
-  private placement(p: PaymentView, membership: GroupPaymentsHost["membership"]): Placement | undefined {
+  private placement(p: PaymentView, membership: GroupPaymentsHost["membership"], edgeOf: GroupPaymentsHost["edgeOf"] = linkId => this.host.edgeOf(linkId)): Placement | undefined {
     // What I made before this membership began was made in an earlier one under the same id (left, forgotten, or
     // another group's): said now, it would come back under my new key, to members who never were in it. Only my own
     // records go by this: their date is this device's clock, as the membership's is; a received one bears its sender's.
     const current = (m: ReturnType<GroupPaymentsHost["membership"]>) => !!m && !(p.direction === "out" && m.since !== undefined && p.createdAt < m.since);
     if (p.group) { const m = membership(p.group); return current(m) ? { groupId: p.group, me: m!.me } : undefined; }
-    const edge = this.host.edgeOf(p.linkId);
+    const edge = edgeOf(p.linkId);
     if (!edge) return undefined;
     const m = membership(edge.groupId);
     return current(m) ? { groupId: edge.groupId, me: m!.me, peer: edge.member } : undefined;
@@ -340,13 +491,14 @@ export class GroupPayments {
   private async write(groupId: string, me: string, note: GroupPayNote, notes: Map<string, GroupPayNote>): Promise<boolean> {
     if (this.notes.get(groupId) !== notes) return false;
     notes.set(note.id, note);
+    this.touched.add(`${groupId} ${paymentWireId(note.id)}`);
     // Nothing removes a note nobody described, and any member can make up fresh ones: at most WAITING of them stay.
     // Mine are not counted (my own payments bound them), so others' cannot push them out.
     let waiting = this.waiting.get(groupId);
     if (note.undescribed && !note.mine) {
       if (!waiting) this.waiting.set(groupId, waiting = new Set());
       waiting.add(note.id);
-      for (const id of waiting) { if (waiting.size <= WAITING) break; waiting.delete(id); notes.delete(id); }
+      for (const id of waiting) { if (waiting.size <= WAITING) break; waiting.delete(id); notes.delete(id); this.touched.add(`${groupId} ${paymentWireId(id)}`); }
     } else waiting?.delete(note.id);
     // Shown once the member it is about described it; what others said about it waits here until then.
     if (note.undescribed) return true;

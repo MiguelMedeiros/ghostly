@@ -63,16 +63,16 @@ describe("--type", () => {
       if (!file.endsWith(".ts")) continue;
       for (const line of readFileSync(join(src, file), "utf8").split("\n")) {
         // An event's id starts with its type (`chat.held:${…}`); `type: "events.gap"` is written whole.
-        for (const m of line.matchAll(/`([a-z]+(?:\.[a-z]+)+):\$\{|type: "([a-z]+(?:\.[a-z]+)+)"/g)) emitted.add(m[1] ?? m[2]);
+        for (const m of line.matchAll(/`([a-z_]+(?:\.[a-z_]+)+):\$\{|type: "([a-z_]+(?:\.[a-z_]+)+)"/g)) emitted.add(m[1] ?? m[2]);
         // A type chosen on the line that emits it, or held in a `type` first (`group.sent`, `message.received`).
-        if (/\.emit(?:Live)?\(|const type = /.test(line)) for (const m of line.matchAll(/"([a-z]+(?:\.[a-z]+)+)"/g)) emitted.add(m[1]);
+        if (/\.emit(?:Live)?\(|const type = /.test(line)) for (const m of line.matchAll(/"([a-z_]+(?:\.[a-z_]+)+)"/g)) emitted.add(m[1]);
       }
     }
     // `${kind}.pinned`, kind "chat" or "group" (events.ts `pinned`).
     emitted.add("chat.pinned").add("group.pinned");
     expect([...emitted].filter((type) => !EVENT_TYPES.includes(type))).toEqual([]);
     expect(EVENT_TYPES.filter((type) => !emitted.has(type))).toEqual([]);
-    expect(EVENT_FAMILIES).toEqual(["agent", "app", "button", "call", "chat", "daemon", "events", "file", "group", "identity", "message", "payment", "typing"]);
+    expect(EVENT_FAMILIES).toEqual(["agent", "app", "button", "call", "chat", "companion", "daemon", "escrow", "events", "file", "group", "identity", "message", "payment", "typing"]);
   });
 
   it("a first word that is no family is a usage error naming them; a type no event has is said on stderr", () => {
@@ -90,7 +90,7 @@ describe("--type", () => {
       expect(error, type).toBeInstanceOf(CliError);
       expect((error as CliError).code).toBe("usage");
     }
-    expect(() => check("bogus")).toThrow("--type takes a type, or a family (agent, app, button, call, chat, daemon, events, file, group, identity, message, payment, typing)");
+    expect(() => check("bogus")).toThrow("--type takes a type, or a family (agent, app, button, call, chat, companion, daemon, escrow, events, file, group, identity, message, payment, typing)");
     // A typo inside a family, or a dotted family name written with no trailing dot: kept, and said.
     check("message.recieved", "group.typing");
     expect(warned).toEqual([
@@ -219,8 +219,14 @@ describe("hooks", () => {
     expect((JSON.parse(lines[1]) as { untrusted: { text: string } }).untrusted.text).toBe(text);
   });
 
-  it("run without the backup passphrase or the webhook's URL in their environment", () => {
-    const env = hookEnv({ PATH: "/bin", GHOSTLY_BACKUP_PASSPHRASE: "correct horse", GHOSTLY_WEBHOOK: "http://127.0.0.1:1/hook?token=s3cret", GHOSTLY_PROFILE: "bot" });
+  it("run without the backup or profile passphrase or the webhook's URL in their environment", () => {
+    const env = hookEnv({
+      PATH: "/bin",
+      GHOSTLY_BACKUP_PASSPHRASE: "correct horse",
+      GHOSTLY_PROFILE_PASSPHRASE: "solar meadow",
+      GHOSTLY_WEBHOOK: "http://127.0.0.1:1/hook?token=s3cret",
+      GHOSTLY_PROFILE: "bot",
+    });
     expect(env).toEqual({ PATH: "/bin", GHOSTLY_PROFILE: "bot" });
   });
 
@@ -676,6 +682,36 @@ describe("listen with an allowlist and --turns", () => {
     expect(ids).toEqual(["first", "keyed", "second", "third"]);
   });
 
+  it("a chat whose contact key is not known yet is asked as its event comes, not behind a slow hook: its later events never pause the feed", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ghostly-listen-"));
+    const cursor = join(dir, "cursor"), gate = join(dir, "gate"), got = join(dir, "got");
+    const peerOf = vi.fn(async (chat: string) => ({ c1: KEY, c2: OTHER_KEY })[chat] ?? null);
+    const handle = eventHandler({
+      types: [], cursor, print: false, write: () => true, exec: `while [ ! -f '${gate}' ]; do sleep 0.05; done; cat >> '${got}'`,
+      allow: new Allowlist(new Set(), new Set([KEY]), new Set(), peerOf),
+    });
+    let paused = 0;
+    const feed = new Feed(handle, undefined, () => paused++, () => {});
+    let last!: GhostlyEvent;
+    try {
+      // Right after the start no chat's key is known: the owner's first event holds the hook.
+      feed.take(received("c1", "first", "one"));
+      // Another contact's chat, never asked before: its lookup starts now, not once the hook ends.
+      feed.take(received("c2", "learn", "x"));
+      await new Promise((resolve) => setImmediate(resolve));
+      for (let i = 0; i < MAX_BEHIND + 10; i++) feed.take(received("c2", `c${i}`, "spam"));
+      feed.take(last = received("c1", "second", "two"));
+      // Before, each of them waited for its lookup behind the hook: behind 1012, and the feed paused.
+      expect(paused).toBe(0);
+      expect(handle.behind()).toBeLessThanOrEqual(3);
+    } finally { writeFileSync(gate, ""); }
+    await vi.waitFor(() => expect(readFileSync(cursor, "utf8").trim()).toBe(String(last.seq)));
+    // One lookup per chat: c2's later events are decided by the key it brought back.
+    expect(peerOf.mock.calls.map(([chat]) => chat)).toEqual(["c1", "c2"]);
+    const ids = readFileSync(got, "utf8").trim().split("\n").map((line) => (JSON.parse(line) as { message: { id: string } }).message.id);
+    expect(ids).toEqual(["first", "second"]);
+  });
+
   it("a step that throws is said on stderr; the cursor moves on and later events are still handled", async () => {
     const dir = mkdtempSync(join(tmpdir(), "ghostly-listen-"));
     const cursor = join(dir, "cursor");
@@ -1040,10 +1076,10 @@ describe("listen with an allowlist and --turns", () => {
     await handle.idle();
     await vi.waitFor(() => expect(Number(readFileSync(cursor, "utf8").trim())).toBe(frames.at(-1)!.seq));
     expect(lines.map((line) => (JSON.parse(line) as { seq: number }).seq)).toEqual([wanted.seq]);
-    // With nothing at work, a dropped event moves the cursor at once.
+    // With nothing at work, a dropped event moves the cursor too (one write per CURSOR_WRITE_MS, listenCursorWrites).
     const late = other("app.message", { chat: "c1", data: "y" });
     feed.take(late);
-    expect(Number(readFileSync(cursor, "utf8").trim())).toBe(late.seq);
+    await vi.waitFor(() => expect(Number(readFileSync(cursor, "utf8").trim())).toBe(late.seq));
   });
 
   it("--turns takes the place of --type", async () => {

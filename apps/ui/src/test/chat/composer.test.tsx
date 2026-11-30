@@ -227,7 +227,7 @@ describe("the + menu", () => {
     expect(screen.getByTestId("menu-backdrop")).toBeInTheDocument();
     await user.click(screen.getByTestId("composer-identities-button"));
     expect(screen.queryByTestId("composer-menu")).not.toBeInTheDocument();
-    expect(screen.getByTestId("composer-identities")).toBeInTheDocument();
+    expect(await screen.findByTestId("composer-identities")).toBeInTheDocument();
   });
 
   it("in a group, offers only what groups carry", async () => {
@@ -1091,6 +1091,22 @@ describe("the composer in forced colors", () => {
       const send = screen.getByRole("button", { name: "Send message" });
       for (const c of FORCED_EDGE) expect(send).toHaveClass(c);
     });
+  });
+});
+
+// covers: app.mobile-layout, settings.text-size
+describe("the composer's placeholder at a larger text size (composer.css)", () => {
+  /**
+   * The field is one line tall. On a 320px phone at 150% of the browser's text size, "Mensagem…" or "メッセージ…" wrapped
+   * and its second line was cut through. The placeholder stays on its one line, cut at the field's edge (Chromium
+   * draws no "…" for a textarea's placeholder).
+   */
+  const CSS = readFileSync(join(fileURLToPath(import.meta.url), "../../../components/composer/composer.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+
+  it("the placeholder never wraps to a second line", () => {
+    const placeholder = CSS.match(/\.composer-textarea::placeholder\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(placeholder).toMatch(/white-space:\s*nowrap;/);
+    expect(placeholder).toMatch(/overflow:\s*hidden;/);
   });
 });
 

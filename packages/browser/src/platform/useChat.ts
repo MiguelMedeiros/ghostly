@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type * as Desktop from "../../../../apps/ui/src/hooks/useChat";
+import type { UseChatHook } from "../../../../apps/ui/src/hooks/useChat";
 import {
   addMessage,
   addMissedCall,
   deleteMessage as deleteStoredMessage,
   uncountMissedCall as uncountStoredMissedCall,
   getInviteCode,
+  getLastReadCount,
   hasAnnouncedJoin,
+  isSessionSyncActive,
   loadSession,
   loadShownSession,
   markJoinAnnounced,
@@ -69,12 +71,10 @@ function landedRows(pending: ChatMessage[], history: ChatMessage[]): ReadonlySet
 }
 
 /**
- * Stands in for Desktop's `useChat`. Same contract towards the Chat page, but
- * the Pkarr loop it used to run lives in the peer (`LinkSession` in
- * `@ghostly/core`, a port of that very loop), so it keeps running when no
- * page is open. The session in localStorage is kept exactly as Desktop keeps it.
+ * Browser peer `useChat` implementation. The Pkarr loop runs in the peer
+ * (`LinkSession` in `@ghostly/core`) so it stays live when no page is open.
  */
-export const useChat: typeof Desktop.useChat = (params) => {
+export const useChat: UseChatHook = (params) => {
   const peerPubKey = params?.peerPubKeyB64;
   // Only what the chat shows of the engine's state, compared by content: the engine sends its whole state anew on every
   // change (up to 20 a second while a file moves), and the whole of it drew this chat on each, and every chat kept
@@ -197,6 +197,22 @@ export const useChat: typeof Desktop.useChat = (params) => {
     });
     return () => { off(); handled(); };
   }, [linkId]);
+
+  const [hydratedForLink, setHydratedForLink] = useState<string | null>(null);
+  useEffect(() => {
+    if (!linkId) return;
+    if (engine.messages?.has(linkId)) {
+      setHydratedForLink(linkId);
+      return;
+    }
+    // The rows are read again with it: the sync's `session-updated` for a whole history comes a moment later, and in
+    // between the chat was read (`loaded`) with none of them, so it said it had no messages.
+    return engine.onMessages?.((id) => {
+      if (id !== linkId) return;
+      reload();
+      setHydratedForLink(id);
+    });
+  }, [linkId, reload]);
 
   /**
    * `replyTo`: the id of the message of this chat the text answers; the engine keeps the reply with it (WISP 400 § Replies).
@@ -415,9 +431,15 @@ export const useChat: typeof Desktop.useChat = (params) => {
     peerAck: link?.peerAck ?? 0,
   };
 
+  const historyReady = !isSessionSyncActive()
+    || sessionMessages.length > 0
+    || (linkId
+      ? hydratedForLink === linkId || !!engine.messages?.has(linkId) || (!linkNow?.lastMessageAt && getLastReadCount(sessionId) === 0 && !!getInviteCode(sessionId))
+      : engine.state !== null && getLastReadCount(sessionId) === 0);
+
   return {
     messages,
-    loaded: !!sessionId && loadedFor === sessionId,
+    loaded: !!sessionId && loadedFor === sessionId && historyReady,
     status,
     lastSync: linkNow?.lastSyncAt || null,
     isSending,
