@@ -281,6 +281,12 @@ const DEFAULT_RECOVERY_INTERVAL_MS = 30_000;
  * the quote, is down or hangs, or keeps a slow on-chain melt PENDING): the wait doubles from the recovery interval.
  */
 const RECOVERY_BACKOFF_CAP_MS = 10 * 60_000;
+/**
+ * The longest wait between two recovery asks about a Boltz withdrawal whose lockup is seen unspent but not yet mined:
+ * its claim is built at the first confirmation, which a 10-minute backoff would put off by up to 10 minutes, closer to
+ * the swap's timeout.
+ */
+const LOCKUP_CONFIRMATION_PACE_CAP_MS = 60_000;
 const DEFAULT_HTTP_TIMEOUT_MS = 20_000;
 const MAX_HTTP_RESPONSE_CHARS = 256 * 1024;
 const MELT_ONCHAIN_HTTP_TIMEOUT_MS = 120_000;
@@ -492,6 +498,8 @@ export class CashuOnchainManager {
   /** When `recoveryTimer` fires: a pass due sooner replaces it, one due later leaves it. */
   private recoveryTimerAt = 0;
   private readonly activeSwaps = new Map<string, Promise<StoredOnchainSwap>>();
+  /** Boltz withdrawals whose lockup the last check saw unspent but not yet mined: their claim waits for it. */
+  private readonly unconfirmedLockups = new Set<string>();
   /**
    * Each stored withdrawal's own recovery pace: asked at the recovery interval, then twice as late after every pass
    * that brought no news about it, up to `RECOVERY_BACKOFF_CAP_MS`. In memory: an app start asks every one at once.
@@ -1948,15 +1956,21 @@ export class CashuOnchainManager {
     });
   }
 
+  /**
+   * A lockup Boltz names, as Esplora has it: unspent, at the swap's script, and mined. One Esplora shows unspent but
+   * not yet mined is `{ unconfirmed: true }` unless another one has it mined: the claim, which shows the preimage, waits
+   * for the lockup's first confirmation.
+   */
   private async verifyLockupCandidateOnEsplora(params: {
     candidateTxid: string;
     expectedScriptPubKeyHex: string;
     minAmountSats: number;
     esploraUrls: readonly string[];
     signal?: AbortSignal;
-  }): Promise<BoltzLockupUtxo | undefined> {
+  }): Promise<{ utxo?: BoltzLockupUtxo; unconfirmed?: boolean }> {
     const wantedTxid = params.candidateTxid.trim().toLowerCase();
-    if (!/^[0-9a-f]{64}$/.test(wantedTxid)) return undefined;
+    if (!/^[0-9a-f]{64}$/.test(wantedTxid)) return {};
+    let unconfirmed = false;
 
     for (const esplora of params.esploraUrls) {
       try {
@@ -1980,16 +1994,31 @@ export class CashuOnchainManager {
         );
         if (outspendRes.status !== 200) continue;
         const outspend = parseJsonSafe(outspendRes.body, "Esplora /tx/outspend") as { spent?: unknown };
-        if (outspend?.spent === false) {
-          return utxo;
-        }
+        if (outspend?.spent !== false) continue;
+
+        const statusRes = await boundedFetch(
+          this.fetcher,
+          `${esplora}/tx/${wantedTxid}/status`,
+          {},
+          this.httpTimeoutMs,
+          params.signal,
+        );
+        if (statusRes.status !== 200) continue;
+        const status = parseJsonSafe(statusRes.body, "Esplora /tx/status") as { confirmed?: unknown };
+        if (status?.confirmed === true) return { utxo };
+        unconfirmed = true;
       } catch {
         // Try next Esplora endpoint.
       }
     }
-    return undefined;
+    return unconfirmed ? { unconfirmed } : {};
   }
 
+  /**
+   * One check of a Boltz withdrawal's lockup. The claim, which shows the preimage, is built only on a lockup with at
+   * least one confirmation: one seen unspent in the mempool only puts the withdrawal in `unconfirmedLockups`, which
+   * keeps its recovery at a steady pace (`LOCKUP_CONFIRMATION_PACE_CAP_MS`) until it is mined.
+   */
   private async inspectBoltzLockup(
     swap: StoredOnchainSwap,
     verifiedTree: VerifiedBoltzReverseSwapTree,
@@ -1998,8 +2027,10 @@ export class CashuOnchainManager {
     const esploraUrls = swap.esploraUrls ?? DEFAULT_ESPLORA_URLS[swap.bitcoinNetwork];
     const boltzUrl = swap.boltzUrl;
     const tipHeight = await this.fetchCurrentBlockHeight(esploraUrls);
+    this.unconfirmedLockups.delete(swap.id);
+    let lockupUnconfirmed = false;
 
-    // 1. Check Esplora unspent UTXOs at `lockupAddress` first (authoritative mempool/chain proof).
+    // 1. Check Esplora unspent UTXOs at `lockupAddress` first (authoritative chain proof; a mempool-only one waits).
     for (const esplora of esploraUrls) {
       try {
         const res = await boundedFetch(
@@ -2012,8 +2043,8 @@ export class CashuOnchainManager {
         if (res.status === 200) {
           const utxos = parseJsonSafe(res.body, "Esplora /address/utxo");
           if (Array.isArray(utxos)) {
-            const match = utxos.find(
-              (u): u is { txid: string; vout: number; value: number } =>
+            const matches = utxos.filter(
+              (u): u is { txid: string; vout: number; value: number; status?: { confirmed?: unknown } } =>
                 !!u &&
                 typeof u === "object" &&
                 typeof (u as { txid?: unknown }).txid === "string" &&
@@ -2025,6 +2056,7 @@ export class CashuOnchainManager {
                 Number.isSafeInteger((u as { value: number }).value) &&
                 (u as { value: number }).value >= swap.expectedOnchainAmountSats,
             );
+            const match = matches.find((u) => u.status?.confirmed === true);
             if (match) {
               return {
                 utxo: {
@@ -2036,6 +2068,7 @@ export class CashuOnchainManager {
                 tipHeight,
               };
             }
+            if (matches.length > 0) lockupUnconfirmed = true;
           }
         }
       } catch {
@@ -2117,9 +2150,10 @@ export class CashuOnchainManager {
               esploraUrls,
               signal,
             });
-            if (verifiedOnEsplora) {
-              return { utxo: verifiedOnEsplora, tipHeight };
+            if (verifiedOnEsplora.utxo) {
+              return { utxo: verifiedOnEsplora.utxo, tipHeight };
             }
+            if (verifiedOnEsplora.unconfirmed) lockupUnconfirmed = true;
           }
           if (typeof parsed?.status === "string" && BOLTZ_FAILED_STATUSES.has(parsed.status)) {
             const reason =
@@ -2142,16 +2176,18 @@ export class CashuOnchainManager {
           esploraUrls,
           signal,
         });
-        if (verifiedOnEsplora) {
-          return { utxo: verifiedOnEsplora, tipHeight };
+        if (verifiedOnEsplora.utxo) {
+          return { utxo: verifiedOnEsplora.utxo, tipHeight };
         }
+        if (verifiedOnEsplora.unconfirmed) lockupUnconfirmed = true;
       }
     }
 
+    if (lockupUnconfirmed) this.unconfirmedLockups.add(swap.id);
     if (tipHeight !== undefined && swap.timeoutBlockHeight !== undefined && tipHeight >= swap.timeoutBlockHeight) {
       return {
         tipHeight,
-        terminalFailure: `Boltz reverse swap reached timeoutBlockHeight (${swap.timeoutBlockHeight}) without lockup`,
+        terminalFailure: `Boltz reverse swap reached timeoutBlockHeight (${swap.timeoutBlockHeight}) without ${lockupUnconfirmed ? "a confirmed lockup" : "lockup"}`,
       };
     }
 
@@ -2708,6 +2744,7 @@ export class CashuOnchainManager {
     const openIds = new Set(open.map((s) => s.id));
     this.recoveryPace.keepOnly(openIds);
     for (const id of this.recoveryMarks.keys()) if (!openIds.has(id)) this.recoveryMarks.delete(id);
+    for (const id of this.unconfirmedLockups) if (!openIds.has(id)) this.unconfirmedLockups.delete(id);
     const wantedMints = params?.mints ? new Set(params.mints) : undefined;
     const pending = open.filter(
       (s) => (!params?.network || s.network === params.network) && (!wantedMints || wantedMints.has(s.mint)),
@@ -2742,7 +2779,11 @@ export class CashuOnchainManager {
         return;
       }
       const after = updated ? rowMark(updated) : mark;
-      this.recoveryPace.missed(swap.id, Date.now(), after !== mark);
+      // A lockup seen but not yet mined: asked at least every minute, so the claim follows its first confirmation.
+      const lockupCap = this.unconfirmedLockups.has(swap.id)
+        ? Math.max(this.recoveryIntervalMs, LOCKUP_CONFIRMATION_PACE_CAP_MS)
+        : undefined;
+      this.recoveryPace.missed(swap.id, Date.now(), after !== mark, lockupCap);
       this.recoveryMarks.set(swap.id, after);
       nextAt = Math.min(nextAt, this.recoveryPace.at(swap.id, Date.now()));
     };

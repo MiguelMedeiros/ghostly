@@ -477,7 +477,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
       if (url.startsWith(`${esploraUrl}/address/`) && url.endsWith("/utxo")) {
         if (!lockupUtxo) return jsonResponse([]);
         return jsonResponse([
-          { txid: lockupUtxo.txid, vout: lockupUtxo.vout, value: lockupUtxo.amountSats },
+          { txid: lockupUtxo.txid, vout: lockupUtxo.vout, value: lockupUtxo.amountSats, status: { confirmed: true, block_height: 499 } },
         ]);
       }
       if (url === `${boltzUrl}/v2/chain/BTC/transaction` && init?.method === "POST") {
@@ -659,7 +659,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
       }
       if (url.startsWith(`${esploraUrl}/address/`) && url.endsWith("/utxo")) {
         if (!lockupVisibleInMempool || !lockupUtxo) return jsonResponse([]);
-        return jsonResponse([{ txid: lockupUtxo.txid, vout: lockupUtxo.vout, value: lockupUtxo.amountSats }]);
+        return jsonResponse([{ txid: lockupUtxo.txid, vout: lockupUtxo.vout, value: lockupUtxo.amountSats, status: { confirmed: true, block_height: 499 } }]);
       }
       if (url.includes("/v2/swap/") && !url.endsWith("/reverse")) {
         return jsonResponse({ status: "invoice.set" });
@@ -1204,7 +1204,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
       }
       if (url.startsWith(`${esploraUrl}/address/`) && url.endsWith("/utxo")) {
         if (!lockupUtxo) return jsonResponse([]);
-        return jsonResponse([{ txid: lockupUtxo.txid, vout: lockupUtxo.vout, value: lockupUtxo.amountSats }]);
+        return jsonResponse([{ txid: lockupUtxo.txid, vout: lockupUtxo.vout, value: lockupUtxo.amountSats, status: { confirmed: true, block_height: 499 } }]);
       }
       if (url === `${esploraUrl}/tx` && init?.method === "POST") {
         const txHex = String(init.body);
@@ -1469,7 +1469,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
       }
       if (url.startsWith(`${esploraUrl}/address/`) && url.endsWith("/utxo")) {
         if (!lockupUtxo) return jsonResponse([]);
-        return jsonResponse([{ txid: lockupUtxo.txid, vout: lockupUtxo.vout, value: lockupUtxo.amountSats }]);
+        return jsonResponse([{ txid: lockupUtxo.txid, vout: lockupUtxo.vout, value: lockupUtxo.amountSats, status: { confirmed: true, block_height: 499 } }]);
       }
       if (url === `${esploraUrl}/tx` && init?.method === "POST") {
         esploraPostAttempts += 1;
@@ -1689,11 +1689,12 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
     const boltzUrl = "http://127.0.0.1:9001";
     const esploraUrl = "http://127.0.0.1:47002";
 
-    // 11a. SSRF & query/fragment filtering on custom boltzUrl / esploraUrls.
+    // 11a. SSRF & query/fragment filtering on custom boltzUrl / esploraUrls (offline: nothing here may reach the network).
     const baseWallet = new CashuWallet(
       () => [TEST_MINT],
       { onChange: vi.fn(), onTestMintNeeded: vi.fn(), onQuotePaid: vi.fn(), onMeltResolved: vi.fn() },
       () => [TEST_MINT],
+      { fetch: vi.fn(async () => Promise.reject(new TypeError("offline"))) as unknown as typeof fetch },
     );
     for (const badUrl of [
       "https://10.0.0.1/api",
@@ -2137,7 +2138,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
       }
       if (url.startsWith(`${esploraUrl}/address/`) && url.endsWith("/utxo")) {
         if (!lockupUtxo || tx1MinedBeforeBumpPost) return jsonResponse([]);
-        return jsonResponse([{ txid: lockupUtxo.txid, vout: lockupUtxo.vout, value: lockupUtxo.amountSats }]);
+        return jsonResponse([{ txid: lockupUtxo.txid, vout: lockupUtxo.vout, value: lockupUtxo.amountSats, status: { confirmed: true, block_height: 499 } }]);
       }
       if (url === `${esploraUrl}/tx` && init?.method === "POST") {
         const txHex = String(init.body);
