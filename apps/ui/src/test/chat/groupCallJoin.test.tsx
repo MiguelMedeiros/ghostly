@@ -401,6 +401,37 @@ describe("a group call in the Android app", () => {
     expect(serviceTold()).toHaveLength(2);
   });
 
+  // Android takes one permission ask at a time: the microphone's, asked as the room was joined while the notifications
+  // dialog was up, was cancelled, the WebView took that for a grant, and the call began muted with a device error.
+  it("asks for notifications only once the join's own microphone ask is over", async () => {
+    (window as unknown as { __TAURI_INTERNALS__?: object }).__TAURI_INTERNALS__ = {};
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(ANDROID);
+    tauri.invoke.mockImplementation(async (command: string, args?: unknown) =>
+      (command === "native_notification_permission" ? ((args as { request: boolean }).request ? "granted" : "default") : tauri.answer(command)));
+    const noticesAsked = () => tauri.invoke.mock.calls.filter(([command, args]) => command === "native_notification_permission" && (args as { request: boolean }).request).length;
+    let connected!: () => void;
+    FakeRoom.connecting = new Promise((done) => { connected = done; });
+    answerPass(() => pass());
+    const { user } = joinButton();
+    await user.click(screen.getByTestId("group-call-join"));
+    await waitFor(() => expect(FakeRoom.rooms[0]?.connect).toHaveBeenCalled());
+    let micAnswered!: () => void;
+    FakeRoom.rooms[0].localParticipant.setMicrophoneEnabled.mockImplementationOnce(async function (this: { isMicrophoneEnabled: boolean }) {
+      await new Promise<void>((done) => { micAnswered = done; });
+      this.isMicrophoneEnabled = true;
+    });
+    await new Promise((done) => setTimeout(done, 20));
+    expect(noticesAsked()).toBe(0);
+
+    await act(async () => connected());
+    await waitFor(() => expect(FakeRoom.rooms[0].localParticipant.setMicrophoneEnabled).toHaveBeenCalledWith(true, expect.anything()));
+    await new Promise((done) => setTimeout(done, 20));
+    expect(noticesAsked()).toBe(0);
+
+    await act(async () => micAnswered());
+    await waitFor(() => expect(noticesAsked()).toBe(1));
+  });
+
   it("holds nothing outside the Android app", async () => {
     answerPass(() => pass());
     const { user } = joinButton();
