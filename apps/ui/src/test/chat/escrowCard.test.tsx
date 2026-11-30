@@ -23,8 +23,10 @@ import { CreateEscrowModal } from "../../components/CreateEscrowModal";
 import { pickFeaturedEscrow, summaryToEscrowCard } from "../../components/escrowCard/activeBarModel";
 import { EscrowCard } from "../../components/EscrowCard";
 import {
-  ESCROW_CARD_LOCALES,
   escrowCardTranslatorFor,
+  loadEscrowCardLocale,
+  loadedEscrowCardLocale,
+  type EscrowCardDict,
 } from "../../components/escrowCard/i18n";
 import {
   MAX_ESCROW_EVIDENCE_BYTES,
@@ -36,7 +38,7 @@ import {
 } from "../../components/escrowCard/verify";
 import { MessageBubble } from "../../components/MessageBubble";
 import { previewText } from "../../lib/chatList";
-import { LANGUAGE_OPTIONS } from "../../lib/settings";
+import { LANGUAGE_OPTIONS, type Language } from "../../lib/settings";
 import { getUnreadCount, markSessionAsRead, saveSession } from "../../lib/storage";
 import {
   cardLabel,
@@ -48,6 +50,13 @@ import {
 } from "../../lib/statusCards";
 import { linkView } from "../fakeEngine";
 import { renderApp } from "../render";
+
+// Every language's card strings, loaded the way the bar and the create dialog load the app language's with their
+// chunk: these tests render the card, and check its strings, in each.
+await Promise.all(LANGUAGE_OPTIONS.map((o) => loadEscrowCardLocale(o.value)));
+const ESCROW_CARD_LOCALES = Object.fromEntries(
+  LANGUAGE_OPTIONS.map((o) => [o.value, loadedEscrowCardLocale(o.value)]),
+) as Record<Language, EscrowCardDict>;
 
 const BUYER_SK = new Uint8Array(32).fill(0x11);
 const SELLER_SK = new Uint8Array(32).fill(0x22);

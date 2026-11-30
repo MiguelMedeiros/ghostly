@@ -79,7 +79,15 @@ import { usePageShown } from "../hooks/usePageShown";
 import { ChatSearchBar, SearchIcon } from "../components/chat/ChatSearch";
 import { PinnedBar } from "../components/chat/PinnedBar";
 import { EscrowBarSlot } from "../components/chat/EscrowBarSlot";
-const CreateEscrowModal = lazy(() => import("../components/CreateEscrowModal").then((m) => ({ default: m.CreateEscrowModal })));
+import { loadSettings } from "../lib/settings";
+// With the app language's escrow card strings (a chunk per language), so the dialog opens in them, not in English.
+const CreateEscrowModal = lazy(async () => {
+  const [m] = await Promise.all([
+    import("../components/CreateEscrowModal"),
+    import("../components/escrowCard/i18n").then((i18n) => i18n.loadEscrowCardLocale(loadSettings().language)),
+  ]);
+  return { default: m.CreateEscrowModal };
+});
 import { OfflineBanner } from "../components/OfflineBanner";
 import { ReconnectingBanner } from "../components/ReconnectingBanner";
 import { MessageAnnouncer } from "../components/chat/MessageAnnouncer";
