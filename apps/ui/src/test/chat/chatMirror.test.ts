@@ -295,4 +295,37 @@ describe("the chat list's reaction line of a reaction taken back", () => {
     await tick();
     expect(loadSession(id)!.lastReaction).toMatchObject({ snippet: "message 2" });
   });
+
+  it("keeps the line the peer said before it started again under the page, and goes on telling a take-back after", async () => {
+    const id = "v", peer = id.repeat(52), linkId = `link-${id}`;
+    const row = (i: number): StoredMessage => ({ linkId, id: `peer_${i}`, text: `message ${i}`, sender: "peer", timestamp: NOW - (5 - i) * 1_000 }) as StoredMessage;
+    const note = (i: number, at: number, emoji = "👍"): ReactionNote => ({ at, by: "me", emoji, snippet: `message ${i}`, mine: false, message: `peer_${i}` });
+    const link = (lastReaction?: ReactionNote) => linkView({ id: linkId, peerPubKeyZ32: peer, profile: "paired-chat/1", ...(lastReaction && { lastReaction }) });
+    saveSession({ id, profile: "paired-chat/1", mySeedB64: `seed-${id}`, peerPubKeyB64: peer, encKeyB64: "enc", messages: [], createdAt: NOW - 10_000 });
+    fakeEngine.update({ links: [link()] });
+    const { startSessionSync } = await import("@ghostly/browser/platform/sync");
+    startSessionSync();
+    fakeEngine.messages(linkId, [row(0), row(1), row(2)]);
+    await tick();
+    fakeEngine.update({ links: [link(note(0, NOW))] });
+    await tick();
+    expect(loadSession(id)!.lastReaction).toMatchObject({ snippet: "message 0" });
+
+    // The extension's peer starts again (its offscreen document replaced) and the page stays: the new peer's first page of
+    // this long chat holds no reaction, so it says none. The 👍 was never taken back.
+    fakeEngine.drop();
+    fakeEngine.state = { ...fakeEngine.state, links: [link()] };
+    await vi.waitFor(() => expect(fakeEngine.connectedSince).toHaveLength(2), { timeout: 5_000, interval: 50 });
+    fakeEngine.newestPage(linkId, [row(1), row(2)]);
+    await tick();
+    expect(loadSession(id)!.lastReaction).toMatchObject({ emoji: "👍", snippet: "message 0" });
+
+    // A reaction this peer said, taken back: the line goes back to none, as it says.
+    fakeEngine.update({ links: [link(note(2, NOW + 1_000, "❤️"))] });
+    await tick();
+    expect(loadSession(id)!.lastReaction).toMatchObject({ emoji: "❤️", snippet: "message 2" });
+    fakeEngine.update({ links: [link()] });
+    await tick();
+    expect(loadSession(id)!.lastReaction).toBeUndefined();
+  });
 });
