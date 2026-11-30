@@ -155,3 +155,79 @@ test("forced colors draw Settings' Text size preview's messages as bubbles with 
     expect(await bubbles.first().boundingBox()).toEqual(box);
   }
 });
+
+/** How far a control's fill as drawn stands from the page behind it (WCAG 2 contrast): 1 when it has none. */
+const fillAgainstPage = (control: Locator) => control.evaluate((node) => {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 1;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
+  type RGBA = [number, number, number, number];
+  const parse = (css: string): RGBA => {
+    ctx.clearRect(0, 0, 1, 1);
+    ctx.fillStyle = "rgba(0,0,0,0)";
+    ctx.fillStyle = css;
+    ctx.fillRect(0, 0, 1, 1);
+    const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
+    return [r, g, b, a / 255];
+  };
+  const over = (top: RGBA, below: RGBA): RGBA => [0, 1, 2].map((i) => top[i] * top[3] + below[i] * (1 - top[3])).concat(1) as RGBA;
+  const luminance = ([r, g, b]: RGBA) => {
+    const channel = (c: number) => ((c /= 255) <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+    return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+  };
+  const chain: Element[] = [];
+  for (let at: Element | null = node.parentElement; at; at = at.parentElement) chain.unshift(at);
+  const page = chain.reduce<RGBA>((below, at) => over(parse(getComputedStyle(at).backgroundColor), below), [255, 255, 255, 1]);
+  const fill = over(parse(getComputedStyle(node).backgroundColor), page);
+  const [hi, lo] = [luminance(fill), luminance(page)].sort((x, y) => y - x);
+  return Math.round(((hi + 0.05) / (lo + 0.05)) * 100) / 100;
+});
+
+/*
+ * My reaction under a message is marked by the accent's edge and tint (`aria-pressed`), and so is the quick bar's
+ * chosen emoji. Forced colors replace both with the page's colours: mine looked like the contact's. There it is filled
+ * with Highlight.
+ */
+test("forced colors still mark my reaction, under the message and in the quick bar", { tag: ["@feature:app.accessibility", "@feature:chat.reactions"] }, async ({ peer }) => {
+  const [alice, bob] = await Promise.all([peer("fc-react-alice"), peer("fc-react-bob")]);
+  await pair(alice, bob);
+  await say(bob, "lunch at one?");
+  await say(alice, "sounds good");
+  const row = (text: string) => chat(alice).locator("[data-message-row]").filter({ hasText: text }).last();
+  await expect(row("lunch at one?")).toBeVisible();
+  // Alice reacts to Bob's message; Bob to hers.
+  for (const [p, text, emoji] of [[alice, "lunch at one?", "👍"], [bob, "sounds good", "❤️"]] as const) {
+    const target = chat(p).locator("[data-message-row]").filter({ hasText: text }).last();
+    await target.hover();
+    await target.getByTestId("message-react-action").click();
+    await p.page.locator(`[data-testid="reaction-quick"][data-emoji="${emoji}"]`).click();
+  }
+  const mine = row("lunch at one?").getByTestId("reaction-chip");
+  const theirs = row("sounds good").getByTestId("reaction-chip");
+  await expect(mine).toHaveAttribute("aria-pressed", "true");
+  await expect(theirs).toHaveAttribute("aria-pressed", "false", { timeout: 30_000 });
+  await alice.page.addStyleTag({ content: "*, *::before, *::after { transition: none !important; animation: none !important; }" });
+  for (const scheme of ["dark", "light"] as const) {
+    await alice.page.emulateMedia({ forcedColors: "active", colorScheme: scheme });
+    expect.soft(await fillAgainstPage(mine), `my chip (${scheme}): a fill that stands out`).toBeGreaterThanOrEqual(3);
+    expect.soft(await fillAgainstPage(theirs), `the contact's chip (${scheme}): no fill`).toBe(1);
+    // The keyboard's focus on it (a Highlight outline, as the fill) stands off the fill, or the two are one.
+    await alice.page.keyboard.press("Shift");
+    await mine.focus();
+    expect.soft(await mine.evaluate((el) => el.matches(":focus-visible") && parseFloat(getComputedStyle(el).outlineOffset)), `my chip (${scheme}): its focus stands off the fill`).toBeGreaterThan(0);
+  }
+  // The quick bar on the message I reacted to: my emoji is the chosen one.
+  await row("lunch at one?").hover();
+  await row("lunch at one?").getByTestId("message-react-action").click();
+  const chosen = alice.page.locator('[data-testid="reaction-quick"][aria-pressed="true"]');
+  await expect(chosen).toHaveAttribute("data-emoji", "👍");
+  for (const scheme of ["dark", "light"] as const) {
+    await alice.page.emulateMedia({ forcedColors: "active", colorScheme: scheme });
+    expect.soft(await fillAgainstPage(chosen), `the quick bar's chosen emoji (${scheme}): a fill that stands out`).toBeGreaterThanOrEqual(3);
+    await chosen.hover();
+    expect.soft(await fillAgainstPage(chosen), `the quick bar's chosen emoji (${scheme}), hovered: the fill stays`).toBeGreaterThanOrEqual(3);
+    await alice.page.keyboard.press("Shift");
+    await chosen.focus();
+    expect.soft(await chosen.evaluate((el) => el.matches(":focus-visible") && parseFloat(getComputedStyle(el).outlineOffset)), `the quick bar's chosen emoji (${scheme}): its focus stands off the fill`).toBeGreaterThan(0);
+  }
+});
