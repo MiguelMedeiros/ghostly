@@ -169,10 +169,13 @@ describe("the secret guard", () => {
     expect(onSend).not.toHaveBeenCalled();
   });
 
+  // A fiat unit counts its cents (NUT-00): 21 usd is $0.21, never "21 USD". As the chat's token card, the question
+  // names no amount in a unit whose count is not the unit itself.
   it.each([
     ["sat", "Send 21 sats to \u2068Alice\u2069?"],
-    ["usd", "Send 21 USD to \u2068Alice\u2069?"],
-    ["eur", "Send 21 EUR to \u2068Alice\u2069?"],
+    ["msat", "Send 21 MSAT to \u2068Alice\u2069?"],
+    ["usd", "Send this ecash to \u2068Alice\u2069?"],
+    ["eur", "Send this ecash to \u2068Alice\u2069?"],
     [undefined, "Send 21 sats to \u2068Alice\u2069?"],
   ])("says a token's amount in its unit (%s)", async (unit, title) => {
     const { user } = composer();
