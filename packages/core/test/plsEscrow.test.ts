@@ -971,6 +971,15 @@ describe("wire codecs, monotonic state reducer, and WISP 405 escrow status cards
       ),
     ).toBeUndefined();
     expect(readStatusCard({ ...rawCard, amountSats: 500 }, NOW)).toBeUndefined();
+
+    // minConfirmations is 1 to 144 (`ESCROW_LIMITS.min/maxMinConfirmations`): outside it the reader drops the field
+    // and the check names the same bound as before the constant.
+    expect(ESCROW_LIMITS).toMatchObject({ minMinConfirmations: 1, maxMinConfirmations: 144 });
+    expect(readStatusCard({ ...rawCard, minConfirmations: 144 }, NOW)).toMatchObject({ minConfirmations: 144 });
+    for (const minConfirmations of [0, 145, 1.5]) {
+      expect(readStatusCard({ ...rawCard, minConfirmations }, NOW)).not.toHaveProperty("minConfirmations");
+      expect(checkStatusCard({ ...rawCard, minConfirmations }, NOW)).toEqual({ error: "minConfirmations is a whole number from 1 to 144" });
+    }
   });
 
   it("gates dispute_award strictly to arbitrator, permits arbitrator fee-bumps in settling, and blocks client overwrite", () => {
@@ -1312,6 +1321,12 @@ describe("wire codecs, monotonic state reducer, and WISP 405 escrow status cards
         arbitrator: { peer: arbPeer },
       },
     };
+
+    // `escrow.propose` takes minConfirmations 1 to 144, in the same words as before `ESCROW_LIMITS` named the bound
+    for (const minConfirmations of [0, 145]) {
+      expect(parseEscrowFrame({ ...basePropose, minConfirmations }, NOW)).toEqual({ ok: false, code: "invalid_frame", reason: "minConfirmations must be 1..144" });
+    }
+    expect(parseEscrowFrame({ ...basePropose, minConfirmations: 144 }, NOW)).not.toMatchObject({ reason: "minConfirmations must be 1..144" });
 
     // `escrow.propose` rejects Mainnet Base58, Regtest `bcrt1...` on Mutinynet, and malformed payoutAddress
     expect(

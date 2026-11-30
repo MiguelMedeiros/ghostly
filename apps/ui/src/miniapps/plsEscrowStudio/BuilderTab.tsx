@@ -255,8 +255,8 @@ export function BuilderTab({
               type="number"
               inputMode="numeric"
               dir="ltr"
-              min={1}
-              max={144}
+              min={ESCROW_LIMITS.minMinConfirmations}
+              max={ESCROW_LIMITS.maxMinConfirmations}
               value={draft.minConfirmationsInput}
               onChange={(e) => onPatch({ minConfirmationsInput: e.target.value })}
               className={input}

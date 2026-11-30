@@ -409,8 +409,8 @@ export function formatPlsEscrowBlock(params: {
     throw new PlsEscrowError("invalid_frame", "Missing or invalid contract title");
   }
   const minConfirmations = params.minConfirmations ?? 1;
-  if (!Number.isSafeInteger(minConfirmations) || minConfirmations < 1 || minConfirmations > 144) {
-    throw new PlsEscrowError("invalid_frame", "minConfirmations must be 1..144");
+  if (!Number.isSafeInteger(minConfirmations) || minConfirmations < ESCROW_LIMITS.minMinConfirmations || minConfirmations > ESCROW_LIMITS.maxMinConfirmations) {
+    throw new PlsEscrowError("invalid_frame", `minConfirmations must be ${ESCROW_LIMITS.minMinConfirmations}..${ESCROW_LIMITS.maxMinConfirmations}`);
   }
 
   const built = buildPlsUnsignedContract({

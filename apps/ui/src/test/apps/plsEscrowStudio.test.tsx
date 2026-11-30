@@ -241,6 +241,21 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
       claimedAddress: WISP208_GOLDEN_VECTOR.expectedAddress,
       unsignedContractDigest: WISP208_GOLDEN_VECTOR.expectedDigest,
     });
+    // minConfirmations is 1 to 144 (`ESCROW_LIMITS`), refused in the same words as before the constant
+    const goldenParams = {
+      title: WISP208_GOLDEN_VECTOR.title,
+      network: "signet" as const,
+      collateralType: "taproot-v0" as const,
+      amountSats: WISP208_GOLDEN_VECTOR.amountSats,
+      termsHash: WISP208_GOLDEN_VECTOR.termsHash,
+      buyerXonly: WISP208_GOLDEN_VECTOR.buyerXonly,
+      sellerXonly: WISP208_GOLDEN_VECTOR.sellerXonly,
+      arbitratorXonly: WISP208_GOLDEN_VECTOR.arbitratorXonly,
+    };
+    expect(formatPlsEscrowBlock({ ...goldenParams, minConfirmations: 144 }).block).toContain('"minConfirmations": 144');
+    for (const minConfirmations of [0, 145]) {
+      expect(() => formatPlsEscrowBlock({ ...goldenParams, minConfirmations })).toThrow(/^minConfirmations must be 1\.\.144$/);
+    }
     // Case 2: raw PLS version-0 contract JSON (Copy Contract JSON output) verifies cleanly including communication
     const contractFileJson = formatPlsContractFile({ ...valid.contract, signatures: {} });
     expect(parsePlsEscrowBlock(contractFileJson)).toMatchObject({
