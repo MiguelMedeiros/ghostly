@@ -3,7 +3,7 @@ import { expect, it, vi } from "vitest";
 import { createIdentity, createLink } from "@ghostly/core";
 import { GhostlyNode } from "../src/engine/node";
 import { db } from "../src/engine/db";
-import { PROFILE_SETTINGS_KEYS, STORES, store, wrap } from "../src/shared/idb";
+import { ESCROW_MASTER_SEED_KEY, PROFILE_SETTINGS_KEYS, STORES, store, wrap } from "../src/shared/idb";
 // covers: app.clear-data
 
 /**
@@ -28,8 +28,15 @@ it("a running peer stops, then keeps only the wallets in its database", async ()
   const settings = await store(STORES.settings, "readonly");
   const keys = await wrap(settings.getAllKeys());
   expect(keys.filter((key) => (PROFILE_SETTINGS_KEYS as readonly IDBValidKey[]).includes(key))).toEqual([]);
-  // What is left is a wallet's (here the Lightning cards each network keeps).
-  expect(keys.filter((key) => key !== "settings" && !String(key).startsWith("lightningCards-"))).toEqual([]);
+  // What is left is a wallet's (here the Lightning cards each network keeps, plus any spendable escrow fallback seed).
+  expect(
+    keys.filter(
+      (key) =>
+        key !== "settings" &&
+        key !== ESCROW_MASTER_SEED_KEY &&
+        !String(key).startsWith("lightningCards-"),
+    ),
+  ).toEqual([]);
   expect(await wrap(settings.get("settings"))).toEqual({ mints: ["https://mint.test"], mintsInitialized: true });
   expect(await wrap((await store(STORES.links, "readonly")).count())).toBe(0);
 });

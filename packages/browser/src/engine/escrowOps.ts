@@ -1085,7 +1085,9 @@ export class EscrowOps {
       } catch {
         // Storage unavailable in minimal harnesses; continue with in-memory maps.
       }
-      await this.getMasterSeedHex().catch(() => {});
+      if (this.records.size > 0) {
+        await this.getMasterSeedHex().catch(() => {});
+      }
       this.started = true;
     });
     this.scheduleWatcher(250);
