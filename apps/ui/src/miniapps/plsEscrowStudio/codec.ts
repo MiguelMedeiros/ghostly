@@ -13,6 +13,7 @@ import {
   derivePlsEscrowTaproot,
   encodeEscrowFrame,
   escrowXonlyPubkeyFromSecret,
+  extractFenceBodies,
   formatPlsContractFile,
   formatPlsMarketBlock,
   normalizeEscrowXonlyPubkey,
@@ -20,6 +21,7 @@ import {
   parsePlsMarketBlock,
   plsHashFromJsonHex,
   reducePlsMarketListings,
+  scanCommonMarkFences,
   signEscrowDispute,
   signEscrowPayoutBind,
   signEscrowRoleBind,
@@ -561,57 +563,13 @@ export function formatPlsEscrowBlock(params: {
   };
 }
 
-function matchFenceLine(line: string): { marker: string; char: "`" | "~"; len: number; info: string } | null {
-  const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-  if (!m) return null;
-  const marker = m[1]!;
-  const char = marker[0] as "`" | "~";
-  const info = m[2]!;
-  if (char === "`" && info.includes("`")) return null;
-  return { marker, char, len: marker.length, info };
-}
-
+// Core's one fence scan, the same the engine and the chat's timeline read messages with.
 function extractSingleFence(text: string, fenceName: string): { found: boolean; multiple?: boolean; unclosed?: boolean; body?: string } {
-  const blocks: string[] = [];
-  const lines = text.split("\n");
-  let inTarget = false;
-  let targetChar: "`" | "~" = "`";
-  let targetLen = 3;
-  let outerFence: { char: "`" | "~"; len: number } | null = null;
-  let buf: string[] = [];
-  for (const rawLine of lines) {
-    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
-    const fence = matchFenceLine(line);
-    if (outerFence) {
-      if (fence && fence.char === outerFence.char && fence.len >= outerFence.len && fence.info.trim() === "") {
-        outerFence = null;
-      }
-      continue;
-    }
-    if (!inTarget) {
-      if (!fence) continue;
-      if (fence.char === "`" && fence.len === 3 && fence.info.trim() === fenceName) {
-        inTarget = true;
-        targetChar = fence.char;
-        targetLen = fence.len;
-        buf = [];
-      } else {
-        outerFence = { char: fence.char, len: fence.len };
-      }
-      continue;
-    }
-    if (fence && fence.char === targetChar && fence.len >= targetLen && fence.info.trim() === "") {
-      blocks.push(buf.join("\n"));
-      inTarget = false;
-      buf = [];
-    } else {
-      buf.push(line);
-    }
-  }
-  if (inTarget) return { found: true, unclosed: true };
-  if (blocks.length === 0) return { found: false };
-  if (blocks.length > 1) return { found: true, multiple: true };
-  return { found: true, body: blocks[0]! };
+  const bodies = extractFenceBodies(text, fenceName);
+  if (bodies === null) return { found: true, unclosed: true };
+  if (bodies.length === 0) return { found: false };
+  if (bodies.length > 1) return { found: true, multiple: true };
+  return { found: true, body: bodies[0]! };
 }
 
 const STUDIO_FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -1084,44 +1042,17 @@ export function extractPlsMarketBlocksFromText(raw: string): {
 } {
   const valid: PlsMarketListingFrame[] = [];
   const errors: { index: number; code: EscrowErrorCode; reason: string }[] = [];
-  const lines = raw.split("\n");
-  let inBlock = false;
-  let outerFence: { char: "`" | "~"; len: number } | null = null;
-  let buf: string[] = [];
-  let blockIndex = 0;
+  // Core's one fence scan, the same the chat reads a pls-market block with.
+  const scan = scanCommonMarkFences(raw, ["pls-market"]);
+  scan.blocks.forEach((block, index) => {
+    const candidate = ["```pls-market", ...block.bodyLines, block.closeLine].join("\n");
+    const parsed = parsePlsMarketBlock(candidate, { requireSenderPeer: true });
+    if (parsed.ok) valid.push(parsed.listing);
+    else errors.push({ index, code: parsed.code, reason: parsed.reason });
+  });
+  const blockIndex = scan.blocks.length;
 
-  for (const rawLine of lines) {
-    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
-    const fence = matchFenceLine(line);
-    if (outerFence) {
-      if (fence && fence.char === outerFence.char && fence.len >= outerFence.len && fence.info.trim() === "") {
-        outerFence = null;
-      }
-      continue;
-    }
-    if (!inBlock) {
-      if (!fence) continue;
-      if (fence.char === "`" && fence.len === 3 && fence.info.trim() === "pls-market") {
-        inBlock = true;
-        buf = ["```pls-market"];
-      } else {
-        outerFence = { char: fence.char, len: fence.len };
-      }
-      continue;
-    }
-    buf.push(line);
-    if (fence && fence.char === "`" && fence.len >= 3 && fence.info.trim() === "") {
-      const candidate = buf.join("\n");
-      const parsed = parsePlsMarketBlock(candidate, { requireSenderPeer: true });
-      if (parsed.ok) valid.push(parsed.listing);
-      else errors.push({ index: blockIndex, code: parsed.code, reason: parsed.reason });
-      blockIndex++;
-      inBlock = false;
-      buf = [];
-    }
-  }
-
-  if (inBlock) {
+  if (scan.unclosed) {
     errors.push({ index: blockIndex, code: "invalid_frame", reason: "Unclosed ```pls-market code fence" });
   } else if (blockIndex === 0 && raw.trim() && !raw.trim().startsWith("```") && !raw.trim().startsWith("~~~")) {
     const single = parsePlsMarketBlock(raw.trim(), { requireSenderPeer: true });
