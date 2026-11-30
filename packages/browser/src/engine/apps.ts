@@ -2176,7 +2176,9 @@ export class Apps {
     const formerSources = formerSourcesOf(installed);
     const kept = installed?.pending && installed.pending.sequence > manifest.sequence && installed.store === store ? installed.pending : undefined;
     // What it adds is worked out again against this version: the person is shown, and grants, only what is new to it.
-    const keepPending = kept && { ...kept, added: addedAppPermissions(manifest.permissions, kept.manifest.permissions) as AppPermission[] };
+    // Adding nothing any more, it waits for no one: the next check installs it as any update that adds nothing.
+    const added = kept && addedAppPermissions(manifest.permissions, kept.manifest.permissions) as AppPermission[];
+    const keepPending = kept && added?.length ? { ...kept, added } : undefined;
     return {
       ref: appRef(manifest.publisher, manifest.name), publisher: manifest.publisher, name: manifest.name,
       sequence: manifest.sequence, digest, permissions: [...manifest.permissions], manifest, bytes: files.bytes,
@@ -2354,6 +2356,13 @@ export class Apps {
     if (app.store !== undefined && !stores.some((s) => s.key === app.store)) { const { store: _s, ...unpinned } = app; app = unpinned; }
     // A waiting update its store no longer lists goes, so the version the store lists now is looked at instead.
     if (app.store !== undefined && app.pending && stores.find((s) => s.key === app.store)?.index && this.pinnedListing(app, stores)?.digest !== app.pending.digest) {
+      dropped.push(app.pending);
+      const { pending: _p, ...rest } = app;
+      app = rest;
+    }
+    // One that adds nothing any more (kept so by an earlier version, beside a version installed meanwhile) waits for no
+    // one: it goes, so it is found again and installed as any update that adds nothing.
+    if (app.pending && !app.pending.added.length) {
       dropped.push(app.pending);
       const { pending: _p, ...rest } = app;
       app = rest;
