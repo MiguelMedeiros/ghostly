@@ -720,6 +720,7 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["companion-bad-key: deviceKey must be a 52-char z-base-32 deviceId or 43-char base64url Ed25519 key.", `${BROWSER}/engine/companionPeer.ts`, "`companion-bad-key: ${label} must be a 52-char z-base-32 deviceId or 43-char base64url Ed25519 key.`"],
   ["companion-bad-code: Malformed ghostly-companion pairing code.", `${BROWSER}/engine/companionPeer.ts`],
   ["companion-bad-code: Invalid role in pairing code.", `${BROWSER}/engine/companionPeer.ts`],
+  ["companion-bad-code: Invalid deviceSetSecret in pairing code.", `${BROWSER}/engine/companionPeer.ts`],
   ["companion-bad-code: Invalid device name in pairing code.", `${BROWSER}/engine/companionPeer.ts`],
   ["companion-bad-code: Pairing JSON could not be parsed.", `${BROWSER}/engine/companionPeer.ts`],
   ["companion-bad-code: Pairing JSON must be an object.", `${BROWSER}/engine/companionPeer.ts`],
@@ -798,6 +799,12 @@ describe("errors in the app's language", () => {
     const t = translators[language];
     const raw = "companion-bad-key: peerKey must be a 52-char z-base-32 deviceId or 43-char base64url Ed25519 key.";
     expect(problemText(new Error(raw), t)).toEqual({ tone: "error", title: t("errors.devices.companionBadKey"), next: t("errors.devices.companionBadKeyNext"), detail: raw });
+  });
+
+  it.each(LANGUAGES)("a pairing code whose secret is damaged is a damaged code in %s, not a bad Shared secret the person never typed", (language) => {
+    const t = translators[language];
+    const raw = "companion-bad-code: Invalid deviceSetSecret in pairing code.";
+    expect(problemText(new Error(raw), t)).toEqual({ tone: "error", title: t("errors.devices.companionBadCode"), next: t("errors.devices.companionBadCodeNext"), detail: raw });
   });
 
   it.each(LANGUAGES)("an AT Protocol server that offers only full access says so in %s, not \"Something went wrong\"", (language) => {
