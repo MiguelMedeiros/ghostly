@@ -23,6 +23,7 @@ import {
   encodeTx,
   escrowXonlyPubkeyFromSecret,
   estimateEscrowSpendVsize,
+  extractFenceBodies,
   formatPlsMarketBlock,
   isUnpinnedEscrowPeer,
   isZ32Key,
@@ -634,55 +635,9 @@ function approvalCommitment(params: {
   });
 }
 
+/** Core's one fence scan, the same the timeline filter and PLS Escrow Studio read messages with. */
 function extractFencedBodies(text: string, fenceInfo: string): string[] | null {
-  const blocks: string[] = [];
-  const lines = text.split("\n");
-  let activeFence:
-    | { target: true; fenceChar: "`"; fenceLen: 3 }
-    | { target: false; fenceChar: "`" | "~"; fenceLen: number }
-    | null = null;
-  let buf: string[] = [];
-
-  for (const rawLine of lines) {
-    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
-    let indent = 0;
-    while (indent < line.length && line.charCodeAt(indent) === 0x20 && indent < 4) indent++;
-    const ch = indent < 4 && indent < line.length ? line[indent] : "";
-    let fenceLen = 0;
-    if (ch === "`" || ch === "~") {
-      while (indent + fenceLen < line.length && line[indent + fenceLen] === ch) fenceLen++;
-    }
-    const isFence = fenceLen >= 3;
-    const rest = isFence ? line.slice(indent + fenceLen) : "";
-
-    if (!activeFence) {
-      if (!isFence) continue;
-      if (ch === "`" && rest.includes("`")) continue;
-      if (ch === "`" && fenceLen === 3 && rest.trim() === fenceInfo) {
-        activeFence = { target: true, fenceChar: "`", fenceLen: 3 };
-        buf = [];
-      } else {
-        activeFence = { target: false, fenceChar: ch as "`" | "~", fenceLen };
-      }
-      continue;
-    }
-
-    if (isFence && ch === activeFence.fenceChar && fenceLen >= activeFence.fenceLen && rest.trim().length === 0) {
-      if (activeFence.target) {
-        blocks.push(buf.join("\n"));
-        buf = [];
-      }
-      activeFence = null;
-      continue;
-    }
-
-    if (activeFence.target) {
-      buf.push(line);
-    }
-  }
-
-  if (activeFence?.target) return null;
-  return blocks;
+  return extractFenceBodies(text, fenceInfo);
 }
 
 function normalizeSlotPeer(peer: string | undefined, role: EscrowRole): string {
