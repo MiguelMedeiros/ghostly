@@ -2022,3 +2022,81 @@ describe("RelayPushSubscriber live WebSocket and SSE integration", () => {
     expect(sub.pushSupport("https://oversize-ws.test")).toBe("sse");
   });
 });
+
+describe("RelayPushSubscriber: the ping a return to the app sends on the stream it keeps", () => {
+  const RETURN_WAIT_MS = 5_000;
+  interface FakeSock { sent: Array<Record<string, unknown>>; closed: boolean; emit: (obj: unknown) => void }
+
+  /** A push relay on a fake socket: `pong` says when each ping is answered (ms), or `null` for never. */
+  function fakeRelay(pong: () => number | null) {
+    const sockets: FakeSock[] = [];
+    const sub = new RelayPushSubscriber({
+      relays: ["https://ws-return.test"],
+      returnPongTimeoutMs: RETURN_WAIT_MS,
+      reconnectBaseMs: 100,
+      random: () => 0,
+      createWebSocket: () => {
+        const listeners: Record<string, Array<(ev?: unknown) => void>> = { open: [], message: [], error: [], close: [] };
+        const sock: FakeSock = { sent: [], closed: false, emit: (obj) => { if (!sock.closed) for (const fn of listeners.message) fn({ data: JSON.stringify(obj) }); } };
+        sockets.push(sock);
+        const ws: RelayWebSocketLike & { readyState: number } = {
+          readyState: 0,
+          send: (data: string) => {
+            const parsed = JSON.parse(data) as Record<string, unknown>;
+            sock.sent.push(parsed);
+            const keys = parsed.keys;
+            if (parsed.op === "subscribe" && Array.isArray(keys)) queueMicrotask(() => sock.emit({ op: "subscribed", keys, count: keys.length }));
+            if (parsed.op === "ping") {
+              const after = pong();
+              if (after !== null) setTimeout(() => sock.emit({ op: "pong" }), after);
+            }
+          },
+          close: () => { sock.closed = true; ws.readyState = 3; },
+          addEventListener: (type, fn) => { listeners[type]?.push(fn as (ev?: unknown) => void); },
+        };
+        queueMicrotask(() => { ws.readyState = 1; for (const fn of listeners.open) fn(); });
+        return ws;
+      },
+    });
+    activeCleanups.push(() => sub.close());
+    return { sub, sockets };
+  }
+
+  it("a pong to an earlier ping, heard just after the return, does not pass for its answer: a silent path reopens within the wait", async () => {
+    vi.useFakeTimers();
+    let answer: number | null = 0;
+    const { sub, sockets } = fakeRelay(() => answer);
+    sub.watch(createIdentity().pubKeyZ32, () => {});
+    await vi.advanceTimersByTimeAsync(1);
+    // The interval ping goes out just before the app is put away; its pong sits in the socket, the path then dies.
+    answer = null;
+    await vi.advanceTimersByTimeAsync(PUSH_PING_INTERVAL_MS);
+    sub.networkChanged({ returned: true });
+    sockets[0].emit({ op: "pong" });
+    await vi.advanceTimersByTimeAsync(RETURN_WAIT_MS + 50);
+    expect(sockets[0].closed).toBe(true);
+    expect(sockets).toHaveLength(2);
+  });
+
+  it("a return just before the interval ping keeps a stream that answers a little later", async () => {
+    vi.useFakeTimers();
+    const { sub, sockets } = fakeRelay(() => 300);
+    sub.watch(createIdentity().pubKeyZ32, () => {});
+    await vi.advanceTimersByTimeAsync(PUSH_PING_INTERVAL_MS - 100);
+    sub.networkChanged({ returned: true });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(sockets).toHaveLength(1);
+    expect(sockets[0].closed).toBe(false);
+  });
+
+  it("closing during the wait leaves no timer behind", async () => {
+    vi.useFakeTimers();
+    const { sub, sockets } = fakeRelay(() => null);
+    sub.watch(createIdentity().pubKeyZ32, () => {});
+    await vi.advanceTimersByTimeAsync(1);
+    sub.networkChanged({ returned: true });
+    expect(sockets[0].sent.filter((m) => m.op === "ping")).toHaveLength(1);
+    sub.close();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});

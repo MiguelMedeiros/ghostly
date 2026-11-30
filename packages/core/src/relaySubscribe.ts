@@ -433,6 +433,9 @@ interface RelayConn {
   returnPongTimer: ReturnType<typeof setTimeout> | null;
   cleanSessionTimer: ReturnType<typeof setTimeout> | null;
   awaitingPong: boolean;
+  /** `{"op":"ping"}` frames sent and `pong` frames heard on the current socket: a pong answers the ping of its rank. */
+  pingsSent: number;
+  pongsSeen: number;
   attempt: number;
   subscribeAttempt: number;
   serverMaxKeys: number | null;
@@ -666,7 +669,9 @@ export class RelayPushSubscriber {
     const ws = conn.ws;
     if (!ws || conn.returnPongTimer !== null) return;
     const gen = conn.generation;
-    conn.awaitingPong = true;
+    // Only the pong to this ping ends the wait (the relay answers in order): a frame the socket held from before the
+    // return, such as the pong to the last interval ping, says nothing about the path now.
+    const answeredAt = ++conn.pingsSent;
     try {
       ws.send(encodePingFrame());
     } catch {
@@ -676,7 +681,7 @@ export class RelayPushSubscriber {
     }
     conn.returnPongTimer = setTimeout(() => {
       conn.returnPongTimer = null;
-      if (conn.generation !== gen || this.closed || !conn.awaitingPong) return;
+      if (conn.generation !== gen || this.closed || conn.pongsSeen >= answeredAt) return;
       this.reconnectNow(conn);
       if (this.watched.size > 0) this.flushSync();
     }, this.returnPongTimeoutMs);
@@ -837,6 +842,8 @@ export class RelayPushSubscriber {
         returnPongTimer: null,
         cleanSessionTimer: null,
         awaitingPong: false,
+        pingsSent: 0,
+        pongsSeen: 0,
         attempt: 0,
         subscribeAttempt: 0,
         serverMaxKeys: null,
@@ -1175,12 +1182,15 @@ export class RelayPushSubscriber {
     if (this.pingIntervalMs <= 0) return;
     conn.pingTimer = setInterval(() => {
       if (conn.generation !== gen || !conn.ws || conn.ws.readyState !== 1) return;
+      // The return's own ping is out and waited on (`checkKeptStream`).
+      if (conn.returnPongTimer !== null) return;
       if (conn.awaitingPong) {
         this.teardownSocketOnly(conn);
         this.scheduleReconnect(conn);
         return;
       }
       conn.awaitingPong = true;
+      conn.pingsSent++;
       try {
         conn.ws.send(encodePingFrame());
       } catch {
@@ -1338,6 +1348,7 @@ export class RelayPushSubscriber {
       }
       return;
     }
+    if (msg.op === "pong") conn.pongsSeen++;
     if (msg.op === "unsubscribed" || msg.op === "pong") {
       return;
     }
@@ -1778,6 +1789,8 @@ export class RelayPushSubscriber {
       conn.cleanSessionTimer = null;
     }
     conn.awaitingPong = false;
+    conn.pingsSent = 0;
+    conn.pongsSeen = 0;
     conn.wsOpened = false;
     conn.syncedKeys.clear();
     conn.pendingSubscribes = [];
