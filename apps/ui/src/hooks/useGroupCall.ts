@@ -50,6 +50,8 @@ export interface UseGroupCallOptions extends GroupCallJoin {
   loadLivekit?: () => Promise<LivekitModule>;
   /** How long a sealed room may take after its connect to say it seals (`SEAL_WAIT_MS`); only tests set it. */
   sealWaitMs?: number;
+  /** How long sealing turned on during the call waits for its key, out of the room (`KEY_WAIT_MS`); only tests set it. */
+  keyWaitMs?: number;
 }
 
 export type GroupCallStatus = "idle" | "connecting" | "connected" | "left" | "failed";
@@ -100,6 +102,13 @@ export const NOT_SEALED = "This call could not be sealed end to end, so this app
 
 /** How long a sealed room may take, after its connect, for its E2EE worker to say it seals this device's media. */
 export const SEAL_WAIT_MS = 10_000;
+
+/**
+ * How long sealing turned on during a call waits for the group's call key, out of the unsealed room it left: as long as
+ * the call's button asks for the key again (GroupCallButton's KEY_RETRIES every KEY_RETRY_MS). Then it fails as a
+ * join without the key does (`NO_CALL_KEY`).
+ */
+export const KEY_WAIT_MS = 30_000;
 
 /** LiveKit's mark on a sender whose encoded frames go through its E2EE worker (`E2EE_FLAG`, livekit-client e2ee/constants.ts). */
 const LIVEKIT_SEALED_SENDER = "lk_e2ee";
@@ -349,9 +358,10 @@ function admit(pub: RemoteTrackPublication): void {
  * `GROUP_CALL_MUTED_ABOVE` people. A new url or token leaves the old room first; unmounting leaves it too. `relayOnly`
  * turned on during a call joins the room again under the relay policy, with the microphone and camera as they were. With
  * `e2ee` set, the room is joined sealed with LiveKit's E2EE (a shared key per epoch, `GroupCallKeyProvider`), or not
- * at all: never unsealed. Sealing turned on or off for the group joins the room again.
+ * at all: never unsealed. Sealing turned on or off for the group joins the room again; turned on before its key is here
+ * (`e2ee` null), the unsealed room is left at once and joined sealed when the key comes, or failed after `KEY_WAIT_MS`.
  */
-export function useGroupCall({ url, token, iceServers, relayOnly = false, e2ee, newest, loadLivekit, sealWaitMs = SEAL_WAIT_MS }: UseGroupCallOptions): GroupCall {
+export function useGroupCall({ url, token, iceServers, relayOnly = false, e2ee, newest, loadLivekit, sealWaitMs = SEAL_WAIT_MS, keyWaitMs = KEY_WAIT_MS }: UseGroupCallOptions): GroupCall {
   const [state, setState] = useState<Snapshot>(EMPTY);
   const [status, setStatus] = useState<GroupCallStatus>("idle");
   const [error, setError] = useState<GroupCallError | null>(null);
@@ -369,7 +379,11 @@ export function useGroupCall({ url, token, iceServers, relayOnly = false, e2ee, 
   seal.current = e2ee;
   const sealWait = useRef(sealWaitMs);
   sealWait.current = sealWaitMs;
+  const keyWait = useRef(keyWaitMs);
+  keyWait.current = keyWaitMs;
   const sealed = e2ee !== undefined;
+  // The key a sealed call waited for came: the room is joined, sealed.
+  const keyed = !!e2ee;
   const latest = useRef(newest);
   latest.current = newest;
   // "Hide my IP from contacts" turned on in a room joined without it: the room is joined again, relay only. A room's
@@ -377,6 +391,8 @@ export function useGroupCall({ url, token, iceServers, relayOnly = false, e2ee, 
   const [rejoin, setRejoin] = useState(0);
   const carry = useRef<{ mic: boolean; camera: boolean } | null>(null);
   const again = useRef(false);
+  /** The session the join effect last left was still on: sealing turned on in it waits for the key, not fails. */
+  const wasOn = useRef(false);
 
   useEffect(() => {
     const s = session.current;
@@ -388,8 +404,11 @@ export function useGroupCall({ url, token, iceServers, relayOnly = false, e2ee, 
   }, [relayOnly]);
 
   useEffect(() => {
+    const going = wasOn.current;
+    wasOn.current = false;
     if (!url || !token) return;
     let live = true;
+    let keyTimer: ReturnType<typeof setTimeout> | undefined;
     const kept = carry.current;
     carry.current = null;
     const pass = (again.current && latest.current?.()) || { url, token, iceServers: ice.current };
@@ -408,8 +427,13 @@ export function useGroupCall({ url, token, iceServers, relayOnly = false, e2ee, 
         const rtcConfig = s.relayed ? groupCallRelayConfig(servers) : servers?.length ? { iceServers: servers } : undefined;
         // Nothing to relay through: joining would hand the node this device's address.
         if (s.relayed && !rtcConfig?.iceServers?.length) throw new Error(NO_RELAY);
-        // A sealed call without its key is not joined: in the room the media would go unsealed, or not be heard.
-        if (sealed && !seal.current) throw new Error(NO_CALL_KEY);
+        // A sealed call without its key is not joined: in the room the media would go unsealed, or not be heard. Sealing
+        // turned on in the room left it at once (unsealed); the key, asked then, joins it again sealed when it comes.
+        if (sealed && !seal.current) {
+          if (going) await new Promise((done) => { keyTimer = setTimeout(done, keyWait.current); });
+          if (!live) return;
+          throw new Error(NO_CALL_KEY);
+        }
         const lk = await (load.current ?? loadLivekitClient)();
         if (!live) return;
         let encryption: { keyProvider: InstanceType<LivekitModule["GroupCallKeyProvider"]>; worker: Worker } | undefined;
@@ -541,10 +565,19 @@ export function useGroupCall({ url, token, iceServers, relayOnly = false, e2ee, 
 
     return () => {
       live = false;
+      clearTimeout(keyTimer);
+      wasOn.current = !s.ended;
+      if (!s.ended) {
+        // Sealing turned on in the room: joined again sealed with the microphone and camera as they were, through the
+        // wait for its key too (a session with no room yet passes them on).
+        const me = s.room?.localParticipant;
+        if (!me) carry.current ??= kept;
+        else if (!sealed && seal.current !== undefined) carry.current = { mic: me.isMicrophoneEnabled, camera: me.isCameraEnabled };
+      }
       void endSession(s);
       if (session.current === s) session.current = null;
     };
-  }, [url, token, sealed, rejoin]);
+  }, [url, token, sealed, keyed, rejoin]);
 
   // The group moved to a new epoch: its key goes into the call; everyone in the room does the same (WISP 602).
   const sealEpoch = e2ee?.epoch;
