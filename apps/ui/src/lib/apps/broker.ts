@@ -360,6 +360,8 @@ export function createBroker({ host: platform, launch, view, post: postToApp, st
    * the Desktop's one writing lock in turn on threads of their own, holding off every other app's pick for seconds.
    */
   let forgetting: Promise<unknown> = Promise.resolve();
+  /** The `files.list` asking the person about kept picks, one at a time and apart from `reading`. */
+  let askingKept: Promise<unknown> = Promise.resolve();
   const scope = launch.chat?.linkId ?? "alone";
   const chatAllowed = !!launch.chat && launch.permissions.includes("chat");
   /** Linked files: only for an app granted `files`, in a client that keeps them. Not a version's: the outer platform's. */
@@ -570,8 +572,16 @@ export function createBroker({ host: platform, launch, view, post: postToApp, st
         if (!files) return refuse("not-allowed");
         // Asking the person again about kept picks is a sheet, as a pick's: only for an app on screen.
         const ask = await shown();
+        // Their answer is waited for apart from the chain, where a sheet left open held the app's own `file`,
+        // `storage.keys`, `files.read` and `files.serve` until it was answered: those answer as the files read now.
+        // Lists ask one at a time, so a second one waits for the first one's sheet, as it did on the chain.
+        if (ask && files.askKept) {
+          const asked = askingKept.then(() => files.askKept!(launch.ref, launch.title, alive.signal));
+          askingKept = asked.catch(() => {});
+          await asked;
+        }
         // Counted as file bytes: 100 000 links answered 15 MB, and 50 lists a second made the page copy 758 MB a second.
-        return { value: await counted(() => files.list(launch.ref, launch.title, alive.signal, ask), listBytes) as unknown as MiniAppJson };
+        return { value: await counted(() => files.list(launch.ref, launch.title, alive.signal, ask && !files.askKept), listBytes) as unknown as MiniAppJson };
       }
       case "files.read": {
         const files = linkedFiles();
