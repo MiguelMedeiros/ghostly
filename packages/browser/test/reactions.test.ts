@@ -1019,6 +1019,37 @@ describe("a private group's edge that opens", () => {
     expect(sent.get("b")).toEqual([["admin:1:1", "🎉"], ["admin:1:0", "👍"]]);
   });
 
+  it("a group's history deleted here (Leave, a removal, a forgotten group) takes what was kept of it", async () => {
+    const g = `gone-${crypto.randomUUID()}`, chat = `group:${g}`;
+    const row = (fields: Partial<StoredMessage>): StoredMessage => ({ linkId: chat, id: "x", text: "", sender: "peer", timestamp: 1, via: "datalink", ...fields });
+    await db.addMessage(row({ id: "event:1:joined:1000", event: "joined", text: "You joined.", timestamp: 1_000 }));
+    await db.addMessage(row({ id: "admin:1:0", member: "admin", text: "hello group", timestamp: 1_500, reactions: { me: { e: "👍", n: 2_000, at: 2_000 } } }));
+    cleanup.push(async () => { for (const m of await db.getMessages(chat)) await db.deleteMessage(chat, m.id); });
+    const transport = { publish: vi.fn(async () => {}), resolve: vi.fn(async () => null), describe: () => ({ protocol: "in-process", relays: [] }) };
+    const node = new GhostlyNode({ onState: vi.fn(), onMessages: vi.fn(), onCallSignal: vi.fn() }, { transport, automaticWallets: false });
+    expect(await node.edgeOpenRows.rows(chat)).toHaveLength(2);
+    await node.storage.deleteGroup(g);
+    expect(await node.edgeOpenRows.rows(chat)).toEqual([]);
+    // Joined again under the same id: only the new history is kept.
+    await node.storage.addMessage(row({ id: "event:2:joined:5000", event: "joined", text: "You joined.", timestamp: 5_000 }));
+    expect((await node.edgeOpenRows.rows(chat)).map(m => m.id)).toEqual(["event:2:joined:5000"]);
+  });
+
+  it("keeps a copy of a row written here, without its frame", async () => {
+    const g = `copy-${crypto.randomUUID()}`, chat = `group:${g}`;
+    cleanup.push(async () => { for (const m of await db.getMessages(chat)) await db.deleteMessage(chat, m.id); });
+    const transport = { publish: vi.fn(async () => {}), resolve: vi.fn(async () => null), describe: () => ({ protocol: "in-process", relays: [] }) };
+    const node = new GhostlyNode({ onState: vi.fn(), onMessages: vi.fn(), onCallSignal: vi.fn() }, { transport, automaticWallets: false });
+    expect(await node.edgeOpenRows.rows(chat)).toEqual([]);
+    const written: StoredMessage = { linkId: chat, id: "admin:1:0", member: "admin", text: "hello group", sender: "peer", timestamp: 1_500, via: "datalink",
+      reactions: { me: { e: "👍", n: 2_000, at: 2_000 } }, frame: { t: "group-message" } as unknown as StoredMessage["frame"] };
+    await node.storage.putMessage(written);
+    written.text = "changed after the write";
+    const [kept] = await node.edgeOpenRows.rows(chat);
+    expect(kept.text).toBe("hello group");
+    expect(kept).not.toHaveProperty("frame");
+  });
+
   it("hears my latest 32 again within what a member takes a window: the newest 20 now, the rest a window later", async () => {
     // 32 at once went past the 30 a member takes from me in 10 s, and the last two were dropped (Bug hunter, 2026-10-09).
     const g = `paced-${crypto.randomUUID()}`, chat = `group:${g}`;

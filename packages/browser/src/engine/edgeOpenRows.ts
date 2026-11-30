@@ -7,8 +7,18 @@ import type { StoredMessage } from "../shared/types";
  */
 export const edgeOpenRow = (m: StoredMessage): boolean => !!m.reactions?.me || (m.event === "joined" && !m.member) || (m.sender === "me" && !!m.edit);
 
-/** The engine's store writes a group's rows go through: each one keeps what is kept of them (`EdgeOpenRows`) as it is. */
-const WRITES = new Set<PropertyKey>(["addMessage", "putMessage", "patchMessage", "patchMessages", "deleteMessage", "deleteLink"]);
+/** A row as it is kept: a copy, so a caller that changes its object after the write does not change it, with no frame (neither reader uses it). */
+const keptRow = (m: StoredMessage): StoredMessage => {
+  const row = { ...m };
+  delete row.frame;
+  return row;
+};
+
+/**
+ * The engine's store writes a group's rows go through: each one keeps what is kept of them (`EdgeOpenRows`) as it is.
+ * `deleteGroup` (Leave, a removal, a forgotten group) takes the whole history, named by the bare group id.
+ */
+const WRITES = new Set<PropertyKey>(["addMessage", "putMessage", "patchMessage", "patchMessages", "deleteMessage", "deleteLink", "deleteGroup"]);
 
 /**
  * Per private group, its rows an edge that opens hears again from, read once from its whole history and kept as each
@@ -34,7 +44,7 @@ export class EdgeOpenRows {
     const turn = this.turns.get(chat) ?? 0;
     const read: Promise<StoredMessage[]> = this.read(chat).then(all => {
       const rows = all.filter(edgeOpenRow);
-      if ((this.turns.get(chat) ?? 0) === turn && !this.writing.get(chat)) this.kept.set(chat, new Map(rows.map(m => [m.id, m])));
+      if ((this.turns.get(chat) ?? 0) === turn && !this.writing.get(chat)) this.kept.set(chat, new Map(rows.map(m => [m.id, keptRow(m)])));
       return rows;
     }).finally(() => { if (this.reads.get(chat) === read) this.reads.delete(chat); });
     this.reads.set(chat, read);
@@ -52,10 +62,11 @@ export class EdgeOpenRows {
         if (key === "constructor" || key in watched || typeof Reflect.get(port, key) !== "function") continue;
         const call = (...args: unknown[]) => (Reflect.get(port, key) as (...a: unknown[]) => unknown).apply(port, args);
         watched[key] = !WRITES.has(key) ? call : (...args: unknown[]) => {
-          const chat = key === "addMessage" || key === "putMessage" ? (args[0] as StoredMessage | undefined)?.linkId : args[0];
+          const chat = key === "addMessage" || key === "putMessage" ? (args[0] as StoredMessage | undefined)?.linkId
+            : key === "deleteGroup" ? `group:${String(args[0])}` : args[0];
           if (typeof chat !== "string" || !chat.startsWith("group:")) return call(...args);
           return this.wrote(chat, () => call(...args) as Promise<unknown>, out => {
-            if (key === "deleteLink") this.kept.delete(chat);
+            if (key === "deleteLink" || key === "deleteGroup") this.kept.delete(chat);
             else if (key === "deleteMessage") this.kept.get(chat)?.delete(args[1] as string);
             else if (key === "patchMessages") for (const m of out as StoredMessage[]) this.put(chat, m);
             else if (key === "patchMessage") { if (out) this.put(chat, out as StoredMessage); }
@@ -91,6 +102,6 @@ export class EdgeOpenRows {
     const kept = this.kept.get(chat);
     if (!kept) return;
     kept.delete(row.id);
-    if (edgeOpenRow(row)) kept.set(row.id, row);
+    if (edgeOpenRow(row)) kept.set(row.id, keptRow(row));
   }
 }
