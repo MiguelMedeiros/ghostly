@@ -977,7 +977,9 @@ describe("CompanionPeerManager group edits, quote sweeps, reactions, and group p
     expect(await node.groups.setPin(groupId, { id: "", n, by: former, at: Date.now() })).toBe(true);
 
     // My other device had not taken it yet, and says the pin again at the same number (and then one past it).
-    for (const [revision, pinN] of [[1, n], [2, n + 1]] as const) {
+    // Each revision comes after the device's own write-back, or the companion keeps that one instead.
+    for (const pinN of [n, n + 1]) {
+      const revision = companion.engine.getItemRevision(groupScope, "pin") + 1;
       expect(
         companion.engine.appendDelta({
           scope: groupScope,
