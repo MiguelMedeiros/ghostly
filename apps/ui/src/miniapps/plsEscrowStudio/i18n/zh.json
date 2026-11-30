@@ -170,6 +170,7 @@
     "itemsHeading": "已固定证据条目 ({{count}} / {{max}})",
     "noItems": "尚未添加任何证据。请在上方选择本地文件或添加文本声明。",
     "removeItem": "移除",
+    "removeItemNamed": "移除{{name}}",
     "disputeHeading": "2-of-3 争议消息帧预览 (escrow.dispute)",
     "openedByLabel": "争议发起方",
     "role_buyer": "买方",

@@ -179,6 +179,7 @@
     "itemsHeading": "عناصر الأدلة المثبتة (\u2066{{count}} / {{max}}\u2069)",
     "noItems": "لم تُضف أي أدلة بعد. اختر ملفًا محليًا أو احسب بصمة إفادة أعلاه.",
     "removeItem": "إزالة",
+    "removeItemNamed": "إزالة {{name}}",
     "disputeHeading": "معاينة إطار النزاع 2 من 3 (escrow.dispute)",
     "openedByLabel": "فُتح النزاع بواسطة",
     "role_buyer": "المشتري",

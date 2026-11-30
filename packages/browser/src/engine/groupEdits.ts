@@ -357,12 +357,12 @@ export class GroupEdits {
     return this.apply(chat, membership.me, sender, message, edit);
   }
 
-  /** A member's message was stored: an edit that came before it is shown now. */
-  async stored(message: StoredMessage): Promise<void> {
-    if (message.sender !== "peer" || !message.linkId.startsWith("group:")) return;
+  /** A member's message was stored: an edit that came before it is shown now. True when it changed the row. */
+  async stored(message: StoredMessage): Promise<boolean> {
+    if (message.sender !== "peer" || !message.linkId.startsWith("group:")) return false;
     const early = this.buffer.take(message.linkId, message.id);
     const membership = early && this.host.membership(message.linkId.slice("group:".length));
-    if (early && membership?.members.has(early.sender)) await this.apply(message.linkId, membership.me, early.sender, message, early);
+    return !!early && !!membership?.members.has(early.sender) && await this.apply(message.linkId, membership.me, early.sender, message, early) === "applied";
   }
 
   private async apply(chat: string, me: string, sender: string, message: StoredMessage, edit: GroupEdit): Promise<"applied" | "stale" | "dropped"> {

@@ -170,6 +170,7 @@
     "itemsHeading": "Pinned Evidence Items ({{count}} / {{max}})",
     "noItems": "No evidence items hashed yet. Pick a local file or hash a statement above.",
     "removeItem": "Remove",
+    "removeItemNamed": "Remove {{name}}",
     "disputeHeading": "2-of-3 Dispute Frame Preview (escrow.dispute)",
     "openedByLabel": "Dispute Opened By",
     "role_buyer": "Buyer",

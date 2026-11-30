@@ -4892,49 +4892,79 @@ function parseCommonMarkFenceLine(line: string): {
   return { fenceChar: ch, fenceLen, rest: line.slice(i + fenceLen) };
 }
 
-function extractPlsMarketFenceBodies(text: string): string[] | null {
-  const blocks: string[] = [];
-  const lines = text.split("\n");
-  let activeFence:
-    | { kind: "pls-market"; fenceChar: "`"; fenceLen: 3 }
-    | { kind: "other"; fenceChar: "`" | "~"; fenceLen: number }
-    | null = null;
+/** One top-level fenced block {@link scanCommonMarkFences} found. */
+export interface CommonMarkFencedBlock {
+  /** The block's info string: one of the names the scan looked for. */
+  info: string;
+  /** The lines between its opening and closing fence lines, each without a trailing `\r`. */
+  bodyLines: string[];
+  /** Its closing fence line, without a trailing `\r`. */
+  closeLine: string;
+}
+
+/** What {@link scanCommonMarkFences} found in a text. */
+export interface CommonMarkFenceScan {
+  /** The closed blocks named in `infos`, in text order. */
+  blocks: CommonMarkFencedBlock[];
+  /** The lines outside every fence (fence lines excluded), each without a trailing `\r`. */
+  outsideLines: string[];
+  /** A block named in `infos` is still open at the end of the text. */
+  unclosed: boolean;
+}
+
+/**
+ * The one scan for top-level ```` ```<info> ```` blocks in chat or group text (`pls-escrow`, `pls-escrow-card`,
+ * `pls-market`), a CommonMark subset: lines split on `\n`, one trailing `\r` dropped; a fence line is up to 3 spaces,
+ * then 3+ backticks or tildes (a backtick fence's info has no backtick); a block named in `infos` opens on exactly
+ * three backticks and that trimmed info; any other fence hides what it holds. A fence closes on a line of its
+ * character, at least as long, with only whitespace after.
+ */
+export function scanCommonMarkFences(text: string, infos: readonly string[]): CommonMarkFenceScan {
+  const blocks: CommonMarkFencedBlock[] = [];
+  const outsideLines: string[] = [];
+  let activeFence: { info: string | null; fenceChar: "`" | "~"; fenceLen: number } | null = null;
   let bodyLines: string[] = [];
 
-  for (const rawLine of lines) {
+  for (const rawLine of text.split("\n")) {
     const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    const f = parseCommonMarkFenceLine(line);
     if (!activeFence) {
-      const f = parseCommonMarkFenceLine(line);
-      if (!f) continue;
       // Per CommonMark, a backtick fence opening info string cannot contain backticks (inline code span).
-      if (f.fenceChar === "`" && f.rest.includes("`")) continue;
+      if (!f || (f.fenceChar === "`" && f.rest.includes("`"))) {
+        outsideLines.push(line);
+        continue;
+      }
       const info = f.rest.trim();
-      if (f.fenceChar === "`" && f.fenceLen === 3 && info === "pls-market") {
-        activeFence = { kind: "pls-market", fenceChar: "`", fenceLen: 3 };
+      if (f.fenceChar === "`" && f.fenceLen === 3 && infos.includes(info)) {
+        activeFence = { info, fenceChar: "`", fenceLen: 3 };
         bodyLines = [];
       } else {
-        activeFence = { kind: "other", fenceChar: f.fenceChar, fenceLen: f.fenceLen };
+        activeFence = { info: null, fenceChar: f.fenceChar, fenceLen: f.fenceLen };
       }
       continue;
     }
 
-    const f = parseCommonMarkFenceLine(line);
     if (f && f.fenceChar === activeFence.fenceChar && f.fenceLen >= activeFence.fenceLen && f.rest.trim().length === 0) {
-      if (activeFence.kind === "pls-market") {
-        blocks.push(bodyLines.join("\n"));
+      if (activeFence.info !== null) {
+        blocks.push({ info: activeFence.info, bodyLines, closeLine: line });
         bodyLines = [];
       }
       activeFence = null;
       continue;
     }
 
-    if (activeFence.kind === "pls-market") {
+    if (activeFence.info !== null) {
       bodyLines.push(line);
     }
   }
 
-  if (activeFence?.kind === "pls-market") return null;
-  return blocks;
+  return { blocks, outsideLines, unclosed: activeFence !== null && activeFence.info !== null };
+}
+
+/** The bodies of the top-level ```` ```<info> ```` blocks in `text` ({@link scanCommonMarkFences}), or `null` while one is open at the end. */
+export function extractFenceBodies(text: string, info: string): string[] | null {
+  const scan = scanCommonMarkFences(text, [info]);
+  return scan.unclosed ? null : scan.blocks.map((block) => block.bodyLines.join("\n"));
 }
 
 /** Extracts, parses, and cryptographically verifies a top-level ```` ```pls-market ```` fenced listing block from chat or group text. */
@@ -4945,7 +4975,7 @@ export function parsePlsMarketBlock(
   if (typeof text !== "string" || utf8Encode(text).length > ESCROW_LIMITS.maxFrameBytes) {
     return { ok: false, code: "invalid_frame", reason: "pls-market message is empty or exceeds 32 KiB limit" };
   }
-  const bodies = extractPlsMarketFenceBodies(text);
+  const bodies = extractFenceBodies(text, "pls-market");
   if (!bodies || bodies.length === 0) {
     return { ok: false, code: "invalid_frame", reason: "No top-level ```pls-market fenced block found" };
   }
