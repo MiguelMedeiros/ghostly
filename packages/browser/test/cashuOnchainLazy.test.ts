@@ -117,15 +117,28 @@ describe("Cashu wallet's on-chain withdrawal engine, loaded on first need", () =
     expect((await w.view()).pendingOnchainSwaps?.map((s) => s.id)).toEqual(["open"]);
   });
 
-  it("lists a settled withdrawal, which the start's resume asks its mint nothing about", async () => {
-    await seed([swapRow("done", MINT, "claimed")]);
+  it("lists settled withdrawals without loading the engine at start or asking their mint anything", async () => {
+    await seed([swapRow("done", MINT, "claimed"), swapRow("lost", MINT, "failed"), swapRow("back", MINT, "refunded")]);
     const w = await newWallet();
     w.start();
     await settle();
 
-    expect(await w.listPendingOnchainSwaps({ includeTerminal: true })).toMatchObject([{ id: "done", state: "claimed" }]);
+    expect(engine.loads).toBe(0);
+    expect((await w.listPendingOnchainSwaps({ includeTerminal: true })).map((s) => s.id).sort()).toEqual(["back", "done", "lost"]);
     expect(await w.listPendingOnchainSwaps()).toEqual([]);
+    await expect(w.recoverPendingOnchainSwaps()).resolves.toHaveLength(3);
+    expect(engine.loads).toBe(0);
     expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("loads the engine at start for the one open withdrawal among settled ones", async () => {
+    await seed([swapRow("done", MINT, "claimed"), swapRow("open", MINT, "melting")]);
+    const w = await newWallet();
+    w.start();
+
+    await vi.waitFor(() => expect(askedAbout("open")).toBe(true));
+    expect(engine.loads).toBe(1);
+    expect(askedAbout("done")).toBe(false);
   });
 
   it("loads the engine for a withdrawal", async () => {
