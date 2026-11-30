@@ -353,6 +353,11 @@ function isAlreadyInChainOrMempool(body: string): boolean {
   );
 }
 
+/** A claim was signed for this swap, so its preimage may already be out (it is written before it is sent). */
+function claimSigned(swap: StoredOnchainSwap): boolean {
+  return Boolean(swap.txid) || (swap.claimTxids?.length ?? 0) > 0;
+}
+
 interface HttpResponse {
   status: number;
   body: string;
@@ -2439,7 +2444,11 @@ export class CashuOnchainManager {
       let nextClaimTxids = [...new Set([...(swap.claimTxids ?? []), ...(swap.txid ? [swap.txid] : [])])];
 
       if (!claimTxHex || !claimTxid || payoutSats === undefined) {
-        if (params.tipHeight !== undefined && params.tipHeight >= params.verifiedTree.timeoutBlockHeight) {
+        if (
+          params.tipHeight !== undefined &&
+          params.tipHeight >= params.verifiedTree.timeoutBlockHeight &&
+          !claimSigned(swap)
+        ) {
           throw new CashuOnchainSwapError(
             "timelock_too_close",
             `Current block height (${params.tipHeight}) reached swap timeoutBlockHeight (${params.verifiedTree.timeoutBlockHeight})`,
@@ -2872,7 +2881,7 @@ export class CashuOnchainManager {
           verifiedTree &&
           tipHeight !== undefined &&
           swap.timeoutBlockHeight !== undefined &&
-          tipHeight < swap.timeoutBlockHeight &&
+          // Past the timeout block too: Boltz's refund now races this claim, whose preimage is out.
           swap.timeoutBlockHeight - tipHeight <= URGENT_RBF_HEADROOM_BLOCKS &&
           swap.lockupTxid &&
           swap.lockupVout !== undefined &&
@@ -2911,7 +2920,12 @@ export class CashuOnchainManager {
 
     if (inspected.utxo) {
       const secretPayload = (await this.openSwapSecrets(swap).catch(() => undefined)) as SealedBoltzSecrets | undefined;
-      if (secretPayload?.kind === "boltz" && (inspected.tipHeight === undefined || inspected.tipHeight < swap.timeoutBlockHeight)) {
+      // Past the timeout block a claim is sent only when one was signed before: its preimage may be out (the melt
+      // paid), so the claim racing Boltz's refund is the only way to the coins. One never signed keeps the preimage in.
+      if (
+        secretPayload?.kind === "boltz" &&
+        (inspected.tipHeight === undefined || inspected.tipHeight < swap.timeoutBlockHeight || claimSigned(swap))
+      ) {
         const urgentRbfRate =
           inspected.tipHeight !== undefined &&
           swap.timeoutBlockHeight - inspected.tipHeight <= URGENT_RBF_HEADROOM_BLOCKS
