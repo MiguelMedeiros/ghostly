@@ -457,7 +457,7 @@ const sameReaction = (a: ReactionNote | undefined, b: ReactionNote | undefined) 
 function noteReaction(session: ChatSession, link: LinkView): boolean {
   const note = link.lastReaction;
   const heard = engineNotes.get(link.id);
-  const said = heard?.lost === engine.lost ? heard.note : undefined;
+  const said = heard && heard.lost === engine.lost ? heard.note : undefined;
   if (note) engineNotes.set(link.id, { note, lost: engine.lost });
   else engineNotes.delete(link.id);
   const deleted = (n: ReactionNote | undefined) => !!n?.message && !!session.deletedIds?.includes(n.message);
