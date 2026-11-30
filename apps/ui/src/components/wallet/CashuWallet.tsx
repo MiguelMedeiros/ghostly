@@ -457,7 +457,7 @@ export function CashuWallet({ wallet, state, rail, sharedWith, onOpenCashu, focu
               </div>
             ) : onchainTarget ? (
               <CashuOnchainWithdrawPanel
-                key={`${walletMode}:${state.bitcoin?.providerId ?? ""}:${state.bitcoin?.network ?? ""}:${state.bitcoin?.alias ?? ""}:${
+                key={`${walletMode}:${state.bitcoin?.providerId ?? ""}:${
                   onchainTarget.source === "bdk" ? "bdk" : onchainTarget.address
                 }`}
                 wallet={wallet}

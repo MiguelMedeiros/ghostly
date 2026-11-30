@@ -208,7 +208,19 @@ export function CashuOnchainWithdrawPanel({
     }
   }, [settledSwap, quoteView, confirming, over]);
 
-  // Expire stale quotes (and close ConfirmRealMoney) after 90 seconds so fees/rates never execute stale.
+  // Expire stale quotes if the connected BDK chain changes or after 90 seconds so fees/rates never execute stale.
+  useEffect(() => {
+    if (
+      target.source === "bdk" &&
+      quoteView &&
+      state.bitcoin?.network &&
+      state.bitcoin.network !== quoteView.bitcoinNetwork
+    ) {
+      setQuoteView(null);
+      setConfirming(false);
+    }
+  }, [target.source, quoteView, state.bitcoin?.network]);
+
   useEffect(() => {
     if (!quoteView || busy) return;
     const timer = setTimeout(() => {
