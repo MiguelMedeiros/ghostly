@@ -320,4 +320,36 @@ describe("CLI CompanionManager group edit metadata, reaction removals, and group
     expect(syncEngine.getItem("group:g2", "pin")).toBeUndefined();
     expect(syncEngine.hasTombstone("group:g2", "pin")).toBe(true);
   });
+
+  it("an edit event whose message names me no more (messageJson writes no `mentioned`) syncs mentioned: false", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cli-companion-group-"));
+    dirs.push(dir);
+    const hub = new EventHub(join(dir, "events.jsonl"), Date.now, `seen-cli-group-${++seq}`);
+    await hub.open();
+    const { engine } = stubEngine();
+    const manager = new CompanionManager({
+      engine,
+      hub,
+      runtime: { webrtc: false, transport: null, createHyperEndpoint: null },
+      profileDir: dir,
+      live: false,
+    });
+    await manager.enable({ role: "companion" });
+    const emit = (type: string, id: string, fields: Record<string, unknown>) =>
+      (hub as unknown as { emit(t: string, i: string, f: Record<string, unknown>): void }).emit(type, id, fields);
+
+    emit("group.message", "group.message:g1:gm_1", {
+      group: "g1",
+      message: { id: "gm_1", from: "peer", member: "alicekey", nick: "Alice", text: "Hi @me", timestamp: 1_000, mentioned: true },
+    });
+    emit("group.message.edited", "group.message.edited:g1:gm_1:1", {
+      group: "g1",
+      messageId: "gm_1",
+      edits: 1,
+      message: { id: "gm_1", from: "peer", member: "alicekey", nick: "Alice", text: "Hi team", timestamp: 1_000, edits: 1 },
+    });
+
+    const syncEngine = (manager as unknown as { engine: { getItem(s: string, id: string): { payload: Record<string, unknown> } | undefined } }).engine;
+    expect(syncEngine.getItem("group:g1", "gm_1")?.payload).toMatchObject({ text: "Hi team", edits: 1, mentioned: false });
+  });
 });
