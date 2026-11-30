@@ -8,9 +8,8 @@ import {
 } from "@ghostly/core";
 
 const ESCROW_ID_RE = /^esc_[a-z0-9]{8,48}$/;
-const ESCROW_ID_WORD_RE = /\besc_[a-z0-9]{8,48}\b/;
+const ESCROW_ID_WORDS_RE = /\besc_[a-z0-9]{8,48}\b/g;
 const PLS_GENERATED_SUMMARY_RE = /^(?:🔒|🤝|✍️|🔑|📝|⛓️|✅|⚖️|⏱️|🚫|⚠️)\s/u;
-const PLS_CARD_HEADER_FIELD_RE = /^(?:state|role|address|funding|settlement|terms):/i;
 const URL_RE = /https?:\/\//i;
 const MAX_PROTOCOL_TEXT_BYTES = ESCROW_LIMITS.maxFrameBytes * 2;
 const MAX_OUTSIDE_LINE_CHARS = 240;
@@ -144,7 +143,8 @@ export interface PlsEscrowCandidateMessage {
 /**
  * Structural envelope check for pure WISP 208 (`pls-escrow/1`) protocol messages.
  * Rejects messages carrying files, payments, system/call events, URLs, `@` mentions,
- * human prose, or edits of previously visible messages (`edit` on fence rows or non-empty `edit.history` on cards).
+ * human prose (any text outside the fences but the one summary line a client generates for them),
+ * or edits of previously visible messages (`edit` on fence rows or non-empty `edit.history` on cards).
  */
 export function isPurePlsEscrowEnvelope(message: PlsEscrowCandidateMessage): boolean {
   if (
@@ -188,31 +188,21 @@ export function isPurePlsEscrowEnvelope(message: PlsEscrowCandidateMessage): boo
     return false;
   }
 
-  const { outsideLines } = parsed;
+  const { outsideLines, escrowIds } = parsed;
   if (outsideLines.length === 0) return true;
+  // Outside the fences only the one summary line a client writes with the frame (`formatPlsEscrowBlock` here,
+  // `format_frame_message` in pls-agent): a mark, then words naming the fence's escrow. Nothing writes more lines, so
+  // a second line (a `[escrow esc_…]` head with `terms:` or `state:` lines included) is the sender's own text and shows.
+  // Lines arrive trimmed and without `\r`, the only things the generator's output may vary in on the way.
+  return outsideLines.length === 1 && isGeneratedSummaryLine(outsideLines[0]!, escrowIds);
+}
 
-  const head = outsideLines[0]!;
-  if (head.length > MAX_OUTSIDE_LINE_CHARS || URL_RE.test(head) || head.includes("@")) {
-    return false;
-  }
-
-  if (/^\[escrow\s+esc_[a-z0-9]{8,48}\]/i.test(head) && outsideLines.length <= 10) {
-    return outsideLines
-      .slice(1)
-      .every(
-        (l) =>
-          l.length <= MAX_OUTSIDE_LINE_CHARS &&
-          PLS_CARD_HEADER_FIELD_RE.test(l) &&
-          !URL_RE.test(l) &&
-          !l.includes("@"),
-      );
-  }
-
-  if (outsideLines.length === 1) {
-    return PLS_GENERATED_SUMMARY_RE.test(head) && ESCROW_ID_WORD_RE.test(head);
-  }
-
-  return false;
+/** One summary line as Ghostly or pls-agent writes it before a ```` ```pls-escrow ```` fence, naming only its escrows. */
+function isGeneratedSummaryLine(line: string, fenceEscrowIds: readonly string[]): boolean {
+  if (line.length > MAX_OUTSIDE_LINE_CHARS || URL_RE.test(line) || line.includes("@")) return false;
+  if (!PLS_GENERATED_SUMMARY_RE.test(line)) return false;
+  const named = line.match(ESCROW_ID_WORDS_RE) ?? [];
+  return named.length > 0 && named.every((id) => fenceEscrowIds.includes(id));
 }
 
 /**
