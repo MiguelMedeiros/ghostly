@@ -73,6 +73,27 @@ class SaveStateTest {
   }
 
   @Test
+  fun anActivityMadeWithNoSaveKeptFreesTheSlotTheProcessStillHeld() {
+    // Swiped away in Recents with the picker open while a foreground service kept the process: the picker went with
+    // the task, so no answer comes, and the activity made next has no saved state.
+    val state = SaveState<String>()
+    state.begin(photo, "page")
+    state.restore { null }
+    assertEquals(emptyMap<String, String>(), saved(state))
+    assertEquals(true, state.begin(photo, "next"))
+    assertEquals("answer:next:${photo.path}", settle(state, chosen = true))
+  }
+
+  @Test
+  fun anActivityMadeAgainWithTheSaveKeptStillWaitsForItsAnswer() {
+    val state = SaveState<String>()
+    state.begin(photo, "page")
+    state.restore { mapOf(SaveState.PATH to photo.path, SaveState.NAME to photo.name)[it] }
+    assertEquals(false, state.begin(photo, "second"))
+    assertEquals("answer:page:${photo.path}", settle(state, chosen = true))
+  }
+
+  @Test
   fun aSecondSaveWhileAPickerIsOpenOpensNone() {
     val state = SaveState<String>()
     assertEquals(true, state.begin(photo, "first"))
