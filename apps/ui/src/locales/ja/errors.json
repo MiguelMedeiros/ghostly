@@ -69,6 +69,19 @@
     "tooLongNext": "短くするか、ファイルとして送信してください。"
   },
   "devices": {
+    "companionBadCode": "このペアリングコードは壊れています",
+    "companionBadCodeNext": "コンパニオンからコード全体をもう一度コピーしてください。",
+    "companionBadKey": "コンパニオン鍵でもペアリングコードでもありません",
+    "companionBadKeyNext": "コンパニオンからペアリングコードをもう一度コピーしてください。",
+    "companionBadSecret": "この共有シークレットは無効です",
+    "companionBadSecretNext": "もう一度コピーするか、ペアリングコードを貼り付ける場合は空欄にしてください。",
+    "companionEmptyName": "コロンの後に名前がありません",
+    "companionEmptyNameNext": "名前を入れるか、コロンを外してください。",
+    "companionFull": "コンパニオン同期は最大 {{max}} 台までです",
+    "companionFullNext": "別の機器を連携する前に、1 台を失効させてください。",
+    "companionHiddenSecretNext": "非表示のままコピーされました。コンパニオンで ghostly companion status --show-secret を実行し、そこからコピーしてください。",
+    "companionLongName": "コンパニオンの名前は 64 文字までです",
+    "companionSelfKey": "これはこのデバイス自身の鍵です",
     "digitsEnded": "このデバイスの追加は終了しました",
     "digitsEndedNext": "「デバイスを追加」からやり直してください。",
     "onlyUnfinished": "ここで削除できるのは、参加を終えていないデバイスだけです"

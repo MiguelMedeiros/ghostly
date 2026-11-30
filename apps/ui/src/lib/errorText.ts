@@ -641,6 +641,16 @@ const RULES: readonly Rule[] = [
   // Add a device's They match after the enrollment ended, and Remove on a device that finished joining (engine/node.ts, devices/).
   exact("There are no digits to confirm", "errors.devices.digitsEnded", "errors.devices.digitsEndedNext"),
   exact("Only an enrollment that did not finish is removed here", "errors.devices.onlyUnfinished"),
+  // Companion sync's Save companion (engine/companionPeer.ts): the code, key, secret or name pasted. They showed as thrown,
+  // code first, in English in every language; which part was wrong stays behind the ⓘ.
+  { match: /^companion-bad-key: [\s\S]+$/, key: "errors.devices.companionBadKey", next: "errors.devices.companionBadKeyNext", detail: true },
+  { match: /^companion-bad-code: [\s\S]+$/, key: "errors.devices.companionBadCode", next: "errors.devices.companionBadCodeNext", detail: true },
+  { match: /^companion-bad-secret: [\s\S]+$/, key: "errors.devices.companionBadSecret", next: "errors.devices.companionBadSecretNext", detail: true },
+  { match: /^companion-secret-hidden: [\s\S]+$/, key: "errors.devices.companionBadSecret", next: "errors.devices.companionHiddenSecretNext", detail: true },
+  exact("companion-bad-name: Enter a non-empty device name after ':'.", "errors.devices.companionEmptyName", "errors.devices.companionEmptyNameNext"),
+  exact("companion-bad-name: Device name must be 64 characters or fewer.", "errors.devices.companionLongName"),
+  exact("companion-self-key: Cannot pair this device with its own companion key.", "errors.devices.companionSelfKey", "errors.devices.companionBadKeyNext"),
+  { match: /^companion-roster-full: A companion roster holds at most (?<max>\d+) devices\.$/, key: "errors.devices.companionFull", next: "errors.devices.companionFullNext" },
   exact("Give the profile a name", "errors.profile.giveName"),
   exact("That profile already exists", "errors.profile.exists"),
   { match: /^The first profile cannot be (?:removed|deleted)$/, key: "errors.profile.firstStays" },

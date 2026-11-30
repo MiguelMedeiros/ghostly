@@ -69,6 +69,19 @@
     "tooLongNext": "Encurte ou envie como arquivo."
   },
   "devices": {
+    "companionBadCode": "Este código de pareamento está danificado",
+    "companionBadCodeNext": "Copie o código inteiro de novo do seu companion.",
+    "companionBadKey": "Isto não é uma chave de companion nem um código de pareamento",
+    "companionBadKeyNext": "Copie o código de pareamento de novo do seu companion.",
+    "companionBadSecret": "Este segredo compartilhado não é válido",
+    "companionBadSecretNext": "Copie de novo, ou deixe em branco ao colar um código de pareamento.",
+    "companionEmptyName": "Não há nome depois dos dois-pontos",
+    "companionEmptyNameNext": "Escreva um nome, ou tire os dois-pontos.",
+    "companionFull": "A sincronização companion aceita no máximo {{max}} dispositivos",
+    "companionFullNext": "Revogue um antes de parear outro.",
+    "companionHiddenSecretNext": "Ele foi copiado oculto. No seu companion, rode ghostly companion status --show-secret e copie de lá.",
+    "companionLongName": "O nome de um companion pode ter no máximo 64 caracteres",
+    "companionSelfKey": "Esta é a chave deste próprio dispositivo",
     "digitsEnded": "A adição deste dispositivo terminou",
     "digitsEndedNext": "Comece de novo em Adicionar um dispositivo.",
     "onlyUnfinished": "Aqui só se remove um dispositivo que não terminou de entrar"
