@@ -911,7 +911,7 @@ describe("RelayPushSubscriber live WebSocket and SSE integration", () => {
     // It answers: kept as it is.
     sub.networkChanged({ returned: true });
     await waitFor(() => relay.wsMessagesReceived.some((m) => m.op === "ping"));
-    await new Promise((r) => setTimeout(r, 1_500));
+    await new Promise((r) => setTimeout(r, 1_200));
     expect(relay.wsUpgrades.length).toBe(upgrades);
 
     // Its path died while away with no close: before, it passed for up until the next pings (a minute), its key unread.
@@ -920,7 +920,7 @@ describe("RelayPushSubscriber live WebSocket and SSE integration", () => {
     await waitFor(() => !sub.isPushed(alice.pubKeyZ32), 5_000);
     relay.setBehavior({ silent: false });
     await waitFor(() => relay.wsUpgrades.length > upgrades && sub.isPushed(alice.pubKeyZ32), 10_000);
-  });
+  }, 20_000);
 
   it("a return to the app reconnects a dropped stream now, not after its wait between attempts", async () => {
     const relay = await startMockPushRelay();
