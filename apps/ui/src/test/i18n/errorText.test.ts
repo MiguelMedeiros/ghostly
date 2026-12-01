@@ -981,6 +981,14 @@ describe("errors in the app's language", () => {
     expect(knownErrorParts(old, english)).toEqual({ title: "Their app needs an update first", next: "Their app needs groups (an updated Ghostly)." });
   });
 
+  it("a refusal naming the engine's cap says it in Arabic in the form that count takes, not the 11-99 one", () => {
+    // 8 takes the 3-10 plural ("8 أعضاء"), 100 and a status card's 5000 the singular ("100 تعديل").
+    const legacy = new Error("Their app takes groups of 8 at most: they need an updated Ghostly first.");
+    expect(knownErrorParts(legacy, translators.ar)?.next).toBe("يقبل مجموعات من 8 أعضاء كحد أقصى.");
+    expect(knownErrorParts("This message was edited 100 times, the most one takes.", translators.ar)?.next).toBe("تقبل الرسالة 100 تعديل كحد أقصى.");
+    expect(knownErrorParts("This message was edited 5000 times, the most one takes.", translators.ar)?.next).toBe("تقبل الرسالة 5000 تعديل كحد أقصى.");
+  });
+
   it("a contact's unknown native address with no WebRTC between the two apps says it comes from them, not to reconnect over WebRTC", () => {
     const withRtc = new Error("Peer native address unavailable; reconnect WebRTC once to exchange endpoints");
     expect(knownErrorParts(withRtc, english)?.next).toBe("Reconnect over WebRTC once to exchange it.");
