@@ -46,6 +46,8 @@ test(
     await ana.page.getByTestId("studio-app-pls-escrow-open").click();
     const studio = ana.page.getByTestId("pls-escrow-studio");
     await expect(studio).toBeVisible();
+    await expect(ana.page.getByTestId("pls-protected-payment")).toBeVisible();
+    await ana.page.getByTestId("pls-studio-dev-toggle").click();
     await expect(ana.page.getByTestId("pls-testnet-banner")).toContainText("Test networks only");
     await expect(ana.page.getByTestId("pls-copy-escrow-block")).toBeDisabled();
 
@@ -115,6 +117,8 @@ test(
       await ana.page.goto("/#/apps");
       await ana.page.getByTestId("studio-app-pls-escrow-open").click();
       await expect(ana.page.getByTestId("pls-escrow-studio")).toBeVisible();
+      await expect(ana.page.getByTestId("pls-protected-payment")).toBeVisible();
+      await ana.page.getByTestId("pls-studio-dev-toggle").click();
       await ana.page.screenshot({ path: join(shotsDir, "07-builder-en-light-375px.png") });
 
       await setAppearance(ana.page, "ar", "dark");
@@ -122,6 +126,8 @@ test(
       await ana.page.goto("/#/apps");
       await ana.page.getByTestId("studio-app-pls-escrow-open").click();
       await expect(ana.page.getByTestId("pls-escrow-studio")).toBeVisible();
+      await expect(ana.page.getByTestId("pls-protected-payment")).toBeVisible();
+      await ana.page.getByTestId("pls-studio-dev-toggle").click();
       await ana.page.screenshot({ path: join(shotsDir, "08-builder-ar-dark-375px.png") });
     }
 
@@ -129,6 +135,8 @@ test(
     await ana.page.goto("/#/apps");
     await ana.page.getByTestId("studio-app-pls-escrow-open").click();
     await expect(ana.page.getByTestId("pls-escrow-studio")).toBeVisible();
+    await expect(ana.page.getByTestId("pls-protected-payment")).toBeVisible();
+    await ana.page.getByTestId("pls-studio-dev-toggle").click();
     await ana.page.getByTestId("pls-load-golden").click();
     for (const width of [375, 320]) {
       await ana.page.setViewportSize({ width, height: 812 });
