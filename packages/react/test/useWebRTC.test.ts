@@ -1160,10 +1160,12 @@ describe("a headless caller starting over on a second offer", () => {
     await settle();
     call.receive(remote.offer(Date.now() + 2));
     await settle();
+    // Not answered on a new connection either: the contact started over, and their offer rings.
     expect(FakePeerConnection.instances).toHaveLength(1);
-    expect(call.result.current.callState).toBe("connecting");
+    expect(pc.close).toHaveBeenCalledOnce();
+    expect(call.result.current.callState).toBe("incoming");
+    expect(call.publishedKinds()).toEqual(["o", null]);
 
-    act(() => pc.setIceState("connected"));
     const other = renderCall();
     const { pc: answeredPc } = await answered(other);
     act(() => { answeredPc.setIceState("connected"); answeredPc.setConnectionState("connected"); });
