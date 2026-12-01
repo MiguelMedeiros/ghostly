@@ -350,6 +350,18 @@ describe("the money checklist", () => {
     expect([...button.childNodes].map((node) => node.nodeName)).toEqual(["SPAN"]);
     expect(button).toHaveTextContent("Remove Hunt Phone");
   });
+
+  it("isolates the names given to Lightning cards: \"Alby (old)\" keeps its brackets in an Arabic line", async () => {
+    const { engine } = renderApp(<LostChecklist onClose={() => {}} />);
+    engine.update({ wallet: { wallets: [], networks: { mainnet: { lightnings: [
+      { card: "a", name: "Alby (old)", providerId: "lnd" },
+      { card: "b", name: "Breez (new)", providerId: "breez" },
+    ] }, testnet: {} } } as unknown as WalletView });
+    const remote = await screen.findByTestId("device-lost-lightning");
+    expect(remote).toHaveTextContent("Alby (old): revoke the connection at your node");
+    expect(remote.querySelector("bdi")).toHaveTextContent(/^Alby \(old\)$/);
+    expect(screen.getAllByTestId("device-lost-phrase").map((line) => line.querySelector("bdi")?.textContent)).toEqual(["Breez (new)"]);
+  });
 });
 
 describe("the standby screen after a removal", () => {
