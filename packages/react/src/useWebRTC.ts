@@ -1427,12 +1427,18 @@ export function useWebRTC({
     ],
   );
 
+  /** The call attempt whose answer came: its ring is over, while the connection is still given the answer (RING_MS). */
+  const answerTakenRef = useRef(-1);
+
   const handleAnswer = useCallback(
     async (signal: CallSignal) => {
       const pc = pcRef.current;
       if (!pc) return;
       const attempt = attemptRef.current;
       const cancelled = () => attemptRef.current !== attempt;
+      // Taken as it arrives, before the wait for `setRemoteDescription`: our ring running out in that wait does not
+      // hang up the answered call as "No answer".
+      answerTakenRef.current = attempt;
 
       try {
         applyRemotePicture(signal);
@@ -1779,8 +1785,21 @@ export function useWebRTC({
   const ringing = callState === "incoming" || offerSent ? callState : null;
   useEffect(() => {
     if (!ringing) return;
-    const timer = setTimeout(() => {
+    let timer = setTimeout(() => {
       if (callStateRef.current !== ringing) return;
+      const attempt = attemptRef.current;
+      if (ringing === "offering" && answerTakenRef.current === attempt) {
+        // The contact answered as it ran out, and the connection is still given their answer: the call connects, or
+        // ends as an answer that failed does (`handleAnswer`). An answer that is never taken in ends the call as one
+        // that could not connect, as CONNECT_TIMEOUT_MS ends one that never connects.
+        timer = setTimeout(() => {
+          if (callStateRef.current !== "offering" || attemptRef.current !== attempt) return;
+          onErrorRef.current?.(new CallUnreachableError("The call could not connect"));
+          setNoPath(true);
+          couldNotConnect(true);
+        }, CONNECT_TIMEOUT_MS);
+        return;
+      }
       if (ringing === "offering") {
         addCallEventMessageRef.current?.("call_unanswered", callHadVideoRef.current);
         hangUpRef.current(true, false);
@@ -1793,7 +1812,7 @@ export function useWebRTC({
       }
     }, RING_MS);
     return () => clearTimeout(timer);
-  }, [ringing, rangOffer, setMissedAt]);
+  }, [ringing, rangOffer, setMissedAt, couldNotConnect]);
 
   // Another page answered or declined the call ringing here (`callHandledElsewhere`): it stops ringing here as though it
   // never had. That page wrote the call's lines into the history both show, and sent its answer; this one sends
