@@ -55,6 +55,15 @@
     "notSealed": "This call couldn't be sealed, so you left it",
     "notSealedInfo": "In the room, this app couldn't seal what you send, so you left before anything went out unsealed. Try again, or use a recent browser.",
     "offByAdmin": "Turned off by the admin",
+    "p2p": {
+      "full": "Call is full ({{n}}/{{max}})",
+      "fullInfo": "This call links everyone's devices directly, so there's no room for more. Try again when someone leaves.",
+      "inCallNames": "In the call: {{names}}",
+      "joinCount": "Join call ({{n}})",
+      "noTurnInfo": "Hide my IP sends calls through your TURN server, and none is set. Add one in Settings, Network, or turn Hide my IP off.",
+      "relayOnlyNow": "You left the call: Hide my IP is on",
+      "relayOnlyNowNext": "This call reached the others directly. Join again: it goes through your TURN server."
+    },
     "refused": "You're not let into this call yet",
     "removed": "The admin removed you from this call",
     "removedInfo": "The group's node won't let you back into this call unless the admin allows it. You stay in the group.",
