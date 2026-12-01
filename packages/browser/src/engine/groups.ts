@@ -1237,7 +1237,7 @@ export class Groups {
     const edges = this.host.edges(group.id);
     // A chat stays in `contacts` after its member is removed or leaves (the removal notice goes over it): only a member still in the roster counts.
     const contacts = Object.entries(group.contacts ?? {}).filter(([key]) => !session || rosterHas(session.roster, key));
-    const base = { id: group.id, profile: "mesh" as const, createdAt: group.createdAt, lastMessageAt: this.lastMessageAt.get(group.id) ?? 0, ...peerMessageAt(this.lastPeerMessageAt, group.id), ...mentionAt(this.lastMentionAt, group.id), invited: [...(this.invited.get(group.id) ?? [])],
+    const base = { id: group.id, profile: "mesh" as const, createdAt: group.createdAt, lastMessageAt: this.lastMessageAt.get(group.id) ?? 0, ...peerMessageAt(this.lastPeerMessageAt, group.id), ...mentionAt(this.lastMentionAt, group.id), invited: [...(this.invitedNow(group.id) ?? [])],
       memberLinks: Object.fromEntries(contacts.map(([key, linkId]) => [linkId, key])), ...(group.others?.length ? { others: group.others.map(other => this.otherView(other)) } : {}) };
     if (!session) {
       const invitation = group.invitation!, full = invitation.entry && !invitation.admin ? this.fullSaid(group.id) : undefined;
@@ -1357,13 +1357,13 @@ export class Groups {
     if (this.host.adminWork?.(groupId) === false) throw new Error(GROUP_ADMIN_OFF_ERROR);
     const group = this.stored.get(groupId)!;
     if (Object.entries(group.contacts ?? {}).some(([key, id]) => id === linkId && rosterHas(session.roster, key))) throw new Error("This contact is already a member");
-    if (session.roster.length + (this.invited.get(groupId)?.size ?? 0) >= GROUP_MEMBER_CAP.max) throw new Error(`A group holds ${GROUP_MEMBER_CAP.max} members at most`);
+    if (session.roster.length + (this.invitedNow(groupId)?.size ?? 0) >= GROUP_MEMBER_CAP.max) throw new Error(`A group holds ${GROUP_MEMBER_CAP.max} members at most`);
     // A chat that is down is a contact whose app is closed, most of the time: only one that is up without groups is old.
     if (!this.host.linkReady(linkId)) {
       throw new Error(this.host.linkOpen?.(linkId) === false ? "This contact is not connected right now. Invite them when they are online."
         : "Their app does not take part in groups: they need an updated Ghostly first.");
     }
-    const blocked = this.growthBlocked(group, session, session.roster.length + (this.invited.get(groupId)?.size ?? 0) + 1, linkId);
+    const blocked = this.growthBlocked(group, session, session.roster.length + (this.invitedNow(groupId)?.size ?? 0) + 1, linkId);
     if (blocked) throw new Error(blocked);
     this.host.sendOnLink(linkId, session.inviteFrame());
     let set = this.invited.get(groupId);
@@ -1386,6 +1386,19 @@ export class Groups {
     }
     this.invited.delete(groupId);
     if (group) delete group.invited;
+  }
+
+  /**
+   * Admin side: those still invited to a group, contact chats and entry sessions. An entry session's invitation
+   * (`entryReady`) goes with the session, however it closed unanswered (timed out, refused, its joiner's app gone): it
+   * holds no seat after it, or the next joiner is told the group is full.
+   */
+  private invitedNow(groupId: string): Set<string> | undefined {
+    const set = this.invited.get(groupId);
+    if (!set?.size) return set;
+    const contacts = this.stored.get(groupId)?.invited ?? {}, entries = new Set(this.host.entries(groupId).values());
+    for (const linkId of set) if (!(linkId in contacts) && !entries.has(linkId)) set.delete(linkId);
+    return set;
   }
 
   /** Admin side: a contact chat answered its invitation (accepted or declined); false when it had none. */
@@ -2645,7 +2658,7 @@ export class Groups {
    */
   private noRoom(group: StoredGroup, session: GroupSession, except?: string): { n: number; update: boolean } | null {
     const entryIds = new Set(this.host.entries(group.id).values());
-    const contactsInvited = [...this.invited.get(group.id) ?? []].filter(id => !entryIds.has(id)).length;
+    const contactsInvited = [...this.invitedNow(group.id) ?? []].filter(id => !entryIds.has(id)).length;
     const pending = [...this.pendingEntries.get(group.id)?.keys() ?? []].filter(key => key !== except).length;
     const size = session.roster.length + contactsInvited + pending;
     if (size >= GROUP_MEMBER_CAP.max) return { n: session.roster.length, update: false };
