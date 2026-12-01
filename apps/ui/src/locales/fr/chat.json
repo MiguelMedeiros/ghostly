@@ -229,6 +229,7 @@
     "search": "Rechercher des discussions",
     "select": "Sélectionner",
     "selected": "{{count}} sélectionnés",
+    "selected_one": "{{count}} sélectionné",
     "send": "Envoyer",
     "sentTo": "Envoyé à {{names}}",
     "title": "Transférer à…"
@@ -257,6 +258,7 @@
   "jump": {
     "bottom": "Aller en bas",
     "count": "{{count}} nouveaux",
+    "count_one": "{{count}} nouveau",
     "new": "{{count}} nouveaux messages, aller en bas",
     "newOne": "1 nouveau message, aller en bas"
   },

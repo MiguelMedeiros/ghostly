@@ -229,6 +229,7 @@
     "search": "Cerca chat",
     "select": "Seleziona",
     "selected": "{{count}} selezionati",
+    "selected_one": "{{count}} selezionato",
     "send": "Invia",
     "sentTo": "Inviato a {{names}}",
     "title": "Inoltra a…"
@@ -257,6 +258,7 @@
   "jump": {
     "bottom": "Scorri in fondo",
     "count": "{{count}} nuovi",
+    "count_one": "{{count}} nuovo",
     "new": "{{count}} nuovi messaggi, scorri in fondo",
     "newOne": "1 nuovo messaggio, scorri in fondo"
   },
