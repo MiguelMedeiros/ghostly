@@ -156,6 +156,7 @@ import { useWindowAway, windowAway } from "../lib/windowAway";
 import { showChatOnScreen } from "../lib/appBadge";
 import { setSaved, useSavedIn } from "../hooks/useSavedMessages";
 import { problemText, type Problem, problemLine } from "../lib/problemText";
+import { mediaProblemKeys } from "../lib/mediaProblemText";
 import { dhtOverLine, refusalLine } from "../lib/delivery";
 
 /** What a call captures from: the devices the profile chose, read when it asks. */
@@ -165,6 +166,8 @@ const callDevicePreferences = () => ({ audio: preferredDevice("audioinput"), vid
 const CALL_END_LINES: ReadonlySet<CallEventType> = new Set(["call_ended", "call_missed", "call_cancelled", "call_rejected", "call_failed"]);
 /** How long a call's end stays in its region, so the same words after the next call are a change again. */
 const CALL_END_SAID_MS = 5000;
+/** No call just ended: nothing to say. */
+const NOTHING_SAID = { text: "", notice: false } as const;
 
 /** Tech Info's Status (the engine's word for the link) in the reader's language. A word not here stays as it is. */
 const STATUS_TEXT = {
@@ -380,24 +383,33 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   const previousCallState = useRef(callState);
   // A call's window and its ring say "Calling..." and "Connected" to a screen reader, and go as the call ends: the
   // line the call left ("Audio call declined", "Missed audio call") is said then, once, since the chat's call lines
-  // are not read out (MessageAnnouncer). Not what a notice of its own says: No answer, the no-path note, a media problem.
-  const [callEndSaid, setCallEndSaid] = useState("");
-  const callEnd = useRef({ t, notice: false });
+  // are not read out (MessageAnnouncer). Not what a notice of its own says (`notice`): No answer, the no-path note, a
+  // media problem. Under the lock those are not heard (the media one is not drawn, the no-path note is outside the lock
+  // screen's modal dialog): the lock screen says the notice's title then, as it says No answer.
+  const [callEndSaid, setCallEndSaid] = useState<{ text: string; notice: boolean }>(NOTHING_SAID);
+  const callEnd = useRef({ t, notice: false, title: "" });
   // The camera's own notice (a video call that went on as a voice call) is not why the call ended: its end is said.
   const cameraOff = webrtc.mediaProblemOf === "camera" && (webrtc.mediaProblem === "denied" || webrtc.mediaProblem === "unavailable");
-  callEnd.current = { t, notice: webrtc.noAnswer || webrtc.noPath || (!!webrtc.mediaProblem && !cameraOff) };
+  const mediaFailed = !!webrtc.mediaProblem && !cameraOff;
+  callEnd.current = {
+    t,
+    notice: webrtc.noAnswer || webrtc.noPath || mediaFailed,
+    // The media problem's notice covers the no-path note, as on screen. No answer is said while it shows (below).
+    title: mediaFailed ? t(mediaProblemKeys(webrtc.mediaProblem!, webrtc.mediaProblemOf).title) : webrtc.noPath ? t("calls.noPath") : "",
+  };
   useEffect(() => {
-    if (!callEndSaid) return;
-    const timer = setTimeout(() => setCallEndSaid(""), CALL_END_SAID_MS);
+    if (!callEndSaid.text) return;
+    const timer = setTimeout(() => setCallEndSaid(NOTHING_SAID), CALL_END_SAID_MS);
     return () => clearTimeout(timer);
   }, [callEndSaid]);
   useEffect(() => {
     const before = previousCallState.current;
     previousCallState.current = callState;
-    if (callState !== "idle") setCallEndSaid("");
-    else if (before !== "idle" && lastCallLineRef.current && !callEnd.current.notice) {
+    if (callState !== "idle") setCallEndSaid(NOTHING_SAID);
+    else if (before !== "idle" && callEnd.current.notice) setCallEndSaid({ text: callEnd.current.title, notice: true });
+    else if (before !== "idle" && lastCallLineRef.current) {
       const { type, hasVideo } = lastCallLineRef.current;
-      if (CALL_END_LINES.has(type)) setCallEndSaid(callEventText(callEnd.current.t, type, hasVideo) ?? "");
+      if (CALL_END_LINES.has(type)) setCallEndSaid({ text: callEventText(callEnd.current.t, type, hasVideo) ?? "", notice: false });
     }
     // A call starting (placed, or answered) pauses a voice message or audio file that plays, here or held by the app.
     const quiet = (state: string) => state === "idle" || state === "incoming" || state === "ended";
@@ -775,8 +787,8 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   const locked = useIsLocked();
   // Under the lock, the call's end is said by the lock screen: the region below is outside its modal dialog. So is
   // "No answer" (our call rang out with the lock on, Lock Now): its card went with nothing said, and its notice was gone
-  // by the unlock.
-  useSayOnLockScreen(webrtc.noAnswer ? t("calls.noAnswer") : callEndSaid, locked);
+  // by the unlock. So are the no-path note and a microphone's notice (a call answered here that failed for them).
+  useSayOnLockScreen(webrtc.noAnswer ? t("calls.noAnswer") : callEndSaid.text, locked);
   const seen = visible && pageShown && !locked;
   useEffect(() => {
     seenRef.current = seen;
@@ -1496,7 +1508,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
       {!callWindowUp && mediaNoticeInLayer && mediaNotice && !locked && createPortal(mediaNotice, callLayer ?? document.body)}
 
       {/* How the call ended, said once (`callEndSaid`): where the call's window hangs, since this chat may be off screen. */}
-      {!locked && createPortal(<p role="status" className="sr-only" data-testid="call-end-spoken">{callEndSaid}</p>, callLayer ?? document.body)}
+      {!locked && createPortal(<p role="status" className="sr-only" data-testid="call-end-spoken">{callEndSaid.notice ? "" : callEndSaid.text}</p>, callLayer ?? document.body)}
 
       {/* Active call overlay */}
       {(webrtc.callState === "offering" ||
