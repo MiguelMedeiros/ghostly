@@ -2,7 +2,7 @@ import { Fragment, Suspense, lazy, memo, useCallback, useEffect, useId, useLayou
 import { Navigate } from "react-router-dom";
 import { engine } from "@ghostly/browser/platform/engine";
 import type { AppStoreSummary, BuiltInAppOffer, InstalledAppView } from "@ghostly/browser/engine/apps";
-import { appRevocationFor, type AppListing } from "@ghostly/core";
+import { appsListed, type AppListing } from "@ghostly/core";
 import { Block, Page, PageAction, Section } from "../components/layout";
 import { Button, Notice } from "../components/wallet/ui";
 import { Toast } from "../components/ui/Toast";
@@ -196,11 +196,11 @@ const LISTING_FEW = 6;
 
 /**
  * The listings a store's block shows: a version its own index revokes is left out, as the website's store page leaves
- * it out (the install screen would only refuse it), by the check that refuses it (`appRevocationFor`).
+ * it out (the install screen would only refuse it), by the check that refuses it (`appRevocationFor`). Add's count of a
+ * store's apps, before it is added, is by the same rule (`appsListed`).
  */
 function listedOf(store: AppStoreSummary): AppListing[] {
-  const revoked = store.revoked ?? [];
-  return revoked.length ? store.apps.filter((l) => !appRevocationFor(l, revoked)) : store.apps;
+  return appsListed(store.apps, store.revoked ?? []);
 }
 
 /**
