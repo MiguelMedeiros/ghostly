@@ -293,6 +293,37 @@ function noWalletOf(ctx: ApiContext, n: WalletNetwork, error: unknown, type: Wal
   const name = n === "mainnet" ? "Mainnet" : "Testnet";
   return new CliError("refused", `You have no ${name} ${WALLET_NAMES[type]} wallet: ghostly wallet create ${type}${n === "mainnet" ? " --network mainnet" : ""}`, { reason: "no_wallet" });
 }
+/**
+ * `wallet withdraw-onchain`'s refusals in the CLI's words, each with its code: the swap engine says the app's ("switch
+ * the wallets to Mainnet", the Wallet toggle; "No Bitcoin source is set up"; "No Testnet Cashu mint is configured") and
+ * names no command. The way on here: `--network`, an `<address>`, `ghostly wallet create`. Any other refusal as
+ * `walletRefusal` says it.
+ */
+function withdrawalWayOn(ctx: ApiContext, n: WalletNetwork, error: unknown): unknown {
+  if (!(error instanceof Error) || error.name !== "CashuOnchainSwapError") return error;
+  const code = (error as { code?: unknown }).code;
+  const other: WalletNetwork = n === "mainnet" ? "testnet" : "mainnet";
+  const networkFlag = other === "mainnet" ? "--network mainnet --confirm-real" : "--network testnet";
+  const name = (net: WalletNetwork) => net === "mainnet" ? "Mainnet" : "Testnet";
+  const create = (type: WalletType) => `ghostly wallet create ${type}${n === "mainnet" ? " --network mainnet" : ""}`;
+  const has = (type: WalletType) => (state(ctx).wallet.wallets ?? []).some((w) => w.type === type && w.network === n);
+  if (code === "network_mismatch" && /switch the wallets to (Testnet|Mainnet)/.test(error.message)) {
+    return new CliError("refused", `This is ${other === "mainnet" ? "a Mainnet" : "a test-network"} address: withdraw to it with ${networkFlag}, or give a ${name(n)} one`);
+  }
+  if (code === "network_mismatch" && /^Cashu mint \S+ belongs to \w+, not \w+$/.test(error.message)) {
+    return new CliError("refused", `${error.message}: withdraw from it with ${networkFlag}`);
+  }
+  // Only without an <address>: the engine asks the Bitcoin wallet for one.
+  if (code === "no_bitcoin_wallet") {
+    return new CliError("unavailable", has("bitcoin")
+      ? `${error.message}: give the <address> to withdraw to`
+      : `You have no ${name(n)} Bitcoin wallet to give the address: give the <address> to withdraw to, or make one (${create("bitcoin")})`);
+  }
+  if (code === "no_mint" && !has("cashu")) {
+    return new CliError("unavailable", `You have no ${name(n)} Cashu wallet to withdraw from: ${create("cashu")}`);
+  }
+  return error;
+}
 const engineCode = (error: unknown) => error instanceof Error ? (error as { engineCode?: unknown }).engineCode : undefined;
 /** What the engine says to a Cashu request it has no mint for: no mint for the invoice, or none to name for ecash. */
 const NO_MINT = /^(No mint could create an invoice: No mint configured|You have no (Mainnet|Testnet) Cashu wallet: create one in Wallet → New)$/;
@@ -548,13 +579,14 @@ const WALLETS: Record<string, Method> = {
       ...(mint ? { mint } : {}),
       ...(feeRate !== undefined ? { feeRateSatPerVb: feeRate } : {}),
     };
+    const wayOn = (error: unknown) => { throw withdrawalWayOn(ctx, n, error); };
     if (quoteOnly) {
-      return node(ctx).quoteCashuToOnchain(base);
+      return node(ctx).quoteCashuToOnchain(base).catch(wayOn);
     }
     const swap = await node(ctx).withdrawCashuToOnchain({
       ...base,
       ...(confirmed ? { confirmedReal: true } : {}),
-    });
+    }).catch(wayOn);
     const withdrawal = withdrawalJson(swap, amount);
     return withdrawal.pending ? { ...withdrawal, note: notSettledYet(ctx, withdrawal) } : withdrawal;
   },
