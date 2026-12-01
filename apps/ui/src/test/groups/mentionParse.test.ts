@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { validMentions } from "@ghostly/core";
+import { carryMentions, validMentions } from "@ghostly/core";
 import { parseMessage, plainText } from "../../lib/parse";
 import {
   composeMentions, filterCandidates, insertMention, markMentions, mentionLabel, mentionQueryAt, mentionViews, moveChosen, PICKER_ROWS,
@@ -88,6 +88,24 @@ describe("the mentions of a text about to be sent", () => {
   it("lets a longer token win where two start at the same place", () => {
     const ann = { key: K("n"), label: "Ann" }, annLee = { key: K("l"), label: "Ann Lee" };
     expect(composeMentions("@Ann Lee hi @Ann", [ann, annLee])).toEqual([{ k: K("l"), o: 0, l: 8 }, { k: K("n"), o: 12, l: 4 }]);
+  });
+  // A letter outside the BMP after the name was a lone surrogate to the composer, which named Ann in "@Ann𝒜", and
+  // any later edit then dropped her: the composer and an edit's carry read the next character alike.
+  it("reads the character after a token whole, as an edit's carry does", () => {
+    const ann = { key: K("n"), label: "Ann" };
+    const named: [string, boolean][] = [
+      ["hi @Ann x", true], ["hi @Ann", true], ["hi @Ann, x", true], ["hi @Ann😀 x", true], ["hi @Ann👍🏽 x", true],
+      ["hi @Annabel x", false], ["hi @Ann_ x", false], ["hi @Ann𝒜 x", false], ["hi @Ann𠀀 x", false],
+      ["hi @Ann\u{1E900} x", false], ["hi @Ann\u{104B0} x", false], ["hi @Ann\u{1D7CE} x", false],
+    ];
+    for (const [text, isAnn] of named) {
+      const sent = composeMentions(text, [ann]);
+      expect(sent, text).toEqual(isAnn ? [{ k: K("n"), o: 3, l: 4 }] : []);
+      expect(composeMentions(text, [{ ...ann, at: 3 }]), text).toEqual(sent);
+      // An edit anywhere else keeps exactly what was sent.
+      expect(carryMentions({ text, mentions: sent }, `${text}!`, [], false), text).toEqual(sent);
+      expect(carryMentions({ text: "hi @Ann", mentions: [{ k: K("n"), o: 3, l: 4 }] }, text, [], false), text).toEqual(sent);
+    }
   });
   it("sends at most sixteen", () => {
     expect(composeMentions("@Bob ".repeat(20), [bob])).toHaveLength(16);

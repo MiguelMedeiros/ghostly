@@ -23,7 +23,7 @@ import { join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { HARNESS_PORTS, REMOTE, VARIABLES } from "../../e2e/infra/env.mjs";
 import { codeFiles as repoCode, knownFiles, workspacePackages } from "./affected/files.mjs";
-import { draftUnitJob, integrationReached, plan as makePlan, parseUnitGroup, unitPartsOf } from "./affected/select.mjs";
+import { draftUnitJob, integrationReached, plan as makePlan, parseUnitGroup, UNIT_START_SECONDS, unitLoads, unitPartsOf } from "./affected/select.mjs";
 import { COMMANDS, SHARED, blanked, envTarget, gatedTests, stackDecision, statusWhy } from "./affected/stack.mjs";
 
 const ROOT = join(fileURLToPath(import.meta.url), "..", "..", "..");
@@ -82,7 +82,8 @@ if (port && !(/^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535))
 }
 const webUrl = process.env.E2E_WEB_URL;
 // --unit-group <i>/<n>: only the unit projects of group i of n (CI's draft tier runs one group per runner; select.mjs
-// UNIT_ALONE says which project goes where, UNIT_HALVED which run in two halves, `vitest --shard`, in two groups).
+// UNIT_ALONE says which project goes where, UNIT_HALVED which run in two halves, `vitest --shard`, in two groups: the
+// cli always, the ui when its run is predicted long, its second half on the group predicted lightest).
 // Lint, typecheck, Rust and e2e are as without it.
 const unitGroupText = flag("--unit-group") ? option("--unit-group") ?? "" : null;
 const unitGroup = unitGroupText === null ? null : parseUnitGroup(unitGroupText);
@@ -91,14 +92,14 @@ if (unitGroupText !== null && !unitGroup) {
   process.exit(2);
 }
 /** This group's part of a unit project: { shard } (null: all of it), or null when only other groups run it. */
-const partHere = (u) => (unitGroup === null ? { shard: null } : unitPartsOf(u.name, unitGroup.count).find((part) => part.group === unitGroup.index) ?? null);
+const partHere = (u) => (unitGroup === null ? { shard: null } : unitPartsOf(u.name, unitGroup.count, p.unit).find((part) => part.group === unitGroup.index) ?? null);
 // One nothing reaches is skipped in every group: "group N runs it" would send the reader to a group that skips it too.
 const otherGroup = (u) => u.mode !== "skip" && partHere(u) === null;
 /** Where the other halves of a halved project run, for the plan's line: "; group 4 runs 2/2". */
-const otherParts = (u) => (unitGroup === null ? "" : unitPartsOf(u.name, unitGroup.count).filter((part) => part.group !== unitGroup.index && part.shard).map((part) => `; group ${part.group} runs ${part.shard}`).join(""));
+const otherParts = (u) => (unitGroup === null ? "" : unitPartsOf(u.name, unitGroup.count, p.unit).filter((part) => part.group !== unitGroup.index && part.shard).map((part) => `; group ${part.group} runs ${part.shard}`).join(""));
 /** Where a project this group leaves out runs: "group 2 runs it", or "groups 3 and 4 run it in halves". */
 const runsIt = (u) => {
-  const parts = unitPartsOf(u.name, unitGroup.count);
+  const parts = unitPartsOf(u.name, unitGroup.count, p.unit);
   return parts.length === 1 ? `group ${parts[0].group} runs it` : `groups ${parts.map((part) => part.group).join(" and ")} run it in halves`;
 };
 
@@ -164,11 +165,15 @@ const e2eFiles = sources("e2e");
 const known = knownFiles(ROOT);
 const codeFiles = { ...repoCode(ROOT, known), ...e2eFiles };
 const packages = workspacePackages(ROOT, known);
-const p = makePlan({ changed, inventory, e2eFiles, codeFiles, packages });
 // The package tests that start real peers, daemons or a DHT: named, and left to CI's Integration tests job unless
 // --integration (the unit runs below set GHOSTLY_INTEGRATION, tools/vitest.shared.ts).
 const integration = flag("--integration");
 const integrationList = JSON.parse(readFileSync(join(ROOT, "tools/scripts/integration-tests.json"), "utf8")).map((entry) => entry.file);
+// The seconds CI took per test file, for each run's estimate (--unit-group cuts a long UI run in halves by it): a file
+// this run leaves out takes none.
+const recorded = JSON.parse(readFileSync(join(ROOT, "tools/scripts/test-durations.json"), "utf8"));
+const seconds = integration ? recorded : { ...recorded, ...Object.fromEntries(integrationList.map((f) => [f, 0])) };
+const p = makePlan({ changed, inventory, e2eFiles, codeFiles, packages, seconds });
 
 // ---------- the plan, printed ----------
 const skipped = [];
@@ -187,6 +192,8 @@ for (const u of p.unit) {
   if (reached.length) console.log(`  ${"integ".padEnd(7)} ${u.name.padEnd(9)} ${reached.length} integration test file(s) it reaches, ${integration ? "run with it (--integration)" : "not run (CI's Integration tests job runs them; --integration runs them here)"}: ${short(reached.map((f) => f.split("/").pop()), 6)}`);
   if (reached.length && !integration) skipped.push(`integration ${u.name}: ${reached.length} file(s) the change reaches (--integration runs them)`);
 }
+// What each group is predicted to take (the recorded seconds of the tests its runs reach): where a long UI run's halves go.
+if (unitGroup) console.log(`  ${"groups".padEnd(7)} predicted ${unitLoads(p.unit, unitGroup.count).map((s, i) => `${i + 1}/${unitGroup.count} ${Math.round(s)} s`).join(", ")} (recorded seconds of the tests each reaches, ${UNIT_START_SECONDS} s a Vitest start)`);
 console.log("lint (eslint)");
 if (noLint && p.lint.mode !== "skip") console.log(`  ${"off".padEnd(7)} --no-lint`);
 else console.log(`  ${p.lint.mode.padEnd(7)} ${p.lint.reason}${p.lint.files ? `: ${short(p.lint.files)}` : ""}`);

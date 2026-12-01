@@ -19,7 +19,7 @@ import { checkShownName } from "./profiles";
 import { ended, foldsAnyway, goesOn, nobodyElseIn, outOf, purgeMessage, waitForConfirmed, waitForEdit, waitForGroupFrame, waitForMessage, waitForRemoval } from "./waits";
 import { STATUS_CARD_METHODS, secretIn, textsIn } from "./statusCards";
 import { BUTTON_METHODS, buttonsCard, pressable } from "./buttons";
-import { forgetHold, HOLD_MAX_MINUTES, holdChat, holdEnds, holdOf, releaseHold } from "./holds";
+import { chooseTransport, forgetHold, HOLD_MAX_MINUTES, holdChat, holdEnds, holdOf, releaseHold } from "./holds";
 import { endTyping, keepOneShot, keepTyping, ONE_SHOT_LIVE_GRACE_MS, sayTyping, typingStatus } from "./typing";
 import { GROUP_ADMIN_METHODS, moreThanOneMember, noMember, withUrl } from "./groupAdmin";
 import { withStoredIds } from "./turnRefs";
@@ -1067,9 +1067,9 @@ const METHODS: Record<string, Method> = {
       noCallOn(ctx, link.id, "put the chat on DHT only");
       await declineRingingIn(ctx, link.id);
     } else if (transport !== "auto") transportOffered(link, transport);
-    await node(ctx).setChatTransport({ linkId: link.id, transport });
-    // A choice made during a hold (`chat disconnect --hold`) ends it: its time running out takes nothing back.
-    await releaseHold(ctx, link.id, "lifted", true);
+    // A choice made during a hold (`chat disconnect --hold`) ends it: its time running out takes nothing back. Refused
+    // once the chat had left DHT only, it ends it too (`chooseTransport`).
+    await chooseTransport(ctx, link.id, () => node(ctx).setChatTransport({ linkId: link.id, transport }));
     return chatDetailsJson(findChat(state(ctx).links, link.id));
   },
   /** Reconnects now; a chat held off its direct link (`chat disconnect --hold`) leaves the hold first. */
@@ -1375,7 +1375,10 @@ const METHODS: Record<string, Method> = {
     if ((method === "removeLink" || toDht) && typeof args?.linkId === "string") await declineRingingIn(ctx, args.linkId);
     const removedPeer = method === "removeLink" ? state(ctx).links.find((link) => link.id === args?.linkId)?.peerPubKeyZ32 : undefined;
     try {
-      const result = (await target.call(node(ctx), args)) ?? null;
+      // A transport chosen during a hold ends it, as `chat transport` does: its time running out takes nothing back.
+      const chooses = (method === "setChatTransport" || method === "setDeliveryMode") && typeof args?.linkId === "string";
+      const call = async () => (await target.call(node(ctx), args)) ?? null;
+      const result = chooses ? await chooseTransport(ctx, args.linkId as string, call) : await call();
       // The chat is gone, as with `chat remove`: auto-answer and auto-join no longer name it, its hold goes with it and its
       // services opened here close.
       if (method === "removeLink") {
@@ -1386,8 +1389,6 @@ const METHODS: Record<string, Method> = {
       }
       // A contact blocked mid-call: its hang-up is not heard any more, so the call ends here (`endBlocked`).
       if (method === "setContactBlocked" && args?.blocked === true) await ctx.calls.endBlocked();
-      // A transport chosen during a hold ends it, as `chat transport` does: its time running out takes nothing back.
-      if ((method === "setChatTransport" || method === "setDeliveryMode") && typeof args?.linkId === "string") await releaseHold(ctx, args.linkId, "lifted", true);
       return result;
     } catch (error) {
       // A value of the wrong kind (a number for a text, a missing key of a typed object) ends as JavaScript reading what is
