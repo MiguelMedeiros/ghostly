@@ -7,11 +7,12 @@ import { useBackdropDismiss, useDialogFocus } from "../hooks/useDismiss";
 import { focusLost } from "../lib/focus";
 import { reloadIfServed } from "../lib/reloadIfServed";
 import { Button, Spinner } from "../components/wallet/ui";
-import { loadPlsEscrowStudio, studioLauncherCopy, type StudioChatContext, type StudioTabId } from "./studioRegistry";
+import { loadPlsEscrowStudio, studioLauncherCopy, type StudioChatContext, type StudioMode, type StudioTabId } from "./studioRegistry";
 
 type StudioProps = {
   chat?: StudioChatContext | null;
   initialTab?: StudioTabId;
+  initialMode?: StudioMode;
   onClose: () => void;
 };
 
@@ -82,6 +83,7 @@ function requestStudio(language: Language): Promise<void> {
 export function PlsEscrowStudioHost({
   chat,
   initialTab,
+  initialMode,
   onClose,
 }: StudioProps) {
   const { t, language } = useI18n();
@@ -150,7 +152,7 @@ export function PlsEscrowStudioHost({
   return createPortal(
     <div
       data-testid="pls-escrow-studio-backdrop"
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 sm:p-4 animate-fade-in"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 pt-[max(0.75rem,env(safe-area-inset-top))] sm:p-4 animate-fade-in"
       {...backdrop}
     >
       <div
@@ -159,10 +161,10 @@ export function PlsEscrowStudioHost({
         role="dialog"
         aria-modal="true"
         aria-label={copy.title}
-        className="flex flex-col max-h-[92dvh] w-full sm:max-w-3xl min-w-0 overflow-hidden rounded-t-2xl sm:rounded-2xl border border-border bg-panel-header shadow-2xl focus:outline-none pb-[env(safe-area-inset-bottom)]"
+        className="flex flex-col max-h-[calc(100dvh-max(0.75rem,env(safe-area-inset-top)))] sm:max-h-[92dvh] w-full sm:max-w-2xl min-w-0 overflow-hidden rounded-t-3xl sm:rounded-2xl border border-border bg-panel-header shadow-2xl focus:outline-none pb-[max(0.75rem,env(safe-area-inset-bottom))]"
       >
         {studioReady ? (
-          <LoadedStudioView chat={chat} initialTab={initialTab} onClose={onClose} />
+          <LoadedStudioView chat={chat} initialTab={initialTab} initialMode={initialMode} onClose={onClose} />
         ) : failed ? (
           <div
             role="alert"

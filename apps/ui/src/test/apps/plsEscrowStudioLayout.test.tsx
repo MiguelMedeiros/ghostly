@@ -110,11 +110,20 @@ describe("PLS Escrow Studio modal host focus and chunk-load resilience", () => {
     expect(retry).toHaveFocus();
     expect(within(alert).getByTestId("pls-studio-reload")).toBeInTheDocument();
 
-    // Second retry once online mounts PlsEscrowStudio cleanly and focuses the active tab.
+    // Safe-area padding guards iOS Dynamic Island / home indicator on both backdrop and dialog sheet.
+    expect(screen.getByTestId("pls-escrow-studio-backdrop")).toHaveClass(
+      "pt-[max(0.75rem,env(safe-area-inset-top))]",
+    );
+    expect(screen.getByRole("dialog")).toHaveClass(
+      "pb-[max(0.75rem,env(safe-area-inset-bottom))]",
+    );
+
+    // Second retry once online mounts Protected Payment cleanly and focuses Close inside the modal.
     online = true;
     await user.keyboard("{Enter}");
     expect(await screen.findByTestId("pls-escrow-studio")).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByTestId("pls-tab-builder")).toHaveFocus());
+    expect(screen.getByTestId("pls-protected-payment")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("pls-studio-close")).toHaveFocus());
     expect(screen.queryByTestId("pls-studio-not-loaded")).not.toBeInTheDocument();
   });
 });
