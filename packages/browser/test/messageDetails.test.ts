@@ -144,6 +144,21 @@ describe("a text's row on its way out", () => {
     // `sending` again, and the outbox sends it once more under the same id.
     expect(durability).toEqual(["default", "relaxed", "relaxed", "relaxed"]);
   }, 20_000);
+
+  it("is not changed again by a receipt said again: the DHT's last receipt at each start", async () => {
+    const t = await setup();
+    expect((await t.node.sendMessage({ linkId: t.id, text: "got it once" })).error).toBeNull();
+    await vi.waitFor(async () => expect((await t.messages()).find(m => m.sender === "me")?.details?.receiptAt).toBeDefined());
+    const sent = (await t.messages()).find(m => m.sender === "me")!;
+    const changed = vi.spyOn(t.node, "messagesChanged"), feedback = vi.spyOn(t.node, "messageFeedback");
+    cleanup.push(async () => { changed.mockRestore(); feedback.mockRestore(); });
+    // `DhtDelivery.start` says the chat's last confirmed text again. Before: the row stayed as it was, but its chat was
+    // told changed, and a CLI daemon's start read that chat's whole history for it.
+    await t.node.outboxFor(t.id).received(sent.wireId!);
+    expect(changed).not.toHaveBeenCalled();
+    expect(feedback).not.toHaveBeenCalled();
+    expect((await t.messages()).find(m => m.sender === "me")).toEqual(sent);
+  }, 20_000);
 });
 
 describe("a file with files/3", () => {
