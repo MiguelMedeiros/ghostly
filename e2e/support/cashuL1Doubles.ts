@@ -220,7 +220,7 @@ export interface BoltzDouble {
   readonly refused: string[];
   /** Requests to these hosts the double does not know: a test fails on any. */
   readonly unknown: string[];
-  /** Boltz has sent the lockup transaction: Esplora shows it in the mempool. */
+  /** Boltz has sent the lockup transaction and Esplora shows its first confirmation. */
   lockupVisible: boolean;
   /** Boltz gave up on every swap (`swap.expired`); its hold invoices are cancelled with it. */
   expired: boolean;
@@ -229,6 +229,7 @@ export interface BoltzDouble {
 }
 
 const BOLTZ_REFUND_KEY = secp256k1.getPublicKey(hexToBytes("22".repeat(32)), true);
+const SIGNET_GENESIS = "00000008819873e925422c1ff0f99f7cc9bbb232af63a077a480a3633bee1ef6";
 const TIP = 2_000_000;
 const PAIR = { hash: "pair-mutinynet", limits: { minimal: 1_000, maximal: 1_000_000 }, fees: { percentage: 0.5, minerFees: { lockup: 150, claim: 140 } } };
 
@@ -244,7 +245,7 @@ export async function serveBoltzMutinynet(context: BrowserContext, destination: 
   const swapStatus = (swap: Swap) =>
     double.claims.some((c) => c.swapId === swap.id) ? "transaction.claimed"
       : double.expired ? "swap.expired"
-        : double.lockupVisible ? "transaction.mempool"
+        : double.lockupVisible ? "transaction.confirmed"
           : "swap.created";
 
   await context.route(`https://${BOLTZ_HOST}/**`, async (route) => {
@@ -308,11 +309,12 @@ export async function serveBoltzMutinynet(context: BrowserContext, destination: 
     const path = new URL(req.url()).pathname.replace(/^\/api/, "");
     let m: RegExpExecArray | null;
     const lockupOf = (txid: string) => (double.lockupVisible ? swaps.find((s) => s.lockup.txid === txid) : undefined);
+    if (path === "/block-height/0") return answer(route, text(SIGNET_GENESIS));
     if (path === "/fee-estimates") return answer(route, json({ "1": 3, "3": 2, "6": 2 }));
     if (path === "/blocks/tip/height") return answer(route, text(String(TIP)));
     if ((m = /^\/address\/([^/]+)\/utxo$/.exec(path))) {
       const swap = double.lockupVisible ? swaps.find((s) => s.tree.lockupAddress === decodeURIComponent(m![1]!)) : undefined;
-      return answer(route, json(swap && !double.claims.some((c) => c.swapId === swap.id) ? [{ txid: swap.lockup.txid, vout: 0, value: swap.onchainAmount, status: { confirmed: false } }] : []));
+      return answer(route, json(swap && !double.claims.some((c) => c.swapId === swap.id) ? [{ txid: swap.lockup.txid, vout: 0, value: swap.onchainAmount, status: { confirmed: true, block_height: TIP } }] : []));
     }
     if (req.method() === "POST" && path === "/tx") {
       const raw = (req.postData() ?? "").trim();
@@ -345,7 +347,7 @@ export async function serveBoltzMutinynet(context: BrowserContext, destination: 
       }
       if (what === "/status") {
         if (claim) return answer(route, json(double.mineClaims ? { confirmed: true, block_height: TIP + 1 } : { confirmed: false }));
-        if (lockup) return answer(route, json({ confirmed: false }));
+        if (lockup) return answer(route, json({ confirmed: true, block_height: TIP }));
         return answer(route, text("Transaction not found", 404));
       }
       if (what?.startsWith("/outspend")) {

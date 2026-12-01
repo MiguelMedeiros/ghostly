@@ -10,9 +10,6 @@ import { mockMainnetMints } from "../support/mint";
  * the ecash back, and an address of the other network is refused before any mint or Boltz is asked.
  */
 
-const ENGINE = "@feature:wallet.cashu.onchain-swap.engine";
-const UI = "@feature:wallet.cashu.onchain-swap.ui";
-
 /** The card's spendable balance: its first figure (a "set aside" line may follow). */
 const balance = (page: Page) => page.getByTestId("wallet-balance").innerText().then((t) => Number(/[\d,]+/.exec(t)?.[0].replace(/,/g, "")));
 const setAside = (page: Page) => page.getByTestId("wallet-set-aside").innerText().then((t) => Number(/[\d,]+/.exec(t)?.[0].replace(/,/g, "")), () => 0);
@@ -39,7 +36,10 @@ async function startWithdrawal(page: Page, destination: string, sats: number): P
   await page.getByTestId("cashu-onchain-submit").click();
 }
 
-test("a Boltz withdrawal to a pasted tb1 address claims the Taproot lockup to that address and shows its txid", { tag: [ENGINE, UI] }, async ({ peer }) => {
+test(
+  "a Boltz withdrawal to a pasted tb1 address claims the Taproot lockup to that address and shows its txid",
+  { tag: ["@feature:wallet.cashu.onchain-swap.engine", "@feature:wallet.cashu.onchain-swap.ui"] },
+  async ({ peer }) => {
   test.setTimeout(3 * 60_000);
   const alice = await peer("cashu-l1-boltz");
   const page = alice.page;
@@ -70,7 +70,10 @@ test("a Boltz withdrawal to a pasted tb1 address claims the Taproot lockup to th
   expect(boltz.unknown).toEqual([]);
 });
 
-test("a page reload in the middle of a Boltz swap keeps it, and the app claims the lockup by itself once it appears", { tag: [ENGINE, UI] }, async ({ peer }) => {
+test(
+  "a page reload in the middle of a Boltz swap keeps it, and the app claims the lockup by itself once it appears",
+  { tag: ["@feature:wallet.cashu.onchain-swap.engine", "@feature:wallet.cashu.onchain-swap.ui"] },
+  async ({ peer }) => {
   test.setTimeout(4 * 60_000);
   const alice = await peer("cashu-l1-reload");
   const page = alice.page;
@@ -103,7 +106,10 @@ test("a page reload in the middle of a Boltz swap keeps it, and the app claims t
   expect(boltz.unknown).toEqual([]);
 });
 
-test("a Boltz swap that expires before its lockup gives the ecash back, and a reload keeps it back", { tag: [ENGINE, UI] }, async ({ peer }) => {
+test(
+  "a Boltz swap that expires before its lockup gives the ecash back, and a reload keeps it back",
+  { tag: ["@feature:wallet.cashu.onchain-swap.engine", "@feature:wallet.cashu.onchain-swap.ui"] },
+  async ({ peer }) => {
   test.setTimeout(3 * 60_000);
   const alice = await peer("cashu-l1-expired");
   const page = alice.page;
@@ -129,7 +135,10 @@ test("a Boltz swap that expires before its lockup gives the ecash back, and a re
   expect(boltz.unknown).toEqual([]);
 });
 
-test("an address of the other network is refused on the Cashu card's Send before any mint or Boltz is asked", { tag: [UI] }, async ({ peer }) => {
+test(
+  "an address of the other network is refused on the Cashu card's Send before any mint or Boltz is asked",
+  { tag: ["@feature:wallet.cashu.onchain-swap.ui"] },
+  async ({ peer }) => {
   test.setTimeout(3 * 60_000);
   const alice = await peer("cashu-l1-networks");
   const page = alice.page;
