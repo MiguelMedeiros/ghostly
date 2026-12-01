@@ -73,6 +73,21 @@ describe("removals and revocations before a run", () => {
     expect(appsListed(listings, [])).toBe(listings);
   });
 
+  it("a store's listings read only the revocations that name their app: both lists reach 4096", async () => {
+    const { one } = await revocations();
+    let walked = 0;
+    const counted = (r: SignedAppRevocation): SignedAppRevocation => Object.defineProperty({ ...r }, "statement", {
+      get: () => { walked++; return r.statement; }, enumerable: true,
+    });
+    const others = Array.from({ length: 512 }, (_, i) => counted({ ...one, statement: { ghostlyRevoke: 1, app: appRef(appKey("publisher"), `app${i}`), upTo: 9 } }));
+    const listings = Array.from({ length: 512 }, (_, i) => ({ ...v(1), ref: appRef(appKey("publisher"), `listed${i}`) }));
+    expect(appsListed(listings, others)).toEqual(listings);
+    // Each revocation is read once to sort it by app (262144 reads before, every listing against every revocation).
+    expect(walked).toBe(512);
+    // What names a listed app still leaves it out.
+    expect(appsListed([...listings, v(3)], [...others, counted(one)])).toEqual(listings);
+  });
+
   it("stops a digest a store removed, and names every store that did", () => {
     const removal = { ref: REF, digest: v(3).digest, reason: "Malware", at: 1 };
     const result = checkAppBeforeRun(v(3), [view([removal]), view([{ ...removal, reason: "Steals moves" }], [], "Second")]);
