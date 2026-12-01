@@ -469,7 +469,10 @@ export class LightningService {
             this.sources.answered(provider);
             if (!(await unchanged())) continue;
             if (status.state === "paid") { await this.put({ ...op, state: "paid", settledAt: Date.now() }); this.sources.balanceChanged(provider); this.events.received(op); }
-            else if (status.state === "expired" || op.expiresAt + INVOICE_PACE.expiryGraceMs < Date.now()) await this.put({ ...op, state: "expired" });
+            // A source says "expired" as soon as its clock passes the expiry: a payment settling at the boundary (an
+            // HTLC in flight, a node's clock behind) would never be seen. It counts past the grace, as the view's. One
+            // said before the expiry is the node's final word (LND CANCELED, NWC failed, Fedimint canceled): at once.
+            else if (op.expiresAt + INVOICE_PACE.expiryGraceMs < Date.now() || (status.state === "expired" && Date.now() < op.expiresAt)) await this.put({ ...op, state: "expired" });
             else invoiceDue = Math.min(invoiceDue, this.nextAsk(op, Date.now()));
           } else {
             const status = await provider.paymentStatus({ invoice: op.invoice, paymentHash: op.paymentHash, ref: op.ref });
