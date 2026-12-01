@@ -7,7 +7,7 @@
 | Document kind | Profile |
 | Editors | Ghostly contributors; maintainer review pending |
 | Dependencies | [02](02-peer-keys.md), [600](600-media.md), [601](601-webrtc-media.md), [602](602-group-calls.md), [902](902-group-mesh.md), [903](903-group-community.md) |
-| Implementation | The frame, its checks and the board of who is in the call, in core [`groupMeshCalls.ts`](../../packages/core/src/groupMeshCalls.ts). No app sends or reads the frame yet. |
+| Implementation | The frame, its checks and the board of who is in the call, in core [`groupMeshCalls.ts`](../../packages/core/src/groupMeshCalls.ts). The engine's [`groupMeshCall.ts`](../../packages/browser/src/engine/groupMeshCall.ts) carries it in private groups and in communities that name no call node. |
 | Summary | Up to 8 members of a group call each other without a forwarding node, one WebRTC connection per pair, signalled over the group's own edges. |
 | Availability | Planned |
 | Notes | For private groups, and communities whose metadata names no call node (WISP 602). Media is DTLS-SRTP on each connection, end to end between two members. |
@@ -43,6 +43,17 @@ JSON.stringify(["ghostly-group call-p2p", g, e, sender])
 where `sender` is the member key of the member the frame comes from: on a mesh edge, the member the edge is pinned to. A frame one member replays on its own edge as its own does not open. This is the `group-typing` frame's seal ([902 § Typing](902-group-mesh.md)) under its own tag.
 
 The frame is live, not a message: no id, never stored, never in the chain, never handed on in a catch-up.
+
+### In a community
+
+A community ([903](903-group-community.md)) whose metadata names no call node carries the same messages inside its own application frames (903 § Payments: signed by their author, sealed to the epoch like text), which its hubs pass on live like any frame. These frames are fleeting: no member keeps them, none is handed on in a catch-up, none is a message in anyone's history. The application frame is one of
+
+```
+{"t":"group-call-p2p","m":{ presence }}
+{"t":"group-call-p2p","to":"<member key>","p":{"e":"<ephemeral>","n":"<nonce>","c":"<sealed>"}}
+```
+
+A presence goes in `m` as it is. A signal goes in `p`, sealed to `to` alone as a 903 pair payload is (`sealPair`), with the additional data `JSON.stringify(["ghostly-group call-p2p pair", g, sender, to])`: every member and hub carries it, only `to` opens it, so nobody else learns its SDP or the addresses in its candidates. The sender is the application frame's signer. A member drops a `p` addressed to another member unopened, and a frame whose JSON is over 16 KiB (a text's bound) is not sent. Once the admin names a call node, members drop what they knew of the call: calls go through the node.
 
 ## Messages
 
@@ -105,7 +116,6 @@ Every member of the group, in the call or not, learns who is in it and what they
 
 ## Open decisions
 
-- How a community carries the frame: on members' direct edges only, or relayed live by its hubs ([903](903-group-community.md)) without being stored.
 - Whether a full call refuses by arrival (as here), which two members may see differently for a moment, or by a rule every member works out the same way.
 - Moving a call that grows past 8 to a [602](602-group-calls.md) node.
 

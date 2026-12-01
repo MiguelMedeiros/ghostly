@@ -12,6 +12,7 @@ import { GroupLineOrder } from "./groupLineOrder";
 import { HubClocks } from "./hubClocks";
 import { traceJoin } from "./joinTrace";
 import { groupFileText, type GroupFileDesk, type GroupFileMembership } from "./groupFiles";
+import { communityCallGroup, isCommunityCallFrame, openCommunityCallFrame, type CallGroup, type GroupMeshCalls } from "./groupMeshCall";
 
 /** The line a change of a group's picture leaves in its history (both profiles); without a name, nobody is credited. */
 export const pictureText = (name: string | undefined, set: boolean) =>
@@ -488,8 +489,10 @@ export class Communities {
     this.deliveries.set(groupId, next);
     void next.then(() => { if (this.deliveries.get(groupId) === next) this.deliveries.delete(groupId); });
   }
-  /** Resolves once what was received so far has been handed on (tests). */
-  async idle(): Promise<void> { await Promise.all([...this.deliveries.values()]); }
+  /** A call's frames on their way (`callGroup`): sent outside the queue of what was received. */
+  private readonly callSends = new Set<Promise<void>>();
+  /** Resolves once what was received so far has been handed on, and a call's frames sent (tests). */
+  async idle(): Promise<void> { await Promise.all([...this.deliveries.values(), ...this.callSends]); }
   /** Writes what the sessions still have to save (each saves within a second what it receives): the app is stopping. */
   async flush(): Promise<void> { await Promise.allSettled([...this.live.values()].map(live => live.session.flush())); }
 
@@ -514,6 +517,8 @@ export class Communities {
 
   /** Files and voice messages (WISP 503), the desk `Groups` keeps for every group. */
   files?: GroupFileDesk;
+  /** Calls without a call node (WISP 603), the board `Groups` keeps for every group. */
+  calls?: GroupMeshCalls;
 
   /** A community I left is still this engine's while it follows its chain (`leftBehind`): its edges' frames come here. */
   has(groupId: string): boolean { return this.stored.has(groupId) || this.leftBehind.has(groupId); }
@@ -529,6 +534,19 @@ export class Communities {
   callMember(groupId: string): { key: string; seedB64: string; meta?: GroupMeta; isAdmin: boolean; members: number } | undefined {
     const session = this.live.get(groupId)?.session;
     return session?.isMember ? { key: session.myKey, seedB64: session.state.seedB64, meta: session.state.meta, isAdmin: session.isAdmin, members: session.roster.length } : undefined;
+  }
+  /**
+   * Me in a community whose admin named no call node, for a call without one (WISP 603): its frames go through the
+   * group, live. Undefined for a community whose calls go through a node (WISP 602), or one I am not a member of.
+   */
+  callGroup(groupId: string): CallGroup | undefined {
+    const session = this.live.get(groupId)?.session;
+    return session?.isMember && !session.call?.sfu ? communityCallGroup(session, frame => {
+      const sent = this.sendApp(groupId, frame);
+      const done = sent.catch(() => {}).finally(() => this.callSends.delete(done));
+      this.callSends.add(done);
+      return sent;
+    }) : undefined;
   }
   /** Is this device a hub of the group? (tests and the load harness) */
   isHub(groupId: string): boolean { const live = this.live.get(groupId); return !!live?.hub && live.session.status === "active"; }
@@ -642,9 +660,11 @@ export class Communities {
     // A name outlives its member's place in the roster, as in a private group: what someone who left wrote is still theirs.
     const roster = s.roster, inRoster = new Set(roster.map(([key]) => key));
     const former = Object.entries(s.state.nicks).filter(([key]) => !inRoster.has(key));
+    // Who is in its call without a node (WISP 603), while its admin names none.
+    const p2pCall = !s.call?.sfu ? this.calls?.view({ id: group.id, active: s.isMember }) : undefined;
     return [{ ...base, name: s.name, ...(former.length ? { formerNames: Object.fromEntries(former) } : {}), status: s.status, statusReason: s.state.statusReason, epoch: s.epoch, myKey: s.myKey, isAdmin: s.isAdmin,
       ...(s.isMember && s.entryKey ? { entryLink: encodeCommunityLink({ g: s.id, host: s.entryKey }) } : {}),
-      canSend: s.canSend, ...(s.picture ? { picture: s.picture } : {}), ...(invitation ? { invitation } : {}), ...(s.call ? { call: s.call } : {}),
+      canSend: s.canSend, ...(s.picture ? { picture: s.picture } : {}), ...(invitation ? { invitation } : {}), ...(s.call ? { call: s.call } : {}), ...(p2pCall ? { p2pCall } : {}),
       // Not an edge to one whose leave I hold, which its app keeps a while after it left (`leftBehind`): it carries nothing.
       community: { hub: live.hub, hubs: hubs.length, connected: [...edges.keys()].filter(key => ready(key) && !this.gone(live, key)).length, ...(s.isAdmin && live.unansweredTold && { unansweredKnocks: live.unanswered!.size }) },
       members: roster.map(([key, role]) => ({ key, role, me: key === s.myKey,
@@ -1082,6 +1102,7 @@ export class Communities {
     this.knockingSince.delete(groupId);
     this.gaveUp.delete(groupId);
     this.lineOrder.forget(MESSAGE_LINK(groupId));
+    this.calls?.forget(groupId);
     if (!keepEdges) this.leftBehind.delete(groupId);
     for (const linkId of [...(keepEdges ? [] : this.host.edges(groupId).values()), ...this.host.entries(groupId).values()]) await this.host.closeEdge(linkId);
     await this.store.deleteGroup(groupId);
@@ -2626,7 +2647,8 @@ export class Communities {
       forgetFrame: rowId => { void this.host.forgetFrame?.(MESSAGE_LINK(id), rowId).catch(() => {}); },
       // Outside the session's queue, in order: what they carry (a payment) may send through the session again.
       // Who holds which files (WISP 503) is the file desk's; anything else the engine's.
-      app: m => this.deliver(id, () => m.frame.t === GROUP_HAVE_FRAME ? this.files?.communityApp(id, m.sender, m.frame) : this.host.communityApp?.(id, m.sender, m.frame)),
+      // A call's frame (WISP 603) is live: taken at once, never behind a payment the queue is still on.
+      app: m => isCommunityCallFrame(m.frame) ? this.callHeard(id, session, m.sender, m.frame) : this.deliver(id, () => m.frame.t === GROUP_HAVE_FRAME ? this.files?.communityApp(id, m.sender, m.frame) : this.host.communityApp?.(id, m.sender, m.frame)),
       // The admin's pin is the group's state, said once: kept past the store and handed to whoever was away however
       // much was said since, an unpin too (WISP 903, agents#1095). Only the admin's: no one else's pin is taken.
       lasting: m => m.frame.t === COMMUNITY_PIN_FRAME && m.sender === session.admin ? COMMUNITY_PIN_FRAME : undefined,
@@ -2634,7 +2656,8 @@ export class Communities {
       lastingRank: m => m.frame.t === COMMUNITY_PIN_FRAME && typeof m.frame.n === "number" ? m.frame.n : undefined,
       // Who holds a file is a hint (WISP 503: no file is given up for lack of one): kept, every holder of every photo
       // would push the oldest texts out of what a member back from away gets.
-      fleeting: frame => frame.t === GROUP_HAVE_FRAME,
+      // A call's presence and signals (WISP 603) are live too: the hubs pass them on, nobody keeps or catches them up.
+      fleeting: frame => frame.t === GROUP_HAVE_FRAME || isCommunityCallFrame(frame),
       pair: m => this.deliver(id, () => this.host.communityPair?.(id, m.sender, m.payload)),
       changed: () => { void this.membershipChanged(id); },
       metaChanged: (by, change, at) => {
@@ -2670,11 +2693,21 @@ export class Communities {
     if (session.state.seq !== state.seq) state.seq = session.state.seq;
   }
 
+  /** A call frame from member `sender` (WISP 603): to the call's board, unless calls go through a node. */
+  private callHeard(groupId: string, session: CommunitySession, sender: string, frame: Record<string, unknown>): void {
+    const group = this.callGroup(groupId), message = group && openCommunityCallFrame(session, sender, frame);
+    if (group && message) this.calls?.heard(group, sender, message);
+  }
+
   private async membershipChanged(groupId: string): Promise<void> {
     const live = this.live.get(groupId);
     if (!live) return;
     const s = live.session, before = live.lastRoster, after = s.roster, top = s.top, when = this.now();
     live.lastRoster = after;
+    // Its call without a node (WISP 603): whoever the chain took out is out of it at once; out of the group myself, or
+    // a call node named since (the admin's `setCall`), nothing of it stands.
+    if (!s.isMember || s.call?.sfu) this.calls?.forget(groupId);
+    else if (before !== after) this.calls?.removed({ id: groupId, active: true }, before.filter(([key]) => !rosterHas(after, key)).map(([key]) => key));
     const statusChanged = live.lastStatus !== s.status;
     live.lastStatus = s.status;
     const name = (key: string) => key === s.myKey ? "You" : s.state.nicks[key] ?? `Member ${key.slice(0, 8)}`;

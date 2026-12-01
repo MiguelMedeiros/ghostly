@@ -19,6 +19,7 @@ import { GroupShareDialog } from "../components/GroupLinkPanel";
 import { GroupLinkAskDialog } from "../components/GroupLinkAskDialog";
 import { GroupConnection } from "../components/GroupConnection";
 import { GroupCallButton } from "../components/GroupCallButton";
+import { P2PGroupCallSlot } from "../components/P2PGroupCallHost";
 import { groupCallOf } from "../lib/groupCallPass";
 import { useNoLinksHint } from "../hooks/useNoLinksHint";
 import { TasksButton } from "../components/chat/TasksButton";
@@ -390,10 +391,13 @@ function joiningText(stage: GroupJoinStage, name: string, community: boolean, t:
  */
 const MessageRow = memo(MessageBubble, sameMessageRow);
 
-/** The group as the page draws it: who is typing is read by the header's line alone (`GroupTypingLine`). */
+/**
+ * The group as the page draws it: who is typing is read by the header's line alone (`GroupTypingLine`), who is in its
+ * call by the call's button (`P2PGroupCallHost`).
+ */
 function withoutTyping(group: GroupView | undefined): GroupView | undefined {
-  if (!group?.typing) return group;
-  const { typing: _typing, ...rest } = group;
+  if (!group?.typing && !group?.p2pCall) return group;
+  const { typing: _typing, p2pCall: _p2pCall, ...rest } = group;
   return rest;
 }
 
@@ -994,6 +998,10 @@ export function GroupChat() {
           {group.status === "active" && <GroupConnection group={group} />}
           {/* Only in a group whose admin named a call node (WISP 602); another group opened ends this one's call. */}
           {group.status === "active" && groupCallOf(group) && <GroupCallButton key={group.id} group={group} />}
+          {/* A group with no call node (a private group, or a community whose admin named none): everyone's devices
+              link directly (WISP 603). The button lives in the app (`P2PGroupCallHost`), so a call goes on in its
+              small window when another chat opens. */}
+          {group.status === "active" && !groupCallOf(group) && <P2PGroupCallSlot groupId={group.id} />}
           {/* Only while a bot's card is here (WISP 405 · Status Cards). */}
           <TasksButton rows={cardRows} nameOf={author => nameOf("peer", author) ?? `…${author.slice(-6)}`} faceOf={memberFace} />
           {canShare && !narrow && <button ref={shareRef} onClick={() => void openShare()} data-testid="group-share" title={t("group.chat.shareHint")} aria-label={t("group.chat.shareLink")}
