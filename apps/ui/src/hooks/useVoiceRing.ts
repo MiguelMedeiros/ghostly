@@ -4,7 +4,7 @@ import type { LevelSource } from "../lib/voiceLevels";
 import { usePageShown } from "./usePageShown";
 
 /** From this level on, a side is speaking; a breath or a fan stays under it. */
-const SPEAKING = 0.06;
+export const SPEAKING = 0.06;
 /** The mark stays this long after the last loud moment, so it does not blink between words. */
 const HOLD_MS = 400;
 /** The ring moves in tenths: a steady voice wavers by hundredths, and every write would repaint the call window. */
@@ -13,7 +13,7 @@ const STEP = 10;
 const WIDTH_HOLD_MS = 320;
 
 /** Reads `stream`'s loudness with an analyser: what gives the level now, and what closes it. None without sound, or in an engine with no analyser. */
-function analysed(stream: MediaStream | null): { read: () => number; stop: () => void } | null {
+export function analysed(stream: MediaStream | null): { read: () => number; stop: () => void } | null {
   if (!stream || stream.getAudioTracks().length === 0) return null;
   const Context = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   let context: AudioContext | null = null;

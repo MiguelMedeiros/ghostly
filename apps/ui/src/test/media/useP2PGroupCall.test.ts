@@ -1,0 +1,532 @@
+// covers: calls.group, calls.group.screen
+
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { NO_RELAY } from "../../hooks/useGroupCall";
+import {
+  cameraBitrate,
+  HEARTBEAT_MS,
+  MAX_P2P_GROUP_CALL_PEERS,
+  meshPeers,
+  RESTART_AFTER_MS,
+  useP2PGroupCall,
+  type P2PGroupCallInboundSignal,
+  type P2PGroupCallPeer,
+  type P2PGroupCallPort,
+  type P2PGroupCallPresence,
+  type P2PGroupCallSignal,
+} from "../../hooks/useP2PGroupCall";
+import { FakeMediaDevices, FakeMediaStream, FakeTrack } from "../../../../../packages/react/test/fakes";
+
+/**
+ * `useP2PGroupCall` over fake connections: the test DOM has no WebRTC. Each hook gets a port on one in-memory group
+ * (`Group`): presences become the others' `peers`, signals reach the one they name. The fake connection keeps what
+ * the hook reads: its transceivers in order, their senders' tracks and parameters, and its ICE state.
+ */
+
+class FakeSender {
+  track: MediaStreamTrack | null = null;
+  params: RTCRtpSendParameters = { encodings: [{}], transactionId: "t", codecs: [], headerExtensions: [], rtcp: {} };
+  readonly replaceTrack = vi.fn(async (track: MediaStreamTrack | null) => {
+    this.track = track;
+  });
+  getParameters() { return structuredClone(this.params); }
+  readonly setParameters = vi.fn(async (params: RTCRtpSendParameters) => {
+    this.params = params;
+  });
+}
+
+class FakeTransceiver {
+  direction: RTCRtpTransceiverDirection;
+  readonly sender = new FakeSender();
+  readonly receiver: { track: MediaStreamTrack };
+  constructor(readonly kind: "audio" | "video", direction: RTCRtpTransceiverDirection) {
+    this.direction = direction;
+    this.receiver = { track: new FakeTrack(kind) as unknown as MediaStreamTrack };
+  }
+}
+
+let pcIds = 0;
+
+class FakePC extends EventTarget {
+  readonly id = ++pcIds;
+  readonly transceivers: FakeTransceiver[] = [];
+  readonly offers: RTCOfferOptions[] = [];
+  readonly candidates: RTCIceCandidateInit[] = [];
+  iceConnectionState: RTCIceConnectionState = "new";
+  iceGatheringState: RTCIceGatheringState = "new";
+  localDescription: RTCSessionDescriptionInit | null = null;
+  remoteDescription: RTCSessionDescriptionInit | null = null;
+  onicecandidate: ((event: { candidate: { candidate: string } | null }) => void) | null = null;
+  oniceconnectionstatechange: (() => void) | null = null;
+  readonly close = vi.fn();
+  constructor(readonly config: RTCConfiguration, readonly owner: string) { super(); }
+  addTransceiver(kind: "audio" | "video", init: RTCRtpTransceiverInit = {}) {
+    const t = new FakeTransceiver(kind, init.direction ?? "sendrecv");
+    this.transceivers.push(t);
+    return t;
+  }
+  getTransceivers() { return [...this.transceivers]; }
+  private sdp(type: string) { return `v=0 pc${this.id} ${type} ${this.transceivers.map((t) => `m=${t.kind}`).join(" ")}`; }
+  async createOffer(options: RTCOfferOptions = {}) {
+    this.offers.push(options);
+    return { type: "offer" as const, sdp: this.sdp(options.iceRestart ? "restart" : "offer") };
+  }
+  async createAnswer() { return { type: "answer" as const, sdp: this.sdp("answer") }; }
+  async setLocalDescription(d: RTCSessionDescriptionInit) {
+    this.localDescription = d;
+    this.iceGatheringState = "complete";
+  }
+  async setRemoteDescription(d: RTCSessionDescriptionInit) {
+    this.remoteDescription = d;
+    // As in browsers: each offered section gets a receive-only transceiver, in the offer's order.
+    if (d.type === "offer" && !this.transceivers.length) {
+      for (const [, kind] of d.sdp!.matchAll(/m=(audio|video)/g)) this.addTransceiver(kind as "audio" | "video", { direction: "recvonly" });
+    }
+  }
+  async addIceCandidate(c: RTCIceCandidateInit) { this.candidates.push(c); }
+  setIce(state: RTCIceConnectionState) {
+    this.iceConnectionState = state;
+    this.oniceconnectionstatechange?.();
+  }
+  sending(slot: number) { return this.transceivers[slot].sender.track; }
+}
+
+const asPC = (pc: FakePC) => pc as unknown as RTCPeerConnection;
+const last = <T>(list: readonly T[]): T | undefined => list[list.length - 1];
+
+/** One group: whoever joined it, what each said last, and the signals between them. */
+class Group {
+  readonly pcs: FakePC[] = [];
+  readonly presences: Array<P2PGroupCallPresence & { from: string }> = [];
+  readonly signals: Array<P2PGroupCallSignal & { from: string }> = [];
+  readonly said = new Map<string, P2PGroupCallPeer>();
+  private readonly handlers = new Map<string, (msg: P2PGroupCallInboundSignal) => void>();
+  private readonly listeners = new Set<() => void>();
+  /** Signals held back from delivery while true. */
+  hold = false;
+  readonly held: Array<() => void> = [];
+
+  port(key: string, more: Partial<P2PGroupCallPort> = {}): P2PGroupCallPort {
+    return {
+      myKey: key,
+      myName: key.toUpperCase(),
+      peers: [...this.said.values()].filter((p) => p.key !== key),
+      sendPresence: (state) => {
+        this.presences.push({ ...state, from: key });
+        if (state.action === "leave") this.said.delete(key);
+        else this.said.set(key, { key, name: key.toUpperCase(), sessionId: state.sessionId, mic: state.mic, camera: state.camera, screen: state.screen, screenSound: state.screenSound });
+        queueMicrotask(() => this.listeners.forEach((l) => l()));
+      },
+      sendSignal: ({ to, ...rest }) => {
+        this.signals.push({ to, ...rest, from: key });
+        const deliver = () => this.handlers.get(to)?.({ ...rest, from: key });
+        if (this.hold) this.held.push(deliver);
+        else queueMicrotask(deliver);
+      },
+      subscribeSignals: (handler) => {
+        this.handlers.set(key, handler);
+        return () => this.handlers.delete(key);
+      },
+      createPeerConnection: (config) => {
+        const pc = new FakePC(config, key);
+        this.pcs.push(pc);
+        return asPC(pc);
+      },
+      ...more,
+    };
+  }
+
+  /** A member in the call: their hook, re-rendered with the group's newest presences. */
+  join(key: string, more: Partial<P2PGroupCallPort> = {}) {
+    const view = renderHook(({ port }) => useP2PGroupCall(port), { initialProps: { port: this.port(key, more) as P2PGroupCallPort | null } });
+    let mounted = true;
+    const update = () => {
+      if (mounted) act(() => view.rerender({ port: this.port(key, more) }));
+    };
+    this.listeners.add(update);
+    const unmount = () => {
+      if (!mounted) return;
+      mounted = false;
+      view.unmount();
+    };
+    mountedViews.push({ unmount });
+    return { ...view, unmount, update, unlisten: () => this.listeners.delete(update) };
+  }
+
+  /** The connection `owner` holds to `other`: the one whose own offer or answer went to them. */
+  pc(owner: string, other: string): FakePC {
+    const sent = (pc: FakePC) => this.signals.some((s) => s.from === owner && s.to === other && s.sdp?.startsWith(`v=0 pc${pc.id} `));
+    const found = last(this.pcs.filter((pc) => pc.owner === owner && sent(pc)));
+    if (!found) throw new Error(`no connection from ${owner} to ${other}`);
+    return found;
+  }
+}
+
+let devices: FakeMediaDevices;
+
+beforeEach(() => {
+  devices = new FakeMediaDevices();
+  Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: devices });
+  vi.stubGlobal("MediaStream", FakeMediaStream);
+});
+
+const mountedViews: Array<{ unmount: () => void }> = [];
+
+afterEach(() => {
+  for (const view of mountedViews.splice(0)) view.unmount();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+  delete (navigator as { mediaDevices?: unknown }).mediaDevices;
+});
+
+/** Grants every microphone and camera request waiting now. */
+const grantAll = async () => {
+  await act(async () => {
+    for (const req of devices.userMedia.splice(0)) req.grant();
+  });
+};
+
+async function threeInCall() {
+  const group = new Group();
+  const a = group.join("aaa");
+  const b = group.join("bbb");
+  const c = group.join("ccc");
+  await grantAll();
+  await waitFor(() => {
+    for (const who of [a, b, c]) expect(who.result.current.participants.map((p) => p.identity).sort()).toHaveLength(2);
+    expect(group.signals.filter((s) => s.signalType === "answer")).toHaveLength(3);
+  });
+  return { group, a, b, c };
+}
+
+describe("useP2PGroupCall", () => {
+  it("connects three people in a full mesh, the smaller key offering on each pair", async () => {
+    const { group, a, b, c } = await threeInCall();
+    expect(group.pcs).toHaveLength(6);
+    const offers = group.signals.filter((s) => s.signalType === "offer").map((s) => `${s.from}>${s.to}`).sort();
+    expect(offers).toEqual(["aaa>bbb", "aaa>ccc", "bbb>ccc"]);
+    const answers = group.signals.filter((s) => s.signalType === "answer").map((s) => `${s.from}>${s.to}`).sort();
+    expect(answers).toEqual(["bbb>aaa", "ccc>aaa", "ccc>bbb"]);
+    // Every offer carries the four transceivers in their fixed order: mic, camera, screen, screen sound.
+    for (const pc of group.pcs) expect(pc.transceivers.map((t) => t.kind)).toEqual(["audio", "video", "video", "audio"]);
+    // Each signal names the session it goes to.
+    const sessionOf = (key: string) => group.presences.find((p) => p.from === key)!.sessionId;
+    for (const s of group.signals) expect(s.toSessionId).toBe(sessionOf(s.to));
+    expect(a.result.current.status).toBe("connected");
+    expect(c.result.current.participants.map((p) => p.name)).toEqual(["AAA", "BBB"]);
+    // Everyone's microphone goes out on transceiver 0 of every connection, and the others hear it.
+    await waitFor(() => {
+      for (const pc of group.pcs) expect(pc.sending(0)).not.toBeNull();
+      expect(b.result.current.participants.every((p) => p.mic && p.tracks.audio)).toBe(true);
+    });
+    expect(a.result.current.micTrack).toBe(group.pcs.find((pc) => pc.owner === "aaa")!.sending(0));
+  });
+
+  it("takes an offer that comes before its sender's presence once the presence comes", async () => {
+    const group = new Group();
+    const b = group.join("bbb");
+    b.unlisten();
+    const a = group.join("aaa");
+    await grantAll();
+    await waitFor(() => expect(group.signals.some((s) => s.signalType === "offer")).toBe(true));
+    // bbb has not read aaa's presence yet: no answer.
+    expect(group.signals.some((s) => s.signalType === "answer")).toBe(false);
+    b.update();
+    await waitFor(() => expect(group.signals.filter((s) => s.signalType === "answer")).toHaveLength(1));
+    expect(a.result.current.participants.map((p) => p.identity)).toEqual(["bbb"]);
+  });
+
+  it("shares the camera and the screen with its sound at once, each on its own transceiver", async () => {
+    const { group, a, b } = await threeInCall();
+    await act(() => { void a.result.current.toggleCamera(); });
+    await grantAll();
+    await act(async () => {
+      const shared = a.result.current.toggleScreen();
+      await waitFor(() => expect(devices.displayMedia).toHaveLength(1));
+      devices.displayMedia[0].grant();
+      await shared;
+    });
+    const toOthers = [group.pc("aaa", "bbb"), group.pc("aaa", "ccc")];
+    const [cam] = devices.streams.flatMap((s) => s.getVideoTracks()).filter((t) => t.kind === "video");
+    const screenStream = last(devices.streams)!;
+    for (const pc of toOthers) {
+      expect(pc.sending(1)).toBe(cam);
+      expect(pc.sending(2)).toBe(screenStream.getVideoTracks()[0]);
+      expect(pc.sending(3)).toBe(screenStream.getAudioTracks()[0]);
+      expect(pc.transceivers[1].sender.replaceTrack).toHaveBeenCalledWith(cam);
+    }
+    expect(a.result.current.local).toMatchObject({ camera: true, screen: true, screenSound: true });
+    // The others see both, and hear the screen.
+    await waitFor(() => {
+      const seen = b.result.current.participants.find((p) => p.identity === "aaa")!;
+      expect(seen).toMatchObject({ camera: true, screen: true, screenSound: true });
+      expect(seen.tracks.camera).toBeTruthy();
+      expect(seen.tracks.screen).toBeTruthy();
+      expect(seen.tracks.screenAudio).toBeTruthy();
+    });
+    // The screen goes down alone; the camera stays.
+    await act(() => a.result.current.toggleScreen());
+    for (const pc of toOthers) {
+      expect(pc.sending(1)).toBe(cam);
+      expect(pc.sending(2)).toBeNull();
+      expect(pc.sending(3)).toBeNull();
+    }
+    expect(screenStream.getTracks().every((t) => t.readyState === "ended")).toBe(true);
+    expect(last(group.presences)).toMatchObject({ from: "aaa", camera: true, screen: false });
+  });
+
+  it("asks for the screen with its sound, and takes the picture alone where the browser gives no sound", async () => {
+    const group = new Group();
+    const a = group.join("aaa");
+    await grantAll();
+    let shared!: Promise<void>;
+    await act(async () => {
+      shared = a.result.current.toggleScreen();
+      await waitFor(() => expect(devices.displayMedia).toHaveLength(1));
+    });
+    expect(devices.displayMedia[0].constraints).toMatchObject({ video: expect.anything(), audio: expect.anything() });
+    await act(async () => {
+      devices.displayMedia[0].deny(new DOMException("no sound", "NotSupportedError"));
+      await waitFor(() => expect(devices.displayMedia).toHaveLength(2));
+      expect(devices.displayMedia[1].constraints.audio).toBeFalsy();
+      devices.displayMedia[1].grant();
+      await shared;
+    });
+    expect(a.result.current.local).toMatchObject({ screen: true, screenSound: false });
+  });
+
+  it("lowers the camera's bitrate as people come in", async () => {
+    expect([1, 2, 3, 4, 5, 6, 7].map(cameraBitrate)).toEqual([500_000, 300_000, 300_000, 180_000, 180_000, 120_000, 120_000]);
+    const group = new Group();
+    const a = group.join("aaa");
+    group.join("bbb");
+    await grantAll();
+    await act(() => { void a.result.current.toggleCamera(); });
+    await grantAll();
+    const camera = () => group.pcs.find((pc) => pc.owner === "aaa")!.transceivers[1].sender;
+    await waitFor(() => expect(camera().params.encodings[0].maxBitrate).toBe(500_000));
+    group.join("ccc");
+    await grantAll();
+    await waitFor(() => {
+      for (const pc of group.pcs.filter((p) => p.owner === "aaa")) expect(pc.transceivers[1].sender.params.encodings[0].maxBitrate).toBe(300_000);
+    });
+  });
+
+  it("closes the connection to someone who leaves, and keeps the others", async () => {
+    const { group, a, b, c } = await threeInCall();
+    const toC = group.pc("aaa", "ccc");
+    const toB = group.pc("aaa", "bbb");
+    await act(() => c.result.current.leave());
+    expect(group.signals.filter((s) => s.from === "ccc" && s.signalType === "bye").map((s) => s.to).sort()).toEqual(["aaa", "bbb"]);
+    await waitFor(() => expect(a.result.current.participants.map((p) => p.identity)).toEqual(["bbb"]));
+    expect(toC.close).toHaveBeenCalled();
+    expect(group.pc("bbb", "ccc").close).toHaveBeenCalled();
+    expect(toB.close).not.toHaveBeenCalled();
+    expect(b.result.current.participants.map((p) => p.identity)).toEqual(["aaa"]);
+    expect(c.result.current.status).toBe("left");
+  });
+
+  it("refuses to connect under Hide my IP without a TURN server, before any connection", async () => {
+    const group = new Group();
+    const a = group.join("aaa", { relayOnly: true, iceServers: [{ urls: "stun:stun.example.org" }] });
+    expect(a.result.current.status).toBe("failed");
+    expect(a.result.current.error).toMatchObject({ action: "join", message: NO_RELAY });
+    expect(group.pcs).toHaveLength(0);
+    expect(group.presences).toHaveLength(0);
+    expect(devices.userMedia).toHaveLength(0);
+  });
+
+  it("connects through TURN alone under Hide my IP", async () => {
+    const group = new Group();
+    const turn = { relayOnly: true, iceServers: [{ urls: ["stun:stun.example.org", "turn:turn.example.org"], username: "u", credential: "c" }] };
+    group.join("aaa", turn);
+    group.join("bbb", turn);
+    await grantAll();
+    await waitFor(() => expect(group.pcs).toHaveLength(2));
+    for (const pc of group.pcs) {
+      expect(pc.config.iceTransportPolicy).toBe("relay");
+      expect(pc.config.iceServers).toEqual([{ urls: ["turn:turn.example.org"], username: "u", credential: "c" }]);
+    }
+  });
+
+  it("joins again through TURN alone when Hide my IP is turned on during the call", async () => {
+    const group = new Group();
+    const a = group.join("aaa");
+    group.join("bbb");
+    await grantAll();
+    await waitFor(() => expect(group.pcs).toHaveLength(2));
+    const direct = group.pc("aaa", "bbb");
+    expect(direct.config.iceTransportPolicy).toBeUndefined();
+    const turn = { relayOnly: true, iceServers: [{ urls: "turn:turn.example.org", username: "u", credential: "c" }] };
+    a.unlisten();
+    act(() => a.rerender({ port: group.port("aaa", turn) }));
+    expect(direct.close).toHaveBeenCalled();
+    await grantAll();
+    await waitFor(() => expect(group.pc("aaa", "bbb").config.iceTransportPolicy).toBe("relay"));
+    expect(group.presences.filter((p) => p.from === "aaa").map((p) => p.action)).toContain("leave");
+  });
+
+  it("stops every capture and closes every connection at leave", async () => {
+    const { group, a } = await threeInCall();
+    await act(() => { void a.result.current.toggleCamera(); });
+    await grantAll();
+    await act(async () => {
+      const shared = a.result.current.toggleScreen();
+      await waitFor(() => expect(devices.displayMedia).toHaveLength(1));
+      devices.displayMedia[0].grant();
+      await shared;
+    });
+    const mine = group.pcs.filter((pc) => pc.owner === "aaa");
+    // The microphone, the camera, the screen and its sound.
+    const own = new Set([a.result.current.micTrack, ...mine.flatMap((pc) => pc.transceivers.map((x) => x.sender.track))].filter(Boolean));
+    expect(own.size).toBe(4);
+    await act(() => a.result.current.leave());
+    expect(a.result.current.status).toBe("left");
+    for (const t of own) expect(t!.readyState).toBe("ended");
+    for (const pc of mine) expect(pc.close).toHaveBeenCalled();
+    expect(last(group.presences)).toMatchObject({ from: "aaa", action: "leave" });
+  });
+
+  it("opens one camera for two clicks while its prompt is up, and none is left on after leave", async () => {
+    const group = new Group();
+    const a = group.join("aaa");
+    await grantAll();
+    await act(async () => {
+      void a.result.current.toggleCamera();
+      void a.result.current.toggleCamera();
+    });
+    expect(devices.userMedia).toHaveLength(1);
+    await grantAll();
+    expect(a.result.current.local.camera).toBe(true);
+    await act(() => a.result.current.leave());
+    expect(devices.liveTracks()).toEqual([]);
+  });
+
+  it("shares the join's microphone prompt with a click on the mic, and none is left on after leave", async () => {
+    const group = new Group();
+    const a = group.join("aaa");
+    await act(async () => { void a.result.current.toggleMic(); });
+    expect(devices.userMedia).toHaveLength(1);
+    await grantAll();
+    await waitFor(() => expect(a.result.current.local.mic).toBe(true));
+    await act(() => a.result.current.leave());
+    expect(devices.liveTracks()).toEqual([]);
+  });
+
+  it("opens one microphone for two clicks after the join's capture failed", async () => {
+    const group = new Group();
+    const a = group.join("aaa");
+    await act(async () => { devices.userMedia.splice(0)[0].deny(new DOMException("denied", "NotAllowedError")); });
+    await waitFor(() => expect(a.result.current.error).toMatchObject({ action: "mic" }));
+    await act(async () => {
+      void a.result.current.toggleMic();
+      void a.result.current.toggleMic();
+    });
+    expect(devices.userMedia).toHaveLength(1);
+    await grantAll();
+    await waitFor(() => expect(a.result.current.local.mic).toBe(true));
+    await act(() => a.result.current.leave());
+    expect(devices.liveTracks()).toEqual([]);
+  });
+
+  it("stops its captures when unmounted", async () => {
+    const group = new Group();
+    const a = group.join("aaa");
+    await grantAll();
+    const [mic] = devices.liveTracks();
+    a.unmount();
+    expect(mic.readyState).toBe("ended");
+    expect(last(group.presences)).toMatchObject({ from: "aaa", action: "leave" });
+  });
+
+  it("restarts ICE from the offerer after 3 s disconnected, and at once when failed", async () => {
+    const { group } = await threeInCall();
+    vi.useFakeTimers();
+    const offerer = group.pc("aaa", "bbb");
+    act(() => offerer.setIce("disconnected"));
+    await act(async () => { await vi.advanceTimersByTimeAsync(RESTART_AFTER_MS - 100); });
+    expect(offerer.offers.filter((o) => o.iceRestart)).toHaveLength(0);
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    expect(offerer.offers.filter((o) => o.iceRestart)).toHaveLength(1);
+    expect(group.signals.filter((s) => s.signalType === "restart" && s.from === "aaa" && s.sdp)).toHaveLength(1);
+    // The other side answers the restart offer.
+    await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+    expect(group.signals.filter((s) => s.signalType === "answer")).toHaveLength(4);
+
+    // The answering side does not offer: it asks the offerer, which restarts.
+    const answerer = group.pc("ccc", "aaa");
+    act(() => answerer.setIce("failed"));
+    await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+    expect(answerer.offers).toHaveLength(0);
+    expect(group.signals.some((s) => s.signalType === "restart" && s.from === "ccc" && !s.sdp)).toBe(true);
+    expect(group.pc("aaa", "ccc").offers.filter((o) => o.iceRestart)).toHaveLength(1);
+  });
+
+  it("says it is still there every 10 s, and what it sends as soon as it changes", async () => {
+    const group = new Group();
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    const a = group.join("aaa");
+    await grantAll();
+    const beats = () => group.presences.filter((p) => p.action === "heartbeat").length;
+    const before = beats();
+    await act(async () => { await vi.advanceTimersByTimeAsync(HEARTBEAT_MS); });
+    expect(beats()).toBe(before + 1);
+    await act(() => a.result.current.toggleMic());
+    expect(last(group.presences)).toMatchObject({ action: "heartbeat", mic: false });
+    // Muted, the capture is kept for the device checks.
+    expect(a.result.current.micTrack?.enabled).toBe(false);
+    expect(a.result.current.local.mic).toBe(false);
+  });
+
+  it("ignores signals for another session of this device, and adds the candidates it is sent", async () => {
+    const { group, b } = await threeInCall();
+    const fromA = group.pc("bbb", "aaa");
+    const sessionA = group.presences.find((p) => p.from === "aaa")!.sessionId;
+    const port = group.port("aaa");
+    await act(async () => {
+      port.sendSignal({ to: "bbb", fromSessionId: sessionA, toSessionId: "an-old-session", signalType: "candidates", candidates: ["candidate:9 1 udp 1 198.51.100.1 1 typ relay"] });
+      port.sendSignal({ to: "bbb", fromSessionId: sessionA, signalType: "candidates", candidates: ["candidate:1 1 udp 1 198.51.100.2 2 typ relay"] });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(fromA.candidates).toEqual([{ candidate: "candidate:1 1 udp 1 198.51.100.2 2 typ relay", sdpMLineIndex: 0 }]));
+    expect(b.result.current.participants).toHaveLength(2);
+  });
+
+  it("marks who speaks from an analyser on each voice, and closes the analysers at leave", async () => {
+    const contexts: Array<{ close: ReturnType<typeof vi.fn>; level: number }> = [];
+    class FakeAudioContext {
+      state = "running";
+      level = 0;
+      readonly close = vi.fn(async () => {});
+      constructor() { contexts.push(this); }
+      createAnalyser() {
+        return { fftSize: 0, getFloatTimeDomainData: (samples: Float32Array) => samples.fill(this.level) };
+      }
+      createMediaStreamSource() { return { connect: () => {} }; }
+      async resume() {}
+    }
+    vi.stubGlobal("AudioContext", FakeAudioContext);
+    const group = new Group();
+    const a = group.join("aaa");
+    const b = group.join("bbb");
+    await grantAll();
+    // A meter on aaa's own voice, and one on what aaa hears of bbb: four in all.
+    await waitFor(() => expect(contexts).toHaveLength(4));
+    expect(a.result.current.activeSpeaker).toBeNull();
+    for (const c of contexts) c.level = 0.5;
+    await waitFor(() => {
+      expect(a.result.current.participants[0].speaking).toBe(true);
+      expect(a.result.current.local.speaking).toBe(true);
+      expect(b.result.current.activeSpeaker).not.toBeNull();
+    });
+    await act(() => a.result.current.leave());
+    expect(contexts.filter((c) => c.close.mock.calls.length)).toHaveLength(2);
+  });
+
+  it("connects to the first seven others by key at most", () => {
+    const peers = Array.from({ length: 10 }, (_, i) => ({ key: `k${9 - i}`, name: "", sessionId: "s", mic: true, camera: false, screen: false }));
+    expect(meshPeers({ myKey: "k5", peers }).map((p) => p.key)).toEqual(["k0", "k1", "k2", "k3", "k4", "k6", "k7"]);
+    expect(MAX_P2P_GROUP_CALL_PEERS).toBe(8);
+  });
+});
