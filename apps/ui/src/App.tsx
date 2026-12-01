@@ -6,6 +6,7 @@ import { OfflineBanner } from "./components/OfflineBanner";
 import { ReconnectingBanner } from "./components/ReconnectingBanner";
 import { MobileTabBar } from "./components/MobileTabBar";
 import { InstallSteps } from "./components/InstallApp";
+import { P2PGroupCallHost } from "./components/P2PGroupCallHost";
 import { TranslateDownloadFailure } from "./components/TranslateDownloadFailure";
 import { Chat } from "./pages/Chat";
 import { chatRouteSession } from "./lib/url";
@@ -341,6 +342,9 @@ export function App() {
             </div>
           )}
         </main>
+        {/* A private group's call goes on with another chat open (as a 1:1 call's chat stays loaded); keyed, a turn to
+            two panes (or back) keeps it. */}
+        <P2PGroupCallHost key="p2p-calls" />
         <InstallSteps />
         <TranslateDownloadFailure />
         <StatusPickerHost />
@@ -375,6 +379,7 @@ export function App() {
       </main>
       {tabs && <NowPlayingBar key="playing" className="shrink-0 border-t" />}
       {tabs && <MobileTabBar />}
+      <P2PGroupCallHost key="p2p-calls" />
       <InstallSteps />
       <TranslateDownloadFailure />
       <StatusPickerHost />

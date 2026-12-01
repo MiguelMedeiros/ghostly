@@ -11,7 +11,7 @@ import { blobDigest, fileBytesOf } from "../shared/fileBytes";
 import { storedSize } from "../shared/storedFiles";
 import { storedGroupFiles } from "./groupFiles";
 import { fetchGroupCallOccupancy, fetchGroupCallToken, groupCallSfu, groupCallStamp, sendGroupCallModeration, type GroupCallModerationResult, type GroupCallOccupancyResult, type GroupCallPass } from "./groupCall";
-import type { MessageFile, Settings, StoredLink, StoredMessage } from "../shared/types";
+import type { GroupP2PCallPresence, GroupP2PCallSignal, MessageFile, Settings, StoredLink, StoredMessage } from "../shared/types";
 import { withoutFrame } from "../shared/messageChanges";
 import { patchRemoval, removalRow, withRemoval } from "./removals";
 import { Groups, otherEndSeen, pinKey, reactionKey } from "./groups";
@@ -172,6 +172,9 @@ export class GroupOps {
     groupEdit: async (groupId, { sender, ...edit }) => { await this.groupEdits.receive(groupId, sender, edit); },
     groupReaction: (groupId, member, reaction) => this.receiveGroupReaction(groupId, member, reaction),
     groupPin: (groupId, from, { member, pin, frame }) => this.receiveGroupPin(groupId, member, pin, { from, frame }),
+    // A private group's call (WISP 603): its signals to the page in the call, and its candidates as Hide my IP lets them out.
+    groupCallSignal: (groupId, signal) => this.node.events.onGroupP2PCallSignal?.(groupId, signal),
+    relayOnly: () => this.node.settings.relayOnly === true,
     // My edits a member has not heard, to its edge that opened: a private group has no catch-up for them. The group's pin too.
     edgeUp: (groupId, peer) => { void this.groupEdits.resend(groupId, peer).catch(() => {}); this.sendGroupPinFrame(groupId, peer); },
     communityPair: (groupId, sender, payload) => this.communityPay.receivePair(groupId, sender, payload),
@@ -688,6 +691,22 @@ export class GroupOps {
     if (typeof groupId !== "string") return;
     if (typing === true && this.node.settings.sendTyping !== false) this.groups.setTyping(groupId, true, typingActivity(kind, status));
     else this.groups.setTyping(groupId, false);
+  }
+
+
+  /** WISP 603: this side in a private group's call without a call node, said on the group's edges. */
+  sendGroupP2PCallPresence({ groupId, presence }: { groupId: string; presence: GroupP2PCallPresence }): boolean {
+    if (typeof groupId !== "string" || !presence || typeof presence !== "object") return false;
+    const { action, sessionId, mic, camera, screen, screenSound } = presence;
+    if (!(["join", "heartbeat", "leave"] as unknown[]).includes(action) || typeof sessionId !== "string") return false;
+    return this.groups.sendP2PCallPresence(groupId, { action, sessionId, mic: mic === true, camera: camera === true, screen: screen === true, ...(screen === true && screenSound === true && { screenSound: true }) });
+  }
+
+
+  /** WISP 603: a WebRTC signal for one member of that call, on the edge to it. */
+  sendGroupP2PCallSignal({ groupId, signal }: { groupId: string; signal: GroupP2PCallSignal }): boolean {
+    if (typeof groupId !== "string" || !signal || typeof signal !== "object" || typeof signal.to !== "string" || typeof signal.fromSessionId !== "string") return false;
+    return this.groups.sendP2PCallSignal(groupId, signal);
   }
 
 

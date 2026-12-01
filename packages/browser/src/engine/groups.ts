@@ -1,11 +1,11 @@
 import {
   GroupSession, GROUP_EDIT_FRAME, GROUP_PIN_FRAME, GROUP_REACTION_FRAME, GROUP_REACTED_FRAME, GROUP_TYPING_FRAME, readReaction, MAX_GROUP_CHAIN, parseGroupCommit, GROUP_MEMBER_CAP, LEGACY_GROUP_MEMBERS, GROUP_VERSION_LARGE, GROUP_VERSION_HUBS, GROUP_VERSION_SIGNALS, GROUP_SIGNAL_FRAME, GROUP_READ_NOTE, KNOCK_TTL_MS, MEMBER_KEY, PIN_LIMITS, ReactionWindow, createIdentity, decodeGroupEntryLink, encodeGroupEntryLink, identityFromSeedB64,
   EXPECT_PEER_MS, presenceSeenAt, groupName, knockIdentity, knockRecords, mentionsMember, pinIsNewer, readPin, receivedTimestamp, mergeKnocks, readKnocks, rosterAdmin, rosterHas, verifyCommitSignature, decodeCommunityLink, commitHash,
-  CatchUpAnswers, GROUP_ADMIN_OFF_ERROR, GROUP_LIMITS, frameBytes, meshMessageRef, type GroupMessageFrame,
+  CatchUpAnswers, GROUP_ADMIN_OFF_ERROR, GROUP_CALL_P2P_FRAME, GROUP_LIMITS, frameBytes, meshMessageRef, type GroupMessageFrame,
   GROUP_HAVE_FRAME, GROUP_VERSION_FILES, GROUP_WANT_FRAME, GROUP_WANT_NO_FRAME, type GroupFileMeta,
   type GhostRecord, type PeerPresence, type PollIntervals, type GroupEdit, type GroupIncomingEdit, type GroupMention, type WireReply, type StatusCard, type WireReaction, type WirePin, type GroupPinFrame, type GroupCommit, type GroupEdgeFrame, type GroupEntryLink, type GroupMeta, type GroupMetaChange, type GroupState, type Identity, type Roster, type TypingActivity,
 } from "@ghostly/core";
-import type { GroupEvent, GroupJoinStage, GroupLight, GroupLive, GroupView, MessagePage, OtherGroup, StoredGroup, StoredMessage, StoredPin } from "../shared/types";
+import type { GroupEvent, GroupJoinStage, GroupLight, GroupLive, GroupP2PCallPresence, GroupP2PCallSignal, GroupP2PCallSignalIn, GroupView, MessagePage, OtherGroup, StoredGroup, StoredMessage, StoredPin } from "../shared/types";
 import { isHiddenPlsEscrowProtocolMessage } from "../shared/plsEscrowFilter";
 import type { Removal } from "./removals";
 import { groupReply } from "../shared/replies";
@@ -16,6 +16,7 @@ import { traceJoin } from "./joinTrace";
 import { COMMUNITY_TIMINGS, Communities, dialedKey, metaLines, type CommunityTimings } from "./community";
 import { MESH_HUB_TIMINGS, MeshHubs, removalEpoch, type MeshHubTimings } from "./meshHubs";
 import { GroupTypings } from "./groupTyping";
+import { GroupMeshCalls } from "./groupMeshCall";
 import { GroupAuthorOrder } from "./groupAuthorOrder";
 import { GroupLineOrder } from "./groupLineOrder";
 import { MeshSignals } from "./meshSignals";
@@ -188,6 +189,10 @@ export interface GroupsHost {
   edgeUp?(groupId: string, peerKey: string): void;
   /** A member's reaction in a private group: over its own edge, or signed and passed on by a hub. */
   groupReaction?(groupId: string, member: string, reaction: WireReaction): Promise<void> | void;
+  /** A signal for this side's session in a private group's call (WISP 603), from a member in it, its SDP checked. */
+  groupCallSignal?(groupId: string, signal: GroupP2PCallSignalIn): void;
+  /** "Hide my IP from contacts": a group call's signals carry relay candidates alone. Absent: off. */
+  relayOnly?(): boolean;
   /** A pin in a private group, signed by `member` (still in the roster), that came over the edge to `from`. */
   groupPin?(groupId: string, from: string, pin: { member: string; pin: WirePin; frame: GroupPinFrame }): Promise<void> | void;
   /**
@@ -1010,6 +1015,8 @@ export class Groups {
   private readonly removedAt = new Map<string, number>();
   /** Who is typing in each private group, and this side's word there (WISP 902 · Group Mesh § Typing). */
   private readonly typings: GroupTypings;
+  /** Who is in each private group's call without a call node, and this side's part in it (WISP 603). */
+  private readonly meshCalls: GroupMeshCalls;
   /** A member's pins taken per window in a private group (group and member key). */
   private readonly pinPaces = new Map<string, ReactionWindow>();
   /** Per group and member key, the newest pin frame its window dropped, read once the window has room (`pinsHeldTick`). */
@@ -1032,6 +1039,7 @@ export class Groups {
     this.communities = new Communities(host, store, communityTimings, random);
     this.hubs = new MeshHubs(host, { stored: id => this.stored.get(id), save: group => { if (this.stored.get(group.id) === group) void this.store.putGroup(group).catch(() => {}); } }, hubTimings);
     this.typings = new GroupTypings(host);
+    this.meshCalls = new GroupMeshCalls(host, () => this.now());
     // A member some of whose messages are still on their way (and not known gone): its rows wait for them.
     this.lineOrder = new GroupLineOrder(host, linkId => {
       const groupId = linkId.slice(MESSAGE_LINK("").length), session = this.sessions.get(groupId);
@@ -1263,13 +1271,13 @@ export class Groups {
     const now = this.now(), onHubs = this.hubs.active(group.id, session, now);
     const hubKeys = new Set(onHubs ? this.hubs.hubs(group.id, session, now) : []), policy = session.hubPolicy;
     if (onHubs && this.hubs.isHub(group.id)) hubKeys.add(session.myKey);
-    const typing = this.typings.view(session);
+    const typing = this.typings.view(session), p2pCall = this.meshCalls.view(session);
     // A name outlives its member's place in the roster: the messages stay, and are still theirs.
     const former = Object.entries(nicks).filter(([key]) => !rosterHas(session.roster, key));
     return { ...base, name: session.name, ...(former.length ? { formerNames: Object.fromEntries(former) } : {}), status: session.status, statusReason: session.state.statusReason, epoch: session.epoch, myKey: session.myKey, isAdmin: session.isAdmin,
       ...(entry ? { entryLink: encodeGroupEntryLink(entry.link) } : {}), ...(entry && (this.unansweredEntries.get(group.id)?.length ?? 0) >= JAMMED_ENTRIES ? { entryJammed: true as const } : {}), ...(session.picture ? { picture: session.picture } : {}),
       canSend: session.status === "active" && session.readableEpochs.includes(session.epoch),
-      ...(onHubs ? { hubs: { hub: this.hubs.isHub(group.id) } } : {}), ...(typing ? { typing } : {}),
+      ...(onHubs ? { hubs: { hub: this.hubs.isHub(group.id) } } : {}), ...(typing ? { typing } : {}), ...(p2pCall ? { p2pCall } : {}),
       members: session.roster.map(([key, role]) => {
         const edge = edges.get(key);
         const direct = key === session.myKey || (!!edge && this.host.linkReady(edge)), viaHub = !direct && onHubs && this.hubs.viaHub(group.id, session, key, now);
@@ -1693,6 +1701,21 @@ export class Groups {
   setTyping(groupId: string, typing: boolean, activity?: TypingActivity): void {
     const session = this.isCommunity(groupId) ? undefined : this.sessions.get(groupId);
     if (session) this.typings.say(session, typing, activity);
+  }
+
+  /**
+   * This side came into a private group's call without a call node, is still in it, or left it (WISP 603). False when
+   * a join finds it full, or the group cannot carry it (a community, not active). Nothing is stored.
+   */
+  sendP2PCallPresence(groupId: string, presence: GroupP2PCallPresence): boolean {
+    const session = this.isCommunity(groupId) ? undefined : this.sessions.get(groupId);
+    return !!session && this.meshCalls.presence(session, presence);
+  }
+
+  /** A WebRTC signal for one member in a private group's call, on the edge to it alone. False when it did not go. */
+  sendP2PCallSignal(groupId: string, signal: GroupP2PCallSignal): boolean {
+    const session = this.isCommunity(groupId) ? undefined : this.sessions.get(groupId);
+    return !!session && this.meshCalls.signal(session, signal);
   }
 
   /** Every group: a `stop` where a `start` stands (the setting was turned off). */
@@ -2165,6 +2188,7 @@ export class Groups {
     this.gapsGone.delete(groupId);
     this.gapsLooked.delete(groupId);
     this.typings.forget(groupId);
+    this.meshCalls.forget(groupId);
     for (const key of this.pinPaces.keys()) if (key.startsWith(`${groupId}\n`)) this.pinPaces.delete(key);
     for (const key of this.pinsHeld.keys()) if (key.startsWith(`${groupId}\n`)) this.pinsHeld.delete(key);
     this.downSince.delete(groupId);
@@ -2381,6 +2405,7 @@ export class Groups {
       for (const [key, { at }] of this.entryTimeouts) if (now - at > 60 * 60_000) this.entryTimeouts.delete(key);
       for (const [groupId, kept] of this.lingering) if (now >= kept.until) await this.endLinger(groupId);
       this.meshTick(now);
+      this.meshCalls.tick();
       if (this.pinsHeld.size) await this.pinsHeldTick();
       await this.communities.tick(now);
       await this.hubsTick(now);
@@ -3026,6 +3051,7 @@ export class Groups {
     if (t === "group-bye" && session.status === "active" && (frame as { k?: unknown }).k === peerKey && this.hubs.departs(groupId, peerKey)) this.host.emit(undefined, groupId);
     if (t === GROUP_REACTION_FRAME || t === GROUP_REACTED_FRAME) { await this.reaction(groupId, session, peerKey, frame as Record<string, unknown>); return; }
     if (t === GROUP_TYPING_FRAME) { this.typings.heard(session, peerKey, frame); return; }
+    if (t === GROUP_CALL_P2P_FRAME) { this.meshCalls.heard(session, peerKey, frame); return; }
     if (t === GROUP_PIN_FRAME) {
       // Paced per member like its reactions; one past the window is held, the newest only, and read once it has room:
       // dropped, the last pin or unpin of a quick burst was said again only when an edge opened.
@@ -3922,6 +3948,9 @@ export class Groups {
       group.pin = droppedPin(group.pin, this.now());
       await this.store.putGroup(group);
     }
+    // Whoever the chain took out is out of the call at once (WISP 603 § The call); out of the group myself, nobody is.
+    if (session.status === "active") this.meshCalls.removed(session, before.filter(([key]) => !rosterHas(after, key)).map(([key]) => key));
+    else this.meshCalls.forget(groupId);
     this.reconcileEdges(groupId);
     this.host.membersChanged?.(groupId);
     this.host.emit(undefined, groupId);

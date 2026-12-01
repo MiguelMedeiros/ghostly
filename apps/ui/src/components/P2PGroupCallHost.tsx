@@ -1,0 +1,116 @@
+import { useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
+import { useNavigate } from "react-router-dom";
+import { engine } from "@ghostly/browser/platform/engine";
+import type { GroupView } from "@ghostly/browser/shared/types";
+import { useI18n } from "../contexts/I18nContext";
+import { useP2PGroupCall, type P2PGroupCallPort } from "../hooks/useP2PGroupCall";
+import { useEngineValue } from "../lib/engineState";
+import { authorName, groupPath } from "../lib/groups";
+import { P2PGroupCallButton, type CreateP2PGroupCall, type P2PGroupCallOptions } from "./P2PGroupCallButton";
+
+/*
+ * A private group's call without a call node (WISP 603) outlives its page: the group's header holds a slot
+ * (`P2PGroupCallSlot`), and the app (`P2PGroupCallHost`) draws the call's button into it. Another chat opened, the
+ * slot goes and the button with its call stays with the app, its window small (`pinned`), until the call is left; the
+ * group opened again, the same button goes back into the header. One button, so one call, all the way through.
+ */
+
+interface Hosting {
+  /** The group on screen, and the place in its header for the button. */
+  shown: { groupId: string; slot: HTMLElement } | null;
+  /** The groups this device is in a call of. */
+  calls: ReadonlySet<string>;
+}
+
+let hosting: Hosting = { shown: null, calls: new Set() };
+const listeners = new Set<() => void>();
+const change = (next: Hosting) => {
+  hosting = next;
+  for (const listener of listeners) listener();
+};
+const subscribe = (listener: () => void) => {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+};
+
+function callOn(groupId: string, on: boolean): void {
+  if (hosting.calls.has(groupId) === on) return;
+  const calls = new Set(hosting.calls);
+  if (on) calls.add(groupId);
+  else calls.delete(groupId);
+  change({ ...hosting, calls });
+}
+
+/** Where the group's call button goes in its header; the button itself is the app's (`P2PGroupCallHost`). */
+export function P2PGroupCallSlot({ groupId }: { groupId: string }) {
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (!slot) return;
+    change({ ...hosting, shown: { groupId, slot } });
+    return () => {
+      if (hosting.shown?.slot === slot) change({ ...hosting, shown: null });
+    };
+  }, [groupId, slot]);
+  return <span ref={setSlot} className="contents" data-testid="p2p-group-call-slot" />;
+}
+
+/**
+ * The call buttons of private groups, for the whole app: the open group's, in its header, and the one of a call this
+ * device is in, kept out of sight with its window small while another chat is open.
+ */
+export function P2PGroupCallHost() {
+  const { shown, calls } = useSyncExternalStore(subscribe, () => hosting);
+  const ids = useMemo(() => [...new Set([...(shown ? [shown.groupId] : []), ...calls])], [shown, calls]);
+  const groups = useEngineValue((state) => ids.map((id) => state?.groups.find((g) => g.id === id)));
+  const [holder, setHolder] = useState<HTMLElement | null>(null);
+  return (
+    <div ref={setHolder} hidden data-testid="p2p-group-call-host">
+      {holder && groups.map((group) => group?.status === "active" && group.profile === "mesh" && group.myKey && (
+        <Hosted key={group.id} group={group} place={shown?.groupId === group.id ? shown.slot : holder} pinned={shown?.groupId !== group.id} />
+      ))}
+    </div>
+  );
+}
+
+function Hosted({ group, place, pinned }: { group: GroupView; place: HTMLElement; pinned: boolean }) {
+  const navigate = useNavigate();
+  const { t } = useI18n();
+  const [box] = useState(() => {
+    const div = document.createElement("div");
+    div.style.display = "contents";
+    return div;
+  });
+  // Moved, not drawn again: the button and its call go on as they were.
+  useLayoutEffect(() => { place.appendChild(box); }, [place, box]);
+  useEffect(() => () => box.remove(), [box]);
+  const createCall = useEngineCall(group);
+  const occupants = useMemo(() => (group.p2pCall?.occupants ?? []).map((o) => ({ key: o.key, name: authorName(group, o.key, t) })), [group, t]);
+  return createPortal(
+    <P2PGroupCallButton group={group} occupants={occupants} full={group.p2pCall?.full} createCall={createCall} pinned={pinned} onReturnToChat={() => navigate(groupPath(group.id))} />,
+    box,
+  );
+}
+
+/** The call over the engine (`sendGroupP2PCallPresence`, `sendGroupP2PCallSignal`), asked for on every draw as a hook. */
+function useEngineCall(group: GroupView): CreateP2PGroupCall {
+  const { t } = useI18n();
+  return (active: boolean, options: P2PGroupCallOptions) => {
+    const groupId = group.id, myKey = group.myKey!;
+    const port: P2PGroupCallPort = {
+      myKey,
+      myName: authorName(group, myKey, t),
+      peers: (group.p2pCall?.occupants ?? []).map(({ key, sessionId, mic, camera, screen, screenSound }) => ({ key, name: authorName(group, key, t), sessionId, mic, camera, screen, ...(screenSound && { screenSound }) })),
+      sendPresence: (presence) => void engine.call("sendGroupP2PCallPresence", { groupId, presence }).catch(() => {}),
+      sendSignal: (signal) => void engine.call("sendGroupP2PCallSignal", { groupId, signal }).catch(() => {}),
+      subscribeSignals: (handler) => engine.onGroupP2PCallSignal((id, signal) => { if (id === groupId) handler(signal); }),
+      iceServers: options.iceServers,
+      relayOnly: options.relayOnly,
+    };
+    // A call on keeps its button in the app while another chat is open.
+    // eslint-disable-next-line react-hooks/rules-of-hooks -- called on every draw of the button, as a hook
+    useEffect(() => { callOn(groupId, active); return () => callOn(groupId, false); }, [groupId, active]);
+    // eslint-disable-next-line react-hooks/rules-of-hooks -- the same
+    return useP2PGroupCall(active ? port : null);
+  };
+}

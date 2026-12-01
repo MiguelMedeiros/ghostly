@@ -104,6 +104,8 @@ export class EngineServer implements PeerServer {
           if (kind === "o" && !this.clients.size && parseCallSignal(signal)?.t === "o") this.ringUnheard(linkId, signal);
           else if (kind === "h") this.unheardRingEnded(linkId, true);
         },
+        // A member's signal in a private group's call (WISP 603): to the pages, where the call runs. Never stored.
+        onGroupP2PCallSignal: (groupId, signal) => this.broadcast({ kind: "group-call-p2p-signal", groupId, signal }),
         // A contact's mini-app frame (WISP 1200 § In a chat): to the pages, where the app runs. Never stored.
         onAppFrame: (linkId, event) => this.broadcast({ kind: "app-frame", linkId, event }),
         // A range the contact's app asks of a served file: the page that served it reads it and answers.

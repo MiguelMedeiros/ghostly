@@ -541,6 +541,8 @@ export interface GroupView {
   };
   /** Private groups: the members typing now, in the order they started (WISP 902 · Group Mesh § Typing). Never stored. */
   typing?: GroupTypingView[];
+  /** Private groups: the call without a call node (WISP 603), while someone is in it. Never stored. */
+  p2pCall?: GroupP2PCallView;
   /** Private groups: this side's wake-up tokens, one per member it shared its subscription with (the push worker's table). */
   wakeTokens?: string[];
   /** Private groups: its members were told not to wake this side while the group is muted (`setWakeMuted`). */
@@ -554,6 +556,38 @@ export interface GroupView {
 
 /** A member typing in a group: `kind` when it is not plain typing, and a bot's status line, sanitized as in a 1:1 chat. */
 export interface GroupTypingView { key: string; kind?: Exclude<TypingKind, "typing">; status?: string }
+
+/**
+ * A private group's call without a call node (WISP 603): the others in it, as their last presence said (this side is
+ * never among them), and whether it has no room for another (8 with this side, while it is in the call).
+ */
+export interface GroupP2PCallView {
+  occupants: { key: string; name?: string; sessionId: string; mic: boolean; camera: boolean; screen: boolean; screenSound?: boolean }[];
+  full: boolean;
+}
+
+/** What this side says of itself in a group's call: it came in, it is still there (with what it sends), or it left. */
+export interface GroupP2PCallPresence {
+  action: "join" | "heartbeat" | "leave";
+  sessionId: string;
+  mic: boolean;
+  camera: boolean;
+  screen: boolean;
+  screenSound?: boolean;
+}
+
+/** A WebRTC signal for one member in a group's call: `offer`, `answer` and `restart` carry an SDP, `candidates` their lines. */
+export interface GroupP2PCallSignal {
+  to: string;
+  fromSessionId: string;
+  toSessionId?: string;
+  signalType: "offer" | "answer" | "restart" | "candidates" | "bye";
+  sdp?: string;
+  candidates?: string[];
+}
+
+/** A signal that came for this side's session in a group's call, from `from`, its SDP and candidates checked. */
+export type GroupP2PCallSignalIn = Omit<GroupP2PCallSignal, "to"> & { from: string };
 
 /** One item held in this device's storage for the contact, or on its way there. */
 export interface HeldEntry {

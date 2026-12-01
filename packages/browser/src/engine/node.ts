@@ -38,7 +38,7 @@ import { isRestoreUnchecked, type TurnPeek } from "../devices/restoreGuard";
 import { type HandoffTakerFacts, type HandoffWalletPlan } from "../devices/handoffWallets";
 import { type GroupCallModerationResult, type GroupCallOccupancyResult, type GroupCallPass } from "./groupCall";
 import type { CashuOnchainQuoteRequest, CashuOnchainQuoteView, CashuOnchainSwapView, CashuOnchainWithdrawRequest, CompanionPairParams, CompanionStatusView, CompanionSyncResultView, ContactLinkView, EngineState, GroupEdgeView, LinkView, MessageDetailsView, MessageFile, CardIndexRow, PendingOnchainSwapView, SavedMessage, MessagePage, MessageReply, GroupView, Settings, SettingsPatch, StoredLink, StoredMessage, StoredPin, StoredService, WalletCreate, WalletRemove, WalletTestCoins, TestCoinsResult, WalletInstanceView, WalletTx, WalletType, WalletView, PublicGraphView, PublicPostImageView, PublicPostsView } from "../shared/types";
-import type { WakeSubscription } from "../shared/types";
+import type { GroupP2PCallPresence, GroupP2PCallSignal, WakeSubscription } from "../shared/types";
 import { EditQueue } from "./edits";
 import { type RemovedQuotes } from "./removals";
 import { idbStoragePort, type MessageSearchCursor, type MessageSearchPage, type StoragePort } from "./db";
@@ -1056,6 +1056,8 @@ export class GhostlyNode implements EngineImplementation {
   callOfferHeld(arg0: { linkId: string; ts: number }): void { return this.chatOps.callOfferHeld(arg0); }
   setTyping(arg0: { linkId: string; typing: boolean; kind?: TypingKind; status?: string }): void { return this.chatOps.setTyping(arg0); }
   setGroupTyping(arg0: { groupId: string; typing: boolean; kind?: TypingKind; status?: string }): void { return this.groupOps.setGroupTyping(arg0); }
+  sendGroupP2PCallPresence(arg0: { groupId: string; presence: GroupP2PCallPresence }): boolean { return this.groupOps.sendGroupP2PCallPresence(arg0); }
+  sendGroupP2PCallSignal(arg0: { groupId: string; signal: GroupP2PCallSignal }): boolean { return this.groupOps.sendGroupP2PCallSignal(arg0); }
   get idleTimer(): ReturnType<typeof setTimeout> | undefined { return this.chatOps.idleTimer; }
   set idleTimer(value: ReturnType<typeof setTimeout> | undefined) { this.chatOps.idleTimer = value; }
   setPresence(arg0: { presence: Presence | null }): void { return this.chatOps.setPresence(arg0); }
