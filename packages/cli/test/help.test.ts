@@ -53,6 +53,16 @@ describe("help", () => {
     expect((await ghostly(["help", "identity", "add"])).stdout).toMatch(/--timeout <n>\s+Seconds to wait for an approval \(default 300, 5 to 3600; Pubky at most 300\)/);
   });
 
+  // --days said neither its default nor its range; only a refusal told the most.
+  it("gives identity add's --days default and range, as each provider has them", async () => {
+    const { IDENTITY_PROVIDERS } = await import("@ghostly/browser/proofs/registry");
+    const line = (await ghostly(["help", "identity", "add"])).stdout.split("\n").find((l) => l.includes("--days <n>")) ?? "";
+    expect(line).toMatch(/--days <n>\s+Days the proof holds \(default 90, 1 to 365; oidc default 7, at most 14\)$/);
+    for (const { id, validity: { defaultDays, maxDays } } of IDENTITY_PROVIDERS) {
+      if (defaultDays !== 90 || maxDays !== 365) expect(line, id).toContain(`${id} default ${defaultDays}, at most ${maxDays}`);
+    }
+  });
+
   it("an unknown command is a usage error; plain help is the whole list", async () => {
     const unknown = await ghostly(["help", "frobnicate"]);
     expect(unknown.code).toBe(2);
