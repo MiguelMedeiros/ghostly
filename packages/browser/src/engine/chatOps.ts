@@ -1612,14 +1612,18 @@ export class ChatOps {
         getMany: ids => this.node.storage.getMessagesById(linkId, ids),
         update: async (id, delivery, error, extra) => {
           // A receipt marks the row and notes its time in one write. As `db.updateDelivery`: a row with no delivery
-          // state gets none, and one already delivered keeps its mark and the time of its first receipt.
-          if (delivery === "delivered") await this.node.storage.patchMessage(linkId, id, message => message.delivery === "delivered" ? null
+          // state gets none, and one already delivered keeps its mark and the time of its first receipt. Its chat is not
+          // told changed either: `DhtDelivery.start` says the last confirmed text's receipt again at every start, and a
+          // CLI daemon read that chat's whole history for it.
+          let written = true;
+          if (delivery === "delivered") written = !!await this.node.storage.patchMessage(linkId, id, message => message.delivery === "delivered" ? null
             : { ...(message.delivery && { ...extra, delivery, deliveryError: error }), details: { ...message.details, receiptAt: Date.now() } }, true);
           else await this.node.storage.updateDelivery(linkId, id, delivery, error, extra);
           if (oneToOne) {
             const stillOutbox = extra?.via !== "hold" && (delivery === "sending" || delivery === "sent" || delivery === "queued" || delivery === "waiting");
             void this.notePendingOutbox(linkId, id, stillOutbox).catch(() => {});
           }
+          if (!written) return;
           if (delivery === "sent" || delivery === "delivered") {
             const message = await this.node.storage.getMessage(linkId, id);
             if (message) this.node.messageFeedback("sent", message);
