@@ -607,6 +607,10 @@ export function useWebRTC({
     callStateRef.current = state;
     setCallState(state);
     if (state === "offering" || state === "incoming") setNoPath(false);
+    // "No answer" is about our last call, for a few seconds: a call that rings in (the contact calling back) or starts
+    // meanwhile is not that call, so it goes now, its timer with it. Kept, it showed over the ringing call, and the
+    // chat took that call's end for one its notice already said (nothing said; "No answer" under the lock screen).
+    if (state !== "idle") setNoAnswer(false);
     // One call at a time (WISP 601, "On a call already"): answering a call in another chat hangs this one up, as its
     // person would, so the contact is told and both chats keep the end line.
     setCallOn(callKey, ON_A_CALL.has(state) ? () => { traceCallEnd("answered-another", { state: callStateRef.current }); hangUpRef.current(true, true); } : null);
