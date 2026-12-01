@@ -190,6 +190,7 @@
     "preparing": "Preparando… {{progress}}",
     "queuedHere": "Esperando su turno · {{done}} hecho",
     "queuedThere": "En cola de {{name}} · {{done}} hecho",
+    "rate": "{{size}}/s",
     "resendHint": "Lo ofrece de nuevo. Sigue desde lo que tu contacto ya tiene.",
     "restoring": "Cargando… · {{size}}",
     "resume": "Reanudar",
