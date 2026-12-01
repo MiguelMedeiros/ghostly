@@ -1549,6 +1549,8 @@ export class PaymentDesk {
     } finally {this.checkingUsdt=false;}
   }
   payment(id:string) { return this.payments.get(id); }
+  /** A pay-request for this request is running: its Lightning quote may be out, with nothing saved on the request yet. */
+  payingRequest(linkId: string, id: string): boolean { return this.paying.has(`${linkId}:${id}`); }
   async recordArk(review:PaymentReview):Promise<void> {
     if(review.method!=="arkade")return;
     if(!review.linkId || !review.txid || review.state!=="settled")return;
