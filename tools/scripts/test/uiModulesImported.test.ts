@@ -20,7 +20,10 @@ const IMPORTERS = ["apps/ui", "apps/web", "apps/extension", "packages"];
  * A module built ahead of its caller, in a feature that lands in slices: the date by which the slice that imports it
  * must have landed. Past it, the module is held to the rule again, so the list never keeps one for good.
  */
-const AWAITING_CALLER: Record<string, string> = {};
+const AWAITING_CALLER: Record<string, string> = {
+  // P2P group calls: the group chat's wiring (slice 5 of 6) mounts the mesh call hook.
+  "apps/ui/src/hooks/useP2PGroupCall.ts": "2026-12-31",
+};
 
 const isTest = (file: string) => /(?:^|\/)(?:test|tests|__tests__)\/|\.(?:test|spec)\.[cm]?[jt]sx?$/.test(file);
 const tracked = (...paths: string[]) =>
