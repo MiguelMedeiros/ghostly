@@ -96,7 +96,8 @@ describe("restoring a backup where a device set exists (WISP 06)", () => {
     engine.on("deviceTurnPeek", () => ({ result: "other", record: { turn: 501, active: 0, slots: [{ key: KEY, name: "MacBook" }, null, null, null] } }));
     await user.click(screen.getByTestId("restore-go"));
     await user.click(await screen.findByTestId("restore-add-instead"));
-    expect(await screen.findByText(/On MacBook, open Profile, then Add a device/)).toBeInTheDocument();
+    // The name isolated, as the guard's title says it: "MacBook (old)" kept its brackets apart in an Arabic line.
+    expect(await screen.findByText(/On ⁨MacBook⁩, open Profile, then Add a device/)).toBeInTheDocument();
     expect(restoreOpenedBackup).not.toHaveBeenCalled();
   });
 
