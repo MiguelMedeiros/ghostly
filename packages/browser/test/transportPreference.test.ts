@@ -174,7 +174,7 @@ it.each(["webrtc/1", "auto"] as const)("on an app with WebRTC, %s chosen out of 
  * (never, unless the test says so), HyperDHT's at `hyperUp` when `heldHyperdht`. What `chat show` reads and what the
  * store keeps for the next start.
  */
-async function leftDhtOnly(id: string, heldHyperdht: boolean) {
+async function leftDhtOnly(id: string, heldHyperdht: boolean, irohFails = false) {
   const row: StoredLink = { id, profile: "paired-chat/1", createdAt: 1,
     seedB64: createIdentity().seedB64, encKeyB64: createIdentity().seedB64,
     participationSeed: createIdentity().seedB64, peerPubKeyZ32: createIdentity().pubKeyZ32, pairedPeerKey: createIdentity().pubKeyZ32 };
@@ -188,7 +188,11 @@ async function leftDhtOnly(id: string, heldHyperdht: boolean) {
   const hyperReachable = new Promise<void>(resolve => { hyperUp = resolve; });
   const transport = { publish: vi.fn(async () => {}), resolve: vi.fn(async () => null), describe: () => ({ protocol: "local fixture", relays: [] }) };
   const options = { transport, automaticWallets: false, nativeTransports: {
-    "iroh/1": async () => { if (dhtOnly) await irohReachable; return endpoint("iroh/1"); },
+    "iroh/1": async () => {
+      if (dhtOnly && irohFails) throw new Error("Iroh relay out of reach");
+      if (dhtOnly) await irohReachable;
+      return endpoint("iroh/1");
+    },
     "hyperdht/1": async () => { if (dhtOnly && heldHyperdht) await hyperReachable; return endpoint("hyperdht/1"); },
   } };
   const events = { onState: vi.fn(), onMessages: vi.fn(), onCallSignal: vi.fn() };
@@ -217,6 +221,21 @@ it("HyperDHT chosen out of DHT only answers once its own listener is up, not aft
     expect(s.current().deliveryMode).toBe("stream");
     expect(s.current().preferredTransport).toBe("hyperdht/1");
     expect(s.current().transportAutomatic).toBe(false);
+    expect(s.current().availableTransports).toEqual(["webrtc/1", "hyperdht/1"]);
+  } finally { await s.end(); }
+}, 5000);
+
+it("Iroh chosen out of DHT only with its listener failing is refused, and the chat keeps the choice it had", async () => {
+  const s = await leftDhtOnly("dht-only-left-for-failing-iroh", false, true);
+  try {
+    await expect(s.node.setChatTransport({ linkId: s.row.id, transport: "iroh/1" })).rejects.toThrow("Transport unavailable");
+    // Refused, it said Iroh was chosen all the same, here and in the store, while the link ran on Automatic: nothing
+    // applied it once Iroh's listener came back, until the next start did.
+    expect(s.current().transportAutomatic).toBe(true);
+    expect(s.current().preferredTransport).not.toBe("iroh/1");
+    expect((await s.stored()).preferredTransport).toBeUndefined();
+    // The chat left DHT only on the way: it is on its other transports.
+    expect(s.current().deliveryMode).toBe("stream");
     expect(s.current().availableTransports).toEqual(["webrtc/1", "hyperdht/1"]);
   } finally { await s.end(); }
 }, 5000);
