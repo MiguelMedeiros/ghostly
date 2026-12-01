@@ -28,6 +28,7 @@ import { engineError, engineText, parseEngineError } from "@ghostly/core";
 import { type PaymentMethodName } from "@ghostly/core";
 import { databaseName } from "../shared/idb";
 import { readDeviceRecord } from "../devices/store";
+import { sameValue } from "../../../../apps/ui/src/lib/sameValue";
 import { type WalletHome } from "../devices/handoffWallets";
 import { clearWalletHomes, readWalletHomes } from "../devices/walletHomes";
 import { awayFrom, setAwayWallets, setSingleWriterGate, refuseAway } from "./paymentAdapters/away";
@@ -488,6 +489,8 @@ export class WalletOps {
       // when they differ from it; written into it, nothing would differ.
       const next = { ...networks };
       for (const network of WALLET_NETWORKS) next[network] = { ...networks[network], mints: this.withWaits(networks[network].mints, awaiting.mints), awaiting: awaiting.networks[network] };
+      // Read again the same, the view stays the same object: each page is sent the wallet only when it is a new one.
+      if (sameValue(next, networks)) return;
       this.walletView = { ...this.walletView, networks: next };
       this.node.metaChanged();
     }).catch(() => {}), 250);
@@ -549,6 +552,7 @@ export class WalletOps {
     // A review written past the coordinator (a wallet's backup restores its own) reaches the poll and the sweep from here.
     this.node.noteOpenReviews(intents);
     this.paymentCoordinator.notePending(intents);
+    const before = this.walletView;
     this.walletView = { ...networks.mainnet, networks, wallets, offers: this.walletOffers(networks, wallets), intents, setup: this.walletSetup.view() };
     this.announcePaymentNetworks(wallets);
     for (const tx of everything) {
@@ -562,6 +566,10 @@ export class WalletOps {
     }
     this.node.walletFeedbackReady = true;
     await this.node.observeBackups();
+    // A view made again with nothing in it changed is the one before, the same object: every open page is sent the
+    // whole wallet, its history included, each time it is a new one (`copyingSink`), and each payment saved asks for
+    // one (`walletChanged`). Comparing costs a fraction of sending it to one page.
+    if (this.walletView !== before && sameValue(this.walletView, before)) this.walletView = before;
     this.node.metaChanged();
   }
 
