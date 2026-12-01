@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { connect } from "node:net";
-import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, rmSync, statSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import packageJson from "../package.json" with { type: "json" };
 import { checkSettingKey, checkSettingValue, GLOBAL_OPTIONS, globalOption, liftGlobals, nearest, parseArgs, shownWord, unknownGlobalOption, type OptionSpec, type Parsed } from "./args";
@@ -1222,9 +1222,14 @@ async function daemonCommand(argv: string[]): Promise<void> {
     const stopFor = seconds(parsed, 20), startFor = seconds(parsed, 60);
     requireProfile(g);
     ownProfile(g.paths.dir);
-    const unclaim = claimForDaemon(g.paths);
-    try { await restartDaemon(g, stopFor, startFor); } finally { unclaim(); }
-    return;
+    await testGate("restart");
+    const until = performance.now() + (stopFor + startFor) * 1000;
+    for (;;) {
+      const unclaim = claimForDaemon(g.paths);
+      let kept: Kept | null;
+      try { kept = await restartDaemon(g, stopFor, startFor); } finally { unclaim(); }
+      if (kept === null || await startedByKeeper(g, kept, until)) return;
+    }
   }
   if (sub) throw unknownCommand("daemon", sub);
   const startFor = seconds(parsed, 60);
@@ -1232,9 +1237,25 @@ async function daemonCommand(argv: string[]): Promise<void> {
   print(await startDetached(g, startFor));
 }
 
-/** `daemon restart`, while the profile is kept for the daemon it starts. */
-async function restartDaemon(g: Globals, stopFor: number, startFor: number): Promise<void> {
+/** The daemon that held the profile when this restart found it, while another start kept the profile (`daemonClaim`). */
+interface Kept { found: number | null }
+
+/**
+ * `daemon restart`, while the profile is kept for the daemon it starts. Null once it answered; what keeps the profile
+ * when another start does and this one stopped nothing (`startedByKeeper` goes on from there).
+ */
+async function restartDaemon(g: Globals, stopFor: number, startFor: number): Promise<Kept | null> {
   const client = await connectDaemon(g.paths) ?? await startedDaemon(g, stopFor);
+  // Another start keeps the profile (two `daemon restart` at once, the other one's claim stood): the daemon found is
+  // the one that start stops, or the one it started and has not seen answer yet. Stopping it here failed that start:
+  // "went away", or "was stopped: start it again" while this one's daemon came up. Nothing is stopped then.
+  const claim = client ? daemonClaim(g.paths) : null;
+  if (client && claim !== null && claim !== process.pid) {
+    const found = lockOwner(g.paths);
+    client.close();
+    return { found };
+  }
+  if (client) await testGate("stop");
   // The version it ran is asked ahead of the stop, on the same connection, with no deadline of its own: cosmetic,
   // and the stop's deadline ends it (a deadline here, 15 s, closed the connection under a longer stop, which then
   // failed as `unavailable` and never reached the signals).
@@ -1254,8 +1275,8 @@ async function restartDaemon(g: Globals, stopFor: number, startFor: number): Pro
     if (meanwhile !== null) {
       const older = restartWarning(before, VERSION);
       if (older) process.stderr.write(older + "\n");
-      print({ restarted: true, stopped, ...(ended?.listen && { listen: true }), before, version: VERSION, daemon: "started", profile: g.profile, pid: meanwhile, socket: g.paths.socket, log: g.paths.log, concurrent: true });
-      return;
+      print(concurrentAnswer(g, meanwhile, stopped, before, ended?.listen));
+      return null;
     }
     // A start that failed after the stop leaves the profile with no daemon: the answer says so, and how to start one.
     if (stopped === null || !(error instanceof CliError) || error.code === "timeout") throw error;
@@ -1264,6 +1285,31 @@ async function restartDaemon(g: Globals, stopFor: number, startFor: number): Pro
   const older = restartWarning(before, VERSION);
   if (older) process.stderr.write(older + "\n");
   print({ restarted: true, stopped, ...(ended?.listen && { listen: true }), before, version: VERSION, ...started });
+  return null;
+}
+
+/** A restart's answer when the daemon that runs was started by another start at the same time: `concurrent`. */
+function concurrentAnswer(g: Globals, pid: number, stopped: number | null, before: string | null, listen = false) {
+  return { restarted: true, stopped, ...(listen && { listen: true }), before, version: VERSION, daemon: "started", profile: g.profile, pid, socket: g.paths.socket, log: g.paths.log, concurrent: true };
+}
+
+/**
+ * Once the start that kept the profile (`restartDaemon` stopped nothing under it) ends, up to `until`: the daemon of
+ * this release it brought up is this restart's answer, `concurrent`, `stopped` null. False when what runs then is the
+ * daemon this restart found (that start brought none up: a `daemon --detach` that found it running, or a start that
+ * failed), or no daemon of this release runs: this restart then goes on as one alone.
+ */
+async function startedByKeeper(g: Globals, kept: Kept, until: number): Promise<boolean> {
+  await testGate("kept");
+  for (let claim = daemonClaim(g.paths); claim !== null; claim = daemonClaim(g.paths)) {
+    const left = until - performance.now();
+    if (left <= 0) throw new CliError("busy", `Profile ${g.profile} is kept for the daemon that process ${claim} (ghostly daemon) starts, still not up: ghostly daemon status shows when it is up`, { pid: claim });
+    await new Promise((resolve) => setTimeout(resolve, Math.min(100, left)));
+  }
+  const pid = await daemonStartedMeanwhile(g, Math.max(0, until - performance.now()) / 1000);
+  if (pid === null || pid === kept.found) return false;
+  print(concurrentAnswer(g, pid, null, null));
+  return true;
 }
 
 /**
@@ -1309,6 +1355,18 @@ async function startedDaemon(g: Globals, seconds: number): Promise<DaemonClient 
     if (left <= 0) throw new CliError("timeout", `The daemon (process ${pid}) is still starting after ${seconds} s; ghostly daemon status shows when it is up`, { pid });
     await new Promise((resolve) => setTimeout(resolve, Math.min(100, left)));
   }
+}
+
+/**
+ * Tests only, with GHOSTLY_TEST_GATE=<path>: this process stops at the step `name` until the file `<path>.<name>`
+ * exists, having written `<path>.<name>.reached`. Two `daemon restart` at once take their steps in an order a test
+ * picks, rather than in whichever order the machine's load gives them. Nothing without the variable.
+ */
+async function testGate(name: string): Promise<void> {
+  const base = process.env.GHOSTLY_TEST_GATE;
+  if (!base) return;
+  writeFileSync(`${base}.${name}.reached`, String(process.pid));
+  while (!existsSync(`${base}.${name}`)) await new Promise((resolve) => setTimeout(resolve, 20));
 }
 
 /**
@@ -1418,6 +1476,7 @@ async function startDetached(g: Globals, seconds: number) {
 
 /** `startDetached`'s child, or null when another process took the profile ahead of it and there is time to try again. */
 async function spawnDaemon(g: Globals, until: number) {
+  await testGate("spawn");
   const log = openSync(g.paths.log, "a", 0o600), logFrom = fstatSync(log).size;
   const passphrase = process.env.GHOSTLY_PROFILE_PASSPHRASE;
   const env: NodeJS.ProcessEnv = {
@@ -1432,6 +1491,7 @@ async function spawnDaemon(g: Globals, until: number) {
   // A spawn that fails outright (EAGAIN, EMFILE) sets `exitCode` to the errno before the "error" event, so the loop below
   // ends on its own; the listener swallows the otherwise uncaught event and keeps the cause for the message.
   child.once("error", (error) => { spawned.error = error; });
+  await testGate("spawned");
   let client: DaemonClient | null = null;
   // Try at once, then every 200 ms, never past `until`: a small `--timeout` gives up near-immediately instead of always
   // waiting one 200 ms poll first (the first try finds no socket yet and returns at once). A child that exited or was
