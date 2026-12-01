@@ -11,6 +11,7 @@ import { browserPrompts, reconsiderPersist, requestPersist, useStorageProtection
 import { storageBreakdown, useDesktopStorage } from "../lib/desktopStorage";
 import { isNoPushService, noPushService, pushPlatform, pushUnavailable, setWake, setWakeOnline, useNoPushService, useWakeOn, useWakeOnline, wakeIsOn } from "../lib/wakePush";
 import { noticePlace, noticeSettings, notificationPermission, openNoticeSettings, requestNotifications, type NoticePermission } from "../lib/notifications";
+import { forgetChatNotices } from "../lib/chatNotices";
 import { getVersion } from "@tauri-apps/api/app";
 import { NetworkSettings } from "../components/NetworkSettings";
 import { ForkRows } from "../components/devices/Forks";
@@ -520,7 +521,8 @@ export function Settings() {
     // A call that only rings in holds no chat back: it is declined before its chat goes (lib/chatsOnCall.ts).
     declineAllRingsIn();
     // What plays on from one of them (the now-playing bar) stops with it, as with a chat deleted from the chat list.
-    for (const session of listSessions()) stopPlayingFrom(chatPath(session.id), false);
+    // And their notifications, as one chat's go with it.
+    for (const session of listSessions()) { stopPlayingFrom(chatPath(session.id), false); forgetChatNotices(session.id, chatPath(session.id)); }
     deleteAllSessions();
     // Confirm goes and Delete comes back off (no chat left): the focus goes on to the next row's button.
     focusDataButton.current = confirmClearData ? "clearCancel" : "clear";
