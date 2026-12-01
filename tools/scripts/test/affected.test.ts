@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { codeFiles as repoCode, knownFiles, workspacePackages } from "../affected/files.mjs";
-import { bundleReaches, checkPaths, featureGrep, globToRegExp, integrationReached, namedPaths, packageImports, parseUnitGroup, plan, specsImporting, testsReaching, throughCoreBarrel, TYPECHECK_WHOLE, TYPECHECKS, UNIT_ALONE, UNIT_HALVED, UNIT_PROJECTS, unitGroupOf, unitPartsOf, workspaceExports } from "../affected/select.mjs";
+import { bundleReaches, checkPaths, featureGrep, globToRegExp, integrationReached, namedPaths, packageImports, parseUnitGroup, plan, specsImporting, testsReaching, throughCoreBarrel, TYPECHECK_WHOLE, TYPECHECKS, UNIT_ALONE, UNIT_HALVED, UNIT_HALVED_FROM, UNIT_PROJECTS, UNIT_START_SECONDS, unitGroupOf, unitLoads, unitPartsOf, workspaceExports } from "../affected/select.mjs";
 import { shardByTime, TimedShards } from "../../vitest.shards.ts";
 
 // A small repository: a few features, a paths map, specs tagged with them, and core modules behind a barrel.
@@ -434,6 +434,30 @@ describe("the real repository's import graph", () => {
     return byName(plan({ changed: changed(...files), inventory, e2eFiles, codeFiles, packages }).unit);
   };
 
+  it("estimates each run from the recorded seconds: a core change's UI run is long enough to cut, a UI leaf's is not", () => {
+    const { codeFiles, packages, e2eFiles } = load();
+    const inventory = JSON.parse(readFileSync(join(root, "e2e/features.json"), "utf8"));
+    const seconds: Record<string, number> = JSON.parse(readFileSync(join(root, "tools/scripts/test-durations.json"), "utf8"));
+    const units = (...files: string[]) => plan({ changed: changed(...files), inventory, e2eFiles, codeFiles, packages, seconds }).unit;
+    const uiTests = Object.keys(codeFiles).filter((f) => /\.test\.tsx?$/.test(f) && (f.startsWith("apps/ui/src/") || f.startsWith("packages/react/test/")));
+    // packages/core/src/text.ts: vitest ran 795 UI files for it (8.5 minutes on one runner).
+    const core = units("packages/core/src/text.ts");
+    const ui = byName(core).ui as unknown as { estimate: { tests: number; seconds: number } };
+    expect(ui.estimate.tests).toBeGreaterThan(uiTests.length * 0.8);
+    expect(ui.estimate.seconds).toBeGreaterThan(UNIT_HALVED_FROM.ui * 2);
+    expect(unitPartsOf("ui", 4, core).map((p) => p.shard)).toEqual(["1/2", "2/2"]);
+    // A UI file only its own test imports.
+    const leaf = units("apps/ui/src/desktop/lnurlFetch.ts");
+    expect((byName(leaf).ui as unknown as { estimate: { tests: number; seconds: number } }).estimate.seconds).toBeLessThan(UNIT_HALVED_FROM.ui);
+    expect(unitPartsOf("ui", 4, leaf)).toEqual([{ group: 1, shard: null }]);
+    // Its config: every UI test file, whole.
+    const whole = byName(units("apps/ui/vitest.ui.config.ts")).ui as unknown as { mode: string; estimate: { tests: number } };
+    expect(whole).toMatchObject({ mode: "whole", estimate: { tests: uiTests.length } });
+    // A project that skips has no estimate, nor does a plan made without the record.
+    expect(byName(leaf).core).not.toHaveProperty("estimate");
+    expect(realPlan("packages/core/src/text.ts").ui).not.toHaveProperty("estimate");
+  }, 30_000);
+
   it("reads every TypeScript/JavaScript file git knows, and the workspaces' package names", () => {
     const { codeFiles, packages } = load();
     for (const file of ["native/transports/hyperdht/endpoint.mjs", "apps/web/runnerPolicy.ts", "infra/services/hyperdht-relay/relay.mjs", "packages/browser/test/irohWeb.test.ts"]) {
@@ -659,6 +683,8 @@ describe("the rest", () => {
       ["infra/services/hyperdht-relay/package-lock.json", "hyperdhtOneVersion.test.ts"],
       ["native/transports/hyperdht/package-lock.json", "hyperdhtOneVersion.test.ts"],
       ["infra/services/pkarr-relay/Dockerfile", "dependabotCoverage.test.ts"],
+      ["apps/desktop/gen/android/settings.gradle", "dependabotCoverage.test.ts"],
+      [".github/actions/playwright-chromium/action.yml", "dependabotCoverage.test.ts"],
       ["infra/services/pkarr-relay/package-lock.json", "securityScanCoverage.test.ts"],
     ];
     for (const [file, test] of cases) {
@@ -881,6 +907,8 @@ describe("--unit-group: the draft tier's unit projects over a few runners", () =
   const groups = (count: number) => Array.from({ length: count }, (_, i) => names.filter((n) => unitGroupOf(n, count) === i + 1));
   /** Group i (1-based) of `count`: each project it runs, with its `--shard` there (none: all of it). */
   const runs = (count: number) => Array.from({ length: count }, (_, i) => names.flatMap((n) => unitPartsOf(n, count).filter((p) => p.group === i + 1).map((p) => (p.shard ? `${n} ${p.shard}` : n))));
+  /** The plan's unit projects: these run, each with its estimate (the recorded seconds of what it reaches), the rest skip. */
+  const planned = (seconds: Record<string, number>) => names.map((name) => (name in seconds ? { name, mode: "related", estimate: { tests: 1, seconds: seconds[name] } } : { name, mode: "skip" }));
 
   it("puts ui, browser and cli on runners of their own and everything else on the last", () => {
     expect(UNIT_ALONE.filter((n) => !names.includes(n))).toEqual([]);
@@ -888,8 +916,9 @@ describe("--unit-group: the draft tier's unit projects over a few runners", () =
   });
 
   it("runs the cli in two halves: the first on its own runner, the second beside the small projects on the last", () => {
-    expect(UNIT_HALVED).toEqual(["cli"]);
+    expect(UNIT_HALVED).toEqual(["cli", "ui"]);
     expect(UNIT_HALVED.filter((n) => !UNIT_ALONE.includes(n))).toEqual([]);
+    // Without the plan's estimates the ui is not cut (unitPartsOf's units: below).
     const [ui, browser, cli, last] = runs(4);
     expect([ui, browser, cli]).toEqual([["ui"], ["browser"], ["cli 1/2"]]);
     expect(last.sort()).toEqual([...names.filter((n) => !UNIT_ALONE.includes(n)), "cli 2/2"].sort());
@@ -907,8 +936,48 @@ describe("--unit-group: the draft tier's unit projects over a few runners", () =
       const all = runs(count).flat();
       for (const n of names) {
         const parts = all.filter((r) => r === n || r === `${n} 1/2` || r === `${n} 2/2`).sort();
-        expect(parts).toEqual(UNIT_HALVED.includes(n) && count > 3 ? [`${n} 1/2`, `${n} 2/2`] : [n]);
+        expect(parts).toEqual(UNIT_HALVED.includes(n) && !(n in UNIT_HALVED_FROM) && count > 3 ? [`${n} 1/2`, `${n} 2/2`] : [n]);
       }
+      // A long ui run: each half in one group, never both in the same one.
+      const long = planned({ ui: 760, browser: 1000, cli: 800, core: 600 });
+      const halves = unitPartsOf("ui", count, long);
+      expect(halves.map((h) => h.shard)).toEqual(count > 1 ? ["1/2", "2/2"] : [null]);
+      expect(new Set(halves.map((h) => h.group)).size).toBe(halves.length);
+      for (const h of halves) expect(h.group).toBeGreaterThanOrEqual(1);
+      for (const h of halves) expect(h.group).toBeLessThanOrEqual(count);
+    }
+  });
+
+  it("cuts a long UI run in two halves, the second on the group the plan predicts lightest", () => {
+    // A core change: all of the UI (760 s recorded), the browser's 1000 s, the cli's 800 s (400 a half): group 3 holds
+    // only the cli's first half, lighter than the browser's group and than the last (the cli's other half and core).
+    expect(unitPartsOf("ui", 4, planned({ ui: 760, browser: 1000, cli: 800, core: 600 }))).toEqual([{ group: 1, shard: "1/2" }, { group: 3, shard: "2/2" }]);
+    // The browser reaches a few files: its group is the lightest (the last group was the only place before).
+    expect(unitPartsOf("ui", 4, planned({ ui: 760, browser: 30, cli: 800, core: 600 }))).toEqual([{ group: 1, shard: "1/2" }, { group: 2, shard: "2/2" }]);
+    // With a fifth runner, the empty fourth.
+    expect(unitPartsOf("ui", 5, planned({ ui: 760, browser: 1000, cli: 800, core: 600 }))).toEqual([{ group: 1, shard: "1/2" }, { group: 4, shard: "2/2" }]);
+    // A tie goes to the first: nothing else runs.
+    expect(unitPartsOf("ui", 4, planned({ ui: 760 }))).toEqual([{ group: 1, shard: "1/2" }, { group: 2, shard: "2/2" }]);
+    // All of it (its config changed) is cut without an estimate.
+    expect(unitPartsOf("ui", 4, names.map((name) => ({ name, mode: name === "ui" ? "whole" : "skip" })))).toEqual([{ group: 1, shard: "1/2" }, { group: 2, shard: "2/2" }]);
+    // The groups' predictions, a Vitest start each part: the ui's halves in groups 1 and 3, the cli's in 3 and 4.
+    const s = UNIT_START_SECONDS;
+    expect(unitLoads(planned({ ui: 760, browser: 1000, cli: 800, core: 600 }), 4)).toEqual([380 + s, 1000 + s, 400 + s + 380 + s, 400 + s + 600 + s]);
+  });
+
+  it("leaves a short UI run whole on its own runner: a second Vitest start would cost more than it saves", () => {
+    expect(UNIT_HALVED_FROM).toEqual({ ui: 180 });
+    for (const seconds of [0, 20, UNIT_HALVED_FROM.ui - 1]) expect(unitPartsOf("ui", 4, planned({ ui: seconds, browser: 1000, cli: 800 }))).toEqual([{ group: 1, shard: null }]);
+    expect(unitPartsOf("ui", 4, planned({ ui: UNIT_HALVED_FROM.ui }))).toEqual([{ group: 1, shard: "1/2" }, { group: 2, shard: "2/2" }]);
+    // No estimate (a plan made without the record): all of it, as before.
+    expect(unitPartsOf("ui", 4)).toEqual([{ group: 1, shard: null }]);
+    expect(unitPartsOf("ui", 4, names.map((name) => ({ name, mode: "related" })))).toEqual([{ group: 1, shard: null }]);
+    expect(unitPartsOf("ui", 1, planned({ ui: 760 }))).toEqual([{ group: 1, shard: null }]);
+  });
+
+  it("keeps the cli's halves on groups 3 and 4 whatever the plan predicts", () => {
+    for (const units of [[], planned({ ui: 760 }), planned({ ui: 760, browser: 30, cli: 800, core: 600 }), planned({ cli: 10 }), planned({ cli: 5000, ui: 5000 })]) {
+      expect(unitPartsOf("cli", 4, units)).toEqual([{ group: 3, shard: "1/2" }, { group: 4, shard: "2/2" }]);
     }
   });
 
@@ -952,13 +1021,34 @@ describe("--unit-group: the draft tier's unit projects over a few runners", () =
     expect(g3.stdout).toMatch(/\n {2}related cli {7}half 1\/2 \(vitest --shard; group 4 runs 2\/2\): /);
     expect(g4.stdout).toMatch(/\n {2}related cli {7}half 2\/2 \(vitest --shard; group 3 runs 1\/2\): /);
     expect(g1.stdout).toMatch(/\n {2}other {3}cli {7}groups 3 and 4 run it in halves \(related: /);
-    // A change the cli never sees plans as before: no half anywhere, and a skipped cli says so in every group.
-    const [u3, u4] = ["3/4", "4/4"].map((g) => list(g, "apps/ui/src/lib/initial.ts"));
+    // A change the cli never sees plans as before: no half anywhere, and a skipped cli says so in every group (a leaf
+    // of the UI, which reaches too few UI tests to cut them).
+    const [u3, u4] = ["3/4", "4/4"].map((g) => list(g, "apps/ui/src/desktop/lnurlFetch.ts"));
     for (const r of [u3, u4]) {
       expect(r.status).toBe(0);
       expect(r.stdout).toMatch(/\n {2}skip {4}cli {7}nothing it imports changed\n/);
       expect(r.stdout).not.toContain("half");
     }
+  }, 120_000);
+
+  it("plans a core change's UI run in halves: 1/2 in group 1, 2/2 in the group every runner predicts lightest", () => {
+    // packages/core/src/text.ts reaches most of the UI's tests: one runner ran its 795 files for 8.5 minutes.
+    const list = (group: string, file: string) => affected("--list", "--no-e2e", "--no-rust", "--no-lint", "--no-typecheck", "--unit-group", group, "--files", file);
+    const out = ["1/4", "2/4", "3/4", "4/4"].map((g) => list(g, "packages/core/src/text.ts"));
+    for (const r of out) expect(r.status).toBe(0);
+    const second = Number(/\n {2}related ui {8}half 1\/2 \(vitest --shard; group (\d) runs 2\/2\): /.exec(out[0].stdout)?.[1]);
+    expect([2, 3, 4]).toContain(second);
+    expect(out[second - 1].stdout).toMatch(/\n {2}related ui {8}half 2\/2 \(vitest --shard; group 1 runs 1\/2\): /);
+    for (const [i, r] of out.entries()) if (i !== 0 && i !== second - 1) expect(r.stdout).toMatch(new RegExp(`\\n {2}other {3}ui {8}groups 1 and ${second} run it in halves \\(related: `));
+    // Every runner predicts the same, and the half went where the others' load was least.
+    const predicted = out.map((r) => /\n {2}groups {2}predicted (.*) \(recorded seconds/.exec(r.stdout)?.[1]);
+    expect(new Set(predicted).size).toBe(1);
+    const loads = predicted[0]!.split(", ").map((g) => Number(/ (\d+) s$/.exec(g)?.[1]));
+    // Group 1 runs the ui's first half alone: the second takes as long, a start included.
+    const without = loads.map((l, i) => (i === second - 1 ? l - loads[0] : l));
+    for (const g of [2, 3, 4]) expect(without[second - 1]).toBeLessThanOrEqual(without[g - 1] + 2);
+    // The cli's halves stay on groups 3 and 4.
+    expect(out[2].stdout).toMatch(/\n {2}related cli {7}half 1\/2 \(vitest --shard; group 4 runs 2\/2\): /);
   }, 120_000);
 
   it("is what ci.yml's draft tier runs: one runner per group, each project of UNIT_ALONE on its own", () => {
@@ -987,7 +1077,8 @@ describe("--unit-group: the draft tier's unit projects over a few runners", () =
         });
       const ci = run({ GITHUB_ACTIONS: "true" });
       expect(ci.status).toBe(1);
-      expect(ci.stdout.split("\n").filter((l) => l.startsWith("::error::"))).toEqual(["::error::Affected unit tests (draft 1/4): unit ui failed"]);
+      // packages/core/src/http.ts reaches enough of the UI to cut it: group 1 runs its first half.
+      expect(ci.stdout.split("\n").filter((l) => l.startsWith("::error::"))).toEqual(["::error::Affected unit tests (draft 1/4): unit ui (half 1/2) failed"]);
       // Not in a terminal.
       expect(run({ GITHUB_ACTIONS: "" }).stdout).not.toContain("::error::");
     } finally {
@@ -996,11 +1087,16 @@ describe("--unit-group: the draft tier's unit projects over a few runners", () =
   }, 60_000);
 });
 
-describe("the cli's halves (tools/vitest.shards.ts): vitest --shard cut by time", () => {
+describe("the cli's and the UI's halves (tools/vitest.shards.ts): vitest --shard cut by time", () => {
   const repo = join(import.meta.dirname, "..", "..", "..");
   const cliTests = (readdirSync(join(repo, "packages/cli/test"), { recursive: true }) as string[]).filter((f) => f.endsWith(".test.ts")).map((f) => `packages/cli/test/${f}`).sort();
   const seconds: Record<string, number> = JSON.parse(readFileSync(join(repo, "tools/scripts/test-durations.json"), "utf8"));
-  const load = (files: string[]) => files.reduce((sum, f) => sum + (seconds[f] ?? 0.3), 0);
+  // A file the record lacks weighs what shardByTime weighs it, the record's median: weighed 0.3 s here, a pull request
+  // adding one CLI test could make the first half the lighter by this count only, and fail every run of it.
+  const known = Object.values(seconds).sort((x, y) => x - y);
+  const typical = known[Math.floor(known.length / 2)];
+  const load = (files: string[]) => files.reduce((sum, f) => sum + (seconds[f] ?? typical), 0);
+  const NEW_CLI_TESTS = ["aNew", "cashuWithdrawOnchainWayOn", "mNew", "zNew"].map((name) => `packages/cli/test/${name}.test.ts`);
 
   it("gives every file to exactly one half, the same split whatever order the files come in", () => {
     const [a, b] = [1, 2].map((i) => shardByTime(cliTests, seconds, i, 2));
@@ -1013,10 +1109,13 @@ describe("the cli's halves (tools/vitest.shards.ts): vitest --shard cut by time"
   });
 
   it("evens the halves' recorded time out to within the heaviest file, the first the heavier", () => {
-    const [a, b] = [1, 2].map((i) => shardByTime(cliTests, seconds, i, 2));
-    const heaviest = Math.max(...cliTests.map((f) => seconds[f] ?? 0));
-    expect(load(a)).toBeGreaterThanOrEqual(load(b));
-    expect(load(a) - load(b)).toBeLessThanOrEqual(heaviest);
+    // As today, and with a CLI test a pull request adds that the record does not have yet.
+    for (const files of [cliTests, ...NEW_CLI_TESTS.filter((f) => !cliTests.includes(f)).map((f) => [...cliTests, f])]) {
+      const [a, b] = [1, 2].map((i) => shardByTime(files, seconds, i, 2));
+      const heaviest = Math.max(...files.map((f) => seconds[f] ?? 0));
+      expect(load(a)).toBeGreaterThanOrEqual(load(b));
+      expect(load(a) - load(b)).toBeLessThanOrEqual(heaviest);
+    }
     // Two slow files and many quick ones: Vitest's split by count put both slow ones in one half.
     const toy = { "s1.test.ts": 100, "s2.test.ts": 100, ...Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`q${i}.test.ts`, 1])) };
     const halves = [1, 2].map((i) => shardByTime(Object.keys(toy), toy, i, 2));
@@ -1039,6 +1138,31 @@ describe("the cli's halves (tools/vitest.shards.ts): vitest --shard cut by time"
     const [a, b] = [await half(1), await half(2)];
     expect([...a, ...b].sort()).toEqual(specs.map((s) => s.moduleId).sort());
     expect(a.map((m) => m.slice(repo.length + 1)).sort()).toEqual([...shardByTime(cliTests, seconds, 1, 2)].sort());
+  });
+
+  it("is what the UI's Vitest shards with too: two halves of every UI test file, each once, evened by time", async () => {
+    // The draft tier cuts a long UI run (all ~795 files for a core change) in two; without this, `--shard` cut by path hash.
+    const config = readFileSync(join(repo, "apps/ui/vitest.ui.config.ts"), "utf8");
+    expect(config).toContain('import { TimedShards } from "../../tools/vitest.shards.ts"');
+    expect(config).toMatch(/sequence: \{ sequencer: TimedShards \}/);
+    const uiTests = [
+      ...(readdirSync(join(repo, "apps/ui/src"), { recursive: true }) as string[]).map((f) => `apps/ui/src/${f}`),
+      ...(readdirSync(join(repo, "packages/react/test"), { recursive: true }) as string[]).map((f) => `packages/react/test/${f}`),
+    ].filter((f) => /\.test\.tsx?$/.test(f)).sort();
+    // The record holds the UI's files by repository path, as the sequencer looks them up.
+    expect(uiTests.filter((f) => f in seconds).length).toBeGreaterThan(uiTests.length * 0.9);
+    const specs = uiTests.map((f) => ({ moduleId: join(repo, f) }));
+    const half = async (index: number) => {
+      const sequencer = new TimedShards({ config: { shard: { index, count: 2 } } } as never);
+      return (await sequencer.shard(specs as never)).map((s) => (s as unknown as { moduleId: string }).moduleId.slice(repo.length + 1));
+    };
+    const [a, b] = [await half(1), await half(2)];
+    expect(a.length).toBeGreaterThan(0);
+    expect(b.length).toBeGreaterThan(0);
+    expect(a.filter((f) => b.includes(f))).toEqual([]);
+    expect([...a, ...b].sort()).toEqual(uiTests);
+    const heaviest = Math.max(...uiTests.map((f) => seconds[f] ?? 0));
+    expect(Math.abs(load(a) - load(b))).toBeLessThanOrEqual(heaviest);
   });
 
   it("says so when its half gets none of the files, which the other half runs", async () => {

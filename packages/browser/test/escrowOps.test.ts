@@ -8,6 +8,7 @@ import {
   PLS_MARKET_KIND,
   PlsEscrowError,
   checkStatusCard,
+  computeTaprootKeyPathSighash,
   createIdentity,
   decodeTx,
   encodeTx,
@@ -43,7 +44,6 @@ import {
   ESCROW_MASTER_SEED_KEY,
   EscrowOps,
   buildSignedTaprootKeyPathSweepTx,
-  computeTaprootKeyPathSighash,
   deriveTaprootKeyPathPayout,
   formatPlsEscrowBlock,
   parsePlsEscrowBlock,
@@ -836,6 +836,62 @@ describe("EscrowOps WISP 208 Engine Manager", () => {
     expect(node.getSettings().escrowAutoApproveSats).toBe(2_500);
     expect(node.getSettings().escrowOwnerChat).toBe("owner-room");
     expect(await node.escrowList()).toEqual([]);
+  });
+
+  it("closes only an active pls-market/1 listing of mine: a typo or another member's id is not found and posts nothing, and a second close answers the first", async () => {
+    const chain: MockChainState = {
+      tipHeight: 850_450,
+      utxosByAddress: new Map(),
+      outspends: new Map(),
+      broadcastedTxs: [],
+      failFirstEndpoint: false,
+      abortedCalls: 0,
+    };
+    const { groupLinkId, peers } = createFourPeerGroupHarness(chain);
+    // The harness's peers share one IndexedDB: give each author its own market key, as separate profiles have.
+    (peers.seller.ops as unknown as { marketSeedHex: string }).marketSeedHex = "5e".repeat(32);
+    (peers.arbitrator.ops as unknown as { marketSeedHex: string }).marketSeedHex = "a7".repeat(32);
+    const closingLines = () =>
+      (peers.buyer.messages.get(groupLinkId) ?? []).filter((m) => m.text?.startsWith("🔒 Closed marketplace listing"));
+
+    await peers.seller.ops.escrowMarketPost({ linkId: groupLinkId, id: "pls-icons", listingType: "offer", title: "Icons" });
+    await peers.arbitrator.ops.escrowMarketPost({
+      linkId: groupLinkId,
+      id: "pls-referee",
+      listingType: "arbitrator",
+      title: "Referee",
+    });
+
+    // A typo and another member's listing: not found, and nothing reaches the group.
+    for (const id of ["pls-icnos", "pls-referee"]) {
+      await expect(peers.seller.ops.escrowMarketClose({ linkId: groupLinkId, id }), id).rejects.toMatchObject({
+        name: "MarketListingNotFoundError",
+        listingId: id,
+      });
+    }
+    expect(closingLines()).toEqual([]);
+    expect((await peers.buyer.ops.escrowMarketList({ linkId: groupLinkId })).map((l) => l.id).sort()).toEqual([
+      "pls-icons",
+      "pls-referee",
+    ]);
+
+    // My own listing closes once, with one closing line.
+    const closed = await peers.seller.ops.escrowMarketClose({ linkId: groupLinkId, id: "pls-icons" });
+    expect(closed.listing).toMatchObject({ id: "pls-icons", title: "Icons", listingType: "offer", status: "closed" });
+    expect(closingLines().map((m) => m.id)).toEqual([closed.messageId]);
+    expect((await peers.buyer.ops.escrowMarketList({ linkId: groupLinkId })).map((l) => l.id)).toEqual(["pls-referee"]);
+
+    // Again (a retry after a lost answer): the same closed listing and message, and nothing new is posted.
+    const again = await peers.seller.ops.escrowMarketClose({ linkId: groupLinkId, id: "pls-icons" });
+    expect(again).toEqual(closed);
+    expect(closingLines().map((m) => m.id)).toEqual([closed.messageId]);
+
+    // The listing is mine in that group only: another scope has no listing of mine under that id.
+    await expect(peers.seller.ops.escrowMarketClose({ linkId: "owner_seller", id: "pls-icons" })).rejects.toMatchObject({
+      name: "MarketListingNotFoundError",
+    });
+
+    for (const p of Object.values(peers)) p.ops.stop();
   });
 
   it("blocks owner-gate bypasses: autoApproveSats clamping, configured ownerChat lock, peerNick hijack, counterparty 1:1 chat, and group rooms", async () => {

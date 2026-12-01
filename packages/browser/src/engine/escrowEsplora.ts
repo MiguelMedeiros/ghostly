@@ -9,9 +9,13 @@ const DEFAULT_TIMEOUT_MS = 15_000;
 const MAX_RESPONSE_BYTES = 256 * 1024;
 const HEX64_RE = /^[0-9a-fA-F]{64}$/;
 
+/**
+ * Public explorers per network, in fallback order. Every one must serve that network's chain: a fallback on another
+ * chain (Mutinynet is its own Signet, not the public one) answers "no UTXOs, not spent" for everything.
+ */
 export const DEFAULT_ESCROW_ESPLORA_URLS: Readonly<Record<Exclude<EscrowNetwork, "regtest">, readonly string[]>> = {
-  mutinynet: ["https://mutinynet.com/api", "https://mempool.space/signet/api"],
-  signet: ["https://mempool.space/signet/api", "https://mutinynet.com/api"],
+  mutinynet: ["https://mutinynet.com/api"],
+  signet: ["https://mempool.space/signet/api", "https://blockstream.info/signet/api"],
   testnet4: ["https://mempool.space/testnet4/api"],
   testnet: ["https://blockstream.info/testnet/api", "https://mempool.space/testnet/api"],
 };
@@ -63,7 +67,10 @@ export function normalizeEscrowEsploraUrl(rawUrl: string, network: EscrowNetwork
 
 /** Asserts that `network` is an allowed WISP 208 test network and refuses Mainnet (`ESCROW_MAINNET_ENABLED = false`). */
 export function assertAllowedEscrowNetwork(network: unknown): EscrowNetwork {
-  if (network === "bitcoin" || network === "mainnet" || network === "bitcoin_mainnet") {
+  // Read trimmed and in lowercase before the Mainnet check too, as the test networks below are: `Mainnet` or ` mainnet `
+  // was an unknown network (bad_request) while `mainnet` was mainnet_disabled (refused). Every spelling is that refusal.
+  const lower = typeof network === "string" ? network.trim().toLowerCase() : undefined;
+  if (lower === "bitcoin" || lower === "mainnet" || lower === "bitcoin_mainnet") {
     if (!ESCROW_MAINNET_ENABLED) {
       throw new PlsEscrowError(
         "mainnet_disabled",
@@ -71,8 +78,7 @@ export function assertAllowedEscrowNetwork(network: unknown): EscrowNetwork {
       );
     }
   }
-  if (typeof network === "string") {
-    const lower = network.trim().toLowerCase();
+  if (lower !== undefined) {
     if (lower === "bitcoin_signet") return "signet";
     if (lower === "bitcoin_testnet") return "testnet";
     if (lower === "bitcoin_regtest") return "regtest";

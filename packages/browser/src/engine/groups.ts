@@ -1012,6 +1012,8 @@ export class Groups {
   private readonly typings: GroupTypings;
   /** A member's pins taken per window in a private group (group and member key). */
   private readonly pinPaces = new Map<string, ReactionWindow>();
+  /** Per group and member key, the newest pin frame its window dropped, read once the window has room (`pinsHeldTick`). */
+  private readonly pinsHeld = new Map<string, { pin: WirePin; frame: unknown }>();
   /** Records whose removals changed and wait to be written (`saveSoon`), by group. */
   private readonly unsaved = new Map<string, StoredGroup>();
   private saveTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1154,10 +1156,17 @@ export class Groups {
   pinOf(groupId: string): StoredPin | undefined { return this.record(groupId)?.pin; }
 
   /**
-   * The pin said over an edge as it opens: none while it names a message deleted for everyone. A member let in after
-   * the deletion (or back after a removal) never got it, and would show a pin its members do not.
+   * The pin said over an edge as it opens. One naming a message deleted for everyone goes as what it is shown as, an
+   * unpin at its number, signed by me: as it was kept, a member let in after the deletion (or back after a removal)
+   * never got the deletion and would show a pin its members do not; said as nothing, a member away since kept an older
+   * pin for good (its number below this one, so the others refuse it when it says it).
    */
-  pinToSay(groupId: string): StoredPin | undefined { return this.pinGone(groupId) ? undefined : this.pinOf(groupId); }
+  pinToSay(groupId: string): StoredPin | undefined {
+    const kept = this.pinOf(groupId);
+    if (!kept || !this.pinGone(groupId)) return kept;
+    const frame = this.pinFrame(groupId, { id: "", n: kept.n });
+    return frame ? { id: "", n: kept.n, by: kept.by, at: kept.at, k: frame.k, sig: frame.sig } : undefined;
+  }
 
   /**
    * The group's pin as it is shown: one naming a message deleted for everyone is unpinned (no `id`), its number kept.
@@ -1237,7 +1246,7 @@ export class Groups {
     const edges = this.host.edges(group.id);
     // A chat stays in `contacts` after its member is removed or leaves (the removal notice goes over it): only a member still in the roster counts.
     const contacts = Object.entries(group.contacts ?? {}).filter(([key]) => !session || rosterHas(session.roster, key));
-    const base = { id: group.id, profile: "mesh" as const, createdAt: group.createdAt, lastMessageAt: this.lastMessageAt.get(group.id) ?? 0, ...peerMessageAt(this.lastPeerMessageAt, group.id), ...mentionAt(this.lastMentionAt, group.id), invited: [...(this.invited.get(group.id) ?? [])],
+    const base = { id: group.id, profile: "mesh" as const, createdAt: group.createdAt, lastMessageAt: this.lastMessageAt.get(group.id) ?? 0, ...peerMessageAt(this.lastPeerMessageAt, group.id), ...mentionAt(this.lastMentionAt, group.id), invited: [...(this.invitedNow(group.id) ?? [])],
       memberLinks: Object.fromEntries(contacts.map(([key, linkId]) => [linkId, key])), ...(group.others?.length ? { others: group.others.map(other => this.otherView(other)) } : {}) };
     if (!session) {
       const invitation = group.invitation!, full = invitation.entry && !invitation.admin ? this.fullSaid(group.id) : undefined;
@@ -1357,13 +1366,13 @@ export class Groups {
     if (this.host.adminWork?.(groupId) === false) throw new Error(GROUP_ADMIN_OFF_ERROR);
     const group = this.stored.get(groupId)!;
     if (Object.entries(group.contacts ?? {}).some(([key, id]) => id === linkId && rosterHas(session.roster, key))) throw new Error("This contact is already a member");
-    if (session.roster.length + (this.invited.get(groupId)?.size ?? 0) >= GROUP_MEMBER_CAP.max) throw new Error(`A group holds ${GROUP_MEMBER_CAP.max} members at most`);
+    if (session.roster.length + (this.invitedNow(groupId)?.size ?? 0) >= GROUP_MEMBER_CAP.max) throw new Error(`A group holds ${GROUP_MEMBER_CAP.max} members at most`);
     // A chat that is down is a contact whose app is closed, most of the time: only one that is up without groups is old.
     if (!this.host.linkReady(linkId)) {
       throw new Error(this.host.linkOpen?.(linkId) === false ? "This contact is not connected right now. Invite them when they are online."
         : "Their app does not take part in groups: they need an updated Ghostly first.");
     }
-    const blocked = this.growthBlocked(group, session, session.roster.length + (this.invited.get(groupId)?.size ?? 0) + 1, linkId);
+    const blocked = this.growthBlocked(group, session, session.roster.length + (this.invitedNow(groupId)?.size ?? 0) + 1, linkId);
     if (blocked) throw new Error(blocked);
     this.host.sendOnLink(linkId, session.inviteFrame());
     let set = this.invited.get(groupId);
@@ -1386,6 +1395,19 @@ export class Groups {
     }
     this.invited.delete(groupId);
     if (group) delete group.invited;
+  }
+
+  /**
+   * Admin side: those still invited to a group, contact chats and entry sessions. An entry session's invitation
+   * (`entryReady`) goes with the session, however it closed unanswered (timed out, refused, its joiner's app gone): it
+   * holds no seat after it, or the next joiner is told the group is full.
+   */
+  private invitedNow(groupId: string): Set<string> | undefined {
+    const set = this.invited.get(groupId);
+    if (!set?.size) return set;
+    const contacts = this.stored.get(groupId)?.invited ?? {}, entries = new Set(this.host.entries(groupId).values());
+    for (const linkId of set) if (!(linkId in contacts) && !entries.has(linkId)) set.delete(linkId);
+    return set;
   }
 
   /** Admin side: a contact chat answered its invitation (accepted or declined); false when it had none. */
@@ -2144,6 +2166,7 @@ export class Groups {
     this.gapsLooked.delete(groupId);
     this.typings.forget(groupId);
     for (const key of this.pinPaces.keys()) if (key.startsWith(`${groupId}\n`)) this.pinPaces.delete(key);
+    for (const key of this.pinsHeld.keys()) if (key.startsWith(`${groupId}\n`)) this.pinsHeld.delete(key);
     this.downSince.delete(groupId);
     this.hereHeard.delete(groupId);
     this.hereActed.delete(groupId);
@@ -2358,6 +2381,7 @@ export class Groups {
       for (const [key, { at }] of this.entryTimeouts) if (now - at > 60 * 60_000) this.entryTimeouts.delete(key);
       for (const [groupId, kept] of this.lingering) if (now >= kept.until) await this.endLinger(groupId);
       this.meshTick(now);
+      if (this.pinsHeld.size) await this.pinsHeldTick();
       await this.communities.tick(now);
       await this.hubsTick(now);
       this.files?.tick();
@@ -2645,7 +2669,7 @@ export class Groups {
    */
   private noRoom(group: StoredGroup, session: GroupSession, except?: string): { n: number; update: boolean } | null {
     const entryIds = new Set(this.host.entries(group.id).values());
-    const contactsInvited = [...this.invited.get(group.id) ?? []].filter(id => !entryIds.has(id)).length;
+    const contactsInvited = [...this.invitedNow(group.id) ?? []].filter(id => !entryIds.has(id)).length;
     const pending = [...this.pendingEntries.get(group.id)?.keys() ?? []].filter(key => key !== except).length;
     const size = session.roster.length + contactsInvited + pending;
     if (size >= GROUP_MEMBER_CAP.max) return { n: session.roster.length, update: false };
@@ -3003,12 +3027,10 @@ export class Groups {
     if (t === GROUP_REACTION_FRAME || t === GROUP_REACTED_FRAME) { await this.reaction(groupId, session, peerKey, frame as Record<string, unknown>); return; }
     if (t === GROUP_TYPING_FRAME) { this.typings.heard(session, peerKey, frame); return; }
     if (t === GROUP_PIN_FRAME) {
-      // Paced per member like its reactions; one no newer than the group's pin changes nothing, so its signature is not checked.
-      const said = this.pinPace(groupId, peerKey).take() ? readPin(frame) : null;
-      const held = this.record(groupId)?.pin;
-      if (!said || (!pinIsNewer(held, said) && !(held?.id === said.id && held.n === said.n && !held.sig))) return;
-      const signed = session.signedPin(frame);
-      if (signed && rosterHas(session.roster, peerKey)) await this.host.groupPin?.(groupId, peerKey, signed);
+      // Paced per member like its reactions; one past the window is held, the newest only, and read once it has room:
+      // dropped, the last pin or unpin of a quick burst was said again only when an edge opened.
+      if (this.pinPace(groupId, peerKey).take()) await this.takePin(groupId, session, peerKey, frame);
+      else this.holdPin(groupId, peerKey, frame);
       return;
     }
     const taken = await session.handle(peerKey, frame);
@@ -3051,6 +3073,36 @@ export class Groups {
   pinFrame(groupId: string, pin: WirePin): GroupPinFrame | null {
     const session = this.sessions.get(groupId);
     return session?.status === "active" ? session.pinFrame(pin) : null;
+  }
+
+  /** A pin frame from a member's edge, within its window. One no newer than the group's pin changes nothing, so its signature is not checked. */
+  private async takePin(groupId: string, session: GroupSession, peerKey: string, frame: unknown): Promise<void> {
+    const said = readPin(frame), held = this.record(groupId)?.pin;
+    if (!said || (!pinIsNewer(held, said) && !(held?.id === said.id && held.n === said.n && !held.sig))) return;
+    const signed = session.signedPin(frame);
+    if (signed && rosterHas(session.roster, peerKey)) await this.host.groupPin?.(groupId, peerKey, signed);
+  }
+
+  /**
+   * A pin frame past its edge's window (WISP 902 § Pinned message): kept, unchecked, while it is the newest from that
+   * edge and newer than the group's pin, in place of the one kept before. Only the last pin wins, so the newest of a
+   * burst is all that is owed, and a flood costs one frame a window.
+   */
+  private holdPin(groupId: string, peerKey: string, frame: unknown): void {
+    const said = readPin(frame), key = `${groupId}\n${peerKey}`, kept = this.pinsHeld.get(key);
+    if (!said || !pinIsNewer(this.record(groupId)?.pin, said) || (kept && !pinIsNewer(kept.pin, said))) return;
+    this.pinsHeld.set(key, { pin: said, frame });
+  }
+
+  /** Each pin frame held past its edge's window (`holdPin`), read as it came once that window has room. */
+  private async pinsHeldTick(): Promise<void> {
+    for (const [key, { frame }] of this.pinsHeld) {
+      const [groupId, peerKey] = key.split("\n"), pace = this.pinPace(groupId, peerKey);
+      if (pace.wait() > 0) continue;
+      this.pinsHeld.delete(key);
+      const session = this.sessions.get(groupId);
+      if (session?.status === "active" && !this.stored.get(groupId)?.left && pace.take()) await this.takePin(groupId, session, peerKey, frame).catch(() => {});
+    }
   }
 
   /** My signature on a reaction of mine in a private group, for hubs to pass it on; nothing for a community. */
@@ -3783,7 +3835,9 @@ export class Groups {
         if (stored === false && !completed && this.isRemoved(state.id, m.id)) { this.typings.messageFrom(state.id, m.sender); return; }
         const came = m.sender === session.myKey ? timestamp : cameAt(timestamp, stored, arrivalNow(this.now()));
         // Completing a row an edit took meanwhile: the original's mention marks only if the edit still names me as it did.
-        const marked = mentioned && (!edited || marksMention(edited));
+        // So does a new row whose edit came first (`GroupEdits.stored`, as it was stored): it may name me no more.
+        const early = mentioned && !completed && stored !== false ? await this.store.getMessage?.(message.linkId, m.id) : undefined;
+        const marked = mentioned && (!edited || marksMention(edited)) && (!early || marksMention(early));
         const quietProtocol =
           Boolean(this.host.isEscrowProtocol?.(MESSAGE_LINK(state.id), m.id)) ||
           isHiddenPlsEscrowProtocolMessage(message);

@@ -79,7 +79,7 @@ export const UNIT_PROJECTS = [
   {
     name: "ui", cwd: ".", args: ["-c", "apps/ui/vitest.ui.config.ts"],
     sources: ["packages/core/src/**", "packages/browser/src/**", "packages/react/**", "apps/ui/src/**"],
-    whole: ["apps/ui/vitest.ui.config.ts", "apps/ui/src/test/setup.ts", "packages/browser/vite-plugin.ts", "packages/core/src/index.ts", "tools/vitest.shared.ts"],
+    whole: ["apps/ui/vitest.ui.config.ts", "apps/ui/src/test/setup.ts", "packages/browser/vite-plugin.ts", "packages/core/src/index.ts", "tools/vitest.shared.ts", "tools/vitest.shards.ts"],
     tests: ["apps/ui/src/**", "packages/react/test/**"],
     // Its config reads the locale files from disk (localesAtOnce), so they are in no import graph: a changed area file
     // runs the tests of the code that names its keys, and the tests that load the locales themselves (usingStrings).
@@ -139,8 +139,10 @@ export const UNIT_PROJECTS = [
       "{infra/docker-compose.yml,apps/website/docker-compose.yml}": ["composePorts"],
       "{packages/browser,packages/cli,native/transports/hyperdht,infra/services/hyperdht-relay}/{package.json,package-lock.json}": ["hyperdhtOneVersion"],
       // Found by walking the tree: a Dockerfile's `FROM node:N`, and which folders hold a lockfile.
-      "**/Dockerfile": ["dependabotCoverage"],
+      "{**/Dockerfile,**/settings.gradle,**/settings.gradle.kts,.github/actions/*/action.yml,.github/actions/*/action.yaml}": ["dependabotCoverage"],
       "**/{package-lock.json,Cargo.lock}": ["dependabotCoverage", "securityScanCoverage"],
+      // The Android build has no lockfile: the scan reads the Maven coordinates of its build files.
+      "**/*.{gradle,gradle.kts}": ["securityScanCoverage", "securityScanAllowlist"],
       // Each workspace's src and manifest (and the shared UI's src, the root's), listed by git: no path in its text.
       "{packages/*/src/**,packages/*/package.json,apps/extension/src/**,apps/extension/package.json,apps/mini/*/src/**,apps/mini/*/package.json,apps/web/src/**,apps/web/package.json,apps/ui/src/**}": ["workspaceDepsDeclared"],
     },
@@ -203,10 +205,24 @@ export const UNIT_ALONE = ["ui", "browser", "cli"];
 
 /**
  * Projects of UNIT_ALONE too slow for one runner even alone: they run in two halves (`vitest --shard 1/2` and `2/2`,
- * cut by time: tools/vitest.shards.ts), the first in their own group, the second beside the last group's small
- * projects. A change reaching the CLI's bundle ran ~130 of its files for 6-8 minutes while the other groups took 1-2.
+ * cut by time: tools/vitest.shards.ts), the first in their own group. The cli's second half goes beside the last
+ * group's small projects; one of UNIT_HALVED_FROM's to the group the plan predicts lightest. A change reaching the CLI's
+ * bundle ran ~130 of its files for 6-8 minutes while the other groups took 1-2; one reaching core code the UI imports
+ * ran all ~795 UI files for 7-12 minutes on one runner, 2-6 minutes past every other group.
  */
-export const UNIT_HALVED = ["cli"];
+export const UNIT_HALVED = ["cli", "ui"];
+
+/**
+ * A project of UNIT_HALVED listed here is cut only when it runs whole or the plan predicts its run long: its estimate
+ * (unitEstimate, the seconds CI took for the test files it reaches) at least this many seconds. A UI change usually
+ * reaches a few files, run in well under two minutes, where a second Vitest start would only cost a runner its start.
+ * Its second half goes to the group the plan predicts lightest (unitLoads) rather than the last, which holds the cli's
+ * second half and every small project already. The cli, not listed, is always cut and its second half is the last's.
+ */
+export const UNIT_HALVED_FROM = { ui: 180 };
+
+/** unitLoads' seconds for each Vitest a group starts, before its first test (the UI's took about 15 s). */
+export const UNIT_START_SECONDS = 15;
 
 /** `<i>/<n>` (1 ≤ i ≤ n) → { index, count }, or null. */
 export function parseUnitGroup(text) {
@@ -228,13 +244,66 @@ export function unitGroupOf(name, count) {
 
 /**
  * Every group (of `count`) a unit project runs in, each with the `--shard` it takes there (null: all of it). One
- * group, unsharded, unless the project is halved and has a group of its own besides the last.
+ * group, unsharded, unless the project is halved and has a group of its own besides the last; one of UNIT_HALVED_FROM
+ * also needs `units` (the plan's unit projects, with their estimates) to say its run is long, and they place its second
+ * half. Every group's runner plans the same change, so each computes the same parts.
+ * @param {string} name
+ * @param {number} count
+ * @param {{ name: string, mode: string, estimate?: { tests: number, seconds: number } }[]} [units]
  * @returns {{ group: number, shard: string | null }[]}
  */
-export function unitPartsOf(name, count) {
+export function unitPartsOf(name, count, units = []) {
   const group = unitGroupOf(name, count);
   if (!UNIT_HALVED.includes(name) || group === count) return [{ group, shard: null }];
-  return [{ group, shard: "1/2" }, { group: count, shard: "2/2" }];
+  if (!(name in UNIT_HALVED_FROM)) return [{ group, shard: "1/2" }, { group: count, shard: "2/2" }];
+  const unit = units.find((u) => u.name === name);
+  const long = unit?.mode === "whole" || (unit?.mode === "related" && (unit.estimate?.seconds ?? 0) >= UNIT_HALVED_FROM[name]);
+  if (!long) return [{ group, shard: null }];
+  // The lightest of the other groups without it, the first of those on a tie.
+  const loads = unitLoads(units.filter((u) => u.name !== name), count);
+  let second = group === 1 ? 2 : 1;
+  for (let g = 1; g <= count; g++) if (g !== group && loads[g - 1] < loads[second - 1]) second = g;
+  return [{ group, shard: "1/2" }, { group: second, shard: "2/2" }];
+}
+
+/**
+ * The seconds the plan predicts for each group of `count` (index 0 is group 1): the estimate of every part of a unit
+ * project it runs (half of it for a half), plus UNIT_START_SECONDS for each. A project without an estimate counts its
+ * start only.
+ * @param {{ name: string, mode: string, estimate?: { tests: number, seconds: number } }[]} units
+ * @param {number} count
+ * @returns {number[]}
+ */
+export function unitLoads(units, count) {
+  const loads = Array.from({ length: count }, () => 0);
+  for (const u of units) {
+    if (u.mode === "skip") continue;
+    for (const part of unitPartsOf(u.name, count, units)) loads[part.group - 1] += (u.estimate?.seconds ?? 0) / (part.shard ? 2 : 1) + UNIT_START_SECONDS;
+  }
+  return loads;
+}
+
+/**
+ * About how long a unit project's run takes: the test files the import graph reaches from what vitest is given
+ * (testsReaching, and the test files among them), or all of the project's test files when it runs whole, and the
+ * seconds CI took for those (`seconds`: tools/scripts/test-durations.json; a file with no time counts as a typical one,
+ * the median, as tools/vitest.shards.ts weighs it). Vitest also follows core's barrel, so it may run a few more: a
+ * core change whose plan reached 735 UI test files (762 s recorded) ran 795 of them in 512 s on a draft runner.
+ * @param {{ mode: string, tests: string[], files?: string[] }} unit  a unit project of `plan`
+ * @param {Record<string, string>} files  path → text of the files to follow
+ * @param {Record<string, number>} seconds
+ * @param {Record<string, [string, string][]>} [packages]  the workspaces' exports (workspaceExports)
+ * @returns {{ tests: number, seconds: number }}
+ */
+export function unitEstimate(unit, files, seconds, packages) {
+  const globs = unit.tests.map(globToRegExp);
+  const mine = (f) => isTest(f) && globs.some((re) => re.test(f));
+  const tests = unit.mode === "whole"
+    ? Object.keys(files).filter(mine)
+    : [...new Set([...(unit.files ?? []).filter(mine), ...testsReaching(unit.files ?? [], files, unit.tests, packages)])];
+  const known = Object.values(seconds).sort((a, b) => a - b);
+  const typical = known.length ? known[Math.floor(known.length / 2)] : 1;
+  return { tests: tests.length, seconds: Math.round(tests.reduce((sum, f) => sum + (seconds[f] ?? typical), 0)) };
 }
 
 /** `npm run lint`'s scope: what eslint is given, and what makes the whole lint run. */
@@ -696,8 +765,11 @@ export function throughCoreBarrel(changedCore, files) {
  *   file deleted anywhere) reaches the project's tests that import it by relative path or package name (testsReaching)
  * @param {Record<string, [string, string][]>} [input.packages]  the workspaces' exports (workspaceExports), for the
  *   imports by package name; without it, @ghostly/core and @ghostly/browser's src
+ * @param {Record<string, number>} [input.seconds]  the seconds CI took per test file (tools/scripts/test-durations.json;
+ *   0 for one the run leaves out): with codeFiles, each unit project that runs gets its `estimate` (unitEstimate), which
+ *   cuts a project of UNIT_HALVED_FROM in halves and places them (unitPartsOf)
  */
-export function plan({ changed: all, inventory, e2eFiles, codeFiles, packages }) {
+export function plan({ changed: all, inventory, e2eFiles, codeFiles, packages, seconds }) {
   const scriptsOnly = all.filter((c) => c.scriptsOnly).map((c) => c.path);
   const changed = all.filter((c) => !c.scriptsOnly);
   const match = (globs, path) => globs.some((g) => globToRegExp(g).test(path));
@@ -712,7 +784,7 @@ export function plan({ changed: all, inventory, e2eFiles, codeFiles, packages })
   const coreDependents = coreChanged.length && codeFiles ? throughCoreBarrel(coreChanged, codeFiles) : [];
   // The tests that read a changed file from disk by its name (docs included): no import graph shows those.
   const readers = codeFiles ? testsReading(changed.map((c) => c.path), codeFiles) : [];
-  const unit = UNIT_PROJECTS.map((p) => {
+  const planned = UNIT_PROJECTS.map((p) => {
     const whole = matching(p.whole);
     if (everythingWhy || whole.length) return { ...p, mode: "whole", reason: everythingWhy ?? `${why(whole)} changed` };
     // Without codeFiles a core module goes to vitest as it is (and reaches every test behind the barrel).
@@ -745,6 +817,8 @@ export function plan({ changed: all, inventory, e2eFiles, codeFiles, packages })
     if (bundled.length) parts.push(`the tests of the built CLI (${bundled.length} changed file(s) it is built from)`);
     return { ...p, mode: "related", files, reason: `vitest related over ${parts.join(" + ")}${tests ? ` (${tests} test file(s) among them)` : ""}` };
   });
+  // About how long each run takes: the draft tier cuts a long one of UNIT_HALVED_FROM in halves by it, and places them.
+  const unit = seconds && codeFiles ? planned.map((u) => (u.mode === "skip" ? u : { ...u, estimate: unitEstimate(u, codeFiles, seconds, packages) })) : planned;
 
   // lint
   let lint;

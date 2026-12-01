@@ -29,6 +29,12 @@ import { InspectorTab } from "./InspectorTab";
 import { MarketTab } from "./MarketTab";
 import { EvidenceTab } from "./EvidenceTab";
 
+/** For the host's loader (`loadPlsEscrowStudio`): the Studio opens once the app language's strings are here too. */
+// It has to come from this chunk, the one the loader imports (a second import would split i18n out into a chunk of its
+// own); editing this file in dev reloads the page instead of hot-swapping it.
+// eslint-disable-next-line react-refresh/only-export-components
+export { loadStudioLocale } from "./i18n";
+
 export interface StudioChatContext {
   linkId: string;
   contactName: string;
@@ -91,6 +97,12 @@ export function PlsEscrowStudio({
   });
 
   const [tab, setTab] = useState<StudioTabId>(initialTab);
+  // A button in one panel that opens another (Open in Inspector, a Market arbitrator's Select) is hidden with its panel:
+  // the keyboard focus goes to the tab it opened, not to the page's body.
+  const showTab = useCallback((id: StudioTabId) => {
+    setTab(id);
+    tabRefs.current[id]?.focus();
+  }, []);
   const [marketOpened, setMarketOpened] = useState(() => initialTab === "market");
   const [draft, setDraft] = useState<BuilderDraftState>(initialBuilderDraft);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -352,11 +364,11 @@ export function PlsEscrowStudio({
         arbitratorXonly: listing.authorXonly,
         ...(listing.priceSats != null && listing.priceSats >= 0 ? { arbitratorFeeInput: String(listing.priceSats) } : {}),
       }));
-      setTab("builder");
+      showTab("builder");
       setCopyErrorDetails(null);
       setStatusMessage(s("market.selectedToast", { title: isolate(listing.title) }));
     },
-    [s],
+    [s, showTab],
   );
 
   const onTabKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -516,7 +528,7 @@ export function PlsEscrowStudio({
               if (!outcome.ok || usesSampleKey) return;
               void sendToChat(txt);
             }}
-            onOpenInspector={() => setTab("inspector")}
+            onOpenInspector={() => showTab("inspector")}
             s={s}
             language={language}
           />

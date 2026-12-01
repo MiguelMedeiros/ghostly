@@ -99,7 +99,7 @@ export function withRequestOptions(transport: PkarrTransport, extra: PkarrReques
   if (transport.publishPayload) wrapped.publishPayload = (pubKeyZ32, payload, options) => transport.publishPayload!(pubKeyZ32, payload, { ...options, ...extra });
   if (transport.discovery) wrapped.discovery = () => transport.discovery!();
   if (transport.subscribe) wrapped.subscribe = (listener) => transport.subscribe!(listener);
-  if (transport.networkChanged) wrapped.networkChanged = () => transport.networkChanged!();
+  if (transport.networkChanged) wrapped.networkChanged = (params) => transport.networkChanged!(params);
   if (transport.readAnsweredAt) wrapped.readAnsweredAt = (pubKeyZ32) => transport.readAnsweredAt!(pubKeyZ32);
   if (transport.readHeldBackFor) wrapped.readHeldBackFor = (pubKeyZ32) => transport.readHeldBackFor!(pubKeyZ32);
   if (transport.publishHeld) wrapped.publishHeld = (pubKeyZ32, options) => transport.publishHeld!(pubKeyZ32, { ...options, ...extra });
@@ -207,8 +207,11 @@ export interface PkarrTransport {
    * answered again after failing: links then look and publish at once rather than at their pace. Returns the unsubscribe.
    */
   subscribe?(listener: (change?: DiscoveryChange) => void): () => void;
-  /** The device changed networks (back online): what was learnt about failing relays is forgotten, and links look again. */
-  networkChanged?(): void;
+  /**
+   * The device changed networks (back online): what was learnt about failing relays is forgotten, and links look again.
+   * `returned`: the app is back in front on the same network; what is still up (a pushed stream) stays as it is.
+   */
+  networkChanged?(params?: { returned?: boolean }): void;
   /**
    * When the network last answered a read of this key (this clock), whatever it answered. A `resolve` may hand back a
    * copy it kept (the budget held the read, every relay was resting, the same key was read a moment ago): a caller

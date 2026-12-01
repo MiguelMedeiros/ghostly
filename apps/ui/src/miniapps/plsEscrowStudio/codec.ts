@@ -1,5 +1,3 @@
-/* eslint-disable-next-line @typescript-eslint/triple-slash-reference */
-/// <reference path="./plsEscrowLazy.d.ts" />
 import { sha256 } from "@noble/hashes/sha2.js";
 import { isZ32Key as isValidZ32PeerKey } from "@ghostly/core";
 import {
@@ -15,6 +13,7 @@ import {
   derivePlsEscrowTaproot,
   encodeEscrowFrame,
   escrowXonlyPubkeyFromSecret,
+  extractFenceBodies,
   formatPlsContractFile,
   formatPlsMarketBlock,
   normalizeEscrowXonlyPubkey,
@@ -22,6 +21,7 @@ import {
   parsePlsMarketBlock,
   plsHashFromJsonHex,
   reducePlsMarketListings,
+  scanCommonMarkFences,
   signEscrowDispute,
   signEscrowPayoutBind,
   signEscrowRoleBind,
@@ -48,7 +48,7 @@ import {
   type PlsMarketStatus,
   type PlsTapLeafKind,
   type PlsUnsignedContract,
-} from "../../../../../packages/core/src/plsEscrow.ts?plsStudio";
+} from "@ghostly/core/plsEscrow";
 
 const UTF8_ENCODER = new TextEncoder();
 export function studioUtf8Encode(text: string): Uint8Array {
@@ -411,8 +411,8 @@ export function formatPlsEscrowBlock(params: {
     throw new PlsEscrowError("invalid_frame", "Missing or invalid contract title");
   }
   const minConfirmations = params.minConfirmations ?? 1;
-  if (!Number.isSafeInteger(minConfirmations) || minConfirmations < 1 || minConfirmations > 144) {
-    throw new PlsEscrowError("invalid_frame", "minConfirmations must be 1..144");
+  if (!Number.isSafeInteger(minConfirmations) || minConfirmations < ESCROW_LIMITS.minMinConfirmations || minConfirmations > ESCROW_LIMITS.maxMinConfirmations) {
+    throw new PlsEscrowError("invalid_frame", `minConfirmations must be ${ESCROW_LIMITS.minMinConfirmations}..${ESCROW_LIMITS.maxMinConfirmations}`);
   }
 
   const built = buildPlsUnsignedContract({
@@ -563,57 +563,13 @@ export function formatPlsEscrowBlock(params: {
   };
 }
 
-function matchFenceLine(line: string): { marker: string; char: "`" | "~"; len: number; info: string } | null {
-  const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-  if (!m) return null;
-  const marker = m[1]!;
-  const char = marker[0] as "`" | "~";
-  const info = m[2]!;
-  if (char === "`" && info.includes("`")) return null;
-  return { marker, char, len: marker.length, info };
-}
-
+// Core's one fence scan, the same the engine and the chat's timeline read messages with.
 function extractSingleFence(text: string, fenceName: string): { found: boolean; multiple?: boolean; unclosed?: boolean; body?: string } {
-  const blocks: string[] = [];
-  const lines = text.split("\n");
-  let inTarget = false;
-  let targetChar: "`" | "~" = "`";
-  let targetLen = 3;
-  let outerFence: { char: "`" | "~"; len: number } | null = null;
-  let buf: string[] = [];
-  for (const rawLine of lines) {
-    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
-    const fence = matchFenceLine(line);
-    if (outerFence) {
-      if (fence && fence.char === outerFence.char && fence.len >= outerFence.len && fence.info.trim() === "") {
-        outerFence = null;
-      }
-      continue;
-    }
-    if (!inTarget) {
-      if (!fence) continue;
-      if (fence.char === "`" && fence.len === 3 && fence.info.trim() === fenceName) {
-        inTarget = true;
-        targetChar = fence.char;
-        targetLen = fence.len;
-        buf = [];
-      } else {
-        outerFence = { char: fence.char, len: fence.len };
-      }
-      continue;
-    }
-    if (fence && fence.char === targetChar && fence.len >= targetLen && fence.info.trim() === "") {
-      blocks.push(buf.join("\n"));
-      inTarget = false;
-      buf = [];
-    } else {
-      buf.push(line);
-    }
-  }
-  if (inTarget) return { found: true, unclosed: true };
-  if (blocks.length === 0) return { found: false };
-  if (blocks.length > 1) return { found: true, multiple: true };
-  return { found: true, body: blocks[0]! };
+  const bodies = extractFenceBodies(text, fenceName);
+  if (bodies === null) return { found: true, unclosed: true };
+  if (bodies.length === 0) return { found: false };
+  if (bodies.length > 1) return { found: true, multiple: true };
+  return { found: true, body: bodies[0]! };
 }
 
 const STUDIO_FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -1086,44 +1042,17 @@ export function extractPlsMarketBlocksFromText(raw: string): {
 } {
   const valid: PlsMarketListingFrame[] = [];
   const errors: { index: number; code: EscrowErrorCode; reason: string }[] = [];
-  const lines = raw.split("\n");
-  let inBlock = false;
-  let outerFence: { char: "`" | "~"; len: number } | null = null;
-  let buf: string[] = [];
-  let blockIndex = 0;
+  // Core's one fence scan, the same the chat reads a pls-market block with.
+  const scan = scanCommonMarkFences(raw, ["pls-market"]);
+  scan.blocks.forEach((block, index) => {
+    const candidate = ["```pls-market", ...block.bodyLines, block.closeLine].join("\n");
+    const parsed = parsePlsMarketBlock(candidate, { requireSenderPeer: true });
+    if (parsed.ok) valid.push(parsed.listing);
+    else errors.push({ index, code: parsed.code, reason: parsed.reason });
+  });
+  const blockIndex = scan.blocks.length;
 
-  for (const rawLine of lines) {
-    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
-    const fence = matchFenceLine(line);
-    if (outerFence) {
-      if (fence && fence.char === outerFence.char && fence.len >= outerFence.len && fence.info.trim() === "") {
-        outerFence = null;
-      }
-      continue;
-    }
-    if (!inBlock) {
-      if (!fence) continue;
-      if (fence.char === "`" && fence.len === 3 && fence.info.trim() === "pls-market") {
-        inBlock = true;
-        buf = ["```pls-market"];
-      } else {
-        outerFence = { char: fence.char, len: fence.len };
-      }
-      continue;
-    }
-    buf.push(line);
-    if (fence && fence.char === "`" && fence.len >= 3 && fence.info.trim() === "") {
-      const candidate = buf.join("\n");
-      const parsed = parsePlsMarketBlock(candidate, { requireSenderPeer: true });
-      if (parsed.ok) valid.push(parsed.listing);
-      else errors.push({ index: blockIndex, code: parsed.code, reason: parsed.reason });
-      blockIndex++;
-      inBlock = false;
-      buf = [];
-    }
-  }
-
-  if (inBlock) {
+  if (scan.unclosed) {
     errors.push({ index: blockIndex, code: "invalid_frame", reason: "Unclosed ```pls-market code fence" });
   } else if (blockIndex === 0 && raw.trim() && !raw.trim().startsWith("```") && !raw.trim().startsWith("~~~")) {
     const single = parsePlsMarketBlock(raw.trim(), { requireSenderPeer: true });
@@ -1162,14 +1091,16 @@ export function buildStudioEvidenceFromBytes(name: string, bytes: Uint8Array, in
 
 /**
  * Hashes a local `File` (`1 B .. 100 MiB`) incrementally in `1 MiB` slices using `sha256.create()` / `.update()`,
- * yielding between chunks so large evidence files never read whole into memory or block the UI thread.
+ * yielding between chunks so large evidence files never read whole into memory or block the UI thread. Once `signal`
+ * aborts (the Studio closed), it reads no further slice and rejects with the abort's reason.
  */
-export async function hashFileChunkedEvidence(file: File, index: number): Promise<EscrowEvidenceWire> {
+export async function hashFileChunkedEvidence(file: File, index: number, signal?: AbortSignal): Promise<EscrowEvidenceWire> {
   if (!file || file.size <= 0 || file.size > MAX_EVIDENCE_FILE_BYTES) {
     throw new PlsEscrowError("invalid_frame", "Evidence file size must be between 1 byte and 100 MiB");
   }
   const hasher = sha256.create();
   for (let offset = 0; offset < file.size; offset += EVIDENCE_HASH_CHUNK_BYTES) {
+    signal?.throwIfAborted();
     const end = Math.min(offset + EVIDENCE_HASH_CHUNK_BYTES, file.size);
     const chunkBuf = await file.slice(offset, end).arrayBuffer();
     hasher.update(new Uint8Array(chunkBuf));

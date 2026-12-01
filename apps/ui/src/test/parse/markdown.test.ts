@@ -152,6 +152,27 @@ describe("mixed", () => {
   });
 });
 
+describe("code fences", () => {
+  it("reads ```code``` closed on its own line as inline code, with more lines after it", () => {
+    expect(parse("```npm i``` installs it\nthen run it")).toBe("p(<code:npm i> installs it\nthen run it)");
+    expect(parse("first line\n```npm i``` installs it\nthird")).toBe("p(first line\n<code:npm i> installs it\nthird)");
+    expect(parse("```js code```\nmore")).toBe("p(<code:js code>\nmore)");
+    expect(parse("```a``` and ```b```\n- item")).toBe("p(<code:a> and <code:b>)\nul • item");
+    expect(parseMessage("````a````\nmore").map((b) => b.type)).toEqual(["paragraph"]);
+  });
+
+  it("still opens a block on a fence whose code goes on past its line", () => {
+    expect(parse("```js\nconst a = 1\n```\nafter")).toBe("code(const a = 1)\np(after)");
+    expect(parse("```\nx\n```")).toBe("code(x)");
+    expect(parse("```const a = 1\nb```")).toBe("code(const a = 1\nb)");
+    expect(parse("look:\n```npm i``` first\n```\nreal\n```")).toBe("p(look:\n<code:npm i> first)\ncode(real)");
+  });
+
+  it("leaves a fence that never closes as text", () => {
+    expect(parse("```npm i installs it\nthen run it")).toBe("p(```npm i installs it\nthen run it)");
+  });
+});
+
 describe("[text](url) links", () => {
   const link = (text: string) => parseMessage(text).flatMap((b) => (b.type === "paragraph" ? b.segments : [])).find((s) => s.type === "atom");
 

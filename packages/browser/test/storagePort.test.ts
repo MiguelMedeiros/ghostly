@@ -46,8 +46,8 @@ const msg = (linkId: string, patch: Partial<StoredMessage> = {}): StoredMessage 
 };
 
 describe("DB_VERSION 18 schema and v17 -> v18 migration", () => {
-  it("exposes DB_VERSION 18 and upgrades an existing v17 database, backfilling payment, wire and reply indexes", async () => {
-    expect(idb.DB_VERSION).toBe(18);
+  it("exposes DB_VERSION 18 or later and upgrades an existing v17 database, backfilling payment, wire and reply indexes", async () => {
+    expect(idb.DB_VERSION).toBeGreaterThanOrEqual(18);
     expect(idb.PAYMENT_INDEX).toBe("byLinkPayment");
     expect(idb.WIRE_INDEX).toBe("byLinkWire");
     expect(idb.REPLY_INDEX).toBe("byLinkReplyTo");
@@ -88,7 +88,7 @@ describe("DB_VERSION 18 schema and v17 -> v18 migration", () => {
     });
 
     const opened = await idb.openDb();
-    expect(opened.version).toBe(18);
+    expect(opened.version).toBe(idb.DB_VERSION);
     const tx = opened.transaction(idb.STORES.messages, "readonly");
     const store = tx.objectStore(idb.STORES.messages);
     expect([...store.indexNames]).toEqual(

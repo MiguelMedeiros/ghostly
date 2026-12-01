@@ -216,7 +216,7 @@ export function Profile() {
       <DevicesSection />
 
       {companionActive || companionOpen ? (
-        <CompanionSyncSection onNotLoadedClose={!companionActive ? () => setCompanionOpen(false) : undefined} />
+        <CompanionSyncSection takeFocus={companionOpen} onNotLoadedClose={!companionActive ? () => setCompanionOpen(false) : undefined} />
       ) : (
         <Section title={t("devices.companion.title")} testId="profile-companion">
           <Row

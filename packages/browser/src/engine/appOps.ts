@@ -59,11 +59,16 @@ export class AppOps {
 
   appInstall(params: { stage?: string; digest: string; grant: string[]; asks?: string[] }): Promise<InstalledAppView> { return this.appStore.install(params); }
 
-  /** Installs a waiting update; the pages are told, so another tab's screen drops its Update. */
+  /**
+   * Installs a waiting update; the pages are told, so another tab's screen drops its Update. Refused too: a refusal may
+   * have dropped the update (its files gone, unlisted, revoked) or changed what it adds, and another tab's Update stayed.
+   */
   async appUpdateAccept(params: { ref: string; sequence?: number; added?: string[] }): Promise<InstalledAppView> {
-    const view = await this.appStore.acceptUpdate(params);
-    this.node.events.onAppsChecked?.();
-    return view;
+    try {
+      return await this.appStore.acceptUpdate(params);
+    } finally {
+      this.node.events.onAppsChecked?.();
+    }
   }
 
   appCheckUpdates(): Promise<AppCheckResult[]> { return this.appStore.checkUpdates(); }

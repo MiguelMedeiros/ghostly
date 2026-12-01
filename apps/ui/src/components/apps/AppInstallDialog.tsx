@@ -276,6 +276,11 @@ function sameScreen(a: AppPreview, b: AppPreview): boolean {
     && a.leavesStore?.key === b.leavesStore?.key && a.leavesStore?.to === b.leavesStore?.to;
 }
 
+/** A version this screen cannot install (revoked, removed, older, an equivocation, already installed): its line says why. */
+function cannotInstall(p: AppPreview): boolean {
+  return p.run.status === "revoked" || p.run.status === "removed" || p.install === "rollback" || p.install === "equivocation" || p.install === "same";
+}
+
 /**
  * The install screen for an app to fetch (a pasted URL, a store's listing, a chat card): fetched and checked when it
  * opens, which is when the person pressed Install or chose it, and stored only on Install.
@@ -352,7 +357,10 @@ export function AppInstallDialog({ source, fetched, title, sentBy, onClose, onIn
       const again = await engine.call("appPreview", source);
       const was = preview;
       setPreview(again); setStale(false);
-      if (rereadFor.current === "asks") setError({ text: t(again.install === "update" ? "apps.errors.permissionsChanged" : "apps.install.asksChanged") });
+      // Read again as one that cannot be installed (revoked meanwhile, installed in another tab): its own line says so, and
+      // "look at it again before you install it" next to it pointed at an Install that is gone.
+      if (cannotInstall(again)) setError(null);
+      else if (rereadFor.current === "asks") setError({ text: t(again.install === "update" ? "apps.errors.permissionsChanged" : "apps.install.asksChanged") });
       else if (rereadFor.current === "store") setError({ text: t("apps.errors.storeChanged") });
       // Read again as it was: nothing new to look at, Install takes it. Another version, or other words: look at it first.
       else if (was && sameScreen(was, again)) { setError(null); return again; }
@@ -414,7 +422,7 @@ export function AppInstallDialog({ source, fetched, title, sentBy, onClose, onIn
   const close = () => { if (!busy) onClose(); };
 
   const shownTitle = preview?.manifest.title ?? title ?? t("apps.title");
-  const blocked = preview && (preview.run.status === "revoked" || preview.run.status === "removed" || preview.install === "rollback" || preview.install === "equivocation" || preview.install === "same");
+  const blocked = preview && cannotInstall(preview);
   // A version the person has (a newer one, this one, another copy of it) says so after a revocation too: "Look for a
   // newer version from its publisher" was said to someone who has it.
   const kept = preview && HAVE[preview.install];

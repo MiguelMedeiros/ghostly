@@ -378,7 +378,7 @@ describe("Send on the Cashu card: scan, paste or picture, review, pay", () => {
         await user.clear(field);
         await user.type(field, "695");
         await user.click(screen.getByRole("button", { name: /^Pay 695/ }));
-        expect(await screen.findByTestId("wallet-error")).toHaveTextContent("Not enough sats");
+        expect(await screen.findByTestId("wallet-error")).toHaveTextContent("Not enough test sats");
         expect(quoteInvoice).toHaveBeenCalledTimes(1);
         expect(field).toHaveValue("695");
       });

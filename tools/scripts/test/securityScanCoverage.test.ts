@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { LOCKFILES, NOT_SHIPPED } from "../security-scan.mjs";
+import { LOCKFILES, NOT_SHIPPED, packagesOf } from "../security-scan.mjs";
 
 /**
  * The Security workflow is green when no lockfile the scan reads holds a known advisory, and a security patch release
@@ -32,6 +32,17 @@ function dockerfiles(dir = root, folder = ""): string[] {
   });
 }
 
+/** Every Gradle build or settings file of the tree, as a path from the root. */
+function gradleFiles(dir = root, folder = ""): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    if (entry.isDirectory()) return MADE.has(entry.name) || entry.name.startsWith(".") ? [] : gradleFiles(join(dir, entry.name), `${folder}${entry.name}/`);
+    return /\.gradle(\.kts)?$/.test(entry.name) ? [`${folder}${entry.name}`] : [];
+  });
+}
+
+/** A Maven coordinate written out in a build file, `"group:artifact:version"`, with or without an `@aar`. */
+const COORDINATE = /"[\w.-]+:[\w.-]+:[\w.+-]+(@\w+)?"/;
+
 describe("The dependency scan's lockfiles", () => {
   const scanned: string[] = LOCKFILES.map((l: { ecosystem: string; file: string }) => `${l.ecosystem} ${l.file}`);
   const left: string[] = Object.keys(NOT_SHIPPED);
@@ -50,6 +61,31 @@ describe("The dependency scan's lockfiles", () => {
     expect(left).toEqual(["e2e/infra/atproto/package-lock.json", "e2e/infra/sfu-token/package-lock.json"]);
     for (const why of Object.values(NOT_SHIPPED)) expect(why).toMatch(/\S/);
     expect(left.filter((file) => scanned.some((s) => s.endsWith(` ${file}`)))).toEqual([]);
+  });
+
+  // The Android app's Gradle build has no lockfile: AGP, the Kotlin Gradle plugin and the androidx libraries the app
+  // ships are named only in its build files, and a scan of lockfiles alone never asks OSV about them.
+  it("reads every Gradle build file that names a Maven coordinate", () => {
+    const named = gradleFiles().filter((file) => COORDINATE.test(readFileSync(join(root, file), "utf8")));
+    expect(named.length).toBeGreaterThan(0);
+    expect(named.filter((file) => !scanned.includes(`Maven ${file}`))).toEqual([]);
+  });
+
+  it("asks about the Android build's plugins and the libraries the app ships", () => {
+    const maven = LOCKFILES.filter((l: { ecosystem: string }) => l.ecosystem === "Maven").flatMap(packagesOf);
+    const names = maven.map((p: { name: string }) => p.name);
+    for (const name of [
+      "com.android.tools.build:gradle",
+      "org.jetbrains.kotlin:kotlin-gradle-plugin",
+      "androidx.webkit:webkit",
+      "androidx.appcompat:appcompat",
+      "androidx.activity:activity-ktx",
+      "androidx.lifecycle:lifecycle-process",
+      "com.google.android.material:material",
+    ]) {
+      expect(names).toContain(name);
+    }
+    for (const p of maven) expect(p.version, p.name).toMatch(/^\d[\w.+-]*$/);
   });
 
   it("lists only lockfiles the repository has", () => {
