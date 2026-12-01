@@ -103,8 +103,9 @@ export function TxidInlineActions({
   explorerTestId: string;
 }) {
   const { t } = useI18n();
-  const { copied, copy } = useCopyKey(txid);
+  const { copied, failed, copy } = useCopyKey(txid);
   const explorerUrl = onchainExplorerTxUrl(txid, walletMode, bitcoinNetwork);
+  const copyFeedback = copied ? t("wallet.cashu.onchain.txidCopied") : failed ? t("common.notCopied") : "";
   return (
     <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs" data-testid="wallet-tx-txid">
       <span className="text-text-muted">{t("wallet.cashu.onchain.txidLabel")}:</span>
@@ -117,8 +118,11 @@ export function TxidInlineActions({
         data-testid={copyTestId}
         className="min-h-6 max-md:min-h-11 inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-medium text-accent bg-surface-alt hover:bg-surface-hover cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
       >
-        {copied ? t("wallet.cashu.onchain.txidCopied") : t("wallet.cashu.onchain.copyTxid")}
+        {copyFeedback || t("wallet.cashu.onchain.copyTxid")}
       </button>
+      <span role="status" className="sr-only">
+        {copyFeedback}
+      </span>
       {explorerUrl && (
         <a
           {...externalLinkProps(explorerUrl)}
