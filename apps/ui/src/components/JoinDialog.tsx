@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useState, type ClipboardEvent, type DragEvent
 import { decodeCommunityLink, decodeGroupEntryLink, readDeviceInvite } from "@ghostly/core";
 import { enrollErrorKey, failureKey, offerDeviceLink } from "../lib/devices";
 import { INVITE_REFUSAL_MESSAGE, classifyInvite, readInvite } from "../lib/url";
+import { unwrapPasted } from "@ghostly/core";
 import { showJoinNotice } from "../lib/joinNotice";
 import { pasteShortcut, readClipboardText } from "../lib/clipboard";
 import { dragCarriesFiles, droppedFiles, pastedFiles, pasteIsPictureOnly, pasteNamesFiles, pasteShowsNothing, platformDroppedImage, platformPastedImage } from "../lib/pastedFiles";
@@ -124,7 +125,8 @@ export function JoinDialog({ onJoin, onOpenChat, onJoinGroup, onDevice, onClose,
       return;
     }
     // A group's link that does not read (a character lost): said as one, with what to do, not as "not an invite".
-    if (onJoinGroup && /(?:^|[\s/#<("'«“[])group[12]\//.test(value)) {
+    // Its bare code is found in any quotes a working one is read in (`unwrapPasted`: „…“, ‹…›, `…`).
+    if (onJoinGroup && (/(?:^|[\s/#<("'«“[])group[12]\//.test(value) || /^group[12]\//.test(unwrapPasted(value)))) {
       setError({ tone: "error", title: t("group.link.broken"), next: t("group.link.brokenNext") }); setManual(true); return;
     }
     const reading = readInvite(value);
