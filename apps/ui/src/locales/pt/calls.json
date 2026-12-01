@@ -60,7 +60,9 @@
       "fullInfo": "Esta chamada liga os aparelhos de todos diretamente, então não cabe mais ninguém. Tente de novo quando alguém sair.",
       "inCallNames": "Na chamada: {{names}}",
       "joinCount": "Entrar na chamada ({{n}})",
-      "noTurnInfo": "Com Ocultar meu IP ligado, as chamadas passam pelo seu servidor TURN, e nenhum está configurado. Adicione um em Ajustes, Rede, ou desligue Ocultar meu IP para entrar."
+      "noTurnInfo": "Com Ocultar meu IP ligado, as chamadas passam pelo seu servidor TURN, e nenhum está configurado. Adicione um em Ajustes, Rede, ou desligue Ocultar meu IP para entrar.",
+      "relayOnlyNow": "Você saiu da chamada: Ocultar meu IP está ligado",
+      "relayOnlyNowNext": "Esta chamada chegava direto aos outros. Entre de novo: ela passa pelo seu servidor TURN."
     },
     "refused": "Você ainda não tem acesso a esta chamada",
     "removed": "O admin tirou você desta chamada",

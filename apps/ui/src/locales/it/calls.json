@@ -60,7 +60,9 @@
       "fullInfo": "Questa chiamata collega direttamente i dispositivi di tutti, quindi non c'è posto per altri. Riprova quando qualcuno esce.",
       "inCallNames": "Nella chiamata: {{names}}",
       "joinCount": "Entra nella chiamata ({{n}})",
-      "noTurnInfo": "Con Nascondi il mio IP attivo, le chiamate passano dal tuo server TURN, e non ne è impostato nessuno. Aggiungine uno in Opzioni, Rete, o disattiva Nascondi il mio IP per entrare."
+      "noTurnInfo": "Con Nascondi il mio IP attivo, le chiamate passano dal tuo server TURN, e non ne è impostato nessuno. Aggiungine uno in Opzioni, Rete, o disattiva Nascondi il mio IP per entrare.",
+      "relayOnlyNow": "Sei uscito dalla chiamata: Nascondi il mio IP è attivo",
+      "relayOnlyNowNext": "Questa chiamata raggiungeva gli altri in diretta. Rientra: passerà dal tuo server TURN."
     },
     "refused": "Non hai ancora accesso a questa chiamata",
     "removed": "L'admin ti ha tolto da questa chiamata",

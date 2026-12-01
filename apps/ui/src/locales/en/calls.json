@@ -60,7 +60,9 @@
       "fullInfo": "This call links everyone's devices directly, so there's no room for more. Try again when someone leaves.",
       "inCallNames": "In the call: {{names}}",
       "joinCount": "Join call ({{n}})",
-      "noTurnInfo": "Hide my IP sends calls through your TURN server, and none is set. Add one in Settings, Network, or turn Hide my IP off."
+      "noTurnInfo": "Hide my IP sends calls through your TURN server, and none is set. Add one in Settings, Network, or turn Hide my IP off.",
+      "relayOnlyNow": "You left the call: Hide my IP is on",
+      "relayOnlyNowNext": "This call reached the others directly. Join again: it goes through your TURN server."
     },
     "refused": "You're not let into this call yet",
     "removed": "The admin removed you from this call",

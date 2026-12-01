@@ -89,12 +89,15 @@ export function P2PGroupCallButton({ group, occupants, full, max = P2P_GROUP_CAL
   );
   const noTurn = relayOnly && options.iceServers.length === 0;
   const noTurnProblem: Problem = { tone: "error", title: t("calls.group.noRelay"), next: t("calls.group.p2p.noTurnInfo") };
+  // Whether the call on now was joined with Hide my IP on: one joined with it off made connections with this device's
+  // own addresses, which turning it on cannot take back.
+  const joinedRelayOnly = useRef(false);
 
   const count = occupants.length;
   const isFull = full ?? count >= max;
   const fullProblem: Problem = { tone: "warning", title: t("calls.group.p2p.full", { n: count, max }), next: t("calls.group.p2p.fullInfo") };
   const member = group.status === "active";
-  const blocked = !support.supported || noTurn || (!active && isFull);
+  const blocked = !member || !support.supported || noTurn || (!active && isFull);
 
   const call = createCall(active, options);
 
@@ -111,6 +114,7 @@ export function P2PGroupCallButton({ group, occupants, full, max = P2P_GROUP_CAL
     if (noTurn) return setProblem(noTurnProblem);
     if (isFull) return setProblem(fullProblem);
     if (otherCallOn(key)) return setAskEnd(true);
+    joinedRelayOnly.current = relayOnly;
     setActive(true);
   });
   // Pressed while in the call (its small window leaves the header in reach): the window opens whole again.
@@ -123,16 +127,20 @@ export function P2PGroupCallButton({ group, occupants, full, max = P2P_GROUP_CAL
     join();
   };
 
-  // Hide my IP turned on with no TURN server, or this profile out of the group, while in the call: it is left at once,
-  // never going on direct or after leaving the group.
+  // Hide my IP turned on during a call joined without it (TURN server or not), or with no TURN server left, or this
+  // profile out of the group: the call is left at once, never going on direct or after leaving the group. Joined again,
+  // it goes through the TURN server alone, as a 1:1 call does (`relayOnlyNow`).
   useEffect(() => {
     if (!active) return;
     if (noTurn) {
       leave();
       setProblem(noTurnProblem);
+    } else if (relayOnly && !joinedRelayOnly.current) {
+      leave();
+      setProblem({ tone: "error", title: t("calls.group.p2p.relayOnlyNow"), next: t("calls.group.p2p.relayOnlyNowNext") });
     } else if (!member) leave();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only what lets this device in changing ends the call
-  }, [active, noTurn, member]);
+  }, [active, noTurn, relayOnly, member]);
 
   // The call ended by itself (left from elsewhere) or could not connect: the window goes, and a failed one says so.
   useEffect(() => {

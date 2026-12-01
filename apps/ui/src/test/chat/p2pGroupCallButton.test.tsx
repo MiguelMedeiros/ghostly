@@ -214,6 +214,38 @@ describe("Hide my IP from contacts", () => {
     await user.click(join());
     expect(lastJoin()).toEqual({ relayOnly: true, iceServers: [{ urls: ["turn:turn.ghostly.test:3478"], username: "ghost", credential: "secret" }] });
   });
+
+  it("turned on during a call joined without it, with a TURN server set, the call is left at once and says why", async () => {
+    settings({ relayOnly: false, iceServers: [TURN] });
+    const { user } = button({ occupants: people(2) });
+    await user.click(join());
+    expect(lastJoin()!.relayOnly).toBe(false);
+    settings({ relayOnly: true });
+    // Its direct connections are not kept: the call is left, as a 1:1 call ends.
+    await waitFor(() => expect(screen.queryByTestId("group-call")).toBeNull());
+    expect(left).toHaveBeenCalledTimes(1);
+    expect(lastAsk()[0]).toBe(false);
+    const problem = screen.getByTestId("p2p-group-call-problem");
+    expect(problem).toHaveTextContent("You left the call: Hide my IP is on");
+    expect(problem).toHaveTextContent("Join again: it goes through your TURN server.");
+    // Joined again, through the TURN server alone.
+    await user.click(screen.getByTestId("p2p-group-call-retry"));
+    expect(screen.getByTestId("group-call")).toBeInTheDocument();
+    expect(lastJoin()).toEqual({ relayOnly: true, iceServers: [{ urls: ["turn:turn.ghostly.test:3478"], username: "ghost", credential: "secret" }] });
+    expect(left).toHaveBeenCalledTimes(1);
+  });
+
+  it("joined with it on, the call stays on as the settings move without turning it off", async () => {
+    settings({ relayOnly: true, iceServers: [TURN] });
+    const { user, again } = button({ occupants: people(2) });
+    await user.click(join());
+    settings({ iceServers: [TURN, { urls: "turn:turn2.ghostly.test:3478", username: "ghost", credential: "secret" }] });
+    again({ occupants: people(3) });
+    expect(screen.getByTestId("group-call")).toBeInTheDocument();
+    expect(left).not.toHaveBeenCalled();
+    expect(lastAsk()[0]).toBe(true);
+    expect(screen.queryByTestId("p2p-group-call-problem")).toBeNull();
+  });
 });
 
 describe("the call's window", () => {
@@ -273,12 +305,23 @@ describe("the call's window", () => {
     const joins = joinedWith().length;
     await user.click(join());
     expect(joinedWith()).toHaveLength(joins);
+    expect(join()).toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("a profile out of the group gets a button that is off and joins nothing", async () => {
+    const { user } = button({ group: group({ status: "left" } as Partial<GroupView>), occupants: people(2) });
+    expect(join()).toHaveAttribute("aria-disabled", "true");
+    await user.click(join());
+    expect(joinedWith()).toEqual([]);
+    expect(screen.queryByTestId("group-call")).toBeNull();
+    expect(screen.queryByTestId("p2p-group-call-retry")).toBeNull();
   });
 });
 
 describe("its words", () => {
   const KEYS = ["calls.group.start", "calls.group.join", "calls.group.noRelay", "calls.group.endOtherTitle", "calls.group.endOtherBody", "calls.group.endAndJoin", "calls.group.retry",
-    "calls.group.p2p.joinCount", "calls.group.p2p.full", "calls.group.p2p.fullInfo", "calls.group.p2p.inCallNames", "calls.group.p2p.noTurnInfo", "calls.noPath"];
+    "calls.group.p2p.joinCount", "calls.group.p2p.full", "calls.group.p2p.fullInfo", "calls.group.p2p.inCallNames", "calls.group.p2p.noTurnInfo",
+    "calls.group.p2p.relayOnlyNow", "calls.group.p2p.relayOnlyNowNext", "calls.noPath"];
 
   it.each(LANGUAGES)("%s has every one", (language) => {
     expect(KEYS.filter((k) => !lookup(language, k)?.trim())).toEqual([]);
