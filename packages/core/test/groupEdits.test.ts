@@ -560,6 +560,10 @@ describe("mentions carried into an edited text", () => {
     expect(carryMentions({ text: "hi @Ann", mentions: [{ k: ann, o: 3, l: 4 }] }, "hi @Annabel", [], false)).toEqual([]);
     expect(carryMentions({ text: "hi @Ann", mentions: [{ k: ann, o: 3, l: 4 }] }, "hi @Ann_2 and @Ann9", [], false)).toEqual([]);
     expect(carryMentions({ text: "hi @Ann", mentions: [{ k: ann, o: 3, l: 4 }] }, "hi @Annélie", [], false)).toEqual([]);
+    // A letter or digit outside the BMP goes on with the word too (read as one character, not half of one).
+    for (const next of ["𝒜", "𠀀", "\u{1E900}", "\u{104B0}", "\u{1D7CE}"]) {
+      expect(carryMentions({ text: "hi @Ann", mentions: [{ k: ann, o: 3, l: 4 }] }, `hi @Ann${next} x`, [], false), next).toEqual([]);
+    }
     // A longer word first, the real "@Ann" later: the mention moves to the real one.
     expect(carryMentions({ text: "@Ann hi", mentions: [{ k: ann, o: 0, l: 4 }] }, "@Annabel and @Ann hi", [], false)).toEqual([{ k: ann, o: 13, l: 4 }]);
     // Ended by a space, punctuation, an emoji or the end of the text, it still stands.

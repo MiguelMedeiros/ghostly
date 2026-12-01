@@ -120,9 +120,11 @@ export function composeMentions(text: string, chosen: readonly ChosenMention[]):
   const trimmed = text.trim();
   const lead = text.length - text.trimStart().length;
   const found: { at: number; end: number; key: string }[] = [];
+  // What follows the token is read as a whole character (a code point), as an edit's carry reads it: a letter outside
+  // the BMP (𝒜, 𠀀, Adlam) goes on with the word, like any other letter.
   const whole = (at: number, label: string) => {
-    const end = at + label.length + 1;
-    return at >= 0 && trimmed.startsWith(`@${label}`, at) && !(end < trimmed.length && MENTION_WORD_CHAR.test(trimmed[end]));
+    const next = trimmed.codePointAt(at + label.length + 1);
+    return at >= 0 && trimmed.startsWith(`@${label}`, at) && !(next !== undefined && MENTION_WORD_CHAR.test(String.fromCodePoint(next)));
   };
   const take = (at: number, label: string, key: string) => {
     const end = at + label.length + 1;
