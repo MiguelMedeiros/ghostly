@@ -1291,7 +1291,11 @@ export class Communities {
     // Someone the chain took out lists itself as a hub (it came back believing it is a member, and no hub took it): told.
     // (One that listed itself before it was taken out was there, and was sent the commit.) One that left by itself knows:
     // its entry from before it went is no reason to dial it, only one written well after its leave (an app that lost it).
+    // A hub no commit I hold names may be a member let in on a commit I have not heard, and a hub asks no hub's lobby: an
+    // edge for a moment, as its key in my lobby gets (`wantAhead`). Before, a newcomer let in while the admin's app was
+    // closed, then alone once the members who let it in left, never met the admin's hub when it came back.
     if (live.hub) for (const h of freshHubs(live.beacon, now)) {
+      if (h.key !== s.myKey && !rosterHas(s.roster, h.key) && !s.wasRemoved(h.key)) { this.wantAhead(groupId, live, h.key, now); continue; }
       const out = s.outAt(h.key) ?? Infinity;
       if (this.leftItself(live, h.key) ? h.ts - FAREWELL_SKEW_MS > out : h.ts + FAREWELL_SKEW_MS > out) this.wantFarewell(groupId, live, h.key, now);
     }
