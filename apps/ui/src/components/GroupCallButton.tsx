@@ -343,3 +343,6 @@ function EndOtherCallDialog({ onClose, onConfirm }: { onClose(): void; onConfirm
     </div>
   </dialog>, document.body);
 }
+
+// Re-exported so the group-call buttons are found together; the P2P one is wired into a screen in a later change.
+export { P2PGroupCallButton } from "./P2PGroupCallButton";

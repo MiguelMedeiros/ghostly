@@ -55,6 +55,15 @@
     "notSealed": "Cet appel n'a pas pu être chiffré, vous l'avez donc quitté",
     "notSealedInfo": "Dans la salle, cette app n'a pas pu chiffrer ce que vous envoyez, alors vous êtes parti avant que rien ne parte en clair. Réessayez, ou utilisez un navigateur récent.",
     "offByAdmin": "Coupé par l'admin",
+    "p2p": {
+      "full": "Appel complet ({{n}}/{{max}})",
+      "fullInfo": "Cet appel relie directement les appareils de chacun, il n'y a donc plus de place. Réessayez quand quelqu'un part.",
+      "inCallNames": "Dans l'appel : {{names}}",
+      "joinCount": "Rejoindre l'appel ({{n}})",
+      "noTurnInfo": "Avec Masquer mon IP activé, les appels passent par votre serveur TURN, et aucun n'est configuré. Ajoutez-en un dans Réglages, Réseau, ou désactivez Masquer mon IP pour rejoindre.",
+      "relayOnlyNow": "Vous avez quitté l'appel : Masquer mon IP est activé",
+      "relayOnlyNowNext": "Cet appel joignait les autres en direct. Rejoignez-le : il passera par votre serveur TURN."
+    },
     "refused": "Vous n'avez pas encore accès à cet appel",
     "removed": "L'admin vous a retiré de cet appel",
     "removedInfo": "Le nœud du groupe ne vous laisse pas revenir dans cet appel sans l'accord de l'admin. Vous restez dans le groupe.",
