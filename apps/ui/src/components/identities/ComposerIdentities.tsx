@@ -21,6 +21,7 @@ const AddIdentityDialog = lazyPart(
 import { AddIdCardFace, IdCardFace, IdCardMark } from "./IdCardFace";
 import { GHOSTLY, ghostlyCard, idCard, idCardTone, machineLine, type IdCardContent } from "./idCard";
 import { ProviderMark } from "./ProviderMark";
+import { useOwnProofClock } from "./proofClock";
 import { PublicProfileDetails } from "./PublicProfileDetails";
 import "./composer-identities.css";
 import { useAppNavigation } from "../../hooks/useAppNavigation";
@@ -123,6 +124,8 @@ export function IdentityPicker({ peerKey, contact, initial, onManage, onAdding, 
   // Only what the picker shows of the engine's state: it stays open over the chat while a file moves (up to 20 states
   // a second), and drew itself again on each.
   const state = useEngineValue(s => s && pickerView(s, peerKey));
+  // Drawn again when a proof expires or enters its last days: an expired one leads to Manage (proofClock.ts).
+  useOwnProofClock();
   const { t } = useI18n();
   // The contact's name in a line of text (a label, a button, a hint): isolated, so in Arabic "Bob!" is not drawn "!Bob".
   const named = isolate(contact);
