@@ -1840,8 +1840,9 @@ async function identityAddCommand(argv: string[]): Promise<void> {
   // A signer's secret (a bunker:// link) on the command line shows in ps for as long as the approval is waited for.
   const { fields, warning } = await identityFields(items, parsed.options.stdin === true, identitySecretFields(known, parsed.options.signer as string | undefined), readStdin, process.stdin.isTTY === true);
   if (warning) process.stderr.write(`ghostly: ${warning}\n`);
-  // A name the signer does not take (`--field nope=1` to ssh-keygen, a misspelt `bunkr`), refused before the profile opens.
-  if (Object.keys(fields).length) (await import("./identities")).checkIdentityFields(provider, parsed.options.signer as string | undefined, fields);
+  // A name the signer does not take (`--field nope=1` to ssh-keygen, a misspelt `bunkr`), or no subject for a proof made
+  // in two steps (`identity add ssh`), refused before the profile opens.
+  if (Object.keys(fields).length || !subject.length) (await import("./identities")).checkIdentityAdd(provider, parsed.options.signer as string | undefined, subject.join(" ") || undefined, fields);
   // This call's own id: the daemon's watcher hears every proof's wait, and prints only this one's.
   const request = randomUUID();
   const params ={ provider, subject: subject.join(" ") || undefined, signer: parsed.options.signer, fields, days: parsed.options.days, timeout: parsed.options.timeout, request };
