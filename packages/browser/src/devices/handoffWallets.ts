@@ -159,7 +159,7 @@ export const NETWORK_FIELDS: Readonly<Record<keyof NetworkWalletsView, "checked"
   mints: "checked", balance: "checked", awaiting: "checked", ark: "checked", bark: "checked", fedimint: "checked", spark: "checked", usdt: "checked",
   lightning: "checked", lightnings: "checked", bitcoin: "checked", history: "past", feesPaid: "past",
   // Cashu: sats set aside for a payment or a swap, swaps not finished yet and what they hold (read with the mints).
-  setAside: "checked", openSwaps: "checked", swapsAmount: "checked", unconfirmed: "checked",
+  setAside: "checked", openSwaps: "checked", swapsAmount: "checked", unconfirmed: "checked", pendingOnchainSwaps: "checked",
 };
 
 /** The fields of the whole view the plan reads (or that hold no money); anything else is looked through for amounts. */
@@ -197,7 +197,14 @@ function candidates(net: NetworkWalletsView, network: WalletNetwork, at: string,
   const awaiting = net.awaiting ?? [];
   const waits = (type: WalletType, card?: string) => awaiting.flatMap((item, i) => item.type === type && (card === undefined || item.card === card) ? [[`${at}.awaiting[${i}]`, item.amount > 0 ? item.amount : 1] as [string, unknown]] : []);
   // Sats a payment or a swap holds at a mint are ecash too: not in the balance, and not gone.
-  const cashuHeld: [string, unknown][] = [[`${at}.setAside`, net.setAside], [`${at}.swapsAmount`, net.swapsAmount], [`${at}.unconfirmed`, net.unconfirmed], [`${at}.openSwaps`, net.openSwaps]];
+  const onchainHeld = (net.pendingOnchainSwaps ?? []).reduce((sum, s) => sum + s.totalCashuSats, 0);
+  const cashuHeld: [string, unknown][] = [
+    [`${at}.setAside`, net.setAside],
+    [`${at}.swapsAmount`, net.swapsAmount],
+    [`${at}.unconfirmed`, net.unconfirmed],
+    [`${at}.openSwaps`, net.openSwaps],
+    [`${at}.pendingOnchainSwaps`, onchainHeld || (net.pendingOnchainSwaps?.length ?? 0)],
+  ];
   if (net.mints.length || money(net.balance) || held(cashuHeld)) {
     list.push({
       id: `cashu:${network}`, type: "cashu", network, at, route: "moves", unreadable: false,

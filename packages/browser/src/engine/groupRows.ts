@@ -20,7 +20,7 @@ import type { GroupStore } from "./groups";
 export const SEQ_BLOCK = 1024;
 
 /** The fields of the state the small row holds. */
-const LIVE = ["seq", "seqEpoch", "seen", "sent", "alone", "provisional", "nicks", "unsaid"] as const;
+const LIVE = ["seq", "seqEpoch", "seen", "sent", "owed", "alone", "provisional", "nicks", "unsaid"] as const;
 
 /**
  * The fields of the record a row of their own holds (`GroupLight`) while nothing else of it changed: what a pin (mine
@@ -38,7 +38,7 @@ const LIVE = ["seq", "seqEpoch", "seen", "sent", "alone", "provisional", "nicks"
  * holds the ones noted since the record was written whole, and the list only grows: at load, the record's and the
  * row's together, so none an app from before noted in the record since is lost.
  */
-const LIGHT = ["pin", "removedIds", "removals", "hubs", "large"] as const;
+const LIGHT = ["pin", "removedIds", "removals", "hubs", "large", "unresolvedQuotes", "quotesIndexed", "unresolvedQuotesOverflowed"] as const;
 
 const topOf = (state: GroupState): string => state.chain[state.chain.length - 1]?.sig ?? "";
 
@@ -62,7 +62,17 @@ function restKey(group: StoredGroup): string {
 /** The row for `group`, whose record holds the members' apps in `kept` (`StoredGroup.large`) already. */
 function lightOf(group: StoredGroup, kept: readonly string[]): GroupLight {
   const large = group.large?.filter(key => !kept.includes(key));
-  return { ...(group.pin && { pin: group.pin }), removedIds: group.removedIds ?? [], removals: group.removals ?? [], relayEdits: group.state?.relayEdits ?? [], ...(group.hubs && { hubs: group.hubs }), ...(large?.length ? { large } : {}) };
+  return {
+    ...(group.pin && { pin: group.pin }),
+    removedIds: group.removedIds ?? [],
+    removals: group.removals ?? [],
+    relayEdits: group.state?.relayEdits ?? [],
+    ...(group.hubs && { hubs: group.hubs }),
+    ...(large?.length ? { large } : {}),
+    ...(group.unresolvedQuotes && { unresolvedQuotes: group.unresolvedQuotes }),
+    ...(group.quotesIndexed && { quotesIndexed: true }),
+    ...(group.unresolvedQuotesOverflowed && { unresolvedQuotesOverflowed: true }),
+  };
 }
 
 /**
@@ -78,9 +88,11 @@ const markOf = (light: string): string => bytesToHex(sha256(utf8ToBytes(light)))
  */
 function marks(light: GroupLight, now: GroupLight, of: string): boolean {
   if (light.of === undefined || light.of === of) return true;
+  const { unresolvedQuotes: _quotes, quotesIndexed: _indexed, unresolvedQuotesOverflowed: _overflow, ...preQuotes } = now;
+  if (!light.unresolvedQuotes && !light.quotesIndexed && !light.unresolvedQuotesOverflowed && light.of === markOf(JSON.stringify(preQuotes))) return true;
   // Before the members' edits were kept here: a row of this build always has them, `[]` for none.
   if (light.relayEdits) return false;
-  const { relayEdits: _edits, ...before } = now;
+  const { relayEdits: _edits, ...before } = preQuotes;
   if (light.of === markOf(JSON.stringify(before))) return true;
   // Before the hubs and the members' apps were: a row of a build from since has its hubs, if the record had any.
   const { hubs: _hubs, large: _large, ...older } = before;
@@ -89,7 +101,7 @@ function marks(light: GroupLight, now: GroupLight, of: string): boolean {
 
 function liveOf(group: StoredGroup): GroupLive {
   const s = group.state!;
-  return { top: topOf(s), state: { seq: s.seq, seqEpoch: s.seqEpoch, seen: s.seen, sent: s.sent, nicks: s.nicks, ...(s.alone && { alone: s.alone }), ...(s.provisional && { provisional: s.provisional }),
+  return { top: topOf(s), state: { seq: s.seq, seqEpoch: s.seqEpoch, seen: s.seen, sent: s.sent, nicks: s.nicks, ...(s.owed?.length ? { owed: s.owed } : {}), ...(s.alone && { alone: s.alone }), ...(s.provisional && { provisional: s.provisional }),
     // A text saved before its row is stored (`unsaid`) is saved with its counter and frame, in the same row.
     ...(s.unsaid?.length ? { unsaid: s.unsaid } : {}) },
     ...(group.came && { came: group.came }) };
@@ -117,7 +129,10 @@ export class GroupRows {
       putGroup: group => this.put(group),
       deleteGroup: async groupId => { this.written.delete(groupId); await raw.deleteGroup(groupId); },
       getMessages: linkId => raw.getMessages(linkId),
+      ...(raw.getMessage && { getMessage: (linkId, id) => raw.getMessage!(linkId, id) }),
       ...(raw.getMessagePage && { getMessagePage: (linkId, page) => raw.getMessagePage!(linkId, page) }),
+      ...(raw.getFramedMessages && { getFramedMessages: linkId => raw.getFramedMessages!(linkId) }),
+      ...(raw.getMessageSummary && { getMessageSummary: (linkId, options) => raw.getMessageSummary!(linkId, options) }),
     };
   }
 
@@ -132,9 +147,12 @@ export class GroupRows {
     const lights = await this.raw.getGroupLight?.().catch(() => undefined) ?? new Map<string, GroupLight>();
     for (const group of groups) {
       const live = rows.get(group.id), state = group.state, held = group.seqReserved;
-      if (!live || !state || group.community) continue;
+      if (!state || group.community) continue;
+      // An app from before wrote the record since: it may have stored rows of mine above what was read of them once.
+      if (!live) { delete state.rowHigh; continue; }
       if (!held || held.e !== state.seqEpoch || held.n !== state.seq || live.top !== topOf(state) || live.state.seqEpoch !== state.seqEpoch || !(live.state.seq <= state.seq)) {
         if (live.came) group.came = { ...group.came, ...live.came, peer: later(group.came?.peer, live.came.peer), mention: later(group.came?.mention, live.came.mention) };
+        delete state.rowHigh;
         continue;
       }
       // Written with the record and each time `came` changed since: a mark taken back (`unmark`) stays back.
@@ -149,6 +167,9 @@ export class GroupRows {
         // Absent from a row of a build from before they were kept there: the record's count.
         if (fresh.hubs) group.hubs = fresh.hubs;
         if (fresh.large) group.large = [...new Set([...recorded, ...fresh.large])];
+        if (fresh.unresolvedQuotes) group.unresolvedQuotes = fresh.unresolvedQuotes; else delete group.unresolvedQuotes;
+        if (fresh.quotesIndexed) group.quotesIndexed = true; else delete group.quotesIndexed;
+        if (fresh.unresolvedQuotesOverflowed) group.unresolvedQuotesOverflowed = true; else delete group.unresolvedQuotesOverflowed;
       }
       const merged = { ...state };
       for (const field of LIVE) delete (merged as Partial<GroupState>)[field];
@@ -231,11 +252,15 @@ export class GroupRows {
  * after the small row's no longer did (`message delete --purge` promises it leaves the profile's folder).
  */
 function holds(written: GroupState, key: string, state: GroupState, removedIds: readonly string[] = []): boolean {
-  return written.seqEpoch === state.seqEpoch && state.seq <= written.seq && key === recordKey(state) && !keepsRemoved(written, removedIds);
+  return written.seqEpoch === state.seqEpoch && state.seq <= written.seq && key === recordKey(state) && !keepsRemoved(written, removedIds, state);
 }
 
-/** Whether `state` keeps the text of a frame of mine whose message (its first place, for one said again) is in `removedIds`. */
-function keepsRemoved(state: GroupState, removedIds: readonly string[]): boolean {
+/**
+ * Whether `state` keeps the text of a frame of mine whose message (its first place, for one said again) is in `removedIds`,
+ * or a frame of mine `now` holds sealed again (a reply's line of a message deleted for everyone, `GroupSession.forget`).
+ */
+function keepsRemoved(state: GroupState, removedIds: readonly string[], now: GroupState): boolean {
+  if (state.sent.some(f => f.c && now.sent.some(g => g.e === f.e && g.n === f.n && g.xs !== f.xs))) return true;
   if (!removedIds.length) return false;
   return state.sent.some(f => f.c && removedIds.includes(f.o ? groupMessageId(f.s, f.o.e, f.o.n) : groupMessageId(f.s, f.e, f.n)));
 }

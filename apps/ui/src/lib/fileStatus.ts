@@ -27,10 +27,6 @@ const percent = filePercent;
  */
 export const isGroupFile = (file: Pick<ChatFile, "id">): boolean => file.id.startsWith("group-");
 
-/** A group's file this device has not fetched, waiting for its person's Download. */
-export const groupFileOffered = (file: Pick<ChatFile, "id">, transfer: FileTransferState | null): boolean =>
-  isGroupFile(file) && transfer?.state === "transferring" && transfer.direction === "in" && transfer.stage === "asking";
-
 /**
  * Whether a file sent from here that did not go can be sent again: not one the contact declined or the sender
  * cancelled (files/3 says so with `retry`), and only where the platform sends files. Never a group's: it is announced
@@ -143,7 +139,8 @@ export function fileStatus(file: ChatFile, transfer: FileTransferState | null, n
   if (transfer.stalled) return tr("chat.file.stalled", { progress: of });
   const parts = [of];
   if (transfer.rate && transfer.rate > 0) {
-    parts.push(`${statusSize(Math.round(transfer.rate), tr)}/s`);
+    // Its "per second" in the app's language: a bare "/s" read "م.ب/s" in Arabic, drawn as "s/… م.ب" right to left.
+    parts.push(tr("chat.file.rate", { size: statusSize(Math.round(transfer.rate), tr) }));
     const left = timeLeft((transfer.size - transfer.transferred) / transfer.rate, tr);
     if (left) parts.push(left);
   }

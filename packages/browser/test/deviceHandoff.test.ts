@@ -7,7 +7,7 @@ import {
 } from "@ghostly/core";
 import { amend, firstRecord, transition, type DevicePatch, type DeviceRecord, type StoredDeviceState } from "../src/devices/state";
 import {
-  HandoffGiver, HandoffTaker, MAX_HELD_FILES, STOPPED_STEP, WOKEN_CONNECT_MS, type GiverPorts, type HandoffFile, type HandoffLinks, type HandoffRecords, type HandoffSelf, type HandoffSource,
+  HANDOFF_LIST_MAX_ENTRIES, HandoffGiver, HandoffTaker, MAX_HELD_FILES, STOPPED_STEP, WOKEN_CONNECT_MS, type GiverPorts, type HandoffFile, type HandoffLinks, type HandoffRecords, type HandoffSelf, type HandoffSource,
   type BusyReport, type HandoffStaging, type HandoffStagingHost, type HandoffStay, type HandoffView, type LocalBusy, type QuiesceCancel, type TakerPorts,
 } from "../src/devices/handoff";
 import { makeHandoffVerifier, type HandoffVerifier } from "../src/devices/handoffPake";
@@ -135,6 +135,8 @@ class Storage implements HandoffStagingHost {
   room: number | null = null;
   /** Called as the rest is restored, before it is written. */
   restoring: (() => void) | null = null;
+  /** How many files each `begin` took. */
+  begun: number[] = [];
   private next = 0;
   async open(database?: string): Promise<HandoffStaging> {
     const name = database ?? `ghostly_stage${++this.next}`;
@@ -143,7 +145,7 @@ class Storage implements HandoffStagingHost {
     return {
       database: name,
       held: async () => [...space.held.values()],
-      begin: async (id) => { space.files.set(id, new Uint8Array()); space.held.delete(id); },
+      begin: async (ids) => { this.begun.push(ids.length); for (const id of ids) { space.files.set(id, new Uint8Array()); space.held.delete(id); } },
       append: async (id, offset, bytes) => {
         const was = space.files.get(id) ?? new Uint8Array();
         if (offset !== was.length) throw new Error(`append at ${offset}, stored ${was.length}`);
@@ -352,6 +354,15 @@ describe("a pull with the right password", () => {
     await until(() => w.link.count("handoff-done", B) === 1);
     await settle();
     expect(w.giverRecords.record.handoff).toBeUndefined();
+  });
+
+  it("the files of a pass begin together: one call to the staging for the whole manifest, not one round trip per file", async () => {
+    const w = world();
+    for (let n = 0; n < 30; n++) w.profile.add(`chat-in-${String(n).padStart(3, "0")}`, bytesOf(100 + n));
+    await fullPull(w);
+    expect(w.storage.begun[0]).toBe(30);
+    expect(w.storage.begun.reduce((sum, files) => sum + files, 0)).toBe(30);
+    expect(w.storage.spaces.get(w.storage.pointer)!.held.size).toBe(30);
   });
 
   it("a pull right after this device released the profile to the giver: the taker counts the turn it released", async () => {
@@ -756,6 +767,49 @@ describe("a giver that went back to active", () => {
   });
 });
 
+describe("lists read across frames", () => {
+  // More frames of 300 than a list of `HANDOFF_LIST_MAX_ENTRIES` takes.
+  const FRAMES = Math.ceil(HANDOFF_LIST_MAX_ENTRIES / 300) + 2;
+  const digests = Array.from({ length: 300 }, (_, i) => toBase64Url(sha256(new TextEncoder().encode(`listed ${i}`))));
+
+  it("a list of what the taker holds that never ends: the giver stops it as damaged, still the active device", async () => {
+    const w = world();
+    w.profile.add("f1", bytesOf(1_000));
+    w.link.meddle = (from, frame) => (from === B && frame.t === "handoff-have" ? null : frame);
+    await w.taker.pull(PASSWORD);
+    await until(() => w.giver.view()?.pass === 1);
+    for (let i = 0; i < FRAMES && w.giver.view()?.failure === undefined; i++) await w.giver.receive(B, { t: "handoff-have", d: digests, more: true });
+    expect(w.giver.view()?.failure).toBe("damaged");
+    await until(() => w.taker.view()?.step === "failed");
+    expect(w.giverRecords.record.state).toBe("active");
+  });
+
+  it("a manifest that never ends: the taker stops it as damaged", async () => {
+    const w = world();
+    w.profile.add("f1", bytesOf(1_000));
+    w.link.meddle = (from, frame) => (from === A && frame.t === "handoff-manifest" ? null : frame);
+    await w.taker.pull(PASSWORD);
+    await until(() => w.link.sent.some((s) => s.from === A && s.frame.t === "handoff-manifest"));
+    const later = digests.map((digest): HandoffPart => [`file/${digest}`, 1, digest]);
+    for (let i = 0; i < FRAMES && w.taker.view()?.step !== "failed"; i++) await w.taker.receive(A, { t: "handoff-manifest", pass: 1, parts: [], later, ids: {}, more: true });
+    await until(() => w.taker.view()?.step === "failed");
+    expect(w.taker.view()!.failure).toBe("damaged");
+    expect(w.takerRecords.record.state).toBe("standby");
+  });
+
+  it("a manifest that lists one file id under two digests: the taker stops it as damaged before it writes either", async () => {
+    const w = world();
+    const one = w.profile.add("f1", bytesOf(1_000));
+    const two = w.profile.add("f2", bytesOf(2_000));
+    w.link.meddle = (from, frame) => (from === A && frame.t === "handoff-manifest" ? { ...frame, ids: { ...(frame.ids as object), [two.sha256]: [one.id] } } : frame);
+    await w.taker.pull(PASSWORD);
+    await until(() => w.taker.view()?.step === "failed");
+    expect(w.taker.view()!.failure).toBe("damaged");
+    expect(w.storage.begun).toHaveLength(0);
+    expect(w.link.sent.find((s) => s.from === B && s.frame.t === "handoff-cancel")?.frame).toMatchObject({ why: "damaged" });
+  });
+});
+
 describe("storage that refuses a write", () => {
   it("a full disk on the taker ends the handoff at once on both devices as no room, and nothing changed", async () => {
     const w = world();
@@ -1034,6 +1088,26 @@ describe("a staging namespace that is not installed (WISP 06 § Installing the s
     expect(w.takerRecords.record.handoff).toMatchObject({ step: "stopped", staging: staged });
   });
 
+  it("a forced takeover during the copy, or after it stalled: the pull ends and the whole staging goes before it writes", async () => {
+    const w = world();
+    const staged = await partlyStaged(w);
+    await w.taker.abandon();
+    expect(w.taker.view()).toMatchObject({ step: "failed", failure: "cancelled" });
+    expect(w.storage.dropped).toEqual([staged]);
+    expect(w.storage.spaces.has(staged)).toBe(false);
+    expect(w.takerRecords.record.handoff?.staging).toBeUndefined();
+
+    vi.useFakeTimers({ ...FAKE, toFake: [...FAKE.toFake] });
+    const v = world();
+    const kept = await partlyStaged(v);
+    v.link.meddle = (from, frame) => (from === A ? null : frame);
+    await vi.advanceTimersByTimeAsync(HANDOFF_TIMINGS.stuckMs + HANDOFF_TIMINGS.stuckMs / 4);
+    await until(() => v.taker.view()?.failure === "stalled");
+    await v.taker.abandon();
+    expect(v.storage.dropped).toEqual([kept]);
+    expect(v.takerRecords.record.handoff?.staging).toBeUndefined();
+  });
+
   it("a stopped staging kept past 24 hours goes at the next start; a younger one stays", async () => {
     const w = world();
     const note = { role: "taking" as const, step: "stopped", id: "x".repeat(22), peer: A, from: N, old: "ghostly" };
@@ -1257,13 +1331,27 @@ describe("Try again on the active device after a move that stopped", () => {
     await fullPull(w);
     await settle();
     expect(w.giver.view()?.step).toBe("switching");
-    // Not the taker, or not past the turn the handoff started at: nothing changes.
-    await w.giver.turnTaken(C, N + 1);
-    await w.giver.turnTaken(B, N);
+    // Not past the turn the handoff started at: nothing changes.
+    await w.giver.turnTaken(N);
     expect(w.giver.view()?.step).toBe("switching");
-    await w.giver.turnTaken(B, N + 1);
+    await w.giver.turnTaken(N + 1);
     expect(w.giver.view()).toBeNull();
     expect(w.giverRecords.record.handoff).toBeUndefined();
+  });
+
+  it("a standby that released ends the release when a turn read names another device's record at the release's turn (a forced takeover won)", async () => {
+    const w = world();
+    w.profile.add("f1", bytesOf(100));
+    w.link.meddle = (_from, frame) => (frame.t === "handoff-done" ? null : frame);
+    await fullPull(w);
+    await settle();
+    expect(w.giver.view()?.step).toBe("switching");
+    await w.giver.turnTaken(N + 1);
+    expect(w.giver.view()).toBeNull();
+    expect(w.giverRecords.record.handoff).toBeUndefined();
+    // After a restart it is a plain standby too.
+    await w.giver.resume();
+    expect(w.giver.view()).toBeNull();
   });
 });
 

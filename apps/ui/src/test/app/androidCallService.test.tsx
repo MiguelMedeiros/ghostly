@@ -131,6 +131,26 @@ describe("the Android call service", () => {
     second.unmount();
   });
 
+  it("asks for notifications only once the call's own microphone ask is over, and once", async () => {
+    android(true);
+    tauri.permission = "default";
+    // A group call opens the microphone by itself once in the room. Android takes one permission ask at a time: asked
+    // while the notifications dialog was up, the microphone's was cancelled, the WebView took that for a grant, and the
+    // call began muted with a device error, its dialog never shown.
+    const { rerender } = renderHook(({ call }: { call: CallNotice }) => useCallService(call, vi.fn()), { initialProps: { call: { name: "Friends", video: false, asking: true } as CallNotice } });
+    await waitFor(() => expect(told()).toHaveLength(1));
+    await new Promise((done) => setTimeout(done, 20));
+    expect(asked()).toBe(0);
+
+    rerender({ call: { name: "Friends", video: false, asking: false, heard: true } });
+    await waitFor(() => expect(asked()).toBe(1));
+    // Another ask of the call's own (a join again in the same call) does not ask a second time.
+    rerender({ call: { name: "Friends", video: false, asking: true, heard: true } });
+    rerender({ call: { name: "Friends", video: false, asking: false, heard: true } });
+    await new Promise((done) => setTimeout(done, 20));
+    expect(asked()).toBe(1);
+  });
+
   it("holds nothing outside the Android app", async () => {
     android(false);
     const { unmount } = renderHook(() => useCallService({ name: "Ana", video: true }, vi.fn()));

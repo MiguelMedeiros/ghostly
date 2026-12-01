@@ -702,3 +702,50 @@ describe("a new text while others of mine are on their way", () => {
     await c.box.stop();
   });
 });
+
+/**
+ * Seen 2026-11-29 on the CLI's store at 100,000 messages: a one-shot `send` ended 0.8 s later than at 1,000, because its
+ * stop read the chat's whole history to look at the one text still waiting for its receipt; so did every closed link.
+ */
+describe("texts still waiting for their receipts when the chat stops or its link closes", () => {
+  function waiting(via: StoredMessage["via"] = "datalink") {
+    const rows = Array.from({ length: 5_000 }, (_, i) => row(i + 1, "delivered")), counts = { reads: 0, many: 0 };
+    const box = new Outbox({
+      read: async () => { counts.reads++; return rows.map(m => ({ ...m })); },
+      get: async id => { const found = rows.find(m => m.id === id); return found && { ...found }; },
+      getMany: async ids => { counts.many++; return ids.map(id => { const found = rows.find(m => m.id === id); return found && { ...found }; }); },
+      update: async (id, delivery, error, extra) => { const found = rows.find(m => m.id === id); if (found && found.delivery !== "delivered") Object.assign(found, extra, { delivery, deliveryError: error }); },
+    }, async () => null, 60_000, undefined, { resender: { ready: () => false } });
+    const send = async (n: number) => { rows.push(row(n, "sending", { via })); await box.transmit(`me_${wire(n)}`); };
+    return { box, rows, counts, send, state: (n: number) => rows.find(m => m.id === `me_${wire(n)}`)?.delivery };
+  }
+
+  it("a stop queues them again, reading those rows and not the chat's history", async () => {
+    const c = waiting();
+    await c.send(5_001);
+    await c.send(5_002);
+    const { reads, many } = c.counts;
+    await c.box.stop();
+    expect([c.state(5_001), c.state(5_002)]).toEqual(["queued", "queued"]);
+    expect([c.counts.reads - reads, c.counts.many - many]).toEqual([0, 1]);
+  });
+
+  it("a closed link queues them again at the next turn, reading those rows and not the chat's history", async () => {
+    const c = waiting();
+    await c.send(5_001);
+    const { reads } = c.counts;
+    await c.box.disconnected();
+    expect(c.state(5_001)).toBe("queued");
+    expect(c.counts.reads).toBe(reads);
+    await c.box.stop();
+  });
+
+  it("one on the DHT stays as it is at a stop, read by id", async () => {
+    const c = waiting("pkarr");
+    await c.send(5_001);
+    const { reads } = c.counts;
+    await c.box.stop();
+    expect(c.state(5_001)).toBe("sent");
+    expect(c.counts.reads).toBe(reads);
+  });
+});

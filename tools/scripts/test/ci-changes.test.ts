@@ -1,11 +1,13 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { type Dirent, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, posix, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { PACKAGES_READ_FROM_SITE, RUST_INPUTS, TESTED_PAGES, WEBSITE_INPUTS, covers, draftBehind, plan, queuedBehind, supersededBy, testedAs } from "../ci-changes.mjs";
+import { DRAFT_GATE, HOLD, PACKAGES_READ_FROM_SITE, QUEUE, RUST_INPUTS, TESTED_PAGES, WEBSITE_INPUTS, covers, draftBehind, plan, queuedBehind, supersededBy, testedAs } from "../ci-changes.mjs";
+import { docLinks } from "../../../apps/website/scripts/doc-links.mjs";
 import { FILES as DECK } from "../../../apps/website/scripts/sync-app-deck.mjs";
 import { FILES as STORE_CORE } from "../../../apps/website/scripts/sync-store-core.mjs";
+import { readChanges, withRevisions } from "../../../apps/website/scripts/wisp-changes.mjs";
 
 const root = resolve(import.meta.dirname, "../../..");
 
@@ -98,6 +100,32 @@ describe("the website gate", () => {
     });
     expect(uncovered).toEqual([]);
   });
+
+  it("covers every file a published document links to", () => {
+    // sync-references.mjs stops the Website job at a published document's relative .md link to a file that is gone,
+    // so renaming or deleting one breaks the site. Published: the WISPs but the GitHub-only and generated ones, each
+    // with its change files' revision log, as sync-references.mjs builds it (their links read from the WISP's folder),
+    // and the documents it adds by name.
+    const wisps = join(root, "docs/wisps");
+    const numbering: { oldFile: string; file: string }[] = JSON.parse(readFileSync(join(wisps, "numbering.json"), "utf8"));
+    const stems = new Set(numbering.map((e) => e.file.replace(/\.md$/, "")));
+    const moved = new Set(numbering.filter((e) => e.oldFile !== e.file).map((e) => e.oldFile));
+    const published = readdirSync(wisps)
+      .filter((name) => name.endsWith(".md") && !["README.md", "IMPLEMENTATION.md", "NUMBERING.md"].includes(name) && !moved.has(name) && !/^(HANDOFF|QA)-CLAUDE/.test(name))
+      .map((name) => `docs/wisps/${name}`);
+    published.push("docs/PROTOCOL.md", "docs/SDK.md", "docs/USDT-INTEGRATION.md", "docs/DHT-DELIVERY.md");
+    const linked = new Map<string, string>();
+    for (const path of published) {
+      const stem = posix.basename(path, ".md");
+      const text = readFileSync(join(root, path), "utf8");
+      const changes = path.startsWith("docs/wisps/") && stems.has(stem) ? readChanges(wisps, stem) : [];
+      const body = changes.length ? withRevisions(text, stem, changes) : text;
+      for (const url of docLinks(body)) linked.set(posix.join(posix.dirname(path), url.split("#")[0]), path);
+    }
+    expect([...linked.keys()]).toEqual(expect.arrayContaining(["docs/PROTOCOL.md", "docs/BROWSER.md", "packages/browser/src/proofs/PROOFS.md"]));
+    const uncovered = [...linked].filter(([path]) => !covers(WEBSITE_INPUTS, path)).map(([path, from]) => `${path} (linked from ${from})`);
+    expect(uncovered).toEqual([]);
+  });
 });
 
 describe("the packages gate", () => {
@@ -170,6 +198,60 @@ describe("the Rust gate", () => {
   it("a draft runs it for what the crates read, but not for a change to the workflow alone", () => {
     expect(plan(["packages/core/src/miniApp.ts"], { draft: true }).rust).toBe(true);
     expect(plan([".github/workflows/ci.yml", "tools/scripts/ci-changes.mjs"], { draft: true }).rust).toBe(false);
+  });
+});
+
+describe("the local actions and workflows the gated jobs use", () => {
+  // A job also reads every local action and reusable workflow it names by `uses: ./…`, and the ones those name in turn:
+  // a change to one must turn on every gate the job's `if:` names, or it merges untested there (the Website jobs
+  // install with .github/actions/node-npm).
+  const ci = readFileSync(join(root, ".github/workflows/ci.yml"), "utf8");
+  const localUses = (text: string) => [...text.matchAll(/^[ \t]*(?:- )?uses:[ \t]*["']?\.\/([^\s"'#]+?)\/?["']?[ \t]*(?:#.*)?$/gm)].map((m) => m[1]);
+  const filesIn = (dir: string): string[] =>
+    readdirSync(join(root, dir), { withFileTypes: true }).flatMap((e: Dirent) => (e.isDirectory() ? filesIn(`${dir}/${e.name}`) : [`${dir}/${e.name}`]));
+  /** What a `uses: ./<path>` reads: a workflow's file, or an action's whole folder, and what those use in turn. */
+  const reads = (path: string, seen = new Set<string>()): string[] => {
+    if (seen.has(path)) return [];
+    seen.add(path);
+    const own = /\.ya?ml$/.test(path) ? [path] : filesIn(path);
+    const definition = own.find((f) => f === path || /\/action\.ya?ml$/.test(f));
+    if (!definition) throw new Error(`./${path} is neither a workflow nor a folder with an action.yml`);
+    return [...own, ...localUses(readFileSync(join(root, definition), "utf8")).flatMap((p) => reads(p, seen))];
+  };
+  const jobs = [...ci.slice(ci.search(/^jobs:\n/m)).matchAll(/^ {2}([\w-]+):\n([\s\S]*?)(?=^ {2}[\w-]+:\n|^\S|(?![\s\S]))/gm)].map((m) => {
+    const condition = m[2].match(/^ {4}if:(.*)$/m)?.[1] ?? "";
+    const gates = [...condition.matchAll(/needs\.changes\.outputs\.(\w+)/g)].map((g) => g[1]);
+    return { id: m[1], gates, uses: localUses(m[2]).map((use) => ({ use, files: reads(use) })) };
+  });
+  // A job on `affected` runs only in a draft; every other gate is read as a ready pull request's.
+  const tier = (gate: string) => ({ draft: gate === "affected" });
+
+  it("reads each job's gates and the local actions and workflows it uses, in steps and as the job", () => {
+    const pairs = jobs.flatMap((j) => j.gates.flatMap((gate) => j.uses.map((u) => `${j.id} ${gate} ./${u.use}`)));
+    expect(pairs).toEqual(
+      expect.arrayContaining([
+        "website website ./.github/actions/node-npm",
+        "website-e2e website_e2e ./.github/actions/node-npm",
+        "packages-tests packages ./.github/actions/node-npm",
+        "desktop-macos app ./.github/workflows/desktop-macos.yml",
+      ]),
+    );
+    // The reusable workflow's own setup action counts too.
+    expect(jobs.find((j) => j.id === "desktop-macos")?.uses[0].files).toEqual([".github/workflows/desktop-macos.yml", ".github/actions/node-npm/action.yml"]);
+    const planned = Object.keys(plan([], { draft: false }));
+    for (const j of jobs) for (const gate of j.gates) expect(planned, `${j.id}'s gate ${gate}`).toContain(gate);
+  });
+
+  it("every gate a job runs on covers every file of the local actions and workflows it uses", () => {
+    const gaps = jobs.flatMap((j) =>
+      j.gates.flatMap((gate) => j.uses.flatMap(({ use, files }) => files.filter((file) => !(plan([file], tier(gate)) as Record<string, unknown>)[gate]).map((file) => `${j.id} (${gate}) uses ./${use}: ${file}`))),
+    );
+    expect(gaps).toEqual([]);
+  });
+
+  it("a change to the Node setup action alone runs the Website jobs", () => {
+    expect(plan([".github/actions/node-npm/action.yml"], { draft: false })).toMatchObject({ website: true, website_e2e: true, app: true, packages: true, full: true });
+    expect(plan([".github/actions/node-npm/action.yml"], { draft: true })).toMatchObject({ website: true, website_e2e: false });
   });
 });
 
@@ -601,12 +683,50 @@ describe("a draft run whose pull request left draft after its event", () => {
 // tier, since the train lands a lone pull request on its own run there.
 describe("a ready pull request labelled queue", () => {
   const sha = "6".repeat(40);
-  const fake = (labels: string[], behind: number | undefined, base = "dev") => {
+  type Run = { id: number; status?: string; conclusion?: string | null; repo?: string; path?: string };
+  /** `runs`: its head's ci.yml runs (none by default: nothing red). */
+  type Open = { number: number; labels: string[]; draft?: boolean; fork?: boolean; branch?: string; runs?: Run[] };
+  /** Each open pull request's head in the fakes. */
+  const headOf = (number: number) => String(number).padStart(40, "a");
+  const runsOf = (number: number) => `actions/workflows/ci.yml/runs?event=pull_request&head_sha=${headOf(number)}&per_page=100`;
+  const workflowRuns = (runs: Run[] = [], number: number) => ({
+    workflow_runs: runs.map((r) => ({
+      id: r.id,
+      status: r.status ?? "completed",
+      conclusion: r.conclusion === undefined ? "success" : r.conclusion,
+      head_sha: headOf(number),
+      path: r.path ?? ".github/workflows/ci.yml",
+      head_repository: { full_name: r.repo ?? "o/r" },
+    })),
+  });
+  /** `line`: the base's open pull requests, one page or a list of pages. */
+  /** `comments`: the pull request's comment bodies, one page or a list of pages. */
+  type File = { filename: string; previous_filename?: string };
+  /** `files`: what the pull request changes, one page or a list of pages. */
+  const fake = (labels: string[], behind: number | undefined, base = "dev", line: Open[] | Open[][] = [], comments: string[] | string[][] = [], files: File[] | File[][] = []) => {
     const asked: string[] = [];
+    const pages = (Array.isArray(line[0]) ? line : [line]) as Open[][];
+    const said = (Array.isArray(comments[0]) ? comments : [comments]) as string[][];
+    const changed = (Array.isArray(files[0]) ? files : [files]) as File[][];
     const api = async (path: string) => {
       asked.push(path);
+      const file = path.match(/^pulls\/7\/files\?per_page=100&page=(\d+)$/);
+      if (file) return changed[Number(file[1]) - 1] ?? [];
+      const comment = path.match(/^issues\/7\/comments\?per_page=100&page=(\d+)$/);
+      if (comment) return (said[Number(comment[1]) - 1] ?? []).map((body) => ({ body }));
       if (path === "pulls/7") return { labels: labels.map((name) => ({ name })), base: { ref: base } };
       if (path === `compare/${base}...${sha}`) return { behind_by: behind };
+      const runs = path.match(/^actions\/workflows\/ci\.yml\/runs\?event=pull_request&head_sha=(a*)(\d+)&per_page=100$/);
+      const member = runs && pages.flat().find((p) => p.number === Number(runs[2]));
+      if (member) return workflowRuns(member.runs, member.number);
+      const page = path.match(/^pulls\?base=(.+)&state=open&per_page=100&page=(\d+)$/);
+      if (page && page[1] === base)
+        return (pages[Number(page[2]) - 1] ?? []).map((p) => ({
+          number: p.number,
+          draft: p.draft ?? false,
+          labels: p.labels.map((name) => ({ name })),
+          head: { ref: p.branch ?? `issue-${p.number}`, sha: headOf(p.number), repo: { full_name: p.fork ? "fork/r" : "o/r" } },
+        }));
       throw new Error(path);
     };
     return { api, asked };
@@ -614,28 +734,261 @@ describe("a ready pull request labelled queue", () => {
 
   it("plans the fast tier when its head is behind its base", async () => {
     const { api, asked } = fake(["kind:fix", "queue"], 3);
-    expect(await queuedBehind({ pull: 7, sha, api })).toBe(3);
+    expect(await queuedBehind({ pull: 7, sha, api })).toEqual({ behind: 3, line: [] });
     expect(asked).toEqual(["pulls/7", `compare/dev...${sha}`]);
-    expect(await queuedBehind({ pull: 7, sha, api: fake(["queue"], 1, "epic/calls").api })).toBe(1);
+    expect(await queuedBehind({ pull: 7, sha, api: fake(["queue"], 1, "epic/calls").api })).toEqual({ behind: 1, line: [] });
   });
 
   it("keeps the full tier without `queue`, so the merge train never sees a ready one it did not queue on the fast tier", async () => {
     for (const labels of [[], ["queue:priority"], ["queue:hold"], ["queue:failed"]]) {
       const { api, asked } = fake(labels, 3);
-      expect(await queuedBehind({ pull: 7, sha, api })).toBe(0);
+      expect(await queuedBehind({ pull: 7, sha, api })).toBe(null);
       expect(asked).toEqual(["pulls/7"]);
     }
   });
 
-  it("keeps the full tier at the base's tip: a lone pull request, rebased there by the train, lands on its own run", async () => {
-    expect(await queuedBehind({ pull: 7, sha, api: fake(["queue"], 0).api })).toBe(0);
-    expect(await queuedBehind({ pull: 7, sha, api: fake(["queue"], undefined).api })).toBe(0);
+  it("keeps the full tier at the base's tip with nobody else in line: a lone pull request lands on its own run there", async () => {
+    const { api, asked } = fake(["queue"], 0);
+    expect(await queuedBehind({ pull: 7, sha, api })).toBe(null);
+    expect(asked).toEqual(["pulls/7", `compare/dev...${sha}`, "pulls?base=dev&state=open&per_page=100&page=1"]);
+    expect(await queuedBehind({ pull: 7, sha, api: fake(["queue"], undefined).api })).toBe(null);
+    // Who is not in line: itself, held, a draft, not queued, a fork (never boards), the train's own batch.
+    const notInLine = [
+      { number: 7, labels: ["queue"] },
+      { number: 8, labels: ["queue", "queue:hold"] },
+      { number: 9, labels: ["queue"], draft: true },
+      { number: 10, labels: ["queue:priority"] },
+      { number: 11, labels: ["queue"], fork: true },
+      { number: 12, labels: ["queue"], branch: "batch/dev-20261130120000" },
+    ];
+    expect(await queuedBehind({ pull: 7, sha, api: fake(["queue"], 0, "dev", notInLine).api, repo: "o/r" })).toBe(null);
+  });
+
+  // The train lands a pull request alone on its own run only when it is the front of a short line: behind another one
+  // in line, it rides the next batch, which cancels that run (2026-11-30: 22 full runs at dev's tip with others in
+  // line, 1,084 runner-min, none landed alone).
+  it("plans the fast tier at the base's tip when others are in line, and says who", async () => {
+    const line = [
+      { number: 7, labels: ["queue"] },
+      { number: 20, labels: ["kind:fix", "queue"] },
+      { number: 21, labels: ["queue", "queue:priority"] },
+      { number: 22, labels: ["queue", "queue:hold"] },
+    ];
+    const { api, asked } = fake(["queue"], 0, "epic/calls", line);
+    expect(await queuedBehind({ pull: 7, sha, api, repo: "o/r" })).toEqual({ behind: 0, line: [20] });
+    expect(asked).toEqual([
+      "pulls/7",
+      `compare/epic/calls...${sha}`,
+      "pulls?base=epic/calls&state=open&per_page=100&page=1",
+      runsOf(20),
+      "pulls/7/files?per_page=100&page=1",
+      "issues/7/comments?per_page=100&page=1",
+    ]);
+  });
+
+  // The train never boards one whose head is red in CI: it waits in line until a re-run or a push. 2026-11-30: #9580 at
+  // dev's tip planned the fast tier "behind #9564, #9406 in line", both red, rode no batch, and waited an hour for the
+  // train's rebase and its full run.
+  it("counts no one red in CI on its head as in line: at the tip with only such ones it plans everything", async () => {
+    const red = (number: number, conclusion = "failure") => ({ number, labels: ["queue"], runs: [{ id: 5, conclusion: "success" }, { id: 9, conclusion }] });
+    const { api, asked } = fake(["queue"], 0, "dev", [red(20), red(21, "timed_out")]);
+    expect(await queuedBehind({ pull: 7, sha, api, repo: "o/r" })).toBe(null);
+    expect(asked).toEqual(["pulls/7", `compare/dev...${sha}`, "pulls?base=dev&state=open&per_page=100&page=1", runsOf(20), runsOf(21)]);
+    // Can board, or may soon: no run yet, green, still going (a re-run of its red one too), or red only before a newer
+    // run that was cancelled or skipped after a green one. Runs of another workflow or repository say nothing.
+    for (const runs of [
+      [],
+      [{ id: 9 }],
+      [{ id: 9, status: "in_progress", conclusion: null }],
+      [{ id: 9, status: "queued", conclusion: null }, { id: 4, conclusion: "failure" }],
+      [{ id: 4, conclusion: "failure" }, { id: 6 }, { id: 9, conclusion: "cancelled" }, { id: 8, conclusion: "skipped" }],
+      [{ id: 6 }, { id: 9, conclusion: "failure", path: ".github/workflows/e2e.yml" }, { id: 10, conclusion: "failure", repo: "fork/r" }],
+    ] as Run[][]) {
+      const line = [red(20), { number: 21, labels: ["queue"], runs }, red(22)];
+      const { api, asked } = fake(["queue"], 0, "dev", line);
+      expect(await queuedBehind({ pull: 7, sha, api, repo: "o/r" }), JSON.stringify(runs)).toEqual({ behind: 0, line: [21] });
+      // It stops at the first one that can board.
+      expect(asked.includes(runsOf(22))).toBe(false);
+    }
+    // Red past a newer cancelled run is still red.
+    const cancelled = { number: 20, labels: ["queue"], runs: [{ id: 4 }, { id: 6, conclusion: "failure" }, { id: 9, conclusion: "cancelled" }] };
+    expect(await queuedBehind({ pull: 7, sha, api: fake(["queue"], 0, "dev", [cancelled]).api, repo: "o/r" })).toBe(null);
+  });
+
+  it("plans everything when a line member's runs do not read", async () => {
+    const { api } = fake(["queue"], 0, "dev", [{ number: 20, labels: ["queue"] }]);
+    const failing = async (path: string) => {
+      if (path === runsOf(20)) throw new Error(`${path}: HTTP 502`);
+      return api(path);
+    };
+    await expect(queuedBehind({ pull: 7, sha, api: failing, repo: "o/r" })).rejects.toThrow("HTTP 502");
+  });
+
+  // The train never boards or rebases one that changes a workflow (the queue app may not push workflows): it lands it
+  // only alone on its own CI Success at the tip, and nothing would start that run again.
+  it("keeps the full tier at the base's tip for one that changes a workflow, whoever is in line", async () => {
+    const line = [{ number: 20, labels: ["queue"] }];
+    const app = { filename: "apps/ui/src/App.tsx" };
+    for (const files of [
+      [app, { filename: ".github/workflows/ci.yml" }],
+      [{ filename: ".github/workflows/new.yml", previous_filename: ".github/old.yml" }],
+      [{ filename: ".github/old.yml", previous_filename: ".github/workflows/old.yml" }],
+      // More files than it reads: a doubt.
+      [Array(100).fill(app), Array(100).fill(app), Array(100).fill(app)],
+    ] as (File[] | File[][])[]) {
+      expect(await queuedBehind({ pull: 7, sha, api: fake(["queue"], 0, "dev", line, [], files).api, repo: "o/r" }), JSON.stringify(files).slice(0, 80)).toBe(null);
+    }
+    // Others in .github/ are no workflow; behind its base the answer is today's (the train sends it to a person).
+    expect(await queuedBehind({ pull: 7, sha, api: fake(["queue"], 0, "dev", line, [], [{ filename: ".github/dependabot.yml" }]).api, repo: "o/r" })).toEqual({ behind: 0, line: [20] });
+    const { api, asked } = fake(["queue"], 2, "dev", line, [], [{ filename: ".github/workflows/ci.yml" }]);
+    expect(await queuedBehind({ pull: 7, sha, api, repo: "o/r" })).toEqual({ behind: 2, line: [] });
+    expect(asked.some((p) => p.includes("/files"))).toBe(false);
+  });
+
+  // The train sends one alone when the others in line cannot board yet (CI pending, a review hold), rebased onto the tip
+  // with a fresh commit, and lands it only on that commit's full run: planned fast, it never would, and nothing else
+  // boards while it flies.
+  it("keeps the full tier for the merge train's own rebase of a lone pull request, whoever is in line", async () => {
+    const { positionText } = await import("../merge-train.mjs");
+    const line = [{ number: 20, labels: ["queue"] }];
+    const pr = { number: 7, sha: "5".repeat(40) };
+    const flying = positionText("dev", pr, 0, 0, pr.sha, { sha, baseSha: "4".repeat(40), at: "2026-11-30T15:00:00.000Z", retried: false });
+    expect(flying).toContain(sha);
+    expect(await queuedBehind({ pull: 7, sha, api: fake(["queue"], 0, "dev", line, ["Review: approved", flying]).api, repo: "o/r" })).toBe(null);
+    // Its mark for another head (an earlier flight, an author's push since), one that does not read, or the mark
+    // outside the train's position comment say nothing.
+    const earlier = positionText("dev", pr, 0, 0, pr.sha, { sha: "3".repeat(40), baseSha: "4".repeat(40), at: "2026-11-30T15:00:00.000Z", retried: false });
+    for (const comments of [[earlier], ["<!-- merge-train:position --> <!-- merge-train:alone {sha: nope} -->"], [`<!-- merge-train:alone {"sha":"${sha}"} -->`]]) {
+      expect(await queuedBehind({ pull: 7, sha, api: fake(["queue"], 0, "dev", line, comments).api, repo: "o/r" })).toEqual({ behind: 0, line: [20] });
+    }
+    // More comments than it reads: a doubt, so everything runs.
+    const full = Array.from({ length: 100 }, () => "LGTM");
+    const { api, asked } = fake(["queue"], 0, "dev", line, [full, full, full]);
+    expect(await queuedBehind({ pull: 7, sha, api, repo: "o/r" })).toBe(null);
+    expect(asked.filter((p) => p.startsWith("issues/"))).toHaveLength(3);
+  });
+
+  it("reads the line past a full page, and at most three pages: past them it plans everything", async () => {
+    const page = (from: number) => Array.from({ length: 100 }, (_, i) => ({ number: from + i, labels: ["kind:fix"] }));
+    const pages = [page(100), page(200), [{ number: 300, labels: ["queue"] }]];
+    expect(await queuedBehind({ pull: 7, sha, api: fake(["queue"], 0, "dev", pages).api, repo: "o/r" })).toEqual({ behind: 0, line: [300] });
+    const far = [page(100), page(200), page(300), [{ number: 400, labels: ["queue"] }]];
+    const { api, asked } = fake(["queue"], 0, "dev", far);
+    expect(await queuedBehind({ pull: 7, sha, api, repo: "o/r" })).toBe(null);
+    expect(asked.filter((p) => p.startsWith("pulls?"))).toHaveLength(3);
+  });
+
+  // Leaving draft once its fast tier passed: the feeder adds `queue` on its next pass, and the train would cancel a full
+  // run planned before that.
+  describe("without `queue` yet, its fast tier green on this head", () => {
+    const repo = "o/r";
+    const own = 900;
+    const runsPath = `actions/workflows/ci.yml/runs?event=pull_request&head_sha=${sha}&per_page=100`;
+    const draftRun = (over: object = {}) => ({
+      id: 899,
+      head_sha: sha,
+      status: "completed",
+      conclusion: "success",
+      path: ".github/workflows/ci.yml",
+      head_repository: { full_name: repo },
+      pull_requests: [{ number: 7 }],
+      html_url: "https://github.com/o/r/actions/runs/899",
+      ...over,
+    });
+    /** `reads`: the pull request as each read of it finds it. */
+    const waiting = (reads: { labels?: string[]; draft?: boolean; head?: string }[], { behind = 3, runs = [draftRun()], gate = "CI Success (draft)", line = [] as number[] } = {}) => {
+      const asked: string[] = [];
+      let settled = 0;
+      let read = 0;
+      const api = async (path: string) => {
+        asked.push(path);
+        if (path === "pulls/7") {
+          const pr = reads[Math.min(read++, reads.length - 1)];
+          return { labels: (pr.labels ?? []).map((name) => ({ name })), draft: pr.draft ?? false, head: { sha: pr.head ?? sha }, base: { ref: "dev" } };
+        }
+        if (path === `compare/dev...${sha}`) return { behind_by: behind };
+        if (path === "pulls?base=dev&state=open&per_page=100&page=1")
+          return line.map((number) => ({ number, draft: false, labels: [{ name: "queue" }], head: { ref: `issue-${number}`, sha: headOf(number), repo: { full_name: repo } } }));
+        if (line.some((number) => path === runsOf(number))) return { workflow_runs: [] };
+        if (path === "issues/7/comments?per_page=100&page=1") return [];
+        if (path === "pulls/7/files?per_page=100&page=1") return [{ filename: "apps/ui/src/App.tsx" }];
+        if (path === runsPath) return { workflow_runs: runs };
+        const job = path.match(/^actions\/runs\/(\d+)\/jobs\?per_page=100$/);
+        if (job) return { jobs: [{ name: gate, conclusion: "success" }] };
+        throw new Error(path);
+      };
+      const settle = async () => {
+        settled++;
+      };
+      return { asked, settled: () => settled, ask: () => queuedBehind({ pull: 7, sha, api, run: own, repo, settle, polls: 4 }) };
+    };
+
+    it("names the labels and the gate as the merge train does", async () => {
+      const train = await import("../merge-train.mjs");
+      expect([QUEUE, HOLD, DRAFT_GATE]).toEqual([train.LABEL.queue, train.HOLD, train.DRAFT_GATE]);
+    });
+
+    it("plans the fast tier when the feeder adds `queue` while it waits", async () => {
+      const { ask, asked, settled } = waiting([{}, {}, { labels: ["queue"] }]);
+      expect(await ask()).toEqual({ behind: 3, line: [] });
+      expect(settled()).toBe(2);
+      expect(asked.slice(0, 4)).toEqual(["pulls/7", `compare/dev...${sha}`, runsPath, "actions/runs/899/jobs?per_page=100"]);
+    });
+
+    // 2026-11-30: #9522, #9469, #9468, #9498 and #9472 got `queue` 1 to 51 s after planning everything at dev's tip.
+    it("waits at the base's tip too when others are in line", async () => {
+      const { ask, asked, settled } = waiting([{}, {}, { labels: ["queue"] }], { behind: 0, line: [20] });
+      expect(await ask()).toEqual({ behind: 0, line: [20] });
+      expect(settled()).toBe(2);
+      expect(asked.slice(0, 6)).toEqual([
+        "pulls/7",
+        `compare/dev...${sha}`,
+        "pulls?base=dev&state=open&per_page=100&page=1",
+        runsOf(20),
+        "pulls/7/files?per_page=100&page=1",
+        "issues/7/comments?per_page=100&page=1",
+      ]);
+    });
+
+    it("runs everything when `queue` does not come in time", async () => {
+      const { ask, settled } = waiting([{}]);
+      expect(await ask()).toBe(null);
+      expect(settled()).toBe(4);
+    });
+
+    it("stops waiting, and runs everything, on `queue:hold`, a draft again or another head", async () => {
+      for (const then of [{ labels: ["queue:hold"] }, { draft: true }, { head: "7".repeat(40) }]) {
+        const { ask, settled } = waiting([{}, then, { labels: ["queue"] }]);
+        expect(await ask()).toBe(null);
+        expect(settled()).toBe(1);
+      }
+    });
+
+    it("does not wait at the base's tip with nobody in line, held, or without a green fast tier of this pull request on this head", async () => {
+      for (const [reads, opts] of [
+        [[{}], { behind: 0 }],
+        [[{ labels: ["queue:hold"] }], {}],
+        [[{ labels: ["queue:priority", "queue:hold"] }], {}],
+        [[{}], { runs: [] }],
+        [[{}], { gate: "CI Success" }],
+        [[{}], { runs: [draftRun({ conclusion: "failure" })] }],
+        [[{}], { runs: [draftRun({ status: "in_progress", conclusion: null })] }],
+        [[{}], { runs: [draftRun({ id: own })] }],
+        [[{}], { runs: [draftRun({ pull_requests: [{ number: 8 }] })] }],
+        [[{}], { runs: [draftRun({ head_repository: { full_name: "fork/r" } })] }],
+        [[{}], { runs: [draftRun({ path: ".github/workflows/other.yml" })] }],
+      ] as const) {
+        const { ask, settled } = waiting([...reads, { labels: ["queue"] }], opts);
+        expect(await ask(), JSON.stringify([reads, opts])).toBe(null);
+        expect(settled()).toBe(0);
+      }
+    });
   });
 
   it("names the queue and the batch in its notice, not leaving draft", () => {
     const notice = plan(["apps/website/app/page.tsx"], { draft: true, queued: true }).why.find((w) => w.startsWith("Queued"));
     expect(notice).toBe(
-      "Queued and behind its base: the fast tier only (lint and types, the affected unit tests, Website). The merge train boards it on this run, and its batch's full run is the gate",
+      "Queued, behind its base or behind others in line: the fast tier only (lint and types, the affected unit tests, Website). The merge train boards it on this run, and its batch's full run is the gate",
     );
     expect(plan(["apps/ui/src/App.tsx"], { draft: true, queued: true })).toMatchObject({ full: false, affected: true, packages: false, app: false });
   });
@@ -671,7 +1024,7 @@ describe("the notice of a green fast tier", () => {
 
   const gate = (draft: string, leftDraft: string, queued = "") => {
     // The fast tier: lint and the affected tests passed, every other job skipped as its gate said.
-    const skipped = ["FRONTEND_TESTS", "FRONTEND_BUILD", "PACKAGES_TESTS", "CLI_ARM64", "TAURI", "WEBSITE", "WEBSITE_E2E", "DESKTOP_MEDIA", "DESKTOP_MACOS"].map((j) => [j, "skipped"]);
+    const skipped = ["FRONTEND_TESTS", "FRONTEND_BUILD", "PACKAGES_TESTS", "INTEGRATION_TESTS", "CLI_ARM64", "TAURI", "WEBSITE", "WEBSITE_E2E", "DESKTOP_MEDIA", "DESKTOP_MACOS"].map((j) => [j, "skipped"]);
     const off = ["RUST", "WEBSITE_GATE", "WEBSITE_E2E_GATE", "APP", "PACKAGES"].map((g) => [g, "false"]);
     const ok = { ...Object.fromEntries([...skipped, ...off]), CHANGES: "success", FRONTEND_CHECKS: "success", AFFECTED: "success", LINT: "true", AFFECTED_GATE: "true" };
     const run = bash(script("ci-success", "Check all jobs passed"), { ...ok, DRAFT: draft, LEFT_DRAFT: leftDraft, QUEUED: queued, FULL: "false", TESTED: "false" });
@@ -722,7 +1075,7 @@ describe("the errors of a red CI Success", () => {
   const script = body.split(/\n(?! {10}| *\n)/)[0].replace(/^ {10}/gm, "");
   /** The full tier on a ready pull request with app changes: every job ran and passed, but for `results`. */
   const gate = (results: Record<string, string>) => {
-    const jobs = ["FRONTEND_CHECKS", "FRONTEND_TESTS", "PACKAGES_TESTS", "CLI_ARM64", "FRONTEND_BUILD", "TAURI", "WEBSITE", "WEBSITE_E2E", "DESKTOP_MEDIA", "DESKTOP_MACOS"];
+    const jobs = ["FRONTEND_CHECKS", "FRONTEND_TESTS", "PACKAGES_TESTS", "INTEGRATION_TESTS", "CLI_ARM64", "FRONTEND_BUILD", "TAURI", "WEBSITE", "WEBSITE_E2E", "DESKTOP_MEDIA", "DESKTOP_MACOS"];
     const plan = { CHANGES: "success", DRAFT: "false", TESTED: "false", FULL: "true", AFFECTED_GATE: "false", AFFECTED: "skipped", LINT: "true", PACKAGES: "true", RUST: "true", WEBSITE_GATE: "true", WEBSITE_E2E_GATE: "true", APP: "true" };
     const run = spawnSync("bash", ["-c", script], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", ...plan, ...Object.fromEntries(jobs.map((j) => [j, "success"])), ...results } });
     return { status: run.status, errors: run.stdout.split("\n").filter((l) => l.startsWith("::error::")) };
@@ -732,8 +1085,40 @@ describe("the errors of a red CI Success", () => {
     expect(gate({})).toEqual({ status: 0, errors: [] });
     expect(gate({ TAURI: "failure", WEBSITE_E2E: "skipped" })).toEqual({
       status: 1,
-      errors: ["::error::Tauri Backend ended failure", "::error::Website browser checks was skipped, but this change needs it"],
+      errors: ["::error::Tauri Backend ended failure", "::error::Website browser checks (1/4 to 4/4) was skipped, but this change needs it"],
     });
+    // The package tests that start real peers run in their own job: a run that skipped it did not test the packages.
+    // Its two runners share one result, so the error names their range.
+    expect(gate({ INTEGRATION_TESTS: "skipped" })).toEqual({ status: 1, errors: ["::error::Integration tests (1/2 to 2/2) was skipped, but this change needs it"] });
+    expect(gate({ INTEGRATION_TESTS: "failure" })).toEqual({ status: 1, errors: ["::error::Integration tests (1/2 to 2/2): one or more shards ended failure"] });
+  });
+
+  it("names the range of the draft's unit test groups, since their one result does not say which failed", () => {
+    const draft = { DRAFT: "true", FULL: "false", AFFECTED_GATE: "true", FRONTEND_TESTS: "skipped", FRONTEND_BUILD: "skipped" };
+    expect(gate({ ...draft, AFFECTED: "failure" })).toEqual({ status: 1, errors: ["::error::Affected unit tests (draft 1/4 to 4/4): one or more groups ended failure"] });
+    expect(gate({ ...draft, AFFECTED: "skipped" })).toEqual({ status: 1, errors: ["::error::Affected unit tests (draft 1/4 to 4/4) was skipped, but this change needs it"] });
+  });
+
+  it("names each job as the run page does, and a matrix by its range", () => {
+    // `check "<name>" "$VAR" ...`, and the job whose result VAR holds (`VAR: ${{ needs.<job>.result }}`).
+    const checks = [...script.matchAll(/^check "([^"]+)" "\$(\w+)"/gm)];
+    expect(checks.length).toBeGreaterThan(10);
+    for (const [, name, env] of checks) {
+      const id = new RegExp(`^ {10}${env}: \\$\\{\\{ needs\\.([\\w-]+)\\.result \\}\\}$`, "m").exec(job("ci-success"))?.[1] ?? "";
+      const shown = /^ {4}name: (.+)$/m.exec(job(id))?.[1] ?? "";
+      const matrix = /\$\{\{ matrix\.(\w+) \}\}\/(\d+)/.exec(shown);
+      if (!matrix) {
+        expect(shown.startsWith(name), `${name} is not the start of ${shown}`).toBe(true);
+        continue;
+      }
+      const [, key, count] = matrix;
+      expect(job(id)).toMatch(new RegExp(`^ {8}${key}: \\[${Array.from({ length: Number(count) }, (_, i) => i + 1).join(", ")}\\]$`, "m"));
+      const range = shown.replace(matrix[0], `1/${count} to ${count}/${count}`);
+      expect(name).toBe(range);
+      // The gate is the draft's for the draft's groups, the full tier's for the rest.
+      const draft = key === "group" ? { DRAFT: "true", FULL: "false", AFFECTED_GATE: "true", FRONTEND_TESTS: "skipped", FRONTEND_BUILD: "skipped" } : {};
+      expect(gate({ ...draft, [env]: "failure" }).errors).toEqual([`::error::${range}: one or more ${key}s ended failure`]);
+    }
   });
 
   it("blames Changed paths, not the plan, when that job did not pass", () => {

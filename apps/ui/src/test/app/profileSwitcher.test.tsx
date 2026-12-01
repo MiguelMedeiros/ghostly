@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HashRouter, Route, Routes, useLocation } from "react-router-dom";
@@ -9,7 +12,7 @@ import { I18nProvider } from "../../contexts/I18nContext";
 import { LockScreenProvider } from "../../contexts/LockScreenContext";
 import { SettingsProvider } from "../../contexts/SettingsContext";
 import { openProfileSwitcher } from "../../hooks/useProfileSwitcher";
-import { activeProfileId, createProfile, lastRouteOf, pendingSwitch, prefixOf, renameProfile, settingsKeyFor, type ProfileEntry } from "../../lib/profiles";
+import { activeProfileId, createProfile, lastRouteOf, pendingSwitch, prefixOf, renameProfile, ROUTE_RETURNS, settingsKeyFor, switchProfile, type ProfileEntry } from "../../lib/profiles";
 import { fakeEngine } from "../fakeEngine";
 import { shownInName } from "../labelInName";
 import { renderApp } from "../render";
@@ -173,6 +176,16 @@ describe("the account switcher on the account bar", () => {
     expect(screen.queryByTestId("profile-switcher")).not.toBeInTheDocument();
   });
 
+  it("opens once while Alt+Shift+P is held down, as Ctrl+N does", () => {
+    createProfile("Work");
+    renderBar();
+    fireEvent.keyDown(window, { code: "KeyP", key: "P", altKey: true, shiftKey: true });
+    for (let i = 0; i < 3; i++) {
+      expect(fireEvent.keyDown(window, { code: "KeyP", key: "P", altKey: true, shiftKey: true, repeat: true })).toBe(false);
+    }
+    expect(screen.getByTestId("profile-switcher")).toBeInTheDocument();
+  });
+
   it("stays shut on Alt+Shift+P behind a modal dialog or the lock screen, and opens again once it is gone", async () => {
     createProfile("Work");
     const { user } = renderBar();
@@ -327,5 +340,33 @@ describe("where a profile reopens", () => {
     expect(lastRouteOf("")).toBe("/");
     localStorage.setItem(`${prefixOf("")}last_route`, "/join/group1/secret");
     expect(lastRouteOf("")).toBe("/");
+  });
+
+  // Settings' sections, Saved, Tasks and Apps were dropped when left: switching back opened the chat list.
+  it.each(["/settings/appearance", "/settings/advanced", "/settings/gone", "/settings", "/saved", "/tasks", "/apps", "/wallet", "/chat/abc123"])("is %s when it was left there", (route) => {
+    const work = createProfile("Work");
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    window.history.replaceState(null, "", `#${route}?from=test`);
+    switchProfile(work.id);
+    vi.clearAllTimers();
+    expect(lastRouteOf("")).toBe(route);
+  });
+
+  it.each(["/shared", "/new", "/scan", "/chat/abc123/key", "/settings/appearance/more", "/join/group1/secret"])("is the chat list when it was left on %s", (route) => {
+    const work = createProfile("Work");
+    localStorage.setItem(`${prefixOf("")}last_route`, "/wallet");
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    window.history.replaceState(null, "", `#${route}`);
+    switchProfile(work.id);
+    vi.clearAllTimers();
+    expect(lastRouteOf("")).toBe("/");
+  });
+
+  // A route added to the router without a word on it here would be dropped again, or kept when it carries keys.
+  it("is decided for every route of the router", () => {
+    const router = readFileSync(join(fileURLToPath(import.meta.url), "../../../Root.tsx"), "utf8");
+    const routes = [...router.matchAll(/<Route\s+path="([^"]+)"/g)].map((match) => match[1]).filter((path) => path !== "*");
+    expect(routes.length).toBeGreaterThan(10);
+    expect([...routes].sort()).toEqual(Object.keys(ROUTE_RETURNS).sort());
   });
 });

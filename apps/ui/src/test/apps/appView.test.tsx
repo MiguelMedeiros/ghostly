@@ -13,6 +13,7 @@ import { setAppOpener } from "../../lib/apps/open";
 import type { AppOpener } from "../../lib/apps/open";
 import { appWithContact, chatApp, chatAppOver, requestOpenInChat, takeOpenRequest, updateChatApp, useChatAppCovers } from "../../lib/apps/running";
 import { saveSession } from "../../lib/storage";
+import { translatorFor } from "../../locales";
 import type { ChatSession } from "../../lib/types";
 import type { InstalledAppView } from "@ghostly/browser/engine/apps";
 import { Route, Routes, useLocation } from "react-router-dom";
@@ -181,7 +182,7 @@ describe("a mini-app in a chat (WISP 1200 § Per client, web)", () => {
     await act(() => open(REF, "link-1"));
     const app = screen.getByTestId("mini-app");
     expect(app).toBeVisible();
-    expect(app).toHaveAccessibleName("Chess with Ana");
+    expect(app).toHaveAccessibleName("⁨Chess⁩ with ⁨Ana⁩");
     expect(within(app).getByTestId("mini-app-title")).toHaveTextContent("Chess");
     expect(within(app).getByTestId("mini-app-with")).toHaveTextContent("with Ana");
     expect(within(app).getByTestId("mini-app-avatar")).toBeInTheDocument();
@@ -203,6 +204,26 @@ describe("a mini-app in a chat (WISP 1200 § Per client, web)", () => {
     expect(within(screen.getByTestId("mini-app")).getByTestId("app-connection-options")).toHaveAttribute("data-state", "waiting");
     act(() => fakeEngine.update({ links: [ana(true)] }));
     expect(within(screen.getByTestId("mini-app")).getByTestId("app-connection-options")).toHaveAttribute("data-state", "connected");
+  });
+
+  /** A chat not live yet whose contact's app dials, the contact sharing `peerNick`. */
+  const notLive = (peerNick: string) => linkView({ id: "link-1", peerPubKeyZ32: "peer", profile: "paired-chat/1", peerNick,
+    pairing: { status: "connecting" } as LinkView["pairing"], dataLink: "idle", peerParticipationKey: "saved", liveDialer: "contact" } as Partial<LinkView>);
+
+  it("names the contact in its connection panel as the chat does, a name given on this device first", async () => {
+    windowIs(false);
+    renderApp(<ChatAppPanel linkId="link-1" sessionId="s1" contact={{ name: "Mom", named: true }} peerKey="peer" />);
+    act(() => fakeEngine.update({ links: [notLive("Ana")] }));
+    await act(() => open(REF, "link-1"));
+    expect(within(screen.getByTestId("mini-app")).getByTestId("connection-not-live")).toHaveTextContent("Mom's app connects to this one");
+  });
+
+  it("says your contact in its connection panel when the chat has only the contact's key", async () => {
+    windowIs(false);
+    renderApp(<ChatAppPanel linkId="link-1" sessionId="s1" contact={{ name: "Contact · abcdef", named: false }} peerKey="peer" />);
+    act(() => fakeEngine.update({ links: [notLive("")] }));
+    await act(() => open(REF, "link-1"));
+    expect(within(screen.getByTestId("mini-app")).getByTestId("connection-not-live")).toHaveTextContent("Your contact's app connects to this one");
   });
 
   it("on a wide screen sits beside the chat, goes full width and back, and Close stops it", async () => {
@@ -446,6 +467,13 @@ describe("a mini-app in a chat (WISP 1200 § Per client, web)", () => {
     }
   });
 
+  it("the chat-pane flex layout lives in index.css so a beside-chat app lays out before lazy panels load", () => {
+    const css = readFileSync(join(fileURLToPath(import.meta.url), "../../..", "index.css"), "utf8");
+    const rule = /\.chat-pane\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+    expect(rule).toMatch(/display:\s*flex/);
+    expect(rule).toMatch(/container:\s*chat-pane\s*\/\s*inline-size/);
+  });
+
   it("opened with the contact's identities open, sits beside a chat with room for it, as when it opened first", async () => {
     // The chat's page at 1366 px beside the chat list: 946 px. With an app beside the chat, the identities lie over it
     // there (contact-panel.css), whichever opened first. Measured with the identities docked while the app was still
@@ -595,11 +623,38 @@ describe("a mini-app in a chat (WISP 1200 § Per client, web)", () => {
     windowIs(false);
     panel();
     const t = ((key: string, vars: Record<string, string>) => key === "apps.view.with" ? `${vars.title} with ${vars.name}` : key === "apps.view.withSharing" ? `${vars.title} · sharing a file with ${vars.name}` : key) as never;
-    expect(appWithContact("Chess", "link-1", t)).toBe("Chess with Ana");
-    expect(appWithContact("Chess", "link-1", t, true)).toBe("Chess · sharing a file with Ana");
+    expect(appWithContact("Chess", "link-1", t)).toBe("⁨Chess⁩ with ⁨Ana⁩");
+    expect(appWithContact("Chess", "link-1", t, true)).toBe("⁨Chess⁩ · sharing a file with ⁨Ana⁩");
     expect(appWithContact("Chess", null, t, true)).toBe("Chess");
     expect(appWithContact("Chess", null, t)).toBe("Chess");
     expect(appWithContact("Chess", "link-other", t)).toBe("Chess");
+  });
+
+  it("in every language, a Desktop app window's title keeps an RTL contact's name and a title ending in punctuation each in its own direction", () => {
+    windowIs(false);
+    renderApp(<ChatAppPanel linkId="link-1" sessionId="s1" contact={{ name: "سارة", named: true }} peerKey="peer" />);
+    for (const language of ["en", "pt", "es", "fr", "it", "zh", "ja", "ar"] as const) {
+      const t = translatorFor(language);
+      for (const serving of [false, true]) {
+        const title = appWithContact("Hunt!", "link-1", t, serving);
+        expect(title, language).toBe(t(serving ? "apps.view.withSharing" : "apps.view.with", { title: "⁨Hunt!⁩", name: "⁨سارة⁩" }));
+        expect(title.split("⁨"), language).toHaveLength(3);
+      }
+    }
+  });
+
+  it("in ar on a phone, the panel's dialog is named with the app's title and the contact's name each in its own direction, and says while it shares a file", async () => {
+    windowIs(true);
+    const hunt = { ...host, entry: async () => ({ ...(await host.entry({} as never)), title: "Hunt!" }) } as unknown as AppsPlatform;
+    const openHunt = webOpener({ apps: () => hunt, nameIn: nameInChat, closeLabel: () => "Close" });
+    renderApp(<ChatAppPanel linkId="link-1" sessionId="s1" contact={{ name: "سارة", named: true }} peerKey="peer" />, { language: "ar" });
+    act(() => fakeEngine.update({ links: [ana(true)] }));
+    await act(() => openHunt(REF, "link-1"));
+    const dialog = screen.getByTestId("mini-app");
+    expect(dialog).toHaveAttribute("role", "dialog");
+    expect(dialog).toHaveAttribute("aria-label", "⁨Hunt!⁩ مع ⁨سارة⁩");
+    act(() => updateChatApp("link-1", { serving: true }));
+    expect(dialog).toHaveAttribute("aria-label", "⁨Hunt!⁩ · تشارك ملفًا مع ⁨سارة⁩");
   });
 });
 
@@ -634,7 +689,7 @@ describe("keys and focus in a mini-app", () => {
     const { user } = panel();
     screen.getByTestId("opener").focus();
     await act(() => open(REF, "link-1"));
-    const app = screen.getByRole("dialog", { name: "Chess with Ana" });
+    const app = screen.getByRole("dialog", { name: "⁨Chess⁩ with ⁨Ana⁩" });
     expect(app).toHaveAttribute("aria-modal", "true");
     expect(screen.getByTestId("mini-app-back")).toHaveFocus();
     const column = app.parentElement!.querySelector(".chat-column")!;

@@ -28,17 +28,19 @@ import type { EngineServer } from "@ghostly/browser/engine/server";
 import { createInPageHost } from "@ghostly/browser/inPageHost";
 import { defaultWalletsAllowed } from "@ghostly/browser/platform/walletSetupSwitch";
 import { getIdentifier } from "@tauri-apps/api/app";
-import type { ClipboardFile, PubkyCookieSession } from "@ghostly/browser/host";
-import { followPlatformDrags } from "../lib/pastedFiles";
+import type { ClipboardFile, ClipboardFiles, PubkyCookieSession } from "@ghostly/browser/host";
+import { followPlatformDrags, type ChosenDrop } from "../lib/pastedFiles";
 import type { NodeOptions } from "@ghostly/browser/engine/node";
 import { createIrohEndpoint, createHyperEndpoint } from "./nativeTransports";
 import { desktopUpdates } from "./updates";
 import { desktopHoldFetch } from "./holdFetch";
 import { desktopIdentityFetch } from "./identityFetch";
 import { desktopLnurlFetch } from "./lnurlFetch";
+import { desktopGroupCallFetch } from "./groupCallFetch";
 import { desktopOidc } from "./oidc";
 import { desktopAtprotoHost } from "./atproto";
 import { appCommandForKey, isAppCommand, sendAppCommand } from "../lib/appCommands";
+import { setAppMenuSink } from "../lib/appMenu";
 import { nativeCallOptions, nativeDevices, type NativeCallSupport } from "./nativeCalls";
 import { setDeviceSource } from "../lib/mediaDevices";
 import { setAppBadgeTarget } from "../lib/appBadge";
@@ -52,7 +54,15 @@ import type { Translate } from "../locales/translate";
 import { webkitGtkSoundsRelease } from "../lib/webkitGtk";
 import { dockBadge } from "./dockBadge";
 import { engine } from "@ghostly/browser/platform/engine";
+import {
+  createDesktopSqliteStoragePort,
+  dropDesktopSqliteSpace,
+  readDesktopSqliteMessagesIfPresent,
+  registerExternalMessagesReader,
+  type DesktopSqliteInvoke,
+} from "@ghostly/browser/platform/desktopSqliteStorage";
 import { fileSpace, registerFileBytes } from "@ghostly/browser/shared/fileBytes";
+import { registerMessageSpaceDropper } from "@ghostly/browser/shared/idb";
 import { NativeFileBytes, type NativeInvoke } from "@ghostly/browser/shared/fileBytesNative";
 import { setWindowThemeSink } from "../lib/windowTheme";
 import { hostErrorText, serviceFraming, setServiceWindowsCloser } from "../lib/serviceWindows";
@@ -395,10 +405,12 @@ export function desktopApps(runsApps: boolean) {
 
 /** A file Rust put on its paste shelf (a paste's, a drop's): read by token, never by path. */
 interface ShelvedItem { token: string; name: string | null; size: number; mime: string | null }
+/** What a paste or a drop brought onto the shelf, and the names of the files Rust left out of it. */
+interface Shelved { items: ShelvedItem[]; pastLimit: string[]; leftOut: string[] }
 
 /** Shelved files as the page reads them. Once read (or not), Rust lets them go (`incoming_share_done`). */
-function shelved(items: ShelvedItem[]): ClipboardFile[] {
-  return items.map(({ token, ...item }) => ({
+function shelved({ items, pastLimit, leftOut }: Shelved): ClipboardFiles {
+  const files: ClipboardFile[] = items.map(({ token, ...item }) => ({
     ...item,
     read: async (offset: number, length: number) => {
       const bytes = await invoke<ArrayBuffer | number[]>("read_pasted_bytes", { token, offset, length });
@@ -406,6 +418,7 @@ function shelved(items: ShelvedItem[]): ClipboardFile[] {
     },
     done: () => void invoke("incoming_share_done", { tokens: [token] }).catch(() => {}),
   }));
+  return Object.assign(files, { pastLimit, leftOut });
 }
 
 /**
@@ -417,6 +430,9 @@ export function createDesktopHost(version: string, calls: NativeCallSupport | nu
   // The title bar follows the app's Light / Dark choice (null: the system's). On a Mac this is the app's appearance, so
   // the page's `prefers-color-scheme` follows it too, and comes back to the system's with System.
   setWindowThemeSink((value) => void invoke("plugin:window|set_theme", { label: "main", value }).catch(() => {}));
+  // The Mac menu bar's titles in the app's language (`set_menu_titles`; Linux and Windows have no menu bar, and the
+  // command does nothing there).
+  setAppMenuSink((titles) => void invoke("set_menu_titles", { titles }).catch(() => {}));
   // Every step of a link's way to a live connection goes to the app's log (see `diagnostic_log`), so a
   // pairing that took long can be read back afterwards, step by step.
   setLinkTraceSink((line) => void invoke("diagnostic_log", { line: `link ${line}` }).catch(() => {}));
@@ -431,22 +447,31 @@ export function createDesktopHost(version: string, calls: NativeCallSupport | nu
   // Files sent and received are real files in the app's data folder, written and read through Rust. Android's IPC is
   // JSON only: there the bytes go as base64url.
   registerFileBytes("native", async () => new NativeFileBytes(invoke as NativeInvoke, { jsonIpc: androidApp() }), true);
+  const sqliteInvoke = invoke as DesktopSqliteInvoke;
+  const desktopSqliteOn = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window && !androidApp();
+  if (!androidApp()) {
+    registerMessageSpaceDropper((space) => dropDesktopSqliteSpace(sqliteInvoke, space));
+    registerExternalMessagesReader((space) => (desktopSqliteOn() ? readDesktopSqliteMessagesIfPresent(sqliteInvoke, space) : Promise.resolve(null)));
+  }
+  const desktopStorage = androidApp() ? undefined : createDesktopSqliteStoragePort({ invoke: sqliteInvoke, available: desktopSqliteOn });
   // The unread count, as the web app's icon has it (muted chats left out), on the Dock icon.
   setAppBadgeTarget(dockBadge());
   // WebKitGTK names another app's dragged files to the page by their address only: Rust says when such a drag is over
   // the window and holds the files of its drop, which the page reads as a paste's (Linux; elsewhere it never says). On a
   // chat Rust picks them on the page's file input instead: read from the disk as they are sent, as + → Document's.
-  const draggedOver = followPlatformDrags(async () => shelved(await invoke<ShelvedItem[]>("read_dropped_files")), window,
-    () => invoke<number>("choose_dropped_files"));
+  const draggedOver = followPlatformDrags(async () => shelved(await invoke<Shelved>("read_dropped_files")), window,
+    () => invoke<ChosenDrop>("choose_dropped_files"));
   void listen<boolean>("file-drag", ({ payload }) => draggedOver(payload === true)).catch(() => {});
   // Android opens no contact's app (`viewer` is Desktop's).
   if (!androidApp()) noteChatsOnce();
   const apps = desktopApps(appsPlatform());
-  const node: NodeOptions = { nativeTransports: { "iroh/1": createIrohEndpoint, "hyperdht/1": createHyperEndpoint }, nativeIrohRelays: true, transport: createTauriTransport(), pollIntervals: DHT_POLL_INTERVALS, localFetch: tauriLocalFetch, platform: "desktop", invoke,
+  const node: NodeOptions = { ...(desktopStorage && { storage: desktopStorage }), nativeTransports: { "iroh/1": createIrohEndpoint, "hyperdht/1": createHyperEndpoint }, nativeIrohRelays: true, transport: createTauriTransport(), pollIntervals: DHT_POLL_INTERVALS, localFetch: tauriLocalFetch, platform: "desktop", invoke,
     // Wake-ups go from Rust: push services answer without CORS, which a WebView would enforce (WISP 401 § Wake-up push).
     pushSend: (request) => invoke<number>("push_send", { url: request.url, headers: Object.entries(request.headers), body: toBase64Url(request.body) }),
-    // A Lightning address whose service redirects is asked from Rust, which checks every hop before following it.
+    // A Lightning address service, its redirects and its callback are asked from Rust, on public addresses only.
     lnurlFetch: desktopLnurlFetch(invoke),
+    // A group's call node, the same way: a node the group's admin points at this network is not reached.
+    groupCallFetch: desktopGroupCallFetch(invoke),
     // Held items are read from the contact's storage on public addresses only, which Rust checks and a WebView cannot.
     holdFetch: desktopHoldFetch(invoke),
     // A contact's identity proof and public data, the same way: a name the contact points at this network is not reached.
@@ -492,7 +517,7 @@ export function createDesktopHost(version: string, calls: NativeCallSupport | nu
     // A paste the webview showed the page nothing of (no files, no text): Rust looks for copied files or a picture.
     // Their bytes stay in Rust, read by token; the page never names a path. Once the page has them, Rust lets them
     // go (`incoming_share_done`, named after a share, takes a paste's tokens too): a pasted picture's PNG is not kept.
-    readClipboardFiles: async () => shelved(await invoke<ShelvedItem[]>("read_clipboard_files")),
+    readClipboardFiles: async () => shelved(await invoke<Shelved>("read_clipboard_files")),
     // The WebView's copy cannot mark one sensitive, and every system keeps copies somewhere: Android's preview and
     // keyboards, Windows' clipboard history and cloud clipboard, clipboard managers on macOS and Linux. A secret (an
     // invite, a device's link, ecash) is copied natively, marked so (Kotlin on Android, arboard on Desktop).

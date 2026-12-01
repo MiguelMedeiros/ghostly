@@ -79,7 +79,7 @@ export const UNIT_PROJECTS = [
   {
     name: "ui", cwd: ".", args: ["-c", "apps/ui/vitest.ui.config.ts"],
     sources: ["packages/core/src/**", "packages/browser/src/**", "packages/react/**", "apps/ui/src/**"],
-    whole: ["apps/ui/vitest.ui.config.ts", "apps/ui/src/test/setup.ts", "packages/browser/vite-plugin.ts", "packages/core/src/index.ts", "tools/vitest.shared.ts"],
+    whole: ["apps/ui/vitest.ui.config.ts", "apps/ui/src/test/setup.ts", "packages/browser/vite-plugin.ts", "packages/core/src/index.ts", "tools/vitest.shared.ts", "tools/vitest.shards.ts"],
     tests: ["apps/ui/src/**", "packages/react/test/**"],
     // Its config reads the locale files from disk (localesAtOnce), so they are in no import graph: a changed area file
     // runs the tests of the code that names its keys, and the tests that load the locales themselves (usingStrings).
@@ -109,17 +109,40 @@ export const UNIT_PROJECTS = [
       "docs/RELEASING.md": ["chromeWebStore", "npmPublish", "webLatest"],
       "{CHANGELOG.md,apps/desktop/Cargo.toml,apps/website/lib/release.ts,apps/extension/public/manifest.json,packages/browser/src/shared/features.ts}": ["bumpVersion"],
       "packages/cli/package.json": ["npmPublish", "cliShrinkwrap"],
+      "apps/website/package.json": ["websiteSteps"],
       ".gitignore": ["cliShrinkwrap"],
       "apps/desktop/src/{translate,translate_models}.rs": ["translationRuntimes"],
       "e2e/playwright.config.ts": ["e2eWorkflow"],
       ".github/security-allowlist.json": ["securityScanAllowlist"],
       "rust-toolchain.toml": ["rustToolchain"],
+      ".github/actions/node-npm/action.yml": ["npmCacheWorkflow"],
       "Cargo.toml": ["androidNativeWorkflow"],
+      "{apps/desktop/tauri.e2e.conf.json,tsconfig.json}": ["desktopMacBuild"],
       // Its postinstall: matched even when its "scripts" alone changed (a change elsewhere in it runs everything).
       "package.json": ["releaseInstallScripts", "webAppsTestFlag"],      "{native/transports/Cargo.toml,native/transports/iroh-web/**,packages/iroh-web/pkg/**}": ["irohWebBuild"],
       "{packages/cli/vite.config.ts,packages/cli/vitest.config.ts,packages/cli/test/support/cli.ts}": ["affected"],
       "{packages/cli/vite.config.ts,e2e/fixtures/chess/**}": ["storeKeys"],
       "{eslint.config.mjs,tools/eslint/**}": ["eslintRules"],
+      // The relays' servers run in their own folder (`spawn(process.execPath, ["server.mjs"], { cwd })`): no import.
+      "infra/services/{push-relay,hyperdht-relay}/server.mjs": ["relayListen", "relayLogWriteError", "relaySettings", "relayStop"],
+      "infra/services/pkarr-relay/server.mjs": ["pkarrRelay"],
+      "infra/services/hyperdht-relay/README.md": ["hyperdhtRelayLimitLines"],
+      "infra/services/hyperdht-relay/{Dockerfile,docker-compose.yml}": ["relaySettings"],
+      "apps/desktop/gen/android/app/src/main/AndroidManifest.xml": ["androidConfigChanges", "androidTaskAffinity"],
+      "apps/desktop/gen/android/app/build.gradle.kts": ["androidConfigChanges"],
+      "apps/desktop/Cargo.toml": ["updaterManifest"],
+      "apps/web/public/app-frame.html": ["webAppsTestFlag"],
+      "e2e/desktop/compat.spec.ts": ["fetchCompatDesktop"],
+      "e2e/infra/docker-compose.yml": ["e2eInfra"],
+      "e2e/infra/sfu-token/package.json": ["sfuToken"],
+      // Named through a list or a parameter, so the by-name guard can't see them.
+      "{infra/docker-compose.yml,apps/website/docker-compose.yml}": ["composePorts"],
+      "{packages/browser,packages/cli,native/transports/hyperdht,infra/services/hyperdht-relay}/{package.json,package-lock.json}": ["hyperdhtOneVersion"],
+      // Found by walking the tree: a Dockerfile's `FROM node:N`, and which folders hold a lockfile.
+      "{**/Dockerfile,**/settings.gradle,**/settings.gradle.kts,.github/actions/*/action.yml,.github/actions/*/action.yaml}": ["dependabotCoverage"],
+      "**/{package-lock.json,Cargo.lock}": ["dependabotCoverage", "securityScanCoverage"],
+      // The Android build has no lockfile: the scan reads the Maven coordinates of its build files.
+      "**/*.{gradle,gradle.kts}": ["securityScanCoverage", "securityScanAllowlist"],
       // Each workspace's src and manifest (and the shared UI's src, the root's), listed by git: no path in its text.
       "{packages/*/src/**,packages/*/package.json,apps/extension/src/**,apps/extension/package.json,apps/mini/*/src/**,apps/mini/*/package.json,apps/web/src/**,apps/web/package.json,apps/ui/src/**}": ["workspaceDepsDeclared"],
     },
@@ -151,13 +174,16 @@ export const UNIT_PROJECTS = [
     tests: [],
   },
   {
-    // CI's path gates (tools/scripts/ci-changes.mjs) must cover every file the website's scripts, the packages' and the
-    // extension's code and the crates' Rust name. Its test reads those from disk for the paths they name, which no import
-    // graph shows, so a change to one runs it (whole: that one file, about 150 ms). A draft's tier is all the merge train
-    // waits for: without this, a website script naming an uncovered file went red only in batches (2026-11-03).
+    // CI's path gates (tools/scripts/ci-changes.mjs) must cover every file the website's scripts and code (browser
+    // checks, lib, app, components), the packages' and the extension's code and the crates' Rust name, every local
+    // action CI's workflows use, and every file a document the site publishes links to. Its test reads those from disk
+    // for the paths they name, which no import graph shows, so a change to one runs it (whole: that one file, about
+    // 150 ms). A draft's tier is all the merge train waits for: without this, a website script naming an uncovered file
+    // went red only in batches (2026-11-03). A workflow change runs it through the scripts project, which holds it and
+    // runs whole.
     name: "ci gates", cwd: ".", args: ["-c", "tools/scripts/vitest.config.ts", "test/ci-changes.test.ts"],
     sources: [],
-    whole: ["apps/website/scripts/**", "packages/**/*.{ts,tsx,mts,js,mjs}", "apps/extension/**/*.{ts,tsx,mts,js,mjs}", "apps/desktop/**/*.rs", "native/transports/**/*.rs"],
+    whole: ["apps/website/scripts/**", "apps/website/**/*.{ts,tsx,mts,js,mjs}", "docs/wisps/**", "docs/{PROTOCOL,SDK,USDT-INTEGRATION,DHT-DELIVERY}.md", "packages/**/*.{ts,tsx,mts,js,mjs}", "apps/extension/**/*.{ts,tsx,mts,js,mjs}", "apps/desktop/**/*.rs", "native/transports/**/*.rs", ".github/actions/**"],
     tests: [],
   },
   {
@@ -179,10 +205,24 @@ export const UNIT_ALONE = ["ui", "browser", "cli"];
 
 /**
  * Projects of UNIT_ALONE too slow for one runner even alone: they run in two halves (`vitest --shard 1/2` and `2/2`,
- * cut by time: tools/vitest.shards.ts), the first in their own group, the second beside the last group's small
- * projects. A change reaching the CLI's bundle ran ~130 of its files for 6-8 minutes while the other groups took 1-2.
+ * cut by time: tools/vitest.shards.ts), the first in their own group. The cli's second half goes beside the last
+ * group's small projects; one of UNIT_HALVED_FROM's to the group the plan predicts lightest. A change reaching the CLI's
+ * bundle ran ~130 of its files for 6-8 minutes while the other groups took 1-2; one reaching core code the UI imports
+ * ran all ~795 UI files for 7-12 minutes on one runner, 2-6 minutes past every other group.
  */
-export const UNIT_HALVED = ["cli"];
+export const UNIT_HALVED = ["cli", "ui"];
+
+/**
+ * A project of UNIT_HALVED listed here is cut only when it runs whole or the plan predicts its run long: its estimate
+ * (unitEstimate, the seconds CI took for the test files it reaches) at least this many seconds. A UI change usually
+ * reaches a few files, run in well under two minutes, where a second Vitest start would only cost a runner its start.
+ * Its second half goes to the group the plan predicts lightest (unitLoads) rather than the last, which holds the cli's
+ * second half and every small project already. The cli, not listed, is always cut and its second half is the last's.
+ */
+export const UNIT_HALVED_FROM = { ui: 180 };
+
+/** unitLoads' seconds for each Vitest a group starts, before its first test (the UI's took about 15 s). */
+export const UNIT_START_SECONDS = 15;
 
 /** `<i>/<n>` (1 ≤ i ≤ n) → { index, count }, or null. */
 export function parseUnitGroup(text) {
@@ -193,6 +233,9 @@ export function parseUnitGroup(text) {
   return index >= 1 && index <= count ? { index, count } : null;
 }
 
+/** ci.yml's name for the draft tier's job that runs `group` ({ index, count }): the name the run page shows. */
+export const draftUnitJob = (group) => `Affected unit tests (draft ${group.index}/${group.count})`;
+
 /** The group (1-based, of `count`) a unit project runs in: the one of its first half for a project of UNIT_HALVED. */
 export function unitGroupOf(name, count) {
   const alone = UNIT_ALONE.indexOf(name);
@@ -201,13 +244,66 @@ export function unitGroupOf(name, count) {
 
 /**
  * Every group (of `count`) a unit project runs in, each with the `--shard` it takes there (null: all of it). One
- * group, unsharded, unless the project is halved and has a group of its own besides the last.
+ * group, unsharded, unless the project is halved and has a group of its own besides the last; one of UNIT_HALVED_FROM
+ * also needs `units` (the plan's unit projects, with their estimates) to say its run is long, and they place its second
+ * half. Every group's runner plans the same change, so each computes the same parts.
+ * @param {string} name
+ * @param {number} count
+ * @param {{ name: string, mode: string, estimate?: { tests: number, seconds: number } }[]} [units]
  * @returns {{ group: number, shard: string | null }[]}
  */
-export function unitPartsOf(name, count) {
+export function unitPartsOf(name, count, units = []) {
   const group = unitGroupOf(name, count);
   if (!UNIT_HALVED.includes(name) || group === count) return [{ group, shard: null }];
-  return [{ group, shard: "1/2" }, { group: count, shard: "2/2" }];
+  if (!(name in UNIT_HALVED_FROM)) return [{ group, shard: "1/2" }, { group: count, shard: "2/2" }];
+  const unit = units.find((u) => u.name === name);
+  const long = unit?.mode === "whole" || (unit?.mode === "related" && (unit.estimate?.seconds ?? 0) >= UNIT_HALVED_FROM[name]);
+  if (!long) return [{ group, shard: null }];
+  // The lightest of the other groups without it, the first of those on a tie.
+  const loads = unitLoads(units.filter((u) => u.name !== name), count);
+  let second = group === 1 ? 2 : 1;
+  for (let g = 1; g <= count; g++) if (g !== group && loads[g - 1] < loads[second - 1]) second = g;
+  return [{ group, shard: "1/2" }, { group: second, shard: "2/2" }];
+}
+
+/**
+ * The seconds the plan predicts for each group of `count` (index 0 is group 1): the estimate of every part of a unit
+ * project it runs (half of it for a half), plus UNIT_START_SECONDS for each. A project without an estimate counts its
+ * start only.
+ * @param {{ name: string, mode: string, estimate?: { tests: number, seconds: number } }[]} units
+ * @param {number} count
+ * @returns {number[]}
+ */
+export function unitLoads(units, count) {
+  const loads = Array.from({ length: count }, () => 0);
+  for (const u of units) {
+    if (u.mode === "skip") continue;
+    for (const part of unitPartsOf(u.name, count, units)) loads[part.group - 1] += (u.estimate?.seconds ?? 0) / (part.shard ? 2 : 1) + UNIT_START_SECONDS;
+  }
+  return loads;
+}
+
+/**
+ * About how long a unit project's run takes: the test files the import graph reaches from what vitest is given
+ * (testsReaching, and the test files among them), or all of the project's test files when it runs whole, and the
+ * seconds CI took for those (`seconds`: tools/scripts/test-durations.json; a file with no time counts as a typical one,
+ * the median, as tools/vitest.shards.ts weighs it). Vitest also follows core's barrel, so it may run a few more: a
+ * core change whose plan reached 735 UI test files (762 s recorded) ran 795 of them in 512 s on a draft runner.
+ * @param {{ mode: string, tests: string[], files?: string[] }} unit  a unit project of `plan`
+ * @param {Record<string, string>} files  path → text of the files to follow
+ * @param {Record<string, number>} seconds
+ * @param {Record<string, [string, string][]>} [packages]  the workspaces' exports (workspaceExports)
+ * @returns {{ tests: number, seconds: number }}
+ */
+export function unitEstimate(unit, files, seconds, packages) {
+  const globs = unit.tests.map(globToRegExp);
+  const mine = (f) => isTest(f) && globs.some((re) => re.test(f));
+  const tests = unit.mode === "whole"
+    ? Object.keys(files).filter(mine)
+    : [...new Set([...(unit.files ?? []).filter(mine), ...testsReaching(unit.files ?? [], files, unit.tests, packages)])];
+  const known = Object.values(seconds).sort((a, b) => a - b);
+  const typical = known.length ? known[Math.floor(known.length / 2)] : 1;
+  return { tests: tests.length, seconds: Math.round(tests.reduce((sum, f) => sum + (seconds[f] ?? typical), 0)) };
 }
 
 /** `npm run lint`'s scope: what eslint is given, and what makes the whole lint run. */
@@ -218,19 +314,23 @@ export const LINT = {
 };
 
 /**
- * Type checks, one per tsconfig `npm run typecheck` checks. `sources`: this package and the ones it imports, so a
- * change to @ghostly/core rechecks its importers too (an API change breaks them, not core).
+ * Type checks: every tsc program `npm run typecheck` runs (tools/scripts/typecheck.mjs), one per tsconfig.
+ * `sources`: every file the program reaches from its tsconfig's `include` (its package and what that imports), so a
+ * change to @ghostly/core rechecks its importers too (an API change breaks them, not core); affected.test.ts walks the
+ * imports and names a file left out. `seconds`: about what each took alone on a 4-core machine, so
+ * `npm run typecheck` starts the longest first.
  */
 export const TYPECHECKS = [
-  { name: "core", cmd: ["npx", "tsc", "--noEmit", "-p", "packages/core/tsconfig.json"], sources: ["packages/core/**"] },
-  { name: "browser", cmd: ["npx", "tsc", "--noEmit", "-p", "packages/browser/tsconfig.json"], sources: ["packages/core/src/**", "packages/browser/**"] },
-  { name: "sdk", cmd: ["npx", "tsc", "--noEmit", "-p", "packages/sdk/tsconfig.json"], sources: ["packages/core/src/**", "packages/browser/src/**", "packages/sdk/**"] },
-  { name: "ui (root tsconfig)", cmd: ["npx", "tsc", "--noEmit"], sources: ["packages/core/src/**", "packages/browser/src/**", "packages/react/**", "apps/ui/src/**", "tsconfig.json", "apps/ui/vite-env.d.ts"] },
-  { name: "extension", cmd: ["npx", "tsc", "--noEmit", "-p", "apps/extension/tsconfig.json"], sources: ["packages/core/src/**", "packages/browser/src/**", "packages/react/src/**", "apps/ui/src/**", "apps/extension/src/**", "apps/extension/tsconfig.json"] },
-  { name: "extension tests", cmd: ["npx", "tsc", "--noEmit", "-p", "apps/extension/tsconfig.test.json"], sources: ["packages/core/src/**", "packages/browser/src/**", "apps/ui/src/**", "apps/extension/**"] },
-  { name: "web", cmd: ["npx", "tsc", "--noEmit", "-p", "apps/web/tsconfig.json"], sources: ["packages/core/src/**", "packages/browser/src/**", "packages/react/src/**", "apps/ui/src/**", "apps/web/**"] },
-  { name: "e2e", cmd: ["npx", "tsc", "--noEmit", "-p", "e2e"], sources: ["e2e/**", "packages/core/src/**"] },
-  { name: "chess", cmd: ["npx", "tsc", "--noEmit", "-p", "apps/mini/chess/tsconfig.json"], sources: ["packages/core/src/**", "apps/mini/chess/**"] },
+  { name: "core", cmd: ["npx", "tsc", "--noEmit", "-p", "packages/core/tsconfig.json"], sources: ["packages/core/**", "apps/website/lib/invite.ts"], seconds: 24 },
+  { name: "browser", cmd: ["npx", "tsc", "--noEmit", "-p", "packages/browser/tsconfig.json"], sources: ["packages/core/src/**", "packages/browser/**", "apps/ui/src/{contexts,hooks,lib,locales}/**", "packages/iroh-web/pkg/**"], seconds: 18 },
+  { name: "sdk", cmd: ["npx", "tsc", "--noEmit", "-p", "packages/sdk/tsconfig.json"], sources: ["packages/core/src/**", "packages/browser/src/**", "packages/sdk/**"], seconds: 8 },
+  { name: "ui (root tsconfig)", cmd: ["npx", "tsc", "--noEmit"], sources: ["packages/core/src/**", "packages/browser/src/**", "packages/react/**", "apps/ui/src/**", "apps/ui/scripts/built-in-apps.mjs", "apps/web/**", "packages/iroh-web/pkg/**", "tsconfig.json", "apps/ui/vite-env.d.ts"], seconds: 76 },
+  { name: "extension", cmd: ["npx", "tsc", "--noEmit", "-p", "apps/extension/tsconfig.json"], sources: ["packages/core/src/**", "packages/browser/src/**", "packages/react/src/**", "apps/ui/src/**", "packages/iroh-web/pkg/**", "apps/extension/src/**", "apps/extension/tsconfig.json"], seconds: 40 },
+  { name: "extension tests", cmd: ["npx", "tsc", "--noEmit", "-p", "apps/extension/tsconfig.test.json"], sources: ["packages/core/src/**", "packages/browser/**", "packages/react/src/**", "apps/ui/src/**", "packages/iroh-web/pkg/**", "tools/vitest.shared.ts", "apps/extension/**"], seconds: 63 },
+  { name: "web", cmd: ["npx", "tsc", "--noEmit", "-p", "apps/web/tsconfig.json"], sources: ["packages/core/src/**", "packages/browser/src/**", "packages/react/src/**", "apps/ui/src/**", "packages/iroh-web/pkg/**", "apps/web/**"], seconds: 55 },
+  { name: "cli", cmd: ["npx", "tsc", "--noEmit", "-p", "packages/cli/tsconfig.json"], sources: ["packages/core/{src,test/support}/**", "packages/browser/{src,test/helpers}/**", "apps/ui/src/**", "apps/web/appsTestFlag.ts", "packages/iroh-web/pkg/**", "native/transports/hyperdht/**", "native/translation/package.json", "tools/vitest.{shared,shards}.ts", "packages/cli/**"], seconds: 28 },
+  { name: "e2e", cmd: ["npx", "tsc", "--noEmit", "-p", "e2e"], sources: ["e2e/**", "packages/core/src/**", "packages/browser/{src,test/helpers}/**", "packages/cli/test/support/**", "apps/extension/test/atlas.mjs", "apps/ui/src/lib/mp3Encode.ts", "apps/ui/src/test/**", "apps/web/{appsTestFlag,runnerPolicy}.ts", "tools/vitest.shared.ts"], seconds: 21 },
+  { name: "chess", cmd: ["npx", "tsc", "--noEmit", "-p", "apps/mini/chess/tsconfig.json"], sources: ["packages/core/src/**", "apps/mini/chess/**", "tools/vitest.shared.ts"], seconds: 3 },
 ];
 export const TYPECHECK_WHOLE = ["tsconfig.json", "packages/*/tsconfig*.json"];
 
@@ -379,15 +479,7 @@ export function specsImporting(changed, e2eFiles) {
  * @returns {string[]} those test files, sorted
  */
 export function testsReaching(changed, files, tests, packages) {
-  const importers = new Map();
-  for (const [path, text] of Object.entries(files)) {
-    for (const dep of [...relativeImports(path, text), ...packageImports(text, packages).filter((d) => d !== CORE_INDEX)]) {
-      for (const key of [dep, `${dep}/index`]) {
-        if (!importers.has(key)) importers.set(key, new Set());
-        importers.get(key).add(path);
-      }
-    }
-  }
+  const importers = importersOf(files, packages);
   const wanted = tests.map(globToRegExp);
   const seen = new Set(changed);
   const queue = changed.map(stripExt);
@@ -401,6 +493,47 @@ export function testsReaching(changed, files, tests, packages) {
     }
   }
   return [...out].sort();
+}
+
+/** testsReaching's graphs, by `files` record and exports map: plan() asks once per unit project with the same two. */
+const importerGraphs = new WeakMap();
+
+/** Module (no extension, and its `/index`) → the files that import it. `files` is read once: change none after. */
+function importersOf(files, packages) {
+  let graphs = importerGraphs.get(files);
+  if (!graphs) importerGraphs.set(files, (graphs = new Map()));
+  let importers = graphs.get(packages);
+  if (importers) return importers;
+  importers = new Map();
+  for (const [path, text] of Object.entries(files)) {
+    for (const dep of [...relativeImports(path, text), ...packageImports(text, packages).filter((d) => d !== CORE_INDEX)]) {
+      for (const key of [dep, `${dep}/index`]) {
+        if (!importers.has(key)) importers.set(key, new Set());
+        importers.get(key).add(path);
+      }
+    }
+  }
+  graphs.set(packages, importers);
+  return importers;
+}
+
+/**
+ * The integration test files (tools/scripts/integration-tests.json, repository paths) a unit project's plan reaches:
+ * all of the project's when it runs whole, those among its related files or importing one of them otherwise. As
+ * `vitest related` would pick them; `test:affected` leaves them out unless --integration is given.
+ *
+ * @param {{ mode: string, tests: string[], files?: string[] }} unit  a unit project of `plan`
+ * @param {string[]} list  the integration files
+ * @param {Record<string, string>} [files]  path → text of the files to follow
+ * @param {Record<string, [string, string][]>} [packages]  the workspaces' exports (workspaceExports)
+ * @returns {string[]}
+ */
+export function integrationReached(unit, list, files, packages) {
+  const mine = list.filter((f) => unit.tests.some((g) => globToRegExp(g).test(f)));
+  if (unit.mode === "skip" || !mine.length) return [];
+  if (unit.mode === "whole" || !files) return mine;
+  const hit = new Set([...unit.files.filter((f) => mine.includes(f)), ...testsReaching(unit.files, files, mine, packages)]);
+  return mine.filter((f) => hit.has(f));
 }
 
 // ---------- tests that read a file from disk ----------
@@ -521,7 +654,7 @@ export function usingStrings(changed, files, strings) {
  * through a workspace package (packageImports: `@ghostly/core` is core's barrel, `@ghostly/browser/x` is
  * packages/browser/src/x). A module not in `files` (a .json, a deleted file) is kept but not followed.
  *
- * @param {string} entry  the bundle's entry file
+ * @param {string | string[]} entry  the bundle's entry file, or several (a tsc program's included files)
  * @param {Record<string, string>} files  path → text of the files to follow
  * @param {Record<string, [string, string][]>} [packages]  the workspaces' exports (workspaceExports)
  * @returns {Set<string>}
@@ -529,7 +662,7 @@ export function usingStrings(changed, files, strings) {
 export function bundleReaches(entry, files, packages) {
   const byModule = new Map(Object.keys(files).map((p) => [stripExt(p), p]));
   const out = new Set();
-  const queue = [stripExt(entry)];
+  const queue = [entry].flat().map(stripExt);
   while (queue.length) {
     const mod = queue.pop();
     const path = byModule.get(mod) ?? byModule.get(`${mod}/index`);
@@ -632,8 +765,11 @@ export function throughCoreBarrel(changedCore, files) {
  *   file deleted anywhere) reaches the project's tests that import it by relative path or package name (testsReaching)
  * @param {Record<string, [string, string][]>} [input.packages]  the workspaces' exports (workspaceExports), for the
  *   imports by package name; without it, @ghostly/core and @ghostly/browser's src
+ * @param {Record<string, number>} [input.seconds]  the seconds CI took per test file (tools/scripts/test-durations.json;
+ *   0 for one the run leaves out): with codeFiles, each unit project that runs gets its `estimate` (unitEstimate), which
+ *   cuts a project of UNIT_HALVED_FROM in halves and places them (unitPartsOf)
  */
-export function plan({ changed: all, inventory, e2eFiles, codeFiles, packages }) {
+export function plan({ changed: all, inventory, e2eFiles, codeFiles, packages, seconds }) {
   const scriptsOnly = all.filter((c) => c.scriptsOnly).map((c) => c.path);
   const changed = all.filter((c) => !c.scriptsOnly);
   const match = (globs, path) => globs.some((g) => globToRegExp(g).test(path));
@@ -648,7 +784,7 @@ export function plan({ changed: all, inventory, e2eFiles, codeFiles, packages })
   const coreDependents = coreChanged.length && codeFiles ? throughCoreBarrel(coreChanged, codeFiles) : [];
   // The tests that read a changed file from disk by its name (docs included): no import graph shows those.
   const readers = codeFiles ? testsReading(changed.map((c) => c.path), codeFiles) : [];
-  const unit = UNIT_PROJECTS.map((p) => {
+  const planned = UNIT_PROJECTS.map((p) => {
     const whole = matching(p.whole);
     if (everythingWhy || whole.length) return { ...p, mode: "whole", reason: everythingWhy ?? `${why(whole)} changed` };
     // Without codeFiles a core module goes to vitest as it is (and reaches every test behind the barrel).
@@ -681,6 +817,8 @@ export function plan({ changed: all, inventory, e2eFiles, codeFiles, packages })
     if (bundled.length) parts.push(`the tests of the built CLI (${bundled.length} changed file(s) it is built from)`);
     return { ...p, mode: "related", files, reason: `vitest related over ${parts.join(" + ")}${tests ? ` (${tests} test file(s) among them)` : ""}` };
   });
+  // About how long each run takes: the draft tier cuts a long one of UNIT_HALVED_FROM in halves by it, and places them.
+  const unit = seconds && codeFiles ? planned.map((u) => (u.mode === "skip" ? u : { ...u, estimate: unitEstimate(u, codeFiles, seconds, packages) })) : planned;
 
   // lint
   let lint;

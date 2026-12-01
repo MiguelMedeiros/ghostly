@@ -1,9 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useOutsideDismiss, useTabTrap } from "../hooks/useDismiss";
 import { safeAreaInsets } from "../hooks/useFloatingBox";
 import { useIsMobile } from "../hooks/useIsMobile";
 import type { MenuPoint } from "../lib/contextMenu";
+import { working } from "../lib/focus";
 
 /** Space kept between a menu and the edges of the window. */
 const MARGIN = 8;
@@ -11,12 +12,26 @@ const MARGIN = 8;
 const GAP = 4;
 /** A field the on-screen keyboard types into. */
 const TYPED = "input:not([type=checkbox], [type=radio], [type=range], [type=button], [type=submit], [type=file]), textarea, select, [contenteditable]:not([contenteditable=false])";
+/**
+ * Whether the rows are in a phone's sheet. There a row's hint, and the label of a row with no hint, wrap: cut, the rest
+ * showed only in the row's `title`, which a touch screen never shows (the French New menu at a larger text size, an
+ * Italian device's Check connection at 200 % text on a 320 px phone).
+ */
+const InSheet = createContext(false);
+
+/**
+ * The menus open now. One at a time, as a desktop's own menus: one that opens closes the others, but those it opens
+ * from (its opener is in them). Their outside press could not do it for every way a menu opens: a right-click opens its
+ * menu between the press and the release, so at the release the menu open before had a newer layer over it and stayed
+ * (three right-clicks on three messages left three menus open), and the keyboard's menu key presses nothing.
+ */
+const openMenus = new Set<{ menu: RefObject<HTMLElement | null>; close: () => void }>();
 
 /**
  * A dropdown of actions. Every row is one line in every language: the menu is as wide as its longest row
  * (between a floor and the window), and only a row wider than that is cut, with the full text on hover.
  * On a wide screen it drops from its opener and moves over, or up, to stay in the window; on a phone it is a
- * sheet from the bottom with full-width rows. Outside clicks and Escape close it; the arrow keys, Home and End
+ * sheet from the bottom with full-width rows, where a row's hint wraps. Outside clicks and Escape close it; the arrow keys, Home and End
  * move between the rows that can be used.
  */
 export function Menu(props: MenuProps) {
@@ -39,6 +54,8 @@ type MenuProps = {
   focusFirst?: boolean;
   /** What a screen reader calls the menu. */
   label?: string;
+  /** With `label`: the id of a note inside the menu that says what its rows do, said with the group as the focus enters it. */
+  describedBy?: string;
   /**
    * On a wide screen too, drawn over the whole page (placed by its opener, and following it on scroll) rather than
    * inside the opener's wrapper: for an opener in a scrolling list or a row, which would cut the popover off or
@@ -69,7 +86,7 @@ type MenuProps = {
   children: ReactNode;
 };
 
-function OpenMenu({ open, onClose, anchorRef, testId, id, align: edge = "end", prefer: wanted = "down", focusFirst, label, portal, within, at, stack = "z-50", host, className = "", children }: MenuProps) {
+function OpenMenu({ open, onClose, anchorRef, testId, id, align: edge = "end", prefer: wanted = "down", focusFirst, label, describedBy, portal, within, at, stack = "z-50", host, className = "", children }: MenuProps) {
   const pointed = !!at && !!portal;
   const align = pointed ? "start" : edge, prefer = pointed ? "down" : wanted;
   const phone = useIsMobile();
@@ -137,20 +154,28 @@ function OpenMenu({ open, onClose, anchorRef, testId, id, align: edge = "end", p
     };
     // A scroll of the page under it moves its opener; one of its own rows (the wheel, its scrollbar, End) moves nothing.
     const pageScrolled = (e: Event) => { if (!(e.target instanceof Node && ref.current?.contains(e.target))) fit(); };
+    // The keyboard coming up or going down moves the opener (the message field's row rides it) while the window hears
+    // no resize on iOS: fitted again once the page has its new height.
+    let frame = 0;
+    const keyboardMoved = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(fit); };
     fit();
     window.addEventListener("resize", fit);
+    window.visualViewport?.addEventListener("resize", keyboardMoved);
     if (portal) window.addEventListener("scroll", pageScrolled, true);
     return () => {
+      cancelAnimationFrame(frame);
       window.removeEventListener("resize", fit);
+      window.visualViewport?.removeEventListener("resize", keyboardMoved);
       window.removeEventListener("scroll", pageScrolled, true);
     };
   }, [open, phone, anchorRef, prefer, portal, align, within, at]);
 
   // A sheet opened while typing (a long press on a message, the composer's +): the keyboard goes down, as in a native
   // app. iOS keeps it up otherwise, over the sheet's bottom rows, and the keys went on into the field behind the sheet:
-  // it moves no focus to a button from a timer (the long press) nor from a tap.
+  // it moves no focus to a button from a timer (the long press) nor from a tap. A popover too while a keyboard is up
+  // (a phone on its side is two panes wide): the composer's + menu opened under the keyboard, every row of it.
   useEffect(() => {
-    if (!open || !phone) return;
+    if (!open || !(phone || keyboardUp())) return;
     const at = document.activeElement;
     if (at instanceof HTMLElement && !ref.current?.contains(at) && at.matches(TYPED)) at.blur();
   }, [open, phone]);
@@ -164,14 +189,26 @@ function OpenMenu({ open, onClose, anchorRef, testId, id, align: edge = "end", p
   // alone (on a phone the keyboard would come back up). In the layout phase, as the menu leaves: a dialog a row opens
   // then finds the button focused, and gives the focus back there when it closes. Before, it all went to the page.
   const openedFrom = useRef<Element | null>(null);
+  // Closed because another menu opened: the focus is the new one's, never taken back to this one's button.
+  const replaced = useRef(false);
   useLayoutEffect(() => {
     const opener = document.activeElement, menu = ref.current;
     openedFrom.current = opener;
     return () => {
-      if (!(opener instanceof HTMLElement) || opener === document.body || !opener.isConnected || opener.matches(TYPED)) return;
+      if (replaced.current || !(opener instanceof HTMLElement) || opener === document.body || !opener.isConnected || opener.matches(TYPED)) return;
       if (menu?.contains(document.activeElement)) opener.focus({ preventScroll: true });
     };
   }, []);
+
+  // One menu at a time (openMenus): after the line above, so this one's opener is read before another one closes.
+  const closing = useRef(onClose); closing.current = onClose;
+  useLayoutEffect(() => {
+    const self = { menu: ref, close: () => { replaced.current = true; closing.current(); } };
+    const from = anchorRef.current;
+    for (const other of [...openMenus]) if (!(from && other.menu.current?.contains(from))) other.close();
+    openMenus.add(self);
+    return () => { openMenus.delete(self); };
+  }, [anchorRef]);
 
   if (!open) return null;
 
@@ -199,22 +236,22 @@ function OpenMenu({ open, onClose, anchorRef, testId, id, align: edge = "end", p
 
   if (phone) return createPortal(<>
     <div aria-hidden="true" data-testid="menu-backdrop" className={`fixed inset-0 ${stack} bg-black/40 animate-fade-in`} />
-    <div ref={ref} id={id} data-testid={testId} data-menu="sheet" role={label ? "group" : undefined} aria-label={label} onKeyDown={keys}
+    <div ref={ref} id={id} data-testid={testId} data-menu="sheet" role={label ? "group" : undefined} aria-label={label} aria-describedby={describedBy} onKeyDown={keys}
       className={`menu-sheet fixed inset-x-0 bottom-0 ${stack} max-h-[80vh] overflow-y-auto rounded-t-2xl border-t border-border bg-surface-alt px-1 pt-2 pb-safe shadow-2xl animate-fade-in ${className}`}>
       <div aria-hidden="true" className="mx-auto mb-2 h-1 w-9 rounded-full bg-border-bright" />
-      {children}
+      <InSheet.Provider value>{children}</InSheet.Provider>
     </div>
   </>, host ?? document.body);
 
   if (portal) return createPortal(
-    <div ref={ref} id={id} data-testid={testId} data-menu="popover" role={label ? "group" : undefined} aria-label={label} onKeyDown={keys}
+    <div ref={ref} id={id} data-testid={testId} data-menu="popover" role={label ? "group" : undefined} aria-label={label} aria-describedby={describedBy} onKeyDown={keys}
       style={{ left: fixed?.left ?? 0, top: fixed?.top ?? 0, maxHeight: fixed?.room }}
       className={`fixed ${stack} w-max min-w-44 max-w-[min(20rem,calc(100vw-1rem))] ${fixed?.room === undefined ? "" : "overflow-y-auto overscroll-contain"} rounded-lg border border-border bg-surface-alt py-1 shadow-lg animate-fade-in ${className}`}>
       {children}
     </div>, host ?? document.body);
 
   return (
-    <div ref={ref} id={id} data-testid={testId} data-menu="popover" role={label ? "group" : undefined} aria-label={label} onKeyDown={keys}
+    <div ref={ref} id={id} data-testid={testId} data-menu="popover" role={label ? "group" : undefined} aria-label={label} aria-describedby={describedBy} onKeyDown={keys}
       style={{ translate: place.shift ? `${place.shift}px 0` : undefined, maxHeight: place.room } as CSSProperties}
       className={`absolute ${align === "start" ? "start-0" : "end-0"} z-50 w-max min-w-44 max-w-[min(20rem,calc(100vw-1rem))] ${place.room === undefined ? "" : "overflow-y-auto overscroll-contain"} rounded-lg border border-border bg-surface-alt py-1 shadow-lg animate-fade-in ${place.up ? "bottom-full mb-1" : "top-full mt-1"} ${className}`}>
       {children}
@@ -224,13 +261,17 @@ function OpenMenu({ open, onClose, anchorRef, testId, id, align: edge = "end", p
 
 type Rect = { left: number; right: number; top: number; bottom: number };
 
+/** Whether an on-screen keyboard is up (hooks/useViewportHeight.ts). */
+const keyboardUp = () => document.documentElement.dataset.keyboard === "true";
+
 /**
  * The window's safe area, or the part of it the opener's `within` ancestor covers. On a phone on its side the notch's
  * side, the rounded corners and the home indicator are off limits: with larger text a menu kept to the window's edges
  * reached into them.
  */
 function bounds(anchor: HTMLElement, within?: string): Rect {
-  const width = document.documentElement.clientWidth || window.innerWidth, height = window.innerHeight;
+  // With a keyboard up iOS keeps the window's height: the room ends where the keyboard starts.
+  const width = document.documentElement.clientWidth || window.innerWidth, height = keyboardUp() ? Math.min(window.innerHeight, window.visualViewport?.height ?? window.innerHeight) : window.innerHeight;
   const safe = safeAreaInsets();
   const box = { left: safe.left, top: safe.top, right: width - safe.right, bottom: height - safe.bottom };
   const area = within ? anchor.closest(within)?.getBoundingClientRect() : undefined;
@@ -249,15 +290,23 @@ function titleIfCut(row: HTMLElement) {
   else row.removeAttribute("title");
 }
 
-export function MenuItem({ icon, children, hint, onClick, danger, disabled, title, testId, className = "", data, checked, radio }: {
+export function MenuItem({ icon, children, hint, onClick, danger, disabled, busy, title, testId, className = "", data, checked, radio }: {
   icon?: ReactNode;
   children: ReactNode;
-  /** A second, quieter line under the label; one line too. */
+  /**
+   * A second, quieter line under the label; one line too in a popover, wrapped in a phone's sheet. A row with a hint
+   * keeps its label (a name) on one line; a row with none is an action, whose label wraps in a sheet as a hint does.
+   */
   hint?: ReactNode;
   onClick: () => void;
   danger?: boolean;
   /** A row that cannot be used now; its `title` (and hint) say why. */
   disabled?: boolean;
+  /**
+   * A row whose action is still under way: said busy and unavailable (`working`, lib/focus.ts), a press does nothing.
+   * Not `disabled`: it keeps its place in the menu's arrow keys and the focus it has.
+   */
+  busy?: boolean;
   /** A hover text kept whether or not the row is cut. */
   title?: string;
   testId?: string;
@@ -278,16 +327,17 @@ export function MenuItem({ icon, children, hint, onClick, danger, disabled, titl
    */
   radio?: boolean;
 }) {
+  const sheet = useContext(InSheet);
   const fitTitle = (row: HTMLElement) => { if (!title) titleIfCut(row); };
   return (
-    <button type="button" data-testid={testId} data-menu-item onClick={onClick} disabled={disabled} title={title} {...data}
+    <button type="button" data-testid={testId} data-menu-item onClick={() => { if (!busy) onClick(); }} disabled={disabled} title={title} {...data} {...working(!!busy)}
       {...(checked === undefined ? {} : { role: radio ? "radio" : "checkbox", "aria-checked": checked })}
       onPointerEnter={e => fitTitle(e.currentTarget)} onFocus={e => fitTitle(e.currentTarget)}
-      className={`flex w-full min-w-0 items-center whitespace-nowrap px-3 py-2 text-start text-sm transition-colors enabled:hover:bg-surface-hover focus-visible:bg-surface-hover focus-visible:outline-none disabled:cursor-not-allowed max-md:min-h-12 max-md:rounded-lg ${hint ? "gap-3" : "gap-2"} ${danger ? "text-danger-ink" : hint ? "text-text-primary" : "text-text-secondary hover:text-text-primary"} ${className}`}>
+      className={`flex w-full min-w-0 items-center whitespace-nowrap px-3 py-2 text-start text-sm transition-colors enabled:hover:bg-surface-hover focus-visible:bg-surface-hover focus-visible:outline-none disabled:cursor-not-allowed data-[loading]:cursor-progress data-[loading]:opacity-80 max-md:min-h-12 max-md:rounded-lg ${hint ? "gap-3" : "gap-2"} ${danger ? "text-danger-ink" : hint ? "text-text-primary" : "text-text-secondary hover:text-text-primary"} ${className}`}>
       {icon && <span aria-hidden="true" data-menu-icon className={`flex shrink-0 ${hint ? "text-accent" : ""}`}>{icon}</span>}
       {hint
-        ? <span className="min-w-0"><span data-menu-text className="block truncate">{children}</span><span data-menu-text className="block truncate text-xs text-text-muted">{hint}</span></span>
-        : <span data-menu-text className="min-w-0 truncate">{children}</span>}
+        ? <span className="min-w-0"><span data-menu-text className="block truncate">{children}</span><span data-menu-text className={`block ${sheet ? "whitespace-normal break-words" : "truncate"} text-xs text-text-muted`}>{hint}</span></span>
+        : <span data-menu-text className={`min-w-0 ${sheet ? "whitespace-normal break-words" : "truncate"}`}>{children}</span>}
     </button>
   );
 }

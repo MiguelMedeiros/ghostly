@@ -118,6 +118,34 @@ describe("the state a group's edge's own change pushes", () => {
       before = after;
     }
   });
+
+  it("closed, with what its link says as it stops, builds again only its group too", async () => {
+    const { node, next } = engine();
+    const alice = await add(node, row("Alice"));
+    const edge = await add(node, row("edge", { group: "g1", groupPeer: createIdentity().pubKeyZ32 }));
+    const group = (id: string) => ({ id, profile: "mesh", name: id, createdAt: 1, lastMessageAt: 0, isAdmin: true, canSend: true, invited: [], memberLinks: {},
+      members: [{ key: "me", role: "admin", me: true }] }) as unknown as GroupView;
+    let all = 0;
+    const one: string[] = [];
+    node["groups"].views = () => { all++; return [group("g1"), group("g2")]; };
+    node["groups"].view = id => { one.push(id); return group(id); };
+    node["startEdge"](edge.id);
+    const link = recorded.find(l => l.options.params.id === edge.id)! as Recorded & { stop: () => Promise<void> };
+    const events = link.options.events;
+    // As GhostLink's own stop does: its data link and its session say they are over, after the edge left `links`.
+    link.stop = async () => { events.onDataLinkState("closed"); events.onStatus("stopped" as never); events.onPresence({ online: false, lastPacketAt: 0, services: null }); };
+    events.onDataLinkState("open");
+    node["emitState"]();
+    const before = await next();
+    all = 0;
+    one.length = 0;
+    await node["closeGroupLink"](edge.id);
+    const after = await next();
+    expect(all).toBe(0);
+    expect([...new Set(one)]).toEqual(["g1"]);
+    expect(chatView(after, alice.id)).toBe(chatView(before, alice.id));
+    expect(groupView(after, "g2")).toBe(groupView(before, "g2"));
+  });
 });
 
 describe("a hub's `group-reach`", () => {

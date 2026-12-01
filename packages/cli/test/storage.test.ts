@@ -1,4 +1,4 @@
-import { appendFileSync, cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,7 +6,9 @@ import { open as openFile, type FileHandle } from "node:fs/promises";
 import { deserialize, serialize, setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { keyOrder, openPersistentIndexedDb, type PersistentIndexedDb } from "../src/runtime/storage";
+import { keyOrder, openPersistentIndexedDb, peekStores, type PersistentIndexedDb } from "../src/runtime/storage";
+import { openSqliteMessageStore } from "../src/runtime/messageStoreSqlite";
+import { loadSqlite } from "../src/runtime/rows";
 import { openTreeFile, openTreeReader, TreeFile } from "../src/runtime/sqlTree";
 // covers: headless.storage
 
@@ -24,6 +26,7 @@ vi.mock("node:fs", async (original) => {
       const go = () => fs.fsync(fd, (error) => (disk.syncMs ? setTimeout(() => end(error), disk.syncMs) : end(error)));
       if (disk.held) void disk.held.then(go); else go();
     },
+    readFileSync: ((path: string, ...rest: unknown[]) => { reads.before?.(String(path)); return (fs.readFileSync as (...args: unknown[]) => unknown)(path, ...rest); }) as typeof fs.readFileSync,
     renameSync: (from: string, to: string) => {
       disk.beforeRename?.(to);
       if (faults.next[0] === "rename") faults.next.shift();
@@ -52,6 +55,9 @@ vi.mock("node:fs", async (original) => {
  * disk, a sync off the thread that fails. `next`: the calls that fail once each, in this order (the others between go).
  */
 const faults = vi.hoisted(() => ({ rename: false, short: false, full: false, sync: false, next: [] as ("rename" | "write")[] }));
+/** Called before each synchronous read of a file: what another process does to the store between two of them. */
+const reads = vi.hoisted(() => ({ before: undefined as ((path: string) => void) | undefined }));
+afterEach(() => { reads.before = undefined; });
 /**
  * How long a sync off the thread takes, at least: a slow disk's (a test's own; 0, as fast as this one is), and what it
  * waits for first, when a test holds it. And the syncs done. `beforeRename`, when a test sets it, runs before each rename.
@@ -429,6 +435,50 @@ describe("persistent IndexedDB", () => {
     expect(await read(log().get(3_000))).toBe("delivered@2999");
     expect(await read(log().get(9_999))).toBe("late");
     expect(await read(second.transaction("messages").objectStore("messages").get(["a", "1"]))).toEqual({ linkId: "a", id: "1" });
+  });
+
+  it("lets the writes that wait behind a fold share a sync off the thread, each `complete` once it is on the disk", async () => {
+    // Each was synced in place, one by one: 800 writes that committed during the hourly fold held the daemon 2.9 s.
+    const dir = folder();
+    const store = await openPersistentIndexedDb(dir);
+    opened.push(store);
+    const d = await db(store.factory);
+    await tx(d, ["messages"], (s) => { s.messages.put({ linkId: "a", id: "0" }); });
+    await store.flush();
+    let reached!: () => void, release!: () => void;
+    const begun = new Promise<void>((resolve) => { reached = resolve; });
+    disk.snapshotSync = () => { disk.snapshotSync = null; reached(); return new Promise<void>((resolve) => { release = resolve; }); };
+    const onThread = syncs.onThread, before = syncs.count, done = disk.synced;
+    // The syncs finished when each transaction's `complete` came: never before the one that covers it.
+    const heard: number[] = [];
+    let synced = () => {};
+    try {
+      const folding = store.compact();
+      await begun;
+      const writes = Array.from({ length: 50 }, (_, at) => tx(d, ["messages"], (s) => { s.messages.put({ linkId: "a", id: `m${at}`, text: `text ${at}` }); })
+        .then(() => { heard.push(disk.synced - done); }));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(heard).toEqual([]);
+      // Their entries are written once the fold is done; with the syncs off the thread held, none may complete yet.
+      disk.held = new Promise<void>((resolve) => { synced = resolve; });
+      release();
+      await folding;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(heard).toEqual([]);
+      disk.held = null;
+      synced();
+      await Promise.all(writes);
+    } finally { release?.(); disk.held = null; synced(); disk.snapshotSync = null; }
+    expect(syncs.onThread - onThread).toBe(0);
+    expect(syncs.count - before).toBeLessThanOrEqual(3);
+    expect(heard).toHaveLength(50);
+    expect(Math.min(...heard)).toBeGreaterThanOrEqual(1);
+
+    // A process killed now keeps all of them.
+    const killed = folder();
+    cpSync(dir, killed, { recursive: true });
+    const again = await db(await open(killed));
+    expect(await read(again.transaction("messages").objectStore("messages").count())).toBe(51);
   });
 
   it("keeps on close a write nobody waited for: the transaction made in the turn the process leaves", async () => {
@@ -1192,22 +1242,37 @@ describe("messages kept in rows.db", () => {
     const store = await openPersistentIndexedDb(dir);
     opened.push(store);
     const d = await db(store.factory);
+    // The schema's fold done first: it takes the trees' layers to SQLite too. Its 250 ms apply timer fired, and the fold
+    // itself ended, however slow the disk is with its snapshot.
+    await applied();
+    await store.flush();
     const apply = vi.spyOn(TreeFile.prototype, "apply");
+    // The batch's 250 ms held while the 20 finish, by the batch and not by the clock: a slow runner (Linux ARM64, under
+    // the whole suite) took longer than that over them, and split them in two.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       for (let i = 0; i < 20; i++) await tx(d, ["messages"], (s) => { s.messages.put(message(i)); });
       // Read before SQLite has them: from the layers.
       expect(await all(store.factory)).toHaveLength(20);
+      expect(apply).not.toHaveBeenCalled();
+      expect(await entryCount(dir)).toBe(0);
       // Killed now: the journal has them all, and the next start puts them in rows.db.
       const crashed = copyOf(dir);
+      // Not before the batch's 250 ms: a shorter one is a SQLite transaction per entry again.
+      vi.advanceTimersByTime(249);
+      expect(apply).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      // The 20 in one SQLite transaction.
+      expect(apply).toHaveBeenCalledOnce();
+      expect(await entryCount(dir)).toBe(20);
+      expect(await entryCount(dir, "byLink")).toBe(20);
+      vi.useRealTimers();
+      // Opened after: its probe's schema change folds the first store's journal too (the classes are shared).
       const second = await openPersistentIndexedDb(crashed);
       opened.push(second);
       expect(await all(second.factory)).toHaveLength(20);
       expect(await entryCount(crashed)).toBe(20);
-      await vi.waitFor(async () => expect(await entryCount(dir)).toBe(20), { timeout: 2_000, interval: 20 });
-      expect(await entryCount(dir, "byLink")).toBe(20);
-      // The second open's own start is one more.
-      expect(apply.mock.calls.length).toBeLessThanOrEqual(3);
-    } finally { apply.mockRestore(); }
+    } finally { vi.useRealTimers(); apply.mockRestore(); }
   });
 
   it("after a crash, replays what SQLite did not take, and skips what it did", async () => {
@@ -1280,6 +1345,202 @@ describe("messages kept in rows.db", () => {
     await store.close();
     expect(await entryCount(dir)).toBe(8);
     for (const name of readdirSync(dir)) expect(readFileSync(join(dir, name)).includes("deleted-secret"), name).toBe(false);
+  });
+
+  it("with SqliteMessageStore attached, edited and deleted messages leave zero FTS trigrams in db/ after the fold and once an hour old", async () => {
+    const sqlite = (await loadSqlite())!;
+    // Each trigram starts with a distinct 3-byte or 4-byte NFKD-invariant UTF-8 lead byte (0xE0..0xEA, 0xED, 0xEF, 0xF0),
+    // so FTS5 never prefix-compresses them and every 3-codepoint trigram is 9-10 UTF-8 bytes (72-80 bits), avoiding 3-byte
+    // ASCII false positives against SQLite page headers, WAL checksums, and B-tree pointers.
+    const EDIT_SECRET = "\u0915\u10d0\u2200\u3042\u4e00\u9900\u9a00";
+    const DEL_SECRET = "\u5200\u6000\u7000\u8000\u9000\u9b00\u9c00";
+    const LINK_SECRET = "\ua000\ud7b0\ufa0e\u{1f680}\u9d00\u9e00";
+    const HOURLY_SECRET = "\u0915\u10d0\u2200\u3042\u4e00\u5200\u6000\u7000\u8000\u9000\ua000\ud7b0\ufa0e\u{1f680}\u9f00\u9f10";
+
+    const trigramsOf = (secret: string): string[] => {
+      const chars = [...secret];
+      return Array.from({ length: chars.length - 2 }, (_, i) => chars.slice(i, i + 3).join(""));
+    };
+    const ftsTermsInDb = (targetDir: string, secret: string): string[] => {
+      const ro = new sqlite.DatabaseSync(join(targetDir, "messages.sqlite"), { readOnly: true });
+      try {
+        ro.exec("CREATE VIRTUAL TABLE temp.fts_terms USING fts5vocab(main, 'messages_fts', 'row')");
+        const terms = new Set((ro.prepare("SELECT term FROM temp.fts_terms").all() as { term: string }[]).map((r) => r.term));
+        return trigramsOf(secret).filter((tri) => terms.has(tri));
+      } finally {
+        ro.close();
+      }
+    };
+    const trigramsInDir = (targetDir: string, secret: string): string[] => {
+      const files = readdirSync(targetDir).map((name) => readFileSync(join(targetDir, name)));
+      return trigramsOf(secret).filter((tri) => {
+        const u8 = Buffer.from(tri, "utf8");
+        return files.some((bytes) => bytes.includes(u8));
+      });
+    };
+    const hasSecretInDir = (targetDir: string, secret: string): boolean => {
+      const u8 = Buffer.from(secret, "utf8");
+      const u16 = Buffer.from(secret, "utf16le");
+      return readdirSync(targetDir).some((name) => {
+        const bytes = readFileSync(join(targetDir, name));
+        return bytes.includes(u8) || bytes.includes(u16);
+      });
+    };
+
+    // 1. Explicit fold (`compact`) after edit + single delete + whole-chat delete across 600 filler rows.
+    const dir = folder();
+    const ms = await openSqliteMessageStore(join(dir, "messages.sqlite"));
+    const store = await openPersistentIndexedDb(dir, { messageStore: ms });
+    ms.putMessages(
+      Array.from({ length: 300 }, (_, i) => ({ linkId: "chat-0", id: `f_${i}`, text: `ordinary line ${i}`, sender: "peer" as const, timestamp: i + 1, via: "datalink" as const })),
+    );
+    ms.putMessage({ linkId: "chat-0", id: "m_edit", text: EDIT_SECRET, sender: "me", delivery: "sent", timestamp: 400, via: "datalink" });
+    ms.putMessage({ linkId: "chat-0", id: "m_del", text: DEL_SECRET, sender: "peer", timestamp: 401, via: "datalink" });
+    ms.putMessage({ linkId: "chat-gone", id: "m_link", text: LINK_SECRET, sender: "peer", timestamp: 402, via: "datalink" });
+    ms.sync();
+
+    expect(ftsTermsInDb(dir, EDIT_SECRET)).toHaveLength(5);
+    expect(ftsTermsInDb(dir, DEL_SECRET)).toHaveLength(5);
+    expect(ftsTermsInDb(dir, LINK_SECRET)).toHaveLength(4);
+    expect(trigramsInDir(dir, EDIT_SECRET)).toHaveLength(5);
+    expect(trigramsInDir(dir, DEL_SECRET)).toHaveLength(5);
+    expect(trigramsInDir(dir, LINK_SECRET)).toHaveLength(4);
+    expect(hasSecretInDir(dir, EDIT_SECRET)).toBe(true);
+    expect(hasSecretInDir(dir, DEL_SECRET)).toBe(true);
+    expect(hasSecretInDir(dir, LINK_SECRET)).toBe(true);
+    expect(ms.deletedTextSince()).toBeUndefined();
+
+    // Delivery update alone does not mark deleted FTS text.
+    ms.updateDelivery("chat-0", "m_edit", "delivered");
+    expect(ms.deletedTextSince()).toBeUndefined();
+
+    ms.patchMessage("chat-0", "m_edit", () => ({ text: "ordinary replacement" }));
+    ms.deleteMessage("chat-0", "m_del");
+    ms.deleteMessagesForLink("chat-gone");
+    ms.putMessages(
+      Array.from({ length: 300 }, (_, i) => ({ linkId: "chat-0", id: `f_${300 + i}`, text: `ordinary line ${300 + i}`, sender: "peer" as const, timestamp: 800 + i, via: "datalink" as const })),
+    );
+    ms.sync();
+
+    expect(ms.deletedTextSince()).toBeTypeOf("number");
+    // Before the fold, contentless_delete FTS5 segments still hold all trigrams of the edited and deleted secrets.
+    expect(trigramsInDir(dir, EDIT_SECRET)).toHaveLength(5);
+    expect(trigramsInDir(dir, DEL_SECRET)).toHaveLength(5);
+    expect(trigramsInDir(dir, LINK_SECRET)).toHaveLength(4);
+
+    await store.compact();
+    expect(ms.deletedTextSince()).toBeUndefined();
+    expect(ftsTermsInDb(dir, EDIT_SECRET)).toEqual([]);
+    expect(ftsTermsInDb(dir, DEL_SECRET)).toEqual([]);
+    expect(ftsTermsInDb(dir, LINK_SECRET)).toEqual([]);
+    expect(trigramsInDir(dir, EDIT_SECRET)).toEqual([]);
+    expect(trigramsInDir(dir, DEL_SECRET)).toEqual([]);
+    expect(trigramsInDir(dir, LINK_SECRET)).toEqual([]);
+    expect(hasSecretInDir(dir, EDIT_SECRET)).toBe(false);
+    expect(hasSecretInDir(dir, DEL_SECRET)).toBe(false);
+    expect(hasSecretInDir(dir, LINK_SECRET)).toBe(false);
+    await store.close();
+
+    // 2. Automatic 1-hour fold (`DELETE_FOLD_MS`) across restart, write, and close, persisted in SQLite `meta`.
+    const realNow = Date.now();
+    const makeDirty = async () => {
+      const sub = folder();
+      const subMs = await openSqliteMessageStore(join(sub, "messages.sqlite"));
+      const subStore = await openPersistentIndexedDb(sub, { messageStore: subMs });
+      const subDb = await db(subStore.factory);
+      await subStore.compact();
+      subMs.putMessages(
+        Array.from({ length: 300 }, (_, i) => ({ linkId: "chat-h", id: `h_${i}`, text: `ordinary line ${i}`, sender: "peer" as const, timestamp: i + 1, via: "datalink" as const })),
+      );
+      subMs.putMessage({ linkId: "chat-h", id: "h_sec", text: HOURLY_SECRET, sender: "peer", timestamp: 500, via: "datalink" });
+      subMs.sync();
+      expect(ftsTermsInDb(sub, HOURLY_SECRET)).toHaveLength(14);
+      subMs.patchMessage("chat-h", "h_sec", () => ({ text: "ordinary replacement" }));
+      subMs.putMessages(
+        Array.from({ length: 300 }, (_, i) => ({ linkId: "chat-h", id: `h_${300 + i}`, text: `ordinary line ${300 + i}`, sender: "peer" as const, timestamp: 600 + i, via: "datalink" as const })),
+      );
+      subDb.close();
+      await subStore.close();
+      return sub;
+    };
+
+    // Younger than an hour: `deletedTextSince` survives restart in `meta` without folding prematurely.
+    const freshDir = await makeDirty();
+    expect(trigramsInDir(freshDir, HOURLY_SECRET)).toHaveLength(14);
+    const freshMs = await openSqliteMessageStore(join(freshDir, "messages.sqlite"));
+    expect(freshMs.deletedTextSince()).toBeTypeOf("number");
+    const freshStore = await openPersistentIndexedDb(freshDir, { messageStore: freshMs });
+    expect(freshMs.deletedTextSince()).toBeTypeOf("number");
+    expect(trigramsInDir(freshDir, HOURLY_SECRET)).toHaveLength(14);
+    await freshStore.close();
+
+    const startDir = await makeDirty();
+    const writeDir = await makeDirty();
+    const closeDir = await makeDirty();
+
+    const writeMs = await openSqliteMessageStore(join(writeDir, "messages.sqlite"));
+    const writeStore = await openPersistentIndexedDb(writeDir, { messageStore: writeMs });
+    const writeDb = await db(writeStore.factory);
+
+    const closeMs = await openSqliteMessageStore(join(closeDir, "messages.sqlite"));
+    const closeStore = await openPersistentIndexedDb(closeDir, { messageStore: closeMs });
+
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(realNow + 2 * 60 * 60_000);
+    try {
+      // At start (even with no journal.bin).
+      const startMs = await openSqliteMessageStore(join(startDir, "messages.sqlite"));
+      const startStore = await openPersistentIndexedDb(startDir, { messageStore: startMs });
+      expect(startMs.deletedTextSince()).toBeUndefined();
+      expect(ftsTermsInDb(startDir, HOURLY_SECRET)).toEqual([]);
+      expect(trigramsInDir(startDir, HOURLY_SECRET)).toEqual([]);
+      await startStore.close();
+
+      // At the next IndexedDB write.
+      await tx(writeDb, ["settings"], (s) => { s.settings.put("v", "k"); });
+      await writeStore.flush();
+      expect(writeMs.deletedTextSince()).toBeUndefined();
+      expect(ftsTermsInDb(writeDir, HOURLY_SECRET)).toEqual([]);
+      expect(trigramsInDir(writeDir, HOURLY_SECRET)).toEqual([]);
+      writeDb.close();
+      await writeStore.close();
+
+      // At close.
+      await closeStore.close();
+      expect(ftsTermsInDb(closeDir, HOURLY_SECRET)).toEqual([]);
+      expect(trigramsInDir(closeDir, HOURLY_SECRET)).toEqual([]);
+    } finally {
+      nowSpy.mockRestore();
+    }
+
+    // Idle daemon with zero IndexedDB writes: the scheduled DELETE_FOLD_MS timer folds and optimizes messages_fts.
+    const idleDir = folder();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const idleMs = await openSqliteMessageStore(join(idleDir, "messages.sqlite"));
+      const idleStore = await openPersistentIndexedDb(idleDir, { messageStore: idleMs });
+      idleMs.putMessages(
+        Array.from({ length: 300 }, (_, i) => ({ linkId: "chat-i", id: `i_${i}`, text: `ordinary line ${i}`, sender: "peer" as const, timestamp: i + 1, via: "datalink" as const })),
+      );
+      idleMs.putMessage({ linkId: "chat-i", id: "i_sec", text: HOURLY_SECRET, sender: "peer", timestamp: 500, via: "datalink" });
+      idleMs.sync();
+      expect(ftsTermsInDb(idleDir, HOURLY_SECRET)).toHaveLength(14);
+      idleMs.deleteMessage("chat-i", "i_sec");
+      idleMs.putMessages(
+        Array.from({ length: 300 }, (_, i) => ({ linkId: "chat-i", id: `i_${300 + i}`, text: `ordinary line ${300 + i}`, sender: "peer" as const, timestamp: 600 + i, via: "datalink" as const })),
+      );
+      idleMs.sync();
+      expect(trigramsInDir(idleDir, HOURLY_SECRET)).toHaveLength(14);
+
+      vi.advanceTimersByTime(60 * 60_000 + 100);
+      vi.useRealTimers();
+      await idleStore.flush();
+      expect(idleMs.deletedTextSince()).toBeUndefined();
+      expect(ftsTermsInDb(idleDir, HOURLY_SECRET)).toEqual([]);
+      expect(trigramsInDir(idleDir, HOURLY_SECRET)).toEqual([]);
+      await idleStore.close();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("a fold that scrubs (`message delete --purge`) leaves no copy of a message written over or deleted in rows.db's pages", async () => {
@@ -1625,6 +1886,37 @@ describe("messages kept in rows.db", () => {
     expect({ file: await read(t.objectStore("files").get("f1")), state: await read(t.objectStore("fileState").get("f1")) }).toEqual({ file: undefined, state: undefined });
   });
 
+  it("a fold waits for a transaction running on a store held in memory: what it wrote is not kept when it then aborts", async () => {
+    const dir = folder();
+    const store = await openPersistentIndexedDb(dir);
+    opened.push(store);
+    const d = await db(store.factory);
+    await tx(d, ["messages"], (s) => { s.messages.put({ linkId: "a", id: "1" }); });
+    await store.flush();
+    // The snapshot an hour old: the delete below folds the store.
+    const then = Date.now() - 2 * 60 * 60_000;
+    utimesSync(join(dir, "snapshot.bin"), then / 1000, then / 1000);
+    const folded = () => statSync(join(dir, "snapshot.bin")).mtimeMs > then + 60_000;
+    // A settings write that goes on with requests, turn after turn, until the fold is done (or a second), then aborts.
+    const running = d.transaction("settings", "readwrite");
+    const settings = running.objectStore("settings");
+    settings.put("aborted secret", "secret");
+    const until = Date.now() + 1_000;
+    const aborted = new Promise<void>((resolve) => {
+      running.onabort = () => resolve();
+      const next = () => { settings.get("secret").onsuccess = () => (folded() || Date.now() > until ? running.abort() : next()); };
+      next();
+    });
+    await tx(d, ["messages"], (s) => { s.messages.delete(["a", "1"]); });
+    await aborted;
+    await store.flush();
+    expect(folded()).toBe(true);
+    expect(readFileSync(join(dir, "snapshot.bin")).includes("aborted secret")).toBe(false);
+    await store.close();
+    const again = await db(await open(dir));
+    expect(await read(again.transaction("settings").objectStore("settings").get("secret"))).toBeUndefined();
+  });
+
   it("transactions that wait behind the fold are all or nothing in a process killed just before its snapshot takes the old one's place, or between their entries after", async () => {
     const profile = (factory: IDBFactory) => new Promise<IDBDatabase>((resolve, reject) => {
       const request = factory.open("ghostly", 1);
@@ -1768,6 +2060,48 @@ describe("messages kept in rows.db", () => {
     const elsewhere = await openPersistentIndexedDb(copy, { rowsOnDisk: () => false });
     opened.push(elsewhere);
     expect(await all(elsewhere.factory)).toEqual(values);
+  });
+
+  it("gives back as it was an object a contact's data gave the Blob marker's key: after a kill, a restart, and a backup restored", async () => {
+    const marked = { t: "group-msg", c: "AAAA", __ghostlyBlob: "x" };
+    const lookalike = { __ghostlyBlob: { type: "text/plain", bytes: new Uint8Array([104, 105]) } };
+    const kept = { __ghostlyBlob: { kept: { a: 1 } } };
+    const group = { store: [marked, lookalike, kept], file: new Blob(["hi"], { type: "text/plain" }) };
+    const messages = [{ ...message(0), ...marked }, { ...message(1), extra: lookalike }, { ...message(2), extra: kept }];
+    const same = async (factory: IDBFactory) => {
+      const d = await db(factory);
+      try {
+        const value = await read(d.transaction("settings").objectStore("settings").get("group")) as typeof group;
+        expect(value.store).toEqual(group.store);
+        expect(value.file).toBeInstanceOf(Blob);
+        expect(await value.file.text()).toBe("hi");
+      } finally { d.close(); }
+      expect(await all(factory)).toEqual(messages);
+    };
+    const dir = folder();
+    const store = await openPersistentIndexedDb(dir);
+    opened.push(store);
+    await tx(await db(store.factory), ["messages", "settings"], (s) => { for (const m of messages) s.messages.put(m); s.settings.put(group, "group"); });
+    await store.flush();
+    // Killed before rows.db took the messages: the next start replays them into it.
+    const crashed = copyOf(dir);
+    const replayed = await openPersistentIndexedDb(crashed);
+    opened.push(replayed);
+    await same(replayed.factory);
+    await applied();
+    await store.compact();
+    await store.close();
+    const again = await openPersistentIndexedDb(dir);
+    opened.push(again);
+    await same(again.factory);
+
+    const exported = join(folder(), "store.bin");
+    await again.exportSnapshot(exported);
+    const copy = folder();
+    cpSync(exported, join(copy, "snapshot.bin"));
+    const restored = await openPersistentIndexedDb(copy);
+    opened.push(restored);
+    await same(restored.factory);
   });
 
   it("a backup's store carries no chat's ratchet (WISP 4xx), and keeps the rest of the chat", async () => {
@@ -2153,6 +2487,30 @@ describe("messages kept in rows.db", () => {
     await expect(openPersistentIndexedDb(dir)).rejects.toThrow(/missing rows\.db/);
   });
 
+  it("records messagesSqlite in snapshot.bin once delegated and refuses an unmigrated replacement messageStore", async () => {
+    const dir = folder();
+    const sqlitePath = join(dir, "messages.sqlite");
+    const msgStore = await openSqliteMessageStore(sqlitePath);
+    msgStore.putMessage({ linkId: "chat-1", id: "m1", text: "stored in sqlite", sender: "peer", timestamp: 100, via: "datalink" });
+    msgStore.markMigratedFromLegacy();
+    msgStore.sync();
+
+    const first = await openPersistentIndexedDb(dir, { messageStore: msgStore });
+    await db(first.factory).then((d) => d.close());
+    await first.compact();
+    await first.close();
+    expect((deserialize(readFileSync(join(dir, "snapshot.bin"))) as { messagesSqlite?: boolean }).messagesSqlite).toBe(true);
+
+    // Replacing messages.sqlite with a brand-new unmigrated SqliteMessageStore is refused by openPersistentIndexedDb too.
+    rmSync(sqlitePath, { force: true });
+    const replacement = await openSqliteMessageStore(sqlitePath);
+    try {
+      await expect(openPersistentIndexedDb(dir, { messageStore: replacement })).rejects.toThrow(/missing messages\.sqlite/);
+    } finally {
+      replacement.close();
+    }
+  });
+
   it("restores every index of a store kept on disk, cursors both ways", async () => {
     const dir = folder();
     const first = await openPersistentIndexedDb(dir);
@@ -2176,5 +2534,60 @@ describe("messages kept in rows.db", () => {
     expect(newest).toEqual(["m029", "m026", "m023"]);
     expect((await read(messages.index("byCard").getAll("task"))).map((m) => (m as { id: string }).id)).toEqual(["m000", "m012", "m024", "m004", "m016", "m028", "m008", "m020"]);
     expect(await read(messages.index("byLink").count("chat-0"))).toBe(10);
+  });
+});
+
+describe("peekStores", () => {
+  it("reads inline stores from the files of a store another holds: the snapshot, then the journal's puts, deletes and clears", async () => {
+    const dir = folder();
+    const store = await openPersistentIndexedDb(dir);
+    opened.push(store);
+    const d = await db(store.factory);
+    await tx(d, ["settings", "messages"], (s) => { s.settings.put({ publicKey: "first" }, "profileDid"); s.settings.put(1, "gone"); s.messages.put({ linkId: "a", id: "1" }); });
+    await store.compact();
+    // After the snapshot: in the journal only, with the store still open.
+    await tx(d, ["settings"], (s) => { s.settings.put(2, "later"); s.settings.delete("gone"); });
+    const seen = peekStores(dir, "ghostly", ["settings", "messages", "none"]);
+    expect(Object.fromEntries(seen.get("settings")!)).toEqual({ profileDid: { publicKey: "first" }, later: 2 });
+    expect(seen.get("messages")!.size, "a store kept in rows.db is not read").toBe(0);
+    expect(seen.get("none")!.size).toBe(0);
+    expect(peekStores(dir, "other", ["settings"]).get("settings")!.size).toBe(0);
+
+    await tx(d, ["settings"], (s) => { s.settings.clear(); s.settings.put(3, "after"); });
+    expect(Object.fromEntries(peekStores(dir, "ghostly", ["settings"]).get("settings")!)).toEqual({ after: 3 });
+    // A journal that follows another snapshot (a fold between the two reads) is not read over this one.
+    const stale = readFileSync(join(dir, "journal.bin"));
+    await tx(d, ["settings"], (s) => { s.settings.put(4, "after"); });
+    await store.compact();
+    writeFileSync(join(dir, "journal.bin"), stale);
+    expect(Object.fromEntries(peekStores(dir, "ghostly", ["settings"]).get("settings")!)).toEqual({ after: 4 });
+    expect(peekStores(folder(), "ghostly", ["settings"]).get("settings")!.size, "no store yet").toBe(0);
+  });
+
+  it("a fold between the snapshot's read and the journal's (new snapshot renamed in, journal removed) loses nothing", async () => {
+    const dir = folder();
+    const store = await openPersistentIndexedDb(dir);
+    opened.push(store);
+    const d = await db(store.factory);
+    await tx(d, ["settings"], (s) => { s.settings.put("old", "kept"); });
+    await store.compact();
+    // Only in the journal: what the fold below moves into the next snapshot.
+    await tx(d, ["settings"], (s) => { s.settings.put({ publicKey: "recent" }, "profileDid"); });
+    const snapshotPath = join(dir, "snapshot.bin"), journalPath = join(dir, "journal.bin");
+    const before = { snapshot: readFileSync(snapshotPath), journal: readFileSync(journalPath) };
+    await store.compact();
+    const folded = readFileSync(snapshotPath);
+    // The files as they were before the fold, and the fold done by the daemon right between the peek's two reads.
+    writeFileSync(snapshotPath, before.snapshot);
+    writeFileSync(journalPath, before.journal);
+    let journalReads = 0;
+    reads.before = (path) => {
+      if (path !== journalPath || journalReads++) return;
+      writeFileSync(`${snapshotPath}.tmp`, folded);
+      renameSync(`${snapshotPath}.tmp`, snapshotPath);
+      rmSync(journalPath, { force: true });
+    };
+    expect(Object.fromEntries(peekStores(dir, "ghostly", ["settings"]).get("settings")!)).toEqual({ kept: "old", profileDid: { publicKey: "recent" } });
+    expect(journalReads, "read again after the fold").toBe(2);
   });
 });

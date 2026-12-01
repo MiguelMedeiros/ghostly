@@ -100,4 +100,22 @@ describe("a community's message keeps the frame it came in", { timeout: 240_000 
     await world.run(10_000);
     expect(world.texts(dave, id)).not.toContain("take this back");
   });
+
+  it("keeps row frames out of StoredGroup.community.store after a restart when the group record is saved", async () => {
+    const { world, peers, id } = await communityOf(["alice", "bob"]);
+    const [alice, bob] = peers;
+    for (let i = 0; i < 20; i++) {
+      await alice.groups.send(id, `after-restartCheck ${i} ${"y".repeat(120)}`);
+      await world.run(500);
+    }
+    await world.run(5_000);
+    await bob.groups.flush();
+    expect((await bob.store.getGroups()).find(g => g.id === id)!.community!.store).toEqual([]);
+
+    await world.restart(bob);
+    await bob.groups.setPin(id, { id: said(bob, id)[0]!.id, by: world.view(alice, id)!.myKey!, at: world.now, n: 1 });
+    bob.groups.saveGroupLight(id);
+    await bob.groups.flush();
+    expect((await bob.store.getGroups()).find(g => g.id === id)!.community!.store).toEqual([]);
+  });
 });

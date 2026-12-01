@@ -1,0 +1,458 @@
+import {
+  ESCROW_ROLES,
+  PlsEscrowError,
+  type EscrowCollateralType,
+  type EscrowEvidenceWire,
+  type EscrowOutput,
+  type EscrowRole,
+  type PlsMarketListingType,
+} from "@ghostly/core";
+import { CliError, shownValue } from "./errors";
+import { PROPOSE_LIMITS } from "./escrowLimits";
+import { guardText } from "./secretGuard";
+import {
+  bool,
+  chatOrGroup,
+  list,
+  node,
+  num,
+  str,
+  type ApiContext,
+  type Method,
+  type Params,
+} from "./apiKit";
+
+const MARKET_TYPES: readonly PlsMarketListingType[] = ["arbitrator", "offer", "request"];
+
+function optionalScopeLinkId(ctx: ApiContext, params: Params): string | undefined {
+  const ref = str(params, "chat");
+  return ref !== undefined ? chatOrGroup(ctx, ref).linkId : undefined;
+}
+
+function requiredScopeLinkId(ctx: ApiContext, params: Params): string {
+  const ref = str(params, "chat", true);
+  return chatOrGroup(ctx, ref).linkId;
+}
+
+function toEscrowCliError(error: unknown): never {
+  if (error instanceof CliError) throw error;
+  if (error instanceof PlsEscrowError) {
+    const refusedCodes = new Set([
+      "mainnet_disabled",
+      "address_mismatch",
+      "address_in_use",
+      "invalid_transition",
+      "invalid_signature",
+      "incomplete_signatures",
+      "fee_below_floor",
+      "fee_above_cap",
+      "mismatched_outputs",
+      "invalid_timelock",
+    ]);
+    throw new CliError(
+      refusedCodes.has(error.code) ? "refused" : "bad_request",
+      error.message,
+      { reason: error.code },
+    );
+  }
+  if (error instanceof Error && /^Escrow .+ not found$/u.test(error.message)) {
+    throw new CliError("not_found", `${error.message} (ghostly escrow list)`);
+  }
+  throw error;
+}
+
+function parseOutputSpecs(raw: readonly string[]): EscrowOutput[] {
+  const outputs: EscrowOutput[] = [];
+  for (const item of raw) {
+    const sep = item.lastIndexOf(":");
+    if (sep < 1) {
+      throw new CliError("bad_request", `Invalid --output ${shownValue(item)}: expected <address>:<sats>`);
+    }
+    const address = item.slice(0, sep).trim();
+    const sats = Number(item.slice(sep + 1).trim());
+    if (!address || !Number.isSafeInteger(sats) || sats <= 0) {
+      throw new CliError("bad_request", `Invalid --output ${shownValue(item)}: expected <address>:<sats>`);
+    }
+    outputs.push({ address, sats });
+  }
+  return outputs;
+}
+
+function parseSplitSpecs(raw: readonly string[]): { role: "buyer" | "seller"; sats: number }[] {
+  const split: { role: "buyer" | "seller"; sats: number }[] = [];
+  for (const item of raw) {
+    const [roleRaw, satsRaw, extra] = item.split(":");
+    if (extra !== undefined || (roleRaw !== "buyer" && roleRaw !== "seller")) {
+      throw new CliError("bad_request", `Invalid --split ${shownValue(item)}: expected buyer:<sats> or seller:<sats>`);
+    }
+    const sats = Number(satsRaw);
+    if (!Number.isSafeInteger(sats) || sats < 0) {
+      throw new CliError("bad_request", `Invalid --split ${shownValue(item)}: sats must be a non-negative integer`);
+    }
+    split.push({ role: roleRaw, sats });
+  }
+  return split;
+}
+
+function parseEvidenceSpecs(raw: readonly string[]): EscrowEvidenceWire[] {
+  const evidence: EscrowEvidenceWire[] = [];
+  for (const item of raw) {
+    const parts = item.split(":");
+    if (parts.length < 3) {
+      throw new CliError("bad_request", `Invalid --evidence ${shownValue(item)}: expected <name>:<sha256>:<size>[:<fileId>]`);
+    }
+    const [name, sha256, sizeStr, fileId] = parts;
+    const size = Number(sizeStr);
+    if (!name || !/^[0-9a-fA-F]{64}$/u.test(sha256) || !Number.isSafeInteger(size) || size < 0) {
+      throw new CliError("bad_request", `Invalid --evidence ${shownValue(item)}: expected <name>:<sha256>:<size>[:<fileId>]`);
+    }
+    evidence.push({
+      fileId: fileId || `pf_${sha256.slice(0, 12).toLowerCase()}`,
+      name,
+      sha256: sha256.toLowerCase(),
+      size,
+    });
+  }
+  return evidence;
+}
+
+function checkApprovalOutcome<T extends { status: string; preview?: unknown }>(res: T, action: string): T {
+  if (res.status === "approval_required") {
+    throw new CliError(
+      "confirm",
+      `Owner approval required for escrow ${action}: configure escrowOwnerChat (WISP 406) or pass --confirm`,
+      res.preview ? { preview: res.preview } : undefined,
+    );
+  }
+  return res;
+}
+
+export const ESCROW_METHODS: Record<string, Method> = {
+  async "escrow.propose"(ctx, params) {
+    const linkId = requiredScopeLinkId(ctx, params);
+    const title = str(params, "title", true);
+    const force = bool(params, "force");
+    guardText(title, force, "title", "propose it");
+    const terms = str(params, "terms");
+    if (terms !== undefined) guardText(terms, force, "terms", "propose it");
+
+    const roleRaw = str(params, "role");
+    if (roleRaw !== undefined && roleRaw !== "buyer") {
+      throw new CliError("refused", "escrow propose requires proposer role buyer (sellers advertise via escrow market post and join via escrow join)", {
+        reason: "invalid_frame",
+      });
+    }
+    const collateralRaw = str(params, "collateralType");
+    if (
+      collateralRaw !== undefined &&
+      collateralRaw !== "taproot-v0" &&
+      collateralRaw !== "taproot-csv-v1"
+    ) {
+      throw new CliError("bad_request", "collateralType must be taproot-v0 or taproot-csv-v1");
+    }
+
+    try {
+      return await node(ctx).escrowPropose({
+        linkId,
+        id: str(params, "id"),
+        title,
+        network: str(params, "network") as Parameters<ReturnType<typeof node>["escrowPropose"]>[0]["network"],
+        collateralType: collateralRaw as EscrowCollateralType | undefined,
+        amountSats: num(params, "amount", 0, { min: 1, whole: true }),
+        sellerBondSats: params.sellerBond !== undefined ? num(params, "sellerBond", 0, { min: 0, whole: true }) : undefined,
+        minConfirmations: params.minConfirmations !== undefined ? num(params, "minConfirmations", 1, { ...PROPOSE_LIMITS.minConfirmations, whole: true }) : undefined,
+        timelockBlocks: params.timelockBlocks !== undefined ? num(params, "timelockBlocks", 0, { ...PROPOSE_LIMITS.timelockBlocks, whole: true }) : undefined,
+        deadlineAt: params.deadlineAt !== undefined ? num(params, "deadlineAt", 0, { min: 0, whole: true }) : undefined,
+        terms,
+        termsHash: str(params, "termsHash"),
+        termsFileId: str(params, "termsFileId"),
+        role: roleRaw,
+        sellerPeer: str(params, "seller"),
+        arbitratorPeer: str(params, "arbitrator"),
+        payoutAddress: str(params, "payoutAddress"),
+        allowSharedAddress: bool(params, "allowSharedAddress"),
+        esploraUrl: str(params, "esplora"),
+      });
+    } catch (error) {
+      toEscrowCliError(error);
+    }
+  },
+
+  async "escrow.join"(ctx, params) {
+    const linkId = requiredScopeLinkId(ctx, params);
+    const id = str(params, "escrow", true);
+    const role = str(params, "role", true) as EscrowRole;
+    if (!(ESCROW_ROLES as readonly string[]).includes(role)) {
+      throw new CliError("bad_request", "role must be buyer, seller or arbitrator");
+    }
+    try {
+      return await node(ctx).escrowJoin({
+        linkId,
+        id,
+        role,
+        payoutAddress: str(params, "payoutAddress"),
+        allowSharedAddress: bool(params, "allowSharedAddress"),
+        esploraUrl: str(params, "esplora"),
+      });
+    } catch (error) {
+      toEscrowCliError(error);
+    }
+  },
+
+  async "escrow.status"(ctx, params) {
+    const id = str(params, "escrow", true);
+    const linkId = optionalScopeLinkId(ctx, params);
+    try {
+      return await node(ctx).escrowStatus({
+        id,
+        linkId,
+        refresh: bool(params, "refresh"),
+        esploraUrl: str(params, "esplora"),
+      });
+    } catch (error) {
+      toEscrowCliError(error);
+    }
+  },
+
+  async "escrow.list"(ctx, params) {
+    const linkId = optionalScopeLinkId(ctx, params);
+    const stateFilter = str(params, "state");
+    try {
+      const escrows = await node(ctx).escrowList({ linkId, state: stateFilter });
+      return { escrows };
+    } catch (error) {
+      toEscrowCliError(error);
+    }
+  },
+
+  async "escrow.fund"(ctx, params) {
+    const id = str(params, "escrow", true);
+    const linkId = optionalScopeLinkId(ctx, params);
+    const timeoutSec = params.timeout !== undefined ? num(params, "timeout", 60, { min: 1, max: 3600 }) : 60;
+    try {
+      const res = await node(ctx).escrowFund({
+        id,
+        linkId,
+        amountSats: params.amount !== undefined ? num(params, "amount", 0, { min: 1, whole: true }) : undefined,
+        txHex: str(params, "txHex"),
+        feeRate: params.feeRate !== undefined ? num(params, "feeRate", 1.2, { min: 1 }) : undefined,
+        allowSharedAddress: bool(params, "allowSharedAddress"),
+        esploraUrl: str(params, "esplora"),
+        ownerLinkId: str(params, "ownerChat"),
+        autoApproveSats: params.autoApproveSats !== undefined ? num(params, "autoApproveSats", 0, { min: 0, whole: true }) : undefined,
+        approvalId: str(params, "approvalId"),
+        confirmedOwner: bool(params, "confirm"),
+        waitForApproval: bool(params, "waitApproval"),
+        approvalTimeoutMs: timeoutSec * 1000,
+      });
+      return checkApprovalOutcome(res, "fund");
+    } catch (error) {
+      toEscrowCliError(error);
+    }
+  },
+
+  async "escrow.release"(ctx, params) {
+    const id = str(params, "escrow", true);
+    const linkId = optionalScopeLinkId(ctx, params);
+    const timeoutSec = params.timeout !== undefined ? num(params, "timeout", 60, { min: 1, max: 3600 }) : 60;
+    try {
+      const res = await node(ctx).escrowRelease({
+        id,
+        linkId,
+        proposalId: str(params, "proposalId"),
+        deliveryDigest: str(params, "deliveryDigest"),
+        deliveryFileId: str(params, "deliveryFileId"),
+        feeRate: params.feeRate !== undefined ? num(params, "feeRate", 1.2, { min: 1 }) : undefined,
+        maxFeePercent: params.maxFeePercent !== undefined ? num(params, "maxFeePercent", 10, { min: 0.1, max: 10 }) : undefined,
+        esploraUrl: str(params, "esplora"),
+        ownerLinkId: str(params, "ownerChat"),
+        autoApproveSats: params.autoApproveSats !== undefined ? num(params, "autoApproveSats", 0, { min: 0, whole: true }) : undefined,
+        approvalId: str(params, "approvalId"),
+        confirmedOwner: bool(params, "confirm"),
+        waitForApproval: bool(params, "waitApproval"),
+        approvalTimeoutMs: timeoutSec * 1000,
+      });
+      return checkApprovalOutcome(res, "release");
+    } catch (error) {
+      toEscrowCliError(error);
+    }
+  },
+
+  async "escrow.refund"(ctx, params) {
+    const id = str(params, "escrow", true);
+    const linkId = optionalScopeLinkId(ctx, params);
+    const timeoutSec = params.timeout !== undefined ? num(params, "timeout", 60, { min: 1, max: 3600 }) : 60;
+    try {
+      const res = await node(ctx).escrowRefund({
+        id,
+        linkId,
+        proposalId: str(params, "proposalId"),
+        feeRate: params.feeRate !== undefined ? num(params, "feeRate", 1.2, { min: 1 }) : undefined,
+        maxFeePercent: params.maxFeePercent !== undefined ? num(params, "maxFeePercent", 10, { min: 0.1, max: 10 }) : undefined,
+        useCsvRecovery: bool(params, "csvRecovery"),
+        esploraUrl: str(params, "esplora"),
+        ownerLinkId: str(params, "ownerChat"),
+        autoApproveSats: params.autoApproveSats !== undefined ? num(params, "autoApproveSats", 0, { min: 0, whole: true }) : undefined,
+        approvalId: str(params, "approvalId"),
+        confirmedOwner: bool(params, "confirm"),
+        waitForApproval: bool(params, "waitApproval"),
+        approvalTimeoutMs: timeoutSec * 1000,
+      });
+      return checkApprovalOutcome(res, "refund");
+    } catch (error) {
+      toEscrowCliError(error);
+    }
+  },
+
+  async "escrow.dispute"(ctx, params) {
+    const id = str(params, "escrow", true);
+    const linkId = optionalScopeLinkId(ctx, params);
+    const reason = str(params, "reason", true);
+    guardText(reason, bool(params, "force"), "reason", "open the dispute");
+    const evidence = parseEvidenceSpecs(list(params, "evidence"));
+    const requestedSplit = parseSplitSpecs(list(params, "split"));
+    try {
+      return await node(ctx).escrowDispute({
+        id,
+        linkId,
+        reason,
+        evidence,
+        ...(requestedSplit.length > 0 && { requestedSplit }),
+      });
+    } catch (error) {
+      toEscrowCliError(error);
+    }
+  },
+
+  async "escrow.arbitrate"(ctx, params) {
+    const id = str(params, "escrow", true);
+    const linkId = optionalScopeLinkId(ctx, params);
+    const awardRaw = str(params, "award");
+    if (awardRaw !== undefined && awardRaw !== "buyer" && awardRaw !== "seller") {
+      throw new CliError("bad_request", "award must be buyer or seller");
+    }
+    const outputs = parseOutputSpecs(list(params, "output"));
+    const timeoutSec = params.timeout !== undefined ? num(params, "timeout", 60, { min: 1, max: 3600 }) : 60;
+    try {
+      const res = await node(ctx).escrowArbitrate({
+        id,
+        linkId,
+        award: awardRaw,
+        ...(outputs.length > 0 && { outputs }),
+        restTo: str(params, "restTo"),
+        proposalId: str(params, "proposalId"),
+        feeRate: params.feeRate !== undefined ? num(params, "feeRate", 1.2, { min: 1 }) : undefined,
+        maxFeePercent: params.maxFeePercent !== undefined ? num(params, "maxFeePercent", 10, { min: 0.1, max: 10 }) : undefined,
+        esploraUrl: str(params, "esplora"),
+        ownerLinkId: str(params, "ownerChat"),
+        autoApproveSats: params.autoApproveSats !== undefined ? num(params, "autoApproveSats", 0, { min: 0, whole: true }) : undefined,
+        approvalId: str(params, "approvalId"),
+        confirmedOwner: bool(params, "confirm"),
+        waitForApproval: bool(params, "waitApproval"),
+        approvalTimeoutMs: timeoutSec * 1000,
+      });
+      return checkApprovalOutcome(res, "arbitrate");
+    } catch (error) {
+      toEscrowCliError(error);
+    }
+  },
+
+  async "escrow.cancel"(ctx, params) {
+    const id = str(params, "escrow", true);
+    const linkId = optionalScopeLinkId(ctx, params);
+    const reason = str(params, "reason");
+    if (reason !== undefined) guardText(reason, bool(params, "force"), "reason", "cancel it");
+    try {
+      return await node(ctx).escrowCancel({ id, linkId, reason });
+    } catch (error) {
+      toEscrowCliError(error);
+    }
+  },
+
+  async "escrow.sweep"(ctx, params) {
+    const id = str(params, "escrow", true);
+    const toAddress = str(params, "toAddress", true);
+    const linkId = optionalScopeLinkId(ctx, params);
+    const timeoutSec = params.timeout !== undefined ? num(params, "timeout", 60, { min: 1, max: 3600 }) : 60;
+    try {
+      const res = await node(ctx).escrowSweepPayout({
+        id,
+        linkId,
+        toAddress,
+        feeRate: params.feeRate !== undefined ? num(params, "feeRate", 1.2, { min: 1 }) : undefined,
+        maxFeePercent: params.maxFeePercent !== undefined ? num(params, "maxFeePercent", 10, { min: 0.1, max: 10 }) : undefined,
+        esploraUrl: str(params, "esplora"),
+        ownerLinkId: str(params, "ownerChat"),
+        autoApproveSats: params.autoApproveSats !== undefined ? num(params, "autoApproveSats", 0, { min: 0, whole: true }) : undefined,
+        approvalId: str(params, "approvalId"),
+        confirmedOwner: bool(params, "confirm"),
+        waitForApproval: bool(params, "waitApproval"),
+        approvalTimeoutMs: timeoutSec * 1000,
+      });
+      return checkApprovalOutcome(res, "sweep");
+    } catch (error) {
+      toEscrowCliError(error);
+    }
+  },
+
+  async "escrow.market.post"(ctx, params) {
+    const linkId = requiredScopeLinkId(ctx, params);
+    const listingType = str(params, "type", true) as PlsMarketListingType;
+    if (!(MARKET_TYPES as readonly string[]).includes(listingType)) {
+      throw new CliError("bad_request", "type must be arbitrator, offer or request");
+    }
+    const title = str(params, "title", true);
+    const summary = str(params, "summary") ?? "";
+    const description = str(params, "description") ?? "";
+    const force = bool(params, "force");
+    guardText(title, force, "title", "post it");
+    if (summary) guardText(summary, force, "summary", "post it");
+    if (description) guardText(description, force, "description", "post it");
+
+    try {
+      return await node(ctx).escrowMarketPost({
+        linkId,
+        id: str(params, "id"),
+        listingType,
+        title,
+        summary,
+        description,
+        priceSats: params.priceSats !== undefined ? num(params, "priceSats", 0, { min: 0, whole: true }) : undefined,
+      });
+    } catch (error) {
+      toEscrowCliError(error);
+    }
+  },
+
+  async "escrow.market.list"(ctx, params) {
+    const linkId = optionalScopeLinkId(ctx, params);
+    const typeRaw = str(params, "type") as PlsMarketListingType | undefined;
+    if (typeRaw !== undefined && !(MARKET_TYPES as readonly string[]).includes(typeRaw)) {
+      throw new CliError("bad_request", "type must be arbitrator, offer or request");
+    }
+    const search = str(params, "search");
+    try {
+      const listings = await node(ctx).escrowMarketList({ linkId, listingType: typeRaw, search });
+      return { listings };
+    } catch (error) {
+      toEscrowCliError(error);
+    }
+  },
+
+  async "escrow.market.close"(ctx, params) {
+    const linkId = requiredScopeLinkId(ctx, params);
+    const id = str(params, "id", true);
+    try {
+      return await node(ctx).escrowMarketClose({ linkId, id });
+    } catch (error) {
+      // The engine's `MarketListingNotFoundError` (by its name): no active listing of mine has that id there.
+      if (error instanceof Error && error.name === "MarketListingNotFoundError") {
+        throw new CliError(
+          "not_found",
+          `No active marketplace listing of yours with id ${shownValue(id)} in that chat or group (ghostly escrow market list)`,
+        );
+      }
+      toEscrowCliError(error);
+    }
+  },
+};

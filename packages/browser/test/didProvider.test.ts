@@ -9,7 +9,7 @@ import { p256 } from "@noble/curves/nist.js";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { base58 } from "@scure/base";
 import {
-  createIdentity, didDhtDocument, didGhostlyServiceEntry, IdentityCheckUnavailable, didWebFile, encodeDidDhtPacket, identityStatement, newIdentityBinding, sign, signDidDhtPacket,
+  createIdentity, didDhtDocument, didGhostlyServiceEntry, IdentityCheckUnavailable, didWebFile, encodeDidDhtDeactivated, encodeDidDhtPacket, identityStatement, newIdentityBinding, sign, signDidDhtPacket,
   toBase64Url, utf8Encode, type DidDhtDocument, type IdentityStatement,
 } from "@ghostly/core";
 import type { IdentityFetch, IdentityFetchOptions, IdentityProofProvider, VerifyContext } from "../src/proofs/contract";
@@ -373,6 +373,32 @@ describe("resolving a did:web", () => {
     await resolveDid(WEB, opts(net.fetch));
     expect(net.asked.filter(a => a.url.endsWith("/did.json"))).toHaveLength(1);
   });
+
+  it("a lookup called off by the check that started it leaves a check that joined it its own answer", async () => {
+    const net = webNetwork();
+    net.files.set("/.well-known/did.json", JSON.stringify(document(WEB, [{ fragment: "k", jwk: k.jwk }])));
+    // A slow server: did.json comes when the test says, or the fetch ends with its caller's abort.
+    let answer!: () => void;
+    const answered = new Promise<void>(resolve => { answer = resolve; });
+    let waiting = 0;
+    const slow: IdentityFetch = async (url, o) => {
+      if (url.endsWith("/did.json")) await new Promise<void>((resolve, reject) => {
+        waiting += 1;
+        void answered.then(resolve);
+        o?.signal?.addEventListener("abort", () => reject(o.signal!.reason), { once: true });
+      });
+      return net.fetch(url, o);
+    };
+    const first = new AbortController();
+    const firstCheck = resolveDid(WEB, { fetch: slow, signal: first.signal }).catch((e: unknown) => e);
+    const joined = resolveDid(WEB, opts(slow));
+    await vi.waitFor(() => expect(waiting).toBe(1));
+    // The first card scrolled away, or its check ran out of time: the other still waits for the server.
+    first.abort();
+    await firstCheck;
+    answer();
+    await expect(joined).resolves.toMatchObject({ method: "web", host: HOST });
+  });
 });
 
 describe("resolving a did:dht", () => {
@@ -388,6 +414,26 @@ describe("resolving a did:dht", () => {
     clearDidCache();
     const deactivated = async () => ({ document: net.document, metadata: { versionId: "1", updated: "", deactivated: true as const }, relay: "x" });
     await expect(resolveDid(net.didDht, { fetch: net.fetch, dht: deactivated })).rejects.toThrow(/deactivated/);
+  });
+
+  it("refuses a DID deactivated on a relay that answers later than one still holding the live record", async () => {
+    vi.useFakeTimers();
+    try {
+      const net = dhtNetwork();
+      const ended = signDidDhtPacket(net.identity, encodeDidDhtDeactivated(net.identity.publicKey), 1_800_000_000);
+      const live = signDidDhtPacket(net.identity, encodeDidDhtPacket(net.document), 1_700_000_000);
+      const fetch: IdentityFetch = async url => {
+        const late = url.startsWith("https://pkarr.pubky.app/");
+        await new Promise(resolve => setTimeout(resolve, late ? 3_500 : 0));
+        return { status: 200, contentType: "application/pkarr.org/relays#payload", text: "", bytes: late ? ended : live };
+      };
+      const resolving = resolveDid(net.didDht, { fetch });
+      const refused = expect(resolving).rejects.toThrow(/deactivated/);
+      await vi.advanceTimersByTimeAsync(3_500);
+      await refused;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("marks relays it could not read as this side's network, not the DID's record: none reached, or none answering", async () => {

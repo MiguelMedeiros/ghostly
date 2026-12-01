@@ -15,12 +15,13 @@ import { REACTION_LIMITS, readDhtReactions, validReactionNumber, type WireReacti
 import { readForwarded } from "./forwards";
 import { validEditNumber } from "./pairedEdits";
 import { dhtFileElements, dhtFileId, readDhtFile, type DhtFileAnnouncement, type DhtFileElement, type DhtFileOffer } from "./dhtFiles";
+import { DHT_PACKET_BUDGET } from "./sendRefusals";
 
 export type DeliveryMode = "stream" | "dht";
 export const DHT_TEXT_BYTES = 256;
 export const DHT_MESSAGE_TTL = 5 * 60_000;
 export const DHT_TEXT_TOO_LONG = `DHT text is limited to ${DHT_TEXT_BYTES} UTF-8 bytes. Shorten it or choose a live connection.`;
-export const DHT_PACKET_BUDGET = "Text and authentication exceed the DHT packet budget. Shorten the message.";
+export { DHT_PACKET_BUDGET, DHT_TEXT_FITS, DHT_EDIT_FITS, dhtTextBytes } from "./sendRefusals";
 const CONTROL_TTL = 10 * 60_000;
 /**
  * How far apart two devices' clocks may be for an envelope's expiry: a reader takes one until this long after `expires`

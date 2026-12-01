@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { MAX_NICK_LENGTH } from "@ghostly/core";
 import { cleanName, shownName } from "./apiKit";
 import { childEnv } from "./childEnv";
-import { CliError } from "./errors";
+import { CliError, shownValue } from "./errors";
 import { runtimePath } from "./privateFolder";
 
 /**
@@ -44,7 +44,7 @@ export function userPath(path: string, home = false): string {
 const isProfileName = (name: string): boolean => NAME.test(name) && !name.includes("..");
 
 export function checkProfileName(name: string): string {
-  if (!isProfileName(name)) throw new CliError("usage", `Not a profile name: ${JSON.stringify(name)} (letters, digits, ".", "_" and "-", up to 64)`);
+  if (!isProfileName(name)) throw new CliError("usage", `Not a profile name: ${shownValue(name)} (letters, digits, ".", "_" and "-", up to 64)`);
   return name;
 }
 
@@ -240,18 +240,43 @@ export function profileExists(home: string, name: string): boolean {
   return existsSync(profileDir(home, name));
 }
 
+/** While a restore writes it, the profile's folder is not a profile: no profile name starts with a dot (`listProfiles`). */
+export const RESTORING = /^\.restoring-(.+)-(\d+)$/;
+
+/**
+ * Removes what a restore left once the process that made it is gone (killed before its own cleanup ran): the profile
+ * in the clear, its whole store and files, in a folder `profile list` never shows. A live process's restore stays.
+ */
+export function removeStoppedRestores(root: string): void {
+  for (const entry of existsSync(root) ? readdirSync(root) : []) {
+    const pid = Number(RESTORING.exec(entry)?.[2]);
+    if (!pid) continue;
+    let alive = pid === process.pid;
+    if (!alive) try { process.kill(pid, 0); alive = true; } catch (error) { alive = (error as NodeJS.ErrnoException).code === "EPERM"; }
+    if (!alive) rmSync(join(root, entry), { recursive: true, force: true });
+  }
+}
+
 export function listProfiles(home: string): string[] {
   const root = join(home, "profiles");
   if (!existsSync(root)) return [];
+  removeStoppedRestores(root);
   return readdirSync(root).filter((name) => NAME.test(name) && statSync(join(root, name)).isDirectory()).sort();
 }
 
-/** A profile this home lacks, as `profile use` and `--profile` both say it: quoted, with how to list or make one. */
-export const noProfile = (name: string): CliError =>
-  new CliError("not_found", `No profile ${JSON.stringify(name)} (ghostly profile list, or ghostly profile create ${name})`);
+/**
+ * A profile this home lacks, as `profile use` and `--profile` both say it: quoted, with how to list or make one. A
+ * secret-looking name is described (`shownValue`), and the line to make one says `<name>` in its place.
+ */
+export const noProfile = (name: string): CliError => {
+  const shown = shownValue(name);
+  return new CliError("not_found", `No profile ${shown} (ghostly profile list, or ghostly profile create ${shown === JSON.stringify(name) ? name : "<name>"})`);
+};
 
+/** Makes `name` current; `default` is made on first use, as every command makes it, any other must exist. */
 export function selectProfile(home: string, name: string): void {
-  if (!profileExists(home, name)) throw noProfile(name);
+  if (name === DEFAULT_PROFILE) createProfile(home, name, { existing: true });
+  else if (!profileExists(home, name)) throw noProfile(name);
   ensureFolder(home);
   writeFileSync(join(home, "current"), name + "\n", { mode: 0o600 });
 }

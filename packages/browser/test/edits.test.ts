@@ -260,7 +260,7 @@ describe("editing my message", () => {
     const edit = (messageId: string, text = "Done") => measuring.run(true, () => t.node.editMessage({ linkId: t.id, messageId, text }));
     const answers = [];
     for (const unknown of ["me_typo", WIRE("Z"), WIRE("O"), WIRE("Y")]) answers.push(await edit(unknown));
-    expect(whole).toBe(1);
+    expect(whole).toBe(0);
     expect(answers).toEqual(Array(4).fill({ error: "Only your own text messages can be edited", refused: true, missing: true }));
     // There, but not mine: refused as before, and said to be there.
     expect(await edit(theirs.id)).toMatchObject({ refused: true, missing: false });
@@ -271,13 +271,13 @@ describe("editing my message", () => {
     const late = { linkId: t.id, id: "me_late", wireId: WIRE("L"), text: "late", sender: "me", timestamp: Date.now(), via: "datalink", delivery: "delivered" } satisfies StoredMessage;
     await (t.node as unknown as { storeMessage(m: StoredMessage): Promise<void> }).storeMessage(late);
     expect(await edit(WIRE("L"), "later")).toEqual({ error: null, messageId: "me_late" });
-    expect(whole).toBe(1);
+    expect(whole).toBe(0);
     // Deleted here: no longer found by either id.
     t.node.deleteMessage({ linkId: t.id, messageId: sent.messageId! });
     await vi.waitFor(async () => expect(await db.getMessage(t.id, sent.messageId!)).toBeUndefined());
     expect(await edit(mine.wireId!)).toMatchObject({ refused: true, missing: true });
     expect(await edit(sent.messageId!)).toMatchObject({ refused: true, missing: true });
-    expect(whole).toBe(1);
+    expect(whole).toBe(0);
   });
 
   it("a row of mine already in the history under another id than its wire id is found by it", async () => {
@@ -290,7 +290,7 @@ describe("editing my message", () => {
     cleanup.push(async () => { history.mockRestore(); });
     const kept = await measuring.run(true, () => t.node.editMessage({ linkId: t.id, messageId: WIRE("K"), text: "kept, edited" }));
     const never = await measuring.run(true, () => t.node.editMessage({ linkId: t.id, messageId: WIRE("N"), text: "x" }));
-    expect(whole).toBe(1);
+    expect(whole).toBe(0);
     expect([kept, never]).toEqual([{ error: null, messageId: "me_123" }, { error: "Only your own text messages can be edited", refused: true, missing: true }]);
   });
 
@@ -676,6 +676,8 @@ describe("the contact's edits", () => {
     expect(t.view().pin?.id).toBe("");
     await t.restart();
     expect(t.view().pin).toEqual({ id: "", by: "peer", at: expect.any(Number) });
+    // Shown unpinned, so nothing to unpin: no unpin goes for it.
+    expect(await t.node.pinMessage({ linkId: t.id, remove: true })).toEqual({ error: "Nothing is pinned in this chat" });
   });
 
   // The pin was shown unpinned only while its id was among the newest 500 removed, and the id among the newest 500
@@ -723,6 +725,7 @@ describe("the contact's edits", () => {
     const kept = () => (t.node as unknown as { links: Map<string, { stored: StoredLink }> }).links.get(t.id)!.stored.pin;
     await vi.waitFor(() => expect(kept()).toMatchObject({ id: wireId, by: "peer" }));
     expect(t.view().pin).toEqual({ id: "", by: "peer", at: expect.any(Number) });
+    expect(await t.node.pinMessage({ linkId: t.id, remove: true })).toEqual({ error: "Nothing is pinned in this chat" });
   });
 
   it("the pin of a message deleted here first goes when its author deletes it for everyone; deleted here alone it stays", async () => {
@@ -1351,12 +1354,15 @@ describe("deleting many of my group messages for everyone", () => {
     vi.spyOn(inner.groups, "removed").mockImplementation(async () => {});
     vi.spyOn(inner.groupEdits.host, "membership").mockReturnValue({ me, members: new Set([me, bob]), community: false });
     const reads = vi.spyOn(db, "getMessages");
-    cleanup.push(async () => { inner.groupEdits.stop(); inner.quoteSweeps?.stop(); reads.mockRestore(); });
+    const replyReads = vi.spyOn(db, "findByReplyTo");
+    cleanup.push(async () => { inner.groupEdits.stop(); inner.quoteSweeps?.stop(); replyReads.mockRestore(); reads.mockRestore(); });
     for (const id of ids) expect(await inner.groupEdits.receive(g, bob, { id, e: 1, ts: 1, m: REMOVED_TEXT, rm: true })).toBe("applied");
-    expect(reads.mock.calls.filter(([linkId]) => linkId === chat)).toHaveLength(1);
-    // The last one's quote still goes, with those gathered meanwhile: one more read.
+    expect(reads.mock.calls.filter(([linkId]) => linkId === chat)).toHaveLength(0);
+    // First sweep runs immediately for the first removal; the remaining 11 removals coalesce into one later sweep.
+    expect(replyReads.mock.calls.filter(([linkId]) => linkId === chat)).toHaveLength(1);
     await vi.waitFor(async () => expect((await db.getMessage(chat, reply))?.replyTo).toMatchObject({ snippet: "", messageId: ids[11] }), { timeout: 15_000, interval: 200 });
-    expect(reads.mock.calls.filter(([linkId]) => linkId === chat)).toHaveLength(2);
+    expect(reads.mock.calls.filter(([linkId]) => linkId === chat)).toHaveLength(0);
+    expect(replyReads.mock.calls.filter(([linkId]) => linkId === chat)).toHaveLength(12);
   }, 30_000);
 
   it("a stop within the sweep's time still clears the quotes of every removal gathered, not only the first", async () => {

@@ -1,5 +1,7 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createPrivateKey } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +14,8 @@ import { Allowlist, allowlist, checkCursor, checkTypes, checkWebhook, EVENT_FAMI
 import { turnRef } from "../src/turnRefs";
 import { ghostly, Running } from "./support/cli";
 import { chatViewOf, groupViewOf } from "./support/chatView";
+import { toBase64Url } from "../../core/src/bytes";
+import { pem, testCertificate } from "../../core/test/support/x509";
 // covers: headless.hooks, headless.events
 
 /**
@@ -59,16 +63,16 @@ describe("--type", () => {
       if (!file.endsWith(".ts")) continue;
       for (const line of readFileSync(join(src, file), "utf8").split("\n")) {
         // An event's id starts with its type (`chat.held:${…}`); `type: "events.gap"` is written whole.
-        for (const m of line.matchAll(/`([a-z]+(?:\.[a-z]+)+):\$\{|type: "([a-z]+(?:\.[a-z]+)+)"/g)) emitted.add(m[1] ?? m[2]);
+        for (const m of line.matchAll(/`([a-z_]+(?:\.[a-z_]+)+):\$\{|type: "([a-z_]+(?:\.[a-z_]+)+)"/g)) emitted.add(m[1] ?? m[2]);
         // A type chosen on the line that emits it, or held in a `type` first (`group.sent`, `message.received`).
-        if (/\.emit(?:Live)?\(|const type = /.test(line)) for (const m of line.matchAll(/"([a-z]+(?:\.[a-z]+)+)"/g)) emitted.add(m[1]);
+        if (/\.emit(?:Live)?\(|const type = /.test(line)) for (const m of line.matchAll(/"([a-z_]+(?:\.[a-z_]+)+)"/g)) emitted.add(m[1]);
       }
     }
     // `${kind}.pinned`, kind "chat" or "group" (events.ts `pinned`).
     emitted.add("chat.pinned").add("group.pinned");
     expect([...emitted].filter((type) => !EVENT_TYPES.includes(type))).toEqual([]);
     expect(EVENT_TYPES.filter((type) => !emitted.has(type))).toEqual([]);
-    expect(EVENT_FAMILIES).toEqual(["agent", "app", "button", "call", "chat", "daemon", "events", "file", "group", "identity", "message", "payment", "typing"]);
+    expect(EVENT_FAMILIES).toEqual(["agent", "app", "button", "call", "chat", "companion", "daemon", "escrow", "events", "file", "group", "identity", "message", "payment", "typing"]);
   });
 
   it("a first word that is no family is a usage error naming them; a type no event has is said on stderr", () => {
@@ -86,7 +90,7 @@ describe("--type", () => {
       expect(error, type).toBeInstanceOf(CliError);
       expect((error as CliError).code).toBe("usage");
     }
-    expect(() => check("bogus")).toThrow("--type takes a type, or a family (agent, app, button, call, chat, daemon, events, file, group, identity, message, payment, typing)");
+    expect(() => check("bogus")).toThrow("--type takes a type, or a family (agent, app, button, call, chat, companion, daemon, escrow, events, file, group, identity, message, payment, typing)");
     // A typo inside a family, or a dotted family name written with no trailing dot: kept, and said.
     check("message.recieved", "group.typing");
     expect(warned).toEqual([
@@ -215,8 +219,14 @@ describe("hooks", () => {
     expect((JSON.parse(lines[1]) as { untrusted: { text: string } }).untrusted.text).toBe(text);
   });
 
-  it("run without the backup passphrase or the webhook's URL in their environment", () => {
-    const env = hookEnv({ PATH: "/bin", GHOSTLY_BACKUP_PASSPHRASE: "correct horse", GHOSTLY_WEBHOOK: "http://127.0.0.1:1/hook?token=s3cret", GHOSTLY_PROFILE: "bot" });
+  it("run without the backup or profile passphrase or the webhook's URL in their environment", () => {
+    const env = hookEnv({
+      PATH: "/bin",
+      GHOSTLY_BACKUP_PASSPHRASE: "correct horse",
+      GHOSTLY_PROFILE_PASSPHRASE: "solar meadow",
+      GHOSTLY_WEBHOOK: "http://127.0.0.1:1/hook?token=s3cret",
+      GHOSTLY_PROFILE: "bot",
+    });
     expect(env).toEqual({ PATH: "/bin", GHOSTLY_PROFILE: "bot" });
   });
 
@@ -280,6 +290,33 @@ describe("hooks", () => {
     } finally {
       stderr.mockRestore();
       bridge.close();
+    }
+  }, 10_000);
+
+  it("a webhook whose TLS fails is held, said as a TLS failure with the way out, never as not answering", async () => {
+    // https:// to a plain http server, and a bridge with a self-signed certificate: both answer every try.
+    const plain = createServer((request, response) => { request.resume(); response.writeHead(204).end(); });
+    const leaf = testCertificate({ subject: "localhost", dns: ["localhost"] });
+    const key = createPrivateKey({ key: { kty: "EC", crv: "P-256", d: toBase64Url(leaf.secret), x: toBase64Url(leaf.publicKey.slice(1, 33)), y: toBase64Url(leaf.publicKey.slice(33)) }, format: "jwk" });
+    const selfSigned = createHttpsServer({ cert: pem(leaf), key: key.export({ type: "pkcs8", format: "pem" }) }, (request, response) => { request.resume(); response.writeHead(204).end(); });
+    for (const server of [plain, selfSigned]) await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const said = () => stderr.mock.calls.map(([text]) => String(text)).join("");
+    try {
+      for (const [server, code] of [[plain, "ERR_SSL_WRONG_VERSION_NUMBER"], [selfSigned, "DEPTH_ZERO_SELF_SIGNED_CERT"]] as const) {
+        stderr.mockClear();
+        const origin = `https://localhost:${(server.address() as AddressInfo).port}`;
+        const handle = eventHandler({ types: [], print: false, write: () => {}, retryMs: 10, webhook: `${origin}/hook` });
+        const event = other("daemon.started", {});
+        handle(event);
+        await vi.waitFor(() => expect(said()).toMatch(`holding event ${event.seq}`));
+        expect(said()).toBe(`ghostly: the webhook at ${origin} failed TLS (${code}): holding event ${event.seq} (daemon.started) until it passes; on this machine give it as http://, or restart listen with NODE_EXTRA_CA_CERTS set to the file of the certificate that signed the bridge's\n`);
+        expect(handle.behind()).toBe(1);
+        await handle.stop();
+      }
+    } finally {
+      stderr.mockRestore();
+      plain.close(); selfSigned.close();
     }
   }, 10_000);
 
@@ -485,6 +522,24 @@ describe("hooks", () => {
       stderr.mockRestore();
     }
   });
+
+  it("a stop that ends a hook without --cursor does not promise the event again: it says how to get it", async () => {
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const handle = eventHandler({ types: [], print: false, write: () => {}, stopMs: 100, exec: "sleep 20" });
+      const event = received("c1", "p", "slow");
+      handle(event);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await handle.stop();
+      await handle.idle();
+      const said = stderr.mock.calls.map(([text]) => String(text)).join("");
+      // Nothing keeps where it stopped: the next start begins at the journal's end.
+      expect(said).not.toContain("handed again at the next start");
+      expect(said).toContain(`ghostly: stopped while --exec ran on event ${event.seq} (message.received): ended it; with no --cursor it is not handed again (start with --since ${event.seq - 1} to run it again)\n`);
+    } finally {
+      stderr.mockRestore();
+    }
+  });
 });
 
 describe("the allowlist", () => {
@@ -538,10 +593,10 @@ describe("the allowlist", () => {
   it("resolves names to ids once at start; a contact key with no chat yet is kept as a key; anything else is an error", async () => {
     const call = vi.fn(async (method: string, params: Record<string, unknown>) => {
       if (method === "chat.get" && params.chat === "bob") return { id: "c1", label: "bob", peer: KEY };
-      if (method === "group.get" && params.group === "team") return { id: "g1" };
+      if (method === "group.get" && params.group === "g1") return { id: "g1" };
       throw new CliError("not_found", `No ${method} ${String(params.chat ?? params.group)}`);
     });
-    const list = await allowlist(["bob", OTHER_KEY], ["team"], call, async (chat) => (chat === "c9" ? OTHER_KEY : null));
+    const list = await allowlist(["bob", OTHER_KEY], ["g1"], call, async (chat) => (chat === "c9" ? OTHER_KEY : null));
     expect(await list.allows(received("c1", "a", "hi"))).toBe(true);
     expect(await list.allows(received("c9", "b", "hi"))).toBe(true);
     expect(await list.allows(received("c2", "c", "hi"))).toBe(false);
@@ -588,6 +643,73 @@ describe("listen with an allowlist and --turns", () => {
     expect(readFileSync(got, "utf8").trim().split("\n").map((line) => (JSON.parse(line) as { messageId: string }).messageId)).toEqual([ok, asked]);
     // The hook's GHOSTLY_EVENT_ID is the turn's id, so it holds no id a sender gave either.
     expect(readFileSync(got + ".ids", "utf8").trim().split("\n")).toEqual([`agent.turn:message.received:c1:${ok}`, `agent.turn:group.message:g1:${asked}`]);
+  });
+
+  it("what the allowlist or --turns drops is not held behind a slow hook: other chats and groups never pause the feed", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ghostly-listen-"));
+    const cursor = join(dir, "cursor"), gate = join(dir, "gate"), got = join(dir, "got");
+    const peerOf = vi.fn(async (chat: string) => ({ c2: OTHER_KEY, c3: KEY })[chat] ?? null);
+    const handle = eventHandler({
+      types: [], turns: true, cursor, print: false, write: () => true, exec: `while [ ! -f '${gate}' ]; do sleep 0.05; done; cat >> '${got}'`,
+      allow: new Allowlist(new Set(["c1"]), new Set([KEY]), new Set(["g1"]), peerOf),
+    });
+    let paused = 0;
+    const feed = new Feed(handle, undefined, () => paused++, () => {});
+    // A chat whose contact key is not known yet goes through the lookup in the chain; once known, it is decided as it comes.
+    writeFileSync(gate, "");
+    feed.take(received("c1", "first", "one"));
+    feed.take(received("c3", "keyed", "hi"));
+    feed.take(received("c2", "learn", "x"));
+    await handle.idle();
+    expect(peerOf.mock.calls.map(([chat]) => chat)).toEqual(["c3", "c2"]);
+    rmSync(gate);
+    // The allowed chat's turn holds the hook.
+    feed.take(received("c1", "second", "two"));
+    expect(handle.behind()).toBe(1);
+    let last!: GhostlyEvent;
+    try {
+      // A group not on --group, a chat not on --from (its key known, not listed), and what is no turn: more than the bound.
+      for (let i = 0; i < MAX_BEHIND + 500; i++) {
+        feed.take([groupMessage("g2", `g${i}`, "@me", { mentioned: true }), received("c2", `c${i}`, "spam"), groupMessage("g1", `n${i}`, "no mention")][i % 3]);
+      }
+      feed.take(last = received("c1", "third", "three"));
+      // Before, each of them was counted: the feed paused at MAX_BEHIND, and the connection was dropped after PAUSE_HOLD_MS.
+      expect(paused).toBe(0);
+      expect(handle.behind()).toBe(2);
+    } finally { writeFileSync(gate, ""); }
+    await vi.waitFor(() => expect(readFileSync(cursor, "utf8").trim()).toBe(String(last.seq)));
+    const ids = readFileSync(got, "utf8").trim().split("\n").map((line) => (JSON.parse(line) as { untrusted: { messageId: string } }).untrusted.messageId);
+    expect(ids).toEqual(["first", "keyed", "second", "third"]);
+  });
+
+  it("a chat whose contact key is not known yet is asked as its event comes, not behind a slow hook: its later events never pause the feed", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ghostly-listen-"));
+    const cursor = join(dir, "cursor"), gate = join(dir, "gate"), got = join(dir, "got");
+    const peerOf = vi.fn(async (chat: string) => ({ c1: KEY, c2: OTHER_KEY })[chat] ?? null);
+    const handle = eventHandler({
+      types: [], cursor, print: false, write: () => true, exec: `while [ ! -f '${gate}' ]; do sleep 0.05; done; cat >> '${got}'`,
+      allow: new Allowlist(new Set(), new Set([KEY]), new Set(), peerOf),
+    });
+    let paused = 0;
+    const feed = new Feed(handle, undefined, () => paused++, () => {});
+    let last!: GhostlyEvent;
+    try {
+      // Right after the start no chat's key is known: the owner's first event holds the hook.
+      feed.take(received("c1", "first", "one"));
+      // Another contact's chat, never asked before: its lookup starts now, not once the hook ends.
+      feed.take(received("c2", "learn", "x"));
+      await new Promise((resolve) => setImmediate(resolve));
+      for (let i = 0; i < MAX_BEHIND + 10; i++) feed.take(received("c2", `c${i}`, "spam"));
+      feed.take(last = received("c1", "second", "two"));
+      // Before, each of them waited for its lookup behind the hook: behind 1012, and the feed paused.
+      expect(paused).toBe(0);
+      expect(handle.behind()).toBeLessThanOrEqual(3);
+    } finally { writeFileSync(gate, ""); }
+    await vi.waitFor(() => expect(readFileSync(cursor, "utf8").trim()).toBe(String(last.seq)));
+    // One lookup per chat: c2's later events are decided by the key it brought back.
+    expect(peerOf.mock.calls.map(([chat]) => chat)).toEqual(["c1", "c2"]);
+    const ids = readFileSync(got, "utf8").trim().split("\n").map((line) => (JSON.parse(line) as { message: { id: string } }).message.id);
+    expect(ids).toEqual(["first", "second"]);
   });
 
   it("a step that throws is said on stderr; the cursor moves on and later events are still handled", async () => {
@@ -690,6 +812,58 @@ describe("listen with an allowlist and --turns", () => {
     expect(node.getMessages).toHaveBeenCalledTimes(2);
   });
 
+  it("an agent catching up on old turns, one reply each, reads the whole history once, not once per turn", async () => {
+    const history = Array.from({ length: 5000 }, (_, i) => ({ id: `peer_m${i}`, sender: "peer", text: `m${i}`, timestamp: i }));
+    const node = {
+      chatView: chatViewOf, groupView: groupViewOf, getState: () => ({ links: [{ id: "c1", peerPubKeyZ32: KEY, label: "Alice", pairing: { status: "ready" } }], groups: [], settings: {}, transport: {} }),
+      messagePage: vi.fn(async () => ({ messages: history.slice(-200), more: true })),
+      getMessages: vi.fn(async () => history),
+      getMessage: vi.fn(async (_linkId: string, id: string) => history.find((m) => m.id === id)),
+      sendMessage: vi.fn(async () => ({ error: null, messageId: "me_2" })),
+    };
+    const ctx = { runtime: { server: { node }, paths: { name: "default" } }, hub: { onEvent: () => () => {}, onState: () => () => {}, lastSeq: 0, replay: () => [] }, mode: "daemon", version: "test" } as unknown as ApiContext;
+
+    // 300 turns behind the newest page, answered oldest first as a --cursor catch-up hands them.
+    for (let i = 4500; i < 4800; i++) {
+      await callApi(ctx, "chat.send", { chat: "c1", text: "yes", reply: turnRef("c1", `peer_m${i}`) });
+      expect(node.sendMessage).toHaveBeenLastCalledWith({ linkId: "c1", text: "yes", replyTo: `peer_m${i}` });
+    }
+    expect(node.getMessages).toHaveBeenCalledTimes(1);
+    // One older than what that read kept reads it again, and a message deleted since names none.
+    await callApi(ctx, "chat.send", { chat: "c1", text: "yes", reply: turnRef("c1", "peer_m3000") });
+    expect(node.getMessages).toHaveBeenCalledTimes(2);
+    history.splice(4600, 1);
+    await callApi(ctx, "chat.send", { chat: "c1", text: "yes", reply: turnRef("c1", "peer_m4600") });
+    expect(node.sendMessage).toHaveBeenLastCalledWith({ linkId: "c1", text: "yes", replyTo: turnRef("c1", "peer_m4600") });
+    expect(node.getMessages).toHaveBeenCalledTimes(2);
+  });
+
+  it("what a whole read keeps of its newest messages is bounded, and never pushes out a turn that was asked for", async () => {
+    const histories: Record<string, { id: string; sender: string; text: string; timestamp: number }[]> = Object.fromEntries(["c1", "c2"].map((chat) =>
+      [chat, Array.from({ length: 5000 }, (_, i) => ({ id: `peer_${chat}_${i}`, sender: "peer", text: `m${i}`, timestamp: i }))]));
+    const node = {
+      chatView: chatViewOf, groupView: groupViewOf,
+      getState: () => ({ links: [{ id: "c1", peerPubKeyZ32: KEY, label: "Alice", pairing: { status: "ready" } }, { id: "c2", peerPubKeyZ32: OTHER_KEY, label: "Bob", pairing: { status: "ready" } }], groups: [], settings: {}, transport: {} }),
+      messagePage: vi.fn(async ({ linkId }: { linkId: string }) => ({ messages: histories[linkId].slice(-200), more: true })),
+      getMessages: vi.fn(async (linkId: string) => histories[linkId]),
+      getMessage: vi.fn(async (linkId: string, id: string) => histories[linkId].find((m) => m.id === id)),
+      sendMessage: vi.fn(async () => ({ error: null, messageId: "me_2" })),
+    };
+    const ctx = { runtime: { server: { node }, paths: { name: "default" } }, hub: { onEvent: () => () => {}, onState: () => () => {}, lastSeq: 0, replay: () => [] }, mode: "daemon", version: "test" } as unknown as ApiContext;
+    const reply = (chat: string, at: number) => callApi(ctx, "chat.send", { chat, text: "yes", reply: turnRef(chat, `peer_${chat}_${at}`) });
+
+    // An old turn in each chat: the second chat's read keeps its own newest messages in place of the first's.
+    await reply("c1", 100);
+    await reply("c2", 100);
+    expect(node.getMessages).toHaveBeenCalledTimes(2);
+    // The turn asked for in the first chat is still known; one among its newest 1,000 (outside the newest page) is not.
+    await reply("c1", 100);
+    expect(node.getMessages).toHaveBeenCalledTimes(2);
+    await reply("c1", 4500);
+    expect(node.sendMessage).toHaveBeenLastCalledWith({ linkId: "c1", text: "yes", replyTo: "peer_c1_4500" });
+    expect(node.getMessages).toHaveBeenCalledTimes(3);
+  });
+
   it("a cursor in a folder that is not there, or that takes no file, is refused before anything starts", async () => {
     const dir = mkdtempSync(join(tmpdir(), "ghostly-listen-"));
     // Nothing to check without one; a folder that is there takes it, and the check leaves nothing behind.
@@ -701,8 +875,8 @@ describe("listen with an allowlist and --turns", () => {
     expect(readdirSync(dir)).toEqual(["kept"]);
     const refusal = (path: string) => { try { checkCursor(path); } catch (error) { return asCliError(error).toJSON(); } return null; };
     expect(refusal(join(dir, "nodir", "cursor"))).toEqual({ code: "not_found", message: `No such file or folder: ${join(dir, "nodir")}` });
-    // A file where the folder should be.
-    expect(refusal(join(dir, "kept", "cursor"))).toEqual({ code: "not_found", message: `No such file or folder: ${join(dir, "kept")}` });
+    // A file where the folder should be: named as a file, as `file save` names it, not as missing.
+    expect(refusal(join(dir, "kept", "cursor"))).toEqual({ code: "not_found", message: `${join(dir, "kept")} is a file, not a folder` });
     // A folder that takes no file (not as root, which writes anywhere).
     const closed = join(dir, "closed");
     mkdirSync(closed, { mode: 0o500 });
@@ -732,20 +906,26 @@ describe("listen with an allowlist and --turns", () => {
     writeFileSync(join(dir, "kept"), "42\n");
     expect(readCursor(join(dir, "kept"))).toBe(42);
     const refusal = (path: string) => { try { readCursor(path); } catch (error) { return asCliError(error).toJSON(); } return null; };
-    for (const [name, text, shown] of [["empty", "", "nothing"], ["blank", " \n", "nothing"], ["garbage", "abc\n", '"abc"'], ["negative", "-1", '"-1"'], ["fraction", "1.5", '"1.5"']] as const) {
+    for (const [name, text, shown] of [["empty", "", "nothing"], ["blank", " \n", "nothing"], ["garbage", "abc\n", "1 word, 3 bytes"], ["negative", "-1", "1 word, 2 bytes"], ["fraction", "1.5", "1 word, 3 bytes"]] as const) {
       writeFileSync(join(dir, name), text);
       expect(refusal(join(dir, name)), name).toEqual({ code: "bad_request", message: `${join(dir, name)} holds no event number (${shown}): fix or remove it, or give --since` });
     }
-    // Something long is cut where it is shown.
-    writeFileSync(join(dir, "long"), "x".repeat(500));
-    expect(refusal(join(dir, "long"))!.message).toContain(`("${"x".repeat(32)}…")`);
+    // What it holds is measured, never quoted: a --cursor pointed by mistake at a seed or a key file put their start on
+    // stderr, which a service manager keeps in its journal.
+    writeFileSync(join(dir, "seed"), "abandon ".repeat(11) + "about\n");
+    writeFileSync(join(dir, "key"), "994c870a52affc250f3649f639430b5e".repeat(2) + "\n");
+    for (const [name, shown] of [["seed", "12 words, 93 bytes"], ["key", "1 word, 64 bytes"]] as const) {
+      const message = refusal(join(dir, name))!.message;
+      expect(message, name).toBe(`${join(dir, name)} holds no event number (${shown}): fix or remove it, or give --since`);
+      expect(message.slice(join(dir, name).length), name).not.toMatch(/abandon|about|994c|"/);
+    }
 
     // The command says it at once, with the code a bot branches on, and no profile was opened or made for it; the file
     // is left as it was, and --since still starts it.
     const home = mkdtempSync(join(tmpdir(), "ghostly-listen-"));
     const result = await ghostly(["--home", home, "listen", "--cursor", join(dir, "garbage")]);
     expect(result.code, result.stdout + result.stderr).toBe(1);
-    expect(result.json).toEqual({ error: { code: "bad_request", message: `${join(dir, "garbage")} holds no event number ("abc"): fix or remove it, or give --since` } });
+    expect(result.json).toEqual({ error: { code: "bad_request", message: `${join(dir, "garbage")} holds no event number (1 word, 3 bytes): fix or remove it, or give --since` } });
     expect(readdirSync(home)).toEqual([]);
     expect(readFileSync(join(dir, "garbage"), "utf8")).toBe("abc\n");
   });
@@ -896,10 +1076,10 @@ describe("listen with an allowlist and --turns", () => {
     await handle.idle();
     await vi.waitFor(() => expect(Number(readFileSync(cursor, "utf8").trim())).toBe(frames.at(-1)!.seq));
     expect(lines.map((line) => (JSON.parse(line) as { seq: number }).seq)).toEqual([wanted.seq]);
-    // With nothing at work, a dropped event moves the cursor at once.
+    // With nothing at work, a dropped event moves the cursor too (one write per CURSOR_WRITE_MS, listenCursorWrites).
     const late = other("app.message", { chat: "c1", data: "y" });
     feed.take(late);
-    expect(Number(readFileSync(cursor, "utf8").trim())).toBe(late.seq);
+    await vi.waitFor(() => expect(Number(readFileSync(cursor, "utf8").trim())).toBe(late.seq));
   });
 
   it("--turns takes the place of --type", async () => {

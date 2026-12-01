@@ -151,6 +151,22 @@ describe("relativizeLocation", () => {
     }
   });
 
+  it("takes the target's other loopback names on the same scheme and port as the target", () => {
+    for (const host of ["127.0.0.1", "[::1]", "LOCALHOST"]) {
+      expect(relativizeLocation(`http://${host}:3400/login?next=1`, root, "http://localhost:3400/"), host).toBe("/login?next=1");
+      expect(relativizeLocation(`http://${host}:3400/app/x`, app), host).toBe("/x");
+      expect(relativizeLocation(`http://${host}:3400/other`, app), host).toBeNull();
+    }
+    const v4 = parseLocalTarget("http://127.0.0.1:3400");
+    expect(relativizeLocation("http://localhost:3400/login", v4)).toBe("/login");
+    for (const location of ["https://127.0.0.1:3400/", "http://127.0.0.1:3401/", "http://127.0.0.2:3400/", "http://u:p@127.0.0.1:3400/"]) {
+      expect(relativizeLocation(location, root), location).toBeNull();
+    }
+    const tls = parseLocalTarget("https://localhost");
+    expect(relativizeLocation("https://127.0.0.1/x", tls)).toBe("/x");
+    expect(relativizeLocation("https://127.0.0.1:80/x", tls)).toBeNull();
+  });
+
   it("maps the base path itself to the root and refuses siblings of it", () => {
     expect(relativizeLocation("http://localhost:3400/app", app)).toBe("/");
     expect(relativizeLocation("/app/x?y=1#z", app)).toBe("/x?y=1#z");
@@ -696,7 +712,8 @@ describe("HttpClient", () => {
 
   it("refuses a control frame that would exceed the frame limit", async () => {
     const c = client();
-    await expect(c.client.request("atlas", { method: "GET", path: "/", headers: [["x", "v".repeat(LIMITS.maxControlFrameBytes)]] })).rejects.toThrow(
+    const headers = Array.from({ length: 4 }, (_, i): [string, string] => [`x-${i}`, "v".repeat(LIMITS.maxHeaderValueBytes)]);
+    await expect(c.client.request("atlas", { method: "GET", path: "/", headers })).rejects.toThrow(
       "Control frame too large",
     );
   });

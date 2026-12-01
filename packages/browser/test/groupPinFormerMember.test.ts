@@ -11,7 +11,7 @@ import { CommunityWorld, type Peer } from "./communityWorld";
  * to the other edges) and sendGroupPinFrame when an edge opens.
  */
 const sendPin = (peer: Peer, groupId: string, to: string) => {
-  const pin = peer.groups.pinOf(groupId), edge = peer.host.edges(groupId).get(to);
+  const pin = peer.groups.pinToSay(groupId), edge = peer.host.edges(groupId).get(to);
   if (!pin?.k || !pin.sig || !edge) return;
   const frame: GroupPinFrame = { t: "group-pin", g: groupId, id: pin.id, n: pin.n, k: pin.k, sig: pin.sig };
   try { peer.host.sendOnLink(edge, frame as never); } catch { /* said when it opens */ }
@@ -101,5 +101,74 @@ describe("a private group's pin after its pinner leaves", { timeout: 300_000 }, 
     await carol.groups.leave(id);
     await world.run(30_000);
     for (const p of [alice, bob]) expect(p.groups.pinOf(id)?.id).toBe(pinned.id);
+  });
+});
+
+describe("a private group's pin of a message deleted for everyone", { timeout: 300_000 }, () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it("a member let in after the pinned message was deleted for everyone shows no pin either", async () => {
+    const world = new CommunityWorld();
+    vi.spyOn(Date, "now").mockImplementation(() => world.now);
+    const [alice, bob, carol] = ["alice", "bob", "carol"].map(n => addPeer(world, n));
+    const id = await alice.groups.create("Trip", "mesh");
+    const link = await alice.groups.enableLink(id);
+    await bob.groups.joinByLink(link);
+    await world.until(() => world.member(bob, id), 5 * 60_000);
+    await world.run(60_000);
+    await bob.groups.send(id, "meet at 9");
+    await world.run(10_000);
+    const messageId = alice.messages.find(m => m.text === "meet at 9")!.id;
+    await pin(world, alice, id, messageId);
+    await world.run(10_000);
+    expect(bob.groups.pinOf(id)?.id).toBe(messageId);
+    // Bob deletes it for everyone, as forgetGroupMessage does on each side: noted as removed, its row gone.
+    for (const p of [alice, bob]) {
+      await p.groups.removed(id, messageId);
+      p.messages.splice(p.messages.findIndex(m => m.id === messageId), 1);
+    }
+    for (const p of [alice, bob]) expect(p.groups.view(id)?.pin?.id ?? "").toBe("");
+    await carol.groups.joinByLink(link);
+    await world.until(() => world.member(carol, id), 5 * 60_000);
+    await world.run(120_000);
+    for (const p of [alice, bob, carol]) expect(p.groups.view(id)?.pin?.id ?? "").toBe("");
+  });
+
+  it("a member away while a newer pin's message was deleted for everyone drops the older pin it kept", async () => {
+    const world = new CommunityWorld();
+    vi.spyOn(Date, "now").mockImplementation(() => world.now);
+    const [alice, bob, carol, dave] = ["alice", "bob", "carol", "dave"].map(n => addPeer(world, n));
+    const id = await alice.groups.create("Trip", "mesh");
+    const link = await alice.groups.enableLink(id);
+    for (const p of [bob, carol, dave]) { await p.groups.joinByLink(link); await world.until(() => world.member(p, id), 5 * 60_000); }
+    await world.run(60_000);
+    await alice.groups.send(id, "old plan: meet at 9");
+    await world.run(10_000);
+    const row = (p: Peer, text: string) => p.messages.find(m => m.text === text)!.id;
+    const older = row(alice, "old plan: meet at 9");
+    await pin(world, alice, id, older);
+    await world.run(10_000);
+    expect(dave.groups.view(id)?.pin?.id).toBe(older);
+    // Dave goes away; Bob pins a new message, then it is deleted for everyone, as forgetGroupMessage does on each side.
+    world.cut = (a, b) => a === dave || b === dave;
+    await world.run(5_000);
+    await bob.groups.send(id, "new plan: meet at 10");
+    await world.run(10_000);
+    const newer = row(bob, "new plan: meet at 10");
+    await pin(world, bob, id, newer);
+    await world.run(10_000);
+    for (const p of [alice, carol]) expect(p.groups.pinOf(id)?.id).toBe(newer);
+    for (const p of [alice, bob, carol]) {
+      await p.groups.removed(id, newer);
+      const at = p.messages.findIndex(m => m.id === newer);
+      if (at >= 0) p.messages.splice(at, 1);
+    }
+    for (const p of [alice, bob, carol]) expect(p.groups.view(id)?.pin?.id ?? "").toBe("");
+    // Dave comes back and gets the deletion too: the newer state, nothing pinned, reaches him over the edges that open.
+    world.cut = null;
+    await dave.groups.removed(id, newer);
+    await world.run(180_000);
+    const shown = [alice, bob, carol, dave].map(p => p.groups.view(id)?.pin?.id ?? "");
+    expect(shown).toEqual(["", "", "", ""]);
   });
 });

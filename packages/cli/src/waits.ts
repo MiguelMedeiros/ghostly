@@ -1,5 +1,5 @@
 import type { GroupView, StoredMessage } from "@ghostly/browser/shared/types";
-import { groupById, noMessage, nobodyJoinedChat, node, type ApiContext, type Method } from "./apiKit";
+import { callGone, connectionClosed, groupById, noMessage, nobodyJoinedChat, node, type ApiContext, type Method } from "./apiKit";
 import { CliError } from "./errors";
 import type { GhostlyEvent } from "./events";
 import { goesOn as goesOnIn } from "./waitNotice";
@@ -44,15 +44,20 @@ export async function waitForEdit(ctx: ApiContext, chat: string, messageId: stri
     if (!message.edit?.pending) return message;
     if (performance.now() >= until || stopped(ctx)) throw new CliError("timeout", `${ended(ctx, ms)}: the contact has not confirmed the edit yet (it needs a live chat and a contact's app that shows edits). It ${goesOn(ctx, chat)}`, known(ctx, { messageId, edits: message.edit.seq }));
     await new Promise((resolve) => setTimeout(resolve, 250));
+    if (callGone()?.aborted) throw connectionClosed();
   }
 }
 
-/** Waits until the contact confirmed my removal of a message, which is already gone here. */
-export async function waitForRemoval(ctx: ApiContext, chat: string, messageId: string, ms: number): Promise<void> {
+/**
+ * Waits until the contact confirmed my removal of a message, which is already gone here. `waitsLive`, read at the
+ * timeout: why it does not go by itself (a chat on the DHT only), said in place of "it still goes".
+ */
+export async function waitForRemoval(ctx: ApiContext, chat: string, messageId: string, ms: number, waitsLive?: () => string | undefined): Promise<void> {
   const until = performance.now() + ms;
   while (node(ctx).removalPending({ linkId: chat, messageId })) {
-    if (performance.now() >= until || stopped(ctx)) throw new CliError("timeout", `${ended(ctx, ms)}: the message is gone here and the contact has not confirmed yet. Its removal ${goesOn(ctx, chat)}`, known(ctx, { messageId }));
+    if (performance.now() >= until || stopped(ctx)) throw new CliError("timeout", `${ended(ctx, ms)}: the message is gone here and the contact has not confirmed yet. ${waitsLive?.() ?? `Its removal ${goesOn(ctx, chat)}`}`, known(ctx, { messageId }));
     await new Promise((resolve) => setTimeout(resolve, 250));
+    if (callGone()?.aborted) throw connectionClosed();
   }
 }
 
@@ -76,7 +81,8 @@ export async function purgeMessage(ctx: ApiContext, message: StoredMessage): Pro
     gone = !(await node(ctx).getMessage(chat, messageId));
   }
   if (gone) await node(ctx).forgetQuotesOf(message);
-  await ctx.runtime.store.compact({ scrub: true });
+  ctx.companion?.noteMessageDeleted(chat.startsWith("group:") ? chat : `chat:${chat}`, messageId);
+  await Promise.all([ctx.runtime.store.compact({ scrub: true }), ctx.companion?.flush()]);
   if (!gone) throw new CliError("timeout", `Timed out after ${PURGE_WAIT_MS / 1000} s: the message is deleted, but what it said may stay in the profile's store until its next fold (within the hour)`, { messageId, deleted: messageId });
 }
 
@@ -91,7 +97,7 @@ export function foldsAnyway(method: Method): Method {
   return async (ctx, params, call) => {
     try { return await method(ctx, params, call); } catch (error) {
       if (params.purge !== true || !(error instanceof CliError) || (error.code !== "not_found" && error.code !== "refused")) throw error;
-      await ctx.runtime.store.compact({ scrub: true });
+      await Promise.all([ctx.runtime.store.compact({ scrub: true }), ctx.companion?.reconcileAndFlush()]);
       // Said first: a refusal may end in a command to paste (`... is a group, not a chat: ghostly message delete ...`).
       throw new CliError(error.code, `The store was folded anyway, so a deleted copy of it is gone from the profile's folder. ${error.message}`, { ...error.details, purged: true });
     }
@@ -138,6 +144,7 @@ export async function waitForGroupFrame(ctx: ApiContext, groupId: string, messag
     if (out) throw new CliError("refused", `${out}: no member took it, and it no longer goes`, { messageId, ...("edit" in which ? { edits: which.edit } : which) });
     if (performance.now() >= until || stopped(ctx)) throw new CliError("timeout", `${ended(ctx, ms)}: no member's edge took it yet (it stays in the group and goes when one opens). It ${goesOn(ctx)}`, known(ctx, { messageId, ...("edit" in which ? { edits: which.edit } : which) }));
     await new Promise((resolve) => setTimeout(resolve, 250));
+    if (callGone()?.aborted) throw connectionClosed();
   }
 }
 
@@ -165,6 +172,7 @@ export async function waitForConfirmed(ctx: ApiContext, chat: string, what: "rea
       throw new CliError("timeout", `${ended(ctx, ms)}: the contact has not confirmed the ${what} yet. It is kept here${note ? `. ${note}` : ` and ${goesOn(ctx, chat)}`}`, known(ctx, { chat, ...asked, ...(note && { note }) }));
     }
     await new Promise((resolve) => setTimeout(resolve, 250));
+    if (callGone()?.aborted) throw connectionClosed();
   }
 }
 
@@ -186,11 +194,12 @@ async function waitForDelivery(ctx: ApiContext, chat: string, messageId: string,
     if (delivery === "failed") throw new CliError("engine", message.deliveryError ?? "The message could not be sent", { messageId, delivery });
     return (DELIVERY_RANK[delivery] ?? 0) >= want ? message : undefined;
   };
+  const closed = callGone();
   return new Promise<StoredMessage>((resolve, reject) => {
     let settled = false;
     const finish = (error: unknown, message?: StoredMessage) => {
       if (settled) return;
-      settled = true; clearTimeout(timer); off(); ctx.stopping?.removeEventListener("abort", giveUp);
+      settled = true; clearTimeout(timer); off(); ctx.stopping?.removeEventListener("abort", giveUp); closed?.removeEventListener("abort", gone);
       if (error) reject(error); else resolve(message!);
     };
     const check = (last = false) => void node(ctx).getMessage(chat, messageId).then((message) => {
@@ -201,13 +210,15 @@ async function waitForDelivery(ctx: ApiContext, chat: string, messageId: string,
       } catch (error) { finish(error); }
     }, finish);
     const giveUp = () => check(true);
+    const gone = () => finish(connectionClosed());
     const timer = setTimeout(giveUp, ms);
     // Any event naming the message: a message first seen already delivered comes as `message.sent`, never as
     // `message.delivery`. Listening before the first read leaves no gap for a change to slip through.
     const off = ctx.hub.onEvent((event: GhostlyEvent) => {
       if (event.chat === chat && (event.messageId === messageId || (event.message as { id?: string } | undefined)?.id === messageId)) check();
     });
-    if (stopped(ctx)) giveUp();
-    else { ctx.stopping?.addEventListener("abort", giveUp, { once: true }); check(); }
+    if (closed?.aborted) gone();
+    else if (stopped(ctx)) giveUp();
+    else { ctx.stopping?.addEventListener("abort", giveUp, { once: true }); closed?.addEventListener("abort", gone, { once: true }); check(); }
   });
 }

@@ -7,26 +7,31 @@ import { useComposition } from "../hooks/useComposition";
 import { useOpenedHeading } from "../hooks/useOpenedHeading";
 import { draftDirection } from "../lib/documentLanguage";
 import { DeleteChatDialog } from "../components/DeleteChatDialog";
-import { setChatOnCall } from "../lib/chatsOnCall";
+import { isolate } from "../lib/ownStatus";
+import { setChatOnCall, setChatRingsIn } from "../lib/chatsOnCall";
 import { callHoldsService, useCallService } from "../lib/callService";
 import { setCallNoPath, useCallNoPath } from "../lib/callNoPath";
 import { asksEachAlone } from "../desktop/androidMediaDenied";
 import { createPortal } from "react-dom";
 import { ChatHoldDialog, ChatHoldLine } from "../components/ChatHoldDialog";
-import { ContactIdentitiesPanel } from "../components/identities/ContactIdentitiesPanel";
+const ContactIdentitiesPanel = lazyPart(
+  () => import("../components/identities/ContactIdentitiesPanel").then(m => m.ContactIdentitiesPanel),
+  { dialog: true, closeOf: p => p.onClose },
+);
+import { lazyPart } from "../components/LazyPart";
 import { FaceCorner, IdentityMenuItem, IdentityStack } from "../components/identities/ContactMarks";
 import { shownContactName, useChosenProfile, useContactFace } from "../components/identities/contactFace";
+import { providerLabel } from "../lib/identities";
 import { IdentityShareLine } from "../components/identities/IdentityShareLine";
 import { ChatServicesDialog } from "../components/ChatServicesDialog";
-import { ChatAppsDialog } from "../components/apps/ChatAppsDialog";
-import { ChatAppPanel, ChatAppResume } from "../components/apps/ChatAppPanel";
+const ChatAppsDialog = lazy(() => import("../components/apps/ChatAppsDialog").then((m) => ({ default: m.ChatAppsDialog })));
+import { ChatAppResumeSlot, ChatAppSlot } from "../components/apps/ChatAppSlot";
 import { appWithContact, chatAppOver, takeOpenRequest, useChatAppCovers, useOpenRequested } from "../lib/apps/running";
 import { useToast } from "../hooks/useToast";
 import { Toast } from "../components/ui/Toast";
-import { openAppInChat } from "../lib/apps/installed";
+import { openAppInChat, useInstalledApps } from "../lib/apps/installed";
 import { rowDaysReader } from "../lib/chatDays";
 import { readContactNick, rowPicker, type NickRead } from "../lib/chatRows";
-import { appErrorText } from "../lib/apps/errors";
 import { useAppsAvailable } from "../lib/apps/flag";
 import { appsComposerHint } from "../lib/apps/availability";
 import { PinIcon } from "../components/PinIcon";
@@ -35,14 +40,14 @@ import { openOnArrow } from "../lib/menuButton";
 import { fillNames } from "../lib/fillNodes";
 import { useI18n } from "../contexts/I18nContext";
 import { InviteCard } from "../components/InviteCard";
-import { LinkQrDialog } from "../components/chat/LinkQrDialog";
+import { CopiedStatus, LinkQrDialog } from "../components/chat/LinkQrDialog";
 import { CallNoPathNotice } from "../components/CallNoPathNotice";
 import { ChatConnection } from "../components/ChatConnection";
 import { focus } from "../lib/connection";
 import { PairingScene } from "../components/pairing/PairingScene";
 import { usePairingProgress } from "../hooks/usePairingProgress";
 import { contactArrived } from "../lib/pairingProgress";
-import { memo, useEffect, useId, useRef, useState, useCallback, useMemo } from "react";
+import { lazy, memo, Suspense, useEffect, useId, useRef, useState, useCallback, useMemo } from "react";
 import { InfoButton } from "../components/layout/Section";
 import { Navigate } from "react-router-dom";
 import { useChat } from "../hooks/useChat";
@@ -52,6 +57,7 @@ import { leftOn, useChatScroll, type ScrollRow } from "../hooks/useChatScroll";
 import { useRowWindow } from "../hooks/useRowWindow";
 import { JumpToLatest } from "../components/chat/JumpToLatest";
 import { DaySections } from "../components/chat/DaySections";
+import { useZone } from "../hooks/useZone";
 import { useWebRTC } from "../hooks/useWebRTC";
 import { useCallDevices } from "../hooks/useCallDevices";
 import { preferredDevice } from "../lib/mediaDevices";
@@ -61,14 +67,16 @@ import { MessageBubble, sameMessageRow } from "../components/MessageBubble";
 import { MessageInput } from "../components/MessageInput";
 import { heldOriginal, messageSnippet, quoteFor, replyIndexer, replyTarget, sentReply, type NameOf } from "../lib/replies";
 import { useKeptEdit } from "../lib/keptEdits";
+import { readReply, replyNow, useKeptReply } from "../lib/keptReplies";
 import { buttonsViews, compactPresses } from "../lib/buttons";
 import { ChatOnScreen } from "../lib/chatOnScreen";
-import { replySnippet, type RoutineCard } from "@ghostly/core";
+import { DHT_EDIT_FITS, DHT_TEXT_FITS, replySnippet, type RoutineCard } from "@ghostly/core";
 import { composerServices } from "../components/composer/servicesRow";
 import { CallButtons } from "../components/CallButtons";
 import { CallOverlay } from "../components/CallOverlay";
 import { IncomingCallNotification } from "../components/IncomingCallNotification";
 import { useIsLocked, useRingOnLockScreen, useSayOnLockScreen } from "../contexts/LockScreenContext";
+import { useCallOnLockScreen } from "../lib/callUnderLock";
 import { handOverCall, ringingCall, takeHandedCall } from "../lib/lockedRing";
 import { contactStatus } from "../lib/contactStatus";
 import { othersName } from "../lib/groups";
@@ -77,7 +85,7 @@ import { PeerServices } from "../components/PeerServices";
 import { formatFileSize } from "../lib/format";
 import { playSound, startRinging } from "../lib/sounds";
 import { CueChat } from "../lib/cues";
-import { NowPlayingChat, pauseForCall, stopPlayingFrom } from "../lib/nowPlaying";
+import { NowPlayingChat, pauseForCall, stopPlayingFrom, stopPlayingMessages } from "../lib/nowPlaying";
 import { usePlatformValue } from "../hooks/useServicesPlatform";
 import {
   isSessionPinned,
@@ -89,6 +97,7 @@ import {
   loadShownSession,
   peerDisplayName,
   updateSessionLabel,
+  chatLabelOf,
 } from "../lib/storage";
 import { chatPath, inviteShareText } from "../lib/url";
 import { copySecret } from "../lib/shareLink";
@@ -105,6 +114,7 @@ import { ChatFolderMenu, FolderMenuItem } from "../components/chat/ChatFolderMen
 import { setChatFolder } from "../lib/chatFolders";
 import { MUTE_SILENCES, callRings, useChatMute } from "../lib/chatMute";
 import { useWakeCall } from "../hooks/useWakeCall";
+import { focusLost } from "../lib/focus";
 import { useOnline } from "../hooks/useOnline";
 import { useIncomingCallNotice } from "../hooks/useIncomingCallNotice";
 import { useChatLink } from "../hooks/useChatLink";
@@ -123,10 +133,12 @@ import { useForwarding } from "../hooks/useForwarding";
 import { useChatSearch } from "../hooks/useChatSearch";
 import { ChatSearchBar, SearchIcon } from "../components/chat/ChatSearch";
 import { PinnedBar } from "../components/chat/PinnedBar";
+import { EscrowBarSlot } from "../components/chat/EscrowBarSlot";
+import { ChatBlockedLine } from "../components/chat/ChatBlockedLine";
 import { OfflineBanner } from "../components/OfflineBanner";
 import { ReconnectingBanner } from "../components/ReconnectingBanner";
 import { TasksButton } from "../components/chat/TasksButton";
-import { cardEntries, goingCardCount } from "../lib/statusCards";
+import { appCardsShown, cardEntries, goingCardCount, isHiddenPlsEscrowProtocolMessage, panelCard, routineStacksReader } from "../lib/statusCards";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { usePhoneHeader } from "../hooks/usePhoneHeader";
 import { UsageButton } from "../components/chat/UsageMeter";
@@ -135,17 +147,16 @@ import { WorkingLine } from "../components/chat/WorkingMark";
 import { useWorkingOf } from "../hooks/useWorking";
 import { useJumpTo } from "../hooks/useJumpTo";
 import { RoutineStack } from "../components/chat/RoutineCard";
-import { appCardsShown, panelCard, routineStacksReader } from "../lib/statusCards";
 import { scrollIntoViewGently } from "../lib/motion";
 import { MessageAnnouncer } from "../components/chat/MessageAnnouncer";
 import { usePageShown } from "../hooks/usePageShown";
-import { clearChatNotification } from "../lib/notifications";
+import { clearChatNotification, clearExtensionNotices } from "../lib/notifications";
 import { closeWakeNotices } from "../lib/wakePush";
 import { useWindowAway, windowAway } from "../lib/windowAway";
 import { showChatOnScreen } from "../lib/appBadge";
 import { setSaved, useSavedIn } from "../hooks/useSavedMessages";
 import { problemText, type Problem, problemLine } from "../lib/problemText";
-import { refusalLine, useDhtOnly } from "../lib/delivery";
+import { dhtOverLine, refusalLine } from "../lib/delivery";
 
 /** What a call captures from: the devices the profile chose, read when it asks. */
 const callDevicePreferences = () => ({ audio: preferredDevice("audioinput"), video: preferredDevice("videoinput") });
@@ -192,7 +203,10 @@ function editableText(message: ChatMessage): boolean {
  * text, a card, a file or a voice message), not a payment, a request, a notice or a call line, nor one still waiting.
  */
 function removableForEveryone(message: ChatMessage): boolean {
-  return message.sender === "me" && !!message.ref && message.delivery !== "waiting" && !message.paymentId && !message.systemEvent && !message.callEvent;
+  // By the id the contact knows it by (`replyTarget`), as Reply, React and Pin read it: a file or a voice message sent
+  // from this page has a row the page made itself, with no `ref`, and its id is in its file's. One that never left this
+  // device (no room for its copy) is the bubble's to leave out: it reads the transfer (`fileNeverSent`).
+  return message.sender === "me" && !!replyTarget(message) && message.delivery !== "waiting" && !message.paymentId && !message.systemEvent && !message.callEvent;
 }
 
 /**
@@ -208,6 +222,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   const { t, language } = useI18n();
   const { settings } = useSettings();
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmBlock, setConfirmBlock] = useState(false);
 
   const session = useMemo(() => (sessionId ? loadSession(sessionId) : null), [sessionId]);
   const sharedNick = useShareProfile() ? settings.defaultNickname : "";
@@ -226,11 +241,9 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
         : null,
     [session, sharedNick],
   );
-  // Whose choice keeps this chat on DHT only, if anyone's: what a refusal of a text too long for the DHT says to do.
-  const dhtOnly = useDhtOnly(params?.peerPubKeyB64);
 
   const {
-    messages,
+    messages: rawMessages,
     loaded,
     status,
     sendMessage,
@@ -248,6 +261,26 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     deleteMessage,
     setNick,
   } = useChat(params);
+  const peerKeyForEscrows = params?.peerPubKeyB64;
+  const ingestedEscrowKey = useEngineValue((s) => {
+    if (!peerKeyForEscrows || !s?.escrows?.length) return "";
+    const linkId = s.links.find((l) => l.peerPubKeyZ32 === peerKeyForEscrows)?.id;
+    if (!linkId) return "";
+    return s.escrows
+      .filter((e) => e.linkId === linkId)
+      .map((e) => e.id)
+      .sort()
+      .join(",");
+  });
+  const ingestedEscrowIds = useMemo(
+    () => new Set(ingestedEscrowKey ? ingestedEscrowKey.split(",") : []),
+    [ingestedEscrowKey],
+  );
+  const pickVisibleMessage = useMemo(
+    () => rowPicker<ChatMessage, ChatMessage>((m) => (isHiddenPlsEscrowProtocolMessage(m, ingestedEscrowIds) ? undefined : m)),
+    [ingestedEscrowIds],
+  );
+  const messages = useMemo(() => pickVisibleMessage(rawMessages), [pickVisibleMessage, rawMessages]);
   // The composer's Translate, in a chat that translates and has a language of its own.
   const { translation: composerTranslation, question: translateQuestion } = useComposerTranslation(sessionId);
 
@@ -343,6 +376,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   const callDevices = useCallDevices(webrtc);
 
   const callState = webrtc.callState;
+  const offerSent = webrtc.offerSent;
   const previousCallState = useRef(callState);
   // A call's window and its ring say "Calling..." and "Connected" to a screen reader, and go as the call ends: the
   // line the call left ("Audio call declined", "Missed audio call") is said then, once, since the chat's call lines
@@ -370,9 +404,11 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     if (!quiet(callState) && quiet(before)) pauseForCall();
     // A muted chat still rings (lib/chatMute.ts, MUTE_SILENCES).
     if (callState === "incoming") return callRings(sessionId) ? startRinging("ring") : undefined;
-    if (callState === "offering") return startRinging("ringback");
+    // Ours rings back once its offer went out (`offerSent`): not while the microphone or camera prompt is open, when
+    // nothing rings the contact yet. The call window says "Calling..." meanwhile.
+    if (callState === "offering") return offerSent ? startRinging("ringback") : undefined;
     if (callState === "idle" && before !== "idle") playSound("hangup");
-  }, [callState, sessionId]);
+  }, [callState, offerSent, sessionId]);
   // Out of sight, a ringing call is a system notification too: one for every tab that rings it (its offer's time).
   // The call that rings is its offer's, not the contact's latest signal (lib/lockedRing.ts, `ringingCall`).
   const ringing = ringingCall(webrtc.ringingOffer);
@@ -383,7 +419,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   useEffect(() => { if (callState === "offering" || callState === "incoming") setCallNoPath(sessionId, false); }, [callState, sessionId]);
   const noPathShown = useCallNoPath(sessionId);
 
-  useEffect(() => () => { onCallChange(sessionId, false); setChatOnCall(sessionId, false); }, [onCallChange, sessionId]);
+  useEffect(() => () => { onCallChange(sessionId, false); setChatOnCall(sessionId, false); setChatRingsIn(sessionId, null); }, [onCallChange, sessionId]);
 
   const incomingHasVideo = ringing.video;
 
@@ -419,26 +455,26 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   const peerKey = params?.peerPubKeyB64;
   // Read without its older messages (just started, the engine's history not in yet): a quote's original may be among them.
   const [readReplies] = useState(() => replyIndexer());
-  const quoteIndex = useMemo(() => readReplies(messages, !!(sessionId && loadShownSession(sessionId)?.older)), [messages, sessionId, readReplies]);
+  const quoteIndex = useMemo(() => readReplies(rawMessages, !!(sessionId && loadShownSession(sessionId)?.older)), [rawMessages, sessionId, readReplies]);
   /**
    * The message the composer answers (WISP 400 § Replies): a paired chat's only. Read as the chat has it now: the
    * contact's edit shows in the bar, and a message deleted (here, or for everyone) lets the bar go, its words with it.
+   * Kept per chat with its draft (lib/keptReplies.ts): another chat opened meanwhile, the bar is there again on return,
+   * also before the chat's messages are read again (none yet), and goes then if its original went meanwhile.
    */
-  const [chosenReply, setReplyingTo] = useState<ChatMessage | null>(null);
-  const replyingTo = useMemo(() => (chosenReply && heldOriginal(chosenReply, quoteIndex)) ?? null, [chosenReply, quoteIndex]);
-  useEffect(() => { if (chosenReply && !replyingTo) setReplyingTo(null); }, [chosenReply, replyingTo]);
+  const [chosenReply, setReplyingTo, repliedIn] = useKeptReply<ChatMessage>(sessionId);
+  const replyingTo = useMemo(() => (chosenReply && (messages.length ? heldOriginal(chosenReply, quoteIndex) : chosenReply)) ?? null,
+    [chosenReply, quoteIndex, messages.length]);
+  useEffect(() => { if (chosenReply && !replyingTo) setReplyingTo(null); }, [chosenReply, replyingTo, setReplyingTo]);
   /**
    * The reply as it is when something is sent, not as a render's closure saw it: a recording or a sheet of files
    * started earlier goes with the reply set now. The first thing sent after Reply carries it (a text, a voice note, a
    * file; of several files, the first), and nothing after it does: a caption after its files does not quote again.
+   * Read for the chat it is sent in (`replyNow`): what is still queued in a chat left answers that chat's reply.
    */
-  const replyingRef = useRef(replyingTo);
-  replyingRef.current = replyingTo;
+  readReply(sessionId, replyingTo);
   /** Sent with the reply: the bar goes, unless another message was chosen meanwhile (an edit is the same one). */
-  const replied = useCallback((answering: ChatMessage) => {
-    if (replyingRef.current?.id === answering.id) replyingRef.current = null;
-    setReplyingTo(current => current?.id === answering.id ? null : current);
-  }, [setReplyingTo]);
+  const replied = useCallback((chat: string, answering: ChatMessage) => repliedIn(chat, answering.id), [repliedIn]);
   const sendFile = useCallback(
     async (source: File, voice?: VoiceMeta): Promise<string | null> => {
       if (!platform || !peerKey) return null;
@@ -448,7 +484,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
         : source.size > platform.maxFileBytes ? t("chat.fileTooLarge", { size: formatFileSize(platform.maxFileBytes, t) }) : null;
       if (tooLarge) return tooLarge;
       // A file answers as a text does: the engine keeps the reply and sends it with the file (files/2, files/3, held).
-      const answering = paired ? replyingRef.current : null;
+      const answering = paired ? replyNow<ChatMessage>(sessionId) : null;
       const reply = answering ? sentReply(answering) : undefined;
       try {
         // A video goes with its length, size and first frame, so the contact sees it before it arrives.
@@ -456,13 +492,13 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
         const { timestamp, file } = await platform.sendFile(peerKey, source, { voice, ...(video && { video }), ...(answering && reply && { replyTo: answering.id }) });
         // This side's copy quotes it at once, as the engine keeps it: the engine's own row of a file is not copied here.
         addSystemMessage({ id: `me_${timestamp}`, text: fileMessageText(file), sender: "me", timestamp, file, ...(reply && { replyTo: reply }) });
-        if (answering) replied(answering);
+        if (answering) replied(sessionId, answering);
         return null;
       } catch (e) {
         return problemLine(e, t);
       }
     },
-    [platform, peerKey, paired, addSystemMessage, replied, t],
+    [platform, peerKey, paired, sessionId, addSystemMessage, replied, t],
   );
 
   /**
@@ -477,6 +513,8 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
    * pressed: a row is drawn again only when what it shows changes (`MessageRow`), so it holds them from an earlier draw.
    */
   const forgetMessage = useHandler(async (messageId: string, waiting = false): Promise<void> => {
+    // What plays from it stops with it, before its bubble leaves the screen and would hand it to the bar.
+    stopPlayingMessages([messageId]);
     if (waiting) {
       if (peerKey && platform) await platform.deleteMessage(peerKey, messageId);
       deleteMessage(messageId);
@@ -504,7 +542,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
         addSystemMessage({ id: `me_${timestamp}`, text, sender: "me", timestamp, paymentId });
         return null;
       } catch (e) {
-        return problemText(e, t);
+        return problemText(e, t, "generic", network);
       }
     },
     [wallet, peerKey, addSystemMessage, t],
@@ -544,6 +582,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     const result = await engine.call("removeMessage", { linkId: chatLink.id, messageId });
     if (result.error) throw new Error(result.error);
     engine.tellChangesNow();
+    stopPlayingMessages([messageId]);
     deleteMessage(messageId);
     forgetSentOriginal(sessionId, messageId);
   });
@@ -577,6 +616,9 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   const appsOn = useAppsAvailable();
   // An app card shows as a card here, so its quote and the pinned bar read it as one; else its text (appCardsShown).
   const appCards = appCardsShown(paired ? chatLink?.id : undefined, appsOn);
+  // They name an app installed here as its card does, read again when the list is (ChatRow's line, Saved).
+  const hasAppCard = useMemo(() => appCards && rawMessages.some((m) => m.card?.kind === "app"), [appCards, rawMessages]);
+  const installed = useInstalledApps(hasAppCard);
   const [showApps, setShowApps] = useState(false);
   // The app open in this chat, if one is: beside the chat, or over its whole width (ChatAppPanel.tsx; a full-screen
   // app always is).
@@ -590,16 +632,23 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     if (appHere) showAppWhy(why, { title: appWithContact(title, appHere, t) });
   }, [appHere, showAppWhy, t]);
   const openRequested = useOpenRequested(appHere);
+  const blockedNow = useRef(!!chatLink?.blocked);
+  blockedNow.current = !!chatLink?.blocked;
   useEffect(() => {
     if (!visible || !appHere || !openRequested) return;
     const request = takeOpenRequest(appHere);
     if (!request) return;
-    void openAppInChat(request.app, appHere, request.options).catch((e: unknown) => {
+    // Nothing opens with a blocked contact: + → Apps says why.
+    if (chatLink?.blocked) { setShowApps(true); return; }
+    void openAppInChat(request.app, appHere, request.options).catch(async (e: unknown) => {
+      // Refused as the contact was blocked meanwhile (the chat did not close): + → Apps says only that.
+      if (blockedNow.current) { setShowApps(true); return; }
+      const { appErrorText } = await import("../lib/apps/errors");
       const why = appErrorText(e, t);
       if (chatAppOver(appHere)) sayAppWhy(why, request.app.title);
       else { setAppsError(why); setShowApps(true); }
     });
-  }, [visible, appHere, openRequested, t, sayAppWhy]);
+  }, [visible, appHere, openRequested, chatLink?.blocked, t, sayAppWhy]);
   /**
    * The message of mine the composer edits (WISP 400 § Edits): a paired chat's only. Only while the chat has it: deleted
    * meanwhile (from its own ⋮, or for everyone), the edit ends, its words with it, and the draft set aside comes back.
@@ -614,7 +663,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   // A bot's buttons (WISP 406 · Message Buttons): which one was chosen, and whether I may still press, from my replies.
   // Both read only the questions with buttons and the replies, found in the rows that changed.
   const [pickButtonRow] = useState(() => rowPicker<ChatMessage, ChatMessage>(m => m.card?.kind === "buttons" || m.replyTo ? m : undefined));
-  const buttonRows = useMemo(() => pickButtonRow(messages), [pickButtonRow, messages]);
+  const buttonRows = useMemo(() => pickButtonRow(rawMessages), [pickButtonRow, rawMessages]);
   const buttonsOf = useMemo(() => buttonsViews(buttonRows, m => m.ref), [buttonRows]);
   const presses = useMemo(() => compactPresses(buttonRows, m => m.ref), [buttonRows]);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -628,7 +677,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   // On a touch screen the focus goes to the chat's name as it opens, not to the page (hooks/useOpenedHeading.ts).
   const headingRef = useRef<HTMLHeadingElement>(null);
   useOpenedHeading(headingRef, visible ? sessionId : null);
-  const menuRef = useRef<HTMLDivElement>(null), optionsRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null), optionsRef = useRef<HTMLButtonElement>(null), callButtonRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (sessionId) {
@@ -641,10 +690,10 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
 
   const nickRead = useRef<NickRead | undefined>(undefined);
   useEffect(() => {
-    nickRead.current = readContactNick(messages, nickRead.current);
+    nickRead.current = readContactNick(rawMessages, nickRead.current);
     const nick = nickRead.current.nick && peerDisplayName(nickRead.current.nick);
     if (nick && nick !== peerNick) setPeerNick(nick);
-  }, [messages, peerNick]);
+  }, [rawMessages, peerNick]);
 
   const startEditLabel = () => {
     setLabelDraft(chatLabel);
@@ -654,16 +703,17 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
 
   const saveLabel = () => {
     if (!sessionId) return;
-    const trimmed = labelDraft.trim();
-    updateSessionLabel(sessionId, trimmed);
-    setChatLabel(trimmed);
+    const label = chatLabelOf(labelDraft) ?? "";
+    updateSessionLabel(sessionId, label);
+    setChatLabel(label);
     setIsEditingLabel(false);
     window.dispatchEvent(new Event("session-updated"));
   };
 
   // The invite is a secret: copied marked, as the invite card's Copy. A refused copy shows the link (the invite's QR
-  // dialog) to copy by hand, never copied unmarked.
+  // dialog) to copy by hand, never copied unmarked. A copy empties the last Copied first, so a second one is said again.
   const handleCopyCode = async (text: string) => {
+    setCodeCopied(false);
     try {
       await copySecret(text);
     } catch {
@@ -678,7 +728,6 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     setConfirmDelete(false);
     setCodeCopied(false);
     setMenuOpen(false);
-    setReplyingTo(null);
   }, [sessionId]);
 
   const closeMenu = () => setMenuOpen(false);
@@ -699,7 +748,10 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   const rowWindow = useRowWindow(rowIds, sessionId, { opensOn: leftOn(sessionId), heads: stackHeads });
   // The day each row goes under, over the whole timeline: a day keeps one date whichever of its rows are in the page.
   const [readDays] = useState(() => rowDaysReader<TimelineRow<ChatMessage>>(row => row.kind === "message" ? row.message.timestamp : row.kind === "transport" ? row.entry.since ?? row.entry.at : row.entry.at));
-  const days = useMemo(() => readDays(timeline), [readDays, timeline]);
+  // Found again when the page comes back in another time zone: the reader drops the old zone's days itself.
+  const zone = useZone();
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- the zone: see above
+  const days = useMemo(() => readDays(timeline), [readDays, timeline, zone]);
   // At the bottom a new message keeps the view there; scrolled up, nothing moves it and the ↓ pill counts the contact's.
   // A notice (joined, a call) is not a message to count. Always every message, in the page or not; a new list when the
   // window moves, so the view is put back in the same commit, before a scroll can see the rows moved.
@@ -721,14 +773,16 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   const pageShown = usePageShown();
   // (Under the lock a ringing call would only hold the keys here too: the lock screen shows the call instead.)
   const locked = useIsLocked();
-  // Under the lock, the call's end is said by the lock screen: the region below is outside its modal dialog.
-  useSayOnLockScreen(callEndSaid, locked);
+  // Under the lock, the call's end is said by the lock screen: the region below is outside its modal dialog. So is
+  // "No answer" (our call rang out with the lock on, Lock Now): its card went with nothing said, and its notice was gone
+  // by the unlock.
+  useSayOnLockScreen(webrtc.noAnswer ? t("calls.noAnswer") : callEndSaid, locked);
   const seen = visible && pageShown && !locked;
   useEffect(() => {
     seenRef.current = seen;
     if (!seen) return;
     markSessionAsRead(sessionId);
-  }, [seen, sessionId, messages.length]);
+  }, [seen, sessionId, rawMessages.length]);
   // Its notification goes once the window has the focus too: one on screen behind another app's has just been told of
   // the message (AttentionFeedback), and taking it back then would take it back before anyone saw it. The window is
   // asked as it is now (`useWindowAway` runs this again when it comes back): its watch may start after this mounts.
@@ -739,7 +793,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     clearChatNotification(sessionId);
     // The installed web app: this chat's wake-up notices too (a ringing call's stays).
     closeWakeNotices(chatPath(sessionId));
-  }, [visible, locked, away, sessionId, messages.length]);
+  }, [visible, locked, away, sessionId, rawMessages.length]);
   // Nor does the icon count it meanwhile: a message landing here would show on it until the line above ran (appBadge).
   useEffect(() => (seen ? showChatOnScreen(sessionId) : undefined), [seen, sessionId]);
 
@@ -750,17 +804,36 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   const canWakeForCall = paired && !chatLive && !!chatLink?.peerWakes && !!chatLink.id && !chatStop && !webrtc.relayOnlyCallsOff
     && deviceOnline && engine.state?.settings.online !== false && callsWaitForLive(deliveryPeer?.callsUnavailable);
   const placeCall = webrtc.startCall;
-  const wakeCall = useWakeCall(chatLink?.id, paired && !callsBlocked, placeCall);
+  // Never placed to a contact blocked meanwhile (here, in Settings or on another device): its answer is not heard.
+  const wakeCall = useWakeCall(chatLink?.id, paired && !callsBlocked && !chatLink?.blocked, placeCall);
+  // Cancel goes with the wait, pressed or given up, and the focus it had fell to the page: it goes back to the call
+  // button that started the wait, or to ⋮ when that was a row of its menu, unless it went elsewhere meanwhile. Once:
+  // coming back to the chat while it still says it gave up does not move it again.
+  const wokeFrom = useRef<Element | null>(null), wakeCancelled = useRef(false);
+  const cancelWake = () => { wakeCancelled.current = true; wakeCall.cancel(); };
+  useEffect(() => {
+    if (wakeCall.waking || !wokeFrom.current || !(wakeCancelled.current || wakeCall.gaveUp)) return;
+    const from = wokeFrom.current;
+    wokeFrom.current = null;
+    wakeCancelled.current = false;
+    if (!visible || !focusLost()) return;
+    (from instanceof HTMLElement && from.isConnected ? from : optionsRef.current)?.focus({ preventScroll: true });
+  }, [wakeCall.waking, wakeCall.gaveUp, visible]);
 
   // A chat on a call is kept loaded by `App` wherever the person goes next,
   // so the call itself — and the signaling that ends it — survives the trip.
   // So is one waking its contact for a call: the wait, and the call it places, go on there too.
-  // Nor is it deleted under its call, from here or from the chat list (lib/chatsOnCall.ts).
+  // Nor is it deleted under its call, from here or from the chat list (lib/chatsOnCall.ts); a call that only rings in
+  // does not hold it: deleting the chat declines that call first.
   const onCall = callState !== "idle" || wakeCall.waking;
+  const ringsIn = callState === "incoming" && !wakeCall.waking;
+  const callHoldsChat = onCall && !ringsIn;
+  const rejectCall = webrtc.rejectCall;
   useEffect(() => {
     onCallChange(sessionId, onCall);
-    setChatOnCall(sessionId, onCall);
-  }, [onCallChange, sessionId, onCall]);
+    setChatOnCall(sessionId, callHoldsChat);
+  }, [onCallChange, sessionId, onCall, callHoldsChat]);
+  useEffect(() => { setChatRingsIn(sessionId, ringsIn ? rejectCall : null); }, [sessionId, ringsIn, rejectCall]);
 
   // What the contact last said on the session wins over a name read out of an older message.
   const contactNick = profileNick !== undefined ? profileNick : peerNick;
@@ -789,6 +862,21 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
       ? () => { if (chatLink?.id && ringing.signal) engine.keepCallOffer(chatLink.id, ringing.signal); handOverCall(sessionId, ringing.signal, incomingHasVideo); nav.conversation(chatPath(sessionId)); }
       : () => { webrtc.acceptCall(incomingHasVideo); if (!visible) nav.conversation(chatPath(sessionId)); },
     decline: webrtc.rejectCall,
+    // Not answered, the call turned into the other kind: the offer goes back the same way, and rings there.
+    ringOn: holdForUnlock
+      ? () => { if (chatLink?.id && ringing.signal) engine.keepCallOffer(chatLink.id, ringing.signal); nav.conversation(chatPath(sessionId)); }
+      : undefined,
+  } : null);
+  // On a call while locked, the lock screen shows whom with (as this chat's header names them), its time, and Mute and
+  // End call through this call's own controls, with no password (WISP 601 § Locked).
+  const callOnState = callState === "offering" ? "calling" as const
+    : callState === "answering" || callState === "connecting" ? "connecting" as const
+    : callState === "connected" ? (webrtc.reconnecting ? "reconnecting" as const : "connected" as const)
+    : null;
+  useCallOnLockScreen(params && !holdForUnlock && callOnState ? {
+    id: sessionId, name: shownName, named: !isAnonymous, peerPubKey: params.peerPubKeyB64, photo: face?.photo,
+    state: callOnState, startedAt: webrtc.callStartedAt, muted: webrtc.isMuted,
+    toggleMute: webrtc.toggleMute, end: () => webrtc.hangUp(),
   } : null);
   // A call answered from the lock screen before the first unlock, handed over to this chat: answered as it came.
   useEffect(() => {
@@ -838,17 +926,36 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   if (holdForUnlock) return null;
 
   const handleDelete = () => {
-    if (onCall) return;
+    if (callHoldsChat) return;
     if (confirmDelete) {
+      if (ringsIn) webrtc.rejectCall();
       deleteSession(params.sessionId);
       setChatFolder(params.sessionId, undefined);
+      // Chrome keeps the extension's notifications past the page: a click on one opened a chat that is not there.
+      void clearExtensionNotices(params.sessionId);
       stopPlayingFrom(chatPath(params.sessionId), true);
       // The chat list keeps its own copy: without this it shows the deleted chat until its next refresh.
       window.dispatchEvent(new Event("session-updated"));
-      nav.home();
+      // From a ringing card over another chat (or Settings), the person stays where they are.
+      if (visible) nav.home();
     } else {
       setConfirmDelete(true);
     }
+  };
+
+  // Block contact (the engine's `setContactBlocked`): by the contact's key, so every chat with it; the chat stays and
+  // nothing tells the contact. Unblocking asks nothing: it only lets the contact be heard again.
+  const blockKey = chatLink && params.peerPubKeyB64 ? params.peerPubKeyB64 : undefined;
+  const setBlocked = (blocked: boolean) => {
+    setConfirmBlock(false);
+    if (!blockKey) return;
+    // Blocked during a call (⋮, or the ringing card's Block contact): nothing of the contact is heard any more (its
+    // hang-up included), so the call ends here. One that rings in stops with nothing sent, no decline and no line in the
+    // chat, as if this app were closed; one that is on, or rings on their side, ends as a hang-up does.
+    if (blocked && webrtc.callState !== "idle") webrtc.hangUp(!ringsIn, !ringsIn);
+    // Nor is a call that waits for the contact's app to wake placed once it does.
+    if (blocked) wakeCall.cancel();
+    void engine.call("setContactBlocked", { peerPubKeyZ32: blockKey, blocked }).catch(() => {});
   };
 
   const statusLabel = contactStatus(deliveryPeer, paired, status);
@@ -856,22 +963,29 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   const truncatedPeerKey = publicKeyLabel(params.peerPubKeyB64);
   // A reply's quote and the composer's bar name the author as this chat does.
   const nameOf: NameOf = (from) => from === "me" ? t("chat.reply.you") : from === "peer" ? lineName : undefined;
-  const replyBar = replyingTo ? { key: replyingTo.id, name: nameOf(replyingTo.sender === "me" ? "me" : "peer"), snippet: messageSnippet(replyingTo, t, appCards),
+  const replyBar = replyingTo ? { key: replyingTo.id, name: nameOf(replyingTo.sender === "me" ? "me" : "peer"), snippet: messageSnippet(replyingTo, t, appCards, installed),
     mine: replyingTo.sender === "me", onCancel: () => setReplyingTo(null) } : undefined;
   // Until live: the connection icon tells the pairing; the "connected" moment belongs to the scene.
   const pairingShown = pairing.show && !!pairing.progress && pairing.progress.stage !== "live";
 
   // The call buttons, in the header and (the video call on a phone) in the ⋮ menu: why they are off, and what they start.
-  const callBlocked = webrtc.otherCallOn && webrtc.callState === "idle" ? t("calls.onAnother") : canWakeForCall ? null : callsBlocked;
+  // A blocked contact's answer is never heard: calling it would only ring it.
+  const callBlocked = chatLink?.blocked ? t("chat.block.blocked")
+    : webrtc.otherCallOn && webrtc.callState === "idle" ? t("calls.onAnother") : canWakeForCall ? null : callsBlocked;
   const callBusy = webrtc.callState !== "idle" || wakeCall.waking;
-  const startCall = (withVideo: boolean) => (callsBlocked && canWakeForCall ? void wakeCall.ring(withVideo) : webrtc.startCall(withVideo));
+  const startCall = (withVideo: boolean) => {
+    if (chatLink?.blocked) return;
+    if (!(callsBlocked && canWakeForCall)) return webrtc.startCall(withVideo);
+    wokeFrom.current = document.activeElement;
+    void wakeCall.ring(withVideo);
+  };
   // Waking the contact for a call, or why it gave up. In the chat's column while it is on screen; elsewhere over whatever
   // is (`callLayer`), as a call's own window is, with its Cancel: the column is hidden then.
   const wakeNotice = (wakeCall.waking || wakeCall.gaveUp) && (
     <div role="status" data-testid="wake-call" data-state={wakeCall.waking ? "waking" : "gave-up"}
       className="top-notice flex items-center gap-3 rounded-lg border border-border bg-panel-header px-4 py-2 text-sm text-text-primary shadow-xl">
       <span>{fillNames(t(wakeCall.waking ? "calls.waking" : "calls.wakeGaveUp"), { name: shownName })}</span>
-      {wakeCall.waking && <button type="button" onClick={wakeCall.cancel} data-testid="wake-call-cancel" className="text-accent hover:text-accent-hover cursor-pointer">{t("common.cancel")}</button>}
+      {wakeCall.waking && <button type="button" onClick={cancelWake} data-testid="wake-call-cancel" className="text-accent hover:text-accent-hover cursor-pointer">{t("common.cancel")}</button>}
     </div>
   );
   // A call could not use the microphone or camera (refused, or none there), or "Hide my IP from contacts" kept it from
@@ -1033,7 +1147,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
               {/* The contact's status (WISP 401 § Presence and status), and the dot's words for a screen reader; a phone shows the emoji. */}
               {paired && <PeerPresenceLine peerKey={params.peerPubKeyB64} testId="chat-presence" emojiOnPhone className="max-w-[40%] text-xs" />}
               {paired && !phoneHeader && <IdentityStack peerKey={params.peerPubKeyB64} name={shownName} open={showIdentities} onOpen={() => { setIdentityCard(undefined); setShowIdentities(open => !open); }}
-                footer={face ? t("chat.shownWith", { provider: face.providerName, key: truncatedPeerKey }) : undefined} />}
+                footer={face ? t("chat.shownWith", { provider: providerLabel(face.provider, t), key: truncatedPeerKey }) : undefined} />}
               {compat && <span data-testid="compat-chat" title={t("chat.compat.hint")}
                 className="shrink-0 rounded bg-surface-hover px-1.5 py-0.5 text-[10px] leading-none text-text-muted whitespace-nowrap max-md:hidden">{t("chat.compat.label")}</span>}
               </div>
@@ -1052,11 +1166,12 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
         </div>
         <div className="flex items-center gap-1 max-md:gap-0 shrink-0">
           {/* The chat's one connection control: its icon, and one panel with the choice and the rest under Details. */}
-          <ChatConnection key={sessionId} peerKey={params.peerPubKeyB64} paired={paired} myKey={techInfo?.myPubKey} status={statusLabel}
+          <ChatConnection key={sessionId} peerKey={params.peerPubKeyB64} contact={isAnonymous ? undefined : shownName} paired={paired} myKey={techInfo?.myPubKey} status={statusLabel}
             pairing={pairingShown && pairing.progress ? { progress: pairing.progress, onShow: pairing.scene
               ? () => scrollIntoViewGently(document.getElementById(pairingSceneId)) : undefined } : undefined}
-            scene={pairing.scene && !!pairing.progress} phone={phoneHeader} callOn={callState !== "idle"} />
-          <CallButtons phone={phoneHeader} blocked={callBlocked} busy={callBusy} onCall={startCall} />
+            scene={pairing.scene && !!pairing.progress} phone={phoneHeader} callOn={callState !== "idle" && !ringsIn}
+            declineRingIn={ringsIn ? rejectCall : undefined} />
+          <CallButtons audioRef={callButtonRef} phone={phoneHeader} blocked={callBlocked} busy={callBusy} onCall={startCall} />
           {/* Only while a bot's card is here (WISP 405 · Status Cards). */}
           <TasksButton rows={cardRows} open={tasksOpen} onOpenChange={setTasksOpen} returnFocus={phoneHeader ? optionsRef : undefined} />
           {/* Options dropdown */}
@@ -1112,10 +1227,8 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
                   contact arrives, and this stays the way to copy the invite again until the chat is live. */}
               {inviteCode && !pairedReady && (
                 <MenuItem testId="chat-copy-invite" onClick={() => { handleCopyCode(inviteShareText(inviteCode)); closeMenu(); }}
-                  icon={codeCopied
-                    ? <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-accent"><polyline points="20 6 9 17 4 12" /></svg>
-                    : <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" /><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" /></svg>}>
-                  {codeCopied ? t("common.copied") : t("sidebar.copyInvite")}
+                  icon={<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" /><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" /></svg>}>
+                  {t("sidebar.copyInvite")}
                 </MenuItem>
               )}
               {/* The invite card and its QR go with the first message: until the chat is live this shows the QR again. */}
@@ -1155,6 +1268,15 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
                   </MenuItem>
                 : rarerRows(closeMenu)}
               <MenuSeparator />
+              {blockKey && (chatLink?.blocked
+                ? <MenuItem testId="chat-unblock" onClick={() => { closeMenu(); setBlocked(false); }}
+                    icon={<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9" /></svg>}>
+                    {t("chat.menu.unblock")}
+                  </MenuItem>
+                : <MenuItem testId="chat-block" danger onClick={() => { setConfirmBlock(true); closeMenu(); }}
+                    icon={<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9" /><path d="M5.6 5.6l12.8 12.8" /></svg>}>
+                    {t("chat.menu.block")}
+                  </MenuItem>)}
               <MenuItem danger onClick={() => { setConfirmDelete(true); closeMenu(); }}
                 icon={<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 6h18" /><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" /><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" /></svg>}>
                 {t("sidebar.deleteChat")}
@@ -1166,6 +1288,8 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
             <MuteMenu chat={sessionId} open={showMute} onClose={() => setShowMute(false)} anchorRef={menuRef} />
             <TranslateMenu chat={sessionId} open={showTranslate} onClose={() => setShowTranslate(false)} anchorRef={menuRef} />
             <ChatFolderMenu chat={sessionId} open={showFolders} onClose={() => setShowFolders(false)} anchorRef={menuRef} returnFocus={optionsRef} />
+            {/* ⋮ → Copy invite closes the menu on the same click: its Copied is said out here. */}
+            <CopiedStatus copied={codeCopied} />
           </div>
         </div>
       </div>
@@ -1178,11 +1302,14 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
       {(webrtc.noPath || noPathShown) && !webrtc.mediaProblem && (
         <CallNoPathNotice iceServers={engine.state?.settings.iceServers} returnFocus={optionsRef} onClose={() => { webrtc.dismissNoPath(); setCallNoPath(sessionId, false); }} />
       )}
-      <ChatSearchBar search={search} />
-      {appHere && <ChatAppResume linkId={appHere} />}
-      <PinnedBar pin={pin} index={quoteIndex} onUnpin={() => pinMessage(undefined, true)} returnFocus={optionsRef} appCards={appCards} />
+      <ChatSearchBar search={search} nameOf={m => nameOf(m.sender === "me" ? "me" : "peer") ?? shownName} appCards={appCards} />
+      {appHere && <ChatAppResumeSlot linkId={appHere} />}
+      <PinnedBar pin={pin} index={quoteIndex} onUnpin={() => pinMessage(undefined, true)} returnFocus={optionsRef} appCards={appCards} installed={installed} />
+      <EscrowBarSlot linkId={paired ? chatLink?.id : undefined} returnFocus={optionsRef} />
 
       <PeerServices peerPubKey={params.peerPubKeyB64} showLink={!paired} onManage={() => setShowServices(true)} />
+
+      {chatLink?.blocked && blockKey && <ChatBlockedLine onUnblock={() => setBlocked(false)} returnFocus={optionsRef} />}
 
       {compat && session?.continuedIn && (
         <div data-testid="compat-continued" className="flex items-center justify-center gap-2 bg-panel-header/60 px-4 py-1.5 text-xs text-text-secondary">
@@ -1210,10 +1337,12 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
               retry={() => void pairing.retry()} retrying={pairing.retrying} retryError={pairing.retryError} />
           )}
           {inviteCode && (
-            <InviteCard code={inviteCode} shown={!pairedReady && !invitePast && messages.length === 0} />
+            <InviteCard code={inviteCode} shown={!pairedReady && !invitePast && rawMessages.length === 0} />
           )}
           </div></div>
-          {!inviteCode && !pairing.show && messages.length === 0 && (
+          {/* Only once the chat's history was read: after a reload an engine-backed chat has no rows until the engine's
+              first history for it, and a chat with history said it had none for a moment (`loaded`). */}
+          {loaded && !inviteCode && !pairing.show && rawMessages.length === 0 && (
             <div className="flex items-center justify-center min-h-[200px]">
               <div className="bg-surface-alt/90 rounded-lg px-4 py-2 text-center">
                 <p data-testid="chat-empty" className="text-text-muted chat-text-system">
@@ -1246,7 +1375,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
                 // Only a paired chat carries replies; a compatibility chat's contact would see the text alone.
                 onReply={paired && replyTarget(row.message) ? () => { setEditing(null); setReplyingTo(row.message); } : undefined}
                 onEdit={paired && chatLink && editableText(row.message) ? () => { setReplyingTo(null); setEditing(row.message); } : undefined}
-                quote={paired && row.message.replyTo ? quoteFor(row.message.replyTo, quoteIndex, nameOf, t, appCards) : undefined}
+                quote={paired && row.message.replyTo ? quoteFor(row.message.replyTo, quoteIndex, nameOf, t, appCards, installed) : undefined}
                 // A press is a reply: only a paired chat carries one.
                 buttons={paired ? buttonsOf.get(row.message.id) : undefined}
                 compactPress={paired && presses.has(row.message.id)}
@@ -1290,21 +1419,22 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
         onTyping={paired ? onTyping : undefined}
         // A paired chat has no mentions; a link preview made in the composer goes with the text, and so does a reply.
         onSend={async (text, _mentions, extra) => {
-          const answering = replyingRef.current;
+          const answering = replyNow<ChatMessage>(sessionId);
           // A translation sent: its original is kept beside it, on this device only.
           const { translated, ...rest } = extra ?? {};
           const options = translated ? { ...rest, onSent: (id: string) => keepSentOriginal(sessionId, id, translated) } : extra;
           const error = await sendMessage(text, answering ? { ...options, replyTo: answering.id } : options);
-          if (!error && answering) replied(answering);
+          if (!error && answering) replied(sessionId, answering);
           // The engine says why in English: said here in the app's language (lib/errorText.ts), as a group's composer does.
-          return error && refusalLine(error, t, dhtOnly);
+          // A text the DHT packet cannot carry in a chat on DHT only, as the count said it before Send (lib/delivery.ts).
+          return error && refusalLine(error, t, deliveryPeer, false);
         }}
         reply={replyBar}
         translation={composerTranslation}
         // Editing one of mine (WISP 400 § Edits): the new text shows here at once and reaches the contact when it can.
         edit={editing && chatLink ? { key: editing.id, text: editing.text, snippet: replySnippet(editing.text), preview: editing.preview, onClose: () => setEditing(null),
           onSave: async (text, extra) => (await engine.call("editMessage", { linkId: chatLink.id, messageId: editing.id, text, ...(extra?.preview && { preview: extra.preview }) })
-            .then(result => ({ error: result.error && refusalLine(result.error, t, dhtOnly) }), (e: unknown) => ({ error: e instanceof Error ? problemLine(e, t) : t("chat.editFailed") }))).error } : undefined}
+            .then(result => ({ error: result.error && refusalLine(result.error, t, deliveryPeer, true) }), (e: unknown) => ({ error: e instanceof Error ? problemLine(e, t) : t("chat.editFailed") }))).error } : undefined}
         onEditLast={paired && chatLink ? () => {
           const last = [...messages].reverse().find(editableText);
           if (last) { setReplyingTo(null); setEditing(last); }
@@ -1314,8 +1444,9 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
         // The composer sends one at a time itself, and an Enter pressed meanwhile goes next.
         disabled={paired && (!!chatStop || engine.state?.settings.online === false)}
         disabledPlaceholder={t("chat.disabledPlaceholder")}
-        // The DHT carries a few hundred characters; the direct link has room for long invoices and ecash tokens.
-        softBytes={paired && !chatLive ? deliveryPeer?.dhtDelivery?.maxTextBytes ?? 256 : undefined}
+        // The DHT carries a few hundred characters, fewer for an edit; the direct link has room for long invoices and ecash tokens.
+        softBytes={paired && !chatLive ? editing ? DHT_EDIT_FITS : DHT_TEXT_FITS : undefined}
+        softTitle={paired && !chatLive ? dhtOverLine(t, deliveryPeer, !!editing) : undefined}
         maxLength={paired ? 16_384 : platform?.getPeer(params.peerPubKeyB64)?.dataLink === "open" ? 4000 : undefined}
         // The engine's limit is 16 KiB of UTF-8, not characters: "é" counts two, an emoji four.
         textBytes={paired ? 16_384 : undefined}
@@ -1355,6 +1486,8 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
           onReject={webrtc.rejectCall}
           // On a call in another chat: End and answer ends it first (useWebRTC), or Decline. Never two calls at once.
           onCall={webrtc.otherCallOn}
+          onDelete={() => setConfirmDelete(true)}
+          onBlock={blockKey && !chatLink?.blocked ? () => setConfirmBlock(true) : undefined}
         />,
         callLayer ?? document.body,
       )}
@@ -1374,12 +1507,15 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
           layer={callLayer}
           pinned={!visible}
           onReturnToChat={() => nav.conversation(chatPath(sessionId))}
+          // Answered by End and answer, the call has no button of its own to give the focus back to: this chat's has it.
+          returnFocus={() => (visible ? callButtonRef.current : null)}
           callState={webrtc.callState}
           localStream={webrtc.localStream}
           remoteStream={webrtc.remoteStream}
           isMuted={webrtc.isMuted}
           isVideoOff={webrtc.isVideoOff}
           isScreenSharing={webrtc.isScreenSharing}
+          screenSound={webrtc.screenSound}
           canSendVideo={webrtc.canSendVideo}
           canShareScreen={webrtc.canShareScreen}
           screenShareUnavailable={webrtc.screenShareUnavailable}
@@ -1399,8 +1535,10 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
       )}
 
       {showApps && appsOn && chatLink && params && (
-        <ChatAppsDialog linkId={chatLink.id} name={shownName} error={appsError} onClose={() => { setShowApps(false); setAppsError(null); }} onCovered={sayAppWhy}
-          waiting={appsComposerHint(platform?.getPeer(params.peerPubKeyB64), shownName, t)} />
+        <Suspense fallback={null}>
+          <ChatAppsDialog linkId={chatLink.id} name={shownName} blocked={!!chatLink.blocked} error={appsError} onClose={() => { setShowApps(false); setAppsError(null); }} onCovered={sayAppWhy}
+            waiting={appsComposerHint(platform?.getPeer(params.peerPubKeyB64), shownName, t)} />
+        </Suspense>
       )}
       {showServices && params && (
         <ChatServicesDialog peerPubKey={params.peerPubKeyB64} name={shownName} onClose={() => setShowServices(false)} />
@@ -1412,7 +1550,9 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
         <ChatHoldDialog peer={chatPeer} name={shownName} onClose={() => setShowHold(false)}
           onSave={(enabled) => platform.setChatHold(params.peerPubKeyB64, enabled)} />
       )}
-      {confirmDelete && <DeleteChatDialog name={`${shownName} · ${truncatedPeerKey}`} onClose={()=>setConfirmDelete(false)} onConfirm={handleDelete} callOn={onCall} />}
+      {confirmDelete && <DeleteChatDialog name={`${shownName} · ${truncatedPeerKey}`} onClose={()=>setConfirmDelete(false)} onConfirm={handleDelete} callOn={callHoldsChat} />}
+      {confirmBlock && blockKey && <DeleteChatDialog name={shownName} title={t("chat.block.title", { name: isolate(shownName) })} body={t("chat.block.body")}
+        confirm={t("chat.block.confirm")} onClose={() => setConfirmBlock(false)} onConfirm={() => setBlocked(true)} returnFocus={optionsRef} />}
       {showTechInfo && techInfo && (
         <TechInfoDialog onClose={() => setShowTechInfo(false)} returnFocus={optionsRef}>
         <div className="p-4 space-y-4 text-sm">
@@ -1449,8 +1589,9 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     {/* A mini-app opened here (WISP 1200): beside the chat, over it on a phone. Always here while Apps is, so its frame
         never moves. */}
     {appHere && params && (
-      <ChatAppPanel linkId={appHere} sessionId={sessionId} contact={{ name: shownName, named: !isAnonymous }}
-        peerKey={params.peerPubKeyB64} photo={face?.photo} myKey={techInfo?.myPubKey} status={statusLabel} callOn={callState !== "idle"} />
+      <ChatAppSlot linkId={appHere} sessionId={sessionId} contact={{ name: shownName, named: !isAnonymous }}
+        peerKey={params.peerPubKeyB64} photo={face?.photo} myKey={techInfo?.myPubKey} status={statusLabel} callOn={callState !== "idle" && !ringsIn}
+        declineRingIn={ringsIn ? rejectCall : undefined} />
     )}
     {/* Why an app did not open here, over the app that covers the chat: over the whole window, above its panel. */}
     <Toast toast={appWhy} onDismiss={dismissAppWhy} testId="chat-app-why" />
@@ -1484,7 +1625,7 @@ function TechInfoDialog({ onClose, returnFocus, children }: { onClose: () => voi
           <button
             onClick={onClose}
             aria-label={t("common.close")}
-            className="p-1.5 text-text-muted hover:text-text-primary hover:bg-surface-hover rounded-full transition-colors"
+            className="tap-target p-1.5 text-text-muted hover:text-text-primary hover:bg-surface-hover rounded-full transition-colors"
           >
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <line x1="18" y1="6" x2="6" y2="18" />

@@ -10,8 +10,8 @@ import type { FedimintFederationView, FedimintWalletView } from "@ghostly/browse
 import type { FederationInfo } from "@ghostly/browser/engine/paymentAdapters/fedimintSdk";
 import type { SparkCreate, SparkWalletView } from "@ghostly/browser/engine/paymentAdapters/sparkWallet";
 import type { SparkNetwork, WalletNetwork } from "@ghostly/core";
-import type { NetworkWalletsView, TestCoinsResult, WalletCreate, WalletInstanceView, WalletOffer, WalletRemove, WalletSetupView, WalletAwaitingView, WalletTestCoins, WalletType } from "@ghostly/browser/shared/types";
-export type { NetworkWalletsView, TestCoinsResult, WalletCreate, WalletInstanceView, WalletOffer, WalletRemove, WalletSetupView, WalletTestCoins, WalletType, WalletNetwork };
+import type { CashuOnchainQuoteRequest, CashuOnchainQuoteView, CashuOnchainSwapView, CashuOnchainWithdrawRequest, NetworkWalletsView, PendingOnchainSwapView, TestCoinsResult, WalletCreate, WalletInstanceView, WalletOffer, WalletRemove, WalletSetupView, WalletAwaitingView, WalletTestCoins, WalletType } from "@ghostly/browser/shared/types";
+export type { CashuOnchainQuoteRequest, CashuOnchainQuoteView, CashuOnchainSwapView, CashuOnchainWithdrawRequest, NetworkWalletsView, PendingOnchainSwapView, TestCoinsResult, WalletCreate, WalletInstanceView, WalletOffer, WalletRemove, WalletSetupView, WalletTestCoins, WalletType, WalletNetwork };
 import type { LightningView } from "@ghostly/browser/engine/paymentAdapters/providers/lightningService";
 import type { LightningCardView } from "@ghostly/browser/engine/paymentAdapters/providers/lightningCards";
 import type { BitcoinView } from "@ghostly/browser/engine/paymentAdapters/providers/bitcoinService";
@@ -21,9 +21,8 @@ import type { MiniAppJson, MiniAppLinkedFile } from "@ghostly/core/miniApp";
 import type { ChatFile } from "./types";
 
 /**
- * What a platform has to provide for ephemeral services. Ghostly Browser
- * swaps this module for one backed by its peer; on Desktop it is not
- * implemented yet, and the UI that depends on it stays hidden.
+ * Ephemeral services, files, wallets and network settings exposed to the shared UI
+ * through `registerPlatformHost()` in `lib/platformHost.ts`.
  */
 export interface SharedService {
   id: string;
@@ -65,6 +64,8 @@ export interface PeerLinkState {
   sessionOffers?: { mine: string[]; peer: string[] | null };
   /** Paired chats: why a call cannot be placed right now, or null when it can. */
   callsUnavailable?: string | null;
+  /** 1:1 chats: its contact is blocked here (`setContactBlocked`); nothing it sends is taken, its apps' frames neither. */
+  blocked?: true;
   /** Ways of paying this device allows in this chat. */
   paymentMethods?: Record<PaymentMethodName, boolean>;
   /** For each way of paying, the networks this chat takes it on (its cards on the Accept side). */
@@ -110,7 +111,8 @@ export interface NetworkSettings {
   pushRelay: string;
   /**
    * The push relay answered the last wake-up, but not as a push relay: its HTTP status and its own error text, when it
-   * gave one (`EngineState.pushRelayRefused`). Absent while it forwards them, or where this app posts them itself.
+   * gave one (`EngineState.pushRelayRefused`); `http` 0 when its address answered without CORS, which the page may not
+   * read. Absent while it forwards them, or where this app posts them itself.
    */
   pushRelayRefused?: { http: number; text?: string };
   /**
@@ -184,14 +186,19 @@ export interface WalletTransaction {
   id: string;
   timestamp: number;
   mint: string;
-  kind: "lightning-in" | "lightning-out" | "ecash-in" | "ecash-out" | "reclaimed" | "fee";
+  kind: "lightning-in" | "lightning-out" | "onchain-out" | "ecash-in" | "ecash-out" | "reclaimed" | "fee";
   /** Always positive; the kind gives the direction. */
   amount: number;
   /** What this movement cost, exactly. */
   fee: number;
   note?: string;
-  /** `lightning-in`: the mint quote of the invoice paid (what `receiveLightning` returned as `quote`). */
+  /**
+   * `lightning-in`: the mint quote of the invoice paid (what `receiveLightning` returned as `quote`). `lightning-out`, and
+   * the `fee` of a failed one: the melt quote paid (what `quoteInvoice` returned on the Cashu card).
+   */
   quote?: string;
+  /** `onchain-out`: Bitcoin Layer 1 transaction id. */
+  txid?: string;
 }
 
 export interface WalletState {
@@ -230,6 +237,8 @@ export interface WalletState {
   setAside?: number;
   /** Cashu: sats in an exchange whose mint took them and cannot say what it gave back. */
   unconfirmed?: number;
+  /** Cashu -> Bitcoin Layer 1 withdrawals currently in flight. */
+  pendingOnchainSwaps?: PendingOnchainSwapView[];
   /** Newest first. */
   history: WalletTransaction[];
   feesPaid: number;
@@ -381,6 +390,10 @@ export interface WalletPlatform {
   receiveLightning(amount: number, via?: "cashu"): Promise<{ quote?: string; invoice: string; expiresAt: number | null; paymentHash?: string; source?: string }>;
   /** The screen shows this invoice of ours: its mint or source is asked about it every few seconds for a while. Said again while it shows. */
   watchInvoice?(invoice: string): Promise<void>;
+  quoteCashuToOnchain?(params: Omit<CashuOnchainQuoteRequest, "network">): Promise<CashuOnchainQuoteView>;
+  withdrawCashuToOnchain?(params: Omit<CashuOnchainWithdrawRequest, "network">): Promise<CashuOnchainSwapView>;
+  listPendingOnchainSwaps?(includeTerminal?: boolean): Promise<PendingOnchainSwapView[]>;
+  recoverPendingOnchainSwaps?(): Promise<PendingOnchainSwapView[]>;
   quoteInvoice(invoice: string, via?: "cashu", amount?: number): Promise<{ quote: string; mint: string; amount: number; feeReserve: number; source?: string }>;
   /**
    * True when paid, false while the payment is pending (or its answer lost). Throws when the sats did not leave. `note`: what it was for, kept with the wallet's record.
@@ -398,6 +411,8 @@ export interface WalletPlatform {
   lightningAddressInvoice(id: string, amount: number, comment?: string): Promise<{ invoice: string; successAction?: { tag: "message" | "url"; message?: string; description?: string; url?: string }; note: string }>;
   /** "I paid it from another wallet": the contact's app looks at its wallet now. Only that wallet marks the request paid. */
   checkPayment(peerPubKeyZ32: string, paymentId: string): Promise<void>;
+  /** Loads built-in optional wallet provider descriptors when the Wallet page opens. */
+  loadProviders?(): Promise<void>;
   /** Makes a provider this mode's Lightning source, with the values typed in its form. */
   lightningSetSource(providerId: string, values: Record<string, string>): Promise<void>;
   /** Back to the Cashu mints. */
@@ -530,6 +545,12 @@ export interface LinkedFilesHost {
    */
   list(ref: string, title: string, signal?: AbortSignal, ask?: boolean): Promise<MiniAppLinkedFile[]>;
   /**
+   * The asking part of `list` alone: the person is asked about kept picks as `list` asks (once, a sheet that goes on
+   * `signal`), and it answers once they did. The broker waits for it apart from the app's other reads, then lists
+   * without asking. Absent: `list` asks itself, or asks nothing (Desktop).
+   */
+  askKept?(ref: string, title: string, signal?: AbortSignal): Promise<void>;
+  /**
    * One link as `list` gives it (the person is not asked), or null for an id the app does not keep: what `files.serve`
    * reads, so serving one file of a library does not list every file. Absent: the broker finds it in `list`.
    */
@@ -614,7 +635,7 @@ export interface ServicesPlatform {
    * Files or a picture on the clipboard read by the platform itself (the desktop app), for a paste whose
    * event carried neither. Null where the paste event is the way. Use `nativePastedFiles` in `pastedFiles.ts`.
    */
-  readClipboardFiles(): Promise<import("@ghostly/browser/host").ClipboardFile[]> | null;
+  readClipboardFiles(): Promise<import("@ghostly/browser/host").ClipboardFiles> | null;
   /** Where calls get their media, when not from the page's own WebRTC (Ghostly Desktop on Linux). Null: the page's. */
   callMedia?(): import("@ghostly/core").CallMedia | null;
   /** Largest file that can be sent, in bytes. */
@@ -678,4 +699,4 @@ export interface ServicesPlatform {
   setNetwork(settings: Pick<NetworkSettings, "relays"> & { irohRelays?: string[] } & Partial<Pick<NetworkSettings, "turn" | "hyperdhtRelay" | "readRelays" | "pushRelay" | "relayOnly">>): Promise<void>;
 }
 
-export const servicesPlatform: ServicesPlatform | null = null;
+export { servicesPlatform } from "./platformHost";

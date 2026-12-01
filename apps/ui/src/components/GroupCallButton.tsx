@@ -6,9 +6,12 @@ import { useI18n } from "../contexts/I18nContext";
 import { useSettings } from "../contexts/SettingsContext";
 import { useBackCloses, useBackdropDismiss, useQuestionDialog } from "../hooks/useDismiss";
 import { groupCallRelayConfig, NO_CALL_KEY, NO_SEALING, useGroupCall, type GroupCallSeal, type LivekitModule } from "../hooks/useGroupCall";
+import { useGroupCallOccupancy } from "../hooks/useGroupCallOccupancy";
 import { useGroupCallSupport } from "../hooks/useGroupCallSupport";
+import { useGroupCallDevices } from "../hooks/useCallDevices";
 import { useHandler } from "../hooks/useHandler";
 import { useCallService } from "../lib/callService";
+import { useCallOnLockScreen } from "../lib/callUnderLock";
 import { askGroupCallPass, groupCallOf, groupCallProblem, PASS_REFRESH_LEAD_S, passRefreshInMs, passRefused, type GroupCallPass } from "../lib/groupCallPass";
 import { focus } from "../lib/connection";
 import { askGroupCallKey, canSealCallMedia, groupCallSealed, groupCallSealProblem } from "../lib/groupCallPass";
@@ -37,6 +40,10 @@ const joinedShowingIp = new Set<string>();
  * (`useGroupCall`) and opens the call's window. One call at a time: on a 1:1 call, it asks to end that one first; a
  * 1:1 call answered while this one is on ends it (`callRegistry`). Where this app cannot join a group call (the Linux
  * Desktop, `useGroupCallSupport`), it shows off, with an ⓘ saying where to join from.
+ *
+ * Before joining, the node is asked whether the group's call is on (`useGroupCallOccupancy`): Join call, labelled in
+ * the call's colour, only while someone is in it; a plain phone, Start call, while nobody is. Not known (a node without
+ * the route, no answer), it stays Join call as before; in the call it is the call's own button.
  */
 export function GroupCallButton({ group, loadLivekit }: { group: GroupView; loadLivekit?: () => Promise<LivekitModule> }) {
   const { t } = useI18n();
@@ -188,25 +195,52 @@ export function GroupCallButton({ group, loadLivekit }: { group: GroupView; load
     return () => { live = false; clearTimeout(timer); };
   }, [joined, sealed, epoch, readable, groupId]);
 
+  // Sealing turned on during the call in a browser that can't seal call media: the call ends with Join call's reason,
+  // the unsealed room already left (`useGroupCall` waits for the key out of it, never joining it again unsealed).
+  useEffect(() => {
+    if (!joined || !unsealable) return;
+    leave();
+    setProblem(noSealingProblem);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only sealing turned on while in the call ends it
+  }, [joined, unsealable]);
+
   // On the app's calls while in the room: a 1:1 call answered meanwhile ("End and answer") leaves it.
   const on = !!joined && (call.status === "connecting" || call.status === "connected");
+  // The speaker, microphone and camera chosen in Settings, followed through the call as a 1:1 call does.
+  const devices = useGroupCallDevices(call, on);
   useEffect(() => {
     if (!on) return;
     setCallOn(key, leave);
     return () => setCallOn(key, null);
   }, [on, key, leave]);
 
-  // The Android app keeps the call going out of sight, as a 1:1 call (lib/callService.ts): from the microphone first
-  // on (Android 14 and up start a microphone service only with its permission granted) to the call's end, muted or
-  // not, since from the background Android would refuse to start it again. No group's name while the app lock is on.
+  // The Android app keeps the call going out of sight, as a 1:1 call (lib/callService.ts): from the join to the call's
+  // end, muted or not, since from the background Android would refuse to start it again. Joined muted (past
+  // GROUP_CALL_MUTED_ABOVE people) it held none until the first unmute, and nothing kept the call going out of sight. A start refused
+  // before the microphone was allowed (Android 14 and up) is told again once it has been on. No group's name while the
+  // app lock is on. Notifications are asked for once the join's own microphone ask is over (Android takes one at a time).
   const { settings } = useSettings();
   const [heard, setHeard] = useState(false);
   useEffect(() => { if (!on) setHeard(false); else if (call.local.mic) setHeard(true); }, [on, call.local.mic]);
-  useCallService(on && heard ? { name: group.name || t("group.chat.unnamed"), video: call.local.camera } : null, leave,
+  useCallService(on ? { name: group.name || t("group.chat.unnamed"), video: call.local.camera, heard, asking: call.joinAsking } : null, leave,
     settings.lockScreen.enabled && !!settings.lockScreen.passwordHash);
 
+  // While locked, the lock screen shows this call as the group's header names it, its time, and Mute and Leave call
+  // through this call's own controls, with no password (WISP 601 § Locked). Its time counts from when it connected.
+  const [connectedAt, setConnectedAt] = useState<number | null>(null);
+  useEffect(() => {
+    if (!on) setConnectedAt(null);
+    else if (call.status === "connected") setConnectedAt((at) => at ?? Date.now());
+  }, [on, call.status]);
+  useCallOnLockScreen(on ? {
+    id: groupId, name: group.name || t("group.chat.unnamed"), named: true, photo: group.picture, group: true,
+    state: call.status === "connected" ? "connected" : "connecting", startedAt: connectedAt, muted: !call.local.mic,
+    mutedByAdmin: !!call.local.byAdmin?.mic, toggleMute: () => void call.toggleMic(), end: leave,
+  } : null);
+
   // The room closed (the node dropped you) or would not take you: the window goes, and a failed join says why. Taken
-  // out by the admin, the pass held is dropped (the node bans the key) and Join call says why.
+  // out by the admin, the pass held is dropped (the node bans the key) and Join call says why; pushed out by this
+  // profile joining from elsewhere, it says that.
   useEffect(() => {
     if (call.status === "failed") setProblem(groupCallSealProblem(call.error?.message, t, call.error?.cause) ?? groupCallProblem(call.error?.cause ?? call.error?.message, t));
     if (call.status === "left" && call.removedByAdmin) {
@@ -214,31 +248,50 @@ export function GroupCallButton({ group, loadLivekit }: { group: GroupView; load
       setRemoved(true);
       setProblem(removedProblem);
     }
+    if (call.status === "left" && call.joinedElsewhere) setProblem({ tone: "error", title: t("calls.group.elsewhere"), info: t("calls.group.elsewhereInfo") });
     if (call.status === "failed" || call.status === "left") setJoined(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only the status moving there ends it
   }, [call.status]);
 
+  // Whether the group's call is on, asked of its node while I'm not in it (WISP 602 § Occupancy). Nobody in it: Start
+  // call, a plain phone. Someone in it: Join call, saying how many to a hover and a screen reader (never who: the node
+  // doesn't say). Not known: Join call, as before the route.
+  const occupancy = useGroupCallOccupancy(groupId, group.call, !joined && support.supported);
+  const look = joined ? "joined" : !occupancy ? "unknown" : occupancy.count > 0 ? "on" : "off";
+  const inCall = look === "on" ? t("calls.group.inCall", { count: occupancy!.count }) : null;
+  const label = look === "off" ? t("calls.group.start") : t("calls.group.join");
+  const described = [problem && `${id}-problem`, inCall && `${id}-in-call`].filter(Boolean).join(" ") || undefined;
+
   const canShareScreen = typeof navigator !== "undefined" && typeof navigator.mediaDevices?.getDisplayMedia === "function";
   return (
     <div className="relative flex shrink-0 items-center">
-      <button ref={button} type="button" onClick={press} {...working(asking)} {...(blocked && { "aria-disabled": true })} data-testid="group-call-join"
-        title={t("calls.group.join")} aria-label={t("calls.group.join")} aria-describedby={problem ? `${id}-problem` : undefined}
-        className={`flex cursor-pointer items-center justify-center rounded-full p-2 text-text-secondary transition-colors hover:bg-surface-hover hover:text-accent aria-disabled:opacity-40 max-md:h-[44px] max-md:w-[44px] max-md:p-0 ${focus}`}>
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M23 7l-7 5 7 5V7z" /><rect x="1" y="5" width="15" height="14" rx="2" ry="2" />
+      {/* A phone with its label, in the call's colour (as Answer): a camera alone read as "start a video call". The label
+          folds away in a header under 640 px, the phone in its pill staying: under it, beside Share link's label, it
+          left a long group name 35 px in Portuguese at 540. In forced colors the tint is dropped: its border, see-through until then, keeps the pill, in the room it always
+          took, so nothing beside it moves. With nobody in the call, the phone alone, as a 1:1 chat's call button. */}
+      <button ref={button} type="button" onClick={press} {...working(asking)} {...(blocked && { "aria-disabled": true })} data-testid="group-call-join" data-call={look}
+        title={inCall ?? label} aria-label={label} aria-describedby={described}
+        className={look === "off"
+          ? `inline-flex min-h-9 min-w-9 cursor-pointer items-center justify-center rounded-full border border-transparent text-text-secondary transition-colors hover:bg-surface-hover hover:text-accent aria-disabled:opacity-40 forced-colors:border-[color:ButtonText] forced-colors:aria-disabled:border-[color:GrayText] max-md:min-h-[44px] max-md:min-w-[44px] ${focus}`
+          : `inline-flex min-h-9 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-transparent bg-accent/15 px-[11px] text-sm font-semibold text-accent transition-colors hover:bg-accent/20 hover:text-accent-hover aria-disabled:opacity-40 forced-colors:border-[color:ButtonText] forced-colors:aria-disabled:border-[color:GrayText] max-md:min-h-[44px] max-md:min-w-[44px] max-md:px-[9px] ${focus}`}>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0">
+          <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" />
         </svg>
+        {look !== "off" && <span className="whitespace-nowrap @max-[640px]/group-head:hidden">{label}</span>}
       </button>
+      {inCall && <span id={`${id}-in-call`} hidden data-testid="group-call-in-call">{inCall}</span>}
       {unsupported && <InfoButton open={!!problem} onToggle={press} controls={`${id}-problem`} testId="group-call-unsupported-info" />}
       {/* On a phone Join call is not the header's last button: from its edge the box ran past the screen's side. It
           lies across the width under the header there, as the connection panels do. */}
       {problem && <div id={`${id}-problem`} data-testid="group-call-problem" className="absolute end-0 top-full max-md:fixed max-md:inset-x-2 max-md:top-[calc(3.5rem_+_env(safe-area-inset-top))] max-md:w-auto z-40 mt-2 w-[min(18rem,calc(100vw-1rem))] rounded-xl border border-border bg-panel-header p-3 shadow-xl">
         <Notice problem={problem} testId="group-call-problem-notice" />
-        <div className="mt-2 flex justify-end gap-2 text-xs">
+        <div className="mt-2 flex flex-wrap justify-end gap-2 text-xs">
           <button type="button" onClick={() => { setProblem(null); button.current?.focus(); }} className={`min-h-8 rounded-md px-2 text-text-secondary hover:bg-surface-hover max-md:min-h-11 ${focus}`}>{t("common.close")}</button>
-          {!blocked && <button type="button" onClick={() => void join()} data-testid="group-call-retry" className={`min-h-8 rounded-md px-2 font-semibold text-accent hover:bg-surface-hover max-md:min-h-11 ${focus}`}>{t("calls.group.retry")}</button>}
+          {/* It goes with the box as it asks again: the focus on Join call first, as Close's, or it fell to the page. */}
+          {!blocked && <button type="button" onClick={() => { button.current?.focus(); void join(); }} data-testid="group-call-retry" className={`min-h-8 rounded-md px-2 font-semibold text-accent hover:bg-surface-hover max-md:min-h-11 ${focus}`}>{t("calls.group.retry")}</button>}
         </div>
       </div>}
-      {joined && <GroupCallView call={call} groupName={group.name || t("group.chat.unnamed")} canShareScreen={canShareScreen} nameOf={nameOf} raised={raised} moderator={moderator} connected={call.status === "connected"}
+      {joined && <GroupCallView call={call} groupName={group.name || t("group.chat.unnamed")} canShareScreen={canShareScreen} nameOf={nameOf} raised={raised} moderator={moderator} connected={call.status === "connected"} devices={devices}
         onToggleMic={() => void call.toggleMic()} onToggleCamera={() => void call.toggleCamera()} onToggleScreen={() => void call.toggleScreen()} onLeave={leave} />}
       {askIp && <HideIpDialog onClose={() => setAskIp(false)} onConfirm={() => { setAskIp(false); joinedShowingIp.add(ipShownTo); go(); }} />}
       {askEnd && <EndOtherCallDialog onClose={() => setAskEnd(false)} onConfirm={() => { setAskEnd(false); endOtherCalls(key); void join(); }} />}
@@ -263,7 +316,7 @@ function HideIpDialog({ onClose, onConfirm }: { onClose(): void; onConfirm(): vo
       <InfoButton open={info} onToggle={() => setInfo(!info)} controls={`${id}-info`} testId="group-call-hide-ip-info" className="mt-0.5" />
     </div>
     {info && <p id={`${id}-info`} data-testid="group-call-hide-ip-info-text" className="mt-2 border-s-2 border-border ps-2 text-xs text-text-secondary">{t("calls.group.hideIpInfo")}</p>}
-    <div className="mt-5 flex justify-end gap-2">
+    <div className="mt-5 flex flex-wrap justify-end gap-2">
       <button ref={cancel} onClick={onClose} data-testid="group-call-hide-ip-cancel" className="min-h-11 rounded-lg px-4 text-sm hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent">{t("common.cancel")}</button>
       <button onClick={onConfirm} data-testid="group-call-hide-ip-confirm"
         className="min-h-11 rounded-lg px-4 text-sm font-semibold text-accent hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent">{t("calls.group.joinAnyway")}</button>
@@ -283,7 +336,7 @@ function EndOtherCallDialog({ onClose, onConfirm }: { onClose(): void; onConfirm
     data-testid="group-call-end-other" className="m-auto w-[calc(100%_-_2rem)] max-w-sm rounded-2xl border border-border bg-sidebar-bg p-5 text-text-primary shadow-2xl backdrop:bg-black/60">
     <h2 id={`${id}-title`} className="text-base font-semibold">{t("calls.group.endOtherTitle")}</h2>
     <p id={`${id}-body`} className="mt-2 text-sm text-text-muted">{t("calls.group.endOtherBody")}</p>
-    <div className="mt-5 flex justify-end gap-2">
+    <div className="mt-5 flex flex-wrap justify-end gap-2">
       <button ref={cancel} onClick={onClose} className="min-h-11 rounded-lg px-4 text-sm hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent">{t("common.cancel")}</button>
       <button onClick={onConfirm} data-testid="group-call-end-other-confirm"
         className="min-h-11 rounded-lg px-4 text-sm bg-danger/15 text-danger-ink hover:bg-danger/25 forced-colors:border forced-colors:border-[color:ButtonText] focus-visible:ring-2 focus-visible:ring-danger">{t("calls.group.endAndJoin")}</button>

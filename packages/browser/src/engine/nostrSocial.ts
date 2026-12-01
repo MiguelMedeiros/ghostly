@@ -1,7 +1,10 @@
 import { sanitizeAvatar, toBase64Url, type IdentityDisplay } from "@ghostly/core";
 import { STORES, store, transact, wrap } from "../shared/idb";
 import { cacheAvatar } from "../profiles/public";
-import { checkedEvent, DEFAULT_NOSTR_RELAYS, normalizeNostrRelays, publishToRelays, readRelays, type NostrEvent, type RelayReadOptions } from "../nostr/relay";
+import { checkedEvent, publishToRelays, readRelays, type NostrEvent, type RelayReadOptions } from "../nostr/relay";
+import { effectiveNostrSettings } from "./lazyNostrSocial";
+
+export { effectiveNostrSettings };
 import {
   followHints, followsTemplate, KIND_FOLLOWS, KIND_MUTE, KIND_NOTE, KIND_PROFILE, MAX_NOTES_KEPT, mutedBecause, newestOf, normalizePubkey, noteTemplate,
   NOTES_PAGE, npub, parseFollows, parseMuteList, parseNote, parseProfile, profileTemplate, shortNpub, STALE_AFTER_SECONDS, type EventTemplate, type NostrMuteList, type NostrNote, type NostrProfile,
@@ -12,7 +15,7 @@ import type { NostrContactCache, NostrContactView, NostrDraft, NostrDraftRequest
 export interface NostrSocialHost {
   settings(): NostrSocialSettings | undefined;
   online(): boolean;
-  emit(): void;
+  emit(linkId?: string): void;
   /** The person's keys with a Nostr proof in this profile. */
   ownSubjects(): string[];
   /** A contact's keys with a currently verified Nostr proof in this chat. */
@@ -32,13 +35,6 @@ const DRAFT_TTL_MS = 10 * 60_000;
 const HEX64 = /^[a-f0-9]{64}$/;
 const MAX_DRAFTS = 8;
 const PROFILE_SOURCE = "Nostr profile (kind 0, signed by this key, self-described)";
-
-/** The settings with defaults filled in and the relay list validated; a broken stored list falls back to the defaults. */
-export function effectiveNostrSettings(s: NostrSocialSettings | undefined): NostrSocialSettings {
-  let relays: string[];
-  try { relays = normalizeNostrRelays(s?.relays ?? DEFAULT_NOSTR_RELAYS); } catch { relays = [...DEFAULT_NOSTR_RELAYS]; }
-  return { relays, autoLoadProfiles: s?.autoLoadProfiles === true, publish: s?.publish === true };
-}
 
 interface Draft { subject: string; template: EventTemplate; at: number; kind: "note" | "follow" | "unfollow" | "profile" }
 type Follows = NonNullable<NostrContactCache["follows"]>;
@@ -205,7 +201,7 @@ export class NostrSocial {
     if (existing) return existing;
     this.errors.delete(key);
     this.loading.set(key, what);
-    this.host.emit();
+    this.host.emit(linkId);
     const task = (async () => {
       try {
         if (what === "profile") await this.fetchProfile(linkId, subject);
@@ -217,7 +213,7 @@ export class NostrSocial {
       } finally {
         this.loading.delete(key);
         this.inflight.delete(key);
-        this.host.emit();
+        this.host.emit(linkId);
       }
     })();
     this.inflight.set(key, task);
@@ -324,7 +320,7 @@ export class NostrSocial {
     delete all[subject];
     this.errors.delete(`${linkId}:${subject}`);
     await this.host.writeContacts(linkId, all);
-    this.host.emit();
+    this.host.emit(linkId);
   }
 
   /**

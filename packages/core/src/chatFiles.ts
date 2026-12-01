@@ -102,8 +102,13 @@ export const FILE_LIMITS = {
   maxUnfinishedIncoming: 256,
   /** Files one contact sends at once; accepted ones beyond wait their turn. */
   maxActiveIncoming: 3,
-  /** An offer nobody answered ends after this long. */
+  /**
+   * An offer nobody answered ends after this long. So does a file taken here and arriving (`active`, not paused) of which
+   * no byte came for this long while a session was open (`ChatFiles.sweep`).
+   */
   offerTtlMs: 7 * 24 * 60 * 60 * 1000,
+  /** While a session is open, its files are swept (`ChatFiles.sweep`) this often. */
+  sweepEveryMs: 60 * 60 * 1000,
   /**
    * No answer while something is outstanding: the sender offers again, which puts both sides back in step. Nothing
    * arriving for a file under way: the receiver says again where it stands.
@@ -193,6 +198,11 @@ export interface FileTransferRecord {
    * and its part there was deleted.
    */
   agreed?: boolean;
+  /**
+   * In: how long it went with no byte and no change of state while a session was open, as of when it was last kept
+   * (`ChatFiles.idleFor`). Time with no session does not count. Absent (an older record): none so far.
+   */
+  idleMs?: number;
 }
 
 const FINAL: ReadonlySet<TransferState> = new Set(["done", "failed", "declined", "cancelled"]);
@@ -502,6 +512,10 @@ interface Outgoing {
   wake?: ReturnType<typeof setTimeout>;
   /** Chunks sent and not confirmed yet, in order: where each ended, when it went, and the chat's bytes in flight then. */
   sends: { end: number; at: number; flight: number; generation: number }[];
+  /** The contact holds no offer of it: paused before it was offered, or refused as one too many and waiting its turn. */
+  unoffered?: boolean;
+  /** Refused as one too many asked about there: offered again once fewer of this side's files wait for an answer there. */
+  waitsForAnswer?: boolean;
 }
 
 interface Incoming {
@@ -524,6 +538,10 @@ interface Incoming {
   starting?: boolean;
   /** What was stored is being removed: nothing more is written. */
   dropped?: boolean;
+  /** While a session is open: since when it went with no byte and no change of state, beyond its record's `idleMs`. */
+  quietFrom?: number;
+  /** The state its idle time was last counted from: another one starts the count again. */
+  quietState?: TransferState;
 }
 
 interface Entry {
@@ -584,6 +602,20 @@ function storeFailure(error: unknown): string {
   return `Could not store the file: ${quota ? `QuotaExceededError${message ? `: ${message}` : ""}` : message}`;
 }
 
+/**
+ * The room this device tells a contact (`pf-room`, a `no-room` refusal): its free space rounded down to a power of two or
+ * one and a half of one. The exact bytes would be the same from every profile on the device, and move with whatever it
+ * stores, so a contact could tell one device from another, or watch it, by asking. Never more than the room itself.
+ */
+export function coarseRoom(room: number): number | null {
+  if (!Number.isSafeInteger(room)) return null;
+  if (room <= 0) return 0;
+  let step = 2 ** Math.floor(Math.log2(room));
+  while (step > room) step /= 2;
+  while (step * 2 <= room) step *= 2;
+  return room >= step * 1.5 ? step * 1.5 : step;
+}
+
 /** What a refusal means to the sender's person. */
 export function refusalText(why: string, room?: number): { state: TransferState; error: string } {
   switch (why) {
@@ -609,6 +641,14 @@ export class ChatFiles {
    */
   private readonly unended = new Set<Entry>();
   /**
+   * Files sent from here, not ended, that the contact was offered (not `queued`): what its receiver counts among a
+   * contact's unfinished files (`maxUnfinishedIncoming`). Offered all at once, 300 files lost the 41 past its limit
+   * (`too-many`): the rest wait here as `queued`, and go as these end (`offerNext`).
+   */
+  private readonly there = new Set<Entry>();
+  /** How many of `there` the contact takes on this session: its limit, or fewer once it refused one as too many. */
+  private offerLimit: number = FILE_LIMITS.maxUnfinishedIncoming;
+  /**
    * Files this side cancelled while no session carried the cancel (`pf-abort`), said on the next one. The session also
    * goes for a moment when a move swaps it (its capabilities are agreed again): unsaid, the receiver showed the file
    * moving, its bytes kept, until its idle nudge asked 30 s later.
@@ -625,6 +665,8 @@ export class ChatFiles {
    * every trial of a larger one (a fifth of the rate on a wavering path). Confirmed chunk by chunk, it is what each sends with.
    */
   private refill = 0;
+  /** Sweeps while a session is open (`FILE_LIMITS.sweepEveryMs`). */
+  private sweeper?: ReturnType<typeof setInterval>;
 
   constructor(private readonly host: ChatFilesHost) {}
 
@@ -644,9 +686,9 @@ export class ChatFiles {
     for (const record of records) {
       const entry: Entry = { record: { ...record } };
       if (record.direction === "out") entry.out = { next: record.confirmed, sent: 0, generation: 0, sends: [] };
-      else entry.in = { written: record.confirmed, stored: record.confirmed, acked: record.confirmed, checkpointed: record.confirmed, writing: Promise.resolve() };
+      else entry.in = { written: record.confirmed, stored: record.confirmed, acked: record.confirmed, checkpointed: record.confirmed, writing: Promise.resolve(), quietState: record.state };
       const replaced = this.entries.get(key(record.direction, record.id));
-      if (replaced) this.unended.delete(replaced);
+      if (replaced) { this.unended.delete(replaced); this.there.delete(replaced); }
       this.entries.set(key(record.direction, record.id), entry);
       this.track(entry);
     }
@@ -694,8 +736,35 @@ export class ChatFiles {
   }
 
   private changed(entry: Entry, progress = false): void {
+    // Bytes moved, or its state changed: its idle time starts again.
+    if (entry.in && (progress || entry.in.quietState !== entry.record.state)) this.stirred(entry);
     this.track(entry);
     this.host.changed({ ...entry.record }, this.moved(entry), progress);
+  }
+
+  /** An incoming file's idle count starts again: from now while a session is open, from the next one otherwise. */
+  private stirred(entry: Entry): void {
+    const incoming = entry.in!;
+    entry.record.idleMs = undefined;
+    incoming.quietState = entry.record.state;
+    incoming.quietFrom = this.attached ? this.now() : undefined;
+  }
+
+  /**
+   * How long an incoming file went with no byte and no change of state while a session was open: what its record kept,
+   * and this session's stretch. Time with no session (closed, the app gone, either side away) does not count.
+   */
+  private idleFor(entry: Entry, now: number): number {
+    const from = entry.in!.quietFrom;
+    return (entry.record.idleMs ?? 0) + (from === undefined ? 0 : Math.max(0, now - from));
+  }
+
+  /** The idle time so far goes into the record, kept with it from now on; the stretch counted here starts again. */
+  private foldIdle(entry: Entry, now: number): number {
+    const idle = this.idleFor(entry, now);
+    entry.record.idleMs = idle || undefined;
+    entry.in!.quietFrom = this.attached ? now : undefined;
+    return idle;
   }
 
   /**
@@ -705,6 +774,8 @@ export class ChatFiles {
   private track(entry: Entry): void {
     if (!transferEnded(entry.record) && this.entries.get(key(entry.record.direction, entry.record.id)) === entry) this.unended.add(entry);
     else this.unended.delete(entry);
+    if (entry.out && this.unended.has(entry) && entry.record.state !== "queued" && !entry.out.unoffered) this.there.add(entry);
+    else this.there.delete(entry);
   }
 
   private send(frame: Record<string, unknown>): boolean {
@@ -723,13 +794,22 @@ export class ChatFiles {
     // Another session may be another path.
     this.pace.reset();
     this.refill = 0;
+    this.offerLimit = FILE_LIMITS.maxUnfinishedIncoming;
     this.host.uplink?.join(this);
     void this.sayRoom();
     for (const id of this.unsaid) if (this.send({ t: "pf-abort", id })) this.unsaid.delete(id);
+    // The idle time of what arrives counts again from now: none while no session was open (WISP 501 § Consent).
+    const now = this.now();
+    for (const entry of this.unended) if (entry.in) { entry.record.idleMs = this.idleFor(entry, now) || undefined; entry.in.quietFrom = now; entry.in.quietState = entry.record.state; }
+    clearInterval(this.sweeper);
+    this.sweeper = setInterval(() => this.sweep(), FILE_LIMITS.sweepEveryMs);
+    // A headless app (the CLI) is not kept running for it.
+    (this.sweeper as { unref?: () => void }).unref?.();
     this.sweep();
     for (const entry of this.entries.values()) {
       if (transferEnded(entry.record)) continue;
-      if (entry.record.direction === "out") this.announce(entry);
+      // Paused here before the contact was offered it: it is offered once resumed.
+      if (entry.record.direction === "out") { if (entry.record.state === "queued") this.offerIfRoom(entry); else if (!entry.out!.unoffered) this.announce(entry); }
       else if (entry.record.state === "queued") this.startIncoming(entry);
       // The sender offers again on its own; one that does not (an older app, one stuck) is asked.
       else if (entry.record.state === "active") this.armNudge(entry);
@@ -749,22 +829,53 @@ export class ChatFiles {
     this.peerRoomValue = null;
     this.moving.clear(); this.held.clear();
     this.host.uplink?.leave(this);
+    clearInterval(this.sweeper);
+    this.sweeper = undefined;
+    const now = this.now();
     for (const entry of this.entries.values()) {
       if (entry.out) { entry.out.generation++; clearTimeout(entry.out.timer); clearTimeout(entry.out.wake); entry.out.next = entry.record.confirmed; entry.out.block = undefined; }
       if (entry.in) { clearTimeout(entry.in.timer); clearTimeout(entry.in.ackTimer); entry.in.ackTimer = undefined; }
-      if (entry.in && !transferEnded(entry.record)) void this.checkpoint(entry);
+      if (entry.in && !transferEnded(entry.record)) {
+        // Its idle time stops counting until the next session, and what it came to is kept (a stall, not a moving file).
+        if (entry.in.quietFrom !== undefined && this.foldIdle(entry, now) >= FILE_LIMITS.stallMs && entry.record.state === "active") this.changed(entry);
+        void this.checkpoint(entry);
+      }
     }
   }
 
+  /** The app stops: no more sweeps. */
+  stop(): void {
+    clearInterval(this.sweeper);
+    this.sweeper = undefined;
+  }
+
   /**
-   * Offers ended by their time to live. The host calls it now and then; `attach` does too. A file taken here and waiting
-   * its turn ends too once nothing of it arrived in that time: its sender never sent it. Offered again, it is taken
-   * again (`retakeAgreed`).
+   * Offers ended by their time to live. The host calls it now and then; `attach` does too, and it runs every
+   * `FILE_LIMITS.sweepEveryMs` while a session is open. A file taken here and waiting its turn ends too once nothing of
+   * it arrived in that time: its sender never sent it. Offered again, it is taken again (`retakeAgreed`). So does one
+   * arriving (`active`) that had no byte and no change of state for that long while a session was open (`idleFor`):
+   * paused there or here, or with no session, it waits as long as it takes (WISP 501 § Consent).
    */
   sweep(): void {
     const now = this.now();
+    let freed = false;
     for (const entry of this.entries.values()) {
       const { record } = entry;
+      if (record.direction === "in" && record.state === "active") {
+        const incoming = entry.in!;
+        // Ended only while a session carries it there (`pf-refuse`); its idle time counts only then anyway.
+        if (!this.attached || incoming.verifying || incoming.starting) continue;
+        if (this.idleFor(entry, now) < FILE_LIMITS.offerTtlMs) {
+          // A stall so far is kept with its record, so a restart (the app closed with no goodbye) loses at most a sweep's worth.
+          if (incoming.quietFrom !== undefined && now - incoming.quietFrom >= FILE_LIMITS.stallMs) { this.foldIdle(entry, now); this.changed(entry); }
+          continue;
+        }
+        void this.discardStored(entry);
+        this.end(entry, "failed", "The offer expired");
+        this.send({ t: "pf-refuse", id: record.id, why: "expired" });
+        freed = true;
+        continue;
+      }
       if (!["queued", "offered", "asking"].includes(record.state) || record.since + FILE_LIMITS.offerTtlMs > now) continue;
       // Taken there: what it waits for now is the receiver's to end (its own week to arrive, `pf-refuse`).
       if (record.direction === "out" && record.agreed) continue;
@@ -773,11 +884,19 @@ export class ChatFiles {
       // Ended here, it ends there too: the receiver's week began when the offer arrived, later, and it still showed Accept.
       this.send(record.direction === "in" ? { t: "pf-refuse", id: record.id, why: "expired" } : { t: "pf-abort", id: record.id });
     }
+    // A file that ended arriving gives its turn to the next one waiting.
+    if (freed) this.startNext();
   }
 
   private async sayRoom(): Promise<void> {
     const room = await this.host.room?.().catch(() => null);
-    if (typeof room === "number" && Number.isSafeInteger(room)) this.send({ t: "pf-room", max: room });
+    const max = typeof room === "number" ? coarseRoom(room) : null;
+    if (max !== null) this.send({ t: "pf-room", max });
+  }
+
+  private refuseOffer(id: string, decision: { refuse: RefuseReason; room?: number }): void {
+    const room = decision.room !== undefined ? coarseRoom(decision.room) : null;
+    this.send({ t: "pf-refuse", id, why: decision.refuse, ...(room !== null && { room }) });
   }
 
   // ─── Sending ────────────────────────────────────────────────────────────
@@ -792,8 +911,60 @@ export class ChatFiles {
     };
     this.entries.set(key("out", file.id), entry);
     this.changed(entry);
-    if (this.attached) this.announce(entry);
+    this.offerIfRoom(entry);
     return { ...entry.record };
+  }
+
+  /** A file the contact was not offered yet goes now if it has room for one more of this side's (`there`); else it waits as `queued`. */
+  private offerIfRoom(entry: Entry): void {
+    if (this.attached && this.there.size < this.offerLimit) this.announce(entry);
+  }
+
+  /**
+   * One of this side's files there ended, or was answered: the ones waiting for room go, in the order they were sent.
+   * One refused as one too many asked about goes only once fewer of this side's wait for an answer there.
+   */
+  private offerNext(): void {
+    if (!this.attached) return;
+    let answers = FILE_LIMITS.maxWaitingOffers - this.askingThere();
+    for (const entry of this.unended) {
+      if (this.there.size >= this.offerLimit) return;
+      if (!entry.out || entry.record.state !== "queued") continue;
+      if (entry.out.waitsForAnswer) { if (answers <= 0) continue; answers--; }
+      this.announce(entry);
+    }
+  }
+
+  /** This side's files there that wait for the person there to answer: the receiver takes `maxWaitingOffers` of them. */
+  private askingThere(except?: Entry): number {
+    let count = 0;
+    for (const entry of this.there) if (entry !== except && entry.record.state === "asking" && entry.record.waitingFor === "consent") count++;
+    return count;
+  }
+
+  /**
+   * Refused as one too many there: it waits as `queued`, offered again once another of this side's files there ends.
+   * With `maxWaitingOffers` of them asked about there, it is that limit (a file to be asked about): it goes once one of
+   * those is answered, and the files taken without asking still go. Else it is the contact's unfinished files: no more
+   * than the others there are offered on this session. With none of them there, nothing would end: false, it fails.
+   */
+  private waitForRoom(entry: Entry): boolean {
+    const { record } = entry, out = entry.out!;
+    const others = this.there.size - (this.there.has(entry) ? 1 : 0);
+    if (!others) return false;
+    // Narrowed for it, a photo after a video nobody answered waited for that answer, a week at most.
+    if (this.askingThere(entry) >= FILE_LIMITS.maxWaitingOffers) out.waitsForAnswer = true;
+    else this.offerLimit = Math.min(this.offerLimit, others);
+    out.unoffered = true;
+    out.generation++; out.next = record.confirmed; out.block = undefined; clearTimeout(out.timer);
+    this.moving.delete(entry); this.held.delete(entry);
+    // Its sender's pause holds: resumed, it is offered again.
+    if (record.state !== "paused" || record.pausedBy !== "me") { record.state = "queued"; record.pausedBy = record.waitingFor = undefined; }
+    // Nothing is agreed there any more: unoffered, its week ends it (`sweep`).
+    record.agreed = undefined;
+    this.changed(entry);
+    this.wakeHeld();
+    return true;
   }
 
   private offerFrame(record: FileTransferRecord, paused: boolean): Record<string, unknown> {
@@ -807,6 +978,7 @@ export class ChatFiles {
     out.next = record.confirmed;
     const paused = record.state === "paused" && record.pausedBy === "me";
     if (!this.send(this.offerFrame(record, paused))) return;
+    if (out.unoffered || out.waitsForAnswer) { out.unoffered = out.waitsForAnswer = undefined; this.track(entry); }
     // Every byte was confirmed: it stays so (`sentWhole`), the receiver answers with its check (`pf-done`) or its offset.
     // As `offered`, an empty file was one nobody had answered yet, and its Cancel left it cancelled here, kept there.
     if (!paused && record.state !== "offered" && record.state !== "verifying") { record.state = "offered"; record.pausedBy = undefined; this.changed(entry); }
@@ -992,8 +1164,8 @@ export class ChatFiles {
     incoming.starting = true;
     void this.target(entry).then(() => {
       incoming.starting = false;
-      // Ended, paused or cut off while it opened: its turn goes to the next one.
-      if (transferEnded(entry.record) || !this.attached || (entry.record.state === "paused" && entry.record.pausedBy === "me")) { this.startNext(); return; }
+      // Ended, paused (here or by its sender) or cut off while it opened: its turn goes to the next one.
+      if (transferEnded(entry.record) || !this.attached || entry.record.state === "paused") { this.startNext(); return; }
       entry.record.state = "active";
       entry.record.pausedBy = undefined;
       entry.in!.gapAt = undefined;
@@ -1065,20 +1237,25 @@ export class ChatFiles {
       }
       if (record.state === "paused" && record.pausedBy === "me") { this.send({ t: "pf-wait", id, why: "paused" }); return; }
       if (paused) {
-        if (record.state !== "paused") { record.state = "paused"; record.pausedBy = "peer"; this.changed(existing); void this.checkpoint(existing); }
+        // Paused there while it arrived, it gives its turn here to the next one waiting, as a pause here does (`pause`).
+        if (record.state !== "paused") { record.state = "paused"; record.pausedBy = "peer"; this.changed(existing); void this.checkpoint(existing); this.startNext(); }
         return;
       }
       if (record.state === "paused") { record.state = "queued"; record.pausedBy = undefined; this.changed(existing); }
       this.startIncoming(existing);
       return;
     }
-    if (this.waitingOffers() >= FILE_LIMITS.maxWaitingOffers || this.unfinishedIncoming() >= FILE_LIMITS.maxUnfinishedIncoming) {
+    // The offers waiting for an answer count only against another one asked about: a file taken without asking (a photo
+    // after a few videos nobody answered yet) was refused as one too many waiting. One this large is always asked about.
+    const asksTooMany = () => this.waitingOffers() >= FILE_LIMITS.maxWaitingOffers;
+    if (this.unfinishedIncoming() >= FILE_LIMITS.maxUnfinishedIncoming || (file.size > FILE_LIMITS.askAboveBytes && asksTooMany())) {
       this.send({ t: "pf-refuse", id, why: "too-many" }); return;
     }
     let decision: OfferDecision;
     try { decision = await this.host.decide(file); } catch { decision = { refuse: "invalid" }; }
     if (this.entries.has(key("in", id))) return;
-    if (typeof decision === "object") { this.send({ t: "pf-refuse", id, why: decision.refuse, ...(decision.room !== undefined && { room: decision.room }) }); return; }
+    if (typeof decision === "object") { this.refuseOffer(id, decision); return; }
+    if (decision === "ask" && asksTooMany()) { this.send({ t: "pf-refuse", id, why: "too-many" }); return; }
     const entry: Entry = {
       record: { id, direction: "in", file, state: decision === "ask" ? "asking" : paused ? "paused" : "queued", confirmed: 0, since: this.now(),
         ...(decision !== "ask" && { agreed: true }), ...(paused && decision !== "ask" && { pausedBy: "peer" as const }) },
@@ -1101,7 +1278,7 @@ export class ChatFiles {
     if (!record.consented) {
       let decision: OfferDecision;
       try { decision = await this.host.decide(record.file, true); } catch { decision = { refuse: "invalid" }; }
-      if (typeof decision === "object") { this.send({ t: "pf-refuse", id: record.id, why: decision.refuse, ...(decision.room !== undefined && { room: decision.room }) }); return false; }
+      if (typeof decision === "object") { this.refuseOffer(record.id, decision); return false; }
       if (decision === "ask") {
         if (this.waitingOffers() >= FILE_LIMITS.maxWaitingOffers) { this.send({ t: "pf-refuse", id: record.id, why: "too-many" }); return false; }
         await this.retake(entry);
@@ -1146,6 +1323,9 @@ export class ChatFiles {
     }
     const bytes = binary ? data : fromBase64Url(data);
     if (!bytes.length || bytes.length > FILE_LIMITS.chunkBytes || offset + bytes.length > record.file.size) return;
+    // A sender never has more than its window unconfirmed, so no more waits to be written: past it, the bytes are not
+    // held but asked for again (the gap above) once the storage caught up.
+    if (incoming.written - incoming.stored >= FILE_LIMITS.chatWindowBytes) return;
     incoming.written += bytes.length;
     const target = incoming.target;
     incoming.writing = incoming.writing.then(async () => {
@@ -1306,6 +1486,7 @@ export class ChatFiles {
         if (!isInt(frame.offset, record.file.size)) return;
         // Paused here before the person there answered: it stays so, and their side hears it is paused.
         if (record.state === "paused" && record.pausedBy === "me") { this.send(this.offerFrame(record, true)); return; }
+        const answered = record.state === "asking";
         out.generation++;
         record.confirmed = frame.offset;
         out.next = frame.offset;
@@ -1317,6 +1498,8 @@ export class ChatFiles {
         this.wakeHeld();
         if (record.confirmed === record.file.size) void this.sendSum(outgoing);
         else { this.armStall(outgoing); void this.pump(outgoing); }
+        // Answered there: one waiting for an answer to be given goes.
+        if (answered) this.offerNext();
         return;
       }
       case "pf-wait": {
@@ -1365,6 +1548,7 @@ export class ChatFiles {
         return;
       }
       case "pf-refuse": {
+        if (frame.why === "too-many" && this.waitForRoom(outgoing)) return;
         const { state, error } = refusalText(String(frame.why), isInt(frame.room) ? frame.room : undefined);
         this.end(outgoing, state, error);
         return;
@@ -1391,7 +1575,7 @@ export class ChatFiles {
       void incoming.writing.finally(() => { if (transferEnded(record)) incoming.target = undefined; });
     }
     this.changed(entry);
-    if (entry.out) this.wakeHeld();
+    if (entry.out) { this.wakeHeld(); this.offerNext(); }
   }
 
   // ─── What the person does ───────────────────────────────────────────────
@@ -1449,9 +1633,12 @@ export class ChatFiles {
     if (direction === "in" && record.state === "asking") return;
     // Arrived whole (offered again after a restart or a switch while it was checked there): paused, it could be cancelled.
     if (sentWhole(record)) return;
+    // Not offered yet (waiting its turn): it stays so, paused here alone, and is offered once resumed.
+    if (entry.out && record.state === "queued") entry.out.unoffered = true;
     record.state = "paused";
     record.pausedBy = "me";
-    if (entry.out) { entry.out.generation++; entry.out.next = record.confirmed; entry.out.block = undefined; clearTimeout(entry.out.timer); this.send(this.offerFrame(record, true)); }
+    if (entry.out?.unoffered) entry.out.generation++;
+    else if (entry.out) { entry.out.generation++; entry.out.next = record.confirmed; entry.out.block = undefined; clearTimeout(entry.out.timer); this.send(this.offerFrame(record, true)); }
     else { this.send({ t: "pf-wait", id, why: "paused" }); void this.checkpoint(entry); this.startNext(); }
     this.changed(entry);
     if (entry.out) this.wakeHeld();
@@ -1464,7 +1651,8 @@ export class ChatFiles {
     record.state = "queued";
     if (direction === "in") record.since = this.now();
     this.changed(entry);
-    if (direction === "out") { if (this.attached) this.announce(entry); }
+    // One the contact was never offered waits its turn, as when it was sent.
+    if (direction === "out") { if (entry.out!.unoffered) this.offerIfRoom(entry); else if (this.attached) this.announce(entry); }
     else this.startIncoming(entry);
   }
 
@@ -1491,7 +1679,7 @@ export class ChatFiles {
     clearTimeout(entry.out!.timer); clearTimeout(entry.out!.wake);
     entry.out = { next: 0, sent: 0, generation: entry.out!.generation + 1, sends: [] };
     this.changed(entry);
-    if (this.attached) this.announce(entry);
+    this.offerIfRoom(entry);
   }
 
   /**
@@ -1505,7 +1693,9 @@ export class ChatFiles {
     if (transferEnded(record)) return false;
     if (record.state === "paused" && record.pausedBy === "me") { this.resume("out", id); return this.attached; }
     if (!this.attached) return false;
-    this.announce(entry);
+    // Not offered yet: it waits its turn, offered past the others it would be refused as one too many.
+    if (record.state === "queued") this.offerIfRoom(entry);
+    else this.announce(entry);
     return true;
   }
 

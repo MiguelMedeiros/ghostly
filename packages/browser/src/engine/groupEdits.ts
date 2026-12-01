@@ -138,7 +138,9 @@ export class GroupEdits {
     const chat = chatOf(groupId);
     const message = await this.find(chat, messageId);
     looked.missing = !message;
-    if (!message || !canEditInGroup(message) || underOldKey(message, membership)) return refuse("Only your own text messages can be edited");
+    if (!message || !canEditInGroup(message)) return refuse("Only your own text messages can be edited");
+    // Mine, but under the key I had before: said as such, not as someone else's (a reply was offered for it).
+    if (underOldKey(message, membership)) return refuse("This message is from before you were removed and invited back, and can't be edited now");
     const text = raw.trim();
     if (!text) return refuse("An edit cannot be empty. Delete the message instead.");
     if (isJoinNotice(text)) return refuse("An edit cannot read as a join notice.");
@@ -173,7 +175,8 @@ export class GroupEdits {
     if (!membership) return refuse(this.notMember(groupId));
     const chat = chatOf(groupId);
     const message = typeof messageId === "string" ? await this.find(chat, messageId) : undefined;
-    if (!message || message.removed || message.sender !== "me" || !GROUP_MESSAGE_ID.test(message.id) || underOldKey(message, membership)) return refuse("Only your own messages can be deleted for everyone");
+    if (!message || message.removed || message.sender !== "me" || !GROUP_MESSAGE_ID.test(message.id)) return refuse("Only your own messages can be deleted for everyone");
+    if (underOldKey(message, membership)) return refuse("This message is from before you were removed and invited back, and can't be deleted for everyone now");
     if (!canRemove(message)) return refuse("A payment, a request or a notice cannot be deleted for everyone");
     const e = removalNumber(message.edit?.seq);
     await this.host.removeMine(chat, message, { id: message.id, e, at: this.now(), pending: true });
@@ -265,7 +268,8 @@ export class GroupEdits {
    * removed member's edits are dropped) and only of the sender's own message; the highest number wins. In a private
    * group a removal stands once its author is out too (`outlives`): the group took it under the epoch rules. One of a message
    * not here yet waits a minute for it. Past `EDIT_RECEIVE_LIMIT` a window from one member, the rest wait for the next
-   * window (`hold`): a catch-up hands back every edit of an author at once, and one dropped is never handed again.
+   * window (`hold`): a catch-up hands back every edit of an author at once, and one dropped is never handed again. One
+   * the row has already (another hub's copy) gives its room back: the window counts the edits that change something.
    */
   async receive(groupId: string, sender: string, edit: GroupEdit): Promise<"applied" | "stale" | "waiting" | "dropped"> {
     const membership = this.host.membership(groupId);
@@ -275,7 +279,9 @@ export class GroupEdits {
     if (!pace) this.receivePace.set(key, pace = new RateWindow(EDIT_RECEIVE_LIMIT, EDIT_RATE_WINDOW_MS, this.now));
     // Behind those that wait already, so a member's edits are taken in the order they came.
     if (this.held.get(groupId)?.has(key) || !pace.take()) return this.hold(groupId, sender, edit, pace);
-    return this.take(groupId, membership, sender, edit);
+    const result = await this.take(groupId, membership, sender, edit);
+    if (result === "stale") pace.giveBack();
+    return result;
   }
 
   /**
@@ -326,7 +332,7 @@ export class GroupEdits {
       // Unless a higher one took its place while the last was applied.
       if (waiting.get(id) !== edit) continue;
       waiting.delete(id);
-      await this.take(groupId, membership, sender, edit).catch(() => {});
+      if (await this.take(groupId, membership, sender, edit).catch(() => null) === "stale") pace.giveBack();
     }
     if (waiting.size) { if (!this.heldTimers.has(key) && !this.stopped) this.heldTimers.set(key, setTimeout(() => { void this.takeHeld(groupId, sender).catch(() => {}); }, Math.max(50, pace.wait()))); return; }
     if (group.get(key) === waiting) group.delete(key);
@@ -351,12 +357,12 @@ export class GroupEdits {
     return this.apply(chat, membership.me, sender, message, edit);
   }
 
-  /** A member's message was stored: an edit that came before it is shown now. */
-  async stored(message: StoredMessage): Promise<void> {
-    if (message.sender !== "peer" || !message.linkId.startsWith("group:")) return;
+  /** A member's message was stored: an edit that came before it is shown now. True when it changed the row. */
+  async stored(message: StoredMessage): Promise<boolean> {
+    if (message.sender !== "peer" || !message.linkId.startsWith("group:")) return false;
     const early = this.buffer.take(message.linkId, message.id);
     const membership = early && this.host.membership(message.linkId.slice("group:".length));
-    if (early && membership?.members.has(early.sender)) await this.apply(message.linkId, membership.me, early.sender, message, early);
+    return !!early && !!membership?.members.has(early.sender) && await this.apply(message.linkId, membership.me, early.sender, message, early) === "applied";
   }
 
   private async apply(chat: string, me: string, sender: string, message: StoredMessage, edit: GroupEdit): Promise<"applied" | "stale" | "dropped"> {
@@ -368,8 +374,10 @@ export class GroupEdits {
       if (!takes(current) || (current.edit?.seq ?? 0) >= edit.e) return null;
       wasMentioned = !!current.mentioned;
       const next = withEdit(current, { seq: edit.e, at: heardTime(edit.ts), heardAt: this.now(), text: edit.m, card: edit.sc });
-      // Who it names now shows as such; an edit that names me is never a new mention (no sound, no @ in the list).
-      return { text: next.text, edit: next.edit, card: next.card, mentions: edit.k?.length ? edit.k : undefined, mentioned: mentionsMember(edit.k, me) ? true : undefined };
+      // Who it names now shows as such; an edit that names me is never a new mention (no sound, no @ in the list), and
+      // is noted so a restart reads none from it either. One that kept me named since it came stays the mention it was.
+      const names = mentionsMember(edit.k, me), byEdit = names && (!current.mentioned || !!current.mentionedByEdit);
+      return { text: next.text, edit: next.edit, card: next.card, mentions: edit.k?.length ? edit.k : undefined, mentioned: names ? true : undefined, mentionedByEdit: byEdit ? true : undefined };
     });
     if (!updated) return "stale";
     // One that names me no more takes its "@" out of the list too, as a restart reads it from the history.

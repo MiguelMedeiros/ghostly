@@ -34,6 +34,9 @@ const CLEAR_GRACE_MS = 15_000;
  * while no tab showed it needs nothing more. A page asks for the rest of a chat it shows whole.
  */
 const ATTACH_NEWEST = 400;
+/** A contact's app refused while Hide my IP from contacts is on: the words of background.ts `RELAY_ONLY_REFUSED`. */
+const RELAY_ONLY_CODE = "relay-only";
+const RELAY_ONLY_REFUSED = "A contact's app does not open in the browser extension while Hide my IP from contacts is on";
 
 /**
  * The local profile this document runs as, read once: a switch closes the document and starts another
@@ -71,7 +74,9 @@ const server = new Promise<PeerServer>((resolve, reject) => {
       running = peer;
       // A message that came with no tab open: the peer tells the person, as a tab would have (attentionNotices.ts).
       const engine = engineOf(peer);
-      if (engine) engine.unheardAttention = (event) => void import("./attentionNotices").then(({ noticeUnheard }) => noticeUnheard(event, () => engine.node.getState().links)).catch(() => {});
+      if (engine) engine.unheardAttention = (event) => void import("./attentionNotices").then(({ noticeUnheard }) => noticeUnheard(event, (linkId) => engine.node.chatView(linkId))).catch(() => {});
+      // And a contact's call ringing then, until its ring ends.
+      if (engine) engine.unheardCall = (linkId, signal) => void import("./attentionNotices").then(({ noticeUnheardCall }) => noticeUnheardCall(linkId, signal, (id) => engine.node.chatView(id))).catch(() => {});
       // Only in `vite build --mode e2e` (test/attacks.mjs plays a malicious peer through it); gone from real builds.
       if (import.meta.env.MODE === "e2e") Object.assign(globalThis, { __ghostly: running });
       // Heard before any `ping` waits on it, so a ping that comes once it failed knows.
@@ -164,6 +169,14 @@ async function handleHttpRequest(message: HttpRequest): Promise<HttpRequestReply
     const peer = engineOf(await server);
     if (!peer) return { ok: false, code: "offline", message: "This profile is not active on this device" };
     await peer.ready;
+    // Hide my IP from contacts, as this peer has it now, decides whether a contact's app is served, not the flag the
+    // page sent with its open (`open-service`'s `relayOnly`): a page whose port dropped keeps its old copy of the setting
+    // while it reconnects, and another tab may have turned it on meanwhile. Nothing is asked of the contact, and the
+    // tab gets only the refusal, so the app never runs there to send it to a server of the contact's.
+    if (hidesIp(peer)) {
+      const shown = await (await import("./viewerWords")).relayOnlyShown();
+      return { ok: false, code: RELAY_ONLY_CODE, message: RELAY_ONLY_REFUSED, status: 403, shown };
+    }
     const response = await peer.node.request(message.peerPubKeyZ32, message.serviceId, {
       method: message.method,
       path: message.path,
@@ -186,6 +199,9 @@ async function handleHttpRequest(message: HttpRequest): Promise<HttpRequestReply
     return { ok: false, code, message: error instanceof Error ? error.message : String(error) };
   }
 }
+
+/** Hide my IP from contacts is on in this peer's settings now: its settings alone, not `getState`'s every chat. */
+const hidesIp = (peer: EngineServer): boolean => peer.node.getSettings().relayOnly === true;
 
 /**
  * The name the contact gave the service they share, as the chat shows it now. None once they took it back: the tab

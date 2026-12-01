@@ -304,6 +304,28 @@ describe("MessageBubble: a picture link under each shell's img-src", () => {
   });
 
   it.each([
+    ["the site answers 404", async () => new Response("", { status: 404 })],
+    ["what comes is over the 5 MiB a picture may have", async () => answer(new Uint8Array(6 * 1024 * 1024))],
+    ["what comes is a page, not a picture", async () => answer(new TextEncoder().encode("<html>".repeat(100_000)))],
+  ])("my own picture link is read once for a bubble drawn again, not again each time, when %s", async (_, respond) => {
+    const fetched = vi.spyOn(globalThis, "fetch").mockImplementation(respond);
+    const url = "https://cdn.example.com/photos/cat.png";
+    let now = 1_700_000_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    for (let i = 0; i < 3; i++) {
+      const { unmount } = bubble({ text: url, sender: "me" });
+      expect(await screen.findByRole("link", { name: url })).toHaveAttribute("href", url);
+      unmount();
+    }
+    expect(fetched).toHaveBeenCalledTimes(1);
+    // Some minutes later the site may answer: the bubble drawn again asks it again.
+    now += 5 * 60_000;
+    bubble({ text: url, sender: "me" });
+    expect(await screen.findByRole("link", { name: url })).toBeInTheDocument();
+    expect(fetched).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
     ["a chat", {}],
     ["a group", { linkId: "group:g1" }],
   ])("in %s, a contact's picture shown once and edited to another address asks again before it is read", async (_, props) => {
@@ -632,6 +654,12 @@ describe("MessageBubble: system lines", () => {
     expect(time).toHaveClass("whitespace-nowrap", "shrink-0");
   });
 
+  // At 320 px in Spanish and Portuguese a call's length showed "(1 min" on one line and "2 s)" on the next.
+  it.each(["es", "pt", "en"] as const)("keeps a call's length whole on one line in %s", (language) => {
+    renderApp(<MessageBubble message={message({ sender: "system", text: "Audio call ended", callEvent: { type: "call_ended", duration: 62_000 } })} peerPubKey="peer" />, { language });
+    expect(screen.getByText("(1 min 2 s)")).toHaveClass("whitespace-nowrap");
+  });
+
   it("lets a system line be deleted too, from its menu", async () => {
     const { user } = bubble({ sender: "system", text: "Call ended", callEvent: { type: "call_ended" } }, { onDelete: () => {} });
     await user.click(screen.getByTestId("message-options"));
@@ -655,12 +683,30 @@ describe("MessageBubble: delivery", () => {
     expect(mark()).toHaveAccessibleName(label);
     // In the time row, not a line of its own.
     expect(mark().closest(".msg-meta")).not.toBeNull();
-    expect(container).not.toHaveTextContent(label);
+    // Shown, that is: its line is there for a screen reader, hidden.
+    const shown = container.cloneNode(true) as HTMLElement;
+    shown.querySelectorAll("[hidden]").forEach((e) => e.remove());
+    expect(shown).not.toHaveTextContent(label);
     await user.hover(mark());
     expect(screen.getByRole("tooltip")).toHaveTextContent(hint);
     expect(mark()).toHaveAccessibleDescription(hint);
     await user.unhover(mark());
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+  });
+
+  it("a keyboard reaches the mark and a screen reader hears its line, without a hover", async () => {
+    // Bug hunt hunt-1118 (issue 7382): Tab skipped the mark, and its line was its description only while hovered.
+    const { user } = bubble({ sender: "me", delivery: "queued" });
+    expect(mark()).toHaveAccessibleName("Sending");
+    expect(mark()).toHaveAccessibleDescription("No receipt yet. Sends again by itself.");
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    act(() => { mark().focus(); });
+    expect(mark()).toHaveFocus();
+    expect(screen.getByRole("tooltip")).toHaveTextContent("No receipt yet. Sends again by itself.");
+    await user.tab();
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    await user.tab({ shift: true });
+    expect(mark()).toHaveFocus();
   });
 
   it.each(["waiting", "sending", "queued"] as const)("with this device offline, a %s message says it waits for this device, not the contact", async (delivery) => {
@@ -715,6 +761,7 @@ describe("MessageBubble: delivery", () => {
       act(() => engine.update({ links: [linkView({ ...link })] }));
       expect(mark()).toHaveAttribute("data-delivery", "waiting");
       expect(mark()).toHaveAccessibleName(LIVE);
+      expect(mark()).toHaveAccessibleDescription(hint);
       await user.hover(mark());
       expect(screen.getByRole("tooltip")).toHaveTextContent(hint);
       expect(screen.getByRole("tooltip").textContent).not.toMatch(/online|—/);
@@ -1003,6 +1050,19 @@ describe("MessageBubble: deleting", () => {
     await user.click(screen.getByTestId("message-options"));
     await user.click(screen.getByRole("button", { name: "Delete message" }));
     expect(screen.getByTestId("message-delete-menu")).toHaveTextContent("Deleted only here.");
+  });
+
+  it.each([
+    ["message-delete", /^Deleted only here\./],
+    ["message-delete-everyone", /^Deleted from your contact's devices too\./],
+  ])("%s's confirmation says what it does to a screen reader: the hint describes the group and its Delete", async (item, hint) => {
+    const { user } = bubble({ sender: "me", text: "x" }, { onDelete: vi.fn(), onDeleteForEveryone: vi.fn() });
+    await user.click(screen.getByTestId("message-options"));
+    await user.click(screen.getByTestId(item));
+    // The focus is on Cancel, inside the group: the group's description is what is said with it.
+    expect(within(screen.getByTestId("message-delete-menu")).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    expect(screen.getByTestId("message-delete-menu")).toHaveAccessibleDescription(hint);
+    expect(screen.getByTestId("message-delete-confirm")).toHaveAccessibleDescription(hint);
   });
 
   it("Delete for everyone in a group says it goes from the members' devices, not a contact's", async () => {

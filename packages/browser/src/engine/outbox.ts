@@ -1,4 +1,5 @@
 import type { StoredMessage } from "../shared/types";
+import { NotSent } from "./notSent";
 
 /**
  * `queued`: sent at least once, not confirmed, and sent again by itself — under the same id — as soon as
@@ -60,20 +61,7 @@ export interface Resender {
   sendFile?(message: StoredMessage, cancelled: () => boolean): Promise<void>;
 }
 
-/**
- * What a send hands back when the message did not leave this device: every relay refused it or was not asked, and it
- * was not out before (`PublishFailedError`). Nothing about it is unconfirmed: a message that had not gone before waits
- * again (`waiting`, so it can be cancelled), and the ones written after it wait behind it (`NotSent.REASON`).
- */
-export class NotSent {
-  /** What a message that waits again says, in its details. */
-  static readonly REASON = "No relay took it, so it has not left this device. It is sent by itself once one does.";
-  /**
-   * `error`: what the send said, kept as it was for a message queued already. `reason`: what the message that waits
-   * again says (the contact's windows had no room for it, `MESSAGE_PACED`, rather than no relay taking it).
-   */
-  constructor(readonly error: string, readonly reason = NotSent.REASON) {}
-}
+export { NotSent };
 
 /** How long one turn of an outbox may hold the next one back: a send that never returns must not stop the chat. */
 const TURN_MS = 30_000;
@@ -274,7 +262,10 @@ export class Outbox {
       if (message.delivery !== "sending" && message.delivery !== "sent") continue;
       const until = this.pendingUntil?.(message);
       if (until && until > this.now()) {
-        await this.store.update(message.id, "sent");
+        // A row already sent as it would be (a start finds them so while the contact is away) is not written again, as
+        // `queue` leaves a queued one: on the engine a write marks the chat's history changed, and the CLI host's start
+        // then read the chat whole.
+        if (message.delivery !== "sent" || message.deliveryError !== undefined) await this.store.update(message.id, "sent");
         // The deadline was stamped by the clock as it was then. One further ahead than a receipt is ever awaited was set
         // before the clock went back (an NTP step, a wrong date set right): it counts one window from now, as the DHT
         // path counts its own copy (`DhtDelivery.clock()`), not for as long as the clock went back.
@@ -341,7 +332,7 @@ export class Outbox {
 
   /** A new message a turn could not send (the link closed under it, or the ones before it still wait): it waits too. */
   private async waitsItsTurn(message: StoredMessage): Promise<void> {
-    await this.store.update(message.id, "waiting", "Waits for the messages before it to go.", { via: "datalink", resendUntil: message.resendUntil ?? this.now() + this.policy.windowMs });
+    await this.store.update(message.id, "waiting", NotSent.BEHIND, { via: "datalink", resendUntil: message.resendUntil ?? this.now() + this.policy.windowMs });
     this.schedule(message.id);
   }
 
@@ -747,9 +738,15 @@ export class Outbox {
   private async requeueUnconfirmed(): Promise<void> {
     // Nothing awaits a receipt: the chat's history is not read (a stop reads none for a chat that sent nothing).
     if (!this.receipts.size) return;
-    const messages = await this.store.read();
+    // Those rows by id: every stop and every closed link with a text still unconfirmed read the chat's whole history
+    // for them (0.8 s at 100,000 messages on the CLI's store, at the end of each one-shot `send`).
+    const asked = [...this.receipts.keys()];
+    const rows = this.store.getMany ? await this.store.getMany(asked)
+      : this.store.get && asked.length <= KNOWN_ROWS ? await Promise.all(asked.map(known => this.store.get!(known)))
+      : await this.store.read().then(messages => asked.map(known => messages.find(m => m.id === known)));
+    const read = new Map(asked.map((known, i) => [known, rows[i]]));
     for (const id of [...this.receipts.keys()]) {
-      if (messages.find(m => m.id === id)?.via === "pkarr") {
+      if ((read.has(id) ? read.get(id) : await this.one(id))?.via === "pkarr") {
         if (this.stopped) this.clear(id);
         continue;
       }

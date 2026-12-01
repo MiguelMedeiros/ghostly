@@ -18,7 +18,7 @@ import {
 } from "@ghostly/core";
 import { blobDigest, fileBytes, fileBytesOf } from "../shared/fileBytes";
 import { fileStore, type StoredFile } from "../shared/idb";
-import { FileAppender, readStored } from "../shared/storedFiles";
+import { FileAppender, readStored, removeStored } from "../shared/storedFiles";
 import type { FileTransferView, MessageFile, StoredMessage } from "../shared/types";
 import { receivedPairedReply } from "../shared/replies";
 import { fileWire } from "./messageDetails";
@@ -35,10 +35,12 @@ export interface FileDeskDeps {
   receivedBytes(linkId: string): number;
   /** Wire ids this chat used already, in either direction. */
   wireIds(linkId: string): Set<string> | undefined;
-  /** A message the person deleted here: a transfer for it is not taken. */
+  /** A message the person deleted here, or any of a blocked contact's (`setContactBlocked`): a transfer for it is not taken. */
   deleted(linkId: string, messageId: string): boolean;
   /** A message the chat holds already (a new file must not take the id of the contact's text, say). */
   messageExists?(linkId: string, messageId: string): Promise<boolean>;
+  /** A wire id that names a message of mine in the chat (`GhostlyNode.namesMine`): a contact's file never takes it. */
+  namesMine?(linkId: string, wireId: string): Promise<boolean>;
   storeMessage(message: StoredMessage): Promise<void>;
   /** Changes a stored message in place (`db.patchMessage`); nothing happens to one that is not there. */
   patchMessage?(linkId: string, messageId: string, change: (message: StoredMessage) => Partial<StoredMessage> | null): Promise<void>;
@@ -51,15 +53,23 @@ export interface FileDeskDeps {
   transfers: Map<string, FileTransferView>;
   changed(delayMs?: number): void;
   /**
-   * A transfer's progress in this chat, and nothing else of it: the next state (after `changed`'s 250 ms) builds this
-   * chat's view again, not every chat's. Absent: `changed(250)`.
+   * A transfer of this chat's changed (its offer, its progress, any other step): the next state (after `delayMs`) builds
+   * this chat's view again, not every chat's. Absent: `changed(delayMs)`.
    */
-  progressed?(linkId: string): void;
-  /** The state to the app now, not after `changed`'s wait: for a transfer the app must have before its message. */
-  flush?(): void;
+  changedIn?(linkId: string, delayMs?: number): void;
+  /**
+   * The state to the app now, not after `changed`'s wait: for a transfer the app must have before its message. It builds
+   * this chat's view again, not every chat's.
+   */
+  flush?(linkId: string): void;
   /** A transfer ended, either way: its local file id and how (for the message's details). */
   /** `seen`: this desk saw the transfer under way before it ended (not a finished one shown again on a restart). */
   settled?(linkId: string, fileId: string, record: FileTransferRecord, seen: boolean): void;
+  /**
+   * Bytes still to come of the group files this device fetches (`GroupFileDesk.stillComing`): an offer is taken
+   * without asking only where it fits beside them too. Absent: none.
+   */
+  groupsComing?(): number;
 }
 
 interface Chat {
@@ -105,6 +115,9 @@ const ANNOUNCED_FOR_MS = 7 * 24 * 60 * 60_000;
 const floorRefusal = (why: unknown): string =>
   why === "no-room" ? "No room on this device for this file" : why === "too-many" ? "Too many files are waiting here" : "It was refused here";
 
+/** The files/3 frames a receiver sends about a file it is sent (`ChatFiles.handle`'s answers to the sender). */
+const ANSWERS_TO_MINE = new Set<unknown>(["pf-accept", "pf-wait", "pf-got", "pf-done", "pf-refuse"]);
+
 /** Progress is written to the database at most this often; every change of state is written at once. */
 const SAVE_EVERY_MS = 2_000;
 
@@ -140,6 +153,8 @@ export class FileDesk {
   private readonly deciding = new Set<{ linkId: string; id: string; size: number; again: boolean }>();
   /** Received files whose offer waits for the person, by local id: the room they show is read again (`rooms`). */
   private readonly asking = new Set<string>();
+  /** Ends what was said on the floor and never offered (`sweepAnnounced`), from the first one said. */
+  private announcedSweeper?: ReturnType<typeof setInterval>;
 
   constructor(private readonly deps: FileDeskDeps) {}
 
@@ -185,7 +200,12 @@ export class FileDesk {
       records.push(file.wire3);
       if (file.wire3.direction === "in") chat.local.set(file.wire3.id, file.id);
       if (!transferEnded(file.wire3)) this.restored.add(file.id);
-      else if (file.wire3.state !== "done" || !unsettled.has(file.id)) this.ended.add(file.id);
+      else if (file.wire3.state !== "done" || !unsettled.has(file.id)) {
+        this.ended.add(file.id);
+        // A sent one that ended cancelled or declined before this run (so the session's walk skips it): its staged copy
+        // goes now, one an older version kept or whose drop a quit cut off.
+        if (file.wire3.direction === "out" && (file.wire3.state === "cancelled" || file.wire3.state === "declined") && file.bytes) this.dropStaged(chat, file.id);
+      }
       // Finished: no transfer (a file with none reads as finished; its record says done). A view for each would go into
       // every state the engine builds, so each state would cost more with every file the chat ever had.
       if (file.wire3.state === "done") continue;
@@ -201,11 +221,21 @@ export class FileDesk {
     // Cut: what was confirmed last is kept now, before a restart can come, not up to 2 s of it lost.
     if (!open) for (const [id, { record }] of [...chat.unsaved]) this.save(chat, id, record);
     for (const record of chat.files.records()) this.show(linkId, chat, record, chat.files.transferred(record.direction, record.id));
-    this.deps.changed();
+    if (this.deps.changedIn) this.deps.changedIn(linkId);
+    else this.deps.changed();
   }
 
   handle(linkId: string, frame: Record<string, unknown>): Promise<void> {
     const chat = this.chat(linkId);
+    // The contact's room comes after the session opened: the chat's view (`peerFileRoom`) is built again with it.
+    if (frame.t === "pf-room") {
+      const before = chat.files.peerRoom;
+      return chat.files.handle(frame).then(() => {
+        if (chat.files.peerRoom === before) return;
+        if (this.deps.changedIn) this.deps.changedIn(linkId);
+        else this.deps.changed();
+      });
+    }
     // A file said on the floor and deleted on the sender's side before it went live: its bubble says so here.
     if (frame.t === "pf-abort" && typeof frame.id === "string" && chat.announced.has(frame.id) && !chat.files.get("in", frame.id)) {
       this.withdrawn(chat, frame.id, "Cancelled by the sender");
@@ -225,6 +255,26 @@ export class FileDesk {
     chat.places.set(id, this.deps.place(linkId));
     // An offer that was refused has no message: its place is let go.
     return chat.files.handle(frame).finally(() => { if (!chat.local.has(id)) chat.places.delete(id); });
+  }
+
+  /**
+   * Whether a frame answers a file this chat sends (taken, waited for, confirmed, checked, refused), or says the room the
+   * contact has for them: what a blocked contact still sends that reaches this desk (`GhostlyNode`'s `onFilesFrame`). One
+   * that names no file sent here is not about one of mine, and stays unanswered as the rest of its frames do.
+   */
+  answersMine(linkId: string, frame: Record<string, unknown>): boolean {
+    if (frame.t === "pf-room") return true;
+    if (!ANSWERS_TO_MINE.has(frame.t) || typeof frame.id !== "string") return false;
+    return !!this.chats.get(linkId)?.files.get("out", frame.id);
+  }
+
+  /**
+   * Whether a frame this side sends is a receiver's (an answer about a file the contact sends, or the room here): what a
+   * blocked contact's chat does not say (`GhostlyNode`'s `send`). Said, a file arriving from it when it was blocked was
+   * asked for again every quiet spell (`pf-accept`), and the contact sent its bytes again each time, all dropped here.
+   */
+  receiverFrame(frame: Record<string, unknown>): boolean {
+    return frame.t === "pf-room" || ANSWERS_TO_MINE.has(frame.t);
   }
 
   /**
@@ -255,6 +305,10 @@ export class FileDesk {
     chat.announced.set(wireId, { local: localId, at });
     // No direction: nothing to pause or cancel here before its offer comes.
     this.deps.transfers.set(localId, { state: "transferring", stage: "waiting", transferred: 0, size });
+    if (this.announcedSweeper) return;
+    this.announcedSweeper = setInterval(() => this.sweepAnnounced(), FILE_LIMITS.sweepEveryMs);
+    // A headless app (the CLI) is not kept running for it.
+    (this.announcedSweeper as { unref?: () => void }).unref?.();
   }
 
   /** This device refuses the offer of a file said on the floor: its bubble ends, saying why (`floorRefusal`). */
@@ -410,12 +464,19 @@ export class FileDesk {
     this.unwatch(fileId);
   }
 
-  /** Offers nobody answered in a week end; the peer calls this now and then. */
+  /** Offers nobody answered in a week end (each chat's own sweep does it while its session is open), and so do files said on the floor. */
   sweep(): void {
+    for (const chat of this.chats.values()) chat.files.sweep();
+    this.sweepAnnounced();
+  }
+
+  /**
+   * Said on the floor and never offered live within the week an offer waits: it is not coming. Run every
+   * `FILE_LIMITS.sweepEveryMs` from the first one said (`announcedHere`): nothing called `sweep`, so its bubble waited for good.
+   */
+  private sweepAnnounced(): void {
     const now = Date.now();
     for (const chat of this.chats.values()) {
-      chat.files.sweep();
-      // Said on the floor and never offered live within the week an offer waits: it is not coming.
       for (const [wireId, said] of [...chat.announced]) if (now - said.at > ANNOUNCED_FOR_MS) this.withdrawn(chat, wireId, "It did not come within a week");
     }
   }
@@ -437,6 +498,13 @@ export class FileDesk {
     this.chats.delete(linkId);
     for (const id of [...this.moved.keys(), ...this.restored, ...this.stallChecks.keys(), ...this.asking]) if (id.startsWith(`${linkId}-`)) this.unwatch(id);
     return said;
+  }
+
+  /** The app stops: no chat's files are swept any more (`ChatFiles.stop`), nor what was said on the floor. */
+  stop(): void {
+    for (const chat of this.chats.values()) chat.files.stop();
+    clearInterval(this.announcedSweeper);
+    this.announcedSweeper = undefined;
   }
 
   /** Stops tracking whether a transfer is stuck, and the room an offer of it shows. */
@@ -480,6 +548,7 @@ export class FileDesk {
     // Offered again, the file is this chat's already (its id is in use by it); new, its id must be new.
     if (!again && !said && used.has(file.id)) return { refuse: "invalid" };
     if (!again && !said && await this.deps.messageExists?.(linkId, `peer_${file.id}`)) return { refuse: "invalid" };
+    if (!again && !said && await this.deps.namesMine?.(linkId, file.id)) return { refuse: "invalid" };
     const room = await (await fileBytes()).room().catch(() => null);
     if (room !== null && file.size > room) return { refuse: "no-room", room };
     // Beside what the files already taken still need: one that fits only without them is asked about.
@@ -495,9 +564,10 @@ export class FileDesk {
    * counts only the ones before it, so of several that fit only one at a time the first is taken and the rest asked.
    * Of those, only what each will take without asking, once per file: one above 25 MiB, or past `room` beside the
    * ones before it, is asked about or refused, and held back a smaller offer that fits.
+   * The group files this device fetches count first (`groups`, `FileDeskDeps.groupsComing`): they were asked for already.
    */
-  private stillComing(own: object, room: number): number {
-    let due = 0;
+  private stillComing(own: object, room: number, groups = this.deps.groupsComing?.() ?? 0): number {
+    let due = groups;
     for (const chat of this.chats.values()) due += chat.files.stillToCome();
     const seen = new Set<string>();
     for (const held of this.deciding) {
@@ -512,6 +582,23 @@ export class FileDesk {
       }
     }
     return due;
+  }
+
+  /**
+   * Bytes still to come of the files the chats took here, and of the offers being taken (`stillComing`, every one, with
+   * `room` left): what a group file is fetched beside (`GroupFileDesk`). The group files' own are not in it.
+   */
+  chatsComing(room: number): number {
+    return this.stillComing({}, room, 0);
+  }
+
+  /**
+   * The group files still coming changed (`FileDeskDeps.groupsComing`): one started or ended. The offers waiting show the
+   * room left beside them again (`rooms`). Before, they were read again only for a 1:1 file, and an offer kept showing
+   * the room a group file had taken since (or had given back).
+   */
+  comingChanged(): void {
+    void this.rooms();
   }
 
   /** A taken offer's record is kept, under way: it counts itself from now (`stillComing`), even if forgotten later. */
@@ -571,8 +658,6 @@ export class FileDesk {
   private changed(linkId: string, record: FileTransferRecord, transferred: number, progress: boolean): void {
     const chat = this.chat(linkId);
     const said = record.direction === "in" ? chat.announced.get(record.id) : undefined;
-    // Bytes moving on a transfer already shown: its view (`transfers`) and its chat's are all that change.
-    const moving = progress && !said && (record.direction === "out" || chat.local.has(record.id));
     if (said) {
       // The offer of a file said on the floor: it takes over the bubble that waited for it, in its place. What the
       // offer says is what the file is.
@@ -585,6 +670,8 @@ export class FileDesk {
           metadata: { name: file.name, size: file.size, mime: file.mime, timestamp: file.timestamp, voice: file.voice, video: file.video, image: file.image }, wire3: record });
         await this.deps.patchMessage?.(linkId, `peer_${record.id}`, (current) => current.sender !== "peer" || current.file?.id !== id ? null
           : { file: message, text: fileMessageText(message), via: "datalink", details: { ...current.details, wire: fileWire("files/3", file.size) } });
+        // Deleted for everyone by its sender meanwhile: the removal took the bubble before this record was written.
+        if (this.deps.deleted(linkId, `peer_${record.id}`)) this.deletedMeanwhile(linkId, id);
       }).catch((error) => this.unkept(linkId, chat, record.id, id, error, said));
     }
     if (record.direction === "in" && !chat.local.has(record.id)) {
@@ -604,13 +691,16 @@ export class FileDesk {
           ...(place !== undefined && sentAt !== undefined ? { timestamp: place, sentAt } : { timestamp: file.timestamp }),
           ...(file.reply && { replyTo: receivedPairedReply(file.reply) }), ...(file.forwarded && { forwarded: file.forwarded }),
           details: { wire: fileWire("files/3", file.size) } });
+        // Deleted for everyone by its sender meanwhile: the removal found no row to take, and the row was refused. The
+        // file kept no message to show or delete it, and arrived whole for good: it ends on both sides, and goes.
+        if (this.deps.deleted(linkId, `peer_${record.id}`)) this.deletedMeanwhile(linkId, id);
       }).catch((error) => this.unkept(linkId, chat, record.id, id, error));
     }
     const offered = record.direction === "in" && !this.deps.transfers.has(chat.local.get(record.id)!);
     this.show(linkId, chat, record, transferred, progress);
     // The app has a new file's transfer before its message: a file shown with neither a transfer nor its bytes reads
     // as gone, and one that arrived within `changed`'s wait (250 ms behind another's progress) said "No longer available".
-    if (offered) this.deps.flush?.();
+    if (offered) this.deps.flush?.(linkId);
     const id = record.direction === "out" ? outgoingFileId(linkId, record.id) : chat.local.get(record.id)!;
     const now = elapsed(), last = chat.lastSaved.get(id) ?? -Infinity;
     if (!progress || now - last >= SAVE_EVERY_MS) this.save(chat, id, record);
@@ -627,7 +717,9 @@ export class FileDesk {
       }
     }
     if (record.state === "done" && record.direction === "in") this.deps.wireIds(linkId)?.add(record.id);
-    if (moving && this.deps.progressed) this.deps.progressed(linkId);
+    // Its view (`transfers`) and its chat's are all that change, at every step (queued, asked, taken, paused, ended), not
+    // only its progress: each step built every chat's and group's view, four times for each small file sent.
+    if (this.deps.changedIn) this.deps.changedIn(linkId, progress ? 250 : 50);
     else this.deps.changed(progress ? 250 : 50);
   }
 
@@ -653,6 +745,15 @@ export class FileDesk {
     }
     // Refused, a file said on the floor ends its bubble (`refusedHere`).
     chat.files.refuse(wireId, (error as { name?: unknown } | null)?.name === "QuotaExceededError" ? "no-room" : "invalid");
+    this.deps.changed();
+  }
+
+  /** An offer whose message was deleted before its row was kept: forgotten as a deleted message's file is. */
+  private deletedMeanwhile(linkId: string, id: string): void {
+    this.forget(linkId, id);
+    this.deps.transfers.delete(id);
+    const chat = this.chats.get(linkId);
+    if (chat) chat.saving = chat.saving.then(() => removeStored(id)).catch(() => {});
     this.deps.changed();
   }
 
@@ -724,7 +825,18 @@ export class FileDesk {
       this.deps.settled?.(linkId, id, record, this.underway.delete(id));
       // A received file ended (whole, or dropped): the offers waiting show the room it leaves.
       if (record.direction === "in") void this.rooms();
+      // A sent one cancelled or declined is never sent again (`offer`, `ChatFiles.resend`): its staged copy goes, as a
+      // received one's part does. Kept, 7 cancelled big files held 3.5 GB of the sender's disk for good. Its record stays.
+      else if (record.state === "cancelled" || record.state === "declined") this.dropStaged(chat, id);
     }
+  }
+
+  /** The bytes a sent file was staged in, after the chat's writes before; a small one kept whole in its record stays. */
+  private dropStaged(chat: Chat, id: string): void {
+    chat.saving = chat.saving.then(async () => {
+      const stored = await fileStore.get(id);
+      if (stored?.bytes) await (await fileBytesOf(stored.bytes))?.remove(id);
+    }).catch(() => {});
   }
 
   /**
@@ -732,20 +844,24 @@ export class FileDesk {
    * Only bytes moving count (`progress`: confirmed by the receiver, stored here), not a session saying again where it
    * stands. A stall is nothing happening, so a timer looks again when it would be one.
    *
-   * Time it waits on a person (an offer not answered yet, a pause) is not time stuck: its quiet spell starts when it goes
-   * on. Before, a file accepted after its offer waited a minute read as stuck at once, "Ask again" beside it, for as
-   * long as it waited its turn behind other files.
+   * Time it waits on a person (an offer not answered yet, a pause), or for its turn to be offered, is not time stuck:
+   * its quiet spell starts when it goes on. Before, a file accepted after its offer waited a minute read as stuck at
+   * once, "Ask again" beside it, for as long as it waited its turn behind other files.
    */
   private stalled(linkId: string, id: string, record: FileTransferRecord, progress: boolean): boolean {
     if (transferEnded(record)) { this.unwatch(id); return false; }
     const now = elapsed();
-    const waiting = record.state === "asking" || record.state === "paused";
+    // Connected and queued, it waits its turn: sent, behind the contact's limit (`ChatFiles.offerIfRoom`); received,
+    // behind the files arriving here (`ChatFiles.startIncoming`). "Send again" or "Ask again" could not move it sooner.
+    // Not connected, it waits for a session, which either may knock for.
+    const turn = record.state === "queued" && !!this.chats.get(linkId)?.files.live;
+    const waiting = record.state === "asking" || record.state === "paused" || turn;
     if (progress || waiting || !this.moved.has(id) || this.moved.get(id)!.waiting) this.moved.set(id, { at: now, ...(waiting && { waiting }) });
     if (progress || waiting) this.restored.delete(id);
     const movedAt = this.moved.get(id)!.at;
-    const stalled = transferStalled(record, movedAt, this.restored.has(id), now);
-    // Only what can be stuck is looked at again (not an offer waiting for an answer, nor a pause).
-    if (!stalled && !this.stallChecks.has(id) && transferStalled(record, 0, true, now)) {
+    const stalled = !turn && transferStalled(record, movedAt, this.restored.has(id), now);
+    // Only what can be stuck is looked at again (not an offer waiting for an answer, a pause, nor a file waiting its turn).
+    if (!stalled && !turn && !this.stallChecks.has(id) && transferStalled(record, 0, true, now)) {
       const check = setTimeout(() => {
         this.stallChecks.delete(id);
         const chat = this.chats.get(linkId), wireId = record.id;
@@ -790,7 +906,8 @@ export class FileDesk {
   /**
    * The room the offers waiting for the person are decided against, shown with them: the free space (`known` when an
    * Accept read it) less what the files taken here still need (`stillComing`), as Accept counts it. Read again when one
-   * is shown, when one is taken, when another received file ends, and when an Accept found less; once for all of them.
+   * is shown, when one is taken, when another received file ends, when a group file starts or ends (`comingChanged`),
+   * and when an Accept found less; once for all of them.
    * Before, the free space alone: an offer that fit it read as fitting, and Accept refused it for the file still coming.
    */
   private async rooms(known?: number | null): Promise<void> {
@@ -820,7 +937,8 @@ export class FileDesk {
     if (record.state === "asking") return { ...base, state: "transferring", stage: record.waitingFor === "busy" ? "queued" : "asking" };
     if (record.state === "paused") return { ...base, state: "transferring", stage: "paused", pausedBy: record.pausedBy };
     if (!live) return { ...base, state: "transferring", stage: "waiting" };
-    if (record.state === "queued" && record.direction === "in") return { ...base, state: "transferring", stage: "queued" };
+    // Received: in line behind other files here. Sent: not offered yet, it waits for room in the contact's limit.
+    if (record.state === "queued") return { ...base, state: "transferring", stage: "queued" };
     if (record.state === "verifying") return { ...base, state: "transferring", stage: "verifying" };
     return { ...base, state: "transferring" };
   }

@@ -48,10 +48,10 @@ function fake(mode: "daemon" | "one-shot" = "daemon") {
   const setLink = (linkId: string, fields: Partial<LinkView>) => { s.links = s.links.map((l) => (l.id === linkId ? { ...l, ...fields } : l)); };
   const dir = mkdtempSync(join(tmpdir(), "ghostly-bots-profile-"));
   /** The calls on, as `call.list` shows them. */
-  const calls: { call: string; chat: string; state: string }[] = [];
+  const calls: { call: string; chat: string; state: string; direction?: string }[] = [];
   const ctx = {
     runtime: { server: { node }, paths: { name: "default", dir } },
-    calls: { list: () => calls, forgetChat: () => {} },
+    calls: { list: () => calls, forgetChat: () => {}, hangup: vi.fn(async (ref: string) => { calls.splice(calls.findIndex((c) => c.call === ref), 1); return {}; }) },
     groupAuto: { get: () => ({ on: false, from: [] }), forgetChat: () => {} },
     hub: {
       onEvent: (l: (e: GhostlyEvent) => void) => { events.add(l); return () => events.delete(l); },
@@ -352,6 +352,65 @@ describe("chat disconnect --hold", () => {
     expect(node.removeLink).toHaveBeenCalledWith({ linkId: "chat-one" });
   });
 
+  // A contact who called again as soon as their call was declined kept the chat from ever being removed: `call hangup`,
+  // then `chat remove`, met their next call in between. A call that only rings in is declined, and the chat goes.
+  it("chat remove and engine removeLink decline a call that only rings in the chat, then remove it", async () => {
+    const { ctx, node, calls } = fake();
+    // A call this side placed that still rings out is on: refused, as a connected one is.
+    calls.push({ call: "c0", chat: "chat-one", state: "ringing", direction: "out" });
+    await expect(callApi(ctx, "chat.remove", { chat: "Alice", yes: true })).rejects.toMatchObject({ code: "busy", details: { call: "c0" } });
+    expect(ctx.calls.hangup).not.toHaveBeenCalled();
+    expect(node.removeLink).not.toHaveBeenCalled();
+    calls.length = 0;
+
+    calls.push({ call: "c1", chat: "chat-one", state: "ringing", direction: "in" });
+    expect(await callApi(ctx, "chat.remove", { chat: "Alice", yes: true })).toEqual({ removed: "chat-one" });
+    expect(ctx.calls.hangup).toHaveBeenCalledWith("c1");
+    expect(node.removeLink).toHaveBeenCalledWith({ linkId: "chat-one" });
+
+    calls.push({ call: "c2", chat: "chat-two", state: "ringing", direction: "in" });
+    await callApi(ctx, "engine.call", { method: "removeLink", params: { linkId: "chat-two" }, yes: true });
+    expect(ctx.calls.hangup).toHaveBeenCalledWith("c2");
+    expect(node.removeLink).toHaveBeenCalledWith({ linkId: "chat-two" });
+  });
+
+  // The same contact kept the chat on its direct link, too: DHT only and a hold were refused while their call rang in.
+  // A call that only rings in is declined, while the live link is there for the decline to cross, and the chat goes to
+  // the DHT; a call this side placed still refuses.
+  it("chat transport dht, disconnect --hold and the raw DHT only calls decline a call that only rings in, then go through", async () => {
+    const { ctx, node, calls } = fake();
+    calls.push({ call: "c0", chat: "chat-one", state: "ringing", direction: "out" });
+    await expect(callApi(ctx, "chat.transport", { chat: "Alice", transport: "dht" })).rejects.toMatchObject({ code: "busy", details: { call: "c0" } });
+    await expect(callApi(ctx, "chat.disconnect", { chat: "Alice", hold: 1 })).rejects.toMatchObject({ code: "busy", details: { call: "c0" } });
+    expect(ctx.calls.hangup).not.toHaveBeenCalled();
+    expect(node.setChatTransport).not.toHaveBeenCalled();
+    calls.length = 0;
+
+    const declinedFirst = (ref: string, then: { mock: { invocationCallOrder: number[] } }) => {
+      expect(ctx.calls.hangup).toHaveBeenCalledWith(ref);
+      const declined = vi.mocked(ctx.calls.hangup).mock.invocationCallOrder.at(-1)!;
+      expect(declined).toBeLessThan(then.mock.invocationCallOrder.at(-1)!);
+    };
+    calls.push({ call: "c1", chat: "chat-one", state: "ringing", direction: "in" });
+    await callApi(ctx, "chat.transport", { chat: "Alice", transport: "dht" });
+    expect(node.setChatTransport).toHaveBeenCalledWith({ linkId: "chat-one", transport: "dht" });
+    declinedFirst("c1", node.setChatTransport);
+
+    calls.push({ call: "c2", chat: "chat-two", state: "ringing", direction: "in" });
+    await callApi(ctx, "chat.disconnect", { chat: "Bob", hold: 1 });
+    expect(node.setChatTransport).toHaveBeenCalledWith({ linkId: "chat-two", transport: "dht" });
+    declinedFirst("c2", node.setChatTransport);
+
+    calls.push({ call: "c3", chat: "chat-one", state: "ringing", direction: "in" });
+    await callApi(ctx, "engine.call", { method: "setChatTransport", params: { linkId: "chat-one", transport: "dht" }, yes: true });
+    declinedFirst("c3", node.setChatTransport);
+    calls.push({ call: "c4", chat: "chat-one", state: "ringing", direction: "in" });
+    await callApi(ctx, "engine.call", { method: "setDeliveryMode", params: { linkId: "chat-one", mode: "dht" }, yes: true });
+    expect(node.setDeliveryMode).toHaveBeenCalledWith({ linkId: "chat-one", mode: "dht" });
+    declinedFirst("c4", node.setDeliveryMode);
+    expect(calls).toEqual([]);
+  });
+
   // `engine removeLink`, `setChatTransport dht` and `setDeliveryMode dht` are the same switches, refused the same way.
   it("the raw engine calls that remove the chat or put it on DHT only are refused while a call is on in it", async () => {
     const { ctx, node, calls } = fake();
@@ -452,6 +511,17 @@ describe("chat disconnect --hold", () => {
     expect(await failure("Bob")).toMatchObject({ code: "timeout", message: "Timed out after 1 s waiting for chat Bob to be live" });
     setLink("chat-two", { deliveryMode: "dht", textDelivery: "unavailable" });
     expect(await failure("Bob", "text")).toMatchObject({ code: "timeout", message: "Timed out after 1 s waiting for chat Bob to carry text" });
+  });
+
+  // A hold is no choice of this side's: it said "on DHT only on this side: choose a live method first (chat transport
+  // auto)", and that only lifted the hold while the contact's choice kept the chat off its live link.
+  it("chat wait --until live on a held chat the contact keeps on DHT only names the contact's choice", async () => {
+    const { ctx, setLink } = fake();
+    await callApi(ctx, "chat.disconnect", { chat: "Bob", hold: 30 });
+    setLink("chat-two", { dhtDelivery: { mode: "dht", peerMode: "dht", authenticated: true, maxTextBytes: 256 } });
+    const failed = await callApi(ctx, "chat.wait", { chat: "Bob", timeout: 1 }).then(() => undefined, (error: unknown) => error as CliError);
+    expect(failed?.code).toBe("timeout");
+    expect(failed?.message).toBe("Timed out after 1 s waiting for chat Bob to be live. Your contact keeps this chat on DHT only: it goes live once they choose a live method. Short texts still go on the DHT");
   });
 
   // A `chat transport dht` chosen during a hold was taken back when the hold's time was up, and one that left DHT

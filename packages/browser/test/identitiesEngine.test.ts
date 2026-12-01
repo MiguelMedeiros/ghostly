@@ -75,7 +75,7 @@ function pair() {
 
 async function clearStorage() {
   await transact([STORES.settings], stores => {
-    for (const key of ["identityProofs", "identityRevocations", "identityRevocationsCheckedAt", "identityRevocationsRound"]) stores[STORES.settings].delete(key);
+    for (const key of ["identityProofs", "identityRevocations", "identityRevocationsCheckedAt", "identityRevocationsRound", "identityWithdrawnLookups"]) stores[STORES.settings].delete(key);
   });
 }
 const stored = async <T,>(key: string) => wrap<T | undefined>((await store(STORES.settings, "readonly")).get(key));
@@ -695,6 +695,49 @@ describe("removing a proof and its revocation", () => {
     engines.b.stop();
   });
 
+  it("a proof removed just before the contact's app stops is looked up again after its next start, not 12 h later", async () => {
+    const { engines, resolved, make, id } = await shared();
+    // A lookup a moment ago: the next 12 h one is not due for hours.
+    expect(await engines.b.checkRevocations()).toBe(true);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await engines.a.remove({ id });
+    await vi.waitFor(() => expect(engines.b.linkView("chat", true)!.received[0].status).toBe("withdrawn"));
+    // B's app stops before its first lookup, and starts again.
+    engines.b.stop();
+    resolved.length = 0;
+    const b = make("b");
+    await b.load(); b.start();
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(b.linkView("chat", true)!.received[0].status).toBe("revoked");
+    expect(resolved, "found on the first try").toHaveLength(1);
+    b.stop();
+    // Found: the next start looks nothing up again.
+    resolved.length = 0;
+    const c = make("b");
+    await c.load(); c.start();
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(resolved).toEqual([]);
+    c.stop();
+  });
+
+  it("a withdrawn proof whose lookups all ran is not looked up again at the next start", async () => {
+    const { engines, resolved, make, id } = await shared();
+    expect(await engines.b.checkRevocations()).toBe(true);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await engines.a.withdraw({ linkId: "chat", id });
+    await vi.waitFor(() => expect(engines.b.linkView("chat", true)!.received[0].status).toBe("withdrawn"));
+    resolved.length = 0;
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(resolved).toHaveLength(3);
+    engines.b.stop();
+    resolved.length = 0;
+    const b = make("b");
+    await b.load(); b.start();
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(resolved).toEqual([]);
+    b.stop();
+  });
+
   it("a contact's request that is never presented leaves the chat's timeline once its challenge ends, with no request after it", async () => {
     const { engines, ledgers } = pair();
     await clearStorage();
@@ -1019,6 +1062,31 @@ describe("per chat", () => {
     expect(ledgers.b.received[0].display).toEqual({ source: "Test directory", fetchedAt: 2 });
   });
 
+  it("a looked-up public name survives the contact presenting the same proof again (result lost)", async () => {
+    const p = await shared();
+    const display: IdentityDisplay = { name: "Alice PGP", source: "keys.openpgp.org", fetchedAt: Math.floor(Date.now() / 1000) };
+    p.state.providers.b = [{ ...fakeKey, lookupDisplay: async () => display } as IdentityProofProvider];
+    await p.engines.b.lookupDisplay({ linkId: "chat", id: p.id });
+    expect(p.ledgers.b.received.find(r => r.id === p.id)?.display?.name).toBe("Alice PGP");
+    p.ledgers.a = { ...p.ledgers.a, shared: p.ledgers.a.shared.map(s => s.id === p.id ? { ...s, status: "pending" as const } : s) };
+    p.engines.a.closed("chat"); p.engines.b.closed("chat");
+    p.engines.a.ready("chat"); p.engines.b.ready("chat");
+    await vi.waitFor(() => expect(p.ledgers.a.shared.find(s => s.id === p.id)?.status).toBe("accepted"));
+    expect(p.ledgers.b.received.find(x => x.id === p.id)?.display?.name).toBe("Alice PGP");
+    expect(p.engines.b.linkView("chat", true)!.received.find(x => x.id === p.id)?.display).toEqual(display);
+  });
+
+  it("a new proof of the same identity does not take the name looked up for the one it replaces", async () => {
+    const p = await shared();
+    p.state.providers.b = [{ ...fakeKey, lookupDisplay: async () => ({ name: "Alice PGP", source: "keys.openpgp.org", fetchedAt: 1 }) } as IdentityProofProvider];
+    await p.engines.b.lookupDisplay({ linkId: "chat", id: p.id });
+    const next = await prove(p.engines.a);
+    await p.engines.a.share({ linkId: "chat", id: next.id });
+    await vi.waitFor(() => expect(p.ledgers.b.received.find(r => r.id === next.id)?.status).toBe("verified"));
+    expect(p.ledgers.b.received.find(r => r.id === next.id)).not.toHaveProperty("display");
+    expect(p.engines.b.linkView("chat", true)!.received.find(x => x.id === next.id)?.display).toBeUndefined();
+  });
+
   it("a proof received under the contact's previous key is shown as such, not verified", async () => {
     const { engines, state } = await shared();
     expect(engines.b.linkView("chat", true)!.received[0].status).toBe("verified");
@@ -1309,5 +1377,41 @@ describe("per chat", () => {
     expect(engines.a.linkView("chat", false)!.contactProviders).toBeUndefined();
     engines.a.forget("chat");
     expect(engines.a.linkView("chat", true)!.contactProviders).toBeUndefined();
+  });
+
+  /**
+   * The engine builds a chat's view again only when that chat is named: the contact's hello changes nothing stored, so
+   * without its own emit the composer kept not saying which identities the contact cannot verify.
+   */
+  it("the contact's word on what it verifies draws that chat again", async () => {
+    const p = pair();
+    await clearStorage();
+    const host = p.host("a");
+    p.engines.a = new IdentityProofs(host, () => p.state.providers.a);
+    await p.engines.a.load(); await p.engines.b.load();
+    p.engines.b.ready("chat");
+    await vi.waitFor(() => expect(host.emit).toHaveBeenCalledWith("chat"));
+    expect(p.engines.a.linkView("chat", true)!.contactProviders).toEqual(["fake-key"]);
+    // The same word again on the same connection changes nothing.
+    vi.mocked(host.emit).mockClear();
+    await p.engines.a.frame("chat", { t: "idp-hello", providers: ["fake-key"] });
+    expect(host.emit).not.toHaveBeenCalled();
+  });
+
+  /**
+   * Each contact says hello on each connection, and an emit has the engine look over every chat's proofs again (the DID's
+   * list, the public profiles kept): ~2 ms at 2,000 chats, so seconds when they all connect. The hello redraws its chat.
+   */
+  it("the contact's hello builds only that chat's view again, with no emit", async () => {
+    const p = pair();
+    await clearStorage();
+    const host = { ...p.host("a"), redraw: vi.fn() };
+    p.engines.a = new IdentityProofs(host, () => p.state.providers.a);
+    await p.engines.a.load(); await p.engines.b.load();
+    vi.mocked(host.emit).mockClear();
+    p.engines.b.ready("chat");
+    await vi.waitFor(() => expect(host.redraw).toHaveBeenCalledWith("chat"));
+    expect(p.engines.a.linkView("chat", true)!.contactProviders).toEqual(["fake-key"]);
+    expect(host.emit).not.toHaveBeenCalled();
   });
 });

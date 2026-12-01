@@ -36,7 +36,7 @@ export function SparkWalletPanel({ wallet, state, backupNow = false }: { wallet:
  const spark = state.spark;
  const { t } = useI18n();
  // The button pressed is busy while it works and keeps the keys (`loading`, by the key `run` was given); the others wait.
- const { busy, running, error, run } = useRun();
+ const { busy, running, error, run } = useRun((spark?.network ?? (state.mode === "testnet" ? "regtest" : "bitcoin")) === "bitcoin" ? "mainnet" : "testnet");
  const [action, setAction] = useState<Action>("receive");
  const [to, setTo] = useState(""), [amount, setAmount] = useState(""), [review, setReview] = useState<Review | null>(null);
  const [apiKey, setApiKey] = useState("");

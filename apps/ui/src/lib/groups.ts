@@ -1,15 +1,19 @@
 import { MAX_GROUP_NAME_BYTES, MAX_GROUP_NAME_LENGTH, decodeCommunityLink, decodeGroupEntryLink, groupEntryUrl, type PairedTransport } from "@ghostly/core";
+import { engine } from "@ghostly/browser/platform/engine";
 import { utf8Bytes } from "./fitText";
 import { getPrefix, setSessionDraft } from "./storage";
 import { appLinkOrigin, decodePart } from "./url";
 import { setChatFolder } from "./chatFolders";
 import { forgetChatLanguage } from "./chatLanguage";
 import { forgetChatMute, groupChat } from "./chatMute";
+import { clearExtensionNotices } from "./notifications";
 import { forgetChatTranslate } from "./chatTranslate";
 import { forgetSentOriginals } from "./sentOriginals";
 import { forgetTranslateSend } from "./chatTranslateSend";
 import type { GroupEdgeView, GroupMemberView, GroupView, LinkView } from "@ghostly/browser/shared/types";
 import { publicKeyLabel } from "./publicKeyLabel";
+import { forgetKeptReply } from "./keptReplies";
+import { forgetKeptEdit } from "./keptEdits";
 import { transportName } from "./connection";
 import { ago } from "./time";
 import { english } from "./english";
@@ -45,7 +49,7 @@ const lookalikeForm = (s: string) => foldLookalikes(foldLookalikes(s.normalize("
  * (…k1p0aa)" are all "Alice". Look-alikes are folded both before NFKC (which turns Greek Ϲ into Σ) and after it (which
  * turns 𝚨 into Α). Only the comparison: the name is shown as chosen.
  */
-const sameNameForm = (nick: string) => lookalikeForm(
+export const sameNameForm = (nick: string) => lookalikeForm(
   lookalikeForm(nick).normalize("NFKC").replace(DRAWS_NOTHING, "").replace(/\s*\(\s*\.\.\.[^()]*\)\s*$/u, "").replace(/\s+/gu, " ").trim(),
 ).normalize("NFC");
 
@@ -137,6 +141,30 @@ export const authorName = (group: FormerNamesOf & { formerNames?: GroupView["for
   const former = group.formerNames?.[key];
   return former ? othersName(formerName(group, key, former), t) : t("group.member.unnamed", { key: key.slice(0, 8) });
 };
+
+/**
+ * The members `authorName` reads to name `key`: `key`'s, and every other one whose name could be taken for it (its
+ * name's or, out of the roster, its former name's). `authorName` over these names `key` as over the whole roster, so
+ * the chat list keeps them, not a community's hundreds of members, of each group on every engine state.
+ */
+export function authorRoster<M extends Pick<GroupMemberView, "key" | "me" | "nick">>(members: readonly M[], key: string, formerNames?: GroupView["formerNames"]): M[] {
+  const author = members.find(m => m.key === key);
+  const name = author ? !author.me && author.nick : formerNames?.[key];
+  if (!name) return author ? [author] : [];
+  const form = knownNameForm(name);
+  return members.filter(m => m.key === key || (!m.me && m.nick && knownNameForm(m.nick) === form));
+}
+
+/** `sameNameForm` of names already read: `authorRoster` reads a whole roster's on every engine state. */
+const nameForms = new Map<string, string>();
+function knownNameForm(nick: string): string {
+  let form = nameForms.get(nick);
+  if (form === undefined) {
+    if (nameForms.size >= 10_000) nameForms.clear();
+    nameForms.set(nick, form = sameNameForm(nick));
+  }
+  return form;
+}
 
 /**
  * The name `key` went by when it was no longer in the roster. In a community, where anyone with the link comes in, it
@@ -265,17 +293,25 @@ export function groupUnreadAt(group: { lastMessageAt: number; lastPeerMessageAt?
 export function groupReadAt(groupId: string): number {
   try { return Number(localStorage.getItem(`${getPrefix()}group_read_${groupId}`) ?? 0) || 0; } catch { return 0; }
 }
-export function markGroupRead(groupId: string, at = Date.now()): void {
-  try { localStorage.setItem(`${getPrefix()}group_read_${groupId}`, String(at)); } catch { /* private mode: nothing is remembered */ }
+export function markGroupRead(groupId: string, at = Date.now(), syncCompanion = true): void {
+  let prev = 0;
+  try { prev = Number(localStorage.getItem(`${getPrefix()}group_read_${groupId}`) ?? 0) || 0; } catch { /* ignore */ }
+  const next = Math.max(prev, at);
+  try { localStorage.setItem(`${getPrefix()}group_read_${groupId}`, String(next)); } catch { /* private mode: nothing is remembered */ }
+  if (syncCompanion && next > prev && engine.state?.companion?.enabled) {
+    void engine.call("companionMarkRead", { scope: `group:${groupId}`, upToTimestamp: next }).catch(() => {});
+  }
 }
 
 /**
  * What this device keeps of a group beside the engine goes with it (left, deleted here, a join called off): what was
  * typed and not sent, the read mark, the mute, the translation choice, the language and the folder, as a chat's go with the chat (storage.ts deleteSession).
- * A community keeps its id, so a draft left behind was in the field again after joining it again.
+ * A community keeps its id, so a draft left behind was in the field again after joining it again. Its notifications in
+ * the extension go too: Chrome keeps them past the page, and a click on one opened a group that is not there.
  */
 export function forgetGroupLocal(groupId: string): void {
   setSessionDraft(`group:${groupId}`, "");
+  void clearExtensionNotices(groupChat(groupId));
   try { localStorage.removeItem(`${getPrefix()}group_read_${groupId}`); } catch { /* storage unavailable */ }
   forgetTranslateSend(groupChat(groupId));
   forgetChatMute(groupChat(groupId));
@@ -283,6 +319,10 @@ export function forgetGroupLocal(groupId: string): void {
   forgetSentOriginals(groupChat(groupId));
   forgetChatLanguage(groupChat(groupId));
   setChatFolder(groupChat(groupId), undefined);
+  // The message its composer answered, and the one of mine it edited, go with the draft (lib/keptReplies.ts,
+  // lib/keptEdits.ts): never a bar over the group joined again.
+  forgetKeptReply(groupChat(groupId));
+  forgetKeptEdit(groupChat(groupId));
 }
 
 /**

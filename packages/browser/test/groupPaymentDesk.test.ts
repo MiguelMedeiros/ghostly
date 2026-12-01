@@ -125,6 +125,23 @@ describe("a request to the whole group", () => {
     for (const name of ["B", "C"]) expect(view(world.members.get(name)!, paymentId)).toMatchObject({ linkId: `${name}A`, kind: "request", direction: "in", state: "pending", memo: "pizza" });
   });
 
+  it("a payment's copy for the pages stays the same object until that payment changes", async () => {
+    const { world, members: [a, b] } = await group("A", "B", "C");
+    const first = await a.desk.requestFromGroup({ groupId: "g", amount: 100, timestamp: 1, rail: "cashu" });
+    const second = await a.desk.requestFromGroup({ groupId: "g", amount: 200, timestamp: 2, rail: "cashu" });
+    await world.settle();
+    const before = a.desk.views();
+    await b.desk.payRequest({ linkId: "BA", paymentId: first.paymentId });
+    await world.settle();
+    const after = a.desk.views();
+    expect(after[first.paymentId]).not.toBe(before[first.paymentId]);
+    expect(after[first.paymentId]!.state).toBe("settled");
+    // GroupPayments tells the payments that changed by their object: the other one is the same object.
+    expect(after[second.paymentId]).toBe(before[second.paymentId]);
+    // The ecash itself never reaches a page.
+    expect(Object.values(after).some(p => "token" in p)).toBe(false);
+  });
+
   it("is paid once: the first ecash settles it everywhere, a second is refused unredeemed and its payer takes it back", async () => {
     const { world, members: [a, b, c] } = await group("A", "B", "C");
     const { paymentId } = await a.desk.requestFromGroup({ groupId: "g", amount: 100, timestamp: 1, rail: "cashu" });

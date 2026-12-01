@@ -40,7 +40,7 @@ export function TileModerationMenu({ identity, name, moderation, host }: { ident
   return (
     <div ref={anchor} className="absolute top-1.5 end-1.5 z-10">
       <button type="button" onClick={() => setOpen(!open)} data-testid="group-call-moderate" aria-label={label} title={label} aria-expanded={open} aria-haspopup="true"
-        className="grid h-8 w-8 max-md:h-11 max-md:w-11 cursor-pointer place-items-center rounded-full bg-black/60 text-white transition-colors hover:bg-black/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+        className="grid h-8 w-8 max-md:h-[44px] max-md:w-[44px] cursor-pointer place-items-center rounded-full bg-black/60 text-white transition-colors hover:bg-black/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="12" cy="19" r="2" /></svg>
       </button>
       <Menu open={open} onClose={() => setOpen(false)} anchorRef={anchor} testId="group-call-moderate-menu" label={label} portal focusFirst host={host.current}>
@@ -89,7 +89,7 @@ function ConfirmRemove({ name, from, returnFocus, onClose, onConfirm }: { name: 
       <InfoButton open={info} onToggle={() => setInfo(!info)} controls={`${id}-info`} testId={`group-call-remove-${from}-info`} className="mt-0.5" />
     </div>
     {info && <p id={`${id}-info`} data-testid={`group-call-remove-${from}-info-text`} className="mt-2 border-s-2 border-border ps-2 text-xs text-text-secondary">{t(keys.info)}</p>}
-    <div className="mt-5 flex justify-end gap-2">
+    <div className="mt-5 flex flex-wrap justify-end gap-2">
       <button ref={cancel} onClick={onClose} className="min-h-11 rounded-lg px-4 text-sm hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent">{t("common.cancel")}</button>
       <button onClick={onConfirm} data-testid={`group-call-remove-${from}-confirm`}
         className="min-h-11 rounded-lg bg-danger/15 px-4 text-sm text-danger-ink hover:bg-danger/25 forced-colors:border forced-colors:border-[color:ButtonText] focus-visible:ring-2 focus-visible:ring-danger">{t(keys.confirm)}</button>
@@ -99,9 +99,11 @@ function ConfirmRemove({ name, from, returnFocus, onClose, onConfirm }: { name: 
 
 /**
  * Who the admin removed from the call, out of it and so without a tile: each with Let back in, which lifts the ban
- * (they join again themselves). Beside the call's name, only while someone is removed.
+ * (they join again themselves). Beside the call's name, only while someone is removed. Over a shared screen
+ * (`overPicture`) it is white on its own black chip, as the ⓘ beside it: the theme's grey was 2.3:1 on black in the
+ * light theme, and white alone 1.0:1 over a white screen.
  */
-export function RemovedFromCall({ moderation, nameOf, host }: { moderation: CallModeration; nameOf: (identity: string) => string; host: RefObject<HTMLElement | null> }) {
+export function RemovedFromCall({ moderation, nameOf, host, overPicture = false }: { moderation: CallModeration; nameOf: (identity: string) => string; host: RefObject<HTMLElement | null>; overPicture?: boolean }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLDivElement>(null);
@@ -111,7 +113,7 @@ export function RemovedFromCall({ moderation, nameOf, host }: { moderation: Call
   return (
     <div ref={anchor} className="relative shrink-0">
       <button type="button" onClick={() => setOpen(!open)} data-testid="group-call-removed" aria-expanded={open} aria-haspopup="true"
-        className="min-h-8 max-md:min-h-11 cursor-pointer rounded-full px-2 text-xs text-text-secondary transition-colors hover:bg-surface-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+        className={`min-h-8 max-md:min-h-11 cursor-pointer rounded-full px-2 text-xs transition-colors ${overPicture ? "bg-black/70 text-white hover:bg-black/80" : "text-text-secondary hover:bg-surface-hover hover:text-text-primary"} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent`}>
         {label}
       </button>
       <Menu open={open} onClose={() => setOpen(false)} anchorRef={anchor} testId="group-call-removed-menu" label={label} portal focusFirst align="start" host={host.current}>

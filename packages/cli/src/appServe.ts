@@ -66,15 +66,18 @@ function writeServed(dir: string, apps: ServedApp[]): void {
 /** A served app by its reference or, when only one has it, its name. */
 export function servedApp(apps: readonly ServedApp[], ref: string): ServedApp {
   const matches = apps.filter((a) => a.ref === ref || a.ref.split("/")[1] === ref);
-  if (matches.length !== 1) throw new CliError(matches.length ? "bad_request" : "not_found", matches.length ? `${JSON.stringify(ref)} names more than one served app: give its whole reference` : `No served app ${JSON.stringify(ref)}: app serve its bundle first`);
+  if (matches.length !== 1) throw new CliError(matches.length ? "bad_request" : "not_found", matches.length ? `${shownValue(ref)} names more than one served app: give its whole reference` : `No served app ${shownValue(ref)}: app serve its bundle first`);
   return matches[0];
 }
 
 /** A link a contact's app reads a card's bundle from. */
 const readable = (url: string | undefined): url is string => isAppFetchUrl(url) && appCardUrl(url) !== undefined;
 
-/** Whether this engine offers apps/1 now: it read the list when it started, so the first app served waits for a restart. */
-const offered = (ctx: ApiContext, apps: ServedApp[]) => ({ offered: ctx.runtime.apps, ...(apps.length > 0 && !ctx.runtime.apps && { restart: true }) });
+/**
+ * Whether this engine offers apps/1 now: it read the list when it started, so the first app served waits for a restart,
+ * and so does the end of the offer once the last one is unserved.
+ */
+const offered = (ctx: ApiContext, apps: ServedApp[]) => ({ offered: ctx.runtime.apps, ...(apps.length > 0 !== ctx.runtime.apps && { restart: true }) });
 
 export const APP_SERVE_METHODS: Record<string, Method> = {
   async "app.serve"(ctx, params) {

@@ -53,6 +53,16 @@ describe("help", () => {
     expect((await ghostly(["help", "identity", "add"])).stdout).toMatch(/--timeout <n>\s+Seconds to wait for an approval \(default 300, 5 to 3600; Pubky at most 300\)/);
   });
 
+  // --days said neither its default nor its range; only a refusal told the most.
+  it("gives identity add's --days default and range, as each provider has them", async () => {
+    const { IDENTITY_PROVIDERS } = await import("@ghostly/browser/proofs/registry");
+    const line = (await ghostly(["help", "identity", "add"])).stdout.split("\n").find((l) => l.includes("--days <n>")) ?? "";
+    expect(line).toMatch(/--days <n>\s+Days the proof holds \(default 90, 1 to 365; oidc default 7, at most 14\)$/);
+    for (const { id, validity: { defaultDays, maxDays } } of IDENTITY_PROVIDERS) {
+      if (defaultDays !== 90 || maxDays !== 365) expect(line, id).toContain(`${id} default ${defaultDays}, at most ${maxDays}`);
+    }
+  });
+
   it("an unknown command is a usage error; plain help is the whole list", async () => {
     const unknown = await ghostly(["help", "frobnicate"]);
     expect(unknown.code).toBe(2);
@@ -163,6 +173,11 @@ describe("help", () => {
       [["message", "pin", "bob", "m1"], "Unknown command: message pin (ghostly pin <chat> <message>; ghostly help pin)"],
       [["message", "forward", "bob", "m1"], "Unknown command: message forward (ghostly forward <chat> <message> --to <chat>; ghostly help forward)"],
       [["help", "unpin"], "Unknown command: unpin (ghostly pin <chat> --remove; ghostly help pin)"],
+      // Before: `group pin`, `group unpin` and `group members` answered only the group's own list.
+      [["group", "pin", "Tea", "m1"], "Unknown command: group pin (ghostly pin <group> <message>; ghostly help pin)"],
+      [["group", "unpin", "Tea"], "Unknown command: group unpin (ghostly pin <group> --remove; ghostly help pin)"],
+      [["group", "members", "Tea"], "Unknown command: group members (ghostly group show <group>; ghostly help group show)"],
+      [["help", "group", "members"], "Unknown command: group members (ghostly group show <group>; ghostly help group show)"],
       [["search", "hi"], "Unknown command: search (the CLI has no search yet: ghostly chat history <chat> --limit n | jq …; ghostly help chat history)"],
       [["chat", "search", "bob", "hi"], "Unknown command: chat search (the CLI has no search yet: ghostly chat history <chat> --limit n | jq …; ghostly help chat history)"],
     ] as const) {

@@ -159,8 +159,10 @@ export function ForwardDialog({ from, messages, onClose, onSent }: {
     )}
     {sentTo.length > 0 && <p className="m-0 mx-4 mt-1 line-clamp-2 break-words text-xs text-text-muted" data-testid="forward-sent"
       title={namesTitle(sentTo, t)}>{sentBefore}<NameList names={sentTo} />{sentAfter}</p>}
-    <div className="flex items-center gap-2 px-4 py-3">
-      <div className="min-w-0 flex-1 text-xs text-text-muted">
+    {/* The buttons go under the hint, at the end, when the line can't hold them beside 6rem of it (a phone's largest text
+        size): kept on it, the hint was squeezed to a letter a line, or to nothing, and Send ran past the dialog's edge. */}
+    <div className="flex flex-wrap items-center gap-2 px-4 py-3">
+      <div className="min-w-0 flex-1 basis-24 text-xs text-text-muted">
         {/* Two lines at most, then cut: the whole list is in its title and read aloud (NameList). */}
         <p className="m-0 line-clamp-2 break-words" data-testid="forward-chosen" title={chosen.length ? namesTitle(chosen.map(c => c.name), t) : undefined}>
           {chosen.length ? <NameList names={chosen.map(c => c.name)} /> : t("chat.forward.pick", { count: String(FORWARD_MAX_TARGETS) })}
@@ -170,15 +172,17 @@ export function ForwardDialog({ from, messages, onClose, onSent }: {
           {full ? t("chat.forward.limit", { count: String(FORWARD_MAX_TARGETS) }) : ""}
         </p>
       </div>
-      <FocusSafeButton type="button" data-testid="forward-cancel" onClick={onClose} disabled={busy}
-        className="min-h-10 rounded-lg px-3 text-sm hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent cursor-pointer">{t("common.cancel")}</FocusSafeButton>
-      {/* Not disabled while it runs: a focused button that turns disabled drops the focus to the page, and a refusal
-          left Enter doing nothing. A press then is ignored by `send`. */}
-      <button type="button" data-testid="forward-send" onClick={() => void send()} disabled={!chosen.length}
-        aria-disabled={busy || undefined} aria-busy={busy || undefined}
-        className="min-h-10 rounded-lg bg-accent px-4 text-sm font-medium text-on-accent hover:bg-accent-hover disabled:opacity-50 aria-disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-accent cursor-pointer disabled:cursor-default aria-disabled:cursor-default">
-        {t("chat.forward.send")}
-      </button>
+      <div className="ms-auto flex max-w-full flex-wrap justify-end gap-2">
+        <FocusSafeButton type="button" data-testid="forward-cancel" onClick={onClose} disabled={busy}
+          className="min-h-10 max-md:min-h-11 rounded-lg px-3 text-sm hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent cursor-pointer">{t("common.cancel")}</FocusSafeButton>
+        {/* Not disabled while it runs: a focused button that turns disabled drops the focus to the page, and a refusal
+            left Enter doing nothing. A press then is ignored by `send`. */}
+        <button type="button" data-testid="forward-send" onClick={() => void send()} disabled={!chosen.length}
+          aria-disabled={busy || undefined} aria-busy={busy || undefined}
+          className="min-h-10 max-md:min-h-11 rounded-lg bg-accent forced-colors:border forced-colors:border-[color:ButtonText] forced-colors:disabled:border-[color:GrayText] px-4 text-sm font-medium text-on-accent hover:bg-accent-hover disabled:opacity-50 aria-disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-accent cursor-pointer disabled:cursor-default aria-disabled:cursor-default">
+          {t("chat.forward.send")}
+        </button>
+      </div>
     </div>
     {/* The guard's title is a string: each name isolated there by FSI…PDI. */}
     {secret && <SecretGuardDialog finding={secret} recipient={namesTitle(chosen.map(c => c.name), t)} onCancel={() => setSecret(null)} onConfirm={() => { setSecret(null); void send(true); }} />}

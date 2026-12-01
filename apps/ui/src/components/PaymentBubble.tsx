@@ -13,7 +13,7 @@ import { Select } from "./ui/Select";
 import { NetworkTag, satsIn } from "./NetworkTag";
 import { useI18n } from "../contexts/I18nContext";
 import { ConfirmRealMoney } from "./ConfirmRealMoney";
-import { paymentIsTest, paymentStateLine, paymentTitle, railLine, storedPaymentLine } from "./paymentWords";
+import { paymentNetwork, paymentStateLine, paymentTitle, railLine, storedPaymentLine } from "./paymentWords";
 import { formatAmount, formatTokenAmount } from "../lib/amount";
 import { useAmountText } from "../hooks/useAmountText";
 import { problemText, type Problem } from "../lib/problemText";
@@ -21,6 +21,7 @@ import { Notice } from "./ui/Notice";
 import { focusLost, working } from "../lib/focus";
 import { useFocusKept } from "../hooks/useFocusKept";
 import { FocusSafeButton } from "./ui/FocusSafeButton";
+import { providerLabel } from "./wallet/providers/providerText";
 
 /** A mint as a person knows it: its own name, else its host (the full URL says nothing more to them). */
 const mintLabel = (m: { url: string; name: string }) => {
@@ -121,7 +122,7 @@ export function PaymentBubble({ paymentId, peerPubKey, fallbackText, mine = fals
     try {
       await task();
     } catch (e) {
-      setError(problemText(e, t));
+      setError(problemText(e, t, "generic", network));
     } finally {
       setRunning(null);
     }
@@ -145,7 +146,7 @@ export function PaymentBubble({ paymentId, peerPubKey, fallbackText, mine = fals
   const title = paymentTitle(t, payment);
   // Test sats are worth nothing, and the bubble says so (paymentIsTest).
   const fedimint = payment.federation ?? payment.federations?.[0];
-  const network = paymentIsTest(payment, wallet.getState()) ? "testnet" : "mainnet";
+  const network = paymentNetwork(payment, wallet.getState());
   const sats = satsIn(t, network);
   /** The wallets of the payment's own network: only they pay it, quote its invoice or show its mints. */
   const onNet = wallet.forNetwork(network);
@@ -190,7 +191,7 @@ export function PaymentBubble({ paymentId, peerPubKey, fallbackText, mine = fals
   })();
   // A thumb's height on a phone, as the app's other buttons there.
   const button =
-    "px-3 py-1.5 max-md:min-h-11 bg-accent text-on-accent rounded-lg text-xs font-bold hover:bg-accent-hover transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed data-[loading]:opacity-80 data-[loading]:cursor-progress";
+    "px-3 py-1.5 max-md:min-h-11 bg-accent forced-colors:border forced-colors:border-[color:ButtonText] forced-colors:disabled:border-[color:GrayText] text-on-accent rounded-lg text-xs font-bold hover:bg-accent-hover transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed data-[loading]:opacity-80 data-[loading]:cursor-progress";
   const quiet = "px-3 py-1.5 max-md:min-h-11 bg-black/20 hover:bg-black/30 rounded-lg text-xs font-bold transition-colors cursor-pointer data-[loading]:opacity-80 data-[loading]:cursor-progress";
 
   return (
@@ -221,7 +222,7 @@ export function PaymentBubble({ paymentId, peerPubKey, fallbackText, mine = fals
         data-testid="payment-state"
       >
         {/* Not live: a change of it is said once by the chat's announcer (MessageAnnouncer), not by each bubble. */}
-        {paymentStateLine(t, payment, expired)}
+        {paymentStateLine(t, payment, expired, network)}
       </p>
 
       {/* An expired request offers nothing to pay it with, not even its dead invoice to another wallet. */}
@@ -258,7 +259,7 @@ export function PaymentBubble({ paymentId, peerPubKey, fallbackText, mine = fals
               if (quote.amount !== payment.amount) throw new Error(t("payments.bubble.error.amountMismatch"));
               if (quote.feeReserve > Number(feeInput)) throw new Error(t("payments.bubble.error.feeAbove", { fee: formatAmount(quote.feeReserve, t.language), unit: sats }));
               const ln = payer.getState()?.lightning;
-              setLnReview({ fee: quote.feeReserve, source: quote.source && quote.source === ln?.providerId ? (payerCard && ln.name) || ln.alias || ln.label || quote.source : quote.source ?? t("payments.bubble.cashuMints") });
+              setLnReview({ fee: quote.feeReserve, source: quote.source && quote.source === ln?.providerId ? (payerCard && ln.name) || ln.alias || (ln.label && providerLabel(t, ln.providerId, ln.label)) || quote.source : quote.source ?? t("payments.bubble.cashuMints") });
               return;
             }
             const target=payment.target ?? {method:"cashu" as const,network:mintNetwork(selectedMint!) === "testnet" ? "cashu-test" as const : "bitcoin" as const,provider:selectedMint!,asset:"BTC" as const,unit:"sat" as const,address:payment.id,expiresAt:Date.now()+15*60*1000};

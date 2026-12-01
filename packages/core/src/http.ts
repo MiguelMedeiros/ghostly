@@ -3,6 +3,7 @@ import {
   CHUNK_KIND,
   LIMITS,
   encodeControl,
+  isHeaderList,
   sendBody,
   type ChunkFrame,
   type FrameChannel,
@@ -189,6 +190,22 @@ export function sanitizeRequestHeaders(headers: HeaderList): HeaderList {
   });
 }
 
+/**
+ * A cookie's `Path` as the client sees the app: without the target's base path, which the client never sees (as
+ * `relativizeLocation` takes it off), so a cookie the app keeps on `/notes` is sent back to its `/home` at `/`. One
+ * outside the base path would never be sent at all and goes on `/`; one that does not start with `/` the browser
+ * ignores, so it stays.
+ */
+function cookieOnClient(cookie: string, target: LocalTarget): string {
+  if (!target.basePath) return cookie;
+  return cookie.replace(/;\s*path\s*=\s*([^;]*)/gi, (attribute, value: string) => {
+    const path = value.trim();
+    if (!path.startsWith("/")) return attribute;
+    const under = path === target.basePath || path.startsWith(`${target.basePath}/`);
+    return `; Path=${under ? path.slice(target.basePath.length) || "/" : "/"}`;
+  });
+}
+
 /** `from`: the local URL of the request answered, the one a relative `Location` is read against. */
 export function sanitizeResponseHeaders(headers: HeaderList, target: LocalTarget, from?: string): HeaderList {
   const out: HeaderList = [];
@@ -202,7 +219,7 @@ export function sanitizeResponseHeaders(headers: HeaderList, target: LocalTarget
       if (location !== null) out.push([name, location]);
     } else if (lower === "set-cookie") {
       // The cookie belongs to the virtual origin on the client, not to localhost.
-      out.push([name, value.replace(/;\s*domain\s*=[^;]*/gi, "")]);
+      out.push([name, cookieOnClient(value.replace(/;\s*domain\s*=[^;]*/gi, ""), target)]);
     } else {
       out.push([name, value]);
     }
@@ -213,10 +230,11 @@ export function sanitizeResponseHeaders(headers: HeaderList, target: LocalTarget
 /**
  * The contact's headers a viewer does not pass on: each makes the browser send something to a place it names, outside
  * `connect-src` (violation and network-error reports, and the endpoints they go to; `Link` preloads, prefetches and
- * early connections). With Hide my IP from contacts on, that place would learn this device's address. The same list
- * as the CLI's `OPENED_SERVICE_DROPPED_HEADERS` and Desktop's `DROPPED_HEADERS`.
+ * early connections; `Speculation-Rules` prefetches and prerenders). With Hide my IP from contacts on, that place would
+ * learn this device's address. The same list as the CLI's `OPENED_SERVICE_DROPPED_HEADERS` and Desktop's
+ * `DROPPED_HEADERS`.
  */
-export const VIEWER_DROPPED_HEADERS = ["content-security-policy-report-only", "reporting-endpoints", "report-to", "nel", "link"];
+export const VIEWER_DROPPED_HEADERS = ["content-security-policy-report-only", "reporting-endpoints", "report-to", "nel", "link", "speculation-rules"];
 
 /** The directives of a contact's policy that send reports to a URL it names, dropped from it (`OPENED_SERVICE_DROPPED_DIRECTIVES`). */
 export const VIEWER_DROPPED_DIRECTIVES = ["report-uri", "report-to"];
@@ -316,11 +334,22 @@ export function withViewerPolicy(headers: HeaderList, relayOnly = false): Header
 }
 
 /**
+ * Whether `url` is on the target's origin, or on the same scheme and port under another loopback name: an app that
+ * builds its redirects from its own base URL says `127.0.0.1` while the contact shared `localhost`. The location only
+ * goes back as a path, and the next request still goes to the target, so it reaches nothing else.
+ */
+function onTargetOrigin(url: URL, target: LocalTarget): boolean {
+  if (url.origin === target.origin) return true;
+  const own = new URL(target.origin);
+  return url.protocol === own.protocol && url.port === own.port && LOOPBACK_HOSTS.has(url.hostname);
+}
+
+/**
  * Turns `http://localhost:3400/base/x` into `/x` so the client never learns or
  * follows the local address. Null when the location is not on the target origin
- * and under its base path. A relative one (`edit`, `?page=2`, `../x`) is read
- * against `from`, the local URL of the request it answers, as a browser reads it;
- * without one, against the base path.
+ * (or its port under another loopback name) and under its base path. A relative
+ * one (`edit`, `?page=2`, `../x`) is read against `from`, the local URL of the
+ * request it answers, as a browser reads it; without one, against the base path.
  */
 export function relativizeLocation(location: string, target: LocalTarget, from?: string): string | null {
   let url: URL;
@@ -329,7 +358,7 @@ export function relativizeLocation(location: string, target: LocalTarget, from?:
   } catch {
     return null;
   }
-  if (url.origin !== target.origin || url.username || url.password) return null;
+  if (!onTargetOrigin(url, target) || url.username || url.password) return null;
   let path = url.pathname;
   if (target.basePath) {
     if (path !== target.basePath && !path.startsWith(`${target.basePath}/`)) return null;
@@ -601,12 +630,18 @@ export class HttpHost {
         return this.fail(frame.id, 502, "redirect-blocked", "The service redirected outside of the shared target.");
       }
 
+      const headers = sanitizeResponseHeaders(response.headers, service.target, stream.url);
+      // The client drops a response past the link's header limits without a word: it would wait out the timeout.
+      if (!isHeaderList(headers)) {
+        this.end(stream);
+        return this.fail(frame.id, 502, "headers-too-large", "The local service answered with more headers than the link carries.");
+      }
       const hasBody = response.body !== null && frame.m !== "HEAD";
       const res: HttpResponseFrame = {
         t: "res",
         id: frame.id,
         st: response.status,
-        h: sanitizeResponseHeaders(response.headers, service.target, stream.url),
+        h: headers,
         b: hasBody,
       };
       this.channel.send(encodeControl(res));
@@ -708,6 +743,11 @@ export interface ClientResponse {
   body: AsyncIterable<Uint8Array>;
   /** Collects the whole body, bounded by `maxResponseBytes`. */
   bytes(): Promise<Uint8Array>;
+  /**
+   * Settles with the error the body ends in (let go unread, reset, timed out, the link closed), read up to it or not:
+   * a reader that waits on someone else before reading on learns of it. Never settles for a body that arrived whole.
+   */
+  failed?: Promise<Error>;
 }
 
 export class GhostlyHttpError extends Error {
@@ -735,51 +775,81 @@ class BodyQueue implements AsyncIterable<Uint8Array> {
   private done = false;
   private error: Error | null = null;
   private wake: (() => void) | null = null;
+  /** Its reader stopped reading before the end. */
+  private left = false;
   /** Bytes received and not yet read. */
   held = 0;
   /** Bytes read so far, all told. */
   taken = 0;
+  private fail!: (error: Error) => void;
+  /** `ClientResponse.failed`. */
+  readonly failed = new Promise<Error>((resolve) => (this.fail = resolve));
 
   /** `all`: what every queue of the same client holds, kept with this one's. */
   constructor(private readonly all: { held: number }) {}
 
+  /**
+   * The one way queued bytes leave unread (an error end, `drop`, a reader that left): they come off the client's total
+   * as `held` goes to 0 with them, so a second end takes nothing more off.
+   */
+  private release(): void {
+    this.chunks = [];
+    this.all.held -= this.held;
+    this.held = 0;
+  }
+
   push(chunk: Uint8Array): void {
+    // Its reader left: nobody takes what still arrives, so it is neither kept nor counted.
+    if (this.left) return;
     this.chunks.push(chunk);
     this.held += chunk.length;
     this.all.held += chunk.length;
     this.wake?.();
   }
 
+  /**
+   * Ends the body. One that ends in an error (let go, reset, timed out, the link closed) is read no further: what it
+   * still holds goes at once, as with `drop`, and the reader gets the error.
+   */
   finish(error?: Error): void {
     if (this.done) return;
+    if (error) return this.drop(error);
     this.done = true;
-    this.error = error ?? null;
     this.wake?.();
   }
 
   /** Lets go of what was not read yet, ended or not: the reader gets `error` in its place. */
   drop(error: Error): void {
-    this.chunks = [];
-    this.all.held -= this.held;
-    this.held = 0;
+    this.release();
     this.done = true;
     this.error = error;
+    this.fail(error);
     this.wake?.();
   }
 
   async *[Symbol.asyncIterator](): AsyncIterator<Uint8Array> {
-    for (;;) {
-      while (this.chunks.length > 0) {
-        const chunk = this.chunks.shift()!;
-        this.held -= chunk.length;
-        this.all.held -= chunk.length;
-        this.taken += chunk.length;
-        yield chunk;
+    try {
+      for (;;) {
+        while (this.chunks.length > 0) {
+          const chunk = this.chunks.shift()!;
+          this.held -= chunk.length;
+          this.all.held -= chunk.length;
+          this.taken += chunk.length;
+          yield chunk;
+        }
+        if (this.error) throw this.error;
+        if (this.done) return;
+        await new Promise<void>((resolve) => (this.wake = resolve));
+        this.wake = null;
       }
-      if (this.error) throw this.error;
-      if (this.done) return;
-      await new Promise<void>((resolve) => (this.wake = resolve));
-      this.wake = null;
+    } finally {
+      // Left before the end (a `for await` broken out of, as the web opener does on "cancel"): what is queued goes, and
+      // a later read gets an error rather than a body with a hole in it.
+      if (!this.done || this.chunks.length > 0) {
+        this.left = true;
+        this.release();
+        this.error ??= new GhostlyHttpError("aborted", "Response body let go");
+      }
     }
   }
 }
@@ -798,6 +868,8 @@ export class HttpClient {
 
   async request(serviceId: string, request: ClientRequest): Promise<ClientResponse> {
     if (this.closed) throw new GhostlyHttpError("closed", "Data link is closed");
+    // The host drops a request past the link's header limits without a word: it would wait out the timeout.
+    if (!isHeaderList(request.headers ?? [])) throw new GhostlyHttpError("headers-too-large", "Request headers too large");
     if (this.inFlight >= LIMITS.maxClientInFlight) {
       const bytes = request.body?.length ?? 0;
       if (this.waiting.length >= LIMITS.maxClientWaiting || this.waitingBytes + bytes > LIMITS.maxClientWaitingBodyBytes) {
@@ -894,6 +966,7 @@ export class HttpClient {
         for await (const part of queue) parts.push(part);
         return concatBytes(...parts);
       },
+      failed: queue.failed,
     });
   }
 

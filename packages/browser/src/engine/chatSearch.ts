@@ -1,13 +1,18 @@
 import { foldText } from "../shared/fold";
+import { isHiddenPlsEscrowProtocolMessage } from "../shared/plsEscrowFilter";
 import { isSystemLine } from "../shared/systemLines";
 import type { StoredMessage } from "../shared/types";
+import { normalizeSearchQuery, type MessageSearchCursor, type StoragePort } from "./storagePort";
 
 /**
- * How long the chats' folded texts stay after the last search: a search asks again at each letter typed, and each chat
- * is read from the store once for all of them. Then they go: the extension's engine runs with no page open, and would
- * keep every chat's text for good after one search.
+ * How long the chats' folded texts or search results stay after the last search: a search asks again at each letter
+ * typed, and each chat is read once per query while the search lasts. Then they go: the extension's engine runs with no
+ * page open, and would keep search state for good after one search.
  */
 export const SEARCH_KEPT_MS = 60_000;
+
+/** Bounded rows inspected per `StoragePort.searchMessages` cursor step on backends without full-text indexes. */
+const SEARCH_PAGE_SCAN = 512;
 
 /**
  * Formatting's marks, which a bubble does not show, and a `[label](link)`'s brackets and link: "*hello* world" reads
@@ -20,12 +25,12 @@ const LINK = /\]\([^)\s]*\)/g;
 const loose = (folded: string) => folded.replace(MARKS, "");
 
 /**
- * What a message offers the chat list's search, folded and loose: a file's name, a text's words; nothing for a payment
- * or a line the pages draw as the app's own (a joined line, a refused payment's: `isSystemLine`), which their search
- * leaves out too.
+ * What a message offers the chat list's search, folded and loose: a file's name, a text's words; nothing for a payment,
+ * a line the pages draw as the app's own (a joined line, a refused payment's: `isSystemLine`) or an escrow protocol
+ * line the chat hides, which their search leaves out too.
  */
 function searchTexts(message: StoredMessage): string[] {
-  if (message.paymentId || isSystemLine(message)) return [];
+  if (message.paymentId || isSystemLine(message) || isHiddenPlsEscrowProtocolMessage(message)) return [];
   if (message.file) return [loose(foldText(message.file.name))];
   if (!message.text) return [];
   const folded = foldText(message.text);
@@ -34,36 +39,71 @@ function searchTexts(message: StoredMessage): string[] {
   return shown === withLinks ? [shown] : [shown, withLinks];
 }
 
-/** A chat's texts as kept: by message, and the messages changed since, to read again at the next search. */
+/** A chat's texts as kept by the legacy callback path: by message, and the messages changed since. */
 interface Kept { texts: Promise<Map<string, string[]>>; changed: Set<string> }
 
+/** Per-chat bounded search cache when backed by `StoragePort.searchMessages`. */
+interface CachedScope { version: number; results: Map<string, Promise<boolean>> }
+
+export type SearchPortSource = Pick<StoragePort, "searchMessages">;
+
 /**
- * The chat list's search over the chats' whole histories, in the engine (`chatsFound`): a page that holds a chat's
- * newest page only (the extension's) finds it by an older message too, without being sent its whole history. Each chat's
- * texts are read and folded once, and after a change only the rows that changed are read again (`changed`, as the pages
- * hear it): a chat catching up while a search is typed changes many times a second, and its whole history read again
- * for each answer took the engine's thread (a 20,000-message chat, about 150 ms a read, up to four a second).
+ * The chat list's search over the chats' histories, in the engine (`chatsFound`): a page that holds a chat's newest
+ * page only (the extension's) finds it by an older message too, without being sent its whole history.
+ *
+ * When constructed with a `StoragePort`, delegates directly to `storage.searchMessages(...)` in bounded cursor slices
+ * (stopping at the first hit per chat, or querying FTS5 directly on SQLite runtimes) without loading full chat
+ * histories into memory. Also accepts `(read, readRows)` callbacks for standalone unit tests.
  */
 export class ChatTextSearch {
-  /** Per chat, its messages' texts folded. */
+  private readonly storage?: SearchPortSource;
+  private readonly read?: (linkId: string) => Promise<StoredMessage[]>;
+  private readonly readRows?: (linkId: string, ids: readonly string[]) => Promise<(StoredMessage | undefined)[]>;
+  /** Legacy callback mode: per chat, its messages' texts folded. */
   private readonly texts = new Map<string, Kept>();
+  /** `StoragePort` mode: per chat, cached query results at its current `version`. */
+  private readonly scopes = new Map<string, CachedScope>();
+  private readonly versions = new Map<string, number>();
   private timer: ReturnType<typeof setTimeout> | null = null;
 
+  constructor(storage: SearchPortSource);
   constructor(
-    private readonly read: (linkId: string) => Promise<StoredMessage[]>,
-    /** These rows of a chat as stored now, `undefined` for one not there any more. */
-    private readonly readRows: (linkId: string, ids: readonly string[]) => Promise<(StoredMessage | undefined)[]>,
-  ) {}
+    read: (linkId: string) => Promise<StoredMessage[]>,
+    readRows: (linkId: string, ids: readonly string[]) => Promise<(StoredMessage | undefined)[]>,
+  );
+  constructor(
+    source: SearchPortSource | ((linkId: string) => Promise<StoredMessage[]>),
+    readRows?: (linkId: string, ids: readonly string[]) => Promise<(StoredMessage | undefined)[]>,
+  ) {
+    if (typeof source === "function") {
+      this.read = source;
+      this.readRows = readRows;
+    } else {
+      this.storage = source;
+    }
+  }
 
   /** The chats among `linkIds` with a message whose text holds `query` (folded as `foldText` does, marks out), in that order. */
   async found(linkIds: readonly string[], query: string): Promise<string[]> {
-    const q = loose(foldText(query));
+    const q = normalizeSearchQuery(query);
     if (!q) return [];
     if (this.timer) clearTimeout(this.timer);
-    this.timer = setTimeout(() => { this.timer = null; this.texts.clear(); }, SEARCH_KEPT_MS);
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      this.texts.clear();
+      this.scopes.clear();
+      this.versions.clear();
+    }, SEARCH_KEPT_MS);
     // It keeps no process up (the CLI's).
     (this.timer as { unref?: () => void }).unref?.();
-    const found = (texts: Map<string, string[]>) => { for (const one of texts.values()) if (one.some((text) => text.includes(q))) return true; return false; };
+    if (this.storage) {
+      const hits = await Promise.all(linkIds.map((linkId) => this.matchesScope(linkId, query, q)));
+      return linkIds.filter((_, i) => hits[i]);
+    }
+    const found = (texts: Map<string, string[]>) => {
+      for (const one of texts.values()) if (one.some((text) => text.includes(q))) return true;
+      return false;
+    };
     const hits = await Promise.all(linkIds.map(async (linkId) => found(await this.textsOf(linkId))));
     return linkIds.filter((_, i) => hits[i]);
   }
@@ -73,21 +113,80 @@ export class ChatTextSearch {
    * while the chat's history was still being read is read again after it, whatever that read found.
    */
   changed(linkId: string, ids: readonly string[]): void {
+    if (this.storage) {
+      this.bumpVersion(linkId);
+      return;
+    }
     const kept = this.texts.get(linkId);
     if (kept) for (const id of ids) kept.changed.add(id);
+  }
+
+  /**
+   * A chat deleted: its texts go. The same invite joined again is a chat of the same id, and only the rows it changes
+   * are read again: it was found by the deleted chat's words for as long as a search went on.
+   */
+  forget(linkId: string): void {
+    if (this.storage) {
+      this.bumpVersion(linkId);
+      return;
+    }
+    this.texts.delete(linkId);
+  }
+
+  private bumpVersion(linkId: string): void {
+    this.versions.set(linkId, (this.versions.get(linkId) ?? 0) + 1);
+    this.scopes.delete(linkId);
+  }
+
+  private matchesScope(linkId: string, rawQuery: string, normalizedQuery: string): Promise<boolean> {
+    const version = this.versions.get(linkId) ?? 0;
+    let scope = this.scopes.get(linkId);
+    if (!scope || scope.version !== version) {
+      scope = { version, results: new Map() };
+      this.scopes.set(linkId, scope);
+    }
+    const existing = scope.results.get(normalizedQuery);
+    if (existing) return existing;
+    const targetScope = scope;
+    const run = (async (): Promise<boolean> => {
+      let cursor: MessageSearchCursor | undefined;
+      for (;;) {
+        const page = await this.storage!.searchMessages(rawQuery, {
+          linkId,
+          limit: 1,
+          maxScan: SEARCH_PAGE_SCAN,
+          ...(cursor && { cursor }),
+        });
+        if (page.messages.length > 0) return true;
+        if (!page.nextCursor) return false;
+        cursor = page.nextCursor;
+      }
+    })();
+    targetScope.results.set(normalizedQuery, run);
+    run.then(
+      () => {
+        if ((this.versions.get(linkId) ?? 0) !== version && this.scopes.get(linkId) === targetScope) {
+          this.scopes.delete(linkId);
+        }
+      },
+      () => {
+        if (targetScope.results.get(normalizedQuery) === run) targetScope.results.delete(normalizedQuery);
+      },
+    );
+    return run;
   }
 
   private textsOf(linkId: string): Promise<Map<string, string[]>> {
     let kept = this.texts.get(linkId);
     if (!kept) {
-      const texts = this.read(linkId).then((messages) => new Map(messages.map((message) => [message.id, searchTexts(message)])));
+      const texts = this.read!(linkId).then((messages) => new Map(messages.map((message) => [message.id, searchTexts(message)])));
       kept = { texts, changed: new Set() };
       this.texts.set(linkId, kept);
     } else if (kept.changed.size) {
       const ids = [...kept.changed];
       kept.changed.clear();
       kept.texts = kept.texts.then(async (texts) => {
-        const rows = await this.readRows(linkId, ids);
+        const rows = await this.readRows!(linkId, ids);
         ids.forEach((id, i) => { const row = rows[i]; if (row) texts.set(id, searchTexts(row)); else texts.delete(id); });
         return texts;
       });

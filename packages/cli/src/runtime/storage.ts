@@ -4,6 +4,8 @@ import { open, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { DefaultSerializer, deserialize, serialize } from "node:v8";
 import { IDBFactory, IDBKeyRange, IDBTransaction } from "fake-indexeddb";
+import { importLegacyCliMessages } from "./messageStoreLegacy";
+import type { SqliteMessageStore } from "./messageStoreSqlite";
 import { loadSqlite, openRowFile, rowRecords, type RowFile } from "./rows";
 import { handOut, openTreeFile, openTreeReader, rollback, SqlTree, type TreeFile } from "./sqlTree";
 
@@ -17,7 +19,7 @@ import { handOut, openTreeFile, openTreeReader, rollback, SqlTree, type TreeFile
  *   before the transaction's `complete` event reaches the engine (a Cashu proof saved is a proof on disk); one opened
  *   with `durability: "relaxed"` is appended at once and synced with the next one, or within a second. The sync runs
  *   off the thread, and the transactions that commit while one runs share the next (`shareSync`). One that commits
- *   while a fold or a Blob's entry waits in the store's queue is written behind it, and completes then;
+ *   while a fold or a Blob's entry waits in the store's queue is written behind it, and completes with the sync after;
  * - a schema change (an upgrade, a deleted database) writes a whole new `snapshot.bin` instead;
  * - at start the snapshot is loaded and the journal replayed. A short journal that is whole stays as it is, and so
  *   does the snapshot; a long one, or one whose last entry was cut short, is folded into a fresh snapshot first;
@@ -53,6 +55,7 @@ interface RawRecord { key: Key; value: unknown }
 interface RawIndex {
   name: string; rawObjectStore: RawStore; initialize(transaction: unknown): void; keyPath: string | string[]; multiEntry: boolean; unique: boolean; initialized: boolean; deleted: boolean;
   records: RawRecordStore; storeRecord(record: RawRecord): void;
+  getAllValues(range: unknown, count: number | undefined, direction: string | undefined): unknown[];
 }
 interface RawNode { record: RawRecord; left: RawNode | undefined; right: RawNode | undefined; parent: RawNode | undefined; deleted: boolean; red: boolean }
 interface RawRecordStore {
@@ -102,8 +105,9 @@ interface SnapshotStore { name: string; keyPath: string | string[] | null; autoI
  * `journal`: the name a journal that follows this snapshot begins with (absent in one an older version wrote).
  * `format`: 1, every value inline; 2, the stores kept on disk have their values in `rows.db`; 3, their records and index
  * entries too. An older ghostly refuses 2 and 3.
+ * `messagesSqlite`: set once this profile's messages live in `messages.sqlite` so a missing or empty file is refused.
  */
-interface Snapshot { format: 1 | 2 | 3; journal?: string; databases: { name: string; version: number; stores: SnapshotStore[] }[] }
+interface Snapshot { format: 1 | 2 | 3; journal?: string; messagesSqlite?: true; databases: { name: string; version: number; stores: SnapshotStore[] }[] }
 
 const SNAPSHOT = "snapshot.bin";
 const JOURNAL = "journal.bin";
@@ -148,6 +152,8 @@ const CLOSED = "__ghostly_closed__";
 const FOLLOWS = "__ghostly_journal__";
 /** The database an entry's first op names, with the entry's number (`seq`): SQLite's trees hold the entries up to theirs. */
 const SEQ = "__ghostly_entry__";
+/** How many times `peekStores` reads a store that a fold changed under it. */
+const PEEK_TRIES = 5;
 /** How long `close` waits for the transactions still running: one left open for good does not keep the process. */
 const CLOSE_WAIT_MS = 5_000;
 /** Records an export reads and serializes in one turn of the event loop, then writes: a few milliseconds' worth. */
@@ -192,6 +198,10 @@ export interface PersistentIndexedDb {
 export interface StoreOptions {
   /** The stores kept in `rows.db`, records and indexes: by default the engine's messages and file states (`ON_DISK`). */
   rowsOnDisk?: (db: string, store: string) => boolean;
+  /** Native SQLite message store owning `"ghostly"`/`"messages"`; when set, IndexedDB stops mirroring or journaling messages. */
+  messageStore?: SqliteMessageStore;
+  /** True on the first start of a profile just unpacked by `profile restore` (`RESTORED_MARK`), before its `messages.sqlite` exists. */
+  restored?: boolean;
 }
 
 /**
@@ -213,10 +223,15 @@ export async function openPersistentIndexedDb(dir: string, options: StoreOptions
   const rowsFound = existsSync(rowsPath);
   const sqlite = await loadSqlite();
   const trees: TreeFile | null = sqlite ? openTreeFile(sqlite, rowsPath, classes.constraintError) : null;
-  const onDisk = options.rowsOnDisk ?? ((_db: string, store: string) => ON_DISK.has(store));
+  const messageStore = options.messageStore;
+  const delegated = (dbName: string, storeName: string) => messageStore !== undefined && dbName === "ghostly" && storeName === "messages";
+  const baseOnDisk = options.rowsOnDisk ?? ((_db: string, store: string) => ON_DISK.has(store));
+  const onDisk = (dbName: string, storeName: string) => !delegated(dbName, storeName) && baseOnDisk(dbName, storeName);
   // This store's own databases only: the hooks are on fake-indexeddb's shared classes, and another store opened in the
   // process (a test's) must not move this one's records into its rows.db.
-  const disk = (store: RawStore) => trees !== null && raw._databases.get(store.rawDatabase.name) === store.rawDatabase && onDisk(store.rawDatabase.name, store.name);
+  const ownsStore = (store: RawStore) => raw._databases.get(store.rawDatabase.name) === store.rawDatabase;
+  const disk = (store: RawStore) => trees !== null && ownsStore(store) && onDisk(store.rawDatabase.name, store.name);
+  const ownedMessages = (store: RawStore) => writing && ownsStore(store) && delegated(store.rawDatabase.name, store.name);
   /** The number of the last journal entry made: SQLite says which ones its trees hold (`TreeFile.applied`). */
   let seq = trees?.applied() ?? 0;
 
@@ -239,6 +254,7 @@ export async function openPersistentIndexedDb(dir: string, options: StoreOptions
   /** The last journal entry whose layers wait for `applying` to take them to SQLite. */
   let applyUpTo = 0;
   let applying: ReturnType<typeof setTimeout> | null = null;
+  let messageDeleteFold: ReturnType<typeof setTimeout> | null = null;
   /** The journal holds a chat's ratchet state, and with the next one it holds a key already used. */
   let holdsRatchet = false;
   /** The journal holds a delete of a chat or a message (or a settings write), and what came before it with it. */
@@ -256,8 +272,25 @@ export async function openPersistentIndexedDb(dir: string, options: StoreOptions
   const temporaryPath = snapshotPath + ".tmp";
   /** The last entry the snapshot on disk holds: one that waited behind its fold is not written to the journal after it. */
   let foldedUpTo = 0;
-  const ratchetDue = () => holdsRatchet && Date.now() - (statSync(snapshotPath, { throwIfNoEntry: false })?.mtimeMs ?? 0) >= RATCHET_FOLD_MS;
-  const deleteDue = () => holdsDelete && Date.now() - (statSync(snapshotPath, { throwIfNoEntry: false })?.mtimeMs ?? 0) >= DELETE_FOLD_MS;
+  const snapshotAge = () => Date.now() - (statSync(snapshotPath, { throwIfNoEntry: false })?.mtimeMs ?? 0);
+  const ratchetDue = () => holdsRatchet && snapshotAge() >= RATCHET_FOLD_MS;
+  const messageDeleteDue = () => {
+    const since = messageStore?.deletedTextSince();
+    return since !== undefined && Date.now() - since >= DELETE_FOLD_MS;
+  };
+  const deleteDue = () => (holdsDelete && snapshotAge() >= DELETE_FOLD_MS) || messageDeleteDue();
+  const scheduleMessageDeleteFold = () => {
+    if (messageDeleteFold) { clearTimeout(messageDeleteFold); messageDeleteFold = null; }
+    if (!writing || !messageStore) return;
+    const since = messageStore.deletedTextSince();
+    if (since === undefined) return;
+    const wait = Math.max(0, DELETE_FOLD_MS - (Date.now() - since));
+    messageDeleteFold = setTimeout(() => {
+      messageDeleteFold = null;
+      if (writing && messageDeleteDue()) void enqueue(writeSnapshot);
+      else scheduleMessageDeleteFold();
+    }, wait).unref();
+  };
 
   // A process killed in a fold after rows.db took its transactions, before its snapshot (written whole and synced) took
   // the old one's place: rows.db names that snapshot. It is what the store is, and the old journal is in it; the old
@@ -271,12 +304,42 @@ export async function openPersistentIndexedDb(dir: string, options: StoreOptions
   // Load what the disk holds before any connection opens; a snapshot with no journal after it is already what is held.
   const snapshotFound = existsSync(snapshotPath), journalFound = existsSync(journalPath);
   const saved = snapshotFound ? (deserialize(readFileSync(snapshotPath)) as Snapshot) : null;
+  let journal = journalFound ? readFileSync(journalPath) : null;
+  /** The name of the snapshot on disk, which its journal begins with. */
+  let snapshotName = saved?.journal;
+  const named = journal ? follows(journal) : undefined;
+  // A journal that names another snapshot is in this one already: replayed, it would put back rows as they were before
+  // what came between (an upgrade that rewrote them). The process that left it died while it folded.
+  const folded = named !== undefined && snapshotName !== undefined && named !== snapshotName;
+  if (folded) { rmSync(journalPath, { force: true }); journal = null; }
+
+  const savedMessagesStore = saved?.databases.find((d) => d.name === "ghostly")?.stores.find((s) => s.name === "messages");
+  if (!options.restored && saved?.messagesSqlite && messageStore && !messageStore.existedAtOpen) {
+    trees?.db.close();
+    if (!rowsFound) for (const file of [rowsPath, `${rowsPath}-wal`, `${rowsPath}-shm`]) rmSync(file, { force: true });
+    throw new Error("This profile's store is missing messages.sqlite (beside snapshot.bin): its messages cannot be read. Restore the profile from a backup.");
+  }
+  const holdsMessagesSqlite = Boolean(messageStore || saved?.messagesSqlite);
+  const hadLegacyMessages = messageStore !== undefined && (
+    Boolean(savedMessagesStore && (savedMessagesStore.onDisk || savedMessagesStore.rows || savedMessagesStore.records.length > 0))
+    || Boolean(journal && journalTouchesStore(journal, "ghostly", "messages"))
+  );
+  if (hadLegacyMessages && !messageStore!.isMigratedFromLegacy()) {
+    await importLegacyCliMessages(dir, messageStore!);
+    messageStore!.markMigratedFromLegacy();
+    messageStore!.sync();
+  } else if (hadLegacyMessages && messageStore!.wasMigratedAtOpen) {
+    // Re-import any rows written to legacy files after initial migration (e.g. a temporary CLI downgrade or direct fixture).
+    await importLegacyCliMessages(dir, messageStore!, { force: true });
+    messageStore!.sync();
+  }
+
   // A snapshot of format 2 reads its values from the rows it names, once: they move into the trees at this open.
   const rows: RowFile | null = sqlite && saved?.format === 2 && rowsFound ? openRowFile(sqlite, rowsPath) : null;
   /** Stores kept on disk that a snapshot of format 1 had inline, written straight into rows.db by `restore`. */
   let restoredToDisk = false;
   try {
-    if (saved) restoredToDisk = restore(classes, raw._databases, saved, order, { trees, rows, made: rows ? rowRecords(rows) : null, rowsFound, attach: attachTrees, onDisk });
+    if (saved) restoredToDisk = restore(classes, raw._databases, saved, order, { trees, rows, made: rows ? rowRecords(rows) : null, rowsFound, attach: attachTrees, onDisk, delegated });
   } catch (error) {
     rows?.close();
     trees?.db.close();
@@ -284,16 +347,8 @@ export async function openPersistentIndexedDb(dir: string, options: StoreOptions
     if (!rowsFound) for (const file of [rowsPath, `${rowsPath}-wal`, `${rowsPath}-shm`]) rmSync(file, { force: true });
     throw error;
   }
-  /** The name of the snapshot on disk, which its journal begins with. */
-  let snapshotName = saved?.journal;
-  let journal = journalFound ? readFileSync(journalPath) : null;
-  const named = journal ? follows(journal) : undefined;
-  // A journal that names another snapshot is in this one already: replayed, it would put back rows as they were before
-  // what came between (an upgrade that rewrote them). The process that left it died while it folded.
-  const folded = named !== undefined && snapshotName !== undefined && named !== snapshotName;
-  if (folded) { rmSync(journalPath, { force: true }); journal = null; }
   // Trees just written from a snapshot of format 1 hold that snapshot and nothing after it: the whole journal replays.
-  const replayed = journal ? replay(raw._databases, journal, order, { applied: restoredToDisk ? 0 : seq, onTrees }) : { end: 0, closed: !folded, seq: 0, deletes: false };
+  const replayed = journal ? replay(raw._databases, journal, order, { applied: restoredToDisk ? 0 : seq, onTrees, delegated }) : { end: 0, closed: !folded, seq: 0, deletes: false };
   // What the journal had for the trees and SQLite did not: written now, numbered as its last entry.
   seq = Math.max(seq, replayed.seq);
   if (trees) { trees.complete(null, seq); trees.apply(seq); }
@@ -308,11 +363,17 @@ export async function openPersistentIndexedDb(dir: string, options: StoreOptions
   holdsRatchet = !!journal?.includes(RATCHET);
   holdsDelete = replayed.deletes;
   const kept = !!journal && named !== undefined && named === snapshotName && replayed.end === journal.length && journal.length <= KEEP_BYTES && !ratchetDue() && !deleteDue();
-  const rewrite = (journal && !kept) || !snapshotFound || moved;
-  if (rewrite) await writeSnapshot();
+  const needsSqliteMark = messageStore !== undefined && !saved?.messagesSqlite;
+  const rewrite = (journal && !kept) || !snapshotFound || moved || hadLegacyMessages || needsSqliteMark || messageDeleteDue();
+  if (rewrite) await writeSnapshot(hadLegacyMessages);
   rows?.close();
   // Format 2's rows: in the trees now, and the snapshot that named them is gone.
-  if (rows && rewrite) trees!.db.exec("DROP TABLE IF EXISTS rows");
+  if (rows && rewrite) {
+    trees!.db.exec("DROP TABLE IF EXISTS rows");
+    if (hadLegacyMessages) { trees!.scrub(); trees!.sync(); }
+  }
+  messageStore?.onDeletedText(scheduleMessageDeleteFold);
+  scheduleMessageDeleteFold();
 
   // Record what each read-write transaction does, keyed by its rollback log (one array per transaction).
   const storeProto = classes.ObjectStore.prototype as RawStore;
@@ -337,15 +398,19 @@ export async function openPersistentIndexedDb(dir: string, options: StoreOptions
   }
   storeProto.storeRecord = function (this: RawStore, record, noOverwrite, rollbackLog) {
     const key = owned(this, rollbackLog, () => storeRecord.call(this, record, noOverwrite, rollbackLog));
-    if (rollbackLog && !restoring) opsOf(rollbackLog).push({ db: this.rawDatabase.name, store: this.name, kind: "put", key, value: record.value });
+    if (rollbackLog && !restoring && !ownedMessages(this)) opsOf(rollbackLog).push({ db: this.rawDatabase.name, store: this.name, kind: "put", key, value: record.value });
     return key;
   };
   storeProto.deleteRecord = function (this: RawStore, key, rollbackLog) {
     owned(this, rollbackLog, () => deleteRecord.call(this, key, rollbackLog));
-    if (rollbackLog && !restoring) opsOf(rollbackLog).push({ db: this.rawDatabase.name, store: this.name, kind: "delete", key: keyToDisk(key) });
+    if (rollbackLog && !restoring && !ownedMessages(this)) opsOf(rollbackLog).push({ db: this.rawDatabase.name, store: this.name, kind: "delete", key: keyToDisk(key) });
   };
   storeProto.clear = function (this: RawStore, rollbackLog) {
     owned(this, rollbackLog, () => clear.call(this, rollbackLog));
+    if (ownedMessages(this)) {
+      if (!restoring) messageStore!.clearAllMessages();
+      return;
+    }
     if (rollbackLog && !restoring) opsOf(rollbackLog).push({ db: this.rawDatabase.name, store: this.name, kind: "clear" });
   };
   // An index made on a store kept on disk (an upgrade) is a tree there too, emptied of what an earlier one of its name left.
@@ -410,7 +475,7 @@ export async function openPersistentIndexedDb(dir: string, options: StoreOptions
    * A committed transaction's entry, numbered `entry` (its first op says so, where there are trees), from the
    * transaction whose rollback log is `owner`. Written at once, it may fail (a full disk): the reason is given back,
    * and the transaction is to be refused, not completed. "unsynced": written, and its `complete` waits for a sync.
-   * "queued": written behind what the queue holds (a fold, a Blob's entry), and `complete` called once it is: what
+   * "queued": written behind what the queue holds (a fold, a Blob's entry), and `complete` called once a sync covers it: what
    * completed before was on no disk while the fold waited for the sync in flight, and a process killed then lost a
    * text the engine had told the contact it held.
    */
@@ -429,14 +494,19 @@ export async function openPersistentIndexedDb(dir: string, options: StoreOptions
     }
     trees?.complete(owner, entry);
     held++;
+    const done = () => { held--; complete(); };
+    let sharing = false;
     void enqueue(async () => {
       try {
         // In the snapshot of the fold it waited behind, and in rows.db: replayed over that snapshot, which holds the
         // transactions after it too, it brought back what they changed (a file's record, renamed, without its state).
         if (entry <= foldedUpTo) return;
-        if (writeEntry(serialize(await Promise.all(ops.map(async (op) => (op.kind === "put" ? { ...op, value: await blobsToDisk(op.value) } : op)))), lazy ? "lazy" : "now")) {
+        if (writeEntry(serialize(await Promise.all(ops.map(async (op) => (op.kind === "put" ? { ...op, value: await blobsToDisk(op.value) } : op)))), lazy ? "lazy" : "shared")) {
           // A fold it waited behind cleared the mark, with a snapshot taken before it: the new journal holds its delete.
           holdsDelete ||= deleting;
+          // Synced off the thread with the entries written behind it: synced in place, one by one, 800 writes that
+          // committed during a fold held the daemon 2.9 s (3.4 s in all, 0.2 s with no fold).
+          if (!lazy) { sharing = true; shareSync(() => { written(entry); done(); }); return; }
           written(entry);
         }
       } catch (error) {
@@ -445,7 +515,7 @@ export async function openPersistentIndexedDb(dir: string, options: StoreOptions
         failed(error);
         await writeSnapshot().catch(failed);
       }
-    }).then(() => { held--; complete(); });
+    }).then(() => { if (!sharing) done(); });
     return "queued";
   }
 
@@ -634,7 +704,13 @@ export async function openPersistentIndexedDb(dir: string, options: StoreOptions
    * holds, the transactions whose layers go to the trees with it.
    */
   async function capture(journalName: string): Promise<{ snapshot: Snapshot; upTo: number }> {
-    const snapshot: Snapshot = { format: 1, journal: journalName, databases: [] };
+    await unwritten();
+    const snapshot: Snapshot = {
+      format: 1,
+      journal: journalName,
+      ...(holdsMessagesSqlite ? { messagesSqlite: true } : {}),
+      databases: [],
+    };
     const held: SnapshotStore[] = [];
     for (const db of raw._databases.values()) {
       if (db.name === PROBE) continue;
@@ -669,14 +745,27 @@ export async function openPersistentIndexedDb(dir: string, options: StoreOptions
     // Everything is taken in this turn, one point in time: the records held in memory (their Blobs read after), and
     // the stores in rows.db as a reader of it now with their finished transactions' layers, read a page at a time after.
     // An export of 100,000 messages read them all in one turn: the daemon answered nothing for 1.1-1.7 s.
-    const databases: { name: string; version: number; stores: { meta: Omit<SnapshotStore, "records">; records: RawRecord[] | SqlTree }[] }[] = [];
+    type SqliteMsgExport = ReturnType<SqliteMessageStore["exportSnapshotRecords"]>;
+    const databases: { name: string; version: number; stores: { meta: Omit<SnapshotStore, "records">; records: RawRecord[] | SqlTree | SqliteMsgExport }[] }[] = [];
     let reader: TreeFile | null = null;
+    let msgReader: SqliteMsgExport | null = null;
+    await unwritten();
     try {
+      const [{ hasDataKey }, { openRow }] = await Promise.all([
+        import("@ghostly/browser/engine/dataKey"),
+        import("@ghostly/browser/engine/sealedRows"),
+      ]);
+      const decryptRows = hasDataKey();
       for (const db of raw._databases.values()) {
         if (db.name === PROBE) continue;
         const stores: (typeof databases)[number]["stores"] = [];
         for (const store of db.rawObjectStores.values()) {
           if (store.deleted) continue;
+          if (delegated(db.name, store.name) && sqlite) {
+            msgReader = messageStore!.exportSnapshotRecords(sqlite, order);
+            stores.push({ meta: storeMeta(store), records: msgReader });
+            continue;
+          }
           if (!onTrees(store)) { stores.push({ meta: storeMeta(store), records: Array.from(store.records.values(), ({ key, value }) => ({ key, value })) }); continue; }
           reader ??= openTreeReader(sqlite!, rowsPath, classes.constraintError);
           stores.push({ meta: storeMeta(store), records: (store.records.records as unknown as SqlTree).at(reader) });
@@ -698,12 +787,31 @@ export async function openPersistentIndexedDb(dir: string, options: StoreOptions
           out.begin("o");
           for (const [key, value] of Object.entries(meta)) out.value(key, value);
           out.key("records");
+          if ("iterate" in records) {
+            const count = records.count;
+            out.begin("A", count);
+            let written = 0;
+            for (const [key, rawMsg] of records.iterate()) {
+              const opened = decryptRows && db.name === "ghostly" ? await openRow(meta.name, rawMsg) : rawMsg;
+              const value = hasBlob(opened) ? await blobsToDisk(opened) : opened;
+              out.item([key, value]);
+              if (++written % EXPORT_PAGE === 0) await out.flush();
+            }
+            if (written !== count) throw new Error("The store changed while it was exported: try again");
+            out.end("A", count);
+            out.end("o", Object.keys(meta).length + 1);
+            continue;
+          }
           // The count first, as v8 writes an array: a tree's from the same reader, at the same point in time.
           const count = Array.isArray(records) ? records.length : records.size();
           out.begin("A", count);
           let written = 0;
           for (const record of Array.isArray(records) ? records : records.getAllRecords()) {
-            let value = Array.isArray(records) ? await blobsToDisk(record.value) : record.value;
+            const rawValue = decryptRows && db.name === "ghostly" && record.value && typeof record.value === "object"
+              ? await openRow(meta.name, record.value as Record<string, unknown>)
+              : record.value;
+            // rows.db holds no Blob, but may hold an object with the marker's key: it goes out in a marker too.
+            let value = Array.isArray(records) || hasBlob(rawValue) ? await blobsToDisk(rawValue) : rawValue;
             // A chat's ratchet (WISP 4xx) is this profile's alone, here: a backup never carries it, so a restored copy
             // seals with keys of its own, never the ones this profile goes on using.
             if (meta.name === "links" && value && typeof value === "object" && "ratchetState" in value) {
@@ -723,7 +831,10 @@ export async function openPersistentIndexedDb(dir: string, options: StoreOptions
       out.end("A", databases.length);
       out.end("o", 2);
       await out.flush();
-    } finally { reader?.db.close(); }
+    } finally {
+      msgReader?.close();
+      reader?.db.close();
+    }
   }
 
   async function snapshotToDisk(scrub = false) {
@@ -731,6 +842,7 @@ export async function openPersistentIndexedDb(dir: string, options: StoreOptions
     await synced();
     // The snapshot holds what the journal's entries said, the relaxed ones too: no sync of them runs while it is written.
     if (relaxed) { clearTimeout(relaxed); relaxed = null; }
+    if (messageDeleteFold) { clearTimeout(messageDeleteFold); messageDeleteFold = null; }
     const name = randomBytes(8).toString("hex");
     const { snapshot, upTo } = await capture(name);
     // The trees the schema has at this point in time, as the snapshot names them.
@@ -752,7 +864,13 @@ export async function openPersistentIndexedDb(dir: string, options: StoreOptions
       trees.apply(upTo, name);
     }
     try {
-      if (scrub) trees?.scrub();
+      if (scrub) {
+        trees?.scrub();
+        messageStore?.scrub();
+      } else {
+        if (messageStore?.deletedTextSince() !== undefined) messageStore.optimizeFts();
+        messageStore?.sync();
+      }
       trees?.sync();
       renameSync(temporaryPath, snapshotPath);
     } catch (error) {
@@ -764,14 +882,21 @@ export async function openPersistentIndexedDb(dir: string, options: StoreOptions
     }
     foldedUpTo = upTo;
     // Trees of stores and indexes gone from the schema: once no snapshot on disk names them, nor the schema now.
-    try { if (live) trees!.sweep(new Set([...live, ...liveTrees()])); } catch (error) { process.stderr.write(`ghostly: storage: old trees not removed: ${error instanceof Error ? error.message : String(error)}\n`); }
+    try {
+      if (live) {
+        const keep = new Set([...live, ...liveTrees()]);
+        if (trees!.sweep(keep) && scrub) { trees!.scrub(); trees!.sync(); }
+      }
+    } catch (error) { process.stderr.write(`ghostly: storage: old trees not removed: ${error instanceof Error ? error.message : String(error)}\n`); }
     snapshotName = name;
     if (relaxed) { clearTimeout(relaxed); relaxed = null; }
+    if (messageDeleteFold) { clearTimeout(messageDeleteFold); messageDeleteFold = null; }
     if (journalFd !== null) { closeSync(journalFd); journalFd = null; }
     rmSync(journalPath, { force: true });
     marked = true;
     holdsRatchet = false;
     holdsDelete = false;
+    scheduleMessageDeleteFold();
   }
 
   /** What `close` leaves: a short journal with the mark at its end, synced (its relaxed entries too), or a fresh snapshot. */
@@ -799,6 +924,25 @@ export async function openPersistentIndexedDb(dir: string, options: StoreOptions
       await new Promise((resolve) => setImmediate(resolve));
       quiet = busy() ? 0 : quiet + 1;
     }
+  }
+
+  /**
+   * Resolves in a turn where no running transaction has written to a store held in memory (or after `CLOSE_WAIT_MS`):
+   * fake-indexeddb puts its writes in the records at once and takes them back if it aborts. A fold read them meanwhile,
+   * and its snapshot kept what the transaction never committed (a refused write, after a restart), or a part of what it
+   * did (its other part in the journal entry a process killed then never wrote). One that commits meanwhile waits behind
+   * the fold in the queue (`append`): the snapshot holds it, whole.
+   */
+  async function unwritten() {
+    const until = Date.now() + CLOSE_WAIT_MS;
+    while (Date.now() < until && writesHeld()) await new Promise((resolve) => setImmediate(resolve));
+  }
+
+  function writesHeld() {
+    return [...raw._databases.values()].some((db) => db.transactions.some((transaction) => {
+      const { _state, _rollbackLog } = transaction as RawTransaction;
+      return _state !== "finished" && !!pending.get(_rollbackLog)?.some((op) => { const store = db.rawObjectStores.get(op.store); return !store || !disk(store); });
+    }));
   }
 
   /** Whether a transaction is running or waiting to, or for the sync or the queued write that tells the engine it completed. */
@@ -845,6 +989,8 @@ export async function openPersistentIndexedDb(dir: string, options: StoreOptions
     async close() {
       // Once: what comes after (a second close) finds the rows closed, and nothing left to write.
       if (!writing) return;
+      if (messageDeleteFold) { clearTimeout(messageDeleteFold); messageDeleteFold = null; }
+      messageStore?.onDeletedText(null);
       await settled();
       await enqueue(leave);
       // rows.db up to date at close: the next start has nothing of the journal to put in it again.
@@ -852,6 +998,7 @@ export async function openPersistentIndexedDb(dir: string, options: StoreOptions
       writing = false;
       if (journalFd !== null) { closeSync(journalFd); journalFd = null; }
       trees?.db.close();
+      messageStore?.close();
     },
     journalBytes,
     async exportSnapshot(path: string) {
@@ -1114,8 +1261,12 @@ const uncopied = new WeakSet<object>();
 /**
  * fake-indexeddb copies every value a read hands out (`structuredClone`), as it must for its tree, which keeps the
  * values. A store kept on disk read its values from rows.db just now (v8 made them), and copying them again made a
- * whole-chat read 1.6 times the cost of one in memory. Its `get` and `getAll`, and an index's (which read through the
- * store's `getValue`), hand those out as they are (`handOut`).
+ * whole-chat read 1.6 times the cost of one in memory. Its `get` and `getAll`, and an index's, hand those out as they
+ * are (`handOut`).
+ *
+ * An index's `getAll` read each record it names through the store's `getValue`, one rows.db read each: `file list` in
+ * a chat of 1,600 files held a daemon 155 ms. It takes the record keys off the index first, in its order and up to
+ * its count, then reads them all in a few (`SqlTree.getMany`), the transaction's own writes over rows.db as `get` has.
  */
 function readWithoutCopy(classes: RawClasses) {
   const storeProto = classes.ObjectStore.prototype as RawStore;
@@ -1135,6 +1286,18 @@ function readWithoutCopy(classes: RawClasses) {
       if (values.length >= most) break;
     }
     return values;
+  };
+  const indexProto = classes.Index.prototype as RawIndex;
+  const indexGetAllValues = indexProto.getAllValues;
+  indexProto.getAllValues = function (this: RawIndex, range, count, direction) {
+    const tree = this.rawObjectStore.records.records;
+    if (!(tree instanceof SqlTree)) return indexGetAllValues.call(this, range, count, direction);
+    const keys: Key[] = [], most = count || Infinity;
+    for (const entry of this.records.values(range, direction)) {
+      keys.push(entry.value);
+      if (keys.length >= most) break;
+    }
+    return tree.getMany(keys).map((record) => (record === undefined ? undefined : handOut(record.value)));
   };
 }
 
@@ -1256,6 +1419,58 @@ export function keyOrder(cmp: (a: Key, b: Key) => number): (a: Key, b: Key) => n
 }
 
 /**
+ * A few small stores of the store in `dir`, read from its files without opening it and never written: the snapshot,
+ * then the whole entries of the journal after it. The process that holds the store (a daemon) may fold meanwhile: it
+ * renames a new snapshot in, then removes the journal, so a snapshot read before a fold and a journal read after it
+ * miss what the journal held. The two are read again until the snapshot is the same file before and after both reads,
+ * and the journal follows it. Only stores kept inline and their string keys; a store kept in rows.db reads as empty,
+ * and so does one the files do not have.
+ */
+export function peekStores(dir: string, db: string, names: string[]): Map<string, Map<string, unknown>> {
+  const snapshotPath = join(dir, SNAPSHOT);
+  /** Which file the snapshot is: a fold's rename puts another one (another inode) there. */
+  const which = () => { const found = statSync(snapshotPath, { throwIfNoEntry: false }); return found ? `${found.ino}:${found.size}:${found.mtimeMs}` : ""; };
+  for (let attempt = 1; ; attempt++) {
+    const found = new Map(names.map((name) => [name, new Map<string, unknown>()]));
+    const before = which();
+    const saved = before ? (deserialize(readFileSync(snapshotPath)) as Snapshot) : null;
+    for (const store of saved?.databases.find((one) => one.name === db)?.stores ?? []) {
+      const into = found.get(store.name);
+      if (!into || store.onDisk || store.rows) continue;
+      for (const [key, value] of store.records) if (typeof key === "string") into.set(key, value);
+    }
+    let journal: Buffer | null = null;
+    try { journal = readFileSync(join(dir, JOURNAL)); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+    const named = journal ? follows(journal) : undefined;
+    if (which() !== before) {
+      if (attempt < PEEK_TRIES) continue;
+      throw new Error("The store was folded again at each read");
+    }
+    // One that follows another snapshot is in this one already (its fold died before removing it), as an open reads it.
+    if (!journal || (named !== undefined && saved?.journal !== undefined && named !== saved.journal)) return found;
+    for (let offset = 0; offset + 4 <= journal.length;) {
+      const length = journal.readUInt32BE(offset);
+      if (offset + 4 + length > journal.length) break;
+      let ops: Op[];
+      try { ops = deserialize(journal.subarray(offset + 4, offset + 4 + length)) as Op[]; } catch { break; }
+      offset += 4 + length;
+      for (const op of ops) {
+        const into = op.db === db ? found.get(op.store) : undefined;
+        if (!into) continue;
+        if (op.kind === "clear") into.clear();
+        else if (op.kind === "put") { if (typeof op.key === "string") into.set(op.key, op.value); }
+        else {
+          const key = keyFromDisk(op.key);
+          if (key instanceof IDBKeyRange) { for (const held of [...into.keys()]) if (key.includes(held)) into.delete(held); }
+          else if (typeof key === "string") into.delete(key);
+        }
+      }
+    }
+    return found;
+  }
+}
+
+/**
  * The snapshot's records come in key order (as `writeSnapshot` walks them), so each store's tree and each index's are
  * built whole from sorted arrays: storing record by record compared every key down the tree, a 70,000-message profile
  * took seconds. A snapshot not in order (never written so) is stored record by record.
@@ -1264,6 +1479,8 @@ interface RestoreDisk {
   trees: TreeFile | null; rows: RowFile | null; made: ReturnType<typeof rowRecords> | null; rowsFound: boolean; attach: (store: RawStore) => void;
   /** The stores kept in rows.db: one a snapshot of format 1 has inline is written there at once, never into memory. */
   onDisk: (db: string, store: string) => boolean;
+  /** Stores owned by an external backend (`SqliteMessageStore`), whose schema stays in IndexedDB with zero records here. */
+  delegated?: (db: string, store: string) => boolean;
 }
 
 /** Whether it wrote a store of format 1 into rows.db (the snapshot is to be written again, of format 3). */
@@ -1272,10 +1489,10 @@ function restore(classes: RawClasses, databases: Map<string, RawDatabase>, snaps
   if (snapshot.format !== 1 && !disk.trees) throw new Error(`This profile keeps its messages in rows.db, which needs Node 22.13 or newer (this is ${process.version}). Update Node to open it.`);
   // Gone, or without what the snapshot names (made empty by an open that failed): the same, and never read as no messages.
   const missing = new Error("This profile's store is missing rows.db (beside snapshot.bin): its messages cannot be read. Restore the profile from a backup.");
-  const named = snapshot.format === 2 && snapshot.databases.some((db) => db.stores.some((store) => store.rows?.ids.some((id) => id >= 0)));
+  const named = snapshot.format === 2 && snapshot.databases.some((db) => db.stores.some((store) => !disk.delegated?.(db.name, store.name) && store.rows?.ids.some((id) => id >= 0)));
   if (snapshot.format === 2 && (!disk.rowsFound || !disk.rows || (named && disk.rows.count() === 0))) throw missing;
   const kept = (db: string, store: SnapshotStore) => disk.trees!.has(db, store.name) && store.indexes.every((index) => disk.trees!.has(db, store.name, index.name));
-  if (snapshot.format === 3 && (!disk.rowsFound || snapshot.databases.some((db) => db.stores.some((store) => store.onDisk && !kept(db.name, store))))) throw missing;
+  if (snapshot.format === 3 && (!disk.rowsFound || snapshot.databases.some((db) => db.stores.some((store) => !disk.delegated?.(db.name, store.name) && store.onDisk && !kept(db.name, store))))) throw missing;
   const intern = interner();
   let written = false;
   for (const saved of snapshot.databases) {
@@ -1289,6 +1506,7 @@ function restore(classes: RawClasses, databases: Map<string, RawDatabase>, snaps
         store.rawIndexes.set(i.name, index);
       }
       db.rawObjectStores.set(s.name, store);
+      if (disk.delegated?.(saved.name, s.name)) continue;
       if (s.onDisk) { disk.attach(store); continue; }
       if (s.rows) {
         const kept = s.rows;
@@ -1441,7 +1659,19 @@ function deletes(op: Op): boolean {
 }
 
 /** The trees' part of a replay: entries up to `applied` are in SQLite already, and a store on trees keeps its indexes. */
-interface ReplayTrees { applied: number; onTrees: (store: RawStore) => boolean }
+interface ReplayTrees { applied: number; onTrees: (store: RawStore) => boolean; delegated?: (db: string, store: string) => boolean }
+
+function journalTouchesStore(journal: Buffer, dbName: string, storeName: string): boolean {
+  for (let offset = 0; offset + 4 <= journal.length;) {
+    const length = journal.readUInt32BE(offset);
+    if (offset + 4 + length > journal.length) break;
+    let ops: Op[];
+    try { ops = deserialize(journal.subarray(offset + 4, offset + 4 + length)) as Op[]; } catch { break; }
+    offset += 4 + length;
+    if (ops.some((op) => op.db === dbName && op.store === storeName)) return true;
+  }
+  return false;
+}
 
 /**
  * Replays whole entries; a torn last entry (the process died mid-write) was never acknowledged and is dropped.
@@ -1484,6 +1714,7 @@ function replayEntries(databases: Map<string, RawDatabase>, journal: Buffer, tou
     if (entry !== undefined) last = Math.max(last, entry);
     deleted ||= ops.some(deletes);
     for (const op of ops) {
+      if (trees.delegated?.(op.db, op.store)) continue;
       const store = databases.get(op.db)?.rawObjectStores.get(op.store);
       if (!store) continue;
       const onTrees = trees.onTrees(store);
@@ -1540,15 +1771,20 @@ function keyFromDisk(key: Key): Key {
   return IDBKeyRange.bound(range.lower, range.upper, range.lowerOpen, range.upperOpen);
 }
 
+/** A Blob, or an object of the app's that has the marker's key itself (`blobsToDisk`): what goes to disk changed. */
 function hasBlob(value: unknown, depth = 0): boolean {
   if (value instanceof Blob) return true;
   if (!value || typeof value !== "object" || depth > 32 || ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return false;
   if (value instanceof Map) { for (const [k, v] of value) if (hasBlob(k, depth + 1) || hasBlob(v, depth + 1)) return true; return false; }
+  if (Object.hasOwn(value, BLOB)) return true;
   for (const item of Object.values(value)) if (hasBlob(item, depth + 1)) return true;
   return false;
 }
 
-/** v8 cannot serialize a Blob: it goes to disk as its bytes and type, and comes back a Blob. */
+/**
+ * v8 cannot serialize a Blob: it goes to disk as its bytes and type, and comes back a Blob. An object of the app's
+ * that has the marker's key itself (a contact's data can) goes in a marker too, as it is, so it never comes back a Blob.
+ */
 async function blobsToDisk(value: unknown, depth = 0): Promise<unknown> {
   if (!hasBlob(value, depth)) return value;
   if (value instanceof Blob) return { [BLOB]: { type: value.type, bytes: new Uint8Array(await value.arrayBuffer()) } };
@@ -1556,16 +1792,19 @@ async function blobsToDisk(value: unknown, depth = 0): Promise<unknown> {
   if (value instanceof Map) return new Map(await Promise.all([...value].map(async ([k, v]) => [k, await blobsToDisk(v, depth + 1)] as const)));
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value as object)) out[k] = await blobsToDisk(v, depth + 1);
-  return out;
+  return Object.hasOwn(out, BLOB) ? { [BLOB]: { kept: out } } : out;
 }
+/** Only a marker this store wrote is one: its key alone, holding bytes (which no JSON makes) or an object it kept. */
 function blobsFromDisk(value: unknown, depth = 0): unknown {
   if (!value || typeof value !== "object" || depth > 32 || ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return value;
-  const blob = (value as Record<string, { type: string; bytes: Uint8Array }>)[BLOB];
-  if (blob) return new Blob([blob.bytes as BlobPart], { type: blob.type });
   if (Array.isArray(value)) return value.map((item) => blobsFromDisk(item, depth + 1));
   if (value instanceof Map) return new Map([...value].map(([k, v]) => [k, blobsFromDisk(v, depth + 1)]));
   if (Object.getPrototypeOf(value) !== Object.prototype) return value;
+  const marker = Object.keys(value).length === 1 ? (value as Record<string, unknown>)[BLOB] : undefined;
+  const { type, bytes, kept } = (marker && typeof marker === "object" ? marker : {}) as { type?: unknown; bytes?: unknown; kept?: unknown };
+  if (bytes instanceof Uint8Array && typeof type === "string") return new Blob([bytes as BlobPart], { type });
+  const fields = kept && typeof kept === "object" && Object.getPrototypeOf(kept) === Object.prototype ? kept : value;
   const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value)) out[k] = blobsFromDisk(v, depth + 1);
+  for (const [k, v] of Object.entries(fields)) out[k] = blobsFromDisk(v, depth + 1);
   return out;
 }

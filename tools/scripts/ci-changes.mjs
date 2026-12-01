@@ -15,8 +15,9 @@
 // draft, whose run (ready_for_review) plans everything again. Drafts are pushed often, by many sessions at once: the
 // full run is about 14 jobs, 2 of them on macOS, and the free plan runs about 20 jobs at a time, 5 on macOS.
 //
-// A ready pull request that already has `queue` and is behind its base gets the fast tier too (queuedBehind, ci.yml
-// passes --draft=true --queued=true): the merge train's batch, built on the base's tip, runs everything for it.
+// A ready pull request that already has `queue` and is behind its base, or at its tip with others in line, gets the fast
+// tier too (queuedBehind, ci.yml passes --draft=true --queued=true): the merge train's batch, built on the base's tip,
+// runs everything for it. One whose fast tier already passed on its head waits a few minutes for `queue` first.
 
 import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -49,6 +50,8 @@ export const RUST_INPUTS = [
   "packages/core/src/clipboardGuard.ts",
   // dropped_files.rs: tests keep the drop input and the read-by-token answer the same as the page's.
   "apps/ui/src/lib/pastedFiles.ts",
+  // message_store.rs: a test keeps its escrow index's filter and version the same as the engine's.
+  "packages/browser/src/shared/plsEscrowFilter.ts",
 ];
 
 /**
@@ -76,6 +79,19 @@ export const WEBSITE_INPUTS = [
   "docs/DHT-DELIVERY.md",
   ".github/CONTRIBUTING.md",
   ".github/SECURITY.md",
+  // Linked from a published document: sync-references.mjs stops at a link to one that was renamed or deleted.
+  "docs/APPS.md",
+  "docs/ARCHITECTURE.md",
+  "docs/BROWSER.md",
+  "docs/OIDC-PROVIDERS.md",
+  "docs/RELAYS.md",
+  "docs/SECURITY-REVIEW.md",
+  "docs/TRANSPORTS.md",
+  "docs/WALLETS.md",
+  "docs/WEB.md",
+  "e2e/README.md",
+  "packages/browser/src/engine/paymentAdapters/PROVIDERS.md",
+  "packages/browser/src/proofs/PROOFS.md",
   // Carried in /llms-full.txt by apps/website/scripts/llms.mjs (KEY_DOCS).
   "docs/CLI.md",
   "docs/AI-AGENTS.md",
@@ -132,8 +148,15 @@ export const WEBSITE_INPUTS = [
   // pkarr-ttl.test.mjs checks the site's text against it.
   "packages/core/src/didDht.ts",
   "packages/core/src/pkarr.ts",
-  // The jobs themselves.
+  // group-calls.test.mjs checks the site's text against the group header's call button, the Linux Desktop's refusal
+  // and the CLI's group commands, and the chat guide's group section with it.
+  "apps/ui/src/pages/GroupChat.tsx",
+  "apps/ui/src/desktop/groupCallSupport.ts",
+  "packages/cli/src/commands/groups.ts",
+  "docs/CHAT.md",
+  // The jobs themselves, and the Node setup both install with.
   ".github/workflows/ci.yml",
+  ".github/actions/node-npm/",
 ];
 
 /**
@@ -283,22 +306,170 @@ export async function draftBehind({ sha, run, pull, repo, api, settle = () => ne
 
 /** The label that puts a pull request in the merge train's line (merge-train.mjs's LABEL.queue). */
 export const QUEUE = "queue";
+/** The label that keeps one in line without boarding (merge-train.mjs's HOLD). */
+export const HOLD = "queue:hold";
+/** The gate's name in a draft's run (merge-train.mjs's DRAFT_GATE). */
+export const DRAFT_GATE = "CI Success (draft)";
+/**
+ * How many times, `settle` apart (15 s), a ready pull request whose fast tier is already green asks again for `queue`:
+ * about 3 minutes. The feeder adds it only once that gate is green, on a pass every 60 s that can take as long again
+ * (108 s seen), and the train then cancels a full run started without it (about 19 runner-min, 2-4 of them on macOS).
+ */
+export const QUEUE_POLLS = 12;
 
 /**
- * How many commits of its base a ready pull request labelled `queue` lacks, or 0. Behind its base, it runs the fast tier
- * as a draft does: the merge train boards it on its green "CI Success (draft)" and builds the batch on the base's tip,
- * whose full run is the gate, and it cancels the pull request's own full run, which it would never land on. At the
- * base's tip it runs everything: the train lands a lone pull request on its own run there, and rebases one that is
- * behind onto the tip first, so that run plans everything. Without `queue` (`queue:priority` alone too) it runs
- * everything, as before: the owner adds `queue` before `gh pr ready`, once the fast tier is green.
- * @param {{ pull: number, sha: string, api: (path: string) => Promise<any> }} pr  `pull` is the pull request's number
- * @returns {Promise<number>}
+ * The green "CI Success (draft)" of another CI run of this pull request on this head, or null.
+ * @param {{ sha: string, run: number, pull: number, repo: string, api: (path: string) => Promise<any> }} pr
+ * @returns {Promise<string | null>} that run's address
  */
-export async function queuedBehind({ pull, sha, api }) {
-  const { labels, base } = await api(`pulls/${pull}`);
-  if (!labels?.some((l) => l.name === QUEUE)) return 0;
-  const { behind_by: behind } = await api(`compare/${base.ref}...${sha}`);
-  return Number.isInteger(behind) && behind > 0 ? behind : 0;
+export async function draftGreen({ sha, run, pull, repo, api }) {
+  const { workflow_runs: runs } = await api(`actions/workflows/ci.yml/runs?event=pull_request&head_sha=${sha}&per_page=100`);
+  const green = runs
+    .filter(
+      (r) =>
+        r.id !== run &&
+        r.head_sha === sha &&
+        r.path === ".github/workflows/ci.yml" &&
+        r.head_repository?.full_name === repo &&
+        r.pull_requests?.some((p) => p.number === pull) &&
+        r.status === "completed" &&
+        r.conclusion === "success",
+    )
+    .sort((a, b) => b.id - a.id);
+  for (const r of green) {
+    const { jobs } = await api(`actions/runs/${r.id}/jobs?per_page=100`);
+    if (jobs.some((j) => j.name === DRAFT_GATE && j.conclusion === "success")) return r.html_url;
+  }
+  return null;
+}
+
+/** How many pages of a base's open pull requests `inLine` reads (100 each): past them it does not know, so it says none. */
+export const LINE_PAGES = 3;
+
+/**
+ * Whether a pull request's head is red in CI: its newest run of ci.yml on that head (a cancelled or skipped one says
+ * nothing, as for the train) ended failed. The train never boards such a one (merge-train.mjs's `waiting`): it waits in
+ * line until a re-run or a push, so it is no company to ride a batch with. A run still going, a re-run too, is not red.
+ * @param {{ sha: string, repo?: string, api: (path: string) => Promise<any> }} head
+ */
+export async function redHead({ sha, repo, api }) {
+  const { workflow_runs: runs } = await api(`actions/workflows/ci.yml/runs?event=pull_request&head_sha=${sha}&per_page=100`);
+  const newest = runs
+    .filter(
+      (r) =>
+        r.head_sha === sha &&
+        r.path === ".github/workflows/ci.yml" &&
+        (repo === undefined || r.head_repository?.full_name === repo) &&
+        !(r.status === "completed" && (r.conclusion === "cancelled" || r.conclusion === "skipped")),
+    )
+    .sort((a, b) => b.id - a.id)[0];
+  return newest?.status === "completed" && (newest.conclusion === "failure" || newest.conclusion === "timed_out");
+}
+
+/**
+ * Another pull request into `base` in the merge train's line that can board with this one, as a one-item list, or an
+ * empty one: labelled `queue`, not `queue:hold`, not a draft, not from a fork (they never board), not the train's own
+ * batch, and not red in CI on its head (`redHead`: it never boards until a re-run or a push, so 2026-11-30's #9580 rode
+ * no batch behind two such ones and waited an hour for its full run). Each is read in turn, up to the first that can
+ * board. Up to LINE_PAGES pages: one found past a full last page cannot be told from none, and none is the answer that
+ * plans everything.
+ * @param {{ pull: number, base: string, repo?: string, api: (path: string) => Promise<any> }} pr
+ * @returns {Promise<number[]>}
+ */
+export async function inLine({ pull, base, repo, api }) {
+  for (let page = 1; page <= LINE_PAGES; page++) {
+    const open = await api(`pulls?base=${base}&state=open&per_page=100&page=${page}`);
+    const queued = open.filter((p) => {
+      const has = (name) => p.labels?.some((l) => l.name === name);
+      const fork = repo !== undefined && p.head?.repo?.full_name !== repo;
+      return p.number !== pull && has(QUEUE) && !has(HOLD) && !p.draft && !fork && !p.head?.ref?.startsWith("batch/");
+    });
+    for (const p of queued) if (!(await redHead({ sha: p.head?.sha, repo, api }))) return [p.number];
+    if (open.length < 100) return [];
+  }
+  return [];
+}
+
+/** merge-train.mjs's position comment, and the mark in it of the head it rebased a lone pull request to. */
+const POSITION = "<!-- merge-train:position -->";
+const ALONE = /<!-- merge-train:alone (\{.*?\}) -->/;
+
+/**
+ * Whether `sha` is the merge train's own rebase of a lone pull request: its position comment's alone mark names it (the
+ * train writes the mark before the push). The train lands that one only on its own full run (flyAlone), whoever else is
+ * in line. A comment list past LINE_PAGES pages is a doubt, and counts as yes: everything runs. Anyone may write a
+ * comment that looks like the train's; one that does only makes its own pull request run everything.
+ * @param {{ pull: number, sha: string, api: (path: string) => Promise<any> }} pr
+ */
+export async function trainRebased({ pull, sha, api }) {
+  for (let page = 1; page <= LINE_PAGES; page++) {
+    const comments = await api(`issues/${pull}/comments?per_page=100&page=${page}`);
+    for (const c of comments) {
+      if (!c.body?.includes(POSITION)) continue;
+      const mark = c.body.match(ALONE)?.[1];
+      try {
+        if (mark && JSON.parse(mark).sha === sha) return true;
+      } catch {
+        // Not a mark the train wrote: it says nothing.
+      }
+    }
+    if (comments.length < 100) return false;
+  }
+  return true;
+}
+
+/**
+ * Whether a pull request changes a workflow (a file under .github/workflows/, by its name now or before a rename). The
+ * merge train never boards such a one or rebases it (the queue app may not push workflows): it lands it only alone, on
+ * its own CI Success at the tip. A file list past LINE_PAGES pages is a doubt, and counts as yes.
+ * @param {{ pull: number, api: (path: string) => Promise<any> }} pr
+ */
+export async function changesWorkflow({ pull, api }) {
+  const workflow = (name) => typeof name === "string" && name.startsWith(".github/workflows/");
+  for (let page = 1; page <= LINE_PAGES; page++) {
+    const files = await api(`pulls/${pull}/files?per_page=100&page=${page}`);
+    if (files.some((f) => workflow(f.filename) || workflow(f.previous_filename))) return true;
+    if (files.length < 100) return false;
+  }
+  return true;
+}
+
+/**
+ * Whether a ready pull request labelled `queue` runs the fast tier as a draft does, or null: the merge train boards it
+ * on its green "CI Success (draft)" and builds the batch on the base's tip, whose full run is the gate, and it cancels
+ * the pull request's own full run, which it would never land on. So when its head is behind its base (`behind`
+ * commits), and at the base's tip when others are already in line (`line`): the train lands a pull request alone on
+ * its own run only as the front of a short line (merge-train.mjs's holdBatch), so behind another one it rides the next
+ * batch. At the tip with nobody else in line it runs everything: the train lands it alone on that run. So does the
+ * train's own rebase of a lone pull request (trainRebased), whoever is in line: the train sends one alone when the others
+ * cannot board yet, and lands it only on its full run; planned fast, it was rebased again every 20 minutes and held the
+ * line for good. That is also how one at the tip with no full run gets it, should the others leave the line first. And
+ * so does one that changes a workflow (changesWorkflow): the train lands it only alone, on its own full run at the tip. Without `queue` (`queue:priority` alone too) it runs everything, as before, but one whose fast
+ * tier is already green on this head (it left draft once that passed) first waits up to QUEUE_POLLS for the feeder's
+ * `queue`: it stops waiting, and runs everything, as soon as it gets `queue:hold`, turns back into a draft or gets
+ * another head.
+ * @param {{ pull: number, sha: string, api: (path: string) => Promise<any>, run?: number, repo?: string, settle?: () => Promise<void>, polls?: number }} pr
+ *   `pull` is the pull request's number, `run` this run's id; without `run` it does not wait
+ * @returns {Promise<{ behind: number, line: number[] } | null>}
+ */
+export async function queuedBehind({ pull, sha, api, run, repo, settle = () => new Promise((r) => setTimeout(r, SETTLE_MS)), polls = QUEUE_POLLS }) {
+  let pr = await api(`pulls/${pull}`);
+  const has = (name) => pr.labels?.some((l) => l.name === name);
+  const waits = () => !has(HOLD) && !pr.draft && pr.head?.sha === sha;
+  if (!has(QUEUE) && !(run && waits())) return null;
+  const { behind_by: behind } = await api(`compare/${pr.base.ref}...${sha}`);
+  if (!(Number.isInteger(behind) && behind >= 0)) return null;
+  const line = behind > 0 ? [] : await inLine({ pull, base: pr.base.ref, repo, api });
+  if (behind === 0 && (!line.length || (await changesWorkflow({ pull, api })) || (await trainRebased({ pull, sha, api })))) return null;
+  if (has(QUEUE)) return { behind, line };
+  if (!(await draftGreen({ sha, run, pull, repo, api }))) return null;
+  for (let i = 0; i < polls; i++) {
+    await settle();
+    pr = await api(`pulls/${pull}`);
+    if (!waits()) return null;
+    if (has(QUEUE)) return { behind, line };
+  }
+  return null;
 }
 
 // A writer's base change, and GitHub's own when the old base branch was deleted (it tried: failed counts too).
@@ -322,7 +493,7 @@ async function retargeted(api, pulls) {
  * @param {string[] | null} files  null: the files are not known (a push, a list too long to read): every path gate is on
  * @param {{ draft: boolean, queued?: boolean, tested?: boolean, superseded?: boolean }} options  tested: a push to dev
  *   whose tree a green run already tested; superseded: one a newer push's run covers (supersededBy), planned as tested;
- *   queued: a ready pull request with `queue` behind its base (queuedBehind), planned as a draft
+ *   queued: a ready pull request with `queue` behind its base or others in line (queuedBehind), planned as a draft
  */
 export function plan(files, { draft, queued = false, tested = false, superseded = false }) {
   // Only Tauri Backend runs: only a push to dev saves the Cargo cache that pull requests restore. It looks the cache up
@@ -354,7 +525,7 @@ export function plan(files, { draft, queued = false, tested = false, superseded 
     const fast = ["lint and types", "the affected unit tests", ...(site ? ["Website"] : []), ...(rust ? ["Tauri Backend"] : [])];
     why.push(
       queued
-        ? `Queued and behind its base: the fast tier only (${fast.join(", ")}). The merge train boards it on this run, and its batch's full run is the gate`
+        ? `Queued, behind its base or behind others in line: the fast tier only (${fast.join(", ")}). The merge train boards it on this run, and its batch's full run is the gate`
         : `Draft: the fast tier only (${fast.join(", ")}). Leaving draft runs everything`,
     );
   }
@@ -393,16 +564,18 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     else console.log("This pull request left draft after this run's event, and no run of leaving draft waits behind this one: everything runs");
     process.exit(behind ? 0 : 1);
   }
-  // A ready pull request: exits 0 when it has `queue` and its head is behind its base (see queuedBehind), else 1. Any
-  // doubt is a 1: the run plans everything, as before.
+  // A ready pull request: exits 0 when it has `queue` (or gets it soon after its fast tier passed on this head) and its
+  // head is behind its base, or at the tip with others in line (see queuedBehind), else 1. Any doubt is a 1: the run
+  // plans everything, as before.
   if (process.argv.includes("--queued-behind")) {
-    const { PR_HEAD_SHA: sha, PR_NUMBER: pull } = process.env;
-    const behind = await queuedBehind({ pull: Number(pull), sha, api }).catch((e) => {
+    const { PR_HEAD_SHA: sha, PR_NUMBER: pull, GITHUB_RUN_ID: run, GITHUB_REPOSITORY: repo } = process.env;
+    const queued = await queuedBehind({ pull: Number(pull), sha, api, run: Number(run), repo }).catch((e) => {
       console.log(`::notice::Could not read whether this pull request is queued behind its base (${e.message}): everything runs`);
-      return 0;
+      return null;
     });
-    if (behind) console.log(`::notice::This pull request has \`${QUEUE}\` and its head is ${behind} commit(s) behind its base: the merge train's batch runs everything, so this run runs the fast tier`);
-    process.exit(behind ? 0 : 1);
+    if (queued?.behind) console.log(`::notice::This pull request has \`${QUEUE}\` and its head is ${queued.behind} commit(s) behind its base: the merge train's batch runs everything, so this run runs the fast tier`);
+    else if (queued) console.log(`::notice::This pull request has \`${QUEUE}\` at its base's tip, behind ${queued.line.map((n) => `#${n}`).join(", ")} in line: the merge train boards it with them, and their batch runs everything, so this run runs the fast tier`);
+    process.exit(queued ? 0 : 1);
   }
   const queued = process.argv.includes("--queued=true");
   let files = null;

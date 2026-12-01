@@ -30,6 +30,25 @@ function CopyIcon() {
  */
 export function GroupLinkPanel({ group, large = false }: { group: GroupView; large?: boolean }) {
   const { t } = useI18n();
+  // What became of the link while the panel is open, said once: the address field took another link, or the panel
+  // swapped to its "off" line, and nothing read either. The admin hears their New link; a member, what the admin did.
+  // The admin's own Turn off and Turn on say themselves: the focus moves to the button in the pressed one's place.
+  const url = groupLinkUrl(group), urlWas = useRef(url);
+  const [changed, setChanged] = useState("");
+  useEffect(() => {
+    const was = urlWas.current;
+    urlWas.current = url;
+    if (was === url) return;
+    setChanged(group.isAdmin ? (was && url ? t("group.link.resetDone") : "") : url ? t("group.link.madeNew") : t("group.link.turnedOff"));
+  }, [url, group.isAdmin, t]);
+  return <>
+    <LinkPanel group={group} large={large} />
+    <p role="status" data-testid="group-link-live" className="sr-only">{changed}</p>
+  </>;
+}
+
+function LinkPanel({ group, large }: { group: GroupView; large: boolean }) {
+  const { t } = useI18n();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Problem | null>(null);
   const [said, setSaid] = useState<"" | "copied" | "shared">("");
@@ -76,12 +95,12 @@ export function GroupLinkPanel({ group, large = false }: { group: GroupView; lar
   const note = full ? t("group.link.full", { count: cap }) : community ? t("group.link.noteCommunity", { count: cap }) : t("group.link.note", { count: cap });
 
   // A community member's panel stays open while the admin turns the link off (the Share dialog): only the admin turns it
-  // on again, so a member is told so, with no button the engine would refuse.
+  // on again, so a member is told so, with no button the engine would refuse. Turn on is a thumb's height on a phone.
   if (!url) return <div className={large ? "text-center" : "mt-4"} data-testid="group-link" data-state="off">
     {!large && <h3 className="text-xs font-bold uppercase tracking-wider text-accent">{t("group.link.title")}</h3>}
     <p className="mt-1 text-sm text-text-muted">{group.isAdmin ? t("group.link.off") : t("group.link.offMember")}</p>
     {group.isAdmin && <button ref={enableButton} disabled={full} aria-disabled={busy || undefined} onClick={() => { if (!busy) void run(() => engine.call("enableGroupLink", { groupId: group.id }), true); }} data-testid="group-link-enable"
-      className="mt-2 min-h-9 rounded-lg bg-accent px-3 py-1.5 text-sm font-semibold text-panel-header hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] disabled:opacity-40 aria-disabled:opacity-40">{full ? t("group.link.fullShort") : t("group.link.enable")}</button>}
+      className="mt-2 min-h-9 rounded-lg bg-accent px-3 py-1.5 max-md:min-h-11 text-sm font-semibold text-panel-header hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] forced-colors:disabled:border-[color:GrayText] disabled:opacity-40 aria-disabled:opacity-40">{full ? t("group.link.fullShort") : t("group.link.enable")}</button>}
     {error && <Notice problem={error} className="mt-2 text-xs" />}
   </div>;
 
@@ -177,7 +196,8 @@ export function GroupShareDialog({ group, created = false, onClose, returnFocus 
     <div className="mb-4 text-center">
       <GroupAvatar picture={group.picture} size={64} testId="group-share-avatar" className="mx-auto mb-3 bg-accent/15" />
       <h2 id={`${id}-title`} className="break-words text-lg font-semibold">{created ? (group.name ? withName(t("group.share.ready", { name: NAME }), group.name) : t("group.share.readyUnnamed")) : (group.name ? withName(t("group.share.title", { name: NAME }), group.name) : t("group.share.titleUnnamed"))}</h2>
-      <p className="mt-1 text-sm text-text-muted">{created ? t("group.share.createdHint") : t("group.share.hint")}</p>
+      {/* What opening the link does, while there is one: turned off under the open dialog, the panel says so instead. */}
+      {linkOn && <p className="mt-1 text-sm text-text-muted">{created ? t("group.share.createdHint") : t("group.share.hint")}</p>}
     </div>
     <GroupLinkPanel group={group} large />
     {/* The way out stays in view at the dialog's foot while the rest scrolls: on a phone it was under the fold. It is

@@ -13,7 +13,55 @@ async function setName(peer: Peer, name: string): Promise<void> {
   await expect(peer.page.getByTitle("New Chat")).toBeVisible();
 }
 
-test("on a phone the admin's members list shows each member's name", { tag: ["@feature:groups.remove-member", "@feature:app.mobile-layout"] }, async ({ peer }, testInfo) => {
+/**
+ * A long name and the member's key on a phone: both whole, the key going under the name, left to right in Arabic too.
+ * The key gave way to the name and was cut: its end in English ("dmqaky...btoz…"), the part the @ list and the
+ * buttons of two members with one name tell them apart by; its start in Arabic ("…qaky...btoz6y"), the part a contact
+ * with no name goes by.
+ */
+test("on a phone the members list shows a member's long name and whole key, in English and Arabic", { tag: ["@feature:groups.remove-member", "@feature:app.mobile-layout", "@feature:app.i18n"] }, async ({ peer }) => {
+  test.setTimeout(5 * 60_000);
+  const [admin, member] = await Promise.all([peer("key-admin", { mobile: true, viewport: { width: 375, height: 812 } }), peer("key-member")]);
+  await setName(member, "Bartolomeu Figueiredo");
+  await admin.page.getByTestId("sidebar-new-more").click();
+  await admin.page.getByTestId("new-group").click();
+  await admin.page.getByTestId("new-group-name").fill("Book club");
+  await admin.page.getByTestId("new-group-create").click();
+  const share = admin.page.getByTestId("group-share-dialog");
+  const url = await share.getByTestId("group-link-url").inputValue();
+  await share.getByTestId("group-share-done").click();
+  await member.page.goto(url);
+  await expect(member.page.getByTestId("group-chat")).toHaveAttribute("data-status", "active", { timeout: 180_000 });
+  await say(member, "hi");
+  await expect(admin.page.getByTestId("group-chat").getByText("hi", { exact: true })).toBeVisible({ timeout: 120_000 });
+
+  for (const language of ["en", "ar"]) {
+    if (language !== "en") {
+      await admin.page.keyboard.press("Escape");
+      await expect(admin.page.getByTestId("group-members-dialog")).toHaveCount(0);
+      await admin.page.evaluate((language) => {
+        const settings = JSON.parse(localStorage.getItem("ghostly_app_settings") ?? "{}");
+        localStorage.setItem("ghostly_app_settings", JSON.stringify({ ...settings, language }));
+      }, language);
+      await admin.page.reload();
+      await expect(admin.page.locator("html")).toHaveAttribute("dir", "rtl");
+    }
+    await admin.page.getByTestId("group-members").click();
+    const row = admin.page.getByTestId("group-member").filter({ hasText: "Bartolomeu Figueiredo" });
+    const key = row.getByTestId("group-member-key");
+    const memberKey = (await row.getAttribute("data-key"))!;
+    await expect(key).toHaveText(`${memberKey.slice(0, 6)}...${memberKey.slice(-6)}`);
+    // Drawn whole, and the name beside or above it whole too.
+    const whole = (el: HTMLElement) => el.scrollWidth <= el.clientWidth + 1;
+    await expect.poll(() => key.evaluate(whole), { message: `${language}: the key` }).toBe(true);
+    await expect.poll(() => row.getByTestId("group-member-name").evaluate(whole), { message: `${language}: the name` }).toBe(true);
+    const [keyBox, dialogBox] = await Promise.all([key.boundingBox(), admin.page.getByTestId("group-members-dialog").boundingBox()]);
+    expect(keyBox!.x).toBeGreaterThanOrEqual(dialogBox!.x);
+    expect(keyBox!.x + keyBox!.width).toBeLessThanOrEqual(dialogBox!.x + dialogBox!.width);
+  }
+});
+
+test("on a phone the admin's members list shows each member's name",{ tag: ["@feature:groups.remove-member", "@feature:app.mobile-layout"] }, async ({ peer }, testInfo) => {
   test.setTimeout(5 * 60_000);
   const [admin, member] = await Promise.all([peer("names-admin", { mobile: true, viewport: { width: 375, height: 812 } }), peer("names-member")]);
   await setName(member, "Beatriz Albuquerque");

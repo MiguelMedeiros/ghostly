@@ -8,6 +8,7 @@ import { JSON_LIMITS, prettyJson } from "../../lib/parse/json";
 import { findLocation, locationIn } from "../../lib/parse/location";
 import { mentionViews } from "../../lib/parse/mentions";
 import { findBip21 } from "../../lib/parse/money-bitcoin";
+import { findBolt12Offer } from "../../lib/parse/money-bolt12";
 import { trimUriEnd } from "../../lib/parse/money-text";
 
 // covers: chat.rich.code, chat.rich.time, chat.paired.links, chats.list.rows, chat.location.card, groups.mentions, payments.money.onchain-card
@@ -114,6 +115,14 @@ describe("many payment words next to web links", () => {
     }
   });
 
+  it("in one word, each a bitcoin: link that stops at a quote, are read in linear time", () => {
+    for (const unit of ["bitcoin:?'", "bitcoin:?&'"]) {
+      expect(quickly(() => findMoney(fill(unit)))).toBeNull();
+      // Sixteen times the message limit: a scan that reads the word again at each link takes seconds here.
+      expect(quickly(() => findBolt12Offer(unit.repeat(Math.floor((16 * SIZE) / unit.length))))).toBeNull();
+    }
+  });
+
   it("inside a web link stay part of the link, before and after one", () => {
     const address = "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq";
     expect(findBip21(`https://x.example/?u=bitcoin:${address} and http://y`)).toEqual([]);
@@ -149,18 +158,39 @@ describe("markdown links written end to end, with no space", () => {
   const text = unit.repeat(Math.floor(SIZE / unit.length));
 
   it("are read in linear time: in the bubble and in the list", () => {
-    const [block] = quickly(() => parseMessage(text));
+    // Counted in characters the link pattern reads, not in milliseconds a busy runner can stretch.
+    const accept = vi.spyOn(link, "accept");
+    const [block] = parseMessage(text);
+    plainText(text);
+    previewText(text);
+    const read = accept.mock.calls.reduce((sum, [match]) => sum + match[0].length, 0);
+    accept.mockRestore();
     const atoms = block.type === "paragraph" ? block.segments.filter((segment) => segment.type === "atom") : [];
     expect(atoms).toHaveLength(Math.floor(SIZE / unit.length));
     expect(atoms.every((atom) => atom.type === "atom" && atom.kind === "md-link")).toBe(true);
-    quickly(() => plainText(text));
-    quickly(() => previewText(text));
+    // Read from each link inside a label to the end of the run, it was 1,260 links times half of 16 K, per call.
+    expect(read).toBeLessThan(SIZE);
   });
 
   it("still leave a bare link after them a link of its own", () => {
     const [block] = parseMessage(`${unit}http://b.example/x ${unit}`);
     const kinds = block.type === "paragraph" ? block.segments.flatMap((segment) => (segment.type === "atom" ? [segment.kind] : [])) : [];
     expect(kinds).toEqual(["md-link", "link", "md-link"]);
+  });
+});
+
+describe("markdown links with two kinds of narrow space and a run of marks in their text", () => {
+  // Each label is read at each width of space it holds: a mark run must not cost more than a run of letters.
+  const unit = `[a${"\u2003\u200a".repeat(49)}${"\u0332".repeat(100)}](http://a)`;
+  // The message limit is in UTF-8 bytes, and each of these characters takes two or three.
+  const count = Math.floor(SIZE / new TextEncoder().encode(unit).length);
+  const text = unit.repeat(count);
+
+  it("are read in linear time", () => {
+    parseMessage(unit); // warm the regexes up, so the bound measures the reading, not their first compile
+    const [block] = quickly(() => parseMessage(text));
+    const atoms = block.type === "paragraph" ? block.segments.filter((segment) => segment.type === "atom") : [];
+    expect(atoms).toHaveLength(count);
   });
 });
 

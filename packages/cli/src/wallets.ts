@@ -1,14 +1,15 @@
 import { generateMnemonic } from "@scure/bip39";
 import { wordlist } from "@scure/bip39/wordlists/english.js";
 import { parsePaymentAmount, type WalletNetwork } from "@ghostly/core";
-import type { EngineState, NetworkWalletsView, PaymentView, WalletInstanceView, WalletOffer, WalletType } from "@ghostly/browser/shared/types";
-import { bool, chatOf, inviteTaken, node, num, oneOf, ownChatOf, sentAt, state, str, type ApiContext, type Method, type Params } from "./apiKit";
+import type { EngineState, NetworkWalletsView, PaymentView, PendingOnchainSwapView, WalletInstanceView, WalletOffer, WalletType } from "@ghostly/browser/shared/types";
+import { isTerminalOnchainSwapState } from "@ghostly/browser/engine/cashuOnchainRows";
+import { bool, chatOf, inviteTaken, node, num, oneOf, ownChatOf, sentAt, state, str, type ApiContext, type Lookup, type Method, type Params } from "./apiKit";
 import { paymentNetwork } from "@ghostly/browser/engine/paymentAdapters/walletInstances";
 import { CASHU_MINT_SOURCE } from "@ghostly/browser/engine/paymentAdapters/providers/cashuMint";
 import { normalizeMintUrl } from "@ghostly/browser/engine/wallet";
-import { CliError, type ErrorCode } from "./errors";
+import { CliError, shownValue, type ErrorCode } from "./errors";
 import { ADDRESS_TYPES, CHAT_METHODS, PAY_METHODS, WALLET_TYPES } from "./words";
-import { findSecret, secretWords } from "./secretGuard";
+import { checkGuardedSize, findSecret, secretWords } from "./secretGuard";
 import { shellWord } from "./shellWord";
 import { isLocalHost } from "../../../apps/ui/src/lib/localHost";
 
@@ -52,7 +53,8 @@ function createChecked(type: WalletType, n: WalletNetwork, offer: WalletOffer | 
   if (!sources?.length) return;
   if (!provider) throw new CliError("bad_request", `${type} needs --provider: one of ${sources.map((p) => p.id).join(", ")} (ghostly wallet list)`);
   const source = sources.find((p) => p.id === provider);
-  if (!source) throw new CliError("bad_request", `No ${type} source ${JSON.stringify(provider)} on ${n} (ghostly wallet list)`);
+  // A value that names no source is said as `shownValue` says it: a connection link typed here carries its secret.
+  if (!source) throw new CliError("bad_request", `No ${type} source ${shownValue(provider)} on ${n} (ghostly wallet list)`);
   const unknown = Object.keys(values).find((name) => !source.fields.some((f) => f.name === name));
   // Never the name itself: a secret given with no name= but with a base64 `=` (a macaroon, a rune) reads as one (`pairs`).
   if (unknown) throw new CliError("bad_request", `one --value names no field of ${provider}: ${source.fields.length ? `its fields are ${source.fields.map((f) => f.name).join(", ")}` : "it has no fields"}`);
@@ -72,7 +74,7 @@ function netView(s: EngineState, n: WalletNetwork): NetworkWalletsView | undefin
 /** A Lightning card named by `card` on the network asked: one that is not there is not_found, before the engine is asked. */
 function lightningCard(ctx: ApiContext, params: Params): void {
   const n = network(params), card = str(params, "card", true);
-  if (!netView(state(ctx), n)?.lightnings?.some((c) => c.card === card)) throw new CliError("not_found", `No Lightning card ${JSON.stringify(card)} on ${n} (ghostly wallet list)`);
+  if (!netView(state(ctx), n)?.lightnings?.some((c) => c.card === card)) throw new CliError("not_found", `No Lightning card ${shownValue(card)} on ${n} (ghostly wallet list)`);
 }
 
 /**
@@ -179,18 +181,6 @@ export function paymentJson(p: PaymentView) {
   };
 }
 
-/**
- * A Lightning invoice's network by its prefix (BOLT 11), for a hint only: test mints issue `lnbc` invoices too, so
- * the paying wallet's network is always named by the caller.
- */
-export function invoiceNetwork(invoice: string): WalletNetwork | null {
-  const lower = invoice.trim().toLowerCase().replace(/^lightning:/, "");
-  if (!lower.startsWith("ln")) return null;
-  if (/^lnbcrt/.test(lower)) return "testnet";
-  if (/^lnbc\d|^lnbc1/.test(lower)) return "mainnet";
-  return /^ln(tb|tbs|sb)/.test(lower) ? "testnet" : null;
-}
-
 const isInvoice = (text: string) => /^(lightning:)?ln(bc|tb|tbs|sb|bcrt)[0-9a-z]+$/i.test(text.trim());
 const isLnurl = (text: string) => /^(lightning:)?lnurl[0-9a-z]+$/i.test(text.trim()) || /^[a-z0-9._+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(text.trim());
 
@@ -203,6 +193,7 @@ const isLnurl = (text: string) => /^(lightning:)?lnurl[0-9a-z]+$/i.test(text.tri
 function memoOf(params: Params, verb: string, field: "memo" | "comment" = "memo"): string | undefined {
   const memo = str(params, field);
   if (memo && !bool(params, "force")) {
+    checkGuardedSize(memo, `The ${field}`);
     const secret = findSecret(memo);
     if (secret) throw new CliError("confirm", `The ${field} looks like ${secretWords(secret)}; ${verb} with --force if you mean to`, { kind: secret.kind });
   }
@@ -240,6 +231,9 @@ export function mintUrlShape(params: Params): string {
   return url;
 }
 
+/** A count of sats in a refusal: "1 sat", "2 sats". */
+const satsText = (n: number) => `${n} sat${n === 1 ? "" : "s"}`;
+
 /**
  * What `pay` says with `paid: false`: the payment is not known paid yet. The mint (or the card's source) holds it
  * pending, or its answer was lost; the engine keeps asking and never pays it twice. Before, the answer said `paid:
@@ -251,8 +245,9 @@ function notPaidYet(ctx: ApiContext, n: WalletNetwork, source: string, amount: n
   if (source !== CASHU_MINT_SOURCE) {
     return `Not paid yet: your Lightning source has not confirmed this payment (it is pending, or its answer was lost). It is asked again${running} and never paid twice: \`ghostly wallet list\` shows the card's balance once it settles.`;
   }
-  const sats = `${amount + feeReserve} ${n === "testnet" ? "test sats" : "sats"}`;
-  return `Not paid yet: the mint has not settled this payment (it is pending, or its answer was lost). ${sats} are set aside for it, out of the balance: they leave with the payment, or come back to the balance if the mint says it failed. It settles by itself: the wallet keeps asking the mint${running} and never pays it twice. \`ghostly wallet history\` lists it once paid, and \`ghostly wallet list\` shows the balance.`;
+  const total = amount + feeReserve, one = total === 1;
+  const sats = `${total} ${n === "testnet" ? "test sat" : "sat"}${one ? " is" : "s are"}`;
+  return `Not paid yet: the mint has not settled this payment (it is pending, or its answer was lost). ${sats} set aside for it, out of the balance: ${one ? "it leaves with the payment, or comes back" : "they leave with the payment, or come back"} to the balance if the mint says it failed. It settles by itself: the wallet keeps asking the mint${running} and never pays it twice. \`ghostly wallet history\` lists it once paid, and \`ghostly wallet list\` shows the balance.`;
 }
 
 function badMintUrl(error: unknown): boolean {
@@ -298,11 +293,69 @@ function noWalletOf(ctx: ApiContext, n: WalletNetwork, error: unknown, type: Wal
   const name = n === "mainnet" ? "Mainnet" : "Testnet";
   return new CliError("refused", `You have no ${name} ${WALLET_NAMES[type]} wallet: ghostly wallet create ${type}${n === "mainnet" ? " --network mainnet" : ""}`, { reason: "no_wallet" });
 }
+/**
+ * `wallet withdraw-onchain`'s refusals in the CLI's words, each with its code: the swap engine says the app's ("switch
+ * the wallets to Mainnet", the Wallet toggle; "No Bitcoin source is set up"; "No Testnet Cashu mint is configured") and
+ * names no command. The way on here: `--network`, an `<address>`, `ghostly wallet create`. Any other refusal as
+ * `walletRefusal` says it.
+ */
+function withdrawalWayOn(ctx: ApiContext, n: WalletNetwork, error: unknown): unknown {
+  if (!(error instanceof Error) || error.name !== "CashuOnchainSwapError") return error;
+  const code = (error as { code?: unknown }).code;
+  const other: WalletNetwork = n === "mainnet" ? "testnet" : "mainnet";
+  const networkFlag = other === "mainnet" ? "--network mainnet --confirm-real" : "--network testnet";
+  const name = (net: WalletNetwork) => net === "mainnet" ? "Mainnet" : "Testnet";
+  const create = (type: WalletType) => `ghostly wallet create ${type}${n === "mainnet" ? " --network mainnet" : ""}`;
+  const has = (type: WalletType) => (state(ctx).wallet.wallets ?? []).some((w) => w.type === type && w.network === n);
+  if (code === "network_mismatch" && /switch the wallets to (Testnet|Mainnet)/.test(error.message)) {
+    return new CliError("refused", `This is ${other === "mainnet" ? "a Mainnet" : "a test-network"} address: withdraw to it with ${networkFlag}, or give a ${name(n)} one`);
+  }
+  if (code === "network_mismatch" && /^Cashu mint \S+ belongs to \w+, not \w+$/.test(error.message)) {
+    return new CliError("refused", `${error.message}: withdraw from it with ${networkFlag}`);
+  }
+  // Only without an <address>: the engine asks the Bitcoin wallet for one.
+  if (code === "no_bitcoin_wallet") {
+    return new CliError("unavailable", has("bitcoin")
+      ? `${error.message}: give the <address> to withdraw to`
+      : `You have no ${name(n)} Bitcoin wallet to give the address: give the <address> to withdraw to, or make one (${create("bitcoin")})`);
+  }
+  if (code === "no_mint" && !has("cashu")) {
+    return new CliError("unavailable", `You have no ${name(n)} Cashu wallet to withdraw from: ${create("cashu")}`);
+  }
+  return error;
+}
 const engineCode = (error: unknown) => error instanceof Error ? (error as { engineCode?: unknown }).engineCode : undefined;
 /** What the engine says to a Cashu request it has no mint for: no mint for the invoice, or none to name for ecash. */
 const NO_MINT = /^(No mint could create an invoice: No mint configured|You have no (Mainnet|Testnet) Cashu wallet: create one in Wallet → New)$/;
 function walletRefusal(error: unknown): unknown {
   if (!(error instanceof Error) || error instanceof CliError) return error;
+  if (error.name === "CashuOnchainSwapError") {
+    const swapCode = (error as { code?: unknown }).code;
+    if (swapCode === "unconfirmed_real_money") return new CliError("confirm", error.message);
+    if (swapCode === "network_unreachable" || swapCode === "no_mint" || swapCode === "no_bitcoin_wallet") {
+      return new CliError("unavailable", error.message);
+    }
+    if (
+      swapCode === "network_mismatch" ||
+      swapCode === "insufficient_funds" ||
+      swapCode === "fee_above_cap" ||
+      swapCode === "unsupported_onchain_melt"
+    ) {
+      return new CliError("refused", error.message);
+    }
+    if (
+      swapCode === "invalid_input" ||
+      swapCode === "invalid_address" ||
+      swapCode === "unsupported_address_type" ||
+      swapCode === "dust_amount" ||
+      swapCode === "amount_below_minimum" ||
+      swapCode === "amount_above_maximum" ||
+      swapCode === "fee_below_relay_floor"
+    ) {
+      return new CliError("bad_request", error.message);
+    }
+    return new CliError("engine", error.message);
+  }
   // A mint asked for a swap that has not answered (the engine's `SwapUnsettledError`, by its name, or a chat payment's
   // error that carries it as `unsettled`): nothing is known to have failed, try again later, as a mint that cannot be
   // reached at all is `unavailable`.
@@ -339,8 +392,71 @@ function mintNotOffered(error: unknown): CliError | undefined {
   return new CliError("engine", `${words}: its mint is not one of yours, and it is on this machine or a local network (add a mint there only if you run it yourself)`);
 }
 
+/** The payment `payment reclaim` names, one this profile keeps. */
+function paymentToReclaim(ctx: ApiContext, params: Params): void {
+  const id = str(params, "payment", true);
+  if (!state(ctx).payments[id]) throw new CliError("not_found", `No payment ${shownValue(id)} (ghostly payment list)`);
+}
+
+/** What a one-shot looks up before any chat starts (api.ts `startOnceFound`). */
+export const PAYMENT_LOOKUPS: Record<string, Lookup> = { "payment.reclaim": paymentToReclaim };
+
+/**
+ * A Cashu to Bitcoin Layer 1 withdrawal as `wallet withdraw-onchain` answers it and `wallet list` lists it: the engine's
+ * view, field by field (a withdrawal the engine left open is answered as it stored it, with more in it). `pending`: it
+ * has not ended (`state` is not `claimed`, `refunded` or `failed`), and the wallet goes on with it while the profile
+ * runs. The view's `expectedOnchainAmountSats` is the payout on the NUT-05 route but Boltz's lockup (the payout plus
+ * the claim's miner fee) on the Boltz route: here it is the payout on both (on Boltz the amount asked, then the claim's
+ * own; null in a list before the claim is built, which is when Boltz's is known), and Boltz's lockup is `lockupSats`.
+ * The view's own `note` (the person's words for it) is `memo`, as a payment's: `note` is what the CLI says of it.
+ */
+export function withdrawalJson(view: PendingOnchainSwapView, asked?: number) {
+  const boltz = view.route === "boltz_reverse_swap";
+  return {
+    id: view.id, route: view.route, state: view.state, pending: !isTerminalOnchainSwapState(view.state),
+    network: view.network, bitcoinNetwork: view.bitcoinNetwork, mint: view.mint,
+    destinationAddress: view.destinationAddress, destinationSource: view.destinationSource, invoiceAmountSats: view.invoiceAmountSats,
+    expectedOnchainAmountSats: boltz ? view.payoutSats ?? asked ?? null : view.expectedOnchainAmountSats,
+    ...(boltz ? { lockupSats: view.expectedOnchainAmountSats } : {}),
+    ...(view.payoutSats !== undefined ? { payoutSats: view.payoutSats } : {}),
+    totalCashuSats: view.totalCashuSats, ...(view.totalFeeSats !== undefined ? { totalFeeSats: view.totalFeeSats } : {}),
+    feeRateSatPerVb: view.feeRateSatPerVb, meltQuoteId: view.meltQuoteId,
+    ...(view.lockupAddress !== undefined ? { lockupAddress: view.lockupAddress } : {}),
+    ...(view.timeoutBlockHeight !== undefined ? { timeoutBlockHeight: view.timeoutBlockHeight } : {}),
+    ...(view.lockupTxid !== undefined ? { lockupTxid: view.lockupTxid, lockupVout: view.lockupVout ?? null } : {}),
+    ...(view.txid !== undefined ? { txid: view.txid } : {}),
+    ...(view.note !== undefined ? { memo: view.note } : {}),
+    ...(view.error !== undefined ? { error: view.error } : {}),
+    createdAt: view.createdAt, updatedAt: view.updatedAt, ...(view.settledAt !== undefined ? { settledAt: view.settledAt } : {}),
+  };
+}
+
+/**
+ * What `wallet withdraw-onchain` says with `pending: true`, as `pay` says `paid: false` (`notPaidYet`): the withdrawal
+ * has not ended. The engine answers so when the mint or Boltz has not said it paid (no answer, an answer it cannot read,
+ * a claim that did not go out, a watch that ran out of time) and keeps on with it while the profile runs: a one-shot's
+ * ends with the process, so the next start (a daemon) resumes it. Before, the command answered the bare view, exit 0,
+ * and nothing listed it afterwards.
+ */
+function notSettledYet(ctx: ApiContext, w: ReturnType<typeof withdrawalJson>): string {
+  const running = ctx.mode === "one-shot" ? " while this profile runs (`ghostly daemon --detach` keeps it running)" : "";
+  const unit = w.network === "testnet" ? "test sat" : "sat";
+  const sats = (n: number) => `${n} ${unit}${n === 1 ? "" : "s"}`;
+  const listed = "`ghostly wallet list` shows it under `withdrawals` until it ends.";
+  const why = w.error ? ` (${w.error})` : "";
+  if (w.state === "claim_pending" && w.txid) {
+    return `Not confirmed yet: the transaction ${w.txid} pays it to ${w.destinationAddress}, and waits for its first confirmation. The wallet watches it${running}. ${listed}`;
+  }
+  if (w.state === "lockup_seen" || w.state === "claiming") {
+    return `Not settled yet: Boltz has locked up the coins for this withdrawal, and the transaction that claims them to your address has not gone out${why}. The wallet tries again${running}. ${listed}`;
+  }
+  const one = w.totalCashuSats === 1;
+  return `Not settled yet: ${w.route === "nut05_onchain" ? "the mint" : "the swap"} has not paid this withdrawal out (it is pending, or its answer was lost)${why}. ${sats(w.totalCashuSats)} ${one ? "is" : "are"} set aside for it, out of the balance: ${one ? "it leaves with the withdrawal, or comes back" : "they leave with the withdrawal, or come back"} to the balance if it fails. It settles by itself: the wallet keeps asking${running} and never pays it twice. ${listed}`;
+}
+
 const WALLETS: Record<string, Method> = {
   async "wallet.list"(ctx, params) {
+    await node(ctx).loadWalletProviders?.();
     await federationsOpen(ctx);
     const s = state(ctx);
     const only = params.network === undefined ? null : network(params);
@@ -350,7 +466,13 @@ const WALLETS: Record<string, Method> = {
       return { type: o.type, network: o.network, available: o.available && !gap, reason: gap ?? o.reason ?? null, exists: !!o.exists, several: !!o.several, needs: o.needs ?? null,
         ...(o.providers ? { providers: nodeSources(o)!.map((p) => ({ id: p.id, label: p.label, fields: p.fields.map((f) => ({ name: f.name, label: f.label, kind: f.kind, optional: !!f.optional })) })) } : {}) };
     });
-    return { wallets, offers };
+    // The on-chain withdrawals not ended yet, newest first (the view's `pendingOnchainSwaps`): before, no command listed them.
+    const withdrawals = NETWORKS.filter((n) => !only || n === only)
+      .flatMap((n) => netView(s, n)?.pendingOnchainSwaps ?? [])
+      .filter((w) => !isTerminalOnchainSwapState(w.state))
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .map((w) => withdrawalJson(w));
+    return { wallets, offers, withdrawals };
   },
 
   async "wallet.create"(ctx, params) {
@@ -358,7 +480,8 @@ const WALLETS: Record<string, Method> = {
     const n = network(params);
     const gap = NODE_GAPS[type];
     if (gap) throw new CliError("unavailable", gap);
-    // A Fedimint Lightning card needs its federation open.
+    // A Fedimint Lightning card needs its federation open, and source validation needs the provider descriptors.
+    await node(ctx).loadWalletProviders?.();
     await federationsOpen(ctx);
     const values: Record<string, string> = {};
     const raw = params.values ?? {};
@@ -434,6 +557,40 @@ const WALLETS: Record<string, Method> = {
     return node(ctx).walletReceiveToken({ token: await tokenShape(params) }).catch((error: unknown) => { throw mintNotOffered(error) ?? mintNotAdded(error) ?? error; });
   },
 
+  async "wallet.withdrawOnchain"(ctx, params) {
+    const amount = num(params, "amount", 0, { min: 1, whole: true });
+    if (!amount) throw new CliError("bad_request", "amount is required");
+    const n = network(params);
+    const quoteOnly = bool(params, "quoteOnly");
+    // Only the real-money word confirms Mainnet, as for every other spend: a plain `confirm` is the CLI's generic yes.
+    const confirmed = bool(params, "confirmReal");
+    if (!quoteOnly && n === "mainnet" && !confirmed) {
+      throw new CliError("confirm", "This withdraws real money (Mainnet): pass --confirm-real to confirm this withdrawal");
+    }
+    const rawMint = str(params, "mint");
+    const mint = rawMint !== undefined ? mintUrlShape({ url: rawMint }) : undefined;
+    const address = str(params, "address")?.trim() || undefined;
+    const feeRate = params.feeRate === undefined ? undefined : num(params, "feeRate", 0, { min: 1, max: 5000 });
+    await federationsOpen(ctx);
+    const base = {
+      amountSats: amount,
+      network: n,
+      ...(address ? { destination: address } : { destination: "bdk" }),
+      ...(mint ? { mint } : {}),
+      ...(feeRate !== undefined ? { feeRateSatPerVb: feeRate } : {}),
+    };
+    const wayOn = (error: unknown) => { throw withdrawalWayOn(ctx, n, error); };
+    if (quoteOnly) {
+      return node(ctx).quoteCashuToOnchain(base).catch(wayOn);
+    }
+    const swap = await node(ctx).withdrawCashuToOnchain({
+      ...base,
+      ...(confirmed ? { confirmedReal: true } : {}),
+    }).catch(wayOn);
+    const withdrawal = withdrawalJson(swap, amount);
+    return withdrawal.pending ? { ...withdrawal, note: notSettledYet(ctx, withdrawal) } : withdrawal;
+  },
+
   async "wallet.mint.add"(ctx, params) {
     return node(ctx).walletAddMint({ url: mintUrlShape(params), ...(bool(params, "primary") ? { primary: true } : {}) }).catch((error: unknown) => {
       throw badMintUrl(error) ? new CliError("bad_request", (error as Error).message) : error;
@@ -470,7 +627,7 @@ const WALLETS: Record<string, Method> = {
       // Asked before the address's server hears of the payment (and its comment).
       if (n === "mainnet" && !bool(params, "confirmReal")) throw new CliError("confirm", "This pays real money (Mainnet): pass --confirm-real to confirm this payment");
       const view = await node(ctx).lnurlResolve({ text, network: n });
-      if (amount < view.minSat || amount > view.maxSat) throw new CliError("refused", `${view.domain} takes from ${view.minSat} to ${view.maxSat} sats`);
+      if (amount < view.minSat || amount > view.maxSat) throw new CliError("refused", `${view.domain} takes from ${view.minSat} to ${satsText(view.maxSat)}`);
       const got = await node(ctx).lnurlInvoice({ id: view.id, amount, ...(comment ? { comment } : {}), network: n });
       invoice = got.invoice; note = got.note;
     }
@@ -479,9 +636,9 @@ const WALLETS: Record<string, Method> = {
     const quote =await node(ctx).walletQuoteInvoice({ invoice, network: n, ...(card ? { card } : {}) });
     // With an invoice, --amount is what the payer expects it to ask: the invoice's writer never decides past it.
     const expected = isInvoice(text) ? num(params, "amount", 0, { min: 1 }) : 0;
-    if (expected && quote.amount !== expected) throw new CliError("refused", `The invoice asks ${quote.amount} sats, not the ${expected} given with --amount`);
+    if (expected && quote.amount !== expected) throw new CliError("refused", `The invoice asks ${satsText(quote.amount)}, not the ${expected} given with --amount`);
     const maxFee = params.maxFee === undefined ? null : num(params, "maxFee", 0);
-    if (maxFee !== null && quote.feeReserve > maxFee) throw new CliError("refused", `The fee may reach ${quote.feeReserve} sats, more than the ${maxFee} allowed`);
+    if (maxFee !== null && quote.feeReserve > maxFee) throw new CliError("refused", `The fee may reach ${satsText(quote.feeReserve)}, more than the ${maxFee} allowed`);
     const paid = await node(ctx).walletPayQuote({ quote: quote.quote, mint: quote.mint, ...(note ? { note } : {}), ...real(params), ...(chat ? { linkId: chat.id, invoice } : {}) });
     const source = (quote as { source?: string }).source ?? quote.mint;
     return { network: n, amount: quote.amount, feeReserve: quote.feeReserve, source, paid: paid.paid, ...(!paid.paid && { note: notPaidYet(ctx, n, source, quote.amount, quote.feeReserve) }) };
@@ -540,7 +697,7 @@ const WALLETS: Record<string, Method> = {
     if (request?.linkId === link.id && request.kind !== "request") {
       throw new CliError("not_found", `${JSON.stringify(paymentId)} is ${request.direction === "out" ? "a payment you sent" : "a payment you received"}, not a request: chat pay-request pays a request the contact made of you ${listed}`);
     }
-    if (!request || request.linkId !== link.id) throw new CliError("not_found", `No request ${JSON.stringify(paymentId)} in this chat ${listed}`);
+    if (!request || request.linkId !== link.id) throw new CliError("not_found", `No request ${shownValue(paymentId)} in this chat ${listed}`);
     // One I made is the contact's to pay: the engine knew it only as "Unknown payment request" (engine, exit 1).
     if (request.direction !== "in") throw new CliError("bad_request", `${JSON.stringify(paymentId)} is your own request: the contact pays it`);
     // The request says which network it is paid on: real money or test coins, never the choice of the payer.
@@ -586,7 +743,7 @@ const WALLETS: Record<string, Method> = {
     const s = state(ctx);
     const link = chatOf(ctx, params, s);
     const p = s.payments[str(params, "payment", true)];
-    if (p?.linkId !== link.id) throw new CliError("not_found", `No payment ${JSON.stringify(str(params, "payment", true))} in this chat (ghostly payment list --chat ${link.id})`);
+    if (p?.linkId !== link.id) throw new CliError("not_found", `No payment ${shownValue(str(params, "payment", true))} in this chat (ghostly payment list --chat ${link.id})`);
     // The contact's app is asked to look for a request it made: one of mine, or a payment, has nothing to look for.
     if (p.kind !== "request" || p.direction !== "in") throw new CliError("bad_request", `${JSON.stringify(p.id)} is ${p.kind === "request" ? "your own request" : p.direction === "out" ? "a payment you sent" : "a payment you received"}: payment check is for a request the contact made of you`);
     await node(ctx).checkPayment({ linkId: link.id, paymentId: str(params, "payment", true) });
@@ -594,7 +751,7 @@ const WALLETS: Record<string, Method> = {
   },
 
   async "payment.reclaim"(ctx, params) {
-    if (!state(ctx).payments[str(params, "payment", true)]) throw new CliError("not_found", `No payment ${JSON.stringify(str(params, "payment", true))} (ghostly payment list)`);
+    paymentToReclaim(ctx, params);
     await node(ctx).reclaimPayment({ paymentId: str(params, "payment", true) });
     const p = state(ctx).payments[str(params, "payment", true)];
     return p ? paymentJson(p) : { paymentId: str(params, "payment", true) };

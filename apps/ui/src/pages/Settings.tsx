@@ -16,6 +16,7 @@ import { NetworkSettings } from "../components/NetworkSettings";
 import { ForkRows } from "../components/devices/Forks";
 import { DomainProofSettings } from "../components/DomainProofSettings";
 import { MediaSettings } from "../components/MediaSettings";
+import { BlockedContacts } from "../components/settings/BlockedContacts";
 import { GroupDownloadsRow } from "../components/settings/GroupDownloads";
 import { StayConnectedRow } from "../components/settings/StayConnected";
 import { androidApp } from "../lib/touchOnly";
@@ -26,8 +27,10 @@ import { Block, ButtonGroup, Field, FieldGrid, InputGroup, LinkRow, Page, Row, S
 import { ColorSwatches } from "../components/ColorSwatches";
 import { ProfileBadge } from "../components/ProfileBadge";
 import { useIsMobile } from "../hooks/useIsMobile";
+import { useFocusKept } from "../hooks/useFocusKept";
 import { useMyAvatar } from "../hooks/useAvatars";
-import { currentProfile, listProfiles } from "../lib/profiles";
+import { activeProfileId, currentProfile, listProfiles } from "../lib/profiles";
+import { tryLockPassword, waitSeconds } from "../lib/lockAttempts";
 import { openProfileSwitcher, useProfileGlances } from "../hooks/useProfileSwitcher";
 import { NeedsYouDot, NeedsYouList } from "../components/NeedsYou";
 import type { NeedsYou } from "../lib/needsYou";
@@ -53,7 +56,6 @@ import { useEngineValue } from "../lib/engineState";
 import { engine } from "@ghostly/browser/platform/engine";
 import {
   hashPassword,
-  verifyPassword,
   getStorageUsage,
   formatBytes,
   LANGUAGE_OPTIONS,
@@ -68,7 +70,7 @@ import {
 import { deleteAllSessions, listSessions } from "../lib/storage";
 import { stopPlayingFrom } from "../lib/nowPlaying";
 import { chatPath } from "../lib/url";
-import { anyChatOnCall, useAnyChatOnCall } from "../lib/chatsOnCall";
+import { anyChatOnCall, declineAllRingsIn, useAnyChatOnCall } from "../lib/chatsOnCall";
 import { useAppNavigation } from "../hooks/useAppNavigation";
 import { peekEnabled, peekNotifies } from "../lib/profilePeek";
 import { externalLinkProps, isDesktopApp } from "../lib/externalLink";
@@ -127,6 +129,11 @@ export function Settings() {
   const { t, languageNotLoaded, retryLanguage } = useI18n();
   const { lock } = useLockScreen();
   const update = useUpdate();
+  // Check now found a version this install only links to (a Linux .deb or .rpm): Download takes the button's place, and
+  // the focus goes on to it, not to the page. Only to Download: a button left there (Check now once the ⓘ goes, as a
+  // check starts on its own) can turn into Update and restart, and the next Enter would install. The row takes it then.
+  const updateRow = useRef<HTMLDivElement>(null);
+  useFocusKept(updateRow, () => updateRow.current?.querySelector<HTMLElement>("a[data-update-action]") ?? null);
   const chosenLanguageName = LANGUAGE_OPTIONS.find((option) => option.value === settings.language)?.native ?? settings.language;
   const install = useInstallState();
   // Wake-up push (WISP 401 § Wake-up push): the installed web app only.
@@ -406,6 +413,14 @@ export function Settings() {
     focusToRetype(passwordInputs[which].current);
   };
 
+  /** The current password typed, paced with the lock screen's own count; refused under its field when wrong or waiting. */
+  const currentPasswordAccepted = async (storedHash: string, title: string) => {
+    const tried = await tryLockPassword(activeProfileId(), currentPassword, storedHash);
+    if (tried.waited) refusePassword("current", t("lockScreen.tooManyAttempts", { seconds: waitSeconds(tried.retryAt!) }), title);
+    else if (!tried.ok) refusePassword("current", t("settings.incorrectPassword"), title);
+    return tried.ok;
+  };
+
   const handleSetPassword = async () => {
     const title = hasPassword ? t("settings.passwordNotChanged") : t("settings.passwordNotSet");
     setPasswordError(null);
@@ -415,10 +430,7 @@ export function Settings() {
       // The current one first, as stored (another tab may have set or changed it): nothing changes for someone who
       // does not know it.
       const storedHash = followStored().lockScreen.passwordHash;
-      if (storedHash && !(await verifyPassword(currentPassword, storedHash))) {
-        refusePassword("current", t("settings.incorrectPassword"), title);
-        return;
-      }
+      if (storedHash && !(await currentPasswordAccepted(storedHash, title))) return;
       if (newPassword.length < lockPasswordMin(deviceSet)) {
         refusePassword("new", deviceSet ? t("devices.password.keep") : t("settings.passwordTooShort"), title);
         return;
@@ -460,10 +472,7 @@ export function Settings() {
         return;
       }
       const storedHash = followStored().lockScreen.passwordHash;
-      if (storedHash && !(await verifyPassword(currentPassword, storedHash))) {
-        refusePassword("current", t("settings.incorrectPassword"), title);
-        return;
-      }
+      if (storedHash && !(await currentPasswordAccepted(storedHash, title))) return;
 
       updateLockScreen({
         enabled: false,
@@ -508,6 +517,8 @@ export function Settings() {
   };
   const deleteChats = () => {
     if (anyChatOnCall()) return;
+    // A call that only rings in holds no chat back: it is declined before its chat goes (lib/chatsOnCall.ts).
+    declineAllRingsIn();
     // What plays on from one of them (the now-playing bar) stops with it, as with a chat deleted from the chat list.
     for (const session of listSessions()) stopPlayingFrom(chatPath(session.id), false);
     deleteAllSessions();
@@ -805,6 +816,7 @@ export function Settings() {
           </Block>
         )}
       </Section>
+      <BlockedContacts />
       </SettingsGroup>
 
       {/* How this client reaches the network, and how it checks contacts' domain proofs (once Settings → Advanced). */}
@@ -891,6 +903,7 @@ export function Settings() {
           <Row label={t("updates.auto")} hint={t("updates.autoDescription")}>
             <Switch label={t("updates.auto")} checked={settings.checkForUpdates} onChange={(on) => updateCheckForUpdates(on)} />
           </Row>
+          <div ref={updateRow}>
           <Row
             label={<span data-testid="update-status">
               {update.update
@@ -909,7 +922,7 @@ export function Settings() {
             </> : undefined}
             hint={update.lastCheckedAt ? t("updates.lastChecked", { when: formatAt(update.lastCheckedAt, { timeStyle: "medium" }, t.language) }) : undefined}>
             {update.update && update.update.apply === "manual" ? (
-              <a {...externalLinkProps(update.downloadUrl)} className="px-4 py-2 min-h-10 inline-flex items-center rounded-lg text-sm transition-colors bg-accent hover:bg-accent-hover text-on-accent font-semibold">
+              <a {...externalLinkProps(update.downloadUrl)} data-update-action className="px-4 py-2 min-h-10 inline-flex items-center rounded-lg text-sm transition-colors bg-accent forced-colors:border forced-colors:border-[color:ButtonText] hover:bg-accent-hover text-on-accent font-semibold">
                 {t("updates.download")}
               </a>
             ) : update.update ? (
@@ -922,6 +935,7 @@ export function Settings() {
               </Button>
             )}
           </Row>
+          </div>
         </Section>
       )}
       </SettingsGroup>

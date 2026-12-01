@@ -1,5 +1,5 @@
 import { useId, useRef, useState, type ReactNode } from "react";
-import { cardLinkHost, taskProgress, type TaskCard, type ItemState } from "@ghostly/core";
+import { cardLinkHost, taskProgress, type EscrowCard, type TaskCard, type ItemState } from "@ghostly/core";
 import { useI18n } from "../../contexts/I18nContext";
 import { useMinuteClock } from "../../hooks/useMinuteClock";
 import { externalLinkProps } from "../../lib/externalLink";
@@ -135,7 +135,7 @@ function TaskView({ card, time, marks, end }: { card: TaskCard; time?: ReactNode
  * its delivery marks when it is mine: a task's foot has both, a routine's line its marks and its opened foot the time.
  * `end` the message's last change, for how long a finished task took.
  */
-export function StatusCardView({ card, time, marks, end }: { card: ShownCard; time?: ReactNode; marks?: ReactNode; end?: number }) {
+export function StatusCardView({ card, time, marks, end }: { card: Exclude<ShownCard, EscrowCard>; time?: ReactNode; marks?: ReactNode; end?: number }) {
   if (card.kind === "usage") return <UsageView card={card} at={end ?? 0} time={time} marks={marks} />;
   return card.kind === "task" ? <TaskView card={card} time={time} marks={marks} end={end} /> : <RoutineView card={card} time={time} marks={marks} />;
 }

@@ -1,6 +1,16 @@
+import { bech32m } from "@scure/base";
 import { utf8Encode } from "./bytes";
-import { isAppHash, isAppRef } from "./appStatements";
+import { isAppHash, isAppRef } from "./bytes";
 import { MESSAGE_CLOCK_SKEW_MS } from "./messageTime";
+import {
+  ESCROW_COLLATERAL_TYPES,
+  ESCROW_LIMITS,
+  ESCROW_NETWORKS,
+  ESCROW_STATES,
+  type EscrowCollateralType,
+  type EscrowNetwork,
+  type EscrowState,
+} from "./plsEscrow";
 import { sanitizeDisplayText } from "./text";
 
 /*
@@ -59,6 +69,8 @@ export const STATUS_CARD_LIMITS = {
   usageWindow: 16,
   /** Windows beside a usage card's own, shown in its details. */
   usageWindows: 3,
+  /** A role holder's display label on an escrow card (WISP 208). */
+  escrowRoleLabel: 40,
 } as const;
 
 /** How a button looks: `primary` is the one highlighted, `danger` warns; `neutral` when none is said. */
@@ -211,7 +223,43 @@ export interface RemovedCard {
   of: RemovableKind;
 }
 
-export type StatusCard = TaskCard | RoutineCard | ButtonsCard | AppCard | UsageCard | RemovedCard;
+export interface EscrowCardRole {
+  label: string;
+  signed: boolean;
+}
+
+/**
+ * A 2-of-3 Bitcoin Taproot escrow and settlement card (WISP 208, `pls-escrow/1`).
+ * Display only: a client MUST recompute the Taproot address via `verifyEscrowAddress` before offering funding controls.
+ */
+export interface EscrowCard {
+  kind: "escrow";
+  id: string;
+  title: string;
+  state: EscrowState;
+  network: EscrowNetwork;
+  collateralType: EscrowCollateralType;
+  amountSats: number;
+  sellerBondSats?: number;
+  termsHash: string;
+  address?: string;
+  roles: {
+    buyer: EscrowCardRole;
+    seller: EscrowCardRole;
+    arbitrator: EscrowCardRole;
+  };
+  fundingTxid?: string;
+  fundingVout?: number;
+  confirmations?: number;
+  minConfirmations?: number;
+  settlementTxid?: string;
+  timelockBlocks?: number;
+  deadlineAt?: number;
+  updatedAt?: number;
+  links?: CardLink[];
+}
+
+export type StatusCard = TaskCard | RoutineCard | ButtonsCard | AppCard | UsageCard | RemovedCard | EscrowCard;
 export type StatusCardKind = StatusCard["kind"];
 
 const ID = /^[A-Za-z0-9_.:][A-Za-z0-9_.:-]{0,63}$/;
@@ -372,6 +420,96 @@ export function usageLeft(card: Pick<UsageCard, "left" | "used" | "limit">): num
   return card.used !== undefined && card.limit ? Math.round((card.limit - card.used) / card.limit * 100) : 0;
 }
 
+const HEX64_CARD = /^[0-9a-fA-F]{64}$/;
+
+function validEscrowCardAddress(value: unknown, network: EscrowNetwork): string | undefined {
+  if (typeof value !== "string" || value.length < 14 || value.length > 90) return undefined;
+  if (value !== value.toLowerCase() && value !== value.toUpperCase()) return undefined;
+  const lower = value.toLowerCase();
+  const hrp = network === "regtest" ? "bcrt" : "tb";
+  if (!lower.startsWith(`${hrp}1`)) return undefined;
+  try {
+    const decoded = bech32m.decode(lower as `${string}1${string}`, 90);
+    if (decoded.prefix !== hrp || decoded.words[0] !== 1) return undefined;
+    const program = bech32m.fromWords(decoded.words.slice(1));
+    return program.length === 32 ? lower : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function readEscrowRole(raw: unknown): EscrowCardRole | undefined {
+  if (!isObject(raw) || typeof raw.signed !== "boolean") return undefined;
+  const label = cardLine(raw.label, STATUS_CARD_LIMITS.escrowRoleLabel);
+  return label ? { label, signed: raw.signed } : undefined;
+}
+
+function readEscrow(raw: Record<string, unknown>, id: string, now: number, links: CardLink[]): EscrowCard | undefined {
+  const title = cardLine(raw.title, STATUS_CARD_LIMITS.title);
+  const state = oneOf(ESCROW_STATES, raw.state);
+  const network = oneOf(ESCROW_NETWORKS, raw.network);
+  const collateralType = oneOf(ESCROW_COLLATERAL_TYPES, raw.collateralType ?? "taproot-v0");
+  if (!title || !state || !network || !collateralType) return undefined;
+  if (typeof raw.amountSats !== "number" || !Number.isSafeInteger(raw.amountSats) || raw.amountSats < ESCROW_LIMITS.dustSats || raw.amountSats > ESCROW_LIMITS.maxSats) return undefined;
+  let sellerBondSats: number | undefined;
+  if (raw.sellerBondSats !== undefined && raw.sellerBondSats !== 0) {
+    if (typeof raw.sellerBondSats !== "number" || !Number.isSafeInteger(raw.sellerBondSats) || raw.sellerBondSats < ESCROW_LIMITS.dustSats || raw.amountSats + raw.sellerBondSats > ESCROW_LIMITS.maxSats) return undefined;
+    sellerBondSats = raw.sellerBondSats;
+  }
+  if (typeof raw.termsHash !== "string" || !HEX64_CARD.test(raw.termsHash)) return undefined;
+  if (!isObject(raw.roles)) return undefined;
+  const buyer = readEscrowRole(raw.roles.buyer);
+  const seller = readEscrowRole(raw.roles.seller);
+  const arbitrator = readEscrowRole(raw.roles.arbitrator);
+  if (!buyer || !seller || !arbitrator) return undefined;
+
+  let address: string | undefined;
+  if (raw.address !== undefined) {
+    address = validEscrowCardAddress(raw.address, network);
+    // Fail closed if a card carries a malformed, wrong-network, or Mainnet `bc1` Taproot address.
+    if (!address) return undefined;
+  }
+
+  let timelockBlocks: number | undefined;
+  if (collateralType === "taproot-csv-v1") {
+    if (typeof raw.timelockBlocks !== "number" || !Number.isSafeInteger(raw.timelockBlocks) || raw.timelockBlocks < 1 || raw.timelockBlocks > ESCROW_LIMITS.maxTimelockBlocks || sellerBondSats !== undefined) return undefined;
+    timelockBlocks = raw.timelockBlocks;
+  } else if (raw.timelockBlocks !== undefined && raw.timelockBlocks !== 0) {
+    return undefined;
+  }
+
+  const fundingTxid = typeof raw.fundingTxid === "string" && HEX64_CARD.test(raw.fundingTxid) ? raw.fundingTxid.toLowerCase() : undefined;
+  const fundingVout = fundingTxid ? count(raw.fundingVout) : undefined;
+  const confirmations = count(raw.confirmations);
+  const minConfirmations = typeof raw.minConfirmations === "number" && Number.isSafeInteger(raw.minConfirmations) && raw.minConfirmations >= ESCROW_LIMITS.minMinConfirmations && raw.minConfirmations <= ESCROW_LIMITS.maxMinConfirmations ? raw.minConfirmations : undefined;
+  const settlementTxid = typeof raw.settlementTxid === "string" && HEX64_CARD.test(raw.settlementTxid) ? raw.settlementTxid.toLowerCase() : undefined;
+  const deadlineAt = ahead(raw.deadlineAt, now);
+  const updatedAt = time(raw.updatedAt, now + MESSAGE_CLOCK_SKEW_MS);
+
+  return {
+    kind: "escrow",
+    id,
+    title,
+    state,
+    network,
+    collateralType,
+    amountSats: raw.amountSats,
+    ...(sellerBondSats !== undefined && { sellerBondSats }),
+    termsHash: raw.termsHash.toLowerCase(),
+    ...(address && { address }),
+    roles: { buyer, seller, arbitrator },
+    ...(fundingTxid && { fundingTxid }),
+    ...(fundingVout !== undefined && { fundingVout }),
+    ...(confirmations !== undefined && { confirmations }),
+    ...(minConfirmations !== undefined && { minConfirmations }),
+    ...(settlementTxid && { settlementTxid }),
+    ...(timelockBlocks !== undefined && { timelockBlocks }),
+    ...(deadlineAt && { deadlineAt }),
+    ...(updatedAt && { updatedAt }),
+    ...(links.length && { links }),
+  };
+}
+
 /** The bytes a card takes on the wire: what `STATUS_CARD_LIMITS.bytes` bounds. */
 export function statusCardBytes(card: unknown): number {
   try { return utf8Encode(JSON.stringify(card) ?? "").length; } catch { return Infinity; }
@@ -403,6 +541,7 @@ export function readStatusCard(raw: unknown, now = Date.now()): StatusCard | und
   const latest = now + MESSAGE_CLOCK_SKEW_MS;
   if (raw.kind === "usage") return readUsage(raw, id, now);
   const links = readLinks(raw.links);
+  if (raw.kind === "escrow") return readEscrow(raw, id, now, links);
   if (raw.kind === "task") {
     const title = cardLine(raw.title, STATUS_CARD_LIMITS.title), status = oneOf(TASK_STATUSES, raw.status);
     if (!title || !status) return undefined;
@@ -483,7 +622,7 @@ export function checkStatusCard(raw: unknown, now = Date.now()): { card: StatusC
   if (!isObject(raw)) return { error: "A card is an object" };
   const bytes = statusCardBytes(raw);
   if (bytes > STATUS_CARD_LIMITS.bytes) return { error: `The card takes ${bytes} bytes; at most ${STATUS_CARD_LIMITS.bytes}` };
-  if (raw.kind !== "task" && raw.kind !== "routine" && raw.kind !== "buttons" && raw.kind !== "app" && raw.kind !== "usage" && raw.kind !== "removed") return { error: "kind is task, routine, buttons, app, usage or removed" };
+  if (raw.kind !== "task" && raw.kind !== "routine" && raw.kind !== "buttons" && raw.kind !== "app" && raw.kind !== "usage" && raw.kind !== "removed" && raw.kind !== "escrow") return { error: "kind is task, routine, buttons, app, usage, removed or escrow" };
   if (typeof raw.id !== "string" || !ID.test(raw.id)) return { error: `id is 1 to ${STATUS_CARD_LIMITS.id} of A-Z a-z 0-9 _ . : - and does not start with -` };
   const line = (field: string, value: unknown, max: number, required = false): string | null => {
     if (value === undefined && !required) return null;
@@ -508,6 +647,57 @@ export function checkStatusCard(raw: unknown, now = Date.now()): { card: StatusC
     if (!oneOf(REMOVABLE_KINDS, raw.of)) errors.push(`of is one of ${REMOVABLE_KINDS.join(", ")}`);
     const extra = Object.keys(raw).find(key => key !== "kind" && key !== "id" && key !== "of");
     if (extra) errors.push(`a removed card takes only kind, id and of, not ${extra}`);
+  } else if (raw.kind === "escrow") {
+    errors.push(line("title", raw.title, STATUS_CARD_LIMITS.title, true));
+    if (!oneOf(ESCROW_STATES, raw.state)) errors.push(`state is one of ${ESCROW_STATES.join(", ")}`);
+    if (raw.network === "bitcoin" || raw.network === "mainnet") errors.push("mainnet escrow cards are disabled by policy; use signet, mutinynet or testnet");
+    else if (!oneOf(ESCROW_NETWORKS, raw.network)) errors.push(`network is one of ${ESCROW_NETWORKS.join(", ")}`);
+    if (!oneOf(ESCROW_COLLATERAL_TYPES, raw.collateralType)) errors.push(`collateralType is one of ${ESCROW_COLLATERAL_TYPES.join(", ")}`);
+    if (typeof raw.amountSats !== "number" || !Number.isSafeInteger(raw.amountSats) || raw.amountSats < ESCROW_LIMITS.dustSats || raw.amountSats > ESCROW_LIMITS.maxSats) {
+      errors.push(`amountSats is a whole number from ${ESCROW_LIMITS.dustSats} to ${ESCROW_LIMITS.maxSats}`);
+    }
+    if (raw.sellerBondSats !== undefined && (typeof raw.sellerBondSats !== "number" || !Number.isSafeInteger(raw.sellerBondSats) || (raw.sellerBondSats !== 0 && raw.sellerBondSats < ESCROW_LIMITS.dustSats) || (typeof raw.amountSats === "number" && raw.amountSats + raw.sellerBondSats > ESCROW_LIMITS.maxSats))) {
+      errors.push(`sellerBondSats is 0 or a whole number from ${ESCROW_LIMITS.dustSats}`);
+    }
+    if (typeof raw.termsHash !== "string" || !HEX64_CARD.test(raw.termsHash)) errors.push("termsHash is 64 hex characters");
+    if (raw.address !== undefined) {
+      const net = oneOf(ESCROW_NETWORKS, raw.network);
+      if (typeof raw.address === "string" && raw.address.toLowerCase().startsWith("bc1")) errors.push("mainnet bc1 addresses are disabled by policy");
+      else if (net && !validEscrowCardAddress(raw.address, net)) errors.push(`address must be a valid witness v1 Taproot address on ${net}`);
+    }
+    if (!isObject(raw.roles)) errors.push("roles is an object with buyer, seller and arbitrator");
+    else {
+      for (const role of ["buyer", "seller", "arbitrator"] as const) {
+        const slot = raw.roles[role];
+        if (!isObject(slot)) errors.push(`roles.${role} is an object`);
+        else {
+          errors.push(line(`roles.${role}.label`, slot.label, STATUS_CARD_LIMITS.escrowRoleLabel, true));
+          if (typeof slot.signed !== "boolean") errors.push(`roles.${role}.signed is true or false`);
+        }
+      }
+    }
+    if (raw.collateralType === "taproot-csv-v1") {
+      if (typeof raw.timelockBlocks !== "number" || !Number.isSafeInteger(raw.timelockBlocks) || raw.timelockBlocks < 1 || raw.timelockBlocks > ESCROW_LIMITS.maxTimelockBlocks) {
+        errors.push(`timelockBlocks is 1 to ${ESCROW_LIMITS.maxTimelockBlocks} for taproot-csv-v1`);
+      }
+      if (typeof raw.sellerBondSats === "number" && raw.sellerBondSats > 0) errors.push("taproot-csv-v1 requires sellerBondSats to be 0 or omitted");
+    } else if (raw.timelockBlocks !== undefined && raw.timelockBlocks !== 0) {
+      errors.push("taproot-v0 takes no timelockBlocks");
+    }
+    if (raw.fundingTxid !== undefined && (typeof raw.fundingTxid !== "string" || !HEX64_CARD.test(raw.fundingTxid))) errors.push("fundingTxid is 64 hex characters");
+    if (raw.fundingVout !== undefined) {
+      if (!raw.fundingTxid) errors.push("fundingVout requires fundingTxid");
+      errors.push(whole("fundingVout", raw.fundingVout));
+    }
+    errors.push(whole("confirmations", raw.confirmations));
+    if (raw.minConfirmations !== undefined && !(typeof raw.minConfirmations === "number" && Number.isSafeInteger(raw.minConfirmations) && raw.minConfirmations >= ESCROW_LIMITS.minMinConfirmations && raw.minConfirmations <= ESCROW_LIMITS.maxMinConfirmations)) {
+      errors.push(`minConfirmations is a whole number from ${ESCROW_LIMITS.minMinConfirmations} to ${ESCROW_LIMITS.maxMinConfirmations}`);
+    }
+    if (raw.settlementTxid !== undefined && (typeof raw.settlementTxid !== "string" || !HEX64_CARD.test(raw.settlementTxid))) errors.push("settlementTxid is 64 hex characters");
+    errors.push(reset("deadlineAt", raw.deadlineAt));
+    if (raw.updatedAt !== undefined && !(typeof raw.updatedAt === "number" && Number.isSafeInteger(raw.updatedAt) && raw.updatedAt > 0 && raw.updatedAt <= now + MESSAGE_CLOCK_SKEW_MS)) {
+      errors.push("updatedAt is a time in milliseconds, not in the future");
+    }
   } else if (raw.kind === "usage") {
     if (raw.links !== undefined) errors.push("a usage card takes no links");
     if (raw.left === undefined && raw.used === undefined) errors.push("left (a percent) or used and limit");
@@ -660,6 +850,25 @@ export function withoutAppLink(text: string, card: StatusCard | undefined): stri
   return url ? text.split("\n").filter(line => line.trim() !== url).join("\n") : text;
 }
 
+const ESCROW_STATE_WORD: Record<EscrowState, string> = {
+  proposed: "Proposed",
+  joined: "Ready to fund",
+  funded_mempool: "Funded (in mempool)",
+  funded_confirmed: "Locked",
+  settling: "Settling",
+  disputed: "Disputed",
+  settled: "Settled",
+  cancelled: "Cancelled",
+};
+
+const ESCROW_NETWORK_WORD: Record<EscrowNetwork, string> = {
+  signet: "Signet",
+  mutinynet: "Mutinynet Signet",
+  testnet: "Bitcoin Testnet",
+  testnet4: "Bitcoin Testnet4",
+  regtest: "Regtest",
+};
+
 /**
  * The text a card's message carries: what an app without cards shows, the DHT floor carries, the chat list previews
  * and search finds. Plain lines, the first naming the card, no bars or layout that would read badly elsewhere.
@@ -667,6 +876,22 @@ export function withoutAppLink(text: string, card: StatusCard | undefined): stri
 export function statusCardText(card: StatusCard): string {
   // A sender that knows the title says it ("🗑 Task removed: Fix relay rotation"); this is the text without one.
   if (card.kind === "removed") return removedCardText(card.of);
+  if (card.kind === "escrow") {
+    const confs = card.confirmations !== undefined
+      ? ` (${card.confirmations}${card.minConfirmations ? `/${card.minConfirmations}` : ""} conf)`
+      : "";
+    const bond = card.sellerBondSats ? ` + ${card.sellerBondSats} test sats bond` : "";
+    const roles = `Buyer: ${card.roles.buyer.label} ${card.roles.buyer.signed ? "✓" : "⏳"} · Seller: ${card.roles.seller.label} ${card.roles.seller.signed ? "✓" : "⏳"} · Referee: ${card.roles.arbitrator.label} ${card.roles.arbitrator.signed ? "✓" : "⏳"}`;
+    const shortHash = `${card.termsHash.slice(0, 8)}...${card.termsHash.slice(-6)}`;
+    const txLine = card.links?.[0] ? [`TX: ${card.links[0].url}`] : [];
+    return [
+      `🔒 Taproot Escrow · ${card.title}`,
+      `${ESCROW_STATE_WORD[card.state]}${confs} · ${card.amountSats} test sats${bond} · ${ESCROW_NETWORK_WORD[card.network]}`,
+      roles,
+      `Terms SHA-256: ${shortHash}`,
+      ...txLine,
+    ].join("\n");
+  }
   // An app card names the app, and its url on a line of its own so an older app shows a link (WISP 405 § An app).
   if (card.kind === "app") {
     const named = `${card.title}${card.version ? ` ${card.version}` : ""}`, url = appCardUrl(card.url);

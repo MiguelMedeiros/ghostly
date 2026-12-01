@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BackupReader, BackupWriter, backupProtection, bytesSource, isCancelled, memorySink, readBackupHeader, type BackupHeader, type BackupRecord, type BackupSource } from "../src/backup/stream";
+import { BackupReader, BackupWriter, backupProtection, bytesSource, isCancelled, memorySink, readBackupHeader, type BackupHeader, type BackupRecord, type BackupSource, type FrameCrypto } from "../src/backup/stream";
 import { seal } from "../src/backup/envelope";
 // covers: backup.envelope, backup.passphrase-rules, backup.stream, backup.unprotected
 
@@ -77,6 +77,38 @@ describe("a backup written a piece at a time (envelope version 2)", () => {
     expect(ha.cipher!.nonce).not.toBe(hb.cipher!.nonce);
     const first = frames(a)[0];
     expect(a.slice(first.at + 5, first.at + 5 + 32)).not.toEqual(b.slice(frames(b)[0].at + 5, frames(b)[0].at + 5 + 32));
+  });
+
+  it("written with frames sealed or chained at once (FrameCrypto), opens with WebCrypto as one written without, and makes no WebCrypto call per frame", async () => {
+    const bits = crypto.subtle.deriveBits.bind(crypto.subtle);
+    vi.spyOn(crypto.subtle, "deriveBits").mockImplementation(((algorithm: Pbkdf2Params, ...rest: [CryptoKey, number]) => {
+      asked.push(algorithm.iterations);
+      return bits({ ...algorithm, iterations: 1_000 }, ...rest);
+    }) as typeof crypto.subtle.deriveBits);
+    const { createCipheriv, createHash } = await import("node:crypto");
+    const frames: FrameCrypto = {
+      sha256: (...parts) => { const hash = createHash("sha256"); for (const part of parts) hash.update(part); return hash.digest(); },
+      seal: (key, iv, additionalData, plain) => { const cipher = createCipheriv("aes-256-gcm", key, iv).setAAD(additionalData); return Buffer.concat([cipher.update(plain), cipher.final(), cipher.getAuthTag()]); },
+      open: () => { throw new Error("not read here"); },
+      gunzip: () => { throw new Error("not read here"); },
+    };
+    for (const passphrase of [PASS, null]) {
+      const sink = memorySink();
+      const encrypt = vi.spyOn(crypto.subtle, "encrypt"), digest = vi.spyOn(crypto.subtle, "digest");
+      const writer = await BackupWriter.start(sink, passphrase, undefined, 2, frames);
+      await sample(writer);
+      for (let i = 0; i < 50; i++) await writer.json(JSON.stringify({ t: "file", n: i }));
+      expect(await writer.finish()).toBe(sink.bytes().length);
+      expect(encrypt.mock.calls.length + digest.mock.calls.length, String(passphrase)).toBe(0);
+      encrypt.mockRestore();
+      digest.mockRestore();
+      const records = await readAll(sink.bytes(), passphrase ?? undefined);
+      expect(records[0].json).toBe(JSON.stringify({ t: "profile", name: "Diary" }));
+      expect(same(joined(records), pattern(2 * MIB + 5))).toBe(true);
+      expect(records.slice(-50).map((r) => r.json)).toEqual(Array.from({ length: 50 }, (_, i) => JSON.stringify({ t: "file", n: i })));
+    }
+    // The same 600,000 rounds, as raw bits for the writer and as a key for the reader.
+    expect(asked).toEqual([600_000, 600_000]);
   });
 
   it("refuses the wrong passphrase, and a passphrase under 12 characters is never used to make one", async () => {
@@ -194,6 +226,50 @@ describe("a backup written a piece at a time (envelope version 2)", () => {
     const writer = await BackupWriter.start(memorySink(), PASS);
     await expect(writer.json(text)).rejects.toThrow("A record of this profile is too large for a backup");
   }, 120_000);
+
+  it("refuses a bundle whose JSON unpacks to far more than any profile's: each record under its own cap", async () => {
+    // Five records of 20 MiB that compress to ~20 KB each: 100 MiB of JSON from a bundle of ~100 KB.
+    const big = JSON.stringify({ t: "later", pad: "a".repeat(20 * MIB) });
+    const bundle = await make(PASS, async (writer) => { for (let i = 0; i < 5; i++) await writer.json(big); });
+    expect(bundle.length).toBeLessThan(MIB);
+    await expect(readAll(bundle, PASS)).rejects.toThrow("This backup is too large to restore");
+    // As much JSON in a bundle of its size (bytes that do not compress) reads back.
+    const real = await make(PASS, async (writer) => { await writer.bytes(pattern(2 * MIB)); for (let i = 0; i < 5; i++) await writer.json(big); });
+    expect((await readAll(real, PASS)).filter((record) => record.json).length).toBe(5);
+  }, 60_000);
+
+  it("a reader given a smaller cap per record refuses a larger one", async () => {
+    const bundle = await make(PASS, async (writer) => { await writer.json(JSON.stringify({ pad: "a".repeat(2 * MIB) })); });
+    const reader = (await BackupReader.open(bytesSource(bundle), PASS, undefined, { limits: { recordBytes: MIB } }))!;
+    await expect(reader.next()).rejects.toThrow("This backup is too large to restore");
+  });
+
+  it("a reader given a smaller total refuses a bundle whose JSON adds up past it", async () => {
+    const record = JSON.stringify({ pad: "a".repeat(MIB) });
+    const bundle = await make(PASS, async (writer) => { for (let i = 0; i < 3; i++) await writer.json(record); });
+    const open = async () => (await BackupReader.open(bytesSource(bundle), PASS, undefined, { limits: { totalBytes: 2 * MIB + 1024, perByte: 1 } }))!;
+    const reader = await open();
+    expect((await reader.next())?.json).toBe(record);
+    expect((await reader.next())?.json).toBe(record);
+    await expect(reader.next()).rejects.toThrow("This backup is too large to restore");
+    // At the default (64 MiB plus 64 times the bundle) the same bundle reads whole.
+    expect(await readAll(bundle, PASS)).toHaveLength(3);
+  });
+
+  it("a short piece of JSON is written plain, a long one compressed, and both read back", async () => {
+    const short = JSON.stringify({ t: "file", id: "f-1", name: "note.txt", size: 20_480 });
+    const long = JSON.stringify({ t: "head", ids: Array.from({ length: 200 }, (_, i) => `contact-${i}`) });
+    for (const passphrase of [PASS, null]) {
+      const bundle = await make(passphrase, async (writer) => { await writer.json(short); await writer.json(long); });
+      const [first, second] = frames(bundle);
+      // Gzip makes a record of a few dozen bytes larger, and costs a compression to write and another to read.
+      expect(first.kind, "the short one").toBe(2);
+      expect(first.length).toBe(short.length + (passphrase ? 16 : 0));
+      expect(second.kind, "the long one").toBe(1);
+      expect(second.length).toBeLessThan(long.length);
+      expect((await readAll(bundle, passphrase ?? undefined)).map((r) => r.json)).toEqual([short, long]);
+    }
+  });
 
   it("reads a large bundle in ranges: the source is never asked for all of it", async () => {
     const bundle = await make(PASS, async (writer) => { await writer.json("{}"); await writer.bytes(pattern(9 * MIB)); });

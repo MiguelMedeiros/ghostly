@@ -2,7 +2,7 @@ import { STATUS_AVAILABILITIES } from "@ghostly/core";
 import { STATUS_CARD_LIMITS } from "@ghostly/core/statusCards";
 import { CliError, shownValue } from "../errors";
 import { checkOwnStatus } from "../ownStatus";
-import { type Command, CARD_TIME_FORMS, cardTime, force, here, picture, since, translate } from "./shared";
+import { type Command, CARD_TIME_FORMS, cardTime, force, here, picture, secret, since, timeout, translate } from "./shared";
 
 /** `--until 30m`, `2h`, `1d`: that long from now. */
 const DURATION = /^(\d+)(m|h|d)$/;
@@ -22,8 +22,71 @@ function statusUntil(value: unknown): number | undefined {
   return ms;
 }
 
-/** The profile's status, its picture, the event journal: one entry per command, in alphabetical order (test/commands.test.ts checks). */
+function companionListOption(values: unknown, flag: string): string[] | undefined {
+  if (!Array.isArray(values)) return undefined;
+  for (const item of values) {
+    if (typeof item !== "string" || !item.trim()) throw new CliError("usage", `--${flag} takes a non-empty value`);
+  }
+  return values as string[];
+}
+
+const showCompanionSecret = {
+  "show-secret": { type: "boolean", description: "Print the device-set secret (enrolled devices of this profile share it)" },
+} as const;
+
+/** The profile's status, companion sync, its picture, the event journal: one entry per command, in alphabetical order (test/commands.test.ts checks). */
 export const commands: Record<string, Command> = {
+  "companion off": {
+    method: "companion.off",
+    usage: "companion off",
+    summary: "Turn off 24/7 companion sync and close active sibling device channels (buffered deltas and cursors stay on disk)",
+  },
+  "companion on": {
+    method: "companion.on",
+    usage: "companion on [--role companion|client] [--device <key>[:<name>]]... [--revoke <device>]... [--secret-file <file|->] [--show-secret]",
+    summary: "Enable 24/7 E2E companion buffering and delta sync (WISP 07) for enrolled sibling devices",
+    options: {
+      role: { type: "string", choices: ["companion", "client"], description: "Role in the profile's device set: companion (default) or client" },
+      device: { type: "list", description: "Enroll or update a sibling device: <key>[:<name>] or <role>:<key>[:<name>] (z-base-32 deviceId or base64url key; again for more)" },
+      revoke: { type: "list", description: "Revoke an enrolled sibling device immediately (deviceId, key or unique name)" },
+      "secret-file": { type: "string", description: "File holding the 32-byte device-set secret (base64url or hex), or - for stdin" },
+      ...showCompanionSecret,
+    },
+    params: ({ options }) => {
+      const secretFileRaw = options["secret-file"];
+      if (secretFileRaw === "") throw new CliError("usage", "--secret-file takes a file path or - for stdin");
+      const secretFile = secretFileRaw === "-" ? "-" : here(secretFileRaw);
+      return {
+        role: options.role,
+        devices: companionListOption(options.device, "device"),
+        revoke: companionListOption(options.revoke, "revoke"),
+        secretFile,
+        ...secret(options),
+      };
+    },
+  },
+  "companion status": {
+    method: "companion.status",
+    usage: "companion status [--show-secret]",
+    summary: "Whether 24/7 companion sync is on, this peer's device id, enrolled sibling devices, and per-scope cursors",
+    options: showCompanionSecret,
+    params: ({ options }) => ({ ...secret(options) }),
+  },
+  "companion sync": {
+    method: "companion.sync",
+    usage: "companion sync [<device>] [--scope <scope>]... [--timeout s]",
+    summary: "Exchange pending deltas and cursors with enrolled sibling devices (or inspect pending counts when offline)",
+    args: ["device?"],
+    options: {
+      scope: { type: "list", description: "Only sync this scope: chat:<id>, group:<id>, contacts or settings (again for more)" },
+      timeout: { type: "number", description: "Seconds to wait for sibling devices to catch up (default 15)" },
+    },
+    params: ({ options }, a) => ({
+      device: a.device,
+      scopes: companionListOption(options.scope, "scope"),
+      timeout: timeout(options),
+    }),
+  },
   "events": {
     method: "events.replay", usage: "events [--since seq] [--translate lang]", summary: "Events the journal holds, without following",
     options: { since: { type: "number", description: "Only events after this seq" }, translate }, params: ({ options }) => ({ since: since(options) ?? 0 }),

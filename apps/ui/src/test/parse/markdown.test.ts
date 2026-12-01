@@ -152,6 +152,27 @@ describe("mixed", () => {
   });
 });
 
+describe("code fences", () => {
+  it("reads ```code``` closed on its own line as inline code, with more lines after it", () => {
+    expect(parse("```npm i``` installs it\nthen run it")).toBe("p(<code:npm i> installs it\nthen run it)");
+    expect(parse("first line\n```npm i``` installs it\nthird")).toBe("p(first line\n<code:npm i> installs it\nthird)");
+    expect(parse("```js code```\nmore")).toBe("p(<code:js code>\nmore)");
+    expect(parse("```a``` and ```b```\n- item")).toBe("p(<code:a> and <code:b>)\nul • item");
+    expect(parseMessage("````a````\nmore").map((b) => b.type)).toEqual(["paragraph"]);
+  });
+
+  it("still opens a block on a fence whose code goes on past its line", () => {
+    expect(parse("```js\nconst a = 1\n```\nafter")).toBe("code(const a = 1)\np(after)");
+    expect(parse("```\nx\n```")).toBe("code(x)");
+    expect(parse("```const a = 1\nb```")).toBe("code(const a = 1\nb)");
+    expect(parse("look:\n```npm i``` first\n```\nreal\n```")).toBe("p(look:\n<code:npm i> first)\ncode(real)");
+  });
+
+  it("leaves a fence that never closes as text", () => {
+    expect(parse("```npm i installs it\nthen run it")).toBe("p(```npm i installs it\nthen run it)");
+  });
+});
+
 describe("[text](url) links", () => {
   const link = (text: string) => parseMessage(text).flatMap((b) => (b.type === "paragraph" ? b.segments : [])).find((s) => s.type === "atom");
 
@@ -245,8 +266,72 @@ describe("[text](url) links", () => {
     expect(labelMisleads(`paypal${String.fromCodePoint(code as number)}.com`, "https://evil.example/")).toBe(true);
   });
 
+  it.each([
+    ...Array.from({ length: 0x20 }, (_, code) => code).filter((code) => code !== 0x09 && code !== 0x0a),
+    ...Array.from({ length: 0x21 }, (_, i) => 0x7f + i),
+  ].map((code) => [code.toString(16), code]))("treats the control character U+%s, which draws as nothing, as hidden", (_, code) => {
+    const label = `paypal${String.fromCodePoint(code as number)}.com`;
+    expect(labelMisleads(label, "https://evil.example/login")).toBe(true);
+    expect(link(`[${label}](https://evil.example/login)`)).toMatchObject({ data: { showUrl: true } });
+  });
+
   it("shows the address when a character that draws as nothing splits the text's host", () => {
     expect(link("[paypal\u034f.com](https://evil.example/)")).toMatchObject({ data: { showUrl: true } });
+  });
+
+  it("reads a space narrower than a word's beside a dot as no gap, as the eye does", () => {
+    for (const space of [" ", " ", " ", " ", " ", " ", " ", " "]) {
+      for (const label of [`paypal${space}.com`, `paypal.${space}com`, `paypal${space}.${space}com`, `paypal·${space}com`]) {
+        const name = `${label} U+${space.codePointAt(0)!.toString(16)}`;
+        expect(labelMisleads(label, "https://evil.example/login"), name).toBe(true);
+        expect(link(`[${label}](https://evil.example/login)`), name).toMatchObject({ data: { showUrl: true } });
+      }
+      expect(labelMisleads(`ghostly${space}.tools`, "https://ghostly.tools/docs")).toBe(false);
+    }
+    // A word's space, a no-break one and an ideographic one show their gap: a sentence, not a host.
+    for (const label of ["see the docs. next", "Mr. Smith", "公司。　詳細", "paypal .com"]) {
+      expect(labelMisleads(label, "https://ghostly.tools/p"), label).toBe(false);
+    }
+  });
+
+  it("reads a space narrower than a word's between two letters of a host as no gap", () => {
+    const spaces = [..."             "];
+    for (const space of spaces) {
+      for (const label of [`paypal.c${space}om`, `gmail.c${space}om`, `paypal.c${space}o${space}m`]) {
+        const name = `${label} U+${space.codePointAt(0)!.toString(16)}`;
+        expect(labelMisleads(label, "https://evil.example/login"), name).toBe(true);
+        expect(link(`[${label}](https://evil.example/login)`), name).toMatchObject({ data: { showUrl: true } });
+      }
+      expect(labelMisleads(`ghostly.t${space}ools`, "https://ghostly.tools/docs")).toBe(false);
+      expect(labelMisleads(`1${space}000 sats`, "https://ghostly.tools/docs")).toBe(false);
+    }
+  });
+
+  it("still reads such a space as a gap when that names another host (paypal.com<em space>secure.net)", () => {
+    for (const space of [..."\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u202f\u205f"]) {
+      const name = `U+${space.codePointAt(0)!.toString(16)}`;
+      expect(labelMisleads(`paypal.com${space}secure.net`, "https://paypal.comsecure.net/login"), name).toBe(true);
+      expect(labelMisleads(`paypal.com${space}login`, "https://paypal.comlogin/"), name).toBe(true);
+      // A mark on the space draws there (an underline), and the gap still reads as none.
+      expect(labelMisleads(`paypal.c${space}\u0332om`, "https://evil.example/login"), name).toBe(true);
+    }
+  });
+
+  it("reads a text with a wide and a narrow space at each width (secure<em space>paypal.c<hair space>om)", () => {
+    for (const wide of [..."\u2000\u2001\u2002\u2003\u2007"]) {
+      for (const narrow of [..."\u200a\u2006\u2009\u202f"]) {
+        const name = `U+${wide.codePointAt(0)!.toString(16)} U+${narrow.codePointAt(0)!.toString(16)}`;
+        expect(labelMisleads(`secure${wide}paypal.c${narrow}om`, "https://securepaypal.com/login"), name).toBe(true);
+        expect(labelMisleads(`Login${wide}paypal.c${narrow}om`, "https://loginpaypal.com/"), name).toBe(true);
+        expect(labelMisleads(`paypal.c${narrow}om${wide}pany`, "https://paypal.company/login"), name).toBe(true);
+      }
+    }
+  });
+
+  it("reads a mark between two narrow spaces as no gap (paypal.c<s><U+0332><s>om)", () => {
+    for (const space of [..."\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u202f\u205f"]) {
+      expect(labelMisleads(`paypal.c${space}\u0332${space}om`, "https://evil.example/login"), `U+${space.codePointAt(0)!.toString(16)}`).toBe(true);
+    }
   });
 
   it("reads a combining mark as part of the host it sits in, as a browser does", () => {

@@ -2,8 +2,6 @@ import { describe, expect, it } from "vitest";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-// @ts-expect-error: a plain script, no types
-import { formatLocale } from "../../../../../tools/scripts/locales-sort.mjs";
 import english from "../../locales/en";
 import { translateWith } from "../../locales/translate";
 import { LANGUAGES, LOCALES, appSources, flatten, literalKeys, lookup } from "./locales";
@@ -38,16 +36,7 @@ describe("the locale files", () => {
   it.each(LANGUAGES)("%s has the same area files as English", (language) => {
     expect(areaFiles(language)).toEqual(areaFiles("en"));
   });
-
-  it.each(LANGUAGES)("%s: every file's keys are sorted (npm run locales:sort)", (language) => {
-    // Sorted keys spread the keys pull requests add over the file: two of them adding keys to one area at the
-    // same time touch different lines, where appending made both touch the last one.
-    const unsorted = areaFiles(language).filter((file) => {
-      const text = readFileSync(join(LOCALE_DIR, language, file), "utf8");
-      return formatLocale(text) !== text;
-    });
-    expect(unsorted).toEqual([]);
-  });
+  // Their keys' order is CI's lint job's (npm run locales:sort -- --check).
 });
 
 describe("every locale has the same keys as English", () => {
@@ -96,29 +85,46 @@ describe("every locale has the same keys as English", () => {
 });
 
 /**
- * Arabic strings with `{{count}}` that need no `<key>_<category>` forms: the number stands alone or beside an adjective
- * ("عرض المزيد ({{count}})", "{{count}} نشطة"), the noun counts another number, or the count is a fixed cap of 32 or
- * 256, which takes the 11-99 form the string is written in ("حتى {{count}} عضوًا").
+ * Arabic counted strings that need no `<key>_<category>` forms: the number stands alone, beside an adjective or a unit
+ * written short ("عرض المزيد ({{count}})", "{{count}} نشطة", "{{n}} ك.ب"), the noun counts another number, or the
+ * count is a fixed cap that takes the form the string is written in: 32, 64, 256 or 512 the 11-99 one ("حتى {{count}}
+ * عضوًا"), 8 hubs and 5 devices the 3-10 one ("{{max}} أعضاء").
  */
 const ARABIC_COUNT_ALONE = new Set([
   "apps.files.askAgainMore", "apps.store.showMore", "calls.timeline.audioMissedMany", "calls.timeline.videoMissedMany",
   "cards.board.showMore", "cards.board.showOlder", "cards.panel.activeCount", "cards.panel.buttonCount", "cards.panel.failedCount",
-  "cards.panel.finishedCount", "chat.announce.rowMoved", "chat.forward.partial", "chat.forward.pick", "chat.forward.selected",
+  "cards.panel.finishedCount", "chat.announce.rowMoved", "chat.file.comingList", "chat.file.leftHours", "chat.file.leftMinutes",
+  "chat.forward.partial", "chat.forward.pick", "chat.forward.selected",
   "chat.hold.quota", "chat.jump.count", "chat.listTime.days", "chat.listTime.hours", "chat.listTime.minutes",
-  "composer.identityShared", "composer.sendCount", "composer.servicesShared", "connection.history.showAll",
-  "connection.history.title", "errors.group.growMore", "group.create.communityHint", "group.link.full", "group.link.note",
+  "common.size.b", "common.size.gb", "common.size.kb", "common.size.mb", "common.size.tb",
+  "composer.bytesLeft", "composer.charactersLeft", "composer.identityShared", "composer.sendCount", "composer.servicesShared",
+  "connection.duration.hours", "connection.duration.minutes", "connection.duration.seconds", "connection.history.showAll",
+  "connection.history.title", "connection.ms", "devices.fork.olderNumbered", "devices.section.answered",
+  "errors.devices.companionFull", "errors.engine.serviceShareFull", "errors.files.pastLimit", "errors.files.tooLargeForContactNext", "errors.group.full",
+  "errors.group.growMore", "errors.group.growNeedsUpdates", "errors.group.hubsPinned", "errors.group.nameNext", "errors.hold.fullBytes",
+  "errors.hold.fullItems", "errors.problem.retryIn", "errors.proof.didTooLong", "errors.proof.pgpKeyKindNext",
+  "group.create.communityHint", "group.link.full", "group.link.note",
   "group.link.noteCommunity", "group.members.missing", "group.members.missingOne", "group.readNote", "group.readNoteCommunity",
-  "group.readNoteCommunityOff", "groupCallModeration.removed",
-  "messageDetails.value.edits", "profileSwitcher.unread", "pwa.sharePastLimit", "saved.rowLabel", "secretGuard.sat",
+  "group.readNoteCommunityOff", "groupCallModeration.removed", "lockScreen.tooManyAttempts",
+  "messageDetails.unit.bytes", "messageDetails.unit.kbits", "messageDetails.unit.milliseconds", "messageDetails.unit.seconds",
+  "messageDetails.value.edits", "pairing.attempt", "payments.invoice.expiresHours", "payments.invoice.expiresMinutes",
+  "payments.invoice.expiresSeconds", "profileSwitcher.unread", "pwa.sharePastLimit", "saved.rowLabel", "secretGuard.sat",
   "secretGuard.sats", "settings.storageParts.files", "sidebar.folder.unreadCount",
   "sidebar.rail.unreadCount", "wallet.fedimint.facts.guardianList", "wallet.fedimint.restoreFailed", "wallet.remove.pending",
   "wallet.source.available",
 ]);
 
+/** The places a string's only number is handed in, besides `{{count}}`: translate.ts `pluralForm` counts by it too. */
+const NUMBER_PLACES = ["{{max}}", "{{n}}", "{{minutes}}", "{{hours}}", "{{seconds}}", "{{s}}", "{{ms}}"];
+
 describe("Arabic counted strings", () => {
   const ar = flatten(LOCALES.ar);
   const hasForms = (key: string) => [...ar.keys()].some((k) => pluralBase(k) === key);
-  const counted = [...ar].filter(([key, value]) => !pluralBase(key) && typeof value === "string" && value.includes("{{count}}")).map(([key]) => key);
+  const countedBy = (text: string) => {
+    const places = placeholders(text);
+    return places.includes("{{count}}") || (places.length === 1 && NUMBER_PLACES.includes(places[0]!));
+  };
+  const counted = [...ar].filter(([key, value]) => !pluralBase(key) && typeof value === "string" && countedBy(value)).map(([key]) => key);
 
   it("give a counted noun its forms for 2 and 11+, not the 3-10 form for every count (translate.ts pluralForm)", () => {
     // "2 محادثات" and "15 محادثات" read as "2 chats" said wrong: two is "محادثتان", 11-99 "15 محادثة".
@@ -149,6 +155,10 @@ describe("Arabic counted strings", () => {
     ["payments.invoice.expiresDays", { n: 14 }, "تنتهي خلال 14 يومًا"],
     ["connection.duration.days", { n: 30 }, "30 يومًا"],
     ["chat.voice.limit", { minutes: 15 }, "الحد الأقصى للرسائل الصوتية 15 دقيقة"],
+    // The engine's caps (groupCommits.ts LEGACY_GROUP_MEMBERS, pairedEdits.ts and statusCards.ts edits), as errorText.ts hands them.
+    ["errors.group.legacyAppNext", { max: "8" }, "يقبل مجموعات من 8 أعضاء كحد أقصى."],
+    ["errors.chat.editTooManyNext", { max: "100" }, "تقبل الرسالة 100 تعديل كحد أقصى."],
+    ["errors.chat.editTooManyNext", { max: "5000" }, "تقبل الرسالة 5000 تعديل كحد أقصى."],
   ] as const)("%s says %o as a person reads it", (key, params, want) => {
     expect(t(key, params)).toBe(want);
   });

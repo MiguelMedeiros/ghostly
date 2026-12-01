@@ -1,6 +1,6 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { LIMITS, createIdentity, createLink, dhtFileId, type FileSink, type GhostLinkOptions } from "@ghostly/core";
+import { LIMITS, createIdentity, createLink, cutToUtf8Bytes, dhtFileId, sanitizeNick, type FileSink, type GhostLinkOptions } from "@ghostly/core";
 import { GROUP_ANCHOR_ANSWER_MS, GROUP_IROH_WEB_SLOTS, GROUP_NATIVE_SLOTS, GhostlyNode, NATIVE_HOLD_MS, RESUME_SPENT_MS, type NodeOptions } from "../src/engine/node";
 import { db } from "../src/engine/db";
 import { setJoinTraceSink } from "../src/engine/joinTrace";
@@ -216,6 +216,34 @@ describe("a chat as the contact drives it", () => {
     expect(node.getState().links.find((link) => link.id === b.id)!.liveAttempt).toEqual(attempt);
   });
 
+  it("a wait for the chosen transport that changed names its chat, and builds no other chat's view", async () => {
+    const a = row(), b = row();
+    const { node, linkOf } = await started(a, b);
+    const unnamed = vi.spyOn(node as never as { emitState(): void }, "emitState");
+    const named = vi.spyOn(node as never as { chatChanged(linkId: string): void }, "chatChanged");
+    // Iroh chosen with no fallback, the contact not reached on it: each attempt that fails says so, at every dial.
+    const wait = { transport: "iroh/1" as const, reason: "unreachable" as const, failures: 3, retryAt: Date.now() + 20_000 };
+    (linkOf(b.id) as never as { transportWait: unknown }).transportWait = wait;
+    linkOf(b.id).options.events.onTransportWait!(wait);
+    expect(unnamed).not.toHaveBeenCalled();
+    expect(new Set(named.mock.calls.map(([id]) => id))).toEqual(new Set([b.id]));
+    expect(node.getState().links.find((link) => link.id === b.id)!.transportWait).toEqual(wait);
+  });
+
+  it("a waiting invite's pairing progress and a failed read of the contact name their chat, and build no other chat's view", async () => {
+    const a = row(), b = row({ inviteCode: "invite" });
+    const { node, linkOf } = await started(a, b);
+    const unnamed = vi.spyOn(node as never as { emitState(): void }, "emitState");
+    const named = vi.spyOn(node as never as { chatChanged(linkId: string): void }, "chatChanged");
+    // The relays out of reach: an invite's publish fails again every 4 s, and each failure is its progress.
+    const progress = { role: "inviter" as const, stage: "failed" as const, since: 1, startedAt: 1, attempt: 1, reason: "publish" as const, retryable: true };
+    linkOf(b.id).options.events.onPairingProgress!(progress);
+    linkOf(b.id).options.events.onDiscoveryError!("Could not read discovery: offline");
+    expect(unnamed).not.toHaveBeenCalled();
+    expect(named.mock.calls).toEqual([[b.id], [b.id]]);
+    expect(node.getState().links.find((link) => link.id === b.id)).toMatchObject({ pairingProgress: progress, discoveryError: "Could not read discovery: offline" });
+  });
+
   it("an acknowledgement moves a legacy chat's read mark, never a paired one's", async () => {
     const legacy = row({ profile: undefined, participationSeed: undefined }), paired = row();
     const { node, linkOf } = await started(legacy, paired);
@@ -255,6 +283,16 @@ describe("a chat as the contact drives it", () => {
     expect(node.getState().links[0].pairing).toEqual({ status: "connecting" });
   });
 
+  it("texts the contact had no room for go once the link says there is room, not at their backoff check", async () => {
+    // Written while the contact was away, their checks were minutes apart: back, the ones past the contact's burst
+    // waited that long again, though the contact took more 10 s later.
+    const chat = row();
+    const { linkOf, node } = await started(chat);
+    const flush = vi.spyOn(node["outboxFor"](chat.id), "flush");
+    linkOf(chat.id).options.events.onTextRoom();
+    expect(flush).toHaveBeenCalledOnce();
+  });
+
   it("a removed chat's link closing as it stops makes none of its outbox or files again", async () => {
     // A bot that paired with new contacts and removed their chats kept both for every chat it ever removed.
     const chat = row();
@@ -288,6 +326,19 @@ describe("a chat as the contact drives it", () => {
     await node.shutdown();
     const again = await started(chat);
     expect(again.node.getState().services.find((s) => s.id === serviceId)?.sharedWith).toEqual([other.peerPubKeyZ32]);
+  });
+
+  it("a service still shared with a contact whose chat is gone (deleted by an older release) is no longer shared with it at start", async () => {
+    const gone = row(), other = row();
+    onTestFinished(async () => { for (const s of await db.getServices()) await db.deleteService(s.id); });
+    await db.putService({ id: "web", name: "web", target: "http://127.0.0.1:3400", enabled: true, createdAt: 1,
+      sharedWith: [gone.peerPubKeyZ32, other.peerPubKeyZ32] });
+    const { node } = await started(other);
+    const service = () => node.getState().services.find((s) => s.id === "web")!;
+    expect(service().sharedWith).toEqual([other.peerPubKeyZ32]);
+    // The same invite joined again (the same contact key) is not served.
+    expect(mayReach(service(), gone.peerPubKeyZ32)).toBe(false);
+    await vi.waitFor(async () => expect((await db.getServices()).find((s) => s.id === "web")?.sharedWith).toEqual([other.peerPubKeyZ32]));
   });
 
   it("a ready session remembers which ways of paying the contact chose, wallets aside, for requests held while it is away", async () => {
@@ -610,7 +661,7 @@ describe("an app restarting (WISP 100, Back after a restart)", () => {
       });
 
       it("a chat paired while every listener was in use takes one once a chat goes quiet, though it is not on screen", async () => {
-        // agents#1619: a CLI daemon's ninth chat, paired while eight chats used in the last two minutes held the listeners,
+        // A CLI daemon's ninth chat, paired while eight chats used in the last two minutes held the listeners,
         // stayed "waiting" for 10+ minutes: it was in use only while its invite was on screen, and its retries could take
         // only a free listener. Its error said it would take one once a chat went quiet.
         const { node, holders, nine } = await allLive([1, 1, 1, 1, 1, 1, 1, 1], { pairedPeerKey: undefined });
@@ -840,7 +891,7 @@ describe("an app restarting (WISP 100, Back after a restart)", () => {
           expect(views).not.toHaveBeenCalled();
         });
 
-        describe("both ends keep the same edge (ghostly-agents#1437)", () => {
+        describe("both ends keep the same edge", () => {
           type Edge = Holder;
           const irohSaid = (edge: Edge) => edge.options.events.onPacketTransports(["iroh/1"], { "iroh/1": { id: "cd".repeat(32), relay: "https://relay.test./", addresses: [] } } as never);
           /** An admin with these many chats live and three groups of two members each, made one after another. */
@@ -941,7 +992,7 @@ describe("an app restarting (WISP 100, Back after a restart)", () => {
             expect(onIroh()).toEqual([edgeIds[0]]);
           });
 
-          it("in a private group, the edge kept goes to the member admitted just before, not to the admin; a community keeps the admin's (ghostly-agents#1509)", async () => {
+          it("in a private group, the edge kept goes to the member admitted just before, not to the admin; a community keeps the admin's", async () => {
             // Without WebRTC, every member kept its edge to the admin: an admin with five chats live and four groups of six
             // had twenty to answer within its eight listeners, and members of the fourth group were left with no edge at all.
             const { node, linkOf } = await allLive([10, 9, 8, 7, 6, 1, 1, 1]);
@@ -1112,6 +1163,43 @@ describe("the capability record of a chat (WISP 03)", () => {
     linkOf(chat.id).isDataLinkOpen = true;
     node["peerCapsChanged"](chat.id, { ...record, rev: 4, name: "Mallory" });
     expect(node.getState().links[0].peerNick).toBe("Bob");
+  });
+
+  it("keeps the whole name a session gave over the record's cut of it (64 bytes), and takes a new one", async () => {
+    // 30 characters of CJK: 90 bytes, a name the name step takes (64 characters) but the record carries only 21 of.
+    const whole = "山田花子".repeat(7) + "山田";
+    const chat = row({ peerNick: whole });
+    const { node, linkOf } = await started(chat);
+    linkOf(chat.id).isDataLinkOpen = false;
+    // The name as the record reader returns it (`CapsExchange.open` cleans it).
+    const record = { rev: 3, issued: 1, author: createIdentity().pubKeyZ32, versions: [1], transports: ["webrtc/1"], extensions: [], descriptors: {},
+      capabilities: ["chat/1", "dht-text/1"], name: sanitizeNick(cutToUtf8Bytes(whole, 64)) ?? "" };
+    node["peerCapsChanged"](chat.id, record);
+    expect(node.getState().links[0].peerNick).toBe(whole);
+    expect((await saved(chat.id))?.peerNick).toBe(whole);
+    // An app before 1.14 cut it by code points; the same name.
+    node["peerCapsChanged"](chat.id, { ...record, rev: 4, name: sanitizeNick([...whole].slice(0, 21).join("")) ?? "" });
+    expect(node.getState().links[0].peerNick).toBe(whole);
+    // A name the contact changed while away is taken, a shorter start of the old one too.
+    node["peerCapsChanged"](chat.id, { ...record, rev: 5, name: "山田" });
+    expect(node.getState().links[0].peerNick).toBe("山田");
+  });
+
+  it("keeps the whole name when the record's cut of it ends at a space the reader trims", async () => {
+    // 20 characters, an ideographic space, then the given name: the 64-byte cut ends at the space (63 bytes).
+    const whole = "山田花子".repeat(5) + "　太郎さん";
+    const chat = row({ peerNick: whole });
+    const { node, linkOf } = await started(chat);
+    linkOf(chat.id).isDataLinkOpen = false;
+    const record = { rev: 3, issued: 1, author: createIdentity().pubKeyZ32, versions: [1], transports: ["webrtc/1"], extensions: [], descriptors: {},
+      capabilities: ["chat/1", "dht-text/1"], name: sanitizeNick(cutToUtf8Bytes(whole, 64)) ?? "" };
+    expect(record.name).toBe("山田花子".repeat(5));
+    node["peerCapsChanged"](chat.id, record);
+    expect(node.getState().links[0].peerNick).toBe(whole);
+    expect((await saved(chat.id))?.peerNick).toBe(whole);
+    // The code-point cut of an app before 1.14, as read.
+    node["peerCapsChanged"](chat.id, { ...record, rev: 4, name: sanitizeNick([...whole].slice(0, 21).join("")) ?? "" });
+    expect(node.getState().links[0].peerNick).toBe(whole);
   });
 });
 
@@ -1463,15 +1551,20 @@ describe("text in a chat", () => {
     await db.patchMessage(chat.id, sent.id, () => ({ edit: { seq: 1, at: 5, pending: true } }));
     const { events } = linkOf(chat.id).options;
     const history = vi.spyOn(db, "getMessages");
+    const fileReads = vi.spyOn(db, "getFileMessages");
     const flush = vi.spyOn(EditQueue.prototype, "flush").mockResolvedValue();
     await events.onMessageReceipt(sent.wireId!);
     expect((await db.getMessage(chat.id, sent.id))?.delivery).toBe("delivered");
     expect(history).not.toHaveBeenCalled();
+    expect(fileReads).not.toHaveBeenCalled();
     // Its edit waited for this receipt: it goes now.
     expect(flush).toHaveBeenCalledOnce();
-    // An id no message of mine has (a file's offer or an edit said on the DHT floor) is still looked for.
+    // An id no message of mine has (a file's offer or an edit said on the DHT floor) is looked up via the file index, never whole history.
     await events.onMessageReceipt("floor-id");
-    expect(history).toHaveBeenCalled();
+    expect(history).not.toHaveBeenCalled();
+    expect(fileReads).toHaveBeenCalledWith(chat.id);
+    fileReads.mockRestore();
+    history.mockRestore();
   });
 
   it("forty texts asked for at once, as a bot's workers do, read the rows on their way, not the chat's whole history", async () => {
@@ -1823,7 +1916,7 @@ describe("an away contact", () => {
   });
 });
 
-describe("a 1:1 session that opens (agents#2468)", () => {
+describe("a 1:1 session that opens", () => {
   // Each open of a session read the chat's whole history three times beside what it sent: the outbox's look twice (the
   // link says it is open, and that it switched transport) and the edit queue's relearning, with nothing to send again.
   const WIRE_OLD = "o".repeat(22);
@@ -1939,16 +2032,20 @@ describe("a 1:1 session that opens (agents#2468)", () => {
     expect.soft(await historyReads(chat.id, () => opens(back)), "whole-history reads at the next open").toBe(0);
   });
 
-  it("from the start to its first session open, the chat's history is read whole once: by the start", async () => {
+  it("from the start to its first session open, the chat's history is hydrated via bounded pages with zero whole-history reads", async () => {
     const chat = await chatWithHistory();
     const whole = vi.spyOn(db, "getMessages");
+    const pages = vi.spyOn(db, "getMessagePage");
     try {
       const { linkOf } = await hosted(chat);
+      const startPages = pages.mock.calls.filter(([id]) => id === chat.id).length;
+      expect(startPages).toBeGreaterThan(0);
       opens(linkOf(chat.id));
       await settle();
-      // The start's read seeds what a session open needs: what waits to go, cards due, and my edits on their way.
-      expect(whole.mock.calls.filter(([id]) => id === chat.id)).toHaveLength(1);
-    } finally { whole.mockRestore(); }
+      // The start's bounded read seeds what a session open needs: what waits to go, cards due, and my edits on their way.
+      expect(whole.mock.calls.filter(([id]) => id === chat.id)).toHaveLength(0);
+      expect(pages.mock.calls.filter(([id]) => id === chat.id)).toHaveLength(startPages);
+    } finally { pages.mockRestore(); whole.mockRestore(); }
   });
 
   it("after a restart, my edit and my removal on their way go when the session opens, found from the start's read", async () => {
@@ -1973,7 +2070,7 @@ describe("a 1:1 session that opens (agents#2468)", () => {
       await vi.waitFor(() => expect(sendEdit).toHaveBeenCalledWith(expect.objectContaining({ id: WIRE_OLD, m: "old, edited" }), expect.anything()));
       await vi.waitFor(() => expect(sendEdit).toHaveBeenCalledWith(expect.objectContaining({ id: WIRE_GONE, rm: true }), expect.anything()));
       await settle();
-      expect(whole.mock.calls.filter(([id]) => id === chat.id), "whole-history reads from the start to the session open").toHaveLength(1);
+      expect(whole.mock.calls.filter(([id]) => id === chat.id), "whole-history reads from the start to the session open").toHaveLength(0);
     } finally { whole.mockRestore(); }
   });
 
@@ -1990,7 +2087,7 @@ describe("a 1:1 session that opens (agents#2468)", () => {
       opens(link);
       await vi.waitFor(() => expect(sendEdit).toHaveBeenCalledWith(expect.objectContaining({ id: WIRE_OLD, m: "edited before the session" }), expect.anything()));
       await settle();
-      expect(whole.mock.calls.filter(([id]) => id === chat.id)).toHaveLength(1);
+      expect(whole.mock.calls.filter(([id]) => id === chat.id)).toHaveLength(0);
     } finally { whole.mockRestore(); }
   });
 
@@ -2738,7 +2835,7 @@ describe("private groups through the engine", () => {
       await vi.waitFor(() => expect(running("hyperdht/1")).toHaveLength(GROUP_NATIVE_SLOTS));
       expect(waiting()).toHaveLength(0);
       // Thirteen in all, each keeping its edge to its admin (its packet says it listens there): each is answered, past
-      // the twelve a group's other edges may hold (ghostly-agents#1437), on one transport each.
+      // the twelve a group's other edges may hold, on one transport each.
       await join(7);
       await vi.waitFor(() => expect(running("iroh/1")).toHaveLength(GROUP_IROH_WEB_SLOTS + 1));
       await node["nativeQueues"].get("hyperdht/1");
@@ -2887,5 +2984,22 @@ describe("private groups through the engine", () => {
     const { link } = await node.enableGroupLink({ groupId });
     expect(link).toMatch(new RegExp(`^group2/${groupId}/`));
     expect(node.getState().groups.find(g => g.id === groupId)).toMatchObject({ profile: "community", isAdmin: true, entryLink: link });
+  });
+});
+
+describe("the page's chats, as the engine keeps them", () => {
+  it("a link the page said it keeps a chat for says so in exportLinks, after a restart too; others and unknown ids change nothing", async () => {
+    const kept = row(), other = row();
+    const { node } = await started(kept, other);
+    await node.noteChats({ linkIds: [kept.id, kept.id, "no-such-chat"] });
+    const exported = () => node.exportLinks().map((l) => [l.peerPubKeyZ32, l.hasChat]);
+    expect(exported()).toEqual(expect.arrayContaining([[kept.peerPubKeyZ32, true], [other.peerPubKeyZ32, undefined]]));
+    expect((await saved(kept.id))?.hasChat).toBe(true);
+    expect((await saved(other.id))?.hasChat).toBeUndefined();
+    await node.shutdown();
+
+    const again = engine();
+    await again.node.start();
+    expect(again.node.exportLinks().find((l) => l.peerPubKeyZ32 === kept.peerPubKeyZ32)?.hasChat).toBe(true);
   });
 });

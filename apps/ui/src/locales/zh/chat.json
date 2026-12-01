@@ -29,15 +29,18 @@
     "save": "保存音频",
     "tooLarge": "文件太大，无法在此播放。请下载后收听。"
   },
+  "block": {
+    "blocked": "你已屏蔽此联系人",
+    "body": "对方将无法再给你打电话或发送任何内容，也不会收到任何提示。聊天会保留。可在此菜单或“设置 → 隐私与安全”中取消屏蔽。",
+    "confirm": "屏蔽",
+    "title": "屏蔽 {{name}}？"
+  },
   "compat": {
     "burned": "聊天已销毁",
     "continued": "你已邀请联系人加入新聊天。",
     "hint": "此聊天使用 Ghostly 0.4 的代码创建。文字和通话仍可双向使用；新聊天还支持文件、付款和暂存消息。",
     "label": "兼容聊天 · 旧版 Ghostly",
-    "open": "打开新聊天",
-    "overLimit": "无法发布消息：超出 DHT 负载上限。",
-    "sendFailed": "消息发送失败。请检查网络连接。",
-    "tooLarge": "对 DHT 来说太长（{{bytes}}/{{max}} 字节）。请缩短或发送链接。"
+    "open": "打开新聊天"
   },
   "connecting": "连接中",
   "createdHere": "此聊天由你创建",
@@ -45,6 +48,8 @@
   "deleteForEveryone": "为所有人删除",
   "deleteForEveryoneGroupHint": "也会从成员的设备上删除。旧版应用会显示“消息已删除”；已保存的副本会保留。",
   "deleteForEveryoneHint": "也会从对方的设备上删除。旧版应用会显示“消息已删除”；已保存的副本会保留。",
+  "deleteForEveryoneHintDhtContact": "现在已从此处删除。只有聊天在一周内重新直连，才会从对方的设备上删除：联系人的聊天为仅 DHT，直到对方重新允许直连。旧版应用会显示“消息已删除”；已保存的副本会保留。",
+  "deleteForEveryoneHintDhtYou": "现在已从此处删除。只有聊天在一周内重新直连，才会从对方的设备上删除：此聊天为仅 DHT，可通过连接图标更改。旧版应用会显示“消息已删除”；已保存的副本会保留。",
   "deleteMessage": "删除消息",
   "deleteMessageHint": "仅在此设备上删除，对方仍保留副本。",
   "deleteSendingFileHint": "仅在此设备上删除。发送将停止，对方不会收到该文件。",
@@ -61,15 +66,19 @@
       "sent": "已发送。尚未收到回执。",
       "sentGroup": "已发送到群组。群组没有回执。",
       "waiting": "联系人上线后自动发送。",
+      "waitingBehind": "在之前的消息之后自动发送。",
       "waitingLiveContact": "文件需要直连。联系人的聊天为仅 DHT：对方重新允许直连后发送。",
-      "waitingLiveYou": "文件需要直连。此聊天为仅 DHT：可通过连接图标更改。"
+      "waitingLiveYou": "文件需要直连。此聊天为仅 DHT：可通过连接图标更改。",
+      "waitingPaced": "联系人一次只能接收有限数量的消息。对方能接收更多时自动发送。"
     },
     "offline": "你已离线",
     "retry": "未发送。重新发送",
     "sending": "正在发送",
     "sent": "已发送",
     "waiting": "等待联系人上线",
-    "waitingLive": "等待直连"
+    "waitingBehind": "等待之前的消息",
+    "waitingLive": "等待直连",
+    "waitingPaced": "等待联系人能接收更多消息"
   },
   "disabledPlaceholder": "消息…",
   "edit": {
@@ -154,6 +163,11 @@
     "busyDone": "忙碌中，稍后重试 · 已完成 {{done}}",
     "busySize": "忙碌中，稍后重试 · {{size}}",
     "cancelled": "已取消",
+    "comingCancel": "取消 {{file}}",
+    "comingList": "仍在接收的文件（{{count}}）",
+    "comingRow": "来自 {{chat}} 的 {{file}}：还剩 {{left}}",
+    "comingTitle": "你接受的这些文件仍在接收中，占用着空间。取消其中一个即可腾出空间：",
+    "comingUnnamed": "一个文件",
     "damaged": "到达时已损坏 · {{size}}",
     "daySpent": "今天的分享已达上限，将来自其他成员或明天 · {{size}}",
     "decline": "拒绝",
@@ -176,6 +190,7 @@
     "preparing": "正在准备… {{progress}}",
     "queuedHere": "排队中 · 已完成 {{done}}",
     "queuedThere": "{{name}} 处排队中 · 已完成 {{done}}",
+    "rate": "{{size}}/s",
     "resendHint": "重新提供。会从联系人已有的部分继续。",
     "restoring": "正在加载… · {{size}}",
     "resume": "继续",
@@ -267,6 +282,7 @@
     "wantsToSend": "{{name}} 想发送 · 剩余 {{size}}"
   },
   "menu": {
+    "block": "屏蔽联系人",
     "continueNew": "在新聊天中继续",
     "hold": "暂存消息…",
     "more": "更多…",
@@ -276,6 +292,7 @@
     "pin": "置顶聊天",
     "refresh": "刷新",
     "techInfo": "技术信息",
+    "unblock": "取消屏蔽联系人",
     "unpin": "取消置顶"
   },
   "message": {
@@ -349,6 +366,7 @@
     "arkAddress": "Ark 地址",
     "bitcoinAddress": "₿ 比特币地址",
     "ecash": "⚡ Ecash",
+    "escrow": "🔒 Taproot 托管",
     "invoice": "⚡ Lightning 发票",
     "lightningAddress": "Lightning 地址",
     "lightningOffer": "⚡ Lightning 报价",
@@ -407,6 +425,7 @@
   "search": {
     "close": "关闭搜索",
     "count": "第 {{current}} 个，共 {{total}} 个",
+    "found": "{{position}}：{{name}}，{{text}}",
     "info": "搜索保存在此设备上的消息和文件名。不会向外发送任何内容。",
     "newer": "较新的结果 (Shift+Enter)",
     "none": "无结果",

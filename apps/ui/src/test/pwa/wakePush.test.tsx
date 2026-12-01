@@ -212,7 +212,8 @@ describe("wake-ups by push", () => {
       // Every state has new `links` and `groups`, as the engine builds them (typing, a file's progress, a contact connecting).
       const state = (token: string, note: string) => engineState({
         settings: { online: true, nick: "Ghost", relays: [], iceServers: [], mints: [], mintsInitialized: true, wake },
-        links: [linkView({ id: "l-a", peerPubKeyZ32: "peer-a", wakeToken: token, discoveryError: note })],
+        // A second contact whose chat this page has not stored yet: no row until it does.
+        links: [linkView({ id: "l-a", peerPubKeyZ32: "peer-a", wakeToken: token, discoveryError: note }), linkView({ id: "l-b", peerPubKeyZ32: "peer-b", wakeToken: "tokenbbbbbbbbbbbbbbbbb" })],
         groups: [{ id: "g1", name: "g1", profile: "mesh", createdAt: 1, isAdmin: false, members: [], invited: [], memberLinks: {}, lastMessageAt: Number(note), canSend: true, wakeTokens: ["tokenmember1aaaaaaaaaa"] }] as never,
       });
       fakeEngine.setState(state("tokenaaaaaaaaaaaaaaaaa", "0"));
@@ -227,9 +228,14 @@ describe("wake-ups by push", () => {
       await act(async () => { fakeEngine.setState(state("tokenzzzzzzzzzzzzzzzzz", "21")); });
       await waitFor(() => expect(platform.syncTable).toHaveBeenCalledTimes(2));
       expect(platform.syncTable.mock.lastCall![1]).toEqual([{ token: "tokenzzzzzzzzzzzzzzzzz", path: "/chat/chata" }, { token: "tokenmember1aaaaaaaaaa", path: "/group/g1" }]);
-      // A chat saved on this page (a first pairing gives it its contact) and a mute still write it at once.
+      // A message that came changes nothing it holds: not written again.
+      window.dispatchEvent(new Event("session-updated"));
+      expect(platform.syncTable).toHaveBeenCalledTimes(2);
+      // A chat saved on this page (a first pairing gives it its contact) still writes it at once.
+      session("chatb", "peer-b");
       window.dispatchEvent(new Event("session-updated"));
       expect(platform.syncTable).toHaveBeenCalledTimes(3);
+      expect(platform.syncTable.mock.lastCall![1]).toContainEqual({ token: "tokenbbbbbbbbbbbbbbbbb", path: "/chat/chatb" });
     });
 
     it("is not written again for what another profile's tab stores, only for this profile's keys", async () => {
@@ -253,11 +259,15 @@ describe("wake-ups by push", () => {
       }
       expect(platform.syncTable).toHaveBeenCalledTimes(1);
 
-      // This profile's own keys (a mute), and the whole storage cleared, still write it.
+      // This profile's own keys (a mute another tab stored), and the whole storage cleared, still write it.
+      localStorage.setItem("ghostly_mute_chata", "forever");
       other("ghostly_mute_chata");
       expect(platform.syncTable).toHaveBeenCalledTimes(2);
+      expect(platform.syncTable.mock.lastCall![1]).toEqual([{ token: "tokenaaaaaaaaaaaaaaaaa", path: "/chat/chata", mutedUntil: "forever" }]);
+      localStorage.clear();
       window.dispatchEvent(new StorageEvent("storage", { key: null }));
       expect(platform.syncTable).toHaveBeenCalledTimes(3);
+      expect(platform.syncTable.mock.lastCall![1]).toEqual([]);
     });
 
     it("a message that came looks through the stored chats once, not once or twice per chat", async () => {
@@ -277,6 +287,8 @@ describe("wake-ups by push", () => {
 
       // Each message that came, each tick and each reaction says `session-updated`: the table is built again, and each
       // look through the stored chats walks every key of the page's storage (its chats, mutes, drafts, settings...).
+      // Here the message renamed a contact, so the table is written again too.
+      saveSession({ id: "chat39", mySeedB64: "s", peerPubKeyB64: "peer-39", encKeyB64: "e", createdAt: 1, messages: [], label: "Contact 39 renamed" } as unknown as ChatSession);
       const real = localStorage;
       let walked = 0;
       vi.stubGlobal("localStorage", {
@@ -292,7 +304,7 @@ describe("wake-ups by push", () => {
       expect(platform.syncTable).toHaveBeenCalledTimes(2);
       expect(walked).toBeLessThanOrEqual(2 * real.length);
       expect(platform.syncTable.mock.lastCall![1]).toHaveLength(40);
-      expect(platform.syncTable.mock.lastCall![1][39]).toEqual({ token: `token${"39".padStart(17, "a")}`, path: "/chat/chat39", name: "Contact 39" });
+      expect(platform.syncTable.mock.lastCall![1][39]).toEqual({ token: `token${"39".padStart(17, "a")}`, path: "/chat/chat39", name: "Contact 39 renamed" });
     });
 
     it("a mute that ends by itself: the contact is told to wake the chat again, with no new state to wait for", async () => {
@@ -1023,6 +1035,105 @@ describe("a call that wakes a contact who is away", () => {
       expect(within(layer).queryByTestId("wake-call")).toBeNull();
       // Cancelled: nothing on its way any more, and the chat may go.
       expect(onCallChange).toHaveBeenLastCalledWith("chat-1", false);
+      layer.remove();
+    });
+  });
+
+  /**
+   * Cancel took the whole notice away with it, and the keyboard focus it had fell to the page: the next Tab started
+   * from the top. It goes back to the call button that started the wait, or to ⋮ when that was a row of its menu.
+   */
+  describe("cancelling the wait from the keyboard", () => {
+    it.each([
+      ["the voice call", "call-audio"],
+      ["the video call", "call-video"],
+    ])("gives the focus back to %s button", async (_name, pressed) => {
+      saveSession({ id: "chat-1", profile: "paired-chat/1", mySeedB64: "c2VlZA", peerPubKeyB64: PEER, encKeyB64: "a2V5", label: "Ana", messages: [], createdAt: 1_700_000_000_000 });
+      const { user, engine } = renderApp(<Chat sessionId="chat-1" onCallChange={vi.fn()} callLayer={null} visible />);
+      engine.on("ensureLink", () => ({ linkId: "link-1" })).on("setActiveLink", () => undefined).on("wakeForCall", () => true);
+      act(() => engine.update({ links: [linkView({ peerPubKeyZ32: PEER, profile: "paired-chat/1", pairing: { status: "connecting" }, dataLink: "idle", peerWakes: true } as never)] }));
+
+      await user.click(await screen.findByTestId(pressed));
+      const cancel = await screen.findByTestId("wake-call-cancel");
+      cancel.focus();
+      await user.keyboard("{Enter}");
+      expect(screen.queryByTestId("wake-call")).toBeNull();
+      expect(document.activeElement).toBe(screen.getByTestId(pressed));
+    });
+
+    // The wait giving up takes Cancel away too: its notice stays with the gave-up text, and the focus fell to the page.
+    it("gives the focus back to the call button when the wait gives up while Cancel has it", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        saveSession({ id: "chat-1", profile: "paired-chat/1", mySeedB64: "c2VlZA", peerPubKeyB64: PEER, encKeyB64: "a2V5", label: "Ana", messages: [], createdAt: 1_700_000_000_000 });
+        const { user, engine } = renderApp(<Chat sessionId="chat-1" onCallChange={vi.fn()} callLayer={null} visible />);
+        engine.on("ensureLink", () => ({ linkId: "link-1" })).on("setActiveLink", () => undefined).on("wakeForCall", () => true);
+        act(() => engine.update({ links: [linkView({ peerPubKeyZ32: PEER, profile: "paired-chat/1", pairing: { status: "connecting" }, dataLink: "idle", peerWakes: true } as never)] }));
+
+        await user.click(await screen.findByTestId("call-audio"));
+        (await screen.findByTestId("wake-call-cancel")).focus();
+        await act(async () => { await vi.advanceTimersByTimeAsync(WAKE_CALL_WAIT_MS + 10); });
+        expect(screen.getByTestId("wake-call")).toHaveAttribute("data-state", "gave-up");
+        expect(screen.queryByTestId("wake-call-cancel")).toBeNull();
+        expect(document.activeElement).toBe(screen.getByTestId("call-audio"));
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("leaves the focus alone when it went elsewhere meanwhile", async () => {
+      saveSession({ id: "chat-1", profile: "paired-chat/1", mySeedB64: "c2VlZA", peerPubKeyB64: PEER, encKeyB64: "a2V5", label: "Ana", messages: [], createdAt: 1_700_000_000_000 });
+      const { user, engine } = renderApp(<Chat sessionId="chat-1" onCallChange={vi.fn()} callLayer={null} visible />);
+      engine.on("ensureLink", () => ({ linkId: "link-1" })).on("setActiveLink", () => undefined).on("wakeForCall", () => true);
+      act(() => engine.update({ links: [linkView({ peerPubKeyZ32: PEER, profile: "paired-chat/1", pairing: { status: "connecting" }, dataLink: "idle", peerWakes: true } as never)] }));
+
+      await user.click(await screen.findByTestId("call-audio"));
+      // The focus is on ⋮, and a click on Cancel that does not take it (a touch, a screen reader's tap) keeps it there.
+      const options = screen.getByTestId("chat-options");
+      options.focus();
+      act(() => screen.getByTestId("wake-call-cancel").click());
+      expect(screen.queryByTestId("wake-call")).toBeNull();
+      expect(document.activeElement).toBe(options);
+    });
+
+    it("gives the focus back to ⋮ when the wait started from its video call row (a phone)", async () => {
+      const real = window.matchMedia.bind(window);
+      const as = (query: string, matches: boolean) => { const m = real(query); Object.defineProperty(m, "matches", { configurable: true, get: () => matches }); return m; };
+      const media = vi.spyOn(window, "matchMedia").mockImplementation((query: string) => (query.includes("max-width: 480px") ? as(query, true) : real(query)));
+      try {
+        saveSession({ id: "chat-1", profile: "paired-chat/1", mySeedB64: "c2VlZA", peerPubKeyB64: PEER, encKeyB64: "a2V5", label: "Ana", messages: [], createdAt: 1_700_000_000_000 });
+        const { user, engine } = renderApp(<Chat sessionId="chat-1" onCallChange={vi.fn()} callLayer={null} visible />);
+        engine.on("ensureLink", () => ({ linkId: "link-1" })).on("setActiveLink", () => undefined).on("wakeForCall", () => true);
+        act(() => engine.update({ links: [linkView({ peerPubKeyZ32: PEER, profile: "paired-chat/1", pairing: { status: "connecting" }, dataLink: "idle", peerWakes: true } as never)] }));
+
+        await user.click(screen.getByTestId("chat-options"));
+        await user.click(await screen.findByTestId("call-video"));
+        const cancel = await screen.findByTestId("wake-call-cancel");
+        cancel.focus();
+        await user.keyboard("{Enter}");
+        expect(screen.queryByTestId("wake-call")).toBeNull();
+        expect(document.activeElement).toBe(screen.getByTestId("chat-options"));
+      } finally {
+        media.mockRestore();
+      }
+    });
+
+    it("leaves the focus alone when the chat is not on screen: Cancel was pressed over another page", async () => {
+      saveSession({ id: "chat-1", profile: "paired-chat/1", mySeedB64: "c2VlZA", peerPubKeyB64: PEER, encKeyB64: "a2V5", label: "Ana", messages: [], createdAt: 1_700_000_000_000 });
+      const layer = document.createElement("div");
+      document.body.append(layer);
+      const props = { sessionId: "chat-1", onCallChange: vi.fn(), callLayer: layer };
+      const { user, engine, rerender } = renderApp(<Chat {...props} visible />);
+      engine.on("ensureLink", () => ({ linkId: "link-1" })).on("setActiveLink", () => undefined).on("wakeForCall", () => true);
+      act(() => engine.update({ links: [linkView({ peerPubKeyZ32: PEER, profile: "paired-chat/1", pairing: { status: "connecting" }, dataLink: "idle", peerWakes: true } as never)] }));
+
+      await user.click(await screen.findByTestId("call-audio"));
+      await screen.findByTestId("wake-call");
+      rerender(<Chat {...props} visible={false} />);
+      within(layer).getByTestId("wake-call-cancel").focus();
+      await user.keyboard("{Enter}");
+      expect(within(layer).queryByTestId("wake-call")).toBeNull();
+      expect(document.activeElement).not.toBe(screen.getByTestId("call-audio"));
       layer.remove();
     });
   });

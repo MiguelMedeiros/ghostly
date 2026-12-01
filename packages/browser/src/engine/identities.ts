@@ -46,7 +46,7 @@ export interface IdentityLinkHost {
   relayFetcher?: typeof fetch;
   /** Settings → Hide my IP from contacts: a contact's proof is then checked only on hosts this app names (`fixedIdentityHosts`). */
   relayOnly?(): boolean;
-  emit(): void;
+  emit(linkId?: string): void;
   /** One chat's view is to be built again: a contact's proof it shows expired, or its re-check fell due, by the time alone. */
   redraw?(linkId: string): void;
   /** The public profile kept for an identity (PUBLIC-PROFILES.md), shown only while its proof is current and verified. */
@@ -63,6 +63,11 @@ const REVOCATIONS_CHECKED_AT = "identityRevocationsCheckedAt";
 /** The lookup under way: when it began (ms) and the proofs it already looked up (`linkId|id`), so one cut short goes on from the rest. */
 const REVOCATIONS_ROUND = "identityRevocationsRound";
 interface LookupRound { startedAt: number; done: string[] }
+/**
+ * The contacts' withdrawn proofs whose revocation lookups after the withdraw (`WITHDRAWN_REVOCATION_TRIES_MS`) have not
+ * ended (`linkId|id`): a stop drops their timers, so the next start plans them again.
+ */
+const WITHDRAWN_LOOKUPS = "identityWithdrawnLookups";
 /** Relays and the DHT forget a record within hours: republish revocations this often while the app runs. */
 const REPUBLISH_MS = 60 * 60_000;
 /** The longest a timer waits; a redraw further off waits again from there. */
@@ -122,12 +127,15 @@ export const IDENTITY_DRAFT_TTL_MS = 30 * 60_000;
 export const IDENTITY_MAX_DRAFTS = 4;
 const MAX_PROOFS = 32;
 const now = () => Math.floor(Date.now() / 1000);
+/** A stored proof's id (its statement's hash), worked out once per binding: `own` runs at every emit, once per identity the DID lists. */
+const ids = new WeakMap<IdentityBinding, string>();
+const proofId = (b: IdentityBinding) => { let id = ids.get(b); if (id === undefined) ids.set(b, id = identityStatement(b).id); return id; };
 
 /**
  * A share of mine as every reader gets it (the app, the CLI, `getState`): its reason only in words this app writes
  * (identityRefusal), else none. A ledger kept from before that check holds the contact's own words there.
  */
-const ownRefusal = (s: SharedIdentity): SharedIdentity => {
+const ownRefusal = ({ held: _held, ...s }: SharedIdentity): SharedIdentity => {
   if (s.error === undefined || identityRefusal(s.error) !== undefined) return s;
   const { error: _contactWords, ...rest } = s;
   return rest;
@@ -149,6 +157,9 @@ export class IdentityProofs {
   /** When `round` was last written (ms), and how many proofs it gained since: `noteRound`. */
   private roundSavedAt = 0;
   private roundUnsaved = 0;
+  /** `WITHDRAWN_LOOKUPS`, and the run of lookups under way for each (a newer withdraw of the same proof replaces it). */
+  private withdrawnLookups = new Set<string>();
+  private withdrawalRuns = new Map<string, object>();
   /**
    * How the last Pkarr read of each contact's proof went (`revoked`), by proof id: answered, could not run (offline, no
    * relay answered), or held back by the relays' budget, which takes reads again in this many ms.
@@ -166,6 +177,8 @@ export class IdentityProofs {
   private wakeRecheck: (() => void) | undefined;
   /** Revocations not published because the app was offline: published when the network comes back (`networkBack`). */
   private unpublished = new Set<string>();
+  /** A removal's revocation still on its way to the relays: the engine's shutdown waits for it (`published`). */
+  private publishing = new Set<Promise<void>>();
   private running = false;
   /** "Clear all data" (`revokeAll`): a revocation lookup or a proof's save still on its way writes nothing. */
   private ended = false;
@@ -195,12 +208,15 @@ export class IdentityProofs {
   async load(): Promise<void> {
     const providers = loadIdentityProviders();
     const settings = await store(STORES.settings, "readonly");
-    [this.proofs, this.revocations, this.revocationsCheckedAt, this.round] = await Promise.all([
+    let pending: string[];
+    [this.proofs, this.revocations, this.revocationsCheckedAt, this.round, pending] = await Promise.all([
       wrap<StoredIdentityProof[] | undefined>(settings.get(KEY)).then(v => v ?? []),
       wrap<Revocation[] | undefined>(settings.get(REVOCATIONS)).then(v => v ?? []),
       wrap<number | undefined>(settings.get(REVOCATIONS_CHECKED_AT)).then(v => typeof v === "number" ? v : 0),
       wrap<LookupRound | undefined>(settings.get(REVOCATIONS_ROUND)).then(v => typeof v?.startedAt === "number" && Array.isArray(v.done) ? v : undefined),
+      wrap<unknown>(settings.get(WITHDRAWN_LOOKUPS)).then(v => Array.isArray(v) ? v.filter((k): k is string => typeof k === "string") : []),
     ]);
+    this.withdrawnLookups = new Set(pending);
     await providers;
   }
   /** Background work: republish revocations, look up the contacts' proofs for revocations. */
@@ -217,6 +233,11 @@ export class IdentityProofs {
     // A clock set back since then waits 12 h at most.
     const due = Math.min(REVOCATION_CHECK_MS, this.revocationsCheckedAt + REVOCATION_CHECK_MS - Date.now());
     this.lookUpIn(Math.max(60_000, due));
+    // A contact's proof withdrawn shortly before the last stop: its lookups after the withdraw start over.
+    for (const key of this.withdrawnLookups) {
+      const at = key.lastIndexOf("|");
+      this.afterWithdrawal(key.slice(0, at), key.slice(at + 1));
+    }
     every(AUTO_RECHECK_TICK_MS, AUTO_RECHECK_FIRST_MS, () => this.recheckDue());
     // A contact's request whose challenge ended unanswered, with no request after it, leaves the timeline within a window.
     every(IDENTITY_CHALLENGE_WINDOW * 1000, IDENTITY_CHALLENGE_WINDOW * 1000, () => this.expireChallenges());
@@ -405,8 +426,13 @@ export class IdentityProofs {
     await this.save((proofs, revocations) => proofs.some(p => identityStatement(p.binding).id === id)
       ? [proofs.filter(p => identityStatement(p.binding).id !== id), wasShared ? [...revocations, revocation] : revocations]
       : [proofs, revocations]);
-    if (wasShared) void this.publishRevocation(revocation).catch(() => {});
-    else { this.seeds.get(id)?.fill(0); this.seeds.delete(id); }
+    if (wasShared) {
+      // Not waited for here, but at the shutdown: a CLI one-shot `identity remove` ended before it reached any relay,
+      // and the next start of a daemon was the first to publish it.
+      const publish = this.publishRevocation(revocation).catch(() => {});
+      this.publishing.add(publish);
+      void publish.finally(() => this.publishing.delete(publish));
+    } else { this.seeds.get(id)?.fill(0); this.seeds.delete(id); }
   }
 
   /**
@@ -432,6 +458,11 @@ export class IdentityProofs {
   private everShared(p: StoredIdentityProof): boolean {
     const id = identityStatement(p.binding).id;
     return !!p.shared || this.host.linkIds().some(l => this.host.ledger(l)?.shared.some(s => s.id === id));
+  }
+
+  /** Ends once every removal's revocation still on its way to the relays went or failed. */
+  async published(): Promise<void> {
+    await Promise.allSettled([...this.publishing]);
   }
 
   private async publishRevocation(r: Revocation): Promise<void> {
@@ -591,26 +622,60 @@ export class IdentityProofs {
   private revocable(r: ReceivedIdentity): boolean {
     return r.status !== "revoked" && Math.min(r.binding.expiresAt, r.verified.expiresAt ?? Infinity) > now();
   }
-  /** A proof the contact just withdrew: looked up for its revocation a few times (`WITHDRAWN_REVOCATION_TRIES_MS`). */
-  private afterWithdrawal(linkId: string, id: string, tries: readonly number[] = WITHDRAWN_REVOCATION_TRIES_MS): void {
-    const [wait, ...rest] = tries;
-    if (wait === undefined) return;
-    const timer = setTimeout(() => {
-      this.timers = this.timers.filter(t => t !== timer);
-      const r = this.host.ledger(linkId)?.received.find(x => x.id === id);
-      if (!r || r.status !== "withdrawn" || !this.revocable(r)) return;
-      void (async () => {
-        const next = this.host.online() ? await this.exchange(linkId)?.recheck(id, { revocationOnly: true }).catch(() => undefined) : undefined;
-        if (next?.status !== "revoked") this.afterWithdrawal(linkId, id, rest);
-      })();
-    }, wait);
-    this.timers.push(timer);
+  /**
+   * A proof the contact just withdrew: looked up for its revocation a few times (`WITHDRAWN_REVOCATION_TRIES_MS`). Kept
+   * (`WITHDRAWN_LOOKUPS`) until they end, so a stop before then has them start over at the next start, not wait 12 h.
+   */
+  private afterWithdrawal(linkId: string, id: string): void {
+    const key = `${linkId}|${id}`, run = {}, stops = this.stops;
+    this.withdrawalRuns.set(key, run);
+    if (!this.withdrawnLookups.has(key)) { this.withdrawnLookups.add(key); this.saveWithdrawnLookups(); }
+    // A stop since keeps it for the next start; a newer withdraw of the same proof has its own run.
+    const current = () => this.stops === stops && this.withdrawalRuns.get(key) === run;
+    const end = () => {
+      this.withdrawalRuns.delete(key);
+      if (this.withdrawnLookups.delete(key)) this.saveWithdrawnLookups();
+    };
+    const next = ([wait, ...rest]: readonly number[]) => {
+      if (wait === undefined) return end();
+      const timer = setTimeout(() => {
+        this.timers = this.timers.filter(t => t !== timer);
+        if (!current()) return;
+        const r = this.host.ledger(linkId)?.received.find(x => x.id === id);
+        if (!r || r.status !== "withdrawn" || !this.revocable(r)) return end();
+        void (async () => {
+          const found = this.host.online() ? await this.exchange(linkId)?.recheck(id, { revocationOnly: true }).catch(() => undefined) : undefined;
+          if (!current()) return;
+          if (found?.status === "revoked") end(); else next(rest);
+        })();
+      }, wait);
+      this.timers.push(timer);
+    };
+    next(WITHDRAWN_REVOCATION_TRIES_MS);
+  }
+  /** Not waited on, as `saveRound`: the writes keep their order. */
+  private saveWithdrawnLookups(): void {
+    if (this.ended) return;
+    const keys = [...this.withdrawnLookups];
+    void transact([STORES.settings], stores => { stores[STORES.settings].put(keys, WITHDRAWN_LOOKUPS); }).catch(() => {});
   }
 
   /** Every engine state builds these: each chat's ledger is read once for all the proofs, not once per proof. */
   views(): IdentityProofView[] {
     const sharedWith = this.sharedWith();
     return this.proofs.map(p => this.viewOf(p, sharedWith));
+  }
+  /**
+   * The profile's proofs as the DID and the public profiles read them, at every emit: no chat's ledger is read (`views`
+   * counts the chats each is shared in). Built from `views`, every emit went over every chat once per identity the DID
+   * lists, twice: ~50 ms at 2,000 chats with 32 listed.
+   */
+  own(): { id: string; provider: string; subject: string; expiresAt: number; publicUri?: string }[] {
+    return this.proofs.map(p => {
+      const publicUri = this.publicUri(p);
+      return { id: proofId(p.binding), provider: p.binding.provider, subject: p.verified.subject,
+        expiresAt: Math.min(p.binding.expiresAt, p.verified.expiresAt ?? Infinity), ...(publicUri ? { publicUri } : {}) };
+    });
   }
   /** The subjects of the profile's own proofs of one provider, without building their views (no chat's ledger is read). */
   subjects(provider: string): string[] {
@@ -627,7 +692,7 @@ export class IdentityProofs {
     return counts;
   }
   private viewOf(p: StoredIdentityProof, shared = this.sharedWith()): IdentityProofView {
-    const id = identityStatement(p.binding).id;
+    const id = proofId(p.binding);
     const sharedWith = shared.get(id) ?? 0;
     const publicUri = this.publicUri(p);
     const expiresAt = Math.min(p.binding.expiresAt, p.verified.expiresAt ?? Infinity);
@@ -658,13 +723,13 @@ export class IdentityProofs {
         send: frame => { const c = this.host.channel(linkId); if (!c) throw new Error("Connect to this contact first"); c.send(frame); },
         storage: {
           read: () => this.host.ledger(linkId) ?? emptyIdentityLedger(),
-          update: async change => { await this.host.updateLedger(linkId, change); this.host.emit(); },
+          update: async change => { await this.host.updateLedger(linkId, change); this.host.emit(linkId); },
         },
         providers: () => this.providers().map(p => p.id),
         localProof: id => this.local(id),
         verify: this.verifyContact,
         revoked: this.revoked,
-        onError: error => { this.errors.set(linkId, error); this.host.emit(); },
+        onError: error => { this.errors.set(linkId, error); this.host.emit(linkId); },
       });
       this.exchanges.set(linkId, x);
     }
@@ -702,7 +767,7 @@ export class IdentityProofs {
     // Held to the rule a proof's own display is (no hidden or direction-changing characters in its name).
     const display = boundIdentityDisplay(found);
     await this.host.updateLedger(linkId, l => ({ ...l, received: l.received.map(x => x.id === id && x.verified.subject === r.verified.subject ? { ...x, display } : x) }));
-    this.host.emit();
+    this.host.emit(linkId);
   }
 
   async frame(linkId: string, frame: Record<string, unknown>): Promise<void> {
@@ -716,7 +781,16 @@ export class IdentityProofs {
     // record kept from an earlier withdraw already reads withdrawn, and that check's own frame read it so on arrival.
     const checking = () => frame.t === "idp-withdraw" && !!this.host.ledger(linkId)?.challenges.some(c => c.id === id && !c.withdrawn);
     const before = withdrawn() && !checking();
-    const handled = x.receive(frame).then(() => { if (id && !before && withdrawn()) this.afterWithdrawal(linkId, id); });
+    // The contact's hello changes nothing stored, only what this chat's view says the contact verifies: that view alone is
+    // built again. An emit has the DID and the public profiles look over every chat's proofs (~2 ms at 2,000 chats), and
+    // each contact says hello on each connection.
+    const said = frame.t === "idp-hello" ? String(x.contactProviders) : undefined;
+    const handled = x.receive(frame).then(() => {
+      if (id && !before && withdrawn()) this.afterWithdrawal(linkId, id);
+      if (said !== undefined && String(x.contactProviders) !== said) {
+        if (this.host.redraw) this.host.redraw(linkId); else this.host.emit(linkId);
+      }
+    });
     // A presentation's check waits on a host the contact chose (up to 30 s): it is not waited for here, so the
     // contact's texts, pings and other frames go on meanwhile. Its outcome is written and sent when it ends.
     if (frame.t === "idp-present") void handled.catch(() => {});

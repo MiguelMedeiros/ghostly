@@ -306,11 +306,14 @@ describe("the daemon's version", { timeout: 120_000 }, () => {
         listen.child.stdout!.destroy();
         const poke = await ghostly(["--home", piped, "invite", "create", "--label", "poke"], { env: slowEnv });
         // Through a daemon the poke is answered, whoever stopped reading. With none, the listen is the profile's daemon:
-        // the poke's own event stops it, and with it the connection the poke still waits on. Or an event `--since 0` replays
-        // from the pass before stopped it already: its socket is gone and its profile not freed yet, so the poke finds the
-        // profile in use by the listen.
+        // the poke's own event stops it, and with it the connection the poke still waits on: after it read the poke's call,
+        // which may be done, so a timeout told to check (`daemon-stopped`, exit 4), or before, "The daemon went away". Or an
+        // event `--since 0` replays from the pass before stopped it already: its socket is gone and its profile not freed
+        // yet, so the poke finds the profile in use by the listen.
+        const failed = (poke.json.error as { code?: string } | undefined)?.code;
         if (withDaemon || poke.code === 0) ok(poke);
-        else if ((poke.json.error as { code?: string } | undefined)?.code === "busy") expect(error(poke, "busy", 1).message).toContain(`in use by process ${listen.child.pid}`);
+        else if (failed === "busy") expect(error(poke, "busy", 1).message).toContain(`in use by process ${listen.child.pid}`);
+        else if (failed === "timeout") expect((error(poke, "timeout", 4) as { details?: unknown }).details).toEqual({ method: "invite.create", reason: "daemon-stopped" });
         else expect(error(poke, "unavailable", 1).message).toBe("The daemon went away");
         expect(await listen.exited(20_000), `${withDaemon ? "through a daemon" : "no daemon"}: ${listen.stderr}`).toBe(0);
         expect(listen.stderr).not.toContain("EPIPE");
@@ -378,9 +381,16 @@ describe("the daemon's version", { timeout: 120_000 }, () => {
     const listen = new Running(["--home", own, "listen", "--since", "0"], env);
     try {
       await listen.waitFor((l) => l.type === "daemon.started" && l.listen === true && l.pid === listen.child.pid);
-      // A `daemon --detach` refused as "A daemon already runs" is looked up here: the restart that would end the listen is not a surprise.
+      // A `daemon --detach` refused for the listen is looked up here: the restart that would end the listen is not a surprise.
       expect(ok(await ghostly(["--home", own, "daemon", "status"], { env }))).toMatchObject({ running: true, pid: listen.child.pid, listen: true });
       expect(ok(await ghostly(["--home", own, "status"], { env }))).toMatchObject({ mode: "daemon", pid: listen.child.pid, listen: true });
+      // Found in a bug hunt: `daemon --detach` (and `daemon`) said "A daemon already runs profile default" of a listen
+      // nobody started as one, with no pid and no way out. It names the listen and the step that puts a daemon in its place.
+      for (const args of [["daemon", "--detach"], ["daemon"]]) {
+        const refused = error(await ghostly(["--home", own, ...args], { env }), "busy", 1) as { message: string; details?: unknown };
+        expect(refused.message).toBe(`Profile default is run by a ghostly listen (process ${listen.child.pid}) as its daemon, not by a daemon: ghostly daemon restart starts one in its place and ends that listen; then listen again, through the daemon`);
+        expect(refused.details).toEqual({ pid: listen.child.pid, listen: true });
+      }
     } finally {
       await listen.stop();
     }

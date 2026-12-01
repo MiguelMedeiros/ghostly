@@ -11,6 +11,7 @@ import { useComposition } from "../hooks/useComposition";
 import { useGroupNameField } from "../hooks/useGroupNameField";
 import { useMinuteClock } from "../hooks/useMinuteClock";
 import { useEngineValue } from "../lib/engineState";
+import { contactName as chatName, usePeerChats } from "../lib/identities";
 import { agoIn } from "../lib/relativeTime";
 import { GroupLinkPanel } from "./GroupLinkPanel";
 import { RemoveMemberDialog } from "./RemoveMemberDialog";
@@ -36,9 +37,9 @@ const focusLost = () => !document.activeElement || document.activeElement === do
 const HUB_ROLES = ["auto", "pin", "exclude"] as const;
 
 /** Of each 1:1 chat's link, what the panel reads: its name and picture, and whether its contact can be invited. */
-type DialogLink = Pick<LinkView, "id" | "label" | "peerNick" | "peerPubKeyZ32" | "peerAvatar" | "profile" | "groups" | "dataLink">;
-const dialogLink = ({ id, label, peerNick, peerPubKeyZ32, peerAvatar, profile, groups, dataLink }: LinkView): DialogLink =>
-  ({ id, label, peerNick, peerPubKeyZ32, peerAvatar, profile, groups, dataLink });
+type DialogLink = Pick<LinkView, "id" | "label" | "peerNick" | "peerPubKeyZ32" | "peerAvatar" | "profile" | "groups" | "dataLink" | "blocked">;
+const dialogLink = ({ id, label, peerNick, peerPubKeyZ32, peerAvatar, profile, groups, dataLink, blocked }: LinkView): DialogLink =>
+  ({ id, label, peerNick, peerPubKeyZ32, peerAvatar, profile, groups, dataLink, blocked });
 
 
 /** Who is in a group, with what role; what the admin can do about it; whom to invite; and who can read what. */
@@ -47,11 +48,15 @@ const dialogLink = ({ id, label, peerNick, peerPubKeyZ32, peerAvatar, profile, g
 export function GroupMembersDialog({ group, onClose, focusKey, returnFocus }: { group: GroupView; onClose(): void; focusKey?: string; returnFocus?: RefObject<HTMLElement | null> }) {
   const id = useId();
   const { t, language } = useI18n();
-  const contactName = (link: DialogLink) => link.label || link.peerNick || t("common.unnamedContact", { key: contactTag(link.peerPubKeyZ32) });
   // What the panel shows of the engine's state, each compared by content (lib/engineState): the whole state drew it and
   // worked out every member's row again on every change, up to 20 a second while a file moves, with 256 in a community.
   const live = useEngineValue(state => state?.groups.find(g => g.id === group.id)) ?? group;
   const links = useEngineValue(state => state?.links.map(dialogLink));
+  // A contact to invite is named as the chat list names their chat: a name given in the chat's header is kept in the
+  // page's stored chat, not on the engine's link (`usePeerChats`). The link's names stay for a chat only the engine has.
+  const chats = usePeerChats(!!links?.length, links);
+  const contactName = (link: DialogLink) => chatName(chats.get(link.peerPubKeyZ32)) || link.label || link.peerNick
+    || t("common.unnamedContact", { key: contactTag(link.peerPubKeyZ32) });
   const myNick = useEngineValue(state => state?.settings.nick);
   const myAvatar = useEngineValue(state => state?.settings.avatar);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -64,6 +69,8 @@ export function GroupMembersDialog({ group, onClose, focusKey, returnFocus }: { 
   const [removing, setRemoving] = useState<GroupMemberView | null>(null);
   /** The member whose Hand over admin was pressed: the one admin role leaves me for them, so it is asked first too. */
   const [promoting, setPromoting] = useState<GroupMemberView | null>(null);
+  /** What the dialog's live line says: whom the admin role went to, whom I removed, the group's new name or picture. */
+  const [said, setSaid] = useState("");
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null, opener = returnFocus?.current;
     const element = dialog.current!; element.showModal();
@@ -104,16 +111,28 @@ export function GroupMembersDialog({ group, onClose, focusKey, returnFocus }: { 
     if (!groupName(name)) return;
     const found = confirmed ? null : findSecret(name);
     if (found) { setSecret(found); return; }
-    await run("rename", async () => { await engine.call("renameGroup", { groupId: live.id, name }); endNaming(); });
+    setSaid("");
+    // Rename takes the focus back, the new name only in the heading: said once, as the engine keeps it.
+    await run("rename", async () => { await engine.call("renameGroup", { groupId: live.id, name }); endNaming(); setSaid(t("group.event.renamedYou", { group: isolate(groupName(name)!) })); });
   };
   // Change picture's file field: where the focus goes once Remove, gone with the picture, has done its work.
   const pictureInput = useRef<HTMLInputElement>(null);
   const removePicture = () => {
     if (busy !== null) return;
     const from = document.activeElement;
+    setSaid("");
     void run("picture", async () => {
       await engine.call("setGroupPicture", { groupId: live.id, picture: null });
       if (document.activeElement === from || focusLost()) pictureInput.current?.focus();
+      setSaid(t("group.event.pictureRemovedYou"));
+    });
+  };
+  // The file field keeps the focus, only its label changing: the new picture is said once it is set.
+  const pickPicture = (file: File) => {
+    setSaid("");
+    void run("picture", async () => {
+      await engine.call("setGroupPicture", { groupId: live.id, picture: await avatarFromFile(file, MAX_GROUP_PICTURE_LENGTH) });
+      setSaid(t("group.event.pictureChangedYou"));
     });
   };
   // A contact just invited: their row, which says so in place of the Invite that had the focus.
@@ -126,8 +145,9 @@ export function GroupMembersDialog({ group, onClose, focusKey, returnFocus }: { 
       if (document.activeElement === from || focusLost()) inviteList.current?.querySelector<HTMLElement>(`[data-link="${CSS.escape(linkId)}"]`)?.focus();
     });
   };
-  // Contacts: paired chats, minus members and pending invitations. Those without groups are shown, and say why.
-  const contacts = (links ?? []).filter(l => l.profile && !live.memberLinks[l.id]);
+  // Contacts: paired chats, minus members and pending invitations. Those without groups are shown, and say why. A blocked
+  // contact is not: my app drops its accept, so its invitation would wait for nothing.
+  const contacts = (links ?? []).filter(l => l.profile && !l.blocked && !live.memberLinks[l.id]);
   const invited = new Set(live.invited), full = live.members.length + live.invited.length >= MAX_GROUP_MEMBERS;
   // A member who is also a contact: the identities they shared in that chat. Community members are not contacts.
   const contactOf = (key: string) => {
@@ -155,6 +175,8 @@ export function GroupMembersDialog({ group, onClose, focusKey, returnFocus }: { 
   // The link turned off or on elsewhere (the admin, another of my devices) swaps the link panel, or takes it away from a
   // community's member, with what had the focus: the list, next in the dialog, has it rather than the page.
   const linkOn = !!live.entryLink, wasOn = useRef(linkOn);
+  // A group whose name has not arrived yet (or that the admin cleared) is "A group", as the page header calls it.
+  const title = live.name || t("group.chat.unnamed");
   useEffect(() => {
     if (wasOn.current === linkOn) return;
     wasOn.current = linkOn;
@@ -164,22 +186,22 @@ export function GroupMembersDialog({ group, onClose, focusKey, returnFocus }: { 
     className="m-auto w-[calc(100%_-_2rem)] max-w-md max-h-[90dvh] overflow-y-auto rounded-2xl border border-border bg-sidebar-bg p-5 text-text-primary shadow-2xl backdrop:bg-black/60">
     <div className="flex items-start justify-between gap-3">
       <div className="flex min-w-0 items-center gap-3">
-        <AvatarOpener src={live.picture} name={live.name} testId="group-members-avatar-open" className="shrink-0 rounded-full">
+        <AvatarOpener src={live.picture} name={title} testId="group-members-avatar-open" className="shrink-0 rounded-full">
           <GroupAvatar picture={live.picture} size={56} testId="group-members-avatar" className="bg-accent/15" />
         </AvatarOpener>
         <div className="min-w-0">
           {/* The group's and each person's name read in their own direction: a Latin name in Arabic is cut at its end. As
               wide as the name, the title stays beside the picture whichever way the name runs. A long name wraps rather
               than ends in "…": on a phone this panel is the group's only info screen, and a member has no Rename field. */}
-          {naming === null ? <h2 id={`${id}-title`} dir="auto" data-testid="group-members-name" className="w-fit max-w-full break-words text-base font-semibold">{live.name}</h2>
+          {naming === null ? <h2 id={`${id}-title`} dir="auto" data-testid="group-members-name" className="w-fit max-w-full break-words text-base font-semibold">{title}</h2>
             : <form className="flex items-center gap-2 max-md:gap-3" onSubmit={e => { e.preventDefault(); void rename(); }}>
-              <h2 id={`${id}-title`} className="sr-only">{live.name}</h2>
+              <h2 id={`${id}-title`} className="sr-only">{title}</h2>
               {/* While the engine renames, the field is read-only and Save does nothing: disabled, they would drop the focus to the page. */}
               <input autoFocus data-testid="group-rename-input" aria-label={t("group.rename.label")} aria-describedby={`${id}-rename-hint`} ref={namingField.ref} value={naming} dir={namingField.dir} readOnly={busy !== null}
                 onChange={namingField.onChange} onCompositionStart={namingField.onCompositionStart} onCompositionEnd={e => { namingField.onCompositionEnd(e); namingKeys.inputProps.onCompositionEnd(e); }} onKeyDown={e => { if (namingKeys.composing(e)) return; if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); endNaming(); } }}
                 className="min-w-0 flex-1 rounded-md border border-field-border bg-surface-alt px-2 py-1 text-sm focus:border-accent focus:outline-none focus:ring-2 focus:ring-focus-ring read-only:opacity-60 max-md:min-h-11" />
               <button type="submit" data-testid="group-rename-save" disabled={!groupName(naming)} aria-disabled={busy !== null || undefined}
-                className="rounded bg-accent px-2.5 py-1 text-xs font-semibold text-panel-header hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] disabled:opacity-40 aria-disabled:opacity-40 max-md:min-h-11 max-md:px-3">{t("group.rename.save")}</button>
+                className="rounded bg-accent px-2.5 py-1 text-xs font-semibold text-panel-header hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] forced-colors:disabled:border-[color:GrayText] disabled:opacity-40 aria-disabled:opacity-40 max-md:min-h-11 max-md:px-3">{t("group.rename.save")}</button>
               <button type="button" data-testid="group-rename-cancel" onClick={endNaming} className="rounded text-xs text-text-muted hover:text-text-primary max-md:min-h-11 max-md:px-3">{t("group.rename.cancel")}</button>
             </form>}
           {/* Who sees the new name, in words while the field is open: it was a tooltip on Rename, which a phone never shows. */}
@@ -193,14 +215,14 @@ export function GroupMembersDialog({ group, onClose, focusKey, returnFocus }: { 
             <label data-testid="group-picture-pick" className={`inline-flex cursor-pointer items-center rounded text-xs font-medium text-accent hover:underline has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-accent max-md:min-h-11 ${busy !== null ? "pointer-events-none opacity-40" : ""}`}>
               {live.picture ? t("group.members.changePicture") : t("group.members.addPicture")}
               <input ref={pictureInput} data-testid="group-picture-input" type="file" accept="image/*" className="sr-only" disabled={busy !== null && busy !== "picture"}
-                onChange={e => { const file = e.target.files?.[0]; e.target.value = ""; if (file && busy === null) void run("picture", async () => engine.call("setGroupPicture", { groupId: live.id, picture: await avatarFromFile(file, MAX_GROUP_PICTURE_LENGTH) })); }} />
+                onChange={e => { const file = e.target.files?.[0]; e.target.value = ""; if (file && busy === null) pickPicture(file); }} />
             </label>
             {live.picture && <button type="button" data-testid="group-picture-remove" aria-disabled={busy !== null || undefined} onClick={removePicture}
               className="text-xs text-text-muted hover:text-danger aria-disabled:opacity-40 max-md:min-h-11">{t("group.members.removePicture")}</button>}
           </div>}
         </div>
       </div>
-      <button onClick={onClose} aria-label={t("common.close")} className="grid shrink-0 place-items-center rounded-full p-1.5 text-text-muted max-md:h-11 max-md:w-11 hover:bg-surface-hover hover:text-text-primary">
+      <button onClick={onClose} aria-label={t("common.close")} className="grid shrink-0 place-items-center rounded-full p-1.5 text-text-muted max-md:h-[44px] max-md:w-[44px] hover:bg-surface-hover hover:text-text-primary">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M18 6 6 18M6 6l12 12" /></svg>
       </button>
     </div>
@@ -228,7 +250,7 @@ export function GroupMembersDialog({ group, onClose, focusKey, returnFocus }: { 
               : !link.groups ? <span className="text-xs text-text-muted">{link.dataLink === "open" ? t("group.members.needsUpdate") : t("group.members.notConnected")}</span>
               : <button disabled={!can} aria-disabled={busy !== null || undefined} onClick={() => invite(link.id)} data-testid="group-invite"
                 aria-label={t("group.members.inviteLabel", { name: isolate(contactName(link)) })}
-                className="rounded bg-accent px-2.5 py-1 text-xs font-semibold text-panel-header hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] disabled:opacity-40 aria-disabled:opacity-40 max-md:min-h-11 max-md:px-3">{t("group.members.inviteAction")}</button>}
+                className="rounded bg-accent px-2.5 py-1 text-xs font-semibold text-panel-header hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] forced-colors:disabled:border-[color:GrayText] disabled:opacity-40 aria-disabled:opacity-40 max-md:min-h-11 max-md:px-3">{t("group.members.inviteAction")}</button>}
           </li>;
         })}
       </ul>
@@ -237,9 +259,20 @@ export function GroupMembersDialog({ group, onClose, focusKey, returnFocus }: { 
     </div>}
     {error && <Notice problem={error} className="mt-3 text-sm" />}
     {removing && <RemoveMemberDialog name={memberName(removing, t, sameNamed(live.members))} linkOn={!!live.entryLink} returnFocus={list} onClose={() => setRemoving(null)}
-      onConfirm={() => { const key = removing.key; setRemoving(null); void run(key, () => engine.call("removeGroupMember", { groupId: live.id, key })); }} />}
+      onConfirm={() => {
+        const key = removing.key, name = memberName(removing, t, sameNamed(live.members));
+        setRemoving(null); setSaid("");
+        void run(key, async () => { await engine.call("removeGroupMember", { groupId: live.id, key }); setSaid(t("group.event.goneByYou", { name: isolate(name) })); });
+      }} />}
     {promoting && <MakeAdminDialog name={memberName(promoting, t, sameNamed(live.members))} linkEnds={!!live.entryLink && live.profile !== "community"} returnFocus={list} onClose={() => setPromoting(null)}
-      onConfirm={() => { const key = promoting.key; setPromoting(null); void run(key, () => engine.call("makeGroupAdmin", { groupId: live.id, key })); }} />}
+      onConfirm={() => {
+        const key = promoting.key, name = memberName(promoting, t, sameNamed(live.members));
+        setPromoting(null); setSaid("");
+        void run(key, async () => { await engine.call("makeGroupAdmin", { groupId: live.id, key }); setSaid(t("group.event.admin", { name: isolate(name) })); });
+      }} />}
+    {/* The role handed over, a member removed, the group renamed or its picture changed, said once: the focus goes to the
+        list (or Rename, or the picture's field) and what changed goes with the row's buttons, the row or a label, silently. */}
+    <p role="status" data-testid="group-members-live" className="sr-only">{said}</p>
     {secret && <SecretGuardDialog finding={secret} onCancel={() => setSecret(null)} onConfirm={() => { setSecret(null); void rename(true); }} />}
     {/* A community whose link is off says so here too: "anyone with the link can join" no longer holds, and a member has no link panel. */}
     <p data-testid="group-read-note" className="mt-4 rounded-lg bg-surface-alt/80 p-3 text-xs leading-relaxed text-text-secondary">{live.profile === "community" ? t(live.status === "active" && !live.entryLink ? "group.readNoteCommunityOff" : "group.readNoteCommunity", { count: COMMUNITY_LIMITS.store }) : t("group.readNote", { count: GROUP_LIMITS.relay })}</p>
@@ -298,8 +331,11 @@ const MemberRow = memo(function MemberRow({ member: m, focused, out, viaHub, pho
     <MemberAvatar src={photo} name={myNick || memberName(m, t)} />
     {/* The name keeps room for about 16 characters: the badges and an admin's buttons go under it when the row is narrower (a phone, a long word in another language). */}
     <span className="contact-row min-w-[8.5rem] flex-1">
-      <span className="flex min-w-0 items-center gap-1.5 text-sm"><span dir="auto" data-testid="group-member-name" className="min-w-0 truncate">{memberName(m, t)}</span>{!m.me && <ContactMarks peerKey={peerKey} testId="group-member-marks" />}{/* An unnamed member's name is its key already ("Member 3r69cg...d51a"): the key again was cut to one character on a phone. */}
-        {(m.me || m.nick) && <span data-testid="group-member-key" className="min-w-0 shrink-[100] truncate font-mono text-[10px] text-text-muted">{publicKeyLabel(m.key)}</span>}</span>
+      {/* The key is never cut: its start is what a contact with no name goes by, its end what the @ list and two members
+          of one name are told apart by. It went from one end or the other (its start in Arabic) beside a long name: it
+          goes under the name now, left to right in every language. */}
+      <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-sm"><span dir="auto" data-testid="group-member-name" className="min-w-0 truncate">{memberName(m, t)}</span>{!m.me && <ContactMarks peerKey={peerKey} testId="group-member-marks" />}{/* An unnamed member's name is its key already ("Member 3r69cg...d51a"): the key again was cut to one character on a phone. */}
+        {(m.me || m.nick) && <span dir="ltr" data-testid="group-member-key" className="shrink-0 font-mono text-[10px] text-text-muted">{publicKeyLabel(m.key)}</span>}</span>
       {status && <span className="block truncate text-[11px] text-text-muted" data-testid="group-member-status">{status}</span>}
       {/* A whole phrase under the status: "2 missing" beside a name read as two members missing, its meaning only in a tooltip. */}
       {m.missing > 0 && <span className="block text-[11px] text-warn-ink" data-testid="group-member-missing">{t(m.missing === 1 ? "group.members.missingOne" : "group.members.missing", { count: m.missing })}</span>}

@@ -1,5 +1,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { callApi, type ApiContext } from "../src/api";
+import { CliError } from "../src/errors";
 import { error, ghostly, home, ok } from "./support/cli";
 // covers: headless.cli
 
@@ -31,7 +33,7 @@ describe("settings set", () => {
   it("refuses an unknown key or a value of the wrong kind as a usage error, before the profile opens", { timeout: 60_000 }, async () => {
     // Both opened the profile, asked the Pkarr relays, then answered bad_request (exit 1) with no "did you mean".
     const dir = home("settings-usage");
-    const keys = "relays, irohRelays, hyperdhtRelay, iceServers, publicProfiles, online, shareProfile, sendTyping, nick, autoDownloads, serveFiles, daemonPresence";
+    const keys = "relays, irohRelays, hyperdhtRelay, iceServers, publicProfiles, online, shareProfile, sendTyping, nick, autoDownloads, serveFiles, daemonPresence, escrowAutoApproveSats, escrowOwnerChat";
     const usage = (args: string[]) => ghostly(["--home", dir, "settings", "set", ...args]);
     expect(error(await usage(["sendtyping", "false"]), "usage", 2).message).toBe(`sendtyping is not a setting the CLI changes (did you mean sendTyping?): ghostly settings set takes ${keys} (ghostly help settings set)`);
     expect(error(await usage(["SENDTYPING", "false"]), "usage", 2).message).toContain("(did you mean sendTyping?)");
@@ -41,10 +43,31 @@ describe("settings set", () => {
     const settings = "ghostly settings set <key> <json-value> [--force]";
     expect(error(await usage(["online", "maybe"]), "usage", 2).message).toBe(`online takes true or false, not "maybe": ${settings}`);
     expect(error(await usage(["online", "1"]), "usage", 2).message).toBe(`online takes true or false, not "1": ${settings}`);
-    expect(error(await usage(["relays", "wss://relay.example"]), "usage", 2).message).toBe(`relays takes a JSON list of strings: ${settings}`);
-    expect(error(await usage(["iceServers", "[1]"]), "usage", 2).message).toBe(`iceServers takes a JSON list of ICE servers: ${settings}`);
+    expect(error(await usage(["relays", "wss://relay.example"]), "usage", 2).message).toBe(`relays takes a JSON list of strings, like '["https://relay.example.org"]': ${settings}`);
+    const ice = `iceServers takes a JSON list of ICE servers, each an object, like '[{"urls":"stun:stun.example.org:3478"}]' (a TURN one also has "username" and "credential"): ${settings}`;
+    expect(error(await usage(["iceServers", "[1]"]), "usage", 2).message).toBe(ice);
+    // A list of addresses, as relays takes, or one server alone: the refusal shows the shape. Before, both read "takes a
+    // JSON list of ICE servers" to a person who had just given a list of them.
+    expect(error(await usage(["iceServers", '["stun:127.0.0.1:3478"]']), "usage", 2).message).toBe(ice);
+    expect(error(await usage(["iceServers", '{"urls":"stun:127.0.0.1:3478"}']), "usage", 2).message).toBe(ice);
     // Nothing was made of the home: the profile never opened.
     expect(existsSync(dir) ? readdirSync(dir) : []).toEqual([]);
+  });
+
+  it("names escrowAutoApproveSats' range when a value is past the engine's cap", { timeout: 60_000 }, async () => {
+    // 9007199254740991 passed the CLI's "from 0 up" and the engine refused it as `engine` (exit 1): "is a non-negative
+    // integer number of test sats", which it is, without naming the cap of 2,100,000,000,000,000 (21M BTC in sats).
+    const dir = home("settings-escrow-cap");
+    const settings = "ghostly settings set <key> <json-value> [--force]";
+    for (const value of ["9007199254740991", "2100000000000001"]) {
+      expect(error(await ghostly(["--home", dir, "settings", "set", "escrowAutoApproveSats", value]), "usage", 2).message).toBe(`escrowAutoApproveSats takes a whole number from 0 to 2100000000000000, not "${value}": ${settings}`);
+    }
+    // A socket's caller (`settings.set`) is told the same range, as bad_request.
+    const api = callApi({} as ApiContext, "settings.set", { escrowAutoApproveSats: 9_007_199_254_740_991 });
+    await expect(api).rejects.toBeInstanceOf(CliError);
+    await expect(api).rejects.toMatchObject({ code: "bad_request", message: "escrowAutoApproveSats must be a whole number from 0 to 2100000000000000" });
+    // The cap itself is taken.
+    expect(ok(await ghostly(["--home", dir, "settings", "set", "escrowAutoApproveSats", "2100000000000000"])).escrowAutoApproveSats).toBe(2_100_000_000_000_000);
   });
 
   it("says a TURN server the CLI does not use on stderr: stdout holds the settings alone", { timeout: 60_000 }, async () => {
@@ -56,15 +79,52 @@ describe("settings set", () => {
     expect(Object.hasOwn(set, "warning")).toBe(false);
     expect(result.stderr).toContain("ghostly: The CLI reaches TURN over UDP only: it does not use turns:turn.example:5349");
     expect(set).toEqual(ok(await ghostly(["--home", dir, "settings", "get"])));
+    // The address is named without its user and password, which bots would log from stderr.
+    const login = [{ urls: "turns:user:s3cr3t@turn.example:5349", username: "u", credential: "c" }];
+    const said = await ghostly(["--home", dir, "settings", "set", "iceServers", "-"], { input: JSON.stringify(login) });
+    ok(said);
+    expect(said.stderr).toContain("it does not use turns:turn.example:5349");
+    expect(said.stderr).not.toContain("s3cr3t");
   });
 
   it("refuses a HyperDHT relay with a login or a token, which every contact would be told, and keeps none", { timeout: 60_000 }, async () => {
     const dir = home("settings-hyperdht-relay");
     for (const bad of ["wss://alice:hunter2@relay.example", "wss://relay.example/?token=s3cr3t", "wss://relay.example/#s3cr3t"]) {
-      expect(error(await ghostly(["--home", dir, "settings", "set", "hyperdhtRelay", bad]), "bad_request", 1).message).toBe(`hyperdhtRelay: not a relay address: ${bad}`);
+      // The refusal names the relay without its login, password, query or fragment.
+      const { message } = error(await ghostly(["--home", dir, "settings", "set", "hyperdhtRelay", bad]), "bad_request", 1);
+      expect(message).toMatch(/^hyperdhtRelay: not a relay address: wss:\/\/relay\.example\/?$/);
+      expect(message).not.toMatch(/alice|hunter2|s3cr3t/);
     }
     // None kept: the default (none) is what `settings get` shows.
     expect(ok(await ghostly(["--home", dir, "settings", "get"])).hyperdhtRelay).toBe("");
     expect(ok(await ghostly(["--home", dir, "settings", "set", "hyperdhtRelay", "wss://relay.example"])).hyperdhtRelay).toBe("wss://relay.example");
+  });
+
+  it("says on stderr that the CLI's own HyperDHT does not dial through the HyperDHT relay it keeps", { timeout: 60_000 }, async () => {
+    // It answered ok and showed the relay as in effect, while the CLI kept dialling HyperDHT from its own address.
+    const dir = home("settings-hyperdht-relay-unused");
+    const result = await ghostly(["--home", dir, "settings", "set", "hyperdhtRelay", "wss://relay.example"]);
+    const set = ok(result);
+    expect(set.hyperdhtRelay).toBe("wss://relay.example");
+    expect(Object.hasOwn(set, "warning")).toBe(false);
+    expect(result.stderr).toContain("ghostly: This CLI runs HyperDHT itself and does not dial through hyperdhtRelay");
+    // Clearing it says nothing.
+    expect((await ghostly(["--home", dir, "settings", "set", "hyperdhtRelay", '""'])).stderr).not.toContain("hyperdhtRelay");
+  });
+
+  it("says on stderr that GHOSTLY_PKARR_RELAYS or GHOSTLY_IROH_RELAYS pins the relays, and keeps the setting", { timeout: 60_000 }, async () => {
+    // Taken with exit 0 and nothing said, while `status` went on naming the variable's relays (every test runs pinned).
+    const dir = home("settings-relays-pinned");
+    const relays = await ghostly(["--home", dir, "settings", "set", "relays", '["https://relay.example"]']);
+    expect(ok(relays).relays).toEqual(["https://relay.example"]);
+    expect(Object.hasOwn(relays.json, "warning")).toBe(false);
+    expect(relays.stderr).toContain("ghostly: GHOSTLY_PKARR_RELAYS is set where this profile runs, and only its relays are used: relays is kept for when the profile runs without it");
+    const iroh = await ghostly(["--home", dir, "settings", "set", "irohRelays", '["https://iroh.example/"]']);
+    expect(ok(iroh).irohRelays).toEqual(["https://iroh.example/"]);
+    expect(iroh.stderr).toContain("ghostly: GHOSTLY_IROH_RELAYS is set where this profile runs, and only its relays are used: irohRelays is kept for when the profile runs without it");
+    // Another key says nothing of them.
+    const other = await ghostly(["--home", dir, "settings", "set", "sendTyping", "false"]);
+    expect(ok(other).sendTyping).toBe(false);
+    expect(other.stderr).not.toContain("GHOSTLY_");
   });
 });

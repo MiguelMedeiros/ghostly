@@ -39,6 +39,12 @@ export interface ReactionsHost {
   believed?(chat: string, by: string): boolean;
   /** My member key in a private group's chat (none in a community or a 1:1 chat): a new one each time I am invited back. */
   memberKey?(chat: string): string | undefined;
+  /**
+   * My highest reaction number in a chat as the chat keeps it (`StoredLink.reactionsLast`, written by the caller of
+   * `mine` with each one): the first reaction of mine in a run reads no history for it. Undefined where none is kept
+   * (a chat from before it was, a group): its history is read once in the run, as before.
+   */
+  lastMine?(chat: string): number | undefined;
   now?(): number;
 }
 
@@ -71,6 +77,8 @@ function note(message: StoredMessage, by: string, emoji: string, at: number): Re
   const kind = noteKind(message);
   return { at, by, emoji, snippet: noteSnippet(message), mine: message.sender === "me", message: message.id, ...(kind && { kind }) };
 }
+
+export const reactionNote = note;
 
 /** A note's line of its message: its text's, an app card's without its bundle's link. */
 const noteSnippet = (message: StoredMessage) => replySnippet(withoutAppLink(message.text, message.card));
@@ -143,8 +151,9 @@ export class Reactions {
   private readonly heldTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private stopped = false;
   /**
-   * This side's highest number per chat: read from its history the first time I react in it, then each number given
-   * out. It only has to grow, so a row deleted since leaves it too high and nothing is wrong.
+   * This side's highest number per chat: what the chat keeps of it (`ReactionsHost.lastMine`), else read from its
+   * history, the first time I react in it in a run, then each number given out. It only has to grow, so a row deleted
+   * since leaves it too high and nothing is wrong.
    */
   private readonly last = new Map<string, number>();
   /** Per private group's chat: my member key and when I joined under it (`joinedAt`). */
@@ -179,14 +188,25 @@ export class Reactions {
       if (!e && !current?.e) return { error: "No reaction of yours to take back" };
       let history: StoredMessage[] | undefined;
       const read = async () => history ??= await this.host.messages(chat);
-      if (group && current?.e && current.at < await this.joinedAt(chat, read)) return { error: "Your reaction to this message went out before you were invited back, and stays as it is" };
-      let last = this.last.get(chat) ?? lastMine(await read());
+      if (group && current?.e && current.at < await this.joinedAt(chat, read)) return { error: "Your reaction to this message is from before you were removed and invited back, and stays as it is" };
+      let last = this.last.get(chat) ?? this.host.lastMine?.(chat) ?? lastMine(await read());
       for (const p of pending) last = Math.max(last, p.n);
+      // And the row's own: one of mine on it from my other device, synced here, goes past it on that message whatever.
+      if (current) last = Math.max(last, current.n);
       const reaction: WireReaction = { id, e, n: nextReactionNumber(last, this.now()) };
       this.last.set(chat, reaction.n);
       const message = await this.write(chat, target, "me", reaction) ?? target;
       return { reaction, message };
     });
+  }
+
+  /**
+   * A reaction of mine numbered `n` came onto a row of `chat` from my other device (companion sync): the next one here
+   * goes past it. Raised only where my highest number is known in this run already; else it is read as `mine` reads it.
+   */
+  syncedMine(chat: string, n: number): void {
+    const known = this.last.get(chat);
+    if (known !== undefined && n > known) this.last.set(chat, n);
   }
 
   /**
