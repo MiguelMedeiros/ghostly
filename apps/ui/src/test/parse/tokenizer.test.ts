@@ -88,6 +88,10 @@ describe("formatting markers", () => {
     // An emoji with a variation selector or a skin tone ends in a mark or a modifier, still part of the emoji.
     expect(inline("❤️*love*")).toBe("❤️<bold:love>");
     expect(inline("👍🏽*yes*")).toBe("👍🏽<bold:yes>");
+    // A flag made of tags (England's, Scotland's, Wales') ends in a tag, also part of the emoji.
+    const england = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}";
+    expect(inline(`${england}*go*`)).toBe(`${england}<bold:go>`);
+    expect(inline(`${england}_go_ ${england}`)).toBe(`${england}<italic:go> ${england}`);
     // A letter with a combining accent is still a word: no marker opens after it.
     expect(inline("café*x*")).toBe("café*x*");
     // Next to a code span or a link, an emoji is read the same way.
