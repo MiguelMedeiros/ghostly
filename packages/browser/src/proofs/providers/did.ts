@@ -122,7 +122,8 @@ const signer: ExternalToolSigner<DidEvidence> = {
   async parse(pasted, statement) {
     const did = statement.binding.subject;
     const paste = parseDidSignaturePaste(pasted);
-    // The person's own Check, perhaps right after adding this key to their DID document: read as it is now.
+    // Runs in the add dialog's realm, which resolves the DID itself (to name the key that signed), and whose cache holds
+    // the preview's read from before the key was added: read as it is now. The engine's check reads afresh on its own.
     forgetDidDocument(did);
     const { document } = await resolveDid(did, { fetch: uiFetch });
     const messages = didSignedMessages(statement.text);
@@ -166,8 +167,7 @@ const serviceSigner: PublishSigner<DidEvidence> = {
       { text: say("service.check", "Then press Check. Removing the entry withdraws this proof from every contact at their next check.") },
     ] };
   },
-  // The person's own Check, right after adding the entry: the check that follows reads did.json as it is now.
-  evidence: statement => { forgetDidDocument(statement.binding.subject); return { method: "service" }; },
+  evidence: () => ({ method: "service" }),
 };
 
 function previewOf(r: DidResolution, say: ProviderSay): SubjectPreview {
@@ -236,6 +236,9 @@ export const did: IdentityProofProvider<DidEvidence> = {
     if (normalizeDid(subject) !== subject) throw new DidError("The DID is not in canonical form");
     if ((evidence.method === "file" || evidence.method === "service") && method !== "web") throw new DidError("Only a did:web can publish its proof");
     const options = { fetch: ctx.fetch, signal: ctx.signal, now: () => ctx.now * 1000 };
+    // The person's own Check, perhaps right after adding the service entry or the key: read here, where it is checked,
+    // as it is now. A contact's checks of one DID keep sharing one read.
+    if (ctx.own) forgetDidDocument(subject);
     const { document, host } = await resolveDid(subject, options);
     const messages = didSignedMessages(statement.text);
     if (evidence.method === "jws" || evidence.method === "sig") {

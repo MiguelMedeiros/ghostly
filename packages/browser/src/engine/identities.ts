@@ -317,8 +317,11 @@ export class IdentityProofs {
   }
 
   private ctx(fetch: IdentityFetch = this.fetch) { return { now: now(), signal: AbortSignal.timeout(30_000), fetch }; }
-  /** The person's own proof, before it is saved: on whatever servers it names, their own. */
-  private verify = (statement: IdentityStatement, evidence: unknown) => verifyIdentity(this.providers(), statement, evidence, this.ctx());
+  /**
+   * The person's own proof, before it is saved: on whatever servers it names, their own. `own`: read as it is now, not
+   * from a lookup of the last seconds, here in the engine's realm (the extension's offscreen document, not the dialog's).
+   */
+  private verify = (statement: IdentityStatement, evidence: unknown) => verifyIdentity(this.providers(), statement, evidence, { ...this.ctx(), own: true });
   /**
    * A contact's proof. With Hide my IP on, a host its evidence names (a did:web or domain's web server, an AT Protocol
    * server, a Pubky homeserver) is not contacted, since it would learn this device's IP address: the check fails as one

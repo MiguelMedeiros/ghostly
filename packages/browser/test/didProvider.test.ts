@@ -139,9 +139,8 @@ describeIdentityProof("DID (did:web, a service in did.json)", async () => {
   write();
   return {
     provider: did, subject: WEB, fetch: net.fetch,
-    // The signer's own evidence, as the add dialog's Check takes it: what was read of did.json before the edit is not used.
-    prove: async s => { services.push(didGhostlyServiceEntry(WEB, s.binding.key, s.id)); write(); return serviceSigner.evidence(s); },
-    proveAsOther: async s => { services.length = 0; services.push(didGhostlyServiceEntry(WEB, createIdentity().pubKeyZ32, s.id)); write(); return serviceSigner.evidence(s); },
+    prove: async s => { services.push(didGhostlyServiceEntry(WEB, s.binding.key, s.id)); write(); clearDidCache(); return { method: "service" }; },
+    proveAsOther: async s => { services.length = 0; services.push(didGhostlyServiceEntry(WEB, createIdentity().pubKeyZ32, s.id)); write(); clearDidCache(); return { method: "service" }; },
     revoke: () => { services.length = 0; write(); clearDidCache(); },
   };
 });
@@ -418,8 +417,8 @@ describe("a Check right after editing the DID document", () => {
     const write = () => net.files.set("/.well-known/did.json", JSON.stringify(document(WEB, [{ fragment: "k", jwk: k.jwk }], { service: services })));
     write();
     const s = statementFor(WEB);
-    // The dialog's own Check: the signer's evidence, then the same check a contact runs.
-    const check = async () => verifyIdentity([did], s, await serviceSigner.evidence(s), ctxOf(net.fetch));
+    // The person's own Check, as the engine's `identities.complete` runs it (`own`).
+    const check = async () => verifyIdentity([did], s, await serviceSigner.evidence(s), { ...ctxOf(net.fetch), own: true });
     await expect(check()).rejects.toThrow(/no Ghostly service for this proof/);
     services.push(didGhostlyServiceEntry(WEB, s.binding.key, s.id));
     write();
