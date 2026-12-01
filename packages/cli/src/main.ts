@@ -1247,6 +1247,16 @@ async function restartDaemon(g: Globals, stopFor: number, startFor: number): Pro
   let started: Awaited<ReturnType<typeof startDetached>>;
   try { started = await startDetached(g, startFor); }
   catch (error) {
+    // Another restart (or a `daemon --detach`) run at the same time brought up this release's daemon: its claim stood,
+    // so this one's child was refused and the start failed busy. That daemon is the answer: "start it again" was wrong
+    // advice, and following it only answered busy again.
+    const meanwhile = error instanceof CliError && error.code === "busy" && error.details?.listen !== true ? await daemonStartedMeanwhile(g, startFor) : null;
+    if (meanwhile !== null) {
+      const older = restartWarning(before, VERSION);
+      if (older) process.stderr.write(older + "\n");
+      print({ restarted: true, stopped, ...(ended?.listen && { listen: true }), before, version: VERSION, daemon: "started", profile: g.profile, pid: meanwhile, socket: g.paths.socket, log: g.paths.log, concurrent: true });
+      return;
+    }
     // A start that failed after the stop leaves the profile with no daemon: the answer says so, and how to start one.
     if (stopped === null || !(error instanceof CliError) || error.code === "timeout") throw error;
     throw new CliError(error.code, `${error.message}. The daemon (process ${stopped}) was stopped: start it again with ghostly daemon --detach`, { ...error.details, stopped });
@@ -1254,6 +1264,31 @@ async function restartDaemon(g: Globals, stopFor: number, startFor: number): Pro
   const older = restartWarning(before, VERSION);
   if (older) process.stderr.write(older + "\n");
   print({ restarted: true, stopped, ...(ended?.listen && { listen: true }), before, version: VERSION, ...started });
+}
+
+/**
+ * The pid of this release's daemon that another start brought up while this restart's own start failed busy (two
+ * `daemon restart` at once: the first one's claim stood, `claimForDaemon`, and the second one's child was refused).
+ * Its socket is waited for, up to `seconds`, while another live start keeps the profile or a daemon is starting. Null
+ * when none comes up, or what answers is not a daemon of this release holding the profile (an older release's, a
+ * listen): the start's failure is the answer then.
+ */
+async function daemonStartedMeanwhile(g: Globals, seconds: number): Promise<number | null> {
+  const until = performance.now() + seconds * 1000;
+  for (;;) {
+    // Read before the socket is tried: a daemon whose socket listens in between is found by the try.
+    const claim = daemonClaim(g.paths), waiting = startingDaemon(g.paths) !== null || (claim !== null && claim !== process.pid);
+    const client = await connectDaemon(g.paths);
+    if (client) {
+      const running = await client.call("status", {}, { timeoutMs: 5_000 }).catch(() => null) as { pid?: unknown; version?: unknown; mode?: unknown; listen?: unknown } | null;
+      client.close();
+      const ours = running?.version === VERSION && running.mode === "daemon" && running.listen !== true && typeof running.pid === "number" && lockOwner(g.paths) === running.pid;
+      return ours ? running.pid as number : null;
+    }
+    const left = until - performance.now();
+    if (!waiting || left <= 0) return null;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(100, left)));
+  }
 }
 
 /**
