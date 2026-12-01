@@ -31,12 +31,23 @@ import {
   verifyStudioPayoutBind,
   type PlsMarketSourcedEntry,
 } from "../../miniapps/plsEscrowStudio/codec";
-import { STUDIO_LOCALES, studioTranslatorFor } from "../../miniapps/plsEscrowStudio/i18n";
+import {
+  loadStudioLocale,
+  loadedStudioLocale,
+  studioTranslatorFor,
+  type StudioDict,
+} from "../../miniapps/plsEscrowStudio/i18n";
+import type { Language } from "../../lib/settings";
 import { fakeEngine } from "../fakeEngine";
 import { LANGUAGES, flatten } from "../i18n/locales";
 import { renderApp } from "../render";
 
 // covers: apps.pls-escrow-studio, payments.escrow.protocol
+
+// Every language's Studio strings, loaded the way the host loads the app language's before it shows the Studio: these
+// tests render the Studio, and check its strings, in each.
+await Promise.all(LANGUAGES.map(loadStudioLocale));
+const STUDIO_LOCALES = Object.fromEntries(LANGUAGES.map((lang) => [lang, loadedStudioLocale(lang)])) as Record<Language, StudioDict>;
 
 vi.mock("../../lib/apps/runnerCheck", () => ({
   runnerAvailable: vi.fn(async () => true),
@@ -80,6 +91,7 @@ describe("PLS Escrow Studio lazy registration & i18n invariants", () => {
 
     for (const lang of LANGUAGES) {
       expect(studioLauncherCopy(lang).title.trim().length, lang).toBeGreaterThan(0);
+      expect(STUDIO_LOCALES[lang], `${lang} Studio strings loaded`).toBeDefined();
       const map = flatten(STUDIO_LOCALES[lang]);
       const missing = [...enMap.keys()].filter((k) => {
         const val = map.get(k);
@@ -202,6 +214,54 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     expect(screen.getByTestId("pls-leaf-csv_recovery")).toBeInTheDocument();
   });
 
+  it("gives the keyboard focus to the tab a panel's button opens, not to the page's body", async () => {
+    const { user } = renderApp(<PlsEscrowStudio onClose={() => {}} />);
+
+    // Builder → Open in Inspector: the button is hidden with the Builder's panel.
+    screen.getByTestId("pls-jump-inspector").focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("pls-tab-inspector")).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByTestId("pls-tab-inspector")).toHaveFocus();
+
+    // Market → an arbitrator's Select: back on the Builder, its tab has the focus.
+    await user.click(screen.getByTestId("pls-tab-market"));
+    await user.click(screen.getByTestId("pls-pub-sign"));
+    const select = await screen.findByTestId("pls-select-arbitrator-pls-arb-signet-custom");
+    select.focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("pls-tab-builder")).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByTestId("pls-tab-builder")).toHaveFocus();
+  });
+
+  it("names each evidence Remove after its item and keeps the keyboard focus in the list, not on the page's body", async () => {
+    const { user } = renderApp(<PlsEscrowStudio initialTab="evidence" onClose={() => {}} />);
+    const addStatement = async (name: string, text: string) => {
+      fireEvent.change(screen.getByTestId("pls-evidence-stmt-name"), { target: { value: name } });
+      fireEvent.change(screen.getByTestId("pls-evidence-stmt-text"), { target: { value: text } });
+      await user.click(screen.getByTestId("pls-evidence-add-stmt"));
+    };
+    await addStatement("delivery.txt", "Delivered on time");
+    await addStatement("receipt.txt", "Paid in full");
+    expect(screen.getAllByTestId("pls-evidence-item")).toHaveLength(2);
+
+    // Two Removes, each named with its item: not two identical "Remove" buttons.
+    expect(screen.getByTestId("pls-evidence-remove-0")).toHaveAccessibleName(/^Remove .*delivery\.txt/);
+    expect(screen.getByTestId("pls-evidence-remove-1")).toHaveAccessibleName(/^Remove .*receipt\.txt/);
+
+    // Removing the first: the focus is on the next item's Remove, which now names the second statement.
+    screen.getByTestId("pls-evidence-remove-0").focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getAllByTestId("pls-evidence-item")).toHaveLength(1);
+    expect(screen.getByTestId("pls-evidence-remove-0")).toHaveFocus();
+    expect(screen.getByTestId("pls-evidence-remove-0")).toHaveAccessibleName(/^Remove .*receipt\.txt/);
+
+    // Removing the last: the list is gone, the focus is on the control that adds files to it.
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("pls-evidence-empty")).toBeInTheDocument();
+    expect(screen.getByTestId("pls-evidence-file-input")).toHaveFocus();
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
   it("verifies valid pls-escrow blocks and rejects tampered addresses in the Paste-to-Verify shield", async () => {
     const valid = formatPlsEscrowBlock({
       title: WISP208_GOLDEN_VECTOR.title,
@@ -218,6 +278,21 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
       claimedAddress: WISP208_GOLDEN_VECTOR.expectedAddress,
       unsignedContractDigest: WISP208_GOLDEN_VECTOR.expectedDigest,
     });
+    // minConfirmations is 1 to 144 (`ESCROW_LIMITS`), refused in the same words as before the constant
+    const goldenParams = {
+      title: WISP208_GOLDEN_VECTOR.title,
+      network: "signet" as const,
+      collateralType: "taproot-v0" as const,
+      amountSats: WISP208_GOLDEN_VECTOR.amountSats,
+      termsHash: WISP208_GOLDEN_VECTOR.termsHash,
+      buyerXonly: WISP208_GOLDEN_VECTOR.buyerXonly,
+      sellerXonly: WISP208_GOLDEN_VECTOR.sellerXonly,
+      arbitratorXonly: WISP208_GOLDEN_VECTOR.arbitratorXonly,
+    };
+    expect(formatPlsEscrowBlock({ ...goldenParams, minConfirmations: 144 }).block).toContain('"minConfirmations": 144');
+    for (const minConfirmations of [0, 145]) {
+      expect(() => formatPlsEscrowBlock({ ...goldenParams, minConfirmations })).toThrow(/^minConfirmations must be 1\.\.144$/);
+    }
     // Case 2: raw PLS version-0 contract JSON (Copy Contract JSON output) verifies cleanly including communication
     const contractFileJson = formatPlsContractFile({ ...valid.contract, signatures: {} });
     expect(parsePlsEscrowBlock(contractFileJson)).toMatchObject({

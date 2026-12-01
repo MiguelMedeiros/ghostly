@@ -11,6 +11,7 @@ import { groupFileId, groupOfFile } from "@ghostly/browser/engine/groupFiles";
 import { childEnv } from "./childEnv";
 import { bool, chatOf, findChatOrGroup, keptForJoin, list, noFile, nobodyJoined, node, num, oneOf, oneShotWaits, sentAt, state, str, waitForState, type ApiContext, type Method, type Params } from "./apiKit";
 import { dhtOnlyOf, groupSendRefused, notHere } from "./api";
+import { writeAll } from "./backup";
 import { CliError } from "./errors";
 import { shellWord } from "./shellWord";
 import { guardText } from "./secretGuard";
@@ -755,14 +756,19 @@ export const FILE_METHODS: Record<string, Method> = {
         if (size === null) throw new CliError("not_found", "The file's bytes are not on this device");
         for (let offset = 0; offset < size; offset += FILE_BYTES_STEP) {
           const chunk = await backend.read(fileId, offset, FILE_BYTES_STEP);
-          await out.write(chunk);
+          // Each chunk written whole (`writeAll`), as a backup's are: one write taking part of it (the disk filling) left
+          // the file cut short, or the next chunk after the cut, while the answer said its whole size.
+          await writeAll(out, chunk, undefined, target);
           written += chunk.length;
         }
       } else if (stored.blob) {
         const chunk = new Uint8Array(await stored.blob.arrayBuffer());
-        await out.write(chunk);
+        await writeAll(out, chunk, undefined, target);
         written = chunk.length;
       } else throw new CliError("not_found", "The file's bytes are not on this device");
+      // On the disk before it takes the name, as a backup's are: with --force a crash or power loss just after the
+      // rename could leave the file it replaced empty or cut short (the name moved, the bytes still in memory).
+      await out.sync();
       await out.close();
       out = null;
       // --force over what is there. Else never over a file that appeared meanwhile: a voice message steps on to a free name.

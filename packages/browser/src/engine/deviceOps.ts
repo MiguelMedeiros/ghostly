@@ -39,7 +39,7 @@ import { readStored, storedSize } from "../shared/storedFiles";
 import type { CompanionPairParams, CompanionStatusView, CompanionSyncResultView, MessageFile, StoredLink, NetworkWalletsView, WalletView } from "../shared/types";
 import type { PushRelayRefused, WakeSubscription } from "../shared/types";
 import { receivedPairedReply, replyRef } from "../shared/replies";
-import { pinnedRow } from "./pins";
+import { pinOfFormerMember, pinnedRow } from "./pins";
 import { withSend } from "./messageDetails";
 import { HoldEngine, holdStoragePlace } from "./hold";
 import { lazyCompanionPeer } from "./lazyCompanionPeer";
@@ -130,6 +130,10 @@ export class DeviceOps {
       groupPin: (groupId) => this.node.groups.pinShown(groupId),
       applyGroupPinDelta: async ({ groupId, pin, hasExplicitN }) => {
         if (!this.node.groups.holds(groupId)) return false;
+        // A private group's pin by someone no longer in its roster is refused, as over the mesh: my other device may
+        // not have taken their removal yet, and its copy would beat the unpin it was dropped to here.
+        const members = this.node.groups.isCommunityGroup(groupId) ? undefined : this.node.membership(groupId)?.members;
+        if (members && pinOfFormerMember(pin, key => members.has(key))) return false;
         const current = this.node.groups.pinOf(groupId);
         const completesSig = Boolean(pin.sig && current && !current.sig && current.id === pin.id && current.n === pin.n);
         if (current && current.id === pin.id && !completesSig && (!hasExplicitN || pin.n <= current.n)) return false;
@@ -532,6 +536,8 @@ export class DeviceOps {
         this.node.openStartedWallets(false);
       }
     } catch (error) { failure = error ?? new Error("The wallets did not start"); }
+    // Companion sync, which the limited start left out as it did the wallets.
+    if (this.node.options.enableAppCompanion !== false) await this.companion.start().catch(() => {});
     if (this.node.networkOn) {
       await this.node.transportOps.startLinks([...this.node.links.keys()]);
       this.hold.start();
@@ -1911,6 +1917,7 @@ export class DeviceOps {
     const holds = (network: NetworkWalletsView | undefined) => !!network && (
       money(network.balance) || (network.history?.length ?? 0) > 0 || (network.awaiting?.length ?? 0) > 0
       || money(network.setAside) || money(network.openSwaps) || money(network.swapsAmount) || money(network.unconfirmed)
+      || (network.pendingOnchainSwaps?.length ?? 0) > 0
       || (!!network.usdt?.configured && (money(network.usdt.balance) || money(network.usdt.gasBalance))));
     if (networks.some(holds)) return "in-use";
     // The Cashu wallet brings the Cashu mints' Lightning card with it: Lightning through those mints, no keys of its own.

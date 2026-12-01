@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FileBubble } from "../../components/FileBubble";
 import { fileStatus, timeLeft } from "../../lib/fileStatus";
 import { servicesPlatform, type FileTransferState } from "../../lib/platform";
+import { loadLocale, translatorFor } from "../../locales";
 import type { ChatFile } from "../../lib/types";
 import { fakeEngine, linkView } from "../fakeEngine";
 import { everythingOnScreen } from "../onScreen";
@@ -68,6 +69,16 @@ describe("what a file's status line says", () => {
     expect(fileStatus(f, t({ stage: "paused", pausedBy: "peer" }), undefined, false)).toBe("Paused by your contact · 62% of 4.2\u00a0GB");
     expect(fileStatus(f, t({ stage: "asking", direction: "out", transferred: 0 }), undefined, false)).toBe("Waiting for your contact to accept · 4.2\u00a0GB");
     expect(fileStatus(f, t({ stage: "queued", direction: "out" }), undefined, false)).toBe("Queued by your contact · 62% done");
+  });
+  it("a speed says its \"per second\" in the app's language: \"/ث\" in Arabic, not an English \"/s\" after an Arabic unit", async () => {
+    await loadLocale("ar");
+    const ar = fileStatus(f, t({ rate: 12 * 1024 ** 2 }), "Ana", false, translatorFor("ar")).replace(/\u00a0/g, " ");
+    expect(ar).toContain(" · 12.0 م.ب/ث · ");
+    expect(ar).not.toMatch(/[a-z]/i);
+    for (const language of ["pt", "fr", "ja"] as const) {
+      await loadLocale(language);
+      expect(fileStatus(f, t({ rate: 12 * 1024 ** 2 }), "Ana", false, translatorFor(language))).toMatch(/12[.,]0\u00a0\S+\/s/);
+    }
   });
   it("time left reads in minutes and hours", () => {
     expect(timeLeft(30)).toBe("less than a minute left");

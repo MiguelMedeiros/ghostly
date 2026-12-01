@@ -2413,6 +2413,9 @@ export function startRelay ({
       ws.on('close', () => unregisterSubscriber(sub))
       ws.on('error', () => unregisterSubscriber(sub))
       ws.on('message', (data, isBinary) => {
+        // A socket the relay already let go (idle, evicted, no room) is closing: a subscribe read now would hold keys
+        // for its address that no close ever releases.
+        if (!subscribers.has(sub)) return
         alive = true
         const size = typeof data === 'string' ? Buffer.byteLength(data) : data.byteLength
         const spend = byteBuckets.spend(ip, size, monotonicNow())

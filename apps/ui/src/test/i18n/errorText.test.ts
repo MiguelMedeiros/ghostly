@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { ENGINE_ERRORS, engineText, type EngineErrorCode } from "@ghostly/core";
 import { ERROR_RULES, errorText, knownErrorParts, knownErrorText, rawError } from "../../lib/errorText";
 import { english } from "../../lib/english";
+import { formatAmount } from "../../lib/amount";
 import { failedReason, failedStatus } from "../../lib/fileStatus";
 import { problemLine, problemText, sentences } from "../../lib/problemText";
 import { liveAttemptText } from "../../lib/transportEvents";
@@ -714,6 +715,22 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["This key uses RSA with a 65-bit public exponent, which Ghostly does not accept. Use a key made by GnuPG (exponent 65537).", `${BROWSER}/proofs/openpgp.ts`, "-bit public exponent, which Ghostly does not accept. Use a key made by GnuPG (exponent 65537)."],
   ["This is an OpenPGP v5 key, which Ghostly does not accept. Use a v4 key (gpg makes Ed25519 ones) or a v6 key.", `${BROWSER}/proofs/openpgp.ts`, " key, which Ghostly does not accept. Use a v4 key (gpg makes Ed25519 ones) or a v6 key."],
   ["This copy of the key has no user IDs (keys.openpgp.org leaves them out until you confirm an email there), so it cannot be checked. Paste your public key instead.", `${BROWSER}/proofs/openpgp.ts`, "This copy of the key has no user IDs (keys.openpgp.org leaves them out until you confirm an email there), so it cannot be checked. Paste your public key instead."],
+  // Companion sync's Save companion (Profile): what the code, key, shared secret and name fields can be refused with.
+  ["companion-bad-key: peerKey must be a 52-char z-base-32 deviceId or 43-char base64url Ed25519 key.", `${BROWSER}/engine/companionPeer.ts`, "`companion-bad-key: ${label} must be a 52-char z-base-32 deviceId or 43-char base64url Ed25519 key.`"],
+  ["companion-bad-key: deviceKey must be a 52-char z-base-32 deviceId or 43-char base64url Ed25519 key.", `${BROWSER}/engine/companionPeer.ts`, "`companion-bad-key: ${label} must be a 52-char z-base-32 deviceId or 43-char base64url Ed25519 key.`"],
+  ["companion-bad-code: Malformed ghostly-companion pairing code.", `${BROWSER}/engine/companionPeer.ts`],
+  ["companion-bad-code: Invalid role in pairing code.", `${BROWSER}/engine/companionPeer.ts`],
+  ["companion-bad-code: Invalid deviceSetSecret in pairing code.", `${BROWSER}/engine/companionPeer.ts`],
+  ["companion-bad-code: Invalid device name in pairing code.", `${BROWSER}/engine/companionPeer.ts`],
+  ["companion-bad-code: Pairing JSON could not be parsed.", `${BROWSER}/engine/companionPeer.ts`],
+  ["companion-bad-code: Pairing JSON must be an object.", `${BROWSER}/engine/companionPeer.ts`],
+  ["companion-bad-code: Pairing JSON is missing deviceKey or deviceId.", `${BROWSER}/engine/companionPeer.ts`],
+  ["companion-bad-secret: deviceSetSecret must be 32 bytes encoded as 43-char base64url or 64-char hex.", `${BROWSER}/engine/companionPeer.ts`, "`companion-bad-secret: ${label} must be 32 bytes encoded as 43-char base64url or 64-char hex.`"],
+  ["companion-secret-hidden: Pass --show-secret to ghostly companion status/on to reveal deviceSetSecret.", `${BROWSER}/engine/companionPeer.ts`, "`companion-secret-hidden: Pass --show-secret to ghostly companion status/on to reveal ${label}.`"],
+  ["companion-bad-name: Enter a non-empty device name after ':'.", `${BROWSER}/engine/companionPeer.ts`],
+  ["companion-bad-name: Device name must be 64 characters or fewer.", `${BROWSER}/engine/companionPeer.ts`],
+  ["companion-self-key: Cannot pair this device with its own companion key.", `${BROWSER}/engine/companionPeer.ts`],
+  ["companion-roster-full: A companion roster holds at most 5 devices.",`${BROWSER}/engine/companionPeer.ts`, "`companion-roster-full: A companion roster holds at most ${COMPANION_SYNC_LIMITS.maxDevices} devices.`"],
 ];
 
 const translators = Object.fromEntries(LANGUAGES.map((l) => [l, translateWith(LOCALES[l], l)]));
@@ -776,6 +793,18 @@ describe("errors in the app's language", () => {
     const raw = "Not enough space on this device (QuotaExceededError)";
     expect(problemText(new Error(raw), t)).toEqual({ tone: "error", title: t("errors.app.noRoom"), next: t("errors.app.noRoomNext"), detail: raw });
     expect(problemText(new Error(raw), t).title).not.toBe(t("errors.generic"));
+  });
+
+  it.each(LANGUAGES)("a key Save companion refuses says so in %s, the engine's code and English behind the ⓘ only", (language) => {
+    const t = translators[language];
+    const raw = "companion-bad-key: peerKey must be a 52-char z-base-32 deviceId or 43-char base64url Ed25519 key.";
+    expect(problemText(new Error(raw), t)).toEqual({ tone: "error", title: t("errors.devices.companionBadKey"), next: t("errors.devices.companionBadKeyNext"), detail: raw });
+  });
+
+  it.each(LANGUAGES)("a pairing code whose secret is damaged is a damaged code in %s, not a bad Shared secret the person never typed", (language) => {
+    const t = translators[language];
+    const raw = "companion-bad-code: Invalid deviceSetSecret in pairing code.";
+    expect(problemText(new Error(raw), t)).toEqual({ tone: "error", title: t("errors.devices.companionBadCode"), next: t("errors.devices.companionBadCodeNext"), detail: raw });
   });
 
   it.each(LANGUAGES)("an AT Protocol server that offers only full access says so in %s, not \"Something went wrong\"", (language) => {
@@ -959,6 +988,14 @@ describe("errors in the app's language", () => {
     expect(knownErrorParts(old, english)).toEqual({ title: "Their app needs an update first", next: "Their app needs groups (an updated Ghostly)." });
   });
 
+  it("a refusal naming the engine's cap says it in Arabic in the form that count takes, not the 11-99 one", () => {
+    // 8 takes the 3-10 plural ("8 أعضاء"), 100 and a status card's 5000 the singular ("100 تعديل").
+    const legacy = new Error("Their app takes groups of 8 at most: they need an updated Ghostly first.");
+    expect(knownErrorParts(legacy, translators.ar)?.next).toBe("يقبل مجموعات من 8 أعضاء كحد أقصى.");
+    expect(knownErrorParts("This message was edited 100 times, the most one takes.", translators.ar)?.next).toBe("تقبل الرسالة 100 تعديل كحد أقصى.");
+    expect(knownErrorParts("This message was edited 5000 times, the most one takes.", translators.ar)?.next).toBe("تقبل الرسالة 5000 تعديل كحد أقصى.");
+  });
+
   it("a contact's unknown native address with no WebRTC between the two apps says it comes from them, not to reconnect over WebRTC", () => {
     const withRtc = new Error("Peer native address unavailable; reconnect WebRTC once to exchange endpoints");
     expect(knownErrorParts(withRtc, english)?.next).toBe("Reconnect over WebRTC once to exchange it.");
@@ -984,6 +1021,18 @@ describe("errors in the app's language", () => {
     expect(problemText(new Error("That did:jwk contains a private key. Never share it: make a new key"), translators.pt)).toMatchObject({ title: "Esse did:jwk contém uma chave privada", next: "Nunca a compartilhe: crie uma chave nova." });
     // In English, the same words as before.
     expect(errorText("That is not a valid domain name", english)).toBe("That is not a valid domain name");
+  });
+
+  it("a refused relay or TURN address reads left to right in Arabic, its final / after it, not before it", () => {
+    const ar = translators.ar;
+    // U+2066 … U+2069: the address keeps its own direction at the end of a right-to-left sentence.
+    const kept = (address: string) => `\u2066${address}\u2069`;
+    expect(errorText("Not a relay address: relay .example.org/", ar)).toBe(`ليس عنوان مرحّل: ${kept("relay .example.org/")}`);
+    expect(errorText("Use an https:// relay address: http://push.example.org/", ar)).toBe(`استخدم \u2066https://\u2069 في عنوان المرحّل: ${kept("http://push.example.org/")}`);
+    expect(errorText(`Use a shorter relay address: https://${"a".repeat(60)}.example.org/`, ar)).toBe(`استخدم عنوان مرحّل أقصر: ${kept(`https://${"a".repeat(60)}.example.org/`)}`);
+    expect(errorText("“turns:/relay.example.org/” is not a TURN or STUN address (turn:host:port)", ar)).toBe(`ليس عنوان TURN أو STUN (مثل \u2066turn:host:port\u2069): ${kept("turns:/relay.example.org/")}`);
+    // In a left-to-right language the line is as before.
+    expect(errorText("Not a relay address: relay .example.org/", english)).toBe("Not a relay address: relay .example.org/");
   });
 
   // agents#2541: these were "Something went wrong", or the English title, in every language.
@@ -1072,6 +1121,15 @@ describe("errors in the app's language", () => {
     expect(ERROR_RULES.filter((rule) => !covered.has(rule)).map((rule) => String(rule.match))).toEqual([]);
   });
 
+  it("the most a wallet sends or asks for is written with the language's digit grouping, not the engine's English one", () => {
+    for (const [message, max] of [["Amounts above 1,000,000 sats are not supported", 1_000_000], ["Amounts above 10,000,000 sats are not supported", 10_000_000]] as const) {
+      for (const language of LANGUAGES) {
+        expect(errorText(message, translators[language]), language).toContain(formatAmount(max, language));
+      }
+    }
+    expect(errorText("Amounts above 1,000,000 sats are not supported", translators.pt)).toBe("Valores acima de 1.000.000 sats não são aceitos");
+  });
+
   it("a message nested in another is said in the language too, and the numbers and names stay", () => {
     const pt = translators.pt;
     expect(errorText("No mint could create an invoice: mint.example did not answer", pt)).toBe("Nenhum mint conseguiu criar uma fatura. mint.example não respondeu");
@@ -1085,6 +1143,61 @@ describe("errors in the app's language", () => {
     expect(errorText("You sent many files to this group just now. Wait 7 minutes.", pt)).toBe("Você enviou muitos arquivos a este grupo agora há pouco. Espere 7 minutos e envie de novo.");
     expect(errorText("Both peers need on-chain Bitcoin on a connected data link", pt)).toBe("Você e seu contato precisam de Bitcoin on-chain, com a conversa ao vivo");
     expect(errorText("This pays with real money: confirm it with Send real money first. Nothing was sent.", pt)).toContain("Enviar dinheiro real");
+  });
+
+  // The engine's English says "sats" on every network: a Testnet request bubble, review or composer read "150 sats".
+  it("the sats a payment's error names are test sats on Testnet, in every language", () => {
+    const lines = [
+      "Refused: Already paid by another member of the group. 150 sats came back; the mint kept 1 as its fee.",
+      "Refused: Already paid by another member of the group. All 150 sats came back.",
+      "Refused: Already paid by another member of the group. The sats came back.",
+      "Not enough sats in your wallet: 9998 sats leave room for the fee",
+      "Not enough sats in your wallet",
+      "Amounts above 1,000,000 sats are not supported",
+      "The Lightning payment did not go through. The sats are back in your wallet, less 2 sats the mint kept as its fee.",
+      "The Lightning payment did not go through. The sats are back in your wallet.",
+    ];
+    for (const language of LANGUAGES) {
+      const translate = translators[language];
+      const test = translate("wallet.sats.testnet");
+      for (const line of lines) {
+        expect(errorText(line, translate, "testnet"), `${language}: ${line}`).toContain(test);
+        expect(errorText(line, translate, "mainnet"), `${language}: ${line}`).not.toContain(test);
+      }
+    }
+    const en = translators.en;
+    expect(errorText(lines[0], en, "testnet")).toBe("The payment was refused. Already paid by another member of the group. 150 test sats came back; the mint kept 1.");
+    expect(errorText(lines[3], en, "testnet")).toBe("Not enough test sats in your wallet: 9,998 leave room for the fee");
+    expect(errorText(lines[5], en, "testnet")).toBe("Amounts above 1,000,000 test sats are not supported");
+    expect(errorText(lines[0], en)).toBe("The payment was refused. Already paid by another member of the group. 150 sats came back; the mint kept 1.");
+    expect(errorText("Refused: Already paid by another member of the group. 1 sat came back; the mint kept 1 as its fee.", en, "testnet")).toContain(" 1 test sat came back");
+    expect(errorText(lines[1], translators.ar, "testnet")).toContain("sats تجريبية");
+  });
+
+  // The same sats in an engine code's line and in a mint's "the sats come back" lines: a Testnet card or composer said
+  // "sats" there too.
+  it("the sats an engine code's line or a mint's line names are test sats on Testnet, in every language", () => {
+    const lines = [
+      engineText("paymentTakenBack"),
+      engineText("reviewedSatsGone"),
+      "The payment never reached the mint: nothing was sent, and the sats are back in your wallet. You can pay again.",
+      "testnut.cashu.space has not answered yet. The payment was not made. The sats set aside for it return to your wallet a few minutes after the mint answers.",
+    ];
+    for (const language of LANGUAGES) {
+      const translate = translators[language];
+      const test = translate("wallet.sats.testnet");
+      for (const line of lines) {
+        expect(errorText(line, translate, "testnet"), `${language}: ${line}`).toContain(test);
+        expect(errorText(line, translate, "mainnet"), `${language}: ${line}`).not.toContain(test);
+        expect(errorText(line, translate), `${language}: ${line}`).not.toContain("{{");
+      }
+    }
+    const en = translators.en;
+    expect(errorText(lines[0], en, "testnet")).toBe("This payment was taken back. The test sats are in your wallet.");
+    expect(errorText(lines[0], en)).toBe("This payment was taken back. The sats are in your wallet.");
+    expect(errorText(lines[1], en, "testnet")).toBe("These test sats went to another payment. Nothing was sent. Review it again.");
+    expect(errorText(lines[2], translators.pt, "testnet")).toContain("os sats de teste voltaram");
+    expect(errorText(lines[3], translators.ar, "testnet")).toContain("الـ sats تجريبية");
   });
 
   it("the \"Error: \" String(error) adds on the way through the extension goes, and an unknown message stays as it came", () => {

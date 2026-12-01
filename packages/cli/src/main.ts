@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { connect } from "node:net";
-import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, rmSync, statSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import packageJson from "../package.json" with { type: "json" };
 import { checkSettingKey, checkSettingValue, GLOBAL_OPTIONS, globalOption, liftGlobals, nearest, parseArgs, shownWord, unknownGlobalOption, type OptionSpec, type Parsed } from "./args";
@@ -252,12 +252,14 @@ export function oneGroupOnly(method: string): boolean {
  * messages; `payment list --chat` starts the chat it names. `identity providers` reads nothing of the profile, and
  * `call auto` and `group auto` with no on|off what it keeps: each took 1.6 s and 211 MB instead of 0.8 s and 152 MB
  * with 50,000. `saved list` reads each saved row by its key, a quoted original by its id and the contact's name from
- * the chat's record: 1.2 s instead of 0.7 s with 30,000 messages, nothing saved.
+ * the chat's record: 1.2 s instead of 0.7 s with 30,000 messages, nothing saved. The escrow reads (`escrow list`,
+ * `escrow market list`, `escrow status` with no `--refresh`) read the escrow blocks from the store themselves, every
+ * chat an unstarted one too: each chat's history was read whole at start and again for its blocks.
  */
 const NO_HISTORY_READS: ReadonlySet<string> = new Set([
   "status", "profile.get", "settings.get", "status.get", "companion.status", "chat.list", "group.list", "group.get", "group.history",
   "call.list", "service.list", "identity.list", "x401.credential.list", "app.served", "wallet.list", "wallet.history",
-  "payment.list", "identity.providers", "saved.list",
+  "payment.list", "identity.providers", "saved.list", "escrow.list", "escrow.market.list",
 ]);
 
 /**
@@ -271,7 +273,7 @@ const NO_HISTORY_READS: ReadonlySet<string> = new Set([
  */
 const NO_HISTORY_WRITES: ReadonlySet<string> = new Set([
   "status.set", "status.clear", "companion.off", "x401.key.new", "x401.credential.add", "x401.credential.remove", "service.add", "identity.cancel",
-  "app.serve", "app.unserve", "call.answer", "call.flush", "wallet.address", "lightning.rename", "lightning.default", "wallet.remove",
+  "app.serve", "app.unserve", "call.answer", "call.flush", "wallet.address", "lightning.rename", "lightning.default", "wallet.remove", "wallet.withdrawOnchain",
 ]);
 
 /**
@@ -285,6 +287,7 @@ const LOOKED_UP_FIRST: ReadonlySet<string> = new Set(["identity.remove", "servic
 /** Whether a one-shot for this call leaves every saved chat unstarted, its history unread (`NO_HISTORY_READS`, `NO_HISTORY_WRITES`). */
 export function readsNoHistory(method: string, params: Record<string, unknown> = {}): boolean {
   if (method === "call.auto" || method === "group.auto") return params.on === undefined;
+  if (method === "escrow.status") return params.refresh !== true;
   return NO_HISTORY_READS.has(method) || NO_HISTORY_WRITES.has(method);
 }
 
@@ -685,7 +688,7 @@ export const SPECIAL: [usage: string, summary: string, options?: Record<string, 
   ["identity add <provider> [subject] [--signer id] [--field name=value]... [--stdin] [--days n] [--timeout s]", "Make an identity proof (a tool's or a published one finishes with identity complete)", {
     signer: o("string", "Which signer makes the proof (identity providers lists them)"), field: o("list", "A field of the provider's form, name=value"),
     stdin: o("boolean", "Take the fields as name=value lines on stdin (a signer's link: out of ps and the shell's history)"),
-    days: o("number", "How long the proof holds"), timeout: o("number", "Seconds to wait for an approval (default 300, 5 to 3600; Pubky at most 300)"),
+    days: o("number", "Days the proof holds (default 90, 1 to 365; oidc default 7, at most 14)"), timeout: o("number", "Seconds to wait for an approval (default 300, 5 to 3600; Pubky at most 300)"),
   }],
   ["version", "This CLI's version (also ghostly --version)"],
 ];
@@ -1155,12 +1158,19 @@ async function runDaemon(g: Globals, seconds: number): Promise<void> {
 /**
  * Throws busy when something answers on the profile's socket while a process holds the profile (a daemon starts only
  * then). With nobody holding it, what answers is no daemon: the start said one ran, and the refusal names the way out.
+ * A `listen` started with no daemon runs the profile as one (its `status` says `listen`): that refusal said "A daemon
+ * already runs" of a daemon nobody started, with no pid. It names the listen, and the restart that puts a daemon in its
+ * place (`restartDaemon` ends the listen, as its answer says).
  */
 async function noDaemonAnswers(g: Globals, detached = false): Promise<void> {
   const client = await connectDaemon(g.paths);
   if (!client) return;
+  if (lockOwner(g.paths) === null) { client.close(); throw childAnswer(detached, notTheDaemon(g.paths, false)); }
+  const running = await client.call("status", {}, { timeoutMs: 5_000 }).catch(() => null) as { pid?: unknown; listen?: unknown } | null;
   client.close();
-  throw childAnswer(detached, lockOwner(g.paths) === null ? notTheDaemon(g.paths, false) : new CliError("busy", `A daemon already runs profile ${g.profile}`));
+  throw childAnswer(detached, running?.listen === true && typeof running.pid === "number"
+    ? new CliError("busy", `Profile ${g.profile} is run by a ghostly listen (process ${running.pid}) as its daemon, not by a daemon: ghostly daemon restart starts one in its place and ends that listen; then listen again, through the daemon`, { pid: running.pid, listen: true })
+    : new CliError("busy", `A daemon already runs profile ${g.profile}`));
 }
 
 /**
@@ -1212,9 +1222,14 @@ async function daemonCommand(argv: string[]): Promise<void> {
     const stopFor = seconds(parsed, 20), startFor = seconds(parsed, 60);
     requireProfile(g);
     ownProfile(g.paths.dir);
-    const unclaim = claimForDaemon(g.paths);
-    try { await restartDaemon(g, stopFor, startFor); } finally { unclaim(); }
-    return;
+    await testGate("restart");
+    const until = performance.now() + (stopFor + startFor) * 1000;
+    for (;;) {
+      const unclaim = claimForDaemon(g.paths);
+      let kept: Kept | null;
+      try { kept = await restartDaemon(g, stopFor, startFor); } finally { unclaim(); }
+      if (kept === null || await startedByKeeper(g, kept, until)) return;
+    }
   }
   if (sub) throw unknownCommand("daemon", sub);
   const startFor = seconds(parsed, 60);
@@ -1222,9 +1237,25 @@ async function daemonCommand(argv: string[]): Promise<void> {
   print(await startDetached(g, startFor));
 }
 
-/** `daemon restart`, while the profile is kept for the daemon it starts. */
-async function restartDaemon(g: Globals, stopFor: number, startFor: number): Promise<void> {
+/** The daemon that held the profile when this restart found it, while another start kept the profile (`daemonClaim`). */
+interface Kept { found: number | null }
+
+/**
+ * `daemon restart`, while the profile is kept for the daemon it starts. Null once it answered; what keeps the profile
+ * when another start does and this one stopped nothing (`startedByKeeper` goes on from there).
+ */
+async function restartDaemon(g: Globals, stopFor: number, startFor: number): Promise<Kept | null> {
   const client = await connectDaemon(g.paths) ?? await startedDaemon(g, stopFor);
+  // Another start keeps the profile (two `daemon restart` at once, the other one's claim stood): the daemon found is
+  // the one that start stops, or the one it started and has not seen answer yet. Stopping it here failed that start:
+  // "went away", or "was stopped: start it again" while this one's daemon came up. Nothing is stopped then.
+  const claim = client ? daemonClaim(g.paths) : null;
+  if (client && claim !== null && claim !== process.pid) {
+    const found = lockOwner(g.paths);
+    client.close();
+    return { found };
+  }
+  if (client) await testGate("stop");
   // The version it ran is asked ahead of the stop, on the same connection, with no deadline of its own: cosmetic,
   // and the stop's deadline ends it (a deadline here, 15 s, closed the connection under a longer stop, which then
   // failed as `unavailable` and never reached the signals).
@@ -1237,6 +1268,16 @@ async function restartDaemon(g: Globals, stopFor: number, startFor: number): Pro
   let started: Awaited<ReturnType<typeof startDetached>>;
   try { started = await startDetached(g, startFor); }
   catch (error) {
+    // Another restart (or a `daemon --detach`) run at the same time brought up this release's daemon: its claim stood,
+    // so this one's child was refused and the start failed busy. That daemon is the answer: "start it again" was wrong
+    // advice, and following it only answered busy again.
+    const meanwhile = error instanceof CliError && error.code === "busy" && error.details?.listen !== true ? await daemonStartedMeanwhile(g, startFor) : null;
+    if (meanwhile !== null) {
+      const older = restartWarning(before, VERSION);
+      if (older) process.stderr.write(older + "\n");
+      print(concurrentAnswer(g, meanwhile, stopped, before, ended?.listen));
+      return null;
+    }
     // A start that failed after the stop leaves the profile with no daemon: the answer says so, and how to start one.
     if (stopped === null || !(error instanceof CliError) || error.code === "timeout") throw error;
     throw new CliError(error.code, `${error.message}. The daemon (process ${stopped}) was stopped: start it again with ghostly daemon --detach`, { ...error.details, stopped });
@@ -1244,6 +1285,56 @@ async function restartDaemon(g: Globals, stopFor: number, startFor: number): Pro
   const older = restartWarning(before, VERSION);
   if (older) process.stderr.write(older + "\n");
   print({ restarted: true, stopped, ...(ended?.listen && { listen: true }), before, version: VERSION, ...started });
+  return null;
+}
+
+/** A restart's answer when the daemon that runs was started by another start at the same time: `concurrent`. */
+function concurrentAnswer(g: Globals, pid: number, stopped: number | null, before: string | null, listen = false) {
+  return { restarted: true, stopped, ...(listen && { listen: true }), before, version: VERSION, daemon: "started", profile: g.profile, pid, socket: g.paths.socket, log: g.paths.log, concurrent: true };
+}
+
+/**
+ * Once the start that kept the profile (`restartDaemon` stopped nothing under it) ends, up to `until`: the daemon of
+ * this release it brought up is this restart's answer, `concurrent`, `stopped` null. False when what runs then is the
+ * daemon this restart found (that start brought none up: a `daemon --detach` that found it running, or a start that
+ * failed), or no daemon of this release runs: this restart then goes on as one alone.
+ */
+async function startedByKeeper(g: Globals, kept: Kept, until: number): Promise<boolean> {
+  await testGate("kept");
+  for (let claim = daemonClaim(g.paths); claim !== null; claim = daemonClaim(g.paths)) {
+    const left = until - performance.now();
+    if (left <= 0) throw new CliError("busy", `Profile ${g.profile} is kept for the daemon that process ${claim} (ghostly daemon) starts, still not up: ghostly daemon status shows when it is up`, { pid: claim });
+    await new Promise((resolve) => setTimeout(resolve, Math.min(100, left)));
+  }
+  const pid = await daemonStartedMeanwhile(g, Math.max(0, until - performance.now()) / 1000);
+  if (pid === null || pid === kept.found) return false;
+  print(concurrentAnswer(g, pid, null, null));
+  return true;
+}
+
+/**
+ * The pid of this release's daemon that another start brought up while this restart's own start failed busy (two
+ * `daemon restart` at once: the first one's claim stood, `claimForDaemon`, and the second one's child was refused).
+ * Its socket is waited for, up to `seconds`, while another live start keeps the profile or a daemon is starting. Null
+ * when none comes up, or what answers is not a daemon of this release holding the profile (an older release's, a
+ * listen): the start's failure is the answer then.
+ */
+async function daemonStartedMeanwhile(g: Globals, seconds: number): Promise<number | null> {
+  const until = performance.now() + seconds * 1000;
+  for (;;) {
+    // Read before the socket is tried: a daemon whose socket listens in between is found by the try.
+    const claim = daemonClaim(g.paths), waiting = startingDaemon(g.paths) !== null || (claim !== null && claim !== process.pid);
+    const client = await connectDaemon(g.paths);
+    if (client) {
+      const running = await client.call("status", {}, { timeoutMs: 5_000 }).catch(() => null) as { pid?: unknown; version?: unknown; mode?: unknown; listen?: unknown } | null;
+      client.close();
+      const ours = running?.version === VERSION && running.mode === "daemon" && running.listen !== true && typeof running.pid === "number" && lockOwner(g.paths) === running.pid;
+      return ours ? running.pid as number : null;
+    }
+    const left = until - performance.now();
+    if (!waiting || left <= 0) return null;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(100, left)));
+  }
 }
 
 /**
@@ -1264,6 +1355,18 @@ async function startedDaemon(g: Globals, seconds: number): Promise<DaemonClient 
     if (left <= 0) throw new CliError("timeout", `The daemon (process ${pid}) is still starting after ${seconds} s; ghostly daemon status shows when it is up`, { pid });
     await new Promise((resolve) => setTimeout(resolve, Math.min(100, left)));
   }
+}
+
+/**
+ * Tests only, with GHOSTLY_TEST_GATE=<path>: this process stops at the step `name` until the file `<path>.<name>`
+ * exists, having written `<path>.<name>.reached`. Two `daemon restart` at once take their steps in an order a test
+ * picks, rather than in whichever order the machine's load gives them. Nothing without the variable.
+ */
+async function testGate(name: string): Promise<void> {
+  const base = process.env.GHOSTLY_TEST_GATE;
+  if (!base) return;
+  writeFileSync(`${base}.${name}.reached`, String(process.pid));
+  while (!existsSync(`${base}.${name}`)) await new Promise((resolve) => setTimeout(resolve, 20));
 }
 
 /**
@@ -1373,6 +1476,7 @@ async function startDetached(g: Globals, seconds: number) {
 
 /** `startDetached`'s child, or null when another process took the profile ahead of it and there is time to try again. */
 async function spawnDaemon(g: Globals, until: number) {
+  await testGate("spawn");
   const log = openSync(g.paths.log, "a", 0o600), logFrom = fstatSync(log).size;
   const passphrase = process.env.GHOSTLY_PROFILE_PASSPHRASE;
   const env: NodeJS.ProcessEnv = {
@@ -1387,6 +1491,7 @@ async function spawnDaemon(g: Globals, until: number) {
   // A spawn that fails outright (EAGAIN, EMFILE) sets `exitCode` to the errno before the "error" event, so the loop below
   // ends on its own; the listener swallows the otherwise uncaught event and keeps the cause for the message.
   child.once("error", (error) => { spawned.error = error; });
+  await testGate("spawned");
   let client: DaemonClient | null = null;
   // Try at once, then every 200 ms, never past `until`: a small `--timeout` gives up near-immediately instead of always
   // waiting one 200 ms poll first (the first try finds no socket yet and returns at once). A child that exited or was
@@ -1653,7 +1758,8 @@ async function settingsCommand(sub: string | undefined, argv: string[]): Promise
     if (!key) throw new CliError("usage", "Missing <key>: ghostly settings set <key> <json-value> [--force]");
     noMoreThan(2, parsed.positionals, "settings set <key> <json-value> [--force]");
     // readRelays stays the API's to refuse: it says why the CLI does not follow it.
-    const kind = key === "readRelays" ? undefined : checkSettingKey(key, (await engineApi()).SETTABLE);
+    const api = key === "readRelays" ? undefined : await engineApi();
+    const kind = api && checkSettingKey(key, api.SETTABLE);
     // `-`, or no value on a pipe: the value from stdin, out of ps and the shell's history (a TURN password).
     const { value, warning } = await settingValue(key, given, readStdin, process.stdin.isTTY === true, (note) => process.stderr.write(`ghostly: ${note}\n`));
     if (warning) process.stderr.write(`ghostly: ${warning}\n`);
@@ -1661,7 +1767,7 @@ async function settingsCommand(sub: string | undefined, argv: string[]): Promise
     try { parsedValue = JSON.parse(value); } catch { parsedValue = value; }
     // A text setting (nick) keeps the word as given when it reads as JSON of another kind (2024, true, null).
     if (kind === "string" && typeof parsedValue !== "string") parsedValue = value;
-    if (kind) checkSettingValue(key, kind, parsedValue, value);
+    if (kind) checkSettingValue(key, kind, parsedValue, value, api && Object.hasOwn(api.SETTING_MAX, key) ? api.SETTING_MAX[key] : undefined);
     const force = parsed.options.force === true ? { force: true } : {};
     printAnswer(await withSession(g, (s) => s.call("settings.set", { [key]: parsedValue, ...force }), { offline: LOCAL_SETTINGS.has(key) }) as Record<string, unknown>);
     return;
@@ -1734,6 +1840,9 @@ async function identityAddCommand(argv: string[]): Promise<void> {
   // A signer's secret (a bunker:// link) on the command line shows in ps for as long as the approval is waited for.
   const { fields, warning } = await identityFields(items, parsed.options.stdin === true, identitySecretFields(known, parsed.options.signer as string | undefined), readStdin, process.stdin.isTTY === true);
   if (warning) process.stderr.write(`ghostly: ${warning}\n`);
+  // A name the signer does not take (`--field nope=1` to ssh-keygen, a misspelt `bunkr`), or no subject for a proof made
+  // in two steps (`identity add ssh`), refused before the profile opens.
+  if (Object.keys(fields).length || !subject.length) (await import("./identities")).checkIdentityAdd(provider, parsed.options.signer as string | undefined, subject.join(" ") || undefined, fields);
   // This call's own id: the daemon's watcher hears every proof's wait, and prints only this one's.
   const request = randomUUID();
   const params ={ provider, subject: subject.join(" ") || undefined, signer: parsed.options.signer, fields, days: parsed.options.days, timeout: parsed.options.timeout, request };

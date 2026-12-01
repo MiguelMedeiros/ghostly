@@ -1,4 +1,4 @@
-import { MENTION_EVERYONE, MENTION_LIMITS, type GroupMention } from "@ghostly/core";
+import { MENTION_EVERYONE, MENTION_LIMITS, MENTION_WORD_CHAR, type GroupMention } from "@ghostly/core";
 import type { Atom, Detector } from "./types";
 
 /*
@@ -78,8 +78,6 @@ export function mentionLabel(name: string): string {
   return Array.from(clean).slice(0, MENTION_LIMITS.chars - 1).join("").trim() || "member";
 }
 
-const wordChar = /[\p{L}\p{N}_]/u;
-
 /**
  * The chosen mentions of a field whose text went from `before` to `after`, each moved with the text around it: one
  * whose token the change touched is dropped (edited away). `caret`, where the caret is after the change, tells where
@@ -122,9 +120,11 @@ export function composeMentions(text: string, chosen: readonly ChosenMention[]):
   const trimmed = text.trim();
   const lead = text.length - text.trimStart().length;
   const found: { at: number; end: number; key: string }[] = [];
+  // What follows the token is read as a whole character (a code point), as an edit's carry reads it: a letter outside
+  // the BMP (𝒜, 𠀀, Adlam) goes on with the word, like any other letter.
   const whole = (at: number, label: string) => {
-    const end = at + label.length + 1;
-    return at >= 0 && trimmed.startsWith(`@${label}`, at) && !(end < trimmed.length && wordChar.test(trimmed[end]));
+    const next = trimmed.codePointAt(at + label.length + 1);
+    return at >= 0 && trimmed.startsWith(`@${label}`, at) && !(next !== undefined && MENTION_WORD_CHAR.test(String.fromCodePoint(next)));
   };
   const take = (at: number, label: string, key: string) => {
     const end = at + label.length + 1;

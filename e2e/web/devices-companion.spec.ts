@@ -90,7 +90,7 @@ test("pairs a companion peer over companion-sync/1, stays active on both sides, 
   await expect(companion.page.getByTestId("companion-peer-status")).toHaveAttribute("data-connected", "true", { timeout: 45_000 });
   await companion.page.getByTestId("companion-sync-peer").click();
   await expect(companion.page.getByTestId("companion-sync-done")).toBeVisible({ timeout: 20_000 });
-  await expect(companion.page.getByTestId("companion-peer-cursors")).toHaveText(/0 pending · [1-9]\d* scopes/);
+  await expect(companion.page.getByTestId("companion-peer-cursors")).toHaveText(/Changes to send: 0 · Synced: [1-9]\d*/);
 
   await companion.page.goto(`/#/chat/${sharedSession.id}`);
   await expect(chat(companion).getByText("missed while offline")).toBeVisible({ timeout: 30_000 });

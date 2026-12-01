@@ -11,6 +11,8 @@ import { useComposition } from "../../hooks/useComposition";
 /**
  * `text` with the places that hold `term` marked; the text itself when there is no term or no match. The mark's tint is
  * faint enough for the bubble's words to read at 4.5:1 on it in every theme (at 35% they didn't on the dark sent bubbles).
+ * Forced colors (Windows Contrast themes) keep that tint's 25% but draw the words in MarkText: black on a dark olive in a
+ * dark Contrast theme, about 2:1. There the mark is the system's own, whole: MarkText on Mark.
  */
 export function Highlight({ text, term }: { text: string; term?: string }) {
   return <Marked text={text} start={0} ranges={term ? matchRanges(text, term) : []} />;
@@ -27,7 +29,7 @@ export function Marked({ text, start, ranges }: { text: string; start: number; r
     const from = Math.max(matchFrom - start, at), to = Math.min(matchTo - start, text.length);
     if (to <= from) continue;
     if (from > at) parts.push(text.slice(at, from));
-    parts.push(<mark key={from} data-search-match className="rounded-[2px] bg-accent/25 text-inherit">{text.slice(from, to)}</mark>);
+    parts.push(<mark key={from} data-search-match className="rounded-[2px] bg-accent/25 text-inherit forced-colors:bg-[color:Mark] forced-colors:text-[color:MarkText]">{text.slice(from, to)}</mark>);
     at = to;
   }
   if (at < text.length) parts.push(text.slice(at));

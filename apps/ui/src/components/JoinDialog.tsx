@@ -3,8 +3,10 @@ import { useEffect, useId, useRef, useState, type ClipboardEvent, type DragEvent
 import { decodeCommunityLink, decodeGroupEntryLink, readDeviceInvite } from "@ghostly/core";
 import { enrollErrorKey, failureKey, offerDeviceLink } from "../lib/devices";
 import { INVITE_REFUSAL_MESSAGE, classifyInvite, readInvite } from "../lib/url";
+import { unwrapPasted } from "@ghostly/core";
 import { showJoinNotice } from "../lib/joinNotice";
 import { pasteShortcut, readClipboardText } from "../lib/clipboard";
+import { isolate } from "../lib/ownStatus";
 import { dragCarriesFiles, droppedFiles, pastedFiles, pasteIsPictureOnly, pasteNamesFiles, pasteShowsNothing, platformDroppedImage, platformPastedImage } from "../lib/pastedFiles";
 import { rawError } from "../lib/errorText";
 import { touchOnly } from "../lib/touchOnly";
@@ -124,7 +126,8 @@ export function JoinDialog({ onJoin, onOpenChat, onJoinGroup, onDevice, onClose,
       return;
     }
     // A group's link that does not read (a character lost): said as one, with what to do, not as "not an invite".
-    if (onJoinGroup && /(?:^|[\s/#<("'«“[])group[12]\//.test(value)) {
+    // Its bare code is found in any quotes a working one is read in (`unwrapPasted`: „…“, ‹…›, `…`).
+    if (onJoinGroup && (/(?:^|[\s/#<("'«“[])group[12]\//.test(value) || /^group[12]\//.test(unwrapPasted(value)))) {
       setError({ tone: "error", title: t("group.link.broken"), next: t("group.link.brokenNext") }); setManual(true); return;
     }
     const reading = readInvite(value);
@@ -150,9 +153,9 @@ export function JoinDialog({ onJoin, onOpenChat, onJoinGroup, onDevice, onClose,
       // A phone has no keys to press: there the field pastes with a long press.
       const touch = touchOnly();
       // A device code is not an invite: the words say which one to paste.
-      if (value === null) { setError(said(touch ? t("join.clipboardUnavailableTouch") : t(onDevice ? "devices.join.codeUnavailable" : "join.clipboardUnavailable", { keys: pasteShortcut() }))); setManual(true); return; }
+      if (value === null) { setError(said(touch ? t("join.clipboardUnavailableTouch") : t(onDevice ? "devices.join.codeUnavailable" : "join.clipboardUnavailable", { keys: isolate(pasteShortcut()) }))); setManual(true); return; }
       if (!value.trim()) {
-        const empty = () => { setError(said(touch ? t(onDevice ? "devices.join.codeEmptyTouch" : "join.emptyTouch") : t(onDevice ? "devices.join.codeEmpty" : "join.empty", { keys: pasteShortcut() }))); setManual(true); };
+        const empty = () => { setError(said(touch ? t(onDevice ? "devices.join.codeEmptyTouch" : "join.emptyTouch") : t(onDevice ? "devices.join.codeEmpty" : "join.empty", { keys: isolate(pasteShortcut()) }))); setManual(true); };
         // No text, but the app may hold a picture there (a screenshot of the QR): read as Ctrl+V on the dialog reads one.
         const picture = platformPastedImage(IMAGE_MAX);
         if (picture) readHeld(picture, false, empty); else empty();

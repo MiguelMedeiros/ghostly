@@ -481,7 +481,7 @@ function readEscrow(raw: Record<string, unknown>, id: string, now: number, links
   const fundingTxid = typeof raw.fundingTxid === "string" && HEX64_CARD.test(raw.fundingTxid) ? raw.fundingTxid.toLowerCase() : undefined;
   const fundingVout = fundingTxid ? count(raw.fundingVout) : undefined;
   const confirmations = count(raw.confirmations);
-  const minConfirmations = typeof raw.minConfirmations === "number" && Number.isSafeInteger(raw.minConfirmations) && raw.minConfirmations >= 1 && raw.minConfirmations <= 144 ? raw.minConfirmations : undefined;
+  const minConfirmations = typeof raw.minConfirmations === "number" && Number.isSafeInteger(raw.minConfirmations) && raw.minConfirmations >= ESCROW_LIMITS.minMinConfirmations && raw.minConfirmations <= ESCROW_LIMITS.maxMinConfirmations ? raw.minConfirmations : undefined;
   const settlementTxid = typeof raw.settlementTxid === "string" && HEX64_CARD.test(raw.settlementTxid) ? raw.settlementTxid.toLowerCase() : undefined;
   const deadlineAt = ahead(raw.deadlineAt, now);
   const updatedAt = time(raw.updatedAt, now + MESSAGE_CLOCK_SKEW_MS);
@@ -690,8 +690,8 @@ export function checkStatusCard(raw: unknown, now = Date.now()): { card: StatusC
       errors.push(whole("fundingVout", raw.fundingVout));
     }
     errors.push(whole("confirmations", raw.confirmations));
-    if (raw.minConfirmations !== undefined && !(typeof raw.minConfirmations === "number" && Number.isSafeInteger(raw.minConfirmations) && raw.minConfirmations >= 1 && raw.minConfirmations <= 144)) {
-      errors.push("minConfirmations is a whole number from 1 to 144");
+    if (raw.minConfirmations !== undefined && !(typeof raw.minConfirmations === "number" && Number.isSafeInteger(raw.minConfirmations) && raw.minConfirmations >= ESCROW_LIMITS.minMinConfirmations && raw.minConfirmations <= ESCROW_LIMITS.maxMinConfirmations)) {
+      errors.push(`minConfirmations is a whole number from ${ESCROW_LIMITS.minMinConfirmations} to ${ESCROW_LIMITS.maxMinConfirmations}`);
     }
     if (raw.settlementTxid !== undefined && (typeof raw.settlementTxid !== "string" || !HEX64_CARD.test(raw.settlementTxid))) errors.push("settlementTxid is 64 hex characters");
     errors.push(reset("deadlineAt", raw.deadlineAt));

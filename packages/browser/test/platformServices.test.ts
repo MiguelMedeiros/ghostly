@@ -654,6 +654,68 @@ describe("wallet and settings", () => {
     expect(services.wallet.paymentOnItsWay("req")).toBeNull();
   });
 
+  // Each of our expired requests on screen asked for the contact's payment on its way on every engine state (typing,
+  // presence, a file's progress), a pass over every stored payment each: 30 of them in a wallet of 5,000 payments took
+  // ~35 ms per state. The payments object stays the same while no payment changes.
+  it("reads a state's payments once for all the lookups of the requests and asks on screen, and again only when they change", () => {
+    withLinks();
+    const N = 1_000;
+    let reads = 0;
+    const stored: Record<string, unknown> = {};
+    for (let i = 0; i < N; i++) stored[`p${i}`] = { id: `p${i}`, requestId: `req-${i % 50}`, kind: "payment", direction: i % 3 ? "out" : "in", state: i % 7 ? "settled" : "pending" };
+    stored.answer = { id: "answer", ask: "ask-1", kind: "request", direction: "in", state: "pending" };
+    const counted = (target: Record<string, unknown>) => new Proxy(target, { get: (t, key, receiver) => { reads++; return Reflect.get(t, key, receiver); } });
+    (engine.state as EngineState).payments = counted(stored) as never;
+    const lookups = () => {
+      const found: (string | undefined)[] = [];
+      for (let i = 0; i < 30; i++) found.push(services.wallet.paymentOnItsWay(`req-${i}`)?.id);
+      found.push(services.wallet.answerTo("ask-1")?.id);
+      return found;
+    };
+    const first = lookups();
+    expect(first[0]).toBe("p0");
+    expect(first[30]).toBe("answer");
+    const once = reads;
+    expect(once).toBeLessThanOrEqual(N + 1);
+    // 20 more states with the same payments: nothing read again.
+    for (let state = 0; state < 20; state++) expect(lookups()).toEqual(first);
+    expect(reads).toBe(once);
+    // A payment changed: the new object is read once, and its answer is the new one.
+    (engine.state as EngineState).payments = counted({ ...stored, p0: { ...(stored.p0 as object), state: "settled" } }) as never;
+    expect(services.wallet.paymentOnItsWay("req-0")).toBeNull();
+    for (let state = 0; state < 20; state++) lookups();
+    expect(reads - once).toBeLessThanOrEqual(N + 1);
+  });
+
+  it("answers every request and ask with the payment a pass over the payments in their order found first", () => {
+    withLinks();
+    // The lookups as they were: the first in `Object.values` order that matches.
+    const onItsWay = (payments: Record<string, Record<string, unknown>>, requestId: string | undefined) =>
+      Object.values(payments).find((p) => p.requestId === requestId && p.kind === "payment" && p.direction === "in" && p.state === "pending") ?? null;
+    const answerTo = (payments: Record<string, Record<string, unknown>>, askId: string | undefined) =>
+      Object.values(payments).find((p) => p.ask === askId && p.kind === "request" && p.direction === "in") ?? null;
+    let seed = 9901;
+    const random = () => (seed = (Math.imul(seed, 1_103_515_245) + 12_345) >>> 0) / 2 ** 32;
+    const pick = <T,>(list: readonly T[]): T => list[Math.floor(random() * list.length)];
+    const ids = ["r0", "r1", "r2", "r3", "r4"], asks = ["a0", "a1", "a2"];
+    for (let round = 0; round < 200; round++) {
+      const payments: Record<string, Record<string, unknown>> = {};
+      const size = Math.floor(random() * 40);
+      for (let i = 0; i < size; i++) {
+        // Keys that look like numbers come first in `Object.values`, whatever order they were added in.
+        const key = random() < 0.3 ? String(Math.floor(random() * 100)) : `k${Math.floor(random() * 100)}`;
+        payments[key] = {
+          id: `${key}-${i}`, kind: pick(["payment", "request", "send"]), direction: pick(["in", "out"]),
+          state: pick(["pending", "settled", "failed", "reclaimed"]),
+          ...(random() < 0.8 && { requestId: pick(ids) }), ...(random() < 0.6 && { ask: pick(asks) }),
+        };
+      }
+      (engine.state as EngineState).payments = payments as never;
+      for (const id of [...ids, "none", undefined]) expect(services.wallet.paymentOnItsWay(id as string)).toBe(onItsWay(payments, id));
+      for (const ask of [...asks, "none", undefined]) expect(services.wallet.answerTo(ask as string)).toBe(answerTo(payments, ask));
+    }
+  });
+
   it("reads nothing before the first state, and the peer's view after", () => {
     expect(services.isOnline()).toBe(false);
     expect(services.getNetwork()).toBeNull();

@@ -472,10 +472,18 @@ export function ActiveEscrowBar({ linkId, returnFocus }: ActiveEscrowBarProps) {
     });
   };
 
+  // The pressed pill or Join button leaves the page; keep the focus in the bar on the ▾ toggle.
+  const keepFocusInBar = () => {
+    requestAnimationFrame(() => {
+      if (focusLost()) toggleBtnRef.current?.focus({ preventScroll: true });
+    });
+  };
+
   const handleRestore = () => {
     if (!escrowId) return;
     setMinimizedSnapshot(null);
     writeMinimizedToken(scopeKey, null);
+    keepFocusInBar();
   };
 
   const handleCycleEscrow = (delta: -1 | 1) => {
@@ -504,6 +512,7 @@ export function ActiveEscrowBar({ linkId, returnFocus }: ActiveEscrowBarProps) {
       setExpanded(true);
     } finally {
       setJoiningRole(null);
+      keepFocusInBar();
     }
   };
 

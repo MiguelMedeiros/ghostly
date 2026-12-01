@@ -4,7 +4,9 @@ import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fromBase64Url } from "@ghostly/core";
+import { PLS_MARKET_KIND, createIdentity, formatPlsMarketBlock, fromBase64Url, signPlsMarketListing } from "@ghostly/core";
+import { formatPlsEscrowBlock } from "../src/engine/escrowOps";
+import type { GhostlyNode } from "../src/engine/node";
 import {
   messageMatchesSearch,
   normalizeSearchQuery,
@@ -14,6 +16,7 @@ import {
   type MessageSearchPage,
 } from "../src/engine/storagePort";
 import { foldText } from "../src/shared/fold";
+import { carriesEscrowBlock } from "../src/shared/plsEscrowFilter";
 import { isSealedField } from "../src/shared/profileKey";
 import { refusedRow } from "../src/shared/refusals";
 import { isSystemLine } from "../src/shared/systemLines";
@@ -490,6 +493,9 @@ function createMockTauriSqliteBridge(baseDir: string): {
         const rows = h.db.prepare("SELECT id, payload FROM messages WHERE link_id = ? AND frame_t IS NOT NULL").all(lCol) as { id: string; payload: Uint8Array }[];
         return rows.map((r) => decodeRow(h, lCol, r.id, r.payload)).sort(sortAsc);
       }
+      // The Rust store answers from its trigger-fed `escrow_block_rows` (tested against whole-chat reads in
+      // message_store.rs); the same rows, without counting as a whole-chat read here.
+      if (op === "getEscrowBlockMessages") return readMessagesForLink(h, linkId).filter(carriesEscrowBlock);
       if (op === "getMessageSummary") {
         const all = readMessagesForLink(h, linkId);
         const needMention = typeof q.needMention === "boolean" ? q.needMention : linkId.startsWith("group:");
@@ -569,7 +575,9 @@ function createMockTauriSqliteBridge(baseDir: string): {
             }
             scanned++;
             lastInspected = { linkId: scope, timestamp: row.timestamp, id: row.id };
-            if (messageMatchesSearch(row, norm)) matches.push(row);
+            // Rust's `searchable_message_texts` has no escrow rule: a hidden escrow protocol line matches by its words.
+            const { escrowProtocol: _escrowProtocol, ...words } = row;
+            if (messageMatchesSearch(words, norm)) matches.push(row);
           }
         }
         return stopped && lastInspected ? { messages: matches, nextCursor: lastInspected } : { messages: matches };
@@ -783,6 +791,50 @@ describeSqlite("DesktopSqliteStoragePort contract, migration, sealing and fallba
     expect(await port.getMessages("group:team")).toEqual([]);
   });
 
+  it("leaves the escrow protocol lines a chat hides out of its search and its group's last, unread and mention marks", async () => {
+    const port = desktopSqlite.createDesktopSqliteStoragePort({ invoke: bridge.invoke });
+    const id = "esc_valid01abcde";
+    const frame = { t: "escrow", v: 1, op: "escrow.cancel", id, ts: 1_760_000_000_000, by: "buyer" } as const;
+    const line = formatPlsEscrowBlock(frame, `🚫 Cancelled Taproot escrow ${id}`);
+    await port.addMessage(msg("group:team", { id: "peer_said", text: "see you tomorrow", mentioned: true }));
+    await port.addMessage(msg("group:team", { id: "me_said", text: "cancelled the call", sender: "me" }));
+    await port.addMessage(msg("group:team", { id: "peer_escrow", text: line, escrowProtocol: true, mentioned: true }));
+    // The same line a contact sent with words of their own around it shows, so it is found and counts.
+    await port.addMessage(msg("chat-1", { id: "peer_prose", text: `terms: cancelled, the escrow is off\n${line}`, escrowProtocol: true }));
+    await port.addMessage(msg("chat-2", { id: "peer_escrow", text: line, escrowProtocol: true }));
+
+    const found = async (query: string, options: { linkId?: string; limit: number; maxScan?: number }) => {
+      const ids: string[] = [];
+      let cursor: MessageSearchCursor | undefined;
+      for (let step = 0; step < 20; step++) {
+        const page = await port.searchMessages(query, { ...options, ...(cursor && { cursor }) });
+        ids.push(...page.messages.map((m) => `${m.linkId}/${m.id}`));
+        cursor = page.nextCursor;
+        if (!cursor) break;
+      }
+      return ids;
+    };
+    expect(await found("cancelled", { limit: 10 })).toEqual(["chat-1/peer_prose", "group:team/me_said"]);
+    expect(await found("taproot escrow", { limit: 10 })).toEqual(["chat-1/peer_prose"]);
+    expect(await found(id, { linkId: "chat-2", limit: 1 })).toEqual([]);
+    // A search one row at a time goes on past the hidden line to the row it does find.
+    expect(await found("cancelled", { linkId: "group:team", limit: 1, maxScan: 1 })).toEqual(["group:team/me_said"]);
+
+    const summary = await port.getMessageSummary("group:team");
+    expect(summary.newestRow?.id).toBe("peer_escrow");
+    expect(summary.lastMessage?.id).toBe("me_said");
+    expect(summary.lastPeerMessage?.id).toBe("peer_said");
+    expect(summary.lastMentionMessage?.id).toBe("peer_said");
+    expect(summary.truncated).toBe(false);
+    // As the other stores read it: skipping a row, and stopping at the scan limit.
+    expect(await port.getMessageSummary("group:team", { skipId: "me_said" })).toMatchObject({ lastMessage: { id: "peer_said" } });
+    const short = await port.getMessageSummary("group:team", { scanLimit: 2 });
+    expect([short.lastMessage?.id, short.lastPeerMessage?.id, short.truncated]).toEqual(["me_said", undefined, true]);
+    expect((await port.getMessageSummary("chat-1")).lastPeerMessage?.id).toBe("peer_prose");
+    const alone = await port.getMessageSummary("chat-2");
+    expect([alone.newestRow?.id, alone.lastMessage, alone.lastPeerMessage]).toEqual(["peer_escrow", undefined, undefined]);
+  });
+
   it("migrates existing IndexedDB STORES.messages idempotently in batches on first boot and scrubs IDB once committed", async () => {
     // Seed 25 legacy messages directly into WebView IndexedDB before Desktop SQLite has ever opened.
     for (let i = 1; i <= 20; i++) {
@@ -860,6 +912,62 @@ describeSqlite("DesktopSqliteStoragePort contract, migration, sealing and fallba
     expect(existsSync(bridge.dbPath("ghostly_work"))).toBe(true);
     await fileBytes.dropFileSpace("ghostly_work");
     expect(existsSync(bridge.dbPath("ghostly_work"))).toBe(false);
+  });
+
+  it("lists escrows and market listings of every chat and group from the store's escrow index, reading none of them whole", async () => {
+    const { EscrowOps } = await import("../src/engine/escrowOps");
+    const port = desktopSqlite.createDesktopSqliteStoragePort({ invoke: bridge.invoke });
+    const seller = createIdentity().pubKeyZ32;
+    const chats = Object.fromEntries(Array.from({ length: 6 }, (_, n) => [`c_${n}`, createIdentity().pubKeyZ32]));
+    chats.c_seller = seller;
+    for (const scope of ["group:desk", ...Object.keys(chats)]) {
+      for (let i = 0; i < 40; i++) {
+        await port.putMessage(
+          msg(scope, { id: `f_${scope}_${i}`, timestamp: 1_000 + i, text: i % 7 ? `message ${i}` : `pls-escrow and pls-market, no block ${i}` }),
+        );
+      }
+    }
+    const listing = signPlsMarketListing(randomBytes(32), {
+      kind: PLS_MARKET_KIND, id: "pls-1to1", listingType: "offer", title: "Private offer", summary: "", description: "", priceSats: 7_000,
+      status: "active", ghostlyPeer: seller, createdAt: Math.floor(Date.now() / 1000),
+    });
+    await port.putMessage(msg("c_seller", { id: "l_1to1", timestamp: 2_000, text: `🛒 Listing\n${formatPlsMarketBlock(listing)}` }));
+    await port.putMessage(msg("group:desk", { id: "card", timestamp: 2_001, text: "", card: { kind: "escrow", id: "esc_gone" } as StoredMessage["card"] }));
+    const links = new Map(Object.entries(chats).map(([id, peer]) => [id, { stored: { id, peerPubKeyZ32: peer, label: id } }]));
+    const node = {
+      options: {}, settings: { online: true, nick: "watcher", relays: [], mints: [] }, networkOn: true, links,
+      bitcoins: { testnet: { sources: { active: undefined } } },
+      groups: { view: () => undefined, views: () => [{ id: "desk", members: [] }] },
+      storage: port, emitState: () => {},
+    };
+    const ops = new EscrowOps(node as unknown as GhostlyNode);
+    bridge.calls.length = 0;
+    try {
+      expect(await ops.escrowList()).toEqual([]);
+      expect((await ops.escrowMarketList()).map((l) => l.id)).toEqual(["pls-1to1"]);
+      await expect(ops.escrowStatus({ id: "esc_notheld0000" })).rejects.toThrow(/not found/);
+    } finally {
+      ops.stop();
+    }
+    const queryOps = bridge.calls.filter((c) => c.cmd === "message_store_query").map((c) => (c.args?.query as { op: string }).op);
+    expect(queryOps).not.toContain("getMessages");
+    expect(queryOps.filter((op) => op === "getEscrowBlockMessages").length).toBeGreaterThanOrEqual(8);
+    expect((await port.getEscrowBlockMessages!("c_seller")).map((m) => m.id)).toEqual(["l_1to1"]);
+    expect((await port.getEscrowBlockMessages!("group:desk")).map((m) => m.id)).toEqual(["card"]);
+  });
+
+  it("answers getEscrowBlockMessages from the whole chat outside Tauri Desktop", async () => {
+    const stubTauri = await import("../src/platform/tauri");
+    const browserFallback = desktopSqlite.createDesktopSqliteStoragePort({ invoke: stubTauri.invoke });
+    for (const row of [
+      msg("web-chat", { id: "a", timestamp: 2, text: "```pls-market\n{}\n```" }),
+      msg("web-chat", { id: "b", timestamp: 1, text: "plain" }),
+      msg("web-chat", { id: "c", timestamp: 0, text: "", card: { kind: "escrow", id: "esc_x" } as StoredMessage["card"] }),
+    ]) {
+      await browserFallback.putMessage(row);
+    }
+    expect((await browserFallback.getEscrowBlockMessages!("web-chat")).map((m) => m.id)).toEqual(["c", "a"]);
+    expect(browserFallback.messageStore.usingFallback).toBe(true);
   });
 
   it("falls back cleanly to idbStoragePort outside Tauri Desktop without masking real SQLite errors", async () => {

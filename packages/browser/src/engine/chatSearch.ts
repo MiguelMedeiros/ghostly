@@ -1,4 +1,5 @@
 import { foldText } from "../shared/fold";
+import { isHiddenPlsEscrowProtocolMessage } from "../shared/plsEscrowFilter";
 import { isSystemLine } from "../shared/systemLines";
 import type { StoredMessage } from "../shared/types";
 import { normalizeSearchQuery, type MessageSearchCursor, type StoragePort } from "./storagePort";
@@ -24,12 +25,12 @@ const LINK = /\]\([^)\s]*\)/g;
 const loose = (folded: string) => folded.replace(MARKS, "");
 
 /**
- * What a message offers the chat list's search, folded and loose: a file's name, a text's words; nothing for a payment
- * or a line the pages draw as the app's own (a joined line, a refused payment's: `isSystemLine`), which their search
- * leaves out too.
+ * What a message offers the chat list's search, folded and loose: a file's name, a text's words; nothing for a payment,
+ * a line the pages draw as the app's own (a joined line, a refused payment's: `isSystemLine`) or an escrow protocol
+ * line the chat hides, which their search leaves out too.
  */
 function searchTexts(message: StoredMessage): string[] {
-  if (message.paymentId || isSystemLine(message)) return [];
+  if (message.paymentId || isSystemLine(message) || isHiddenPlsEscrowProtocolMessage(message)) return [];
   if (message.file) return [loose(foldText(message.file.name))];
   if (!message.text) return [];
   const folded = foldText(message.text);

@@ -44,7 +44,7 @@ const ONLINE = [
   "file accept", "file cancel", "file decline", "file pause", "file request", "file resend", "file resume", "file save", "file send", "file wait",
   "chat pay", "chat pay-request", "chat request", "pay", "payment check", "payment reclaim",
   "escrow arbitrate", "escrow cancel", "escrow dispute", "escrow fund", "escrow join", "escrow market close", "escrow market post", "escrow propose", "escrow refund", "escrow release", "escrow sweep",
-  "wallet add-mint", "wallet address", "wallet create", "wallet faucet", "wallet receive", "wallet redeem", "wallet remove",
+  "wallet add-mint", "wallet address", "wallet create", "wallet faucet", "wallet receive", "wallet redeem", "wallet remove", "wallet withdraw-onchain",
   "identity complete", "identity recheck", "identity remove", "identity share", "identity withdraw",
   "service enable", "service remove", "service share",
   // A one-shot online may see a call ring, and decline it.

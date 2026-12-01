@@ -84,7 +84,7 @@ const knownIn = (amount: number, network: WalletNetwork, words: RemovalWords) =>
 const phraseHeld = (secrets: string[] | undefined) => !!secrets?.includes("mnemonic");
 
 /** The parts of a network's view a removal reads. */
-export type RemovalView = Partial<Pick<NetworkWalletsView, "balance" | "setAside" | "openSwaps" | "swapsAmount" | "lightning" | "lightnings" | "bitcoin" | "ark" | "bark" | "spark" | "fedimint" | "usdt" | "awaiting">>;
+export type RemovalView = Partial<Pick<NetworkWalletsView, "balance" | "setAside" | "openSwaps" | "swapsAmount" | "pendingOnchainSwaps" | "lightning" | "lightnings" | "bitcoin" | "ark" | "bark" | "spark" | "fedimint" | "usdt" | "awaiting">>;
 
 function items(type: WalletType, network: WalletNetwork, view: RemovalView | undefined, words: RemovalWords, card?: string) {
   const amount = (n: number) => type === "usdt" ? words.token(String(n), view?.usdt?.decimals ?? 6, network) : words.sats(n, network);
@@ -95,7 +95,10 @@ function items(type: WalletType, network: WalletNetwork, view: RemovalView | und
   // Cashu sent from a mint comes back once the mint is added again; Fedimint notes are taken back through the removed client only.
   const returns = (a: WalletAwaitingView) => a.kind === "sent" && type === "cashu";
   // A Cashu swap the mint has not settled: removing the wallet lets go of what it would bring, so it is named and agreed to.
-  const swaps: RemovalItem[] = type === "cashu" && view?.openSwaps ? [{ kind: "swap", text: words.item("swap", amount(view.swapsAmount ?? 0)), amount: amount(view.swapsAmount ?? 0) }] : [];
+  const onchainSwapsAmount = (view?.pendingOnchainSwaps ?? []).reduce((sum, s) => sum + s.totalCashuSats, 0);
+  const swapCount = (view?.openSwaps ?? 0) + (view?.pendingOnchainSwaps?.length ?? 0);
+  const swapTotal = (view?.swapsAmount ?? 0) + onchainSwapsAmount;
+  const swaps: RemovalItem[] = type === "cashu" && swapCount > 0 ? [{ kind: "swap", text: words.item("swap", amount(swapTotal)), amount: amount(swapTotal) }] : [];
   return { awaiting: [...mine.filter((a) => !returns(a)).map(item), ...swaps], returnable: mine.filter(returns).map(item) };
 }
 

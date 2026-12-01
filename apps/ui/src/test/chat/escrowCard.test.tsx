@@ -23,8 +23,10 @@ import { CreateEscrowModal } from "../../components/CreateEscrowModal";
 import { pickFeaturedEscrow, summaryToEscrowCard } from "../../components/escrowCard/activeBarModel";
 import { EscrowCard } from "../../components/EscrowCard";
 import {
-  ESCROW_CARD_LOCALES,
   escrowCardTranslatorFor,
+  loadEscrowCardLocale,
+  loadedEscrowCardLocale,
+  type EscrowCardDict,
 } from "../../components/escrowCard/i18n";
 import {
   MAX_ESCROW_EVIDENCE_BYTES,
@@ -36,7 +38,7 @@ import {
 } from "../../components/escrowCard/verify";
 import { MessageBubble } from "../../components/MessageBubble";
 import { previewText } from "../../lib/chatList";
-import { LANGUAGE_OPTIONS } from "../../lib/settings";
+import { LANGUAGE_OPTIONS, type Language } from "../../lib/settings";
 import { getUnreadCount, markSessionAsRead, saveSession } from "../../lib/storage";
 import {
   cardLabel,
@@ -48,6 +50,13 @@ import {
 } from "../../lib/statusCards";
 import { linkView } from "../fakeEngine";
 import { renderApp } from "../render";
+
+// Every language's card strings, loaded the way the bar and the create dialog load the app language's with their
+// chunk: these tests render the card, and check its strings, in each.
+await Promise.all(LANGUAGE_OPTIONS.map((o) => loadEscrowCardLocale(o.value)));
+const ESCROW_CARD_LOCALES = Object.fromEntries(
+  LANGUAGE_OPTIONS.map((o) => [o.value, loadedEscrowCardLocale(o.value)]),
+) as Record<Language, EscrowCardDict>;
 
 const BUYER_SK = new Uint8Array(32).fill(0x11);
 const SELLER_SK = new Uint8Array(32).fill(0x22);
@@ -255,7 +264,8 @@ describe("EscrowCard status helpers and zero-spam MessageBubble filtering", () =
       escrowProtocol: true,
     };
     expect(isHiddenPlsEscrowProtocolMessage(rawFrameMsg)).toBe(true);
-    expect(isHiddenPlsEscrowProtocolMessage(cliCardMsg)).toBe(true);
+    // No client writes a `[escrow …]` head with field lines: that text is the sender's own, so it shows.
+    expect(isHiddenPlsEscrowProtocolMessage(cliCardMsg)).toBe(false);
     // Unsigned / rejected frame (`escrowProtocol: false` or omitted) naming a LIVE escrow ID stays VISIBLE!
     const rejectedLiveCancel = {
       id: "m_esc_rejected_live",
@@ -1497,6 +1507,73 @@ describe("ActiveEscrowBar sticky top contract bar, smart selection, 1-click Join
       expect(screen.getByTestId("active-escrow-step")).toHaveTextContent(
         "Settled ✓",
       ),
+    );
+  });
+
+  it("keeps the keyboard focus in the bar when the restore pill opens it again", async () => {
+    sessionStorage.clear();
+    const summary = makeSummary({ id: "esc_restore_focus" });
+    const { user, engine } = renderApp(
+      <ActiveEscrowBar linkId="group:grp_sticky" />,
+    );
+    engine.on("escrowStatus", () => {
+      throw new Error("not yet");
+    });
+    engine.setState({ escrows: [summary] });
+
+    (await screen.findByTestId("active-escrow-minimize")).focus();
+    await user.keyboard("{Enter}");
+    const pill = await screen.findByTestId("active-escrow-restore-pill");
+    await waitFor(() => expect(pill).toHaveFocus());
+
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("active-escrow-bar")).toBeVisible();
+    await waitFor(() =>
+      expect(screen.getByTestId("active-escrow-toggle")).toHaveFocus(),
+    );
+  });
+
+  it("keeps the keyboard focus in the bar when a 1-click Join takes its button away", async () => {
+    sessionStorage.clear();
+    const summary = makeSummary({ id: "esc_join_focus" });
+    const { user, engine } = renderApp(
+      <ActiveEscrowBar linkId="group:grp_sticky" />,
+    );
+    engine.on("escrowStatus", () => {
+      throw new Error("not yet");
+    });
+    engine.on("escrowJoin", () => ({
+      escrow: makeView(
+        makeCard({
+          id: summary.id,
+          title: summary.title,
+          state: "proposed",
+          network: "mutinynet",
+          amountSats: 10_000,
+          address: undefined,
+        }),
+        {
+          linkId: summary.linkId,
+          myRole: "seller",
+          recomputedAddress: undefined,
+          roles: {
+            buyer: { peer: "peer_buyer", xonly: BUYER_XONLY },
+            seller: { peer: "peer_seller", xonly: SELLER_XONLY, payoutAddress: SELLER_PAYOUT },
+            arbitrator: { peer: "open:arbitrator" },
+          },
+        },
+      ),
+      messageId: "m_join_focus",
+    }));
+    engine.setState({ escrows: [summary] });
+    const join = await screen.findByTestId("active-escrow-join-seller");
+    join.focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(screen.queryByTestId("active-escrow-join-seller")).toBeNull(),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("active-escrow-toggle")).toHaveFocus(),
     );
   });
 

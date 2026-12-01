@@ -13,6 +13,8 @@ The relay holds no user accounts, no private keys, and never decrypts DNS TXT pa
 
 Requires Node.js 20 or later (the Docker image runs Node 22 LTS).
 
+A standalone relay (no `GHOSTLY_PKARR_UPSTREAMS`) keeps packets in its own memory and never writes them to the Mainline DHT: clients that read the DHT, or other relays, don't see a packet put only there, and a restart forgets every packet. To reach the DHT, put it in front of upstream Pkarr relays that write through to it.
+
 ```bash
 # Standalone local relay (in-memory LRU cache + push fan-out)
 npm ci --omit=dev

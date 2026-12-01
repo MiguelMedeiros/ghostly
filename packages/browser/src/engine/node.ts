@@ -37,7 +37,7 @@ import { type SetMovePorts } from "../devices/remove";
 import { isRestoreUnchecked, type TurnPeek } from "../devices/restoreGuard";
 import { type HandoffTakerFacts, type HandoffWalletPlan } from "../devices/handoffWallets";
 import { type GroupCallModerationResult, type GroupCallOccupancyResult, type GroupCallPass } from "./groupCall";
-import type { CompanionPairParams, CompanionStatusView, CompanionSyncResultView, ContactLinkView, EngineState, GroupEdgeView, LinkView, MessageDetailsView, MessageFile, CardIndexRow, SavedMessage, MessagePage, MessageReply, GroupView, Settings, SettingsPatch, StoredLink, StoredMessage, StoredPin, StoredService, WalletCreate, WalletRemove, WalletTestCoins, TestCoinsResult, WalletInstanceView, WalletTx, WalletType, WalletView, PublicGraphView, PublicPostImageView, PublicPostsView } from "../shared/types";
+import type { CashuOnchainQuoteRequest, CashuOnchainQuoteView, CashuOnchainSwapView, CashuOnchainWithdrawRequest, CompanionPairParams, CompanionStatusView, CompanionSyncResultView, ContactLinkView, EngineState, GroupEdgeView, LinkView, MessageDetailsView, MessageFile, CardIndexRow, PendingOnchainSwapView, SavedMessage, MessagePage, MessageReply, GroupView, Settings, SettingsPatch, StoredLink, StoredMessage, StoredPin, StoredService, WalletCreate, WalletRemove, WalletTestCoins, TestCoinsResult, WalletInstanceView, WalletTx, WalletType, WalletView, PublicGraphView, PublicPostImageView, PublicPostsView } from "../shared/types";
 import type { WakeSubscription } from "../shared/types";
 import { EditQueue } from "./edits";
 import { type RemovedQuotes } from "./removals";
@@ -463,7 +463,9 @@ export class GhostlyNode implements EngineImplementation {
    */
   wake(params: { network?: boolean; returned?: boolean } = {}): void {
     const resetRelays = Boolean(params.network || params.returned);
-    if (resetRelays) this.transport.networkChanged?.();
+    // A return on the same network keeps the relays' pushed streams that are still up: opening them again had the relay
+    // send a snapshot of every chat's key at each return.
+    if (resetRelays) this.transport.networkChanged?.(params.network ? undefined : { returned: true });
     if (params.network) this.directPath.reset();
     // An edge held native on the old network may try WebRTC again on its member's next return.
     if (params.network) { for (const off of this.transportOps.edgeRtcOff.values()) off.held = false; this.transportOps.edgeRtcRetried.clear(); }
@@ -1145,6 +1147,10 @@ export class GhostlyNode implements EngineImplementation {
   askToPay(params: { linkId: string; amount: number; method: "arkade" | "usdt" | "bark" | "bitcoin" | "spark" | "fedimint"; memo?: string; timestamp: number; network?: WalletNetwork }) { return this.walletOps.askToPay(params); }
   payRequest(params: { linkId: string; paymentId: string; via?: "lightning"; maxFee?: number; network?: WalletNetwork; confirmedReal?: boolean; card?: string }) { return this.walletOps.payRequest(params); }
   reclaimPayment(arg0: { paymentId: string }): Promise<void> { return this.walletOps.reclaimPayment(arg0); }
+  quoteCashuToOnchain(params: CashuOnchainQuoteRequest): Promise<CashuOnchainQuoteView> { return this.walletOps.quoteCashuToOnchain(params); }
+  withdrawCashuToOnchain(params: CashuOnchainWithdrawRequest): Promise<CashuOnchainSwapView> { return this.walletOps.withdrawCashuToOnchain(params); }
+  listPendingOnchainSwaps(params?: { network?: WalletNetwork; includeTerminal?: boolean }): Promise<PendingOnchainSwapView[]> { return this.walletOps.listPendingOnchainSwaps(params); }
+  recoverPendingOnchainSwaps(params?: { network?: WalletNetwork }): Promise<PendingOnchainSwapView[]> { return this.walletOps.recoverPendingOnchainSwaps(params); }
   addService(arg0: { name: string; target: string }): { serviceId: string } { return this.appOps.addService(arg0); }
   removeService(arg0: { serviceId: string }): void { return this.appOps.removeService(arg0); }
   setServiceShared(arg0: { serviceId: string; peerPubKeyZ32: string; shared: boolean }): void { return this.appOps.setServiceShared(arg0); }

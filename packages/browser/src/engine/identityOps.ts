@@ -75,13 +75,13 @@ export class IdentityOps {
     emit: () => this.node.metaChanged(),
     listable: () => {
       const now = Date.now() / 1000;
-      return new Map(this.identities.views().filter(v => v.publicUri && v.expiresAt > now).map(v => [v.id, v.publicUri!]));
+      return new Map(this.identities.own().filter(v => v.publicUri && v.expiresAt > now).map(v => [v.id, v.publicUri!]));
     },
     expiresAt: id => {
-      const view = this.identities.views().find(v => v.id === id);
+      const view = this.identities.own().find(v => v.id === id);
       return view && view.expiresAt * 1000;
     },
-    proofIds: () => this.identities.views().map(v => v.id),
+    proofIds: () => this.identities.own().map(v => v.id),
     publish: (pubKeyZ32, payload) => {
       if (!this.node.transport.publishPayload) throw new Error("This app cannot publish a DID");
       // Background: the DID can wait for a chat's signaling.
@@ -254,7 +254,7 @@ export class IdentityOps {
   /** The profile's own identities with a current proof. */
   ownProfileSubjects(): ProfileSubject[] {
     const t = Math.floor(Date.now() / 1000);
-    return this.identities.views().filter(p => p.expiresAt > t).map(p => ({ provider: p.provider, subject: p.verified.subject }));
+    return this.identities.own().filter(p => p.expiresAt > t).map(p => ({ provider: p.provider, subject: p.subject }));
   }
 
 
@@ -276,7 +276,7 @@ export class IdentityOps {
   /** Every identity whose public profile may be shown: the profile's own current proofs, and what contacts shared that verifies now. */
   profileSubjects(): ProfileSubject[] {
     const t = Math.floor(Date.now() / 1000);
-    const out: ProfileSubject[] = this.identities.views().filter(p => p.expiresAt > t).map(p => ({ provider: p.provider, subject: p.verified.subject }));
+    const out: ProfileSubject[] = this.identities.own().filter(p => p.expiresAt > t).map(p => ({ provider: p.provider, subject: p.subject }));
     for (const c of this.contactSubjects()) out.push({ provider: c.provider, subject: c.subject });
     return out;
   }

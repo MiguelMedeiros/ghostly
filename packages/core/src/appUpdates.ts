@@ -64,6 +64,18 @@ export function appRevocationFor(version: AppVersion, revocations: readonly Sign
   return null;
 }
 
+/**
+ * A store's listings that are offered: a version its own index revokes is left out (`appRevocationFor`), as the
+ * website's store page leaves it out and the install screen would only refuse it. The Apps page lists these, and Add
+ * counts them before the store is added. Each listing reads only the revocations that name its app: both lists reach
+ * 4096 entries (`APP_STORE_LIMITS`).
+ */
+export function appsListed<T extends AppVersion>(listings: T[], revoked: readonly SignedAppRevocation[]): T[] {
+  if (!revoked.length) return listings;
+  const byApp = indexed(revoked, (r) => r.statement.app);
+  return listings.filter((l) => !appRevocationFor(l, byApp.get(l.ref) ?? []));
+}
+
 /** A store the person added, as the run check needs it. */
 export interface AppStoreView { key: string; name: string; kind: AppStoreKind; removed: readonly AppRemoval[]; revoked: readonly SignedAppRevocation[] }
 

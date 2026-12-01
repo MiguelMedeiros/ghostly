@@ -69,8 +69,8 @@ describe("a group line deleted for everyone", { timeout: 120_000 }, () => {
     const before = marks(world, alice, id);
     await world.run(5_000);
     const { messageId } = await bob.groups.send(id, "@alice the secret plan", [{ k: aliceKey, o: 0, l: 6 }]);
-    await world.until(() => world.texts(alice, id).includes("@alice the secret plan"), MESH_GOSSIP_MS + 60_000);
-    expect(world.view(alice, id)!.lastMentionAt).toBeGreaterThan(readAt);
+    // Its "@" is set a step after its row: the row is read back as stored first (an edit that came before it may have taken the mention out).
+    await world.until(() => world.texts(alice, id).includes("@alice the secret plan") && (world.view(alice, id)!.lastMentionAt ?? 0) > readAt, MESH_GOSSIP_MS + 60_000);
     await deleteForEveryone(alice, id, messageId!);
     const after = marks(world, alice, id);
     console.log(`DELETED ${kind}: before ${JSON.stringify(before)} after ${JSON.stringify(after)} read at ${readAt}`);

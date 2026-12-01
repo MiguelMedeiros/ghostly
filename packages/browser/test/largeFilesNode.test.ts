@@ -146,7 +146,8 @@ it("the app has an offered file's transfer before the message that shows it: a f
   t.offer("small-0001", 20_000);
   await vi.waitFor(() => expect(order).toContain("message"));
   expect(order[0]).toBe("transfer");
-});
+  // The setup alone may wait 10 s for the contact, and the file's first test also pays the worker's first node start.
+}, 60_000);
 
 it("a large file waits for the person, shows the room here, and is stored whole once accepted", async () => {
   const t = await setup();
@@ -740,7 +741,7 @@ it("a received file is placed where its offer came: a text that comes right afte
   expect(rows.map((m) => (m.file ? "file" : m.text))).toEqual(["file", "after the file"]);
   // The time its sender says is kept beside its place, as a text's is.
   expect(rows[0].sentAt).toBeTypeOf("number");
-});
+}, 60_000);
 
 /**
  * A file the contact said on the DHT floor while away (WISP 403 § Files): its bubble is in its place at once, waiting

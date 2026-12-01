@@ -10,8 +10,8 @@ import type { FedimintFederationView, FedimintWalletView } from "@ghostly/browse
 import type { FederationInfo } from "@ghostly/browser/engine/paymentAdapters/fedimintSdk";
 import type { SparkCreate, SparkWalletView } from "@ghostly/browser/engine/paymentAdapters/sparkWallet";
 import type { SparkNetwork, WalletNetwork } from "@ghostly/core";
-import type { NetworkWalletsView, TestCoinsResult, WalletCreate, WalletInstanceView, WalletOffer, WalletRemove, WalletSetupView, WalletAwaitingView, WalletTestCoins, WalletType } from "@ghostly/browser/shared/types";
-export type { NetworkWalletsView, TestCoinsResult, WalletCreate, WalletInstanceView, WalletOffer, WalletRemove, WalletSetupView, WalletTestCoins, WalletType, WalletNetwork };
+import type { CashuOnchainQuoteRequest, CashuOnchainQuoteView, CashuOnchainSwapView, CashuOnchainWithdrawRequest, NetworkWalletsView, PendingOnchainSwapView, TestCoinsResult, WalletCreate, WalletInstanceView, WalletOffer, WalletRemove, WalletSetupView, WalletAwaitingView, WalletTestCoins, WalletType } from "@ghostly/browser/shared/types";
+export type { CashuOnchainQuoteRequest, CashuOnchainQuoteView, CashuOnchainSwapView, CashuOnchainWithdrawRequest, NetworkWalletsView, PendingOnchainSwapView, TestCoinsResult, WalletCreate, WalletInstanceView, WalletOffer, WalletRemove, WalletSetupView, WalletTestCoins, WalletType, WalletNetwork };
 import type { LightningView } from "@ghostly/browser/engine/paymentAdapters/providers/lightningService";
 import type { LightningCardView } from "@ghostly/browser/engine/paymentAdapters/providers/lightningCards";
 import type { BitcoinView } from "@ghostly/browser/engine/paymentAdapters/providers/bitcoinService";
@@ -186,7 +186,7 @@ export interface WalletTransaction {
   id: string;
   timestamp: number;
   mint: string;
-  kind: "lightning-in" | "lightning-out" | "ecash-in" | "ecash-out" | "reclaimed" | "fee";
+  kind: "lightning-in" | "lightning-out" | "onchain-out" | "ecash-in" | "ecash-out" | "reclaimed" | "fee";
   /** Always positive; the kind gives the direction. */
   amount: number;
   /** What this movement cost, exactly. */
@@ -197,6 +197,8 @@ export interface WalletTransaction {
    * the `fee` of a failed one: the melt quote paid (what `quoteInvoice` returned on the Cashu card).
    */
   quote?: string;
+  /** `onchain-out`: Bitcoin Layer 1 transaction id. */
+  txid?: string;
 }
 
 export interface WalletState {
@@ -235,6 +237,8 @@ export interface WalletState {
   setAside?: number;
   /** Cashu: sats in an exchange whose mint took them and cannot say what it gave back. */
   unconfirmed?: number;
+  /** Cashu -> Bitcoin Layer 1 withdrawals currently in flight. */
+  pendingOnchainSwaps?: PendingOnchainSwapView[];
   /** Newest first. */
   history: WalletTransaction[];
   feesPaid: number;
@@ -386,6 +390,10 @@ export interface WalletPlatform {
   receiveLightning(amount: number, via?: "cashu"): Promise<{ quote?: string; invoice: string; expiresAt: number | null; paymentHash?: string; source?: string }>;
   /** The screen shows this invoice of ours: its mint or source is asked about it every few seconds for a while. Said again while it shows. */
   watchInvoice?(invoice: string): Promise<void>;
+  quoteCashuToOnchain?(params: Omit<CashuOnchainQuoteRequest, "network">): Promise<CashuOnchainQuoteView>;
+  withdrawCashuToOnchain?(params: Omit<CashuOnchainWithdrawRequest, "network">): Promise<CashuOnchainSwapView>;
+  listPendingOnchainSwaps?(includeTerminal?: boolean): Promise<PendingOnchainSwapView[]>;
+  recoverPendingOnchainSwaps?(): Promise<PendingOnchainSwapView[]>;
   quoteInvoice(invoice: string, via?: "cashu", amount?: number): Promise<{ quote: string; mint: string; amount: number; feeReserve: number; source?: string }>;
   /**
    * True when paid, false while the payment is pending (or its answer lost). Throws when the sats did not leave. `note`: what it was for, kept with the wallet's record.
@@ -536,6 +544,12 @@ export interface LinkedFilesHost {
    * that goes on `signal`, as pick's). `ask` false (the app is not on screen): nobody is asked, and a later list may ask.
    */
   list(ref: string, title: string, signal?: AbortSignal, ask?: boolean): Promise<MiniAppLinkedFile[]>;
+  /**
+   * The asking part of `list` alone: the person is asked about kept picks as `list` asks (once, a sheet that goes on
+   * `signal`), and it answers once they did. The broker waits for it apart from the app's other reads, then lists
+   * without asking. Absent: `list` asks itself, or asks nothing (Desktop).
+   */
+  askKept?(ref: string, title: string, signal?: AbortSignal): Promise<void>;
   /**
    * One link as `list` gives it (the person is not asked), or null for an id the app does not keep: what `files.serve`
    * reads, so serving one file of a library does not list every file. Absent: the broker finds it in `list`.

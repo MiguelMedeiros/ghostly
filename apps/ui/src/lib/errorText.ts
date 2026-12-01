@@ -2,7 +2,9 @@ import { parseEngineError, type EngineErrorCode } from "@ghostly/core";
 import type { Translate, TranslationKey } from "../contexts/I18nContext";
 import { formatAmount } from "./amount";
 import { english } from "./english";
+import type { WalletNetwork } from "./platform";
 import { SERVICE_LOCKED } from "./serviceWindows";
+import { satsIn } from "../components/NetworkTag";
 
 /*
  * An error said in the app's language. The engine, the platform layer and the extension throw plain English (they
@@ -16,7 +18,10 @@ interface Rule {
   match: RegExp;
   /** The title: what happened, in a few words. */
   key: TranslationKey;
-  /** What goes into the translation, from the match's named groups (all of them, as they are, by default). */
+  /**
+   * What goes into the translation, from the match's named groups (all of them, as they are, by default). `{{unit}}` is
+   * there too: the sats of the network the error is shown for (NetworkTag `satsIn`), "test sats" on Testnet.
+   */
   params?: (groups: Record<string, string>, t: Translate) => Params;
   /** The next line under the title: what to do, or what is safe ("Nothing was sent"). */
   next?: TranslationKey;
@@ -328,7 +333,7 @@ const RULES: readonly Rule[] = [
   exact("That is not a valid mint URL", "errors.cashu.badMintUrl"),
   exact("Mints must use https", "errors.cashu.mintHttps"),
   exact("Enter an amount in sats", "errors.cashu.enterAmount"),
-  { match: /^Amounts above (?<max>[\d.,\s\u00a0\u202f]+) sats are not supported$/, key: "errors.cashu.amountTooHigh" },
+  { match: /^Amounts above (?<max>[\d.,\s\u00a0\u202f]+) sats are not supported$/, key: "errors.cashu.amountTooHigh", params: ({ max }, t) => ({ max: sats(max, t) }) },
   { match: new RegExp(`^Could not reach ${HOST}\\. Check the address: it should be a Cashu mint\\.$`), key: "errors.cashu.unreachable", next: "errors.cashu.unreachableNext" },
   { match: new RegExp(`^${HOST} has not paid its test coins yet: they show up here once it does$`), key: "errors.cashu.testCoinsPending", next: "errors.cashu.testCoinsPendingNext" },
   { match: new RegExp(`^Ecash from ${HOST} is not accepted$`), key: "errors.cashu.mintNotAccepted" },
@@ -342,7 +347,7 @@ const RULES: readonly Rule[] = [
   { match: /^Keyset '[^']*' is not a keyset of this mint$/, key: "errors.cashu.unknownKeyset", next: "errors.cashu.unknownKeysetNext" },
   exact("Add a mint in Settings first", "errors.cashu.addMint"),
   exact("Not enough sats in your wallet", "errors.cashu.notEnough"),
-  { match: /^Not enough sats in your wallet: (?<amount>\d[\d.,\s']*?) sats leave room for the fee$/, key: "errors.cashu.notEnoughForFee", params: ({ amount }, t) => ({ amount: sats(amount, t) }) },
+  { match: /^Not enough sats in your wallet: (?<amount>\d[\d.,\s']*?) sats leave room for the fee$/, key: "errors.cashu.notEnoughForFee", params: ({ amount }, t) => ({ room: sats(amount, t) }) },
   exact("None of your mints can pay an invoice with no amount", "errors.cashu.mintsNoAnyAmount", "errors.cashu.mintsNoAnyAmountNext"),
   exact("This invoice is already being paid", "errors.cashu.alreadyPaying"),
   exact("The mint quoted another amount than this invoice's. Nothing was paid.", "errors.cashu.quoteMismatch", "errors.cashu.quoteMismatchNext"),
@@ -636,6 +641,16 @@ const RULES: readonly Rule[] = [
   // Add a device's They match after the enrollment ended, and Remove on a device that finished joining (engine/node.ts, devices/).
   exact("There are no digits to confirm", "errors.devices.digitsEnded", "errors.devices.digitsEndedNext"),
   exact("Only an enrollment that did not finish is removed here", "errors.devices.onlyUnfinished"),
+  // Companion sync's Save companion (engine/companionPeer.ts): the code, key, secret or name pasted. They showed as thrown,
+  // code first, in English in every language; which part was wrong stays behind the ⓘ.
+  { match: /^companion-bad-key: [\s\S]+$/, key: "errors.devices.companionBadKey", next: "errors.devices.companionBadKeyNext", detail: true },
+  { match: /^companion-bad-code: [\s\S]+$/, key: "errors.devices.companionBadCode", next: "errors.devices.companionBadCodeNext", detail: true },
+  { match: /^companion-bad-secret: [\s\S]+$/, key: "errors.devices.companionBadSecret", next: "errors.devices.companionBadSecretNext", detail: true },
+  { match: /^companion-secret-hidden: [\s\S]+$/, key: "errors.devices.companionBadSecret", next: "errors.devices.companionHiddenSecretNext", detail: true },
+  exact("companion-bad-name: Enter a non-empty device name after ':'.", "errors.devices.companionEmptyName", "errors.devices.companionEmptyNameNext"),
+  exact("companion-bad-name: Device name must be 64 characters or fewer.", "errors.devices.companionLongName"),
+  exact("companion-self-key: Cannot pair this device with its own companion key.", "errors.devices.companionSelfKey", "errors.devices.companionBadKeyNext"),
+  { match: /^companion-roster-full: A companion roster holds at most (?<max>\d+) devices\.$/, key: "errors.devices.companionFull", next: "errors.devices.companionFullNext" },
   exact("Give the profile a name", "errors.profile.giveName"),
   exact("That profile already exists", "errors.profile.exists"),
   { match: /^The first profile cannot be (?:removed|deleted)$/, key: "errors.profile.firstStays" },
@@ -949,14 +964,17 @@ export function rawError(cause: unknown): string {
   return text.replace(/^(?:(?:[A-Z][A-Za-z]*)?Error: )+/, "").trim();
 }
 
-/** `cause` said in `t`'s language when it is a known error, else as it came (see above). */
-export function errorText(cause: unknown, t: Translate = english): string {
-  return knownErrorText(cause, t) ?? rawError(cause);
+/**
+ * `cause` said in `t`'s language when it is a known error, else as it came (see above). `network`: the money's, where
+ * the place showing the error knows it: the sats it names are "test sats" on Testnet (the engine's English says "sats").
+ */
+export function errorText(cause: unknown, t: Translate = english, network?: WalletNetwork): string {
+  return knownErrorText(cause, t, network) ?? rawError(cause);
 }
 
 /** `cause` said in `t`'s language, its title and next line as one, when it is a known error; else null. */
-export function knownErrorText(cause: unknown, t: Translate = english): string | null {
-  const parts = knownErrorParts(cause, t);
+export function knownErrorText(cause: unknown, t: Translate = english, network?: WalletNetwork): string | null {
+  const parts = knownErrorParts(cause, t, network);
   return parts ? sentences(parts.title, parts.next, t) : null;
 }
 
@@ -983,28 +1001,31 @@ export function readable(raw: string): boolean {
 }
 
 /** A nested reason as a line: in the language when known, as it came when readable (first letter up), else none. */
-function reasonLine(reason: string, t: Translate): string | undefined {
-  const line = knownNested(reason, t) ?? (readable(reason) ? reason : undefined);
+function reasonLine(reason: string, t: Translate, network?: WalletNetwork): string | undefined {
+  const line = knownNested(reason, t, network) ?? (readable(reason) ? reason : undefined);
   // Its first letter up, as a line of its own: not a host's ("mint.example did not answer").
   return line && (/^[^\s]*[.:]\S/.test(line) ? line : line.charAt(0).toUpperCase() + line.slice(1));
 }
 
 /** `reason` known, with or without the final period the message around it may have taken (see nestedError). */
-function knownNested(reason: string, t: Translate): string | null {
-  return knownErrorText(reason, t) ?? (reason.endsWith(".") ? null : knownErrorText(`${reason}.`, t));
+function knownNested(reason: string, t: Translate, network?: WalletNetwork): string | null {
+  return knownErrorText(reason, t, network) ?? (reason.endsWith(".") ? null : knownErrorText(`${reason}.`, t, network));
 }
 
-/** `cause` in three parts when it is a known error (see ErrorParts), else null (lib/problemText.ts gives it a generic title). */
-export function knownErrorParts(cause: unknown, t: Translate = english): ErrorParts | null {
+/**
+ * `cause` in three parts when it is a known error (see ErrorParts), else null (lib/problemText.ts gives it a generic
+ * title). `network`: see errorText; Mainnet's plain "sats" when not given.
+ */
+export function knownErrorParts(cause: unknown, t: Translate = english, network?: WalletNetwork): ErrorParts | null {
   const raw = rawError(cause);
   for (const rule of RULES) {
     const found = raw.match(rule.match);
     if (!found) continue;
     const groups = { ...found.groups };
-    const params = rule.params ? rule.params(groups, t) : groups;
+    const params = { unit: satsIn(t, network ?? "mainnet"), ...(rule.params ? rule.params(groups, t) : groups) };
     const fixed = rule.next ? t(rule.next, params) : undefined;
     if (!rule.reason) return { title: t(rule.key, params), ...(fixed && { next: fixed }), ...(rule.detail && { detail: raw }), ...(rule.info && { info: t(rule.info, params) }) };
-    const reason = reasonLine(groups.reason ?? "", t);
+    const reason = reasonLine(groups.reason ?? "", t, network);
     const detail = reason === undefined ? { detail: raw } : {};
     if (rule.reason === "title" && reason) return { title: reason, ...(fixed && { next: fixed }) };
     const said = rule.reason === "next" ? reason : undefined;
@@ -1015,7 +1036,7 @@ export function knownErrorParts(cause: unknown, t: Translate = english): ErrorPa
   const key = known && ENGINE[known.code];
   if (known && key) {
     const amount = (value: string) => { const digits = value.replace(/\D/g, ""); return digits ? formatAmount(Number(digits), t.language ?? "en") : value; };
-    const values = Object.fromEntries(Object.entries(known.values).map(([name, value]) => [name, AMOUNTS.has(name) ? amount(value) : value]));
+    const values = { unit: satsIn(t, network ?? "mainnet"), ...Object.fromEntries(Object.entries(known.values).map(([name, value]) => [name, AMOUNTS.has(name) ? amount(value) : value])) };
     const next = ENGINE_NEXT[known.code];
     return { title: t(key, values), ...(next && { next: t(next, values) }), ...(ENGINE_DETAIL.has(known.code) && { detail: raw }) };
   }

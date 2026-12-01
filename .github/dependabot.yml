@@ -148,8 +148,19 @@ updates:
     schedule: { interval: weekly, day: monday }
     target-branch: dev
     open-pull-requests-limit: 0
+  # The Android app (Tauri's gen/android): AGP, the Kotlin plugin and the androidx libraries the APK takes, read from
+  # the folder of settings.gradle. Minor and patch updates in one group; a major one is a pull request of its own.
+  - package-ecosystem: gradle
+    directory: /apps/desktop/gen/android
+    schedule: { interval: weekly, day: monday }
+    target-branch: dev
+    groups:
+      gradle:
+        patterns: ["*"]
+        update-types: [minor, patch]
+  # `/` reads .github/workflows and a root action.yml only: each composite action's folder is listed too.
   - package-ecosystem: github-actions
-    directory: /
+    directories: [/, /.github/actions/node-npm, /.github/actions/playwright-chromium]
     schedule: { interval: weekly, day: monday }
     target-branch: dev
     groups:
