@@ -1091,7 +1091,12 @@ describe("the cli's and the UI's halves (tools/vitest.shards.ts): vitest --shard
   const repo = join(import.meta.dirname, "..", "..", "..");
   const cliTests = (readdirSync(join(repo, "packages/cli/test"), { recursive: true }) as string[]).filter((f) => f.endsWith(".test.ts")).map((f) => `packages/cli/test/${f}`).sort();
   const seconds: Record<string, number> = JSON.parse(readFileSync(join(repo, "tools/scripts/test-durations.json"), "utf8"));
-  const load = (files: string[]) => files.reduce((sum, f) => sum + (seconds[f] ?? 0.3), 0);
+  // A file the record lacks weighs what shardByTime weighs it, the record's median: weighed 0.3 s here, a pull request
+  // adding one CLI test could make the first half the lighter by this count only, and fail every run of it.
+  const known = Object.values(seconds).sort((x, y) => x - y);
+  const typical = known[Math.floor(known.length / 2)];
+  const load = (files: string[]) => files.reduce((sum, f) => sum + (seconds[f] ?? typical), 0);
+  const NEW_CLI_TESTS = ["aNew", "cashuWithdrawOnchainWayOn", "mNew", "zNew"].map((name) => `packages/cli/test/${name}.test.ts`);
 
   it("gives every file to exactly one half, the same split whatever order the files come in", () => {
     const [a, b] = [1, 2].map((i) => shardByTime(cliTests, seconds, i, 2));
@@ -1104,10 +1109,13 @@ describe("the cli's and the UI's halves (tools/vitest.shards.ts): vitest --shard
   });
 
   it("evens the halves' recorded time out to within the heaviest file, the first the heavier", () => {
-    const [a, b] = [1, 2].map((i) => shardByTime(cliTests, seconds, i, 2));
-    const heaviest = Math.max(...cliTests.map((f) => seconds[f] ?? 0));
-    expect(load(a)).toBeGreaterThanOrEqual(load(b));
-    expect(load(a) - load(b)).toBeLessThanOrEqual(heaviest);
+    // As today, and with a CLI test a pull request adds that the record does not have yet.
+    for (const files of [cliTests, ...NEW_CLI_TESTS.filter((f) => !cliTests.includes(f)).map((f) => [...cliTests, f])]) {
+      const [a, b] = [1, 2].map((i) => shardByTime(files, seconds, i, 2));
+      const heaviest = Math.max(...files.map((f) => seconds[f] ?? 0));
+      expect(load(a)).toBeGreaterThanOrEqual(load(b));
+      expect(load(a) - load(b)).toBeLessThanOrEqual(heaviest);
+    }
     // Two slow files and many quick ones: Vitest's split by count put both slow ones in one half.
     const toy = { "s1.test.ts": 100, "s2.test.ts": 100, ...Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`q${i}.test.ts`, 1])) };
     const halves = [1, 2].map((i) => shardByTime(Object.keys(toy), toy, i, 2));
