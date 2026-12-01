@@ -5,6 +5,7 @@ import { SignerTimeout, type IdentityProofProvider, type IdentitySigner, type Si
 import type { IdentityProofView } from "@ghostly/browser/shared/types";
 import { IDENTITY_DRAFT_TTL_MS, IDENTITY_MAX_DRAFTS } from "@ghostly/browser/engine/identities";
 import { chatOf, node, num, ownChatOf, state, str, type ApiContext, type Lookup, type Method, type Params } from "./apiKit";
+import { nearest, shownWord } from "./args";
 import { CliError, shownValue } from "./errors";
 
 /**
@@ -94,6 +95,34 @@ function howToGive(field: SignerField): string {
   return field.kind === "secret" ? `give it ${stdin}, or ${flag}` : `give it with ${flag}, or ${stdin}`;
 }
 
+/**
+ * The fields given (`--field name=value`, `--stdin` lines, a socket's `fields`), each one the signer takes: one it
+ * does not (`--field nope=1` to ssh-keygen, which takes none; a misspelt `bunkr` next to NIP-46's `bunker`) was
+ * dropped without a word. A usage error naming it and the signer's fields, with the nearest as "did you mean".
+ */
+function signerFields(signer: IdentitySigner<unknown>, given: unknown): Record<string, string> {
+  const fields = (given ?? {}) as Record<string, string>;
+  if (typeof fields !== "object" || Array.isArray(fields) || Object.values(fields).some((v) => typeof v !== "string")) throw new CliError("bad_request", "fields must be an object of strings");
+  const names = signer.kind === "in-app" ? (signer.fields ?? []).map((f) => f.name) : [];
+  const unknown = Object.keys(fields).filter((name) => !names.includes(name));
+  if (!unknown.length) return fields;
+  const shown = unknown.map(shownWord).join(", ");
+  if (!names.length) throw new CliError("usage", `${signer.label} takes no --field, not ${shown}`);
+  const near = unknown.length === 1 ? nearest(unknown[0], names) : undefined;
+  throw new CliError("usage", `${signer.label} has no field${unknown.length > 1 ? "s" : ""} ${shown} (${near ? `did you mean ${near}? ` : ""}its fields: ${names.join(", ")})`);
+}
+
+/**
+ * `identity add`'s fields checked as the API checks them, before the profile opens (main.ts `identityAddCommand`): a
+ * one-shot opened it, and started every saved chat, to refuse one. A provider or signer it does not know, or one that
+ * needs the app, is the API's to name.
+ */
+export function checkIdentityFields(provider: string, signer: string | undefined, fields: Record<string, string>): void {
+  const p = IDENTITY_PROVIDERS.find((found) => found.id === provider);
+  const s = signer ? p?.signers.find((found) => found.id === signer) : p?.signers.find(headless);
+  if (s && headless(s)) signerFields(s, fields);
+}
+
 function pruneDrafts(now = Date.now()) {
   for (const [id, draft] of drafts) if (now - draft.createdAt > IDENTITY_DRAFT_TTL_MS) drafts.delete(id);
 }
@@ -158,9 +187,8 @@ export const IDENTITY_METHODS: Record<string, Method> = {
     pruneDrafts();
     const p = identityProvider(str(params, "provider", true));
     const signer = signerOf(p, str(params, "signer"));
+    const fields = signerFields(signer, params.fields);
     if (signer.kind === "in-app") {
-      const fields = (params.fields ?? {}) as Record<string, string>;
-      if (typeof fields !== "object" || Array.isArray(fields) || Object.values(fields).some((v) => typeof v !== "string")) throw new CliError("bad_request", "fields must be an object of strings");
       const { values, expected } = withSubject(p, signer, fields, str(params, "subject"));
       for (const field of signer.fields ?? []) if (!field.optional && !values[field.name]) throw new CliError("usage", `${signer.label} needs ${field.name} (${field.label}): ${howToGive(field)}`);
       // A NIP-46 link read as the signer will read it: one it refuses is the user's input, not an engine failure.

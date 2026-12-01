@@ -222,15 +222,16 @@ describe("identity signers on Node", () => {
     const heard: GhostlyEvent[] = [];
     hub.onEvent((e) => heard.push(e));
     const pubky = IDENTITY_PROVIDERS.find((p) => p.id === "pubky")!.signers.find((s) => s.kind === "in-app") as InAppSigner<unknown>;
+    const whos = ["A", "B"];
     const run = vi.spyOn(pubky, "run").mockImplementation(async (sctx) => {
-      const who = (sctx.values as Record<string, string> | undefined)?.who ?? "?";
+      const who = whos.shift() ?? "?";
       sctx.onProgress(`${who}: approve in Pubky Ring.`);
       sctx.onApproval?.({ qr: { value: `pubkyauth://signin?secret=${who}`, label: "Or scan with Pubky Ring" }, notes: ["The code is your request: scan it yourself, and do not share it."] });
       throw new Error("stopped here");
     });
     try {
-      await expect(callApi(ctx, "identity.add", { provider: "pubky", fields: { who: "A" }, request: "call-a" })).rejects.toThrow("stopped here");
-      await expect(callApi(ctx, "identity.add", { provider: "pubky", fields: { who: "B" }, request: "call-b" })).rejects.toThrow("stopped here");
+      await expect(callApi(ctx, "identity.add", { provider: "pubky", request: "call-a" })).rejects.toThrow("stopped here");
+      await expect(callApi(ctx, "identity.add", { provider: "pubky", request: "call-b" })).rejects.toThrow("stopped here");
     } finally { run.mockRestore(); }
     const said = (request: string, terminal: boolean) => heard.map((e) => identityWaitLines(e, request, terminal)).join("");
     expect(said("call-a", true)).toBe([
