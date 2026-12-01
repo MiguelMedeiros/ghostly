@@ -72,12 +72,12 @@ describe("what a file's status line says", () => {
   });
   it("a speed says its \"per second\" in the app's language: \"/ث\" in Arabic, not an English \"/s\" after an Arabic unit", async () => {
     await loadLocale("ar");
-    const ar = fileStatus(f, t({ rate: 12 * 1024 ** 2 }), "Ana", false, translatorFor("ar")).replace(/ /g, " ");
+    const ar = fileStatus(f, t({ rate: 12 * 1024 ** 2 }), "Ana", false, translatorFor("ar")).replace(/\u00a0/g, " ");
     expect(ar).toContain(" · 12.0 م.ب/ث · ");
     expect(ar).not.toMatch(/[a-z]/i);
     for (const language of ["pt", "fr", "ja"] as const) {
       await loadLocale(language);
-      expect(fileStatus(f, t({ rate: 12 * 1024 ** 2 }), "Ana", false, translatorFor(language))).toMatch(/12[.,]0 \S+\/s/);
+      expect(fileStatus(f, t({ rate: 12 * 1024 ** 2 }), "Ana", false, translatorFor(language))).toMatch(/12[.,]0\u00a0\S+\/s/);
     }
   });
   it("time left reads in minutes and hours", () => {
