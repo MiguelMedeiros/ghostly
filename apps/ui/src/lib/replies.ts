@@ -6,7 +6,7 @@ import { sharedRows, sharedTail } from "./chatRows";
 import { revealMessage } from "../hooks/useRowWindow";
 import { reducedMotion } from "./motion";
 import { filePreview, previewText } from "./chatList";
-import { appCardLine, cardLine, showsCard } from "./statusCards";
+import { appCardLine, cardLine, plsEscrowPreviewLine, showsCard } from "./statusCards";
 import type { ChatFile, ChatMessage } from "./types";
 import { englishT, type Translate } from "../locales/translate";
 
@@ -39,16 +39,19 @@ export interface QuoteView {
 }
 
 /** What a quote needs of a message: the UI's copy of a paired chat's, or a group's row as the engine keeps it. */
-export type Quotable = ReplyTarget & { sender: string; text: string; member?: string; card?: StatusCard; file?: ChatFile };
+export type Quotable = ReplyTarget & { sender: string; text: string; member?: string; card?: StatusCard; file?: ChatFile } & Partial<Pick<ChatMessage, "escrowProtocol" | "edit" | "timestamp">>;
 
 /**
  * A message's line where it is quoted or pinned: its text's, a bot's card's title (the text is only its fallback), or
  * a voice message's or a video's line in the reader's language (its text is kept in English, `fileMessageText`). An
  * app card's line only where the chat's bubbles draw it as a card (`appCards`: `appCardsShown`), its text elsewhere.
  * `installed`: the installed apps as a page that subscribes to them has them (`useInstalledApps`), so the line changes
- * when the card's does; none, the list as last read.
+ * when the card's does; none, the list as last read. An escrow's protocol line, which the chat hides, by the chat list's
+ * name for it (`plsEscrowPreviewLine`), never its frame: a contact's pin or reply may name one.
  */
-export function messageSnippet(message: { text: string; card?: StatusCard; file?: ChatFile }, t: Translate = englishT, appCards = false, installed?: readonly InstalledAppView[] | null): string {
+export function messageSnippet(message: { text: string; card?: StatusCard; file?: ChatFile } & Partial<Pick<ChatMessage, "escrowProtocol" | "edit" | "timestamp">>, t: Translate = englishT, appCards = false, installed?: readonly InstalledAppView[] | null): string {
+  const escrow = plsEscrowPreviewLine(message, t("chat.preview.escrow"));
+  if (escrow) return replySnippet(escrow);
   if (showsCard(message.card)) return replySnippet(cardLine(message.card));
   return replySnippet(appCardLine(message.card, appCards, t, installed) ?? filePreview(message.file, t) ?? plainLine(message.text, t));
 }
