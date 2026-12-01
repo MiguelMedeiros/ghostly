@@ -7,6 +7,7 @@
     "follows": "Segue {{name}}",
     "followsYou": "Segue você",
     "hidden": "{{count}} ocultas pela sua lista de silenciados.",
+    "hidden_one": "{{count}} oculta pela sua lista de silenciados.",
     "imageHint": "Carregar consulta {{from}}, que vê seu endereço IP",
     "label": "Perfil e publicações no {{network}}",
     "loading": "Carregando…",
