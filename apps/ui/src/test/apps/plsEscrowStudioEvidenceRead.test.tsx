@@ -2,12 +2,10 @@ import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { isolate } from "../../lib/ownStatus";
 import { PlsEscrowStudio } from "../../miniapps/plsEscrowStudio/PlsEscrowStudio";
-import { loadStudioLocale, studioTranslatorFor } from "../../miniapps/plsEscrowStudio/i18n";
+import { studioTranslatorFor } from "../../miniapps/plsEscrowStudio/i18n";
 import { renderApp } from "../render";
 
 // covers: apps.pls-escrow-studio
-
-await loadStudioLocale("en");
 
 /** A picked file the browser can no longer read (moved, deleted, or a cloud placeholder): every read rejects. */
 function unreadableFile(name: string): File {
