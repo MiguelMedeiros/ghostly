@@ -113,14 +113,26 @@ function signerFields(signer: IdentitySigner<unknown>, given: unknown): Record<s
 }
 
 /**
- * `identity add`'s fields checked as the API checks them, before the profile opens (main.ts `identityAddCommand`): a
- * one-shot opened it, and started every saved chat, to refuse one. A provider or signer it does not know, or one that
- * needs the app, is the API's to name.
+ * No subject for a proof made in two steps (a tool's, a published one): `identity add <provider> [subject]` shows it
+ * optional, as an in-app signer brings its own. A usage error in the provider's words and where it goes: it was
+ * `bad_request` (exit 1), where every missing argument is a usage error (exit 2).
  */
-export function checkIdentityFields(provider: string, signer: string | undefined, fields: Record<string, string>): void {
+function noSubject(p: IdentityProofProvider): CliError {
+  const what = p.subject ? `, its ${p.subject.label.toLowerCase()}${p.subject.placeholder ? ` (${p.subject.placeholder})` : ""}` : "";
+  return new CliError("usage", `${p.label} takes a subject${what}: ghostly identity add ${p.id} <subject>`);
+}
+
+/**
+ * `identity add`'s fields and subject checked as the API checks them, before the profile opens (main.ts
+ * `identityAddCommand`): a one-shot opened it, and started every saved chat, to refuse one. A provider or signer it
+ * does not know, or one that needs the app, is the API's to name.
+ */
+export function checkIdentityAdd(provider: string, signer: string | undefined, subject: string | undefined, fields: Record<string, string>): void {
   const p = IDENTITY_PROVIDERS.find((found) => found.id === provider);
   const s = signer ? p?.signers.find((found) => found.id === signer) : p?.signers.find(headless);
-  if (s && headless(s)) signerFields(s, fields);
+  if (!p || !s || !headless(s)) return;
+  signerFields(s, fields);
+  if (!subject && s.kind !== "in-app" && s.kind !== "redirect") throw noSubject(p);
 }
 
 function pruneDrafts(now = Date.now()) {
@@ -243,11 +255,7 @@ export const IDENTITY_METHODS: Record<string, Method> = {
     }
     if (signer.kind === "redirect") throw new CliError("unavailable", `${signer.label} needs a browser window: make this proof in the app`);
     const subject = str(params, "subject");
-    // In the provider's words and where it goes: `identity add <provider> [subject]` shows it optional (in-app signers bring theirs).
-    if (!subject) {
-      const what = p.subject ? `, its ${p.subject.label.toLowerCase()}${p.subject.placeholder ? ` (${p.subject.placeholder})` : ""}` : "";
-      throw new CliError("bad_request", `${p.label} takes a subject${what}: ghostly identity add ${p.id} <subject>`);
-    }
+    if (!subject) throw noSubject(p);
     const { draftId, binding } = await begin(ctx, p, subject, params);
     const statement = identityStatement(binding);
     while (drafts.size >= IDENTITY_MAX_DRAFTS) drafts.delete(drafts.keys().next().value!);

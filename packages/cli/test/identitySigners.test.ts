@@ -116,7 +116,7 @@ describe("identity signers on Node", () => {
   it("asks for a missing subject in the provider's words, and where it goes", async () => {
     const { ctx, node } = fake();
     await expect(callApi(ctx, "identity.add", { provider: "domain" })).rejects.toMatchObject({
-      code: "bad_request", message: "Domain takes a subject, its domain (example.com): ghostly identity add domain <subject>",
+      code: "usage", message: "Domain takes a subject, its domain (example.com): ghostly identity add domain <subject>",
     });
     expect(node.beginIdentityProof).not.toHaveBeenCalled();
   });
