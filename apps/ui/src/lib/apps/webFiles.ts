@@ -329,6 +329,9 @@ export function sheet(parts: { title: string; note?: string; secondary: string; 
       const note = document.createElement("p");
       note.className = "mt-2 text-sm text-text-secondary [overflow-wrap:anywhere]";
       note.textContent = parts.note;
+      // Read with the title as the sheet takes the focus: it says what the first button does with the person's files.
+      note.id = `app-files-${randomId()}`;
+      box.setAttribute("aria-describedby", note.id);
       box.append(note);
     }
     const row = document.createElement("div");
