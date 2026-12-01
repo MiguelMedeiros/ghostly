@@ -74,9 +74,11 @@
   },
   "panel": {
     "activeCount": "{{count}} ativas",
+    "activeCount_one": "{{count}} ativa",
     "allOk": "tudo OK",
     "button": "Tarefas",
     "buttonCount": "Tarefas, {{count}} ativas",
+    "buttonCount_one": "Tarefas, {{count}} ativa",
     "close": "Fechar",
     "empty": "Nenhuma tarefa em andamento",
     "failedCount": "{{count}} com falha",

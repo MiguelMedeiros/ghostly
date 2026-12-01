@@ -348,6 +348,7 @@
     "restore": "Restaurar",
     "restoreBackup": "Restaurar backup",
     "restoreFailed": "{{count}} restauradas; não foi possível restaurar: {{failed}}",
+    "restoreFailed_one": "{{count}} restaurada; não foi possível restaurar: {{failed}}",
     "restoreNote": "As federações devolvem o ecash a partir dos backups que guardam para esta frase. Pagamentos ainda em andamento voltam como desconhecidos.",
     "restorePhrase": "Restaurar da frase",
     "sendAbout": "Notas são ecash ao portador: quem tiver o texto pode resgatá-lo, uma vez. Se ninguém resgatar, pegue-as de volta (elas também voltam sozinhas depois de uma semana). Numa conversa, pague com o cartão Fedimint. Para pagar uma fatura, faça desta federação a fonte Lightning (Ajustes abaixo) e use o cartão Lightning.",
@@ -643,6 +644,7 @@
   },
   "source": {
     "available": "{{count}} disponíveis…",
+    "available_one": "{{count}} disponível…",
     "backToMints": "Voltar às mints Cashu",
     "bdk": {
       "label": "Carteira",
