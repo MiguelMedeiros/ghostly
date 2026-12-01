@@ -685,20 +685,6 @@ export function parsePlsEscrowBlock(
   return parseEscrowFrame(bodies[0]!.trim(), now);
 }
 
-/** Extracts all valid top-level ```` ```pls-escrow ```` frames from `text`. */
-export function extractPlsEscrowBlocks(text: string, now = Date.now()): EscrowWireFrame[] {
-  if (typeof text !== "string" || !text.includes("```pls-escrow")) return [];
-  if (utf8Encode(text).length > ESCROW_LIMITS.maxFrameBytes * 2) return [];
-  const bodies = extractFencedBodies(text, "pls-escrow");
-  if (!bodies || bodies.length === 0) return [];
-  const out: EscrowWireFrame[] = [];
-  for (const body of bodies) {
-    const parsed = parseEscrowFrame(body.trim(), now);
-    if (parsed.ok) out.push(parsed.frame);
-  }
-  return out;
-}
-
 function extractInlineEscrowCards(text: string): Record<string, unknown>[] {
   if (typeof text !== "string" || !text.includes("```pls-escrow-card")) return [];
   const bodies = extractFencedBodies(text, "pls-escrow-card");
