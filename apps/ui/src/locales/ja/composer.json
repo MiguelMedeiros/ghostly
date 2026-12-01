@@ -38,6 +38,7 @@
   "emojiFound_one": "{{count}} 件の絵文字",
   "emojiFound_other": "{{count}} 件の絵文字",
   "emojiNotLoading": "絵文字を読み込めませんでした。",
+  "escrow": "保護付き支払い",
   "expressions": "絵文字と GIF",
   "filePreparing": "{{name}} を準備しています…",
   "gif": "GIF",

@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { CueChat } from "../lib/cues";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { engine } from "@ghostly/browser/platform/engine";
@@ -26,7 +26,7 @@ import { useJumpTo } from "../hooks/useJumpTo";
 import { RoutineStack } from "../components/chat/RoutineCard";
 import type { MemberFaceOf } from "../components/chat/SenderAvatar";
 import { AdminMark } from "../components/chat/AdminMark";
-import { panelCard, routineStacksReader } from "../lib/statusCards";
+import { isHiddenPlsEscrowProtocolMessage, panelCard, routineStacksReader } from "../lib/statusCards";
 import { rowPicker } from "../lib/chatRows";
 import { useComposerTranslation } from "../hooks/useComposerTranslation";
 import { keepSentOriginal } from "../lib/sentOriginals";
@@ -73,12 +73,23 @@ import { publicKeyLabel } from "../lib/publicKeyLabel";
 import { videoMetaOf } from "../lib/videoPoster";
 import { heldOriginal, messageSnippet, quoteFor, replyIndexer, replyTarget, type NameOf, type QuoteView } from "../lib/replies";
 import { useKeptEdit } from "../lib/keptEdits";
+import { readReply, replyNow, useKeptReply } from "../lib/keptReplies";
 import { buttonsViews, compactPresses } from "../lib/buttons";
 import { useForwarding } from "../hooks/useForwarding";
 import { useChatSearch } from "../hooks/useChatSearch";
 import { usePageShown } from "../hooks/usePageShown";
 import { ChatSearchBar, SearchIcon } from "../components/chat/ChatSearch";
 import { PinnedBar } from "../components/chat/PinnedBar";
+import { EscrowBarSlot } from "../components/chat/EscrowBarSlot";
+import { loadSettings } from "../lib/settings";
+// With the app language's escrow card strings (a chunk per language), so the dialog opens in them, not in English.
+const CreateEscrowModal = lazy(async () => {
+  const [m] = await Promise.all([
+    import("../components/CreateEscrowModal"),
+    import("../components/escrowCard/i18n").then((i18n) => i18n.loadEscrowCardLocale(loadSettings().language)),
+  ]);
+  return { default: m.CreateEscrowModal };
+});
 import { OfflineBanner } from "../components/OfflineBanner";
 import { ReconnectingBanner } from "../components/ReconnectingBanner";
 import { MessageAnnouncer } from "../components/chat/MessageAnnouncer";
@@ -126,6 +137,7 @@ function toChatMessage(message: StoredMessage, names: RosterNames): ChatMessage 
     nick: message.sender === "peer" && message.member ? names.author(message.member) : undefined,
     ...(mentions.length ? { mentions } : {}), ...(message.replyTo && { replyTo: message.replyTo }), ...(message.reactions && { reactions: message.reactions }),
     ...(message.edit && { edit: message.edit }), ...(message.forwarded && { forwarded: message.forwarded }), ...(message.card && { card: message.card }),
+    ...(message.escrowProtocol !== undefined && { escrowProtocol: message.escrowProtocol }),
     // A file or voice message a member announced (WISP 503): its bubble, its bytes fetched from whoever holds them.
     ...(message.file && { file: message.file }) };
 }
@@ -446,27 +458,49 @@ export function GroupChat() {
   // groups the last one's messages would still be here (the timeline would open on them, and never find where this
   // group was left). Until this group's own list comes, what the engine last sent for it.
   const [loaded, setLoaded] = useState<{ groupId: string; list: StoredMessage[] }>({ groupId: "", list: NO_MESSAGES });
-  const messages = loaded.groupId === groupId ? loaded.list : engine.messages.get(`group:${groupId}`) ?? NO_MESSAGES;
+  const rawMessages = loaded.groupId === groupId ? loaded.list : engine.messages.get(`group:${groupId}`) ?? NO_MESSAGES;
+  const groupEscrowScope = `group:${groupId}`;
+  const ingestedEscrowKey = useEngineValue((s) => {
+    if (!s?.escrows?.length) return "";
+    return s.escrows
+      .filter((e) => e.linkId === groupEscrowScope)
+      .map((e) => e.id)
+      .sort()
+      .join(",");
+  });
+  const ingestedEscrowIds = useMemo(
+    () => new Set(ingestedEscrowKey ? ingestedEscrowKey.split(",") : []),
+    [ingestedEscrowKey],
+  );
+  const pickVisibleMessage = useMemo(
+    () => rowPicker<StoredMessage, StoredMessage>((m) => (isHiddenPlsEscrowProtocolMessage(m, ingestedEscrowIds) ? undefined : m)),
+    [ingestedEscrowIds],
+  );
+  const messages = useMemo(() => pickVisibleMessage(rawMessages), [pickVisibleMessage, rawMessages]);
   /** This group's history is here: what comes in it from now on is news to a screen reader (MessageAnnouncer). */
   const historyIn = loaded.groupId === groupId || engine.messages.has(`group:${groupId}`);
   // A group with a history whose rows have not come yet (shown at start, the engine still starting): it says it is
   // loading, not an empty group.
   const reading = !historyIn && (group?.lastMessageAt ?? 0) > 0;
   const [readReplies] = useState(() => replyIndexer(true));
-  const quoteIndex = useMemo(() => readReplies(messages), [messages, readReplies]);
+  const quoteIndex = useMemo(() => readReplies(rawMessages), [rawMessages, readReplies]);
   /**
    * The message the composer answers (WISP 902 § Replies), read as the group has it now (as a 1:1 chat's, Chat.tsx): an
-   * edit shows in the bar, and a message deleted (for everyone, by its author or an admin) lets the bar go.
+   * edit shows in the bar, and a message deleted (for everyone, by its author or an admin) lets the bar go. Kept per
+   * group with its draft while the page is away or on another group (lib/keptReplies.ts), as an edit is; until this
+   * group's own list is read again, it stays as it was kept.
    */
-  const [chosenReply, setReplyingTo] = useState<StoredMessage | null>(null);
-  const replyingTo = useMemo(() => (chosenReply && heldOriginal(chosenReply, quoteIndex, true)) ?? null, [chosenReply, quoteIndex]);
-  useEffect(() => { if (chosenReply && !replyingTo) setReplyingTo(null); }, [chosenReply, replyingTo]);
+  const chat = `group:${groupId}`;
+  const [chosenReply, setReplyingTo, repliedIn] = useKeptReply<StoredMessage>(chat);
+  const replyingTo = useMemo(() => (chosenReply && (loaded.groupId !== groupId ? chosenReply : heldOriginal(chosenReply, quoteIndex, true))) ?? null,
+    [chosenReply, quoteIndex, loaded.groupId, groupId]);
+  useEffect(() => { if (chosenReply && !replyingTo) setReplyingTo(null); }, [chosenReply, replyingTo, setReplyingTo]);
   /**
    * The reply as it is when a message goes, not as a render's closure saw it: the composer sends what was queued one
-   * after the other, and only the first of them after Reply carries it.
+   * after the other, and only the first of them after Reply carries it. Read for the group it goes to (`replyNow`):
+   * what is still queued in a group left answers that group's reply, never the one chosen in the group open now.
    */
-  const replyingRef = useRef(replyingTo);
-  replyingRef.current = replyingTo;
+  readReply(chat, replyingTo);
   /**
    * The message of mine the composer edits (WISP 902 § Edits). Only while the group has it: deleted meanwhile, the edit
    * ends, its words with it, and the draft set aside comes back. Kept per group while the page is away or on another
@@ -475,17 +509,17 @@ export function GroupChat() {
   const [chosenEdit, setEditing] = useKeptEdit<StoredMessage>(`group:${groupId}`);
   const editing = chosenEdit && (loaded.groupId !== groupId || heldOriginal(chosenEdit, quoteIndex, true)) ? chosenEdit : null;
   useEffect(() => { if (chosenEdit && !editing) setEditing(null); }, [chosenEdit, editing, setEditing]);
-  useEffect(() => { setReplyingTo(null); }, [groupId]);
   // The group no longer takes my messages (removed, left on another device): the composer under the bars is off, and
   // they go. Not while it is off for a moment in a group still active (a join or removal past 16 members).
   const closed = !!rosterGroup && !rosterGroup.canSend && rosterGroup.status !== "active";
-  useEffect(() => { if (closed) { setReplyingTo(null); setEditing(null); } }, [closed, setEditing]);
+  useEffect(() => { if (closed) { setReplyingTo(null); setEditing(null); } }, [closed, setReplyingTo, setEditing]);
   // A bot's buttons (WISP 406 · Message Buttons): which one was chosen, and whether I may still press, from my replies.
   const [pickButtonRow] = useState(() => rowPicker<StoredMessage, StoredMessage>(m => m.card?.kind === "buttons" || m.replyTo ? m : undefined));
-  const buttonRows = useMemo(() => pickButtonRow(messages), [pickButtonRow, messages]);
+  const buttonRows = useMemo(() => pickButtonRow(rawMessages), [pickButtonRow, rawMessages]);
   const buttonsOf = useMemo(() => buttonsViews(buttonRows, m => replyRef(m, true)), [buttonRows]);
   const presses = useMemo(() => compactPresses(buttonRows, m => replyRef(m, true)), [buttonRows]);
   const [showMembers, setShowMembers] = useState(false);
+  const [showCreateEscrowModal, setShowCreateEscrowModal] = useState(false);
   /** The member whose name or picture above a message opened the members, marked there. */
   const [focusMember, setFocusMember] = useState<string>();
   /** The group's picture, large (AvatarViewer.tsx), and the header's avatar that opened it. */
@@ -668,19 +702,16 @@ export function GroupChat() {
 
   /** `extra.translated`: a translation from the composer's preview, whose original is kept beside it on this device. */
   const send = useCallback(async (text: string, mentions?: GroupMention[], extra?: { translated?: SentTranslation }): Promise<string | null> => {
-    const answering = replyingRef.current;
+    const answering = replyNow<StoredMessage>(`group:${groupId}`);
     try {
       const { error, messageId } = await engine.call("sendGroupMessage", { groupId, text, ...(mentions?.length && { mentions }), ...(answering && { replyTo: answering.id }) });
       if (!error && messageId && extra?.translated) keepSentOriginal(`group:${groupId}`, messageId, extra.translated);
-      if (!error && answering) {
-        if (replyingRef.current?.id === answering.id) replyingRef.current = null;
-        setReplyingTo(current => current?.id === answering.id ? null : current);
-      }
+      if (!error && answering) repliedIn(`group:${groupId}`, answering.id);
       // The engine says why in English: said here in the app's language (lib/errorText.ts).
       return error && problemLine(error, t);
     }
     catch (e) { return e instanceof Error ? problemLine(e, t) : t("group.chat.sendFailed"); }
-  }, [groupId, t]);
+  }, [groupId, repliedIn, t]);
   const { translation: composerTranslation, question: translateQuestion } = useComposerTranslation(`group:${groupId}`);
 
   // Files and voice messages (WISP 503): the 1:1 composer's, within the group's limit. The first thing sent after
@@ -689,18 +720,15 @@ export function GroupChat() {
   const sendFile = useCallback(async (source: File, voice?: VoiceMeta): Promise<string | null> => {
     if (!platform?.sendGroupFile) return null;
     if (source.size > GROUP_FILE_LIMITS.maxBytes) return t("chat.fileTooLarge", { size: formatFileSize(GROUP_FILE_LIMITS.maxBytes, t) });
-    const answering = replyingRef.current;
+    const answering = replyNow<StoredMessage>(`group:${groupId}`);
     try {
       // A video goes with its length, size and first frame, so members see it before they fetch it.
       const video = !voice && isPlayableVideoType(source.type) ? await videoMetaOf(source).catch(() => undefined) : undefined;
       await platform.sendGroupFile(groupId, source, { ...(voice && { voice }), ...(video && { video }), ...(answering && { replyTo: answering.id }) });
-      if (answering) {
-        if (replyingRef.current?.id === answering.id) replyingRef.current = null;
-        setReplyingTo(current => current?.id === answering.id ? null : current);
-      }
+      if (answering) repliedIn(`group:${groupId}`, answering.id);
       return null;
     } catch (e) { return problemLine(e, t); }
-  }, [platform, groupId, t]);
+  }, [platform, groupId, repliedIn, t]);
 
   // Typing (WISP 902 · Group Mesh § Typing): private groups only; a community does not carry it yet.
   const onTyping = useGroupTypingSender(rosterGroup?.profile === "mesh" && rosterGroup.status === "active" ? groupId : undefined);
@@ -851,7 +879,7 @@ export function GroupChat() {
   // Decline, and has nothing a member has (a field, Search, a folder). Over the history kept for a member invited back.
   const invited = !!group.invitation && !group.invitation.viaLink;
   // A member invited back keeps what was said while they were in (the engine gives such a group no status).
-  const invitedFresh = invited && !group.status && messages.length === 0;
+  const invitedFresh = invited && !group.status && rawMessages.length === 0;
   const noTimeline = joiningByLink || invitedFresh;
   const knockingAgain = !!group.invitation?.viaLink && !!group.status;
   const waitingWith = group.invitation?.waiting ?? 0;
@@ -1003,6 +1031,7 @@ export function GroupChat() {
       {!noTimeline && <ChatSearchBar search={search} nameOf={m => m.sender === "me" ? t("chat.reply.you") : m.nick ?? (group.name || t("group.chat.unnamed"))}
         noteLine={note => ownNotes.has(note.id) ? null : groupPayNoteLine(note, group, t)} />}
       {!noTimeline && <PinnedBar pin={group.pin} index={quoteIndex} onUnpin={canPin ? () => pinMessage(undefined, true) : undefined} returnFocus={optionsRef} />}
+      {!noTimeline && <EscrowBarSlot linkId={`group:${groupId}`} returnFocus={optionsRef} />}
 
       {connecting && !error &&<div role="status" data-testid="group-connecting" className="px-4 py-2 text-xs bg-surface-alt text-text-secondary border-b border-border">
         {community ? t("group.chat.connectingCommunity") : t("group.chat.connectingMembers")}
@@ -1124,11 +1153,17 @@ export function GroupChat() {
         } : undefined}
         onSendFile={platform?.sendGroupFile ? sendFile : undefined}
         paymentsUnavailable={others.length === 0 ? t("group.chat.nobodyElse") : undefined}
-        paymentComposer={close => <GroupPaymentComposer group={group} onClose={close} />} />}
+        paymentComposer={close => <GroupPaymentComposer group={group} onClose={close} />}
+        escrow={group.canSend ? { onOpen: () => setShowCreateEscrowModal(true), unavailable: others.length === 0 ? t("group.chat.nobodyElse") : others.length < 2 ? t("group.chat.escrowNeedThree") : undefined } : undefined} />}
       {/* Translate's question for a model that is not here yet. */}
       {translateQuestion}
 
       {showMembers && <GroupMembersDialog group={group} focusKey={focusMember} returnFocus={optionsRef} onClose={() => { setShowMembers(false); setFocusMember(undefined); }} />}
+      {showCreateEscrowModal && (
+        <Suspense fallback={null}>
+          <CreateEscrowModal linkId={`group:${groupId}`} onClose={() => setShowCreateEscrowModal(false)} />
+        </Suspense>
+      )}
       {viewingPicture && group.picture && <AvatarViewer src={group.picture} name={group.name || t("group.chat.unnamed")} returnFocus={avatarButton} onClose={() => setViewingPicture(false)} />}
       {sharing && (group.entryLink || shareShown) && <GroupShareDialog group={group} created={sharing === "created"} returnFocus={shareBack} onClose={closeShare} />}
       {confirmLeave && <LeaveGroupDialog group={group} returnFocus={optionsRef} onClose={() => setConfirmLeave(false)}

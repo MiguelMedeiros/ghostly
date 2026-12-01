@@ -33,6 +33,51 @@ describe('SSH key lookups on GitHub and GitLab', () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
+  /** A slow forge: it answers when the test says, or the request ends with its caller's abort. */
+  function slowForge() {
+    let answerNow!: () => void;
+    const answered = new Promise<void>(resolve => { answerNow = resolve; });
+    let asked = 0;
+    const fetch: IdentityFetch = async (_url, options) => {
+      asked += 1;
+      await new Promise<void>((resolve, reject) => {
+        void answered.then(resolve);
+        options?.signal?.addEventListener('abort', () => reject(options.signal!.reason), { once: true });
+      });
+      return answer([{ key: other.line }]);
+    };
+    return { fetch, answer: answerNow, asked: () => asked };
+  }
+
+  it('a lookup called off by the check that started it leaves a check that joined it its own answer', async () => {
+    const slow = slowForge();
+    const first = new AbortController(), second = new AbortController();
+    const firstCheck = checkSshForge('github', 'octo', mine, slow.fetch, first.signal).catch((e: unknown) => e);
+    const joined = checkSshForge('github', 'octo', mine, slow.fetch, second.signal);
+    await vi.waitFor(() => expect(slow.asked()).toBe(1));
+    first.abort();
+    await firstCheck;
+    slow.answer();
+    await expect(joined).resolves.toBe('not-listed');
+    expect(slow.asked()).toBe(2);
+  });
+
+  it('a check called off itself while joined to a called-off lookup fails, and the next one asks afresh', async () => {
+    const slow = slowForge();
+    const first = new AbortController(), second = new AbortController();
+    const firstCheck = checkSshForge('github', 'octo', mine, slow.fetch, first.signal).catch((e: unknown) => e);
+    const joined = checkSshForge('github', 'octo', mine, slow.fetch, second.signal).catch((e: unknown) => e);
+    await vi.waitFor(() => expect(slow.asked()).toBe(1));
+    second.abort();
+    first.abort();
+    expect(await firstCheck).toBeInstanceOf(IdentityCheckUnavailable);
+    expect(await joined).toBeInstanceOf(IdentityCheckUnavailable);
+    expect(slow.asked()).toBe(1);
+    slow.answer();
+    await expect(checkSshForge('github', 'octo', mine, slow.fetch)).resolves.toBe('not-listed');
+    expect(slow.asked()).toBe(2);
+  });
+
   it('throws, never links, when the forge cannot answer properly', async () => {
     await expect(checkSshForge('github', 'x', mine, serve(() => answer({}, 403)))).rejects.toThrow(/api.github.com is limiting lookups/);
     await expect(checkSshForge('github', 'x', mine, serve(() => answer({}, 500)))).rejects.toThrow(/HTTP 500/);

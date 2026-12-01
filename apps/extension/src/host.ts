@@ -10,7 +10,7 @@ import { languageTag, textDirection } from "../../ui/src/lib/documentLanguage";
 import { translatorFor } from "../../ui/src/locales";
 import { activeNamespace, markEngineRestart, pageNamespace, pageProfileIsCurrent, startAsProfileInUse } from "./profile";
 import { setServiceWindowsCloser } from "../../ui/src/lib/serviceWindows";
-import { allowLocalAccess, forgetLocalAccess, releaseUnusedLocalAccess, withLocalAccess } from "./localAccess";
+import { allowLocalAccess, forgetLocalAccess, localAccessPatterns, releaseUnusedLocalAccess, withLocalAccess } from "./localAccess";
 import { localOriginAllowed } from "./localAllowList";
 import { activeProfileId } from "../../ui/src/lib/profiles";
 import { openedServices, type Opened } from "../../ui/src/lib/openedServices";
@@ -114,8 +114,9 @@ export const extensionHost: BrowserHost = {
 
   // Chrome's own prompt, and only from a user gesture: it comes first. The exact address goes on this page's profile's
   // list, the only addresses its peer reaches (localAllowList.ts): never on the one another tab switched to meanwhile.
+  // A loopback name is asked with the other two, in one prompt: the app may redirect to itself on another (localAccess.ts).
   async requestLocalAccess(originPattern, origin) {
-    const granted = await chrome.permissions.request({ origins: [originPattern] });
+    const granted = await chrome.permissions.request({ origins: localAccessPatterns(originPattern) });
     if (granted) await allowLocalAccess(pageNamespace(), origin);
     return granted;
   },

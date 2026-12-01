@@ -6,6 +6,7 @@
     "connectingCommunity": "Você entrou. As mensagens saem quando um membro for alcançado.",
     "connectingMembers": "Você entrou. As mensagens saem quando um membro for alcançado.",
     "editFailed": "Não foi possível editar a mensagem",
+    "escrowNeedThree": "O contrato escrow requer pelo menos 3 membros no grupo",
     "gone": "Este grupo não está mais neste dispositivo.",
     "invitation": "Convite de {{contact}}",
     "invitationUnknown": "Convite de um contato",

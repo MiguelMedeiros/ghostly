@@ -1036,7 +1036,7 @@ export function knownErrorParts(cause: unknown, t: Translate = english, network?
   const key = known && ENGINE[known.code];
   if (known && key) {
     const amount = (value: string) => { const digits = value.replace(/\D/g, ""); return digits ? formatAmount(Number(digits), t.language ?? "en") : value; };
-    const values = Object.fromEntries(Object.entries(known.values).map(([name, value]) => [name, AMOUNTS.has(name) ? amount(value) : value]));
+    const values = { unit: satsIn(t, network ?? "mainnet"), ...Object.fromEntries(Object.entries(known.values).map(([name, value]) => [name, AMOUNTS.has(name) ? amount(value) : value])) };
     const next = ENGINE_NEXT[known.code];
     return { title: t(key, values), ...(next && { next: t(next, values) }), ...(ENGINE_DETAIL.has(known.code) && { detail: raw }) };
   }

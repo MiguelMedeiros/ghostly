@@ -108,6 +108,7 @@
     "allow": "Autoriser",
     "askAgain": "{{app}} demande à lire « {{name}} » à nouveau",
     "askAgainMore": "{{app}} demande à lire « {{name}} » et {{count}} autres à nouveau",
+    "askAgainMore_one": "{{app}} demande à lire « {{name}} » et {{count}} autre à nouveau",
     "askFiles": "{{app}} demande à lire des fichiers",
     "askFolder": "{{app}} demande à lire un dossier",
     "chooseFiles": "Choisir des fichiers",

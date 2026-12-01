@@ -127,3 +127,4 @@ export * from "./x401Presentation";
 export * from "./x401Request";
 export * from "./relaySubscribe";
 export * from "./plsEscrow";
+export * from "./cashuOnchainSwap";

@@ -265,6 +265,8 @@ describe("the Spark panel", () => {
     await user.click(screen.getByLabelText("Spark address or invoice"));
     await user.paste(INVOICE);
     expect(screen.getByTestId("spark-invoice-summary")).toHaveTextContent("Invoice for 1,234 test sats · probe");
+    // The memo is the invoice maker's text: in its own isolate, as a history row's.
+    expect(screen.getByTestId("spark-invoice-summary").querySelector("bdi")).toHaveTextContent(/^probe$/);
     expect(screen.queryByTestId("spark-amount")).toBeNull();
     await user.click(screen.getByTestId("spark-review"));
     expect(engine.callsTo("preparePayment")[0]).toMatchObject({ amount: 1_234, target: { address: INVOICE } });
@@ -306,6 +308,27 @@ describe("the Spark panel", () => {
     await screen.findByText("Histórico");
     expect(screen.getAllByTestId("spark-history-row")[0]).toHaveTextContent("Lightning · pendente · taxa 1.500");
     expect(screen.getAllByTestId("spark-history-row")[1]).toHaveTextContent("Spark · falhou");
+  });
+
+  it("a history row's memo is the invoice maker's text: isolated and without direction controls, so the status and fee keep their order", () => {
+    const CONTROLS = /[\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
+    const row = (id: string, memo: string, status: "completed" | "pending" | "failed" = "failed", fee = 3) =>
+      ({ id, direction: "out" as const, amount: 300, fee, at: Date.UTC(2026, 8, 24), status, via: "lightning" as const, memo });
+    const history = [row("t1", "Refund\u202e"), row("t2", "\u2066pay\u200f back"), row("t3", "غداء", "pending", 0), row("t4", "\u202e\u2067")];
+    renderApp(<SparkWalletPanel wallet={wallet} state={ready({ history })} />);
+    const rows = screen.getAllByTestId("spark-history-row");
+    const line = (i: number) => rows[i].children[1];
+    expect(line(0).textContent).toBe("Lightning · Refund · failed · fee 3");
+    expect(line(1).textContent).toBe("Lightning · pay back · failed · fee 3");
+    for (const i of [0, 1]) expect(line(i).textContent).not.toMatch(CONTROLS);
+    // Each memo in its own isolate, the status and fee outside it.
+    expect([...line(0).querySelectorAll("bdi")].map((b) => b.textContent)).toEqual(["Refund"]);
+    expect([...line(1).querySelectorAll("bdi")].map((b) => b.textContent)).toEqual(["pay back"]);
+    // A memo in another script still shows, isolated; one of controls alone leaves no empty part between the dots.
+    expect(line(2).textContent).toBe("Lightning · غداء · pending");
+    expect(line(2).querySelector("bdi")).toHaveTextContent("غداء");
+    expect(line(3).textContent).toBe("Lightning · failed · fee 3");
+    expect(line(3).querySelector("bdi")).toBeNull();
   });
 });
 

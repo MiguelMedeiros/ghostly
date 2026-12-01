@@ -1,7 +1,7 @@
 import type { Language } from "../lib/settings";
-import type { StudioChatContext, StudioTabId } from "./plsEscrowStudio/PlsEscrowStudio";
+import type { StudioChatContext, StudioMode, StudioTabId } from "./plsEscrowStudio/PlsEscrowStudio";
 
-export type { StudioChatContext, StudioTabId };
+export type { StudioChatContext, StudioMode, StudioTabId };
 
 export const PLS_ESCROW_STUDIO_ID = "pls-escrow-studio" as const;
 
@@ -81,7 +81,12 @@ export function studioLauncherCopy(language: Language): LauncherCopy {
   return LAUNCHER_COPY[language] ?? LAUNCHER_COPY.en;
 }
 
-/** Dynamic chunk boundary: `PlsEscrowStudio` and `@ghostly/core`'s `plsEscrow` load only when opened. */
-export function loadPlsEscrowStudio() {
-  return import("./plsEscrowStudio/PlsEscrowStudio");
+/**
+ * Dynamic chunk boundary: `PlsEscrowStudio` loads only when opened, then `language`'s Studio strings (a chunk per
+ * language), so it opens in them rather than in English first.
+ */
+export async function loadPlsEscrowStudio(language: Language = "en") {
+  const studio = await import("./plsEscrowStudio/PlsEscrowStudio");
+  await studio.loadStudioLocale(language);
+  return studio;
 }

@@ -6,6 +6,7 @@
     "connectingCommunity": "参加しました。メンバーにつながるとメッセージが送信されます。",
     "connectingMembers": "参加しました。メンバーにつながるとメッセージが送信されます。",
     "editFailed": "メッセージを編集できませんでした",
+    "escrowNeedThree": "エスクローにはグループ内に3人以上のメンバーが必要です",
     "gone": "このグループはこの端末から削除されました。",
     "invitation": "{{contact}} からの招待",
     "invitationUnknown": "連絡先からの招待",

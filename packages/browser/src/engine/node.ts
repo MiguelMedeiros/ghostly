@@ -37,7 +37,7 @@ import { type SetMovePorts } from "../devices/remove";
 import { isRestoreUnchecked, type TurnPeek } from "../devices/restoreGuard";
 import { type HandoffTakerFacts, type HandoffWalletPlan } from "../devices/handoffWallets";
 import { type GroupCallModerationResult, type GroupCallOccupancyResult, type GroupCallPass } from "./groupCall";
-import type { CompanionPairParams, CompanionStatusView, CompanionSyncResultView, ContactLinkView, EngineState, GroupEdgeView, LinkView, MessageDetailsView, MessageFile, CardIndexRow, SavedMessage, MessagePage, MessageReply, GroupView, Settings, SettingsPatch, StoredLink, StoredMessage, StoredPin, StoredService, WalletCreate, WalletRemove, WalletTestCoins, TestCoinsResult, WalletInstanceView, WalletTx, WalletType, WalletView, PublicGraphView, PublicPostImageView, PublicPostsView } from "../shared/types";
+import type { CashuOnchainQuoteRequest, CashuOnchainQuoteView, CashuOnchainSwapView, CashuOnchainWithdrawRequest, CompanionPairParams, CompanionStatusView, CompanionSyncResultView, ContactLinkView, EngineState, GroupEdgeView, LinkView, MessageDetailsView, MessageFile, CardIndexRow, PendingOnchainSwapView, SavedMessage, MessagePage, MessageReply, GroupView, Settings, SettingsPatch, StoredLink, StoredMessage, StoredPin, StoredService, WalletCreate, WalletRemove, WalletTestCoins, TestCoinsResult, WalletInstanceView, WalletTx, WalletType, WalletView, PublicGraphView, PublicPostImageView, PublicPostsView } from "../shared/types";
 import type { WakeSubscription } from "../shared/types";
 import { EditQueue } from "./edits";
 import { type RemovedQuotes } from "./removals";
@@ -76,6 +76,7 @@ import {
   type EscrowMarketPostResult,
   type EscrowProposeRequest,
   type EscrowSettleRequest,
+  type EscrowSweepRequest,
   type EscrowView,
 } from "./escrowOps";
 import type { PlsMarketListingFrame, PlsMarketListingType } from "@ghostly/core";
@@ -1146,6 +1147,10 @@ export class GhostlyNode implements EngineImplementation {
   askToPay(params: { linkId: string; amount: number; method: "arkade" | "usdt" | "bark" | "bitcoin" | "spark" | "fedimint"; memo?: string; timestamp: number; network?: WalletNetwork }) { return this.walletOps.askToPay(params); }
   payRequest(params: { linkId: string; paymentId: string; via?: "lightning"; maxFee?: number; network?: WalletNetwork; confirmedReal?: boolean; card?: string }) { return this.walletOps.payRequest(params); }
   reclaimPayment(arg0: { paymentId: string }): Promise<void> { return this.walletOps.reclaimPayment(arg0); }
+  quoteCashuToOnchain(params: CashuOnchainQuoteRequest): Promise<CashuOnchainQuoteView> { return this.walletOps.quoteCashuToOnchain(params); }
+  withdrawCashuToOnchain(params: CashuOnchainWithdrawRequest): Promise<CashuOnchainSwapView> { return this.walletOps.withdrawCashuToOnchain(params); }
+  listPendingOnchainSwaps(params?: { network?: WalletNetwork; includeTerminal?: boolean }): Promise<PendingOnchainSwapView[]> { return this.walletOps.listPendingOnchainSwaps(params); }
+  recoverPendingOnchainSwaps(params?: { network?: WalletNetwork }): Promise<PendingOnchainSwapView[]> { return this.walletOps.recoverPendingOnchainSwaps(params); }
   addService(arg0: { name: string; target: string }): { serviceId: string } { return this.appOps.addService(arg0); }
   removeService(arg0: { serviceId: string }): void { return this.appOps.removeService(arg0); }
   setServiceShared(arg0: { serviceId: string; peerPubKeyZ32: string; shared: boolean }): void { return this.appOps.setServiceShared(arg0); }
@@ -1288,6 +1293,7 @@ export class GhostlyNode implements EngineImplementation {
   escrowDispute(params: EscrowDisputeRequest): Promise<EscrowCommandResult> { return this.escrowOps.escrowDispute(params); }
   escrowArbitrate(params: EscrowArbitrateRequest): Promise<EscrowActionResult> { return this.escrowOps.escrowArbitrate(params); }
   escrowCancel(params: { id: string; linkId?: string; reason?: string }): Promise<EscrowCommandResult> { return this.escrowOps.escrowCancel(params); }
+  escrowSweepPayout(params: EscrowSweepRequest): Promise<EscrowActionResult> { return this.escrowOps.escrowSweepPayout(params); }
   escrowMarketPost(params: EscrowMarketPostRequest): Promise<EscrowMarketPostResult> { return this.escrowOps.escrowMarketPost(params); }
   escrowMarketList(params?: { linkId?: string; listingType?: PlsMarketListingType; search?: string }): Promise<PlsMarketListingFrame[]> { return this.escrowOps.escrowMarketList(params); }
   escrowMarketClose(params: { linkId: string; id: string }): Promise<EscrowMarketPostResult> { return this.escrowOps.escrowMarketClose(params); }

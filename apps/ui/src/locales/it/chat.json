@@ -190,6 +190,7 @@
     "preparing": "Preparazione… {{progress}}",
     "queuedHere": "In attesa del suo turno · {{done}} completato",
     "queuedThere": "In coda da {{name}} · {{done}} completato",
+    "rate": "{{size}}/s",
     "resendHint": "Lo offre di nuovo. Riprende da ciò che il tuo contatto ha già.",
     "restoring": "Caricamento… · {{size}}",
     "resume": "Riprendi",
@@ -228,6 +229,7 @@
     "search": "Cerca chat",
     "select": "Seleziona",
     "selected": "{{count}} selezionati",
+    "selected_one": "{{count}} selezionato",
     "send": "Invia",
     "sentTo": "Inviato a {{names}}",
     "title": "Inoltra a…"
@@ -256,6 +258,7 @@
   "jump": {
     "bottom": "Scorri in fondo",
     "count": "{{count}} nuovi",
+    "count_one": "{{count}} nuovo",
     "new": "{{count}} nuovi messaggi, scorri in fondo",
     "newOne": "1 nuovo messaggio, scorri in fondo"
   },
@@ -366,6 +369,7 @@
     "arkAddress": "Indirizzo Ark",
     "bitcoinAddress": "₿ Indirizzo Bitcoin",
     "ecash": "⚡ Ecash",
+    "escrow": "🔒 Deposito Taproot",
     "invoice": "⚡ Fattura Lightning",
     "lightningAddress": "Indirizzo Lightning",
     "lightningOffer": "⚡ Offerta Lightning",

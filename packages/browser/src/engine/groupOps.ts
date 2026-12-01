@@ -153,6 +153,7 @@ export class GroupOps {
     },
     edgeNick: linkId => this.node.links.get(linkId)?.presence.nick || undefined,
     storeMessage: (message, live, place) => this.node.storeNewMessage(message, live, place),
+    isEscrowProtocol: (linkId, id) => this.node.escrowOps.isAcceptedProtocolMessage(linkId, id),
     completeMessage: message => this.node.completeGroupMessage(message),
     // A row of its own, small: written with no disk sync of its own (the frame is a copy others hold too).
     forgetFrame: async (linkId, id) => { await this.node.storage.patchMessage(linkId, id, stored => stored.frame ? { frame: undefined } : null, true); },
@@ -222,8 +223,13 @@ export class GroupOps {
       const groupId = chat.slice("group:".length), patched = patchRemoval(this.groups.removals(groupId), id, change, chat);
       if (!patched) {
         const updated = await this.node.storage.patchMessage(chat, id, change);
-        if (updated?.sender === "peer" && updated.card?.kind === "escrow") {
-          void this.node.escrowOps.onPeerCardObserved(chat, updated.card).catch(() => {});
+        if (updated?.sender === "peer") {
+          if (updated.card?.kind === "escrow") {
+            void this.node.escrowOps.onPeerCardObserved(chat, updated.card).catch(() => {});
+          }
+          if (typeof updated.text === "string" && updated.text.includes("```pls-escrow-card")) {
+            void this.node.escrowOps.onPeerTextCardEdited(chat, updated.text).catch(() => {});
+          }
         }
         return updated;
       }

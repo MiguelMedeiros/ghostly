@@ -190,6 +190,7 @@
     "preparing": "Préparation… {{progress}}",
     "queuedHere": "En attente de son tour · {{done}} fait",
     "queuedThere": "En file chez {{name}} · {{done}} fait",
+    "rate": "{{size}}/s",
     "resendHint": "Le propose à nouveau. Reprend à partir de ce que votre contact a déjà.",
     "restoring": "Chargement… · {{size}}",
     "resume": "Reprendre",
@@ -228,6 +229,7 @@
     "search": "Rechercher des discussions",
     "select": "Sélectionner",
     "selected": "{{count}} sélectionnés",
+    "selected_one": "{{count}} sélectionné",
     "send": "Envoyer",
     "sentTo": "Envoyé à {{names}}",
     "title": "Transférer à…"
@@ -256,6 +258,7 @@
   "jump": {
     "bottom": "Aller en bas",
     "count": "{{count}} nouveaux",
+    "count_one": "{{count}} nouveau",
     "new": "{{count}} nouveaux messages, aller en bas",
     "newOne": "1 nouveau message, aller en bas"
   },
@@ -366,6 +369,7 @@
     "arkAddress": "Adresse Ark",
     "bitcoinAddress": "₿ Adresse Bitcoin",
     "ecash": "⚡ Ecash",
+    "escrow": "🔒 Séquestre Taproot",
     "invoice": "⚡ Facture Lightning",
     "lightningAddress": "Adresse Lightning",
     "lightningOffer": "⚡ Offre Lightning",

@@ -17,16 +17,37 @@
     "fundEscrow": "تمويل ضمان Signet",
     "fundFromWallet": "تمويل من محفظة Testnet",
     "joinArbitrator": "الانضمام كمحكم",
+    "joinBuyer": "انضم كمشتري",
     "joinSeller": "الانضمام كبائع",
     "openDispute": "فتح نزاع",
     "refundBuyer": "رد المبلغ للمشتري",
     "releaseSeller": "تحرير المبلغ للبائع",
     "submitDispute": "إرسال النزاع",
-    "submitJoin": "ربط المفتاح والانضمام",
+    "sweepPayout": "سحب الدفعة",
     "verifyFile": "التحقق من الملف"
   },
+  "bar": {
+    "amountNetwork": "{{sats}} ساتوشي تجريبي · {{network}}",
+    "blocked": "تنبيه العنوان",
+    "chooseRole": "انضمام",
+    "collapse": "إخفاء تفاصيل الضمان",
+    "ctaArbitrate": "تحكيم",
+    "ctaCosign": "توقيع مشترك",
+    "ctaFund": "تمويل",
+    "ctaRefund": "رد",
+    "ctaRelease": "تحرير",
+    "ctaSweep": "سحب",
+    "expand": "عرض تفاصيل الضمان",
+    "keysProgress": "{{count}}/3 مفاتيح",
+    "minimize": "تصغير شريط الضمان",
+    "nextEscrow": "عقد الضمان التالي",
+    "prevEscrow": "عقد الضمان السابق",
+    "restorePill": "ضمان",
+    "settledCheck": "تمت التسوية ✓",
+    "settling": "قيد التسوية",
+    "switcherLabel": "{{current}}/{{total}}"
+  },
   "card": {
-    "addressLabel": "خزنة Taproot من 2 من 3",
     "bondPlus": "+ {{sats}} ساتوشي ضمان إضافي",
     "collateral": "{{sats}} ساتوشي تجريبي",
     "confirmations": "{{current}}/{{min}} تأكيد",
@@ -50,6 +71,31 @@
     "pendingTitle": "مقترح توقيع مشترك 1 من 2 قيد الانتظار",
     "reviewPrompt": "تحقق من عنوان المستلم الدقيق ومبلغ الساتوشي ورسوم التعدين قبل التوقيع المشترك."
   },
+  "create": {
+    "advancedToggle": "خيارات متقدمة",
+    "amountLabel": "المبلغ (ساتوشي تجريبي)",
+    "arbitratorInvalid": "يجب أن يتكون مفتاح المحكم من 52 حرفا صالحا (أو اتركه فارغا لينضم أحد أعضاء المجموعة).",
+    "arbitratorLabel": "مفتاح المحكم (z32)",
+    "arbitratorPlaceholder": "الصق مفتاح Ghostly المكون من 52 حرفا",
+    "csvBlocksHint": "عدد الكتل قبل فتح استرداد المشتري التلقائي (144 كتلة تقارب يوما واحدا).",
+    "csvBlocksLabel": "مهلة CSV (كتل)",
+    "errorAmount": "أدخل عددا صحيحا لا يقل عن 546 ساتوشي تجريبي.",
+    "errorCsvBlocks": "يجب أن تكون مهلة CSV بين 1 و52560 كتلة.",
+    "errorTerms": "اكتب شروط العقد (من 1 إلى 500 حرف).",
+    "modalTitle": "عقد ضمان جديد",
+    "mode2of3": "2 من 3 مع محكم",
+    "mode2of3Csv": "2 من 3 + مهلة CSV",
+    "mode2of3CsvHint": "خزنة 2 من 3 مع محكم بالإضافة إلى استرداد CSV تلقائي للمشتري بعد المهلة.",
+    "mode2of3Hint": "خزنة بين المشتري والبائع والمحكم مع تحكيم 2 من 3.",
+    "modeLabel": "نموذج العقد",
+    "networkBadge": "شبكة تجريبية / {{network}}",
+    "networkLabel": "شبكة الاختبار",
+    "payoutHint": "اتركه فارغا للاستلام مباشرة في محفظة البيتكوين المتصلة أو عنوان Taproot قابل للسحب.",
+    "payoutLabel": "عنوان استلام مخصص (اختياري)",
+    "submit": "إنشاء العقد",
+    "termsLabel": "الشروط والتسليمات",
+    "termsPlaceholder": "اشرح ما سيتم تسليمه ومتى يتم تحرير الأموال..."
+  },
   "dispute": {
     "addEvidenceHash": "إضافة مرجع SHA-256",
     "addStatement": "تجزئة البيان",
@@ -69,6 +115,24 @@
     "verifiedMatch": "تم التحقق من تطابق SHA-256",
     "verifiedMismatch": "بصمة SHA-256 غير متطابقة"
   },
+  "errors": {
+    "address_in_use": "تم استخدام عنوان Taproot هذا مسبقاً في عقد ضمان آخر.",
+    "address_mismatch": "فشل التحقق من عنوان Taproot. لا ترسل أي أموال.",
+    "amount_out_of_range": "مبلغ الضمان خارج النطاق المسموح به.",
+    "duplicate_pubkey": "لقد حجزت دوراً بالفعل في عقد الضمان هذا.",
+    "dust_amount": "المبلغ أقل من الحد الأدنى البالغ 546 ساتوشي.",
+    "fee_above_cap": "رسوم التعدين تتجاوز الحد الأقصى المسموح به.",
+    "fee_below_relay_floor": "رسوم التعدين أقل من الحد الأدنى للنقل.",
+    "invalid_address": "أدخل عنوان استلام صالحاً لشبكة Bitcoin Testnet أو Signet.",
+    "invalid_psbt_or_tx": "معاملة بيتكوين أو بيانات PSBT غير صالحة.",
+    "invalid_signature": "هذا الدور مخصص لمشارك آخر.",
+    "invalid_terms_hash": "أدخل شروط عقد صالحة أو تجزئة SHA-256 من 64 حرفاً.",
+    "invalid_timelock": "عدد كتل المهلة الزمنية CSV خارج النطاق.",
+    "invalid_transition": "هذا الإجراء غير متاح في الحالة الحالية للعقد.",
+    "mainnet_disabled": "عناوين شبكة Bitcoin الرئيسية معطلة (Testnet/Signet فقط).",
+    "network_mismatch": "عنوان الاستلام لا يطابق شبكة الاختبار المحددة.",
+    "unknown_network": "شبكة بيتكوين غير مدعومة."
+  },
   "fund": {
     "amountExact": "الإيداع الدقيق: {{sats}} ساتوشي تجريبي",
     "broadcastRaw": "بث معاملة خام",
@@ -80,8 +144,7 @@
     "rawTxPlaceholder": "020000000001..."
   },
   "join": {
-    "modalBody": "الانضمام يربط مفتاح BIP-340 x-only جديدا بدور {{role}} ويوقع بصمة العقد القياسية فور اكتمال المفاتيح الثلاثة.",
-    "modalTitle": "الانضمام إلى الضمان بدور {{role}}",
+    "customPayoutToggle": "عنوان استلام مخصص (اختياري)",
     "payoutHint": "اتركه فارغا لاشتقاق عنوان استلام Taproot مخصص لهذا العقد.",
     "payoutLabel": "عنوان استلام {{network}} اختياري",
     "payoutPlaceholder": "tb1p..."
@@ -104,6 +167,7 @@
     "arbitrator": "المحكم",
     "bound": "مفتاح مربوط",
     "buyer": "المشتري",
+    "me": "أنت",
     "observer": "مراقب",
     "open": "مقعد متاح",
     "seller": "البائع",
@@ -118,5 +182,14 @@
     "proposed": "بانتظار الانضمام",
     "settled": "تمت التسوية",
     "settling": "قيد التوقيع المشترك"
+  },
+  "sweep": {
+    "addressLabel": "عنوان {{network}} المستلم",
+    "addressPlaceholder": "tb1p... أو tb1q...",
+    "body": "اسحب الأموال المسواة من عنوان Taproot الاحتياطي الحتمي إلى أي محفظة خارجية.",
+    "doneTx": "تم بث معاملة السحب: {{txid}}",
+    "modalTitle": "سحب دفعة الضمان",
+    "sourceLabel": "عنوان Taproot الاحتياطي",
+    "submit": "مراجعة السحب"
   }
 }

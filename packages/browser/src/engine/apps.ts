@@ -1,5 +1,5 @@
 import {
-  APP_BUNDLE_LIMITS, APP_BUNDLE_MAGIC, APP_ICON_PATH, APP_STORE_LIMITS, appDigest, appViewOf, appFingerprint, appRef, appRefPublisher, appRevocationFor, appStoreDecision,
+  APP_BUNDLE_LIMITS, APP_BUNDLE_MAGIC, APP_ICON_PATH, APP_STORE_LIMITS, appDigest, appViewOf, appFingerprint, appRef, appRefPublisher, appRevocationFor, appsListed, appStoreDecision,
   addedAppPermissions, appUpdateDecision, canonicalJson, canonicalJsonBytes, checkAppBeforeRun, isAppHash, isAppKey, isAppRef, planAppUpdate, readAppBundleAsync, readAppRevocation, readAppRevocationShape,
   appRevocationsFileEntries,
   pacer, readAppStoreSteps, readCanonicalJson, sha256Paced, toBase64Url, utf8Decode, utf8Encode,
@@ -286,6 +286,8 @@ export interface AppStoreSummary {
   fetchedAt?: number;
   apps: AppListing[];
   removed: AppRemoval[];
+  /** The versions its index revokes (absent: none): the Apps page leaves them out of its listing, as the website's store page does. */
+  revoked?: SignedAppRevocation[];
   equivocation?: { sequence: number; at: number };
   problem?: string;
   problemStatus?: number;
@@ -906,6 +908,12 @@ export class Apps {
    * `REVOCATION_FILES_KEPT.bytes` of files, the oldest dropped first (one dropped is downloaded again); none outside a check.
    */
   private revocationReads: Map<string, { bytes: number; read: Promise<Uint8Array> }> | null = null;
+  /**
+   * The SHA-256 of each `ghostly-revoke.json` downloaded, by its bytes: `fetchRevocationsOnce` hands the same bytes to
+   * every app of the folder in an update check, so the file is hashed once in a check, not once per app. Held only as
+   * long as those bytes are (a check's downloads go with it); a hash that failed is not kept.
+   */
+  private readonly revocationIds = new WeakMap<Uint8Array, Promise<string>>();
   /**
    * What a `ghostly-revoke.json` at a commit (jsDelivr, `isPinnedAppUrl`) answered this engine for an app (`<url> <ref>`):
    * its verified revocations of that app, or null when none is published there. Such a file never changes. An app a
@@ -1645,7 +1653,7 @@ export class Apps {
    * read again is only parsed, with no signature checked.
    */
   private async readRevocationsFile(ref: string, bytes: Uint8Array): Promise<SignedAppRevocation[] | null> {
-    const id = toBase64Url(await sha256Paced(bytes));
+    const id = await this.revocationsFileId(bytes);
     const verdict = this.revocationVerdicts.get(id);
     if (verdict === false) return null;
     const key = `${id} ${ref}`;
@@ -1670,6 +1678,17 @@ export class Apps {
       held -= file.bytes;
     }
     return out;
+  }
+
+  /** The SHA-256 of a `ghostly-revoke.json`'s bytes, hashed once for the same bytes (`revocationIds`). */
+  private revocationsFileId(bytes: Uint8Array): Promise<string> {
+    const ids = this.revocationIds;
+    const held = ids.get(bytes);
+    if (held) return held;
+    const id = sha256Paced(bytes).then((digest) => toBase64Url(digest));
+    ids.set(bytes, id);
+    id.catch(() => { if (ids.get(bytes) === id) ids.delete(bytes); });
+    return id;
   }
 
   /** `splitRevocations`, read once per update check for the same bytes (`revocationSplits`). */
@@ -1728,6 +1747,7 @@ export class Apps {
       ...(s.fetchedAt !== undefined && { fetchedAt: s.fetchedAt }),
       apps: index?.apps ?? [],
       removed: index?.removed ?? [],
+      ...(index?.revoked.length && { revoked: index.revoked }),
       ...(s.equivocation && { equivocation: { sequence: s.equivocation.sequence, at: s.equivocation.at } }),
       ...(s.problem && { problem: s.problem }),
       ...(s.problemStatus !== undefined && { problemStatus: s.problemStatus }),
@@ -1769,9 +1789,10 @@ export class Apps {
     if (other && held.equivocation?.digest !== digest) await this.putStore(this.withIndex(held, index, digest));
     // A store removed takes back no index older than the last one taken from it (`addStore`): Add is not offered for it.
     const seen = held?.removed && held.seen && appStoreDecision({ key: held.key, ...held.seen }, { key: index.key, sequence: index.sequence, digest });
+    // What Add says the store lists is what the Apps page will show of it (`appsListed`): not a version its index revokes.
     return {
       url: at, key: index.key, fingerprint: appFingerprint(index.key), name: index.name, kind: index.kind, sequence: index.sequence,
-      expires: index.expires, expired: read.store.expired, apps: index.apps.length, ...(index.description !== undefined && { description: index.description }),
+      expires: index.expires, expired: read.store.expired, apps: appsListed(index.apps, index.revoked).length, ...(index.description !== undefined && { description: index.description }),
       ...(held && !held.removed && { held: held.index ? { sequence: held.index.sequence, ...(other && { equivocation: true as const }) } : {} }),
       ...((seen === "rollback" || seen === "equivocation") && { refused: seen }),
     };

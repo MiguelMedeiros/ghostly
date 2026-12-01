@@ -272,6 +272,21 @@ export function encodeCompanionPairingCode(params: {
   return `${base}:${toBase64Url(utf8Encode(params.name.trim().slice(0, 64)))}`;
 }
 
+/**
+ * The secret carried inside a pairing code: one that does not decode means the code is damaged, not the separate
+ * Shared secret field (which keeps `companion-bad-secret`). A `<hidden>` one still says how to reveal it.
+ */
+function decodeCodeSecret(raw: string): Uint8Array {
+  try {
+    return decodeCompanionSecret32(raw, "deviceSetSecret");
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith("companion-bad-secret: ")) {
+      throw Object.assign(new Error("companion-bad-code: Invalid deviceSetSecret in pairing code."), { cause: error });
+    }
+    throw error;
+  }
+}
+
 export function parseCompanionPairingCode(
   raw: string,
   defaultPeerRole: CompanionRole = "companion",
@@ -288,7 +303,7 @@ export function parseCompanionPairingCode(
     if (roleRaw !== "companion" && roleRaw !== "client") {
       throw new Error("companion-bad-code: Invalid role in pairing code.");
     }
-    const secret = decodeCompanionSecret32(secretRaw!, "deviceSetSecret");
+    const secret = decodeCodeSecret(secretRaw!);
     const key = decodeCompanionPublicKey(keyRaw!, "deviceKey");
     let name: string | undefined;
     if (nameB64) {
@@ -323,7 +338,7 @@ export function parseCompanionPairingCode(
       parsed.role === "companion" || parsed.role === "client" ? parsed.role : defaultPeerRole;
     const secret =
       typeof parsed.deviceSetSecret === "string" && parsed.deviceSetSecret.trim()
-        ? decodeCompanionSecret32(parsed.deviceSetSecret, "deviceSetSecret")
+        ? decodeCodeSecret(parsed.deviceSetSecret)
         : undefined;
     const name = typeof parsed.name === "string" && parsed.name.trim() ? parsed.name.trim().slice(0, 64) : undefined;
     return { key, role, ...(secret ? { deviceSetSecret: secret } : {}), ...(name ? { name } : {}) };

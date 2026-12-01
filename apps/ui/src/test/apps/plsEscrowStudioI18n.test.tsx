@@ -1,12 +1,19 @@
 import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import { toZ32 } from "@ghostly/core";
 import { PlsEscrowStudio } from "../../miniapps/plsEscrowStudio/PlsEscrowStudio";
 import { demoTestSecretKey, formatPlsMarketBlock, signPlsMarketListing } from "../../miniapps/plsEscrowStudio/codec";
-import { STUDIO_LOCALES } from "../../miniapps/plsEscrowStudio/i18n";
+import { loadStudioLocale, loadedStudioLocale, type StudioDict } from "../../miniapps/plsEscrowStudio/i18n";
+import type { Language } from "../../lib/settings";
+import { fakeEngine } from "../fakeEngine";
 import { LANGUAGES, flatten } from "../i18n/locales";
 import { renderApp } from "../render";
 
 // covers: apps.pls-escrow-studio, app.i18n, app.accessibility
+
+// Every language's Studio strings, loaded the way the host loads the app language's before it shows the Studio.
+await Promise.all(LANGUAGES.map(loadStudioLocale));
+const STUDIO_LOCALES = Object.fromEntries(LANGUAGES.map((lang) => [lang, loadedStudioLocale(lang)])) as Record<Language, StudioDict>;
 
 const FSI = "\u2068";
 const PDI = "\u2069";
@@ -83,7 +90,7 @@ describe("PLS Escrow Studio i18n, RTL bidi isolation, plurals, and phone file in
   });
 
   it("localizes network labels and isolates bech32m address and digest in Arabic Inspector verification", async () => {
-    const { user } = renderApp(<PlsEscrowStudio onClose={() => {}} />, { language: "ar" });
+    const { user } = renderApp(<PlsEscrowStudio initialMode="advanced" onClose={() => {}} />, { language: "ar" });
     await user.click(screen.getByTestId("pls-load-golden"));
     await user.click(screen.getByTestId("pls-tab-inspector"));
 
@@ -142,5 +149,34 @@ describe("PLS Escrow Studio i18n, RTL bidi isolation, plurals, and phone file in
       "1 fichier supplémentaire ignoré",
     );
     await waitFor(() => expect(screen.getAllByTestId("pls-evidence-item")).toHaveLength(8));
+  });
+
+  it("translates Protected Payment (Option B) in all 8 locales without bidi format chars in placeholders and isolates RTL names", () => {
+    const enTitle = STUDIO_LOCALES.en.simple.title;
+    const enSubmit = STUDIO_LOCALES.en.simple.submitButton;
+    for (const lang of LANGUAGES) {
+      const placeholder = STUDIO_LOCALES[lang].simple.descriptionPlaceholder;
+      expect(placeholder, `${lang} simple.descriptionPlaceholder format chars`).not.toMatch(/\p{Cf}/u);
+      if (lang !== "en") {
+        expect(STUDIO_LOCALES[lang].simple.title, `${lang} simple.title`).not.toBe(enTitle);
+        expect(STUDIO_LOCALES[lang].simple.submitButton, `${lang} simple.submitButton`).not.toBe(enSubmit);
+      }
+    }
+
+    fakeEngine.setState({
+      settings: { nick: "Miguel" } as never,
+      links: [
+        { id: "link-cpp", peerPubKeyZ32: toZ32(new Uint8Array(32).fill(51)), label: "C++", profile: "paired-chat/1", dataLink: "open" } as never,
+        { id: "link-fsharp", peerPubKeyZ32: toZ32(new Uint8Array(32).fill(52)), label: "F#", profile: "paired-chat/1", dataLink: "open" } as never,
+      ],
+      groups: [],
+    });
+
+    renderApp(
+      <PlsEscrowStudio chat={{ linkId: "link-cpp", contactName: "C++" }} onClose={() => {}} />,
+      { language: "ar" },
+    );
+    expect(screen.getByTestId("pls-protected-seller-name").textContent).toContain(`${FSI}C++${PDI}`);
+    expect(screen.getByTestId("pls-protected-arb-pill").textContent).toContain(`${FSI}F#${PDI}`);
   });
 });

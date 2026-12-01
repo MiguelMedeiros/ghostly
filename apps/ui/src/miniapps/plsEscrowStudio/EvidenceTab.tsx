@@ -1,4 +1,5 @@
-import { useId, useMemo, useState, type ChangeEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ChangeEvent } from "react";
+import { flushSync } from "react-dom";
 import { useI18n } from "../../contexts/I18nContext";
 import { formatFileSize } from "../../lib/format";
 import { isolate } from "../../lib/ownStatus";
@@ -27,7 +28,34 @@ export function EvidenceTab({
 }) {
   const { t } = useI18n();
   const idPrefix = useId();
-  const [items, setItems] = useState<EscrowEvidenceWire[]>([]);
+  // Each row keeps the key it was added with: a Remove above it does not remount it (two equal statements share a fileId).
+  const [rows, setRows] = useState<{ key: number; item: EscrowEvidenceWire }[]>([]);
+  const nextRowKey = useRef(0);
+  const items = useMemo(() => rows.map((row) => row.item), [rows]);
+  const appendItems = (added: EscrowEvidenceWire[]) =>
+    setRows((prev) =>
+      [...prev, ...added.map((item) => ({ key: nextRowKey.current++, item }))].slice(0, ESCROW_LIMITS.maxEvidence),
+    );
+  const hashSectionRef = useRef<HTMLElement>(null);
+  // A pick still hashing when the Studio closes (up to 8 files of 100 MiB) reads no further slice.
+  const mounted = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    mounted.current = controller;
+    return () => controller.abort();
+  }, []);
+  // Remove keeps the focus in the list: on the next item's Remove, else the previous one's, else on the file picker.
+  const removeItem = (idx: number) => {
+    const left = rows.length - 1;
+    flushSync(() => setRows((prev) => prev.filter((_, i) => i !== idx)));
+    hashSectionRef.current
+      ?.querySelector<HTMLElement>(
+        left > 0
+          ? `[data-testid="pls-evidence-remove-${Math.min(idx, left - 1)}"]`
+          : '[data-testid="pls-evidence-file-input"]',
+      )
+      ?.focus();
+  };
   const [fileError, setFileError] = useState<string | null>(null);
   const [droppedNotice, setDroppedNotice] = useState<string | null>(null);
   const [statementText, setStatementText] = useState("");
@@ -77,10 +105,12 @@ export function EvidenceTab({
     // pick's other files are kept.
     const built: EscrowEvidenceWire[] = [];
     let unreadable: File | null = null;
+    const signal = mounted.current?.signal;
     for (const f of toProcess) {
       try {
-        built.push(await hashFileChunkedEvidence(f, items.length + built.length));
+        built.push(await hashFileChunkedEvidence(f, items.length + built.length, signal));
       } catch {
+        if (signal?.aborted) return;
         unreadable ??= f;
       }
     }
@@ -88,7 +118,7 @@ export function EvidenceTab({
       setFileError(s("evidence.fileReadError", { name: isolate(unreadable.name || s("evidence.unnamedFile")) }));
     }
     if (built.length > 0) {
-      setItems((prev) => [...prev, ...built].slice(0, ESCROW_LIMITS.maxEvidence));
+      appendItems(built);
     }
     e.target.value = "";
   };
@@ -98,7 +128,7 @@ export function EvidenceTab({
     if (!trimmed) return;
     const bytes = studioUtf8Encode(trimmed);
     const entry = buildStudioEvidenceFromBytes(statementName.trim() || "statement.txt", bytes, items.length);
-    setItems((prev) => [...prev, entry].slice(0, ESCROW_LIMITS.maxEvidence));
+    appendItems([entry]);
     setStatementText("");
   };
 
@@ -127,7 +157,11 @@ export function EvidenceTab({
   return (
     <div data-testid="pls-studio-panel-evidence" className="space-y-4 min-w-0">
       {/* Local SHA-256 Hasher & Expected Digest Verifier */}
-      <section aria-labelledby={`${idPrefix}-hash`} className="rounded-xl border border-border bg-surface p-4 space-y-3.5 min-w-0">
+      <section
+        ref={hashSectionRef}
+        aria-labelledby={`${idPrefix}-hash`}
+        className="rounded-xl border border-border bg-surface p-4 space-y-3.5 min-w-0"
+      >
         <div className="space-y-1 min-w-0">
           <h3 id={`${idPrefix}-hash`} className="text-sm font-semibold text-text-primary [overflow-wrap:anywhere]">
             {s("evidence.heading")}
@@ -241,9 +275,9 @@ export function EvidenceTab({
             </p>
           ) : (
             <ul data-testid="pls-evidence-list" className="space-y-2 min-w-0">
-              {items.map((it, idx) => (
+              {rows.map(({ key, item: it }, idx) => (
                 <li
-                  key={`${it.fileId}-${idx}`}
+                  key={key}
                   data-testid="pls-evidence-item"
                   className="rounded-lg border border-border bg-surface-alt p-3 space-y-1.5 min-w-0"
                 >
@@ -253,7 +287,8 @@ export function EvidenceTab({
                     </span>
                     <Button
                       data-testid={`pls-evidence-remove-${idx}`}
-                      onClick={() => setItems((prev) => prev.filter((_, i) => i !== idx))}
+                      aria-label={s("evidence.removeItemNamed", { name: isolate(it.name) })}
+                      onClick={() => removeItem(idx)}
                     >
                       {s("evidence.removeItem")}
                     </Button>

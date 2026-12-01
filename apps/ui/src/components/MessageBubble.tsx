@@ -20,7 +20,7 @@ import { RichText } from "./rich/RichText";
 import { EntityCards } from "./chat/EntityCards";
 import { MessageLinkCards } from "./LinkPreviewBubble";
 import { CardTime, StatusCardView } from "./chat/StatusCard";
-import { STATUS_TONE, appCardsShown, cardLabel, escrowEdgeTone, showsCard, type ShownCard } from "../lib/statusCards";
+import { STATUS_TONE, appCardsShown, cardLabel, isHiddenPlsEscrowProtocolMessage, isPurePlsEscrowEnvelope, showsCard, type ShownCard } from "../lib/statusCards";
 import { engine } from "@ghostly/browser/platform/engine";
 import { playCue, useCueChat } from "../lib/cues";
 import { ConverterNotLoaded, downloadFile, downloadName, downloadState, Unconverted, type DownloadFormat } from "../lib/fileDownload";
@@ -48,6 +48,7 @@ import { ReactAction, ReactionBar, ReactionChips } from "./chat/Reactions";
 import { myReaction, reactionChips } from "../lib/reactions";
 import { DeliveryStatus } from "./chat/DeliveryStatus";
 import { forwardedLabel } from "../lib/forward";
+import { isolate } from "../lib/ownStatus";
 import { PinIcon } from "./PinIcon";
 import { MessageCopyNote } from "./chat/MessageCopy";
 import { useMessageCopy } from "../hooks/useMessageCopy";
@@ -59,7 +60,6 @@ import { SenderAvatar, type MessageAuthor } from "./chat/SenderAvatar";
 import { AdminMark } from "./chat/AdminMark";
 import { useMemberText } from "../contexts/MemberColorsContext";
 const AppCardView = lazy(() => import("./apps/AppCardView").then((m) => ({ default: m.AppCardView })));
-const LazyEscrowCard = lazy(() => import("./EscrowCard").then((m) => ({ default: m.EscrowCard })));
 import { useAppsAvailable } from "../lib/apps/flag";
 import { useInstalledApp } from "../lib/apps/installed";
 import { SavedIcon } from "./saved/SavedIcon";
@@ -885,6 +885,27 @@ export function MessageBubble(props: MessageBubbleProps) {
     reactionName: (by: string) => latest.current.reactionName?.(by) ?? by.slice(0, 8),
   }), []);
   const { message, selection } = props;
+  const needEscrowLookup =
+    message.escrowProtocol === undefined &&
+    message.card?.kind === "escrow" &&
+    isPurePlsEscrowEnvelope(message);
+  const legacyCardIngested = useEngineValue((s) => {
+    if (!needEscrowLookup || !s?.escrows?.length) return false;
+    const targetLinkId = props.linkId;
+    const cardId = message.card?.id;
+    return Boolean(
+      cardId &&
+        s.escrows.some((e) => (!targetLinkId || e.linkId === targetLinkId) && e.id === cardId),
+    );
+  });
+  if (
+    isHiddenPlsEscrowProtocolMessage(
+      message,
+      legacyCardIngested && message.card?.id ? new Set([message.card.id]) : undefined,
+    )
+  ) {
+    return null;
+  }
   // Only a message of mine without its own delivery state reads the contact's acknowledgement: one number per bubble.
   const acked = ackedBy(props);
   const names = message.reactions ? Object.keys(message.reactions).map(stable.reactionName).join("\n") : "";
@@ -971,7 +992,8 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
   );
   // A button press (WISP 406 · Message Buttons) reads "↩ Yes": its label is never a sum, a picture or a quote.
   const pressed = !!compactPress && isButtonPress(message);
-  const money = useMemo(() => (message.paymentId || message.file || pressed || showsCard(message.card) ? null : findMoney(message.text)), [message.paymentId, message.file, pressed, message.card, message.text]);
+  const drawnCard = showsCard(message.card) && message.card.kind !== "escrow";
+  const money = useMemo(() => (message.paymentId || message.file || pressed || drawnCard ? null : findMoney(message.text)), [message.paymentId, message.file, pressed, drawnCard, message.text]);
   const [details, setDetails] = useState(false);
   // Its row stays in the page while its details are open, however many messages come meanwhile.
   useEffect(() => (details ? holdRow(message.id) : undefined), [details, message.id]);
@@ -1009,7 +1031,7 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
     if (!control || !e.currentTarget.contains(control)) openDetails();
   };
   // What Copy under a long press copies: a message's own words, not a file's name, a payment's or a card's.
-  const copyable = message.file || message.paymentId || pressed || showsCard(message.card) ? "" : message.text.trim();
+  const copyable = message.file || message.paymentId || pressed || drawnCard ? "" : message.text.trim();
   const optionsButton = () => rowRef.current?.querySelector<HTMLElement>("[data-testid=message-options]") ?? rowRef.current;
   const [copyNote, copy, closeCopyNote] = useMessageCopy(optionsButton);
   // The reactions' quick bar: from the React button or the ⋮ (`button`), or a long press (`press`, with Details under it).
@@ -1089,7 +1111,7 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
   const shownAt = shownTime(message);
   const time = clockTime(shownAt, language);
   const detected = failed === message.text.trim() || message.file || message.paymentId || pressed ? "text" : detectContentType(message.text);
-  const linked = detected === "image" && !isSystem && !showsCard(message.card) && !appCard ? message.text.trim() : null;
+  const linked = detected === "image" && !isSystem && !drawnCard && !appCard ? message.text.trim() : null;
   // Hide my IP from contacts: a picture link someone else chose is never read, as a contact's public profile pictures
   // are not (engine/publicProfiles.ts): its server would learn this device's address. It stays a link that says why.
   const hiddenIp = linked !== null && relayOnly && (!isMe || !!message.forwarded) && !needsNoClick(linked);
@@ -1114,7 +1136,7 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
   }, [readHere]);
   // A contact's or member's plain text, read in the app's language where the chat translates (docs/AUTO-TRANSLATE.md
   // § UI): asked for once the bubble is near the screen. Never a picture, a card, money, a file or emoji alone.
-  const plainText = !isMe && !isSystem && contentType === "text" && !pressed && !money && !message.file && !message.paymentId && !showsCard(message.card) && !appCard && !isOnlyEmojis(message.text);
+  const plainText = !isMe && !isSystem && contentType === "text" && !pressed && !money && !message.file && !message.paymentId && !drawnCard && !appCard && !isOnlyEmojis(message.text);
   const translation = useTranslation(message, bubbleRef, plainText);
   const translatedText = translation && !translation.original ? translation.text : undefined;
   // Read before (the chat opened again, the row drawn again): in the first frame, so nothing above a remembered place
@@ -1265,7 +1287,7 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
       onForward={onForward} onSelect={onSelect} align={isMe ? "left" : "right"} download={download} sender={isMe ? "me" : "peer"} {...(isMe ? sending : {})} />
   );
 
-  if (showsCard(message.card) || appCard) {
+  if (drawnCard || appCard) {
     // A bot's task or routine (WISP 405 · Status Cards), or an app a person opened or shared here: not a bubble but a
     // card of its own, standing for the text (its fallback). Updates are its normal life, so no "edited": when it last
     // changed, in the card.
@@ -1273,7 +1295,6 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
     const time = <CardTime sent={shownTime(message)} changed={message.edit?.at} />;
     const marks = isMe ? <DeliveryStatus delivery={shown} acked={isAcked} onRetry={markRetry} live={live} group={inGroup} error={message.deliveryError} /> : undefined;
     const edge = card.kind === "task" ? STATUS_TONE[card.status].bar
-      : card.kind === "escrow" ? escrowEdgeTone(card)
       : card.kind !== "routine" ? undefined : card.state === "paused" ? "bg-text-muted" : card.lastRun?.result === "failed" ? "bg-danger" : undefined;
     return (
       <div
@@ -1302,7 +1323,7 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
             ref={bubbleRef}
             data-message-card
             role="group"
-            aria-label={appCard ? t("apps.card.label", { title: cardApp ? cardApp.title : appCard.title }) : cardLabel(t, card as ShownCard)}
+            aria-label={appCard ? t("apps.card.label", { title: isolate(cardApp ? cardApp.title : appCard.title) }) : cardLabel(t, card as ShownCard)}
             className={`status-card-surface w-full text-text-primary ${details ? "outline-2 outline-accent outline-offset-2" : ""}`}
             style={swipe.dx > 0 ? { transform: `translateX(${swipe.offset}px)` } : undefined}
           >
@@ -1313,8 +1334,6 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
             {appCard
               // A contact with no name goes by what the chat calls them ("Contact · 1kwb54"); "Anonymous" is my own profile's word.
               ? <Suspense fallback={null}><AppCardView card={appCard} mine={isMe} contact={contactName || peerNick || t("common.unnamedContact", { key: contactTag(peerPubKey) })} linkId={linkId!} peerKey={peerPubKey} time={time} marks={marks} /></Suspense>
-              : card.kind === "escrow"
-              ? <Suspense fallback={null}><LazyEscrowCard card={card} linkId={linkId ?? (peerPubKey ? engine.linkByPeer(peerPubKey)?.id : undefined)} messageId={message.id} mine={isMe} time={time} marks={marks} /></Suspense>
               : <StatusCardView card={card as Exclude<ShownCard, import("@ghostly/core").EscrowCard>} time={time} marks={marks} end={message.edit?.at ?? message.timestamp} />}
           </div>
           {refusal}

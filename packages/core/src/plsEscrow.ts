@@ -79,6 +79,9 @@ export const ESCROW_LIMITS = {
   minRelaySatPerVb: 1,
   /** Maximum relative CSV timelock (~1 year at 10-minute blocks). */
   maxTimelockBlocks: 52_560,
+  /** Bounds of an escrow's `minConfirmations` (144 blocks is about a day). */
+  minMinConfirmations: 1,
+  maxMinConfirmations: 144,
   /** Highest block-height `nLockTime` before Bitcoin consensus interprets `>= 500_000_000` as Unix time. */
   maxBlockHeightLockTime: 499_999_999,
   /** Bounds `C(arbitrators, quorum)` leaf generation so peers cannot trigger combinatorial tree DoS. */
@@ -217,7 +220,8 @@ const CONTRACT_ID_RE = /^esc_[a-z0-9]{8,48}$/;
 const PROPOSAL_ID_RE = /^sp_[a-z0-9_-]{8,48}$/;
 const SAFE_TOKEN_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-const TAPLEAF_VERSION = 0xc0;
+/** BIP-342 Tapscript leaf version (`0xc0`), shared with the Cashu-L1 Boltz swap tree. */
+export const TAPLEAF_VERSION = 0xc0;
 const SIGHASH_DEFAULT = 0x00;
 const INTERNAL_XONLY_BYTES = fromHex(PLS_INTERNAL_PUBKEY_XONLY);
 
@@ -229,13 +233,15 @@ function compareBytes(a: Uint8Array, b: Uint8Array): number {
   return a.length - b.length;
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
+/** Safe-JSON guard: a plain `{}` / `Object.create(null)` object (no array, class instance or exotic prototype). */
+export function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const proto = Object.getPrototypeOf(value);
   return proto === Object.prototype || proto === null;
 }
 
-function hasForbiddenKey(obj: Record<string, unknown>): boolean {
+/** Safe-JSON guard: true when `obj` has an own `__proto__`, `constructor` or `prototype` key. */
+export function hasForbiddenKey(obj: Record<string, unknown>): boolean {
   for (const k of Object.keys(obj)) {
     if (FORBIDDEN_KEYS.has(k)) return true;
   }
@@ -1139,13 +1145,37 @@ export function computeTapscriptSighash(
   if (hashType !== SIGHASH_DEFAULT) {
     throw new PlsEscrowError("invalid_signature", "Only SIGHASH_DEFAULT (0x00) is permitted in PLS escrow spends");
   }
+  return computeTaprootSighashDefault(tx, prevouts, inputIndex, { leafHash });
+}
+
+/** BIP-341 `TapSighash` for key-path spends (`ext_flag = 0`, no annex, `SIGHASH_DEFAULT = 0x00`). */
+export function computeTaprootKeyPathSighash(
+  tx: Tx,
+  prevouts: readonly TxOutput[],
+  inputIndex: number,
+): Uint8Array {
+  return computeTaprootSighashDefault(tx, prevouts, inputIndex, null);
+}
+
+/**
+ * The one BIP-341 `SIGHASH_DEFAULT` message body behind both entry points above: `scriptPath === null` is the key
+ * path (`spend_type = 0x00`, the message ends at `input_index`); otherwise BIP-342 appends `tapleaf_hash`,
+ * `key_version = 0x00` and `codesep_pos = 0xffffffff` (`spend_type = 0x02`).
+ */
+function computeTaprootSighashDefault(
+  tx: Tx,
+  prevouts: readonly TxOutput[],
+  inputIndex: number,
+  scriptPath: { leafHash: Uint8Array } | null,
+): Uint8Array {
   if (tx.inputs.length === 0 || prevouts.length !== tx.inputs.length) {
     throw new PlsEscrowError("invalid_psbt_or_tx", "prevouts length must equal tx.inputs length");
   }
   if (!Number.isSafeInteger(inputIndex) || inputIndex < 0 || inputIndex >= tx.inputs.length) {
     throw new PlsEscrowError("invalid_psbt_or_tx", "inputIndex out of range");
   }
-  if (!(leafHash instanceof Uint8Array) || leafHash.length !== 32) {
+  const leafHash = scriptPath?.leafHash;
+  if (scriptPath !== null && (!(leafHash instanceof Uint8Array) || leafHash.length !== 32)) {
     throw new PlsEscrowError("invalid_psbt_or_tx", "leafHash must be 32 bytes");
   }
 
@@ -1158,7 +1188,7 @@ export function computeTapscriptSighash(
   return schnorr.utils.taggedHash(
     "TapSighash",
     concatBytes(
-      Uint8Array.of(0x00, hashType),
+      Uint8Array.of(0x00, SIGHASH_DEFAULT), // epoch = 0x00, hash_type
       u32(tx.version),
       u32(tx.lockTime),
       shaPrevouts,
@@ -1166,11 +1196,16 @@ export function computeTapscriptSighash(
       shaScriptPubKeys,
       shaSequences,
       shaOutputs,
-      Uint8Array.of(0x02), // spend_type = (ext_flag = 1) * 2 + (annex_present = 0)
+      // spend_type = ext_flag * 2 + (annex_present = 0): ext_flag = 1 on the script path, 0 on the key path
+      Uint8Array.of(leafHash === undefined ? 0x00 : 0x02),
       u32(inputIndex),
-      leafHash,
-      Uint8Array.of(0x00), // key_version = 0
-      u32(0xffffffff), // codesep_pos = none
+      ...(leafHash === undefined
+        ? []
+        : [
+            leafHash,
+            Uint8Array.of(0x00), // key_version = 0
+            u32(0xffffffff), // codesep_pos = none
+          ]),
     ),
   );
 }
@@ -2804,8 +2839,8 @@ export function parseEscrowFrame(
       return { ok: false, code: "dust_amount", reason: "sellerBondSats must be 0 or >= 546 sats" };
     }
     const minConfirmations = raw.minConfirmations ?? 1;
-    if (typeof minConfirmations !== "number" || !Number.isSafeInteger(minConfirmations) || minConfirmations < 1 || minConfirmations > 144) {
-      return { ok: false, code: "invalid_frame", reason: "minConfirmations must be 1..144" };
+    if (typeof minConfirmations !== "number" || !Number.isSafeInteger(minConfirmations) || minConfirmations < ESCROW_LIMITS.minMinConfirmations || minConfirmations > ESCROW_LIMITS.maxMinConfirmations) {
+      return { ok: false, code: "invalid_frame", reason: `minConfirmations must be ${ESCROW_LIMITS.minMinConfirmations}..${ESCROW_LIMITS.maxMinConfirmations}` };
     }
     const timelockBlocks = raw.timelockBlocks ?? 0;
     if (typeof timelockBlocks !== "number" || !Number.isSafeInteger(timelockBlocks) || timelockBlocks < 0 || timelockBlocks > ESCROW_LIMITS.maxTimelockBlocks) {
@@ -4857,49 +4892,79 @@ function parseCommonMarkFenceLine(line: string): {
   return { fenceChar: ch, fenceLen, rest: line.slice(i + fenceLen) };
 }
 
-function extractPlsMarketFenceBodies(text: string): string[] | null {
-  const blocks: string[] = [];
-  const lines = text.split("\n");
-  let activeFence:
-    | { kind: "pls-market"; fenceChar: "`"; fenceLen: 3 }
-    | { kind: "other"; fenceChar: "`" | "~"; fenceLen: number }
-    | null = null;
+/** One top-level fenced block {@link scanCommonMarkFences} found. */
+export interface CommonMarkFencedBlock {
+  /** The block's info string: one of the names the scan looked for. */
+  info: string;
+  /** The lines between its opening and closing fence lines, each without a trailing `\r`. */
+  bodyLines: string[];
+  /** Its closing fence line, without a trailing `\r`. */
+  closeLine: string;
+}
+
+/** What {@link scanCommonMarkFences} found in a text. */
+export interface CommonMarkFenceScan {
+  /** The closed blocks named in `infos`, in text order. */
+  blocks: CommonMarkFencedBlock[];
+  /** The lines outside every fence (fence lines excluded), each without a trailing `\r`. */
+  outsideLines: string[];
+  /** A block named in `infos` is still open at the end of the text. */
+  unclosed: boolean;
+}
+
+/**
+ * The one scan for top-level ```` ```<info> ```` blocks in chat or group text (`pls-escrow`, `pls-escrow-card`,
+ * `pls-market`), a CommonMark subset: lines split on `\n`, one trailing `\r` dropped; a fence line is up to 3 spaces,
+ * then 3+ backticks or tildes (a backtick fence's info has no backtick); a block named in `infos` opens on exactly
+ * three backticks and that trimmed info; any other fence hides what it holds. A fence closes on a line of its
+ * character, at least as long, with only whitespace after.
+ */
+export function scanCommonMarkFences(text: string, infos: readonly string[]): CommonMarkFenceScan {
+  const blocks: CommonMarkFencedBlock[] = [];
+  const outsideLines: string[] = [];
+  let activeFence: { info: string | null; fenceChar: "`" | "~"; fenceLen: number } | null = null;
   let bodyLines: string[] = [];
 
-  for (const rawLine of lines) {
+  for (const rawLine of text.split("\n")) {
     const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    const f = parseCommonMarkFenceLine(line);
     if (!activeFence) {
-      const f = parseCommonMarkFenceLine(line);
-      if (!f) continue;
       // Per CommonMark, a backtick fence opening info string cannot contain backticks (inline code span).
-      if (f.fenceChar === "`" && f.rest.includes("`")) continue;
+      if (!f || (f.fenceChar === "`" && f.rest.includes("`"))) {
+        outsideLines.push(line);
+        continue;
+      }
       const info = f.rest.trim();
-      if (f.fenceChar === "`" && f.fenceLen === 3 && info === "pls-market") {
-        activeFence = { kind: "pls-market", fenceChar: "`", fenceLen: 3 };
+      if (f.fenceChar === "`" && f.fenceLen === 3 && infos.includes(info)) {
+        activeFence = { info, fenceChar: "`", fenceLen: 3 };
         bodyLines = [];
       } else {
-        activeFence = { kind: "other", fenceChar: f.fenceChar, fenceLen: f.fenceLen };
+        activeFence = { info: null, fenceChar: f.fenceChar, fenceLen: f.fenceLen };
       }
       continue;
     }
 
-    const f = parseCommonMarkFenceLine(line);
     if (f && f.fenceChar === activeFence.fenceChar && f.fenceLen >= activeFence.fenceLen && f.rest.trim().length === 0) {
-      if (activeFence.kind === "pls-market") {
-        blocks.push(bodyLines.join("\n"));
+      if (activeFence.info !== null) {
+        blocks.push({ info: activeFence.info, bodyLines, closeLine: line });
         bodyLines = [];
       }
       activeFence = null;
       continue;
     }
 
-    if (activeFence.kind === "pls-market") {
+    if (activeFence.info !== null) {
       bodyLines.push(line);
     }
   }
 
-  if (activeFence?.kind === "pls-market") return null;
-  return blocks;
+  return { blocks, outsideLines, unclosed: activeFence !== null && activeFence.info !== null };
+}
+
+/** The bodies of the top-level ```` ```<info> ```` blocks in `text` ({@link scanCommonMarkFences}), or `null` while one is open at the end. */
+export function extractFenceBodies(text: string, info: string): string[] | null {
+  const scan = scanCommonMarkFences(text, [info]);
+  return scan.unclosed ? null : scan.blocks.map((block) => block.bodyLines.join("\n"));
 }
 
 /** Extracts, parses, and cryptographically verifies a top-level ```` ```pls-market ```` fenced listing block from chat or group text. */
@@ -4910,7 +4975,7 @@ export function parsePlsMarketBlock(
   if (typeof text !== "string" || utf8Encode(text).length > ESCROW_LIMITS.maxFrameBytes) {
     return { ok: false, code: "invalid_frame", reason: "pls-market message is empty or exceeds 32 KiB limit" };
   }
-  const bodies = extractPlsMarketFenceBodies(text);
+  const bodies = extractFenceBodies(text, "pls-market");
   if (!bodies || bodies.length === 0) {
     return { ok: false, code: "invalid_frame", reason: "No top-level ```pls-market fenced block found" };
   }

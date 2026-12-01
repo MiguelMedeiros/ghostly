@@ -18,6 +18,7 @@ import {
 } from "@ghostly/browser/engine/storagePort";
 import { foldText } from "@ghostly/browser/shared/fold";
 import { withoutFrame } from "@ghostly/browser/shared/messageChanges";
+import { carriesEscrowBlock, ESCROW_BLOCK_INDEX_VERSION, isHiddenPlsEscrowProtocolMessage } from "@ghostly/browser/shared/plsEscrowFilter";
 import { isSealedField } from "@ghostly/browser/shared/profileKey";
 import { isSystemLine } from "@ghostly/browser/shared/systemLines";
 import type { MessagePage, StoredMessage } from "@ghostly/browser/shared/types";
@@ -38,6 +39,11 @@ export {
  * - partial secondary indexes serve `findByFileId`, `findByPaymentId`, `findByWireId`, `findByReplyTo`, `getCardMessages`,
  *   `getFileMessages`, and `getFramedMessages` without scanning chat history;
  * - `chat_summaries` maintains per-chat/group counts and newest timestamps in step with writes;
+ * - `escrow_block_rows` lists the rows `carriesEscrowBlock` accepts, for `getEscrowBlockMessages`: derived data only.
+ *   Triggers on `messages` queue every inserted or rewritten row in `escrow_block_pending` (and drop deleted ones from
+ *   both), whichever build or code path wrote it, and a read first sorts the queued rows into the index. A missing table
+ *   or trigger, or a `meta` stamp other than `ESCROW_BLOCK_INDEX_VERSION`, empties the index and queues every row again;
+ *   builds that predate it open the store unchanged and their writes are queued by the same triggers;
  * - `messages_fts` (`trigram` FTS5 over `(scope_tok, body)`, `contentless_delete = 1`) bounds both rare and common
  *   substring searches of 3+ characters on unsealed profiles (`<=256` FTS matches probe by rowid, while dense terms stream
  *   newest-first on `idx_messages_link_time` stopping at `limit`/`maxScan`); `<3`-character queries use bounded index scans;
@@ -74,6 +80,7 @@ export type MessageStoragePort = Pick<
   | "findByReplyTo"
   | "searchMessages"
   | "getMessageSummary"
+  | "getEscrowBlockMessages"
   | "addMessage"
   | "putMessage"
   | "updateDelivery"
@@ -149,6 +156,18 @@ const sortMetaDesc = (a: CandidateMeta, b: CandidateMeta): number =>
 const LONE_SURROGATE = /\p{Cs}/u;
 const NON_ASCII = /[^\0-\x7F]/;
 const META_FTS_DELETED_SINCE = "fts_deleted_since";
+const META_ESCROW_BLOCK_INDEX = "escrow_block_index";
+// A trigger's own `OR IGNORE` gives way to the firing statement's conflict clause (a writer's `OR REPLACE` or `OR FAIL`),
+// so the queue insert skips a queued row with `WHERE NOT EXISTS` instead.
+const QUEUE_NEW_ROW = "INSERT INTO escrow_block_pending (rowid) SELECT new.rowid WHERE NOT EXISTS (SELECT 1 FROM escrow_block_pending WHERE rowid = new.rowid)";
+const ESCROW_BLOCK_SCHEMA = [
+  ["table", "escrow_block_rows", "CREATE TABLE IF NOT EXISTS escrow_block_rows (rowid INTEGER PRIMARY KEY, link_id TEXT NOT NULL)"],
+  ["index", "idx_escrow_block_rows_link", "CREATE INDEX IF NOT EXISTS idx_escrow_block_rows_link ON escrow_block_rows (link_id)"],
+  ["table", "escrow_block_pending", "CREATE TABLE IF NOT EXISTS escrow_block_pending (rowid INTEGER PRIMARY KEY)"],
+  ["trigger", "escrow_block_inserted", `CREATE TRIGGER IF NOT EXISTS escrow_block_inserted AFTER INSERT ON messages BEGIN ${QUEUE_NEW_ROW}; END`],
+  ["trigger", "escrow_block_rewritten", `CREATE TRIGGER IF NOT EXISTS escrow_block_rewritten AFTER UPDATE OF link_id, payload ON messages BEGIN ${QUEUE_NEW_ROW}; END`],
+  ["trigger", "escrow_block_deleted", "CREATE TRIGGER IF NOT EXISTS escrow_block_deleted AFTER DELETE ON messages BEGIN DELETE FROM escrow_block_rows WHERE rowid = old.rowid; DELETE FROM escrow_block_pending WHERE rowid = old.rowid; END"],
+] as const;
 const wellFormed = (...keys: string[]): boolean => keys.every((key) => !LONE_SURROGATE.test(key));
 const nonAscii = (id: string | undefined): boolean => id !== undefined && NON_ASCII.test(id);
 const codePointCount = (text: string): number => [...text].length;
@@ -308,6 +327,7 @@ export class SqliteMessageStore {
       this.setMeta("schema_version", SCHEMA_VERSION);
     }
     this.setMeta("sealed", this.sealed ? 1 : 0);
+    this.openEscrowBlockIndex();
     if (this.sealed) {
       if (this.ftsRowCount() > 0) db.exec("DELETE FROM messages_fts");
       this.deleteMeta(META_FTS_DELETED_SINCE);
@@ -544,6 +564,16 @@ export class SqliteMessageStore {
     return rows.map((row) => this.seal.decodeRow(lCol, row.id, row.payload)).sort(sortMessagesAsc);
   }
 
+  /** The rows of `linkId` that `carriesEscrowBlock` accepts, oldest first, from `escrow_block_rows` (no whole-chat read). */
+  getEscrowBlockMessages(linkId: string): StoredMessage[] {
+    this.ensureReady();
+    if (!wellFormed(linkId)) return [];
+    this.indexPendingEscrowBlocks();
+    const lCol = this.seal.linkCol(linkId);
+    const rows = this.stmt("SELECT m.id, m.payload FROM escrow_block_rows e JOIN messages m ON m.rowid = e.rowid WHERE e.link_id = ?").all(lCol) as { id: string; payload: Uint8Array }[];
+    return rows.map((row) => this.seal.decodeRow(lCol, row.id, row.payload)).sort(sortMessagesAsc);
+  }
+
   /** Bounded newest-back summary read matching `StoragePort.getMessageSummary`. */
   getMessageSummary(linkId: string, options?: MessageSummaryOptions): ChatMessageSummary {
     this.ensureReady();
@@ -572,11 +602,13 @@ export class SqliteMessageStore {
         if (scanned >= scanLimit) { truncated = true; break outer; }
         scanned++;
         newestRow ??= row;
-        if (!row.event && !row.groupPay) {
+        if (!row.event && !row.groupPay && !isHiddenPlsEscrowProtocolMessage(row)) {
           lastMessage ??= row;
           if (row.sender !== "me") lastPeerMessage ??= row;
         }
-        if (needMention && row.mentioned && !row.mentionedByEdit) lastMentionMessage ??= row;
+        if (needMention && row.mentioned && !row.mentionedByEdit && !isHiddenPlsEscrowProtocolMessage(row)) {
+          lastMentionMessage ??= row;
+        }
         if (allFound()) break outer;
       }
       if (!page.more) break;
@@ -945,6 +977,39 @@ export class SqliteMessageStore {
     this.ftsDeletedSince = undefined;
   }
 
+  /**
+   * Creates the escrow index's tables and triggers where absent. When one was missing (a store from before them, or one
+   * a tool stripped) or `meta` carries another `ESCROW_BLOCK_INDEX_VERSION`, the index is emptied and every row queued,
+   * so the next `getEscrowBlockMessages` reads them all once: only the index is rebuilt, the messages stay as they are.
+   */
+  private openEscrowBlockIndex(): void {
+    const present = new Set((this.stmt("SELECT name FROM sqlite_master WHERE name LIKE '%escrow_block%'").all() as { name: string }[]).map((r) => r.name));
+    const complete = ESCROW_BLOCK_SCHEMA.every(([, name]) => present.has(name));
+    if (complete && this.getMetaNumber(META_ESCROW_BLOCK_INDEX) === ESCROW_BLOCK_INDEX_VERSION) return;
+    this.inTx(() => {
+      for (const [, , sql] of ESCROW_BLOCK_SCHEMA) this.db.exec(sql);
+      this.db.exec("DELETE FROM escrow_block_rows; INSERT OR IGNORE INTO escrow_block_pending (rowid) SELECT rowid FROM messages");
+      this.setMeta(META_ESCROW_BLOCK_INDEX, ESCROW_BLOCK_INDEX_VERSION);
+    });
+  }
+
+  /** Sorts the rows the triggers queued since the last read into `escrow_block_rows`, by `carriesEscrowBlock`. */
+  private indexPendingEscrowBlocks(): void {
+    if (this.stmt("SELECT 1 FROM escrow_block_pending LIMIT 1").get() === undefined) return;
+    this.inTx(() => {
+      const keep = this.stmt("INSERT OR REPLACE INTO escrow_block_rows (rowid, link_id) VALUES (?, ?)");
+      const drop = this.stmt("DELETE FROM escrow_block_rows WHERE rowid = ?");
+      const queued = this.stmt("SELECT m.rowid, m.link_id, m.id, m.payload FROM escrow_block_pending p JOIN messages m ON m.rowid = p.rowid")
+        .iterate() as Iterable<{ rowid: bigint; link_id: string; id: string; payload: Uint8Array }>;
+      for (const row of queued) {
+        let carries = true; // A row that does not decode stays listed, so its chat's read fails as a whole-chat read would.
+        try { carries = carriesEscrowBlock(this.seal.decodeRow(row.link_id, row.id, row.payload)); } catch { /* kept */ }
+        if (carries) keep.run(row.rowid, row.link_id); else drop.run(row.rowid);
+      }
+      this.stmt("DELETE FROM escrow_block_pending").run();
+    });
+  }
+
   private decodeSummary(row: SummaryRow): ChatSummary {
     return {
       linkId: this.seal.decodeSummaryLabel(row.link_id, row.link_label),
@@ -1156,6 +1221,12 @@ export class SqliteMessageStore {
     const updateRow = this.stmt(`UPDATE messages SET scope_id = ?, sort_ts = ?, sender = ?, file_id = ?, payment_id = ?, wire_id = ?, reply_to = ?, reply_ref = ?, card_kind = ?, frame_t = ?, waiting_send = ?, card_due = ?, payload = ? WHERE rowid = ?`);
     const deleteFts = this.stmt("DELETE FROM messages_fts WHERE rowid = ?");
     const insertFts = this.stmt("INSERT INTO messages_fts (rowid, scope_tok, body) VALUES (?, ?, ?)");
+    // The batch's FTS writes run after all of its `messages` writes. A write that fires the `escrow_block_*` triggers
+    // opens a statement journal (on SQLite 3.54 even under `OR FAIL`), whose savepoint makes FTS5 flush its pending terms
+    // into a new segment: interleaved, that is one segment per row and an automerge every few rows (bulk writes 3x
+    // slower, and the segments of edited or deleted text merged before the fold that scrubs them). In order, a batch
+    // flushes once. `[rowid, scope token, body]`; a `null` body deletes the row's terms.
+    const ftsWrites: [rowid: number | bigint, scopeTok: string, body: string | null][] = [];
 
     const summaries = new Map<string, SummaryAcc>();
     for (const message of dedup.values()) {
@@ -1180,7 +1251,7 @@ export class SqliteMessageStore {
       const existing = findExisting.get(lCol, iCol) as { rowid: bigint; payload: Uint8Array } | undefined;
       if (!existing) {
         const res = insertRow.run(lCol, sCol, iCol, flags.ts, senderCol, fileCol, payCol, wireCol, replyCol, replyRefCol, cardCol, frameCol, flags.waitingSend, flags.cardDue, payload);
-        if (!this.sealed) { const body = ftsBodyOf(message); if (body) insertFts.run(res.lastInsertRowid, ftsScopeToken(linkId), body); }
+        if (!this.sealed) { const body = ftsBodyOf(message); if (body) ftsWrites.push([res.lastInsertRowid, ftsScopeToken(linkId), body]); }
         acc.dCount += 1; acc.dFile += flags.hasFile; acc.dFrame += flags.hasFrame;
         acc.dWaiting += flags.waitingSend; acc.dCardDue += flags.cardDue; acc.dUndelivered += flags.undelivered;
       } else {
@@ -1190,10 +1261,10 @@ export class SqliteMessageStore {
           const prevBody = ftsBodyOf(prev), nextBody = ftsBodyOf(message);
           if (prevBody !== nextBody) {
             if (prevBody) {
-              deleteFts.run(existing.rowid);
+              ftsWrites.push([existing.rowid, "", null]);
               this.noteDeletedText();
             }
-            if (nextBody) insertFts.run(existing.rowid, ftsScopeToken(linkId), nextBody);
+            if (nextBody) ftsWrites.push([existing.rowid, ftsScopeToken(linkId), nextBody]);
           } else if (
             (prev.text && prev.text !== message.text)
             || (prev.replyTo?.snippet && prev.replyTo.snippet !== message.replyTo?.snippet)
@@ -1213,6 +1284,10 @@ export class SqliteMessageStore {
       if (flags.saidAt > acc.maxSaidAt) acc.maxSaidAt = flags.saidAt;
       if (flags.peerAt > acc.maxPeerAt) acc.maxPeerAt = flags.peerAt;
       if (flags.mentionAt > acc.maxMentionAt) acc.maxMentionAt = flags.mentionAt;
+    }
+    for (const [rowid, scopeTok, body] of ftsWrites) {
+      if (body === null) deleteFts.run(rowid);
+      else insertFts.run(rowid, scopeTok, body);
     }
 
     for (const acc of summaries.values()) this.flushSummaryAcc(acc);
@@ -1375,6 +1450,7 @@ export class SqliteStoragePort implements MessageStoragePort {
   async getCardMessages(): Promise<StoredMessage[]> { return this.store.getCardMessages(); }
   async getFileMessages(linkId: string): Promise<StoredMessage[]> { return this.store.getFileMessages(linkId); }
   async getFramedMessages(linkId: string): Promise<StoredMessage[]> { return this.store.getFramedMessages(linkId); }
+  async getEscrowBlockMessages(linkId: string): Promise<StoredMessage[]> { return this.store.getEscrowBlockMessages(linkId); }
   async findByFileId(linkId: string, fileId: string): Promise<StoredMessage | undefined> { return this.store.findByFileId(linkId, fileId); }
   async findByPaymentId(linkId: string, paymentId: string, options?: FindByPaymentOptions): Promise<StoredMessage | undefined> { return this.store.findByPaymentId(linkId, paymentId, options); }
   async findByWireId(linkId: string, wireId: string): Promise<StoredMessage[]> { return this.store.findByWireId(linkId, wireId); }
@@ -1427,6 +1503,7 @@ export function createSqliteStoragePort(
     getCardMessages: () => msgPort.getCardMessages(),
     getFileMessages: (linkId) => msgPort.getFileMessages(linkId),
     getFramedMessages: (linkId) => msgPort.getFramedMessages(linkId),
+    getEscrowBlockMessages: (linkId) => msgPort.getEscrowBlockMessages(linkId),
     findByFileId: (linkId, fileId) => msgPort.findByFileId(linkId, fileId),
     findByPaymentId: (linkId, paymentId, options) => msgPort.findByPaymentId(linkId, paymentId, options),
     findByWireId: (linkId, wireId) => msgPort.findByWireId(linkId, wireId),

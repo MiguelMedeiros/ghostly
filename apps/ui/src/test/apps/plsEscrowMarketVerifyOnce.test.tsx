@@ -19,29 +19,24 @@ import { renderApp } from "../render";
 
 // covers: apps.pls-escrow-studio
 
-// Counts every BIP-340 verify (the reducer's and the badge's) and the badge's own verifyPlsMarketListing calls.
-const counter = vi.hoisted(() => ({ schnorr: 0, schnorrMs: 0, badge: 0 }));
-vi.mock("@noble/curves/secp256k1.js", async (importOriginal) => {
-  const m = await importOriginal<typeof import("@noble/curves/secp256k1.js")>();
-  const verify = (...a: Parameters<typeof m.schnorr.verify>) => {
-    counter.schnorr++;
-    const t = performance.now();
-    try {
-      return m.schnorr.verify(...a);
-    } finally {
-      counter.schnorrMs += performance.now() - t;
-    }
-  };
-  return { ...m, schnorr: { ...m.schnorr, verify } };
-});
+// Counts the signature checks at the Studio's codec, the module the Market reads them through: the badge's own
+// verifyPlsMarketListing calls, and the reducer's (one BIP-340 verify per entry it is given). Counting at
+// `@noble/curves` would miss them: the codec's plsEscrow is `@ghostly/core`'s, which the test runner does not transform.
+const counter = vi.hoisted(() => ({ reduced: 0, badge: 0 }));
 vi.mock("../../miniapps/plsEscrowStudio/codec", async (importOriginal) => {
   const m = await importOriginal<typeof import("../../miniapps/plsEscrowStudio/codec")>();
   const verifyPlsMarketListing = ((...a: Parameters<typeof m.verifyPlsMarketListing>) => {
     counter.badge++;
     return m.verifyPlsMarketListing(...a);
   }) as typeof m.verifyPlsMarketListing;
-  return { ...m, verifyPlsMarketListing };
+  const reducePlsMarketListings = ((...a: Parameters<typeof m.reducePlsMarketListings>) => {
+    counter.reduced += Array.from(a[0]).length;
+    return m.reducePlsMarketListings(...a);
+  }) as typeof m.reducePlsMarketListings;
+  return { ...m, verifyPlsMarketListing, reducePlsMarketListings };
 });
+/** Every signature check since the last reset: the reducer's and the badge's. */
+const verifies = () => counter.reduced + counter.badge;
 vi.mock("../../lib/apps/runnerCheck", () => ({
   runnerAvailable: vi.fn(async () => true),
   runnerPolicy: vi.fn(async () => true),
@@ -52,8 +47,7 @@ vi.mock("../../lib/apps/runnerCheck", () => ({
 const p50 = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)]!;
 const r1 = (x: number) => Math.round(x * 10) / 10;
 const reset = () => {
-  counter.schnorr = 0;
-  counter.schnorrMs = 0;
+  counter.reduced = 0;
   counter.badge = 0;
 };
 
@@ -117,7 +111,7 @@ describe("PLS Escrow Studio Market: each listing's signature is verified once, n
     const mountMs = performance.now() - t;
     expect(screen.getAllByTestId("pls-market-card")).toHaveLength(N);
     expect(screen.getAllByTestId("pls-market-verified-badge")).toHaveLength(N);
-    const mount = { badge: counter.badge, schnorr: counter.schnorr };
+    const mount = { badge: counter.badge, verifies: verifies() };
     expect(mount.badge).toBeLessThanOrEqual(N);
 
     const searchMs: number[] = [];
@@ -128,7 +122,7 @@ describe("PLS Escrow Studio Market: each listing's signature is verified once, n
       t = performance.now();
       fireEvent.change(screen.getByTestId("pls-market-search"), { target: { value: word.slice(0, k) } });
       searchMs.push(performance.now() - t);
-      searchVerifies.push(counter.schnorr);
+      searchVerifies.push(verifies());
     }
     expect(searchVerifies).toEqual(Array(word.length).fill(0));
     expect(screen.getAllByTestId("pls-market-verified-badge")).toHaveLength(N);
@@ -141,20 +135,20 @@ describe("PLS Escrow Studio Market: each listing's signature is verified once, n
       t = performance.now();
       fireEvent.change(screen.getByTestId("pls-market-import-textarea"), { target: { value: pasted.slice(0, k) } });
       importMs.push(performance.now() - t);
-      importVerifies.push(counter.schnorr);
+      importVerifies.push(verifies());
     }
     expect(importVerifies).toEqual(Array(7).fill(0));
 
     // A parent redraw: same entries, new inline callbacks.
     reset();
     act(() => r.rerender(marketTab(entries)));
-    expect(counter.schnorr).toBe(0);
+    expect(verifies()).toBe(0);
 
     // A new array holding the same listings: the reducer reads them again, the badge does not.
     reset();
     act(() => r.rerender(marketTab([...entries])));
     expect(counter.badge).toBe(0);
-    expect(counter.schnorr).toBe(N);
+    expect(counter.reduced).toBe(N);
 
     // One listing re-signed with new content (same author and id, newer): only that one gets a badge verify.
     const edited = listing("once", 7, { title: "Listing 7, edited", createdAt: entries[7]!.createdAt + 60 });
@@ -165,7 +159,7 @@ describe("PLS Escrow Studio Market: each listing's signature is verified once, n
     expect(screen.getAllByTestId("pls-market-verified-badge")).toHaveLength(N);
 
     console.log(
-      `MarketTab n=${N}: mount ${r1(mountMs)} ms / ${mount.schnorr} schnorr verifies (${mount.badge} for the badge); ` +
+      `MarketTab n=${N}: mount ${r1(mountMs)} ms / ${mount.verifies} signature checks (${mount.badge} for the badge); ` +
         `search keystroke p50 ${r1(p50(searchMs))} ms, verifies ${JSON.stringify(searchVerifies)}; ` +
         `import-box keystroke p50 ${r1(p50(importMs))} ms, verifies ${JSON.stringify(importVerifies)}`,
     );
@@ -197,6 +191,7 @@ describe("PLS Escrow Studio Market: each listing's signature is verified once, n
     const r = renderApp(ui());
     fireEvent.click(await screen.findByTestId("chat-studio-pls-escrow-open"));
     await screen.findByTestId("pls-escrow-studio");
+    fireEvent.click(screen.getByTestId("pls-studio-dev-toggle"));
     fireEvent.click(screen.getByTestId("pls-tab-market"));
     await waitFor(() => expect(screen.getAllByTestId("pls-market-card").length).toBeGreaterThanOrEqual(N));
 
@@ -204,7 +199,7 @@ describe("PLS Escrow Studio Market: each listing's signature is verified once, n
     for (let k = 0; k < 3; k++) {
       reset();
       act(() => r.rerender(ui()));
-      redraws.push(counter.schnorr);
+      redraws.push(verifies());
     }
     expect(redraws).toEqual([0, 0, 0]);
 
@@ -214,7 +209,7 @@ describe("PLS Escrow Studio Market: each listing's signature is verified once, n
     for (let k = 1; k <= title.length; k++) {
       reset();
       fireEvent.change(screen.getByTestId("pls-input-title"), { target: { value: title.slice(0, k) } });
-      keys.push(counter.schnorr);
+      keys.push(verifies());
     }
     expect(keys).toEqual([0, 0, 0, 0]);
   }, 120_000);

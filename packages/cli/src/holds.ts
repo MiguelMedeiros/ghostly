@@ -174,6 +174,25 @@ export function releaseHold(ctx: ApiContext, linkId: string, reason: "expired" |
 }
 
 /**
+ * A transport chosen for the chat (`chat transport`, the engine's `setChatTransport` / `setDeliveryMode`): a hold on
+ * it ends (`lifted`, the choice stays) once the chat is off DHT only, also when the choice is refused after that. A
+ * native one whose listener could not start (Iroh's relay out of reach) was refused once the engine had taken the chat
+ * off DHT only, which it keeps (it only puts the transport chosen before back): the hold stayed, and `chat show` said
+ * `heldUntil` and DHT-only notices on a live chat until its time ran out. One refused with the chat still on DHT only
+ * changed nothing, and the hold stays. Read as the engine has the chat after the call.
+ */
+export async function chooseTransport<T>(ctx: ApiContext, linkId: string, choose: () => Promise<T>): Promise<T> {
+  let chosen = false;
+  try {
+    const result = await choose();
+    chosen = true;
+    return result;
+  } finally {
+    if (chosen || state(ctx).links.find((l) => l.id === linkId)?.deliveryMode !== "dht") await releaseHold(ctx, linkId, "lifted", true);
+  }
+}
+
+/**
  * A removed chat's hold goes with it, with no release said: it stayed in the folder until its time was up (and in a
  * backup made meanwhile), a chat joined again from the same invite showed its `heldUntil`, and its end said
  * `chat.released` for a chat that was gone.

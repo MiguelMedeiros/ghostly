@@ -686,11 +686,13 @@ export class PaymentDesk {
   }
 
   /**
-   * Why a token cannot pay a request to the group, checked before anything is redeemed: already paid, another member's
-   * ecash for it still being redeemed (the mint has not answered), or it would not settle it (too little, a mint the
-   * request did not name). Undefined when it can.
+   * Why a token cannot pay a request to the group, checked before anything is redeemed: closed (its wallet removed:
+   * nobody paid it, so said as every member's copy reads it), already paid, another member's ecash for it still being
+   * redeemed (the mint has not answered), or it would not settle it (too little, a mint the request did not name).
+   * Undefined when it can.
    */
   private async refuseForGroup(request: StoredPayment, payment: Payment): Promise<string | undefined> {
+    if (request.closed) return CLOSED_TOLD;
     if (request.state !== "pending") return "Already paid by another member of the group";
     if (await this.wallet.redeemingFor?.(request.id)) return "Another member of the group is paying it";
     const token = await this.wallet.inspect?.(payment.endpoint[1]);
@@ -1549,6 +1551,8 @@ export class PaymentDesk {
     } finally {this.checkingUsdt=false;}
   }
   payment(id:string) { return this.payments.get(id); }
+  /** A pay-request for this request is running: its Lightning quote may be out, with nothing saved on the request yet. */
+  payingRequest(linkId: string, id: string): boolean { return this.paying.has(`${linkId}:${id}`); }
   async recordArk(review:PaymentReview):Promise<void> {
     if(review.method!=="arkade")return;
     if(!review.linkId || !review.txid || review.state!=="settled")return;

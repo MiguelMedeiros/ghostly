@@ -67,7 +67,10 @@ export function normalizeEscrowEsploraUrl(rawUrl: string, network: EscrowNetwork
 
 /** Asserts that `network` is an allowed WISP 208 test network and refuses Mainnet (`ESCROW_MAINNET_ENABLED = false`). */
 export function assertAllowedEscrowNetwork(network: unknown): EscrowNetwork {
-  if (network === "bitcoin" || network === "mainnet" || network === "bitcoin_mainnet") {
+  // Read trimmed and in lowercase before the Mainnet check too, as the test networks below are: `Mainnet` or ` mainnet `
+  // was an unknown network (bad_request) while `mainnet` was mainnet_disabled (refused). Every spelling is that refusal.
+  const lower = typeof network === "string" ? network.trim().toLowerCase() : undefined;
+  if (lower === "bitcoin" || lower === "mainnet" || lower === "bitcoin_mainnet") {
     if (!ESCROW_MAINNET_ENABLED) {
       throw new PlsEscrowError(
         "mainnet_disabled",
@@ -75,8 +78,7 @@ export function assertAllowedEscrowNetwork(network: unknown): EscrowNetwork {
       );
     }
   }
-  if (typeof network === "string") {
-    const lower = network.trim().toLowerCase();
+  if (lower !== undefined) {
     if (lower === "bitcoin_signet") return "signet";
     if (lower === "bitcoin_testnet") return "testnet";
     if (lower === "bitcoin_regtest") return "regtest";

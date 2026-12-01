@@ -97,6 +97,27 @@ describe("formatting markers", () => {
     // Next to a code span or a link, an emoji is read the same way.
     expect(inline("*see `x`*🔥")).toBe("<bold:see <code:x>>🔥");
   });
+
+  it("leans on a keycap as on any other emoji, and on a plain digit as on a letter", () => {
+    // A keycap is a digit, # or * followed by a variation selector and U+20E3: one emoji, not the digit.
+    expect(inline("1️⃣*start*")).toBe("1️⃣<bold:start>");
+    expect(inline("*done*2️⃣")).toBe("<bold:done>2️⃣");
+    expect(inline("0️⃣_a_ 9️⃣~~b~~ ||c||3️⃣")).toBe("0️⃣<italic:a> 9️⃣<strike:b> <spoiler:c>3️⃣");
+    expect(inline("*x*.1️⃣")).toBe("<bold:x>.1️⃣");
+    // Without its variation selector it is still a keycap.
+    expect(inline("1\u20E3*x*1\u20E3")).toBe("1\u20E3<bold:x>1\u20E3");
+    expect(inline("#️⃣*x*#️⃣")).toBe("#️⃣<bold:x>#️⃣");
+    // The star of *️⃣ is part of the emoji, never a marker of its own.
+    expect(inline("*️⃣*x*")).toBe("*️⃣<bold:x>");
+    expect(inline("*x**️⃣")).toBe("<bold:x>*️⃣");
+    expect(inline("*a *️⃣ b*")).toBe("<bold:a *️⃣ b>");
+    expect(inline("*️⃣ star *️⃣")).toBe("*️⃣ star *️⃣");
+    // A digit on its own is a word character: no marker opens or closes next to it.
+    expect(inline("1*x*")).toBe("1*x*");
+    expect(inline("*x*1")).toBe("*x*1");
+    expect(inline("2*3*4")).toBe("2*3*4");
+    expect(inline("a1*b*")).toBe("a1*b*");
+  });
 });
 
 describe("code", () => {

@@ -12,7 +12,7 @@ import type { SparkNetwork, WalletNetwork } from "@ghostly/core";
 import type { ProfileChoice } from '../profiles/public';
 import type { ProofChallenge, ProofEvidence, ProofAdapter } from "@ghostly/core";
 import type { LinkParams, LinkPreview, PairedTransport, DeliveryMode } from "@ghostly/core";
-import type { CardIndexRow, CashuInspection, CompanionPairParams, CompanionStatusView, CompanionSyncResultView, EngineState, MessageDetailsView, MessageFile, MessagePage, PublicGraphView, PublicPostImageView, PublicPostsView, SavedMessage, SettingsPatch, StoredMessage, WalletCreate, WalletInstanceView, WalletRemove, WalletTestCoins, WalletType, TestCoinsResult, WakeSubscription } from "./types";
+import type { CardIndexRow, CashuInspection, CashuOnchainQuoteRequest, CashuOnchainQuoteView, CashuOnchainSwapView, CashuOnchainWithdrawRequest, CompanionPairParams, CompanionStatusView, CompanionSyncResultView, EngineState, MessageDetailsView, MessageFile, MessagePage, PendingOnchainSwapView, PublicGraphView, PublicPostImageView, PublicPostsView, SavedMessage, SettingsPatch, StoredMessage, WalletCreate, WalletInstanceView, WalletRemove, WalletTestCoins, WalletType, TestCoinsResult, WakeSubscription } from "./types";
 import type { NostrDraft, NostrDraftRequest, NostrLookupRequest, NostrLookupResult, NostrNoteView, NostrPublishResult } from "../nostr/types";
 import type { MessageChanges } from "./messageChanges";
 import type { GroupCallModerationAct, GroupCallSource, PlsMarketListingFrame, PlsMarketListingType } from "@ghostly/core";
@@ -28,6 +28,7 @@ import type {
   EscrowMarketPostResult,
   EscrowProposeRequest,
   EscrowSettleRequest,
+  EscrowSweepRequest,
   EscrowView,
 } from "../engine/escrowOps";
 
@@ -338,8 +339,12 @@ export interface EngineApi {
    */
   walletReceiveToken(params: { token: string }): { amount: number; fee?: number };
   walletInspectCashu(params: { text: string }): { inspection: CashuInspection | null };
-  /** Everything held, as tokens: the only backup there is for now. */
+  /**Everything held, as tokens: the only backup there is for now. */
   walletExport(params?: { network?: WalletNetwork }): { mint: string; token: string; amount: number }[];
+  quoteCashuToOnchain(params: CashuOnchainQuoteRequest): CashuOnchainQuoteView;
+  withdrawCashuToOnchain(params: CashuOnchainWithdrawRequest): CashuOnchainSwapView;
+  listPendingOnchainSwaps(params?: { network?: WalletNetwork; includeTerminal?: boolean }): PendingOnchainSwapView[];
+  recoverPendingOnchainSwaps(params?: { network?: WalletNetwork }): PendingOnchainSwapView[];
   /**
    * The backup reminder (shared/backupReminder): `later` puts one Mainnet wallet's off (`wallet`: its id); `profile`
    * says a profile backup of this profile was just made. A phrase shown or a backup file made is seen by the engine.
@@ -726,6 +731,7 @@ export interface EngineApi {
   escrowDispute(params: EscrowDisputeRequest): EscrowCommandResult;
   escrowArbitrate(params: EscrowArbitrateRequest): EscrowActionResult;
   escrowCancel(params: { id: string; linkId?: string; reason?: string }): EscrowCommandResult;
+  escrowSweepPayout(params: EscrowSweepRequest): EscrowActionResult;
   escrowMarketPost(params: EscrowMarketPostRequest): EscrowMarketPostResult;
   escrowMarketList(params?: { linkId?: string; listingType?: PlsMarketListingType; search?: string }): PlsMarketListingFrame[];
   escrowMarketClose(params: { linkId: string; id: string }): EscrowMarketPostResult;
@@ -779,6 +785,7 @@ export interface RpcResponse {
   id: number;
   result?: unknown;
   error?: string;
+  code?: string;
 }
 
 /**

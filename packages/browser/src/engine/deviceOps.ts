@@ -1917,6 +1917,7 @@ export class DeviceOps {
     const holds = (network: NetworkWalletsView | undefined) => !!network && (
       money(network.balance) || (network.history?.length ?? 0) > 0 || (network.awaiting?.length ?? 0) > 0
       || money(network.setAside) || money(network.openSwaps) || money(network.swapsAmount) || money(network.unconfirmed)
+      || (network.pendingOnchainSwaps?.length ?? 0) > 0
       || (!!network.usdt?.configured && (money(network.usdt.balance) || money(network.usdt.gasBalance))));
     if (networks.some(holds)) return "in-use";
     // The Cashu wallet brings the Cashu mints' Lightning card with it: Lightning through those mints, no keys of its own.

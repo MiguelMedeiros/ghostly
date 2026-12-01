@@ -8,7 +8,7 @@ import { PENDING_RAISE_KEY, pendingRaise } from "@ghostly/browser/devices/raise"
 import { unsealSeed } from "@ghostly/browser/engine/paymentAdapters/persistence";
 import { homeOf } from "@ghostly/browser/devices/walletHomes";
 import { createDatabase, databaseExists, putRows, restoreDatabase, snapshotDatabase, type DatabaseSnapshot, type StoreShape } from "@ghostly/browser/backup/database";
-import { DB_VERSION, databaseName, wrap, type StoredFile } from "@ghostly/browser/shared/idb";
+import { DB_VERSION, ESCROW_MASTER_SEED_KEY, databaseName, wrap, type StoredFile } from "@ghostly/browser/shared/idb";
 import { readExternalMessages } from "@ghostly/browser/platform/desktopSqliteStorage";
 import type { StoredMessage } from "@ghostly/browser/shared/types";
 import { RESTORED_WALLET_STORES, restoredWalletRow } from "@ghostly/browser/shared/restoredRows";
@@ -657,6 +657,7 @@ const freshFedimint = (value: unknown) => {
 function restoredRows(store: string, keys: IDBValidKey[], values: unknown[], fresh: (walletId: string) => string, handoff = false): unknown[] {
   if (store === "settings") {
     return values.map((value, i) => {
+      if (keys[i] === ESCROW_MASTER_SEED_KEY) return value;
       const record = value as { config?: { walletId?: unknown } };
       const walletId = record?.config?.walletId;
       // In a handoff, a wallet at home on a device keeps its database's name: that device holds the database, and opens

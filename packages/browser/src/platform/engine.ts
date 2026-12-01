@@ -573,8 +573,11 @@ class EngineClient {
       case "response": {
         const pending = this.pending.get(message.id);
         this.pending.delete(message.id);
-        if (message.error !== undefined) pending?.reject(new Error(message.error));
-        else pending?.resolve(message.result);
+        if (message.error !== undefined) {
+          pending?.reject(
+            Object.assign(new Error(message.error), message.code ? { code: message.code } : {}),
+          );
+        } else pending?.resolve(message.result);
         break;
       }
     }

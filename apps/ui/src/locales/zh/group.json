@@ -6,6 +6,7 @@
     "connectingCommunity": "你已加入。连上成员后消息就会发出。",
     "connectingMembers": "你已加入。连上成员后消息就会发出。",
     "editFailed": "无法编辑消息",
+    "escrowNeedThree": "托管合约需要群组中至少有 3 名成员",
     "gone": "此设备上已没有这个群组。",
     "invitation": "来自 {{contact}} 的邀请",
     "invitationUnknown": "来自联系人的邀请",

@@ -1,5 +1,8 @@
 import { MAX_NICK_LENGTH, sanitizeDisplayText, type LinkParams } from "@ghostly/core";
+import { isHiddenPlsEscrowProtocolMessage } from "@ghostly/browser/shared/plsEscrowFilter";
 import type { ChatMessage, ChatSession } from "./types";
+import { forgetKeptReply } from "./keptReplies";
+import { forgetKeptEdit } from "./keptEdits";
 
 /**
  * The name a peer goes by in the sidebar and the chat header. It comes from
@@ -846,6 +849,10 @@ export function deleteSession(sessionId: string): void {
   revisions.delete(sessionKey);
   // A draft typed in its last moments is not written back after it.
   unsavedDrafts.delete(sessionId);
+  // Nor the message its composer answered or the edit open in it (lib/keptReplies.ts, lib/keptEdits.ts), kept beside it
+  // while the app runs.
+  forgetKeptReply(sessionId);
+  forgetKeptEdit(sessionId);
   for (const key of [
     // So do the card and network tab the payment sheet last used with them (lib/chatPayments.ts), kept by their key.
     ...(lastOfPeer ? [`${getPrefix()}face_${peer}`, `${getPrefix()}payment_rail_${peer}`, `${getPrefix()}payment_network_${peer}`] : []),
@@ -1458,7 +1465,11 @@ export function flushEngineUnreadCounts(): void {
  */
 function countsAsUnread(message: ChatMessage): boolean {
   if (message.callEvent) return message.callEvent.type === "call_missed";
-  return message.sender !== "me" && message.systemEvent?.type !== "join";
+  return (
+    message.sender !== "me" &&
+    message.systemEvent?.type !== "join" &&
+    !isHiddenPlsEscrowProtocolMessage(message)
+  );
 }
 
 /** The most calls one line says it stands for: a stored count past it (a damaged or hand-edited copy) reads as this. */

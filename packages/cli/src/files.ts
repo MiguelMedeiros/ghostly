@@ -766,6 +766,9 @@ export const FILE_METHODS: Record<string, Method> = {
         await writeAll(out, chunk, undefined, target);
         written = chunk.length;
       } else throw new CliError("not_found", "The file's bytes are not on this device");
+      // On the disk before it takes the name, as a backup's are: with --force a crash or power loss just after the
+      // rename could leave the file it replaced empty or cut short (the name moved, the bytes still in memory).
+      await out.sync();
       await out.close();
       out = null;
       // --force over what is there. Else never over a file that appeared meanwhile: a voice message steps on to a free name.

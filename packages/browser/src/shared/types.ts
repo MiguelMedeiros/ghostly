@@ -21,8 +21,28 @@ import type { IdentityDisplay, IdentityLedger, IdentityStatus, IdentityTimelineE
 import type { DataLinkState, LinkStatus, LiveAttempt, ServiceAd, PairingState, NativeTransport, PairedTransport, TransportDescriptors, TransportWait } from "@ghostly/core";
 import type { CommunityState, GroupByeFrame, GroupCommit, GroupRole, GroupState, GroupStatus } from "@ghostly/core";
 import type { EscrowSummaryView } from "../engine/escrowOps";
+import type {
+  CashuOnchainDestinationSource,
+  CashuOnchainQuoteRequest,
+  CashuOnchainQuoteView,
+  CashuOnchainRoute,
+  CashuOnchainSwapState,
+  CashuOnchainSwapView,
+  CashuOnchainWithdrawRequest,
+  PendingOnchainSwapView,
+} from "../engine/cashuOnchain";
 
-export type { EscrowSummaryView };
+export type {
+  CashuOnchainDestinationSource,
+  CashuOnchainQuoteRequest,
+  CashuOnchainQuoteView,
+  CashuOnchainRoute,
+  CashuOnchainSwapState,
+  CashuOnchainSwapView,
+  CashuOnchainWithdrawRequest,
+  EscrowSummaryView,
+  PendingOnchainSwapView,
+};
 
 /** A reaction to a message not here yet (WISP 401 § Reactions), from `by`, waiting for it until `until`. */
 export interface WaitingReaction { by: string; reaction: WireReaction; until: number }
@@ -676,6 +696,8 @@ export interface PendingMelt {
   answeredAt?: number;
   /** Came with a restored copy of the profile: its change is as old as the copy, and is checked like the copy's ecash. */
   restored?: boolean;
+  /** Set when this BOLT11 melt funds a Boltz v2 Reverse Submarine Swap (`PendingOnchainSwap` id). */
+  onchainSwapId?: string;
 }
 
 /**
@@ -849,6 +871,7 @@ export interface MintInfoView {
 export type WalletTxKind =
   | "lightning-in"
   | "lightning-out"
+  | "onchain-out"
   | "ecash-in" // from a contact, or a pasted token
   | "ecash-out"
   | "reclaimed"
@@ -869,6 +892,8 @@ export interface WalletTx {
    * the `fee` of a failed one: its melt quote, so a payment left pending on screen knows how it ended. Absent on older records.
    */
   quote?: string;
+  /** `onchain-out`: Bitcoin Layer 1 transaction id (direct NUT-05 melt or Boltz Reverse Swap claim tx). */
+  txid?: string;
 }
 
 /** The kinds of wallet a profile can have: each is one card of the deck, on one network. */
@@ -897,6 +922,8 @@ export interface NetworkWalletsView {
   swapsAmount?: number;
   /** Cashu: sats in swaps whose inputs read spent at a mint that cannot say what it gave for them. Not in `setAside`. */
   unconfirmed?: number;
+  /** Cashu -> Bitcoin Layer 1 withdrawals currently in flight (`melting`, `lockup_seen`, `claiming`, `claim_pending`). */
+  pendingOnchainSwaps?: PendingOnchainSwapView[];
   /** This network's history, newest first. */
   history: WalletTx[];
   feesPaid: number;
@@ -1056,6 +1083,7 @@ export interface WalletView {
   openSwaps?: number;
   swapsAmount?: number;
   unconfirmed?: number;
+  pendingOnchainSwaps?: PendingOnchainSwapView[];
   /** Newest first. */
   history: WalletTx[];
   feesPaid: number;
@@ -1179,6 +1207,8 @@ export interface StoredMessage {
    * another row as history loads or rows go. Any other row in those words is an ordinary message.
    */
   joinLine?: true;
+  /** Set `true` when `EscrowOps` emitted or accepted this pure WISP 208 (`pls-escrow/1`) protocol message (`false` when rejected). */
+  escrowProtocol?: boolean;
 }
 
 /**

@@ -21,6 +21,7 @@ import { pairedWireReply, replyRef, replyTo as replyToOriginal } from "../shared
 import { paymentAlias } from "../shared/paymentIds";
 import { buttonPress, buttonsState, messageButtons } from "../shared/buttons";
 import { canEdit, canRemove, isJoinNotice, takesPeerEdit, withEdit } from "../shared/edits";
+import { isPurePlsEscrowEnvelope } from "../shared/plsEscrowFilter";
 import { CardEditPacer, EditBuffer, EditQueue } from "./edits";
 import { QuotePurges, QuoteSweeps, removalNumber, removalRow, withRemoval, type Removal, type RemovedQuotes } from "./removals";
 import { composeDetails, pathSnapshot, withSend, type PathSnapshot } from "./messageDetails";
@@ -1400,6 +1401,7 @@ export class ChatOps {
     });
     if (updated) {
       if (edit.sc?.kind === "escrow") void this.node.escrowOps.onPeerCardObserved(linkId, edit.sc).catch(() => {});
+      if (updated.text.includes("```pls-escrow-card")) void this.node.escrowOps.onPeerTextCardEdited(linkId, updated.text).catch(() => {});
       await this.node.messagesChanged(linkId, [message.id]);
     }
   }
@@ -1610,14 +1612,18 @@ export class ChatOps {
         getMany: ids => this.node.storage.getMessagesById(linkId, ids),
         update: async (id, delivery, error, extra) => {
           // A receipt marks the row and notes its time in one write. As `db.updateDelivery`: a row with no delivery
-          // state gets none, and one already delivered keeps its mark and the time of its first receipt.
-          if (delivery === "delivered") await this.node.storage.patchMessage(linkId, id, message => message.delivery === "delivered" ? null
+          // state gets none, and one already delivered keeps its mark and the time of its first receipt. Its chat is not
+          // told changed either: `DhtDelivery.start` says the last confirmed text's receipt again at every start, and a
+          // CLI daemon read that chat's whole history for it.
+          let written = true;
+          if (delivery === "delivered") written = !!await this.node.storage.patchMessage(linkId, id, message => message.delivery === "delivered" ? null
             : { ...(message.delivery && { ...extra, delivery, deliveryError: error }), details: { ...message.details, receiptAt: Date.now() } }, true);
           else await this.node.storage.updateDelivery(linkId, id, delivery, error, extra);
           if (oneToOne) {
             const stillOutbox = extra?.via !== "hold" && (delivery === "sending" || delivery === "sent" || delivery === "queued" || delivery === "waiting");
             void this.notePendingOutbox(linkId, id, stillOutbox).catch(() => {});
           }
+          if (!written) return;
           if (delivery === "sent" || delivery === "delivered") {
             const message = await this.node.storage.getMessage(linkId, id);
             if (message) this.node.messageFeedback("sent", message);
@@ -2914,6 +2920,14 @@ export class ChatOps {
       const at = Date.now();
       message = { ...message, details: { ...withSend(message.details, { at, ...pathSnapshot(live, message.via), result: "sent" }), sentAt: at } };
     }
+    if (isPurePlsEscrowEnvelope(message)) {
+      const accepted = await this.node.escrowOps
+        .ingestIncomingProtocolBeforeStore(message)
+        .catch(() => false);
+      if (accepted !== undefined) {
+        message = { ...message, escrowProtocol: accepted };
+      }
+    }
     if (!(await this.addRowWhile(message, kept))) return false;
     this.trackUnresolvedQuote(message, true);
     if (live && !live.stored.group && isOutboxPending(message)) void this.notePendingOutbox(message.linkId, message.id, true).catch(() => {});
@@ -2929,23 +2943,27 @@ export class ChatOps {
     this.node.clockSample(message, straight);
     const newest = this.node.newestAt.get(message.linkId);
     if (!message.event) this.node.newestAt.set(message.linkId, Math.max(newest ?? 0, writtenAt(message, this.node.clockLeads.get(this.node.clockOf(message)))));
-    if (message.sender === "peer") this.node.messageFeedback("message", message, newest);
     if (live) live.lastMessageAt = Math.max(live.lastMessageAt, message.timestamp);
     if (live && message.sender === "peer" && message.via === "pkarr") live.pkarrSeenAt = Math.max(live.pkarrSeenAt ?? 0, pkarrSeenAt([message]));
-    // An edit that came before its message is shown now, and confirmed.
+    // An edit that came before its message is shown now, and confirmed: the contact's, or a member's (its author's only).
     const early = message.sender === "peer" && message.id.startsWith("peer_") ? this.editBuffer.take(message.linkId, message.id.slice(5)) : undefined;
     if (early) {
       await this.applyPeerEdit(message.linkId, message, early);
       if (!kept()) return false;
       live?.link?.confirmEdit(early.id, early.e);
     }
+    const memberEdit = await this.node.groupEdits.stored(message);
+    // The sound and the notice go by the row as it stands with that edit: one that took my mention out rings no mention
+    // through a muted group's exception, and one that put it in is no new mention, as it sets no "@" (`GroupEdits.apply`).
+    const heard = early || memberEdit ? await this.node.storage.getMessage(chat, id) : undefined;
+    if (!kept()) return false;
+    if (message.sender === "peer") this.node.messageFeedback("message", heard ?? message, newest);
     await this.node.messagesChanged(message.linkId, [message.id]);
     if (!kept()) return false;
     // A chat's message changes that chat's view only; a group's, that group's.
     this.node.historyChanged(message.linkId);
-    // Reactions that came before it are shown now, and a member's edit.
+    // Reactions that came before it are shown now.
     await this.reactions.stored(message);
-    await this.node.groupEdits.stored(message);
     await this.node.escrowOps.onStoredMessage(message).catch(() => {});
     return true;
   }

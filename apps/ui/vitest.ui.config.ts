@@ -6,6 +6,7 @@ import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
 import { ghostlyPlatformModules, tauriAliases } from "../../packages/browser/vite-plugin.ts";
 import { maxWorkers, quarantined, reporters } from "../../tools/vitest.shared.ts";
+import { TimedShards } from "../../tools/vitest.shards.ts";
 
 /**
  * Component and hook tests for the shared UI (`apps/ui/src/`) and `@ghostly/react`. They render the UI as the web app
@@ -55,5 +56,7 @@ export default defineConfig({
     restoreMocks: true,
     maxWorkers,
     reporters,
+    // `--shard` by time (CI's draft tier runs a long UI run in two halves); without --shard, Vitest's own order.
+    sequence: { sequencer: TimedShards },
   },
 });

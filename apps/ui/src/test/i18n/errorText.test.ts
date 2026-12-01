@@ -720,6 +720,7 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["companion-bad-key: deviceKey must be a 52-char z-base-32 deviceId or 43-char base64url Ed25519 key.", `${BROWSER}/engine/companionPeer.ts`, "`companion-bad-key: ${label} must be a 52-char z-base-32 deviceId or 43-char base64url Ed25519 key.`"],
   ["companion-bad-code: Malformed ghostly-companion pairing code.", `${BROWSER}/engine/companionPeer.ts`],
   ["companion-bad-code: Invalid role in pairing code.", `${BROWSER}/engine/companionPeer.ts`],
+  ["companion-bad-code: Invalid deviceSetSecret in pairing code.", `${BROWSER}/engine/companionPeer.ts`],
   ["companion-bad-code: Invalid device name in pairing code.", `${BROWSER}/engine/companionPeer.ts`],
   ["companion-bad-code: Pairing JSON could not be parsed.", `${BROWSER}/engine/companionPeer.ts`],
   ["companion-bad-code: Pairing JSON must be an object.", `${BROWSER}/engine/companionPeer.ts`],
@@ -798,6 +799,12 @@ describe("errors in the app's language", () => {
     const t = translators[language];
     const raw = "companion-bad-key: peerKey must be a 52-char z-base-32 deviceId or 43-char base64url Ed25519 key.";
     expect(problemText(new Error(raw), t)).toEqual({ tone: "error", title: t("errors.devices.companionBadKey"), next: t("errors.devices.companionBadKeyNext"), detail: raw });
+  });
+
+  it.each(LANGUAGES)("a pairing code whose secret is damaged is a damaged code in %s, not a bad Shared secret the person never typed", (language) => {
+    const t = translators[language];
+    const raw = "companion-bad-code: Invalid deviceSetSecret in pairing code.";
+    expect(problemText(new Error(raw), t)).toEqual({ tone: "error", title: t("errors.devices.companionBadCode"), next: t("errors.devices.companionBadCodeNext"), detail: raw });
   });
 
   it.each(LANGUAGES)("an AT Protocol server that offers only full access says so in %s, not \"Something went wrong\"", (language) => {
@@ -1165,6 +1172,32 @@ describe("errors in the app's language", () => {
     expect(errorText(lines[0], en)).toBe("The payment was refused. Already paid by another member of the group. 150 sats came back; the mint kept 1.");
     expect(errorText("Refused: Already paid by another member of the group. 1 sat came back; the mint kept 1 as its fee.", en, "testnet")).toContain(" 1 test sat came back");
     expect(errorText(lines[1], translators.ar, "testnet")).toContain("sats تجريبية");
+  });
+
+  // The same sats in an engine code's line and in a mint's "the sats come back" lines: a Testnet card or composer said
+  // "sats" there too.
+  it("the sats an engine code's line or a mint's line names are test sats on Testnet, in every language", () => {
+    const lines = [
+      engineText("paymentTakenBack"),
+      engineText("reviewedSatsGone"),
+      "The payment never reached the mint: nothing was sent, and the sats are back in your wallet. You can pay again.",
+      "testnut.cashu.space has not answered yet. The payment was not made. The sats set aside for it return to your wallet a few minutes after the mint answers.",
+    ];
+    for (const language of LANGUAGES) {
+      const translate = translators[language];
+      const test = translate("wallet.sats.testnet");
+      for (const line of lines) {
+        expect(errorText(line, translate, "testnet"), `${language}: ${line}`).toContain(test);
+        expect(errorText(line, translate, "mainnet"), `${language}: ${line}`).not.toContain(test);
+        expect(errorText(line, translate), `${language}: ${line}`).not.toContain("{{");
+      }
+    }
+    const en = translators.en;
+    expect(errorText(lines[0], en, "testnet")).toBe("This payment was taken back. The test sats are in your wallet.");
+    expect(errorText(lines[0], en)).toBe("This payment was taken back. The sats are in your wallet.");
+    expect(errorText(lines[1], en, "testnet")).toBe("These test sats went to another payment. Nothing was sent. Review it again.");
+    expect(errorText(lines[2], translators.pt, "testnet")).toContain("os sats de teste voltaram");
+    expect(errorText(lines[3], translators.ar, "testnet")).toContain("الـ sats تجريبية");
   });
 
   it("the \"Error: \" String(error) adds on the way through the extension goes, and an unknown message stays as it came", () => {

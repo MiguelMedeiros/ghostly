@@ -1,4 +1,5 @@
 import { CliError } from "../errors";
+import { PROPOSE_LIMITS } from "../escrowLimits";
 import { type Command, force, here, sats } from "./shared";
 import type { OptionSpec } from "../args";
 
@@ -244,8 +245,8 @@ export const commands: Record<string, Command> = {
       network: { type: "string", description: "mutinynet (default), signet, testnet4, testnet or regtest (mainnet is refused)" },
       "collateral-type": { type: "string", choices: ["taproot-v0", "taproot-csv-v1"], description: "taproot-v0 or taproot-csv-v1" },
       "seller-bond": { type: "number", description: "Optional seller bond in test sats (default 0)" },
-      "min-confirmations": { type: "number", description: "Confirmations before funded_confirmed (default 1)" },
-      "timelock-blocks": { type: "number", description: "Relative CSV safety timelock in blocks (1 to 65535 enables taproot-csv-v1)" },
+      "min-confirmations": { type: "number", description: `Confirmations before funded_confirmed (${PROPOSE_LIMITS.minConfirmations.min} to ${PROPOSE_LIMITS.minConfirmations.max}, default 1)` },
+      "timelock-blocks": { type: "number", description: `Relative CSV safety timelock in blocks (${PROPOSE_LIMITS.timelockBlocks.min} to ${PROPOSE_LIMITS.timelockBlocks.max}: 0 keeps taproot-v0, 1 or more enables taproot-csv-v1)` },
       "deadline-at": { type: "number", description: "Advisory delivery deadline timestamp in ms" },
       terms: { type: "string", description: "Plaintext contract terms hashed into SHA-256 termsHash" },
       "terms-file": { type: "string", description: "Read plaintext contract terms from this local file" },
@@ -369,6 +370,34 @@ export const commands: Record<string, Command> = {
       chat: nonEmptyFlag(options, "chat", "a chat or group"),
       refresh: options.refresh === true ? true : undefined,
       esplora: nonEmptyFlag(options, "esplora", "an Esplora URL"),
+    }),
+  },
+
+  "escrow sweep": {
+    method: "escrow.sweep",
+    args: ["escrow", "toAddress"],
+    usage: "escrow sweep <escrow> <to-address> [--chat <chat|group>] [--fee-rate n] [--max-fee-percent n] [--esplora <url>] [--owner-chat <chat>] [--auto-approve-sats n] [--approval-id <id>] [--confirm] [--wait-approval] [--timeout s]",
+    summary: "Sweep settled fallback auto-payout UTXOs via BIP-341 Taproot key-path Schnorr spend to an external Testnet/Signet address",
+    options: {
+      chat: chatOpt,
+      "fee-rate": { type: "number", description: "Miner fee rate in sat/vB (>= 1)" },
+      "max-fee-percent": { type: "number", description: "Maximum miner fee cap as percentage of payout (<= 10)" },
+      esplora: esploraOpt,
+      ...ownerGateOptions,
+    },
+    params: ({ options }, a) => ({
+      escrow: a.escrow,
+      toAddress: a.toAddress,
+      chat: nonEmptyFlag(options, "chat", "a chat or group"),
+      feeRate: options["fee-rate"],
+      maxFeePercent: options["max-fee-percent"],
+      esplora: nonEmptyFlag(options, "esplora", "an Esplora URL"),
+      ownerChat: nonEmptyFlag(options, "owner-chat", "an owner chat"),
+      autoApproveSats: options["auto-approve-sats"],
+      approvalId: nonEmptyFlag(options, "approval-id", "an approval id"),
+      confirm: options.confirm === true,
+      waitApproval: options["wait-approval"] === true,
+      timeout: options.timeout,
     }),
   },
 };

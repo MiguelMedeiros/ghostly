@@ -6,6 +6,7 @@
     "connectingCommunity": "You're in. Messages go out once a member is reached.",
     "connectingMembers": "You're in. Messages go out once a member is reached.",
     "editFailed": "Could not edit the message",
+    "escrowNeedThree": "Escrow requires at least 3 members in the group",
     "gone": "This group is gone from this device.",
     "invitation": "Invitation from {{contact}}",
     "invitationUnknown": "Invitation from a contact",

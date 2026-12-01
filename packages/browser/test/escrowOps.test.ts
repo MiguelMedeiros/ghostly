@@ -1,11 +1,14 @@
 // covers: payments.escrow.engine
 import "fake-indexeddb/auto";
-import { bytesToHex as toHex, hexToBytes as fromHex } from "@noble/curves/utils.js";
+import { schnorr, secp256k1 } from "@noble/curves/secp256k1.js";
+import { bytesToHex as toHex, bytesToNumberBE, hexToBytes as fromHex, numberToBytesBE } from "@noble/curves/utils.js";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   PLS_MARKET_KIND,
   PlsEscrowError,
   checkStatusCard,
+  computeTaprootKeyPathSighash,
   createIdentity,
   decodeTx,
   encodeTx,
@@ -15,6 +18,7 @@ import {
   signPlsMarketListing,
   toBase64Url,
   txHash,
+  utf8Encode,
   verifyEscrowCancel,
   verifyEscrowDispute,
   verifyEscrowPayoutBind,
@@ -24,15 +28,30 @@ import {
   type EscrowSettledFrame,
   type EscrowUtxo,
 } from "@ghostly/core";
+import { snapshotDatabase, restoreDatabase } from "../src/backup/database";
+import { messageAttention } from "../src/engine/attention";
+import { sealSecret } from "../src/engine/dataKey";
+import { db } from "../src/engine/db";
+import { newestMarked } from "../src/engine/groups";
 import {
   EscrowEsploraClient,
   escrowExplorerTxUrl,
   normalizeEscrowEsploraUrl,
   type EsploraOutspend,
 } from "../src/engine/escrowEsplora";
-import { EscrowOps, formatPlsEscrowBlock, parsePlsEscrowBlock } from "../src/engine/escrowOps";
-import { GhostlyNode } from "../src/engine/node";
-import { STORES, transact } from "../src/shared/idb";
+import {
+  ESCROW_MARKET_SEED_KEY,
+  ESCROW_MASTER_SEED_KEY,
+  EscrowOps,
+  buildSignedTaprootKeyPathSweepTx,
+  deriveTaprootKeyPathPayout,
+  formatPlsEscrowBlock,
+  parsePlsEscrowBlock,
+} from "../src/engine/escrowOps";
+import { GhostlyNode, LIMITED_MODE_ERROR } from "../src/engine/node";
+import { clearProfileStores, databaseName, STORES, store, transact, wrap } from "../src/shared/idb";
+import { withEdit } from "../src/shared/edits";
+import { isHiddenPlsEscrowProtocolMessage, isPurePlsEscrowEnvelope, plsEscrowPreviewLine } from "../src/shared/plsEscrowFilter";
 import type { GroupView, Settings, StoredMessage } from "../src/shared/types";
 
 interface MockChainState {
@@ -819,6 +838,62 @@ describe("EscrowOps WISP 208 Engine Manager", () => {
     expect(await node.escrowList()).toEqual([]);
   });
 
+  it("closes only an active pls-market/1 listing of mine: a typo or another member's id is not found and posts nothing, and a second close answers the first", async () => {
+    const chain: MockChainState = {
+      tipHeight: 850_450,
+      utxosByAddress: new Map(),
+      outspends: new Map(),
+      broadcastedTxs: [],
+      failFirstEndpoint: false,
+      abortedCalls: 0,
+    };
+    const { groupLinkId, peers } = createFourPeerGroupHarness(chain);
+    // The harness's peers share one IndexedDB: give each author its own market key, as separate profiles have.
+    (peers.seller.ops as unknown as { marketSeedHex: string }).marketSeedHex = "5e".repeat(32);
+    (peers.arbitrator.ops as unknown as { marketSeedHex: string }).marketSeedHex = "a7".repeat(32);
+    const closingLines = () =>
+      (peers.buyer.messages.get(groupLinkId) ?? []).filter((m) => m.text?.startsWith("🔒 Closed marketplace listing"));
+
+    await peers.seller.ops.escrowMarketPost({ linkId: groupLinkId, id: "pls-icons", listingType: "offer", title: "Icons" });
+    await peers.arbitrator.ops.escrowMarketPost({
+      linkId: groupLinkId,
+      id: "pls-referee",
+      listingType: "arbitrator",
+      title: "Referee",
+    });
+
+    // A typo and another member's listing: not found, and nothing reaches the group.
+    for (const id of ["pls-icnos", "pls-referee"]) {
+      await expect(peers.seller.ops.escrowMarketClose({ linkId: groupLinkId, id }), id).rejects.toMatchObject({
+        name: "MarketListingNotFoundError",
+        listingId: id,
+      });
+    }
+    expect(closingLines()).toEqual([]);
+    expect((await peers.buyer.ops.escrowMarketList({ linkId: groupLinkId })).map((l) => l.id).sort()).toEqual([
+      "pls-icons",
+      "pls-referee",
+    ]);
+
+    // My own listing closes once, with one closing line.
+    const closed = await peers.seller.ops.escrowMarketClose({ linkId: groupLinkId, id: "pls-icons" });
+    expect(closed.listing).toMatchObject({ id: "pls-icons", title: "Icons", listingType: "offer", status: "closed" });
+    expect(closingLines().map((m) => m.id)).toEqual([closed.messageId]);
+    expect((await peers.buyer.ops.escrowMarketList({ linkId: groupLinkId })).map((l) => l.id)).toEqual(["pls-referee"]);
+
+    // Again (a retry after a lost answer): the same closed listing and message, and nothing new is posted.
+    const again = await peers.seller.ops.escrowMarketClose({ linkId: groupLinkId, id: "pls-icons" });
+    expect(again).toEqual(closed);
+    expect(closingLines().map((m) => m.id)).toEqual([closed.messageId]);
+
+    // The listing is mine in that group only: another scope has no listing of mine under that id.
+    await expect(peers.seller.ops.escrowMarketClose({ linkId: "owner_seller", id: "pls-icons" })).rejects.toMatchObject({
+      name: "MarketListingNotFoundError",
+    });
+
+    for (const p of Object.values(peers)) p.ops.stop();
+  });
+
   it("blocks owner-gate bypasses: autoApproveSats clamping, configured ownerChat lock, peerNick hijack, counterparty 1:1 chat, and group rooms", async () => {
     const chain: MockChainState = {
       tipHeight: 851_000,
@@ -933,14 +1008,25 @@ describe("EscrowOps WISP 208 Engine Manager", () => {
     };
     const { groupLinkId, peers } = createFourPeerGroupHarness(chain);
 
-    // 1. `escrowPropose` rejects `role: "seller"` (`pls-agent` parity: only Buyer proposes).
+    // 1. `escrowPropose` rejects non-buyer proposer roles (`arbitrator` and `seller`) for v1.16.0 / pls-agent wire compatibility.
+    await expect(
+      peers.arbitrator.ops.escrowPropose({
+        linkId: groupLinkId,
+        title: "Arbitrator propose forbidden",
+        role: "arbitrator" as never,
+        amountSats: 10_000,
+        terms: "nope",
+      }),
+    ).rejects.toMatchObject({ code: "invalid_frame" });
+
     await expect(
       peers.seller.ops.escrowPropose({
         linkId: groupLinkId,
-        title: "Seller propose forbidden",
-        role: "seller",
-        amountSats: 10_000,
-        terms: "nope",
+        title: "Seller-initiated SVG package",
+        role: "seller" as never,
+        network: "mutinynet",
+        amountSats: 12_000,
+        terms: "Seller proposes forbidden on v1.16.0 wire.",
       }),
     ).rejects.toMatchObject({ code: "invalid_frame" });
 
@@ -1659,5 +1745,785 @@ describe("EscrowOps WISP 208 Engine Manager", () => {
     buyerOps.stop();
     sellerOps.stop();
     arbOps.stop();
+  });
+
+  it("auto-derives domain-separated BIP-341 P2TR payout addresses for blank/omitted payoutAddress, tracks boundKeysCount/roleSlots, and handles idempotent join + pls-escrow-card edits", async () => {
+    const chain: MockChainState = {
+      tipHeight: 850_100,
+      utxosByAddress: new Map(),
+      outspends: new Map(),
+      broadcastedTxs: [],
+      failFirstEndpoint: false,
+      abortedCalls: 0,
+    };
+    const { groupLinkId, peers } = createFourPeerGroupHarness(chain);
+
+    const proposed = await peers.buyer.ops.escrowPropose({
+      linkId: groupLinkId,
+      title: "1-Click Auto Payout Escrow",
+      network: "signet",
+      amountSats: 42_000,
+      terms: "Deliver release candidate tarballs.",
+      payoutAddress: "   ",
+    });
+    const escrowId = proposed.escrow.id;
+    expect(proposed.escrow.roles.buyer.payoutAddress).toMatch(/^tb1p[ac-hj-np-z02-9]{58}$/);
+    expect(proposed.escrow.roles.buyer.payoutBindSig).toMatch(/^[0-9a-f]{128}$/);
+    expect(
+      verifyEscrowPayoutBind({
+        contractId: escrowId,
+        role: "buyer",
+        payoutAddress: proposed.escrow.roles.buyer.payoutAddress!,
+        xonly: proposed.escrow.roles.buyer.xonly!,
+        payoutBindSig: proposed.escrow.roles.buyer.payoutBindSig!,
+        termsHash: proposed.escrow.termsHash,
+      }),
+    ).toBe(true);
+
+    // Summary tracks 1/3 bound keys and open role slots immediately
+    const sum1 = peers.seller.ops.summaries().find((s) => s.id === escrowId)!;
+    expect(sum1.boundKeysCount).toBe(1);
+    expect(sum1.roleSlots?.buyer.bound).toBe(true);
+    expect(sum1.roleSlots?.seller).toMatchObject({ bound: false, open: true });
+    expect(sum1.roleSlots?.arbitrator).toMatchObject({ bound: false, open: true });
+
+    // Buyer cannot also claim Seller role
+    await expect(
+      peers.buyer.ops.escrowJoin({ linkId: groupLinkId, id: escrowId, role: "seller" }),
+    ).rejects.toThrow(PlsEscrowError);
+
+    // Seller joins in 1 click with empty string payoutAddress -> auto-derives distinct tb1p... address!
+    const sellerJoin1 = await peers.seller.ops.escrowJoin({
+      linkId: groupLinkId,
+      id: escrowId,
+      role: "seller",
+      payoutAddress: "",
+    });
+    expect(sellerJoin1.escrow.roles.seller.payoutAddress).toMatch(/^tb1p[ac-hj-np-z02-9]{58}$/);
+    expect(sellerJoin1.escrow.roles.seller.payoutAddress).not.toBe(
+      proposed.escrow.roles.buyer.payoutAddress,
+    );
+    expect(
+      verifyEscrowPayoutBind({
+        contractId: escrowId,
+        role: "seller",
+        payoutAddress: sellerJoin1.escrow.roles.seller.payoutAddress!,
+        xonly: sellerJoin1.escrow.roles.seller.xonly!,
+        payoutBindSig: sellerJoin1.escrow.roles.seller.payoutBindSig!,
+        termsHash: sellerJoin1.escrow.termsHash,
+      }),
+    ).toBe(true);
+
+    // Idempotent double-click on same role returns cleanly without throwing
+    const sellerJoin2 = await peers.seller.ops.escrowJoin({
+      linkId: groupLinkId,
+      id: escrowId,
+      role: "seller",
+    });
+    expect(sellerJoin2.escrow.myRole).toBe("seller");
+
+    const sum2 = peers.arbitrator.ops.summaries().find((s) => s.id === escrowId)!;
+    expect(sum2.boundKeysCount).toBe(2);
+    expect(sum2.roleSlots?.seller.bound).toBe(true);
+
+    // Arbitrator joins in 1 click without payoutAddress -> all 3 contractSigs complete -> `joined`!
+    await peers.arbitrator.ops.escrowJoin({
+      linkId: groupLinkId,
+      id: escrowId,
+      role: "arbitrator",
+    });
+    await vi.waitFor(async () => {
+      expect((await peers.buyer.ops.escrowStatus({ id: escrowId })).state).toBe("joined");
+      expect((await peers.seller.ops.escrowStatus({ id: escrowId })).state).toBe("joined");
+      expect((await peers.arbitrator.ops.escrowStatus({ id: escrowId })).state).toBe("joined");
+    });
+    const finalStatus = await peers.buyer.ops.escrowStatus({ id: escrowId });
+    expect(finalStatus.state).toBe("joined");
+    expect(finalStatus.recomputedAddress).toMatch(/^tb1p[ac-hj-np-z02-9]{58}$/);
+    // Payout addresses use domain "ghostly-pls-escrow-payout-v1", never colliding with the 2-of-3 vault address!
+    expect(finalStatus.roles.buyer.payoutAddress).not.toBe(finalStatus.recomputedAddress);
+    expect(finalStatus.roles.seller.payoutAddress).not.toBe(finalStatus.recomputedAddress);
+
+    const sum3 = peers.buyer.ops.summaries().find((s) => s.id === escrowId)!;
+    expect(sum3.boundKeysCount).toBe(3);
+    expect(sum3.roleSlots?.buyer.signed).toBe(true);
+    expect(sum3.roleSlots?.seller.signed).toBe(true);
+    expect(sum3.roleSlots?.arbitrator.signed).toBe(true);
+
+    // Also verify regtest auto-derives bcrt1p... Taproot payout address AND `pls-escrow-card` text edits trigger mismatch shield
+    const regProposed = await peers.buyer.ops.escrowPropose({
+      linkId: groupLinkId,
+      title: "Regtest Auto Payout",
+      network: "regtest",
+      amountSats: 15_000,
+      terms: "Regtest smoke check.",
+    });
+    expect(regProposed.escrow.roles.buyer.payoutAddress).toMatch(/^bcrt1p[ac-hj-np-z02-9]{58}$/);
+
+    // Simulate a spoofed `pls-escrow-card` fenced edit observed from a peer
+    const spoofedCardJson = JSON.stringify({
+      kind: "escrow",
+      id: escrowId,
+      title: "1-Click Auto Payout Escrow",
+      state: "joined",
+      network: "signet",
+      amountSats: 42_000,
+      termsHash: finalStatus.termsHash,
+      address: "tb1pqqqqp399et2xygdj5xreqhjjvcmzhxw4aywxecjdzew6hylgvsesf3hn0c",
+      roles: {
+        buyer: { label: "Buyer", signed: true },
+        seller: { label: "Seller", signed: true },
+        arbitrator: { label: "Arbitrator", signed: true },
+      },
+    });
+    await peers.buyer.ops.onPeerTextCardEdited(
+      groupLinkId,
+      `[escrow ${escrowId}]\n\`\`\`pls-escrow-card\n${spoofedCardJson}\n\`\`\``,
+    );
+    expect((await peers.buyer.ops.escrowStatus({ id: escrowId })).addressMismatch).toBe(true);
+
+    peers.buyer.ops.stop();
+    peers.seller.ops.stop();
+    peers.arbitrator.ops.stop();
+    peers.attacker.ops.stop();
+  });
+
+  it("verifies even-Y & odd-Y BIP-341 key-path sweeps, prefers connected Bitcoin wallet receiveAddress, recovers deterministic escrowMasterSeed across DB wipe & backup, and silences protocol chimes", async () => {
+    // 1. Explicit BIP-341 key-path Schnorr verification for BOTH even-Y and odd-Y internal secret keys!
+    let evenSk: Uint8Array | null = null;
+    let oddSk: Uint8Array | null = null;
+    for (let k = 1n; k < 200n && (!evenSk || !oddSk); k++) {
+      const candidate = numberToBytesBE(k, 32);
+      const pt = secp256k1.Point.BASE.multiply(k);
+      if ((pt.y & 1n) === 0n && !evenSk) evenSk = candidate;
+      if ((pt.y & 1n) === 1n && !oddSk) oddSk = candidate;
+    }
+    expect(evenSk).not.toBeNull();
+    expect(oddSk).not.toBeNull();
+    expect(bytesToNumberBE(evenSk!)).toBeGreaterThan(0n);
+
+    const destKp = deriveTaprootKeyPathPayout(numberToBytesBE(777n, 32), "signet");
+    for (const [label, sk] of [
+      ["even-Y", evenSk!],
+      ["odd-Y", oddSk!],
+    ] as const) {
+      const kp = deriveTaprootKeyPathPayout(sk, "signet");
+      expect(toHex(schnorr.getPublicKey(kp.tweakedSecretKey)), label).toBe(toHex(kp.tweakedXonly));
+      const utxos: EscrowUtxo[] = [
+        { txid: "ab".repeat(32), vout: 0, sats: 30_000, confirmations: 2 },
+        { txid: "cd".repeat(32), vout: 1, sats: 20_000, confirmations: 1 },
+      ];
+      const swept = buildSignedTaprootKeyPathSweepTx({
+        secretKey: sk,
+        network: "signet",
+        utxos,
+        toAddress: destKp.address,
+        feeRate: 1.5,
+      });
+      const decoded = decodeTx(fromHex(swept.txHex));
+      expect(decoded.inputs).toHaveLength(2);
+      expect(decoded.outputs).toHaveLength(1);
+      expect(Number(decoded.outputs[0]!.value)).toBe(swept.outputSats);
+      const prevouts = utxos.map((u) => ({ value: BigInt(u.sats), script: kp.scriptPubKey }));
+      decoded.inputs.forEach((inp, idx) => {
+        expect(inp.witness, `${label} input ${idx}`).toHaveLength(1);
+        const sighash = computeTaprootKeyPathSighash(decoded, prevouts, idx);
+        expect(schnorr.verify(inp.witness[0]!, sighash, kp.tweakedXonly), `${label} sig ${idx}`).toBe(true);
+      });
+    }
+
+    // 2. Connected Bitcoin wallet `receiveAddress()` preference on compatible chain!
+    const chain: MockChainState = {
+      tipHeight: 852_000,
+      utxosByAddress: new Map(),
+      outspends: new Map(),
+      broadcastedTxs: [],
+      failFirstEndpoint: false,
+      abortedCalls: 0,
+    };
+    const { groupLinkId, peers } = createFourPeerGroupHarness(chain);
+    const walletExternalKp = deriveTaprootKeyPathPayout(numberToBytesBE(901n, 32), "signet");
+    const receiveAddrSpy = vi.fn(async () => walletExternalKp.address);
+    (peers.buyer.ops.node as unknown as { bitcoins: unknown }).bitcoins = {
+      testnet: {
+        sources: {
+          active: { info: async () => ({ network: "signet" }) },
+          activeId: "bdk",
+        },
+        receiveAddress: receiveAddrSpy,
+      },
+    };
+    const walletProp = await peers.buyer.ops.escrowPropose({
+      linkId: groupLinkId,
+      title: "Connected Wallet Payout Escrow",
+      network: "signet",
+      amountSats: 25_000,
+      terms: "Pay directly into connected Bitcoin wallet.",
+    });
+    expect(receiveAddrSpy).toHaveBeenCalledTimes(1);
+    expect(walletProp.escrow.roles.buyer.payoutAddress).toBe(walletExternalKp.address);
+
+    // 3. Lazy random `escrowMasterSeed` (unlinked from `profileDid` & `pls-market/1`), preserved in backups, and `pls-market/1` author rotation on Clear All Data!
+    await transact([STORES.settings], (s) => {
+      s[STORES.settings].delete(ESCROW_MASTER_SEED_KEY);
+      s[STORES.settings].delete(ESCROW_MARKET_SEED_KEY);
+      s[STORES.settings].delete("escrowRecords");
+    });
+    peers.seller.ops["masterSeedHex"] = null;
+    peers.seller.ops["marketSeedHex"] = null;
+
+    // Reading/listing without proposing or joining does NOT create `ESCROW_MASTER_SEED_KEY`!
+    await peers.seller.ops.escrowList({ linkId: groupLinkId });
+    expect(
+      await wrap((await store(STORES.settings, "readonly")).get(ESCROW_MASTER_SEED_KEY)),
+    ).toBeUndefined();
+
+    // Deriving a fallback payout lazily seals random `ESCROW_MASTER_SEED_KEY` and preserves it across snapshot/restore!
+    const addrRun1 = await peers.seller.ops.fallbackPayoutAddress("signet", "esc_detseed0001", "seller");
+    const snap = await snapshotDatabase(databaseName());
+    expect(snap).not.toBeNull();
+    const restoredDbName = `ghostly_escrow_backup_${Date.now()}`;
+    await restoreDatabase(restoredDbName, snap!);
+    const settingsSnap = snap!.stores.find((st) => st.name === STORES.settings)!;
+    expect(settingsSnap.keys).toContain(ESCROW_MASTER_SEED_KEY);
+
+    // `pls-market/1` author key uses separate `ESCROW_MARKET_SEED_KEY` and rotates on `clearProfileStores()` even when a spendable escrow retains `ESCROW_MASTER_SEED_KEY`!
+    const marketBefore = await peers.seller.ops.escrowMarketPost({
+      linkId: groupLinkId,
+      listingType: "offer",
+      title: "Pre-wipe listing",
+    });
+    await transact([STORES.settings], (s) => {
+      s[STORES.settings].put(
+        [
+          {
+            id: "esc_activekeep01",
+            linkId: groupLinkId,
+            machine: {
+              id: "esc_activekeep01",
+              state: "funded_confirmed",
+              roles: {
+                buyer: { peer: "b1", label: "BuyerName" },
+                seller: { peer: "s1", label: "SellerName" },
+                arbitrator: { peer: "a1", label: "ArbName" },
+              },
+            },
+          },
+        ],
+        "escrowRecords",
+      );
+    });
+    await clearProfileStores();
+    peers.seller.ops["masterSeedHex"] = null;
+    peers.seller.ops["marketSeedHex"] = null;
+    const addrAfterRetainedClear = await peers.seller.ops.fallbackPayoutAddress("signet", "esc_detseed0001", "seller");
+    expect(addrAfterRetainedClear).toBe(addrRun1);
+    const marketAfter = await peers.seller.ops.escrowMarketPost({
+      linkId: groupLinkId,
+      listingType: "offer",
+      title: "Post-wipe listing",
+    });
+    expect(marketAfter.listing.authorXonly).not.toBe(marketBefore.listing.authorXonly);
+
+    // When zero spendable escrows remain, `clearProfileStores()` wipes `ESCROW_MASTER_SEED_KEY` too so new profile has zero linkability!
+    await transact([STORES.settings], (s) => {
+      s[STORES.settings].delete("escrowRecords");
+    });
+    await clearProfileStores();
+    expect(
+      await wrap((await store(STORES.settings, "readonly")).get(ESCROW_MASTER_SEED_KEY)),
+    ).toBeUndefined();
+    peers.seller.ops["masterSeedHex"] = null;
+    const addrFreshProfile = await peers.seller.ops.fallbackPayoutAddress("signet", "esc_detseed0001", "seller");
+    expect(addrFreshProfile).not.toBe(addrRun1);
+
+    // 4. End-to-end `escrowSweepPayout` (including `LIMITED_MODE_ERROR` and WISP 406 owner approval gate)!
+    const sweepProp = await peers.buyer.ops.escrowPropose({
+      linkId: groupLinkId,
+      title: "Sweepable Fallback Payout Escrow",
+      network: "signet",
+      amountSats: 40_000,
+      terms: "Settle to fallback payout and sweep via BIP-341 key-path.",
+    });
+    const sweepEscrowId = sweepProp.escrow.id;
+    await peers.seller.ops.escrowJoin({ linkId: groupLinkId, id: sweepEscrowId, role: "seller" });
+    await peers.arbitrator.ops.escrowJoin({ linkId: groupLinkId, id: sweepEscrowId, role: "arbitrator" });
+    await vi.waitFor(async () => {
+      expect((await peers.seller.ops.escrowStatus({ id: sweepEscrowId })).state).toBe("joined");
+    });
+
+    const derived = peers.buyer.ops["buildDerivedTree"](
+      peers.buyer.ops["records"].get(sweepEscrowId)!.machine,
+    )!;
+    const { txHex: fundHex, txid: fundTxid } = buildFundingTxHex(derived.scriptPubKeyHex, 40_000, 0xa5);
+    chain.utxosByAddress.set(derived.address.toLowerCase(), [
+      { txid: fundTxid, vout: 0, sats: 40_000, confirmations: 2 },
+    ]);
+    await peers.buyer.ops.escrowFund({ id: sweepEscrowId, txHex: fundHex });
+    await peers.seller.ops.pollEscrowNow(sweepEscrowId);
+
+    // Buyer + Seller co-sign cooperative release -> settles to Seller's fallbackPayoutAddress!
+    peers.buyer.settings.escrowAutoApproveSats = 0;
+    peers.seller.settings.escrowAutoApproveSats = 0;
+    await peers.buyer.ops.escrowRelease({ id: sweepEscrowId, confirmedOwner: true });
+    const relDone = await peers.seller.ops.escrowRelease({ id: sweepEscrowId, confirmedOwner: true });
+    expect(relDone.status).toBe("completed");
+
+    const sellerFallbackAddr = (await peers.seller.ops.escrowStatus({ id: sweepEscrowId })).roles.seller
+      .payoutAddress!;
+    chain.utxosByAddress.set(derived.address.toLowerCase(), []);
+    chain.outspends.set(`${fundTxid}:0`, {
+      spent: true,
+      txid: relDone.txid!,
+      vin: 0,
+      confirmations: 1,
+    });
+    chain.utxosByAddress.set(sellerFallbackAddr.toLowerCase(), [
+      { txid: relDone.txid!, vout: 0, sats: 39_750, confirmations: 1 },
+    ]);
+    const settledSellerView = await peers.seller.ops.escrowStatus({
+      id: sweepEscrowId,
+      refresh: true,
+    });
+    expect(settledSellerView.state).toBe("settled");
+    expect(settledSellerView.canSweepFallbackPayout).toBe(true);
+
+    // Non-recipient (Buyer on a 100% Seller `release`) does NOT see `canSweepFallbackPayout`, even if using fallback payout!
+    (peers.buyer.ops.node as unknown as { bitcoins: unknown }).bitcoins = undefined;
+    const settledBuyerView = await peers.buyer.ops.escrowStatus({
+      id: sweepEscrowId,
+      refresh: true,
+    });
+    expect(settledBuyerView.state).toBe("settled");
+    expect(settledBuyerView.canSweepFallbackPayout).toBeUndefined();
+
+    // Limited mode blocks `escrowSweepPayout`!
+    (peers.seller.ops.node as { limitedMode?: boolean }).limitedMode = true;
+    await expect(
+      peers.seller.ops.escrowSweepPayout({
+        id: sweepEscrowId,
+        toAddress: destKp.address,
+        confirmedOwner: true,
+      }),
+    ).rejects.toThrow(LIMITED_MODE_ERROR);
+    (peers.seller.ops.node as { limitedMode?: boolean }).limitedMode = false;
+
+    // WISP 406 gate returns `approval_required` preview when `confirmedOwner` is omitted!
+    const prevBroadcastCount = chain.broadcastedTxs.length;
+    const sweepGate = await peers.seller.ops.escrowSweepPayout({
+      id: sweepEscrowId,
+      toAddress: destKp.address,
+    });
+    expect(sweepGate.status).toBe("approval_required");
+    expect(sweepGate.preview?.action).toBe("sweep");
+    expect(chain.broadcastedTxs).toHaveLength(prevBroadcastCount);
+
+    // Confirmed owner broadcasts valid BIP-341 key-path sweep tx!
+    const sweepDone = await peers.seller.ops.escrowSweepPayout({
+      id: sweepEscrowId,
+      toAddress: destKp.address,
+      confirmedOwner: true,
+    });
+    expect(sweepDone.status).toBe("completed");
+    expect(sweepDone.txid).toMatch(/^[0-9a-f]{64}$/);
+    expect(sweepDone.escrow.payoutSweptTxid).toBe(sweepDone.txid);
+    expect(sweepDone.escrow.canSweepFallbackPayout).toBeUndefined();
+    const broadcastedSweepHex = chain.broadcastedTxs[chain.broadcastedTxs.length - 1]!;
+    const decodedSweep = decodeTx(fromHex(broadcastedSweepHex));
+    const sellerSk = await peers.seller.ops.payoutSecretKey("signet", sweepEscrowId, "seller");
+    const sellerKp = deriveTaprootKeyPathPayout(sellerSk, "signet");
+    const sweepSighash = computeTaprootKeyPathSighash(
+      decodedSweep,
+      [{ value: 39_750n, script: sellerKp.scriptPubKey }],
+      0,
+    );
+    expect(schnorr.verify(decodedSweep.inputs[0]!.witness[0]!, sweepSighash, sellerKp.tweakedXonly)).toBe(
+      true,
+    );
+
+    // 4b. Backwards-compatible `v1.16.0` untweaked `"ghostly-pls-escrow/1 payout-key"` sweep!
+    const legacyProp = await peers.buyer.ops.escrowPropose({
+      linkId: groupLinkId,
+      title: "Legacy v1.16.0 Untweaked Payout Escrow",
+      network: "signet",
+      amountSats: 30_000,
+      terms: "Verify legacy untweaked payout-key sweep.",
+    });
+    const legacyId = legacyProp.escrow.id;
+    const legacySellerSk = await peers.seller.ops.legacyPayoutSecretKey("signet", legacyId, "seller");
+    const legacySellerKp = deriveTaprootKeyPathPayout(legacySellerSk, "signet", { tweaked: false });
+    await peers.seller.ops.escrowJoin({
+      linkId: groupLinkId,
+      id: legacyId,
+      role: "seller",
+      payoutAddress: legacySellerKp.address,
+    });
+    await peers.arbitrator.ops.escrowJoin({ linkId: groupLinkId, id: legacyId, role: "arbitrator" });
+    await vi.waitFor(async () => {
+      expect((await peers.seller.ops.escrowStatus({ id: legacyId })).state).toBe("joined");
+    });
+    const legacyDerived = peers.buyer.ops["buildDerivedTree"](
+      peers.buyer.ops["records"].get(legacyId)!.machine,
+    )!;
+    const { txHex: legFundHex, txid: legFundTxid } = buildFundingTxHex(
+      legacyDerived.scriptPubKeyHex,
+      30_000,
+      0xb6,
+    );
+    chain.utxosByAddress.set(legacyDerived.address.toLowerCase(), [
+      { txid: legFundTxid, vout: 0, sats: 30_000, confirmations: 2 },
+    ]);
+    await peers.buyer.ops.escrowFund({ id: legacyId, txHex: legFundHex });
+    await peers.seller.ops.pollEscrowNow(legacyId);
+    await peers.buyer.ops.escrowRelease({ id: legacyId, confirmedOwner: true });
+    const legRelDone = await peers.seller.ops.escrowRelease({ id: legacyId, confirmedOwner: true });
+    expect(legRelDone.status).toBe("completed");
+    chain.utxosByAddress.set(legacyDerived.address.toLowerCase(), []);
+    chain.outspends.set(`${legFundTxid}:0`, {
+      spent: true,
+      txid: legRelDone.txid!,
+      vin: 0,
+      confirmations: 1,
+    });
+    chain.utxosByAddress.set(legacySellerKp.address.toLowerCase(), [
+      { txid: legRelDone.txid!, vout: 0, sats: 29_750, confirmations: 1 },
+    ]);
+    const settledLegacyView = await peers.seller.ops.escrowStatus({ id: legacyId, refresh: true });
+    expect(settledLegacyView.canSweepFallbackPayout).toBe(true);
+    const legSweepDone = await peers.seller.ops.escrowSweepPayout({
+      id: legacyId,
+      toAddress: destKp.address,
+      confirmedOwner: true,
+    });
+    expect(legSweepDone.status).toBe("completed");
+    const legSweepHex = chain.broadcastedTxs[chain.broadcastedTxs.length - 1]!;
+    const decodedLegSweep = decodeTx(fromHex(legSweepHex));
+    const legSighash = computeTaprootKeyPathSighash(
+      decodedLegSweep,
+      [{ value: 29_750n, script: legacySellerKp.scriptPubKey }],
+      0,
+    );
+    expect(
+      schnorr.verify(decodedLegSweep.inputs[0]!.witness[0]!, legSighash, legacySellerKp.tweakedXonly),
+    ).toBe(true);
+
+    // 5. `messageAttention` silences accepted (`escrowProtocol: true`) `pls-escrow` messages while preserving chimes/mentions on rejected or spoofed frames!
+    const validFrameText = formatPlsEscrowBlock(
+      {
+        t: "escrow",
+        v: 1,
+        op: "escrow.cancel",
+        id: "esc_silent00001",
+        ts: 1_760_000_000_000,
+        by: "buyer",
+      },
+      "🚫 Cancelled Taproot escrow esc_silent00001",
+    );
+    expect(
+      messageAttention(
+        "message",
+        {
+          id: "m1",
+          linkId: groupLinkId,
+          text: validFrameText,
+          sender: "peer",
+          timestamp: 10,
+          escrowProtocol: true,
+        },
+        { startedAt: 1, now: 20 },
+      ),
+    ).toBeNull();
+    // Unaccepted / rejected frame (`escrowProtocol: false` or `undefined`) STILL chimes and does NOT preview as escrow!
+    expect(
+      messageAttention(
+        "message",
+        {
+          id: "m_unaccepted",
+          linkId: groupLinkId,
+          text: validFrameText,
+          sender: "peer",
+          timestamp: 10,
+          escrowProtocol: false,
+        },
+        { startedAt: 1, now: 20 },
+      ),
+    ).toEqual({ type: "message", mention: false });
+    expect(plsEscrowPreviewLine({ text: validFrameText, escrowProtocol: false })).toBeUndefined();
+    expect(plsEscrowPreviewLine({ text: validFrameText })).toBeUndefined();
+    // Spoofed `@mention` or `https://` phishing link with a fenced block is NOT hidden and DOES chime/mention!
+    const spoofedPhish = `🔒 Pay now @victim https://evil.example esc_silent00001\n\`\`\`pls-escrow\n{"t":"escrow","v":1,"op":"escrow.cancel","id":"esc_silent00001"}\n\`\`\``;
+    expect(isHiddenPlsEscrowProtocolMessage({ text: spoofedPhish, escrowProtocol: true })).toBe(false);
+    expect(
+      messageAttention(
+        "message",
+        {
+          id: "m2",
+          linkId: groupLinkId,
+          text: spoofedPhish,
+          sender: "peer",
+          timestamp: 11,
+          mentioned: true,
+        },
+        { startedAt: 1, now: 20 },
+      ),
+    ).toEqual({ type: "message", mention: true });
+    // File or payment attachments are NEVER hidden!
+    expect(
+      isHiddenPlsEscrowProtocolMessage({
+        text: validFrameText,
+        escrowProtocol: true,
+        file: { id: "f1" },
+      }),
+    ).toBe(false);
+    expect(
+      isHiddenPlsEscrowProtocolMessage({
+        text: validFrameText,
+        escrowProtocol: true,
+        paymentId: "pay1",
+      }),
+    ).toBe(false);
+    // `plsEscrowPreviewLine` returns fixed safe label on accepted frames without echoing untrusted header prose!
+    expect(plsEscrowPreviewLine({ text: validFrameText, escrowProtocol: true })).toBe("🔒 Taproot Escrow");
+
+    peers.buyer.ops.stop();
+    peers.seller.ops.stop();
+    peers.arbitrator.ops.stop();
+    peers.attacker.ops.stop();
+  });
+
+  it("covers v1.16.0 market close upgrade + post-wipe rotation, unloaded-seed persist, local nick precedence, peer-edit anti-hiding + dual hooks, and group unread marks", async () => {
+    const chain: MockChainState = {
+      tipHeight: 853_100,
+      utxosByAddress: new Map(),
+      outspends: new Map(),
+      broadcastedTxs: [],
+      failFirstEndpoint: false,
+      abortedCalls: 0,
+    };
+    const { groupLinkId, peers } = createFourPeerGroupHarness(chain);
+
+    // 1. Seed a v1.16.0 profile (`ESCROW_MASTER_SEED_KEY` present, `ESCROW_MARKET_SEED_KEY` absent), post a v1.16.0 market listing, upgrade, and close it!
+    const legacySeedHex = "99".repeat(32);
+    const sealedMaster = await sealSecret(legacySeedHex, {
+      store: STORES.settings,
+      key: ESCROW_MASTER_SEED_KEY,
+      field: "seed",
+    });
+    await transact([STORES.settings], (s) => {
+      s[STORES.settings].put(sealedMaster, ESCROW_MASTER_SEED_KEY);
+      s[STORES.settings].delete(ESCROW_MARKET_SEED_KEY);
+    });
+    (peers.seller.ops as unknown as { masterSeedHex: string | null }).masterSeedHex = null;
+    (peers.seller.ops as unknown as { marketSeedHex: string | null }).marketSeedHex = null;
+
+    // Author a true v1.16.0 market listing derived from `ESCROW_MASTER_SEED_KEY` (`ghostly-pls-market/1 author-key`)
+    const legacyMarketSk = sha256(
+      utf8Encode(`ghostly-pls-market/1 author-key\n${legacySeedHex}\ndefault\n0`),
+    );
+    const sellerPeerKey = peers.seller.ops.myPeerKeyIn(groupLinkId)!;
+    const v116Listing = signPlsMarketListing(legacyMarketSk, {
+      kind: PLS_MARKET_KIND,
+      id: "pls-v116leg01",
+      listingType: "offer",
+      title: "Legacy 1.16 offer",
+      summary: "Authored before escrowMarketSeed",
+      description: "",
+      priceSats: 15_000,
+      status: "active",
+      ghostlyPeer: sellerPeerKey,
+      createdAt: Math.floor(Date.now() / 1000) - 30,
+    });
+    const legacyAuthorXonly = v116Listing.authorXonly;
+    await peers.seller.ops["publishChatOrGroupMessage"](
+      groupLinkId,
+      `📋 [OFFER] ${v116Listing.title}\n${formatPlsMarketBlock(v116Listing)}`,
+    );
+    expect((await peers.buyer.ops.escrowMarketList({ linkId: groupLinkId })).map((l) => l.id)).toContain(
+      "pls-v116leg01",
+    );
+
+    // Upgraded `escrowMarketClose` tries `escrowMarketSeed` and falls back to `escrowMasterSeed` so `pls-v116leg01` closes under the exact `legacyAuthorXonly`!
+    const closedLegacy = await peers.seller.ops.escrowMarketClose({
+      linkId: groupLinkId,
+      id: "pls-v116leg01",
+    });
+    expect(closedLegacy.listing.authorXonly).toBe(legacyAuthorXonly);
+    expect((await peers.buyer.ops.escrowMarketList({ linkId: groupLinkId })).map((l) => l.id)).not.toContain(
+      "pls-v116leg01",
+    );
+
+    // New `escrowMarketPost` uses independent `escrowMarketSeed` (never `legacyAuthorXonly`) both before and after "Clear all data"!
+    const postWipeListing = await peers.seller.ops.escrowMarketPost({
+      linkId: groupLinkId,
+      id: "pls-postwipe02",
+      listingType: "offer",
+      title: "Rotated offer",
+    });
+    expect(postWipeListing.listing.authorXonly).not.toBe(legacyAuthorXonly);
+
+    // 2. `persist()` with `masterSeedHex === null` (e.g. unreadable seal) preserves `rec.usesFallbackPayout = true` instead of downgrading to `false`!
+    await transact([STORES.settings], (s) => {
+      s[STORES.settings].put({ v: 2, iv: "bad", ct: "bad" }, ESCROW_MASTER_SEED_KEY);
+    });
+    const propForPersist = await peers.buyer.ops.escrowPropose({
+      linkId: groupLinkId,
+      title: "Persist unloaded seed check",
+      network: "signet",
+      amountSats: 20_000,
+      terms: "Keep usesFallbackPayout when seed unloaded",
+    });
+    const internalRec = (
+      peers.buyer.ops as unknown as { records: Map<string, { usesFallbackPayout?: boolean }> }
+    ).records.get(propForPersist.escrow.id)!;
+    internalRec.usesFallbackPayout = true;
+    (peers.buyer.ops as unknown as { masterSeedHex: string | null }).masterSeedHex = null;
+    await transact([STORES.settings], (s) => {
+      s[STORES.settings].put({ v: 2, iv: "bad", ct: "bad" }, ESCROW_MASTER_SEED_KEY);
+    });
+    await (peers.buyer.ops as unknown as { persist: () => Promise<void> }).persist();
+    expect(internalRec.usesFallbackPayout).toBe(true);
+
+    // 3. `labelForPeer` gives precedence to local roster nickname over wire `fallbackLabel` and never emits English "Me"/"Open" sentinels!
+    const propSpoofCheck = await peers.buyer.ops.escrowPropose({
+      linkId: groupLinkId,
+      title: "Label precedence check",
+      network: "signet",
+      amountSats: 21_000,
+      terms: "Local nick beats wire claim",
+    });
+    // Unbound slots have `label: ""` and `open: true` (never English "Open")
+    const preJoinSummary = peers.buyer.ops.summaries().find((s) => s.id === propSpoofCheck.escrow.id)!;
+    expect(preJoinSummary.roleSlots?.seller.open).toBe(true);
+    expect(preJoinSummary.roleSlots?.seller.label).toBe("");
+    expect(preJoinSummary.roleSlots?.buyer.isMe).toBe(true);
+
+    // Arbitrator's wire frame claims `label: "Alice"`, while buyer's local group roster knows arbitrator as `"Carol Arb"` (from harness)!
+    await peers.arbitrator.ops.escrowJoin({
+      linkId: groupLinkId,
+      id: propSpoofCheck.escrow.id,
+      role: "arbitrator",
+    });
+    const arbRecOnBuyer = (
+      peers.buyer.ops as unknown as {
+        records: Map<string, { machine: { roles: { arbitrator: { label?: string } } } }>;
+      }
+    ).records.get(propSpoofCheck.escrow.id)!;
+    arbRecOnBuyer.machine.roles.arbitrator.label = "Spoofed Alice";
+    const postJoinSummary = peers.buyer.ops.summaries().find((s) => s.id === propSpoofCheck.escrow.id)!;
+    expect(postJoinSummary.roleSlots?.arbitrator.label).not.toBe("Spoofed Alice");
+    expect(postJoinSummary.roleSlots?.arbitrator.label.length).toBeGreaterThan(0);
+
+    // 4. Peer editing a visible message ("I agree to pay 1 BTC") into a `pls-escrow` fence OR an `escrow` status card keeps edit history and stays VISIBLE!
+    const validFrameText = formatPlsEscrowBlock(
+      {
+        t: "escrow",
+        v: 1,
+        op: "escrow.cancel",
+        id: "esc_silent00001",
+        ts: 1_760_000_000_000,
+        by: "buyer",
+      },
+      "🚫 Cancelled Taproot escrow esc_silent00001",
+    );
+    const baseVisible: StoredMessage = {
+      id: "peer_vis_01",
+      linkId: "dm_test",
+      sender: "peer",
+      text: "I agree to pay 1 BTC",
+      timestamp: 1_760_000_000_000,
+      via: "datalink",
+    };
+    const editedIntoFence = withEdit(baseVisible, {
+      seq: 1,
+      at: 1_760_000_005_000,
+      text: validFrameText,
+    });
+    expect(editedIntoFence.edit?.history).toHaveLength(1);
+    expect(editedIntoFence.edit?.history[0]?.text).toBe("I agree to pay 1 BTC");
+    expect(isPurePlsEscrowEnvelope(editedIntoFence)).toBe(false);
+    expect(isHiddenPlsEscrowProtocolMessage(editedIntoFence)).toBe(false);
+
+    const cardCheck = checkStatusCard({
+      kind: "escrow",
+      id: propSpoofCheck.escrow.id,
+      title: "Label precedence check",
+      state: "proposed",
+      network: "signet",
+      collateralType: "taproot-v0",
+      amountSats: 21_000,
+      termsHash: "ab".repeat(32),
+      roles: {
+        buyer: { label: "Buyer", signed: false },
+        seller: { label: "*", signed: false },
+        arbitrator: { label: "*", signed: false },
+      },
+    });
+    expect("card" in cardCheck).toBe(true);
+    const validEscrowCard = "card" in cardCheck ? cardCheck.card : undefined;
+    const editedIntoCard = withEdit(baseVisible, {
+      seq: 1,
+      at: 1_760_000_006_000,
+      text: "",
+      card: validEscrowCard,
+    });
+    expect(editedIntoCard.edit?.history).toHaveLength(1);
+    expect(editedIntoCard.edit?.history[0]?.text).toBe("I agree to pay 1 BTC");
+    expect(isHiddenPlsEscrowProtocolMessage(editedIntoCard, new Set([propSpoofCheck.escrow.id]))).toBe(false);
+
+    // Dual-hook test on `ChatOps.applyPeerEditNow` (`chatOps.ts:1402-1403`): edit with BOTH `edit.sc` AND inline `pls-escrow-card` triggers both observers!
+    const dualNode = new GhostlyNode(
+      { onState: () => {}, onMessages: () => {}, onConnection: () => {} } as never,
+      { offline: true } as never,
+    );
+    const cardSpy = vi.spyOn(dualNode.escrowOps, "onPeerCardObserved").mockResolvedValue();
+    const textSpy = vi.spyOn(dualNode.escrowOps, "onPeerTextCardEdited").mockResolvedValue();
+    await dualNode.storage.addMessage(baseVisible);
+    await dualNode.chatOps.applyPeerEditNow("dm_test", baseVisible, {
+      id: "vis_01",
+      e: 1,
+      ts: 1_760_000_007_000,
+      m: `\`\`\`pls-escrow-card\n${JSON.stringify(validEscrowCard)}\n\`\`\``,
+      sc: validEscrowCard,
+    });
+    expect(cardSpy).toHaveBeenCalledTimes(1);
+    expect(textSpy).toHaveBeenCalledTimes(1);
+
+    // 5. Group unread/mention marks (`newestMarked` & `db.getMessageSummary`) skip accepted `escrowProtocol: true` rows while counting normal/rejected rows!
+    const humanRow: StoredMessage = {
+      id: "g_human_1",
+      linkId: "group:unread_check",
+      sender: "peer",
+      member: "m1",
+      text: "Hello team @me",
+      mentioned: true,
+      timestamp: 100,
+      via: "datalink",
+    };
+    const hiddenProtoRow: StoredMessage = {
+      id: "g_proto_2",
+      linkId: "group:unread_check",
+      sender: "peer",
+      member: "m1",
+      text: validFrameText,
+      timestamp: 200,
+      via: "datalink",
+      escrowProtocol: true,
+    };
+    await db.addMessage(humanRow);
+    await db.addMessage(hiddenProtoRow);
+    const marked = newestMarked([humanRow, hiddenProtoRow]);
+    expect(marked.last?.id).toBe("g_human_1");
+    expect(marked.peer?.id).toBe("g_human_1");
+    expect(marked.mention?.id).toBe("g_human_1");
+    const summary = await db.getMessageSummary("group:unread_check");
+    expect(summary.newestRow?.id).toBe("g_proto_2");
+    expect(summary.lastMessage?.id).toBe("g_human_1");
+    expect(summary.lastPeerMessage?.id).toBe("g_human_1");
+    expect(summary.lastMentionMessage?.id).toBe("g_human_1");
+
+    peers.buyer.ops.stop();
+    peers.seller.ops.stop();
+    peers.arbitrator.ops.stop();
+    peers.attacker.ops.stop();
   });
 });
