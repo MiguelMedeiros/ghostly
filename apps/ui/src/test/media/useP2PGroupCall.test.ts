@@ -388,6 +388,48 @@ describe("useP2PGroupCall", () => {
     expect(last(group.presences)).toMatchObject({ from: "aaa", action: "leave" });
   });
 
+  it("opens one camera for two clicks while its prompt is up, and none is left on after leave", async () => {
+    const group = new Group();
+    const a = group.join("aaa");
+    await grantAll();
+    await act(async () => {
+      void a.result.current.toggleCamera();
+      void a.result.current.toggleCamera();
+    });
+    expect(devices.userMedia).toHaveLength(1);
+    await grantAll();
+    expect(a.result.current.local.camera).toBe(true);
+    await act(() => a.result.current.leave());
+    expect(devices.liveTracks()).toEqual([]);
+  });
+
+  it("shares the join's microphone prompt with a click on the mic, and none is left on after leave", async () => {
+    const group = new Group();
+    const a = group.join("aaa");
+    await act(async () => { void a.result.current.toggleMic(); });
+    expect(devices.userMedia).toHaveLength(1);
+    await grantAll();
+    await waitFor(() => expect(a.result.current.local.mic).toBe(true));
+    await act(() => a.result.current.leave());
+    expect(devices.liveTracks()).toEqual([]);
+  });
+
+  it("opens one microphone for two clicks after the join's capture failed", async () => {
+    const group = new Group();
+    const a = group.join("aaa");
+    await act(async () => { devices.userMedia.splice(0)[0].deny(new DOMException("denied", "NotAllowedError")); });
+    await waitFor(() => expect(a.result.current.error).toMatchObject({ action: "mic" }));
+    await act(async () => {
+      void a.result.current.toggleMic();
+      void a.result.current.toggleMic();
+    });
+    expect(devices.userMedia).toHaveLength(1);
+    await grantAll();
+    await waitFor(() => expect(a.result.current.local.mic).toBe(true));
+    await act(() => a.result.current.leave());
+    expect(devices.liveTracks()).toEqual([]);
+  });
+
   it("stops its captures when unmounted", async () => {
     const group = new Group();
     const a = group.join("aaa");

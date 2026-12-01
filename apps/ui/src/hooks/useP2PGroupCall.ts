@@ -53,7 +53,10 @@ export interface P2PGroupCallPort {
   peers: ReadonlyArray<P2PGroupCallPeer>;
   sendPresence(state: P2PGroupCallPresence): void;
   sendSignal(msg: P2PGroupCallSignal): void;
-  /** Hands every signal for this device to `handler`; what it returns stops that. */
+  /**
+   * Hands every signal for this device to `handler`; what it returns stops that. The hook gives a signal's SDP to
+   * `setRemoteDescription` as it is: the port checks and cleans it first (the group call SDP sanitizer).
+   */
   subscribeSignals(handler: (msg: P2PGroupCallInboundSignal) => void): () => void;
   iceServers?: RTCIceServer[];
   /** "Hide my IP from contacts": through TURN alone (`iceTransportPolicy: "relay"`), and no call without a TURN server. */
@@ -86,7 +89,11 @@ export function cameraBitrate(peers: number): number {
   return peers <= 1 ? 500_000 : peers <= 3 ? 300_000 : peers <= 5 ? 180_000 : 120_000;
 }
 
-/** The others this call connects to: at most `MAX_P2P_GROUP_CALL_PEERS - 1`, the same ones on every side (by key). */
+/**
+ * The others this call connects to: at most `MAX_P2P_GROUP_CALL_PEERS - 1`, the smallest keys. With more people than
+ * that the sets differ between sides (someone may wait for an offer that never comes): the call's button refuses the
+ * ninth, so that is only a race at the limit.
+ */
 export function meshPeers(port: Pick<P2PGroupCallPort, "myKey" | "peers">): P2PGroupCallPeer[] {
   return port.peers.filter((p) => p.key !== port.myKey).sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)).slice(0, MAX_P2P_GROUP_CALL_PEERS - 1);
 }
@@ -123,6 +130,10 @@ interface Session {
   activeSpeaker: string | null;
   screenEnded: (() => void) | null;
   screenAsking: boolean;
+  /** The camera's permission prompt is up: another click asks for nothing. */
+  cameraAsking: boolean;
+  /** The microphone capture being asked for: the join and the button share one prompt and one track. */
+  micAsking: Promise<MediaStreamTrack> | null;
   port: () => P2PGroupCallPort;
   refresh: () => void;
 }
@@ -133,7 +144,7 @@ const EMPTY: Snapshot = { participants: [], activeSpeaker: null, local: NOBODY, 
 const DEFAULT_DEVICE: ConstrainDOMString = { ideal: "default" };
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error ?? "")) || "failed";
-const sessionId = (): string => globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+const sessionId = (): string => crypto.randomUUID();
 
 function presenceOf(s: Session): Omit<P2PGroupCallPresence, "action"> {
   return { sessionId: s.id, mic: !!s.local[MIC], camera: !!s.local[CAMERA], screen: !!s.local[SCREEN], screenSound: !!s.local[SCREEN_AUDIO] };
@@ -413,6 +424,24 @@ async function capture(kind: "audio" | "video", deviceId: ConstrainDOMString | u
   return track;
 }
 
+/**
+ * The microphone's capture: the live one this call has, or the one being asked for, so the join and a click while its
+ * prompt is up open one track. Null once the call ended (the track is stopped then).
+ */
+async function openMic(s: Session): Promise<MediaStreamTrack | null> {
+  if (s.micTrack?.readyState === "live") return s.micTrack;
+  s.micAsking ??= capture("audio", preferredDevice("audioinput")).finally(() => {
+    s.micAsking = null;
+  });
+  const track = await s.micAsking;
+  if (s.ended) {
+    track.stop();
+    return null;
+  }
+  s.micTrack = track;
+  return track;
+}
+
 async function stopScreen(s: Session): Promise<void> {
   const track = s.local[SCREEN];
   const sound = s.local[SCREEN_AUDIO];
@@ -467,7 +496,7 @@ export function useP2PGroupCall(port: P2PGroupCallPort | null): GroupCall {
     const s: Session = {
       id: sessionId(), config: callRtcConfig(first.iceServers ?? [], { relayOnly: first.relayOnly === true }), ended: false,
       local: [null, null, null, null], micTrack: null, links: new Map(), offers: new Map(), meters: new Map(), heardAt: new Map(),
-      speaking: new Set(), activeSpeaker: null, screenEnded: null, screenAsking: false, port: () => latest.current!, refresh: () => {},
+      speaking: new Set(), activeSpeaker: null, screenEnded: null, screenAsking: false, cameraAsking: false, micAsking: null, port: () => latest.current!, refresh: () => {},
     };
     setError(null);
     // Nothing to relay through: any connection would hand the others this device's address.
@@ -491,9 +520,8 @@ export function useP2PGroupCall(port: P2PGroupCallPort | null): GroupCall {
     const ears = setInterval(() => listen(s), LISTEN_MS);
     void (async () => {
       try {
-        const track = await capture("audio", preferredDevice("audioinput"));
-        if (s.ended) return track.stop();
-        s.micTrack = track;
+        const track = await openMic(s);
+        if (!track) return;
         await setSlot(s, MIC, track);
         announce(s);
       } catch (cause) {
@@ -531,11 +559,9 @@ export function useP2PGroupCall(port: P2PGroupCallPort | null): GroupCall {
         s.local[MIC].enabled = false;
         await setSlot(s, MIC, null);
       } else {
-        let track = s.micTrack?.readyState === "live" ? s.micTrack : null;
-        track ??= await capture("audio", preferredDevice("audioinput"));
-        if (s.ended) return track.stop();
+        const track = await openMic(s);
+        if (!track) return;
         track.enabled = true;
-        s.micTrack = track;
         await setSlot(s, MIC, track);
         setError(null);
       }
@@ -548,8 +574,9 @@ export function useP2PGroupCall(port: P2PGroupCallPort | null): GroupCall {
 
   const toggleCamera = useCallback(async () => {
     const s = active();
-    if (!s) return;
+    if (!s || s.cameraAsking) return;
     const was = s.local[CAMERA];
+    s.cameraAsking = !was;
     try {
       if (was) {
         await setSlot(s, CAMERA, null);
@@ -562,6 +589,8 @@ export function useP2PGroupCall(port: P2PGroupCallPort | null): GroupCall {
       }
     } catch (cause) {
       setError({ action: "camera", message: messageOf(cause), cause });
+    } finally {
+      s.cameraAsking = false;
     }
     announce(s);
     s.refresh();
