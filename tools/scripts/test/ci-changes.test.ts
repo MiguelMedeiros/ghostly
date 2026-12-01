@@ -683,7 +683,22 @@ describe("a draft run whose pull request left draft after its event", () => {
 // tier, since the train lands a lone pull request on its own run there.
 describe("a ready pull request labelled queue", () => {
   const sha = "6".repeat(40);
-  type Open = { number: number; labels: string[]; draft?: boolean; fork?: boolean; branch?: string };
+  type Run = { id: number; status?: string; conclusion?: string | null; repo?: string; path?: string };
+  /** `runs`: its head's ci.yml runs (none by default: nothing red). */
+  type Open = { number: number; labels: string[]; draft?: boolean; fork?: boolean; branch?: string; runs?: Run[] };
+  /** Each open pull request's head in the fakes. */
+  const headOf = (number: number) => String(number).padStart(40, "a");
+  const runsOf = (number: number) => `actions/workflows/ci.yml/runs?event=pull_request&head_sha=${headOf(number)}&per_page=100`;
+  const workflowRuns = (runs: Run[] = [], number: number) => ({
+    workflow_runs: runs.map((r) => ({
+      id: r.id,
+      status: r.status ?? "completed",
+      conclusion: r.conclusion === undefined ? "success" : r.conclusion,
+      head_sha: headOf(number),
+      path: r.path ?? ".github/workflows/ci.yml",
+      head_repository: { full_name: r.repo ?? "o/r" },
+    })),
+  });
   /** `line`: the base's open pull requests, one page or a list of pages. */
   /** `comments`: the pull request's comment bodies, one page or a list of pages. */
   type File = { filename: string; previous_filename?: string };
@@ -701,13 +716,16 @@ describe("a ready pull request labelled queue", () => {
       if (comment) return (said[Number(comment[1]) - 1] ?? []).map((body) => ({ body }));
       if (path === "pulls/7") return { labels: labels.map((name) => ({ name })), base: { ref: base } };
       if (path === `compare/${base}...${sha}`) return { behind_by: behind };
+      const runs = path.match(/^actions\/workflows\/ci\.yml\/runs\?event=pull_request&head_sha=(a*)(\d+)&per_page=100$/);
+      const member = runs && pages.flat().find((p) => p.number === Number(runs[2]));
+      if (member) return workflowRuns(member.runs, member.number);
       const page = path.match(/^pulls\?base=(.+)&state=open&per_page=100&page=(\d+)$/);
       if (page && page[1] === base)
         return (pages[Number(page[2]) - 1] ?? []).map((p) => ({
           number: p.number,
           draft: p.draft ?? false,
           labels: p.labels.map((name) => ({ name })),
-          head: { ref: p.branch ?? `issue-${p.number}`, repo: { full_name: p.fork ? "fork/r" : "o/r" } },
+          head: { ref: p.branch ?? `issue-${p.number}`, sha: headOf(p.number), repo: { full_name: p.fork ? "fork/r" : "o/r" } },
         }));
       throw new Error(path);
     };
@@ -757,14 +775,53 @@ describe("a ready pull request labelled queue", () => {
       { number: 22, labels: ["queue", "queue:hold"] },
     ];
     const { api, asked } = fake(["queue"], 0, "epic/calls", line);
-    expect(await queuedBehind({ pull: 7, sha, api, repo: "o/r" })).toEqual({ behind: 0, line: [20, 21] });
+    expect(await queuedBehind({ pull: 7, sha, api, repo: "o/r" })).toEqual({ behind: 0, line: [20] });
     expect(asked).toEqual([
       "pulls/7",
       `compare/epic/calls...${sha}`,
       "pulls?base=epic/calls&state=open&per_page=100&page=1",
+      runsOf(20),
       "pulls/7/files?per_page=100&page=1",
       "issues/7/comments?per_page=100&page=1",
     ]);
+  });
+
+  // The train never boards one whose head is red in CI: it waits in line until a re-run or a push. 2026-11-30: #9580 at
+  // dev's tip planned the fast tier "behind #9564, #9406 in line", both red, rode no batch, and waited an hour for the
+  // train's rebase and its full run.
+  it("counts no one red in CI on its head as in line: at the tip with only such ones it plans everything", async () => {
+    const red = (number: number, conclusion = "failure") => ({ number, labels: ["queue"], runs: [{ id: 5, conclusion: "success" }, { id: 9, conclusion }] });
+    const { api, asked } = fake(["queue"], 0, "dev", [red(20), red(21, "timed_out")]);
+    expect(await queuedBehind({ pull: 7, sha, api, repo: "o/r" })).toBe(null);
+    expect(asked).toEqual(["pulls/7", `compare/dev...${sha}`, "pulls?base=dev&state=open&per_page=100&page=1", runsOf(20), runsOf(21)]);
+    // Can board, or may soon: no run yet, green, still going (a re-run of its red one too), or red only before a newer
+    // run that was cancelled or skipped after a green one. Runs of another workflow or repository say nothing.
+    for (const runs of [
+      [],
+      [{ id: 9 }],
+      [{ id: 9, status: "in_progress", conclusion: null }],
+      [{ id: 9, status: "queued", conclusion: null }, { id: 4, conclusion: "failure" }],
+      [{ id: 4, conclusion: "failure" }, { id: 6 }, { id: 9, conclusion: "cancelled" }, { id: 8, conclusion: "skipped" }],
+      [{ id: 6 }, { id: 9, conclusion: "failure", path: ".github/workflows/e2e.yml" }, { id: 10, conclusion: "failure", repo: "fork/r" }],
+    ] as Run[][]) {
+      const line = [red(20), { number: 21, labels: ["queue"], runs }, red(22)];
+      const { api, asked } = fake(["queue"], 0, "dev", line);
+      expect(await queuedBehind({ pull: 7, sha, api, repo: "o/r" }), JSON.stringify(runs)).toEqual({ behind: 0, line: [21] });
+      // It stops at the first one that can board.
+      expect(asked.includes(runsOf(22))).toBe(false);
+    }
+    // Red past a newer cancelled run is still red.
+    const cancelled = { number: 20, labels: ["queue"], runs: [{ id: 4 }, { id: 6, conclusion: "failure" }, { id: 9, conclusion: "cancelled" }] };
+    expect(await queuedBehind({ pull: 7, sha, api: fake(["queue"], 0, "dev", [cancelled]).api, repo: "o/r" })).toBe(null);
+  });
+
+  it("plans everything when a line member's runs do not read", async () => {
+    const { api } = fake(["queue"], 0, "dev", [{ number: 20, labels: ["queue"] }]);
+    const failing = async (path: string) => {
+      if (path === runsOf(20)) throw new Error(`${path}: HTTP 502`);
+      return api(path);
+    };
+    await expect(queuedBehind({ pull: 7, sha, api: failing, repo: "o/r" })).rejects.toThrow("HTTP 502");
   });
 
   // The train never boards or rebases one that changes a workflow (the queue app may not push workflows): it lands it
@@ -851,7 +908,8 @@ describe("a ready pull request labelled queue", () => {
         }
         if (path === `compare/dev...${sha}`) return { behind_by: behind };
         if (path === "pulls?base=dev&state=open&per_page=100&page=1")
-          return line.map((number) => ({ number, draft: false, labels: [{ name: "queue" }], head: { ref: `issue-${number}`, repo: { full_name: repo } } }));
+          return line.map((number) => ({ number, draft: false, labels: [{ name: "queue" }], head: { ref: `issue-${number}`, sha: headOf(number), repo: { full_name: repo } } }));
+        if (line.some((number) => path === runsOf(number))) return { workflow_runs: [] };
         if (path === "issues/7/comments?per_page=100&page=1") return [];
         if (path === "pulls/7/files?per_page=100&page=1") return [{ filename: "apps/ui/src/App.tsx" }];
         if (path === runsPath) return { workflow_runs: runs };
@@ -882,10 +940,11 @@ describe("a ready pull request labelled queue", () => {
       const { ask, asked, settled } = waiting([{}, {}, { labels: ["queue"] }], { behind: 0, line: [20] });
       expect(await ask()).toEqual({ behind: 0, line: [20] });
       expect(settled()).toBe(2);
-      expect(asked.slice(0, 5)).toEqual([
+      expect(asked.slice(0, 6)).toEqual([
         "pulls/7",
         `compare/dev...${sha}`,
         "pulls?base=dev&state=open&per_page=100&page=1",
+        runsOf(20),
         "pulls/7/files?per_page=100&page=1",
         "issues/7/comments?per_page=100&page=1",
       ]);
