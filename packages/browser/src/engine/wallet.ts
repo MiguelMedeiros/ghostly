@@ -17,21 +17,21 @@ import type {
 import { STORES, newestWalletTx, openDb, store, transact, wrap, committed } from "../shared/idb";
 import { openRow, openRows, proofKey, RowSeals, sealRow, sealedStore } from "./sealedRows";
 import { hasDataKey } from "./dataKey";
-import { LIMITS, PaymentPreflightError, buildCashuMeltOnchainRequest, decodeBolt11, ecashUnitError, engineError, engineText, stripHidden, type PaymentReview, type WalletNetwork } from "@ghostly/core";
+import { LIMITS, PaymentPreflightError, decodeBolt11, ecashUnitError, engineError, engineText, stripHidden, type PaymentReview, type WalletNetwork } from "@ghostly/core";
 import { CASHU_REQUEST_TIMEOUT_MS, MELT_REQUEST_TIMEOUT_MS, SWAP_SETTLED_MS, keysetRefused, mintFailed, mintRefused } from "./paymentAdapters/cashu";
-import {
-  CashuOnchainManager,
-  CashuOnchainSwapError,
-  isTerminalOnchainSwapState,
-  type CashuOnchainOptions,
-  type CashuOnchainQuoteRequest,
-  type CashuOnchainQuoteView,
-  type CashuOnchainSwapView,
-  type CashuOnchainWithdrawRequest,
-  type CashuWalletOnchainHost,
-  type PendingOnchainSwapView,
-  type StoredOnchainSwap,
+// Types only: the swap engine and core's codecs load with the first withdrawal or a stored one (./cashuOnchainLazy).
+import type {
+  CashuOnchainOptions,
+  CashuOnchainQuoteRequest,
+  CashuOnchainQuoteView,
+  CashuOnchainSwapView,
+  CashuOnchainWithdrawRequest,
+  CashuWalletOnchainHost,
+  PendingOnchainSwapView,
+  StoredOnchainSwap,
 } from "./cashuOnchain";
+import { CashuOnchainSwapError, isTerminalOnchainSwapState } from "./cashuOnchainRows";
+import { LazyCashuOnchain, loadCashuOnchain } from "./cashuOnchainLazy";
 import { AskBackoff } from "./askBackoff";
 import { INVOICE_PACE, nextInvoiceAsk } from "./invoicePace";
 import { BITCOIN_INVOICE_ON_TESTNET, fakesLightning, isTestMint, mintNetwork, mintUrlSpelling, paysItsOwnInvoices } from "../shared/mints";
@@ -476,7 +476,7 @@ export class CashuWallet {
    */
   private readonly writtenAt = new Map<number, number>();
 
-  readonly onchain: CashuOnchainManager;
+  readonly onchain: LazyCashuOnchain;
 
   /**
    * `getMints`: the mints of one network (the engine's default when none is named), primary first: balances,
@@ -489,7 +489,7 @@ export class CashuWallet {
     private readonly getKnownMints: () => string[] = getMints,
     onchainOptions?: CashuOnchainOptions,
   ) {
-    this.onchain = new CashuOnchainManager(this.createOnchainHost(), onchainOptions);
+    this.onchain = new LazyCashuOnchain(this.createOnchainHost(), onchainOptions);
   }
 
   /** Stopped with the engine: no poll runs or is scheduled again (WISP 06: the check after a handoff's stop is final). */
@@ -2172,7 +2172,8 @@ export class CashuWallet {
     // settle now is not cut off: the removal is refused until it is. One that holds nothing any more goes with the rest.
     await this.pollSwaps(mints).catch(() => {});
     if (await this.onchain.hasActiveSwapsAtMints(mints)) {
-      await this.onchain.recoverPendingOnchainSwaps().catch(() => {});
+      // Only these mints' withdrawals: another mint that hangs does not hold up this removal.
+      await this.onchain.recoverPendingOnchainSwaps({ mints }).catch(() => {});
     }
     // Checked again and deleted under every one of these mints' locks: a payment or a send that was splitting its ecash
     // meanwhile (no payment written down yet) ends its turn first, and one that went on to the mint refuses the removal
@@ -2372,6 +2373,8 @@ export class CashuWallet {
           }
           const wallet = await this.wallet(mint);
           const { Amount, OutputData, getEncodedToken } = await loadCashu();
+          // Asked by the swap engine, so its module is already loaded.
+          const { buildCashuMeltOnchainRequest } = await loadCashuOnchain();
           const needed = parsedQuote.amountSats + parsedQuote.feeReserveSats;
           const proofs = await this.proofsAt(mint);
           const outlay = outlayAt(wallet, proofs, needed, inOneFrame(getEncodedToken, mint));
@@ -2710,7 +2713,8 @@ export class CashuWallet {
           if (!current) return { outcome: "gone" as const };
           const target = forceAnswered ? await this.meltAnswered(current) : current;
           const settled = await this.settleMeltDetailed(target, Boolean(forceAnswered));
-          this.events.onChange();
+          // Pending: nothing moved, so the wallet is not read again.
+          if (settled.outcome !== "pending") this.events.onChange();
           return settled;
         }),
       recordBoltzClaimed: async ({ swap, storageKey, tx }) => {

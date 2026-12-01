@@ -190,7 +190,7 @@ export class TransportOps {
       // waits, for that one's listener alone: WebRTC, or Automatic on an app with WebRTC, goes live without them, and
       // waiting kept the web's Connection panel greyed out 24 to 44 s with Iroh's relay out of reach, the chat live
       // again in a second.
-      const preferredTransport = transport === "auto" ? undefined : transport;
+      const preferredTransport = transport === "auto" ? undefined : transport, had = live.stored.preferredTransport;
       const native = transport === "auto" ? (live.link?.availableTransports.includes("webrtc/1") ? undefined : "all")
         : transport === "webrtc/1" ? undefined : transport;
       live.stored = { ...live.stored, preferredTransport };
@@ -201,6 +201,16 @@ export class TransportOps {
         // `chat disconnect --hold`, stays).
         if (this.node.links.get(linkId)?.stored.deliveryMode === "dht") throw new Error("Transport unavailable");
         return;
+      }
+      // Its listener failed to start (Iroh's relay out of reach): the choice is refused below, so the chat keeps the
+      // one it had. Left recorded, the chat said it was chosen while its link ran on the other, and nothing applied it
+      // once the listener came back, until the next start did.
+      const now = this.node.links.get(linkId);
+      if (preferredTransport && now && !now.link?.availableTransports.includes(preferredTransport)) {
+        now.stored = { ...now.stored, preferredTransport: had };
+        await this.node.storage.patchLink(linkId, { preferredTransport: had });
+        this.node.chatChanged(linkId);
+        throw new Error("Transport unavailable");
       }
     } else if (transport !== "auto" && transport !== "webrtc/1" && live?.link && !live.link.availableTransports.includes(transport)
       && transport in this.nativeFactories) {

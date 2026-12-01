@@ -180,9 +180,10 @@ describe("the integration tests", () => {
     expect(integrationLeft([unit("cli", [a]), unit(b, [b], true)], [a, b], [])).toEqual([]);
   });
 
-  it("warn of a slow or unrecorded file without shards on one runner, naming the one artifact it uploads, and as shards on more", () => {
-    // ci.yml's Integration tests on one runner (--integration 1 1) upload "integration-test-reports": there is no shard
-    // to be uneven, and no "integration-test-reports-*". Split (--integration <shard> 2), they are shards again.
+  it("warn of a slow or unrecorded file without shards on one runner, naming the artifacts CI's two runners upload, and as shards on more", () => {
+    // The integration tests on one runner (--integration 1 1, the nightly) have no shard to be uneven and upload no
+    // reports: their times come from ci.yml's two Integration runners, whose artifacts are "integration-test-reports-1"
+    // and "-2" (no "integration-test-reports"), half the files each. Split (--integration <shard> 2), they are shards.
     const dir = mkdtempSync(join(tmpdir(), "test-shards-"));
     const file = "packages/cli/test/twoPeers.test.ts";
     const report = join(dir, "twoPeers.json");
@@ -190,10 +191,13 @@ describe("the integration tests", () => {
     const warnings = (of: number) => [slowWarnings([report], { [file]: 100 }, "integration", of)[0], staleWarning([unit("@ghostly/cli", ["new1", "new2"])], {}, "integration", of)];
     for (const warning of warnings(1)) {
       expect(warning).toContain("so the integration run orders its packages by out-of-date times: ");
-      expect(warning).toContain("integration-test-reports artifact ");
-      expect(warning).not.toMatch(/shards are uneven|integration-test-reports-/);
+      expect(warning).not.toMatch(/shards are uneven|integration-test-reports(?![-\w])|test-reports-\*/);
     }
-    expect(warnings(1)[1]).toContain("--record its reports.");
+    const [slow, stale] = warnings(1);
+    expect(stale).toContain("download the integration-test-reports-1 and integration-test-reports-2 artifacts of a green CI run (both: each holds half the files; the nightly uploads none)");
+    expect(stale).toMatch(/--record integration-test-reports-1\/\*\.json integration-test-reports-2\/\*\.json\.$/);
+    // A run on one runner with --report-dir has its own reports to record, not an artifact.
+    expect(slow).toContain("--record this run's reports (node tools/scripts/test-shards.mjs --record <report-dir>/*.json)");
     for (const warning of warnings(2)) expect(warning).toContain("so the integration shards are uneven: ");
     for (const warning of warnings(2)) expect(warning).toContain("integration-test-reports-* artifacts");
   });

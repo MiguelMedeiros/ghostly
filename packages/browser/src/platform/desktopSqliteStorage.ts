@@ -17,6 +17,7 @@ import type {
 import { fileSpace } from "../shared/fileBytes";
 import { STORES, committed, openDb, wrap } from "../shared/idb";
 import { withoutFrame } from "../shared/messageChanges";
+import { carriesEscrowBlock, isHiddenPlsEscrowProtocolMessage } from "../shared/plsEscrowFilter";
 import type { MessagePage, StoredMessage } from "../shared/types";
 
 export type DesktopSqliteInvoke = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
@@ -34,6 +35,7 @@ export type DesktopMessageStoragePort = Pick<
   | "getCardMessages"
   | "getFileMessages"
   | "getFramedMessages"
+  | "getEscrowBlockMessages"
   | "findByFileId"
   | "findByPaymentId"
   | "findByWireId"
@@ -93,6 +95,8 @@ export interface DesktopSqliteStorageOptions {
 }
 
 const DEFAULT_MIGRATION_BATCH = 500;
+/** `getMessageSummary`'s default `scanLimit`, as in the Rust store and `idbStoragePort`. */
+const DEFAULT_SUMMARY_SCAN = 256;
 const MAX_BATCH_ROWS = 2_000;
 const UNAVAILABLE_ERROR = /Not running in Tauri|Not available on this platform|__TAURI_INTERNALS__/i;
 
@@ -469,6 +473,16 @@ export class DesktopSqliteMessageStore implements DesktopMessageStoragePort {
     return this.query<StoredMessage[]>({ op: "getFramedMessages", linkId });
   }
 
+  /** The rows `carriesEscrowBlock` accepts, from the Rust store's escrow index (`escrow_block_rows`). */
+  async getEscrowBlockMessages(linkId: string): Promise<StoredMessage[]> {
+    if ((await this.ensureReady()) === "fallback") {
+      const fallback = this.fallbackPort;
+      if (fallback.getEscrowBlockMessages) return fallback.getEscrowBlockMessages(linkId);
+      return (await fallback.getMessages(linkId)).filter(carriesEscrowBlock);
+    }
+    return this.query<StoredMessage[]>({ op: "getEscrowBlockMessages", linkId });
+  }
+
   async findByFileId(linkId: string, fileId: string): Promise<StoredMessage | undefined> {
     if ((await this.ensureReady()) === "fallback") return this.fallbackPort.findByFileId(linkId, fileId);
     if (typeof fileId !== "string" || !fileId) return undefined;
@@ -515,7 +529,7 @@ export class DesktopSqliteMessageStore implements DesktopMessageStoragePort {
     ) {
       return { messages: [] };
     }
-    return this.query<MessageSearchPage>({
+    const page = await this.query<MessageSearchPage>({
       op: "searchMessages",
       query,
       ...(linkId !== undefined ? { linkId } : {}),
@@ -524,17 +538,77 @@ export class DesktopSqliteMessageStore implements DesktopMessageStoragePort {
       ...(cursor !== undefined ? { cursor: normalizeSearchCursor(cursor) } : {}),
       ...(maxScan !== undefined ? { maxScan: Math.trunc(maxScan) } : {}),
     });
+    // The Rust store reads every row's words, an escrow protocol line the chat hides included: it is left out here, as
+    // `messageMatchesSearch` leaves it out on the other stores. The cursor stays, so a search goes on past it.
+    const shown = page.messages.filter((m) => !isHiddenPlsEscrowProtocolMessage(m));
+    return shown.length === page.messages.length ? page : { ...page, messages: shown };
   }
 
   async getMessageSummary(linkId: string, options?: MessageSummaryOptions): Promise<ChatMessageSummary> {
     if ((await this.ensureReady()) === "fallback") return this.fallbackPort.getMessageSummary(linkId, options);
-    return this.query<ChatMessageSummary>({
+    const summary = await this.query<ChatMessageSummary>({
       op: "getMessageSummary",
       linkId,
       ...(options?.needMention !== undefined ? { needMention: options.needMention } : {}),
       ...(options?.skipId !== undefined ? { skipId: options.skipId } : {}),
       ...(options?.scanLimit !== undefined ? { scanLimit: Math.max(1, Math.trunc(options.scanLimit)) } : {}),
     });
+    // The Rust store takes an escrow protocol line the chat hides for a message. When it picked none, its marks are the
+    // ones the other stores read; when it picked one, the marks are read again here past the hidden lines.
+    const picked = [summary.lastMessage, summary.lastPeerMessage, summary.lastMentionMessage];
+    if (!picked.some((m) => m && isHiddenPlsEscrowProtocolMessage(m))) return summary;
+    return this.summaryOfShownRows(linkId, options);
+  }
+
+  /** `getMessageSummary` walked here over `getMessagePage`, skipping hidden escrow protocol lines as `idbStoragePort` does. */
+  private async summaryOfShownRows(linkId: string, options?: MessageSummaryOptions): Promise<ChatMessageSummary> {
+    const needMention = options?.needMention ?? linkId.startsWith("group:");
+    const skipId = options?.skipId;
+    const scanLimit = Math.max(1, Math.trunc(options?.scanLimit ?? DEFAULT_SUMMARY_SCAN));
+    const step = Math.min(scanLimit + 4, 64);
+    let newestRow: StoredMessage | undefined;
+    let lastMessage: StoredMessage | undefined;
+    let lastPeerMessage: StoredMessage | undefined;
+    let lastMentionMessage: StoredMessage | undefined;
+    let scanned = 0;
+    let truncated = false;
+    const allFound = () =>
+      newestRow !== undefined
+      && lastMessage !== undefined
+      && lastPeerMessage !== undefined
+      && (!needMention || lastMentionMessage !== undefined);
+    let before: MessageCursor | undefined;
+    walk: for (;;) {
+      const page = await this.getMessagePage(linkId, { limit: step, ...(before && { before }) });
+      for (let i = page.messages.length - 1; i >= 0; i--) {
+        const row = page.messages[i]!;
+        if (skipId !== undefined && row.id === skipId) continue;
+        if (allFound()) break walk;
+        if (scanned >= scanLimit) {
+          truncated = true;
+          break walk;
+        }
+        scanned++;
+        newestRow ??= row;
+        const shown = !isHiddenPlsEscrowProtocolMessage(row);
+        if (!row.event && !row.groupPay && shown) {
+          lastMessage ??= row;
+          if (row.sender !== "me") lastPeerMessage ??= row;
+        }
+        if (needMention && row.mentioned && !row.mentionedByEdit && shown) lastMentionMessage ??= row;
+      }
+      const oldest = page.messages[0];
+      if (!page.more || !oldest || allFound()) break;
+      before = { timestamp: oldest.timestamp, id: oldest.id };
+    }
+    return {
+      linkId,
+      ...(newestRow && { newestRow }),
+      ...(lastMessage && { lastMessage }),
+      ...(lastPeerMessage && { lastPeerMessage }),
+      ...(lastMentionMessage && { lastMentionMessage }),
+      truncated,
+    };
   }
 
   async searchChats(linkIds: readonly string[], query: string): Promise<string[]> {
@@ -745,6 +819,7 @@ export function createDesktopSqliteStoragePort(
     getCardMessages: () => msgPort.getCardMessages(),
     getFileMessages: (linkId) => msgPort.getFileMessages(linkId),
     getFramedMessages: (linkId) => msgPort.getFramedMessages(linkId),
+    getEscrowBlockMessages: (linkId) => msgPort.getEscrowBlockMessages(linkId),
     findByFileId: (linkId, fileId) => msgPort.findByFileId(linkId, fileId),
     findByPaymentId: (linkId, paymentId, findOptions) => msgPort.findByPaymentId(linkId, paymentId, findOptions),
     findByWireId: (linkId, wireId) => msgPort.findByWireId(linkId, wireId),

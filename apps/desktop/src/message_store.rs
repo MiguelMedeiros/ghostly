@@ -4,6 +4,11 @@
 //! - partial secondary indexes serve `findByFileId`, `findByPaymentId`, `findByWireId`, `findByReplyTo`,
 //!   `getCardMessages`, `getFileMessages`, and `getFramedMessages` without scanning chat history;
 //! - `chat_summaries` maintains per-chat/group counts and newest timestamps in step with writes;
+//! - `escrow_block_rows` lists the rows `carries_escrow_block` accepts, for `getEscrowBlockMessages`: derived data
+//!   only. Triggers on `messages` queue every inserted or rewritten row in `escrow_block_pending` (and drop deleted ones
+//!   from both), whichever build or code path wrote it, and a read first sorts the queued rows into the index. A missing
+//!   table or trigger, or a `meta` stamp other than `ESCROW_BLOCK_INDEX_VERSION`, empties the index and queues every row
+//!   again; builds that predate it open the store unchanged and their writes are queued by the same triggers;
 //! - `messages_fts` (`trigram` FTS5 over `(scope_tok, body)`, `contentless_delete = 1`) bounds both rare (`<= 256`
 //!   probe hits) and common (`> 256` hits -> newest-first index stream) substring searches of 3+ characters on
 //!   unsealed profiles; `< 3`-character queries use bounded index scans;
@@ -37,6 +42,37 @@ const FTS_SELECTIVE_CAP: usize = 256;
 const FTS_PROBE_LIMIT: usize = FTS_SELECTIVE_CAP + 1;
 const DEFAULT_SUMMARY_SCAN: usize = 256;
 const CARD_KINDS: [&str; 3] = ["task", "routine", "usage"];
+/// `ESCROW_BLOCK_INDEX_VERSION` of `packages/browser/src/shared/plsEscrowFilter.ts`, bumped with `carries_escrow_block`.
+const ESCROW_BLOCK_INDEX_VERSION: i64 = 1;
+const META_ESCROW_BLOCK_INDEX: &str = "escrow_block_index";
+// A trigger's own `OR IGNORE` gives way to the firing statement's conflict clause, so the queue insert skips a queued
+// row with `WHERE NOT EXISTS` instead (as the CLI store does).
+const ESCROW_BLOCK_SCHEMA: [(&str, &str); 6] = [
+    (
+        "escrow_block_rows",
+        "CREATE TABLE IF NOT EXISTS escrow_block_rows (rowid INTEGER PRIMARY KEY, link_id TEXT NOT NULL)",
+    ),
+    (
+        "idx_escrow_block_rows_link",
+        "CREATE INDEX IF NOT EXISTS idx_escrow_block_rows_link ON escrow_block_rows (link_id)",
+    ),
+    (
+        "escrow_block_pending",
+        "CREATE TABLE IF NOT EXISTS escrow_block_pending (rowid INTEGER PRIMARY KEY)",
+    ),
+    (
+        "escrow_block_inserted",
+        "CREATE TRIGGER IF NOT EXISTS escrow_block_inserted AFTER INSERT ON messages BEGIN INSERT INTO escrow_block_pending (rowid) SELECT new.rowid WHERE NOT EXISTS (SELECT 1 FROM escrow_block_pending WHERE rowid = new.rowid); END",
+    ),
+    (
+        "escrow_block_rewritten",
+        "CREATE TRIGGER IF NOT EXISTS escrow_block_rewritten AFTER UPDATE OF link_id, payload ON messages BEGIN INSERT INTO escrow_block_pending (rowid) SELECT new.rowid WHERE NOT EXISTS (SELECT 1 FROM escrow_block_pending WHERE rowid = new.rowid); END",
+    ),
+    (
+        "escrow_block_deleted",
+        "CREATE TRIGGER IF NOT EXISTS escrow_block_deleted AFTER DELETE ON messages BEGIN DELETE FROM escrow_block_rows WHERE rowid = old.rowid; DELETE FROM escrow_block_pending WHERE rowid = old.rowid; END",
+    ),
+];
 
 /// Bounds on IPC inputs so a malformed or runaway request cannot exhaust memory or statement parameters.
 pub const MAX_ROW_BYTES: usize = 8 * 1024 * 1024;
@@ -575,6 +611,22 @@ fn fts_body_of(message: &Value) -> String {
     parts.join("\n\n")
 }
 
+/// `carriesEscrowBlock` of `packages/browser/src/shared/plsEscrowFilter.ts`: a ```` ```pls-escrow ```` or
+/// ```` ```pls-market ```` fence in the text, or an escrow status card. The engine reads these rows of a chat through
+/// `get_escrow_block_messages` instead of its whole history, so this must accept exactly what that test accepts.
+fn carries_escrow_block(message: &Value) -> bool {
+    if let Some(text) = message.get("text").and_then(Value::as_str) {
+        if text.contains("```pls-escrow") || text.contains("```pls-market") {
+            return true;
+        }
+    }
+    message
+        .get("card")
+        .and_then(|card| card.get("kind"))
+        .and_then(Value::as_str)
+        == Some("escrow")
+}
+
 fn fts_trigram_phrase(query: &str) -> String {
     format!("\"{}\"", query.replace('"', "\"\""))
 }
@@ -672,10 +724,16 @@ fn msg_id(msg: &Value) -> &str {
     msg.get("id").and_then(Value::as_str).unwrap_or("")
 }
 
+/// Ids compare as the app's strings do, by UTF-16 code unit (the web store's order). That is byte order for ASCII ids,
+/// but a character past U+FFFF (an emoji) comes before one in U+E000..U+FFFF in UTF-16 and after it in UTF-8 (SQL).
+fn cmp_ids(a: &str, b: &str) -> std::cmp::Ordering {
+    a.encode_utf16().cmp(b.encode_utf16())
+}
+
 fn sort_messages_asc(a: &Value, b: &Value) -> std::cmp::Ordering {
     msg_timestamp(a)
         .total_cmp(&msg_timestamp(b))
-        .then_with(|| msg_id(a).cmp(msg_id(b)))
+        .then_with(|| cmp_ids(msg_id(a), msg_id(b)))
 }
 
 fn sort_messages_desc(a: &Value, b: &Value) -> std::cmp::Ordering {
@@ -733,7 +791,24 @@ struct SummaryAcc {
     max_said_at: f64,
     max_peer_at: f64,
     max_mention_at: f64,
-    recompute_ts: bool,
+    recompute: SummaryRecompute,
+}
+
+/// Which of a summary's timestamps may have dropped and are read back from the rows; the others keep the summary's
+/// value (or the batch's newer one). A chat nobody was ever mentioned in never looks for a mention, so the scan stops
+/// a few rows back instead of reading the whole chat.
+#[derive(Default, Clone, Copy)]
+struct SummaryRecompute {
+    message: bool,
+    said: bool,
+    peer: bool,
+    mention: bool,
+}
+
+impl SummaryRecompute {
+    fn any(self) -> bool {
+        self.message || self.said || self.peer || self.mention
+    }
 }
 
 struct SummaryRow {
@@ -893,6 +968,8 @@ pub enum QueryOp {
     GetFileMessages { link_id: String },
     #[serde(rename_all = "camelCase")]
     GetFramedMessages { link_id: String },
+    #[serde(rename_all = "camelCase")]
+    GetEscrowBlockMessages { link_id: String },
     #[serde(rename_all = "camelCase")]
     GetMessageSummary {
         link_id: String,
@@ -1136,6 +1213,7 @@ impl SqliteMessageStore {
         }
 
         store.set_meta_i64("sealed", i64::from(options.sealed))?;
+        store.open_escrow_block_index()?;
         if store.seal.sealed {
             if store.fts_row_count()? > 0 {
                 store
@@ -1356,7 +1434,7 @@ impl SqliteMessageStore {
             let (row_id, payload) = row.map_err(|e| e.to_string())?;
             messages.push(self.seal.decode_row(&l_col, &row_id, &payload)?);
         }
-        if self.seal.sealed {
+        if self.seal.sealed || messages.iter().any(|m| !msg_id(m).is_ascii()) {
             messages.sort_by(sort_messages_asc);
         }
         Ok(messages)
@@ -1443,6 +1521,14 @@ impl SqliteMessageStore {
                     .map_err(|e| e.to_string())?
             }
         };
+        // An ASCII id sorts the same in SQL (UTF-8) and UTF-16; a non-ASCII one may not, so its ties are ordered here.
+        if before
+            .and_then(|b| b.id.as_deref())
+            .is_some_and(|id| !id.is_ascii())
+            || pairs.iter().any(|(row_id, _)| !row_id.is_ascii())
+        {
+            return self.sealed_message_page(&l_col, limit, before);
+        }
         let more = pairs.len() > limit;
         let mut messages = Vec::with_capacity(pairs.len().min(limit));
         for (row_id, payload) in pairs.into_iter().take(limit) {
@@ -1469,7 +1555,10 @@ impl SqliteMessageStore {
             || (after.timestamp == upper
                 && (after.id.is_none()
                     || before.and_then(|b| b.id.as_ref()).is_none()
-                    || after.id.as_ref() >= before.and_then(|b| b.id.as_ref())))
+                    || matches!(
+                        (after.id.as_deref(), before.and_then(|b| b.id.as_deref())),
+                        (Some(a), Some(b)) if cmp_ids(a, b).is_ge()
+                    )))
         {
             return Ok(MessagePage {
                 messages: Vec::new(),
@@ -1517,6 +1606,15 @@ impl SqliteMessageStore {
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
+        // As in get_message_page: a non-ASCII id may sort otherwise in SQL, so its ties are ordered here.
+        if [after.id.as_deref(), before.and_then(|b| b.id.as_deref())]
+            .into_iter()
+            .flatten()
+            .any(|id| !id.is_ascii())
+            || pairs.iter().any(|(row_id, _)| !row_id.is_ascii())
+        {
+            return self.sealed_message_page_after(&l_col, limit, after, before);
+        }
         let more = pairs.len() > limit;
         let mut messages = Vec::with_capacity(pairs.len().min(limit));
         for (row_id, payload) in pairs.into_iter().take(limit) {
@@ -1712,6 +1810,25 @@ impl SqliteMessageStore {
             .conn
             .prepare_cached(
                 "SELECT id, payload FROM messages WHERE link_id = ?1 AND frame_t IS NOT NULL",
+            )
+            .map_err(|e| e.to_string())?;
+        let mut decoded =
+            self.collect_decoded_link_rows(&mut stmt, params![l_col.clone()], &l_col)?;
+        decoded.sort_by(sort_messages_asc);
+        Ok(decoded)
+    }
+
+    /// The rows of `link_id` that `carries_escrow_block` accepts, oldest first, from `escrow_block_rows` (no
+    /// whole-chat read).
+    pub fn get_escrow_block_messages(&self, link_id: &str) -> Result<Vec<Value>, String> {
+        self.seal.ensure_unlocked()?;
+        check_id_part(link_id, "linkId")?;
+        self.index_pending_escrow_blocks()?;
+        let l_col = self.seal.link_col(link_id);
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT m.id, m.payload FROM escrow_block_rows e JOIN messages m ON m.rowid = e.rowid WHERE e.link_id = ?1",
             )
             .map_err(|e| e.to_string())?;
         let mut decoded =
@@ -2230,6 +2347,10 @@ impl SqliteMessageStore {
             QueryOp::GetFramedMessages { link_id } => {
                 serde_json::to_value(self.get_framed_messages(&link_id)?).map_err(|e| e.to_string())
             }
+            QueryOp::GetEscrowBlockMessages { link_id } => {
+                serde_json::to_value(self.get_escrow_block_messages(&link_id)?)
+                    .map_err(|e| e.to_string())
+            }
             QueryOp::GetMessageSummary {
                 link_id,
                 need_mention,
@@ -2311,6 +2432,101 @@ impl SqliteMessageStore {
             )
             .map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    /// Creates the escrow index's tables and triggers where absent. When one was missing (a store from before them, or
+    /// one a tool stripped) or `meta` carries another `ESCROW_BLOCK_INDEX_VERSION`, the index is emptied and every row
+    /// queued, so the next `get_escrow_block_messages` reads them all once: only the index is rebuilt, the messages stay.
+    fn open_escrow_block_index(&mut self) -> Result<(), String> {
+        let present: HashSet<String> = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT name FROM sqlite_master WHERE name LIKE '%escrow_block%'")
+                .map_err(|e| e.to_string())?;
+            let names = stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(|e| e.to_string())?;
+            names.collect::<Result<_, _>>().map_err(|e| e.to_string())?
+        };
+        let complete = ESCROW_BLOCK_SCHEMA
+            .iter()
+            .all(|(name, _)| present.contains(*name));
+        if complete
+            && self.get_meta_i64(META_ESCROW_BLOCK_INDEX)? == Some(ESCROW_BLOCK_INDEX_VERSION)
+        {
+            return Ok(());
+        }
+        self.in_tx(|s| {
+            for (_, sql) in ESCROW_BLOCK_SCHEMA {
+                s.conn
+                    .execute_batch(sql)
+                    .map_err(|e| format!("Escrow index setup failed: {e}"))?;
+            }
+            s.conn
+                .execute_batch(
+                    "DELETE FROM escrow_block_rows;
+                     INSERT OR IGNORE INTO escrow_block_pending (rowid) SELECT rowid FROM messages;",
+                )
+                .map_err(|e| format!("Escrow index rebuild failed: {e}"))?;
+            s.set_meta_i64(META_ESCROW_BLOCK_INDEX, ESCROW_BLOCK_INDEX_VERSION)
+        })
+    }
+
+    /// Sorts the rows the triggers queued since the last read into `escrow_block_rows`, by `carries_escrow_block`.
+    fn index_pending_escrow_blocks(&self) -> Result<(), String> {
+        let queued: Option<i64> = self
+            .conn
+            .query_row("SELECT 1 FROM escrow_block_pending LIMIT 1", [], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if queued.is_none() {
+            return Ok(());
+        }
+        // Reads take `&self`; the queue is drained in its own transaction on the same connection.
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )
+        .map_err(|e| format!("SQLite transaction start failed: {e}"))?;
+        {
+            let mut rows = tx
+                .prepare(
+                    "SELECT m.rowid, m.link_id, m.id, m.payload FROM escrow_block_pending p JOIN messages m ON m.rowid = p.rowid",
+                )
+                .map_err(|e| e.to_string())?;
+            let mut keep = tx
+                .prepare(
+                    "INSERT OR REPLACE INTO escrow_block_rows (rowid, link_id) VALUES (?1, ?2)",
+                )
+                .map_err(|e| e.to_string())?;
+            let mut drop = tx
+                .prepare("DELETE FROM escrow_block_rows WHERE rowid = ?1")
+                .map_err(|e| e.to_string())?;
+            let mut cursor = rows.query([]).map_err(|e| e.to_string())?;
+            while let Some(row) = cursor.next().map_err(|e| e.to_string())? {
+                let rowid: i64 = row.get(0).map_err(|e| e.to_string())?;
+                let l_col: String = row.get(1).map_err(|e| e.to_string())?;
+                let i_col: String = row.get(2).map_err(|e| e.to_string())?;
+                let payload: Vec<u8> = row.get(3).map_err(|e| e.to_string())?;
+                // A row that does not decode stays listed, so its chat's read fails as a whole-chat read would.
+                let carries = self
+                    .seal
+                    .decode_row(&l_col, &i_col, &payload)
+                    .map_or(true, |m| carries_escrow_block(&m));
+                if carries {
+                    keep.execute(params![rowid, l_col])
+                } else {
+                    drop.execute(params![rowid])
+                }
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        tx.execute("DELETE FROM escrow_block_pending", [])
+            .map_err(|e| e.to_string())?;
+        tx.commit()
+            .map_err(|e| format!("SQLite commit failed: {e}"))
     }
 
     fn collect_decoded_link_rows<P: rusqlite::Params>(
@@ -2780,6 +2996,11 @@ impl SqliteMessageStore {
         }
 
         let mut summaries: BTreeMap<String, SummaryAcc> = BTreeMap::new();
+        // The batch's FTS writes run after all of its `messages` writes. A write that fires the `escrow_block_*`
+        // triggers opens a statement journal, whose savepoint makes FTS5 flush its pending terms into a new segment:
+        // interleaved, that is one segment per row and an automerge every few rows. In order, a batch flushes once.
+        // `(rowid, scope token, body)`; a `None` body deletes the row's terms.
+        let mut fts_writes: Vec<(i64, String, Option<String>)> = Vec::new();
         for key in dedup_order {
             let message = dedup_map[&key];
             let obj = message.as_object().expect("validated");
@@ -2898,21 +3119,10 @@ impl SqliteMessageStore {
                     let next_body = fts_body_of(message);
                     if prev_body != next_body {
                         if !prev_body.is_empty() {
-                            let mut del = self
-                                .conn
-                                .prepare_cached("DELETE FROM messages_fts WHERE rowid = ?1")
-                                .map_err(|e| e.to_string())?;
-                            del.execute(params![rowid]).map_err(|e| e.to_string())?;
+                            fts_writes.push((rowid, String::new(), None));
                         }
                         if !next_body.is_empty() {
-                            let mut ins = self
-                                .conn
-                                .prepare_cached(
-                                    "INSERT INTO messages_fts (rowid, scope_tok, body) VALUES (?1, ?2, ?3)",
-                                )
-                                .map_err(|e| e.to_string())?;
-                            ins.execute(params![rowid, fts_scope_token(link_id), next_body])
-                                .map_err(|e| e.to_string())?;
+                            fts_writes.push((rowid, fts_scope_token(link_id), Some(next_body)));
                         }
                     }
                 }
@@ -2921,13 +3131,10 @@ impl SqliteMessageStore {
                 acc.d_waiting += flags.waiting_send - prev_flags.waiting_send;
                 acc.d_card_due += flags.card_due - prev_flags.card_due;
                 acc.d_undelivered += flags.undelivered - prev_flags.undelivered;
-                if flags.ts < prev_flags.ts
-                    || flags.said_at < prev_flags.said_at
-                    || flags.peer_at < prev_flags.peer_at
-                    || flags.mention_at < prev_flags.mention_at
-                {
-                    acc.recompute_ts = true;
-                }
+                acc.recompute.message |= flags.ts < prev_flags.ts;
+                acc.recompute.said |= flags.said_at < prev_flags.said_at;
+                acc.recompute.peer |= flags.peer_at < prev_flags.peer_at;
+                acc.recompute.mention |= flags.mention_at < prev_flags.mention_at;
             } else {
                 let rowid = {
                     let mut stmt = self
@@ -2959,14 +3166,7 @@ impl SqliteMessageStore {
                 if !self.seal.sealed {
                     let body = fts_body_of(message);
                     if !body.is_empty() {
-                        let mut ins = self
-                            .conn
-                            .prepare_cached(
-                                "INSERT INTO messages_fts (rowid, scope_tok, body) VALUES (?1, ?2, ?3)",
-                            )
-                            .map_err(|e| e.to_string())?;
-                        ins.execute(params![rowid, fts_scope_token(link_id), body])
-                            .map_err(|e| e.to_string())?;
+                        fts_writes.push((rowid, fts_scope_token(link_id), Some(body)));
                     }
                 }
                 acc.d_count += 1;
@@ -2989,6 +3189,24 @@ impl SqliteMessageStore {
                 acc.max_mention_at = flags.mention_at;
             }
         }
+        for (rowid, scope_tok, body) in fts_writes {
+            if let Some(body) = body {
+                let mut ins = self
+                    .conn
+                    .prepare_cached(
+                        "INSERT INTO messages_fts (rowid, scope_tok, body) VALUES (?1, ?2, ?3)",
+                    )
+                    .map_err(|e| e.to_string())?;
+                ins.execute(params![rowid, scope_tok, body])
+                    .map_err(|e| e.to_string())?;
+            } else {
+                let mut del = self
+                    .conn
+                    .prepare_cached("DELETE FROM messages_fts WHERE rowid = ?1")
+                    .map_err(|e| e.to_string())?;
+                del.execute(params![rowid]).map_err(|e| e.to_string())?;
+            }
+        }
 
         for acc in summaries.into_values() {
             self.flush_summary_acc(&acc)?;
@@ -2999,16 +3217,8 @@ impl SqliteMessageStore {
     fn flush_summary_acc(&self, acc: &SummaryAcc) -> Result<(), String> {
         let cur = self.read_summary_row(&acc.link_col)?;
         let Some(cur) = cur else {
-            let (last_msg, last_said, last_peer, last_mention) = if acc.recompute_ts {
-                self.scan_summary_timestamps(&acc.link_col)?
-            } else {
-                (
-                    acc.max_message_at,
-                    acc.max_said_at,
-                    acc.max_peer_at,
-                    acc.max_mention_at,
-                )
-            };
+            let (last_msg, last_said, last_peer, last_mention) =
+                self.summary_timestamps(acc, (0.0, 0.0, 0.0, 0.0))?;
             let label = self
                 .seal
                 .encode_summary_label(&acc.link_col, &acc.link_id)?;
@@ -3046,16 +3256,15 @@ impl SqliteMessageStore {
                 .map_err(|e| e.to_string())?;
             return Ok(());
         }
-        let (last_msg, last_said, last_peer, last_mention) = if acc.recompute_ts {
-            self.scan_summary_timestamps(&acc.link_col)?
-        } else {
+        let (last_msg, last_said, last_peer, last_mention) = self.summary_timestamps(
+            acc,
             (
-                cur.last_message_at.max(acc.max_message_at),
-                cur.last_said_at.max(acc.max_said_at),
-                cur.last_peer_at.max(acc.max_peer_at),
-                cur.last_mention_at.max(acc.max_mention_at),
-            )
-        };
+                cur.last_message_at,
+                cur.last_said_at,
+                cur.last_peer_at,
+                cur.last_mention_at,
+            ),
+        )?;
         let mut stmt = self
             .conn
             .prepare_cached(
@@ -3096,10 +3305,12 @@ impl SqliteMessageStore {
             stmt.execute(params![link_col]).map_err(|e| e.to_string())?;
             return Ok(());
         }
-        let recompute_ts = prev.ts >= cur.last_message_at
-            || (prev.said_at > 0.0 && prev.said_at >= cur.last_said_at)
-            || (prev.peer_at > 0.0 && prev.peer_at >= cur.last_peer_at)
-            || (prev.mention_at > 0.0 && prev.mention_at >= cur.last_mention_at);
+        let recompute = SummaryRecompute {
+            message: prev.ts >= cur.last_message_at,
+            said: prev.said_at > 0.0 && prev.said_at >= cur.last_said_at,
+            peer: prev.peer_at > 0.0 && prev.peer_at >= cur.last_peer_at,
+            mention: prev.mention_at > 0.0 && prev.mention_at >= cur.last_mention_at,
+        };
         self.flush_summary_acc(&SummaryAcc {
             link_id: link_id.to_string(),
             link_col: link_col.to_string(),
@@ -3109,12 +3320,55 @@ impl SqliteMessageStore {
             d_waiting: -prev.waiting_send,
             d_card_due: -prev.card_due,
             d_undelivered: -prev.undelivered,
-            recompute_ts,
+            recompute,
             ..SummaryAcc::default()
         })
     }
 
-    fn scan_summary_timestamps(&self, link_col: &str) -> Result<(f64, f64, f64, f64), String> {
+    /// The summary's timestamps after `acc`: those that may have dropped read back from the rows, the others the
+    /// newer of `cur` (the stored summary's, zeros for a new one) and the batch's.
+    fn summary_timestamps(
+        &self,
+        acc: &SummaryAcc,
+        cur: (f64, f64, f64, f64),
+    ) -> Result<(f64, f64, f64, f64), String> {
+        let need = acc.recompute;
+        let scanned = if need.any() {
+            self.scan_summary_timestamps(&acc.link_col, need)?
+        } else {
+            (0.0, 0.0, 0.0, 0.0)
+        };
+        Ok((
+            if need.message {
+                scanned.0
+            } else {
+                cur.0.max(acc.max_message_at)
+            },
+            if need.said {
+                scanned.1
+            } else {
+                cur.1.max(acc.max_said_at)
+            },
+            if need.peer {
+                scanned.2
+            } else {
+                cur.2.max(acc.max_peer_at)
+            },
+            if need.mention {
+                scanned.3
+            } else {
+                cur.3.max(acc.max_mention_at)
+            },
+        ))
+    }
+
+    /// Reads the chat's rows newest first until each timestamp `need` names is found (or the rows run out); the
+    /// others come back as 0.
+    fn scan_summary_timestamps(
+        &self,
+        link_col: &str,
+        need: SummaryRecompute,
+    ) -> Result<(f64, f64, f64, f64), String> {
         let mut last_msg: Option<f64> = None;
         let mut last_said: Option<f64> = None;
         let mut last_peer: Option<f64> = None;
@@ -3142,10 +3396,10 @@ impl SqliteMessageStore {
             if f.mention_at > 0.0 && last_mention.is_none() {
                 last_mention = Some(f.mention_at);
             }
-            if last_msg.is_some()
-                && last_said.is_some()
-                && last_peer.is_some()
-                && last_mention.is_some()
+            if (!need.message || last_msg.is_some())
+                && (!need.said || last_said.is_some())
+                && (!need.peer || last_peer.is_some())
+                && (!need.mention || last_mention.is_some())
             {
                 break;
             }
@@ -3158,6 +3412,7 @@ impl SqliteMessageStore {
         ))
     }
 
+    /// A page whose ties at one `sort_ts` are ordered here (UTF-16), as sealed id tags and non-ASCII ids need.
     fn sealed_message_page(
         &self,
         link_col: &str,
@@ -3179,7 +3434,7 @@ impl SqliteMessageStore {
             let mut ties: Vec<Value> = self
                 .collect_decoded_link_rows(&mut stmt, params![link_col, timestamp], link_col)?
                 .into_iter()
-                .filter(|m| msg_id(m) < before_id.as_str())
+                .filter(|m| cmp_ids(msg_id(m), before_id).is_lt())
                 .collect();
             ties.sort_by(sort_messages_desc);
             collected.extend(ties);
@@ -3287,7 +3542,9 @@ impl SqliteMessageStore {
             let ts = msg_timestamp(m);
             match &b.id {
                 None => ts < b.timestamp,
-                Some(bid) => ts < b.timestamp || (ts == b.timestamp && msg_id(m) < bid.as_str()),
+                Some(bid) => {
+                    ts < b.timestamp || (ts == b.timestamp && cmp_ids(msg_id(m), bid).is_lt())
+                }
             }
         };
 
@@ -3302,7 +3559,7 @@ impl SqliteMessageStore {
             let mut ties: Vec<Value> = self
                 .collect_decoded_link_rows(&mut stmt, params![link_col, after.timestamp], link_col)?
                 .into_iter()
-                .filter(|m| msg_id(m) > after_id.as_str() && within_before(m))
+                .filter(|m| cmp_ids(msg_id(m), after_id).is_gt() && within_before(m))
                 .collect();
             ties.sort_by(sort_messages_asc);
             collected.extend(ties);
@@ -4550,6 +4807,526 @@ mod tests {
         assert!(dir.join("ghostly/messages.sqlite").exists());
 
         manager.close_all();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A row the summary scan must not read: it no longer decodes, so a scan reaching it fails the write or delete.
+    fn damage_row(store: &SqliteMessageStore, link_id: &str, id: &str) {
+        let changed = store
+            .conn
+            .execute(
+                "UPDATE messages SET payload = x'00' WHERE link_id = ?1 AND id = ?2",
+                params![store.seal.link_col(link_id), store.seal.id_col(link_id, id)],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+    }
+
+    #[test]
+    fn summary_recompute_reads_only_back_to_the_fields_that_dropped() {
+        for sealed in [false, true] {
+            let mut store = SqliteMessageStore::open_in_memory(SqliteStoreOptions {
+                sealed,
+                key: sealed.then_some([5u8; SEAL_KEY_BYTES]),
+                busy_timeout_ms: None,
+            })
+            .unwrap();
+            // A 1:1 chat, mine and the peer's in turn: nobody is ever mentioned in it.
+            let rows: Vec<Value> = (0..40)
+                .map(|i| {
+                    let mut m = msg("chat-1", &format!("m{i:02}"), 100 + i, "hello");
+                    if i % 2 == 0 {
+                        m["sender"] = json!("me");
+                    }
+                    m
+                })
+                .collect();
+            store.put_messages(&rows).unwrap();
+            damage_row(&store, "chat-1", "m00");
+
+            // The newest (the peer's), then the newest again (mine): two rows back hold every timestamp left.
+            store.delete_message("chat-1", "m39").unwrap();
+            store.delete_message("chat-1", "m38").unwrap();
+            let s = store.get_chat_summary("chat-1").unwrap().unwrap();
+            assert_eq!(
+                (
+                    s.message_count,
+                    s.last_message_at,
+                    s.last_said_at,
+                    s.last_peer_at,
+                    s.last_mention_at
+                ),
+                (38, 137.0, 137.0, 137.0, 0.0),
+                "sealed={sealed}"
+            );
+
+            // An update that moves the newest row back in time.
+            let mut moved = rows[37].clone();
+            moved["timestamp"] = json!(50);
+            store.put_messages(&[moved]).unwrap();
+            let s = store.get_chat_summary("chat-1").unwrap().unwrap();
+            assert_eq!(
+                (
+                    s.last_message_at,
+                    s.last_said_at,
+                    s.last_peer_at,
+                    s.last_mention_at
+                ),
+                (136.0, 136.0, 135.0, 0.0),
+                "sealed={sealed}"
+            );
+
+            // A group whose only other mention is far back: the scan goes as far as that row, and finds it.
+            let mut group: Vec<Value> = (0..30)
+                .map(|i| msg("group:g1", &format!("g{i:02}"), 100 + i, "hi"))
+                .collect();
+            group[5]["mentioned"] = json!(true);
+            group[25]["mentioned"] = json!(true);
+            store.put_messages(&group).unwrap();
+            damage_row(&store, "group:g1", "g00");
+            store.delete_message("group:g1", "g25").unwrap();
+            let s = store.get_chat_summary("group:g1").unwrap().unwrap();
+            assert_eq!(
+                (s.message_count, s.last_message_at, s.last_mention_at),
+                (29, 129.0, 105.0),
+                "sealed={sealed}"
+            );
+        }
+    }
+
+    #[test]
+    fn ties_at_one_timestamp_order_by_utf16_code_unit_as_in_the_web_store() {
+        let (ff10, grin) = ("\u{ff10}", "\u{1f600}");
+        let ids = ["a", ff10, grin, "b\u{fffd}", "b\u{1f600}"];
+        // The web store's (JS string) order: an astral id's surrogates come before U+FFxx, though UTF-8 puts it after.
+        let asc = ["a", "b\u{1f600}", "b\u{fffd}", grin, ff10];
+        let cursor = |id: &str| MessageCursor {
+            timestamp: 50.0,
+            id: Some(id.into()),
+        };
+        let page_ids = |page: MessagePage| -> Vec<String> {
+            page.messages
+                .iter()
+                .map(|m| msg_id(m).to_string())
+                .collect()
+        };
+        for sealed in [false, true] {
+            let mut store = SqliteMessageStore::open_in_memory(SqliteStoreOptions {
+                sealed,
+                key: sealed.then_some([5u8; SEAL_KEY_BYTES]),
+                busy_timeout_ms: None,
+            })
+            .unwrap();
+            let mut rows: Vec<Value> = ids.iter().map(|id| msg("L", id, 50, "tie")).collect();
+            rows.push(msg("L", "z", 51, "after"));
+            store.put_messages(&rows).unwrap();
+
+            let all: Vec<String> = store
+                .get_messages("L")
+                .unwrap()
+                .iter()
+                .map(|m| msg_id(m).to_string())
+                .collect();
+            let mut want: Vec<String> = asc.iter().map(|id| id.to_string()).collect();
+            want.push("z".into());
+            assert_eq!(all, want, "getMessages sealed={sealed}");
+
+            let tail = store.get_message_page("L", 2, None, None).unwrap();
+            assert!(tail.more, "sealed={sealed}");
+            assert_eq!(page_ids(tail), vec![ff10, "z"], "tail sealed={sealed}");
+
+            for at in 1..asc.len() {
+                let older = store
+                    .get_message_page("L", 1, Some(&cursor(asc[at])), None)
+                    .unwrap();
+                assert_eq!(
+                    page_ids(older),
+                    vec![asc[at - 1]],
+                    "before {at} sealed={sealed}"
+                );
+                let newer = store
+                    .get_message_page("L", 1, None, Some(&cursor(asc[at - 1])))
+                    .unwrap();
+                assert_eq!(page_ids(newer), vec![asc[at]], "after {at} sealed={sealed}");
+            }
+            let between = store
+                .get_message_page("L", 10, Some(&cursor(ff10)), Some(&cursor("a")))
+                .unwrap();
+            assert_eq!(
+                page_ids(between),
+                asc[1..asc.len() - 1].to_vec(),
+                "between sealed={sealed}"
+            );
+        }
+    }
+
+    fn escrow_frame(id: &str) -> String {
+        format!("🔒 Proposed 2-of-3 Taproot escrow {id}\n```pls-escrow\n{{\"t\":\"propose\",\"id\":\"{id}\"}}\n```")
+    }
+
+    fn market_frame(id: &str) -> String {
+        format!("🛒 Listing\n```pls-market\n{{\"id\":\"{id}\"}}\n```")
+    }
+
+    fn filler(link_id: &str, i: usize) -> Value {
+        let text = if i % 17 == 0 {
+            format!("talking about pls-escrow and pls-market, no block {i}")
+        } else {
+            format!("message {i} in {link_id}")
+        };
+        let mut m = msg(
+            link_id,
+            &format!("f_{link_id}_{i}"),
+            1_000 + i as i64,
+            &text,
+        );
+        if i % 11 == 0 {
+            m["replyTo"] = json!({"id": "w", "messageId": format!("f_{link_id}_{}", i.max(1) - 1), "snippet": "earlier"});
+        }
+        if i % 13 == 0 {
+            m["card"] = json!({"kind": "task", "id": format!("t{i}"), "title": "Build", "status": "running"});
+        }
+        m
+    }
+
+    fn ids(rows: Vec<Value>) -> Vec<String> {
+        rows.into_iter()
+            .map(|m| m["id"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    /// Per scope, the escrow index's rows and the whole history filtered by `carries_escrow_block`, which must agree.
+    fn index_and_scan(store: &SqliteMessageStore, scopes: &[&str]) -> Vec<Vec<String>> {
+        scopes
+            .iter()
+            .map(|scope| {
+                let scanned: Vec<Value> = store
+                    .get_messages(scope)
+                    .unwrap()
+                    .into_iter()
+                    .filter(carries_escrow_block)
+                    .collect();
+                let indexed = store.get_escrow_block_messages(scope).unwrap();
+                assert_eq!(indexed, scanned, "{scope}: index vs whole-chat read");
+                ids(indexed)
+            })
+            .collect()
+    }
+
+    fn escrow_index_rows(store: &SqliteMessageStore) -> i64 {
+        store
+            .conn
+            .query_row("SELECT count(*) FROM escrow_block_rows", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn carries_escrow_block_accepts_what_the_engine_filter_accepts() {
+        let ts = include_str!("../../../packages/browser/src/shared/plsEscrowFilter.ts");
+        assert!(
+            ts.contains(&format!(
+                "export const ESCROW_BLOCK_INDEX_VERSION = {ESCROW_BLOCK_INDEX_VERSION};"
+            )),
+            "plsEscrowFilter.ts bumped ESCROW_BLOCK_INDEX_VERSION: update carries_escrow_block and the constant here"
+        );
+        assert!(ts.contains(
+            r#"if (typeof text === "string" && (text.includes("```pls-escrow") || text.includes("```pls-market"))) return true;
+  return message.card?.kind === "escrow";"#
+        ));
+        for (row, carries) in [
+            (json!({"text": escrow_frame("esc_1")}), true),
+            (json!({"text": market_frame("pls-1")}), true),
+            (json!({"text": "```pls-market"}), true),
+            (
+                json!({"text": "", "card": {"kind": "escrow", "id": "esc_1"}}),
+                true,
+            ),
+            (json!({"card": {"kind": "escrow"}}), true),
+            (
+                json!({"text": "pls-escrow and pls-market without a fence"}),
+                false,
+            ),
+            (json!({"text": "``` pls-escrow\n{}\n```"}), false),
+            (json!({"text": "x", "card": {"kind": "task"}}), false),
+            (json!({"text": 7, "card": [{"kind": "escrow"}]}), false),
+            (json!({"text": null, "card": null}), false),
+            (json!({}), false),
+        ] {
+            assert_eq!(carries_escrow_block(&row), carries, "{row}");
+        }
+    }
+
+    #[test]
+    fn escrow_index_answers_as_whole_chat_reads_over_every_write_path_edit_delete_and_rebuild() {
+        let dir = scratch("escrow-index");
+        let path = dir.join("p1").join("messages.sqlite");
+        let mut store = SqliteMessageStore::open(&path, SqliteStoreOptions::default()).unwrap();
+        let scopes = ["group:desk", "c_seller", "c_arb", "c_gone", "c_owner"];
+        for scope in scopes {
+            let rows: Vec<Value> = (0..120).map(|i| filler(scope, i)).collect();
+            store.put_messages(&rows).unwrap();
+        }
+        assert_eq!(
+            index_and_scan(&store, &scopes),
+            vec![Vec::<String>::new(); 5]
+        );
+
+        // Group escrow rows reach the store by every path that writes them: the engine's own (add_message), device sync
+        // (a one-row put), the companion/bulk store (put_messages), a group payment note re-placed (get, then put keeping
+        // the stored timestamp), and an older build that knows nothing of the index (a raw row INSERT).
+        let mut traded: Vec<Value> = Vec::new();
+        for i in 0..12 {
+            let mut m = msg(
+                "group:desk",
+                &format!("g_{i}"),
+                5_000 + i,
+                &escrow_frame(&format!("esc_{i}")),
+            );
+            if i % 3 == 0 {
+                m["card"] =
+                    json!({"kind": "escrow", "id": format!("esc_{i}"), "status": "proposed"});
+            }
+            if i == 5 {
+                m["text"] = json!(market_frame("pls-offer-1"));
+            }
+            traded.push(m);
+        }
+        let mut bulk = Vec::new();
+        for (i, m) in traded.iter().enumerate() {
+            match i % 4 {
+                0 => assert!(store.add_message(m).unwrap()),
+                1 => assert_eq!(store.put_messages(std::slice::from_ref(m)).unwrap(), 1),
+                2 => bulk.push(m.clone()),
+                _ => {
+                    let l_col = store.seal.link_col("group:desk");
+                    let i_col = store.seal.id_col("group:desk", m["id"].as_str().unwrap());
+                    let payload = store.seal.encode_row(&l_col, &i_col, m).unwrap();
+                    store
+                        .conn
+                        .execute(
+                            "INSERT INTO messages (link_id, scope_id, id, sort_ts, sender, payload) VALUES (?1, ?1, ?2, ?3, 'peer', ?4)",
+                            params![l_col, i_col, msg_timestamp(m), payload],
+                        )
+                        .unwrap();
+                }
+            }
+        }
+        store.put_messages(&bulk).unwrap();
+        for m in traded.iter().filter(|m| m.get("card").is_some()) {
+            let kept = store
+                .get_message("group:desk", m["id"].as_str().unwrap())
+                .unwrap()
+                .unwrap();
+            let mut replaced = m.clone();
+            replaced["timestamp"] = kept["timestamp"].clone();
+            replaced["card"]["status"] = json!("funded");
+            store.put_messages(&[replaced]).unwrap();
+        }
+        // A listing in a 1:1 chat, one in a chat later forgotten, and an owner's Approve press (a plain reply).
+        let mut listing = msg("c_seller", "l_1to1", 6_000, &market_frame("pls-1to1"));
+        listing["sender"] = json!("me");
+        listing["delivery"] = json!("sending");
+        store.put_messages(&[listing]).unwrap();
+        store
+            .add_message(&msg("c_gone", "l_gone", 6_001, &market_frame("pls-gone")))
+            .unwrap();
+        let mut press = msg("c_owner", "press", 6_002, "Approve");
+        press["replyTo"] = json!({"id": "w", "messageId": "f_c_owner_5", "snippet": "?"});
+        store.add_message(&press).unwrap();
+
+        let first = index_and_scan(&store, &scopes);
+        assert_eq!(first[0].len(), 12);
+        assert_eq!(first[1], vec!["l_1to1"]);
+        assert_eq!(first[3], vec!["l_gone"]);
+        assert!(
+            first[4].is_empty(),
+            "a plain reply is found through the reply index, not this one"
+        );
+
+        // Edits: a filler row gains a market block (an older build's raw UPDATE), the group listing loses its block
+        // (a rewrite), and a delivery update rewrites a carrying row unchanged.
+        let mut gained = filler("c_arb", 7);
+        gained["text"] = json!(market_frame("pls-added"));
+        let l_col = store.seal.link_col("c_arb");
+        let i_col = store.seal.id_col("c_arb", "f_c_arb_7");
+        let payload = store.seal.encode_row(&l_col, &i_col, &gained).unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE messages SET payload = ?1 WHERE link_id = ?2 AND id = ?3",
+                params![payload, l_col, i_col],
+            )
+            .unwrap();
+        let mut lost = traded[5].clone();
+        lost["text"] = json!("never mind");
+        store.put_messages(&[lost]).unwrap();
+        assert!(store
+            .update_delivery(&DeliveryUpdate {
+                link_id: "c_seller".into(),
+                id: "l_1to1".into(),
+                delivery: "delivered".into(),
+                delivery_error: None,
+                via: None,
+                resend_until: None,
+                has_resend_until: false,
+            })
+            .unwrap());
+        let edited = index_and_scan(&store, &scopes);
+        assert_eq!(edited[0].len(), 11);
+        assert_eq!(edited[2], vec!["f_c_arb_7"]);
+        assert_eq!(
+            store.get_escrow_block_messages("c_seller").unwrap()[0]["delivery"],
+            "delivered"
+        );
+
+        // Deletes: one listing row, then a whole chat forgotten.
+        store.delete_message("c_seller", "l_1to1").unwrap();
+        store.delete_messages_for_link("c_gone").unwrap();
+        let after_deletes = index_and_scan(&store, &scopes);
+        assert!(after_deletes[1].is_empty() && after_deletes[3].is_empty());
+        let indexed_rows = escrow_index_rows(&store);
+        assert_eq!(indexed_rows, 12);
+
+        // Rebuilds: the stamp of an older index version, then the index table and a trigger gone (a downgrade or a
+        // tool), then the stamp gone: each reopen empties the index and the next read rebuilds it from the rows.
+        for damage in [
+            "UPDATE meta SET value = 0 WHERE name = 'escrow_block_index'",
+            "DROP TABLE escrow_block_rows; DROP TRIGGER escrow_block_inserted",
+            "DELETE FROM meta WHERE name = 'escrow_block_index'",
+        ] {
+            store.conn.execute_batch(damage).unwrap();
+            drop(store);
+            store = SqliteMessageStore::open(&path, SqliteStoreOptions::default()).unwrap();
+            assert_eq!(escrow_index_rows(&store), 0, "{damage}");
+            assert_eq!(index_and_scan(&store, &scopes), after_deletes, "{damage}");
+            assert_eq!(escrow_index_rows(&store), indexed_rows, "{damage}");
+        }
+        // A whole index at the current version is kept as it is on open: nothing is queued again.
+        drop(store);
+        store = SqliteMessageStore::open(&path, SqliteStoreOptions::default()).unwrap();
+        assert_eq!(escrow_index_rows(&store), indexed_rows);
+        let queued: i64 = store
+            .conn
+            .query_row("SELECT count(*) FROM escrow_block_pending", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(queued, 0);
+        drop(store);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn escrow_index_of_a_sealed_store_is_blind_and_read_only_once_unlocked() {
+        let dir = scratch("escrow-index-sealed");
+        let path = dir.join("p1").join("messages.sqlite");
+        let key = [0x42u8; SEAL_KEY_BYTES];
+        let sealed = |key: Option<[u8; SEAL_KEY_BYTES]>| SqliteStoreOptions {
+            sealed: true,
+            key,
+            busy_timeout_ms: None,
+        };
+        let mut store = SqliteMessageStore::open(&path, sealed(Some(key))).unwrap();
+        let mut reply = msg("group:secret-desk", "c", 3, "reply");
+        reply["replyTo"] = json!({"id": "x", "messageId": "b", "snippet": ""});
+        let mut card = msg("group:secret-desk", "e", 4, "");
+        card["card"] = json!({"kind": "escrow", "id": "esc_x"});
+        store
+            .put_messages(&[
+                msg("secret-chat-c1", "a", 2, &market_frame("a")),
+                msg("secret-chat-c1", "b", 1, "plain"),
+                reply,
+                card,
+            ])
+            .unwrap();
+        assert_eq!(
+            ids(store.get_escrow_block_messages("secret-chat-c1").unwrap()),
+            vec!["a"]
+        );
+        assert_eq!(
+            ids(store
+                .get_escrow_block_messages("group:secret-desk")
+                .unwrap()),
+            vec!["e"]
+        );
+        let blinded: Vec<String> = {
+            let mut stmt = store
+                .conn
+                .prepare("SELECT link_id FROM escrow_block_rows")
+                .unwrap();
+            let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+            rows.collect::<Result<_, _>>().unwrap()
+        };
+        assert_eq!(blinded.len(), 2);
+        assert!(blinded.iter().all(|l| !l.contains("secret")), "{blinded:?}");
+
+        store
+            .conn
+            .execute_batch("DELETE FROM meta WHERE name = 'escrow_block_index'")
+            .unwrap();
+        drop(store);
+        store = SqliteMessageStore::open(&path, sealed(None)).unwrap();
+        assert_eq!(
+            store
+                .get_escrow_block_messages("secret-chat-c1")
+                .unwrap_err(),
+            LOCKED_ERROR
+        );
+        store.unlock(&key).unwrap();
+        assert_eq!(
+            ids(store.get_escrow_block_messages("secret-chat-c1").unwrap()),
+            vec!["a"]
+        );
+        drop(store);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_escrow_triggers_leave_a_batch_s_fts_segments_as_they_were() {
+        // A write that fires the triggers opens a statement journal; FTS terms written between such writes are flushed at
+        // each one. A store without the triggers (the build before them) is the yardstick.
+        let dir = scratch("escrow-fts-bulk");
+        let fts_rows = |with_triggers: bool| -> i64 {
+            let path = dir
+                .join(if with_triggers { "with" } else { "without" })
+                .join("messages.sqlite");
+            let mut store = SqliteMessageStore::open(&path, SqliteStoreOptions::default()).unwrap();
+            if !with_triggers {
+                store
+                    .conn
+                    .execute_batch(
+                        "DROP TRIGGER escrow_block_inserted; DROP TRIGGER escrow_block_rewritten; DROP TRIGGER escrow_block_deleted;",
+                    )
+                    .unwrap();
+            }
+            let rows: Vec<Value> = (0..400).map(|i| filler("c_bulk", i)).collect();
+            store.put_messages(&rows).unwrap();
+            let edited: Vec<Value> = rows
+                .iter()
+                .map(|m| {
+                    let mut m = m.clone();
+                    m["text"] = json!(format!("{} edited", m["text"].as_str().unwrap()));
+                    m
+                })
+                .collect();
+            store.put_messages(&edited).unwrap();
+            let found = store
+                .search_messages(
+                    "message 399 in c_bulk edited",
+                    Some("c_bulk"),
+                    None,
+                    5,
+                    None,
+                    None,
+                )
+                .unwrap();
+            assert_eq!(ids(found.messages), vec!["f_c_bulk_399"]);
+            store
+                .conn
+                .query_row("SELECT count(*) FROM messages_fts_data", [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(fts_rows(true), fts_rows(false));
         let _ = fs::remove_dir_all(&dir);
     }
 }

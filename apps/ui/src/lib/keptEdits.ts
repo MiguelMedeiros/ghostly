@@ -36,6 +36,11 @@ export function keepEditWords(chat: string, key: string | null, text = ""): void
   else words.delete(chat);
 }
 
+/** A chat gone (deleted, its group left or forgotten here): its edit goes with its draft, the words typed for it too. */
+export function forgetKeptEdit(chat: string): void {
+  keepEdit(chat, null);
+}
+
 /** Every chat's (a test's start). */
 export function forgetKeptEdits(): void {
   edited.clear();

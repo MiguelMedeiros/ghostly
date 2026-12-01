@@ -525,10 +525,22 @@ describe("with the apps flag on", () => {
     expect(within(shown).getByTestId("app-card-title")).toHaveTextContent("Private Notes 3.1.0");
     expect(within(shown).getByTestId("app-card-title")).not.toHaveTextContent("Chess");
     // The card's name for a screen reader is the same app's, not Ana's word for it.
-    expect(shown.closest("[data-message-card]")).toHaveAttribute("aria-label", "App: Private Notes");
+    expect(shown.closest("[data-message-card]")).toHaveAttribute("aria-label", `App: ${isolate("Private Notes")}`);
     expect(within(shown).getByTestId("app-card-waiting")).toHaveTextContent("⁨Private Notes⁩ needs you both online");
     await user.click(within(shown).getByTestId("app-card-open"));
     await waitFor(() => expect(opener).toHaveBeenCalledWith(REF, "link-1", { runAnyway: false }));
+  });
+
+  it("the card's name for a screen reader isolates the app's title, as its line in the chat list does, in Arabic and English", async () => {
+    fakeEngine.on("appList", () => []);
+    // In Arabic a raw "Chess!" read "!Chess": its "!" took the sentence's direction. An Arabic title in English, the same.
+    for (const [language, title, label] of [["ar", "Chess!", "تطبيق: "], ["en", "شطرنج!", "App: "]] as const) {
+      const card: AppCard = { ...CARD, title };
+      const view = renderApp(<MessageBubble message={cardMessage({ card, text: statusCardText(card) })} peerPubKey="peer" contactName="Ana" linkId="link-1" />, { language });
+      const shown = await screen.findByTestId("app-card");
+      expect(shown.closest("[data-message-card]")).toHaveAttribute("aria-label", `${label}${isolate(title)}`);
+      view.unmount();
+    }
   });
 
   it("keeps the card's text in a group, where apps do not run", async () => {

@@ -8,6 +8,7 @@ import {
   type PlsMarketListingType,
 } from "@ghostly/core";
 import { CliError, shownValue } from "./errors";
+import { PROPOSE_LIMITS } from "./escrowLimits";
 import { guardText } from "./secretGuard";
 import {
   bool,
@@ -159,8 +160,8 @@ export const ESCROW_METHODS: Record<string, Method> = {
         collateralType: collateralRaw as EscrowCollateralType | undefined,
         amountSats: num(params, "amount", 0, { min: 1, whole: true }),
         sellerBondSats: params.sellerBond !== undefined ? num(params, "sellerBond", 0, { min: 0, whole: true }) : undefined,
-        minConfirmations: params.minConfirmations !== undefined ? num(params, "minConfirmations", 1, { min: 0, max: 144, whole: true }) : undefined,
-        timelockBlocks: params.timelockBlocks !== undefined ? num(params, "timelockBlocks", 0, { min: 0, max: 65_535, whole: true }) : undefined,
+        minConfirmations: params.minConfirmations !== undefined ? num(params, "minConfirmations", 1, { ...PROPOSE_LIMITS.minConfirmations, whole: true }) : undefined,
+        timelockBlocks: params.timelockBlocks !== undefined ? num(params, "timelockBlocks", 0, { ...PROPOSE_LIMITS.timelockBlocks, whole: true }) : undefined,
         deadlineAt: params.deadlineAt !== undefined ? num(params, "deadlineAt", 0, { min: 0, whole: true }) : undefined,
         terms,
         termsHash: str(params, "termsHash"),
@@ -444,6 +445,13 @@ export const ESCROW_METHODS: Record<string, Method> = {
     try {
       return await node(ctx).escrowMarketClose({ linkId, id });
     } catch (error) {
+      // The engine's `MarketListingNotFoundError` (by its name): no active listing of mine has that id there.
+      if (error instanceof Error && error.name === "MarketListingNotFoundError") {
+        throw new CliError(
+          "not_found",
+          `No active marketplace listing of yours with id ${shownValue(id)} in that chat or group (ghostly escrow market list)`,
+        );
+      }
       toEscrowCliError(error);
     }
   },

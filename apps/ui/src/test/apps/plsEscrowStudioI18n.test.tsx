@@ -2,11 +2,16 @@ import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { PlsEscrowStudio } from "../../miniapps/plsEscrowStudio/PlsEscrowStudio";
 import { demoTestSecretKey, formatPlsMarketBlock, signPlsMarketListing } from "../../miniapps/plsEscrowStudio/codec";
-import { STUDIO_LOCALES } from "../../miniapps/plsEscrowStudio/i18n";
+import { loadStudioLocale, loadedStudioLocale, type StudioDict } from "../../miniapps/plsEscrowStudio/i18n";
+import type { Language } from "../../lib/settings";
 import { LANGUAGES, flatten } from "../i18n/locales";
 import { renderApp } from "../render";
 
 // covers: apps.pls-escrow-studio, app.i18n, app.accessibility
+
+// Every language's Studio strings, loaded the way the host loads the app language's before it shows the Studio.
+await Promise.all(LANGUAGES.map(loadStudioLocale));
+const STUDIO_LOCALES = Object.fromEntries(LANGUAGES.map((lang) => [lang, loadedStudioLocale(lang)])) as Record<Language, StudioDict>;
 
 const FSI = "\u2068";
 const PDI = "\u2069";

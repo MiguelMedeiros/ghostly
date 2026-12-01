@@ -38,7 +38,23 @@ import { mintNetwork } from "../shared/mints";
 import { normalizeMintUrl } from "./wallet";
 import { assertConfirmedReal } from "./paymentAdapters/walletInstances";
 import { openSecret, sealSecret, type SealedSecret } from "./dataKey";
+import { AskBackoff } from "./askBackoff";
 import type { StoredProof, WalletTx } from "../shared/types";
+import {
+  CashuOnchainSwapError,
+  deleteOnchainSwapsAtMints,
+  hasActiveOnchainSwapsAtMints,
+  isTerminalOnchainSwapState,
+  listStoredOnchainSwaps,
+  readStoredOnchainSwaps,
+  swapStorageKey,
+  toSwapView,
+} from "./cashuOnchainRows";
+
+// Kept importable from here: the rows module holds them so a wallet reads its stored withdrawals without this engine.
+export { CashuOnchainSwapError, isTerminalOnchainSwapState, swapStorageKey };
+/** For the wallet's NUT-05 melt, built only once this engine is loaded (the codec is core's, which loads with it). */
+export { buildCashuMeltOnchainRequest };
 
 export type CashuOnchainRoute = "nut05_onchain" | "boltz_reverse_swap";
 
@@ -61,20 +77,6 @@ export type CashuOnchainErrorCode =
   | "insufficient_funds"
   | "network_unreachable"
   | "swap_failed";
-
-export class CashuOnchainSwapError extends Error {
-  readonly cause?: unknown;
-
-  constructor(
-    readonly code: CashuOnchainErrorCode,
-    message: string,
-    options?: { cause?: unknown },
-  ) {
-    super(message);
-    this.name = "CashuOnchainSwapError";
-    if (options?.cause !== undefined) this.cause = options.cause;
-  }
-}
 
 export interface CashuOnchainQuoteRequest {
   amountSats: number;
@@ -269,15 +271,22 @@ export interface CashuOnchainOptions {
   httpTimeoutMs?: number;
 }
 
-const SWAP_PREFIX = "cashuOnchainSwap-";
-export const swapStorageKey = (id: string): string => `${SWAP_PREFIX}${id}`;
-const swapRange = (): IDBKeyRange | undefined =>
-  typeof IDBKeyRange !== "undefined" ? IDBKeyRange.bound(SWAP_PREFIX, `${SWAP_PREFIX}\uffff`) : undefined;
 const secretPlace = (id: string) => ({ store: STORES.settings, key: swapStorageKey(id), field: "secrets" }) as const;
 
 const DEFAULT_POLL_INTERVAL_MS = 1_500;
 const DEFAULT_WATCH_TIMEOUT_MS = 120_000;
 const DEFAULT_RECOVERY_INTERVAL_MS = 30_000;
+/**
+ * The longest wait between two recovery asks about one stored withdrawal that keeps giving no news (its mint forgot
+ * the quote, is down or hangs, or keeps a slow on-chain melt PENDING): the wait doubles from the recovery interval.
+ */
+const RECOVERY_BACKOFF_CAP_MS = 10 * 60_000;
+/**
+ * The longest wait between two recovery asks about a Boltz withdrawal whose lockup is seen unspent but not yet mined:
+ * its claim is built at the first confirmation, which a 10-minute backoff would put off by up to 10 minutes, closer to
+ * the swap's timeout.
+ */
+const LOCKUP_CONFIRMATION_PACE_CAP_MS = 60_000;
 const DEFAULT_HTTP_TIMEOUT_MS = 20_000;
 const MAX_HTTP_RESPONSE_CHARS = 256 * 1024;
 const MELT_ONCHAIN_HTTP_TIMEOUT_MS = 120_000;
@@ -298,11 +307,58 @@ const DEFAULT_ESPLORA_URLS: Record<BitcoinNetwork, readonly string[]> = {
 };
 
 const URGENT_RBF_HEADROOM_BLOCKS = 18;
-const TERMINAL_STATES: ReadonlySet<CashuOnchainSwapState> = new Set(["claimed", "refunded", "failed"]);
 
-export function isTerminalOnchainSwapState(state: CashuOnchainSwapState): boolean {
-  return TERMINAL_STATES.has(state);
+/**
+ * About how long each chain takes to mine a block. Mutinynet's signet mines one every 30 s; the others aim for 10
+ * minutes. Regtest mines on demand: it is paced like Mutinynet, so a local test chain is asked often.
+ */
+const BLOCK_INTERVAL_MS: Record<BitcoinNetwork, number> = {
+  bitcoin: 10 * 60_000,
+  testnet: 10 * 60_000,
+  signet: 10 * 60_000,
+  mutinynet: 30_000,
+  regtest: 30_000,
+};
+
+/**
+ * The longest wait between two recovery asks about a Boltz withdrawal whose claim waits in the mempool, `blocksLeft`
+ * blocks before its timeout block (`undefined`: the tip could not be read). Its fee bump runs only on an ask within
+ * `URGENT_RBF_HEADROOM_BLOCKS` of that block, so the wait is counted in the chain's blocks: at most a third of that
+ * window while it is ahead (several asks land inside it), no further than its first block, and one block inside it or
+ * past the timeout. On 10-minute blocks that is `RECOVERY_BACKOFF_CAP_MS` throughout; on Mutinynet's 30-second blocks
+ * the 10-minute backoff alone skipped most of the window.
+ */
+function claimInMempoolPaceCapMs(bitcoinNetwork: BitcoinNetwork, blocksLeft: number | undefined): number {
+  const blockMs = BLOCK_INTERVAL_MS[bitcoinNetwork] ?? RECOVERY_BACKOFF_CAP_MS;
+  const third = Math.max(1, Math.floor(URGENT_RBF_HEADROOM_BLOCKS / 3));
+  const blocks =
+    blocksLeft === undefined ? third : Math.max(1, Math.min(third, blocksLeft - URGENT_RBF_HEADROOM_BLOCKS));
+  return Math.min(RECOVERY_BACKOFF_CAP_MS, blocks * blockMs);
 }
+
+const MAINNET_GENESIS = "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f";
+const TESTNET3_GENESIS = "000000000933ea01ad0ee984209779baaec3ced90fa3f408719526f8d77f4943";
+const TESTNET4_GENESIS = "00000000da84f2bafbbc53dee25a72ae507ff4914b867c565be350b0da8bf043";
+/** Every signet, Mutinynet too, starts from the same block 0 (BIP 325). */
+const SIGNET_GENESIS = "00000008819873e925422c1ff0f99f7cc9bbb232af63a077a480a3633bee1ef6";
+const REGTEST_GENESIS = "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206";
+
+/**
+ * The block 0 an Esplora server must answer (`/block-height/0`) to be read for a withdrawal on each network: the
+ * same hashes the BDK provider names chains by. `testnet` is testnet3 or testnet4: the providers file both as it.
+ */
+const GENESIS_BY_NETWORK: Record<BitcoinNetwork, readonly string[]> = {
+  bitcoin: [MAINNET_GENESIS],
+  testnet: [TESTNET3_GENESIS, TESTNET4_GENESIS],
+  signet: [SIGNET_GENESIS],
+  mutinynet: [SIGNET_GENESIS],
+  regtest: [REGTEST_GENESIS],
+};
+
+/** Path segments that name a test network on a shared explorer host (`mempool.space/testnet4/api`, `/api/signet`). */
+const TEST_NETWORK_PATH = /(?:^|\/)(?:testnet|testnet3|testnet4|signet|mutinynet|regtest)(?:\/|$)/i;
+/** Public Mainnet Esplora hosts: their API outside a test-network path serves Mainnet. */
+const MAINNET_ESPLORA_HOSTS = new Set(["blockstream.info", "www.blockstream.info", "mempool.space", "www.mempool.space"]);
 
 function isLocalHostname(hostname: string): boolean {
   return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]" || hostname === "::1";
@@ -322,12 +378,16 @@ function normalizeServiceUrl(raw: string, label: string, walletMode: WalletNetwo
     throw new CashuOnchainSwapError("invalid_input", `${label} must not include query parameters or fragments`);
   }
   const host = parsed.hostname.toLowerCase().replace(/\.+$/, "");
+  const testPath = TEST_NETWORK_PATH.test(parsed.pathname);
   if (walletMode === "testnet" && host === "api.boltz.exchange") {
     throw new CashuOnchainSwapError("network_mismatch", "Refusing to contact Mainnet Boltz endpoint in Testnet mode");
   }
+  if (walletMode === "testnet" && MAINNET_ESPLORA_HOSTS.has(host) && !testPath) {
+    throw new CashuOnchainSwapError("network_mismatch", "Refusing to contact a Mainnet explorer in Testnet mode");
+  }
   if (
     walletMode === "mainnet" &&
-    (host.includes("mutinynet") || host.includes("testnet") || host.includes("signet") || isLocalHostname(host))
+    (host.includes("mutinynet") || host.includes("testnet") || host.includes("signet") || testPath || isLocalHostname(host))
   ) {
     throw new CashuOnchainSwapError("network_mismatch", "Refusing to contact Testnet/local endpoint in Mainnet mode");
   }
@@ -344,36 +404,6 @@ function normalizeServiceUrl(raw: string, label: string, walletMode: WalletNetwo
   return cleaned;
 }
 
-function toSwapView(swap: StoredOnchainSwap): PendingOnchainSwapView {
-  return {
-    id: swap.id,
-    route: swap.route,
-    state: swap.state,
-    network: swap.network,
-    bitcoinNetwork: swap.bitcoinNetwork,
-    mint: swap.mint,
-    destinationAddress: swap.destinationAddress,
-    destinationSource: swap.destinationSource,
-    invoiceAmountSats: swap.invoiceAmountSats,
-    expectedOnchainAmountSats: swap.expectedOnchainAmountSats,
-    ...(swap.payoutSats !== undefined ? { payoutSats: swap.payoutSats } : {}),
-    totalCashuSats: swap.totalCashuSats,
-    ...(swap.totalFeeSats !== undefined ? { totalFeeSats: swap.totalFeeSats } : {}),
-    feeRateSatPerVb: swap.feeRateSatPerVb,
-    meltQuoteId: swap.meltQuoteId,
-    ...(swap.lockupAddress !== undefined ? { lockupAddress: swap.lockupAddress } : {}),
-    ...(swap.timeoutBlockHeight !== undefined ? { timeoutBlockHeight: swap.timeoutBlockHeight } : {}),
-    ...(swap.lockupTxid !== undefined ? { lockupTxid: swap.lockupTxid } : {}),
-    ...(swap.lockupVout !== undefined ? { lockupVout: swap.lockupVout } : {}),
-    ...(swap.txid !== undefined ? { txid: swap.txid } : {}),
-    ...(swap.note !== undefined ? { note: swap.note } : {}),
-    ...(swap.error !== undefined ? { error: swap.error } : {}),
-    createdAt: swap.createdAt,
-    updatedAt: swap.updatedAt,
-    ...(swap.settledAt !== undefined ? { settledAt: swap.settledAt } : {}),
-  };
-}
-
 function cleanErrorMessage(error: unknown): string {
   const msg = error instanceof Error ? error.message : String(error);
   return msg.replace(/[\r\n\t]+/g, " ").trim().slice(0, 240) || "Swap failed";
@@ -383,6 +413,14 @@ function isAlreadyInChainOrMempool(body: string): boolean {
   return /\b(txn-already-known|txn-already-in-mempool|transaction already in block chain|outputs already in utxo set|already in (mempool|block chain))\b/i.test(
     body,
   );
+}
+
+/**
+ * This swap's preimage is out: a claim was accepted once (`claim_pending`), or the melt settled paid. A claim only
+ * signed (`claiming`, its broadcast refused) published nothing.
+ */
+function claimWentOut(swap: StoredOnchainSwap): boolean {
+  return swap.state === "claim_pending" || swap.cashuSettledSpentSats !== undefined;
 }
 
 interface HttpResponse {
@@ -521,7 +559,28 @@ const BOLTZ_FAILED_STATUSES = new Set([
 export class CashuOnchainManager {
   private stopped = false;
   private recoveryTimer: ReturnType<typeof setTimeout> | null = null;
+  /** When `recoveryTimer` fires: a pass due sooner replaces it, one due later leaves it. */
+  private recoveryTimerAt = 0;
   private readonly activeSwaps = new Map<string, Promise<StoredOnchainSwap>>();
+  /** Boltz withdrawals whose lockup the last check saw unspent but not yet mined: their claim waits for it. */
+  private readonly unconfirmedLockups = new Set<string>();
+  /**
+   * Boltz withdrawals whose claim the last check saw in the mempool, with the blocks left before their timeout block
+   * (`undefined`: the tip could not be read): their recovery is paced in their chain's blocks (`claimInMempoolPaceCapMs`).
+   */
+  private readonly unconfirmedClaims = new Map<string, number | undefined>();
+  /**
+   * Each stored withdrawal's own recovery pace: asked at the recovery interval, then twice as late after every pass
+   * that brought no news about it, up to `RECOVERY_BACKOFF_CAP_MS`. In memory: an app start asks every one at once.
+   */
+  private recoveryPaces?: AskBackoff<string>;
+  /** Each withdrawal's row as the last recovery pass left it (`state|updatedAt`): a row changed since asks at once. */
+  private readonly recoveryMarks = new Map<string, string>();
+  /**
+   * The block 0 hash each Esplora server answered, asked once per run. A server that could not be asked is not kept:
+   * it is left out until a later read gets its answer.
+   */
+  private readonly esploraGeneses = new Map<string, Promise<string | undefined>>();
 
   constructor(
     private readonly host: CashuWalletOnchainHost,
@@ -544,6 +603,13 @@ export class CashuOnchainManager {
     return this.options.recoveryIntervalMs ?? DEFAULT_RECOVERY_INTERVAL_MS;
   }
 
+  private get recoveryPace(): AskBackoff<string> {
+    return (this.recoveryPaces ??= new AskBackoff<string>(
+      this.recoveryIntervalMs,
+      Math.max(this.recoveryIntervalMs, RECOVERY_BACKOFF_CAP_MS),
+    ));
+  }
+
   private get httpTimeoutMs(): number {
     return this.options.httpTimeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS;
   }
@@ -554,6 +620,10 @@ export class CashuOnchainManager {
 
   start(): void {
     this.stopped = false;
+    // A start asks every stored withdrawal at once, whatever pace an earlier run had reached.
+    this.recoveryPaces = undefined;
+    this.recoveryMarks.clear();
+    this.esploraGeneses.clear();
     void this.recoverPendingOnchainSwaps().catch(() => {});
   }
 
@@ -566,55 +636,39 @@ export class CashuOnchainManager {
     await Promise.allSettled([...this.activeSwaps.values()]);
   }
 
+  /** Runs a recovery pass in `delayMs`, unless one is already set to run by then. */
   private scheduleRecovery(delayMs = this.recoveryIntervalMs): void {
-    if (this.stopped || this.recoveryTimer) return;
+    if (this.stopped) return;
+    const wait = Math.max(50, delayMs);
+    const at = Date.now() + wait;
+    if (this.recoveryTimer) {
+      if (this.recoveryTimerAt <= at) return;
+      clearTimeout(this.recoveryTimer);
+    }
+    this.recoveryTimerAt = at;
     this.recoveryTimer = setTimeout(() => {
       this.recoveryTimer = null;
-      if (!this.stopped) void this.recoverPendingOnchainSwaps().catch(() => {});
-    }, Math.max(50, delayMs));
+      if (!this.stopped) void this.recoverDueOnchainSwaps().catch(() => {});
+    }, wait);
   }
 
   async listPendingOnchainSwaps(params?: {
     network?: WalletNetwork;
     includeTerminal?: boolean;
   }): Promise<PendingOnchainSwapView[]> {
-    const all = await this.readAllStoredSwaps();
-    const includeTerminal = params?.includeTerminal === true;
-    return all
-      .filter((s) => (!params?.network || s.network === params.network) && (includeTerminal || !isTerminalOnchainSwapState(s.state)))
-      .sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt)
-      .map(toSwapView);
+    return listStoredOnchainSwaps(params);
   }
 
   async hasActiveSwapsAtMints(mints: readonly string[]): Promise<boolean> {
-    const wanted = new Set(mints);
-    const all = await this.readAllStoredSwaps();
-    return all.some((s) => wanted.has(s.mint) && !isTerminalOnchainSwapState(s.state));
+    return hasActiveOnchainSwapsAtMints(mints);
   }
 
   async deleteSwapsAtMints(mints: readonly string[]): Promise<void> {
-    const wanted = new Set(mints);
-    const all = await this.readAllStoredSwaps();
-    const targets = all.filter((s) => wanted.has(s.mint));
-    if (targets.length === 0) return;
-    const s = await store(STORES.settings, "readwrite");
-    for (const swap of targets) {
-      await committed(s.delete(swapStorageKey(swap.id)));
-    }
+    return deleteOnchainSwapsAtMints(mints);
   }
 
   private async readAllStoredSwaps(): Promise<StoredOnchainSwap[]> {
-    const s = await store(STORES.settings, "readonly");
-    const range = swapRange();
-    const rows = await wrap<unknown[]>(range ? s.getAll(range) : s.getAll());
-    return rows.filter(
-      (row): row is StoredOnchainSwap =>
-        !!row &&
-        typeof row === "object" &&
-        typeof (row as StoredOnchainSwap).id === "string" &&
-        ((row as StoredOnchainSwap).route === "nut05_onchain" || (row as StoredOnchainSwap).route === "boltz_reverse_swap") &&
-        typeof (row as StoredOnchainSwap).mint === "string",
-    );
+    return readStoredOnchainSwaps();
   }
 
   private async readStoredSwap(id: string): Promise<StoredOnchainSwap | undefined> {
@@ -774,6 +828,7 @@ export class CashuOnchainManager {
     requestedFeeRate: number | undefined,
     boltzUrl: string | undefined,
     esploraUrls: readonly string[],
+    bitcoinNetwork: BitcoinNetwork,
   ): Promise<number> {
     if (requestedFeeRate !== undefined) {
       if (typeof requestedFeeRate !== "number" || !Number.isFinite(requestedFeeRate) || requestedFeeRate < 1 || requestedFeeRate > 5_000) {
@@ -781,7 +836,7 @@ export class CashuOnchainManager {
       }
       return requestedFeeRate;
     }
-    for (const esplora of esploraUrls) {
+    for (const esplora of await this.esplorasOnChain(esploraUrls, bitcoinNetwork)) {
       try {
         const res = await boundedFetch(this.fetcher, `${esplora}/fee-estimates`, {}, 6_000);
         if (res.status === 200) {
@@ -810,6 +865,39 @@ export class CashuOnchainManager {
       }
     }
     return 2;
+  }
+
+  /**
+   * The servers of `esploraUrls`, in their order, that are on `bitcoinNetwork`'s chain: each answers its block 0 once
+   * per run (`/block-height/0`). One on another chain is left out for the run; one that could not be asked is left out
+   * of this read and asked again by the next. None left: nothing is read from Esplora, as when every server is down.
+   */
+  private async esplorasOnChain(esploraUrls: readonly string[], bitcoinNetwork: BitcoinNetwork): Promise<string[]> {
+    const wanted = GENESIS_BY_NETWORK[bitcoinNetwork];
+    const answers = await Promise.all(esploraUrls.map((esplora) => this.esploraGenesis(esplora)));
+    return esploraUrls.filter((_, i) => answers[i] !== undefined && wanted.includes(answers[i]));
+  }
+
+  /** The Esplora servers a stored withdrawal is read from: its own (or its network's defaults) that are on its chain. */
+  private swapEsploras(swap: StoredOnchainSwap): Promise<string[]> {
+    return this.esplorasOnChain(swap.esploraUrls ?? DEFAULT_ESPLORA_URLS[swap.bitcoinNetwork], swap.bitcoinNetwork);
+  }
+
+  private esploraGenesis(esplora: string): Promise<string | undefined> {
+    const known = this.esploraGeneses.get(esplora);
+    if (known) return known;
+    const asked = boundedFetch(this.fetcher, `${esplora}/block-height/0`, {}, 6_000)
+      .then((res) => {
+        const hash = res.body.trim().toLowerCase();
+        return res.status === 200 && /^[0-9a-f]{64}$/.test(hash) ? hash : undefined;
+      })
+      .catch(() => undefined)
+      .then((hash) => {
+        if (hash === undefined && this.esploraGeneses.get(esplora) === asked) this.esploraGeneses.delete(esplora);
+        return hash;
+      });
+    this.esploraGeneses.set(esplora, asked);
+    return asked;
   }
 
   private async fetchCurrentBlockHeight(esploraUrls: readonly string[]): Promise<number | undefined> {
@@ -1155,7 +1243,7 @@ export class CashuOnchainManager {
       });
 
     const mints = this.resolveCandidateMints(network, request.mint);
-    const feeRateSatPerVb = await this.estimateFeeRate(request.feeRateSatPerVb, boltzUrl, esploraUrls);
+    const feeRateSatPerVb = await this.estimateFeeRate(request.feeRateSatPerVb, boltzUrl, esploraUrls, bitcoinNetwork);
 
     let lastError: unknown;
     let cachedPair: BoltzReversePairInfo | undefined;
@@ -1268,7 +1356,7 @@ export class CashuOnchainManager {
       });
 
     const mints = this.resolveCandidateMints(network, request.mint);
-    const feeRateSatPerVb = await this.estimateFeeRate(request.feeRateSatPerVb, boltzUrl, esploraUrls);
+    const feeRateSatPerVb = await this.estimateFeeRate(request.feeRateSatPerVb, boltzUrl, esploraUrls, bitcoinNetwork);
 
     let chosenMint: string | undefined;
     let chosenWallet: Wallet | undefined;
@@ -1626,7 +1714,9 @@ export class CashuOnchainManager {
   }): Promise<StoredOnchainSwap> {
     const pair = params.pair ?? (await this.fetchBoltzPairInfo(params.boltzUrl));
     // Fail closed if Esplora cannot confirm current chain tip height (never trust Boltz for tip height).
-    const currentBlockHeight = await this.fetchCurrentBlockHeight(params.esploraUrls);
+    const currentBlockHeight = await this.fetchCurrentBlockHeight(
+      await this.esplorasOnChain(params.esploraUrls, params.bitcoinNetwork),
+    );
     if (currentBlockHeight === undefined) {
       throw new CashuOnchainSwapError(
         "network_unreachable",
@@ -1917,6 +2007,10 @@ export class CashuOnchainManager {
         meltDefinitivelyUnpaid ??= { unpaid: true, reason: found.terminalFailure };
         break;
       }
+      // The lockup is out but not yet mined, which takes a block (about 10 minutes): the claim waits for it in
+      // recovery, which asks once a minute (`LOCKUP_CONFIRMATION_PACE_CAP_MS`), not on this watch's every poll. The
+      // withdrawal stays `melting`, and is returned as pending.
+      if (this.unconfirmedLockups.has(swap.id)) break;
       if (stopWatch.signal.aborted || this.stopped) break;
       await this.sleepOrAbort(this.pollIntervalMs, stopWatch.signal);
     }
@@ -1977,15 +2071,21 @@ export class CashuOnchainManager {
     });
   }
 
+  /**
+   * A lockup Boltz names, as Esplora has it: unspent, at the swap's script, and mined. One Esplora shows unspent but
+   * not yet mined is `{ unconfirmed: true }` unless another one has it mined: the claim, which shows the preimage, waits
+   * for the lockup's first confirmation.
+   */
   private async verifyLockupCandidateOnEsplora(params: {
     candidateTxid: string;
     expectedScriptPubKeyHex: string;
     minAmountSats: number;
     esploraUrls: readonly string[];
     signal?: AbortSignal;
-  }): Promise<BoltzLockupUtxo | undefined> {
+  }): Promise<{ utxo?: BoltzLockupUtxo; unconfirmed?: boolean }> {
     const wantedTxid = params.candidateTxid.trim().toLowerCase();
-    if (!/^[0-9a-f]{64}$/.test(wantedTxid)) return undefined;
+    if (!/^[0-9a-f]{64}$/.test(wantedTxid)) return {};
+    let unconfirmed = false;
 
     for (const esplora of params.esploraUrls) {
       try {
@@ -2009,26 +2109,43 @@ export class CashuOnchainManager {
         );
         if (outspendRes.status !== 200) continue;
         const outspend = parseJsonSafe(outspendRes.body, "Esplora /tx/outspend") as { spent?: unknown };
-        if (outspend?.spent === false) {
-          return utxo;
-        }
+        if (outspend?.spent !== false) continue;
+
+        const statusRes = await boundedFetch(
+          this.fetcher,
+          `${esplora}/tx/${wantedTxid}/status`,
+          {},
+          this.httpTimeoutMs,
+          params.signal,
+        );
+        if (statusRes.status !== 200) continue;
+        const status = parseJsonSafe(statusRes.body, "Esplora /tx/status") as { confirmed?: unknown };
+        if (status?.confirmed === true) return { utxo };
+        unconfirmed = true;
       } catch {
         // Try next Esplora endpoint.
       }
     }
-    return undefined;
+    return unconfirmed ? { unconfirmed } : {};
   }
 
+  /**
+   * One check of a Boltz withdrawal's lockup. The claim, which shows the preimage, is built only on a lockup with at
+   * least one confirmation: one seen unspent in the mempool only puts the withdrawal in `unconfirmedLockups`, which
+   * keeps its recovery at a steady pace (`LOCKUP_CONFIRMATION_PACE_CAP_MS`) until it is mined.
+   */
   private async inspectBoltzLockup(
     swap: StoredOnchainSwap,
     verifiedTree: VerifiedBoltzReverseSwapTree,
     signal?: AbortSignal,
   ): Promise<{ utxo?: BoltzLockupUtxo; tipHeight?: number; terminalFailure?: string }> {
-    const esploraUrls = swap.esploraUrls ?? DEFAULT_ESPLORA_URLS[swap.bitcoinNetwork];
+    const esploraUrls = await this.swapEsploras(swap);
     const boltzUrl = swap.boltzUrl;
     const tipHeight = await this.fetchCurrentBlockHeight(esploraUrls);
+    this.unconfirmedLockups.delete(swap.id);
+    let lockupUnconfirmed = false;
 
-    // 1. Check Esplora unspent UTXOs at `lockupAddress` first (authoritative mempool/chain proof).
+    // 1. Check Esplora unspent UTXOs at `lockupAddress` first (authoritative chain proof; a mempool-only one waits).
     for (const esplora of esploraUrls) {
       try {
         const res = await boundedFetch(
@@ -2041,8 +2158,8 @@ export class CashuOnchainManager {
         if (res.status === 200) {
           const utxos = parseJsonSafe(res.body, "Esplora /address/utxo");
           if (Array.isArray(utxos)) {
-            const match = utxos.find(
-              (u): u is { txid: string; vout: number; value: number } =>
+            const matches = utxos.filter(
+              (u): u is { txid: string; vout: number; value: number; status?: { confirmed?: unknown } } =>
                 !!u &&
                 typeof u === "object" &&
                 typeof (u as { txid?: unknown }).txid === "string" &&
@@ -2054,6 +2171,7 @@ export class CashuOnchainManager {
                 Number.isSafeInteger((u as { value: number }).value) &&
                 (u as { value: number }).value >= swap.expectedOnchainAmountSats,
             );
+            const match = matches.find((u) => u.status?.confirmed === true);
             if (match) {
               return {
                 utxo: {
@@ -2065,6 +2183,7 @@ export class CashuOnchainManager {
                 tipHeight,
               };
             }
+            if (matches.length > 0) lockupUnconfirmed = true;
           }
         }
       } catch {
@@ -2077,6 +2196,9 @@ export class CashuOnchainManager {
     if (boltzUrl) {
       const remoteSwapId = swap.boltzSwapId ?? swap.id.replace(/^boltz-/, "");
       const candidateTxids = new Set<string>();
+      // Candidates already looked up on Esplora in this check: one Boltz names but Esplora does not have yet (mempool
+      // lag) is not asked about twice, once in the status block and again after it.
+      const checkedTxids = new Set<string>();
       try {
         const txRes = await boundedFetch(
           this.fetcher,
@@ -2135,6 +2257,7 @@ export class CashuOnchainManager {
             }
           }
           for (const candidateTxid of candidateTxids) {
+            checkedTxids.add(candidateTxid);
             const verifiedOnEsplora = await this.verifyLockupCandidateOnEsplora({
               candidateTxid,
               expectedScriptPubKeyHex: verifiedTree.scriptPubKeyHex,
@@ -2142,9 +2265,10 @@ export class CashuOnchainManager {
               esploraUrls,
               signal,
             });
-            if (verifiedOnEsplora) {
-              return { utxo: verifiedOnEsplora, tipHeight };
+            if (verifiedOnEsplora.utxo) {
+              return { utxo: verifiedOnEsplora.utxo, tipHeight };
             }
+            if (verifiedOnEsplora.unconfirmed) lockupUnconfirmed = true;
           }
           if (typeof parsed?.status === "string" && BOLTZ_FAILED_STATUSES.has(parsed.status)) {
             const reason =
@@ -2159,6 +2283,7 @@ export class CashuOnchainManager {
       }
 
       for (const candidateTxid of candidateTxids) {
+        if (checkedTxids.has(candidateTxid)) continue;
         const verifiedOnEsplora = await this.verifyLockupCandidateOnEsplora({
           candidateTxid,
           expectedScriptPubKeyHex: verifiedTree.scriptPubKeyHex,
@@ -2166,16 +2291,18 @@ export class CashuOnchainManager {
           esploraUrls,
           signal,
         });
-        if (verifiedOnEsplora) {
-          return { utxo: verifiedOnEsplora, tipHeight };
+        if (verifiedOnEsplora.utxo) {
+          return { utxo: verifiedOnEsplora.utxo, tipHeight };
         }
+        if (verifiedOnEsplora.unconfirmed) lockupUnconfirmed = true;
       }
     }
 
+    if (lockupUnconfirmed) this.unconfirmedLockups.add(swap.id);
     if (tipHeight !== undefined && swap.timeoutBlockHeight !== undefined && tipHeight >= swap.timeoutBlockHeight) {
       return {
         tipHeight,
-        terminalFailure: `Boltz reverse swap reached timeoutBlockHeight (${swap.timeoutBlockHeight}) without lockup`,
+        terminalFailure: `Boltz reverse swap reached timeoutBlockHeight (${swap.timeoutBlockHeight}) without ${lockupUnconfirmed ? "a confirmed lockup" : "lockup"}`,
       };
     }
 
@@ -2425,7 +2552,7 @@ export class CashuOnchainManager {
     let { swap } = params;
     const preimageBytes = hexToBytes(params.preimageHex.toLowerCase());
     const claimSecretBytes = hexToBytes(params.claimSecretKeyHex.toLowerCase());
-    const esploraUrls = swap.esploraUrls ?? DEFAULT_ESPLORA_URLS[swap.bitcoinNetwork];
+    const esploraUrls = await this.swapEsploras(swap);
     const hadAcceptedClaimPending = swap.state === "claim_pending" && Boolean(swap.txid);
     const hasExistingClaimForUtxo =
       Boolean(swap.txid) && swap.lockupTxid === params.utxo.txid && swap.lockupVout === params.utxo.vout;
@@ -2463,7 +2590,11 @@ export class CashuOnchainManager {
       let nextClaimTxids = [...new Set([...(swap.claimTxids ?? []), ...(swap.txid ? [swap.txid] : [])])];
 
       if (!claimTxHex || !claimTxid || payoutSats === undefined) {
-        if (params.tipHeight !== undefined && params.tipHeight >= params.verifiedTree.timeoutBlockHeight) {
+        if (
+          params.tipHeight !== undefined &&
+          params.tipHeight >= params.verifiedTree.timeoutBlockHeight &&
+          !claimWentOut(swap)
+        ) {
           throw new CashuOnchainSwapError(
             "timelock_too_close",
             `Current block height (${params.tipHeight}) reached swap timeoutBlockHeight (${params.verifiedTree.timeoutBlockHeight})`,
@@ -2704,33 +2835,106 @@ export class CashuOnchainManager {
    * - Reconciles expired/failed swaps with `CashuWallet` so `UNSPENT` Cashu proofs are automatically unreserved.
    * - Wipes sealed secrets from storage only once terminal (`claimed`, `refunded`, `failed`).
    */
-  async recoverPendingOnchainSwaps(params?: { network?: WalletNetwork }): Promise<PendingOnchainSwapView[]> {
-    const stored = await this.readAllStoredSwaps();
-    const pending = stored.filter(
-      (s) => (!params?.network || s.network === params.network) && !isTerminalOnchainSwapState(s.state),
-    );
-    let hasRemaining = false;
+  async recoverPendingOnchainSwaps(params?: {
+    network?: WalletNetwork;
+    /** Only the withdrawals of these mints (a mint's removal waits for its own, not for every mint's). */
+    mints?: readonly string[];
+  }): Promise<PendingOnchainSwapView[]> {
+    return this.recoveryPass(params, true);
+  }
 
-    for (const swap of pending) {
+  /** The recovery timer's pass: asks only the withdrawals whose own pace is due (see `recoveryPace`). */
+  private recoverDueOnchainSwaps(): Promise<PendingOnchainSwapView[]> {
+    return this.recoveryPass(undefined, false);
+  }
+
+  /**
+   * One recovery pass. `everyOne`: an app start, or a caller asking now (the wallet's check, a mint's removal), asks
+   * every stored withdrawal whatever its pace. Each asked withdrawal's next timer ask is due at the recovery interval
+   * when the pass moved it, else twice as late as the last one, up to `RECOVERY_BACKOFF_CAP_MS`; the timer is set for
+   * the earliest one.
+   */
+  private async recoveryPass(
+    params: { network?: WalletNetwork; mints?: readonly string[] } | undefined,
+    everyOne: boolean,
+  ): Promise<PendingOnchainSwapView[]> {
+    const stored = await this.readAllStoredSwaps();
+    const open = stored.filter((s) => !isTerminalOnchainSwapState(s.state));
+    const openIds = new Set(open.map((s) => s.id));
+    this.recoveryPace.keepOnly(openIds);
+    for (const id of this.recoveryMarks.keys()) if (!openIds.has(id)) this.recoveryMarks.delete(id);
+    for (const id of this.unconfirmedLockups) if (!openIds.has(id)) this.unconfirmedLockups.delete(id);
+    for (const id of this.unconfirmedClaims.keys()) if (!openIds.has(id)) this.unconfirmedClaims.delete(id);
+    const wantedMints = params?.mints ? new Set(params.mints) : undefined;
+    const pending = open.filter(
+      (s) => (!params?.network || s.network === params.network) && (!wantedMints || wantedMints.has(s.mint)),
+    );
+    const rowMark = (s: StoredOnchainSwap) => `${s.state}|${s.updatedAt}`;
+    let nextAt = Number.POSITIVE_INFINITY;
+
+    const recoverOne = async (swap: StoredOnchainSwap): Promise<void> => {
       if (this.activeSwaps.has(swap.id)) {
-        hasRemaining = true;
-        continue;
+        nextAt = Math.min(nextAt, Date.now() + this.recoveryIntervalMs);
+        return;
       }
+      const mark = rowMark(swap);
+      // Changed since the last pass (a watch, a background settle): asked at once.
+      if (this.recoveryMarks.get(swap.id) !== mark) this.recoveryPace.forget(swap.id);
+      if (!everyOne && !this.recoveryPace.due(swap.id, Date.now())) {
+        nextAt = Math.min(nextAt, this.recoveryPace.at(swap.id, Date.now()));
+        return;
+      }
+      let updated: StoredOnchainSwap | null;
       try {
-        const updated =
+        updated =
           swap.route === "nut05_onchain"
             ? await this.recoverSingleNut05Swap(swap)
             : await this.recoverSingleBoltzSwap(swap);
-        if (!updated || !isTerminalOnchainSwapState(updated.state)) {
-          hasRemaining = true;
-        }
       } catch {
-        hasRemaining = true;
+        updated = null;
       }
-    }
+      if (updated && isTerminalOnchainSwapState(updated.state)) {
+        this.recoveryPace.forget(swap.id);
+        this.recoveryMarks.delete(swap.id);
+        return;
+      }
+      const after = updated ? rowMark(updated) : mark;
+      // A lockup seen but not yet mined: asked at least every minute, so the claim follows its first confirmation. A
+      // claim waiting in the mempool: asked at a pace counted in its chain's blocks, so its fee bump near the timeout
+      // block runs early in that window and at every block inside it.
+      const lockupCap = this.unconfirmedLockups.has(swap.id) ? LOCKUP_CONFIRMATION_PACE_CAP_MS : Infinity;
+      const claimCap = this.unconfirmedClaims.has(swap.id)
+        ? claimInMempoolPaceCapMs(swap.bitcoinNetwork, this.unconfirmedClaims.get(swap.id))
+        : Infinity;
+      const paceCap = Math.min(lockupCap, claimCap);
+      this.recoveryPace.missed(
+        swap.id,
+        Date.now(),
+        after !== mark,
+        paceCap === Infinity ? undefined : Math.max(this.recoveryIntervalMs, paceCap),
+      );
+      this.recoveryMarks.set(swap.id, after);
+      nextAt = Math.min(nextAt, this.recoveryPace.at(swap.id, Date.now()));
+    };
 
-    if (hasRemaining && !this.stopped) {
-      this.scheduleRecovery();
+    // One mint that hangs (up to 20 s an ask) holds up only its own withdrawals: a mint's NUT-05 withdrawals are asked
+    // one after another, in stored order, while other mints' lines and each Boltz withdrawal (it waits on its own swap
+    // at Boltz and on Esplora) run beside them.
+    const lines = new Map<string, StoredOnchainSwap[]>();
+    for (const swap of pending) {
+      const line = swap.route === "nut05_onchain" ? `mint ${swap.mint}` : `boltz ${swap.id}`;
+      const queued = lines.get(line);
+      if (queued) queued.push(swap);
+      else lines.set(line, [swap]);
+    }
+    await Promise.allSettled(
+      [...lines.values()].map(async (line) => {
+        for (const swap of line) await recoverOne(swap);
+      }),
+    );
+
+    if (nextAt !== Number.POSITIVE_INFINITY && !this.stopped) {
+      this.scheduleRecovery(nextAt - Date.now());
     }
     return this.listPendingOnchainSwaps({ network: params?.network, includeTerminal: true });
   }
@@ -2792,7 +2996,8 @@ export class CashuOnchainManager {
   }
 
   private async recoverSingleBoltzSwap(swap: StoredOnchainSwap): Promise<StoredOnchainSwap> {
-    const esploraUrls = swap.esploraUrls ?? DEFAULT_ESPLORA_URLS[swap.bitcoinNetwork];
+    this.unconfirmedClaims.delete(swap.id);
+    const esploraUrls = await this.swapEsploras(swap);
 
     const hasTreeMetadata =
       Boolean(swap.swapTree) &&
@@ -2857,11 +3062,15 @@ export class CashuOnchainManager {
           this.host.notifyChanged();
         }
         const tipHeight = await this.fetchCurrentBlockHeight(esploraUrls);
+        this.unconfirmedClaims.set(
+          swap.id,
+          tipHeight !== undefined && swap.timeoutBlockHeight !== undefined ? swap.timeoutBlockHeight - tipHeight : undefined,
+        );
         if (
           verifiedTree &&
           tipHeight !== undefined &&
           swap.timeoutBlockHeight !== undefined &&
-          tipHeight < swap.timeoutBlockHeight &&
+          // Past the timeout block too: Boltz's refund now races this claim, whose preimage is out.
           swap.timeoutBlockHeight - tipHeight <= URGENT_RBF_HEADROOM_BLOCKS &&
           swap.lockupTxid &&
           swap.lockupVout !== undefined &&
@@ -2900,7 +3109,12 @@ export class CashuOnchainManager {
 
     if (inspected.utxo) {
       const secretPayload = (await this.openSwapSecrets(swap).catch(() => undefined)) as SealedBoltzSecrets | undefined;
-      if (secretPayload?.kind === "boltz" && (inspected.tipHeight === undefined || inspected.tipHeight < swap.timeoutBlockHeight)) {
+      // Past the timeout block a claim is sent only when the preimage is already out (the melt paid): the claim racing
+      // Boltz's refund is then the only way to the coins. Otherwise the preimage stays in.
+      if (
+        secretPayload?.kind === "boltz" &&
+        (inspected.tipHeight === undefined || inspected.tipHeight < swap.timeoutBlockHeight || claimWentOut(swap))
+      ) {
         const urgentRbfRate =
           inspected.tipHeight !== undefined &&
           swap.timeoutBlockHeight - inspected.tipHeight <= URGENT_RBF_HEADROOM_BLOCKS
@@ -2951,6 +3165,12 @@ export class CashuOnchainManager {
       (swap.state === "claim_pending" || swap.state === "claiming") &&
       (inspected.tipHeight === undefined || inspected.tipHeight < swap.timeoutBlockHeight)
     ) {
+      return swap;
+    }
+
+    // A lockup out but not yet mined: Boltz holds the Lightning payment until the claim shows the preimage, so the melt
+    // is pending by construction and the mint has nothing to tell yet (the wallet's own melt poll still asks it).
+    if (this.unconfirmedLockups.has(swap.id) && !inspected.terminalFailure) {
       return swap;
     }
 

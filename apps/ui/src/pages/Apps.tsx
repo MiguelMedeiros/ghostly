@@ -2,7 +2,7 @@ import { Fragment, Suspense, lazy, memo, useCallback, useEffect, useId, useLayou
 import { Navigate } from "react-router-dom";
 import { engine } from "@ghostly/browser/platform/engine";
 import type { AppStoreSummary, BuiltInAppOffer, InstalledAppView } from "@ghostly/browser/engine/apps";
-import type { AppListing } from "@ghostly/core";
+import { appsListed, type AppListing } from "@ghostly/core";
 import { Block, Page, PageAction, Section } from "../components/layout";
 import { Button, Notice } from "../components/wallet/ui";
 import { Toast } from "../components/ui/Toast";
@@ -195,6 +195,15 @@ const LISTING_PAGE = 50;
 const LISTING_FEW = 6;
 
 /**
+ * The listings a store's block shows: a version its own index revokes is left out, as the website's store page leaves
+ * it out (the install screen would only refuse it), by the check that refuses it (`appRevocationFor`). Add's count of a
+ * store's apps, before it is added, is by the same rule (`appsListed`).
+ */
+function listedOf(store: AppStoreSummary): AppListing[] {
+  return appsListed(store.apps, store.revoked ?? []);
+}
+
+/**
  * One app a store lists: drawn again only when what it shows changed (its listing, the app installed under its ref, the
  * store's takedown of it), not for its store's Refresh or Remove, a Show more, or the page's card.
  */
@@ -268,7 +277,8 @@ const StoreBlock = memo(function StoreBlock({ store, alone, installed, onInstall
   // Its apps show from the start when it is the only store or lists a few: nothing told a person on a phone that the
   // name opens them. Once the person closed or opened it, that stays.
   const [chosen, setChosen] = useState<boolean | null>(null);
-  const open = chosen ?? (store.apps.length > 0 && (alone || store.apps.length <= LISTING_FEW));
+  const listed = useMemo(() => listedOf(store), [store]);
+  const open = chosen ?? (listed.length > 0 && (alone || listed.length <= LISTING_FEW));
   const [busy, setBusy] = useState(false);
   // Which button started the work in progress: that one shows it is going (Refresh, Remove).
   const [pending, setPending] = useState<"refresh" | "remove" | null>(null);
@@ -297,7 +307,7 @@ const StoreBlock = memo(function StoreBlock({ store, alone, installed, onInstall
   const [limit, setLimit] = useState(LISTING_PAGE);
   const [filter, setFilter] = useState("");
   // The search box shows only past one page: a store read again with fewer listings takes the search away with it.
-  const searchable = store.apps.length > LISTING_PAGE;
+  const searchable = listed.length > LISTING_PAGE;
   if (!searchable && filter) setFilter("");
   // Show more goes under the listings it adds, and away after the last ones: the focus goes to the first listing it
   // added (its Install, or the row when it has none), so Tab goes on from there and not from the top of the page.
@@ -313,8 +323,8 @@ const StoreBlock = memo(function StoreBlock({ store, alone, installed, onInstall
   const removals = useMemo(() => new Map(store.removed.map((r) => [`${r.ref} ${r.digest}`, r])), [store.removed]);
   const matching = useMemo(() => {
     const words = filter.trim().toLocaleLowerCase();
-    return words ? store.apps.filter((l) => `${l.title}\n${l.tagline}`.toLocaleLowerCase().includes(words)) : store.apps;
-  }, [store.apps, filter]);
+    return words ? listed.filter((l) => `${l.title}\n${l.tagline}`.toLocaleLowerCase().includes(words)) : listed;
+  }, [listed, filter]);
   // The installed apps it took down, listed or not: removed, its takedown ends with it (only the person's stores are
   // checked, WISP 1200 § Takedowns), so the question names them. Those it vouches for and did not take down: removed,
   // it no longer brings their updates or takedowns.
@@ -338,7 +348,7 @@ const StoreBlock = memo(function StoreBlock({ store, alone, installed, onInstall
     const failed = now ? appStoreProblemText(now, t) : null;
     if (failed) onProblem(failed);
     else if (now?.expired) onProblem(t("apps.store.stale", { date: date(now.expires ?? 0, t.language) }));
-    else if (now) onRead(t("apps.store.readDone", { name: `\u2068${now.name ?? now.url}\u2069`, apps: t("apps.store.count", { count: now.apps.length }) }));
+    else if (now) onRead(t("apps.store.readDone", { name: `\u2068${now.name ?? now.url}\u2069`, apps: t("apps.store.count", { count: listedOf(now).length }) }));
   };
   const toggle = () => {
     setChosen(!open);
@@ -362,7 +372,7 @@ const StoreBlock = memo(function StoreBlock({ store, alone, installed, onInstall
           </span>
           <span className="flex flex-wrap items-center gap-x-2 text-xs text-text-muted">
             {kind && <span>{kind}</span>}
-            {read && <span>{t("apps.store.count", { count: store.apps.length })}</span>}
+            {read && <span>{t("apps.store.count", { count: listed.length })}</span>}
             <Fingerprint value={store.fingerprint} />
           </span>
           {!read && <span className="block text-xs text-text-muted">{t("apps.store.notRead")}</span>}
@@ -410,8 +420,8 @@ const StoreBlock = memo(function StoreBlock({ store, alone, installed, onInstall
       )}
       {open && (
         <ul ref={list} className="border-t border-border divide-y divide-border bg-surface-alt/40" data-testid="app-store-listing">
-          {store.apps.length === 0 && <li className="px-4 py-3 text-xs text-text-muted">{t("apps.store.empty")}</li>}
-          {store.apps.length > 0 && matching.length === 0 && <li className="px-4 py-3 text-xs text-text-muted">{t("apps.store.noMatch")}</li>}
+          {listed.length === 0 && <li className="px-4 py-3 text-xs text-text-muted">{t("apps.store.empty")}</li>}
+          {listed.length > 0 && matching.length === 0 && <li className="px-4 py-3 text-xs text-text-muted">{t("apps.store.noMatch")}</li>}
           {matching.slice(0, limit).map((listing, i) => (
             <ListingRow key={listing.ref} listing={listing} app={have.get(listing.ref)} removed={removals.get(`${listing.ref} ${listing.digest}`)}
               storeName={store.name ?? ""} focusable={i === added} onInstall={install} />

@@ -2043,6 +2043,9 @@ button[data-held] { opacity: 0.4; }
   /* A field whose frame draws the focus (the chat list's search, `has-[input:focus-visible]:outline-2`): one mark, the frame's. */
   :has(> input:focus-visible)[class~="has-[input:focus-visible]:outline-2"] { outline: 2px solid Highlight !important; }
   [class~="has-[input:focus-visible]:outline-2"] > input:focus-visible { outline: none !important; }
+  /* A field hidden for its label's sake (`sr-only`: Join's and Profile's pictures, a status choice): `sr-only` clips its
+     outline to nothing, so the label that holds it draws the mark. */
+  :has(> .sr-only:focus-visible:not([tabindex="-1"])) { outline: 2px solid Highlight !important; }
 }
 
 /* Forced colors: the place you are on (`aria-current`) in the chat list, on the rail, Saved and Tasks above the list,

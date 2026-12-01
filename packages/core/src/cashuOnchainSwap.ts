@@ -17,9 +17,6 @@ import {
   encodeTx,
   hash160,
   txHash,
-  u32,
-  u64,
-  varBytes,
   type BitcoinAddressInfo,
   type Tx,
   type TxOutput,
@@ -27,7 +24,14 @@ import {
 import { decodeBolt11, type Bolt11Invoice } from "./bolt11";
 import { bytesEqual, concatBytes, randomBytes, utf8Encode } from "./bytes";
 import { isWalletNetwork, type WalletNetwork } from "./paymentIntent";
-import { computeTapBranchHash, computeTapLeafHash } from "./plsEscrow";
+import {
+  TAPLEAF_VERSION,
+  computeTapBranchHash,
+  computeTapLeafHash,
+  computeTapscriptSighash,
+  hasForbiddenKey,
+  isPlainObject,
+} from "./plsEscrow";
 
 /**
  * Non-custodial Cashu-to-Bitcoin Layer 1 withdrawal primitives (`v1.17`):
@@ -39,8 +43,8 @@ import { computeTapBranchHash, computeTapLeafHash } from "./plsEscrow";
  *   with strict Testnet/Signet/Regtest vs Mainnet network isolation.
  */
 
-export const TAPROOT_LEAF_VERSION = 0xc0;
-const SIGHASH_DEFAULT = 0x00;
+/** BIP-342 Tapscript leaf version (`0xc0`) of both Boltz swap-tree leaves (the PLS escrow constant). */
+export const TAPROOT_LEAF_VERSION = TAPLEAF_VERSION;
 
 export const ALLOWED_ONCHAIN_DESTINATION_TYPES = [
   "p2tr",
@@ -120,7 +124,6 @@ const HEX_EVEN_RE = /^(?:[0-9a-fA-F]{2})+$/;
 const HEX64_RE = /^[0-9a-fA-F]{64}$/;
 const HEX66_COMPRESSED_RE = /^0[23][0-9a-fA-F]{64}$/;
 const SAFE_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
-const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 const SEGWIT_HRP_BY_BITCOIN_NETWORK: Record<BitcoinNetwork, "bc" | "tb" | "bcrt"> = {
   bitcoin: "bc",
@@ -129,19 +132,6 @@ const SEGWIT_HRP_BY_BITCOIN_NETWORK: Record<BitcoinNetwork, "bc" | "tb" | "bcrt"
   mutinynet: "tb",
   regtest: "bcrt",
 };
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
-function hasForbiddenKey(obj: Record<string, unknown>): boolean {
-  for (const key of Object.keys(obj)) {
-    if (FORBIDDEN_KEYS.has(key)) return true;
-  }
-  return false;
-}
 
 function isSafeSats(value: unknown): value is number {
   return (
@@ -1496,40 +1486,6 @@ export interface BuiltBoltzReverseClaimTx {
   destinationScriptPubKeyHex: string;
 }
 
-function computeTapscriptSighashSingle(
-  tx: Tx,
-  prevouts: readonly TxOutput[],
-  inputIndex: number,
-  leafHash: Uint8Array,
-): Uint8Array {
-  const shaPrevouts = sha256(concatBytes(...tx.inputs.map((i) => concatBytes(i.txid, u32(i.vout)))));
-  const shaAmounts = sha256(concatBytes(...prevouts.map((o) => u64(o.value))));
-  const shaScriptPubKeys = sha256(concatBytes(...prevouts.map((o) => varBytes(o.script))));
-  const shaSequences = sha256(concatBytes(...tx.inputs.map((i) => u32(i.sequence))));
-  const shaOutputs = sha256(
-    concatBytes(...tx.outputs.map((o) => concatBytes(u64(o.value), varBytes(o.script)))),
-  );
-
-  return schnorr.utils.taggedHash(
-    "TapSighash",
-    concatBytes(
-      Uint8Array.of(0x00, SIGHASH_DEFAULT),
-      u32(tx.version),
-      u32(tx.lockTime),
-      shaPrevouts,
-      shaAmounts,
-      shaScriptPubKeys,
-      shaSequences,
-      shaOutputs,
-      Uint8Array.of(0x02), // spend_type = (ext_flag = 1) * 2 + (annex_present = 0)
-      u32(inputIndex),
-      leafHash,
-      Uint8Array.of(0x00), // key_version = 0
-      u32(0xffffffff), // codesep_pos = none
-    ),
-  );
-}
-
 /** Exact SegWit v1 virtual size (`Math.ceil(weight / 4)`) for a 1-in, 1-out Boltz Reverse Swap script-path claim tx. */
 export function estimateBoltzReverseClaimVsize(
   destinationScriptLength: number,
@@ -1778,7 +1734,7 @@ export function buildBoltzReverseClaimTx(
       script: tree.scriptPubKey,
     },
   ];
-  const sighash = computeTapscriptSighashSingle(unsignedTx, prevouts, 0, tree.claimLeaf.leafHash);
+  const sighash = computeTapscriptSighash(unsignedTx, prevouts, 0, tree.claimLeaf.leafHash);
   const sig64 = schnorr.sign(sighash, parsedSk.secretKey);
 
   const signedTx: Tx = {
@@ -2094,7 +2050,7 @@ export function verifyBoltzReverseClaimTx(params: {
   }
 
   const prevouts: TxOutput[] = [{ value: BigInt(utxo.amountSats), script: tree.scriptPubKey }];
-  const sighash = computeTapscriptSighashSingle(tx, prevouts, 0, computedLeafHash);
+  const sighash = computeTapscriptSighash(tx, prevouts, 0, computedLeafHash);
   let sigValid: boolean;
   try {
     sigValid = schnorr.verify(sigBytes!, sighash, tree.claimXonlyPubkey);
@@ -3078,5 +3034,7 @@ export function calculateCashuL1WithdrawalQuote(
 /** Encodes a deterministic UTF-8 label for swap logs without control characters. */
 export function formatCashuL1WithdrawalSummary(quote: CashuL1WithdrawalQuote, destinationAddress: string): string {
   const safeDest = utf8Encode(destinationAddress).length <= 128 ? destinationAddress.trim() : destinationAddress.slice(0, 64);
-  return `Cashu L1 withdrawal (${quote.route}): send ${quote.totalCashuSats} sats -> receive ${quote.netReceiveOnchainSats} sats at ${safeDest} (total fee ${quote.totalFeeSats} sats)`;
+  // A Boltz withdrawal is claimed once Boltz's lockup has a confirmation (the engine waits for it); the review says so.
+  const wait = quote.route === "boltz_reverse_swap" ? "; claimed once Boltz's lockup has 1 confirmation" : "";
+  return `Cashu L1 withdrawal (${quote.route}): send ${quote.totalCashuSats} sats -> receive ${quote.netReceiveOnchainSats} sats at ${safeDest} (total fee ${quote.totalFeeSats} sats)${wait}`;
 }

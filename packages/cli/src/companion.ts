@@ -272,6 +272,7 @@ export class CompanionManager {
   private contactShapes = new Map<string, string>();
   private groupShapes = new Map<string, string>();
   private groupPinShapes = new Map<string, string>();
+  private chatPinShapes = new Map<string, string>();
   private settingShapes = new Map<string, string>();
   private fallbackTransport: PkarrTransport | null = null;
   private dirty = false;
@@ -304,6 +305,7 @@ export class CompanionManager {
   async startLive(): Promise<void> {
     if (!this.host.live || this.loadError || !this.initialized) return;
     this.seedDroppedShapesFromState(this.host.engine.getState());
+    this.seedSiblingRecordShapes(this.host.engine.getState());
     if (this.enabled) {
       await this.seedFromCurrentEngine();
     } else {
@@ -340,6 +342,40 @@ export class CompanionManager {
         this.engine.hasTombstone("contacts", groupRefId)
       ) {
         this.groupShapes.set(group.id, this.groupShapeOf(group));
+      }
+    }
+  }
+
+  /**
+   * Records as already captured what a sibling's newer record holds over: this device's contacts, group meta and safe
+   * settings it has not taken in. The CLI never applies a sibling's contact, group or setting change to its own engine,
+   * so after a start these always differ from the stored record, and writing them again would put this device's older
+   * value back over the sibling's newer one on every device. Settings this device wrote last are known by their value,
+   * so a change made while nothing captured still goes out. Only fills what is not known yet.
+   */
+  private seedSiblingRecordShapes(state: EngineState): void {
+    if (!this.engine || !this.signer) return;
+    const ownId = deviceKeyZ32(this.signer.publicKey);
+    for (const link of state.links) {
+      if (this.contactShapes.has(link.id)) continue;
+      const item = this.engine.getItem("contacts", safeItemId(`contact:${link.id}`));
+      if (item && !item.deleted && item.authorDevice !== ownId) this.contactShapes.set(link.id, this.contactShapeOf(link));
+    }
+    for (const group of state.groups) {
+      if (this.groupShapes.has(group.id)) continue;
+      const scope = `group:${group.id}`;
+      if (!isCompanionScope(scope)) continue;
+      const meta = this.engine.getItem(scope, "meta");
+      if (meta && !meta.deleted && meta.authorDevice !== ownId) this.groupShapes.set(group.id, this.groupShapeOf(group));
+    }
+    for (const key of SAFE_SETTING_KEYS) {
+      if (this.settingShapes.has(key)) continue;
+      const item = this.engine.getItem("settings", key);
+      if (!item || item.deleted) continue;
+      if (item.authorDevice === ownId) {
+        this.settingShapes.set(key, JSON.stringify(item.payload.value));
+      } else if (state.settings[key] !== undefined) {
+        this.settingShapes.set(key, JSON.stringify(state.settings[key]));
       }
     }
   }
@@ -523,6 +559,7 @@ export class CompanionManager {
     // Keep deviceSeed for future saves without exposing it outside this module.
     this.deviceSeedB64 = parsed.deviceSeed.trim();
     this.seedDroppedShapesFromState(this.host.engine.getState());
+    this.seedSiblingRecordShapes(this.host.engine.getState());
   }
 
   private deviceSeedB64: string | null = null;
@@ -1928,6 +1965,8 @@ export class CompanionManager {
     const dropped = this.engine?.dropScope(scope) ?? false;
     if (scope.startsWith("group:")) {
       this.groupPinShapes.delete(scope.slice(6));
+    } else if (scope.startsWith("chat:")) {
+      this.chatPinShapes.delete(scope.slice(5));
     }
     let removedRevs = false;
     const prefix = `${scope}\0`;
@@ -2218,6 +2257,40 @@ export class CompanionManager {
       }
     }
 
+    // A 1:1 chat's pin or unpin made here: the contact's come as `chat.pinned` events, this profile's own only show in
+    // the state (the hub says nothing of them).
+    for (const link of state.links) {
+      const pin = link.pin;
+      if (!pin || pin.by !== "me") continue;
+      const scope = `chat:${link.id}`;
+      if (!isCompanionScope(scope) || this.engine?.isScopeDropped(scope)) continue;
+      const removed = !pin.id;
+      const pinShape = `${pin.id}|${pin.at}`;
+      if (this.chatPinShapes.get(link.id) === pinShape) continue;
+      this.chatPinShapes.set(link.id, pinShape);
+      // Written only when newer than what the store holds: this state never takes a pin or unpin made on another
+      // device, so after a restart (the shapes are in memory only) its older pin must not come back over theirs.
+      const stored = this.engine?.getWinning(scope, "pin");
+      if (removed && (!stored || stored.deleted)) continue;
+      if (stored && stored.timestamp >= pin.at) continue;
+      if (
+        this.appendSafe(
+          {
+            scope,
+            itemId: "pin",
+            revision: this.nextRevision(scope, "pin"),
+            kind: "chat.pin",
+            timestamp: Math.max(1, Math.floor(pin.at)),
+            deleted: removed,
+            payload: removed ? {} : { messageId: pin.messageId ?? null, ref: pin.id, by: "me" },
+          },
+          persistEach,
+        )
+      ) {
+        changed = true;
+      }
+    }
+
     if (this.purgeRemovedStateScopes(state, persistEach)) {
       changed = true;
     }
@@ -2364,8 +2437,10 @@ export class CompanionManager {
       const edits = typeof event.edits === "number" ? event.edits : 1;
       const text = typeof msg?.text === "string" ? msg.text : "";
       const prevEdits = typeof existing?.payload.edits === "number" ? existing.payload.edits : 0;
-      const mentioned = typeof msg?.mentioned === "boolean" ? msg.mentioned : undefined;
-      if (existing && existing.payload.text === text && edits <= prevEdits && existing.payload.mentioned === mentioned) return;
+      // The event's message is messageJson, which writes `mentioned` only when true: on an edit, no field is an edit
+      // that names me no more, and the item says so (as storedGroupPayload does), or the app keeps the "@".
+      const mentioned = msg?.mentioned === true;
+      if (existing && existing.payload.text === text && edits <= prevEdits && (existing.payload.mentioned === true) === mentioned) return;
       const from =
         msg?.from === "me" || msg?.from === "peer"
           ? msg.from
@@ -2391,7 +2466,7 @@ export class CompanionManager {
           timestamp: typeof msg?.timestamp === "number" ? Math.max(0, Math.floor(msg.timestamp)) : (typeof existing?.payload.timestamp === "number" ? existing.payload.timestamp : now),
           ...(member ? { member } : {}),
           ...(nick ? { nick } : {}),
-          ...(mentioned !== undefined ? { mentioned } : {}),
+          mentioned,
           ...(mentionedByEdit ? { mentionedByEdit: true } : {}),
         },
       });

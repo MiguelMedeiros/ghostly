@@ -190,6 +190,7 @@
     "preparing": "Preparando… {{progress}}",
     "queuedHere": "Esperando su turno · {{done}} hecho",
     "queuedThere": "En cola de {{name}} · {{done}} hecho",
+    "rate": "{{size}}/s",
     "resendHint": "Lo ofrece de nuevo. Sigue desde lo que tu contacto ya tiene.",
     "restoring": "Cargando… · {{size}}",
     "resume": "Reanudar",
@@ -227,6 +228,7 @@
     "search": "Buscar chats",
     "select": "Seleccionar",
     "selected": "{{count}} seleccionados",
+    "selected_one": "{{count}} seleccionado",
     "send": "Enviar",
     "sentTo": "Enviado a {{names}}",
     "title": "Reenviar a…"
@@ -255,6 +257,7 @@
   "jump": {
     "bottom": "Desplazar al final",
     "count": "{{count}} nuevos",
+    "count_one": "{{count}} nuevo",
     "new": "{{count}} mensajes nuevos, desplazar al final",
     "newOne": "1 mensaje nuevo, desplazar al final"
   },

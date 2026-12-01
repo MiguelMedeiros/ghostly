@@ -12,6 +12,7 @@ import {
   bytesEqual,
   checkEscrowAddressReuse,
   checkStatusCard,
+  computeTaprootKeyPathSighash,
   concatBytes,
   createEscrowMachineState,
   decodeBitcoinAddress,
@@ -22,6 +23,7 @@ import {
   encodeTx,
   escrowXonlyPubkeyFromSecret,
   estimateEscrowSpendVsize,
+  extractFenceBodies,
   formatPlsMarketBlock,
   isUnpinnedEscrowPeer,
   isZ32Key,
@@ -77,7 +79,7 @@ import {
 } from "@ghostly/core";
 import { ESCROW_MARKET_SEED_KEY, ESCROW_MASTER_SEED_KEY, STORES, store, transact, wrap } from "../shared/idb";
 import { buttonPress } from "../shared/buttons";
-import { isPurePlsEscrowEnvelope } from "../shared/plsEscrowFilter";
+import { carriesEscrowBlock, isPurePlsEscrowEnvelope } from "../shared/plsEscrowFilter";
 import type { StoredMessage } from "../shared/types";
 import { openSecret, sealSecret, whenDataKeyDropped, type SealedSecret } from "./dataKey";
 import {
@@ -99,6 +101,18 @@ const SECP256K1_ORDER = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e
 const BASE_POLL_MS = 15_000;
 const MAX_BACKOFF_MS = 120_000;
 const APPROVAL_TTL_MS = 30 * 60_000;
+
+/**
+ * Esplora poll interval for an escrow that has gone `quietMs` without a change: 15 s right after one, then backing
+ * off so an escrow left joined, funded or disputed for days does not read the same address every 15 s. Frames about
+ * the escrow reset the quiet time and poll at once.
+ */
+function watchIntervalMs(state: EscrowMachineState["state"], quietMs: number): number {
+  if (quietMs < 10 * 60_000) return BASE_POLL_MS;
+  if (quietMs < 60 * 60_000) return 60_000;
+  if (quietMs < 24 * 60 * 60_000) return 5 * 60_000;
+  return state === "joined" ? 60 * 60_000 : 15 * 60_000;
+}
 
 export type EscrowGatedAction = "fund" | "release" | "refund" | "arbitrate" | "sweep";
 
@@ -355,6 +369,20 @@ export interface EscrowMarketPostResult {
   messageId: string;
 }
 
+/**
+ * `escrowMarketClose` of an id that names no listing of mine in that chat or group (a typo, another member's listing,
+ * one that was never posted there): nothing is posted. The CLI answers it as `not_found`.
+ */
+export class MarketListingNotFoundError extends Error {
+  readonly listingId: string;
+
+  constructor(listingId: string) {
+    super(`No active marketplace listing of yours with id ${JSON.stringify(listingId)} in this chat or group`);
+    this.name = "MarketListingNotFoundError";
+    this.listingId = listingId;
+  }
+}
+
 function generateEscrowId(): string {
   const alphabet = "0123456789abcdefghijklmnopqrstuvwxyz";
   const bytes = randomBytes(16);
@@ -397,33 +425,6 @@ export interface DerivedTaprootKeyPathPayout {
   tweakedSecretKey: Uint8Array;
   scriptPubKey: Uint8Array;
   address: string;
-}
-
-function u32le(value: number): Uint8Array {
-  const out = new Uint8Array(4);
-  new DataView(out.buffer).setUint32(0, value >>> 0, true);
-  return out;
-}
-
-function u64le(value: bigint): Uint8Array {
-  const out = new Uint8Array(8);
-  new DataView(out.buffer).setBigUint64(0, value, true);
-  return out;
-}
-
-function varBytes(bytes: Uint8Array): Uint8Array {
-  const len = bytes.length;
-  if (len < 0xfd) return concatBytes(Uint8Array.of(len), bytes);
-  if (len <= 0xffff) {
-    const hdr = new Uint8Array(3);
-    hdr[0] = 0xfd;
-    new DataView(hdr.buffer).setUint16(1, len, true);
-    return concatBytes(hdr, bytes);
-  }
-  const hdr = new Uint8Array(5);
-  hdr[0] = 0xfe;
-  new DataView(hdr.buffer).setUint32(1, len >>> 0, true);
-  return concatBytes(hdr, bytes);
 }
 
 /**
@@ -484,42 +485,6 @@ export function deriveTaprootKeyPathPayout(
 
 function p2trAddressFromSecret(secretKey: Uint8Array, network: EscrowNetwork): string {
   return deriveTaprootKeyPathPayout(secretKey, network).address;
-}
-
-/** BIP-341 `TapSighash` for key-path spends (`ext_flag = 0`, no annex, `SIGHASH_DEFAULT = 0x00`). */
-export function computeTaprootKeyPathSighash(
-  tx: Tx,
-  prevouts: readonly TxOutput[],
-  inputIndex: number,
-): Uint8Array {
-  if (tx.inputs.length === 0 || prevouts.length !== tx.inputs.length) {
-    throw new PlsEscrowError("invalid_psbt_or_tx", "prevouts length must equal tx.inputs length");
-  }
-  if (!Number.isSafeInteger(inputIndex) || inputIndex < 0 || inputIndex >= tx.inputs.length) {
-    throw new PlsEscrowError("invalid_psbt_or_tx", "inputIndex out of range");
-  }
-  const shaPrevouts = sha256(concatBytes(...tx.inputs.map((i) => concatBytes(i.txid, u32le(i.vout)))));
-  const shaAmounts = sha256(concatBytes(...prevouts.map((o) => u64le(o.value))));
-  const shaScriptPubKeys = sha256(concatBytes(...prevouts.map((o) => varBytes(o.script))));
-  const shaSequences = sha256(concatBytes(...tx.inputs.map((i) => u32le(i.sequence))));
-  const shaOutputs = sha256(
-    concatBytes(...tx.outputs.map((o) => concatBytes(u64le(o.value), varBytes(o.script)))),
-  );
-  return schnorr.utils.taggedHash(
-    "TapSighash",
-    concatBytes(
-      Uint8Array.of(0x00, 0x00), // epoch = 0x00, hash_type = SIGHASH_DEFAULT (0x00)
-      u32le(tx.version),
-      u32le(tx.lockTime),
-      shaPrevouts,
-      shaAmounts,
-      shaScriptPubKeys,
-      shaSequences,
-      shaOutputs,
-      Uint8Array.of(0x00), // spend_type = (ext_flag = 0) * 2 + (annex_present = 0)
-      u32le(inputIndex),
-    ),
-  );
 }
 
 /** Builds and self-verifies a BIP-341 key-path sweep transaction spending `utxos` at `secretKey`'s P2TR output. */
@@ -684,55 +649,9 @@ function approvalCommitment(params: {
   });
 }
 
+/** Core's one fence scan, the same the timeline filter and PLS Escrow Studio read messages with. */
 function extractFencedBodies(text: string, fenceInfo: string): string[] | null {
-  const blocks: string[] = [];
-  const lines = text.split("\n");
-  let activeFence:
-    | { target: true; fenceChar: "`"; fenceLen: 3 }
-    | { target: false; fenceChar: "`" | "~"; fenceLen: number }
-    | null = null;
-  let buf: string[] = [];
-
-  for (const rawLine of lines) {
-    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
-    let indent = 0;
-    while (indent < line.length && line.charCodeAt(indent) === 0x20 && indent < 4) indent++;
-    const ch = indent < 4 && indent < line.length ? line[indent] : "";
-    let fenceLen = 0;
-    if (ch === "`" || ch === "~") {
-      while (indent + fenceLen < line.length && line[indent + fenceLen] === ch) fenceLen++;
-    }
-    const isFence = fenceLen >= 3;
-    const rest = isFence ? line.slice(indent + fenceLen) : "";
-
-    if (!activeFence) {
-      if (!isFence) continue;
-      if (ch === "`" && rest.includes("`")) continue;
-      if (ch === "`" && fenceLen === 3 && rest.trim() === fenceInfo) {
-        activeFence = { target: true, fenceChar: "`", fenceLen: 3 };
-        buf = [];
-      } else {
-        activeFence = { target: false, fenceChar: ch as "`" | "~", fenceLen };
-      }
-      continue;
-    }
-
-    if (isFence && ch === activeFence.fenceChar && fenceLen >= activeFence.fenceLen && rest.trim().length === 0) {
-      if (activeFence.target) {
-        blocks.push(buf.join("\n"));
-        buf = [];
-      }
-      activeFence = null;
-      continue;
-    }
-
-    if (activeFence.target) {
-      buf.push(line);
-    }
-  }
-
-  if (activeFence?.target) return null;
-  return blocks;
+  return extractFenceBodies(text, fenceInfo);
 }
 
 function normalizeSlotPeer(peer: string | undefined, role: EscrowRole): string {
@@ -1002,6 +921,9 @@ function buildFinalizedCsvRecoveryTx(params: {
   };
 }
 
+/** The group views one pass has read, by group id (`summaries` reads each escrow's roster several times). */
+type GroupViewMemo = Map<string, ReturnType<GhostlyNode["groups"]["view"]>>;
+
 /**
  * Engine manager for WISP 208 (`pls-escrow/1` and `pls-market/1`):
  * - Authenticates inbound frames against Ghostly sender peer/member keys
@@ -1026,11 +948,16 @@ export class EscrowOps {
   >();
 
   private masterSeedHex: string | null = null;
+  /** `fallbackPayoutAddressOf`'s addresses, from `fallbackPayoutSeedHex` (`masterSeedHex`): cleared with it. */
+  private readonly fallbackPayoutAddresses = new Map<string, string>();
+  private fallbackPayoutSeedHex: string | null = null;
   private marketSeedHex: string | null = null;
   private offDataKeyDrop: (() => void) | null = null;
   private abortController = new AbortController();
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private inFlightPolls = new Map<string, Promise<EscrowView | undefined>>();
+  /** When each escrow last changed (a frame or a chain change), pacing its Esplora polls by `watchIntervalMs`. */
+  private watchChangedAt = new Map<string, number>();
   private lastEmittedTs = 0;
   private started = false;
   private stopped = false;
@@ -1044,6 +971,8 @@ export class EscrowOps {
     });
     this.offDataKeyDrop = whenDataKeyDropped(() => {
       this.masterSeedHex = null;
+      this.fallbackPayoutAddresses.clear();
+      this.fallbackPayoutSeedHex = null;
       this.marketSeedHex = null;
     });
   }
@@ -1071,6 +1000,7 @@ export class EscrowOps {
           for (const rec of storedRecords) {
             if (rec && typeof rec.id === "string" && rec.machine) {
               this.records.set(rec.id, rec);
+              this.watchChangedAt.set(rec.id, Math.min(rec.machine.updatedAt, Date.now()));
             }
           }
         }
@@ -1123,7 +1053,9 @@ export class EscrowOps {
 
   wake(): void {
     if (this.stopped || !this.started) return;
+    // Only an escrow whose last poll failed polls at once; the others keep their pace (an app return is no news).
     for (const rec of this.records.values()) {
+      if (rec.pollFailures === 0) continue;
       rec.pollFailures = 0;
       rec.nextPollAt = 0;
     }
@@ -1138,6 +1070,8 @@ export class EscrowOps {
       this.pollTimer = null;
     }
     this.masterSeedHex = null;
+    this.fallbackPayoutAddresses.clear();
+    this.fallbackPayoutSeedHex = null;
     this.marketSeedHex = null;
     this.offDataKeyDrop?.();
     this.offDataKeyDrop = null;
@@ -1262,34 +1196,57 @@ export class EscrowOps {
     return deriveScalar32("ghostly-pls-escrow/1 payout-key", seedHex, network, contractId, role);
   }
 
+  private fallbackPayoutSecretKeySync(
+    seedHex: string,
+    tweaked: boolean,
+    network: EscrowNetwork,
+    contractId: string,
+    role: EscrowRole,
+  ): Uint8Array {
+    const domain = tweaked ? "ghostly-pls-escrow-payout-v1" : "ghostly-pls-escrow/1 payout-key";
+    return deriveScalar32(domain, seedHex, network, contractId, role);
+  }
+
+  /**
+   * A fallback payout address. It costs a hash and one or two curve multiplications (~0.3 ms each), and every engine
+   * state asks for each escrow's (`summaries`), so it is kept per seed, network, contract and role until the seed is
+   * dropped. Only the address is kept: the secret key is derived again where a spend needs it.
+   */
+  private fallbackPayoutAddressOf(
+    seedHex: string,
+    tweaked: boolean,
+    network: EscrowNetwork,
+    contractId: string,
+    role: EscrowRole,
+  ): string {
+    if (this.fallbackPayoutSeedHex !== seedHex) {
+      this.fallbackPayoutAddresses.clear();
+      this.fallbackPayoutSeedHex = seedHex;
+    }
+    const key = `${tweaked ? "v1" : "legacy"}\n${network}\n${contractId}\n${role}`;
+    let address = this.fallbackPayoutAddresses.get(key);
+    if (address === undefined) {
+      const secretKey = this.fallbackPayoutSecretKeySync(seedHex, tweaked, network, contractId, role);
+      address = deriveTaprootKeyPathPayout(secretKey, network, { tweaked }).address;
+      this.fallbackPayoutAddresses.set(key, address);
+    }
+    return address;
+  }
+
   private matchingFallbackPayoutSync(
     network: EscrowNetwork,
     contractId: string,
     role: "buyer" | "seller",
     boundPayout?: string,
-  ): { address: string; tweaked: boolean; secretKey: Uint8Array } | undefined {
+  ): { address: string; tweaked: boolean } | undefined {
     if (!this.masterSeedHex) return undefined;
-    const v1Sk = deriveScalar32(
-      "ghostly-pls-escrow-payout-v1",
-      this.masterSeedHex,
-      network,
-      contractId,
-      role,
-    );
-    const v1Kp = deriveTaprootKeyPathPayout(v1Sk, network, { tweaked: true });
-    if (!boundPayout || boundPayout.toLowerCase() === v1Kp.address.toLowerCase()) {
-      return { address: v1Kp.address, tweaked: true, secretKey: v1Sk };
+    const v1 = this.fallbackPayoutAddressOf(this.masterSeedHex, true, network, contractId, role);
+    if (!boundPayout || boundPayout.toLowerCase() === v1.toLowerCase()) {
+      return { address: v1, tweaked: true };
     }
-    const legacySk = deriveScalar32(
-      "ghostly-pls-escrow/1 payout-key",
-      this.masterSeedHex,
-      network,
-      contractId,
-      role,
-    );
-    const legacyKp = deriveTaprootKeyPathPayout(legacySk, network, { tweaked: false });
-    if (boundPayout.toLowerCase() === legacyKp.address.toLowerCase()) {
-      return { address: legacyKp.address, tweaked: false, secretKey: legacySk };
+    const legacy = this.fallbackPayoutAddressOf(this.masterSeedHex, false, network, contractId, role);
+    if (boundPayout.toLowerCase() === legacy.toLowerCase()) {
+      return { address: legacy, tweaked: false };
     }
     return undefined;
   }
@@ -1314,14 +1271,7 @@ export class EscrowOps {
     role: EscrowRole,
   ): string | undefined {
     if (!this.masterSeedHex) return undefined;
-    const sk = deriveScalar32(
-      "ghostly-pls-escrow-payout-v1",
-      this.masterSeedHex,
-      network,
-      contractId,
-      role,
-    );
-    return p2trAddressFromSecret(sk, network);
+    return this.fallbackPayoutAddressOf(this.masterSeedHex, true, network, contractId, role);
   }
 
   async fallbackPayoutAddress(
@@ -1395,15 +1345,20 @@ export class EscrowOps {
   }
 
   /** Authenticates our Ghostly peer or group member key for `linkId` (matching `participationKeyOf(live)` on 1:1 paired sessions). */
-  myPeerKeyIn(linkId: string): string | undefined {
+  myPeerKeyIn(linkId: string, views?: GroupViewMemo): string | undefined {
     if (linkId.startsWith("group:")) {
-      const groupId = linkId.slice("group:".length);
-      const group = this.node.groups.view(groupId);
+      const group = this.groupViewOf(linkId.slice("group:".length), views);
       return group?.members.find((m) => m.me)?.key;
     }
     const live = this.node.links.get(linkId);
     if (!live || live.stored.group) return undefined;
     return participationKeyOf(live) ?? live.myPubKeyZ32;
+  }
+
+  private groupViewOf(groupId: string, views?: GroupViewMemo): ReturnType<GhostlyNode["groups"]["view"]> {
+    if (!views) return this.node.groups.view(groupId);
+    if (!views.has(groupId)) views.set(groupId, this.node.groups.view(groupId));
+    return views.get(groupId);
   }
 
   private remotePeerKeyOfLink(live: NonNullable<ReturnType<GhostlyNode["links"]["get"]>>): string | undefined {
@@ -1433,10 +1388,10 @@ export class EscrowOps {
       : this.remotePeerKeyOfLink(live);
   }
 
-  private labelForPeer(linkId: string, peerKey: string, fallbackLabel?: string): string {
+  private labelForPeer(linkId: string, peerKey: string, fallbackLabel?: string, views?: GroupViewMemo): string {
     if (isUnpinnedEscrowPeer(peerKey)) return "";
     if (linkId.startsWith("group:")) {
-      const group = this.node.groups.view(linkId.slice("group:".length));
+      const group = this.groupViewOf(linkId.slice("group:".length), views);
       const member = group?.members.find((m) => m.key === peerKey);
       if (member?.me) return this.node.settings.nick?.trim() || "";
       if (member?.nick?.trim()) return member.nick.trim();
@@ -1466,8 +1421,8 @@ export class EscrowOps {
     );
   }
 
-  private myRoleIn(record: EscrowStoredRecord): EscrowRole | undefined {
-    const me = this.myPeerKeyIn(record.linkId);
+  private myRoleIn(record: EscrowStoredRecord, views?: GroupViewMemo): EscrowRole | undefined {
+    const me = this.myPeerKeyIn(record.linkId, views);
     if (!me) return undefined;
     return ESCROW_ROLES.find(
       (r) => !isUnpinnedEscrowPeer(record.machine.roles[r].peer) && record.machine.roles[r].peer === me,
@@ -1611,20 +1566,21 @@ export class EscrowOps {
 
   /** Summary list included in `EngineState.escrows` for UI views and `EventHub` / `listen --turns`. */
   summaries(): EscrowSummaryView[] {
+    const views: GroupViewMemo = new Map();
     return [...this.records.values()]
-      .map((rec) => this.summaryOf(rec))
+      .map((rec) => this.summaryOf(rec, views))
       .sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   }
 
-  private summaryOf(record: EscrowStoredRecord): EscrowSummaryView {
+  private summaryOf(record: EscrowStoredRecord, views: GroupViewMemo = new Map()): EscrowSummaryView {
     const m = record.machine;
     const primary = m.verifiedUtxos[0];
-    const me = this.myPeerKeyIn(record.linkId);
+    const me = this.myPeerKeyIn(record.linkId, views);
     const buildSlot = (role: EscrowRole) => {
       const peer = m.roles[role].peer;
       const isMe = Boolean(me && !isUnpinnedEscrowPeer(peer, role) && peer === me);
       return {
-        label: this.labelForPeer(record.linkId, peer, m.roles[role].label),
+        label: this.labelForPeer(record.linkId, peer, m.roles[role].label, views),
         bound: Boolean(m.roles[role].xonly),
         signed: Boolean(m.roles[role].contractSig),
         open: isUnpinnedEscrowPeer(peer, role) && !m.roles[role].xonly,
@@ -1640,7 +1596,7 @@ export class EscrowOps {
       (roleSlots.buyer.bound ? 1 : 0) +
       (roleSlots.seller.bound ? 1 : 0) +
       (roleSlots.arbitrator.bound ? 1 : 0);
-    const myRole = this.myRoleIn(record);
+    const myRole = this.myRoleIn(record, views);
     const boundMyPayout =
       myRole === "buyer" || myRole === "seller"
         ? m.roles[myRole].payoutAddress?.trim()
@@ -2167,6 +2123,8 @@ export class EscrowOps {
 
     existing.machine = nextMachine;
     this.queueCardEditIfMine(existing);
+    this.watchChangedAt.set(existing.id, Date.now());
+    existing.nextPollAt = 0;
 
     const pollNow =
       (frame.op === "escrow.tx_status" || frame.op === "escrow.settled" || nextMachine.state === "joined") &&
@@ -2276,6 +2234,16 @@ export class EscrowOps {
       s === "settling" ||
       s === "disputed"
     );
+  }
+
+  private watchIntervalOf(rec: EscrowStoredRecord): number {
+    const now = Date.now();
+    let since = this.watchChangedAt.get(rec.id);
+    if (since === undefined || !Number.isFinite(since)) {
+      since = now;
+      this.watchChangedAt.set(rec.id, since);
+    }
+    return watchIntervalMs(rec.machine.state, Math.max(0, now - since));
   }
 
   private scheduleWatcher(delayMs?: number): void {
@@ -2464,9 +2432,10 @@ export class EscrowOps {
         });
       }
 
+      if (changed) this.watchChangedAt.set(record.id, Date.now());
       record.pollFailures = 0;
       record.lastPolledAt = Date.now();
-      record.nextPollAt = Date.now() + BASE_POLL_MS;
+      record.nextPollAt = Date.now() + this.watchIntervalOf(record);
       if (changed) this.node.emitState();
     } catch {
       record.pollFailures++;
@@ -2474,7 +2443,7 @@ export class EscrowOps {
         MAX_BACKOFF_MS,
         BASE_POLL_MS * 2 ** Math.min(4, record.pollFailures - 1),
       );
-      record.nextPollAt = Date.now() + backoff;
+      record.nextPollAt = Date.now() + Math.max(backoff, this.watchIntervalOf(record));
     }
     return this.viewOf(record);
   }
@@ -2847,17 +2816,42 @@ export class EscrowOps {
       }
     }
     for (const scope of scopes) {
-      const msgs = await this.node.storage.getMessages(scope).catch(() => []);
-      for (const m of msgs) {
-        if (
-          (typeof m.text === "string" && (m.text.includes("```pls-escrow") || m.text.includes("```pls-market"))) ||
-          m.card?.kind === "escrow" ||
-          Boolean(m.replyTo?.messageId)
-        ) {
-          await this.onStoredMessage(m);
-        }
+      for (const m of await this.escrowHistoryOf(scope)) {
+        if (carriesEscrowBlock(m)) await this.onStoredMessage(m);
+      }
+      await this.replayApprovalReplies(scope);
+    }
+  }
+
+  /**
+   * An owner's Approve/Reject press is a peer's reply, in the owner's 1:1 chat, to the prompt of a pending approval: those
+   * replies are read through the store's reply index (`findByReplyTo`), not the chat's history. A reply that carries an
+   * escrow block came with `escrowHistoryOf` and went through `onStoredMessage` already.
+   */
+  private async replayApprovalReplies(scope: string): Promise<void> {
+    if (scope.startsWith("group:")) return;
+    const storage = this.node.storage;
+    for (const approval of [...this.approvals.values()]) {
+      if (this.stopped) return;
+      if (approval.status !== "pending" || approval.ownerLinkId !== scope) continue;
+      const replies = await (storage.findByReplyTo
+        ? storage.findByReplyTo(scope, approval.messageId)
+        : storage.getMessages(scope).then((all) => all.filter((m) => m.replyTo?.messageId === approval.messageId))
+      ).catch(() => []);
+      for (const reply of replies) {
+        if (reply.sender === "peer" && !carriesEscrowBlock(reply)) await this.handlePotentialApprovalReply(reply);
       }
     }
+  }
+
+  /**
+   * The rows of a chat or group (`group:<id>`) that `onStoredMessage` can learn from, oldest first: from the store's
+   * escrow index when it keeps one (`StoragePort.getEscrowBlockMessages`), else the whole history (callers filter).
+   */
+  private async escrowHistoryOf(scope: string): Promise<StoredMessage[]> {
+    const storage = this.node.storage;
+    const rows = storage.getEscrowBlockMessages ? storage.getEscrowBlockMessages(scope) : storage.getMessages(scope);
+    return rows.catch(() => []);
   }
 
   private async requireRecordAsync(id: string, linkId?: string): Promise<EscrowStoredRecord> {
@@ -3966,15 +3960,18 @@ export class EscrowOps {
     }
     await this.loadExistingMasterSeedHex().catch(() => null);
     const boundPayout = m.roles[myRole].payoutAddress?.trim();
-    const matched = boundPayout
+    // Taken before any await, so the key derived below is the one `matched` came from.
+    const seedHex = this.masterSeedHex;
+    const matched = boundPayout && seedHex
       ? this.matchingFallbackPayoutSync(m.network, m.id, myRole, boundPayout)
       : undefined;
-    if (!boundPayout || !matched) {
+    if (!boundPayout || !seedHex || !matched) {
       throw new PlsEscrowError(
         "invalid_address",
         `Role ${myRole} payout address (${boundPayout ?? "none"}) was provided by your external/connected wallet, not the fallback escrow payout address`,
       );
     }
+    const payoutSecretKey = this.fallbackPayoutSecretKeySync(seedHex, matched.tweaked, m.network, m.id, myRole);
 
     const resolvedDest =
       params.toAddress?.trim() || (await this.tryConnectedWalletReceiveAddress(m.network));
@@ -4000,7 +3997,7 @@ export class EscrowOps {
 
     // Build and verify every BIP-341 key-path Schnorr signature BEFORE `enforceOwnerApprovalGate` so invalid calls never consume an approval.
     const signedSweep = buildSignedTaprootKeyPathSweepTx({
-      secretKey: matched.secretKey,
+      secretKey: payoutSecretKey,
       tweaked: matched.tweaked,
       network: m.network,
       utxos,
@@ -4097,8 +4094,7 @@ export class EscrowOps {
     for (const scope of scopes) {
       const cached = this.liveMarketByScope.get(scope);
       if (cached) candidates.push(...cached);
-      const msgs = await this.node.storage.getMessages(scope).catch(() => []);
-      for (const m of msgs) {
+      for (const m of await this.escrowHistoryOf(scope)) {
         if (typeof m.text === "string" && m.text.includes("```pls-market")) {
           const sender = this.senderPeerOf(m);
           if (sender && isZ32Key(sender)) {
@@ -4131,11 +4127,13 @@ export class EscrowOps {
     const myXonly = escrowXonlyPubkeyFromSecret(sk);
     const allListings = await this.escrowMarketList({ linkId: params.linkId });
     let current = allListings.find((l) => l.id === params.id && l.authorXonly === myXonly);
+    const myAuthors = [myXonly];
     if (!current) {
       const existingMaster = await this.loadExistingMasterSeedHex().catch(() => null);
       if (existingMaster) {
         const legacySk = deriveScalar32("ghostly-pls-market/1 author-key", existingMaster, "default");
         const legacyXonly = escrowXonlyPubkeyFromSecret(legacySk);
+        myAuthors.push(legacyXonly);
         const legacyMatch = allListings.find(
           (l) => l.id === params.id && l.authorXonly === legacyXonly,
         );
@@ -4145,17 +4143,25 @@ export class EscrowOps {
         }
       }
     }
+    if (!current) {
+      // No listing of mine is open under that id here. One I closed already answers as that close did (its closed
+      // frame and message), so a retry after a lost answer posts nothing; any other id (a typo, another member's
+      // listing, one never posted here) is not found, and nothing is posted either.
+      const closedBefore = await this.myClosedMarketListingIn(params.linkId, params.id, myAuthors);
+      if (closedBefore) return closedBefore;
+      throw new MarketListingNotFoundError(params.id);
+    }
     const myPeer = this.myPeerKeyIn(params.linkId);
     const nowSec = Math.floor(Date.now() / 1000);
-    const createdAt = current ? Math.max(nowSec, current.createdAt) : nowSec;
+    const createdAt = Math.max(nowSec, current.createdAt);
     const closed = signPlsMarketListing(sk, {
       kind: PLS_MARKET_KIND,
       id: params.id,
-      listingType: current?.listingType ?? "offer",
-      title: current?.title ?? params.id,
-      summary: current?.summary ?? "",
-      description: current?.description ?? "",
-      ...(current?.priceSats !== undefined && { priceSats: current.priceSats }),
+      listingType: current.listingType,
+      title: current.title,
+      summary: current.summary,
+      description: current.description,
+      ...(current.priceSats !== undefined && { priceSats: current.priceSats }),
       status: "closed",
       ...(myPeer && isZ32Key(myPeer) && { ghostlyPeer: myPeer }),
       createdAt,
@@ -4166,5 +4172,25 @@ export class EscrowOps {
       throw new Error(sent.error ?? "Failed to post closed pls-market listing");
     }
     return { listing: closed, messageId: sent.messageId };
+  }
+
+  /** The newest closed `pls-market/1` frame by one of `authors` for `id` in `linkId`'s history, with its message. */
+  private async myClosedMarketListingIn(
+    linkId: string,
+    id: string,
+    authors: readonly string[],
+  ): Promise<EscrowMarketPostResult | null> {
+    let found: EscrowMarketPostResult | null = null;
+    for (const m of await this.escrowHistoryOf(linkId)) {
+      if (typeof m.text !== "string" || !m.text.includes("```pls-market")) continue;
+      const sender = this.senderPeerOf(m);
+      if (!sender || !isZ32Key(sender)) continue;
+      const parsed = parsePlsMarketBlock(m.text, { senderPeer: sender, requireSenderPeer: true });
+      if (!parsed.ok) continue;
+      const l = parsed.listing;
+      if (l.id !== id || l.status !== "closed" || !authors.includes(l.authorXonly)) continue;
+      if (!found || l.createdAt >= found.listing.createdAt) found = { listing: l, messageId: m.id };
+    }
+    return found;
   }
 }

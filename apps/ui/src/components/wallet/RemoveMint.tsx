@@ -20,8 +20,8 @@ type Mint = WalletState["mints"][number];
 export function RemoveMintConfirm({ mint, wallet, state, onClose }: { mint: Mint; wallet: WalletPlatform; state: WalletState; onClose: (removed?: boolean) => void }) {
   const { t } = useI18n();
   const [understood, setUnderstood] = useState(false);
-  const { busy, error, run } = useRun();
   const network = state.mode === "testnet" ? "testnet" : "mainnet";
+  const { busy, error, run } = useRun(network);
   const words = removalWords(t);
   const awaiting = mint.awaiting ?? [];
   const question = t("wallet.cashu.removeMintQuestion", { name: mint.name });

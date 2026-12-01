@@ -284,19 +284,19 @@ export function PaymentComposer({ balance, onSend, onRequest, onClose, onDone = 
         const err = await onSend(value, memo, network, confirmedReal || undefined);
         if (err) setError(typeof err === "string" ? { tone: "error", title: err } : err); else onDone();
       }
-    } catch (e) { setError(e instanceof Error ? problemText(e, t) : { tone: "error", title: t("payments.composer.error.prepare") }); }
+    } catch (e) { setError(e instanceof Error ? problemText(e, t, "generic", network) : { tone: "error", title: t("payments.composer.error.prepare") }); }
     finally { setBusy(null); }
   };
   // The contact's app answers an ask with a request: review it here, as Pay on that request would. The wait is the ask's
   // own: the chat behind builds its review context and the card its wallet on every draw, and a poll keyed on those
   // started its 45 s again at each, so in a live chat it never gave up. It reads them as they are now instead.
-  const askWith = useRef({ reviewContext, bound, who, t });
-  askWith.current = { reviewContext, bound, who, t };
+  const askWith = useRef({ reviewContext, bound, who, t, network });
+  askWith.current = { reviewContext, bound, who, t, network };
   useEffect(() => {
     if (!asking) return;
     const started = Date.now();
     const timer = setInterval(() => {
-      const { reviewContext: context, bound, who, t } = askWith.current;
+      const { reviewContext: context, bound, who, t, network } = askWith.current;
       const answer = context && bound ? context.wallet.answerTo(asking) : undefined;
       if (answer && !answer.target && answer.federations) {
         // Fedimint, but no federation in common: their request carries an invoice of their federation instead.
@@ -311,7 +311,7 @@ export function PaymentComposer({ balance, onSend, onRequest, onClose, onDone = 
         clearInterval(timer);
         const token = answer.target.method === "usdt";
         void bound.preparePayment({ target: answer.target, amount: answer.amount, feeCap: token ? parsePaymentAmount("0.001", 18) : answer.target.method === "bitcoin" ? ONCHAIN_FEE_CAP : CASHU_FEE_CAP, payee: context.peer, linkId: answer.linkId, requestId: answer.id })
-          .then(setReview, (e: unknown) => setError(e instanceof Error ? problemText(e, t) : { tone: "error", title: t("payments.composer.error.prepare") }))
+          .then(setReview, (e: unknown) => setError(e instanceof Error ? problemText(e, t, "generic", network) : { tone: "error", title: t("payments.composer.error.prepare") }))
           .finally(() => setAsking(null));
       } else if (Date.now() - started > 45_000) {
         clearInterval(timer);
@@ -327,7 +327,7 @@ export function PaymentComposer({ balance, onSend, onRequest, onClose, onDone = 
     try {
       const err = await onRequest(method === "usdt" ? parsePaymentAmount(amount, decimals) : value, memo, method, rail, network, ...(card?.card ? [card.card] : []));
       if (err) setError(typeof err === "string" ? { tone: "error", title: err } : err); else onDone();
-    } catch (e) { setError(e instanceof Error ? problemText(e, t) : { tone: "error", title: t("payments.composer.error.request") }); }
+    } catch (e) { setError(e instanceof Error ? problemText(e, t, "generic", network) : { tone: "error", title: t("payments.composer.error.request") }); }
     finally { setBusy(null); }
   };
 

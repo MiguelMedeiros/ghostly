@@ -933,4 +933,67 @@ describe("CompanionPeerManager group edits, quote sweeps, reactions, and group p
       .filter((it) => it.scope === groupScope && it.itemId === "pin" && (it.revision >= 4 || !it.deleted));
     expect(resurrectedPinItems).toEqual([]);
   });
+
+  it("refuses a synced private-group pin by someone not in the roster, so a removed member's dropped pin stays dropped", async () => {
+    const pkarr = new MemoryPkarr({ publishMs: 4, visibleAfterMs: 2, readMs: 4 });
+    const native = new NativeWorld();
+    native.latencyMs = 2;
+    native.dialMs = 5;
+    native.dialFailMs = 15;
+    native.hexIds = true;
+
+    const node = makeNode(pkarr, native, "desktop-former");
+    activeNodes.push(node);
+    await node.start();
+    const { groupId } = await node.createGroup({ name: "Mesh Crew", profile: "mesh" });
+    const groupScope = `group:${groupId}` as const;
+
+    const d = newDeviceSetSecret();
+    const companionSigner = seedSigner(randomBytes(32));
+    const pairedStatus = await node.pairCompanion({
+      peerKey: `companion:${toBase64Url(companionSigner.publicKey)}:Home Pi`,
+      deviceSetSecret: toBase64Url(d),
+      showSecret: true,
+    });
+    const companion = startCompanionSim({
+      pkarr,
+      native,
+      name: "pi-group-former",
+      deviceSetSecret: d,
+      companionSigner,
+      clientPublicKey: fromBase64Url(pairedStatus.deviceKey!),
+    });
+    activeSims.push(companion);
+    await vi.waitFor(
+      async () => expect((await node.companionStatus()).companions[0]?.connected).toBe(true),
+      { timeout: 10_000, interval: 30 },
+    );
+    await node.syncCompanionNow({ timeoutSeconds: 5 });
+
+    // This device took the former member's removal: their pin is dropped to an unpin at its number.
+    const former = createIdentity().pubKeyZ32;
+    const pinned = `${former}:1`;
+    const n = Date.now() - 5_000;
+    expect(await node.groups.setPin(groupId, { id: "", n, by: former, at: Date.now() })).toBe(true);
+
+    // My other device had not taken it yet, and says the pin again at the same number (and then one past it).
+    // Each revision comes after the device's own write-back, or the companion keeps that one instead.
+    for (const pinN of [n, n + 1]) {
+      const revision = companion.engine.getItemRevision(groupScope, "pin") + 1;
+      expect(
+        companion.engine.appendDelta({
+          scope: groupScope,
+          itemId: "pin",
+          revision,
+          kind: "group.meta",
+          timestamp: pinN,
+          payload: { messageId: pinned, ref: pinned, by: former, n: pinN },
+        }).ok,
+      ).toBe(true);
+      companion.pushToClient();
+      await node.syncCompanionNow({ timeoutSeconds: 5 });
+      expect(node.groups.pinOf(groupId)).toMatchObject({ id: "", n });
+    }
+    expect(node.getState().groups.find((g) => g.id === groupId)?.pin?.id ?? "").toBe("");
+  });
 });

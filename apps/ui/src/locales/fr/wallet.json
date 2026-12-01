@@ -389,6 +389,7 @@
     "restore": "Restaurer",
     "restoreBackup": "Restaurer la sauvegarde",
     "restoreFailed": "{{count}} restaurées ; échec de la restauration : {{failed}}",
+    "restoreFailed_one": "{{count}} restaurée ; échec de la restauration : {{failed}}",
     "restoreNote": "Les fédérations rendent l'ecash à partir des sauvegardes qu'elles gardent pour cette phrase. Les paiements encore en cours reviennent comme inconnus.",
     "restorePhrase": "Restaurer depuis la phrase",
     "sendAbout": "Les notes sont de l'ecash au porteur : quiconque a le texte peut l'encaisser, une fois. Si personne ne le fait, reprenez-les (elles reviennent aussi d'elles-mêmes après une semaine). Dans une discussion, payez plutôt avec la carte Fedimint. Pour payer une facture, faites de cette fédération la source Lightning (Réglages ci-dessous) et utilisez la carte Lightning.",
@@ -684,6 +685,7 @@
   },
   "source": {
     "available": "{{count}} disponibles…",
+    "available_one": "{{count}} disponible…",
     "backToMints": "Revenir aux mints Cashu",
     "bdk": {
       "label": "Portefeuille",

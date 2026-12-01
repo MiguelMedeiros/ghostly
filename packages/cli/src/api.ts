@@ -1,4 +1,4 @@
-import { AWAITING_PEER_MS, COMMUNITY_LIMITS, DHT_EDIT_FITS, DHT_PACKET_BUDGET, DHT_TEXT_FITS, decodeCommunityLink, decodeGroupEntryLink, GROUP_EDIT_TEXT_BYTES, GROUP_LIMITS, inviteLink, LIMITS, MENTION_EVERYONE, MENTION_LIMITS, normalizeRelayUrl, ownInviteRefusal, parseLinkPreview, relayUrlProblem, replySnippet, STATUS_CARD_LIMITS, statusCardBytes, TYPING_KINDS, type GroupMention, type LinkPreview, type TypingKind } from "@ghostly/core";
+import { AWAITING_PEER_MS, COMMUNITY_LIMITS, DHT_EDIT_FITS, DHT_PACKET_BUDGET, DHT_TEXT_FITS, decodeCommunityLink, decodeGroupEntryLink, ESCROW_LIMITS, GROUP_EDIT_TEXT_BYTES, GROUP_LIMITS, inviteLink, LIMITS, MENTION_EVERYONE, MENTION_LIMITS, normalizeRelayUrl, ownInviteRefusal, parseLinkPreview, relayUrlProblem, replySnippet, STATUS_CARD_LIMITS, statusCardBytes, TYPING_KINDS, type GroupMention, type LinkPreview, type TypingKind } from "@ghostly/core";
 import type { EngineState, GroupView, LinkView, Settings, StoredMessage } from "@ghostly/browser/shared/types";
 import { iceServerProblem, iceServerSetting } from "@ghostly/browser/shared/ice";
 import { shownAddress } from "@ghostly/browser/shared/shownAddress";
@@ -19,7 +19,7 @@ import { checkShownName } from "./profiles";
 import { ended, foldsAnyway, goesOn, nobodyElseIn, outOf, purgeMessage, waitForConfirmed, waitForEdit, waitForGroupFrame, waitForMessage, waitForRemoval } from "./waits";
 import { STATUS_CARD_METHODS, secretIn, textsIn } from "./statusCards";
 import { BUTTON_METHODS, buttonsCard, pressable } from "./buttons";
-import { forgetHold, HOLD_MAX_MINUTES, holdChat, holdEnds, holdOf, releaseHold } from "./holds";
+import { chooseTransport, forgetHold, HOLD_MAX_MINUTES, holdChat, holdEnds, holdOf, releaseHold } from "./holds";
 import { endTyping, keepOneShot, keepTyping, ONE_SHOT_LIVE_GRACE_MS, sayTyping, typingStatus } from "./typing";
 import { GROUP_ADMIN_METHODS, moreThanOneMember, noMember, withUrl } from "./groupAdmin";
 import { withStoredIds } from "./turnRefs";
@@ -95,6 +95,11 @@ const SETTABLE_KINDS = {
   escrowAutoApproveSats: "number", escrowOwnerChat: "string",
 } as const satisfies Partial<Record<keyof Settings, "strings" | "string" | "boolean" | "ice" | "number">>;
 export const SETTABLE: Record<string, "strings" | "string" | "boolean" | "ice" | "number"> = SETTABLE_KINDS;
+/**
+ * The highest value a number setting takes, said in its refusal (`settings set`, here and in main.ts): the engine's
+ * own cap (settingsPatch.ts), which refused `escrowAutoApproveSats 9007199254740991` as `engine` without naming it.
+ */
+export const SETTING_MAX: Readonly<Record<string, number>> = { escrowAutoApproveSats: ESCROW_LIMITS.maxSats };
 
 type Settable = keyof typeof SETTABLE_KINDS;
 /**
@@ -540,7 +545,10 @@ const METHODS: Record<string, Method> = {
       if (kind === "strings" && !(Array.isArray(value) && value.every((v) => typeof v === "string"))) throw new CliError("bad_request", `${key} must be a list of strings`);
       if (kind === "string" && typeof value !== "string") throw new CliError("bad_request", `${key} must be a string`);
       if (kind === "boolean" && typeof value !== "boolean") throw new CliError("bad_request", `${key} must be true or false`);
-      if (kind === "number" && !(typeof value === "number" && Number.isSafeInteger(value) && value >= 0)) throw new CliError("bad_request", `${key} must be a whole number from 0 up`);
+      if (kind === "number") {
+        const max = Object.hasOwn(SETTING_MAX, key) ? SETTING_MAX[key] : undefined;
+        if (!(typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && (max === undefined || value <= max))) throw new CliError("bad_request", `${key} must be a whole number from 0 ${max === undefined ? "up" : `to ${max}`}`);
+      }
       // The engine keeps the relays it can read and drops the rest unsaid, and says "Enter at least one relay address"
       // for a list with none (node.ts `updateSettings`): the first one it can't read is named here, as the app's
       // Settings does (a blank entry is no relay, as a blank line there); an empty list stays the engine's to refuse.
@@ -1059,9 +1067,9 @@ const METHODS: Record<string, Method> = {
       noCallOn(ctx, link.id, "put the chat on DHT only");
       await declineRingingIn(ctx, link.id);
     } else if (transport !== "auto") transportOffered(link, transport);
-    await node(ctx).setChatTransport({ linkId: link.id, transport });
-    // A choice made during a hold (`chat disconnect --hold`) ends it: its time running out takes nothing back.
-    await releaseHold(ctx, link.id, "lifted", true);
+    // A choice made during a hold (`chat disconnect --hold`) ends it: its time running out takes nothing back. Refused
+    // once the chat had left DHT only, it ends it too (`chooseTransport`).
+    await chooseTransport(ctx, link.id, () => node(ctx).setChatTransport({ linkId: link.id, transport }));
     return chatDetailsJson(findChat(state(ctx).links, link.id));
   },
   /** Reconnects now; a chat held off its direct link (`chat disconnect --hold`) leaves the hold first. */
@@ -1367,7 +1375,10 @@ const METHODS: Record<string, Method> = {
     if ((method === "removeLink" || toDht) && typeof args?.linkId === "string") await declineRingingIn(ctx, args.linkId);
     const removedPeer = method === "removeLink" ? state(ctx).links.find((link) => link.id === args?.linkId)?.peerPubKeyZ32 : undefined;
     try {
-      const result = (await target.call(node(ctx), args)) ?? null;
+      // A transport chosen during a hold ends it, as `chat transport` does: its time running out takes nothing back.
+      const chooses = (method === "setChatTransport" || method === "setDeliveryMode") && typeof args?.linkId === "string";
+      const call = async () => (await target.call(node(ctx), args)) ?? null;
+      const result = chooses ? await chooseTransport(ctx, args.linkId as string, call) : await call();
       // The chat is gone, as with `chat remove`: auto-answer and auto-join no longer name it, its hold goes with it and its
       // services opened here close.
       if (method === "removeLink") {
@@ -1378,8 +1389,6 @@ const METHODS: Record<string, Method> = {
       }
       // A contact blocked mid-call: its hang-up is not heard any more, so the call ends here (`endBlocked`).
       if (method === "setContactBlocked" && args?.blocked === true) await ctx.calls.endBlocked();
-      // A transport chosen during a hold ends it, as `chat transport` does: its time running out takes nothing back.
-      if ((method === "setChatTransport" || method === "setDeliveryMode") && typeof args?.linkId === "string") await releaseHold(ctx, args.linkId, "lifted", true);
       return result;
     } catch (error) {
       // A value of the wrong kind (a number for a text, a missing key of a typed object) ends as JavaScript reading what is

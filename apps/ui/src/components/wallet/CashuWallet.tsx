@@ -115,7 +115,9 @@ export function CashuWallet({ wallet, state, rail, sharedWith, onOpenCashu, focu
   // The amount takes the focus when the person chose this wallet (`focusAmount`), chose Receive here, or pressed Done or
   // New amount.
   const [actionChosen, setActionChosen] = useState(false);
-  const { busy, running, error, failed, setError, run } = useRun();
+  // Its errors in its own money: "Not enough test sats" on a Testnet card, as its amount field says.
+  const cardNetwork: WalletNetwork = state.mode === "testnet" ? "testnet" : "mainnet";
+  const { busy, running, error, failed, setError, run } = useRun(cardNetwork);
   const [amount, setAmount] = useState("");
   const [invoice, setInvoice] = useState<string | null>(null);
   const [paymentHash, setPaymentHash] = useState<string | undefined>();
@@ -161,6 +163,8 @@ export function CashuWallet({ wallet, state, rail, sharedWith, onOpenCashu, focu
   const [bdkSelected, setBdkSelected] = useState(false);
   const focusPayFieldNext = useRef(false);
   const [trackedSwaps, setTrackedSwaps] = useState<PendingOnchainSwapView[]>([]);
+  const seenEngineSwapIds = useRef(new Set<string>());
+  const swapBitcoinNetworkByKey = useRef(new Map<string, string>());
   const [setAsideInfo, setSetAsideInfo] = useState(false);
   const [unconfirmedInfo, setUnconfirmedInfo] = useState(false);
   const infoId = useId();
@@ -175,10 +179,47 @@ export function CashuWallet({ wallet, state, rail, sharedWith, onOpenCashu, focu
   const spendableBalance = testnet ? testBalance : Math.max(0, state.balance - testBalance);
   const bdkAvailable = rail === "cashu" && !!state.bitcoin && state.bitcoin.status !== "none" && state.bitcoin.status !== "error";
 
+  for (const s of [...(state.pendingOnchainSwaps ?? []), ...trackedSwaps]) {
+    swapBitcoinNetworkByKey.current.set(`onchain-${s.id}`, s.bitcoinNetwork);
+    if (s.txid) swapBitcoinNetworkByKey.current.set(`txid:${s.txid.toLowerCase()}`, s.bitcoinNetwork);
+    if (s.meltQuoteId) swapBitcoinNetworkByKey.current.set(`quote:${s.meltQuoteId}`, s.bitcoinNetwork);
+  }
+
+  useEffect(() => {
+    const currentIds = new Set((state.pendingOnchainSwaps ?? []).map((s) => s.id));
+    const finishedInEngine = new Set<string>();
+    for (const seenId of seenEngineSwapIds.current) {
+      if (!currentIds.has(seenId)) finishedInEngine.add(seenId);
+    }
+    for (const id of currentIds) {
+      seenEngineSwapIds.current.add(id);
+    }
+    if (finishedInEngine.size > 0) {
+      setTrackedSwaps((prev) => {
+        const isTerminal = (st: PendingOnchainSwapView["state"]) =>
+          st === "claimed" || st === "refunded" || st === "failed";
+        return prev.some((s) => !isTerminal(s.state) && finishedInEngine.has(s.id))
+          ? prev.filter((s) => isTerminal(s.state) || !finishedInEngine.has(s.id))
+          : prev;
+      });
+    }
+  }, [state.pendingOnchainSwaps]);
+
   const mergedOnchainSwaps = useMemo<CashuOnchainSwapItem[]>(() => {
+    const engineList = state.pendingOnchainSwaps ?? [];
+    const currentEngineIds = new Set(engineList.map((s) => s.id));
+    const isTerminal = (st: CashuOnchainSwapItem["state"]) =>
+      st === "claimed" || st === "refunded" || st === "failed";
     const byId = new Map<string, CashuOnchainSwapItem>();
-    for (const s of [...(state.pendingOnchainSwaps ?? []), ...trackedSwaps]) {
+    for (const s of engineList) {
       if (s.network !== walletMode) continue;
+      byId.set(s.id, s);
+    }
+    for (const s of trackedSwaps) {
+      if (s.network !== walletMode) continue;
+      if (!isTerminal(s.state) && seenEngineSwapIds.current.has(s.id) && !currentEngineIds.has(s.id)) {
+        continue;
+      }
       const prev = byId.get(s.id);
       if (!prev || s.updatedAt >= prev.updatedAt) {
         byId.set(s.id, s);
@@ -290,7 +331,7 @@ export function CashuWallet({ wallet, state, rail, sharedWith, onOpenCashu, focu
   const chosen = choosing && pasted && pasted.expiresAt * 1000 >= Date.now() ? Number(payAmount) : 0;
   /** A Lightning address or LNURL: resolved and paid step by step, through the same source. */
   const destination = route.kind === "destination" ? route.text : null;
-  const destinationError = route.kind === "bad-destination" ? problemText(route.error, t).title : "";
+  const destinationError = route.kind === "bad-destination" ? problemText(route.error, t, "generic", cardNetwork).title : "";
 
   // The invoice and the quote take the place of the form that had the focus: the focus goes to their first line, so the
   // keys go on from there (to Copy, to Pay) and a screen reader says what came. Not when it went somewhere else meanwhile.
@@ -386,7 +427,7 @@ export function CashuWallet({ wallet, state, rail, sharedWith, onOpenCashu, focu
             <bdi className="text-4xl font-semibold tabular-nums">{ln?.balance === undefined ? "—" : formatAmount(ln.balance, t.language)}</bdi>
             <span className="text-text-muted text-sm ms-2">{t("wallet.lightning.balanceSource", { unit: ln?.balance === undefined ? unit : unitFor(t, unit, ln.balance), source: sourceName ?? t("wallet.lightning.theSource") })}</span>
             {sharedLine}
-            {ln?.status !== "ready" && <span className="block text-xs text-warn-ink mt-1" data-testid="lightning-source-state">{ln?.error ? problemLine(ln.error, t) : t("wallet.lightning.connecting")}</span>}
+            {ln?.status !== "ready" && <span className="block text-xs text-warn-ink mt-1" data-testid="lightning-source-state">{ln?.error ? problemLine(ln.error, t, "generic", cardNetwork) : t("wallet.lightning.connecting")}</span>}
           </p>
         )}
         <Actions value={action} onChange={choose} actions={rail === "cashu" ? ["receive", "send", "history"] : ["receive", "send"]} />
@@ -528,8 +569,9 @@ export function CashuWallet({ wallet, state, rail, sharedWith, onOpenCashu, focu
               <span>{state.history.length === 0 ? t("wallet.cashu.history.none") : state.history.length === 1 ? t("wallet.cashu.history.movementsOne") : t("wallet.cashu.history.movements", { count: state.history.length })}</span>
               <span data-testid="wallet-fees-paid">{t("wallet.cashu.history.feesPaid", { amount: formatAmount(state.feesPaid, t.language), unit })}</span>
             </div>
-            {/* Scrolls past a few movements: focusable, so the keys scroll it in WebKit too (as in PayExternally). */}
-            <div tabIndex={0} aria-label={t("wallet.ui.history")} className="max-h-80 overflow-y-auto divide-y divide-border rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+            {/* Scrolls past a few movements: focusable, so the keys scroll it in WebKit too (as in PayExternally). A region,
+                so a screen reader says its name where the focus lands; not there at all while there is nothing in it. */}
+            {state.history.length > 0 && <div role="region" tabIndex={0} aria-label={t("wallet.ui.history")} className="max-h-80 overflow-y-auto divide-y divide-border rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
               {state.history.map((tx) => {
                 const incoming = tx.kind === "lightning-in" || tx.kind === "ecash-in" || tx.kind === "reclaimed";
                 const mint = state.mints.find((m) => m.url === tx.mint);
@@ -552,7 +594,12 @@ export function CashuWallet({ wallet, state, rail, sharedWith, onOpenCashu, focu
                       <TxidInlineActions
                         txid={tx.txid}
                         walletMode={walletMode}
-                        bitcoinNetwork={state.bitcoin?.network}
+                        bitcoinNetwork={
+                          swapBitcoinNetworkByKey.current.get(tx.id) ??
+                          swapBitcoinNetworkByKey.current.get(`txid:${tx.txid.toLowerCase()}`) ??
+                          (tx.quote ? swapBitcoinNetworkByKey.current.get(`quote:${tx.quote}`) : undefined) ??
+                          state.bitcoin?.network
+                        }
                         copyTestId={`wallet-tx-copy-txid-${tx.id}`}
                         explorerTestId={`wallet-tx-explorer-${tx.id}`}
                       />
@@ -560,7 +607,7 @@ export function CashuWallet({ wallet, state, rail, sharedWith, onOpenCashu, focu
                   </div>
                 );
               })}
-            </div>
+            </div>}
           </div>
         )}
         {rail === "cashu" && mergedOnchainSwaps.length > 0 && (
@@ -587,7 +634,7 @@ export function CashuWallet({ wallet, state, rail, sharedWith, onOpenCashu, focu
             <Section title={t("wallet.lightning.recent")} testId="lightning-recent">
               {ln.recent.map((op) => (
                 <Row key={`${op.direction}-${op.paymentHash}`} testId="lightning-op" label={t(op.direction === "in" ? "wallet.lightning.recentIn" : "wallet.lightning.recentOut", { amount: formatAmount(op.amount, t.language), unit })}
-                  hint={`${formatAtWithYear(op.createdAt, MOVED_AT, t.language)} · ${lightningStateLabel(t, op.state)}${op.fee ? ` · ${t("wallet.cashu.history.fee", { amount: formatAmount(op.fee, t.language), unit })}` : ""}${op.error ? ` · ${problemLine(op.error, t)}` : ""}`} />
+                  hint={`${formatAtWithYear(op.createdAt, MOVED_AT, t.language)} · ${lightningStateLabel(t, op.state)}${op.fee ? ` · ${t("wallet.cashu.history.fee", { amount: formatAmount(op.fee, t.language), unit })}` : ""}${op.error ? ` · ${problemLine(op.error, t, "generic", cardNetwork)}` : ""}`} />
               ))}
             </Section>
           )}

@@ -242,7 +242,7 @@ export function ProfileBackups({ canSwitch, openBackup = false }: { canSwitch: b
           hint={guarded.guard.case === "active" ? t("devices.restore.activeHint") : undefined}>
           {guarded.guard.case === "active" && (
             <ButtonGroup>
-              <Button data-testid="restore-add-instead" disabled={busy} onClick={() => { setGuarded(null); setDone(t("devices.restore.addInsteadHint", { device: guarded.guard.device ?? t("devices.join.otherDevice") })); }}>{t("devices.restore.addInstead")}</Button>
+              <Button data-testid="restore-add-instead" disabled={busy} onClick={() => { setGuarded(null); setDone(t("devices.restore.addInsteadHint", { device: guarded.guard.device ? isolate(guarded.guard.device) : t("devices.join.otherDevice") })); }}>{t("devices.restore.addInstead")}</Button>
               <Button variant="primary" data-testid="restore-take-over" loading={busy} onClick={() => void takeOver(guarded)}>{t("devices.restore.takeOver")}</Button>
               <Button data-testid="restore-guard-cancel" disabled={busy} onClick={() => setGuarded(null)}>{t("common.cancel")}</Button>
             </ButtonGroup>

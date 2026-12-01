@@ -14,7 +14,7 @@ export function databaseName(): string {
   return dbName;
 }
 /** The schema this build reads and writes. A database stored at a higher one is a newer build's: it is never opened. */
-export const DB_VERSION = 18;
+export const DB_VERSION = 19;
 
 /**
  * Why the profile's database did not open. `newer`: a newer Ghostly stored it (IndexedDB never opens a database below
@@ -175,7 +175,22 @@ export const STORES = {
   appStores: "appStores",
   /** Each installed app's own storage, by (app reference, scope, key): `AppStorageRow`. Scope: a chat's link id, or `alone`. */
   appStorage: "appStorage",
+  /**
+   * The messages that carry an escrow or marketplace block (`carriesEscrowBlock`), by `[linkId, id]`, for
+   * `db.getEscrowBlockMessages`: derived from the messages store only, kept in step by its writes in their own
+   * transactions and rebuilt from it when its stamp (`ESCROW_BLOCK_STAMP`) is missing or of another index version.
+   * Never in a backup: a restored profile builds it again.
+   */
+  escrowBlocks: "escrowBlocks",
 } as const;
+
+/**
+ * The stores a backup carries the shape of but not the rows: what is derived from other stores and built again from
+ * them (`STORES.escrowBlocks`), so a restore (whose messages may also come from outside this database) never trusts it.
+ */
+export const DERIVED_STORES: readonly string[] = [STORES.escrowBlocks];
+/** The escrow index's stamp, its one record keyed by a string (every other key is an array, which sorts after strings). */
+export const ESCROW_BLOCK_STAMP = "index";
 
 /** The app storage store's index by (app reference, scope): one scope's rows, for its 5 MiB cap and its keys. */
 export const APP_STORAGE_SCOPE_INDEX = "byAppScope";
@@ -317,6 +332,9 @@ export function openDb(): Promise<IDBDatabase> {
       if (!messages.indexNames.contains(PAYMENT_INDEX)) messages.createIndex(PAYMENT_INDEX, ["linkId", "paymentId"]);
       if (!messages.indexNames.contains(WIRE_INDEX)) messages.createIndex(WIRE_INDEX, ["linkId", "wireId"]);
       if (!messages.indexNames.contains(REPLY_INDEX)) messages.createIndex(REPLY_INDEX, ["linkId", "replyTo.messageId"]);
+      // v19: the messages that carry an escrow or marketplace block, so an escrow list without a chat reads those rows
+      // and not every history. Made empty and without its stamp: the first read builds it from the messages (`db.ts`).
+      if (!has(STORES.escrowBlocks)) db.createObjectStore(STORES.escrowBlocks);
     };
     request.onsuccess = () => {
       // Opened after it was said to be blocked: nobody uses this connection, and it must not block the next open.
@@ -344,7 +362,7 @@ export function openDb(): Promise<IDBDatabase> {
 }
 
 /** The stores "Clear all data" empties: chats and their keys, messages, files, shared services, groups, mini-apps and their data. */
-export const PROFILE_STORES = [STORES.links, STORES.messages, STORES.files, STORES.fileState, STORES.fileChunks, STORES.services, STORES.groups, STORES.apps, STORES.appStores, STORES.appStorage] as const;
+export const PROFILE_STORES = [STORES.links, STORES.messages, STORES.escrowBlocks, STORES.files, STORES.fileState, STORES.fileChunks, STORES.services, STORES.groups, STORES.apps, STORES.appStores, STORES.appStorage] as const;
 
 /**
  * Records of the settings store that belong to the profile, not to a wallet: its DID and its key, its identity proofs
@@ -374,7 +392,7 @@ export const GROUP_LIGHT_RANGE = (): IDBKeyRange => IDBKeyRange.bound(groupLight
 export const WALLET_SETTINGS_FIELDS = ["mints", "mintsInitialized", "walletSetup", "backupReminders"] as const;
 /**
  * The sealed master seed backing Taproot escrow contract and fallback payout keys (`engine/escrowOps.ts`). Kept by
- * "Clear all data" only when active/funded or un-swept settled escrows remain so spendable escrow keys are never lost,
+ * "Clear all data" only when active/funded, un-swept settled or cancelled-with-a-live-address escrows remain so spendable escrow keys are never lost,
  * wiped otherwise alongside profile state, and carried intact by profile backups (`backup/database.ts`, `lib/profileBackup.ts`).
  */
 export const ESCROW_MASTER_SEED_KEY = "escrowMasterSeed";
@@ -396,6 +414,11 @@ function isSpendableEscrowRecord(rec: unknown): rec is Record<string, unknown> {
   const state = (machine as { state?: unknown }).state;
   if (typeof state !== "string") return false;
   if (SPENDABLE_ESCROW_STATES.has(state)) return true;
+  // A cancel after `joined` leaves the 2-of-3 address live: core lifts it back to funded if coins arrive there.
+  if (state === "cancelled") {
+    const address = (machine as { recomputedAddress?: unknown }).recomputedAddress;
+    return typeof address === "string" && address.length > 0;
+  }
   if (state === "settled") {
     if ((rec as { payoutSweptTxid?: unknown }).payoutSweptTxid) return false;
     const flag = (rec as { usesFallbackPayout?: unknown }).usesFallbackPayout;

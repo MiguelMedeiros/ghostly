@@ -129,7 +129,7 @@ describe("ghostly wallet withdraw-onchain CLI", () => {
     });
   });
 
-  it("refuses Mainnet withdrawal without --confirm or --confirm-real, allows --quote-only on Mainnet, and passes confirmedReal when confirmed", async () => {
+  it("refuses Mainnet withdrawal without --confirm-real, allows --quote-only on Mainnet, and passes confirmedReal when confirmed", async () => {
     const { ctx, node } = fakeCliContext();
     const mainnetAddr = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
 
@@ -140,14 +140,14 @@ describe("ghostly wallet withdraw-onchain CLI", () => {
       requiresConfirmation: true,
     });
 
-    // Actual Mainnet withdrawal without --confirm or --confirm-real fails with code `confirm` (exit 5).
+    // Actual Mainnet withdrawal without --confirm-real fails with code `confirm` (exit 5), worded as the other spends.
     const unconfirmedParams = parseWithdrawCommand(["25000", mainnetAddr, "--network", "mainnet"]);
     const err = await callApi(ctx, "wallet.withdrawOnchain", unconfirmedParams).catch((e: unknown) => asCliError(e));
-    expect(err).toMatchObject({ code: "confirm" });
+    expect(err).toMatchObject({ code: "confirm", message: "This withdraws real money (Mainnet): pass --confirm-real to confirm this withdrawal" });
     expect(node.withdrawCashuToOnchain).not.toHaveBeenCalled();
 
-    // Passing --confirm (or --confirm-real) forwards confirmedReal: true.
-    const confirmedParams = parseWithdrawCommand(["25000", mainnetAddr, "--network", "mainnet", "--confirm"]);
+    // Passing --confirm-real forwards confirmedReal: true.
+    const confirmedParams = parseWithdrawCommand(["25000", mainnetAddr, "--network", "mainnet", "--confirm-real"]);
     await callApi(ctx, "wallet.withdrawOnchain", confirmedParams);
     expect(node.withdrawCashuToOnchain).toHaveBeenCalledWith({
       amountSats: 25_000,
@@ -155,6 +155,43 @@ describe("ghostly wallet withdraw-onchain CLI", () => {
       destination: mainnetAddr,
       confirmedReal: true,
     });
+  });
+
+  it("takes only --confirm-real as the Mainnet confirmation: a plain --confirm is no option of this command", () => {
+    const mainnetAddr = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
+    let err: unknown;
+    try {
+      parseWithdrawCommand(["25000", mainnetAddr, "--network", "mainnet", "--confirm"]);
+    } catch (e) {
+      err = asCliError(e);
+    }
+    expect(err).toMatchObject({ code: "usage", message: "Unknown option --confirm for ghostly wallet withdraw-onchain (ghostly help wallet withdraw-onchain)" });
+    expect(COMMANDS["wallet withdraw-onchain"].usage).not.toMatch(/--confirm\]/);
+  });
+
+  it("over the socket, confirm: true is no Mainnet confirmation; confirmReal: true is", async () => {
+    const { ctx, node } = fakeCliContext();
+    const mainnetAddr = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
+
+    const err = await callApi(ctx, "wallet.withdrawOnchain", { amount: 25_000, address: mainnetAddr, network: "mainnet", confirm: true })
+      .catch((e: unknown) => asCliError(e));
+    expect(err).toMatchObject({ code: "confirm", message: "This withdraws real money (Mainnet): pass --confirm-real to confirm this withdrawal" });
+    expect(node.withdrawCashuToOnchain).not.toHaveBeenCalled();
+
+    await callApi(ctx, "wallet.withdrawOnchain", { amount: 25_000, address: mainnetAddr, network: "mainnet", confirmReal: true });
+    expect(node.withdrawCashuToOnchain).toHaveBeenCalledWith({
+      amountSats: 25_000,
+      network: "mainnet",
+      destination: mainnetAddr,
+      confirmedReal: true,
+    });
+  });
+
+  it("Testnet needs no confirmation and a socket confirm flag changes nothing there", async () => {
+    const { ctx, node } = fakeCliContext();
+    const addr = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx";
+    await callApi(ctx, "wallet.withdrawOnchain", { amount: 12_000, address: addr, network: "testnet", confirm: true });
+    expect(node.withdrawCashuToOnchain).toHaveBeenCalledWith({ amountSats: 12_000, network: "testnet", destination: addr });
   });
 
   it("maps CashuOnchainSwapError codes cleanly to CLI error categories", async () => {

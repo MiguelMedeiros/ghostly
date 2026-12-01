@@ -7,6 +7,7 @@ import { MessageBubble, sameMessageRow } from "../components/MessageBubble";
 import { MessageInput } from "../components/MessageInput";
 import { JumpToLatest } from "../components/chat/JumpToLatest";
 import { DaySections } from "../components/chat/DaySections";
+import { useZone } from "../hooks/useZone";
 import { leftOn, leftScrolledUp, useChatScroll, type ScrollRow } from "../hooks/useChatScroll";
 import { useRowWindow } from "../hooks/useRowWindow";
 import { useOpenedHeading } from "../hooks/useOpenedHeading";
@@ -72,6 +73,7 @@ import { publicKeyLabel } from "../lib/publicKeyLabel";
 import { videoMetaOf } from "../lib/videoPoster";
 import { heldOriginal, messageSnippet, quoteFor, replyIndexer, replyTarget, type NameOf, type QuoteView } from "../lib/replies";
 import { useKeptEdit } from "../lib/keptEdits";
+import { readReply, replyNow, useKeptReply } from "../lib/keptReplies";
 import { buttonsViews, compactPresses } from "../lib/buttons";
 import { useForwarding } from "../hooks/useForwarding";
 import { useChatSearch } from "../hooks/useChatSearch";
@@ -79,7 +81,15 @@ import { usePageShown } from "../hooks/usePageShown";
 import { ChatSearchBar, SearchIcon } from "../components/chat/ChatSearch";
 import { PinnedBar } from "../components/chat/PinnedBar";
 import { EscrowBarSlot } from "../components/chat/EscrowBarSlot";
-const CreateEscrowModal = lazy(() => import("../components/CreateEscrowModal").then((m) => ({ default: m.CreateEscrowModal })));
+import { loadSettings } from "../lib/settings";
+// With the app language's escrow card strings (a chunk per language), so the dialog opens in them, not in English.
+const CreateEscrowModal = lazy(async () => {
+  const [m] = await Promise.all([
+    import("../components/CreateEscrowModal"),
+    import("../components/escrowCard/i18n").then((i18n) => i18n.loadEscrowCardLocale(loadSettings().language)),
+  ]);
+  return { default: m.CreateEscrowModal };
+});
 import { OfflineBanner } from "../components/OfflineBanner";
 import { ReconnectingBanner } from "../components/ReconnectingBanner";
 import { MessageAnnouncer } from "../components/chat/MessageAnnouncer";
@@ -476,17 +486,21 @@ export function GroupChat() {
   const quoteIndex = useMemo(() => readReplies(rawMessages), [rawMessages, readReplies]);
   /**
    * The message the composer answers (WISP 902 § Replies), read as the group has it now (as a 1:1 chat's, Chat.tsx): an
-   * edit shows in the bar, and a message deleted (for everyone, by its author or an admin) lets the bar go.
+   * edit shows in the bar, and a message deleted (for everyone, by its author or an admin) lets the bar go. Kept per
+   * group with its draft while the page is away or on another group (lib/keptReplies.ts), as an edit is; until this
+   * group's own list is read again, it stays as it was kept.
    */
-  const [chosenReply, setReplyingTo] = useState<StoredMessage | null>(null);
-  const replyingTo = useMemo(() => (chosenReply && heldOriginal(chosenReply, quoteIndex, true)) ?? null, [chosenReply, quoteIndex]);
-  useEffect(() => { if (chosenReply && !replyingTo) setReplyingTo(null); }, [chosenReply, replyingTo]);
+  const chat = `group:${groupId}`;
+  const [chosenReply, setReplyingTo, repliedIn] = useKeptReply<StoredMessage>(chat);
+  const replyingTo = useMemo(() => (chosenReply && (loaded.groupId !== groupId ? chosenReply : heldOriginal(chosenReply, quoteIndex, true))) ?? null,
+    [chosenReply, quoteIndex, loaded.groupId, groupId]);
+  useEffect(() => { if (chosenReply && !replyingTo) setReplyingTo(null); }, [chosenReply, replyingTo, setReplyingTo]);
   /**
    * The reply as it is when a message goes, not as a render's closure saw it: the composer sends what was queued one
-   * after the other, and only the first of them after Reply carries it.
+   * after the other, and only the first of them after Reply carries it. Read for the group it goes to (`replyNow`):
+   * what is still queued in a group left answers that group's reply, never the one chosen in the group open now.
    */
-  const replyingRef = useRef(replyingTo);
-  replyingRef.current = replyingTo;
+  readReply(chat, replyingTo);
   /**
    * The message of mine the composer edits (WISP 902 § Edits). Only while the group has it: deleted meanwhile, the edit
    * ends, its words with it, and the draft set aside comes back. Kept per group while the page is away or on another
@@ -495,11 +509,10 @@ export function GroupChat() {
   const [chosenEdit, setEditing] = useKeptEdit<StoredMessage>(`group:${groupId}`);
   const editing = chosenEdit && (loaded.groupId !== groupId || heldOriginal(chosenEdit, quoteIndex, true)) ? chosenEdit : null;
   useEffect(() => { if (chosenEdit && !editing) setEditing(null); }, [chosenEdit, editing, setEditing]);
-  useEffect(() => { setReplyingTo(null); }, [groupId]);
   // The group no longer takes my messages (removed, left on another device): the composer under the bars is off, and
   // they go. Not while it is off for a moment in a group still active (a join or removal past 16 members).
   const closed = !!rosterGroup && !rosterGroup.canSend && rosterGroup.status !== "active";
-  useEffect(() => { if (closed) { setReplyingTo(null); setEditing(null); } }, [closed, setEditing]);
+  useEffect(() => { if (closed) { setReplyingTo(null); setEditing(null); } }, [closed, setReplyingTo, setEditing]);
   // A bot's buttons (WISP 406 · Message Buttons): which one was chosen, and whether I may still press, from my replies.
   const [pickButtonRow] = useState(() => rowPicker<StoredMessage, StoredMessage>(m => m.card?.kind === "buttons" || m.replyTo ? m : undefined));
   const buttonRows = useMemo(() => pickButtonRow(rawMessages), [pickButtonRow, rawMessages]);
@@ -636,7 +649,10 @@ export function GroupChat() {
   const rowWindow = useRowWindow(rowIds, groupId ?? "", { opensOn: leftOn(groupId ?? ""), heads: stackHeads });
   // The day each row goes under, over the whole history (see Chat.tsx).
   const [readDays] = useState(() => rowDaysReader<StoredMessage>(m => m.timestamp));
-  const days = useMemo(() => readDays(messages), [readDays, messages]);
+  // Found again when the page comes back in another time zone: the reader drops the old zone's days itself.
+  const zone = useZone();
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- the zone: see above
+  const days = useMemo(() => readDays(messages), [readDays, messages, zone]);
   // At the bottom a new message keeps the view there; scrolled up, nothing moves it and the ↓ pill counts the members'.
   // Always every message, in the page or not; a new list when the window moves (see Chat.tsx).
   const [pickScrollRow] = useState(() => rowPicker<StoredMessage, ScrollRow>(m => m.event || m.groupPay ? undefined : { id: m.id, mine: m.sender === "me" }));
@@ -686,19 +702,16 @@ export function GroupChat() {
 
   /** `extra.translated`: a translation from the composer's preview, whose original is kept beside it on this device. */
   const send = useCallback(async (text: string, mentions?: GroupMention[], extra?: { translated?: SentTranslation }): Promise<string | null> => {
-    const answering = replyingRef.current;
+    const answering = replyNow<StoredMessage>(`group:${groupId}`);
     try {
       const { error, messageId } = await engine.call("sendGroupMessage", { groupId, text, ...(mentions?.length && { mentions }), ...(answering && { replyTo: answering.id }) });
       if (!error && messageId && extra?.translated) keepSentOriginal(`group:${groupId}`, messageId, extra.translated);
-      if (!error && answering) {
-        if (replyingRef.current?.id === answering.id) replyingRef.current = null;
-        setReplyingTo(current => current?.id === answering.id ? null : current);
-      }
+      if (!error && answering) repliedIn(`group:${groupId}`, answering.id);
       // The engine says why in English: said here in the app's language (lib/errorText.ts).
       return error && problemLine(error, t);
     }
     catch (e) { return e instanceof Error ? problemLine(e, t) : t("group.chat.sendFailed"); }
-  }, [groupId, t]);
+  }, [groupId, repliedIn, t]);
   const { translation: composerTranslation, question: translateQuestion } = useComposerTranslation(`group:${groupId}`);
 
   // Files and voice messages (WISP 503): the 1:1 composer's, within the group's limit. The first thing sent after
@@ -707,18 +720,15 @@ export function GroupChat() {
   const sendFile = useCallback(async (source: File, voice?: VoiceMeta): Promise<string | null> => {
     if (!platform?.sendGroupFile) return null;
     if (source.size > GROUP_FILE_LIMITS.maxBytes) return t("chat.fileTooLarge", { size: formatFileSize(GROUP_FILE_LIMITS.maxBytes, t) });
-    const answering = replyingRef.current;
+    const answering = replyNow<StoredMessage>(`group:${groupId}`);
     try {
       // A video goes with its length, size and first frame, so members see it before they fetch it.
       const video = !voice && isPlayableVideoType(source.type) ? await videoMetaOf(source).catch(() => undefined) : undefined;
       await platform.sendGroupFile(groupId, source, { ...(voice && { voice }), ...(video && { video }), ...(answering && { replyTo: answering.id }) });
-      if (answering) {
-        if (replyingRef.current?.id === answering.id) replyingRef.current = null;
-        setReplyingTo(current => current?.id === answering.id ? null : current);
-      }
+      if (answering) repliedIn(`group:${groupId}`, answering.id);
       return null;
     } catch (e) { return problemLine(e, t); }
-  }, [platform, groupId, t]);
+  }, [platform, groupId, repliedIn, t]);
 
   // Typing (WISP 902 · Group Mesh § Typing): private groups only; a community does not carry it yet.
   const onTyping = useGroupTypingSender(rosterGroup?.profile === "mesh" && rosterGroup.status === "active" ? groupId : undefined);

@@ -10,6 +10,7 @@ import { Fingerprint } from "./AppIcon";
 import { AppDescription } from "./AppDescription";
 import { appErrorView, appNothingThere, appStoreErrorView, type AppErrorView } from "../../lib/apps/errors";
 import { date } from "../../lib/identities";
+import { isolate } from "../../lib/ownStatus";
 
 /*
  * Add, on the Apps page (WISP 1200 § Paste a URL): a link to an app or a store. A GitHub repository or a file on it, a
@@ -116,8 +117,9 @@ export function AddAppDialog({ onClose, onStoreAdded, onInstalled }: { onClose: 
     : held.equivocation ? t("apps.add.storeEquivocation") : t("apps.add.storeHeld");
   const offered = !!store && !store.refused && (!held || held.sequence === undefined || store.sequence > held.sequence);
   // The store found, said to a screen reader: Enter in the field keeps the focus there, and Check's focus goes to a bare
-  // Cancel, so nothing else told that a store came, which one, or that it is held already.
-  const found = store ? [store.name, t("apps.store.count", { count: store.apps }), heldLine].filter(Boolean).join(". ") : "";
+  // Cancel, so nothing else told that a store came, which one, or that it is held already. The store's name is isolated, in
+  // its own direction, as every other line on the Apps page names it: in Arabic its punctuation stayed on the wrong side.
+  const found = store ? [isolate(store.name), t("apps.store.count", { count: store.apps }), heldLine].filter(Boolean).join(". ") : "";
 
   if (app) return <AppInstallDialog source={{ url: app.url }} fetched={app.preview} onClose={onClose} onInstalled={onInstalled} />;
   return (
