@@ -1154,10 +1154,17 @@ export class Groups {
   pinOf(groupId: string): StoredPin | undefined { return this.record(groupId)?.pin; }
 
   /**
-   * The pin said over an edge as it opens: none while it names a message deleted for everyone. A member let in after
-   * the deletion (or back after a removal) never got it, and would show a pin its members do not.
+   * The pin said over an edge as it opens. One naming a message deleted for everyone goes as what it is shown as, an
+   * unpin at its number, signed by me: as it was kept, a member let in after the deletion (or back after a removal)
+   * never got the deletion and would show a pin its members do not; said as nothing, a member away since kept an older
+   * pin for good (its number below this one, so the others refuse it when it says it).
    */
-  pinToSay(groupId: string): StoredPin | undefined { return this.pinGone(groupId) ? undefined : this.pinOf(groupId); }
+  pinToSay(groupId: string): StoredPin | undefined {
+    const kept = this.pinOf(groupId);
+    if (!kept || !this.pinGone(groupId)) return kept;
+    const frame = this.pinFrame(groupId, { id: "", n: kept.n });
+    return frame ? { id: "", n: kept.n, by: kept.by, at: kept.at, k: frame.k, sig: frame.sig } : undefined;
+  }
 
   /**
    * The group's pin as it is shown: one naming a message deleted for everyone is unpinned (no `id`), its number kept.
