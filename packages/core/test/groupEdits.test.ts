@@ -204,6 +204,42 @@ describe("group-edit frames (a private group)", () => {
     expect(mesh.of(carol)).toHaveLength(1);
   });
 
+  it("an edit taken before its message is handed to the app again just before the message, and to no member", async () => {
+    const { mesh, alice, bob, carol } = await trio();
+    mesh.setEdge(bob, carol, false);
+    mesh.setEdge(alice, carol, false);
+    const id = ((await bob.sendText("Deploy: running")) as { id: string }).id;
+    await mesh.settle();
+    await bob.sendEdit(id, { v: 1, ts: 1, text: "Deploy: done" });
+    await mesh.settle();
+    const toCarol = (t: string) => mesh.sent.find(f => f.from === bob.myKey && f.to === carol.myKey && f.frame.t === t)!.frame;
+    // The edit overtakes its message: Carol's app takes it once, and holds it a minute at most.
+    await carol.handle(bob.myKey, clone(toCarol(GROUP_EDIT_FRAME)));
+    expect(mesh.of(carol)).toEqual([{ id, sender: bob.myKey, e: 1, ts: 1, m: "Deploy: done" }]);
+    // Copies after it (the author's resend, a member's catch-up) are still dropped as copies.
+    await bob.sendEdit(id, { v: 1, ts: 1, text: "Deploy: done" }, carol.myKey);
+    await carol.handle(bob.myKey, clone(toCarol(GROUP_EDIT_FRAME)));
+    await carol.handle(alice.myKey, clone(toCarol(GROUP_EDIT_FRAME)));
+    expect(mesh.of(carol)).toHaveLength(1);
+    // The message comes: its app is handed the edit again first, from the state, whatever it still holds.
+    const order: string[] = [];
+    const counted = mesh.edits.get(carol.myKey)!, inbox = mesh.messages.get(carol.myKey)!;
+    counted.push = (...e) => { order.push("edit"); return Array.prototype.push.apply(counted, e); };
+    inbox.push = (...m) => { order.push("message"); return Array.prototype.push.apply(inbox, m); };
+    const said = mesh.sent.length;
+    await carol.handle(bob.myKey, clone(toCarol("group-msg")));
+    await mesh.settle();
+    expect(order).toEqual(["edit", "message"]);
+    expect(mesh.of(carol).at(-1)).toEqual({ id, sender: bob.myKey, e: 1, ts: 1, m: "Deploy: done" });
+    expect(mesh.sent.slice(said).some(f => f.frame.t === GROUP_EDIT_FRAME)).toBe(false);
+    // A message with no edit taken before it hands none.
+    order.length = 0;
+    mesh.setEdge(bob, carol, true);
+    await bob.sendText("next");
+    await mesh.settle();
+    expect(order).toEqual(["message"]);
+  });
+
   it("a removed member's edits are dropped, even of what it sent while a member", async () => {
     const { mesh, alice, bob, carol } = await trio();
     const id = ((await bob.sendText("before")) as { id: string }).id;
