@@ -314,6 +314,23 @@ describe("Join reads a link copied with the sentence around it", () => {
     expect(onJoinGroup).not.toHaveBeenCalled();
     expect(onJoin).not.toHaveBeenCalled();
   });
+
+  // The quotes Join reads a working code in (`unwrapPasted`): the same code with a character lost is said as a group's.
+  it.each([
+    ["in „ “", (code: string) => `„${code}“`],
+    ["in ‚ ‘", (code: string) => `‚${code}‘`],
+    ["in ‹ ›", (code: string) => `‹${code}›`],
+    ["in ` `", (code: string) => `\`${code}\``],
+    ["in { }", (code: string) => `{${code}}`],
+  ])("a community's code with a character lost %s is said as a group link that does not work", async (_, wrap) => {
+    const broken = community.slice(0, 30) + community.slice(31);
+    const { onJoinGroup, onJoin } = await paste(wrap(broken));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("This link to a group does not work");
+    expect(alert).not.toHaveTextContent("This invite is damaged");
+    expect(onJoinGroup).not.toHaveBeenCalled();
+    expect(onJoin).not.toHaveBeenCalled();
+  });
 });
 
 // covers: invite.invalid
