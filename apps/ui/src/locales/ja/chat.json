@@ -184,6 +184,7 @@
     "notInBackup": "このバックアップにはありません",
     "notSentHint": "送信されていません。もう一度送ってください。",
     "of": "{{size}} 中 {{done}}",
+    "rate": "{{size}}/s",
     "pause": "一時停止",
     "paused": "一時停止中",
     "pausedBy": "{{name}} が一時停止",

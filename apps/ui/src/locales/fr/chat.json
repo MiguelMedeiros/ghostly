@@ -184,6 +184,7 @@
     "notInBackup": "Pas dans cette sauvegarde",
     "notSentHint": "Non envoyé. Renvoyez-le.",
     "of": "{{done}} sur {{size}}",
+    "rate": "{{size}}/s",
     "pause": "Pause",
     "paused": "En pause",
     "pausedBy": "Mis en pause par {{name}}",

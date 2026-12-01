@@ -184,6 +184,7 @@
     "notInBackup": "不在此备份中",
     "notSentHint": "未发送。请重新发送。",
     "of": "{{size}} 中的 {{done}}",
+    "rate": "{{size}}/s",
     "pause": "暂停",
     "paused": "已暂停",
     "pausedBy": "{{name}} 已暂停",
