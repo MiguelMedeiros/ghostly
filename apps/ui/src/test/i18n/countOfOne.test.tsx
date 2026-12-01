@@ -91,6 +91,39 @@ describe("a counted string said for 1, in every language", () => {
     expect(missing).toEqual([]);
   });
 
+  // Said for any count outside Identities, their words agree with the number in these languages: at 1 they read
+  // "1 sélectionnés", "1 nouveaux", "Tâches, 1 actives", "1 disponibles" (Forward's select bar, Jump to latest, Tasks,
+  // the profile switcher, an app's files sheet, a wallet's source picker, a Fedimint restore that kept one federation).
+  const SAID_FOR_ONE: readonly [key: string, params: Record<string, string | number>, one: Record<(typeof SINGULAR_AT_ONE)[number], string>, two: string][] = [
+    ["chat.forward.selected", { count: "1" }, { es: "1 seleccionado", fr: "1 sélectionné", it: "1 selezionato", pt: "1 selecionada" }, "2 sélectionnés"],
+    ["chat.jump.count", { count: 1 }, { es: "1 nuevo", fr: "1 nouveau", it: "1 nuovo", pt: "1 nova" }, "2 nouveaux"],
+    ["cards.panel.activeCount", { count: 1 }, { es: "1 activa", fr: "1 active", it: "1 in corso", pt: "1 ativa" }, "2 actives"],
+    ["cards.panel.buttonCount", { count: 1 }, { es: "Tareas, 1 activa", fr: "Tâches, 1 active", it: "Attività, 1 in corso", pt: "Tarefas, 1 ativa" }, "Tâches, 2 actives"],
+    ["cards.panel.failedCount", { count: 1 }, { es: "1 con fallo", fr: "1 en échec", it: "1 non riuscita", pt: "1 com falha" }, "2 en échec"],
+    ["profileSwitcher.unread", { count: 1 }, { es: "1 sin leer", fr: "1 non lu", it: "1 non letto", pt: "1 não lida" }, "2 non lus"],
+    ["apps.files.askAgainMore", { app: "Album", name: "a.png", count: 1 }, {
+      es: "Album pide leer «a.png» y 1 más de nuevo", fr: "Album demande à lire « a.png » et 1 autre à nouveau",
+      it: "Album chiede di leggere di nuovo «a.png» e un altro", pt: "Album pede para ler “a.png” e mais 1 de novo",
+    }, "Album demande à lire « a.png » et 2 autres à nouveau"],
+    ["wallet.source.available", { count: 1 }, { es: "1 disponible…", fr: "1 disponible…", it: "1 disponibile…", pt: "1 disponível…" }, "2 disponibles…"],
+    ["wallet.fedimint.restoreFailed", { count: 1, failed: "x" }, {
+      es: "Restaurada 1; no se pudo restaurar: x", fr: "1 restaurée ; échec de la restauration : x",
+      it: "Ripristinata 1; impossibile ripristinare: x", pt: "1 restaurada; não foi possível restaurar: x",
+    }, "2 restaurées ; échec de la restauration : x"],
+  ];
+
+  it.each(SINGULAR_AT_ONE)("%s: a selected message, a new one, an active task, an unread one, an available source in the singular", (language) => {
+    const t = translateWith(LOCALES[language], language);
+    const said = SAID_FOR_ONE.map(([key, params]) => t(key as "chat.jump.count", params));
+    expect(said).toEqual(SAID_FOR_ONE.map(([, , one]) => one[language]));
+  });
+
+  it("French still says each of them for 2 in the plural", () => {
+    const t = translateWith(LOCALES.fr, "fr");
+    expect(SAID_FOR_ONE.map(([key, params]) => t(key as "chat.jump.count", { ...params, count: typeof params.count === "string" ? "2" : 2 })))
+      .toEqual(SAID_FOR_ONE.map(([, , , two]) => two));
+  });
+
   it("Services: an app with one pending request", async () => {
     fakeEngine.features = { ...fakeEngine.features, shareLocalServices: true };
     try {

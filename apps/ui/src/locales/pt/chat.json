@@ -228,6 +228,7 @@
     "search": "Buscar conversas",
     "select": "Selecionar",
     "selected": "{{count}} selecionadas",
+    "selected_one": "{{count}} selecionada",
     "send": "Enviar",
     "sentTo": "Enviado para {{names}}",
     "title": "Encaminhar para…"
@@ -256,6 +257,7 @@
   "jump": {
     "bottom": "Rolar até o fim",
     "count": "{{count}} novas",
+    "count_one": "{{count}} nova",
     "new": "{{count}} mensagens novas, rolar até o fim",
     "newOne": "1 mensagem nova, rolar até o fim"
   },
