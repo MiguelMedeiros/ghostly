@@ -8,7 +8,7 @@
 | Editors | Ghostly contributors; maintainer review pending |
 | Dependencies | [02](02-peer-keys.md), [600](600-media.md), [601](601-webrtc-media.md), [602](602-group-calls.md), [902](902-group-mesh.md), [903](903-group-community.md) |
 | Implementation | The frame, its checks and the board of who is in the call, in core [`groupMeshCalls.ts`](../../packages/core/src/groupMeshCalls.ts). No app sends or reads the frame yet. |
-| Summary | Up to 8 members of a group call each other without a forwarding node: each holds one WebRTC connection to each other one, and the group's own edges carry who is in the call and the offers, answers and candidates. |
+| Summary | Up to 8 members of a group call each other without a forwarding node, one WebRTC connection per pair, signalled over the group's own edges. |
 | Availability | Planned |
 | Notes | For private groups, and communities whose metadata names no call node (WISP 602). Media is DTLS-SRTP on each connection, end to end between two members. |
 

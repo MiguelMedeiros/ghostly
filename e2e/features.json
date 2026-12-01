@@ -1285,6 +1285,7 @@
     "packages/core/src/domainProofs.ts": ["proofs.domain.*"],
     "packages/core/src/engineErrors.ts": ["wallet.*","payments.*","devices.handoff.wallets"],
     "packages/core/src/forwards.ts": ["chat.forward.wire","groups.protocol.forwards"],
+    "packages/core/src/groupCallSdp.ts": ["calls.group"],
     "packages/core/src/groupDm.ts": ["groups.protocol.private-message"],
     "packages/core/src/groupEdits.ts": ["groups.protocol.edits"],
     "packages/core/src/groupFiles.ts": ["groups.files.wire","groups.files"],
