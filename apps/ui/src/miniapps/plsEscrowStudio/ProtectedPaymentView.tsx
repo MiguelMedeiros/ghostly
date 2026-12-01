@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useId, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import { useLocation } from "react-router-dom";
-import { ESCROW_LIMITS, groupName } from "@ghostly/core";
+import { ESCROW_LIMITS, ESCROW_MAINNET_ENABLED, groupName } from "@ghostly/core";
 import { engine } from "@ghostly/browser/platform/engine";
 import type { GroupMemberView, GroupView, LinkView } from "@ghostly/browser/shared/types";
+import { SecretGuardDialog } from "../../components/SecretGuardDialog";
 import { useI18n } from "../../contexts/I18nContext";
 import { useAmountText } from "../../hooks/useAmountText";
 import { useAppNavigation } from "../../hooks/useAppNavigation";
@@ -12,6 +13,7 @@ import { groupPath, groupRouteId, invitationRow, memberName, sameNamed } from ".
 import { contactName as chatName, usePeerChats } from "../../lib/identities";
 import { initial } from "../../lib/initial";
 import { isolate } from "../../lib/ownStatus";
+import { findSecret, type SecretFinding } from "../../lib/parse/secrets";
 import { contactTag } from "../../lib/publicKeyLabel";
 import { radioGroupKeys, radioTabStop } from "../../lib/radioGroup";
 import { Select } from "../../components/ui/Select";
@@ -78,8 +80,11 @@ function cleanSingleLineTitle(raw: string): string {
 }
 
 function cleanGroupTitle(raw: string, fallback: string): string {
-  const candidate = cleanSingleLineTitle(raw).slice(0, 48);
-  return groupName(candidate) || groupName(fallback.slice(0, 48)) || "Protected Payment";
+  const cleaned = cleanSingleLineTitle(raw);
+  const candidate = cleaned.slice(0, 48);
+  const safeCandidate =
+    candidate && !findSecret(cleaned) && !findSecret(candidate) ? groupName(candidate) : "";
+  return safeCandidate || groupName(fallback.slice(0, 48)) || "Protected Payment";
 }
 
 export function ProtectedPaymentView({
@@ -133,16 +138,6 @@ export function ProtectedPaymentView({
     [links],
   );
 
-  const verifiedMarketPeers = useMemo(() => {
-    const set = new Set<string>();
-    for (const listing of reducePlsMarketListings(marketEntries)) {
-      if (listing.listingType === "arbitrator" && listing.ghostlyPeer) {
-        set.add(listing.ghostlyPeer);
-      }
-    }
-    return set;
-  }, [marketEntries]);
-
   // Determine active context: explicit group chat, explicit 1:1 chat, or standalone (#/apps)
   const routeGrpId = groupRouteId(location.pathname);
   const explicitGroupId = chat?.linkId?.startsWith("group:")
@@ -163,8 +158,27 @@ export function ProtectedPaymentView({
     return eligibleGroups.find((g) => g.id === selectedGroupId) ?? eligibleGroups[0];
   }, [explicitGroupId, isExplicitOneToOne, groups, eligibleGroups, selectedGroupId]);
 
-  const useGroupRoster = Boolean(activeGroup && activeGroup.members.filter((m) => !m.me).length >= 2);
-  const useContactFlow = !useGroupRoster && (isExplicitOneToOne || pairedContacts.length > 0);
+  const useGroupRoster = explicitGroupId
+    ? Boolean(
+        activeGroup &&
+          !invitationRow(activeGroup) &&
+          activeGroup.status !== "lost" &&
+          activeGroup.canSend &&
+          activeGroup.members.filter((m) => !m.me).length >= 1,
+      )
+    : Boolean(activeGroup && activeGroup.members.filter((m) => !m.me).length >= 2);
+  const useContactFlow = !explicitGroupId && !useGroupRoster && (isExplicitOneToOne || pairedContacts.length > 0);
+
+  const verifiedMarketPeers = useMemo(() => {
+    const set = new Set<string>();
+    if (!useGroupRoster) return set;
+    for (const listing of reducePlsMarketListings(marketEntries)) {
+      if (listing.listingType === "arbitrator" && listing.ghostlyPeer) {
+        set.add(listing.ghostlyPeer);
+      }
+    }
+    return set;
+  }, [useGroupRoster, marketEntries]);
 
   // ---- Group Roster State ----
   const groupOtherMembers = useMemo<GroupMemberView[]>(
@@ -301,6 +315,8 @@ export function ProtectedPaymentView({
   const [description, setDescription] = useState<string>("");
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [secretFinding, setSecretFinding] = useState<SecretFinding | null>(null);
+  const createdGroupRef = useRef<{ key: string; groupId: string } | null>(null);
 
   useEffect(() => {
     setSubmitError(null);
@@ -318,6 +334,28 @@ export function ProtectedPaymentView({
   const hasParticipants = useGroupRoster ? Boolean(activeGroup && activeSellerMember) : Boolean(activeContactSeller);
   const canSubmit = Boolean(!chat?.blocked && hasParticipants && amountValid && trimmedDescription.length > 0);
 
+  const reusableSharedGroup = useMemo<GroupView | undefined>(() => {
+    if (!useContactFlow || !activeContactSeller) return undefined;
+    if (activeContactArb?.kind !== "contact" || !activeContactArb.contactLinkId) return undefined;
+    const arbLinkId = activeContactArb.contactLinkId;
+    return eligibleGroups.find((grp) => {
+      const sKey = grp.memberLinks?.[activeContactSeller.linkId];
+      const aKey = grp.memberLinks?.[arbLinkId];
+      return (
+        Boolean(sKey && aKey && sKey !== aKey) &&
+        grp.members.some((m) => m.key === sKey) &&
+        grp.members.some((m) => m.key === aKey)
+      );
+    });
+  }, [useContactFlow, activeContactSeller, activeContactArb, eligibleGroups]);
+
+  const willCreateNewGroup = Boolean(
+    useContactFlow &&
+      activeContactSeller &&
+      activeContactArb?.kind !== "shared-group" &&
+      !reusableSharedGroup,
+  );
+
   const shownCounterpartyName = useGroupRoster
     ? activeSellerMember
       ? memberName(activeSellerMember, t, groupDupes)
@@ -328,12 +366,33 @@ export function ProtectedPaymentView({
     ? activeGroupArb?.label ?? s("simple.arbitratorOpen")
     : activeContactArb?.label ?? s("simple.arbitratorInviteLater");
 
+  const arbPillText = willCreateNewGroup
+    ? activeContactArb?.kind === "contact"
+      ? s("simple.inviteMediator", { name: isolate(shownArbitratorName) })
+      : s("simple.arbitratorInviteLater")
+    : s("simple.autoArbitrator", { name: isolate(shownArbitratorName) });
+
+  const newRoomNoteText = willCreateNewGroup
+    ? activeContactArb?.kind === "contact"
+      ? s("simple.newRoomOpenRolesNote", {
+          seller: isolate(shownCounterpartyName),
+          mediator: isolate(shownArbitratorName),
+        })
+      : s("simple.newRoomInviteLaterNote", {
+          seller: isolate(shownCounterpartyName),
+        })
+    : null;
+
   const youInitial = initial(myNick?.trim() || s("simple.youLabel"));
   const peerInitial = shownCounterpartyName ? initial(shownCounterpartyName) : "?";
 
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault();
+  const submitProposal = async (confirmedSecret = false) => {
     if (!canSubmit || submitting) return;
+    const foundSecret = confirmedSecret ? null : findSecret(trimmedDescription);
+    if (foundSecret) {
+      setSecretFinding(foundSecret);
+      return;
+    }
     setSubmitting(true);
     setSubmitError(null);
 
@@ -356,44 +415,48 @@ export function ProtectedPaymentView({
           targetGroupId = activeContactArb.sharedGroupId;
           sellerPeer = activeContactArb.sharedSellerMemberKey;
           arbitratorPeer = activeContactArb.sharedArbMemberKey;
+        } else if (reusableSharedGroup && activeContactArb?.contactLinkId) {
+          targetGroupId = reusableSharedGroup.id;
+          sellerPeer = reusableSharedGroup.memberLinks?.[activeContactSeller.linkId];
+          arbitratorPeer = reusableSharedGroup.memberLinks?.[activeContactArb.contactLinkId];
         } else {
-          const reusableGroup =
-            activeContactArb?.kind === "contact" && activeContactArb.contactLinkId
-              ? eligibleGroups.find((grp) => {
-                  const sKey = grp.memberLinks?.[activeContactSeller.linkId];
-                  const aKey = grp.memberLinks?.[activeContactArb.contactLinkId!];
-                  return (
-                    Boolean(sKey && aKey && sKey !== aKey) &&
-                    grp.members.some((m) => m.key === sKey) &&
-                    grp.members.some((m) => m.key === aKey)
-                  );
-                })
-              : undefined;
+          const contactRoomKey = `${activeContactSeller.linkId}:${
+            activeContactArb?.kind === "contact" ? (activeContactArb.contactLinkId ?? "") : "invite-later"
+          }`;
+          const cachedGroupId =
+            createdGroupRef.current?.key === contactRoomKey ? createdGroupRef.current.groupId : undefined;
+          const cachedLost =
+            cachedGroupId !== undefined &&
+            Boolean(engine.state?.groups.some((g) => g.id === cachedGroupId && g.status === "lost"));
 
-          if (reusableGroup && activeContactArb?.contactLinkId) {
-            targetGroupId = reusableGroup.id;
-            sellerPeer = reusableGroup.memberLinks?.[activeContactSeller.linkId];
-            arbitratorPeer = reusableGroup.memberLinks?.[activeContactArb.contactLinkId];
+          if (cachedGroupId && !cachedLost) {
+            targetGroupId = cachedGroupId;
           } else {
             const grpName = cleanGroupTitle(title, s("simple.title"));
             const created = await engine.call("createGroup", { name: grpName, profile: "mesh" });
             targetGroupId = created.groupId;
-            await engine.call("enableGroupLink", { groupId: targetGroupId }).catch(() => {});
-            await engine.call("inviteToGroup", { groupId: targetGroupId, linkId: activeContactSeller.linkId }).catch(() => {});
+            createdGroupRef.current = { key: contactRoomKey, groupId: targetGroupId };
+            if (activeContactArb?.kind === "invite-later") {
+              await engine.call("enableGroupLink", { groupId: targetGroupId }).catch(() => {});
+            }
+            await engine
+              .call("inviteToGroup", { groupId: targetGroupId, linkId: activeContactSeller.linkId })
+              .catch(() => {});
             if (activeContactArb?.kind === "contact" && activeContactArb.contactLinkId) {
               await engine
                 .call("inviteToGroup", { groupId: targetGroupId, linkId: activeContactArb.contactLinkId })
                 .catch(() => {});
             }
-            const freshGroup = engine.state?.groups.find((g) => g.id === targetGroupId);
-            const mappedSeller = freshGroup?.memberLinks?.[activeContactSeller.linkId];
-            const mappedArb =
-              activeContactArb?.kind === "contact" && activeContactArb.contactLinkId
-                ? freshGroup?.memberLinks?.[activeContactArb.contactLinkId]
-                : undefined;
-            sellerPeer = mappedSeller && freshGroup?.members.some((m) => m.key === mappedSeller) ? mappedSeller : undefined;
-            arbitratorPeer = mappedArb && freshGroup?.members.some((m) => m.key === mappedArb) ? mappedArb : undefined;
           }
+
+          const freshGroup = engine.state?.groups.find((g) => g.id === targetGroupId);
+          const mappedSeller = freshGroup?.memberLinks?.[activeContactSeller.linkId];
+          const mappedArb =
+            activeContactArb?.kind === "contact" && activeContactArb.contactLinkId
+              ? freshGroup?.memberLinks?.[activeContactArb.contactLinkId]
+              : undefined;
+          sellerPeer = mappedSeller && freshGroup?.members.some((m) => m.key === mappedSeller) ? mappedSeller : undefined;
+          arbitratorPeer = mappedArb && freshGroup?.members.some((m) => m.key === mappedArb) ? mappedArb : undefined;
         }
       } else {
         setSubmitting(false);
@@ -421,6 +484,11 @@ export function ProtectedPaymentView({
       setSubmitError(err instanceof Error ? err.message : String(err));
       setSubmitting(false);
     }
+  };
+
+  const handleSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    void submitProposal(false);
   };
 
   const canSwitchGroup = !explicitGroupId && !isExplicitOneToOne && eligibleGroups.length > 1;
@@ -455,12 +523,13 @@ export function ProtectedPaymentView({
   );
 
   return (
-    <form
-      data-testid="pls-protected-payment"
-      onSubmit={(e) => void handleSubmit(e)}
-      className="flex flex-col flex-1 min-h-0 gap-3.5 min-w-0"
-    >
-      {/* Card 1: Connected Avatars + Auto Arbitrator */}
+    <>
+      <form
+        data-testid="pls-protected-payment"
+        onSubmit={(e) => void handleSubmit(e)}
+        className="flex flex-col flex-1 min-h-0 gap-3.5 min-w-0"
+      >
+        {/* Card 1: Connected Avatars + Auto Arbitrator */}
       <section
         data-testid="pls-protected-avatars-card"
         className="rounded-2xl border border-border-bright bg-surface p-4 space-y-3.5 min-w-0"
@@ -623,7 +692,7 @@ export function ProtectedPaymentView({
                 >
                   <span aria-hidden="true">🛡️</span>
                   <span className="font-medium text-text-primary [overflow-wrap:anywhere]">
-                    {s("simple.autoArbitrator", { name: isolate(shownArbitratorName) })}
+                    {arbPillText}
                   </span>
                   <span className="font-semibold text-accent whitespace-nowrap">
                     {s("simple.changeAction")} <span aria-hidden="true">▾</span>
@@ -636,11 +705,20 @@ export function ProtectedPaymentView({
                 >
                   <span aria-hidden="true">🛡️</span>
                   <span className="font-medium text-text-primary [overflow-wrap:anywhere]">
-                    {s("simple.autoArbitrator", { name: isolate(shownArbitratorName) })}
+                    {arbPillText}
                   </span>
                 </div>
               )}
             </div>
+
+            {newRoomNoteText && (
+              <p
+                data-testid="pls-protected-open-roles-note"
+                className="rounded-lg border border-border bg-surface-alt px-3 py-2 text-xs text-text-secondary text-center [overflow-wrap:anywhere]"
+              >
+                {newRoomNoteText}
+              </p>
+            )}
 
             {canSwitchArb && arbPickerOpen && (
               <div
@@ -694,9 +772,20 @@ export function ProtectedPaymentView({
         data-testid="pls-protected-amount-card"
         className="rounded-2xl border border-border-bright bg-surface p-4 space-y-2.5 min-w-0 focus-within:border-accent focus-within:ring-2 focus-within:ring-focus-ring"
       >
-        <label htmlFor={amountInputId} className="block text-xs font-semibold text-text-secondary [overflow-wrap:anywhere]">
-          {s("simple.amountLabel")}
-        </label>
+        <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+          <label htmlFor={amountInputId} className="text-xs font-semibold text-text-secondary [overflow-wrap:anywhere]">
+            {s("simple.amountLabel")}
+          </label>
+          {!ESCROW_MAINNET_ENABLED && (
+            <span
+              role="note"
+              data-testid="pls-protected-test-money"
+              className="inline-flex items-center rounded-full border border-test-money/45 bg-test-money/10 px-2.5 py-0.5 text-[11px] font-semibold text-test-money-ink [overflow-wrap:anywhere]"
+            >
+              {s("simple.testMoneyBadge")}
+            </span>
+          )}
+        </div>
         <div className="flex items-baseline justify-between gap-2 min-w-0">
           <input
             id={amountInputId}
@@ -710,7 +799,12 @@ export function ProtectedPaymentView({
             onChange={(e) => amountField.change(e.target.value)}
             className="w-full min-w-0 bg-transparent text-2xl sm:text-3xl font-extrabold tracking-tight text-text-primary placeholder-text-muted focus:outline-none"
           />
-          <span className="shrink-0 text-sm font-bold text-accent">{s("simple.satsUnit")}</span>
+          <span
+            data-testid="pls-protected-amount-unit"
+            className={`shrink-0 text-sm font-bold ${ESCROW_MAINNET_ENABLED ? "text-accent" : "text-test-money-ink"}`}
+          >
+            {s(ESCROW_MAINNET_ENABLED ? "simple.satsUnit" : "simple.testSatsUnit")}
+          </span>
         </div>
 
         <div className="grid grid-cols-3 gap-2 pt-0.5 min-w-0">
@@ -820,6 +914,18 @@ export function ProtectedPaymentView({
           {s("simple.submitButton")}
         </Button>
       </div>
-    </form>
+      </form>
+      {secretFinding && (
+        <SecretGuardDialog
+          finding={secretFinding}
+          recipient={activeGroup?.name || shownCounterpartyName || undefined}
+          onCancel={() => setSecretFinding(null)}
+          onConfirm={() => {
+            setSecretFinding(null);
+            void submitProposal(true);
+          }}
+        />
+      )}
+    </>
   );
 }

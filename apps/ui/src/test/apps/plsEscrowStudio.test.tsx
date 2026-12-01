@@ -215,7 +215,7 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
   });
 
   it("gives the keyboard focus to the tab a panel's button opens, not to the page's body", async () => {
-    const { user } = renderApp(<PlsEscrowStudio onClose={() => {}} />);
+    const { user } = renderApp(<PlsEscrowStudio initialMode="advanced" onClose={() => {}} />);
 
     // Builder → Open in Inspector: the button is hidden with the Builder's panel.
     screen.getByTestId("pls-jump-inspector").focus();
@@ -812,6 +812,7 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     });
 
     const onClose = vi.fn();
+    await loadStudioLocale("pt");
     const { user } = renderApp(
       <PlsEscrowStudio
         chat={{ linkId: "group:grp-sala", contactName: "Sala de Maquinas" }}
@@ -823,6 +824,8 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent("Pagamento Protegido");
     expect(screen.getByTestId("pls-protected-seller-name")).toHaveTextContent("Cerebro");
     expect(screen.getByTestId("pls-protected-arb-pill")).toHaveTextContent("Omarchy");
+    expect(screen.getByTestId("pls-protected-test-money")).toHaveTextContent("Moedas de teste");
+    expect(screen.getByTestId("pls-protected-amount-unit")).toHaveTextContent("sats de teste");
 
     // Zero technical jargon on Protected Payment view, and dev toggle uses switched accessible name without aria-pressed
     expect(screen.getByTestId("pls-protected-payment").textContent).not.toMatch(
@@ -921,7 +924,18 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     );
 
     expect(screen.getByTestId("pls-protected-seller-name")).toHaveTextContent("Cerebro");
-    expect(screen.getByTestId("pls-protected-arb-pill")).toHaveTextContent(/Auto arbitrator:.*Omarchy/);
+    expect(screen.getByTestId("pls-protected-arb-pill")).toHaveTextContent(/Invite mediator:.*Omarchy/);
+    expect(screen.getByTestId("pls-protected-open-roles-note")).toHaveTextContent(
+      /first members to join take recipient and arbitrator/i,
+    );
+    expect(screen.getByTestId("pls-protected-test-money")).toHaveTextContent("Test coins · No real money");
+    expect(screen.getByTestId("pls-protected-amount-unit")).toHaveTextContent("test sats");
+
+    // Pasted decimal "21,000.5" in English is refused rather than silently rewritten to 210,005
+    fireEvent.change(screen.getByTestId("pls-protected-amount"), { target: { value: "21,000.5" } });
+    expect((screen.getByTestId("pls-protected-amount") as HTMLInputElement).value).toBe("21,000.5");
+    expect(screen.getByTestId("pls-protected-amount-hint")).toBeInTheDocument();
+    fireEvent.change(screen.getByTestId("pls-protected-amount"), { target: { value: "50,000" } });
 
     fireEvent.change(screen.getByTestId("pls-protected-description"), {
       target: { value: "Delivery of icon pack" },
@@ -933,6 +947,7 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
       name: "Delivery of icon pack",
       profile: "mesh",
     });
+    expect(enableLinkSpy).not.toHaveBeenCalled();
     expect(inviteSpy).toHaveBeenCalledWith({ groupId: "grp-auto-99", linkId: "link-cerebro" });
     expect(inviteSpy).toHaveBeenCalledWith({ groupId: "grp-auto-99", linkId: "link-omarchy" });
     expect(proposeSpy).toHaveBeenCalledWith({
@@ -984,6 +999,8 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
       <PlsEscrowStudio chat={{ linkId: "link-cerebro", contactName: "Cerebro" }} onClose={() => {}} />,
       { route: "/chat/link-cerebro" },
     );
+    expect(screen.getByTestId("pls-protected-arb-pill")).toHaveTextContent(/Auto arbitrator:.*Omarchy/);
+    expect(screen.queryByTestId("pls-protected-open-roles-note")).toBeNull();
     fireEvent.change(screen.getByTestId("pls-protected-description"), { target: { value: "Logo V2" } });
     await view2.user.click(screen.getByTestId("pls-protected-submit"));
     await waitFor(() => expect(proposeSpy).toHaveBeenCalledTimes(1));
@@ -999,5 +1016,149 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
       sellerPeer: cerMem,
       arbitratorPeer: omaMem,
     });
+  });
+
+  it("pins the group member in a 2-person group without falling back to unrelated contacts, and accepts Arabic-Indic digits in ar", async () => {
+    await loadStudioLocale("ar");
+    const meKey = toZ32(new Uint8Array(32).fill(31));
+    const bobKey = toZ32(new Uint8Array(32).fill(32));
+    const carolPub = toZ32(new Uint8Array(32).fill(33));
+    const createGroupSpy = vi.fn(async () => ({ groupId: "grp-wrong" }));
+    const proposeSpy = vi.fn(async () => ({
+      escrow: { id: "esc-duo-1" },
+      messageId: "m-duo-1",
+      cardMessageId: "c-duo-1",
+    }));
+    fakeEngine.on("createGroup", createGroupSpy);
+    fakeEngine.on("escrowPropose", proposeSpy as never);
+    fakeEngine.setState({
+      settings: { nick: "Ana" } as never,
+      links: [
+        {
+          id: "link-carol",
+          peerPubKeyZ32: carolPub,
+          label: "Carol",
+          profile: "paired-chat/1",
+          dataLink: "open",
+        } as never,
+      ],
+      groups: [
+        {
+          id: "grp-duo",
+          name: "Duo",
+          profile: "mesh",
+          status: "active",
+          canSend: true,
+          isAdmin: true,
+          createdAt: 1,
+          lastMessageAt: 1,
+          invited: [],
+          memberLinks: {},
+          members: [
+            { key: meKey, role: "admin", me: true, nick: "Ana", online: true, missing: 0 },
+            { key: bobKey, role: "member", me: false, nick: "Bob", online: true, missing: 0 },
+          ],
+        } as never,
+      ],
+    });
+
+    const { user, unmount } = renderApp(
+      <PlsEscrowStudio chat={{ linkId: "group:grp-duo", contactName: "Duo" }} onClose={() => {}} />,
+      { route: "/group/grp-duo", language: "en" },
+    );
+
+    expect(screen.getByTestId("pls-protected-seller-name")).toHaveTextContent("Bob");
+    expect(screen.getByTestId("pls-protected-seller-name")).not.toHaveTextContent("Carol");
+    expect(screen.getByTestId("pls-protected-arb-pill")).toHaveTextContent("Any group member");
+
+    fireEvent.change(screen.getByTestId("pls-protected-description"), { target: { value: "Duo milestone" } });
+    await user.click(screen.getByTestId("pls-protected-submit"));
+    await waitFor(() => expect(proposeSpy).toHaveBeenCalledTimes(1));
+    expect(createGroupSpy).not.toHaveBeenCalled();
+    expect(proposeSpy).toHaveBeenCalledWith({
+      linkId: "group:grp-duo",
+      amountSats: 50_000,
+      title: "Duo milestone",
+      terms: "Duo milestone",
+      collateralType: "taproot-csv-v1",
+      timelockBlocks: 144,
+      network: "mutinynet",
+      sellerPeer: bobKey,
+    });
+    unmount();
+
+    // Arabic locale accepts Arabic-Indic digits ("٥٠٠٠") cleanly as 5,000 sats
+    proposeSpy.mockClear();
+    const arView = renderApp(
+      <PlsEscrowStudio chat={{ linkId: "group:grp-duo", contactName: "Duo" }} onClose={() => {}} />,
+      { route: "/group/grp-duo", language: "ar" },
+    );
+    fireEvent.change(screen.getByTestId("pls-protected-amount"), { target: { value: "٥٠٠٠" } });
+    expect(screen.queryByTestId("pls-protected-amount-hint")).toBeNull();
+    fireEvent.change(screen.getByTestId("pls-protected-description"), { target: { value: "دفعة ثنائية" } });
+    await arView.user.click(screen.getByTestId("pls-protected-submit"));
+    await waitFor(() => expect(proposeSpy).toHaveBeenCalledTimes(1));
+    expect(proposeSpy).toHaveBeenCalledWith(expect.objectContaining({ amountSats: 5_000, sellerPeer: bobKey }));
+  });
+
+  it("guards pasted secrets with SecretGuardDialog, keeps secrets out of group names, and reuses createdGroupRef on retry", async () => {
+    const bobPub = toZ32(new Uint8Array(32).fill(41));
+    const createGroupSpy = vi.fn(async () => ({ groupId: "grp-retry-1" }));
+    const enableLinkSpy = vi.fn(async () => ({ link: "group1/grp-retry-1/k" }));
+    const inviteSpy = vi.fn(async () => undefined);
+    let attempts = 0;
+    const proposeSpy = vi.fn(async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error("Temporary relay timeout");
+      return { escrow: { id: "esc-retry-1" }, messageId: "m-r1", cardMessageId: "c-r1" };
+    });
+
+    fakeEngine.on("createGroup", createGroupSpy);
+    fakeEngine.on("enableGroupLink", enableLinkSpy);
+    fakeEngine.on("inviteToGroup", inviteSpy);
+    fakeEngine.on("escrowPropose", proposeSpy as never);
+    fakeEngine.setState({
+      settings: { nick: "Ana" } as never,
+      links: [
+        {
+          id: "link-bob",
+          peerPubKeyZ32: bobPub,
+          label: "Bob",
+          profile: "paired-chat/1",
+          dataLink: "open",
+        } as never,
+      ],
+      groups: [],
+    });
+
+    const mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    const { user } = renderApp(
+      <PlsEscrowStudio chat={{ linkId: "link-bob", contactName: "Bob" }} onClose={() => {}} />,
+      { route: "/chat/link-bob" },
+    );
+
+    fireEvent.change(screen.getByTestId("pls-protected-description"), { target: { value: mnemonic } });
+    await user.click(screen.getByTestId("pls-protected-submit"));
+
+    // SecretGuardDialog intercepts before createGroup or escrowPropose runs
+    expect(screen.getByTestId("secret-guard")).toBeInTheDocument();
+    expect(createGroupSpy).not.toHaveBeenCalled();
+    expect(proposeSpy).not.toHaveBeenCalled();
+
+    // Confirming "Send anyway" falls back to neutral "Protected Payment" group name (never exposing the mnemonic in group title),
+    // enables group link for "invite-later", and fails once on escrowPropose
+    await user.click(screen.getByTestId("secret-guard-send"));
+    await waitFor(() => expect(screen.getByTestId("pls-protected-error")).toBeInTheDocument());
+    expect(createGroupSpy).toHaveBeenCalledTimes(1);
+    expect(createGroupSpy).toHaveBeenCalledWith({ name: "Protected Payment", profile: "mesh" });
+    expect(enableLinkSpy).toHaveBeenCalledTimes(1);
+    expect(proposeSpy).toHaveBeenCalledTimes(1);
+
+    // Retrying reuses grp-retry-1 instead of creating a duplicate group
+    await user.click(screen.getByTestId("pls-protected-submit"));
+    await user.click(screen.getByTestId("secret-guard-send"));
+    await waitFor(() => expect(proposeSpy).toHaveBeenCalledTimes(2));
+    expect(createGroupSpy).toHaveBeenCalledTimes(1);
+    expect(inviteSpy).toHaveBeenCalledTimes(1);
   });
 });
