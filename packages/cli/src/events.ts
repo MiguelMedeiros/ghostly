@@ -798,8 +798,9 @@ export class EventHub {
         if (quiet || was === shape) continue;
         const first = was === undefined && !noted;
         // A proof can come back to a status it had (a record removed and restored, a re-share after a withdraw): each
-        // change is a new fact, so its id carries the time and the sequence, as a typing change does.
-        const id = first ? `identity.received:${key}:${shape}` : `identity.status:${key}:${shape}:${this.now()}:${this.seq + 1}`;
+        // change is a new fact, so its id carries the time and the sequence, as a typing change does. A first one carries
+        // when the chat was joined: the same invite joined again is the same chat id, and its proof the same proof id.
+        const id = first ? `identity.received:${key}:${shape}:${link.createdAt}` : `identity.status:${key}:${shape}:${this.now()}:${this.seq + 1}`;
         this.emit(first ? "identity.received" : "identity.status", id, { chat: link.id, identity: json });
       }
       // A newer proof of the same identity replaces the older one, which leaves the chat's list: the engine's timeline

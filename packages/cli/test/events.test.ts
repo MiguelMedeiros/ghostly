@@ -427,6 +427,30 @@ describe("the event stream", () => {
     third.h.release();
   });
 
+  // The same invite joined again gives the same chat id, and the same proof shared there the same proof id: its first
+  // `identity.received` had the first join's id, and a listener that dedupes on it dropped it.
+  it("gives a proof shared again in a chat removed and joined again an identity.received of its own, also after a restart", async () => {
+    const proof = (id: string) => ({ id, provider: "ssh", subject: "SHA256:abc", status: "verified", verified: { subject: "SHA256:abc" }, verifiedAt: 1, checkedAt: 1, expiresAt: 0, recheckDue: false });
+    const joined = (createdAt: number, ...ids: string[]) => link("c1", { createdAt, identities: { support: true, shared: [], received: ids.map(proof) } } as never);
+    const first = await hub("identity-rejoin.jsonl");
+    first.h.baseline(state([]), new Map());
+    first.h.sink.post({ kind: "state", state: state([joined(1, "p1")]) });
+    first.h.sink.post({ kind: "state", state: state([]) });
+    first.h.sink.post({ kind: "state", state: state([joined(2)]) });
+    first.h.sink.post({ kind: "state", state: state([joined(2, "p1")]) });
+    // Removed again, and joined again while no hub runs.
+    first.h.sink.post({ kind: "state", state: state([]) });
+    await new Promise((r) => setTimeout(r, 50));
+    first.h.release();
+    const second = await hub("identity-rejoin.jsonl");
+    second.h.baseline(state([joined(3)]), new Map());
+    second.h.sink.post({ kind: "state", state: state([joined(3, "p1")]) });
+    const told = [...first.events, ...second.events].filter((e) => e.type.startsWith("identity."));
+    expect(told.map((e) => [e.type, (e.identity as { id: string }).id])).toEqual([["identity.received", "p1"], ["identity.received", "p1"], ["identity.received", "p1"]]);
+    expect(new Set(told.map((e) => e.id)).size).toBe(3);
+    second.h.release();
+  });
+
   it("says when a member of a group starts and stops typing, with what it does, once per change", async () => {
     const { h, events } = await hub("group-typing.jsonl");
     const group = (typing?: unknown[]) => ({ id: "g1", status: "active", members: [{ key: "ana" }, { key: "bo" }], ...(typing ? { typing } : {}) });
