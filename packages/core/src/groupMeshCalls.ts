@@ -1,0 +1,248 @@
+import { fromBase64Url, isZ32Key } from "./bytes";
+import { decryptText, encryptText, epochKeys } from "./groupCrypto";
+import { GROUP_ID } from "./groupCommits";
+
+/**
+ * A group's call without a forwarding node (WISP 603 · Peer-to-Peer Group Calls): up to 8 members each hold a WebRTC
+ * connection to each other one, and say who is in the call and set those connections up with one frame on the
+ * group's edges.
+ *
+ *     {"t":"group-call-p2p","g":"<group>","e":3,"n":"<nonce>","c":"<sealed>"}
+ *
+ * `c` is a `presence` (join, heartbeat, leave, and what the member sends: mic, camera, screen) or a `signal` (an
+ * offer, an answer, an ICE restart, candidates, or bye, for one member) sealed under the message key of epoch `e`,
+ * bound to the group, the epoch and the sender, as `group-typing` is: a frame another member replays on its own edge
+ * does not open. It is live, not a message: never stored, never in a catch-up, never in the chain. `seq` rises with
+ * every frame a session sends, so a frame seen again is dropped.
+ */
+
+export const GROUP_CALL_P2P_FRAME = "group-call-p2p" as const;
+
+/** Most members in one peer-to-peer call: each sends its media to every other one, so this stays small. */
+export const MAX_P2P_GROUP_CALL_PEERS = 8;
+/** How often a member in the call says it is still there. */
+export const P2P_CALL_HEARTBEAT_MS = 10_000;
+/** A member not heard from for this long is out of the call. */
+export const P2P_CALL_TTL_MS = 30_000;
+/** Longest sealed text (`c`) a frame may carry: an SDP with candidates fits, anything longer is dropped unopened. */
+export const MAX_P2P_CALL_BOX = 24_576;
+/** Frames one member may send in a burst, and how many more it earns each second (WISP 603 § Rate). */
+export const P2P_CALL_RATE_BURST = 40;
+export const P2P_CALL_RATE_PER_S = 10;
+/** Bounds of what a frame carries. */
+export const MAX_P2P_CALL_SDP = 16_384;
+export const MAX_P2P_CALL_CANDIDATES = 32;
+export const MAX_P2P_CALL_CANDIDATE = 512;
+
+export interface GroupCallP2PFrame { t: typeof GROUP_CALL_P2P_FRAME; g: string; e: number; n: string; c: string }
+
+export type P2PCallPresenceAction = "join" | "heartbeat" | "leave";
+export type P2PCallSignalType = "offer" | "answer" | "restart" | "candidates" | "bye";
+
+export interface P2PCallPresence {
+  kind: "presence";
+  action: P2PCallPresenceAction;
+  sessionId: string;
+  seq: number;
+  mic: boolean;
+  camera: boolean;
+  screen: boolean;
+  screenSound?: boolean;
+}
+
+export interface P2PCallSignal {
+  kind: "signal";
+  /** The member the signal is for. */
+  to: string;
+  fromSessionId: string;
+  /** The session of `to` it answers, once the sender knows it. */
+  toSessionId?: string;
+  seq: number;
+  signalType: P2PCallSignalType;
+  sdp?: string;
+  candidates?: string[];
+}
+
+export type GroupCallP2PMessage = P2PCallPresence | P2PCallSignal;
+
+const SESSION_ID = /^[A-Za-z0-9_-]{8,64}$/;
+const PRESENCE_ACTIONS: readonly string[] = ["join", "heartbeat", "leave"];
+const SIGNAL_TYPES: readonly string[] = ["offer", "answer", "restart", "candidates", "bye"];
+const TAKES_SDP: readonly string[] = ["offer", "answer", "restart"];
+
+const callAad = (groupId: string, epoch: number, sender: string) => JSON.stringify(["ghostly-group call-p2p", groupId, epoch, sender]);
+
+/** A presence or signal from `sender`, sealed for the group under the epoch's secret (base64url). */
+export function sealGroupCallP2P(groupId: string, epoch: number, secretB64: string, sender: string, message: GroupCallP2PMessage): GroupCallP2PFrame {
+  const { n, c } = encryptText(epochKeys(fromBase64Url(secretB64), groupId, epoch).message, callAad(groupId, epoch, sender), JSON.stringify(message));
+  return { t: GROUP_CALL_P2P_FRAME, g: groupId, e: epoch, n, c };
+}
+
+/** The epoch a `group-call-p2p` frame says it is sealed under, or null when it is not one for this group. */
+export function groupCallP2PEpoch(raw: unknown, groupId: string): number | null {
+  if (!raw || typeof raw !== "object") return null;
+  const f = raw as Record<string, unknown>;
+  if (f.t !== GROUP_CALL_P2P_FRAME || f.g !== groupId || !GROUP_ID.test(groupId)) return null;
+  if (!Number.isSafeInteger(f.e) || (f.e as number) < 0 || typeof f.n !== "string" || typeof f.c !== "string" || f.c.length > MAX_P2P_CALL_BOX) return null;
+  return f.e as number;
+}
+
+const isSeq = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;
+const isSession = (v: unknown): v is string => typeof v === "string" && SESSION_ID.test(v);
+
+/** A presence or signal as WISP 603 shapes it, with only its own fields, or null when it is out of shape. */
+export function parseGroupCallP2PMessage(raw: unknown, sender: string): GroupCallP2PMessage | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const m = raw as Record<string, unknown>;
+  if (m.kind === "presence") {
+    if (typeof m.action !== "string" || !PRESENCE_ACTIONS.includes(m.action) || !isSession(m.sessionId) || !isSeq(m.seq)) return null;
+    if (typeof m.mic !== "boolean" || typeof m.camera !== "boolean" || typeof m.screen !== "boolean") return null;
+    if (m.screenSound !== undefined && typeof m.screenSound !== "boolean") return null;
+    return {
+      kind: "presence", action: m.action as P2PCallPresenceAction, sessionId: m.sessionId, seq: m.seq, mic: m.mic, camera: m.camera, screen: m.screen,
+      ...(typeof m.screenSound === "boolean" ? { screenSound: m.screenSound } : {}),
+    };
+  }
+  if (m.kind === "signal") {
+    if (!isZ32Key(m.to) || m.to === sender || !isSession(m.fromSessionId) || !isSeq(m.seq)) return null;
+    if (m.toSessionId !== undefined && !isSession(m.toSessionId)) return null;
+    if (typeof m.signalType !== "string" || !SIGNAL_TYPES.includes(m.signalType)) return null;
+    const type = m.signalType as P2PCallSignalType;
+    const sdp = TAKES_SDP.includes(type) ? m.sdp : undefined;
+    if (TAKES_SDP.includes(type) && (typeof sdp !== "string" || !sdp || sdp.length > MAX_P2P_CALL_SDP)) return null;
+    const candidates = type === "candidates" ? m.candidates : undefined;
+    if (type === "candidates" && (!Array.isArray(candidates) || candidates.length === 0 || candidates.length > MAX_P2P_CALL_CANDIDATES ||
+      !candidates.every((c) => typeof c === "string" && c.length <= MAX_P2P_CALL_CANDIDATE))) return null;
+    return {
+      kind: "signal", to: m.to, fromSessionId: m.fromSessionId, ...(m.toSessionId !== undefined ? { toSessionId: m.toSessionId as string } : {}), seq: m.seq, signalType: type,
+      ...(typeof sdp === "string" ? { sdp } : {}), ...(candidates ? { candidates: [...(candidates as string[])] } : {}),
+    };
+  }
+  return null;
+}
+
+/**
+ * The presence or signal inside a `group-call-p2p` frame from `sender`, or null when it does not open under that
+ * epoch's secret for that sender, or is not one.
+ */
+export function openGroupCallP2P(raw: GroupCallP2PFrame, secretB64: string, sender: string): GroupCallP2PMessage | null {
+  if (!isZ32Key(sender)) return null;
+  const plain = decryptText(epochKeys(fromBase64Url(secretB64), raw.g, raw.e).message, callAad(raw.g, raw.e, sender), raw.n, raw.c);
+  if (plain === null) return null;
+  try { return parseGroupCallP2PMessage(JSON.parse(plain), sender); } catch { return null; }
+}
+
+/**
+ * Whether this app makes the offer to `peerKey`: the member whose key sorts first (z-base32, as strings) offers and
+ * the other answers, so two members never send each other an offer at once. False for one's own key.
+ */
+export const isP2PCallOfferer = (myKey: string, peerKey: string): boolean => myKey < peerKey;
+
+/** One member in the call, as its last presence said. */
+export interface P2PCallParticipant {
+  member: string;
+  sessionId: string;
+  mic: boolean;
+  camera: boolean;
+  screen: boolean;
+  screenSound: boolean;
+  /** When this app first heard this session (ms), and last heard from it. */
+  joinedAt: number;
+  seenAt: number;
+}
+
+/**
+ * What became of a frame: `ok`, or why it was dropped. `limited`: over the member's rate; `replayed`: its `seq` is not
+ * above the last one of its session; `full`: the call already has `MAX_P2P_GROUP_CALL_PEERS` others; `unknown`: a
+ * signal from a session not in the call.
+ */
+export type P2PCallVerdict = "ok" | "limited" | "replayed" | "full" | "unknown";
+
+/** Sessions a member's `seq` is kept for: its current one and the last few it ended, so none of them comes back. */
+const SESSIONS_KEPT = 4;
+
+interface Bucket { tokens: number; at: number }
+
+/**
+ * Who is in one group's peer-to-peer call, from the presences its members send: one session per member, at most
+ * `MAX_P2P_GROUP_CALL_PEERS`, each out once `P2P_CALL_TTL_MS` pass without a word from it. The caller says who is a
+ * member (a frame from anyone else never reaches it) and takes out whoever leaves the roster (`removeMember`).
+ * When the call is full, a member not in it is refused, and those in it stay: who comes first is in.
+ */
+export class GroupCallP2PBoard {
+  private readonly active = new Map<string, P2PCallParticipant>();
+  /** member → sessionId → last `seq`, oldest session first. */
+  private readonly seqs = new Map<string, Map<string, number>>();
+  private readonly buckets = new Map<string, Bucket>();
+
+  constructor(private readonly now: () => number = Date.now) {}
+
+  /** A presence or signal from `member`, already opened. */
+  receive(member: string, message: GroupCallP2PMessage): P2PCallVerdict {
+    const now = this.now();
+    this.expire(now);
+    if (!this.take(member, now)) return "limited";
+    const sessionId = message.kind === "presence" ? message.sessionId : message.fromSessionId;
+    const current = this.active.get(member);
+    if (message.kind === "signal" && current?.sessionId !== sessionId) return "unknown";
+    if (message.kind === "presence" && message.action !== "leave" && !current && this.active.size >= MAX_P2P_GROUP_CALL_PEERS) return "full";
+    if (!this.advance(member, sessionId, message.seq)) return "replayed";
+    if (message.kind === "signal") { current!.seenAt = now; return "ok"; }
+    if (message.action === "leave") {
+      if (current?.sessionId === sessionId) this.active.delete(member);
+      return "ok";
+    }
+    const same = current?.sessionId === sessionId;
+    this.active.set(member, {
+      member, sessionId, mic: message.mic, camera: message.camera, screen: message.screen, screenSound: message.screen && message.screenSound === true,
+      joinedAt: same ? current!.joinedAt : now, seenAt: now,
+    });
+    return "ok";
+  }
+
+  /** Whether `seq` is above the last one of `member`'s `sessionId`; if so it becomes the last one. */
+  private advance(member: string, sessionId: string, seq: number): boolean {
+    let sessions = this.seqs.get(member);
+    if (!sessions) this.seqs.set(member, (sessions = new Map()));
+    const last = sessions.get(sessionId);
+    if (last !== undefined && seq <= last) return false;
+    sessions.delete(sessionId);
+    sessions.set(sessionId, seq);
+    while (sessions.size > SESSIONS_KEPT) sessions.delete(sessions.keys().next().value!);
+    return true;
+  }
+
+  /** A token from `member`'s bucket: `P2P_CALL_RATE_BURST` at most, `P2P_CALL_RATE_PER_S` more each second. */
+  private take(member: string, now: number): boolean {
+    let bucket = this.buckets.get(member);
+    if (!bucket) this.buckets.set(member, (bucket = { tokens: P2P_CALL_RATE_BURST, at: now }));
+    bucket.tokens = Math.min(P2P_CALL_RATE_BURST, bucket.tokens + (Math.max(0, now - bucket.at) * P2P_CALL_RATE_PER_S) / 1000);
+    bucket.at = now;
+    if (bucket.tokens < 1) return false;
+    bucket.tokens -= 1;
+    return true;
+  }
+
+  /** Takes out every member not heard from for `P2P_CALL_TTL_MS`; true when someone went. */
+  expire(now: number = this.now()): boolean {
+    let changed = false;
+    for (const [member, p] of this.active) if (now - p.seenAt >= P2P_CALL_TTL_MS) { this.active.delete(member); changed = true; }
+    return changed;
+  }
+
+  /** `member` left the group or the call: out at once, and nothing of it kept. */
+  removeMember(member: string): void {
+    this.active.delete(member);
+    this.seqs.delete(member);
+    this.buckets.delete(member);
+  }
+
+  /** This app left the call, or the group: nobody is in it any more. */
+  clear(): void { this.active.clear(); this.seqs.clear(); this.buckets.clear(); }
+
+  /** Who is in the call now, in the order this app heard them join, then by key. */
+  participants(): P2PCallParticipant[] {
+    this.expire();
+    return [...this.active.values()].sort((a, b) => a.joinedAt - b.joinedAt || (a.member < b.member ? -1 : a.member > b.member ? 1 : 0)).map((p) => ({ ...p }));
+  }
+}

@@ -109,6 +109,7 @@ export * from "./communityRendezvous";
 export * from "./groupHubs";
 export * from "./groupSignals";
 export * from "./groupCalls";
+export * from "./groupMeshCalls";
 export * from "./groupMeta";
 export * from "./groupTyping";
 export * from "./groupFiles";
