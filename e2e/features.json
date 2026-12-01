@@ -1013,6 +1013,7 @@
     "apps/ui/src/lib/chatFolders.ts": ["chats.folders","chats.list.pin-order"],
     "apps/ui/src/lib/chatList.ts": ["chats.*","groups.*","settings.chat-list-density","app.attention.unread"],
     "apps/ui/src/lib/chatMute.ts": ["chats.mute","app.attention.*","calls.*"],
+    "apps/ui/src/lib/chatNotices.ts": ["app.attention.notifications","chats.list.delete","chats.list.delete-all","groups.leave"],
     "apps/ui/src/lib/chatPayments.ts": ["payments.chat.*"],
     "apps/ui/src/lib/clearData.ts": ["app.clear-data"],
     "apps/ui/src/lib/clipboard.ts": ["invite.*"],
