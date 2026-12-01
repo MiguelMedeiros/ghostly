@@ -1,5 +1,5 @@
 import { createIdentity, identityFromSeedB64 } from "../../src/identity";
-import { GroupSession, type GroupEdgeFrame, type GroupIncomingMessage, type GroupMessageFrame, type GroupState } from "../../src/groupSession";
+import { GroupSession, type GroupEdgeFrame, type GroupIncomingMessage, type GroupMessageFrame, type GroupSessionHooks, type GroupState } from "../../src/groupSession";
 import type { GroupIncomingEdit } from "../../src/groupEdits";
 import type { CatchUpHandled } from "../../src/catchUp";
 
@@ -32,6 +32,8 @@ export class Mesh {
   readonly names = new Map<string, string>();
   /** Set before a member is added: its app's `hooks.handled`, so a catch-up answer goes a slice at a time. */
   handled: ((from: string, to: string) => Promise<CatchUpHandled>) | null = null;
+  /** Set before a member is added: its app's own hooks, in place of the in-memory ones above (a real engine's, say). */
+  app: ((key: string) => Partial<GroupSessionHooks> | undefined) | null = null;
   add(state: GroupState, name?: string): GroupSession {
     const key = identityFromSeedB64(state.seedB64).pubKeyZ32;
     if (!this.frames.has(key)) this.frames.set(key, new Map());
@@ -52,6 +54,7 @@ export class Mesh {
       edit: e => { this.edits.get(session.myKey)!.push(e); },
       changed: () => this.changes.set(session.myKey, (this.changes.get(session.myKey) ?? 0) + 1),
       ...(this.handled && { handled: (to: string) => this.handled!(session.myKey, to) }),
+      ...this.app?.(key),
     },this.rows ? [...rows.values()] : undefined);
     this.sessions.set(session.myKey, session);
     this.inbox.set(session.myKey, []);
