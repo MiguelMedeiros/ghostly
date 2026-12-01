@@ -1,0 +1,118 @@
+# WISP 603: Peer-to-Peer Group Calls
+
+| Field | Value |
+|---|---|
+| Candidate number | 603; editorial family allocation (600-699, Voice and video) |
+| Status | Draft |
+| Document kind | Profile |
+| Editors | Ghostly contributors; maintainer review pending |
+| Dependencies | [02](02-peer-keys.md), [600](600-media.md), [601](601-webrtc-media.md), [602](602-group-calls.md), [902](902-group-mesh.md), [903](903-group-community.md) |
+| Implementation | The frame, its checks and the board of who is in the call, in core [`groupMeshCalls.ts`](../../packages/core/src/groupMeshCalls.ts). No app sends or reads the frame yet. |
+| Summary | Up to 8 members of a group call each other without a forwarding node, one WebRTC connection per pair, signalled over the group's own edges. |
+| Availability | Planned |
+| Notes | For private groups, and communities whose metadata names no call node (WISP 602). Media is DTLS-SRTP on each connection, end to end between two members. |
+
+> This is a review draft. Candidate numbers and new wire formats are not registered standards. Normative language describes a candidate requirement, not a shipped guarantee. See the [catalogue](README.md), [implementation evidence](IMPLEMENTATION.md), and [interoperability plan](INTEROP.md).
+
+## Purpose
+
+[602](602-group-calls.md) calls a group through a node that forwards its media: it scales, but someone has to run the node. A private group (`group-mesh/1`, [902](902-group-mesh.md)) has no such node, and a community may not name one. A small call does not need one: with 8 members, each sends its media 7 times, which a home connection carries for audio and a few cameras.
+
+Here every member in the call holds one WebRTC connection ([601](601-webrtc-media.md)) to every other member in it. Two things are fixed: how a member says it is in the call, and how two members set up their connection. Both go in one frame, `group-call-p2p`, on the group's edges. 1:1 calls (`calls/1`) and 602 calls do not change.
+
+## The frame
+
+```
+{"t":"group-call-p2p","g":"<group>","e":3,"n":"<nonce>","c":"<sealed>"}
+```
+
+| Field | Value |
+|---|---|
+| `t` | `"group-call-p2p"`. Not `group-signal`, not `group-typing`: an app that does not know it drops it. |
+| `g` | The group id, base64url, 22 characters. |
+| `e` | The epoch whose secret seals `c`, a whole number of 0 or more. |
+| `n` | The 24-byte XChaCha20-Poly1305 nonce, base64url. |
+| `c` | The sealed message, base64url, at most 24,576 characters. A longer `c` is dropped before it is opened. The bounds below count characters and `c` counts UTF-8 bytes, so a message with non-ASCII text can be in bounds and still too long: a sender does not send it. |
+
+`c` is the JSON of one message (below) sealed under the message key of epoch `e` (`epochKeys(secret, g, e).message`, as group text is), with the additional data
+
+```
+JSON.stringify(["ghostly-group call-p2p", g, e, sender])
+```
+
+where `sender` is the member key of the member the frame comes from: on a mesh edge, the member the edge is pinned to. A frame one member replays on its own edge as its own does not open. This is the `group-typing` frame's seal ([902 § Typing](902-group-mesh.md)) under its own tag.
+
+The frame is live, not a message: no id, never stored, never in the chain, never handed on in a catch-up.
+
+## Messages
+
+### Presence
+
+```
+{ "kind": "presence", "action": "join", "sessionId": "<session>", "seq": 1, "mic": true, "camera": false, "screen": false }
+```
+
+| Field | Value |
+|---|---|
+| `action` | `"join"` when the member comes into the call, `"heartbeat"` every 10 seconds while it is in it and whenever what it sends changes, `"leave"` when it goes. |
+| `sessionId` | 8 to 64 characters of `A-Z a-z 0-9 _ -`, new each time the member joins. One member has one session in a call at a time: a presence with a new `sessionId` replaces the one before. |
+| `seq` | A whole number of 0 or more (below). |
+| `mic`, `camera`, `screen` | Whether the member sends its microphone, its camera, its screen. |
+| `screenSound` | Optional: whether its screen share carries sound. Read only while `screen` is true. |
+
+A member's presence goes to every member of the group on the edges it has, so members not in the call see that a call is on and who is in it. A member in the call that sees a `join` from a session it did not know sends a `heartbeat` at once, so the one joining learns who is there without waiting 10 seconds.
+
+### Signal
+
+```
+{ "kind": "signal", "to": "<member key>", "fromSessionId": "<session>", "toSessionId": "<session>", "seq": 2, "signalType": "offer", "sdp": "v=0…" }
+```
+
+| Field | Value |
+|---|---|
+| `to` | The member it is for, a member key in its canonical z-base32 spelling, never the sender's own. |
+| `fromSessionId` | The sender's session. |
+| `toSessionId` | Optional: the session of `to` it is for, once the sender knows it. A member drops a signal for a session that is not its own. |
+| `seq` | As in a presence. |
+| `signalType` | `"offer"`, `"answer"`, `"restart"` (an ICE restart offer), `"candidates"` or `"bye"`. |
+| `sdp` | For `offer`, `answer` and `restart`: the session description, 1 to 16,384 characters. Left out otherwise. |
+| `candidates` | For `candidates`: 1 to 32 ICE candidate lines, each at most 512 characters. Left out otherwise. |
+
+A signal goes only on the edge to `to`. A member sends its `join` before any signal of that session.
+
+### Order and replays
+
+`seq` rises with every frame a session sends, presence and signal alike: a receiver keeps the last `seq` of each session of each member (the current one and the last few ended), and drops a frame whose `seq` is not above it. A frame carried twice, or an old `join` sent again after a `leave`, does not bring a session back. Gaps are normal: a member sees only the signals for it.
+
+## Who offers
+
+Of two members in the call, the one whose member key sorts first, compared as strings, sends the offer; the other answers. Both work it out the same way, so two offers never cross. The answerer that sees no offer within its own timeout waits for the next heartbeat; it never offers itself.
+
+## The call
+
+- **Size.** A call holds at most 8 members. An app does not join a call it sees with 8 in it, and says so. A receiver that already has 8, itself counted while it is in the call (7 others), refuses a presence from a ninth member; those already in stay: who came first is in.
+- **Out.** A member not heard from for 30 seconds is out of the call, and its connection is closed. A `leave` or a `bye` takes it out at once. A member taken out of the group's roster is out of the call at once, and so is everything kept of it.
+- **Rate.** A receiver takes at most 40 frames in a burst from one member, and 10 more each second after; it drops the rest. A member flooding frames is held, and nobody else.
+- **Epochs.** A member seals with the newest epoch it holds and opens with the epoch a frame names, as for group text. A member removed from the group gets no later secret, so it can neither read nor send the call's frames once the others have moved.
+
+## Compatibility
+
+An app from before this WISP drops a `group-call-p2p` frame as it drops any frame type it does not know: it neither sees the call nor joins it. Nothing changes in the membership chain, in group text, in 1:1 calls or in [602](602-group-calls.md) calls. A community whose metadata names a call node calls through it, as before.
+
+## Security and privacy
+
+Every member of the group, in the call or not, learns who is in it and what they send, as the presence goes to all; nobody outside the group learns anything from the frames. Each member in the call learns the network addresses of the others from their candidates, as in a 1:1 call ([601](601-webrtc-media.md)); an app that hides its address uses a relay (TURN) candidate only. The media is sealed between each two members (DTLS-SRTP) and goes through no node. A member can lie about what it sends (`mic`, `camera`): the board shows what it says, and what arrives on the connection is what is heard and seen.
+
+## Open decisions
+
+- How a community carries the frame: on members' direct edges only, or relayed live by its hubs ([903](903-group-community.md)) without being stored.
+- Whether a full call refuses by arrival (as here), which two members may see differently for a moment, or by a rule every member works out the same way.
+- Moving a call that grows past 8 to a [602](602-group-calls.md) node.
+
+## Conformance
+
+A receiver opens a frame only under the epoch it names and for the member it came from, drops a `c` over 24,576 characters unopened, drops a message out of shape, drops a frame whose `seq` is not above the last of its session, refuses a ninth member (itself counted while in the call), takes out a member on its `leave` or `bye`, takes out a member unheard for 30 seconds, and holds a member over its rate. The offerer of two members is the one whose key sorts first.
+
+## Revision log
+
+One file per change in [changes/603-p2p-group-calls/](changes/603-p2p-group-calls/) ([how](00-process.md#revisions)). The site lists them here, newest first, and derives the Revision and Updated rows from them.
