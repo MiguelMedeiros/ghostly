@@ -576,4 +576,27 @@ describe("mentions carried into an edited text", () => {
     expect(carryMentions({ text: "@all go", mentions: [{ k: "*", o: 0, l: 4 }] }, "@all go now", [], false)).toEqual([]);
     expect(carryMentions({ text: "@all go", mentions: [{ k: "*", o: 0, l: 4 }] }, "@all go now", [], true)).toEqual([{ k: "*", o: 0, l: 4 }]);
   });
+
+  it("keep every name when one starts with another's words, the longer on its own place", () => {
+    const ann = createIdentity().pubKeyZ32, annLee = createIdentity().pubKeyZ32, annLeeSmith = createIdentity().pubKeyZ32;
+    // Ann Lee picked while editing holds "@Ann Lee": Ann moves on to her own "@Ann", not dropped.
+    expect(carryMentions({ text: "@Ann please review", mentions: [{ k: ann, o: 0, l: 4 }] }, "@Ann Lee and @Ann please review", [{ k: annLee, o: 0, l: 8 }], false))
+      .toEqual([{ k: annLee, o: 0, l: 8 }, { k: ann, o: 13, l: 4 }]);
+    // Both carried, their order swapped: "@Ann" does not take the first words of "@Ann Lee".
+    expect(carryMentions({ text: "@Ann and @Ann Lee", mentions: [{ k: ann, o: 0, l: 4 }, { k: annLee, o: 9, l: 8 }] }, "@Ann Lee and @Ann", [], false))
+      .toEqual([{ k: annLee, o: 0, l: 8 }, { k: ann, o: 13, l: 4 }]);
+    // Three names on the same first words, each on its own place.
+    const three = { text: "@Ann, @Ann Lee, @Ann Lee Smith", mentions: [{ k: ann, o: 0, l: 4 }, { k: annLee, o: 6, l: 8 }, { k: annLeeSmith, o: 16, l: 14 }] };
+    expect(carryMentions(three, "@Ann Lee Smith, @Ann Lee and @Ann", [], false))
+      .toEqual([{ k: annLeeSmith, o: 0, l: 14 }, { k: annLee, o: 16, l: 8 }, { k: ann, o: 29, l: 4 }]);
+    expect(carryMentions(three, "@Ann Lee Smith and @Ann", [], false)).toEqual([{ k: annLeeSmith, o: 0, l: 14 }, { k: ann, o: 19, l: 4 }]);
+    // A shorter name never lands inside a longer one's place: with no "@Ann" of her own, Ann is left out.
+    expect(carryMentions({ text: "@Ann hi @Ann Lee", mentions: [{ k: ann, o: 0, l: 4 }, { k: annLee, o: 8, l: 8 }] }, "@Ann Lee hi", [], false))
+      .toEqual([{ k: annLee, o: 0, l: 8 }]);
+  });
+
+  it("leave out a carried mention whose only place one added while editing holds", () => {
+    const ann = createIdentity().pubKeyZ32, annLee = createIdentity().pubKeyZ32;
+    expect(carryMentions({ text: "hi @Ann", mentions: [{ k: ann, o: 3, l: 4 }] }, "hi @Ann Lee", [{ k: annLee, o: 3, l: 8 }], false)).toEqual([{ k: annLee, o: 3, l: 8 }]);
+  });
 });
