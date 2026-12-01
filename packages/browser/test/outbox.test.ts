@@ -81,6 +81,19 @@ describe("durable paired message delivery", () => {
     await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
     await box.stop();
   });
+  it("a start leaves a row already sent, still awaiting its receipt, unwritten, and still awaits it", async () => {
+    const p = await setup(async () => null);
+    await p.store.update(p.id, "sent");
+    const update = vi.fn(p.store.update);
+    const box = new Outbox({ ...p.store, update }, async () => null, 60_000, () => Date.now() + 60_000, { resender: { ready: () => false } });
+    await box.recover();
+    // A contact away when the CLI daemon stopped: each start wrote the row as it was, and the host then read the chat whole.
+    expect(update).not.toHaveBeenCalled();
+    expect((await p.row()).delivery).toBe("sent");
+    await box.received(p.wireId);
+    expect((await p.row()).delivery).toBe("delivered");
+    await box.stop();
+  });
   it("keeps delivery uncertain if persisting a receipt fails", async () => {
     const p = await setup(async () => null);
     const update = p.store.update;

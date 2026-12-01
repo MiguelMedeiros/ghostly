@@ -262,7 +262,10 @@ export class Outbox {
       if (message.delivery !== "sending" && message.delivery !== "sent") continue;
       const until = this.pendingUntil?.(message);
       if (until && until > this.now()) {
-        await this.store.update(message.id, "sent");
+        // A row already sent as it would be (a start finds them so while the contact is away) is not written again, as
+        // `queue` leaves a queued one: on the engine a write marks the chat's history changed, and the CLI host's start
+        // then read the chat whole.
+        if (message.delivery !== "sent" || message.deliveryError !== undefined) await this.store.update(message.id, "sent");
         // The deadline was stamped by the clock as it was then. One further ahead than a receipt is ever awaited was set
         // before the clock went back (an NTP step, a wrong date set right): it counts one window from now, as the DHT
         // path counts its own copy (`DhtDelivery.clock()`), not for as long as the clock went back.
