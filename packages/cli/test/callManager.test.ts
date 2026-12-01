@@ -1418,6 +1418,113 @@ describe("two call managers", { timeout: 60_000 }, () => {
     await b.calls.stopAll();
   });
 
+  it("a caller whose app died while its call rang here and who calls again: the ringing call ends as missed, sends nothing, and the new one rings and is the one answered", async () => {
+    const { a, b } = pairOfManagers();
+    await a.calls.start("chat-ab", {});
+    const first = await until(() => b.events.find((e) => e.type === "call.incoming")).catch(diagnose(a, b));
+    // Their app reloaded as it rang out (no hang-up) and calls again 5 s later (WISP 601 "Ringing").
+    const [offer] = signalsOf(a, "o").map((s) => JSON.parse(s!));
+    const newer = offer.ts + 5000;
+    b.calls.onSignal("chat-ba", heardCallSignal(JSON.stringify({ ...offer, ts: newer }), Date.now()));
+    await until(() => b.events.filter((e) => e.type === "call.incoming").length === 2).catch(diagnose(a, b));
+    expect(b.events.map((e) => e.type)).toEqual(["call.incoming", "call.ended", "call.incoming"]);
+    expect(b.events[1]).toMatchObject({ call: first.call, direction: "in", reason: "missed" });
+    const ringing = b.events[2]!.call;
+    expect(ringing).not.toBe(first.call);
+    // One call rings, the newer one; a hang-up would end the contact's new call as declined.
+    expect(b.calls.list()).toMatchObject([{ call: ringing, direction: "in", state: "ringing" }]);
+    expect(signalsOf(b, "h")).toEqual([]);
+    await expect(b.calls.answer(first.call as string, {})).rejects.toMatchObject({ code: "not_found" });
+
+    // The same offer heard again, and the older one, change nothing.
+    b.calls.onSignal("chat-ba", heardCallSignal(JSON.stringify({ ...offer, ts: newer }), Date.now()));
+    b.calls.onSignal("chat-ba", heardCallSignal(JSON.stringify(offer), Date.now()));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(b.events.map((e) => e.type)).toEqual(["call.incoming", "call.ended", "call.incoming"]);
+
+    await b.calls.answer(undefined, {});
+    expect(signalsOf(b, "a").map((s) => JSON.parse(s!).o)).toEqual([newer]);
+    await a.calls.stopAll();
+    await b.calls.stopAll();
+  });
+
+  it("an offer no newer than the call ringing here (one heard again) rings nothing new", async () => {
+    const { a, b } = pairOfManagers();
+    await a.calls.start("chat-ab", {});
+    const first = await until(() => b.events.find((e) => e.type === "call.incoming")).catch(diagnose(a, b));
+    const [offer] = signalsOf(a, "o").map((s) => JSON.parse(s!));
+    b.calls.onSignal("chat-ba", heardCallSignal(JSON.stringify(offer), Date.now()));
+    b.calls.onSignal("chat-ba", heardCallSignal(JSON.stringify({ ...offer, ts: offer.ts - 1000 }), Date.now()));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(b.events.map((e) => e.type)).toEqual(["call.incoming"]);
+    expect(b.calls.list()).toMatchObject([{ call: first.call, state: "ringing" }]);
+    await b.calls.answer(undefined, {});
+    expect(signalsOf(b, "a").map((s) => JSON.parse(s!).o)).toEqual([offer.ts]);
+    await a.calls.stopAll();
+    await b.calls.stopAll();
+  });
+
+  it("another chat's newer call rings beside the one ringing here, which keeps its offer", async () => {
+    const { a, b } = pairOfManagers({ otherChatB: true });
+    await a.calls.start("chat-ab", {});
+    const first = await until(() => b.events.find((e) => e.type === "call.incoming")).catch(diagnose(a, b));
+    const [offer] = signalsOf(a, "o").map((s) => JSON.parse(s!));
+    b.calls.onSignal("chat-bc", heardCallSignal(JSON.stringify({ ...offer, ts: offer.ts + 5000 }), Date.now()));
+    await until(() => b.events.filter((e) => e.type === "call.incoming").length === 2).catch(diagnose(a, b));
+    expect(b.events.map((e) => e.type)).toEqual(["call.incoming", "call.incoming"]);
+    expect(b.calls.list()).toHaveLength(2);
+    expect(b.calls.list().find((c) => c.chat === "chat-ba")).toMatchObject({ call: first.call, state: "ringing" });
+    await b.calls.answer(first.call as string, {});
+    expect(signalsOf(b, "a").map((s) => JSON.parse(s!).o)).toEqual([offer.ts]);
+    await a.calls.stopAll();
+    await b.calls.stopAll();
+  });
+
+  // WISP 601 "Ringing": a newer offer that comes after Answer, before the answer goes out, is the one it answers.
+  it("a caller who calls again while call answer is starting: the answer names the newer offer, on the same call", async () => {
+    const { a, b } = pairOfManagers();
+    await a.calls.start("chat-ab", {});
+    const first = await until(() => b.events.find((e) => e.type === "call.incoming")).catch(diagnose(a, b));
+    const [offer] = signalsOf(a, "o").map((s) => JSON.parse(s!));
+    const newer = offer.ts + 5000;
+    // Heard while the answer loads its media stack: the call still reads `ringing`.
+    const answering = b.calls.answer(undefined, {});
+    b.calls.onSignal("chat-ba", heardCallSignal(JSON.stringify({ ...offer, ts: newer }), Date.now()));
+    await expect(answering).resolves.toMatchObject({ call: first.call, state: "connecting" });
+    expect(signalsOf(b, "a").map((s) => JSON.parse(s!).o)).toEqual([newer]);
+    expect(b.events.map((e) => e.type)).toEqual(["call.incoming"]);
+    expect(signalsOf(b, "h")).toEqual([]);
+    await a.calls.stopAll();
+    await b.calls.stopAll();
+  });
+
+  it("a caller who calls again while call answer makes its connection: the answer goes on a new one, for the newer offer", async () => {
+    // The first connection's audio is set up inside the answer being made: the newer offer is heard right then.
+    let hook: (() => void) | null = null;
+    const hooked = async () => {
+      const real = await loadCallStack();
+      if (typeof real === "string") return real;
+      return { ...real, opus: (rate: Parameters<CallStack["opus"]>[0]) => { const run = hook; hook = null; run?.(); return real.opus(rate); } };
+    };
+    const { a, b } = pairOfManagers({ b: hooked });
+    await a.calls.start("chat-ab", {});
+    const first = await until(() => b.events.find((e) => e.type === "call.incoming")).catch(diagnose(a, b));
+    const [offer] = signalsOf(a, "o").map((s) => JSON.parse(s!));
+    const newer = offer.ts + 5000;
+    let state: unknown;
+    hook = () => {
+      state = b.calls.get(first.call as string).state;
+      b.calls.onSignal("chat-ba", heardCallSignal(JSON.stringify({ ...offer, ts: newer }), Date.now()));
+    };
+    await expect(b.calls.answer(undefined, {})).resolves.toMatchObject({ call: first.call, state: "connecting" });
+    expect(state).toBe("connecting");
+    expect(signalsOf(b, "a").map((s) => JSON.parse(s!).o)).toEqual([newer]);
+    expect(b.events.map((e) => e.type)).toEqual(["call.incoming"]);
+    expect(signalsOf(b, "h")).toEqual([]);
+    await a.calls.stopAll();
+    await b.calls.stopAll();
+  });
+
   // The engine drops a blocked contact's hang-up: the call went on here until its media went quiet.
   it("a contact blocked during a call ends it as a hang-up, and the contact hears it", async () => {
     const { a, b } = pairOfManagers();
