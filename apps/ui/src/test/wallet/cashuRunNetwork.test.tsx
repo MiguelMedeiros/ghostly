@@ -1,6 +1,7 @@
 // covers: wallet.cashu.receive-token
 import { screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import { engineText } from "@ghostly/core";
 import { TEST_MINTS } from "@ghostly/browser/shared/mints";
 import { CashuWallet } from "../../components/wallet/CashuWallet";
 import { networkState } from "../../components/walletCardData";
@@ -42,6 +43,8 @@ describe("a Cashu card's error is said in the card's own money", () => {
     expect(await refused("testnet", "Amounts above 1000000 sats are not supported")).toContain("Amounts above 1,000,000 test sats are not supported");
     expect(await refused("testnet", "Not enough sats in your wallet: 9998 sats leave room for the fee")).toContain("Not enough test sats in your wallet: 9,998 leave room for the fee");
     expect(await refused("testnet", "Amounts above 1000000 sats are not supported", "pt")).toContain("1.000.000 sats de teste");
+    // A token the mint's fee takes whole.
+    expect(await refused("testnet", engineText("ecashFeeTakesAll", { amount: "2" }))).toContain("The mint keeps all 2 test sats of this ecash");
   });
 
   it("on a Mainnet card: sats, as before", async () => {
