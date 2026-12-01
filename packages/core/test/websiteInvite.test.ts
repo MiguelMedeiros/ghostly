@@ -54,6 +54,11 @@ describe("the site's invite reader agrees with the app's", () => {
     }
     expect(checkInvite(`${inviteCode}).`)).toEqual({ ok: true, code: inviteCode });
     expect(checkInvite(`${typo}.`)).toEqual({ ok: false, reason: "typo" });
+    // Japanese, Chinese and Arabic marks, and the bidi marks a right-to-left chat copies with a code, in both.
+    for (const wrapped of [`「${inviteCode}」`, `参加：${inviteCode}。`, `（${inviteCode}）`, `انضم: ${inviteCode}،`, `${inviteCode}؟`, `¿${inviteCode}?`, `\u200f${inviteCode}\u200f`, `\u2068${inviteCode}\u2069`, `参加\u3000${inviteCode}`]) {
+      same(wrapped);
+      expect(checkInvite(wrapped), wrapped).toEqual({ ok: true, code: inviteCode });
+    }
     // A `/` the link ends with (typed, or added by a chat app's linkifier) is not the code's, in both.
     for (const code of [inviteCode, inviteCode.toUpperCase(), typo]) for (const tail of ["/", "//", "/.", "/)."]) same(`${code}${tail}`);
     expect(checkInvite(`${inviteCode}/`)).toEqual({ ok: true, code: inviteCode });
