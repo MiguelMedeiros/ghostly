@@ -317,17 +317,18 @@ describe("reconciling what is open", () => {
     expect(events.resolved).not.toHaveBeenCalled();
   });
 
-  it("an open invoice is expired a minute past its expiry, whatever the source says; the source's \"expired\" waits for that minute", async () => {
+  it("an open invoice is expired a minute past its expiry, whatever the source says; the source's \"expired\" past the expiry waits for that minute, before it is final", async () => {
     const fake = new FakeLightningProvider();
     const { lightning } = await ready(fake);
     fake.invoiceStatus = async (invoice) => ({ state: invoice.paymentHash === "11" ? "open" : "expired" });
-    // The source's clock ahead, or a payment settling at the boundary: its "expired" alone is not the end yet.
+    // Before the expiry, "expired" can only be the node's final word (cancelled, failed): at once.
     await journal(op({ direction: "in", paymentHash: "10", state: "open", expiresAt: Date.now() + 60_000 }));
+    // Past it, the source's clock or a payment settling at the boundary: its "expired" alone is not the end yet.
     await journal(op({ direction: "in", paymentHash: "12", state: "open", expiresAt: Date.now() - 5_000 }));
     await journal(op({ direction: "in", paymentHash: "11", state: "open", expiresAt: Date.now() - 61_000 }));
     await journal(op({ direction: "in", paymentHash: "13", state: "open", expiresAt: Date.now() - 61_000 }));
     await lightning.reconcile();
-    expect(await Promise.all(["10", "12", "11", "13"].map(async (h) => (await opOf(lightning, h))?.state))).toEqual(["open", "open", "expired", "expired"]);
+    expect(await Promise.all(["10", "12", "11", "13"].map(async (h) => (await opOf(lightning, h))?.state))).toEqual(["expired", "open", "expired", "expired"]);
   });
 
   it("a payment the source says failed is failed, keeping the fee it already knew, and the chat is told", async () => {

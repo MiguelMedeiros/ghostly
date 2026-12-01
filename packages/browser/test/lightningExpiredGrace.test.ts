@@ -15,7 +15,8 @@ import { FakeLndNode, bakeMacaroon } from "./helpers/fakeLnd";
  * invoice's expiry. The journal booked that at once and never asked again, so a payment settling at the boundary (an
  * HTLC in flight, or the node's clock a few seconds behind) reached the node while the chat request never closed, and
  * the payer's "I paid" answered false. A source's "expired" now counts only past the expiry and its grace, as the view
- * (`shownExpiredAt`) and the Cashu quotes already wait; until then the invoice stays open and is asked about. The real
+ * (`shownExpiredAt`) and the Cashu quotes already wait; until then the invoice stays open and is asked about. An
+ * "expired" before the expiry is the node's final word (cancelled, failed) and is booked at once. The real
  * LND provider over an in-memory node; nothing leaves the process.
  */
 
@@ -129,5 +130,42 @@ describe("a Lightning card's invoice its source calls expired", () => {
     const after = at.lookups.length;
     await advance(60 * 60_000, 10_000);
     expect(at.lookups.length - after, "expired: asked no more").toBe(0);
+  }, 120_000);
+
+  it("cancelled on the node before its expiry: booked expired at once, and asked no more", async () => {
+    const at = lndNode();
+    const { lightning, events } = await card(at);
+    const created = await lightning.createInvoice(100);
+    expect(await lightning.watch(created.invoice)).toBe(true);
+    await advance(60_000);
+    expect(await stored(lightning, created.paymentHash)).toBe("open");
+    // Its "expired" before the expiry is a final state on the node (LND CANCELED): nothing can pay it any more.
+    at.node.invoices.get(created.paymentHash)!.state = "CANCELED";
+    await advance(INVOICE_PACE.fastMs + 1000);
+    expect(Date.now()).toBeLessThan(created.expiresAt);
+    expect(await stored(lightning, created.paymentHash)).toBe("expired");
+    const after = at.lookups.length;
+    await advance(10 * 60_000, 10_000);
+    expect(at.lookups.length - after, "expired: asked no more").toBe(0);
+    expect(await lightning.check(created.invoice)).toBe(false);
+    expect(events.received).not.toHaveBeenCalled();
+  }, 120_000);
+
+  it("said expired exactly at its expiry: that is the boundary, so it stays open and is asked through the grace", async () => {
+    const at = lndNode();
+    const { lightning } = await card(at);
+    const created = await lightning.createInvoice(100);
+    await advance(created.expiresAt - Date.now(), 10_000);
+    expect(Date.now()).toBe(created.expiresAt);
+    at.node.invoices.get(created.paymentHash)!.state = "CANCELED";
+    const before = at.lookups.length;
+    expect(await lightning.check(created.invoice)).toBe(true);
+    expect(at.lookups.length - before, "asked at the expiry").toBe(1);
+    expect(await stored(lightning, created.paymentHash), "at the expiry").toBe("open");
+    await advance(INVOICE_PACE.expiryGraceMs / 2);
+    expect(await stored(lightning, created.paymentHash), "inside the grace").toBe("open");
+    expect(at.lookups.length - before, "asked inside the grace").toBeGreaterThan(1);
+    await advance(INVOICE_PACE.expiryGraceMs);
+    expect(await stored(lightning, created.paymentHash), "past the grace").toBe("expired");
   }, 120_000);
 });
