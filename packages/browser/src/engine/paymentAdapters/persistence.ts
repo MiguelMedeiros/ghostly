@@ -21,6 +21,8 @@ function nonceTaken(review:SavedIntent["review"],intents:SavedIntent[]):boolean 
 export const intentRepository: IntentRepository = {
   async get(id) { return openRow(STORES.intents,await wrap<SavedIntent | undefined>((await store(STORES.intents,"readonly")).get(id))); },
   async list() { return openRows(STORES.intents,await wrap<SavedIntent[]>((await store(STORES.intents,"readonly")).getAll())); },
+  // A review is never sealed, only what was prepared for it: read for the reviews alone, nothing is opened.
+  async reviews() { return (await wrap<SavedIntent[]>((await store(STORES.intents,"readonly")).getAll())).map(({review})=>review); },
   async put(intent) { const row=await sealRow(STORES.intents,intent); await transact([STORES.intents],s=>{s[STORES.intents].put(row);}); },
   async claim(id) {
     const tx=(await openDb()).transaction(STORES.intents,"readwrite");
