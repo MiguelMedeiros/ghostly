@@ -55,6 +55,13 @@
     "notSealed": "No se pudo cifrar esta llamada, así que saliste",
     "notSealedInfo": "Ya en la sala, esta app no pudo cifrar lo que envías, así que saliste antes de que algo saliera sin cifrar. Vuelve a intentarlo o usa un navegador reciente.",
     "offByAdmin": "Desactivado por el admin",
+    "p2p": {
+      "full": "Llamada llena ({{n}}/{{max}})",
+      "fullInfo": "Esta llamada conecta directamente los dispositivos de todos, así que no cabe nadie más. Vuelve a intentarlo cuando alguien salga.",
+      "inCallNames": "En la llamada: {{names}}",
+      "joinCount": "Unirse a la llamada ({{n}})",
+      "noTurnInfo": "Con Ocultar mi IP activado, las llamadas pasan por tu servidor TURN, y no hay ninguno. Añade uno en Ajustes, Red, o desactiva Ocultar mi IP para unirte."
+    },
     "refused": "Aún no tienes acceso a esta llamada",
     "removed": "El admin te sacó de esta llamada",
     "removedInfo": "El nodo del grupo no te deja volver a esta llamada sin el permiso del admin. Sigues en el grupo.",
