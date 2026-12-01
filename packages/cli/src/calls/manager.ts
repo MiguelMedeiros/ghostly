@@ -130,6 +130,8 @@ interface Call {
   refusals: number;
   /** How many times this side answered the contact's newer offer on a new connection (`reanswer`). */
   reanswers: number;
+  /** `call answer` took the call and its answer has not gone out yet: a newer offer is the one it answers. */
+  answering: boolean;
   /** The log said the contact's offers past the last start-over are ignored: it says so once a call. */
   ignoring: boolean;
   /** Counts the connections made for the call: one that comes back after a newer one was asked for is closed. */
@@ -264,6 +266,21 @@ export class CallManager {
       const mine = call.offering ? call.offerTs : 0;
       const theirsFirst = !mine || signal.ts < mine || (signal.ts === mine && (signal.f ?? "") < (call.media?.local.f ?? ""));
       if (theirsFirst) void this.yieldTo(call, signal);
+    } else if (signal.t === "o" && call?.direction === "in" && call.answering && signal.ts > (call.offer?.ts ?? 0)) {
+      // The same, once `call answer` took the call and before its answer goes out (WISP 601, "Ringing"): the newer offer
+      // takes the older one's place on this call, and the answer answers it; one heard while the answer's connection was
+      // made is answered on a new one. Nothing rings and nothing ends: the contact never had an answer to the older one.
+      this.lastSignal.set(chat, signal.ts);
+      call.offer = signal;
+      call.video = signalHasVideo(signal);
+    } else if (signal.t === "o" && call?.direction === "in" && call.state === "ringing" && signal.ts > (call.offer?.ts ?? 0)) {
+      // The contact calls again while their call still rings here, with no hang-up between (WISP 601, "Ringing"):
+      // their app died or reloaded as it rang out, and its hang-up never came. Their newer offer is their call now: the
+      // one that rings ends as `missed`, sending nothing (a hang-up would end the new call there as declined), and the
+      // new one rings (`call.incoming`), so `call answer` names the offer their app has. An answer to the older one
+      // would ring out there to "No answer" and never connect here.
+      this.lastSignal.set(chat, signal.ts);
+      void this.yieldTo(call, signal, "missed");
     } else if (signal.t === "o" && call?.direction === "in" && call.state === "connecting" && call.media && signal.ts > (call.offer?.ts ?? 0)) {
       // The contact's side offered again on a new connection (see `redial`): the answered call starts over on one, up
       // to MAX_REDIALS times, as the apps do (MAX_RESTARTS). Past it the offer is ignored, and the call that did not
@@ -297,9 +314,10 @@ export class CallManager {
   }
 
   /**
-   * The contact's offer won a glare (`crossed`), or came from their app starting over on a connected call
-   * (`remote-hangup`): our call ends, sending no hang-up (it would end the contact's call; a glare's also keeps our
-   * signal, as clearing it could drop an answer we are about to give), and the contact's call rings here.
+   * The contact's offer won a glare (`crossed`), came from their app starting over on a connected call
+   * (`remote-hangup`), or is newer than their call that rings here (`missed`): our call ends, sending no hang-up (it
+   * would end the contact's call; a glare's also keeps our signal, as clearing it could drop an answer we are about to
+   * give), and the contact's call rings here.
    */
   private async yieldTo(call: Call, offer: CallSignal, reason: EndReason = "crossed"): Promise<void> {
     await this.end(call, reason, false);
@@ -533,7 +551,15 @@ export class CallManager {
     if (call.direction !== "in" || call.state !== "ringing") throw new CliError("refused", "That call is not ringing here");
     this.callable(call.chat);
     call.rate = rateOf(options.rate, call.rate);
-    const stack = await this.stack();
+    // From here until its answer goes out, a newer offer from the contact is the one it answers (`onSignal`).
+    call.answering = true;
+    let stack: CallStack;
+    try {
+      stack = await this.stack();
+    } catch (error) {
+      call.answering = false;
+      throw error;
+    }
     // The call may have ended (the contact hung up, the offer went stale) or been answered by another command while
     // the stack loaded: an ended call opens nothing, and a call is answered once.
     if (call.ended) throw new CliError("unavailable", "The call ended before it was answered");
@@ -544,9 +570,15 @@ export class CallManager {
     let early: EarlyAnswer | null = null;
     try {
       early = await this.takeEarly(call);
-      await this.attach(call, (media) => CallMedia.answer(stack, call.offer!, media, early));
+      let offer = call.offer!;
+      await this.attach(call, (media) => CallMedia.answer(stack, (offer = call.offer!), media, early));
+      // A newer offer heard while the connection was made: answered on a new one (WISP 601, "Ringing").
+      while (!call.ended && call.offer !== offer) {
+        if (!(await this.connect(call, (media) => CallMedia.answer(stack, (offer = call.offer!), media)))) break;
+      }
       if (call.ended) throw new CliError("unavailable", "The call ended before it was answered");
-      await this.send(call.chat, { t: "a", ts: this.stamp(call.chat), o: call.offer!.ts, ...call.media!.local, v: 0 });
+      call.answering = false;
+      await this.send(call.chat, { t: "a", ts: this.stamp(call.chat), o: offer.ts, ...call.media!.local, v: 0 });
     } catch (error) {
       // Its call.incoming went out: call.ended does too, for the program (or hook) waiting on that call. The contact's
       // app still rings: the hang-up says this side could not connect (`r: "u"`), as an app's whose microphone was
@@ -651,7 +683,7 @@ export class CallManager {
     if (clearing) { clearTimeout(clearing); this.clearing.delete(chat); }
     const call: Call = {
       id: randomBytes(6).toString("hex"), chat, direction, state: "ringing", rate, video: false, offer: null, offerTs: 0,
-      offering: false, redials: 0, refusals: 0, reanswers: 0, ignoring: false, attempt: 0, answered: 0, answeredAt: 0, media: null, early: null, making: null, earlyTimer: null, socket: null, queue: null, startedAt: this.now, connectedAt: null, connectedTick: null, timer: null,
+      offering: false, redials: 0, refusals: 0, reanswers: 0, answering: false, ignoring: false, attempt: 0, answered: 0, answeredAt: 0, media: null, early: null, making: null, earlyTimer: null, socket: null, queue: null, startedAt: this.now, connectedAt: null, connectedTick: null, timer: null,
       watcher: null, stalledFrom: null, stalls: 0, ended: false,
     };
     this.calls.set(call.id, call);
