@@ -1588,10 +1588,11 @@ export class WalletOps {
 
   /**
    * A payment of mine for this request is out, or failed with its ecash not taken back yet (the contact may still
-   * redeem it): paying the request again would pay it twice.
+   * redeem it), or a pay-request for it is running (asking the mint for its Lightning quote, nothing saved yet): paying
+   * the request again would pay it twice.
    */
   requestPaidHere(requestId: string, linkId: string): boolean {
-    return this.desk.records().some(p=>p.kind==="payment" && p.requestId===requestId && p.linkId===linkId && p.state!=="reclaimed" && (p.state!=="failed" || !!p.token));
+    return this.desk.payingRequest(linkId, requestId) || this.desk.records().some(p=>p.kind==="payment" && p.requestId===requestId && p.linkId===linkId && p.state!=="reclaimed" && (p.state!=="failed" || !!p.token));
   }
 
   /** The wallets of a review's network read again after it moved money. */

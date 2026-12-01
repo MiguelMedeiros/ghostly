@@ -1649,6 +1649,10 @@ describe("when the prompt is refused or there is no device", () => {
     expect(pc.close).toHaveBeenCalledOnce();
     expect(stream.getTracks()[0].readyState).toBe("ended");
     expect(call.result.current.callState).toBe("idle");
+    // The chat says the call failed, and the contact who answered is told so (`r: "u"`), not left on "Connecting...".
+    expect(lines(call)).toEqual(["call_started", "call_failed"]);
+    expect(JSON.parse(call.published[call.published.length - 1]!)).toMatchObject({ t: "h", r: "u" });
+    expect(call.result.current.noPath).toBe(false);
   });
 });
 
