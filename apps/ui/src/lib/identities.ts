@@ -18,6 +18,8 @@ import { localProvider } from "./providerWords";
 import { useEngineState as usePlainEngineState, useEngineValue as usePlainEngineValue } from "./engineState";
 import type { Translate, TranslationKey } from "../contexts/I18nContext";
 import { useStoredSessions } from "../hooks/useStoredSessions";
+import { useOwnProofClock, useProofClock } from "../components/identities/proofClock";
+import { expiringFrom, expiringSoon } from "./proofWindow";
 
 const subscribeProviders = (listener: () => void) => {
   void loadIdentityProviders().catch(() => {});
@@ -142,15 +144,7 @@ export function receivedRefusal(error: string, t: Translate = english): string {
 export const currentStatus = (r: ReceivedIdentityView, now = Date.now() / 1000): IdentityStatus =>
   r.status === "verified" || r.status === "unconfirmed" ? (r.expiresAt <= now ? "expired" : r.status) : r.status;
 
-/**
- * When a proof counts as expiring soon: in its last week, or its last quarter when it was made for less
- * than a month (a 7-day proof is not "expiring" the day it is made).
- */
-export const expiringSoon = (p: { issuedAt: number; expiresAt: number }, now = Date.now() / 1000) =>
-  p.expiresAt > now && p.expiresAt - now < Math.min(7 * 86400, (p.expiresAt - p.issuedAt) / 4);
-
-/** When `expiringSoon` starts to hold (just after this time, in seconds). */
-export const expiringFrom = (p: { issuedAt: number; expiresAt: number }) => p.expiresAt - Math.min(7 * 86400, (p.expiresAt - p.issuedAt) / 4);
+export { expiringFrom, expiringSoon };
 
 /** Whole days left, at least 1 while it is still valid. */
 export const daysLeft = (expiresAt: number, now = Date.now() / 1000) => Math.max(1, Math.ceil((expiresAt - now) / 86400));
@@ -206,9 +200,12 @@ const subscribeSeen = (listener: () => void) => {
 
 /**
  * Whether the Identities item carries its dot. The account bar and a phone's tab bar ask, always on screen: they draw
- * again when the items change, not on every engine state.
+ * again when the items change, not on every engine state, and when a proof's time changes them by the clock alone (one of
+ * mine enters its last days or expires, a contact's unconfirmed one expires: proofClock.ts).
  */
 export function useIdentityAttention(): boolean {
+  useOwnProofClock();
+  useProofClock();
   const items = usePlainEngineValue(state => identityAttention(state));
   const seen = useSyncExternalStore(subscribeSeen, rawSeen);
   return unseenAttention(items, parseSeen(seen)).length > 0;
