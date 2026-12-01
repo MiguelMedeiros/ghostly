@@ -48,6 +48,7 @@ import { ReactAction, ReactionBar, ReactionChips } from "./chat/Reactions";
 import { myReaction, reactionChips } from "../lib/reactions";
 import { DeliveryStatus } from "./chat/DeliveryStatus";
 import { forwardedLabel } from "../lib/forward";
+import { isolate } from "../lib/ownStatus";
 import { PinIcon } from "./PinIcon";
 import { MessageCopyNote } from "./chat/MessageCopy";
 import { useMessageCopy } from "../hooks/useMessageCopy";
@@ -1322,7 +1323,7 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
             ref={bubbleRef}
             data-message-card
             role="group"
-            aria-label={appCard ? t("apps.card.label", { title: cardApp ? cardApp.title : appCard.title }) : cardLabel(t, card as ShownCard)}
+            aria-label={appCard ? t("apps.card.label", { title: isolate(cardApp ? cardApp.title : appCard.title) }) : cardLabel(t, card as ShownCard)}
             className={`status-card-surface w-full text-text-primary ${details ? "outline-2 outline-accent outline-offset-2" : ""}`}
             style={swipe.dx > 0 ? { transform: `translateX(${swipe.offset}px)` } : undefined}
           >
