@@ -24,8 +24,11 @@ const MARKER_CHARS = new Set(["*", "_", "~", "|"]);
 const PUNCT = /[\p{P}\p{S}]/u;
 const SPACE = /\s/u;
 const WORD = /[\p{L}\p{N}]/u;
-/** A combining mark, a joiner or a variation selector: part of the character before it. */
-const TRAIL = /[\p{M}\u200D]/u;
+/**
+ * A combining mark, a joiner, a variation selector or a tag (the end of a flag such as England's): part of the
+ * character before it.
+ */
+const TRAIL = /[\p{M}\u200D\u{E0020}-\u{E007F}]/u;
 
 /** The whole character that starts at `i` (an emoji is often two UTF-16 units), or undefined past the end. */
 function charAt(text: string, i: number): string | undefined {
