@@ -72,9 +72,14 @@ const TAKES_SDP: readonly string[] = ["offer", "answer", "restart"];
 
 const callAad = (groupId: string, epoch: number, sender: string) => JSON.stringify(["ghostly-group call-p2p", groupId, epoch, sender]);
 
-/** A presence or signal from `sender`, sealed for the group under the epoch's secret (base64url). */
+/**
+ * A presence or signal from `sender`, sealed for the group under the epoch's secret (base64url). Throws a RangeError
+ * when the sealed text would be over `MAX_P2P_CALL_BOX`, which every receiver drops: the bounds of a message count
+ * characters, the box counts its UTF-8 bytes, so an SDP of non-ASCII text can be in bounds and still not fit.
+ */
 export function sealGroupCallP2P(groupId: string, epoch: number, secretB64: string, sender: string, message: GroupCallP2PMessage): GroupCallP2PFrame {
   const { n, c } = encryptText(epochKeys(fromBase64Url(secretB64), groupId, epoch).message, callAad(groupId, epoch, sender), JSON.stringify(message));
+  if (c.length > MAX_P2P_CALL_BOX) throw new RangeError(`group-call-p2p message seals to ${c.length} characters, over ${MAX_P2P_CALL_BOX}`);
   return { t: GROUP_CALL_P2P_FRAME, g: groupId, e: epoch, n, c };
 }
 
@@ -153,8 +158,8 @@ export interface P2PCallParticipant {
 
 /**
  * What became of a frame: `ok`, or why it was dropped. `limited`: over the member's rate; `replayed`: its `seq` is not
- * above the last one of its session; `full`: the call already has `MAX_P2P_GROUP_CALL_PEERS` others; `unknown`: a
- * signal from a session not in the call.
+ * above the last one of its session; `full`: the call already has `MAX_P2P_GROUP_CALL_PEERS` members, this app
+ * counted while it is in the call; `unknown`: a signal from a session not in the call.
  */
 export type P2PCallVerdict = "ok" | "limited" | "replayed" | "full" | "unknown";
 
@@ -165,17 +170,31 @@ interface Bucket { tokens: number; at: number }
 
 /**
  * Who is in one group's peer-to-peer call, from the presences its members send: one session per member, at most
- * `MAX_P2P_GROUP_CALL_PEERS`, each out once `P2P_CALL_TTL_MS` pass without a word from it. The caller says who is a
- * member (a frame from anyone else never reaches it) and takes out whoever leaves the roster (`removeMember`).
- * When the call is full, a member not in it is refused, and those in it stay: who comes first is in.
+ * `MAX_P2P_GROUP_CALL_PEERS` members with this app while it is in the call (`join`, `leave`), each out once
+ * `P2P_CALL_TTL_MS` pass without a word from it. It holds only the others: an app never hears its own presence. The
+ * caller says who is a member (a frame from anyone else never reaches it) and takes out whoever leaves the roster
+ * (`removeMember`). When the call is full, a member not in it is refused, and those in it stay: who comes first is in.
  */
 export class GroupCallP2PBoard {
   private readonly active = new Map<string, P2PCallParticipant>();
   /** member → sessionId → last `seq`, oldest session first. */
   private readonly seqs = new Map<string, Map<string, number>>();
   private readonly buckets = new Map<string, Bucket>();
+  /** Whether this app is in the call, so it takes one of its places. */
+  private inCall = false;
 
   constructor(private readonly now: () => number = Date.now) {}
+
+  /** This app comes into the call: false, and it stays out, when the call already has `MAX_P2P_GROUP_CALL_PEERS`. */
+  join(): boolean {
+    this.expire();
+    if (this.active.size >= MAX_P2P_GROUP_CALL_PEERS) return false;
+    this.inCall = true;
+    return true;
+  }
+
+  /** This app goes out of the call and only watches it: its place is free for another member. */
+  leave(): void { this.inCall = false; }
 
   /** A presence or signal from `member`, already opened. */
   receive(member: string, message: GroupCallP2PMessage): P2PCallVerdict {
@@ -185,9 +204,15 @@ export class GroupCallP2PBoard {
     const sessionId = message.kind === "presence" ? message.sessionId : message.fromSessionId;
     const current = this.active.get(member);
     if (message.kind === "signal" && current?.sessionId !== sessionId) return "unknown";
-    if (message.kind === "presence" && message.action !== "leave" && !current && this.active.size >= MAX_P2P_GROUP_CALL_PEERS) return "full";
+    const others = MAX_P2P_GROUP_CALL_PEERS - (this.inCall ? 1 : 0);
+    if (message.kind === "presence" && message.action !== "leave" && !current && this.active.size >= others) return "full";
     if (!this.advance(member, sessionId, message.seq)) return "replayed";
-    if (message.kind === "signal") { current!.seenAt = now; return "ok"; }
+    if (message.kind === "signal") {
+      // A bye ends the session as a leave does; its `seq` stays, so nothing of it comes back.
+      if (message.signalType === "bye") this.active.delete(member);
+      else current!.seenAt = now;
+      return "ok";
+    }
     if (message.action === "leave") {
       if (current?.sessionId === sessionId) this.active.delete(member);
       return "ok";
@@ -238,7 +263,7 @@ export class GroupCallP2PBoard {
   }
 
   /** This app left the call, or the group: nobody is in it any more. */
-  clear(): void { this.active.clear(); this.seqs.clear(); this.buckets.clear(); }
+  clear(): void { this.active.clear(); this.seqs.clear(); this.buckets.clear(); this.inCall = false; }
 
   /** Who is in the call now, in the order this app heard them join, then by key. */
   participants(): P2PCallParticipant[] {

@@ -32,7 +32,7 @@ Here every member in the call holds one WebRTC connection ([601](601-webrtc-medi
 | `g` | The group id, base64url, 22 characters. |
 | `e` | The epoch whose secret seals `c`, a whole number of 0 or more. |
 | `n` | The 24-byte XChaCha20-Poly1305 nonce, base64url. |
-| `c` | The sealed message, base64url, at most 24,576 characters. A longer `c` is dropped before it is opened. |
+| `c` | The sealed message, base64url, at most 24,576 characters. A longer `c` is dropped before it is opened. The bounds below count characters and `c` counts UTF-8 bytes, so a message with non-ASCII text can be in bounds and still too long: a sender does not send it. |
 
 `c` is the JSON of one message (below) sealed under the message key of epoch `e` (`epochKeys(secret, g, e).message`, as group text is), with the additional data
 
@@ -90,7 +90,7 @@ Of two members in the call, the one whose member key sorts first, compared as st
 
 ## The call
 
-- **Size.** A call holds at most 8 members. An app does not join a call it sees with 8 in it, and says so. A receiver that already has 8 refuses a presence from a ninth member; those already in stay: who came first is in.
+- **Size.** A call holds at most 8 members. An app does not join a call it sees with 8 in it, and says so. A receiver that already has 8, itself counted while it is in the call (7 others), refuses a presence from a ninth member; those already in stay: who came first is in.
 - **Out.** A member not heard from for 30 seconds is out of the call, and its connection is closed. A `leave` or a `bye` takes it out at once. A member taken out of the group's roster is out of the call at once, and so is everything kept of it.
 - **Rate.** A receiver takes at most 40 frames in a burst from one member, and 10 more each second after; it drops the rest. A member flooding frames is held, and nobody else.
 - **Epochs.** A member seals with the newest epoch it holds and opens with the epoch a frame names, as for group text. A member removed from the group gets no later secret, so it can neither read nor send the call's frames once the others have moved.
@@ -111,7 +111,7 @@ Every member of the group, in the call or not, learns who is in it and what they
 
 ## Conformance
 
-A receiver opens a frame only under the epoch it names and for the member it came from, drops a `c` over 24,576 characters unopened, drops a message out of shape, drops a frame whose `seq` is not above the last of its session, refuses a ninth member, takes out a member unheard for 30 seconds, and holds a member over its rate. The offerer of two members is the one whose key sorts first.
+A receiver opens a frame only under the epoch it names and for the member it came from, drops a `c` over 24,576 characters unopened, drops a message out of shape, drops a frame whose `seq` is not above the last of its session, refuses a ninth member (itself counted while in the call), takes out a member on its `leave` or `bye`, takes out a member unheard for 30 seconds, and holds a member over its rate. The offerer of two members is the one whose key sorts first.
 
 ## Revision log
 

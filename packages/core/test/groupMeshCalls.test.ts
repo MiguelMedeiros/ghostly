@@ -54,6 +54,13 @@ describe("group-call-p2p frames", () => {
     expect(openGroupCallP2P(frame, secret, "not-a-key")).toBeNull();
   });
 
+  it("refuses to seal a message whose box would be over the size every receiver drops", () => {
+    // An all-ASCII SDP at its bound fits; the same count of two-byte characters seals past the box.
+    const fits = sealGroupCallP2P(G, 0, secret, ANA, signal(1, { sdp: "v".repeat(MAX_P2P_CALL_SDP) }));
+    expect(fits.c.length).toBeLessThanOrEqual(MAX_P2P_CALL_BOX);
+    expect(() => sealGroupCallP2P(G, 0, secret, ANA, signal(1, { sdp: "é".repeat(MAX_P2P_CALL_SDP) }))).toThrow(RangeError);
+  });
+
   it("refuses what is not a frame for this group", () => {
     const frame = sealGroupCallP2P(G, 1, secret, ANA, presence("heartbeat", 1));
     expect(groupCallP2PEpoch(frame, "BBBBBBBBBBBBBBBBBBBBBB")).toBeNull();
@@ -129,7 +136,7 @@ describe("GroupCallP2PBoard", () => {
     expect(b.receive(ANA, signal(4))).toBe("ok");
   });
 
-  it("holds at most 8 members, refuses the ninth and keeps those in", () => {
+  it("while this app only watches, holds 8 members, refuses the ninth and keeps those in", () => {
     const { b, tick } = board();
     const keys = Array.from({ length: MAX_P2P_GROUP_CALL_PEERS + 1 }, key);
     for (const k of keys.slice(0, MAX_P2P_GROUP_CALL_PEERS)) { expect(b.receive(k, presence("join", 1, "session-xx"))).toBe("ok"); tick(1); }
@@ -142,6 +149,33 @@ describe("GroupCallP2PBoard", () => {
     expect(b.receive(keys[1], presence("leave", 2, "session-xx"))).toBe("ok");
     expect(b.receive(ninth, presence("join", 3, "session-xx"))).toBe("ok");
     expect(b.participants()).toHaveLength(MAX_P2P_GROUP_CALL_PEERS);
+  });
+
+  it("while this app is in the call, holds 7 others: the 8th other is refused", () => {
+    const { b, tick } = board();
+    const keys = Array.from({ length: MAX_P2P_GROUP_CALL_PEERS }, key);
+    expect(b.join()).toBe(true);
+    for (const k of keys.slice(0, MAX_P2P_GROUP_CALL_PEERS - 1)) { expect(b.receive(k, presence("join", 1, "session-xx"))).toBe("ok"); tick(1); }
+    const eighth = keys[MAX_P2P_GROUP_CALL_PEERS - 1];
+    expect(b.receive(eighth, presence("join", 1, "session-xx"))).toBe("full");
+    expect(b.participants()).toHaveLength(MAX_P2P_GROUP_CALL_PEERS - 1);
+    // Once this app leaves, it only watches and the place is free.
+    b.leave();
+    expect(b.receive(eighth, presence("join", 2, "session-xx"))).toBe("ok");
+    // With 8 others in, this app does not join.
+    expect(b.join()).toBe(false);
+    expect(b.receive(key(), presence("join", 1, "session-xx"))).toBe("full");
+  });
+
+  it("a bye takes its sender out at once, and its session does not come back", () => {
+    const { b } = board();
+    b.receive(ANA, presence("join", 1));
+    b.receive(BO, presence("join", 1, "session-bo"));
+    expect(b.receive(ANA, signal(2, { signalType: "bye", sdp: undefined }))).toBe("ok");
+    expect(b.participants().map((p) => p.member)).toEqual([BO]);
+    expect(b.receive(ANA, signal(3))).toBe("unknown");
+    expect(b.receive(ANA, presence("heartbeat", 2))).toBe("replayed");
+    expect(b.participants().map((p) => p.member)).toEqual([BO]);
   });
 
   it("takes out a member not heard from for 30 s; a heartbeat keeps it in", () => {
