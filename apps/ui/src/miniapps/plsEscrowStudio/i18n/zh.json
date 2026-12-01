@@ -149,7 +149,11 @@
     "composerErrorNext": "请检查费用金额、字段和 64 位十六进制签名私钥。",
     "saveKeyTitle": "请立即保存此签名私钥。",
     "saveKeyNext": "若丢失该密钥，您将无法裁决争议或关闭此列表。",
-    "copySecretKey": "复制签名私钥"
+    "copySecretKey": "复制签名私钥",
+    "defaultPubTitle": "Signet 技术托管仲裁员",
+    "defaultPubSummary": "面向 Signet 与 Testnet4 的独立 2-of-3 争议审查。",
+    "defaultPubDesc": "对照合约条款核验 WISP 501/503 交付物的 SHA-256 摘要。",
+    "importSuccess_one": "已校验并导入 {{count}} 条签名 pls-market/1 条目。"
   },
   "evidence": {
     "heading": "WISP 501 / 503 争议证据与 SHA-256 校验器",
@@ -181,9 +185,13 @@
     "stepLockbox": "4. Witness v1 Taproot 锁箱地址",
     "stepEvidence": "5. 争议证据包汇总摘要",
     "fileSizeError": "已拒绝 {{name}}。证据文件大小必须介于 1 字节至 100 MiB 之间。",
-    "filesDroppedNotice": "已跳过 {{dropped}} 个超出上限的文件；每次争议最多保留 {{max}} 项证据。",
+    "fileReadError": "无法读取 {{name}}。请重新选择，或选择保存在此设备上的副本。",
+    "filesDroppedNotice": "已跳过 {{count}} 个超出上限的文件；每次争议最多保留 {{max}} 项证据。",
     "disputeErrorTitle": "争议预览尚未完整。",
-    "disputeErrorNext": "请输入争议原因并在上方至少添加一项证据。"
+    "disputeErrorNext": "请输入争议原因并在上方至少添加一项证据。",
+    "defaultDisputeReason": "交付物校验和与约定规格不一致。",
+    "unnamedFile": "未命名文件",
+    "filesDroppedNotice_one": "已跳过 {{count}} 个超出上限的文件；每次争议最多保留 {{max}} 项证据。"
   },
   "copyFailedTitle": "无法复制到剪贴板。",
   "copyFailedNext": "请手动选中文本并复制。"

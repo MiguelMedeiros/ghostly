@@ -4,6 +4,137 @@
 
 <!-- Notes for the next release. A new entry goes in docs/changelog/unreleased/ (one file per change, see docs/changelog/unreleased/README.md), not here: tools/scripts/bump-version.mjs adds those files below at release and turns this heading into the version. Editing a line already here is fine. -->
 
+## 1.16.1
+
+### Fixed
+
+**Android**
+
+- In the Android app, Save a copy works again after Ghostly was swiped away in Recents with the Save picker open while it stayed connected or moved a file. Until Android closed the app for good, every Save did nothing and said nothing.
+
+**Apps**
+
+- A Mini-App that runs on after its update gets its own version's `icon.png` from `ghostly.file`, not the new version's, and a version stopped by a revocation or a store's removal gets no icon either, as with its other files.
+- An install screen whose Install is refused and that reads the app again (left open over 10 minutes, or what it asks or its store's hold changed meanwhile) now says only why that version can't be installed when the new read is revoked, removed or already installed. Before, "Check the app again" or "Look at it again before you install it" stood next to that line with only Cancel left.
+- An app that saves a value without waiting and then reads it back gets the new value, and its list of keys includes a key it just saved. Before, the read could return the old value.
+- An app update that waited for new permissions installs by itself once a version installed meanwhile already asks for them: before, it kept waiting for an Update press that listed no permissions, at every check.
+- In PLS Escrow Studio, translate the Arbitrator Directory composer and Dispute Evidence defaults across all 8 languages, format evidence file sizes and Inspector network names in the active language, isolate filenames and bech32m identifiers in Arabic RTL messages, use singular and plural forms instead of parenthetical `(s)`, and raise the mobile evidence file picker height to 44px.
+- In PLS Escrow Studio, the Market tab checks each listing's signature once instead of again at every redraw, so typing anywhere in the Studio no longer slows down with a long market (about a fifth of a second per key at 200 listings before).
+- In PLS Escrow Studio, keep the header and Close button on screen on a 320px phone at 200% text size, move initial keyboard focus onto the active tab when the Studio finishes loading, and recover with a local retry notice inside the dialog if its file fails to fetch.
+- In PLS Escrow Studio, Open in Inspector and a Market arbitrator's Select leave the keyboard focus on the tab they open, not on the page: the next Tab goes on from there instead of starting over at Close.
+- PLS Escrow Studio's Evidence says which picked file it could not read (moved or deleted since the pick, or not saved on the device) and keeps the other files of the same pick. Before, such a file made the whole pick do nothing, with nothing said, and the same file could not be picked again.
+
+**Everywhere**
+
+- In Arabic, Settings → Network quotes a refused relay or TURN address the way it was typed: an address ending in "/" no longer shows the slash before it.
+- In Arabic, the next step after inviting a contact whose app takes only small groups, or after a message reached its edit limit, names the cap in the plural form its number takes ("8 أعضاء", "100 تعديل").
+- A contact's shared app and a received file decode their chunks with the browser's own base64 reader where it has one, about 8 times faster (32 MB went from about 200 ms to 25 ms of the page's time).
+- Opening a contact's identities in a chat while offline before its file was cached (or after a deploy replaced it) now shows a local retry notice with Try again, Reload, and Close instead of taking down the whole app.
+- A private group's members list no longer offers a contact you blocked to invite: your app drops their answer, so the invitation waited for nothing and held one of the group's places until it ran out.
+- On a phone, a group link's Turn on the link, in the Share dialog and in the members panel, is as tall as a thumb's tap, as Share, Copy, New link and Turn off are: it was 36 px.
+- A group's Share dialog whose link is turned off while it is open (by you, or by the admin under a community member) no longer keeps saying at its top that whoever opens the link joins: the line under the link says it is off.
+- In Safari with website data blocked, the Install Ghostly hint above the chat list no longer comes back once you close Safari's install steps with Got it, whether you opened them from the hint or after Not now.
+- In Arabic on a Mac, the hint under Join and Add this device when the clipboard could not be read or was empty names the paste keys in their order, ⌘V; the keys were drawn reversed, as V⌘.
+- Opening Companion Sync on Profile, the composer's identity picker, Add an identity, or a Lightning address payment while offline before its file was cached (or after a deploy replaced it) now shows a local retry notice with Try again, Reload, and Close instead of taking down the whole app.
+- An invite, a group's or community's link or a device code pasted with Japanese, Chinese or Arabic punctuation around it (`「…」`, `…。`, `参加：…`, `…،`, `…؟`), inside `¿…?`, or with the direction marks a right-to-left chat copies with a link, is read. It was refused, while the same paste with Latin quotes and marks was read.
+- An invite, a group's link or a device code pasted inside German, Czech or Danish quotes („…“, ‚…‘, »…«) is read. It was refused as a typo, while “…” and «…» were read.
+- A page shared to Ghostly whose link the text spells as typed (…/Bücher, bücher.example) and the share sends as the browser writes it (…/B%C3%BCcher, xn--bcher-kva.example) puts the link in the message once, not twice.
+- A shared app that redirects to its own address under the other name for this machine (shared as `localhost:3000`, redirecting to `http://127.0.0.1:3000/login`, or the reverse) now opens that page for the contact, instead of failing with "The service redirected outside of the shared target". The redirect still goes only to the shared app's port.
+- On a phone, a video's round Save in its corner takes a tap on 44 × 44 px, as the other buttons in a chat's pictures, audio and voice messages do, not on its 32 px circle only.
+
+**Wallets**
+
+- A screen reader names the Cashu card's History list ("History") when the keyboard moves into it to scroll, and an empty History is no longer an empty stop for the Tab key.
+- Sending a Cashu token in a currency such as USD or EUR no longer asks "Send 21 USD?" for 21 cents: the question leaves the amount out, as the token's card does, since such a token counts in cents.
+- In the browser extension, a payment that changes (a request paid, withdrawn or put back) no longer sends every payment this device keeps to each open Ghostly tab again: only the payments that changed go (about 1.3 KB instead of 1.6 MB at 5,000 payments, two or three times per Cashu send).
+- On a CLI profile with a passphrase, each wallet refresh and each payment of a request no longer decrypts the prepared ecash of every payment review the profile ever made only to read the reviews (8 ms instead of 92 ms at 1,000 reviews, 50 ms instead of 465 ms at 5,000).
+- On Testnet, a payment's error in the chat says "test sats", in every language: a group request another member paid first ("150 test sats came back"), not enough in the wallet for the fee, and the amount limit no longer name plain sats.
+- The message for an amount above a wallet's limit writes that limit the way the app's language groups digits: "1.000.000" in Portuguese, Spanish and Italian, "1 000 000" in French, no longer "1,000,000" in every language.
+
+**Chat**
+
+- After the device's time zone changes with a chat open, today's messages stay under one Today instead of splitting into two days.
+- A formatting mark right next to an emoji works: `*nice*🔥`, `🔥*nice*`, `_hi_😀` and `||secret||🤫` show (a flag such as 🏴󠁧󠁢󠁥󠁮󠁧󠁿 too) bold, italic and a spoiler, in the chat and in the chat list, instead of their raw `*`, `_` and `||`.
+- In every light theme, a chat's "You joined the chat" and "<name> joined the chat" lines and their time read clearly again: the chat wallpaper's pattern showed through their pale blue pill and took the words under 4.5:1 contrast (3.7:1 at worst in Classic light). The pill now sits on the theme's own surface.
+- In a dark Windows Contrast theme (forced colors), a chat search's found words now read black on the system's own yellow mark, instead of black on a dark olive tint, about 2:1.
+- In the Desktop app, deleting a chat's newest message (for you or for everyone) no longer reads the whole chat to keep its place in the chat list, so it is as quick in a chat of many thousand messages as in a short one.
+- In the Desktop app, messages sent at the same millisecond whose ids carry an emoji or a character from the top of
+  the Unicode range now show in a chat in the same order as in the web app and the CLI.
+- An escrow on Signet or Mutinynet no longer asks the other network's block explorer when its own one is down. Mutinynet is a chain of its own, so that explorer had never seen the escrow: the escrow card showed it unfunded (or a spent one unspent), and a transaction sent then went to the wrong network. Signet now falls back to blockstream.info's Signet explorer, and Mutinynet, which has one public explorer, reports that explorer's error instead of an answer from the other chain.
+- A link written inside German, Czech, Danish, Swiss or French quotes („https://example.com/a“, »…«, ‹…›) ends before the closing quote. It kept the quote, so tapping it opened another page (…/a%E2%80%9C), and its preview came from that page. Shared to Ghostly from another app with its link, the text no longer gets that link again under it.
+- Web and extension: when the reaction a chat list line quotes is taken back, the line goes back at once to the reaction before it that still stands, or to the last message, instead of after a reload.
+- In a Windows Contrast theme (forced colors), your own reaction under a message, and the emoji you chose in the reaction bar, are filled with the system's highlight colour, instead of looking like the contact's.
+- Coming back to Ghostly's tab or window no longer reconnects every live link to the relays, so they no longer send each chat's contact record again at every return (about 150 KB with 200 chats).
+- Coming back to Ghostly after a relay's live connection died silently while you were away (a network that dropped it without a word) no longer leaves contacts' new addresses unread for about a minute: the kept connection is checked at once and opened again within 5 seconds when it does not answer.
+
+**CLI**
+
+- `ghostly companion` now syncs a pin or unpin you make in a 1:1 chat on the CLI to your other devices. Only the contact's pins reached them, so after you unpinned a contact's message there, your other devices still showed it pinned.
+- Deleting the newest message of a long chat in the CLI no longer reads the whole chat to update its last message
+  times.
+- `ghostly daemon --detach` and `ghostly daemon`, while a `ghostly listen` runs the profile as its daemon, no longer say
+  "A daemon already runs": they name the listen and its process, and say that `ghostly daemon restart` puts a daemon in
+  its place.
+- `ghostly escrow list`, `escrow market list` and `escrow status` run with no daemon no longer read every chat's whole
+  history before they answer: 1.3 s instead of 2.3 s with 50,000 messages.
+- `ghostly file save` on a disk that is filling up no longer leaves a file cut short while saying it saved it whole. It writes the rest of each part the disk took only partly, or fails as a full disk (naming the file) and leaves nothing behind, as `profile backup` and `profile restore` already do.
+- In the CLI, messages sent at the same millisecond whose ids carry an emoji or a character from the top of the
+  Unicode range now come back from reply, wire id, file and payment lookups and from short searches in the same order
+  as in the rest of the app.
+- A CLI companion that restarts (or runs a one-shot command) no longer writes its own older nick, profile settings or chat names back over a newer change made on a sibling device. Before, each start sent them again as the newest, so a nick changed in the app went back to the old one on every device. A change made on the CLI itself still goes out as before.
+
+**Groups**
+
+- In a community, catching up a member who was away while many people joined, or sending a welcome again to someone whose first one was lost, no longer freezes the answering member's page for a tenth of a second or more.
+- When a member edits a group message to take your mention out and your CLI companion gets the edit first, the web and Desktop apps now drop the group's "@" too instead of keeping it for good.
+- In a private group, a pin by someone removed from the group no longer comes back from your other device through Companion Sync once it is gone here.
+- A group's or community's code with a character lost, pasted in Join inside „…“, ‚…‘, ‹…›, backticks or braces, is said as "This link to a group does not work. Ask for the link again.", as it already was in plain quotes, not as a damaged invite.
+
+**Devices**
+
+- Profile → Companion sync: a pairing code, key, shared secret or name that Save companion refuses is now said in the app's language with what to do next (copy the code again, leave the secret empty, revoke one first). Before, it showed the engine's own English with its code in front ("companion-bad-key: peerKey must be a 52-char z-base-32 deviceId…") in every language.
+- With Companion sync on, the Devices screen's status refresh every 5 seconds no longer copies everything Companion sync keeps just to count it (~27 ms → under 1 ms each time at 50,000 synced messages).
+- Companion sync's counts read right at 0, 1 and many in every language, in plain words: "Synced (chats, groups, contacts): 1 · Changes kept: 1" and "Changes to send: 0 · Synced: 1", not "1 synced scopes · 1 buffered deltas" and "0 pending · 1 scopes".
+- With the profile on more than one device, the active device runs Companion sync again after it starts or takes the profile: it connects to its paired companions instead of showing Companion sync off with none paired while the companions saw it offline.
+- Profile → Companion sync keeps the keyboard's focus: Pair companion puts it in the code field, closing the form with Save companion or Cancel and confirming a revoke put it on Pair companion, and the on/off switch keeps it while it turns sync on or off. Before, each left it on the page, so the next Tab started from the top.
+- With the profile on more than one device, Profile → Companion sync on the active device shows its pairing while the device has not read whose turn it is yet, instead of showing it off with no companion; turning it on or pairing there keeps the device's companion identity and its paired companions, rather than replacing them with a new identity the companions don't know.
+
+**Transports**
+
+- A chat on DHT only, set to Iroh (or the HyperDHT) while that transport could not start (Iroh's relay out of reach), is refused and keeps the connection choice it had. Before, the chat said the refused transport was chosen while it ran on Automatic, nothing moved it there once that transport was back, and the next start did, unasked.
+
+**Identities**
+
+- Two lookups of the same DID at once (two cards in a chat, or two proofs of one did:web checked together) no longer fail with "This operation was aborted" when the first one is closed or runs out of time: the other looks the DID up again on its own.
+- With many chats and identities listed in the profile's DID, each change of a chat's identities (a proof presented, checked or shared) no longer has the app go over every chat again for each listed identity (~55 ms → ~2 ms at 2,000 chats with 32 listed).
+
+**Calls**
+
+- After you leave a group's call, its header no longer shows what the call's node said before you joined (such as "Start call" while others are still in the call) for up to 15 seconds: it shows "Join call", as when the call's state is not known, until the node is asked again.
+- In the Android app, the first group call no longer begins muted with a microphone error: it asked for notifications while joining, and Android, which takes one permission ask at a time, dropped the microphone's. Notifications are now asked for once the microphone is on, or refused.
+- A group admin turning on end-to-end sealing during a group call no longer drops everyone in it with "the call's key isn't here": the call joins again sealed once the key is in, its window staying open, and never unsealed meanwhile. In a browser that can't seal call media, the call ends saying so, as Join call does.
+- A call you placed that rings out while the app is locked now says "No answer" on the lock screen to a screen reader. Its card used to go with nothing said, and the chat's own "No answer" was gone by the time you unlocked.
+
+**Relays**
+
+- A self-hosted Pkarr relay no longer keeps holding keys for a WebSocket it has already closed (left idle with no keys, or let go to make room for another address) when that socket's subscribe arrives just after: the keys counted against the address until the relay restarted, so its clients were refused with "At most 512 keys per address". With 1,024 clients subscribing at once after a restart, 17 of them could never subscribe again.
+
+### For developers
+
+**CI**
+
+- `bump-version.mjs` refuses a bump with a file it would not change (already at the new version, or a format its pattern no longer matches) before it writes any file: it used to have rewritten every package.json and the crate by then.
+
+**Dependencies**
+
+- cross-spawn 7.0.6 → 7.1.2 in the repository's and the website's lockfiles (GHSA-ghv9-86vm-4v8m, command injection on Windows when spawning batch files; a development dependency only), so the dependency scan is green again.
+
+**Tests**
+
+- `npm run check:desktop-bundle` with `VITE_TRANSLATE=1` checks again that the Desktop build carries the four commands the translation module asks of Rust. It read only calls written as `invoke("...")`, and that module sends its commands through a helper of its own, so with the flag on the check asked nothing more of the bundle. A module behind a build flag in which the check finds no command now fails it.
+- Three unit tests stop waiting out real time they do not measure: two chat list tests in `chatPageSync.test.tsx` pass the 3 s refresh polls on fake time (3.45 s -> 0.3 s each), and the CLI's clipboard guard test in `serviceHost.test.ts` gives its fake page the length its body has, so the last request no longer waits 6 s for bytes that never come (6.1 s -> 0.1 s).
+- The extension's payments-delta test measures each change without the wallet, which the sink sends again whenever the engine refreshes it: a refresh landing between two posts on a slow runner made it fail (6,548 B against 2,130).
+
 ## 1.16.0
 
 Ghostly 1.16 brings 2-of-3 Bitcoin Taproot escrows (WISP 208) on test networks to chats, groups, the CLI and a new built-in PLS Escrow Studio app, checks community membership history about fourteen times faster when joining by link, reconnects open chats right away when you return to the app, and hardens companion sync.

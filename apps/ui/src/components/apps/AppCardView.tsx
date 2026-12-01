@@ -102,10 +102,14 @@ export function AppCardView({ card, mine, contact, linkId, peerKey, time, marks 
     setError(null); setOpening(runAnyway ? "anyway" : "open");
     const lacked = app?.run.status === "needs-files";
     // Refused (removed or revoked since the list was read): the list is read again first, so the card says Stopped,
-    // and offers Run anyway only for a store's removal, as the Apps page then does.
+    // and offers Run anyway only for a store's removal, as the Apps page then does. Refused as the contact was blocked
+    // meanwhile (the chat did not close): the blocked line says why, and nothing is left to say after Unblock.
     void openApp(card.ref, linkId, { runAnyway })
       // Opening is what fetched its files (a restored profile): every screen's list says so, and the icon shows.
-      .then(() => { if (lacked) void refreshInstalledApps(); }, async (e: unknown) => { await refreshInstalledApps(); setError(appErrorText(e, t)); })
+      .then(() => { if (lacked) void refreshInstalledApps(); }, async (e: unknown) => {
+        await refreshInstalledApps();
+        if (appsBlock(servicesPlatform?.getPeer(peerKey)) !== "blocked") setError(appErrorText(e, t));
+      })
       .finally(() => setOpening(null));
   };
   return (

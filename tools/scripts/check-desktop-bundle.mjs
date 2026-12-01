@@ -82,18 +82,23 @@ const own = [
 ].filter((path) => /\.tsx?$/.test(path));
 const wanted = new Map();
 const flagged = new Set();
+// A call into Rust by its name: Tauri's `invoke`, or the `ask` translate.ts sends each of its commands through.
+const INVOCATION = /\b(?:invoke|ask)\s*(?:<[\s\S]*?>)?\s*\(\s*"([^"]+)"/g;
 for (const [path, flag] of Object.entries(BEHIND_A_BUILD_FLAG)) {
   if (!existsSync(join(root, path))) problems.push(`${path} is gone - drop it from BEHIND_A_BUILD_FLAG.`);
-  else if (process.env[flag] !== "1") flagged.add(join(root, path));
+  else if (![...readFileSync(join(root, path), "utf8").matchAll(INVOCATION)].length) {
+    // Flag on or off: with none found, the flag would ask nothing of the bundle.
+    problems.push(`${path} is behind ${flag}, and the check finds no command of it - has its call into Rust changed shape?`);
+  } else if (process.env[flag] !== "1") flagged.add(join(root, path));
 }
 for (const path of own) {
   const source = readFileSync(path, "utf8");
   if (flagged.has(path)) {
-    for (const [, needle] of source.matchAll(/\binvoke\s*(?:<[\s\S]*?>)?\s*\(\s*"([^"]+)"/g)) wanted.set(needle, null);
+    for (const [, needle] of source.matchAll(INVOCATION)) wanted.set(needle, null);
     continue;
   }
   const found = [
-    ...source.matchAll(/\binvoke\s*(?:<[\s\S]*?>)?\s*\(\s*"([^"]+)"/g),
+    ...source.matchAll(INVOCATION),
     ...source.matchAll(/\bprotocol:\s*"([^"]+)"/g),
   ];
   for (const [, needle] of found) wanted.set(needle, relative(root, path));

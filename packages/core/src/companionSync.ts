@@ -1637,6 +1637,11 @@ export class CompanionSyncEngine {
     return Boolean(this.scopes.get(scope)?.items.get(itemId)?.deleted);
   }
 
+  /** Returns the winning record for `(scope, itemId)`, a deleted tombstone too, or undefined when there is none. */
+  getWinning(scope: CompanionScope, itemId: string): CompanionDeltaRecord | undefined {
+    return this.scopes.get(scope)?.items.get(itemId);
+  }
+
   /** Returns the current materialized non-deleted record for `(scope, itemId)`, or undefined. */
   getItem(scope: CompanionScope, itemId: string): CompanionDeltaRecord | undefined {
     const item = this.scopes.get(scope)?.items.get(itemId);

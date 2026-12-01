@@ -866,10 +866,17 @@ export interface KeptPictures {
 export interface KeptViews { links?: string[]; edges?: string[]; groups?: string[]; members?: string[] }
 
 /**
- * A state as a client across a copying boundary gets it (`copyingSink`, the extension's port): `payments` and `wallet`
- * are left out when they are the ones that client was sent last, and so is each picture (`keptPictures`) and each chat's,
- * group edge's and group's view (`keptViews`); the page keeps those.
+ * The payments a posted state left out as the ones that client was sent last: the state's `payments` holds only the
+ * payments that changed or are new since, in the engine's order after the ones the page has; `gone` names the ones no
+ * longer kept. The page keeps the rest from the state before. A state whose payments are in another order goes whole.
  */
-export type PostedState = Omit<EngineState, "payments" | "wallet"> & Partial<Pick<EngineState, "payments" | "wallet">> & { keptPictures?: KeptPictures; keptViews?: KeptViews };
+export interface KeptPayments { gone: string[] }
+
+/**
+ * A state as a client across a copying boundary gets it (`copyingSink`, the extension's port): `payments` and `wallet`
+ * are left out when they are the ones that client was sent last, and so is each payment that is (`keptPayments`), each
+ * picture (`keptPictures`) and each chat's, group edge's and group's view (`keptViews`); the page keeps those.
+ */
+export type PostedState = Omit<EngineState, "payments" | "wallet"> & Partial<Pick<EngineState, "payments" | "wallet">> & { keptPictures?: KeptPictures; keptViews?: KeptViews; keptPayments?: KeptPayments };
 /** What a page hears from the peer: an event, a state that may leave out what it already has, or an answer. */
 export type PostedEvent = Exclude<EngineEvent, { kind: "state" }> | { kind: "state"; state: PostedState } | RpcResponse;

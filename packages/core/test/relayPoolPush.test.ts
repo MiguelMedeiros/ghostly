@@ -764,6 +764,28 @@ describe("RelayPool live push integration with pkarr-relay", () => {
     }, 15_000);
   }
 
+  // Every return to the app reset the relays as a network change does: the pushed streams opened again and the relay
+  // sent a snapshot of every chat's key each time (200 chats: 200 snapshots, ~150 KB of the address's byte budget).
+  it("a return to the app keeps the pushed stream: the relay sends no snapshot of its keys again, and pushes still come", async () => {
+    const { url, relay } = await spawnPushRelay();
+    const writer = new RelayPool({ relays: [url], push: false, requestsPerMinute: Infinity, log: () => {} });
+    const reader = new RelayPool({ relays: [url], requestsPerMinute: Infinity, log: () => {} });
+    cleanups.push(() => writer.close(), () => reader.close());
+    const identities = Array.from({ length: 20 }, () => createIdentity());
+    await Promise.all(identities.map((id, idx) => writer.publish(id, [{ label: "_v", value: `v-${idx}` }])));
+    const got: string[] = [];
+    for (const id of identities) reader.subscribeKey(id.pubKeyZ32, (packet) => { got.push(String(packet.records[0]?.value)); }, { automatic: true });
+    await waitFor(() => identities.every((id) => reader.isPushed(id.pubKeyZ32)) && relay.stats().pushEventsSent === identities.length);
+
+    for (let i = 0; i < 3; i++) reader.networkChanged({ returned: true });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(relay.stats().pushEventsSent).toBe(identities.length);
+    expect(identities.every((id) => reader.isPushed(id.pubKeyZ32))).toBe(true);
+
+    await writer.publish(identities[0]!, [{ label: "_v", value: "after-return" }]);
+    await waitFor(() => got.includes("after-return"));
+  });
+
   it("keeps freshReadMs for signal, awaited, and resume reads even on all-push pools", async () => {
     const { url: pushUrl, relay: pushRelay } = await spawnPushRelay();
 

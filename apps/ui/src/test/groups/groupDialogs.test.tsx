@@ -381,6 +381,15 @@ describe("GroupMembersDialog", () => {
     expect(engine.callsTo("inviteToGroup")).toEqual([{ groupId: "group-1", linkId: "link-carol" }]);
   });
 
+  it("offers no blocked contact to invite: my app drops its accept, so the invitation would wait for nothing", () => {
+    const group = groupView({ status: "active", isAdmin: true, members, memberLinks: { "link-alice": ALICE } });
+    members_(group, [
+      paired({ id: "link-carol", label: "Carol" }),
+      paired({ id: "link-dan", peerNick: "Dan", blocked: true }),
+    ]);
+    expect(screen.getAllByTestId("group-invite-contact").map(c => c.dataset.link)).toEqual(["link-carol"]);
+  });
+
   // It was 24 px tall on a phone, under the members' 44 px Hand over admin and Remove.
   it("Invite is a thumb's height on a phone, as a member's Remove is", () => {
     members_(groupView({ status: "active", isAdmin: true, members }), [paired({ id: "link-carol", label: "Carol" })]);

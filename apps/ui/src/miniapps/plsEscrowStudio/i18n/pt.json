@@ -125,7 +125,7 @@
     "importLabel": "Cole um ou mais blocos ```pls-market de um grupo ou conversa",
     "importPlaceholder": "```pls-market\n{\"kind\":\"pls-market/1\", ...}\n```",
     "importButton": "Verificar e Adicionar ao Diretório",
-    "importSuccess": "{{count}} anúncio(s) assinado(s) pls-market/1 verificado(s).",
+    "importSuccess": "{{count}} anúncios assinados pls-market/1 verificados.",
     "publishHeading": "Publicar ou Encerrar Anúncio Assinado",
     "publishIdLabel": "ID do Anúncio (pls-...)",
     "publishTypeLabel": "Tipo de Anúncio",
@@ -149,12 +149,16 @@
     "composerErrorNext": "Confira a taxa, os campos e a chave secreta hexadecimal de 64 caracteres.",
     "saveKeyTitle": "Guarde esta chave de assinatura agora.",
     "saveKeyNext": "Sem ela, você não poderá decidir disputas nem encerrar este anúncio depois.",
-    "copySecretKey": "Copiar chave de assinatura"
+    "copySecretKey": "Copiar chave de assinatura",
+    "defaultPubTitle": "Árbitro Técnico de Custódia Signet",
+    "defaultPubSummary": "Revisão independente de disputas 2-de-3 em Signet e Testnet4.",
+    "defaultPubDesc": "Verifica resumos SHA-256 WISP 501/503 dos entregáveis conforme os termos do contrato.",
+    "importSuccess_one": "{{count}} anúncio assinado pls-market/1 verificado."
   },
   "evidence": {
     "heading": "Evidências de Disputa WISP 501 / 503 e Verificador SHA-256",
     "help": "Calcule o hash SHA-256 de arquivos locais ou declarações de texto diretamente no navegador. Nada é enviado para servidores externos.",
-    "filePickerLabel": "Calcular Hash de Arquivo(s) Local(is) (sem upload)",
+    "filePickerLabel": "Calcular Hash de Arquivos Locais (sem upload)",
     "statementLabel": "Declaração ou Texto de Entrega para Hash",
     "statementPlaceholder": "Cole notas de entrega, log de compilação ou declaração...",
     "statementNameLabel": "Nome do Anexo da Declaração",
@@ -181,9 +185,13 @@
     "stepLockbox": "4. Endereço do Cofre Taproot Witness v1",
     "stepEvidence": "5. Resumo do Pacote de Evidências de Disputa",
     "fileSizeError": "Arquivo {{name}} rejeitado. Arquivos de evidência devem ter entre 1 byte e 100 MiB.",
-    "filesDroppedNotice": "{{dropped}} arquivo(s) extra ignorado(s); no máximo {{max}} itens de evidência são mantidos por disputa.",
+    "fileReadError": "Não foi possível ler {{name}}. Escolha de novo, ou uma cópia salva neste aparelho.",
+    "filesDroppedNotice": "{{count}} arquivos extras ignorados; no máximo {{max}} itens de evidência são mantidos por disputa.",
     "disputeErrorTitle": "A prévia da disputa está incompleta.",
-    "disputeErrorNext": "Informe o motivo da disputa e adicione pelo menos uma evidência acima."
+    "disputeErrorNext": "Informe o motivo da disputa e adicione pelo menos uma evidência acima.",
+    "defaultDisputeReason": "O hash do entregável difere da especificação combinada.",
+    "unnamedFile": "arquivo sem nome",
+    "filesDroppedNotice_one": "{{count}} arquivo extra ignorado; no máximo {{max}} itens de evidência são mantidos por disputa."
   },
   "copyFailedTitle": "Não foi possível copiar para a área de transferência.",
   "copyFailedNext": "Selecione o texto e copie manualmente."

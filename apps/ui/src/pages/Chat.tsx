@@ -14,7 +14,11 @@ import { setCallNoPath, useCallNoPath } from "../lib/callNoPath";
 import { asksEachAlone } from "../desktop/androidMediaDenied";
 import { createPortal } from "react-dom";
 import { ChatHoldDialog, ChatHoldLine } from "../components/ChatHoldDialog";
-const ContactIdentitiesPanel = lazy(() => import("../components/identities/ContactIdentitiesPanel").then(m => ({ default: m.ContactIdentitiesPanel })));
+const ContactIdentitiesPanel = lazyPart(
+  () => import("../components/identities/ContactIdentitiesPanel").then(m => m.ContactIdentitiesPanel),
+  { dialog: true, closeOf: p => p.onClose },
+);
+import { lazyPart } from "../components/LazyPart";
 import { FaceCorner, IdentityMenuItem, IdentityStack } from "../components/identities/ContactMarks";
 import { shownContactName, useChosenProfile, useContactFace } from "../components/identities/contactFace";
 import { providerLabel } from "../lib/identities";
@@ -53,6 +57,7 @@ import { leftOn, useChatScroll, type ScrollRow } from "../hooks/useChatScroll";
 import { useRowWindow } from "../hooks/useRowWindow";
 import { JumpToLatest } from "../components/chat/JumpToLatest";
 import { DaySections } from "../components/chat/DaySections";
+import { useZone } from "../hooks/useZone";
 import { useWebRTC } from "../hooks/useWebRTC";
 import { useCallDevices } from "../hooks/useCallDevices";
 import { preferredDevice } from "../lib/mediaDevices";
@@ -516,7 +521,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
         addSystemMessage({ id: `me_${timestamp}`, text, sender: "me", timestamp, paymentId });
         return null;
       } catch (e) {
-        return problemText(e, t);
+        return problemText(e, t, "generic", network);
       }
     },
     [wallet, peerKey, addSystemMessage, t],
@@ -603,6 +608,8 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     if (appHere) showAppWhy(why, { title: appWithContact(title, appHere, t) });
   }, [appHere, showAppWhy, t]);
   const openRequested = useOpenRequested(appHere);
+  const blockedNow = useRef(!!chatLink?.blocked);
+  blockedNow.current = !!chatLink?.blocked;
   useEffect(() => {
     if (!visible || !appHere || !openRequested) return;
     const request = takeOpenRequest(appHere);
@@ -610,6 +617,8 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     // Nothing opens with a blocked contact: + → Apps says why.
     if (chatLink?.blocked) { setShowApps(true); return; }
     void openAppInChat(request.app, appHere, request.options).catch(async (e: unknown) => {
+      // Refused as the contact was blocked meanwhile (the chat did not close): + → Apps says only that.
+      if (blockedNow.current) { setShowApps(true); return; }
       const { appErrorText } = await import("../lib/apps/errors");
       const why = appErrorText(e, t);
       if (chatAppOver(appHere)) sayAppWhy(why, request.app.title);
@@ -716,7 +725,10 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   const rowWindow = useRowWindow(rowIds, sessionId, { opensOn: leftOn(sessionId), heads: stackHeads });
   // The day each row goes under, over the whole timeline: a day keeps one date whichever of its rows are in the page.
   const [readDays] = useState(() => rowDaysReader<TimelineRow<ChatMessage>>(row => row.kind === "message" ? row.message.timestamp : row.kind === "transport" ? row.entry.since ?? row.entry.at : row.entry.at));
-  const days = useMemo(() => readDays(timeline), [readDays, timeline]);
+  // Found again when the page comes back in another time zone: the reader drops the old zone's days itself.
+  const zone = useZone();
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- the zone: see above
+  const days = useMemo(() => readDays(timeline), [readDays, timeline, zone]);
   // At the bottom a new message keeps the view there; scrolled up, nothing moves it and the ↓ pill counts the contact's.
   // A notice (joined, a call) is not a message to count. Always every message, in the page or not; a new list when the
   // window moves, so the view is put back in the same commit, before a scroll can see the rows moved.
@@ -738,8 +750,10 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   const pageShown = usePageShown();
   // (Under the lock a ringing call would only hold the keys here too: the lock screen shows the call instead.)
   const locked = useIsLocked();
-  // Under the lock, the call's end is said by the lock screen: the region below is outside its modal dialog.
-  useSayOnLockScreen(callEndSaid, locked);
+  // Under the lock, the call's end is said by the lock screen: the region below is outside its modal dialog. So is
+  // "No answer" (our call rang out with the lock on, Lock Now): its card went with nothing said, and its notice was gone
+  // by the unlock.
+  useSayOnLockScreen(webrtc.noAnswer ? t("calls.noAnswer") : callEndSaid, locked);
   const seen = visible && pageShown && !locked;
   useEffect(() => {
     seenRef.current = seen;
@@ -1558,10 +1572,8 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     {/* Why an app did not open here, over the app that covers the chat: over the whole window, above its panel. */}
     <Toast toast={appWhy} onDismiss={dismissAppWhy} testId="chat-app-why" />
     {showIdentities && params && (
-      <Suspense fallback={null}>
-        <ContactIdentitiesPanel key={identityCard ? `${identityCard.side}:${identityCard.id}` : "panel"} peerKey={params.peerPubKeyB64} name={shownName}
-          card={identityCard} onClose={() => setShowIdentities(false)} />
-      </Suspense>
+      <ContactIdentitiesPanel key={identityCard ? `${identityCard.side}:${identityCard.id}` : "panel"} peerKey={params.peerPubKeyB64} name={shownName}
+        card={identityCard} onClose={() => setShowIdentities(false)} />
     )}
     </div>
     </NowPlayingChat.Provider>

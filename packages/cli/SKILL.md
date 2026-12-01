@@ -306,7 +306,7 @@ records a run as the last one (the card keeps 10); `--next` takes a date or mill
 ## Traps
 
 - **No daemon, and `listen` takes the profile.** With no daemon running, `listen` opens the profile itself and serves
-  its socket, so it becomes the daemon: `daemon --detach` then fails ("A daemon already runs profile …"), and when
+  its socket, so it becomes the daemon: `daemon --detach` then fails ("… is run by a ghostly listen …"), and when
   that listener stops, the profile goes offline with it. `daemon stop` and `daemon restart` (the advice after an
   upgrade) end such a listener: it exits 1 with a line on stderr, and the restarted daemon has no reader. Start
   `ghostly daemon --detach` first, so `listen` only subscribes and follows a restart. Any other command with no daemon runs the profile for that one command and exits.

@@ -149,7 +149,11 @@
     "composerErrorNext": "Controlla la commissione, i campi e la chiave segreta esadecimale di 64 caratteri.",
     "saveKeyTitle": "Salva ora questa chiave di firma.",
     "saveKeyNext": "Senza di essa non potrai decidere sulle controversie né chiudere l'annuncio in seguito.",
-    "copySecretKey": "Copia chiave di firma"
+    "copySecretKey": "Copia chiave di firma",
+    "defaultPubTitle": "Arbitro Tecnico di Garanzia Signet",
+    "defaultPubSummary": "Revisione indipendente delle controversie 2-su-3 su Signet e Testnet4.",
+    "defaultPubDesc": "Verifica le impronte SHA-256 WISP 501/503 delle consegne rispetto ai termini del contratto.",
+    "importSuccess_one": "Verificato {{count}} annuncio firmato pls-market/1."
   },
   "evidence": {
     "heading": "Prove di Controversia WISP 501 / 503 e Verificatore SHA-256",
@@ -181,9 +185,13 @@
     "stepLockbox": "4. Indirizzo Cassaforte Taproot Witness v1",
     "stepEvidence": "5. Impronta del Pacchetto Prove di Controversia",
     "fileSizeError": "File {{name}} rifiutato. I file di prova devono essere compresi tra 1 byte e 100 MiB.",
-    "filesDroppedNotice": "{{dropped}} file aggiuntivi ignorati; sono mantenute al massimo {{max}} prove per controversia.",
+    "fileReadError": "Impossibile leggere {{name}}. Sceglilo di nuovo, o una copia salvata su questo dispositivo.",
+    "filesDroppedNotice": "{{count}} file aggiuntivi ignorati; sono mantenute al massimo {{max}} prove per controversia.",
     "disputeErrorTitle": "L'anteprima della controversia è incompleta.",
-    "disputeErrorNext": "Inserisci il motivo della controversia e aggiungi almeno una prova qui sopra."
+    "disputeErrorNext": "Inserisci il motivo della controversia e aggiungi almeno una prova qui sopra.",
+    "defaultDisputeReason": "L'impronta della consegna differisce dalla specifica concordata.",
+    "unnamedFile": "file senza nome",
+    "filesDroppedNotice_one": "{{count}} file aggiuntivo ignorato; sono mantenute al massimo {{max}} prove per controversia."
   },
   "copyFailedTitle": "Impossibile copiare negli appunti.",
   "copyFailedNext": "Seleziona il testo e copialo manualmente."

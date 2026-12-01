@@ -334,11 +334,22 @@ export function withViewerPolicy(headers: HeaderList, relayOnly = false): Header
 }
 
 /**
+ * Whether `url` is on the target's origin, or on the same scheme and port under another loopback name: an app that
+ * builds its redirects from its own base URL says `127.0.0.1` while the contact shared `localhost`. The location only
+ * goes back as a path, and the next request still goes to the target, so it reaches nothing else.
+ */
+function onTargetOrigin(url: URL, target: LocalTarget): boolean {
+  if (url.origin === target.origin) return true;
+  const own = new URL(target.origin);
+  return url.protocol === own.protocol && url.port === own.port && LOOPBACK_HOSTS.has(url.hostname);
+}
+
+/**
  * Turns `http://localhost:3400/base/x` into `/x` so the client never learns or
  * follows the local address. Null when the location is not on the target origin
- * and under its base path. A relative one (`edit`, `?page=2`, `../x`) is read
- * against `from`, the local URL of the request it answers, as a browser reads it;
- * without one, against the base path.
+ * (or its port under another loopback name) and under its base path. A relative
+ * one (`edit`, `?page=2`, `../x`) is read against `from`, the local URL of the
+ * request it answers, as a browser reads it; without one, against the base path.
  */
 export function relativizeLocation(location: string, target: LocalTarget, from?: string): string | null {
   let url: URL;
@@ -347,7 +358,7 @@ export function relativizeLocation(location: string, target: LocalTarget, from?:
   } catch {
     return null;
   }
-  if (url.origin !== target.origin || url.username || url.password) return null;
+  if (!onTargetOrigin(url, target) || url.username || url.password) return null;
   let path = url.pathname;
   if (target.basePath) {
     if (path !== target.basePath && !path.startsWith(`${target.basePath}/`)) return null;

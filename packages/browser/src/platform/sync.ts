@@ -435,16 +435,37 @@ function firstHeld(session: ChatSession): number {
 }
 
 /**
+ * Each chat's reaction note as the engine last said it, by link, and from which connection's state (`engine.stateLost`):
+ * what tells a take-back from a line kept from before. A peer started again under this page (the extension's) never said it.
+ */
+const engineNotes = new Map<string, { note: ReactionNote; lost: number }>();
+
+/** The same reaction: who, on which message, which emoji, when (its line may quote an edit since). */
+const sameReaction = (a: ReactionNote | undefined, b: ReactionNote | undefined) =>
+  !!a && !!b && a.by === b.by && a.message === b.message && a.emoji === b.emoji && a.at === b.at;
+
+/**
  * The chat's latest reaction, for the chat list: its note, and its place, as a message would move it. Not a message,
  * so the unread count stays. Put on this session, not saved: whoever holds it saves it. A note that quotes a message
  * deleted here is never kept: the engine's next one (the reaction before it that stands, or none) takes its place.
  */
 function noteReaction(session: ChatSession, link: LinkView): boolean {
   const note = link.lastReaction;
+  const heard = engineNotes.get(link.id);
+  const said = heard && heard.lost === engine.stateLost ? heard.note : undefined;
+  if (note) engineNotes.set(link.id, { note, lost: engine.stateLost });
+  else engineNotes.delete(link.id);
   const deleted = (n: ReactionNote | undefined) => !!n?.message && !!session.deletedIds?.includes(n.message);
   const shown = deleted(session.lastReaction) ? undefined : session.lastReaction;
+  // The engine said the one shown and now says an older one, or none: that reaction was taken back. A line the session
+  // kept from before a start, which the engine never said (a long chat's first page holds no reaction), stays.
+  const takenBack = !!shown && sameReaction(said, shown) && !sameReaction(note, shown);
   // A newer reaction, or the same one whose message was edited since (its line quotes the text).
-  if (!note || deleted(note) || note.at < (shown?.at ?? 0) || (note.at === shown?.at && note.snippet === shown.snippet)) {
+  if (!note || deleted(note) || (!takenBack && (note.at < (shown?.at ?? 0) || (note.at === shown?.at && note.snippet === shown.snippet)))) {
+    if (takenBack) {
+      delete session.lastReaction;
+      return true;
+    }
     if (shown === session.lastReaction) return false;
     delete session.lastReaction;
     return true;

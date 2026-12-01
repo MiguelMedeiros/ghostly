@@ -54,8 +54,12 @@ const LINK_CLOSERS: Record<string, string> = { ")": "(", "]": "[", "}": "{" };
 export const LINK_STOP_CHARS = "、。〈-】！（），：；？،؛؟۔";
 const LINK_STOP = new RegExp(`[${LINK_STOP_CHARS}]`);
 
-/** What a link leaves out at its end: a sentence's punctuation ("…", "»", "”" too), never a path's "/". */
-export const LINK_TRAILING = /[.,;:!?'"*_>…»’”]/;
+/**
+ * What a link leaves out at its end: a sentence's punctuation ("…", "»", "”" too), never a path's "/". The closing
+ * quotes are each language's: "“", "‘", "«" and "‹" close a quote in German, Czech or Danish ("„…“", "»…«"), "›" a
+ * Swiss or French one ("‹…›").
+ */
+export const LINK_TRAILING = /[.,;:!?'"*_>…»’”“‘«‹›]/;
 
 /**
  * What a chat puts right after a link with no space and no address ends with: an emoji ("https://x.example/a🔥", with

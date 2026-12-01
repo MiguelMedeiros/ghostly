@@ -149,7 +149,11 @@
     "composerErrorNext": "手数料、入力項目、64文字の16進秘密鍵を確認してください。",
     "saveKeyTitle": "この署名用秘密鍵を今すぐ保存してください。",
     "saveKeyNext": "紛失すると、紛争の裁定や掲載の終了ができなくなります。",
-    "copySecretKey": "署名鍵をコピー"
+    "copySecretKey": "署名鍵をコピー",
+    "defaultPubTitle": "Signet 技術エスクロー仲裁人",
+    "defaultPubSummary": "Signet と Testnet4 における独立した 2-of-3 紛争審査。",
+    "defaultPubDesc": "契約条件に基づき WISP 501/503 の成果物 SHA-256 ダイジェストを検証します。",
+    "importSuccess_one": "{{count}} 件の署名付き pls-market/1 掲載を検証しました。"
   },
   "evidence": {
     "heading": "WISP 501 / 503 紛争証拠・SHA-256 検証",
@@ -181,9 +185,13 @@
     "stepLockbox": "4. Witness v1 Taproot ロックボックスアドレス",
     "stepEvidence": "5. 紛争証拠バンドルダイジェスト",
     "fileSizeError": "{{name}} は拒否されました。証拠ファイルのサイズは 1 バイト以上 100 MiB 以下である必要があります。",
-    "filesDroppedNotice": "上限 {{max}} 件を超えたため {{dropped}} 個のファイルをスキップしました。",
+    "fileReadError": "{{name}} を読み込めませんでした。もう一度選ぶか、この端末に保存したコピーを選んでください。",
+    "filesDroppedNotice": "上限 {{max}} 件を超えたため {{count}} 個のファイルをスキップしました。",
     "disputeErrorTitle": "紛争プレビューの入力が不足しています。",
-    "disputeErrorNext": "紛争理由を入力し、上で証拠を1件以上追加してください。"
+    "disputeErrorNext": "紛争理由を入力し、上で証拠を1件以上追加してください。",
+    "defaultDisputeReason": "成果物のチェックサムが合意した仕様と異なります。",
+    "unnamedFile": "無題のファイル",
+    "filesDroppedNotice_one": "上限 {{max}} 件を超えたため {{count}} 個のファイルをスキップしました。"
   },
   "copyFailedTitle": "クリップボードにコピーできませんでした。",
   "copyFailedNext": "テキストを選択して手動でコピーしてください。"

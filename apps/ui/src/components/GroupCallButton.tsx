@@ -195,6 +195,15 @@ export function GroupCallButton({ group, loadLivekit }: { group: GroupView; load
     return () => { live = false; clearTimeout(timer); };
   }, [joined, sealed, epoch, readable, groupId]);
 
+  // Sealing turned on during the call in a browser that can't seal call media: the call ends with Join call's reason,
+  // the unsealed room already left (`useGroupCall` waits for the key out of it, never joining it again unsealed).
+  useEffect(() => {
+    if (!joined || !unsealable) return;
+    leave();
+    setProblem(noSealingProblem);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only sealing turned on while in the call ends it
+  }, [joined, unsealable]);
+
   // On the app's calls while in the room: a 1:1 call answered meanwhile ("End and answer") leaves it.
   const on = !!joined && (call.status === "connecting" || call.status === "connected");
   // The speaker, microphone and camera chosen in Settings, followed through the call as a 1:1 call does.
@@ -209,11 +218,11 @@ export function GroupCallButton({ group, loadLivekit }: { group: GroupView; load
   // end, muted or not, since from the background Android would refuse to start it again. Joined muted (past
   // GROUP_CALL_MUTED_ABOVE people) it held none until the first unmute, and nothing kept the call going out of sight. A start refused
   // before the microphone was allowed (Android 14 and up) is told again once it has been on. No group's name while the
-  // app lock is on.
+  // app lock is on. Notifications are asked for once the join's own microphone ask is over (Android takes one at a time).
   const { settings } = useSettings();
   const [heard, setHeard] = useState(false);
   useEffect(() => { if (!on) setHeard(false); else if (call.local.mic) setHeard(true); }, [on, call.local.mic]);
-  useCallService(on ? { name: group.name || t("group.chat.unnamed"), video: call.local.camera, heard } : null, leave,
+  useCallService(on ? { name: group.name || t("group.chat.unnamed"), video: call.local.camera, heard, asking: call.joinAsking } : null, leave,
     settings.lockScreen.enabled && !!settings.lockScreen.passwordHash);
 
   // While locked, the lock screen shows this call as the group's header names it, its time, and Mute and Leave call

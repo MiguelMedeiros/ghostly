@@ -4,7 +4,7 @@ import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { CompanionSyncEngine, createIdentity, fromBase64Url, RelayTransport, toBase64Url } from "@ghostly/core";
+import { CompanionRoster, CompanionSyncEngine, createIdentity, fromBase64Url, RelayTransport, toBase64Url } from "@ghostly/core";
 import type { EngineState, Settings, StoredMessage } from "@ghostly/browser/shared/types";
 import { CompanionManager, parseCompanionDeviceSpec, type CompanionHostEngine } from "../src/companion";
 import { EventHub } from "../src/events";
@@ -739,6 +739,83 @@ describe("CompanionManager unit, storage permissions, and Mainnet safety boundar
       spyScope.mockRestore();
       await manager.close();
     }
+  });
+
+  it("keeps a sibling's newer setting and contact label after a restart instead of writing this device's older values back", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "companion-unit-restart-"));
+    dirs.push(dir);
+    const peer = createIdentity();
+    const laptop = createIdentity();
+    const stateWith = (nick: string, label: string) =>
+      ({
+        links: [{ id: "alicechat1234567", peerPubKeyZ32: peer.pubKeyZ32, label, peerNick: "Alice", peerVerified: false }],
+        groups: [],
+        settings: { online: true, nick, shareProfile: true },
+        transport: { protocol: "pkarr", relays: [] },
+      }) as unknown as EngineState;
+    const stub = stubEngine({ state: stateWith("Old", "alice") });
+    const open = async () => {
+      const hub = new EventHub(join(dir, `events-${++dbCounter}.jsonl`), Date.now, `seen-companion-restart-${dbCounter}`);
+      await hub.open();
+      const manager = new CompanionManager({
+        engine: stub.engine,
+        hub,
+        runtime: { webrtc: false, transport: null, createHyperEndpoint: null },
+        profileDir: dir,
+        live: false,
+        saveDebounceMs: 0,
+      });
+      const engine = () => (manager as unknown as { engine: CompanionSyncEngine }).engine;
+      return { hub, manager, engine };
+    };
+
+    const first = await open();
+    const ownId = (await first.manager.enable({ devices: [`${laptop.pubKeyZ32}:Laptop`] })).deviceId!;
+    expect(first.engine().getItem("settings", "nick")).toMatchObject({ authorDevice: ownId, payload: { value: "Old" } });
+
+    // The Laptop's newer nick and chat name arrive (the CLI keeps its own engine's values: it does not take them in).
+    const laptopEngine = new CompanionSyncEngine({
+      deviceKey: laptop.publicKey,
+      role: "client",
+      roster: new CompanionRoster(new Uint8Array(32).fill(7), [{ key: laptop.publicKey, role: "client" }]),
+    });
+    const nick = laptopEngine.appendDelta({
+      scope: "settings",
+      itemId: "nick",
+      revision: 5,
+      kind: "setting.set",
+      timestamp: 5_000,
+      payload: { key: "nick", value: "NewFromLaptop" },
+    });
+    const contact = laptopEngine.appendDelta({
+      scope: "contacts",
+      itemId: "contact:alicechat1234567",
+      revision: 5,
+      kind: "contact.upsert",
+      timestamp: 5_000,
+      payload: { chat: "alicechat1234567", peer: peer.pubKeyZ32, label: "Alice (work)", peerName: "Alice", verified: false },
+    });
+    if (!nick.ok || !contact.ok) throw new Error("sibling records");
+    expect(first.engine().applyDeltas([nick.value, contact.value]).ok).toBe(true);
+    (first.manager as unknown as { scheduleSave(): void }).scheduleSave();
+    await first.manager.close();
+
+    // Restart: the next run hears the profile's state as it is (nick "Old", label "alice").
+    const second = await open();
+    second.hub.sink.post({ kind: "state", state: stub.engine.getState() });
+    expect(second.engine().getItem("settings", "nick")).toMatchObject({ revision: 5, authorDevice: laptop.pubKeyZ32, payload: { value: "NewFromLaptop" } });
+    expect(second.engine().getItem("contacts", "contact:alicechat1234567")).toMatchObject({
+      revision: 5,
+      authorDevice: laptop.pubKeyZ32,
+      payload: { label: "Alice (work)" },
+    });
+
+    // A real change on this device still goes out.
+    stub.setState(stateWith("Mine", "alice home"));
+    second.hub.sink.post({ kind: "state", state: stub.engine.getState() });
+    expect(second.engine().getItem("settings", "nick")).toMatchObject({ revision: 6, authorDevice: ownId, payload: { value: "Mine" } });
+    expect(second.engine().getItem("contacts", "contact:alicechat1234567")).toMatchObject({ authorDevice: ownId, payload: { label: "alice home" } });
+    await second.manager.close();
   });
 });
 

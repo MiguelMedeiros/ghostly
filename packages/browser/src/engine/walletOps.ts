@@ -489,7 +489,7 @@ export class WalletOps {
     }
     const wallets = this.withHomes(walletInstances(networks));
     // The flat fields are Mainnet's, for a caller from before wallets had their own network; `networks` has both.
-    const intents = (await intentRepository.list()).map((saved) => saved.review);
+    const intents = await intentRepository.reviews();
     // A review written past the coordinator (a wallet's backup restores its own) reaches the poll and the sweep from here.
     this.node.noteOpenReviews(intents);
     this.paymentCoordinator.notePending(intents);
@@ -558,7 +558,7 @@ export class WalletOps {
     if(this.node.shuttingDown)return;
     try {
       // The whole store once, when nothing has read it yet; after that, the open reviews alone.
-      if(!this.openReviews)this.node.noteOpenReviews((await intentRepository.list()).map((saved)=>saved.review));
+      if(!this.openReviews)this.node.noteOpenReviews(await intentRepository.reviews());
       const open=this.openReviews!;
       this.payAsk.keepOnly(open);
       for(const id of [...open]){
@@ -1647,7 +1647,7 @@ export class WalletOps {
     // review, and the desk refuses it below: its review is left alone.
     const request = this.desk.payment(params.paymentId);
     if (request?.kind === "request" && request.direction === "in" && request.linkId === params.linkId && request.state === "pending" && !request.target) {
-      for (const { review } of await intentRepository.list()) {
+      for (const review of await intentRepository.reviews()) {
         if (review.requestId !== request.id || review.linkId !== params.linkId || review.state === "failed" || review.state === "cancelled") continue;
         if (review.state === "pending" && await this.paymentCoordinator.cancel(review.id).then(() => true, () => false)) continue;
         throw engineError("requestHasPayment");

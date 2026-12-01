@@ -7,6 +7,7 @@ import { JoinDialog } from "../../components/JoinDialog";
 import { onJoinNotice, type JoinNoticeKey } from "../../lib/joinNotice";
 import { followPlatformDrags, guardFileDrops, resetPlatformDrags } from "../../lib/pastedFiles";
 import { ensureSession, listSessions, setStorageProfile } from "../../lib/storage";
+import { loadLocale } from "../../locales";
 import { fakeEngine } from "../fakeEngine";
 import { renderApp } from "../render";
 
@@ -210,7 +211,7 @@ describe("Paste from clipboard in Join", () => {
     pageClipboard(async () => "not this one");
     engine.readClipboardText = async () => { throw new Error("Not allowed from this window"); };
     await user.click(screen.getByRole("button", { name: "Paste from clipboard" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(/^Could not read the clipboard\. Press (⌘V|Ctrl\+V) to paste the invite below\.$/);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/^Could not read the clipboard\. Press ⁨(⌘V|Ctrl\+V)⁩ to paste the invite below\.$/);
     expect(screen.getByRole("textbox", { name: "Invite code" })).toHaveFocus();
     expect(screen.getByRole("button", { name: "Paste from clipboard" })).not.toHaveAttribute("aria-busy");
     expect(onJoin).not.toHaveBeenCalled();
@@ -221,14 +222,14 @@ describe("Paste from clipboard in Join", () => {
     const { user, engine } = renderApp(<JoinDialog onDevice={onDevice} onClose={() => {}} />);
     engine.readClipboardText = async () => { throw new Error("Not allowed from this window"); };
     await user.click(screen.getByRole("button", { name: "Paste from clipboard" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(/^Could not read the clipboard\. Press (⌘V|Ctrl\+V) to paste the code below\.$/);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/^Could not read the clipboard\. Press ⁨(⌘V|Ctrl\+V)⁩ to paste the code below\.$/);
     const field = screen.getByRole("textbox", { name: "Code from your other device" });
     expect(field).toHaveAttribute("placeholder", "Paste the code…");
     expect(screen.getByRole("button", { name: "Add this device" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Join chat" })).toBeNull();
     engine.readClipboardText = async () => "  ";
     await user.click(screen.getByRole("button", { name: "Paste from clipboard" }));
-    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(/^Clipboard is empty\. Copy the code from your other device, then press (⌘V|Ctrl\+V) below\.$/));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(/^Clipboard is empty\. Copy the code from your other device, then press ⁨(⌘V|Ctrl\+V)⁩ below\.$/));
     expect(onDevice).not.toHaveBeenCalled();
   });
 
@@ -239,7 +240,25 @@ describe("Paste from clipboard in Join", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(/^Could not read the clipboard\. Press/);
     pageClipboard(async () => "  ");
     await user.click(screen.getByRole("button", { name: "Paste from clipboard" }));
-    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(/^Clipboard is empty\. Copy an invite, then press (⌘V|Ctrl\+V) below\.$/));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(/^Clipboard is empty\. Copy an invite, then press ⁨(⌘V|Ctrl\+V)⁩ below\.$/));
+  });
+
+  it("on a Mac in Arabic, the keys are isolated in the sentence, so ⌘V is never drawn V⌘", async () => {
+    // ⌘ is a neutral: between Arabic text and V it takes the right-to-left direction unless the keys are isolated.
+    await loadLocale("ar");
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    try {
+      for (const onDevice of [undefined, vi.fn(async () => {})]) {
+        const { user, unmount } = renderApp(<JoinDialog onJoin={onDevice ? undefined : () => {}} onDevice={onDevice} onClose={() => {}} />, { language: "ar" });
+        pageClipboard(async () => { throw new DOMException("denied", "NotAllowedError"); });
+        await user.click(screen.getByRole("button", { name: "لصق من الحافظة" }));
+        expect((await screen.findByRole("alert")).textContent).toContain(" اضغط ⁨⌘V⁩ للصق ");
+        pageClipboard(async () => "  ");
+        await user.click(screen.getByRole("button", { name: "لصق من الحافظة" }));
+        await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/ اضغط ⁨⌘V⁩ أدناه\.$/));
+        unmount();
+      }
+    } finally { platform.mockRestore(); }
   });
 
   it("on a phone, names no keys: the field pastes with a long press", async () => {
@@ -311,6 +330,23 @@ describe("Join reads a link copied with the sentence around it", () => {
     expect(alert).toHaveTextContent("This link to a group does not work");
     expect(alert).toHaveTextContent("Ask for the link again");
     expect(alert).not.toHaveTextContent("This is not a Ghostly invite.");
+    expect(onJoinGroup).not.toHaveBeenCalled();
+    expect(onJoin).not.toHaveBeenCalled();
+  });
+
+  // The quotes Join reads a working code in (`unwrapPasted`): the same code with a character lost is said as a group's.
+  it.each([
+    ["in „ “", (code: string) => `„${code}“`],
+    ["in ‚ ‘", (code: string) => `‚${code}‘`],
+    ["in ‹ ›", (code: string) => `‹${code}›`],
+    ["in ` `", (code: string) => `\`${code}\``],
+    ["in { }", (code: string) => `{${code}}`],
+  ])("a community's code with a character lost %s is said as a group link that does not work", async (_, wrap) => {
+    const broken = community.slice(0, 30) + community.slice(31);
+    const { onJoinGroup, onJoin } = await paste(wrap(broken));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("This link to a group does not work");
+    expect(alert).not.toHaveTextContent("This invite is damaged");
     expect(onJoinGroup).not.toHaveBeenCalled();
     expect(onJoin).not.toHaveBeenCalled();
   });
@@ -730,7 +766,7 @@ describe("A QR screenshot pasted or dropped on Join", () => {
     });
 
     it("Paste from clipboard with a picture there and no text (a screenshot of the QR) reads it, as Ctrl+V does", async () => {
-      // On the real Linux app: "Clipboard is empty. Copy an invite, then press Ctrl+V below." while Ctrl+V on the
+      // On the real Linux app: "Clipboard is empty. Copy an invite, then press ⁨Ctrl+V⁩ below." while Ctrl+V on the
       // dialog read the same picture and joined.
       const { invite } = createLink();
       qr.data = encodeInviteCode(invite);
@@ -750,7 +786,7 @@ describe("A QR screenshot pasted or dropped on Join", () => {
       fakeEngine.readClipboardFiles = vi.fn(async () => []);
       renderApp(<JoinDialog onJoin={onJoin} onClose={() => {}} />);
       fireEvent.click(screen.getByRole("button", { name: "Paste from clipboard" }));
-      expect(await screen.findByRole("alert")).toHaveTextContent("Clipboard is empty. Copy an invite, then press Ctrl+V below.");
+      expect(await screen.findByRole("alert")).toHaveTextContent("Clipboard is empty. Copy an invite, then press ⁨Ctrl+V⁩ below.");
       expect(fakeEngine.readClipboardFiles).toHaveBeenCalledTimes(1);
       expect(screen.getByRole("textbox", { name: "Invite code" })).toBeInTheDocument();
       fakeEngine.readClipboardText = undefined;

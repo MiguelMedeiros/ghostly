@@ -11,11 +11,11 @@ import {
   isSeededDemoMarketListing,
   reducePlsMarketListings,
   signPlsMarketListing,
-  verifyPlsMarketListing,
   type PlsMarketListingFrame,
   type PlsMarketListingType,
   type PlsMarketStatus,
 } from "./codec";
+import { isPlsMarketListingVerified } from "./marketVerified";
 import type { StudioTranslate } from "./i18n";
 import type { Language } from "../../lib/settings";
 
@@ -67,9 +67,12 @@ export function MarketTab({
   const [pubId, setPubId] = useState("pls-arb-signet-custom");
   const [pubType, setPubType] = useState<PlsMarketListingType>("arbitrator");
   const [pubStatus, setPubStatus] = useState<PlsMarketStatus>("active");
-  const [pubTitle, setPubTitle] = useState("Signet Technical Escrow Arbitrator");
-  const [pubSummary, setPubSummary] = useState("Independent 2-of-3 Signet & Testnet4 dispute review.");
-  const [pubDesc, setPubDesc] = useState("Verifies WISP 501/503 SHA-256 deliverable digests against contract terms.");
+  const [pubTitle, setPubTitle] = useState<string | null>(null);
+  const [pubSummary, setPubSummary] = useState<string | null>(null);
+  const [pubDesc, setPubDesc] = useState<string | null>(null);
+  const shownPubTitle = pubTitle ?? s("market.defaultPubTitle");
+  const shownPubSummary = pubSummary ?? s("market.defaultPubSummary");
+  const shownPubDesc = pubDesc ?? s("market.defaultPubDesc");
   const [pubPrice, setPubPrice] = useState("1200");
   const [pubSecretHex, setPubSecretHex] = useState(generateRandomSecretKeyHex);
   const [showSecret, setShowSecret] = useState(false);
@@ -77,6 +80,8 @@ export function MarketTab({
   const [composerError, setComposerError] = useState<string | null>(null);
 
   const reduced = useMemo(() => reducePlsMarketListings(entries, { requireSenderPeer: true }), [entries]);
+  // The Verified badge, checked once per listing (cached by its signed content), never at each render.
+  const verified = useMemo(() => new Set(reduced.filter(isPlsMarketListingVerified)), [reduced]);
 
   const visible = useMemo(() => {
     const q = search.trim().toLocaleLowerCase();
@@ -135,9 +140,9 @@ export function MarketTab({
         id: pubId.trim(),
         listingType: pubType,
         status: pubStatus,
-        title: pubTitle.trim(),
-        summary: pubSummary.trim(),
-        description: pubDesc.trim(),
+        title: shownPubTitle.trim(),
+        summary: shownPubSummary.trim(),
+        description: shownPubDesc.trim(),
         priceSats: parsedPrice,
         createdAt: Math.floor(Date.now() / 1000),
       });
@@ -194,7 +199,7 @@ export function MarketTab({
         ) : (
           <ul data-testid="pls-market-list" className="space-y-2.5 min-w-0">
             {visible.map((item) => {
-              const verified = verifyPlsMarketListing(item, { allowUnboundSender: true });
+              const isVerified = verified.has(item);
               const isDemo = isSeededDemoMarketListing(item);
               const typeLabel = s(`market.type_${item.listingType}`);
               return (
@@ -208,7 +213,7 @@ export function MarketTab({
                     <span className="rounded-md bg-accent/15 px-2 py-0.5 text-[11px] font-medium text-accent">
                       {typeLabel}
                     </span>
-                    {verified && (
+                    {isVerified && (
                       <span
                         data-testid="pls-market-verified-badge"
                         className="rounded-md bg-success/15 px-2 py-0.5 text-[11px] font-medium text-text-primary"
@@ -396,7 +401,7 @@ export function MarketTab({
             data-testid="pls-pub-title"
             type="text"
             maxLength={ESCROW_LIMITS.maxMarketTitleChars}
-            value={pubTitle}
+            value={shownPubTitle}
             onChange={(e) => setPubTitle(e.target.value)}
             className={input}
           />
@@ -411,7 +416,7 @@ export function MarketTab({
             data-testid="pls-pub-summary"
             type="text"
             maxLength={ESCROW_LIMITS.maxMarketSummaryChars}
-            value={pubSummary}
+            value={shownPubSummary}
             onChange={(e) => setPubSummary(e.target.value)}
             className={input}
           />
@@ -426,7 +431,7 @@ export function MarketTab({
             data-testid="pls-pub-desc"
             rows={2}
             maxLength={ESCROW_LIMITS.maxMarketDescriptionChars}
-            value={pubDesc}
+            value={shownPubDesc}
             onChange={(e) => setPubDesc(e.target.value)}
             className={`${input} resize-y`}
           />

@@ -1,5 +1,6 @@
 import { useId, useMemo, useState } from "react";
 import { Button, Notice, input } from "../../components/wallet/ui";
+import { isolate } from "../../lib/ownStatus";
 import {
   PLS_INTERNAL_PUBKEY_XONLY,
   parsePlsEscrowBlock,
@@ -9,6 +10,15 @@ import {
 } from "./codec";
 import type { BuilderDraftState, BuilderOutcome } from "./BuilderTab";
 import type { StudioTranslate } from "./i18n";
+
+function networkLabel(network: string, s: StudioTranslate): string {
+  if (network === "signet" || network === "mutinynet" || network === "testnet4") {
+    return isolate(s(`builder.network_${network}`));
+  }
+  if (network === "testnet") return isolate("Testnet");
+  if (network === "regtest") return isolate("Regtest");
+  return isolate(network);
+}
 
 function leafTitle(kind: PlsTapLeafKind, timelockBlocks: number, s: StudioTranslate): string {
   if (kind === "cooperative") return s("inspector.leaf_cooperative");
@@ -91,7 +101,7 @@ export function InspectorTab({
               </div>
               <div className="min-w-0">
                 <span className="block text-xs text-text-muted [overflow-wrap:anywhere]">
-                  {s("inspector.derivedAddressLabel", { network: outcome.derived.network })}
+                  {s("inspector.derivedAddressLabel", { network: networkLabel(outcome.derived.network, s) })}
                 </span>
                 <code dir="ltr" translate="no" data-testid="pls-inspector-address" className="block font-mono text-xs sm:text-sm font-semibold text-accent mt-0.5 [overflow-wrap:anywhere]">
                   {outcome.derived.address}
@@ -231,9 +241,9 @@ export function InspectorTab({
                 </p>
                 <p className="text-xs text-text-secondary [overflow-wrap:anywhere]">
                   {s("inspector.verifyOkBody", {
-                    address: verifyResult.derived.address,
-                    network: verifyResult.derived.network,
-                    digest: verifyResult.unsignedContractDigest,
+                    address: isolate(verifyResult.derived.address),
+                    network: networkLabel(verifyResult.derived.network, s),
+                    digest: isolate(verifyResult.unsignedContractDigest),
                   })}
                 </p>
                 <dl

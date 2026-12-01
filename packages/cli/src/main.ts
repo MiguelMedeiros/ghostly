@@ -252,12 +252,14 @@ export function oneGroupOnly(method: string): boolean {
  * messages; `payment list --chat` starts the chat it names. `identity providers` reads nothing of the profile, and
  * `call auto` and `group auto` with no on|off what it keeps: each took 1.6 s and 211 MB instead of 0.8 s and 152 MB
  * with 50,000. `saved list` reads each saved row by its key, a quoted original by its id and the contact's name from
- * the chat's record: 1.2 s instead of 0.7 s with 30,000 messages, nothing saved.
+ * the chat's record: 1.2 s instead of 0.7 s with 30,000 messages, nothing saved. The escrow reads (`escrow list`,
+ * `escrow market list`, `escrow status` with no `--refresh`) read the escrow blocks from the store themselves, every
+ * chat an unstarted one too: each chat's history was read whole at start and again for its blocks.
  */
 const NO_HISTORY_READS: ReadonlySet<string> = new Set([
   "status", "profile.get", "settings.get", "status.get", "companion.status", "chat.list", "group.list", "group.get", "group.history",
   "call.list", "service.list", "identity.list", "x401.credential.list", "app.served", "wallet.list", "wallet.history",
-  "payment.list", "identity.providers", "saved.list",
+  "payment.list", "identity.providers", "saved.list", "escrow.list", "escrow.market.list",
 ]);
 
 /**
@@ -285,6 +287,7 @@ const LOOKED_UP_FIRST: ReadonlySet<string> = new Set(["identity.remove", "servic
 /** Whether a one-shot for this call leaves every saved chat unstarted, its history unread (`NO_HISTORY_READS`, `NO_HISTORY_WRITES`). */
 export function readsNoHistory(method: string, params: Record<string, unknown> = {}): boolean {
   if (method === "call.auto" || method === "group.auto") return params.on === undefined;
+  if (method === "escrow.status") return params.refresh !== true;
   return NO_HISTORY_READS.has(method) || NO_HISTORY_WRITES.has(method);
 }
 
@@ -1155,12 +1158,19 @@ async function runDaemon(g: Globals, seconds: number): Promise<void> {
 /**
  * Throws busy when something answers on the profile's socket while a process holds the profile (a daemon starts only
  * then). With nobody holding it, what answers is no daemon: the start said one ran, and the refusal names the way out.
+ * A `listen` started with no daemon runs the profile as one (its `status` says `listen`): that refusal said "A daemon
+ * already runs" of a daemon nobody started, with no pid. It names the listen, and the restart that puts a daemon in its
+ * place (`restartDaemon` ends the listen, as its answer says).
  */
 async function noDaemonAnswers(g: Globals, detached = false): Promise<void> {
   const client = await connectDaemon(g.paths);
   if (!client) return;
+  if (lockOwner(g.paths) === null) { client.close(); throw childAnswer(detached, notTheDaemon(g.paths, false)); }
+  const running = await client.call("status", {}, { timeoutMs: 5_000 }).catch(() => null) as { pid?: unknown; listen?: unknown } | null;
   client.close();
-  throw childAnswer(detached, lockOwner(g.paths) === null ? notTheDaemon(g.paths, false) : new CliError("busy", `A daemon already runs profile ${g.profile}`));
+  throw childAnswer(detached, running?.listen === true && typeof running.pid === "number"
+    ? new CliError("busy", `Profile ${g.profile} is run by a ghostly listen (process ${running.pid}) as its daemon, not by a daemon: ghostly daemon restart starts one in its place and ends that listen; then listen again, through the daemon`, { pid: running.pid, listen: true })
+    : new CliError("busy", `A daemon already runs profile ${g.profile}`));
 }
 
 /**

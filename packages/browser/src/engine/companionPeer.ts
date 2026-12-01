@@ -348,6 +348,9 @@ export class CompanionPeerManager {
   private readonly now: () => number;
   private readonly saveDebounceMs: number;
   private initialized = false;
+  /** True once the stored record was read (or found absent); `ensureInitialized` never makes an identity before. */
+  private loadDone = false;
+  private loading: Promise<void> | null = null;
   private enabled = false;
   private loadError: { code: string; message: string } | null = null;
   private role: CompanionRole = "client";
@@ -413,10 +416,30 @@ export class CompanionPeerManager {
   }
 
   async start(): Promise<void> {
-    await this.loadFromStore();
+    await this.load();
     if (this.enabled && this.initialized && !this.loadError && this.host.online()) {
       this.reconcilePeerLinks();
     }
+  }
+
+  /**
+   * Reads the stored `companionSync` record once, without dialling (a limited engine reads it too, so its status shows
+   * the stored pairing). Concurrent callers share the one read; later calls never read over the live state. A read
+   * that fails throws and is tried again on the next call: it never counts as "nothing stored", since a fresh identity
+   * saved after it would replace the stored pairing.
+   */
+  load(): Promise<void> {
+    if (this.loadDone) return Promise.resolve();
+    return (this.loading ??= this.loadFromStore().then(
+      () => {
+        this.loadDone = true;
+        this.loading = null;
+      },
+      (error: unknown) => {
+        this.loading = null;
+        throw error;
+      },
+    ));
   }
 
   private async loadFromStore(): Promise<void> {
@@ -425,7 +448,10 @@ export class CompanionPeerManager {
       const s = await store(STORES.settings, "readonly");
       rawStored = await wrap<unknown>(s.get(COMPANION_SYNC_STORE_KEY));
     } catch {
-      return;
+      throw companionRefusalError(
+        "storeUnavailable",
+        "Could not read the saved companion sync settings; nothing was changed. Try again.",
+      );
     }
     if (rawStored === undefined || rawStored === null) return;
     if (typeof rawStored !== "object" || Array.isArray(rawStored)) {
@@ -671,6 +697,10 @@ export class CompanionPeerManager {
   private ensureInitialized(role?: CompanionRole, initialSecret?: Uint8Array): void {
     this.throwIfLoadFailed();
     if (this.initialized && this.signer && this.roster && this.engine && this.deviceSeedB64) return;
+    // A fresh identity only when the store was read and holds none: before that, it would be saved over the stored one.
+    if (!this.loadDone) {
+      throw companionRefusalError("notLoaded", "The saved companion sync settings were not read yet; nothing was changed.");
+    }
     const seed = randomBytes(32);
     this.deviceSeedB64 = toBase64Url(seed);
     this.signer = seedSigner(Uint8Array.from(seed));
@@ -780,20 +810,13 @@ export class CompanionPeerManager {
     };
   }
 
+  // Counted in place: Devices asks for the status every 5 s, and a copy of the whole store took ~27 ms at 50,000 rows.
   private bufferedDeltaCount(): number {
-    if (!this.engine) return 0;
-    const snap = this.engine.exportSnapshot();
-    let total = 0;
-    for (const scope of Object.values(snap.scopes)) total += scope.log.length;
-    return total;
+    return this.engine ? this.engine.getBufferedLogCount() : 0;
   }
 
   private scopeCounts(): Record<string, number> {
-    if (!this.engine) return {};
-    const all = this.engine.getAllSnapshots();
-    const out: Record<string, number> = {};
-    for (const [scope, items] of Object.entries(all)) out[scope] = items.length;
-    return out;
+    return this.engine ? this.engine.getLiveItemCounts() : {};
   }
 
   private serializeReadCursors(): Record<string, CompanionReadCursor> {
@@ -898,6 +921,9 @@ export class CompanionPeerManager {
     if (this.loadError) {
       return { ok: false, error: "invalidPayload", detail: this.loadError.message };
     }
+    if (!this.loadDone) {
+      return { ok: false, error: "invalidPayload", detail: "The saved companion sync settings were not read yet" };
+    }
     this.ensureInitialized();
     const res = this.engine!.appendDelta(input);
     if (!res.ok) return res;
@@ -919,6 +945,7 @@ export class CompanionPeerManager {
   }
 
   async pair(params: CompanionPairParams = {}): Promise<CompanionStatusView> {
+    await this.load();
     const nextLocalRole: CompanionRole = params.role ?? (this.initialized ? this.role : "client");
     if (nextLocalRole !== "client" && nextLocalRole !== "companion") {
       throw new Error("companion-bad-role: Role must be client or companion.");
@@ -1066,6 +1093,7 @@ export class CompanionPeerManager {
   }
 
   async revoke(params: { device: string; rotateSecret?: boolean }): Promise<CompanionStatusView> {
+    await this.load();
     this.throwIfLoadFailed();
     if (!this.initialized || !this.signer || !this.roster || !this.engine) {
       throw new Error("companion-not-initialized: Companion sync is not configured on this profile.");
@@ -1117,6 +1145,7 @@ export class CompanionPeerManager {
   }
 
   async setEnabled(enabled: boolean): Promise<CompanionStatusView> {
+    await this.load();
     if (enabled) {
       this.throwIfLoadFailed();
       this.ensureInitialized();
@@ -1142,6 +1171,7 @@ export class CompanionPeerManager {
       }
       throw companionRefusalError("invalidScope", "Read cursor scope must be chat:<id> or group:<id>");
     }
+    await this.load();
     if (params.scope.startsWith("chat:") && !this.host.hasChat(params.scope.slice(5))) return;
     if (params.scope.startsWith("group:") && !this.hostHasGroup(params.scope.slice(6))) return;
     if (this.engine?.isScopeDropped(params.scope)) return;
@@ -1204,6 +1234,7 @@ export class CompanionPeerManager {
       }
     }
 
+    await this.load();
     this.throwIfLoadFailed();
 
     if (!this.initialized || !this.signer || !this.engine || !this.roster) {

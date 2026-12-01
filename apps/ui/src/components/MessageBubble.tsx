@@ -1175,9 +1175,11 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
     const name = mine ? "" : peerNick || message.nick || "";
     const pubKeyShort = joiner ? publicKeyLabel(joiner) : "";
 
+    // The pill's tint is laid on the theme's surface, not on the wallpaper: through a see-through tint the light
+    // wallpaper's pattern took the words and their time under 4.5:1 (3.7-4.4:1 in every light theme).
     return (
       <div {...rowProps} data-message-row data-sender="system" className={`group flex items-center justify-center gap-1 mb-3.5 message-row-x system-row-x ${enter}`}>
-        <div data-testid="join-line" title={joiner || undefined} className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg chat-text-system bg-blue-500/10 text-link ${details ? "outline-2 outline-accent outline-offset-2" : ""}`}>
+        <div data-testid="join-line" title={joiner || undefined} className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg chat-text-system bg-[color-mix(in_srgb,var(--color-blue-500)_10%,var(--color-surface))] text-link ${details ? "outline-2 outline-accent outline-offset-2" : ""}`}>
           <svg
             width="14"
             height="14"
