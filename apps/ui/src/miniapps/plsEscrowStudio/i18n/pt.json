@@ -220,6 +220,7 @@
     "testSatsUnit": "sats de teste",
     "testMoneyBadge": "Moedas de teste · Sem dinheiro real",
     "amountMinHint": "O valor mínimo é {{min}} sats.",
+    "amountMaxHint": "O valor máximo é {{max}} {{unit}}.",
     "descriptionLabel": "Descrição do combinado",
     "descriptionPlaceholder": "Entrega do pacote de ícones",
     "guaranteeReleaseTitle": "Só libera c/ seu OK",
