@@ -215,7 +215,10 @@ export class LightningService {
     // Receiving needs looking up, as paying does: an invoice the source cannot be asked about would never be seen
     // paid nor expire, and its chat request would wait for good. A source that reports its own (the mints) is told.
     if (!provider.capabilities.lookup && !provider.settlesItself) throw new Error(`${descriptor.label} cannot look up its invoices, so a payment to it would never be seen: receive with another Lightning card, or connect it with invoice lookup allowed`);
-    const created = await provider.createInvoice(amount, context.memo ?? "Ghostly");
+    // The mints keep the chat request on their quote: the ecash minted is booked with its note, and a withdrawn
+    // request's quote is asked about at the closed pace. The journal op below keeps it for every source.
+    const memo = context.memo ?? "Ghostly";
+    const created = await (provider instanceof CashuMintLightning ? provider.createInvoice(amount, memo, context.paymentId) : provider.createInvoice(amount, memo));
     this.sources.answered(provider);
     const decoded = decodeBolt11(created.invoice);
     // What goes to a contact must be the invoice we asked for: this amount, this hash, the right chain.
