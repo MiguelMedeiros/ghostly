@@ -347,23 +347,44 @@ export async function draftGreen({ sha, run, pull, repo, api }) {
 export const LINE_PAGES = 3;
 
 /**
- * The other pull requests into `base` in the merge train's line: labelled `queue`, not `queue:hold`, not drafts, not
- * from a fork (they never board), not the train's own batches. Up to LINE_PAGES pages: one found past a full last page
- * cannot be told from none, and none is the answer that plans everything.
+ * Whether a pull request's head is red in CI: its newest run of ci.yml on that head (a cancelled or skipped one says
+ * nothing, as for the train) ended failed. The train never boards such a one (merge-train.mjs's `waiting`): it waits in
+ * line until a re-run or a push, so it is no company to ride a batch with. A run still going, a re-run too, is not red.
+ * @param {{ sha: string, repo?: string, api: (path: string) => Promise<any> }} head
+ */
+export async function redHead({ sha, repo, api }) {
+  const { workflow_runs: runs } = await api(`actions/workflows/ci.yml/runs?event=pull_request&head_sha=${sha}&per_page=100`);
+  const newest = runs
+    .filter(
+      (r) =>
+        r.head_sha === sha &&
+        r.path === ".github/workflows/ci.yml" &&
+        (repo === undefined || r.head_repository?.full_name === repo) &&
+        !(r.status === "completed" && (r.conclusion === "cancelled" || r.conclusion === "skipped")),
+    )
+    .sort((a, b) => b.id - a.id)[0];
+  return newest?.status === "completed" && (newest.conclusion === "failure" || newest.conclusion === "timed_out");
+}
+
+/**
+ * Another pull request into `base` in the merge train's line that can board with this one, as a one-item list, or an
+ * empty one: labelled `queue`, not `queue:hold`, not a draft, not from a fork (they never board), not the train's own
+ * batch, and not red in CI on its head (`redHead`: it never boards until a re-run or a push, so 2026-11-30's #9580 rode
+ * no batch behind two such ones and waited an hour for its full run). Each is read in turn, up to the first that can
+ * board. Up to LINE_PAGES pages: one found past a full last page cannot be told from none, and none is the answer that
+ * plans everything.
  * @param {{ pull: number, base: string, repo?: string, api: (path: string) => Promise<any> }} pr
  * @returns {Promise<number[]>}
  */
 export async function inLine({ pull, base, repo, api }) {
   for (let page = 1; page <= LINE_PAGES; page++) {
     const open = await api(`pulls?base=${base}&state=open&per_page=100&page=${page}`);
-    const line = open
-      .filter((p) => {
-        const has = (name) => p.labels?.some((l) => l.name === name);
-        const fork = repo !== undefined && p.head?.repo?.full_name !== repo;
-        return p.number !== pull && has(QUEUE) && !has(HOLD) && !p.draft && !fork && !p.head?.ref?.startsWith("batch/");
-      })
-      .map((p) => p.number);
-    if (line.length) return line;
+    const queued = open.filter((p) => {
+      const has = (name) => p.labels?.some((l) => l.name === name);
+      const fork = repo !== undefined && p.head?.repo?.full_name !== repo;
+      return p.number !== pull && has(QUEUE) && !has(HOLD) && !p.draft && !fork && !p.head?.ref?.startsWith("batch/");
+    });
+    for (const p of queued) if (!(await redHead({ sha: p.head?.sha, repo, api }))) return [p.number];
     if (open.length < 100) return [];
   }
   return [];
