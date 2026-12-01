@@ -27,6 +27,8 @@ const hex = (b: Uint8Array) => Array.from(b, x => x.toString(16).padStart(2, "0"
 const json64 = (v: unknown) => b64u(utf8Encode(JSON.stringify(v)));
 const signer = did.signers.find(s => s.id === "sign")!;
 if (signer.kind !== "external-tool") throw new Error("the sign signer pastes back");
+const serviceSigner = did.signers.find(s => s.id === "service")!;
+if (serviceSigner.kind !== "publish") throw new Error("the service signer publishes");
 
 /** A key on a curve, as its did:key, its JWK, and the signatures people paste. */
 function keyOn(curve: "Ed25519" | "secp256k1" | "P-256") {
@@ -137,8 +139,9 @@ describeIdentityProof("DID (did:web, a service in did.json)", async () => {
   write();
   return {
     provider: did, subject: WEB, fetch: net.fetch,
-    prove: async s => { services.push(didGhostlyServiceEntry(WEB, s.binding.key, s.id)); write(); clearDidCache(); return { method: "service" }; },
-    proveAsOther: async s => { services.length = 0; services.push(didGhostlyServiceEntry(WEB, createIdentity().pubKeyZ32, s.id)); write(); clearDidCache(); return { method: "service" }; },
+    // The signer's own evidence, as the add dialog's Check takes it: what was read of did.json before the edit is not used.
+    prove: async s => { services.push(didGhostlyServiceEntry(WEB, s.binding.key, s.id)); write(); return serviceSigner.evidence(s); },
+    proveAsOther: async s => { services.length = 0; services.push(didGhostlyServiceEntry(WEB, createIdentity().pubKeyZ32, s.id)); write(); return serviceSigner.evidence(s); },
     revoke: () => { services.length = 0; write(); clearDidCache(); },
   };
 });
@@ -398,6 +401,57 @@ describe("resolving a did:web", () => {
     await firstCheck;
     answer();
     await expect(joined).resolves.toMatchObject({ method: "web", host: HOST });
+  });
+});
+
+describe("a Check right after editing the DID document", () => {
+  const didJsonReads = (net: ReturnType<typeof webNetwork>) => net.asked.filter(a => a.url.endsWith("/did.json")).length;
+  /** The add dialog's checks run on the UI's fetch (the global one): here, the same server. */
+  const dialogFetch = (net: ReturnType<typeof webNetwork>) => vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+    const r = await net.fetch(String(input));
+    return new Response(r.bytes.length ? r.bytes : null, { status: r.status, headers: { "content-type": r.contentType } });
+  });
+
+  it("service: refused before the entry is in did.json, accepted at once after it is added", async () => {
+    const net = webNetwork(), k = keyOn("Ed25519");
+    const services: object[] = [];
+    const write = () => net.files.set("/.well-known/did.json", JSON.stringify(document(WEB, [{ fragment: "k", jwk: k.jwk }], { service: services })));
+    write();
+    const s = statementFor(WEB);
+    // The dialog's own Check: the signer's evidence, then the same check a contact runs.
+    const check = async () => verifyIdentity([did], s, await serviceSigner.evidence(s), ctxOf(net.fetch));
+    await expect(check()).rejects.toThrow(/no Ghostly service for this proof/);
+    services.push(didGhostlyServiceEntry(WEB, s.binding.key, s.id));
+    write();
+    await expect(check()).resolves.toMatchObject({ subject: WEB, source: `did:web · service in the did.json of ${HOST}` });
+    expect(didJsonReads(net)).toBe(2);
+  });
+
+  it("sign: a key added to did.json after the preview read it signs at once", async () => {
+    const net = webNetwork(), first = keyOn("Ed25519"), added = keyOn("P-256");
+    const write = (keys: { fragment: string; jwk: object }[]) => net.files.set("/.well-known/did.json", JSON.stringify(document(WEB, keys)));
+    write([{ fragment: "key-1", jwk: first.jwk }]);
+    dialogFetch(net);
+    const s = statementFor(WEB);
+    await did.subject.preview!(WEB, { signal: new AbortController().signal });
+    await expect(signer.parse(added.jws(s.text), s)).rejects.toThrow();
+    write([{ fragment: "key-1", jwk: first.jwk }, { fragment: "key-2", jwk: added.jwk }]);
+    const evidence = await signer.parse(added.jws(s.text), s);
+    expect(evidence).toMatchObject({ method: "jws", vm: `${WEB}#key-2` });
+    await expect(verifyIdentity([did], s, evidence, ctxOf(net.fetch))).resolves.toMatchObject({ subject: WEB });
+    // The preview, the two Checks; the check after the second Check uses what it read.
+    expect(didJsonReads(net)).toBe(3);
+  });
+
+  it("a contact's checks of one did:web within 30 s still share one read of did.json, a refused one too", async () => {
+    const net = webNetwork(), k = keyOn("Ed25519");
+    const listed = statementFor(WEB), removed = statementFor(WEB);
+    net.files.set("/.well-known/did.json", JSON.stringify(document(WEB, [{ fragment: "k", jwk: k.jwk }], { service: [didGhostlyServiceEntry(WEB, listed.binding.key, listed.id)] })));
+    const contactCheck = (s: IdentityStatement) => verifyIdentity([did], s, { method: "service" }, ctxOf(net.fetch));
+    await expect(contactCheck(listed)).resolves.toMatchObject({ subject: WEB });
+    await expect(contactCheck(removed)).rejects.toThrow(/no Ghostly service for this proof/);
+    await expect(contactCheck(listed)).resolves.toMatchObject({ subject: WEB });
+    expect(didJsonReads(net)).toBe(1);
   });
 });
 

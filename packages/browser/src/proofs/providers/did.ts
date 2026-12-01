@@ -4,7 +4,7 @@ import {
   type DidCurve, type DidKey, type IdentityStatement,
 } from "@ghostly/core";
 import { englishSay, type ExternalToolSigner, type IdentityProofProvider, type ProviderSay, type PublishSigner, type SignerInstructions, type SubjectPreview } from "../contract";
-import { fetchDidWebFile, lastDidResolution, resolveDid, type DidResolution } from "../did";
+import { fetchDidWebFile, forgetDidDocument, lastDidResolution, resolveDid, type DidResolution } from "../did";
 import { ownDid } from "../ownDid";
 import { boundedIdentityFetch } from "../verify";
 
@@ -122,6 +122,8 @@ const signer: ExternalToolSigner<DidEvidence> = {
   async parse(pasted, statement) {
     const did = statement.binding.subject;
     const paste = parseDidSignaturePaste(pasted);
+    // The person's own Check, perhaps right after adding this key to their DID document: read as it is now.
+    forgetDidDocument(did);
     const { document } = await resolveDid(did, { fetch: uiFetch });
     const messages = didSignedMessages(statement.text);
     if (paste.kind === "jws") return { method: "jws", vm: checkDidJws(paste.jws, messages, document).key.id, jws: paste.jws };
@@ -164,7 +166,8 @@ const serviceSigner: PublishSigner<DidEvidence> = {
       { text: say("service.check", "Then press Check. Removing the entry withdraws this proof from every contact at their next check.") },
     ] };
   },
-  evidence: () => ({ method: "service" }),
+  // The person's own Check, right after adding the entry: the check that follows reads did.json as it is now.
+  evidence: statement => { forgetDidDocument(statement.binding.subject); return { method: "service" }; },
 };
 
 function previewOf(r: DidResolution, say: ProviderSay): SubjectPreview {
