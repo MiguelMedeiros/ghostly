@@ -308,6 +308,34 @@ const DEFAULT_ESPLORA_URLS: Record<BitcoinNetwork, readonly string[]> = {
 
 const URGENT_RBF_HEADROOM_BLOCKS = 18;
 
+/**
+ * About how long each chain takes to mine a block. Mutinynet's signet mines one every 30 s; the others aim for 10
+ * minutes. Regtest mines on demand: it is paced like Mutinynet, so a local test chain is asked often.
+ */
+const BLOCK_INTERVAL_MS: Record<BitcoinNetwork, number> = {
+  bitcoin: 10 * 60_000,
+  testnet: 10 * 60_000,
+  signet: 10 * 60_000,
+  mutinynet: 30_000,
+  regtest: 30_000,
+};
+
+/**
+ * The longest wait between two recovery asks about a Boltz withdrawal whose claim waits in the mempool, `blocksLeft`
+ * blocks before its timeout block (`undefined`: the tip could not be read). Its fee bump runs only on an ask within
+ * `URGENT_RBF_HEADROOM_BLOCKS` of that block, so the wait is counted in the chain's blocks: at most a third of that
+ * window while it is ahead (several asks land inside it), no further than its first block, and one block inside it or
+ * past the timeout. On 10-minute blocks that is `RECOVERY_BACKOFF_CAP_MS` throughout; on Mutinynet's 30-second blocks
+ * the 10-minute backoff alone skipped most of the window.
+ */
+function claimInMempoolPaceCapMs(bitcoinNetwork: BitcoinNetwork, blocksLeft: number | undefined): number {
+  const blockMs = BLOCK_INTERVAL_MS[bitcoinNetwork] ?? RECOVERY_BACKOFF_CAP_MS;
+  const third = Math.max(1, Math.floor(URGENT_RBF_HEADROOM_BLOCKS / 3));
+  const blocks =
+    blocksLeft === undefined ? third : Math.max(1, Math.min(third, blocksLeft - URGENT_RBF_HEADROOM_BLOCKS));
+  return Math.min(RECOVERY_BACKOFF_CAP_MS, blocks * blockMs);
+}
+
 const MAINNET_GENESIS = "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f";
 const TESTNET3_GENESIS = "000000000933ea01ad0ee984209779baaec3ced90fa3f408719526f8d77f4943";
 const TESTNET4_GENESIS = "00000000da84f2bafbbc53dee25a72ae507ff4914b867c565be350b0da8bf043";
@@ -536,6 +564,11 @@ export class CashuOnchainManager {
   private readonly activeSwaps = new Map<string, Promise<StoredOnchainSwap>>();
   /** Boltz withdrawals whose lockup the last check saw unspent but not yet mined: their claim waits for it. */
   private readonly unconfirmedLockups = new Set<string>();
+  /**
+   * Boltz withdrawals whose claim the last check saw in the mempool, with the blocks left before their timeout block
+   * (`undefined`: the tip could not be read): their recovery is paced in their chain's blocks (`claimInMempoolPaceCapMs`).
+   */
+  private readonly unconfirmedClaims = new Map<string, number | undefined>();
   /**
    * Each stored withdrawal's own recovery pace: asked at the recovery interval, then twice as late after every pass
    * that brought no news about it, up to `RECOVERY_BACKOFF_CAP_MS`. In memory: an app start asks every one at once.
@@ -2831,6 +2864,7 @@ export class CashuOnchainManager {
     this.recoveryPace.keepOnly(openIds);
     for (const id of this.recoveryMarks.keys()) if (!openIds.has(id)) this.recoveryMarks.delete(id);
     for (const id of this.unconfirmedLockups) if (!openIds.has(id)) this.unconfirmedLockups.delete(id);
+    for (const id of this.unconfirmedClaims.keys()) if (!openIds.has(id)) this.unconfirmedClaims.delete(id);
     const wantedMints = params?.mints ? new Set(params.mints) : undefined;
     const pending = open.filter(
       (s) => (!params?.network || s.network === params.network) && (!wantedMints || wantedMints.has(s.mint)),
@@ -2865,11 +2899,20 @@ export class CashuOnchainManager {
         return;
       }
       const after = updated ? rowMark(updated) : mark;
-      // A lockup seen but not yet mined: asked at least every minute, so the claim follows its first confirmation.
-      const lockupCap = this.unconfirmedLockups.has(swap.id)
-        ? Math.max(this.recoveryIntervalMs, LOCKUP_CONFIRMATION_PACE_CAP_MS)
-        : undefined;
-      this.recoveryPace.missed(swap.id, Date.now(), after !== mark, lockupCap);
+      // A lockup seen but not yet mined: asked at least every minute, so the claim follows its first confirmation. A
+      // claim waiting in the mempool: asked at a pace counted in its chain's blocks, so its fee bump near the timeout
+      // block runs early in that window and at every block inside it.
+      const lockupCap = this.unconfirmedLockups.has(swap.id) ? LOCKUP_CONFIRMATION_PACE_CAP_MS : Infinity;
+      const claimCap = this.unconfirmedClaims.has(swap.id)
+        ? claimInMempoolPaceCapMs(swap.bitcoinNetwork, this.unconfirmedClaims.get(swap.id))
+        : Infinity;
+      const paceCap = Math.min(lockupCap, claimCap);
+      this.recoveryPace.missed(
+        swap.id,
+        Date.now(),
+        after !== mark,
+        paceCap === Infinity ? undefined : Math.max(this.recoveryIntervalMs, paceCap),
+      );
       this.recoveryMarks.set(swap.id, after);
       nextAt = Math.min(nextAt, this.recoveryPace.at(swap.id, Date.now()));
     };
@@ -2953,6 +2996,7 @@ export class CashuOnchainManager {
   }
 
   private async recoverSingleBoltzSwap(swap: StoredOnchainSwap): Promise<StoredOnchainSwap> {
+    this.unconfirmedClaims.delete(swap.id);
     const esploraUrls = await this.swapEsploras(swap);
 
     const hasTreeMetadata =
@@ -3018,6 +3062,10 @@ export class CashuOnchainManager {
           this.host.notifyChanged();
         }
         const tipHeight = await this.fetchCurrentBlockHeight(esploraUrls);
+        this.unconfirmedClaims.set(
+          swap.id,
+          tipHeight !== undefined && swap.timeoutBlockHeight !== undefined ? swap.timeoutBlockHeight - tipHeight : undefined,
+        );
         if (
           verifiedTree &&
           tipHeight !== undefined &&
