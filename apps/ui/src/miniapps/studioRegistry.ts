@@ -1,7 +1,7 @@
 import type { Language } from "../lib/settings";
-import type { StudioChatContext, StudioTabId } from "./plsEscrowStudio/PlsEscrowStudio";
+import type { StudioChatContext, StudioMode, StudioTabId } from "./plsEscrowStudio/PlsEscrowStudio";
 
-export type { StudioChatContext, StudioTabId };
+export type { StudioChatContext, StudioMode, StudioTabId };
 
 export const PLS_ESCROW_STUDIO_ID = "pls-escrow-studio" as const;
 

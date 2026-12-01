@@ -191,6 +191,7 @@ describe("PLS Escrow Studio Market: each listing's signature is verified once, n
     const r = renderApp(ui());
     fireEvent.click(await screen.findByTestId("chat-studio-pls-escrow-open"));
     await screen.findByTestId("pls-escrow-studio");
+    fireEvent.click(screen.getByTestId("pls-studio-dev-toggle"));
     fireEvent.click(screen.getByTestId("pls-tab-market"));
     await waitFor(() => expect(screen.getAllByTestId("pls-market-card").length).toBeGreaterThanOrEqual(N));
 

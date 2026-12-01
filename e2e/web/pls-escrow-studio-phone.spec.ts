@@ -1,6 +1,14 @@
 import type { Page } from "@playwright/test";
-import { expect, test } from "../support/fixtures";
+import { expect, openProfilePage, test, type Peer } from "../support/fixtures";
+import { pair } from "../support/paired";
 import { choose } from "../support/select";
+
+async function setPeerName(peer: Peer, name: string): Promise<void> {
+  await openProfilePage(peer.page);
+  await peer.page.getByTestId("account-nickname").fill(name);
+  await expect(peer.page.getByTestId("account-nickname")).toHaveValue(name);
+  await peer.page.goBack();
+}
 
 async function setFontPx(page: Page, px: number): Promise<void> {
   const cdp = await page.context().newCDPSession(page);
@@ -8,9 +16,9 @@ async function setFontPx(page: Page, px: number): Promise<void> {
   await cdp.send("Page.setFontSizes", { fontSizes: { standard: px, fixed: px } });
 }
 
-test.describe("PLS Escrow Studio phone layout and large text", () => {
+test.describe("PLS Escrow Studio phone layout, Protected Payment default, and large text", () => {
   test(
-    "keeps Close on screen and the Studio body scrollable on a 320x568 phone at 16px and 32px text in LTR and Arabic RTL",
+    "keeps Close reachable and Protected Payment + Developer Studio scrollable on 320x568 at 16px and 32px text in LTR and Arabic RTL",
     { tag: ["@feature:apps.pls-escrow-studio", "@feature:app.mobile-layout"] },
     async ({ peer }) => {
       const ana = await peer("Ana");
@@ -32,9 +40,40 @@ test.describe("PLS Escrow Studio phone layout and large text", () => {
           await page.keyboard.press("Enter");
 
           await expect(page.getByTestId("pls-escrow-studio")).toBeVisible();
-          await expect(page.getByTestId("pls-tab-builder")).toBeFocused();
+          await expect(page.getByTestId("pls-protected-payment")).toBeVisible();
+          await expect(page.getByTestId("pls-studio-close")).toBeFocused();
 
-          // Load golden vector so the Builder panel scrolls down to a button deep in the body.
+          // Check geometry in default Protected Payment mode first
+          const simpleGeom = await page.evaluate(() => {
+            const vw = window.innerWidth;
+            const vh = window.innerHeight;
+            const closeBtn = document.querySelector<HTMLElement>("[data-testid='pls-studio-close']")!;
+            const devBtn = document.querySelector<HTMLElement>("[data-testid='pls-studio-dev-toggle']")!;
+            const cr = closeBtn.getBoundingClientRect();
+            const dr = devBtn.getBoundingClientRect();
+            return {
+              vw,
+              vh,
+              docScrollW: document.documentElement.scrollWidth,
+              closeTop: cr.top,
+              closeBottom: cr.bottom,
+              closeLeft: cr.left,
+              closeRight: cr.right,
+              closeHeight: cr.height,
+              devHeight: dr.height,
+            };
+          });
+
+          expect(simpleGeom.docScrollW, `${lang}@${fontPx}px simple no horizontal overflow`).toBeLessThanOrEqual(simpleGeom.vw + 1);
+          expect(simpleGeom.closeTop, `${lang}@${fontPx}px simple Close clearing top`).toBeGreaterThanOrEqual(12);
+          expect(simpleGeom.closeBottom, `${lang}@${fontPx}px simple Close on screen`).toBeLessThanOrEqual(simpleGeom.vh);
+          expect(simpleGeom.closeLeft, `${lang}@${fontPx}px simple Close inside left`).toBeGreaterThanOrEqual(0);
+          expect(simpleGeom.closeRight, `${lang}@${fontPx}px simple Close inside right`).toBeLessThanOrEqual(simpleGeom.vw + 1);
+          expect(simpleGeom.closeHeight, `${lang}@${fontPx}px Close stays 44px on phone`).toBeCloseTo(44, 1);
+          expect(simpleGeom.devHeight, `${lang}@${fontPx}px Dev toggle stays 44px on phone`).toBeCloseTo(44, 1);
+
+          // Toggle Developer tools and verify Builder + Golden Vector geometry too
+          await page.getByTestId("pls-studio-dev-toggle").click();
           await page.getByTestId("pls-load-golden").click();
           await expect(page.getByTestId("pls-derived-address")).toBeVisible();
 
@@ -66,7 +105,7 @@ test.describe("PLS Escrow Studio phone layout and large text", () => {
           expect(geom.dlgScrollTop, `${lang}@${fontPx}px dialog wrapper never scrolls off-screen`).toBe(0);
           expect(geom.headerHeight, `${lang}@${fontPx}px header stays compact`).toBeLessThan(260);
           expect(geom.scrollerHeight, `${lang}@${fontPx}px body retains usable height`).toBeGreaterThanOrEqual(220);
-          expect(geom.closeTop, `${lang}@${fontPx}px Close stays inside top of screen`).toBeGreaterThanOrEqual(0);
+          expect(geom.closeTop, `${lang}@${fontPx}px Close stays inside top of screen`).toBeGreaterThanOrEqual(12);
           expect(geom.closeBottom, `${lang}@${fontPx}px Close stays visible on screen`).toBeLessThanOrEqual(geom.vh);
           expect(geom.closeLeft, `${lang}@${fontPx}px Close stays inside left edge`).toBeGreaterThanOrEqual(0);
           expect(geom.closeRight, `${lang}@${fontPx}px Close stays inside right edge`).toBeLessThanOrEqual(geom.vw + 1);
@@ -77,6 +116,40 @@ test.describe("PLS Escrow Studio phone layout and large text", () => {
       }
 
       await setFontPx(page, 16);
+    },
+  );
+
+  test(
+    "opens Protected Payment from a 1:1 chat + menu, auto-creates the group, and lands on ActiveEscrowBar",
+    { tag: ["@feature:apps.pls-escrow-studio", "@feature:payments.escrow.protocol"] },
+    async ({ peer }) => {
+      const [ana, bob, carol] = await Promise.all([peer("Ana"), peer("Bob"), peer("Carol")]);
+      await Promise.all([setPeerName(ana, "Ana"), setPeerName(bob, "Bob"), setPeerName(carol, "Carol")]);
+      await pair(ana, carol);
+      await pair(ana, bob);
+
+      const { page } = ana;
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect(page.getByTestId("composer-more")).toBeVisible();
+
+      await page.getByTestId("composer-more").click();
+      const escrowRow = page.getByTestId("composer-escrow");
+      await expect(escrowRow).toBeVisible();
+      await expect(escrowRow).toContainText("Protected Payment");
+      await escrowRow.click();
+
+      await expect(page.getByTestId("pls-protected-payment")).toBeVisible();
+      await expect(page.getByTestId("pls-protected-seller-name")).toContainText("Bob");
+      await expect(page.getByTestId("pls-protected-arb-pill")).toContainText("Carol");
+
+      await page.getByTestId("pls-protected-description").fill("Delivery of icon pack");
+      await page.getByTestId("pls-protected-submit").click();
+
+      await expect(page.getByTestId("pls-escrow-studio")).toBeHidden();
+      await expect(page.getByTestId("group-chat")).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByTestId("active-escrow-bar")).toHaveAttribute("data-state", "proposed", {
+        timeout: 30_000,
+      });
     },
   );
 });
