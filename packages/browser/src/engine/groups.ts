@@ -16,7 +16,7 @@ import { traceJoin } from "./joinTrace";
 import { COMMUNITY_TIMINGS, Communities, dialedKey, metaLines, type CommunityTimings } from "./community";
 import { MESH_HUB_TIMINGS, MeshHubs, removalEpoch, type MeshHubTimings } from "./meshHubs";
 import { GroupTypings } from "./groupTyping";
-import { GroupMeshCalls } from "./groupMeshCall";
+import { GroupMeshCalls, type CallGroup } from "./groupMeshCall";
 import { GroupAuthorOrder } from "./groupAuthorOrder";
 import { GroupLineOrder } from "./groupLineOrder";
 import { MeshSignals } from "./meshSignals";
@@ -189,7 +189,7 @@ export interface GroupsHost {
   edgeUp?(groupId: string, peerKey: string): void;
   /** A member's reaction in a private group: over its own edge, or signed and passed on by a hub. */
   groupReaction?(groupId: string, member: string, reaction: WireReaction): Promise<void> | void;
-  /** A signal for this side's session in a private group's call (WISP 603), from a member in it, its SDP checked. */
+  /** A signal for this side's session in a group's call without a call node (WISP 603), from a member in it, its SDP checked. */
   groupCallSignal?(groupId: string, signal: GroupP2PCallSignalIn): void;
   /** "Hide my IP from contacts": a group call's signals carry relay candidates alone. Absent: off. */
   relayOnly?(): boolean;
@@ -1040,6 +1040,7 @@ export class Groups {
     this.hubs = new MeshHubs(host, { stored: id => this.stored.get(id), save: group => { if (this.stored.get(group.id) === group) void this.store.putGroup(group).catch(() => {}); } }, hubTimings);
     this.typings = new GroupTypings(host);
     this.meshCalls = new GroupMeshCalls(host, () => this.now());
+    this.communities.calls = this.meshCalls;
     // A member some of whose messages are still on their way (and not known gone): its rows wait for them.
     this.lineOrder = new GroupLineOrder(host, linkId => {
       const groupId = linkId.slice(MESSAGE_LINK("").length), session = this.sessions.get(groupId);
@@ -1271,7 +1272,7 @@ export class Groups {
     const now = this.now(), onHubs = this.hubs.active(group.id, session, now);
     const hubKeys = new Set(onHubs ? this.hubs.hubs(group.id, session, now) : []), policy = session.hubPolicy;
     if (onHubs && this.hubs.isHub(group.id)) hubKeys.add(session.myKey);
-    const typing = this.typings.view(session), p2pCall = this.meshCalls.view(session);
+    const typing = this.typings.view(session), p2pCall = this.meshCalls.view({ id: session.id, active: session.status === "active" });
     // A name outlives its member's place in the roster: the messages stay, and are still theirs.
     const former = Object.entries(nicks).filter(([key]) => !rosterHas(session.roster, key));
     return { ...base, name: session.name, ...(former.length ? { formerNames: Object.fromEntries(former) } : {}), status: session.status, statusReason: session.state.statusReason, epoch: session.epoch, myKey: session.myKey, isAdmin: session.isAdmin,
@@ -1704,18 +1705,26 @@ export class Groups {
   }
 
   /**
-   * This side came into a private group's call without a call node, is still in it, or left it (WISP 603). False when
-   * a join finds it full, or the group cannot carry it (a community, not active). Nothing is stored.
+   * This side came into the call of a group without a call node, is still in it, or left it (WISP 603). False when a
+   * join finds it full, or the group cannot carry it (not active, a community whose admin named a call node). Nothing
+   * is stored.
    */
   sendP2PCallPresence(groupId: string, presence: GroupP2PCallPresence): boolean {
-    const session = this.isCommunity(groupId) ? undefined : this.sessions.get(groupId);
-    return !!session && this.meshCalls.presence(session, presence);
+    const group = this.callGroup(groupId);
+    return !!group && this.meshCalls.presence(group, presence);
   }
 
-  /** A WebRTC signal for one member in a private group's call, on the edge to it alone. False when it did not go. */
+  /** A WebRTC signal for one member in that call, to it alone. False when it did not go. */
   sendP2PCallSignal(groupId: string, signal: GroupP2PCallSignal): boolean {
-    const session = this.isCommunity(groupId) ? undefined : this.sessions.get(groupId);
-    return !!session && this.meshCalls.signal(session, signal);
+    const group = this.callGroup(groupId);
+    return !!group && this.meshCalls.signal(group, signal);
+  }
+
+  /** The group as its call without a node sees it: a private group's edges, or a community naming no call node. */
+  private callGroup(groupId: string): CallGroup | undefined {
+    if (this.isCommunity(groupId)) return this.communities.callGroup(groupId);
+    const session = this.sessions.get(groupId);
+    return session && this.meshCalls.mesh(session);
   }
 
   /** Every group: a `stop` where a `start` stands (the setting was turned off). */
@@ -3051,7 +3060,7 @@ export class Groups {
     if (t === "group-bye" && session.status === "active" && (frame as { k?: unknown }).k === peerKey && this.hubs.departs(groupId, peerKey)) this.host.emit(undefined, groupId);
     if (t === GROUP_REACTION_FRAME || t === GROUP_REACTED_FRAME) { await this.reaction(groupId, session, peerKey, frame as Record<string, unknown>); return; }
     if (t === GROUP_TYPING_FRAME) { this.typings.heard(session, peerKey, frame); return; }
-    if (t === GROUP_CALL_P2P_FRAME) { this.meshCalls.heard(session, peerKey, frame); return; }
+    if (t === GROUP_CALL_P2P_FRAME) { this.meshCalls.heardOnEdge(session, peerKey, frame); return; }
     if (t === GROUP_PIN_FRAME) {
       // Paced per member like its reactions; one past the window is held, the newest only, and read once it has room:
       // dropped, the last pin or unpin of a quick burst was said again only when an edge opened.
@@ -3949,7 +3958,7 @@ export class Groups {
       await this.store.putGroup(group);
     }
     // Whoever the chain took out is out of the call at once (WISP 603 § The call); out of the group myself, nobody is.
-    if (session.status === "active") this.meshCalls.removed(session, before.filter(([key]) => !rosterHas(after, key)).map(([key]) => key));
+    if (session.status === "active") this.meshCalls.removed({ id: groupId, active: true }, before.filter(([key]) => !rosterHas(after, key)).map(([key]) => key));
     else this.meshCalls.forget(groupId);
     this.reconcileEdges(groupId);
     this.host.membersChanged?.(groupId);

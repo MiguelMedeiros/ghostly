@@ -2791,13 +2791,14 @@ export class CommunitySession {
   /**
    * An application frame to everyone in the group (a note about a payment, a request anyone may pay): sealed to
    * the epoch like text, signed, kept and caught up like text, and handed to the other members' `app` hook
-   * instead of their history. A fleeting one (`CommunitySessionHooks.fleeting`) is only said to those up now.
+   * instead of their history. A fleeting one (`CommunitySessionHooks.fleeting`) is only said to those up now, and may be
+   * as large as a text (a call's SDP, WISP 603): it is never kept, so it takes no room among what a member catches up.
    */
   sendApp(frame: Record<string, unknown>, nick?: string, now = Date.now()): Promise<{ id: string } | { error: string }> {
     return this.serialize(async () => {
       if (!this.isMember) return { error: this.state.statusReason ?? "You are not in this group" };
-      if (!isObject(frame) || utf8Encode(JSON.stringify(frame)).length > COMMUNITY_LIMITS.appBytes) return { error: "Too large for the group" };
-      const fleeting = this.hooks.fleeting?.(frame) === true;
+      const fleeting = isObject(frame) && this.hooks.fleeting?.(frame) === true;
+      if (!isObject(frame) || utf8Encode(JSON.stringify(frame)).length > (fleeting ? COMMUNITY_LIMITS.textBytes : COMMUNITY_LIMITS.appBytes)) return { error: "Too large for the group" };
       const sent = await this.sendPayload(() => ({ x: frame }), nick, now, !fleeting);
       if ("error" in sent) return sent;
       if (fleeting) {

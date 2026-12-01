@@ -103,6 +103,81 @@ describe("P2P group calls on headless peers", { timeout: 120_000 }, () => {
     expect(call(alice)).toBeUndefined();
   });
 
+  it("drops a signal for the session this side left, and a late leave of it keeps the session after", async () => {
+    const world = new CommunityWorld();
+    const alice = world.add("alice"), bob = world.add("bob");
+    const id = await alice.groups.create("Again", "mesh");
+    await bob.groups.joinByLink(await alice.groups.enableLink(id));
+    await world.until(() => world.member(bob, id) && [alice, bob].every(p => world.view(p, id)!.members.filter(x => !x.me).every(x => x.online)), 10 * 60_000);
+    const key = (p: typeof alice) => world.view(p, id)!.myKey!;
+    alice.groups.sendP2PCallPresence(id, presence("join", "alice-session-1"));
+    bob.groups.sendP2PCallPresence(id, presence("join", "bob-session-1"));
+    await world.settle();
+    expect(world.view(alice, id)!.p2pCall!.occupants.map(o => o.key)).toEqual([key(bob)]);
+
+    // Alice leaves and comes back as a new session; Bob's goodbye to her first session comes after: she is still in
+    // the call with him (before, it took Bob out of her call).
+    alice.groups.sendP2PCallPresence(id, presence("leave", "alice-session-1"));
+    alice.groups.sendP2PCallPresence(id, presence("join", "alice-session-2"));
+    expect(bob.groups.sendP2PCallSignal(id, { to: key(alice), fromSessionId: "bob-session-1", toSessionId: "alice-session-1", signalType: "bye" })).toBe(true);
+    await world.settle();
+    expect(world.view(alice, id)!.p2pCall!.occupants.map(o => o.key)).toEqual([key(bob)]);
+
+    // A leave of her first session said late (out of order with the join): her second session stays hers.
+    alice.groups.sendP2PCallPresence(id, presence("leave", "alice-session-1"));
+    expect(alice.groups.sendP2PCallSignal(id, { to: key(bob), fromSessionId: "alice-session-2", toSessionId: "bob-session-1", signalType: "offer", sdp: offer() })).toBe(true);
+  });
+
+  it("carries a community's call through its hub while its admin names no call node, and keeps none of it", async () => {
+    const world = new CommunityWorld();
+    const heard = new Map<string, GroupP2PCallSignalIn[]>();
+    const add = (name: string) => world.add(name, () => ({ groupCallSignal: (_g, signal) => heard.set(name, [...(heard.get(name) ?? []), signal]) }));
+    const alice = add("alice"), bob = add("bob"), carol = add("carol");
+    const id = await alice.groups.create("Town");
+    const link = await alice.groups.enableLink(id);
+    for (const m of [bob, carol]) await m.groups.joinByLink(link);
+    await world.until(() => [bob, carol].every(m => world.member(m, id) && world.view(m, id)!.members.length === 3), 10 * 60_000);
+    await world.run(60_000);
+    const everyone = [alice, bob, carol];
+    const hub = everyone.find(p => p.groups.communities.isHub(id))!;
+    expect(hub, "a hub carries the others").toBeDefined();
+    const [x, y] = everyone.filter(p => p !== hub);
+    const key = (p: typeof alice) => world.view(p, id)!.myKey!;
+    const call = (p: typeof alice) => world.view(p, id)!.p2pCall;
+    const rows = await Promise.all(everyone.map(p => p.groups.messages(id).then(m => m.length)));
+    const kept = () => everyone.map(p => p.groups.communities.session(id)!.state.store.length);
+    const keptBefore = kept();
+
+    // Nothing goes between x and y but through the hub.
+    world.drop = (from, to) => (from === x && to === y) || (from === y && to === x);
+    expect(x.groups.sendP2PCallPresence(id, presence("join", "x-session-1"))).toBe(true);
+    await world.settle();
+    for (const p of [hub, y]) expect(call(p)).toEqual({ occupants: [{ key: key(x), sessionId: "x-session-1", mic: true, camera: false, screen: false }], full: false });
+    expect(y.groups.sendP2PCallPresence(id, presence("join", "y-session-1"))).toBe(true);
+    await world.settle();
+    expect(call(x)!.occupants.map(o => o.key)).toEqual([key(y)]);
+
+    // A signal reaches its member alone, cleaned, through the hub, which carries it without opening it.
+    expect(x.groups.sendP2PCallSignal(id, { to: key(y), fromSessionId: "x-session-1", toSessionId: "y-session-1", signalType: "offer", sdp: offer() })).toBe(true);
+    await world.settle();
+    const got = heard.get(y.name)!;
+    expect(got).toHaveLength(1);
+    expect(got[0]).toMatchObject({ from: key(x), fromSessionId: "x-session-1", toSessionId: "y-session-1", signalType: "offer" });
+    expect(got[0].sdp).not.toContain("x-secret");
+    expect(heard.get(hub.name)).toBeUndefined();
+
+    // Nothing of the call is in anyone's history, nor among the frames a member back from away is handed.
+    expect(await Promise.all(everyone.map(p => p.groups.messages(id).then(m => m.length)))).toEqual(rows);
+    expect(kept()).toEqual(keptBefore);
+
+    // The admin names a call node: calls go through it, and nothing of this one stands.
+    world.drop = null;
+    await alice.groups.setCall(id, "https://sfu.example.com");
+    await world.until(() => everyone.every(p => world.view(p, id)!.call?.sfu === "https://sfu.example.com"), 5 * 60_000);
+    for (const p of everyone) expect(call(p)).toBeUndefined();
+    expect(x.groups.sendP2PCallPresence(id, presence("heartbeat", "x-session-1"))).toBe(false);
+  });
+
   it("takes a member out after 30 s without a word", async () => {
     const world = new CommunityWorld();
     const alice = world.add("alice"), bob = world.add("bob");

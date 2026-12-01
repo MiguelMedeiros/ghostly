@@ -300,7 +300,7 @@ class EngineClient {
     this.offers.set(linkId, signal);
   }
 
-  /** A member's WebRTC signal for this side's session in a private group's call (WISP 603), its SDP checked. */
+  /** A member's WebRTC signal for this side's session in a group's call without a call node (WISP 603), its SDP checked. */
   onGroupP2PCallSignal(listener: (groupId: string, signal: GroupP2PCallSignalIn) => void): () => void {
     this.groupCallP2PListeners.add(listener);
     return () => this.groupCallP2PListeners.delete(listener);

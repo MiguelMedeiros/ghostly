@@ -342,7 +342,7 @@ export function App() {
             </div>
           )}
         </main>
-        {/* A private group's call goes on with another chat open (as a 1:1 call's chat stays loaded); keyed, a turn to
+        {/* A group's call without a call node goes on with another chat open (as a 1:1 call's chat stays loaded); keyed, a turn to
             two panes (or back) keeps it. */}
         <P2PGroupCallHost key="p2p-calls" />
         <InstallSteps />

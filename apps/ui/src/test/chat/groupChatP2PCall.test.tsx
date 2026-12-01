@@ -22,7 +22,7 @@ import { renderApp } from "../render";
 
 vi.mock("../../lib/sounds", () => ({ playSound: vi.fn(() => () => {}), startRinging: vi.fn(() => () => {}), installAudioGestures: () => () => {}, warmSound: () => {} }));
 
-const mesh = vi.hoisted(() => ({ port: null as P2PGroupCallPort | null, starts: 0, ends: 0 }));
+const mesh = vi.hoisted(() => ({ port: null as P2PGroupCallPort | null, starts: 0, ends: 0, leaves: 0 }));
 vi.mock("../../hooks/useP2PGroupCall", async (load) => {
   const real = await load<typeof import("../../hooks/useP2PGroupCall")>();
   return {
@@ -38,7 +38,7 @@ vi.mock("../../hooks/useP2PGroupCall", async (load) => {
       return {
         participants: [], activeSpeaker: null, status: joined ? "connected" : "idle", error: null, removedByAdmin: false, joinedElsewhere: false, joinAsking: false, micTrack: null,
         local: { identity: ME, name: "Me", mic: true, camera: false, screen: false, speaking: false, tracks: {} },
-        toggleMic: async () => {}, toggleCamera: async () => {}, toggleScreen: async () => {}, switchMicrophone: async () => {}, switchCamera: async () => {}, leave: async () => {},
+        toggleMic: async () => {}, toggleCamera: async () => {}, toggleScreen: async () => {}, switchMicrophone: async () => {}, switchCamera: async () => {}, leave: async () => { mesh.leaves++; },
       };
     },
   };
@@ -75,6 +75,7 @@ beforeEach(() => {
   mesh.port = null;
   mesh.starts = 0;
   mesh.ends = 0;
+  mesh.leaves = 0;
   fakeEngine.on("groupMessages", () => []).on("updateSettings", () => undefined)
     .on("sendGroupP2PCallPresence", () => true).on("sendGroupP2PCallSignal", () => true);
 });
@@ -82,7 +83,7 @@ beforeEach(() => {
 afterEach(() => endOtherCalls(Symbol("none")));
 
 describe("a private group's call in its page", () => {
-  it("shows Join call with who is in it, in a private group only, never where a call node is named", async () => {
+  it("shows Join call with who is in it, in a group without a call node, never where a call node is named", async () => {
     fakeEngine.update({ groups: [group({ p2pCall: call() })] });
     page();
     const join = await screen.findByTestId("p2p-group-call-join");
@@ -92,8 +93,12 @@ describe("a private group's call in its page", () => {
     act(() => fakeEngine.update({ groups: [group({ p2pCall: call({ full: true }) })] }));
     await waitFor(() => expect(screen.getByTestId("p2p-group-call-join")).toHaveAttribute("aria-disabled", "true"));
 
-    // A community's call goes through its call node, or not here yet: no P2P button.
+    // A community whose admin named no call node calls the same way (WISP 603).
     act(() => fakeEngine.update({ groups: [group({ profile: "community", p2pCall: call() })] }));
+    await waitFor(() => expect(screen.getByTestId("p2p-group-call-join")).toHaveAccessibleName("Join call (1)"));
+
+    // One that names a node calls through it (WISP 602): no P2P button.
+    act(() => fakeEngine.update({ groups: [group({ profile: "community", call: { sfu: "https://sfu.example" }, p2pCall: call() } as Partial<GroupView>)] }));
     await waitFor(() => expect(screen.queryByTestId("p2p-group-call-join")).toBeNull());
   });
 
@@ -143,6 +148,27 @@ describe("a private group's call in its page", () => {
     fireEvent.click(screen.getByTestId("group-call-leave"));
     await waitFor(() => expect(mesh.ends).toBe(1));
     expect(screen.queryByTestId("group-call")).toBeNull();
+  });
+
+  it("leaves the call when the engine keeps its join out (the call filled meanwhile), not a later join's", async () => {
+    // The engine takes only the second join.
+    fakeEngine.on("sendGroupP2PCallPresence", ({ presence }) => presence.sessionId === "my-session-2");
+    fakeEngine.update({ groups: [group({ p2pCall: call() })] });
+    page();
+    fireEvent.click(await screen.findByTestId("p2p-group-call-join"));
+    await waitFor(() => expect(mesh.starts).toBe(1));
+    const port = mesh.port!;
+
+    // Refused, but another join went since: that one stays.
+    port.sendPresence({ action: "join", sessionId: "my-session-1", mic: false, camera: false, screen: false });
+    port.sendPresence({ action: "join", sessionId: "my-session-2", mic: false, camera: false, screen: false });
+    await waitFor(() => expect(fakeEngine.callsTo("sendGroupP2PCallPresence")).toHaveLength(2));
+    await act(async () => {});
+    expect(mesh.leaves).toBe(0);
+
+    // Refused, the newest: the call leaves.
+    port.sendPresence({ action: "join", sessionId: "my-session-3", mic: false, camera: false, screen: false });
+    await waitFor(() => expect(mesh.leaves).toBe(1));
   });
 
   it("ends the call left behind when its window is left from another chat", async () => {

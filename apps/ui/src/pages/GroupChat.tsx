@@ -998,9 +998,10 @@ export function GroupChat() {
           {group.status === "active" && <GroupConnection group={group} />}
           {/* Only in a group whose admin named a call node (WISP 602); another group opened ends this one's call. */}
           {group.status === "active" && groupCallOf(group) && <GroupCallButton key={group.id} group={group} />}
-          {/* A private group's call has no call node: everyone's devices link directly (WISP 603). The button lives in
-              the app (`P2PGroupCallHost`), so a call goes on in its small window when another chat opens. */}
-          {group.status === "active" && group.profile === "mesh" && !groupCallOf(group) && <P2PGroupCallSlot groupId={group.id} />}
+          {/* A group with no call node (a private group, or a community whose admin named none): everyone's devices
+              link directly (WISP 603). The button lives in the app (`P2PGroupCallHost`), so a call goes on in its
+              small window when another chat opens. */}
+          {group.status === "active" && !groupCallOf(group) && <P2PGroupCallSlot groupId={group.id} />}
           {/* Only while a bot's card is here (WISP 405 · Status Cards). */}
           <TasksButton rows={cardRows} nameOf={author => nameOf("peer", author) ?? `…${author.slice(-6)}`} faceOf={memberFace} />
           {canShare && !narrow && <button ref={shareRef} onClick={() => void openShare()} data-testid="group-share" title={t("group.chat.shareHint")} aria-label={t("group.chat.shareLink")}

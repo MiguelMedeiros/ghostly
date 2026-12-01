@@ -694,7 +694,7 @@ export class GroupOps {
   }
 
 
-  /** WISP 603: this side in a private group's call without a call node, said on the group's edges. */
+  /** WISP 603: this side in a group's call without a call node, said on a private group's edges or through a community. */
   sendGroupP2PCallPresence({ groupId, presence }: { groupId: string; presence: GroupP2PCallPresence }): boolean {
     if (typeof groupId !== "string" || !presence || typeof presence !== "object") return false;
     const { action, sessionId, mic, camera, screen, screenSound } = presence;

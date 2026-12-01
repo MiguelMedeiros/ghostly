@@ -387,7 +387,7 @@ export interface EngineApi {
    */
   setGroupTyping(params: { groupId: string; typing: boolean; kind?: TypingKind; status?: string }): void;
   /**
-   * This side came into a private group's call without a call node, is still there (every 10 s, and whenever what it
+   * This side came into a group's call without a call node, is still there (every 10 s, and whenever what it
    * sends changes), or left it (WISP 603): said sealed on the group's open edges, never stored. False when a join finds
    * the call full, or the group cannot carry it (a community, not active).
    */
@@ -838,7 +838,7 @@ export type EngineEvent =
   /** What changed in a history the client was sent whole already (`applyMessageChanges`): only those rows. */
   | ({ kind: "message-changes"; linkId: string } & MessageChanges)
   | { kind: "call-signal"; linkId: string; signal: string }
-  /** A member's WebRTC signal for this side's session in a private group's call (WISP 603), checked; never stored. */
+  /** A member's WebRTC signal for this side's session in a group's call without a call node (WISP 603), checked; never stored. */
   | { kind: "group-call-p2p-signal"; groupId: string; signal: GroupP2PCallSignalIn }
   /** Another page on this engine answered or declined the contact's call ringing in that chat: it rings here no more. */
   | { kind: "call-handled"; linkId: string }

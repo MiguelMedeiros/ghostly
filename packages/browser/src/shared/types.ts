@@ -558,7 +558,7 @@ export interface GroupView {
 export interface GroupTypingView { key: string; kind?: Exclude<TypingKind, "typing">; status?: string }
 
 /**
- * A private group's call without a call node (WISP 603): the others in it, as their last presence said (this side is
+ * A group's call without a call node (WISP 603): the others in it, as their last presence said (this side is
  * never among them), and whether it has no room for another (8 with this side, while it is in the call).
  */
 export interface GroupP2PCallView {

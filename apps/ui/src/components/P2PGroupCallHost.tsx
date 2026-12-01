@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import { engine } from "@ghostly/browser/platform/engine";
@@ -6,11 +6,13 @@ import type { GroupView } from "@ghostly/browser/shared/types";
 import { useI18n } from "../contexts/I18nContext";
 import { useP2PGroupCall, type P2PGroupCallPort } from "../hooks/useP2PGroupCall";
 import { useEngineValue } from "../lib/engineState";
+import { groupCallOf } from "../lib/groupCallPass";
+import type { GroupCall } from "../hooks/useGroupCall";
 import { authorName, groupPath } from "../lib/groups";
 import { P2PGroupCallButton, type CreateP2PGroupCall, type P2PGroupCallOptions } from "./P2PGroupCallButton";
 
 /*
- * A private group's call without a call node (WISP 603) outlives its page: the group's header holds a slot
+ * A group's call without a call node (WISP 603) outlives its page: the group's header holds a slot
  * (`P2PGroupCallSlot`), and the app (`P2PGroupCallHost`) draws the call's button into it. Another chat opened, the
  * slot goes and the button with its call stays with the app, its window small (`pinned`), until the call is left; the
  * group opened again, the same button goes back into the header. One button, so one call, all the way through.
@@ -56,8 +58,9 @@ export function P2PGroupCallSlot({ groupId }: { groupId: string }) {
 }
 
 /**
- * The call buttons of private groups, for the whole app: the open group's, in its header, and the one of a call this
- * device is in, kept out of sight with its window small while another chat is open.
+ * The call buttons of groups without a call node (private groups, and communities whose admin named none), for the
+ * whole app: the open group's, in its header, and the one of a call this device is in, kept out of sight with its
+ * window small while another chat is open.
  */
 export function P2PGroupCallHost() {
   const { shown, calls } = useSyncExternalStore(subscribe, () => hosting);
@@ -66,7 +69,7 @@ export function P2PGroupCallHost() {
   const [holder, setHolder] = useState<HTMLElement | null>(null);
   return (
     <div ref={setHolder} hidden data-testid="p2p-group-call-host">
-      {holder && groups.map((group) => group?.status === "active" && group.profile === "mesh" && group.myKey && (
+      {holder && groups.map((group) => group?.status === "active" && !groupCallOf(group) && group.myKey && (
         <Hosted key={group.id} group={group} place={shown?.groupId === group.id ? shown.slot : holder} pinned={shown?.groupId !== group.id} />
       ))}
     </div>
@@ -95,13 +98,21 @@ function Hosted({ group, place, pinned }: { group: GroupView; place: HTMLElement
 /** The call over the engine (`sendGroupP2PCallPresence`, `sendGroupP2PCallSignal`), asked for on every draw as a hook. */
 function useEngineCall(group: GroupView): CreateP2PGroupCall {
   const { t } = useI18n();
+  /** The call as last drawn, and the session of its last join: a join the engine refused leaves that call. */
+  const joined = useRef<{ call: GroupCall | null; session: string | null }>({ call: null, session: null });
   return (active: boolean, options: P2PGroupCallOptions) => {
     const groupId = group.id, myKey = group.myKey!;
     const port: P2PGroupCallPort = {
       myKey,
       myName: authorName(group, myKey, t),
       peers: (group.p2pCall?.occupants ?? []).map(({ key, sessionId, mic, camera, screen, screenSound }) => ({ key, name: authorName(group, key, t), sessionId, mic, camera, screen, ...(screenSound && { screenSound }) })),
-      sendPresence: (presence) => void engine.call("sendGroupP2PCallPresence", { groupId, presence }).catch(() => {}),
+      sendPresence: (presence) => {
+        if (presence.action === "join") joined.current.session = presence.sessionId;
+        void engine.call("sendGroupP2PCallPresence", { groupId, presence }).then((taken) => {
+          // The engine kept this side out (the call filled meanwhile): the call leaves, unless a later join took its place.
+          if (taken === false && presence.action === "join" && joined.current.session === presence.sessionId) void joined.current.call?.leave();
+        }).catch(() => {});
+      },
       sendSignal: (signal) => void engine.call("sendGroupP2PCallSignal", { groupId, signal }).catch(() => {}),
       subscribeSignals: (handler) => engine.onGroupP2PCallSignal((id, signal) => { if (id === groupId) handler(signal); }),
       iceServers: options.iceServers,
@@ -111,6 +122,9 @@ function useEngineCall(group: GroupView): CreateP2PGroupCall {
     // eslint-disable-next-line react-hooks/rules-of-hooks -- called on every draw of the button, as a hook
     useEffect(() => { callOn(groupId, active); return () => callOn(groupId, false); }, [groupId, active]);
     // eslint-disable-next-line react-hooks/rules-of-hooks -- the same
-    return useP2PGroupCall(active ? port : null);
+    const running = useP2PGroupCall(active ? port : null);
+    // eslint-disable-next-line react-hooks/rules-of-hooks -- the same
+    useEffect(() => { joined.current.call = running; });
+    return running;
   };
 }
