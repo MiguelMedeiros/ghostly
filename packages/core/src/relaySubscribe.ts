@@ -147,7 +147,7 @@ export interface RelayPushSubscriberOptions {
 
 /** Whether `status` on `/subscribe` indicates a standard Pkarr relay without push support. */
 export function isPushUnsupportedStatus(status: number): boolean {
-  return status === 404 || status === 405 || status === 501 || status === 426;
+  return (PUSH_UNSUPPORTED_STATUSES as readonly number[]).includes(status);
 }
 
 /** Builds the `ws:` or `wss:` `/subscribe` URL for a normalized HTTP(S) relay base URL. */
