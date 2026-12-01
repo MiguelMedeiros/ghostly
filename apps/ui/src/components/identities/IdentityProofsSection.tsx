@@ -12,6 +12,7 @@ import { IdCardFace, IdCardMark } from "./IdCardFace";
 import { GHOSTLY, ghostlyCard, idCard, idCardTone, type IdCardContent } from "./idCard";
 import { ProviderMark, StatusPill } from "./ProviderMark";
 import { PublicDid } from "./PublicDid";
+import { useOwnProofClock } from "./proofClock";
 import { ApprovalPanel } from "./ApprovalPanel";
 import { PublicProfileDetails } from "./PublicProfileDetails";
 import { useAppNavigation } from "../../hooks/useAppNavigation";
@@ -53,6 +54,8 @@ function proofsView(state: NonNullable<typeof engine.state>) {
 export function IdentityProofsSection({ onAdd }: { onAdd?: () => void }) {
   // Only what the section shows of the engine's state: the page stays open, and drew it again on every state.
   const state = useEngineValue(s => s && proofsView(s));
+  // Drawn again when a proof expires or enters its last days: its card and panel say so from the clock (proofClock.ts).
+  useOwnProofClock();
   const { t } = useI18n();
   const nav = useAppNavigation();
   // Who refused a proof, by the name the chat list shows: read again when they rename or get a nickname (`usePeerChats`).
