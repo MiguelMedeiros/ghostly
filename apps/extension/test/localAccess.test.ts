@@ -384,6 +384,20 @@ describe("a share in another tab while the last app at its host goes", () => {
     expect(adds()).toBe(1);
     expect([...world.hostAccess]).toEqual(LOOPBACK);
   });
+
+  it("asks again when another loopback name is turned off between the yes and the app's row", async () => {
+    const { services, adds } = await servicesPage();
+    const request = world.chrome.permissions.request.bind(world.chrome.permissions) as (request: chrome.permissions.Permissions) => Promise<boolean>;
+    vi.spyOn(world.chrome.permissions, "request").mockImplementationOnce((async (asked: chrome.permissions.Permissions) => {
+      const yes = await request(asked);
+      world.revokeHostAccess("http://127.0.0.1/*");
+      return yes;
+    }) as never);
+    await services.shareService("notes", "http://localhost:3400");
+    expect(world.callsTo("permissions.request")).toEqual([[{ origins: LOOPBACK }], [{ origins: LOOPBACK }]]);
+    expect(adds()).toBe(1);
+    expect([...world.hostAccess].sort()).toEqual([...LOOPBACK].sort());
+  });
 });
 
 describe("a share in one tab while another prunes the allowed addresses (Delete profile, Clear all data)", () => {
