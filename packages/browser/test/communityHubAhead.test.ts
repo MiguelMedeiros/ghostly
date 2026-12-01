@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { beaconKeys, beaconRecords, createIdentity, readBeacon } from "@ghostly/core";
+import type { Groups } from "../src/engine/groups";
 import { CommunityWorld, sameRun, seededRandom, type Peer } from "./communityWorld";
 // covers: groups.community.join, groups.leave, groups.protocol.community-topology
 
@@ -11,6 +12,7 @@ import { CommunityWorld, sameRun, seededRandom, type Peer } from "./communityWor
  */
 const session = (peer: Peer, id: string) => peer.groups.communities.session(id)!;
 const keyOf = (peer: Peer, id: string) => session(peer, id).myKey;
+const edgeTo = (peer: Peer, key: string) => [...peer.links.values()].find(e => e.kind === "edge" && e.peer === key);
 const membersOf = (hub: Peer, id: string) => [...(hub.groups.communities as unknown as { live: Map<string, { members: Map<string, number> }> }).live.get(id)!.members.keys()];
 
 describe("a hub no commit names, listed in the beacon", { timeout: 300_000 }, () => {
@@ -78,5 +80,44 @@ describe("a hub no commit names, listed in the beacon", { timeout: 300_000 }, ()
     // The group still talks.
     await bob.groups.send(id, "still here");
     await world.until(() => [admin, carol].every(p => world.texts(p, id).includes("still here")), 60_000);
+  });
+  it("a key listed there hears nothing the group says, and its edge ends", async () => {
+    const world = new CommunityWorld();
+    const admin = world.add("admin"), bob = world.add("bob"), carol = world.add("carol");
+    const id = await admin.groups.create("Heard");
+    const link = await admin.groups.enableLink(id);
+    for (const p of [bob, carol]) { await p.groups.joinByLink(link); await world.until(() => world.member(p, id), 5 * 60_000); }
+    await world.run(2 * 60_000);
+    const hub = [admin, bob, carol].find(p => p.groups.communities.isHub(id))!, others = [admin, bob, carol].filter(p => p !== hub);
+    // An app that holds the group's rendezvous secret and a key of its own making lists itself as a hub, and keeps what comes.
+    const key = createIdentity().pubKeyZ32, heard: Record<string, unknown>[] = [];
+    const groups = {
+      tick: async () => {}, communityIdle: async () => {}, isCommunityGroup: () => true, meshSize: () => 0,
+      fileSession: () => {}, edgeReady: () => {}, filesFrame: async () => {},
+      handleEdgeFrame: async (_g: string, _from: string, frame: Record<string, unknown>) => { heard.push(frame); },
+    } as unknown as Groups;
+    const stranger = { name: "stranger", groups, links: new Map(), online: true, nick: "stranger", sent: { frames: 0, bytes: 0 }, spent: [], spentBackground: [], refused: 0, messages: [] } as unknown as Peer;
+    stranger.links.set("edge:stranger", { g: id, me: key, peer: keyOf(hub, id), kind: "edge", announced: false, openedAt: world.now, fastUntil: 0, lastPoll: -Infinity, polls: 0 });
+    world.peers.set("stranger", stranger);
+    const keys = beaconKeys(session(admin, id).state.rv, id);
+    const list = () => {
+      const listed = readBeacon(keys, world.pkarr.get(keys.identity.pubKeyZ32) ?? []).filter(h => h.key !== key);
+      world.pkarr.set(keys.identity.pubKeyZ32, beaconRecords(keys, [...listed, { key, ts: world.now, load: 0 }]));
+    };
+    list();
+    await world.until(() => { list(); return !!edgeTo(hub, key); }, 60_000, 5_000);
+    for (let i = 0; i < 4; i++) {
+      list();
+      for (const p of others) await p.groups.send(id, `${p.name} says ${i}`);
+      await hub.groups.send(id, `the hub says ${i}`);
+      await world.run(5_000);
+      expect(membersOf(hub, id)).not.toContain(key);
+    }
+    for (const p of [admin, bob, carol]) expect(world.texts(p, id)).toContain("the hub says 3");
+    // Where the hub is, and nothing else.
+    expect(new Set(heard.map(f => f.t))).toEqual(new Set(["group-sync"]));
+    for (let s = 0; s < 4 * 60; s += 5) { list(); await world.run(5_000); if (!edgeTo(hub, key)) break; }
+    expect(edgeTo(hub, key), "the hub's edge to the key").toBeUndefined();
+    expect(new Set(heard.map(f => f.t))).toEqual(new Set(["group-sync"]));
   });
 });
