@@ -123,7 +123,7 @@
     "typescript-eslint": "^8.72.1",
     "vite": "^8.3.6",
     "vitest": "^5.1.0",
-    "ws": "8.22.1"
+    "ws": "8.23.0"
   },
   "workspaces": [
     "packages/*",
@@ -132,10 +132,13 @@
     "apps/web"
   ],
   "overrides": {
+    "ethers": {
+      "ws": "8.23.0"
+    },
     "solc": {
       "tmp": "0.2.7"
     },
-    "minimatch": "11.0.3",
+    "minimatch": "11.0.8",
     "zod": "4.6.7"
   }
 }
