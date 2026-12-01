@@ -48,6 +48,13 @@ const seen = new Map<string, DidResolution>();
 /** Tests only. */
 export function clearDidCache(): void { cache.clear(); seen.clear(); }
 
+/**
+ * Drops what was read of `did` (canonical, as a statement's subject), so its next resolution reads it again: the
+ * person's own Check, right after they edited their DID document (added the service entry, or the key they sign with).
+ * A contact's checks never call this: theirs keep sharing one lookup.
+ */
+export function forgetDidDocument(did: string): void { cache.delete(did); }
+
 /** What this app last resolved for `did`, if anything: the add dialog's instructions name its keys. */
 export const lastDidResolution = (did: string): DidResolution | undefined => seen.get(did);
 
