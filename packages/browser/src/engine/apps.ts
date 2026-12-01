@@ -909,6 +909,12 @@ export class Apps {
    */
   private revocationReads: Map<string, { bytes: number; read: Promise<Uint8Array> }> | null = null;
   /**
+   * The SHA-256 of each `ghostly-revoke.json` downloaded, by its bytes: `fetchRevocationsOnce` hands the same bytes to
+   * every app of the folder in an update check, so the file is hashed once in a check, not once per app. Held only as
+   * long as those bytes are (a check's downloads go with it); a hash that failed is not kept.
+   */
+  private readonly revocationIds = new WeakMap<Uint8Array, Promise<string>>();
+  /**
    * What a `ghostly-revoke.json` at a commit (jsDelivr, `isPinnedAppUrl`) answered this engine for an app (`<url> <ref>`):
    * its verified revocations of that app, or null when none is published there. Such a file never changes. An app a
    * store updates leaves one at each version's commit among its earlier places (`formerSources`): the update check takes
@@ -1647,7 +1653,7 @@ export class Apps {
    * read again is only parsed, with no signature checked.
    */
   private async readRevocationsFile(ref: string, bytes: Uint8Array): Promise<SignedAppRevocation[] | null> {
-    const id = toBase64Url(await sha256Paced(bytes));
+    const id = await this.revocationsFileId(bytes);
     const verdict = this.revocationVerdicts.get(id);
     if (verdict === false) return null;
     const key = `${id} ${ref}`;
@@ -1672,6 +1678,17 @@ export class Apps {
       held -= file.bytes;
     }
     return out;
+  }
+
+  /** The SHA-256 of a `ghostly-revoke.json`'s bytes, hashed once for the same bytes (`revocationIds`). */
+  private revocationsFileId(bytes: Uint8Array): Promise<string> {
+    const ids = this.revocationIds;
+    const held = ids.get(bytes);
+    if (held) return held;
+    const id = sha256Paced(bytes).then((digest) => toBase64Url(digest));
+    ids.set(bytes, id);
+    id.catch(() => { if (ids.get(bytes) === id) ids.delete(bytes); });
+    return id;
   }
 
   /** `splitRevocations`, read once per update check for the same bytes (`revocationSplits`). */
