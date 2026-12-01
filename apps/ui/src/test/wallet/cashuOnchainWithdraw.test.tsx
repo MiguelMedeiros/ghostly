@@ -639,4 +639,113 @@ describe("CashuWallet Layer 1 withdrawal UI, BDK 1-tap target, fee breakdown, an
       "Claimed on Layer 1",
     ]);
   });
+
+  it("drops a tracked non-terminal swap once the engine lists it and later drops it after background claim completion", async () => {
+    const t0 = Date.now();
+    const claimPendingSwap: PendingOnchainSwapView = {
+      id: "boltz-bg-1",
+      route: "boltz_reverse_swap",
+      state: "claim_pending",
+      network: "testnet",
+      bitcoinNetwork: "mutinynet",
+      mint: TEST_MINTS[0]!,
+      destinationAddress: TESTNET_TAPROOT,
+      destinationSource: "explicit",
+      invoiceAmountSats: 26_050,
+      expectedOnchainAmountSats: 25_440,
+      payoutSats: 25_000,
+      totalCashuSats: 26_180,
+      feeRateSatPerVb: 4,
+      meltQuoteId: "mq-bg-1",
+      txid: SAMPLE_TXID,
+      createdAt: t0,
+      updatedAt: t0,
+    };
+
+    const quoteSpy = vi.fn(async () => ({
+      ...makeBoltzQuote("testnet", TESTNET_TAPROOT, "explicit", 25_000),
+      bitcoinNetwork: "mutinynet" as const,
+    }));
+    const withdrawSpy = vi.fn(async () => claimPendingSwap);
+    const recoverSpy = vi.fn(async () => []);
+
+    const makeState = (patch: Partial<WalletState>): WalletState => {
+      const raw = walletView({
+        mode: "testnet",
+        mints: [mint(TEST_MINTS[0]!, 80_000)],
+        balance: 80_000,
+        ...patch,
+      }) as WalletState;
+      return {
+        ...networkState(raw, "testnet"),
+        ...(patch.pendingOnchainSwaps !== undefined ? { pendingOnchainSwaps: patch.pendingOnchainSwaps } : {}),
+        ...(patch.history !== undefined ? { history: patch.history } : {}),
+      };
+    };
+
+    const wallet: WalletPlatform = Object.assign(Object.create(servicesPlatform!.wallet), {
+      quoteCashuToOnchain: quoteSpy,
+      withdrawCashuToOnchain: withdrawSpy,
+      recoverPendingOnchainSwaps: recoverSpy,
+    });
+
+    const { user, rerender } = renderApp(
+      <CashuWallet wallet={wallet} state={makeState({})} rail="cashu" onOpenCashu={() => {}} />,
+    );
+
+    await user.click(screen.getByRole("tab", { name: "Send" }));
+    fireEvent.change(screen.getByTestId("wallet-pay-input"), { target: { value: TESTNET_TAPROOT } });
+    await user.type(screen.getByTestId("cashu-onchain-amount"), "25000");
+    await user.click(screen.getByTestId("cashu-onchain-quote-btn"));
+    await user.click(await screen.findByTestId("cashu-onchain-submit"));
+    await user.click(await screen.findByTestId("cashu-onchain-done"));
+
+    // Initial tracked copy shows claim_pending before and while engine reports it
+    expect(screen.getByTestId("cashu-onchain-swap-status")).toHaveTextContent("Broadcasting Layer 1 claim…");
+    expect(screen.getByTestId("cashu-onchain-recover")).toBeInTheDocument();
+
+    rerender(
+      <CashuWallet
+        wallet={wallet}
+        state={makeState({ pendingOnchainSwaps: [{ ...claimPendingSwap, updatedAt: t0 + 1 }] })}
+        rail="cashu"
+        onOpenCashu={() => {}}
+      />,
+    );
+    expect(screen.getByTestId("cashu-onchain-swap-status")).toHaveTextContent("Broadcasting Layer 1 claim…");
+
+    // Background recovery confirms the claim: listPendingOnchainSwaps omits terminal swaps (pendingOnchainSwaps: undefined)
+    rerender(
+      <CashuWallet
+        wallet={wallet}
+        state={makeState({
+          pendingOnchainSwaps: undefined,
+          history: [
+            {
+              id: "onchain-boltz-bg-1",
+              timestamp: t0 + 2,
+              mint: TEST_MINTS[0]!,
+              kind: "onchain-out",
+              amount: 25_000,
+              fee: 1_180,
+              quote: "mq-bg-1",
+              txid: SAMPLE_TXID,
+            },
+          ],
+        })}
+        rail="cashu"
+        onOpenCashu={() => {}}
+      />,
+    );
+
+    // Stale claim_pending row and Retry / Recover are gone; History preserves the swap's mutinynet explorer URL
+    expect(screen.queryByTestId("cashu-onchain-swap-row")).toBeNull();
+    expect(screen.queryByTestId("cashu-onchain-recover")).toBeNull();
+
+    await user.click(screen.getByRole("tab", { name: "History" }));
+    expect(screen.getByTestId("wallet-tx-explorer-onchain-boltz-bg-1")).toHaveAttribute(
+      "href",
+      `https://mutinynet.com/tx/${SAMPLE_TXID}`,
+    );
+  });
 });

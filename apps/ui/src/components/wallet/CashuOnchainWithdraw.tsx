@@ -151,7 +151,7 @@ export function CashuOnchainWithdrawPanel({
   const walletMode: WalletNetwork = state.mode === "testnet" ? "testnet" : "mainnet";
   const testnet = walletMode === "testnet";
   const unit = satsIn(t, walletMode);
-  const { busy, running, run } = useRun();
+  const { busy, running, run } = useRun(walletMode);
 
   const initialAmount =
     target.source === "explicit" && target.initialAmountSat !== undefined ? String(target.initialAmountSat) : "";
@@ -628,7 +628,7 @@ export function CashuOnchainSwapsList({
 }) {
   const { t } = useI18n();
   const unit = satsIn(t, walletMode);
-  const { busy, running, error, run } = useRun();
+  const { busy, running, error, run } = useRun(walletMode);
 
   if (swaps.length === 0) return null;
 

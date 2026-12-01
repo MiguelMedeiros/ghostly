@@ -163,6 +163,8 @@ export function CashuWallet({ wallet, state, rail, sharedWith, onOpenCashu, focu
   const [bdkSelected, setBdkSelected] = useState(false);
   const focusPayFieldNext = useRef(false);
   const [trackedSwaps, setTrackedSwaps] = useState<PendingOnchainSwapView[]>([]);
+  const seenEngineSwapIds = useRef(new Set<string>());
+  const swapBitcoinNetworkByKey = useRef(new Map<string, string>());
   const [setAsideInfo, setSetAsideInfo] = useState(false);
   const [unconfirmedInfo, setUnconfirmedInfo] = useState(false);
   const infoId = useId();
@@ -177,10 +179,47 @@ export function CashuWallet({ wallet, state, rail, sharedWith, onOpenCashu, focu
   const spendableBalance = testnet ? testBalance : Math.max(0, state.balance - testBalance);
   const bdkAvailable = rail === "cashu" && !!state.bitcoin && state.bitcoin.status !== "none" && state.bitcoin.status !== "error";
 
+  for (const s of [...(state.pendingOnchainSwaps ?? []), ...trackedSwaps]) {
+    swapBitcoinNetworkByKey.current.set(`onchain-${s.id}`, s.bitcoinNetwork);
+    if (s.txid) swapBitcoinNetworkByKey.current.set(`txid:${s.txid.toLowerCase()}`, s.bitcoinNetwork);
+    if (s.meltQuoteId) swapBitcoinNetworkByKey.current.set(`quote:${s.meltQuoteId}`, s.bitcoinNetwork);
+  }
+
+  useEffect(() => {
+    const currentIds = new Set((state.pendingOnchainSwaps ?? []).map((s) => s.id));
+    const finishedInEngine = new Set<string>();
+    for (const seenId of seenEngineSwapIds.current) {
+      if (!currentIds.has(seenId)) finishedInEngine.add(seenId);
+    }
+    for (const id of currentIds) {
+      seenEngineSwapIds.current.add(id);
+    }
+    if (finishedInEngine.size > 0) {
+      setTrackedSwaps((prev) => {
+        const isTerminal = (st: PendingOnchainSwapView["state"]) =>
+          st === "claimed" || st === "refunded" || st === "failed";
+        return prev.some((s) => !isTerminal(s.state) && finishedInEngine.has(s.id))
+          ? prev.filter((s) => isTerminal(s.state) || !finishedInEngine.has(s.id))
+          : prev;
+      });
+    }
+  }, [state.pendingOnchainSwaps]);
+
   const mergedOnchainSwaps = useMemo<CashuOnchainSwapItem[]>(() => {
+    const engineList = state.pendingOnchainSwaps ?? [];
+    const currentEngineIds = new Set(engineList.map((s) => s.id));
+    const isTerminal = (st: CashuOnchainSwapItem["state"]) =>
+      st === "claimed" || st === "refunded" || st === "failed";
     const byId = new Map<string, CashuOnchainSwapItem>();
-    for (const s of [...(state.pendingOnchainSwaps ?? []), ...trackedSwaps]) {
+    for (const s of engineList) {
       if (s.network !== walletMode) continue;
+      byId.set(s.id, s);
+    }
+    for (const s of trackedSwaps) {
+      if (s.network !== walletMode) continue;
+      if (!isTerminal(s.state) && seenEngineSwapIds.current.has(s.id) && !currentEngineIds.has(s.id)) {
+        continue;
+      }
       const prev = byId.get(s.id);
       if (!prev || s.updatedAt >= prev.updatedAt) {
         byId.set(s.id, s);
@@ -555,7 +594,12 @@ export function CashuWallet({ wallet, state, rail, sharedWith, onOpenCashu, focu
                       <TxidInlineActions
                         txid={tx.txid}
                         walletMode={walletMode}
-                        bitcoinNetwork={state.bitcoin?.network}
+                        bitcoinNetwork={
+                          swapBitcoinNetworkByKey.current.get(tx.id) ??
+                          swapBitcoinNetworkByKey.current.get(`txid:${tx.txid.toLowerCase()}`) ??
+                          (tx.quote ? swapBitcoinNetworkByKey.current.get(`quote:${tx.quote}`) : undefined) ??
+                          state.bitcoin?.network
+                        }
                         copyTestId={`wallet-tx-copy-txid-${tx.id}`}
                         explorerTestId={`wallet-tx-explorer-${tx.id}`}
                       />
