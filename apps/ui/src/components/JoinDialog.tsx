@@ -6,6 +6,7 @@ import { INVITE_REFUSAL_MESSAGE, classifyInvite, readInvite } from "../lib/url";
 import { unwrapPasted } from "@ghostly/core";
 import { showJoinNotice } from "../lib/joinNotice";
 import { pasteShortcut, readClipboardText } from "../lib/clipboard";
+import { isolate } from "../lib/ownStatus";
 import { dragCarriesFiles, droppedFiles, pastedFiles, pasteIsPictureOnly, pasteNamesFiles, pasteShowsNothing, platformDroppedImage, platformPastedImage } from "../lib/pastedFiles";
 import { rawError } from "../lib/errorText";
 import { touchOnly } from "../lib/touchOnly";
@@ -152,9 +153,9 @@ export function JoinDialog({ onJoin, onOpenChat, onJoinGroup, onDevice, onClose,
       // A phone has no keys to press: there the field pastes with a long press.
       const touch = touchOnly();
       // A device code is not an invite: the words say which one to paste.
-      if (value === null) { setError(said(touch ? t("join.clipboardUnavailableTouch") : t(onDevice ? "devices.join.codeUnavailable" : "join.clipboardUnavailable", { keys: pasteShortcut() }))); setManual(true); return; }
+      if (value === null) { setError(said(touch ? t("join.clipboardUnavailableTouch") : t(onDevice ? "devices.join.codeUnavailable" : "join.clipboardUnavailable", { keys: isolate(pasteShortcut()) }))); setManual(true); return; }
       if (!value.trim()) {
-        const empty = () => { setError(said(touch ? t(onDevice ? "devices.join.codeEmptyTouch" : "join.emptyTouch") : t(onDevice ? "devices.join.codeEmpty" : "join.empty", { keys: pasteShortcut() }))); setManual(true); };
+        const empty = () => { setError(said(touch ? t(onDevice ? "devices.join.codeEmptyTouch" : "join.emptyTouch") : t(onDevice ? "devices.join.codeEmpty" : "join.empty", { keys: isolate(pasteShortcut()) }))); setManual(true); };
         // No text, but the app may hold a picture there (a screenshot of the QR): read as Ctrl+V on the dialog reads one.
         const picture = platformPastedImage(IMAGE_MAX);
         if (picture) readHeld(picture, false, empty); else empty();
