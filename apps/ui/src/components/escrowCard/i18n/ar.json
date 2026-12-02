@@ -14,7 +14,7 @@
     "copyAddress": "نسخ عنوان Taproot",
     "copyHash": "نسخ SHA-256",
     "cosignBroadcast": "توقيع مشترك وبث",
-    "fundEscrow": "تمويل ضمان Signet",
+    "fundEscrow": "تمويل ضمان {{network}}",
     "fundFromWallet": "تمويل من محفظة Testnet",
     "joinArbitrator": "الانضمام كمحكم",
     "joinBuyer": "انضم كمشتري",
@@ -136,9 +136,9 @@
   "fund": {
     "amountExact": "الإيداع الدقيق: {{sats}} ساتوشي تجريبي",
     "broadcastRaw": "بث معاملة خام",
-    "faucetHint": "شبكة تجريبية فقط: احصل على عملات مجانية من صنبور {{network}} أو امسح الرمز بمحفظة Signet Taproot.",
+    "faucetHint": "شبكة تجريبية فقط: احصل على عملات مجانية من صنبور {{network}} أو امسح الرمز بمحفظة {{network}} Taproot.",
     "faucetLink": "فتح صنبور {{network}}",
-    "modalTitle": "تمويل ضمان Signet Taproot",
+    "modalTitle": "تمويل ضمان {{network}} Taproot",
     "qrTitle": "رمز QR لعنوان ضمان Taproot 2 من 3 الموثق",
     "rawTxLabel": "أو بث معاملة تمويل خام موقعة (hex)",
     "rawTxPlaceholder": "020000000001..."

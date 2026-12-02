@@ -625,6 +625,43 @@ describe("Role-aware interactive actions, QR funding sheet, WISP 406 confirmatio
     });
   });
 
+  it.each(LANGUAGE_OPTIONS.map((o) => o.value))(
+    "%s: the fund button and the funding sheet of a Mutinynet escrow name Mutinynet, never Signet",
+    async (lang) => {
+      const mutinynet = derivePlsEscrowTaproot({
+        buyerXonly: BUYER_XONLY,
+        sellerXonly: SELLER_XONLY,
+        arbitratorXonly: ARBITRATOR_XONLY,
+        quorum: 1,
+        termsHash: TERMS_HASH,
+        amountSats: 85_000,
+        sellerBondSats: 0,
+        timelockBlocks: 0,
+        collateralType: "taproot-v0",
+        network: "mutinynet",
+      });
+      const card = makeCard({ state: "joined", network: "mutinynet", address: mutinynet.address });
+      const { user, engine } = renderApp(<EscrowCard card={card} linkId="group:grp_test" />, {
+        language: lang,
+      });
+      engine.setState({ links: [linkView()], groups: [] });
+      engine.on("escrowStatus", () =>
+        makeView(card, { state: "joined", myRole: "buyer", recomputedAddress: mutinynet.address }),
+      );
+      const network = ESCROW_CARD_LOCALES[lang].network.mutinynet;
+
+      const fundBtn = await screen.findByTestId("escrow-action-fund");
+      expect(fundBtn).toHaveTextContent(network);
+      expect(fundBtn.textContent).not.toMatch(/Signet/);
+
+      await user.click(fundBtn);
+      const modal = screen.getByTestId("escrow-fund-modal");
+      expect(within(modal).getByRole("heading", { level: 2 })).toHaveTextContent(network);
+      expect(within(modal).getByTestId("escrow-fund-faucet-hint")).toHaveTextContent(network);
+      expect(modal.textContent).not.toMatch(/Signet/);
+    },
+  );
+
   it("displays pending 1-of-2 co-sign output breakdown to Seller and co-signs cooperative release", async () => {
     const utxo = {
       txid: "aa".repeat(32),
