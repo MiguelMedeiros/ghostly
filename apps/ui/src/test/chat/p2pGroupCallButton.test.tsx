@@ -175,6 +175,18 @@ describe("how full the call is", () => {
     await user.click(join());
     expect(screen.queryByTestId("p2p-group-call-problem")).toBeNull();
   });
+
+  it("in the call from another tab, its notice open: that tab leaving the call closes it", async () => {
+    const { user, again } = button({ occupants: people(2), elsewhere: true });
+    await user.click(join());
+    expect(screen.getByTestId("p2p-group-call-problem")).toHaveTextContent("The call is on in another tab");
+    // That tab left, as the notice asked: what it said is no longer true, and Join call is not described by it.
+    again({ occupants: people(1), elsewhere: false });
+    expect(join()).toHaveAccessibleName("Join call (1)");
+    expect(screen.queryByTestId("p2p-group-call-problem")).toBeNull();
+    expect(screen.queryByTestId("p2p-group-call-retry")).toBeNull();
+    expect(join()).not.toHaveAccessibleDescription(/another tab/);
+  });
 });
 
 describe("one call at a time", () => {

@@ -143,6 +143,12 @@ export function P2PGroupCallButton({ group, occupants, full, elsewhere = false, 
     join();
   };
 
+  // The other tab left the call (as its notice asked): what the notice said is no longer true, so it goes.
+  useEffect(() => {
+    if (!away) setProblem((p) => (p?.title === awayProblem.title ? null : p));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only `away` ending closes it
+  }, [away]);
+
   // Why the call ended by itself: under the button, or with its group off screen, where the person is (`onEndedAway`).
   const ended = (why: Problem) => {
     if (pinned && onEndedAway) onEndedAway(why);
