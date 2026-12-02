@@ -2,7 +2,7 @@ import "fake-indexeddb/auto";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { toBase64Url, utf8Encode } from "@ghostly/core";
 import { beforeEach, describe, expect, it } from "vitest";
-import { BUNDLE_URL, FakeNet, NOW_MS, PINNED_URL, STORE_KEY, STORE_URL, apps, bundle, emptyProfile, keyOf, listing, storeFiles } from "./appsSupport";
+import { BUNDLE_URL, FakeNet, NOW_MS, PINNED_URL, STORE_KEY, STORE_URL, apps, bundle, emptyProfile, keyOf, listing, revocation, storeFiles } from "./appsSupport";
 // covers: apps.engine.installed
 
 /*
@@ -154,5 +154,45 @@ describe("a listing URL peeked with nothing to take, then given the listed versi
     expect(await checkAt(store, clock, net, 0, PINNED_URL)).toEqual({ outcome: "none", asked: 1 });
     expect(await checkAt(store, clock, net, 120, PINNED_URL)).toEqual({ outcome: "none", asked: 0 });
     expect(await checkAt(store, clock, net, 25 * 60, PINNED_URL)).toEqual({ outcome: "none", asked: 0 });
+  }, 30_000);
+});
+
+describe("a listed version its store's own index refuses", () => {
+  /** Chess installed from the store, which then lists v2 at the same link that serves it, and refuses v2 as `how` says. */
+  const listedAndRefused = async (how: "revoked" | "removed") => {
+    const net = new FakeNet();
+    const store = apps(net);
+    const v1 = await bundle();
+    net.put(BUNDLE_URL, v1.bytes);
+    await net.putStore(await storeFiles({ apps: [listing(v1)] }));
+    await store.addStore({ url: STORE_URL });
+    await store.preview({ store: keyOf(STORE_KEY), ref: v1.ref });
+    await store.install({ digest: v1.digest, grant: ["chat"] });
+    const v2 = await bundle({ sequence: 2 });
+    net.put(BUNDLE_URL, v2.bytes);
+    await net.putStore(await storeFiles({
+      sequence: 2, apps: [listing(v2)],
+      ...(how === "revoked" ? { revoked: [await revocation(v2.ref, [v2.digest])] } : { removed: [{ ref: v2.ref, digest: v2.digest, reason: "Broken", at: 1 }] }),
+    }));
+    return { net, store, v2 };
+  };
+
+  for (const how of ["revoked", "removed"] as const) {
+    it(`is not peeked at any check when ${how} there: nothing at its URL could be taken`, async () => {
+      const { net, store } = await listedAndRefused(how);
+      for (let check = 0; check < 3; check++) {
+        net.requests.length = 0;
+        expect((await store.checkUpdates())[0]!.outcome).toBe("none");
+        expect(net.requests.filter((url) => url === BUNDLE_URL)).toEqual([]);
+      }
+    }, 30_000);
+  }
+
+  it("is taken at the check after the store's next index no longer removes it", async () => {
+    const { net, store, v2 } = await listedAndRefused("removed");
+    expect((await store.checkUpdates())[0]!.outcome).toBe("none");
+    await net.putStore(await storeFiles({ sequence: 3, apps: [listing(v2)] }));
+    expect((await store.checkUpdates())[0]!.outcome).toBe("updated");
+    expect((await store.list())[0]!.sequence).toBe(2);
   }, 30_000);
 });

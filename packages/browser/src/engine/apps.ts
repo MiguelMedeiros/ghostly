@@ -2398,10 +2398,15 @@ export class Apps {
     // `holds`: what a source's peek showed it holds; `sequence`: the number its listing or its peek names.
     const candidates = new Map<string, { sequence: number; digest?: string; peek?: true; miss?: [string, string]; holds?: AppVersion }>();
     const newer = (v: { ref: string; sequence: number; digest: string }) => v.ref === app.ref && (v.sequence > highest || (v.sequence >= app.sequence && !known.has(v.digest)));
+    // A listed version a store of the person's revokes or removed in its index is not peeked: the peek would only show it
+    // to be refused below, at every check (one request per URL). One under a number held still is: it marks the app.
+    const views = this.storeViews(stores);
     for (const s of stores) {
       if (pinned !== undefined && s.key !== pinned) continue;
       const listing = s.index?.apps.find((a) => a.ref === app.ref);
       if (!listing || !newer(listing)) continue;
+      const numberHeld = listing.sequence === app.sequence || listing.sequence === app.pending?.sequence;
+      if (!numberHeld && this.runStatus(listing, views).status !== "ok") continue;
       // What the miss was judged against: the pin decides whether only the listed digest is taken, and the versions held
       // what is newer. Either changed (the store removed, the app installed again by link or at another version), the
       // URL is peeked again.
