@@ -25,6 +25,10 @@ COPY e2e/README.md /app/e2e/README.md
 COPY .github/CONTRIBUTING.md .github/SECURITY.md /app/.github/
 
 ENV NEXT_TELEMETRY_DISABLED=1
+# A store that cannot be read (after sync-store.mjs's retries) fails the build, so the running container keeps serving
+# instead of a site whose /apps lists nothing. In an emergency: `docker compose build --build-arg GHOSTLY_STORE_REQUIRED=0`.
+ARG GHOSTLY_STORE_REQUIRED=1
+ENV GHOSTLY_STORE_REQUIRED=$GHOSTLY_STORE_REQUIRED
 
 RUN npm run build
 
