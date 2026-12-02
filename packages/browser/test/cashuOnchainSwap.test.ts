@@ -30,6 +30,8 @@ const BOLTZ_REFUND_PK_HEX = bytesToHex(secp256k1.getPublicKey(BOLTZ_REFUND_SK, t
 
 const mintControl = vi.hoisted(() => ({
   nut05Onchain: false,
+  /** The mints that pay out on-chain, when not every mint does as `nut05Onchain` says. */
+  nut05OnchainMints: null as Set<string> | null,
   inputFeePerProof: 0,
   mintRequest: vi.fn(async (opts: unknown) => opts),
   createMeltQuoteBolt11: vi.fn(),
@@ -53,7 +55,7 @@ vi.mock("@cashu/cashu-ts", async (importOriginal) => {
       getMintInfo = () => {
         const methods = [
           { method: "bolt11", unit: "sat", min_amount: 1, max_amount: 1_000_000 },
-          ...(mintControl.nut05Onchain
+          ...((mintControl.nut05OnchainMints ? mintControl.nut05OnchainMints.has(this.url) : mintControl.nut05Onchain)
             ? [{ method: "onchain", unit: "sat", min_amount: 1_000, max_amount: 500_000 }]
             : []),
         ];
@@ -237,6 +239,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
     vi.clearAllMocks();
     dropDataKey();
     mintControl.nut05Onchain = false;
+    mintControl.nut05OnchainMints = null;
     mintControl.inputFeePerProof = 0;
     await transact(
       [STORES.proofs, STORES.payments, STORES.walletTx, STORES.swaps, STORES.melts, STORES.quotes, STORES.settings],
@@ -2721,6 +2724,65 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
     }
     expect(asked.length).toBeGreaterThan(0);
     expect(asked.filter((url) => /boltz/i.test(url))).toEqual([]);
+    expect(await allRows<StoredProof>(STORES.proofs)).toEqual(
+      expect.not.arrayContaining([expect.objectContaining({ reserved: true })]),
+    );
+    await wallet.stop();
+  });
+  it("15. with several mints, says no one mint that pays out on-chain holds enough, over a later mint that can't pay out on-chain", async () => {
+    const mintA = "https://mint-a.example";
+    const mintB = "https://mint-b.example";
+    const mintC = "https://mint-c.example";
+    mintControl.nut05OnchainMints = new Set([mintA, mintC]);
+    await seedProofs(mintA, [[40_000, "ma-40000"]]);
+    await seedProofs(mintB, [[90_000, "mb-90000"]]);
+    const destination = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = String(input);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
+      if (url.endsWith("/fee-estimates")) return jsonResponse({ "3": 2 });
+      if (url === `${mintA}/v1/melt/quote/onchain` || url === `${mintC}/v1/melt/quote/onchain`) {
+        const asked = JSON.parse(String(init?.body)) as { amount: number };
+        return jsonResponse({
+          quote: `q_${asked.amount}`,
+          amount: asked.amount,
+          unit: "sat",
+          state: "UNPAID",
+          expiry: Math.floor(Date.now() / 1000) + 1800,
+          address: destination,
+          fee_reserve: 500,
+        });
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    });
+    let mints = [mintA, mintB];
+    const wallet = new CashuWallet(
+      () => mints,
+      { onChange: vi.fn(), onTestMintNeeded: vi.fn(), onQuotePaid: vi.fn(), onMeltResolved: vi.fn() },
+      () => [mintA, mintB, mintC],
+      { fetch: mockFetch as unknown as typeof fetch },
+    );
+
+    expect((await wallet.quoteCashuToOnchain({ amountSats: 30_000, destination, network: "mainnet" })).mint).toBe(mintA);
+
+    const short = { name: "CashuOnchainSwapError", code: "insufficient_funds", message: expect.stringMatching(/have 40000 sats/) };
+    await expect(wallet.quoteCashuToOnchain({ amountSats: 50_000, destination, network: "mainnet" })).rejects.toMatchObject(short);
+    await expect(
+      wallet.withdrawCashuToOnchain({ amountSats: 50_000, destination, network: "mainnet", confirmedReal: true }),
+    ).rejects.toMatchObject(short);
+
+    // Two mints that pay out on-chain, both short: one error naming the fullest.
+    await seedProofs(mintC, [[45_000, "mc-45000"]]);
+    mints = [mintA, mintC, mintB];
+    const fullest = {
+      name: "CashuOnchainSwapError",
+      code: "insufficient_funds",
+      message: expect.stringMatching(/No one Cashu mint that pays out on-chain holds enough .*the fullest has 45000 sats/),
+    };
+    await expect(wallet.quoteCashuToOnchain({ amountSats: 50_000, destination, network: "mainnet" })).rejects.toMatchObject(fullest);
+    await expect(
+      wallet.withdrawCashuToOnchain({ amountSats: 50_000, destination, network: "mainnet", confirmedReal: true }),
+    ).rejects.toMatchObject(fullest);
     expect(await allRows<StoredProof>(STORES.proofs)).toEqual(
       expect.not.arrayContaining([expect.objectContaining({ reserved: true })]),
     );

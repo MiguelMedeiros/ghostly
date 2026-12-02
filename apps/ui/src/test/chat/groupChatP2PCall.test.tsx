@@ -22,7 +22,7 @@ import { renderApp } from "../render";
 
 vi.mock("../../lib/sounds", () => ({ playSound: vi.fn(() => () => {}), startRinging: vi.fn(() => () => {}), installAudioGestures: () => () => {}, warmSound: () => {} }));
 
-const mesh = vi.hoisted(() => ({ port: null as P2PGroupCallPort | null, starts: 0, ends: 0, leaves: 0 }));
+const mesh = vi.hoisted(() => ({ port: null as P2PGroupCallPort | null, starts: 0, ends: 0, leaves: 0, failed: false }));
 vi.mock("../../hooks/useP2PGroupCall", async (load) => {
   const real = await load<typeof import("../../hooks/useP2PGroupCall")>();
   return {
@@ -36,7 +36,7 @@ vi.mock("../../hooks/useP2PGroupCall", async (load) => {
         return () => { mesh.ends++; };
       }, [joined]);
       return {
-        participants: [], activeSpeaker: null, status: joined ? "connected" : "idle", error: null, removedByAdmin: false, joinedElsewhere: false, joinAsking: false, micTrack: null,
+        participants: [], activeSpeaker: null, status: !joined ? "idle" : mesh.failed ? "failed" : "connected", error: null, removedByAdmin: false, joinedElsewhere: false, joinAsking: false, micTrack: null,
         local: { identity: ME, name: "Me", mic: true, camera: false, screen: false, speaking: false, tracks: {} },
         toggleMic: async () => {}, toggleCamera: async () => {}, toggleScreen: async () => {}, switchMicrophone: async () => {}, switchCamera: async () => {}, leave: async () => { mesh.leaves++; },
       };
@@ -76,6 +76,7 @@ beforeEach(() => {
   mesh.starts = 0;
   mesh.ends = 0;
   mesh.leaves = 0;
+  mesh.failed = false;
   fakeEngine.on("groupMessages", () => []).on("updateSettings", () => undefined)
     .on("sendGroupP2PCallPresence", () => true).on("sendGroupP2PCallSignal", () => true);
 });
@@ -181,5 +182,35 @@ describe("a private group's call in its page", () => {
     fireEvent.click(await screen.findByTestId("group-call-leave"));
     await waitFor(() => expect(mesh.ends).toBe(1));
     await waitFor(() => expect(screen.queryByTestId("p2p-group-call-join")).toBeNull());
+  });
+
+  /** In the call, then another chat opened: the call goes on in its small window, its button out of sight. */
+  async function inCallElsewhere() {
+    fakeEngine.update({ groups: [group({ p2pCall: call() })] });
+    page();
+    fireEvent.click(await screen.findByTestId("p2p-group-call-join"));
+    await waitFor(() => expect(mesh.starts).toBe(1));
+    fireEvent.click(screen.getByTestId("go-away"));
+    await screen.findByTestId("other-chat");
+    await waitFor(() => expect(screen.getByTestId("group-call")).toHaveAttribute("data-mini", "true"));
+  }
+
+  it("says why the call in its small window ended when Hide my IP turns on with no TURN server", async () => {
+    await inCallElsewhere();
+    act(() => fakeEngine.update({ settings: { relayOnly: true } }));
+    await waitFor(() => expect(mesh.ends).toBe(1));
+    expect(screen.queryByTestId("group-call")).toBeNull();
+    // Said where the person is (another chat, or Settings), not in the group's header out of sight.
+    expect(await screen.findByText("Can't join while Hide my IP is on")).toBeVisible();
+    expect(screen.getByText(/none is set\. Add one in Settings, Network/)).toBeVisible();
+  });
+
+  it("says why the call in its small window ended when it could not connect", async () => {
+    await inCallElsewhere();
+    mesh.failed = true;
+    // A draw of the call with its status now failed.
+    act(() => fakeEngine.update({ groups: [group({ p2pCall: call({ occupants: [{ key: ANA, sessionId: "ana-session-1", mic: false, camera: false, screen: false }] }) })] }));
+    await waitFor(() => expect(screen.queryByTestId("group-call")).toBeNull());
+    expect(await screen.findByText("The call couldn't connect")).toBeVisible();
   });
 });

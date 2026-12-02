@@ -573,7 +573,7 @@ export function ProtectedPaymentView({
         {/* Card 1: Connected Avatars + Auto Arbitrator */}
       <section
         data-testid="pls-protected-avatars-card"
-        className="rounded-2xl border border-border-bright bg-surface p-4 space-y-3.5 min-w-0"
+        className="@container/parties rounded-2xl border border-border-bright bg-surface p-4 space-y-3.5 min-w-0"
       >
         {!explicitGroupId && !isExplicitOneToOne && activeGroup && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2.5 min-w-0">
@@ -602,9 +602,16 @@ export function ProtectedPaymentView({
           </div>
         )}
 
-        <div className="flex flex-wrap items-start justify-between gap-2 sm:gap-3 min-w-0">
+        {/* Side by side while the card fits all three (17rem, so larger text stacks too); else one under the other. */}
+        <div
+          data-testid="pls-protected-parties"
+          className="flex flex-col items-center gap-1.5 @min-[17rem]/parties:flex-row @min-[17rem]/parties:items-start @min-[17rem]/parties:justify-between @min-[17rem]/parties:gap-2 sm:@min-[17rem]/parties:gap-3 min-w-0"
+        >
           {/* Left Avatar: You */}
-          <div className="flex flex-col items-center text-center gap-1.5 w-[5.5rem] shrink-0 min-w-0">
+          <div
+            data-testid="pls-protected-party-you"
+            className="flex flex-col items-center text-center gap-1.5 w-full max-w-[12rem] @min-[17rem]/parties:w-[5.5rem] shrink-0 min-w-0"
+          >
             <span
               aria-hidden="true"
               className="grid h-[48px] w-[48px] shrink-0 place-items-center rounded-full border-2 border-accent/45 bg-accent/15 text-lg font-bold text-accent"
@@ -622,13 +629,16 @@ export function ProtectedPaymentView({
           </div>
 
           {/* Center Lock Line */}
-          <div className="flex-1 min-w-[4.5rem] pt-2 flex flex-col items-center gap-1.5">
-            <div className="w-full flex items-center" aria-hidden="true">
-              <div className="flex-1 h-[2px] bg-accent/40" />
+          <div
+            data-testid="pls-protected-held"
+            className="w-full @min-[17rem]/parties:w-auto @min-[17rem]/parties:flex-1 @min-[17rem]/parties:min-w-[4.5rem] @min-[17rem]/parties:pt-2 flex flex-col items-center gap-1.5"
+          >
+            <div className="flex flex-col @min-[17rem]/parties:flex-row @min-[17rem]/parties:w-full items-center" aria-hidden="true">
+              <div className="h-3 w-[2px] @min-[17rem]/parties:h-[2px] @min-[17rem]/parties:w-auto @min-[17rem]/parties:flex-1 bg-accent/40" />
               <span className="grid h-[32px] w-[32px] shrink-0 place-items-center rounded-full border border-accent/45 bg-accent/15 text-sm">
                 🔒
               </span>
-              <div className="flex-1 h-[2px] bg-accent/40" />
+              <div className="h-3 w-[2px] @min-[17rem]/parties:h-[2px] @min-[17rem]/parties:w-auto @min-[17rem]/parties:flex-1 bg-accent/40" />
             </div>
             <span className="text-[11px] font-semibold text-accent text-center leading-tight [overflow-wrap:anywhere]">
               {s("simple.heldSafely")}
@@ -636,7 +646,10 @@ export function ProtectedPaymentView({
           </div>
 
           {/* Right Avatar: Counterparty */}
-          <div className="flex flex-col items-center text-center gap-1.5 w-[5.5rem] shrink-0 min-w-0">
+          <div
+            data-testid="pls-protected-party-other"
+            className="flex flex-col items-center text-center gap-1.5 w-full max-w-[12rem] @min-[17rem]/parties:w-[5.5rem] shrink-0 min-w-0"
+          >
             <span
               aria-hidden="true"
               className="grid h-[48px] w-[48px] shrink-0 place-items-center rounded-full border-2 border-member-8/50 bg-member-8/15 text-lg font-bold text-text-primary"

@@ -62,11 +62,17 @@ export function refreshInstalledApps(): Promise<void> {
  * Runs `work` (an uninstall, an update, files fetched again) and resolves once the list is read after it, read once:
  * the engine tells every page when it made such a change, before it answers, and the read that tell asked is the one
  * awaited, not a second whole list (every installed app, its files looked for). Work the engine tells nothing of reads
- * the list itself.
+ * the list itself. `alsoRefused`: work that failed reads it too (a refused Update may have dropped it), once as well:
+ * the engine tells of a refusal too, before it answers.
  */
-export async function refreshInstalledAppsAfter(work: () => Promise<unknown>): Promise<void> {
+export async function refreshInstalledAppsAfter(work: () => Promise<unknown>, alsoRefused = false): Promise<void> {
   const before = told;
-  await work();
+  try {
+    await work();
+  } catch (e) {
+    if (alsoRefused && told === before) void refreshInstalledApps();
+    throw e;
+  }
   if (told !== before) return loading ?? undefined;
   return refreshInstalledApps();
 }

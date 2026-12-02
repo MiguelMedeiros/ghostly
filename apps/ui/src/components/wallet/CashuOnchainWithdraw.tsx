@@ -82,6 +82,20 @@ function classifyOnchainError(
   if (code === "fee_above_cap" || /exceeds send budget|Required Cashu spend|fee_above_cap/i.test(msg)) {
     return { title: t("wallet.cashu.onchain.feeAboveCap"), details: msg };
   }
+  if (code === "insufficient_funds") {
+    // A withdrawal is paid from one mint: the engine names what the fullest one that could pay it holds ("have N sats").
+    const most = /\bha(?:s|ve) (\d+) sats\b/.exec(msg);
+    return {
+      title: t("wallet.cashu.onchain.notEnoughAtOneMint"),
+      next: most
+        ? t("wallet.cashu.onchain.notEnoughAtOneMintMost", {
+            amount: formatAmount(Number(most[1]), t.language),
+            unit: unitFor(t, unit, Number(most[1])),
+          })
+        : t("wallet.cashu.onchain.notEnoughAtOneMintNext"),
+      details: msg,
+    };
+  }
   if (code === "unsupported_onchain_melt") {
     return {
       title: t("wallet.cashu.onchain.mintNoOnchain"),

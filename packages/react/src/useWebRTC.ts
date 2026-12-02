@@ -606,7 +606,14 @@ export function useWebRTC({
   const updateCallState = useCallback((state: CallState) => {
     callStateRef.current = state;
     setCallState(state);
-    if (state === "offering" || state === "incoming") setNoPath(false);
+    if (state === "offering" || state === "incoming") {
+      setNoPath(false);
+      // So does why the last call could not use the microphone or camera: the call that rings in (the contact calling
+      // back after it failed) or is placed is not that call. Kept, it showed over the ringing call and in its window once
+      // answered, and the chat took that call's end for the failed one's (nothing said; its title under the lock screen).
+      // This call's own refusal, or its camera's, comes after (`captureForCall`) and shows.
+      setMediaProblemShownState(null);
+    }
     // "No answer" is about our last call, for a few seconds: a call that rings in (the contact calling back) or starts
     // meanwhile is not that call, so it goes now, its timer with it. Kept, it showed over the ringing call, and the
     // chat took that call's end for one its notice already said (nothing said; "No answer" under the lock screen).
