@@ -1,5 +1,5 @@
-import { createPrivateKey, createPublicKey, verify, type KeyObject } from "node:crypto";
-import type { AppSignatureFastPath, PublicKeyFastPath } from "@ghostly/core";
+import { createPrivateKey, createPublicKey, sign, verify, type KeyObject } from "node:crypto";
+import type { AppSignatureFastPath, PublicKeyFastPath, SignFastPath } from "@ghostly/core";
 
 /*
  * Node's Ed25519 (OpenSSL's): a signature in tens of microseconds, where the core's portable check takes most of a
@@ -31,4 +31,12 @@ export const nativeEd25519: AppSignatureFastPath = (signature, message, publicKe
  * derives two for each chat of the profile at its start (its own seed and its participation seed): 400 at 200 chats.
  */
 export const nativePublicKey: PublicKeyFastPath = (seed) =>
-  createPublicKey(createPrivateKey({ key: Buffer.concat([PKCS8_PREFIX, seed]), format: "der", type: "pkcs8" })).export({ format: "der", type: "spki" }).subarray(SPKI_PREFIX.length);
+  createPublicKey(privateKeyOf(seed)).export({ format: "der", type: "spki" }).subarray(SPKI_PREFIX.length);
+
+/**
+ * A signature by Node's Ed25519: ~0.1 ms, where noble's takes ~0.5-0.7 ms. A daemon's start, and a one-shot's, signs
+ * two for each chat again (its capability record and its DHT envelope): 600 at 300 chats, 0.4 s by noble. The key object is never kept, so neither is the seed.
+ */
+export const nativeSign: SignFastPath = (message, seed) => sign(null, message, privateKeyOf(seed));
+
+const privateKeyOf = (seed: Uint8Array): KeyObject => createPrivateKey({ key: Buffer.concat([PKCS8_PREFIX, seed]), format: "der", type: "pkcs8" });

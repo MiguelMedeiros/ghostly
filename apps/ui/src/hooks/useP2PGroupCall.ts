@@ -390,7 +390,9 @@ async function handle(s: Session, link: Link, msg: P2PGroupCallInboundSignal): P
       await drainRemoteCandidates(link);
     }
   } else if (link.offerer) {
-    if (msg.signalType === "restart") await offer(s, link, true);
+    // An ask that crosses this side's own offer (both ends lost the path together) is answered by that offer: a second
+    // one would take the first one's answer, and leave each end on the other's old ICE credentials.
+    if (msg.signalType === "restart" && pc.signalingState !== "have-local-offer") await offer(s, link, true);
     return;
   } else {
     if (!msg.sdp) return;
