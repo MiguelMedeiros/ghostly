@@ -1,4 +1,4 @@
-import { screen, within } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 import { Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LockScreenProvider } from "../../contexts/LockScreenContext";
@@ -201,6 +201,31 @@ describe("Settings on a phone", () => {
     expect(results[0]).toHaveTextContent("Network");
     await user.click(results[0]);
     expect(where()).toBe("/settings/network");
+  });
+
+  // The Desktop reaches HyperDHT itself: Network has no HyperDHT relay field there, unless Hide my IP is on.
+  it("finds the HyperDHT relay only where Network shows its field", async () => {
+    windowIs(true);
+    const { engine, user } = renderSettings();
+    const desktop = { protocol: "Mainline DHT (BEP44) — Direct UDP", relays: [], direct: true };
+    act(() => engine.update({ transport: desktop, settings: { relays: ["https://pkarr.pubky.org"] } }));
+    await user.click(screen.getByRole("button", { name: "Settings tab" }));
+    await user.type(screen.getByTestId("settings-search"), "hyperdht");
+    expect(screen.getByTestId("settings-search-empty")).toHaveTextContent("No settings match");
+
+    act(() => engine.update({ settings: { relays: ["https://pkarr.pubky.org"], relayOnly: true } }));
+    const results = screen.getAllByTestId("settings-search-result");
+    expect(results).toHaveLength(1);
+    expect(results[0]).toHaveTextContent("HyperDHT relay");
+    await user.click(results[0]);
+    expect(where()).toBe("/settings/network");
+    expect(screen.getByTestId("network-hyperdht-relay")).toBeInTheDocument();
+
+    // A browser always has it.
+    await user.click(screen.getByTestId("page-back"));
+    act(() => engine.update({ transport: { protocol: "Pkarr relays (HTTP) → Mainline DHT (BEP44)", relays: [] }, settings: { relays: ["https://pkarr.pubky.org"] } }));
+    await user.type(screen.getByTestId("settings-search"), "hyperdht");
+    expect(screen.getAllByTestId("settings-search-result")[0]).toHaveTextContent("HyperDHT relay");
   });
 });
 

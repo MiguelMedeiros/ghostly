@@ -80,7 +80,7 @@ import { listText } from "../lib/listText";
 import { hasMediaDevices } from "../lib/mediaDevices";
 import { navOnly, readNav } from "../lib/navigation";
 import { formatAt } from "../lib/time";
-import { SECTION_TITLE, SETTINGS_SECTIONS, isOldSection, sectionInView, settingsPath, settingsSection, type SettingEntry, type SettingNeeds, type SettingsSection } from "../lib/settingsSections";
+import { SECTION_TITLE, SETTINGS_SECTIONS, isOldSection, offersHyperdhtRelay, sectionInView, settingsPath, settingsSection, type SettingEntry, type SettingNeeds, type SettingsSection } from "../lib/settingsSections";
 import { SettingsIndex, SettingsMenu, SettingsSearch } from "../components/settings/SettingsMenu";
 
 /** The fields of the lock password form, each with its own error line. */
@@ -168,6 +168,8 @@ export function Settings() {
   const profile = currentProfile();
   const myAvatar = useMyAvatar();
   const canSwitch = usePlatformValue(() => !!servicesPlatform?.features.profiles);
+  // Network's HyperDHT relay, which the Desktop shows only with Hide my IP on; offered until the network is read.
+  const hyperdhtRelay = usePlatformValue(() => { const network = servicesPlatform?.getNetwork(); return !network || offersHyperdhtRelay(network); });
   const glances = useProfileGlances();
   const peekOn = peekEnabled(settings, isDesktopApp());
   const loadPublicProfiles = useLoadPublicProfiles();
@@ -564,7 +566,7 @@ export function Settings() {
   // What this device has: the options it lacks are not offered, nor found by the search.
   const has = (needs: SettingNeeds) => needs === "profiles" ? canSwitch : needs === "updates" ? update.supported
     : needs === "wake" ? canWake : needs === "wakeOn" ? canWake && wakeOnline.shared : needs === "translate" ? translateOffered()
-    : needs === "android" ? androidApp() : hasMediaDevices();
+    : needs === "android" ? androidApp() : needs === "hyperdhtRelay" ? hyperdhtRelay : hasMediaDevices();
   const shown = (id: SettingsSection) => id !== "media" || hasMediaDevices();
   // "Password" found by the search opens the lock's password form: to set one when there is none (no row of its own then).
   const found = (entry: SettingEntry) => { if (entry.opens === "passwordForm" && !showPasswordForm) openPasswordForm(); };

@@ -1,4 +1,5 @@
 import type { TranslationKey } from "../contexts/I18nContext";
+import type { NetworkSettings } from "./platform";
 
 /**
  * Settings' sections. On a phone `/settings` is a menu of them and each one is a screen of its own
@@ -55,9 +56,17 @@ export function sectionInView(boxes: readonly SectionBox[], line: number, viewBo
 /**
  * What a setting needs to be there at all: several profiles, an updater, wake-up push, wake-ups turned on (the online
  * notice rides on the subscription), calls' devices, translation (a `VITE_TRANSLATE` Desktop build,
- * lib/translateSettings.ts), the Android app (staying connected in the background).
+ * lib/translateSettings.ts), the Android app (staying connected in the background), a HyperDHT relay (not on the
+ * Desktop, which reaches HyperDHT itself, unless Hide my IP is on: `offersHyperdhtRelay`).
  */
-export type SettingNeeds = "profiles" | "updates" | "wake" | "wakeOn" | "media" | "translate" | "android";
+export type SettingNeeds = "profiles" | "updates" | "wake" | "wakeOn" | "media" | "translate" | "android" | "hyperdhtRelay";
+
+/**
+ * Whether Network offers a HyperDHT relay: the Desktop runs HyperDHT itself and ignores the relay, except while
+ * "Hide my IP from contacts" is on: its HyperDHT then goes through the relay, as a browser's does. The search asks the
+ * same (`hyperdhtRelay`), so it never finds a field the section does not show.
+ */
+export const offersHyperdhtRelay = (network: NetworkSettings) => network.readRelays === undefined || network.relayOnly === true;
 
 /** One option the menu's search finds, by its row's label or by other words people look for it by. */
 export interface SettingEntry {
@@ -104,7 +113,7 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   { section: "privacy", label: "settings.blocked.title", words: "settings.searchWords.blocked" },
   { section: "network", label: "network.relays", words: "settings.searchWords.relays" },
   { section: "network", label: "network.iroh" },
-  { section: "network", label: "network.hyperdht" },
+  { section: "network", label: "network.hyperdht", needs: "hyperdhtRelay" },
   { section: "network", label: "network.pushRelay" },
   { section: "network", label: "network.turn", words: "settings.searchWords.turn" },
   { section: "network", label: "network.relayOnly" },
