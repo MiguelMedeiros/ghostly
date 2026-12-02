@@ -154,6 +154,39 @@ describe("how full the call is", () => {
     expect(screen.getByTestId("group-call")).toBeInTheDocument();
     expect(left).not.toHaveBeenCalled();
   });
+
+  it("in the call from another tab, pressed: says where the call is and what to do, and Close puts the focus back", async () => {
+    // Nobody else in it: no names to describe the button, so the notice is all a press gives.
+    const { user } = button({ occupants: [], elsewhere: true });
+    expect(join()).toHaveAttribute("data-call", "elsewhere");
+    await user.click(join());
+    const notice = screen.getByTestId("p2p-group-call-problem");
+    expect(notice).toHaveTextContent("The call is on in another tab");
+    expect(notice).toHaveTextContent("Go to that tab to use it, or leave the call there to join here.");
+    expect(join()).toHaveAccessibleDescription(/The call is on in another tab/);
+    expect(screen.queryByTestId("p2p-group-call-retry")).toBeNull();
+    expect(joinedWith()).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByTestId("p2p-group-call-problem")).toBeNull();
+    expect(join()).toHaveFocus();
+    // Pressed again, the notice opens; and once more, it closes.
+    await user.click(join());
+    expect(screen.getByTestId("p2p-group-call-problem")).toBeInTheDocument();
+    await user.click(join());
+    expect(screen.queryByTestId("p2p-group-call-problem")).toBeNull();
+  });
+
+  it("in the call from another tab, its notice open: that tab leaving the call closes it", async () => {
+    const { user, again } = button({ occupants: people(2), elsewhere: true });
+    await user.click(join());
+    expect(screen.getByTestId("p2p-group-call-problem")).toHaveTextContent("The call is on in another tab");
+    // That tab left, as the notice asked: what it said is no longer true, and Join call is not described by it.
+    again({ occupants: people(1), elsewhere: false });
+    expect(join()).toHaveAccessibleName("Join call (1)");
+    expect(screen.queryByTestId("p2p-group-call-problem")).toBeNull();
+    expect(screen.queryByTestId("p2p-group-call-retry")).toBeNull();
+    expect(join()).not.toHaveAccessibleDescription(/another tab/);
+  });
 });
 
 describe("one call at a time", () => {
