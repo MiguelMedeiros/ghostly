@@ -62,6 +62,8 @@
       "joinCount": "Rejoindre l'appel ({{n}})",
       "noTurnInfo": "Avec Masquer mon IP activé, les appels passent par votre serveur TURN, et aucun n'est configuré. Ajoutez-en un dans Réglages, Réseau, ou désactivez Masquer mon IP pour rejoindre.",
       "otherTab": "En appel dans un autre onglet",
+      "otherTabInfo": "Allez dans cet onglet pour l'utiliser, ou quittez l'appel là-bas pour le rejoindre ici.",
+      "otherTabTitle": "L'appel est ouvert dans un autre onglet",
       "relayOnlyNow": "Vous avez quitté l'appel : Masquer mon IP est activé",
       "relayOnlyNowNext": "Cet appel joignait les autres en direct. Rejoignez-le : il passera par votre serveur TURN."
     },

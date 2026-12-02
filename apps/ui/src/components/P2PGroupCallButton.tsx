@@ -71,7 +71,8 @@ export interface P2PGroupCallButtonProps {
  * Start call or Join call in the header of a group whose call has no call node: everyone's devices link directly
  * (WISP 603), up to `max` people. Nobody in the call: Start call, a plain phone. Someone in it: Join call (N), in the
  * call's colour, saying who to a hover and a screen reader. Full: Call is full (8/8), off, saying why when pressed.
- * In the call from another tab (one engine serves every tab of the extension): says so, off.
+ * In the call from another tab (one engine serves every tab of the extension): says so, off, and where to go when
+ * pressed (its label is hidden in a narrow header).
  *
  * One call at a time, as a node's group call (`GroupCallButton`): on another call it asks to end that one first, and
  * a call answered while this one is on ends it (`callRegistry`). With "Hide my IP from contacts" on, the call goes
@@ -110,6 +111,7 @@ export function P2PGroupCallButton({ group, occupants, full, elsewhere = false, 
   const member = group.status === "active";
   // In the call from another tab: nothing to join here (the engine would keep this tab's session out).
   const away = elsewhere && !active;
+  const awayProblem: Problem = { tone: "warning", title: t("calls.group.p2p.otherTabTitle"), next: t("calls.group.p2p.otherTabInfo") };
   const blocked = !member || !support.supported || noTurn || away || (!active && isFull);
 
   const call = createCall(active, options);
@@ -134,7 +136,7 @@ export function P2PGroupCallButton({ group, occupants, full, elsewhere = false, 
   const [raised, setRaised] = useState(0);
   const press = () => {
     if (active) return setRaised((n) => n + 1);
-    if (away) return;
+    if (away) return setProblem(problem ? null : awayProblem);
     if (unsupported) return setProblem(problem ? null : unsupported);
     if (noTurn) return setProblem(problem ? null : noTurnProblem);
     if (isFull) return setProblem(problem ? null : fullProblem);

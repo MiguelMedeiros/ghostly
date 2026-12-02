@@ -154,6 +154,27 @@ describe("how full the call is", () => {
     expect(screen.getByTestId("group-call")).toBeInTheDocument();
     expect(left).not.toHaveBeenCalled();
   });
+
+  it("in the call from another tab, pressed: says where the call is and what to do, and Close puts the focus back", async () => {
+    // Nobody else in it: no names to describe the button, so the notice is all a press gives.
+    const { user } = button({ occupants: [], elsewhere: true });
+    expect(join()).toHaveAttribute("data-call", "elsewhere");
+    await user.click(join());
+    const notice = screen.getByTestId("p2p-group-call-problem");
+    expect(notice).toHaveTextContent("The call is on in another tab");
+    expect(notice).toHaveTextContent("Go to that tab to use it, or leave the call there to join here.");
+    expect(join()).toHaveAccessibleDescription(/The call is on in another tab/);
+    expect(screen.queryByTestId("p2p-group-call-retry")).toBeNull();
+    expect(joinedWith()).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByTestId("p2p-group-call-problem")).toBeNull();
+    expect(join()).toHaveFocus();
+    // Pressed again, the notice opens; and once more, it closes.
+    await user.click(join());
+    expect(screen.getByTestId("p2p-group-call-problem")).toBeInTheDocument();
+    await user.click(join());
+    expect(screen.queryByTestId("p2p-group-call-problem")).toBeNull();
+  });
 });
 
 describe("one call at a time", () => {
