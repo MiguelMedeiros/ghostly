@@ -52,6 +52,16 @@ describe("a share into the app", () => {
         .toBe("Compare with https://example.com/page2\nhttps://example.com/page");
       expect(shareText(share({ text: "See https://x.example/?u=https://a.example", url: "https://a.example" })))
         .toBe("See https://x.example/?u=https://a.example\nhttps://a.example");
+      // Nor right after a quote or bracket inside that longer address: the bubble draws only the first link there.
+      for (const text of ["https://r.example/»https://a.example/p", "See https://r.example/”https://a.example/p", "See https://r.example/(https://a.example/p)", "See HTTPS://R.EXAMPLE/«https://a.example/p"]) {
+        expect(shareText(share({ text, url: "https://a.example/p" }))).toBe(`${text}\nhttps://a.example/p`);
+      }
+      expect(shareText(share({ text: "See https://r.example/»https://a.example/Bücher", url: "https://a.example/B%C3%BCcher" })))
+        .toBe("See https://r.example/»https://a.example/Bücher\nhttps://a.example/B%C3%BCcher");
+      // A link of its own after another one's sentence is still found; after a run too long to read back, it goes in once more.
+      expect(shareText(share({ text: "See https://r.example. »https://a.example/p«", url: "https://a.example/p" }))).toBe("See https://r.example. »https://a.example/p«");
+      expect(shareText(share({ text: `${"»".repeat(5000)}https://a.example/p`, url: "https://a.example/p" })))
+        .toBe(`${"»".repeat(5000)}https://a.example/p\nhttps://a.example/p`);
       // The link as the text's own, with the punctuation or bracket a sentence puts around it, is not repeated.
       expect(shareText(share({ text: "Look at https://a.example/p.", url: "https://a.example/p" }))).toBe("Look at https://a.example/p.");
       expect(shareText(share({ text: "Look (https://a.example/p)", url: "https://a.example/p" }))).toBe("Look (https://a.example/p)");
