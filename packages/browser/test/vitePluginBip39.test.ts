@@ -1,5 +1,6 @@
 // covers: wallet.usdt.create, wallet.usdt.send
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -21,7 +22,21 @@ const PHRASE = "abandon abandon abandon abandon abandon abandon abandon abandon 
 const SEED =
   "c55257c360c07c72029aebc1b53c05ed0362ada38ead3e3e9efa3708e53495531f09a6987599d18264c1e1c92f2cf141630c7a3c4ab7c81b2f001698e7463b04";
 
-type Bip39 = typeof import("bip39");
+/** The part of bip39's API this test calls. */
+type Bip39 = {
+  wordlists: Record<string, string[]>;
+  getDefaultWordlist(): string;
+  validateMnemonic(phrase: string): boolean;
+  generateMnemonic(): string;
+  mnemonicToSeedSync(phrase: string, passphrase?: string): Uint8Array;
+};
+
+/**
+ * bip39 as the USDT wallet's libraries load it: resolved from the WDK package that declares it (this workspace declares
+ * that package, not bip39), so the test never names an undeclared dependency.
+ */
+const wdkWalletEvm = createRequire(import.meta.url).resolve("@tetherto/wdk-wallet-evm");
+const bip39Path = createRequire(wdkWalletEvm).resolve("bip39");
 
 /** `bip39` bundled the way the app's builds bundle it (imported as a namespace, like WDK), as code. */
 async function bundleBip39(plugins: Plugin[]): Promise<string> {
@@ -31,7 +46,7 @@ async function bundleBip39(plugins: Plugin[]): Promise<string> {
     resolveId: (source) => (source === "bip39-entry" ? entry : null),
     load: (id) =>
       id === entry
-        ? `import * as bip39 from "bip39"; export const { wordlists, getDefaultWordlist, validateMnemonic, generateMnemonic, mnemonicToSeedSync } = bip39;`
+        ? `import * as bip39 from ${JSON.stringify(bip39Path)}; export const { wordlists, getDefaultWordlist, validateMnemonic, generateMnemonic, mnemonicToSeedSync } = bip39;`
         : null,
   };
   /** Minified, as the app's builds are: a word list is then `JSON.parse(`[...]`)`, its words in plain quotes. */
