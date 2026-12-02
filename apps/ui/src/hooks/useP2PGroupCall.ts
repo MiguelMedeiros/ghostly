@@ -133,6 +133,11 @@ interface Session {
   offers: Map<string, P2PGroupCallInboundSignal>;
   /** Trickled candidates from an offerer whose presence or offer is not here yet. */
   earlyCandidates: Map<string, { fromSessionId: string; candidates: string[] }>;
+  /**
+   * Offerers whose connection this side closed when they went out of its call (unheard for 30 s), by session: theirs
+   * may still be open, so they restart it rather than offer again. Back in the call, they are asked for that restart.
+   */
+  lost: Map<string, string>;
   meters: Map<MediaStreamTrack, Meter>;
   heardAt: Map<string, number>;
   speaking: Set<string>;
@@ -326,6 +331,7 @@ const run = (link: Link, step: () => Promise<void>) => {
 function openLink(s: Session, peer: Pick<P2PGroupCallPeer, "key" | "sessionId">, offerer: boolean): Link {
   const port = s.port();
   const pc = (port.createPeerConnection ?? ((config) => new RTCPeerConnection(config)))(s.config);
+  s.lost.delete(peer.key);
   const early = !offerer ? s.earlyCandidates.get(peer.key) : undefined;
   if (early?.fromSessionId === peer.sessionId) s.earlyCandidates.delete(peer.key);
   const remoteCandidates = early?.fromSessionId === peer.sessionId ? [...early.candidates] : [];
@@ -425,6 +431,7 @@ function onSignal(s: Session, msg: P2PGroupCallInboundSignal): void {
     if (link?.sessionId === msg.fromSessionId) drop(s, link);
     if (s.offers.get(msg.from)?.fromSessionId === msg.fromSessionId) s.offers.delete(msg.from);
     if (s.earlyCandidates.get(msg.from)?.fromSessionId === msg.fromSessionId) s.earlyCandidates.delete(msg.from);
+    if (s.lost.get(msg.from) === msg.fromSessionId) s.lost.delete(msg.from);
     s.refresh();
     return;
   }
@@ -441,7 +448,8 @@ function onSignal(s: Session, msg: P2PGroupCallInboundSignal): void {
       bufferEarlyCandidates(s, msg.from, msg.fromSessionId, msg.candidates);
       return;
     }
-    if (msg.signalType !== "offer") return;
+    // An offerer that kept its connection while this side closed its own restarts it: a new connection answers that.
+    if (msg.signalType !== "offer" && !(msg.signalType === "restart" && msg.sdp)) return;
     const peer = meshPeers(port).find((p) => p.key === msg.from && p.sessionId === msg.fromSessionId);
     if (!peer) {
       if (!s.offers.has(msg.from) && s.offers.size >= MAX_EARLY_PEERS) {
@@ -464,7 +472,9 @@ function reconcile(s: Session): void {
   const port = s.port();
   const wanted = meshPeers(port);
   for (const link of [...s.links.values()]) {
-    if (!wanted.some((p) => p.key === link.key && p.sessionId === link.sessionId)) drop(s, link);
+    if (wanted.some((p) => p.key === link.key && p.sessionId === link.sessionId)) continue;
+    if (!link.offerer) s.lost.set(link.key, link.sessionId);
+    drop(s, link);
   }
   for (const peer of wanted) {
     if (s.links.has(peer.key)) continue;
@@ -473,9 +483,16 @@ function reconcile(s: Session): void {
       continue;
     }
     const early = s.offers.get(peer.key);
-    if (early?.fromSessionId !== peer.sessionId) continue;
-    s.offers.delete(peer.key);
-    onSignal(s, early);
+    if (early?.fromSessionId === peer.sessionId) {
+      s.offers.delete(peer.key);
+      onSignal(s, early);
+      continue;
+    }
+    const lost = s.lost.get(peer.key);
+    if (lost === undefined) continue;
+    s.lost.delete(peer.key);
+    // The same session back: its connection to this side may still be open, so it is asked to restart that (once).
+    if (lost === peer.sessionId) port.sendSignal({ to: peer.key, fromSessionId: s.id, toSessionId: peer.sessionId, signalType: "restart" });
   }
   void scaleCamera(s);
 }
@@ -569,6 +586,7 @@ function endSession(s: Session): void {
   }
   s.offers.clear();
   s.earlyCandidates.clear();
+  s.lost.clear();
   port.sendPresence({ action: "leave", ...presenceOf(s) });
   if (s.local[SCREEN] && s.screenEnded) s.local[SCREEN].removeEventListener("ended", s.screenEnded);
   for (const track of new Set([...s.local, s.micTrack])) track?.stop();
@@ -603,7 +621,7 @@ export function useP2PGroupCall(port: P2PGroupCallPort | null): GroupCall {
     const first = latest.current!;
     const s: Session = {
       id: sessionId(), config: callRtcConfig(first.iceServers ?? [], { relayOnly: first.relayOnly === true }), ended: false,
-      local: [null, null, null, null], micTrack: null, links: new Map(), offers: new Map(), earlyCandidates: new Map(), meters: new Map(), heardAt: new Map(),
+      local: [null, null, null, null], micTrack: null, links: new Map(), offers: new Map(), earlyCandidates: new Map(), lost: new Map(), meters: new Map(), heardAt: new Map(),
       speaking: new Set(), activeSpeaker: null, screenEnded: null, screenAsking: false, cameraAsking: false, micAsking: null, port: () => latest.current!, refresh: () => {},
     };
     setError(null);
