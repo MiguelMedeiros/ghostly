@@ -186,6 +186,41 @@ describe("Cashu Layer 1 Bitcoin address & BIP-21 detection", () => {
     expect(detectCashuOnchainInput("hello world", "testnet").kind).toBe("none");
   });
 
+  it("calls a mistyped legacy base58 address of either network an invalid address, never a Lightning one", () => {
+    // The last character changed: the shape of a base58 address, with a checksum that fails.
+    const typo = (addr: string) => `${addr.slice(0, -1)}${addr.endsWith("2") ? "3" : "2"}`;
+    for (const addr of [TESTNET_P2PKH, TESTNET_P2SH, MAINNET_P2PKH, MAINNET_P2SH]) {
+      for (const mode of ["testnet", "mainnet"] as const) {
+        expect(detectCashuOnchainInput(typo(addr), mode), `${addr} on ${mode}`).toMatchObject({ kind: "invalid-address" });
+      }
+    }
+    // An `n…` test-network P2PKH address too (the fixture is an `m…` one).
+    const nTypo = typo(TESTNET_P2PKH.replace(/^m/, "n"));
+    expect(detectCashuOnchainInput(nTypo, "testnet")).toMatchObject({ kind: "invalid-address" });
+    // The intact addresses still open the Layer 1 form.
+    expect(detectCashuOnchainInput(TESTNET_P2PKH, "testnet")).toMatchObject({ kind: "onchain", address: TESTNET_P2PKH });
+    expect(detectCashuOnchainInput(TESTNET_P2SH, "testnet")).toMatchObject({ kind: "onchain", address: TESTNET_P2SH });
+
+    // What `routeSend` owns is left to it: Lightning invoices, Lightning addresses, LNURLs, ecash tokens, Nostr keys, words.
+    for (const text of [
+      "lntb10u1pjqqqqqpp5qqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqypqdq5xysxxatsyp3k7enxv4jsxqzpusp5zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zygs9qyyssq",
+      "lnbc1pvjluezsp5zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zygspp5qqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqypqdpl2pkx2ctnv5sxxmmwwd5kgetjypeh2ursdae8g6twvus8g6rfwvs8qun0dfjkxaq9qrsgq357wnc5r2ueh7ck6q93dj32dlqnls087fxdwk8qakdyafkq3yap9us6v52vjjsrvywa6rt52cm9r9zqt8r2t7mlcwspyetp5h2tztugp9lfyql",
+      "LNURL1DP68GURN8GHJ7UM9WFMXJCM99E3K7MF0V9CXJ0M385EKVCENXC6R2C35XVUKXEFCV5MKVV34X5EKZD3EV56NYD3HXQURZEPEXEJXXEPNXSCRVWFNV9NXZCN9XQ6XYEFHVGCXXCMYXYMNSERXFQ5FNS",
+      "lnurl1dp68gurn8ghj7um9wfmxjcm99e3k7mf0v9cxj0m385ekvcenxc6r2c35xvukxefcv5mkvv34x5ekzd3ev56nyd3hxqurzepexejxxepnxscrvwfnv9nxzcn9xq6xyefhvgcxxcmyxymnserxfq5fns",
+      "alice@getalby.com",
+      "mypayment@example.com",
+      "cashuAeyJ0b2tlbiI6W3sibWludCI6Imh0dHBzOi8vbWludC5leGFtcGxlLmNvbSIsInByb29mcyI6W119XX0",
+      "cashuBo2FteBpodHRwczovL21pbnQuZXhhbXBsZS5jb21hdWNzYXQ",
+      "npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6",
+      "nsec1vl029mgpspedva04g90vltkh6fvh240zqtv9k0t9af8935ke9laqsnlfe5",
+      "mypayment",
+      "my payment for the coffee shop",
+    ]) {
+      expect(detectCashuOnchainInput(text, "testnet").kind, text).toBe("none");
+      expect(detectCashuOnchainInput(text, "mainnet").kind, text).toBe("none");
+    }
+  });
+
   it("maps explorer URLs per Bitcoin network and omits public web links on local regtest", () => {
     expect(onchainExplorerTxUrl(SAMPLE_TXID, "mainnet", "bitcoin")).toBe(`https://mempool.space/tx/${SAMPLE_TXID}`);
     expect(onchainExplorerTxUrl(SAMPLE_TXID, "testnet", "signet")).toBe(`https://mempool.space/signet/tx/${SAMPLE_TXID}`);
@@ -391,6 +426,13 @@ describe("CashuWallet Layer 1 withdrawal UI, BDK 1-tap target, fee breakdown, an
       target: { value: "bitcoin:tb1qw508d6qejxtdg4y5r3zarvary0c5xw7k000000" },
     });
     expect(screen.getByTestId("cashu-onchain-invalid-address")).toBeInTheDocument();
+
+    // 2b. A legacy base58 address with its last character changed says the same, not "not a Lightning invoice"
+    fireEvent.change(screen.getByTestId("wallet-pay-input"), {
+      target: { value: `${TESTNET_P2PKH.slice(0, -1)}2` },
+    });
+    expect(screen.getByTestId("cashu-onchain-invalid-address")).toHaveTextContent("Not a valid Bitcoin on-chain address.");
+    expect(screen.queryByText("That is not a Lightning invoice or a Lightning address.")).not.toBeInTheDocument();
 
     // 3. bitcoin:<addr>?req-ark=... is refused
     fireEvent.change(screen.getByTestId("wallet-pay-input"), {
