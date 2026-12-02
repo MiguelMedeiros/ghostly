@@ -2,16 +2,20 @@ import type { GroupPayNote, GroupView } from "@ghostly/browser/shared/types";
 import type { Translate } from "../contexts/I18nContext";
 import { english } from "./english";
 import { memberName, othersName, sameNamed } from "./groups";
+import { isolate } from "./ownStatus";
 
 export const RAIL = { cashu: "Cashu", lightning: "Lightning", arkade: "Ark", bark: "Bark", spark: "Spark", bitcoin: "Bitcoin on-chain", usdt: "USDT", fedimint: "Fedimint" } as const;
 /** A rail's name in the app's language: brand names as they are, "Bitcoin on-chain" in words. */
 export const railName = (rail: keyof typeof RAIL, t: Translate = english): string => rail === "bitcoin" ? t("payments.group.bitcoinOnchain") : RAIL[rail];
 
-/** A member as the group knows them now; someone no longer in it, by what is left. `capital`: at the start of a sentence. */
+/**
+ * A member as the group knows them now; someone no longer in it, by what is left. `capital`: at the start of a sentence.
+ * A member's name is isolated, as in every other group line: put in plainly, "Bob 🚀" read "🚀 Bob" in Arabic.
+ */
 function who(group: GroupView, key: string, t: Translate, capital = true): string {
   const member = group.members.find(m => m.key === key);
   if (!member) return t(capital ? "payments.group.formerMember" : "payments.group.formerMemberObject");
-  return member.me ? t(capital ? "payments.group.you" : "payments.group.youObject") : othersName(memberName(member, t, sameNamed(group.members)), t);
+  return member.me ? t(capital ? "payments.group.you" : "payments.group.youObject") : isolate(othersName(memberName(member, t, sameNamed(group.members)), t));
 }
 
 /**
