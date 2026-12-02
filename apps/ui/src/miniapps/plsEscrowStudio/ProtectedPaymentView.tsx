@@ -1063,16 +1063,20 @@ export function ProtectedPaymentView({
         />
       )}
 
-      {waitingFor.length > 0 && (
-        <Notice tone="wait" testId="pls-protected-waiting">
-          {waitingFor.length > 1
-            ? s("simple.waitingForTwo", {
-                seller: isolate(waitingFor[0]!.name),
-                mediator: isolate(waitingFor[1]!.name),
-              })
-            : s("simple.waitingForOne", { name: isolate(waitingFor[0]!.name) })}
-        </Notice>
-      )}
+      {/* Mounted all along, so the wait is read out when it starts and again when who is awaited changes: closing
+          the view ends the wait with nothing sent. */}
+      <div role="status" aria-live="polite" aria-atomic="true" data-testid="pls-protected-waiting-status" className="min-w-0 empty:-mt-3.5">
+        {waitingFor.length > 0 && (
+          <Notice tone="wait" testId="pls-protected-waiting">
+            {waitingFor.length > 1
+              ? s("simple.waitingForTwo", {
+                  seller: isolate(waitingFor[0]!.name),
+                  mediator: isolate(waitingFor[1]!.name),
+                })
+              : s("simple.waitingForOne", { name: isolate(waitingFor[0]!.name) })}
+          </Notice>
+        )}
+      </div>
 
       {/* Primary Bottom Action */}
       <div className="mt-auto pt-1.5 min-w-0">

@@ -1388,8 +1388,14 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
       members: [{ key: toZ32(new Uint8Array(32).fill(53)), role: "admin", me: true, nick: "Ana", online: true, missing: 0 }],
     }) as never;
     act(() => fakeEngine.update({ groups: [group(["link-carol"])] }));
+    // The wait is said in a polite status region that is there before it, so a screen reader reads it out
+    const status = screen.getByTestId("pls-protected-waiting-status");
+    expect(status).toHaveAttribute("role", "status");
+    expect(status).toHaveAttribute("aria-live", "polite");
+    expect(status).toBeEmptyDOMElement();
     await user.click(screen.getByTestId("pls-protected-submit"));
     await waitFor(() => expect(screen.getByTestId("pls-protected-waiting")).toHaveTextContent("Bob"));
+    expect(screen.getByTestId("pls-protected-waiting").closest('[role="status"]')).toBe(status);
     expect(createGroupSpy).toHaveBeenCalledTimes(1);
     expect(inviteSpy.mock.calls.map(([p]) => p.linkId)).toEqual(["link-bob", "link-bob"]);
     act(() => fakeEngine.update({ groups: [group(["link-bob", "link-carol"])] }));
