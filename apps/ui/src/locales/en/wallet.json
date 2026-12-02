@@ -228,6 +228,8 @@
       "invalidAddress": "Not a valid Bitcoin on-chain address.",
       "minAmount": "Minimum on this route: {{amount}} {{unit}}.",
       "mintFeeReserve": "Mint Lightning / melt fee reserve",
+      "mintNoOnchain": "This mint can't pay out to Bitcoin directly.",
+      "mintNoOnchainNext": "Use a mint that pays out on-chain, or send over Lightning.",
       "netArriving": "Net arriving on Layer 1",
       "networkMismatchMainnet": "This is a Testnet Bitcoin address. Switch to your Testnet Cashu wallet to pay it.",
       "networkMismatchTestnet": "This is a Mainnet Bitcoin address. Switch to your Mainnet Cashu wallet to pay it.",

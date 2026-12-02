@@ -206,4 +206,14 @@ describe("ghostly wallet withdraw-onchain CLI", () => {
       message: "Mainnet address cannot be used in Testnet mode",
     });
   });
+
+  it("refuses a mint that can't pay out on-chain with no swap service: refused, in the engine's words", async () => {
+    const { ctx, node } = fakeCliContext();
+    const words =
+      "This Cashu mint can't pay out to Bitcoin Layer 1 directly (no NUT-05 method=onchain), and no swap service is configured for Bitcoin network \"mutinynet\": use a mint that pays out on-chain, or send over Lightning";
+    node.withdrawCashuToOnchain.mockRejectedValueOnce(new CashuOnchainSwapError("unsupported_onchain_melt", words));
+    const params = parseWithdrawCommand(["10000", "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx"]);
+    const err = await callApi(ctx, "wallet.withdrawOnchain", params).catch((e: unknown) => asCliError(e));
+    expect(err).toMatchObject({ code: "refused", message: words });
+  });
 });

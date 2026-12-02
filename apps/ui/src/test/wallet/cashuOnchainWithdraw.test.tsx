@@ -428,6 +428,28 @@ describe("CashuWallet Layer 1 withdrawal UI, BDK 1-tap target, fee breakdown, an
     expect(await screen.findByTestId("cashu-onchain-quote")).toBeInTheDocument();
   });
 
+  it("says a mint without NUT-05 onchain can't pay out to Bitcoin directly, with Lightning as the way on", async () => {
+    const quoteSpy = vi.fn(async () => {
+      throw Object.assign(
+        new Error(
+          "This Cashu mint can't pay out to Bitcoin Layer 1 directly (no NUT-05 method=onchain), and no swap service is configured for Bitcoin network \"mutinynet\": use a mint that pays out on-chain, or send over Lightning",
+        ),
+        { name: "CashuOnchainSwapError", code: "unsupported_onchain_melt" },
+      );
+    });
+    const { user } = renderCashuCard("testnet", { quoteCashuToOnchain: quoteSpy });
+    await user.click(screen.getByRole("tab", { name: "Send" }));
+    fireEvent.change(screen.getByTestId("wallet-pay-input"), { target: { value: TESTNET_BECH32 } });
+    await user.type(screen.getByTestId("cashu-onchain-amount"), "5000");
+    await user.click(screen.getByTestId("cashu-onchain-quote-btn"));
+    const notice = await screen.findByTestId("cashu-onchain-error");
+    expect(notice).toHaveTextContent("This mint can't pay out to Bitcoin directly.");
+    expect(notice).toHaveTextContent("Use a mint that pays out on-chain, or send over Lightning.");
+    expect(notice).not.toHaveTextContent("Could not prepare Bitcoin withdrawal.");
+    expect(quoteSpy).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("cashu-onchain-quote")).toBeNull();
+  });
+
   it("preserves continuous keyboard focus across BDK pill, Review withdrawal, Cancel, Withdraw, and Done without dropping to BODY", async () => {
     const quoteSpy = vi.fn(async () => makeBoltzQuote("testnet", TESTNET_TAPROOT, "bdk", 25_000));
     const withdrawSpy = vi.fn(
