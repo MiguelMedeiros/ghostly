@@ -221,6 +221,7 @@
     "counterpartySub": "يستلم عند موافقتك",
     "autoArbitrator": "المحكّم التلقائي: {{name}}",
     "inviteMediator": "دعوة محكّم: {{name}}",
+    "memberInGroup": "{{name}} · {{group}}",
     "newRoomOpenRolesNote": "يدعو {{seller}} و{{mediator}} إلى مجموعة خاصة؛ ويتولى المنضمّون دورَي المستلم والمحكّم.",
     "newRoomInviteLaterNote": "يدعو {{seller}} إلى مجموعة جديدة؛ ويتولى المنضمّون دورَي المستلم والمحكّم.",
     "arbitratorSelectLabel": "المحكّم",
