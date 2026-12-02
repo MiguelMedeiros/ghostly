@@ -406,7 +406,8 @@ describe("the argument parser", () => {
     const refused = (name: string, values: string[], message: string) =>
       expect(() => positionals(COMMANDS[name], values), `${name} ${values.join(" ")}`).toThrow(new CliError("usage", message));
     const types = "cashu, lightning, arkade, bark, spark, bitcoin, fedimint or usdt";
-    for (const name of ["wallet create", "wallet remove", "wallet faucet"]) refused(name, ["weird"], `<type> takes ${types}, not "weird"`);
+    for (const name of ["wallet create", "wallet remove"]) refused(name, ["weird"], `<type> takes ${types}, not "weird"`);
+    refused("wallet faucet", ["weird"], "<type> takes cashu, lightning or usdt, not \"weird\"");
     refused("wallet create", ["Cashu"], `<type> takes ${types}, not "Cashu"`);
     refused("wallet address", ["cashu"], "<type> takes bitcoin, arkade, spark or usdt, not \"cashu\"");
     refused("chat accept", ["bob", "weird"], "<method> takes cashu, lightning, arkade, usdt, bark, bitcoin, fedimint or spark, not \"weird\"");
