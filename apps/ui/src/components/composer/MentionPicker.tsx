@@ -15,8 +15,10 @@ export interface ComposerMentions { candidates: MentionCandidate[]; everyone?: b
  * chooses too. The textarea keeps the focus throughout, and each choice is remembered with the
  * member's key, so the message names them even when two go by the same name.
  */
-export function useMentionPicker({ mentions, text, setText, textareaRef, caretRef }: {
+export function useMentionPicker({ mentions, text, setText, textareaRef, caretRef, kept }: {
   mentions?: ComposerMentions;
+  /** The members picked in the draft the field opens with (kept with it in storage). */
+  kept?: () => ChosenMention[];
   text: string;
   setText: (text: string) => void;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
@@ -26,7 +28,9 @@ export function useMentionPicker({ mentions, text, setText, textareaRef, caretRe
   const id = useId();
   const [query, setQuery] = useState<MentionQuery | null>(null);
   const [active, setActive] = useState(0);
-  const [chosen, setChosen] = useState<ChosenMention[]>([]);
+  const [chosen, setChosen] = useState<ChosenMention[]>(() => kept?.() ?? []);
+  const chosenRef = useRef(chosen); chosenRef.current = chosen;
+  const chosenNow = useCallback(() => chosenRef.current, []);
   // Each choice keeps its place as the text changes around it: two members of one name are each named where picked.
   const seen = useRef(text);
   useEffect(() => {
@@ -125,6 +129,8 @@ export function useMentionPicker({ mentions, text, setText, textareaRef, caretRe
     inputProps,
     /** The mentions of the text as it will be sent. */
     compose: (value: string): GroupMention[] => mentions ? composeMentions(value, chosen) : [],
+    /** The members picked now, as the draft is written. */
+    chosen: chosenNow,
     /** After a send: nothing chosen any more. */
     reset: () => { setChosen([]); setQuery(null); },
   };
