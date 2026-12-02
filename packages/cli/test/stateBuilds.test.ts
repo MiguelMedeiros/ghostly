@@ -110,6 +110,34 @@ describe("a group command naming the group by its id", () => {
   });
 });
 
+describe("an identity command", () => {
+  /**
+   * The profile's own proofs are read alone (`identities.views()`, what the state lists as `identityProofs`): `identity
+   * list`, `remove` and `share` built every chat's and group's view for them, 32 ms at 2,000 chats.
+   */
+  it("builds no engine state for the profile's proofs or a chat named by its id", async () => {
+    const { ctx, node } = fake();
+    const proof = { id: "proof1", provider: "ssh", subject: "bot", verified: true, issuedAt: 1, expiresAt: 2, sharedWith: 0 };
+    Object.assign(node.getState(), { identityProofs: [proof] });
+    Object.assign(node, {
+      identities: { views: vi.fn(() => [proof]) },
+      removeIdentityProof: vi.fn(async () => {}),
+      shareIdentityProof: vi.fn(async () => {}),
+    });
+    const builds = async (method: string, params: Record<string, unknown>) => {
+      node.getState.mockClear();
+      const answer = await callApi(ctx, method, params);
+      return { answer, builds: node.getState.mock.calls.length };
+    };
+    expect(await builds("identity.list", {})).toMatchObject({ answer: { proofs: [{ id: "proof1" }] }, builds: 0 });
+    expect(await builds("identity.share", { chat: "chat1", id: "proof1" })).toMatchObject({ answer: { chat: "chat1", shared: "proof1" }, builds: 0 });
+    expect(await builds("identity.remove", { id: "proof1" })).toMatchObject({ answer: { removed: "proof1" }, builds: 0 });
+    await expect(callApi(ctx, "identity.remove", { id: "proof2" })).rejects.toThrow(/No identity proof/);
+    // By its name, the list is read once.
+    expect(await builds("identity.share", { chat: "Friend 1", id: "proof1" })).toMatchObject({ answer: { chat: "chat1" }, builds: 1 });
+  });
+});
+
 describe("a command reading a setting", () => {
   it("builds no engine state", async () => {
     const { ctx, node } = fake();

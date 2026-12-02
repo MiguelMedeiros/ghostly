@@ -101,7 +101,7 @@ Of two members in the call, the one whose member key sorts first, compared as st
 
 ## The call
 
-- **Size.** A call holds at most 8 members. An app does not join a call it sees with 8 in it, and says so. A receiver that already has 8, itself counted while it is in the call (7 others), refuses a presence from a ninth member; those already in stay: who came first is in.
+- **Size.** A call holds at most 8 members. An app does not join a call it sees with 8 in it, and says so. A receiver that already has 8, itself counted while it is in the call (7 others), refuses a presence from a ninth member; those already in stay: who came first is in. Two joins that cross on the way (each app saw 7 and joined) are not told apart by who came first, as each member hears them in its own order: of the members whose `join` a receiver heard within the last 30 seconds (itself among them, from its own join) and the ninth, the one whose member key sorts last, compared as strings, gives way. Only the `join` counts: a member a receiver first heard by a heartbeat (the receiver came later, after a restart or a reconnect, or the join was lost or refused) counts there as in from before, however recently the receiver started hearing it, since that moment differs from member to member and the join does not. A receiver holding the one that gives way takes it out of the call and lets the ninth in; an app that works out that it gives way itself is out of the call, says `leave`, and tells its person the call is full. A refused member's heartbeats are weighed the same way while those 30 seconds last, so every member works out the same 8 once it has heard everyone's presence. A join lost on the way to one receiver, with a heartbeat of the same member reaching it before the crossing join, can still leave that receiver with another 8 for as long as both stay in the call.
 - **Out.** A member not heard from for 30 seconds is out of the call, and its connection is closed. A `leave` or a `bye` takes it out at once. A member taken out of the group's roster is out of the call at once, and so is everything kept of it.
 - **One session.** A member is in the call with one session at a time. An app with several windows on one connection to the group (browser tabs sharing one engine) lets one of them in: while that window's session is heard (a presence in the last 30 seconds), it sends no `join` or `heartbeat` of another session, and its `leave` lets the next one in at once. Two sessions sent in turn would look to every other member like a new session at each heartbeat, and each would connect to it again.
 - **Rate.** A receiver takes at most 40 frames in a burst from one member, and 10 more each second after; it drops the rest. A member flooding frames is held, and nobody else.
@@ -117,12 +117,11 @@ Every member of the group, in the call or not, learns who is in it and what they
 
 ## Open decisions
 
-- Whether a full call refuses by arrival (as here), which two members may see differently for a moment, or by a rule every member works out the same way.
 - Moving a call that grows past 8 to a [602](602-group-calls.md) node.
 
 ## Conformance
 
-A receiver opens a frame only under the epoch it names and for the member it came from, drops a `c` over 24,576 characters unopened, drops a message out of shape, drops a frame whose `seq` is not above the last of its session, refuses a ninth member (itself counted while in the call), takes out a member on its `leave` or `bye`, takes out a member unheard for 30 seconds, and holds a member over its rate. The offerer of two members is the one whose key sorts first.
+A receiver opens a frame only under the epoch it names and for the member it came from, drops a `c` over 24,576 characters unopened, drops a message out of shape, drops a frame whose `seq` is not above the last of its session, refuses a ninth member (itself counted while in the call) unless a member whose `join` it heard within the last 30 seconds has a key that sorts after the ninth's (the last of those gives way, itself too; a member first heard by a heartbeat never does), takes out a member on its `leave` or `bye`, takes out a member unheard for 30 seconds, and holds a member over its rate. The offerer of two members is the one whose key sorts first.
 
 ## Revision log
 

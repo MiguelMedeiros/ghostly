@@ -207,6 +207,8 @@
   },
   "makeAdmin": {
     "body": "Você deixa de ser o admin. Só {{name}} vai poder renomear o grupo, mudar a foto e o link, convidar ou remover membros, e devolver o papel.",
+    "invitesWithdrawn": "Seus convites para {{names}} são cancelados. {{name}} pode enviar novos.",
+    "invitesWithdrawn_one": "Seu convite para {{names}} é cancelado. {{name}} pode enviar um novo.",
     "title": "Tornar {{name}} o admin?"
   },
   "member": {

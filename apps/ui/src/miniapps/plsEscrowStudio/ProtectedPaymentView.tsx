@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { useLocation } from "react-router-dom";
-import { ESCROW_LIMITS, ESCROW_MAINNET_ENABLED, groupName } from "@ghostly/core";
+import { ESCROW_LIMITS, ESCROW_MAINNET_ENABLED, cardLine, groupName } from "@ghostly/core";
 import { engine } from "@ghostly/browser/platform/engine";
 import type { GroupMemberView, GroupView, LinkView } from "@ghostly/browser/shared/types";
 import { SecretGuardDialog } from "../../components/SecretGuardDialog";
@@ -357,7 +357,9 @@ export function ProtectedPaymentView({
 
   const trimmedDescription = stripUnsafeFormatChars(description);
   const hasParticipants = useGroupRoster ? Boolean(activeGroup && activeSellerMember) : Boolean(activeContactSeller);
-  const canSubmit = Boolean(!chat?.blocked && hasParticipants && amountValid && trimmedDescription.length > 0);
+  // The card's title is the description on one line: the engine refuses one of only joiners, fillers or marks.
+  const titleShows = cardLine(cleanSingleLineTitle(trimmedDescription), Infinity) !== undefined;
+  const canSubmit = Boolean(!chat?.blocked && hasParticipants && amountValid && titleShows);
 
   const reusableSharedGroup = useMemo<GroupView | undefined>(() => {
     if (!useContactFlow || !activeContactSeller) return undefined;

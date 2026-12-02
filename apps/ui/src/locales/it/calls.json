@@ -62,6 +62,8 @@
       "joinCount": "Entra nella chiamata ({{n}})",
       "noTurnInfo": "Con Nascondi il mio IP attivo, le chiamate passano dal tuo server TURN, e non ne è impostato nessuno. Aggiungine uno in Opzioni, Rete, o disattiva Nascondi il mio IP per entrare.",
       "otherTab": "In chiamata in un'altra scheda",
+      "otherTabInfo": "Vai in quella scheda per usarla, oppure esci dalla chiamata lì per entrare qui.",
+      "otherTabTitle": "La chiamata è aperta in un'altra scheda",
       "relayOnlyNow": "Sei uscito dalla chiamata: Nascondi il mio IP è attivo",
       "relayOnlyNowNext": "Questa chiamata raggiungeva gli altri in diretta. Rientra: passerà dal tuo server TURN."
     },

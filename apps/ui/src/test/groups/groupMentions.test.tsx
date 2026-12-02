@@ -191,6 +191,30 @@ describe("the composer's @", () => {
     expect(engine.callsTo("editMessage")).toEqual([{ linkId: "group:group-1", messageId: `${ME}:1:3`, text: "@Bob hi @Bob ", mentions: [{ k: BOB2, o: 8, l: 4 }] }]);
   });
 
+  // An edit of another message opened over the draft took the draft's picks with it: its words came back, unnamed.
+  for (const end of ["Escape", "a save"] as const) it(`keeps the draft's member picked across an edit opened over it and ended by ${end}`, async () => {
+    const mine = stored({ id: `${ME}:1:3`, sender: "me", member: ME, text: "hi there" });
+    const { user, engine } = openGroup(active(), [mine]);
+    fakeEngine.on("editMessage", () => ({ error: null }));
+    await screen.findByText("hi there");
+    await user.type(composer(), "@Bo");
+    await user.keyboard("{Enter}");
+    await user.type(composer(), "look");
+    expect(composer()).toHaveValue("@Bob look");
+    await user.click(screen.getByTestId("message-options"));
+    await user.click(screen.getByTestId("message-edit"));
+    await waitFor(() => expect(composer()).toHaveValue("hi there"));
+    if (end === "Escape") await user.keyboard("{Escape}");
+    else {
+      await user.type(composer(), "!{Enter}");
+      expect(engine.callsTo("editMessage")).toEqual([{ linkId: "group:group-1", messageId: `${ME}:1:3`, text: "hi there!" }]);
+    }
+    await waitFor(() => expect(composer()).toHaveValue("@Bob look"));
+    await user.click(composer());
+    await user.keyboard("{Enter}");
+    expect(engine.callsTo("sendGroupMessage")).toEqual([{ groupId: "group-1", text: "@Bob look", mentions: [{ k: BOB, o: 0, l: 4 }] }]);
+  });
+
   it("offers @everyone to a private group's admin only, never in a community", async () => {
     const first = openGroup(active({ isAdmin: true }));
     await first.user.type(composer(), "@ev");

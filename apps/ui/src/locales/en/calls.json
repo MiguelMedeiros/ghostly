@@ -62,6 +62,8 @@
       "joinCount": "Join call ({{n}})",
       "noTurnInfo": "Hide my IP sends calls through your TURN server, and none is set. Add one in Settings, Network, or turn Hide my IP off.",
       "otherTab": "In the call in another tab",
+      "otherTabInfo": "Go to that tab to use it, or leave the call there to join here.",
+      "otherTabTitle": "The call is on in another tab",
       "relayOnlyNow": "You left the call: Hide my IP is on",
       "relayOnlyNowNext": "This call reached the others directly. Join again: it goes through your TURN server."
     },
