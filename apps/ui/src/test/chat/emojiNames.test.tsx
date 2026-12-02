@@ -74,6 +74,37 @@ describe("the emoji search and names in the app's language", () => {
     await waitFor(() => expect(cell()).toHaveAttribute("title", "赤いハート"));
   });
 
+  it("ranks an English word's whole-word match above another language's word that only starts with it", async () => {
+    // Spanish names every face "cara …" and every hand "mano …", Italian has "caramella", "mano …": "car" and "man"
+    // must not lose 🚗 and 👨 behind them, as they did when every English match came after every match in the language.
+    const at = (word: string, language: Language, native: string) => searchEmoji(word, language).indexOf(emojiOf(native)!);
+    for (const language of ["es", "it", "pt", "fr", "ar", "ja", "zh"] as const) {
+      await loadEmojiNames(language);
+      const near = language === "es" || language === "it" ? 5 : 10;
+      expect(at("car", language, "🚗"), `car in ${language}`).toBeGreaterThanOrEqual(0);
+      expect(at("car", language, "🚗"), `car in ${language}`).toBeLessThan(near);
+      expect(at("man", language, "👨"), `man in ${language}`).toBeGreaterThanOrEqual(0);
+      expect(at("man", language, "👨"), `man in ${language}`).toBeLessThan(near);
+      for (const [word, native] of [["art", "🎨"], ["tea", "🍵"], ["cat", "🐱"], ["fire", "🔥"]]) {
+        expect(at(word!, language, native!), `${word} in ${language}`).toBeGreaterThanOrEqual(0);
+        expect(at(word!, language, native!), `${word} in ${language}`).toBeLessThan(5);
+      }
+    }
+    // A tie goes to the app's language: in French a "car" is a coach.
+    expect(searchEmoji("car", "fr")[0]).toBe(emojiOf("🚍"));
+  });
+
+  it("still puts the app language's own words first in Japanese and Chinese, where they are not split by spaces", async () => {
+    await loadEmojiNames("ja");
+    await loadEmojiNames("zh");
+    const top = (word: string, language: Language, count: number) => searchEmoji(word, language).slice(0, count);
+    expect(top("ハート", "ja", 1)).toEqual([emojiOf("♥️")]);
+    expect(top("ハート", "ja", 10)).toContain(heart());
+    expect(top("心", "zh", 3)).toContain(heart());
+    expect(top("笑", "ja", 3)).toEqual(expect.arrayContaining([emojiOf("😆"), emojiOf("🤣")]));
+    expect(top("笑", "zh", 2)).toEqual([emojiOf("🤣"), emojiOf("😂")]);
+  });
+
   it("has a name for every emoji of the set in every language (npm run sync:emoji-names after updating either)", () => {
     const folder = join(fileURLToPath(import.meta.url), "../../../lib/emojiNames");
     const emoji = emojiCategories().flatMap((category) => category.emojis);

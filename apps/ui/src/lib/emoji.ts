@@ -164,37 +164,60 @@ export function emojiCategories(): EmojiCategory[] {
 /** The emoji as drawn in the chosen tone, when it has tones. */
 export const withSkin = (emoji: Emoji, skin: number) => emoji.skins[skin] ?? emoji.skins[0];
 
+/** Whether `char` is part of a word (a letter, digit or mark of any script) rather than a space, comma or the like. */
+const inWord = (char: string | undefined) => char !== undefined && /[\p{L}\p{N}\p{M}]/u.test(char);
+
+interface Match { tier: number; score: number }
+
+/**
+ * How well every word typed matches `text` (one language's words of an emoji, comma separated): `score` adds up where
+ * each first appears, and `tier` is 2 when each is a whole word of it, 3 when each at least starts a word, 4 when one
+ * is only inside another word (Japanese and Chinese put no spaces between words: there a keyword of its own is whole).
+ */
+function matchOf(text: string, words: string[]): Match | null {
+  let tier = 2;
+  let score = 0;
+  for (const word of words) {
+    const first = text.indexOf(word);
+    if (first < 0) return null;
+    score += first;
+    let best = 4;
+    for (let at = first; at >= 0 && best > 2; at = text.indexOf(word, at + 1)) {
+      if (!inWord(text[at - 1])) best = Math.min(best, inWord(text[at + word.length]) ? 3 : 2);
+    }
+    tier = Math.max(tier, best);
+  }
+  return { tier, score };
+}
+
+/** 0 when the emoji's name (`label`) is the words typed, 1 when it starts with them as whole words, else `tier`. */
+const nameTier = (label: string, typed: string, tier: number) =>
+  label === typed ? 0 : label.startsWith(typed) && !inWord(label[typed.length]) ? Math.min(tier, 1) : tier;
+
 /**
  * Emoji whose name, keywords or emoticons contain every word typed, in `language` (once its names are loaded,
- * `loadEmojiNames`) or in English, which many type whatever the app's language. Matches in `language` come first: its
- * name being the words typed, then starting with them, then the rest; then those in English only. Within each, the
- * earlier the match, the higher. A word may be inside another (Japanese and Chinese put no spaces between words).
+ * `loadEmojiNames`) or in English, which many type whatever the app's language. Both are ranked alike, by how well
+ * the words match (the name being them, then starting with them, then whole words, then words' starts, then inside
+ * other words), each emoji by its better language: so "car" still finds 🚗 near the top in Spanish, where every face
+ * is "cara …". The app's language wins a tie, and then the earlier the match, the higher. In English, or until the
+ * language's names are here, only the earliest match counts, as English search always did.
  */
 export function searchEmoji(query: string, language: Language = "en", limit = 96): Emoji[] {
   const words = fold(query).trim().split(/\s+/).filter(Boolean);
   if (!words.length) return [];
   const typed = words.join(" ");
-  const score = (text: string) => {
-    let sum = 0;
-    for (const word of words) {
-      const at = text.indexOf(word);
-      if (at < 0) return -1;
-      sum += at;
-    }
-    return sum;
-  };
-  const found: { emoji: Emoji; tier: number; score: number }[] = [];
+  const tiered = !!names[language];
+  const found: { emoji: Emoji; tier: number; english: number; score: number }[] = [];
   for (const category of emojiCategories()) for (const emoji of category.emojis) {
-    const local = wordsOf(emoji, language);
-    const inLanguage = local ? score(local.search) : -1;
-    if (local && inLanguage >= 0) {
-      found.push({ emoji, tier: local.label === typed ? 0 : local.label.startsWith(typed) ? 1 : 2, score: inLanguage });
-      continue;
-    }
-    const inEnglish = score(emoji.search);
-    if (inEnglish >= 0) found.push({ emoji, tier: 3, score: inEnglish });
+    const local = tiered ? wordsOf(emoji, language) : undefined;
+    const inLanguage = local && matchOf(local.search, words);
+    const inEnglish = matchOf(emoji.search, words);
+    if (local && inLanguage) inLanguage.tier = nameTier(local.label, typed, inLanguage.tier);
+    if (inEnglish) inEnglish.tier = tiered ? nameTier(fold(emoji.name), typed, inEnglish.tier) : 0;
+    if (inLanguage && (!inEnglish || inLanguage.tier <= inEnglish.tier)) found.push({ emoji, english: 0, ...inLanguage });
+    else if (inEnglish) found.push({ emoji, english: 1, ...inEnglish });
   }
-  return found.sort((a, b) => a.tier - b.tier || a.score - b.score).slice(0, limit).map((f) => f.emoji);
+  return found.sort((a, b) => a.tier - b.tier || a.english - b.english || a.score - b.score).slice(0, limit).map((f) => f.emoji);
 }
 
 let byNative: Map<string, Emoji> | null = null;
