@@ -43,7 +43,7 @@ function fake() {
             { id: "webln", label: "Browser wallet (WebLN)", fields: [] }] },
           { type: "fedimint", network: "testnet", available: true, needs: "invite" },
           { type: "spark", network: "mainnet", available: true, needs: "apiKey" }],
-        networks: { testnet: { mints: [], balance: 42, history: [{ id: "h" }], feesPaid: 0, lightnings: [{ card: "cashu", balance: 42, status: "ready" }] }, mainnet: { mints: [], balance: 0, history: [], feesPaid: 0 } },
+        networks: { testnet: { mints: [], balance: 42, history: [{ id: "h" }], feesPaid: 0, lightnings: [{ card: "cashu", providerId: "cashu-mint", balance: 42, status: "ready" }] }, mainnet: { mints: [], balance: 0, history: [], feesPaid: 0 } },
       },
     }) as unknown as EngineState,
     walletCreate: vi.fn(async (p: { type: string; network: string }) => ({ id: `${p.type}:${p.network}`, type: p.type, network: p.network, config: {} })),
@@ -85,7 +85,7 @@ describe("wallets", () => {
       const s = engine();
       s.wallet.wallets = [...s.wallet.wallets!, { id: "lightning:testnet:nwc1", type: "lightning", network: "testnet", config: {}, card: "nwc1", name: "Hub", receive: false }];
       const networks = s.wallet.networks!;
-      networks.testnet = { ...networks.testnet, balance: 30, lightnings: [{ card: "cashu", providerId: "cashu-mint", balance: 42, status: "ready" }, { card: "nwc1", providerId: "nwc", balance: 500, status: "ready" }] } as typeof networks.testnet;
+      networks.testnet = { ...networks.testnet, balance: 30, lightnings: [{ card: "cashu", providerId: "cashu-mint", balance: 42, status: "ready" }, { card: "nwc1", providerId: "nwc", balance: 500, status: "ready", read: true }] } as typeof networks.testnet;
       return s;
     };
     const listed = await callApi(ctx, "wallet.list", {}) as { wallets: { id: string; balance: number }[] };
@@ -132,6 +132,34 @@ describe("wallets", () => {
     expect(await list()).toEqual([[null, "reading"]]);
     usdt = { configured: true, locked: false, read: true, balance: "1500000", gasBalance: "0" };
     expect(await list()).toEqual([["1500000", null]]);
+  });
+
+  it("a Lightning card's or a Bitcoin wallet's balance not read now is null with its status, never the last one read", async () => {
+    // Found in a bug hunt: a one-shot `wallet list` on a profile a daemon had run answered the balance that daemon last
+    // read (the view's `balanceAt` copy) as `connecting`, and a source connected but not read yet its 0, where the
+    // app's total says "?".
+    const { ctx, node } = fake();
+    const engine = node.getState;
+    type Source = { status: string; balance?: number; read?: true; balanceAt?: number; error?: string };
+    let source: Source = { status: "connecting", balance: 500, balanceAt: 1 };
+    node.getState = () => {
+      const s = engine();
+      s.wallet.wallets = [{ id: "bitcoin:testnet", type: "bitcoin", network: "testnet", config: {} }, { id: "lightning:testnet:nwc1", type: "lightning", network: "testnet", config: {}, card: "nwc1", name: "Hub", receive: false }];
+      const networks = s.wallet.networks!;
+      networks.testnet = { ...networks.testnet, bitcoin: { ...source }, lightnings: [{ card: "nwc1", providerId: "nwc", ...source }] } as unknown as typeof networks.testnet;
+      return s;
+    };
+    const list = async () => (await callApi(ctx, "wallet.list", {}) as { wallets: { balance: number | null; status: string | null }[] }).wallets.map((w) => [w.balance, w.status]);
+    expect(await list()).toEqual([[null, "connecting"], [null, "connecting"]]);
+    source = { status: "ready", balance: 0 };
+    expect(await list()).toEqual([[null, "reading"], [null, "reading"]]);
+    source = { status: "ready", balance: 500, read: true, error: "no answer" };
+    expect(await list()).toEqual([[null, "error"], [null, "error"]]);
+    source = { status: "ready", balance: 500, read: true };
+    expect(await list()).toEqual([[500, "ready"], [500, "ready"]]);
+    // A source read that shares no balance (NWC without get_balance) never will: ready, not reading for good.
+    source = { status: "ready", read: true };
+    expect(await list()).toEqual([[null, "ready"], [null, "ready"]]);
   });
 
   it("refuse Bark before the engine, pass Fedimint's invite on, and draw a BDK phrase that is never answered", async () => {
