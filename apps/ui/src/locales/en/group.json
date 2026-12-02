@@ -104,7 +104,7 @@
   "hubs": {
     "auto": "Hub if always on",
     "badge": "hub",
-    "choice": "Hub",
+    "choiceFor": "Hub role for {{name}}",
     "exclude": "Never a hub",
     "note": "A hub passes the group's messages on to the members it is connected to. It sees who talks when, not what is said.",
     "pin": "Always a hub"
