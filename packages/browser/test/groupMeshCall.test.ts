@@ -130,8 +130,14 @@ describe("P2P group calls on headless peers", { timeout: 120_000 }, () => {
     await world.settle();
     expect(world.view(alice, id)!.p2pCall!.occupants.map(o => o.key)).toEqual([key(bob)]);
 
-    // A leave of her first session said late (out of order with the join): her second session stays hers.
+    // A leave of her first session said late (out of order with the join): her second session stays hers, and Bob,
+    // who does not hold that session, sends nothing back (a leave gets no answer). A second later, so its seq is new.
+    await world.run(1_000);
+    const fromBob: unknown[] = [];
+    world.drop = (from, _to, frame) => { if (from === bob && frame.t === GROUP_CALL_P2P_FRAME) fromBob.push(frame); return false; };
     alice.groups.sendP2PCallPresence(id, presence("leave", "alice-session-1"));
+    await world.settle();
+    expect(fromBob).toEqual([]);
     expect(alice.groups.sendP2PCallSignal(id, { to: key(bob), fromSessionId: "alice-session-2", toSessionId: "bob-session-1", signalType: "offer", sdp: offer() })).toBe(true);
   });
 

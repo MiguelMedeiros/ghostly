@@ -1,0 +1,1 @@
+§ Presence: a member in the call answers with a `heartbeat` any `join` or `heartbeat` from a session it does not hold, not only a `join`, so a member back after 30 seconds without a word learns who is in the call at once.
