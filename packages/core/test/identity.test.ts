@@ -1,13 +1,14 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { IDENTITY_MEMO_IDLE_MS, IDENTITY_MEMO_MAX, IDENTITY_MEMO_SIZE, identityFromSeed, identityFromSeedB64, setPublicKeyFastPath, sign, verify } from "../src/identity";
+import { IDENTITY_MEMO_IDLE_MS, IDENTITY_MEMO_MAX, IDENTITY_MEMO_SIZE, identityFromSeed, identityFromSeedB64, setPublicKeyFastPath, setSignFastPath, sign, verify } from "../src/identity";
 import { toBase64Url } from "../src/bytes";
 
 // noble's ed25519 is frozen: a spy cannot go on it, so the module hands out a counting getPublicKey.
-const derive = vi.hoisted(() => ({ calls: 0 }));
+const derive = vi.hoisted(() => ({ calls: 0, signs: 0 }));
 vi.mock("@noble/curves/ed25519.js", async (original) => {
   const mod = await original<typeof import("@noble/curves/ed25519.js")>();
-  return { ...mod, ed25519: { ...mod.ed25519, getPublicKey: (seed: Uint8Array) => { derive.calls++; return mod.ed25519.getPublicKey(seed); } } };
+  return { ...mod, ed25519: { ...mod.ed25519, getPublicKey: (seed: Uint8Array) => { derive.calls++; return mod.ed25519.getPublicKey(seed); },
+    sign: (message: Uint8Array, seed: Uint8Array) => { derive.signs++; return mod.ed25519.sign(message, seed); } } };
 });
 /** The key as noble derives it, outside the count. */
 const keyOf = (seed: Uint8Array) => { const at = derive.calls; const key = ed25519.getPublicKey(seed); derive.calls = at; return key; };
@@ -19,8 +20,8 @@ const keyOf = (seed: Uint8Array) => { const at = derive.calls; const key = ed255
  */
 const seedOf = (n: number) => Uint8Array.from({ length: 32 }, (_, i) => (n * 31 + i * 7) & 0xff);
 
-beforeEach(() => { derive.calls = 0; });
-afterEach(() => { vi.useRealTimers(); setPublicKeyFastPath(null); });
+beforeEach(() => { derive.calls = 0; derive.signs = 0; });
+afterEach(() => { vi.useRealTimers(); setPublicKeyFastPath(null); setSignFastPath(null); });
 
 describe("identityFromSeed", () => {
   it("derives a seed's public key once, however many times and from however many copies of the seed it is asked", () => {
@@ -137,6 +138,35 @@ describe("a host's faster public key", () => {
     shared.fill(0);
     expect(identity.publicKey).toEqual(keyOf(seedOf(2_004)));
     expect(identityFromSeed(seedOf(2_004)).publicKey).toEqual(keyOf(seedOf(2_004)));
+  });
+});
+
+describe("a host's faster signature", () => {
+  const message = new TextEncoder().encode("a capability record");
+  const nobleSign = (seed: Uint8Array) => { const at = derive.signs; const signature = ed25519.sign(message, seed); derive.signs = at; return signature; };
+
+  it("signs what noble would sign, without noble", () => {
+    const asked: Uint8Array[] = [];
+    setSignFastPath((_bytes, seed) => { asked.push(seed.slice()); return nobleSign(seed); });
+    expect(sign(message, seedOf(3_001))).toEqual(nobleSign(seedOf(3_001)));
+    expect(asked).toEqual([seedOf(3_001)]);
+    expect(derive.signs).toBe(0);
+  });
+
+  it("leaves the signature to noble when the host's throws or answers something that is not a signature", () => {
+    setSignFastPath(() => { throw new Error("no Ed25519 here"); });
+    expect(sign(message, seedOf(3_002))).toEqual(nobleSign(seedOf(3_002)));
+    setSignFastPath(() => new Uint8Array(63));
+    expect(sign(message, seedOf(3_003))).toEqual(nobleSign(seedOf(3_003)));
+    expect(derive.signs).toBe(2);
+  });
+
+  it("keeps a signature of its own: the host's buffer written over later changes nothing", () => {
+    const shared = new Uint8Array(64);
+    setSignFastPath((_bytes, seed) => { shared.set(nobleSign(seed)); return shared; });
+    const signature = sign(message, seedOf(3_004));
+    shared.fill(0);
+    expect(signature).toEqual(nobleSign(seedOf(3_004)));
   });
 });
 
