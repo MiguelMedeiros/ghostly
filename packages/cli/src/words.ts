@@ -7,6 +7,11 @@ import type { PairedTransport } from "@ghostly/core";
  */
 
 export const WALLET_TYPES = ["cashu", "lightning", "arkade", "bark", "spark", "bitcoin", "fedimint", "usdt"] as const;
+/**
+ * The wallets whose test coins Ghostly asks for itself (`wallet faucet`; the engine's `walletTestCoins`): Cashu and
+ * Lightning from the test mint, USDT from Aave's Sepolia faucet. Every other faucet is the network's own.
+ */
+export const FAUCET_TYPES = ["cashu", "lightning", "usdt"] as const;
 /** The wallets that have an address to be paid on (`wallet address`). */
 export const ADDRESS_TYPES = ["bitcoin", "arkade", "spark", "usdt"] as const;
 /** What a payment request may name as its way of paying (`chat request --method`). */
