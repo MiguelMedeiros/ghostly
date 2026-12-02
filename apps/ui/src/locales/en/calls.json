@@ -58,6 +58,8 @@
     "p2p": {
       "full": "Call is full ({{n}}/{{max}})",
       "fullInfo": "This call links everyone's devices directly, so there's no room for more. Try again when someone leaves.",
+      "hubs": "Calls aren't available in this group yet",
+      "hubsInfo": "Past 16 members, your app links only to the group's hubs, but a call links every device to every other. Hubs don't carry calls yet.",
       "inCallNames": "In the call: {{names}}",
       "joinCount": "Join call ({{n}})",
       "noTurnInfo": "Hide my IP sends calls through your TURN server, and none is set. Add one in Settings, Network, or turn Hide my IP off.",

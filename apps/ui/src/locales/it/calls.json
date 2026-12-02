@@ -58,6 +58,8 @@
     "p2p": {
       "full": "Chiamata piena ({{n}}/{{max}})",
       "fullInfo": "Questa chiamata collega direttamente i dispositivi di tutti, quindi non c'è posto per altri. Riprova quando qualcuno esce.",
+      "hubs": "Le chiamate non sono ancora disponibili in questo gruppo",
+      "hubsInfo": "Oltre 16 membri, la tua app si collega solo agli hub del gruppo, ma una chiamata collega ogni dispositivo a tutti gli altri. Gli hub non inoltrano ancora le chiamate.",
       "inCallNames": "Nella chiamata: {{names}}",
       "joinCount": "Entra nella chiamata ({{n}})",
       "noTurnInfo": "Con Nascondi il mio IP attivo, le chiamate passano dal tuo server TURN, e non ne è impostato nessuno. Aggiungine uno in Opzioni, Rete, o disattiva Nascondi il mio IP per entrare.",

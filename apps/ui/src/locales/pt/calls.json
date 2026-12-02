@@ -58,6 +58,8 @@
     "p2p": {
       "full": "Chamada cheia ({{n}}/{{max}})",
       "fullInfo": "Esta chamada liga os aparelhos de todos diretamente, então não cabe mais ninguém. Tente de novo quando alguém sair.",
+      "hubs": "Chamadas ainda não estão disponíveis neste grupo",
+      "hubsInfo": "Acima de 16 membros, seu app se conecta só aos hubs do grupo, mas uma chamada liga cada aparelho a todos os outros. Os hubs ainda não repassam chamadas.",
       "inCallNames": "Na chamada: {{names}}",
       "joinCount": "Entrar na chamada ({{n}})",
       "noTurnInfo": "Com Ocultar meu IP ligado, as chamadas passam pelo seu servidor TURN, e nenhum está configurado. Adicione um em Ajustes, Rede, ou desligue Ocultar meu IP para entrar.",
