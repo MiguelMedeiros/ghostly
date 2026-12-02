@@ -83,11 +83,11 @@ export function InstallHint({ hasChats }: { hasChats: boolean }) {
       </div>
       <div className="ms-auto shrink-0 flex items-center gap-1">
         <button type="button" data-testid="install-hint-later" onClick={then(dismissInstallHint)}
-          className="min-h-9 px-2 rounded-lg text-xs whitespace-nowrap text-text-secondary hover:text-text-primary hover:bg-surface-hover transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+          className="min-h-9 max-md:min-h-11 max-md:min-w-[44px] max-md:px-3 px-2 rounded-lg text-xs whitespace-nowrap text-text-secondary hover:text-text-primary hover:bg-surface-hover transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
           {t("pwa.notNow")}
         </button>
         <button type="button" data-testid="install-hint-install" onClick={then(startInstall)}
-          className="min-h-9 px-3 bg-accent hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] text-on-accent rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-sidebar-bg">
+          className="min-h-9 max-md:min-h-11 max-md:min-w-[44px] px-3 bg-accent hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] text-on-accent rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-sidebar-bg">
           {t("pwa.install")}
         </button>
       </div>
