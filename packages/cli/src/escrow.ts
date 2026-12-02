@@ -21,6 +21,7 @@ import {
   type Method,
   type Params,
 } from "./apiKit";
+import { takesOnly } from "./moneyKeys";
 
 const MARKET_TYPES: readonly PlsMarketListingType[] = ["arbitrator", "offer", "request"];
 
@@ -129,6 +130,7 @@ function checkApprovalOutcome<T extends { status: string; preview?: unknown }>(r
 
 export const ESCROW_METHODS: Record<string, Method> = {
   async "escrow.propose"(ctx, params) {
+    takesOnly(params, "escrow.propose");
     const linkId = requiredScopeLinkId(ctx, params);
     const title = str(params, "title", true);
     const force = bool(params, "force");
@@ -179,6 +181,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
   },
 
   async "escrow.join"(ctx, params) {
+    takesOnly(params, "escrow.join");
     const linkId = requiredScopeLinkId(ctx, params);
     const id = str(params, "escrow", true);
     const role = str(params, "role", true) as EscrowRole;
@@ -226,6 +229,8 @@ export const ESCROW_METHODS: Record<string, Method> = {
   },
 
   async "escrow.fund"(ctx, params) {
+    // A misspelt `feeRate`, `autoApproveSats` or `waitApproval` is refused, naming it: dropped, the call went on with the default.
+    takesOnly(params, "escrow.fund");
     const id = str(params, "escrow", true);
     const linkId = optionalScopeLinkId(ctx, params);
     const timeoutSec = params.timeout !== undefined ? num(params, "timeout", 60, { min: 1, max: 3600 }) : 60;
@@ -252,6 +257,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
   },
 
   async "escrow.release"(ctx, params) {
+    takesOnly(params, "escrow.release");
     const id = str(params, "escrow", true);
     const linkId = optionalScopeLinkId(ctx, params);
     const timeoutSec = params.timeout !== undefined ? num(params, "timeout", 60, { min: 1, max: 3600 }) : 60;
@@ -279,6 +285,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
   },
 
   async "escrow.refund"(ctx, params) {
+    takesOnly(params, "escrow.refund");
     const id = str(params, "escrow", true);
     const linkId = optionalScopeLinkId(ctx, params);
     const timeoutSec = params.timeout !== undefined ? num(params, "timeout", 60, { min: 1, max: 3600 }) : 60;
@@ -325,6 +332,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
   },
 
   async "escrow.arbitrate"(ctx, params) {
+    takesOnly(params, "escrow.arbitrate");
     const id = str(params, "escrow", true);
     const linkId = optionalScopeLinkId(ctx, params);
     const awardRaw = str(params, "award");
@@ -358,6 +366,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
   },
 
   async "escrow.cancel"(ctx, params) {
+    takesOnly(params, "escrow.cancel");
     const id = str(params, "escrow", true);
     const linkId = optionalScopeLinkId(ctx, params);
     const reason = str(params, "reason");
@@ -370,6 +379,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
   },
 
   async "escrow.sweep"(ctx, params) {
+    takesOnly(params, "escrow.sweep");
     const id = str(params, "escrow", true);
     const toAddress = str(params, "toAddress", true);
     const linkId = optionalScopeLinkId(ctx, params);
