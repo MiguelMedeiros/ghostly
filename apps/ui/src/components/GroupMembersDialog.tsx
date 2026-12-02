@@ -264,7 +264,10 @@ export function GroupMembersDialog({ group, onClose, focusKey, returnFocus }: { 
         setRemoving(null); setSaid("");
         void run(key, async () => { await engine.call("removeGroupMember", { groupId: live.id, key }); setSaid(t("group.event.goneByYou", { name: isolate(name) })); });
       }} />}
-    {promoting && <MakeAdminDialog name={memberName(promoting, t, sameNamed(live.members))} linkEnds={!!live.entryLink && live.profile !== "community"} returnFocus={list} onClose={() => setPromoting(null)}
+    {/* My invitations still unanswered are taken back with the role (engine makeAdmin): the question names them. Someone
+        joining by the link is no contact here: they knock again, and the new admin answers. */}
+    {promoting && <MakeAdminDialog name={memberName(promoting, t, sameNamed(live.members))} linkEnds={!!live.entryLink && live.profile !== "community"}
+      invited={live.profile === "community" ? [] : (links ?? []).filter(link => invited.has(link.id)).map(contactName)} returnFocus={list} onClose={() => setPromoting(null)}
       onConfirm={() => {
         const key = promoting.key, name = memberName(promoting, t, sameNamed(live.members));
         setPromoting(null); setSaid("");
