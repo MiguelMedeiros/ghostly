@@ -159,9 +159,16 @@ export interface P2PCallParticipant {
 /**
  * What became of a frame: `ok`, or why it was dropped. `limited`: over the member's rate; `replayed`: its `seq` is not
  * above the last one of its session; `full`: the call already has `MAX_P2P_GROUP_CALL_PEERS` members, this app
- * counted while it is in the call; `unknown`: a signal from a session not in the call.
+ * counted while it is in the call, and none of those whose join it took less than `P2P_CALL_CROSSING_MS` ago gives way
+ * to this one; `unknown`: a signal from a session not in the call.
  */
 export type P2PCallVerdict = "ok" | "limited" | "replayed" | "full" | "unknown";
+
+/**
+ * How long after its join was heard a member still gives way to a ninth whose key sorts first (WISP 603 § The call):
+ * joins that cross on the way all fall in it, and so do the heartbeats a refused one says meanwhile, on every member alike.
+ */
+export const P2P_CALL_CROSSING_MS = P2P_CALL_TTL_MS;
 
 /** Sessions a member's `seq` is kept for: its current one and the last few it ended, so none of them comes back. */
 const SESSIONS_KEPT = 4;
@@ -174,27 +181,39 @@ interface Bucket { tokens: number; at: number }
  * `P2P_CALL_TTL_MS` pass without a word from it. It holds only the others: an app never hears its own presence. The
  * caller says who is a member (a frame from anyone else never reaches it) and takes out whoever leaves the roster
  * (`removeMember`). When the call is full, a member not in it is refused, and those in it stay: who comes first is in.
+ * Only two joins that cross on the way (each app saw 7 and joined) are not told apart by who came first, which every
+ * member hears in its own order: of those whose join this app heard less than `P2P_CALL_CROSSING_MS` ago and the
+ * newcomer, the one whose key sorts last gives way, this app too (`joined` turns false). Every member works out the same 8.
  */
 export class GroupCallP2PBoard {
   private readonly active = new Map<string, P2PCallParticipant>();
   /** member → sessionId → last `seq`, oldest session first. */
   private readonly seqs = new Map<string, Map<string, number>>();
   private readonly buckets = new Map<string, Bucket>();
-  /** Whether this app is in the call, so it takes one of its places. */
-  private inCall = false;
+  /** member → the session whose `join` this app took, and when: only those can be crossing ones (`givesWay`). */
+  private readonly joinsHeard = new Map<string, { sessionId: string; at: number }>();
+  /** This app's key while it is in the call (it takes one of its places), and when it said its join, if it did. */
+  private self: { key: string; at: number } | null = null;
 
   constructor(private readonly now: () => number = Date.now) {}
 
-  /** This app comes into the call: false, and it stays out, when the call already has `MAX_P2P_GROUP_CALL_PEERS`. */
-  join(): boolean {
+  /**
+   * This app (`myKey`) comes into the call: false, and it stays out, when the call already has `MAX_P2P_GROUP_CALL_PEERS`.
+   * `said`: whether it says a `join`, or takes its place again with a `heartbeat` (its engine started again during the
+   * call), which the others heard come in long ago: it is never a crossing one then.
+   */
+  join(myKey: string, said: "join" | "heartbeat" = "join"): boolean {
     this.expire();
     if (this.active.size >= MAX_P2P_GROUP_CALL_PEERS) return false;
-    this.inCall = true;
+    this.self = { key: myKey, at: said === "join" ? this.now() : -Infinity };
     return true;
   }
 
+  /** Whether this app is in the call: false after `leave`, or once it gave way to a join that crossed its own. */
+  get joined(): boolean { return this.self !== null; }
+
   /** This app goes out of the call and only watches it: its place is free for another member. */
-  leave(): void { this.inCall = false; }
+  leave(): void { this.self = null; }
 
   /** A presence or signal from `member`, already opened. */
   receive(member: string, message: GroupCallP2PMessage): P2PCallVerdict {
@@ -204,9 +223,15 @@ export class GroupCallP2PBoard {
     const sessionId = message.kind === "presence" ? message.sessionId : message.fromSessionId;
     const current = this.active.get(member);
     if (message.kind === "signal" && current?.sessionId !== sessionId) return "unknown";
-    const others = MAX_P2P_GROUP_CALL_PEERS - (this.inCall ? 1 : 0);
-    if (message.kind === "presence" && message.action !== "leave" && !current && this.active.size >= others) return "full";
+    const others = MAX_P2P_GROUP_CALL_PEERS - (this.self ? 1 : 0);
+    let givesWay: string | null = null;
+    if (message.kind === "presence" && message.action !== "leave" && !current && this.active.size >= others) {
+      givesWay = this.givesWay(member, now);
+      if (givesWay === null) return "full";
+    }
     if (!this.advance(member, sessionId, message.seq)) return "replayed";
+    if (givesWay === this.self?.key) this.self = null;
+    else if (givesWay !== null) this.active.delete(givesWay);
     if (message.kind === "signal") {
       // A bye ends the session as a leave does; its `seq` stays, so nothing of it comes back.
       if (message.signalType === "bye") this.active.delete(member);
@@ -222,7 +247,25 @@ export class GroupCallP2PBoard {
       member, sessionId, mic: message.mic, camera: message.camera, screen: message.screen, screenSound: message.screen && message.screenSound === true,
       joinedAt: same ? current!.joinedAt : now, seenAt: now,
     });
+    // Its join, taken: a session first heard by heartbeat (this app came later, or the join was lost or refused) is not.
+    if (message.action === "join" && this.joinsHeard.get(member)?.sessionId !== sessionId) this.joinsHeard.set(member, { sessionId, at: now });
     return "ok";
+  }
+
+  /**
+   * Who gives `newcomer` a place in the full call: of those whose join this app took less than `P2P_CALL_CROSSING_MS`
+   * ago (this app among them, from its own join) and the newcomer, the one whose key sorts last, unless that is the
+   * newcomer (null: it is refused). Only the join frame counts, which every member hears at about the same moment: when
+   * this app first heard a session differs from app to app (one just started hears a call of minutes as new).
+   */
+  private givesWay(newcomer: string, now: number): string | null {
+    let last = newcomer;
+    for (const p of this.active.values()) {
+      const heard = this.joinsHeard.get(p.member);
+      if (heard?.sessionId === p.sessionId && now - heard.at < P2P_CALL_CROSSING_MS && p.member > last) last = p.member;
+    }
+    if (this.self && now - this.self.at < P2P_CALL_CROSSING_MS && this.self.key > last) last = this.self.key;
+    return last === newcomer ? null : last;
   }
 
   /** Whether `seq` is above the last one of `member`'s `sessionId`; if so it becomes the last one. */
@@ -260,10 +303,11 @@ export class GroupCallP2PBoard {
     this.active.delete(member);
     this.seqs.delete(member);
     this.buckets.delete(member);
+    this.joinsHeard.delete(member);
   }
 
   /** This app left the call, or the group: nobody is in it any more. */
-  clear(): void { this.active.clear(); this.seqs.clear(); this.buckets.clear(); this.inCall = false; }
+  clear(): void { this.active.clear(); this.seqs.clear(); this.buckets.clear(); this.joinsHeard.clear(); this.self = null; }
 
   /** Who is in the call now, in the order this app heard them join, then by key. */
   participants(): P2PCallParticipant[] {
