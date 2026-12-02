@@ -6,8 +6,8 @@ import { sharingLinks } from "./contactLinks";
 import type { ChipLink } from "./IdentityActivity";
 
 /*
- * A proof changes its mark with the clock alone: verified, then expiring (its last days, `expiringSoon`), then expired
- * (`currentStatus`, `idCard`), while the engine's view of it stays as it was and sends nothing at those times. That
+ * A proof changes its mark with the clock alone: verified, then expiring (its last days, `expiringSoon`, counted down a
+ * day at a time), then expired (`currentStatus`, `idCard`), while the engine's view of it stays as it was and sends nothing at those times. That
  * holds for a contact's proofs and for the profile's own. What draws them works their state out from the clock when it
  * draws, and draws only when what it reads of the engine's state changes, so a mark stayed "expiring" and a face kept a
  * proof's name long after the proof ran out, and one of the profile's own cards still said "Expires in 1 day", with no
@@ -29,6 +29,14 @@ type Kind = "contacts" | "own";
 const KINDS: readonly Kind[] = ["contacts", "own"];
 const NONE: readonly number[] = Object.freeze([]);
 
+/**
+ * From when a proof enters its last days (`from`) to its end, each time its card's "Expires in 3 days" counts one day
+ * fewer (`daysLeft`): a card left open kept the count it had when it was drawn, "Expires in 7 days" up to its last day.
+ */
+function addDays(at: Set<number>, from: number, expiresAt: number): void {
+  for (let day = expiresAt - 86400; day > from; day -= 86400) at.add(day);
+}
+
 /** The times (seconds) at which a contact's proof changes its mark by the clock alone, in order. */
 function linesOf(chips: readonly ChipLink[]): number[] {
   const at = new Set<number>();
@@ -37,7 +45,10 @@ function linesOf(chips: readonly ChipLink[]): number[] {
       if (r.status !== "verified" && r.status !== "unconfirmed") continue;
       at.add(r.expiresAt);
       // An unconfirmed proof has no "expiring" mark (it shows as failed until it expires).
-      if (r.status === "verified") at.add(expiringFrom({ issuedAt: r.verifiedAt, expiresAt: r.expiresAt }));
+      if (r.status !== "verified") continue;
+      const from = expiringFrom({ issuedAt: r.verifiedAt, expiresAt: r.expiresAt });
+      at.add(from);
+      addDays(at, from, r.expiresAt);
     }
   }
   return [...at].sort((a, b) => a - b);
@@ -46,7 +57,12 @@ function linesOf(chips: readonly ChipLink[]): number[] {
 /** The times (seconds) at which one of the profile's proofs changes its card by the clock alone, in order. */
 function ownLinesOf(proofs: readonly IdentityProofView[]): number[] {
   const at = new Set<number>();
-  for (const p of proofs) { at.add(p.expiresAt); at.add(expiringFrom(p)); }
+  for (const p of proofs) {
+    const from = expiringFrom(p);
+    at.add(p.expiresAt);
+    at.add(from);
+    addDays(at, from, p.expiresAt);
+  }
   return [...at].sort((a, b) => a - b);
 }
 
