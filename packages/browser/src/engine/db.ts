@@ -1,9 +1,9 @@
 import { emptyIdentityLedger, emptyProofLedger, type IdentityLedger, type ProofLedger } from "@ghostly/core";
-import { APP_STORAGE_CHAT_INDEX, CARD_INDEX, ESCROW_BLOCK_STAMP, FILE_INDEX, FRAME_INDEX, GROUP_LIGHT_RANGE, GROUP_LIVE_RANGE, PAYMENT_INDEX, REPLY_INDEX, STORES, WIRE_INDEX, fileStore, groupLightKey, groupLiveKey, store, wrap, committed, openDb } from "../shared/idb";
+import { APP_STORAGE_CHAT_INDEX, CARD_INDEX, COMMUNITY_SEQ_RANGE, ESCROW_BLOCK_STAMP, FILE_INDEX, FRAME_INDEX, GROUP_LIGHT_RANGE, GROUP_LIVE_RANGE, PAYMENT_INDEX, REPLY_INDEX, STORES, WIRE_INDEX, communitySeqKey, fileStore, groupLightKey, groupLiveKey, store, wrap, committed, openDb } from "../shared/idb";
 import { removeFileBytes } from "../shared/fileBytes";
 import { withoutFrame } from "../shared/messageChanges";
 import { carriesEscrowBlock, ESCROW_BLOCK_INDEX_VERSION, isHiddenPlsEscrowProtocolMessage } from "../shared/plsEscrowFilter";
-import type { GroupLight, GroupLive, MessagePage, Settings, StoredGroup, StoredLink, StoredMessage, StoredService } from "../shared/types";
+import type { CommunitySeq, GroupLight, GroupLive, MessagePage, Settings, StoredGroup, StoredLink, StoredMessage, StoredService } from "../shared/types";
 import { openRow, openRows, RowSeals, sealRow } from "./sealedRows";
 import {
   messageMatchesSearch,
@@ -796,11 +796,21 @@ export const db: StoragePort = {
   async putGroupLight(groupId: string, light: GroupLight): Promise<void> {
     await committed((await store(STORES.settings, "readwrite")).put(light, groupLightKey(groupId)));
   },
+  /** Every community's counter row (`CommunitySeq`), by group id. */
+  async getCommunitySeqs(): Promise<Map<string, CommunitySeq>> {
+    const settings = await store(STORES.settings, "readonly");
+    const [keys, rows] = await Promise.all([wrap(settings.getAllKeys(COMMUNITY_SEQ_RANGE())), wrap(settings.getAll(COMMUNITY_SEQ_RANGE()))]);
+    return new Map(keys.map((key, i) => [String(key).slice(communitySeqKey("").length), rows[i] as CommunitySeq]));
+  },
+  async putCommunitySeq(groupId: string, seq: CommunitySeq): Promise<void> {
+    await committed((await store(STORES.settings, "readwrite")).put(seq, communitySeqKey(groupId)));
+  },
   /** The group and its history. */
   async deleteGroup(groupId: string): Promise<void> {
     const tx = (await openDb()).transaction([STORES.groups, STORES.settings], "readwrite");
     tx.objectStore(STORES.groups).delete(groupId);
     tx.objectStore(STORES.settings).delete(groupLightKey(groupId));
+    tx.objectStore(STORES.settings).delete(communitySeqKey(groupId));
     await committed(tx.objectStore(STORES.settings).delete(groupLiveKey(groupId)));
     // By key range, as a chat's (`deleteLink`): one request, not one per message of a long group.
     await deleteHistory(`group:${groupId}`);
