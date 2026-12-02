@@ -232,7 +232,7 @@
     "satsUnit": "ساتوشي",
     "testSatsUnit": "ساتوشي تجريبي",
     "testMoneyBadge": "عملات تجريبية · ليست أموالًا حقيقية",
-    "amountMinHint": "الحد الأدنى للمبلغ هو {{min}} ساتوشي.",
+    "amountMinHint": "الحد الأدنى للمبلغ هو {{min}} {{unit}}.",
     "amountMaxHint": "الحد الأقصى للمبلغ هو {{max}} {{unit}}.",
     "descriptionLabel": "وصف الاتفاق",
     "descriptionPlaceholder": "تسليم حزمة الأيقونات",

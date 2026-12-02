@@ -352,7 +352,7 @@ export function ProtectedPaymentView({
       : rawAmountDigits !== "" && !amountValid
         ? amountSats > ESCROW_LIMITS.maxSats
           ? s("simple.amountMaxHint", { max: formatAmount(ESCROW_LIMITS.maxSats, language), unit: satsUnit })
-          : s("simple.amountMinHint", { min: formatAmount(ESCROW_LIMITS.dustSats, language) })
+          : s("simple.amountMinHint", { min: formatAmount(ESCROW_LIMITS.dustSats, language), unit: satsUnit })
         : null;
 
   const trimmedDescription = stripUnsafeFormatChars(description);
