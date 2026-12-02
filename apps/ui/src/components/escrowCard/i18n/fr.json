@@ -14,7 +14,7 @@
     "copyAddress": "Copier l'Adresse Taproot",
     "copyHash": "Copier le SHA-256",
     "cosignBroadcast": "Cosigner et Diffuser",
-    "fundEscrow": "Financer le Séquestre Signet",
+    "fundEscrow": "Financer le Séquestre {{network}}",
     "fundFromWallet": "Financer depuis le Portefeuille Testnet",
     "joinArbitrator": "Rejoindre comme Arbitre",
     "joinBuyer": "Rejoindre comme acheteur",
@@ -136,9 +136,9 @@
   "fund": {
     "amountExact": "Dépôt exact : {{sats}} sats de test",
     "broadcastRaw": "Diffuser la Tx Brute",
-    "faucetHint": "Testnet uniquement : obtenez des pièces de test via le robinet {{network}} ou scannez avec un portefeuille Signet Taproot.",
+    "faucetHint": "Testnet uniquement : obtenez des pièces de test via le robinet {{network}} ou scannez avec un portefeuille {{network}} Taproot.",
     "faucetLink": "Ouvrir le Robinet {{network}}",
-    "modalTitle": "Financer le Séquestre Taproot Signet",
+    "modalTitle": "Financer le Séquestre Taproot {{network}}",
     "qrTitle": "QR de l'adresse de séquestre Taproot 2-sur-3 vérifiée",
     "rawTxLabel": "Ou diffuser une transaction brute signée (hex)",
     "rawTxPlaceholder": "020000000001..."

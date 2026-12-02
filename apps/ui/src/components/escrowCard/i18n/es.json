@@ -14,7 +14,7 @@
     "copyAddress": "Copiar Dirección Taproot",
     "copyHash": "Copiar SHA-256",
     "cosignBroadcast": "Cofirmar y Transmitir",
-    "fundEscrow": "Financiar Custodia Signet",
+    "fundEscrow": "Financiar Custodia {{network}}",
     "fundFromWallet": "Financiar desde Cartera Testnet",
     "joinArbitrator": "Unirse como Árbitro",
     "joinBuyer": "Unirse como Comprador",
@@ -136,9 +136,9 @@
   "fund": {
     "amountExact": "Depósito exacto: {{sats}} sats de prueba",
     "broadcastRaw": "Transmitir Tx Cruda",
-    "faucetHint": "Solo Testnet: obtenga monedas gratis en el faucet de {{network}} o escanee con una cartera Signet Taproot.",
+    "faucetHint": "Solo Testnet: obtenga monedas gratis en el faucet de {{network}} o escanee con una cartera {{network}} Taproot.",
     "faucetLink": "Abrir Faucet de {{network}}",
-    "modalTitle": "Financiar Custodia Taproot Signet",
+    "modalTitle": "Financiar Custodia Taproot {{network}}",
     "qrTitle": "QR de dirección de custodia Taproot 2-de-3 verificada",
     "rawTxLabel": "O transmitir transacción cruda firmada (hex)",
     "rawTxPlaceholder": "020000000001..."

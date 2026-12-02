@@ -14,7 +14,7 @@
     "copyAddress": "复制 Taproot 地址",
     "copyHash": "复制 SHA-256",
     "cosignBroadcast": "联签并广播",
-    "fundEscrow": "注资 Signet 托管",
+    "fundEscrow": "注资 {{network}} 托管",
     "fundFromWallet": "从测试网钱包注资",
     "joinArbitrator": "作为仲裁员加入",
     "joinBuyer": "作为买家加入",
@@ -136,9 +136,9 @@
   "fund": {
     "amountExact": "准确注资额：{{sats}} 测试聪",
     "broadcastRaw": "广播原始交易",
-    "faucetHint": "仅限测试网：可从 {{network}} 水龙头领取免费测试币，或用 Signet Taproot 钱包扫码。",
+    "faucetHint": "仅限测试网：可从 {{network}} 水龙头领取免费测试币，或用 {{network}} Taproot 钱包扫码。",
     "faucetLink": "打开 {{network}} 水龙头",
-    "modalTitle": "注资 Signet Taproot 托管",
+    "modalTitle": "注资 {{network}} Taproot 托管",
     "qrTitle": "已校验 2-of-3 Taproot 托管地址二维码",
     "rawTxLabel": "或广播已签名的原始注资交易 (hex)",
     "rawTxPlaceholder": "020000000001..."
