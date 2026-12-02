@@ -228,6 +228,8 @@
       "invalidAddress": "不是有效的比特币链上地址。",
       "minAmount": "此路径最低金额：{{amount}} {{unit}}。",
       "mintFeeReserve": "铸币厂闪电 / 熔毁手续费预留",
+      "mintNoOnchain": "此铸币厂无法直接支付到比特币。",
+      "mintNoOnchainNext": "请使用支持链上支付的铸币厂，或通过闪电网络发送。",
       "netArriving": "一层实际到账净额",
       "networkMismatchMainnet": "这是测试网比特币地址。请切换到测试网 Cashu 钱包进行支付。",
       "networkMismatchTestnet": "这是主网比特币地址。请切换到主网 Cashu 钱包进行支付。",

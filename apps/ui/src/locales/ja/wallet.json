@@ -228,6 +228,8 @@
       "invalidAddress": "有効な Bitcoin オンチェーンアドレスではありません。",
       "minAmount": "この経路の最小額: {{amount}} {{unit}}。",
       "mintFeeReserve": "ミントの Lightning / メルト手数料予備",
+      "mintNoOnchain": "このミントはBitcoinへ直接支払えません。",
+      "mintNoOnchainNext": "オンチェーンで支払えるミントを使うか、Lightningで送ってください。",
       "netArriving": "レイヤー1 着金見込み額（純額）",
       "networkMismatchMainnet": "これは Testnet の Bitcoin アドレスです。Testnet の Cashu ウォレットに切り替えてください。",
       "networkMismatchTestnet": "これは Mainnet の Bitcoin アドレスです。Mainnet の Cashu ウォレットに切り替えてください。",

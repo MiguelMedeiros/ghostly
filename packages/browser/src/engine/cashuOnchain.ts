@@ -291,10 +291,13 @@ const DEFAULT_HTTP_TIMEOUT_MS = 20_000;
 const MAX_HTTP_RESPONSE_CHARS = 256 * 1024;
 const MELT_ONCHAIN_HTTP_TIMEOUT_MS = 120_000;
 
+/**
+ * The Boltz a new withdrawal asks when none is given. No public network has one: Boltz turned its swaps off on
+ * 2026-08-03 (its API answers only refunds), so a mint without NUT-05 `onchain` is refused instead of a swap that can
+ * only fail. Regtest keeps the local one the tests run. An explicit `boltzUrl` (a self-hosted Boltz) still works, and
+ * a withdrawal already started keeps the `boltzUrl` it stored for its claim or refund.
+ */
 const DEFAULT_BOLTZ_URLS: Partial<Record<BitcoinNetwork, string>> = {
-  bitcoin: "https://api.boltz.exchange",
-  mutinynet: "https://api.boltz.mutinynet.com",
-  testnet: "https://api.testnet.boltz.exchange",
   regtest: "http://127.0.0.1:9001",
 };
 
@@ -794,8 +797,8 @@ export class CashuOnchainManager {
   private requireBoltzUrl(boltzUrl: string | undefined, bitcoinNetwork: BitcoinNetwork): string {
     if (boltzUrl) return boltzUrl;
     throw new CashuOnchainSwapError(
-      "invalid_input",
-      `No default Boltz reverse swap endpoint exists for Bitcoin network "${bitcoinNetwork}"; use a NUT-05 onchain mint, pass bitcoinNetwork: "mutinynet", or configure boltzUrl explicitly`,
+      "unsupported_onchain_melt",
+      `This Cashu mint can't pay out to Bitcoin Layer 1 directly (no NUT-05 method=onchain), and no swap service is configured for Bitcoin network "${bitcoinNetwork}": use a mint that pays out on-chain, or send over Lightning`,
     );
   }
 
