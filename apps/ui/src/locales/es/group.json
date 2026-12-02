@@ -104,7 +104,7 @@
   "hubs": {
     "auto": "Hub si está siempre activo",
     "badge": "hub",
-    "choice": "Hub",
+    "choiceFor": "Rol de hub de {{name}}",
     "exclude": "Nunca hub",
     "note": "Un hub reenvía los mensajes del grupo a los miembros conectados a él. Ve quién habla y cuándo, no lo que se dice.",
     "pin": "Siempre hub"
