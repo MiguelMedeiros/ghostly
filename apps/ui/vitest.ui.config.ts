@@ -50,7 +50,7 @@ export default defineConfig({
     // its server, so messageLinks.test.tsx reached github.com on every run.
     environmentOptions: { happyDOM: { settings: { navigation: { disableChildPageNavigation: true } } } },
     include: ["apps/ui/src/**/*.test.{ts,tsx}", "packages/react/test/**/*.test.{ts,tsx}"],
-    exclude: quarantined(undefined, fileURLToPath(new URL("../..", import.meta.url))),
+    exclude: quarantined(fileURLToPath(new URL("../..", import.meta.url))),
     setupFiles: ["apps/ui/src/test/setup.ts"],
     css: false,
     restoreMocks: true,

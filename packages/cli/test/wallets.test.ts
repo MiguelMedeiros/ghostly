@@ -354,7 +354,11 @@ describe("wallets", () => {
     node.walletTestCoins.mockRejectedValueOnce(noMint());
     expect(await answer("wallet.faucet", { type: "cashu" })).toMatchObject({ code: "unavailable" });
     const engine = node.getState;
-    node.getState = () => { const s = engine(); s.wallet.wallets!.push(...[{ id: "arkade:testnet", type: "arkade", network: "testnet", config: {} }, { id: "bitcoin:testnet", type: "bitcoin", network: "testnet", config: {} }] as never[]); return s; };
+    node.getState = () => { const s = engine(); s.wallet.wallets!.push(...[{ id: "arkade:testnet", type: "arkade", network: "testnet", config: {} }, { id: "bitcoin:testnet", type: "bitcoin", network: "testnet", config: {} }, { id: "usdt:testnet", type: "usdt", network: "testnet", config: {} }] as never[]); return s; };
+    // A USDT wallet there but locked, or not connected yet: the engine's words are the way on (unlock it, or wait).
+    const locked = "The faucet did not pay: Unlock your USDT wallet or wait for it to connect";
+    node.walletTestCoins.mockRejectedValueOnce(new Error(locked));
+    expect(await answer("wallet.faucet", { type: "usdt" })).toEqual({ code: "engine", message: locked });
     expect(await answer("wallet.address", { type: "arkade" })).toEqual({ code: "unavailable", message: "No arkade wallet with an address on testnet" });
     node.bitcoinReceiveAddress.mockRejectedValueOnce(new Error("No Bitcoin source is set up"));
     expect(await answer("wallet.address", { type: "bitcoin" })).toEqual({ code: "unavailable", message: "No Bitcoin source is set up" });
@@ -365,6 +369,11 @@ describe("wallets", () => {
     // The faucet of a Lightning card with no source of its own is the test mint's.
     node.walletTestCoins.mockRejectedValueOnce(noMint());
     expect(await answer("wallet.faucet", { type: "lightning" })).toEqual(none("cashu", "Cashu"));
+    // Found in a bug hunt: USDT's faucet with no USDT wallet said "Unlock your USDT wallet or wait for it to connect" as
+    // `engine`. Told before the faucet is asked.
+    node.walletTestCoins.mockClear().mockRejectedValue(new Error(locked));
+    expect(await answer("wallet.faucet", { type: "usdt" })).toEqual(none("usdt", "USDT"));
+    expect(node.walletTestCoins).not.toHaveBeenCalled();
     node.walletReceiveLightning.mockRejectedValueOnce(new Error("No mint could create an invoice: No mint configured"));
     expect(await answer("wallet.receive", { amount: 100 })).toEqual(none("cashu", "Cashu"));
     node.bitcoinReceiveAddress.mockRejectedValueOnce(new Error("No Bitcoin source is set up"));

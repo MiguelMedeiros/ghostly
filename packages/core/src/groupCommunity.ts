@@ -1051,6 +1051,20 @@ export interface CommunityState {
   metaPast?: GroupMeta[];
 }
 
+/** My counter as `CommunitySessionHooks.saveSeq` saves it alone: my next sequence number under the commit `seqH` (full hash). */
+export interface CommunitySeq { seq: number; seqH: string }
+
+/**
+ * The state as it was last saved whole, its counter raised to the one saved alone since (`CommunitySessionHooks.saveSeq`)
+ * under the same commit: what a fleeting frame spent after the last whole save is never sealed again. One under another
+ * commit is older than the state's (a fleeting frame saves the counter alone only under the commit the state was last
+ * saved whole with) and counts for nothing; so does one below the state's.
+ */
+export function communitySeqAtLoad(state: CommunityState, saved: CommunitySeq | undefined): CommunityState {
+  if (saved && saved.seqH === state.seqH && Number.isSafeInteger(saved.seq) && saved.seq > state.seq) state.seq = saved.seq;
+  return state;
+}
+
 /**
  * `frame`: the frame the message came in, as it is kept to hand on to a member who missed it (without a live mark). An
  * app may keep it with the message it stores.
@@ -1070,6 +1084,13 @@ export interface CommunityIncomingPair { id: string; sender: string; epoch: numb
 
 export interface CommunitySessionHooks {
   save(state: CommunityState): Promise<void>;
+  /**
+   * My counter alone (`seq` under the commit `seqH`), saved for a fleeting frame I send (`fleeting`: a call's presence
+   * and signals, every few seconds through a call): its number is spent, and nothing else it changes is kept. Durable
+   * once it resolves, as `save`; the app raises the saved state's counter to it when it opens again
+   * (`communitySeqAtLoad`). Absent: the whole state is saved for each, as before.
+   */
+  saveSeq?(counter: CommunitySeq): Promise<void>;
   /** To everyone this member has an edge to (hubs relay it on). Returns how many edges took it; nothing when the host does not say. */
   broadcast(frame: CommunityFrame): number | void;
   /** To the member at the other end of an edge, if there is one: `false` when the edge did not take it. */
@@ -1331,6 +1352,11 @@ export class CommunitySession {
   /** My frames said again in this run (`e:h16:n`) → the id of the message they first were. In memory only. */
   private resealedFrom = new Map<string, string>();
   private saveTimer: ReturnType<typeof setTimeout> | undefined;
+  /**
+   * The commit my counter counted under in the last whole state written in this run (`save`): while it is the one I send
+   * under, a fleeting frame saves the counter alone (`CommunitySessionHooks.saveSeq`). In memory only.
+   */
+  private savedSeqH: string | undefined;
   /** Metadata frames naming a commit or a secret I do not have yet, one signed by the admin and one by anyone else (`waitMeta`): tried again when the chain or my secrets move. */
   private pendingMeta: { admin?: WaitingMeta; other?: WaitingMeta } = {};
   /** The admin as of the last `metaFollowsChain`. In memory only. */
@@ -2240,7 +2266,12 @@ export class CommunitySession {
   }
   private persist(): Promise<void> {
     if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = undefined; }
-    return this.hooks.save(this.toSave());
+    return this.saveWhole();
+  }
+  /** The whole state saved; once written, the commit its counter counts under is the one saved (`savedSeqH`). */
+  private saveWhole(): Promise<void> {
+    const state = this.toSave();
+    return this.hooks.save(state).then(() => { this.savedSeqH = state.seqH; });
   }
   /** The state as it is saved: a copy, without the frames the app holds with their messages (`onRows`). */
   private toSave(): CommunityState {
@@ -2253,7 +2284,7 @@ export class CommunitySession {
    */
   private persistSoon(): void {
     if (this.saveTimer) return;
-    this.saveTimer = setTimeout(() => { this.saveTimer = undefined; void this.hooks.save(this.toSave()); }, 1000);
+    this.saveTimer = setTimeout(() => { this.saveTimer = undefined; void this.saveWhole(); }, 1000);
   }
   /** Writes what is waiting to be saved now (before a restart, in tests). */
   async flush(): Promise<void> { if (this.saveTimer) await this.persist(); }
@@ -2802,8 +2833,11 @@ export class CommunitySession {
       const sent = await this.sendPayload(() => ({ x: frame }), nick, now, !fleeting);
       if ("error" in sent) return sent;
       if (fleeting) {
-        // Its sequence number is spent: saved before it goes, so it is never sealed twice.
-        await this.persist();
+        // Its sequence number is spent: saved before it goes, so it is never sealed twice. Nothing else it changes is kept,
+        // so the counter alone is saved (`saveSeq`), while the state last saved whole counts under the same commit: one
+        // under an older commit, or none yet in this run, would not say which commit the counter goes with.
+        if (this.hooks.saveSeq && this.savedSeqH === this.state.seqH) await this.hooks.saveSeq({ seq: this.state.seq, seqH: this.state.seqH });
+        else await this.persist();
         this.hooks.broadcast(sent.frame);
         return { id: sent.id };
       }
@@ -3410,9 +3444,10 @@ export class CommunitySession {
     const nick = typeof parsed.nick === "string" ? sanitizeNick(parsed.nick) : undefined;
     // Only from a frame newer than the one the name I hold came from: a catch-up's older message, or one said again
     // under a newer commit, never brings back a name the member changed since.
+    let renamed = false;
     if (nick && raw.ts > (this.state.nickAt?.[raw.s] ?? 0)) {
       (this.state.nickAt ??= {})[raw.s] = raw.ts;
-      if (this.state.nicks[raw.s] !== nick) { this.state.nicks[raw.s] = nick; this.hooks.changed(); }
+      if (this.state.nicks[raw.s] !== nick) { this.state.nicks[raw.s] = nick; renamed = true; this.hooks.changed(); }
     }
     let onRow: boolean | void = false, fleeting = false;
     if (text !== undefined) {
@@ -3450,8 +3485,11 @@ export class CommunitySession {
     // A hint (`hooks.fleeting`) is passed on, never kept.
     if (!fleeting) this.keep(raw);
     if (onRow === true) this.onRows.set(storeKey(raw), id);
-    // The message itself is stored already; what changed here (seen, store) is saved in a batch.
-    this.persistSoon();
+    // The message itself is stored already; what changed here (seen, store) is saved in a batch. A hint changes only
+    // `seen`, which goes with the next save: a call's heartbeats wrote the whole record (the chain, up to ~0.9 MB) about
+    // once a second on every member for the whole call. Lost to a kill, its number is a gap no one fills, as for a
+    // member away during the call.
+    if (!fleeting || renamed) this.persistSoon();
     return true;
   }
 

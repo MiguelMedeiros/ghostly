@@ -71,10 +71,11 @@ import { areSessionsHydrated } from "../lib/sessionHydration";
 
 const NO_GROUPS: ListedGroup[] = [];
 /**
- * A group as the list reads it (`ListedGroup`): a member typing, coming online or reconnecting draws nothing, nor does a
- * change to a member the row does not name. Only the reaction line shown names one (`SameGroupRow`), after the latest message.
+ * A group as the list reads it (`ListedGroup`): a member typing, coming online or reconnecting draws nothing, nor does
+ * anyone coming into or out of its call, nor a change to a member the row does not name. Only the reaction line shown
+ * names one (`SameGroupRow`), after the latest message.
  */
-const listedGroup = ({ members, typing: _typing, community: _community, ...group }: GroupView): ListedGroup => {
+const listedGroup = ({ members, typing: _typing, community: _community, p2pCall: _p2pCall, ...group }: GroupView): ListedGroup => {
   const by = group.lastReaction && group.lastReaction.at > group.lastMessageAt ? group.lastReaction.by : undefined;
   const reactors = by ? authorRoster(members, by, group.formerNames).map(({ key, me, nick }) => ({ key, me, nick })) : [];
   return { ...group, memberCount: members.length, reactors };

@@ -219,7 +219,7 @@
     "satsUnit": "sats",
     "testSatsUnit": "sats de test",
     "testMoneyBadge": "Pièces de test · Sans argent réel",
-    "amountMinHint": "Le montant minimum est de {{min}} sats.",
+    "amountMinHint": "Le montant minimum est de {{min}} {{unit}}.",
     "amountMaxHint": "Le montant maximum est de {{max}} {{unit}}.",
     "descriptionLabel": "Description de l'accord",
     "descriptionPlaceholder": "Livraison du pack d'icônes",

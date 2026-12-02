@@ -131,6 +131,29 @@ describe("how full the call is", () => {
     expect(joinedWith()).toEqual([]);
     expect(screen.getByTestId("p2p-group-call-problem")).toHaveTextContent("Call is full (8/8)");
   });
+
+  it("in the call from another tab: says so, off, and pressed it joins nothing; in the call here, it stays in it", async () => {
+    const { user, again } = button({ occupants: people(2), elsewhere: true });
+    expect(join()).toHaveAttribute("data-call", "elsewhere");
+    expect(join()).toHaveAccessibleName("In the call in another tab");
+    expect(join()).toHaveTextContent("In the call in another tab");
+    expect(join()).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByTestId("p2p-group-call-in-call").textContent).toContain("In the call: ⁨Ana⁩");
+    await user.click(join());
+    expect(screen.queryByTestId("group-call")).toBeNull();
+    expect(joinedWith()).toEqual([]);
+
+    // That tab left: Join call here.
+    again({ occupants: people(2), elsewhere: false });
+    expect(join()).toHaveAccessibleName("Join call (2)");
+    await user.click(join());
+    expect(screen.getByTestId("group-call")).toBeInTheDocument();
+    // In the call here, whatever another tab says: this one keeps its call.
+    again({ occupants: people(2), elsewhere: true });
+    expect(join()).toHaveAttribute("data-call", "joined");
+    expect(screen.getByTestId("group-call")).toBeInTheDocument();
+    expect(left).not.toHaveBeenCalled();
+  });
 });
 
 describe("one call at a time", () => {
@@ -320,7 +343,7 @@ describe("the call's window", () => {
 
 describe("its words", () => {
   const KEYS = ["calls.group.start", "calls.group.join", "calls.group.noRelay", "calls.group.endOtherTitle", "calls.group.endOtherBody", "calls.group.endAndJoin", "calls.group.retry",
-    "calls.group.p2p.joinCount", "calls.group.p2p.full", "calls.group.p2p.fullInfo", "calls.group.p2p.inCallNames", "calls.group.p2p.noTurnInfo",
+    "calls.group.p2p.joinCount", "calls.group.p2p.full", "calls.group.p2p.fullInfo", "calls.group.p2p.inCallNames", "calls.group.p2p.noTurnInfo", "calls.group.p2p.otherTab",
     "calls.group.p2p.relayOnlyNow", "calls.group.p2p.relayOnlyNowNext", "calls.noPath"];
 
   it.each(LANGUAGES)("%s has every one", (language) => {

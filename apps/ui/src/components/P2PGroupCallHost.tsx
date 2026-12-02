@@ -97,16 +97,21 @@ function Hosted({ group, place, pinned, onEndedAway }: { group: GroupView; place
   // Moved, not drawn again: the button and its call go on as they were.
   useLayoutEffect(() => { place.appendChild(box); }, [place, box]);
   useEffect(() => () => box.remove(), [box]);
-  const createCall = useEngineCall(group);
+  // The session of this page's last join. The engine can serve several pages (the extension's tabs): one that says
+  // this side is in the call with another session means another page holds it.
+  const [session, setSession] = useState<string | null>(null);
+  const createCall = useEngineCall(group, setSession);
+  const here = group.p2pCall?.here;
   const occupants = useMemo(() => (group.p2pCall?.occupants ?? []).map((o) => ({ key: o.key, name: authorName(group, o.key, t) })), [group, t]);
   return createPortal(
-    <P2PGroupCallButton group={group} occupants={occupants} full={group.p2pCall?.full} createCall={createCall} pinned={pinned} onReturnToChat={() => navigate(groupPath(group.id))} onEndedAway={onEndedAway} />,
+    <P2PGroupCallButton group={group} occupants={occupants} full={group.p2pCall?.full} elsewhere={!!here && here.sessionId !== session} createCall={createCall} pinned={pinned}
+      onReturnToChat={() => navigate(groupPath(group.id))} onEndedAway={onEndedAway} />,
     box,
   );
 }
 
 /** The call over the engine (`sendGroupP2PCallPresence`, `sendGroupP2PCallSignal`), asked for on every draw as a hook. */
-function useEngineCall(group: GroupView): CreateP2PGroupCall {
+function useEngineCall(group: GroupView, joining: (sessionId: string) => void): CreateP2PGroupCall {
   const { t } = useI18n();
   /** The call as last drawn, and the session of its last join: a join the engine refused leaves that call. */
   const joined = useRef<{ call: GroupCall | null; session: string | null }>({ call: null, session: null });
@@ -117,16 +122,21 @@ function useEngineCall(group: GroupView): CreateP2PGroupCall {
       myName: authorName(group, myKey, t),
       peers: (group.p2pCall?.occupants ?? []).map(({ key, sessionId, mic, camera, screen, screenSound }) => ({ key, name: authorName(group, key, t), sessionId, mic, camera, screen, ...(screenSound && { screenSound }) })),
       sendPresence: (presence) => {
-        if (presence.action === "join") joined.current.session = presence.sessionId;
+        if (presence.action === "join") {
+          joined.current.session = presence.sessionId;
+          joining(presence.sessionId);
+        }
         void engine.call("sendGroupP2PCallPresence", { groupId, presence }).then((taken) => {
-          // The engine kept this side out (the call filled meanwhile): the call leaves, unless a later join took its place.
+          // The engine kept this side out (the call filled meanwhile, or another page is in it): the call leaves,
+          // unless a later join took its place.
           if (taken === false && presence.action === "join" && joined.current.session === presence.sessionId) void joined.current.call?.leave();
           // A heartbeat refused, the others holding every place: a join that crossed this one took its place (WISP 603).
           const out = presence.action === "heartbeat" && (group.p2pCall?.occupants.length ?? 0) >= MAX_P2P_GROUP_CALL_PEERS;
           if (taken === false && out && joined.current.session === presence.sessionId) void joined.current.call?.leave();
         }).catch(() => {});
       },
-      sendSignal: (signal) => void engine.call("sendGroupP2PCallSignal", { groupId, signal }).catch(() => {}),
+      // The engine's false (the edge to that member is not up now): the call sends it again later.
+      sendSignal: (signal) => engine.call("sendGroupP2PCallSignal", { groupId, signal }).catch(() => false),
       subscribeSignals: (handler) => engine.onGroupP2PCallSignal((id, signal) => { if (id === groupId) handler(signal); }),
       iceServers: options.iceServers,
       relayOnly: options.relayOnly,

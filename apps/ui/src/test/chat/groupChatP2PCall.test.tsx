@@ -114,7 +114,8 @@ describe("a private group's call in its page", () => {
     expect(port.myKey).toBe(ME);
     expect(port.peers).toEqual([{ key: ANA, name: "Ana", sessionId: "ana-session-1", mic: true, camera: false, screen: false }]);
     port.sendPresence({ action: "join", sessionId: "my-session-1", mic: false, camera: false, screen: false });
-    port.sendSignal({ to: ANA, fromSessionId: "my-session-1", signalType: "bye" });
+    // What the engine answers goes back to the call: false (not sent) has the call send it again later.
+    await expect(Promise.resolve(port.sendSignal({ to: ANA, fromSessionId: "my-session-1", signalType: "bye" }))).resolves.toBe(true);
     await waitFor(() => expect(fakeEngine.callsTo("sendGroupP2PCallSignal")).toHaveLength(1));
     expect(fakeEngine.callsTo("sendGroupP2PCallPresence")).toEqual([{ groupId: "mesh-1", presence: { action: "join", sessionId: "my-session-1", mic: false, camera: false, screen: false } }]);
     expect(fakeEngine.callsTo("sendGroupP2PCallSignal")).toEqual([{ groupId: "mesh-1", signal: { to: ANA, fromSessionId: "my-session-1", signalType: "bye" } }]);
@@ -206,6 +207,34 @@ describe("a private group's call in its page", () => {
     fireEvent.click(await screen.findByTestId("group-call-leave"));
     await waitFor(() => expect(mesh.ends).toBe(1));
     await waitFor(() => expect(screen.queryByTestId("p2p-group-call-join")).toBeNull());
+  });
+
+  it("in a second tab of the same engine, says the call is on in another tab instead of Join call; the tab in it stays in it", async () => {
+    // Another tab is in the call: this side is `here` with that tab's session.
+    fakeEngine.update({ groups: [group({ p2pCall: call({ here: { sessionId: "other-tab-session" } }) })] });
+    page();
+    const join = await screen.findByTestId("p2p-group-call-join");
+    expect(join).toHaveAccessibleName("In the call in another tab");
+    expect(join).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(join);
+    await act(async () => {});
+    expect(mesh.starts).toBe(0);
+    expect(fakeEngine.callsTo("sendGroupP2PCallPresence")).toEqual([]);
+
+    // That tab left: Join call here, and the view then says this tab's own session.
+    act(() => fakeEngine.update({ groups: [group({ p2pCall: call() })] }));
+    await waitFor(() => expect(screen.getByTestId("p2p-group-call-join")).toHaveAccessibleName("Join call (1)"));
+    fireEvent.click(screen.getByTestId("p2p-group-call-join"));
+    await waitFor(() => expect(mesh.starts).toBe(1));
+    act(() => mesh.port!.sendPresence({ action: "join", sessionId: "my-session-1", mic: false, camera: false, screen: false }));
+    act(() => fakeEngine.update({ groups: [group({ p2pCall: call({ here: { sessionId: "my-session-1" } }) })] }));
+    await waitFor(() => expect(screen.getByTestId("p2p-group-call-join")).toHaveAttribute("data-call", "joined"));
+    expect(mesh.ends).toBe(0);
+
+    // Left here, the engine not yet told: its own session is no other tab's.
+    fireEvent.click(screen.getByTestId("group-call-leave"));
+    await waitFor(() => expect(mesh.ends).toBe(1));
+    expect(screen.getByTestId("p2p-group-call-join")).toHaveAccessibleName("Join call (1)");
   });
 
   /** In the call, then another chat opened: the call goes on in its small window, its button out of sight. */

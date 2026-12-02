@@ -1,4 +1,4 @@
-import { flushSessionDraft, getSessionDraft, setSessionDraft, setSessionDraftLater } from "../lib/storage";
+import { flushSessionDraft, getSessionDraft, getSessionDraftMentions, setSessionDraft, setSessionDraftLater } from "../lib/storage";
 import { useState, useRef, useEffect, useLayoutEffect, useCallback, useId, type ClipboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { PaymentComposer } from "./PaymentComposer";
@@ -270,7 +270,16 @@ export function MessageInput({
   const [recording, setRecording] = useState(false);
   const sharedIdentities = useSharedIdentityCount(identities?.peerKey);
   const hasCamera = useHasCamera();
-  const picker = useMentionPicker({ mentions, text, setText, textareaRef, caretRef });
+  // The members picked in the draft and in an edit are each kept apart: an edit opened over the draft replaces the
+  // field's words, which took the draft's picks with them. While the draft is set aside (`draftAside`, below), its
+  // picker reads the words set aside, so they come back named as the edit ends (Escape, Cancel, a save, taken away).
+  // The draft's picks are the ones stored with the draft, and taken back from it when the chat opens again.
+  const draftAside = useRef<string | null>(null);
+  const draftPicker = useMentionPicker({ mentions, text: draftAside.current ?? text, setText, textareaRef, caretRef, kept: () => draftId ? getSessionDraftMentions(draftId) : [] });
+  const editPicker = useMentionPicker({ mentions, text, setText, textareaRef, caretRef });
+  const editPickerRef = useRef(editPicker); editPickerRef.current = editPicker;
+  const picker = edit ? editPicker : draftPicker;
+  const pickedNow = draftPicker.chosen;
   // Translate what I send, this chat's choice on this device (the Translation sheet).
   const translatesSend = useTranslatesWhatISend(draftId);
   // Hide my IP from contacts: reading a link's page tells its site this device's address, and a pasted link may be a
@@ -318,7 +327,6 @@ export function MessageInput({
   // An edit open as this composer went (the chat left for the Share to… picker) comes back with the words typed into it
   // (lib/keptEdits.ts); the draft set aside is the one in storage, the field's as the composer opens.
   const editKey = edit?.key, editText = edit?.text;
-  const draftAside = useRef<string | null>(null);
   /** The words an edit opened with, until the field shows them: before that, the field still holds the draft. */
   const editOpening = useRef<string | null>(null);
   useEffect(() => {
@@ -345,6 +353,7 @@ export function MessageInput({
     draftAside.current = null;
     editOpening.current = null;
     if (draftId) keepEditWords(draftId, null);
+    editPicker.reset();
     setText(draft);
     edit?.onClose();
   };
@@ -355,6 +364,7 @@ export function MessageInput({
     draftAside.current = null;
     editOpening.current = null;
     if (draftId) keepEditWords(draftId, null);
+    editPickerRef.current.reset();
     setText(draft);
   }, [draftId, editKey]);
 
@@ -366,10 +376,10 @@ export function MessageInput({
     // A draft holding a seed or a key is not written to storage; ecash is, since the draft may be its only copy.
     // Not while editing: the draft is the one kept aside.
     if (!draftId) return;
-    if (!editing) setSessionDraftLater(draftId, () => { const found = findSecret(text); setSessionDraft(draftId, found && found.kind !== "cashu" ? "" : text); });
+    if (!editing) setSessionDraftLater(draftId, () => { const found = findSecret(text); setSessionDraft(draftId, found && found.kind !== "cashu" ? "" : text, pickedNow()); });
     const pause = setTimeout(() => flushSessionDraft(draftId), DRAFT_SAVE_PAUSE);
     return () => clearTimeout(pause);
-  }, [draftId,text,editing]);
+  }, [draftId,text,editing,pickedNow]);
   useEffect(() => {
     if (!draftId) return;
     const flush = () => flushSessionDraft(draftId);
@@ -527,7 +537,8 @@ export function MessageInput({
         // what was typed on after the saved words, or in their place, is kept rather than wiped.
         const now = textRef.current;
         const typed = now === text ? "" : (now.startsWith(text) ? now.slice(text.length) : now).trim();
-        if (err) showToast(err); else { picker.reset(); linkPreview.reset(); endEdit(typed); }
+        // The edit's picks go with it (endEdit); the draft's, set aside, come back with its words.
+        if (err) showToast(err); else { linkPreview.reset(); endEdit(typed); }
       } finally {
         saving.current = false;
       }

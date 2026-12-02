@@ -281,6 +281,8 @@ describe("SqliteStoragePort contract, cursor pagination, secondary indexes, and 
       putGroupLive: async () => {},
       getGroupLight: async () => new Map(),
       putGroupLight: async () => {},
+      getCommunitySeqs: async () => new Map(),
+      putCommunitySeq: async () => {},
       deleteGroup: async (groupId: string) => { deletedGroups.push(groupId); },
       getServices: async () => [],
       putService: async () => {},

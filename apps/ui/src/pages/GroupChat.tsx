@@ -11,7 +11,7 @@ import { useZone } from "../hooks/useZone";
 import { leftOn, leftScrolledUp, useChatScroll, type ScrollRow } from "../hooks/useChatScroll";
 import { useRowWindow } from "../hooks/useRowWindow";
 import { useOpenedHeading } from "../hooks/useOpenedHeading";
-import { useNarrowPhone } from "../hooks/usePhoneHeader";
+import { usePhoneHeader } from "../hooks/usePhoneHeader";
 import { GroupMembersDialog } from "../components/GroupMembersDialog";
 import { DeleteChatDialog } from "../components/DeleteChatDialog";
 import { LeaveGroupDialog } from "../components/LeaveGroupDialog";
@@ -423,7 +423,8 @@ function GroupTypingLine({ group, children }: { group: GroupView; children: Reac
   const typing = useEngineValue(state => state?.groups.find(g => g.id === group.id)?.typing);
   const typers = useMemo(() => (typing ?? []).map(({ key, kind, status }): GroupTyper => {
     const member = group.members.find(m => m.key === key);
-    return { key, name: member ? memberName(member, t, sameNamed(group.members)) : t("group.member.unnamed", { key: key.slice(0, 8) }), ...(kind ? { kind } : {}), ...(status ? { status } : {}) };
+    // Someone else types (`othersName`): a member named "You" reads "“You” is typing…", not as if I were.
+    return { key, name: member ? othersName(memberName(member, t, sameNamed(group.members)), t) : t("group.member.unnamed", { key: key.slice(0, 8) }), ...(kind ? { kind } : {}), ...(status ? { status } : {}) };
   }), [typing, group, t]);
   return <>
     {/* Only who is typing is said by a screen reader: the count, inside the live region, was read again each time they stopped. */}
@@ -576,11 +577,13 @@ export function GroupChat() {
   const setError = (problem: Problem | null) => { if (openGroupId.current === groupId) setRefused(problem && { groupId, problem }); };
   const menuRef = useRef<HTMLDivElement>(null), optionsRef = useRef<HTMLButtonElement>(null), shareRef = useRef<HTMLButtonElement>(null);
   // Where the Share dialog gives the focus back: Share, or the ⋮ once the link went off and took Share with it (or
-  // Share is a row of ⋮, on the narrowest phone). Out of the group under it, the line that says why comes before the ⋮.
+  // Share is a row of ⋮, on a phone). Out of the group under it, the line that says why comes before the ⋮.
   const shareBack = useMemo(() => ({ get current() { return shareRef.current ?? noticeRef.current ?? optionsRef.current; } }), []);
-  // At 320px the back button, the picture, the connection, Share and ⋮ left the name about 70px ("Clube d…" for every
-  // "Clube de …"): there Share is a row of ⋮, and the name has half again as much room, as a 1:1 chat's has.
-  const narrow = useNarrowPhone();
+  // On a phone held upright (or in a column as narrow on a touch screen, as Chat.tsx does), Back, the picture, the
+  // connection, the call and ⋮ stay in the row and Share link is a row of ⋮, so the name keeps its room even at 150%
+  // browser text size.
+  const [column, setColumn] = useState<HTMLDivElement | null>(null);
+  const phoneHeader = usePhoneHeader(column);
   const { settings } = useSettings();
   // Forward, and Select then Forward (WISP 400 § Forwards): a group's texts, to chats and other groups.
   // The group is a new object on every state of the engine (up to 20 a second): the names, and so the rows, are made
@@ -816,7 +819,7 @@ export function GroupChat() {
   </button>;
   // Deleted on another device, or an address kept from before: the header keeps its way back (the group page hides the tabs).
   if (!group) return <div className="flex-1 flex flex-col h-full bg-chat-bg" data-testid="group-gone">
-    <div className="h-14 header-safe flex items-center px-4 max-md:pl-1 max-md:pr-1 bg-panel-header border-b border-border shrink-0">{back}</div>
+    <div className="h-14 header-safe flex items-center px-4 max-md:px-[4px] bg-panel-header border-b border-border shrink-0">{back}</div>
     <div className="flex flex-1 items-center justify-center px-4 text-center text-sm text-text-muted">{t("group.chat.gone")}</div>
   </div>;
   const nameOf = replyNames(group, t("chat.reply.you"), t);
@@ -958,17 +961,17 @@ export function GroupChat() {
     {/* Each member's colour, given out over the roster: the same on every member's device (lib/memberColors.ts). */}
     <MemberColorsProvider keys={group.members.map(m => m.key)}>
     {/* A file dropped anywhere on the group goes to the composer (`data-file-drop`), as in a chat. */}
-    <div data-file-drop className="flex-1 flex flex-col h-full bg-chat-bg" data-testid="group-chat" data-status={group.status ?? "invitation"}>
+    <div ref={setColumn} data-file-drop className="flex-1 flex flex-col h-full min-w-0 bg-chat-bg" data-testid="group-chat" data-status={group.status ?? "invitation"}>
       {/* A member's message that comes while the group is open, read out once to a screen reader. A note shown by my own
           bubble instead is not: the bubble's payment says its step. */}
       <MessageAnnouncer chat={groupId} linkId={`group:${groupId}`} messages={messages} nameOf={m => m.member ? authorName(group, m.member, t) : group.name || t("group.chat.unnamed")} noteLine={note => ownNotes.has(note.id) ? null : groupPayNoteLine(note, group, t)} ready={historyIn} />
       <p role="status" data-testid="group-role-live" className="sr-only">{roleSaid}</p>
-      {/* On a phone its buttons are sized in px, as the name is (and as a chat's header, pages/Chat.tsx): in rem they grew
-          with the browser's text size and left the name 23px at 150%, the members line under the connection button. */}
-      {/* A size container: Share keeps its label by the header's width, not the window's. By the window, a phone on its
-          side (844x390 with an iPhone's safe areas) kept it beside the chat list and cut "Clube do livro" to 65 of 92 px. */}
-      <div className="@container/group-head h-14 header-safe flex items-center justify-between px-4 max-md:pl-1 max-md:pr-1 bg-panel-header border-b border-border shrink-0">
-        <div className="flex items-center gap-3 max-md:gap-1.5 min-w-0">
+      {/* On a phone its buttons and gaps are sized in px, as the name is (and as a chat's header, pages/Chat.tsx): in rem
+          they grew with the browser's text size and squeezed the name, with the members line under the connection button. */}
+      {/* A size container: in a narrow mouse window (`!phoneHeader`) Share keeps its icon alone by the header's width, and
+          the call button folds its label away under 640 px. */}
+      <div className="@container/group-head h-14 header-safe flex items-center justify-between px-4 max-md:px-[4px] bg-panel-header border-b border-border shrink-0">
+        <div className="flex items-center gap-3 max-md:gap-[6px] min-w-0">
           {back}
           {/* With a picture, the avatar opens it large; without one, the members, as the line under the name does. A contact's
               invitation has no member yet (the engine knows only the count the card says): its avatar and line open nothing. */}
@@ -994,7 +997,7 @@ export function GroupChat() {
             </button>}
           </div>
         </div>
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1 max-md:gap-[4px] shrink-0">
           {group.status === "active" && <GroupConnection group={group} />}
           {/* Only in a group whose admin named a call node (WISP 602); another group opened ends this one's call. */}
           {group.status === "active" && groupCallOf(group) && <GroupCallButton key={group.id} group={group} />}
@@ -1004,7 +1007,7 @@ export function GroupChat() {
           {group.status === "active" && !groupCallOf(group) && <P2PGroupCallSlot groupId={group.id} />}
           {/* Only while a bot's card is here (WISP 405 · Status Cards). */}
           <TasksButton rows={cardRows} nameOf={author => nameOf("peer", author) ?? `…${author.slice(-6)}`} faceOf={memberFace} />
-          {canShare && !narrow && <button ref={shareRef} onClick={() => void openShare()} data-testid="group-share" title={t("group.chat.shareHint")} aria-label={t("group.chat.shareLink")}
+          {canShare && !phoneHeader && <button ref={shareRef} onClick={() => void openShare()} data-testid="group-share" title={t("group.chat.shareHint")} aria-label={t("group.chat.shareLink")}
             className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-full border border-transparent bg-accent/15 px-[11px] text-sm font-semibold text-accent hover:bg-accent/20 hover:text-accent-hover forced-colors:border-[color:ButtonText] max-md:min-h-[44px] max-md:min-w-[44px] max-md:px-[9px]">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" /><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" /></svg>
             <span className="@max-[480px]/group-head:hidden">{t("group.chat.shareLink")}</span>
@@ -1014,7 +1017,7 @@ export function GroupChat() {
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="1" /><circle cx="12" cy="5" r="1" /><circle cx="12" cy="19" r="1" /></svg>
             </button>
             <Menu testId="group-options-menu" open={menuOpen} onClose={closeMenu} anchorRef={menuRef} focusFirst>
-              {canShare && narrow && <MenuItem testId="group-share" title={t("group.chat.shareHint")} onClick={() => { closeMenu(); void openShare(); }}>{t("group.chat.shareLink")}</MenuItem>}
+              {canShare && phoneHeader && <MenuItem testId="group-share" title={t("group.chat.shareHint")} onClick={() => { closeMenu(); void openShare(); }}>{t("group.chat.shareLink")}</MenuItem>}
               {/* Not on a group not joined: it has no member list yet, and nothing comes from it to mute. */}
               {!invited && <MenuItem onClick={() => { setShowMembers(true); closeMenu(); }}>{t("group.menu.members")}</MenuItem>}
               {!invited && <MuteMenuItem chat={groupChat(group.id)} onChoose={() => { closeMenu(); setShowMute(true); }} onDone={closeMenu} />}

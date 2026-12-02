@@ -353,6 +353,14 @@ export interface StoredGroup {
 }
 
 /**
+ * A community's counter (`CommunityState.seq` under the commit `seqH`), in a row of its own (settings store,
+ * `communitySeqKey`): a fleeting frame (a call's presence and signals, a `group-have`) spends a number and changes
+ * nothing else that is kept, so it writes this row alone, not the whole record. At load the record's counter is raised
+ * to it under the same commit (`communitySeqAtLoad`).
+ */
+export type { CommunitySeq } from "@ghostly/core";
+
+/**
  * What a message sent or received changes of a private group's state, in a row of its own (settings store,
  * `groupLiveKey`): written alone at each message, while the group's record (its chain, its secrets) is written only when
  * they change (`engine/groupRows.ts`). `top`: the signature of the last commit of the chain it goes with.
@@ -559,11 +567,14 @@ export interface GroupTypingView { key: string; kind?: Exclude<TypingKind, "typi
 
 /**
  * A group's call without a call node (WISP 603): the others in it, as their last presence said (this side is
- * never among them), and whether it has no room for another (8 with this side, while it is in the call).
+ * never among them), and whether it has no room for another (8 with this side, while it is in the call). `here`:
+ * this side is in the call, with that session. One engine can serve several pages (the extension's tabs): a page
+ * whose own session is not `here.sessionId` is not the one in the call.
  */
 export interface GroupP2PCallView {
   occupants: { key: string; name?: string; sessionId: string; mic: boolean; camera: boolean; screen: boolean; screenSound?: boolean }[];
   full: boolean;
+  here?: { sessionId: string };
 }
 
 /** What this side says of itself in a group's call: it came in, it is still there (with what it sends), or it left. */

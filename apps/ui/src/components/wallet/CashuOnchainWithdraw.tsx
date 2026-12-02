@@ -162,6 +162,7 @@ export function CashuOnchainWithdrawPanel({
   state,
   target,
   spendableBalance,
+  maxSendSats,
   onClearTarget,
   onSwapCreated,
 }: {
@@ -169,6 +170,8 @@ export function CashuOnchainWithdrawPanel({
   state: WalletState;
   target: CashuOnchainTarget;
   spendableBalance: number;
+  /** The most one withdrawal can spend: it is paid from a single mint, so the fullest mint's balance. */
+  maxSendSats: number;
   onClearTarget: () => void;
   onSwapCreated: (swap: PendingOnchainSwapView) => void;
 }) {
@@ -438,13 +441,13 @@ export function CashuOnchainWithdrawPanel({
           <span className="text-text-muted">
             {t("wallet.send.balance", { amount: formatAmount(spendableBalance, t.language), unit })}
           </span>
-          {spendableBalance >= CASHU_ONCHAIN_LIMITS.minDustSats && (
+          {maxSendSats >= CASHU_ONCHAIN_LIMITS.minDustSats && (
             <FocusSafeButton
               type="button"
               data-testid="cashu-onchain-max"
               disabled={busy}
               onClick={() => {
-                setAmountText(String(spendableBalance));
+                setAmountText(String(maxSendSats));
                 setAmountMode("send");
                 setQuoteView(null);
                 setConfirming(false);

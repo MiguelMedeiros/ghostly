@@ -61,6 +61,7 @@
       "inCallNames": "Na chamada: {{names}}",
       "joinCount": "Entrar na chamada ({{n}})",
       "noTurnInfo": "Com Ocultar meu IP ligado, as chamadas passam pelo seu servidor TURN, e nenhum está configurado. Adicione um em Ajustes, Rede, ou desligue Ocultar meu IP para entrar.",
+      "otherTab": "Na chamada em outra aba",
       "relayOnlyNow": "Você saiu da chamada: Ocultar meu IP está ligado",
       "relayOnlyNowNext": "Esta chamada chegava direto aos outros. Entre de novo: ela passa pelo seu servidor TURN."
     },
