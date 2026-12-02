@@ -85,6 +85,37 @@ describe("the installed list read after a change", () => {
     expect(reads()).toEqual([1, 1]);
   });
 
+  // The engine tells every page after an Update, accepted or refused (a refusal may have dropped it), then answers.
+  async function update(accept: () => InstalledAppView) {
+    let list = [installed(1, { pending: { sequence: 2, version: "1.1.0", added: [] } } as Partial<InstalledAppView>)];
+    fakeEngine.on("appList", () => list).on("appBuiltIns", () => []).on("appUpdateAccept", () => { list = [installed(1)]; return accept(); });
+    await refreshInstalledApps();
+    const { user } = renderApp(<InstalledAppDialog app={list[0]!} onClose={() => {}} onOpen={() => {}} />);
+    await settle();
+    fakeEngine.calls.length = 0;
+    await user.click(screen.getByTestId("app-update-accept"));
+    await settle();
+  }
+
+  it("Update reads it once", async () => {
+    await update(() => { tell(); return installed(1); });
+    expect(reads()).toEqual([1, 1]);
+  });
+
+  it("an Update refused reads it once too, the read the engine's tell asked", async () => {
+    await update(() => { tell(); throw new Error("revoked: Its publisher revoked this version."); });
+    expect(screen.getByTestId("app-details-error")).toBeInTheDocument();
+    expect(reads()).toEqual([1, 1]);
+    expect(installedApps()?.[0]?.pending).toBeUndefined();
+  });
+
+  it("an Update refused before the engine told anything still has the list read", async () => {
+    await update(() => { throw new Error("revoked: Its publisher revoked this version."); });
+    expect(screen.getByTestId("app-details-error")).toBeInTheDocument();
+    expect(reads()).toEqual([1, 1]);
+    expect(installedApps()?.[0]?.pending).toBeUndefined();
+  });
+
   it("an engine that tells nothing still has the list read after Uninstall", async () => {
     let list = [installed(1)];
     fakeEngine.on("appList", () => list).on("appBuiltIns", () => []).on("appUninstall", () => { list = []; });
