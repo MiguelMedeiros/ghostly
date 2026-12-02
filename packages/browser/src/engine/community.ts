@@ -2,10 +2,10 @@ import {
   COMMUNITY_LIMITS, COMMUNITY_TOPOLOGY, CommunitySession, GROUP_READ_NOTE_COMMUNITY, KNOCK_TTL_MS, MAX_KNOCKS, MEMBER_KEY,
   beaconKeys, beaconRecords, communityCommitHash, createIdentity, decodeCommunityLink, doorHubs, groupName, entryParams, publicKeyFromZ32, encodeCommunityLink, freshHubs, identityFromSeedB64, knockIdentity, knockRecords, lobbyKeys, lobbyRecords, memberAdmissions, mergeBeacon, newerHead, readBeaconHead, type CommunityHead,
   mentionsMember, receivedTimestamp, mergeKnocks, mergeLobby, pickHubs, rankHubs, readBeacon, readKnocks, readLobby, rosterHas, routedCommunityFrame, shouldBeHub,
-  GROUP_HAVE_FRAME, WATCH_PEER_MS, COMMUNITY_PIN_FRAME,
+  GROUP_HAVE_FRAME, WATCH_PEER_MS, COMMUNITY_PIN_FRAME, communitySeqAtLoad,
   type CommunityFrame, type CommunityLeaveFrame, type CommunityMessageFrame, type GroupEdit, type GroupFileMeta, type GroupMention, type WireReply, type StatusCard, type CommunityState, type GroupEntryLink, type GroupMeta, type GroupMetaChange, type Hub, type Knock, type Roster,
 } from "@ghostly/core";
-import type { GroupEvent, GroupJoinStage, GroupView, StoredGroup, StoredMessage } from "../shared/types";
+import type { CommunitySeq, GroupEvent, GroupJoinStage, GroupView, StoredGroup, StoredMessage } from "../shared/types";
 import { groupReply } from "../shared/replies";
 import { FramesTaken, GROUP_BOOT_WINDOW, GROUP_SUMMARY_SCAN, arrivalNow, cameAt, countWaitingJoin, editKey, dropMarks, eventTime, JOIN_GIVE_UP_MS, joinKnockWait, loadMarks, loadMarksFromSummary, loadNewest, markCame, mentionAt, mentionFields, noteCame, noteSyncedGroupMessage, peerMessageAt, resolveSummaryMarks, unmark, type GroupMarks, type GroupStore, type MarkedBy, type GroupsHost } from "./groups";
 import { GroupLineOrder } from "./groupLineOrder";
@@ -553,8 +553,11 @@ export class Communities {
 
   /** `newestOnly`: a run that starts no group reads each history's newest message alone (`Groups.load`). */
   async load(groups: StoredGroup[], newestOnly = false): Promise<void> {
+    // The counters fleeting frames saved alone since each record was written whole (`saveSeq`).
+    const counters = await this.store.getCommunitySeqs?.().catch(() => undefined);
     for (const group of groups) {
       this.stored.set(group.id, group);
+      if (group.community) communitySeqAtLoad(group.community, counters?.get(group.id));
       if (newestOnly) {
         if (group.community) this.attach(group.community);
         await loadNewest(this.marks, this.store, group.id);
@@ -2598,6 +2601,14 @@ export class Communities {
         group.community = next;
         await this.store.putGroup(group);
       },
+      // A call's presence and signals (fleeting) spend a number each and change nothing else that is kept: the counter's
+      // row alone, not the whole record (the chain, up to ~0.9 MB) every few seconds through a call (`load` reads it back).
+      ...(this.store.putCommunitySeq && {
+        saveSeq: async (counter: CommunitySeq) => {
+          if (!this.stored.get(id) || this.live.get(id)?.session !== session) return;
+          await this.store.putCommunitySeq!(id, counter);
+        },
+      }),
       broadcast: (frame: CommunityFrame) => this.hearers(id, frame).filter(([, linkId]) => this.sendTo(linkId, frame)).length,
       // A frame someone the chain took out may not hear is left out, not refused: the rest of a catch-up answer goes on.
       direct: (to, frame) => this.mayHear(this.live.get(id), to, frame) ? this.sendTo(this.host.edges(id).get(to), frame) : undefined,

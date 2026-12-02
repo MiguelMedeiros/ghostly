@@ -24,6 +24,7 @@ import {
   type StoragePort,
 } from "../src/engine/storagePort";
 import type {
+  CommunitySeq,
   GroupLight,
   GroupLive,
   IdentityLedger,
@@ -64,6 +65,7 @@ function createMemoryStoragePort() {
   const groups = new Map<string, StoredGroup>();
   const groupLive = new Map<string, GroupLive>();
   const groupLight = new Map<string, GroupLight>();
+  const communitySeqs = new Map<string, CommunitySeq>();
   const services = new Map<string, StoredService>();
   let settings: Partial<Settings> = {};
   let keepLimit = 0;
@@ -322,10 +324,17 @@ function createMemoryStoragePort() {
     async putGroupLight(groupId, light) {
       groupLight.set(groupId, structuredClone(light));
     },
+    async getCommunitySeqs() {
+      return new Map(communitySeqs);
+    },
+    async putCommunitySeq(groupId, seq) {
+      communitySeqs.set(groupId, structuredClone(seq));
+    },
     async deleteGroup(groupId) {
       groups.delete(groupId);
       groupLive.delete(groupId);
       groupLight.delete(groupId);
+      communitySeqs.delete(groupId);
       messages.delete(`group:${groupId}`);
     },
     async getServices() {
