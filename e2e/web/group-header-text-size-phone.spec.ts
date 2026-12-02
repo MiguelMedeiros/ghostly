@@ -5,7 +5,8 @@ import { expect, test } from "../support/fixtures";
  * An open group's header on a 375px phone at 150% of the browser's text size. The name is 15px at any text size, but
  * Back, the connection, Share link and ⋮ were sized in rem and grew with it, and took the row: the name had 23px left
  * ("C…"), and the members line under it, at least 66px wide, ran under the connection button, which took its taps.
- * Those stay their size now, as in a 1:1 chat's header (chat-header-text-size-phone.spec.ts).
+ * Those stay their size now, as in a 1:1 chat's header (chat-header-text-size-phone.spec.ts). The call button came
+ * beside them and left the name 63 of its 92px: on a phone Share link is a row of ⋮, as a 1:1 chat's extras are.
  */
 const PHONE = { width: 375, height: 667 };
 
@@ -45,7 +46,7 @@ test("on a 375px phone at 150% text size an open group's header shows its name, 
     const measured = await room(name);
     expect.soft(measured.whole, `${language} group-name: ${JSON.stringify(measured)}`).toBeLessThanOrEqual(measured.shown);
     // Every header button is whole, a 44px target, and on the screen.
-    for (const id of ["chat-back", "group-connection-options", "group-share", "group-options"]) {
+    for (const id of ["chat-back", "group-connection-options", "p2p-group-call-join", "group-options"]) {
       const box = (await page.getByTestId(id).first().boundingBox())!;
       expect.soft(Math.min(box.width, box.height), `${language} ${id}`).toBeGreaterThanOrEqual(44);
       expect.soft(box.x, `${language} ${id}`).toBeGreaterThanOrEqual(0);
@@ -57,5 +58,10 @@ test("on a 375px phone at 150% text size an open group's header shows its name, 
       const box = line.getBoundingClientRect();
       return line.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
     }), `${language}: the members line under a button`).toBe(true);
+    // Share link is in ⋮.
+    await expect(page.getByTestId("group-share")).toHaveCount(0);
+    await page.getByTestId("group-options").click();
+    await expect(page.getByTestId("group-options-menu").getByTestId("group-share")).toBeVisible();
+    await page.keyboard.press("Escape");
   }
 });

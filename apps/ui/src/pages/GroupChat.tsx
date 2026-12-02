@@ -11,7 +11,7 @@ import { useZone } from "../hooks/useZone";
 import { leftOn, leftScrolledUp, useChatScroll, type ScrollRow } from "../hooks/useChatScroll";
 import { useRowWindow } from "../hooks/useRowWindow";
 import { useOpenedHeading } from "../hooks/useOpenedHeading";
-import { useNarrowPhone } from "../hooks/usePhoneHeader";
+import { usePhoneHeader } from "../hooks/usePhoneHeader";
 import { GroupMembersDialog } from "../components/GroupMembersDialog";
 import { DeleteChatDialog } from "../components/DeleteChatDialog";
 import { LeaveGroupDialog } from "../components/LeaveGroupDialog";
@@ -576,11 +576,12 @@ export function GroupChat() {
   const setError = (problem: Problem | null) => { if (openGroupId.current === groupId) setRefused(problem && { groupId, problem }); };
   const menuRef = useRef<HTMLDivElement>(null), optionsRef = useRef<HTMLButtonElement>(null), shareRef = useRef<HTMLButtonElement>(null);
   // Where the Share dialog gives the focus back: Share, or the ⋮ once the link went off and took Share with it (or
-  // Share is a row of ⋮, on the narrowest phone). Out of the group under it, the line that says why comes before the ⋮.
+  // Share is a row of ⋮, on a phone). Out of the group under it, the line that says why comes before the ⋮.
   const shareBack = useMemo(() => ({ get current() { return shareRef.current ?? noticeRef.current ?? optionsRef.current; } }), []);
   // At 320px the back button, the picture, the connection, Share and ⋮ left the name about 70px ("Clube d…" for every
-  // "Clube de …"): there Share is a row of ⋮, and the name has half again as much room, as a 1:1 chat's has.
-  const narrow = useNarrowPhone();
+  // "Clube de …"); with the call button beside them, a 375px phone left it 63 of the 92px "Clube do livro" takes. On a
+  // phone Share is a row of ⋮, as a 1:1 chat's header keeps the name, a call and ⋮ there.
+  const narrow = usePhoneHeader();
   const { settings } = useSettings();
   // Forward, and Select then Forward (WISP 400 § Forwards): a group's texts, to chats and other groups.
   // The group is a new object on every state of the engine (up to 20 a second): the names, and so the rows, are made

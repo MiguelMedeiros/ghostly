@@ -84,23 +84,25 @@ describe("the group header's Share link", () => {
   });
 });
 
-describe("the group header on the narrowest phone", () => {
+describe("the group header on a phone", () => {
   /** How wide the window is, as matchMedia reads it. */
   const viewport = (width: number, height = 640) => (window as unknown as { happyDOM: { setViewport(v: { width: number; height: number }): void } }).happyDOM.setViewport({ width, height });
   afterEach(() => viewport(1024, 768));
 
-  // At 320px the back button, the picture, the connection, Share link and ⋮ left the name about 70px ("Clube d…").
-  it("has Share link as a row of ⋮, which opens the link, and leaves its room to the name", async () => {
-    viewport(320);
+  // At 320px the back button, the picture, the connection, Share link and ⋮ left the name about 70px ("Clube d…"). With
+  // the call button beside them, a 375px phone left it 63 of the 92 px "Clube do livro" takes.
+  it.each([320, 375, 480])("at %ipx has Share link as a row of ⋮, which opens the link, and leaves its room to the name", async (width) => {
+    viewport(width);
     const { user } = openGroup(admin({ entryLink: LINK }));
+    expect(screen.getByTestId("p2p-group-call-slot")).toBeInTheDocument();
     expect(screen.queryByTestId("group-share")).not.toBeInTheDocument();
     await user.click(screen.getByTestId("group-options"));
     await user.click(within(screen.getByTestId("group-options-menu")).getByTestId("group-share"));
     expect(await screen.findByTestId("group-share-dialog")).toHaveTextContent("Share Friends");
   });
 
-  it("keeps Share link in the header on a wider phone, and not in ⋮", async () => {
-    viewport(390);
+  it("keeps Share link in the header on a wider screen, and not in ⋮", async () => {
+    viewport(600);
     const { user } = openGroup(admin({ entryLink: LINK }));
     expect(screen.getByTestId("group-share")).toBeInTheDocument();
     await user.click(screen.getByTestId("group-options"));

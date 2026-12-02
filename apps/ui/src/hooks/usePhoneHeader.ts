@@ -8,8 +8,6 @@ export const PHONE_HEADER_QUERY = "(max-width: 480px)";
  * upright, a tablet on its side with a mini-app or the identities docked beside the chat.
  */
 export const PHONE_HEADER_COLUMN = 480;
-/** The narrowest phones (320px): a group's header moves its Share link into ⋮, so the name keeps room to be told apart. */
-export const NARROW_PHONE_QUERY = "(max-width: 340px)";
 
 function useMedia(media: string): boolean {
   const [matches, setMatches] = useState(() => window.matchMedia(media).matches);
@@ -47,4 +45,3 @@ export function usePhoneHeader(column?: HTMLElement | null): boolean {
   }, [column]);
   return phone || narrowColumn;
 }
-export const useNarrowPhone = (): boolean => useMedia(NARROW_PHONE_QUERY);
