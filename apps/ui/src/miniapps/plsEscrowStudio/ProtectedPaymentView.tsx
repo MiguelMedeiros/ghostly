@@ -71,6 +71,24 @@ interface OneToOneArbChoice {
   contactLinkId?: string;
 }
 
+interface ProposalDraft {
+  title: string;
+  terms: string;
+  amountSats: number;
+}
+
+/** A request held for a new group until the contacts invited to it are members. */
+interface WaitingProposal extends ProposalDraft {
+  groupId: string;
+  invitees: { linkId: string; name: string }[];
+}
+
+/** The member key of a contact chat that is in the group now, or nothing. */
+function memberKeyOf(grp: GroupView | undefined, linkId: string): string | undefined {
+  const key = grp?.memberLinks?.[linkId];
+  return key && grp!.members.some((m) => m.key === key) ? key : undefined;
+}
+
 function stripUnsafeFormatChars(raw: string): string {
   return raw
     .replace(/[\r\n\t]+/g, " ")
@@ -343,12 +361,19 @@ export function ProtectedPaymentView({
   const amountField = useAmountText(rawAmountDigits, setRawAmountDigits, language, 0, t);
   const [description, setDescription] = useState<string>("");
   const [submitting, setSubmitting] = useState(false);
-  const [submitError, setSubmitError] = useState<string | null>(null);
+  // A title of its own when the app can say what went wrong; the engine's English behind the ⓘ.
+  const [submitError, setSubmitError] = useState<{ title?: string; details?: string } | null>(null);
   const [secretFinding, setSecretFinding] = useState<SecretFinding | null>(null);
   const createdGroupRef = useRef<{ key: string; groupId: string } | null>(null);
+  const [waiting, setWaiting] = useState<WaitingProposal | null>(null);
+  const invitedSeenRef = useRef(new Set<string>());
+  const waitingGroup = waiting ? groups?.find((g) => g.id === waiting.groupId) : undefined;
+  const waitingFor = waiting ? waiting.invitees.filter((invitee) => !memberKeyOf(waitingGroup, invitee.linkId)) : [];
 
+  // An edit while it waits stops the wait: the next press sends what the form says now, in the same group.
   useEffect(() => {
     setSubmitError(null);
+    setWaiting(null);
   }, [rawAmountDigits, amountField.text, description, selectedGroupId, selectedSellerMemberKey, selectedGroupArbId, selectedContactSellerId, selectedContactArbId]);
 
   const amountSats = rawAmountDigits === "" ? 0 : Number(rawAmountDigits);
@@ -426,8 +451,31 @@ export function ProtectedPaymentView({
   const youInitial = initial(myNick?.trim() || s("simple.youLabel"));
   const peerInitial = shownCounterpartyName ? initial(shownCounterpartyName) : "?";
 
+  const proposeIn = useCallback(
+    async (groupId: string, draft: ProposalDraft, sellerPeer?: string, arbitratorPeer?: string) => {
+      await engine.call("escrowPropose", {
+        linkId: `group:${groupId}`,
+        amountSats: draft.amountSats,
+        title: draft.title,
+        terms: draft.terms,
+        collateralType: "taproot-csv-v1",
+        timelockBlocks: DEFAULT_TIMELOCK_BLOCKS,
+        network: "mutinynet",
+        ...(sellerPeer ? { sellerPeer } : {}),
+        ...(arbitratorPeer ? { arbitratorPeer } : {}),
+      });
+
+      const targetPath = groupPath(groupId);
+      onClose();
+      if (location.pathname !== targetPath) {
+        nav.conversation(targetPath);
+      }
+    },
+    [onClose, location.pathname, nav],
+  );
+
   const submitProposal = async (confirmedSecret = false) => {
-    if (!canSubmit || submitting) return;
+    if (!canSubmit || submitting || waiting) return;
     const foundSecret = confirmedSecret ? null : findSecret(trimmedDescription);
     if (foundSecret) {
       setSecretFinding(foundSecret);
@@ -479,53 +527,86 @@ export function ProtectedPaymentView({
             if (activeContactArb?.kind === "invite-later") {
               await engine.call("enableGroupLink", { groupId: targetGroupId }).catch(() => {});
             }
-            await engine
-              .call("inviteToGroup", { groupId: targetGroupId, linkId: activeContactSeller.linkId })
-              .catch(() => {});
-            if (activeContactArb?.kind === "contact" && activeContactArb.contactLinkId) {
-              await engine
-                .call("inviteToGroup", { groupId: targetGroupId, linkId: activeContactArb.contactLinkId })
-                .catch(() => {});
+          }
+
+          // The recipient, and the mediator when one is picked, join on accepting the invitation; a new member gets no
+          // history (WISP 900), so the request waits for them. A retry invites again only who is neither in nor invited.
+          const invitees = [{ linkId: activeContactSeller.linkId, name: activeContactSeller.name }];
+          if (activeContactArb?.kind === "contact" && activeContactArb.contactLinkId) {
+            invitees.push({ linkId: activeContactArb.contactLinkId, name: activeContactArb.label });
+          }
+          const before = engine.state?.groups.find((g) => g.id === targetGroupId);
+          for (const invitee of invitees) {
+            if (memberKeyOf(before, invitee.linkId) || before?.invited?.includes(invitee.linkId)) continue;
+            try {
+              await engine.call("inviteToGroup", { groupId: targetGroupId, linkId: invitee.linkId });
+            } catch (err) {
+              setSubmitError({
+                title: s("simple.inviteFailed", { name: isolate(invitee.name) }),
+                details: err instanceof Error ? err.message : String(err),
+              });
+              setSubmitting(false);
+              return;
             }
           }
 
           const freshGroup = engine.state?.groups.find((g) => g.id === targetGroupId);
-          const mappedSeller = freshGroup?.memberLinks?.[activeContactSeller.linkId];
-          const mappedArb =
-            activeContactArb?.kind === "contact" && activeContactArb.contactLinkId
-              ? freshGroup?.memberLinks?.[activeContactArb.contactLinkId]
-              : undefined;
-          sellerPeer = mappedSeller && freshGroup?.members.some((m) => m.key === mappedSeller) ? mappedSeller : undefined;
-          arbitratorPeer = mappedArb && freshGroup?.members.some((m) => m.key === mappedArb) ? mappedArb : undefined;
+          if (invitees.some((invitee) => !memberKeyOf(freshGroup, invitee.linkId))) {
+            invitedSeenRef.current = new Set();
+            setWaiting({ groupId: targetGroupId, invitees, title, terms: title, amountSats });
+            setSubmitting(false);
+            return;
+          }
+          sellerPeer = memberKeyOf(freshGroup, activeContactSeller.linkId);
+          arbitratorPeer = invitees[1] ? memberKeyOf(freshGroup, invitees[1].linkId) : undefined;
         }
       } else {
         setSubmitting(false);
         return;
       }
 
-      await engine.call("escrowPropose", {
-        linkId: `group:${targetGroupId}`,
-        amountSats,
-        title,
-        // Only the title reaches the recipient and the mediator; the terms are kept as a hash, so they carry the same text.
-        terms: title,
-        collateralType: "taproot-csv-v1",
-        timelockBlocks: DEFAULT_TIMELOCK_BLOCKS,
-        network: "mutinynet",
-        ...(sellerPeer ? { sellerPeer } : {}),
-        ...(arbitratorPeer ? { arbitratorPeer } : {}),
-      });
-
-      const targetPath = groupPath(targetGroupId);
-      onClose();
-      if (location.pathname !== targetPath) {
-        nav.conversation(targetPath);
-      }
+      // Only the title reaches the recipient and the mediator; the terms are kept as a hash, so they carry the same text.
+      await proposeIn(targetGroupId, { title, terms: title, amountSats }, sellerPeer, arbitratorPeer);
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : String(err));
+      setSubmitError({ details: err instanceof Error ? err.message : String(err) });
       setSubmitting(false);
     }
   };
+
+  // Waiting for the invitees of a new group: the request goes out once every one is a member, pinned to them. One who
+  // was invited and is now neither in nor invited said no (or the invitation was taken back): said, and nothing is sent.
+  useEffect(() => {
+    if (!waiting) return;
+    const grp = groups?.find((g) => g.id === waiting.groupId);
+    if (!grp) return;
+    for (const invitee of waiting.invitees) {
+      if (grp.invited?.includes(invitee.linkId)) invitedSeenRef.current.add(invitee.linkId);
+    }
+    const declined = waiting.invitees.find(
+      (invitee) =>
+        !memberKeyOf(grp, invitee.linkId) &&
+        !grp.invited?.includes(invitee.linkId) &&
+        invitedSeenRef.current.has(invitee.linkId),
+    );
+    if (declined) {
+      setWaiting(null);
+      setSubmitError({ title: s("simple.inviteDeclined", { name: isolate(declined.name) }) });
+      return;
+    }
+    if (waiting.invitees.some((invitee) => !memberKeyOf(grp, invitee.linkId))) return;
+    setWaiting(null);
+    setSubmitting(true);
+    const [seller, mediator] = waiting.invitees;
+    proposeIn(
+      waiting.groupId,
+      waiting,
+      memberKeyOf(grp, seller!.linkId),
+      mediator ? memberKeyOf(grp, mediator.linkId) : undefined,
+    ).catch((err: unknown) => {
+      setSubmitError({ details: err instanceof Error ? err.message : String(err) });
+      setSubmitting(false);
+    });
+  }, [waiting, groups, s, proposeIn]);
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -976,10 +1057,21 @@ export function ProtectedPaymentView({
         <Notice
           tone="error"
           testId="pls-protected-error"
-          title={s("simple.proposeErrorTitle")}
-          next={s("simple.proposeErrorNext")}
-          details={submitError}
+          title={submitError.title ?? s("simple.proposeErrorTitle")}
+          next={submitError.title ? undefined : s("simple.proposeErrorNext")}
+          details={submitError.details}
         />
+      )}
+
+      {waitingFor.length > 0 && (
+        <Notice tone="wait" testId="pls-protected-waiting">
+          {waitingFor.length > 1
+            ? s("simple.waitingForTwo", {
+                seller: isolate(waitingFor[0]!.name),
+                mediator: isolate(waitingFor[1]!.name),
+              })
+            : s("simple.waitingForOne", { name: isolate(waitingFor[0]!.name) })}
+        </Notice>
       )}
 
       {/* Primary Bottom Action */}
@@ -988,7 +1080,7 @@ export function ProtectedPaymentView({
           type="submit"
           variant="primary"
           data-testid="pls-protected-submit"
-          loading={submitting}
+          loading={submitting || Boolean(waiting)}
           disabled={!canSubmit}
           className="w-full min-h-[48px] rounded-xl text-sm sm:text-base font-bold justify-center shadow-sm"
         >

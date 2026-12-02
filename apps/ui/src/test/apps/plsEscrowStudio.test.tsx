@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toZ32 } from "@ghostly/core";
 import { Apps } from "../../pages/Apps";
@@ -956,7 +956,8 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     });
     await user.click(screen.getByTestId("pls-protected-submit"));
 
-    await waitFor(() => expect(proposeSpy).toHaveBeenCalledTimes(1));
+    // The invitees are not members until they accept, and a new member gets no history: nothing is posted yet
+    await waitFor(() => expect(screen.getByTestId("pls-protected-waiting")).toHaveTextContent(/Cerebro.*Omarchy/));
     expect(createGroupSpy).toHaveBeenCalledWith({
       name: "Delivery of icon pack",
       profile: "mesh",
@@ -964,6 +965,39 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     expect(enableLinkSpy).not.toHaveBeenCalled();
     expect(inviteSpy).toHaveBeenCalledWith({ groupId: "grp-auto-99", linkId: "link-cerebro" });
     expect(inviteSpy).toHaveBeenCalledWith({ groupId: "grp-auto-99", linkId: "link-omarchy" });
+    expect(proposeSpy).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Both join: the request goes out in the new group, pinned to them
+    const autoMe = toZ32(new Uint8Array(32).fill(14));
+    const autoCer = toZ32(new Uint8Array(32).fill(15));
+    const autoOma = toZ32(new Uint8Array(32).fill(16));
+    const autoGroup = (joined: [string, string, string][], invited: string[]) => ({
+      id: "grp-auto-99",
+      name: "Delivery of icon pack",
+      profile: "mesh",
+      status: "active",
+      canSend: true,
+      isAdmin: true,
+      createdAt: 1,
+      lastMessageAt: 1,
+      invited,
+      memberLinks: Object.fromEntries(joined.map(([linkId, key]) => [linkId, key])),
+      members: [
+        { key: autoMe, role: "admin", me: true, nick: "Miguel", online: true, missing: 0 },
+        ...joined.map(([, key, nick]) => ({ key, role: "member", me: false, nick, online: true, missing: 0 })),
+      ],
+    }) as never;
+    act(() => fakeEngine.update({ groups: [autoGroup([["link-cerebro", autoCer, "Cerebro"]], ["link-omarchy"])] }));
+    await waitFor(() => expect(screen.getByTestId("pls-protected-waiting")).not.toHaveTextContent("Cerebro"));
+    expect(screen.getByTestId("pls-protected-waiting")).toHaveTextContent("Omarchy");
+    expect(proposeSpy).not.toHaveBeenCalled();
+    act(() =>
+      fakeEngine.update({
+        groups: [autoGroup([["link-cerebro", autoCer, "Cerebro"], ["link-omarchy", autoOma, "Omarchy"]], [])],
+      }),
+    );
+    await waitFor(() => expect(proposeSpy).toHaveBeenCalledTimes(1));
     expect(proposeSpy).toHaveBeenCalledWith({
       linkId: "group:grp-auto-99",
       amountSats: 50_000,
@@ -972,8 +1006,10 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
       collateralType: "taproot-csv-v1",
       timelockBlocks: 144,
       network: "mutinynet",
+      sellerPeer: autoCer,
+      arbitratorPeer: autoOma,
     });
-    expect(onClose).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
     unmount();
 
     // Case 2: When an active 3-member group already shares {me, link-cerebro, link-omarchy}, reuse it without createGroup
@@ -1223,7 +1259,30 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     const bobPub = toZ32(new Uint8Array(32).fill(41));
     const createGroupSpy = vi.fn(async () => ({ groupId: "grp-retry-1" }));
     const enableLinkSpy = vi.fn(async () => ({ link: "group1/grp-retry-1/k" }));
-    const inviteSpy = vi.fn(async () => undefined);
+    // Bob accepts at once: a member of grp-retry-1 by the time the invitation call returns
+    const bobMem = toZ32(new Uint8Array(32).fill(42));
+    const inviteSpy = vi.fn(async () => {
+      fakeEngine.update({
+        groups: [
+          {
+            id: "grp-retry-1",
+            name: "Protected Payment",
+            profile: "mesh",
+            status: "active",
+            canSend: true,
+            isAdmin: true,
+            createdAt: 1,
+            lastMessageAt: 1,
+            invited: [],
+            memberLinks: { "link-bob": bobMem },
+            members: [
+              { key: toZ32(new Uint8Array(32).fill(43)), role: "admin", me: true, nick: "Ana", online: true, missing: 0 },
+              { key: bobMem, role: "member", me: false, nick: "Bob", online: true, missing: 0 },
+            ],
+          } as never,
+        ],
+      });
+    });
     let attempts = 0;
     const proposeSpy = vi.fn(async () => {
       attempts += 1;
@@ -1278,5 +1337,69 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     await waitFor(() => expect(proposeSpy).toHaveBeenCalledTimes(2));
     expect(createGroupSpy).toHaveBeenCalledTimes(1);
     expect(inviteSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("from a 1:1 chat, posts nothing into a new group when an invitation fails or is turned down, and says so", async () => {
+    const bobPub = toZ32(new Uint8Array(32).fill(51));
+    const carolPub = toZ32(new Uint8Array(32).fill(52));
+    const createGroupSpy = vi.fn(async () => ({ groupId: "grp-fail-1" }));
+    let inviteFails = true;
+    const inviteSpy = vi.fn(async ({ linkId }: { linkId: string }) => {
+      if (inviteFails && linkId === "link-bob") throw new Error("Bob is offline");
+    });
+    const proposeSpy = vi.fn(async () => ({ escrow: { id: "esc-fail-1" }, messageId: "m-f1", cardMessageId: "c-f1" }));
+    fakeEngine.on("createGroup", createGroupSpy);
+    fakeEngine.on("inviteToGroup", inviteSpy as never);
+    fakeEngine.on("escrowPropose", proposeSpy as never);
+    const links = [
+      { id: "link-bob", peerPubKeyZ32: bobPub, label: "Bob", profile: "paired-chat/1", dataLink: "open" } as never,
+      { id: "link-carol", peerPubKeyZ32: carolPub, label: "Carol", profile: "paired-chat/1", dataLink: "open" } as never,
+    ];
+    fakeEngine.setState({ settings: { nick: "Ana" } as never, links, groups: [] });
+
+    const onClose = vi.fn();
+    const { user } = renderApp(
+      <PlsEscrowStudio chat={{ linkId: "link-bob", contactName: "Bob" }} onClose={onClose} />,
+      { route: "/chat/link-bob" },
+    );
+    fireEvent.change(screen.getByTestId("pls-protected-description"), { target: { value: "Logo files" } });
+
+    // The recipient's invitation fails: said, the view stays, and no request goes into a group with only me
+    await user.click(screen.getByTestId("pls-protected-submit"));
+    await waitFor(() => expect(screen.getByTestId("pls-protected-error")).toHaveTextContent(/Could not invite.*Bob/));
+    await user.click(screen.getByTestId("pls-protected-error-info"));
+    expect(screen.getByTestId("pls-protected-error-details")).toHaveTextContent("Bob is offline");
+    expect(proposeSpy).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Again, in the same group: both invitations go out, and it waits for them
+    inviteFails = false;
+    const group = (invited: string[]) => ({
+      id: "grp-fail-1",
+      name: "Logo files",
+      profile: "mesh",
+      status: "active",
+      canSend: true,
+      isAdmin: true,
+      createdAt: 1,
+      lastMessageAt: 1,
+      invited,
+      memberLinks: {},
+      members: [{ key: toZ32(new Uint8Array(32).fill(53)), role: "admin", me: true, nick: "Ana", online: true, missing: 0 }],
+    }) as never;
+    act(() => fakeEngine.update({ groups: [group(["link-carol"])] }));
+    await user.click(screen.getByTestId("pls-protected-submit"));
+    await waitFor(() => expect(screen.getByTestId("pls-protected-waiting")).toHaveTextContent("Bob"));
+    expect(createGroupSpy).toHaveBeenCalledTimes(1);
+    expect(inviteSpy.mock.calls.map(([p]) => p.linkId)).toEqual(["link-bob", "link-bob"]);
+    act(() => fakeEngine.update({ groups: [group(["link-bob", "link-carol"])] }));
+
+    // Bob turns it down: said, and nothing is sent
+    act(() => fakeEngine.update({ groups: [group(["link-carol"])] }));
+    await waitFor(() => expect(screen.getByTestId("pls-protected-error")).toHaveTextContent(/Bob.*not joining/));
+    expect(screen.queryByTestId("pls-protected-waiting")).toBeNull();
+    expect(screen.getByTestId("pls-protected-submit")).toBeEnabled();
+    expect(proposeSpy).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
   });
 });
