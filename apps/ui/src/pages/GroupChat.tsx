@@ -419,7 +419,8 @@ function GroupTypingLine({ group, children }: { group: GroupView; children: Reac
   const typing = useEngineValue(state => state?.groups.find(g => g.id === group.id)?.typing);
   const typers = useMemo(() => (typing ?? []).map(({ key, kind, status }): GroupTyper => {
     const member = group.members.find(m => m.key === key);
-    return { key, name: member ? memberName(member, t, sameNamed(group.members)) : t("group.member.unnamed", { key: key.slice(0, 8) }), ...(kind ? { kind } : {}), ...(status ? { status } : {}) };
+    // Someone else types (`othersName`): a member named "You" reads "“You” is typing…", not as if I were.
+    return { key, name: member ? othersName(memberName(member, t, sameNamed(group.members)), t) : t("group.member.unnamed", { key: key.slice(0, 8) }), ...(kind ? { kind } : {}), ...(status ? { status } : {}) };
   }), [typing, group, t]);
   return <>
     {/* Only who is typing is said by a screen reader: the count, inside the live region, was read again each time they stopped. */}
