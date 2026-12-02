@@ -31,7 +31,7 @@ async function fromStart(line: Locator, rtl: boolean): Promise<number> {
 }
 
 for (const [language, description] of [["ar", "Chess for two, move by move, in your chat."], ["en", "شطرنج لاثنين، نقلة بنقلة، في دردشتك."]] as const) {
-  test(`${language}: a description in the other direction, and Add's store name, start beside their caption`, { tag: ["@feature:apps.page", "@feature:apps.install", "@feature:app.i18n"] }, async ({ peer }) => {
+  test(`${language}: a description in the other direction, and Add's store name, start beside their caption`, { tag: ["@feature:apps.page", "@feature:app.i18n"] }, async ({ peer }) => {
     const rtl = language === "ar";
     const store = await testStore({ description });
     const ana = await peer("ana", { mobile: true, viewport: PHONE });
