@@ -68,7 +68,7 @@ export type GroupCallP2PMessage = P2PCallPresence | P2PCallSignal;
 const SESSION_ID = /^[A-Za-z0-9_-]{8,64}$/;
 const PRESENCE_ACTIONS: readonly string[] = ["join", "heartbeat", "leave"];
 const SIGNAL_TYPES: readonly string[] = ["offer", "answer", "restart", "candidates", "bye"];
-const TAKES_SDP: readonly string[] = ["offer", "answer", "restart"];
+const REQUIRES_SDP: readonly string[] = ["offer", "answer"];
 
 const callAad = (groupId: string, epoch: number, sender: string) => JSON.stringify(["ghostly-group call-p2p", groupId, epoch, sender]);
 
@@ -113,8 +113,8 @@ export function parseGroupCallP2PMessage(raw: unknown, sender: string): GroupCal
     if (m.toSessionId !== undefined && !isSession(m.toSessionId)) return null;
     if (typeof m.signalType !== "string" || !SIGNAL_TYPES.includes(m.signalType)) return null;
     const type = m.signalType as P2PCallSignalType;
-    const sdp = TAKES_SDP.includes(type) ? m.sdp : undefined;
-    if (TAKES_SDP.includes(type) && (typeof sdp !== "string" || !sdp || sdp.length > MAX_P2P_CALL_SDP)) return null;
+    const sdp = REQUIRES_SDP.includes(type) || type === "restart" ? m.sdp : undefined;
+    if ((REQUIRES_SDP.includes(type) || sdp !== undefined) && (typeof sdp !== "string" || !sdp || sdp.length > MAX_P2P_CALL_SDP)) return null;
     const candidates = type === "candidates" ? m.candidates : undefined;
     if (type === "candidates" && (!Array.isArray(candidates) || candidates.length === 0 || candidates.length > MAX_P2P_CALL_CANDIDATES ||
       !candidates.every((c) => typeof c === "string" && c.length <= MAX_P2P_CALL_CANDIDATE))) return null;

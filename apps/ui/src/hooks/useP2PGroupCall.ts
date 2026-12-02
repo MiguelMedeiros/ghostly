@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { callRtcConfig } from "@ghostly/core";
+import { callRtcConfig, MAX_P2P_CALL_CANDIDATES } from "@ghostly/core";
 import { captureScreen, screenShareErrorMessage } from "@ghostly/react";
 import { preferredDevice } from "../lib/mediaDevices";
 import type { GroupCallParticipant, GroupCallState } from "../components/GroupCallView";
@@ -71,8 +71,10 @@ export const MAX_P2P_GROUP_CALL_PEERS = 8;
 export const HEARTBEAT_MS = 10_000;
 /** How long a connection may stay "disconnected" before its offerer restarts ICE. */
 export const RESTART_AFTER_MS = 3_000;
-/** How long an offer or answer waits for ICE to gather its candidates; later ones go as `candidates`. */
-const GATHER_MS = 2_000;
+/** How long trickled ICE candidates wait to share one frame, unless end-of-candidates or the batch bound comes first. */
+const CANDIDATE_FLUSH_MS = 25;
+const MAX_BUFFERED_CANDIDATES = 64;
+const MAX_EARLY_PEERS = 16;
 const LISTEN_MS = 200;
 /** The speaking mark stays this long after the last loud moment, so it does not blink between words. */
 const HOLD_MS = 400;
@@ -104,8 +106,13 @@ interface Link {
   pc: RTCPeerConnection;
   /** The smaller key offers, and restarts ICE: never two offers at once. */
   offerer: boolean;
-  /** Its offer or answer went out: candidates found after it are sent on their own. */
+  /** Its offer or answer went out: candidates found for it can be sent. */
   sent: boolean;
+  /** Local ICE candidates gathered for the current offer or answer, waiting for the next batch flush. */
+  localCandidates: string[];
+  /** Remote ICE candidates that arrived before `setRemoteDescription` finished. */
+  remoteCandidates: string[];
+  flushTimer?: ReturnType<typeof setTimeout>;
   /** Signals are handled one after the other. */
   queue: Promise<void>;
   downTimer?: ReturnType<typeof setTimeout>;
@@ -124,6 +131,8 @@ interface Session {
   links: Map<string, Link>;
   /** An offer from someone whose presence is not here yet: taken when it comes. */
   offers: Map<string, P2PGroupCallInboundSignal>;
+  /** Trickled candidates from an offerer whose presence or offer is not here yet. */
+  earlyCandidates: Map<string, { fromSessionId: string; candidates: string[] }>;
   meters: Map<MediaStreamTrack, Meter>;
   heardAt: Map<string, number>;
   speaking: Set<string>;
@@ -203,29 +212,66 @@ async function scaleCamera(s: Session): Promise<void> {
   }));
 }
 
-/** Resolves once ICE gathered its candidates on `pc`, or after `GATHER_MS`. */
-function gathered(pc: RTCPeerConnection): Promise<void> {
-  if (pc.iceGatheringState === "complete") return Promise.resolve();
-  return new Promise((done) => {
-    const finish = () => {
-      if (pc.iceGatheringState !== "complete") return;
-      clearTimeout(timer);
-      pc.removeEventListener("icegatheringstatechange", finish);
-      done();
-    };
-    const timer = setTimeout(() => {
-      pc.removeEventListener("icegatheringstatechange", finish);
-      done();
-    }, GATHER_MS);
-    pc.addEventListener("icegatheringstatechange", finish);
-  });
+/**
+ * Keeps each transceiver's SDP small enough for a 4-section mesh offer and a community's 16 KiB frame: Opus for
+ * audio, VP8 and baseline H.264 (with RTX) for video. Skipped where the runtime or test connection has no codec caps.
+ */
+function preferCodecs(transceiver: RTCRtpTransceiver, kind: "audio" | "video"): void {
+  if (typeof RTCRtpReceiver === "undefined" || typeof RTCRtpReceiver.getCapabilities !== "function") return;
+  if (typeof transceiver.setCodecPreferences !== "function") return;
+  const codecs = RTCRtpReceiver.getCapabilities(kind)?.codecs;
+  if (!codecs?.length) return;
+  let chosen: typeof codecs;
+  if (kind === "audio") {
+    chosen = codecs.filter((c) => c.mimeType.toLowerCase() === "audio/opus");
+  } else {
+    const vp8 = codecs.filter((c) => c.mimeType.toLowerCase() === "video/vp8");
+    const h264 = codecs.filter((c) => c.mimeType.toLowerCase() === "video/h264");
+    const h264Base = h264.filter((c) => /profile-level-id=42[e0]0/i.test(c.sdpFmtpLine ?? ""));
+    const rtx = codecs.filter((c) => c.mimeType.toLowerCase() === "video/rtx");
+    chosen = [...vp8, ...(h264Base.length ? h264Base : h264), ...rtx];
+  }
+  if (!chosen.length) return;
+  try {
+    transceiver.setCodecPreferences(chosen);
+  } catch {
+    // A browser that rejects the preference list offers its default codecs instead.
+  }
 }
 
-async function sendDescription(s: Session, link: Link, signalType: "offer" | "answer" | "restart"): Promise<void> {
-  await gathered(link.pc);
+function clearFlush(link: Link): void {
+  if (link.flushTimer !== undefined) {
+    clearTimeout(link.flushTimer);
+    link.flushTimer = undefined;
+  }
+}
+
+function flushCandidates(s: Session, link: Link): void {
+  clearFlush(link);
+  if (!link.sent || s.ended || s.links.get(link.key) !== link || !link.localCandidates.length) return;
+  const port = s.port();
+  while (link.localCandidates.length) {
+    const candidates = link.localCandidates.splice(0, MAX_P2P_CALL_CANDIDATES);
+    port.sendSignal({ to: link.key, fromSessionId: s.id, toSessionId: link.sessionId, signalType: "candidates", candidates });
+  }
+}
+
+function scheduleFlush(s: Session, link: Link, immediate = false): void {
+  if (!link.sent || s.ended || s.links.get(link.key) !== link || !link.localCandidates.length) return;
+  if (immediate || link.localCandidates.length >= MAX_P2P_CALL_CANDIDATES) {
+    flushCandidates(s, link);
+    return;
+  }
+  link.flushTimer ??= setTimeout(() => flushCandidates(s, link), CANDIDATE_FLUSH_MS);
+}
+
+function sendDescription(s: Session, link: Link, signalType: "offer" | "answer" | "restart", fallbackSdp?: string): void {
   if (s.ended || s.links.get(link.key) !== link) return;
-  s.port().sendSignal({ to: link.key, fromSessionId: s.id, toSessionId: link.sessionId, signalType, sdp: link.pc.localDescription?.sdp });
+  const sdp = link.pc.localDescription?.sdp ?? fallbackSdp;
+  if (!sdp) return;
+  s.port().sendSignal({ to: link.key, fromSessionId: s.id, toSessionId: link.sessionId, signalType, sdp });
   link.sent = true;
+  scheduleFlush(s, link, link.pc.iceGatheringState === "complete");
 }
 
 /** Puts this device's tracks on the first four transceivers, sending and receiving. */
@@ -246,8 +292,11 @@ async function offer(s: Session, link: Link, restart = false): Promise<void> {
     return;
   }
   link.sent = false;
-  await link.pc.setLocalDescription(await link.pc.createOffer(restart ? { iceRestart: true } : undefined));
-  await sendDescription(s, link, restart ? "restart" : "offer");
+  clearFlush(link);
+  link.localCandidates.length = 0;
+  const desc = await link.pc.createOffer(restart ? { iceRestart: true } : undefined);
+  await link.pc.setLocalDescription(desc);
+  sendDescription(s, link, restart ? "restart" : "offer", desc.sdp);
 }
 
 function watch(s: Session, link: Link): void {
@@ -277,15 +326,23 @@ const run = (link: Link, step: () => Promise<void>) => {
 function openLink(s: Session, peer: Pick<P2PGroupCallPeer, "key" | "sessionId">, offerer: boolean): Link {
   const port = s.port();
   const pc = (port.createPeerConnection ?? ((config) => new RTCPeerConnection(config)))(s.config);
-  const link: Link = { key: peer.key, sessionId: peer.sessionId, pc, offerer, sent: false, queue: Promise.resolve() };
+  const early = !offerer ? s.earlyCandidates.get(peer.key) : undefined;
+  if (early?.fromSessionId === peer.sessionId) s.earlyCandidates.delete(peer.key);
+  const remoteCandidates = early?.fromSessionId === peer.sessionId ? [...early.candidates] : [];
+  const link: Link = {
+    key: peer.key, sessionId: peer.sessionId, pc, offerer, sent: false,
+    localCandidates: [], remoteCandidates, queue: Promise.resolve(),
+  };
   s.links.set(peer.key, link);
   pc.onicecandidate = (event) => {
+    if (s.ended || s.links.get(link.key) !== link) return;
     const candidate = event.candidate?.candidate;
-    if (candidate && link.sent && !s.ended) s.port().sendSignal({ to: link.key, fromSessionId: s.id, toSessionId: link.sessionId, signalType: "candidates", candidates: [candidate] });
+    if (candidate) link.localCandidates.push(candidate);
+    scheduleFlush(s, link, event.candidate === null);
   };
   pc.oniceconnectionstatechange = () => watch(s, link);
   if (offerer) {
-    for (const kind of SLOT_KINDS) pc.addTransceiver(kind, { direction: "sendrecv" });
+    for (const kind of SLOT_KINDS) preferCodecs(pc.addTransceiver(kind, { direction: "sendrecv" }), kind);
     run(link, async () => {
       await attach(s, link);
       await offer(s, link);
@@ -296,32 +353,68 @@ function openLink(s: Session, peer: Pick<P2PGroupCallPeer, "key" | "sessionId">,
 
 function drop(s: Session, link: Link): void {
   clearTimeout(link.downTimer);
+  clearFlush(link);
+  link.localCandidates.length = 0;
+  link.remoteCandidates.length = 0;
   if (s.links.get(link.key) === link) s.links.delete(link.key);
   link.pc.close();
+}
+
+async function drainRemoteCandidates(link: Link): Promise<void> {
+  for (const candidate of link.remoteCandidates.splice(0)) {
+    await link.pc.addIceCandidate({ candidate, sdpMLineIndex: 0 }).catch(() => {});
+  }
 }
 
 async function handle(s: Session, link: Link, msg: P2PGroupCallInboundSignal): Promise<void> {
   const pc = link.pc;
   if (msg.signalType === "candidates") {
+    if (!pc.remoteDescription || pc.signalingState === "have-local-offer") {
+      const room = MAX_BUFFERED_CANDIDATES - link.remoteCandidates.length;
+      if (room > 0 && msg.candidates?.length) link.remoteCandidates.push(...msg.candidates.slice(0, room));
+      return;
+    }
     // One BUNDLE transport: every candidate is the first section's.
     for (const candidate of msg.candidates ?? []) await pc.addIceCandidate({ candidate, sdpMLineIndex: 0 }).catch(() => {});
     return;
   }
   if (msg.signalType === "answer") {
-    if (link.offerer && msg.sdp) await pc.setRemoteDescription({ type: "answer", sdp: msg.sdp });
+    if (link.offerer && msg.sdp) {
+      await pc.setRemoteDescription({ type: "answer", sdp: msg.sdp });
+      await drainRemoteCandidates(link);
+    }
   } else if (link.offerer) {
     if (msg.signalType === "restart") await offer(s, link, true);
     return;
   } else {
     if (!msg.sdp) return;
     await pc.setRemoteDescription({ type: "offer", sdp: msg.sdp });
+    await drainRemoteCandidates(link);
     await attach(s, link);
     link.sent = false;
-    await pc.setLocalDescription(await pc.createAnswer());
-    await sendDescription(s, link, "answer");
+    clearFlush(link);
+    link.localCandidates.length = 0;
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+    sendDescription(s, link, "answer", answer.sdp);
   }
   await scaleCamera(s);
   s.refresh();
+}
+
+function bufferEarlyCandidates(s: Session, from: string, fromSessionId: string, candidates: readonly string[] | undefined): void {
+  if (!candidates?.length) return;
+  let entry = s.earlyCandidates.get(from);
+  if (!entry || entry.fromSessionId !== fromSessionId) {
+    if (!entry && s.earlyCandidates.size >= MAX_EARLY_PEERS) {
+      const oldest = s.earlyCandidates.keys().next().value;
+      if (oldest !== undefined) s.earlyCandidates.delete(oldest);
+    }
+    entry = { fromSessionId, candidates: [] };
+    s.earlyCandidates.set(from, entry);
+  }
+  const room = MAX_BUFFERED_CANDIDATES - entry.candidates.length;
+  if (room > 0) entry.candidates.push(...candidates.slice(0, room));
 }
 
 function onSignal(s: Session, msg: P2PGroupCallInboundSignal): void {
@@ -330,20 +423,33 @@ function onSignal(s: Session, msg: P2PGroupCallInboundSignal): void {
   let link = s.links.get(msg.from);
   if (msg.signalType === "bye") {
     if (link?.sessionId === msg.fromSessionId) drop(s, link);
+    if (s.offers.get(msg.from)?.fromSessionId === msg.fromSessionId) s.offers.delete(msg.from);
+    if (s.earlyCandidates.get(msg.from)?.fromSessionId === msg.fromSessionId) s.earlyCandidates.delete(msg.from);
     s.refresh();
     return;
   }
   if (link && link.sessionId !== msg.fromSessionId) {
-    // Another session of theirs (a rejoin): only its offer replaces the connection.
+    // Another session of theirs (a rejoin): only its offer replaces the connection; early candidates wait for it.
+    if (msg.signalType === "candidates" && port.myKey > msg.from) bufferEarlyCandidates(s, msg.from, msg.fromSessionId, msg.candidates);
     if (msg.signalType !== "offer") return;
     drop(s, link);
     link = undefined;
   }
   if (!link) {
-    if (msg.signalType !== "offer" || port.myKey < msg.from) return;
+    if (port.myKey < msg.from) return;
+    if (msg.signalType === "candidates") {
+      bufferEarlyCandidates(s, msg.from, msg.fromSessionId, msg.candidates);
+      return;
+    }
+    if (msg.signalType !== "offer") return;
     const peer = meshPeers(port).find((p) => p.key === msg.from && p.sessionId === msg.fromSessionId);
     if (!peer) {
+      if (!s.offers.has(msg.from) && s.offers.size >= MAX_EARLY_PEERS) {
+        const oldest = s.offers.keys().next().value;
+        if (oldest !== undefined) s.offers.delete(oldest);
+      }
       s.offers.set(msg.from, msg);
+      if (s.earlyCandidates.get(msg.from)?.fromSessionId !== msg.fromSessionId) s.earlyCandidates.delete(msg.from);
       return;
     }
     link = openLink(s, peer, false);
@@ -461,6 +567,8 @@ function endSession(s: Session): void {
     port.sendSignal({ to: link.key, fromSessionId: s.id, toSessionId: link.sessionId, signalType: "bye" });
     drop(s, link);
   }
+  s.offers.clear();
+  s.earlyCandidates.clear();
   port.sendPresence({ action: "leave", ...presenceOf(s) });
   if (s.local[SCREEN] && s.screenEnded) s.local[SCREEN].removeEventListener("ended", s.screenEnded);
   for (const track of new Set([...s.local, s.micTrack])) track?.stop();
@@ -495,7 +603,7 @@ export function useP2PGroupCall(port: P2PGroupCallPort | null): GroupCall {
     const first = latest.current!;
     const s: Session = {
       id: sessionId(), config: callRtcConfig(first.iceServers ?? [], { relayOnly: first.relayOnly === true }), ended: false,
-      local: [null, null, null, null], micTrack: null, links: new Map(), offers: new Map(), meters: new Map(), heardAt: new Map(),
+      local: [null, null, null, null], micTrack: null, links: new Map(), offers: new Map(), earlyCandidates: new Map(), meters: new Map(), heardAt: new Map(),
       speaking: new Set(), activeSpeaker: null, screenEnded: null, screenAsking: false, cameraAsking: false, micAsking: null, port: () => latest.current!, refresh: () => {},
     };
     setError(null);

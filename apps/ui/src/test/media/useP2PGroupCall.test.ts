@@ -529,4 +529,137 @@ describe("useP2PGroupCall", () => {
     expect(meshPeers({ myKey: "k5", peers }).map((p) => p.key)).toEqual(["k0", "k1", "k2", "k3", "k4", "k6", "k7"]);
     expect(MAX_P2P_GROUP_CALL_PEERS).toBe(8);
   });
+
+  it("batches trickled ICE candidates within 25 ms, slices past 32, and flushes on end-of-candidates", async () => {
+    const { group } = await threeInCall();
+    vi.useFakeTimers();
+    const offerer = group.pc("aaa", "bbb");
+    offerer.iceGatheringState = "gathering";
+    const sent = () => group.signals.filter((s) => s.from === "aaa" && s.to === "bbb" && s.signalType === "candidates");
+    act(() => {
+      offerer.onicecandidate?.({ candidate: { candidate: "candidate:1 1 udp 1 192.0.2.1 5000 typ host" } });
+      offerer.onicecandidate?.({ candidate: { candidate: "candidate:2 1 udp 1 192.0.2.2 5001 typ host" } });
+    });
+    expect(sent()).toHaveLength(0);
+    await act(async () => { await vi.advanceTimersByTimeAsync(25); });
+    expect(sent()).toHaveLength(1);
+    expect(sent()[0].candidates).toEqual([
+      "candidate:1 1 udp 1 192.0.2.1 5000 typ host",
+      "candidate:2 1 udp 1 192.0.2.2 5001 typ host",
+    ]);
+
+    // 35 candidates in one burst split into a full frame of 32 at once, then the remaining 3 on end-of-candidates.
+    act(() => {
+      for (let i = 0; i < 35; i++) offerer.onicecandidate?.({ candidate: { candidate: `candidate:b${i} 1 udp 1 192.0.2.3 ${6000 + i} typ host` } });
+    });
+    expect(sent()).toHaveLength(2);
+    expect(sent()[1].candidates).toHaveLength(32);
+    act(() => { offerer.onicecandidate?.({ candidate: null }); });
+    expect(sent()).toHaveLength(3);
+    expect(sent()[2].candidates).toHaveLength(3);
+  });
+
+  it("buffers early candidates arriving before presence or remoteDescription and drains them once set", async () => {
+    const group = new Group();
+    const b = group.join("bbb");
+    b.unlisten();
+    await grantAll();
+    let handlerB!: (msg: P2PGroupCallInboundSignal) => void;
+    // Deliver candidates before presence AND before offer on the answerer.
+    const a = group.join("aaa", {
+      createPeerConnection: (config) => {
+        const pc = new FakePC(config, "aaa");
+        pc.iceGatheringState = "gathering";
+        group.pcs.push(pc);
+        return asPC(pc);
+      },
+    });
+    await grantAll();
+    await waitFor(() => expect(group.signals.some((s) => s.from === "aaa" && s.signalType === "offer")).toBe(true));
+    const offerMsg = group.signals.find((s) => s.from === "aaa" && s.signalType === "offer")!;
+    // Send trickled candidates from aaa while bbb still has not seen aaa's presence.
+    const aPort = group.port("aaa");
+    await act(async () => {
+      aPort.sendSignal({ to: "bbb", fromSessionId: offerMsg.fromSessionId, signalType: "candidates", candidates: ["candidate:early1 1 udp 1 192.0.2.10 5000 typ host"] });
+      await Promise.resolve();
+    });
+    expect(group.pcs.filter((pc) => pc.owner === "bbb")).toHaveLength(0);
+
+    // Also test candidates arriving before offer for a second offerer ("aa0").
+    const customGroup = new Group();
+    const origSub = customGroup.port("bbb").subscribeSignals;
+    const makePort = (peers: P2PGroupCallPeer[]): P2PGroupCallPort => ({
+      ...customGroup.port("bbb"),
+      peers,
+      subscribeSignals: (h) => {
+        handlerB = h;
+        return origSub(h);
+      },
+    });
+    const cView = renderHook(({ port }: { port: P2PGroupCallPort }) => useP2PGroupCall(port), {
+      initialProps: { port: makePort([]) },
+    });
+    mountedViews.push({ unmount: () => cView.unmount() });
+    await grantAll();
+    act(() => {
+      handlerB({ from: "aa0", fromSessionId: "sess-aa0", signalType: "candidates", candidates: ["candidate:before-offer 1 udp 1 192.0.2.11 5001 typ host"] });
+      handlerB({ from: "aa0", fromSessionId: "sess-aa0", signalType: "offer", sdp: "v=0 pc99 offer m=audio m=video m=video m=audio" });
+    });
+    act(() => {
+      cView.rerender({
+        port: makePort([{ key: "aa0", name: "AA0", sessionId: "sess-aa0", mic: true, camera: false, screen: false }]),
+      });
+    });
+    await waitFor(() => {
+      const bPc = customGroup.pcs.find((pc) => pc.owner === "bbb");
+      expect(bPc?.candidates).toEqual([{ candidate: "candidate:before-offer 1 udp 1 192.0.2.11 5001 typ host", sdpMLineIndex: 0 }]);
+    });
+
+    // Now let bbb in the first group see aaa's presence: both the buffered offer and the early candidate apply.
+    b.update();
+    await waitFor(() => {
+      const bPc = group.pc("bbb", "aaa");
+      expect(bPc.candidates).toEqual([{ candidate: "candidate:early1 1 udp 1 192.0.2.10 5000 typ host", sdpMLineIndex: 0 }]);
+    });
+    expect(a.result.current.status).toBe("connected");
+  });
+
+  it("prefers Opus, VP8 and baseline H.264 with RTX when codec capabilities are available", async () => {
+    const audioCodecs = [
+      { mimeType: "audio/opus", clockRate: 48000, channels: 2 },
+      { mimeType: "audio/CN", clockRate: 8000 },
+    ];
+    const videoCodecs = [
+      { mimeType: "video/AV1", clockRate: 90000 },
+      { mimeType: "video/VP8", clockRate: 90000 },
+      { mimeType: "video/H264", clockRate: 90000, sdpFmtpLine: "profile-level-id=64001f" },
+      { mimeType: "video/H264", clockRate: 90000, sdpFmtpLine: "profile-level-id=42e01f" },
+      { mimeType: "video/rtx", clockRate: 90000 },
+    ];
+    vi.stubGlobal("RTCRtpReceiver", {
+      getCapabilities: (kind: string) => ({ codecs: kind === "audio" ? audioCodecs : videoCodecs }),
+    });
+    const chosen: Array<{ kind: string; codecs: unknown[] }> = [];
+    const group = new Group();
+    group.join("bbb");
+    group.join("aaa", {
+      createPeerConnection: (config) => {
+        const pc = new FakePC(config, "aaa");
+        const orig = pc.addTransceiver.bind(pc);
+        pc.addTransceiver = (kind, init) => {
+          const t = orig(kind, init) as FakeTransceiver & { setCodecPreferences?: (c: unknown[]) => void };
+          t.setCodecPreferences = (c) => { chosen.push({ kind, codecs: c }); };
+          return t;
+        };
+        group.pcs.push(pc);
+        return asPC(pc);
+      },
+    });
+    await grantAll();
+    await waitFor(() => expect(chosen).toHaveLength(4));
+    expect(chosen[0]).toEqual({ kind: "audio", codecs: [audioCodecs[0]] });
+    expect(chosen[1]).toEqual({ kind: "video", codecs: [videoCodecs[1], videoCodecs[3], videoCodecs[4]] });
+    expect(chosen[2]).toEqual({ kind: "video", codecs: [videoCodecs[1], videoCodecs[3], videoCodecs[4]] });
+    expect(chosen[3]).toEqual({ kind: "audio", codecs: [audioCodecs[0]] });
+  });
 });

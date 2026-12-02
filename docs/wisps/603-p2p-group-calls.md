@@ -85,8 +85,8 @@ A member's presence goes to every member of the group on the edges it has, so me
 | `fromSessionId` | The sender's session. |
 | `toSessionId` | Optional: the session of `to` it is for, once the sender knows it. A member drops a signal for a session that is not its own. |
 | `seq` | As in a presence. |
-| `signalType` | `"offer"`, `"answer"`, `"restart"` (an ICE restart offer), `"candidates"` or `"bye"`. |
-| `sdp` | For `offer`, `answer` and `restart`: the session description, 1 to 16,384 characters. Left out otherwise. |
+| `signalType` | `"offer"`, `"answer"`, `"restart"` (an ICE restart offer, or a request for one without `sdp`), `"candidates"` or `"bye"`. |
+| `sdp` | For `offer` and `answer`, and for an offerer's `restart`: the session description, 1 to 16,384 characters. Optional on `restart` (left out when the answerer asks the offerer to restart ICE); left out otherwise. |
 | `candidates` | For `candidates`: 1 to 32 ICE candidate lines, each at most 512 characters. Left out otherwise. |
 
 A signal goes only on the edge to `to`. A member sends its `join` before any signal of that session.

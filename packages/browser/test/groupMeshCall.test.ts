@@ -83,6 +83,13 @@ describe("P2P group calls on headless peers", { timeout: 120_000 }, () => {
     await world.settle();
     expect(heard.get("bob")).toHaveLength(2);
 
+    // An answerer's restart request (no SDP) goes through even under Hide my IP; a restart with a bad SDP is refused.
+    expect(alice.groups.sendP2PCallSignal(id, { to: key(bob), fromSessionId: "alice-session-1", toSessionId: "bob-session-1", signalType: "restart" })).toBe(true);
+    expect(alice.groups.sendP2PCallSignal(id, { to: key(bob), fromSessionId: "alice-session-1", toSessionId: "bob-session-1", signalType: "restart", sdp: offer({ bad: true }) })).toBe(false);
+    expect(alice.groups.sendP2PCallSignal(id, { to: key(bob), fromSessionId: "alice-session-1", toSessionId: "bob-session-1", signalType: "restart", sdp: "" })).toBe(false);
+    await world.settle();
+    expect(heard.get("bob")!.at(-1)).toEqual({ from: key(alice), fromSessionId: "alice-session-1", toSessionId: "bob-session-1", signalType: "restart" });
+
     // Someone outside the group, even with a frame sealed right: never in the call.
     const stranger = createIdentity().pubKeyZ32;
     const epoch = world.view(carol, id)!.epoch!;
@@ -165,6 +172,9 @@ describe("P2P group calls on headless peers", { timeout: 120_000 }, () => {
     expect(got[0]).toMatchObject({ from: key(x), fromSessionId: "x-session-1", toSessionId: "y-session-1", signalType: "offer" });
     expect(got[0].sdp).not.toContain("x-secret");
     expect(heard.get(hub.name)).toBeUndefined();
+    expect(y.groups.sendP2PCallSignal(id, { to: key(x), fromSessionId: "y-session-1", toSessionId: "x-session-1", signalType: "restart" })).toBe(true);
+    await world.settle();
+    expect(heard.get(x.name)).toEqual([{ from: key(y), fromSessionId: "y-session-1", toSessionId: "x-session-1", signalType: "restart" }]);
 
     // Nothing of the call is in anyone's history, nor among the frames a member back from away is handed.
     expect(await Promise.all(everyone.map(p => p.groups.messages(id).then(m => m.length)))).toEqual(rows);

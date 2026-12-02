@@ -43,6 +43,10 @@ describe("group-call-p2p frames", () => {
     expect(openGroupCallP2P(sealGroupCallP2P(G, 0, secret, ANA, candidates), secret, ANA)).toEqual(candidates);
     const bye = signal(4, { signalType: "bye" });
     expect(openGroupCallP2P(sealGroupCallP2P(G, 0, secret, ANA, bye), secret, ANA)).toEqual({ kind: "signal", to: BO, fromSessionId: "session-ana", seq: 4, signalType: "bye" });
+    const restartAsk: P2PCallSignal = { kind: "signal", to: BO, fromSessionId: "session-ana", toSessionId: "session-bo", seq: 5, signalType: "restart" };
+    expect(openGroupCallP2P(sealGroupCallP2P(G, 0, secret, ANA, restartAsk), secret, ANA)).toEqual(restartAsk);
+    const restartOffer = signal(6, { signalType: "restart", toSessionId: "session-bo" });
+    expect(openGroupCallP2P(sealGroupCallP2P(G, 0, secret, ANA, restartOffer), secret, ANA)).toEqual(restartOffer);
   });
 
   it("does not open for another sender (a member replaying it on its own edge), another epoch or another secret", () => {
@@ -79,12 +83,16 @@ describe("group-call-p2p frames", () => {
     const s = signal(1);
     for (const bad of [
       { ...s, to: "bo" }, { ...s, to: ANA }, { ...s, to: BO.toUpperCase() }, { ...s, fromSessionId: "x" }, { ...s, toSessionId: 5 }, { ...s, signalType: "hello" },
-      { ...s, sdp: undefined }, { ...s, sdp: "" }, { ...s, sdp: "v".repeat(MAX_P2P_CALL_SDP + 1) }, { ...s, signalType: "restart", sdp: 3 },
+      { ...s, sdp: undefined }, { ...s, signalType: "answer", sdp: undefined }, { ...s, sdp: "" }, { ...s, sdp: "v".repeat(MAX_P2P_CALL_SDP + 1) },
+      { ...s, signalType: "restart", sdp: 3 }, { ...s, signalType: "restart", sdp: "" }, { ...s, signalType: "restart", sdp: "v".repeat(MAX_P2P_CALL_SDP + 1) },
       { ...s, signalType: "candidates", candidates: [] }, { ...s, signalType: "candidates", candidates: Array(MAX_P2P_CALL_CANDIDATES + 1).fill("c") },
       { ...s, signalType: "candidates", candidates: ["c".repeat(513)] }, { ...s, signalType: "candidates", candidates: [1] },
     ]) expect(parseGroupCallP2PMessage(bad, ANA)).toBeNull();
-    // A bye carries nothing else; an SDP beside candidates is dropped.
+    // A bye or an answerer's restart ask carries no SDP; an SDP beside candidates is dropped.
     expect(parseGroupCallP2PMessage({ ...s, signalType: "bye" }, ANA)).not.toHaveProperty("sdp");
+    expect(parseGroupCallP2PMessage({ kind: "signal", to: BO, fromSessionId: "session-ana", seq: 1, signalType: "restart" }, ANA)).toEqual({
+      kind: "signal", to: BO, fromSessionId: "session-ana", seq: 1, signalType: "restart",
+    });
     expect(parseGroupCallP2PMessage({ ...s, signalType: "candidates", candidates: ["c"] }, ANA)).not.toHaveProperty("sdp");
   });
 });
