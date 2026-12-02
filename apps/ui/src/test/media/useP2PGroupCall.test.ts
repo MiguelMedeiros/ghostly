@@ -55,6 +55,7 @@ class FakePC extends EventTarget {
   readonly candidates: RTCIceCandidateInit[] = [];
   iceConnectionState: RTCIceConnectionState = "new";
   iceGatheringState: RTCIceGatheringState = "new";
+  signalingState: RTCSignalingState = "stable";
   localDescription: RTCSessionDescriptionInit | null = null;
   remoteDescription: RTCSessionDescriptionInit | null = null;
   onicecandidate: ((event: { candidate: { candidate: string } | null }) => void) | null = null;
@@ -75,10 +76,14 @@ class FakePC extends EventTarget {
   async createAnswer() { return { type: "answer" as const, sdp: this.sdp("answer") }; }
   async setLocalDescription(d: RTCSessionDescriptionInit) {
     this.localDescription = d;
+    this.signalingState = d.type === "offer" ? "have-local-offer" : "stable";
     this.iceGatheringState = "complete";
   }
   async setRemoteDescription(d: RTCSessionDescriptionInit) {
+    // As in browsers: an answer only to an offer of this side's that is out.
+    if (d.type === "answer" && this.signalingState !== "have-local-offer") throw new DOMException(`Called in wrong state: ${this.signalingState}`, "InvalidStateError");
     this.remoteDescription = d;
+    this.signalingState = d.type === "offer" ? "have-remote-offer" : "stable";
     // As in browsers: each offered section gets a receive-only transceiver, in the offer's order.
     if (d.type === "offer" && !this.transceivers.length) {
       for (const [, kind] of d.sdp!.matchAll(/m=(audio|video)/g)) this.addTransceiver(kind as "audio" | "video", { direction: "recvonly" });
@@ -461,6 +466,32 @@ describe("useP2PGroupCall", () => {
     expect(answerer.offers).toHaveLength(0);
     expect(group.signals.some((s) => s.signalType === "restart" && s.from === "ccc" && !s.sdp)).toBe(true);
     expect(group.pc("aaa", "ccc").offers.filter((o) => o.iceRestart)).toHaveLength(1);
+  });
+
+  it("makes one restart offer when both sides of a connection go down together, and takes its answer", async () => {
+    const { group } = await threeInCall();
+    vi.useFakeTimers();
+    const offerer = group.pc("aaa", "bbb");
+    const answerer = group.pc("bbb", "aaa");
+    // A phone's network switch: both ends see it, and the offerer's restart offer and the answerer's ask cross.
+    group.hold = true;
+    act(() => {
+      offerer.setIce("disconnected");
+      answerer.setIce("disconnected");
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(RESTART_AFTER_MS + 10); });
+    expect(group.signals.filter((s) => s.signalType === "restart" && s.from === "bbb" && !s.sdp)).toHaveLength(1);
+    group.hold = false;
+    await act(async () => {
+      for (const deliver of group.held.splice(0)) deliver();
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    expect(offerer.offers.filter((o) => o.iceRestart)).toHaveLength(1);
+    // Both ends on the same restart: the offerer holds the answer the answerer gave last.
+    const answers = group.signals.filter((s) => s.signalType === "answer" && s.from === "bbb" && s.to === "aaa");
+    expect(offerer.signalingState).toBe("stable");
+    expect(offerer.remoteDescription?.sdp).toBe(last(answers)?.sdp);
+    expect(answerer.remoteDescription?.sdp).toBe(offerer.localDescription?.sdp);
   });
 
   it("says it is still there every 10 s, and what it sends as soon as it changes", async () => {
