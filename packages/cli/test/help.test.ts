@@ -105,8 +105,15 @@ describe("help", () => {
     // `profile frob` said "ghostly profile create|list|use|show|set|picture|backup|restore", `settings frob` "ghostly
     // settings get | settings set <key> <json-value>"; `help chat histroy` printed the chat group's list with exit 0.
     const profile = "create, list, use, show, set, backup, restore or picture";
+    const dir = home("groups-globals");
     for (const [args, message] of [
       [["profile"], `ghostly profile takes a command: ${profile} (ghostly help profile)`],
+      // A global option with no command after the group: `--home` and `-p` were read as the command, "Unknown command:
+      // profile --home" and "Unknown command: settings -p" (a table group like `wallet` named its commands).
+      [["--home", dir, "profile"], `ghostly profile takes a command: ${profile} (ghostly help profile)`],
+      [["profile", "-p", "bot"], `ghostly profile takes a command: ${profile} (ghostly help profile)`],
+      [["--home", dir, "settings"], "ghostly settings takes a command: get or set (ghostly help settings)"],
+      [["settings", "-p", "bot"], "ghostly settings takes a command: get or set (ghostly help settings)"],
       [["profile", "frob"], `Unknown command: profile frob: ghostly profile takes ${profile} (ghostly help profile)`],
       [["settings"], "ghostly settings takes a command: get or set (ghostly help settings)"],
       [["settings", "frob"], "Unknown command: settings frob: ghostly settings takes get or set (ghostly help settings)"],
