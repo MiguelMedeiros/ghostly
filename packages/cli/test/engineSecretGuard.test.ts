@@ -66,6 +66,22 @@ describe("ghostly engine and the secret guard", { timeout: 60_000 }, () => {
     // `pay <address> --comment` holds it before it looks the address up.
     expect(error(await ghostly(["--home", dir, "pay", "bob@example.invalid", "--amount", "1", "--comment", SEED]), "confirm", 5).message).toMatch(/comment looks like a secret.*pay with --force/);
     expect((await ghostly(["--home", dir, "pay", "lnbc1notaninvoice", "--comment", SEED, "--force"])).code).not.toBe(5);
+    // An escrow's title and terms, a market listing's texts and a dispute's or a cancel's reason reach the contact, as
+    // `escrow propose`, `escrow market post`, `escrow dispute` and `escrow cancel` guard them.
+    const escrows: [string, Record<string, unknown>][] = [
+      ["escrowPropose", { linkId: "nope", title: SEED, amountSats: 1000 }],
+      ["escrowPropose", { linkId: "nope", title: "lunch", terms: SEED, amountSats: 1000 }],
+      ["escrowMarketPost", { linkId: "nope", listingType: "offer", title: SEED }],
+      ["escrowMarketPost", { linkId: "nope", listingType: "offer", title: "bike", summary: SEED }],
+      ["escrowMarketPost", { linkId: "nope", listingType: "offer", title: "bike", description: SEED }],
+      ["escrowDispute", { id: "nope", reason: SEED }],
+      ["escrowCancel", { id: "nope", reason: SEED }],
+    ];
+    for (const [method, params] of escrows) {
+      expect(error(await ghostly(["--home", dir, "engine", method, JSON.stringify(params)]), "confirm", 5).message, method).toMatch(new RegExp(`looks like a secret.*call ${method} with --force`));
+    }
+    expect((await ghostly(["--home", dir, "engine", "escrowCancel", JSON.stringify(escrows[6][1]), "--force"])).code).not.toBe(5);
+    expect((await ghostly(["--home", dir, "engine", "escrowCancel", JSON.stringify({ id: "nope", reason: "lunch" })])).code).not.toBe(5);
     // `chat pay` and `chat request` hold it too, before they look for the chat.
     for (const verb of ["pay", "request"]) {
       expect(error(await ghostly(["--home", dir, "chat", verb, "nope", "1", "--memo", SEED]), "confirm", 5).message, verb).toMatch(/memo looks like a secret.*--force/);
