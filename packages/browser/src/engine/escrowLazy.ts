@@ -1,0 +1,162 @@
+import type { PlsMarketListingFrame, PlsMarketListingType } from "@ghostly/core";
+import { STORES, store, wrap } from "../shared/idb";
+import { carriesEscrowBlock } from "../shared/plsEscrowFilter";
+import type { StoredMessage } from "../shared/types";
+import type {
+  EscrowActionResult,
+  EscrowArbitrateRequest,
+  EscrowCommandResult,
+  EscrowDisputeRequest,
+  EscrowFundRequest,
+  EscrowJoinRequest,
+  EscrowMarketPostRequest,
+  EscrowMarketPostResult,
+  EscrowOps,
+  EscrowProposeRequest,
+  EscrowSettleRequest,
+  EscrowSummaryView,
+  EscrowSweepRequest,
+  EscrowView,
+} from "./escrowOps";
+import type { GhostlyNode } from "./node";
+
+/** The settings rows the escrow engine keeps its contracts and its owner approvals in. */
+export const ESCROW_RECORDS_KEY = "escrowRecords";
+export const ESCROW_APPROVALS_KEY = "escrowApprovals";
+
+type EscrowOpsModule = typeof import("./escrowOps");
+
+/** Where the escrow engine's module comes from (a chunk of its own on the web). Tests replace `load`. */
+export const escrowOpsChunk = { load: (): Promise<EscrowOpsModule> => import("./escrowOps") };
+
+let loading: Promise<EscrowOpsModule> | undefined;
+
+/**
+ * The PLS escrow engine with core's Taproot, PSBT and state-machine code and the Esplora watcher, loaded once on first
+ * need. A load that fails (offline, a deploy replaced the chunk) is refused as unreachable and tried again on the next call.
+ */
+export function loadEscrowOps(): Promise<EscrowOpsModule> {
+  return loading ??= escrowOpsChunk.load().catch(() => {
+    loading = undefined;
+    throw new Error("The escrow code could not be loaded: check the connection and try again");
+  });
+}
+
+/** Whether this profile keeps an escrow contract, or an owner approval still waiting for its answer. */
+async function hasStoredEscrows(): Promise<boolean> {
+  try {
+    const records = await wrap<unknown>((await store(STORES.settings, "readonly")).get(ESCROW_RECORDS_KEY));
+    if (Array.isArray(records) && records.length > 0) return true;
+    const approvals = await wrap<unknown>((await store(STORES.settings, "readonly")).get(ESCROW_APPROVALS_KEY));
+    return Array.isArray(approvals) && approvals.some((a) => (a as { status?: unknown } | null)?.status === "pending");
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The node's escrows, as the rest of the engine uses them: the engine (`EscrowOps`) loads when a contract or a pending
+ * approval is stored at start, when a message carries an escrow block (`carriesEscrowBlock`: a frame, a card, a market
+ * listing) or when an escrow command comes, not with the app. Until then there is nothing it could answer: only it
+ * makes contracts, so none is known, no message was accepted as escrow protocol and no card names one of ours.
+ */
+export class LazyEscrowOps {
+  private ops: EscrowOps | undefined;
+  private making: Promise<EscrowOps> | undefined;
+  /** Between the node's start and its stop: an engine made meanwhile starts (reads what is stored) before it answers. */
+  private running = false;
+  /** Bumped by every start and stop: a start's storage count answering after a later stop or start loads nothing. */
+  private turn = 0;
+  /** A contract is stored but the engine's code did not load at start: the next wake tries again. */
+  private owed = false;
+
+  constructor(private readonly node: GhostlyNode) {}
+
+  private load(): Promise<EscrowOps> {
+    return this.making ??= loadEscrowOps().then(async (module) => {
+      const made = new module.EscrowOps(this.node);
+      if (this.running) await made.start().catch(() => {});
+      this.ops = made;
+      this.owed = false;
+      return made;
+    }, (error: unknown) => {
+      this.making = undefined;
+      throw error;
+    });
+  }
+
+  /** The engine, made on first need (an escrow command). */
+  async engine(): Promise<EscrowOps> {
+    return this.ops ?? this.load();
+  }
+
+  async start(): Promise<void> {
+    this.running = true;
+    const turn = ++this.turn;
+    if (this.ops) return this.ops.start();
+    if (!(await hasStoredEscrows()) || turn !== this.turn) return;
+    await this.load().catch((error: unknown) => {
+      this.owed = true;
+      throw error;
+    });
+  }
+
+  stop(): void {
+    this.running = false;
+    this.turn++;
+    if (this.ops) this.ops.stop();
+    else void this.making?.then((made) => made.stop(), () => {});
+  }
+
+  /** The app came back: the engine polls what failed; a stored contract whose code did not load at start loads now. */
+  wake(): void {
+    if (this.ops) return this.ops.wake();
+    if (!this.running || !this.owed) return;
+    void this.load().then(() => this.node.emitState(), () => {});
+  }
+
+  summaries(): EscrowSummaryView[] {
+    return this.ops?.summaries() ?? [];
+  }
+
+  isAcceptedProtocolMessage(linkId: string, messageId: string): boolean {
+    return this.ops?.isAcceptedProtocolMessage(linkId, messageId) ?? false;
+  }
+
+  /** A message about to be stored that is pure escrow protocol: the engine reads it (loading for it) and stamps it. */
+  async ingestIncomingProtocolBeforeStore(message: StoredMessage): Promise<boolean | undefined> {
+    return (await this.engine()).ingestIncomingProtocolBeforeStore(message);
+  }
+
+  /** A stored message: only one with an escrow block (or, once loaded, an approval's reply) has anything for the engine. */
+  async onStoredMessage(message: StoredMessage): Promise<void> {
+    if (!this.ops && !this.making && !carriesEscrowBlock(message)) return;
+    return (await this.engine()).onStoredMessage(message);
+  }
+
+  /** A peer's escrow card: it can only name a contract the engine made, so with none loaded there is none to check. */
+  async onPeerCardObserved(linkId: string, rawCard: unknown): Promise<void> {
+    const ops = this.ops ?? await this.making;
+    return ops?.onPeerCardObserved(linkId, rawCard);
+  }
+
+  async onPeerTextCardEdited(linkId: string, text: string): Promise<void> {
+    const ops = this.ops ?? await this.making;
+    return ops?.onPeerTextCardEdited(linkId, text);
+  }
+
+  async escrowPropose(params: EscrowProposeRequest): Promise<EscrowCommandResult> { return (await this.engine()).escrowPropose(params); }
+  async escrowJoin(params: EscrowJoinRequest): Promise<EscrowCommandResult> { return (await this.engine()).escrowJoin(params); }
+  async escrowStatus(params: { id: string; linkId?: string; refresh?: boolean; esploraUrl?: string }): Promise<EscrowView> { return (await this.engine()).escrowStatus(params); }
+  async escrowList(params?: { linkId?: string; state?: string }): Promise<EscrowView[]> { return (await this.engine()).escrowList(params); }
+  async escrowFund(params: EscrowFundRequest): Promise<EscrowActionResult> { return (await this.engine()).escrowFund(params); }
+  async escrowRelease(params: EscrowSettleRequest): Promise<EscrowActionResult> { return (await this.engine()).escrowRelease(params); }
+  async escrowRefund(params: EscrowSettleRequest): Promise<EscrowActionResult> { return (await this.engine()).escrowRefund(params); }
+  async escrowDispute(params: EscrowDisputeRequest): Promise<EscrowCommandResult> { return (await this.engine()).escrowDispute(params); }
+  async escrowArbitrate(params: EscrowArbitrateRequest): Promise<EscrowActionResult> { return (await this.engine()).escrowArbitrate(params); }
+  async escrowCancel(params: { id: string; linkId?: string; reason?: string }): Promise<EscrowCommandResult> { return (await this.engine()).escrowCancel(params); }
+  async escrowSweepPayout(params: EscrowSweepRequest): Promise<EscrowActionResult> { return (await this.engine()).escrowSweepPayout(params); }
+  async escrowMarketPost(params: EscrowMarketPostRequest): Promise<EscrowMarketPostResult> { return (await this.engine()).escrowMarketPost(params); }
+  async escrowMarketList(params?: { linkId?: string; listingType?: PlsMarketListingType; search?: string }): Promise<PlsMarketListingFrame[]> { return (await this.engine()).escrowMarketList(params); }
+  async escrowMarketClose(params: { linkId: string; id: string }): Promise<EscrowMarketPostResult> { return (await this.engine()).escrowMarketClose(params); }
+}
