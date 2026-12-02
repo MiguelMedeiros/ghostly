@@ -1,4 +1,4 @@
-import { flushSessionDraft, getSessionDraft, setSessionDraft, setSessionDraftLater } from "../lib/storage";
+import { flushSessionDraft, getSessionDraft, getSessionDraftMentions, setSessionDraft, setSessionDraftLater } from "../lib/storage";
 import { useState, useRef, useEffect, useLayoutEffect, useCallback, useId, type ClipboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { PaymentComposer } from "./PaymentComposer";
@@ -270,7 +270,8 @@ export function MessageInput({
   const [recording, setRecording] = useState(false);
   const sharedIdentities = useSharedIdentityCount(identities?.peerKey);
   const hasCamera = useHasCamera();
-  const picker = useMentionPicker({ mentions, text, setText, textareaRef, caretRef });
+  const picker = useMentionPicker({ mentions, text, setText, textareaRef, caretRef, kept: () => draftId ? getSessionDraftMentions(draftId) : [] });
+  const pickedNow = picker.chosen;
   // Translate what I send, this chat's choice on this device (the Translation sheet).
   const translatesSend = useTranslatesWhatISend(draftId);
   // Hide my IP from contacts: reading a link's page tells its site this device's address, and a pasted link may be a
@@ -366,10 +367,10 @@ export function MessageInput({
     // A draft holding a seed or a key is not written to storage; ecash is, since the draft may be its only copy.
     // Not while editing: the draft is the one kept aside.
     if (!draftId) return;
-    if (!editing) setSessionDraftLater(draftId, () => { const found = findSecret(text); setSessionDraft(draftId, found && found.kind !== "cashu" ? "" : text); });
+    if (!editing) setSessionDraftLater(draftId, () => { const found = findSecret(text); setSessionDraft(draftId, found && found.kind !== "cashu" ? "" : text, pickedNow()); });
     const pause = setTimeout(() => flushSessionDraft(draftId), DRAFT_SAVE_PAUSE);
     return () => clearTimeout(pause);
-  }, [draftId,text,editing]);
+  }, [draftId,text,editing,pickedNow]);
   useEffect(() => {
     if (!draftId) return;
     const flush = () => flushSessionDraft(draftId);
