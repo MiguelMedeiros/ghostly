@@ -4,7 +4,7 @@ import { useNavigate } from "react-router-dom";
 import { engine } from "@ghostly/browser/platform/engine";
 import type { GroupView } from "@ghostly/browser/shared/types";
 import { useI18n } from "../contexts/I18nContext";
-import { useP2PGroupCall, type P2PGroupCallPort } from "../hooks/useP2PGroupCall";
+import { MAX_P2P_GROUP_CALL_PEERS, useP2PGroupCall, type P2PGroupCallPort } from "../hooks/useP2PGroupCall";
 import { useHandler } from "../hooks/useHandler";
 import { useToast } from "../hooks/useToast";
 import { useEngineValue } from "../lib/engineState";
@@ -130,6 +130,9 @@ function useEngineCall(group: GroupView, joining: (sessionId: string) => void): 
           // The engine kept this side out (the call filled meanwhile, or another page is in it): the call leaves,
           // unless a later join took its place.
           if (taken === false && presence.action === "join" && joined.current.session === presence.sessionId) void joined.current.call?.leave();
+          // A heartbeat refused, the others holding every place: a join that crossed this one took its place (WISP 603).
+          const out = presence.action === "heartbeat" && (group.p2pCall?.occupants.length ?? 0) >= MAX_P2P_GROUP_CALL_PEERS;
+          if (taken === false && out && joined.current.session === presence.sessionId) void joined.current.call?.leave();
         }).catch(() => {});
       },
       // The engine's false (the edge to that member is not up now): the call sends it again later.

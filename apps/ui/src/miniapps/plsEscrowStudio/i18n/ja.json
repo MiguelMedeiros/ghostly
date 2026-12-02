@@ -224,6 +224,7 @@
     "amountMaxHint": "最大金額は {{max}} {{unit}} です。",
     "descriptionLabel": "合意内容",
     "descriptionPlaceholder": "アイコンセットの納品",
+    "descriptionCount": "{{count}} / {{max}} 文字",
     "guaranteeReleaseTitle": "あなたの承認で送金",
     "guaranteeReleaseBody": "納品を確認してから承認",
     "guaranteeRefundTitle": "安全な自動返金",

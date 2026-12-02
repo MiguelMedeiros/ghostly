@@ -224,6 +224,7 @@
     "amountMaxHint": "Le montant maximum est de {{max}} {{unit}}.",
     "descriptionLabel": "Description de l'accord",
     "descriptionPlaceholder": "Livraison du pack d'icônes",
+    "descriptionCount": "{{count}} / {{max}} caractères",
     "guaranteeReleaseTitle": "Libéré à votre accord",
     "guaranteeReleaseBody": "Vous validez à la réception",
     "guaranteeRefundTitle": "Remboursement sûr",

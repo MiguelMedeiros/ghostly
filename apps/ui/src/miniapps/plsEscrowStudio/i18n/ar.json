@@ -237,6 +237,7 @@
     "amountMaxHint": "الحد الأقصى للمبلغ هو {{max}} {{unit}}.",
     "descriptionLabel": "وصف الاتفاق",
     "descriptionPlaceholder": "تسليم حزمة الأيقونات",
+    "descriptionCount": "\u2066{{count}} / {{max}}\u2069 حرفًا",
     "guaranteeReleaseTitle": "يُفرج عنه بموافقتك",
     "guaranteeReleaseBody": "تعتمد الدفعة عند الاستلام",
     "guaranteeRefundTitle": "استرداد تلقائي آمن",

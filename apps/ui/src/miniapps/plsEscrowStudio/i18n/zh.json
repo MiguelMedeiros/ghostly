@@ -224,6 +224,7 @@
     "amountMaxHint": "最高金额为 {{max}} {{unit}}。",
     "descriptionLabel": "约定内容",
     "descriptionPlaceholder": "交付图标包",
+    "descriptionCount": "{{count}} / {{max}} 个字符",
     "guaranteeReleaseTitle": "你确认后才放款",
     "guaranteeReleaseBody": "收到交付成果后再确认",
     "guaranteeRefundTitle": "安全自动退款",

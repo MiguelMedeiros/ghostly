@@ -1090,6 +1090,52 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     expect(proposeSpy).toHaveBeenCalledWith(expect.objectContaining({ linkId: "group:g-work" }));
   });
 
+  it("keeps the description to the 120 characters the recipient and mediator see, counts them, and never sends hidden terms", async () => {
+    const meKey = toZ32(new Uint8Array(32).fill(41));
+    const bobKey = toZ32(new Uint8Array(32).fill(42));
+    const proposeSpy = vi.fn(async () => ({ escrow: { id: "esc-long-1" }, messageId: "m-long-1", cardMessageId: "c-long-1" }));
+    fakeEngine.on("escrowPropose", proposeSpy as never);
+    fakeEngine.setState({
+      settings: { nick: "Ana" } as never,
+      groups: [
+        {
+          id: "grp-long",
+          name: "Long",
+          profile: "mesh",
+          status: "active",
+          canSend: true,
+          isAdmin: true,
+          createdAt: 1,
+          lastMessageAt: 1,
+          invited: [],
+          memberLinks: {},
+          members: [
+            { key: meKey, role: "admin", me: true, nick: "Ana", online: true, missing: 0 },
+            { key: bobKey, role: "member", me: false, nick: "Bob", online: true, missing: 0 },
+          ],
+        } as never,
+      ],
+    });
+
+    const { user } = renderApp(
+      <PlsEscrowStudio chat={{ linkId: "group:grp-long", contactName: "Long" }} onClose={() => {}} />,
+      { route: "/group/grp-long", language: "en" },
+    );
+    const input = screen.getByTestId("pls-protected-description");
+    const count = screen.getByTestId("pls-protected-description-count");
+    expect(input).toHaveAttribute("maxLength", "120");
+    expect(input).toHaveAccessibleDescription("0 / 120 characters");
+
+    // A pasted 173-character agreement: 119 characters, then an emoji (two UTF-16 units) that the cut at 120 halves.
+    const visible = "Logo, icons and banner for the shop, ".repeat(4).slice(0, 119);
+    await user.click(input);
+    await user.paste(`${visible}\u{1F600} and the delivery deadline is Friday; refund if late`);
+    expect(count).toHaveTextContent("120 / 120 characters");
+    await user.click(screen.getByTestId("pls-protected-submit"));
+    await waitFor(() => expect(proposeSpy).toHaveBeenCalledTimes(1));
+    expect(proposeSpy).toHaveBeenCalledWith(expect.objectContaining({ title: visible, terms: visible }));
+  });
+
   it("pins the group member in a 2-person group without falling back to unrelated contacts, and accepts Arabic-Indic digits in ar", async () => {
     await loadStudioLocale("ar");
     const meKey = toZ32(new Uint8Array(32).fill(31));
