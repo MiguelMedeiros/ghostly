@@ -68,7 +68,9 @@ export interface IrohWebDescriptor { id: string; relay: string | null; addresses
 interface WasmConn {
   binding(): NativeBinding;
   send(text: string): Promise<void>;
-  recv(): Promise<string | undefined>;
+  /** One binary message (WISP 102 § Frames), its length word marked. */
+  sendBinary(bytes: Uint8Array): Promise<void>;
+  recv(): Promise<string | Uint8Array | undefined>;
   rtt(): number;
   close(): void;
   free(): void;
@@ -119,38 +121,42 @@ const MAX_FRAME = 60 * 1024;
 /** How often an endpoint reads which relay it is homed on (`createIrohWebEndpoint`). */
 const HOME_CHECK_MS = 5_000;
 
-/** One paired channel over one QUIC stream. Sends are queued in order. */
+/**
+ * One paired channel over one QUIC stream. Sends are queued in order. It carries binary messages (`files/4`'s chunks)
+ * as the Desktop's Iroh does; a contact on an older app offers no capability that needs one, so none is sent to it.
+ */
 class IrohWebChannel implements FrameChannel {
   private reader: FrameChannel["onMessage"] = null;
-  private buffered: string[] = [];
+  private buffered: (string | Uint8Array)[] = [];
   private queue = Promise.resolve();
   private closed = false;
   bufferedAmount = 0;
   readonly sendBudget = SEND_BUDGET;
+  readonly binary = true;
   onClose: FrameChannel["onClose"] = null;
   constructor(private conn: WasmConn, private forget: () => void) { void this.read(); }
   get onMessage() { return this.reader; }
   set onMessage(reader: FrameChannel["onMessage"]) {
     this.reader = reader;
-    if (reader) for (const text of this.buffered.splice(0)) reader(text);
+    if (reader) for (const data of this.buffered.splice(0)) reader(data);
   }
   private async read() {
     try {
       for (;;) {
-        const text = await this.conn.recv();
-        if (text === undefined || this.closed) break;
-        if (this.reader) this.reader(text);
-        else if (this.buffered.length < 64) this.buffered.push(text);
+        const data = await this.conn.recv();
+        if (data === undefined || this.closed) break;
+        if (this.reader) this.reader(data);
+        else if (this.buffered.length < 64) this.buffered.push(data);
         else break;
       }
     } catch { /* A broken stream ends the channel. */ }
     this.close();
   }
   send(data: string | Uint8Array) {
-    if (typeof data !== "string" || this.closed || !data.length || data.length > MAX_FRAME || this.bufferedAmount + data.length > SEND_BUDGET)
+    if (this.closed || !data.length || data.length > MAX_FRAME || this.bufferedAmount + data.length > SEND_BUDGET)
       throw new Error("Iroh channel is closed or its send budget is full");
     this.bufferedAmount += data.length;
-    this.queue = this.queue.then(() => this.closed ? undefined : this.conn.send(data))
+    this.queue = this.queue.then(() => this.closed ? undefined : typeof data === "string" ? this.conn.send(data) : this.conn.sendBinary(data))
       .catch(() => this.close()).finally(() => { this.bufferedAmount -= data.length; });
   }
   drained() { return this.queue; }
