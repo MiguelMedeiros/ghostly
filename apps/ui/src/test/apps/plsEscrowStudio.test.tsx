@@ -1032,6 +1032,64 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     });
   });
 
+  it("names the group on a mediator shared in two groups from a 1:1 chat, and in the pill, so the request's group is known", async () => {
+    const bobPub = toZ32(new Uint8Array(32).fill(31));
+    const carolPub = toZ32(new Uint8Array(32).fill(32));
+    const proposeSpy = vi.fn(async () => ({ escrow: { id: "esc-w" }, messageId: "m-w", cardMessageId: "c-w" }));
+    fakeEngine.on("escrowPropose", proposeSpy as never);
+    const room = (id: string, name: string, fill: number) => {
+      const me = toZ32(new Uint8Array(32).fill(fill));
+      const bob = toZ32(new Uint8Array(32).fill(fill + 1));
+      const carol = toZ32(new Uint8Array(32).fill(fill + 2));
+      return {
+        id,
+        name,
+        profile: "mesh",
+        status: "active",
+        canSend: true,
+        isAdmin: true,
+        createdAt: 1,
+        lastMessageAt: 1,
+        invited: [],
+        memberLinks: { "link-bob": bob, "link-carol": carol },
+        members: [
+          { key: me, role: "admin", me: true, nick: "Ana", online: true, missing: 0 },
+          { key: bob, role: "member", me: false, nick: "Bob", online: true, missing: 0 },
+          { key: carol, role: "member", me: false, nick: "Carol", online: true, missing: 0 },
+        ],
+      } as never;
+    };
+    fakeEngine.setState({
+      settings: { nick: "Ana" } as never,
+      links: [
+        { id: "link-bob", peerPubKeyZ32: bobPub, label: "Bob", profile: "paired-chat/1", dataLink: "open" } as never,
+        { id: "link-carol", peerPubKeyZ32: carolPub, label: "Carol", profile: "paired-chat/1", dataLink: "open" } as never,
+      ],
+      groups: [room("g-family", "Family", 41), room("g-work", "Work", 51)],
+    });
+
+    const { user } = renderApp(
+      <PlsEscrowStudio chat={{ linkId: "link-bob", contactName: "Bob" }} onClose={() => {}} />,
+      { route: "/chat/link-bob" },
+    );
+    const plain = (el: HTMLElement) => (el.textContent ?? "").replace(/[⁦-⁩]/g, "");
+
+    expect(plain(screen.getByTestId("pls-protected-arb-pill"))).toContain("Auto arbitrator: Carol · Family");
+    await user.click(screen.getByTestId("pls-protected-arb-pill"));
+    expect(screen.getAllByTestId("pls-protected-arb-option").map(plain)).toEqual([
+      "Carol · Family",
+      "Carol · Work",
+      "Invite later",
+    ]);
+    await user.click(screen.getAllByTestId("pls-protected-arb-option")[1]!);
+    expect(plain(screen.getByTestId("pls-protected-arb-pill"))).toContain("Auto arbitrator: Carol · Work");
+
+    fireEvent.change(screen.getByTestId("pls-protected-description"), { target: { value: "Logo" } });
+    await user.click(screen.getByTestId("pls-protected-submit"));
+    await waitFor(() => expect(proposeSpy).toHaveBeenCalledTimes(1));
+    expect(proposeSpy).toHaveBeenCalledWith(expect.objectContaining({ linkId: "group:g-work" }));
+  });
+
   it("keeps the description to the 120 characters the recipient and mediator see, counts them, and never sends hidden terms", async () => {
     const meKey = toZ32(new Uint8Array(32).fill(41));
     const bobKey = toZ32(new Uint8Array(32).fill(42));

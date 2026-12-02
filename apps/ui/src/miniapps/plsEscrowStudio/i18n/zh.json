@@ -208,6 +208,7 @@
     "counterpartySub": "你确认后收款",
     "autoArbitrator": "自动仲裁人：{{name}}",
     "inviteMediator": "邀请调解人：{{name}}",
+    "memberInGroup": "{{name}}（{{group}}）",
     "newRoomOpenRolesNote": "将邀请 {{seller}} 与 {{mediator}} 加入私密群组；加入的成员将担任收款方与仲裁人。",
     "newRoomInviteLaterNote": "将邀请 {{seller}} 加入新群组；加入的成员将担任收款方与仲裁人。",
     "arbitratorSelectLabel": "仲裁人",
