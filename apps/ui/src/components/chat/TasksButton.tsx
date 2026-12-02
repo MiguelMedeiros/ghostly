@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { taskProgress, type RoutineCard } from "@ghostly/core";
 import { useI18n } from "../../contexts/I18nContext";
 import { useOutsideDismiss, useTabTrap } from "../../hooks/useDismiss";
+import { safeAreaInsets } from "../../hooks/useFloatingBox";
 import { useIsMobile } from "../../hooks/useIsMobile";
 import { jumpToCard } from "../../lib/replies";
 import { RESULT_TONE, STATUS_TONE, activeTaskCount, cardEntries, panelModel, untilIn, type CardEntry, type CardRow } from "../../lib/statusCards";
@@ -30,8 +31,8 @@ const rowClass = "flex w-full min-w-0 snap-start flex-col gap-1 px-3 py-1.5 text
  * this high, and the list keeps as much room above a row it scrolls to (and snaps its rows there), so no row stops
  * half under one of them.
  */
-const STICKY = "sticky top-0 z-10 h-8 bg-surface-alt";
-const UNDER_STICKY = "scroll-pt-8";
+const STICKY = "sticky top-0 z-10 h-8 max-md:min-h-11 max-md:h-auto bg-surface-alt";
+const UNDER_STICKY = "scroll-pt-8 max-md:scroll-pt-11";
 
 /** After a fold opens: as much of it in view as fits, its line kept clear of the name stuck above it. */
 function reveal(toggle: HTMLElement | null) {
@@ -156,7 +157,7 @@ function Routines({ entries, startOpen, onOpen }: { entries: CardEntry[]; startO
   );
 }
 
-/** Where the popover goes: under the button, lined up with its end edge, inside the window, never taller than it. */
+/** Where the popover goes: under the button, lined up with its end edge, inside the window and its safe area. */
 function usePlace(phone: boolean, anchorRef: RefObject<HTMLElement | null>) {
   const [place, setPlace] = useState<{ left: number; top: number; width: number; maxHeight: number }>();
   useLayoutEffect(() => {
@@ -166,14 +167,18 @@ function usePlace(phone: boolean, anchorRef: RefObject<HTMLElement | null>) {
       if (!anchor) return;
       // happy-dom lays nothing out: its sizes are zeros, and the root's width is 0.
       const vw = document.documentElement.clientWidth || window.innerWidth, vh = window.innerHeight;
+      const safe = safeAreaInsets();
+      const leftEdge = safe.left + MARGIN, rightEdge = safe.right + MARGIN, bottomEdge = safe.bottom + MARGIN;
       const opener = anchor.getBoundingClientRect();
-      const width = Math.min(WIDTH, vw - 2 * MARGIN);
+      const width = Math.min(WIDTH, Math.max(0, vw - leftEdge - rightEdge));
       // The end edge is the left one in a right-to-left page.
       const start = getComputedStyle(anchor).direction === "rtl" ? opener.left : opener.right - width;
-      const left = Math.max(MARGIN, Math.min(start, vw - MARGIN - width));
+      const left = Math.max(leftEdge, Math.min(start, vw - rightEdge - width));
       const top = opener.bottom + GAP;
-      const maxHeight = Math.max(160, Math.min(vh * 0.7, TALLEST, vh - top - MARGIN));
-      setPlace((was) => (was && was.left === left && was.top === top && was.width === width && was.maxHeight === maxHeight ? was : { left, top, width, maxHeight }));
+      const room = vh - top - bottomEdge;
+      const maxHeight = Math.min(vh * 0.7, TALLEST, Math.max(room, Math.min(160, Math.max(0, vh - top - MARGIN))));
+      const capped = safe.bottom > 0 ? Math.min(maxHeight, Math.max(0, room)) : Math.max(160, Math.min(vh * 0.7, TALLEST, room));
+      setPlace((was) => (was && was.left === left && was.top === top && was.width === width && was.maxHeight === capped ? was : { left, top, width, maxHeight: capped }));
     };
     fit();
     window.addEventListener("resize", fit);
@@ -241,7 +246,7 @@ function TasksPanel({ entries, nameOf, faceOf, anchorRef, onClose, onJump }: {
         <svg {...icon} width={15} height={15}><circle cx="12" cy="12" r="9.5" /><path d="M12 11v5.5M12 7.5v.01" /></svg>
       </button>
       <button type="button" data-testid="chat-tasks-close" onClick={onClose} aria-label={t("cards.panel.close")} title={t("cards.panel.close")}
-        className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-text-muted hover:text-text-primary hover:bg-surface-hover cursor-pointer">
+        className="tap-target grid h-8 w-8 shrink-0 place-items-center rounded-full text-text-muted hover:text-text-primary hover:bg-surface-hover cursor-pointer">
         <svg {...icon} width={16} height={16}><path d="M18 6 6 18M6 6l12 12" /></svg>
       </button>
     </div>
@@ -274,7 +279,7 @@ function TasksPanel({ entries, nameOf, faceOf, anchorRef, onClose, onJump }: {
         <div data-testid="chat-tasks-finished" data-open={finishedOpen ? "" : undefined} className={model.sections.length ? "border-t border-border" : ""}>
           <button type="button" data-panel-row data-testid="chat-tasks-finished-toggle" aria-expanded={finishedOpen}
             onClick={(e) => { opening(finishedOpen, e.currentTarget); setFinishedOpen(!finishedOpen); }}
-            className={`${rowClass} !flex-row items-center gap-2 text-xs font-medium text-text-secondary ${finishedOpen ? `${STICKY} !py-0 max-md:!min-h-0` : ""}`}>
+            className={`${rowClass} !flex-row items-center gap-2 text-xs font-medium text-text-secondary ${finishedOpen ? `${STICKY} md:!py-0` : ""}`}>
             <span className="min-w-0 flex-1 truncate">{t("cards.panel.finishedCount", { count: model.finished.length })}</span>
             <Chevron open={finishedOpen} />
           </button>
@@ -291,7 +296,7 @@ function TasksPanel({ entries, nameOf, faceOf, anchorRef, onClose, onJump }: {
   if (phone) return createPortal(<>
     <div aria-hidden="true" data-testid="chat-tasks-backdrop" className="fixed inset-0 z-50 bg-black/40 animate-fade-in" />
     <div {...common} data-layout="sheet"
-      className="fixed inset-x-0 bottom-0 z-50 flex max-h-[calc(100dvh_-_2.5rem_-_env(safe-area-inset-top))] flex-col rounded-t-2xl border-t border-border bg-surface-alt shadow-2xl outline-none animate-fade-in">
+      className="fixed inset-x-0 bottom-0 z-50 flex max-h-[calc(100dvh_-_2.5rem_-_env(safe-area-inset-top))] flex-col rounded-t-2xl border-t border-border bg-surface-alt pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] shadow-2xl outline-none animate-fade-in">
       {body}
     </div>
   </>, document.body);
@@ -345,7 +350,7 @@ export function TasksButton({ rows, nameOf, faceOf, open: openGiven, onOpenChang
   return (
     <div className="relative" ref={ref}>
       {!returnFocus && <button ref={button} type="button" data-testid="chat-tasks" onClick={() => (open ? close() : setOpen(true))} aria-haspopup="dialog" aria-expanded={open} aria-label={label} title={label}
-        className="relative p-2 max-md:p-2.5 text-text-secondary hover:text-accent rounded-full hover:bg-surface-hover transition-colors cursor-pointer">
+        className="relative inline-flex items-center justify-center p-2 max-md:w-[44px] max-md:h-[44px] text-text-secondary hover:text-accent rounded-full hover:bg-surface-hover transition-colors cursor-pointer">
         <svg {...icon}><path d="M9 6h11M9 12h11M9 18h11" /><path d="m3.5 6 1.2 1.2L7 5M3.5 12l1.2 1.2L7 11M3.5 18l1.2 1.2L7 17" /></svg>
         {active > 0 && (
           <span data-testid="chat-tasks-count" aria-hidden="true"
