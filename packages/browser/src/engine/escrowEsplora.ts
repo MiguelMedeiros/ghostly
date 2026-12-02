@@ -439,6 +439,37 @@ export class EscrowEsploraClient {
     return { outspend: result, baseUrl };
   }
 
+  /** The value in sats of output `vout` of `txid` (`GET /tx/:txid`), or `undefined` when Esplora can't say. */
+  async fetchTxOutputSats(params: {
+    network: EscrowNetwork;
+    txid: string;
+    vout: number;
+    esploraUrl?: string;
+    signal?: AbortSignal;
+  }): Promise<number | undefined> {
+    if (!HEX64_RE.test(params.txid) || !Number.isSafeInteger(params.vout) || params.vout < 0) return undefined;
+    const cleanTxid = params.txid.toLowerCase();
+    try {
+      const { result } = await this.requestWithFallback(
+        params.network,
+        params.esploraUrl,
+        params.signal,
+        async (endpoint) => {
+          const res = await this.requestSingle(endpoint, `/tx/${cleanTxid}`, { method: "GET" }, params.signal);
+          if (res.status < 200 || res.status >= 300) {
+            throw new Error(`Esplora ${endpoint}/tx HTTP ${res.status}`);
+          }
+          const parsed = JSON.parse(res.body) as { vout?: { value?: unknown }[] };
+          const value = Array.isArray(parsed?.vout) ? parsed.vout[params.vout]?.value : undefined;
+          return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+        },
+      );
+      return result;
+    } catch {
+      return undefined;
+    }
+  }
+
   /** Verifies via `GET /tx/:txid` that `txid` exists on-chain and spends the specified `(prevTxid, prevVout)`. */
   async verifyTxSpendsOutpoint(params: {
     network: EscrowNetwork;
