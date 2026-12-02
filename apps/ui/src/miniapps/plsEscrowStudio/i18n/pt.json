@@ -223,6 +223,7 @@
     "amountMaxHint": "O valor máximo é {{max}} {{unit}}.",
     "descriptionLabel": "Descrição do combinado",
     "descriptionPlaceholder": "Entrega do pacote de ícones",
+    "descriptionCount": "{{count}} / {{max}} caracteres",
     "guaranteeReleaseTitle": "Só libera c/ seu OK",
     "guaranteeReleaseBody": "Você aprova quando receber",
     "guaranteeRefundTitle": "Reembolso seguro",
