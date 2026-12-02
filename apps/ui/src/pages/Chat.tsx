@@ -520,15 +520,17 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
    * Nothing is sent — the contact keeps what it has.
    *
    * A message of mine still waiting to be sent (Cancel sending) is the engine's to send: it goes from the chat only
-   * once the engine took the delete. One refused (limited mode) stays, and the rejection says why under it.
+   * once the engine took the delete. One refused (limited mode) stays, and the rejection says why under it. So does any
+   * message the engine keeps while it is in limited mode, which refuses every delete (`kept`: not a line of the page's
+   * own, as a call's): gone here only, the engine's row stayed, found by the chat list's search and kept in an export.
    *
    * This and the other actions of a message row are one function each for the page's life, doing what the page says when
    * pressed: a row is drawn again only when what it shows changes (`MessageRow`), so it holds them from an earlier draw.
    */
-  const forgetMessage = useHandler(async (messageId: string, waiting = false): Promise<void> => {
+  const forgetMessage = useHandler(async (messageId: string, waiting = false, kept = false): Promise<void> => {
     // What plays from it stops with it, before its bubble leaves the screen and would hand it to the bar.
     stopPlayingMessages([messageId]);
-    if (waiting) {
+    if (waiting || (kept && engine.state?.limited)) {
       if (peerKey && platform) await platform.deleteMessage(peerKey, messageId);
       deleteMessage(messageId);
       forgetSentOriginal(sessionId, messageId);
@@ -1384,7 +1386,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
                 peerPubKey={params.peerPubKeyB64}
                 peerNick={contactNick}
                 contactName={isAnonymous ? "" : lineName}
-                onDelete={() => forgetMessage(row.message.id, row.message.sender === "me" && row.message.delivery === "waiting")}
+                onDelete={() => forgetMessage(row.message.id, row.message.sender === "me" && row.message.delivery === "waiting", row.message.sender !== "system")}
                 onDeleteForEveryone={paired && chatLink && removableForEveryone(row.message) ? () => removeForEveryone(row.message.id) : undefined}
                 // Only a paired chat carries replies; a compatibility chat's contact would see the text alone.
                 onReply={paired && replyTarget(row.message) ? () => { setEditing(null); setReplyingTo(row.message); } : undefined}
