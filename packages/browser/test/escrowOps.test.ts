@@ -58,7 +58,7 @@ interface MockChainState {
   tipHeight: number;
   utxosByAddress: Map<string, EscrowUtxo[]>;
   outspends: Map<string, EsploraOutspend>;
-  txsById?: Map<string, { vin: { txid: string; vout: number }[] }>;
+  txsById?: Map<string, { vin: { txid: string; vout: number }[]; vout?: { value: number }[] }>;
   broadcastedTxs: string[];
   failFirstEndpoint: boolean;
   abortedCalls: number;
@@ -770,6 +770,76 @@ describe("EscrowOps WISP 208 Engine Manager", () => {
     await expect(
       peers.buyer.ops.escrowFund({ id: escrowId, txHex, approvalId: secondApprovalId }),
     ).rejects.toThrow(/already consumed/);
+
+    for (const p of Object.values(peers)) p.ops.stop();
+  });
+
+  it("states the deposit's real miner fee in its approval: the connected wallet's prepared fee, or a pasted transaction's inputs minus outputs", async () => {
+    const chain: MockChainState = {
+      tipHeight: 850_350,
+      utxosByAddress: new Map(),
+      outspends: new Map(),
+      txsById: new Map(),
+      broadcastedTxs: [],
+      failFirstEndpoint: false,
+      abortedCalls: 0,
+    };
+    const { groupLinkId, peers } = createFourPeerGroupHarness(chain);
+    peers.buyer.settings.escrowAutoApproveSats = 0;
+
+    const proposed = await peers.buyer.ops.escrowPropose({
+      linkId: groupLinkId,
+      title: "Fee shown before the deposit",
+      network: "mutinynet",
+      amountSats: 40_000,
+      terms: "The approval names the miner fee",
+    });
+    const escrowId = proposed.escrow.id;
+    await peers.seller.ops.escrowJoin({ linkId: groupLinkId, id: escrowId, role: "seller" });
+    await peers.arbitrator.ops.escrowJoin({ linkId: groupLinkId, id: escrowId, role: "arbitrator" });
+    await vi.waitFor(async () => {
+      expect((await peers.buyer.ops.escrowStatus({ id: escrowId })).state).toBe("joined");
+    });
+    const derived = peers.buyer.ops["buildDerivedTree"](peers.buyer.ops["records"].get(escrowId)!.machine)!;
+
+    // 1. A pasted transaction: the fee is what the coins it spends hold, minus what it pays out.
+    const { txHex } = buildFundingTxHex(derived.scriptPubKeyHex, 40_000, 0x56);
+    chain.txsById!.set("56".repeat(32), { vin: [], vout: [{ value: 40_331 }] });
+    const rawPreview = await peers.buyer.ops.escrowFund({ id: escrowId, txHex });
+    expect(rawPreview.status).toBe("approval_required");
+    expect(rawPreview.preview).toMatchObject({ action: "fund", amountSats: 40_000, feeSats: 331 });
+    // One whose coins Esplora can't show gets no made-up fee: the preview says 0 as before.
+    const unknown = buildFundingTxHex(derived.scriptPubKeyHex, 40_000, 0x57);
+    expect((await peers.buyer.ops.escrowFund({ id: escrowId, txHex: unknown.txHex })).preview?.feeSats).toBe(0);
+    expect(chain.broadcastedTxs).toHaveLength(0);
+
+    // 2. The connected wallet: it prepares first, so the approval states its fee; asked-for approval unlocks the coins.
+    const fundTxid = "ab".repeat(32);
+    const prepare = vi.fn(async (_target: unknown, amount: number, _feeCap: number) => ({
+      fee: 187,
+      prepared: { txid: fundTxid, address: derived.address, amount, fee: 187 },
+    }));
+    const execute = vi.fn(async (review: { fee: number }, prepared: { txid: string }) => ({
+      txid: prepared.txid,
+      settled: false,
+      fee: review.fee,
+    }));
+    const release = vi.fn(async () => {});
+    (peers.buyer.ops.node as unknown as { bitcoins: unknown }).bitcoins = {
+      testnet: { sources: { active: { info: async () => ({ network: "mutinynet" }) } }, adapter: { prepare, execute, release } },
+    };
+    const walletPreview = await peers.buyer.ops.escrowFund({ id: escrowId });
+    expect(walletPreview.status).toBe("approval_required");
+    expect(walletPreview.preview).toMatchObject({ action: "fund", amountSats: 40_000, feeSats: 187 });
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(execute).not.toHaveBeenCalled();
+
+    const done = await peers.buyer.ops.escrowFund({ id: escrowId, confirmedOwner: true });
+    expect(done).toMatchObject({ status: "completed", txid: fundTxid });
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(execute.mock.calls[0]![0]).toMatchObject({ amount: 40_000, fee: 187, address: derived.address });
+    expect(release).toHaveBeenCalledTimes(1);
 
     for (const p of Object.values(peers)) p.ops.stop();
   });
