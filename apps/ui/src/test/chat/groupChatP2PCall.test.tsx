@@ -114,7 +114,8 @@ describe("a private group's call in its page", () => {
     expect(port.myKey).toBe(ME);
     expect(port.peers).toEqual([{ key: ANA, name: "Ana", sessionId: "ana-session-1", mic: true, camera: false, screen: false }]);
     port.sendPresence({ action: "join", sessionId: "my-session-1", mic: false, camera: false, screen: false });
-    port.sendSignal({ to: ANA, fromSessionId: "my-session-1", signalType: "bye" });
+    // What the engine answers goes back to the call: false (not sent) has the call send it again later.
+    await expect(Promise.resolve(port.sendSignal({ to: ANA, fromSessionId: "my-session-1", signalType: "bye" }))).resolves.toBe(true);
     await waitFor(() => expect(fakeEngine.callsTo("sendGroupP2PCallSignal")).toHaveLength(1));
     expect(fakeEngine.callsTo("sendGroupP2PCallPresence")).toEqual([{ groupId: "mesh-1", presence: { action: "join", sessionId: "my-session-1", mic: false, camera: false, screen: false } }]);
     expect(fakeEngine.callsTo("sendGroupP2PCallSignal")).toEqual([{ groupId: "mesh-1", signal: { to: ANA, fromSessionId: "my-session-1", signalType: "bye" } }]);
