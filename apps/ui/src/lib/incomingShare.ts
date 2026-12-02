@@ -227,12 +227,27 @@ const LINK_AFTER = new RegExp(`[\\s${LINK_STOP_CHARS}]`);
  * link after them as one of its own only where the run of them opens after `LINK_BEFORE` or the text's start.
  */
 const LINK_MARKS = /[*_~|<]/;
+/** Where a bubble's link run ends (lib/parse/links.ts), and how far back a link that runs on to `at` is looked for. */
+const LINK_RUN_END = new RegExp(`[\\s${LINK_STOP_CHARS}]`);
+const LINK_LEAD = /https?:\/\//iy;
+const MAX_LINK_RUN = 4096;
 
-/** Whether what stands right before `at` lets the link there be one of its own (at most 4 markers looked past). */
+/**
+ * Whether what stands right before `at` lets the link there be one of its own (at most 4 markers looked past), and no
+ * link starts earlier in the same run: the bubble reads "https://r.example/»https://a.example/p" as one link to
+ * r.example. A run longer than `MAX_LINK_RUN` is taken as such a link, so the url goes in once more.
+ */
 function opensLink(text: string, at: number): boolean {
   let before = at - 1;
   while (before >= 0 && at - before <= 4 && LINK_MARKS.test(text[before]!)) before -= 1;
-  return before < 0 || LINK_BEFORE.test(text[before]!);
+  if (before >= 0 && !LINK_BEFORE.test(text[before]!)) return false;
+  for (let start = before; start >= 0; start -= 1) {
+    if (LINK_RUN_END.test(text[start]!)) return true;
+    if (at - start > MAX_LINK_RUN) return false;
+    LINK_LEAD.lastIndex = start;
+    if (LINK_LEAD.test(text)) return false;
+  }
+  return true;
 }
 
 /**
