@@ -11,6 +11,7 @@ import { CliError, shownValue, type ErrorCode } from "./errors";
 import { ADDRESS_TYPES, CHAT_METHODS, PAY_METHODS, WALLET_TYPES } from "./words";
 import { checkGuardedSize, findSecret, secretWords } from "./secretGuard";
 import { shellWord } from "./shellWord";
+import { takesOnly } from "./moneyKeys";
 import { isLocalHost } from "../../../apps/ui/src/lib/localHost";
 
 /**
@@ -514,6 +515,7 @@ const WALLETS: Record<string, Method> = {
   },
 
   async "wallet.remove"(ctx, params) {
+    takesOnly(params, "wallet.remove");
     const type = oneOf(params, "type", WALLET_TYPES, "cashu");
     const n = network(params);
     const card = cardOf(ctx, params, type);
@@ -529,6 +531,7 @@ const WALLETS: Record<string, Method> = {
   },
 
   async "wallet.faucet"(ctx, params) {
+    takesOnly(params, "wallet.faucet");
     const type = oneOf(params, "type", WALLET_TYPES, "cashu");
     if (network(params) !== "testnet") throw new CliError("refused", "Test coins are for Testnet wallets only");
     const card = cardOf(ctx, params, type);
@@ -552,6 +555,7 @@ const WALLETS: Record<string, Method> = {
   },
 
   async "wallet.receive"(ctx, params) {
+    takesOnly(params, "wallet.receive");
     const amount = num(params, "amount", 0, { min: 1 });
     if (!amount) throw new CliError("bad_request", "amount is required");
     const n = network(params);
@@ -577,6 +581,7 @@ const WALLETS: Record<string, Method> = {
   },
 
   async "wallet.redeem"(ctx, params) {
+    takesOnly(params, "wallet.redeem");
     return node(ctx).walletReceiveToken({ token: await tokenShape(params) }).catch((error: unknown) => { throw mintNotOffered(error) ?? mintNotAdded(error) ?? error; });
   },
 
@@ -637,6 +642,8 @@ const WALLETS: Record<string, Method> = {
 
   /** An invoice, a Lightning address or an LNURL, from the network's Lightning (a card of it, or its default). */
   async "pay"(ctx, params) {
+    // A misspelt key (`max_fee`, `maxfee`) is refused, naming it: dropped, it paid with no fee cap (or from the default card).
+    takesOnly(params, "pay");
     const { comment, text, card } = payShape(params);
     let invoice = text.replace(/^lightning:/i, "");
     let note: string | undefined;
@@ -672,6 +679,7 @@ const WALLETS: Record<string, Method> = {
 
   /** Ecash to a contact in a chat (the payment sheet's Pay). */
   async "chat.pay"(ctx, params) {
+    takesOnly(params, "chat.pay");
     const memo = memoOf(params, "pay");
     // Money moves: a contact's own name or a prefix of its id never names the chat.
     const link = ownChatOf(ctx, params);
@@ -711,6 +719,7 @@ const WALLETS: Record<string, Method> = {
 
   /** Pays a request the contact made in a chat. */
   async "chat.payRequest"(ctx, params) {
+    takesOnly(params, "chat.payRequest");
     // Money moves: a contact's own name or a prefix of its id never names the chat.
     const s = state(ctx);
     const link = ownChatOf(ctx, params, s);
@@ -737,6 +746,7 @@ const WALLETS: Record<string, Method> = {
 
   /** Which ways of paying this chat takes, per network (the chat's Accept switches). */
   async "chat.accept"(ctx, params) {
+    takesOnly(params, "chat.accept");
     const link = chatOf(ctx, params);
     // No method: what it takes now, with nothing changed.
     if (params.method === undefined) {
@@ -777,6 +787,7 @@ const WALLETS: Record<string, Method> = {
   },
 
   async "payment.reclaim"(ctx, params) {
+    takesOnly(params, "payment.reclaim");
     paymentToReclaim(ctx, params);
     await node(ctx).reclaimPayment({ paymentId: str(params, "payment", true) });
     const p = state(ctx).payments[str(params, "payment", true)];
