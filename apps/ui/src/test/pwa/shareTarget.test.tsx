@@ -58,6 +58,13 @@ describe("a share into the app", () => {
       }
       expect(shareText(share({ text: "See https://r.example/»https://a.example/Bücher", url: "https://a.example/B%C3%BCcher" })))
         .toBe("See https://r.example/»https://a.example/Bücher\nhttps://a.example/B%C3%BCcher");
+      // But a markdown link or a code span ends the earlier address before it: the bubble draws the link on its own.
+      for (const text of ["[docs](https://r.example/)(https://a.example/p)", "`https://r.example/`(https://a.example/p)", "See `see https://r.example/`»https://a.example/p"]) {
+        expect(shareText(share({ text, url: "https://a.example/p" }))).toBe(text);
+      }
+      // A backtick that closes no code span ends nothing.
+      expect(shareText(share({ text: "https://r.example/`(https://a.example/p)", url: "https://a.example/p" })))
+        .toBe("https://r.example/`(https://a.example/p)\nhttps://a.example/p");
       // A link of its own after another one's sentence is still found; after a run too long to read back, it goes in once more.
       expect(shareText(share({ text: "See https://r.example. »https://a.example/p«", url: "https://a.example/p" }))).toBe("See https://r.example. »https://a.example/p«");
       expect(shareText(share({ text: `${"»".repeat(5000)}https://a.example/p`, url: "https://a.example/p" })))
