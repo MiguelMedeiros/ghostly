@@ -14,7 +14,7 @@
     "copyAddress": "Copia Indirizzo Taproot",
     "copyHash": "Copia SHA-256",
     "cosignBroadcast": "Controfirma e Trasmetti",
-    "fundEscrow": "Finanzia Deposito Signet",
+    "fundEscrow": "Finanzia Deposito {{network}}",
     "fundFromWallet": "Finanzia dal Portafoglio Testnet",
     "joinArbitrator": "Unisciti come Arbitro",
     "joinBuyer": "Unisciti come Acquirente",
@@ -136,9 +136,9 @@
   "fund": {
     "amountExact": "Deposito esatto: {{sats}} sats di prova",
     "broadcastRaw": "Trasmetti Tx Grezza",
-    "faucetHint": "Solo Testnet: ottieni monete gratuite dal faucet {{network}} o scansiona con un portafoglio Signet Taproot.",
+    "faucetHint": "Solo Testnet: ottieni monete gratuite dal faucet {{network}} o scansiona con un portafoglio {{network}} Taproot.",
     "faucetLink": "Apri Faucet {{network}}",
-    "modalTitle": "Finanzia Deposito Taproot Signet",
+    "modalTitle": "Finanzia Deposito Taproot {{network}}",
     "qrTitle": "QR indirizzo di deposito Taproot 2-su-3 verificato",
     "rawTxLabel": "Oppure trasmetti transazione grezza firmata (hex)",
     "rawTxPlaceholder": "020000000001..."

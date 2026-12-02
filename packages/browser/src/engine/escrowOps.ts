@@ -3251,8 +3251,8 @@ export class EscrowOps {
 
     // Pre-validate `--tx-hex` (or active wallet availability) BEFORE `enforceOwnerApprovalGate` so bad calls never consume an approval!
     let foundVout = 0;
+    let decodedTx: Tx | undefined;
     if (params.txHex !== undefined) {
-      let decodedTx: Tx;
       try {
         decodedTx = decodeTx(fromHex(params.txHex.trim().toLowerCase()));
       } catch {
@@ -3276,23 +3276,82 @@ export class EscrowOps {
 
     const outputs: EscrowOutput[] = [{ address: derived.address, sats: depositSats }];
 
-    const gate = await this.enforceOwnerApprovalGate({
-      record: rec,
-      action: "fund",
-      amountSats: depositSats,
-      feeSats: 0,
-      outputs,
-      ownerLinkId: params.ownerLinkId,
-      autoApproveSats: params.autoApproveSats,
-      approvalId: params.approvalId,
-      confirmedOwner: params.confirmedOwner,
-      waitForApproval: params.waitForApproval,
-      approvalTimeoutMs: params.approvalTimeoutMs,
-    });
+    // The approval states the miner fee the deposit really pays (WISP 208 § 2.4), so it is known before the gate: the
+    // connected wallet prepares (and reserves the coins of) the transaction first, and a pasted one is priced from the
+    // coins it spends.
+    type WalletAdapter = typeof this.node.bitcoins.testnet.adapter;
+    let walletSend:
+      | {
+          wallet: WalletAdapter;
+          review: Parameters<WalletAdapter["execute"]>[0];
+          prepared: Parameters<WalletAdapter["execute"]>[1];
+        }
+      | undefined;
+    let feeSats: number;
+    if (decodedTx) {
+      feeSats = (await this.rawFundingFeeSats(m.network, decodedTx, rec.esploraUrl)) ?? 0;
+    } else {
+      const paymentNet =
+        m.network === "mutinynet" ? "signet" : m.network === "testnet4" ? "testnet" : m.network;
+      const target = {
+        method: "bitcoin" as const,
+        network: paymentNet,
+        provider: "onchain",
+        asset: "BTC" as const,
+        unit: "sat" as const,
+        address: derived.address,
+        expiresAt: Date.now() + 15 * 60_000,
+      };
+      const feeCap = Math.max(2_000, Math.ceil(depositSats * 0.1));
+      const wallet = this.node.bitcoins.testnet.adapter;
+      const prep = await wallet.prepare(target, depositSats, feeCap);
+      feeSats = prep.fee;
+      walletSend = {
+        wallet,
+        review: {
+          id: `esc_fund_${m.id}`,
+          method: "bitcoin" as const,
+          network: paymentNet,
+          address: derived.address,
+          amount: depositSats,
+          fee: prep.fee,
+          feeCap,
+          state: "pending" as const,
+          submittedAt: Date.now(),
+        } as unknown as Parameters<WalletAdapter["execute"]>[0],
+        prepared: prep.prepared,
+      };
+    }
+    // A deposit that does not go out now (approval asked or refused) unlocks the coins its preparation reserved.
+    const releaseWalletSend = async () => {
+      if (walletSend) await walletSend.wallet.release?.(walletSend.review, walletSend.prepared).catch(() => {});
+    };
+
+    let gate: Awaited<ReturnType<typeof this.enforceOwnerApprovalGate>>;
+    try {
+      gate = await this.enforceOwnerApprovalGate({
+        record: rec,
+        action: "fund",
+        amountSats: depositSats,
+        feeSats,
+        outputs,
+        ownerLinkId: params.ownerLinkId,
+        autoApproveSats: params.autoApproveSats,
+        approvalId: params.approvalId,
+        confirmedOwner: params.confirmedOwner,
+        waitForApproval: params.waitForApproval,
+        approvalTimeoutMs: params.approvalTimeoutMs,
+      });
+    } catch (err) {
+      await releaseWalletSend();
+      throw err;
+    }
     if (gate.outcome === "pending_owner_approval") {
+      await releaseWalletSend();
       return { status: "pending_owner_approval", escrow: this.viewOf(rec), pendingApproval: gate.pending };
     }
     if (gate.outcome === "approval_required") {
+      await releaseWalletSend();
       return { status: "approval_required", escrow: this.viewOf(rec), preview: gate.preview };
     }
 
@@ -3307,34 +3366,7 @@ export class EscrowOps {
       });
       broadcastTxid = bcast.txid;
     } else {
-      const paymentNet =
-        m.network === "mutinynet" ? "signet" : m.network === "testnet4" ? "testnet" : m.network;
-      const target = {
-        method: "bitcoin" as const,
-        network: paymentNet,
-        provider: "onchain",
-        asset: "BTC" as const,
-        unit: "sat" as const,
-        address: derived.address,
-        expiresAt: Date.now() + 15 * 60_000,
-      };
-      const feeCap = Math.max(2_000, Math.ceil(depositSats * 0.1));
-      const prep = await this.node.bitcoins.testnet.adapter.prepare(target, depositSats, feeCap);
-      const review = {
-        id: `esc_fund_${m.id}`,
-        method: "bitcoin" as const,
-        network: paymentNet,
-        address: derived.address,
-        amount: depositSats,
-        fee: prep.fee,
-        feeCap,
-        state: "pending" as const,
-        submittedAt: Date.now(),
-      };
-      const exec = await this.node.bitcoins.testnet.adapter.execute(
-        review as unknown as Parameters<typeof this.node.bitcoins.testnet.adapter.execute>[0],
-        prep.prepared,
-      );
+      const exec = await walletSend!.wallet.execute(walletSend!.review, walletSend!.prepared);
       broadcastTxid = exec.txid;
     }
 
@@ -3360,6 +3392,30 @@ export class EscrowOps {
       txid: broadcastTxid,
       messageId: sent.messageId,
     };
+  }
+
+  /**
+   * The miner fee a pasted funding transaction pays: the coins it spends (looked up on Esplora) minus its outputs, or
+   * `undefined` when one of those coins can't be read.
+   */
+  private async rawFundingFeeSats(network: EscrowNetwork, tx: Tx, esploraUrl?: string): Promise<number | undefined> {
+    if (tx.inputs.length === 0 || tx.inputs.length > 64) return undefined;
+    const inputs = await Promise.all(
+      tx.inputs.map((input) =>
+        this.esplora.fetchTxOutputSats({
+          network,
+          txid: toHex(Uint8Array.from(input.txid).reverse()),
+          vout: input.vout,
+          esploraUrl,
+          signal: this.abortController.signal,
+        }),
+      ),
+    );
+    if (inputs.some((sats) => sats === undefined)) return undefined;
+    const fee =
+      (inputs as number[]).reduce((sum, sats) => sum + sats, 0) -
+      tx.outputs.reduce((sum, o) => sum + Number(o.value), 0);
+    return Number.isSafeInteger(fee) && fee >= 0 ? fee : undefined;
   }
 
   async escrowRelease(params: EscrowSettleRequest): Promise<EscrowActionResult> {

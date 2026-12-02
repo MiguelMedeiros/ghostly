@@ -1703,7 +1703,7 @@ export function EscrowCard({
                   setFundModalOpen(true);
                 }}
               >
-                {e("actions.fundEscrow")}
+                {e("actions.fundEscrow", { network: networkLabel })}
               </Button>
             )}
             {effectiveState === "funded_mempool" && (
@@ -1926,7 +1926,7 @@ export function EscrowCard({
         )}
       </div>
 
-      {/* Modal 2: Fund Signet Taproot Escrow Sheet */}
+      {/* Modal 2: Fund Taproot Escrow Sheet (on the escrow's own network) */}
       {fundModalOpen && !security.blocked && security.verified && security.derivedAddress && (
         <EscrowModalFrame
           testId="escrow-fund-modal"
@@ -1939,7 +1939,7 @@ export function EscrowCard({
         >
           <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
             <h2 id={modalTitleId} className="m-0 text-base font-semibold">
-              {e("fund.modalTitle")}
+              {e("fund.modalTitle", { network: networkLabel })}
             </h2>
             <span className="rounded-md border border-accent/30 bg-accent/10 px-2 py-0.5 text-xs font-semibold text-accent">
               {networkLabel}
