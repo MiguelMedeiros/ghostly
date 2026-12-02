@@ -122,8 +122,20 @@ function readBalance<T extends number | string>(view: { locked: boolean; read?: 
 }
 
 /**
+ * A Lightning card's or an on-chain wallet's balance, as the app's total counts it (walletTotals `source`): read,
+ * connected and fresh. Before its first read, the view holds the last balance read (`balanceAt`), even one a daemon
+ * read days ago, while it is `connecting`; a read that failed keeps the last one with an `error`. Neither is the
+ * balance now: `null`, with that `status` (`reading` for one connected but not read yet), never an old amount.
+ */
+function sourceBalance(view: { status: string; read?: true; balance?: number; balanceAt?: number; error?: string } | undefined): { balance: number | null; status: string | null } {
+  if (!view) return { balance: null, status: null };
+  if (view.status === "ready" && view.read && view.balance !== undefined && view.balanceAt === undefined && !view.error) return { balance: view.balance, status: view.status };
+  return { balance: null, status: view.status === "ready" ? (view.error ? "error" : "reading") : view.status };
+}
+
+/**
  * One wallet of the deck with its balance, in its own unit. Never a key, a phrase or a token. A balance not read yet
- * is `null`, with `status` saying why (`locked`, `reading`, `error`).
+ * is `null`, with `status` saying why (`locked`, `reading`, `connecting`, `error`).
  */
 export function walletJson(instance: WalletInstanceView, s: EngineState) {
   const view = netView(s, instance.network);
@@ -134,13 +146,14 @@ export function walletJson(instance: WalletInstanceView, s: EngineState) {
       const card = view?.lightnings?.find((c) => c.card === instance.card);
       // Through the mints, the card pays from and into the Cashu balance, which the app's card shows (walletCardData):
       // its own copy is read again only every 15 s, so after a payment it answered the balance from before it.
-      balance = (card?.providerId === CASHU_MINT_SOURCE ? view?.balance : card?.balance) ?? null; status = card?.status ?? null; error = card?.error ?? null;
+      if (card?.providerId === CASHU_MINT_SOURCE) { balance = view?.balance ?? null; status = card.status; } else ({ balance, status } = sourceBalance(card));
+      error = card?.error ?? null;
       break;
     }
     case "arkade": ({ balance, status } = readBalance(view?.ark)); address = view?.ark?.address ?? null; error = view?.ark?.error ?? null; break;
     case "bark": ({ balance, status } = readBalance(view?.bark)); error = view?.bark?.error ?? null; break;
     case "spark": ({ balance, status } = readBalance(view?.spark)); address = view?.spark?.address ?? null; error = view?.spark?.error ?? null; break;
-    case "bitcoin": balance = view?.bitcoin?.balance ?? null; address = view?.bitcoin?.address ?? null; status = view?.bitcoin?.status ?? null; error = view?.bitcoin?.error ?? null; break;
+    case "bitcoin": ({ balance, status } = sourceBalance(view?.bitcoin)); address = view?.bitcoin?.address ?? null; error = view?.bitcoin?.error ?? null; break;
     case "fedimint": {
       // Every federation read, or the balance is not known (the app's total says "?"): one that did not answer could hold the most.
       const federations = view?.fedimint?.federations ?? [];
