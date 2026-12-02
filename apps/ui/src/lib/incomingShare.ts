@@ -1,6 +1,9 @@
 import { useSyncExternalStore } from "react";
 import { LINK_STOP_CHARS } from "@ghostly/core";
-import { linkEnd } from "./parse/links";
+import { tokenizeInline } from "./parse/inline";
+import { link, linkEnd } from "./parse/links";
+import { mdLink } from "./parse/mdlink";
+import type { Segment } from "./parse/types";
 
 /*
  * Something another app shared into Ghostly (the installed web app is a share target): text, a link, images,
@@ -235,7 +238,8 @@ const MAX_LINK_RUN = 4096;
 /**
  * Whether what stands right before `at` lets the link there be one of its own (at most 4 markers looked past), and no
  * link starts earlier in the same run: the bubble reads "https://r.example/»https://a.example/p" as one link to
- * r.example. A run longer than `MAX_LINK_RUN` is taken as such a link, so the url goes in once more.
+ * r.example. A run longer than `MAX_LINK_RUN` is taken as such a link, so the url goes in once more. Where one does
+ * start, the bubble's parser says whether it runs on to `at` (`apartFromLink`).
  */
 function opensLink(text: string, at: number): boolean {
   let before = at - 1;
@@ -245,9 +249,36 @@ function opensLink(text: string, at: number): boolean {
     if (LINK_RUN_END.test(text[start]!)) return true;
     if (at - start > MAX_LINK_RUN) return false;
     LINK_LEAD.lastIndex = start;
-    if (LINK_LEAD.test(text)) return false;
+    if (LINK_LEAD.test(text)) return apartFromLink(text, at);
   }
   return true;
+}
+
+/** Marks `at` while the parser reads its line: a character no link, code span or markdown link stops at. */
+const LINK_AT = "";
+
+/**
+ * Whether the bubble's parser leaves `at` in plain text, not inside an earlier link, code span or markdown link: a
+ * markdown link ("[docs](https://r.example/)(https://a.example/p)") or a code span ("`https://r.example/`(…)") ends the
+ * link before it. Only links and markdown links are looked for, over `at`'s line; a line running past `MAX_LINK_RUN`
+ * either side of it, or a text holding `LINK_AT`, is taken as a link running on, so the url goes in once more.
+ */
+function apartFromLink(text: string, at: number): boolean {
+  const head = text.slice(Math.max(0, at - MAX_LINK_RUN), at);
+  const tail = text.slice(at, at + MAX_LINK_RUN);
+  const headStart = head.lastIndexOf("\n");
+  const tailEnd = tail.indexOf("\n");
+  if ((headStart < 0 && at > MAX_LINK_RUN) || (tailEnd < 0 && at + MAX_LINK_RUN < text.length)) return false;
+  if (head.includes(LINK_AT) || tail.includes(LINK_AT)) return false;
+  const line = head.slice(headStart + 1) + LINK_AT + (tailEnd < 0 ? tail : tail.slice(0, tailEnd));
+  const holder = (segments: Segment[]): Segment | undefined => {
+    for (const segment of segments) {
+      const found = segment.type === "span" ? holder(segment.children) : segment.text.includes(LINK_AT) ? segment : undefined;
+      if (found) return found;
+    }
+    return undefined;
+  };
+  return holder(tokenizeInline(line, [mdLink, link]))?.type === "text";
 }
 
 /**
