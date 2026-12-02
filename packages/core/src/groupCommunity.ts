@@ -3444,9 +3444,10 @@ export class CommunitySession {
     const nick = typeof parsed.nick === "string" ? sanitizeNick(parsed.nick) : undefined;
     // Only from a frame newer than the one the name I hold came from: a catch-up's older message, or one said again
     // under a newer commit, never brings back a name the member changed since.
+    let renamed = false;
     if (nick && raw.ts > (this.state.nickAt?.[raw.s] ?? 0)) {
       (this.state.nickAt ??= {})[raw.s] = raw.ts;
-      if (this.state.nicks[raw.s] !== nick) { this.state.nicks[raw.s] = nick; this.hooks.changed(); }
+      if (this.state.nicks[raw.s] !== nick) { this.state.nicks[raw.s] = nick; renamed = true; this.hooks.changed(); }
     }
     let onRow: boolean | void = false, fleeting = false;
     if (text !== undefined) {
@@ -3484,8 +3485,11 @@ export class CommunitySession {
     // A hint (`hooks.fleeting`) is passed on, never kept.
     if (!fleeting) this.keep(raw);
     if (onRow === true) this.onRows.set(storeKey(raw), id);
-    // The message itself is stored already; what changed here (seen, store) is saved in a batch.
-    this.persistSoon();
+    // The message itself is stored already; what changed here (seen, store) is saved in a batch. A hint changes only
+    // `seen`, which goes with the next save: a call's heartbeats wrote the whole record (the chain, up to ~0.9 MB) about
+    // once a second on every member for the whole call. Lost to a kill, its number is a gap no one fills, as for a
+    // member away during the call.
+    if (!fleeting || renamed) this.persistSoon();
     return true;
   }
 
