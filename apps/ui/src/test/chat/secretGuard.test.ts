@@ -704,14 +704,21 @@ describe("how long it takes", () => {
 
 describe("a text of several MiB in one run (an escrow's terms file, read before only its hash goes)", { timeout: 60_000 }, () => {
   const MiB = 1024 * 1024;
-  /** One read, and how long it took in ms. */
-  const timed = (text: string) => {
+  /**
+   * A bound against a hang only, not a measure of speed: a read takes ~0.3 s here and was 1.2 s on a CI runner (about
+   * 3x slower, and shared), so a bound near that fails a sound scanner, and a ratio of two sizes' times failed on
+   * parallel suites when GC paused on one of them only. What these guard is the RangeError, which no time tells.
+   */
+  const HANG = 15_000;
+  /** One read, held to the hang bound. */
+  const read = (text: string) => {
     const start = performance.now();
     const found = findSecret(text);
-    return { found, ms: performance.now() - start };
+    expect(performance.now() - start).toBeLessThan(HANG);
+    return found;
   };
   // Each was a RangeError ("Maximum call stack size exceeded") from a pattern that kept a place to come back to for
-  // every character of the run, or took seconds; each is one pass over the text now. 1 s is far above what it takes.
+  // every character of the run, or took seconds; each is one pass over the text now.
   it.each([
     ["hex", "ab".repeat(3 * MiB)],
     ["base64", "QUJD".repeat(1.5 * MiB)],
@@ -720,20 +727,16 @@ describe("a text of several MiB in one run (an escrow's terms file, read before 
     ["base64 after a macaroon's start", `AgE${"QUJD".repeat(1.5 * MiB)}`],
     ["one Japanese word", "あ".repeat(6 * MiB)],
     ["one Latin word in text that is not all Latin-1", `${"x".repeat(6 * MiB)}あ`],
-  ])("6 MiB of %s are read without a secret, in well under a second", (_, text) => {
-    const { found, ms } = timed(text);
-    expect(found).toBeNull();
-    expect(ms).toBeLessThan(1000);
+  ])("6 MiB of %s are read without an error or a secret", (_, text) => {
+    expect(read(text)).toBeNull();
   });
 
   // Twelve numbers, so the text is read for a numbered list too; a word of 4 Mi letters ran a list's pattern out of stack.
   it.each([
     ["whose last word is", `${"1. あ\n".repeat(11)}12. ${"あ".repeat(4 * MiB)}`],
     ["with the numbers after its words, whose first word is", `${"あ".repeat(4 * MiB)} (1)${" あ (2)".repeat(11)}`],
-  ])("a numbered list %s 4 Mi Japanese letters is read without a secret, in well under a second", (_, text) => {
-    const { found, ms } = timed(text);
-    expect(found).toBeNull();
-    expect(ms).toBeLessThan(1000);
+  ])("a numbered list %s 4 Mi Japanese letters is read without an error or a secret", (_, text) => {
+    expect(read(text)).toBeNull();
   });
 
   it.each([
@@ -743,9 +746,7 @@ describe("a text of several MiB in one run (an escrow's terms file, read before 
     ["a macaroon", MACAROON_HEX, { kind: "node-login" }],
   ])("%s at the end of 6 MiB of hex, base64 or short words is still found", (_, secret, kind) => {
     for (const before of ["ab".repeat(3 * MiB), "QUJD".repeat(1.5 * MiB), "a ".repeat(3 * MiB)]) {
-      const { found, ms } = timed(`${before} ${secret}`);
-      expect(found).toEqual(kind);
-      expect(ms).toBeLessThan(1000);
+      expect(read(`${before} ${secret}`)).toEqual(kind);
     }
   });
 
@@ -753,11 +754,9 @@ describe("a text of several MiB in one run (an escrow's terms file, read before 
     // 30,000 proofs of 1 sat: a bound on the token's length would miss it, or read only its start.
     const token = cashuA(Array<number>(30_000).fill(1));
     expect(token.length).toBeGreaterThan(5 * MiB);
-    const { found, ms } = timed(`terms: ${token}`);
-    expect(found).toEqual({ kind: "cashu", amount: 30_000, unit: "sat" });
-    expect(ms).toBeLessThan(1000);
+    expect(read(`terms: ${token}`)).toEqual({ kind: "cashu", amount: 30_000, unit: "sat" });
     // One that does not decode is still asked about, without its amount.
-    expect(timed(`cashuB${"QUJD".repeat(1.5 * MiB)}`)).toMatchObject({ found: { kind: "cashu", amount: null, unit: "sat" } });
+    expect(read(`cashuB${"QUJD".repeat(1.5 * MiB)}`)).toEqual({ kind: "cashu", amount: null, unit: "sat" });
   });
 });
 

@@ -12,20 +12,26 @@ import { secretIn } from "../src/statusCards";
 const MiB = 1024 * 1024;
 const SEED = "legal winner thank year wave sausage worth useful legal winner thank yellow";
 const TEXTS: [string, string][] = [["hex", "ab".repeat(3 * MiB)], ["base64", "QUJD".repeat(1.5 * MiB)], ["short words", "a ".repeat(3 * MiB)]];
+/**
+ * A bound against a hang only, not a measure of speed: secretIn on 6 MiB of short words takes ~1 s here and took 3.5 s
+ * on a CI runner (about 3x slower, and shared), so a bound near that fails a sound guard. What these guard is the
+ * RangeError, which no time tells.
+ */
+const HANG = 15_000;
 
-const timed = <T>(read: () => T): { value: T; ms: number } => {
+/** What `read` returns, held to the hang bound. */
+const unhung = <T>(read: () => T): T => {
   const start = performance.now();
   const value = read();
-  return { value, ms: performance.now() - start };
+  expect(performance.now() - start).toBeLessThan(HANG);
+  return value;
 };
 
 describe("the secret guard on a text of several MiB", { timeout: 60_000 }, () => {
-  it.each(TEXTS)("6 MiB of %s go through guardText and secretIn without an error, and in about a second", (_, text) => {
-    expect(timed(() => guardText(text, false, "terms", "propose it")).ms).toBeLessThan(1000);
-    const card = timed(() => secretIn({ title: "terms", items: [text] }));
-    expect(card.value).toBeNull();
-    // It reads the text twice, as given and as a card carries it (~1 s for the short words here; it took 6 s).
-    expect(card.ms).toBeLessThan(3000);
+  it.each(TEXTS)("6 MiB of %s go through guardText and secretIn without an error", (_, text) => {
+    expect(() => unhung(() => guardText(text, false, "terms", "propose it"))).not.toThrow();
+    // It reads the text twice, as given and as a card carries it.
+    expect(unhung(() => secretIn({ title: "terms", items: [text] }))).toBeNull();
   });
 
   it.each(TEXTS)("a seed at the end of 6 MiB of %s is still refused", (_, text) => {
