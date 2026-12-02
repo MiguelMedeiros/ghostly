@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LinkView, PublicProfileView } from "@ghostly/browser/shared/types";
 import { MobileTabBar } from "../../components/MobileTabBar";
 import { ComposerIdentityPicker } from "../../components/identities/ComposerIdentities";
+import { ContactIdentitiesPanel } from "../../components/identities/ContactIdentitiesPanel";
 import { IdentityStack } from "../../components/identities/ContactMarks";
 import { IdentityProofsSection } from "../../components/identities/IdentityProofsSection";
 import { fakeEngine, linkView } from "../fakeEngine";
@@ -77,6 +78,19 @@ describe("one of my proofs at its expiry, with nothing new from the engine about
       expect(status()).toHaveTextContent("Expired");
     });
 
+    it("counts its last days down a day at a time, with nothing new from the engine", () => {
+      const { engine } = show();
+      act(() => engine.update({ identityProofs: [weekAway()] }));
+      advance(61_000);
+      expect(status()).toHaveTextContent("Expires in 7 days");
+      expect(card()).toHaveTextContent("Expires in 7 days");
+      advance(DAY * 1000);
+      expect(status()).toHaveTextContent("Expires in 6 days");
+      advance(5 * DAY * 1000);
+      expect(status()).toHaveTextContent("Expires in 1 day");
+      expect(card()).toHaveTextContent("Expires in 1 day");
+    });
+
     it("sets no timer while none of the proofs can change, and stops its timer when the page goes", () => {
       const { engine, unmount } = show();
       // The section's own timers (the chat names' 3-second read) are not the clock's.
@@ -136,5 +150,22 @@ describe("one of my proofs at its expiry, with nothing new from the engine about
     advance(120_000);
     expect(within(screen.getByTestId("identity-panel")).getByTestId("identity-panel-status")).toHaveTextContent("Expired");
     expect(draws - before).toBe(0);
+  });
+});
+
+describe("a contact's proof in its last days, with nothing new from the engine about it", () => {
+  beforeEach(() => { vi.useFakeTimers({ now: new Date("2026-12-01T12:00:00Z") }); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("its card in their identities panel counts the days down", () => {
+    const { engine } = renderApp(<ContactIdentitiesPanel peerKey={PEER} name="Alice" onClose={() => {}} />);
+    // Checked 30 days ago, with a week and a minute left: its last week starts in a minute.
+    const received = receivedView({ verifiedAt: now() - 30 * DAY, expiresAt: now() + 7 * DAY + 60 });
+    act(() => engine.update({ links: [linkView({ id: "link-1", peerPubKeyZ32: PEER, identities: identitiesView({ received: [received] }) })] }));
+    const panel = () => screen.getByTestId("chat-identities");
+    advance(61_000);
+    expect(panel()).toHaveTextContent("Expires in 7 days");
+    advance(3 * DAY * 1000);
+    expect(panel()).toHaveTextContent("Expires in 4 days");
   });
 });
