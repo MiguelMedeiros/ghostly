@@ -220,6 +220,7 @@
     "testSatsUnit": "test sats",
     "testMoneyBadge": "Test coins · No real money",
     "amountMinHint": "Minimum amount is {{min}} sats.",
+    "amountMaxHint": "Maximum amount is {{max}} {{unit}}.",
     "descriptionLabel": "Agreement description",
     "descriptionPlaceholder": "Delivery of icon pack",
     "guaranteeReleaseTitle": "Releases on your OK",

@@ -104,6 +104,7 @@ export function ProtectedPaymentView({
   const nav = useAppNavigation();
   const location = useLocation();
   const amountInputId = useId();
+  const amountHintId = useId();
   const descInputId = useId();
   const groupSelectId = useId();
 
@@ -329,6 +330,15 @@ export function ProtectedPaymentView({
     Number.isSafeInteger(amountSats) &&
     amountSats >= ESCROW_LIMITS.dustSats &&
     amountSats <= ESCROW_LIMITS.maxSats;
+  const satsUnit = s(ESCROW_MAINNET_ENABLED ? "simple.satsUnit" : "simple.testSatsUnit");
+  const amountHint =
+    amountField.problem && amountField.hint
+      ? amountField.hint
+      : rawAmountDigits !== "" && !amountValid
+        ? amountSats > ESCROW_LIMITS.maxSats
+          ? s("simple.amountMaxHint", { max: formatAmount(ESCROW_LIMITS.maxSats, language), unit: satsUnit })
+          : s("simple.amountMinHint", { min: formatAmount(ESCROW_LIMITS.dustSats, language) })
+        : null;
 
   const trimmedDescription = stripUnsafeFormatChars(description);
   const hasParticipants = useGroupRoster ? Boolean(activeGroup && activeSellerMember) : Boolean(activeContactSeller);
@@ -796,6 +806,8 @@ export function ProtectedPaymentView({
             autoComplete="off"
             spellCheck={false}
             value={amountField.text}
+            aria-invalid={amountHint ? true : undefined}
+            aria-describedby={amountHint ? amountHintId : undefined}
             onChange={(e) => amountField.change(e.target.value)}
             className="w-full min-w-0 bg-transparent text-2xl sm:text-3xl font-extrabold tracking-tight text-text-primary placeholder-text-muted focus:outline-none"
           />
@@ -803,7 +815,7 @@ export function ProtectedPaymentView({
             data-testid="pls-protected-amount-unit"
             className={`shrink-0 text-sm font-bold ${ESCROW_MAINNET_ENABLED ? "text-accent" : "text-test-money-ink"}`}
           >
-            {s(ESCROW_MAINNET_ENABLED ? "simple.satsUnit" : "simple.testSatsUnit")}
+            {satsUnit}
           </span>
         </div>
 
@@ -829,13 +841,9 @@ export function ProtectedPaymentView({
           })}
         </div>
 
-        {amountField.problem && amountField.hint ? (
-          <p data-testid="pls-protected-amount-hint" className="text-xs text-danger-ink [overflow-wrap:anywhere]">
-            {amountField.hint}
-          </p>
-        ) : rawAmountDigits !== "" && !amountValid ? (
-          <p data-testid="pls-protected-amount-hint" className="text-xs text-danger-ink [overflow-wrap:anywhere]">
-            {s("simple.amountMinHint", { min: formatAmount(ESCROW_LIMITS.dustSats, language) })}
+        {amountHint ? (
+          <p id={amountHintId} data-testid="pls-protected-amount-hint" className="text-xs text-danger-ink [overflow-wrap:anywhere]">
+            {amountHint}
           </p>
         ) : null}
       </section>
