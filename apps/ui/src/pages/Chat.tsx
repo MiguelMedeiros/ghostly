@@ -121,6 +121,7 @@ import { useIncomingCallNotice } from "../hooks/useIncomingCallNotice";
 import { useChatLink } from "../hooks/useChatLink";
 import { useSameValue } from "../hooks/useSameValue";
 import { useHandler } from "../hooks/useHandler";
+import { Notice } from "../components/ui/Notice";
 import { useEngineValue } from "../lib/engineState";
 import { useTypingSender } from "../hooks/useTyping";
 import { ChatSubtitle } from "../components/TypingIndicator";
@@ -917,15 +918,24 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   const cardRows = useMemo(() => pickCardRow(messages), [pickCardRow, messages]);
   const goingCards = useMemo(() => goingCardCount(cardEntries(cardRows)), [cardRows]);
   useEffect(() => { setTasksOpen(false); setShowMore(false); }, [sessionId]);
+  // A reaction or a pin the engine refuses (limited mode, a compatibility chat) shows nothing on the row: why is said
+  // in the chat's notice, as a group's, for the chat it was about (another chat opened on this page shows none).
+  const [refused, setRefused] = useState<{ sessionId: string; problem: Problem } | null>(null);
+  const refusal = refused?.sessionId === sessionId ? refused.problem : null;
+  const sayRefusal = (call: Promise<{ error?: string | null }>) => {
+    const about = sessionId;
+    setRefused(null);
+    void call.then(result => { if (result.error) throw new Error(result.error); }).catch(e => setRefused({ sessionId: about, problem: problemText(e, t) }));
+  };
   // Reactions (WISP 400 § Reactions): the engine keeps them and tells the contact; a failure leaves the chips as they were.
   const react = useHandler((messageId: string, emoji: string) => {
-    if (chatLink?.id) void engine.call("react", { linkId: chatLink.id, messageId, emoji }).catch(() => {});
+    if (chatLink?.id) sayRefusal(engine.call("react", { linkId: chatLink.id, messageId, emoji }));
   });
   const reactionName = useCallback((by: string) => by === "peer" ? lineName : by.slice(0, 8), [lineName]);
   // The pinned message (WISP 400 § Pinned message): one per chat; the engine keeps it and tells the contact.
   const pin = paired ? chatLink?.pin : undefined;
   const pinMessage = useHandler((messageId: string | undefined, remove: boolean = false) => {
-    if (chatLink?.id) void engine.call("pinMessage", { linkId: chatLink.id, messageId, remove }).catch(() => {});
+    if (chatLink?.id) sayRefusal(engine.call("pinMessage", { linkId: chatLink.id, messageId, remove }));
   });
   const pinRow = useHandler((message: ChatMessage) => pinMessage(message.id, replyTarget(message) === pin?.id));
   const saveRow = useHandler((messageId: string) => {
@@ -1321,6 +1331,9 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
       <ChatSearchBar search={search} nameOf={m => nameOf(m.sender === "me" ? "me" : "peer") ?? shownName} appCards={appCards} />
       {appHere && <ChatAppResumeSlot linkId={appHere} />}
       <PinnedBar pin={pin} index={quoteIndex} onUnpin={() => pinMessage(undefined, true)} returnFocus={optionsRef} appCards={appCards} installed={installed} />
+      {refusal && <div role="status" data-testid="chat-notice" className="px-4 py-2 text-xs bg-surface-alt text-text-secondary border-b border-border">
+        <Notice problem={refusal} className="text-xs" />
+      </div>}
       <EscrowBarSlot linkId={paired ? chatLink?.id : undefined} returnFocus={optionsRef} />
 
       <PeerServices peerPubKey={params.peerPubKeyB64} showLink={!paired} onManage={() => setShowServices(true)} />
