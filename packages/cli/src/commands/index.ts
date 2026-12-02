@@ -119,9 +119,10 @@ function usageNames(usage: string): (string | undefined)[] {
  * unset variable in a script), before the profile opens. A leading `name?` is optional: it is given only when every
  * required one is there too (`file accept [<chat>] <file>`). A trailing `name...` takes the rest and needs at least
  * one word that is not ""; `name...?` may take none (text from stdin, `chat rename`'s name back to the contact's).
- * One that takes a few words (`words`) is refused any other the same way, named as the usage shows it (`<type>`).
+ * One that takes a few words (`words`) is refused any other the same way, named as the usage shows it (`<type>`),
+ * with what to do instead when the command says (`wordHints`).
  */
-export function positionals(command: { usage: string; args?: string[]; words?: Record<string, readonly string[]> }, values: readonly string[]): Record<string, string | undefined> {
+export function positionals(command: Pick<Command, "usage" | "args" | "words" | "wordHints">, values: readonly string[]): Record<string, string | undefined> {
   let names = command.args ?? [];
   const optional = leadingOptionals(names);
   let skip = 0;
@@ -147,7 +148,8 @@ export function positionals(command: { usage: string; args?: string[]; words?: R
     if (words && !words.includes(values[i])) {
       // A usage that spells the words out (`<auto|dht|...>`) names the argument by its own name.
       const placeholder = shown[i + skip] && !shown[i + skip]!.includes("|") ? shown[i + skip] : name;
-      throw new CliError("usage", `<${placeholder}> takes ${listed(words)}, not ${shownValue(values[i])}`);
+      const hint = command.wordHints?.[name]?.(values[i]);
+      throw new CliError("usage", `<${placeholder}> takes ${listed(words)}, not ${shownValue(values[i])}${hint ? `: ${hint}` : ""}`);
     }
     out[name] = values[i];
   }
