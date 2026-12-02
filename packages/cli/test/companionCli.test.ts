@@ -177,6 +177,9 @@ describe("CompanionManager unit, storage permissions, and Mainnet safety boundar
       const renamed = links.map((link, i) => (i === 7 ? { ...link, label: "Renamed" } : link));
       hub.sink.post({ kind: "state", state: stateOf(renamed) });
       expect(contactLookups().filter((itemId) => itemId !== `contact:${links[7]!.id}`)).toEqual([]);
+      // A chat gone from a state and back with the view it had: the companion forgot its shape, so it is taken again.
+      hub.sink.post({ kind: "state", state: stateOf(renamed.filter((_, i) => i !== 9)) });
+      hub.sink.post({ kind: "state", state: stateOf(renamed) });
     } finally {
       lookups.mockRestore();
     }
@@ -187,6 +190,7 @@ describe("CompanionManager unit, storage permissions, and Mainnet safety boundar
     const contacts = saved.snapshot.scopes.contacts!.log;
     expect(contacts.filter((r) => r.payload.chat === links[7]!.id).map((r) => r.payload.label)).toEqual(["Renamed"]);
     expect(new Set(contacts.map((r) => r.payload.chat)).size).toBe(300);
+    expect(contacts.find((r) => r.payload.chat === links[9]!.id)).toMatchObject({ kind: "contact.upsert", payload: { label: "Contact 9" } });
     await manager.close();
   });
 
