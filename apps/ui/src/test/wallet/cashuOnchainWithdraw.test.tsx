@@ -492,6 +492,31 @@ describe("CashuWallet Layer 1 withdrawal UI, BDK 1-tap target, fee breakdown, an
     expect(screen.queryByTestId("cashu-onchain-quote")).toBeNull();
   });
 
+  it.each([
+    ["one mint", "Not enough spendable Cashu sats at mint-c.example (need 50620 sats, have 45000 sats)"],
+    [
+      "several mints",
+      "No one Cashu mint that pays out on-chain holds enough for this withdrawal: the fullest has 45000 sats (mint-a.example 40000, mint-c.example 45000)",
+    ],
+  ])("says not enough sats at one mint (%s), naming the most one that can pay holds, instead of the generic failure", async (_case, message) => {
+    const quoteSpy = vi.fn(async () => {
+      throw Object.assign(
+        new Error(message),
+        { name: "CashuOnchainSwapError", code: "insufficient_funds" },
+      );
+    });
+    const { user } = renderCashuCard("testnet", { quoteCashuToOnchain: quoteSpy });
+    await user.click(screen.getByRole("tab", { name: "Send" }));
+    fireEvent.change(screen.getByTestId("wallet-pay-input"), { target: { value: TESTNET_BECH32 } });
+    await user.type(screen.getByTestId("cashu-onchain-amount"), "50000");
+    await user.click(screen.getByTestId("cashu-onchain-quote-btn"));
+    const notice = await screen.findByTestId("cashu-onchain-error");
+    expect(notice).toHaveTextContent("Not enough sats at one mint for this withdrawal.");
+    expect(notice).toHaveTextContent(/the most one that can pay it holds is 45,000 (test )?sats/i);
+    expect(notice).not.toHaveTextContent("Could not prepare Bitcoin withdrawal.");
+    expect(notice).not.toHaveTextContent("This mint can't pay out to Bitcoin directly.");
+  });
+
   it("preserves continuous keyboard focus across BDK pill, Review withdrawal, Cancel, Withdraw, and Done without dropping to BODY", async () => {
     const quoteSpy = vi.fn(async () => makeBoltzQuote("testnet", TESTNET_TAPROOT, "bdk", 25_000));
     const withdrawSpy = vi.fn(
