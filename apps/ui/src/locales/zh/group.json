@@ -207,6 +207,8 @@
   },
   "makeAdmin": {
     "body": "你将不再是管理员。之后只有 {{name}} 能重命名群组、更换头像和链接、邀请或移除成员，以及把管理员身份交还给你。",
+    "invitesWithdrawn": "你对 {{names}} 的邀请将被撤回。{{name}} 可以重新邀请。",
+    "invitesWithdrawn_one": "你对 {{names}} 的邀请将被撤回。{{name}} 可以重新邀请。",
     "title": "让 {{name}} 成为管理员？"
   },
   "member": {
