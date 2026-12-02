@@ -252,10 +252,12 @@ describe("GroupCallP2PBoard", () => {
   /**
    * Members on boards of their own: `settled` in the call for 30 s, then `newcomers` all join at once (each saw only the
    * settled ones), every board hearing the others' joins in the order `orderOf` gives it, and a `watcher` out of the
-   * call too. Then those who gave way say a heartbeat their page had not held back, and leave; everyone in says
-   * heartbeats. What each one works out the call to be: the others its board holds, and itself while it is in.
+   * call too. `fresh`: the settled ones are in for 2 minutes, and the newcomers' and the watcher's boards (an app just
+   * started, or back after a reconnect) hear them first by one round of heartbeats, 2 s before the joins. Then those who
+   * gave way say a heartbeat their page had not held back, and leave; everyone in says heartbeats. What each one works
+   * out the call to be: the others its board holds, and itself while it is in.
    */
-  function crossing(settled: readonly string[], newcomers: readonly string[], orderOf: (board: string, joins: string[]) => string[]) {
+  function crossing(settled: readonly string[], newcomers: readonly string[], orderOf: (board: string, joins: string[]) => string[], fresh = false) {
     let now = 1_000_000, seq = 1;
     const watcher = key();
     const boards = new Map([...settled, ...newcomers, watcher].map((k) => [k, new GroupCallP2PBoard(() => now)] as const));
@@ -265,8 +267,11 @@ describe("GroupCallP2PBoard", () => {
       seq++;
       return verdicts;
     };
-    for (const k of settled) { expect(boards.get(k)!.join(k)).toBe(true); say(k, "join"); now += 100; }
-    for (let i = 0; i < P2P_CALL_CROSSING_MS / P2P_CALL_HEARTBEAT_MS; i++) { now += P2P_CALL_HEARTBEAT_MS; for (const k of settled) say(k, "heartbeat"); }
+    const early = fresh ? settled : [...boards.keys()];
+    for (const k of settled) { expect(boards.get(k)!.join(k)).toBe(true); say(k, "join", early); now += 100; }
+    const rounds = (fresh ? 120_000 : P2P_CALL_CROSSING_MS) / P2P_CALL_HEARTBEAT_MS;
+    for (let i = 1; i <= rounds; i++) { now += P2P_CALL_HEARTBEAT_MS; for (const k of settled) say(k, "heartbeat", i < rounds ? early : boards.keys()); }
+    if (fresh) now += 2_000;
     for (const k of newcomers) expect(boards.get(k)!.join(k)).toBe(true);
     for (const [k] of boards) for (const from of orderOf(k, newcomers.filter((n) => n !== k))) { say(from, "join", [k]); now += 50; }
     const out = newcomers.filter((k) => !boards.get(k)!.joined);
@@ -274,14 +279,14 @@ describe("GroupCallP2PBoard", () => {
     for (const k of out) say(k, "leave");
     for (let i = 0; i < 3; i++) { now += P2P_CALL_HEARTBEAT_MS; for (const k of [...settled, ...newcomers]) if (boards.get(k)!.joined) say(k, "heartbeat"); }
     const call = (k: string) => [...boards.get(k)!.participants().map((p) => p.member), ...(boards.get(k)!.joined ? [k] : [])].sort();
-    return { out, calls: [...boards.keys()].map(call) };
+    return { out, calls: [...boards.keys()].map(call), boards };
   }
 
   /** Every permutation of `xs`. */
   const permutations = <T,>(xs: readonly T[]): T[][] => xs.length <= 1 ? [[...xs]] : xs.flatMap((x, i) => permutations([...xs.slice(0, i), ...xs.slice(i + 1)]).map((rest) => [x, ...rest]));
 
   it("two joins that cross into a call of 7: every member works out the same 8, whatever order it heard them in", () => {
-    for (let draw = 0; draw < 4; draw++) {
+    for (const fresh of [false, true]) for (let draw = 0; draw < 4; draw++) {
       const settled = Array.from({ length: MAX_P2P_GROUP_CALL_PEERS - 1 }, key), newcomers = [key(), key()];
       const first = [...newcomers].sort()[0];
       const expected = [...settled, first].sort();
@@ -291,7 +296,7 @@ describe("GroupCallP2PBoard", () => {
         const { out, calls } = crossing(settled, newcomers, (board, joins) => {
           const bit = hearers.indexOf(board);
           return joins.length === 2 && ((bit === -1 ? orders >> 7 : orders >> bit) & 1) ? [...joins].reverse() : joins;
-        });
+        }, fresh);
         expect(out).toEqual(newcomers.filter((k) => k !== first));
         for (const c of calls) expect(c).toEqual(expected);
       }
@@ -301,13 +306,48 @@ describe("GroupCallP2PBoard", () => {
   it("three joins that cross into a call of 6: the two whose keys sort first are in, on every member", () => {
     let seed = 7;
     const random = () => { seed = (seed * 1_103_515_245 + 12_345) % 2 ** 31; return seed / 2 ** 31; };
-    for (let draw = 0; draw < 200; draw++) {
+    for (const fresh of [false, true]) for (let draw = 0; draw < 200; draw++) {
       const settled = Array.from({ length: MAX_P2P_GROUP_CALL_PEERS - 2 }, key), newcomers = [key(), key(), key()];
       const expected = [...settled, ...[...newcomers].sort().slice(0, 2)].sort();
-      const { out, calls } = crossing(settled, newcomers, (_board, joins) => { const all = permutations(joins); return all[Math.floor(random() * all.length)]; });
+      const { out, calls } = crossing(settled, newcomers, (_board, joins) => { const all = permutations(joins); return all[Math.floor(random() * all.length)]; }, fresh);
       expect(out).toEqual([[...newcomers].sort()[2]]);
       for (const c of calls) expect(c).toEqual(expected);
     }
+  });
+
+  it("two joins from apps that only just heard a call of 7 settled for 2 minutes (keys sorting after both): the same 8 everywhere", () => {
+    const [h, i, ...settled] = Array.from({ length: MAX_P2P_GROUP_CALL_PEERS + 1 }, key).sort();
+    for (const order of [[h, i], [i, h]]) {
+      // h and i open the app (or come back after a reconnect), hear one round of heartbeats, and join 2 s later.
+      const { out, calls, boards } = crossing(settled, [h, i], (_board, joins) => order.filter((k) => joins.includes(k)), true);
+      // The settled members were in long before this board heard them: none of them gives way, on h's board either.
+      expect(boards.get(h)!.joined).toBe(true);
+      expect(boards.get(h)!.participants().map((p) => p.member).sort()).toEqual([...settled].sort());
+      // i gives way on its own app too, and each of its heartbeats is refused by every member (checked in `crossing`).
+      expect(boards.get(i)!.joined).toBe(false);
+      expect(out).toEqual([i]);
+      for (const c of calls) expect(c).toEqual([...settled, h].sort());
+    }
+  });
+
+  it("only a join this board heard counts as crossing: a session first heard by heartbeat, or this app's own heartbeat, does not give way", () => {
+    const [h, ...keys] = Array.from({ length: MAX_P2P_GROUP_CALL_PEERS + 1 }, key).sort();
+    const mine = keys.pop()!;
+    // This app (its key sorts last) is back after its engine started again: its page's heartbeat takes its place.
+    const { b, tick } = board();
+    for (const k of keys) b.receive(k, presence("heartbeat", 5, "session-xx"));
+    expect(b.join(mine, "heartbeat")).toBe(true);
+    tick(1_000);
+    expect(b.receive(h, presence("join", 1, "session-h"))).toBe("full");
+    expect(b.joined).toBe(true);
+    expect(b.participants().map((p) => p.member).sort()).toEqual([...keys].sort());
+    // Its own join is one it heard: there it gives way to h.
+    const fresh = board();
+    for (const k of keys) fresh.b.receive(k, presence("heartbeat", 5, "session-xx"));
+    expect(fresh.b.join(mine)).toBe(true);
+    fresh.tick(1_000);
+    expect(fresh.b.receive(h, presence("join", 1, "session-h"))).toBe("ok");
+    expect(fresh.b.joined).toBe(false);
   });
 
   it("weighs a refused member's heartbeat again: one refused while a place was still taken gets in over a later join", () => {

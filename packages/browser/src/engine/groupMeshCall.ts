@@ -100,7 +100,7 @@ export class GroupMeshCalls {
     let own = this.own.get(groupId);
     // A join, or a heartbeat of a session this side does not hold (the engine started again during the call): it takes a place.
     if (!own || own.sessionId !== said.sessionId) {
-      if (!this.board(groupId).join(group.myKey)) return false;
+      if (!this.board(groupId).join(group.myKey, said.action)) return false;
       own = { sessionId: said.sessionId, seq: 0, saidAt: 0, mic: false, camera: false, screen: false };
       this.own.set(groupId, own);
     }
