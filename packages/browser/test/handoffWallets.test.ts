@@ -110,6 +110,14 @@ describe("wallets that move", () => {
     }
   });
 
+  it("a source whose last read said 0 and whose reads now fail is not known to be empty", () => {
+    const failed = "Could not read the balance: x";
+    for (const network of [{ lightnings: [card({ mode: "mainnet", balance: 0, error: failed })] }, { bitcoin: bitcoin({ mode: "mainnet", balance: 0, error: failed }) }]) {
+      expect(plan(view(network)).refusal, JSON.stringify(network)).toMatchObject({ why: "loading", network: "mainnet" });
+      expect(why(view({}, network)), `testnet ${JSON.stringify(network)}`).toBe("loading");
+    }
+  });
+
   it("LND with a pinned certificate stays home, except when a Desktop takes the profile", () => {
     const pinned = view({}, { lightnings: [card({ card: "lnd", providerId: "lnd", balance: 50 })] });
     const lnd = { pinned: new Set(["lightning:testnet:lnd"]) };
