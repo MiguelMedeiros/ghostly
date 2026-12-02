@@ -468,23 +468,27 @@ export function PlsEscrowStudio({
         </div>
       </header>
 
-      {/* Scrollable Studio Body */}
-      {mode === "simple" ? (
-        <div data-testid="pls-studio-body" className="flex flex-col flex-1 min-h-0 overflow-y-auto px-4 py-3.5 space-y-3.5 min-w-0">
-          {chat?.blocked && (
-            <Notice tone="error" testId="pls-chat-blocked">
-              <span className="[overflow-wrap:anywhere]">{s("chatBlockedNotice")}</span>
-            </Notice>
-          )}
-          <ProtectedPaymentView
-            chat={chat}
-            marketEntries={marketEntries}
-            onClose={onClose}
-            s={s}
-            language={language}
-          />
-        </div>
-      ) : (
+      {/* Scrollable Studio Body. Protected Payment stays mounted, hidden, while Developer tools show: a look at them keeps
+          the amount, description and people already chosen. */}
+      <div
+        data-testid={mode === "simple" ? "pls-studio-body" : undefined}
+        hidden={mode !== "simple"}
+        className="flex flex-col flex-1 min-h-0 overflow-y-auto px-4 py-3.5 space-y-3.5 min-w-0"
+      >
+        {chat?.blocked && (
+          <Notice tone="error" testId="pls-chat-blocked">
+            <span className="[overflow-wrap:anywhere]">{s("chatBlockedNotice")}</span>
+          </Notice>
+        )}
+        <ProtectedPaymentView
+          chat={chat}
+          marketEntries={marketEntries}
+          onClose={onClose}
+          s={s}
+          language={language}
+        />
+      </div>
+      {mode === "advanced" && (
         <div data-testid="pls-studio-body" className="flex-1 min-h-0 overflow-y-auto px-4 py-3.5 space-y-3.5 min-w-0">
           <p className="text-xs text-text-secondary [overflow-wrap:anywhere]">{s("subtitle")}</p>
           {/* Persistent Testnet / Signet Only Policy Banner */}
