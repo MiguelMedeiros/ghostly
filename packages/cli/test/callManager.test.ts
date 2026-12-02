@@ -1525,6 +1525,36 @@ describe("two call managers", { timeout: 60_000 }, () => {
     await b.calls.stopAll();
   });
 
+  // A contact whose app offers again each time call answer makes a connection: up to MAX_REDIALS new ones, as an
+  // answered call's `reanswer`, not one per offer for as long as they come (the call has no timer until its answer goes out).
+  it("a caller who calls again at every connection call answer makes: it answers on at most MAX_REDIALS new ones", async () => {
+    let codecs = 0, made = 0, sent = 0;
+    let offerAgain: (() => void) | null = null;
+    // A connection's audio takes two codecs, its encoder then its decoder: once a connection, at its decoder.
+    const hooked = async () => {
+      const real = await loadCallStack();
+      if (typeof real === "string") return real;
+      return { ...real, opus: (rate: Parameters<CallStack["opus"]>[0]) => { if (++codecs % 2 === 0) offerAgain?.(); return real.opus(rate); } };
+    };
+    const { a, b } = pairOfManagers({ b: hooked });
+    await a.calls.start("chat-ab", {});
+    const first = await until(() => b.events.find((e) => e.type === "call.incoming")).catch(diagnose(a, b));
+    const [offer] = signalsOf(a, "o").map((s) => JSON.parse(s!));
+    offerAgain = () => {
+      if (b.calls.get(first.call as string).state !== "connecting") return;
+      made++;
+      // Stops past 3 x MAX_REDIALS, so a side with no bound still ends the test.
+      if (sent < 3 * MAX_REDIALS) b.calls.onSignal("chat-ba", heardCallSignal(JSON.stringify({ ...offer, ts: offer.ts + 1000 * ++sent }), Date.now()));
+    };
+    await expect(b.calls.answer(undefined, {})).resolves.toMatchObject({ call: first.call, state: "connecting" });
+    offerAgain = null;
+    expect(made).toBe(1 + MAX_REDIALS);
+    // The answer names the last offer it took.
+    expect(signalsOf(b, "a").map((s) => JSON.parse(s!).o)).toEqual([offer.ts + 1000 * MAX_REDIALS]);
+    await a.calls.stopAll();
+    await b.calls.stopAll();
+  });
+
   // The engine drops a blocked contact's hang-up: the call went on here until its media went quiet.
   it("a contact blocked during a call ends it as a hang-up, and the contact hears it", async () => {
     const { a, b } = pairOfManagers();
