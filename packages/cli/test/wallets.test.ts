@@ -157,6 +157,9 @@ describe("wallets", () => {
     expect(await list()).toEqual([[null, "error"], [null, "error"]]);
     source = { status: "ready", balance: 500, read: true };
     expect(await list()).toEqual([[500, "ready"], [500, "ready"]]);
+    // A source read that shares no balance (NWC without get_balance) never will: ready, not reading for good.
+    source = { status: "ready", read: true };
+    expect(await list()).toEqual([[null, "ready"], [null, "ready"]]);
   });
 
   it("refuse Bark before the engine, pass Fedimint's invite on, and draw a BDK phrase that is never answered", async () => {

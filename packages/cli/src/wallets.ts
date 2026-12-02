@@ -125,11 +125,12 @@ function readBalance<T extends number | string>(view: { locked: boolean; read?: 
  * A Lightning card's or an on-chain wallet's balance, as the app's total counts it (walletTotals `source`): read,
  * connected and fresh. Before its first read, the view holds the last balance read (`balanceAt`), even one a daemon
  * read days ago, while it is `connecting`; a read that failed keeps the last one with an `error`. Neither is the
- * balance now: `null`, with that `status` (`reading` for one connected but not read yet), never an old amount.
+ * balance now: `null`, with that `status` (`reading` for one connected but not read yet), never an old amount. A
+ * source read that shares no balance (NWC without `get_balance`) is `null` as `ready`: it will never say one.
  */
 function sourceBalance(view: { status: string; read?: true; balance?: number; balanceAt?: number; error?: string } | undefined): { balance: number | null; status: string | null } {
   if (!view) return { balance: null, status: null };
-  if (view.status === "ready" && view.read && view.balance !== undefined && view.balanceAt === undefined && !view.error) return { balance: view.balance, status: view.status };
+  if (view.status === "ready" && view.read && view.balanceAt === undefined && !view.error) return { balance: view.balance ?? null, status: view.status };
   return { balance: null, status: view.status === "ready" ? (view.error ? "error" : "reading") : view.status };
 }
 
