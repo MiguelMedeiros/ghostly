@@ -48,6 +48,11 @@ export interface P2PGroupCallButtonProps {
   occupants: ReadonlyArray<{ key: string; name: string }>;
   /** The call has no room for another: left out, it is full at `max` people. */
   full?: boolean;
+  /**
+   * This side is in the call already from another page on the same engine (another tab of the extension): this one
+   * says so, off, instead of Join call. Joining here too would only be refused.
+   */
+  elsewhere?: boolean;
   /** At most this many in the call. */
   max?: number;
   createCall: CreateP2PGroupCall;
@@ -61,13 +66,14 @@ export interface P2PGroupCallButtonProps {
  * Start call or Join call in the header of a group whose call has no call node: everyone's devices link directly
  * (WISP 603), up to `max` people. Nobody in the call: Start call, a plain phone. Someone in it: Join call (N), in the
  * call's colour, saying who to a hover and a screen reader. Full: Call is full (8/8), off, saying why when pressed.
+ * In the call from another tab (one engine serves every tab of the extension): says so, off.
  *
  * One call at a time, as a node's group call (`GroupCallButton`): on another call it asks to end that one first, and
  * a call answered while this one is on ends it (`callRegistry`). With "Hide my IP from contacts" on, the call goes
  * through the profile's own TURN servers alone; with none set, Join call is off and says where to add one. Everything
  * is read again at each join: the settings, whether the call has room and whether this profile is still in the group.
  */
-export function P2PGroupCallButton({ group, occupants, full, max = P2P_GROUP_CALL_MAX, createCall, pinned = false, onReturnToChat }: P2PGroupCallButtonProps) {
+export function P2PGroupCallButton({ group, occupants, full, elsewhere = false, max = P2P_GROUP_CALL_MAX, createCall, pinned = false, onReturnToChat }: P2PGroupCallButtonProps) {
   const { t } = useI18n();
   const groupId = group.id;
   const id = useId();
@@ -97,7 +103,9 @@ export function P2PGroupCallButton({ group, occupants, full, max = P2P_GROUP_CAL
   const isFull = full ?? count >= max;
   const fullProblem: Problem = { tone: "warning", title: t("calls.group.p2p.full", { n: count, max }), next: t("calls.group.p2p.fullInfo") };
   const member = group.status === "active";
-  const blocked = !member || !support.supported || noTurn || (!active && isFull);
+  // In the call from another tab: nothing to join here (the engine would keep this tab's session out).
+  const away = elsewhere && !active;
+  const blocked = !member || !support.supported || noTurn || away || (!active && isFull);
 
   const call = createCall(active, options);
 
@@ -109,7 +117,7 @@ export function P2PGroupCallButton({ group, occupants, full, max = P2P_GROUP_CAL
   // they are now, and joins nothing they would not let in.
   const join = useHandler(() => {
     setProblem(null);
-    if (!member) return;
+    if (!member || away) return;
     if (unsupported) return setProblem(unsupported);
     if (noTurn) return setProblem(noTurnProblem);
     if (isFull) return setProblem(fullProblem);
@@ -121,6 +129,7 @@ export function P2PGroupCallButton({ group, occupants, full, max = P2P_GROUP_CAL
   const [raised, setRaised] = useState(0);
   const press = () => {
     if (active) return setRaised((n) => n + 1);
+    if (away) return;
     if (unsupported) return setProblem(problem ? null : unsupported);
     if (noTurn) return setProblem(problem ? null : noTurnProblem);
     if (isFull) return setProblem(problem ? null : fullProblem);
@@ -183,10 +192,10 @@ export function P2PGroupCallButton({ group, occupants, full, max = P2P_GROUP_CAL
   const nameOf = (identity: string) => group.members.some((m) => m.key === identity)
     ? authorName(group, identity, t) : t("calls.group.notMember", { key: identity.slice(-6) });
 
-  const look = active ? "joined" : isFull ? "full" : count > 0 ? "on" : "off";
+  const look = active ? "joined" : away ? "elsewhere" : isFull ? "full" : count > 0 ? "on" : "off";
   const label = look === "off" ? t("calls.group.start") : look === "on" ? t("calls.group.p2p.joinCount", { n: count })
-    : look === "full" ? t("calls.group.p2p.full", { n: count, max }) : t("calls.group.join");
-  const who = look === "on" || look === "full" ? t("calls.group.p2p.inCallNames", { names: namesText(occupants.map((o) => o.name), t) }) : null;
+    : look === "full" ? t("calls.group.p2p.full", { n: count, max }) : look === "elsewhere" ? t("calls.group.p2p.otherTab") : t("calls.group.join");
+  const who = look === "on" || look === "full" || (look === "elsewhere" && count > 0) ? t("calls.group.p2p.inCallNames", { names: namesText(occupants.map((o) => o.name), t) }) : null;
   const described = [problem && `${id}-problem`, who && `${id}-in-call`].filter(Boolean).join(" ") || undefined;
   const canShareScreen = typeof navigator !== "undefined" && typeof navigator.mediaDevices?.getDisplayMedia === "function";
 

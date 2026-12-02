@@ -49,7 +49,7 @@ describe("P2P group calls on headless peers", { timeout: 120_000 }, () => {
     expect(wire.length).toBe(2);
     expect(JSON.stringify(wire)).not.toContain("alice-session-1");
     for (const m of [bob, carol]) expect(call(m)).toEqual({ occupants: [{ key: key(alice), sessionId: "alice-session-1", mic: true, camera: false, screen: false }], full: false });
-    expect(call(alice)).toEqual({ occupants: [], full: false });
+    expect(call(alice)).toEqual({ occupants: [], full: false, here: { sessionId: "alice-session-1" } });
 
     // Bob joins: Alice answers his join with a heartbeat at once, so he sees her without waiting 10 s.
     wire.length = 0;
@@ -101,7 +101,7 @@ describe("P2P group calls on headless peers", { timeout: 120_000 }, () => {
     await alice.groups.remove(id, key(bob));
     await world.until(() => !world.view(carol, id)!.members.some(m => m.key === key(bob)), 5 * 60_000);
     expect(call(carol)!.occupants.map(o => o.key)).toEqual([key(alice)]);
-    expect(call(alice)).toEqual({ occupants: [], full: false });
+    expect(call(alice)).toEqual({ occupants: [], full: false, here: { sessionId: "alice-session-1" } });
 
     // Alice leaves: nobody is in the call.
     alice.groups.sendP2PCallPresence(id, presence("leave", "alice-session-1"));
