@@ -159,6 +159,37 @@ describe("CompanionManager unit, storage permissions, and Mainnet safety boundar
     expect(() => parseCompanionDeviceSpec(`${peer.pubKeyZ32}:`, "client")).toThrow("non-empty device name");
   });
 
+  it("looks again only at the chats whose view changed on each engine state", async () => {
+    const { dir, hub, manager } = await createUnitManager();
+    await manager.enable({ devices: [`${createIdentity().pubKeyZ32}:Laptop`] });
+    const links = Array.from({ length: 300 }, (_, i) => ({ id: `chat${String(i).padStart(12, "0")}`, label: `Contact ${i}`, peerPubKeyZ32: `peer${i}`, peerNick: `nick${i}` }));
+    const stateOf = (chats: typeof links) => ({
+      links: chats, groups: [], settings: { online: true, nick: "Pi Companion", shareProfile: true }, transport: { protocol: "pkarr", relays: [] },
+    }) as unknown as EngineState;
+    hub.sink.post({ kind: "state", state: stateOf(links) });
+    const lookups = vi.spyOn(CompanionSyncEngine.prototype, "hasTombstone");
+    const contactLookups = () => lookups.mock.calls.filter(([scope]) => scope === "contacts").map(([, itemId]) => itemId);
+    try {
+      // A new state every 50 ms under traffic, each chat's view the same object while it does not change: 2,000 chats
+      // were walked whole on each, 3.4 ms a state.
+      for (let i = 0; i < 20; i++) hub.sink.post({ kind: "state", state: stateOf(links) });
+      expect(contactLookups()).toEqual([]);
+      const renamed = links.map((link, i) => (i === 7 ? { ...link, label: "Renamed" } : link));
+      hub.sink.post({ kind: "state", state: stateOf(renamed) });
+      expect(contactLookups().filter((itemId) => itemId !== `contact:${links[7]!.id}`)).toEqual([]);
+    } finally {
+      lookups.mockRestore();
+    }
+    await manager.flush();
+    const saved = JSON.parse(readFileSync(join(dir, "companion.json"), "utf8")) as {
+      snapshot: { scopes: Record<string, { log: { itemId: string; payload: Record<string, unknown> }[] }> };
+    };
+    const contacts = saved.snapshot.scopes.contacts!.log;
+    expect(contacts.filter((r) => r.payload.chat === links[7]!.id).map((r) => r.payload.label)).toEqual(["Renamed"]);
+    expect(new Set(contacts.map((r) => r.payload.chat)).size).toBe(300);
+    await manager.close();
+  });
+
   it("captures live 1:1, group, contact, and safe setting deltas while strictly refusing Mainnet wallet and secret state", async () => {
     const { dir, hub, setState, manager } = await createUnitManager(true);
     const sibling = createIdentity();
