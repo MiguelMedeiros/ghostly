@@ -73,6 +73,15 @@ export function latestReaction(messages: readonly StoredMessage[]): ReactionNote
   return best;
 }
 
+/** Every reaction that stands in `messages` but `shown`, oldest first: those a running engine showed before it, one after another. */
+export function reactionsBefore(messages: readonly StoredMessage[], shown: ReactionNote): ReactionNote[] {
+  const before: ReactionNote[] = [];
+  for (const message of messages) for (const [by, r] of Object.entries(message.reactions ?? {})) {
+    if (r.e && !(message.id === shown.message && by === shown.by)) before.push(note(message, by, r.e, r.at));
+  }
+  return before.sort((a, b) => a.at - b.at);
+}
+
 function note(message: StoredMessage, by: string, emoji: string, at: number): ReactionNote {
   const kind = noteKind(message);
   return { at, by, emoji, snippet: noteSnippet(message), mine: message.sender === "me", message: message.id, ...(kind && { kind }) };
