@@ -1029,6 +1029,7 @@
     "apps/ui/src/lib/devices.ts": ["devices.enroll","devices.remove"],
     "apps/ui/src/lib/documentLanguage.ts": ["app.i18n"],
     "apps/ui/src/lib/emoji.ts": ["app.emoji-picker","app.composer.expressions","chat.paired.emoji"],
+    "apps/ui/src/lib/emojiNames/*.json": ["app.emoji-picker","app.composer.expressions","chat.paired.emoji"],
     "apps/ui/src/lib/english.ts": ["app.i18n","groups.*","proofs.*","nostr.*"],
     "apps/ui/src/lib/externalLink.ts": ["app.external-links","chat.link-preview.render","chat.location.card"],
     "apps/ui/src/lib/fileDownload.ts": ["files.download"],

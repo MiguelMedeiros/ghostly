@@ -9,6 +9,7 @@
     "prebuild": "npm run sync:apps",
     "build": "tsc -b && vite build apps/ui",
     "sync:apps": "node apps/ui/scripts/built-in-apps.mjs",
+    "sync:emoji-names": "node tools/scripts/emoji-names.mjs",
     "preview": "vite preview apps/ui",
     "tauri": "tauri",
     "lint": "eslint apps/ui/src packages apps/extension/src apps/extension/test/*.ts apps/web/src apps/mini e2e",
