@@ -105,7 +105,7 @@ export class GroupMeshCalls {
 
     // A join, or a heartbeat of a session this side does not hold (the engine started again during the call): it takes a place.
     if (!own || own.sessionId !== said.sessionId) {
-      if (!this.board(groupId).join()) return false;
+      if (!this.board(groupId).join(group.myKey)) return false;
       own = { sessionId: said.sessionId, seq: 0, saidAt: 0, mic: false, camera: false, screen: false };
       this.own.set(groupId, own);
     }
@@ -149,7 +149,12 @@ export class GroupMeshCalls {
     const board = this.board(groupId);
     const known = board.participants().find(p => p.member === from)?.sessionId;
     if (board.receive(from, message) !== "ok") return;
-    if (message.kind === "presence") {
+    if (own && !board.joined) {
+      // A join that crossed this side's took its place (WISP 603 § The call): this side says it left, and its page's
+      // next presence is refused, so the page leaves as from a full call.
+      this.own.delete(groupId);
+      group.toAll(this.message({ action: "leave", ...own }, own));
+    } else if (message.kind === "presence") {
       // Someone new came in while this side is in the call: it hears who is here at once, not at the next heartbeat.
       if (own && message.action === "join" && known !== message.sessionId) group.toOne(from, this.message({ action: "heartbeat", ...own }, own));
     } else {

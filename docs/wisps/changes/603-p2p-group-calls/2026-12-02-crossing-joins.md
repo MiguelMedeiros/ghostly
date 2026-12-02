@@ -1,0 +1,1 @@
+§ The call, "Size", and § Conformance: two joins that cross into a call of 7 no longer split it. Of the members a receiver heard come in during the last 30 seconds and the ninth, the one whose key sorts last gives way, so every member works out the same 8; an app that gives way itself leaves. Settles the open decision on a full call refusing by arrival.
