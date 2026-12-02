@@ -353,6 +353,14 @@ export interface StoredGroup {
 }
 
 /**
+ * A community's counter (`CommunityState.seq` under the commit `seqH`), in a row of its own (settings store,
+ * `communitySeqKey`): a fleeting frame (a call's presence and signals, a `group-have`) spends a number and changes
+ * nothing else that is kept, so it writes this row alone, not the whole record. At load the record's counter is raised
+ * to it under the same commit (`communitySeqAtLoad`).
+ */
+export type { CommunitySeq } from "@ghostly/core";
+
+/**
  * What a message sent or received changes of a private group's state, in a row of its own (settings store,
  * `groupLiveKey`): written alone at each message, while the group's record (its chain, its secrets) is written only when
  * they change (`engine/groupRows.ts`). `top`: the signature of the last commit of the chain it goes with.
