@@ -199,6 +199,9 @@ test("whoever leaves a private group's call, or is removed from the group, goes 
   await alice.page.getByTestId("group-remove-confirm").click();
   await expect(members.getByTestId("group-member").filter({ hasText: "Carol" })).toHaveCount(0, { timeout: 30_000 });
   await alice.page.keyboard.press("Escape");
+  await expect(members).toHaveCount(0);
+  await alice.page.getByTestId("group-call-minimize").click();
+  await expect(alice.page.getByTestId("group-call")).toHaveAttribute("data-mini", "false");
   await expect(carol.page.getByTestId("group-call")).toHaveCount(0, { timeout: 60_000 });
   for (const p of [alice, bob]) {
     await expect(tile(p, c, "face")).toHaveCount(0, { timeout: 60_000 });
