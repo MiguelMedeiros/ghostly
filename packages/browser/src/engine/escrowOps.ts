@@ -87,13 +87,12 @@ import {
   assertAllowedEscrowNetwork,
   escrowExplorerTxUrl,
 } from "./escrowEsplora";
+import { ESCROW_APPROVALS_KEY, ESCROW_RECORDS_KEY } from "./escrowLazy";
 import type { GhostlyNode } from "./node";
 import { LIMITED_MODE_ERROR, participationKeyOf } from "./nodeTypes";
 
 export { ESCROW_MARKET_SEED_KEY, ESCROW_MASTER_SEED_KEY };
 
-const ESCROW_RECORDS_KEY = "escrowRecords";
-const ESCROW_APPROVALS_KEY = "escrowApprovals";
 const ESCROW_USED_ADDRESSES_KEY = "escrowUsedAddresses";
 const ESCROW_PROCESSED_MSGS_KEY = "escrowProcessedMsgs";
 
@@ -2802,6 +2801,11 @@ export class EscrowOps {
   }
 
   // ---- Public Engine RPC Operations ----
+
+  /** Reads every chat's and group's escrow rows again: for frames stored while this engine's code could not load. */
+  async replayHistory(): Promise<void> {
+    await this.syncHistoryScopes();
+  }
 
   private async syncHistoryScopes(linkId?: string): Promise<void> {
     const scopes: string[] = [];

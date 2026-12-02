@@ -64,21 +64,21 @@ import { TransportOps } from "./transportOps";
 import { FileOps } from "./fileOps";
 import { ChatOps, node_fileMessages, node_getMessage, node_getMessages, node_messagePage, node_messagesByWireId, node_pagePlace, node_searchMessages, node_statusCardIndex, node_storedPage } from "./chatOps";
 import { AppOps } from "./appOps";
-import {
-  EscrowOps,
-  type EscrowActionResult,
-  type EscrowArbitrateRequest,
-  type EscrowCommandResult,
-  type EscrowDisputeRequest,
-  type EscrowFundRequest,
-  type EscrowJoinRequest,
-  type EscrowMarketPostRequest,
-  type EscrowMarketPostResult,
-  type EscrowProposeRequest,
-  type EscrowSettleRequest,
-  type EscrowSweepRequest,
-  type EscrowView,
+import type {
+  EscrowActionResult,
+  EscrowArbitrateRequest,
+  EscrowCommandResult,
+  EscrowDisputeRequest,
+  EscrowFundRequest,
+  EscrowJoinRequest,
+  EscrowMarketPostRequest,
+  EscrowMarketPostResult,
+  EscrowProposeRequest,
+  EscrowSettleRequest,
+  EscrowSweepRequest,
+  EscrowView,
 } from "./escrowOps";
+import { LazyEscrowOps } from "./escrowLazy";
 import type { PlsMarketListingFrame, PlsMarketListingType } from "@ghostly/core";
 
 export { GROUP_NATIVE_SLOTS, GROUP_IROH_WEB_SLOTS, CLEAR_WITHDRAW_MS, NATIVE_HOLD_MS, PAIRED_TAKES_MS, NATIVE_GONE_MS, GROUP_ANCHOR_ANSWER_MS, GROUP_ANCHOR_PASSED_MS, RESUME_SPENT_MS, CARD_RESTORE_EVERY_MS, UNRESOLVED_QUOTES_MAX, cardRestoreTiming, FEEDBACK_KEPT, BUTTON_PRESS_MS, SPARE_INVITE_WARM_AFTER_TAKE_MS, SPARE_INVITE_MIN_AGE_MS, STARTUP_QUIET_MS, RESUMES_AT_ONCE, WARM_DATED_BACK_MS, removalTiming, type NativeFactory, type NodeOptions, type NodeEvents, type StartCheck, LIMITED_MODE_ERROR, LIMITED_MODE_METHODS, LimitedModeError } from "./nodeTypes";
@@ -264,7 +264,8 @@ export class GhostlyNode implements EngineImplementation {
   readonly groupOps: GroupOps;
   readonly transportOps: TransportOps;
   readonly appOps: AppOps;
-  readonly escrowOps: EscrowOps;
+  /** The PLS escrow engine, loaded on first need (a stored contract, an escrow block in a message, an escrow command). */
+  readonly escrowOps: LazyEscrowOps;
 
   constructor(
     readonly events: NodeEvents,
@@ -294,7 +295,7 @@ export class GhostlyNode implements EngineImplementation {
     this.groupOps = new GroupOps(this);
     this.transportOps = new TransportOps(this);
     this.appOps = new AppOps(this);
-    this.escrowOps = new EscrowOps(this);
+    this.escrowOps = new LazyEscrowOps(this);
 
     this.transport.subscribe?.(() => this.metaChanged());
     this.clockOff = this.transport.onServerTime?.((time) => this.clock.server(time.source, time.date, time.sent, time.received));

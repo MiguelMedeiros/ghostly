@@ -42,7 +42,9 @@ const MAX_SCRIPTS = 4;
  * wallets) and heavy ones a person may never open (a group call, OpenPGP, the clients of the Lightning and
  * on-chain sources: LND, Core Lightning, WebLN, the BDK wallet, Breez; the wallets of each kind, which come with the
  * first one saved: Ark, Bark, Fedimint with its SDK loader and its chat payments, Spark, USDT; the Cashu to Bitcoin
- * on-chain withdrawal engine with core's Boltz and NUT-05 codecs, which comes with the first withdrawal or a stored one).
+ * on-chain withdrawal engine with core's Boltz and NUT-05 codecs, which comes with the first withdrawal or a stored one;
+ * the PLS escrow engine and core's Taproot escrow machine, which come with a stored contract, a message carrying an
+ * escrow block or an escrow command).
  * A chunk folded into another loads with whatever took it in, often the first load, and leaves at most a stub of its
  * name behind (`ownCode`). A chunk may also have a facade of its name beside it, passing on its exports to a dynamic
  * import: it counts as folded only when every file of its name is a stub.
@@ -51,6 +53,7 @@ const LATER = [
   "pubky", "esm", "usdt", "arkade", "groupCallLivekit", "openpgp.min",
   "lnd", "coreLightning", "webln", "bdk", "breez", "nwc", "bitcoind",
   "arkWallet", "barkWallet", "fedimintWallet", "fedimintSdk", "fedimint", "sparkWallet", "usdtWallet", "cashuOnchain",
+  "escrowOps", "plsEscrow",
   "providerRegistry", "registry", "pubkyProof", "readers", "activity", "nostrSocial",
   "ContactIdentitiesPanel", "ComposerIdentities", "AddIdentityDialog", "LightningAddressPay",
   "apps", "appFetch", "webAppsRuntime", "Apps", "AppInstallDialog", "ChatAppPanel", "ChatAppsDialog", "AppCardView",
