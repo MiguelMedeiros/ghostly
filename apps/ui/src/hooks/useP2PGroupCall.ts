@@ -52,7 +52,8 @@ export interface P2PGroupCallPort {
   myName: string;
   peers: ReadonlyArray<P2PGroupCallPeer>;
   sendPresence(state: P2PGroupCallPresence): void;
-  sendSignal(msg: P2PGroupCallSignal): void;
+  /** False, or a promise of false (or one that fails): the signal did not go, and the hook sends it again later. */
+  sendSignal(msg: P2PGroupCallSignal): void | boolean | Promise<boolean | void>;
   /**
    * Hands every signal for this device to `handler`; what it returns stops that. The hook gives a signal's SDP to
    * `setRemoteDescription` as it is: the port checks and cleans it first (the group call SDP sanitizer).
@@ -71,6 +72,11 @@ export const MAX_P2P_GROUP_CALL_PEERS = 8;
 export const HEARTBEAT_MS = 10_000;
 /** How long a connection may stay "disconnected" before its offerer restarts ICE. */
 export const RESTART_AFTER_MS = 3_000;
+/** How long an offer waits for its answer before it goes again, doubled each time up to `MAX_RESEND_GAP_MS`. */
+export const RESEND_MS = 5_000;
+const MAX_RESEND_GAP_MS = 20_000;
+/** How many times an offer (or an answer that did not go) goes again: about 95 s, past the 30 s an unheard member stays in the call. */
+export const MAX_RESENDS = 6;
 /** How long trickled ICE candidates wait to share one frame, unless end-of-candidates or the batch bound comes first. */
 const CANDIDATE_FLUSH_MS = 25;
 const MAX_BUFFERED_CANDIDATES = 64;
@@ -116,6 +122,16 @@ interface Link {
   /** Signals are handled one after the other. */
   queue: Promise<void>;
   downTimer?: ReturnType<typeof setTimeout>;
+  /** This side's last offer, restart offer or answer, which may go again (`resend`), and how many times it went again. */
+  out?: Outgoing;
+  /** What names the offer this side answered last (`offerId`): the same offer again gets the same answer again. */
+  answered?: string;
+}
+
+interface Outgoing {
+  signalType: "offer" | "answer" | "restart";
+  tries: number;
+  timer?: ReturnType<typeof setTimeout>;
 }
 
 type Meter = { read: () => number; stop: () => void } | null;
@@ -270,13 +286,75 @@ function scheduleFlush(s: Session, link: Link, immediate = false): void {
   link.flushTimer ??= setTimeout(() => flushCandidates(s, link), CANDIDATE_FLUSH_MS);
 }
 
-function sendDescription(s: Session, link: Link, signalType: "offer" | "answer" | "restart", fallbackSdp?: string): void {
+function sendDescription(s: Session, link: Link, signalType: "offer" | "answer" | "restart", fallbackSdp?: string): ReturnType<P2PGroupCallPort["sendSignal"]> {
   if (s.ended || s.links.get(link.key) !== link) return;
   const sdp = link.pc.localDescription?.sdp ?? fallbackSdp;
   if (!sdp) return;
-  s.port().sendSignal({ to: link.key, fromSessionId: s.id, toSessionId: link.sessionId, signalType, sdp });
+  const went = s.port().sendSignal({ to: link.key, fromSessionId: s.id, toSessionId: link.sessionId, signalType, sdp });
   link.sent = true;
   scheduleFlush(s, link, link.pc.iceGatheringState === "complete");
+  return went;
+}
+
+/** Runs `then` when what `sendSignal` answered says the signal did not go. */
+function whenNotSent(went: ReturnType<P2PGroupCallPort["sendSignal"]>, then: () => void): void {
+  if (went === false) then();
+  else if (typeof went === "object") went.then((ok) => { if (ok === false) then(); }, then);
+}
+
+function clearResend(link: Link): void {
+  if (link.out?.timer !== undefined) clearTimeout(link.out.timer);
+  link.out = undefined;
+}
+
+/**
+ * Sends this side's new offer, restart offer or answer, and keeps it going: an offer goes again until its answer comes
+ * (the offer or the answer was lost), an answer when it did not go (and whenever its offer comes again, `handle`).
+ */
+function sendNew(s: Session, link: Link, signalType: Outgoing["signalType"], sdp: string | undefined): void {
+  clearResend(link);
+  const out: Outgoing = { signalType, tries: 0 };
+  link.out = out;
+  sendOut(s, link, out, sdp);
+}
+
+function sendOut(s: Session, link: Link, out: Outgoing, sdp?: string): void {
+  const went = sendDescription(s, link, out.signalType, sdp);
+  if (out.signalType === "answer") whenNotSent(went, () => scheduleResend(s, link, out));
+  else scheduleResend(s, link, out);
+}
+
+/** The description as the connection holds it now (its candidates found since in it), at most `MAX_RESENDS` times. */
+function scheduleResend(s: Session, link: Link, out: Outgoing): void {
+  if (s.ended || link.out !== out || out.timer !== undefined || out.tries >= MAX_RESENDS) return;
+  out.timer = setTimeout(() => {
+    out.timer = undefined;
+    if (s.ended || s.links.get(link.key) !== link || link.out !== out) return;
+    if (link.pc.signalingState !== (out.signalType === "answer" ? "stable" : "have-local-offer")) return;
+    out.tries++;
+    sendOut(s, link, out);
+  }, Math.min(RESEND_MS * 2 ** out.tries, MAX_RESEND_GAP_MS));
+}
+
+/** This side's offer or answer once more now, asked for by the other side (outside the `MAX_RESENDS` of its own). */
+function resend(s: Session, link: Link): void {
+  const out = link.out;
+  if (!out) return;
+  const went = sendDescription(s, link, out.signalType);
+  if (out.signalType !== "answer") return;
+  // The answer went once more: its own try waits only if this one did not go either.
+  clearTimeout(out.timer);
+  out.timer = undefined;
+  whenNotSent(went, () => scheduleResend(s, link, out));
+}
+
+/**
+ * What names an offer: its ICE credentials (a restart offer has new ones; a connection here never renegotiates
+ * otherwise), so the same offer sent again with the candidates found since is still the same; else the whole SDP.
+ */
+function offerId(sdp: string): string {
+  const ufrags = [...sdp.matchAll(/a=ice-ufrag:(\S+)/g)].map((m) => m[1]);
+  return ufrags.length ? ufrags.join(" ") : sdp;
 }
 
 /** Puts this device's tracks on the first four transceivers, sending and receiving. */
@@ -301,7 +379,7 @@ async function offer(s: Session, link: Link, restart = false): Promise<void> {
   link.localCandidates.length = 0;
   const desc = await link.pc.createOffer(restart ? { iceRestart: true } : undefined);
   await link.pc.setLocalDescription(desc);
-  sendDescription(s, link, restart ? "restart" : "offer", desc.sdp);
+  sendNew(s, link, restart ? "restart" : "offer", desc.sdp);
 }
 
 function watch(s: Session, link: Link): void {
@@ -359,6 +437,7 @@ function openLink(s: Session, peer: Pick<P2PGroupCallPeer, "key" | "sessionId">,
 
 function drop(s: Session, link: Link): void {
   clearTimeout(link.downTimer);
+  clearResend(link);
   clearFlush(link);
   link.localCandidates.length = 0;
   link.remoteCandidates.length = 0;
@@ -385,17 +464,31 @@ async function handle(s: Session, link: Link, msg: P2PGroupCallInboundSignal): P
     return;
   }
   if (msg.signalType === "answer") {
-    if (link.offerer && msg.sdp) {
+    // Only to the offer that is out: an answer to an offer sent again comes twice.
+    if (link.offerer && msg.sdp && pc.signalingState === "have-local-offer") {
       await pc.setRemoteDescription({ type: "answer", sdp: msg.sdp });
+      clearResend(link);
       await drainRemoteCandidates(link);
     }
   } else if (link.offerer) {
-    // An ask that crosses this side's own offer (both ends lost the path together) is answered by that offer: a second
-    // one would take the first one's answer, and leave each end on the other's old ICE credentials.
-    if (msg.signalType === "restart" && pc.signalingState !== "have-local-offer") await offer(s, link, true);
+    // An ask that crosses this side's own offer (both ends lost the path together, or that offer or its answer was
+    // lost) gets that offer again: a second one would take the first one's answer, and leave each end on the other's
+    // old ICE credentials.
+    if (msg.signalType === "restart") {
+      if (pc.signalingState === "have-local-offer") resend(s, link);
+      else await offer(s, link, true);
+    }
     return;
   } else {
     if (!msg.sdp) return;
+    const id = offerId(msg.sdp);
+    if (id === link.answered && link.out?.signalType === "answer" && pc.signalingState === "stable") {
+      // The offer this side answered, sent again: its answer was lost (or is late). The same answer goes again, and
+      // the candidates the offer carries now are added.
+      for (const [, candidate] of msg.sdp.matchAll(/a=(candidate:[^\r\n]+)/g)) await pc.addIceCandidate({ candidate, sdpMLineIndex: 0 }).catch(() => {});
+      resend(s, link);
+      return;
+    }
     await pc.setRemoteDescription({ type: "offer", sdp: msg.sdp });
     await drainRemoteCandidates(link);
     await attach(s, link);
@@ -404,7 +497,8 @@ async function handle(s: Session, link: Link, msg: P2PGroupCallInboundSignal): P
     link.localCandidates.length = 0;
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);
-    sendDescription(s, link, "answer", answer.sdp);
+    sendNew(s, link, "answer", answer.sdp);
+    link.answered = id;
   }
   await scaleCamera(s);
   s.refresh();
