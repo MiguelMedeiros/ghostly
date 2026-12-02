@@ -200,4 +200,29 @@ describe("P2P group calls on headless peers", { timeout: 120_000 }, () => {
     await world.run(31_000);
     expect(world.view(alice, id)!.p2pCall).toBeUndefined();
   });
+
+  it("lets this side's own place go after 30 s without a word from its page", async () => {
+    const world = new CommunityWorld();
+    const alice = world.add("alice"), bob = world.add("bob");
+    const id = await alice.groups.create("Closed tab", "mesh");
+    await bob.groups.joinByLink(await alice.groups.enableLink(id));
+    await world.until(() => world.member(bob, id) && [alice, bob].every(p => world.view(p, id)!.members.filter(x => !x.me).every(x => x.online)), 10 * 60_000);
+    // Alice's page joins, then goes without a leave (the extension's tab closed: its engine runs on without it).
+    alice.groups.sendP2PCallPresence(id, presence("join", "alice-session-1"));
+    await world.settle();
+    expect(world.view(alice, id)!.p2pCall).toEqual({ occupants: [], full: false });
+    await world.run(31_000);
+    expect(world.view(alice, id)!.p2pCall).toBeUndefined();
+
+    // Bob comes in later: Alice's engine no longer answers for a call nobody on her side is in.
+    bob.groups.sendP2PCallPresence(id, presence("join", "bob-session-1"));
+    await world.settle();
+    expect(world.view(bob, id)!.p2pCall).toEqual({ occupants: [], full: false });
+    expect(alice.groups.sendP2PCallSignal(id, { to: world.view(bob, id)!.myKey!, fromSessionId: "alice-session-1", toSessionId: "bob-session-1", signalType: "bye" })).toBe(false);
+
+    // Her page heard again (a heartbeat of that session) takes the place back.
+    expect(alice.groups.sendP2PCallPresence(id, presence("heartbeat", "alice-session-1"))).toBe(true);
+    await world.settle();
+    expect(world.view(bob, id)!.p2pCall!.occupants.map(o => o.sessionId)).toEqual(["alice-session-1"]);
+  });
 });
