@@ -208,6 +208,7 @@
     "counterpartySub": "Paid on your OK",
     "autoArbitrator": "Auto arbitrator: {{name}}",
     "inviteMediator": "Invite mediator: {{name}}",
+    "memberInGroup": "{{name}} · {{group}}",
     "newRoomOpenRolesNote": "Invites {{seller}} and {{mediator}} to a private group; the first members to join take recipient and arbitrator.",
     "newRoomInviteLaterNote": "Invites {{seller}} to a new group; the first members to join take recipient and arbitrator.",
     "arbitratorSelectLabel": "Arbitrator",

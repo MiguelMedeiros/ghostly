@@ -208,6 +208,7 @@
     "counterpartySub": "Payé après votre accord",
     "autoArbitrator": "Arbitre automatique : {{name}}",
     "inviteMediator": "Inviter un médiateur : {{name}}",
+    "memberInGroup": "{{name}} · {{group}}",
     "newRoomOpenRolesNote": "Invite {{seller}} et {{mediator}} dans un groupe privé ; les premiers à rejoindre prennent destinataire et arbitre.",
     "newRoomInviteLaterNote": "Invite {{seller}} dans un nouveau groupe ; les premiers à rejoindre prennent destinataire et arbitre.",
     "arbitratorSelectLabel": "Arbitre",
