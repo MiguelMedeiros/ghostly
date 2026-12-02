@@ -208,6 +208,7 @@
     "counterpartySub": "Riceve al tuo OK",
     "autoArbitrator": "Arbitro automatico: {{name}}",
     "inviteMediator": "Invita mediatore: {{name}}",
+    "memberInGroup": "{{name}} · {{group}}",
     "newRoomOpenRolesNote": "Invita {{seller}} e {{mediator}} in un gruppo privato; chi entra assume destinatario e arbitro.",
     "newRoomInviteLaterNote": "Invita {{seller}} in un nuovo gruppo; chi entra assume destinatario e arbitro.",
     "arbitratorSelectLabel": "Arbitro",

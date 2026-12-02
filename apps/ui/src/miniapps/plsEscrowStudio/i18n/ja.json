@@ -208,6 +208,7 @@
     "counterpartySub": "承認後に受取",
     "autoArbitrator": "自動仲裁人: {{name}}",
     "inviteMediator": "仲介者を招待: {{name}}",
+    "memberInGroup": "{{name}}（{{group}}）",
     "newRoomOpenRolesNote": "{{seller}} と {{mediator}} を非公開グループに招待します。参加したメンバーが受取人と仲裁人を担当します。",
     "newRoomInviteLaterNote": "{{seller}} を新しいグループに招待します。参加したメンバーが受取人と仲裁人を担当します。",
     "arbitratorSelectLabel": "仲裁人",

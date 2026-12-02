@@ -64,6 +64,8 @@ interface OneToOneArbChoice {
   label: string;
   kind: "shared-group" | "contact" | "invite-later";
   sharedGroupId?: string;
+  /** "Carol · Family": a shared-group choice posts into that group, so the pill always names it; the option when its name repeats. */
+  inGroupLabel?: string;
   sharedSellerMemberKey?: string;
   sharedArbMemberKey?: string;
   contactLinkId?: string;
@@ -280,6 +282,7 @@ export function ProtectedPaymentView({
           label: mLabel,
           kind: "shared-group",
           sharedGroupId: grp.id,
+          inGroupLabel: s("simple.memberInGroup", { name: isolate(mLabel), group: isolate(grp.name) }),
           sharedSellerMemberKey: sellerMemberKey,
           sharedArbMemberKey: m.key,
         });
@@ -309,6 +312,13 @@ export function ProtectedPaymentView({
         kind: "contact",
         contactLinkId: c.id,
       });
+    }
+
+    // A mediator shared in two groups is two choices that post into different groups: name the group on each.
+    const labelCount = new Map<string, number>();
+    for (const c of out) labelCount.set(c.label, (labelCount.get(c.label) ?? 0) + 1);
+    for (const c of out) {
+      if (c.inGroupLabel && (labelCount.get(c.label) ?? 0) > 1) c.label = c.inGroupLabel;
     }
 
     out.push({
@@ -389,7 +399,7 @@ export function ProtectedPaymentView({
 
   const shownArbitratorName = useGroupRoster
     ? activeGroupArb?.label ?? s("simple.arbitratorOpen")
-    : activeContactArb?.label ?? s("simple.arbitratorInviteLater");
+    : activeContactArb?.inGroupLabel ?? activeContactArb?.label ?? s("simple.arbitratorInviteLater");
 
   const arbPillText = willCreateNewGroup
     ? activeContactArb?.kind === "contact"
