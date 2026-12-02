@@ -849,9 +849,9 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     expect(screen.getByTestId("pls-protected-amount")).not.toHaveAttribute("aria-describedby");
     expect(screen.getByTestId("pls-protected-submit")).toBeEnabled();
 
-    // Dust check (< 546 sats) disables submit and shows human minimum hint, tied to the input
+    // Dust check (< 546 sats) disables submit and shows human minimum hint in test sats, tied to the input
     fireEvent.change(screen.getByTestId("pls-protected-amount"), { target: { value: "400" } });
-    expect(screen.getByTestId("pls-protected-amount-hint")).toHaveTextContent("546");
+    expect(screen.getByTestId("pls-protected-amount-hint")).toHaveTextContent("546 sats de teste");
     expect(screen.getByTestId("pls-protected-amount")).toHaveAttribute("aria-invalid", "true");
     expect(screen.getByTestId("pls-protected-amount")).toHaveAccessibleDescription(
       screen.getByTestId("pls-protected-amount-hint").textContent ?? "",

@@ -219,7 +219,7 @@
     "satsUnit": "sats",
     "testSatsUnit": "テスト sats",
     "testMoneyBadge": "テストコイン · 本物のお金ではありません",
-    "amountMinHint": "最小金額は {{min}} sats です。",
+    "amountMinHint": "最小金額は {{min}} {{unit}} です。",
     "amountMaxHint": "最大金額は {{max}} {{unit}} です。",
     "descriptionLabel": "合意内容",
     "descriptionPlaceholder": "アイコンセットの納品",
