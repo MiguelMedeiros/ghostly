@@ -3,7 +3,7 @@ import { wordlist } from "@scure/bip39/wordlists/english.js";
 import { parsePaymentAmount, type WalletNetwork } from "@ghostly/core";
 import type { EngineState, NetworkWalletsView, PaymentView, PendingOnchainSwapView, WalletInstanceView, WalletOffer, WalletType } from "@ghostly/browser/shared/types";
 import { isTerminalOnchainSwapState } from "@ghostly/browser/engine/cashuOnchainRows";
-import { bool, chatOf, inviteTaken, node, num, oneOf, ownChatOf, sentAt, state, str, type ApiContext, type Lookup, type Method, type Params } from "./apiKit";
+import { bool, chatOf, inviteTaken, node, num, oneOf, onlyKeys, ownChatOf, sentAt, state, str, type ApiContext, type Lookup, type Method, type Params } from "./apiKit";
 import { paymentNetwork } from "@ghostly/browser/engine/paymentAdapters/walletInstances";
 import { CASHU_MINT_SOURCE } from "@ghostly/browser/engine/paymentAdapters/providers/cashuMint";
 import { normalizeMintUrl } from "@ghostly/browser/engine/wallet";
@@ -468,6 +468,9 @@ function notSettledYet(ctx: ApiContext, w: ReturnType<typeof withdrawalJson>): s
   return `Not settled yet: ${w.route === "nut05_onchain" ? "the mint" : "the swap"} has not paid this withdrawal out (it is pending, or its answer was lost)${why}. ${sats(w.totalCashuSats)} ${one ? "is" : "are"} set aside for it, out of the balance: ${one ? "it leaves with the withdrawal, or comes back" : "they leave with the withdrawal, or come back"} to the balance if it fails. It settles by itself: the wallet keeps asking${running} and never pays it twice. ${listed}`;
 }
 
+/** What `wallet.withdrawOnchain` takes: the keys `ghostly wallet withdraw-onchain` sends, and no other. */
+const WITHDRAW_ONCHAIN_KEYS = ["amount", "address", "mint", "network", "feeRate", "quoteOnly", "confirmReal"] as const;
+
 const WALLETS: Record<string, Method> = {
   async "wallet.list"(ctx, params) {
     await node(ctx).loadWalletProviders?.();
@@ -578,6 +581,9 @@ const WALLETS: Record<string, Method> = {
   },
 
   async "wallet.withdrawOnchain"(ctx, params) {
+    // A key it does not take is refused, naming it: a misspelt `quoteOnly` (`quote_only`, `quoteonly`) was read as left
+    // out, and the call withdrew instead of quoting; a misspelt `feeRate` or `mint` went out with the defaults.
+    onlyKeys(params, "wallet.withdrawOnchain", WITHDRAW_ONCHAIN_KEYS);
     const amount = num(params, "amount", 0, { min: 1, whole: true });
     if (!amount) throw new CliError("bad_request", "amount is required");
     const n = network(params);
