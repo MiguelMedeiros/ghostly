@@ -47,6 +47,37 @@ describe("a community's fleeting frames write its counter's row, not the record"
     expect(world.texts(bob, id)).toEqual(["before the call", "after the kill"]);
   });
 
+  it("a member who hears 30 fleeting frames writes the record for none of them, and after a kill still takes the next text", async () => {
+    const world = new CommunityWorld();
+    vi.spyOn(Date, "now").mockImplementation(() => world.now);
+    const alice = world.add("alice"), bob = world.add("bob"), carol = world.add("carol");
+    const id = await alice.groups.create("Calls");
+    const link = await alice.groups.enableLink(id);
+    for (const p of [bob, carol]) { await p.groups.joinByLink(link); await world.until(() => world.member(p, id), 5 * 60_000); }
+    await world.run(60_000);
+    await alice.groups.send(id, "before the call");
+    await world.until(() => world.texts(carol, id).includes("before the call"), 60_000);
+    await carol.groups.flush();
+
+    // A call's heartbeat every 10 s: carol hears each one, in the call or not. What she would save within a second
+    // (`persistSoon`, on a real timer the world's clock does not move) is written by the flush after each.
+    const records = vi.spyOn(carol.store as Required<GroupStore>, "putGroup");
+    for (let i = 0; i < 30; i++) {
+      await alice.groups.communities.sendApp(id, { t: GROUP_HAVE_FRAME, ids: [`photo-${i}`] });
+      await world.run(10_000);
+      await carol.groups.flush();
+    }
+    expect(records.mock.calls.filter(([g]) => g.id === id).length).toBe(0);
+
+    // Killed: the numbers those frames spent were never written here, like those of a member away during the call.
+    await world.restart(carol, true);
+    await alice.groups.send(id, "after the call");
+    await world.until(() => world.texts(carol, id).includes("after the call"), 60_000);
+    expect(world.texts(carol, id)).toEqual(["before the call", "after the call"]);
+    const aliceKey = world.view(alice, id)!.myKey!;
+    await world.until(() => world.view(carol, id)!.members.find(m => m.key === aliceKey)!.missing === 0, 10 * 60_000);
+  });
+
   it("the database keeps the row in the settings store, and drops it with the group and with the profile", async () => {
     await clearProfileStores();
     await db.putCommunitySeq("g1", { seq: 42, seqH: "aa" });
