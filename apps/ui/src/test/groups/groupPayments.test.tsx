@@ -209,7 +209,7 @@ describe("GroupChat: payments in the timeline", () => {
   it("a payment between two others is a note: who asked whom, how much, how it stands, and nothing to pay with", async () => {
     openGroup([line({ id: "gpay:req-1", groupPay: note(), member: ALICE })]);
     const shown = await screen.findByTestId("group-pay-note");
-    expect(within(shown).getByTestId("group-pay-note-title")).toHaveTextContent("Alice asked Bob");
+    expect(within(shown).getByTestId("group-pay-note-title")).toHaveTextContent("\u2068Alice\u2069 asked \u2068Bob\u2069");
     expect(shown).toHaveTextContent("21 test sats");
     expect(shown).toHaveTextContent("tacos");
     expect(shown).toHaveAttribute("data-state", "open");
@@ -218,7 +218,7 @@ describe("GroupChat: payments in the timeline", () => {
 
   it("follows the note: claimed, then paid", async () => {
     const view = openGroup([line({ id: "gpay:req-1", groupPay: note({ claims: [BOB] }) })]);
-    expect(await screen.findByTestId("group-pay-note-state")).toHaveTextContent("Bob says they paid · waiting for Alice's wallet");
+    expect(await screen.findByTestId("group-pay-note-state")).toHaveTextContent("\u2068Bob\u2069 says they paid · waiting for \u2068Alice\u2069's wallet");
     act(() => view.engine.messages("group:group-1", [line({ id: "gpay:req-1", groupPay: note({ state: "paid", by: BOB }) })]));
     expect(screen.getByTestId("group-pay-note")).toHaveAttribute("data-state", "paid");
     expect(screen.getByTestId("group-pay-note-state")).toHaveTextContent("Paid");
@@ -229,7 +229,7 @@ describe("GroupChat: payments in the timeline", () => {
     await screen.findByTestId("group-pay-note");
     expect(screen.getByTestId("chat-announcement")).toHaveTextContent("");
     act(() => view.engine.messages("group:group-1", [line({ id: "gpay:req-1", groupPay: note({ state: "sent", claims: [BOB] }) })]));
-    expect(screen.getByTestId("chat-announcement")).toHaveTextContent(/^Alice asked Bob · 21 test sats · Bob says they paid · waiting for Alice's wallet$/);
+    expect(screen.getByTestId("chat-announcement")).toHaveTextContent(/^\u2068Alice\u2069 asked \u2068Bob\u2069 · 21 test sats · \u2068Bob\u2069 says they paid · waiting for \u2068Alice\u2069's wallet$/);
   });
 
   it("my own request shows its bubble, captioned once; its note is not shown twice", async () => {
@@ -243,7 +243,7 @@ describe("GroupChat: payments in the timeline", () => {
     expect(await screen.findAllByTestId("payment-bubble")).toHaveLength(2);
     expect(screen.queryByTestId("group-pay-note")).not.toBeInTheDocument();
     expect(screen.getAllByTestId("group-pay-caption")).toHaveLength(1);
-    expect(screen.getByTestId("group-pay-caption")).toHaveTextContent("You asked Alice · Paid");
+    expect(screen.getByTestId("group-pay-caption")).toHaveTextContent("You asked \u2068Alice\u2069 · Paid");
   });
 
   it("my own request paid while the group is open is said once, as its bubble says it, not again for its hidden note", async () => {
@@ -299,7 +299,7 @@ describe("GroupChat: payments in the timeline", () => {
     const rows = await screen.findAllByTestId("group-payment");
     expect(rows).toHaveLength(2);
     expect(within(rows[0]).queryByTestId("group-pay-caption")).not.toBeInTheDocument();
-    expect(within(rows[1]).getByTestId("group-pay-caption")).toHaveTextContent("Alice asked the group");
+    expect(within(rows[1]).getByTestId("group-pay-caption")).toHaveTextContent("\u2068Alice\u2069 asked the group");
     expect(screen.queryByTestId("group-pay-note")).not.toBeInTheDocument();
   });
 
@@ -312,7 +312,7 @@ describe("GroupChat: payments in the timeline", () => {
     await screen.findByTestId("group-payment");
     const shown = screen.getAllByTestId("group-pay-note").filter((n) => n.dataset.id === "req-9");
     expect(shown).toHaveLength(1);
-    expect(shown[0]).toHaveTextContent("Alice asked the group");
+    expect(shown[0]).toHaveTextContent("\u2068Alice\u2069 asked the group");
     expect(within(screen.getByTestId("group-payment")).queryByTestId("group-pay-caption")).not.toBeInTheDocument();
   });
 
@@ -325,7 +325,7 @@ describe("GroupChat: payments in the timeline", () => {
     // Bob asked me under the id of Alice's request to the group: both lines show.
     const view = openGroup(history("edge-b"), { payments: paying("edge-b") });
     await screen.findByTestId("group-payment");
-    expect(screen.getByTestId("group-pay-note")).toHaveTextContent("Alice asked the group");
+    expect(screen.getByTestId("group-pay-note")).toHaveTextContent("\u2068Alice\u2069 asked the group");
     view.unmount();
     // Alice's own request, paid over her edge: her note is said by my bubble.
     openGroup(history("edge-a"), { payments: paying("edge-a") });
@@ -396,7 +396,9 @@ describe("what a note says", () => {
     ["a payment taken back", { kind: "payment", from: BOB, to: ALICE, state: "closed" }, "Bob sent Alice", "Taken back"],
     ["someone who left", { to: "gone".padEnd(52, "y") }, "A former member asked Bob", "Waiting for payment"],
   ])("%s", (_, patch, title, status) => {
-    expect(groupPayTitle(note(patch), g)).toBe(title);
-    expect(groupPayStatus(note(patch), g).text).toBe(status);
+    // Each member's name isolated, as the app says it (groupPayNamesIsolated.test.tsx); the table names them plainly.
+    const marked = (line: string) => line.replace(/Alice|Bob|Carol/g, name => `\u2068${name}\u2069`);
+    expect(groupPayTitle(note(patch), g)).toBe(marked(title));
+    expect(groupPayStatus(note(patch), g).text).toBe(marked(status));
   });
 });
