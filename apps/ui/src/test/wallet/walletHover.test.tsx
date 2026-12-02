@@ -65,6 +65,20 @@ describe("the pointer passing over the Wallets page's cards", () => {
     expect(focus).toHaveBeenCalledWith({ preventScroll: true });
   });
 
+  it("a click on a card with no amount, from Cashu's panel, leaves the focus on that card", async () => {
+    const { user, engine } = renderApp(<Wallet />);
+    engine.update({ wallet: walletView({ mints: [mint(TEST_MINT, 5)], ark: arkReady({ balance: 0 }) }) });
+    await waitFor(() => expect(cards().length).toBe(3));
+    await screen.findByTestId("wallet-receive-amount");
+    const ark = cards().findIndex((tab) => tab.id.includes("arkade"));
+    // The panel follows the card a render later: Cashu's amount, still there, must not take the focus and lose it with
+    // its panel, leaving it on the page.
+    await user.click(cards()[ark]);
+    await waitFor(() => expect(panelOf()).toBe(cards()[ark].id));
+    expect(screen.queryByTestId("wallet-receive-amount")).not.toBeInTheDocument();
+    expect(cards()[ark]).toHaveFocus();
+  });
+
   it("a key moving along the deck keeps the focus on the cards", async () => {
     const { user, engine } = renderApp(<Wallet />);
     engine.update({ wallet: walletView({ mints: [mint(TEST_MINT, 5)], ark: arkReady({ balance: 0 }) }) });
