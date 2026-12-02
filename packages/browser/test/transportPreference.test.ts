@@ -189,7 +189,7 @@ async function leftDhtOnly(id: string, heldHyperdht: boolean, irohFails = false)
   const transport = { publish: vi.fn(async () => {}), resolve: vi.fn(async () => null), describe: () => ({ protocol: "local fixture", relays: [] }) };
   const options = { transport, automaticWallets: false, nativeTransports: {
     "iroh/1": async () => {
-      if (dhtOnly && irohFails) throw new Error("Iroh relay out of reach");
+      if (dhtOnly && irohFails) throw new Error("Iroh relay unreachable");
       if (dhtOnly) await irohReachable;
       return endpoint("iroh/1");
     },
@@ -228,7 +228,9 @@ it("HyperDHT chosen out of DHT only answers once its own listener is up, not aft
 it("Iroh chosen out of DHT only with its listener failing is refused, and the chat keeps the choice it had", async () => {
   const s = await leftDhtOnly("dht-only-left-for-failing-iroh", false, true);
   try {
-    await expect(s.node.setChatTransport({ linkId: s.row.id, transport: "iroh/1" })).rejects.toThrow("Transport unavailable");
+    // Refused saying why, as its listener failed: the apps' Connection panel showed "Transport unavailable" in English in
+    // every language, with no next step, and `chat transport iroh` answered it after 10 s (bug hunt, 2026-12-02).
+    await expect(s.node.setChatTransport({ linkId: s.row.id, transport: "iroh/1" })).rejects.toThrow(/^Iroh relay unreachable$/);
     // Refused, it said Iroh was chosen all the same, here and in the store, while the link ran on Automatic: nothing
     // applied it once Iroh's listener came back, until the next start did.
     expect(s.current().transportAutomatic).toBe(true);
