@@ -5,11 +5,15 @@ import { engine } from "@ghostly/browser/platform/engine";
 import type { GroupView } from "@ghostly/browser/shared/types";
 import { useI18n } from "../contexts/I18nContext";
 import { useP2PGroupCall, type P2PGroupCallPort } from "../hooks/useP2PGroupCall";
+import { useHandler } from "../hooks/useHandler";
+import { useToast } from "../hooks/useToast";
 import { useEngineValue } from "../lib/engineState";
+import type { Problem } from "../lib/problemText";
 import { groupCallOf } from "../lib/groupCallPass";
 import type { GroupCall } from "../hooks/useGroupCall";
 import { authorName, groupPath } from "../lib/groups";
 import { P2PGroupCallButton, type CreateP2PGroupCall, type P2PGroupCallOptions } from "./P2PGroupCallButton";
+import { Toast } from "./ui/Toast";
 
 /*
  * A group's call without a call node (WISP 603) outlives its page: the group's header holds a slot
@@ -67,16 +71,22 @@ export function P2PGroupCallHost() {
   const ids = useMemo(() => [...new Set([...(shown ? [shown.groupId] : []), ...calls])], [shown, calls]);
   const groups = useEngineValue((state) => ids.map((id) => state?.groups.find((g) => g.id === id)));
   const [holder, setHolder] = useState<HTMLElement | null>(null);
+  // Why a call in its small window ended, over the chat or page open now: its button is out of sight and goes with it.
+  const { toast, show, dismiss } = useToast();
+  const endedAway = useHandler((why: Problem) => show(why.next ?? why.title, why.next ? { title: why.title } : {}));
   return (
-    <div ref={setHolder} hidden data-testid="p2p-group-call-host">
-      {holder && groups.map((group) => group?.status === "active" && !groupCallOf(group) && group.myKey && (
-        <Hosted key={group.id} group={group} place={shown?.groupId === group.id ? shown.slot : holder} pinned={shown?.groupId !== group.id} />
-      ))}
-    </div>
+    <>
+      <div ref={setHolder} hidden data-testid="p2p-group-call-host">
+        {holder && groups.map((group) => group?.status === "active" && !groupCallOf(group) && group.myKey && (
+          <Hosted key={group.id} group={group} place={shown?.groupId === group.id ? shown.slot : holder} pinned={shown?.groupId !== group.id} onEndedAway={endedAway} />
+        ))}
+      </div>
+      <Toast toast={toast} onDismiss={dismiss} testId="p2p-group-call-ended" />
+    </>
   );
 }
 
-function Hosted({ group, place, pinned }: { group: GroupView; place: HTMLElement; pinned: boolean }) {
+function Hosted({ group, place, pinned, onEndedAway }: { group: GroupView; place: HTMLElement; pinned: boolean; onEndedAway(why: Problem): void }) {
   const navigate = useNavigate();
   const { t } = useI18n();
   const [box] = useState(() => {
@@ -90,7 +100,7 @@ function Hosted({ group, place, pinned }: { group: GroupView; place: HTMLElement
   const createCall = useEngineCall(group);
   const occupants = useMemo(() => (group.p2pCall?.occupants ?? []).map((o) => ({ key: o.key, name: authorName(group, o.key, t) })), [group, t]);
   return createPortal(
-    <P2PGroupCallButton group={group} occupants={occupants} full={group.p2pCall?.full} createCall={createCall} pinned={pinned} onReturnToChat={() => navigate(groupPath(group.id))} />,
+    <P2PGroupCallButton group={group} occupants={occupants} full={group.p2pCall?.full} createCall={createCall} pinned={pinned} onReturnToChat={() => navigate(groupPath(group.id))} onEndedAway={onEndedAway} />,
     box,
   );
 }
