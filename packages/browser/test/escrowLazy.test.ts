@@ -157,6 +157,34 @@ describe("the node's escrow engine, loaded on first need", () => {
     expect(engine.loads).toBe(1);
   });
 
+  for (const stored of [false, true]) {
+    it(`applies a frame that came while the engine's code did not load at the next start after a reload (${stored ? "a contract stored" : "none stored"})`, async () => {
+      if (stored) await seed([proposed("esc_storedone")]);
+      const { escrowOpsChunk } = await import("../src/engine/escrowLazy");
+      const failed = new TypeError("Failed to fetch dynamically imported module");
+      vi.spyOn(escrowOpsChunk, "load").mockRejectedValue(failed);
+      const first = await newNode();
+      await first.escrowOps.start().catch(() => {});
+      const frame = { ...message('```pls-escrow\n{"t":"escrow"}\n```'), sender: "peer" as const };
+      await expect(first.escrowOps.ingestIncomingProtocolBeforeStore(frame)).resolves.toBeUndefined();
+      await first.storage.putMessage(frame);
+      await first.escrowOps.onStoredMessage(frame);
+      first.escrowOps.stop();
+      expect(engine.loads).toBe(0);
+
+      // The reload: a new node on the same store, its chunk loading again.
+      vi.mocked(escrowOpsChunk.load).mockRestore();
+      const second = await newNode();
+      vi.spyOn(second, "emitState").mockImplementation(() => {});
+      second.links.set("chat", { stored: { id: "chat" } } as never);
+      await second.escrowOps.start();
+
+      expect(engine.loads).toBe(1);
+      expect(engine.fed).toContain(frame.id);
+      expect(await idb.wrap((await idb.store(idb.STORES.settings, "readonly")).get("escrowReplayOwed"))).toBeUndefined();
+    });
+  }
+
   it("loads the engine for a message carrying an escrow block", async () => {
     const n = await newNode();
     await n.escrowOps.start();

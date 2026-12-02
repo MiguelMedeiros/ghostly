@@ -23,6 +23,11 @@ import type { GhostlyNode } from "./node";
 /** The settings rows the escrow engine keeps its contracts and its owner approvals in. */
 export const ESCROW_RECORDS_KEY = "escrowRecords";
 export const ESCROW_APPROVALS_KEY = "escrowApprovals";
+/**
+ * Set while an escrow message was stored and the engine's code did not load for it: the next start loads the engine and
+ * replays the escrow history, even after a reload. Cleared once that replay ran.
+ */
+export const ESCROW_REPLAY_OWED_KEY = "escrowReplayOwed";
 
 type EscrowOpsModule = typeof import("./escrowOps");
 
@@ -40,6 +45,26 @@ export function loadEscrowOps(): Promise<EscrowOpsModule> {
     loading = undefined;
     throw new Error("The escrow code could not be loaded: check the connection and try again");
   });
+}
+
+/** Whether an earlier session owes the escrow history a replay (`ESCROW_REPLAY_OWED_KEY`). */
+async function hasStoredReplayOwed(): Promise<boolean> {
+  try {
+    return await wrap<unknown>((await store(STORES.settings, "readonly")).get(ESCROW_REPLAY_OWED_KEY)) === true;
+  } catch {
+    return false;
+  }
+}
+
+/** Stores or clears the replay debt; a write that fails leaves the debt in memory for this session only. */
+async function storeReplayOwed(owed: boolean): Promise<void> {
+  try {
+    const settings = await store(STORES.settings, "readwrite");
+    if (owed) await wrap(settings.put(true, ESCROW_REPLAY_OWED_KEY));
+    else await wrap(settings.delete(ESCROW_REPLAY_OWED_KEY));
+  } catch {
+    // Kept in memory: replayed if the engine loads before a reload.
+  }
 }
 
 /** Whether this profile keeps an escrow contract, or an owner approval still waiting for its answer. */
@@ -69,7 +94,8 @@ export class LazyEscrowOps {
   private turn = 0;
   /**
    * The engine's code did not load for a stored contract at start or for an escrow message: the next wake tries again, and
-   * the engine, once made, reads the escrow history again so a frame stored meanwhile is applied.
+   * the engine, once made, reads the escrow history again so a frame stored meanwhile is applied. Kept in storage too
+   * (`ESCROW_REPLAY_OWED_KEY`), so the next start loads the engine and replays even after a reload.
    */
   private owed = false;
 
@@ -92,21 +118,30 @@ export class LazyEscrowOps {
     return this.ops ?? this.load();
   }
 
-  /** Starts a made engine, then replays the escrow history once when a message was owed to it. */
+  /** The engine's code did not load: the debt is kept in memory and in storage, so a reload before the next load keeps it. */
+  private async markOwed(): Promise<void> {
+    this.owed = true;
+    await storeReplayOwed(true);
+  }
+
+  /** Starts a made engine, then replays the escrow history once when a message was owed to it (in this session or an earlier one). */
   private async startEngine(made: EscrowOps): Promise<void> {
     await made.start();
     if (!this.owed) return;
     this.owed = false;
     await made.replayHistory();
+    await storeReplayOwed(false);
   }
 
   async start(): Promise<void> {
     this.running = true;
     const turn = ++this.turn;
+    if (await hasStoredReplayOwed()) this.owed = true;
+    if (turn !== this.turn) return;
     if (this.ops) return this.startEngine(this.ops);
-    if (!(await hasStoredEscrows()) || turn !== this.turn) return;
-    await this.load().catch((error: unknown) => {
-      this.owed = true;
+    if ((!this.owed && !(await hasStoredEscrows())) || turn !== this.turn) return;
+    await this.load().catch(async (error: unknown) => {
+      await this.markOwed();
       throw error;
     });
   }
@@ -138,7 +173,7 @@ export class LazyEscrowOps {
     try {
       return await this.engine();
     } catch {
-      this.owed = true;
+      await this.markOwed();
       return undefined;
     }
   }
