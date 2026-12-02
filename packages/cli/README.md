@@ -497,6 +497,10 @@ receive|address|redeem|withdrawOnchain`, `wallet.mint.add`, `lightning.default|r
 `events.replay`, `events.subscribe`, `daemon.stop`, `daemon.hello`, and `engine.call` with
 `{"method":"<engine call>","params":{…},"confirmReal":false,"yes":false}` for anything else the app does. Parameters are the
 commands' (see `src/api.ts`). Errors: `{"id":…,"error":{"code","message","details"?}}` with the codes above.
+The methods that move money, or choose where it comes from (`pay`, `chat.pay|payRequest|accept`, `payment.reclaim`,
+`wallet.receive|faucet|remove|redeem`, `escrow.propose|join|fund|release|refund|arbitrate|cancel|sweep`), take only the
+keys their command sends: any other is refused before anything moves (`bad_request`, naming it, with `details.unknown`
+and `details.takes`), so a misspelt `maxFee` never pays without a fee cap.
 
 The daemon's first line on every connection is `{"greeting":{"pid":…,"at":…,"proof":"<hex>"}}`, which a program
 that does not check it can skip. Before it writes anything, a program can check that the socket is the profile's
