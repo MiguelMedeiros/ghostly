@@ -844,6 +844,87 @@ describe("EscrowOps WISP 208 Engine Manager", () => {
     for (const p of Object.values(peers)) p.ops.stop();
   });
 
+  it("funds a Mutinynet escrow from the source that pays it: the BDK wallet on mutinynet, Bitcoin Core on its signet; another chain is refused", async () => {
+    const { BitcoinService } = await import("../src/engine/paymentAdapters/providers/bitcoinService");
+    const { FakeOnchainProvider, fakeOnchain } = await import("../src/engine/paymentAdapters/providers/testing");
+    const chain: MockChainState = {
+      tipHeight: 850_370,
+      utxosByAddress: new Map(),
+      outspends: new Map(),
+      txsById: new Map(),
+      broadcastedTxs: [],
+      failFirstEndpoint: false,
+      abortedCalls: 0,
+    };
+    const { groupLinkId, peers } = createFourPeerGroupHarness(chain);
+    peers.buyer.settings.escrowAutoApproveSats = 0;
+    const proposed = await peers.buyer.ops.escrowPropose({
+      linkId: groupLinkId,
+      title: "Paid from the wallet on Mutinynet",
+      network: "mutinynet",
+      amountSats: 30_000,
+      terms: "The deposit comes from the in-app wallet",
+    });
+    const escrowId = proposed.escrow.id;
+    await peers.seller.ops.escrowJoin({ linkId: groupLinkId, id: escrowId, role: "seller" });
+    await peers.arbitrator.ops.escrowJoin({ linkId: groupLinkId, id: escrowId, role: "arbitrator" });
+    await vi.waitFor(async () => {
+      expect((await peers.buyer.ops.escrowStatus({ id: escrowId })).state).toBe("joined");
+    });
+    const derived = peers.buyer.ops["buildDerivedTree"](peers.buyer.ops["records"].get(escrowId)!.machine)!;
+
+    // The real Bitcoin service sits between the escrow and the source: its `prepare` refuses a target that is not on
+    // the network the source reports.
+    const services: { stop(): Promise<void> }[] = [];
+    const connect = async (id: string, network: "mutinynet" | "signet" | "testnet") => {
+      const provider = new FakeOnchainProvider();
+      provider.info = (async () => ({ network, alias: id })) as unknown as typeof provider.info;
+      const service = new BitcoinService(
+        "testnet",
+        () => [{ ...fakeOnchain, id, networks: [network], create: async () => provider }],
+        () => ({ platform: "web", cashu: {} as never }),
+        vi.fn(),
+      );
+      services.push(service);
+      await service.start();
+      await service.sources.set(id, { token: "t" });
+      (peers.buyer.ops.node as unknown as { bitcoins: unknown }).bitcoins = { testnet: service };
+      return provider;
+    };
+
+    // 1. The in-app BDK wallet on Mutinynet says "mutinynet": it prepares the deposit, and the approval states its fee.
+    const bdk = await connect("bdk", "mutinynet");
+    const viaBdk = await peers.buyer.ops.escrowFund({ id: escrowId });
+    expect(viaBdk.status).toBe("approval_required");
+    expect(viaBdk.preview).toMatchObject({ action: "fund", amountSats: 30_000, feeSats: 282 });
+    expect(bdk.released).toHaveLength(1);
+
+    // 2. Bitcoin Core on a Mutinynet node names that custom signet "signet": it still pays.
+    const core = await connect("bitcoind", "signet");
+    const viaCore = await peers.buyer.ops.escrowFund({ id: escrowId });
+    expect(viaCore.status).toBe("approval_required");
+    expect(viaCore.preview).toMatchObject({ action: "fund", amountSats: 30_000, feeSats: 282 });
+    expect(core.released).toHaveLength(1);
+
+    // 3. A source on another chain is refused before anything is built: a testnet wallet, or BDK on the public signet.
+    const testnet = await connect("bitcoind", "testnet");
+    await expect(peers.buyer.ops.escrowFund({ id: escrowId })).rejects.toThrow("Your Bitcoin source is on testnet, not mutinynet");
+    const publicSignet = await connect("bdk", "signet");
+    await expect(peers.buyer.ops.escrowFund({ id: escrowId })).rejects.toThrow("Your Bitcoin source is on signet, not mutinynet");
+    expect([...testnet.released, ...testnet.broadcasts, ...publicSignet.released, ...publicSignet.broadcasts]).toEqual([]);
+
+    // 4. Approved, the BDK wallet on Mutinynet broadcasts the deposit it prepared.
+    const paying = await connect("bdk", "mutinynet");
+    const done = await peers.buyer.ops.escrowFund({ id: escrowId, confirmedOwner: true });
+    expect(done.status).toBe("completed");
+    expect(paying.broadcasts).toHaveLength(1);
+    expect(done).toMatchObject({ txid: paying.broadcasts[0] });
+    expect(paying.txs.get(paying.broadcasts[0]!)?.prepared).toMatchObject({ address: derived.address, amount: 30_000 });
+
+    for (const s of services) await s.stop();
+    for (const p of Object.values(peers)) p.ops.stop();
+  });
+
   it("publishes, filters, and closes BIP-340 signed pls-market/1 listings and wires cleanly into GhostlyNode", async () => {
     const chain: MockChainState = {
       tipHeight: 850_400,
