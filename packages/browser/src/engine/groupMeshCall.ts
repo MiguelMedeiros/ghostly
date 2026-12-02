@@ -274,9 +274,8 @@ function cleaned<S extends Pick<P2PCallSignal, "to" | "fromSessionId" | "toSessi
     const candidates = (Array.isArray(signal.candidates) ? signal.candidates : []).flatMap(c => sanitizeGroupCallCandidate(c, { relayOnly }) ?? []);
     return candidates.length ? { ...base, candidates } : null;
   }
-  if (signalType === "bye") return base;
+  if (signalType === "bye" || (signalType === "restart" && signal.sdp === undefined)) return base;
   if (signalType !== "offer" && signalType !== "answer" && signalType !== "restart") return null;
-  // `restart` is the offerer's ICE restart offer, with its SDP: an answerer's ask for one without is not on the wire.
   const sdp = typeof signal.sdp === "string" ? sanitizeGroupCallSdp(signal.sdp, { relayOnly })?.sdp : undefined;
   return sdp ? { ...base, sdp } : null;
 }

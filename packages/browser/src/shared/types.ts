@@ -576,7 +576,7 @@ export interface GroupP2PCallPresence {
   screenSound?: boolean;
 }
 
-/** A WebRTC signal for one member in a group's call: `offer`, `answer` and `restart` carry an SDP, `candidates` their lines. */
+/** A WebRTC signal for one member in a group's call: `offer` and `answer` carry an SDP, `restart` carries an SDP or asks for one without it, and `candidates` carry their lines. */
 export interface GroupP2PCallSignal {
   to: string;
   fromSessionId: string;
