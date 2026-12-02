@@ -66,6 +66,29 @@ describe("ghostly engine and the secret guard", { timeout: 60_000 }, () => {
     // `pay <address> --comment` holds it before it looks the address up.
     expect(error(await ghostly(["--home", dir, "pay", "bob@example.invalid", "--amount", "1", "--comment", SEED]), "confirm", 5).message).toMatch(/comment looks like a secret.*pay with --force/);
     expect((await ghostly(["--home", dir, "pay", "lnbc1notaninvoice", "--comment", SEED, "--force"])).code).not.toBe(5);
+    // An escrow's title and terms, a market listing's texts and a dispute's or a cancel's reason reach the contact, as
+    // `escrow propose`, `escrow market post`, `escrow dispute` and `escrow cancel` guard them.
+    const escrows: [string, Record<string, unknown>][] = [
+      ["escrowPropose", { linkId: "nope", title: SEED, amountSats: 1000 }],
+      ["escrowPropose", { linkId: "nope", title: "lunch", terms: SEED, amountSats: 1000 }],
+      ["escrowMarketPost", { linkId: "nope", listingType: "offer", title: SEED }],
+      ["escrowMarketPost", { linkId: "nope", listingType: "offer", title: "bike", summary: SEED }],
+      ["escrowMarketPost", { linkId: "nope", listingType: "offer", title: "bike", description: SEED }],
+      ["escrowDispute", { id: "nope", reason: SEED }],
+      ["escrowCancel", { id: "nope", reason: SEED }],
+    ];
+    for (const [method, params] of escrows) {
+      expect(error(await ghostly(["--home", dir, "engine", method, JSON.stringify(params)]), "confirm", 5).message, method).toMatch(new RegExp(`looks like a secret.*call ${method} with --force`));
+    }
+    expect((await ghostly(["--home", dir, "engine", "escrowCancel", JSON.stringify(escrows[6][1]), "--force"])).code).not.toBe(5);
+    expect((await ghostly(["--home", dir, "engine", "escrowCancel", JSON.stringify({ id: "nope", reason: "lunch" })])).code).not.toBe(5);
+    // Terms leave the device only as their hash, so terms past 16 KiB are not refused by their size, as `escrow propose
+    // --terms` takes them, but a seed in them still is.
+    const longTerms = "a ".repeat(10_000);
+    const long = await ghostly(["--home", dir, "engine", "escrowPropose", JSON.stringify({ linkId: "nope", title: "lunch", terms: longTerms, amountSats: 1000 })]);
+    expect(long.code, long.stdout + long.stderr).not.toBe(5);
+    expect((long.json?.error as { code?: string } | undefined)?.code, long.stdout + long.stderr).not.toBe("bad_request");
+    expect(error(await ghostly(["--home", dir, "engine", "escrowPropose", JSON.stringify({ linkId: "nope", title: "lunch", terms: `${longTerms}${SEED}`, amountSats: 1000 })]), "confirm", 5).message).toMatch(/call escrowPropose with --force/);
     // `chat pay` and `chat request` hold it too, before they look for the chat.
     for (const verb of ["pay", "request"]) {
       expect(error(await ghostly(["--home", dir, "chat", verb, "nope", "1", "--memo", SEED]), "confirm", 5).message, verb).toMatch(/memo looks like a secret.*--force/);
