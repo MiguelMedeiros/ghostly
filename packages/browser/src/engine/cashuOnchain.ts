@@ -978,9 +978,12 @@ export class CashuOnchainManager {
     wallet: Wallet,
     amountSats: number,
     amountMode: "receive" | "send",
-    requestedRoute?: CashuOnchainRoute,
+    requestedRoute: CashuOnchainRoute | undefined,
+    canSwap: boolean,
   ): boolean {
     if (requestedRoute === "boltz_reverse_swap") return false;
+    // An amount outside the mint's on-chain limits says so when no swap service could take it instead.
+    const refuseLimits = requestedRoute === "nut05_onchain" || !canSwap;
     const info = wallet.getMintInfo() as unknown as { cache?: unknown };
     const rawInfo = info?.cache ?? info;
     const support = detectMintOnchainMeltSupport(rawInfo, "sat");
@@ -992,7 +995,7 @@ export class CashuOnchainManager {
     }
     if (amountMode === "receive") {
       if (support.minAmountSats !== null && amountSats < support.minAmountSats) {
-        if (requestedRoute === "nut05_onchain") {
+        if (refuseLimits) {
           throw new CashuOnchainSwapError(
             "amount_below_minimum",
             `Amount (${amountSats} sats) is below mint on-chain minimum (${support.minAmountSats} sats)`,
@@ -1001,7 +1004,7 @@ export class CashuOnchainManager {
         return false;
       }
       if (support.maxAmountSats !== null && amountSats > support.maxAmountSats) {
-        if (requestedRoute === "nut05_onchain") {
+        if (refuseLimits) {
           throw new CashuOnchainSwapError(
             "amount_above_maximum",
             `Amount (${amountSats} sats) exceeds mint on-chain maximum (${support.maxAmountSats} sats)`,
@@ -1010,7 +1013,7 @@ export class CashuOnchainManager {
         return false;
       }
     } else if (support.minAmountSats !== null && amountSats < support.minAmountSats) {
-      if (requestedRoute === "nut05_onchain") {
+      if (refuseLimits) {
         throw new CashuOnchainSwapError(
           "amount_below_minimum",
           `Send budget (${amountSats} sats) is below mint on-chain minimum (${support.minAmountSats} sats)`,
@@ -1301,7 +1304,7 @@ export class CashuOnchainManager {
         const proofs = await this.host.freeProofsAt(mint);
         freeBalance = proofs.reduce((sum, p) => sum + p.amount, 0);
 
-        if (this.canUseMintNut05Onchain(wallet, request.amountSats, amountMode, request.route)) {
+        if (this.canUseMintNut05Onchain(wallet, request.amountSats, amountMode, request.route, Boolean(boltzUrl))) {
           const { parsedQuote, feeIndex, withdrawalQuote } = await this.quoteNut05AtMint({
             mint,
             wallet,
@@ -1417,7 +1420,7 @@ export class CashuOnchainManager {
         const proofs = await this.host.freeProofsAt(mint);
         freeBalance = proofs.reduce((sum, p) => sum + p.amount, 0);
 
-        if (this.canUseMintNut05Onchain(wallet, request.amountSats, amountMode, request.route)) {
+        if (this.canUseMintNut05Onchain(wallet, request.amountSats, amountMode, request.route, Boolean(boltzUrl))) {
           const quotedNut05 = await this.quoteNut05AtMint({
             mint,
             wallet,

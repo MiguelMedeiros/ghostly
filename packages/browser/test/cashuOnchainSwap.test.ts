@@ -2788,4 +2788,42 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
     );
     await wallet.stop();
   });
+
+  it("16. an amount outside a mint's on-chain limits says so when no swap service is given, not that the mint can't pay out on-chain", async () => {
+    mintControl.nut05Onchain = true;
+    await seedProofs(MAINNET_MINT, [[700_000, "m-700000"]]);
+    const asked: string[] = [];
+    const mockFetch = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
+      const url = String(input);
+      asked.push(url);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
+      if (url.endsWith("/fee-estimates")) return jsonResponse({ "3": 2 });
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    });
+    const wallet = new CashuWallet(
+      () => [MAINNET_MINT],
+      { onChange: vi.fn(), onTestMintNeeded: vi.fn(), onQuotePaid: vi.fn(), onMeltResolved: vi.fn() },
+      () => [MAINNET_MINT],
+      { fetch: mockFetch as unknown as typeof fetch },
+    );
+    const destination = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
+    const below = { code: "amount_below_minimum", message: expect.stringMatching(/minimum \(1000 sats\)/) };
+    const above = { code: "amount_above_maximum", message: expect.stringMatching(/maximum \(500000 sats\)/) };
+    const cases = [
+      { amountSats: 800, amountMode: "receive", refusal: below },
+      { amountSats: 800, amountMode: "send", refusal: below },
+      { amountSats: 600_000, amountMode: "receive", refusal: above },
+    ] as const;
+    for (const { refusal, ...c } of cases) {
+      await expect(wallet.quoteCashuToOnchain({ ...c, destination, network: "mainnet" })).rejects.toMatchObject(refusal);
+      await expect(
+        wallet.withdrawCashuToOnchain({ ...c, destination, network: "mainnet", confirmedReal: true }),
+      ).rejects.toMatchObject(refusal);
+    }
+    expect(asked.filter((url) => /boltz/i.test(url))).toEqual([]);
+    expect(await allRows<StoredProof>(STORES.proofs)).toEqual(
+      expect.not.arrayContaining([expect.objectContaining({ reserved: true })]),
+    );
+    await wallet.stop();
+  });
 });
