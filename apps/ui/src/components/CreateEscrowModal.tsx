@@ -134,7 +134,7 @@ export function CreateEscrowModal({ linkId, onClose }: CreateEscrowModalProps) {
     <div
       {...backdrop}
       dir={dir}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 sm:p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:pt-[max(1rem,env(safe-area-inset-top))] sm:pb-[max(1rem,env(safe-area-inset-bottom))] sm:pl-[max(1rem,env(safe-area-inset-left))] sm:pr-[max(1rem,env(safe-area-inset-right))] [[data-keyboard=true]_&]:pb-2"
     >
       <div
         ref={panelRef}
@@ -143,7 +143,7 @@ export function CreateEscrowModal({ linkId, onClose }: CreateEscrowModalProps) {
         aria-labelledby={titleId}
         tabIndex={-1}
         data-testid="create-escrow-modal"
-        className="w-full max-w-md max-h-[90vh] overflow-y-auto overflow-x-hidden rounded-2xl border border-border bg-sidebar-bg p-4 sm:p-5 text-text-primary shadow-2xl focus:outline-none"
+        className="w-full max-w-md max-h-[min(90dvh,100%)] overflow-y-auto overflow-x-hidden rounded-2xl border border-border bg-sidebar-bg p-4 sm:p-5 text-text-primary shadow-2xl focus:outline-none"
       >
         {/* Header + Locked Testnet Badge */}
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
@@ -182,7 +182,7 @@ export function CreateEscrowModal({ linkId, onClose }: CreateEscrowModalProps) {
             }}
             className={`${fieldInput} tabular-nums text-sm`}
           />
-          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+          <div className="flex flex-wrap items-center gap-1.5 max-md:gap-x-3 max-md:gap-y-3 pt-0.5 max-md:pt-1.5">
             {QUICK_AMOUNTS.map((amt) => {
               const selected = parsedQuickAmount === amt;
               return (
@@ -297,7 +297,7 @@ export function CreateEscrowModal({ linkId, onClose }: CreateEscrowModalProps) {
                 <span className="block text-[11px] font-medium text-text-secondary">
                   {e("create.networkLabel")}
                 </span>
-                <div className="flex flex-wrap gap-1.5">
+                <div className="flex flex-wrap gap-1.5 max-md:gap-x-3 max-md:gap-y-3 max-md:pt-1">
                   {TESTNET_CHAINS.map((net) => {
                     const active = network === net;
                     return (
