@@ -12,7 +12,8 @@ import { fakeInvoice } from "../../packages/browser/src/engine/paymentAdapters/p
  * `tb1…` address lands on (mutinynet: api.boltz.mutinynet.com, mutinynet.com/api). Every answer is made here by
  * `context.route`: no request leaves the machine. Boltz builds a real Taproot swap tree from the claim key the app
  * sends, and Esplora accepts a claim only once `verifyBoltzReverseClaimTx` says it spends that lockup to the address
- * the person typed.
+ * the person typed. The app no longer asks this Boltz by default (Boltz turned its swaps off): the double stays to
+ * catch any request that still reaches it, and for a swap service given explicitly.
  */
 
 const TEST_MINT_ROUTE = /^https:\/\/testnut\.cashu\.space(\/|$)/;
@@ -83,8 +84,8 @@ export interface MintDouble {
 
 /**
  * The Testnet mint (testnut.cashu.space) as the suite's own: test coins over Lightning, swaps, and a bolt11 melt that
- * answers PENDING and stays so until `settleByPreimage` (or `cancelHeldMelts`). No NUT-05 `onchain` method: the app
- * takes the Boltz route.
+ * answers PENDING and stays so until `settleByPreimage` (or `cancelHeldMelts`). No NUT-05 `onchain` method: with no
+ * swap service given, the app refuses a Layer 1 withdrawal from it.
  */
 export async function serveHoldInvoiceMint(context: BrowserContext): Promise<MintDouble> {
   const keys: Record<string, string> = {};

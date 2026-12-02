@@ -82,6 +82,13 @@ function classifyOnchainError(
   if (code === "fee_above_cap" || /exceeds send budget|Required Cashu spend|fee_above_cap/i.test(msg)) {
     return { title: t("wallet.cashu.onchain.feeAboveCap"), details: msg };
   }
+  if (code === "unsupported_onchain_melt") {
+    return {
+      title: t("wallet.cashu.onchain.mintNoOnchain"),
+      next: t("wallet.cashu.onchain.mintNoOnchainNext"),
+      details: msg,
+    };
+  }
   return {
     title: t("wallet.cashu.onchain.errorTitle"),
     next: t("wallet.cashu.onchain.errorNext"),

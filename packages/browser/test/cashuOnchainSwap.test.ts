@@ -1736,7 +1736,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
         }),
       ).rejects.toMatchObject({ code: "invalid_input" });
     }
-    // Signet without explicit boltzUrl refuses Boltz reverse swap rather than mixing Mutinynet Boltz + Signet Esplora.
+    // Signet without explicit boltzUrl refuses the Boltz route: no public network has a default swap service.
     await expect(
       baseWallet.quoteCashuToOnchain({
         amountSats: 5_000,
@@ -1745,7 +1745,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
         bitcoinNetwork: "signet",
         route: "boltz_reverse_swap",
       }),
-    ).rejects.toMatchObject({ code: "invalid_input" });
+    ).rejects.toMatchObject({ code: "unsupported_onchain_melt" });
     await baseWallet.stop();
 
     // 11b. Esplora-only tip height check (fails closed if Esplora tip fails) + 36-block non-regtest headroom!
@@ -2680,6 +2680,50 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
     });
     await wallet.recoverPendingOnchainSwaps({ network: "testnet" });
     expect(broadcastedTxs).toHaveLength(4);
+    await wallet.stop();
+  });
+
+  it("14. refuses a mint without NUT-05 onchain on every public network when no swap service is given, asking no Boltz", async () => {
+    mintControl.nut05Onchain = false;
+    await seedProofs(TEST_MINT, [[20_000, "t-20000"]]);
+    await seedProofs(MAINNET_MINT, [[20_000, "m-20000"]]);
+    const asked: string[] = [];
+    const mockFetch = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
+      const url = String(input);
+      asked.push(url);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
+      if (url.endsWith("/fee-estimates")) return jsonResponse({ "3": 2 });
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    });
+    const wallet = new CashuWallet(
+      (net) => (net === "mainnet" ? [MAINNET_MINT] : [TEST_MINT]),
+      { onChange: vi.fn(), onTestMintNeeded: vi.fn(), onQuotePaid: vi.fn(), onMeltResolved: vi.fn() },
+      () => [TEST_MINT, MAINNET_MINT],
+      { fetch: mockFetch as unknown as typeof fetch },
+    );
+    const refusal = {
+      name: "CashuOnchainSwapError",
+      code: "unsupported_onchain_melt",
+      message: expect.stringMatching(/can't pay out to Bitcoin Layer 1 directly/),
+    };
+    const cases = [
+      { network: "mainnet", destination: "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4" },
+      { network: "testnet", destination: "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx" },
+      { network: "testnet", destination: "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx", bitcoinNetwork: "mutinynet" },
+      { network: "testnet", destination: "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx", bitcoinNetwork: "testnet" },
+      { network: "testnet", destination: "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx", bitcoinNetwork: "signet" },
+    ] as const;
+    for (const c of cases) {
+      await expect(wallet.quoteCashuToOnchain({ amountSats: 5_000, ...c })).rejects.toMatchObject(refusal);
+      await expect(
+        wallet.withdrawCashuToOnchain({ amountSats: 5_000, ...c, confirmedReal: c.network === "mainnet" }),
+      ).rejects.toMatchObject(refusal);
+    }
+    expect(asked.length).toBeGreaterThan(0);
+    expect(asked.filter((url) => /boltz/i.test(url))).toEqual([]);
+    expect(await allRows<StoredProof>(STORES.proofs)).toEqual(
+      expect.not.arrayContaining([expect.objectContaining({ reserved: true })]),
+    );
     await wallet.stop();
   });
 });
