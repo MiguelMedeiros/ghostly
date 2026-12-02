@@ -327,6 +327,62 @@ describe("reacting over the live link", () => {
     whole.mockRestore();
   });
 
+  /**
+   * A chat of 300 messages of mine stored before the start, past the page a start reads (its history is not read whole
+   * then); `reacted` gives the contact's reaction on a message by its index: its emoji and its time after `at`.
+   */
+  async function started(reacted: Record<number, [string, number]>) {
+    const at = Date.now() - 86_400_000;
+    const row = (id: string, i: number): StoredMessage => ({ linkId: id, id: `me_seed${i}`, wireId: `w${String(i).padStart(15, "0")}`, text: `meal ${i}?`, sender: "me", timestamp: at + i * 1000, delivery: "delivered", via: "datalink" });
+    const t = await setup({
+      onMessageChanges: () => {},
+      before: async id => {
+        for (let i = 0; i < 300; i++) {
+          const r = reacted[i];
+          await db.putMessage({ ...row(id, i), ...(r && { reactions: { peer: { e: r[0], n: r[1], at: at + r[1] } } }) });
+        }
+      },
+    });
+    await t.agreed();
+    const whole = vi.spyOn(db, "getMessages");
+    cleanup.push(async () => whole.mockRestore());
+    let n = 1000;
+    const takesBack = async (i: number) => {
+      t.contact.sendReaction({ id: row(t.id, i).wireId!, e: "", n: ++n });
+      await vi.waitFor(() => expect(t.receipts).toContain(n));
+    };
+    return { ...t, takesBack, reads: () => whole.mock.calls.filter(([chat]) => chat === t.id).length };
+  }
+
+  it("after a start, the reactions before the one shown are those of the newest messages it read: taking it back reads no history", async () => {
+    // A start (a restart, a CLI one-shot, a reload) showed the newest page's latest reaction and kept none before it: taking
+    // it back, or deleting its message, read the chat whole for the one before (130 ms at 20,000 messages in the CLI).
+    const t = await started({ 297: ["😂", 10], 298: ["👍", 20], 299: ["🙏", 30] });
+    expect(t.view().lastReaction).toMatchObject({ by: "peer", emoji: "🙏", snippet: "meal 299?" });
+    await t.takesBack(299);
+    await vi.waitFor(() => expect(t.view().lastReaction).toMatchObject({ by: "peer", emoji: "👍", snippet: "meal 298?" }));
+    await t.takesBack(298);
+    await vi.waitFor(() => expect(t.view().lastReaction).toMatchObject({ by: "peer", emoji: "😂", snippet: "meal 297?" }));
+    expect(t.reads()).toBe(0);
+    // Its message deleted here: the one before it, none in that page, is looked for in the history then.
+    await t.node.deleteMessage({ linkId: t.id, messageId: "me_seed297" });
+    await vi.waitFor(() => expect(t.view().lastReaction).toBeUndefined());
+    expect(t.reads()).toBe(1);
+  });
+
+  it("after a start, the reactions kept before the one shown go by when they were made, the newest REACTION_NOTES_KEPT", async () => {
+    // Twelve, the newest made on the oldest message: the one before each is the one made before it, whatever its message.
+    const reacted = Object.fromEntries(Array.from({ length: 12 }, (_, k) => [288 + k, ["👍", 100 - k]])) as Record<number, [string, number]>;
+    const t = await started(reacted);
+    expect(t.view().lastReaction).toMatchObject({ snippet: "meal 288?" });
+    for (let k = 0; k < 9; k++) {
+      await t.takesBack(288 + k);
+      await vi.waitFor(() => expect(t.view().lastReaction).toMatchObject({ snippet: `meal ${289 + k}?` }));
+      // The ninth goes past the eight kept: only the history knows the one before it.
+      expect(t.reads()).toBe(k < 8 ? 0 : 1);
+    }
+  });
+
   it("a contact's reactions to my files and to payments, one right after another, each land as they come", async () => {
     // A file of mine is `me_<its time>` here and goes by its own wire id on the wire, a payment by its id: past the first,
     // each waited for the chat's next whole read, 10 s on, and was lost if the app stopped meanwhile.

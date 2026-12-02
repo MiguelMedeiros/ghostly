@@ -29,7 +29,7 @@ import { idbStoragePort, type MessageSearchCursor, type MessageSearchPage, type 
 import { settleAhead } from "./arrival";
 import { pinKey } from "./groups";
 import { AUTHOR_ORDER_ROOM } from "./groupAuthorOrder";
-import { Reactions, latestReaction, noteAfterChange, noteIfStanding, reactionNote } from "./reactions";
+import { Reactions, latestReaction, noteAfterChange, noteIfStanding, reactionNote, reactionsBefore } from "./reactions";
 import { mayPinIn, myPin, pinnedRow, type PinsHost } from "./pins";
 import { parsePayLink } from "./communityPay";
 import { NotSent, Outbox } from "./outbox";
@@ -662,6 +662,9 @@ export class ChatOps {
     if (note) {
       this.reactionNotes.set(stored.id, note);
       this.reactionNotesWhole.delete(stored.id);
+      // The read's other reactions are those shown before it: taking it back finds the one before by its row, not by
+      // reading the chat whole (each CLI one-shot did, 130 ms at 20,000 messages).
+      this.reactionNotesBefore.set(stored.id, reactionsBefore(messages, note).slice(-REACTION_NOTES_KEPT));
     }
     // The contact's reactions that waited for their message when the engine stopped wait again (or land, if it did).
     if (stored.reactionsWaiting?.length) {
