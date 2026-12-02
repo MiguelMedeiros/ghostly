@@ -1,0 +1,37 @@
+// covers: headless.secret-guard
+import { describe, expect, it } from "vitest";
+import { guardText } from "../src/secretGuard";
+import { secretIn } from "../src/statusCards";
+
+/**
+ * The secret guard reads a text whole, however long, where nothing caps it first: an escrow's terms (`escrow propose
+ * --terms-file`, or a raw `escrowPropose`), which leave the device only as their hash. On 6 MiB in one run (hex or
+ * base64) both guards threw a RangeError ("Maximum call stack size exceeded"), an internal error instead of an answer;
+ * on 6 MiB of short words they held the daemon's thread 2 to 6 s.
+ */
+const MiB = 1024 * 1024;
+const SEED = "legal winner thank year wave sausage worth useful legal winner thank yellow";
+const TEXTS: [string, string][] = [["hex", "ab".repeat(3 * MiB)], ["base64", "QUJD".repeat(1.5 * MiB)], ["short words", "a ".repeat(3 * MiB)]];
+
+const timed = <T>(read: () => T): { value: T; ms: number } => {
+  const start = performance.now();
+  const value = read();
+  return { value, ms: performance.now() - start };
+};
+
+describe("the secret guard on a text of several MiB", { timeout: 60_000 }, () => {
+  it.each(TEXTS)("6 MiB of %s go through guardText and secretIn without an error, and in about a second", (_, text) => {
+    expect(timed(() => guardText(text, false, "terms", "propose it")).ms).toBeLessThan(1000);
+    const card = timed(() => secretIn({ title: "terms", items: [text] }));
+    expect(card.value).toBeNull();
+    // It reads the text twice, as given and as a card carries it (~1 s for the short words here; it took 6 s).
+    expect(card.ms).toBeLessThan(3000);
+  });
+
+  it.each(TEXTS)("a seed at the end of 6 MiB of %s is still refused", (_, text) => {
+    const terms = `${text} ${SEED}`;
+    expect(() => guardText(terms, false, "terms", "propose it")).toThrow(/The terms looks like a secret \(a seed or a private key\); propose it with --force/);
+    expect(secretIn({ items: [terms] })).toEqual({ kind: "mnemonic" });
+    expect(() => guardText(terms, true, "terms", "propose it")).not.toThrow();
+  });
+});
