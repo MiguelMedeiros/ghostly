@@ -103,6 +103,7 @@ Of two members in the call, the one whose member key sorts first, compared as st
 
 - **Size.** A call holds at most 8 members. An app does not join a call it sees with 8 in it, and says so. A receiver that already has 8, itself counted while it is in the call (7 others), refuses a presence from a ninth member; those already in stay: who came first is in.
 - **Out.** A member not heard from for 30 seconds is out of the call, and its connection is closed. A `leave` or a `bye` takes it out at once. A member taken out of the group's roster is out of the call at once, and so is everything kept of it.
+- **One session.** A member is in the call with one session at a time. An app with several windows on one connection to the group (browser tabs sharing one engine) lets one of them in: while that window's session is heard (a presence in the last 30 seconds), it sends no `join` or `heartbeat` of another session, and its `leave` lets the next one in at once. Two sessions sent in turn would look to every other member like a new session at each heartbeat, and each would connect to it again.
 - **Rate.** A receiver takes at most 40 frames in a burst from one member, and 10 more each second after; it drops the rest. A member flooding frames is held, and nobody else.
 - **Epochs.** A member seals with the newest epoch it holds and opens with the epoch a frame names, as for group text. A member removed from the group gets no later secret, so it can neither read nor send the call's frames once the others have moved.
 

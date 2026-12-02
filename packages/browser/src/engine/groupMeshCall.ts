@@ -98,6 +98,11 @@ export class GroupMeshCalls {
     }
     if (!group.canSeal) return false;
     let own = this.own.get(groupId);
+    // Another session while this side's is still heard: a second page on the same engine (the extension's tabs share
+    // one), refused, so the two never take the place in turns and the others never see it flip. The page in the call
+    // leaves first (said here at once, so a quick leave and join in one page goes through) or goes quiet for 30 s.
+    if (own && own.sessionId !== said.sessionId && this.now() - own.saidAt < P2P_CALL_TTL_MS) return false;
+
     // A join, or a heartbeat of a session this side does not hold (the engine started again during the call): it takes a place.
     if (!own || own.sessionId !== said.sessionId) {
       if (!this.board(groupId).join()) return false;
@@ -161,11 +166,12 @@ export class GroupMeshCalls {
     if (!group.active) return undefined;
     const board = this.boards.get(group.id);
     const others = board?.participants() ?? [];
-    const mine = this.own.has(group.id);
+    const own = this.own.get(group.id), mine = !!own;
     if (!others.length && !mine) return undefined;
     return {
       occupants: others.map(p => ({ key: p.member, sessionId: p.sessionId, mic: p.mic, camera: p.camera, screen: p.screen, ...(p.screen && p.screenSound && { screenSound: true }) })),
       full: others.length + (mine ? 1 : 0) >= MAX_P2P_GROUP_CALL_PEERS,
+      ...(own && { here: { sessionId: own.sessionId } }),
     };
   }
 

@@ -567,11 +567,14 @@ export interface GroupTypingView { key: string; kind?: Exclude<TypingKind, "typi
 
 /**
  * A group's call without a call node (WISP 603): the others in it, as their last presence said (this side is
- * never among them), and whether it has no room for another (8 with this side, while it is in the call).
+ * never among them), and whether it has no room for another (8 with this side, while it is in the call). `here`:
+ * this side is in the call, with that session. One engine can serve several pages (the extension's tabs): a page
+ * whose own session is not `here.sessionId` is not the one in the call.
  */
 export interface GroupP2PCallView {
   occupants: { key: string; name?: string; sessionId: string; mic: boolean; camera: boolean; screen: boolean; screenSound?: boolean }[];
   full: boolean;
+  here?: { sessionId: string };
 }
 
 /** What this side says of itself in a group's call: it came in, it is still there (with what it sends), or it left. */
