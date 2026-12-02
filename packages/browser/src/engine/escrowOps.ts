@@ -486,6 +486,32 @@ function p2trAddressFromSecret(secretKey: Uint8Array, network: EscrowNetwork): s
   return deriveTaprootKeyPathPayout(secretKey, network).address;
 }
 
+/**
+ * The network an on-chain payment to (or from) an `escrowNetwork` escrow is addressed on for a wallet source that
+ * reports `sourceNetwork`, or `undefined` when that source is on another chain. The target carries the source's own
+ * name for the chain, which is what the source checks before it builds anything. A custom signet is named by its
+ * source: the in-app BDK wallet on Mutinynet says `mutinynet`, Bitcoin Core on a Mutinynet node says `signet` (a BDK
+ * wallet that says `signet` is on the public signet, another chain).
+ */
+export function escrowWalletNetwork<N extends string>(
+  sourceNetwork: N,
+  escrowNetwork: EscrowNetwork,
+  sourceId?: string,
+): N | undefined {
+  switch (escrowNetwork) {
+    case "regtest":
+    case "signet":
+      return sourceNetwork === escrowNetwork ? sourceNetwork : undefined;
+    case "testnet":
+    case "testnet4":
+      return sourceNetwork === "testnet" || sourceNetwork === "testnet4" ? sourceNetwork : undefined;
+    case "mutinynet":
+      return sourceNetwork === "mutinynet" || (sourceNetwork === "signet" && sourceId !== "bdk") ? sourceNetwork : undefined;
+    default:
+      return undefined;
+  }
+}
+
 /** Builds and self-verifies a BIP-341 key-path sweep transaction spending `utxos` at `secretKey`'s P2TR output. */
 export function buildSignedTaprootKeyPathSweepTx(params: {
   secretKey: Uint8Array;
@@ -1269,15 +1295,7 @@ export class EscrowOps {
   }
 
   private isCompatibleWalletChain(providerNetwork: string, escrowNetwork: EscrowNetwork, activeId?: string): boolean {
-    if (escrowNetwork === "regtest") return providerNetwork === "regtest";
-    if (escrowNetwork === "testnet" || escrowNetwork === "testnet4") {
-      return providerNetwork === "testnet" || providerNetwork === "testnet4";
-    }
-    if (escrowNetwork === "signet") return providerNetwork === "signet";
-    if (escrowNetwork === "mutinynet") {
-      return providerNetwork === "mutinynet" || (providerNetwork === "signet" && activeId !== "bdk");
-    }
-    return false;
+    return escrowWalletNetwork(providerNetwork, escrowNetwork, activeId) !== undefined;
   }
 
   private async tryConnectedWalletReceiveAddress(network: EscrowNetwork): Promise<string | undefined> {
@@ -3291,8 +3309,12 @@ export class EscrowOps {
     if (decodedTx) {
       feeSats = (await this.rawFundingFeeSats(m.network, decodedTx, rec.esploraUrl)) ?? 0;
     } else {
-      const paymentNet =
-        m.network === "mutinynet" ? "signet" : m.network === "testnet4" ? "testnet" : m.network;
+      // The deposit is addressed on the network the paying source names this chain (the same pairs the payout
+      // address accepts): the in-app BDK wallet calls Mutinynet `mutinynet`, Bitcoin Core on it `signet`.
+      const sources = this.node.bitcoins.testnet.sources;
+      const sourceNetwork = (await sources.active!.info()).network;
+      const paymentNet = escrowWalletNetwork(sourceNetwork, m.network, sources.activeId);
+      if (!paymentNet) throw new Error(`Your Bitcoin source is on ${sourceNetwork}, not ${m.network}`);
       const target = {
         method: "bitcoin" as const,
         network: paymentNet,
