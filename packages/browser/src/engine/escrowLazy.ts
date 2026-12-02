@@ -67,7 +67,10 @@ export class LazyEscrowOps {
   private running = false;
   /** Bumped by every start and stop: a start's storage count answering after a later stop or start loads nothing. */
   private turn = 0;
-  /** A contract is stored but the engine's code did not load at start: the next wake tries again. */
+  /**
+   * The engine's code did not load for a stored contract at start or for an escrow message: the next wake tries again, and
+   * the engine, once made, reads the escrow history again so a frame stored meanwhile is applied.
+   */
   private owed = false;
 
   constructor(private readonly node: GhostlyNode) {}
@@ -75,9 +78,8 @@ export class LazyEscrowOps {
   private load(): Promise<EscrowOps> {
     return this.making ??= loadEscrowOps().then(async (module) => {
       const made = new module.EscrowOps(this.node);
-      if (this.running) await made.start().catch(() => {});
+      if (this.running) await this.startEngine(made).catch(() => {});
       this.ops = made;
-      this.owed = false;
       return made;
     }, (error: unknown) => {
       this.making = undefined;
@@ -90,10 +92,18 @@ export class LazyEscrowOps {
     return this.ops ?? this.load();
   }
 
+  /** Starts a made engine, then replays the escrow history once when a message was owed to it. */
+  private async startEngine(made: EscrowOps): Promise<void> {
+    await made.start();
+    if (!this.owed) return;
+    this.owed = false;
+    await made.replayHistory();
+  }
+
   async start(): Promise<void> {
     this.running = true;
     const turn = ++this.turn;
-    if (this.ops) return this.ops.start();
+    if (this.ops) return this.startEngine(this.ops);
     if (!(await hasStoredEscrows()) || turn !== this.turn) return;
     await this.load().catch((error: unknown) => {
       this.owed = true;
@@ -123,15 +133,28 @@ export class LazyEscrowOps {
     return this.ops?.isAcceptedProtocolMessage(linkId, messageId) ?? false;
   }
 
-  /** A message about to be stored that is pure escrow protocol: the engine reads it (loading for it) and stamps it. */
+  /** The engine for a message, or none when its code does not load: the message is then owed to the engine's next load. */
+  private async engineForMessage(): Promise<EscrowOps | undefined> {
+    try {
+      return await this.engine();
+    } catch {
+      this.owed = true;
+      return undefined;
+    }
+  }
+
+  /**
+   * A message about to be stored that is pure escrow protocol: the engine reads it (loading for it) and stamps it. When the
+   * engine's code does not load, the row is stored unstamped and the engine applies and stamps it from history once loaded.
+   */
   async ingestIncomingProtocolBeforeStore(message: StoredMessage): Promise<boolean | undefined> {
-    return (await this.engine()).ingestIncomingProtocolBeforeStore(message);
+    return (await this.engineForMessage())?.ingestIncomingProtocolBeforeStore(message);
   }
 
   /** A stored message: only one with an escrow block (or, once loaded, an approval's reply) has anything for the engine. */
   async onStoredMessage(message: StoredMessage): Promise<void> {
     if (!this.ops && !this.making && !carriesEscrowBlock(message)) return;
-    return (await this.engine()).onStoredMessage(message);
+    return (await this.engineForMessage())?.onStoredMessage(message);
   }
 
   /** A peer's escrow card: it can only name a contract the engine made, so with none loaded there is none to check. */

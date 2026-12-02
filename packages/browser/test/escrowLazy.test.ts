@@ -9,13 +9,25 @@ import type { StoredMessage } from "../src/shared/types";
 // its own on the web: the node loads it for a stored contract, a message carrying an escrow block or an escrow
 // command, not on every first load. Each test starts from a fresh module registry, so "loaded" is per test.
 
-const engine = { loads: 0 };
-/** Counts the engine module's evaluations: registered again for every test's fresh module registry. */
+type EscrowOpsModule = typeof import("../src/engine/escrowOps");
+
+const engine = { loads: 0, fed: [] as string[] };
+/**
+ * Counts the engine module's evaluations and the messages its engines are fed: registered again for every test's fresh
+ * module registry.
+ */
 function countEngineLoads(): void {
   engine.loads = 0;
+  engine.fed = [];
   vi.doMock("../src/engine/escrowOps", async (importOriginal) => {
     engine.loads++;
-    return importOriginal();
+    const module = await importOriginal<EscrowOpsModule>();
+    const fed = module.EscrowOps.prototype.onStoredMessage;
+    vi.spyOn(module.EscrowOps.prototype, "onStoredMessage").mockImplementation(function (this: InstanceType<EscrowOpsModule["EscrowOps"]>, m) {
+      engine.fed.push(m.id);
+      return fed.call(this, m);
+    });
+    return module;
   });
 }
 
@@ -57,6 +69,10 @@ function proposed(id: string): EscrowStoredRecord {
 
 async function seed(records: EscrowStoredRecord[]): Promise<void> {
   await idb.transact([idb.STORES.settings], (stores) => stores[idb.STORES.settings].put(records, "escrowRecords"));
+}
+
+async function seedApprovals(approvals: unknown[]): Promise<void> {
+  await idb.transact([idb.STORES.settings], (stores) => stores[idb.STORES.settings].put(approvals, "escrowApprovals"));
 }
 
 async function newNode(): Promise<GhostlyNode> {
@@ -102,6 +118,43 @@ describe("the node's escrow engine, loaded on first need", () => {
 
     expect(engine.loads).toBe(1);
     expect(n.escrowOps.summaries().map((s) => s.id)).toEqual(["esc_storedone"]);
+  });
+
+  it("loads the engine at start when an owner approval still waits for its answer", async () => {
+    await seedApprovals([{ approvalId: "ap1", status: "pending", ownerLinkId: "owner", messageId: "x" }]);
+    const n = await newNode();
+    await n.escrowOps.start();
+
+    expect(engine.loads).toBe(1);
+  });
+
+  it("does not load the engine at start for an answered approval", async () => {
+    await seedApprovals([{ approvalId: "ap1", status: "approved", ownerLinkId: "owner", messageId: "x" }]);
+    const n = await newNode();
+    await n.escrowOps.start();
+
+    expect(engine.loads).toBe(0);
+  });
+
+  it("leaves a frame that came while the engine's code did not load unstamped, and applies it after the next load", async () => {
+    const { escrowOpsChunk } = await import("../src/engine/escrowLazy");
+    const failed = new TypeError("Failed to fetch dynamically imported module");
+    vi.spyOn(escrowOpsChunk, "load").mockRejectedValueOnce(failed).mockRejectedValueOnce(failed);
+    const n = await newNode();
+    await n.escrowOps.start();
+    // A stand-in chat for the engine's history replay: too thin for the state's views, so no state is drawn here.
+    vi.spyOn(n, "emitState").mockImplementation(() => {});
+    n.links.set("chat", { stored: { id: "chat" } } as never);
+    const frame = { ...message('```pls-escrow\n{"t":"escrow"}\n```'), sender: "peer" as const };
+
+    await expect(n.escrowOps.ingestIncomingProtocolBeforeStore(frame)).resolves.toBeUndefined();
+    await n.storage.putMessage(frame);
+    await expect(n.escrowOps.onStoredMessage(frame)).resolves.toBeUndefined();
+    expect(engine.loads).toBe(0);
+
+    n.escrowOps.wake();
+    await vi.waitFor(() => expect(engine.fed).toContain(frame.id));
+    expect(engine.loads).toBe(1);
   });
 
   it("loads the engine for a message carrying an escrow block", async () => {

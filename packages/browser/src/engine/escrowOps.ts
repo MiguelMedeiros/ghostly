@@ -2788,6 +2788,11 @@ export class EscrowOps {
 
   // ---- Public Engine RPC Operations ----
 
+  /** Reads every chat's and group's escrow rows again: for frames stored while this engine's code could not load. */
+  async replayHistory(): Promise<void> {
+    await this.syncHistoryScopes();
+  }
+
   private async syncHistoryScopes(linkId?: string): Promise<void> {
     const scopes: string[] = [];
     if (linkId) {
