@@ -102,7 +102,30 @@ export function publicKeyFromZ32(z32: string): Uint8Array {
   return bytes;
 }
 
+/**
+ * A faster Ed25519 signature a host may give (the CLI gives node:crypto's, ~5x noble's). Ed25519 signs as RFC 8032
+ * writes it, with no randomness: the same seed and message give the same 64 bytes either way. A throw, or an answer
+ * that is not 64 bytes, leaves the signature to noble.
+ */
+export type SignFastPath = (message: Uint8Array, seed: Uint8Array) => Uint8Array;
+
+let signFastPath: SignFastPath | null = null;
+
+/**
+ * Gives (or, with `null`, takes back) the faster signature of everything `sign` signs: each chat's start signs its
+ * records and envelopes again (~0.5-0.7 ms each by noble), and a one-shot command is a start.
+ */
+export function setSignFastPath(make: SignFastPath | null): void {
+  signFastPath = make;
+}
+
 export function sign(message: Uint8Array, seed: Uint8Array): Uint8Array {
+  if (signFastPath) {
+    try {
+      const signature = signFastPath(message, seed);
+      if (signature.length === 64) return Uint8Array.from(signature);
+    } catch { /* noble's below */ }
+  }
   return ed25519.sign(message, seed);
 }
 
