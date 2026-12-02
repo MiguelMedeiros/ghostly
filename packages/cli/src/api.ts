@@ -1480,7 +1480,7 @@ async function guardEngineSend(ctx: ApiContext, method: string, args: Params): P
   const read = (field: "text" | "caption" | "card") => (pastEngineBound(method, field, args[field]) ? undefined : args[field]);
   const text = read("text");
   let texts: unknown = [text, read("card"), read("caption"), args.memo, args.comment, args.name, of(args.settings, "nick"), of(args.file, "name"), of(args.file, "mime"), of(args.status, "text"), args.content,
-    args.title, args.terms, args.summary, args.description, args.reason,
+    args.title, args.summary, args.description, args.reason,
     ...(args.fields && typeof args.fields === "object" ? Object.values(args.fields) : []),
     // A link preview's card, as the engine carries it with the text (WISP 401 § Link previews).
     ...previewTexts(typeof text === "string" && args.preview !== undefined ? parseLinkPreview(args.preview, text.trim()) : undefined)];
@@ -1494,7 +1494,9 @@ async function guardEngineSend(ctx: ApiContext, method: string, args: Params): P
       return message ? forwardedTexts(message) : null;
     })) : [];
   } else for (const value of textsIn(texts)) checkGuardedSize(value, `A text of ${method}`);
-  const secret = secretIn(texts);
+  // An escrow's terms leave the device only as their hash (`termsHash`), so they go at any size, as `escrow propose
+  // --terms` takes them: read for a secret, never refused by their size.
+  const secret = secretIn([texts, args.terms]);
   if (secret) throw new CliError("confirm", `The text looks like ${secretWords(secret)}; call ${method} with --force if you mean to`, { kind: secret.kind });
 }
 

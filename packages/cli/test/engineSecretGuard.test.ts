@@ -82,6 +82,13 @@ describe("ghostly engine and the secret guard", { timeout: 60_000 }, () => {
     }
     expect((await ghostly(["--home", dir, "engine", "escrowCancel", JSON.stringify(escrows[6][1]), "--force"])).code).not.toBe(5);
     expect((await ghostly(["--home", dir, "engine", "escrowCancel", JSON.stringify({ id: "nope", reason: "lunch" })])).code).not.toBe(5);
+    // Terms leave the device only as their hash, so terms past 16 KiB are not refused by their size, as `escrow propose
+    // --terms` takes them, but a seed in them still is.
+    const longTerms = "a ".repeat(10_000);
+    const long = await ghostly(["--home", dir, "engine", "escrowPropose", JSON.stringify({ linkId: "nope", title: "lunch", terms: longTerms, amountSats: 1000 })]);
+    expect(long.code, long.stdout + long.stderr).not.toBe(5);
+    expect((long.json?.error as { code?: string } | undefined)?.code, long.stdout + long.stderr).not.toBe("bad_request");
+    expect(error(await ghostly(["--home", dir, "engine", "escrowPropose", JSON.stringify({ linkId: "nope", title: "lunch", terms: `${longTerms}${SEED}`, amountSats: 1000 })]), "confirm", 5).message).toMatch(/call escrowPropose with --force/);
     // `chat pay` and `chat request` hold it too, before they look for the chat.
     for (const verb of ["pay", "request"]) {
       expect(error(await ghostly(["--home", dir, "chat", verb, "nope", "1", "--memo", SEED]), "confirm", 5).message, verb).toMatch(/memo looks like a secret.*--force/);
