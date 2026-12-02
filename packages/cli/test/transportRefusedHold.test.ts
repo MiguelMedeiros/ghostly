@@ -13,7 +13,7 @@ import { home } from "./support/cli";
  * holds.json kept it, and `chat show` said `heldUntil` (and DHT-only notices) on a chat live again, until its time ran
  * out. A fake engine here, as the real one answers: `listener` says what the native choice meets.
  */
-function profile(name: string, listener: "starts" | "fails" | "refused-on-dht") {
+function profile(name: string, listener: "starts" | "fails" | "refused-on-dht" | "relay-down") {
   const dir = home(name);
   const paths = { dir, name: "default", db: join(dir, "db"), files: join(dir, "files") };
   mkdirSync(paths.db, { recursive: true });
@@ -32,6 +32,11 @@ function profile(name: string, listener: "starts" | "fails" | "refused-on-dht") 
       if (listener === "refused-on-dht") throw new Error("Transport unavailable");
       setMode("stream");
       if (listener === "fails") throw new Error("Transport unavailable");
+      if (listener === "relay-down") {
+        // As the engine leaves it: off DHT only, on its other transports, the listener's error said.
+        links = links.map((l) => ({ ...l, availableTransports: ["webrtc/1"], transportErrors: { "iroh/1": "Iroh relay unreachable" } }));
+        throw new Error("Iroh relay unreachable");
+      }
     },
   };
   const released: unknown[] = [];
@@ -73,6 +78,18 @@ it("a choice refused with the chat still on DHT only keeps the hold: nothing cha
   expect(await show(ctx)).toMatchObject({ deliveryMode: "dht", heldUntil });
   expect(holds()).toHaveProperty("chat-1");
   expect(released).toEqual([]);
+});
+
+it("Iroh chosen on DHT only with its relay out of reach is refused saying so, with the way out", async () => {
+  const { ctx, mode, holds } = profile("transport-refused-relay-down", "relay-down");
+  await callApi(ctx, "chat.transport", { chat: "Alice", transport: "dht" });
+  // It answered `engine`, "Transport unavailable", with no next step (bug hunt, 2026-12-02).
+  await expect(callApi(ctx, "chat.transport", { chat: "Alice", transport: "iroh" })).rejects.toMatchObject({
+    code: "refused", details: { reason: "app-lacks", transport: "iroh/1" },
+    message: expect.stringMatching(/^This app has no Iroh running \(Iroh relay unreachable\): check its relays \(.+\), or choose another \(webrtc\), or auto$/),
+  });
+  expect(mode()).toBe("stream");
+  expect(holds()).toEqual({});
 });
 
 it("a choice taken during a hold ends it, as before", async () => {
