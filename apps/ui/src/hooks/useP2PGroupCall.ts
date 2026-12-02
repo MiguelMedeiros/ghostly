@@ -646,6 +646,14 @@ export function useP2PGroupCall(port: P2PGroupCallPort | null): GroupCall {
     s.refresh();
     const beat = setInterval(() => announce(s), HEARTBEAT_MS);
     const ears = setInterval(() => listen(s), LISTEN_MS);
+    // A reload or a closed tab runs no cleanup: without a leave, a shared engine (the extension's) would hold this
+    // session's place, and the others would see it, until it times out.
+    const gone = () => {
+      endSession(s);
+      setJoinAsking(false);
+      setStatus("left");
+    };
+    window.addEventListener("pagehide", gone);
     void (async () => {
       try {
         const track = await openMic(s);
@@ -661,6 +669,7 @@ export function useP2PGroupCall(port: P2PGroupCallPort | null): GroupCall {
     })();
     return () => {
       live = false;
+      window.removeEventListener("pagehide", gone);
       stop();
       clearInterval(beat);
       clearInterval(ears);

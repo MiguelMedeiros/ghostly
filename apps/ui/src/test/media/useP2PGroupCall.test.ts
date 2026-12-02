@@ -445,6 +445,23 @@ describe("useP2PGroupCall", () => {
     expect(last(group.presences)).toMatchObject({ from: "aaa", action: "leave" });
   });
 
+  it("leaves when its page is reloaded or closed, which runs no unmount", async () => {
+    const group = new Group();
+    const a = group.join("aaa");
+    const b = group.join("bbb");
+    await grantAll();
+    await waitFor(() => expect(group.signals.filter((s) => s.signalType === "answer")).toHaveLength(1));
+    const mics = devices.liveTracks();
+    // One window holds both hooks here: both pages go.
+    act(() => { window.dispatchEvent(new Event("pagehide")); });
+    expect(group.presences.filter((p) => p.action === "leave").map((p) => p.from).sort()).toEqual(["aaa", "bbb"]);
+    expect(group.signals.filter((s) => s.signalType === "bye").map((s) => `${s.from}>${s.to}`).sort()).toEqual(["aaa>bbb", "bbb>aaa"]);
+    for (const mic of mics) expect(mic.readyState).toBe("ended");
+    for (const pc of group.pcs) expect(pc.close).toHaveBeenCalled();
+    expect(a.result.current.status).toBe("left");
+    expect(b.result.current.status).toBe("left");
+  });
+
   it("restarts ICE from the offerer after 3 s disconnected, and at once when failed", async () => {
     const { group } = await threeInCall();
     vi.useFakeTimers();
