@@ -219,7 +219,7 @@
     "satsUnit": "sats",
     "testSatsUnit": "test sats",
     "testMoneyBadge": "Test coins · No real money",
-    "amountMinHint": "Minimum amount is {{min}} sats.",
+    "amountMinHint": "Minimum amount is {{min}} {{unit}}.",
     "amountMaxHint": "Maximum amount is {{max}} {{unit}}.",
     "descriptionLabel": "Agreement description",
     "descriptionPlaceholder": "Delivery of icon pack",

@@ -242,7 +242,9 @@ function candidates(net: NetworkWalletsView, network: WalletNetwork, at: string,
     list.push({
       id: `lightning:${network}:${source.card}`, type: "lightning", network, card: source.card, at: where, route, ...(providerId === "breez" ? { breez: true as const } : {}),
       unreadable: !mints && (source.status === "connecting" || source.status === "error" || (source.status === "ready" && (!source.read || !!source.error))),
-      amounts: mints ? [] : [[`${where}.balance`, source.balance], ...waits("lightning", source.card)],
+      // A source that cannot read its balance (an NWC connection without get_balance, a macaroon without
+      // offchain:read) is read with none to show: what it holds is not known, so it may be money.
+      amounts: mints ? [] : [[`${where}.balance`, source.balance ?? Number.NaN], ...waits("lightning", source.card)],
     });
   }
   if (bitcoin?.providerId) {

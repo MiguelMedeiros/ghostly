@@ -2,7 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState, type KeyboardEvent, type Mo
 import { useI18n } from "../../contexts/I18nContext";
 import { ReloadButton } from "../ui/ReloadButton";
 import { SearchStatus } from "../ui/SearchStatus";
-import { emojiCategories, emojiFailedAgain, emojiLoaded, emojiOf, loadEmoji, recentEmoji, rememberEmoji, searchEmoji, setSkinTone, skinTone, withSkin } from "../../lib/emoji";
+import { emojiCategories, emojiFailedAgain, emojiLoaded, emojiOf, loadEmoji, recentEmoji, rememberEmoji, searchEmoji, setSkinTone, skinTone, withSkin, type Emoji } from "../../lib/emoji";
 import { radioGroupKeys } from "../../lib/radioGroup";
 import { EMOJI_CATEGORY_ICONS } from "./icons";
 import { CategoryBar, PanelSearch, type TabPanel } from "./PanelParts";
@@ -18,7 +18,20 @@ function scrollToSection(box: HTMLElement | null, id: string) {
 
 const TONES = ["✋", "✋🏻", "✋🏼", "✋🏽", "✋🏾", "✋🏿"];
 
-type EmojiTabProps = { onPick: (emoji: string) => void; autoFocus?: boolean; panel?: TabPanel };
+/** An emoji in the chosen tone, or in its default form where that does not fit. */
+const fitting = (emoji: Emoji, skin: number, fits?: (emoji: string) => boolean) => {
+  const native = withSkin(emoji, skin);
+  return !fits || fits(native) ? native : emoji.skins[0];
+};
+
+type EmojiTabProps = {
+  onPick: (emoji: string) => void; autoFocus?: boolean; panel?: TabPanel;
+  /**
+   * What the pick may be, where not every emoji goes (a reaction's 32 bytes, WISP 400 § Reactions): an emoji whose chosen
+   * tone does not fit is offered in its default form, a recent one that does not fit is left out.
+   */
+  fits?: (emoji: string) => boolean;
+};
 
 /**
  * The panel's emoji, once their data set is here (`loadEmoji`: the first panel shown loads it, not the first screen).
@@ -53,12 +66,12 @@ export function EmojiTab(props: EmojiTabProps) {
  * in one scrolling grid. The icons jump to their category and follow the scroll. The recent row is the one the
  * panel opened with, so the grid does not move under a pointer while picking several.
  */
-function LoadedEmojiTab({ onPick, autoFocus, panel }: EmojiTabProps) {
+function LoadedEmojiTab({ onPick, autoFocus, panel, fits }: EmojiTabProps) {
   const { t } = useI18n();
   const [query, setQuery] = useState("");
   const [skin, setSkin] = useState(skinTone);
   const [choosingSkin, setChoosingSkin] = useState(false);
-  const [recent] = useState(recentEmoji);
+  const [recent] = useState(() => fits ? recentEmoji().filter(fits) : recentEmoji());
   const scroller = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const skinButton = useRef<HTMLButtonElement>(null);
@@ -66,11 +79,11 @@ function LoadedEmojiTab({ onPick, autoFocus, panel }: EmojiTabProps) {
 
   const sections = useMemo<Section[]>(() => [
     ...(recent.length ? [{ id: "recent", title: t("composer.category.recent"), cells: recent.map((native) => ({ native, name: emojiOf(native)?.name ?? native })) }] : []),
-    ...emojiCategories().map((c) => ({ id: c.id, title: t(`composer.category.${c.id}` as Parameters<typeof t>[0]), cells: c.emojis.map((e) => ({ native: withSkin(e, skin), name: e.name })) })),
-  ], [recent, skin, t]);
+    ...emojiCategories().map((c) => ({ id: c.id, title: t(`composer.category.${c.id}` as Parameters<typeof t>[0]), cells: c.emojis.map((e) => ({ native: fitting(e, skin, fits), name: e.name })) })),
+  ], [recent, skin, fits, t]);
   const results = useMemo<Section | null>(() => query.trim()
-    ? { id: "search", title: t("composer.searchResults"), cells: searchEmoji(query).map((e) => ({ native: withSkin(e, skin), name: e.name })) }
-    : null, [query, skin, t]);
+    ? { id: "search", title: t("composer.searchResults"), cells: searchEmoji(query).map((e) => ({ native: fitting(e, skin, fits), name: e.name })) }
+    : null, [query, skin, fits, t]);
   const [active, setActive] = useState(sections[0]?.id ?? null);
 
   useEffect(() => { if (autoFocus) search.current?.focus({ preventScroll: true }); }, [autoFocus]);
