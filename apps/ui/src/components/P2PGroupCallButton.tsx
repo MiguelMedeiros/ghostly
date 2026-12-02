@@ -60,6 +60,11 @@ export interface P2PGroupCallButtonProps {
   pinned?: boolean;
   /** Back to the group from the small window, while `pinned`. */
   onReturnToChat?: () => void;
+  /**
+   * The call ended by itself while `pinned` (it could not connect, or Hide my IP turned on): why, said where the person
+   * is. The header's notice under the button is out of sight then, and goes with the button once the call is off.
+   */
+  onEndedAway?: (why: Problem) => void;
 }
 
 /**
@@ -73,7 +78,7 @@ export interface P2PGroupCallButtonProps {
  * through the profile's own TURN servers alone; with none set, Join call is off and says where to add one. Everything
  * is read again at each join: the settings, whether the call has room and whether this profile is still in the group.
  */
-export function P2PGroupCallButton({ group, occupants, full, elsewhere = false, max = P2P_GROUP_CALL_MAX, createCall, pinned = false, onReturnToChat }: P2PGroupCallButtonProps) {
+export function P2PGroupCallButton({ group, occupants, full, elsewhere = false, max = P2P_GROUP_CALL_MAX, createCall, pinned = false, onReturnToChat, onEndedAway }: P2PGroupCallButtonProps) {
   const { t } = useI18n();
   const groupId = group.id;
   const id = useId();
@@ -136,6 +141,12 @@ export function P2PGroupCallButton({ group, occupants, full, elsewhere = false, 
     join();
   };
 
+  // Why the call ended by itself: under the button, or with its group off screen, where the person is (`onEndedAway`).
+  const ended = (why: Problem) => {
+    if (pinned && onEndedAway) onEndedAway(why);
+    else setProblem(why);
+  };
+
   // Hide my IP turned on during a call joined without it (TURN server or not), or with no TURN server left, or this
   // profile out of the group: the call is left at once, never going on direct or after leaving the group. Joined again,
   // it goes through the TURN server alone, as a 1:1 call does (`relayOnlyNow`).
@@ -143,10 +154,10 @@ export function P2PGroupCallButton({ group, occupants, full, elsewhere = false, 
     if (!active) return;
     if (noTurn) {
       leave();
-      setProblem(noTurnProblem);
+      ended(noTurnProblem);
     } else if (relayOnly && !joinedRelayOnly.current) {
       leave();
-      setProblem({ tone: "error", title: t("calls.group.p2p.relayOnlyNow"), next: t("calls.group.p2p.relayOnlyNowNext") });
+      ended({ tone: "error", title: t("calls.group.p2p.relayOnlyNow"), next: t("calls.group.p2p.relayOnlyNowNext") });
     } else if (!member) leave();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only what lets this device in changing ends the call
   }, [active, noTurn, relayOnly, member]);
@@ -154,7 +165,7 @@ export function P2PGroupCallButton({ group, occupants, full, elsewhere = false, 
   // The call ended by itself (left from elsewhere) or could not connect: the window goes, and a failed one says so.
   useEffect(() => {
     if (!active) return;
-    if (call.status === "failed") setProblem({ tone: "error", title: t("calls.noPath") });
+    if (call.status === "failed") ended({ tone: "error", title: t("calls.noPath") });
     if (call.status === "failed" || call.status === "left") setActive(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only the status moving there ends it
   }, [call.status]);
