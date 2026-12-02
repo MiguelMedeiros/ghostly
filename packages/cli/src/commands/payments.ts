@@ -1,6 +1,18 @@
 import { type Command, net, card, memo, confirmReal, force, sats, pageLimit, pairs } from "./shared";
-import { ADDRESS_TYPES, CHAT_METHODS, PAY_METHODS, WALLET_TYPES } from "../words";
+import { ADDRESS_TYPES, CHAT_METHODS, FAUCET_TYPES, PAY_METHODS, WALLET_TYPES } from "../words";
 import { CliError, shownValue } from "../errors";
+
+/**
+ * What `wallet faucet` says to do instead for a wallet whose faucet Ghostly does not ask (the network's own, often
+ * behind a login or a CAPTCHA): a usage error before the profile opens. Before, it opened the profile and answered
+ * `unavailable` (exit 1) in the app's words, "open it instead", which names nothing a terminal can open.
+ */
+function noFaucet(type: string): string | undefined {
+  if ((ADDRESS_TYPES as readonly string[]).includes(type)) return `a Testnet ${type} wallet gets test coins from its network's own faucet, paid to ghostly wallet address ${type}`;
+  if (type === "fedimint") return "a Testnet fedimint wallet gets test coins from its federation, which has no faucet Ghostly asks";
+  if (type === "bark") return "a bark wallet is made in the app, which links to its network's faucet";
+  return undefined;
+}
 
 /**
  * `chat accept`'s --networks: mainnet and/or testnet, comma-separated; any other word, or none (an unset variable), is a
@@ -83,8 +95,8 @@ export const commands: Record<string, Command> = {
     params: ({ options }, { type }) => ({ type, network: options.network, provider: options.provider, invite: options.invite, apiKey: options["api-key"], values: pairs(options.value), stdin: options.stdin === true ? true : undefined }),
   },
   "wallet faucet": {
-    method: "wallet.faucet", usage: "wallet faucet <type> [--card <id>]", summary: "Test coins from a Testnet wallet's faucet",
-    args: ["type"], words: { type: WALLET_TYPES }, options: { card }, params: ({ options }, { type }) => ({ type, network: "testnet", card: options.card }),
+    method: "wallet.faucet", usage: "wallet faucet <cashu|lightning|usdt> [--card <id>]", summary: "Test coins from the test mint (Cashu, Lightning through the mints) or Aave's Sepolia faucet (USDT)",
+    args: ["type"], words: { type: FAUCET_TYPES }, wordHints: { type: noFaucet }, options: { card }, params: ({ options }, { type }) => ({ type, network: "testnet", card: options.card }),
   },
   "wallet history": {
     method: "wallet.history", usage: "wallet history [--network testnet] [--limit n]", summary: "A network's wallet history, newest first",
