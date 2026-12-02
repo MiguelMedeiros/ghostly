@@ -77,6 +77,12 @@ describe("GroupChat: who is typing", () => {
     expect(await screen.findByTestId("group-typing")).toHaveTextContent("Ana e Bo estão digitando…");
   });
 
+  it("quotes a member named as the app calls me, as their messages do: never my own typing", async () => {
+    const you = [...members, member({ key: "you".padEnd(52, "y"), nick: "You" })];
+    openGroup(active([{ key: "you".padEnd(52, "y") }], { members: you }));
+    expect(await screen.findByTestId("group-typing")).toHaveTextContent("“You” is typing…");
+  });
+
   it("tells the engine while this side types, and stops when the message goes", async () => {
     const { user, engine } = openGroup(active());
     engine.on("sendGroupMessage", () => ({ error: null }));

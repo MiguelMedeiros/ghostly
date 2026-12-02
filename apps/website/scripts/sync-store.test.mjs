@@ -3,11 +3,12 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
-import { FIXTURE_DIR, LIMITS, STORE_URL, besideUrl, fromStore, manifestDigest } from "./sync-store.mjs";
+import { FIXTURE_DIR, LIMITS, STORE_URL, besideUrl, fromStore, manifestDigest, sync } from "./sync-store.mjs";
 
 const BUNDLE = "https://raw.githubusercontent.com/ghostly-fixtures/big/HEAD/app.ghostlyapp";
 /** A body six times the bundle bound, as a host that sends no content-length could. */
@@ -194,7 +195,8 @@ test("reads that finish out of order keep the list's order, its byte budget and 
   // The later a URL is listed, the sooner it answers.
   const order = [...urls, ...urls.map(revoke)];
   const { fetcher } = network(listings, served, (url) => 5 * (order.length - order.indexOf(url)));
-  const snap = await fromStore(fetcher);
+  // The 5xx answers are tried three times each (quickly here) and end as the same problems.
+  const snap = await fromStore(fetcher, { retryDelays: [1, 1] });
   assert.deepEqual(Object.keys(snap.bundles), [urls[0], urls[3], urls[1], urls[5]]);
   assert.deepEqual(snap.problems, [
     `${urls[4]}: over the ${LIMITS.totalBytes} bytes all bundles may take`,
@@ -233,7 +235,7 @@ test("a raw `HEAD` that moved on to another version takes none of the budget a l
   served[laterUrls[0]] = 503;
   served[laterUrls[1]] = later.bytes;
   const { fetcher } = network([...early, { digest: later.digest, urls: laterUrls }], served);
-  const snap = await fromStore(fetcher);
+  const snap = await fromStore(fetcher, { retryDelays: [1, 1] });
   assert.ok(laterUrls[1] in snap.bundles, snap.problems.join("\n"));
   assert.deepEqual(Object.keys(snap.bundles), [...early.map(({ urls }) => urls[0]), laterUrls[1]]);
   assert.deepEqual(snap.problems, [
@@ -248,4 +250,79 @@ test("the build reads a bundle's digest as core names it", () => {
   const matches = apps.flatMap((app) => app.urls.map((url) => [url, manifestDigest(readFileSync(resolve(FIXTURE_DIR, meta.bundles[url]))) === app.digest]));
   // `older` serves another version than its listing names (its README); every other fixture bundle is the listed one.
   assert.deepEqual(matches, matches.map(([url]) => [url, !url.includes("/older/")]));
+});
+
+test("a read that fails for a moment is tried again, and one that is refused or missing is not", async () => {
+  const urls = ["blip", "busy", "gone", "refused"].map((n) => `${RAW}/${n}/a.ghostlyapp`);
+  const { fetcher } = network(urls.map((u) => ({ urls: [u] })), { [urls[0]]: new Uint8Array(8).fill(1), [urls[1]]: new Uint8Array(8).fill(2), [urls[3]]: 403 });
+  const asked = [];
+  const snap = await fromStore(
+    async (url, init) => {
+      asked.push(url);
+      // The index's first read gets no answer at all, the bundle `blip` a reset socket, `busy` a 503: each passes.
+      if (asked.filter((u) => u === url).length === 1 && [STORE_URL, urls[0], urls[1]].includes(url)) {
+        if (url === urls[1]) return new Response("", { status: 503 });
+        throw new TypeError("fetch failed");
+      }
+      return fetcher(url, init);
+    },
+    { retryDelays: [1, 1] },
+  );
+  assert.deepEqual(Object.keys(snap.bundles), [urls[0], urls[1]]);
+  assert.deepEqual(snap.problems, [`${urls[2]}: HTTP 404`, `${urls[3]}: HTTP 403`]);
+  assert.deepEqual([STORE_URL, ...urls].map((url) => asked.filter((u) => u === url).length), [2, 2, 2, 1, 1]);
+});
+
+test("a read that keeps failing is tried three times, then the build says why", async () => {
+  let tries = 0;
+  const error = await fromStore(async () => {
+    tries++;
+    throw new TypeError("fetch failed");
+  }, { retryDelays: [1, 1] }).catch((e) => e);
+  assert.equal(error.message, "fetch failed");
+  assert.equal(tries, 3);
+});
+
+/** sync() into a folder of its own, with the console's lines kept. */
+async function synced(env, fetcher) {
+  const dir = mkdtempSync(join(tmpdir(), "sync-store-"));
+  const lines = { error: [], warn: [], log: [] };
+  const log = Object.fromEntries(Object.keys(lines).map((k) => [k, (line) => lines[k].push(line)]));
+  try {
+    const out = join(dir, "store-snapshot.json");
+    const code = await sync({ env, out, fetcher, retryDelays: [1, 1], log });
+    return { code, lines, snapshot: JSON.parse(readFileSync(out, "utf8")) };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const offline = async () => {
+  throw new TypeError("fetch failed");
+};
+
+test("a build that requires the store stops when it cannot be read, and says so", async () => {
+  const { code, lines, snapshot } = await synced({ GHOSTLY_STORE_REQUIRED: "1" }, offline);
+  assert.equal(code, 1);
+  assert.equal(snapshot.source, "none");
+  assert.equal(lines.error.length, 1);
+  assert.match(lines.error[0], /^The store: not read \(fetch failed\), and GHOSTLY_STORE_REQUIRED is set: the build stops/);
+});
+
+test("a build that does not require the store goes on without it, and warns", async () => {
+  for (const env of [{}, { GHOSTLY_STORE_REQUIRED: "" }, { GHOSTLY_STORE_REQUIRED: "0" }]) {
+    const { code, lines, snapshot } = await synced(env, offline);
+    assert.equal(code, 0, JSON.stringify(env));
+    assert.equal(snapshot.source, "none");
+    assert.deepEqual(lines.error, []);
+    assert.deepEqual(lines.warn, ["The store: not read (fetch failed). The /apps pages will say so."]);
+  }
+});
+
+test("a build on the test store needs no network, required or not", async () => {
+  const { code, lines, snapshot } = await synced({ GHOSTLY_STORE_FIXTURE: "1", GHOSTLY_STORE_REQUIRED: "1" }, () => assert.fail("the fixture asks no host"));
+  assert.equal(code, 0);
+  assert.equal(snapshot.source, "fixture");
+  assert.deepEqual(lines.error, []);
+  assert.match(lines.log[0], /^The store: index, \d+ bundles and \d+ revocation files? read from the fixture\.$/);
 });

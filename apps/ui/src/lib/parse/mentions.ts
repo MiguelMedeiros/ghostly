@@ -51,18 +51,22 @@ const fold = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCas
 /**
  * The members that fit what was typed, best first: a name starting with it, then a word of the name starting with
  * it, then a key starting with it or a shown piece of key containing it (three characters or more). An empty query
- * lists everyone, in the order given.
+ * lists everyone, in the order given. At most `PICKER_ROWS`; `@everyone` (`MENTION_EVERYONE`), where it fits, is never
+ * cut: past the cap it takes the last row, so a group of 8 members or more still offers it on a bare `@`. Last, not
+ * first: the first row is what Enter picks, and an `@` and Enter must not notify the whole group.
  */
 export function filterCandidates(candidates: readonly MentionCandidate[], query: string): MentionCandidate[] {
   const q = fold(query);
-  if (!q) return candidates.slice(0, PICKER_ROWS);
   const rank = (c: MentionCandidate) => {
     const name = fold(c.name);
     if (name.startsWith(q)) return 0;
     if (name.split(/[\s._-]+/u).some(word => word.startsWith(q))) return 1;
     return q.length >= KEY_QUERY_CHARS && (c.key.toLowerCase().startsWith(q) || fold(c.tag).includes(q)) ? 2 : 3;
   };
-  return candidates.map(c => ({ c, r: rank(c) })).filter(x => x.r < 3).sort((a, b) => a.r - b.r).map(x => x.c).slice(0, PICKER_ROWS);
+  const fit = q ? candidates.map(c => ({ c, r: rank(c) })).filter(x => x.r < 3).sort((a, b) => a.r - b.r).map(x => x.c) : [...candidates];
+  if (fit.length <= PICKER_ROWS || fit.slice(0, PICKER_ROWS).some(c => c.key === MENTION_EVERYONE)) return fit.slice(0, PICKER_ROWS);
+  const everyone = fit.find(c => c.key === MENTION_EVERYONE);
+  return everyone ? [...fit.filter(c => c !== everyone).slice(0, PICKER_ROWS - 1), everyone] : fit.slice(0, PICKER_ROWS);
 }
 
 /** The text with the query replaced by "@label " and the caret after the space. */

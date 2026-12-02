@@ -7,7 +7,9 @@ import {
   cameraBitrate,
   HEARTBEAT_MS,
   MAX_P2P_GROUP_CALL_PEERS,
+  MAX_RESENDS,
   meshPeers,
+  RESEND_MS,
   RESTART_AFTER_MS,
   useP2PGroupCall,
   type P2PGroupCallInboundSignal,
@@ -111,6 +113,9 @@ class Group {
   /** Signals held back from delivery while true. */
   hold = false;
   readonly held: Array<() => void> = [];
+  /** Signals lost on the way (sent, never delivered) while this says so. */
+  dropIf: ((s: P2PGroupCallSignal & { from: string }) => boolean) | null = null;
+  readonly dropped: Array<P2PGroupCallSignal & { from: string }> = [];
 
   port(key: string, more: Partial<P2PGroupCallPort> = {}): P2PGroupCallPort {
     return {
@@ -125,6 +130,10 @@ class Group {
       },
       sendSignal: ({ to, ...rest }) => {
         this.signals.push({ to, ...rest, from: key });
+        if (this.dropIf?.({ to, ...rest, from: key })) {
+          this.dropped.push({ to, ...rest, from: key });
+          return;
+        }
         const deliver = () => this.handlers.get(to)?.({ ...rest, from: key });
         if (this.hold) this.held.push(deliver);
         else queueMicrotask(deliver);
@@ -738,5 +747,168 @@ describe("useP2PGroupCall", () => {
     expect(chosen[1]).toEqual({ kind: "video", codecs: [videoCodecs[1], videoCodecs[3], videoCodecs[4]] });
     expect(chosen[2]).toEqual({ kind: "video", codecs: [videoCodecs[1], videoCodecs[3], videoCodecs[4]] });
     expect(chosen[3]).toEqual({ kind: "audio", codecs: [audioCodecs[0]] });
+  });
+
+  describe("an offer or answer that does not get through", () => {
+    const sigs = (group: Group, from: string, to: string, type: P2PGroupCallSignal["signalType"]) =>
+      group.signals.filter((s) => s.from === from && s.to === to && s.signalType === type);
+    const tick = async (ms = 10) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
+    const until = async (check: () => boolean) => {
+      for (let i = 0; i < 100 && !check(); i++) await tick(5);
+      expect(check()).toBe(true);
+    };
+    const restartOffers = (group: Group) => group.signals.filter((s) => s.from === "aaa" && s.to === "bbb" && s.signalType === "restart" && s.sdp);
+
+    async function pair(group: Group) {
+      vi.useFakeTimers();
+      const a = group.join("aaa");
+      const b = group.join("bbb");
+      await grantAll();
+      return { a, b };
+    }
+
+    it("sends the offer again until its answer comes, and the answerer the same answer again, when the answer was lost", async () => {
+      const answers = vi.spyOn(FakePC.prototype, "createAnswer");
+      const group = new Group();
+      let lost = 0;
+      group.dropIf = (s) => s.signalType === "answer" && lost++ === 0;
+      await pair(group);
+      await until(() => group.dropped.length === 1);
+      const offerer = group.pcs.find((pc) => pc.owner === "aaa")!;
+      expect(offerer.signalingState).toBe("have-local-offer");
+      await tick(RESEND_MS - 100);
+      expect(sigs(group, "aaa", "bbb", "offer")).toHaveLength(1);
+      await tick(200);
+      await until(() => offerer.signalingState === "stable");
+      const offers = sigs(group, "aaa", "bbb", "offer");
+      expect(offers).toHaveLength(2);
+      expect(offers[1].sdp).toBe(offers[0].sdp);
+      // The same connection and the same answer: nothing made again on the answering side.
+      expect(group.pcs.filter((pc) => pc.owner === "bbb")).toHaveLength(1);
+      expect(answers).toHaveBeenCalledTimes(1);
+      const sent = sigs(group, "bbb", "aaa", "answer");
+      expect(sent).toHaveLength(2);
+      expect(sent[1].sdp).toBe(sent[0].sdp);
+      expect(offerer.remoteDescription?.sdp).toBe(sent[0].sdp);
+      // Answered: it goes no more.
+      await tick(2 * 60_000);
+      expect(sigs(group, "aaa", "bbb", "offer")).toHaveLength(2);
+      answers.mockRestore();
+    });
+
+    it("sends the offer again when the offer was lost", async () => {
+      const group = new Group();
+      let lost = 0;
+      group.dropIf = (s) => s.signalType === "offer" && lost++ === 0;
+      const { a, b } = await pair(group);
+      await until(() => group.dropped.length === 1);
+      expect(group.pcs.filter((pc) => pc.owner === "bbb")).toHaveLength(0);
+      await tick(RESEND_MS + 10);
+      const offerer = group.pcs.find((pc) => pc.owner === "aaa")!;
+      await until(() => offerer.signalingState === "stable");
+      expect(sigs(group, "aaa", "bbb", "offer")).toHaveLength(2);
+      expect(group.pcs.filter((pc) => pc.owner === "bbb")).toHaveLength(1);
+      expect(sigs(group, "bbb", "aaa", "answer")).toHaveLength(1);
+      expect(a.result.current.participants.map((p) => p.identity)).toEqual(["bbb"]);
+      expect(b.result.current.participants.map((p) => p.identity)).toEqual(["aaa"]);
+    });
+
+    it("sends a lost restart offer again, and at once when the other side asks for a restart meanwhile", async () => {
+      const group = new Group();
+      await pair(group);
+      await until(() => sigs(group, "bbb", "aaa", "answer").length === 1);
+      const offerer = group.pc("aaa", "bbb");
+      const answerer = group.pc("bbb", "aaa");
+      await until(() => offerer.signalingState === "stable");
+      group.dropIf = (s) => s.signalType === "restart" && !!s.sdp;
+      act(() => offerer.setIce("failed"));
+      await tick();
+      expect(restartOffers(group)).toHaveLength(1);
+      // Still failed, no new state comes: the timer sends it again (lost again here).
+      await tick(RESEND_MS);
+      expect(restartOffers(group)).toHaveLength(2);
+      expect(offerer.signalingState).toBe("have-local-offer");
+      // The answering side asks for a restart: the restart offer that is out goes at once, no second one is made.
+      group.dropIf = null;
+      act(() => answerer.setIce("failed"));
+      await tick();
+      expect(group.signals.filter((s) => s.from === "bbb" && s.signalType === "restart" && !s.sdp)).toHaveLength(1);
+      expect(restartOffers(group)).toHaveLength(3);
+      expect(new Set(restartOffers(group).map((s) => s.sdp)).size).toBe(1);
+      expect(offerer.offers.filter((o) => o.iceRestart)).toHaveLength(1);
+      await until(() => offerer.signalingState === "stable");
+      expect(answerer.remoteDescription?.sdp).toBe(offerer.localDescription?.sdp);
+      await tick(2 * 60_000);
+      expect(restartOffers(group)).toHaveLength(3);
+    });
+
+    it("sends again an answer the group said did not go, and answers the same offer with the same answer", async () => {
+      vi.useFakeTimers();
+      const answers = vi.spyOn(FakePC.prototype, "createAnswer");
+      const group = new Group();
+      const base = group.port("bbb");
+      let handler!: (msg: P2PGroupCallInboundSignal) => void;
+      const tries: Array<boolean | undefined> = [false];
+      const sent: P2PGroupCallSignal[] = [];
+      const port: P2PGroupCallPort = {
+        ...base,
+        peers: [{ key: "aa0", name: "AA0", sessionId: "sess-aa0", mic: true, camera: false, screen: false }],
+        // The engine's answer: false while the edge to that member is not up.
+        sendSignal: (msg) => {
+          sent.push(msg);
+          return Promise.resolve(msg.signalType === "answer" ? tries.shift() ?? true : true);
+        },
+        subscribeSignals: (h) => {
+          handler = h;
+          return () => {};
+        },
+      };
+      const view = renderHook(() => useP2PGroupCall(port));
+      mountedViews.push({ unmount: () => view.unmount() });
+      await grantAll();
+      const sdp = "v=0 pc99 offer m=audio m=video m=video m=audio\r\na=ice-ufrag:first1\r\n";
+      const offer = (text: string) => act(() => handler({ from: "aa0", fromSessionId: "sess-aa0", signalType: "offer", sdp: text }));
+      const answered = () => sent.filter((s) => s.signalType === "answer");
+      offer(sdp);
+      await until(() => answered().length === 1);
+      await tick(RESEND_MS - 100);
+      expect(answered()).toHaveLength(1);
+      await tick(200);
+      expect(answered()).toHaveLength(2);
+      expect(answered()[1].sdp).toBe(answered()[0].sdp);
+      // The same offer again, with a candidate found since: the same answer, and the candidate taken.
+      offer(`${sdp}a=candidate:1 1 udp 1 192.0.2.7 5000 typ host\r\n`);
+      await until(() => answered().length === 3);
+      const pc = group.pcs.find((p) => p.owner === "bbb")!;
+      expect(pc.candidates).toEqual([{ candidate: "candidate:1 1 udp 1 192.0.2.7 5000 typ host", sdpMLineIndex: 0 }]);
+      expect(answers).toHaveBeenCalledTimes(1);
+      // A restart offer has new credentials: answered anew.
+      act(() => handler({ from: "aa0", fromSessionId: "sess-aa0", signalType: "restart", sdp: "v=0 pc99 restart m=audio m=video m=video m=audio\r\na=ice-ufrag:second2\r\n" }));
+      await until(() => answered().length === 4);
+      expect(answers).toHaveBeenCalledTimes(2);
+      await tick(2 * 60_000);
+      expect(answered()).toHaveLength(4);
+      answers.mockRestore();
+    });
+
+    it(`stops sending an offer again after ${MAX_RESENDS} times, and as soon as the other side leaves`, async () => {
+      const group = new Group();
+      group.dropIf = (s) => s.signalType === "offer";
+      await pair(group);
+      await until(() => group.dropped.length === 1);
+      await tick(10 * 60_000);
+      expect(sigs(group, "aaa", "bbb", "offer")).toHaveLength(1 + MAX_RESENDS);
+
+      const again = new Group();
+      again.dropIf = (s) => s.signalType === "offer";
+      const second = await pair(again);
+      await until(() => again.dropped.length === 1);
+      await tick(RESEND_MS + 10);
+      expect(sigs(again, "aaa", "bbb", "offer")).toHaveLength(2);
+      await act(() => second.b.result.current.leave());
+      await tick();
+      await tick(10 * 60_000);
+      expect(sigs(again, "aaa", "bbb", "offer")).toHaveLength(2);
+    });
   });
 });

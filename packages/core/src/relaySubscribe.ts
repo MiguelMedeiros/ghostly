@@ -21,6 +21,12 @@ export const PUSH_IDLE_TIMEOUT_MS = 75_000;
  * ping sent then before it is taken as dead: one whose path died silently meanwhile (no close) looked up for a minute.
  */
 export const PUSH_RETURN_PONG_TIMEOUT_MS = 5_000;
+/**
+ * How often a relay writes its keepalive comment on an SSE stream (pkarr-relay `DEFAULT_LIMITS.pingMs`). An SSE stream
+ * kept across a return cannot be pinged: it has until this past its last byte, plus `PUSH_RETURN_PONG_TIMEOUT_MS`, and
+ * at least `PUSH_RETURN_PONG_TIMEOUT_MS` from the return, to deliver a byte before it is taken as dead.
+ */
+export const PUSH_SSE_KEEPALIVE_MS = 30_000;
 /** Initial reconnect delay in ms before jittered exponential backoff. */
 export const PUSH_RECONNECT_BASE_MS = 500;
 /** Maximum reconnect backoff cap in ms before jitter. */
@@ -429,8 +435,13 @@ interface RelayConn {
   unsupportedTimer: ReturnType<typeof setTimeout> | null;
   pingTimer: ReturnType<typeof setInterval> | null;
   idleTimer: ReturnType<typeof setTimeout> | null;
-  /** The wait for an answer to the ping sent at a return to the app (`PUSH_RETURN_PONG_TIMEOUT_MS`). */
+  /**
+   * The wait for an answer to the ping sent at a return to the app (`PUSH_RETURN_PONG_TIMEOUT_MS`), or on SSE for any
+   * byte by the keepalive's turn (`PUSH_SSE_KEEPALIVE_MS`).
+   */
   returnPongTimer: ReturnType<typeof setTimeout> | null;
+  /** When the current SSE stream opened or last delivered a byte, keepalive comments included. */
+  sseLastByteAt: number;
   cleanSessionTimer: ReturnType<typeof setTimeout> | null;
   awaitingPong: boolean;
   /** `{"op":"ping"}` frames sent and `pong` frames heard on the current socket: a pong answers the ping of its rank. */
@@ -647,7 +658,8 @@ export class RelayPushSubscriber {
    * `returned` (the app back in front on the same network): a stream still connected stays as it is, so the relay sends
    * no snapshot of its keys again (each return to the app did, one per chat); only one down or waiting reconnects now.
    * A kept WebSocket is pinged at once: one whose path died silently while away (no close came) reconnects when it does
-   * not answer within `returnPongTimeoutMs`, rather than passing for up for a minute with its keys unread.
+   * not answer within `returnPongTimeoutMs`, rather than passing for up for a minute with its keys unread. A kept SSE
+   * stream, which cannot be pinged, reopens when no byte (a keepalive comment counts) comes by its keepalive's turn.
    */
   networkChanged(params: { returned?: boolean } = {}): void {
     if (this.closed) return;
@@ -667,7 +679,11 @@ export class RelayPushSubscriber {
   /** Pings a WebSocket stream kept across a return; no frame back within `returnPongTimeoutMs` reconnects it. */
   private checkKeptStream(conn: RelayConn): void {
     const ws = conn.ws;
-    if (!ws || conn.returnPongTimer !== null) return;
+    if (!ws) {
+      this.checkKeptSseStream(conn);
+      return;
+    }
+    if (conn.returnPongTimer !== null) return;
     const gen = conn.generation;
     // Only the pong to this ping ends the wait (the relay answers in order): a frame the socket held from before the
     // return, such as the pong to the last interval ping, says nothing about the path now.
@@ -686,6 +702,37 @@ export class RelayPushSubscriber {
       if (this.watched.size > 0) this.flushSync();
     }, this.returnPongTimeoutMs);
     unrefTimer(conn.returnPongTimer);
+  }
+
+  /**
+   * An SSE stream kept across a return cannot be pinged, but its relay writes a keepalive every `PUSH_SSE_KEEPALIVE_MS`:
+   * no byte by `returnPongTimeoutMs` past that turn (and past the return) reopens it. After an absence longer than the
+   * keepalive, the usual one and the one where a path dies, that is `returnPongTimeoutMs`, as on WebSocket; a stream
+   * still up delivers the keepalive it holds at once, and one heard from just before the return waits its keepalive.
+   */
+  private checkKeptSseStream(conn: RelayConn): void {
+    if (conn.sseAbort === null || conn.returnPongTimer !== null) return;
+    const gen = conn.generation;
+    const now = this.now();
+    // The clock gone back since the last byte: no longer than a full keepalive turn.
+    const sinceByte = Math.max(0, now - conn.sseLastByteAt);
+    const waitMs = Math.max(this.returnPongTimeoutMs, PUSH_SSE_KEEPALIVE_MS - sinceByte + this.returnPongTimeoutMs);
+    conn.returnPongTimer = setTimeout(() => {
+      conn.returnPongTimer = null;
+      if (conn.generation !== gen || this.closed) return;
+      this.reconnectNow(conn);
+      if (this.watched.size > 0) this.flushSync();
+    }, waitMs);
+    unrefTimer(conn.returnPongTimer);
+  }
+
+  /** Any byte on an SSE stream, a keepalive comment included, says its path is up and ends a return's wait. */
+  private sseBytesArrived(conn: RelayConn): void {
+    conn.sseLastByteAt = this.now();
+    if (conn.returnPongTimer !== null) {
+      clearTimeout(conn.returnPongTimer);
+      conn.returnPongTimer = null;
+    }
   }
 
   /** Forgets `conn`'s backoff and budgets and closes its stream, to open again at the next sync. */
@@ -840,6 +887,7 @@ export class RelayPushSubscriber {
         pingTimer: null,
         idleTimer: null,
         returnPongTimer: null,
+        sseLastByteAt: now,
         cleanSessionTimer: null,
         awaitingPong: false,
         pingsSent: 0,
@@ -1607,6 +1655,7 @@ export class RelayPushSubscriber {
 
     try {
       this.resetIdleTimer(conn, gen);
+      conn.sseLastByteAt = this.now();
       while (!abort.signal.aborted && conn.generation === gen && !this.closed) {
         const { done, value } = await reader.read();
         if (done) {
@@ -1616,6 +1665,7 @@ export class RelayPushSubscriber {
         }
         if (value.byteLength > 0) {
           this.resetIdleTimer(conn, gen);
+          this.sseBytesArrived(conn);
         }
         for (
           let offset = 0;

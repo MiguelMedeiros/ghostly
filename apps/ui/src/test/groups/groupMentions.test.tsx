@@ -229,6 +229,28 @@ describe("the composer's @", () => {
       view.unmount();
     }
   });
+
+  // The list shows 8 rows: in a group of 8 others or more, @everyone (after the members) fell past the cut on a bare "@".
+  it("offers @everyone on a bare @ in a big group too, as its last row, and Enter still picks the first member", async () => {
+    const others = Array.from({ length: 9 }, (_, i) => member({ key: `m${i}`.padEnd(52, "y"), nick: `Member ${i}` }));
+    const big = [member({ key: ME, me: true }), ...others];
+    const first = openGroup(active({ isAdmin: true, members: big }));
+    await first.user.type(composer(), "@");
+    expect(options().map(o => o.dataset.key)).toEqual([...others.slice(0, 7).map(m => m.key), "*"]);
+    expect(selected()!.dataset.key).toBe(others[0].key);
+    // The arrows wrap over the 8 rows, @everyone included, and the field names the row they are on.
+    await first.user.keyboard("{ArrowUp}");
+    expect(selected()!.dataset.key).toBe("*");
+    expect(composer()).toHaveAttribute("aria-activedescendant", selected()!.id);
+    await first.user.keyboard("{ArrowDown}{Enter}");
+    expect(composer()).toHaveValue("@Member 0 ");
+    first.unmount();
+    // A member who is not the admin never gets it, and keeps the 8 members.
+    const view = openGroup(active({ members: big }));
+    await view.user.type(composer(), "@");
+    expect(options().map(o => o.dataset.key)).toEqual(others.slice(0, 8).map(m => m.key));
+    view.unmount();
+  });
 });
 
 describe("mentions in the bubbles", () => {

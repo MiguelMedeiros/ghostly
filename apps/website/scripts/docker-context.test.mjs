@@ -35,3 +35,18 @@ test("every Markdown file a WISP links to outside docs/ is in the image's build 
     assert.ok(dockerfile.split("\n").some((line) => line.startsWith("COPY ") && line.split(/\s+/).slice(1, -1).includes(target)), `the Dockerfile copies ${target}`);
   }
 });
+
+// The 1.17.0 image was built while the store could not be read: sync-store.mjs only warned, and ghostly.tools/apps
+// went out listing no apps. The builder stage requires the store (a build arg of 0 lifts it), before the build runs.
+test("the image's build fails when the store cannot be read", () => {
+  const stages = dockerfile.split(/^FROM /m);
+  const builder = stages.find((stage) => /^\S+ AS builder\b/.test(stage));
+  assert.ok(builder, "the Dockerfile has a builder stage");
+  const lines = builder.split("\n").map((line) => line.trim());
+  const build = lines.indexOf("RUN npm run build");
+  const arg = lines.indexOf("ARG GHOSTLY_STORE_REQUIRED=1");
+  const env = lines.indexOf("ENV GHOSTLY_STORE_REQUIRED=$GHOSTLY_STORE_REQUIRED");
+  assert.ok(build > 0, "the builder stage runs npm run build");
+  assert.ok(arg > 0 && arg < env && env < build, "the builder stage sets GHOSTLY_STORE_REQUIRED (default 1) before npm run build");
+  assert.ok(!lines.some((line) => /GHOSTLY_STORE_FIXTURE/.test(line)), "the image reads the official store, not the test one");
+});

@@ -1,4 +1,4 @@
-import { flushSessionDraft, getSessionDraft, setSessionDraft, setSessionDraftLater } from "../lib/storage";
+import { flushSessionDraft, getSessionDraft, getSessionDraftMentions, setSessionDraft, setSessionDraftLater } from "../lib/storage";
 import { useState, useRef, useEffect, useLayoutEffect, useCallback, useId, type ClipboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { PaymentComposer } from "./PaymentComposer";
@@ -273,11 +273,13 @@ export function MessageInput({
   // The members picked in the draft and in an edit are each kept apart: an edit opened over the draft replaces the
   // field's words, which took the draft's picks with them. While the draft is set aside (`draftAside`, below), its
   // picker reads the words set aside, so they come back named as the edit ends (Escape, Cancel, a save, taken away).
+  // The draft's picks are the ones stored with the draft, and taken back from it when the chat opens again.
   const draftAside = useRef<string | null>(null);
-  const draftPicker = useMentionPicker({ mentions, text: draftAside.current ?? text, setText, textareaRef, caretRef });
+  const draftPicker = useMentionPicker({ mentions, text: draftAside.current ?? text, setText, textareaRef, caretRef, kept: () => draftId ? getSessionDraftMentions(draftId) : [] });
   const editPicker = useMentionPicker({ mentions, text, setText, textareaRef, caretRef });
   const editPickerRef = useRef(editPicker); editPickerRef.current = editPicker;
   const picker = edit ? editPicker : draftPicker;
+  const pickedNow = draftPicker.chosen;
   // Translate what I send, this chat's choice on this device (the Translation sheet).
   const translatesSend = useTranslatesWhatISend(draftId);
   // Hide my IP from contacts: reading a link's page tells its site this device's address, and a pasted link may be a
@@ -374,10 +376,10 @@ export function MessageInput({
     // A draft holding a seed or a key is not written to storage; ecash is, since the draft may be its only copy.
     // Not while editing: the draft is the one kept aside.
     if (!draftId) return;
-    if (!editing) setSessionDraftLater(draftId, () => { const found = findSecret(text); setSessionDraft(draftId, found && found.kind !== "cashu" ? "" : text); });
+    if (!editing) setSessionDraftLater(draftId, () => { const found = findSecret(text); setSessionDraft(draftId, found && found.kind !== "cashu" ? "" : text, pickedNow()); });
     const pause = setTimeout(() => flushSessionDraft(draftId), DRAFT_SAVE_PAUSE);
     return () => clearTimeout(pause);
-  }, [draftId,text,editing]);
+  }, [draftId,text,editing,pickedNow]);
   useEffect(() => {
     if (!draftId) return;
     const flush = () => flushSessionDraft(draftId);

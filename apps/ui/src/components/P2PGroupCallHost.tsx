@@ -132,7 +132,8 @@ function useEngineCall(group: GroupView, joining: (sessionId: string) => void): 
           if (taken === false && presence.action === "join" && joined.current.session === presence.sessionId) void joined.current.call?.leave();
         }).catch(() => {});
       },
-      sendSignal: (signal) => void engine.call("sendGroupP2PCallSignal", { groupId, signal }).catch(() => {}),
+      // The engine's false (the edge to that member is not up now): the call sends it again later.
+      sendSignal: (signal) => engine.call("sendGroupP2PCallSignal", { groupId, signal }).catch(() => false),
       subscribeSignals: (handler) => engine.onGroupP2PCallSignal((id, signal) => { if (id === groupId) handler(signal); }),
       iceServers: options.iceServers,
       relayOnly: options.relayOnly,
