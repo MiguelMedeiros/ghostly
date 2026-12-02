@@ -23,6 +23,7 @@ const LATER = [
   "apps-k1.js", "appFetch-k2.js", "webAppsRuntime-k3.js", "Apps-k4.js",
   "AppInstallDialog-k5.js", "ChatAppPanel-k6.js", "ChatAppsDialog-k7.js", "AppCardView-k8.js",
   "companionPeer-l1.js", "CompanionSyncSection-l2.js",
+  "emojiNames_pt-n1.js", "emojiNames_es-n2.js", "emojiNames_fr-n3.js", "emojiNames_it-n4.js", "emojiNames_zh-n5.js", "emojiNames_ja-n6.js", "emojiNames_ar-n7.js",
 ];
 
 interface Page { src: string[]; preload?: string[] }
