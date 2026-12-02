@@ -284,9 +284,9 @@ const WALLET_NAMES: Record<WalletType, string> = { cashu: "Cashu", lightning: "L
 
 /**
  * A request refused for want of a wallet of that type and network at all: `chat pay`, `chat request`, `wallet receive`
- * and the Cashu faucet with no Cashu wallet, an address with no wallet of its type. The engine says the wallet is short
- * of sats, that it has no mint or source, and names nothing to do. `refused` with the command that makes one, as a
- * contact with no wallet is told; `details.reason` `no_wallet`. With a wallet, the engine's own words.
+ * and the Cashu or USDT faucet with no wallet of its type, an address with no wallet of its type. The engine says the
+ * wallet is short of sats, that it has no mint or source, and names nothing to do. `refused` with the command that makes
+ * one, as a contact with no wallet is told; `details.reason` `no_wallet`. With a wallet, the engine's own words.
  */
 function noWalletOf(ctx: ApiContext, n: WalletNetwork, error: unknown, type: WalletType = "cashu"): unknown {
   if ((state(ctx).wallet.wallets ?? []).some((w) => w.type === type && w.network === n)) return error;
@@ -515,6 +515,12 @@ const WALLETS: Record<string, Method> = {
     const type = oneOf(params, "type", WALLET_TYPES, "cashu");
     if (network(params) !== "testnet") throw new CliError("refused", "Test coins are for Testnet wallets only");
     const card = cardOf(ctx, params, type);
+    // USDT's faucet with no Testnet USDT wallet at all: the engine says to unlock it or wait for it to connect, which
+    // never helps, as `engine`. Told from the profile's wallets before the faucet is asked; a USDT wallet that is there
+    // but locked or connecting keeps the engine's words, which are then the way on.
+    if (type === "usdt" && !(state(ctx).wallet.wallets ?? []).some((w) => w.type === "usdt" && w.network === "testnet")) {
+      throw noWalletOf(ctx, "testnet", undefined, "usdt");
+    }
     // No test mint: the faucet of Cashu and of a Lightning card through the mints, which a Cashu wallet brings.
     return node(ctx).walletTestCoins({ type, network: "testnet", ...(card ? { card } : {}) })
       .catch((error: unknown) => { throw error instanceof Error && NO_TEST_MINT.test(error.message) ? noWalletOf(ctx, "testnet", error) : error; });
