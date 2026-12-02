@@ -22,11 +22,14 @@
  *     importing it is renamed with it, so a deploy that changed only the app's own code downloaded them all again.
  *  4. index.html's scripts weigh no more than `MAX_FIRST_LOAD_BYTES` together: a backstop for what `LATER` doesn't name.
  *  5. oidc-callback.html, the page a provider returns to after an identity-proof sign-in, loads none of the app.
+ *  6. The USDT wallet's chunk holds none of bip39's word lists besides English (`LEFT_OUT_WORDLISTS`): the build leaves
+ *     them out (packages/browser/vite-plugin.ts), and a bip39 that requires them another way would bring back 66 KB gzip.
  *
  *   npm run build:web && npm run check:web-first-load
  */
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /** Files index.html may ask for: `main`, `vendor`, the runtime and `popup` (shared with the sign-in page). */
@@ -66,6 +69,24 @@ const TEST_ONLY = ["Fake Lightning (test)", "Fake Bitcoin wallet (test)"];
  * (the packages it runs, the runtime, Vite's preload helper), which a deploy of the app's own code leaves as it was.
  */
 const PACKAGES = ["pubky", "esm", "openpgp.min"];
+
+/** bip39's word lists the USDT chunk leaves out: all but English (`BIP39_KEPT_WORDLIST` in packages/browser/vite-plugin.ts). */
+const LEFT_OUT_WORDLISTS = ["czech", "chinese_simplified", "chinese_traditional", "korean", "french", "italian", "spanish", "japanese", "portuguese"];
+
+/**
+ * Each left-out list by a word of it no other list holds, as the build writes it (a JSON string), read from the bip39
+ * the build bundles.
+ */
+function leftOutWordlistWords() {
+  const wordlists = join(dirname(createRequire(import.meta.url).resolve("bip39/package.json")), "src", "wordlists");
+  const words = Object.fromEntries(
+    [...LEFT_OUT_WORDLISTS, "english"].map((language) => [language, JSON.parse(readFileSync(join(wordlists, `${language}.json`), "utf8"))]),
+  );
+  return LEFT_OUT_WORDLISTS.map((language) => {
+    const others = new Set(Object.entries(words).flatMap(([other, list]) => (other === language ? [] : list)));
+    return [language, JSON.stringify(words[language].find((word) => !others.has(word)))];
+  });
+}
 
 /** What index.html's scripts may weigh together, raw (~1.28x of the ~4.29 MB post-split first load). */
 const MAX_FIRST_LOAD_BYTES = 5_500_000;
@@ -139,6 +160,12 @@ if (app.length > 0) {
   for (const file of assets.filter((f) => /^providerRegistry-[\w-]+\.js$/.test(f))) {
     const fakes = TEST_ONLY.filter((word) => readFileSync(join(dist, "assets", file), "utf8").includes(word));
     if (fakes.length > 0) problems.push(`/assets/${file} holds ${fakes.join(", ")}: the regtest fakes ship in the provider registry chunk. A release build leaves them out only while their test of the build is written out where they are listed, not called (defaultRegistry in providers/registry.ts).`);
+  }
+  const wordlistWords = leftOutWordlistWords();
+  for (const file of assets.filter((f) => /^usdt-[\w-]+\.js$/.test(f))) {
+    const text = readFileSync(join(dist, "assets", file), "utf8");
+    const kept = wordlistWords.filter(([, word]) => text.includes(word)).map(([language]) => language);
+    if (kept.length > 0) problems.push(`/assets/${file} holds bip39's ${kept.join(", ")} word list${kept.length > 1 ? "s" : ""}, which the app never reads (it hands the USDT wallet seed bytes): the build should leave them out, see leftOutBip39Wordlist in packages/browser/vite-plugin.ts.`);
   }
   if (bytes > MAX_FIRST_LOAD_BYTES) {
     problems.push(`index.html's scripts weigh ${bytes.toLocaleString("en")} B, over the ${MAX_FIRST_LOAD_BYTES.toLocaleString("en")} B ceiling: something that loads later was pulled into the first load. Find what grew in main-*.js and import it where it is used; raise MAX_FIRST_LOAD_BYTES only for something the app needs at start.`);
