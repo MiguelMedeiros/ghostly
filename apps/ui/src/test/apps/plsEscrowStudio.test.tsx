@@ -839,16 +839,30 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
       target: { value: "\u200EEntrega\u202A do pacote de icones\uFEFF" },
     });
     expect(screen.getByTestId("pls-protected-amount-hint")).toBeInTheDocument();
+    expect(screen.getByTestId("pls-protected-amount")).toHaveAttribute("aria-invalid", "true");
     expect(screen.getByTestId("pls-protected-submit")).toBeDisabled();
 
     // Arabic-Indic digits ("٥٠٠٠٠") are accepted by useAmountText as 50,000 sats
     fireEvent.change(screen.getByTestId("pls-protected-amount"), { target: { value: "٥٠٠٠٠" } });
     expect(screen.queryByTestId("pls-protected-amount-hint")).toBeNull();
+    expect(screen.getByTestId("pls-protected-amount")).not.toHaveAttribute("aria-invalid");
+    expect(screen.getByTestId("pls-protected-amount")).not.toHaveAttribute("aria-describedby");
     expect(screen.getByTestId("pls-protected-submit")).toBeEnabled();
 
-    // Dust check (< 546 sats) disables submit and shows human minimum hint
+    // Dust check (< 546 sats) disables submit and shows human minimum hint, tied to the input
     fireEvent.change(screen.getByTestId("pls-protected-amount"), { target: { value: "400" } });
     expect(screen.getByTestId("pls-protected-amount-hint")).toHaveTextContent("546");
+    expect(screen.getByTestId("pls-protected-amount")).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByTestId("pls-protected-amount")).toHaveAccessibleDescription(
+      screen.getByTestId("pls-protected-amount-hint").textContent ?? "",
+    );
+    expect(screen.getByTestId("pls-protected-submit")).toBeDisabled();
+
+    // Above the 21M BTC ceiling names the maximum in test sats, not the minimum
+    fireEvent.change(screen.getByTestId("pls-protected-amount"), { target: { value: "9000000000000000" } });
+    expect(screen.getByTestId("pls-protected-amount-hint")).toHaveTextContent("2.100.000.000.000.000 sats de teste");
+    expect(screen.getByTestId("pls-protected-amount-hint")).not.toHaveTextContent("546");
+    expect(screen.getByTestId("pls-protected-amount")).toHaveAttribute("aria-invalid", "true");
     expect(screen.getByTestId("pls-protected-submit")).toBeDisabled();
 
     // Quick chip selects 100.000 sats and radiogroup roving tabIndex + click switches arbitrator to Zero
