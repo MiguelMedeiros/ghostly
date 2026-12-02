@@ -223,6 +223,7 @@
     "amountMaxHint": "Maximum amount is {{max}} {{unit}}.",
     "descriptionLabel": "Agreement description",
     "descriptionPlaceholder": "Delivery of icon pack",
+    "descriptionCount": "{{count}} / {{max}} characters",
     "guaranteeReleaseTitle": "Releases on your OK",
     "guaranteeReleaseBody": "You approve when delivered",
     "guaranteeRefundTitle": "Safe auto-refund",

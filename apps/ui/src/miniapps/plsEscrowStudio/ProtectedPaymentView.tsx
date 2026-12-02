@@ -78,7 +78,9 @@ function stripUnsafeFormatChars(raw: string): string {
 }
 
 function cleanSingleLineTitle(raw: string): string {
-  return stripUnsafeFormatChars(raw).slice(0, ESCROW_LIMITS.maxTitleChars);
+  const cut = stripUnsafeFormatChars(raw).slice(0, ESCROW_LIMITS.maxTitleChars);
+  // A cut between the two halves of an emoji would leave a broken character at the end.
+  return /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
 }
 
 function cleanGroupTitle(raw: string, fallback: string): string {
@@ -108,6 +110,7 @@ export function ProtectedPaymentView({
   const amountInputId = useId();
   const amountHintId = useId();
   const descInputId = useId();
+  const descCountId = useId();
   const groupSelectId = useId();
 
   const groups = useEngineValue((st) => st?.groups);
@@ -494,7 +497,8 @@ export function ProtectedPaymentView({
         linkId: `group:${targetGroupId}`,
         amountSats,
         title,
-        terms: trimmedDescription,
+        // Only the title reaches the recipient and the mediator; the terms are kept as a hash, so they carry the same text.
+        terms: title,
         collateralType: "taproot-csv-v1",
         timelockBlocks: DEFAULT_TIMELOCK_BLOCKS,
         network: "mutinynet",
@@ -903,16 +907,25 @@ export function ProtectedPaymentView({
         data-testid="pls-protected-desc-card"
         className="rounded-2xl border border-border-bright bg-surface p-4 space-y-1.5 min-w-0 focus-within:border-accent focus-within:ring-2 focus-within:ring-focus-ring"
       >
-        <label htmlFor={descInputId} className="block text-xs font-semibold text-text-secondary [overflow-wrap:anywhere]">
-          {s("simple.descriptionLabel")}
-        </label>
+        <div className="flex items-baseline justify-between gap-2 min-w-0">
+          <label htmlFor={descInputId} className="min-w-0 text-xs font-semibold text-text-secondary [overflow-wrap:anywhere]">
+            {s("simple.descriptionLabel")}
+          </label>
+          <span id={descCountId} data-testid="pls-protected-description-count" className="shrink-0 text-xs text-text-muted tabular-nums">
+            {s("simple.descriptionCount", {
+              count: formatAmount(description.length, language),
+              max: formatAmount(ESCROW_LIMITS.maxTitleChars, language),
+            })}
+          </span>
+        </div>
         <input
           id={descInputId}
           data-testid="pls-protected-description"
           type="text"
           dir="auto"
           required
-          maxLength={ESCROW_LIMITS.maxReasonChars}
+          maxLength={ESCROW_LIMITS.maxTitleChars}
+          aria-describedby={descCountId}
           placeholder={s("simple.descriptionPlaceholder")}
           value={description}
           onChange={(e) => setDescription(e.target.value)}
