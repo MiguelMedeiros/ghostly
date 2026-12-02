@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { useLocation } from "react-router-dom";
 import { ESCROW_LIMITS, ESCROW_MAINNET_ENABLED, groupName } from "@ghostly/core";
 import { engine } from "@ghostly/browser/platform/engine";
@@ -7,8 +7,10 @@ import { SecretGuardDialog } from "../../components/SecretGuardDialog";
 import { useI18n } from "../../contexts/I18nContext";
 import { useAmountText } from "../../hooks/useAmountText";
 import { useAppNavigation } from "../../hooks/useAppNavigation";
+import { composingKey } from "../../hooks/useComposition";
 import { formatAmount } from "../../lib/amount";
 import { useEngineValue } from "../../lib/engineState";
+import { focusInPlace } from "../../lib/focus";
 import { groupPath, groupRouteId, invitationRow, memberName, sameNamed } from "../../lib/groups";
 import { contactName as chatName, usePeerChats } from "../../lib/identities";
 import { initial } from "../../lib/initial";
@@ -194,6 +196,19 @@ export function ProtectedPaymentView({
   const [selectedSellerMemberKey, setSelectedSellerMemberKey] = useState<string>("");
   const [sellerPickerOpen, setSellerPickerOpen] = useState(false);
   const [arbPickerOpen, setArbPickerOpen] = useState(false);
+  const sellerToggleRef = useRef<HTMLButtonElement>(null);
+  const arbPillRef = useRef<HTMLButtonElement>(null);
+  const focusTargetNext = useRef<"seller" | "arb" | null>(null);
+
+  useLayoutEffect(() => {
+    if (focusTargetNext.current === "seller" && !sellerPickerOpen) {
+      focusTargetNext.current = null;
+      focusInPlace(sellerToggleRef.current);
+    } else if (focusTargetNext.current === "arb" && !arbPickerOpen) {
+      focusTargetNext.current = null;
+      focusInPlace(arbPillRef.current);
+    }
+  }, [sellerPickerOpen, arbPickerOpen]);
 
   const activeSellerMember = useMemo<GroupMemberView | undefined>(() => {
     if (!useGroupRoster || groupOtherMembers.length === 0) return undefined;
@@ -532,11 +547,27 @@ export function ProtectedPaymentView({
     arbOptions.map((o) => ({ checked: o.id === currentArbId, disabled: false })),
   );
 
+  const handleFormKeyDown = (e: KeyboardEvent<HTMLFormElement>) => {
+    if (e.key !== "Escape" || composingKey(e.nativeEvent, null)) return;
+    if (sellerPickerOpen) {
+      e.preventDefault();
+      e.stopPropagation();
+      focusTargetNext.current = "seller";
+      setSellerPickerOpen(false);
+    } else if (arbPickerOpen) {
+      e.preventDefault();
+      e.stopPropagation();
+      focusTargetNext.current = "arb";
+      setArbPickerOpen(false);
+    }
+  };
+
   return (
     <>
       <form
         data-testid="pls-protected-payment"
         onSubmit={(e) => void handleSubmit(e)}
+        onKeyDown={handleFormKeyDown}
         className="flex flex-col flex-1 min-h-0 gap-3.5 min-w-0"
       >
         {/* Card 1: Connected Avatars + Auto Arbitrator */}
@@ -615,6 +646,7 @@ export function ProtectedPaymentView({
             <div className="min-w-0 w-full">
               {canSwitchSeller ? (
                 <button
+                  ref={sellerToggleRef}
                   type="button"
                   data-testid="pls-protected-seller-toggle"
                   aria-expanded={sellerPickerOpen}
@@ -670,6 +702,7 @@ export function ProtectedPaymentView({
                   onClick={() => {
                     if (canSwitchSellerInGroup) setSelectedSellerMemberKey(opt.value);
                     else setSelectedContactSellerId(opt.value);
+                    focusTargetNext.current = "seller";
                     setSellerPickerOpen(false);
                   }}
                   className={`min-h-[34px] max-md:min-h-[44px] rounded-full border px-3 py-1 text-xs font-semibold cursor-pointer [overflow-wrap:anywhere] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${
@@ -691,6 +724,7 @@ export function ProtectedPaymentView({
             <div className="flex justify-center min-w-0">
               {canSwitchArb ? (
                 <button
+                  ref={arbPillRef}
                   type="button"
                   data-testid="pls-protected-arb-pill"
                   aria-expanded={arbPickerOpen}
@@ -752,6 +786,7 @@ export function ProtectedPaymentView({
                       onClick={() => {
                         if (useGroupRoster) setSelectedGroupArbId(opt.id);
                         else setSelectedContactArbId(opt.id);
+                        focusTargetNext.current = "arb";
                         setArbPickerOpen(false);
                       }}
                       className={`min-h-[34px] max-md:min-h-[44px] rounded-full border px-3 py-1 text-xs font-semibold cursor-pointer [overflow-wrap:anywhere] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${
