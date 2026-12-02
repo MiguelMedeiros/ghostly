@@ -1,18 +1,29 @@
+import type { Language } from "./settings";
 import { getPrefix } from "./storage";
 
 /**
  * The emoji the composer's panel offers: emoji-mart's data set (the one its picker used), filtered to what this
- * device can draw, searched by name and keywords, with this profile's recent ones and skin tone remembered.
+ * device can draw, searched by name and keywords (in the app's language and in English), with this profile's recent
+ * ones and skin tone remembered.
  */
 
 export interface Emoji {
   id: string;
+  /** Its English name (emoji-mart's); `emojiName` gives it in the app's language. */
   name: string;
   /** Each skin tone's character; one entry for an emoji without tones. */
   skins: string[];
-  /** Name, id, keywords and emoticons, lower case, for search. */
+  /** Name, id, keywords and emoticons, in English and in search's form (`fold`). */
   search: string;
 }
+
+/**
+ * Words as search compares them: compatibility forms joined (full-width letters, half-width kana, Arabic presentation
+ * forms), Latin accents and Arabic vowel marks dropped (so "coracao" finds "coração" and "أ" is "ا"), lower case.
+ * The kana's voicing marks stay: "ハ" and "バ" are different words.
+ */
+const fold = (text: string) =>
+  text.normalize("NFKD").replace(/[\u0300-\u036f\u064b-\u065f\u0670]/g, "").normalize("NFC").toLowerCase().replace(/œ/g, "oe").replace(/æ/g, "ae");
 
 export interface EmojiCategory {
   id: string;
@@ -45,6 +56,54 @@ export const emojiFailedAgain = (): boolean => failures > 1;
 
 /** Whether the data set is here (`loadEmoji`): until then there is no emoji to offer, find or name. */
 export const emojiLoaded = (): boolean => data !== null;
+
+/**
+ * Each language's names and keywords of the emoji but English's, emojiNames/<language>.json: Unicode CLDR's, the words
+ * phones' emoji keyboards search by, `{ "<emoji>": [name, ...keywords] }` (written by tools/scripts/emoji-names.mjs).
+ * Each is a chunk of its own, 30-50 KB gzip, loaded with the panel for the app's language only.
+ */
+const nameFiles = import.meta.glob<Record<string, string[]>>("./emojiNames/*.json", { import: "default" });
+const names: Partial<Record<Language, Record<string, string[]>>> = {};
+const loadingNames: Partial<Record<Language, Promise<void>>> = {};
+
+/**
+ * Loads `language`'s emoji names, once. While they come, or where they could not be fetched (asked for again next
+ * time), the emoji are named and found in English.
+ */
+export function loadEmojiNames(language: Language): Promise<void> {
+  const load = nameFiles[`./emojiNames/${language}.json`];
+  if (!load || names[language]) return Promise.resolve();
+  return (loadingNames[language] ??= load().then((file) => { names[language] = file; },
+    (cause: unknown) => { console.warn(`The emoji names in ${language} did not load:`, cause); })
+    .finally(() => { delete loadingNames[language]; }));
+}
+
+/** Whether `language`'s emoji names are here (`loadEmojiNames`); English's always are. */
+export const emojiNamesLoaded = (language: Language): boolean => !nameFiles[`./emojiNames/${language}.json`] || !!names[language];
+
+interface Words { name: string; label: string; search: string }
+const wordsByLanguage = new Map<Language, Map<string, Words | null>>();
+
+/** An emoji's name and keywords in `language` once they are loaded, in search's form too; none for English's. */
+function wordsOf(emoji: Emoji, language: Language): Words | undefined {
+  const file = names[language];
+  if (!file) return undefined;
+  let known = wordsByLanguage.get(language);
+  if (!known) wordsByLanguage.set(language, known = new Map());
+  let words = known.get(emoji.id);
+  if (words === undefined) {
+    const entry = file[emoji.skins[0]!];
+    words = entry?.[0] ? { name: entry[0], label: fold(entry[0]), search: fold(entry.join(",")) } : null;
+    known.set(emoji.id, words);
+  }
+  return words ?? undefined;
+}
+
+/** An emoji's name in `language` (CLDR's, its first letter capitalised as emoji-mart's are), or in English where it has none. */
+export function emojiName(emoji: Emoji, language: Language): string {
+  const name = wordsOf(emoji, language)?.name;
+  return name ? name.charAt(0).toLocaleUpperCase(language) + name.slice(1) : emoji.name;
+}
 
 /** The newest emoji of each Unicode emoji version: a device that draws it draws the rest of that version. */
 const VERSIONS: [number, string][] = [
@@ -96,7 +155,7 @@ export function emojiCategories(): EmojiCategory[] {
       // Windows draws country flags as two letters: keep only the flags that are pictures there.
       if (id === "flags" && !flags && /[\u{1F1E6}-\u{1F1FF}]/u.test(e.skins[0].native)) return [];
       return [{ id: e.id, name: e.name, skins: e.skins.map((s) => s.native),
-        search: [e.id.replace(/[-_]/g, " "), e.name, ...(e.keywords ?? []), ...(e.emoticons ?? [])].join(",").toLowerCase() }];
+        search: fold([e.id.replace(/[-_]/g, " "), e.name, ...(e.keywords ?? []), ...(e.emoticons ?? [])].join(",")) }];
     }),
   })).filter((c) => c.emojis.length);
   return catalog;
@@ -105,21 +164,37 @@ export function emojiCategories(): EmojiCategory[] {
 /** The emoji as drawn in the chosen tone, when it has tones. */
 export const withSkin = (emoji: Emoji, skin: number) => emoji.skins[skin] ?? emoji.skins[0];
 
-/** Emoji whose name, keywords or emoticons contain every word typed; the earlier the match, the higher. */
-export function searchEmoji(query: string, limit = 96): Emoji[] {
-  const words = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
+/**
+ * Emoji whose name, keywords or emoticons contain every word typed, in `language` (once its names are loaded,
+ * `loadEmojiNames`) or in English, which many type whatever the app's language. Matches in `language` come first: its
+ * name being the words typed, then starting with them, then the rest; then those in English only. Within each, the
+ * earlier the match, the higher. A word may be inside another (Japanese and Chinese put no spaces between words).
+ */
+export function searchEmoji(query: string, language: Language = "en", limit = 96): Emoji[] {
+  const words = fold(query).trim().split(/\s+/).filter(Boolean);
   if (!words.length) return [];
-  const found: { emoji: Emoji; score: number }[] = [];
-  for (const category of emojiCategories()) for (const emoji of category.emojis) {
-    let score = 0;
+  const typed = words.join(" ");
+  const score = (text: string) => {
+    let sum = 0;
     for (const word of words) {
-      const at = emoji.search.indexOf(word);
-      if (at < 0) { score = -1; break; }
-      score += at;
+      const at = text.indexOf(word);
+      if (at < 0) return -1;
+      sum += at;
     }
-    if (score >= 0) found.push({ emoji, score });
+    return sum;
+  };
+  const found: { emoji: Emoji; tier: number; score: number }[] = [];
+  for (const category of emojiCategories()) for (const emoji of category.emojis) {
+    const local = wordsOf(emoji, language);
+    const inLanguage = local ? score(local.search) : -1;
+    if (local && inLanguage >= 0) {
+      found.push({ emoji, tier: local.label === typed ? 0 : local.label.startsWith(typed) ? 1 : 2, score: inLanguage });
+      continue;
+    }
+    const inEnglish = score(emoji.search);
+    if (inEnglish >= 0) found.push({ emoji, tier: 3, score: inEnglish });
   }
-  return found.sort((a, b) => a.score - b.score).slice(0, limit).map((f) => f.emoji);
+  return found.sort((a, b) => a.tier - b.tier || a.score - b.score).slice(0, limit).map((f) => f.emoji);
 }
 
 let byNative: Map<string, Emoji> | null = null;

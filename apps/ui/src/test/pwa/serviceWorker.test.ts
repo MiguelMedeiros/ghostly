@@ -284,6 +284,25 @@ describe("the worker's policy", () => {
       expect(chunkFileName({ facadeModuleId: `${card}/i18n/index.ts` })).toBe("assets/[name]-[hash].js");
     });
 
+    /**
+     * The emoji's names in each language but English (`loadEmojiNames`), 30-50 KB gzip each: the panel fetches the app
+     * language's alone, so the install takes the person's language's, not all seven.
+     */
+    it("not the emoji's names in other languages: each is its language's file, named apart from the app's", () => {
+      const bundle = [
+        ...BUNDLE.map((file) => file.fileName === "assets/Chat-abc.js" ? { ...file, dynamicImports: ["assets/sodium-abc.js", "assets/emojiNames_pt-abc.js", "assets/emojiNames_ja-abc.js"] } : file),
+        chunk("assets/emojiNames_pt-abc.js", `${app}/lib/emojiNames/pt.json`),
+        chunk("assets/emojiNames_ja-abc.js", "C:\\ghostly\\apps\\ui\\src\\lib\\emojiNames\\ja.json"),
+      ];
+      const { precache, languages } = serviceWorkerFiles(["manifest.json"], bundle);
+      expect(precache.filter((path) => path.includes("emojiNames_"))).toEqual([]);
+      expect(languages).toEqual({ fr: ["/assets/fr-abc.js"], ja: ["/assets/emojiNames_ja-abc.js", "/assets/ja-abc.js"], pt: ["/assets/emojiNames_pt-abc.js"] });
+      expect(installList(precache, languages, ["pt-BR"])).toEqual([...precache, "/assets/emojiNames_pt-abc.js"]);
+      expect(installList(precache, languages, ["en-US"])).toEqual(precache);
+      expect(chunkFileName({ facadeModuleId: `${app}/lib/emojiNames/ar.json` })).toBe("assets/emojiNames_ar-[hash].js");
+      expect(chunkFileName({ facadeModuleId: "C:\\ghostly\\apps\\ui\\src\\lib\\emojiNames\\zh.json" })).toBe("assets/emojiNames_zh-[hash].js");
+    });
+
     const LANGUAGES ={ fr: ["/assets/fr-abc.js"], ja: ["/assets/ja-abc.js", "/assets/ja-extra-abc.js"], pt: ["/assets/pt-abc.js"] };
     const PRECACHE = ["/", "/assets/index-abc.js"];
 
