@@ -270,7 +270,17 @@ export class CallManager {
       // The same, once `call answer` took the call and before its answer goes out (WISP 601, "Ringing"): the newer offer
       // takes the older one's place on this call, and the answer answers it; one heard while the answer's connection was
       // made is answered on a new one. Nothing rings and nothing ends: the contact never had an answer to the older one.
+      // Each new one is a start-over, up to MAX_REDIALS as below: past it the offer is ignored, and the answer goes for
+      // the one its connection was made for. Without it, a contact offering again on each new connection kept the
+      // answer making connections, with no timer to end it.
       this.lastSignal.set(chat, signal.ts);
+      if (call.reanswers >= this.maxRedials) {
+        if (!call.ignoring) {
+          call.ignoring = true;
+          process.stderr.write(`ghostly: call ${call.id}: the contact offered again past the last start-over: ignored, and its next offers on this call\n`);
+        }
+        return;
+      }
       call.offer = signal;
       call.video = signalHasVideo(signal);
     } else if (signal.t === "o" && call?.direction === "in" && call.state === "ringing" && signal.ts > (call.offer?.ts ?? 0)) {
@@ -574,6 +584,7 @@ export class CallManager {
       await this.attach(call, (media) => CallMedia.answer(stack, (offer = call.offer!), media, early));
       // A newer offer heard while the connection was made: answered on a new one (WISP 601, "Ringing").
       while (!call.ended && call.offer !== offer) {
+        call.reanswers++;
         if (!(await this.connect(call, (media) => CallMedia.answer(stack, (offer = call.offer!), media)))) break;
       }
       if (call.ended) throw new CliError("unavailable", "The call ended before it was answered");

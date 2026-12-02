@@ -1525,6 +1525,35 @@ describe("two call managers", { timeout: 60_000 }, () => {
     await b.calls.stopAll();
   });
 
+  it("a caller whose newer offers keep coming while call answer makes its connections: a new one each, up to MAX_REDIALS, then the answer goes", async () => {
+    // Each connection's audio is set up inside the answer being made, an encoder then a decoder: a newer offer is heard
+    // at each encoder (twelve at most, so that an answer with no bound still ends here).
+    let hook: (() => void) | null = null;
+    let codecs = 0, made = 0;
+    const hooked = async () => {
+      const real = await loadCallStack();
+      if (typeof real === "string") return real;
+      return { ...real, opus: (rate: Parameters<CallStack["opus"]>[0]) => { if (hook && codecs++ % 2 === 0) { made++; hook(); } return real.opus(rate); } };
+    };
+    const { a, b } = pairOfManagers({ b: hooked });
+    await a.calls.start("chat-ab", {});
+    const first = await until(() => b.events.find((e) => e.type === "call.incoming")).catch(diagnose(a, b));
+    const [offer] = signalsOf(a, "o").map((s) => JSON.parse(s!));
+    let offers = 0;
+    hook = () => {
+      if (offers >= 12) return;
+      offers++;
+      b.calls.onSignal("chat-ba", heardCallSignal(JSON.stringify({ ...offer, ts: offer.ts + 100 * offers }), Date.now()));
+    };
+    await expect(b.calls.answer(undefined, {})).resolves.toMatchObject({ call: first.call, state: "connecting" });
+    // The first connection and MAX_REDIALS new ones; the offer past them is ignored, and the answer names the last taken.
+    expect(made).toBe(1 + MAX_REDIALS);
+    expect(signalsOf(b, "a").map((s) => JSON.parse(s!).o)).toEqual([offer.ts + 100 * MAX_REDIALS]);
+    expect(b.events.map((e) => e.type)).toEqual(["call.incoming"]);
+    await a.calls.stopAll();
+    await b.calls.stopAll();
+  });
+
   // The engine drops a blocked contact's hang-up: the call went on here until its media went quiet.
   it("a contact blocked during a call ends it as a hang-up, and the contact hears it", async () => {
     const { a, b } = pairOfManagers();
