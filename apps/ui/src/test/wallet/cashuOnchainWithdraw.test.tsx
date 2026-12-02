@@ -451,6 +451,25 @@ describe("CashuWallet Layer 1 withdrawal UI, BDK 1-tap target, fee breakdown, an
   });
 
   it.each([
+    ["testnet", [mint(TEST_MINTS[0]!, 30_000), mint("http://127.0.0.1:3338", 40_000)], TESTNET_BECH32],
+    // A Mainnet card leaves the test mint's sats out, however many it holds.
+    ["mainnet", [mint(REAL_MINT, 30_000), mint("https://mint.second.example", 40_000), mint(TEST_MINTS[0]!, 90_000)], MAINNET_BECH32],
+  ] as const)("on %s, Max asks for what one mint holds: a withdrawal is paid from a single mint", async (network, mints, address) => {
+    const quoteSpy = vi.fn(async () => makeNut05Quote(network, address, 39_000));
+    const balance = mints.reduce((sum, m) => sum + m.balance, 0);
+    const { user } = renderCashuCard(network, { quoteCashuToOnchain: quoteSpy }, { mints: [...mints], balance });
+    await user.click(screen.getByRole("tab", { name: "Send" }));
+    fireEvent.change(screen.getByTestId("wallet-pay-input"), { target: { value: address } });
+    expect(screen.getByTestId("cashu-onchain-balance")).toHaveTextContent("70,000");
+
+    await user.click(screen.getByTestId("cashu-onchain-max"));
+    expect(screen.getByTestId("cashu-onchain-amount")).toHaveValue("40000");
+    await user.click(screen.getByTestId("cashu-onchain-quote-btn"));
+    await waitFor(() => expect(quoteSpy).toHaveBeenCalledTimes(1));
+    expect(quoteSpy).toHaveBeenCalledWith(expect.objectContaining({ amountSats: 40_000, amountMode: "send" }));
+  });
+
+  it.each([
     ["one mint", "Not enough spendable Cashu sats at mint-c.example (need 50620 sats, have 45000 sats)"],
     [
       "several mints",
