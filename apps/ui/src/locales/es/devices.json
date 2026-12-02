@@ -292,8 +292,7 @@
     "home": {
       "bark": "Una salida o un envío aún abiertos allí no se pueden terminar aquí.",
       "fedimint": "Aquí se recupera desde su federación; esa recuperación aún no está probada.",
-      "line": "{{wallet}} vive en {{device}}. Después de quitarlo, se abre aquí.",
-      "usdt": "Los envíos quedan desactivados aquí hasta que confirmes su última transacción en la cadena."
+      "line": "{{wallet}} vive en {{device}}. Después de quitarlo, se abre aquí."
     },
     "later": "{{size}} de archivos grandes siguen solo en {{device}}.",
     "laterNext": "Llegan cuando los dos dispositivos están encendidos. Si lo quitas antes, se pierden.",
@@ -397,8 +396,7 @@
       "home": {
         "bark": "Una salida o un envío aún abiertos aquí no se pueden terminar sin ello.",
         "fedimint": "Tus otros dispositivos la recuperan desde su federación; esa recuperación aún no está probada.",
-        "line": "{{wallet}} vive en este dispositivo. Lo que guarda aquí no está en tus otros dispositivos.",
-        "usdt": "Tus otros dispositivos no pueden enviar desde ella hasta que confirmes su última transacción en la cadena."
+        "line": "{{wallet}} vive en este dispositivo. Lo que guarda aquí no está en tus otros dispositivos."
       },
       "removing": "Quitando…",
       "title": "¿Quitar {{name}} de este dispositivo?"
