@@ -166,7 +166,16 @@ test.describe("PLS Escrow Studio phone layout, Protected Payment default, and la
       await page.getByTestId("pls-protected-description").fill("Delivery of icon pack");
       await page.getByTestId("pls-protected-submit").click();
 
-      await expect(page.getByTestId("pls-escrow-studio")).toBeHidden();
+      // The new group's request waits, studio open, until the recipient and the mediator accept its invitation.
+      await expect(page.getByTestId("pls-protected-waiting")).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByTestId("pls-escrow-studio")).toBeVisible();
+      for (const invitee of [bob, carol]) {
+        const row = invitee.page.getByTestId("group-row").filter({ hasText: "Delivery of icon pack" });
+        await row.getByTestId("group-accept").click({ timeout: 60_000 });
+        await expect(row.getByTestId("group-accept")).toHaveCount(0);
+      }
+
+      await expect(page.getByTestId("pls-escrow-studio")).toBeHidden({ timeout: 60_000 });
       await expect(page.getByTestId("group-chat")).toBeVisible({ timeout: 30_000 });
       await expect(page.getByTestId("active-escrow-bar")).toHaveAttribute("data-state", "proposed", {
         timeout: 30_000,
