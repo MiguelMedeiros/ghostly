@@ -41,15 +41,20 @@ export class IrohConn {
   free(): void;
   [Symbol.dispose](): void;
   /**
+   * Sends one binary message, only where the session agreed a capability that needs one (`BINARY`).
+   */
+  sendBinary(bytes: Uint8Array): Promise<any>;
+  /**
    * Round-trip time in milliseconds, as QUIC measures it.
    */
   rtt(): number;
   /**
-   * The next text frame, or `undefined` once the channel is closed.
+   * The next frame: a string for text, a `Uint8Array` for a binary message, or `undefined` once the channel is
+   * closed.
    */
   recv(): Promise<any>;
   /**
-   * Sends one text frame. Callers serialise sends; a concurrent call fails.
+   * Sends one text frame. Callers serialise sends (text and binary); a concurrent call fails.
    */
   send(text: string): Promise<any>;
   close(): void;
@@ -94,6 +99,7 @@ export interface InitOutput {
   readonly irohconn_remoteId: (a: number, b: number) => void;
   readonly irohconn_rtt: (a: number) => number;
   readonly irohconn_send: (a: number, b: number, c: number) => number;
+  readonly irohconn_sendBinary: (a: number, b: number, c: number) => number;
   readonly irohnode_accept: (a: number) => number;
   readonly irohnode_address: (a: number, b: number) => void;
   readonly irohnode_close: (a: number) => number;
@@ -113,19 +119,19 @@ export interface InitOutput {
   readonly intounderlyingsource_cancel: (a: number) => void;
   readonly intounderlyingsource_pull: (a: number, b: number) => number;
   readonly ring_core_0_17_14__bn_mul_mont: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
-  readonly __wasm_bindgen_func_elem_3359: (a: number, b: number) => void;
-  readonly __wasm_bindgen_func_elem_3356: (a: number, b: number) => void;
-  readonly __wasm_bindgen_func_elem_3683: (a: number, b: number) => void;
-  readonly __wasm_bindgen_func_elem_3677: (a: number, b: number) => void;
-  readonly __wasm_bindgen_func_elem_8893: (a: number, b: number) => void;
-  readonly __wasm_bindgen_func_elem_8891: (a: number, b: number) => void;
-  readonly __wasm_bindgen_func_elem_8949: (a: number, b: number, c: number) => void;
-  readonly __wasm_bindgen_func_elem_8946: (a: number, b: number) => void;
-  readonly __wasm_bindgen_func_elem_4219: (a: number, b: number, c: number) => void;
-  readonly __wasm_bindgen_func_elem_4216: (a: number, b: number) => void;
-  readonly __wasm_bindgen_func_elem_1698: (a: number, b: number, c: number) => void;
-  readonly __wasm_bindgen_func_elem_1593: (a: number, b: number) => void;
-  readonly __wasm_bindgen_func_elem_9032: (a: number, b: number, c: number, d: number) => void;
+  readonly __wasm_bindgen_func_elem_3687: (a: number, b: number) => void;
+  readonly __wasm_bindgen_func_elem_3681: (a: number, b: number) => void;
+  readonly __wasm_bindgen_func_elem_3361: (a: number, b: number) => void;
+  readonly __wasm_bindgen_func_elem_3358: (a: number, b: number) => void;
+  readonly __wasm_bindgen_func_elem_8906: (a: number, b: number) => void;
+  readonly __wasm_bindgen_func_elem_8904: (a: number, b: number) => void;
+  readonly __wasm_bindgen_func_elem_1699: (a: number, b: number, c: number) => void;
+  readonly __wasm_bindgen_func_elem_1608: (a: number, b: number) => void;
+  readonly __wasm_bindgen_func_elem_8961: (a: number, b: number, c: number) => void;
+  readonly __wasm_bindgen_func_elem_8958: (a: number, b: number) => void;
+  readonly __wasm_bindgen_func_elem_4228: (a: number, b: number, c: number) => void;
+  readonly __wasm_bindgen_func_elem_4226: (a: number, b: number) => void;
+  readonly __wasm_bindgen_func_elem_9044: (a: number, b: number, c: number, d: number) => void;
   readonly __wbindgen_export: (a: number, b: number) => number;
   readonly __wbindgen_export2: (a: number, b: number, c: number, d: number) => number;
   readonly __wbindgen_export3: (a: number) => void;

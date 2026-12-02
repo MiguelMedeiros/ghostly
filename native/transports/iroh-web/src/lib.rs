@@ -5,7 +5,7 @@
 //!
 //! Wire-compatible with the Desktop bridge (native-transports/src/iroh_transport.rs
 //! and src-tauri/src/paired_transport.rs): same ALPN, same stream preface, same
-//! u32 length-prefixed text frames, same TLS exporter binding.
+//! u32 length-prefixed frames (a binary message marked in the length word's top bit), same TLS exporter binding.
 use iroh::{
     endpoint::{presets, Connection, RecvStream, SendStream, WeakConnectionHandle},
     Endpoint, EndpointAddr, RelayMap, RelayMode, RelayUrl, SecretKey,
@@ -111,6 +111,41 @@ async fn read_frame(recv: &mut RecvStream) -> Result<Vec<u8>, String> {
         .await
         .map_err(|e| e.to_string())?;
     Ok(frame)
+}
+
+/// The top bit of a frame's length word: the frame is a binary message, not text (WISP 102 § Frames, as the Desktop's
+/// `iroh_transport.rs`). An app before WISP 102's revision 2026-11-12 reads a marked frame as one over the budget and
+/// closes the stream, so a binary message goes only where the session agreed a capability that needs one.
+const BINARY: u32 = 1 << 31;
+
+/// A session's frame after the preface: text, or a binary message (`binary`), its length word marked.
+async fn write_message(send: &mut SendStream, frame: &[u8], binary: bool) -> Result<(), String> {
+    if frame.is_empty() || frame.len() > MAX_FRAME {
+        return Err("Frame exceeds transport budget".into());
+    }
+    let mark = if binary { BINARY } else { 0 };
+    send.write_all(&(frame.len() as u32 | mark).to_be_bytes())
+        .await
+        .map_err(|e| e.to_string())?;
+    send.write_all(frame).await.map_err(|e| e.to_string())
+}
+
+/// A session's frame after the preface, and whether it is a binary message.
+async fn read_message(recv: &mut RecvStream) -> Result<(Vec<u8>, bool), String> {
+    let mut header = [0u8; 4];
+    recv.read_exact(&mut header)
+        .await
+        .map_err(|e| e.to_string())?;
+    let word = u32::from_be_bytes(header);
+    let length = (word & !BINARY) as usize;
+    if length == 0 || length > MAX_FRAME {
+        return Err("Frame exceeds transport budget".into());
+    }
+    let mut frame = vec![0; length];
+    recv.read_exact(&mut frame)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok((frame, word & BINARY != 0))
 }
 
 /// A connection whose stream is open: the preface sent (outgoing) or read (incoming).
@@ -344,7 +379,7 @@ impl IrohNode {
     }
 }
 
-/// One paired channel: a single bidirectional stream of text frames.
+/// One paired channel: a single bidirectional stream of text frames and binary messages.
 #[wasm_bindgen]
 pub struct IrohConn {
     connection: Connection,
@@ -384,15 +419,14 @@ impl IrohConn {
             .unwrap_or(-1.0)
     }
 
-    /// Sends one text frame. Callers serialise sends; a concurrent call fails.
-    pub fn send(&self, text: String) -> js_sys::Promise {
+    fn write(&self, frame: Vec<u8>, binary: bool) -> js_sys::Promise {
         let slot = self.send.clone();
         future_to_promise(async move {
             let mut stream = slot
                 .borrow_mut()
                 .take()
                 .ok_or_else(|| err("Channel busy or closed"))?;
-            let result = write_frame(&mut stream, text.as_bytes()).await;
+            let result = write_message(&mut stream, &frame, binary).await;
             if result.is_ok() {
                 *slot.borrow_mut() = Some(stream);
             }
@@ -400,15 +434,31 @@ impl IrohConn {
         })
     }
 
-    /// The next text frame, or `undefined` once the channel is closed.
+    /// Sends one text frame. Callers serialise sends (text and binary); a concurrent call fails.
+    pub fn send(&self, text: String) -> js_sys::Promise {
+        self.write(text.into_bytes(), false)
+    }
+
+    /// Sends one binary message, only where the session agreed a capability that needs one (`BINARY`).
+    #[wasm_bindgen(js_name = sendBinary)]
+    pub fn send_binary(&self, bytes: Vec<u8>) -> js_sys::Promise {
+        self.write(bytes, true)
+    }
+
+    /// The next frame: a string for text, a `Uint8Array` for a binary message, or `undefined` once the channel is
+    /// closed.
     pub fn recv(&self) -> js_sys::Promise {
         let slot = self.recv.clone();
         future_to_promise(async move {
             let Some(mut stream) = slot.borrow_mut().take() else {
                 return Ok(JsValue::UNDEFINED);
             };
-            match read_frame(&mut stream).await {
-                Ok(frame) => {
+            match read_message(&mut stream).await {
+                Ok((frame, true)) => {
+                    *slot.borrow_mut() = Some(stream);
+                    Ok(js_sys::Uint8Array::from(frame.as_slice()).into())
+                }
+                Ok((frame, false)) => {
                     *slot.borrow_mut() = Some(stream);
                     String::from_utf8(frame)
                         .map(Into::into)

@@ -14,7 +14,7 @@ import { DEFAULT_IROH_RELAYS, MAX_IROH_RELAYS, createIrohWebEndpoint, irohRelayP
  */
 function fakeWasm({ home = 0, refuse = (_relays: string[]) => false } = {}) {
   const started: string[][] = [], dialled: unknown[] = [];
-  const conn = { binding: () => ({ transport: "iroh/1" as const, context: "00", identities: ["a", "b"] as [string, string] }), send: async () => {}, recv: () => new Promise<undefined>(() => {}), rtt: () => -1, close() {}, free() {} };
+  const conn = { binding: () => ({ transport: "iroh/1" as const, context: "00", identities: ["a", "b"] as [string, string] }), send: async () => {}, sendBinary: async () => {}, recv: () => new Promise<undefined>(() => {}), rtt: () => -1, close() {}, free() {} };
   const load = async (): Promise<IrohWasm> => ({
     IrohNode: {
       start: async (_seed, relays) => {
@@ -259,7 +259,7 @@ it("moves the endpoints on the measured home alone where the measuring one moved
   try {
     const started: string[][] = [];
     let measured = DEFAULT_IROH_RELAYS[1] as string;
-    const conn = { binding: () => ({ transport: "iroh/1" as const, context: "00", identities: ["a", "b"] as [string, string] }), send: async () => {}, recv: () => new Promise<undefined>(() => {}), rtt: () => -1, close() {}, free() {} };
+    const conn = { binding: () => ({ transport: "iroh/1" as const, context: "00", identities: ["a", "b"] as [string, string] }), send: async () => {}, sendBinary: async () => {}, recv: () => new Promise<undefined>(() => {}), rtt: () => -1, close() {}, free() {} };
     const load = async (): Promise<IrohWasm> => ({
       IrohNode: {
         start: async (_seed, relays) => {
