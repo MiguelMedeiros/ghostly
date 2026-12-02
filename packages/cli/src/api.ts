@@ -1442,6 +1442,9 @@ const ENGINE_SENDS: ReadonlySet<string> = new Set([
   "nostrDraft",
   // A shared app's name, every contact it is shared with reads, as `service add` guards it.
   "addService",
+  // An escrow's title and terms, a market listing's texts and a dispute's or a cancel's reason, as `escrow propose`,
+  // `escrow market post`, `escrow dispute` and `escrow cancel` guard them.
+  "escrowPropose", "escrowMarketPost", "escrowDispute", "escrowCancel",
 ]);
 
 /**
@@ -1477,6 +1480,7 @@ async function guardEngineSend(ctx: ApiContext, method: string, args: Params): P
   const read = (field: "text" | "caption" | "card") => (pastEngineBound(method, field, args[field]) ? undefined : args[field]);
   const text = read("text");
   let texts: unknown = [text, read("card"), read("caption"), args.memo, args.comment, args.name, of(args.settings, "nick"), of(args.file, "name"), of(args.file, "mime"), of(args.status, "text"), args.content,
+    args.title, args.terms, args.summary, args.description, args.reason,
     ...(args.fields && typeof args.fields === "object" ? Object.values(args.fields) : []),
     // A link preview's card, as the engine carries it with the text (WISP 401 § Link previews).
     ...previewTexts(typeof text === "string" && args.preview !== undefined ? parseLinkPreview(args.preview, text.trim()) : undefined)];
