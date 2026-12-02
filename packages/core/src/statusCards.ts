@@ -10,7 +10,7 @@ import {
   type EscrowCollateralType,
   type EscrowNetwork,
   type EscrowState,
-} from "./plsEscrow";
+} from "./plsEscrowFrame";
 import { sanitizeDisplayText } from "./text";
 
 /*
