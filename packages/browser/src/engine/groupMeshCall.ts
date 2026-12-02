@@ -1,13 +1,16 @@
 import {
-  COMMUNITY_LIMITS, GROUP_CALL_P2P_FRAME, GroupCallP2PBoard, MAX_P2P_GROUP_CALL_PEERS, fromBase64Url, groupCallP2PEpoch, openGroupCallP2P, openPair, parseGroupCallP2PMessage, rosterHas,
+  COMMUNITY_LIMITS, GROUP_CALL_P2P_FRAME, GroupCallP2PBoard, MAX_P2P_GROUP_CALL_PEERS, P2P_CALL_TTL_MS, fromBase64Url, groupCallP2PEpoch, openGroupCallP2P, openPair, parseGroupCallP2PMessage, rosterHas,
   sanitizeGroupCallCandidate, sanitizeGroupCallSdp, sealGroupCallP2P, sealPair, utf8Decode, utf8Encode,
   type CommunitySession, type GroupCallP2PFrame, type GroupCallP2PMessage, type GroupSession, type P2PCallPresence, type P2PCallSignal,
 } from "@ghostly/core";
 import type { GroupP2PCallPresence, GroupP2PCallSignal, GroupP2PCallView } from "../shared/types";
 import type { GroupsHost } from "./groups";
 
-/** What this side said of itself in a group's call: its session, the last `seq` it sent, and what it sends. */
-interface Own { sessionId: string; seq: number; mic: boolean; camera: boolean; screen: boolean; screenSound?: boolean }
+/**
+ * What this side said of itself in a group's call: its session, the last `seq` it sent, what it sends, and when its
+ * page last said a presence (`saidAt`).
+ */
+interface Own { sessionId: string; seq: number; saidAt: number; mic: boolean; camera: boolean; screen: boolean; screenSound?: boolean }
 
 /**
  * A group as its call sees it, whatever carries the call's frames: a private group's edges (`GroupMeshCalls.mesh`), or
@@ -98,9 +101,10 @@ export class GroupMeshCalls {
     // A join, or a heartbeat of a session this side does not hold (the engine started again during the call): it takes a place.
     if (!own || own.sessionId !== said.sessionId) {
       if (!this.board(groupId).join()) return false;
-      own = { sessionId: said.sessionId, seq: 0, mic: false, camera: false, screen: false };
+      own = { sessionId: said.sessionId, seq: 0, saidAt: 0, mic: false, camera: false, screen: false };
       this.own.set(groupId, own);
     }
+    own.saidAt = this.now();
     group.toAll(this.message(said, own));
     this.changed(group);
     return true;
@@ -173,9 +177,20 @@ export class GroupMeshCalls {
     this.changed(group);
   }
 
-  /** Takes out whoever went quiet for 30 s, and builds those groups' views again. */
+  /**
+   * Takes out whoever went quiet for 30 s, this side too: a page says a heartbeat every 10 s, and one that went without
+   * a leave (the extension's tab closed, its engine running on) would hold its place, and answer each newcomer's join
+   * as if it were still in the call, for as long as the engine runs. Builds those groups' views again.
+   */
   tick(): void {
-    for (const [groupId, board] of this.boards) if (board.expire()) { this.shown.delete(groupId); this.host.emit(undefined, groupId); }
+    const now = this.now(), gone = new Set<string>();
+    for (const [groupId, own] of this.own) if (now - own.saidAt >= P2P_CALL_TTL_MS) {
+      this.own.delete(groupId);
+      this.boards.get(groupId)?.leave();
+      gone.add(groupId);
+    }
+    for (const [groupId, board] of this.boards) if (board.expire(now)) gone.add(groupId);
+    for (const groupId of gone) { this.shown.delete(groupId); this.host.emit(undefined, groupId); }
   }
 
   /** Whether anything of the group's call is held here (`forget` would change something). */
