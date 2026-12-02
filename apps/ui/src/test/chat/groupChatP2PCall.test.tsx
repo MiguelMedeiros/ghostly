@@ -172,6 +172,30 @@ describe("a private group's call in its page", () => {
     await waitFor(() => expect(mesh.leaves).toBe(1));
   });
 
+  it("leaves the call when a join that crossed its own took its place: a heartbeat refused, the others holding every place", async () => {
+    // The engine takes the join, then no heartbeat.
+    fakeEngine.on("sendGroupP2PCallPresence", ({ presence }) => presence.action !== "heartbeat");
+    fakeEngine.update({ groups: [group({ p2pCall: call() })] });
+    page();
+    fireEvent.click(await screen.findByTestId("p2p-group-call-join"));
+    await waitFor(() => expect(mesh.starts).toBe(1));
+    const said = (action: "join" | "heartbeat") => mesh.port!.sendPresence({ action, sessionId: "my-session-1", mic: false, camera: false, screen: false });
+
+    // Refused while this side still has its place (the group's secret not there for a moment): the call goes on.
+    said("join");
+    said("heartbeat");
+    await waitFor(() => expect(fakeEngine.callsTo("sendGroupP2PCallPresence")).toHaveLength(2));
+    await act(async () => {});
+    expect(mesh.leaves).toBe(0);
+
+    // The engine's view: 8 others in, so this side holds none of the places. Its next heartbeat refused, it leaves.
+    const eight = Array.from({ length: 8 }, (_, n) => ({ key: `m${n}`.padEnd(52, "k"), sessionId: `m${n}-session-1`, mic: true, camera: false, screen: false }));
+    act(() => fakeEngine.update({ groups: [group({ p2pCall: call({ occupants: eight, full: true }) })] }));
+    await waitFor(() => expect(mesh.port!.peers).toHaveLength(8));
+    said("heartbeat");
+    await waitFor(() => expect(mesh.leaves).toBe(1));
+  });
+
   it("ends the call left behind when its window is left from another chat", async () => {
     fakeEngine.update({ groups: [group({ p2pCall: call() })] });
     page();
