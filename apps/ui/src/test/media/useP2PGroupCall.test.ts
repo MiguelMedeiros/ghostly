@@ -463,6 +463,47 @@ describe("useP2PGroupCall", () => {
     expect(group.pc("aaa", "ccc").offers.filter((o) => o.iceRestart)).toHaveLength(1);
   });
 
+  it("connects again when the answerer lost the offerer for a while and the offerer kept its connection", async () => {
+    const group = new Group();
+    const a = group.join("aaa");
+    const b = group.join("bbb");
+    await grantAll();
+    await waitFor(() => expect(group.signals.filter((s) => s.signalType === "answer")).toHaveLength(1));
+    const before = group.pc("bbb", "aaa");
+    const offerer = group.pc("aaa", "bbb");
+    // bbb heard nothing from aaa for 30 s (its heartbeats were lost one way): aaa leaves bbb's call, not bbb aaa's.
+    act(() => b.rerender({ port: { ...group.port("bbb"), peers: [] } }));
+    expect(before.close).toHaveBeenCalled();
+    expect(b.result.current.participants).toEqual([]);
+    // aaa's next heartbeat gets through: the same session is back in bbb's call, and they connect again.
+    b.update();
+    await waitFor(() => expect(group.signals.filter((s) => s.from === "bbb" && s.signalType === "answer")).toHaveLength(2));
+    const after = group.pc("bbb", "aaa");
+    expect(after).not.toBe(before);
+    expect(offerer.offers.filter((o) => o.iceRestart)).toHaveLength(1);
+    expect(offerer.remoteDescription?.sdp).toBe(after.localDescription?.sdp);
+    await waitFor(() => expect(b.result.current.participants).toMatchObject([{ identity: "aaa", tracks: { audio: after.transceivers[0].receiver.track } }]));
+    expect(a.result.current.participants.map((p) => p.identity)).toEqual(["bbb"]);
+  });
+
+  it("answers the offerer's ICE restart with a new connection when it has none to it", async () => {
+    const group = new Group();
+    group.join("aaa");
+    const b = group.join("bbb");
+    await grantAll();
+    await waitFor(() => expect(group.signals.filter((s) => s.signalType === "answer")).toHaveLength(1));
+    const offerer = group.pc("aaa", "bbb");
+    group.hold = true;
+    act(() => b.rerender({ port: { ...group.port("bbb"), peers: [] } }));
+    b.update();
+    // bbb's ask is lost; aaa's ICE fails on its own and its restart offer reaches bbb, which has no connection to it.
+    group.held.splice(0);
+    group.hold = false;
+    act(() => offerer.setIce("failed"));
+    await waitFor(() => expect(group.signals.filter((s) => s.from === "bbb" && s.signalType === "answer")).toHaveLength(2));
+    expect(offerer.remoteDescription?.sdp).toBe(group.pc("bbb", "aaa").localDescription?.sdp);
+  });
+
   it("says it is still there every 10 s, and what it sends as soon as it changes", async () => {
     const group = new Group();
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
