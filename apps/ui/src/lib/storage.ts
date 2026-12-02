@@ -1,6 +1,7 @@
 import { MAX_NICK_LENGTH, sanitizeDisplayText, type LinkParams } from "@ghostly/core";
 import { isHiddenPlsEscrowProtocolMessage } from "@ghostly/browser/shared/plsEscrowFilter";
 import type { ChatMessage, ChatSession } from "./types";
+import type { ChosenMention } from "./parse/mentions";
 import { forgetKeptReply } from "./keptReplies";
 import { forgetKeptEdit } from "./keptEdits";
 
@@ -916,9 +917,24 @@ export function getSessionDraft(id: string): string {
   flushSessionDraft(id);
   try { return localStorage.getItem(`${getPrefix()}draft_${id}`) ?? ""; } catch { return ""; }
 }
-export function setSessionDraft(id: string, text: string): void {
+/**
+ * `mentions`: the members picked with @ in a group's draft, kept beside its words so a chat opened again still names
+ * them (each is checked against the words when sent). Written with the words, so a draft cleared clears them too.
+ */
+export function setSessionDraft(id: string, text: string, mentions: readonly ChosenMention[] = []): void {
   unsavedDrafts.delete(id);
   try { const key=`${getPrefix()}draft_${id}`; if(text) localStorage.setItem(key,text); else localStorage.removeItem(key); } catch { /* Keep the in-memory draft if storage is unavailable. */ }
+  try {
+    const key = `${getPrefix()}draft_mentions_${id}`;
+    if (text && mentions.length) localStorage.setItem(key, JSON.stringify(mentions)); else localStorage.removeItem(key);
+  } catch { /* The words are kept without them. */ }
+}
+export function getSessionDraftMentions(id: string): ChosenMention[] {
+  flushSessionDraft(id);
+  try {
+    const kept: unknown = JSON.parse(localStorage.getItem(`${getPrefix()}draft_mentions_${id}`) ?? "[]");
+    return Array.isArray(kept) ? kept.filter((m): m is ChosenMention => typeof m?.key === "string" && typeof m.label === "string" && (m.at === undefined || Number.isInteger(m.at))) : [];
+  } catch { return []; }
 }
 
 export function isSessionPinned(sessionId: string): boolean {
