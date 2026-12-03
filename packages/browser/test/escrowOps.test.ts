@@ -932,6 +932,11 @@ describe("EscrowOps WISP 208 Engine Manager", () => {
       await expect(peers.buyer.ops.escrowFund({ id: escrowId, approvalId: open.approvalId })).rejects.toThrow(reason);
       Object.assign(open, kept);
     }
+    // Only the fee is loosened: another amount at a fee under the approved one still does not match.
+    fees.push(176);
+    await expect(
+      peers.buyer.ops.escrowFund({ id: escrowId, approvalId: open.approvalId, amountSats: 41_000 }),
+    ).rejects.toThrow(/does not match/);
     await simulateOwnerButtonTap("buyer", again.pendingApproval!.messageId, "reject");
     fees.push(176);
     await expect(peers.buyer.ops.escrowFund({ id: escrowId, approvalId: open.approvalId })).rejects.toThrow(/Owner rejected/);
