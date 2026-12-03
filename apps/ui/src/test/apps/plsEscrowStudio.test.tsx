@@ -513,7 +513,8 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     });
     await user.click(screen.getByTestId("pls-copy-escrow-block"));
     expect(await screen.findByTestId("pls-studio-copy-error")).toHaveTextContent("Could not copy to clipboard.");
-    expect(screen.queryByTestId("pls-studio-status")).toBeNull();
+    // The status line stays, mounted for what comes next, and says nothing.
+    expect(screen.getByTestId("pls-studio-status")).toBeEmptyDOMElement();
     await user.click(screen.getByTestId("pls-studio-copy-error-info"));
     expect(screen.getByTestId("pls-studio-copy-error-details")).toHaveTextContent("Write permission denied");
 
