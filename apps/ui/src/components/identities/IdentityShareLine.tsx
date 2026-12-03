@@ -14,6 +14,7 @@ import { useI18n } from "../../contexts/I18nContext";
 import "./identity-share.css";
 import { problemLine } from "../../lib/problemText";
 import { fillNames, fillNodes } from "../../lib/fillNodes";
+import { isolate } from "../../lib/ownStatus";
 
 /**
  * Where a share stands now. A share that stopped later (the next entry of that identity on that side is a stop) is
@@ -66,10 +67,11 @@ export function IdentityShareLine({ entry, link, contact, onOpen }: { entry: Ide
     const timer = setTimeout(wake, Math.min(Math.max(0, expires - Date.now()) + 1, 2 ** 31 - 1));
     return () => clearTimeout(timer);
   }, [expires, wakes]);
+  // The card's Shared with line names the contact inside a left-to-right card: isolated, as the picker's is.
   const card = shareIdCard(entry, state, {
     proof,
     received: mine ? undefined : link?.identities?.received.find(r => r.id === entry.proof),
-    contact, t, language,
+    contact: isolate(contact), t, language,
   });
   // The contact's name and the identity, each its own <bdi> in the sentence as fillNames puts them, the handle left to
   // right as on the card's face: "Ana (work)" and "GitHub (SSH key)" keep their brackets on their side in Arabic.
