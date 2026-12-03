@@ -11,6 +11,8 @@ import {
   meshPeers,
   RESEND_MS,
   RESTART_AFTER_MS,
+  REACH_AGAIN_MS,
+  REACH_MS,
   useP2PGroupCall,
   type P2PGroupCallInboundSignal,
   type P2PGroupCallPeer,
@@ -235,6 +237,11 @@ describe("useP2PGroupCall", () => {
     // Each signal names the session it goes to.
     const sessionOf = (key: string) => group.presences.find((p) => p.from === key)!.sessionId;
     for (const s of group.signals) expect(s.toSessionId).toBe(sessionOf(s.to));
+    // The last to join, the others there already, is connected once a connection of its own is up, not at the join.
+    expect(c.result.current.status).toBe("connecting");
+    act(() => group.pc("ccc", "aaa").setIce("connected"));
+    expect(c.result.current.status).toBe("connected");
+    // The first one joined alone: in the call at once, as a call node's room is.
     expect(a.result.current.status).toBe("connected");
     expect(c.result.current.participants.map((p) => p.name)).toEqual(["AAA", "BBB"]);
     // Everyone's microphone goes out on transceiver 0 of every connection, and the others hear it.
@@ -739,7 +746,8 @@ describe("useP2PGroupCall", () => {
       const bPc = group.pc("bbb", "aaa");
       expect(bPc.candidates).toEqual([{ candidate: "candidate:early1 1 udp 1 192.0.2.10 5000 typ host", sdpMLineIndex: 0 }]);
     });
-    expect(a.result.current.status).toBe("connected");
+    // Still in the call, its connection to bbb not up yet.
+    expect(a.result.current.status).toBe("connecting");
   });
 
   it("prefers Opus, VP8 and baseline H.264 with RTX when codec capabilities are available", async () => {
@@ -942,5 +950,121 @@ describe("useP2PGroupCall", () => {
       await tick(10 * 60_000);
       expect(sigs(again, "aaa", "bbb", "offer")).toHaveLength(2);
     });
+  });
+});
+
+/**
+ * Who this device reaches: each other member's `reaching`, from its own connection to them, and the call's status
+ * from those ("connected" once anyone is reached, "failed" when nobody could be), not from the join alone.
+ */
+describe("who is reached", () => {
+  const tick = async (ms = 10) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
+  const until = async (check: () => boolean) => {
+    for (let i = 0; i < 100 && !check(); i++) await tick(5);
+    expect(check()).toBe(true);
+  };
+  type View = ReturnType<Group["join"]>;
+  const reaching = (view: View, key: string) => view.result.current.participants.find((p) => p.identity === key)?.reaching;
+  const ice = (pc: FakePC, state: RTCIceConnectionState) => act(() => pc.setIce(state));
+
+  /**
+   * `keys` in one call, the first joining last (the others there already, so it is not alone at its join), with fake
+   * timers from the join (each member's `REACH_MS` starts there), every offer answered.
+   */
+  async function inCall(...keys: string[]) {
+    vi.useFakeTimers();
+    const group = new Group();
+    const views = [...keys].reverse().map((key) => group.join(key)).reverse();
+    await grantAll();
+    await until(() => group.signals.filter((s) => s.signalType === "answer").length === (keys.length * (keys.length - 1)) / 2);
+    return { group, views };
+  }
+
+  it("stays connecting, with each face saying so, while every connection is still checking; connected once one is up", async () => {
+    const { group, views: [a] } = await inCall("aaa", "bbb", "ccc");
+    ice(group.pc("aaa", "bbb"), "checking");
+    ice(group.pc("aaa", "ccc"), "checking");
+    expect(a.result.current.status).toBe("connecting");
+    expect(reaching(a, "bbb")).toBe("connecting");
+    expect(reaching(a, "ccc")).toBe("connecting");
+    await tick(REACH_MS - 1_000);
+    expect(a.result.current.status).toBe("connecting");
+    ice(group.pc("aaa", "bbb"), "connected");
+    expect(a.result.current.status).toBe("connected");
+    expect(reaching(a, "bbb")).toBe("connected");
+    expect(reaching(a, "ccc")).toBe("connecting");
+  });
+
+  it("says who can't be reached while another is, the call still connected, and that one again once an ICE restart gets through", async () => {
+    const { group, views: [a] } = await inCall("aaa", "bbb", "ccc");
+    ice(group.pc("aaa", "bbb"), "connected");
+    const toC = group.pc("aaa", "ccc");
+    ice(toC, "checking");
+    ice(toC, "failed");
+    await tick();
+    // Restarted at once, still not through.
+    expect(toC.offers.filter((o) => o.iceRestart)).toHaveLength(1);
+    expect(reaching(a, "ccc")).toBe("connecting");
+    await tick(REACH_MS);
+    expect(reaching(a, "ccc")).toBe("failed");
+    expect(reaching(a, "bbb")).toBe("connected");
+    expect(a.result.current.status).toBe("connected");
+    ice(toC, "connected");
+    expect(reaching(a, "ccc")).toBe("connected");
+  });
+
+  it("fails when nobody in the call can be reached", async () => {
+    const { group, views: [a] } = await inCall("aaa", "bbb", "ccc");
+    ice(group.pc("aaa", "bbb"), "checking");
+    ice(group.pc("aaa", "ccc"), "failed");
+    await tick(REACH_MS - 100);
+    expect(a.result.current.status).toBe("connecting");
+    await tick(200);
+    expect(reaching(a, "bbb")).toBe("failed");
+    expect(reaching(a, "ccc")).toBe("failed");
+    expect(a.result.current.status).toBe("failed");
+  });
+
+  it("is connected alone, as a call node's room is; fails when nobody who came since could be reached", async () => {
+    vi.useFakeTimers();
+    const group = new Group();
+    const a = group.join("aaa");
+    await grantAll();
+    expect(a.result.current.status).toBe("connected");
+    expect(a.result.current.participants).toEqual([]);
+    group.join("bbb");
+    await grantAll();
+    await until(() => reaching(a, "bbb") === "connecting");
+    expect(a.result.current.status).toBe("connected");
+    await tick(REACH_MS);
+    expect(reaching(a, "bbb")).toBe("failed");
+    expect(a.result.current.status).toBe("failed");
+  });
+
+  it("says a reached member lost only after they stay lost, and keeps the call connected", async () => {
+    const { group, views: [a] } = await inCall("aaa", "bbb");
+    const toB = group.pc("aaa", "bbb");
+    ice(toB, "connected");
+    expect(a.result.current.status).toBe("connected");
+    // Disconnected often comes back by itself: nothing said, nothing drawn.
+    const before = a.result.current;
+    ice(toB, "disconnected");
+    expect(a.result.current).toBe(before);
+    expect(reaching(a, "bbb")).toBe("connected");
+    // Failed: a restart is on its way, the face says it is connecting again, and can't reach them once that runs out.
+    ice(toB, "failed");
+    expect(reaching(a, "bbb")).toBe("connecting");
+    await tick(REACH_AGAIN_MS);
+    expect(reaching(a, "bbb")).toBe("failed");
+    expect(a.result.current.status).toBe("connected");
+    ice(toB, "connected");
+    expect(reaching(a, "bbb")).toBe("connected");
+  });
+
+  it("draws nothing again for an ICE change that moves no face", async () => {
+    const { group, views: [a] } = await inCall("aaa", "bbb");
+    const before = a.result.current;
+    ice(group.pc("aaa", "bbb"), "checking");
+    expect(a.result.current).toBe(before);
   });
 });

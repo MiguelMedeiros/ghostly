@@ -343,6 +343,8 @@ describe("the call's window", () => {
     again({});
     await waitFor(() => expect(screen.queryByTestId("group-call")).toBeNull());
     expect(screen.getByTestId("p2p-group-call-problem")).toHaveTextContent("The call couldn't connect");
+    // With the next step a 1:1 call's note gives: a TURN server gets it through.
+    expect(screen.getByTestId("p2p-group-call-problem")).toHaveTextContent("A TURN server gets them through.");
     status = "connected";
     await user.click(screen.getByTestId("p2p-group-call-retry"));
     expect(screen.getByTestId("group-call")).toBeInTheDocument();
@@ -350,6 +352,18 @@ describe("the call's window", () => {
     again({});
     await waitFor(() => expect(screen.queryByTestId("group-call")).toBeNull());
     expect(screen.queryByTestId("p2p-group-call-problem")).toBeNull();
+  });
+
+  it("a call that could not connect through the profile's TURN server says to check it, not to add one", async () => {
+    settings({ relayOnly: false, iceServers: [TURN] });
+    const { user, again } = button();
+    await user.click(join());
+    status = "failed";
+    again({});
+    await waitFor(() => expect(screen.queryByTestId("group-call")).toBeNull());
+    expect(screen.getByTestId("p2p-group-call-problem")).toHaveTextContent("The call couldn't connect");
+    expect(screen.getByTestId("p2p-group-call-problem")).toHaveTextContent("It didn't get through your TURN server either.");
+    settings({ iceServers: [] });
   });
 
   it("this profile out of the group during the call: it is left, and not joined again", async () => {

@@ -10,6 +10,7 @@ import type { GroupCall } from "../hooks/useGroupCall";
 import { useGroupCallSupport } from "../hooks/useGroupCallSupport";
 import { useGroupCallDevices } from "../hooks/useCallDevices";
 import { useHandler } from "../hooks/useHandler";
+import { turnServerSet } from "../lib/callNoPath";
 import { useCallService } from "../lib/callService";
 import { useCallOnLockScreen } from "../lib/callUnderLock";
 import { focus } from "../lib/connection";
@@ -193,10 +194,11 @@ export function P2PGroupCallButton({ group, occupants, full, elsewhere = false, 
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only what lets this device in changing ends the call
   }, [active, noTurn, relayOnly, member]);
 
-  // The call ended by itself (left from elsewhere) or could not connect: the window goes, and a failed one says so.
+  // The call ended by itself (left from elsewhere) or could not connect: the window goes, and a failed one says so,
+  // with the next step a 1:1 call's note gives (`CallNoPathNotice`): a TURN server, or a look at the one set.
   useEffect(() => {
     if (!active) return;
-    if (call.status === "failed") ended({ tone: "error", title: t("calls.noPath") });
+    if (call.status === "failed") ended({ tone: "error", title: t("calls.noPath"), next: t(turnServerSet(profileServers) ? "calls.noPathTurnSet" : "calls.noPathNext") });
     if (call.status === "failed" || call.status === "left") setActive(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only the status moving there ends it
   }, [call.status]);
