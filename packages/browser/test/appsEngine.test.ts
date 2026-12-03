@@ -122,6 +122,19 @@ describe("apps in the engine (apps/1)", () => {
     await vi.waitFor(() => expect(contactGot).toHaveLength(1));
   });
 
+  it("on: says whether an app is open on this side in a chat, as its opens and closes left it", async () => {
+    const { server, call, id, ref } = await setup({ apps: true });
+    const isOpen = () => server.node.appIsOpen({ linkId: id, ref });
+    expect(isOpen()).toBe(false);
+    await call("appOpen", { linkId: id, ref, version: "1.0.0" });
+    expect(isOpen()).toBe(true);
+    await call("appOpen", { linkId: id, ref, version: "1.0.1" });
+    expect(isOpen()).toBe(true);
+    await call("appClose", { linkId: id, ref });
+    expect(isOpen()).toBe(false);
+    expect(() => server.node.appIsOpen({ linkId: "nope", ref })).toThrow("No such chat");
+  });
+
   it("on: when the last page goes, its apps close and the contact hears it", async () => {
     const { server, page, call, contact, contactGot, id, ref, app } = await setup({ apps: true });
     await vi.waitFor(() => expect(contact.supportsApps).toBe(true));
