@@ -631,7 +631,8 @@ export class HandoffGiver {
     return this.exclusive(async () => {
       if (this.phase === "idle" || this.phase === "released" || this.phase === "failed") return;
       if (this.peer && this.ports.links.live(this.peer)) this.out(handoffCancelFrame("cancelled"));
-      if (this.phase === "pass2") { await this.backToActive(); return; }
+      // Its note says it was cancelled after the reload, not that the connection dropped (`backToActive`'s default).
+      if (this.phase === "pass2") { this.failure = "cancelled"; await this.backToActive(); return; }
       // Quiesce came back before this ran (it holds the queue): `releasing` may be written, and goes back.
       if (this.phase === "quiescing") await this.undoQuiesce();
       this.reset("cancelled");

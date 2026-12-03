@@ -1756,6 +1756,22 @@ describe("pass 2 and the release", () => {
     expect(w.takerRecords.record.state).toBe("standby");
   });
 
+  it("the giver's own Cancel in pass 2: after its reload the screen says the move was cancelled, not that the connection dropped", async () => {
+    const w = world();
+    w.profile.add("f1", bytesOf(5_000));
+    w.link.meddle = (from, frame) => (frame.t === "handoff-verified" ? null : frame);
+    await w.taker.pull(PASSWORD);
+    await until(() => w.quiesced.length === 1);
+    await reloadGiver(w);
+    await until(() => w.takerRecords.record.handoff?.step === "verified");
+    await w.giver.cancel();
+    expect(w.giverRecords.record).toMatchObject({ state: "active", handoff: { step: `${STOPPED_STEP}cancelled` } });
+    w.giver.stop();
+    w.giver = w.makeGiver("active");
+    await w.giver.resume();
+    expect(w.giver.view()).toMatchObject({ role: "giver", step: "failed", failure: "cancelled", key: B });
+  });
+
   it("no verified within ten minutes of the last part: the giver is the active device again", async () => {
     const w = world();
     w.profile.add("f1", bytesOf(100));
