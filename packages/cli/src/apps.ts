@@ -453,6 +453,12 @@ function collectFiles(dir: string, leaveOut: Set<string>): { files: { path: stri
   const files: { path: string; full: string; size: number }[] = [];
   const skipped: string[] = [];
   let bytes = 0;
+  // A file left out may sit in a folder named through a symlink and the app's folder by its real path, or the other way
+  // round (as the key check, {@link isInside}): both are compared as written and with the folders' links followed. A
+  // left-out name that is itself a link keeps its name (the file it points at is no output). The walk follows no link,
+  // so a file's real path is the folder's with the same tail.
+  const realDir = realPath(dir);
+  const left = new Set([...leaveOut].flatMap((path) => [path, join(realPath(dirname(path)), basename(path))]));
   const walk = (folder: string) => {
     if (isGhostlyData(folder)) {
       const path = relative(dir, folder).split(sep).join("/") || ".";
@@ -463,7 +469,7 @@ function collectFiles(dir: string, leaveOut: Set<string>): { files: { path: stri
     for (const { raw, name } of names.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
       const full = join(folder, name);
       const path = relative(dir, full).split(sep).join("/");
-      if (leaveOut.has(full)) continue;
+      if (left.has(full) || left.has(join(realDir, relative(dir, full)))) continue;
       if (name.startsWith(".")) { skipped.push(path); continue; }
       if (!Buffer.from(name, "utf8").equals(raw)) throw refused(`${dir} holds a name that is not UTF-8, which no bundle path may be: rename it`, { reason: "bad-path", detail: path });
       const info = lstatSync(full);
