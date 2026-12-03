@@ -55,6 +55,8 @@ A community ([903](903-group-community.md)) whose metadata names no call node ca
 
 A presence goes in `m` as it is. A signal goes in `p`, sealed to `to` alone as a 903 pair payload is (`sealPair`), with the additional data `JSON.stringify(["ghostly-group call-p2p pair", g, sender, to])`: every member and hub carries it, only `to` opens it, so nobody else learns its SDP or the addresses in its candidates. The sender is the application frame's signer. A member drops a `p` addressed to another member unopened, and a frame whose JSON is over 16 KiB (a text's bound) is not sent. Once the admin names a call node, members drop what they knew of the call: calls go through the node.
 
+A member takes a call's application frame only near the time its author signed on the message that carries it (903 `ts`, under the author's signature): at most 90 seconds before its own clock (the 30 seconds after which a member is out of the call, and a minute for two clocks that differ, as a call node allows a member's request, [602](602-group-calls.md)), and at most a minute after it. It drops any other unopened, whoever handed it on. Hearing one saves nothing, so a member whose app restarts would take again every one it heard since it last saved, and a member away when one was said never had it: without this, a member who kept another's frame could hand it to them later and show its author in the call. A frame a hub passes on late is still taken within those 90 seconds, while its call may still be on; past them, the author's next heartbeat (every 10 seconds) says whether it is.
+
 ## Messages
 
 ### Presence
@@ -121,7 +123,7 @@ Every member of the group, in the call or not, learns who is in it and what they
 
 ## Conformance
 
-A receiver opens a frame only under the epoch it names and for the member it came from, drops a `c` over 24,576 characters unopened, drops a message out of shape, drops a frame whose `seq` is not above the last of its session, refuses a ninth member (itself counted while in the call) unless a member whose `join` it heard within the last 30 seconds has a key that sorts after the ninth's (the last of those gives way, itself too; a member first heard by a heartbeat never does), gives its own place to a ninth it first heard by a heartbeat or had in the call before taking that place, while the place is less than 30 seconds old and no member has signalled it, takes out a member on its `leave` or `bye`, takes out a member unheard for 30 seconds, and holds a member over its rate. The offerer of two members is the one whose key sorts first.
+A receiver opens a frame only under the epoch it names and for the member it came from, drops a `c` over 24,576 characters unopened, drops a message out of shape, drops a frame whose `seq` is not above the last of its session, in a community drops a call's frame signed more than 90 seconds before its clock or more than a minute after it, refuses a ninth member (itself counted while in the call) unless a member whose `join` it heard within the last 30 seconds has a key that sorts after the ninth's (the last of those gives way, itself too; a member first heard by a heartbeat never does), gives its own place to a ninth it first heard by a heartbeat or had in the call before taking that place, while the place is less than 30 seconds old and no member has signalled it, takes out a member on its `leave` or `bye`, takes out a member unheard for 30 seconds, and holds a member over its rate. The offerer of two members is the one whose key sorts first.
 
 ## Revision log
 
