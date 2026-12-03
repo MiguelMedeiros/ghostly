@@ -79,6 +79,45 @@ describe("a share into the app", () => {
       }
     });
 
+    it("its link is kept when the text only mentions it inside code or another markdown link's label", () => {
+      const url = "https://a.example/p";
+      for (const text of [
+        "Run `curl https://a.example/p --head`",
+        "`(https://a.example/p)`",
+        "`` https://a.example/p ``",
+        "`[docs](https://a.example/p)`",
+        "Example:\n```\nhttps://a.example/p\n```",
+        "Example:\n```sh\ncurl https://a.example/p\n```",
+        "```https://a.example/p\nbody\n```",
+        "[See https://a.example/p here](https://r.example/)",
+        "[https://a.example/p](https://r.example/)",
+      ]) {
+        expect(shareText(share({ text, url })), text).toBe(`${text}\n${url}`);
+      }
+      // Also when the text writes it as typed and the url is escaped.
+      expect(shareText(share({ text: "Run `curl https://a.example/Bücher`", url: "https://a.example/B%C3%BCcher" })))
+        .toBe("Run `curl https://a.example/Bücher`\nhttps://a.example/B%C3%BCcher");
+      expect(shareText(share({ text: "[See https://a.example/Bücher](https://r.example/)", url: "https://a.example/B%C3%BCcher" })))
+        .toBe("[See https://a.example/Bücher](https://r.example/)\nhttps://a.example/B%C3%BCcher");
+      // When the bubble does draw a link to that address (after code, as a markdown link's own target, or in an unclosed fence), it is not repeated.
+      for (const text of [
+        "See `code` and https://a.example/p",
+        "See `x` *https://a.example/p*",
+        "[Read this](https://a.example/p)",
+        "[https://a.example/p](https://a.example/p)",
+        "[See https://r.example/](https://a.example/p)",
+        "```\nhttps://a.example/p\n```\nSee https://a.example/p",
+        "```\nhttps://a.example/p",
+      ]) {
+        expect(shareText(share({ text, url })), text).toBe(text);
+      }
+      // Megabytes of fences stay bounded too (any website can post a share).
+      const started = performance.now();
+      const fenced = `${"```\na\n```\n".repeat(200_000)}${url}`;
+      expect(shareText(share({ text: fenced, url })).endsWith(`\n${url}`)).toBe(true);
+      expect(performance.now() - started).toBeLessThan(1_000);
+    });
+
     it("its link is not repeated when the text carries it between CJK or Arabic punctuation, which no address holds", () => {
       const url = "https://a.example/p";
       // Also right after another link's 。 or ، (no space), which the bubble reads as a link of its own since #8104.
