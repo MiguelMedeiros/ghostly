@@ -20,6 +20,13 @@ import {
 } from "../../hooks/useP2PGroupCall";
 import { FakeMediaDevices, FakeMediaStream, FakeTrack } from "../../../../../packages/react/test/fakes";
 
+/** Who offers on a pair is core's rule (WISP 603): one test turns it around, and the mesh must follow. */
+const offererRule = vi.hoisted(() => ({ turned: false }));
+vi.mock("@ghostly/core", async (load) => {
+  const real = await load<typeof import("@ghostly/core")>();
+  return { ...real, isP2PCallOfferer: (mine: string, theirs: string) => (offererRule.turned ? real.isP2PCallOfferer(theirs, mine) : real.isP2PCallOfferer(mine, theirs)) };
+});
+
 /**
  * `useP2PGroupCall` over fake connections: the test DOM has no WebRTC. Each hook gets a port on one in-memory group
  * (`Group`): presences become the others' `peers`, signals reach the one they name. The fake connection keeps what
@@ -188,6 +195,7 @@ beforeEach(() => {
 const mountedViews: Array<{ unmount: () => void }> = [];
 
 afterEach(() => {
+  offererRule.turned = false;
   for (const view of mountedViews.splice(0)) view.unmount();
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -235,6 +243,13 @@ describe("useP2PGroupCall", () => {
       expect(b.result.current.participants.every((p) => p.mic && p.tracks.audio)).toBe(true);
     });
     expect(a.result.current.micTrack).toBe(group.pcs.find((pc) => pc.owner === "aaa")!.sending(0));
+  });
+
+  it("offers by core's rule of who offers on a pair, so the rule its tests pin is the one the call runs", async () => {
+    offererRule.turned = true;
+    const { group } = await threeInCall();
+    const offers = group.signals.filter((s) => s.signalType === "offer").map((s) => `${s.from}>${s.to}`).sort();
+    expect(offers).toEqual(["bbb>aaa", "ccc>aaa", "ccc>bbb"]);
   });
 
   it("takes an offer that comes before its sender's presence once the presence comes", async () => {
