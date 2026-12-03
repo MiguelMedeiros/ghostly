@@ -15,7 +15,7 @@ import { CommunitySession, type CommunityFrame, type CommunitySessionHooks, type
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 const CALL = "call-test";
 
-interface Member { name: string; session: CommunitySession; calls: number[]; texts: string[] }
+interface Member { name: string; session: CommunitySession; calls: number[]; texts: string[]; got: CommunityFrame[] }
 
 class Net {
   readonly members = new Map<string, Member>();
@@ -25,6 +25,7 @@ class Net {
   private hooks(member: Member): CommunitySessionHooks {
     const deliver = (to: Member | undefined, frame: CommunityFrame) => {
       if (!to || to === member) return false;
+      to.got.push(clone(frame));
       this.pending.push(to.session.handle(member.session.myKey, clone(frame)));
       return true;
     };
@@ -42,7 +43,7 @@ class Net {
   }
   byKey(key: string): Member | undefined { for (const m of this.members.values()) if (m.session.myKey === key) return m; return undefined; }
   add(name: string, state: CommunityState): Member {
-    const member: Member = { name, session: null as unknown as CommunitySession, calls: [], texts: [] };
+    const member: Member = { name, session: null as unknown as CommunitySession, calls: [], texts: [], got: [] };
     this.members.set(name, member);
     member.session = new CommunitySession(state, this.hooks(member));
     return member;
@@ -136,6 +137,46 @@ describe("a call's frame the author's pace refuses", { timeout: 120_000 }, () =>
     expect(bob.texts).toHaveLength(80);
 
     // Her next heartbeat is heard: the one Bob refused holds nothing after it.
+    net.now += 1_000;
+    await call(net, alice, 101);
+    await net.settle();
+    expect(bob.calls).toEqual([101]);
+  });
+
+  it("one of the author's frames late from another member, refused below the hold, holds nothing after the catch-up", async () => {
+    const net = new Net();
+    const alice = net.add("Alice", CommunitySession.create("Ghosts"));
+    const bob = await net.admit(alice, "Bob");
+    await net.settle();
+    const carol = await net.admit(alice, "Carol");
+    await net.settle();
+
+    // A large signal of Alice's reaches Carol, not Bob (his edge to Alice was down for it).
+    net.members.delete("Bob");
+    await call(net, alice, 1, 14_000);
+    await net.settle();
+    net.members.set("Bob", bob);
+    const late = carol.got.filter(f => f.t === "group-msg").at(-1)!;
+
+    // Bob takes the text after it, then holds Alice's burst past his pace.
+    const first = await alice.session.sendText("first", "Alice", net.now);
+    if ("error" in first) throw new Error(first.error);
+    for (let i = 0; i < 80; i++) {
+      const sent = await alice.session.sendText(`${i} ${"x".repeat(14_000)}`, "Alice", net.now);
+      if ("error" in sent) throw new Error(sent.error);
+    }
+    await net.settle();
+    expect(bob.texts.length).toBeLessThan(81);
+
+    // The signal comes late from Carol, refused: the hold went down to it, under "first" already taken.
+    await bob.session.handle(carol.session.myKey, clone(late));
+    await net.settle();
+
+    // The catch-up brings every text, and Alice's next heartbeat is heard.
+    net.now += 25_000;
+    bob.session.catchUp(alice.session.myKey);
+    await net.settle();
+    expect(bob.texts).toHaveLength(81);
     net.now += 1_000;
     await call(net, alice, 101);
     await net.settle();

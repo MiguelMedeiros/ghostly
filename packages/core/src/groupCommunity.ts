@@ -1192,7 +1192,8 @@ class MessagePace {
   /** `gone`: places above `low` refused that never come again (`letGo`), passed over once `low` reaches them. */
   private held = new Map<string, { low: number; top: number; at: number; gone?: Set<number> }>();
 
-  take(key: string, n: number, bytes: number, now: number): boolean {
+  /** `had`: whether place `n` under `key` was taken already (a later one may have come before an earlier one). */
+  take(key: string, n: number, bytes: number, now: number, had: (n: number) => boolean): boolean {
     let held = this.held.get(key);
     if (held && now - held.at >= COMMUNITY_LIMITS.pendingMs) { this.held.delete(key); held = undefined; }
     if (held && n > held.low) { held.top = Math.max(held.top, n); return false; }
@@ -1206,18 +1207,22 @@ class MessagePace {
       return false;
     }
     this.frames -= 1; this.bytes -= bytes;
-    if (held && n === held.low) { held.at = now; this.passTo(key, held, n + 1); }
+    if (held && n === held.low) { held.at = now; this.passTo(key, held, n + 1, had); }
     return true;
   }
   /** The place `n` just refused never comes again (a fleeting frame): it holds none of the author's frames after it. */
-  letGo(key: string, n: number): void {
+  letGo(key: string, n: number, had: (n: number) => boolean): void {
     const held = this.held.get(key);
     if (!held || n < held.low) return;
-    if (n === held.low) this.passTo(key, held, n + 1);
+    if (n === held.low) this.passTo(key, held, n + 1, had);
     else if (n - held.low < COMMUNITY_LIMITS.replay) (held.gone ??= new Set()).add(n);
   }
-  private passTo(key: string, held: { low: number; top: number; gone?: Set<number> }, low: number): void {
-    while (held.gone?.delete(low)) low++;
+  /**
+   * The hold moves up to `low`, past the places let go and those taken already: a refused place below the hold lowers
+   * it under places taken before it (a frame late from another hub, or said again), which never come again.
+   */
+  private passTo(key: string, held: { low: number; top: number; gone?: Set<number> }, low: number, had: (n: number) => boolean): void {
+    while (low <= held.top && (held.gone?.delete(low) || had(low))) low++;
     if (low > held.top) this.held.delete(key);
     else held.low = low;
   }
@@ -3413,10 +3418,11 @@ export class CommunitySession {
     // At its author's pace, once it is known to be theirs: past it, neither kept nor passed on (it comes again in a catch-up).
     let pace = this.messagePace.get(raw.s);
     if (!pace) this.messagePace.set(raw.s, pace = new MessagePace());
-    if (!pace.take(seenKey(raw.e, raw.h), raw.n, raw.c.length, this.hooks.clock?.() ?? Date.now())) {
+    const had = (n: number) => this.isDuplicate({ ...raw, n });
+    if (!pace.take(seenKey(raw.e, raw.h), raw.n, raw.c.length, this.hooks.clock?.() ?? Date.now(), had)) {
       // A call's presence or signal (fleeting) never comes again in a catch-up: refused, it holds none of its author's
       // frames after it, or the call would lose its author here (and behind me, as a hub) for `pendingMs`.
-      if (this.isFleeting(raw, found.hash, roster)) pace.letGo(seenKey(raw.e, raw.h), raw.n);
+      if (this.isFleeting(raw, found.hash, roster)) pace.letGo(seenKey(raw.e, raw.h), raw.n, had);
       return false;
     }
     this.handedInAnswer(from, raw, now);
