@@ -38,6 +38,11 @@ const TIMER_MAX_MS = 2 ** 31 - 1
 const SNAPSHOT_HIGH_WATER_BYTES = 64 * 1024
 /** Minimum interval (ms) before one address may make room at the global push connection cap again. */
 const ROOM_MS = 10_000
+/**
+ * Longest gap (ms) between SSE keepalive comments, whatever `pingMs`: the app takes an SSE stream with no byte past this
+ * (core `PUSH_SSE_KEEPALIVE_MS`) as dead at a return to the app, and past its 75 s idle timeout at any time.
+ */
+const SSE_KEEPALIVE_MAX_MS = 30_000
 
 export const DEFAULT_LIMITS = Object.freeze({
   /** Maximum keys allowed in a single Batch GET or Batch PUT request. */
@@ -2232,6 +2237,9 @@ export function startRelay ({
         }
         res.write(': ping\n\n')
       },
+      keepalive: () => {
+        if (sub.open() && res.writableLength <= limits.wsQueuedBytes) res.write(': ping\n\n')
+      },
       close: () => {
         cleanup()
         if (!res.writableEnded && !res.destroyed) res.end()
@@ -2516,6 +2524,13 @@ export function startRelay ({
     for (const sub of [...subscribers]) sub.ping()
   }, limits.pingMs)
   pingTimer.unref?.()
+  // A `pingMs` longer than the app waits for an SSE byte: keepalive comments in between (only `ping` drops the slow).
+  const keepaliveTimer = limits.pingMs > SSE_KEEPALIVE_MAX_MS
+    ? setInterval(() => {
+      for (const sub of subscribers) sub.keepalive?.()
+    }, SSE_KEEPALIVE_MAX_MS)
+    : null
+  keepaliveTimer?.unref?.()
 
   // Periodic upstream refresh of actively subscribed keys (when upstreams are configured).
   // Selects up to `upstreamRefreshMaxKeysPerCycle` due keys using per-IP fair round-robin so one IP subscribing to
@@ -2627,6 +2642,7 @@ export function startRelay ({
     server.once('error', error => {
       clearInterval(maintenanceTimer)
       clearInterval(pingTimer)
+      if (keepaliveTimer) clearInterval(keepaliveTimer)
       if (refreshTimer) clearInterval(refreshTimer)
       reject(error)
     })
@@ -2648,6 +2664,7 @@ export function startRelay ({
           stopping = true
           clearInterval(maintenanceTimer)
           clearInterval(pingTimer)
+          if (keepaliveTimer) clearInterval(keepaliveTimer)
           if (refreshTimer) clearInterval(refreshTimer)
 
           const wsClosers = []
