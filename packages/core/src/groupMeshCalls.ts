@@ -1,6 +1,7 @@
 import { fromBase64Url, isZ32Key } from "./bytes";
 import { decryptText, encryptText, epochKeys } from "./groupCrypto";
 import { GROUP_ID } from "./groupCommits";
+import { GROUP_CALL_SKEW_S } from "./groupCalls";
 
 /**
  * A group's call without a forwarding node (WISP 603 · Peer-to-Peer Group Calls): up to 8 members each hold a WebRTC
@@ -24,6 +25,11 @@ export const MAX_P2P_GROUP_CALL_PEERS = 8;
 export const P2P_CALL_HEARTBEAT_MS = 10_000;
 /** A member not heard from for this long is out of the call. */
 export const P2P_CALL_TTL_MS = 30_000;
+/**
+ * How far a community's call frame may be dated from the receiver's clock, either way (WISP 603 § In a community): a
+ * call node's allowance for a member's request (`GROUP_CALL_SKEW_S`).
+ */
+export const P2P_CALL_SKEW_MS = GROUP_CALL_SKEW_S * 1000;
 /** Longest sealed text (`c`) a frame may carry: an SDP with candidates fits, anything longer is dropped unopened. */
 export const MAX_P2P_CALL_BOX = 24_576;
 /** Frames one member may send in a burst, and how many more it earns each second (WISP 603 § Rate). */
@@ -135,6 +141,17 @@ export function openGroupCallP2P(raw: GroupCallP2PFrame, secretB64: string, send
   const plain = decryptText(epochKeys(fromBase64Url(secretB64), raw.g, raw.e).message, callAad(raw.g, raw.e, sender), raw.n, raw.c);
   if (plain === null) return null;
   try { return parseGroupCallP2PMessage(JSON.parse(plain), sender); } catch { return null; }
+}
+
+/**
+ * Whether a community's call frame, dated `ts` by its author's signature, is one to take at `now` (WISP 603 § In a
+ * community): said at most the quiet window (`P2P_CALL_TTL_MS`) and the clocks' allowance (`P2P_CALL_SKEW_MS`) ago,
+ * and not dated past that allowance ahead. Hearing one saves nothing, so a member who kept another's could otherwise
+ * hand it again to a member that restarted (or was away when it was said), and show its author in the call for the
+ * quiet window, each time. A frame a hub passed on late, while its call may still be on, is within the window.
+ */
+export function communityCallFrameFresh(ts: number, now: number): boolean {
+  return Number.isFinite(ts) && ts - now <= P2P_CALL_SKEW_MS && now - ts <= P2P_CALL_TTL_MS + P2P_CALL_SKEW_MS;
 }
 
 /**
