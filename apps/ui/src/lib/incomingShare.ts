@@ -358,7 +358,8 @@ function apartFromLink(text: string, at: number, own: string, address: (link: st
 const WORD_END = /\s/;
 
 /**
- * Whether the bubble draws a link to `own` (as `address` reads it) on the line around `at`: the bubble's own inline
+ * Whether the bubble draws a link to `own` (as `address` reads it), or a markdown link to `whole` (its target is the
+ * url as written, with the last character a bare link leaves off), on the line around `at`: the bubble's own inline
  * parser (`tokenizeInline` with its detectors) reads that line, so a link it draws after a direction mark, a colon or
  * any other character counts, while one inside a code span, another address, another markdown link's label or a long
  * word it draws as a block does not. The line is read from `prose` on where a fenced code block closes on it; fenced
@@ -367,7 +368,7 @@ const WORD_END = /\s/;
  * opens a code span or a markdown link that could run across it. Otherwise the url goes in once more. `read` keeps
  * what each stretch read, so a line is parsed once.
  */
-function drawnAt(text: string, at: number, prose: number, reach: number, own: string, address: (link: string) => string, read: Map<string, boolean>): boolean {
+function drawnAt(text: string, at: number, prose: number, reach: number, own: string, whole: string, address: (link: string) => string, read: Map<string, boolean>): boolean {
   const opens = (from: number, to: number) => text.slice(from, to).search(/[`[]/) >= 0;
   const headFrom = Math.max(0, prose, at - MAX_LINK_RUN - 1);
   const headBreak = text.slice(headFrom, at).lastIndexOf("\n");
@@ -390,9 +391,10 @@ function drawnAt(text: string, at: number, prose: number, reach: number, own: st
   const key = `${from}:${to}`;
   let drawn = read.get(key);
   if (drawn === undefined) {
+    const target = (segment: Extract<Segment, { type: "atom" }>) => address((segment.data as { url: string }).url);
     const walk = (segments: Segment[]): boolean => segments.some((segment) => segment.type === "span" ? walk(segment.children)
-      : segment.type === "atom" && (segment.kind === "link" || segment.kind === "md-link")
-        && address((segment.data as { url: string }).url) === own);
+      : segment.type === "atom" && ((segment.kind === "link" && target(segment) === own)
+        || (segment.kind === "md-link" && target(segment) === whole)));
     drawn = walk(tokenizeInline(text.slice(from, to), DETECTORS));
     read.set(key, drawn);
   }
@@ -426,12 +428,14 @@ function carriesLink(text: string, url: string): boolean {
   const sought = web ? foldCase(stem) : stem;
   const address = (link: string) => webAddress(link) ?? link;
   const own = address(linkEnd(url));
+  // A markdown link's target keeps what a bare link leaves off its end ("…/Washington,_D.C.", "…/Yahoo!").
+  const whole = address(url);
   const proseAt = fencedCodeAt(text);
   const read = new Map<string, boolean>();
   const carriedAt = (at: number, longest: number): boolean => {
     const prose = proseAt(at);
     if (prose === null) return false;
-    if (web) return drawnAt(text, at, prose, longest + MAX_LINK_TAIL + MAX_LINK_RUN, own, address, read);
+    if (web) return drawnAt(text, at, prose, longest + MAX_LINK_TAIL + MAX_LINK_RUN, own, whole, address, read);
     if (!opensLink(text, at, own, address)) return false;
     const word = new RegExp(`[^\\s${LINK_STOP_CHARS}]{0,${longest + MAX_LINK_TAIL}}`, "y");
     word.lastIndex = at;
