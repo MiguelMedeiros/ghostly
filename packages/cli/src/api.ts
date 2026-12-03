@@ -37,15 +37,7 @@ import { checkOwnStatus, statusJson } from "./ownStatus";
 import { TRANSPORT_NAMES } from "./words";
 import { chatState, dhtOnlyNote, heldWords, pinWaitsNote, removalWaitsNote, type DhtOnly } from "./waitNotice";
 import { chatDetailsJson, chatJson, chatMessageJson, groupJson, groupMessageJson, groupPayTwins, isLive, messageJson, type MessageJson } from "./views";
-
-/**
- * A text past what a chat or a group carries (16 KiB of UTF-8, as the engine counts it: trimmed) is refused before the
- * engine is asked, with a code that says it never goes as it is, not "unavailable", which reads as "try later".
- */
-function checkTextSize(text: string): void {
-  const bytes = new TextEncoder().encode(text.trim()).length;
-  if (bytes > LIMITS.maxChatMessageBytes) throw new CliError("bad_request", `Message exceeds ${LIMITS.maxChatMessageBytes} UTF-8 bytes (${bytes}): shorten it, or send it as a file`, { bytes, max: LIMITS.maxChatMessageBytes });
-}
+import { checkTextSize } from "./textSize";
 
 // ---------- settings ----------
 
