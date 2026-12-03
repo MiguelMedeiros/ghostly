@@ -602,6 +602,24 @@ describe("EscrowOps WISP 208 Engine Manager", { timeout: 30_000 }, () => {
     expect(otherRow.escrowProtocol).toBe(false);
     expect(isHiddenPlsEscrowProtocolMessage(otherRow)).toBe(false);
 
+    // The chain's txid with a claim that fails the reducer's checks (signed by the Seller as the Buyer) stays visible.
+    const rejectedBefore = (await peers.arbitrator.ops.escrowStatus({ id: escrowId })).rejectedFrames;
+    const forged = signEscrowSettled(sellerSk, {
+      contractId: escrowId,
+      ts: Date.now() + 120_000,
+      by: "buyer",
+      proposalId: "",
+      resolution: "release",
+      settlementTxid: (await peers.arbitrator.ops.escrowStatus({ id: escrowId })).settlementTxid!,
+    });
+    const forgedSent = await peers.seller.ops["publishChatOrGroupMessage"](
+      groupLinkId,
+      formatPlsEscrowBlock(forged, `✅ Co-signed and broadcast Taproot escrow ${escrowId} settlement (forged...)`),
+    );
+    const forgedRow = peers.arbitrator.messages.get(groupLinkId)!.find((m) => m.id === forgedSent.messageId)!;
+    expect(forgedRow.escrowProtocol).toBe(false);
+    expect((await peers.arbitrator.ops.escrowStatus({ id: escrowId })).rejectedFrames).toBe(rejectedBefore + 1);
+
     for (const p of Object.values(peers)) p.ops.stop();
   });
 
