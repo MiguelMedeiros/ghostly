@@ -699,6 +699,8 @@ export class ChatFiles {
   get peerRoom(): number | null { return this.attached ? this.peerRoomValue : null; }
 
   records(): FileTransferRecord[] { return [...this.entries.values()].map((e) => ({ ...e.record })); }
+  /** The records not ended: what a session opening or closing can change, not every file the chat ever had. */
+  unendedRecords(): FileTransferRecord[] { return [...this.unended].map((e) => ({ ...e.record })); }
   /** Bytes still to come of the files taken here, not ended (one still asked about is not taken yet). */
   stillToCome(): number {
     let due = 0;
@@ -806,7 +808,8 @@ export class ChatFiles {
     // A headless app (the CLI) is not kept running for it.
     (this.sweeper as { unref?: () => void }).unref?.();
     this.sweep();
-    for (const entry of this.entries.values()) {
+    // Only the files not ended: walking every one the chat kept cost each switch of path 8 ms at 100,000 files.
+    for (const entry of [...this.unended]) {
       if (transferEnded(entry.record)) continue;
       // Paused here before the contact was offered it: it is offered once resumed.
       if (entry.record.direction === "out") { if (entry.record.state === "queued") this.offerIfRoom(entry); else if (!entry.out!.unoffered) this.announce(entry); }
@@ -832,7 +835,8 @@ export class ChatFiles {
     clearInterval(this.sweeper);
     this.sweeper = undefined;
     const now = this.now();
-    for (const entry of this.entries.values()) {
+    // One that ended has no timer left and nothing in flight (`end`).
+    for (const entry of [...this.unended]) {
       if (entry.out) { entry.out.generation++; clearTimeout(entry.out.timer); clearTimeout(entry.out.wake); entry.out.next = entry.record.confirmed; entry.out.block = undefined; }
       if (entry.in) { clearTimeout(entry.in.timer); clearTimeout(entry.in.ackTimer); entry.in.ackTimer = undefined; }
       if (entry.in && !transferEnded(entry.record)) {
