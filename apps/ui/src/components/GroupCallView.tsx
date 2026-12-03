@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { mediaProblem, SCREEN_SHARE_ERROR_MS } from "@ghostly/react";
 import { CORNERS, useFloatingBox } from "../hooks/useFloatingBox";
@@ -290,9 +290,13 @@ function Tile({ person, you, kind, speaking, name, face, menu, whole = false }: 
 
 /**
  * A group call through the group's node: everyone's tile in a grid, the active speaker ringed, and a shared screen
- * large with the faces beside it. Drawn from `useGroupCall`'s state, passed in; it imports no LiveKit.
+ * large with the faces beside it. Drawn from `useGroupCall`'s state, passed in; it imports no LiveKit. Drawn again
+ * only when what it is given changes: a call without a node (`P2PGroupCallButton`) passes the same call, handlers and
+ * devices while they stay as they were.
  */
-export function GroupCallView({ call, groupName, onToggleMic, onToggleCamera, onToggleScreen, onLeave, canShareScreen = false, pinned = false, onReturnToChat, layer, devices = null, connected = true, error = null, nameOf: groupNameOf, raised = 0, moderator }: GroupCallViewProps) {
+export const GroupCallView = memo(GroupCallWindow);
+
+function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggleScreen, onLeave, canShareScreen = false, pinned = false, onReturnToChat, layer, devices = null, connected = true, error = null, nameOf: groupNameOf, raised = 0, moderator }: GroupCallViewProps) {
   const { t } = useI18n();
   const moderation = useCallModeration(moderator, connected);
   // How loud each of the others plays here, kept by their key past this call (lib/groupCallVolume.ts).
