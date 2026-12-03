@@ -13,6 +13,7 @@
   "copiedBlock": "Copied to clipboard.",
   "sentToChat": "Sent to chat.",
   "sendFailed": "Could not send message to chat.",
+  "sendFailedNext": "Check that {{name}} is online, then try again.",
   "builder": {
     "templatesHeading": "Quick-Start Contract Templates",
     "loadGolden": "Load WISP 208 Golden Vector",

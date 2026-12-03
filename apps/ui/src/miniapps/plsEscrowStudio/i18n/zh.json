@@ -13,6 +13,7 @@
   "copiedBlock": "已复制到剪贴板。",
   "sentToChat": "已发送到聊天。",
   "sendFailed": "无法发送消息到聊天。",
+  "sendFailedNext": "请确认 {{name}} 在线，然后重试。",
   "builder": {
     "templatesHeading": "快速启动合约模板",
     "loadGolden": "加载 WISP 208 标准向量",

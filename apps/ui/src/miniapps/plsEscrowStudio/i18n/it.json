@@ -13,6 +13,7 @@
   "copiedBlock": "Copiato negli appunti.",
   "sentToChat": "Inviato nella chat.",
   "sendFailed": "Impossibile inviare il messaggio nella chat.",
+  "sendFailedNext": "Controlla che {{name}} sia online, poi riprova.",
   "builder": {
     "templatesHeading": "Modelli Rapidi di Contratto",
     "loadGolden": "Carica Vettore di Riferimento WISP 208",

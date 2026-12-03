@@ -112,6 +112,8 @@ export function PlsEscrowStudio({
   const [draft, setDraft] = useState<BuilderDraftState>(initialBuilderDraft);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [copyErrorDetails, setCopyErrorDetails] = useState<string | null>(null);
+  // A send to the chat that failed: an error with what to do next, never a line in the status that says what went right.
+  const [sendError, setSendError] = useState<{ name: string; details: string } | null>(null);
   const [sendingToChat, setSendingToChat] = useState(false);
 
   // Market directory sources: seeded BIP-340 demo listings + chat/group message scans + user imports/publications
@@ -208,6 +210,7 @@ export function PlsEscrowStudio({
       arbitratorPayoutAddress: "",
     }));
     setCopyErrorDetails(null);
+    setSendError(null);
     setStatusMessage(s("builder.goldenLoaded"));
   }, [s]);
 
@@ -327,9 +330,11 @@ export function PlsEscrowStudio({
         }
         await navigator.clipboard.writeText(text);
         setCopyErrorDetails(null);
+        setSendError(null);
         setStatusMessage(s("copiedBlock"));
       } catch (err) {
         setStatusMessage(null);
+        setSendError(null);
         setCopyErrorDetails(err instanceof Error ? err.message : String(err));
       }
     },
@@ -349,11 +354,17 @@ export function PlsEscrowStudio({
           timestamp: Date.now(),
         });
         setCopyErrorDetails(null);
-        if (res.error) setStatusMessage(s("sendFailed"));
-        else setStatusMessage(s("sentToChat"));
-      } catch {
+        if (res.error) {
+          setStatusMessage(null);
+          setSendError({ name: chat.contactName, details: res.error });
+        } else {
+          setSendError(null);
+          setStatusMessage(s("sentToChat"));
+        }
+      } catch (err) {
         setCopyErrorDetails(null);
-        setStatusMessage(s("sendFailed"));
+        setStatusMessage(null);
+        setSendError({ name: chat.contactName, details: err instanceof Error ? err.message : String(err) });
       } finally {
         setSendingToChat(false);
       }
@@ -371,6 +382,7 @@ export function PlsEscrowStudio({
       }));
       showTab("builder");
       setCopyErrorDetails(null);
+      setSendError(null);
       setStatusMessage(s("market.selectedToast", { title: isolate(listing.title) }));
     },
     [s, showTab],
@@ -517,16 +529,26 @@ export function PlsEscrowStudio({
             />
           )}
 
-          {statusMessage && (
-            <div
-              role="status"
-              aria-live="polite"
-              data-testid="pls-studio-status"
-              className="rounded-lg border border-accent/40 bg-surface px-3 py-2 text-xs font-medium text-text-primary [overflow-wrap:anywhere]"
-            >
-              {statusMessage}
-            </div>
+          {sendError && (
+            <Notice
+              tone="error"
+              testId="pls-studio-send-error"
+              title={s("sendFailed")}
+              next={s("sendFailedNext", { name: isolate(sendError.name) })}
+              details={sendError.details}
+            />
           )}
+
+          {/* Mounted all along, empty until there is something to say: a live region must be there before what it says,
+              or its first line (Copied, Sent to chat) is often not read out. Empty, it draws no box and, between
+              block siblings whose margins collapse through it, adds no gap. */}
+          <div role="status" aria-live="polite" aria-atomic="true" data-testid="pls-studio-status" className="min-w-0">
+            {statusMessage && (
+              <p className="m-0 rounded-lg border border-accent/40 bg-surface px-3 py-2 text-xs font-medium text-text-primary [overflow-wrap:anywhere]">
+                {statusMessage}
+              </p>
+            )}
+          </div>
 
           {/* 4-View Navigation Tabs (2x2 on narrow phones, 4-across on >=640px) */}
           <div
