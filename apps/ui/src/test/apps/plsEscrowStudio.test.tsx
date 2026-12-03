@@ -1170,17 +1170,17 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     );
     const input = screen.getByTestId("pls-protected-description");
     const count = screen.getByTestId("pls-protected-description-count");
-    expect(input).toHaveAttribute("maxLength", "120");
+    expect(input).not.toHaveAttribute("maxLength");
     expect(input).toHaveAccessibleDescription("0 / 120 characters");
 
-    // A pasted 173-character agreement: 119 characters, then an emoji (two UTF-16 units) that the cut at 120 halves.
+    // A pasted 173-character agreement: 119 characters, then an emoji, the 120th, then what the card has no room for.
     const visible = "Logo, icons and banner for the shop, ".repeat(4).slice(0, 119);
     await user.click(input);
     await user.paste(`${visible}\u{1F600} and the delivery deadline is Friday; refund if late`);
     expect(count).toHaveTextContent("120 / 120 characters");
     await user.click(screen.getByTestId("pls-protected-submit"));
     await waitFor(() => expect(proposeSpy).toHaveBeenCalledTimes(1));
-    expect(proposeSpy).toHaveBeenCalledWith(expect.objectContaining({ title: visible, terms: visible }));
+    expect(proposeSpy).toHaveBeenCalledWith(expect.objectContaining({ title: `${visible}\u{1F600}`, terms: `${visible}\u{1F600}` }));
   });
 
   it("pins the group member in a 2-person group without falling back to unrelated contacts, and accepts Arabic-Indic digits in ar", async () => {

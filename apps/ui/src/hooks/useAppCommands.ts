@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { useLockScreen } from "../contexts/LockScreenContext";
 import { APP_COMMAND_EVENT, isAppCommand } from "../lib/appCommands";
-import { createPairedChat } from "../lib/pairedChat";
+import { startNewChat } from "../lib/newChat";
 import { chatPath } from "../lib/url";
 import { useAppNavigation } from "./useAppNavigation";
 
@@ -27,7 +27,7 @@ export function useAppCommands(): void {
       const command = (event as CustomEvent<unknown>).detail;
       const { nav, isLocked } = latest.current;
       if (isLocked || modalOpen() || !isAppCommand(command)) return;
-      if (command === "new") void createPairedChat().then((id) => latest.current.nav.conversation(chatPath(id)), () => {});
+      if (command === "new") void startNewChat((id) => latest.current.nav.conversation(chatPath(id)));
       else nav.place("/settings");
     };
     window.addEventListener(APP_COMMAND_EVENT, run);

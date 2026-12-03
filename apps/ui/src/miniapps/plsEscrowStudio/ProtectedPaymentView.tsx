@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { useLocation } from "react-router-dom";
-import { ESCROW_LIMITS, ESCROW_MAINNET_ENABLED, cardLine, groupName } from "@ghostly/core";
+import { ESCROW_LIMITS, ESCROW_MAINNET_ENABLED, cardLine, groupName, stripHidden } from "@ghostly/core";
 import { engine } from "@ghostly/browser/platform/engine";
 import type { GroupMemberView, GroupView, LinkView } from "@ghostly/browser/shared/types";
 import { SecretGuardDialog } from "../../components/SecretGuardDialog";
@@ -8,8 +8,10 @@ import { useI18n } from "../../contexts/I18nContext";
 import { useAmountText } from "../../hooks/useAmountText";
 import { useAppNavigation } from "../../hooks/useAppNavigation";
 import { composingKey } from "../../hooks/useComposition";
+import { useFittedNameField } from "../../hooks/useGroupNameField";
 import { formatAmount } from "../../lib/amount";
 import { useEngineValue } from "../../lib/engineState";
+import { fitText } from "../../lib/fitText";
 import { focusInPlace } from "../../lib/focus";
 import { groupPath, groupRouteId, invitationRow, memberName, sameNamed } from "../../lib/groups";
 import { contactName as chatName, usePeerChats } from "../../lib/identities";
@@ -20,7 +22,7 @@ import { contactTag } from "../../lib/publicKeyLabel";
 import { radioGroupKeys, radioTabStop } from "../../lib/radioGroup";
 import { Select } from "../../components/ui/Select";
 import { Button, Notice, chosenInForcedColors } from "../../components/wallet/ui";
-import { reducePlsMarketListings } from "./codec";
+import { reducedPlsMarketListings } from "./marketVerified";
 import type { StudioChatContext } from "./PlsEscrowStudio";
 import type { StudioTranslate } from "./i18n";
 import type { Language } from "../../lib/settings";
@@ -97,10 +99,16 @@ function stripUnsafeFormatChars(raw: string): string {
     .trim();
 }
 
+/**
+ * The description's length as the engine counts a card's title (`cleanLine`): code points, once the hidden characters
+ * it drops are gone, so 🎨 is one and 👍🏽 two. UTF-16 units counted 🎨 as two: 60 of them filled a field of 120.
+ */
+const titleLength = (raw: string) => [...stripHidden(raw)].length;
+const fitsTitle = (raw: string) => titleLength(raw) <= ESCROW_LIMITS.maxTitleChars;
+
+/** The card's title: the description on one line, cut between whole characters (`fitText`) at no more than the engine keeps. */
 function cleanSingleLineTitle(raw: string): string {
-  const cut = stripUnsafeFormatChars(raw).slice(0, ESCROW_LIMITS.maxTitleChars);
-  // A cut between the two halves of an emoji would leave a broken character at the end.
-  return /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
+  return fitText(stripUnsafeFormatChars(raw), fitsTitle);
 }
 
 function cleanGroupTitle(raw: string, fallback: string): string {
@@ -198,7 +206,7 @@ export function ProtectedPaymentView({
   const verifiedMarketPeers = useMemo(() => {
     const set = new Set<string>();
     if (!useGroupRoster) return set;
-    for (const listing of reducePlsMarketListings(marketEntries)) {
+    for (const listing of reducedPlsMarketListings(marketEntries)) {
       if (listing.listingType === "arbitrator" && listing.ghostlyPeer) {
         set.add(listing.ghostlyPeer);
       }
@@ -360,6 +368,8 @@ export function ProtectedPaymentView({
   const [rawAmountDigits, setRawAmountDigits] = useState<string>("50000");
   const amountField = useAmountText(rawAmountDigits, setRawAmountDigits, language, 0, t);
   const [description, setDescription] = useState<string>("");
+  // Kept to the 120 characters the card's title holds, cut between whole characters: maxLength counted UTF-16 units.
+  const descriptionField = useFittedNameField(description, setDescription, fitsTitle);
   const [submitting, setSubmitting] = useState(false);
   // A title of its own when the app can say what went wrong; the engine's English behind the ⓘ.
   const [submitError, setSubmitError] = useState<{ title?: string; details?: string } | null>(null);
@@ -1013,7 +1023,7 @@ export function ProtectedPaymentView({
           </label>
           <span id={descCountId} data-testid="pls-protected-description-count" className="shrink-0 text-xs text-text-muted tabular-nums">
             {s("simple.descriptionCount", {
-              count: formatAmount(description.length, language),
+              count: formatAmount(titleLength(description), language),
               max: formatAmount(ESCROW_LIMITS.maxTitleChars, language),
             })}
           </span>
@@ -1024,11 +1034,13 @@ export function ProtectedPaymentView({
           type="text"
           dir="auto"
           required
-          maxLength={ESCROW_LIMITS.maxTitleChars}
           aria-describedby={descCountId}
           placeholder={s("simple.descriptionPlaceholder")}
           value={description}
-          onChange={(e) => setDescription(e.target.value)}
+          ref={descriptionField.ref}
+          onChange={descriptionField.onChange}
+          onCompositionStart={descriptionField.onCompositionStart}
+          onCompositionEnd={descriptionField.onCompositionEnd}
           className="w-full min-w-0 bg-transparent text-sm sm:text-base font-medium text-text-primary placeholder-text-muted focus:outline-none"
         />
       </section>

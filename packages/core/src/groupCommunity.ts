@@ -1185,18 +1185,23 @@ const seenKey = (e: number, h: string) => `${e}:${h}`;
  * be handed again. A place that moves no more for `COMMUNITY_LIMITS.pendingMs` (no catch-up holds it any longer) is let go.
  */
 const MESSAGE_BURST = { frames: COMMUNITY_LIMITS.store + COMMUNITY_LIMITS.lasting, bytes: COMMUNITY_LIMITS.storeBytes + COMMUNITY_LIMITS.lasting * COMMUNITY_LIMITS.textBytes * 2 };
+/** An author's commits whose let-go places a `MessagePace` keeps (they change on a rekey). */
+const GONE_KEYS = 4;
 class MessagePace {
   private frames: number = MESSAGE_BURST.frames;
   private bytes: number = MESSAGE_BURST.bytes;
   private at: number | undefined;
+  private held = new Map<string, { low: number; top: number; at: number }>();
   /**
-   * `gone`: places above `low` refused that never come again (`letGo`), passed over once `low` reaches them. As runs
-   * `[from, to]` in order, the `COMMUNITY_LIMITS.replay` nearest `low`: a burst of a call's signals is one run however
-   * long, and the walk from `low` never stops on one forgotten below others kept.
+   * Places refused that never come again (`letGo`), per key, held up or not: a hold that goes up later, on a place
+   * below them, passes them too. As runs `[from, to]` in order, apart (a burst of a call's signals is one run however
+   * long), at most `COMMUNITY_LIMITS.replay` of them per key, of the last `GONE_KEYS` keys: while a hold is up, those
+   * nearest its `low`, so the walk from it never stops on one forgotten below others kept; else the highest.
    */
-  private held = new Map<string, { low: number; top: number; at: number; gone?: [number, number][] }>();
+  private gone = new Map<string, [number, number][]>();
 
-  take(key: string, n: number, bytes: number, now: number): boolean {
+  /** `had`: whether place `n` under `key` was taken already (a later one may have come before an earlier one). */
+  take(key: string, n: number, bytes: number, now: number, had: (n: number) => boolean): boolean {
     let held = this.held.get(key);
     if (held && now - held.at >= COMMUNITY_LIMITS.pendingMs) { this.held.delete(key); held = undefined; }
     if (held && n > held.low) { held.top = Math.max(held.top, n); return false; }
@@ -1205,20 +1210,22 @@ class MessagePace {
     this.frames = Math.min(MESSAGE_BURST.frames, this.frames + elapsed * COMMUNITY_LIMITS.messagesPerAuthor);
     this.bytes = Math.min(MESSAGE_BURST.bytes, this.bytes + elapsed * COMMUNITY_LIMITS.messageBytesPerAuthor);
     if (this.frames < 1 || this.bytes < bytes) {
-      if (held) held.low = n;
-      else this.held.set(key, { low: n, top: n, at: now });
+      // A hold already up is never lowered to a late one refused below it: the places between were taken or never
+      // held, and the walk up from it could stop on one that never comes again (a fleeting one let go, or lost). Its gap
+      // is still in what a sync says I have, so it comes again in a catch-up.
+      if (!held) this.held.set(key, { low: n, top: n, at: now });
       return false;
     }
     this.frames -= 1; this.bytes -= bytes;
-    if (held && n === held.low) { held.at = now; this.passTo(key, held, n + 1); }
+    if (held && n === held.low) { held.at = now; this.passTo(key, held, n + 1, had); }
     return true;
   }
   /** The place `n` just refused never comes again (a fleeting frame): it holds none of the author's frames after it. */
-  letGo(key: string, n: number): void {
-    const held = this.held.get(key);
-    if (!held || n < held.low) return;
-    if (n === held.low) { this.passTo(key, held, n + 1); return; }
-    const gone = (held.gone ??= []);
+  letGo(key: string, n: number, had: (n: number) => boolean): void {
+    let gone = this.gone.get(key);
+    if (gone) this.gone.delete(key);
+    else gone = [];
+    this.gone.set(key, gone);
     let i = 0;
     while (i < gone.length && gone[i][1] < n - 1) i++;
     const run = gone[i];
@@ -1228,11 +1235,28 @@ class MessagePace {
       const next = gone[i + 1];
       if (next && next[0] === run[1] + 1) { run[1] = next[1]; gone.splice(i + 1, 1); }
     }
-    if (gone.length > COMMUNITY_LIMITS.replay) gone.pop();
+    let held = this.held.get(key);
+    if (held && n === held.low) { this.passTo(key, held, n + 1, had); held = this.held.get(key); }
+    // Over the cap, the farthest from the hold goes: those below it first, then the highest.
+    if (gone.length > COMMUNITY_LIMITS.replay) {
+      if (held && gone[0][1] >= held.low) gone.pop();
+      else gone.shift();
+    }
+    for (const old of this.gone.keys()) if (this.gone.size > GONE_KEYS) this.gone.delete(old);
   }
-  private passTo(key: string, held: { low: number; top: number; gone?: [number, number][] }, low: number): void {
-    const run = held.gone?.[0];
-    if (run && run[0] <= low) { low = Math.max(low, run[1] + 1); held.gone!.shift(); }
+  /**
+   * The hold moves up to `low`, past the places let go and those taken already: a place above the hold may have been
+   * taken before the hold went up (frames come in any order), and it never comes again.
+   */
+  private passTo(key: string, held: { low: number; top: number }, low: number, had: (n: number) => boolean): void {
+    const gone = this.gone.get(key) ?? [];
+    let i = 0;
+    while (low <= held.top) {
+      while (i < gone.length && gone[i][1] < low) i++;
+      if (i < gone.length && gone[i][0] <= low) low = gone[i][1] + 1;
+      else if (had(low)) low++;
+      else break;
+    }
     if (low > held.top) this.held.delete(key);
     else held.low = low;
   }
@@ -3428,10 +3452,11 @@ export class CommunitySession {
     // At its author's pace, once it is known to be theirs: past it, neither kept nor passed on (it comes again in a catch-up).
     let pace = this.messagePace.get(raw.s);
     if (!pace) this.messagePace.set(raw.s, pace = new MessagePace());
-    if (!pace.take(seenKey(raw.e, raw.h), raw.n, raw.c.length, this.hooks.clock?.() ?? Date.now())) {
+    const had = (n: number) => this.isDuplicate({ ...raw, n });
+    if (!pace.take(seenKey(raw.e, raw.h), raw.n, raw.c.length, this.hooks.clock?.() ?? Date.now(), had)) {
       // A call's presence or signal (fleeting) never comes again in a catch-up: refused, it holds none of its author's
       // frames after it, or the call would lose its author here (and behind me, as a hub) for `pendingMs`.
-      if (this.isFleeting(raw, found.hash, roster)) pace.letGo(seenKey(raw.e, raw.h), raw.n);
+      if (this.isFleeting(raw, found.hash, roster)) pace.letGo(seenKey(raw.e, raw.h), raw.n, had);
       return false;
     }
     this.handedInAnswer(from, raw, now);

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type MutableRefObject, type RefObject } from "react";
 import { MENTION_EVERYONE, type GroupMention } from "@ghostly/core";
 import { useI18n } from "../../contexts/I18nContext";
+import { othersName } from "../../lib/groups";
 import {
   composeMentions, filterCandidates, insertMention, mentionLabel, mentionQueryAt, moveChosen,
   type ChosenMention, type MentionCandidate, type MentionQuery,
@@ -112,8 +113,9 @@ export function useMentionPicker({ mentions, text, setText, textareaRef, caretRe
           className={`flex cursor-pointer items-baseline gap-2 px-3 py-2 text-sm max-md:min-h-11 max-md:py-3 ${i === current ? "bg-surface-hover forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-[color:Highlight]" : ""}`}>
           {/* Each in its own direction: a Latin name cut keeps its start in Arabic, and the key's end reads "…jzg98o"
               there too, not with the "…" after it. Only a key's end is in the code font: @everyone's tag is words,
-              which the code font's fallback on Linux sets letter by letter in Arabic. */}
-          <span dir="auto" className="truncate font-medium text-text-primary">{c.key === MENTION_EVERYONE ? "@everyone" : c.name}</span>
+              which the code font's fallback on Linux sets letter by letter in Arabic. A member named "You" is quoted
+              (`othersName`; I am never offered), and their token still says what they are called. */}
+          <span dir="auto" className="truncate font-medium text-text-primary">{c.key === MENTION_EVERYONE ? "@everyone" : othersName(c.name, t)}</span>
           {c.key === MENTION_EVERYONE
             ? <span dir="auto" className="ms-auto shrink-0 text-[11px] text-text-muted">{c.tag}</span>
             : <span dir="ltr" className="ms-auto shrink-0 font-mono text-[11px] text-text-muted">{c.tag}</span>}
