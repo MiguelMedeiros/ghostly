@@ -99,7 +99,8 @@ export function Home() {
             {t("devices.join.already")}
           </button>
         )}
-        {joining && <JoinDialog onClose={() => setJoining(false)} onJoin={keys => {const id = ensureSession(keys); setJoining(false); nav.conversation(chatPath(id));}}
+        {/* The chat list beside reads the new chat at once (`session-updated`), as after the list's own Join. */}
+        {joining && <JoinDialog onClose={() => setJoining(false)} onJoin={keys => {const id = ensureSession(keys); window.dispatchEvent(new Event("session-updated")); setJoining(false); nav.conversation(chatPath(id));}}
           onOpenChat={id => { setJoining(false); nav.conversation(chatPath(id)); }}
           onJoinGroup={async link => { const { groupId } = await engine.call("joinGroupByLink", { link }); setJoining(false); nav.conversation(groupPath(groupId)); }} />}
       </div>
