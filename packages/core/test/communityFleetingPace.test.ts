@@ -182,4 +182,46 @@ describe("a call's frame the author's pace refuses", { timeout: 120_000 }, () =>
     await net.settle();
     expect(bob.calls).toEqual([101]);
   });
+
+  it("one of the author's signals late from another member, after the pace let others go, holds nothing either", async () => {
+    const net = new Net();
+    const alice = net.add("Alice", CommunitySession.create("Ghosts"));
+    const bob = await net.admit(alice, "Bob");
+    await net.settle();
+    const carol = await net.admit(alice, "Carol");
+    await net.settle();
+
+    // A large signal of Alice's reaches Carol, not Bob.
+    net.members.delete("Bob");
+    await call(net, alice, 1, 14_000);
+    await net.settle();
+    net.members.set("Bob", bob);
+    const late = carol.got.filter(f => f.t === "group-msg").at(-1)!;
+
+    // A burst of large signals past Bob's pace: those refused are let go, and never come again.
+    for (let i = 2; i < 82; i++) await call(net, alice, i, 14_000);
+    await net.settle();
+    expect(bob.calls.length).toBeLessThan(80);
+
+    // Two minutes later her texts go past his pace too, then the signal comes late from Carol, refused.
+    net.now += 120_000;
+    for (const line of ["first", ...Array.from({ length: 80 }, (_, i) => `${i} ${"x".repeat(14_000)}`)]) {
+      const sent = await alice.session.sendText(line, "Alice", net.now);
+      if ("error" in sent) throw new Error(sent.error);
+    }
+    await net.settle();
+    expect(bob.texts.length).toBeLessThan(81);
+    await bob.session.handle(carol.session.myKey, clone(late));
+    await net.settle();
+
+    // The catch-up brings every text, and Alice's next heartbeat is heard.
+    net.now += 25_000;
+    bob.session.catchUp(alice.session.myKey);
+    await net.settle();
+    expect(bob.texts).toHaveLength(81);
+    net.now += 1_000;
+    await call(net, alice, 101);
+    await net.settle();
+    expect(bob.calls.at(-1)).toBe(101);
+  });
 });

@@ -1202,8 +1202,10 @@ class MessagePace {
     this.frames = Math.min(MESSAGE_BURST.frames, this.frames + elapsed * COMMUNITY_LIMITS.messagesPerAuthor);
     this.bytes = Math.min(MESSAGE_BURST.bytes, this.bytes + elapsed * COMMUNITY_LIMITS.messageBytesPerAuthor);
     if (this.frames < 1 || this.bytes < bytes) {
-      if (held) held.low = n;
-      else this.held.set(key, { low: n, top: n, at: now });
+      // A hold already up is never lowered to a late one refused below it: the places between were taken or never
+      // held, and the walk up from it could stop on one that never comes again (a fleeting one let go, or lost). Its gap
+      // is still in what a sync says I have, so it comes again in a catch-up.
+      if (!held) this.held.set(key, { low: n, top: n, at: now });
       return false;
     }
     this.frames -= 1; this.bytes -= bytes;
@@ -1218,8 +1220,8 @@ class MessagePace {
     else if (n - held.low < COMMUNITY_LIMITS.replay) (held.gone ??= new Set()).add(n);
   }
   /**
-   * The hold moves up to `low`, past the places let go and those taken already: a refused place below the hold lowers
-   * it under places taken before it (a frame late from another hub, or said again), which never come again.
+   * The hold moves up to `low`, past the places let go and those taken already: a place above the hold may have been
+   * taken before the hold went up (frames come in any order), and it never comes again.
    */
   private passTo(key: string, held: { low: number; top: number; gone?: Set<number> }, low: number, had: (n: number) => boolean): void {
     while (low <= held.top && (held.gone?.delete(low) || had(low))) low++;
