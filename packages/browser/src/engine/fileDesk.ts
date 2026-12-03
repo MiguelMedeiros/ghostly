@@ -95,6 +95,8 @@ interface Chat {
   unsaved: Map<string, { record: FileTransferRecord; timer: ReturnType<typeof setTimeout> }>;
   /** By local id: the newest state of a transfer the database refused to write (a full disk), and the look again for it. */
   refused: Map<string, FileStateFields>;
+  /** By local id: a file that finished before this run and is not reported ended yet (`restore`): the next session does. */
+  unreported: Map<string, { direction: "in" | "out"; id: string }>;
   rewrite?: ReturnType<typeof setTimeout>;
 }
 
@@ -172,7 +174,7 @@ export class FileDesk {
   private chat(linkId: string): Chat {
     let chat = this.chats.get(linkId);
     if (chat) return chat;
-    const made: Chat = { local: new Map(), places: new Map(), announced: new Map(), withdrawn: new Map(), saving: Promise.resolve(), lastSaved: new Map(), unsaved: new Map(), refused: new Map(), files: undefined as unknown as ChatFiles };
+    const made: Chat = { local: new Map(), places: new Map(), announced: new Map(), withdrawn: new Map(), saving: Promise.resolve(), lastSaved: new Map(), unsaved: new Map(), refused: new Map(), unreported: new Map(), files: undefined as unknown as ChatFiles };
     made.files = new ChatFiles({
       send: (frame) => { this.refusedHere(made, frame); return this.deps.send(linkId, frame); },
       decide: (file, again) => this.decide(linkId, file, again),
@@ -193,8 +195,8 @@ export class FileDesk {
 
   /**
    * At start: the chat's unfinished and finished files/3 transfers, as they were kept. One that ended before this run is
-   * reported ended already (a session opening walks them all), unless it finished and `unsettled` names it: a sent file
-   * whose message never got its receipt, which its next session gives.
+   * reported ended already, unless it finished and `unsettled` names it: a sent file whose message never got its
+   * receipt, which its next session gives (`unreported`).
    */
   restore(linkId: string, files: StoredFile[], unsettled: ReadonlySet<string> = new Set()): void {
     const records: FileTransferRecord[] = [];
@@ -212,10 +214,10 @@ export class FileDesk {
       if (!transferEnded(file.wire3)) this.restored.add(file.id);
       else if (file.wire3.state !== "done" || !unsettled.has(file.id)) {
         this.ended.add(file.id);
-        // A sent one that ended cancelled or declined before this run (so the session's walk skips it): its staged copy
+        // A sent one that ended cancelled or declined before this run (no session reports it): its staged copy
         // goes now, one an older version kept or whose drop a quit cut off.
         if (file.wire3.direction === "out" && (file.wire3.state === "cancelled" || file.wire3.state === "declined") && file.bytes) this.dropStaged(chat, file.id);
-      }
+      } else chat.unreported.set(file.id, { direction: file.wire3.direction, id: file.wire3.id });
       // Finished: no transfer (a file with none reads as finished; its record says done). A view for each would go into
       // every state the engine builds, so each state would cost more with every file the chat ever had.
       if (file.wire3.state === "done") continue;
@@ -230,7 +232,14 @@ export class FileDesk {
     if (open) chat.files.attach(); else chat.files.detach();
     // Cut: what was confirmed last is kept now, before a restart can come, not up to 2 s of it lost.
     if (!open) for (const [id, { record }] of [...chat.unsaved]) this.save(chat, id, record);
-    for (const record of chat.files.records()) this.show(linkId, chat, record, chat.files.transferred(record.direction, record.id));
+    // What it changes: the files not ended, and those that finished before this run with their end not reported yet. An
+    // ended one's view stays as it is; walking all of them cost each switch of path ~120 ms at 100,000 files.
+    for (const record of chat.files.unendedRecords()) this.show(linkId, chat, record, chat.files.transferred(record.direction, record.id));
+    for (const [local, { direction, id }] of [...chat.unreported]) {
+      chat.unreported.delete(local);
+      const record = chat.files.get(direction, id);
+      if (record) this.show(linkId, chat, record, chat.files.transferred(direction, id));
+    }
     if (this.deps.changedIn) this.deps.changedIn(linkId);
     else this.deps.changed();
   }
