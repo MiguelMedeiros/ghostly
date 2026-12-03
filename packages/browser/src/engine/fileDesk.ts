@@ -127,6 +127,14 @@ const SAVE_EVERY_MS = 2_000;
  */
 const elapsed = () => performance.now();
 
+/**
+ * A file whose bytes have not moved for this long, or for four confirms at the speed it showed when that is longer,
+ * shows no speed (nor time left) until they move again. Its speed is taken only when they move: a path gone quiet kept
+ * the last one, "9.4 MB/s · 20 s left", until the file read as stuck a minute later.
+ */
+const SPEED_QUIET_MS = 5_000;
+const speedQuietMs = (rate: number) => Math.max(SPEED_QUIET_MS, 4 * FILE_LIMITS.ackEveryBytes * 1_000 / rate);
+
 /** A transfer's state the database refused is written again this often, until it goes (`FileDesk.save`). */
 const REWRITE_AFTER_MS = 5_000;
 
@@ -149,6 +157,8 @@ export class FileDesk {
   private readonly restored = new Set<string>();
   /** A look again when a transfer would count as stuck, by local id. */
   private readonly stallChecks = new Map<string, ReturnType<typeof setTimeout>>();
+  /** A look again when a transfer showing a speed would have gone quiet (`SPEED_QUIET_MS`), by local id. */
+  private readonly speedChecks = new Map<string, ReturnType<typeof setTimeout>>();
   /** Offers being decided, and taken until their record is kept: the room they will take, before it counts itself. */
   private readonly deciding = new Set<{ linkId: string; id: string; size: number; again: boolean }>();
   /** Received files whose offer waits for the person, by local id: the room they show is read again (`rooms`). */
@@ -496,7 +506,7 @@ export class FileDesk {
     for (const { timer } of chat?.unsaved.values() ?? []) clearTimeout(timer);
     clearTimeout(chat?.rewrite);
     this.chats.delete(linkId);
-    for (const id of [...this.moved.keys(), ...this.restored, ...this.stallChecks.keys(), ...this.asking]) if (id.startsWith(`${linkId}-`)) this.unwatch(id);
+    for (const id of [...this.moved.keys(), ...this.restored, ...this.stallChecks.keys(), ...this.speedChecks.keys(), ...this.asking]) if (id.startsWith(`${linkId}-`)) this.unwatch(id);
     return said;
   }
 
@@ -511,6 +521,8 @@ export class FileDesk {
   private unwatch(id: string): void {
     clearTimeout(this.stallChecks.get(id));
     this.stallChecks.delete(id);
+    clearTimeout(this.speedChecks.get(id));
+    this.speedChecks.delete(id);
     this.moved.delete(id);
     this.restored.delete(id);
     this.asking.delete(id);
@@ -807,8 +819,10 @@ export class FileDesk {
         const rate = Math.max(0, (transferred - last.bytes) * 1000 / (now - last.at));
         this.speeds.set(id, { bytes: transferred, at: now, rate: last.rate ? last.rate * 0.6 + rate * 0.4 : rate });
       }
-      const rate = this.speeds.get(id)!.rate;
-      if (rate) view.rate = rate;
+      const rate = this.speeds.get(id)!.rate, movedAt = this.moved.get(id)?.at ?? now;
+      // Gone quiet: no speed, and the next one is taken afresh once the bytes move again.
+      if (rate && now - movedAt >= speedQuietMs(rate)) this.speeds.delete(id);
+      else if (rate) { view.rate = rate; this.checkSpeed(id, movedAt + speedQuietMs(rate) - now); }
     } else this.speeds.delete(id);
     if (view.stage === "asking" && record.direction === "in") { this.asking.add(id); view.room = this.deps.transfers.get(id)?.room; void this.rooms(); }
     // Taken, asked about or not (first seen under way): the offers still waiting show the room it will use.
@@ -876,6 +890,25 @@ export class FileDesk {
       this.stallChecks.set(id, check);
     }
     return stalled;
+  }
+  /** Takes a transfer's speed off once it went quiet: nothing else shows it again while its bytes do not move. */
+  private checkSpeed(id: string, ms: number): void {
+    if (this.speedChecks.has(id)) return;
+    const check = setTimeout(() => {
+      this.speedChecks.delete(id);
+      const view = this.deps.transfers.get(id), rate = this.speeds.get(id)?.rate, movedAt = this.moved.get(id)?.at;
+      if (!view?.rate || !rate || movedAt === undefined) return;
+      const left = movedAt + speedQuietMs(rate) - elapsed();
+      if (left > 0) return this.checkSpeed(id, left);
+      this.speeds.delete(id);
+      const quiet = { ...view };
+      delete quiet.rate;
+      this.deps.transfers.set(id, quiet);
+      this.deps.changed();
+    }, Math.max(500, ms));
+    // A headless app (the CLI) is not kept running for it.
+    (check as { unref?: () => void }).unref?.();
+    this.speedChecks.set(id, check);
   }
   /** Transfers already reported as ended, by local id. */
   private readonly ended = new Set<string>();
