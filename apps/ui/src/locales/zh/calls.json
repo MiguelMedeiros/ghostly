@@ -64,6 +64,8 @@
       "otherTab": "正在另一个标签页中通话",
       "otherTabInfo": "请前往该标签页使用，或在那里退出通话后在此加入。",
       "otherTabTitle": "通话正在另一个标签页中进行",
+      "refused": "无法加入通话",
+      "refusedInfo": "此设备刚才未能加入通话。请稍后再试。",
       "relayOnlyNow": "你已退出通话：隐藏 IP 已开启",
       "relayOnlyNowNext": "此通话直接连到其他人。再次加入：将通过你的 TURN 服务器。"
     },

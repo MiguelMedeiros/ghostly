@@ -64,6 +64,8 @@
       "otherTab": "En appel dans un autre onglet",
       "otherTabInfo": "Allez dans cet onglet pour l'utiliser, ou quittez l'appel là-bas pour le rejoindre ici.",
       "otherTabTitle": "L'appel est ouvert dans un autre onglet",
+      "refused": "Impossible de rejoindre l'appel",
+      "refusedInfo": "Cet appareil n'a pas pu entrer dans l'appel pour l'instant. Réessayez dans un instant.",
       "relayOnlyNow": "Vous avez quitté l'appel : Masquer mon IP est activé",
       "relayOnlyNowNext": "Cet appel joignait les autres en direct. Rejoignez-le : il passera par votre serveur TURN."
     },

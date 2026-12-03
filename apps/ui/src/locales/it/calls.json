@@ -64,6 +64,8 @@
       "otherTab": "In chiamata in un'altra scheda",
       "otherTabInfo": "Vai in quella scheda per usarla, oppure esci dalla chiamata lì per entrare qui.",
       "otherTabTitle": "La chiamata è aperta in un'altra scheda",
+      "refused": "Impossibile entrare nella chiamata",
+      "refusedInfo": "Questo dispositivo non è potuto entrare nella chiamata proprio ora. Riprova tra un momento.",
       "relayOnlyNow": "Sei uscito dalla chiamata: Nascondi il mio IP è attivo",
       "relayOnlyNowNext": "Questa chiamata raggiungeva gli altri in diretta. Rientra: passerà dal tuo server TURN."
     },
