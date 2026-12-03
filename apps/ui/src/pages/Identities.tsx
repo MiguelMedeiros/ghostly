@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { Page, PageAction } from "../components/layout";
 import { useI18n } from "../contexts/I18nContext";
 import { IdentityProofsSection } from "../components/identities/IdentityProofsSection";
@@ -23,7 +23,7 @@ export function Identities() {
     showNostr: s.nostr.own.length > 0 || s.links.some(l => l.nostr?.length),
     attention: identityAttention(s),
   });
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState<{ returnTo: RefObject<HTMLElement | null> } | null>(null);
   // A sign-in Android cut off (its process ended while the provider's page was in the browser): said here, once.
   const [interrupted, setInterrupted] = useState(false);
   useEffect(() => {
@@ -32,28 +32,29 @@ export function Identities() {
     window.addEventListener(SIGN_IN_INTERRUPTED_EVENT, heard);
     return () => window.removeEventListener(SIGN_IN_INTERRUPTED_EVENT, heard);
   }, []);
-  const add = () => { setInterrupted(false); setAdding(true); };
-  // Try again goes with the notice as the dialog opens: closed, the dialog gives the focus to New instead.
+  // Where the add flow's focus goes when what opened it is gone as it closes: Renew's own choice (the new proof's
+  // card), else New (Try again leaves with its notice as the flow opens).
   const newButton = useRef<HTMLButtonElement>(null);
+  const add = (returnTo: RefObject<HTMLElement | null> = newButton) => { setInterrupted(false); setAdding({ returnTo }); };
   const canAdd = addableProviders().length > 0;
   const showNostr = !!state?.showNostr;
   // News (a contact's proof revoked, one of yours refused) is seen once it is on this page.
   useEffect(() => { if (state) markIdentityNewsSeen(state.attention); }, [state]);
   return (
     <Page title={t("tabs.identities")} width="md" testId="identities-page" trailing={!!state && canAdd && (
-      <PageAction label={t("sidebar.new")} title={t("identities.ghostly.addOne")} testId="identities-new" onClick={add} ref={newButton} />
+      <PageAction ref={newButton} label={t("sidebar.new")} title={t("identities.ghostly.addOne")} testId="identities-new" onClick={() => add()} />
     )}>
       {interrupted && (
         <div className="space-y-2" data-testid="sign-in-interrupted">
           <Notice tone="error" title={t("identities.add.interrupted")} />
-          {canAdd && <Button variant="primary" onClick={add}>{t("identities.add.tryAgain")}</Button>}
+          {canAdd && <Button variant="primary" onClick={() => add()}>{t("identities.add.tryAgain")}</Button>}
         </div>
       )}
       <p className="text-sm text-text-secondary">{t("identities.page.intro")}</p>
       <IdentityProofsSection onAdd={add} />
       <ContactIdentitiesSection />
       {showNostr && <NostrSection />}
-      {adding && <AddIdentityDialog onClose={() => setAdding(false)} fallback={newButton} />}
+      {adding && <AddIdentityDialog fallback={adding.returnTo} onClose={() => setAdding(null)} />}
     </Page>
   );
 }

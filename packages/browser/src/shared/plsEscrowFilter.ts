@@ -22,32 +22,58 @@ interface ParsedEscrowFences {
   outsideLines: string[];
 }
 
+type FenceCheck = { ok: true; id: string; op: string } | { ok: false };
+
+// A `pls-escrow` fence's check, by its body: the frame's signatures are verified once, not at every chat open, row
+// redraw or unread count (2-3 ms a proposal). The check reads the clock at no earlier than the frame's own `ts`, so
+// its answer depends on the body alone. Bounded by entries and by the characters kept.
+const MAX_CACHED_FRAMES = 4096;
+const MAX_CACHED_CHARS = 4_000_000;
+const frameChecks = new Map<string, FenceCheck>();
+let cachedChars = 0;
+
+function cachedFrameCheck(rawBody: string, refNow: number): FenceCheck {
+  const hit = frameChecks.get(rawBody);
+  if (hit) return hit;
+  const checked = checkFrameBody(rawBody, refNow);
+  frameChecks.set(rawBody, checked);
+  cachedChars += rawBody.length;
+  while (frameChecks.size > MAX_CACHED_FRAMES || cachedChars > MAX_CACHED_CHARS) {
+    const oldest = frameChecks.keys().next().value as string;
+    frameChecks.delete(oldest);
+    cachedChars -= oldest.length;
+  }
+  return checked;
+}
+
+function checkFrameBody(rawBody: string, refNow: number): FenceCheck {
+  let parsedTs = 0;
+  try {
+    const cand = JSON.parse(rawBody) as { ts?: unknown } | null;
+    if (
+      cand &&
+      typeof cand === "object" &&
+      typeof cand.ts === "number" &&
+      Number.isSafeInteger(cand.ts) &&
+      cand.ts > 0
+    ) {
+      parsedTs = cand.ts;
+    }
+  } catch {
+    return { ok: false };
+  }
+  const effectiveNow = Math.max(refNow, parsedTs);
+  const frameRes = parseEscrowFrame(rawBody, effectiveNow);
+  if (!frameRes.ok) return { ok: false };
+  return { ok: true, id: frameRes.frame.id, op: frameRes.frame.op };
+}
+
 function validateFenceBody(
   tag: "pls-escrow" | "pls-escrow-card",
   rawBody: string,
   refNow: number,
-): { ok: true; id: string; op: string } | { ok: false } {
-  if (tag === "pls-escrow") {
-    let parsedTs = 0;
-    try {
-      const cand = JSON.parse(rawBody) as { ts?: unknown } | null;
-      if (
-        cand &&
-        typeof cand === "object" &&
-        typeof cand.ts === "number" &&
-        Number.isSafeInteger(cand.ts) &&
-        cand.ts > 0
-      ) {
-        parsedTs = cand.ts;
-      }
-    } catch {
-      return { ok: false };
-    }
-    const effectiveNow = Math.max(refNow, parsedTs);
-    const frameRes = parseEscrowFrame(rawBody, effectiveNow);
-    if (!frameRes.ok) return { ok: false };
-    return { ok: true, id: frameRes.frame.id, op: frameRes.frame.op };
-  }
+): FenceCheck {
+  if (tag === "pls-escrow") return cachedFrameCheck(rawBody, refNow);
 
   try {
     const parsed: unknown = JSON.parse(rawBody);
