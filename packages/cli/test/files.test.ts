@@ -1,4 +1,4 @@
-import { mkdtempSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -13,6 +13,12 @@ import { groupViewOf } from "./support/chatView";
 // covers: headless.files, headless.group-admin
 
 const folder = () => mkdtempSync(join(tmpdir(), "ghostly-files-"));
+/** A file of three steps whose copy in stops after the first, as in a process killed then: the next read never comes. */
+const killedAfterOneStep = (): Blob => {
+  const source = new Blob([new Uint8Array(FILE_BYTES_STEP * 3)]);
+  let reads = 0;
+  return { size: source.size, slice: (start: number, end: number) => (reads++ ? { arrayBuffer: () => new Promise(() => {}) } : source.slice(start, end)) } as unknown as Blob;
+};
 const fixtures = join(import.meta.dirname, "../../../e2e/support/avatar-fixtures");
 
 describe("the Node file store", () => {
@@ -51,6 +57,41 @@ describe("the Node file store", () => {
     expect(empty).toBe(await store.digest("empty"));
     expect(await store.size("big")).toBe(bytes.length);
     expect(await store.size("empty")).toBe(0);
+  });
+
+  it("a copy in that a killed process left unfinished goes at the profile's next open, and nothing else does", async () => {
+    const root = join(folder(), "files");
+    const killed = new NodeFileBytes(root);
+    await killed.stage("whole", new Blob([new Uint8Array(10)]));
+    void killed.stage("cut", killedAfterOneStep());
+    await vi.waitFor(async () => expect(await killed.size("cut")).toBe(FILE_BYTES_STEP));
+    await killed.append("received", 0, new Uint8Array([1, 2, 3]));
+    await killed.close("received");
+
+    const next = await NodeFileBytes.open(root);
+    expect(await next.size("cut")).toBeNull();
+    expect(readdirSync(join(`${root}.staging`, "ghostly"))).toEqual([]);
+    expect(await next.size("whole")).toBe(10);
+    expect(await next.size("received")).toBe(3);
+    // A copy in this run is kept, and one that failed leaves no mark either: nothing to drop at the open after.
+    await next.stage("cut", new Blob([new Uint8Array(4)]));
+    const unreadable = { size: 8, slice: () => ({ arrayBuffer: () => Promise.reject(new Error("EIO")) }) } as unknown as Blob;
+    await expect(next.stage("failed", unreadable)).rejects.toThrow("EIO");
+    expect(readdirSync(join(`${root}.staging`, "ghostly"))).toEqual([]);
+    expect(await (await NodeFileBytes.open(root)).size("cut")).toBe(4);
+  });
+
+  it.skipIf(process.getuid?.() === 0)("a profile whose copies left behind cannot be removed still opens its files", async () => {
+    const root = join(folder(), "files");
+    const killed = new NodeFileBytes(root);
+    void killed.stage("cut", killedAfterOneStep());
+    await vi.waitFor(async () => expect(await killed.size("cut")).toBe(FILE_BYTES_STEP));
+    writeFileSync(join(root, "ghostly", "kept"), "x");
+    chmodSync(join(root, "ghostly"), 0o500);
+    try {
+      const opened = await NodeFileBytes.open(root);
+      expect(await opened.size("kept")).toBe(1);
+    } finally { chmodSync(join(root, "ghostly"), 0o700); }
   });
 
   it("fits a name in the 255 bytes a file system takes, keeping its extension", () => {

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, open, readdir, rm, stat, statfs, type FileHandle } from "node:fs/promises";
+import { mkdir, open, readdir, rm, stat, statfs, writeFile, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { FILE_BYTES_STEP, checkFileId, digestText, fileSpace, type FileBytes } from "@ghostly/browser/shared/fileBytes";
 
@@ -14,8 +14,34 @@ export class NodeFileBytes implements FileBytes {
 
   constructor(private readonly root: string) {}
 
+  /**
+   * The store of the process that holds the profile, with the copies in (`stage`) a killed process left unfinished
+   * removed: no record names them, and each kept up to its whole file on disk for good (186 MB of a 768 MiB send whose
+   * daemon was killed 1.5 s in). A failure to look is no failure to open.
+   */
+  static async open(root: string): Promise<NodeFileBytes> {
+    const files = new NodeFileBytes(root);
+    await files.dropUnfinished().catch(() => {});
+    return files;
+  }
+
   private folder(space = fileSpace()): string { return join(this.root, space); }
   private path(id: string): string { return join(this.folder(), checkFileId(id)); }
+  /**
+   * Where a copy in under way leaves its mark (an empty file named by its id): beside the files' folder, not in it, so
+   * that a listing of it (`removeWhere`, a backup) only ever sees files.
+   */
+  private marks(space = fileSpace()): string { return join(`${this.root}.staging`, space); }
+
+  private async dropUnfinished(): Promise<void> {
+    const marks = `${this.root}.staging`;
+    for (const space of await readdir(marks).catch(() => [])) {
+      for (const id of await readdir(join(marks, space))) {
+        await rm(join(this.root, space, id), { force: true });
+        await rm(join(marks, space, id), { force: true });
+      }
+    }
+  }
 
   private writer(id: string): Promise<FileHandle> {
     const path = this.path(id);
@@ -31,6 +57,10 @@ export class NodeFileBytes implements FileBytes {
   /** Copies `source` in and gives its digest, hashed as it is copied (as the web's stores do): the file is read once, not twice. */
   async stage(id: string, source: Blob, onProgress?: (copied: number) => void): Promise<string> {
     await this.remove(id);
+    // Marked until the copy is whole: a process killed meanwhile leaves the mark, and the next open drops the copy.
+    await mkdir(this.marks(), { recursive: true, mode: 0o700 });
+    const mark = join(this.marks(), checkFileId(id));
+    await writeFile(mark, "", { mode: 0o600 });
     try {
       const hash = createHash("sha256");
       for (let offset = 0; offset < source.size; offset += FILE_BYTES_STEP) {
@@ -41,9 +71,11 @@ export class NodeFileBytes implements FileBytes {
       }
       if (source.size === 0) await this.append(id, 0, new Uint8Array());
       await this.close(id);
+      await rm(mark, { force: true });
       return digestText(new Uint8Array(hash.digest()));
     } catch (error) {
       await this.remove(id).catch(() => {});
+      await rm(mark, { force: true }).catch(() => {});
       throw error;
     }
   }
