@@ -425,6 +425,9 @@ export class ChatOps {
     const shown = this.reactionNotes.get(chat);
     if (emoji) {
       if (shown && shown.at > at && !(shown.message === message.id && shown.by === by)) {
+        // Older than the line: the notes kept before it that are older still leave, so past the newer ones the history is read and finds it.
+        const before = this.reactionNotesBefore.get(chat);
+        if (before) this.reactionNotesBefore.set(chat, before.filter(n => n.at > at));
         this.reactionNotesWhole.delete(chat);
         return;
       }
@@ -456,7 +459,11 @@ export class ChatOps {
       if (standing) return standing;
     }
     if (this.reactionNotesWhole.has(chat)) return undefined;
-    return this.noteFromHistory(chat, await this.node.storage.getMessages(chat));
+    const history = await this.node.storage.getMessages(chat);
+    const note = this.noteFromHistory(chat, history);
+    // The read holds every reaction there is: a second take-back in a row finds the one before by its row, as at a start.
+    if (note) this.reactionNotesBefore.set(chat, reactionsBefore(history, note).slice(-REACTION_NOTES_KEPT));
+    return note;
   }
 
 
