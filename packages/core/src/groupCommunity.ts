@@ -1211,6 +1211,11 @@ class MessagePace {
     }
     return true;
   }
+  /** The place `n` just took (refused, with none of the author's after it held yet) is let go: it never comes again. */
+  letGo(key: string, n: number): void {
+    const held = this.held.get(key);
+    if (held && held.low === n && held.top === n) this.held.delete(key);
+  }
 }
 /** One of a member's frames, among its own. */
 const frameKey = (f: { e: number; h: string; n: number }) => `${f.e}:${f.h}:${f.n}`;
@@ -3403,7 +3408,12 @@ export class CommunitySession {
     // At its author's pace, once it is known to be theirs: past it, neither kept nor passed on (it comes again in a catch-up).
     let pace = this.messagePace.get(raw.s);
     if (!pace) this.messagePace.set(raw.s, pace = new MessagePace());
-    if (!pace.take(seenKey(raw.e, raw.h), raw.n, raw.c.length, this.hooks.clock?.() ?? Date.now())) return false;
+    if (!pace.take(seenKey(raw.e, raw.h), raw.n, raw.c.length, this.hooks.clock?.() ?? Date.now())) {
+      // A call's presence or signal (fleeting) never comes again in a catch-up: refused, it holds none of its author's
+      // frames after it, or the call would lose its author here (and behind me, as a hub) for `pendingMs`.
+      if (this.isFleeting(raw, found.hash, roster)) pace.letGo(seenKey(raw.e, raw.h), raw.n);
+      return false;
+    }
     this.handedInAnswer(from, raw, now);
     // From before I was let in: nothing for me to read, but its author may have reached nobody else yet (it wrote
     // before it heard of me, with no edge up, and I am its hub). Kept and passed on like any frame, never opened, so
@@ -3509,6 +3519,16 @@ export class CommunitySession {
     this.persistSoon();
   }
   private isDuplicate(f: { s: string; e: number; h: string; n: number }): boolean { return seenIn(this.state.seen, f); }
+  /** Whether a frame under commit `hash` is a fleeting application frame (`hooks.fleeting`), as far as I can read it. */
+  private isFleeting(raw: CommunityMessageFrame, hash: string, roster: Roster): boolean {
+    const secret = this.state.secrets[hash];
+    if (!this.hooks.fleeting || !secret || !rosterHas(roster, this.myKey)) return false;
+    const payload = decryptText(epochKeys(fromBase64Url(secret), this.id, raw.e).message, messageAad(raw), raw.nn, raw.c);
+    try {
+      const parsed = payload === null ? null : JSON.parse(payload) as { x?: unknown; o?: unknown } | null;
+      return isObject(parsed) && parsed.o === undefined && isObject(parsed.x) && this.hooks.fleeting(parsed.x) === true;
+    } catch { return false; }
+  }
   /**
    * What a sync says I have of a sender under a commit: below the lowest number missing, not the highest seen. A live
    * frame raises the highest above that sender's frames still coming in a catch-up answer, and when the rest of the
