@@ -321,24 +321,23 @@ export function useCallDevices(webrtc: CallMediaControls): CallDevices | null {
     if (notice?.type === "back" && notice.id) choose(notice.kind, notice.id);
   }, [notice, choose]);
 
-  if (!active) return null;
-  const choices = loadDeviceChoices();
+  // One object while what it says stays the same: a call's window (`GroupCallView`) is drawn again only when it changes.
+  const choices: DeviceChoices = active ? loadDeviceChoices() : {};
   const shown = (id: string | undefined, kind: DeviceKind) => (id === undefined ? resolveDevice(kind, list, choices).id ?? "" : followsSystem(id) ? "" : id);
-  return {
+  const audioinput = active ? shown(micNow, "audioinput") : "";
+  const videoinput = !active ? "" : cameraOn ? shown(cameraNow, "videoinput") : resolveDevice("videoinput", list, choices).id ?? "";
+  const speakers = active && canPickSpeaker() && list.audiooutput.length > 0;
+  return useMemo(() => !active ? null : {
     list,
-    current: {
-      audioinput: shown(micNow, "audioinput"),
-      videoinput: cameraOn ? shown(cameraNow, "videoinput") : resolveDevice("videoinput", list, choices).id ?? "",
-      audiooutput: speaker ?? "",
-    },
+    current: { audioinput, videoinput, audiooutput: speaker ?? "" },
     speaker,
-    speakers: canPickSpeaker() && list.audiooutput.length > 0,
+    speakers,
     choose,
     notice,
     dismiss: () => setNotice(null),
     switchBack,
     hold,
-  };
+  }, [active, list, audioinput, videoinput, speaker, speakers, choose, notice, setNotice, switchBack, hold]);
 }
 
 /**

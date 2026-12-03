@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { callRtcConfig, isP2PCallOfferer, MAX_P2P_CALL_CANDIDATES } from "@ghostly/core";
 import { captureScreen, screenShareErrorMessage } from "@ghostly/react";
 import { preferredDevice } from "../lib/mediaDevices";
@@ -905,5 +905,9 @@ export function useP2PGroupCall(port: P2PGroupCallPort | null): GroupCall {
     setStatus("left");
   }, []);
 
-  return { ...state, status, error, removedByAdmin: false, joinedElsewhere: false, joinAsking, toggleMic, toggleCamera, toggleScreen, switchMicrophone, switchCamera, leave };
+  // One object while nothing in it changes: the call's window (`GroupCallView`) is drawn again only when it does.
+  return useMemo(
+    () => ({ ...state, status, error, removedByAdmin: false, joinedElsewhere: false, joinAsking, toggleMic, toggleCamera, toggleScreen, switchMicrophone, switchCamera, leave }),
+    [state, status, error, joinAsking, toggleMic, toggleCamera, toggleScreen, switchMicrophone, switchCamera, leave],
+  );
 }
