@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { STATUS_TEXT_MAX, sanitizeDisplayText, sanitizeStatusText, type PersonStatus, type StatusAvailability } from "@ghostly/core";
+import { STATUS_TEXT_MAX, reactionEmoji, sanitizeDisplayText, sanitizeStatusText, type PersonStatus, type StatusAvailability } from "@ghostly/core";
 import { engine } from "@ghostly/browser/platform/engine";
 import { useI18n } from "../contexts/I18nContext";
 import { useBackdropDismiss, useDialogFocus } from "../hooks/useDismiss";
@@ -25,6 +25,9 @@ import { SecretGuardDialog } from "./SecretGuardDialog";
  * sets or clears it. The engine keeps it and tells every contact; a dot by availability, one emoji, a short text and
  * when it ends.
  */
+
+/** What a status emoji may be, the rule a reaction has: More emoji offers only these (a kiss with a skin tone is past its 32 bytes). */
+const isStatusEmoji = (emoji: string) => reactionEmoji(emoji) !== null;
 
 /** The availability's dot, in the theme's green, red or amber. */
 export function AvailabilityDot({ availability = "available", className = "w-2.5 h-2.5" }: { availability?: StatusAvailability; className?: string }) {
@@ -173,7 +176,7 @@ function StatusPickerDialog({ onClose }: { onClose: () => void }) {
           </div>
           {moreEmoji && (
             <div className="expression-panel" style={{ height: 300, border: 0, boxShadow: "none" }}>
-              <EmojiTab onPick={(choice) => { picked.current = true; setEmoji(choice); setMoreEmoji(false); }} autoFocus={!touchOnly()} />
+              <EmojiTab onPick={(choice) => { picked.current = true; setEmoji(choice); setMoreEmoji(false); }} autoFocus={!touchOnly()} fits={isStatusEmoji} />
             </div>
           )}
         </div>

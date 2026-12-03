@@ -1,13 +1,14 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { PersonStatus } from "@ghostly/core";
+import { personStatus, reactionEmoji, type PersonStatus } from "@ghostly/core";
 import type { Settings as EngineSettings } from "@ghostly/browser/shared/types";
 import { AccountBar } from "../../components/AccountBar";
 import { StatusPickerHost } from "../../components/StatusPicker";
 import { LockScreenProvider } from "../../contexts/LockScreenContext";
 import { UpdateProvider } from "../../contexts/UpdateContext";
 import { PRESENCE_TELL_EVERY_MS, usePresence } from "../../hooks/useOwnStatus";
+import { loadEmoji, rememberEmoji, setSkinTone } from "../../lib/emoji";
 import { statusEndText } from "../../lib/ownStatus";
 import { Settings } from "../../pages/Settings";
 import { axeViolations } from "../axe";
@@ -49,6 +50,7 @@ beforeEach(() => {
   vi.setSystemTime(NOW);
 });
 afterEach(() => {
+  setSkinTone(0);
   fakeEngine.features = { ...fakeEngine.features, profiles: false };
   vi.useRealTimers();
 });
@@ -266,6 +268,27 @@ describe("the status picker in the account menu", () => {
     expect(dialog.contains(document.activeElement)).toBe(true);
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
     expect(engine.callsTo("setOwnStatus")[0]?.status.emoji).toBe("🚀");
+  });
+
+  it("with a skin tone chosen, offers a kiss in More emoji in its default form, which Save keeps, and leaves a toned one out of recent", async () => {
+    // A status emoji is one emoji of at most 32 UTF-8 bytes, as a reaction is: a kiss with a tone is 35, and the
+    // engine dropped it on Save without a word.
+    const KISS = "👩‍❤️‍💋‍👨", KISS_TONED = "👩🏻‍❤️‍💋‍👨🏻";
+    await loadEmoji();
+    rememberEmoji(KISS_TONED);
+    setSkinTone(1);
+    answerStatus();
+    const { user, engine } = renderBar();
+    const dialog = await openPicker(user);
+    await user.click(within(dialog).getByRole("button", { name: "More emoji" }));
+    const tab = await within(dialog).findByTestId("emoji-tab");
+    const offered = within(tab).getAllByRole("button").map(b => b.dataset.emoji).filter((e): e is string => !!e);
+    expect(offered.filter(e => reactionEmoji(e) === null)).toEqual([]);
+    expect(offered).not.toContain(KISS_TONED);
+    await user.click(within(tab).getAllByRole("button").find(b => b.dataset.emoji === KISS)!);
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(engine.callsTo("setOwnStatus")[0]?.status.emoji).toBe(KISS);
+    expect(personStatus(engine.callsTo("setOwnStatus")[0]?.status)?.emoji).toBe(KISS);
   });
 
   it("is clean for axe when open, and Escape closes it back to the account button", async () => {
