@@ -4,6 +4,162 @@
 
 <!-- Notes for the next release. A new entry goes in docs/changelog/unreleased/ (one file per change, see docs/changelog/unreleased/README.md), not here: tools/scripts/bump-version.mjs adds those files below at release and turns this heading into the version. Editing a line already here is fine. -->
 
+## 1.17.1
+
+### Fixed
+
+**Apps**
+
+- Apps: a publisher's or a store's description written in the other direction (English text in the Arabic app, or Arabic in the English one) sits beside its "From the publisher" or "From the store" caption, and the store's name that Add finds sits at the start of its card. They were at the far side of the screen.
+- Protected Payment: an amount above the 21 million bitcoin ceiling now says the maximum, in test sats on test coins,
+  instead of the minimum, and screen readers announce the amount hint and mark the field invalid.
+- Protected Payment: the agreement description stops at the 120 characters the recipient and the mediator see, with a
+  counter under its label, instead of taking 500 and quietly sending only the first 120; a cut no longer splits an
+  emoji in two.
+- Protected Payment started from a chat with a contact you share no group with no longer sends the amount and description you had when you pressed Protect Payment if you change them while it is still making the new group or inviting: it sends nothing, and the next press sends what the form says, in the group it already made.
+- In PLS Escrow Studio, Protected Payment keeps Protect Payment off while the description shows nothing (only zero-width joiners, fillers or blank Braille). Before, it could be pressed, made and invited a new group, and then failed with an error.
+- In Protected Payment, opening Developer tools and going back to Simple view keeps the amount, the description and the recipient and arbitrator already chosen instead of starting over with an empty form.
+- In Protected Payment from a one-to-one chat, a mediator you share two groups with is no longer listed twice under the same name: each choice names its group ("Carol · Family"), and the arbitrator pill names the group the request is posted in.
+- Protected Payment: the minimum amount hint now names the unit the amount field shows, test sats on test coins,
+  instead of always saying sats.
+- In PLS Escrow Studio's Protected Payment, you, the lock and the person you pay now sit one under the other when the
+  screen is too narrow for all three side by side (a 320px phone, or a larger text size on a 375px or 390px one).
+  Before, the person you pay dropped under you and the lock's line pointed at nothing.
+- In Protected Payment, choosing a recipient or arbitrator from the inline picker returns the keyboard focus to its button instead of dropping it to the page, and pressing Escape while a picker is open closes only that picker instead of the whole Protected Payment dialog.
+- Protected Payment started from a chat with a contact you share no group with now waits for the recipient (and the mediator you picked) to join the new group before it sends the request, so they see it; it says so while it waits, and says when an invitation could not be sent or was turned down, instead of posting the request into a group where only you were.
+
+**Calls**
+
+- A call that failed because the microphone or camera could not be used no longer leaves its notice over the contact's call back, or in that call's window once answered; the call back's end is said again (missed or declined), not the earlier microphone notice on the lock screen.
+- A voice call with the app locked over it no longer keeps measuring both voices for the speaking rings the lock screen hides: they start again once unlocked.
+
+**Wallets**
+
+- Cashu to Bitcoin Layer 1: a mint that can't pay out on-chain itself (no NUT-05 `onchain`) now says so before the
+  quote ("This mint can't pay out to Bitcoin directly."), instead of a Boltz swap quote that could only fail: Boltz
+  has turned its swaps off. Withdrawals already started through Boltz still finish or refund as before.
+  `ghostly wallet withdraw-onchain` and its socket method answer this case with error code `refused` (exit 1), where
+  1.17 answered `unavailable` on Mainnet, Mutinynet and testnet, and `bad_request` on signet.
+- Cashu to Bitcoin Layer 1: when the mint holds too few sats for the withdrawal, the Cashu card now says "Not enough
+  sats at one mint for this withdrawal." with the most one mint that can pay it holds (a withdrawal is paid from one
+  mint), instead of the generic "Could not prepare Bitcoin withdrawal. Check your balance and network connection".
+- Cashu to Bitcoin Layer 1 with more than one mint: when the mints that pay out on-chain all hold too little, the
+  withdrawal now fails with "not enough sats" (naming the most one of them holds) instead of what the last mint tried
+  said, such as "This mint can't pay out to Bitcoin directly." although another mint can. A failure at a mint that
+  could have paid (unreachable, a minimum) still comes first. `ghostly wallet withdraw-onchain` answers this case with
+  error code `refused`, as before.
+- On Cashu Layer 1 withdrawals, Copy txid now announces Copied! or Not copied to screen readers and shows Not copied when the clipboard refuses the copy.
+- Cashu to Bitcoin Layer 1 with more than one mint: Max fills in what the fullest mint holds, since a withdrawal is
+  paid from a single mint. It used to fill in the whole balance, and the quote then failed with "Could not prepare
+  Bitcoin withdrawal".
+- The approval shown before a Protected Payment deposit states the miner fee the deposit really pays, instead of always "0 sats": the app's own wallet prepares the transaction first, and a pasted signed transaction is priced from the coins it spends.
+- A Protected Payment on Mutinynet, Testnet4 or Regtest no longer says "Signet" on its Fund button, on the funding sheet's title and in the sheet's wallet hint: all three name the escrow's own network, in every language.
+- Moving the profile to another device now waits while a Mainnet Lightning or on-chain wallet cannot read its balance, instead of trusting the last balance it read. An empty balance read earlier no longer lets the profile move when money may have arrived since.
+- In a chat's payment sheet, an amount the app cannot read (like 12.5 sats) now has its reason read out by a screen reader and tied to the amount field, so "Whole numbers only, like 1,234" is heard instead of only "invalid" while Request and Send turn off.
+- Remove a device, and Remove this profile here, no longer say a USDT wallet kept at home on that device stops sending until its last transaction is confirmed. Nothing holds those sends; each send still checks the account's transaction count on chain before it is signed.
+- Paying a contact's request over Lightning no longer pays its invoice when the contact closed the request (its wallet was removed) or said it was paid while the invoice was still being quoted: the request stays as the contact left it, and you are told it is no longer open.
+- The USDT wallet's code is a third smaller (about 66 KB less to download in the web app, 194 KB less in the browser extension's package): it no longer carries the BIP39 word lists of nine languages other than English, which the wallet never reads (its seed is made from the English recovery phrase before the wallet library sees it).
+- In a Windows Contrast theme (`forced-colors`), the chosen Receive, Send, or History tab on a wallet card now stands out in the system Highlight colour instead of looking like the other tabs.
+- On Wallets, choosing a USDT card (or another wallet with no amount field) while a Cashu or Lightning card is shown keeps the focus on the chosen card, instead of dropping it to the page so the next Tab started again at the top.
+
+**Chat**
+
+- In a 1:1 chat, a reaction, pin or unpin that Ghostly can't send (for example while it can't check which device is active yet) now says why under the chat's header, as a group already does, instead of doing nothing.
+- Delete on a message, while Ghostly cannot yet check which device is active, keeps the message and says why under it. It used to hide the message while the app kept it, so the chat list's search still found its text and nothing deleted it later.
+- On a phone, the shared services strip above a chat gives its service pills and Manage action 44 px tap targets without overlapping when wrapped, and hides the decorative globe drawing inside each service pill from screen readers.
+- In a long 1:1 chat (past the newest 256 or so messages a start reads), the chat list's line for a reaction to an older message ("Ana reacted 👍 to
+  …") no longer disappears, or turns into an older reaction, when the app is reloaded or restarted, and it still goes
+  when that reaction is taken back.
+- After a restart, and in every CLI command run without a daemon, taking back the reaction the chat list shows for a
+  1:1 chat, or deleting its message, no longer reads the chat's whole history to find the reaction before it (130 ms
+  at 20,000 messages).
+- With a skin tone chosen, the three kiss emoji in a message's reaction picker did nothing when tapped (with a tone they are too long for a reaction). The picker now offers them in their default form, and leaves such an emoji out of its recent row.
+- On a phone, the Tasks and Usage panels keep their close buttons, the Tasks header button, and the open Finished tasks row at 44 px tap targets, and stay clear of the notch, Dynamic Island, and home bar when the phone is turned on its side.
+
+**CLI**
+
+- `ghostly call answer` answers a contact's newer offers, heard while it makes its connection, on at most 4 new connections, as an answered call does after its answer went out. Past them the contact's offers on that call are ignored and the call ends as `failed` if it does not connect. Before, a contact whose app offered again at every connection kept `call answer` making new ones for as long as the offers came, with no time limit, since the call's 30 s connect timer only starts once its answer goes out.
+- A call placed with `ghostly call start` that the contact answered, and whose connection was still coming up when their app closed and called again, now ends as `remote-hangup` and rings their new call (`call.incoming`), as the apps do. Before, their new call was dropped: it never rang here and ran out to "No answer" there, while this side's call kept offering again until it failed.
+- With companion sync on, the CLI daemon no longer looks at every chat each time something changes in one: a chat
+  whose view did not change is skipped, so 2,000 chats cost 0.5 ms a state instead of 3.4 ms.
+- `ghostly engine escrowPropose`, `escrowMarketPost`, `escrowDispute` and `escrowCancel` (and the same calls on the daemon's socket) now hold back a title, terms, summary, description or reason that looks like a seed, a private key, a login to a node or a Cashu token, as `escrow propose`, `escrow market post`, `escrow dispute` and `escrow cancel` do: it goes only with `--force`. Before, the raw call sent the title, summary, description or reason to the contact, the group or the community, and kept the terms in the escrow. Terms are still taken at any length, as `escrow propose --terms` takes them: they leave the device only as their hash.
+- `ghostly file list` and `ghostly chat typing` on a chat named by its id (or a group as `group:<id>`) read that chat alone, not every chat's view: on a daemon with 2,000 chats, `file list` took ~140 ms of the daemon's thread per call and `chat typing` ~70 ms; both now take about a millisecond. Commands that take a chat or a group (reactions, buttons, status cards, escrow `--chat`) find a group named `group:<id>` the same way.
+- `ghostly --home <folder> profile` and `ghostly settings -p <name>` with no command after the group now list the group's commands, instead of answering "Unknown command: profile --home".
+- `ghostly identity list`, `identity remove` and `identity share` read your own proofs without building the view of
+  every chat and group first: at 2,000 chats a read costs the daemon 0.4 ms instead of 32 ms. `identity share` named by
+  the chat's id builds that chat alone.
+- `ghostly daemon` and every command run without a daemon start faster on a profile with many chats. Each start signs two things for every chat again (its capability record and its DHT envelope), and these signatures now use Node's own Ed25519 code instead of the slower JavaScript code. They are the same signatures. With 300 chats, a start takes about 0.3 to 0.4 s less (from about 1.5 s to 1.1 to 1.3 s).
+- `ghostly escrow propose --terms-file` with terms of several MiB in one run (hex, base64, or one long word) is read by
+  the secret guard and answered, instead of failing with an internal error ("Maximum call stack size exceeded"). The
+  guard reads such a text in one pass: 6 MiB of short words takes about a third of a second, where it held the daemon
+  for 1 to 6 s. What it asks about is unchanged, a Cashu token of any length included, and a seed or a token at the
+  end of the terms is still found. The app's message composer reads with the same guard.
+
+**Groups**
+
+- On a phone, the Lock Bitcoin Escrow dialog stays clear of the notch, Dynamic Island, status bar, and home bar in both portrait and landscape orientations, and keeps 44 px tap targets on its amount and network chips when they wrap onto a second line.
+- A member picked with @ in a group's draft is still named when the draft is sent after the group was left and opened again, or the page reloaded; before, the message went out as plain "@Name" text, with no mention and no notification for that member.
+- On a phone, a group's header moves Share link into the ⋮ menu alongside the connection and call controls, so the group's name keeps room to show in full even at larger browser text sizes.
+- In a private group past 16 members (on hubs), a burst of one member's reactions shows at once: the copy of each
+  reaction that comes from a second hub no longer uses up that member's place in the window, which held half of a
+  burst of 30 back for 10 s.
+- In a private group, a received reaction no longer costs a signature check that only a hub uses: in groups of 16 or fewer (no hubs) 1,000 reactions are now taken in a few milliseconds, where they took over a second. In a large group on hubs, a reaction each hub passes on is checked once per member, not once per hub's copy.
+- In a long group or community (past the newest 256 or so messages a start reads), the chat list's line for a reaction
+  to an older message ("Ana reacted 👍 to …") no longer disappears, or turns into an older reaction, when the app is
+  reloaded or restarted (in the browser extension, each time its background peer starts again), and it still goes when
+  that reaction is taken back.
+- In a private group, a member whose nickname is the app's word for you ("You", "Você"…) read "You is typing…" in the header, as if you were typing. That line now quotes their name, as their messages already do.
+
+**Devices**
+
+- Moving a profile to another device: Cancel at the last copy step, on the device the profile leaves, no longer comes
+  back as "The connection dropped" with Try again. The move is cancelled, and the profile stays on that device.
+- Moving a profile to another device: a Mainnet Lightning card whose connection can't read its balance (an NWC
+  connection without balance access, an LND key without read access) now keeps the profile here, as a Mainnet card
+  that shows money does. It used to move with the profile as if it were empty.
+
+**Connections**
+
+- Leaving DHT only right after choosing it (Automatic or a transport picked from the chat's Connection menu, or `chat disconnect --hold` followed by `chat connect`) while the app was still closing its Iroh or HyperDHT listeners no longer leaves the chat stuck on "connecting": the earlier DHT-only choice finished last and kept telling the contact to stay on the DHT, so the live connection never came up until the app was restarted.
+
+**Extension**
+
+- With Protected Payments in a profile, the extension no longer sends all of them again to each open tab every time
+  anything changes (a contact typing, a file's progress): they go only when one of them changed, so 50 escrows no
+  longer add 36 KB to every update.
+
+**Everywhere**
+
+- A file whose bytes stop moving (the connection gone quiet, a relay down) no longer keeps showing the speed and time left it had: they leave after a few seconds with nothing, and come back, measured afresh, once it moves again. Before, the bubble and `ghostly file list` kept the old speed for a minute, until the file read as stuck.
+- On a phone, the Install Ghostly hint above the chat list now gives both Not now and Install 44 px touch targets instead of 36 px tall buttons.
+- On a phone on its side, the menus that open from the bottom (New, a message's and a chat's options), the profile switcher and a message's details keep their icons and words clear of the notch and the rounded corners.
+- A page shared to Ghostly whose text holds its link right after a quote or bracket inside another address (https://r.example/»https://a.example/p) still puts the shared link in the message, which the chat shows only as that other address.
+- Share to...: when a share arrives after a left-out-file notice or replaces the share on screen, the picker clears the search, moves focus to the heading, announces the new share to screen readers and waits briefly before taking a tap, so a press meant for the earlier screen neither sends nor cancels the new share unseen.
+- In Arabic, the switches in Settings, the wallets and My services are on at the left end, like the Fallback switch in a chat's Connection panel. They were on at the right end, the opposite of that switch.
+- On a phone, the wallet total breakdown sheet and the backup progress sheet stay clear of the notch and Dynamic Island in landscape, and the backup progress sheet keeps its bottom spacing above the home bar and on screens without one.
+
+**Identities**
+
+- An identity in its last days counts them down on its card ("Expires in 3 days", then 2, then 1), yours on the Identities page and in a chat's identity picker and a contact's in their identities panel: a card left open kept the count it had when it was drawn, "Expires in 7 days" up to its last day.
+- An identity's card left open says it is expiring, with Renew on yours, as soon as its last week starts: yours on the Identities page and in a chat's identity picker, and a contact's in their identities panel, kept saying "Verified" until something else changed on screen.
+- In Arabic and other right-to-left languages, a contact's name such as "Ana (work)" keeps its brackets on their side on your ID card's "Shared with" line in a chat, in Identities → From your contacts (and the identity's handle reads left to right there), and in a contact's Nostr card note.
+- Removing an identity while one of the chats it was shared in is being deleted no longer stops half way: the other chats are told it is withdrawn and the proof is revoked, instead of those contacts keeping it verified.
+- An identity's card in a chat's timeline counts down its last days and turns Expired at its expiry, even in a quiet chat, instead of saying Verified until something else in the chat changed.
+
+**Relays**
+
+- A self-hosted Pkarr relay spends less CPU when its clients reconnect at once (after a restart or a network change): it now builds each record's push frame once for all of that record's subscribers, instead of once per subscriber in both the WebSocket and the SSE form. With 500 clients of 64 keys each, connecting and getting their records takes about a fifth less of the relay's CPU, and 250 of them reconnecting about a third less, with the longest wait of the relay's other work down from 110-120 ms to 60-95 ms. Clients get the same bytes as before.
+- A self-hosted Pkarr relay with `GHOSTLY_RELAY_PING_MS` set above 30 seconds no longer makes its SSE clients (behind a reverse proxy that does not pass WebSocket) reconnect when nothing is wrong. The app takes an SSE stream that stays silent for longer than that as dead: with 90 seconds, every client reconnected every 75 seconds and was sent its records again, and with 60 seconds a healthy stream was reopened about 35 seconds after each return to the app. The relay now writes its SSE keepalive at least every 30 seconds, whatever that setting.
+
+**Settings**
+
+- On the Desktop, Settings' search no longer finds "HyperDHT relay", which Network does not show there (the Desktop reaches HyperDHT itself); it finds it while "Hide my IP from contacts" is on, when the field is there.
+- On a wide window (the Desktop's), an option picked among Settings' search results gives the keyboard focus to its section's title; before, the focus fell to the page and the next Tab started again from its top.
+
+**Android**
+
+- With a large system font size, your profile's initial on the Settings tab no longer hangs out of its dot over the tab's name: the dot grows to hold it, beside the gear rather than over it. The same goes for the profile dots in Settings, Profile, the profile switcher and the lock screen.
+
 ## 1.17.0
 
 Ghostly 1.17 brings Cashu to Bitcoin Layer 1 withdrawals (NUT-08 Lightning melt and self-custodial Boltz Taproot reverse submarine swaps with BIP-21 validation and automatic crash and reload recovery), Protected Payment connected-avatars 2-of-3 Bitcoin Taproot escrow creation from 1:1 chats (`+ -> Protected Payment`, creating a private group and proposing the escrow) and groups, a sticky top Active Escrow Bar in chats and groups with 1-click auto-payout Join (using a BDK wallet receive address or a deterministic BIP-341 Taproot sweep) and WISP 04 escrow-message opt-in filtering, plus reliability, localization, accessibility, CLI, and performance fixes across all clients.
