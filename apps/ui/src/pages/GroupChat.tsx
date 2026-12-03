@@ -45,7 +45,7 @@ import { forgetSentOriginal } from "../lib/sentOriginals";
 import { useI18n, type Translate } from "../contexts/I18nContext";
 import { GroupInvitationCard, focusPastRow, rowAfter } from "../components/GroupInvitation";
 import { GroupOthers } from "../components/GroupOthers";
-import { authorName, forgetGroupLocal, groupPath, groupReadAt, groupStatusText, groupUnreadAt, markGroupRead, formerName, memberName, memberPhoto, othersName, sameNamed } from "../lib/groups";
+import { authorName, forgetGroupLocal, groupPath, groupReadAt, groupStatusText, groupUnreadAt, markGroupRead, formerName, memberName, memberPhoto, othersName, sameNamed, withoutTypingOrCall } from "../lib/groups";
 import { NowPlayingChat, stopPlayingFrom } from "../lib/nowPlaying";
 import { clearChatNotification } from "../lib/notifications";
 import { closeWakeNotices } from "../lib/wakePush";
@@ -392,16 +392,6 @@ function joiningText(stage: GroupJoinStage, name: string, community: boolean, t:
 const MessageRow = memo(MessageBubble, sameMessageRow);
 
 /**
- * The group as the page draws it: who is typing is read by the header's line alone (`GroupTypingLine`), who is in its
- * call by the call's button (`P2PGroupCallHost`).
- */
-function withoutTyping(group: GroupView | undefined): GroupView | undefined {
-  if (!group?.typing && !group?.p2pCall) return group;
-  const { typing: _typing, p2pCall: _p2pCall, ...rest } = group;
-  return rest;
-}
-
-/**
  * Of the 1:1 chats, the ones the page reads: those of the group's members who are contacts (`memberLinks`), each by
  * what names and pictures its member. Every chat of the profile was copied and compared on each engine state (0.3 ms a
  * state at 500 chats, 1 ms at 2,000), and one with nobody of the group in it drew the whole page.
@@ -443,7 +433,8 @@ export function GroupChat() {
   // open group, its header and its rows' authors on every change, up to 20 a second while a file moves.
   const started = useEngineValue(state => !!state);
   // Who is typing changes all the time, and only the header's line shows it: that line reads it (`GroupTypingLine`).
-  const rosterGroup = useEngineValue(state => withoutTyping(state?.groups.find(g => g.id === groupId)));
+  // Nor who is in its call: the call's button reads that (`P2PGroupCallHost`).
+  const rosterGroup = useEngineValue(state => withoutTypingOrCall(state?.groups.find(g => g.id === groupId)));
   // An extension tab that lost its peer (the Reconnecting notice): who is reachable is the last thing it was told.
   const peerLost = useEngineReconnecting();
   // Of the 1:1 chats, what names and pictures members who are contacts: theirs alone, not each link's whole state.
