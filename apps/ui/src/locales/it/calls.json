@@ -56,6 +56,7 @@
     "notSealedInfo": "Nella stanza, questa app non è riuscita a cifrare ciò che invii, quindi sei uscito prima che qualcosa partisse in chiaro. Riprova o usa un browser recente.",
     "offByAdmin": "Disattivato dall'admin",
     "p2p": {
+      "cantReach": "Irraggiungibile",
       "full": "Chiamata piena ({{n}}/{{max}})",
       "fullInfo": "Questa chiamata collega direttamente i dispositivi di tutti, quindi non c'è posto per altri. Riprova quando qualcuno esce.",
       "inCallNames": "Nella chiamata: {{names}}",

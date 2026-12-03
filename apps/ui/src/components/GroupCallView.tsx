@@ -34,6 +34,11 @@ export interface GroupCallParticipant {
   /** Their shared screen carries its sound (a tab's or the system's); false while sharing a screen without it. */
   screenSound?: boolean;
   speaking: boolean;
+  /**
+   * A call with no call node (`useP2PGroupCall`): whether this device reaches them, its own connection to them being
+   * up (`connected`), not yet (`connecting`), or not in time (`failed`). Unset in a call node's room, which reaches all.
+   */
+  reaching?: "connecting" | "connected" | "failed";
   /** What the group's admin took away from them in this call (WISP 602 § Moderation): off until the admin allows it. */
   byAdmin?: { mic: boolean; camera: boolean; screen: boolean };
   /** Played and shown here: the hook attaches none of them to the page itself. */
@@ -275,6 +280,13 @@ function Tile({ person, you, kind, speaking, name, face, menu, whole = false }: 
       <div className={`absolute flex items-center gap-1.5 ${whole ? "bottom-[calc(0.375rem+env(safe-area-inset-bottom))] left-[calc(0.375rem+env(safe-area-inset-left))] right-[calc(0.375rem+env(safe-area-inset-right))]" : "bottom-1.5 inset-x-1.5"}`}>
         {kind === "face" && (person.byAdmin?.mic ? <MutedMark label={t("calls.group.mutedByAdmin")} byAdmin /> : !person.mic && <MutedMark label={t("calls.group.muted")} />)}
         <span dir="auto" className="min-w-0 truncate rounded-md bg-black/60 px-1.5 py-0.5 text-xs text-white">{name}</span>
+        {/* A call with no call node: someone this device has not reached yet, or could not reach (their own
+            connection to them is down), says so on their face, read with their name. */}
+        {kind === "face" && !you && (person.reaching === "connecting" || person.reaching === "failed") && (
+          <span data-testid="group-call-reach" data-reach={person.reaching} className="min-w-0 truncate rounded-md bg-black/60 px-1.5 py-0.5 text-xs text-white">
+            {t(person.reaching === "failed" ? "calls.group.p2p.cantReach" : "calls.connecting")}
+          </span>
+        )}
         {/* What the others get of your screen's sound: all the system plays (but this page), or nothing when the
             browser gave the picture alone (or the sound was left unticked). */}
         {kind === "screen" && you && person.screenSound !== undefined && (

@@ -56,6 +56,7 @@
     "notSealedInfo": "In the room, this app couldn't seal what you send, so you left before anything went out unsealed. Try again, or use a recent browser.",
     "offByAdmin": "Turned off by the admin",
     "p2p": {
+      "cantReach": "Can't reach",
       "full": "Call is full ({{n}}/{{max}})",
       "fullInfo": "This call links everyone's devices directly, so there's no room for more. Try again when someone leaves.",
       "inCallNames": "In the call: {{names}}",

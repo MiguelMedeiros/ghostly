@@ -77,6 +77,14 @@ export const RESEND_MS = 5_000;
 const MAX_RESEND_GAP_MS = 20_000;
 /** How many times an offer (or an answer that did not go) goes again: about 95 s, past the 30 s an unheard member stays in the call. */
 export const MAX_RESENDS = 6;
+/**
+ * How long someone in the call may take to be reached before their tile says this device can't reach them, as a 1:1
+ * call that has not connected by then ends (`useWebRTC`'s 45 s): ICE connects in well under a second, or fails by
+ * itself within about 30 s. The connection keeps trying (its ICE restarts) after that: once through, the tile says so.
+ */
+export const REACH_MS = 45_000;
+/** How long someone reached before may stay lost (ICE disconnected or failed, restarting) before their tile says so, as a 1:1 call's reconnect (30 s). */
+export const REACH_AGAIN_MS = 30_000;
 /** How long trickled ICE candidates wait to share one frame, unless end-of-candidates or the batch bound comes first. */
 const CANDIDATE_FLUSH_MS = 25;
 const MAX_BUFFERED_CANDIDATES = 64;
@@ -134,6 +142,19 @@ interface Outgoing {
   timer?: ReturnType<typeof setTimeout>;
 }
 
+/**
+ * Whether this device reaches someone in the call (their session): `connecting` until their connection's ICE is up,
+ * `connected` while it is, and `failed` once it was not up for `REACH_MS` (`REACH_AGAIN_MS` after it was lost).
+ */
+interface Reach {
+  sessionId: string;
+  state: P2PGroupCallReach;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
+/** How far this device got to someone in a call with no call node (`GroupCallParticipant`'s `reaching`). */
+export type P2PGroupCallReach = NonNullable<GroupCallParticipant["reaching"]>;
+
 type Meter = { read: () => number; stop: () => void } | null;
 
 interface Session {
@@ -154,6 +175,15 @@ interface Session {
    * may still be open, so they restart it rather than offer again. Back in the call, they are asked for that restart.
    */
   lost: Map<string, string>;
+  /** Whether each of the others in the call (`meshPeers`) is reached, by key. */
+  reach: Map<string, Reach>;
+  /**
+   * The call's own status: `connecting` until someone in it is reached (or nobody else is in it, as a call node's room
+   * is joined alone), then `connected`; `failed` when everyone in it could not be reached and nobody was before.
+   */
+  status: "connecting" | "connected" | "failed";
+  /** Someone in the call was reached in this session: a later loss is each tile's to say, not the call's failure. */
+  reached: boolean;
   meters: Map<MediaStreamTrack, Meter>;
   heardAt: Map<string, number>;
   speaking: Set<string>;
@@ -185,6 +215,72 @@ const announce = (s: Session) => {
   if (!s.ended) s.port().sendPresence({ action: "heartbeat", ...presenceOf(s) });
 };
 
+/** Whether this device reaches `peer` (their session): `connecting` while nothing says yet. */
+function reachingOf(s: Session, peer: Pick<P2PGroupCallPeer, "key" | "sessionId">): P2PGroupCallReach {
+  const reach = s.reach.get(peer.key);
+  return reach?.sessionId === peer.sessionId ? reach.state : "connecting";
+}
+
+/** `peer`'s reach, a new one (`connecting`, given `REACH_MS`) for a session not seen before. */
+function reachFor(s: Session, peer: Pick<P2PGroupCallPeer, "key" | "sessionId">): Reach {
+  const had = s.reach.get(peer.key);
+  if (had?.sessionId === peer.sessionId) return had;
+  if (had) clearTimeout(had.timer);
+  const reach: Reach = { sessionId: peer.sessionId, state: "connecting" };
+  s.reach.set(peer.key, reach);
+  giveUpAfter(s, peer.key, reach, REACH_MS);
+  return reach;
+}
+
+/** Not reached within `ms` (its connection never up meanwhile): `failed`, said once. */
+function giveUpAfter(s: Session, key: string, reach: Reach, ms: number): void {
+  reach.timer ??= setTimeout(() => {
+    reach.timer = undefined;
+    if (s.ended || s.reach.get(key) !== reach || reach.state === "failed") return;
+    reach.state = "failed";
+    s.refresh();
+  }, ms);
+}
+
+/**
+ * `link`'s ICE moved: up, its person is reached; failed (a restart follows), a person reached before is being reached
+ * again, given `REACH_AGAIN_MS`, as is one only disconnected (often back by itself, so their tile waits to say it).
+ * True when the tile has something new to say.
+ */
+function reachMoved(s: Session, link: Link): boolean {
+  if (s.ended || s.links.get(link.key) !== link) return false;
+  const reach = reachFor(s, link);
+  const ice = link.pc.iceConnectionState;
+  if (ice === "connected" || ice === "completed") {
+    clearTimeout(reach.timer);
+    reach.timer = undefined;
+    const was = reach.state;
+    reach.state = "connected";
+    return was !== "connected";
+  }
+  if ((ice !== "failed" && ice !== "disconnected") || reach.state === "failed") return false;
+  // Still trying since it was first seen (`REACH_MS` runs), or lost after it was reached.
+  if (reach.state !== "connected" && reach.timer !== undefined) return false;
+  giveUpAfter(s, link.key, reach, REACH_AGAIN_MS);
+  if (ice !== "failed" || reach.state !== "connected") return false;
+  reach.state = "connecting";
+  return true;
+}
+
+/**
+ * The call's status from who is reached: `connected` once anyone is (or nobody else is in the call), and it stays so
+ * while others come, go or are lost, which their tiles say; `failed` when nobody was ever reached and everyone in the
+ * call now could not be.
+ */
+function statusOf(s: Session): Session["status"] {
+  if (s.status === "failed") return "failed";
+  const states = meshPeers(s.port()).map((peer) => reachingOf(s, peer));
+  if (states.includes("connected")) s.reached = true;
+  if (!s.reached && states.length && states.every((state) => state === "failed")) s.status = "failed";
+  else if (s.reached || !states.length) s.status = "connected";
+  return s.status;
+}
+
 function snapshot(s: Session): Snapshot {
   const port = s.port();
   const participants = meshPeers(port).map((peer): GroupCallParticipant => {
@@ -198,6 +294,7 @@ function snapshot(s: Session): Snapshot {
       screen: peer.screen,
       screenSound: peer.screen && !!peer.screenSound,
       speaking: s.speaking.has(peer.key),
+      reaching: reachingOf(s, peer),
       tracks: { audio: rx(MIC, peer.mic), camera: rx(CAMERA, peer.camera), screen: rx(SCREEN, peer.screen), screenAudio: rx(SCREEN_AUDIO, peer.screen && peer.screenSound) },
     };
   });
@@ -399,7 +496,8 @@ function watch(s: Session, link: Link): void {
     clearTimeout(link.downTimer);
     link.downTimer = undefined;
   }
-  s.refresh();
+  // Drawn again only when what its tile says moves: nothing else an ICE change does is drawn.
+  if (reachMoved(s, link)) s.refresh();
 }
 
 const run = (link: Link, step: () => Promise<void>) => {
@@ -418,6 +516,7 @@ function openLink(s: Session, peer: Pick<P2PGroupCallPeer, "key" | "sessionId">,
     localCandidates: [], remoteCandidates, queue: Promise.resolve(),
   };
   s.links.set(peer.key, link);
+  reachFor(s, peer);
   pc.onicecandidate = (event) => {
     if (s.ended || s.links.get(link.key) !== link) return;
     const candidate = event.candidate?.candidate;
@@ -567,6 +666,13 @@ function reconcile(s: Session): void {
   if (s.ended) return;
   const port = s.port();
   const wanted = meshPeers(port);
+  for (const [key, reach] of [...s.reach]) {
+    if (wanted.some((p) => p.key === key && p.sessionId === reach.sessionId)) continue;
+    clearTimeout(reach.timer);
+    s.reach.delete(key);
+  }
+  // Each one in the call is given `REACH_MS` from now, whether this side offers or waits for their offer.
+  for (const peer of wanted) reachFor(s, peer);
   for (const link of [...s.links.values()]) {
     if (wanted.some((p) => p.key === link.key && p.sessionId === link.sessionId)) continue;
     if (!link.offerer) s.lost.set(link.key, link.sessionId);
@@ -683,6 +789,8 @@ function endSession(s: Session): void {
   s.offers.clear();
   s.earlyCandidates.clear();
   s.lost.clear();
+  for (const reach of s.reach.values()) clearTimeout(reach.timer);
+  s.reach.clear();
   port.sendPresence({ action: "leave", ...presenceOf(s) });
   if (s.local[SCREEN] && s.screenEnded) s.local[SCREEN].removeEventListener("ended", s.screenEnded);
   for (const track of new Set([...s.local, s.micTrack])) track?.stop();
@@ -719,6 +827,7 @@ export function useP2PGroupCall(port: P2PGroupCallPort | null): GroupCall {
       id: sessionId(), config: callRtcConfig(first.iceServers ?? [], { relayOnly: first.relayOnly === true }), ended: false,
       local: [null, null, null, null], micTrack: null, links: new Map(), offers: new Map(), earlyCandidates: new Map(), lost: new Map(), meters: new Map(), heardAt: new Map(),
       speaking: new Set(), activeSpeaker: null, screenEnded: null, screenAsking: false, cameraAsking: false, micAsking: null, port: () => latest.current!, refresh: () => {},
+      reach: new Map(), status: "connecting", reached: false,
     };
     setError(null);
     // Nothing to relay through: any connection would hand the others this device's address.
@@ -729,12 +838,16 @@ export function useP2PGroupCall(port: P2PGroupCallPort | null): GroupCall {
       return;
     }
     session.current = s;
+    // "Connected" (said to a screen reader, and the call's time running) once someone in it is reached, not at the
+    // join; nobody reachable, "failed": the call's button leaves it and says why (`calls.noPath`).
     s.refresh = () => {
-      if (live && !s.ended) setState(snapshot(s));
+      if (!live || s.ended) return;
+      setState(snapshot(s));
+      setStatus(statusOf(s));
     };
     const stop = first.subscribeSignals((msg) => onSignal(s, msg));
     first.sendPresence({ action: "join", ...presenceOf(s) });
-    setStatus("connected");
+    setStatus("connecting");
     setJoinAsking(true);
     reconcile(s);
     s.refresh();
