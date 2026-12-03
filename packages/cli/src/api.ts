@@ -400,16 +400,17 @@ export function dhtOnlyOf(link: LinkView, ctx?: ApiContext): DhtOnly {
 /**
  * Why my pin (or unpin) in a 1:1 chat does not go by itself, or undefined (waitNotice.ts `pinWaitsNote`): the chat is
  * on the DHT only, and a pin goes on a live session only. Read as the chat is now: the contact's choice may have come
- * since, or the chat left the DHT only. A chat nobody joined says that instead (`keptForJoin`, `goesOn`).
+ * since, or the chat left the DHT only. A chat nobody joined says that instead (`keptForJoin`, `goesOn`). The chat's
+ * view alone: a pin through a daemon is pending until the contact confirms it, so each one built every chat's for this.
  */
 function pinWaitsLive(ctx: ApiContext, linkId: string, ref: string, remove: boolean): string | undefined {
-  const link = state(ctx).links.find((l) => l.id === linkId);
+  const link = node(ctx).chatView(linkId);
   return link && !nobodyJoined(link) ? pinWaitsNote(dhtOnlyOf(link, ctx), ref, remove) : undefined;
 }
 
 /** Why my removal of a message in a 1:1 chat does not go by itself, or undefined (waitNotice.ts `removalWaitsNote`), as `pinWaitsLive`. */
 function removalWaitsLive(ctx: ApiContext, linkId: string, ref: string): string | undefined {
-  const link = state(ctx).links.find((l) => l.id === linkId);
+  const link = node(ctx).chatView(linkId);
   return link && !nobodyJoined(link) ? removalWaitsNote(dhtOnlyOf(link, ctx), ref) : undefined;
 }
 
@@ -421,7 +422,7 @@ function removalWaitsLive(ctx: ApiContext, linkId: string, ref: string): string 
  */
 function dhtOnlyTimeout(ctx: ApiContext, chat: string, text: string, ref: string, ms: number, error: unknown): unknown {
   if (!(error instanceof CliError) || error.code !== "timeout" || error.details?.delivery !== "waiting") return error;
-  const link = state(ctx).links.find((l) => l.id === chat);
+  const link = node(ctx).chatView(chat);
   const note = link && dhtOnlyWait(link, text, ref, ctx);
   return note ? new CliError("timeout", `${ended(ctx, ms)}: the message is waiting. ${note}`, { ...error.details, note }) : error;
 }
@@ -447,7 +448,7 @@ function offLive(ctx: ApiContext, link: LinkView): { held: number } | { refusal:
  */
 function liveNeverCame(ctx: ApiContext, linkId: string, ref: string, error: unknown): unknown {
   if (!(error instanceof CliError) || error.code !== "timeout" || error.details) return error;
-  const link = state(ctx).links.find((l) => l.id === linkId);
+  const link = node(ctx).chatView(linkId);
   const off = link && offLive(ctx, link);
   if (!off) return error;
   const why = "held" in off ? heldWords(off.held, ref, "it goes live", ctx.mode === "one-shot") : off.refusal.message;
