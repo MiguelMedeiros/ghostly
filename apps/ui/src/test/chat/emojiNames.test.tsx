@@ -112,6 +112,16 @@ describe("the emoji search and names in the app's language", () => {
     }
   });
 
+  it("puts the emoji an English word names first in English, as in the other languages", () => {
+    // In English every match tied and only where the word first appeared ranked it: "car" found 🥕 Carrot first, "sun"
+    // 😎, "moon" 🥮 Moon Cake, and ❤️ came 7th for "heart". (🌔's id is "moon".)
+    for (const [word, native] of [["car", "🚗"], ["sun", "☀️"], ["heart", "❤️"], ["moon", "🌔"]]) {
+      expect(searchEmoji(word!, "en")[0], word).toBe(emojiOf(native!));
+    }
+    expect(searchEmoji("rain", "en").slice(0, 3)).not.toContain(emojiOf("🧠"));
+    expect(searchEmoji("party", "en")[0]).toBe(emojiOf("🥳"));
+  });
+
   it("still puts the app language's own words first in Japanese and Chinese, where they are not split by spaces", async () => {
     await loadEmojiNames("ja");
     await loadEmojiNames("zh");
@@ -132,6 +142,18 @@ describe("the emoji search and names in the app's language", () => {
     expect(searchEmoji("イイネ", "ja")).toContain(emojiOf("👍"));
     // The voicing marks still tell words apart.
     expect(searchEmoji("ばーと", "ja")).not.toContain(heart());
+  });
+
+  it("finds Arabic words typed with Arabic-Indic digits, ه for ة and ي for ى, as many type them", async () => {
+    // CLDR writes "قطة" and "مستشفى", the keycaps and 💯 with ASCII digits: "قطه", "مستشفي" and "١٠٠" found nothing.
+    await loadEmojiNames("ar");
+    expect(searchEmoji("١٠٠", "ar")[0]).toBe(emojiOf("💯"));
+    expect(searchEmoji("٣", "ar")).toContain(emojiOf("3️⃣"));
+    expect(searchEmoji("قطه", "ar")).toEqual(searchEmoji("قطة", "ar"));
+    expect(searchEmoji("قطه", "ar")[0]).toBe(emojiOf("🐈"));
+    expect(searchEmoji("قبله", "ar")).toEqual(searchEmoji("قبلة", "ar"));
+    expect(searchEmoji("قبله", "ar")).not.toEqual([]);
+    expect(searchEmoji("مستشفي", "ar")).toContain(emojiOf("🏥"));
   });
 
   it("has a name for every emoji of the set in every language (npm run sync:emoji-names after updating either)", () => {

@@ -548,7 +548,19 @@ interface Entry {
   record: FileTransferRecord;
   out?: Outgoing;
   in?: Incoming;
+  /** Its place among the chat's files (`ChatFiles.place`): the order they came in, which goes first when turns free up. */
+  order?: number;
+  /** What it adds to `ChatFiles.takenEnded`, as of its last `track`. */
+  takenEnded?: number;
 }
+
+/** A file received here taken without asking that is kept, or on its way: what counts against the contact's limit. */
+const countsUnasked = (record: FileTransferRecord): boolean =>
+  record.direction === "in" && !record.consented && record.state !== "asking" && record.state !== "failed" && record.state !== "declined" && record.state !== "cancelled";
+
+/** A file arriving that holds one of the turns of the files arriving at once (`maxActiveIncoming`). */
+const arriving = (entry: Entry): boolean =>
+  entry.record.direction === "in" && (entry.record.state === "active" || entry.record.state === "verifying" || !!entry.in?.starting);
 
 const key = (direction: "in" | "out", id: string) => `${direction}:${id}`;
 const isInt = (value: unknown, max = Number.MAX_SAFE_INTEGER): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= max;
@@ -641,6 +653,18 @@ export class ChatFiles {
    */
   private readonly unended = new Set<Entry>();
   /**
+   * Bytes of the files that ended here taken without asking (`takenUnasked`), kept as they end, come back, or go: each
+   * offer added up every file the chat ever had.
+   */
+  private takenEnded = 0;
+  /** The next file's place (`Entry.order`). */
+  private places = 0;
+  /**
+   * Incoming files whose target is being opened (`startIncoming`), each by what it was opened for: one cancelled
+   * meanwhile still holds its turn until that settles, and is no longer among `unended`.
+   */
+  private readonly opening = new Map<Incoming, Entry>();
+  /**
    * Files sent from here, not ended, that the contact was offered (not `queued`): what its receiver counts among a
    * contact's unfinished files (`maxUnfinishedIncoming`). Offered all at once, 300 files lost the 41 past its limit
    * (`too-many`): the rest wait here as `queued`, and go as these end (`offerNext`).
@@ -688,10 +712,19 @@ export class ChatFiles {
       if (record.direction === "out") entry.out = { next: record.confirmed, sent: 0, generation: 0, sends: [] };
       else entry.in = { written: record.confirmed, stored: record.confirmed, acked: record.confirmed, checkpointed: record.confirmed, writing: Promise.resolve(), quietState: record.state };
       const replaced = this.entries.get(key(record.direction, record.id));
-      if (replaced) { this.unended.delete(replaced); this.there.delete(replaced); }
-      this.entries.set(key(record.direction, record.id), entry);
+      this.place(entry, replaced);
+      if (replaced) this.track(replaced);
       this.track(entry);
     }
+  }
+
+  /**
+   * Puts a file among the chat's. One that replaces another keeps its place, as in `entries`: the files waiting their
+   * turn go in that order (`startNext`), read from `unended`, whose own order is when each last came back.
+   */
+  private place(entry: Entry, replaced?: Entry): void {
+    entry.order = replaced?.order ?? this.places++;
+    this.entries.set(key(entry.record.direction, entry.record.id), entry);
   }
 
   get live(): boolean { return this.attached; }
@@ -714,10 +747,8 @@ export class ChatFiles {
   }
   /** Bytes of the files received here that were taken without asking and are kept (or on their way). */
   takenUnasked(): number {
-    let taken = 0;
-    for (const { record } of this.entries.values()) {
-      if (record.direction === "in" && !record.consented && record.state !== "asking" && record.state !== "failed" && record.state !== "declined" && record.state !== "cancelled") taken += record.file.size;
-    }
+    let taken = this.takenEnded;
+    for (const { record } of this.unended) if (countsUnasked(record)) taken += record.file.size;
     return taken;
   }
   get(direction: "in" | "out", id: string): FileTransferRecord | undefined {
@@ -771,13 +802,18 @@ export class ChatFiles {
 
   /**
    * Keeps `unended` to the entries of this chat not ended. Each change of a record's state is reported (`changed`),
-   * so that is where a file that ended leaves it, and one taken or sent again comes back.
+   * so that is where a file that ended leaves it, and one taken or sent again comes back. A file that ended adds what
+   * it counts to `takenEnded` here, and takes it back once it comes back or leaves the chat.
    */
   private track(entry: Entry): void {
-    if (!transferEnded(entry.record) && this.entries.get(key(entry.record.direction, entry.record.id)) === entry) this.unended.add(entry);
+    const current = this.entries.get(key(entry.record.direction, entry.record.id)) === entry;
+    if (!transferEnded(entry.record) && current) this.unended.add(entry);
     else this.unended.delete(entry);
     if (entry.out && this.unended.has(entry) && entry.record.state !== "queued" && !entry.out.unoffered) this.there.add(entry);
     else this.there.delete(entry);
+    const taken = current && !this.unended.has(entry) && countsUnasked(entry.record) ? entry.record.file.size : 0;
+    this.takenEnded += taken - (entry.takenEnded ?? 0);
+    entry.takenEnded = taken;
   }
 
   private send(frame: Record<string, unknown>): boolean {
@@ -913,7 +949,7 @@ export class ChatFiles {
       record: { id: file.id, direction: "out", file, state: "queued", confirmed: 0, since: this.now(), ...(digest && { digest }) },
       out: { next: 0, sent: 0, generation: 0, sends: [] },
     };
-    this.entries.set(key("out", file.id), entry);
+    this.place(entry);
     this.changed(entry);
     this.offerIfRoom(entry);
     return { ...entry.record };
@@ -1114,16 +1150,30 @@ export class ChatFiles {
 
   // ─── Receiving ──────────────────────────────────────────────────────────
 
+  // Read from the files not ended (`unended`): an offer, and each file that ended arriving, read every file the chat
+  // ever had, at 100,000 files about 10 ms an offer.
   private waitingOffers(): number {
-    return [...this.entries.values()].filter((e) => e.record.direction === "in" && e.record.state === "asking").length;
+    let count = 0;
+    for (const { record } of this.unended) if (record.direction === "in" && record.state === "asking") count++;
+    return count;
   }
 
   private unfinishedIncoming(): number {
-    return [...this.entries.values()].filter((e) => e.record.direction === "in" && !transferEnded(e.record)).length;
+    let count = 0;
+    for (const { record } of this.unended) if (record.direction === "in" && !transferEnded(record)) count++;
+    return count;
   }
 
   private activeIncoming(except: Entry): number {
-    return [...this.entries.values()].filter((e) => e !== except && e.record.direction === "in" && (e.record.state === "active" || e.record.state === "verifying" || e.in?.starting)).length;
+    let count = 0;
+    for (const entry of this.unended) if (entry !== except && arriving(entry)) count++;
+    // One that ended while its target opened holds its turn until that settles (`startIncoming`).
+    for (const [incoming, entry] of this.opening) {
+      // Taken again from the start, or gone from the chat: it never counts again.
+      if (entry.in !== incoming || this.entries.get(key("in", entry.record.id)) !== entry) { this.opening.delete(incoming); continue; }
+      if (entry !== except && incoming.starting && !this.unended.has(entry)) count++;
+    }
+    return count;
   }
 
   /**
@@ -1166,8 +1216,10 @@ export class ChatFiles {
       return;
     }
     incoming.starting = true;
+    this.opening.set(incoming, entry);
     void this.target(entry).then(() => {
       incoming.starting = false;
+      this.opening.delete(incoming);
       // Ended, paused (here or by its sender) or cut off while it opened: its turn goes to the next one.
       if (transferEnded(entry.record) || !this.attached || entry.record.state === "paused") { this.startNext(); return; }
       entry.record.state = "active";
@@ -1179,6 +1231,7 @@ export class ChatFiles {
       this.armNudge(entry);
     }, (error) => {
       incoming.starting = false;
+      this.opening.delete(incoming);
       this.end(entry, "failed", storeFailure(error));
       this.send({ t: "pf-refuse", id: entry.record.id, why: "no-room" });
       this.startNext();
@@ -1190,7 +1243,13 @@ export class ChatFiles {
    * each end, n files at once made about n²/2 frames, and their sender stored its record for each.
    */
   private startNext(): void {
-    for (const entry of this.entries.values()) {
+    // Not attached, none starts (`startIncoming`).
+    if (!this.attached) return;
+    // In the order the files came in (`place`), as before when it read every file the chat had.
+    const waiting: Entry[] = [];
+    for (const entry of this.unended) if (entry.record.direction === "in" && entry.record.state === "queued" && !entry.in!.starting) waiting.push(entry);
+    if (waiting.length > 1) waiting.sort((a, b) => a.order! - b.order!);
+    for (const entry of waiting) {
       if (entry.record.direction !== "in" || entry.record.state !== "queued" || entry.in!.starting) continue;
       if (this.activeIncoming(entry) >= FILE_LIMITS.maxActiveIncoming) return;
       this.startIncoming(entry);
@@ -1265,7 +1324,7 @@ export class ChatFiles {
         ...(decision !== "ask" && { agreed: true }), ...(paused && decision !== "ask" && { pausedBy: "peer" as const }) },
       in: { written: 0, stored: 0, acked: 0, checkpointed: 0, writing: Promise.resolve() },
     };
-    this.entries.set(key("in", id), entry);
+    this.place(entry);
     this.changed(entry);
     if (decision === "ask") this.send({ t: "pf-wait", id, why: "consent" });
     else if (!paused) this.startIncoming(entry);
@@ -1620,7 +1679,7 @@ export class ChatFiles {
     const entry = this.entries.get(key("in", id));
     if (!entry || transferEnded(entry.record)) return;
     this.entries.delete(key("in", id));
-    this.unended.delete(entry);
+    this.track(entry);
     const incoming = entry.in!;
     entry.record.state = "failed";
     clearTimeout(incoming.timer);
@@ -1728,6 +1787,7 @@ export class ChatFiles {
     if (!entry) return;
     if (!transferEnded(entry.record)) this.cancel(direction, id);
     this.entries.delete(key(direction, id));
-    this.unended.delete(entry);
+    // Out of `unended`, and what it counted among the files taken without asking with it.
+    this.track(entry);
   }
 }

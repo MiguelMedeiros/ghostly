@@ -21,11 +21,13 @@ export interface Emoji {
  * Words as search compares them: compatibility forms joined (full-width letters, half-width kana, Arabic presentation
  * forms), Latin accents and Arabic vowel marks dropped (so "coracao" finds "coração" and "أ" is "ا"), lower case,
  * katakana as hiragana: an input method shows "ねこ" until it is converted, and CLDR writes "ネコ" (but "いいね").
- * The kana's voicing marks stay: "ハ" and "バ" are different words.
+ * The kana's voicing marks stay: "ハ" and "バ" are different words. Arabic-Indic digits are ASCII ones ("١٠٠" is
+ * "100", as CLDR writes it), and the letters many type for one another are one: "ة" is "ه", "ى" is "ي".
  */
 const fold = (text: string) =>
   text.normalize("NFKD").replace(/[\u0300-\u036f\u064b-\u065f\u0670]/g, "").normalize("NFC").toLowerCase().replace(/œ/g, "oe").replace(/æ/g, "ae")
-    .replace(/[ァ-ヶ]/g, (kana) => String.fromCharCode(kana.charCodeAt(0) - 0x60));
+    .replace(/[ァ-ヶ]/g, (kana) => String.fromCharCode(kana.charCodeAt(0) - 0x60))
+    .replace(/[٠-٩]/g, (digit) => String(digit.charCodeAt(0) - 0x660)).replace(/ة/g, "ه").replace(/ى/g, "ي");
 
 export interface EmojiCategory {
   id: string;
@@ -218,7 +220,7 @@ const englishTier = (emoji: Emoji, typed: string, tier: number) =>
  * the words match (the name being them, then starting with them, then whole words, then words' starts, then inside
  * other words; an English name or id that starts with an inflection of them counts as starting with them, `englishTier`),
  * each emoji by its better language: so "car" still finds 🚗 near the top in Spanish, where every face is "cara …". The app's language wins a tie, and then the earlier the match, the higher. In English, or until the
- * language's names are here, only the earliest match counts, as English search always did.
+ * language's names are here, English is ranked so too: "car" finds 🚗 before 🥕 Carrot.
  */
 export function searchEmoji(query: string, language: Language = "en", limit = 96): Emoji[] {
   const words = fold(query).trim().split(/\s+/).filter(Boolean);
@@ -231,7 +233,7 @@ export function searchEmoji(query: string, language: Language = "en", limit = 96
     const inLanguage = local && matchOf(local.search, words);
     const inEnglish = matchOf(emoji.search, words);
     if (local && inLanguage) inLanguage.tier = nameTier(local.label, typed, inLanguage.tier);
-    if (inEnglish) inEnglish.tier = tiered ? englishTier(emoji, typed, inEnglish.tier) : 0;
+    if (inEnglish) inEnglish.tier = englishTier(emoji, typed, inEnglish.tier);
     if (inLanguage && (!inEnglish || inLanguage.tier <= inEnglish.tier)) found.push({ emoji, english: 0, ...inLanguage });
     else if (inEnglish) found.push({ emoji, english: 1, ...inEnglish });
   }

@@ -1590,7 +1590,7 @@ describe("a pending chat's invite code is a secret", () => {
 
 // A chat or a group with no message yet answered `lastMessageAt: 0` (1970), where every other time not reached yet is null.
 describe("lastMessageAt", () => {
-  it("is null for a chat or a group with no message yet, which list after those with one", async () => {
+  it("is null for a chat or a group with no message yet, which list after a message newer than they are", async () => {
     const { ctx, node } = fake();
     const state = node.getState();
     node.getState = () => ({ ...state,
@@ -1602,6 +1602,19 @@ describe("lastMessageAt", () => {
     const groups = (await callApi(ctx, "group.list", {}) as { groups: { id: string; lastMessageAt: number | null }[] }).groups;
     expect(groups.map((g) => [g.id, g.lastMessageAt])).toEqual([["g-old", 40], ["g-new", null]]);
     expect(await callApi(ctx, "group.get", { group: "g-new" })).toMatchObject({ lastMessageAt: null });
+  });
+
+  // As the app places them: a chat or a group made after another one's last message lists before it, message or not.
+  it("lists a chat or a group made after another one's last message first, newest by message or creation", async () => {
+    const { ctx, node } = fake();
+    const state = node.getState();
+    node.getState = () => ({ ...state,
+      links: [link("bob", { createdAt: 2, lastMessageAt: 40 }), link("zed", { createdAt: 50, inviteCode: "ghostly1x", pairing: { status: "waiting" } } as never), link("ann", { createdAt: 30 })],
+      groups: [{ ...group, id: "crew", createdAt: 2, lastMessageAt: 40 }, { ...group, id: "fresh", createdAt: 50 }, { ...group, id: "quiet", createdAt: 30 }] });
+    const chats = (await callApi(ctx, "chat.list", {}) as { chats: { id: string }[] }).chats;
+    expect(chats.map((c) => c.id)).toEqual(["zed", "bob", "ann"]);
+    const groups = (await callApi(ctx, "group.list", {}) as { groups: { id: string }[] }).groups;
+    expect(groups.map((g) => g.id)).toEqual(["fresh", "crew", "quiet"]);
   });
 });
 
