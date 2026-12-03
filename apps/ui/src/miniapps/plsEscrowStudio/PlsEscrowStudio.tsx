@@ -138,6 +138,8 @@ export function PlsEscrowStudio({
   // A send to the chat that failed: an error with what to do next, never a line in the status that says what went right.
   const [sendError, setSendError] = useState<SendFailure | null>(null);
   const [sendingToChat, setSendingToChat] = useState(false);
+  // Where Protected Payment, hidden under Developer tools, says what its request comes to (sent, or an invitee's no).
+  const [paymentNotices, setPaymentNotices] = useState<HTMLDivElement | null>(null);
 
   // Market directory sources: seeded BIP-340 demo listings + chat/group message scans + user imports/publications
   const [marketEntries, setMarketEntries] = useState<readonly unknown[]>(() => [...getSeededDemoMarketListings()]);
@@ -521,6 +523,7 @@ export function PlsEscrowStudio({
           onClose={onClose}
           s={s}
           language={language}
+          noticeSlot={mode === "simple" ? null : paymentNotices}
         />
       </div>
       {mode === "advanced" && (
@@ -572,6 +575,9 @@ export function PlsEscrowStudio({
               </p>
             )}
           </div>
+
+          {/* Protected Payment's own notices, outside its hidden body so they are seen and read out here too. */}
+          <div ref={setPaymentNotices} data-testid="pls-studio-payment-notices" className="min-w-0 space-y-3.5" />
 
           {/* 4-View Navigation Tabs (2x2 on narrow phones, 4-across on >=640px) */}
           <div

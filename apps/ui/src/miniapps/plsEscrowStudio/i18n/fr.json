@@ -217,6 +217,7 @@
     "waitingForTwo": "Invitations envoyées. La demande part dès que {{seller}} et {{mediator}} rejoignent le groupe ; gardez cet écran ouvert d’ici là.",
     "inviteFailed": "Impossible d’inviter {{name}} dans le groupe. Réessayez.",
     "inviteDeclined": "{{name}} ne rejoint pas le groupe, la demande n’a donc pas été envoyée.",
+    "sentInGroup": "La demande a été envoyée dans {{group}}.",
     "arbitratorSelectLabel": "Arbitre",
     "arbitratorOpen": "Tout membre du groupe",
     "arbitratorInviteLater": "Inviter plus tard",

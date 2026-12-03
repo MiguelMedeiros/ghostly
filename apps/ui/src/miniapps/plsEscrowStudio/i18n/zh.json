@@ -217,6 +217,7 @@
     "waitingForTwo": "邀请已发送。{{seller}} 和 {{mediator}} 一加入群组，请求就会发出；在此之前请保持此页面打开。",
     "inviteFailed": "无法邀请 {{name}} 加入群组。请重试。",
     "inviteDeclined": "{{name}} 不会加入群组，因此请求未发送。",
+    "sentInGroup": "请求已在 {{group}} 中发出。",
     "arbitratorSelectLabel": "仲裁人",
     "arbitratorOpen": "群内任意成员",
     "arbitratorInviteLater": "稍后邀请",
