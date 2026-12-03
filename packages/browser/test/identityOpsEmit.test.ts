@@ -80,7 +80,28 @@ describe("an identity change in one chat", () => {
     };
     const none = await perEmit(0);
     expect(await perEmit(4)).toBe(none);
-    // The contacts' verified proofs are still looked over, once for the public profiles and once for their posts.
+    // The contacts' verified proofs are looked over by the public profiles and their posts once the changes pause (below).
     expect(none).toBeLessThanOrEqual(20 * 6);
+  });
+
+  /**
+   * Removing a proof withdraws it from every chat it is shared in, one write each, and each write is a change of that
+   * chat's identities: the public profiles and their posts went over every chat's proofs again after each one, every chat
+   * read twice per chat (7 s at 2,000 chats whose contacts each shared a proof). They drop what is no longer theirs once
+   * the writes pause.
+   */
+  it("reads each chat a few times when a proof shared in every chat is removed", async () => {
+    const { ops, own, reads } = await engine(200);
+    const prunes = vi.spyOn(ops.publicProfiles, "prune");
+    const posts = vi.spyOn(ops.publicActivity, "prune");
+    reads.count = 0;
+    await ops.identities.remove({ id: own[0] });
+    expect(reads.count).toBeLessThanOrEqual(200 * 10);
+    expect(ops.identities.views().map(v => v.id)).toEqual(own.slice(1));
+    // Still dropped, once the removal's writes are done.
+    await vi.waitFor(() => expect(posts).toHaveBeenCalled());
+    expect(prunes).toHaveBeenCalled();
+    expect(posts.mock.calls.length).toBeLessThanOrEqual(2);
+    ops.did.stop(); ops.publicProfiles.stop();
   });
 });
