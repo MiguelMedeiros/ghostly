@@ -742,10 +742,10 @@ const METHODS: Record<string, Method> = {
     const seen = kept && ctx.mode === "one-shot" ? await keepOneShot(ctx, { linkId: link.id }, kept, open) : true;
     // Ended with nobody to see it: off, as a stop answers.
     const on = typing && seen;
-    const now = state(ctx);
+    // A bot types before each reply: its chat's view and the setting alone, not every chat's view (~70 ms at 2,000).
     return {
       chat: link.id, typing: on, ...(on ? { kind } : {}), ...(on && status ? { status } : {}),
-      live: open(now), sendTyping: now.settings.sendTyping !== false, ...(on && until ? { until } : {}),
+      live: node(ctx).chatView(link.id)?.dataLink === "open", sendTyping: settingsOf(ctx).sendTyping !== false, ...(on && until ? { until } : {}),
       ...oneShotTypingNote(ctx, typing, !!kept, seen),
     };
   },

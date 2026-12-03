@@ -138,6 +138,46 @@ describe("an identity command", () => {
   });
 });
 
+describe("file list and chat typing on a chat or group named by its id", () => {
+  /**
+   * What a bot polls (`file list`) and runs before each reply (`chat typing`): the chat's or group's view alone and the
+   * engine's transfers, never the whole state. `file list` built every chat's view twice (once to find the chat, once
+   * for the transfers), ~140 ms at 2,000 chats; `chat typing` once, for its chat's link and a setting.
+   */
+  it("builds no engine state", async () => {
+    const { ctx, node } = fake();
+    const sentFile = { linkId: "chat1", id: "me_2", text: "", sender: "me", timestamp: 2, file: { id: "chat1-out-f1", name: "a.txt", size: 3, mime: "text/plain" } };
+    const groupFile = { linkId: "group:crew", id: "gm_2", text: "", sender: "me", timestamp: 3, file: { id: "group-crew-out-f2", name: "b.txt", size: 4, mime: "text/plain" } };
+    const moving = { state: "transferring", stage: "sending", transferred: 1, size: 3, direction: "out" };
+    Object.assign(node, {
+      fileMessages: vi.fn(async (linkId: string) => (linkId === "chat1" ? [sentFile] : linkId === "group:crew" ? [groupFile] : [])),
+      transfers: new Map([["chat1-out-f1", moving]]),
+      setTyping: vi.fn(),
+    });
+    Object.assign(node.getState(), { transfers: { "chat1-out-f1": moving } });
+    Object.assign(node.chatView("chat1")!, { dataLink: "open" });
+    const builds = async (method: string, params: Record<string, unknown>) => {
+      node.getState.mockClear();
+      const answer = await callApi(ctx, method, params);
+      return { answer, builds: node.getState.mock.calls.length };
+    };
+    expect(await builds("file.list", { chat: "chat1" })).toEqual({
+      answer: { chat: "chat1", files: [{ messageId: "me_2", from: "me", timestamp: 2, file: sentFile.file, transfer: moving }] },
+      builds: 0,
+    });
+    expect(await builds("file.list", { chat: "group:crew" })).toMatchObject({
+      answer: { group: "crew", files: [{ messageId: "gm_2", file: { id: "group-crew-out-f2" }, transfer: null }] },
+      builds: 0,
+    });
+    expect(await builds("chat.typing", { chat: "chat1" })).toMatchObject({ answer: { chat: "chat1", typing: true, live: true, sendTyping: true }, builds: 0 });
+    (node.getSettings() as { sendTyping?: boolean }).sendTyping = false;
+    expect(await builds("chat.typing", { chat: "chat2" })).toMatchObject({ answer: { chat: "chat2", live: false, sendTyping: false }, builds: 0 });
+    // By its name, the list is read once.
+    expect(await builds("file.list", { chat: "Friend 1" })).toMatchObject({ answer: { chat: "chat1" }, builds: 1 });
+    expect(await builds("file.list", { chat: "Crew" })).toMatchObject({ answer: { group: "crew" }, builds: 1 });
+  });
+});
+
 describe("a command reading a setting", () => {
   it("builds no engine state", async () => {
     const { ctx, node } = fake();
