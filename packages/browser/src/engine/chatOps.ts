@@ -425,6 +425,9 @@ export class ChatOps {
     const shown = this.reactionNotes.get(chat);
     if (emoji) {
       if (shown && shown.at > at && !(shown.message === message.id && shown.by === by)) {
+        // Older than the line: the notes kept before it that are older still leave, so past the newer ones the history is read and finds it.
+        const before = this.reactionNotesBefore.get(chat);
+        if (before) this.reactionNotesBefore.set(chat, before.filter(n => n.at > at));
         this.reactionNotesWhole.delete(chat);
         return;
       }

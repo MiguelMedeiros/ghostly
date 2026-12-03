@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createIdentity, createLink, identityFromSeedB64 } from "@ghostly/core";
-import { CHAT_BOOT_WINDOW } from "../src/engine/nodeTypes";
+import { CHAT_BOOT_WINDOW, REACTION_NOTES_KEPT } from "../src/engine/nodeTypes";
 import { EngineServer } from "../src/engine/server";
 import { db } from "../src/engine/db";
 import { STORES, transact } from "../src/shared/idb";
@@ -85,6 +85,54 @@ it("after a start, taking back two reactions in a row to older messages reads th
   expect(await node.react({ linkId: id, messageId: "peer_1", emoji: "" })).toEqual({ error: null });
   expect(line(node)).toMatchObject({ emoji: "❤️", message: "peer_0" });
   expect(whole.mock.calls.filter(([chat]) => chat === id)).toHaveLength(1);
+}, 60_000);
+
+/** A long chat whose oldest rows hold my `emojis`, at `at` +1 s, +3 s, +5 s…, the last one the line the chat list showed. */
+async function seedReactions(id: string, at: number, emojis: readonly string[]) {
+  const when = (i: number) => at + (2 * i + 1) * 1000;
+  await db.putLink({ ...createLink().mine, id, profile: "paired-chat/1", participationSeed: createIdentity().seedB64, createdAt: 1, pairedPeerKey: identityFromSeedB64(createIdentity().seedB64).pubKeyZ32, reactionShown: { message: `peer_${emojis.length - 1}`, by: "me", emoji: emojis.at(-1)!, at: when(emojis.length - 1) } });
+  for (let i = 0; i < CHAT_BOOT_WINDOW + 44; i++) {
+    const reactions = i < emojis.length ? { me: { e: emojis[i], n: 1, at: when(i) } } : undefined;
+    await db.putMessage({ linkId: id, id: `peer_${i}`, wireId: `w${String(i).padStart(15, "0")}`, text: `hello ${i}`, sender: "peer", timestamp: at - 86_400_000 + i * 1000, via: "datalink", ...(reactions && { reactions }) });
+  }
+}
+
+it("after a start, a reaction synced from my other device older than the line is shown once the newer ones are taken back", async () => {
+  const id = "chat-long-synced", at = Date.now() - 3_600_000;
+  // 😮 at +1 s, 🎉 at +3 s, 👍 at +5 s: the line 👍.
+  await seedReactions(id, at, ["😮", "🎉", "👍"]);
+  const node = await start();
+  const line = () => node.getState().links.find((link) => link.id === id)?.lastReaction;
+  expect(line()).toMatchObject({ emoji: "👍", message: "peer_2" });
+
+  expect(await node.react({ linkId: id, messageId: "peer_2", emoji: "" })).toEqual({ error: null });
+  expect(line()).toMatchObject({ emoji: "🎉", message: "peer_1" });
+
+  // My other device's 😎 at +2 s on another old row: older than the line, so not shown yet; next once 🎉 is taken back.
+  const row = await db.patchMessage(id, "peer_3", () => ({ reactions: { me: { e: "😎", n: 1, at: at + 2000 } } }));
+  await node.chatOps.noteSyncedReaction(id, row!, "me", "😎", at + 2000);
+  expect(line()).toMatchObject({ emoji: "🎉", message: "peer_1" });
+  expect(await node.react({ linkId: id, messageId: "peer_1", emoji: "" })).toEqual({ error: null });
+  expect(line()).toMatchObject({ emoji: "😎", message: "peer_3" });
+}, 60_000);
+
+it("after a start, the reactions kept from a take-back's whole read are the latest few, each read again from its row", async () => {
+  const id = "chat-long-many", at = Date.now() - 3_600_000;
+  const emojis = ["😀", "😁", "😂", "🤣", "😃", "😄", "😅", "😆", "😉", "😊", "😋", "😎"];
+  await seedReactions(id, at, emojis);
+  const node = await start();
+  const line = () => node.getState().links.find((link) => link.id === id)?.lastReaction;
+  expect(line()).toMatchObject({ emoji: "😎", message: `peer_${emojis.length - 1}` });
+
+  // The first take-back reads the chat whole; of the eleven before it, only the latest REACTION_NOTES_KEPT are kept.
+  expect(await node.react({ linkId: id, messageId: `peer_${emojis.length - 1}`, emoji: "" })).toEqual({ error: null });
+  expect(line()).toMatchObject({ emoji: "😋", message: `peer_${emojis.length - 2}` });
+  expect(node.reactionNotesBefore.get(id)?.length).toBe(REACTION_NOTES_KEPT);
+
+  // The one before the line is gone from its row since (taken back by another way): the next take-back skips it.
+  await db.patchMessage(id, `peer_${emojis.length - 3}`, () => ({ reactions: { me: { e: "", n: 2, at: at + 60_000 } } }));
+  expect(await node.react({ linkId: id, messageId: `peer_${emojis.length - 2}`, emoji: "" })).toEqual({ error: null });
+  expect(line()).toMatchObject({ emoji: "😉", message: `peer_${emojis.length - 4}` });
 }, 60_000);
 
 it("shows a kept reaction only while it stands on its row and is newer than the newest messages' latest", async () => {
