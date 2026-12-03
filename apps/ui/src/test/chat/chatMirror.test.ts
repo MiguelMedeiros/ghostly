@@ -313,9 +313,10 @@ describe("the chat list's reaction line of a reaction taken back", () => {
 
     // The extension's peer starts again (its offscreen document replaced) and the page stays: the new peer's first page of
     // this long chat holds no reaction, so it says none. The 👍 was never taken back.
+    const tries = fakeEngine.connectedSince.length;
     fakeEngine.drop();
     fakeEngine.state = { ...fakeEngine.state, links: [link()] };
-    await vi.waitFor(() => expect(fakeEngine.connectedSince.length).toBeGreaterThan(0), { timeout: 5_000, interval: 50 });
+    await vi.waitFor(() => expect(fakeEngine.connectedSince.length).toBeGreaterThan(tries), { timeout: 5_000, interval: 50 });
     fakeEngine.newestPage(linkId, [row(1), row(2)]);
     await tick();
     expect(loadSession(id)!.lastReaction).toMatchObject({ emoji: "👍", snippet: "message 0" });
@@ -349,7 +350,9 @@ describe("the chat list's reaction line of a reaction taken back", () => {
     fakeEngine.refuse = new Error("not started");
     fakeEngine.drop();
     await act(() => new Promise((resolve) => setTimeout(resolve, 700)));
+    // As Chat.tsx's saveLabel does: the event is what makes the page read its chats again.
     updateSessionLabel(id, "renamed");
+    window.dispatchEvent(new Event("session-updated"));
     await tick();
     expect(loadSession(id)!.lastReaction).toMatchObject({ snippet: "message 0" });
     fakeEngine.refuse = null;
