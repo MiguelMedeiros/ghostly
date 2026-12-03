@@ -367,11 +367,14 @@ export function ProtectedPaymentView({
   const createdGroupRef = useRef<{ key: string; groupId: string } | null>(null);
   const [waiting, setWaiting] = useState<WaitingProposal | null>(null);
   const invitedSeenRef = useRef(new Set<string>());
+  const editsRef = useRef(0);
   const waitingGroup = waiting ? groups?.find((g) => g.id === waiting.groupId) : undefined;
   const waitingFor = waiting ? waiting.invitees.filter((invitee) => !memberKeyOf(waitingGroup, invitee.linkId)) : [];
 
-  // An edit while it waits stops the wait: the next press sends what the form says now, in the same group.
+  // An edit while it waits, or while the press still makes the group or invites, stops it: the next press sends what
+  // the form says now, in the same group.
   useEffect(() => {
+    editsRef.current += 1;
     setSubmitError(null);
     setWaiting(null);
   }, [rawAmountDigits, amountField.text, description, selectedGroupId, selectedSellerMemberKey, selectedGroupArbId, selectedContactSellerId, selectedContactArbId]);
@@ -483,6 +486,7 @@ export function ProtectedPaymentView({
     }
     setSubmitting(true);
     setSubmitError(null);
+    const press = editsRef.current;
 
     try {
       const title = cleanSingleLineTitle(trimmedDescription);
@@ -550,6 +554,11 @@ export function ProtectedPaymentView({
             }
           }
 
+          // The form changed while the group was made or the invitations went out: what was pressed is not sent.
+          if (editsRef.current !== press) {
+            setSubmitting(false);
+            return;
+          }
           const freshGroup = engine.state?.groups.find((g) => g.id === targetGroupId);
           if (invitees.some((invitee) => !memberKeyOf(freshGroup, invitee.linkId))) {
             invitedSeenRef.current = new Set();
