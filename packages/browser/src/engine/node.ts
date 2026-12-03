@@ -360,8 +360,10 @@ export class GhostlyNode implements EngineImplementation {
       else if (!row.groupEntry) this.deferredGroups.add(row.group);
     }
     for (const row of links) if (row.group) this.links.set(row.id, newLiveLink(row, 0, linkFilesFrom(row.id, [], [])));
-    for (const group of await this.storage.getGroups()) await this.chatOps.settleHistory(`group:${group.id}`);
-    await this.groups.load(this.limitedMode, !!this.options.offline || !!this.options.deferGroups);
+    // Read and opened once (decrypted on an encrypted profile): settling a history writes its messages, not the record.
+    const groups = await this.storage.getGroups();
+    for (const group of groups) await this.chatOps.settleHistory(`group:${group.id}`);
+    await this.groups.load(this.limitedMode, !!this.options.offline || !!this.options.deferGroups, groups);
     if (!this.limitedMode) await this.deviceOps.dropUnheldGroupMutes();
     this.groupsLoaded = true;
     this.groupsLoadedNow();
