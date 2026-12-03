@@ -3,7 +3,7 @@ import { wordlist } from "@scure/bip39/wordlists/english.js";
 import { parsePaymentAmount, type WalletNetwork } from "@ghostly/core";
 import type { EngineState, NetworkWalletsView, PaymentView, PendingOnchainSwapView, WalletInstanceView, WalletOffer, WalletType } from "@ghostly/browser/shared/types";
 import { isTerminalOnchainSwapState } from "@ghostly/browser/engine/cashuOnchainRows";
-import { bool, chatOf, inviteTaken, node, num, oneOf, onlyKeys, ownChatOf, sentAt, state, str, type ApiContext, type Lookup, type Method, type Params } from "./apiKit";
+import { bool, chatOf, inviteTaken, node, num, oneOf, onlyKeys, ownChatOf, paymentsOf, sentAt, state, str, type ApiContext, type Lookup, type Method, type Params } from "./apiKit";
 import { paymentNetwork } from "@ghostly/browser/engine/paymentAdapters/walletInstances";
 import { CASHU_MINT_SOURCE } from "@ghostly/browser/engine/paymentAdapters/providers/cashuMint";
 import { normalizeMintUrl } from "@ghostly/browser/engine/wallet";
@@ -705,7 +705,8 @@ const WALLETS: Record<string, Method> = {
     const link = chatOf(ctx, params);
     const method = params.method === undefined ? undefined : oneOf(params, "method", PAY_METHODS, "cashu");
     const n = network(params);
-    const amount = method === "usdt" && typeof params.amount === "string" ? tokenUnits(params.amount, netView(state(ctx), n)?.usdt?.decimals ?? 6) : num(params, "amount", 0, { min: 1 });
+    // The wallet's decimals without every chat's view: `state(ctx).wallet` is the engine's `walletView`.
+    const amount = method === "usdt" && typeof params.amount === "string" ? tokenUnits(params.amount, node(ctx).walletView.networks?.[n]?.usdt?.decimals ?? 6) : num(params, "amount", 0, { min: 1 });
     if (!amount) throw new CliError("bad_request", "amount is required");
     const rail = params.rail === undefined ? undefined : oneOf(params, "rail", ["cashu", "lightning"] as const, "cashu");
     await federationsOpen(ctx);
@@ -713,7 +714,7 @@ const WALLETS: Record<string, Method> = {
       linkId: link.id, amount, timestamp: sentAt(), network: n,
       ...(memo ? { memo } : {}), ...(method ? { method } : {}), ...(rail ? { rail } : {}), ...(card ? { card } : {}),
     }).catch((error: unknown) => { throw (!method || method === "cashu") && error instanceof Error && NO_MINT.test(error.message) ? noWalletOf(ctx, n, error) : error; });
-    const asked = state(ctx).payments[paymentId];
+    const asked = paymentsOf(ctx)[paymentId];
     return { chat: link.id, paymentId, ...(asked ? { amount: asked.amount, unit: asked.unit, ...tokenDecimals(asked) } : {}) };
   },
 
@@ -764,14 +765,17 @@ const WALLETS: Record<string, Method> = {
       return value as WalletNetwork[];
     })();
     await node(ctx).setChatPaymentMethods({ linkId: link.id, methods: { [method]: on }, ...(nets ? { networks: { [method]: nets } } : {}) });
-    const now = state(ctx).links.find((l) => l.id === link.id);
+    const now = node(ctx).chatView(link.id);
     return { chat: link.id, methods: now?.paymentMethods ?? null, networks: now?.paymentNetworks ?? null };
   },
 
+  /**
+   * Every payment, newest first, or one chat's. The payments alone (`paymentsOf`), and a chat named by its id read
+   * alone (`chatOf`): it built every chat's view for them, 30-80 ms at 2,000 chats.
+   */
   async "payment.list"(ctx, params) {
-    const s = state(ctx);
-    const chat = params.chat === undefined ? null : chatOf(ctx, params, s).id;
-    const payments = Object.values(s.payments).filter((p) => !chat || p.linkId === chat).sort((a, b) => b.createdAt - a.createdAt).map(paymentJson);
+    const chat = params.chat === undefined ? null : chatOf(ctx, params).id;
+    const payments = Object.values(paymentsOf(ctx)).filter((p) => !chat || p.linkId === chat).sort((a, b) => b.createdAt - a.createdAt).map(paymentJson);
     return { payments };
   },
 
