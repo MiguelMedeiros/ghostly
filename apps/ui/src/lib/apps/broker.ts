@@ -610,18 +610,22 @@ export function createBroker({ host: platform, launch, view, post: postToApp, st
         if (!files || !lane || !launch.chat) return refuse("not-allowed");
         const id = args[0];
         if (typeof id !== "string" || !LINK_ID.test(id)) refuse("bad-request");
+        // A stop or the contact's close from here on ends what this serve would be answered with.
+        const cleared = servesCleared;
         // Its size, as the contact's reads tell it: an id this app does not keep, or cannot read now, is gone.
         // The one link where the host can look it up: a library's whole list per serve spent the app's second on it.
         const entry = files.entry
           ? await counted(() => files.entry!(launch.ref, id as string), (link) => (link ? listBytes([link]) : 0))
           : (await counted(() => files.list(launch.ref, launch.title, alive.signal), listBytes)).find((link) => link.id === id);
         if (!entry?.available) refuse("gone");
+        const stillServing = () => { if (servesCleared !== cleared) refuse(phase === "stopped" ? "stopped" : "peer-closed"); };
         const turn = serveTurn.then(async () => {
-          const cleared = servesCleared;
+          // Ended while its file was looked up or a serve before it was answered: the engine is not asked.
+          stillServing();
           const answer = await lane.serve(launch.chat!.linkId, launch.ref, id as string);
           if ("error" in answer) refuse(answer.error);
           // The contact closed or the app stopped while the engine answered: that ended the serve it answered with.
-          if (servesCleared !== cleared) refuse(phase === "stopped" ? "stopped" : "peer-closed");
+          stillServing();
           const { serve } = answer as { serve: string };
           const held = serving.get(serve);
           const count = (held && held.file === id ? held.count : 0) + 1;
