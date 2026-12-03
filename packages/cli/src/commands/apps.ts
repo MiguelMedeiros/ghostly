@@ -79,7 +79,7 @@ export const commands: Record<string, Command> = {
   },
   "app revoke": {
     method: "app.revoke", usage: "app revoke <dir> --key <file> (--digest <digest>... | --up-to <sequence>) [--reason <text>] [--bundle <file>] [--force]",
-    summary: "Revoke versions of your app (WISP 1200 · Revocation): a ghostly-revoke/1 statement signed with its publisher key, added to <dir>/ghostly-revoke.json",
+    summary: "Revoke versions of your app (WISP 1200 · Revocation): a ghostly-revoke/1 statement signed with its publisher key, added to the ghostly-revoke.json beside the bundle (<dir>/app.ghostlyapp, or --bundle)",
     args: ["dir"],
     options: {
       key: { type: "string", description: "The app's publisher key file (never made here)" },
