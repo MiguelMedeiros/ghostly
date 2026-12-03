@@ -569,7 +569,20 @@ export function Settings() {
     : needs === "android" ? androidApp() : needs === "hyperdhtRelay" ? hyperdhtRelay : hasMediaDevices();
   const shown = (id: SettingsSection) => id !== "media" || hasMediaDevices();
   // "Password" found by the search opens the lock's password form: to set one when there is none (no row of its own then).
-  const found = (entry: SettingEntry) => { if (entry.opens === "passwordForm" && !showPasswordForm) openPasswordForm(); };
+  // On a wider page the result picked leaves with the search's list, and the focus with it: its section's title takes it,
+  // as a phone's section screen gives it to its own (the password form's first field takes it first, when it opens).
+  const [foundIn, setFoundIn] = useState<{ section: SettingsSection } | null>(null);
+  const found = (entry: SettingEntry) => {
+    if (entry.opens === "passwordForm" && !showPasswordForm) openPasswordForm();
+    if (!isMobile) setFoundIn({ section: entry.section });
+  };
+  useLayoutEffect(() => {
+    if (!foundIn || !focusLost()) return;
+    const title = document.querySelector<HTMLElement>(`#settings-section-${foundIn.section} h2`);
+    if (!title) return;
+    title.tabIndex = -1;
+    title.focus({ preventScroll: true });
+  }, [foundIn]);
 
   if (isMobile && !section) {
     // A phone: the menu of sections, each opened on a screen of its own, under the profile's own line.
