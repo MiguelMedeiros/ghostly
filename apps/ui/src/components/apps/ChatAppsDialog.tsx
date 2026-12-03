@@ -39,8 +39,8 @@ export function ChatAppsDialog({ linkId, name, waiting, blocked = false, error: 
   waiting?: string | null;
   /** The contact is blocked here: `waiting` says so, and no app opens with them (their app frames are dropped). */
   blocked?: boolean;
-  /** Why an app opened here from the Apps page did not open. */
-  error?: string | null;
+  /** Why an app opened here from the Apps page did not open: each failure its own object, so the same reason twice is two. */
+  error?: { why: string } | null;
   onClose: () => void;
   /** Why the app `title` failed, once it shows over this dialog: the chat says it over the app. */
   onCovered?: (why: string, title: string) => void;
@@ -72,7 +72,16 @@ export function ChatAppsDialog({ linkId, name, waiting, blocked = false, error: 
   const opened = useRef(false);
   useDialogFocus(ref, onClose, () => !opened.current);
   const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(failed);
+  const [error, setError] = useState<string | null>(failed?.why ?? null);
+  // An open from the Apps page that fails while this is already open (+ → Apps opened as it started) says why here too,
+  // as one that opens this does; the same reason again is another open that failed, said (and read out) again. Only a
+  // new failure does: an error this raised since is not taken back by an older one at the next render.
+  const [heard, setHeard] = useState(failed);
+  const [said, setSaid] = useState(0);
+  if (failed !== heard) {
+    setHeard(failed);
+    if (failed) { setError(failed.why); setSaid((n) => n + 1); }
+  }
   // Two apps with one title (a copy of a known app from another publisher) would draw two identical rows: each says whose it
   // is (its publisher's fingerprint, as the install screen shows it), and a stranger's says so first, as the Apps page does.
   const titles = new Map<string, number>();
@@ -189,7 +198,7 @@ export function ChatAppsDialog({ linkId, name, waiting, blocked = false, error: 
             {t("apps.composer.browse")}
           </button>
         </div>
-        {error && <p role="alert" dir={ownDirection(error)} className="text-xs text-danger-ink" data-testid="chat-apps-error">{error}</p>}
+        {error && <p key={said} role="alert" dir={ownDirection(error)} className="text-xs text-danger-ink" data-testid="chat-apps-error">{error}</p>}
         <div className="flex justify-end">
           <Button onClick={onClose}>{t("common.close")}</Button>
         </div>
