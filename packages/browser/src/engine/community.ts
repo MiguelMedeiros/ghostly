@@ -2,7 +2,7 @@ import {
   COMMUNITY_LIMITS, COMMUNITY_TOPOLOGY, CommunitySession, GROUP_READ_NOTE_COMMUNITY, KNOCK_TTL_MS, MAX_KNOCKS, MEMBER_KEY,
   beaconKeys, beaconRecords, communityCommitHash, createIdentity, decodeCommunityLink, doorHubs, groupName, entryParams, publicKeyFromZ32, encodeCommunityLink, freshHubs, identityFromSeedB64, knockIdentity, knockRecords, lobbyKeys, lobbyRecords, memberAdmissions, mergeBeacon, newerHead, readBeaconHead, type CommunityHead,
   mentionsMember, receivedTimestamp, mergeKnocks, mergeLobby, pickHubs, rankHubs, readBeacon, readKnocks, readLobby, rosterHas, routedCommunityFrame, shouldBeHub,
-  GROUP_HAVE_FRAME, WATCH_PEER_MS, COMMUNITY_PIN_FRAME, communitySeqAtLoad,
+  GROUP_HAVE_FRAME, WATCH_PEER_MS, COMMUNITY_PIN_FRAME, communitySeqAtLoad, communityCallFrameFresh,
   type CommunityFrame, type CommunityLeaveFrame, type CommunityMessageFrame, type GroupEdit, type GroupFileMeta, type GroupMention, type WireReply, type StatusCard, type CommunityState, type GroupEntryLink, type GroupMeta, type GroupMetaChange, type Hub, type Knock, type Roster,
 } from "@ghostly/core";
 import type { CommunitySeq, GroupEvent, GroupJoinStage, GroupView, StoredGroup, StoredMessage } from "../shared/types";
@@ -2659,7 +2659,7 @@ export class Communities {
       // Outside the session's queue, in order: what they carry (a payment) may send through the session again.
       // Who holds which files (WISP 503) is the file desk's; anything else the engine's.
       // A call's frame (WISP 603) is live: taken at once, never behind a payment the queue is still on.
-      app: m => isCommunityCallFrame(m.frame) ? this.callHeard(id, session, m.sender, m.frame) : this.deliver(id, () => m.frame.t === GROUP_HAVE_FRAME ? this.files?.communityApp(id, m.sender, m.frame) : this.host.communityApp?.(id, m.sender, m.frame)),
+      app: m => isCommunityCallFrame(m.frame) ? this.callHeard(id, session, m.sender, m.frame, m.timestamp) : this.deliver(id, () => m.frame.t === GROUP_HAVE_FRAME ? this.files?.communityApp(id, m.sender, m.frame) : this.host.communityApp?.(id, m.sender, m.frame)),
       // The admin's pin is the group's state, said once: kept past the store and handed to whoever was away however
       // much was said since, an unpin too (WISP 903, agents#1095). Only the admin's: no one else's pin is taken.
       lasting: m => m.frame.t === COMMUNITY_PIN_FRAME && m.sender === session.admin ? COMMUNITY_PIN_FRAME : undefined,
@@ -2704,8 +2704,12 @@ export class Communities {
     if (session.state.seq !== state.seq) state.seq = session.state.seq;
   }
 
-  /** A call frame from member `sender` (WISP 603): to the call's board, unless calls go through a node. */
-  private callHeard(groupId: string, session: CommunitySession, sender: string, frame: Record<string, unknown>): void {
+  /**
+   * A call frame from member `sender` (WISP 603), dated `ts` by its signature: to the call's board, unless calls go
+   * through a node, or it was said too long ago (or too far ahead) for its call to be on now (`communityCallFrameFresh`).
+   */
+  private callHeard(groupId: string, session: CommunitySession, sender: string, frame: Record<string, unknown>, ts: number): void {
+    if (!communityCallFrameFresh(ts, this.now())) return;
     const group = this.callGroup(groupId), message = group && openCommunityCallFrame(session, sender, frame);
     if (group && message) this.calls?.heard(group, sender, message);
   }
