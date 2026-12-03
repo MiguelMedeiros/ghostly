@@ -10,6 +10,7 @@ import "../deck/deck.css";
 import { IdCardFace } from "./IdCardFace";
 import { idCardTone, shareIdCard, type ShareState } from "./idCard";
 import { ProviderMark } from "./ProviderMark";
+import { useProofClockOf } from "./proofClock";
 import { useI18n } from "../../contexts/I18nContext";
 import "./identity-share.css";
 import { problemLine } from "../../lib/problemText";
@@ -51,6 +52,9 @@ export function IdentityShareLine({ entry, link, contact, onOpen }: { entry: Ide
   // My proof as this app holds it now, and nothing else of the engine's state: the chat's timeline shows one line per
   // share, and on the whole state each was drawn again on every state (up to 20 a second while a file moves).
   const proof = useEngineValue(state => (mine ? state?.identityProofs?.find(p => p.id === entry.proof) : undefined));
+  // The card's status changes by the clock alone (its last days, counted down, then expired), with nothing new from
+  // the engine: a quiet chat drew none of it, and the card said Verified past its expiry.
+  useProofClockOf(mine);
   const { t, language } = useI18n();
   const id = useId();
   const time = <time dateTime={new Date(entry.at).toISOString()} className="shrink-0 text-[10px] text-text-muted">{clockTime(entry.at, language)}</time>;
