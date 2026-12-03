@@ -60,7 +60,7 @@ export class IdentityOps {
     // The profile's own Pkarr relays are read as the chats read them, not under `identityFetch`'s public-address rule.
     relayFetcher: (...request) => globalThis.fetch(...request),
     relayOnly: () => this.node.settings.relayOnly === true,
-    emit: (linkId) => { if (linkId) this.node.chatChanged(linkId); else this.node.stateSnapshot.allChatsChanged(); this.did.changed(); void this.publicProfiles.prune().catch(() => {}); this.publicActivity.prune(); },
+    emit: (linkId) => { if (linkId) this.node.chatChanged(linkId); else this.node.stateSnapshot.allChatsChanged(); this.did.changed(); this.pruneSoon(); },
     redraw: linkId => this.node.chatChanged(linkId),
     publicProfile: (provider, subject) => this.publicProfiles.view({ provider, subject }),
     publish: (seed, records) => this.node.transport.publish(identityFromSeed(seed), records),
@@ -481,7 +481,23 @@ export class IdentityOps {
     await this.publicProfiles.load();
   }
 
+  /**
+   * The public profiles and their posts drop what belongs to identities no longer eligible: each goes over every chat's
+   * proofs, so it runs once the identity changes of the moment are in, not after each. A removal withdraws its proof
+   * from every chat it was shared in, one write each: every chat was read twice per chat (7 s at 2,000 chats).
+   */
+  private pruneTimer: ReturnType<typeof setTimeout> | undefined;
+  private pruneSoon(): void {
+    this.pruneTimer ??= setTimeout(() => {
+      this.pruneTimer = undefined;
+      void this.publicProfiles.prune().catch(() => {});
+      this.publicActivity.prune();
+    }, 50);
+  }
+
   stop(): Promise<void> {
+    clearTimeout(this.pruneTimer);
+    this.pruneTimer = undefined;
     this.identities.stop();
     const didClosed = this.did.close();
     this.contactLinks.stop();
