@@ -688,9 +688,10 @@ export class ChatOps {
     if (note) {
       this.reactionNotes.set(stored.id, note);
       this.reactionNotesWhole.delete(stored.id);
-      // The read's other reactions are those shown before it: taking it back finds the one before by its row, not by
-      // reading the chat whole (each CLI one-shot did, 130 ms at 20,000 messages).
-      this.reactionNotesBefore.set(stored.id, reactionsBefore(messages, note).slice(-REACTION_NOTES_KEPT));
+      // A read that reached the chat's start holds every reaction there is: its others are those shown before it, and
+      // taking it back finds the one before by its row. A newest page does not: a later reaction to an older message,
+      // outside it, is newer than the page's, and only the whole history finds it then.
+      if (!more) this.reactionNotesBefore.set(stored.id, reactionsBefore(messages, note).slice(-REACTION_NOTES_KEPT));
     }
     // The contact's reactions that waited for their message when the engine stopped wait again (or land, if it did).
     if (stored.reactionsWaiting?.length) {

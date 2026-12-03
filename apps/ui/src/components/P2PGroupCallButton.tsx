@@ -1,8 +1,8 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { callRtcConfig } from "@ghostly/core";
 import { endOtherCalls, otherCallOn, setCallOn } from "@ghostly/react";
-import type { GroupView } from "@ghostly/browser/shared/types";
+import type { GroupMemberView, GroupView } from "@ghostly/browser/shared/types";
 import { useI18n } from "../contexts/I18nContext";
 import { useSettings } from "../contexts/SettingsContext";
 import { useBackCloses, useBackdropDismiss, useQuestionDialog } from "../hooks/useDismiss";
@@ -33,7 +33,19 @@ export interface P2PGroupCallOptions {
    * profile's TURN servers alone (never empty then: the call is not joined without one).
    */
   iceServers: RTCIceServer[];
+  /**
+   * The engine took this side out of the call, or kept its join out: the call is left and says why (`P2PGroupCallOut`),
+   * as WISP 603 asks of an app that gives way ("tells its person the call is full"). A person's own Leave says nothing.
+   */
+  takenOut(why: P2PGroupCallOut): void;
 }
+
+/**
+ * Why the engine took this side out of the call: `full`, the others hold every place (a join that crossed this one took
+ * its place, or the call filled before this join); `elsewhere`, another page of the same engine is in the call (another
+ * tab of the extension); `refused`, a join it did not take for another reason (the group's secret not there for a moment).
+ */
+export type P2PGroupCallOut = "full" | "elsewhere" | "refused";
 
 /**
  * The call itself, asked for on every draw as a hook is: `active` from Join call or Start call until it is left (by
@@ -42,8 +54,16 @@ export interface P2PGroupCallOptions {
  */
 export type CreateP2PGroupCall = (active: boolean, options: P2PGroupCallOptions) => GroupCall;
 
+/**
+ * What the call reads of its group: who is in it and how each is named (`authorName`), and its call. Not who is
+ * typing, nor each member's `missing`, `online` or edge, which change all through a call and draw nothing in it.
+ */
+export type P2PGroupCallGroup = Pick<GroupView, "id" | "name" | "picture" | "profile" | "status" | "myKey" | "formerNames" | "p2pCall"> & {
+  members: Pick<GroupMemberView, "key" | "me" | "nick">[];
+};
+
 export interface P2PGroupCallButtonProps {
-  group: GroupView;
+  group: P2PGroupCallGroup;
   /** Who is in the group's call now, as the group's own presence says (never a server): Join call says how many. */
   occupants: ReadonlyArray<{ key: string; name: string }>;
   /** The call has no room for another: left out, it is full at `max` people. */
@@ -61,8 +81,9 @@ export interface P2PGroupCallButtonProps {
   /** Back to the group from the small window, while `pinned`. */
   onReturnToChat?: () => void;
   /**
-   * The call ended by itself while `pinned` (it could not connect, or Hide my IP turned on): why, said where the person
-   * is. The header's notice under the button is out of sight then, and goes with the button once the call is off.
+   * The call ended by itself while `pinned` (it could not connect, Hide my IP turned on, or the engine took this side
+   * out of it): why, said where the person is. The header's notice under the button is out of sight then, and goes
+   * with the button once the call is off.
    */
   onEndedAway?: (why: Problem) => void;
 }
@@ -95,8 +116,10 @@ export function P2PGroupCallButton({ group, occupants, full, elsewhere = false, 
   // else. Those servers are this profile's own, so nobody else is told this device's IP and nothing is asked first.
   const relayOnly = useEngineValue((state) => state?.settings.relayOnly === true);
   const profileServers = useEngineValue((state) => state?.settings.iceServers);
+  // Why the engine took this side out (`P2PGroupCallOut`), until the call is left for it (below).
+  const [out, setOut] = useState<P2PGroupCallOut | null>(null);
   const options = useMemo<P2PGroupCallOptions>(
-    () => ({ relayOnly, iceServers: callRtcConfig(profileServers ?? [], { relayOnly }).iceServers ?? [] }),
+    () => ({ relayOnly, iceServers: callRtcConfig(profileServers ?? [], { relayOnly }).iceServers ?? [], takenOut: setOut }),
     [relayOnly, profileServers],
   );
   const noTurn = relayOnly && options.iceServers.length === 0;
@@ -178,6 +201,18 @@ export function P2PGroupCallButton({ group, occupants, full, elsewhere = false, 
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only the status moving there ends it
   }, [call.status]);
 
+  // The engine took this side out: the call is left, and says why as one that could not connect does. Full, it says
+  // every place is taken (the others hold them), whatever this draw counts yet. A person's own Leave says nothing.
+  useEffect(() => {
+    if (!out) return;
+    setOut(null);
+    if (!active) return;
+    leave();
+    ended(out === "elsewhere" ? awayProblem : out === "full" ? { ...fullProblem, title: t("calls.group.p2p.full", { n: max, max }) }
+      : { tone: "warning", title: t("calls.group.p2p.refused"), next: t("calls.group.p2p.refusedInfo") });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only the engine's word ends it
+  }, [out]);
+
   // On the app's calls from the join to the leave: a call answered meanwhile ("End and answer") leaves this one.
   useEffect(() => {
     if (!active) return;
@@ -208,8 +243,13 @@ export function P2PGroupCallButton({ group, occupants, full, elsewhere = false, 
   } : null);
 
   // Each tile is named by the group's roster, a key outside it said to be so.
-  const nameOf = (identity: string) => group.members.some((m) => m.key === identity)
-    ? authorName(group, identity, t) : t("calls.group.notMember", { key: identity.slice(-6) });
+  const nameOf = useCallback((identity: string) => group.members.some((m) => m.key === identity)
+    ? authorName(group, identity, t) : t("calls.group.notMember", { key: identity.slice(-6) }), [group, t]);
+  // The window is drawn again only when what it shows changes (`GroupCallView` is memoized): its buttons keep one
+  // function each, which acts on the call as it is when pressed.
+  const toggleMic = useHandler(() => void call.toggleMic());
+  const toggleCamera = useHandler(() => void call.toggleCamera());
+  const toggleScreen = useHandler(() => void call.toggleScreen());
 
   const look = active ? "joined" : away ? "elsewhere" : isFull ? "full" : count > 0 ? "on" : "off";
   const label = look === "off" ? t("calls.group.start") : look === "on" ? t("calls.group.p2p.joinCount", { n: count })
@@ -241,7 +281,7 @@ export function P2PGroupCallButton({ group, occupants, full, elsewhere = false, 
       </div>}
       {active && <GroupCallView call={call} groupName={groupName} canShareScreen={canShareScreen} nameOf={nameOf} raised={raised} connected={call.status === "connected"} devices={devices}
         error={call.error?.action === "join" ? null : call.error} pinned={pinned} onReturnToChat={onReturnToChat}
-        onToggleMic={() => void call.toggleMic()} onToggleCamera={() => void call.toggleCamera()} onToggleScreen={() => void call.toggleScreen()} onLeave={leave} />}
+        onToggleMic={toggleMic} onToggleCamera={toggleCamera} onToggleScreen={toggleScreen} onLeave={leave} />}
       {askEnd && <EndOtherCallDialog onClose={() => setAskEnd(false)} onConfirm={() => { setAskEnd(false); endOtherCalls(key); join(); }} />}
     </div>
   );
