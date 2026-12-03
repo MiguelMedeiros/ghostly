@@ -11,7 +11,7 @@ import { composingKey } from "../../hooks/useComposition";
 import { formatAmount } from "../../lib/amount";
 import { useEngineValue } from "../../lib/engineState";
 import { focusInPlace } from "../../lib/focus";
-import { groupPath, groupRouteId, invitationRow, memberName, sameNamed } from "../../lib/groups";
+import { groupPath, groupRouteId, invitationRow, memberName, othersName, sameNamed } from "../../lib/groups";
 import { contactName as chatName, usePeerChats } from "../../lib/identities";
 import { initial } from "../../lib/initial";
 import { isolate } from "../../lib/ownStatus";
@@ -248,7 +248,7 @@ export function ProtectedPaymentView({
     });
     const choices: GroupArbChoice[] = sorted.map((m) => ({
       id: `member:${m.key}`,
-      label: memberName(m, t, groupDupes),
+      label: othersName(memberName(m, t, groupDupes), t),
       arbitratorPeer: m.key,
     }));
     choices.push({
@@ -297,7 +297,7 @@ export function ProtectedPaymentView({
       const dupes = sameNamed(grp.members, myNick ?? "");
       for (const m of grp.members) {
         if (m.me || m.key === sellerMemberKey) continue;
-        const mLabel = memberName(m, t, dupes);
+        const mLabel = othersName(memberName(m, t, dupes), t);
         out.push({
           id: `shared:${grp.id}:${m.key}`,
           label: mLabel,
@@ -424,11 +424,13 @@ export function ProtectedPaymentView({
       !reusableSharedGroup,
   );
 
-  const shownCounterpartyName = useGroupRoster
+  const counterpartyName = useGroupRoster
     ? activeSellerMember
       ? memberName(activeSellerMember, t, groupDupes)
       : ""
     : activeContactSeller?.name ?? "";
+  // A member named as the app calls me is quoted (`othersName`), as the seller and mediator lists show them.
+  const shownCounterpartyName = useGroupRoster ? othersName(counterpartyName, t) : counterpartyName;
 
   const shownArbitratorName = useGroupRoster
     ? activeGroupArb?.label ?? s("simple.arbitratorOpen")
@@ -452,7 +454,7 @@ export function ProtectedPaymentView({
     : null;
 
   const youInitial = initial(myNick?.trim() || s("simple.youLabel"));
-  const peerInitial = shownCounterpartyName ? initial(shownCounterpartyName) : "?";
+  const peerInitial = counterpartyName ? initial(counterpartyName) : "?";
 
   const proposeIn = useCallback(
     async (groupId: string, draft: ProposalDraft, sellerPeer?: string, arbitratorPeer?: string) => {
@@ -632,7 +634,7 @@ export function ProtectedPaymentView({
 
   const sellerOptions = useMemo(() => {
     if (canSwitchSellerInGroup) {
-      return groupOtherMembers.map((m) => ({ value: m.key, label: memberName(m, t, groupDupes) }));
+      return groupOtherMembers.map((m) => ({ value: m.key, label: othersName(memberName(m, t, groupDupes), t) }));
     }
     if (canSwitchSellerInContacts) {
       return pairedContacts.map((c) => ({ value: c.id, label: contactDisplayName(c) }));
