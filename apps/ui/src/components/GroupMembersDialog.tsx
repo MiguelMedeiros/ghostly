@@ -5,7 +5,7 @@ import { engine } from "@ghostly/browser/platform/engine";
 import type { GroupMemberView, GroupView, LinkView } from "@ghostly/browser/shared/types";
 import { useBackdropDismiss, useBackCloses } from "../hooks/useDismiss";
 import { contactTag, publicKeyLabel } from "../lib/publicKeyLabel";
-import { edgeDot, edgeLabel, groupStatusText, memberName, memberPhoto, sameNamed } from "../lib/groups";
+import { edgeDot, edgeLabel, groupStatusText, memberName, memberPhoto, othersName, sameNamed } from "../lib/groups";
 import { reachDot } from "../lib/connection";
 import { useComposition } from "../hooks/useComposition";
 import { useGroupNameField } from "../hooks/useGroupNameField";
@@ -258,18 +258,19 @@ export function GroupMembersDialog({ group, onClose, focusKey, returnFocus }: { 
       {contacts.some(link => !link.groups && !invited.has(link.id)) && <p data-testid="group-invite-why" className="mt-1 text-xs text-text-muted">{t("group.members.needsBothHint")}</p>}
     </div>}
     {error && <Notice problem={error} className="mt-3 text-sm" />}
-    {removing && <RemoveMemberDialog name={memberName(removing, t, sameNamed(live.members))} linkOn={!!live.entryLink} returnFocus={list} onClose={() => setRemoving(null)}
+    {/* Never me: a member named "You" reads "Remove “You”?" and "“You” is now the admin", not as if those lines were mine. */}
+    {removing && <RemoveMemberDialog name={othersName(memberName(removing, t, sameNamed(live.members)), t)} linkOn={!!live.entryLink} returnFocus={list} onClose={() => setRemoving(null)}
       onConfirm={() => {
-        const key = removing.key, name = memberName(removing, t, sameNamed(live.members));
+        const key = removing.key, name = othersName(memberName(removing, t, sameNamed(live.members)), t);
         setRemoving(null); setSaid("");
         void run(key, async () => { await engine.call("removeGroupMember", { groupId: live.id, key }); setSaid(t("group.event.goneByYou", { name: isolate(name) })); });
       }} />}
     {/* My invitations still unanswered are taken back with the role (engine makeAdmin): the question names them. Someone
         joining by the link is no contact here: they knock again, and the new admin answers. */}
-    {promoting && <MakeAdminDialog name={memberName(promoting, t, sameNamed(live.members))} linkEnds={!!live.entryLink && live.profile !== "community"}
+    {promoting && <MakeAdminDialog name={othersName(memberName(promoting, t, sameNamed(live.members)), t)}linkEnds={!!live.entryLink && live.profile !== "community"}
       invited={live.profile === "community" ? [] : (links ?? []).filter(link => invited.has(link.id)).map(contactName)} returnFocus={list} onClose={() => setPromoting(null)}
       onConfirm={() => {
-        const key = promoting.key, name = memberName(promoting, t, sameNamed(live.members));
+        const key = promoting.key, name = othersName(memberName(promoting, t, sameNamed(live.members)), t);
         setPromoting(null); setSaid("");
         void run(key, async () => { await engine.call("makeGroupAdmin", { groupId: live.id, key }); setSaid(t("group.event.admin", { name: isolate(name) })); });
       }} />}
@@ -324,7 +325,8 @@ const MemberRow = memo(function MemberRow({ member: m, focused, out, viaHub, pho
   const { t } = useI18n();
   // Whose the hub choice, Hand over admin and Remove are, as a screen reader says them down the list ("Remove Bob"): the
   // control shows its word or choice alone, and every row's read the same. The name is isolated, so a Latin one keeps its direction in Arabic.
-  const whose = tools ? isolate(memberName(m, t, sameName ? new Set([m.key]) : undefined)) : "";
+  // Never mine (my row has none): a member named "You" is quoted.
+  const whose = tools ? isolate(othersName(memberName(m, t, sameName ? new Set([m.key]) : undefined), t)) : "";
   const hubLabels = { auto: t("group.hubs.auto"), pin: t("group.hubs.pin"), exclude: t("group.hubs.exclude") };
   return <li data-testid="group-member" data-key={m.key} data-role={m.role} data-focused={focused || undefined}
     className={`flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg px-2 py-1.5 hover:bg-surface-hover ${focused ? "bg-surface-hover ring-1 ring-accent/60" : ""}`}>
