@@ -617,9 +617,16 @@ export function Settings() {
   // as a phone's section screen gives it to its own (the password form's first field takes it first, when it opens).
   const [foundIn, setFoundIn] = useState<{ section: SettingsSection } | null>(null);
   const found = (entry: SettingEntry) => {
+    // "Switch profile" opens the switcher itself, where it is (a phone's tab bar, a wide screen's account bar): no section
+    // holds it. The search stays as it was under it, and its result takes the focus back when it closes.
+    if (entry.opens === "profileSwitcher") {
+      openProfileSwitcher();
+      return true;
+    }
     if (entry.opens === "passwordForm" && !showPasswordForm) openPasswordForm();
     else foundOption.current = entry.label;
     if (!isMobile) setFoundIn({ section: entry.section });
+    return false;
   };
   useLayoutEffect(() => {
     if (!foundIn || !focusLost()) return;
