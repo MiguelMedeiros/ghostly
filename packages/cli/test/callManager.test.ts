@@ -1398,6 +1398,30 @@ describe("two call managers", { timeout: 60_000 }, () => {
     await b.calls.stopAll();
   });
 
+  // As the apps do (#9659): the contact answered, and their app died before the connection came up.
+  it("a contact whose app died after answering and who calls again while the call placed here connects: it ends, sends no hang-up, and their call rings", async () => {
+    const { a, b } = pairOfManagers();
+    b.calls.setAuto({ on: true, from: [], rate: 16000 });
+    // Their new call comes right behind their answer, before the connection is up here.
+    const heard = a.calls.onSignal.bind(a.calls);
+    a.calls.onSignal = (chat, json) => {
+      heard(chat, json);
+      const signal = parseCallSignal(json, Date.now());
+      if (signal?.t !== "a") return;
+      expect(a.calls.list()).toMatchObject([{ direction: "out", state: "connecting" }]);
+      heard(chat, heardCallSignal(JSON.stringify({ ...signal, t: "o", ts: signal.ts + 1000, o: undefined }), Date.now()));
+    };
+    await a.calls.start("chat-ab", {});
+    await until(() => a.events.find((e) => e.type === "call.incoming")).catch(diagnose(a, b));
+    expect(a.events.map((e) => e.type)).toEqual(["call.outgoing", "call.ended", "call.incoming"]);
+    expect(a.events.find((e) => e.type === "call.ended")).toMatchObject({ direction: "out", reason: "remote-hangup" });
+    // A hang-up would end their new call there as declined.
+    expect(signalsOf(a, "h")).toEqual([]);
+    expect(a.calls.list()).toMatchObject([{ direction: "in", state: "ringing" }]);
+    await a.calls.stopAll();
+    await b.calls.stopAll();
+  });
+
   it("a caller whose app died and who calls again starts over: the call answered here ends, sends no hang-up, and their call rings", async () => {
     const { a, b } = pairOfManagers();
     b.calls.setAuto({ on: true, from: [], rate: 16000 });
