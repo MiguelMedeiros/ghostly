@@ -418,4 +418,24 @@ describe("a call's frame the author's pace refuses", { timeout: 120_000 }, () =>
     // The hold now waits on n + 4 only, never let go.
     expect(pace.held.get("k")?.low).toBe(n + 4);
   });
+
+  it("more runs let go above a hold than it keeps: it keeps those nearest the hold", async () => {
+    const net = new Net();
+    const alice = net.add("Alice", CommunitySession.create("Ghosts"));
+    const bob = await net.admit(alice, "Bob");
+    await net.settle();
+    await call(net, alice, 1);
+    await net.settle();
+    const pace = paceOf(bob, alice);
+    const n = 1_000_000;
+    // The hold goes up on n; every other place above it is let go (one run each), those between were taken already.
+    expect(pace.take("k", n, 1e9, net.now, () => false)).toBe(false);
+    const runs = COMMUNITY_LIMITS.replay + 50;
+    for (let k = 1; k <= runs; k++) expect(pace.take("k", n + 2 * k, 1, net.now, () => false)).toBe(false);
+    for (let k = 1; k <= runs; k++) pace.letGo("k", n + 2 * k, () => false);
+    expect(pace.gone.get("k")).toHaveLength(COMMUNITY_LIMITS.replay);
+    expect(pace.take("k", n, 1, net.now + 60_000, (m) => (m - n) % 2 === 1)).toBe(true);
+    // The walk passes the nearest runs kept and the places taken between them, up to the first run forgotten.
+    expect(pace.held.get("k")?.low).toBe(n + 2 * COMMUNITY_LIMITS.replay + 2);
+  });
 });
