@@ -1109,9 +1109,11 @@ export class Groups {
    * `newestOnly`: a run that starts no group (`NodeOptions.offline`, `deferGroups`) reads each history's newest message
    * alone (`loadNewest`): read whole, 50,000 rows in a group cost every `status`, `chat history` or `chat send` 0.4 s
    * and 80 MB.
+   * `read`: every record as the caller just read it from this store (the engine's start), so none is read and opened
+   * twice; this takes them over and changes them.
    */
-  async load(asItIs = false, newestOnly = false): Promise<void> {
-    const all = await this.store.getGroups();
+  async load(asItIs = false, newestOnly = false, read?: StoredGroup[]): Promise<void> {
+    const all = read ?? await this.store.getGroups();
     await this.rows.load(all);
     await this.communities.load(all.filter(g => g.community || g.joining), newestOnly);
     for (const group of all.filter(g => !g.community && !g.joining)) {
