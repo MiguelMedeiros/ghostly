@@ -15,6 +15,7 @@ import {
   formatPlsMarketBlock,
   identityFromSeed,
   randomBytes,
+  signEscrowSettled,
   signPlsMarketListing,
   toBase64Url,
   txHash,
@@ -530,6 +531,76 @@ describe("EscrowOps WISP 208 Engine Manager", { timeout: 30_000 }, () => {
       .find((m) => m.id === proposed.cardMessageId)!;
     expect((cardMsgFinal.card as EscrowCard).state).toBe("settled");
     expect((cardMsgFinal.card as EscrowCard).settlementTxid).toBe(releaseStep2.txid);
+
+    for (const p of Object.values(peers)) p.ops.stop();
+  });
+
+  it("hides a co-signer's escrow.settled that reaches a member after its own Esplora check settled the escrow, and keeps one naming another txid visible", async () => {
+    const chain: MockChainState = {
+      tipHeight: 850_050,
+      utxosByAddress: new Map(),
+      outspends: new Map(),
+      broadcastedTxs: [],
+      failFirstEndpoint: false,
+      abortedCalls: 0,
+    };
+    const { groupLinkId, peers } = createFourPeerGroupHarness(chain);
+
+    const proposed = await peers.buyer.ops.escrowPropose({
+      linkId: groupLinkId,
+      title: "Late settled frame",
+      network: "mutinynet",
+      amountSats: 50_000,
+      terms: "Ship the adapter",
+    });
+    const escrowId = proposed.escrow.id;
+    await peers.seller.ops.escrowJoin({ linkId: groupLinkId, id: escrowId, role: "seller" });
+    await peers.arbitrator.ops.escrowJoin({ linkId: groupLinkId, id: escrowId, role: "arbitrator" });
+    await vi.waitFor(async () => {
+      expect((await peers.arbitrator.ops.escrowStatus({ id: escrowId })).state).toBe("joined");
+    });
+    const lockbox = (await peers.buyer.ops.escrowStatus({ id: escrowId })).recomputedAddress!;
+    chain.utxosByAddress.set(lockbox.toLowerCase(), [
+      { txid: "52".repeat(32), vout: 0, sats: 50_000, confirmations: 1 },
+    ]);
+    for (const p of [peers.buyer, peers.seller, peers.arbitrator]) await p.ops.pollEscrowNow(escrowId);
+    await peers.buyer.ops.escrowRelease({ id: escrowId });
+
+    // The Arbitrator is slow: the Seller's settlement announcement reaches it only after its own Esplora check.
+    const held: StoredMessage[] = [];
+    const arbitratorStore = vi
+      .spyOn(peers.arbitrator.ops, "onStoredMessage")
+      .mockImplementation(async (message) => {
+        held.push(message);
+      });
+    const released = await peers.seller.ops.escrowRelease({ id: escrowId });
+    arbitratorStore.mockRestore();
+    expect(released.status).toBe("completed");
+    await peers.arbitrator.ops.pollEscrowNow(escrowId);
+    expect((await peers.arbitrator.ops.escrowStatus({ id: escrowId })).state).toBe("settled");
+
+    const late = held.find((m) => m.id === released.messageId)!;
+    await peers.arbitrator.ops.onStoredMessage(late);
+    expect(late.escrowProtocol).toBe(true);
+    expect(isHiddenPlsEscrowProtocolMessage(late)).toBe(true);
+
+    // A signed claim of another settlement txid contradicts the chain: it stays visible.
+    const sellerSk = await peers.seller.ops["contractSecretKey"](escrowId, "seller");
+    const otherClaim = signEscrowSettled(sellerSk, {
+      contractId: escrowId,
+      ts: Date.now() + 60_000,
+      by: "seller",
+      proposalId: "",
+      resolution: "release",
+      settlementTxid: "ee".repeat(32),
+    });
+    const sent = await peers.seller.ops["publishChatOrGroupMessage"](
+      groupLinkId,
+      formatPlsEscrowBlock(otherClaim, `✅ Co-signed and broadcast Taproot escrow ${escrowId} settlement (eeeeeeeeeeee...)`),
+    );
+    const otherRow = peers.arbitrator.messages.get(groupLinkId)!.find((m) => m.id === sent.messageId)!;
+    expect(otherRow.escrowProtocol).toBe(false);
+    expect(isHiddenPlsEscrowProtocolMessage(otherRow)).toBe(false);
 
     for (const p of Object.values(peers)) p.ops.stop();
   });

@@ -2092,6 +2092,20 @@ export class EscrowOps {
       return { changed: false, accepted: false, pollNow: false, checkAutoSign: false };
     }
 
+    // A co-signer announces its spend after broadcasting it, so our own Esplora check can settle the escrow first.
+    // That announcement is late, not wrong: checked as the reducer checks it before `settled`, and naming the txid
+    // the chain already showed us, it is accepted (hidden) and changes nothing.
+    if (frame.op === "escrow.settled" && existing.machine.state === "settled") {
+      const late = reduceEscrowState(
+        { ...existing.machine, state: "settling" },
+        { type: "wire", authorPeer: senderPeer, frame },
+      );
+      const accepted =
+        late.ok && frame.settlementTxid.toLowerCase() === existing.machine.settlementTxid?.toLowerCase();
+      if (!accepted) existing.rejectedFrames++;
+      return { changed: false, accepted, pollNow: false, checkAutoSign: false };
+    }
+
     const reduced = reduceEscrowState(existing.machine, {
       type: "wire",
       authorPeer: senderPeer,
