@@ -1,11 +1,11 @@
-import { memo, useCallback, useEffect, useId, useRef, useState, type RefObject } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { COMMUNITY_LIMITS, GROUP_LIMITS, MAX_GROUP_MEMBERS, MAX_GROUP_PICTURE_LENGTH, MESH_HUBS, groupName } from "@ghostly/core";
 import { engine } from "@ghostly/browser/platform/engine";
 import type { GroupMemberView, GroupView, LinkView } from "@ghostly/browser/shared/types";
 import { useBackdropDismiss, useBackCloses } from "../hooks/useDismiss";
 import { contactTag, publicKeyLabel } from "../lib/publicKeyLabel";
-import { edgeDot, edgeLabel, groupStatusText, memberName, memberPhoto, othersName, sameNamed } from "../lib/groups";
+import { edgeDot, edgeLabel, groupStatusText, memberName, memberPhoto, othersName, sameNamed, withoutTypingOrCall } from "../lib/groups";
 import { reachDot } from "../lib/connection";
 import { useComposition } from "../hooks/useComposition";
 import { useGroupNameField } from "../hooks/useGroupNameField";
@@ -50,7 +50,9 @@ export function GroupMembersDialog({ group, onClose, focusKey, returnFocus }: { 
   const { t, language } = useI18n();
   // What the panel shows of the engine's state, each compared by content (lib/engineState): the whole state drew it and
   // worked out every member's row again on every change, up to 20 a second while a file moves, with 256 in a community.
-  const live = useEngineValue(state => state?.groups.find(g => g.id === group.id)) ?? group;
+  // The group without who is typing in it or who is in its call, which the panel shows neither of: each start and
+  // stop, each mic toggled drew it whole, with every contact to invite.
+  const live = useEngineValue(state => withoutTypingOrCall(state?.groups.find(g => g.id === group.id))) ?? group;
   const links = useEngineValue(state => state?.links.map(dialogLink));
   // A contact to invite is named as the chat list names their chat: a name given in the chat's header is kept in the
   // page's stored chat, not on the engine's link (`usePeerChats`). The link's names stay for a chat only the engine has.
@@ -145,9 +147,15 @@ export function GroupMembersDialog({ group, onClose, focusKey, returnFocus }: { 
       if (document.activeElement === from || focusLost()) inviteList.current?.querySelector<HTMLElement>(`[data-link="${CSS.escape(linkId)}"]`)?.focus();
     });
   };
+  // Its Invite, for the invite list's rows, which are drawn again only when what they show changes: the same function
+  // from one draw to the next, as `setHub` is for the members' rows.
+  const inviteNow = useRef(invite);
+  inviteNow.current = invite;
+  const onInvite = useCallback((linkId: string) => inviteNow.current(linkId), []);
   // Contacts: paired chats, minus members and pending invitations. Those without groups are shown, and say why. A blocked
   // contact is not: my app drops its accept, so its invitation would wait for nothing.
-  const contacts = (links ?? []).filter(l => l.profile && !l.blocked && !live.memberLinks[l.id]);
+  const memberLinks = live.memberLinks;
+  const contacts = useMemo(() => (links ?? []).filter(l => l.profile && !l.blocked && !memberLinks[l.id]), [links, memberLinks]);
   const invited = new Set(live.invited), full = live.members.length + live.invited.length >= MAX_GROUP_MEMBERS;
   // A member who is also a contact: the identities they shared in that chat. Community members are not contacts.
   const contactOf = (key: string) => {
@@ -242,16 +250,9 @@ export function GroupMembersDialog({ group, onClose, focusKey, returnFocus }: { 
       {contacts.length === 0 && <p className="mt-1 text-sm text-text-muted">{t("group.members.noContacts")}</p>}
       <ul ref={inviteList} className="mt-1 max-h-40 space-y-1 overflow-y-auto" data-testid="group-invite-list">
         {contacts.map(link => {
-          const pending = invited.has(link.id), can = !!link.groups && !pending && !full;
-          // The row takes the focus from its Invite once the invitation went, and says "Invited…" in its place.
-          return <li key={link.id} tabIndex={-1} data-testid="group-invite-contact" data-link={link.id} className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent">
-            <span dir="auto" className="min-w-0 truncate text-sm">{contactName(link)}</span>
-            {pending ? <span className="text-xs text-text-muted">{t("group.members.invited")}</span>
-              : !link.groups ? <span className="text-xs text-text-muted">{link.dataLink === "open" ? t("group.members.needsUpdate") : t("group.members.notConnected")}</span>
-              : <button disabled={!can} aria-disabled={busy !== null || undefined} onClick={() => invite(link.id)} data-testid="group-invite"
-                aria-label={t("group.members.inviteLabel", { name: isolate(contactName(link)) })}
-                className="rounded bg-accent px-2.5 py-1 text-xs font-semibold text-panel-header hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] forced-colors:disabled:border-[color:GrayText] disabled:opacity-40 aria-disabled:opacity-40 max-md:min-h-11 max-md:px-3">{t("group.members.inviteAction")}</button>}
-          </li>;
+          const pending = invited.has(link.id);
+          return <InviteRow key={link.id} linkId={link.id} name={contactName(link)} pending={pending} groups={!!link.groups} open={link.dataLink === "open"}
+            can={!!link.groups && !pending && !full} busy={busy !== null} onInvite={onInvite} />;
         })}
       </ul>
       {/* Why a contact has no Invite, in words: it was a tooltip, which a phone never shows. */}
@@ -357,6 +358,40 @@ const MemberRow = memo(function MemberRow({ member: m, focused, out, viaHub, pho
     </span>}
   </li>;
 }, sameRow);
+
+interface InviteRowProps {
+  linkId: string;
+  /** The contact as the chat list names their chat. */
+  name: string;
+  /** Invited already, waiting for their answer. */
+  pending: boolean;
+  /** Both apps announced private groups on the open session: the contact can be invited. */
+  groups: boolean;
+  /** Their chat's session is open (without `groups`, their app needs an update rather than to connect). */
+  open: boolean;
+  /** Invite is on: not invited yet, and the group has a seat. */
+  can: boolean;
+  /** Something is being done in the dialog: nothing else starts. */
+  busy: boolean;
+  onInvite(linkId: string): void;
+}
+
+/**
+ * One contact to invite, drawn again only when what it shows changed: the dialog draws again as its members do (a
+ * name, an edge), and every contact of the profile, hundreds of them, was drawn with it.
+ */
+const InviteRow = memo(function InviteRow({ linkId, name, pending, groups, open, can, busy, onInvite }: InviteRowProps) {
+  const { t } = useI18n();
+  // The row takes the focus from its Invite once the invitation went, and says "Invited…" in its place.
+  return <li tabIndex={-1} data-testid="group-invite-contact" data-link={linkId} className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+    <span dir="auto" className="min-w-0 truncate text-sm">{name}</span>
+    {pending ? <span className="text-xs text-text-muted">{t("group.members.invited")}</span>
+      : !groups ? <span className="text-xs text-text-muted">{open ? t("group.members.needsUpdate") : t("group.members.notConnected")}</span>
+      : <button disabled={!can} aria-disabled={busy || undefined} onClick={() => onInvite(linkId)} data-testid="group-invite"
+        aria-label={t("group.members.inviteLabel", { name: isolate(name) })}
+        className="rounded bg-accent px-2.5 py-1 text-xs font-semibold text-panel-header hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] forced-colors:disabled:border-[color:GrayText] disabled:opacity-40 aria-disabled:opacity-40 max-md:min-h-11 max-md:px-3">{t("group.members.inviteAction")}</button>}
+  </li>;
+});
 
 /** A member's avatar in the list: their picture, which opens large, or their initial (drawn by CSS, so it is not read out). */
 function MemberAvatar({ src, name }: { src?: string; name: string }) {
