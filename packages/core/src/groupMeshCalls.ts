@@ -190,8 +190,8 @@ export const P2P_CALL_CROSSING_MS = P2P_CALL_TTL_MS;
 /**
  * How long a member waits, from when it first hears a ninth that came before its own place, before it gives that place
  * away (WISP 603 § The call): a member that has it in the call signals it meanwhile, and then it keeps its place. One
- * heartbeat said to this app alone does not put it out. A made-up join from a key that sorts first still does: it
- * looks like a join that crossed this app's own, which `givesWay` gives way to at once (a limit WISP 603 lists).
+ * heartbeat said to this app alone does not put it out. A made-up join or heartbeat from a key that sorts first still
+ * does: it looks like a join that crossed this app's own, which `givesWay` gives way to at once (a limit WISP 603 lists).
  */
 export const P2P_CALL_YIELD_WAIT_MS = P2P_CALL_HEARTBEAT_MS;
 
@@ -230,10 +230,17 @@ export class GroupCallP2PBoard {
    */
   private self: { key: string; at: number; since: number; held: boolean } | null = null;
   /**
-   * The ninth this app gives its place to unless a member signals it first (`yields`): its last presence, refused, and
-   * when this app first heard it come before its place. Nothing of it is in the call until then.
+   * member → a ninth that came before this app's place, refused while this app waits for a member's signal (`yields`):
+   * its last presence, and when this app first heard that session come before it. Every such ninth, not the first one
+   * only: the one that gets the place is the one still heard that came first when the wait ends. Nothing of them is
+   * in the call until then.
    */
-  private ahead: { participant: P2PCallParticipant; at: number } | null = null;
+  private readonly ahead = new Map<string, { participant: P2PCallParticipant; at: number }>();
+  /**
+   * When this app first heard a ninth come before its place (`yields`). Only a member's signal, or this app's own
+   * `join` or `leave`, ends it: no ninth's `leave` or other session does, so none can start the wait again or end it.
+   */
+  private waitSince: number | null = null;
 
   constructor(private readonly now: () => number = Date.now) {}
 
@@ -247,7 +254,7 @@ export class GroupCallP2PBoard {
     this.expire(now);
     if (this.active.size >= MAX_P2P_GROUP_CALL_PEERS) return false;
     this.self = { key: myKey, at: said === "join" ? now : -Infinity, since: now, held: false };
-    this.ahead = null;
+    this.stopWaiting();
     return true;
   }
 
@@ -255,20 +262,21 @@ export class GroupCallP2PBoard {
   get joined(): boolean { return this.self !== null; }
 
   /** This app goes out of the call and only watches it: its place is free for another member. */
-  leave(): void { this.self = null; this.ahead = null; }
+  leave(): void { this.self = null; this.stopWaiting(); }
+
+  private stopWaiting(): void { this.ahead.clear(); this.waitSince = null; }
 
   /**
-   * A presence or signal from `member`, already opened. A frame taken (`ok`) can also end this app's wait for a member's
-   * signal (`yields`): then `joined` is false.
+   * A presence or signal from `member`, already opened. A frame taken (`ok`), or a refused presence of a ninth this app
+   * waits on, can also end this app's wait for a member's signal (`yields`): then it is `ok`, and `joined` is false.
    */
   receive(member: string, message: GroupCallP2PMessage): P2PCallVerdict {
     const now = this.now();
     const verdict = this.weigh(member, message, now);
-    const ahead = this.ahead?.participant;
-    const fromAhead = message.kind === "presence" && ahead?.member === member && ahead.sessionId === message.sessionId;
-    // A frame dropped changes nothing; the ninth's own refused presence is the one that can let it in.
-    if (verdict !== "ok" && !(verdict === "full" && fromAhead)) return verdict;
-    return this.giveWay(now) && fromAhead ? "ok" : verdict;
+    const waitedOn = message.kind === "presence" && this.ahead.get(member)?.participant.sessionId === message.sessionId;
+    // A frame dropped changes nothing; a waited-on ninth's own refused presence still tells the time.
+    if (verdict !== "ok" && !(verdict === "full" && waitedOn)) return verdict;
+    return this.giveWay(now) ? "ok" : verdict;
   }
 
   private weigh(member: string, message: GroupCallP2PMessage, now: number): P2PCallVerdict {
@@ -301,8 +309,8 @@ export class GroupCallP2PBoard {
       }
       return "ok";
     }
-    // The ninth this app waits on says something else: weighed again as any other presence.
-    if (this.ahead?.participant.member === member && (message.action === "leave" || this.ahead.participant.sessionId !== sessionId)) this.ahead = null;
+    // A waited-on ninth that leaves is no longer heard; the wait goes on for the others (`giveWay`).
+    if (message.action === "leave" && this.ahead.get(member)?.participant.sessionId === sessionId) this.ahead.delete(member);
     if (message.action === "leave") {
       if (current?.sessionId === sessionId) this.active.delete(member);
       return "ok";
@@ -324,42 +332,55 @@ export class GroupCallP2PBoard {
    * had it in the call before taking its own place (asleep, or its engine started again, while it took this place).
    * Only while this app's place is less than `P2P_CALL_CROSSING_MS` old, and no member has signalled it since: a member
    * that has it in the call connects to it at once, and then this app is one of the others' 8. Such a ninth is refused
-   * for now, and kept (`ahead`, the first one only) with its last presence: `giveWay` gives it this app's place once
-   * `P2P_CALL_YIELD_WAIT_MS` pass and no member has signalled this app meanwhile. A presence said to this app alone by a
-   * member out of the call looks the same as one of a member in it; the members' silence is what tells them apart.
+   * for now, and kept (`ahead`, every one of them, by member) with its last presence; the wait starts when this app
+   * first hears one (`waitSince`): `giveWay` gives the place once `P2P_CALL_YIELD_WAIT_MS` pass and no member has
+   * signalled this app meanwhile. A presence said to this app alone by a member out of the call looks the same as one of
+   * a member in it; the members' silence is what tells them apart. So a ninth's `leave` or other session drops what was
+   * kept of it, never the wait: a liar heard first cannot end it or start it again, and the real 8th, kept as well, still
+   * gets the place.
    */
   private yields(member: string, message: P2PCallPresence, heard: boolean, now: number): void {
-    const self = this.self, ahead = this.ahead;
+    const self = this.self;
     if (!self || self.held) return;
     const participant: P2PCallParticipant = {
       member, sessionId: message.sessionId, mic: message.mic, camera: message.camera, screen: message.screen,
       screenSound: message.screen && message.screenSound === true, joinedAt: now, seenAt: now,
     };
-    if (ahead?.participant.member === member && ahead.participant.sessionId === message.sessionId) {
-      ahead.participant = { ...participant, joinedAt: ahead.participant.joinedAt };
+    const kept = this.ahead.get(member);
+    if (kept?.participant.sessionId === message.sessionId) {
+      kept.participant = { ...participant, joinedAt: kept.participant.joinedAt };
       return;
     }
-    // The first such ninth only; one that says another session is weighed again from now.
-    if (ahead && ahead.participant.member !== member) return;
-    this.ahead = null;
+    // A member is in a call with one session at a time: another one is weighed again from now, the wait going on.
+    this.ahead.delete(member);
     if (now - self.since >= P2P_CALL_CROSSING_MS) return;
     const first = this.firstIn.get(member);
-    if ((message.action === "heartbeat" && !heard) || (first?.sessionId === message.sessionId && first.at < self.since)) this.ahead = { participant, at: now };
+    if ((message.action === "heartbeat" && !heard) || (first?.sessionId === message.sessionId && first.at < self.since)) {
+      this.ahead.set(member, { participant, at: now });
+      this.waitSince ??= now;
+    }
   }
 
   /**
-   * Gives this app's place to the ninth it waits on (`yields`) once `P2P_CALL_YIELD_WAIT_MS` pass with no member's
-   * signal: true when it did. Stops waiting when a member signals this app, it leaves, or the ninth goes quiet or comes in.
+   * Gives this app's place to a ninth it waits on (`yields`) once `P2P_CALL_YIELD_WAIT_MS` pass from the first one with
+   * no member's signal: to the one still heard that this app heard first. True when it did. A member's signal, or room
+   * in the call again, ends the wait; a ninth that goes quiet, leaves or comes into the call is no longer waited on.
    */
   private giveWay(now: number): boolean {
-    const ahead = this.ahead;
-    if (!ahead) return false;
-    const { participant } = ahead;
-    if (!this.self || this.self.held || this.active.has(participant.member) || now - participant.seenAt >= P2P_CALL_TTL_MS) { this.ahead = null; return false; }
-    if (now - ahead.at < P2P_CALL_YIELD_WAIT_MS) return false;
+    if (this.waitSince === null) return false;
+    // Signalled: among the others' 8. Room again (someone left): no longer a ninth, and a ninth comes in by its next
+    // presence. Either way this app keeps its place, and what it waited on is over.
+    if (!this.self || this.self.held || this.active.size < MAX_P2P_GROUP_CALL_PEERS - 1) { this.stopWaiting(); return false; }
+    let first: { participant: P2PCallParticipant; at: number } | null = null;
+    for (const [member, kept] of this.ahead) {
+      if (this.active.has(member) || now - kept.participant.seenAt >= P2P_CALL_TTL_MS) this.ahead.delete(member);
+      else if (!first || kept.at < first.at || (kept.at === first.at && member < first.participant.member)) first = kept;
+    }
+    if (!first || now - this.waitSince < P2P_CALL_YIELD_WAIT_MS) return false;
+    const { participant, at } = first;
     this.leave();
     this.active.set(participant.member, { ...participant });
-    this.firstIn.set(participant.member, { sessionId: participant.sessionId, at: ahead.at });
+    this.firstIn.set(participant.member, { sessionId: participant.sessionId, at });
     return true;
   }
 
@@ -416,11 +437,11 @@ export class GroupCallP2PBoard {
     this.buckets.delete(member);
     this.joinsHeard.delete(member);
     this.firstIn.delete(member);
-    if (this.ahead?.participant.member === member) this.ahead = null;
+    this.ahead.delete(member);
   }
 
   /** This app left the call, or the group: nobody is in it any more. */
-  clear(): void { this.active.clear(); this.seqs.clear(); this.buckets.clear(); this.joinsHeard.clear(); this.firstIn.clear(); this.self = null; this.ahead = null; }
+  clear(): void { this.active.clear(); this.seqs.clear(); this.buckets.clear(); this.joinsHeard.clear(); this.firstIn.clear(); this.self = null; this.stopWaiting(); }
 
   /** Who is in the call now, in the order this app heard them join, then by key. */
   participants(): P2PCallParticipant[] {

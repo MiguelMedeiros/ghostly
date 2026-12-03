@@ -598,13 +598,14 @@ describe("GroupCallP2PBoard: heartbeats said to one app alone do not put it out 
   });
 });
 
-describe("GroupCallP2PBoard: a made-up join said to one app alone, as a join that crossed its own", () => {
-  it("a limit, pinned: a made-up join from a member out of the call whose key sorts first still puts the newcomer out at once, and keeps it out while the lies last", () => {
-    // WISP 603 § The call, "Size", third limit. The newcomer takes it for a join that crossed its own, and gives way at
-    // once with no wait: in an honest crossing, a member that heard the newcomer's join first signals it before the
-    // crossing join reaches that member, so a signal does not keep the place there. Once out, the newcomer only watches
-    // the call, and counts the liar among the 8 for as long as it hears it (the second limit).
-    for (const signalled of [false, true]) for (let draw = 0; draw < 5; draw++) {
+describe("GroupCallP2PBoard: a made-up join or heartbeat said to one app alone, as a join that crossed its own", () => {
+  it("a limit, pinned: a made-up join or heartbeat from a member out of the call whose key sorts first still puts the newcomer out at once, and keeps it out while the lies last", () => {
+    // WISP 603 § The call, "Size", second limit. The newcomer takes it for a join that crossed its own (a heartbeat: one
+    // whose join was lost on the way), and gives way at once with no wait: in an honest crossing, a member that heard the
+    // newcomer's join first signals it before the crossing join reaches that member, so a signal does not keep the place
+    // there. Once out, the newcomer only watches the call, and counts the liar among the 8 for as long as it hears it
+    // (the third limit).
+    for (const said of ["join", "heartbeat"] as const) for (const signalled of [false, true]) for (let draw = 0; draw < 5; draw++) {
       // m, a member not in the call, sorts first; x, the newcomer, last.
       const [m, ...rest] = Array.from({ length: MAX_P2P_GROUP_CALL_PEERS + 1 }, key).sort();
       const x = rest.pop()!, seven = rest.sort();
@@ -617,7 +618,7 @@ describe("GroupCallP2PBoard: a made-up join said to one app alone, as a join tha
       if (signalled) w.connect();
       w.tick(500);
       let seq = 1;
-      expect(w.board(x).receive(m, presence("join", seq++, "made-up"))).toBe("ok");
+      expect(w.board(x).receive(m, presence(said, seq++, "made-up"))).toBe("ok");
       expect(w.board(x).joined).toBe(false);
       w.say(x, "leave");
       expect([...w.calls()]).toEqual([JSON.stringify(seven)]);
@@ -654,6 +655,106 @@ describe("GroupCallP2PBoard: a made-up join said to one app alone, as a join tha
       for (let t = 0; t < 4; t++) w.beat();
       expect([...w.calls()]).toEqual([JSON.stringify([y, ...seven].sort())]);
       expect(w.call(x)).toEqual([y, ...seven].sort());
+    }
+  });
+});
+
+/**
+ * x sorts first and joins a call of 8 it heard only 7 of: n, the real 8th, has not reached it yet, and every one of the
+ * 8 refuses x. m, a member out of the call whose key also sorts after x's, says a made-up session to x alone just before
+ * n's first heartbeat reaches it. `lie` says m's next presence to x alone, of the made-up session it is on.
+ */
+function liarAndEighth(draw: number) {
+  const [x, ...rest] = Array.from({ length: MAX_P2P_GROUP_CALL_PEERS + 2 }, key).sort();
+  const m = rest.splice(draw % rest.length, 1)[0]!;
+  const n = rest[(draw * 3) % rest.length]!;
+  const eight = [...rest].sort(), seven = eight.filter((k) => k !== n);
+  const w = boards([x, ...eight, m]);
+  w.cutOff((from, to) => from === n && to === x);
+  for (const k of eight) { expect(w.board(k).join(k)).toBe(true); w.say(k, "join"); }
+  for (let t = 0; t < 4; t++) w.beat();
+  expect(w.call(x)).toEqual(seven);
+  expect(w.board(x).join(x)).toBe(true);
+  const refused = w.say(x, "join");
+  for (const k of eight) expect(refused.get(k)).toBe("full");
+  let seq = 1, session = 0;
+  const lie = (action: P2PCallPresence["action"], another = false) => w.board(x).receive(m, presence(action, seq++, `made-up-${another ? ++session : session}`));
+  // t = 0.5 s: m's first lie starts x's wait. t = 0.6 s: n's first heartbeat reaches x, refused and kept as well.
+  w.tick(500);
+  expect(lie("heartbeat")).toBe("full");
+  w.tick(100);
+  w.cutOff(() => false);
+  expect(w.say(n, "heartbeat").get(x)).toBe("full");
+  // None of the 8 has x in the call: no signal reaches it.
+  w.connect();
+  expect(w.board(x).joined).toBe(true);
+  return { w, x, m, n, eight, seven, lie };
+}
+
+describe("GroupCallP2PBoard: no ninth ends the wait or starts it again", () => {
+  it.each(["leave", "another session"] as const)("a liar that says %s just before the wait ends: x still gives its place to the real 8th, and every board lists the same 8", (end) => {
+    for (let draw = 0; draw < 8; draw++) {
+      const { w, x, m, n, eight, lie } = liarAndEighth(draw);
+      // t = 10.499 s, 1 ms before the wait that started at 0.5 s ends.
+      w.tick(P2P_CALL_YIELD_WAIT_MS - 101);
+      expect(end === "leave" ? lie("leave") : lie("heartbeat", true)).toBe(end === "leave" ? "ok" : "full");
+      expect(w.board(x).joined).toBe(true);
+      // t = 10.55 s: the next frame x takes ends the wait, n's heartbeat or m's next made-up session alike, and the
+      // place goes to n, the one still heard that x heard first.
+      w.tick(51);
+      expect(end === "leave" ? w.say(n, "heartbeat").get(x) : lie("heartbeat", true)).toBe("ok");
+      expect(w.board(x).joined).toBe(false);
+      expect(w.call(x)).toEqual(eight);
+      // A minute on: m keeps making up sessions for x alone, refused on its board of 8.
+      for (let t = 0; t < 6; t++) {
+        if (end !== "leave") expect(lie("heartbeat", true)).toBe("full");
+        w.beat();
+        w.connect();
+      }
+      expect(w.board(x).joined).toBe(false);
+      expect(w.call(x)).toEqual(eight);
+      expect(w.call(x)).not.toContain(m);
+      expect([...w.calls()]).toEqual([JSON.stringify(eight)]);
+    }
+  });
+
+  it("a limit, pinned: a liar that keeps saying the made-up session x heard before the real 8th's has x's place on x's board while the lies last", () => {
+    // WISP 603 § The call, "Size", third limit: x really is the ninth and gives way, as every other board has it, but
+    // nothing tells it which of the two it kept is the real 8th. It lists the first it heard until that one goes quiet.
+    for (let draw = 0; draw < 4; draw++) {
+      const { w, x, m, eight, seven, lie } = liarAndEighth(draw);
+      w.tick(P2P_CALL_YIELD_WAIT_MS);
+      expect(lie("heartbeat")).toBe("ok");
+      expect(w.board(x).joined).toBe(false);
+      for (let t = 0; t < 3; t++) {
+        w.beat();
+        w.connect();
+        expect(lie("heartbeat")).toBe("ok");
+        expect(w.call(x)).toEqual([...seven, m].sort());
+        expect(w.board(x).join(x)).toBe(false);
+      }
+      expect([...w.calls()]).toEqual([JSON.stringify(eight)]);
+      // m goes quiet: 30 s on, x lists the real 8th.
+      for (let t = 0; t < 4; t++) { w.beat(); w.connect(); }
+      expect(w.call(x)).toEqual(eight);
+      expect([...w.calls()]).toEqual([JSON.stringify(eight)]);
+    }
+  });
+
+  it("drops the wait when the call has room again before it ends: the ninth comes in, x keeps its place, and every board lists the same 8", () => {
+    for (let draw = 0; draw < 7; draw++) {
+      const { w, x, m, n, seven } = liarAndEighth(draw);
+      // One of the 7 leaves before x's wait ends: x is no longer a ninth anywhere, and m's made-up session does not
+      // take n's place later either.
+      const s = seven[draw];
+      w.board(s).leave();
+      w.say(s, "leave");
+      w.tick(P2P_CALL_YIELD_WAIT_MS);
+      for (let t = 0; t < 4; t++) { w.beat(); w.connect(); }
+      const after = [x, n, ...seven.filter((k) => k !== s)].sort();
+      expect(w.board(x).joined).toBe(true);
+      expect(w.call(x)).not.toContain(m);
+      expect([...w.calls()]).toEqual([JSON.stringify(after)]);
     }
   });
 });
