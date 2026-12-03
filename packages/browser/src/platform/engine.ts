@@ -667,11 +667,12 @@ function keptState(posted: PostedState, before: EngineState | null): EngineState
   const kept = posted.keptPictures, views = posted.keptViews, keptPay = posted.keptPayments;
   const payments = keptPay ? keptPayments(posted.payments ?? {}, before?.payments, keptPay) : "payments" in posted ? undefined : before?.payments;
   const wallet = "wallet" in posted ? undefined : before?.wallet;
-  if (!payments && !wallet && !kept && !views) return posted as EngineState;
-  const { keptPictures: _, keptViews: __, keptPayments: ___, ...sent } = posted;
+  const escrows = posted.keptEscrows ? before?.escrows : undefined;
+  if (!payments && !wallet && !kept && !views && !posted.keptEscrows) return posted as EngineState;
+  const { keptPictures: _, keptViews: __, keptPayments: ___, keptEscrows: ____, ...sent } = posted;
   const state = views ? keptViews(sent, before, views) : sent;
   return {
-    ...state, ...(payments ? { payments } : {}), ...(wallet ? { wallet } : {}),
+    ...state, ...(payments ? { payments } : {}), ...(wallet ? { wallet } : {}), ...(escrows ? { escrows } : {}),
     ...(kept && keptPictures(state, before, kept)),
   } as EngineState;
 }

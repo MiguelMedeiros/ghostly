@@ -896,8 +896,9 @@ export interface KeptPayments { gone: string[] }
 /**
  * A state as a client across a copying boundary gets it (`copyingSink`, the extension's port): `payments` and `wallet`
  * are left out when they are the ones that client was sent last, and so is each payment that is (`keptPayments`), each
- * picture (`keptPictures`) and each chat's, group edge's and group's view (`keptViews`); the page keeps those.
+ * picture (`keptPictures`) and each chat's, group edge's and group's view (`keptViews`); the page keeps those. So are
+ * the escrows when they are the ones that client was sent last (`keptEscrows`: an absent `escrows` alone means none).
  */
-export type PostedState = Omit<EngineState, "payments" | "wallet"> & Partial<Pick<EngineState, "payments" | "wallet">> & { keptPictures?: KeptPictures; keptViews?: KeptViews; keptPayments?: KeptPayments };
+export type PostedState = Omit<EngineState, "payments" | "wallet"> & Partial<Pick<EngineState, "payments" | "wallet">> & { keptPictures?: KeptPictures; keptViews?: KeptViews; keptPayments?: KeptPayments; keptEscrows?: true };
 /** What a page hears from the peer: an event, a state that may leave out what it already has, or an answer. */
 export type PostedEvent = Exclude<EngineEvent, { kind: "state" }> | { kind: "state"; state: PostedState } | RpcResponse;
