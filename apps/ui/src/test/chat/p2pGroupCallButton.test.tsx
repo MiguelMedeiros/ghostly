@@ -252,7 +252,7 @@ describe("Hide my IP from contacts", () => {
     expect(screen.queryByTestId("p2p-group-call-info")).toBeNull();
     await user.click(join());
     expect(screen.getByTestId("group-call")).toBeInTheDocument();
-    expect(lastJoin()).toEqual({ relayOnly: true, iceServers: [{ urls: ["turn:turn.ghostly.test:3478"], username: "ghost", credential: "secret" }] });
+    expect(lastJoin()).toEqual({ relayOnly: true, iceServers: [{ urls: ["turn:turn.ghostly.test:3478"], username: "ghost", credential: "secret" }], takenOut: expect.any(Function) });
   });
 
   it("turned on during the call with no TURN server, the call is left at once and says why", async () => {
@@ -268,7 +268,7 @@ describe("Hide my IP from contacts", () => {
     // A TURN server added: it joins again through it, with nothing kept from before.
     settings({ iceServers: [TURN] });
     await user.click(join());
-    expect(lastJoin()).toEqual({ relayOnly: true, iceServers: [{ urls: ["turn:turn.ghostly.test:3478"], username: "ghost", credential: "secret" }] });
+    expect(lastJoin()).toEqual({ relayOnly: true, iceServers: [{ urls: ["turn:turn.ghostly.test:3478"], username: "ghost", credential: "secret" }], takenOut: expect.any(Function) });
   });
 
   it("turned on during a call joined without it, with a TURN server set, the call is left at once and says why", async () => {
@@ -287,7 +287,7 @@ describe("Hide my IP from contacts", () => {
     // Joined again, through the TURN server alone.
     await user.click(screen.getByTestId("p2p-group-call-retry"));
     expect(screen.getByTestId("group-call")).toBeInTheDocument();
-    expect(lastJoin()).toEqual({ relayOnly: true, iceServers: [{ urls: ["turn:turn.ghostly.test:3478"], username: "ghost", credential: "secret" }] });
+    expect(lastJoin()).toEqual({ relayOnly: true, iceServers: [{ urls: ["turn:turn.ghostly.test:3478"], username: "ghost", credential: "secret" }], takenOut: expect.any(Function) });
     expect(left).toHaveBeenCalledTimes(1);
   });
 
