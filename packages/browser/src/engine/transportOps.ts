@@ -210,7 +210,9 @@ export class TransportOps {
         now.stored = { ...now.stored, preferredTransport: had };
         await this.node.storage.patchLink(linkId, { preferredTransport: had });
         this.node.chatChanged(linkId);
-        throw new Error("Transport unavailable");
+        // Said as its listener failed ("Iroh relay unreachable", which the apps say with its next step): "Transport
+        // unavailable" read in English in every language, with nothing to do about it.
+        throw new Error(now.transportErrors?.[preferredTransport] ?? "Transport unavailable");
       }
     } else if (transport !== "auto" && transport !== "webrtc/1" && live?.link && !live.link.availableTransports.includes(transport)
       && transport in this.nativeFactories) {
