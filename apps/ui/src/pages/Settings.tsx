@@ -116,17 +116,20 @@ function SettingsGroup({ id, view, children }: { id: SettingsSection; view: Sect
   );
 }
 
-/** The line of a section's card that shows `label` (an option the search found by it), or null while it is not drawn. */
+/**
+ * The line of a section's card that shows `label` (an option the search found by it), or the whole card when `label`
+ * is the card's own title (Blocked contacts); null while it is not drawn.
+ */
 function optionLine(group: HTMLElement, label: string): HTMLElement | null {
   const named = [...group.querySelectorAll<HTMLElement>("*")]
     .find((el) => el.textContent?.trim() === label && ![...el.children].some((child) => child.textContent?.trim() === label));
-  return named ? (named.closest<HTMLElement>("section > div > *") ?? named) : null;
+  return named ? (named.closest<HTMLElement>("section > div > *, section") ?? named) : null;
 }
 
 /**
  * Scrolls the page to a section's top, or to the block inside it a link named (`field`) once that is drawn. An option
  * the search found there (`option`, its label) that would stay below the window's end from the section's top is
- * scrolled to instead, at the end: Domain lookups, at Network's end, was off screen.
+ * scrolled to instead (`optionLine`): Domain lookups, at Network's end, was off screen.
  */
 function scrollToSection(section: SettingsSection, field: string | null, behavior: ScrollBehavior, option: string | null = null) {
   const group = document.getElementById(`settings-section-${section}`);
@@ -134,7 +137,8 @@ function scrollToSection(section: SettingsSection, field: string | null, behavio
   if (group && line) {
     const room = group.closest<HTMLElement>("[data-page-body]")?.clientHeight || window.innerHeight;
     if (line.getBoundingClientRect().bottom - group.getBoundingClientRect().top > room) {
-      line.scrollIntoView({ block: "end", behavior });
+      // A card found by its title goes to the top, its lines under it; a line, to the window's end.
+      line.scrollIntoView({ block: line.localName === "section" ? "start" : "end", behavior });
       return;
     }
   }

@@ -238,7 +238,7 @@ describe("an option found by the search is on screen once its section opens", ()
    * A tall page with no layout here: Network's top at 0, its "Domain lookups" line at 1,000-1,020 px, below any window's
    * end, and its "Pkarr relays" line at 100-120 px, under its top. What each pick scrolled, and how.
    */
-  const LINES: Record<string, [number, number]> = { "Domain lookups": [1_000, 1_020], "Pkarr relays": [100, 120] };
+  const LINES: Record<string, [number, number]> = { "Domain lookups": [1_000, 1_020], "Pkarr relays": [100, 120], "Blocked contacts": [1_000, 1_020] };
   function layout() {
     const scrolled: { text: string; block?: ScrollLogicalPosition }[] = [];
     vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element, options?: boolean | ScrollIntoViewOptions) {
@@ -286,6 +286,12 @@ describe("an option found by the search is on screen once its section opens", ()
       expect(last(scrolled), search).toEqual({ text: expect.stringMatching(/^Domain lookups/), block: "end" });
       expect(screen.getByRole("heading", { level: 2, name: "Network" }), search).toHaveFocus();
     }
+    // A card found by its own title (Blocked contacts' heading, not a line): the card goes to the top, its lines under it.
+    scrolled.length = 0;
+    await pickResult(user, "settings-index-search", "blocked", "Blocked contacts");
+    expect(where()).toBe("/settings/privacy");
+    expect(last(scrolled)).toEqual({ text: expect.stringMatching(/^Blocked contacts.+/), block: "start" });
+
     // One under its section's top: the section goes to the top, as a pick in the index does.
     scrolled.length = 0;
     await pickResult(user, "settings-index-search", "pkarr", "Pkarr relays");
