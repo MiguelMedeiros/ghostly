@@ -1189,7 +1189,8 @@ class MessagePace {
   private frames: number = MESSAGE_BURST.frames;
   private bytes: number = MESSAGE_BURST.bytes;
   private at: number | undefined;
-  private held = new Map<string, { low: number; top: number; at: number }>();
+  /** `gone`: places above `low` refused that never come again (`letGo`), passed over once `low` reaches them. */
+  private held = new Map<string, { low: number; top: number; at: number; gone?: Set<number> }>();
 
   take(key: string, n: number, bytes: number, now: number): boolean {
     let held = this.held.get(key);
@@ -1205,16 +1206,20 @@ class MessagePace {
       return false;
     }
     this.frames -= 1; this.bytes -= bytes;
-    if (held && n === held.low) {
-      if (held.top > n) { held.low = n + 1; held.at = now; }
-      else this.held.delete(key);
-    }
+    if (held && n === held.low) { held.at = now; this.passTo(key, held, n + 1); }
     return true;
   }
-  /** The place `n` just took (refused, with none of the author's after it held yet) is let go: it never comes again. */
+  /** The place `n` just refused never comes again (a fleeting frame): it holds none of the author's frames after it. */
   letGo(key: string, n: number): void {
     const held = this.held.get(key);
-    if (held && held.low === n && held.top === n) this.held.delete(key);
+    if (!held || n < held.low) return;
+    if (n === held.low) this.passTo(key, held, n + 1);
+    else if (n - held.low < COMMUNITY_LIMITS.replay) (held.gone ??= new Set()).add(n);
+  }
+  private passTo(key: string, held: { low: number; top: number; gone?: Set<number> }, low: number): void {
+    while (held.gone?.delete(low)) low++;
+    if (low > held.top) this.held.delete(key);
+    else held.low = low;
   }
 }
 /** One of a member's frames, among its own. */
