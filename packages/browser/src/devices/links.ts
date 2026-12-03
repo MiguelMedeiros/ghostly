@@ -1267,7 +1267,10 @@ export class DeviceLinks implements DeviceLinkEngine {
         // Active now: the pages start again into the gate, where the engine raises the counters and starts.
         if (outcome.kind === "start") this.host?.show({ state: "standby", reload: true });
         else { const now = await (this.options.readRecord ?? readDeviceRecord)(this.options.profile); if (now) this.host?.show(viewOf(now)); }
-        return { kind: outcome.kind, ...("read" in outcome ? { result: outcome.read.result } : {}), ...("state" in outcome ? { state: outcome.state } : {}) };
+        // What the dialog says: a race lost only when this device wrote; `screen` tells a turn it could not read
+        // (`cannot-check`, nothing written), and `exhausted` an address that takes no further record.
+        return { kind: outcome.kind, ...("screen" in outcome ? { screen: outcome.screen } : {}), ...(outcome.exhausted ? { exhausted: true } : {}),
+          ...("read" in outcome ? { result: outcome.read.result } : {}), ...("state" in outcome ? { state: outcome.state } : {}) };
       }
       case "devicePing": {
         if (typeof key !== "string") throw new Error("Name the device to ping");
