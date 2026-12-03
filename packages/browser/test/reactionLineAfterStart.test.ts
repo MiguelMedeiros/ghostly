@@ -62,6 +62,31 @@ it("shows the reaction to an older message it showed before a start, and the one
   expect(line(node)).toMatchObject({ emoji: "👍", by: "peer", message: `peer_${count - 1}` });
 }, 60_000);
 
+it("after a start, taking back two reactions in a row to older messages reads the chat whole once, not at each", async () => {
+  const id = "chat-long-twice", count = CHAT_BOOT_WINDOW + 44;
+  await db.putLink({ ...createLink().mine, id, profile: "paired-chat/1", participationSeed: createIdentity().seedB64, createdAt: 1, pairedPeerKey: identityFromSeedB64(createIdentity().seedB64).pubKeyZ32 });
+  const at = Date.now() - 86_400_000;
+  for (let i = 0; i < count; i++) {
+    await db.putMessage({ linkId: id, id: `peer_${i}`, wireId: `w${String(i).padStart(15, "0")}`, text: `hello ${i}`, sender: "peer", timestamp: at + i * 1000, via: "datalink" });
+  }
+  const line = (node: Awaited<ReturnType<typeof start>>) => node.getState().links.find((link) => link.id === id)?.lastReaction;
+
+  // My reactions to the three oldest messages, past the newest a start reads: the last one is the line.
+  let node = await start();
+  for (const [i, emoji] of ["❤️", "🎉", "👍"].entries()) expect(await node.react({ linkId: id, messageId: `peer_${i}`, emoji })).toEqual({ error: null });
+  expect(line(node)).toMatchObject({ emoji: "👍", message: "peer_2" });
+  await stop();
+
+  // After a start, two taken back in a row: the first reads the chat whole, and that read finds the one before by its row.
+  const whole = vi.spyOn(db, "getMessages");
+  node = await start();
+  expect(await node.react({ linkId: id, messageId: "peer_2", emoji: "" })).toEqual({ error: null });
+  expect(line(node)).toMatchObject({ emoji: "🎉", message: "peer_1" });
+  expect(await node.react({ linkId: id, messageId: "peer_1", emoji: "" })).toEqual({ error: null });
+  expect(line(node)).toMatchObject({ emoji: "❤️", message: "peer_0" });
+  expect(whole.mock.calls.filter(([chat]) => chat === id)).toHaveLength(1);
+}, 60_000);
+
 it("shows a kept reaction only while it stands on its row and is newer than the newest messages' latest", async () => {
   // The record may say less than the rows: its write is not waited for, so a stop right after a take-back can lose it.
   const count = CHAT_BOOT_WINDOW + 44;
