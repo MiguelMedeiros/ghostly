@@ -904,8 +904,13 @@ export function startRelay ({
     }
   }
 
+  /**
+   * A page whose origin is not in `origins`. A request without `Origin` is no page's: the Desktop and Android (Rust)
+   * and the CLI (Node's fetch) send none, and any other program may send whatever it likes, so it is let through.
+   */
   function originRefused (req) {
-    return allowedOrigins.size > 0 && !allowedOrigins.has(req.headers.origin)
+    const origin = req.headers.origin
+    return allowedOrigins.size > 0 && origin !== undefined && !allowedOrigins.has(origin)
   }
 
   function resolveIp (req) {
