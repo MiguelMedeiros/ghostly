@@ -1,4 +1,20 @@
-import { verifyPlsMarketListing, type PlsMarketListingFrame } from "./codec";
+import { reducePlsMarketListings, verifyPlsMarketListing, type PlsMarketListingFrame } from "./codec";
+
+const reducedByEntries = new WeakMap<readonly unknown[], readonly PlsMarketListingFrame[]>();
+
+/**
+ * The Studio's market entries reduced to their active, signed listings: done once per entries array, which the Market
+ * tab and the hidden Protected Payment view share (one BIP-340 verify per entry; 200 listings cost about half a second
+ * each time). A new array (a chat scan, an Import, a Publish) is reduced again. The result is shared: don't change it.
+ */
+export function reducedPlsMarketListings(entries: readonly unknown[]): readonly PlsMarketListingFrame[] {
+  let reduced = reducedByEntries.get(entries);
+  if (!reduced) {
+    reduced = reducePlsMarketListings(entries, { requireSenderPeer: true });
+    reducedByEntries.set(entries, reduced);
+  }
+  return reduced;
+}
 
 /**
  * The Market tab's Verified badge: `verifyPlsMarketListing(listing, { allowUnboundSender: true })`, run once per signed

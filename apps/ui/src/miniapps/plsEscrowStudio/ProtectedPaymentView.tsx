@@ -20,7 +20,7 @@ import { contactTag } from "../../lib/publicKeyLabel";
 import { radioGroupKeys, radioTabStop } from "../../lib/radioGroup";
 import { Select } from "../../components/ui/Select";
 import { Button, Notice, chosenInForcedColors } from "../../components/wallet/ui";
-import { reducePlsMarketListings } from "./codec";
+import { reducedPlsMarketListings } from "./marketVerified";
 import type { StudioChatContext } from "./PlsEscrowStudio";
 import type { StudioTranslate } from "./i18n";
 import type { Language } from "../../lib/settings";
@@ -198,7 +198,7 @@ export function ProtectedPaymentView({
   const verifiedMarketPeers = useMemo(() => {
     const set = new Set<string>();
     if (!useGroupRoster) return set;
-    for (const listing of reducePlsMarketListings(marketEntries)) {
+    for (const listing of reducedPlsMarketListings(marketEntries)) {
       if (listing.listingType === "arbitrator" && listing.ghostlyPeer) {
         set.add(listing.ghostlyPeer);
       }
