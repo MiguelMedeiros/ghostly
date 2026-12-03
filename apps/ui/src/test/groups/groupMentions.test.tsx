@@ -60,6 +60,16 @@ describe("the composer's @", () => {
     expect(engine.callsTo("sendGroupMessage")).toEqual([{ groupId: "group-1", text: "@Bob dinner?", mentions: [{ k: BOB, o: 0, l: 4 }] }]);
   });
 
+  it("quotes a member named as the app calls me (\"You\"), and their token still says what they are called", async () => {
+    const { user, engine } = openGroup(active({ members: [member({ key: ME, me: true }), member({ key: ALICE, nick: "You", role: "admin" }), member({ key: BOB, nick: "Bob" })] }));
+    await user.type(composer(), "@");
+    expect(options().map(o => o.textContent)).toEqual(["“You”…" + ALICE.slice(-6), "Bob…" + BOB.slice(-6)]);
+    await user.keyboard("{Enter}");
+    expect(composer()).toHaveValue("@You ");
+    await user.type(composer(), "hi{Enter}");
+    expect(engine.callsTo("sendGroupMessage")).toEqual([{ groupId: "group-1", text: "@You hi", mentions: [{ k: ALICE, o: 0, l: 4 }] }]);
+  });
+
   it("moves with the arrows, wrapping, and Tab chooses too; the field keeps the focus", async () => {
     const { user } = openGroup(active());
     await user.type(composer(), "hi @");
