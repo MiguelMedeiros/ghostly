@@ -234,6 +234,7 @@
     "waitingForTwo": "أُرسلت الدعوات. يُرسل الطلب فور انضمام {{seller}} و{{mediator}} إلى المجموعة؛ أبقِ هذه الشاشة مفتوحة حتى ذلك الحين.",
     "inviteFailed": "تعذّرت دعوة {{name}} إلى المجموعة. حاول مرة أخرى.",
     "inviteDeclined": "لن ينضم {{name}} إلى المجموعة، لذا لم يُرسل الطلب.",
+    "sentInGroup": "أُرسل الطلب في {{group}}.",
     "arbitratorSelectLabel": "المحكّم",
     "arbitratorOpen": "أي عضو في المجموعة",
     "arbitratorInviteLater": "دعوة لاحقًا",

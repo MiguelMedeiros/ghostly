@@ -217,6 +217,7 @@
     "waitingForTwo": "招待を送りました。{{seller}} と {{mediator}} がグループに参加するとすぐにリクエストが送られます。それまでこの画面を開いたままにしてください。",
     "inviteFailed": "{{name}} をグループに招待できませんでした。もう一度お試しください。",
     "inviteDeclined": "{{name}} はグループに参加しないため、リクエストは送られませんでした。",
+    "sentInGroup": "リクエストを {{group}} に送りました。",
     "arbitratorSelectLabel": "仲裁人",
     "arbitratorOpen": "グループの任意のメンバー",
     "arbitratorInviteLater": "あとで招待",
