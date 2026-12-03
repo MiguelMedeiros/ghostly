@@ -389,6 +389,60 @@ describe("no request with nothing installed", () => {
     store.stop();
   });
 
+  it("while one app's publisher is not reached, the retry and the check after a reload ask only that app's files, not every app's", async () => {
+    const OTHER = "https://raw.githubusercontent.com/ana/draughts/HEAD";
+    const chess = await bundle({ sources: [BUNDLE_URL] });
+    const draughts = await bundle({ name: "draughts", sources: [`${OTHER}/app.ghostlyapp`] });
+    net.put(BUNDLE_URL, chess.bytes);
+    net.put(`${OTHER}/app.ghostlyapp`, draughts.bytes);
+    const first = apps(net);
+    for (const [url, b] of [[BUNDLE_URL, chess], [`${OTHER}/app.ghostlyapp`, draughts]] as const) {
+      await first.preview({ url });
+      await first.install({ digest: b.digest, grant: ["chat"] });
+    }
+    clock();
+    // Only chess's folder answers 503.
+    const real = net.fetch.getMockImplementation()! as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+    let down = true;
+    net.fetch.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (down && String(input).startsWith(REPO)) { net.requests.push(String(input)); return new Response("busy", { status: 503 }); }
+      return real(input, init);
+    });
+    const asked = () => net.fetch.mock.calls.map(([u]) => String(u));
+    net.fetch.mockClear();
+    const store = apps(net, { now: () => Date.now() });
+    await store.start();
+    await pass(APP_CHECK_TIMINGS.afterStartMs);
+    expect(asked().some((u) => u.startsWith(OTHER)), "the first check asks every app's files").toBe(true);
+    const checkedAt = (await store.list()).find((a) => a.ref === draughts.ref)!.checkedAt;
+    expect(checkedAt, "draughts reached").toBeGreaterThan(Date.now() - APP_CHECK_TIMINGS.afterStartMs);
+    net.fetch.mockClear();
+    await pass(APP_CHECK_TIMINGS.offlineRetryMs);
+    expect(asked().some((u) => u.startsWith(REPO)), "chess tried again 10 minutes later").toBe(true);
+    expect(asked().filter((u) => u.startsWith(OTHER)), "draughts, reached, not asked again").toEqual([]);
+    // A reload within the hour: only the app not reached is checked.
+    store.stop();
+    net.fetch.mockClear();
+    const reloaded = apps(net, { now: () => Date.now() });
+    await reloaded.start();
+    await pass(APP_CHECK_TIMINGS.afterStartMs);
+    expect(asked().some((u) => u.startsWith(REPO)), "chess checked after the reload").toBe(true);
+    expect(asked().filter((u) => u.startsWith(OTHER)), "draughts not asked after the reload").toEqual([]);
+    // Chess's publisher answers again: reached, the next check is the next day's, of every app.
+    down = false;
+    net.fetch.mockClear();
+    await pass(APP_CHECK_TIMINGS.offlineRetryMs);
+    expect(asked().some((u) => u.startsWith(REPO))).toBe(true);
+    expect(asked().filter((u) => u.startsWith(OTHER))).toEqual([]);
+    expect((await reloaded.list()).every((a) => a.checkedAt! > Date.now() - APP_CHECK_TIMINGS.freshMs), "both marked checked").toBe(true);
+    net.fetch.mockClear();
+    await pass(APP_CHECK_TIMINGS.everyMs - 1000);
+    expect(net.fetch).not.toHaveBeenCalled();
+    await pass(1000);
+    expect(asked().some((u) => u.startsWith(OTHER)), "the next day's check asks every app's files").toBe(true);
+    reloaded.stop();
+  });
+
   it("a publisher with no revocations file (404) answered: the app is marked checked, and the next check is a day later", async () => {
     const v1 = await bundle({ sources: [BUNDLE_URL] });
     net.put(BUNDLE_URL, v1.bytes);
