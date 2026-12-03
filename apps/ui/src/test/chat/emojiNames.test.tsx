@@ -90,8 +90,20 @@ describe("the emoji search and names in the app's language", () => {
         expect(at(word!, language, native!), `${word} in ${language}`).toBeLessThan(5);
       }
     }
-    // A tie goes to the app's language: in French a "car" is a coach.
-    expect(searchEmoji("car", "fr")[0]).toBe(emojiOf("🚍"));
+    // A tie goes to the app's language: in French a "car" is a coach, ahead of the English "car" in 🚙's keywords.
+    expect(at("car", "fr", "🚍")).toBeGreaterThanOrEqual(0);
+    expect(at("car", "fr", "🚍")).toBeLessThan(at("car", "fr", "🚙"));
+  });
+
+  it("puts the emoji whose English name starts with the English word typed near the top in every language", async () => {
+    // 🥳 is "partying_face", 😪 "sleepy", 🎏 "flags": a word only inside their keywords ("party", "sleep") ranked
+    // above them, and every country's "flag" pushed 🎏 past the end of the results.
+    for (const language of ["pt", "es", "it", "fr", "ar", "ja", "zh"] as const) {
+      await loadEmojiNames(language);
+      expect(searchEmoji("party", language)[0], `party in ${language}`).toBe(emojiOf("🥳"));
+      expect(searchEmoji("sleep", language).slice(0, 3), `sleep in ${language}`).toContain(emojiOf("😪"));
+      expect(searchEmoji("flag", language).slice(0, 3), `flag in ${language}`).toContain(emojiOf("🎏"));
+    }
   });
 
   it("still puts the app language's own words first in Japanese and Chinese, where they are not split by spaces", async () => {
