@@ -1,7 +1,7 @@
 import { useState, useEffect, useId, useLayoutEffect, useRef, type ReactNode } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { useSettings } from "../contexts/SettingsContext";
-import { useI18n } from "../contexts/I18nContext";
+import { useI18n, type TranslationKey } from "../contexts/I18nContext";
 import { useLockScreen } from "../contexts/LockScreenContext";
 import { useUpdate } from "../contexts/UpdateContext";
 import { updateFailure } from "../lib/updateFailure";
@@ -116,9 +116,33 @@ function SettingsGroup({ id, view, children }: { id: SettingsSection; view: Sect
   );
 }
 
-/** Scrolls the page to a section's top, or to the block inside it a link named (`field`) once that is drawn. */
-function scrollToSection(section: SettingsSection, field: string | null, behavior: ScrollBehavior) {
-  ((field && document.getElementById(field)) || document.getElementById(`settings-section-${section}`))?.scrollIntoView({ block: "start", behavior });
+/**
+ * The line of a section's card that shows `label` (an option the search found by it), or the whole card when `label`
+ * is the card's own title (Blocked contacts); null while it is not drawn.
+ */
+function optionLine(group: HTMLElement, label: string): HTMLElement | null {
+  const named = [...group.querySelectorAll<HTMLElement>("*")]
+    .find((el) => el.textContent?.trim() === label && ![...el.children].some((child) => child.textContent?.trim() === label));
+  return named ? (named.closest<HTMLElement>("section > div > *, section") ?? named) : null;
+}
+
+/**
+ * Scrolls the page to a section's top, or to the block inside it a link named (`field`) once that is drawn. An option
+ * the search found there (`option`, its label) that would stay below the window's end from the section's top is
+ * scrolled to instead (`optionLine`): Domain lookups, at Network's end, was off screen.
+ */
+function scrollToSection(section: SettingsSection, field: string | null, behavior: ScrollBehavior, option: string | null = null) {
+  const group = document.getElementById(`settings-section-${section}`);
+  const line = group && option && !field ? optionLine(group, option) : null;
+  if (group && line) {
+    const room = group.closest<HTMLElement>("[data-page-body]")?.clientHeight || window.innerHeight;
+    if (line.getBoundingClientRect().bottom - group.getBoundingClientRect().top > room) {
+      // A card found by its title goes to the top, its lines under it; a line, to the window's end.
+      line.scrollIntoView({ block: line.localName === "section" ? "start" : "end", behavior });
+      return;
+    }
+  }
+  ((field && document.getElementById(field)) || group)?.scrollIntoView({ block: "start", behavior });
 }
 
 export function Settings() {
@@ -210,16 +234,35 @@ export function Settings() {
   const asked = (location.state as { field?: unknown } | null)?.field;
   const linkedField = typeof asked === "string" ? asked : null;
   const wantedField = useRef(linkedField);
+  // The option the search found, by its label key: on a phone's menu it goes with the section's address (`{ option }`),
+  // on a wider screen from `found` to `pick`. Its label, while the page goes to it (`scrollToSection`).
+  const foundOption = useRef<TranslationKey | null>(null);
+  const named = (location.state as { option?: unknown } | null)?.option;
+  const linkedOption = typeof named === "string" ? named as TranslationKey : null;
+  const wantedOption = useRef<string | null>(null);
   useEffect(() => {
     if (!section) return;
     wantedField.current = linkedField;
-    if (isMobile) { if (linkedField) document.getElementById(linkedField)?.scrollIntoView({ block: "start" }); return; }
+    if (isMobile) {
+      if (linkedField) document.getElementById(linkedField)?.scrollIntoView({ block: "start" });
+      if (linkedField || !linkedOption) return;
+      // Network's options are drawn once its settings load: the screen goes to the option once it is there.
+      const option = t(linkedOption);
+      const group = document.getElementById(`settings-section-${section}`);
+      const go = () => !!group && !!optionLine(group, option) && (scrollToSection(section, null, "auto", option), true);
+      if (!group || go()) return;
+      const drawn = new ResizeObserver(() => { if (go()) drawn.disconnect(); });
+      drawn.observe(group);
+      const enough = setTimeout(() => drawn.disconnect(), 3_000);
+      return () => { drawn.disconnect(); clearTimeout(enough); };
+    }
     wanted.current = section;
     if (picked.current === section) { picked.current = null; return; } // picked in the index: already on its way there
     glide.current = "auto";
-    scrollToSection(section, linkedField, "auto");
+    wantedOption.current = linkedOption && t(linkedOption);
+    scrollToSection(section, linkedField, "auto", wantedOption.current);
     setInView(section);
-  }, [section, isMobile, linkedField]);
+  }, [section, isMobile, linkedField, linkedOption]); // eslint-disable-line react-hooks/exhaustive-deps -- not again for a new language
   useEffect(() => {
     const body = content.current?.closest<HTMLElement>("[data-page-body]");
     if (isMobile || !body) return;
@@ -233,14 +276,14 @@ export function Settings() {
       setInView(sectionInView(boxes, view.top + 48, view.bottom, atEnd, wanted.current));
     };
     // Scrolled by hand (wheel, touch, keys, the scroll bar): the section at the top is marked again.
-    const byHand = (event: Event) => { if (event.type !== "pointerdown" || event.target === body) { wanted.current = null; wantedField.current = null; } };
+    const byHand = (event: Event) => { if (event.type !== "pointerdown" || event.target === body) { wanted.current = null; wantedField.current = null; wantedOption.current = null; } };
     const hands = ["wheel", "touchmove", "keydown", "pointerdown"] as const;
     body.addEventListener("scroll", onScroll, { passive: true });
     for (const type of hands) body.addEventListener(type, byHand, { passive: true });
     // A section above the wanted one drawn late (Network once its settings load) moves it down while a smooth scroll
     // still heads for its old place, which ends short of it: the page goes on to where it is now.
     const moved = new ResizeObserver(() => {
-      if (wanted.current) scrollToSection(wanted.current, wantedField.current, glide.current);
+      if (wanted.current) scrollToSection(wanted.current, wantedField.current, glide.current, wantedOption.current);
     });
     if (content.current) moved.observe(content.current);
     return () => {
@@ -252,8 +295,11 @@ export function Settings() {
   const pick = (to: SettingsSection) => {
     wanted.current = to;
     wantedField.current = null;
+    // Picked among the search's results (`found`), not in the index: the option it found, too.
+    wantedOption.current = foundOption.current && t(foundOption.current);
+    foundOption.current = null;
     glide.current = reducedMotion() ? "auto" : "smooth";
-    document.getElementById(`settings-section-${to}`)?.scrollIntoView({ block: "start", behavior: glide.current });
+    scrollToSection(to, null, glide.current, wantedOption.current);
     setInView(to);
     // The page stays where it is; its address names the section, so a reload comes back to it.
     if (to === section) return;
@@ -580,6 +626,7 @@ export function Settings() {
       return true;
     }
     if (entry.opens === "passwordForm" && !showPasswordForm) openPasswordForm();
+    else foundOption.current = entry.label;
     if (!isMobile) setFoundIn({ section: entry.section });
     return false;
   };
@@ -613,7 +660,11 @@ export function Settings() {
     return (
       <Page title={t("settings.title")} width="md" testId="settings-page" overlay={overlay}>
         {installApp}
-        <SettingsMenu summary={summary} shown={shown} has={has} onFound={found} onOpen={(id) => nav.open(settingsPath(id))} top={<>
+        <SettingsMenu summary={summary} shown={shown} has={has} onFound={found} onOpen={(id) => {
+          const option = foundOption.current;
+          foundOption.current = null;
+          nav.open(settingsPath(id), option ? { option } : undefined);
+        }} top={<>
           <NeedsYouList items={needs} />
           <div className="bg-surface rounded-xl divide-y divide-border">
             {/* A phone has no account bar, and Profile no tab of its own (the bar is full): this is the way there. */}
