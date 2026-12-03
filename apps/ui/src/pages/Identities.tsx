@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Page, PageAction } from "../components/layout";
 import { useI18n } from "../contexts/I18nContext";
 import { IdentityProofsSection } from "../components/identities/IdentityProofsSection";
@@ -33,13 +33,15 @@ export function Identities() {
     return () => window.removeEventListener(SIGN_IN_INTERRUPTED_EVENT, heard);
   }, []);
   const add = () => { setInterrupted(false); setAdding(true); };
+  // Try again goes with the notice as the dialog opens: closed, the dialog gives the focus to New instead.
+  const newButton = useRef<HTMLButtonElement>(null);
   const canAdd = addableProviders().length > 0;
   const showNostr = !!state?.showNostr;
   // News (a contact's proof revoked, one of yours refused) is seen once it is on this page.
   useEffect(() => { if (state) markIdentityNewsSeen(state.attention); }, [state]);
   return (
     <Page title={t("tabs.identities")} width="md" testId="identities-page" trailing={!!state && canAdd && (
-      <PageAction label={t("sidebar.new")} title={t("identities.ghostly.addOne")} testId="identities-new" onClick={add} />
+      <PageAction label={t("sidebar.new")} title={t("identities.ghostly.addOne")} testId="identities-new" onClick={add} ref={newButton} />
     )}>
       {interrupted && (
         <div className="space-y-2" data-testid="sign-in-interrupted">
@@ -51,7 +53,7 @@ export function Identities() {
       <IdentityProofsSection onAdd={add} />
       <ContactIdentitiesSection />
       {showNostr && <NostrSection />}
-      {adding && <AddIdentityDialog onClose={() => setAdding(false)} />}
+      {adding && <AddIdentityDialog onClose={() => setAdding(false)} fallback={newButton} />}
     </Page>
   );
 }

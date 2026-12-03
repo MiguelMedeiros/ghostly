@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { identityStatement, type IdentityStatement } from "@ghostly/core";
 import { engine } from "@ghostly/browser/platform/engine";
 import { availableSigners } from "@ghostly/browser/proofs/verify";
@@ -32,9 +32,10 @@ interface Pending { draftId: string; statement: IdentityStatement; instructions?
 /**
  * Identities → Add. Renders any provider from its descriptor: pick the kind of identity, the
  * signer, the subject and how long it lasts; then the signer's flow by its kind. The engine verifies the
- * evidence exactly as a contact will before anything is saved.
+ * evidence exactly as a contact will before anything is saved. Closed, the focus goes back to what opened it, or to
+ * `fallback` when that is gone (an interrupted sign-in's Try again, which goes with its notice).
  */
-export function AddIdentityDialog({ onClose }: { onClose: () => void }) {
+export function AddIdentityDialog({ onClose, fallback }: { onClose: () => void; fallback?: RefObject<HTMLElement | null> }) {
   const { t } = useI18n();
   const providers = addableProviders();
   const platform = identityPlatform();
@@ -76,7 +77,7 @@ export function AddIdentityDialog({ onClose }: { onClose: () => void }) {
   const [leaving, setLeaving] = useState(false);
   const askFirst = !!pending && signer?.kind === "publish";
   const requestClose = () => { if (leaving) setLeaving(false); else if (askFirst) setLeaving(true); else close(); };
-  useDialogFocus(dialog, requestClose);
+  useDialogFocus(dialog, requestClose, undefined, fallback);
   const backdrop = useBackdropDismiss(requestClose);
   useEffect(() => () => abort.current?.abort(), []);
 
