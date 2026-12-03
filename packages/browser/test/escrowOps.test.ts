@@ -410,7 +410,8 @@ afterEach(async () => {
   }
 });
 
-describe("EscrowOps WISP 208 Engine Manager", () => {
+// Each case drives three or four engines through whole escrows: 0.5-1.5 s alone, past the 5 s default on a busy runner.
+describe("EscrowOps WISP 208 Engine Manager", { timeout: 30_000 }, () => {
   it("completes 3-party Taproot propose -> join -> auto-contractSig -> Esplora funding -> 2-of-2 release -> outspend settled + in-place card updates", async () => {
     const chain: MockChainState = {
       tipHeight: 850_000,
