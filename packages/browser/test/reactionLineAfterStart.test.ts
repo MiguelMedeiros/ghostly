@@ -27,6 +27,7 @@ beforeEach(async () => {
   await transact([STORES.links, STORES.messages], (s) => { for (const n of [STORES.links, STORES.messages]) s[n].clear(); });
 });
 afterEach(async () => {
+  vi.useRealTimers();
   await stop();
   vi.restoreAllMocks();
 });
@@ -71,9 +72,14 @@ it("after a start, taking back two reactions in a row to older messages reads th
   }
   const line = (node: Awaited<ReturnType<typeof start>>) => node.getState().links.find((link) => link.id === id)?.lastReaction;
 
-  // My reactions to the three oldest messages, past the newest a start reads: the last one is the line.
+  // My reactions to the three oldest messages, past the newest a start reads, a second apart: the last one is the line.
   let node = await start();
-  for (const [i, emoji] of ["❤️", "🎉", "👍"].entries()) expect(await node.react({ linkId: id, messageId: `peer_${i}`, emoji })).toEqual({ error: null });
+  vi.useFakeTimers({ toFake: ["Date"] });
+  for (const [i, emoji] of ["❤️", "🎉", "👍"].entries()) {
+    vi.setSystemTime(at + 3_600_000 + i * 1000);
+    expect(await node.react({ linkId: id, messageId: `peer_${i}`, emoji })).toEqual({ error: null });
+  }
+  vi.useRealTimers();
   expect(line(node)).toMatchObject({ emoji: "👍", message: "peer_2" });
   await stop();
 
