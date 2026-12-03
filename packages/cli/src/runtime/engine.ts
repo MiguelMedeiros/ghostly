@@ -391,8 +391,10 @@ export async function startRuntime(paths: ProfilePaths, options: RuntimeOptions 
     const iroh = await import("@ghostly/iroh-web");
     iroh.initSync({ module: irohWasmBytes() });
     // Files sent and received are real files in the profile's folder, as on the Desktop.
-    const [{ registerFileBytes }, { NodeFileBytes }] = await Promise.all([import("@ghostly/browser/shared/fileBytes"), import("./fileBytes")]);
-    registerFileBytes("native", async () => new NodeFileBytes(paths.files), true);
+    const [{ fileBytesOf, registerFileBytes }, { NodeFileBytes }] = await Promise.all([import("@ghostly/browser/shared/fileBytes"), import("./fileBytes")]);
+    registerFileBytes("native", () => NodeFileBytes.open(paths.files), true);
+    // Opened now, not at the first file this run touches: a copy in a killed run left goes at this start.
+    void fileBytesOf("native");
     // Files a profile took as Blobs in their records (held files, up to 1.3.0) go there too, and leave the snapshot.
     if (await (await import("./blobFiles")).moveBlobFiles()) await store.compact();
     const [{ EngineServer }, { idbStoragePort }, { defaultRegistry }, { createHyperEndpoint }] = await Promise.all([
