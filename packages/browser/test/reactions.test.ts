@@ -520,6 +520,39 @@ describe("the reactions store", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("on hubs, the copy of a member's reaction from its second hub spends no place in that member's window", async () => {
+    // A member on hubs hears another member's reaction from each hub it has an edge with: 30 reactions came as 60, and
+    // the copies took half the window, so 15 of them showed 10 s late.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const [ana, bo] = [createIdentity().pubKeyZ32, createIdentity().pubKeyZ32];
+      const rows = Array.from({ length: REACTION_LIMITS.receive }, (_, i) => row({ id: `${ana}:0:${i}`, member: ana, text: `message ${i}` }));
+      const { reactions } = memory(rows);
+      const burst = rows.map((_, i) => ({ id: `${ana}:0:${i}`, e: "👍", n: i + 1 }));
+      // As the two hubs' frames come: interleaved, each taken before the last is written.
+      const outcomes = await Promise.all(burst.flatMap(r => [reactions.receive("group:g", bo, r), reactions.receive("group:g", bo, { ...r })]));
+      expect(outcomes.filter(o => o === "applied")).toHaveLength(REACTION_LIMITS.receive);
+      expect(outcomes.filter(o => o === "stale")).toHaveLength(REACTION_LIMITS.receive);
+      expect(rows.filter(r => r.reactions?.[bo])).toHaveLength(REACTION_LIMITS.receive);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("a group member's reaction already shown, heard again after a restart, gives its place in the window back", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const [ana, bo] = [createIdentity().pubKeyZ32, createIdentity().pubKeyZ32];
+      const rows = Array.from({ length: REACTION_LIMITS.receive + 1 }, (_, i) => row({ id: `${ana}:0:${i}`, member: ana, text: `message ${i}` }));
+      rows[0].reactions = { [bo]: { e: "👍", n: 1, at: 1 } };
+      const { reactions } = memory(rows);
+      expect(await reactions.receive("group:g", bo, { id: `${ana}:0:0`, e: "👍", n: 1 })).toBe("stale");
+      const outcomes: string[] = [];
+      for (let i = 1; i <= REACTION_LIMITS.receive; i++) outcomes.push(await reactions.receive("group:g", bo, { id: `${ana}:0:${i}`, e: "😂", n: i + 1 }));
+      expect(outcomes).toEqual(Array(REACTION_LIMITS.receive).fill("applied"));
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("a group member's reactions past the window are kept for the next one, the newest per message: a catch-up's burst loses none", async () => {
     // A community's catch-up hands back every reaction a member made while this one was away, at once, and a frame it
     // handed is never handed again: the ten past the thirty a window takes were dropped for good.
