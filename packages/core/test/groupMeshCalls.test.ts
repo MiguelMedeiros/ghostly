@@ -4,7 +4,7 @@ import { randomBytes, toBase64Url } from "../src/bytes";
 import { identityFromSeed } from "../src/identity";
 import {
   GROUP_CALL_P2P_FRAME, GroupCallP2PBoard, MAX_P2P_CALL_BOX, MAX_P2P_CALL_CANDIDATES, MAX_P2P_CALL_SDP, MAX_P2P_GROUP_CALL_PEERS, P2P_CALL_CROSSING_MS, P2P_CALL_HEARTBEAT_MS,
-  P2P_CALL_RATE_BURST, P2P_CALL_RATE_PER_S, P2P_CALL_TTL_MS, groupCallP2PEpoch, isP2PCallOfferer, openGroupCallP2P, parseGroupCallP2PMessage, sealGroupCallP2P,
+  P2P_CALL_RATE_BURST, P2P_CALL_RATE_PER_S, P2P_CALL_TTL_MS, P2P_CALL_YIELD_WAIT_MS, groupCallP2PEpoch, isP2PCallOfferer, openGroupCallP2P, parseGroupCallP2PMessage, sealGroupCallP2P,
   type P2PCallPresence, type P2PCallSignal,
 } from "../src/groupMeshCalls";
 
@@ -421,7 +421,12 @@ describe("GroupCallP2PBoard: an app whose own place came after the 8 gives it aw
       expect([...w.say(n, "join").values()]).toEqual(Array(MAX_P2P_GROUP_CALL_PEERS).fill("full"));
       w.cutOff(() => false);
       w.beat();
-      // m's first heartbeat on n's board: m was in from before n, so n gives its own place away.
+      w.connect();
+      // m's first heartbeat on n's board: m was in from before n. n waits a heartbeat's time for a member's signal, and
+      // none comes: none of the 8 has n in the call.
+      expect(w.board(n).joined).toBe(true);
+      expect(w.call(n)).not.toContain(m);
+      w.beat();
       expect(w.board(n).joined).toBe(false);
       expect(w.call(n)).toEqual([...eight].sort());
       for (let t = 0; t < 12; t++) w.beat();
@@ -451,8 +456,12 @@ describe("GroupCallP2PBoard: an app whose own place came after the 8 gives it aw
       w.board(s).leave();
       expect(w.board(s).join(s, "heartbeat")).toBe(true);
       expect([...w.say(s, "heartbeat").values()]).toEqual(Array(MAX_P2P_GROUP_CALL_PEERS).fill("full"));
-      // Whether z (first heard by a heartbeat) or one of the 7 (in the call before s took its place again) is its ninth.
+      // Whether z (first heard by a heartbeat) or one of the 7 (in the call before s took its place again) is its ninth:
+      // no member signals s while it waits a heartbeat's time, so it gives its place away.
       w.beat(zFirst ? [z] : []);
+      w.connect();
+      expect(w.board(s).joined).toBe(true);
+      w.beat();
       expect(w.board(s).joined).toBe(false);
       for (let t = 0; t < 6; t++) w.beat();
       expect(w.call(s)).toEqual([...seven, z].sort());
@@ -511,10 +520,80 @@ describe("GroupCallP2PBoard: an app whose own place came after the 8 gives it aw
     settle(old.b, old.tick, seven, 20);
     expect(old.b.receive(ninth, presence("heartbeat", 5, "session-n"))).toBe("full");
     expect(old.b.joined).toBe(true);
-    // Within those 30 s, unsignalled, a ninth first heard by a heartbeat came first.
+    // Within those 30 s, unsignalled, a ninth first heard by a heartbeat came first: refused while this app waits a
+    // heartbeat's time for a member's signal, then in, on its next presence or anyone's.
     const fresh = start();
-    expect(fresh.b.receive(ninth, presence("heartbeat", 5, "session-n"))).toBe("ok");
+    expect(fresh.b.receive(ninth, presence("heartbeat", 5, "session-n"))).toBe("full");
+    expect(fresh.b.joined).toBe(true);
+    fresh.tick(P2P_CALL_YIELD_WAIT_MS - 1);
+    expect(fresh.b.receive(ninth, presence("heartbeat", 6, "session-n"))).toBe("full");
+    expect(fresh.b.joined).toBe(true);
+    fresh.tick(1);
+    expect(fresh.b.receive(ninth, presence("heartbeat", 7, "session-n"))).toBe("ok");
     expect(fresh.b.joined).toBe(false);
     expect(fresh.b.participants().map((p) => p.member).sort()).toEqual([...seven, ninth].sort());
+    const other = start();
+    expect(other.b.receive(ninth, presence("heartbeat", 5, "session-n", { camera: true }))).toBe("full");
+    other.tick(P2P_CALL_YIELD_WAIT_MS);
+    expect(other.b.receive(seven[0], presence("heartbeat", 30, "session-xx"))).toBe("ok");
+    expect(other.b.joined).toBe(false);
+    expect(other.b.participants().find((p) => p.member === ninth)).toMatchObject({ sessionId: "session-n", camera: true });
+  });
+});
+
+describe("GroupCallP2PBoard: presences said to one app alone do not put it out of the call", () => {
+  it("a member out of a call of 7 says made-up sessions to the newcomer alone: the newcomer keeps its place, and joins again after", () => {
+    for (const fresh of [false, true]) for (let draw = 0; draw < 10; draw++) {
+      // x's key sorts first, so it offers to every member; m, a member not in the call, sorts last.
+      const [x, ...rest] = Array.from({ length: MAX_P2P_GROUP_CALL_PEERS + 1 }, key).sort();
+      const m = rest.pop()!, seven = rest, eight = [x, ...seven].sort();
+      const w = boards([x, ...seven, m]);
+      for (const k of seven) { expect(w.board(k).join(k)).toBe(true); w.say(k, "join"); }
+      for (let t = 0; t < 4; t++) w.beat();
+      expect(w.board(x).join(x)).toBe(true);
+      expect([...w.say(x, "join").values()]).toEqual(Array(MAX_P2P_GROUP_CALL_PEERS).fill("ok"));
+      // Before any member signals x, m says heartbeats to x alone, of one made-up session or a new one each time.
+      let seq = 1, lies = 0;
+      const lie = () => w.board(x).receive(m, presence("heartbeat", seq++, fresh ? `made-up-${lies++}` : "made-up-0"));
+      for (let i = 0; i < 5; i++) { expect(lie()).toBe("full"); w.tick(200); }
+      expect(w.board(x).joined).toBe(true);
+      expect(w.call(x)).toEqual(eight);
+      // The 7 have x in the call, and their pages connect to it: x keeps its place whatever m says after.
+      w.connect();
+      for (let t = 0; t < 6; t++) { w.beat(); w.connect(); expect(lie()).toBe("full"); }
+      expect(w.board(x).joined).toBe(true);
+      expect([...w.calls()]).toEqual([JSON.stringify(eight)]);
+      // m is nowhere on x's board: x leaves and joins again into the 7.
+      w.board(x).leave();
+      w.say(x, "leave");
+      expect(w.call(x)).toEqual([...seven].sort());
+      expect(w.board(x).join(x)).toBe(true);
+      expect([...w.say(x, "join").values()]).toEqual(Array(MAX_P2P_GROUP_CALL_PEERS).fill("ok"));
+      expect(lie()).toBe("full");
+      w.connect();
+      for (let t = 0; t < 4; t++) { w.beat(); w.connect(); expect(lie()).toBe("full"); }
+      expect(w.board(x).joined).toBe(true);
+      expect([...w.calls()]).toEqual([JSON.stringify(eight)]);
+    }
+  });
+
+  it("one signal from a member in the call while this app waits keeps its place, the moment before the wait ends too", () => {
+    const [me, ...rest] = Array.from({ length: MAX_P2P_GROUP_CALL_PEERS + 1 }, key).sort();
+    const ninth = rest.pop()!, seven = rest;
+    const { b, tick } = board();
+    for (const k of seven) b.receive(k, presence("join", 1, "session-xx"));
+    settle(b, tick, seven);
+    expect(b.join(me)).toBe(true);
+    expect(b.receive(ninth, presence("heartbeat", 5, "session-n"))).toBe("full");
+    tick(P2P_CALL_YIELD_WAIT_MS - 1);
+    expect(b.receive(seven[3], signal(20, { to: me, fromSessionId: "session-xx", signalType: "answer" }))).toBe("ok");
+    tick(1);
+    for (let s = 6; s < 12; s++) {
+      for (const k of seven) b.receive(k, presence("heartbeat", 20 + s, "session-xx"));
+      expect(b.receive(ninth, presence("heartbeat", s, "session-n"))).toBe("full");
+      tick(P2P_CALL_HEARTBEAT_MS);
+    }
+    expect(b.joined).toBe(true);
+    expect(b.participants().map((p) => p.member)).not.toContain(ninth);
   });
 });
