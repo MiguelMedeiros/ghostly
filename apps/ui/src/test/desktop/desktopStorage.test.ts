@@ -5,13 +5,27 @@ import { RECOUNT_AFTER_MS, readDesktopStorage, storageBreakdown, useDesktopStora
 
 // covers: settings.storage-used
 
+const tauri = vi.hoisted(() => ({
+  invoke: vi.fn<(command: string, args?: Record<string, unknown>) => Promise<unknown>>(async () => {
+    throw new Error("Not running in Tauri");
+  }),
+}));
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: tauri.invoke }));
+
 /**
- * "Storage used" on the Desktop (lib/desktopStorage): the WebView's estimate, the app's settings, and the profile's
- * files on disk as Rust counts them (`file_bytes_usage`), added up; the parts behind the ⓘ.
+ * "Storage used" on the Desktop (lib/desktopStorage): the WebView's estimate, the profiles' SQLite message stores on
+ * disk (`message_store_query` `getDiskUsage`), the app's settings, and the profile's files on disk (`file_bytes_usage`),
+ * added up; the parts behind the ⓘ.
  */
 
 afterEach(() => {
   delete (navigator as { storage?: unknown }).storage;
+  delete (window as unknown as { __TAURI_INTERNALS__?: object }).__TAURI_INTERNALS__;
+  tauri.invoke.mockReset();
+  tauri.invoke.mockImplementation(async () => {
+    throw new Error("Not running in Tauri");
+  });
   resetFileBytes();
 });
 
@@ -30,11 +44,19 @@ describe("the breakdown", () => {
 });
 
 describe("reading it", () => {
-  it("asks the WebView and Rust", async () => {
+  it("asks the WebView and Rust, counting SQLite message stores in app data even when the WebView gives no estimate", async () => {
     Object.defineProperty(navigator, "storage", { configurable: true, value: { estimate: vi.fn(async () => ({ usage: 4096, quota: 1e9 })) } });
+    tauri.invoke.mockImplementation(async (command, args) => {
+      if (command === "message_store_query" && (args?.query as { op?: string } | undefined)?.op === "getDiskUsage") return 2_000_000;
+      throw new Error(`unexpected ${command}`);
+    });
     const usage = vi.fn(async () => ({ files: 10, count: 1, staged: 0 }));
     registerFileBytes("native", async () => ({ kind: "native", usage }) as unknown as FileBytes, true);
-    expect(await readDesktopStorage(50)).toEqual({ app: 4096, local: 50, files: { files: 10, count: 1, staged: 0 } });
+    expect(await readDesktopStorage(50)).toEqual({ app: 2_004_096, local: 50, files: { files: 10, count: 1, staged: 0 } });
+
+    // WebViews that report no IndexedDB estimate still show the SQLite message stores' bytes on disk.
+    Object.defineProperty(navigator, "storage", { configurable: true, value: undefined });
+    expect(await readDesktopStorage(50)).toEqual({ app: 2_000_000, local: 50, files: { files: 10, count: 1, staged: 0 } });
   });
 
   it("counts again once the engine has deleted the chats' files, which it does after the page let them go", async () => {

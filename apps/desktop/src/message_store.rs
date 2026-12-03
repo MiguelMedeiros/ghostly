@@ -995,6 +995,8 @@ pub enum QueryOp {
     GetChatSummary { link_id: String },
     #[serde(rename_all = "camelCase")]
     GetAllChatSummaries,
+    #[serde(rename_all = "camelCase")]
+    GetDiskUsage,
 }
 
 fn check_id_part(part: &str, label: &str) -> Result<(), String> {
@@ -2265,7 +2267,7 @@ impl SqliteMessageStore {
     pub fn delete_messages_for_link(&mut self, link_id: &str) -> Result<(), String> {
         self.seal.ensure_unlocked()?;
         check_id_part(link_id, "linkId")?;
-        self.in_tx(|s| {
+        let emptied = self.in_tx(|s| {
             let l_col = s.seal.link_col(link_id);
             if !s.seal.sealed {
                 s.conn
@@ -2275,14 +2277,24 @@ impl SqliteMessageStore {
                     )
                     .map_err(|e| e.to_string())?;
             }
-            s.conn
+            let removed = s
+                .conn
                 .execute("DELETE FROM messages WHERE link_id = ?1", params![l_col])
                 .map_err(|e| e.to_string())?;
             s.conn
                 .execute("DELETE FROM chat_summaries WHERE link_id = ?1", params![l_col])
                 .map_err(|e| e.to_string())?;
-            Ok(())
-        })
+            Ok(removed > 0 && s.raw_message_count()? == 0)
+        })?;
+        if emptied {
+            if !self.seal.sealed {
+                let _ = self
+                    .conn
+                    .execute_batch("INSERT INTO messages_fts(messages_fts) VALUES('optimize');");
+            }
+            self.scrub()?;
+        }
+        Ok(())
     }
 
     pub fn execute_query(&self, query: QueryOp) -> Result<Value, String> {
@@ -2389,6 +2401,7 @@ impl SqliteMessageStore {
             QueryOp::GetAllChatSummaries => {
                 serde_json::to_value(self.get_all_chat_summaries()?).map_err(|e| e.to_string())
             }
+            QueryOp::GetDiskUsage => serde_json::to_value(0u64).map_err(|e| e.to_string()),
         }
     }
 
@@ -4069,6 +4082,45 @@ impl MessageStoreManager {
             None => store.delete_messages_for_link(link_id),
         })
     }
+
+    /// Bytes on disk of every profile's SQLite message store (`messages/<space>/messages.sqlite`, `-wal`, `-shm`),
+    /// for Settings' "Storage used". Reads file metadata only: never opens or unlocks a store, and makes no folder.
+    pub fn disk_usage(&self) -> Result<u64, String> {
+        let entries = match fs::read_dir(&self.base) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(e.to_string()),
+        };
+        let mut total = 0u64;
+        for entry in entries.flatten() {
+            let file_name = entry.file_name();
+            let Some(space) = file_name.to_str() else {
+                continue;
+            };
+            if check_space(space).is_err() {
+                continue;
+            }
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if !kind.is_dir() {
+                continue;
+            }
+            let dir = entry.path();
+            for name in [
+                "messages.sqlite",
+                "messages.sqlite-wal",
+                "messages.sqlite-shm",
+            ] {
+                if let Ok(meta) = fs::symlink_metadata(dir.join(name)) {
+                    if meta.is_file() {
+                        total = total.saturating_add(meta.len());
+                    }
+                }
+            }
+        }
+        Ok(total)
+    }
 }
 
 async fn run_blocking<T, F>(work: F) -> Result<T, String>
@@ -4114,6 +4166,10 @@ pub async fn message_store_query(
 ) -> Result<Value, String> {
     let manager = state.inner().clone();
     run_blocking(move || {
+        if matches!(query, QueryOp::GetDiskUsage) {
+            check_space(&space)?;
+            return serde_json::to_value(manager.disk_usage()?).map_err(|e| e.to_string());
+        }
         if only_if_exists.unwrap_or(false) {
             Ok(manager
                 .query_if_exists(&space, query)?
@@ -5327,6 +5383,53 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(fts_rows(true), fts_rows(false));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn disk_usage_sums_every_profiles_sqlite_files_without_opening_them_and_shrinks_when_emptied() {
+        // covers: settings.storage-used
+        let dir = scratch("disk-usage");
+        let manager = MessageStoreManager::new(dir.clone());
+        assert_eq!(manager.disk_usage().unwrap(), 0, "no folder yet");
+        assert!(!dir.exists(), "measuring never creates the folder");
+
+        let rows: Vec<Value> = (0..500).map(|i| filler("c_main", i)).collect();
+        manager.write("ghostly", &rows, false, None, false).unwrap();
+
+        let key = [0x5au8; SEAL_KEY_BYTES];
+        let key_b64 = URL_SAFE_NO_PAD.encode(key);
+        manager
+            .open_space(
+                "ghostly_work",
+                Some(true),
+                Some(&key_b64),
+                false,
+                false,
+                false,
+            )
+            .unwrap();
+        let work_rows: Vec<Value> = (0..200).map(|i| filler("c_work", i)).collect();
+        manager
+            .write("ghostly_work", &work_rows, false, None, false)
+            .unwrap();
+        manager
+            .open_space("ghostly_work", Some(true), None, false, true, false)
+            .unwrap();
+
+        // Hidden or invalid entries in the messages root are never counted.
+        fs::write(dir.join(".hidden"), vec![1u8; 4096]).unwrap();
+
+        let populated = manager.disk_usage().unwrap();
+        assert!(populated > 200_000, "populated={populated}");
+
+        // Deleting every chat in `ghostly` compacts its emptied SQLite store and truncates its WAL.
+        manager.delete("ghostly", "c_main", None).unwrap();
+        let after_main_cleared = manager.disk_usage().unwrap();
+        assert!(
+            after_main_cleared + 100_000 < populated,
+            "after_main_cleared={after_main_cleared} populated={populated}"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }
