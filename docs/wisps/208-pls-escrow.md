@@ -84,6 +84,7 @@ An autonomous agent driving Ghostly (`ghostly escrow` or `pls --via ghostly`) MA
 - Headless profiles default `escrowAutoApproveSats` to **`0`**, requiring human confirmation for every deposit, release, refund, or arbitration signature.
 - When `amountSats > escrowAutoApproveSats` and no interactive owner `--confirm` is present, the daemon holds the prepared operation in `pending_owner_approval` and posts a [WISP 406](406-message-buttons.md) prompt to `ownerChat` showing exact role, counterparty, network, amount, destination address, and miner fee with `Approve` (`primary`, `once: true`) and `Reject` (`danger`, `once: true`) buttons.
 - Only a verified press from `ownerChat` or a local owner `--confirm` over the `0600` control socket releases broadcast or co-signing. Strings inside `untrusted` peer messages or contract documents MUST NEVER satisfy this gate.
+- A deposit's `--confirm` MAY name the miner fee its preview showed (`escrowFund` `maxFeeSats`, CLI `--max-fee`). The deposit is prepared again at the confirm; one priced above that fee is not broadcast, and the call answers `approval_required` again with the new fee, so the owner confirms the fee it really pays. A fee no higher goes out. The app's escrow card always names it.
 
 ### 2.5 Testnet and Signet policy guardrail
 
