@@ -11,6 +11,7 @@ import { problemLine } from "../../lib/problemText";
 import { initial } from "../../lib/initial";
 import { shownUrl } from "../../lib/parse";
 import { namesText } from "../../lib/listText";
+import { isolate } from "../../lib/ownStatus";
 
 
 /**
@@ -44,12 +45,14 @@ export function NostrContactCard({ linkId, view, name, compact = false, turning 
     return x.stale ? t("identities.nostr.staleFrom", from) : t("identities.nostr.from", from);
   };
   const relayList = namesText(relays.map(r => r.replace(/^wss?:\/\//, "")), t);
+  // The contact's name in the note's sentence, isolated: "Ana (work)" keeps its brackets on its side in Arabic.
+  const named = isolate(name);
 
   return (
     <div data-testid="nostr-contact" data-subject={view.subject} className="space-y-3 text-xs text-text-muted">
       {compact
-        ? <p className="text-[11px]" data-testid="nostr-contact-note">{t("identities.nostr.contactNoteCompact", { relays: relayList, name })}</p>
-        : <p className="text-[11px]">{t("identities.nostr.contactNote", { relays: relayList, name })}</p>}
+        ? <p className="text-[11px]" data-testid="nostr-contact-note">{t("identities.nostr.contactNoteCompact", { relays: relayList, name: named })}</p>
+        : <p className="text-[11px]">{t("identities.nostr.contactNote", { relays: relayList, name: named })}</p>}
 
       {/* Profile */}
       <div className="space-y-1.5">
