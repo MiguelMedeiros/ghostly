@@ -144,6 +144,18 @@ describe("the emoji search and names in the app's language", () => {
     expect(searchEmoji("ばーと", "ja")).not.toContain(heart());
   });
 
+  it("finds Arabic words typed with Arabic-Indic digits, ه for ة and ي for ى, as many type them", async () => {
+    // CLDR writes "قطة" and "مستشفى", the keycaps and 💯 with ASCII digits: "قطه", "مستشفي" and "١٠٠" found nothing.
+    await loadEmojiNames("ar");
+    expect(searchEmoji("١٠٠", "ar")[0]).toBe(emojiOf("💯"));
+    expect(searchEmoji("٣", "ar")).toContain(emojiOf("3️⃣"));
+    expect(searchEmoji("قطه", "ar")).toEqual(searchEmoji("قطة", "ar"));
+    expect(searchEmoji("قطه", "ar")[0]).toBe(emojiOf("🐈"));
+    expect(searchEmoji("قبله", "ar")).toEqual(searchEmoji("قبلة", "ar"));
+    expect(searchEmoji("قبله", "ar")).not.toEqual([]);
+    expect(searchEmoji("مستشفي", "ar")).toContain(emojiOf("🏥"));
+  });
+
   it("has a name for every emoji of the set in every language (npm run sync:emoji-names after updating either)", () => {
     const folder = join(fileURLToPath(import.meta.url), "../../../lib/emojiNames");
     const emoji = emojiCategories().flatMap((category) => category.emojis);

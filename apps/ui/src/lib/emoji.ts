@@ -21,11 +21,13 @@ export interface Emoji {
  * Words as search compares them: compatibility forms joined (full-width letters, half-width kana, Arabic presentation
  * forms), Latin accents and Arabic vowel marks dropped (so "coracao" finds "coração" and "أ" is "ا"), lower case,
  * katakana as hiragana: an input method shows "ねこ" until it is converted, and CLDR writes "ネコ" (but "いいね").
- * The kana's voicing marks stay: "ハ" and "バ" are different words.
+ * The kana's voicing marks stay: "ハ" and "バ" are different words. Arabic-Indic digits are ASCII ones ("١٠٠" is
+ * "100", as CLDR writes it), and the letters many type for one another are one: "ة" is "ه", "ى" is "ي".
  */
 const fold = (text: string) =>
   text.normalize("NFKD").replace(/[\u0300-\u036f\u064b-\u065f\u0670]/g, "").normalize("NFC").toLowerCase().replace(/œ/g, "oe").replace(/æ/g, "ae")
-    .replace(/[ァ-ヶ]/g, (kana) => String.fromCharCode(kana.charCodeAt(0) - 0x60));
+    .replace(/[ァ-ヶ]/g, (kana) => String.fromCharCode(kana.charCodeAt(0) - 0x60))
+    .replace(/[٠-٩]/g, (digit) => String(digit.charCodeAt(0) - 0x660)).replace(/ة/g, "ه").replace(/ى/g, "ي");
 
 export interface EmojiCategory {
   id: string;
