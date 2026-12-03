@@ -356,6 +356,50 @@ describe("ghostly escrow CLI & structured listen --turns events", () => {
     }
   });
 
+  it("escrow.fund --confirm --max-fee holds the deposit to the fee shown: the engine gets it as maxFeeSats, and a higher fee asks again naming it", async () => {
+    const preview = (feeSats: number) => ({
+      escrowId: "esc_gate00002",
+      action: "fund",
+      network: "mutinynet",
+      amountSats: 40_000,
+      feeSats,
+      outputs: [{ address: "tb1p0nhum0qksu4ryzq7z03vgvf3hth0j4r8yhtgpcmma8ms704f97wq74qx9k", sats: 40_000 }],
+    });
+    // The wallet prices the deposit at 282 for the preview, then 423 at the confirm, then 141 at the next confirm.
+    const fees = [282, 423, 141];
+    const escrowFund = vi.fn(async (req: { confirmedOwner?: boolean; maxFeeSats?: number }) => {
+      const fee = fees.shift()!;
+      if (!req.confirmedOwner || (req.maxFeeSats !== undefined && fee > req.maxFeeSats)) {
+        return { status: "approval_required", escrow: { id: "esc_gate00002" }, preview: preview(fee) };
+      }
+      return { status: "completed", escrow: { id: "esc_gate00002" }, txid: "cd".repeat(32) };
+    });
+    const ctx = { runtime: { server: { node: { getState: () => baseEngineState(), escrowFund } } } } as unknown as ApiContext;
+    const fund = (params: Record<string, unknown>) =>
+      callApi(ctx, "escrow.fund", { escrow: "esc_gate00002", ...params }).catch((err: unknown) => err as CliError);
+
+    const asked = (await fund({})) as CliError;
+    expect(asked).toMatchObject({ code: "confirm", details: { preview: { feeSats: 282 } } });
+    expect(asked.message).toContain("pass --confirm --max-fee 282");
+
+    const again = (await fund({ confirm: true, maxFee: 282 })) as CliError;
+    expect(escrowFund.mock.calls[1]![0]).toMatchObject({ confirmedOwner: true, maxFeeSats: 282 });
+    expect(again).toMatchObject({ code: "confirm", details: { preview: { feeSats: 423 } } });
+    expect(again.message).toContain("pass --confirm --max-fee 423");
+
+    await expect(fund({ confirm: true, maxFee: 423 })).resolves.toMatchObject({ status: "completed" });
+    expect(escrowFund.mock.calls[2]![0]).toMatchObject({ confirmedOwner: true, maxFeeSats: 423 });
+
+    // No --max-fee: no cap, as before. A cap that is not a whole number of sats is refused before the engine is asked.
+    fees.push(500);
+    await expect(fund({ confirm: true })).resolves.toMatchObject({ status: "completed" });
+    expect(escrowFund.mock.calls[3]![0]).not.toHaveProperty("maxFeeSats", expect.anything());
+    for (const maxFee of [-1, 1.5, "lots"]) {
+      expect(await fund({ confirm: true, maxFee }), String(maxFee)).toMatchObject({ code: "bad_request" });
+    }
+    expect(escrowFund).toHaveBeenCalledTimes(4);
+  });
+
   describe("escrow propose's bounds and networks, as the engine takes them", () => {
     // The help and the CLI said 1 to 65535 timelock blocks and took 0 confirmations; the engine takes 0 to 52560 blocks
     // (1 or more is taproot-csv-v1) and 1 to 144 confirmations, and refused the rest in other words. `Mainnet` and

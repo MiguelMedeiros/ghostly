@@ -104,7 +104,7 @@ export const commands: Record<string, Command> = {
   "escrow fund": {
     method: "escrow.fund",
     args: ["escrow"],
-    usage: "escrow fund <escrow> [--chat <chat|group>] [--amount <sats>] [--tx-hex <hex>] [--stdin] [--fee-rate n] [--allow-shared-address] [--esplora <url>] [--owner-chat <chat>] [--auto-approve-sats n] [--approval-id <id>] [--confirm] [--wait-approval] [--timeout s]",
+    usage: "escrow fund <escrow> [--chat <chat|group>] [--amount <sats>] [--tx-hex <hex>] [--stdin] [--fee-rate n] [--max-fee <sats>] [--allow-shared-address] [--esplora <url>] [--owner-chat <chat>] [--auto-approve-sats n] [--approval-id <id>] [--confirm] [--wait-approval] [--timeout s]",
     summary: "Fund a verified 2-of-3 Taproot escrow on Signet, Mutinynet, Testnet4 or Regtest (gated by WISP 406 owner approval)",
     options: {
       chat: chatOpt,
@@ -112,6 +112,7 @@ export const commands: Record<string, Command> = {
       "tx-hex": { type: "string", description: "Pre-signed raw funding transaction hex (or pass via --stdin)" },
       stdin: { type: "boolean", description: "Read raw funding transaction hex from stdin" },
       "fee-rate": { type: "number", description: "Miner fee rate in sat/vB (>= 1)" },
+      "max-fee": { type: "number", description: "With --confirm: the miner fee the preview showed, in sats; a deposit the wallet now prices higher is not sent and is asked again" },
       "allow-shared-address": { type: "boolean", description: "Allow funding an address that previously held UTXOs" },
       esplora: esploraOpt,
       ...ownerGateOptions,
@@ -123,6 +124,7 @@ export const commands: Record<string, Command> = {
       txHex: nonEmptyFlag(options, "tx-hex", "transaction hex"),
       stdin: options.stdin === true ? true : undefined,
       feeRate: options["fee-rate"],
+      maxFee: options["max-fee"],
       allowSharedAddress: options["allow-shared-address"] === true,
       esplora: nonEmptyFlag(options, "esplora", "an Esplora URL"),
       ownerChat: nonEmptyFlag(options, "owner-chat", "an owner chat"),

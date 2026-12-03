@@ -925,6 +925,130 @@ describe("EscrowOps WISP 208 Engine Manager", () => {
     for (const p of Object.values(peers)) p.ops.stop();
   });
 
+  it("sends a confirmed deposit only at a fee no higher than its preview showed: a higher one is shown and asked again, nothing broadcast", async () => {
+    const { BitcoinService } = await import("../src/engine/paymentAdapters/providers/bitcoinService");
+    const { FakeOnchainProvider, fakeOnchain } = await import("../src/engine/paymentAdapters/providers/testing");
+    const chain: MockChainState = {
+      tipHeight: 850_375,
+      utxosByAddress: new Map(),
+      outspends: new Map(),
+      txsById: new Map(),
+      broadcastedTxs: [],
+      failFirstEndpoint: false,
+      abortedCalls: 0,
+    };
+    const { groupLinkId, peers } = createFourPeerGroupHarness(chain);
+    peers.buyer.settings.escrowAutoApproveSats = 0;
+    const proposed = await peers.buyer.ops.escrowPropose({
+      linkId: groupLinkId,
+      title: "Confirmed at the fee shown",
+      network: "mutinynet",
+      amountSats: 40_000,
+      terms: "The deposit pays no more than the fee its confirm showed",
+    });
+    const escrowId = proposed.escrow.id;
+    await peers.seller.ops.escrowJoin({ linkId: groupLinkId, id: escrowId, role: "seller" });
+    await peers.arbitrator.ops.escrowJoin({ linkId: groupLinkId, id: escrowId, role: "arbitrator" });
+    await vi.waitFor(async () => {
+      expect((await peers.buyer.ops.escrowStatus({ id: escrowId })).state).toBe("joined");
+    });
+    const derived = peers.buyer.ops["buildDerivedTree"](peers.buyer.ops["records"].get(escrowId)!.machine)!;
+
+    // The real Bitcoin service over a fake BDK wallet on Mutinynet that prices each preparation at the next fee rate
+    // (a new block's estimate): 141 vB at `rates[i]` sat/vB.
+    const provider = new FakeOnchainProvider();
+    provider.info = (async () => ({ network: "mutinynet", alias: "bdk" })) as unknown as typeof provider.info;
+    const rates = [2];
+    const prepareSend = provider.prepareSend.bind(provider);
+    provider.prepareSend = (request) => prepareSend({ ...request, feeRate: rates.shift() ?? 2 });
+    const service = new BitcoinService(
+      "testnet",
+      () => [{ ...fakeOnchain, id: "bdk", networks: ["mutinynet"], create: async () => provider }],
+      () => ({ platform: "web", cashu: {} as never }),
+      vi.fn(),
+    );
+    await service.start();
+    await service.sources.set("bdk", { token: "t" });
+    (peers.buyer.ops.node as unknown as { bitcoins: unknown }).bitcoins = { testnet: service };
+
+    const shown = await peers.buyer.ops.escrowFund({ id: escrowId });
+    expect(shown.status).toBe("approval_required");
+    expect(shown.preview).toMatchObject({ action: "fund", amountSats: 40_000, feeSats: 282 });
+
+    // 1. Confirmed at 282, the wallet now asks 423: nothing goes out, the coins are unlocked, the new fee is asked.
+    rates.push(3);
+    const higher = await peers.buyer.ops.escrowFund({ id: escrowId, confirmedOwner: true, maxFeeSats: 282 });
+    expect(higher.status).toBe("approval_required");
+    expect(higher.preview).toMatchObject({ action: "fund", amountSats: 40_000, feeSats: 423 });
+    expect(provider.broadcasts).toEqual([]);
+    expect(provider.released).toHaveLength(2);
+
+    // 2. Confirmed at 423, the wallet now asks 141: lower than shown, it goes out at that fee.
+    rates.push(1);
+    const done = await peers.buyer.ops.escrowFund({ id: escrowId, confirmedOwner: true, maxFeeSats: 423 });
+    expect(done.status).toBe("completed");
+    expect(provider.broadcasts).toHaveLength(1);
+    expect(done).toMatchObject({ txid: provider.broadcasts[0] });
+    expect(provider.txs.get(provider.broadcasts[0]!)?.prepared).toMatchObject({ address: derived.address, amount: 40_000, fee: 141 });
+
+    // A cap that is not a whole number of sats is refused before anything is prepared.
+    const before = provider.released.length;
+    for (const maxFeeSats of [-1, 1.5, Number.NaN]) {
+      await expect(peers.buyer.ops.escrowFund({ id: escrowId, confirmedOwner: true, maxFeeSats })).rejects.toThrow(
+        "maxFeeSats must be a non-negative integer",
+      );
+    }
+    expect(provider.released).toHaveLength(before);
+    expect(provider.broadcasts).toHaveLength(1);
+
+    await service.stop();
+    for (const p of Object.values(peers)) p.ops.stop();
+  });
+
+  it("keeps a confirm that names no fee as before: the deposit goes out at the fee the wallet asks now", async () => {
+    const chain: MockChainState = {
+      tipHeight: 850_376,
+      utxosByAddress: new Map(),
+      outspends: new Map(),
+      txsById: new Map(),
+      broadcastedTxs: [],
+      failFirstEndpoint: false,
+      abortedCalls: 0,
+    };
+    const { groupLinkId, peers } = createFourPeerGroupHarness(chain);
+    peers.buyer.settings.escrowAutoApproveSats = 0;
+    const proposed = await peers.buyer.ops.escrowPropose({
+      linkId: groupLinkId,
+      title: "Confirmed with no fee named",
+      network: "mutinynet",
+      amountSats: 40_000,
+      terms: "A script's confirm without a fee keeps working",
+    });
+    const escrowId = proposed.escrow.id;
+    await peers.seller.ops.escrowJoin({ linkId: groupLinkId, id: escrowId, role: "seller" });
+    await peers.arbitrator.ops.escrowJoin({ linkId: groupLinkId, id: escrowId, role: "arbitrator" });
+    await vi.waitFor(async () => {
+      expect((await peers.buyer.ops.escrowStatus({ id: escrowId })).state).toBe("joined");
+    });
+    const derived = peers.buyer.ops["buildDerivedTree"](peers.buyer.ops["records"].get(escrowId)!.machine)!;
+    const fees = [187, 240];
+    const prepare = vi.fn(async (_target: unknown, amount: number, _feeCap: number) => {
+      const fee = fees.shift()!;
+      return { fee, prepared: { txid: "ef".repeat(32), address: derived.address, amount, fee } };
+    });
+    const execute = vi.fn(async (review: { fee: number }, prepared: { txid: string }) => ({ txid: prepared.txid, settled: false, fee: review.fee }));
+    (peers.buyer.ops.node as unknown as { bitcoins: unknown }).bitcoins = {
+      testnet: { sources: { active: { info: async () => ({ network: "mutinynet" }) } }, adapter: { prepare, execute, release: vi.fn(async () => {}) } },
+    };
+
+    expect((await peers.buyer.ops.escrowFund({ id: escrowId })).preview?.feeSats).toBe(187);
+    const done = await peers.buyer.ops.escrowFund({ id: escrowId, confirmedOwner: true });
+    expect(done.status).toBe("completed");
+    expect(execute.mock.calls[0]![0]).toMatchObject({ amount: 40_000, fee: 240 });
+
+    for (const p of Object.values(peers)) p.ops.stop();
+  });
+
   it("publishes, filters, and closes BIP-340 signed pls-market/1 listings and wires cleanly into GhostlyNode", async () => {
     const chain: MockChainState = {
       tipHeight: 850_400,
