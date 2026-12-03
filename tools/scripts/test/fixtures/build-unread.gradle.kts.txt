@@ -1,0 +1,23 @@
+// Gradle declarations the scan's reader does not ask OSV about (.txt, so the coverage walk does not take it for one of
+// the tree's). Only the last one is a literal coordinate.
+plugins {
+    id("com.android.application") version "8.0.0"
+    alias(libs.plugins.kotlin.android)
+    id("rust")
+}
+
+val coordinate = "com.example:held:1.0.0"
+
+dependencies {
+    implementation(libs.androidx.core.ktx)
+    implementation(group = "com.squareup.okhttp3", name = "okhttp", version = "3.12.0")
+    implementation("com.google.protobuf:protobuf-java:3.16.0:sources")
+    api(coordinate)
+    compileOnly(gradleApi())
+    implementation(project(":lib"))
+    // The implementation of the reader below: a word in a comment, not a declaration.
+    testImplementation 'junit:junit:4.12'
+    implementation(
+        "org.bouncycastle:bcprov-jdk15on:1.60"
+    )
+}
