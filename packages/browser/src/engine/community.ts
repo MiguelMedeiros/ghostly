@@ -116,6 +116,8 @@ const BEACON_RETRY_MS = 5_000;
 /** An admission's links keep looking fast (see `keepLooking`), renewed this often, an edge for this long. */
 const REARM_MS = 20_000;
 const AWAIT_EDGE_MS = 2 * 60_000;
+/** The least time between two heartbeats this side answers someone new in a community's call with (`answerCall`). */
+const CALL_ANSWER_GAP_MS = 1_000;
 /**
  * After a restart, the edges of the last run stay open this long, whatever the topology picks at first: the members
  * and hubs at their other ends watch for this app to come back (a member keeps a hub that went away `hubWaitMs`, a
@@ -2711,7 +2713,25 @@ export class Communities {
   private callHeard(groupId: string, session: CommunitySession, sender: string, frame: Record<string, unknown>, ts: number): void {
     if (!communityCallFrameFresh(ts, this.now())) return;
     const group = this.callGroup(groupId), message = group && openCommunityCallFrame(session, sender, frame);
-    if (group && message) this.calls?.heard(group, sender, message);
+    if (!group || !message) return;
+    // What a frame heard has this side send one member is the heartbeat answering someone new: a presence, which goes to
+    // every member as any presence does.
+    this.calls?.heard({ ...group, toOne: (key, said) => this.answerCall(groupId, () => group.toOne(key, said)) }, sender, message);
+  }
+
+  /**
+   * When this side last answered someone new in each community's call with its heartbeat (`callHeard`). That answer
+   * goes to every member, so one a second covers whoever came in meanwhile, and a member already online hears the
+   * call's heartbeats every 10 s anyway. Answered one by one, a member sending joins of made-up sessions at its own
+   * rate had every member in the call send the whole community as many heartbeats, past that member's own rate at every
+   * receiver, and its offers, answers and candidates were dropped (WISP 603 § Rate: the flooder is held, nobody else).
+   */
+  private readonly callAnswered = new Map<string, number>();
+  private answerCall(groupId: string, answer: () => boolean): boolean {
+    const now = this.now(), last = this.callAnswered.get(groupId);
+    if (last !== undefined && now - last < CALL_ANSWER_GAP_MS) return false;
+    this.callAnswered.set(groupId, now);
+    return answer();
   }
 
   private async membershipChanged(groupId: string): Promise<void> {

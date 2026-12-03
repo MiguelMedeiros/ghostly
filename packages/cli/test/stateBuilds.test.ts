@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -6,6 +6,8 @@ import { fileStore } from "@ghostly/browser/shared/idb";
 import type { EngineState, FileTransferView, GroupView, LinkView, PaymentView } from "@ghostly/browser/shared/types";
 import { callApi, type ApiContext } from "../src/api";
 import { openPersistentIndexedDb } from "../src/runtime/storage";
+import { chatDetailsJson, chatJson } from "../src/views";
+import { paymentJson } from "../src/wallets";
 // covers: headless.api
 
 /**
@@ -26,6 +28,8 @@ function fake() {
   const node = {
     getState: vi.fn(() => s),
     getSettings: vi.fn(() => s.settings),
+    // The engine's payments, the record its state lists (`PaymentDesk.views`).
+    desk: { views: vi.fn(() => s.payments) },
     chatView: vi.fn((id: string) => links.find((link) => link.id === id)),
     groupView: vi.fn((id: string) => s.groups.find((group) => group.id === id)),
     sendMessage: vi.fn(async () => ({ messageId: "me_1" })),
@@ -250,8 +254,8 @@ describe("a note on a 1:1 chat named by its id", () => {
     expect(await builds("chat.pin", { chat: "chat1", message: "me_1" })).toMatchObject({
       answer: { chat: "chat1", messageId: "me_1", confirmed: false, note: expect.stringContaining("DHT only") }, builds: 0,
     });
-    // The wait itself reads the state once to begin with; what it says at its end reads the chat alone.
-    expect(await builds("chat.wait", { chat: "chat1", timeout: 1 })).toMatchObject({ answer: expect.stringContaining("DHT only"), builds: 1 });
+    // The wait's first look and what it says at its end both read the chat alone.
+    expect(await builds("chat.wait", { chat: "chat1", timeout: 1 })).toMatchObject({ answer: expect.stringContaining("DHT only"), builds: 0 });
     // A removal and a long text that wait for a live session, their waits run out.
     Object.assign(node, {
       removeMessage: vi.fn(async () => ({})),
@@ -271,5 +275,94 @@ describe("a command reading a setting", () => {
     for (const method of ["settings.get", "profile.get"]) await callApi(ctx, method, {});
     expect(node.getSettings).toHaveBeenCalledTimes(2);
     expect(node.getState).not.toHaveBeenCalled();
+  });
+});
+
+describe("a chat command on a chat named by its id", () => {
+  /**
+   * What they answer (the chat as it is now) or wait on is that chat's view alone, and `payment list --chat` and `chat
+   * request` read the engine's payments alone: each built every chat's and group's view once or twice, 30-80 ms at
+   * 2,000 chats on a daemon. By its name the list is read once, to find it.
+   */
+  it("builds no engine state", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ghostly-state-builds-"));
+    try {
+      const { ctx, node } = fake();
+      const listeners = new Set<(s: EngineState) => void>();
+      const hub = { onEvent: () => () => {}, onState: (l: (s: EngineState) => void) => { listeners.add(l); return () => listeners.delete(l); }, emit: vi.fn(), wasLive: () => false };
+      Object.assign(ctx, { hub, calls: { list: () => [] } });
+      Object.assign((ctx as unknown as { runtime: { paths: { dir: string } } }).runtime.paths, { dir });
+      const s = node.getState();
+      // Two payments of chat1 made in the same millisecond keep the order the list had.
+      Object.assign(s.payments, {
+        pay2: { id: "pay2", linkId: "chat1", kind: "request", direction: "in", amount: 7, createdAt: 3, state: "pending" },
+        pay3: { id: "pay3", linkId: "chat1", kind: "payment", direction: "out", amount: 8, createdAt: 3, state: "done" },
+        pay4: { id: "pay4", linkId: "chat1", kind: "payment", direction: "in", amount: 9, createdAt: 2, state: "done" },
+      });
+      Object.assign(node.chatView("chat1")!, { profile: "paired-chat/1", pairing: { status: "ready", code: "1234 5678" } });
+      Object.assign(node, {
+        walletView: { networks: {} },
+        renameLink: vi.fn(async () => {}),
+        setChatTransport: vi.fn(async () => {}),
+        setDeliveryMode: vi.fn(async () => {}),
+        connect: vi.fn(async () => {}),
+        disconnect: vi.fn(),
+        confirmPair: vi.fn(async () => {}),
+        requestPayment: vi.fn(async () => ({ paymentId: "pay2" })),
+        setChatPaymentMethods: vi.fn(async () => {}),
+      });
+      const builds: Record<string, number> = {};
+      const counted = async (label: string, method: string, params: Record<string, unknown>) => {
+        node.getState.mockClear();
+        const answer = await callApi(ctx, method, params);
+        builds[label] = node.getState.mock.calls.length;
+        return answer;
+      };
+      const chat1 = () => s.links.find((l) => l.id === "chat1")!;
+      expect(await counted("chat rename", "chat.rename", { chat: "chat1", name: "Pal" })).toEqual(chatJson(chat1()));
+      expect(await counted("chat transport", "chat.transport", { chat: "chat1", transport: "auto" })).toEqual(chatDetailsJson(chat1()));
+      expect(await counted("chat connect", "chat.connect", { chat: "chat1", timeout: 5 })).toEqual(chatJson(chat1()));
+      expect(await counted("chat disconnect", "chat.disconnect", { chat: "chat1" })).toEqual(chatJson(chat1()));
+      expect(await counted("chat disconnect --hold 5", "chat.disconnect", { chat: "chat1", hold: 5 })).toMatchObject({ id: "chat1", heldUntil: expect.any(Number) });
+      expect(await counted("chat disconnect --hold 0", "chat.disconnect", { chat: "chat1", hold: 0 })).toEqual({ ...chatJson(chat1()), heldUntil: null });
+      expect(await counted("chat verify", "chat.verify", { chat: "chat1", code: "1234-5678" })).toEqual(chatJson(chat1()));
+      expect(await counted("chat wait --until paired", "chat.wait", { chat: "chat1", until: "paired" })).toEqual(chatJson(chat1()));
+      expect(await counted("chat request", "chat.request", { chat: "chat1", amount: 7 })).toEqual({ chat: "chat1", paymentId: "pay2", amount: 7 });
+      expect(await counted("chat accept", "chat.accept", { chat: "chat1", method: "cashu" })).toMatchObject({ chat: "chat1" });
+      // Newest first; the two of the same millisecond in the order the engine lists them, as before.
+      const listed = await counted("payment list --chat", "payment.list", { chat: "chat1" }) as { payments: { id: string }[] };
+      expect(listed.payments.map((p) => p.id)).toEqual(["pay2", "pay3", "pay4"]);
+      expect(listed).toEqual({ payments: Object.values(s.payments).filter((p) => p.linkId === "chat1").sort((a, b) => b.createdAt - a.createdAt).map(paymentJson) });
+      // A wait that is not over at once: the states the engine pushes are read, never one built.
+      node.getState.mockClear();
+      const live = callApi(ctx, "chat.wait", { chat: "chat2", until: "live", timeout: 5 });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const pushed = { ...s, links: s.links.map((l) => (l.id === "chat2" ? { ...l, textDelivery: "stream", dataLink: "open" } as LinkView : l)) };
+      for (const listener of listeners) listener(pushed);
+      expect(await live).toMatchObject({ id: "chat2" });
+      builds["chat wait --until live"] = node.getState.mock.calls.length;
+      expect(Object.entries(builds).filter(([, n]) => n > 0)).toEqual([]);
+      expect(node.chatView).toHaveBeenCalledWith("chat1");
+      // By its name, the list is read once, to find it.
+      expect(await counted("payment list --chat Friend 1", "payment.list", { chat: "Friend 1" })).toEqual(listed);
+      expect(await counted("chat rename Friend 1", "chat.rename", { chat: "Friend 1", name: "Pal" })).toMatchObject({ id: "chat1" });
+      expect([builds["payment list --chat Friend 1"], builds["chat rename Friend 1"]]).toEqual([1, 1]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("still says a chat removed meanwhile, and a wait for it ends", async () => {
+    const { ctx, node } = fake();
+    const listeners = new Set<(s: EngineState) => void>();
+    Object.assign(ctx, { hub: { onEvent: () => () => {}, onState: (l: (s: EngineState) => void) => { listeners.add(l); return () => listeners.delete(l); }, emit: vi.fn(), wasLive: () => false } });
+    const s = node.getState();
+    const wait = callApi(ctx, "chat.wait", { chat: "chat2", until: "live", timeout: 5 }).catch((error: unknown) => error);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    for (const listener of listeners) listener({ ...s, links: s.links.filter((l) => l.id !== "chat2") });
+    expect(await wait).toMatchObject({ code: "not_found", message: "Chat chat2 was removed" });
+    // Gone between the change and the answer: `findChat`'s refusal, as before.
+    Object.assign(node, { renameLink: vi.fn(async () => { s.links.splice(s.links.findIndex((l) => l.id === "chat2"), 1); }) });
+    await expect(callApi(ctx, "chat.rename", { chat: "chat2", name: "Pal" })).rejects.toMatchObject({ code: "not_found", message: 'No chat "chat2" (ghostly chat list)' });
   });
 });

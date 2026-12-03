@@ -11,7 +11,7 @@ import { DESTRUCTIVE_CALLS, ENGINE_METHODS, ENGINE_PARAMS, ENGINE_READS, READ_PA
 import { asCliError, CliError, shownRelay, shownValue } from "./errors";
 import { shellWord } from "./shellWord";
 import {
-  bool, chatOf, chatOrGroup, dhtOnly, findChat, findChatOrGroup, findGroup, groupById, groupCalled, groupNameOf, groupOf, groupPrefixed, inCall, inviteTaken, keptForJoin, list, messageOf, noMessage, nobodyJoined, node, notInYet, notInYetError, num, oneOf, oneShotWaits, onlyKeys, settingsOf, sharedGroupIds, shownName, sinceSeq, somebodyJoined, state, str, transportOffered, waitForState,
+  bool, chatNow, chatOf, chatOrGroup, dhtOnly, findChatOrGroup, findGroup, groupById, groupCalled, groupNameOf, groupOf, groupPrefixed, inCall, inviteTaken, keptForJoin, list, messageOf, noMessage, nobodyJoined, node, notInYet, notInYetError, num, oneOf, oneShotWaits, onlyKeys, settingsOf, sharedGroupIds, shownName, sinceSeq, somebodyJoined, state, str, transportOffered, waitForChat, waitForState,
   type ApiContext, type CallScope, type Lookup, type Method, type Params, type RefPlace,
 } from "./apiKit";
 import { FILE_METHODS, fileKept, waitForFile } from "./files";
@@ -1038,7 +1038,7 @@ const METHODS: Record<string, Method> = {
   async "chat.rename"(ctx, params) {
     const link = chatNotGroup(ctx, params, "group rename", "<name...>");
     await node(ctx).renameLink({ linkId: link.id, label: chatName(params, "name") ?? "" });
-    return chatJson(findChat(state(ctx).links, link.id));
+    return chatJson(chatNow(ctx, link.id));
   },
   async "chat.remove"(ctx, params) {
     const link = chatNotGroup(ctx, params, "group forget", "--yes");
@@ -1065,16 +1065,16 @@ const METHODS: Record<string, Method> = {
     // A choice made during a hold (`chat disconnect --hold`) ends it: its time running out takes nothing back. Refused
     // once the chat had left DHT only, it ends it too (`chooseTransport`).
     await chooseTransport(ctx, link.id, () => node(ctx).setChatTransport({ linkId: link.id, transport }));
-    return chatDetailsJson(findChat(state(ctx).links, link.id));
+    return chatDetailsJson(chatNow(ctx, link.id));
   },
   /** Reconnects now; a chat held off its direct link (`chat disconnect --hold`) leaves the hold first. */
   async "chat.connect"(ctx, params) {
     const link = chatNotGroupLink(ctx, params);
     await releaseHold(ctx, link.id, "connect");
     inviteTaken(link);
-    dhtOnly(findChat(state(ctx).links, link.id));
+    dhtOnly(chatNow(ctx, link.id));
     await connectWithin(ctx, link, num(params, "timeout", CONNECT_MAX_SECONDS, { min: 1, max: CONNECT_MAX_SECONDS }) * 1000);
-    return chatJson(findChat(state(ctx).links, link.id));
+    return chatJson(chatNow(ctx, link.id));
   },
   /**
    * Closes the live session; the contact's app may dial again at once. `hold` (minutes): the chat stays off its
@@ -1087,7 +1087,7 @@ const METHODS: Record<string, Method> = {
     if (minutes !== 0) somebodyJoined(link);
     if (minutes === undefined) {
       node(ctx).disconnect({ linkId: link.id });
-      return chatJson(findChat(state(ctx).links, link.id));
+      return chatJson(chatNow(ctx, link.id));
     }
     if (minutes > 0) {
       noCallOn(ctx, link.id, "hold the chat");
@@ -1095,7 +1095,7 @@ const METHODS: Record<string, Method> = {
     }
     if (minutes === 0) await releaseHold(ctx, link.id, "lifted");
     else await holdChat(ctx, link, minutes);
-    return { ...chatJson(findChat(state(ctx).links, link.id)), heldUntil: holdOf(ctx, link.id) };
+    return { ...chatJson(chatNow(ctx, link.id)), heldUntil: holdOf(ctx, link.id) };
   },
   async "chat.verify"(ctx, params) {
     const link = chatOf(ctx, params, undefined, "only a chat has a code to compare");
@@ -1109,7 +1109,7 @@ const METHODS: Record<string, Method> = {
     if (code.length !== mine.length) throw new CliError("bad_request", `The code given has ${code.length} characters, and the one this chat shows has ${mine.length} (${shown!.trim().split(/\s+/).length} groups, as chat show prints comparisonCode): check it was typed whole`);
     if (code !== mine) throw new CliError("refused", "The code does not match the one this side shows: do not trust this chat until you know why");
     await node(ctx).confirmPair({ linkId: link.id, code: link.pairing!.code! });
-    return chatJson(findChat(state(ctx).links, link.id));
+    return chatJson(chatNow(ctx, link.id));
   },
   async "chat.wait"(ctx, params) {
     const link = chatNotGroupLink(ctx, params);
@@ -1117,8 +1117,7 @@ const METHODS: Record<string, Method> = {
     const ms = num(params, "timeout", 60, { min: 1, max: 86_400 }) * 1000;
     // The chat as the person named it, as the waiting notice says it (waitNotice.ts): its id read as another chat.
     const ref = str(params, "chat", true);
-    const view = await waitForState(ctx, (s) => {
-      const now = s.links.find((l) => l.id === link.id);
+    const view = await waitForChat(ctx, link.id, (now) => {
       if (!now) throw new CliError("not_found", `Chat ${link.id} was removed`);
       // Live: a session that exists now, never one remembered from the last run (`isLive`). Paired: the contact's key
       // kept (`peerParticipationKey`) is a fact of the chat, whether the contact is online now or not.
@@ -1752,7 +1751,7 @@ async function connectWithin(ctx: ApiContext, link: LinkView, ms: number): Promi
   } catch (error) {
     // A DHT only learned while it dialled (the contact's, read from the DHT up to 30 s later) is said as before the dial.
     if (asCliError(error).code !== "timeout") {
-      dhtOnly(findChat(state(ctx).links, link.id));
+      dhtOnly(chatNow(ctx, link.id));
       const away = contactAway(error);
       if (away) throw new CliError("unavailable", `${away}. ${connectNext(ctx, link)}`, { chat: link.id, reason: (error as Error).message });
       throw error;
@@ -1776,7 +1775,7 @@ const RESUMING_MS = 5 * 60_000;
  * run's): those said "still resuming" for the daemon's first 5 minutes too.
  */
 function notLiveYet(ctx: ApiContext, link: LinkView): string {
-  const now = state(ctx).links.find((l) => l.id === link.id) ?? link;
+  const now = node(ctx).chatView(link.id) ?? link;
   if (ctx.mode !== "daemon" || now.liveAttempt) return "the contact did not answer";
   const readOffline = !now.peerOnline && now.peerLastSeenAt > 0;
   if (process.uptime() * 1000 < RESUMING_MS && !readOffline && !ctx.hub.wasLive(link.id)) return "the chat is still resuming after the daemon's start, and no attempt to reach the contact has ended yet";

@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { groupName, INVITE_TAKEN, isZ32Key, MAX_GROUP_NAME_BYTES, MAX_GROUP_NAME_LENGTH, sanitizeDisplayText, type PairedTransport } from "@ghostly/core";
 import type { GhostlyNode } from "@ghostly/browser/engine/node";
 import { replyRef } from "@ghostly/browser/shared/replies";
-import type { EngineState, GroupView, LinkView, Settings, StoredMessage } from "@ghostly/browser/shared/types";
+import type { EngineState, GroupView, LinkView, PaymentView, Settings, StoredMessage } from "@ghostly/browser/shared/types";
 import { CliError, shownValue } from "./errors";
 import { shellWord } from "./shellWord";
 import type { CallManager } from "./calls/manager";
@@ -491,6 +491,19 @@ export function ownChatOf(ctx: ApiContext, params: Params, s?: EngineState): Lin
  */
 const byId = (ctx: ApiContext, ref: string): LinkView | undefined => node(ctx).chatView(ref);
 
+/**
+ * The chat whose id `id` is, as it is now: what a command that changed it answers with (`chat rename`, `connect`,
+ * `disconnect`, `transport`). Its view alone (`byId`): each built every chat's view for one, 30-80 ms at 2,000 chats on
+ * a daemon. A chat gone meanwhile is read from the whole list, as before, for `findChat`'s answer.
+ */
+export const chatNow = (ctx: ApiContext, id: string): LinkView => byId(ctx, id) ?? findChat(state(ctx).links, id);
+
+/**
+ * Every payment as the state lists it (`payments`), the same record, without building every chat's view: `payment
+ * list --chat` and `chat request` read one chat's or one payment.
+ */
+export const paymentsOf = (ctx: ApiContext): Readonly<Record<string, PaymentView>> => node(ctx).desk.views();
+
 /** A chat of mine whose invite nobody took yet: no contact's key, so nothing goes out until they join. */
 export const nobodyJoined = (link: LinkView): boolean => !!(link.profile && link.inviteCode && !link.peerParticipationKey);
 
@@ -667,7 +680,7 @@ export async function messageOf(ctx: ApiContext, linkId: string, ref: string, ke
  * wait that changes nothing is left to its connection's end, and its client asks it again (main.ts `READ_WAITS`).
  *
  * `first`: the check made now, before any state comes; by default on a state built for it. A wait that reads one
- * thing of the engine (a file's transfer) reads it there, and builds no state.
+ * thing of the engine reads it there and builds no state: a file's transfer, or `waitForChat`'s one chat's view.
  */
 export function waitForState<T>(ctx: ApiContext, check: (state: EngineState) => T | undefined, ms: number, what: string, stopping?: AbortSignal, first: () => T | undefined = () => check(state(ctx))): Promise<T> {
   const now = first();
@@ -700,3 +713,11 @@ export function waitForState<T>(ctx: ApiContext, check: (state: EngineState) => 
 /** How a wait ends whose client's connection closed (`callGone`): nobody reads it, the wait only stops. */
 export const connectionClosed = () => new CliError("interrupted", "The connection closed before the wait ended");
 
+/**
+ * `waitForState` on the chat whose id `linkId` is: `check` reads its view (undefined: none, removed). The first look
+ * builds that chat's view alone (`byId`): it built every chat's (30-80 ms at 2,000 chats, `chat wait`); a later look
+ * reads the chat in the state the engine pushed.
+ */
+export function waitForChat<T>(ctx: ApiContext, linkId: string, check: (link: LinkView | undefined) => T | undefined, ms: number, what: string, stopping?: AbortSignal): Promise<T> {
+  return waitForState(ctx, (s) => check(s.links.find((l) => l.id === linkId)), ms, what, stopping, () => check(byId(ctx, linkId)));
+}
