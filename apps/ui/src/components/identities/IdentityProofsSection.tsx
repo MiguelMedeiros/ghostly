@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { engine } from "@ghostly/browser/platform/engine";
 import type { IdentityProofView, LinkView } from "@ghostly/browser/shared/types";
 import type { ApprovalRequest } from "@ghostly/browser/proofs/contract";
@@ -29,6 +29,8 @@ type Entry =
   | { id: string; ghostly?: false; proof: IdentityProofView; card: IdCardContent };
 const PANEL = { id: "identity-panel", tabId: (id: string) => `identity-tab-${id}` };
 const REMOVE = '[data-testid="identity-proof-remove"]';
+/** The deck's chosen card. */
+const CHOSEN = '[role="tab"][aria-selected="true"]';
 
 /**
  * What the section reads of the engine's state: the profile's proofs, its DID and Ghostly card, and each chat's link as
@@ -49,9 +51,10 @@ function proofsView(state: NonNullable<typeof engine.state>) {
  * each chat. Then this profile's proofs of other identities. Below the deck, the chosen card's details: for the
  * Ghostly card, what it is and where its name and picture are edited; for a proof, what it proves and how, the
  * chats it is shared in, and removing it. Made once here; each chat then shares them with that contact only when
- * the person chooses (the chat's Identities). Adding one is the page's New (`onAdd`), not a card in the deck.
+ * the person chooses (the chat's Identities). Adding one is the page's New (`onAdd`), not a card in the deck. Renew
+ * is the same add flow, given where its focus goes when Renew has left by the time it closes.
  */
-export function IdentityProofsSection({ onAdd }: { onAdd?: () => void }) {
+export function IdentityProofsSection({ onAdd }: { onAdd?: (returnTo?: RefObject<HTMLElement | null>) => void }) {
   // Only what the section shows of the engine's state: the page stays open, and drew it again on every state.
   const state = useEngineValue(s => s && proofsView(s));
   // Drawn again when a proof expires or enters its last days: its card and panel say so from the clock (proofClock.ts).
@@ -90,6 +93,11 @@ export function IdentityProofsSection({ onAdd }: { onAdd?: () => void }) {
       if (target) { target.focus({ preventScroll: true }); return; }
     }
   });
+  // Renew opens the add flow over this panel, and the proof it makes comes up in its place (`useNewProof`): Renew
+  // leaves with the old proof's panel, before the flow closes or after. Before, the flow gives the focus back here, to
+  // the chosen card, the new proof's; after, Renew has it back and hands it on to that card as it leaves (`handOff`).
+  // Read as the flow closes, not after a render here: the new proof's turn to be chosen can come in the same commit.
+  const chosenCard = useMemo<RefObject<HTMLElement | null>>(() => ({ get current() { return section.current?.querySelector<HTMLElement>(CHOSEN) ?? null; } }), []);
 
   if (!state) return null;
   // Not cut to the second: the proof clock ticks a millisecond past a proof's line, and the card must be past it too.
@@ -187,7 +195,7 @@ export function IdentityProofsSection({ onAdd }: { onAdd?: () => void }) {
               {(card.status === "expired" || card.status === "expiring") && (
                 <div className="flex flex-wrap items-center gap-3">
                   <p className="flex-1 min-w-[12rem] text-xs text-text-muted">{t("identities.mine.renewHint")}</p>
-                  {canAdd && onAdd && <Button data-testid="identity-renew" onClick={onAdd}>{t("identities.mine.renew")}</Button>}
+                  {canAdd && onAdd && <Button data-testid="identity-renew" onClick={e => { handOff.current = { from: e.currentTarget, to: [CHOSEN] }; onAdd(chosenCard); }}>{t("identities.mine.renew")}</Button>}
                 </div>
               )}
             </Block>
@@ -210,7 +218,7 @@ export function IdentityProofsSection({ onAdd }: { onAdd?: () => void }) {
             </Block>
             <Row label={t("identities.mine.remove")} hint={t("identities.mine.removeHint")}>
               {removing === p.id ? <>
-                <Button variant="danger" data-testid="identity-proof-remove-confirm" loading={busyHere} onClick={e => { handOff.current = { from: e.currentTarget, to: ['[role="tab"][aria-selected="true"]'] }; remove(p); }}>{revoking === p.id ? t("identities.card.revoking") : takingDown === p.id ? t("identities.waiting") : t("identities.mine.removeConfirm")}</Button>
+                <Button variant="danger" data-testid="identity-proof-remove-confirm" loading={busyHere} onClick={e => { handOff.current = { from: e.currentTarget, to: [CHOSEN] }; remove(p); }}>{revoking === p.id ? t("identities.card.revoking") : takingDown === p.id ? t("identities.waiting") : t("identities.mine.removeConfirm")}</Button>
                 {removal.failed === p.id && !busyHere && <Button data-testid="identity-proof-remove-anyway" onClick={e => { handOff.current = { from: e.currentTarget, to: ['[data-testid="identity-proof-remove-confirm"]'] }; remove(p, false); }}>{t("identities.mine.removeAnyway")}</Button>}
                 <Button disabled={revoking === p.id} onClick={e => { handOff.current = { from: e.currentTarget, to: [REMOVE] }; removeAbort.current?.abort(); setRemoving(null); setRemoval({}); }}>{t("identities.mine.keep")}</Button>
               </> : <Button data-testid="identity-proof-remove" onClick={() => setRemoving(p.id)}>{t("identities.mine.remove")}</Button>}
