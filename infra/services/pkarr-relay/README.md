@@ -148,7 +148,7 @@ Streams Server-Sent Events (`text/event-stream`) with `X-Accel-Buffering: no`. A
   id: 1732800000000000
   data: {"key":"<z32>","seq":"1732800000000000","packet":"<base64>"}
   ```
-- Periodic keepalive comment: `: ping`
+- Periodic keepalive comment: `: ping`, at least every 30 s whatever `GHOSTLY_RELAY_PING_MS` (the app reopens an SSE stream silent for longer)
 
 ## Configuration
 
@@ -189,7 +189,7 @@ Every limit in `DEFAULT_LIMITS` can be overridden with `GHOSTLY_RELAY_<SCREAMING
 | `GHOSTLY_RELAY_WS_OPS_PER_MINUTE` | `120` | Max `subscribe` operations per minute on one WebSocket connection (`unsubscribe` and `ping` are never limited). |
 | `GHOSTLY_RELAY_TRACKED_IPS` | `10000` | Max IPs kept in rate and byte-budget tables. |
 | `GHOSTLY_RELAY_REQUEST_MS` | `15000` | HTTP header/body read timeout. |
-| `GHOSTLY_RELAY_PING_MS` | `30000` | WS ping and SSE keepalive interval (also how long an unread cached snapshot may wait before the subscriber is dropped). |
+| `GHOSTLY_RELAY_PING_MS` | `30000` | WS ping and SSE keepalive interval (also how long an unread cached snapshot may wait before the subscriber is dropped). Above 30000, SSE streams still get a keepalive every 30 s. |
 | `GHOSTLY_RELAY_UNSUBSCRIBED_IDLE_MS` | `15000` | Grace window before closing a WebSocket connection that holds zero subscribed keys, including after a refused `subscribe` behind a shared NAT (`0` disables). |
 | `GHOSTLY_RELAY_WS_MAX_PAYLOAD_BYTES` | `32768` (32 KiB) | Max incoming WebSocket frame size. |
 | `GHOSTLY_RELAY_WS_QUEUED_BYTES` | `262144` (256 KiB) | Max buffered outbound bytes per subscriber before dropping slow consumers (live updates; cached snapshots are written with backpressure). |

@@ -243,6 +243,34 @@ describe("removing a proof and its revocation", () => {
     expect([...pkarr.keys()].sort()).toEqual([binding.key, other.binding.key].sort());
   });
 
+  /**
+   * Remove withdraws the proof chat by chat: a chat deleted between its ledger's read and its write threw "Paired chat
+   * unavailable", and the Remove stopped there. The chats after it kept it verified, the proof stayed, nothing was revoked.
+   */
+  it("a chat deleted while Remove withdraws from it does not stop the others' withdraw nor the revocation", async () => {
+    const p = await shared();
+    const base = p.host("a");
+    const gone = { ledger: structuredClone(p.ledgers.a), deleted: false };
+    const host: IdentityLinkHost = {
+      ...base,
+      linkIds: () => ["gone", "chat", "plain"],
+      ledger: id => (id === "gone" ? (gone.deleted ? undefined : gone.ledger) : base.ledger(id)),
+      updateLedger: async (id, change) => {
+        if (id !== "gone") return base.updateLedger(id, change);
+        gone.deleted = true;
+        throw new Error("Paired chat unavailable");
+      },
+      channel: id => (id === "gone" ? undefined : base.channel(id)),
+    };
+    const a = new IdentityProofs(host, () => p.state.providers.a);
+    await a.load();
+    p.engines.a = a;
+    await a.remove({ id: p.id });
+    expect(a.views()).toEqual([]);
+    await vi.waitFor(() => expect(p.ledgers.b.received.find(r => r.id === p.id)?.status).toBe("withdrawn"));
+    await vi.waitFor(() => expect(p.pkarr.get(p.binding.key)?.[0]).toMatchObject({ label: "_ghostly-revoked", value: expect.stringContaining(p.id) }));
+  });
+
   it("a proof never shared is removed without publishing anything; an unknown id changes nothing", async () => {
     const { engines, pkarr } = pair();
     await clearStorage(); await engines.a.load();

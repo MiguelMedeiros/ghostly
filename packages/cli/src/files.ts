@@ -9,7 +9,7 @@ import { removeStored, waitingGroupFile } from "@ghostly/browser/shared/storedFi
 import type { EngineState, FileTransferView, GroupView, MessageFile, StoredMessage } from "@ghostly/browser/shared/types";
 import { groupFileId, groupOfFile } from "@ghostly/browser/engine/groupFiles";
 import { childEnv } from "./childEnv";
-import { bool, chatOf, findChatOrGroup, keptForJoin, list, noFile, nobodyJoined, node, num, oneOf, oneShotWaits, sentAt, state, str, waitForState, type ApiContext, type Method, type Params } from "./apiKit";
+import { bool, chatOf, chatOrGroup, findChatOrGroup, keptForJoin, list, noFile, nobodyJoined, node, num, oneOf, oneShotWaits, sentAt, state, str, waitForState, type ApiContext, type Method, type Params } from "./apiKit";
 import { dhtOnlyOf, groupSendRefused, notHere } from "./api";
 import { writeAll } from "./backup";
 import { CliError } from "./errors";
@@ -540,8 +540,11 @@ export const FILE_METHODS: Record<string, Method> = {
   },
 
   async "file.list"(ctx, params) {
-    const target = chatOrGroupOf(ctx, params);
-    const views = state(ctx).transfers;
+    // A bot polls this by the id its events give: that chat's or group's view alone, and the engine's transfers (what
+    // a state copies), not every chat's view twice (~140 ms at 2,000 chats).
+    const found = chatOrGroup(ctx, str(params, "chat", true));
+    const target: { group: { id: string } } | { link: { id: string } } = found.group ? { group: { id: found.id } } : { link: { id: found.id } };
+    const views = node(ctx).transfers;
     // A file that finished before this run has no transfer in the engine's state: its record says it is done. Nor has a
     // group's file waiting for a Download: its record says it is not here. Nor has a chat's file sent to a contact who is
     // away, until they are back: its record says how far it went, and it waits for them.
@@ -555,7 +558,7 @@ export const FILE_METHODS: Record<string, Method> = {
     // every one of them each time (75 ms), with the daemon's other calls waiting behind it.
     const linkId = "group" in target ? `group:${target.group.id}` : target.link.id;
     const kept = await keptOf(linkId);
-    const files = filesOf(await node(ctx).fileMessages(linkId), (id) => withWaitingFor(views[id] ?? kept.get(id)));
+    const files = filesOf(await node(ctx).fileMessages(linkId), (id) => withWaitingFor(views.get(id) ?? kept.get(id)));
     return "group" in target ? { group: target.group.id, files } : { chat: target.link.id, files };
   },
 

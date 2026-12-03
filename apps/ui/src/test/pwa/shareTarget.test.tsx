@@ -9,7 +9,7 @@ import { SEARCH_STATUS_SETTLE_MS } from "../../components/ui/SearchStatus";
 import { groupChat } from "../../lib/chatMute";
 import { incomingShare, receiveShare, resetIncomingShare, sendShareTo, sharePreview, shareText, takeShareFor, type IncomingShare, peekShareFor } from "../../lib/incomingShare";
 import { saveSession, setSessionDraft } from "../../lib/storage";
-import { parseMessage, plainText, type Block, type Segment } from "../../lib/parse";
+import { linkEnd, parseMessage, plainText, type Block, type Segment } from "../../lib/parse";
 import type { ChatSession } from "../../lib/types";
 import type { Language } from "../../lib/settings";
 import { engineState, fakeEngine, groupView, linkView } from "../fakeEngine";
@@ -174,6 +174,95 @@ describe("a share into the app", () => {
       expect(shareText(share({ text: `链接：${url}2`, url }))).toBe(`链接：${url}2\n${url}`);
     });
 
+    /** How many times the bubble draws a link to `url`'s address from `text` (the address as the browser reads it). */
+    const drawn = (text: string, url: string): number => {
+      const address = (link: string) => { try { return new URL(link).href; } catch { return link; } };
+      const own = address(linkEnd(url));
+      let count = 0;
+      const walk = (segments: Segment[]) => segments.forEach((segment) => {
+        if (segment.type === "span") walk(segment.children);
+        else if (segment.type === "atom" && (segment.kind === "link" || segment.kind === "md-link")
+          && address((segment.data as { url: string }).url) === own) count += 1;
+      });
+      const block = (b: Block): void => {
+        if (b.type === "paragraph" || b.type === "heading") walk(b.segments);
+        else if (b.type === "quote") b.blocks.forEach(block);
+        else if (b.type === "list") b.items.forEach((item) => { walk(item.segments); item.children.forEach(block); });
+      };
+      parseMessage(text).forEach(block);
+      return count;
+    };
+
+    it("its link is not repeated when the bubble draws it right after a direction mark, a colon, an arrow or other punctuation", () => {
+      const url = "https://a.example/p";
+      // A right-to-left sentence isolates a Latin link (U+2066…U+2069) or marks its direction (U+200E, U+200F, U+061C).
+      const texts = [
+        `رابط: \u2066${url}\u2069`, `رابط: \u2067${url}\u2069`, `رابط: \u2068${url}\u2069`, `اقرأ \u2066${url}\u2069 الآن`,
+        `رابط: \u200e${url}`, `رابط: \u200f${url}`, `رابط: \u061c${url}`, `رابط:\u2066${url}\u2069`,
+        `Link:${url}`, `URL:${url}`, `Read more→${url}`, `Look x/${url}`, `Look\u200b${url}`, `Look\u2060${url}`, `Look \`${url}`,
+        ...["—", "–", "•", "·", ";", ",", "!", "?", "@", "=", "+", "&", "%"].map((mark) => `See${mark}${url}`),
+      ];
+      for (const text of texts) {
+        expect(drawn(text, url), text).toBe(1);
+        expect(shareText(share({ text, url })), text).toBe(text);
+      }
+      // The same as the browser writes it, or a site's root without its "/".
+      expect(shareText(share({ text: "رابط: \u2066https://a.example/Bücher\u2069", url: "https://a.example/B%C3%BCcher" })))
+        .toBe("رابط: \u2066https://a.example/Bücher\u2069");
+      expect(shareText(share({ text: "Link:HTTPS://A.EXAMPLE", url: "https://a.example/" }))).toBe("Link:HTTPS://A.EXAMPLE");
+      // On a line too long to read whole, too, unless a code span may run across what is read.
+      const long = `${"word ".repeat(2000)}رابط: \u2066${url}\u2069 ${"word ".repeat(2000)}`.trim();
+      expect(drawn(long, url)).toBe(1);
+      expect(shareText(share({ text: long, url }))).toBe(long);
+      const coded = `\`${"word ".repeat(2000)}Link:${url}\``;
+      expect(drawn(coded, url)).toBe(0);
+      expect(shareText(share({ text: coded, url }))).toBe(`${coded}\n${url}`);
+      // Where the bubble draws something else there, the link still goes in: inside another address, a long word of
+      // letters and digits it draws as one block, a code span or another link's label.
+      for (const text of [
+        `See https://r.example/x/${url}`, `See https://r.example/?u=\u2066${url}`, `${"A".repeat(80)}${url}`,
+        `Run \`curl\u2066${url}\``, `[See:${url}](https://r.example/)`, `\`\`\`\na\n\`\`\`x\`\`\` ${url} \`\`\``,
+      ]) {
+        expect(drawn(text, url), text).toBe(0);
+        expect(shareText(share({ text, url })), text).toBe(`${text}\n${url}`);
+      }
+    });
+
+    it("its link goes in the draft once, whatever the text around it: once from the text where the bubble draws it there, once added where not", () => {
+      // Differential: a few thousand texts built from what stands around a link, each against the bubble's own parser.
+      let seed = 10686;
+      const random = () => { seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648; return seed / 2_147_483_648; };
+      const pick = <T,>(list: readonly T[]): T => list[Math.floor(random() * list.length)]!;
+      const urls = ["https://a.example/p", "https://a.example/", "https://a.example", "https://a.example/p?q=1", "https://a.example/p_(x)"];
+      const spell = (url: string) => pick([url, url.replace("https://a.example", "HTTPS://A.EXAMPLE"), url.endsWith("/") ? url.slice(0, -1) : /^https:\/\/[^/]+$/.test(url) ? `${url}/` : url]);
+      const before = [
+        "", " ", "Look ", "رابط: ", "看：", "\u2066", "\u2067", "\u2068", "\u2069", "\u200e", "\u200f", "\u061c", "\u200b", "\u2060",
+        ":", "Link:", "→", "—", "–", "•", "·", ";", ",", "!", "?", "@", "=", "+", "&", "%", "`", "``", "[", "[x](", "[x y ", "](",
+        "*", "**", "_", "~~", "||", "<", "(", "«", "»", "„", "\"", "'", "> ", "- ", "1. ", "# ", "\n", "```\n", "```js\n", "x/", "x",
+        "https://r.example/", "https://r.example/?u=", "https://r.example ", "bitcoin:", "A".repeat(80), "。", "،", "`x` ", "12:30",
+        "```\na\n```x``` ", "```\na\n``` ",
+      ];
+      const after = [
+        "", " ", "\u2069", "\u200f", ".", ",", ")", "`", "``", "*", "**", "_", "~~", "||", ">", "](https://r.example/)", "]", "2", "/x",
+        "。", "?", "!", "»", "«", "\"", " via app", "\n", "\n```", "```", " ```", ":", "x",
+      ];
+      let carried = 0;
+      let added = 0;
+      for (let i = 0; i < 3000; i += 1) {
+        const url = pick(urls);
+        const text = `${pick(before)}${pick(before)}${spell(url)}${pick(after)}${pick(after)}`.trim();
+        const shown = drawn(text, url);
+        const draft = shareText(share({ text, url }));
+        expect(draft, JSON.stringify({ text, url })).toBe(shown ? text : `${text}\n${url}`);
+        expect(drawn(draft, url), JSON.stringify({ text, url })).toBe(Math.max(1, shown));
+        if (shown) carried += 1;
+        else added += 1;
+      }
+      // Both sides are exercised.
+      expect(carried).toBeGreaterThan(1000);
+      expect(added).toBeGreaterThan(300);
+    });
+
     it("its link is not repeated when the text carries it in a bold, italic, strike or spoiler marker, or in < >", () => {
       const url = "https://a.example/p";
       // The bubble draws each as that link (`linkEnd` leaves the closing marker out): a second copy was put under it.
@@ -255,8 +344,11 @@ describe("a share into the app", () => {
       // Inside a longer address, or another page, it is not the link.
       expect(shareText(share({ text: "Look https://a.example/Bücher2", url: "https://a.example/B%C3%BCcher" })))
         .toBe("Look https://a.example/Bücher2\nhttps://a.example/B%C3%BCcher");
+      expect(shareText(share({ text: "Look https://r.example/x/https://a.example/Bücher", url: "https://a.example/B%C3%BCcher" })))
+        .toBe("Look https://r.example/x/https://a.example/Bücher\nhttps://a.example/B%C3%BCcher");
+      // After a word with no address in it, the bubble draws it as a link of its own.
       expect(shareText(share({ text: "Look x/https://a.example/Bücher", url: "https://a.example/B%C3%BCcher" })))
-        .toBe("Look x/https://a.example/Bücher\nhttps://a.example/B%C3%BCcher");
+        .toBe("Look x/https://a.example/Bücher");
       // Only the first 64 web links are read (any website can post a share).
       const started = performance.now();
       const many = `${"https://a.example/x ".repeat(200_000)}https://a.example/Bücher`;
@@ -271,7 +363,7 @@ describe("a share into the app", () => {
       expect(shareText(share({ text: '"a'.repeat(30_000), url: "a" })).startsWith('"a'.repeat(30_000))).toBe(true);
       expect(performance.now() - started).toBeLessThan(1_000);
       // Read once past many places it turns up inside other words, the link standing on its own is still found.
-      const text = `${"x/https://a.example/p ".repeat(40)}see https://a.example/p.`;
+      const text = `${"https://r.example/?u=https://a.example/p ".repeat(40)}see https://a.example/p.`;
       expect(shareText(share({ text, url: "https://a.example/p" }))).toBe(text);
     });
 

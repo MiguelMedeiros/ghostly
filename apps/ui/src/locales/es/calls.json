@@ -64,6 +64,8 @@
       "otherTab": "En la llamada en otra pestaña",
       "otherTabInfo": "Ve a esa pestaña para usarla, o sal de la llamada allí para unirte aquí.",
       "otherTabTitle": "La llamada está abierta en otra pestaña",
+      "refused": "No se pudo entrar en la llamada",
+      "refusedInfo": "Este dispositivo no pudo entrar en la llamada justo ahora. Vuelve a intentarlo en un momento.",
       "relayOnlyNow": "Saliste de la llamada: Ocultar mi IP está activado",
       "relayOnlyNowNext": "Esta llamada llegaba directo a los demás. Vuelve a unirte: pasará por tu servidor TURN."
     },

@@ -31,7 +31,9 @@ function fake(mode: "daemon" | "one-shot" = "daemon") {
     groups: [], settings: {}, transport: {}, transfers: {} as Record<string, FileTransferView>,
   } as unknown as EngineState;
   const node = {
-    chatView: chatViewOf, getState: () => s,
+    chatView: chatViewOf, getState: () => s, getSettings: () => s.settings,
+    // The engine's map the state copies (`EngineState.transfers`).
+    get transfers() { return new Map(Object.entries(s.transfers)); },
     setTyping: vi.fn(),
     sendMessage: vi.fn(async () => ({ error: null, messageId: "me_1" })),
     getMessages: vi.fn(async () => []),

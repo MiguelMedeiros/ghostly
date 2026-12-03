@@ -103,15 +103,19 @@ export function PlsEscrowStudio({
   onClose,
   initialTab,
   initialMode,
+  headingId: hostHeadingId,
 }: {
   chat?: StudioChatContext | null;
   onClose: () => void;
   initialTab?: StudioTabId;
   initialMode?: StudioMode;
+  /** The id of the visible heading, given by the host whose dialog it names. */
+  headingId?: string;
 }) {
   const { t } = useI18n();
   const { s, language } = useStudioI18n();
-  const headingId = useId();
+  const ownHeadingId = useId();
+  const headingId = hostHeadingId ?? ownHeadingId;
   const tabRefs = useRef<Record<StudioTabId, HTMLButtonElement | null>>({
     builder: null,
     inspector: null,
