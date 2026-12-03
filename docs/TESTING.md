@@ -21,7 +21,7 @@ npm run test:affected         # before pushing: only the tests your change can b
 On a pull request, CI also checks what it adds against its base (`npm run test:map -- --base=origin/dev` does the same before you push, from the branch's merge base):
 
 - a test file it adds that declares nothing: no `@feature` tag, `covers:` or `guards:` line (see below). A test file already on the base that declares nothing is only a warning.
-- a `kind: feature` it adds to `e2e/features.json` that exists in the web app, the extension or Desktop, with no ungated e2e test in one of those clients (unit tests and `@gated` specs do not count), unless the allow list gives the reason. For such a feature, the allow list's reason is why it has no ungated e2e test, and the line comes off once it has one.
+- a `kind: feature` it adds to `e2e/features.json` that exists in the web app, the extension or Desktop, with no ungated e2e test in one of those clients (unit tests, `@gated` and `@perf` specs do not count), unless the allow list gives the reason. For such a feature, the allow list's reason is why it has no ungated e2e test, and the line comes off once it has one.
 
 ## Declaring what a test covers
 
@@ -33,7 +33,7 @@ test("LND pays a chat request", { tag: ["@feature:wallet.lightning.lnd.pay", "@g
 ```
 
 - `@gated`: the test runs only when its infrastructure is there (`GHOSTLY_*_REGTEST`, `GHOSTLY_S3_*`, …; `test.skip` otherwise). It counts in the Gated column, not in its client's. `@network` alone is not gated: the test needs a service on the Internet (a public chain server, Breez's regtest), so the release gate leaves it out and the nightly `E2E (full)` runs it.
-- `@perf`: the test's pass hangs on milliseconds or frame times (`budget()` in `e2e/support/perfBudget.ts`), which a shared runner misses at random. `e2e/playwright.config.ts` leaves it out of every run unless `E2E_PERF=1`: only the nightly `E2E (perf)` runs it, and keeps what each budget measured. What such a test checks besides (rows in the page, commits, writes) stays in a twin without the tag.
+- `@perf`: the test's pass hangs on milliseconds or frame times (`budget()` in `e2e/support/perfBudget.ts`), which a shared runner misses at random. `e2e/playwright.config.ts` leaves it out of every run unless `E2E_PERF=1`: only the nightly `E2E (perf)` runs it, and keeps what each budget measured. What such a test checks besides (rows in the page, commits, writes) stays in a twin without the tag. Like `@gated`, it counts in the Gated column, not in its client's: the twin is the feature's ungated e2e test.
 - The folder decides the client: `e2e/web/` web, `e2e/extension/` extension, `e2e/desktop/` desktop. A spec elsewhere (a combination matrix, say) names its clients with `@client:web`, `@client:extension`, `@client:desktop` in the same tag array.
 - Tags are plain string literals in `tag: [...]`: the check reads them without running Playwright. `npx playwright test --grep @feature:chat.paired.send` runs every test of one feature.
 
