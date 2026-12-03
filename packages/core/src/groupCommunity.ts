@@ -1225,6 +1225,8 @@ class MessagePace {
     else gone = new Set();
     this.gone.set(key, gone.add(n));
     for (const g of gone) if (g <= n - COMMUNITY_LIMITS.replay) gone.delete(g);
+    // Places that come down (any `n` above what I have is signed) are not pruned above: keep the highest `replay`.
+    if (gone.size > COMMUNITY_LIMITS.replay) gone.delete(Math.min(...gone));
     for (const old of this.gone.keys()) if (this.gone.size > GONE_KEYS) this.gone.delete(old);
     const held = this.held.get(key);
     if (held && n === held.low) this.passTo(key, held, n + 1, had);

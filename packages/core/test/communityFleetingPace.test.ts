@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createIdentity, identityFromSeedB64 } from "../src/identity";
 vi.mock("../src/identity", async importOriginal => (await import("./support/verifyOnce")).verifyOnce(await importOriginal()));
-import { CommunitySession, type CommunityFrame, type CommunitySessionHooks, type CommunityState } from "../src/groupCommunity";
+import { COMMUNITY_LIMITS, CommunitySession, type CommunityFrame, type CommunitySessionHooks, type CommunityState } from "../src/groupCommunity";
 
 /*
  * Each member takes another's frames at that author's pace: past it, a frame is neither kept nor passed on, and the
@@ -292,13 +292,32 @@ describe("a call's frame the author's pace refuses", { timeout: 120_000 }, () =>
     await catchUp(world);
   });
 
-  it("signals the pace let go before a late text is refused, with no hold up, hold nothing after the catch-up", async () => {
+  it("signals the pace let go (their hold up and dropped at once) before a late text is refused hold nothing after the catch-up", async () => {
     const world = await lateText();
-    // Two more large signals: refused, and let go with no hold up yet.
+    // Two more large signals: refused, and let go; the hold each one raised drops at once.
     await call(world.net, world.alice, 900, 14_000);
     await call(world.net, world.alice, 901, 14_000);
     await world.net.settle();
     expect(world.bob.calls).toHaveLength(world.sent);
     await catchUp(world);
+  });
+
+  it("keeps no more than a replay's worth of places let go, when they come down", async () => {
+    const net = new Net();
+    const alice = net.add("Alice", CommunitySession.create("Ghosts"));
+    const bob = await net.admit(alice, "Bob");
+    await net.settle();
+    await call(net, alice, 1);
+    await net.settle();
+    // Bob's pace for Alice, reached as the session keeps it: places above any seen, refused and let go in descending order.
+    type Pace = { take(key: string, n: number, bytes: number, now: number, had: (n: number) => boolean): boolean; letGo(key: string, n: number, had: (n: number) => boolean): void; gone: Map<string, Set<number>> };
+    const pace = (bob.session as unknown as { messagePace: Map<string, Pace> }).messagePace.get(alice.session.myKey)!;
+    const had = () => false;
+    for (let i = 0; i < 2_000; i++) {
+      const n = 1_000_000 - i;
+      expect(pace.take("k", n, 1e9, net.now, had)).toBe(false);
+      pace.letGo("k", n, had);
+    }
+    expect(pace.gone.get("k")!.size).toBe(COMMUNITY_LIMITS.replay);
   });
 });
