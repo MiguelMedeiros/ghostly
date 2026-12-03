@@ -13,6 +13,7 @@
   "copiedBlock": "クリップボードにコピーしました。",
   "sentToChat": "チャットに送信しました。",
   "sendFailed": "チャットにメッセージを送信できませんでした。",
+  "sendFailedNext": "接続を確認してから、もう一度お試しください。",
   "builder": {
     "templatesHeading": "クイックスタート契約テンプレート",
     "loadGolden": "WISP 208 ゴールデンベクターを読込",
