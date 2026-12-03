@@ -1082,6 +1082,63 @@ describe("the read lane (WISP 1200 § A read lane to the contact)", () => {
     expect(said).toEqual([true, false, true, false]);
   });
 
+  /** Holds the engine's next serve answer until `release`: the serve has its id, the app not yet. */
+  function holdServe(host: ReturnType<typeof setup>["host"]) {
+    const real = host.ranges!.serve;
+    let release!: () => void, answered!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const reached = new Promise<void>((resolve) => { answered = resolve; });
+    host.ranges!.serve = async (...args) => {
+      const out = await real(...args);
+      answered();
+      await gate;
+      return out;
+    };
+    return { reached, release: () => { host.ranges!.serve = real; release(); } };
+  }
+
+  // The engine answers a file served again with the id it holds; an unserve of that id that overtook the serve ended
+  // it in the engine, and the serve then handed the app an id the engine no longer held: the contact read not-served
+  // while the panel said Sharing.
+  it("an unserve sent while a serve of the same file is answered waits for it: the id stays served", async () => {
+    const said: boolean[] = [];
+    const { ask, host, id } = await cinema(undefined, (on) => said.push(on));
+    const first = (await ask("files.serve", [id])).value as string;
+    const held = holdServe(host);
+    const again = ask("files.serve", [id]);
+    await held.reached;
+    const unserved = ask("files.unserve", [first]);
+    held.release();
+    expect((await again).value).toBe(first);
+    expect(await unserved).toMatchObject({ ok: true });
+    expect(host.serves.has(first)).toBe(true);
+    expect(said).toEqual([true]);
+    expect(await ask("files.unserve", [first])).toMatchObject({ ok: true });
+    expect(host.serves.has(first)).toBe(false);
+    expect(said).toEqual([true, false]);
+  });
+
+  it("a serve answered after the app stopped or the contact closed is not kept: the panel does not say Sharing", async () => {
+    const said: boolean[] = [];
+    const { ask, host, id, app, broker } = await cinema(undefined, (on) => said.push(on));
+    host.receive(LINK, { app, o: "open", v: "1.0.0" });
+    let held = holdServe(host);
+    const closed = ask("files.serve", [id]);
+    await held.reached;
+    host.receive(LINK, { app, o: "close" });
+    held.release();
+    expect(await closed).toMatchObject({ ok: false, error: "peer-closed" });
+    expect(said).toEqual([]);
+    held = holdServe(host);
+    // Sent as it is: a stopped app is answered nothing.
+    broker.message({ id: 9_000, type: "files.serve", args: [id] });
+    await held.reached;
+    broker.stop("unresponsive");
+    held.release();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(said).toEqual([]);
+  });
+
   // Each serve kept an id in the broker (and a serve in the engine) until unserve or close, and every id it was ever
   // given stayed for as long as the app ran: an app that served on each play grew by one a call.
   it("an app that serves the same file on each play holds one serve: each serve needs its own unserve, and only the last ids ended are still answered", async () => {
