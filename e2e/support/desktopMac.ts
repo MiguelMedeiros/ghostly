@@ -68,6 +68,57 @@ function forget(bundleId: string): void {
   for (const path of libraryPaths(bundleId)) rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }
 
+/**
+ * The WebKit processes in `lsof +c 0 -F pc` output (`p<pid>`, then `c<command>`): the pids of those holding a file open.
+ * Only WebKit's are the app's own, writing what its page stored; another (Spotlight, say) is never waited for.
+ */
+export function webKitHolders(lsofOutput: string): number[] {
+  const pids = new Set<number>();
+  let pid: number | null = null;
+  for (const line of lsofOutput.split("\n")) {
+    if (line.startsWith("p")) pid = Number(line.slice(1));
+    else if (line.startsWith("ccom.apple.WebKit.") && pid !== null) pids.add(pid);
+  }
+  return [...pids];
+}
+
+/** The WebKit processes holding a file of what an app with this bundle id stored (its storage, its cookies) open. */
+function storageHolders(bundleId: string): number[] {
+  const library = join(homedir(), "Library");
+  const pids = new Set<number>();
+  for (const dir of [join(library, "WebKit", bundleId), join(library, "HTTPStorages", bundleId)].filter((dir) => existsSync(dir))) {
+    let out: string;
+    try {
+      out = execFileSync("lsof", ["+c", "0", "-F", "pc", "+D", dir], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: SYSTEM_TOOL_TIMEOUT });
+    } catch (error) {
+      // lsof exits 1 when no process holds a file there.
+      const { status, stdout } = error as { status?: number | null; stdout?: string };
+      if (typeof status !== "number") throw error;
+      out = stdout ?? "";
+    }
+    for (const pid of webKitHolders(out)) pids.add(pid);
+  }
+  return [...pids];
+}
+
+/**
+ * Waits until no WebKit process holds what the app that just quit stored. Its page's last writes are not on disk when
+ * the app goes: WebKit's network process writes localStorage in batches, and commits what is left only once the app is
+ * gone, then lets go of the files and exits. A copy opened on the same data before that reads it as it was before
+ * those writes: menu-language.spec.ts's Portuguese, chosen a moment before `stop({ keep: true })`, came back English.
+ */
+export async function untilStorageLetGo(holders: () => number[], { timeoutMs = 20_000, intervalMs = 250 } = {}): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const held = holders();
+    if (held.length === 0) return;
+    if (Date.now() >= deadline) {
+      throw new Error(`WebKit (pid ${held.join(", ")}) still holds the app's storage ${timeoutMs / 1000} s after it quit: opened again now, the app would read it as it was before its last writes`);
+    }
+    await new Promise((done) => setTimeout(done, intervalMs));
+  }
+}
+
 const LSREGISTER = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 
 /** A synchronous command blocks the worker, so the test's own timeout cannot end it: without this a hang names no test. */
@@ -316,7 +367,10 @@ export interface MacDesktop {
   log: string[];
   /** The app's own process (its WKWebView runs in WebKit processes of their own). */
   pid?: number;
-  /** Quits the app. `keep` leaves its data, for opening the same copy again with `open`. */
+  /**
+   * Quits the app. `keep` leaves its data, for opening the same copy again with `keepData`, and returns once WebKit has
+   * written all of it (`untilStorageLetGo`).
+   */
   stop(options?: { keep?: boolean }): Promise<void>;
 }
 
@@ -352,7 +406,9 @@ export async function openMacDesktop(options: MacDesktopOptions): Promise<MacDes
       await Promise.race([gone, new Promise((done) => setTimeout(done, 5_000))]);
       if (exited === undefined) { child.kill("SIGKILL"); await gone; }
     }
-    if (!keep) { forget(copy.bundleId); copy.remove(); }
+    // Kept for opening again: once WebKit has written the page's last writes and let go of them (`untilStorageLetGo`).
+    if (keep) await untilStorageLetGo(() => storageHolders(copy.bundleId));
+    else { forget(copy.bundleId); copy.remove(); }
   };
 
   const app = new MacDriver(`http://127.0.0.1:${options.port}`, token);
