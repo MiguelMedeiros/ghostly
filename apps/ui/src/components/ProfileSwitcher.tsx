@@ -91,7 +91,7 @@ export function ProfileSwitcherMenu({ variant, glances, onClose }: {
   const menu = (
     <div ref={menuRef} role="menu" aria-label={t("profileSwitcher.title")} data-testid="profile-switcher" onKeyDown={onKeyDown}
       className={variant === "sheet"
-        ? "profile-switcher-sheet fixed inset-x-0 bottom-0 z-50 rounded-t-2xl border-t border-border bg-panel-header p-2 pb-safe shadow-2xl"
+        ? "profile-switcher-sheet fixed inset-x-0 bottom-0 z-50 rounded-t-2xl border-t border-border bg-panel-header pt-2 pl-[max(0.5rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] pb-safe shadow-2xl"
         : "profile-switcher-popover absolute left-2 right-2 bottom-full mb-1 z-50 max-w-80 overflow-y-auto overscroll-contain rounded-xl border border-border bg-panel-header p-1.5 shadow-2xl"}>
       {variant === "sheet" && <div aria-hidden="true" className="mx-auto mb-2 mt-0.5 h-1 w-9 rounded-full bg-border-bright" />}
       <div className="flex items-center justify-between gap-2 px-3 pt-1 pb-1.5">

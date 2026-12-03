@@ -924,6 +924,8 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   // in the chat's notice, as a group's, for the chat it was about (another chat opened on this page shows none).
   const [refused, setRefused] = useState<{ sessionId: string; problem: Problem } | null>(null);
   const refusal = refused?.sessionId === sessionId ? refused.problem : null;
+  // Gone once the chat is left, as a group's: the page stays for each chat opened, and said it again hours later.
+  useEffect(() => { if (!visible) setRefused(null); }, [visible]);
   const sayRefusal = (call: Promise<{ error?: string | null }>) => {
     const about = sessionId;
     setRefused(null);

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { callRtcConfig, MAX_P2P_CALL_CANDIDATES } from "@ghostly/core";
+import { callRtcConfig, isP2PCallOfferer, MAX_P2P_CALL_CANDIDATES } from "@ghostly/core";
 import { captureScreen, screenShareErrorMessage } from "@ghostly/react";
 import { preferredDevice } from "../lib/mediaDevices";
 import type { GroupCallParticipant, GroupCallState } from "../components/GroupCallView";
@@ -533,13 +533,13 @@ function onSignal(s: Session, msg: P2PGroupCallInboundSignal): void {
   }
   if (link && link.sessionId !== msg.fromSessionId) {
     // Another session of theirs (a rejoin): only its offer replaces the connection; early candidates wait for it.
-    if (msg.signalType === "candidates" && port.myKey > msg.from) bufferEarlyCandidates(s, msg.from, msg.fromSessionId, msg.candidates);
+    if (msg.signalType === "candidates" && !isP2PCallOfferer(port.myKey, msg.from)) bufferEarlyCandidates(s, msg.from, msg.fromSessionId, msg.candidates);
     if (msg.signalType !== "offer") return;
     drop(s, link);
     link = undefined;
   }
   if (!link) {
-    if (port.myKey < msg.from) return;
+    if (isP2PCallOfferer(port.myKey, msg.from)) return;
     if (msg.signalType === "candidates") {
       bufferEarlyCandidates(s, msg.from, msg.fromSessionId, msg.candidates);
       return;
@@ -574,7 +574,7 @@ function reconcile(s: Session): void {
   }
   for (const peer of wanted) {
     if (s.links.has(peer.key)) continue;
-    if (port.myKey < peer.key) {
+    if (isP2PCallOfferer(port.myKey, peer.key)) {
       openLink(s, peer, true);
       continue;
     }

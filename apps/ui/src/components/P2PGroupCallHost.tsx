@@ -148,7 +148,10 @@ function useEngineCall(group: P2PGroupCallGroup, joining: (sessionId: string) =>
           // unless a later join took its place.
           if (taken === false && presence.action === "join" && joined.current.session === presence.sessionId) void joined.current.call?.leave();
           // A heartbeat refused, the others holding every place: a join that crossed this one took its place (WISP 603).
-          const out = presence.action === "heartbeat" && (group.p2pCall?.occupants.length ?? 0) >= MAX_P2P_GROUP_CALL_PEERS;
+          // Or another page of this engine is in the call with its own session: the engine started again (the extension's
+          // offscreen peer) and that page joined before this one's heartbeat took the place back. Here, it goes on unheard.
+          const here = group.p2pCall?.here?.sessionId;
+          const out = presence.action === "heartbeat" && ((group.p2pCall?.occupants.length ?? 0) >= MAX_P2P_GROUP_CALL_PEERS || (!!here && here !== presence.sessionId));
           if (taken === false && out && joined.current.session === presence.sessionId) void joined.current.call?.leave();
         }).catch(() => {});
       },

@@ -237,6 +237,26 @@ describe("a private group's call in its page", () => {
     expect(screen.getByTestId("p2p-group-call-join")).toHaveAccessibleName("Join call (1)");
   });
 
+  it("leaves the call when another tab took its place while the engine started again: a heartbeat refused, another session here", async () => {
+    // The engine takes the join, then no heartbeat.
+    fakeEngine.on("sendGroupP2PCallPresence", ({ presence }) => presence.action !== "heartbeat");
+    fakeEngine.update({ groups: [group({ p2pCall: call() })] });
+    page();
+    fireEvent.click(await screen.findByTestId("p2p-group-call-join"));
+    await waitFor(() => expect(mesh.starts).toBe(1));
+    const said = (action: "join" | "heartbeat") => mesh.port!.sendPresence({ action, sessionId: "my-session-1", mic: false, camera: false, screen: false });
+    said("join");
+    act(() => fakeEngine.update({ groups: [group({ p2pCall: call({ here: { sessionId: "my-session-1" } }) })] }));
+    await waitFor(() => expect(screen.getByTestId("p2p-group-call-join")).toHaveAttribute("data-call", "joined"));
+
+    // The engine started again (the extension's offscreen peer) and forgot this tab's place; before this tab's next
+    // heartbeat, another tab joined and holds it. This tab's heartbeat is refused: it leaves, and says where the call is.
+    act(() => fakeEngine.update({ groups: [group({ p2pCall: call({ here: { sessionId: "other-tab-session" } }) })] }));
+    await waitFor(() => expect(mesh.port!.peers).toHaveLength(1));
+    said("heartbeat");
+    await waitFor(() => expect(mesh.leaves).toBe(1));
+  });
+
   /** In the call, then another chat opened: the call goes on in its small window, its button out of sight. */
   async function inCallElsewhere() {
     fakeEngine.update({ groups: [group({ p2pCall: call() })] });
