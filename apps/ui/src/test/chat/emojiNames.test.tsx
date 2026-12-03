@@ -105,6 +105,17 @@ describe("the emoji search and names in the app's language", () => {
     expect(top("笑", "zh", 2)).toEqual([emojiOf("🤣"), emojiOf("😂")]);
   });
 
+  it("finds Japanese words typed in hiragana, as an input method shows them before they are converted, and in katakana", async () => {
+    // CLDR writes "ネコ" and "ハート" in katakana and "いいね" in hiragana: the field holds "ねこ" until it is converted.
+    await loadEmojiNames("ja");
+    expect(searchEmoji("ねこ", "ja").slice(0, 3)).toEqual(expect.arrayContaining([emojiOf("🐈"), emojiOf("🐱")]));
+    expect(searchEmoji("はーと", "ja")).toEqual(searchEmoji("ハート", "ja"));
+    expect(searchEmoji("ﾈｺ", "ja")).toEqual(searchEmoji("ねこ", "ja"));
+    expect(searchEmoji("イイネ", "ja")).toContain(emojiOf("👍"));
+    // The voicing marks still tell words apart.
+    expect(searchEmoji("ばーと", "ja")).not.toContain(heart());
+  });
+
   it("has a name for every emoji of the set in every language (npm run sync:emoji-names after updating either)", () => {
     const folder = join(fileURLToPath(import.meta.url), "../../../lib/emojiNames");
     const emoji = emojiCategories().flatMap((category) => category.emojis);
