@@ -64,6 +64,8 @@
       "otherTab": "Na chamada em outra aba",
       "otherTabInfo": "Vá até essa aba para usá-la, ou saia da chamada lá para entrar aqui.",
       "otherTabTitle": "A chamada está aberta em outra aba",
+      "refused": "Não foi possível entrar na chamada",
+      "refusedInfo": "Este aparelho não conseguiu entrar na chamada agora. Tente de novo daqui a pouco.",
       "relayOnlyNow": "Você saiu da chamada: Ocultar meu IP está ligado",
       "relayOnlyNowNext": "Esta chamada chegava direto aos outros. Entre de novo: ela passa pelo seu servidor TURN."
     },

@@ -33,7 +33,19 @@ export interface P2PGroupCallOptions {
    * profile's TURN servers alone (never empty then: the call is not joined without one).
    */
   iceServers: RTCIceServer[];
+  /**
+   * The engine took this side out of the call, or kept its join out: the call is left and says why (`P2PGroupCallOut`),
+   * as WISP 603 asks of an app that gives way ("tells its person the call is full"). A person's own Leave says nothing.
+   */
+  takenOut(why: P2PGroupCallOut): void;
 }
+
+/**
+ * Why the engine took this side out of the call: `full`, the others hold every place (a join that crossed this one took
+ * its place, or the call filled before this join); `elsewhere`, another page of the same engine is in the call (another
+ * tab of the extension); `refused`, a join it did not take for another reason (the group's secret not there for a moment).
+ */
+export type P2PGroupCallOut = "full" | "elsewhere" | "refused";
 
 /**
  * The call itself, asked for on every draw as a hook is: `active` from Join call or Start call until it is left (by
@@ -61,8 +73,9 @@ export interface P2PGroupCallButtonProps {
   /** Back to the group from the small window, while `pinned`. */
   onReturnToChat?: () => void;
   /**
-   * The call ended by itself while `pinned` (it could not connect, or Hide my IP turned on): why, said where the person
-   * is. The header's notice under the button is out of sight then, and goes with the button once the call is off.
+   * The call ended by itself while `pinned` (it could not connect, Hide my IP turned on, or the engine took this side
+   * out of it): why, said where the person is. The header's notice under the button is out of sight then, and goes
+   * with the button once the call is off.
    */
   onEndedAway?: (why: Problem) => void;
 }
@@ -95,8 +108,10 @@ export function P2PGroupCallButton({ group, occupants, full, elsewhere = false, 
   // else. Those servers are this profile's own, so nobody else is told this device's IP and nothing is asked first.
   const relayOnly = useEngineValue((state) => state?.settings.relayOnly === true);
   const profileServers = useEngineValue((state) => state?.settings.iceServers);
+  // Why the engine took this side out (`P2PGroupCallOut`), until the call is left for it (below).
+  const [out, setOut] = useState<P2PGroupCallOut | null>(null);
   const options = useMemo<P2PGroupCallOptions>(
-    () => ({ relayOnly, iceServers: callRtcConfig(profileServers ?? [], { relayOnly }).iceServers ?? [] }),
+    () => ({ relayOnly, iceServers: callRtcConfig(profileServers ?? [], { relayOnly }).iceServers ?? [], takenOut: setOut }),
     [relayOnly, profileServers],
   );
   const noTurn = relayOnly && options.iceServers.length === 0;
@@ -177,6 +192,18 @@ export function P2PGroupCallButton({ group, occupants, full, elsewhere = false, 
     if (call.status === "failed" || call.status === "left") setActive(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only the status moving there ends it
   }, [call.status]);
+
+  // The engine took this side out: the call is left, and says why as one that could not connect does. Full, it says
+  // every place is taken (the others hold them), whatever this draw counts yet. A person's own Leave says nothing.
+  useEffect(() => {
+    if (!out) return;
+    setOut(null);
+    if (!active) return;
+    leave();
+    ended(out === "elsewhere" ? awayProblem : out === "full" ? { ...fullProblem, title: t("calls.group.p2p.full", { n: max, max }) }
+      : { tone: "warning", title: t("calls.group.p2p.refused"), next: t("calls.group.p2p.refusedInfo") });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only the engine's word ends it
+  }, [out]);
 
   // On the app's calls from the join to the leave: a call answered meanwhile ("End and answer") leaves this one.
   useEffect(() => {
