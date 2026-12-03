@@ -192,17 +192,22 @@ function matchOf(text: string, words: string[]): Match | null {
   return { tier, score };
 }
 
+/** What may follow an English word in a name and still be that word: "flags", "sleepy", "partying". */
+const inflected = /^(?:s|es|y|ies|ing|ed|er|ers)?(?![\p{L}\p{N}\p{M}])/u;
+
 /**
- * 0 when the emoji's name (`label`) is the words typed, 1 when it starts with them as whole words (or at all, with
- * `anyStart`), else `tier`.
+ * 0 when the emoji's name (`label`) is the words typed, 1 when it starts with them as whole words (or, with
+ * `english`, as an English inflection of them), else `tier`.
  */
-const nameTier = (label: string, typed: string, tier: number, anyStart = false) =>
-  label === typed ? 0 : label.startsWith(typed) && (anyStart || !inWord(label[typed.length])) ? Math.min(tier, 1) : tier;
+const nameTier = (label: string, typed: string, tier: number, english = false) =>
+  label === typed ? 0 : label.startsWith(typed) && (english ? inflected.test(label.slice(typed.length)) : !inWord(label[typed.length]))
+    ? Math.min(tier, 1) : tier;
 
 /**
  * An English match's tier (`nameTier`) by its name or its id ("partying face", "sleepy", "flags"), the better, where
- * one only starting with the words typed comes before keywords, as English search always put it: so "party" finds
- * 🥳 first and "flag" 🎏 with the countries' flags. Not the app language's names: in Spanish every face is "cara …".
+ * one starting with an inflection of the words typed comes before keywords, as English search put it: so "party"
+ * finds 🥳 first and "flag" 🎏 with the countries' flags. Not any word that starts with them: "carrot" and "large"
+ * must not come before a whole word of the app's language ("car", a coach in French, or "lar", home in Portuguese).
  */
 const englishTier = (emoji: Emoji, typed: string, tier: number) =>
   Math.min(nameTier(fold(emoji.name), typed, tier, true), nameTier(fold(emoji.id.replace(/[-_]/g, " ")), typed, tier, true));
@@ -211,7 +216,7 @@ const englishTier = (emoji: Emoji, typed: string, tier: number) =>
  * Emoji whose name, keywords or emoticons contain every word typed, in `language` (once its names are loaded,
  * `loadEmojiNames`) or in English, which many type whatever the app's language. Both are ranked alike, by how well
  * the words match (the name being them, then starting with them, then whole words, then words' starts, then inside
- * other words; an English name or id that starts with them at all counts as starting with them, `englishTier`),
+ * other words; an English name or id that starts with an inflection of them counts as starting with them, `englishTier`),
  * each emoji by its better language: so "car" still finds 🚗 near the top in Spanish, where every face is "cara …". The app's language wins a tie, and then the earlier the match, the higher. In English, or until the
  * language's names are here, only the earliest match counts, as English search always did.
  */

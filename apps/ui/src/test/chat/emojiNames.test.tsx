@@ -90,9 +90,15 @@ describe("the emoji search and names in the app's language", () => {
         expect(at(word!, language, native!), `${word} in ${language}`).toBeLessThan(5);
       }
     }
-    // A tie goes to the app's language: in French a "car" is a coach, ahead of the English "car" in 🚙's keywords.
+    // A tie goes to the app's language: in French a "car" is a coach, right after 🚗, whose English id is "car", and
+    // ahead of words that only start with it ("carrot", "carousel") and of the English "car" in 🚙's keywords.
     expect(at("car", "fr", "🚍")).toBeGreaterThanOrEqual(0);
+    expect(at("car", "fr", "🚍")).toBeLessThan(2);
     expect(at("car", "fr", "🚍")).toBeLessThan(at("car", "fr", "🚙"));
+    // Nor does an English word that only starts with what was typed come before a whole word of the app's language.
+    await loadEmojiNames("es");
+    expect(at("mar", "es", "🌊"), "mar in es").toBe(0);
+    expect(at("lar", "pt", "🏠"), "lar in pt").toBe(0);
   });
 
   it("puts the emoji whose English name starts with the English word typed near the top in every language", async () => {
