@@ -1022,7 +1022,11 @@ export class Apps {
         // A check that could not reach an app's publisher (no network on the device, its host's own trouble) is tried
         // again soon, a little later each time, not a day later: a revocation published meanwhile would wait that long.
         const unreached = due.length ? this.unreachedChecks : 0;
-        const next = unreached ? Math.min(APP_CHECK_TIMINGS.offlineRetryMs * 2 ** (unreached - 1), APP_CHECK_TIMINGS.unreachedRetryMaxMs) : APP_CHECK_TIMINGS.everyMs;
+        // Otherwise the next whole check comes a day after the earliest check of the apps this one left out (the reached
+        // ones a retry skipped): an outage that ends late does not push their check past the day.
+        const left = atStart && !due.length ? [] : apps.filter((a) => !due.includes(a));
+        const next = unreached ? Math.min(APP_CHECK_TIMINGS.offlineRetryMs * 2 ** (unreached - 1), APP_CHECK_TIMINGS.unreachedRetryMaxMs)
+          : Math.max(0, Math.min(APP_CHECK_TIMINGS.everyMs, ...left.map((a) => a.checkedAt! + APP_CHECK_TIMINGS.everyMs - this.now())));
         if (!this.stopped) this.schedule(next);
       })();
     }, ms);
