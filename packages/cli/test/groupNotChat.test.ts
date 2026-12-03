@@ -43,7 +43,7 @@ describe("a group named where only a 1:1 chat goes", () => {
     ["chat.verify", { code: "123" }],
     ["chat.accept", {}],
     ["chat.pay", { amount: 10 }],
-    ["chat.request", { sats: 10 }],
+    ["chat.request", { amount: 10 }],
     ["chat.payRequest", { payment: "p1" }],
     ["payment.check", { payment: "p1" }],
     ["identity.contact", {}],
@@ -111,7 +111,7 @@ describe("group:<ref> where only a 1:1 chat goes, beside a contact that calls it
   });
 
   it.each([
-    ["chat.request", { sats: 21 }],
+    ["chat.request", { amount: 21 }],
     ["chat.accept", {}],
     ["chat.pay", { amount: 21 }],
     ["call.start", {}],

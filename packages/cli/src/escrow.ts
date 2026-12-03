@@ -312,6 +312,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
   },
 
   async "escrow.dispute"(ctx, params) {
+    takesOnly(params, "escrow.dispute");
     const id = str(params, "escrow", true);
     const linkId = optionalScopeLinkId(ctx, params);
     const reason = str(params, "reason", true);
@@ -406,6 +407,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
   },
 
   async "escrow.market.post"(ctx, params) {
+    takesOnly(params, "escrow.market.post");
     const linkId = requiredScopeLinkId(ctx, params);
     const listingType = str(params, "type", true) as PlsMarketListingType;
     if (!(MARKET_TYPES as readonly string[]).includes(listingType)) {
