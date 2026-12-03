@@ -302,6 +302,41 @@ describe("a call's frame the author's pace refuses", { timeout: 120_000 }, () =>
     await catchUp(world);
   });
 
+  it("two signals reach Carol, not Bob, and only the first comes late: the hold stays where it is, and nothing waits after the catch-up", async () => {
+    const net = new Net();
+    const alice = net.add("Alice", CommunitySession.create("Ghosts"));
+    const bob = await net.admit(alice, "Bob");
+    await net.settle();
+    const carol = await net.admit(alice, "Carol");
+    await net.settle();
+
+    // Two large signals of Alice's reach Carol, not Bob; only the first comes to him later.
+    net.members.delete("Bob");
+    await call(net, alice, 1, 14_000);
+    await call(net, alice, 2, 14_000);
+    await net.settle();
+    net.members.set("Bob", bob);
+    const late = carol.got.filter(f => f.t === "group-msg").at(-2)!;
+
+    for (const line of ["first", ...Array.from({ length: 80 }, (_, i) => `${i} ${"x".repeat(14_000)}`)]) {
+      const sent = await alice.session.sendText(line, "Alice", net.now);
+      if ("error" in sent) throw new Error(sent.error);
+    }
+    await net.settle();
+    expect(bob.texts.length).toBeLessThan(81);
+    await bob.session.handle(carol.session.myKey, clone(late));
+    await net.settle();
+
+    net.now += 25_000;
+    bob.session.catchUp(alice.session.myKey);
+    await net.settle();
+    expect(bob.texts).toHaveLength(81);
+    net.now += 1_000;
+    await call(net, alice, 101);
+    await net.settle();
+    expect(bob.calls).toEqual([101]);
+  });
+
   it("keeps no more than a replay's worth of places let go, when they come down", async () => {
     const net = new Net();
     const alice = net.add("Alice", CommunitySession.create("Ghosts"));
