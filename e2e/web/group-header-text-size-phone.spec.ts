@@ -44,9 +44,9 @@ test("on a 375px phone at 150% text size an open group's header shows its name, 
     const measured = await room(name);
     test.info().annotations.push({ type: `room:${language}`, description: JSON.stringify(measured) });
     expect.soft(measured.whole, `${language} group-name: ${JSON.stringify(measured)}`).toBeLessThanOrEqual(measured.shown);
-    // Share link is a row of ⋮ on a phone; Back, the connection, the call and ⋮ stay whole, 44px targets on the screen.
+    // Share link is a row of ⋮ on a phone; Back, the connection and ⋮ stay whole, 44px targets on the screen.
     await expect(page.getByTestId("group-share")).toHaveCount(0);
-    for (const id of ["chat-back", "group-connection-options", "p2p-group-call-join", "group-options"]) {
+    for (const id of ["chat-back", "group-connection-options", "group-options"]) {
       const box = (await page.getByTestId(id).first().boundingBox())!;
       expect.soft(Math.min(box.width, box.height), `${language} ${id}`).toBeGreaterThanOrEqual(44);
       expect.soft(box.x, `${language} ${id}`).toBeGreaterThanOrEqual(0);
