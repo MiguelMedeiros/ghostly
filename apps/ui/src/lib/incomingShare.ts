@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { LINK_STOP_CHARS } from "@ghostly/core";
 import { tokenizeInline } from "./parse/inline";
+import { prettyJson } from "./parse/json";
 import { link, linkEnd } from "./parse/links";
 import { mdLink } from "./parse/mdlink";
 import type { Segment } from "./parse/types";
@@ -360,8 +361,11 @@ function apartFromLink(text: string, at: number, own: string, address: (link: st
  * The same address spelled another way is found too, among the text's first `MAX_LINK_LOOKS` web links: a page's
  * share puts its link in `url` as the browser writes it ("https://a.example/B%C3%BCcher", "https://xn--bcher-kva.example")
  * and in `text` as typed ("https://a.example/Bücher", "https://bücher.example").
+ * A text that is JSON the bubble draws whole as one pretty-printed code block (`prettyJson`, lib/parse/blocks.ts)
+ * carries no link at all, whatever it holds.
  */
 function carriesLink(text: string, url: string): boolean {
+  if (prettyJson(text) !== null) return false;
   const web = webAddress(url) !== null;
   const stem = web ? url.replace(/^(https?:\/\/[^/?#]+)\/$/i, "$1") : url;
   // Looked for as a plain string, never a RegExp of the link: a link has any length, and a RegExp's source does not.
