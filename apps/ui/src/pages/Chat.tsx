@@ -644,7 +644,8 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   const appCovers = useChatAppCovers(appHere);
   // An app the person opened here from the Apps page (its chat picker): opened once this chat shows, as + → Apps opens
   // one. What went wrong shows in + → Apps; while an app covers the chat (+ → Apps with it), on a card over that app.
-  const [appsError, setAppsError] = useState<string | null>(null);
+  // Each failure is its own object: + → Apps, open meanwhile, says the same reason again for another open that failed.
+  const [appsError, setAppsError] = useState<{ why: string } | null>(null);
   const { toast: appWhy, show: showAppWhy, dismiss: dismissAppWhy } = useToast();
   const sayAppWhy = useCallback((why: string, title: string) => {
     if (appHere) showAppWhy(why, { title: appWithContact(title, appHere, t) });
@@ -664,7 +665,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
       const { appErrorText } = await import("../lib/apps/errors");
       const why = appErrorText(e, t);
       if (chatAppOver(appHere)) sayAppWhy(why, request.app.title);
-      else { setAppsError(why); setShowApps(true); }
+      else { setAppsError({ why }); setShowApps(true); }
     });
   }, [visible, appHere, openRequested, chatLink?.blocked, t, sayAppWhy]);
   /**
