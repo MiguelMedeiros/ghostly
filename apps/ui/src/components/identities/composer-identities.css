@@ -31,6 +31,11 @@
 .id-card-back-ok{color:#7ee2b8}
 .id-card-back-warn{color:#fbbf24}
 .id-card-back-bad{color:#fca5a5}
+/* Stop sharing, on a back whose share the contact's app rejected: the quiet link's theme inks are as dark there, so it
+   takes the state line's. The picker's own Manage identities sits on the sheet and keeps the theme's. */
+.id-card-back .composer-identities-manage{color:rgba(255,255,255,.72)}
+.id-card-back .composer-identities-manage:hover{color:#fff}
+.id-card-back .composer-identities-manage:focus-visible{outline-color:#fff}
 /* Done: in the action's place, in the card's ink, until the card turns face up again. */
 .id-card-back-done{display:flex;align-items:center;justify-content:center;gap:8px;margin:0;padding:10px 12px;border-radius:12px;font-size:14px;font-weight:700;
  color:rgb(var(--card-rgb,36,211,194));background:rgba(var(--card-rgb,36,211,194),.12);box-shadow:inset 0 0 0 1px rgba(var(--card-rgb,36,211,194),.45)}
