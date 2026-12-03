@@ -178,6 +178,43 @@ describe("file list and chat typing on a chat or group named by its id", () => {
   });
 });
 
+describe("a note on a 1:1 chat named by its id", () => {
+  /**
+   * Why a pin, a removal or a text does not go by itself, or a chat never went live, is read from the chat's view alone.
+   * A pin through a daemon is pending until the contact confirms it, so every one of them built every chat's view for
+   * its note (~30 ms at 2,000 chats).
+   */
+  it("builds no engine state", async () => {
+    const { ctx, node } = fake();
+    Object.assign(node, {
+      pinMessage: vi.fn(async () => ({})),
+      chatUnconfirmed: vi.fn(() => ({ pin: 1 })),
+    });
+    (ctx as unknown as { hub: unknown }).hub = { onState: () => () => {}, onEvent: () => () => {} };
+    Object.assign(node.chatView("chat1")!, { deliveryMode: "dht" });
+    const builds = async (method: string, params: Record<string, unknown>) => {
+      node.getState.mockClear();
+      const answer = await callApi(ctx, method, params).catch((error: Error) => error.message);
+      return { answer, builds: node.getState.mock.calls.length };
+    };
+    expect(await builds("chat.pin", { chat: "chat1", message: "me_1" })).toMatchObject({
+      answer: { chat: "chat1", messageId: "me_1", confirmed: false, note: expect.stringContaining("DHT only") }, builds: 0,
+    });
+    // The wait itself reads the state once to begin with; what it says at its end reads the chat alone.
+    expect(await builds("chat.wait", { chat: "chat1", timeout: 1 })).toMatchObject({ answer: expect.stringContaining("DHT only"), builds: 1 });
+    // A removal and a long text that wait for a live session, their waits run out.
+    Object.assign(node, {
+      removeMessage: vi.fn(async () => ({})),
+      removalPending: vi.fn(() => true),
+      getMessage: vi.fn(async (linkId: string, id: string) => ({ linkId, id, text: "x".repeat(300), sender: "me", timestamp: 1, delivery: "waiting" })),
+    });
+    expect(await builds("chat.delete", { chat: "chat1", message: "me_1", everyone: true, wait: "confirmed", timeout: 1 })).toMatchObject({ answer: expect.stringContaining("DHT only"), builds: 0 });
+    expect(await builds("chat.send", { chat: "chat1", text: "x".repeat(300), wait: "sent", timeout: 1 })).toMatchObject({ answer: expect.stringContaining("DHT only"), builds: 0 });
+    // By its name, the list is read once.
+    expect(await builds("chat.pin", { chat: "Friend 1", message: "me_1" })).toMatchObject({ answer: { chat: "chat1", note: expect.stringContaining("DHT only") }, builds: 1 });
+  }, 10_000);
+});
+
 describe("a command reading a setting", () => {
   it("builds no engine state", async () => {
     const { ctx, node } = fake();
