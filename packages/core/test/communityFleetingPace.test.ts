@@ -70,6 +70,15 @@ const call = async (net: Net, m: Member, i: number, pad = 0) => {
   if ("error" in sent) throw new Error(sent.error);
 };
 
+/** `of`'s pace on `on`, as the session keeps it. */
+type Pace = {
+  take(key: string, n: number, bytes: number, now: number, had: (n: number) => boolean): boolean;
+  letGo(key: string, n: number, had: (n: number) => boolean): void;
+  gone: Map<string, [number, number][]>;
+  held: Map<string, { low: number }>;
+};
+const paceOf = (on: Member, of: Member) => (on.session as unknown as { messagePace: Map<string, Pace> }).messagePace.get(of.session.myKey)!;
+
 describe("a call's frame the author's pace refuses", { timeout: 120_000 }, () => {
   it("holds none of the author's frames after it: its next heartbeat, once the pace allows, is taken", async () => {
     const net = new Net();
@@ -145,6 +154,35 @@ describe("a call's frame the author's pace refuses", { timeout: 120_000 }, () =>
     await call(net, alice, 101);
     await net.settle();
     expect(bob.calls).toEqual([101]);
+  });
+
+  it("more of them than a catch-up replays, let go under one hold, hold nothing once the texts come again", async () => {
+    const net = new Net();
+    const alice = net.add("Alice", CommunitySession.create("Ghosts"));
+    const bob = await net.admit(alice, "Bob");
+    await net.settle();
+
+    for (let i = 0; i < 80; i++) {
+      const sent = await alice.session.sendText(`${i} ${"x".repeat(14_000)}`, "Alice", net.now);
+      if ("error" in sent) throw new Error(sent.error);
+    }
+    await net.settle();
+    expect(bob.texts.length).toBeLessThan(80);
+
+    // 300 small signals behind the texts not taken: all refused under that one hold, and let go.
+    net.now += 25_000;
+    for (let i = 0; i < 300; i++) await call(net, alice, i);
+    await net.settle();
+    expect(bob.calls).toEqual([]);
+
+    bob.session.catchUp(alice.session.myKey);
+    await net.settle();
+    expect(bob.texts).toHaveLength(80);
+
+    net.now += 1_000;
+    await call(net, alice, 1_000);
+    await net.settle();
+    expect(bob.calls).toEqual([1_000]);
   });
 
   it("one of the author's frames late from another member, refused below the hold, holds nothing after the catch-up", async () => {
@@ -345,14 +383,59 @@ describe("a call's frame the author's pace refuses", { timeout: 120_000 }, () =>
     await call(net, alice, 1);
     await net.settle();
     // Bob's pace for Alice, reached as the session keeps it: places above any seen, refused and let go in descending order.
-    type Pace = { take(key: string, n: number, bytes: number, now: number, had: (n: number) => boolean): boolean; letGo(key: string, n: number, had: (n: number) => boolean): void; gone: Map<string, Set<number>> };
-    const pace = (bob.session as unknown as { messagePace: Map<string, Pace> }).messagePace.get(alice.session.myKey)!;
+    const pace = paceOf(bob, alice);
     const had = () => false;
+    // Every other place: each one a run of its own.
     for (let i = 0; i < 2_000; i++) {
-      const n = 1_000_000 - i;
+      const n = 1_000_000 - 2 * i;
       expect(pace.take("k", n, 1e9, net.now, had)).toBe(false);
       pace.letGo("k", n, had);
     }
-    expect(pace.gone.get("k")!.size).toBe(COMMUNITY_LIMITS.replay);
+    const runs = pace.gone.get("k")!;
+    expect(runs).toHaveLength(COMMUNITY_LIMITS.replay);
+    expect(runs.at(-1)).toEqual([1_000_000, 1_000_000]);
+    // The places between join them: one run.
+    for (let i = 0; i < 2 * COMMUNITY_LIMITS.replay; i++) pace.letGo("k", 1_000_000 - i, had);
+    expect(pace.gone.get("k")).toEqual([[1_000_000 - 2 * COMMUNITY_LIMITS.replay + 1, 1_000_000]]);
+  });
+
+  it("places let go out of order, the one between them last, are passed by the hold at once", async () => {
+    const net = new Net();
+    const alice = net.add("Alice", CommunitySession.create("Ghosts"));
+    const bob = await net.admit(alice, "Bob");
+    await net.settle();
+    await call(net, alice, 1);
+    await net.settle();
+    const pace = paceOf(bob, alice);
+    const had = () => false;
+    const n = 1_000_000;
+    // The hold goes up on n; n + 1 and n + 3 are let go, then n + 2 (a frame late through a hub), then n is taken.
+    expect(pace.take("k", n, 1e9, net.now, had)).toBe(false);
+    for (const m of [n + 1, n + 3, n + 2, n + 4]) expect(pace.take("k", m, 1, net.now, had)).toBe(false);
+    for (const m of [n + 1, n + 3, n + 2]) pace.letGo("k", m, had);
+    expect(pace.gone.get("k")).toEqual([[n + 1, n + 3]]);
+    expect(pace.take("k", n, 1, net.now + 60_000, had)).toBe(true);
+    // The hold now waits on n + 4 only, never let go.
+    expect(pace.held.get("k")?.low).toBe(n + 4);
+  });
+
+  it("more runs let go above a hold than it keeps: it keeps those nearest the hold", async () => {
+    const net = new Net();
+    const alice = net.add("Alice", CommunitySession.create("Ghosts"));
+    const bob = await net.admit(alice, "Bob");
+    await net.settle();
+    await call(net, alice, 1);
+    await net.settle();
+    const pace = paceOf(bob, alice);
+    const n = 1_000_000;
+    // The hold goes up on n; every other place above it is let go (one run each), those between were taken already.
+    expect(pace.take("k", n, 1e9, net.now, () => false)).toBe(false);
+    const runs = COMMUNITY_LIMITS.replay + 50;
+    for (let k = 1; k <= runs; k++) expect(pace.take("k", n + 2 * k, 1, net.now, () => false)).toBe(false);
+    for (let k = 1; k <= runs; k++) pace.letGo("k", n + 2 * k, () => false);
+    expect(pace.gone.get("k")).toHaveLength(COMMUNITY_LIMITS.replay);
+    expect(pace.take("k", n, 1, net.now + 60_000, (m) => (m - n) % 2 === 1)).toBe(true);
+    // The walk passes the nearest runs kept and the places taken between them, up to the first run forgotten.
+    expect(pace.held.get("k")?.low).toBe(n + 2 * COMMUNITY_LIMITS.replay + 2);
   });
 });
