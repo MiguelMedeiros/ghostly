@@ -84,7 +84,7 @@ export class GroupOps {
     linkHandled: linkId => this.node.links.get(linkId)?.link?.handled() ?? Promise.resolve(false),
     linkWaiting: linkId => this.node.links.get(linkId)?.link?.framesWaiting() ?? 0,
     linkOpen: linkId => !!this.node.links.get(linkId)?.link?.isDataLinkOpen,
-    loaded: (groupId, history, partial) => {
+    loaded: async (groupId, history, partial) => {
       const chat = `group:${groupId}`;
       const group = this.groups.record(groupId);
       if (group?.unresolvedQuotesOverflowed) this.node.chatOps.quotesOverflowed.add(chat);
@@ -93,7 +93,9 @@ export class GroupOps {
       for (const m of history) this.node.chatOps.trackUnresolvedQuote(m);
       if (!wasOverflowed && this.node.chatOps.quotesOverflowed.has(chat)) this.node.chatOps.persistUnresolvedQuotes(chat);
       if (!partial || group?.quotesIndexed) this.node.quotesIndexed.add(chat);
-      const note = partial ? latestReaction(history) : this.node.chatOps.noteFromHistory(chat, history);
+      const paged = partial ? latestReaction(history) : this.node.chatOps.noteFromHistory(chat, history);
+      // The newest messages read may not hold the reaction the chat list showed, to an older message: its row is read alone.
+      const note = (partial ? await this.node.chatOps.keptNote(chat, group?.reactionShown, paged) : undefined) ?? paged;
       if (note) {
         this.node.reactionNotes.set(chat, note);
         this.node.reactionNotesWhole.delete(chat);

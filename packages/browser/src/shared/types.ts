@@ -340,6 +340,8 @@ export interface StoredGroup {
   quotesIndexed?: true;
   /** Set once >500 unresolved incoming replies evicted older entries (`GroupLight`). */
   unresolvedQuotesOverflowed?: true;
+  /** The reaction the chat list shows, as a 1:1 chat keeps it (`StoredLink.reactionShown`, `GroupLight`). */
+  reactionShown?: Pick<ReactionNote, "message" | "by" | "emoji" | "at">;
   /**
    * Where `state.seq` was raised to when `state` was last written whole (`engine/groupRows.ts`), in epoch `e`: the numbers
    * below `n` are this app's to send at, and the group's small row (`GroupLive`) says how far it went. An app from before
@@ -388,6 +390,7 @@ export interface GroupLight {
   unresolvedQuotes?: Record<string, string[]>;
   quotesIndexed?: true;
   unresolvedQuotesOverflowed?: true;
+  reactionShown?: StoredGroup["reactionShown"];
   of?: string;
 }
 
