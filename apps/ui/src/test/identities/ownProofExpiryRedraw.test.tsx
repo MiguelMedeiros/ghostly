@@ -78,6 +78,16 @@ describe("one of my proofs at its expiry, with nothing new from the engine about
       expect(status()).toHaveTextContent("Expired");
     });
 
+    it("says it is expiring as the clock ticks, in the same second its last week starts", () => {
+      const { engine } = show();
+      act(() => engine.update({ identityProofs: [weekAway()] }));
+      // The clock ticks a millisecond past the line, and the card is drawn then: still within that whole second.
+      advance(60_001);
+      expect(status()).toHaveTextContent("Expires in 7 days");
+      expect(card()).toHaveTextContent("Expires in 7 days");
+      expect(screen.getByTestId("identity-renew")).toBeInTheDocument();
+    });
+
     it("counts its last days down a day at a time, with nothing new from the engine", () => {
       const { engine } = show();
       act(() => engine.update({ identityProofs: [weekAway()] }));
@@ -129,6 +139,16 @@ describe("one of my proofs at its expiry, with nothing new from the engine about
     expect(screen.getByTestId("where")).toHaveTextContent("/identities");
   });
 
+  it("the composer's picker says the card is expiring in the same second its last week starts", () => {
+    const { engine } = renderApp(<ComposerIdentityPicker peerKey={PEER} contact="Alice" onClose={() => {}} />);
+    document.documentElement.dataset.reduceMotion = "true";
+    const paired = linkView({ id: "link-1", peerPubKeyZ32: PEER, pairing: { status: "ready" } as LinkView["pairing"], identities: identitiesView() });
+    act(() => engine.update({ links: [paired], identityProofs: [weekAway()] }));
+    expect(screen.getByTestId("composer-identity")).toHaveTextContent("Verified");
+    advance(60_001);
+    expect(screen.getByTestId("composer-identity")).toHaveTextContent("Expires in 7 days");
+  });
+
   it("the Identities dot comes when a proof enters its last week", () => {
     const { engine } = renderApp(<MobileTabBar />);
     act(() => engine.update({ identityProofs: [weekAway()] }));
@@ -167,5 +187,13 @@ describe("a contact's proof in its last days, with nothing new from the engine a
     expect(panel()).toHaveTextContent("Expires in 7 days");
     advance(3 * DAY * 1000);
     expect(panel()).toHaveTextContent("Expires in 4 days");
+  });
+
+  it("its card says so as the clock ticks, in the same second its last week starts", () => {
+    const { engine } = renderApp(<ContactIdentitiesPanel peerKey={PEER} name="Alice" onClose={() => {}} />);
+    const received = receivedView({ verifiedAt: now() - 30 * DAY, expiresAt: now() + 7 * DAY + 60 });
+    act(() => engine.update({ links: [linkView({ id: "link-1", peerPubKeyZ32: PEER, identities: identitiesView({ received: [received] }) })] }));
+    advance(60_001);
+    expect(screen.getByTestId("chat-identities")).toHaveTextContent("Expires in 7 days");
   });
 });
