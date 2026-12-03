@@ -1,13 +1,17 @@
-import { act, screen, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AccountBar } from "../../components/AccountBar";
+import { MobileTabBar } from "../../components/MobileTabBar";
 import { LockScreenProvider } from "../../contexts/LockScreenContext";
 import { UpdateProvider } from "../../contexts/UpdateContext";
 import { useAnchorHome, useAppNavigation } from "../../hooks/useAppNavigation";
 import { HOME, anchorTarget, plan, readNav, stackOf } from "../../lib/navigation";
+import { createProfile } from "../../lib/profiles";
 import { saveSession } from "../../lib/storage";
 import { SETTINGS_INDEX, searchSettings, sectionInView, settingsSection } from "../../lib/settingsSections";
 import { Settings } from "../../pages/Settings";
+import { fakeEngine } from "../fakeEngine";
 import { renderApp } from "../render";
 import { windowIs } from "../viewport";
 import en from "../../locales/en";
@@ -262,6 +266,67 @@ describe("Password found by the search", () => {
     await user.click(passwordResult());
     expect(where()).toBe("/settings/privacy");
     expect(screen.getByTestId("settings-password-new")).toHaveFocus();
+  });
+});
+
+describe("Switch profile found by the search", () => {
+  beforeEach(() => {
+    fakeEngine.features = { ...fakeEngine.features, profiles: true };
+    createProfile("Work");
+  });
+  afterEach(() => { fakeEngine.features = { ...fakeEngine.features, profiles: false }; });
+
+  const switchResult = () => screen.getAllByTestId("settings-search-result").find((row) => row.textContent?.startsWith("Switch profile"))!;
+  const switcher = () => screen.getByRole("menu", { name: "Switch profile" });
+
+  it("on a phone: opens the switcher itself over the menu, the focus in it, and closing gives the focus back to the result", async () => {
+    windowIs(true);
+    const { user } = renderApp(<LockScreenProvider><UpdateProvider><Harness /><MobileTabBar /></UpdateProvider></LockScreenProvider>);
+    await user.click(screen.getByRole("button", { name: "Settings tab" }));
+    await user.type(screen.getByTestId("settings-search"), "switch profile");
+    await user.click(switchResult());
+    // Not the Profile section, which holds no switcher: the switcher, over the menu it was found in.
+    expect(where()).toBe("/settings");
+    expect(switcher()).toContainElement(document.activeElement as HTMLElement);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+    expect(switchResult()).toHaveFocus();
+  });
+
+  it("on a wide screen: both searches open the account bar's switcher, the focus in it, and its Escape gives it back to the result", async () => {
+    windowIs(false);
+    const { user } = renderApp(<LockScreenProvider><UpdateProvider><AccountBar /><Harness /></UpdateProvider></LockScreenProvider>, { route: "/settings" });
+    for (const search of ["settings-index-search", "settings-page-search-field"]) {
+      await user.clear(screen.getByTestId(search));
+      await user.type(screen.getByTestId(search), "switch profile");
+      await user.click(switchResult());
+      expect(where(), search).toBe("/settings");
+      expect(switcher()).toContainElement(document.activeElement as HTMLElement);
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+      expect(switchResult(), search).toHaveFocus();
+    }
+  });
+
+  it("is found by its own name in every language, and opens the switcher there too", () => {
+    for (const [language, strings] of Object.entries(locales) as [Language, (typeof locales)[Language]][]) {
+      const t = translateWith(strings, language);
+      const found = searchSettings(t("profileSwitcher.title"), t, () => true);
+      expect(found.map((entry) => entry.label), language).toContain("profileSwitcher.title");
+      expect(found.find((entry) => entry.label === "profileSwitcher.title")?.opens, language).toBe("profileSwitcher");
+    }
+  });
+
+  // Each option found lands where its label shows; the switcher, which the Profile section does not hold, opens where it is.
+  it("on a wide screen, the Profile section shows each option the search finds in it, but the switcher it opens", () => {
+    windowIs(false);
+    renderSettings("/settings");
+    const t = translateWith(locales.en, "en");
+    const section = document.getElementById("settings-section-profile")!;
+    for (const entry of SETTINGS_INDEX.filter((option) => option.section === "profile")) {
+      if (entry.opens === "profileSwitcher") expect(section, entry.label).not.toHaveTextContent(t(entry.label));
+      else expect(section, entry.label).toHaveTextContent(t(entry.label));
+    }
   });
 });
 

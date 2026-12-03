@@ -53,6 +53,19 @@ function SearchResults({ query, has, onOpen }: { query: string; has: (needs: Set
   );
 }
 
+/** An option picked among the search's results: true when it opened where it is (the account switcher), with no section to go to. */
+type OnFound = (entry: SettingEntry) => boolean;
+
+/**
+ * A result picked over the page: the search's list goes and the page goes to the option's section; one opened where it is
+ * keeps the list, so the focus it gives back on closing (the switcher's) finds the result it came from.
+ */
+function pickFound(entry: SettingEntry, onFound: OnFound | undefined, onPick: (section: SettingsSection) => void, setQuery: (query: string) => void) {
+  if (onFound?.(entry)) return;
+  setQuery("");
+  onPick(entry.section);
+}
+
 /**
  * A phone's Settings: a search field, then one line per section (its mark, its name, what it holds now) that opens
  * the section on a screen of its own. `top` is what comes before the sections (the profile's own line).
@@ -64,15 +77,15 @@ export function SettingsMenu({ top, summary, shown, has, onOpen, onFound }: {
   shown: (section: SettingsSection) => boolean;
   has: (needs: SettingNeeds) => boolean;
   onOpen: (section: SettingsSection) => void;
-  /** An option picked among the search's results, before its section opens. */
-  onFound?: (entry: SettingEntry) => void;
+  /** An option picked among the search's results, before its section opens: true when it opened where it is (no section). */
+  onFound?: OnFound;
 }) {
   const { t } = useI18n();
   const [query, setQuery] = useState("");
   return (
     <div className="space-y-6" data-testid="settings-menu">
       <SearchField value={query} onChange={setQuery} testId="settings-search" />
-      {query.trim() ? <SearchResults query={query} has={has} onOpen={(entry) => { onFound?.(entry); onOpen(entry.section); }} /> : <>
+      {query.trim() ? <SearchResults query={query} has={has} onOpen={(entry) => { if (!onFound?.(entry)) onOpen(entry.section); }} /> : <>
         {top}
         <nav aria-label={t("settings.title")} className="bg-surface rounded-xl divide-y divide-border">
           {SETTINGS_SECTIONS.filter(shown).map((section) => (
@@ -92,14 +105,14 @@ export function SettingsMenu({ top, summary, shown, has, onOpen, onFound }: {
 export function SettingsSearch({ has, onPick, onFound }: {
   has: (needs: SettingNeeds) => boolean;
   onPick: (section: SettingsSection) => void;
-  /** An option picked among the results, before the page scrolls to its section. */
-  onFound?: (entry: SettingEntry) => void;
+  /** An option picked among the results, before the page scrolls to its section: true when it opened where it is. */
+  onFound?: OnFound;
 }) {
   const [query, setQuery] = useState("");
   return (
     <div className="space-y-3" data-testid="settings-page-search">
       <SearchField value={query} onChange={setQuery} testId="settings-page-search-field" />
-      {query.trim() && <SearchResults query={query} has={has} onOpen={(entry) => { setQuery(""); onFound?.(entry); onPick(entry.section); }} />}
+      {query.trim() && <SearchResults query={query} has={has} onOpen={(entry) => pickFound(entry, onFound, onPick, setQuery)} />}
     </div>
   );
 }
@@ -113,15 +126,15 @@ export function SettingsIndex({ active, shown, has, onPick, onFound }: {
   shown: (section: SettingsSection) => boolean;
   has: (needs: SettingNeeds) => boolean;
   onPick: (section: SettingsSection) => void;
-  /** An option picked among the search's results, before the page scrolls to its section. */
-  onFound?: (entry: SettingEntry) => void;
+  /** An option picked among the search's results, before the page scrolls to its section: true when it opened where it is. */
+  onFound?: OnFound;
 }) {
   const { t } = useI18n();
   const [query, setQuery] = useState("");
   return (
     <div className="space-y-3" data-testid="settings-index">
       <SearchField value={query} onChange={setQuery} testId="settings-index-search" />
-      {query.trim() ? <SearchResults query={query} has={has} onOpen={(entry) => { setQuery(""); onFound?.(entry); onPick(entry.section); }} /> : (
+      {query.trim() ? <SearchResults query={query} has={has} onOpen={(entry) => pickFound(entry, onFound, onPick, setQuery)} /> : (
         <nav aria-label={t("settings.title")} className="space-y-0.5">
           {SETTINGS_SECTIONS.filter(shown).map((section) => (
             <button key={section} type="button" data-testid={`settings-index-${section}`} aria-current={active === section ? "true" : undefined} onClick={() => onPick(section)}

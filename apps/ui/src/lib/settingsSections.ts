@@ -75,13 +75,16 @@ export interface SettingEntry {
   /** Other words for it, in the language shown ("dark, light, theme" for Mode): found, never shown. */
   words?: TranslationKey;
   needs?: SettingNeeds;
-  /** What finding it opens besides its section: the lock's password form, even with no password set (no row then). */
-  opens?: "passwordForm";
+  /**
+   * What finding it opens: the lock's password form besides its section, even with no password set (no row then); the
+   * account switcher instead of a section, where it is (a phone's tab bar, a wide screen's account bar): no section holds it.
+   */
+  opens?: "passwordForm" | "profileSwitcher";
 }
 
 /** Every option's label, in the order of its section's page. */
 export const SETTINGS_INDEX: readonly SettingEntry[] = [
-  { section: "profile", label: "profileSwitcher.title", words: "settings.searchWords.account", needs: "profiles" },
+  { section: "profile", label: "profileSwitcher.title", words: "settings.searchWords.account", needs: "profiles", opens: "profileSwitcher" },
   { section: "profile", label: "settings.profilePeek", needs: "profiles" },
   { section: "profile", label: "settings.defaultNickname", words: "settings.searchWords.nickname" },
   { section: "appearance", label: "settings.colorTheme", words: "settings.searchWords.colour" },
