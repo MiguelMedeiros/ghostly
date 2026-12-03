@@ -474,7 +474,8 @@ export class ChatOps {
     const shown = note?.message ? { message: note.message, by: note.by, emoji: note.emoji, at: note.at } : undefined;
     if (kept?.message === shown?.message && kept?.by === shown?.by && kept?.emoji === shown?.emoji && kept?.at === shown?.at) return;
     live.stored = { ...live.stored, reactionShown: shown };
-    void this.node.storage.patchLink(chat, { reactionShown: shown }).catch(() => {});
+    // Relaxed: a power cut costs only this line, and a start shows a kept one only where it still stands (`keptNote`).
+    void this.node.storage.patchLink(chat, { reactionShown: shown }, true).catch(() => {});
   }
 
 

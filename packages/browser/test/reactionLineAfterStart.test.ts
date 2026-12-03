@@ -61,3 +61,27 @@ it("shows the reaction to an older message it showed before a start, and the one
   node = await start();
   expect(line(node)).toMatchObject({ emoji: "👍", by: "peer", message: `peer_${count - 1}` });
 }, 60_000);
+
+it("shows a kept reaction only while it stands on its row and is newer than the newest messages' latest", async () => {
+  // The record may say less than the rows: its write is not waited for, so a stop right after a take-back can lose it.
+  const count = CHAT_BOOT_WINDOW + 44;
+  const at = Date.now() - 86_400_000;
+  const kept = { message: "peer_0", by: "me", emoji: "❤️", at: at + 7_200_000 };
+  const cases = [
+    { name: "taken back", row: { me: { e: "", n: 6, at: at + 7_300_000 } }, kept },
+    { name: "another emoji since", row: { me: { e: "🎉", n: 6, at: at + 7_300_000 } }, kept },
+    { name: "older than the newest messages' latest", row: { me: { e: "❤️", n: 5, at: at + 60_000 } }, kept: { ...kept, at: at + 60_000 } },
+  ];
+  for (const [k, { name, row, kept: shown }] of cases.entries()) {
+    const id = `chat-stale-${k}`;
+    await db.putLink({ ...createLink().mine, id, profile: "paired-chat/1", participationSeed: createIdentity().seedB64, createdAt: 1, pairedPeerKey: identityFromSeedB64(createIdentity().seedB64).pubKeyZ32, reactionShown: shown });
+    for (let i = 0; i < count; i++) {
+      // The contact's 👍 on the newest message, an hour after it was sent; the first message's row as the case has it.
+      const reactions = i === count - 1 ? { peer: { e: "👍", n: 1, at: at + 3_600_000 } } : i === 0 ? row : undefined;
+      await db.putMessage({ linkId: id, id: `peer_${i}`, wireId: `w${String(i).padStart(15, "0")}`, text: `hello ${i}`, sender: "peer", timestamp: at + i * 1000, via: "datalink", ...(reactions && { reactions }) });
+    }
+    const node = await start();
+    expect(node.getState().links.find((link) => link.id === id)?.lastReaction, name).toMatchObject({ emoji: "👍", by: "peer", message: `peer_${count - 1}` });
+    await stop();
+  }
+}, 60_000);
