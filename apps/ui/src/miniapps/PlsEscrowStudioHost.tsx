@@ -1,4 +1,4 @@
-import { createElement, useEffect, useRef, useState, useSyncExternalStore, type ComponentType } from "react";
+import { createElement, useEffect, useId, useRef, useState, useSyncExternalStore, type ComponentType } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "../contexts/I18nContext";
 import { useIsLocked } from "../contexts/LockScreenContext";
@@ -23,7 +23,10 @@ const subscribeStudio = (listener: () => void) => {
     studioListeners.delete(listener);
   };
 };
-let LoadedStudio: ComponentType<StudioProps> | null = null;
+/** `headingId`: the id the Studio gives its visible heading, the one that names the host's dialog. */
+type LoadedStudioProps = StudioProps & { headingId?: string };
+
+let LoadedStudio: ComponentType<LoadedStudioProps> | null = null;
 let loadLocale: ((language: Language) => Promise<void>) | null = null;
 let studioInFlight: Promise<void> | null = null;
 let studioFailures = 0;
@@ -42,7 +45,7 @@ function studioChanged(): void {
   for (const listener of studioListeners) listener();
 }
 
-function LoadedStudioView(props: StudioProps) {
+function LoadedStudioView(props: LoadedStudioProps) {
   return LoadedStudio ? createElement(LoadedStudio, props) : null;
 }
 
@@ -90,6 +93,8 @@ export function PlsEscrowStudioHost({
   const copy = studioLauncherCopy(language);
   const locked = useIsLocked();
   const dialogRef = useRef<HTMLDivElement>(null);
+  // Once loaded, the dialog is named by the heading it shows (Protected Payment, or the Studio's in Developer tools).
+  const headingId = useId();
   const backdrop = useBackdropDismiss(onClose);
   // The language it opens in: one chosen while it is open is the Studio's own to load (useStudioI18n), its page kept.
   const [openedIn] = useState(language);
@@ -160,11 +165,18 @@ export function PlsEscrowStudioHost({
         tabIndex={-1}
         role="dialog"
         aria-modal="true"
-        aria-label={copy.title}
+        aria-label={studioReady ? undefined : copy.title}
+        aria-labelledby={studioReady ? headingId : undefined}
         className="flex flex-col max-h-[calc(100dvh-max(0.75rem,env(safe-area-inset-top)))] sm:max-h-[92dvh] w-full sm:max-w-2xl min-w-0 overflow-hidden rounded-t-3xl sm:rounded-2xl border border-border bg-panel-header shadow-2xl focus:outline-none pb-[max(0.75rem,env(safe-area-inset-bottom))]"
       >
         {studioReady ? (
-          <LoadedStudioView chat={chat} initialTab={initialTab} initialMode={initialMode} onClose={onClose} />
+          <LoadedStudioView
+            chat={chat}
+            initialTab={initialTab}
+            initialMode={initialMode}
+            headingId={headingId}
+            onClose={onClose}
+          />
         ) : failed ? (
           <div
             role="alert"
