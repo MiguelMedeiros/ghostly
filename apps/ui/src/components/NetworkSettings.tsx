@@ -58,6 +58,11 @@ function pushRelayRefusedKey(refused: { http: number; text?: string }): Translat
   return "network.pushRelayRefused";
 }
 
+/** A relay by its host, as people know it (`DiscoveryHealth`'s). */
+function hostOf(relay: string): string {
+  try { return new URL(relay).host; } catch { return relay; }
+}
+
 function refusedField(message: string, irohRelays: readonly string[]): FieldName | undefined {
   if (/^Enter at least one relay address/.test(message)) return "relays";
   if (/Iroh relays$/.test(message)) return "iroh";
@@ -204,6 +209,12 @@ export function NetworkSettings() {
         <textarea id={FIELDS.relays} value={relays} onChange={(e) => { setRelays(e.target.value); edited("relays"); }} rows={2} {...exactText} dir="ltr" data-testid="network-relays"
           {...invalid("relays")} className={`${field} font-mono text-sm resize-y`} />
         {problemUnder("relays")}
+        {/* A listed relay whose last answer refused this app's origin (a self-hosted one's GHOSTLY_RELAY_ORIGINS without it):
+            the breaker takes it for a relay down, and only whoever runs it can let this app in. Said while it is in the field. */}
+        {network.relaysRefusingOrigin?.filter((relay) => relays.split(/\s+/).some((line) => normalizeRelayUrl(line) === relay)).map((relay) =>
+          <p key={relay} data-testid="network-relay-origin" data-relay={relay} className="mt-1 text-xs text-warn-ink">
+            {fillNames(t("network.relaysOrigin"), { host: hostOf(relay), origin: window.location.origin })}
+          </p>)}
       </Field>
 
       {network.iroh && <Field testId="network-iroh-field" label={t("network.iroh")} htmlFor="network-iroh-relays" hint={t("network.irohHint")} info={t(direct ? "network.irohInfoDirect" : "network.irohInfo")}

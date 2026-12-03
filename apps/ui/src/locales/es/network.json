@@ -33,6 +33,7 @@
   "relaysHint": "Uno por línea. Solo ven paquetes firmados y cifrados.",
   "relaysInfoDirect": "Los contactos en la web y en la extensión no llegan a la DHT Mainline y leen a través de relays, así que esta app también escribe en ellos.",
   "relaysInfoWeb": "Los navegadores no llegan a la DHT Mainline, así que los relays lo hacen por ellos. Nunca llevan tus mensajes, llamadas ni servicios. Se usan todos los relays de la lista.",
+  "relaysOrigin": "{{host}} no deja entrar a esta app (HTTP 403), así que no se lee ni se escribe nada por él. Pide a quien lo gestiona que añada {{origin}} a sus orígenes permitidos (GHOSTLY_RELAY_ORIGINS).",
   "reset": "Restablecer",
   "resetIroh": "Restablecer los relays Iroh predeterminados",
   "resetRelays": "Restablecer valores predeterminados",

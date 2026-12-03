@@ -663,6 +663,7 @@ export const servicesPlatform: ServicesPlatform | null = {
   getNetwork() {
     const state = engine.state;
     if (!state) return null;
+    const refusingOrigin = state.transport.discovery?.relays.filter((health) => health.refused === "origin").map((health) => health.relay) ?? [];
     return {
       protocol: state.transport.protocol,
       kind: state.transport.direct ? "direct" as const : "relays" as const,
@@ -673,6 +674,7 @@ export const servicesPlatform: ServicesPlatform | null = {
       hyperdhtRelay: state.settings.hyperdhtRelay ?? DEFAULT_HYPERDHT_RELAY,
       pushRelay: state.settings.pushRelay ?? "",
       ...(state.pushRelayRefused ? { pushRelayRefused: { http: state.pushRelayRefused.http, ...(state.pushRelayRefused.text !== undefined ? { text: state.pushRelayRefused.text } : {}) } } : {}),
+      ...(refusingOrigin.length ? { relaysRefusingOrigin: refusingOrigin } : {}),
       relayOnly: state.settings.relayOnly === true,
       ...(state.transport.direct ? { readRelays: state.settings.readRelays === true } : {}),
       ...(state.transport.directBlocked ? { directBlocked: true } : {}),

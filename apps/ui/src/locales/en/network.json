@@ -33,6 +33,7 @@
   "relaysHint": "One per line. They only see signed, encrypted packets.",
   "relaysInfoDirect": "Contacts on the web and in the extension cannot reach the Mainline DHT and read through relays, so this app writes to them too.",
   "relaysInfoWeb": "Browsers cannot reach the Mainline DHT, so relays do it for them. They never carry your messages, calls or services. Every relay listed is used.",
+  "relaysOrigin": "{{host}} does not let this app in (HTTP 403), so nothing is read or written through it. Ask whoever runs it to add {{origin}} to its allowed origins (GHOSTLY_RELAY_ORIGINS).",
   "reset": "Reset",
   "resetIroh": "Reset Iroh relays to defaults",
   "resetRelays": "Reset to defaults",

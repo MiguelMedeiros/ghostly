@@ -453,6 +453,8 @@ const CATCH_UP_ASKER: Asker = { background: true, group: false, urgent: false, d
 const READ_TURNS_KEPT = 512;
 /** A relay that fails at the network level is left alone for this long. */
 const NETWORK_ERROR_COOLDOWN_MS = 20_000;
+/** The most of a 403's body read for what it says (`originAnswer`): the relay's own is `{"error":"Origin not allowed"}`. */
+const REFUSAL_MAX_BYTES = 1_024;
 /**
  * Relays whose limit per address is far from the others': this client's share of theirs, a minute, in place of
  * `REQUESTS_PER_MINUTE`. relay.pkarr.org (not a default, see docs/RELAYS.md) and pkarr.miguelmedeiros.dev (a default
@@ -766,6 +768,8 @@ export class RelayTransport implements PkarrTransport {
   private readonly answeredAt = new Map<string, number>();
   /** Keys whose last read was answered 404: their next read hedges later (`HEDGE_MISSING_MS`). */
   private readonly missing = new Set<string>();
+  /** Relays whose last answer refused this app's origin (`RelayHealth.refused`), until one answers otherwise. */
+  private readonly originRefused = new Set<string>();
   private readonly listeners = new Set<(change?: DiscoveryChange) => void>();
   /** Batch GET settings, per-relay capability cache and open coalescing batches (`${relay} ${lane}`). */
   private readonly batchEnabled: boolean;
@@ -859,7 +863,8 @@ export class RelayTransport implements PkarrTransport {
   discovery(): DiscoveryStatus {
     const relays = this.breaker.health(this.relays).map((health) => {
       const limited = this.rateLimitedFor(health.relay);
-      return health.state === "ok" && limited > 0 ? { ...health, state: "throttled" as const, until: Date.now() + limited, reason: "rate limited (429)" } : health;
+      const shown = health.state === "ok" && limited > 0 ? { ...health, state: "throttled" as const, until: Date.now() + limited, reason: "rate limited (429)" } : health;
+      return this.originRefused.has(health.relay) ? { ...shown, refused: "origin" as const } : shown;
     });
     return { path: this.lastRelay ? { via: "relay", relay: this.lastRelay } : null, relays };
   }
@@ -1117,8 +1122,21 @@ export class RelayTransport implements PkarrTransport {
     return () => this.listeners.delete(listener);
   }
 
-  private changed(change: DiscoveryChange): void {
+  /** `change` left out: only what `discovery` says changed (a relay's refusal of this app's origin). */
+  private changed(change?: DiscoveryChange): void {
     for (const listener of this.listeners) try { listener(change); } catch { /* a listener that fails must not fail a request */ }
+  }
+
+  /**
+   * The relay answered `status` (`said`: the body of a 403, read): a self-hosted relay whose `GHOSTLY_RELAY_ORIGINS`
+   * leaves this app's origin out answers every request `403 {"error":"Origin not allowed"}` (infra/services/pkarr-relay),
+   * which the breaker counts as a relay down. Kept for Settings to name the origin to add, until it answers otherwise.
+   */
+  private originAnswer(relay: string, status: number, said?: Uint8Array): void {
+    const refuses = status === 403 && !!said && /Origin not allowed/.test(new TextDecoder().decode(said));
+    if (refuses === this.originRefused.has(relay)) return;
+    if (refuses) this.originRefused.add(relay); else this.originRefused.delete(relay);
+    this.changed();
   }
 
   /** What the relay did, for its breaker. */
@@ -1138,6 +1156,7 @@ export class RelayTransport implements PkarrTransport {
     this.batchCapability.prune(keep);
     for (const slot of this.relayReadAt.keys()) if (!keep.has(slot.slice(0, slot.lastIndexOf(" ")))) this.relayReadAt.delete(slot);
     for (const r of this.pushDisconnectedAt.keys()) if (!keep.has(r)) this.pushDisconnectedAt.delete(r);
+    for (const r of this.originRefused) if (!keep.has(r)) this.originRefused.delete(r);
     if (!this.closed) this.pushSubscriber?.setRelays(this.relays);
   }
 
@@ -1783,12 +1802,14 @@ export class RelayTransport implements PkarrTransport {
   private async fetchSingleKey(relay: string, pubKeyZ32: string, signal: AbortSignal): Promise<ReadOutcome> {
     let status = 0;
     try {
-      let payload: Uint8Array | undefined;
+      let payload: Uint8Array | undefined, said: Uint8Array | undefined;
       const response = await this.request(`${relay}/${pubKeyZ32}`, { method: "GET" }, async (r, s) => {
         status = r.status;
         if (r.ok && r.status !== 404) payload = await readRelayBody(r, s);
+        else if (r.status === 403) said = await readRelayBody(r, s, REFUSAL_MAX_BYTES).catch(() => undefined);
       }, signal);
       status = response.status;
+      this.originAnswer(relay, status, said);
       if (response.status === 429) return { kind: "throttled", response };
       if (response.status === 404) return { kind: "missing" };
       if (!response.ok) throw new Error(`${relay} responded ${response.status}`);
@@ -2321,11 +2342,12 @@ export class RelayTransport implements PkarrTransport {
     if (refused) throw refused;
     if (!this.take(relay, who, pubKeyZ32)) throw new DiscoveryBudgetError(this.heldFor(relay, who));
     if (probe) this.breaker.beginAllDown(relay); else this.breaker.begin(relay);
+    let said: Uint8Array | undefined;
     const request = this.request(`${relay}/${pubKeyZ32}`, {
       method: "PUT",
       body: payload as BodyInit,
       headers: replaces === undefined ? undefined : { "If-Match": replaces.toString() },
-    });
+    }, async (r, s) => { if (r.status === 403) said = await readRelayBody(r, s, REFUSAL_MAX_BYTES).catch(() => undefined); });
     sent?.(request.then((r) => r.ok, () => false));
     let response: Response;
     try { response = await request; } catch (error) {
@@ -2335,6 +2357,7 @@ export class RelayTransport implements PkarrTransport {
       // connection dropped on the way may have left the packet there; one never made did not.
       throw new RelayNoAnswerError(`${relay} did not answer`, !connectFailed(error));
     }
+    this.originAnswer(relay, response.status, said);
     // 409, 412 and 428 are the relay working as it should; its rate limit and its own errors count against it.
     if (response.status === 429) this.answered(relay, { kind: "throttled", reason: "rate limited (429)" });
     else if (response.status >= 500) this.answered(relay, { kind: "error", reason: `HTTP ${response.status}` });

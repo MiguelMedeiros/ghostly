@@ -54,6 +54,37 @@ describe("Settings, Network: Pkarr relays", () => {
     expect(await info(user, screen.getByTestId("network-relays-field"))).toHaveTextContent(/Browsers cannot reach the Mainline DHT/);
   });
 
+  // A self-hosted relay whose GHOSTLY_RELAY_ORIGINS leaves this app out answers 403 "Origin not allowed": taken for a relay down, and never named.
+  it("names a listed relay that refuses this app's origin, with the origin to add, in the app's language; not once it is out of the field or answers", async () => {
+    const SELF = "https://pkarr.self.example";
+    const protocol = "Pkarr relays (HTTP) → Mainline DHT (BEP44)";
+    const refusing = { path: null, relays: [{ relay: RELAYS[0], state: "ok" as const }, { relay: SELF, state: "failing" as const, reason: "HTTP 403", refused: "origin" as const }] };
+    // The field shows the relays as saved when the page opens.
+    fakeEngine.update({ transport: { protocol, relays: [...RELAYS, SELF] }, settings: { relays: [...RELAYS, SELF] } });
+    const { engine, user } = renderApp(<NetworkSettings />);
+    expect(screen.queryByTestId("network-relay-origin")).toBeNull();
+    act(() => engine.update({ transport: { protocol, relays: [...RELAYS, SELF], discovery: refusing } }));
+    expect(screen.getAllByTestId("network-relay-origin").map((note) => note.textContent)).toEqual([
+      `pkarr.self.example does not let this app in (HTTP 403), so nothing is read or written through it. Ask whoever runs it to add ${window.location.origin} to its allowed origins (GHOSTLY_RELAY_ORIGINS).`]);
+    expect([...screen.getByTestId("network-relay-origin").querySelectorAll("bdi")].map((name) => name.textContent)).toEqual(["pkarr.self.example", window.location.origin]);
+    // Taken out of the field: the note is about a relay no longer there.
+    await user.clear(screen.getByTestId("network-relays"));
+    await user.type(screen.getByTestId("network-relays"), RELAYS.join("\n"));
+    expect(screen.queryByTestId("network-relay-origin")).toBeNull();
+    await user.type(screen.getByTestId("network-relays"), `\n${SELF}/`);
+    expect(screen.getByTestId("network-relay-origin")).toBeInTheDocument();
+    act(() => engine.update({ transport: { protocol, relays: [...RELAYS, SELF], discovery: { path: null, relays: [{ relay: SELF, state: "ok" }] } } }));
+    expect(screen.queryByTestId("network-relay-origin")).toBeNull();
+  });
+
+  it("pt: names a relay that refuses this app's origin in the app's language", () => {
+    const SELF = "https://pkarr.self.example";
+    fakeEngine.update({ transport: { protocol: "Pkarr relays (HTTP) → Mainline DHT (BEP44)", relays: [SELF], discovery: { path: null, relays: [{ relay: SELF, state: "failing", refused: "origin" }] } }, settings: { relays: [SELF] } });
+    renderApp(<NetworkSettings />, { language: "pt" });
+    expect(screen.getByTestId("network-relay-origin").textContent).toBe(
+      `pkarr.self.example não deixa este app entrar (HTTP 403), então nada é lido ou escrito por ele. Peça a quem o mantém para adicionar ${window.location.origin} às origens permitidas (GHOSTLY_RELAY_ORIGINS).`);
+  });
+
   // The engine keeps the relays it can read and drops the rest unsaid: next to working ones, a typo looked saved.
   it("names a line that is not a relay next to working ones, in the app's language, and saves nothing", async () => {
     const { engine, user } = renderApp(<NetworkSettings />, { language: "pt" });
