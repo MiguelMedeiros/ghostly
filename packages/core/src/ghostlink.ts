@@ -1940,9 +1940,13 @@ export class GhostLink {
     }
     // DHT only: no new dial is taken from the moment it is chosen. `setMode` waits for the mailbox's pending read or
     // publish (a slow relay holds it for seconds), so the native listeners go first.
+    // Left again meanwhile (a later choice, its own `setMode` already queued): the mailbox keeps the later one's. Applied
+    // last, the envelope told the contact DHT only while the chat ran its live session, and it never connected.
     if (mode === "dht") {
       await this.session.stop(false);
+      if (this.deliveryMode !== mode) return;
       await Promise.allSettled([...this.endpoints.keys()].map(t => this.releaseEndpoint(t)));
+      if (this.deliveryMode !== mode) return;
     }
     await this.dht.setMode(mode);
     this.streamBlockChanged();
