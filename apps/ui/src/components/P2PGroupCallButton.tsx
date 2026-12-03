@@ -1,8 +1,8 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { callRtcConfig } from "@ghostly/core";
 import { endOtherCalls, otherCallOn, setCallOn } from "@ghostly/react";
-import type { GroupView } from "@ghostly/browser/shared/types";
+import type { GroupMemberView, GroupView } from "@ghostly/browser/shared/types";
 import { useI18n } from "../contexts/I18nContext";
 import { useSettings } from "../contexts/SettingsContext";
 import { useBackCloses, useBackdropDismiss, useQuestionDialog } from "../hooks/useDismiss";
@@ -42,8 +42,16 @@ export interface P2PGroupCallOptions {
  */
 export type CreateP2PGroupCall = (active: boolean, options: P2PGroupCallOptions) => GroupCall;
 
+/**
+ * What the call reads of its group: who is in it and how each is named (`authorName`), and its call. Not who is
+ * typing, nor each member's `missing`, `online` or edge, which change all through a call and draw nothing in it.
+ */
+export type P2PGroupCallGroup = Pick<GroupView, "id" | "name" | "picture" | "profile" | "status" | "myKey" | "formerNames" | "p2pCall"> & {
+  members: Pick<GroupMemberView, "key" | "me" | "nick">[];
+};
+
 export interface P2PGroupCallButtonProps {
-  group: GroupView;
+  group: P2PGroupCallGroup;
   /** Who is in the group's call now, as the group's own presence says (never a server): Join call says how many. */
   occupants: ReadonlyArray<{ key: string; name: string }>;
   /** The call has no room for another: left out, it is full at `max` people. */
@@ -208,8 +216,13 @@ export function P2PGroupCallButton({ group, occupants, full, elsewhere = false, 
   } : null);
 
   // Each tile is named by the group's roster, a key outside it said to be so.
-  const nameOf = (identity: string) => group.members.some((m) => m.key === identity)
-    ? authorName(group, identity, t) : t("calls.group.notMember", { key: identity.slice(-6) });
+  const nameOf = useCallback((identity: string) => group.members.some((m) => m.key === identity)
+    ? authorName(group, identity, t) : t("calls.group.notMember", { key: identity.slice(-6) }), [group, t]);
+  // The window is drawn again only when what it shows changes (`GroupCallView` is memoized): its buttons keep one
+  // function each, which acts on the call as it is when pressed.
+  const toggleMic = useHandler(() => void call.toggleMic());
+  const toggleCamera = useHandler(() => void call.toggleCamera());
+  const toggleScreen = useHandler(() => void call.toggleScreen());
 
   const look = active ? "joined" : away ? "elsewhere" : isFull ? "full" : count > 0 ? "on" : "off";
   const label = look === "off" ? t("calls.group.start") : look === "on" ? t("calls.group.p2p.joinCount", { n: count })
@@ -241,7 +254,7 @@ export function P2PGroupCallButton({ group, occupants, full, elsewhere = false, 
       </div>}
       {active && <GroupCallView call={call} groupName={groupName} canShareScreen={canShareScreen} nameOf={nameOf} raised={raised} connected={call.status === "connected"} devices={devices}
         error={call.error?.action === "join" ? null : call.error} pinned={pinned} onReturnToChat={onReturnToChat}
-        onToggleMic={() => void call.toggleMic()} onToggleCamera={() => void call.toggleCamera()} onToggleScreen={() => void call.toggleScreen()} onLeave={leave} />}
+        onToggleMic={toggleMic} onToggleCamera={toggleCamera} onToggleScreen={toggleScreen} onLeave={leave} />}
       {askEnd && <EndOtherCallDialog onClose={() => setAskEnd(false)} onConfirm={() => { setAskEnd(false); endOtherCalls(key); join(); }} />}
     </div>
   );
