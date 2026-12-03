@@ -326,6 +326,16 @@ describe("the call's window", () => {
     expect(join()).toHaveAccessibleName("Join call (2)");
   });
 
+  it("its ⓘ says everyone's devices link directly, not that the call goes through a node", async () => {
+    const { user } = button({ occupants: people(2) });
+    await user.click(join());
+    await user.click(screen.getByTestId("group-call-info"));
+    const info = screen.getByTestId("group-call-info-text");
+    expect(info).toHaveTextContent("Everyone's devices link directly");
+    expect(info).toHaveTextContent("Up to 8 people.");
+    expect(info).not.toHaveTextContent(/node|muted/);
+  });
+
   it("rides in its small window while the group is off screen, back to the group from it", async () => {
     const back = vi.fn();
     const { user, again } = button({ onReturnToChat: back });
@@ -376,7 +386,7 @@ describe("the call's window", () => {
 
 describe("its words", () => {
   const KEYS = ["calls.group.start", "calls.group.join", "calls.group.noRelay", "calls.group.endOtherTitle", "calls.group.endOtherBody", "calls.group.endAndJoin", "calls.group.retry",
-    "calls.group.p2p.joinCount", "calls.group.p2p.full", "calls.group.p2p.fullInfo", "calls.group.p2p.inCallNames", "calls.group.p2p.noTurnInfo", "calls.group.p2p.otherTab",
+    "calls.group.p2p.joinCount", "calls.group.p2p.full", "calls.group.p2p.fullInfo", "calls.group.p2p.inCallNames", "calls.group.p2p.info", "calls.group.p2p.noTurnInfo", "calls.group.p2p.otherTab",
     "calls.group.p2p.relayOnlyNow", "calls.group.p2p.relayOnlyNowNext", "calls.noPath"];
 
   it.each(LANGUAGES)("%s has every one", (language) => {
