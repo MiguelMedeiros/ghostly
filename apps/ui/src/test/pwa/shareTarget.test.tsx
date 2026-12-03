@@ -9,6 +9,7 @@ import { SEARCH_STATUS_SETTLE_MS } from "../../components/ui/SearchStatus";
 import { groupChat } from "../../lib/chatMute";
 import { incomingShare, receiveShare, resetIncomingShare, sendShareTo, sharePreview, shareText, takeShareFor, type IncomingShare, peekShareFor } from "../../lib/incomingShare";
 import { saveSession, setSessionDraft } from "../../lib/storage";
+import { parseMessage, plainText, type Block, type Segment } from "../../lib/parse";
 import type { ChatSession } from "../../lib/types";
 import type { Language } from "../../lib/settings";
 import { engineState, fakeEngine, groupView, linkView } from "../fakeEngine";
@@ -116,6 +117,51 @@ describe("a share into the app", () => {
       const fenced = `${"```\na\n```\n".repeat(200_000)}${url}`;
       expect(shareText(share({ text: fenced, url })).endsWith(`\n${url}`)).toBe(true);
       expect(performance.now() - started).toBeLessThan(1_000);
+    });
+
+    it("its link is kept when the text is JSON the bubble draws whole as one code block, with no link in it", () => {
+      const url = "https://a.example/p";
+      /** The addresses the bubble draws as links. */
+      const links = (text: string): string[] => {
+        const found: string[] = [];
+        const walk = (segments: Segment[]) => segments.forEach((segment) => {
+          if (segment.type === "span") walk(segment.children);
+          else if (segment.type === "atom" && (segment.kind === "link" || segment.kind === "md-link")) found.push((segment.data as { url: string }).url);
+        });
+        const block = (b: Block): void => {
+          if (b.type === "paragraph" || b.type === "heading") walk(b.segments);
+          else if (b.type === "quote") b.blocks.forEach(block);
+          else if (b.type === "list") b.items.forEach((item) => { walk(item.segments); item.children.forEach(block); });
+        };
+        parseMessage(text).forEach(block);
+        return found;
+      };
+      for (const text of [
+        `{"link": "${url}"}`,
+        `["${url}"]`,
+        `{\n  "title": "A page",\n  "links": ["https://r.example/", "${url}"]\n}`,
+        `[{"url": "${url}"}, 2]`,
+      ]) {
+        expect(parseMessage(text).map((b) => b.type), text).toEqual(["codeblock"]);
+        const draft = shareText(share({ text, url }));
+        expect(draft, text).toBe(`${text}\n${url}`);
+        // The bubble now draws the shared link, and the JSON as it was written.
+        expect(links(draft), text).toContain(url);
+        expect(plainText(draft), text).toContain(text.split("\n")[0]);
+      }
+      // JSON too large for the bubble to lay out is drawn as written, links and all: a link of its own there is not repeated.
+      const large = `{"pad": "${"x".repeat(5000)}", "link": "${url}"}`;
+      expect(parseMessage(large).map((b) => b.type)).not.toContain("codeblock");
+      expect(links(large)).toContain(url);
+      expect(shareText(share({ text: large, url }))).toBe(large);
+      // Nor is it in what only looks like JSON, which the bubble draws as text.
+      for (const text of [`See {"link": "${url}"}`, `{"link": "${url}"} via app`, `{link: ${url} }`]) {
+        expect(parseMessage(text).map((b) => b.type), text).not.toContain("codeblock");
+        expect(links(text), text).toContain(url);
+        expect(shareText(share({ text, url })), text).toBe(text);
+      }
+      // A JSON text shared with no url is left as it is.
+      expect(shareText(share({ text: `{"link": "${url}"}` }))).toBe(`{"link": "${url}"}`);
     });
 
     it("its link is not repeated when the text carries it between CJK or Arabic punctuation, which no address holds", () => {
