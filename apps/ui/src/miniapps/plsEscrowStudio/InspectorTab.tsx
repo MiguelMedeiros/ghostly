@@ -1,5 +1,6 @@
 import { useId, useMemo, useState } from "react";
 import { Button, Notice, input } from "../../components/wallet/ui";
+import { formatAmount } from "../../lib/amount";
 import { isolate } from "../../lib/ownStatus";
 import {
   PLS_INTERNAL_PUBKEY_XONLY,
@@ -24,7 +25,8 @@ function leafTitle(kind: PlsTapLeafKind, timelockBlocks: number, s: StudioTransl
   if (kind === "cooperative") return s("inspector.leaf_cooperative");
   if (kind === "buyer_dispute") return s("inspector.leaf_buyer_dispute");
   if (kind === "seller_dispute") return s("inspector.leaf_seller_dispute");
-  return s("inspector.leaf_csv_recovery", { blocks: timelockBlocks });
+  // Said for its count ("after 1 block", Arabic's dual for 2), the number written as the language writes it ("52.560").
+  return s("inspector.leaf_csv_recovery", { count: timelockBlocks, blocks: formatAmount(timelockBlocks, s.language) });
 }
 
 export function InspectorTab({

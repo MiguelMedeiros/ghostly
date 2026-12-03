@@ -103,9 +103,19 @@ describe("PLS Escrow Studio lazy registration & i18n invariants", () => {
       expect(extra, `extra in ${lang}`).toEqual([]);
 
       for (const [k, enVal] of enMap.entries()) {
+        // A plural form is checked against its key below, as every language's forms are: Arabic's one reads "كتلة واحدة"
+        // without the English "{{blocks}} block"'s number.
+        if (enMap.has(pluralBase(k) ?? "")) continue;
         const locVal = String(map.get(k) ?? "");
         expect(placeholders(locVal), `${lang}.${k} placeholders`).toEqual(placeholders(String(enVal)));
         expect(locVal, `${lang}.${k} em/en dash`).not.toMatch(/[\u2014\u2013]/);
+      }
+      for (const [k, locVal] of map.entries()) {
+        const base = pluralBase(k);
+        if (!base || !enMap.has(base)) continue;
+        const known = placeholders(String(enMap.get(base)));
+        expect(placeholders(String(locVal)).filter((p) => !known.includes(p)), `${lang}.${k} placeholders its key does not fill`).toEqual([]);
+        expect(String(locVal), `${lang}.${k} em/en dash`).not.toMatch(/[\u2014\u2013]/);
       }
     }
 
