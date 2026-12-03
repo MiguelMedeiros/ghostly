@@ -19,11 +19,13 @@ export interface Emoji {
 
 /**
  * Words as search compares them: compatibility forms joined (full-width letters, half-width kana, Arabic presentation
- * forms), Latin accents and Arabic vowel marks dropped (so "coracao" finds "coração" and "أ" is "ا"), lower case.
+ * forms), Latin accents and Arabic vowel marks dropped (so "coracao" finds "coração" and "أ" is "ا"), lower case,
+ * katakana as hiragana: an input method shows "ねこ" until it is converted, and CLDR writes "ネコ" (but "いいね").
  * The kana's voicing marks stay: "ハ" and "バ" are different words.
  */
 const fold = (text: string) =>
-  text.normalize("NFKD").replace(/[\u0300-\u036f\u064b-\u065f\u0670]/g, "").normalize("NFC").toLowerCase().replace(/œ/g, "oe").replace(/æ/g, "ae");
+  text.normalize("NFKD").replace(/[\u0300-\u036f\u064b-\u065f\u0670]/g, "").normalize("NFC").toLowerCase().replace(/œ/g, "oe").replace(/æ/g, "ae")
+    .replace(/[ァ-ヶ]/g, (kana) => String.fromCharCode(kana.charCodeAt(0) - 0x60));
 
 export interface EmojiCategory {
   id: string;
