@@ -843,7 +843,10 @@ export function EscrowCard({
         id: card.id,
         ...(effectiveScope ? { linkId: effectiveScope } : {}),
         ...(trimmedHex ? { txHex: trimmedHex } : {}),
-        ...(confirmedOwner ? { confirmedOwner: true } : {}),
+        // The confirm holds the deposit to the fee its preview showed: priced higher now, it comes back to ask again.
+        ...(confirmedOwner
+          ? { confirmedOwner: true, ...(fundPreview ? { maxFeeSats: fundPreview.feeSats } : {}) }
+          : {}),
       });
       if (res.escrow) setView(res.escrow);
       if (res.status === "approval_required" && res.preview) {
