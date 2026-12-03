@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -65,6 +65,8 @@ describe("the Node file store", () => {
     await killed.stage("whole", new Blob([new Uint8Array(10)]));
     void killed.stage("cut", killedAfterOneStep());
     await vi.waitFor(async () => expect(await killed.size("cut")).toBe(FILE_BYTES_STEP));
+    // As the kill would: a handle the GC closed is an uncaught error on newer Node.
+    await killed.close("cut");
     await killed.append("received", 0, new Uint8Array([1, 2, 3]));
     await killed.close("received");
 
@@ -81,16 +83,28 @@ describe("the Node file store", () => {
     expect(await (await NodeFileBytes.open(root)).size("cut")).toBe(4);
   });
 
-  it.skipIf(process.getuid?.() === 0)("a profile whose copies left behind cannot be removed still opens its files", async () => {
+  it.skipIf(process.getuid?.() === 0)("a copy left behind that cannot be removed keeps its mark for the next start, and the others still go", async () => {
     const root = join(folder(), "files");
     const killed = new NodeFileBytes(root);
     void killed.stage("cut", killedAfterOneStep());
     await vi.waitFor(async () => expect(await killed.size("cut")).toBe(FILE_BYTES_STEP));
+    await killed.close("cut");
     writeFileSync(join(root, "ghostly", "kept"), "x");
+    // Another profile's copy cut short, and something that is no folder of marks: neither stops the rest.
+    mkdirSync(join(root, "other"));
+    writeFileSync(join(root, "other", "cut"), "x");
+    mkdirSync(join(`${root}.staging`, "other"));
+    writeFileSync(join(`${root}.staging`, "other", "cut"), "");
+    writeFileSync(join(`${root}.staging`, "stray"), "");
     chmodSync(join(root, "ghostly"), 0o500);
     try {
       const opened = await NodeFileBytes.open(root);
       expect(await opened.size("kept")).toBe(1);
+      // Kept, with its mark: the next start tries again.
+      expect(await opened.size("cut")).toBe(FILE_BYTES_STEP);
+      expect(readdirSync(join(`${root}.staging`, "ghostly"))).toEqual(["cut"]);
+      expect(readdirSync(join(root, "other"))).toEqual([]);
+      expect(readdirSync(join(`${root}.staging`, "other"))).toEqual([]);
     } finally { chmodSync(join(root, "ghostly"), 0o700); }
   });
 

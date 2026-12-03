@@ -17,11 +17,11 @@ export class NodeFileBytes implements FileBytes {
   /**
    * The store of the process that holds the profile, with the copies in (`stage`) a killed process left unfinished
    * removed: no record names them, and each kept up to its whole file on disk for good (186 MB of a 768 MiB send whose
-   * daemon was killed 1.5 s in). A failure to look is no failure to open.
+   * daemon was killed 1.5 s in). One that cannot be removed is left for a later start, and the others still go.
    */
   static async open(root: string): Promise<NodeFileBytes> {
     const files = new NodeFileBytes(root);
-    await files.dropUnfinished().catch(() => {});
+    await files.dropUnfinished();
     return files;
   }
 
@@ -36,9 +36,9 @@ export class NodeFileBytes implements FileBytes {
   private async dropUnfinished(): Promise<void> {
     const marks = `${this.root}.staging`;
     for (const space of await readdir(marks).catch(() => [])) {
-      for (const id of await readdir(join(marks, space))) {
-        await rm(join(this.root, space, id), { force: true });
-        await rm(join(marks, space, id), { force: true });
+      for (const id of await readdir(join(marks, space)).catch(() => [])) {
+        // The mark goes only with its copy: one kept names it at the next start again.
+        await rm(join(this.root, space, id), { force: true }).then(() => rm(join(marks, space, id), { force: true })).catch(() => {});
       }
     }
   }
