@@ -25,6 +25,12 @@
 .id-card-back-meta-whole{overflow:visible;white-space:normal;overflow-wrap:anywhere;text-overflow:clip}
 .id-card-back-state{margin:0;font-size:12px;line-height:1.35;color:rgba(255,255,255,.72)}
 .id-card-back-note{margin:-4px 0 0;font-size:11px;line-height:1.35;color:rgba(255,255,255,.55)}
+/* The back is dark in every theme, as a wallet card is: its coloured words take the card's own inks, as its face's
+   status does (id-deck.css). The theme's (text-accent, text-warn-ink, text-danger) are a light page's in a light
+   theme, about 3:1 here, and black in the monochrome one. */
+.id-card-back-ok{color:#7ee2b8}
+.id-card-back-warn{color:#fbbf24}
+.id-card-back-bad{color:#fca5a5}
 /* Done: in the action's place, in the card's ink, until the card turns face up again. */
 .id-card-back-done{display:flex;align-items:center;justify-content:center;gap:8px;margin:0;padding:10px 12px;border-radius:12px;font-size:14px;font-weight:700;
  color:rgb(var(--card-rgb,36,211,194));background:rgba(var(--card-rgb,36,211,194),.12);box-shadow:inset 0 0 0 1px rgba(var(--card-rgb,36,211,194),.45)}

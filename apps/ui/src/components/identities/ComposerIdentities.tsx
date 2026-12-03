@@ -312,7 +312,7 @@ function GhostlyBack({ t, card, contact, others, busy, turning, done, error, act
           </button>
         </div>}
         {failed && <p role="alert" className="id-card-back-note" data-testid="composer-identity-copy-error">{t("identities.add.copyError")}</p>}
-        {error && <p role="alert" dir={ownDirection(error)} className="m-0 text-xs text-danger" data-testid="composer-identities-error">{error}</p>}
+        {error && <p role="alert" dir={ownDirection(error)} className="m-0 text-xs id-card-back-bad" data-testid="composer-identities-error">{error}</p>}
       </div>
       <span className="id-card-mrz id-card-back-mrz" aria-hidden="true">{card.mrz ?? machineLine(card.label, card.subject)}</span>
     </div>
@@ -342,7 +342,7 @@ function IdentityBack({ t, entry, contact, now, busy, turning, stopping, done, e
     : t("identities.shared.notShared");
   const days = daysLeft(p.expiresAt, now);
   const warn = p.expiresAt > now && expiringSoon(p, now) ? (days === 1 ? t("identities.card.expiresInOne") : t("identities.card.expiresIn", { count: days })) : "";
-  const tone = status?.status === "rejected" ? "text-danger" : status?.status === "accepted" && on ? "text-accent" : undefined;
+  const tone = status?.status === "rejected" ? "id-card-back-bad" : status?.status === "accepted" && on ? "id-card-back-ok" : undefined;
   const working = busy === p.id;
   return (
     <div className="id-card-back" data-testid="composer-identity-back">
@@ -363,7 +363,7 @@ function IdentityBack({ t, entry, contact, now, busy, turning, stopping, done, e
         {/* Once done, the line saying so stands for it: the engine's state catches up a moment later. */}
         {!done && <p className="id-card-back-state">
           <span data-testid="composer-identity-status" className={tone}>{state}</span>
-          {warn && <span data-testid="composer-identity-expiring" className="text-warn-ink"> · {warn}</span>}
+          {warn && <span data-testid="composer-identity-expiring" className="id-card-back-warn"> · {warn}</span>}
         </p>}
         {done ? <p role="status" className="id-card-back-done" data-testid="composer-identity-done">
           <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" /></svg>
@@ -377,7 +377,7 @@ function IdentityBack({ t, entry, contact, now, busy, turning, stopping, done, e
           {retry ? <button type="button" data-testid="composer-identity-stop" className="composer-identities-manage" disabled={turning} aria-disabled={!!busy || undefined} aria-busy={(working && stopping) || undefined} onClick={onStop}>{working && stopping ? t("identities.ghostly.stopping") : t("identities.stopSharing")}</button>
             : on && <p className="id-card-back-note">{fillNames(t("identities.picker.stopNote"), { contact })}</p>}
         </div>}
-        {error && <p role="alert" dir={ownDirection(error)} className="m-0 text-xs text-danger" data-testid="composer-identities-error">{error}</p>}
+        {error && <p role="alert" dir={ownDirection(error)} className="m-0 text-xs id-card-back-bad" data-testid="composer-identities-error">{error}</p>}
       </div>
       <span className="id-card-mrz id-card-back-mrz" aria-hidden="true">{machineLine(card.label, card.subject)}</span>
     </div>
