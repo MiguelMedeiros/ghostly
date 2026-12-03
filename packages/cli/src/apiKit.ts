@@ -665,9 +665,12 @@ export async function messageOf(ctx: ApiContext, linkId: string, ref: string, ke
  * `stopping` (a daemon's `ctx.stopping`): the daemon's stop ends it too, as a timeout with `details.reason:
  * "daemon-stopped"`, for a wait whose command did something (`file send --wait`) and answers with what it knows. A
  * wait that changes nothing is left to its connection's end, and its client asks it again (main.ts `READ_WAITS`).
+ *
+ * `first`: the check made now, before any state comes; by default on a state built for it. A wait that reads one
+ * thing of the engine (a file's transfer) reads it there, and builds no state.
  */
-export function waitForState<T>(ctx: ApiContext, check: (state: EngineState) => T | undefined, ms: number, what: string, stopping?: AbortSignal): Promise<T> {
-  const now = check(state(ctx));
+export function waitForState<T>(ctx: ApiContext, check: (state: EngineState) => T | undefined, ms: number, what: string, stopping?: AbortSignal, first: () => T | undefined = () => check(state(ctx))): Promise<T> {
+  const now = first();
   if (now !== undefined) return Promise.resolve(now);
   const closed = callGone();
   return new Promise<T>((resolve, reject) => {

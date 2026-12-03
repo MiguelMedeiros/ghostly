@@ -3,6 +3,14 @@ export function chatViewOf(this: { getState(): unknown }, id: string): unknown {
   return (this.getState() as { links?: { id: string }[] }).links?.find((link) => link.id === id);
 }
 
+/**
+ * A fake engine's `transfers`, read from its own `getState`'s as the engine's state copies them (`EngineState.transfers`):
+ * read at each `get`, so a test that changes its state's transfers changes these too.
+ */
+export function transfersOf(node: { getState(): unknown }): Pick<Map<string, unknown>, "get"> {
+  return { get: (id) => (node.getState() as { transfers?: Record<string, unknown> }).transfers?.[id] };
+}
+
 /** A fake engine's `identities`, whose `views` are its own `getState`'s `identityProofs`, as the engine's are. */
 export function identitiesOf(node: { getState(): unknown }): { views(): unknown[] } {
   return { views: () => (node.getState() as { identityProofs?: unknown[] }).identityProofs ?? [] };
