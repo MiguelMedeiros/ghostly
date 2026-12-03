@@ -69,7 +69,7 @@ export interface GroupsHost {
   /** Whether the link's connection is open, whatever the other app announces on it. Absent: not known. */
   linkOpen?(linkId: string): boolean;
   /** A group's history (or newest window when `partial` is true) as its load read it at start. */
-  loaded?(groupId: string, history: StoredMessage[], partial?: boolean): void;
+  loaded?(groupId: string, history: StoredMessage[], partial?: boolean): void | Promise<void>;
   /** A name for a contact chat, for the invitation. */
   contactName(linkId: string): string | undefined;
   /** Member key → edge link id, for the edges of this group that exist. */
@@ -1137,7 +1137,7 @@ export class Groups {
         if (group.invited) this.invited.set(group.id, new Set(Object.keys(group.invited)));
         const resolvedSummary = await resolveSummaryMarks(this.store, link, group, summary);
         loadMarksFromSummary(this.marks, group, resolvedSummary);
-        this.host.loaded?.(group.id, recent.messages, recent.more);
+        await this.host.loaded?.(group.id, recent.messages, recent.more);
         continue;
       }
       // Messages only, as while the app runs: a membership line or a payment's note moves neither the list nor unread.
@@ -1151,7 +1151,7 @@ export class Groups {
       if (!this.sessions.get(group.id)?.rowsRead) this.ownRows(group.id, history);
       if (group.invited) this.invited.set(group.id, new Set(Object.keys(group.invited)));
       loadMarks(this.marks, group, history);
-      this.host.loaded?.(group.id, history);
+      await this.host.loaded?.(group.id, history);
     }
     for (const id of this.sessions.keys()) this.reconcileEdges(id);
     await this.files?.load(all.map(g => g.id));
