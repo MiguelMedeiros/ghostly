@@ -256,7 +256,7 @@ function createFourPeerGroupHarness(chain: MockChainState) {
         getMessage: async (scope: string, id: string) =>
           (messages.get(scope) ?? []).find((m) => m.id === id),
       },
-      emitState: () => {
+      metaChanged: () => {
         peers[role].stateEmits++;
       },
       sendMessage: async (params: { linkId: string; text: string; card?: unknown; replyTo?: string }) => {
@@ -1639,7 +1639,7 @@ describe("EscrowOps WISP 208 Engine Manager", { timeout: 30_000 }, () => {
         getMessages: async (s: string) => [...(buyerMsgs.get(s) ?? [])],
         getMessage: async (s: string, id: string) => (buyerMsgs.get(s) ?? []).find((m) => m.id === id),
       },
-      emitState: () => {},
+      metaChanged: () => {},
       sendMessage: async (p: { linkId: string; text: string; card?: unknown }) =>
         deliver1to1("buyer", p.text, p.card),
       sendGroupMessage: async () => ({ error: "not a group" }),
@@ -1671,7 +1671,7 @@ describe("EscrowOps WISP 208 Engine Manager", { timeout: 30_000 }, () => {
         getMessages: async (s: string) => [...(sellerMsgs.get(s) ?? [])],
         getMessage: async (s: string, id: string) => (sellerMsgs.get(s) ?? []).find((m) => m.id === id),
       },
-      emitState: () => {},
+      metaChanged: () => {},
       sendMessage: async (p: { linkId: string; text: string; card?: unknown }) =>
         deliver1to1("seller", p.text, p.card),
       sendGroupMessage: async () => ({ error: "not a group" }),
@@ -1714,7 +1714,7 @@ describe("EscrowOps WISP 208 Engine Manager", { timeout: 30_000 }, () => {
         getMessages: async (s: string) => [...(arbMsgs.get(s) ?? [])],
         getMessage: async (s: string, id: string) => (arbMsgs.get(s) ?? []).find((m) => m.id === id),
       },
-      emitState: () => {},
+      metaChanged: () => {},
       sendMessage: async () => ({ error: "unused" }),
       sendGroupMessage: async (p: { text: string }) => {
         const messageId = `arb_${++seq}`;
