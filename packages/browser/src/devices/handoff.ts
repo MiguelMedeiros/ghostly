@@ -638,19 +638,21 @@ export class HandoffGiver {
     });
   }
 
-  /** Cancel pressed while quiesce runs or waits to: what it hands the engine. */
+  /** Cancel pressed, or the taker's cancel received, while quiesce runs or waits to: what it hands the engine. */
   private cancelAsked = false;
+  /** The cancel came from the taker (`cancelledThere`), with what this device then says: it is not told back. */
+  private cancelThere: HandoffFailure | null = null;
 
   /**
    * Cancel at Ready: the `releasing` this handoff's quiesce wrote goes back to `active`, with a note that says
    * it was cancelled after the reload (`resume`). No release was signed (only pass 2 signs one), so the taker holds nothing
    * that takes the turn: the move stops there, as a Cancel in pass 2 stops it.
    */
-  private async undoQuiesce(): Promise<void> {
+  private async undoQuiesce(failure: HandoffFailure = "cancelled"): Promise<void> {
     const record = await this.ports.records.read();
     const handoff = record?.handoff;
     if (record?.state !== "releasing" || handoff?.role !== "releasing" || handoff.id !== this.id || !this.peer) return;
-    await this.ports.records.move("active", { handoff: { role: "releasing", step: `${STOPPED_STEP}cancelled`, peer: this.peer, at: this.now() } });
+    await this.ports.records.move("active", { handoff: { role: "releasing", step: `${STOPPED_STEP}${failure}`, peer: this.peer, at: this.now() } });
   }
 
   /**
@@ -726,7 +728,21 @@ export class HandoffGiver {
   }
 
   receive(from: string, frame: DeviceFrame): Promise<void> {
+    if (frame.t === HANDOFF_CANCEL) this.cancelledThere(from, frame);
     return this.exclusive(() => this.handle(from, frame)).catch(() => {});
+  }
+
+  /**
+   * The taker's cancel in pass 1 or at Ready is said at once, not behind the queue, as a Cancel pressed here is
+   * (`cancel`): a quiesce that runs or waits to run holds the queue, and would otherwise stop the pages, reload into the
+   * gate and go on with pass 2 for a taker that gave up. Only from this handoff's taker, on its own device link (`from`
+   * is the link's key, as `handle` checks it); the frame's own turn in the queue resets this device as before.
+   */
+  private cancelledThere(from: string, frame: DeviceFrame): void {
+    const why = readHandoffCancel(frame);
+    if (this.stopped || why === null || !this.peer || from !== this.peer || (this.phase !== "pass1" && this.phase !== "quiescing")) return;
+    this.cancelAsked = true;
+    this.cancelThere ??= why === "stalled" ? "stalled" : "cancelled";
   }
 
   /**
@@ -1033,13 +1049,15 @@ export class HandoffGiver {
     this.changed();
     const late = await this.ports.quiesce({
       handoff: { role: "releasing", step: "pass2", id: this.id!, peer: this.peer!, from: this.turn, secret: toBase64Url(this.secret!), at: this.now(), ...(this.newer ? { newer: true as const } : {}) },
-    }, taker, { asked: () => this.cancelAsked, undo: async () => { if (this.cancelAsked) await this.undoQuiesce(); } });
-    // Cancel pressed while it ran: the engine stopped nothing, or put the record back before the reload. The taker is
-    // told when the link is still up; otherwise its next word finds this device active and is answered with a cancel.
+    }, taker, { asked: () => this.cancelAsked, undo: async () => { if (this.cancelAsked) await this.undoQuiesce(this.cancelThere ?? "cancelled"); } });
+    // Cancel pressed here, or the taker's cancel, while it ran: the engine stopped nothing, or put the record back before
+    // the reload. A taker that did not cancel is told when the link is still up; otherwise its next word finds this
+    // device active and is answered with a cancel.
     if (this.cancelAsked) {
-      if (this.peer && this.ports.links.live(this.peer)) this.out(handoffCancelFrame("cancelled"));
-      await this.undoQuiesce().catch(() => {});
-      this.reset("cancelled");
+      const failure = this.cancelThere ?? "cancelled";
+      if (!this.cancelThere && this.peer && this.ports.links.live(this.peer)) this.out(handoffCancelFrame("cancelled"));
+      await this.undoQuiesce(failure).catch(() => {});
+      this.reset(failure);
       return;
     }
     // A call came after the check above, while the engine got ready to stop: it stopped nothing, and the move waits.
@@ -1098,7 +1116,7 @@ export class HandoffGiver {
   private begin(key: string, id: string, record: DeviceRecord): void {
     this.peer = key; this.id = id; this.turn = record.turn; this.deviceName = name(record, key);
     this.failure = undefined; this.failed = {}; this.stays = []; this.retry = undefined; this.have = null; this.planned = null; this.pake = null; this.secret = null; this.bundleMade = null;
-    this.cancelAsked = false;
+    this.cancelAsked = false; this.cancelThere = null;
     // A list cut off as an earlier handoff stopped is not part of this one's.
     this.haveBuffer = emptyHave();
     this.offerHellos.clear();
@@ -1114,7 +1132,7 @@ export class HandoffGiver {
     this.phase = "idle";
     this.failure = failure;
     this.refused = refused;
-    this.cancelAsked = false;
+    this.cancelAsked = false; this.cancelThere = null;
     this.pake = null; this.have = null; this.haveBuffer = emptyHave(); this.planned = null; this.secret = null; this.bundleMade = null;
     this.changed();
   }
@@ -1505,7 +1523,23 @@ export class HandoffTaker {
     }
     // The giver says hello without this handoff's id: it holds none, so it never released (a release is written into
     // its record, with the id, before it is sent) and went back to active. Nothing to wait for; staged files stay.
-    if ((this.phase === "receiving" || this.phase === "verified") && hello.id !== this.id) await this.giveUp("cancelled");
+    if ((this.phase === "receiving" || this.phase === "verified") && hello.id !== this.id) { await this.giveUp("cancelled"); return; }
+    // The giver says hello for the handoff this device gave up before any release: its cancel was lost, or reached the
+    // giver as it froze, and the giver went on with pass 2 after its reload. The cancel again, as the giver answers what
+    // a taker holds for a handoff it no longer runs: the giver is the active device at once, not after its own wait.
+    if ((this.phase === "idle" || this.phase === "failed") && this.failure && this.id && hello.id === this.id) await this.cancelAgain(hello.id);
+  }
+
+  /**
+   * `handoff-cancel` for the handoff `id` this device gave up, with why it did. Only while its record still names that
+   * handoff, stopped and holding no release: a taker that took a release never cancels (the giver would not count it).
+   */
+  private async cancelAgain(id: string): Promise<void> {
+    const record = await this.ports.records.read().catch(() => null);
+    const handoff = record?.handoff;
+    if (!record || !takes(record.state) || handoff?.role !== "taking" || handoff.id !== id || handoff.step !== "stopped" || handoff.release) return;
+    const failure = this.failure;
+    this.out(handoffCancelFrame(failure === "stalled" || failure === "damaged" || failure === "room" || failure === "password" ? failure : failure === "older" ? "version" : "cancelled"));
   }
 
   private async onPake(from: string, frame: DeviceFrame): Promise<void> {
