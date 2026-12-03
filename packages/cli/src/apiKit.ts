@@ -721,4 +721,3 @@ export const connectionClosed = () => new CliError("interrupted", "The connectio
 export function waitForChat<T>(ctx: ApiContext, linkId: string, check: (link: LinkView | undefined) => T | undefined, ms: number, what: string, stopping?: AbortSignal): Promise<T> {
   return waitForState(ctx, (s) => check(s.links.find((l) => l.id === linkId)), ms, what, stopping, () => check(byId(ctx, linkId)));
 }
-

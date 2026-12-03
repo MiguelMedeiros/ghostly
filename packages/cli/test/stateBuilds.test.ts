@@ -207,8 +207,8 @@ describe("a note on a 1:1 chat named by its id", () => {
     expect(await builds("chat.pin", { chat: "chat1", message: "me_1" })).toMatchObject({
       answer: { chat: "chat1", messageId: "me_1", confirmed: false, note: expect.stringContaining("DHT only") }, builds: 0,
     });
-    // The wait itself reads the state once to begin with; what it says at its end reads the chat alone.
-    expect(await builds("chat.wait", { chat: "chat1", timeout: 1 })).toMatchObject({ answer: expect.stringContaining("DHT only"), builds: 1 });
+    // The wait's first look and what it says at its end both read the chat alone.
+    expect(await builds("chat.wait", { chat: "chat1", timeout: 1 })).toMatchObject({ answer: expect.stringContaining("DHT only"), builds: 0 });
     // A removal and a long text that wait for a live session, their waits run out.
     Object.assign(node, {
       removeMessage: vi.fn(async () => ({})),
