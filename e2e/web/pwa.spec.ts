@@ -522,6 +522,8 @@ test.describe("installing the app", () => {
       for (const width of [360, 375]) {
         await page.setViewportSize({ width, height: 800 });
         await page.reload();
+        // In that language, not English: a settings change that drops the language would pass in two lines.
+        await expect(page.locator("html")).toHaveAttribute("lang", new RegExp(`^${language}`));
         const words = page.getByTestId("install-hint").locator("p").last();
         await expect(words).toBeVisible();
         expect(await words.evaluate((el) => el.scrollHeight - el.clientHeight), `${language} at ${width} px`).toBeLessThanOrEqual(1);
