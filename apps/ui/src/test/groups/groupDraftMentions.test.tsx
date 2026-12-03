@@ -52,6 +52,23 @@ describe("a group draft's picked members", () => {
     expect(again.onSend.mock.calls[0]).toEqual(["@Bob by hand"]);
   });
 
+  it("are still named when a send that failed after the chat was left comes back to the draft before them", async () => {
+    let fail: (error: string | null) => void = () => {};
+    const slow = vi.fn(() => new Promise<string | null>((resolve) => { fail = resolve; }));
+    const first = renderApp(<MessageInput draftId={DRAFT} mentions={mentions} onSend={slow} />);
+    const field = screen.getByPlaceholderText<HTMLTextAreaElement>("Message…");
+    await first.user.type(field, "first{Enter}@Bo");
+    await first.user.click(await screen.findByTestId("mention-option"));
+    await first.user.type(field, "look");
+    first.unmount();
+    await act(async () => { fail("Not connected"); });
+
+    const again = composer();
+    expect(again.field).toHaveValue("first\n@Bob look");
+    await again.user.type(again.field, "{Enter}");
+    expect(again.onSend).toHaveBeenCalledWith("first\n@Bob look", [{ k: "bobkey", o: 6, l: 4 }]);
+  });
+
   it("go with the draft when the group is left", async () => {
     const first = await pickBob();
     first.unmount();

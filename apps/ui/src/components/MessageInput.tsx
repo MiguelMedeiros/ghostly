@@ -482,7 +482,12 @@ export function MessageInput({
     const back = (now: string) => [...words, now].filter((part) => part.trim()).join("\n");
     if (mounted.current) { setText(back); return; }
     const id = draftIdRef.current;
-    if (id) setSessionDraft(id, back(getSessionDraft(id)));
+    if (!id) return;
+    // The members picked in that draft stay picked, moved along by the words put before them.
+    const now = getSessionDraft(id);
+    const next = back(now);
+    const moved = next.length - now.length;
+    setSessionDraft(id, next, now.trim() ? getSessionDraftMentions(id).map((m) => (m.at === undefined ? m : { ...m, at: m.at + moved })) : []);
   };
 
   /**
