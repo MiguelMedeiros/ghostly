@@ -1189,8 +1189,12 @@ class MessagePace {
   private frames: number = MESSAGE_BURST.frames;
   private bytes: number = MESSAGE_BURST.bytes;
   private at: number | undefined;
-  /** `gone`: places above `low` refused that never come again (`letGo`), passed over once `low` reaches them. */
-  private held = new Map<string, { low: number; top: number; at: number; gone?: Set<number> }>();
+  /**
+   * `gone`: places above `low` refused that never come again (`letGo`), passed over once `low` reaches them. As runs
+   * `[from, to]` in order, the `COMMUNITY_LIMITS.replay` nearest `low`: a burst of a call's signals is one run however
+   * long, and the walk from `low` never stops on one forgotten below others kept.
+   */
+  private held = new Map<string, { low: number; top: number; at: number; gone?: [number, number][] }>();
 
   take(key: string, n: number, bytes: number, now: number): boolean {
     let held = this.held.get(key);
@@ -1213,11 +1217,22 @@ class MessagePace {
   letGo(key: string, n: number): void {
     const held = this.held.get(key);
     if (!held || n < held.low) return;
-    if (n === held.low) this.passTo(key, held, n + 1);
-    else if (n - held.low < COMMUNITY_LIMITS.replay) (held.gone ??= new Set()).add(n);
+    if (n === held.low) { this.passTo(key, held, n + 1); return; }
+    const gone = (held.gone ??= []);
+    let i = 0;
+    while (i < gone.length && gone[i][1] < n - 1) i++;
+    const run = gone[i];
+    if (!run || run[0] > n + 1) gone.splice(i, 0, [n, n]);
+    else {
+      run[0] = Math.min(run[0], n); run[1] = Math.max(run[1], n);
+      const next = gone[i + 1];
+      if (next && next[0] === run[1] + 1) { run[1] = next[1]; gone.splice(i + 1, 1); }
+    }
+    if (gone.length > COMMUNITY_LIMITS.replay) gone.pop();
   }
-  private passTo(key: string, held: { low: number; top: number; gone?: Set<number> }, low: number): void {
-    while (held.gone?.delete(low)) low++;
+  private passTo(key: string, held: { low: number; top: number; gone?: [number, number][] }, low: number): void {
+    const run = held.gone?.[0];
+    if (run && run[0] <= low) { low = Math.max(low, run[1] + 1); held.gone!.shift(); }
     if (low > held.top) this.held.delete(key);
     else held.low = low;
   }

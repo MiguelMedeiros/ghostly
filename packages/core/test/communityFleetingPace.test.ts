@@ -141,4 +141,33 @@ describe("a call's frame the author's pace refuses", { timeout: 120_000 }, () =>
     await net.settle();
     expect(bob.calls).toEqual([101]);
   });
+
+  it("more of them than a catch-up replays, let go under one hold, hold nothing once the texts come again", async () => {
+    const net = new Net();
+    const alice = net.add("Alice", CommunitySession.create("Ghosts"));
+    const bob = await net.admit(alice, "Bob");
+    await net.settle();
+
+    for (let i = 0; i < 80; i++) {
+      const sent = await alice.session.sendText(`${i} ${"x".repeat(14_000)}`, "Alice", net.now);
+      if ("error" in sent) throw new Error(sent.error);
+    }
+    await net.settle();
+    expect(bob.texts.length).toBeLessThan(80);
+
+    // 300 small signals behind the texts not taken: all refused under that one hold, and let go.
+    net.now += 25_000;
+    for (let i = 0; i < 300; i++) await call(net, alice, i);
+    await net.settle();
+    expect(bob.calls).toEqual([]);
+
+    bob.session.catchUp(alice.session.myKey);
+    await net.settle();
+    expect(bob.texts).toHaveLength(80);
+
+    net.now += 1_000;
+    await call(net, alice, 1_000);
+    await net.settle();
+    expect(bob.calls).toEqual([1_000]);
+  });
 });
