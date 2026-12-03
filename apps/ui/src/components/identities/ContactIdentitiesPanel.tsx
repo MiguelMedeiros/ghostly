@@ -80,7 +80,8 @@ export function ContactIdentitiesPanel({ peerKey, name, card, onClose }: {
   }, [beside]);
   const face = useContactFace(peerKey), sent = usePeerAvatar(peerKey);
   const photo = face?.photo ?? sent;
-  const now = Math.floor(Date.now() / 1000);
+  // Not cut to the second: the proof clock ticks a millisecond past a proof's line, and the card must be past it too.
+  const now = Date.now() / 1000;
   // Every identity with a mark, in the header's order (contactBadges.ts), then the ones no longer shared.
   const received = link?.identities?.received ?? [];
   const order = contactBadges(received, { now, t, language }).map(b => b.id);

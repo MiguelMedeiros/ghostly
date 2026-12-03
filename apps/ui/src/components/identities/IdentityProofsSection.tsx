@@ -92,7 +92,8 @@ export function IdentityProofsSection({ onAdd }: { onAdd?: () => void }) {
   });
 
   if (!state) return null;
-  const now = Math.floor(Date.now() / 1000);
+  // Not cut to the second: the proof clock ticks a millisecond past a proof's line, and the card must be past it too.
+  const now = Date.now() / 1000;
   const providers = addableProviders().map(p => p.id);
   const canAdd = providers.length > 0;
   const nameOf = (link: Pick<LinkView, "peerPubKeyZ32">) => contactName(chats.get(link.peerPubKeyZ32)) ?? t("common.unnamedContact", { key: contactTag(link.peerPubKeyZ32) });
