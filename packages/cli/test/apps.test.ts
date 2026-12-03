@@ -166,6 +166,26 @@ describe("app publish", () => {
     expect(read.ok && [...read.bundle.files.keys()]).not.toContain("app.ghostlyapp");
   }, 60_000);
 
+  it("an --out inside the folder, one named through a symlink and the other by its real path, is never bundled", async () => {
+    const { manifest, files } = chess();
+    const dir = appFolder(manifest, files);
+    const link = join(tmp(), "link");
+    symlinkSync(dir, link);
+    const key = vectorKey(tmp(), "publisher");
+    const listed = [...files.keys()].sort();
+    for (const [folder, out] of [[link, join(dir, "dist", "x.ghostlyapp")], [dir, join(link, "dist", "x.ghostlyapp")]]) {
+      mkdirSync(dirname(out), { recursive: true });
+      // Each publish reads the bundle the one before it left at --out: it is the version this one follows, not a file.
+      for (const sequence of [1, 2, 3]) expect(await publishApp(folder, key, out)).toMatchObject({ files: listed, sequence });
+      const read = readAppBundle(new Uint8Array(readFileSync(out)));
+      expect(read.ok && [...read.bundle.files.keys()].sort()).toEqual(listed);
+      // The revocation list `app revoke --bundle` writes beside that --out is left out the same way.
+      writeFileSync(join(dir, "dist", "ghostly-revoke.json"), "{}");
+      expect(await publishApp(folder, key, out)).toMatchObject({ files: listed, sequence: 4 });
+      rmSync(join(dir, "dist"), { recursive: true });
+    }
+  }, 60_000);
+
   it("makes an owner-only key on first use and never prints it", async () => {
     const { manifest, files } = chess();
     const dir = appFolder(manifest, files);
