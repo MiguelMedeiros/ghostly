@@ -61,6 +61,10 @@ class Net {
   }
 }
 
+/** What Bob takes of one author at once (`MESSAGE_BURST.bytes`). */
+const BUDGET = 1024 * 1024 + 8 * 16 * 1024 * 2;
+const clen = (f: CommunityFrame | undefined) => (f as unknown as { c: string }).c.length;
+
 const call = async (net: Net, m: Member, i: number, pad = 0) => {
   const sent = await m.session.sendApp({ t: CALL, i, ...(pad ? { sdp: "x".repeat(pad) } : {}) }, m.name, net.now);
   if ("error" in sent) throw new Error(sent.error);
@@ -223,5 +227,78 @@ describe("a call's frame the author's pace refuses", { timeout: 120_000 }, () =>
     await call(net, alice, 101);
     await net.settle();
     expect(bob.calls.at(-1)).toBe(101);
+  });
+
+  /** Large signals all taken from Alice by Bob, `used` bytes of her pace gone before, until less than `under` is left. Returns how many. */
+  const exhaust = async (net: Net, alice: Member, bob: Member, used: number, under: number): Promise<number> => {
+    let remaining = BUDGET - used, i = 0, size: number;
+    for (;;) {
+      await call(net, alice, 500 + i++, 14_000);
+      await net.settle();
+      size = clen(bob.got.at(-1));
+      remaining -= size;
+      if (remaining <= size + 2_000) break;
+    }
+    await call(net, alice, 500 + i++, 14_000 + Math.floor((remaining - Math.floor(under / 2) - size) * 3 / 4));
+    await net.settle();
+    remaining -= clen(bob.got.at(-1));
+    expect(remaining).toBeGreaterThanOrEqual(0);
+    expect(remaining).toBeLessThan(under);
+    return i;
+  };
+
+  /** Alice's text "late" reaches Carol, not Bob; Bob then takes her "first", and signals until her pace has less left than "late". */
+  const lateText = async () => {
+    const net = new Net();
+    const alice = net.add("Alice", CommunitySession.create("Ghosts"));
+    const bob = await net.admit(alice, "Bob");
+    await net.settle();
+    const carol = await net.admit(alice, "Carol");
+    await net.settle();
+    net.members.delete("Bob");
+    const t1 = await alice.session.sendText("late", "Alice", net.now);
+    if ("error" in t1) throw new Error(t1.error);
+    await net.settle();
+    net.members.set("Bob", bob);
+    const late = carol.got.filter(f => f.t === "group-msg").at(-1)!;
+    const first = await alice.session.sendText("first", "Alice", net.now);
+    if ("error" in first) throw new Error(first.error);
+    await net.settle();
+    const sent = await exhaust(net, alice, bob, clen(bob.got.at(-1)), clen(late));
+    return { net, alice, bob, carol, late, sent };
+  };
+
+  /** "late" comes from Carol and is refused, then Alice's "after"; a catch-up brings both, and her next heartbeat is heard. */
+  const catchUp = async ({ net, alice, bob, carol, late }: Awaited<ReturnType<typeof lateText>>) => {
+    await bob.session.handle(carol.session.myKey, clone(late));
+    await net.settle();
+    expect(bob.texts).toEqual(["first"]);
+    const t2 = await alice.session.sendText("after", "Alice", net.now);
+    if ("error" in t2) throw new Error(t2.error);
+    await net.settle();
+    net.now += 25_000;
+    bob.session.catchUp(alice.session.myKey);
+    await net.settle();
+    expect(bob.texts).toEqual(["first", "late", "after"]);
+    net.now += 1_000;
+    await call(net, alice, 1001);
+    await net.settle();
+    expect(bob.calls.at(-1)).toBe(1001);
+  };
+
+  it("a text late from another member, refused after a later one was taken, holds nothing after the catch-up", async () => {
+    const world = await lateText();
+    expect(world.bob.calls).toHaveLength(world.sent);
+    await catchUp(world);
+  });
+
+  it("signals the pace let go before a late text is refused, with no hold up, hold nothing after the catch-up", async () => {
+    const world = await lateText();
+    // Two more large signals: refused, and let go with no hold up yet.
+    await call(world.net, world.alice, 900, 14_000);
+    await call(world.net, world.alice, 901, 14_000);
+    await world.net.settle();
+    expect(world.bob.calls).toHaveLength(world.sent);
+    await catchUp(world);
   });
 });
