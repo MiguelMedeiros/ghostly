@@ -551,6 +551,20 @@ function extractLockupUtxoFromRawTxHex(
 }
 
 /**
+ * Whether a run over several mints passes a mint without asking it for an on-chain quote: when the amount is what
+ * arrives on-chain, the mint's fees come on top, so a mint holding less than the amount is short whatever it quotes.
+ * A send budget can be quoted below itself (a mint's maximum), so that mint is still asked.
+ */
+function shortBeforeQuote(
+  mintCount: number,
+  amountMode: "receive" | "send",
+  freeBalance: number,
+  amountSats: number,
+): boolean {
+  return mintCount > 1 && amountMode === "receive" && freeBalance < amountSats;
+}
+
+/**
  * The error a withdrawal's run over several mints ends with, by what it says rather than by which mint was tried last.
  * A failure at a mint that could have paid (unreachable, a minimum, fees) comes first, then "not enough sats at that
  * mint", then what a mint that could never pay said ("can't pay out on-chain", or anything at a mint holding less than
@@ -1305,6 +1319,10 @@ export class CashuOnchainManager {
         freeBalance = proofs.reduce((sum, p) => sum + p.amount, 0);
 
         if (this.canUseMintNut05Onchain(wallet, request.amountSats, amountMode, request.route, Boolean(boltzUrl))) {
+          if (shortBeforeQuote(mints.length, amountMode, freeBalance, request.amountSats)) {
+            errors.shortAt(mint, freeBalance, `Need more than ${request.amountSats} sats at ${new URL(mint).host}, have ${freeBalance} sats`);
+            continue;
+          }
           const { parsedQuote, feeIndex, withdrawalQuote } = await this.quoteNut05AtMint({
             mint,
             wallet,
@@ -1421,6 +1439,14 @@ export class CashuOnchainManager {
         freeBalance = proofs.reduce((sum, p) => sum + p.amount, 0);
 
         if (this.canUseMintNut05Onchain(wallet, request.amountSats, amountMode, request.route, Boolean(boltzUrl))) {
+          if (shortBeforeQuote(mints.length, amountMode, freeBalance, request.amountSats)) {
+            errors.shortAt(
+              mint,
+              freeBalance,
+              `Not enough spendable Cashu sats at ${new URL(mint).host} (need more than ${request.amountSats} sats, have ${freeBalance} sats)`,
+            );
+            continue;
+          }
           const quotedNut05 = await this.quoteNut05AtMint({
             mint,
             wallet,
