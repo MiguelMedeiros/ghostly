@@ -629,7 +629,9 @@ const METHODS: Record<string, Method> = {
 
   async "chat.list"(ctx, params) {
     const showSecret = bool(params, "showSecret");
-    return { chats: state(ctx).links.map((link) => chatJson(link, showSecret)).sort((a, b) => (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0) || b.createdAt - a.createdAt) };
+    // Newest first by message or creation, as the app places them: a chat made after another's last message lists before it.
+    const at = (c: { lastMessageAt: number | null; createdAt: number }) => Math.max(c.lastMessageAt ?? 0, c.createdAt);
+    return { chats: state(ctx).links.map((link) => chatJson(link, showSecret)).sort((a, b) => at(b) - at(a) || b.createdAt - a.createdAt) };
   },
   async "chat.get"(ctx, params) {
     const link = chatNotGroup(ctx, params, "group show");
@@ -1154,7 +1156,9 @@ const METHODS: Record<string, Method> = {
   },
   async "group.list"(ctx, params) {
     const showSecret = bool(params, "showSecret");
-    return { groups: state(ctx).groups.map((g) => groupJson(g, showSecret)).sort((a, b) => (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0)), autoJoin: ctx.groupAuto.get() };
+    // The engine's order (`groups.views()`): newest first by message or creation, so a group just made or joined leads.
+    const at = (g: GroupView) => Math.max(g.lastMessageAt, g.createdAt);
+    return { groups: [...state(ctx).groups].sort((a, b) => at(b) - at(a)).map((g) => groupJson(g, showSecret)), autoJoin: ctx.groupAuto.get() };
   },
   /** Invitations over the chats named accepted by the daemon itself (`group auto on --from`); no argument: the setting. */
   async "group.auto"(ctx, params) {
