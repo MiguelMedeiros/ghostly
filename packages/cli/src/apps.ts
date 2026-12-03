@@ -393,9 +393,13 @@ const titleFrom = (name: string) => (name[0]!.toUpperCase() + name.slice(1)).rep
 /**
  * A path as one word of a POSIX shell line: as typed when it is plain, else single-quoted (`My App` is `'My App'`).
  * None for a path the JSON answer would print other than it is (a `"`, a backslash, a control) or holding a `'`, whose
- * quoting takes a backslash: a line copied from the answer would be another command.
+ * quoting takes a backslash: a line copied from the answer would be another command. A path that starts with `-` is
+ * given as `./-…`, the same folder: as typed, the command would read it as an option (`Unknown option -myapp`).
  */
-const shellWord = (word: string) => /^[\w@%+=:,./~-]+$/.test(word) ? word : word.includes("'") || jsonOut(word) !== `"${word}"` ? null : `'${word}'`;
+const shellWord = (path: string) => {
+  const word = path.startsWith("-") ? `./${path}` : path;
+  return /^[\w@%+=:,./~-]+$/.test(word) ? word : word.includes("'") || jsonOut(word) !== `"${word}"` ? null : `'${word}'`;
+};
 
 /**
  * `app init <dir> [--name <name>] [--title <title>] [--force]`: a small working app in `<dir>` (made when missing),
@@ -773,7 +777,8 @@ export async function publishApp(dirArg: string, keyArg: string, outArg?: string
   if (previous && previous.publisher !== key.key) {
     throw refused(`${out} is ${appRef(previous.publisher, previous.name)}, signed by another key (${appFingerprint(previous.publisher)}): a version of an app is signed by its own key`, { reason: "other-app" }, { publisher: previous.publisher });
   }
-  if (previous && previous.name !== draft.name) {
+  // A source without a name is not another app: the manifest check below says the name is missing (or not valid).
+  if (previous && typeof draft.name === "string" && previous.name !== draft.name) {
     throw refused(`${out} is the app ${shownValue(previous.name)}, not ${shownValue(draft.name)}: name another --out for another app`, { reason: "other-app" });
   }
 
