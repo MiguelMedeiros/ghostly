@@ -64,10 +64,15 @@ function paymentsDelta(now: Record<string, PaymentView>, had: Record<string, Pay
  * (`keptViews.members`): a message in a community changes its `lastMessageAt`, and its 256 members went again with each
  * one, about 37 KB per tab per message.
  *
+ * So do the escrows: the engine builds every escrow's summary again for each state, ~730 bytes each, and all of them
+ * went with each one. When they are the ones this client was sent last, as one text, they stay out (`keptEscrows`).
+ *
  * A history's and a change's rows go without their details record (`withoutDetails`).
  */
 export function copyingSink(post: (message: PostedEvent) => void): EngineClientSink {
   let sent: Pick<EngineState, "payments" | "wallet"> | null = null;
+  // The escrows sent last, as one text.
+  let escrowsSent: string | undefined;
   let pictures = new Map<string, string>();
   // Per view sent last: the engine's view it was copied from, its marks, and the two as one text.
   let views = new Map<string, { view: object; mark: string; key: string }>();
@@ -77,7 +82,8 @@ export function copyingSink(post: (message: PostedEvent) => void): EngineClientS
     post: (message) => {
       if (message.kind === "messages" || message.kind === "message-changes") return post({ ...message, messages: message.messages.map(withoutDetails) });
       if (message.kind !== "state") return post(message);
-      const { payments, wallet, settings, links, edges, groups, identityProofs, nostr, ...rest } = message.state;
+      const { payments, wallet, settings, links, edges, groups, identityProofs, nostr, escrows, ...rest } = message.state;
+      const escrowsNow = escrows && JSON.stringify(escrows);
       const now = new Map<string, string>();
       const kept: KeptPictures = {};
       // Whether this picture is the one sent last under this name (an id is once in its list: the engine's links and
@@ -190,12 +196,14 @@ export function copyingSink(post: (message: PostedEvent) => void): EngineClientS
         links: sentLinks,
         ...(edges && { edges: sentEdges }),
         groups: sentGroups,
+        ...(escrowsNow !== undefined && escrowsNow === escrowsSent ? { keptEscrows: true as const } : escrows && { escrows }),
         ...(sent && payments === sent.payments ? {} : paymentsGoing(payments)),
         ...(sent && wallet === sent.wallet ? {} : { wallet }),
         ...(Object.keys(kept).length ? { keptPictures: kept } : {}),
         ...(Object.keys(keptViews).length ? { keptViews } : {}),
       } });
       sent = { payments, wallet };
+      escrowsSent = escrowsNow;
       pictures = now;
       views = nowViews;
       members = nowMembers;
