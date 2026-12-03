@@ -228,7 +228,7 @@ export function BuilderTab({
           ) : (
             <div className="space-y-1 min-w-0">
               <label htmlFor={`${idPrefix}-timelock`} className="block text-xs font-medium text-text-secondary [overflow-wrap:anywhere]">
-                {s("builder.timelockBlocksLabel")}
+                {s("builder.timelockBlocksLabel", { max: formatAmount(ESCROW_LIMITS.maxTimelockBlocks, language) })}
               </label>
               <input
                 id={`${idPrefix}-timelock`}
