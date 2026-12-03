@@ -769,8 +769,11 @@ export class PaymentDesk {
     // Never above the ceiling the person approved, when they set one.
     const feeLimit = Math.min(Math.max(10, Math.ceil(request.amount * 0.03)), params.maxFee ?? Infinity);
     if (quote.feeReserve > feeLimit) throw engineError("lightningFeeTooHigh", { fee: quote.feeReserve });
+    // The contact's word may have come while the invoice was quoted: closed (its wallet is gone) or paid elsewhere.
+    const now = this.current(request);
+    if (now.state !== "pending" || now.closed) throw new Error("This request is no longer open");
     // Marked before the mint is asked to pay, so a pending payment is never paid a second time.
-    await this.save({ ...this.current(request), lightningPending: true, paidHere: true, error: undefined });
+    await this.save({ ...now, lightningPending: true, paidHere: true, error: undefined });
     let paid: boolean;
     try {
       paid = await this.lightning[network].pay(quote, request.memo ?? "Paid a contact's request", request.id);

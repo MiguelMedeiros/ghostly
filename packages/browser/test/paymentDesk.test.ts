@@ -199,6 +199,27 @@ describe("paying a contact's request, never twice", () => {
     expect(state("r1")).toMatchObject({ state: "settled", mint: MINT });
   });
 
+  // The contact's word lands while the mint still quotes the invoice: closed (the wallet it was asked through is gone),
+  // or paid from another wallet. Paid anyway, the sats went to an invoice nobody watches, or paid the request twice.
+  it.each([
+    ["closed by the contact", { ok: false, closed: true, error: "Removed that wallet" }, { state: "failed", closed: true }],
+    ["paid from another wallet", { ok: true }, { state: "settled" }],
+  ])("pays nothing once the request was %s while the invoice was being quoted", async (_name, result, after) => {
+    const { desk, lightning, allowed, state } = setup([record({ id: "r1", invoice: INVOICE })]);
+    await desk.start();
+    allowed.cashu = false;
+    let quoted!: (value: { quote: string; mint: string; amount: number; feeReserve: number }) => void;
+    lightning.quote.mockImplementationOnce(() => new Promise((resolve) => (quoted = resolve)));
+    const paying = desk.payRequest({ linkId: "l", paymentId: "r1", confirmedReal: true });
+    await vi.waitFor(() => expect(lightning.quote).toHaveBeenCalledOnce());
+    await desk.onPaymentResult("l", { id: "r1", ...result });
+    quoted({ quote: "q", mint: MINT, amount: 100, feeReserve: 1 });
+    await expect(paying).rejects.toThrow("no longer open");
+    expect(lightning.pay).not.toHaveBeenCalled();
+    expect(state("r1")).toMatchObject(after);
+    expect(state("r1")?.lightningPending).toBeUndefined();
+  });
+
   it("a Lightning payment that did not go out opens the request again, and it can be paid", async () => {
     const { desk, lightning, allowed, state } = setup([record({ id: "r1", invoice: INVOICE })]);
     await desk.start();
