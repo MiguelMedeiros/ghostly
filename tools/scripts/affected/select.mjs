@@ -905,12 +905,20 @@ export function featureGrep(ids) {
   return `@feature:(?:${ids.map((id) => id.replace(/[.*+?^${}()|[\]\\-]/g, "\\$&")).join("|")})(?![\\w.-])`;
 }
 
-/** Problems in inventory.paths: a glob with no feature pattern list, or a pattern no feature matches. */
-export function checkPaths(inventory) {
+/**
+ * Problems in inventory.paths: a glob with no feature pattern list, or a pattern no feature matches. Given the
+ * repository's files (`files`), also a glob none of them matches: the file it named was renamed or deleted, and the one
+ * that took its place lost those features (a dialog's `nostr.*` stayed on its deleted name for months).
+ * @param {{ features: { id: string }[], paths?: Record<string, unknown> }} inventory
+ * @param {string[]} [files]
+ */
+export function checkPaths(inventory, files) {
   const problems = [];
   const ids = inventory.features.map((f) => f.id);
   for (const [glob, pats] of Object.entries(inventory.paths ?? {})) {
-    try { globToRegExp(glob); } catch (error) { problems.push(error.message); continue; }
+    let re;
+    try { re = globToRegExp(glob); } catch (error) { problems.push(error.message); continue; }
+    if (files && !files.some((f) => re.test(f))) problems.push(`paths["${glob}"]: matches no file of the repository`);
     if (!Array.isArray(pats)) { problems.push(`paths["${glob}"]: a list of feature ids, area.* prefixes or "*"`); continue; }
     for (const pat of pats) {
       if (typeof pat !== "string" || !ids.some(featureMatcher(pat))) problems.push(`paths["${glob}"]: "${pat}" matches no feature`);

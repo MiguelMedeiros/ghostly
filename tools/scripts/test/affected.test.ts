@@ -900,6 +900,13 @@ for (const doc of [...DOCS, "docs/CLI.md"]) readFileSync(resolve(ROOT, doc), "ut
     expect(checkPaths(inventory)).toEqual([]);
     expect(checkPaths({ features: inventory.features, paths: { "src/x.ts": ["payment.*", "groups.create"] } })).toEqual(['paths["src/x.ts"]: "payment.*" matches no feature']);
   });
+
+  it("checkPaths, given the repository's files, flags a glob no file matches", () => {
+    // A renamed or deleted file's glob maps nothing: its features are lost for the file that took its place.
+    const paths = { "src/gone.ts": ["groups.create"], "src/{a,b}.ts": ["groups.create"] };
+    expect(checkPaths({ features: inventory.features, paths }, ["src/b.ts"])).toEqual(['paths["src/gone.ts"]: matches no file of the repository']);
+    expect(checkPaths({ features: inventory.features, paths })).toEqual([]);
+  });
 });
 
 describe("--unit-group: the draft tier's unit projects over a few runners", () => {
@@ -1184,8 +1191,8 @@ describe("the cli's and the UI's halves (tools/vitest.shards.ts): vitest --shard
 
 describe("the real inventory", () => {
   const real = JSON.parse(readFileSync(join(import.meta.dirname, "..", "..", "..", "e2e", "features.json"), "utf8"));
-  it("has a paths map whose every pattern names a feature", () => {
+  it("has a paths map whose every pattern names a feature and matches a file", () => {
     expect(Object.keys(real.paths ?? {}).length).toBeGreaterThan(0);
-    expect(checkPaths(real)).toEqual([]);
+    expect(checkPaths(real, knownFiles(join(import.meta.dirname, "..", "..", "..")))).toEqual([]);
   });
 });

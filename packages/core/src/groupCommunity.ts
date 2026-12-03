@@ -1194,9 +1194,11 @@ class MessagePace {
   private held = new Map<string, { low: number; top: number; at: number }>();
   /**
    * Places refused that never come again (`letGo`), per key, held up or not: a hold that goes up later, on a place
-   * below them, passes them too. The last `COMMUNITY_LIMITS.replay` places of the last `GONE_KEYS` keys.
+   * below them, passes them too. As runs `[from, to]` in order, apart (a burst of a call's signals is one run however
+   * long), at most `COMMUNITY_LIMITS.replay` of them per key, of the last `GONE_KEYS` keys: while a hold is up, those
+   * nearest its `low`, so the walk from it never stops on one forgotten below others kept; else the highest.
    */
-  private gone = new Map<string, Set<number>>();
+  private gone = new Map<string, [number, number][]>();
 
   /** `had`: whether place `n` under `key` was taken already (a later one may have come before an earlier one). */
   take(key: string, n: number, bytes: number, now: number, had: (n: number) => boolean): boolean {
@@ -1222,22 +1224,39 @@ class MessagePace {
   letGo(key: string, n: number, had: (n: number) => boolean): void {
     let gone = this.gone.get(key);
     if (gone) this.gone.delete(key);
-    else gone = new Set();
-    this.gone.set(key, gone.add(n));
-    for (const g of gone) if (g <= n - COMMUNITY_LIMITS.replay) gone.delete(g);
-    // Places that come down (any `n` above what I have is signed) are not pruned above: keep the highest `replay`.
-    if (gone.size > COMMUNITY_LIMITS.replay) gone.delete(Math.min(...gone));
+    else gone = [];
+    this.gone.set(key, gone);
+    let i = 0;
+    while (i < gone.length && gone[i][1] < n - 1) i++;
+    const run = gone[i];
+    if (!run || run[0] > n + 1) gone.splice(i, 0, [n, n]);
+    else {
+      run[0] = Math.min(run[0], n); run[1] = Math.max(run[1], n);
+      const next = gone[i + 1];
+      if (next && next[0] === run[1] + 1) { run[1] = next[1]; gone.splice(i + 1, 1); }
+    }
+    let held = this.held.get(key);
+    if (held && n === held.low) { this.passTo(key, held, n + 1, had); held = this.held.get(key); }
+    // Over the cap, the farthest from the hold goes: those below it first, then the highest.
+    if (gone.length > COMMUNITY_LIMITS.replay) {
+      if (held && gone[0][1] >= held.low) gone.pop();
+      else gone.shift();
+    }
     for (const old of this.gone.keys()) if (this.gone.size > GONE_KEYS) this.gone.delete(old);
-    const held = this.held.get(key);
-    if (held && n === held.low) this.passTo(key, held, n + 1, had);
   }
   /**
    * The hold moves up to `low`, past the places let go and those taken already: a place above the hold may have been
    * taken before the hold went up (frames come in any order), and it never comes again.
    */
   private passTo(key: string, held: { low: number; top: number }, low: number, had: (n: number) => boolean): void {
-    const gone = this.gone.get(key);
-    while (low <= held.top && (gone?.has(low) || had(low))) low++;
+    const gone = this.gone.get(key) ?? [];
+    let i = 0;
+    while (low <= held.top) {
+      while (i < gone.length && gone[i][1] < low) i++;
+      if (i < gone.length && gone[i][0] <= low) low = gone[i][1] + 1;
+      else if (had(low)) low++;
+      else break;
+    }
     if (low > held.top) this.held.delete(key);
     else held.low = low;
   }
