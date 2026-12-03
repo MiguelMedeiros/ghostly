@@ -90,7 +90,8 @@ export function GroupPaymentComposer({ group, onClose }: { group: GroupView; onC
   const member = to ? others.find(m => m.key === to) : undefined;
   const found = member && linkOf(member);
   const link = found ?? (member && community ? { id: pairLinkId(group.id, member.key), peerPubKeyZ32: member.key } : undefined);
-  if (member && link) return <PaymentComposer balance={balance} contact={memberName(member, t, same)} onBack={() => setTo(null)} onClose={onClose}
+  // Quoted as in the list it was picked from: a member named "You" read "Pay or request with You", as if paying myself.
+  if (member && link) return <PaymentComposer balance={balance} contact={othersName(memberName(member, t, same), t)} onBack={() => setTo(null)} onClose={onClose}
     reviewContext={wallet ? { wallet, peer: link.peerPubKeyZ32, linkId: link.id } : undefined}
     onSend={async (amount, memo, network, confirmedReal) => {
       try { await engine.call("sendPayment", { linkId: link.id, amount, memo: memo || undefined, timestamp: Date.now(), ...(network ? { network } : {}), ...(confirmedReal ? { confirmedReal: true as const } : {}) }); return null; } catch (e) { return problemText(e, t, "generic", network); }

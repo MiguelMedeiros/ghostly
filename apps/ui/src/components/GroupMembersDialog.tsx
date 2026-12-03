@@ -334,7 +334,8 @@ const MemberRow = memo(function MemberRow({ member: m, focused, out, viaHub, pho
     {/* A community member my app holds no edge with is reached through the hubs: not "not reachable", and nothing says whether their app is open. */}
     {out ? null : viaHub ? <span role="img" aria-label={t("group.member.viaHub")} className={`h-2 w-2 shrink-0 rounded-full ${reachDot("bg-text-muted/50")}`} />
       : <span role="img" aria-label={m.online ? t("group.members.reachable") : t("group.members.notReachable")} className={`h-2 w-2 shrink-0 rounded-full ${reachDot(m.edge || m.me ? edgeDot(m) : m.online ? "bg-accent" : "bg-text-muted")}`} />}
-    <MemberAvatar src={photo} name={myNick || memberName(m, t)} />
+    {/* Quoted on another member's photo button and viewer too ("View photo of “You”"); their face keeps the name's first letter. */}
+    <MemberAvatar src={photo} name={m.me ? myNick || memberName(m, t) : othersName(memberName(m, t), t)} initialOf={myNick || memberName(m, t)} />
     {/* The name keeps room for about 16 characters: the badges and an admin's buttons go under it when the row is narrower (a phone, a long word in another language). */}
     <span className="contact-row min-w-[8.5rem] flex-1">
       {/* Another member named "You" is quoted: beside my own "You" row it read as a second me. */}
@@ -394,14 +395,17 @@ const InviteRow = memo(function InviteRow({ linkId, name, pending, groups, open,
   </li>;
 });
 
-/** A member's avatar in the list: their picture, which opens large, or their initial (drawn by CSS, so it is not read out). */
-function MemberAvatar({ src, name }: { src?: string; name: string }) {
+/**
+ * A member's avatar in the list: their picture, which opens large, or their initial (drawn by CSS, so it is not read
+ * out). `initialOf`: the name the initial is of, where `name` is quoted (`othersName`).
+ */
+function MemberAvatar({ src, name, initialOf = name }: { src?: string; name: string; initialOf?: string }) {
   return (
     <AvatarOpener src={src} name={name} testId="group-member-avatar"
       className="relative flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-full bg-surface-hover text-xs">
       {src
         ? <img src={src} alt="" draggable={false} className="h-full w-full object-cover" />
-        : <span aria-hidden="true" data-initial={initial(name)} className="text-text-muted before:content-[attr(data-initial)]" />}
+        : <span aria-hidden="true" data-initial={initial(initialOf)} className="text-text-muted before:content-[attr(data-initial)]" />}
     </AvatarOpener>
   );
 }
