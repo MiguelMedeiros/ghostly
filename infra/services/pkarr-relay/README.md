@@ -159,7 +159,7 @@ All environment variables are optional. Invalid or empty numeric/flag/URL settin
 | `PORT` | `49490` | Listening TCP port (`1` to `65535`). |
 | `HOST` | `0.0.0.0` (`127.0.0.1` behind proxy/Cloudflare) | Bind address. Defaults to loopback when `GHOSTLY_RELAY_PROXIES` or `GHOSTLY_RELAY_CLOUDFLARE` is set. |
 | `GHOSTLY_PKARR_UPSTREAMS` | empty (standalone) | Comma-separated upstream HTTP/HTTPS Pkarr relay URLs. |
-| `GHOSTLY_RELAY_ORIGINS` | empty (any origin) | Comma-separated allowed browser origins (`scheme://host[:port]`). |
+| `GHOSTLY_RELAY_ORIGINS` | empty (any origin) | Comma-separated allowed browser origins (`scheme://host[:port]`): the web app's, and the extension's (`chrome-extension://<id>`). A page of another origin gets 403. A request without an `Origin` header always gets in: the Desktop and Android (Rust) and the CLI send none. It keeps other websites from using the relay; it is no defence against other programs. |
 | `GHOSTLY_RELAY_PROXIES` | `0` | Number of trusted reverse proxies writing `X-Forwarded-For`. Cannot be combined with `GHOSTLY_RELAY_CLOUDFLARE=1`. |
 | `GHOSTLY_RELAY_CLOUDFLARE` | `0` | Set `1` behind Cloudflare to count clients by `CF-Connecting-IP`. Cannot be combined with `GHOSTLY_RELAY_PROXIES`. |
 
