@@ -26,7 +26,7 @@ function received() {
 }
 
 /** The identity side of an engine over `chats` paired chats, each holding two of the contact's proofs; its reads of a chat counted. */
-async function engine(chats: number) {
+async function engine(chats: number, { ownTask = false } = {}) {
   await transact([STORES.settings], stores => stores[STORES.settings].clear());
   const links = new Map<string, { stored: Record<string, unknown> }>();
   const reads = { count: 0 };
@@ -34,7 +34,11 @@ async function engine(chats: number) {
     links, settings: {}, networkOn: false, options: {},
     chatChanged: () => {}, metaChanged: () => {}, cueFeedback: () => {},
     stateSnapshot: { allChatsChanged: () => {} },
-    storage: { updateIdentities: async (id: string, change: (l: IdentityLedger) => IdentityLedger) => change(links.get(id)!.stored.identities as IdentityLedger) },
+    // `ownTask`: each write ends in a task of its own, as an IndexedDB transaction does.
+    storage: { updateIdentities: async (id: string, change: (l: IdentityLedger) => IdentityLedger) => {
+      if (ownTask) await new Promise(resolve => setTimeout(resolve, 0));
+      return change(links.get(id)!.stored.identities as IdentityLedger);
+    } },
     transport: { publish: async () => {}, resolve: async () => null, publishPayload: async () => {} },
   };
   const ops = new IdentityOps(node as never);
@@ -87,21 +91,22 @@ describe("an identity change in one chat", () => {
   /**
    * Removing a proof withdraws it from every chat it is shared in, one write each, and each write is a change of that
    * chat's identities: the public profiles and their posts went over every chat's proofs again after each one, every chat
-   * read twice per chat (7 s at 2,000 chats whose contacts each shared a proof). They drop what is no longer theirs once
-   * the writes pause.
+   * read twice per chat (7 s at 2,000 chats whose contacts each shared a proof). They drop what is no longer theirs at
+   * most once in 50 ms.
    */
-  it("reads each chat a few times when a proof shared in every chat is removed", async () => {
-    const { ops, own, reads } = await engine(200);
+  it("goes over every chat's proofs once in 50 ms, not once per chat, when a proof shared in every chat is removed", async () => {
+    const { ops, own } = await engine(200, { ownTask: true });
     const prunes = vi.spyOn(ops.publicProfiles, "prune");
     const posts = vi.spyOn(ops.publicActivity, "prune");
-    reads.count = 0;
+    const started = performance.now();
     await ops.identities.remove({ id: own[0] });
-    expect(reads.count).toBeLessThanOrEqual(200 * 10);
+    const took = performance.now() - started;
     expect(ops.identities.views().map(v => v.id)).toEqual(own.slice(1));
-    // Still dropped, once the removal's writes are done.
+    // Still dropped, once the removal's writes are done: at most once in each 50 ms it took, not once per chat.
     await vi.waitFor(() => expect(posts).toHaveBeenCalled());
     expect(prunes).toHaveBeenCalled();
-    expect(posts.mock.calls.length).toBeLessThanOrEqual(2);
+    expect(posts.mock.calls.length).toBeLessThanOrEqual(Math.ceil(took / 50) + 1);
+    expect(prunes.mock.calls.length).toBeLessThanOrEqual(Math.ceil(took / 50) + 1);
     ops.did.stop(); ops.publicProfiles.stop();
   });
 });
