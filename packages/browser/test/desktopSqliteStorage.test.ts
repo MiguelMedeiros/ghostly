@@ -938,7 +938,7 @@ describeSqlite("DesktopSqliteStoragePort contract, migration, sealing and fallba
       options: {}, settings: { online: true, nick: "watcher", relays: [], mints: [] }, networkOn: true, links,
       bitcoins: { testnet: { sources: { active: undefined } } },
       groups: { view: () => undefined, views: () => [{ id: "desk", members: [] }] },
-      storage: port, emitState: () => {},
+      storage: port, metaChanged: () => {},
     };
     const ops = new EscrowOps(node as unknown as GhostlyNode);
     bridge.calls.length = 0;
