@@ -287,6 +287,25 @@ describe("Settings on a wide screen", () => {
     expect(screen.getByTestId("settings-sounds")).toBeInTheDocument();
   });
 
+  // The result picked leaves with the search's list: its section's title takes the focus, as a phone's section screen does.
+  it("with the keys: an option found by the search gives the focus to its section's title, not to the page", async () => {
+    windowIs(false);
+    const { user } = renderSettings("/settings");
+    for (const search of ["settings-index-search", "settings-page-search-field"]) {
+      await user.type(screen.getByTestId(search), "my IP");
+      screen.getByTestId("settings-search-result").focus();
+      await user.keyboard("{Enter}");
+      expect(where()).toBe("/settings/network");
+      expect(screen.queryByTestId("settings-search-result")).not.toBeInTheDocument();
+      expect(screen.getByRole("heading", { level: 2, name: "Network" }), search).toHaveFocus();
+    }
+    // Found again in the section already picked (no new address): the same.
+    await user.type(screen.getByTestId("settings-index-search"), "turn");
+    screen.getAllByTestId("settings-search-result").find((row) => row.textContent?.includes("TURN"))!.focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("heading", { level: 2, name: "Network" })).toHaveFocus();
+  });
+
   it("with the keys: Clear and Delete all chats' confirms take the focus in, and their Cancel gives it back to the button", async () => {
     windowIs(false);
     saveSession({ id: "chat-1", profile: "paired-chat/1", mySeedB64: "c2VlZA", peerPubKeyB64: "a".repeat(52), encKeyB64: "a2V5", messages: [], createdAt: 1_700_000_000_000 });
