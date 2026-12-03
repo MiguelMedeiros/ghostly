@@ -456,7 +456,11 @@ export class ChatOps {
       if (standing) return standing;
     }
     if (this.reactionNotesWhole.has(chat)) return undefined;
-    return this.noteFromHistory(chat, await this.node.storage.getMessages(chat));
+    const history = await this.node.storage.getMessages(chat);
+    const note = this.noteFromHistory(chat, history);
+    // The read holds every reaction there is: a second take-back in a row finds the one before by its row, as at a start.
+    if (note) this.reactionNotesBefore.set(chat, reactionsBefore(history, note).slice(-REACTION_NOTES_KEPT));
+    return note;
   }
 
 
