@@ -177,7 +177,13 @@ export interface CompanionPeerHost {
   applyGroupPinDelta?(params: { groupId: string; pin: StoredPin; hasExplicitN?: boolean }): Promise<boolean>;
   applySafeSettings(patch: Partial<Settings>): Promise<boolean>;
   noteSyncedMessage(linkId: string, message: StoredMessage, previous?: StoredMessage): Promise<void>;
-  noteSyncedDelete(linkId: string, messageId: string, existed?: StoredMessage): Promise<void>;
+  /**
+   * A message my other device deleted (`chat.delete` / `group.delete`). `everyone`: deleted for everyone there (a removal,
+   * mine or its author's), so its pin goes for good and the replies here that quote it lose its line; `false`: deleted
+   * there only (Delete for me), so it goes from this device as such a delete does. An item without the flag (an app from
+   * before it) is taken for everyone, as it was.
+   */
+  noteSyncedDelete(linkId: string, messageId: string, existed?: StoredMessage, everyone?: boolean): Promise<void>;
   noteSyncedReaction?(linkId: string, message: StoredMessage, by: string, emoji: string, at: number): Promise<void>;
   /** A reaction of mine numbered `n` came from my other device onto a row of `linkId`: my next one there goes past it. */
   noteSyncedMine?(linkId: string, n: number): Promise<void>;
@@ -2091,7 +2097,7 @@ export class CompanionPeerManager {
             if (item.kind === "chat.delete") {
               const msgId = typeof item.payload.id === "string" ? item.payload.id : item.itemId;
               const existed = await this.host.storage().getMessage(linkId, msgId);
-              await this.host.noteSyncedDelete(linkId, msgId, existed);
+              await this.host.noteSyncedDelete(linkId, msgId, existed, item.payload.everyone !== false);
               if (existed) markMsgChanged(linkId, msgId);
               stateTouched = true;
               continue;
@@ -2223,7 +2229,7 @@ export class CompanionPeerManager {
             if (item.kind === "group.delete") {
               const msgId = typeof item.payload.id === "string" ? item.payload.id : item.itemId;
               const existed = await this.host.storage().getMessage(storageLinkId, msgId);
-              await this.host.noteSyncedDelete(storageLinkId, msgId, existed);
+              await this.host.noteSyncedDelete(storageLinkId, msgId, existed, item.payload.everyone !== false);
               if (existed) markMsgChanged(storageLinkId, msgId);
               stateTouched = true;
               continue;
@@ -2516,7 +2522,13 @@ export class CompanionPeerManager {
     }
   }
 
-  onMessagesChanged(linkId: string, messages: readonly StoredMessage[], deletedIds: readonly string[]): void {
+  /**
+   * `removal`: whether the rows `deletedIds` names went by a delete for everyone (mine, or the author's removal: `true`)
+   * or by a delete here only (`false`); unknown (`undefined`) says what it said before the flag, for everyone. Each
+   * `*.delete` item says it as `everyone` (WISP 07 § Delete items), so my other devices sweep a pin and the quotes of it
+   * only for a removal. A removal of a row already deleted here says it again, now for everyone.
+   */
+  onMessagesChanged(linkId: string, messages: readonly StoredMessage[], deletedIds: readonly string[], removal?: boolean): void {
     if (this.loadError || !this.enabled || !this.engine) return;
     const isGroup = linkId.startsWith("group:");
     const scope = isGroup ? linkId : `chat:${linkId}`;
@@ -2529,7 +2541,7 @@ export class CompanionPeerManager {
     }
     for (const deletedId of deletedIds) {
       const itemId = safeCompanionItemId(deletedId);
-      if (this.engine.hasTombstone(scope, itemId)) continue;
+      if (this.engine.hasTombstone(scope, itemId) && !(removal === true && this.engine.getWinning(scope, itemId)?.payload.everyone === false)) continue;
       if (
         this.appendSafe(
           {
@@ -2539,7 +2551,7 @@ export class CompanionPeerManager {
             kind: isGroup ? "group.delete" : "chat.delete",
             timestamp: this.now(),
             deleted: true,
-            payload: { id: deletedId },
+            payload: { id: deletedId, everyone: removal !== false },
           },
           false,
         )
