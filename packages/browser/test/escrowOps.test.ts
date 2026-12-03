@@ -844,6 +844,107 @@ describe("EscrowOps WISP 208 Engine Manager", () => {
     for (const p of Object.values(peers)) p.ops.stop();
   });
 
+  it("funds a deposit the owner approved when the wallet prices it again at a fee no higher than the approved one, and refuses a higher one", async () => {
+    const chain: MockChainState = {
+      tipHeight: 850_360,
+      utxosByAddress: new Map(),
+      outspends: new Map(),
+      txsById: new Map(),
+      broadcastedTxs: [],
+      failFirstEndpoint: false,
+      abortedCalls: 0,
+    };
+    const { groupLinkId, peers, simulateOwnerButtonTap } = createFourPeerGroupHarness(chain);
+    peers.buyer.settings.escrowAutoApproveSats = 0;
+    peers.buyer.settings.escrowOwnerChat = "owner_buyer";
+
+    const proposed = await peers.buyer.ops.escrowPropose({
+      linkId: groupLinkId,
+      title: "Approved, then funded",
+      network: "mutinynet",
+      amountSats: 40_000,
+      terms: "The owner approves the deposit before it goes out",
+    });
+    const escrowId = proposed.escrow.id;
+    await peers.seller.ops.escrowJoin({ linkId: groupLinkId, id: escrowId, role: "seller" });
+    await peers.arbitrator.ops.escrowJoin({ linkId: groupLinkId, id: escrowId, role: "arbitrator" });
+    await vi.waitFor(async () => {
+      expect((await peers.buyer.ops.escrowStatus({ id: escrowId })).state).toBe("joined");
+    });
+    const derived = peers.buyer.ops["buildDerivedTree"](peers.buyer.ops["records"].get(escrowId)!.machine)!;
+
+    // The wallet prices each preparation afresh (a new block's fee estimate, another pick of coins): 187 sats when the
+    // owner is asked, then whatever `fees` holds next.
+    const fees = [187];
+    const prepare = vi.fn(async (_target: unknown, amount: number, feeCap: number) => {
+      const fee = fees.shift()!;
+      if (fee > feeCap) throw new Error(`The fee (${fee} sats) is above your limit of ${feeCap}`);
+      return { fee, prepared: { txid: "cd".repeat(32), address: derived.address, amount, fee } };
+    });
+    const execute = vi.fn(async (review: { fee: number }, prepared: { txid: string }) => ({
+      txid: prepared.txid,
+      settled: false,
+      fee: review.fee,
+    }));
+    const release = vi.fn(async () => {});
+    (peers.buyer.ops.node as unknown as { bitcoins: unknown }).bitcoins = {
+      testnet: { sources: { active: { info: async () => ({ network: "mutinynet" }) } }, adapter: { prepare, execute, release } },
+    };
+
+    const asked = await peers.buyer.ops.escrowFund({ id: escrowId });
+    expect(asked.status).toBe("pending_owner_approval");
+    expect(asked.pendingApproval).toMatchObject({ amountSats: 40_000, feeSats: 187 });
+    expect(release).toHaveBeenCalledTimes(1);
+    await simulateOwnerButtonTap("buyer", asked.pendingApproval!.messageId, "approve");
+    const approvalId = asked.pendingApproval!.approvalId;
+
+    // 1. Priced higher now: refused before anything is signed, and the approval stays for a later try.
+    fees.push(240);
+    await expect(peers.buyer.ops.escrowFund({ id: escrowId, approvalId })).rejects.toThrow(
+      "The fee (240 sats) is above your limit of 187",
+    );
+    expect(execute).not.toHaveBeenCalled();
+
+    // 2. Priced lower: the approval holds, and the deposit goes out at the fee it now costs.
+    fees.push(176);
+    const done = await peers.buyer.ops.escrowFund({ id: escrowId, approvalId });
+    expect(done).toMatchObject({ status: "completed", txid: "cd".repeat(32) });
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(execute.mock.calls[0]![0]).toMatchObject({ amount: 40_000, fee: 176, address: derived.address });
+
+    // 3. An approval the gate refuses keeps its own reason, whatever the wallet prices now: used, for another escrow or
+    // action, or past its time. One the owner refused says so.
+    fees.push(240);
+    await expect(peers.buyer.ops.escrowFund({ id: escrowId, approvalId })).rejects.toThrow(/already consumed/);
+    fees.length = 0;
+    fees.push(187);
+    const again = await peers.buyer.ops.escrowFund({ id: escrowId });
+    const open = peers.buyer.ops["approvals"].get(again.pendingApproval!.approvalId)!;
+    const tries: [Partial<typeof open>, RegExp][] = [
+      [{ escrowId: "esc_other" }, /does not match/],
+      [{ action: "release" }, /does not match/],
+      [{ expiresAt: Date.now() - 1 }, /expired/],
+    ];
+    for (const [change, reason] of tries) {
+      const kept = { ...open };
+      Object.assign(open, change);
+      fees.push(240);
+      await expect(peers.buyer.ops.escrowFund({ id: escrowId, approvalId: open.approvalId })).rejects.toThrow(reason);
+      Object.assign(open, kept);
+    }
+    // Only the fee is loosened: another amount at a fee under the approved one still does not match.
+    fees.push(176);
+    await expect(
+      peers.buyer.ops.escrowFund({ id: escrowId, approvalId: open.approvalId, amountSats: 41_000 }),
+    ).rejects.toThrow(/does not match/);
+    await simulateOwnerButtonTap("buyer", again.pendingApproval!.messageId, "reject");
+    fees.push(176);
+    await expect(peers.buyer.ops.escrowFund({ id: escrowId, approvalId: open.approvalId })).rejects.toThrow(/Owner rejected/);
+    expect(execute).toHaveBeenCalledTimes(1);
+
+    for (const p of Object.values(peers)) p.ops.stop();
+  });
+
   it("funds a Mutinynet escrow from the source that pays it: the BDK wallet on mutinynet, Bitcoin Core on its signet; another chain is refused", async () => {
     const { BitcoinService } = await import("../src/engine/paymentAdapters/providers/bitcoinService");
     const { FakeOnchainProvider, fakeOnchain } = await import("../src/engine/paymentAdapters/providers/testing");
