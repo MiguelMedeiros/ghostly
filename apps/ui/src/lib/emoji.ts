@@ -218,7 +218,7 @@ const englishTier = (emoji: Emoji, typed: string, tier: number) =>
  * the words match (the name being them, then starting with them, then whole words, then words' starts, then inside
  * other words; an English name or id that starts with an inflection of them counts as starting with them, `englishTier`),
  * each emoji by its better language: so "car" still finds 🚗 near the top in Spanish, where every face is "cara …". The app's language wins a tie, and then the earlier the match, the higher. In English, or until the
- * language's names are here, only the earliest match counts, as English search always did.
+ * language's names are here, English is ranked so too: "car" finds 🚗 before 🥕 Carrot.
  */
 export function searchEmoji(query: string, language: Language = "en", limit = 96): Emoji[] {
   const words = fold(query).trim().split(/\s+/).filter(Boolean);
@@ -231,7 +231,7 @@ export function searchEmoji(query: string, language: Language = "en", limit = 96
     const inLanguage = local && matchOf(local.search, words);
     const inEnglish = matchOf(emoji.search, words);
     if (local && inLanguage) inLanguage.tier = nameTier(local.label, typed, inLanguage.tier);
-    if (inEnglish) inEnglish.tier = tiered ? englishTier(emoji, typed, inEnglish.tier) : 0;
+    if (inEnglish) inEnglish.tier = englishTier(emoji, typed, inEnglish.tier);
     if (inLanguage && (!inEnglish || inLanguage.tier <= inEnglish.tier)) found.push({ emoji, english: 0, ...inLanguage });
     else if (inEnglish) found.push({ emoji, english: 1, ...inEnglish });
   }
