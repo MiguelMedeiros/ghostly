@@ -47,11 +47,11 @@ export const RailToggle = forwardRef<HTMLButtonElement, { collapsed: boolean; on
  * A way the full list offers in its header or above its rows (New chat, Join, Saved, Tasks), as an icon at the rail's
  * top: its name in the tooltip, a count on its corner where the list's row says one.
  */
-export function RailAction({ testId, label, title = label, accent, active, count, onClick, children }: {
-  testId: string; label: string; title?: string; accent?: boolean; active?: boolean; count?: number; onClick(): void; children: ReactNode;
+export function RailAction({ testId, label, title = label, accent, active, busy, count, onClick, children }: {
+  testId: string; label: string; title?: string; accent?: boolean; active?: boolean; busy?: boolean; count?: number; onClick(): void; children: ReactNode;
 }) {
   return (
-    <button type="button" data-testid={testId} onClick={onClick} title={title} aria-label={label} aria-current={active ? "page" : undefined}
+    <button type="button" data-testid={testId} onClick={onClick} title={title} aria-label={label} aria-current={active ? "page" : undefined} aria-busy={busy || undefined}
       className="current-mark group relative flex h-12 w-full shrink-0 items-center justify-center cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent">
       <span className={`relative flex h-10 w-10 items-center justify-center rounded-lg transition-colors ${accent ? "bg-accent text-panel-header group-hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText]"
         : active ? "bg-surface-hover text-text-primary" : "text-text-secondary group-hover:bg-surface-hover group-hover:text-text-primary"}`}>

@@ -1,4 +1,4 @@
-import { createPairedChat } from "../lib/pairedChat";
+import { startNewChat } from "../lib/newChat";
 import { useState } from "react";
 import { JoinDialog } from "../components/JoinDialog";
 import { useI18n } from "../contexts/I18nContext";
@@ -23,10 +23,10 @@ export function Home() {
   const handleCreate = async () => {
     if (isCreating) return;
     setIsCreating(true);
+    // Not stored (no room left): `createPairedChat` said so for the whole app. Already being made from the chat list or
+    // the app's menu: that chat opens, once.
     try {
-      nav.conversation(chatPath(await createPairedChat()));
-    } catch {
-      // Not stored (no room left): `createPairedChat` said so for the whole app.
+      await startNewChat((id) => nav.conversation(chatPath(id)));
     } finally { setIsCreating(false); }
   };
 
