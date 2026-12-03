@@ -1344,17 +1344,29 @@ async function daemonStartedMeanwhile(g: Globals, seconds: number): Promise<numb
  * failed busy and left the old code running.
  */
 async function startedDaemon(g: Globals, seconds: number): Promise<DaemonClient | null> {
-  const until = performance.now() + seconds * 1000;
+  const from = performance.now(), until = from + seconds * 1000;
+  let told = false;
   for (;;) {
     // Read before the socket is tried: a daemon whose socket listens in between is found by the try.
     const pid = startingDaemon(g.paths);
     const client = await connectDaemon(g.paths);
     if (client) return client;
     if (pid === null) return null;
-    const left = until - performance.now();
+    const now = performance.now(), left = until - now;
     if (left <= 0) throw new CliError("timeout", `The daemon (process ${pid}) is still starting after ${seconds} s; ghostly daemon status shows when it is up`, { pid });
+    if (!told && now - from >= WAIT_NOTICE_MS) { told = true; startNotice(pid, "waiting for it to be up to stop it", seconds); }
     await new Promise((resolve) => setTimeout(resolve, Math.min(100, left)));
   }
+}
+
+/**
+ * On a terminal, what a daemon command waits for while the daemon `pid` starts: its engine takes seconds on a large
+ * profile (12-14 s at 2,000 chats), and `daemon --detach`, `restart` and `stop` said nothing for all of it, where a
+ * one-shot waiting on the same start says so (`openOneShot`). A pipe's stderr stays clean. The daemon is not this
+ * command's to stop: Ctrl-C ends the wait, not the start.
+ */
+function startNotice(pid: number, waiting: string, seconds: number): void {
+  if (process.stderr.isTTY) process.stderr.write(`ghostly: the daemon (process ${pid}) is starting: ${waiting} (up to ${seconds} s; Ctrl-C stops waiting, the daemon goes on starting)\n`);
 }
 
 /**
@@ -1465,7 +1477,7 @@ async function startDetached(g: Globals, seconds: number) {
     for (;;) {
       await noDaemonAnswers(g);
       if (lockOwner(g.paths) === null) {
-        const started = await spawnDaemon(g, until);
+        const started = await spawnDaemon(g, until, seconds);
         if (started) return started;
       }
       if (performance.now() >= until) { heldBy(g); throw new CliError("engine", `The daemon did not start; see ${g.paths.log}`); }
@@ -1474,8 +1486,11 @@ async function startDetached(g: Globals, seconds: number) {
   } finally { unclaim(); }
 }
 
-/** `startDetached`'s child, or null when another process took the profile ahead of it and there is time to try again. */
-async function spawnDaemon(g: Globals, until: number) {
+/**
+ * `startDetached`'s child, or null when another process took the profile ahead of it and there is time to try again.
+ * `seconds`: the start's whole bound, as a terminal is told of it.
+ */
+async function spawnDaemon(g: Globals, until: number, seconds: number) {
   await testGate("spawn");
   const log = openSync(g.paths.log, "a", 0o600), logFrom = fstatSync(log).size;
   const passphrase = process.env.GHOSTLY_PROFILE_PASSPHRASE;
@@ -1493,6 +1508,8 @@ async function spawnDaemon(g: Globals, until: number) {
   child.once("error", (error) => { spawned.error = error; });
   await testGate("spawned");
   let client: DaemonClient | null = null;
+  const from = performance.now();
+  let told = false;
   // Try at once, then every 200 ms, never past `until`: a small `--timeout` gives up near-immediately instead of always
   // waiting one 200 ms poll first (the first try finds no socket yet and returns at once). A child that exited or was
   // killed (SIGABRT on a V8 out-of-memory, the OOM killer) ends the wait too, instead of polling to the deadline.
@@ -1501,6 +1518,11 @@ async function spawnDaemon(g: Globals, until: number) {
     if (left <= 0) break;
     client = await connectDaemon(g.paths, Math.min(500, left));
     if (client) break;
+    // Said once the child holds the profile (its start mark): one that lost it to another process is no start to wait for.
+    if (!told && child.pid !== undefined && performance.now() - from >= WAIT_NOTICE_MS && startingDaemon(g.paths) === child.pid) {
+      told = true;
+      startNotice(child.pid, "waiting for its socket to answer", seconds);
+    }
     await new Promise((resolve) => setTimeout(resolve, Math.max(0, Math.min(200, until - performance.now()))));
   }
   if (!client) {
