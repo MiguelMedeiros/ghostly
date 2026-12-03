@@ -461,29 +461,36 @@ export class ChatOps {
 
 
   /**
-   * The chat list's reaction for a chat or group is now `note` (undefined: none). A 1:1 chat keeps it on its record too
-   * (`StoredLink.reactionShown`): a start reads only a long chat's newest messages, and one to an older message is
-   * found by its row.
+   * The chat list's reaction for a chat or group is now `note` (undefined: none). It is kept on the chat's record too
+   * (`StoredLink.reactionShown`, `StoredGroup.reactionShown`): a start reads only a long chat's newest messages, and one
+   * to an older message is found by its row.
    */
   showNote(chat: string, note: ReactionNote | undefined): void {
     if (note) this.reactionNotes.set(chat, note);
     else this.reactionNotes.delete(chat);
-    const live = chat.startsWith("group:") ? undefined : this.node.links.get(chat);
-    if (!live) return;
-    const kept = live.stored.reactionShown;
+    const groupId = chat.startsWith("group:") ? chat.slice("group:".length) : undefined;
+    const group = groupId ? this.node.groups.record(groupId) : undefined;
+    const live = groupId ? undefined : this.node.links.get(chat);
+    if (!group && !live) return;
+    const kept = group ? group.reactionShown : live!.stored.reactionShown;
     const shown = note?.message ? { message: note.message, by: note.by, emoji: note.emoji, at: note.at } : undefined;
     if (kept?.message === shown?.message && kept?.by === shown?.by && kept?.emoji === shown?.emoji && kept?.at === shown?.at) return;
-    live.stored = { ...live.stored, reactionShown: shown };
+    if (group) {
+      if (shown) group.reactionShown = shown;
+      else delete group.reactionShown;
+      this.node.groups.saveGroupLight(groupId!);
+      return;
+    }
+    live!.stored = { ...live!.stored, reactionShown: shown };
     // Relaxed: a power cut costs only this line, and a start shows a kept one only where it still stands (`keptNote`).
     void this.node.storage.patchLink(chat, { reactionShown: shown }, true).catch(() => {});
   }
 
 
   /** The reaction the chat list showed when the engine last stopped, where it still stands and is newer than `than`. */
-  private async keptNote(stored: StoredLink, than: ReactionNote | undefined): Promise<ReactionNote | undefined> {
-    const kept = stored.reactionShown;
+  async keptNote(chat: string, kept: StoredLink["reactionShown"], than: ReactionNote | undefined): Promise<ReactionNote | undefined> {
     if (!kept?.message || (than && than.at >= kept.at)) return undefined;
-    const row = await this.node.storage.getMessage(stored.id, kept.message).catch(() => undefined);
+    const row = await this.node.storage.getMessage(chat, kept.message).catch(() => undefined);
     return row && noteIfStanding({ ...kept, snippet: "", mine: false }, row);
   }
 
@@ -684,7 +691,7 @@ export class ChatOps {
     for (const message of messages.slice(-4 * CLOCK_SAMPLES)) this.node.clockSample(message);
     const paged = more ? latestReaction(messages) : this.noteFromHistory(stored.id, messages);
     // The newest messages read may not hold the reaction the chat list showed, to an older message: its row is read alone.
-    const note = (more ? await this.keptNote(stored, paged) : undefined) ?? paged;
+    const note = (more ? await this.keptNote(stored.id, stored.reactionShown, paged) : undefined) ?? paged;
     if (note) {
       this.reactionNotes.set(stored.id, note);
       this.reactionNotesWhole.delete(stored.id);

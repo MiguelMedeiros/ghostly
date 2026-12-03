@@ -36,9 +36,10 @@ const LIVE = ["seq", "seqEpoch", "seen", "sent", "owed", "alone", "provisional",
  * the members whose apps said they take rosters past eight (`StoredGroup.large`), noted when an edge with one first
  * comes up: a member moving to a hub it never had an edge with noted it, and wrote the whole record for that. The row
  * holds the ones noted since the record was written whole, and the list only grows: at load, the record's and the
- * row's together, so none an app from before noted in the record since is lost.
+ * row's together, so none an app from before noted in the record since is lost. And the chat list's reaction
+ * (`StoredGroup.reactionShown`), which a reaction can change.
  */
-const LIGHT = ["pin", "removedIds", "removals", "hubs", "large", "unresolvedQuotes", "quotesIndexed", "unresolvedQuotesOverflowed"] as const;
+const LIGHT = ["pin", "removedIds", "removals", "hubs", "large", "unresolvedQuotes", "quotesIndexed", "unresolvedQuotesOverflowed", "reactionShown"] as const;
 
 const topOf = (state: GroupState): string => state.chain[state.chain.length - 1]?.sig ?? "";
 
@@ -72,6 +73,7 @@ function lightOf(group: StoredGroup, kept: readonly string[]): GroupLight {
     ...(group.unresolvedQuotes && { unresolvedQuotes: group.unresolvedQuotes }),
     ...(group.quotesIndexed && { quotesIndexed: true }),
     ...(group.unresolvedQuotesOverflowed && { unresolvedQuotesOverflowed: true }),
+    ...(group.reactionShown && { reactionShown: group.reactionShown }),
   };
 }
 
@@ -88,7 +90,10 @@ const markOf = (light: string): string => bytesToHex(sha256(utf8ToBytes(light)))
  */
 function marks(light: GroupLight, now: GroupLight, of: string): boolean {
   if (light.of === undefined || light.of === of) return true;
-  const { unresolvedQuotes: _quotes, quotesIndexed: _indexed, unresolvedQuotesOverflowed: _overflow, ...preQuotes } = now;
+  // Before the chat list's reaction was kept here.
+  const { reactionShown: _shown, ...preShown } = now;
+  if (!light.reactionShown && light.of === markOf(JSON.stringify(preShown))) return true;
+  const { unresolvedQuotes: _quotes, quotesIndexed: _indexed, unresolvedQuotesOverflowed: _overflow, ...preQuotes } = preShown;
   if (!light.unresolvedQuotes && !light.quotesIndexed && !light.unresolvedQuotesOverflowed && light.of === markOf(JSON.stringify(preQuotes))) return true;
   // Before the members' edits were kept here: a row of this build always has them, `[]` for none.
   if (light.relayEdits) return false;
@@ -170,6 +175,7 @@ export class GroupRows {
         if (fresh.unresolvedQuotes) group.unresolvedQuotes = fresh.unresolvedQuotes; else delete group.unresolvedQuotes;
         if (fresh.quotesIndexed) group.quotesIndexed = true; else delete group.quotesIndexed;
         if (fresh.unresolvedQuotesOverflowed) group.unresolvedQuotesOverflowed = true; else delete group.unresolvedQuotesOverflowed;
+        if (fresh.reactionShown) group.reactionShown = fresh.reactionShown; else delete group.reactionShown;
       }
       const merged = { ...state };
       for (const field of LIVE) delete (merged as Partial<GroupState>)[field];
