@@ -197,3 +197,10 @@ export const useProofClock = (): number => useSyncExternalStore(subscribeContact
  * same timer as `useProofClock`'s.
  */
 export const useOwnProofClock = (): number => useSyncExternalStore(subscribeOwn, ownTick, ownTick);
+
+/**
+ * `useOwnProofClock` for one of the profile's proofs (`own`), else `useProofClock`: what draws either kind, one at a
+ * time (an ID card in a chat's timeline, mine or the contact's), draws again only on that kind's lines.
+ */
+export const useProofClockOf = (own: boolean): number =>
+  useSyncExternalStore(own ? subscribeOwn : subscribeContacts, own ? ownTick : contactsTick, own ? ownTick : contactsTick);
