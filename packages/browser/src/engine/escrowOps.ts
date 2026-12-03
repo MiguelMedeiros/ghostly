@@ -4013,6 +4013,20 @@ export class EscrowOps {
     if (myRole !== "buyer" && myRole !== "seller") {
       throw new PlsEscrowError("invalid_transition", "Only buyer or seller may cancel before funding");
     }
+    const m = rec.machine;
+    if (m.state === "cancelled") {
+      throw new PlsEscrowError("invalid_transition", `Escrow ${m.id} is already cancelled`);
+    }
+    // Same rule the receivers apply to `escrow.cancel`: refuse before posting a frame they would reject.
+    const preFunding = m.state === "proposed" || m.state === "joined";
+    if (!preFunding || m.verifiedUtxos.length > 0) {
+      const funded = preFunding || m.state === "funded_mempool" || m.state === "funded_confirmed";
+      throw new PlsEscrowError(
+        "invalid_transition",
+        `Escrow ${m.id} can only be cancelled before funding (current state: ${m.state})` +
+          (funded ? "; use escrow refund to return the collateral" : ""),
+      );
+    }
     const mySk = await this.contractSecretKey(rec.id, myRole);
     const cancelFrame = signEscrowCancel(mySk, {
       contractId: rec.id,
