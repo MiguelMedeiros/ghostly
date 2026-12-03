@@ -11,8 +11,8 @@ import {
 import { APP_FETCH_HOSTS, APP_FETCH_LIMITS, isAppFetchUrl } from "@ghostly/browser/engine/appFetch";
 import { templateManifest, templatePage, templateReadme } from "./appTemplate";
 import { CliError, localFileError, shownValue } from "./errors";
-import { jsonOut } from "./jsonOut";
 import { findSecret, guardText } from "./secretGuard";
+import { shellPath } from "./shellWord";
 import { nativeEd25519 } from "./nativeEd25519";
 import { ghostlyHome, userPath } from "./profiles";
 
@@ -390,16 +390,6 @@ export async function checkedBundle(source: string): Promise<{ bundle: AppBundle
 const nameFrom = (folder: string) => folder.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
 /** An app's name as a title: `my-app` is `My app`. */
 const titleFrom = (name: string) => (name[0]!.toUpperCase() + name.slice(1)).replace(/-/g, " ");
-/**
- * A path as one word of a POSIX shell line: as typed when it is plain, else single-quoted (`My App` is `'My App'`).
- * None for a path the JSON answer would print other than it is (a `"`, a backslash, a control) or holding a `'`, whose
- * quoting takes a backslash: a line copied from the answer would be another command. A path that starts with `-` is
- * given as `./-…`, the same folder: as typed, the command would read it as an option (`Unknown option -myapp`).
- */
-const shellWord = (path: string) => {
-  const word = path.startsWith("-") ? `./${path}` : path;
-  return /^[\w@%+=:,./~-]+$/.test(word) ? word : word.includes("'") || jsonOut(word) !== `"${word}"` ? null : `'${word}'`;
-};
 
 /**
  * `app init <dir> [--name <name>] [--title <title>] [--force]`: a small working app in `<dir>` (made when missing),
@@ -441,9 +431,10 @@ export async function initApp(dirArg: string, what: { name?: string; title?: str
   }
   mkdirSync(dir, { recursive: true });
   for (const [path, text] of files) writeWhole(join(dir, path), new TextEncoder().encode(text));
-  // A line to paste: a folder with a space or a `$` stays one word, the folder given; one the answer cannot print as it
-  // is (a quote, a backslash) is left to the person, named in `dir`.
-  const typed = shellWord(dirArg);
+  // A line to paste: a folder with a space or a `$` stays one word, the folder given (`./` before a leading `-`, a
+  // leading `=` or a `~` quoted: see `shellPath`); one the answer cannot print as it is (a quote, a backslash) is left
+  // to the person, named in `dir`.
+  const typed = shellPath(dirArg);
   return {
     dir, name, title, files: files.map(([path]) => path), ...(held.length ? { replaced: held } : {}),
     next: typed === null ? "ghostly app publish <the folder> --key <a key file outside it>" : `ghostly app publish ${typed} --key <a key file outside ${typed}>`,
