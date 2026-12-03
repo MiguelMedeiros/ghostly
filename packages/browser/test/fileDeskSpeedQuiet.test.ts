@@ -66,3 +66,36 @@ it("a slow file whose confirms come seconds apart keeps its speed between them",
   expect(t.view().rate).toBeGreaterThan(15_000);
   t.desk.stop();
 });
+
+it("after a quiet spell with a show in it, the speed is measured from the bytes that move again, and goes when they stop", async () => {
+  vi.useFakeTimers();
+  const t = desk();
+  for (let s = 0; s <= 4; s++) { t.moved(s * 1_000_000); await vi.advanceTimersByTimeAsync(1_000); }
+  await vi.advanceTimersByTimeAsync(10_000);
+  // The session says where the file stands mid-spell, then 30 s more with nothing.
+  t.moved(4_000_000, false);
+  await vi.advanceTimersByTimeAsync(30_000);
+  // 200 kB/s: the first speed shown is that, not the quiet 30 s averaged in ("6.7 kB/s · ~4 h left").
+  const shown: number[] = [];
+  for (let s = 1; s <= 5; s++) { t.moved(4_000_000 + s * 200_000); if (t.view().rate) shown.push(t.view().rate!); await vi.advanceTimersByTimeAsync(1_000); }
+  expect(shown.length).toBeGreaterThan(0);
+  for (const rate of shown) expect(rate).toBeGreaterThan(150_000);
+  // It stops again: its speed goes within the quiet window, not a minute later.
+  await vi.advanceTimersByTimeAsync(6_000);
+  expect(t.view().rate).toBeUndefined();
+  t.desk.stop();
+});
+
+it("a file that starts slow, speeds up and stops loses its speed within the window of its new speed", async () => {
+  vi.useFakeTimers();
+  const t = desk();
+  // 2 kB/s for a few seconds: a quiet window of over 4 min is armed.
+  for (let s = 0; s <= 3; s++) { t.moved(s * 2_000); await vi.advanceTimersByTimeAsync(1_000); }
+  expect(t.view().rate).toBeLessThan(3_000);
+  // Then 5 MB/s for a while, then nothing.
+  for (let s = 1; s <= 10; s++) { t.moved(6_000 + s * 5_000_000); await vi.advanceTimersByTimeAsync(1_000); }
+  expect(t.view().rate).toBeGreaterThan(1_000_000);
+  await vi.advanceTimersByTimeAsync(6_000);
+  expect(t.view().rate).toBeUndefined();
+  t.desk.stop();
+});

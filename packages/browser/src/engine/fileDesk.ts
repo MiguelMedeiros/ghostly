@@ -158,7 +158,7 @@ export class FileDesk {
   /** A look again when a transfer would count as stuck, by local id. */
   private readonly stallChecks = new Map<string, ReturnType<typeof setTimeout>>();
   /** A look again when a transfer showing a speed would have gone quiet (`SPEED_QUIET_MS`), by local id. */
-  private readonly speedChecks = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly speedChecks = new Map<string, { timer: ReturnType<typeof setTimeout>; due: number }>();
   /** Offers being decided, and taken until their record is kept: the room they will take, before it counts itself. */
   private readonly deciding = new Set<{ linkId: string; id: string; size: number; again: boolean }>();
   /** Received files whose offer waits for the person, by local id: the room they show is read again (`rooms`). */
@@ -521,7 +521,7 @@ export class FileDesk {
   private unwatch(id: string): void {
     clearTimeout(this.stallChecks.get(id));
     this.stallChecks.delete(id);
-    clearTimeout(this.speedChecks.get(id));
+    clearTimeout(this.speedChecks.get(id)?.timer);
     this.speedChecks.delete(id);
     this.moved.delete(id);
     this.restored.delete(id);
@@ -814,15 +814,17 @@ export class FileDesk {
     const view = this.view(chat, record, transferred, this.stalled(linkId, id, record, progress));
     if (view.state === "transferring" && !view.stage) {
       const now = elapsed(), last = this.speeds.get(id);
-      if (!last) this.speeds.set(id, { bytes: transferred, at: now, rate: 0 });
+      // Its first sample counts from bytes that moved: a show while it waits (the stall check, a session saying where it
+      // stands) would make that sample span the quiet time, "6.7 kB/s · ~4 h left" on a 200 kB/s link.
+      if (!last) { if (progress) this.speeds.set(id, { bytes: transferred, at: now, rate: 0 }); }
       else if (now - last.at >= 500) {
         const rate = Math.max(0, (transferred - last.bytes) * 1000 / (now - last.at));
         this.speeds.set(id, { bytes: transferred, at: now, rate: last.rate ? last.rate * 0.6 + rate * 0.4 : rate });
       }
-      const rate = this.speeds.get(id)!.rate, movedAt = this.moved.get(id)?.at ?? now;
+      const rate = this.speeds.get(id)?.rate ?? 0, movedAt = this.moved.get(id)?.at ?? now;
       // Gone quiet: no speed, and the next one is taken afresh once the bytes move again.
       if (rate && now - movedAt >= speedQuietMs(rate)) this.speeds.delete(id);
-      else if (rate) { view.rate = rate; this.checkSpeed(id, movedAt + speedQuietMs(rate) - now); }
+      else if (rate) { view.rate = rate; this.checkSpeed(linkId, id, movedAt + speedQuietMs(rate) - now); }
     } else this.speeds.delete(id);
     if (view.stage === "asking" && record.direction === "in") { this.asking.add(id); view.room = this.deps.transfers.get(id)?.room; void this.rooms(); }
     // Taken, asked about or not (first seen under way): the offers still waiting show the room it will use.
@@ -892,23 +894,28 @@ export class FileDesk {
     return stalled;
   }
   /** Takes a transfer's speed off once it went quiet: nothing else shows it again while its bytes do not move. */
-  private checkSpeed(id: string, ms: number): void {
-    if (this.speedChecks.has(id)) return;
+  private checkSpeed(linkId: string, id: string, ms: number): void {
+    // One armed for a slower speed is brought forward: a file that sped up to MB/s and then stopped kept its speed until
+    // the check a slow start had armed (over 8 min at 1 kB/s).
+    const due = elapsed() + Math.max(500, ms), armed = this.speedChecks.get(id);
+    if (armed && armed.due <= due + 500) return;
+    clearTimeout(armed?.timer);
     const check = setTimeout(() => {
       this.speedChecks.delete(id);
       const view = this.deps.transfers.get(id), rate = this.speeds.get(id)?.rate, movedAt = this.moved.get(id)?.at;
       if (!view?.rate || !rate || movedAt === undefined) return;
       const left = movedAt + speedQuietMs(rate) - elapsed();
-      if (left > 0) return this.checkSpeed(id, left);
+      if (left > 0) return this.checkSpeed(linkId, id, left);
       this.speeds.delete(id);
       const quiet = { ...view };
       delete quiet.rate;
       this.deps.transfers.set(id, quiet);
-      this.deps.changed();
-    }, Math.max(500, ms));
+      if (this.deps.changedIn) this.deps.changedIn(linkId);
+      else this.deps.changed();
+    }, due - elapsed());
     // A headless app (the CLI) is not kept running for it.
     (check as { unref?: () => void }).unref?.();
-    this.speedChecks.set(id, check);
+    this.speedChecks.set(id, { timer: check, due });
   }
   /** Transfers already reported as ended, by local id. */
   private readonly ended = new Set<string>();
