@@ -421,7 +421,13 @@ export class IdentityProofs {
     if (!proof) return;
     for (const linkId of this.host.linkIds()) {
       const shared = this.host.ledger(linkId)?.shared.find(s => s.id === id);
-      if (shared && shared.status !== "withdrawn") await this.exchange(linkId)?.withdraw(id, !!this.host.channel(linkId));
+      if (!shared || shared.status === "withdrawn") continue;
+      try {
+        await this.exchange(linkId)?.withdraw(id, !!this.host.channel(linkId));
+      } catch (error) {
+        // A chat deleted meanwhile has nothing left to withdraw from: the others are withdrawn and the proof revoked.
+        if (this.host.ledger(linkId)) throw error;
+      }
     }
     const revocation: Revocation = { id, key: proof.binding.key, seed: proof.seed, revokedAt: now(), expiresAt: Math.min(proof.binding.expiresAt, proof.verified.expiresAt ?? Infinity) };
     // Kept whatever this clock says: the contacts decide expiry by theirs.
