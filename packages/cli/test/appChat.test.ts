@@ -22,11 +22,14 @@ function fake({ mode = "daemon", apps = true, served = [CHESS] }: { mode?: strin
   const dir = mkdtempSync(join(tmpdir(), "ghostly-app-chat-"));
   dirs.push(dir);
   writeFileSync(join(dir, "apps.json"), JSON.stringify(served));
+  // What is open on this side, by chat and reference, as the engine keeps it.
+  const opened = new Set<string>();
   const node = {
     chatView: chatViewOf, getState: () => ({ links: [link("chat-one", { label: "Alice" })], groups: [] }) as unknown as EngineState,
     appId: ({ linkId, ref }: { linkId: string; ref: string }) => ({ app: `id:${linkId}:${ref.split("/")[1]}` }),
-    appOpen: vi.fn(async () => ({ app: "id" })),
-    appClose: vi.fn(),
+    appIsOpen: ({ linkId, ref }: { linkId: string; ref: string }) => opened.has(`${linkId} ${ref}`),
+    appOpen: vi.fn(async ({ linkId, ref }: { linkId: string; ref: string }) => { opened.add(`${linkId} ${ref}`); return { app: "id" }; }),
+    appClose: vi.fn(({ linkId, ref }: { linkId: string; ref: string }) => { opened.delete(`${linkId} ${ref}`); }),
     appsCloseOf: vi.fn(),
     appSend: vi.fn(async (): Promise<{ error: string | null }> => ({ error: null })),
     sendMessage: vi.fn(async (): Promise<{ error: string | null; refused?: boolean; messageId?: string }> => ({ error: null, messageId: "me_1" })),
@@ -70,6 +73,16 @@ describe("app open", () => {
     node.sendMessage.mockResolvedValueOnce({ error: "You are offline" });
     await expect(callApi(ctx, "app.open", { chat: "Alice", ref: REF })).rejects.toMatchObject({ code: "unavailable", message: "You are offline" });
     expect(node.appClose).toHaveBeenCalledWith({ linkId: "chat-one", ref: REF });
+    expect(node.appIsOpen({ linkId: "chat-one", ref: REF })).toBe(false);
+  });
+
+  it("leaves open an app an earlier open opened when its own card cannot go", async () => {
+    const { ctx, node } = fake();
+    await callApi(ctx, "app.open", { chat: "Alice", ref: REF });
+    node.sendMessage.mockResolvedValueOnce({ error: "You are offline" });
+    await expect(callApi(ctx, "app.open", { chat: "Alice", ref: REF })).rejects.toMatchObject({ code: "unavailable", message: "You are offline" });
+    expect(node.appClose).not.toHaveBeenCalled();
+    expect(node.appIsOpen({ linkId: "chat-one", ref: REF })).toBe(true);
   });
 
   it("refuses an app that is not served, a one-shot, and a daemon that offers no apps/1 yet, before the engine is asked", async () => {

@@ -140,6 +140,13 @@ export class AppOps {
   }
 
 
+  /** Whether `ref` is open on this side in a paired chat (an open still reading the store is not yet). */
+  appIsOpen({ linkId, ref }: { linkId: string; ref: string }): boolean {
+    const { live, app } = this.appChat(linkId, ref);
+    return live.appsOpen?.has(app) ?? false;
+  }
+
+
   /**
    * This side opened an app in a paired chat, or updated it: `open` goes to the contact now when the session is live,
    * and again on every session that comes back while it stays open.
