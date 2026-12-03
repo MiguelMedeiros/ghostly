@@ -59,6 +59,7 @@
       "full": "Llamada llena ({{n}}/{{max}})",
       "fullInfo": "Esta llamada conecta directamente los dispositivos de todos, así que no cabe nadie más. Vuelve a intentarlo cuando alguien salga.",
       "inCallNames": "En la llamada: {{names}}",
+      "info": "Los dispositivos de todos se conectan directamente, así que los demás en la llamada ven tu IP, salvo con Ocultar mi IP activado. Hasta {{max}} personas.",
       "joinCount": "Unirse a la llamada ({{n}})",
       "noTurnInfo": "Con Ocultar mi IP activado, las llamadas pasan por tu servidor TURN, y no hay ninguno. Añade uno en Ajustes, Red, o desactiva Ocultar mi IP para unirte.",
       "otherTab": "En la llamada en otra pestaña",
