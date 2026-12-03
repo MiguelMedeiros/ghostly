@@ -72,6 +72,8 @@ interface GroupCallViewProps {
   raised?: number;
   /** You are the group's admin: each other member's tile has a menu to mute or remove them (WISP 602 § Moderation). */
   moderator?: GroupCallModerator;
+  /** What the ⓘ by the name says: a call without a node (`P2PGroupCallButton`) says how it goes instead. */
+  info?: string;
 }
 
 const MINI_KEY = "ghostly_group_call_mini";
@@ -296,7 +298,7 @@ function Tile({ person, you, kind, speaking, name, face, menu, whole = false }: 
  */
 export const GroupCallView = memo(GroupCallWindow);
 
-function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggleScreen, onLeave, canShareScreen = false, pinned = false, onReturnToChat, layer, devices = null, connected = true, error = null, nameOf: groupNameOf, raised = 0, moderator }: GroupCallViewProps) {
+function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggleScreen, onLeave, canShareScreen = false, pinned = false, onReturnToChat, layer, devices = null, connected = true, error = null, nameOf: groupNameOf, raised = 0, moderator, info: infoText }: GroupCallViewProps) {
   const { t } = useI18n();
   const moderation = useCallModeration(moderator, connected);
   // How loud each of the others plays here, kept by their key past this call (lib/groupCallVolume.ts).
@@ -473,7 +475,7 @@ function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggl
             {moderation && <RemovedFromCall moderation={moderation} nameOf={(identity) => (groupNameOf ? groupNameOf(identity) : identity)} host={box} overPicture={!!presenter} />}
           </div>
           {/* Over a shared screen in the theme's grey it was 2.3:1 on black in the light theme: there it is a dark chip, as the error notice is. */}
-          {info && <p id={infoId} data-testid="group-call-info-text" className={`mx-auto text-center text-xs break-words ${presenter ? "mb-2 w-max max-w-[min(28rem,calc(100%-2rem))] rounded-lg bg-black/70 px-3 py-2 text-white" : "max-w-md px-4 pb-2 text-text-secondary"}`}>{t("calls.group.info")}</p>}
+          {info && <p id={infoId} data-testid="group-call-info-text" className={`mx-auto text-center text-xs break-words ${presenter ? "mb-2 w-max max-w-[min(28rem,calc(100%-2rem))] rounded-lg bg-black/70 px-3 py-2 text-white" : "max-w-md px-4 pb-2 text-text-secondary"}`}>{infoText ?? t("calls.group.info")}</p>}
           {/* A shared screen fills the whole window, fitted whole, and the rest is drawn over it as in the 1:1 call: the
               name above, the faces at the side (along the bottom on a phone), the controls below. Laid out between them
               it had 60% of a 1280 × 800 window, and 22% of a phone's. Under the name row, which stays in the flow. */}
