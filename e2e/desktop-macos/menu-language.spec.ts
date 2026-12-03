@@ -72,8 +72,8 @@ test("the menu bar is in the language chosen in Settings, and in it again after 
   expect(await desktop.app.menu("ghostly-settings")).toBe(true);
 
   await test.step("opened again, the menu is in the profile's language from the start", async () => {
-    // `stop({ keep: true })` returns once WebKit has written the choice of Portuguese (it is in localStorage): opened
-    // before that, the page read the English it had before, and gave the menu English titles.
+    // `stop({ keep: true })` quits once WebKit has written the choice of Portuguese (in localStorage) to disk: quit
+    // within half a second of the choice, the app lost it, and came back with a page and a menu in English.
     await desktop!.stop({ keep: true });
     desktop = await openMacDesktop({ name: "menu-language", port: PORTS.app, keepData: true });
     // The page in Portuguese first, so a menu left in English is told apart from a page that lost the choice.
