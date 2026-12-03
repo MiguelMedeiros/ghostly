@@ -234,10 +234,11 @@ export class CallManager {
     if (signal.t === "r" || (signal.t === "a" && signal.re !== undefined)) return;
     // The contact starting over (WISP 601, "Offering again"): their app died with no hang-up and calls again while our
     // call is on, placed or answered here. Only an offer later than their answer, or their offer, reaches here
-    // (`lastSignal`); a connected call's media is up, and a caller restarts one that is up with `r`, never `o`. The
-    // call ends as `remote-hangup` and sends nothing (a hang-up would end their new call as declined), and their offer
-    // rings.
-    if (signal.t === "o" && call?.state === "connected") {
+    // (`lastSignal`); a connected call's media is up, and a caller restarts one that is up with `r`, never `o`. A call
+    // placed here that still connects is the same (they answered, and their app died before it connected), as the apps
+    // hold it: an answerer never offers on the call it answered. The call ends as `remote-hangup` and sends nothing (a
+    // hang-up would end their new call as declined), and their offer rings.
+    if (signal.t === "o" && (call?.state === "connected" || (call?.direction === "out" && call.state === "connecting"))) {
       this.lastSignal.set(chat, signal.ts);
       void this.yieldTo(call, signal, "remote-hangup");
       return;
