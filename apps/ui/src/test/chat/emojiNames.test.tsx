@@ -112,6 +112,16 @@ describe("the emoji search and names in the app's language", () => {
     }
   });
 
+  it("puts the emoji an English word names first in English, as in the other languages", () => {
+    // In English every match tied and only where the word first appeared ranked it: "car" found 🥕 Carrot first, "sun"
+    // 😎, "moon" 🥮 Moon Cake, and ❤️ came 7th for "heart". (🌔's id is "moon".)
+    for (const [word, native] of [["car", "🚗"], ["sun", "☀️"], ["heart", "❤️"], ["moon", "🌔"]]) {
+      expect(searchEmoji(word!, "en")[0], word).toBe(emojiOf(native!));
+    }
+    expect(searchEmoji("rain", "en").slice(0, 3)).not.toContain(emojiOf("🧠"));
+    expect(searchEmoji("party", "en")[0]).toBe(emojiOf("🥳"));
+  });
+
   it("still puts the app language's own words first in Japanese and Chinese, where they are not split by spaces", async () => {
     await loadEmojiNames("ja");
     await loadEmojiNames("zh");
