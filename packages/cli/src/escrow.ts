@@ -117,11 +117,16 @@ function parseEvidenceSpecs(raw: readonly string[]): EscrowEvidenceWire[] {
   return evidence;
 }
 
-function checkApprovalOutcome<T extends { status: string; preview?: unknown }>(res: T, action: string): T {
+function checkApprovalOutcome<T extends { status: string; preview?: { feeSats?: number } }>(res: T, action: string): T {
   if (res.status === "approval_required") {
+    // A deposit's confirm can name the fee shown, so the wallet never sends it at a higher one (`escrow.fund` `maxFee`).
+    const confirm =
+      action === "fund" && typeof res.preview?.feeSats === "number"
+        ? `--confirm --max-fee ${res.preview.feeSats}`
+        : "--confirm";
     throw new CliError(
       "confirm",
-      `Owner approval required for escrow ${action}: configure escrowOwnerChat (WISP 406) or pass --confirm`,
+      `Owner approval required for escrow ${action}: configure escrowOwnerChat (WISP 406) or pass ${confirm}`,
       res.preview ? { preview: res.preview } : undefined,
     );
   }
@@ -247,6 +252,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
         autoApproveSats: params.autoApproveSats !== undefined ? num(params, "autoApproveSats", 0, { min: 0, whole: true }) : undefined,
         approvalId: str(params, "approvalId"),
         confirmedOwner: bool(params, "confirm"),
+        maxFeeSats: params.maxFee !== undefined ? num(params, "maxFee", 0, { min: 0, whole: true }) : undefined,
         waitForApproval: bool(params, "waitApproval"),
         approvalTimeoutMs: timeoutSec * 1000,
       });

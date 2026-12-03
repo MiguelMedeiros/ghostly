@@ -625,6 +625,60 @@ describe("Role-aware interactive actions, QR funding sheet, WISP 406 confirmatio
     });
   });
 
+  it("confirms a deposit up to the fee its preview showed, and shows the new fee to confirm again when the wallet now asks more", async () => {
+    const joinedCard = makeCard({ state: "joined" });
+    const joinedView = makeView(joinedCard, { state: "joined", myRole: "buyer" });
+    const fundCalls: { confirmedOwner?: boolean; maxFeeSats?: number }[] = [];
+    // What the wallet asks at each preparation: 210 for the preview, 260 at the first confirm, 250 at the second.
+    const fees = [210, 260, 250];
+
+    const { user, engine } = renderApp(<EscrowCard card={joinedCard} linkId="group:grp_test" />);
+    engine.setState({ links: [linkView()], groups: [] });
+    engine.on("escrowStatus", () => joinedView);
+    engine.on("escrowFund", (params) => {
+      fundCalls.push(params);
+      const feeSats = fees.shift()!;
+      if (!params.confirmedOwner || (params.maxFeeSats !== undefined && feeSats > params.maxFeeSats)) {
+        return {
+          status: "approval_required",
+          escrow: joinedView,
+          preview: {
+            escrowId: joinedCard.id,
+            action: "fund",
+            network: "signet",
+            amountSats: 85_000,
+            feeSats,
+            outputs: [{ address: DERIVED_SIGNET.address, sats: 85_000 }],
+          },
+        } satisfies EscrowActionResult;
+      }
+      return {
+        status: "completed",
+        escrow: makeView(joinedCard, { state: "funded_mempool", confirmations: 0 }),
+        txid: "11".repeat(32),
+      } satisfies EscrowActionResult;
+    });
+
+    await user.click(await screen.findByTestId("escrow-action-fund"));
+    const modal = screen.getByTestId("escrow-fund-modal");
+    await user.click(within(modal).getByTestId("escrow-fund-wallet-btn"));
+    expect(await within(modal).findByTestId("escrow-fund-preview-fee")).toHaveTextContent("210 sats");
+
+    // The confirm names the fee shown; the wallet asks more now, so the sheet shows that fee and asks again.
+    await user.click(within(modal).getByTestId("escrow-wisp406-approve"));
+    await waitFor(() => expect(within(modal).getByTestId("escrow-fund-preview-fee")).toHaveTextContent("260 sats"));
+    expect(fundCalls[1]).toMatchObject({ confirmedOwner: true, maxFeeSats: 210 });
+    expect(screen.getByTestId("escrow-fund-modal")).toBeVisible();
+
+    // Confirmed at 260, a deposit priced at 250 goes out.
+    await user.click(within(modal).getByTestId("escrow-wisp406-approve"));
+    await waitFor(() => expect(screen.queryByTestId("escrow-fund-modal")).toBeNull());
+    expect(fundCalls).toHaveLength(3);
+    expect(fundCalls[2]).toMatchObject({ confirmedOwner: true, maxFeeSats: 260 });
+    // The first ask carries no cap: nothing was shown yet.
+    expect(fundCalls[0]).not.toHaveProperty("maxFeeSats");
+  });
+
   it.each(LANGUAGE_OPTIONS.map((o) => o.value))(
     "%s: the fund button and the funding sheet of a Mutinynet escrow name Mutinynet, never Signet",
     async (lang) => {

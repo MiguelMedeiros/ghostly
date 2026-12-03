@@ -258,6 +258,11 @@ export interface EscrowFundRequest {
   autoApproveSats?: number;
   approvalId?: string;
   confirmedOwner?: boolean;
+  /**
+   * With `confirmedOwner`: the miner fee the confirmed preview showed, the most this deposit may pay. One the wallet now
+   * prices higher is not sent: the call answers `approval_required` again with the new fee. Left out, no such cap.
+   */
+  maxFeeSats?: number;
   waitForApproval?: boolean;
   approvalTimeoutMs?: number;
 }
@@ -2554,6 +2559,7 @@ export class EscrowOps {
     autoApproveSats?: number;
     approvalId?: string;
     confirmedOwner?: boolean;
+    maxFeeSats?: number;
     waitForApproval?: boolean;
     approvalTimeoutMs?: number;
   }): Promise<
@@ -2759,8 +2765,12 @@ export class EscrowOps {
       };
     }
 
-    // Without `ownerChat`, require explicit interactive human `--confirm` (`confirmedOwner === true`).
-    if (params.confirmedOwner === true) {
+    // Without `ownerChat`, require explicit interactive human `--confirm` (`confirmedOwner === true`). A confirm that
+    // names the fee it was shown (`maxFeeSats`) holds only for a fee no higher: a higher one is shown and asked again.
+    if (
+      params.confirmedOwner === true &&
+      (params.maxFeeSats === undefined || params.feeSats <= params.maxFeeSats)
+    ) {
       return { outcome: "approved" };
     }
     return {
@@ -3266,6 +3276,9 @@ export class EscrowOps {
     if (!Number.isSafeInteger(depositSats) || depositSats < ESCROW_LIMITS.dustSats) {
       throw new PlsEscrowError("dust_amount", `Deposit amount (${depositSats} sats) is below 546-sat dust floor`);
     }
+    if (params.maxFeeSats !== undefined && (!Number.isSafeInteger(params.maxFeeSats) || params.maxFeeSats < 0)) {
+      throw new PlsEscrowError("amount_out_of_range", "maxFeeSats must be a non-negative integer");
+    }
 
     // Pre-validate `--tx-hex` (or active wallet availability) BEFORE `enforceOwnerApprovalGate` so bad calls never consume an approval!
     let foundVout = 0;
@@ -3361,6 +3374,7 @@ export class EscrowOps {
         autoApproveSats: params.autoApproveSats,
         approvalId: params.approvalId,
         confirmedOwner: params.confirmedOwner,
+        maxFeeSats: params.maxFeeSats,
         waitForApproval: params.waitForApproval,
         approvalTimeoutMs: params.approvalTimeoutMs,
       });
