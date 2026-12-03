@@ -14,7 +14,7 @@
     "copyAddress": "Copy Taproot Address",
     "copyHash": "Copy SHA-256",
     "cosignBroadcast": "Co-sign & Broadcast",
-    "fundEscrow": "Fund Signet Escrow",
+    "fundEscrow": "Fund {{network}} Escrow",
     "fundFromWallet": "Fund from Testnet Wallet",
     "joinArbitrator": "Join as Arbitrator",
     "joinBuyer": "Join as Buyer",
@@ -136,9 +136,9 @@
   "fund": {
     "amountExact": "Exact deposit: {{sats}} test sats",
     "broadcastRaw": "Broadcast Raw Tx",
-    "faucetHint": "Testnet only: get free test coins from the {{network}} faucet or scan with a Signet Taproot wallet.",
+    "faucetHint": "Testnet only: get free test coins from the {{network}} faucet or scan with a {{network}} Taproot wallet.",
     "faucetLink": "Open {{network}} Faucet",
-    "modalTitle": "Fund Signet Taproot Escrow",
+    "modalTitle": "Fund {{network}} Taproot Escrow",
     "qrTitle": "Verified 2-of-3 Taproot escrow address QR",
     "rawTxLabel": "Or broadcast signed raw funding transaction (hex)",
     "rawTxPlaceholder": "020000000001..."

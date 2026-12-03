@@ -292,8 +292,7 @@
     "home": {
       "bark": "Uma saída ou um envio ainda em aberto lá não pode ser concluído aqui.",
       "fedimint": "Aqui ela é recuperada da federação; essa recuperação ainda não foi testada.",
-      "line": "{{wallet}} fica em {{device}}. Depois da remoção, ela abre aqui.",
-      "usdt": "O envio fica desativado aqui até você confirmar a última transação dela na blockchain."
+      "line": "{{wallet}} fica em {{device}}. Depois da remoção, ela abre aqui."
     },
     "later": "{{size}} de arquivos grandes ainda estão só em {{device}}.",
     "laterNext": "Eles vêm quando os dois dispositivos estão ligados. Se você remover antes, eles se perdem.",
@@ -397,8 +396,7 @@
       "home": {
         "bark": "Uma saída ou um envio ainda em aberto aqui não pode ser concluído sem isso.",
         "fedimint": "Seus outros dispositivos a recuperam da federação; essa recuperação ainda não foi testada.",
-        "line": "{{wallet}} fica neste dispositivo. O que ela guarda aqui não está nos seus outros dispositivos.",
-        "usdt": "Seus outros dispositivos não podem enviar dela até você confirmar a última transação dela na blockchain."
+        "line": "{{wallet}} fica neste dispositivo. O que ela guarda aqui não está nos seus outros dispositivos."
       },
       "removing": "Removendo…",
       "title": "Remover {{name}} deste dispositivo?"

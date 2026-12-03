@@ -428,6 +428,72 @@ describe("CashuWallet Layer 1 withdrawal UI, BDK 1-tap target, fee breakdown, an
     expect(await screen.findByTestId("cashu-onchain-quote")).toBeInTheDocument();
   });
 
+  it("says a mint without NUT-05 onchain can't pay out to Bitcoin directly, with Lightning as the way on", async () => {
+    const quoteSpy = vi.fn(async () => {
+      throw Object.assign(
+        new Error(
+          "This Cashu mint can't pay out to Bitcoin Layer 1 directly (no NUT-05 method=onchain), and no swap service is configured for Bitcoin network \"mutinynet\": use a mint that pays out on-chain, or send over Lightning",
+        ),
+        { name: "CashuOnchainSwapError", code: "unsupported_onchain_melt" },
+      );
+    });
+    const { user } = renderCashuCard("testnet", { quoteCashuToOnchain: quoteSpy });
+    await user.click(screen.getByRole("tab", { name: "Send" }));
+    fireEvent.change(screen.getByTestId("wallet-pay-input"), { target: { value: TESTNET_BECH32 } });
+    await user.type(screen.getByTestId("cashu-onchain-amount"), "5000");
+    await user.click(screen.getByTestId("cashu-onchain-quote-btn"));
+    const notice = await screen.findByTestId("cashu-onchain-error");
+    expect(notice).toHaveTextContent("This mint can't pay out to Bitcoin directly.");
+    expect(notice).toHaveTextContent("Use a mint that pays out on-chain, or send over Lightning.");
+    expect(notice).not.toHaveTextContent("Could not prepare Bitcoin withdrawal.");
+    expect(quoteSpy).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("cashu-onchain-quote")).toBeNull();
+  });
+
+  it.each([
+    ["testnet", [mint(TEST_MINTS[0]!, 30_000), mint("http://127.0.0.1:3338", 40_000)], TESTNET_BECH32],
+    // A Mainnet card leaves the test mint's sats out, however many it holds.
+    ["mainnet", [mint(REAL_MINT, 30_000), mint("https://mint.second.example", 40_000), mint(TEST_MINTS[0]!, 90_000)], MAINNET_BECH32],
+  ] as const)("on %s, Max asks for what one mint holds: a withdrawal is paid from a single mint", async (network, mints, address) => {
+    const quoteSpy = vi.fn(async () => makeNut05Quote(network, address, 39_000));
+    const balance = mints.reduce((sum, m) => sum + m.balance, 0);
+    const { user } = renderCashuCard(network, { quoteCashuToOnchain: quoteSpy }, { mints: [...mints], balance });
+    await user.click(screen.getByRole("tab", { name: "Send" }));
+    fireEvent.change(screen.getByTestId("wallet-pay-input"), { target: { value: address } });
+    expect(screen.getByTestId("cashu-onchain-balance")).toHaveTextContent("70,000");
+
+    await user.click(screen.getByTestId("cashu-onchain-max"));
+    expect(screen.getByTestId("cashu-onchain-amount")).toHaveValue("40000");
+    await user.click(screen.getByTestId("cashu-onchain-quote-btn"));
+    await waitFor(() => expect(quoteSpy).toHaveBeenCalledTimes(1));
+    expect(quoteSpy).toHaveBeenCalledWith(expect.objectContaining({ amountSats: 40_000, amountMode: "send" }));
+  });
+
+  it.each([
+    ["one mint", "Not enough spendable Cashu sats at mint-c.example (need 50620 sats, have 45000 sats)"],
+    [
+      "several mints",
+      "No one Cashu mint that pays out on-chain holds enough for this withdrawal: the fullest has 45000 sats (mint-a.example 40000, mint-c.example 45000)",
+    ],
+  ])("says not enough sats at one mint (%s), naming the most one that can pay holds, instead of the generic failure", async (_case, message) => {
+    const quoteSpy = vi.fn(async () => {
+      throw Object.assign(
+        new Error(message),
+        { name: "CashuOnchainSwapError", code: "insufficient_funds" },
+      );
+    });
+    const { user } = renderCashuCard("testnet", { quoteCashuToOnchain: quoteSpy });
+    await user.click(screen.getByRole("tab", { name: "Send" }));
+    fireEvent.change(screen.getByTestId("wallet-pay-input"), { target: { value: TESTNET_BECH32 } });
+    await user.type(screen.getByTestId("cashu-onchain-amount"), "50000");
+    await user.click(screen.getByTestId("cashu-onchain-quote-btn"));
+    const notice = await screen.findByTestId("cashu-onchain-error");
+    expect(notice).toHaveTextContent("Not enough sats at one mint for this withdrawal.");
+    expect(notice).toHaveTextContent(/the most one that can pay it holds is 45,000 (test )?sats/i);
+    expect(notice).not.toHaveTextContent("Could not prepare Bitcoin withdrawal.");
+    expect(notice).not.toHaveTextContent("This mint can't pay out to Bitcoin directly.");
+  });
+
   it("preserves continuous keyboard focus across BDK pill, Review withdrawal, Cancel, Withdraw, and Done without dropping to BODY", async () => {
     const quoteSpy = vi.fn(async () => makeBoltzQuote("testnet", TESTNET_TAPROOT, "bdk", 25_000));
     const withdrawSpy = vi.fn(

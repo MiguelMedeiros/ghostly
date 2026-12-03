@@ -165,6 +165,11 @@ export interface StoredLink {
    * from before it was kept: read from the history once, then kept. An app from before leaves it as it is.
    */
   reactionsLast?: number;
+  /**
+   * The reaction the chat list shows, by its message, who, emoji and time (its line is read from that row): a start
+   * reads only the newest messages, and one to an older message is found here. Absent: none shown, or from before it was kept.
+   */
+  reactionShown?: Pick<ReactionNote, "message" | "by" | "emoji" | "at">;
   /** The contact's reactions to messages not here yet, confirmed to them: kept here until their message lands or their wait ends. */
   reactionsWaiting?: WaitingReaction[];
   /** The chat's pinned message (WISP 400 § Pinned message): the latest pin, either side's; `id` "" once unpinned. */
@@ -335,6 +340,8 @@ export interface StoredGroup {
   quotesIndexed?: true;
   /** Set once >500 unresolved incoming replies evicted older entries (`GroupLight`). */
   unresolvedQuotesOverflowed?: true;
+  /** The reaction the chat list shows, as a 1:1 chat keeps it (`StoredLink.reactionShown`, `GroupLight`). */
+  reactionShown?: Pick<ReactionNote, "message" | "by" | "emoji" | "at">;
   /**
    * Where `state.seq` was raised to when `state` was last written whole (`engine/groupRows.ts`), in epoch `e`: the numbers
    * below `n` are this app's to send at, and the group's small row (`GroupLive`) says how far it went. An app from before
@@ -383,6 +390,7 @@ export interface GroupLight {
   unresolvedQuotes?: Record<string, string[]>;
   quotesIndexed?: true;
   unresolvedQuotesOverflowed?: true;
+  reactionShown?: StoredGroup["reactionShown"];
   of?: string;
 }
 

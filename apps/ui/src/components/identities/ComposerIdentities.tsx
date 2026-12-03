@@ -165,7 +165,8 @@ export function IdentityPicker({ peerKey, contact, initial, onManage, onAdding, 
     return () => clearTimeout(timer);
   }, [done, turnBack]);
   useEffect(() => { if (side === "cards") setDone(null); }, [side]);
-  const now = Math.floor(Date.now() / 1000);
+  // Not cut to the second: the proof clock ticks a millisecond past a proof's line, and the card must be past it too.
+  const now = Date.now() / 1000;
   const connected = !!link?.connected;
   const unsupported = connected && !ids?.support;
   const providers = addableProviders().map(p => p.id);

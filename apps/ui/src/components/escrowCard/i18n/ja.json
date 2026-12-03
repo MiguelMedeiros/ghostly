@@ -14,7 +14,7 @@
     "copyAddress": "Taprootアドレスをコピー",
     "copyHash": "SHA-256をコピー",
     "cosignBroadcast": "共同署名して送信",
-    "fundEscrow": "Signetエスクローへ入金",
+    "fundEscrow": "{{network}}エスクローへ入金",
     "fundFromWallet": "Testnetウォレットから入金",
     "joinArbitrator": "仲裁人として参加",
     "joinBuyer": "買い手として参加",
@@ -136,9 +136,9 @@
   "fund": {
     "amountExact": "正確な入金額: {{sats}} テストsats",
     "broadcastRaw": "生トランザクション送信",
-    "faucetHint": "Testnet専用: {{network}} フォーセットから無料テストコインを取得するか、Signet Taprootウォレットでスキャンしてください。",
+    "faucetHint": "Testnet専用: {{network}} フォーセットから無料テストコインを取得するか、{{network}} Taprootウォレットでスキャンしてください。",
     "faucetLink": "{{network}} フォーセットを開く",
-    "modalTitle": "Signet Taproot エスクロー入金",
+    "modalTitle": "{{network}} Taproot エスクロー入金",
     "qrTitle": "検証済み 2-of-3 Taproot エスクローアドレス QR",
     "rawTxLabel": "または署名済み生トランザクション (hex) を送信",
     "rawTxPlaceholder": "020000000001..."

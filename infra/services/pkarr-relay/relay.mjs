@@ -38,6 +38,11 @@ const TIMER_MAX_MS = 2 ** 31 - 1
 const SNAPSHOT_HIGH_WATER_BYTES = 64 * 1024
 /** Minimum interval (ms) before one address may make room at the global push connection cap again. */
 const ROOM_MS = 10_000
+/**
+ * Longest gap (ms) between SSE keepalive comments, whatever `pingMs`: the app takes an SSE stream with no byte past this
+ * (core `PUSH_SSE_KEEPALIVE_MS`) as dead at a return to the app, and past its 75 s idle timeout at any time.
+ */
+const SSE_KEEPALIVE_MAX_MS = 30_000
 
 export const DEFAULT_LIMITS = Object.freeze({
   /** Maximum keys allowed in a single Batch GET or Batch PUT request. */
@@ -995,38 +1000,55 @@ export function startRelay ({
     const writes = cmp === 'newer' ? prevWrites + 1 : Math.max(1, prevWrites)
     const promote = writes >= 2 || keySubscribers.has(key)
     highWater.set(key, { seq: verified.seq, payloadHash: sha256(verified.payload), writes }, { promote })
-    cache.set(key, {
+    const entry = {
       payload: verified.payload,
       seq: verified.seq,
       writes,
       storedAt: nowMono,
       fetchedAt: nowMono,
-    }, { promote })
+    }
+    cache.set(key, entry, { promote })
     if (cmp === 'newer') {
-      fanoutUpdate(key, verified.seq, verified.payload)
+      fanoutUpdate(key, entry)
     }
     return { status: cmp, seq: verified.seq }
   }
 
-  function updateFrames (key, seq, payload) {
-    const packetB64 = payload.toString('base64')
-    const seqStr = seq.toString()
-    return {
-      wsFrame: JSON.stringify({ op: 'update', key, seq: seqStr, packet: packetB64 }),
-      sseFrame: `event: update\nid: ${seqStr}\ndata: ${JSON.stringify({ key, seq: seqStr, packet: packetB64 })}\n\n`,
+  // cache entry -> { ws, sse }: the update frames of one cached record (see updateFrame).
+  const entryFrames = new WeakMap()
+
+  /**
+   * The update frame of a cached record in the form one subscriber reads (`kind` 'ws' or 'sse'). It is built the
+   * first time a subscriber of that form needs it, then reused for every other subscriber of the key, by the cached
+   * snapshot and the live fan-out alike, so a reconnect burst does not encode the same record once per subscriber.
+   * The frames hang off the cache entry object, which storeAndFanout replaces for every stored packet: a frame never
+   * outlives its record nor carries an older one.
+   */
+  function updateFrame (key, entry, kind) {
+    let frames = entryFrames.get(entry)
+    if (!frames) {
+      frames = { ws: null, sse: null }
+      entryFrames.set(entry, frames)
     }
+    if (frames[kind] === null) {
+      const seq = entry.seq.toString()
+      const packet = entry.payload.toString('base64')
+      frames[kind] = kind === 'ws'
+        ? JSON.stringify({ op: 'update', key, seq, packet })
+        : `event: update\nid: ${seq}\ndata: ${JSON.stringify({ key, seq, packet })}\n\n`
+    }
+    return frames[kind]
   }
 
-  function fanoutUpdate (key, seq, payload) {
+  function fanoutUpdate (key, entry) {
     const subs = keySubscribers.get(key)
     if (!subs || subs.size === 0) return
-    const { wsFrame, sseFrame } = updateFrames(key, seq, payload)
     const nowMono = monotonicNow()
     for (const sub of [...subs]) {
       // This frame carries the newest record, so a snapshot frame still queued for the key would only repeat it.
       sub.snapshot?.pending.delete(key)
-      recordSnapshotted(sub, key, seq, nowMono)
-      sub.sendUpdate(wsFrame, sseFrame)
+      recordSnapshotted(sub, key, entry.seq, nowMono)
+      sub.sendUpdate(updateFrame(key, entry, sub.kind))
       statsCounters.pushEventsSent++
     }
   }
@@ -1422,8 +1444,8 @@ export function startRelay ({
             continue
           }
         }
-        const { wsFrame, sseFrame } = updateFrames(key, hit.seq, hit.payload)
-        const outBytes = Buffer.byteLength(sub.kind === 'ws' ? wsFrame : sseFrame, 'utf8')
+        const frame = updateFrame(key, hit, sub.kind)
+        const outBytes = Buffer.byteLength(frame, 'utf8')
         const spend = egressBuckets.spend(sub.ip, outBytes, nowMono)
         if (!spend.ok) {
           // Pace on the per-IP byte bucket instead of dropping pending keys or emitting unsolicited errors.
@@ -1444,7 +1466,7 @@ export function startRelay ({
         snap.pending.delete(key)
         recordSnapshotted(sub, key, hit.seq, nowMono)
         snap.unflushed++
-        sub.write(wsFrame, sseFrame, flushed)
+        sub.write(frame, flushed)
         statsCounters.pushEventsSent++
       }
     } finally {
@@ -2188,7 +2210,7 @@ export function startRelay ({
       idleTimer: null,
       open: () => !res.writableEnded && !res.destroyed,
       buffered: () => res.writableLength,
-      write: (_wsFrame, sseFrame, flushed) => { res.write(sseFrame, flushed) },
+      write: (frame, flushed) => { res.write(frame, flushed) },
       dropSlow: () => {
         refusals.refuse('slow consumer')
         cleanup()
@@ -2199,13 +2221,13 @@ export function startRelay ({
         cleanup()
         if (!res.writableEnded && !res.destroyed) res.end()
       },
-      sendUpdate: (_wsFrame, sseFrame) => {
+      sendUpdate: (frame) => {
         if (!sub.open()) { cleanup(); return }
         if (res.writableLength > limits.wsQueuedBytes) {
           sub.dropSlow()
           return
         }
-        res.write(sseFrame)
+        res.write(frame)
       },
       ping: () => {
         if (!sub.open()) { cleanup(); return }
@@ -2214,6 +2236,9 @@ export function startRelay ({
           return
         }
         res.write(': ping\n\n')
+      },
+      keepalive: () => {
+        if (sub.open() && res.writableLength <= limits.wsQueuedBytes) res.write(': ping\n\n')
       },
       close: () => {
         cleanup()
@@ -2327,7 +2352,7 @@ export function startRelay ({
         idleTimer: null,
         open: () => ws.readyState === 1,
         buffered: () => ws.bufferedAmount,
-        write: (wsFrame, _sseFrame, flushed) => { ws.send(wsFrame, flushed) },
+        write: (frame, flushed) => { ws.send(frame, flushed) },
         dropSlow: () => {
           refusals.refuse('slow consumer')
           ws.close(1008, 'Slow consumer')
@@ -2339,13 +2364,13 @@ export function startRelay ({
           if (ws.readyState === 1) ws.close(1013, 'Connection capacity')
           else ws.terminate()
         },
-        sendUpdate: (wsFrame) => {
+        sendUpdate: (frame) => {
           if (ws.readyState !== 1) return
           if (ws.bufferedAmount > limits.wsQueuedBytes) {
             sub.dropSlow()
             return
           }
-          ws.send(wsFrame)
+          ws.send(frame)
         },
         ping: () => {
           if (ws.readyState !== 1) return
@@ -2499,6 +2524,13 @@ export function startRelay ({
     for (const sub of [...subscribers]) sub.ping()
   }, limits.pingMs)
   pingTimer.unref?.()
+  // A `pingMs` longer than the app waits for an SSE byte: keepalive comments in between (only `ping` drops the slow).
+  const keepaliveTimer = limits.pingMs > SSE_KEEPALIVE_MAX_MS
+    ? setInterval(() => {
+      for (const sub of subscribers) sub.keepalive?.()
+    }, SSE_KEEPALIVE_MAX_MS)
+    : null
+  keepaliveTimer?.unref?.()
 
   // Periodic upstream refresh of actively subscribed keys (when upstreams are configured).
   // Selects up to `upstreamRefreshMaxKeysPerCycle` due keys using per-IP fair round-robin so one IP subscribing to
@@ -2610,6 +2642,7 @@ export function startRelay ({
     server.once('error', error => {
       clearInterval(maintenanceTimer)
       clearInterval(pingTimer)
+      if (keepaliveTimer) clearInterval(keepaliveTimer)
       if (refreshTimer) clearInterval(refreshTimer)
       reject(error)
     })
@@ -2631,6 +2664,7 @@ export function startRelay ({
           stopping = true
           clearInterval(maintenanceTimer)
           clearInterval(pingTimer)
+          if (keepaliveTimer) clearInterval(keepaliveTimer)
           if (refreshTimer) clearInterval(refreshTimer)
 
           const wsClosers = []

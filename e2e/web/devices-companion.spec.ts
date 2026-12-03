@@ -23,6 +23,12 @@ test("pairs a companion peer over companion-sync/1, stays active on both sides, 
     peer("companion", { localStun: true }),
     peer("contact", { localStun: true }),
   ]);
+  // Each step of the companion link goes to the console, so a trace of a peer that stays disconnected after going online
+  // again names the one that stalled (a dial in its backoff, an offer never read, a handshake that never came).
+  for (const p of [app, companion]) {
+    await p.context.addInitScript(() => { (globalThis as { __ghostlyLinkTrace?: boolean }).__ghostlyLinkTrace = true; });
+    await p.page.evaluate(() => { (globalThis as { __ghostlyLinkTrace?: boolean }).__ghostlyLinkTrace = true; });
+  }
 
   // Pair companion and app via Profile -> Companion sync using ghostly-companion:v1:... pairing codes.
   await companion.page.goto("/#/profile");

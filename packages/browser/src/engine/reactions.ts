@@ -56,6 +56,9 @@ export type ReactionOutcome = "applied" | "stale" | "waiting" | "dropped";
 
 const isGroup = (chat: string) => chat.startsWith("group:");
 
+/** Messages per group member whose highest reaction number `Reactions.receive` remembers, to know a copy without a read. */
+const SEEN_PER_MEMBER = 64;
+
 /** How often a 1:1 chat is read whole for received reactions its rows' ids did not find (`Reactions.find`). */
 export const REACTION_LOOKUP_MS = 10_000;
 
@@ -71,6 +74,15 @@ export function latestReaction(messages: readonly StoredMessage[]): ReactionNote
     if (r.e && (!best || r.at > best.at)) best = note(message, by, r.e, r.at);
   }
   return best;
+}
+
+/** Every reaction that stands in `messages` but `shown`, oldest first: those a running engine showed before it, one after another. */
+export function reactionsBefore(messages: readonly StoredMessage[], shown: ReactionNote): ReactionNote[] {
+  const before: ReactionNote[] = [];
+  for (const message of messages) for (const [by, r] of Object.entries(message.reactions ?? {})) {
+    if (r.e && !(message.id === shown.message && by === shown.by)) before.push(note(message, by, r.e, r.at));
+  }
+  return before.sort((a, b) => a.at - b.at);
 }
 
 function note(message: StoredMessage, by: string, emoji: string, at: number): ReactionNote {
@@ -146,6 +158,11 @@ export class Reactions {
   private queue = Promise.resolve();
   /** A group member's reactions taken per window (chat and member key), as a paired chat's session limits them. */
   private readonly memberPace = new Map<string, ReactionWindow>();
+  /**
+   * Per group chat and member: the highest number taken per message, the newest `SEEN_PER_MEMBER`. On hubs a member's
+   * reaction comes once from each hub it has an edge with: the copy is stale before it spends a place in the window.
+   */
+  private readonly seen = new Map<string, Map<string, number>>();
   /** Per group chat, per member: its reactions past the window, by message, waiting for room (`hold`). */
   private readonly held = new Map<string, Map<string, Map<string, WireReaction>>>();
   private readonly heldTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -238,7 +255,16 @@ export class Reactions {
       let pace = this.memberPace.get(key);
       if (!pace) this.memberPace.set(key, pace = new ReactionWindow(REACTION_LIMITS.receive, REACTION_LIMITS.windowMs, () => this.now()));
       // Behind those that wait already, so a member's reactions are taken in the order they came.
-      if (this.held.get(chat)?.has(by) || !pace.take()) return Promise.resolve(this.hold(chat, by, reaction, pace));
+      if (this.held.get(chat)?.has(by)) return Promise.resolve(this.hold(chat, by, reaction, pace));
+      let seen = this.seen.get(key);
+      if (!seen) this.seen.set(key, seen = new Map());
+      if (!reactionIsNewer(seen.has(reaction.id) ? { n: seen.get(reaction.id)! } : undefined, reaction.n)) return Promise.resolve("stale");
+      if (!pace.take()) return Promise.resolve(this.hold(chat, by, reaction, pace));
+      seen.delete(reaction.id);
+      seen.set(reaction.id, reaction.n);
+      if (seen.size > SEEN_PER_MEMBER) seen.delete(seen.keys().next().value!);
+      // One already shown (a copy the newest above no longer holds) gives its place back.
+      return this.take(chat, by, reaction).then(outcome => { if (outcome === "stale") pace.giveBack(); return outcome; });
     }
     return this.take(chat, by, reaction);
   }
@@ -296,7 +322,7 @@ export class Reactions {
       // Unless a higher one took its place while the last was applied.
       if (waiting.get(id) !== reaction) continue;
       waiting.delete(id);
-      await this.take(chat, by, reaction).catch(() => {});
+      if (await this.take(chat, by, reaction).catch(() => null) === "stale") pace.giveBack();
     }
     if (waiting.size) { this.takeLater(chat, by, pace); return; }
     if (group.get(by) === waiting) group.delete(by);
@@ -424,6 +450,7 @@ export class Reactions {
   /** A chat is gone: nothing waits for it any more, and my highest number in it is read again if it comes back. */
   forget(chat: string): void {
     this.dropHeld(chat);
+    for (const key of this.seen.keys()) if (key.startsWith(`${chat}\n`)) this.seen.delete(key);
     this.waiting.delete(chat);
     this.last.delete(chat);
     this.joined.delete(chat);

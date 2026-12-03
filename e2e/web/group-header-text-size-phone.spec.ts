@@ -2,10 +2,9 @@ import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../support/fixtures";
 
 /**
- * An open group's header on a 375px phone at 150% of the browser's text size. The name is 15px at any text size, but
- * Back, the connection, Share link and ⋮ were sized in rem and grew with it, and took the row: the name had 23px left
- * ("C…"), and the members line under it, at least 66px wide, ran under the connection button, which took its taps.
- * Those stay their size now, as in a 1:1 chat's header (chat-header-text-size-phone.spec.ts).
+ * An open group's header on a 375px phone at 150% of the browser's text size. The name is 15px at any text size, and on
+ * a phone header (`usePhoneHeader`) Share link moves into ⋮ so the row keeps Back, the picture, the name, the
+ * connection, the call and ⋮, each sized in px as in a 1:1 chat's header (chat-header-text-size-phone.spec.ts).
  */
 const PHONE = { width: 375, height: 667 };
 
@@ -43,9 +42,11 @@ test("on a 375px phone at 150% text size an open group's header shows its name, 
     const name = page.getByTestId("group-name");
     await expect(name).toBeVisible();
     const measured = await room(name);
+    test.info().annotations.push({ type: `room:${language}`, description: JSON.stringify(measured) });
     expect.soft(measured.whole, `${language} group-name: ${JSON.stringify(measured)}`).toBeLessThanOrEqual(measured.shown);
-    // Every header button is whole, a 44px target, and on the screen.
-    for (const id of ["chat-back", "group-connection-options", "group-share", "group-options"]) {
+    // Share link is a row of ⋮ on a phone; Back, the connection and ⋮ stay whole, 44px targets on the screen.
+    await expect(page.getByTestId("group-share")).toHaveCount(0);
+    for (const id of ["chat-back", "group-connection-options", "group-options"]) {
       const box = (await page.getByTestId(id).first().boundingBox())!;
       expect.soft(Math.min(box.width, box.height), `${language} ${id}`).toBeGreaterThanOrEqual(44);
       expect.soft(box.x, `${language} ${id}`).toBeGreaterThanOrEqual(0);
@@ -57,5 +58,13 @@ test("on a 375px phone at 150% text size an open group's header shows its name, 
       const box = line.getBoundingClientRect();
       return line.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
     }), `${language}: the members line under a button`).toBe(true);
+    // Opening ⋮ shows Share link as a 44px target and closes cleanly on Escape.
+    await page.getByTestId("group-options").click();
+    const menu = page.getByTestId("group-options-menu");
+    const share = menu.getByTestId("group-share");
+    await expect(share).toBeVisible();
+    expect.soft((await share.boundingBox())!.height, `${language} group-share row`).toBeGreaterThanOrEqual(44);
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
   }
 });

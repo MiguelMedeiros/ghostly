@@ -147,7 +147,8 @@ export function AddAppDialog({ onClose, onStoreAdded, onInstalled }: { onClose: 
         {store && (
           <div className="space-y-3" data-testid="apps-add-store">
             <div className="bg-surface rounded-xl px-4 py-3 space-y-1">
-              <p dir="auto" className="text-sm text-text-primary [overflow-wrap:anywhere]">{store.name}</p>
+              {/* In its own direction, but at the card's start, above the line under it: a Latin name sat at the far left in Arabic. */}
+              <p dir="auto" className="text-match-parent text-sm text-text-primary [overflow-wrap:anywhere]">{store.name}</p>
               <p className="flex flex-wrap items-center gap-x-2 text-xs text-text-muted">
                 <span>{store.kind === "indexed" ? t("apps.store.indexed") : t("apps.store.curated")}</span>
                 <span>{t("apps.store.count", { count: store.apps })}</span>

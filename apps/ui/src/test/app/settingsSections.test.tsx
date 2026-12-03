@@ -1,4 +1,4 @@
-import { screen, within } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 import { Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LockScreenProvider } from "../../contexts/LockScreenContext";
@@ -202,6 +202,31 @@ describe("Settings on a phone", () => {
     await user.click(results[0]);
     expect(where()).toBe("/settings/network");
   });
+
+  // The Desktop reaches HyperDHT itself: Network has no HyperDHT relay field there, unless Hide my IP is on.
+  it("finds the HyperDHT relay only where Network shows its field", async () => {
+    windowIs(true);
+    const { engine, user } = renderSettings();
+    const desktop = { protocol: "Mainline DHT (BEP44) — Direct UDP", relays: [], direct: true };
+    act(() => engine.update({ transport: desktop, settings: { relays: ["https://pkarr.pubky.org"] } }));
+    await user.click(screen.getByRole("button", { name: "Settings tab" }));
+    await user.type(screen.getByTestId("settings-search"), "hyperdht");
+    expect(screen.getByTestId("settings-search-empty")).toHaveTextContent("No settings match");
+
+    act(() => engine.update({ settings: { relays: ["https://pkarr.pubky.org"], relayOnly: true } }));
+    const results = screen.getAllByTestId("settings-search-result");
+    expect(results).toHaveLength(1);
+    expect(results[0]).toHaveTextContent("HyperDHT relay");
+    await user.click(results[0]);
+    expect(where()).toBe("/settings/network");
+    expect(screen.getByTestId("network-hyperdht-relay")).toBeInTheDocument();
+
+    // A browser always has it.
+    await user.click(screen.getByTestId("page-back"));
+    act(() => engine.update({ transport: { protocol: "Pkarr relays (HTTP) → Mainline DHT (BEP44)", relays: [] }, settings: { relays: ["https://pkarr.pubky.org"] } }));
+    await user.type(screen.getByTestId("settings-search"), "hyperdht");
+    expect(screen.getAllByTestId("settings-search-result")[0]).toHaveTextContent("HyperDHT relay");
+  });
 });
 
 describe("Password found by the search", () => {
@@ -260,6 +285,25 @@ describe("Settings on a wide screen", () => {
     expect(screen.getByTestId("settings-index-privacy")).toHaveAttribute("aria-current", "true");
     // Still the whole page.
     expect(screen.getByTestId("settings-sounds")).toBeInTheDocument();
+  });
+
+  // The result picked leaves with the search's list: its section's title takes the focus, as a phone's section screen does.
+  it("with the keys: an option found by the search gives the focus to its section's title, not to the page", async () => {
+    windowIs(false);
+    const { user } = renderSettings("/settings");
+    for (const search of ["settings-index-search", "settings-page-search-field"]) {
+      await user.type(screen.getByTestId(search), "my IP");
+      screen.getByTestId("settings-search-result").focus();
+      await user.keyboard("{Enter}");
+      expect(where()).toBe("/settings/network");
+      expect(screen.queryByTestId("settings-search-result")).not.toBeInTheDocument();
+      expect(screen.getByRole("heading", { level: 2, name: "Network" }), search).toHaveFocus();
+    }
+    // Found again in the section already picked (no new address): the same.
+    await user.type(screen.getByTestId("settings-index-search"), "turn");
+    screen.getAllByTestId("settings-search-result").find((row) => row.textContent?.includes("TURN"))!.focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("heading", { level: 2, name: "Network" })).toHaveFocus();
   });
 
   it("with the keys: Clear and Delete all chats' confirms take the focus in, and their Cancel gives it back to the button", async () => {

@@ -121,6 +121,7 @@ import { useIncomingCallNotice } from "../hooks/useIncomingCallNotice";
 import { useChatLink } from "../hooks/useChatLink";
 import { useSameValue } from "../hooks/useSameValue";
 import { useHandler } from "../hooks/useHandler";
+import { Notice } from "../components/ui/Notice";
 import { useEngineValue } from "../lib/engineState";
 import { useTypingSender } from "../hooks/useTyping";
 import { ChatSubtitle } from "../components/TypingIndicator";
@@ -520,15 +521,17 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
    * Nothing is sent — the contact keeps what it has.
    *
    * A message of mine still waiting to be sent (Cancel sending) is the engine's to send: it goes from the chat only
-   * once the engine took the delete. One refused (limited mode) stays, and the rejection says why under it.
+   * once the engine took the delete. One refused (limited mode) stays, and the rejection says why under it. So does any
+   * message the engine keeps while it is in limited mode, which refuses every delete (`kept`: not a line of the page's
+   * own, as a call's): gone here only, the engine's row stayed, found by the chat list's search and kept in an export.
    *
    * This and the other actions of a message row are one function each for the page's life, doing what the page says when
    * pressed: a row is drawn again only when what it shows changes (`MessageRow`), so it holds them from an earlier draw.
    */
-  const forgetMessage = useHandler(async (messageId: string, waiting = false): Promise<void> => {
+  const forgetMessage = useHandler(async (messageId: string, waiting = false, kept = false): Promise<void> => {
     // What plays from it stops with it, before its bubble leaves the screen and would hand it to the bar.
     stopPlayingMessages([messageId]);
-    if (waiting) {
+    if (waiting || (kept && engine.state?.limited)) {
       if (peerKey && platform) await platform.deleteMessage(peerKey, messageId);
       deleteMessage(messageId);
       forgetSentOriginal(sessionId, messageId);
@@ -916,15 +919,24 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   const cardRows = useMemo(() => pickCardRow(messages), [pickCardRow, messages]);
   const goingCards = useMemo(() => goingCardCount(cardEntries(cardRows)), [cardRows]);
   useEffect(() => { setTasksOpen(false); setShowMore(false); }, [sessionId]);
+  // A reaction or a pin the engine refuses (limited mode, a compatibility chat) shows nothing on the row: why is said
+  // in the chat's notice, as a group's, for the chat it was about (another chat opened on this page shows none).
+  const [refused, setRefused] = useState<{ sessionId: string; problem: Problem } | null>(null);
+  const refusal = refused?.sessionId === sessionId ? refused.problem : null;
+  const sayRefusal = (call: Promise<{ error?: string | null }>) => {
+    const about = sessionId;
+    setRefused(null);
+    void call.then(result => { if (result.error) throw new Error(result.error); }).catch(e => setRefused({ sessionId: about, problem: problemText(e, t) }));
+  };
   // Reactions (WISP 400 § Reactions): the engine keeps them and tells the contact; a failure leaves the chips as they were.
   const react = useHandler((messageId: string, emoji: string) => {
-    if (chatLink?.id) void engine.call("react", { linkId: chatLink.id, messageId, emoji }).catch(() => {});
+    if (chatLink?.id) sayRefusal(engine.call("react", { linkId: chatLink.id, messageId, emoji }));
   });
   const reactionName = useCallback((by: string) => by === "peer" ? lineName : by.slice(0, 8), [lineName]);
   // The pinned message (WISP 400 § Pinned message): one per chat; the engine keeps it and tells the contact.
   const pin = paired ? chatLink?.pin : undefined;
   const pinMessage = useHandler((messageId: string | undefined, remove: boolean = false) => {
-    if (chatLink?.id) void engine.call("pinMessage", { linkId: chatLink.id, messageId, remove }).catch(() => {});
+    if (chatLink?.id) sayRefusal(engine.call("pinMessage", { linkId: chatLink.id, messageId, remove }));
   });
   const pinRow = useHandler((message: ChatMessage) => pinMessage(message.id, replyTarget(message) === pin?.id));
   const saveRow = useHandler((messageId: string) => {
@@ -1319,6 +1331,9 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
       <ChatSearchBar search={search} nameOf={m => nameOf(m.sender === "me" ? "me" : "peer") ?? shownName} appCards={appCards} />
       {appHere && <ChatAppResumeSlot linkId={appHere} />}
       <PinnedBar pin={pin} index={quoteIndex} onUnpin={() => pinMessage(undefined, true)} returnFocus={optionsRef} appCards={appCards} installed={installed} />
+      {refusal && <div role="status" data-testid="chat-notice" className="px-4 py-2 text-xs bg-surface-alt text-text-secondary border-b border-border">
+        <Notice problem={refusal} className="text-xs" />
+      </div>}
       <EscrowBarSlot linkId={paired ? chatLink?.id : undefined} returnFocus={optionsRef} />
 
       <PeerServices peerPubKey={params.peerPubKeyB64} showLink={!paired} onManage={() => setShowServices(true)} />
@@ -1384,7 +1399,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
                 peerPubKey={params.peerPubKeyB64}
                 peerNick={contactNick}
                 contactName={isAnonymous ? "" : lineName}
-                onDelete={() => forgetMessage(row.message.id, row.message.sender === "me" && row.message.delivery === "waiting")}
+                onDelete={() => forgetMessage(row.message.id, row.message.sender === "me" && row.message.delivery === "waiting", row.message.sender !== "system")}
                 onDeleteForEveryone={paired && chatLink && removableForEveryone(row.message) ? () => removeForEveryone(row.message.id) : undefined}
                 // Only a paired chat carries replies; a compatibility chat's contact would see the text alone.
                 onReply={paired && replyTarget(row.message) ? () => { setEditing(null); setReplyingTo(row.message); } : undefined}

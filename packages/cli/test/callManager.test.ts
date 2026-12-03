@@ -1398,6 +1398,30 @@ describe("two call managers", { timeout: 60_000 }, () => {
     await b.calls.stopAll();
   });
 
+  // As the apps do (#9659): the contact answered, and their app died before the connection came up.
+  it("a contact whose app died after answering and who calls again while the call placed here connects: it ends, sends no hang-up, and their call rings", async () => {
+    const { a, b } = pairOfManagers();
+    b.calls.setAuto({ on: true, from: [], rate: 16000 });
+    // Their new call comes right behind their answer, before the connection is up here.
+    const heard = a.calls.onSignal.bind(a.calls);
+    a.calls.onSignal = (chat, json) => {
+      heard(chat, json);
+      const signal = parseCallSignal(json, Date.now());
+      if (signal?.t !== "a") return;
+      expect(a.calls.list()).toMatchObject([{ direction: "out", state: "connecting" }]);
+      heard(chat, heardCallSignal(JSON.stringify({ ...signal, t: "o", ts: signal.ts + 1000, o: undefined }), Date.now()));
+    };
+    await a.calls.start("chat-ab", {});
+    await until(() => a.events.find((e) => e.type === "call.incoming")).catch(diagnose(a, b));
+    expect(a.events.map((e) => e.type)).toEqual(["call.outgoing", "call.ended", "call.incoming"]);
+    expect(a.events.find((e) => e.type === "call.ended")).toMatchObject({ direction: "out", reason: "remote-hangup" });
+    // A hang-up would end their new call there as declined.
+    expect(signalsOf(a, "h")).toEqual([]);
+    expect(a.calls.list()).toMatchObject([{ direction: "in", state: "ringing" }]);
+    await a.calls.stopAll();
+    await b.calls.stopAll();
+  });
+
   it("a caller whose app died and who calls again starts over: the call answered here ends, sends no hang-up, and their call rings", async () => {
     const { a, b } = pairOfManagers();
     b.calls.setAuto({ on: true, from: [], rate: 16000 });
@@ -1521,6 +1545,36 @@ describe("two call managers", { timeout: 60_000 }, () => {
     expect(signalsOf(b, "a").map((s) => JSON.parse(s!).o)).toEqual([newer]);
     expect(b.events.map((e) => e.type)).toEqual(["call.incoming"]);
     expect(signalsOf(b, "h")).toEqual([]);
+    await a.calls.stopAll();
+    await b.calls.stopAll();
+  });
+
+  // A contact whose app offers again each time call answer makes a connection: up to MAX_REDIALS new ones, as an
+  // answered call's `reanswer`, not one per offer for as long as they come (the call has no timer until its answer goes out).
+  it("a caller who calls again at every connection call answer makes: it answers on at most MAX_REDIALS new ones", async () => {
+    let codecs = 0, made = 0, sent = 0;
+    let offerAgain: (() => void) | null = null;
+    // A connection's audio takes two codecs, its encoder then its decoder: once a connection, at its decoder.
+    const hooked = async () => {
+      const real = await loadCallStack();
+      if (typeof real === "string") return real;
+      return { ...real, opus: (rate: Parameters<CallStack["opus"]>[0]) => { if (++codecs % 2 === 0) offerAgain?.(); return real.opus(rate); } };
+    };
+    const { a, b } = pairOfManagers({ b: hooked });
+    await a.calls.start("chat-ab", {});
+    const first = await until(() => b.events.find((e) => e.type === "call.incoming")).catch(diagnose(a, b));
+    const [offer] = signalsOf(a, "o").map((s) => JSON.parse(s!));
+    offerAgain = () => {
+      if (b.calls.get(first.call as string).state !== "connecting") return;
+      made++;
+      // Stops past 3 x MAX_REDIALS, so a side with no bound still ends the test.
+      if (sent < 3 * MAX_REDIALS) b.calls.onSignal("chat-ba", heardCallSignal(JSON.stringify({ ...offer, ts: offer.ts + 1000 * ++sent }), Date.now()));
+    };
+    await expect(b.calls.answer(undefined, {})).resolves.toMatchObject({ call: first.call, state: "connecting" });
+    offerAgain = null;
+    expect(made).toBe(1 + MAX_REDIALS);
+    // The answer names the last offer it took.
+    expect(signalsOf(b, "a").map((s) => JSON.parse(s!).o)).toEqual([offer.ts + 1000 * MAX_REDIALS]);
     await a.calls.stopAll();
     await b.calls.stopAll();
   });

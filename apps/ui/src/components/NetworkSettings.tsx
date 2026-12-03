@@ -5,6 +5,7 @@ import { hyperdhtRelayProblem } from "@ghostly/browser/shared/hyperdhtRelay";
 import { pushRelayProblem } from "@ghostly/browser/shared/pushRelay";
 import { usePlatformValue } from "../hooks/useServicesPlatform";
 import { servicesPlatform } from "../lib/platform";
+import { offersHyperdhtRelay } from "../lib/settingsSections";
 import { useI18n } from "../contexts/I18nContext";
 import { Block, Field, FieldGrid, Row, Section } from "./layout";
 import { Switch } from "./wallet/ui";
@@ -128,9 +129,7 @@ export function NetworkSettings() {
   const edited = (...names: FieldName[]) => {
     if (names.some((name) => problems[name])) setProblems((now) => Object.fromEntries(Object.entries(now).filter(([name]) => !names.includes(name as FieldName))));
   };
-  // The Desktop runs HyperDHT itself and ignores the relay, except while "Hide my IP from contacts" is on: its
-  // HyperDHT then goes through the relay, as a browser's does.
-  const relaysHyperdht = !direct || network.relayOnly === true;
+  const relaysHyperdht = offersHyperdhtRelay(network);
 
   const save = async () => {
     setError("");

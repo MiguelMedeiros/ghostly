@@ -82,6 +82,27 @@ function classifyOnchainError(
   if (code === "fee_above_cap" || /exceeds send budget|Required Cashu spend|fee_above_cap/i.test(msg)) {
     return { title: t("wallet.cashu.onchain.feeAboveCap"), details: msg };
   }
+  if (code === "insufficient_funds") {
+    // A withdrawal is paid from one mint: the engine names what the fullest one that could pay it holds ("have N sats").
+    const most = /\bha(?:s|ve) (\d+) sats\b/.exec(msg);
+    return {
+      title: t("wallet.cashu.onchain.notEnoughAtOneMint"),
+      next: most
+        ? t("wallet.cashu.onchain.notEnoughAtOneMintMost", {
+            amount: formatAmount(Number(most[1]), t.language),
+            unit: unitFor(t, unit, Number(most[1])),
+          })
+        : t("wallet.cashu.onchain.notEnoughAtOneMintNext"),
+      details: msg,
+    };
+  }
+  if (code === "unsupported_onchain_melt") {
+    return {
+      title: t("wallet.cashu.onchain.mintNoOnchain"),
+      next: t("wallet.cashu.onchain.mintNoOnchainNext"),
+      details: msg,
+    };
+  }
   return {
     title: t("wallet.cashu.onchain.errorTitle"),
     next: t("wallet.cashu.onchain.errorNext"),
@@ -103,8 +124,9 @@ export function TxidInlineActions({
   explorerTestId: string;
 }) {
   const { t } = useI18n();
-  const { copied, copy } = useCopyKey(txid);
+  const { copied, failed, copy } = useCopyKey(txid);
   const explorerUrl = onchainExplorerTxUrl(txid, walletMode, bitcoinNetwork);
+  const copyFeedback = copied ? t("wallet.cashu.onchain.txidCopied") : failed ? t("common.notCopied") : "";
   return (
     <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs" data-testid="wallet-tx-txid">
       <span className="text-text-muted">{t("wallet.cashu.onchain.txidLabel")}:</span>
@@ -117,8 +139,11 @@ export function TxidInlineActions({
         data-testid={copyTestId}
         className="min-h-6 max-md:min-h-11 inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-medium text-accent bg-surface-alt hover:bg-surface-hover cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
       >
-        {copied ? t("wallet.cashu.onchain.txidCopied") : t("wallet.cashu.onchain.copyTxid")}
+        {copyFeedback || t("wallet.cashu.onchain.copyTxid")}
       </button>
+      <span role="status" className="sr-only">
+        {copyFeedback}
+      </span>
       {explorerUrl && (
         <a
           {...externalLinkProps(explorerUrl)}
@@ -137,6 +162,7 @@ export function CashuOnchainWithdrawPanel({
   state,
   target,
   spendableBalance,
+  maxSendSats,
   onClearTarget,
   onSwapCreated,
 }: {
@@ -144,6 +170,8 @@ export function CashuOnchainWithdrawPanel({
   state: WalletState;
   target: CashuOnchainTarget;
   spendableBalance: number;
+  /** The most one withdrawal can spend: it is paid from a single mint, so the fullest mint's balance. */
+  maxSendSats: number;
   onClearTarget: () => void;
   onSwapCreated: (swap: PendingOnchainSwapView) => void;
 }) {
@@ -413,13 +441,13 @@ export function CashuOnchainWithdrawPanel({
           <span className="text-text-muted">
             {t("wallet.send.balance", { amount: formatAmount(spendableBalance, t.language), unit })}
           </span>
-          {spendableBalance >= CASHU_ONCHAIN_LIMITS.minDustSats && (
+          {maxSendSats >= CASHU_ONCHAIN_LIMITS.minDustSats && (
             <FocusSafeButton
               type="button"
               data-testid="cashu-onchain-max"
               disabled={busy}
               onClick={() => {
-                setAmountText(String(spendableBalance));
+                setAmountText(String(maxSendSats));
                 setAmountMode("send");
                 setQuoteView(null);
                 setConfirming(false);

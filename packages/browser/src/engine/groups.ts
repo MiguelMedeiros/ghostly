@@ -68,7 +68,7 @@ export interface GroupsHost {
   /** Whether the link's connection is open, whatever the other app announces on it. Absent: not known. */
   linkOpen?(linkId: string): boolean;
   /** A group's history (or newest window when `partial` is true) as its load read it at start. */
-  loaded?(groupId: string, history: StoredMessage[], partial?: boolean): void;
+  loaded?(groupId: string, history: StoredMessage[], partial?: boolean): void | Promise<void>;
   /** A name for a contact chat, for the invitation. */
   contactName(linkId: string): string | undefined;
   /** Member key → edge link id, for the edges of this group that exist. */
@@ -1119,7 +1119,7 @@ export class Groups {
         if (group.invited) this.invited.set(group.id, new Set(Object.keys(group.invited)));
         const resolvedSummary = await resolveSummaryMarks(this.store, link, group, summary);
         loadMarksFromSummary(this.marks, group, resolvedSummary);
-        this.host.loaded?.(group.id, recent.messages, recent.more);
+        await this.host.loaded?.(group.id, recent.messages, recent.more);
         continue;
       }
       // Messages only, as while the app runs: a membership line or a payment's note moves neither the list nor unread.
@@ -1133,7 +1133,7 @@ export class Groups {
       if (!this.sessions.get(group.id)?.rowsRead) this.ownRows(group.id, history);
       if (group.invited) this.invited.set(group.id, new Set(Object.keys(group.invited)));
       loadMarks(this.marks, group, history);
-      this.host.loaded?.(group.id, history);
+      await this.host.loaded?.(group.id, history);
     }
     for (const id of this.sessions.keys()) this.reconcileEdges(id);
     await this.files?.load(all.map(g => g.id));
@@ -3058,12 +3058,23 @@ export class Groups {
       const direct = readReaction(raw);
       if (!direct || !rosterHas(session.roster, from) || from === session.myKey) return;
       member = from; reaction = direct;
-      const signed = session.signedReaction(raw);
-      if (signed?.member === from) this.hubs.passReaction(groupId, session, from, signed.frame);
+      // The edge is pinned to that member's key, so the reaction is its own without the signature: that is read only
+      // when a hub passes it on (`wantsReaction`). Read in every group, it was thrown away in all but those on hubs.
+      this.hubs.tookReaction(groupId, from, direct);
+      if (this.hubs.wantsReaction(groupId, from, direct)) {
+        const signed = session.signedReaction(raw);
+        if (signed?.member === from) this.hubs.passReaction(groupId, session, from, signed.frame);
+      }
     } else {
+      if (!this.hubs.enabled) return;
+      // Each hub I keep an edge with passes the same reaction on: a copy no newer than what I took of that member and
+      // message changes nothing, and is dropped before its signature costs a check. Any other is checked first.
+      const said = readReaction(raw);
+      if (!said || typeof raw.k !== "string" || !this.hubs.newerReaction(groupId, raw.k, said)) return;
       const signed = session.signedReaction(raw);
-      if (!signed || !this.hubs.enabled) return;
+      if (!signed) return;
       member = signed.member; reaction = signed.reaction;
+      this.hubs.tookReaction(groupId, member, reaction);
       this.hubs.passReaction(groupId, session, from, signed.frame);
     }
     await this.host.groupReaction?.(groupId, member, reaction);

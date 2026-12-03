@@ -550,14 +550,14 @@ export class Communities {
         if (group.community) this.attach(group.community, framed.map(m => ({ id: m.id, frame: m.frame as CommunityMessageFrame })));
         const resolvedSummary = await resolveSummaryMarks(this.store, link, group, summary);
         loadMarksFromSummary(this.marks, group, resolvedSummary);
-        this.host.loaded?.(group.id, recent.messages, recent.more);
+        await this.host.loaded?.(group.id, recent.messages, recent.more);
       } else {
         // Messages only, as while the app runs: a membership line or a payment's note moves neither the list nor unread.
         const history = await this.store.getMessages(MESSAGE_LINK(group.id));
         // The session hands on from the frames its messages' rows hold (`StoredMessage.frame`) too, not from its record alone.
         if (group.community) this.attach(group.community, history.flatMap(m => m.frame ? [{ id: m.id, frame: m.frame as CommunityMessageFrame }] : []));
         loadMarks(this.marks, group, history);
-        this.host.loaded?.(group.id, history);
+        await this.host.loaded?.(group.id, history);
       }
       // Admissions in flight did not survive the restart; a joiner keeps its side.
       for (const [, linkId] of this.host.entries(group.id)) if (group.joining?.linkId !== linkId) await this.host.closeEdge(linkId);

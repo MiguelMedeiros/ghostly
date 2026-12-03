@@ -85,6 +85,20 @@ describe("the amount", () => {
     expect(request()).toBeDisabled();
   });
 
+  it("says why an unclear amount turns Request and Send off: the line is an alert that describes the field", async () => {
+    const { user } = open({ withWallet: false });
+    await user.type(amount(), "12");
+    expect(amount()).not.toHaveAttribute("aria-describedby");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    await user.type(amount(), ".5");
+    expect(screen.getByRole("alert")).toHaveTextContent("Whole numbers only, like 1,234");
+    expect(amount()).toBeInvalid();
+    expect(amount()).toHaveAccessibleDescription("Whole numbers only, like 1,234");
+    await user.clear(amount());
+    expect(amount()).not.toHaveAttribute("aria-describedby");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
   it("takes decimals for USDT and requests in the token's smallest units, on the card's network", async () => {
     rememberRail("peer", "usdt:testnet");
     const { user, onRequest } = open();

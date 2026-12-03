@@ -234,10 +234,11 @@ export class CallManager {
     if (signal.t === "r" || (signal.t === "a" && signal.re !== undefined)) return;
     // The contact starting over (WISP 601, "Offering again"): their app died with no hang-up and calls again while our
     // call is on, placed or answered here. Only an offer later than their answer, or their offer, reaches here
-    // (`lastSignal`); a connected call's media is up, and a caller restarts one that is up with `r`, never `o`. The
-    // call ends as `remote-hangup` and sends nothing (a hang-up would end their new call as declined), and their offer
-    // rings.
-    if (signal.t === "o" && call?.state === "connected") {
+    // (`lastSignal`); a connected call's media is up, and a caller restarts one that is up with `r`, never `o`. A call
+    // placed here that still connects is the same (they answered, and their app died before it connected), as the apps
+    // hold it: an answerer never offers on the call it answered. The call ends as `remote-hangup` and sends nothing (a
+    // hang-up would end their new call as declined), and their offer rings.
+    if (signal.t === "o" && (call?.state === "connected" || (call?.direction === "out" && call.state === "connecting"))) {
       this.lastSignal.set(chat, signal.ts);
       void this.yieldTo(call, signal, "remote-hangup");
       return;
@@ -269,10 +270,16 @@ export class CallManager {
     } else if (signal.t === "o" && call?.direction === "in" && call.answering && signal.ts > (call.offer?.ts ?? 0)) {
       // The same, once `call answer` took the call and before its answer goes out (WISP 601, "Ringing"): the newer offer
       // takes the older one's place on this call, and the answer answers it; one heard while the answer's connection was
-      // made is answered on a new one. Nothing rings and nothing ends: the contact never had an answer to the older one.
+      // made is answered on a new one, up to MAX_REDIALS times as `reanswer`: past it the offer is ignored, as there.
+      // Nothing rings and nothing ends: the contact never had an answer to the older one.
       this.lastSignal.set(chat, signal.ts);
-      call.offer = signal;
-      call.video = signalHasVideo(signal);
+      if (call.state !== "connecting" || call.reanswers < this.maxRedials) {
+        call.offer = signal;
+        call.video = signalHasVideo(signal);
+      } else if (!call.ignoring) {
+        call.ignoring = true;
+        process.stderr.write(`ghostly: call ${call.id}: the contact offered again past the last start-over: ignored, and its next offers on this call\n`);
+      }
     } else if (signal.t === "o" && call?.direction === "in" && call.state === "ringing" && signal.ts > (call.offer?.ts ?? 0)) {
       // The contact calls again while their call still rings here, with no hang-up between (WISP 601, "Ringing"):
       // their app died or reloaded as it rang out, and its hang-up never came. Their newer offer is their call now: the
@@ -574,6 +581,7 @@ export class CallManager {
       await this.attach(call, (media) => CallMedia.answer(stack, (offer = call.offer!), media, early));
       // A newer offer heard while the connection was made: answered on a new one (WISP 601, "Ringing").
       while (!call.ended && call.offer !== offer) {
+        call.reanswers++;
         if (!(await this.connect(call, (media) => CallMedia.answer(stack, (offer = call.offer!), media)))) break;
       }
       if (call.ended) throw new CliError("unavailable", "The call ended before it was answered");

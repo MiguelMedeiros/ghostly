@@ -16,9 +16,10 @@ export { Notice };
  * Forced colors (Windows high contrast) replace every background with the page's, so a track and knob drawn by colour
  * alone vanish there. In that mode only, both are drawn in system colours: an outlined track with a ButtonText knob when
  * off, a Highlight track with a HighlightText knob when on. The knob moves in by the border's pixel so it stays centred.
+ * Right to left the knob starts at the right end and is on at the left, as the connection panel's switch (index.css).
  */
 const switchTrack = (checked: boolean) => `relative w-12 h-6 rounded-full transition-colors shrink-0 ${checked ? "bg-accent" : "bg-switch-off"} forced-colors:forced-color-adjust-none forced-colors:border forced-colors:border-[color:ButtonText] ${checked ? "forced-colors:bg-[color:Highlight]" : "forced-colors:bg-[color:Canvas]"}`;
-const SwitchKnob = ({ checked }: { checked: boolean }) => <span className={`absolute top-1 left-1 w-4 h-4 rounded-full bg-white transition-transform ${checked ? "translate-x-6" : "translate-x-0"} forced-colors:top-[3px] forced-colors:left-[3px] ${checked ? "forced-colors:bg-[color:HighlightText]" : "forced-colors:bg-[color:ButtonText]"}`} />;
+const SwitchKnob = ({ checked }: { checked: boolean }) => <span className={`absolute top-1 start-1 w-4 h-4 rounded-full bg-white transition-transform ${checked ? "translate-x-6 rtl:-translate-x-6" : "translate-x-0"} forced-colors:top-[3px] forced-colors:start-[3px] ${checked ? "forced-colors:bg-[color:HighlightText]" : "forced-colors:bg-[color:ButtonText]"}`} />;
 
 /**
  * The chosen option of a row of choices in forced colors, where its `bg-accent` is replaced by the page's background
@@ -138,7 +139,7 @@ export function Actions({ value, onChange, actions = ["receive", "send"] }: { va
       <div className={`grid gap-2 grid-cols-[repeat(var(--actions),minmax(0,1fr))] ${three ? "@max-[19rem]/actions:grid-cols-1" : ""}`} style={{ "--actions": actions.length } as React.CSSProperties} role="tablist">
         {actions.map((action) => (
           <button key={action} type="button" role="tab" aria-selected={value === action} data-testid={`wallet-${action === "send" ? "send" : action}`} onClick={() => onChange(action)}
-            className={`flex items-center justify-center gap-2 ${stack} min-w-0 px-2 py-2.5 min-h-10 max-md:min-h-11 rounded-xl text-sm font-semibold transition-colors cursor-pointer border ${value === action ? "bg-accent text-on-accent border-accent" : "bg-surface text-text-secondary border-border hover:text-text-primary hover:border-border-bright"}`}>
+            className={`flex items-center justify-center gap-2 ${stack} min-w-0 px-2 py-2.5 min-h-10 max-md:min-h-11 rounded-xl text-sm font-semibold transition-colors cursor-pointer border ${value === action ? `bg-accent text-on-accent border-accent ${chosenInForcedColors}` : "bg-surface text-text-secondary border-border hover:text-text-primary hover:border-border-bright"}`}>
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0">{ACTION_ICON[action]}</svg>
             <span className="truncate max-w-full">{i18n ? i18n.t(ACTION_KEY[action]) : ACTION_LABEL[action]}</span>
           </button>
