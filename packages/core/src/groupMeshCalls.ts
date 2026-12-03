@@ -173,7 +173,8 @@ export const P2P_CALL_CROSSING_MS = P2P_CALL_TTL_MS;
 /**
  * How long a member waits, from when it first hears a ninth that came before its own place, before it gives that place
  * away (WISP 603 § The call): a member that has it in the call signals it meanwhile, and then it keeps its place. One
- * presence said to this app alone does not put it out.
+ * heartbeat said to this app alone does not put it out. A made-up join from a key that sorts first still does: it
+ * looks like a join that crossed this app's own, which `givesWay` gives way to at once (a limit WISP 603 lists).
  */
 export const P2P_CALL_YIELD_WAIT_MS = P2P_CALL_HEARTBEAT_MS;
 
