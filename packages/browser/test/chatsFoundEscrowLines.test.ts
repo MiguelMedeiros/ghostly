@@ -43,7 +43,9 @@ describe("the chat list's search and a chat's hidden escrow lines", () => {
 
   it("reads an escrow line's fences only when its words match the query", () => {
     // A search reads every row of a chat it does not find: a chat of escrow lines was parsed in whole at each letter.
-    const lines = Array.from({ length: 200 }, (_, i) => row("lines", `peer_${i}`, protocolLine, { escrowProtocol: true }));
+    // A frame of its own: the filter checks each frame once, and the test above has checked protocolLine's.
+    const line = formatPlsEscrowBlock({ ...frame, ts: frame.ts + 1 }, `🚫 Cancelled Taproot escrow ${ID}`);
+    const lines = Array.from({ length: 200 }, (_, i) => row("lines", `peer_${i}`, line, { escrowProtocol: true }));
     const parse = vi.spyOn(JSON, "parse");
     try {
       expect(lines.filter((line) => messageMatchesSearch(line, normalizeSearchQuery("see you")))).toEqual([]);
