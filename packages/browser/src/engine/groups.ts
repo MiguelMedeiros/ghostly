@@ -3100,12 +3100,23 @@ export class Groups {
       const direct = readReaction(raw);
       if (!direct || !rosterHas(session.roster, from) || from === session.myKey) return;
       member = from; reaction = direct;
-      const signed = session.signedReaction(raw);
-      if (signed?.member === from) this.hubs.passReaction(groupId, session, from, signed.frame);
+      // The edge is pinned to that member's key, so the reaction is its own without the signature: that is read only
+      // when a hub passes it on (`wantsReaction`). Read in every group, it was thrown away in all but those on hubs.
+      this.hubs.tookReaction(groupId, from, direct);
+      if (this.hubs.wantsReaction(groupId, from, direct)) {
+        const signed = session.signedReaction(raw);
+        if (signed?.member === from) this.hubs.passReaction(groupId, session, from, signed.frame);
+      }
     } else {
+      if (!this.hubs.enabled) return;
+      // Each hub I keep an edge with passes the same reaction on: a copy no newer than what I took of that member and
+      // message changes nothing, and is dropped before its signature costs a check. Any other is checked first.
+      const said = readReaction(raw);
+      if (!said || typeof raw.k !== "string" || !this.hubs.newerReaction(groupId, raw.k, said)) return;
       const signed = session.signedReaction(raw);
-      if (!signed || !this.hubs.enabled) return;
+      if (!signed) return;
       member = signed.member; reaction = signed.reaction;
+      this.hubs.tookReaction(groupId, member, reaction);
       this.hubs.passReaction(groupId, session, from, signed.frame);
     }
     await this.host.groupReaction?.(groupId, member, reaction);
