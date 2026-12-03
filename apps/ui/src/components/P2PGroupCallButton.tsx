@@ -282,7 +282,7 @@ export function P2PGroupCallButton({ group, occupants, full, elsewhere = false, 
           {!blocked && <button type="button" onClick={() => { button.current?.focus(); join(); }} data-testid="p2p-group-call-retry" className={`min-h-8 rounded-md px-2 font-semibold text-accent hover:bg-surface-hover max-md:min-h-11 ${focus}`}>{t("calls.group.retry")}</button>}
         </div>}
       </div>
-      {active && <GroupCallView call={call} groupName={groupName} canShareScreen={canShareScreen} nameOf={nameOf} raised={raised} connected={call.status === "connected"} devices={devices}
+      {active && <GroupCallView call={call} groupName={groupName} canShareScreen={canShareScreen} nameOf={nameOf} raised={raised} connected={call.status === "connected"} devices={devices} info={t("calls.group.p2p.info", { max })}
         error={call.error?.action === "join" ? null : call.error} pinned={pinned} onReturnToChat={onReturnToChat}
         onToggleMic={toggleMic} onToggleCamera={toggleCamera} onToggleScreen={toggleScreen} onLeave={leave} />}
       {askEnd && <EndOtherCallDialog onClose={() => setAskEnd(false)} onConfirm={() => { setAskEnd(false); endOtherCalls(key); join(); }} />}

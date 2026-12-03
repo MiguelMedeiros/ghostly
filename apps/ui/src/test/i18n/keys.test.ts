@@ -88,10 +88,10 @@ describe("every locale has the same keys as English", () => {
  * Arabic counted strings that need no `<key>_<category>` forms: the number stands alone, beside an adjective or a unit
  * written short ("عرض المزيد ({{count}})", "{{count}} نشطة", "{{n}} ك.ب"), the noun counts another number, or the
  * count is a fixed cap that takes the form the string is written in: 32, 64, 256 or 512 the 11-99 one ("حتى {{count}}
- * عضوًا"), 8 hubs and 5 devices the 3-10 one ("{{max}} أعضاء").
+ * عضوًا"), 8 hubs, 8 in a call without a node and 5 devices the 3-10 one ("{{max}} أعضاء").
  */
 const ARABIC_COUNT_ALONE = new Set([
-  "apps.files.askAgainMore", "apps.store.showMore", "calls.group.p2p.joinCount", "calls.timeline.audioMissedMany", "calls.timeline.videoMissedMany",
+  "apps.files.askAgainMore", "apps.store.showMore", "calls.group.p2p.info", "calls.group.p2p.joinCount", "calls.timeline.audioMissedMany", "calls.timeline.videoMissedMany",
   "cards.board.showMore", "cards.board.showOlder", "cards.panel.activeCount", "cards.panel.buttonCount", "cards.panel.failedCount",
   "cards.panel.finishedCount", "chat.announce.rowMoved", "chat.file.comingList", "chat.file.leftHours", "chat.file.leftMinutes",
   "chat.forward.partial", "chat.forward.pick", "chat.forward.selected",

@@ -1702,7 +1702,7 @@ export class EscrowOps {
         record.addressMismatchReason =
           "Card published a Taproot funding address while contract is still in proposed state";
         await this.persist();
-        this.node.emitState();
+        this.node.metaChanged();
         return;
       }
       const hasAllThreeKeys = Boolean(
@@ -1733,7 +1733,7 @@ export class EscrowOps {
         record.addressMismatch = true;
         record.addressMismatchReason = verified.reason;
         await this.persist();
-        this.node.emitState();
+        this.node.metaChanged();
       }
     });
   }
@@ -1976,7 +1976,7 @@ export class EscrowOps {
     }
 
     if (stateChanged) {
-      this.node.emitState();
+      this.node.metaChanged();
     }
     for (const id of autoSignIds) {
       void this.maybeAutoCompleteMyContractSig(id).catch(() => {});
@@ -2181,7 +2181,7 @@ export class EscrowOps {
         record.addressMismatchReason = `Taproot address ${built.derived.address} is already bound to ${priorContract} (address_in_use)`;
         await this.persist();
       });
-      this.node.emitState();
+      this.node.metaChanged();
       return;
     }
 
@@ -2392,7 +2392,7 @@ export class EscrowOps {
                   await this.persist();
                 }
               });
-              if (changed) this.node.emitState();
+              if (changed) this.node.metaChanged();
               return this.viewOf(record);
             }
           }
@@ -2444,7 +2444,7 @@ export class EscrowOps {
       record.pollFailures = 0;
       record.lastPolledAt = Date.now();
       record.nextPollAt = Date.now() + this.watchIntervalOf(record);
-      if (changed) this.node.emitState();
+      if (changed) this.node.metaChanged();
     } catch {
       record.pollFailures++;
       const backoff = Math.min(
@@ -4130,7 +4130,7 @@ export class EscrowOps {
       rec.payoutSweptTxid = bcast.txid;
       await this.persist();
     });
-    this.node.emitState();
+    this.node.metaChanged();
     return {
       status: "completed",
       escrow: this.viewOf(rec),
