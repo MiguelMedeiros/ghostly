@@ -3318,6 +3318,15 @@ export class EscrowOps {
           prepared: Parameters<WalletAdapter["execute"]>[1];
         }
       | undefined;
+    // An approval for this deposit caps its fee (one used or expired is refused by the gate for that).
+    const approval = params.approvalId ? this.approvals.get(params.approvalId) : undefined;
+    const approvedFee =
+      approval?.escrowId === rec.id &&
+      approval.action === "fund" &&
+      !approval.consumed &&
+      Date.now() <= approval.expiresAt
+        ? approval.feeSats
+        : undefined;
     let feeSats: number;
     if (decodedTx) {
       feeSats = (await this.rawFundingFeeSats(m.network, decodedTx, rec.esploraUrl)) ?? 0;
@@ -3337,7 +3346,7 @@ export class EscrowOps {
         address: derived.address,
         expiresAt: Date.now() + 15 * 60_000,
       };
-      const feeCap = Math.max(2_000, Math.ceil(depositSats * 0.1));
+      const feeCap = Math.min(Math.max(2_000, Math.ceil(depositSats * 0.1)), approvedFee ?? Infinity);
       const wallet = this.node.bitcoins.testnet.adapter;
       const prep = await wallet.prepare(target, depositSats, feeCap);
       feeSats = prep.fee;
@@ -3361,6 +3370,9 @@ export class EscrowOps {
     const releaseWalletSend = async () => {
       if (walletSend) await walletSend.wallet.release?.(walletSend.review, walletSend.prepared).catch(() => {});
     };
+    // The owner approved paying up to `approvedFee`: a deposit priced again at no more than that (a new block's fee
+    // estimate, another pick of coins) still matches the approval.
+    if (approvedFee !== undefined && feeSats <= approvedFee) feeSats = approvedFee;
 
     let gate: Awaited<ReturnType<typeof this.enforceOwnerApprovalGate>>;
     try {
