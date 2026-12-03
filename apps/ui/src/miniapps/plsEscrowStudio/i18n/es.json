@@ -13,7 +13,7 @@
   "copiedBlock": "Copiado al portapapeles.",
   "sentToChat": "Enviado al chat.",
   "sendFailed": "No se pudo enviar el mensaje al chat.",
-  "sendFailedNext": "Comprueba que {{name}} esté en línea y vuelve a intentarlo.",
+  "sendFailedNext": "Revisa tu conexión y vuelve a intentarlo.",
   "builder": {
     "templatesHeading": "Plantillas Rápidas de Contrato",
     "loadGolden": "Cargar Vector Base WISP 208",
