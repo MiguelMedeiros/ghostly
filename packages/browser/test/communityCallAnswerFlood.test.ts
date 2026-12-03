@@ -56,8 +56,9 @@ describe("a community member flooding a call's joins is held alone", { timeout: 
     await world.settle();
 
     expect((heard.get(carol.name) ?? []).filter(s => s.from === key(bob))).toHaveLength(asked);
-    // Her three heartbeats and an answer a second at most, not one for each of the 600 joins.
+    // Her three heartbeats and an answer a second, not one for each of the 600 joins: someone new is still answered.
     expect(carolSent).toBeLessThanOrEqual(3 + 31);
+    expect(carolSent).toBeGreaterThanOrEqual(3 + 27);
     // Both still in the call for everyone.
     for (const p of [alice, dave]) expect(world.view(p, id)!.p2pCall!.occupants.map(o => o.sessionId)).toEqual(expect.arrayContaining(["bob-session-1", "carol-session-1"]));
   });

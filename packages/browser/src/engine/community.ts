@@ -2714,9 +2714,9 @@ export class Communities {
     if (!communityCallFrameFresh(ts, this.now())) return;
     const group = this.callGroup(groupId), message = group && openCommunityCallFrame(session, sender, frame);
     if (!group || !message) return;
-    // The heartbeat this side answers someone new with is a presence, and goes to every member as any presence does.
-    const toOne: CallGroup["toOne"] = (key, said) => said.kind === "presence" ? this.answerCall(groupId, () => group.toOne(key, said)) : group.toOne(key, said);
-    this.calls?.heard({ ...group, toOne }, sender, message);
+    // What a frame heard has this side send one member is the heartbeat answering someone new: a presence, which goes to
+    // every member as any presence does.
+    this.calls?.heard({ ...group, toOne: (key, said) => this.answerCall(groupId, () => group.toOne(key, said)) }, sender, message);
   }
 
   /**
