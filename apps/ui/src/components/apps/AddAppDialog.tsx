@@ -33,6 +33,8 @@ export function AddAppDialog({ onClose, onStoreAdded, onInstalled }: { onClose: 
   const { t } = useI18n();
   const titleId = useId();
   const fieldId = useId();
+  const hintId = useId();
+  const errorId = useId();
   const [url, setUrl] = useState("");
   const [busy, setBusy] = useState(false);
   const focusBack = useFocusBack(busy);
@@ -131,11 +133,14 @@ export function AddAppDialog({ onClose, onStoreAdded, onInstalled }: { onClose: 
         <form className="space-y-2" noValidate onSubmit={(e) => { e.preventDefault(); void check(); }}>
           <label htmlFor={fieldId} className="text-sm text-text-primary">{t("apps.add.label")}</label>
           {/* Fixed while Add store runs: an edit (or Enter, which checks again) dropped the store's question and its busy
-              state, and Cancel then closed Add while the store was added all the same. */}
+              state, and Cancel then closed Add while the store was added all the same. The field is described by the hint
+              (which links are taken) and, while there is one, by the error, and is invalid then, as Join's link field:
+              the alert is read once, and back on the field neither was read. An edit clears the error (`edit`). */}
           <input id={fieldId} data-testid="apps-add-url" autoFocus className={input} type="url" inputMode="url" autoComplete="off" spellCheck={false} dir="ltr"
+            aria-describedby={[hintId, error && errorId].filter(Boolean).join(" ")} aria-invalid={error ? true : undefined}
             readOnly={adding} placeholder="https://github.com/owner/repo" value={url} onChange={(e) => edit(e.target.value)} />
-          <Notice>{t("apps.add.hint")}</Notice>
-          {error && <Notice tone="error" testId="apps-add-error" details={error.info}>{error.text}</Notice>}
+          <div id={hintId}><Notice>{t("apps.add.hint")}</Notice></div>
+          {error && <div id={errorId}><Notice tone="error" testId="apps-add-error" details={error.info}>{error.text}</Notice></div>}
           {!store && (
             <div className="flex flex-wrap justify-end gap-2 pt-2">
               <Button onClick={onClose}>{t("common.cancel")}</Button>
