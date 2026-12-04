@@ -2005,11 +2005,16 @@ button[data-held] { opacity: 0.4; }
   min-width: 0;
 }
 
-/* An app opened alone covers the whole screen: its bar keeps clear of a phone's status bar and notch (webOpener.ts). */
+/* An app opened alone covers the whole screen: its bar keeps clear of a phone's status bar, and the layer keeps the bar,
+   the app's frame and any stopped notice clear of a phone's side cutouts and home indicator (webOpener.ts). Physical
+   left and right, never inline-start/end: in Arabic inline-end is the left edge, which put Close under a left notch. */
+.app-alone {
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+  padding-bottom: env(safe-area-inset-bottom);
+}
 .alone-bar {
   padding-top: max(0.5rem, env(safe-area-inset-top));
-  padding-inline-start: max(0.75rem, env(safe-area-inset-left));
-  padding-inline-end: max(0.75rem, env(safe-area-inset-right));
 }
 
 /* With the keyboard up it ends where the keyboard starts: iOS keeps the page's height, and the field the person types
@@ -2018,6 +2023,7 @@ button[data-held] { opacity: 0.4; }
 @media (pointer: coarse) {
   html[data-keyboard="true"] .fixed.inset-0.app-alone {
     bottom: calc(100% - var(--app-height, 100%));
+    padding-bottom: 0;
   }
 }
 @media (pointer: coarse) and (max-width: 767px) {
