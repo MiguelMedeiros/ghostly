@@ -83,6 +83,34 @@ describe("a group draft's picked members", () => {
     expect(again.onSend).toHaveBeenCalledWith("@Bob look\nand @Bob ", [{ k: "bobkey", o: 0, l: 4 }, { k: "bobkey", o: 14, l: 4 }]);
   });
 
+  it("come back, each in its place, for two messages refused together", async () => {
+    const first = await pickBob();
+    let refuse!: () => void;
+    first.onSend.mockImplementationOnce(() => new Promise(resolve => { refuse = () => resolve("Too many messages" as never); }));
+    await first.user.type(first.field, "{Enter}");
+    // The second waits behind the first, and comes back after it.
+    await first.user.type(first.field, "and @Bo");
+    await first.user.click(await screen.findByTestId("mention-option"));
+    await first.user.type(first.field, "now{Enter}");
+    await act(async () => { refuse(); });
+    await waitFor(() => expect(first.field).toHaveValue("@Bob look\nand @Bob now"));
+    await first.user.type(first.field, "{Enter}");
+    expect(first.onSend).toHaveBeenLastCalledWith("@Bob look\nand @Bob now", [{ k: "bobkey", o: 0, l: 4 }, { k: "bobkey", o: 14, l: 4 }]);
+  });
+
+  it("come back in their place after leading spaces", async () => {
+    const first = composer();
+    await first.user.type(first.field, "  @Bo");
+    await first.user.click(await screen.findByTestId("mention-option"));
+    await first.user.type(first.field, "look");
+    first.onSend.mockResolvedValueOnce("Too many messages" as never);
+    await first.user.type(first.field, "{Enter}");
+    await waitFor(() => expect(first.field).toHaveValue("  @Bob look"));
+    await first.user.type(first.field, "{Enter}");
+    const sent = ["  @Bob look", [{ k: "bobkey", o: 0, l: 4 }]];
+    expect(first.onSend.mock.calls).toEqual([sent, sent]);
+  });
+
   it("go with the draft when the group is left", async () => {
     const first = await pickBob();
     first.unmount();

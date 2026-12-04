@@ -142,6 +142,6 @@ export function useMentionPicker({ mentions, text, setText, textareaRef, caretRe
      */
     restore: (words: string, list: readonly ChosenMention[]) => { seen.current = words; setChosen([...list]); setQuery(null); },
     /** After a send: nothing chosen any more. */
-    reset: () => { setChosen([]); setQuery(null); },
+    reset: () => { chosenRef.current = []; setChosen([]); setQuery(null); },
   };
 }

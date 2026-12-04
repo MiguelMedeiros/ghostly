@@ -599,7 +599,9 @@ export function MessageInput({
     drafting.close();
     picker.reset();
     linkPreview.reset();
+    // Empty at once: a refusal that answers before the field renders again gives back the words, not them twice.
     setText("");
+    textRef.current = "";
     onTyping?.(false);
     if (draftId) setSessionDraft(draftId, "");
     if (textareaRef.current) textareaRef.current.style.height = "auto";
