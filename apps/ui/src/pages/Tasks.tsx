@@ -16,6 +16,7 @@ import { useTaskBoard, type TaskBoardData } from "../hooks/useTaskBoard";
 import { reducedMotion } from "../lib/motion";
 import { radioGroupKeys } from "../lib/radioGroup";
 import { RESULT_TONE, sortRoutines, untilIn } from "../lib/statusCards";
+import { isolate } from "../lib/ownStatus";
 import { getPrefix } from "../lib/storage";
 import { COLUMN_PAGE, boardModel, boardMove, type BoardColumn, type BoardEntry, type BoardGroup, type BoardGrouping, type BoardRoutine } from "../lib/taskBoard";
 
@@ -119,7 +120,9 @@ function RoutineLine({ routine, board, onOpen }: { routine: BoardRoutine; board:
   const last = card.lastRun;
   const paused = card.state === "paused";
   const face = board.faceOf(routine);
-  const where = routine.botKey === "me" || routine.bot === routine.chat ? routine.chat : t("cards.board.card.from", { bot: routine.bot, chat: routine.chat });
+  // Each name isolated, in a span of the page's direction: a <bdi> took the first name's (a Latin bot's in Arabic) and
+  // turned "Alice في G" around.
+  const where = routine.botKey === "me" || routine.bot === routine.chat ? isolate(routine.chat) : t("cards.board.card.from", { bot: isolate(routine.bot), chat: isolate(routine.chat) });
   return (
     <li className="m-0 list-none">
       <button type="button" data-testid="board-routine" data-card-id={card.id} data-state={card.state} onClick={onOpen} title={`${card.name} · ${card.schedule}`}
@@ -128,7 +131,7 @@ function RoutineLine({ routine, board, onOpen }: { routine: BoardRoutine; board:
         <bdi className="min-w-0 shrink truncate text-sm text-text-primary">{card.name}</bdi>
         <span className="flex min-w-0 flex-1 items-center gap-1 text-xs text-text-muted">
           {face && <MemberFace face={face} size={14} />}
-          <bdi className="min-w-0 truncate">{where}</bdi>
+          <span data-testid="board-routine-where" className="min-w-0 truncate">{where}</span>
         </span>
         <span className="shrink-0 text-xs text-text-muted">{paused ? t("cards.routine.state.paused") : card.nextRunAt ? untilIn(language)(card.nextRunAt) : card.schedule}</span>
         <span className={`w-3 shrink-0 text-center text-xs font-semibold ${last ? RESULT_TONE[last.result].label : "text-text-muted"}`}>

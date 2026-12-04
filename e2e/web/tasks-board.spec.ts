@@ -99,14 +99,14 @@ async function board(peer: (name: string, options?: PeerOptions) => Promise<Peer
 
     // A card: its bot and chat, its pull request's link, its progress.
     const ci = board.locator('[data-testid="board-card"][data-card-id="ci"]');
-    await expect(ci.getByTestId("board-card-open")).toHaveAccessibleName(/^Fix the flaky large-file spec, Running, 60%, Coordinator in Sala de Máquinas, PR #612, updated /);
+    await expect(ci.getByTestId("board-card-open")).toHaveAccessibleName(/^Fix the flaky large-file spec, Running, 60%, ⁨Coordinator⁩ in ⁨Sala de Máquinas⁩, PR #612, updated /);
     await expect(ci.getByTestId("board-card-bot")).toHaveText(/Coordinator$/);
     await expect(ci.getByTestId("board-card-chat")).toHaveText(/Sala de Máquinas$/);
     await expect(ci.getByTestId("board-card-pr")).toHaveAttribute("href", "https://github.com/MiguelMedeiros/ghostly/pull/612");
     await expect(ci.getByTestId("board-card-pr")).toHaveText("PR #612github.com+123−45");
     await expect(ci.getByTestId("board-card-progress")).toHaveAttribute("aria-valuenow", "60");
     const relayCard = board.locator('[data-testid="board-card"][data-card-id="relay"]');
-    await expect(relayCard.getByTestId("board-card-open")).toHaveAccessibleName(/^Fix relay rotation, Running, 1 of 4, in Coordinator, updated /);
+    await expect(relayCard.getByTestId("board-card-open")).toHaveAccessibleName(/^Fix relay rotation, Running, 1 of 4, in ⁨Coordinator⁩, updated /);
     // Nothing on the board loops: a running task is a still dot and a bar.
     expect(await board.evaluate((el) => el.getAnimations({ subtree: true }).filter((a) => a.effect?.getComputedTiming().iterations === Infinity).length)).toBe(0);
 
