@@ -410,7 +410,7 @@ function mintNotOffered(error: unknown): CliError | undefined {
 /** The payment `payment reclaim` names, one this profile keeps. */
 function paymentToReclaim(ctx: ApiContext, params: Params): void {
   const id = str(params, "payment", true);
-  if (!state(ctx).payments[id]) throw new CliError("not_found", `No payment ${shownValue(id)} (ghostly payment list)`);
+  if (!paymentsOf(ctx)[id]) throw new CliError("not_found", `No payment ${shownValue(id)} (ghostly payment list)`);
 }
 
 /** What a one-shot looks up before any chat starts (api.ts `startOnceFound`). */
@@ -721,12 +721,12 @@ const WALLETS: Record<string, Method> = {
   /** Pays a request the contact made in a chat. */
   async "chat.payRequest"(ctx, params) {
     takesOnly(params, "chat.payRequest");
-    // Money moves: a contact's own name or a prefix of its id never names the chat.
-    const s = state(ctx);
-    const link = ownChatOf(ctx, params, s);
+    // Money moves: a contact's own name or a prefix of its id never names the chat. The chat named by its id, and the
+    // payment, are read alone (`paymentsOf`): every chat's view was built for them, twice when it paid.
+    const link = ownChatOf(ctx, params);
     const paymentId = str(params, "payment", true);
     const card = cardParam(params);
-    const request = s.payments[paymentId];
+    const request = paymentsOf(ctx)[paymentId];
     // Said as `payment check` says it: the id quoted, where this chat's payments are listed, and a payment of this chat
     // that is no request named as what it is (it read "No request", as if nothing had that id).
     const listed = `(ghostly payment list --chat ${link.id})`;
@@ -742,7 +742,7 @@ const WALLETS: Record<string, Method> = {
     const via = params.via === undefined ? undefined : oneOf(params, "via", ["lightning"] as const, "lightning");
     await federationsOpen(ctx);
     await node(ctx).payRequest({ linkId: link.id, paymentId, network: n, ...(via ? { via } : {}), ...(params.maxFee !== undefined ? { maxFee: num(params, "maxFee", 0) } : {}), ...(card ? { card } : {}), ...real(params) });
-    return paymentJson(state(ctx).payments[paymentId] ?? request);
+    return paymentJson(paymentsOf(ctx)[paymentId] ?? request);
   },
 
   /** Which ways of paying this chat takes, per network (the chat's Accept switches). */
@@ -779,10 +779,10 @@ const WALLETS: Record<string, Method> = {
     return { payments };
   },
 
+  /** The chat named by its id and the payment read alone, as `payment list` reads them. */
   async "payment.check"(ctx, params) {
-    const s = state(ctx);
-    const link = chatOf(ctx, params, s);
-    const p = s.payments[str(params, "payment", true)];
+    const link = chatOf(ctx, params);
+    const p = paymentsOf(ctx)[str(params, "payment", true)];
     if (p?.linkId !== link.id) throw new CliError("not_found", `No payment ${shownValue(str(params, "payment", true))} in this chat (ghostly payment list --chat ${link.id})`);
     // The contact's app is asked to look for a request it made: one of mine, or a payment, has nothing to look for.
     if (p.kind !== "request" || p.direction !== "in") throw new CliError("bad_request", `${JSON.stringify(p.id)} is ${p.kind === "request" ? "your own request" : p.direction === "out" ? "a payment you sent" : "a payment you received"}: payment check is for a request the contact made of you`);
@@ -794,7 +794,7 @@ const WALLETS: Record<string, Method> = {
     takesOnly(params, "payment.reclaim");
     paymentToReclaim(ctx, params);
     await node(ctx).reclaimPayment({ paymentId: str(params, "payment", true) });
-    const p = state(ctx).payments[str(params, "payment", true)];
+    const p = paymentsOf(ctx)[str(params, "payment", true)];
     return p ? paymentJson(p) : { paymentId: str(params, "payment", true) };
   },
 };
