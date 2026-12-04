@@ -16,6 +16,27 @@ async function setFontPx(page: Page, px: number): Promise<void> {
   await cdp.send("Page.setFontSizes", { fontSizes: { standard: px, fixed: px } });
 }
 
+/** How many columns the Developer tools tabs sit in, and any word of a tab's name split over two lines. */
+async function devTabs(page: Page): Promise<{ columns: number; broken: string[] }> {
+  return page.evaluate(() => {
+    const tabs = [...document.querySelectorAll<HTMLElement>("[role='tab'][data-testid^='pls-tab-']")];
+    const broken: string[] = [];
+    for (const tab of tabs) {
+      const walker = document.createTreeWalker(tab, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        for (const word of node.textContent!.matchAll(/\S+/g)) {
+          const range = document.createRange();
+          range.setStart(node, word.index!);
+          range.setEnd(node, word.index! + word[0].length);
+          const lines = new Set([...range.getClientRects()].filter((r) => r.width > 0).map((r) => Math.round(r.top)));
+          if (lines.size > 1) broken.push(word[0]);
+        }
+      }
+    }
+    return { columns: new Set(tabs.map((t) => Math.round(t.getBoundingClientRect().left))).size, broken };
+  });
+}
+
 /** "row" when You, the lock and the other party sit side by side, "column" when stacked in order, else "broken". */
 async function partiesLayout(page: Page): Promise<"row" | "column" | "broken"> {
   return page.evaluate(() => {
@@ -136,6 +157,35 @@ test.describe("PLS Escrow Studio phone layout, Protected Payment default, and la
         }
       }
 
+      await setFontPx(page, 16);
+    },
+  );
+
+  test(
+    "Developer tools tabs keep each word of their names whole: 2 by 2 on a 375px phone, one column at 32px text, 4 across on a wide screen",
+    { tag: ["@feature:apps.pls-escrow-studio", "@feature:app.mobile-layout"] },
+    async ({ peer }) => {
+      const { page } = await peer("Ana");
+      for (const lang of ["en", "fr"] as const) {
+        if (lang === "fr") {
+          await page.goto("/#/settings/appearance");
+          await choose(page.getByTestId("settings-language"), "fr");
+          await expect(page.locator("html")).toHaveAttribute("lang", "fr");
+        }
+        for (const [width, fontPx, columns] of [[375, 16, 2], [375, 24, 2], [375, 32, 1], [1280, 16, 4], [1280, 32, 4]] as const) {
+          await page.setViewportSize({ width, height: 812 });
+          await setFontPx(page, fontPx);
+          await page.goto("/#/apps");
+          await page.getByTestId("studio-app-pls-escrow-open").click();
+          await page.getByTestId("pls-studio-dev-toggle").click();
+          await expect(page.getByTestId("pls-tab-builder")).toBeVisible();
+          const tabs = await devTabs(page);
+          expect(tabs.broken, `${lang} ${width}px@${fontPx}px words split between letters`).toEqual([]);
+          expect(tabs.columns, `${lang} ${width}px@${fontPx}px columns`).toBe(columns);
+          await page.getByTestId("pls-studio-close").click();
+          await expect(page.getByTestId("pls-escrow-studio")).toBeHidden();
+        }
+      }
       await setFontPx(page, 16);
     },
   );
