@@ -77,6 +77,10 @@ export const RESEND_MS = 5_000;
 const MAX_RESEND_GAP_MS = 20_000;
 /** How many times an offer (or an answer that did not go) goes again: about 95 s, past the 30 s an unheard member stays in the call. */
 export const MAX_RESENDS = 6;
+/** How long trickled ICE candidates wait to share one frame, unless end-of-candidates or the batch bound comes first. */
+const CANDIDATE_FLUSH_MS = 25;
+const MAX_BUFFERED_CANDIDATES = 64;
+const MAX_EARLY_PEERS = 16;
 /**
  * How many new connections this side makes to one person within `REOPEN_MS` (an offer and its candidates, or an
  * answer to their new offer): a rejoin, or their return after they went unheard, connects at once. A new session past
@@ -84,12 +88,8 @@ export const MAX_RESENDS = 6;
  * session each time costs each of the others two offers or answers each 10 s, not one each, which in a community
  * would spend their own rate on it and get their real signals refused (WISP 603 § Rate).
  */
-export const REOPENS = 2;
-export const REOPEN_MS = 10_000;
-/** How long trickled ICE candidates wait to share one frame, unless end-of-candidates or the batch bound comes first. */
-const CANDIDATE_FLUSH_MS = 25;
-const MAX_BUFFERED_CANDIDATES = 64;
-const MAX_EARLY_PEERS = 16;
+const REOPENS = 2;
+const REOPEN_MS = 10_000;
 const LISTEN_MS = 200;
 /** The speaking mark stays this long after the last loud moment, so it does not blink between words. */
 const HOLD_MS = 400;
