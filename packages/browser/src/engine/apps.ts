@@ -827,8 +827,12 @@ export class Apps {
   /** Drops `previewed` past `STAGED.ms`: an index is up to 4 MiB, and a closed Add screen sends no call. */
   private previewedSweep: ReturnType<typeof setTimeout> | null = null;
   private checking: Promise<AppCheckResult[]> | null = null;
+  /** `checking` checks only some apps (`schedule`): a whole check asked meanwhile runs after it. */
+  private checkingSome = false;
   /** Checks in a row in which an app's publisher's files could not be reached at all (`checkApp`); 0 after one that reached them all. */
   private unreachedChecks = 0;
+  /** The apps the last check could not reach (`checkApp`), by reference: the scheduled retry checks only these. */
+  private unreachedRefs = new Set<string>();
   /**
    * Runs the person started with Run anyway (`<ref> <digest>`): a removal does not cut them off. Only that run's: dropped
    * when the version starts without it, when a call finds it no longer removed, and at Uninstall.
@@ -1006,13 +1010,23 @@ export class Apps {
         // Storage that failed this once (a lost IndexedDB connection): tried again soon, so the checks don't stop for good.
         const apps = await this.installed().catch(() => null);
         if (!apps) { if (!this.stopped) this.schedule(APP_CHECK_TIMINGS.offlineRetryMs, atStart); return; }
-        const fresh = atStart && apps.length > 0 && apps.every((a) => this.checkedWithin(a.checkedAt, APP_CHECK_TIMINGS.freshMs));
+        // At start, the apps not checked within the hour; on a retry, the ones the last check could not reach and any
+        // past its daily check: while one publisher is not reached, a reload or a retry does not ask every app's files
+        // again (a 429 kept so). Every app otherwise.
+        const due = atStart ? apps.filter((a) => !this.checkedWithin(a.checkedAt, APP_CHECK_TIMINGS.freshMs))
+          : this.unreachedChecks ? apps.filter((a) => this.unreachedRefs.has(a.ref) || !this.checkedWithin(a.checkedAt, APP_CHECK_TIMINGS.everyMs))
+          : apps;
         // No app installed: no request, to a store or anywhere (WISP 1200 § Updates and rollback, "When").
-        if (apps.length && !fresh) await this.checkUpdates().catch(() => {});
+        if (due.length) await this.check(due.length === apps.length ? null : new Set(due.map((a) => a.ref))).catch(() => {});
+        else { this.unreachedChecks = 0; this.unreachedRefs.clear(); }
         // A check that could not reach an app's publisher (no network on the device, its host's own trouble) is tried
         // again soon, a little later each time, not a day later: a revocation published meanwhile would wait that long.
-        const unreached = apps.length && !fresh ? this.unreachedChecks : 0;
-        const next = unreached ? Math.min(APP_CHECK_TIMINGS.offlineRetryMs * 2 ** (unreached - 1), APP_CHECK_TIMINGS.unreachedRetryMaxMs) : APP_CHECK_TIMINGS.everyMs;
+        const unreached = due.length ? this.unreachedChecks : 0;
+        // Otherwise the next whole check comes a day after the earliest check of the apps this one left out (the reached
+        // ones a retry skipped): an outage that ends late does not push their check past the day.
+        const left = atStart && !due.length ? [] : apps.filter((a) => !due.includes(a));
+        const next = unreached ? Math.min(APP_CHECK_TIMINGS.offlineRetryMs * 2 ** (unreached - 1), APP_CHECK_TIMINGS.unreachedRetryMaxMs)
+          : Math.max(0, Math.min(APP_CHECK_TIMINGS.everyMs, ...left.map((a) => a.checkedAt! + APP_CHECK_TIMINGS.everyMs - this.now())));
         if (!this.stopped) this.schedule(next);
       })();
     }, ms);
@@ -1891,6 +1905,11 @@ export class Apps {
   async refreshStores({ key }: { key?: string } = {}): Promise<AppStoreSummary[]> {
     const stores = (await this.stores()).filter((s) => key === undefined || s.key === key);
     if (key !== undefined && !stores.length) fail("no-store", "No such store");
+    return this.readStores(stores);
+  }
+
+  /** `refreshStores` of these stores. */
+  private async readStores(stores: AddedAppStore[]): Promise<AppStoreSummary[]> {
     // Read a few at a time (each waits on its host), then taken one by one in the stores' order, as each read ends:
     // the same writes, in the same order, as when each store was read only after the one before.
     const reads = pooled(stores, STORE_READ_PARALLEL, (s) => this.readStore(s));
@@ -2306,7 +2325,15 @@ export class Apps {
    * some waits for the person. One check at a time.
    */
   checkUpdates(): Promise<AppCheckResult[]> {
-    this.checking ??= this.checkNow().then((results) => {
+    return this.check(null);
+  }
+
+  /** `checkUpdates`, of every app or only of `refs` (`schedule`). A whole check asked while one of only some runs waits for it, then runs. */
+  private check(refs: Set<string> | null): Promise<AppCheckResult[]> {
+    if (this.checking && this.checkingSome && !refs) return this.checking.catch(() => {}).then(() => this.check(null));
+    if (this.checking) return this.checking;
+    this.checkingSome = refs !== null;
+    this.checking = this.checkNow(refs).then((results) => {
       // No app installed: nothing was read, and nothing told (each Apps page visit asks for a check, and every page
       // would read its installed apps again for nothing).
       if (!results) return [];
@@ -2317,11 +2344,20 @@ export class Apps {
     return this.checking;
   }
 
-  /** The check's results, or null when no app is installed (nothing read). */
-  private async checkNow(): Promise<AppCheckResult[] | null> {
-    const apps = await this.installed();
-    if (!apps.length) return null;
-    await this.refreshStores();
+  /**
+   * The check's results, or null when no app is installed (nothing read). Of only `refs`: only the stores those apps'
+   * updates come from are read again, and what the other apps' checks keep is kept.
+   */
+  private async checkNow(refs: Set<string> | null = null): Promise<AppCheckResult[] | null> {
+    const installed = await this.installed();
+    const apps = refs ? installed.filter((a) => refs.has(a.ref)) : installed;
+    if (!apps.length) {
+      this.unreachedChecks = 0;
+      this.unreachedRefs.clear();
+      return null;
+    }
+    if (refs) await this.readStores((await this.stores()).filter((s) => apps.some((a) => a.store === s.key)));
+    else await this.refreshStores();
     const stores = await this.stores();
     // A few apps at a time: each waits on its publisher's files (and its sources' peeks), so one after the other a
     // check took the app count times the round trip. The results stay in the installed order. An app whose check fails
@@ -2335,11 +2371,13 @@ export class Apps {
     this.revocationFilesRead = filesRead;
     try {
       const out = (await Promise.all(pooled(apps, APP_CHECK_PARALLEL, (app) => this.checkApp(app, stores).catch(() => null)))).filter((r) => r !== null);
-      this.revocationFilesChecked = filesRead;
-      this.unreachedChecks = out.some((r) => r.unreached) ? this.unreachedChecks + 1 : 0;
-      for (const missed of this.listingMisses.keys()) if (!read.has(missed)) this.listingMisses.delete(missed);
+      if (refs) for (const file of filesRead) this.revocationFilesChecked.add(file);
+      else this.revocationFilesChecked = filesRead;
+      this.unreachedRefs = new Set(out.filter((r) => r.unreached).map((r) => r.app.ref));
+      this.unreachedChecks = this.unreachedRefs.size ? this.unreachedChecks + 1 : 0;
+      if (!refs) for (const missed of this.listingMisses.keys()) if (!read.has(missed)) this.listingMisses.delete(missed);
       // A file at a commit no installed app's places name any more (uninstalled, or past its kept earlier places) goes.
-      const named = new Set([...apps, ...out.map((r) => r.app)].flatMap((a) => revocationUrlsOf(a).filter(isAppFetchUrl).map((u) => `${besideUrl(u, "ghostly-revoke.json")} ${a.ref}`)));
+      const named = new Set([...installed, ...out.map((r) => r.app)].flatMap((a) => revocationUrlsOf(a).filter(isAppFetchUrl).map((u) => `${besideUrl(u, "ghostly-revoke.json")} ${a.ref}`)));
       for (const [key, held] of this.pinnedRevocations) {
         if (named.has(key)) continue;
         this.pinnedRevocations.delete(key);
