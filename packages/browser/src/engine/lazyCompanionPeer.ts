@@ -143,8 +143,8 @@ export function lazyCompanionPeer(host: CompanionPeerHost) {
     async markRead(params: { scope: string; upToTimestamp: number; messageId?: string }): Promise<void> {
       return (await ensure()).markRead(params);
     },
-    onMessagesChanged(linkId: string, messages: readonly StoredMessage[], deletedIds: readonly string[]): void {
-      instance?.onMessagesChanged(linkId, messages, deletedIds);
+    onMessagesChanged(linkId: string, messages: readonly StoredMessage[], deletedIds: readonly string[], removal?: boolean): void {
+      instance?.onMessagesChanged(linkId, messages, deletedIds, removal);
     },
     onStateEmitted(state: EngineState): void {
       instance?.onStateEmitted(state);

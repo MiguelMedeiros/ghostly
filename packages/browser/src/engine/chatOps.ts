@@ -2051,7 +2051,8 @@ export class ChatOps {
     live.lastMessageAt = (await this.node.storage.getMessagePage(linkId, { limit: 1 })).messages[0]?.timestamp ?? 0;
     // Its quotes cost no read of the chat each (`QuoteSweeps`): a contact can send and remove, or name ids that never were.
     if (removed) this.quoteSweeps.add(linkId, messageId, replyRef(message ?? { id: messageId, linkId }));
-    await this.node.messagesChanged(linkId, [messageId]);
+    // My other devices delete it as it went here: for everyone, or here only (its pin and the quotes of it kept).
+    await this.node.messagesChanged(linkId, [messageId], { removal: !!removed });
     // Its chat's view alone is built again (its last message, its pin): a delete built every chat's and group's view.
     this.node.chatChanged(linkId);
     await withdrawn;
@@ -2742,8 +2743,10 @@ export class ChatOps {
   /**
    * The pages hear what changed in a chat or group: these rows as stored now (one not there any more is deleted), never
    * the whole history. A host that takes whole histories only (no `onMessageChanges`) gets the whole history, as before.
+   * `removal`: the rows that went, deleted for everyone (`true`) or here only (`false`), what my other devices are told
+   * of them (`CompanionPeerManager.onMessagesChanged`).
    */
-  async messagesChanged(linkId: string, ids: readonly string[], options?: { fromCompanionSync?: boolean }): Promise<void> {
+  async messagesChanged(linkId: string, ids: readonly string[], options?: { fromCompanionSync?: boolean; removal?: boolean }): Promise<void> {
     this.chatSearch.changed(linkId, ids);
     await this.pinnedRowCame(linkId, ids);
     // The chat list's reaction line quotes its message: an edit of that message changes the quote too, and a delete (here
@@ -2770,7 +2773,7 @@ export class ChatOps {
     const rows = await Promise.all(unique.map(id => this.node.storage.getMessage(linkId, id)));
     const present = rows.filter((row): row is StoredMessage => !!row);
     const deleted = unique.filter((_, i) => !rows[i]);
-    if (notifyCompanion) this.node.deviceOps.companion.onMessagesChanged(linkId, present, deleted);
+    if (notifyCompanion) this.node.deviceOps.companion.onMessagesChanged(linkId, present, deleted, options?.removal);
     if (!onChanges) return this.node.events.onMessages(linkId, await this.node.getMessages(linkId));
     onChanges.call(this.node.events, linkId, { messages: present.map(withoutFrame), deleted });
   }

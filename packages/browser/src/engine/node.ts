@@ -1273,7 +1273,7 @@ export class GhostlyNode implements EngineImplementation {
   get nativeFailed() { return this.transportOps.nativeFailed; }
   retryNative(): void { return this.transportOps.retryNative(); }
   completeGroupMessage(message: StoredMessage): Promise<StoredMessage | void> { return this.groupOps.completeGroupMessage(message); }
-  messagesChanged(linkId: string, ids: readonly string[], options?: { fromCompanionSync?: boolean }): Promise<void> { return this.chatOps.messagesChanged(linkId, ids, options); }
+  messagesChanged(linkId: string, ids: readonly string[], options?: { fromCompanionSync?: boolean; removal?: boolean }): Promise<void> { return this.chatOps.messagesChanged(linkId, ids, options); }
   placed(message: StoredMessage, place?: number): StoredMessage { return this.chatOps.placed(message, place); }
   placeAgain(linkId: string, ids: readonly string[]): Promise<void> { return this.chatOps.placeAgain(linkId, ids); }
   placeAbove(linkId: string, id: string): Promise<number | undefined> { return this.chatOps.placeAbove(linkId, id); }

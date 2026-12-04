@@ -286,7 +286,7 @@ export class GroupOps {
     if (moved) await this.groups.unmark(groupId, moved);
     // Its quotes cost no read of the group each (`QuoteSweeps`): a member can post and remove at the pace of edits.
     this.node.quoteSweeps.add(chat, id, id);
-    await this.node.messagesChanged(chat, [id]);
+    await this.node.messagesChanged(chat, [id], { removal: true });
     // Its group's view alone is built again (its last message, its marks, its pin): a removal built every chat's and group's.
     this.node.groupChanged(groupId);
   }
