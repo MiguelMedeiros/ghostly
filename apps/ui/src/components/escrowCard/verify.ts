@@ -15,6 +15,8 @@ import {
   type EscrowState,
 } from "@ghostly/core/plsEscrow";
 import type { EscrowCard } from "@ghostly/core/statusCards";
+import { formatAmount } from "../../lib/amount";
+import type { Language } from "../../lib/settings";
 
 export const MAX_ESCROW_EVIDENCE_BYTES = 100 * 1024 * 1024;
 
@@ -403,12 +405,9 @@ export function sanitizeEvidenceFileName(rawName: string): string {
   return (cleaned || "evidence.bin").slice(0, 200);
 }
 
-export function formatEscrowSats(sats: number, language: string): string {
-  try {
-    return new Intl.NumberFormat(language).format(sats);
-  } catch {
-    return sats.toLocaleString("en-US");
-  }
+/** Sats as the rest of the app writes amounts (`formatAmount`: Latin digits, the app's language tag). */
+export function formatEscrowSats(sats: number, language: Language): string {
+  return formatAmount(sats, language);
 }
 
 export function shortenMiddle(value: string, head = 10, tail = 8): string {

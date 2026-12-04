@@ -32,6 +32,9 @@ import { useBackdropDismiss, useDialogFocus } from "../hooks/useDismiss";
 import { useHandler } from "../hooks/useHandler";
 import { useEngineValue } from "../lib/engineState";
 import { externalLinkProps } from "../lib/externalLink";
+import { fillNodes } from "../lib/fillNodes";
+import { ownDirection } from "../lib/ownDirection";
+import type { Language } from "../lib/settings";
 import { copyText } from "../lib/shareLink";
 import { Button, input as fieldInput } from "./wallet/ui";
 import {
@@ -209,7 +212,7 @@ function OutputBreakdownBox({
   outputs: readonly EscrowOutput[];
   feeSats: number;
   e: EscrowCardTranslate;
-  language: string;
+  language: Language;
   testIdPrefix: string;
 }) {
   return (
@@ -230,11 +233,10 @@ function OutputBreakdownBox({
           >
             {out.address}
           </span>
-          <span
-            dir="ltr"
-            className="shrink-0 font-semibold tabular-nums text-text-primary"
-          >
-            {e("card.satsUnit", { sats: formatEscrowSats(out.sats, language) })}
+          <span className="shrink-0 font-semibold tabular-nums text-text-primary">
+            {fillNodes(e("card.satsUnit"), {
+              sats: <bdi dir="ltr">{formatEscrowSats(out.sats, language)}</bdi>,
+            })}
           </span>
         </div>
       ))}
@@ -677,7 +679,7 @@ export function EscrowCard({
         await refreshView();
       }
     } catch (err) {
-      setConfirmError(err instanceof Error ? err.message : String(err));
+      setConfirmError(localizeEscrowError(err, e));
     } finally {
       setBusyAction(null);
     }
@@ -730,7 +732,7 @@ export function EscrowCard({
       setConfirmPreview(null);
       await refreshView();
     } catch (err) {
-      setConfirmError(err instanceof Error ? err.message : String(err));
+      setConfirmError(localizeEscrowError(err, e));
     } finally {
       setBusyAction(null);
     }
@@ -916,9 +918,7 @@ export function EscrowCard({
     setDisputeError(null);
     if (file.size <= 0 || file.size > MAX_ESCROW_EVIDENCE_BYTES) {
       setDisputeError(
-        file.size <= 0
-          ? "Evidence file must not be empty."
-          : "Evidence file exceeds the 100 MiB maximum size.",
+        file.size <= 0 ? e("dispute.checkFileEmpty") : e("dispute.checkFileTooLarge"),
       );
       return;
     }
@@ -926,9 +926,7 @@ export function EscrowCard({
       const buf = new Uint8Array(await file.arrayBuffer());
       if (buf.byteLength <= 0 || buf.byteLength > MAX_ESCROW_EVIDENCE_BYTES) {
         setDisputeError(
-          buf.byteLength <= 0
-            ? "Evidence file must not be empty."
-            : "Evidence file exceeds the 100 MiB maximum size.",
+          buf.byteLength <= 0 ? e("dispute.checkFileEmpty") : e("dispute.checkFileTooLarge"),
         );
         return;
       }
@@ -942,7 +940,7 @@ export function EscrowCard({
       };
       setStagedEvidence((prev) => [...prev.slice(0, 7), item]);
     } catch (err) {
-      setDisputeError(err instanceof Error ? err.message : String(err));
+      setDisputeError(localizeEscrowError(err, e));
     }
   };
 
@@ -951,7 +949,7 @@ export function EscrowCard({
     if (!text) return;
     const bytes = new TextEncoder().encode(text);
     if (bytes.byteLength <= 0 || bytes.byteLength > MAX_ESCROW_EVIDENCE_BYTES) {
-      setDisputeError("Statement byte length is out of bounds.");
+      setDisputeError(e("dispute.checkStatementSize"));
       return;
     }
     const digest = computeBytesSha256Hex(bytes);
@@ -970,12 +968,12 @@ export function EscrowCard({
     setDisputeError(null);
     const hash = manualSha256.trim().toLowerCase();
     if (!/^[0-9a-f]{64}$/.test(hash)) {
-      setDisputeError("SHA-256 digest must be 64 hexadecimal characters.");
+      setDisputeError(e("dispute.checkHashFormat"));
       return;
     }
     const rawId = manualFileId.trim() || `wisp503:${hash.slice(0, 16)}`;
     if (!/^[A-Za-z0-9_.:-]{1,128}$/.test(rawId)) {
-      setDisputeError("Invalid WISP 501/503 fileId token.");
+      setDisputeError(e("dispute.checkFileIdInvalid"));
       return;
     }
     const name = sanitizeEvidenceFileName(manualFileName || "evidence-ref.bin");
@@ -992,7 +990,7 @@ export function EscrowCard({
     if (security.blocked || !security.verified) return;
     const reason = disputeReason.trim();
     if (!reason) {
-      setDisputeError("Dispute reason is required.");
+      setDisputeError(e("dispute.checkReasonRequired"));
       return;
     }
     setDisputeError(null);
@@ -1010,7 +1008,7 @@ export function EscrowCard({
       setStagedEvidence([]);
       await refreshView();
     } catch (err) {
-      setDisputeError(err instanceof Error ? err.message : String(err));
+      setDisputeError(localizeEscrowError(err, e));
     } finally {
       setBusyAction(null);
     }
@@ -1057,7 +1055,7 @@ export function EscrowCard({
       if (res.escrow) setView(res.escrow);
       await refreshView();
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      setActionError(localizeEscrowError(err, e));
     } finally {
       setBusyAction(null);
     }
@@ -1609,12 +1607,14 @@ export function EscrowCard({
               id: pendingOwnerApproval.approvalId,
             })}
           </div>
-          <div
-            dir="ltr"
-            translate="no"
-            className="mt-0.5 font-mono text-[10px] text-text-muted [overflow-wrap:anywhere]"
-          >
-            {e("ownerApproval.nonceLabel", { nonce: pendingOwnerApproval.nonce })}
+          <div className="mt-0.5 font-mono text-[10px] text-text-muted [overflow-wrap:anywhere]">
+            {fillNodes(e("ownerApproval.nonceLabel"), {
+              nonce: (
+                <bdi dir="ltr" translate="no">
+                  {pendingOwnerApproval.nonce}
+                </bdi>
+              ),
+            })}
           </div>
           <OutputBreakdownBox
             outputs={pendingOwnerApproval.outputs}
@@ -1844,6 +1844,7 @@ export function EscrowCard({
                   role="alert"
                   data-testid="escrow-join-error"
                   className="m-0 text-xs text-danger-ink [overflow-wrap:anywhere]"
+                  dir={ownDirection(joinError)}
                 >
                   {joinError}
                 </p>
@@ -1858,6 +1859,7 @@ export function EscrowCard({
           role="alert"
           data-testid="escrow-action-error"
           className="m-0 mt-2 text-xs text-danger-ink [overflow-wrap:anywhere]"
+          dir={ownDirection(actionError)}
         >
           {actionError}
         </p>
@@ -2050,6 +2052,7 @@ export function EscrowCard({
               role="alert"
               data-testid="escrow-fund-error"
               className="m-0 mt-2 text-xs text-danger-ink [overflow-wrap:anywhere]"
+              dir={ownDirection(fundError)}
             >
               {fundError}
             </p>
@@ -2156,6 +2159,7 @@ export function EscrowCard({
               role="alert"
               data-testid="escrow-confirm-error"
               className="m-0 mt-2 text-xs text-danger-ink [overflow-wrap:anywhere]"
+              dir={ownDirection(confirmError)}
             >
               {confirmError}
             </p>
@@ -2338,6 +2342,7 @@ export function EscrowCard({
               role="alert"
               data-testid="escrow-dispute-error"
               className="m-0 mt-2 text-xs text-danger-ink [overflow-wrap:anywhere]"
+              dir={ownDirection(disputeError)}
             >
               {disputeError}
             </p>
@@ -2448,6 +2453,7 @@ export function EscrowCard({
               role="alert"
               data-testid="escrow-sweep-error"
               className="m-0 mt-2 text-xs text-danger-ink [overflow-wrap:anywhere]"
+              dir={ownDirection(sweepError)}
             >
               {sweepError}
             </p>
