@@ -1131,6 +1131,25 @@ describe("status", () => {
     Object.assign(ctx, { mode: "one-shot" });
     expect((await callApi(ctx, "status", {}) as { discovery: unknown }).discovery).toEqual({ protocol: "p", relays: relays.map((r) => r.relay) });
   });
+
+  // A daemon whose clock was 30 minutes ahead: its chats did not go live and its DHT texts never came, while the engine
+  // knew (`clockOffMs`, the apps' "clock seems to be off" note) and `status` said nothing of it.
+  it("says when this device's clock seems to be off, as the apps do", async () => {
+    const { ctx, node } = fake();
+    const was = node.getState;
+    let clockOffMs: number | undefined = 1_799_704;
+    node.getState = () => ({ ...was(), transport: { protocol: "p", relays: [], ...(clockOffMs !== undefined && { clockOffMs }) } }) as unknown as EngineState;
+    expect(await callApi(ctx, "status", {})).toMatchObject({
+      clockOffMs: 1_799_704,
+      warning: "This device's clock seems to be off by about 30 minutes (ahead). Chats may be slow to connect: set the date and time to automatic (timedatectl set-ntp true)",
+    });
+    clockOffMs = -2 * 3_600_000;
+    expect((await callApi(ctx, "status", {}) as { warning: string }).warning).toMatch(/^This device's clock seems to be off by about 2 hours \(behind\)\. /);
+    clockOffMs = undefined;
+    const fine = await callApi(ctx, "status", {});
+    expect(fine).not.toHaveProperty("clockOffMs");
+    expect(fine).not.toHaveProperty("warning");
+  });
 });
 
 describe("invite create", () => {

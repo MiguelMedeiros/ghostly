@@ -455,6 +455,13 @@ function liveNeverCame(ctx: ApiContext, linkId: string, ref: string, error: unkn
   return new CliError("timeout", `${error.message}. ${why.charAt(0).toUpperCase()}${why.slice(1)}`);
 }
 
+/** The apps' note that this device's clock seems to be off by `ms` (positive: ahead), to the minute or past ninety the hour. */
+function clockOffWords(ms: number): string {
+  const minutes = Math.max(1, Math.round(Math.abs(ms) / 60_000));
+  const [value, unit] = minutes >= 90 ? [Math.round(minutes / 60), "hour"] : [minutes, "minute"];
+  return `This device's clock seems to be off by about ${value} ${unit}${value === 1 ? "" : "s"} (${ms > 0 ? "ahead" : "behind"}). Chats may be slow to connect: set the date and time to automatic (timedatectl set-ntp true)`;
+}
+
 const METHODS: Record<string, Method> = {
   ...WALLET_METHODS,
   ...FILE_METHODS,
@@ -484,6 +491,9 @@ const METHODS: Record<string, Method> = {
       events: { lastSeq: ctx.hub.lastSeq },
       // A listen running the profile: `daemon stop` and `restart` end it too, as their answers say.
       ...(ctx.listen && { listen: true }),
+      // This device's clock seems to be off (several sources agree, `ClockWatch`): its chats may not go live and its DHT
+      // texts may never come, and nothing said why. The apps' note, said on stderr; the field stays in the answer.
+      ...(s.transport.clockOffMs !== undefined && { clockOffMs: s.transport.clockOffMs, warning: clockOffWords(s.transport.clockOffMs) }),
     };
   },
 
