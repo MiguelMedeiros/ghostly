@@ -1609,15 +1609,18 @@ export class WalletOps {
       const link=this.node.paymentLink(intent.review.linkId);
       if(!link || (intent.review.method==="arkade" && !link.supportsArkPayments))throw engineError("reconnectBeforeApprove");
       // A request closed or paid meanwhile says so first: the contact may have turned that way of paying off because of it.
-      if (intent.review.requestId) {
-        const request = this.desk.payment(intent.review.requestId);
+      const requestAwaits = (requestId: string, linkId: string) => {
+        const request = this.desk.payment(requestId);
         if (!request || request.state !== "pending" || request.lightningPending) throw engineError("requestNotAwaiting");
         // Paid since this review was made (`chat pay-request`, ecash waiting on the contact's answer): it would pay twice.
-        if (this.requestPaidHere(request.id, intent.review.linkId)) throw engineError("requestPaymentInFlight");
-      }
+        if (this.requestPaidHere(request.id, linkId)) throw engineError("requestPaymentInFlight");
+      };
+      if (intent.review.requestId) requestAwaits(intent.review.requestId, intent.review.linkId);
       // Reach the contact first, as preparing does: until the chat is live again (after a restart, say), its ways of
       // paying are not known, and Cashu would read as off.
       await link.requirePaymentSupport();
+      // The chat was maybe opened for it, and the contact's app says at once what it settled or closed meanwhile.
+      if (intent.review.requestId) requestAwaits(intent.review.requestId, intent.review.linkId);
       if(intent.review.method==="usdt" && !link.supportsUsdtPayments)throw new Error("Reconnect a peer supporting USDT before approving");
       if(intent.review.method==="bark" && !link.supportsBarkPayments)throw new Error("Reconnect a peer supporting Bark before approving");
       if(intent.review.method==="bitcoin" && !link.supportsBitcoinPayments)throw new Error("Reconnect a peer taking on-chain Bitcoin before approving");
