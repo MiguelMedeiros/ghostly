@@ -66,6 +66,11 @@ export const LIMITS = {
   requestTimeoutMs: 60_000,
   bodyIdleTimeoutMs: 30_000,
   /**
+   * How long a `text/event-stream` response asked for as a stream (`ClientRequest.stream`) may bring nothing while its
+   * reader waits, in place of `bodyIdleTimeoutMs`: an event server sends a heartbeat well within it.
+   */
+  eventStreamIdleTimeoutMs: 10 * 60_000,
+  /**
    * What a request body must bring in each `bodyIdleTimeoutMs` (unless it ends) to count as moving: a peer that sends a
    * few bytes at a time is let go like one that stalls.
    */
