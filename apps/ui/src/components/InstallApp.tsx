@@ -136,7 +136,9 @@ function StepsDialog({ kind }: { kind: "ios" | "dock" }) {
   return createPortal(
     <dialog ref={dialog} {...backdrop} data-testid="install-steps" data-kind={kind} aria-labelledby={`${id}-title`}
       onCancel={(e) => { e.preventDefault(); closeInstallSteps(); }}
-      className={`${phone ? "mt-auto mb-0 w-full max-w-none rounded-t-2xl border-t pb-[calc(1.25rem+env(safe-area-inset-bottom))]" : "m-auto w-[calc(100%_-_2rem)] max-w-sm rounded-2xl border"} border-border bg-sidebar-bg p-5 text-text-primary shadow-2xl backdrop:bg-black/60`}>
+      // Across the whole screen on a phone: on its side, the steps and Got it keep clear of the notch at either end
+      // (physical sides, as the insets are).
+      className={`${phone ? "mt-auto mb-0 w-full max-w-none rounded-t-2xl border-t pt-5 pl-[max(1.25rem,env(safe-area-inset-left))] pr-[max(1.25rem,env(safe-area-inset-right))] pb-[calc(1.25rem+env(safe-area-inset-bottom))]" : "m-auto w-[calc(100%_-_2rem)] max-w-sm rounded-2xl border p-5"} border-border bg-sidebar-bg text-text-primary shadow-2xl backdrop:bg-black/60`}>
       {phone && <div aria-hidden="true" className="mx-auto -mt-2 mb-3 h-1 w-9 rounded-full bg-border-bright" />}
       <div className="flex items-center gap-3">
         <span aria-hidden="true" className="grid place-items-center w-10 h-10 shrink-0 rounded-xl bg-accent/15 text-accent"><InstallIcon size={22} /></span>
