@@ -723,7 +723,7 @@ export class PaymentDesk {
     const network = paymentNetwork(request);
     if (params.network && params.network !== network) throw new Error(crossNetwork(params.network, network));
     if (request.target) throw new Error("Review and explicitly approve this payment before sending");
-    if (request.state !== "pending") throw new Error("This request is no longer open");
+    if (request.state !== "pending" || request.closed) throw new Error("This request is no longer open");
     if (request.lightningPending) throw new Error("A Lightning payment for this request is still pending");
     // Ecash already sent for it is waiting on the contact's answer; paying again would pay twice. A failed payment
     // still holding its token was not taken back yet: the contact may still redeem it.
@@ -780,13 +780,14 @@ export class PaymentDesk {
     try {
       paid = await this.lightning[network].pay(quote, request.memo ?? "Paid a contact's request", request.id);
     } catch (error) {
-      // The wallet throws only when the sats did not go out.
-      await this.save({ ...this.current(request), lightningPending: undefined });
+      // The wallet throws only when the sats did not go out. Closed by the contact meanwhile: it does not open again.
+      const after = this.current(request);
+      await this.save({ ...after, lightningPending: undefined, ...(after.closed && { state: "failed" as const }) });
       throw error;
     }
     // Still pending (or its answer lost): the source settles it later, through onLightningResolved.
     if (paid) {
-      await this.save({ ...this.current(request), state: "settled", mint: quote.mint, lightningPending: undefined });
+      await this.save({ ...this.current(request), state: "settled", mint: quote.mint, lightningPending: undefined, closed: undefined });
       this.sayPaid(link, request);
     }
   }
@@ -1297,15 +1298,18 @@ export class PaymentDesk {
     // is paid already (our own payment confirmed first): our receipts for it are then not said again (`receiptOwed`).
     if (result.ok && payment?.kind === "request" && payment.direction === "in" && payment.linkId === linkId) {
       const settles = payment.state === "pending";
-      if (settles || !payment.payeeConfirmed) await this.save({ ...payment, ...(settles && { state: "settled" as const, lightningPending: undefined }), payeeConfirmed: true });
+      if (settles || !payment.payeeConfirmed) await this.save({ ...payment, ...(settles && { state: "settled" as const, lightningPending: undefined, closed: undefined }), payeeConfirmed: true });
       return;
     }
     if (!payment || payment.linkId !== linkId || payment.state !== "pending") return;
 
     if (payment.kind === "request") {
       // Or closed, said so in as many words (`closed`, never a bare refusal): the wallet it was paid through is gone, so
-      // paying it now would lose the money. A Lightning payment already in flight is left to settle; its own answer decides.
-      if (payment.direction === "in" && result.closed && !payment.lightningPending) await this.save({ ...payment, state: "failed", closed: true, error: result.error?.slice(0, 200) || "your contact closed it" });
+      // paying it now would lose the money. A Lightning payment already in flight is left to settle; its own answer decides:
+      // paid, it is paid; failed, the close kept here applies then, so the request never reads open again.
+      if (payment.direction !== "in" || !result.closed) return;
+      const closed = { ...payment, closed: true, error: result.error?.slice(0, 200) || "your contact closed it" };
+      await this.save(payment.lightningPending ? closed : { ...closed, state: "failed" });
       return;
     }
     // A payment with a target reconciles through its own adapter, never on the contact's word.
@@ -1436,9 +1440,11 @@ export class PaymentDesk {
     if (found?.kind !== "request" || found.direction !== "in") return;
     const request = { ...found, lightningPending: undefined };
     if (paid) {
-      await this.save(request.state === "pending" ? { ...request, state: "settled", mint: op.mint } : request);
+      await this.save(request.state === "pending" ? { ...request, state: "settled", mint: op.mint, closed: undefined } : request);
       this.sayPaid(this.host.getLink(request.linkId), request);
     }
+    // Closed by the contact while it was in flight: failed for good, with the contact's reason, never open again.
+    else if (request.closed && request.state === "pending") await this.save({ ...request, state: "failed" });
     else await this.save({ ...request, error: "The Lightning payment did not go through" });
   }
 
