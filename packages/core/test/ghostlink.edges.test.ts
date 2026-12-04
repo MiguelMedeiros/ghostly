@@ -551,6 +551,75 @@ describe("what a paired peer says about itself", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  describe("what the contact offers, paced", () => {
+    const fakeTime = () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"], shouldAdvanceTime: true });
+    const flip = (i: number) => ({ t: "paired-capabilities", c: i % 2 ? ["calls/1", "services/1", "react/1"] : ["calls/1"] });
+    /** Two sides offering reactions, with the window for what B reads of A's offer spent and a change (reactions off) waiting. */
+    async function flooded(events: GhostLinkEvents = {}) {
+      const t = linkedPair([{ reactionsSupport: true }, { reactionsSupport: true, events }]);
+      await t.ready();
+      for (let i = 0; i < 40; i++) t.toB(flip(i));
+      t.toB(flip(0));
+      await t.settle("b");
+      expect(t.b.supportsReactions).toBe(true);
+      return t;
+    }
+    /** A new session between the same two links, as after a reconnect. */
+    async function reconnect(t: Awaited<ReturnType<typeof flooded>>) {
+      t.a.disconnect();
+      await vi.waitFor(() => expect(t.b.isDataLinkOpen).toBe(false));
+      const [ca, cb] = createChannelPair();
+      (t.a as unknown as Internal).attach(ca);
+      (t.b as unknown as Internal).attach(cb);
+      await vi.waitFor(() => { expect(t.a.isDataLinkOpen).toBe(true); expect(t.b.isDataLinkOpen).toBe(true); });
+      return ca;
+    }
+
+    it("reads each session's first word at once, the window spent or not", async () => {
+      fakeTime();
+      try {
+        const t = await flooded();
+        for (let i = 0; i < 8; i++) {
+          await reconnect(t);
+          await vi.waitFor(() => expect(t.b.supportsReactions).toBe(true), { timeout: 1_000 });
+        }
+      } finally { vi.useRealTimers(); }
+    });
+
+    it("has a window of its own: a flood of it does not hold back the contact's name", async () => {
+      fakeTime();
+      try {
+        const onPeerNick = vi.fn();
+        const t = await flooded({ onPeerNick });
+        t.toB({ t: "paired-nick", n: "Alice" });
+        await t.settle("b");
+        expect(onPeerNick).toHaveBeenLastCalledWith("Alice");
+      } finally { vi.useRealTimers(); }
+    });
+
+    it("drops a change still waiting when the session goes: the next session's word stands", async () => {
+      fakeTime();
+      try {
+        const t = await flooded();
+        await reconnect(t);
+        await vi.waitFor(() => expect(t.b.supportsReactions).toBe(true));
+        await vi.advanceTimersByTimeAsync(121_000);
+        expect(t.b.supportsReactions).toBe(true);
+      } finally { vi.useRealTimers(); }
+    });
+
+    it("a malformed list neither waits nor replaces the change waiting", async () => {
+      fakeTime();
+      try {
+        const t = await flooded();
+        t.toB({ t: "paired-capabilities", c: "not a list" });
+        await t.settle("b");
+        await vi.advanceTimersByTimeAsync(61_000);
+        expect(t.b.supportsReactions).toBe(false);
+      } finally { vi.useRealTimers(); }
+    });
+  });
+
   it("takes a small JPEG avatar or its removal and ignores anything else", async () => {
     const onPeerAvatar = vi.fn();
     const t = linkedPair([{}, { events: { onPeerAvatar } }]);
@@ -1329,13 +1398,15 @@ describe("changing transport on an open session", () => {
   const binding: NativeBinding = { transport: "iroh/1", context: "d".repeat(64), identities: ["a".repeat(64), "b".repeat(64)] };
 
   /** Two links open over WebRTC that can also reach each other over iroh, through an in-memory "network". */
-  function switchable(dialFails = false) {
+  function switchable(dialFails = false, side: Side = {}) {
     const invitation = createLink();
     const onPairingStateA = vi.fn(), onPairingStateB = vi.fn();
     const links = [
-      makeLink(invitation.mine, { native: { preferred: "webrtc/1", fallback: true }, events: { onMessage: vi.fn(), onPairingState: onPairingStateA } }),
-      makeLink(invitation.invite, { native: { preferred: "webrtc/1", fallback: true }, events: { onMessage: vi.fn(), onPairingState: onPairingStateB } }),
+      makeLink(invitation.mine, { ...side, native: { preferred: "webrtc/1", fallback: true }, events: { onMessage: vi.fn(), onPairingState: onPairingStateA } }),
+      makeLink(invitation.invite, { ...side, native: { preferred: "webrtc/1", fallback: true }, events: { onMessage: vi.fn(), onPairingState: onPairingStateB } }),
     ];
+    /** Each side's end of the iroh connection, once one was dialled. */
+    const iroh: (FrameChannel | undefined)[] = [undefined, undefined];
     const endpoints = links.map(() => ({ transport: "iroh/1" as const, descriptor: IROH_N, onConnection: null, onDescriptor: null,
       close: vi.fn(async () => {}) })) as unknown as (NativeEndpoint & { onConnection: (c: BoundChannel) => void })[];
     const dials = [vi.fn(), vi.fn()];
@@ -1344,6 +1415,7 @@ describe("changing transport on an open session", () => {
         dials[i]();
         if (dialFails) throw new Error("iroh: no route");
         const [mine, theirs] = createChannelPair();
+        iroh[i] = mine; iroh[1 - i] = theirs;
         queueMicrotask(() => endpoints[1 - i].onConnection({ channel: theirs, binding }));
         return { channel: mine, binding };
       };
@@ -1352,7 +1424,7 @@ describe("changing transport on an open session", () => {
     const [ca, cb] = createChannelPair();
     (links[0] as unknown as Internal).attach(ca);
     (links[1] as unknown as Internal).attach(cb);
-    return { a: links[0], b: links[1], ca, cb, dials, onPairingStateA, onPairingStateB };
+    return { a: links[0], b: links[1], ca, cb, dials, iroh, onPairingStateA, onPairingStateB };
   }
   const transportOf = (state: ReturnType<typeof vi.fn>) => state.mock.lastCall?.[0]?.transport;
 
@@ -1369,6 +1441,21 @@ describe("changing transport on an open session", () => {
     expect(t.dials[0].mock.calls.length + t.dials[1].mock.calls.length).toBe(1);
     expect(await t.a.sendMessage("over iroh")).toBeNull();
   }, SWITCH_RETIRE_MS + 10_000);
+
+  it("a change the contact offers on the moved session is read, whatever waited on the old one", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"], shouldAdvanceTime: true });
+    try {
+      const t = switchable(false, { reactionsSupport: true });
+      await vi.waitFor(() => { expect(t.a.isDataLinkOpen).toBe(true); expect(t.b.isDataLinkOpen).toBe(true); });
+      for (let i = 0; i < 20; i++) t.ca.send(JSON.stringify({ t: "paired-capabilities", c: i % 2 ? ["calls/1"] : ["calls/1", "services/1", "react/1"] }));
+      await t.a.setTransportPreference("iroh/1", false);
+      await vi.waitFor(() => { expect(transportOf(t.onPairingStateA)).toBe("iroh/1"); expect(transportOf(t.onPairingStateB)).toBe("iroh/1"); });
+      await vi.waitFor(() => expect(t.b.supportsReactions).toBe(true));
+      t.iroh[0]!.send(JSON.stringify({ t: "paired-capabilities", c: ["calls/1"] }));
+      await vi.advanceTimersByTimeAsync(130_000);
+      expect(t.b.supportsReactions).toBe(false);
+    } finally { vi.useRealTimers(); }
+  });
 
   it("keeps the WebRTC session when the iroh connection cannot be made and both allow fallback", async () => {
     const t = switchable(true);
