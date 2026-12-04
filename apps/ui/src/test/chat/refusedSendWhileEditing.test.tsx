@@ -101,4 +101,25 @@ describe("a send refused while an edit is open", () => {
     expect(onSend).toHaveBeenLastCalledWith("look\n@Bob hi", [{ k: "bobkey", o: 5, l: 4 }]);
     unmount();
   });
+
+  it("comes back to the draft naming the members it named", async () => {
+    const { user, field, onSend, refuse, unmount } = setup(true);
+    await user.type(field(), "@Bo");
+    await user.click(await screen.findByTestId("mention-option"));
+    await user.type(field(), "look{Enter}");
+    expect(onSend).toHaveBeenCalledWith("@Bob look", [{ k: "bobkey", o: 0, l: 4 }]);
+    await user.type(field(), "@Bo");
+    await user.click(await screen.findByTestId("mention-option"));
+    await user.type(field(), "hi");
+    await user.click(screen.getByText("edit it"));
+    await act(async () => refuse("Too many messages"));
+    expect(field()).toHaveValue("old words");
+    expect(getSessionDraftMentions(DRAFT)).toEqual([{ key: "bobkey", label: "Bob", at: 0 }, { key: "bobkey", label: "Bob", at: 10 }]);
+
+    await user.click(screen.getByTestId("composer-edit-cancel"));
+    expect(field()).toHaveValue("@Bob look\n@Bob hi");
+    await user.type(field(), "{Enter}");
+    expect(onSend).toHaveBeenLastCalledWith("@Bob look\n@Bob hi", [{ k: "bobkey", o: 0, l: 4 }, { k: "bobkey", o: 10, l: 4 }]);
+    unmount();
+  });
 });
