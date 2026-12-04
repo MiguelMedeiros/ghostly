@@ -12,6 +12,7 @@ import { callLevels } from "../lib/voiceLevels";
 import { Menu, MenuItem } from "./Menu";
 import { initial } from "../lib/initial";
 import { errorText } from "../lib/errorText";
+import { readingTime } from "../lib/readingTime";
 import { fillNames } from "../lib/fillNodes";
 import { callWindowShown, watchWindowFilled, windowFilledNow } from "../lib/serviceWindows";
 // `mm:ss`, or `h:mm:ss` past the hour (an hour and five minutes read 65:00 before); the lock screen shows it too.
@@ -111,7 +112,7 @@ export function CallOverlay({
   devices = null,
   notices,
 }: CallOverlayProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   // A shared screen has to be seen whole; a face can be cropped to fill the window. A screen is one whatever its size:
   // a window or a busy link's 960 × 540 was cropped to its middle, 26% of it on a phone held upright.
   const [remoteIsWide, setRemoteIsWide] = useState(false);
@@ -258,6 +259,15 @@ export function CallOverlay({
   // A screen in place of the camera leaves the camera off, and its button says so.
   const cameraOn = !isVideoOff && !isScreenSharing;
   // Sharing is never a surprise, to either side. The contact's name its own <bdi>: "Ana (2)" keeps its brackets on its side in Arabic.
+  // The share button pressed while it is off says why on screen, as the chat header's call buttons do: its title shows
+  // only on hover, which a keyboard, a screen reader and a phone never give. It goes once read (`readingTime`).
+  const [shareOff, setShareOff] = useState<{ id: number; text: string } | null>(null);
+  const shareOffText = !canShareScreen && screenShareUnavailable ? errorText(screenShareUnavailable, t) : null;
+  useEffect(() => {
+    if (!shareOff) return;
+    const timer = setTimeout(() => setShareOff(null), readingTime(shareOff.text, language, 5_000));
+    return () => clearTimeout(timer);
+  }, [shareOff, language]);
   const sharingNotice = callState !== "connected" ? null
     : isScreenSharing && remoteIsScreenSharing ? fillNames(t("calls.sharing.both"), { name: peerName })
     : isScreenSharing ? t("calls.sharing.you")
@@ -415,10 +425,18 @@ export function CallOverlay({
         </p>
       )}
 
+      {/* Why the share button is off, where a failed share is explained: said again at each press (a new alert). */}
+      {shareOff && shareOffText && !screenShareError && (
+        <p key={shareOff.id} role="alert" data-testid="share-screen-off"
+          className="call-share-error absolute bottom-32 max-md:bottom-[calc(8.5rem+env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-10 w-max max-w-[calc(100%-2rem)] rounded-lg bg-black/70 px-3 py-2 text-center text-xs text-white">
+          {shareOffText}
+        </p>
+      )}
+
       {!mini && notices}
 
-      {/* Where a failed share is explained: that goes first, for its few seconds. */}
-      {devices?.notice && !screenShareError && <DeviceNoticeBar devices={devices} />}
+      {/* Where a failed share is explained: that goes first, for its few seconds, and so does why sharing is off. */}
+      {devices?.notice && !screenShareError && !(shareOff && shareOffText) && <DeviceNoticeBar devices={devices} />}
 
       {/* Controls */}
       <div className="call-controls absolute bottom-12 left-0 right-0 flex items-center justify-center gap-6 max-md:gap-8 z-10">
@@ -518,16 +536,18 @@ export function CallOverlay({
         {/* Screen share: in any connected call, voice or video. Where no screen can be captured (phones) it is not here at all. */}
         {(canShareScreen || screenShareUnavailable) && onToggleScreenShare && (
           <button
-            onClick={onToggleScreenShare}
-            disabled={!canShareScreen}
+            onClick={() => (canShareScreen ? onToggleScreenShare() : shareOffText && setShareOff({ id: Date.now(), text: shareOffText }))}
+            // `aria-disabled`, not `disabled`: off, it stays in Tab's round, its reason (the title) is its description,
+            // and a press says it (above). Disabled, it was skipped, and the reason showed only on hover.
+            aria-disabled={!canShareScreen || undefined}
             data-testid="share-screen"
             // Named for what it does next, as the camera and microphone buttons: "Stop sharing, pressed" read as stopped.
             aria-label={isScreenSharing ? t("calls.stopSharing") : t("calls.shareScreen")}
-            className={`w-14 h-14 max-md:w-16 max-md:h-16 rounded-full flex items-center justify-center transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+            className={`w-14 h-14 max-md:w-16 max-md:h-16 rounded-full flex items-center justify-center transition-colors cursor-pointer aria-disabled:opacity-40 aria-disabled:cursor-not-allowed ${
               // Its icon is the same on and off: in forced colors, where the accent goes, Highlight tells you are sharing.
-              isScreenSharing ? "bg-accent text-on-accent forced-colors:forced-color-adjust-none forced-colors:bg-[color:Highlight] forced-colors:text-[color:HighlightText]" : "bg-white/10 text-white enabled:hover:bg-white/20"
+              isScreenSharing ? "bg-accent text-on-accent forced-colors:forced-color-adjust-none forced-colors:bg-[color:Highlight] forced-colors:text-[color:HighlightText]" : `bg-white/10 text-white ${canShareScreen ? "hover:bg-white/20" : ""}`
             }`}
-            title={isScreenSharing ? t("calls.stopSharing") : canShareScreen ? t("calls.shareScreen") : screenShareUnavailable ? errorText(screenShareUnavailable, t) : t("calls.shareScreen")}
+            title={isScreenSharing ? t("calls.stopSharing") : shareOffText ?? t("calls.shareScreen")}
           >
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <rect x="2" y="4" width="20" height="13" rx="2" />
