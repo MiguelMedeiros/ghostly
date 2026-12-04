@@ -9,6 +9,7 @@ import { db } from "../src/engine/db";
 import { copyForForward, forwardError, forwardKind } from "../src/engine/forwards";
 import { fileBytes, registerFileBytes, resetFileBytes, type FileBytes } from "../src/shared/fileBytes";
 import { fileStore } from "../src/shared/idb";
+import { refusedRow } from "../src/shared/refusals";
 import { FileAppender, removeStored } from "../src/shared/storedFiles";
 import type { StoredMessage } from "../src/shared/types";
 import { FakeNativeNet, fakeDescriptor } from "./helpers/fakeNative";
@@ -160,6 +161,18 @@ describe("the hop count", () => {
     expect(forwardKind(row({ paymentId: "pay-1" }))).toMatchObject({ refused: expect.stringMatching(/Payments/) });
     expect(forwardKind(row({ linkId: "group:g", event: "joined" }))).toMatchObject({ refused: expect.any(String) });
     expect(forwardKind(row({ text: "  " }))).toMatchObject({ refused: expect.any(String) });
+  });
+
+  it("never forwards a line the app draws as its own: a refused payment's, a joined line", () => {
+    const row = (fields: Partial<StoredMessage>): StoredMessage => ({ linkId: "l", id: "x", text: "hi", sender: "peer", timestamp: 1, via: "datalink", ...fields });
+    const refused = refusedRow({ amount: 21, reason: "The mint did not answer" });
+    expect(forwardKind(row({ id: "peer_5_refused", ...refused }))).toEqual({ refused: "This line cannot be forwarded" });
+    expect(forwardKind(row({ id: `peer_spent_${"a".repeat(32)}`, ...refused }))).toEqual({ refused: "This line cannot be forwarded" });
+    expect(forwardKind(row({ text: "👋 Alice joined", joinLine: true }))).toEqual({ refused: "This line cannot be forwarded" });
+    expect(forwardKind(row({ sender: "me", text: "👋 Bob joined" }))).toEqual({ refused: "This line cannot be forwarded" });
+    // The contact's own words that only read like one stay a message.
+    expect(forwardKind(row({ id: "peer_5", text: refused.text }))).toBe("text");
+    expect(forwardKind(row({ text: "👋 Alice joined" }))).toBe("text");
   });
 });
 
