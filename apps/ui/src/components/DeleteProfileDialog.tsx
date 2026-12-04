@@ -64,10 +64,11 @@ export function DeleteProfileDialog({ entry, onClose, returnFocus }: { entry: Pr
       if (locked) { setNow(Date.now()); setRetryAt(lockRetryAt(entry.id)); }
     } finally { setBusy(false); }
   };
-  const button = "px-4 py-2 min-h-10 whitespace-nowrap rounded-lg text-sm cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed";
+  const button = "px-4 py-2 min-h-10 max-md:min-h-11 whitespace-nowrap rounded-lg text-sm cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed";
 
+  // Padded clear of the notch, the home bar and the sides, as Set status is (StatusPicker.tsx).
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 animate-fade-in" {...backdrop}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] [[data-keyboard=true]_&]:pb-2 animate-fade-in" {...backdrop}>
       <div ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="delete-profile-title" data-testid="delete-profile" className="focus:outline-none w-full max-w-sm max-h-full overflow-y-auto bg-panel-header border border-border rounded-2xl shadow-2xl p-5 space-y-4">
         {job && <BackupProgress job={job} onCancel={cancel} />}
         <div className="space-y-1">
@@ -77,7 +78,7 @@ export function DeleteProfileDialog({ entry, onClose, returnFocus }: { entry: Pr
         </div>
 
         {!backingUp ? (
-          <button type="button" onClick={() => setBackingUp(true)} className="min-h-10 text-sm text-accent hover:underline cursor-pointer">{saved ? t("profile.delete.downloaded") : t("profile.delete.backupFirst")}</button>
+          <button type="button" onClick={() => setBackingUp(true)} className="min-h-10 max-md:min-h-11 text-sm text-accent hover:underline cursor-pointer">{saved ? t("profile.delete.downloaded") : t("profile.delete.backupFirst")}</button>
         ) : (
           <InputGroup>
             <input type="password" autoComplete="new-password" aria-label={t("profile.delete.backupPassphrase")} className={input} placeholder={t("profile.backups.passphraseNew")} value={passphrase} onChange={(e) => setPassphrase(e.target.value)} />

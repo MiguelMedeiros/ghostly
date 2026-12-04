@@ -31,9 +31,10 @@ export function ChatServicesDialog({ peerPubKey, name, onClose }: { peerPubKey: 
   const peer = platform.getPeer(peerPubKey);
   const theirs = (peer?.services ?? []).filter((s) => s.type === "http");
   const unavailable = servicesUnavailable(peer, name, t);
+  // Padded clear of the notch, the home bar and the sides, as Set status is (StatusPicker.tsx).
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 animate-fade-in" {...backdrop}>
-      <div ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="chat-services-title" data-testid="chat-services" className="focus:outline-none w-full max-w-md bg-panel-header border border-border rounded-2xl shadow-2xl p-5 space-y-4 max-h-[85dvh] overflow-y-auto">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] [[data-keyboard=true]_&]:pb-2 animate-fade-in" {...backdrop}>
+      <div ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="chat-services-title" data-testid="chat-services" className="focus:outline-none w-full max-w-md bg-panel-header border border-border rounded-2xl shadow-2xl p-5 space-y-4 max-h-[min(85dvh,100%)] overflow-y-auto">
         <div>
           <h2 id="chat-services-title" className="text-lg font-medium text-text-primary">{fillNames(t("chat.services.titleShared"), { name })}</h2>
           <p className="text-xs text-text-muted mt-1">{fillNames(t("chat.services.pick"), { name })}</p>
@@ -93,7 +94,7 @@ export function ChatServicesDialog({ peerPubKey, name, onClose }: { peerPubKey: 
                         // A refusal (a call on screen on the web, a window Desktop could not open) is said under its app.
                         platform.openService(peerPubKey, service.id).catch((e) => setRefused({ id: service.id, problem: problemText(e, t) }));
                       }}
-                        className="px-4 py-2 rounded-lg text-sm font-semibold bg-accent text-on-accent hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] cursor-pointer">{t("chat.services.open")}</button>
+                        className="px-4 py-2 max-md:min-h-11 rounded-lg text-sm font-semibold bg-accent text-on-accent hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] cursor-pointer">{t("chat.services.open")}</button>
                       : <span className="text-[11px] text-text-muted text-end">{t("chat.services.openElsewhere")}</span>}
                   </div>
                   {refused?.id === service.id && <Notice problem={refused.problem} testId="chat-service-problem" />}
@@ -103,7 +104,7 @@ export function ChatServicesDialog({ peerPubKey, name, onClose }: { peerPubKey: 
         </section>
 
         <div className="flex justify-end">
-          <button type="button" onClick={onClose} className="px-4 py-2 rounded-lg text-sm bg-surface-alt text-text-primary border border-border hover:bg-surface-hover cursor-pointer">{t("chat.services.done")}</button>
+          <button type="button" onClick={onClose} className="px-4 py-2 max-md:min-h-11 rounded-lg text-sm bg-surface-alt text-text-primary border border-border hover:bg-surface-hover cursor-pointer">{t("chat.services.done")}</button>
         </div>
       </div>
     </div>

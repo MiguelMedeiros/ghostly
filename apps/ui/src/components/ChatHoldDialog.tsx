@@ -47,8 +47,9 @@ export function ChatHoldDialog({ peer, name, onSave, onClose }: { peer: PeerLink
   const connected = peer.dataLink === "open";
   const contact = !initial ? t("chat.hold.off") : hold?.peerAllows === undefined ? (connected ? t("chat.hold.contactOnSession") : t("chat.hold.contactOnConnect")) : hold.peerAllows ? t("chat.hold.contactAllows") : t("chat.hold.contactOff");
   const days = Math.round((hold?.ttlMs ?? 0) / 86_400_000);
+  // Padded clear of the notch, the home bar and the sides, as Set status is (StatusPicker.tsx).
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 animate-fade-in" {...backdrop}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] [[data-keyboard=true]_&]:pb-2 animate-fade-in" {...backdrop}>
       <div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="chat-hold-title" data-testid="chat-hold" className="focus:outline-none w-full max-w-md max-h-full overflow-y-auto bg-panel-header border border-border rounded-2xl shadow-2xl p-5 space-y-4">
         {/* The contact's name (one long word, a nickname of 20 W's) breaks anywhere: unbroken, the dialog scrolled
             sideways on a phone, and in Arabic the title's start was drawn off the dialog. */}
@@ -76,11 +77,11 @@ export function ChatHoldDialog({ peer, name, onSave, onClose }: { peer: PeerLink
         <p className="text-[11px] text-text-muted">{t("chat.hold.privacy")}</p>
         {error && <p role="alert" dir={ownDirection(error)} className="text-xs text-danger">{error}</p>}
         <div className="flex flex-wrap justify-end gap-2">
-          <button type="button" onClick={onClose} className="px-4 py-2 rounded-lg text-sm bg-surface-alt text-text-primary border border-border hover:bg-surface-hover cursor-pointer">{t("common.cancel")}</button>
+          <button type="button" onClick={onClose} className="px-4 py-2 max-md:min-h-11 rounded-lg text-sm bg-surface-alt text-text-primary border border-border hover:bg-surface-hover cursor-pointer">{t("common.cancel")}</button>
           {/* Busy while it saves, not disabled: that would drop a keyboard's focus to the page, and keep it there on a refusal. */}
           <FocusSafeButton type="button" data-testid="chat-hold-save" disabled={enabled === initial && !busy} aria-disabled={busy || undefined} aria-busy={busy || undefined}
             onClick={() => { if (busy) return; setBusy(true); setError(""); void onSave(enabled).then(onClose, (e) => { setError(problemLine(e, t)); setBusy(false); }); }}
-            className="px-4 py-2 rounded-lg text-sm font-semibold bg-accent forced-colors:border forced-colors:border-[color:ButtonText] forced-colors:disabled:border-[color:GrayText] text-on-accent hover:bg-accent-hover cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed aria-disabled:opacity-40 aria-disabled:cursor-not-allowed">
+            className="px-4 py-2 max-md:min-h-11 rounded-lg text-sm font-semibold bg-accent forced-colors:border forced-colors:border-[color:ButtonText] forced-colors:disabled:border-[color:GrayText] text-on-accent hover:bg-accent-hover cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed aria-disabled:opacity-40 aria-disabled:cursor-not-allowed">
             {busy ? t("chat.hold.saving") : t("common.save")}
           </FocusSafeButton>
         </div>
