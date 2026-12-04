@@ -13,6 +13,7 @@ import {
   createSqliteStoragePort,
   importLegacyCliMessages,
   openSqliteMessageStore,
+  searchableMessageTexts,
   type MessageStoragePort,
   type SqliteMessageStore,
 } from "../src/runtime/messageStoreSqlite";
@@ -435,6 +436,18 @@ describe("SqliteMessageStore trigram FTS5 substring search and ChatTextSearch / 
     expect(unsealed.searchMessages("placed", { linkId: "chat_a", limit: 10 }).messages.map((m) => m.id)).toEqual(["a1"]);
     unsealed.deleteMessage("chat_a", "a1");
     expect(unsealed.searchMessages("placed", { linkId: "chat_a", limit: 10 }).messages).toEqual([]);
+  });
+
+  it("finds my group message in join words, which the group page shows as mine (its joined line is the event row)", async () => {
+    const dir = tempDir();
+    const unsealed = await openStore(join(dir, "unsealed.db"));
+    const sealed = await openStore(join(dir, "sealed.db"), { sealed: true, key: randomBytes(32) });
+    const mine = makeMsg({ linkId: "group:g1", id: "gm1", timestamp: 10, text: "👋 Bob joined", sender: "me" });
+    expect(searchableMessageTexts(mine)).toEqual(["👋 bob joined"]);
+    for (const store of [unsealed, sealed]) {
+      store.putMessages([mine]);
+      expect(store.searchMessages("bob", { limit: 10 }).messages.map((m) => m.id)).toEqual(["gm1"]);
+    }
   });
 });
 
