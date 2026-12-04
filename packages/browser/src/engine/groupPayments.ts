@@ -436,7 +436,10 @@ export class GroupPayments {
     // requests among 5,000 payments take 32 ms, on every payment change.
     const answers = new Map<string, PaymentView[]>(), saying: PaymentView[] = [];
     for (const x of all) {
-      if (x.requestId && saidNow(x.requestId)) { const list = answers.get(x.requestId); if (list) list.push(x); else answers.set(x.requestId, [x]); }
+      // A payment of mine pays a request in this membership only if it was made in it (`placement`): one from an earlier
+      // membership under this id (left, and joined again by the link: the pay chat keeps its id) would be said as paid
+      // by my new key.
+      if (x.requestId && saidNow(x.requestId) && (x.direction !== "out" || this.placement(x, membership))) { const list = answers.get(x.requestId); if (list) list.push(x); else answers.set(x.requestId, [x]); }
       if (saidNow(x.id)) saying.push(x);
     }
     for (const p of saying) {

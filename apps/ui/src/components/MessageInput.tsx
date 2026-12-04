@@ -480,10 +480,20 @@ export function MessageInput({
 
   /**
    * What could not go comes back to the field, before what is typed there now: the failed words, then those that waited
-   * behind them. Nothing is dropped. With the chat left meanwhile, it is its draft that gets them.
+   * behind them. Nothing is dropped. With the chat left meanwhile, it is its draft that gets them. With an edit open, the
+   * field holds the edit: they go to the draft set aside (and to storage, as the chat may be left before the edit ends).
    */
   const giveBack = (words: string[]) => {
     const back = (now: string) => [...words, now].filter((part) => part.trim()).join("\n");
+    const aside = draftAside.current;
+    if (mounted.current && aside !== null) {
+      const draft = back(aside), moved = draft.length - aside.length, id = draftIdRef.current;
+      const picks = draftPicker.chosen().map((pick) => pick.at === undefined ? pick : { ...pick, at: pick.at + moved });
+      // The draft's picker moves its picks as it next reads it (the card saying why the send was refused draws it now).
+      draftAside.current = draft;
+      if (id) setSessionDraftLater(id, () => { const found = findSecret(draft); setSessionDraft(id, found && found.kind !== "cashu" ? "" : draft, picks); });
+      return;
+    }
     if (mounted.current) { setText(back); return; }
     const id = draftIdRef.current;
     if (id) setSessionDraft(id, back(getSessionDraft(id)));

@@ -273,6 +273,11 @@ export interface StoredGroup {
    * since go on naming what they wrote.
    */
   formerNames?: Record<string, string>;
+  /**
+   * Removed and invited back: the member keys I held here before the one I hold now, oldest first. The history kept
+   * from then has my lines under them, still mine.
+   */
+  myFormerKeys?: string[];
   /** Removed, then invited again: the removed group as it was, which a Decline puts back (with the history it kept). */
   previous?: StoredGroup;
   /**
@@ -482,6 +487,8 @@ export interface GroupView {
   statusReason?: string;
   epoch?: number;
   myKey?: string;
+  /** Private groups: removed and invited back, the member keys I held before `myKey` (`StoredGroup.myFormerKeys`). */
+  myFormerKeys?: string[];
   isAdmin: boolean;
   /**
    * Admin work is off for this group on this device (WISP 06 § Forced takeover): no commit is signed and no door duty

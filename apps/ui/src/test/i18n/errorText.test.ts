@@ -436,7 +436,7 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["No answer from the source, and it cannot be asked: check this payment in the wallet itself. It is never paid again.", `${BROWSER}/engine/paymentAdapters/providers/lightningService.ts`],
   ["Interrupted. It is being checked; nothing is paid again.", `${BROWSER}/engine/paymentAdapters/providers/lightningService.ts`],
   ["This invoice is already paid", `${BROWSER}/engine/paymentAdapters/providers/lightningService.ts`],
-  ["That invoice is for regtest, a test network: pay it from a Testnet wallet", `${BROWSER}/engine/paymentAdapters/providers/lightningService.ts`, ", a test network: pay it from a Testnet wallet"],
+  ["That invoice is for regtest, a test network: pay it from a Testnet wallet", `${BROWSER}/shared/mints.ts`, ", a test network: pay it from a Testnet wallet"],
   ["This is a Bitcoin invoice (real money): test sats pay one only through the public test mint. Nothing was sent.", `${BROWSER}/shared/mints.ts`],
   ["This quote is no longer valid: check the invoice again", `${BROWSER}/engine/paymentAdapters/providers/lightningService.ts`],
   ["The Lightning source changed: check the invoice again", `${BROWSER}/engine/paymentAdapters/providers/lightningService.ts`],

@@ -206,7 +206,8 @@ async function waitForDelivery(ctx: ApiContext, chat: string, messageId: string,
       try {
         const done = look(message);
         if (done) finish(null, done);
-        else if (last) finish(new CliError("timeout", `${ended(ctx, ms)}: the message is ${message?.delivery ?? "not sent yet"} and ${goesOn(ctx, chat)}`, known(ctx, { messageId, delivery: message?.delivery ?? null })));
+        // A message that waits says why (no relay took it, one before it waits): the timeout read as a slow network.
+        else if (last) finish(new CliError("timeout", `${ended(ctx, ms)}: the message is ${message?.delivery ?? "not sent yet"} and ${goesOn(ctx, chat)}${message?.delivery === "waiting" && message.deliveryError ? `. ${message.deliveryError}` : ""}`, known(ctx, { messageId, delivery: message?.delivery ?? null })));
       } catch (error) { finish(error); }
     }, finish);
     const giveUp = () => check(true);

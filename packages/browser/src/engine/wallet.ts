@@ -34,7 +34,7 @@ import { CashuOnchainSwapError, isTerminalOnchainSwapState } from "./cashuOnchai
 import { LazyCashuOnchain, loadCashuOnchain } from "./cashuOnchainLazy";
 import { AskBackoff } from "./askBackoff";
 import { INVOICE_PACE, nextInvoiceAsk } from "./invoicePace";
-import { BITCOIN_INVOICE_ON_TESTNET, fakesLightning, isTestMint, mintNetwork, mintUrlSpelling, paysItsOwnInvoices } from "../shared/mints";
+import { BITCOIN_INVOICE_ON_TESTNET, checkInvoiceNetwork, fakesLightning, isTestMint, mintNetwork, mintUrlSpelling, paysItsOwnInvoices } from "../shared/mints";
 import type {
   CashuInspection,
   MintInfoView,
@@ -1822,11 +1822,15 @@ export class CashuWallet {
     let room = 0;
     const decoded = decodeBolt11(invoice);
     if (!decoded) throw new Error("That is not an invoice this wallet can pay");
+    // As a Lightning card's quote: an expired invoice is never quoted, its melt would set coins aside for nothing.
+    if (decoded.expiresAt * 1000 < Date.now()) throw engineError("invoiceExpired");
     if (decoded.amountSat === null && chosen === undefined) throw new Error("Invoices without an amount are not supported");
     // An invoice that names its amount is paid for that amount, whatever is asked.
     if (decoded.amountSat !== null && chosen !== undefined) throw new Error(MINT_QUOTE_MISMATCH);
     if (chosen !== undefined) assertAmount(chosen);
     const expected = decoded.amountSat ?? chosen!;
+    // A test-chain invoice is never quoted at the real mints, as no other Lightning source on Mainnet pays one.
+    if (network) checkInvoiceNetwork(network, decoded.network);
     // A Bitcoin invoice may be real money: test sats pay one only through a mint whose Lightning is known to be fake.
     if (decoded.network === "bitcoin" && mints.some((mint) => mintNetwork(mint) === "testnet")) {
       mints = mints.filter((mint) => mintNetwork(mint) === "mainnet" || fakesLightning(mint));
@@ -1899,6 +1903,8 @@ export class CashuWallet {
     if (!shown || quote.quote !== quoteId || quoteMismatch(quote, shown.request, shown.amount) || (outlay ?? needed) > shown.amount + shown.feeReserve) {
       throw new Error(MINT_QUOTE_MISMATCH);
     }
+    // The invoice expired since its quote was shown: refused as the quote would refuse it, before any coin moves.
+    if ((decodeBolt11(shown.request)?.expiresAt ?? Infinity) * 1000 < Date.now()) throw engineError("invoiceExpired");
     // Coins another payment took since the quote was shown: said as the quote would have said it.
     if (outlay === undefined) {
       const room = roomAt(wallet, proofs, quote.fee_reserve.toNumber());
