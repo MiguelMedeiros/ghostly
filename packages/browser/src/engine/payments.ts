@@ -735,6 +735,8 @@ export class PaymentDesk {
     assertConfirmedReal(network, params.confirmedReal);
     const link = this.requireLink(params.linkId);
     await link.requirePaymentSupport();
+    // The chat was maybe opened for it, and the contact's app says at once what it settled or closed meanwhile.
+    if (this.current(request).state !== "pending") throw new Error("This request is no longer open");
     const lightning = !!request.invoice && link.allowsPayment("lightning");
     // The person reviewed a Lightning payment: that is what is paid, never ecash in its place.
     if (params.via === "lightning" && !lightning) throw new Error("This request cannot be paid over Lightning in this chat");
