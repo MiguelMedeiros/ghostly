@@ -2647,7 +2647,8 @@ export class CompanionManager {
 
     if (!this.enabled) return;
 
-    if (event.type === "message.received" || event.type === "message.sent") {
+    // A refused payment's line (`chat.notice`) is a row of the chat as any other, kept as the contact's.
+    if (event.type === "message.received" || event.type === "message.sent" || event.type === "chat.notice") {
       const chat = typeof event.chat === "string" ? event.chat : "";
       const scope = `chat:${chat}`;
       if (!isCompanionScope(scope)) return;
