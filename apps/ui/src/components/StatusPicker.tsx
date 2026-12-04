@@ -136,11 +136,11 @@ function StatusPickerDialog({ onClose }: { onClose: () => void }) {
     ...(kept ? [{ value: "keep" as const, label: t("status.ends.keep", { time: statusEndText(kept, language) }) }] : []),
     ...STATUS_ENDS.map((value) => ({ value, label: t(`status.ends.${value}`) })),
   ];
-  const chip = "grid place-items-center w-9 h-9 max-md:w-10 max-md:h-10 rounded-full text-xl leading-none cursor-pointer hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent";
-  const button = "px-4 py-2 min-h-10 whitespace-nowrap rounded-lg text-sm cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed";
+  const chip = "grid place-items-center w-9 h-9 max-md:w-[44px] max-md:h-[44px] rounded-full text-xl leading-none cursor-pointer hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent";
+  const button = "px-4 py-2 min-h-10 max-md:min-h-11 whitespace-nowrap rounded-lg text-sm cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed";
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 animate-fade-in" {...backdrop}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] [[data-keyboard=true]_&]:pb-2 animate-fade-in" {...backdrop}>
       <div ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} data-testid="status-picker"
         className="focus:outline-none w-full max-w-sm max-h-full overflow-y-auto bg-panel-header border border-border rounded-2xl shadow-2xl p-4 space-y-4">
         <div className="space-y-1">
@@ -152,7 +152,7 @@ function StatusPickerDialog({ onClose }: { onClose: () => void }) {
           <p id={`${id}-availability`} className="text-xs font-semibold text-text-secondary">{t("status.availability")}</p>
           <div className="grid grid-cols-2 gap-1.5">
             {AVAILABILITIES.map((value) => (
-              <label key={value} className={`flex items-center gap-2 min-h-10 px-2.5 rounded-lg border text-sm cursor-pointer has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-accent ${availability === value ? "border-accent text-text-primary" : "border-border text-text-secondary"}`}>
+              <label key={value} className={`flex items-center gap-2 min-h-10 max-md:min-h-11 px-2.5 rounded-lg border text-sm cursor-pointer has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-accent ${availability === value ? "border-accent text-text-primary" : "border-border text-text-secondary"}`}>
                 <input type="radio" name={`${id}-availability`} value={value} checked={availability === value} onChange={() => setAvailability(value)} className="sr-only" />
                 <AvailabilityDot availability={value} />
                 <span className="min-w-0">{t(`status.availabilities.${value}`)}</span>
@@ -164,7 +164,7 @@ function StatusPickerDialog({ onClose }: { onClose: () => void }) {
 
         <div role="group" aria-labelledby={`${id}-emoji`} className="space-y-1.5">
           <p id={`${id}-emoji`} className="text-xs font-semibold text-text-secondary">{t("status.emoji")}</p>
-          <div ref={chips} className="flex flex-wrap items-center gap-0.5">
+          <div ref={chips} className="flex flex-wrap items-center gap-0.5 max-md:gap-1">
             {emojiChoices.map((choice) => (
               <button key={choice} type="button" aria-label={choice} aria-pressed={emoji === choice} onClick={() => setEmoji(emoji === choice ? undefined : choice)}
                 className={`${chip} ${emoji === choice ? "bg-accent/25" : ""}`}>{choice}</button>
