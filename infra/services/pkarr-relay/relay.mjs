@@ -694,7 +694,8 @@ function createSemaphore (max, maxQueue) {
 
 /**
  * Holds a stream's writes until the current tick ends, so the frames written in one synchronous stretch reach the
- * socket in one system call rather than one each (a 256-key snapshot was 256 writes).
+ * socket in one system call rather than one each (a 256-key WebSocket snapshot was 256 writes). An SSE response
+ * needs none: Node's HTTP response already joins the writes of one tick, and corking it undoes that in Node 22.
  */
 function corkForTick (stream) {
   if (!stream || stream.writableCorked) return
@@ -2225,10 +2226,7 @@ export function startRelay ({
       idleTimer: null,
       open: () => !res.writableEnded && !res.destroyed,
       buffered: () => res.writableLength,
-      write: (frame, flushed) => {
-        corkForTick(res)
-        res.write(frame, flushed)
-      },
+      write: (frame, flushed) => { res.write(frame, flushed) },
       dropSlow: () => {
         refusals.refuse('slow consumer')
         cleanup()

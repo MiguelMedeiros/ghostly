@@ -59,6 +59,8 @@ describe("Pkarr relay snapshot writes (infra/services/pkarr-relay)", () => {
     await waitFor(() => wsFrames === KEYS, "the WebSocket snapshot");
     expect(writes).toBeLessThan(16);
 
+    // SSE already went out in a few writes (Node's HTTP response joins one tick's writes; corking it undid that in
+    // Node 22, 266 writes): keep it that way.
     const controller = new AbortController();
     closers.push(() => controller.abort());
     writes = 0;
