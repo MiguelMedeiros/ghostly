@@ -161,6 +161,14 @@ const PROGRESS_EVERY_MS = 250;
 /** The pause in the typing after which the draft is written (and the secret guard reads it). */
 const DRAFT_SAVE_PAUSE = 400;
 
+/** Words that could not go, before what the field holds now. */
+const before = (words: string[]) => (now: string) => [...words, now].filter((part) => part.trim()).join("\n");
+/**
+ * The composers showing each draft, the last mounted taking back what a composer of that chat left behind could not
+ * send: the chat opened again meanwhile, its field holds the draft and writes it over the stored one.
+ */
+const takers = new Map<string, ((words: string[]) => void)[]>();
+
 /** The same file on disk, picked again: a picker gives a new File each time. */
 
 /**
@@ -480,14 +488,25 @@ export function MessageInput({
 
   /**
    * What could not go comes back to the field, before what is typed there now: the failed words, then those that waited
-   * behind them. Nothing is dropped. With the chat left meanwhile, it is its draft that gets them.
+   * behind them. Nothing is dropped. With the chat left meanwhile, the composer it was opened again in gets them, or
+   * else its draft.
    */
   const giveBack = (words: string[]) => {
-    const back = (now: string) => [...words, now].filter((part) => part.trim()).join("\n");
-    if (mounted.current) { setText(back); return; }
+    if (mounted.current) { setText(before(words)); return; }
     const id = draftIdRef.current;
-    if (id) setSessionDraft(id, back(getSessionDraft(id)));
+    if (!id) return;
+    const taker = takers.get(id)?.slice(-1)[0];
+    if (taker) taker(words); else setSessionDraft(id, before(words)(getSessionDraft(id)));
   };
+  useEffect(() => {
+    if (!draftId) return;
+    const take = (words: string[]) => setText(before(words));
+    takers.set(draftId, [...takers.get(draftId) ?? [], take]);
+    return () => {
+      const rest = (takers.get(draftId) ?? []).filter((other) => other !== take);
+      if (rest.length) takers.set(draftId, rest); else takers.delete(draftId);
+    };
+  }, [draftId]);
 
   /**
    * The messages waiting, one after the other. It goes on after the chat is left (the component is keyed by chat), so
@@ -510,7 +529,8 @@ export function MessageInput({
         if (err) {
           // A translation comes back as the draft it was made from: sent from the field again, it would go as plain text.
           const failed = outbox.current.splice(0).map((o) => o.translated?.original ?? o.words);
-          if (mounted.current) showToast(err);
+          // Its card too: on the composer showing the chat now, or on the next one.
+          if (mounted.current) showToast(err); else if (draftIdRef.current) sayInChat(draftIdRef.current, err);
           giveBack(failed);
           return;
         }

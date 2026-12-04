@@ -63,6 +63,27 @@ describe("one Enter, one message", () => {
     await waitFor(() => expect(sent()).toEqual(["a", "b"]));
     await finish("Not connected");
     expect(getSessionDraft("queue")).toBe("b");
+    // Its card waits for the chat to be opened again.
+    composer();
+    expect(await screen.findByText("Not connected")).toBeInTheDocument();
+    expect(field()).toHaveValue("b");
+  });
+
+  it("a failure after the chat is left and opened again comes back to the field open now, with its card", async () => {
+    const { user, rerender } = composer();
+    await user.click(field());
+    await user.keyboard("look{Enter}draft");
+    window.dispatchEvent(new Event("pagehide"));
+    // The chat opened again: a new composer of the same draft, holding the draft in its field.
+    rerender(<LockScreenProvider><MessageInput key="again" draftId="queue" onSend={onSend} /></LockScreenProvider>);
+    expect(field()).toHaveValue("draft");
+    await finish("Too many messages");
+    expect(await screen.findByText("Too many messages")).toBeInTheDocument();
+    expect(field()).toHaveValue("look\ndraft");
+    // Its next write keeps them.
+    await user.type(field(), "!");
+    window.dispatchEvent(new Event("pagehide"));
+    expect(getSessionDraft("queue")).toBe("look\ndraft!");
   });
 });
 

@@ -94,7 +94,10 @@ export function cancelConverting(id: string, file: File) {
   chats.get(id)?.stoppers.get(file)?.abort();
 }
 
-/** A line about this chat's files: on the composer showing it, or on the next one when the chat was left. */
+/**
+ * A line about this chat's files, or a send refused after it was left: on the composer showing it, or on the next one
+ * when the chat was left.
+ */
 export function sayInChat(id: string, line: string) {
   const chat = chatFiles(id);
   const speaker = chat.speakers[chat.speakers.length - 1];
