@@ -137,10 +137,11 @@ export function useMentionPicker({ mentions, text, setText, textareaRef, caretRe
     picked: chosen,
     /**
      * The field about to show other words, with the members picked in them (an edit opened, or opened again with what
-     * was typed into it): they are placed in those words, not moved by the change from the words before.
+     * was typed into it, or a refused send put back): they are placed in those words, not moved by the change from the
+     * words before.
      */
     restore: (words: string, list: readonly ChosenMention[]) => { seen.current = words; setChosen([...list]); setQuery(null); },
     /** After a send: nothing chosen any more. */
-    reset: () => { setChosen([]); setQuery(null); },
+    reset: () => { chosenRef.current = []; setChosen([]); setQuery(null); },
   };
 }
