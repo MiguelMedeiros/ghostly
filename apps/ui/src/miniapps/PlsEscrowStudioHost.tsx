@@ -157,7 +157,7 @@ export function PlsEscrowStudioHost({
   return createPortal(
     <div
       data-testid="pls-escrow-studio-backdrop"
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 pt-[max(0.75rem,env(safe-area-inset-top))] sm:p-4 animate-fade-in"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 pt-[max(0.75rem,env(safe-area-inset-top))] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] sm:pt-[max(1rem,env(safe-area-inset-top))] sm:pb-[max(1rem,env(safe-area-inset-bottom))] sm:pl-[max(1rem,env(safe-area-inset-left))] sm:pr-[max(1rem,env(safe-area-inset-right))] [[data-keyboard=true]_&]:sm:pb-2 animate-fade-in"
       {...backdrop}
     >
       <div
@@ -167,7 +167,7 @@ export function PlsEscrowStudioHost({
         aria-modal="true"
         aria-label={studioReady ? undefined : copy.title}
         aria-labelledby={studioReady ? headingId : undefined}
-        className="flex flex-col max-h-[calc(100dvh-max(0.75rem,env(safe-area-inset-top)))] sm:max-h-[92dvh] w-full sm:max-w-2xl min-w-0 overflow-hidden rounded-t-3xl sm:rounded-2xl border border-border bg-panel-header shadow-2xl focus:outline-none pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+        className="flex flex-col max-h-[min(100%,calc(100dvh-max(0.75rem,env(safe-area-inset-top))))] sm:max-h-[min(92dvh,100%)] w-full sm:max-w-2xl min-w-0 overflow-hidden rounded-t-3xl sm:rounded-2xl border border-border bg-panel-header shadow-2xl focus:outline-none pb-[max(0.75rem,env(safe-area-inset-bottom))] [[data-keyboard=true]_&]:pb-2"
       >
         {studioReady ? (
           <LoadedStudioView
