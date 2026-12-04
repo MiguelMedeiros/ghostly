@@ -519,6 +519,24 @@ describe("GroupPayments: what a membership said stays in it", () => {
     expect(noteOf("A", "req-new0001")).toMatchObject({ state: "open", memo: "made in this one" });
   });
 
+  it("a request I paid in an earlier membership is not said paid under my new key; one I pay in this one is", async () => {
+    // B paid A's request, left, and joined again by the link: a new key, while the pay chat with A keeps its id.
+    const { peers, since, noteOf } = world({ A, B, C });
+    const b = peers.get("B")!;
+    since.set("B", 10_000);
+    b.payments.push(
+      pay({ id: "req-old0001", linkId: "BA", direction: "in", createdAt: 1_000 }),
+      pay({ id: "pay-old0001", kind: "payment", direction: "out", state: "settled", requestId: "req-old0001", linkId: "BA", createdAt: 1_500 }),
+      // A's request dated by A's clock, behind B's: what dates it as this membership's is when B paid it, by B's clock.
+      pay({ id: "req-new0001", linkId: "BA", direction: "in", createdAt: 9_000 }),
+      pay({ id: "pay-new0001", kind: "payment", direction: "out", state: "settled", requestId: "req-new0001", linkId: "BA", createdAt: 10_500 }),
+    );
+    await b.engine.sync();
+    expect(b.sent.filter(s => s.frame.id === "req-old0001"), "said to nobody").toEqual([]);
+    expect(noteOf("B", "req-old0001")).toBeUndefined();
+    expect(b.sent.map(s => s.frame).filter(f => f.id === "req-new0001")).toEqual([expect.objectContaining({ st: "sent", f: B, by: B, to: A }), expect.objectContaining({ st: "sent" })]);
+  });
+
   it("forgotten, the group's notes go: an edge opening says nothing of them, and a pass under way writes none back", async () => {
     const { peers, history } = world({ A, B, C });
     const a = peers.get("A")!;
