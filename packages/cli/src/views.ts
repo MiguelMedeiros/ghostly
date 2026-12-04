@@ -1,5 +1,6 @@
 import { groupMemberOfLink, groupPayLineId, groupPayTwin } from "@ghostly/browser/shared/groupPayNotes";
-import type { GroupPayNote, GroupView, LinkView, MessageFile, PaymentView, PinView, StoredMessage } from "@ghostly/browser/shared/types";
+import { paymentRefusal } from "@ghostly/browser/shared/refusals";
+import type { GroupPayNote, GroupView, LinkView, MessageFile, PaymentRefusedNotice, PaymentView, PinView, StoredMessage } from "@ghostly/browser/shared/types";
 import type { StatusCard } from "@ghostly/core";
 import { shellWord } from "./shellWord";
 
@@ -137,8 +138,13 @@ export function chatDetailsJson(link: LinkView, showSecret?: boolean) {
 export interface MessageJson {
   id: string;
   chat: string;
-  /** `system`: a line of the group's own (`event`: created, joined, renamed…), whoever's key is on it; nobody wrote it. */
+  /**
+   * `system`: a line of the group's own (`event`: created, joined, renamed…), whoever's key is on it, or the line this
+   * app wrote when it could not receive a contact's payment (`notice`); nobody wrote it.
+   */
   from: "me" | "peer" | "system";
+  /** The line this app wrote when it could not receive a contact's payment: what it was and why. */
+  notice?: PaymentRefusedNotice;
   text: string;
   /** Its place in the history, which is ordered by it: when I sent it, or when it came here (never the sender's clock). */
   timestamp: number;
@@ -215,11 +221,14 @@ export function groupPayJson(note: GroupPayNote): GroupPayJson {
 }
 
 export function messageJson(message: StoredMessage): MessageJson {
+  // The line this app writes when it could not receive a contact's payment, kept as theirs: the app's own, as the pages draw it.
+  const notice = paymentRefusal(message);
   return {
     id: message.id,
     chat: message.linkId,
     // The engine keeps a group's own lines as the peer's, mine with my key: a bot reading others' words by `from` took them for a member's.
-    from: message.event ? "system" : message.sender,
+    from: message.event || notice ? "system" : message.sender,
+    ...(notice ? { notice } : {}),
     text: message.text,
     timestamp: message.timestamp,
     ...(message.sentAt !== undefined ? { sentAt: message.sentAt } : {}),
@@ -270,7 +279,7 @@ export function reactionsJson(message: StoredMessage): { by: string; emoji: stri
  */
 export function chatMessageJson(message: StoredMessage, link: Pick<LinkView, "peerNick"> | undefined): MessageJson {
   const json = messageJson(message);
-  if (json.nick || message.sender !== "peer") return json;
+  if (json.nick || json.from !== "peer") return json;
   const nick = link?.peerNick?.trim();
   return nick ? { ...json, nick } : json;
 }
