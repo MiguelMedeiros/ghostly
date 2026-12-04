@@ -300,7 +300,7 @@ export const GroupCallView = memo(GroupCallWindow);
 
 function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggleScreen, onLeave, canShareScreen = false, pinned = false, onReturnToChat, layer, devices = null, connected = true, error = null, nameOf: groupNameOf, raised = 0, moderator, info: infoText }: GroupCallViewProps) {
   const { t } = useI18n();
-  const moderation = useCallModeration(moderator, connected);
+  const moderation = useCallModeration(moderator, connected, call.participants);
   // How loud each of the others plays here, kept by their key past this call (lib/groupCallVolume.ts).
   const [, setVolumesSet] = useState(0);
   const setVolume = (identity: string, volume: number) => {
