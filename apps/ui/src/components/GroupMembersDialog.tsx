@@ -269,7 +269,7 @@ export function GroupMembersDialog({ group, onClose, focusKey, returnFocus }: { 
     {/* My invitations still unanswered are taken back with the role (engine makeAdmin): the question names them. Someone
         joining by the link is no contact here: they knock again, and the new admin answers. */}
     {promoting && <MakeAdminDialog name={othersName(memberName(promoting, t, sameNamed(live.members)), t)}linkEnds={!!live.entryLink && live.profile !== "community"}
-      invited={live.profile === "community" ? [] : (links ?? []).filter(link => invited.has(link.id)).map(contactName)} returnFocus={list} onClose={() => setPromoting(null)}
+      invited={live.profile === "community" ? [] : (links ?? []).filter(link => invited.has(link.id)).map(link => othersName(contactName(link), t))} returnFocus={list} onClose={() => setPromoting(null)}
       onConfirm={() => {
         const key = promoting.key, name = othersName(memberName(promoting, t, sameNamed(live.members)), t);
         setPromoting(null); setSaid("");
@@ -390,7 +390,7 @@ const InviteRow = memo(function InviteRow({ linkId, name, pending, groups, open,
     {pending ? <span className="text-xs text-text-muted">{t("group.members.invited")}</span>
       : !groups ? <span className="text-xs text-text-muted">{open ? t("group.members.needsUpdate") : t("group.members.notConnected")}</span>
       : <button disabled={!can} aria-disabled={busy || undefined} onClick={() => onInvite(linkId)} data-testid="group-invite"
-        aria-label={t("group.members.inviteLabel", { name: isolate(name) })}
+        aria-label={t("group.members.inviteLabel", { name: isolate(othersName(name, t)) })}
         className="rounded bg-accent px-2.5 py-1 text-xs font-semibold text-panel-header hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] forced-colors:disabled:border-[color:GrayText] disabled:opacity-40 aria-disabled:opacity-40 max-md:min-h-11 max-md:px-3">{t("group.members.inviteAction")}</button>}
   </li>;
 });
