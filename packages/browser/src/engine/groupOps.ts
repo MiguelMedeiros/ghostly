@@ -545,22 +545,12 @@ export class GroupOps {
   }
 
 
-  /** A group's history read in flight for edges that opened, by chat: its callers of the moment share it. */
-  readonly edgeOpenReads = new Map<string, Promise<StoredMessage[]>>();
-
-
   /**
-   * A group's whole history, for what an edge that opens hears again (my latest edits and reactions): the edges that
-   * open together, a member back in a group of 8 opening 7, read it once, not twice each. Ended, the next one reads anew.
+   * A group's rows an edge that opens hears again from (my latest edits and reactions, my "You joined" lines): its
+   * whole history read once, by the edges that open together too (a member back in a group of 8 opening 7), and kept
+   * as this device writes its rows (`EdgeOpenRows`). Edges that open one after another read nothing more.
    */
-  edgeOpenHistory(chat: string): Promise<StoredMessage[]> {
-    let read = this.edgeOpenReads.get(chat);
-    if (!read) {
-      read = this.node.storage.getMessages(chat).finally(() => this.edgeOpenReads.delete(chat));
-      this.edgeOpenReads.set(chat, read);
-    }
-    return read;
-  }
+  edgeOpenHistory(chat: string): Promise<StoredMessage[]> { return this.node.edgeOpenRows.rows(chat); }
 
 
   /**
