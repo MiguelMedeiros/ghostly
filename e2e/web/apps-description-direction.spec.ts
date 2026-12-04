@@ -62,3 +62,45 @@ for (const [language, description] of [["ar", "Chess for two, move by move, in y
     expect.soft(await fromStart(appText, rtl), "install: the publisher's description").toBeLessThanOrEqual(1);
   });
 }
+
+/**
+ * Where a line's last character sits against its first: "end" when after it in the line's reading order, "start" when
+ * drawn on the side a reader starts from (the line read in the other direction).
+ */
+async function endMarkSide(text: Locator, line: number, rtl: boolean): Promise<"end" | "start"> {
+  await text.scrollIntoViewIfNeeded();
+  return text.evaluate((element, [line, rtl]) => {
+    const node = element.firstChild!;
+    const all = node.textContent!;
+    const from = all.split("\n").slice(0, line).reduce((at, l) => at + l.length + 1, 0);
+    const to = from + all.split("\n")[line]!.length;
+    const box = (a: number) => { const range = document.createRange(); range.setStart(node, a); range.setEnd(node, a + 1); return range.getBoundingClientRect(); };
+    const first = box(from), last = box(to - 1);
+    return (rtl ? last.left < first.left : last.left > first.left) ? "end" : "start";
+  }, [line, rtl] as const);
+}
+
+for (const language of ["en", "ar"] as const) {
+  test(`${language}: a description with a line in each direction reads each line in its own`, { tag: ["@feature:apps.page", "@feature:app.i18n"] }, async ({ peer }) => {
+    // English then Arabic, each line ending with "!": with `dir="auto"` alone the whole text took its first line's
+    // direction, and the other line's "!" sat at that line's start.
+    const description = "Chess for two, move by move!\nشطرنج لاثنين، نقلة بنقلة!";
+    const store = await testStore({ description });
+    const ana = await peer("ana", { mobile: true, viewport: PHONE });
+    await serveStore(ana.context, store);
+    await ana.page.goto("/#/apps");
+    await useLanguage(ana.page, language);
+
+    await ana.page.getByTestId("apps-add").click();
+    await ana.page.getByTestId("apps-add-url").fill(STORE_URL);
+    await ana.page.getByTestId("apps-add-check").click();
+    const dialog = ana.page.getByRole("dialog");
+    await expect(dialog.getByTestId("apps-add-store-confirm")).toBeVisible();
+    const text = dialog.getByTestId("apps-add-store-description").locator("p[dir]");
+    await expect(text).toHaveText(description, { useInnerText: false });
+    expect.soft(await endMarkSide(text, 0, false), "the English line's ! at its end").toBe("end");
+    expect.soft(await endMarkSide(text, 1, true), "the Arabic line's ! at its end").toBe("end");
+    // Both still start beside the caption, at the page's start.
+    expect.soft(await fromStart(text, language === "ar"), "the description at the caption's side").toBeLessThanOrEqual(1);
+  });
+}
