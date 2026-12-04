@@ -692,6 +692,16 @@ function createSemaphore (max, maxQueue) {
   }
 }
 
+/**
+ * Holds a stream's writes until the current tick ends, so the frames written in one synchronous stretch reach the
+ * socket in one system call rather than one each (a 256-key snapshot was 256 writes).
+ */
+function corkForTick (stream) {
+  if (!stream || stream.writableCorked) return
+  stream.cork()
+  process.nextTick(() => stream.uncork())
+}
+
 /** Reads an HTTP response body up to `maxBytes` strictly, cancelling the stream if exceeded. */
 async function readBoundedResponse (response, maxBytes) {
   const cl = Number(response.headers.get('content-length'))
@@ -2215,7 +2225,10 @@ export function startRelay ({
       idleTimer: null,
       open: () => !res.writableEnded && !res.destroyed,
       buffered: () => res.writableLength,
-      write: (frame, flushed) => { res.write(frame, flushed) },
+      write: (frame, flushed) => {
+        corkForTick(res)
+        res.write(frame, flushed)
+      },
       dropSlow: () => {
         refusals.refuse('slow consumer')
         cleanup()
@@ -2357,7 +2370,10 @@ export function startRelay ({
         idleTimer: null,
         open: () => ws.readyState === 1,
         buffered: () => ws.bufferedAmount,
-        write: (frame, flushed) => { ws.send(frame, flushed) },
+        write: (frame, flushed) => {
+          corkForTick(ws._socket)
+          ws.send(frame, flushed)
+        },
         dropSlow: () => {
           refusals.refuse('slow consumer')
           ws.close(1008, 'Slow consumer')
