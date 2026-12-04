@@ -134,6 +134,9 @@ export function PlsEscrowStudio({
   // A send to the chat that failed: an error with what to do next, never a line in the status that says what went right.
   const [sendError, setSendError] = useState<SendFailure | null>(null);
   const [sendingToChat, setSendingToChat] = useState(false);
+  // Each line said (a status, a failed Copy or send) counted, and the line keyed on it: a second Copy, or the same send
+  // failure again, is then a new line, read out again. The same words left in place say nothing to a screen reader.
+  const [said, setSaid] = useState(0);
 
   // Market directory sources: seeded BIP-340 demo listings + chat/group message scans + user imports/publications
   const [marketEntries, setMarketEntries] = useState<readonly unknown[]>(() => [...getSeededDemoMarketListings()]);
@@ -231,6 +234,7 @@ export function PlsEscrowStudio({
     setCopyErrorDetails(null);
     setSendError(null);
     setStatusMessage(s("builder.goldenLoaded"));
+    setSaid((n) => n + 1);
   }, [s]);
 
   const handleFillDemoKeys = useCallback(() => {
@@ -356,6 +360,7 @@ export function PlsEscrowStudio({
         setSendError(null);
         setCopyErrorDetails(err instanceof Error ? err.message : String(err));
       }
+      setSaid((n) => n + 1);
     },
     [s],
   );
@@ -386,6 +391,7 @@ export function PlsEscrowStudio({
         setSendError({ reason: err instanceof Error ? err.message : String(err), refused: false });
       } finally {
         setSendingToChat(false);
+        setSaid((n) => n + 1);
       }
     },
     [chat, s],
@@ -403,6 +409,7 @@ export function PlsEscrowStudio({
       setCopyErrorDetails(null);
       setSendError(null);
       setStatusMessage(s("market.selectedToast", { title: isolate(listing.title) }));
+      setSaid((n) => n + 1);
     },
     [s, showTab],
   );
@@ -540,6 +547,7 @@ export function PlsEscrowStudio({
 
           {copyErrorDetails && (
             <Notice
+              key={said}
               tone="error"
               testId="pls-studio-copy-error"
               title={s("copyFailedTitle")}
@@ -550,6 +558,7 @@ export function PlsEscrowStudio({
 
           {sendError && (
             <Notice
+              key={said}
               tone="error"
               testId="pls-studio-send-error"
               title={s("sendFailed")}
@@ -563,7 +572,7 @@ export function PlsEscrowStudio({
               block siblings whose margins collapse through it, adds no gap. */}
           <div role="status" aria-live="polite" aria-atomic="true" data-testid="pls-studio-status" className="min-w-0">
             {statusMessage && (
-              <p className="m-0 rounded-lg border border-accent/40 bg-surface px-3 py-2 text-xs font-medium text-text-primary [overflow-wrap:anywhere]">
+              <p key={said} className="m-0 rounded-lg border border-accent/40 bg-surface px-3 py-2 text-xs font-medium text-text-primary [overflow-wrap:anywhere]">
                 {statusMessage}
               </p>
             )}
