@@ -1926,6 +1926,36 @@ describe("two call managers", { timeout: 60_000 }, () => {
     expect(await until(() => b.events.find((e) => e.type === "call.ended"))).toMatchObject({ reason: "remote-hangup" });
   });
 
+  it("a contact who offers again while the answered call makes its new connection: the newer offer is answered, not dropped", async () => {
+    // The contact's app restarted as this side answered its second offer: the old connection is closed by then and the
+    // new one not made yet. The answer to the second offer would be ignored there, and the call fail on both sides.
+    let codecs = 0;
+    let offerAgain: (() => void) | null = null;
+    // A connection's audio takes two codecs, its encoder then its decoder: the 4th is the second answer's decoder.
+    const hooked = async () => {
+      const real = await loadCallStack();
+      if (typeof real === "string") return real;
+      return { ...real, opus: (rate: Parameters<CallStack["opus"]>[0]) => { if (++codecs === 4) offerAgain?.(); return real.opus(rate); } };
+    };
+    const { a, b } = pairOfManagers({ a: refusingStack(1), b: hooked, maxRedials: 1 + MAX_REDIALS });
+    b.calls.setAuto({ on: true });
+    let newer = 0;
+    offerAgain = () => {
+      const last = signalsOf(a, "o").map((s) => JSON.parse(s!)).at(-1);
+      newer = last.ts + 1000;
+      b.calls.onSignal("chat-ba", heardCallSignal(JSON.stringify({ ...last, ts: newer }), Date.now()));
+    };
+    await a.calls.start("chat-ab", {});
+    await until(() => newer && signalsOf(b, "a").length >= 2, 20_000).catch(diagnose(a, b));
+    const offers = signalsOf(a, "o").map((s) => JSON.parse(s!).ts);
+    expect(offers).toHaveLength(2);
+    // The second offer's connection is closed unanswered: only the first offer and the newest are answered.
+    expect(signalsOf(b, "a").map((s) => JSON.parse(s!).o)).toEqual([offers[0], newer]);
+    expect(signalsOf(b, "h")).toEqual([]);
+    await a.calls.stopAll();
+    await b.calls.stopAll();
+  });
+
   // Linux arm64 runners saw the race twice in a row (CI run 36667046330): one start-over was not enough.
   for (const refuse of [2, 3]) {
     it(`an answer refused ${refuse} times in a row: the call still connects, on the same sockets`, async () => {
