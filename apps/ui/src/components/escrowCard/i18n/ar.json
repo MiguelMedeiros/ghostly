@@ -149,6 +149,13 @@
     "payoutLabel": "عنوان استلام {{network}} اختياري",
     "payoutPlaceholder": "tb1p..."
   },
+  "labels": {
+    "disputeFileId": "معرف الملف",
+    "disputeFileName": "اسم الملف",
+    "disputeHash": "بصمة SHA-256",
+    "disputeStatement": "البيان",
+    "removeEvidence": "إزالة {{name}}"
+  },
   "network": {
     "mutinynet": "Mutinynet",
     "regtest": "Regtest",

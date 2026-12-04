@@ -149,6 +149,13 @@
     "payoutLabel": "可选 {{network}} 收款地址",
     "payoutPlaceholder": "tb1p..."
   },
+  "labels": {
+    "disputeFileId": "文件 ID",
+    "disputeFileName": "文件名",
+    "disputeHash": "SHA-256 摘要",
+    "disputeStatement": "声明",
+    "removeEvidence": "移除{{name}}"
+  },
   "network": {
     "mutinynet": "Mutinynet",
     "regtest": "Regtest",

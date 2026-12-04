@@ -149,6 +149,13 @@
     "payoutLabel": "Adresse de paiement {{network}} facultative",
     "payoutPlaceholder": "tb1p..."
   },
+  "labels": {
+    "disputeFileId": "ID du fichier",
+    "disputeFileName": "Nom du fichier",
+    "disputeHash": "Empreinte SHA-256",
+    "disputeStatement": "Déclaration",
+    "removeEvidence": "Retirer {{name}}"
+  },
   "network": {
     "mutinynet": "Mutinynet",
     "regtest": "Regtest",
