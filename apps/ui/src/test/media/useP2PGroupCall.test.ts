@@ -943,4 +943,101 @@ describe("useP2PGroupCall", () => {
       expect(sigs(again, "aaa", "bbb", "offer")).toHaveLength(2);
     });
   });
+
+  /**
+   * In a community a call's signals go to every member, and each member takes 10 frames a second from each other one
+   * (WISP 603 § Rate). A member saying join after join with a new session each time had every other member make a new
+   * connection to each, an offer and its candidates (or an answer to each new offer), with no pause: their own rate
+   * was spent on it, and their real signals refused.
+   */
+  describe("a member who joins again and again with a new session", () => {
+    const CHURN_MS = 30_000;
+    const WINDOW_MS = 10_000;
+    // 2 connections at most every 10 s, the first window's included.
+    const BOUND = 2 * (CHURN_MS / WINDOW_MS + 1);
+    const tick = async (ms = 10) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
+    const churner = (key: string, n: number): P2PGroupCallPeer => ({ key, name: key.toUpperCase(), sessionId: `${key}-session-${n}`, mic: true, camera: false, screen: false });
+
+    it("costs this side at most 2 offers to them every 10 s, and the others' connections go on", async () => {
+      vi.useFakeTimers();
+      const group = new Group();
+      let n = 0;
+      // aaa offers to both: bbb says a new session every 100 ms, ccc is in the call as anyone is.
+      const portOf = () => {
+        const base = group.port("aaa");
+        return { ...base, peers: [...base.peers, churner("bbb", n)] };
+      };
+      const view = renderHook(({ port }) => useP2PGroupCall(port), { initialProps: { port: portOf() } });
+      mountedViews.push({ unmount: () => view.unmount() });
+      group.join("ccc");
+      await grantAll();
+      for (let t = 0; t < CHURN_MS; t += 100) {
+        n++;
+        act(() => view.rerender({ port: portOf() }));
+        await tick(100);
+      }
+      const toB = group.signals.filter((s) => s.from === "aaa" && s.to === "bbb");
+      expect(toB.filter((s) => s.signalType === "offer").length).toBeLessThanOrEqual(BOUND);
+      // ccc was offered once, and answered: nothing of bbb's churn reached that connection.
+      expect(group.signals.filter((s) => s.from === "aaa" && s.to === "ccc" && s.signalType === "offer")).toHaveLength(1);
+      expect(group.pc("aaa", "ccc").signalingState).toBe("stable");
+      expect(group.pc("aaa", "ccc").close).not.toHaveBeenCalled();
+      // bbb's churn over, its last session is offered within the window.
+      await tick(WINDOW_MS);
+      expect(last(group.signals.filter((s) => s.from === "aaa" && s.to === "bbb" && s.signalType === "offer"))?.toSessionId).toBe(`bbb-session-${n}`);
+    });
+
+    it("connects a rejoin at once after the clock is set back", async () => {
+      vi.useFakeTimers();
+      const group = new Group();
+      let n = 1;
+      const portOf = () => ({ ...group.port("aaa"), peers: [churner("bbb", n)] });
+      const view = renderHook(({ port }) => useP2PGroupCall(port), { initialProps: { port: portOf() } });
+      mountedViews.push({ unmount: () => view.unmount() });
+      await grantAll();
+      await tick();
+      // bbb rejoins once 20 minutes later: the second connection, at once.
+      await tick(20 * 60_000);
+      n = 2;
+      act(() => view.rerender({ port: portOf() }));
+      await tick();
+      expect(last(group.signals.filter((s) => s.to === "bbb" && s.signalType === "offer"))?.toSessionId).toBe("bbb-session-2");
+      // The clock goes back an hour (NTP after it ran ahead), and bbb rejoins again.
+      vi.setSystemTime(Date.now() - 3_600_000);
+      n = 3;
+      act(() => view.rerender({ port: portOf() }));
+      await tick();
+      expect(last(group.signals.filter((s) => s.to === "bbb" && s.signalType === "offer"))?.toSessionId).toBe("bbb-session-3");
+    });
+
+    it("answers at most 2 of their new offers every 10 s, and their last one once they stop", async () => {
+      vi.useFakeTimers();
+      const group = new Group();
+      let n = 0;
+      let handler!: (msg: P2PGroupCallInboundSignal) => void;
+      const portOf = (): P2PGroupCallPort => ({
+        ...group.port("bbb"),
+        // aa0 sorts first: it offers, bbb answers.
+        peers: [churner("aa0", n)],
+        subscribeSignals: (h) => {
+          handler = h;
+          return () => {};
+        },
+      });
+      const view = renderHook(({ port }) => useP2PGroupCall(port), { initialProps: { port: portOf() } });
+      mountedViews.push({ unmount: () => view.unmount() });
+      await grantAll();
+      const sdp = (i: number) => `v=0 pc${1000 + i} offer m=audio m=video m=video m=audio\r\na=ice-ufrag:churn${i}\r\n`;
+      for (let t = 0; t < CHURN_MS; t += 100) {
+        n++;
+        act(() => view.rerender({ port: portOf() }));
+        act(() => handler({ from: "aa0", fromSessionId: `aa0-session-${n}`, signalType: "offer", sdp: sdp(n) }));
+        await tick(100);
+      }
+      const answers = () => group.signals.filter((s) => s.from === "bbb" && s.to === "aa0" && s.signalType === "answer");
+      expect(answers().length).toBeLessThanOrEqual(BOUND);
+      await tick(WINDOW_MS);
+      expect(last(answers())?.toSessionId).toBe(`aa0-session-${n}`);
+    });
+  });
 });
