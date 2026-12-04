@@ -106,6 +106,7 @@
 
 **Settings**
 
+- "Switch profile" found by Settings' search now opens the profile switcher itself, on a phone and on a wide window, with the keyboard focus in it; before, it opened the Profile section, which has no such option.
 - On a phone with the on-screen keyboard up (such as after picking "Switch profile" in Settings search or pressing Alt+Shift+P), the profile switcher now opens above the keyboard with focus on the next profile instead of sitting behind the keyboard upright or staying hidden with the account bar on its side.
 
 ## 1.17.1
