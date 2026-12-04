@@ -7,6 +7,7 @@ import { IDENTITY_DRAFT_TTL_MS, IDENTITY_MAX_DRAFTS } from "@ghostly/browser/eng
 import { chatOf, node, num, ownChatOf, str, type ApiContext, type Lookup, type Method, type Params } from "./apiKit";
 import { nearest, shownWord } from "./args";
 import { CliError, shownValue } from "./errors";
+import { shellWord } from "./shellWord";
 
 /**
  * Identity proofs (WISP 300, WISP 1100 phase 3b), as the Identities page makes them: the engine draws the proof key
@@ -177,9 +178,23 @@ const ownProofs = (ctx: ApiContext): IdentityProofView[] => node(ctx).identities
 
 /** The proof `identity remove` or `share` names: the engine does nothing for an id it does not know, and says nothing. */
 function ownProof(ctx: ApiContext, params: Params): string {
+  return ownProofView(ctx, params).id;
+}
+function ownProofView(ctx: ApiContext, params: Params): IdentityProofView {
   const id = str(params, "id", true);
-  if (!ownProofs(ctx).some((p) => p.id === id)) throw new CliError("not_found", `No identity proof ${shownValue(id)} (ghostly identity list)`);
-  return id;
+  const found = ownProofs(ctx).find((p) => p.id === id);
+  if (!found) throw new CliError("not_found", `No identity proof ${shownValue(id)} (ghostly identity list)`);
+  return found;
+}
+
+/**
+ * How a hint says to make a new proof of `proof`'s identity: the `identity add` line that proves it again (its subject
+ * given, as a proof made in two steps needs it), or the app when no signer of its provider runs here (a sign-in).
+ */
+function remakeHint(proof: IdentityProofView): string {
+  const p = IDENTITY_PROVIDERS.find((found) => found.id === proof.provider);
+  if (!p?.signers.some(headless)) return "make a new one in the app and share that";
+  return `make a new one (ghostly identity add ${p.id} ${shellWord(proof.subject, "<subject>")}) and share that`;
 }
 
 /** What a one-shot looks up before any chat starts (api.ts `startOnceFound`). */
@@ -312,13 +327,12 @@ export const IDENTITY_METHODS: Record<string, Method> = {
   async "identity.share"(ctx, params) {
     // The contact keeps the proof: a contact's own name or a prefix of its id never names the chat.
     const link = ownChatOf(ctx, params);
-    const id = ownProof(ctx, params);
+    const proof = ownProofView(ctx, params), id = proof.id;
     // The engine refuses an expired proof in the app's words ("Make a new proof in your profile") as `engine`, a
-    // Ghostly failure to a script: said here as the refusal it is, with the command that makes a new one.
-    const proof = ownProofs(ctx).find((p) => p.id === id)!;
+    // Ghostly failure to a script: said here as the refusal it is, with how to make a new one. At its end, as the engine.
     if (proof.expiresAt <= Date.now() / 1000) {
       const at = new Date(proof.expiresAt * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
-      throw new CliError("refused", `This proof expired at ${at}, so it is not shown to a contact: make a new one (ghostly identity add ${proof.provider}) and share that`);
+      throw new CliError("refused", `This proof expired at ${at}, so it is not shown to a contact: ${remakeHint(proof)}`);
     }
     await node(ctx).shareIdentityProof({ linkId: link.id, id });
     return { chat: link.id, shared: id };
