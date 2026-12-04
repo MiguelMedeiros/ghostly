@@ -16,7 +16,7 @@ import { withoutFrame } from "../shared/messageChanges";
 import { patchRemoval, removalRow, withRemoval } from "./removals";
 import { Groups, otherEndSeen, pinKey, reactionKey } from "./groups";
 import { GroupPayments, paymentsMembership } from "./groupPayments";
-import { groupReactionsToResend, latestReaction } from "./reactions";
+import { groupReactionsToResend, latestReaction, type ReactionOutcome } from "./reactions";
 import { GroupEdits } from "./groupEdits";
 import { CommunityPay, groupLinkId, parsePayLink } from "./communityPay";
 import { BLOCKED_GROUP_SENDS, type NodeOptions, membershipOf, cardToSend } from "./nodeTypes";
@@ -167,7 +167,7 @@ export class GroupOps {
     emit: (delayMs, groupId) => groupId === undefined ? this.node.stateSnapshot.allGroupsChanged(delayMs) : this.node.groupChanged(groupId, delayMs),
     // A group file's progress is no chat's nor group's, as a 1:1 file's (`fileProgress`): every view stays as it was.
     transfersChanged: (delayMs = 50) => this.node.scheduleState(delayMs),
-    communityApp: (groupId, sender, frame) => frame.t === COMMUNITY_REACTION_FRAME ? this.receiveGroupReaction(groupId, sender, frame)
+    communityApp: (groupId, sender, frame) => frame.t === COMMUNITY_REACTION_FRAME ? this.receiveGroupReaction(groupId, sender, frame).then(() => {})
       : frame.t === COMMUNITY_EDIT_FRAME ? this.receiveCommunityEdit(groupId, sender, frame)
       : frame.t === COMMUNITY_PIN_FRAME ? this.receiveGroupPin(groupId, sender, readPin(frame))
       : this.communityPay.receiveApp(groupId, sender, frame),
@@ -587,13 +587,13 @@ export class GroupOps {
 
   /**
    * A reaction from a member of a group: over the edge pinned to them or signed and passed on by a hub (private, read by
-   * `Groups`), or signed by them (community).
+   * `Groups`), or signed by them (community). What became of it, for `Groups` to count it as taken or not.
    */
-  async receiveGroupReaction(groupId: string, member: string, raw: Record<string, unknown> | WireReaction): Promise<void> {
+  async receiveGroupReaction(groupId: string, member: string, raw: Record<string, unknown> | WireReaction): Promise<ReactionOutcome | undefined> {
     const membership = this.node.membership(groupId);
-    if (!membership?.members.has(member) || member === membership.me) return;
+    if (!membership?.members.has(member) || member === membership.me) return undefined;
     const reaction = readReaction(raw);
-    if (reaction) await this.node.reactions.receive(`group:${groupId}`, member, reaction);
+    return reaction ? await this.node.reactions.receiveInGroup(`group:${groupId}`, member, reaction) : undefined;
   }
 
 
