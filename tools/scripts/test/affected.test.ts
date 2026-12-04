@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { codeFiles as repoCode, knownFiles, workspacePackages } from "../affected/files.mjs";
-import { bundleReaches, checkPaths, featureGrep, globToRegExp, integrationReached, namedPaths, packageImports, parseUnitGroup, plan, specsImporting, testsReaching, throughCoreBarrel, TYPECHECK_WHOLE, TYPECHECKS, UNIT_ALONE, UNIT_HALVED, UNIT_HALVED_FROM, UNIT_PROJECTS, UNIT_START_SECONDS, unitGroupOf, unitLoads, unitPartsOf, workspaceExports } from "../affected/select.mjs";
+import { braceAlternatives, bundleReaches, checkPaths, featureGrep, globToRegExp, integrationReached, namedPaths, packageImports, parseUnitGroup, plan, specsImporting, testsReaching, throughCoreBarrel, TYPECHECK_WHOLE, TYPECHECKS, UNIT_ALONE, UNIT_HALVED, UNIT_HALVED_FROM, UNIT_PROJECTS, UNIT_START_SECONDS, unitGroupOf, unitLoads, unitPartsOf, workspaceExports } from "../affected/select.mjs";
 import { shardByTime, TimedShards } from "../../vitest.shards.ts";
 
 // A small repository: a few features, a paths map, specs tagged with them, and core modules behind a barrel.
@@ -904,8 +904,39 @@ for (const doc of [...DOCS, "docs/CLI.md"]) readFileSync(resolve(ROOT, doc), "ut
   it("checkPaths, given the repository's files, flags a glob no file matches", () => {
     // A renamed or deleted file's glob maps nothing: its features are lost for the file that took its place.
     const paths = { "src/gone.ts": ["groups.create"], "src/{a,b}.ts": ["groups.create"] };
-    expect(checkPaths({ features: inventory.features, paths }, ["src/b.ts"])).toEqual(['paths["src/gone.ts"]: matches no file of the repository']);
+    expect(checkPaths({ features: inventory.features, paths }, ["src/a.ts", "src/b.ts"])).toEqual(['paths["src/gone.ts"]: matches no file of the repository']);
     expect(checkPaths({ features: inventory.features, paths })).toEqual([]);
+  });
+
+  it("checkPaths flags a brace alternative no file matches, even when another one does", () => {
+    // One live alternative hid a renamed file named next to it in the same braces, and its features with it.
+    const paths = { "apps/ui/src/{hooks/useOnline.ts,gone/Old.tsx}": ["groups.create"] };
+    expect(checkPaths({ features: inventory.features, paths }, ["apps/ui/src/hooks/useOnline.ts"])).toEqual([
+      'paths["apps/ui/src/{hooks/useOnline.ts,gone/Old.tsx}"]: "apps/ui/src/gone/Old.tsx" matches no file of the repository',
+    ]);
+    // A glob nothing matches is named once, not once per alternative.
+    expect(checkPaths({ features: inventory.features, paths }, ["src/b.ts"])).toEqual([
+      'paths["apps/ui/src/{hooks/useOnline.ts,gone/Old.tsx}"]: matches no file of the repository',
+    ]);
+  });
+
+  it("checkPaths tests each alternative of every brace group in a glob, wildcards included", () => {
+    const paths = { "{a,b}/{c,d}.ts": ["groups.create"], "{src/**,lib/*.ts}": ["groups.create"] };
+    const files = ["a/c.ts", "b/c.ts", "src/deep/x.ts", "lib/y.ts"];
+    expect(checkPaths({ features: inventory.features, paths }, files)).toEqual(['paths["{a,b}/{c,d}.ts"]: "{a,b}/d.ts" matches no file of the repository']);
+    expect(checkPaths({ features: inventory.features, paths }, [...files, "b/d.ts"])).toEqual([]);
+    expect(checkPaths({ features: inventory.features, paths }, ["a/c.ts", "a/d.ts", "src/x.ts"])).toEqual([
+      'paths["{a,b}/{c,d}.ts"]: "b/{c,d}.ts" matches no file of the repository',
+      'paths["{src/**,lib/*.ts}"]: "lib/*.ts" matches no file of the repository',
+    ]);
+  });
+
+  it("braceAlternatives narrows one group at a time; braces don't nest", () => {
+    expect(braceAlternatives("src/x.ts")).toEqual([]);
+    expect(braceAlternatives("{a,b}/{c,d}")).toEqual(["a/{c,d}", "b/{c,d}", "{a,b}/c", "{a,b}/d"]);
+    expect(braceAlternatives("src/{,x/}a.ts")).toEqual(["src/a.ts", "src/x/a.ts"]);
+    // A nested group is no glob globToRegExp reads: checkPaths names it instead of passing it.
+    expect(checkPaths({ features: inventory.features, paths: { "{a,{b,c}}": ["groups.create"] } }, ["a", "b"])).toEqual(["glob {b: { without }"]);
   });
 });
 
