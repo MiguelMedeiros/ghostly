@@ -1720,6 +1720,81 @@ describe("pass 2 and the release", () => {
     expect(pass2.sort()).toEqual(["db/peer", `file/${late.sha256}`].sort());
   });
 
+  /** The profile's file `gone` is deleted (a chat or a message deleted, here or for everyone) as the first piece of `first` is read in pass 1. */
+  function deleteDuringPass1(w: World, first: string, gone: string): void {
+    const read = w.profile.read.bind(w.profile);
+    let deleted = false;
+    w.profile.read = async (id, offset, length) => {
+      if (id === first && !deleted) { deleted = true; w.profile.files_.delete(gone); }
+      return read(id, offset, length);
+    };
+  }
+
+  /** `fullPull`, said as soon as the giver fails instead of waiting out the pass. */
+  async function pullThrough(w: World): Promise<void> {
+    await w.taker.pull(PASSWORD);
+    await until(() => w.quiesced.length === 1 || w.giver.view()?.step === "failed");
+    expect(w.giver.view()?.failure).toBeUndefined();
+    await reloadGiver(w);
+    await until(() => w.reloads === 1);
+    await reloadTaker(w);
+    await until(() => w.reloads === 2);
+  }
+
+  it("a file deleted while pass 1 runs is left out, and the move goes on", async () => {
+    const w = world();
+    w.profile.add("a-first", bytesOf(HANDOFF_PIECE_BYTES * 3));
+    const gone = w.profile.add("b-deleted", bytesOf(2_000));
+    const kept = w.profile.add("c-kept", bytesOf(2_000));
+    deleteDuringPass1(w, "a-first", "b-deleted");
+    // It was "That file is not on this device" from the source: the giver failed at once and said nothing, and the taker
+    // was told the move was cancelled a minute later.
+    await pullThrough(w);
+    expect(w.link.count("handoff-cancel")).toBe(0);
+    expect(w.giverRecords.record.state).toBe("standby");
+    const restored = w.storage.spaces.get(w.takerRecords.record.profile!)!.restored!;
+    expect(restored.files.map((file) => file.id).sort()).toEqual(["a-first", "c-kept"]);
+    expect(restored.files.find((file) => file.id === "c-kept")!.sha256).toBe(kept.sha256);
+    // What was begun for it here is not kept in the staged profile.
+    expect(w.storage.spaces.get(w.takerRecords.record.profile!)!.files.has("b-deleted")).toBe(false);
+    // Pass 2 is made from the frozen profile, which no longer has it.
+    const pass2 = w.link.sent.filter((s) => s.frame.t === "handoff-manifest" && s.frame.pass === 2).flatMap((s) => readHandoffManifest(s.frame)!.parts.map((p) => p[0]));
+    expect(pass2).not.toContain(`file/${gone.sha256}`);
+  });
+
+  it("a file still in the profile that cannot be read fails the move, as before: it is not left out", async () => {
+    const w = world();
+    w.profile.add("a-first", bytesOf(2_000));
+    w.profile.read = async () => { throw new Error("The disk did not answer"); };
+    await w.taker.pull(PASSWORD);
+    await until(() => w.giver.view()?.step === "failed");
+    expect(w.giver.view()?.failure).toBe("failed");
+    expect(w.quiesced).toHaveLength(0);
+  });
+
+  it("a deleted record whose bytes another record still has is sent from that one", async () => {
+    const w = world();
+    w.profile.add("a-first", bytesOf(HANDOFF_PIECE_BYTES * 3));
+    // One file in two chats: its part is read under the last record of it, and that chat is deleted.
+    const bytes = bytesOf(5_000);
+    const twin = w.profile.add("b-twin-kept", bytes);
+    w.profile.add("c-twin-deleted", bytes);
+    deleteDuringPass1(w, "a-first", "c-twin-deleted");
+    const reads: string[] = [];
+    const read = w.profile.read.bind(w.profile);
+    w.profile.read = async (id, offset, length) => { reads.push(id); return read(id, offset, length); };
+    await pullThrough(w);
+    expect(reads).toContain("c-twin-deleted");
+    expect(w.link.count("handoff-cancel")).toBe(0);
+    const restored = w.storage.spaces.get(w.takerRecords.record.profile!)!.restored!;
+    expect(restored.files.map((file) => file.id).sort()).toEqual(["a-first", "b-twin-kept"]);
+    expect(w.storage.spaces.get(w.takerRecords.record.profile!)!.files.get("b-twin-kept")).toEqual(bytes);
+    expect(restored.files.find((file) => file.id === "b-twin-kept")!.sha256).toBe(twin.sha256);
+    // Whole by the end of pass 1: not sent again while the giver is frozen.
+    const pass2 = w.link.sent.filter((s) => s.frame.t === "handoff-manifest" && s.frame.pass === 2).flatMap((s) => readHandoffManifest(s.frame)!.parts.map((p) => p[0]));
+    expect(pass2).toEqual(["db/peer"]);
+  });
+
   it("a taker that heard no release asks again, and the giver on standby sends the same release", async () => {
     const w = world();
     w.profile.add("f1", bytesOf(100));
