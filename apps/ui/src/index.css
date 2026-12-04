@@ -1099,8 +1099,9 @@ html[data-standalone="true"] {
     max-height: calc(var(--app-height, 100dvh) - env(safe-area-inset-top) - 2rem);
   }
 
+  /* Across the whole screen, on a phone on its side its words and buttons keep clear of the notch at either end. */
   .sheet-padded {
-    padding: 0 16px calc(16px + env(safe-area-inset-bottom));
+    padding: 0 max(16px, env(safe-area-inset-right)) calc(16px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
   }
 
   .call-top {
