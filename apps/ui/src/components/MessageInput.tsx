@@ -32,7 +32,7 @@ import { useLinkPreviewDraft } from "../hooks/useLinkPreviewDraft";
 import { useEngineValue } from "../lib/engineState";
 import { AttachmentSheet } from "./composer/AttachmentSheet";
 import { dragCarriesFiles, droppedFiles, pastedFiles, pasteIsPictureOnly, pasteKeepsFiles, pasteNamesFiles, pasteShowsNothing, PLATFORM_PASTE_FILES, platformDroppedFiles, platformPastedFiles, someNames, type PlatformFiles } from "../lib/pastedFiles";
-import { keepEditWords, keptEditWords } from "../lib/keptEdits";
+import { keepEditWords, keptEditPicks, keptEditWords } from "../lib/keptEdits";
 import { keepShareFor, onShareChange, peekShareFor, shareFiles, shareText, takeShareFor, type IncomingShare } from "../lib/incomingShare";
 import { fitFieldHeight, useFieldFitsView } from "./composer/fieldHeight";
 import { useKeptOnScreen } from "./composer/keptOnScreen";
@@ -278,6 +278,7 @@ export function MessageInput({
   const draftPicker = useMentionPicker({ mentions, text: draftAside.current ?? text, setText, textareaRef, caretRef, kept: () => draftId ? getSessionDraftMentions(draftId) : [] });
   const editPicker = useMentionPicker({ mentions, text, setText, textareaRef, caretRef });
   const editPickerRef = useRef(editPicker); editPickerRef.current = editPicker;
+  const editPicks = editPicker.picked;
   const picker = edit ? editPicker : draftPicker;
   const pickedNow = draftPicker.chosen;
   // Translate what I send, this chat's choice on this device (the Translation sheet).
@@ -325,7 +326,8 @@ export function MessageInput({
 
   // Editing: the message's words in the field, the caret at their end; the draft is kept aside until the edit ends.
   // An edit open as this composer went (the chat left for the Share to… picker) comes back with the words typed into it
-  // (lib/keptEdits.ts); the draft set aside is the one in storage, the field's as the composer opens.
+  // and the members picked in them (lib/keptEdits.ts); the draft set aside is the one in storage, the field's as the
+  // composer opens.
   const editKey = edit?.key, editText = edit?.text;
   /** The words an edit opened with, until the field shows them: before that, the field still holds the draft. */
   const editOpening = useRef<string | null>(null);
@@ -335,6 +337,8 @@ export function MessageInput({
     const words = (draftId && keptEditWords(draftId, editKey)) ?? editText;
     editOpening.current = words;
     caretRef.current = words.length;
+    // Placed in these words: another message's edit opened over this one names none of its members.
+    editPickerRef.current.restore(words, draftId ? keptEditPicks(draftId, editKey) : []);
     setText(words);
     textareaRef.current?.focus({ preventScroll: true });
   }, [draftId, editKey, editText]);
@@ -344,8 +348,8 @@ export function MessageInput({
       if (text !== editOpening.current) return;
       editOpening.current = null;
     }
-    keepEditWords(draftId, editKey, text);
-  }, [draftId, editKey, text]);
+    keepEditWords(draftId, editKey, text, editPicks);
+  }, [draftId, editKey, text, editPicks]);
   /** `typed`: what the person wrote while the edit was being saved, which is not the edit: it joins the draft set aside. */
   const endEdit = (typed = "") => {
     const aside = draftAside.current ?? "";
