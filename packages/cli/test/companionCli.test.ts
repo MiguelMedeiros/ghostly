@@ -1999,4 +1999,86 @@ describe("ghostly companion CLI and two-daemon E2E sync over loopback", { timeou
       rmSync(laptopDir, { recursive: true, force: true });
     }
   });
+
+  it("keeps applying a sibling's later changes on open links after this device's role changes", async () => {
+    const { createHyperEndpoint } = await import("../../../native/transports/hyperdht/endpoint.mjs");
+    const piDir = mkdtempSync(join(tmpdir(), "companion-rolechange-pi-"));
+    const laptopDir = mkdtempSync(join(tmpdir(), "companion-rolechange-laptop-"));
+    const stateWithNick = (nick: string) =>
+      ({
+        links: [],
+        groups: [],
+        settings: { online: true, nick, shareProfile: true },
+        transport: { protocol: "pkarr", relays: [] },
+      }) as unknown as EngineState;
+    const piStub = stubEngine({ state: stateWithNick("Pi") });
+    const laptopStub = stubEngine({ state: stateWithNick("Laptop") });
+    let seenCounter = 0;
+
+    const openManager = async (dir: string, engine: CompanionHostEngine) => {
+      const hub = new EventHub(join(dir, "events.jsonl"), Date.now, `seen-rolechange-${++seenCounter}`);
+      await hub.open();
+      const transport = new RelayTransport({ relays: relays.map((r) => r.url) });
+      const hyperFactory = (seedB64: string) =>
+        createHyperEndpoint(fromBase64Url(seedB64), { bootstrap: [dht.bootstrap], host: "127.0.0.1" });
+      const manager = new CompanionManager({
+        engine,
+        hub,
+        runtime: { webrtc: false, transport, createHyperEndpoint: hyperFactory },
+        profileDir: dir,
+        live: true,
+        saveDebounceMs: 20,
+      });
+      await manager.startLive();
+      return {
+        hub,
+        manager,
+        stop: async () => {
+          await manager.close();
+          (transport as { close?: () => void }).close?.();
+        },
+      };
+    };
+
+    const pi = await openManager(piDir, piStub.engine);
+    const laptop = await openManager(laptopDir, laptopStub.engine);
+    // What the Laptop's `companion sync --scope settings` answers for the nick, once it reports the Pi synced.
+    const laptopNickAfterSync = async (want: string) => {
+      const deadline = Date.now() + 20_000;
+      for (;;) {
+        const res = await laptop.manager.sync({ scopes: ["settings"], timeoutSeconds: 5 });
+        const settings = (res.records as Record<string, { authorDevice: string; payload: Record<string, unknown> }[]>).settings ?? [];
+        const nick = settings.find((r) => r.payload.key === "nick" && r.authorDevice !== res.deviceId)?.payload.value;
+        const peer = (res.devices as { connected: boolean; synced: boolean }[])[0];
+        if ((nick === want && peer.synced) || Date.now() > deadline) return { nick, connected: peer.connected, synced: peer.synced, devices: res.devices };
+        await new Promise((r) => setTimeout(r, 250));
+      }
+    };
+
+    try {
+      const piOn = await pi.manager.enable({ showSecret: true });
+      const laptopOn = await laptop.manager.enable({
+        role: "client",
+        deviceSetSecret: piOn.deviceSetSecret!,
+        devices: [`companion:${piOn.deviceKey!}:Pi`],
+      });
+      await pi.manager.enable({ devices: [`client:${laptopOn.deviceKey!}:Laptop`] });
+      await Promise.all([laptop.manager.sync({ timeoutSeconds: 20 }), pi.manager.sync({ timeoutSeconds: 20 })]);
+
+      piStub.setState(stateWithNick("ControlNick"));
+      pi.hub.sink.post({ kind: "state", state: stateWithNick("ControlNick") });
+      expect(await laptopNickAfterSync("ControlNick")).toMatchObject({ nick: "ControlNick", connected: true, synced: true });
+
+      const switched = await laptop.manager.enable({ role: "companion" });
+      expect(switched.role).toBe("companion");
+
+      piStub.setState(stateWithNick("AfterRoleNick"));
+      pi.hub.sink.post({ kind: "state", state: stateWithNick("AfterRoleNick") });
+      expect(await laptopNickAfterSync("AfterRoleNick")).toMatchObject({ nick: "AfterRoleNick", connected: true, synced: true });
+    } finally {
+      await Promise.all([pi.stop(), laptop.stop()]);
+      rmSync(piDir, { recursive: true, force: true });
+      rmSync(laptopDir, { recursive: true, force: true });
+    }
+  });
 });
