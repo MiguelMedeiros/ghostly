@@ -45,7 +45,7 @@ import { forgetSentOriginal } from "../lib/sentOriginals";
 import { useI18n, type Translate } from "../contexts/I18nContext";
 import { GroupInvitationCard, focusPastRow, rowAfter } from "../components/GroupInvitation";
 import { GroupOthers } from "../components/GroupOthers";
-import { authorName, forgetGroupLocal, groupPath, groupReadAt, groupStatusText, groupUnreadAt, markGroupRead, formerName, memberName, memberPhoto, othersName, sameNamed, withoutTypingOrCall } from "../lib/groups";
+import { authorName, forgetGroupLocal, groupPath, groupReadAt, groupStatusText, groupUnreadAt, markGroupRead, formerName, memberName, memberPhoto, myGroupKeys, othersName, sameNamed, withoutTypingOrCall } from "../lib/groups";
 import { NowPlayingChat, stopPlayingFrom } from "../lib/nowPlaying";
 import { clearChatNotification } from "../lib/notifications";
 import { closeWakeNotices } from "../lib/wakePush";
@@ -241,19 +241,20 @@ const namedNodes = (text: string): ReactNode => text.split(NAMED).map((part, i) 
  * A membership line, naming its member as the roster knows them now; what was stored, when they are gone. The engine
  * stores it in English: the line is said again in the interface's language from its kind, where the stored text has
  * the shape the engine writes. Any other text (a reason the core gave) is shown as it is. Its names are set apart
- * (`namesApart`), for `eventLine`.
+ * (`namesApart`), for `eventLine`. `mine`: every key I wrote the history under (`myGroupKeys`).
  */
-function eventText(message: StoredMessage, group: GroupView, t: Translate, nameSlot?: string): string {
+function eventText(message: StoredMessage, group: GroupView, t: Translate, mine: ReadonlySet<string>, nameSlot?: string): string {
   const say = namesApart(t);
   const member = message.member ? group.members.find(m => m.key === message.member) : undefined;
   const text = message.text;
   // My own key is me whatever the roster says: once removed, it no longer lists me, and my lines still read "You …".
-  const me = !!member?.me || (!!message.member && message.member === group.myKey);
+  // So is a key I held before I was invited back.
+  const me = !!member?.me || (!!message.member && mine.has(message.member));
   // A private group's removal names the admin who signed it (`by`), as the roster or the group's former names know
   // them now; my own removal of someone in my words. Mine, the line of a member back in the group, stays "You were removed".
   if (message.event === "gone" && message.member && message.by && !me) {
     const name = authorName(group, message.member, t);
-    const byMe = message.by === group.myKey || !!group.members.find(m => m.key === message.by)?.me;
+    const byMe = mine.has(message.by) || !!group.members.find(m => m.key === message.by)?.me;
     return byMe ? say("group.event.goneByYou", { name }) : say("group.event.goneBy", { by: authorName(group, message.by, t), name });
   }
   // A member who has left since: the group still knows the name they had (`formerNames`), so their lines are said in
@@ -311,11 +312,11 @@ const NAME_SLOT = "";
  * A membership line (`eventText`), the admin's name in it with the admin's mark, which no name a member picks can be.
  * Not the line that makes them the admin: it says so in its own words, and the mark would only repeat "admin".
  */
-function eventLine(message: StoredMessage, group: GroupView, t: Translate): ReactNode {
+function eventLine(message: StoredMessage, group: GroupView, t: Translate, mine: ReadonlySet<string>): ReactNode {
   const member = message.member ? group.members.find(m => m.key === message.member) : undefined;
-  if (!member || member.me || member.role !== "admin" || message.event === "admin") return namedNodes(eventText(message, group, t));
-  const [before, after, ...more] = eventText(message, group, t, NAME_SLOT).split(NAME_SLOT);
-  if (after === undefined || more.length) return namedNodes(eventText(message, group, t));
+  if (!member || member.me || member.role !== "admin" || message.event === "admin") return namedNodes(eventText(message, group, t, mine));
+  const [before, after, ...more] = eventText(message, group, t, mine, NAME_SLOT).split(NAME_SLOT);
+  if (after === undefined || more.length) return namedNodes(eventText(message, group, t, mine));
   return <>{namedNodes(before)}<bdi>{othersName(memberName(member, t, sameNamed(group.members)), t)}</bdi> <AdminMark testId="group-event-admin" />{namedNodes(after)}</>;
 }
 
@@ -825,6 +826,8 @@ export function GroupChat() {
   let rejoinedAt = 0;
   if (group.profile === "mesh") for (const m of messages) if (m.event === "joined" && !m.member) rejoinedAt = Math.max(rejoinedAt, m.timestamp);
   const reactedBefore = (m: StoredMessage) => !!m.reactions?.me?.e && m.reactions.me.at < rejoinedAt;
+  // A line under a key I held before is still mine to read ("You renamed the group"), not to change (`underMyKey`).
+  const mine = myGroupKeys(group, messages);
 
   const others = group.members.filter(m => !m.me);
   const reachable = others.filter(m => m.online).length;
@@ -855,7 +858,7 @@ export function GroupChat() {
   // A row of the timeline: an event, a payment's note, or a message. A name of one long word (a member's, the group's)
   // breaks inside the line: unbroken, the centred line ran off both sides of a phone.
   const row = (m: StoredMessage, inStack?: MessageAuthor) => m.event
-    ? <div key={m.id} data-testid="group-event" className="flex justify-center mb-3.5 px-6"><span className="min-w-0 rounded-lg bg-surface-alt/90 px-3 py-1.5 text-center chat-text-system text-text-muted [overflow-wrap:anywhere]">{eventLine(m, group, t)}</span></div>
+    ? <div key={m.id} data-testid="group-event" className="flex justify-center mb-3.5 px-6"><span className="min-w-0 rounded-lg bg-surface-alt/90 px-3 py-1.5 text-center chat-text-system text-text-muted [overflow-wrap:anywhere]">{eventLine(m, group, t, mine)}</span></div>
     // A note about a payment this device is part of is shown under its own bubble instead.
     : m.groupPay ? (ownNotes.has(m.groupPay.id) ? null : <GroupPaymentNote key={m.id} note={m.groupPay} group={group} />)
     : m.paymentId ? <div key={m.id} data-testid="group-payment">

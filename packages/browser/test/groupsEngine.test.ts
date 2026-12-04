@@ -250,6 +250,25 @@ describe("group roster changes: only the admin, and someone removed reads nothin
     expect(joined()).toEqual([expect.stringMatching(/^You joined\. /), "You joined again"]);
   });
 
+  it("a member removed and invited again keeps the keys it held, so its lines from then are still its own", async () => {
+    // Bug hunt row 4: back with a new member key, my own lines from before ("You renamed the group") named me as another.
+    const { world, alice, others: [bob], groupId, key } = await groupOf(["bob"]);
+    const first = key(bob);
+    expect(view(bob, groupId).myFormerKeys).toBeUndefined();
+    await alice.remove(groupId, first); await world.settle();
+    await alice.invite(groupId, "chat-ab"); await world.settle();
+    await bob.accept(groupId); await world.settle(); await world.meet();
+    const second = key(bob);
+    expect(second).not.toBe(first);
+    expect(view(bob, groupId)).toMatchObject({ status: "active", myKey: second, myFormerKeys: [first] });
+    // Removed and back again: every key it held, oldest first, as stored (a restart reads them back).
+    await alice.remove(groupId, second); await world.settle();
+    await alice.invite(groupId, "chat-ab"); await world.settle();
+    await bob.accept(groupId); await world.settle(); await world.meet();
+    expect(view(bob, groupId)).toMatchObject({ status: "active", myFormerKeys: [first, second] });
+    expect(world.peers.get("bob")!.store.groups.get(groupId)!.myFormerKeys).toEqual([first, second]);
+  });
+
   it("a member removed and invited again who declines keeps the removed group and its history", async () => {
     const { world, alice, others: [bob], groupId, key } = await groupOf(["bob"]);
     expect((await bob.send(groupId, "mine, before")).error).toBeNull();

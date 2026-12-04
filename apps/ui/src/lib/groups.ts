@@ -10,7 +10,7 @@ import { forgetChatNotices } from "./chatNotices";
 import { forgetChatTranslate } from "./chatTranslate";
 import { forgetSentOriginals } from "./sentOriginals";
 import { forgetTranslateSend } from "./chatTranslateSend";
-import type { GroupEdgeView, GroupMemberView, GroupView, LinkView } from "@ghostly/browser/shared/types";
+import type { GroupEdgeView, GroupMemberView, GroupView, LinkView, StoredMessage } from "@ghostly/browser/shared/types";
 import { publicKeyLabel } from "./publicKeyLabel";
 import { forgetKeptReply } from "./keptReplies";
 import { forgetKeptEdit } from "./keptEdits";
@@ -141,6 +141,19 @@ export const authorName = (group: FormerNamesOf & { formerNames?: GroupView["for
   const former = group.formerNames?.[key];
   return former ? othersName(formerName(group, key, former), t) : t("group.member.unnamed", { key: key.slice(0, 8) });
 };
+
+/**
+ * Every member key a group's history has my lines under: the one I hold now and, removed and invited back, the ones I
+ * held before (`myFormerKeys`). A group I came back to before the engine kept those still knows the keys of the
+ * messages it stored as mine (`sender: "me"`), when no member of the roster holds them. Only what a line names me by:
+ * what I may still change of those lines is the group's to say (by the key I hold now).
+ */
+export function myGroupKeys(group: Pick<GroupView, "myKey" | "myFormerKeys" | "members">, rows: readonly Pick<StoredMessage, "sender" | "member">[]): ReadonlySet<string> {
+  const mine = new Set(group.myFormerKeys);
+  if (group.myKey) mine.add(group.myKey);
+  for (const row of rows) if (row.sender === "me" && row.member && !group.members.some(m => m.key === row.member && !m.me)) mine.add(row.member);
+  return mine;
+}
 
 /**
  * The members `authorName` reads to name `key`: `key`'s, and every other one whose name could be taken for it (its
