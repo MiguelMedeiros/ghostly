@@ -522,6 +522,35 @@ describe("what a paired peer says about itself", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("what the contact offers changing without end is read a handful of times a minute, and the newest still counts", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"], shouldAdvanceTime: true });
+    try {
+      const peer = { onPairingState: vi.fn(), onReactionsSupport: vi.fn() };
+      const t = linkedPair([{ reactionsSupport: true }, { reactionsSupport: true, events: peer }]);
+      await t.ready();
+      await t.settle("b");
+      // The session's own announcement was read at once.
+      expect(t.b.supportsReactions).toBe(true);
+      peer.onReactionsSupport.mockClear();
+      const send = vi.spyOn(t.cb, "send");
+      const pairing = () => peer.onPairingState.mock.calls.length;
+      const before = pairing();
+      for (let i = 0; i < 200; i++) t.toB({ t: "paired-capabilities", c: i % 2 ? ["calls/1", "services/1", "react/1"] : ["calls/1"] });
+      await t.settle("b");
+      // Each read is a pairing state (the chat and every tab redraw), support events and frames back: six a minute.
+      expect(pairing() - before).toBeLessThanOrEqual(6);
+      expect(peer.onReactionsSupport.mock.calls.length).toBeLessThanOrEqual(6);
+      expect(sentFrames(send).filter(f => f.t === "paired-services").length).toBeLessThanOrEqual(6);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(pairing() - before).toBeLessThanOrEqual(7);
+      expect(peer.onReactionsSupport).toHaveBeenLastCalledWith(true);
+      expect(t.b.supportsReactions).toBe(true);
+      const settled = [pairing(), peer.onReactionsSupport.mock.calls.length];
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect([pairing(), peer.onReactionsSupport.mock.calls.length]).toEqual(settled);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("takes a small JPEG avatar or its removal and ignores anything else", async () => {
     const onPeerAvatar = vi.fn();
     const t = linkedPair([{}, { events: { onPeerAvatar } }]);

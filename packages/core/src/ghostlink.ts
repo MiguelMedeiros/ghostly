@@ -316,7 +316,7 @@ export interface IncomingMessage {
 }
 
 /** Frames the contact says of itself and this side saves when they change, each read within its own window. */
-type PeerSaidKind = "paired-nick" | "paired-avatar" | "paired-hold" | "paired-payments" | "paired-adapters" | "svc";
+type PeerSaidKind = "paired-nick" | "paired-avatar" | "paired-hold" | "paired-payments" | "paired-adapters" | "svc" | "paired-capabilities";
 function peerSaidWindow() {
   return { window: new RateWindow(6, 60_000), read: null as (() => void | Promise<void>) | null, timer: null as ReturnType<typeof setTimeout> | null };
 }
@@ -1052,7 +1052,8 @@ export class GhostLink {
   /**
    * The contact's name and picture, its word on held items, its ways of paying and its transport descriptors, each saved
    * on this side when it changes: said once a session and when changed, so a handful a minute each. Past that only the
-   * newest waits, read once the window has room again. A legacy chat's shared apps (`hello`/`svc`) are read the same way.
+   * newest waits, read once the window has room again. A legacy chat's shared apps (`hello`/`svc`) are read the same way,
+   * and so is what the contact offers on the session once it has said it (`paired-capabilities`).
    */
   private readonly peerSaid = {
     "paired-nick": peerSaidWindow(),
@@ -1061,6 +1062,7 @@ export class GhostLink {
     "paired-payments": peerSaidWindow(),
     "paired-adapters": peerSaidWindow(),
     svc: peerSaidWindow(),
+    "paired-capabilities": peerSaidWindow(),
   };
   /** Identity-proof frames the contact may send per window; the rest are dropped before they are read. */
   private readonly identityReceived = new RateWindow(IDENTITY_FRAME_LIMIT, IDENTITY_FRAME_WINDOW_MS);
@@ -4865,8 +4867,14 @@ export class GhostLink {
           }
           if (frame?.t === SESSION_CAPABILITIES_FRAME) {
             const devices = this.options.deviceCapabilities;
-            const changed = devices ? this.sessionCapabilities.receive(frame, [...KNOWN_SESSION_CAPABILITIES, ...devices]) : this.sessionCapabilities.receive(frame);
-            if (changed) this.sessionCapabilitiesChanged(changed);
+            const read = () => {
+              const changed = devices ? this.sessionCapabilities.receive(frame, [...KNOWN_SESSION_CAPABILITIES, ...devices]) : this.sessionCapabilities.receive(frame);
+              if (changed) this.sessionCapabilitiesChanged(changed);
+            };
+            // The session's first word starts it at once; a change after it (each a pairing state, support events and
+            // frames back) is read within its window, the newest last.
+            if (!this.sessionCapabilities.peerAnnounced) read();
+            else this.peerSays(channel, "paired-capabilities", read);
             return;
           }
           if (frame?.t === WAKE_FRAME) {
