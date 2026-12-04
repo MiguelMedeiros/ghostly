@@ -408,7 +408,8 @@ ghostly listen --type message.received --cursor "${GHOSTLY_HOME:-$HOME/.ghostly}
 - A bot that joins its owner's groups: `ghostly group auto on --from <chat>`, every chat in one command
   (`--from alice --from bob`): a new `group auto on` replaces the list, as `call auto on` does. The daemon then
   accepts an invitation that comes over one of those chats at once, as `group accept` would, and on start the ones
-  that came while it was down; any other invitation waits for `group accept` as before. `group auto` alone prints the
+  that came while it was down; any other invitation waits for `group accept` as before. Over a chat whose contact you
+  blocked, nothing is accepted by itself (`group accept` refuses it too). `group auto` alone prints the
   setting, `group list` shows it as `autoJoin`, `group auto off` turns it off. There is no "from anyone": `on` needs a
   chat, named as for `call auto on --from` (its id, its contact's key or a label given here). It is kept in the
   profile's `groups.json` (0600) with each chat's contact key, and a `profile backup` carries it to the restored copy:

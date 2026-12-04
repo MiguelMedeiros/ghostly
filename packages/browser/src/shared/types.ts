@@ -512,8 +512,10 @@ export interface GroupView {
    * `takenBack`: who sent it took it back (the group is gone from its app, or the admin role from it): nothing to answer.
    * `kept`: an invitation to a group this device was in (removed, or left): that group and its history are kept under it,
    * and come back if it is declined.
+   * `blocked`: a contact's invitation whose contact is blocked here: its accept is not sent, so Accept is refused until
+   * they are unblocked; Decline still clears it.
    */
-  invitation?: { linkId: string; contact: string; admin: string; members: number; accepted: boolean; unanswered?: boolean; takenBack?: boolean; kept?: boolean; viaLink?: boolean; stage?: GroupJoinStage; waiting?: number; othersKnocked?: boolean; since?: number; admittedAt?: number; full?: { n: number; max: number } };
+  invitation?: { linkId: string; contact: string; admin: string; members: number; accepted: boolean; unanswered?: boolean; takenBack?: boolean; blocked?: boolean; kept?: boolean; viaLink?: boolean; stage?: GroupJoinStage; waiting?: number; othersKnocked?: boolean; since?: number; admittedAt?: number; full?: { n: number; max: number } };
   /**
    * Other groups that came under this one's id (a contact's invitation, or a link opened) while it was here: kept beside
    * it until the person picks the real one (`keepGroup`, `switchGroup` with the other's `linkId` or `link`).

@@ -31,6 +31,8 @@
     "invitedByUnknown": "由一位联系人邀请 · {{members}}",
     "inviterAway": "{{contact}} 尚未连接。请稍后重试。",
     "inviterAwayUnknown": "邀请你的联系人尚未连接。请稍后重试。",
+    "inviterBlocked": "你已屏蔽 {{contact}}。解除屏蔽后才能接受，也可以拒绝。",
+    "inviterBlockedUnknown": "你已屏蔽邀请你的联系人。解除屏蔽后才能接受，也可以拒绝。",
     "letting": "有成员正在让你加入…",
     "linkUnanswered": "链接没有回应",
     "others": "另一个群组使用此 ID：请选择",

@@ -73,6 +73,11 @@ export interface GroupsHost {
   loaded?(groupId: string, history: StoredMessage[], partial?: boolean): void | Promise<void>;
   /** A name for a contact chat, for the invitation. */
   contactName(linkId: string): string | undefined;
+  /**
+   * A contact chat whose contact is blocked here: its accept and welcome are dropped, and my accept is not sent. Its
+   * invitation says so, and one I sent over it is taken back. Absent: none is.
+   */
+  chatBlocked?(linkId: string): boolean;
   /** Member key → edge link id, for the edges of this group that exist. */
   edges(groupId: string): Map<string, string>;
   /**
@@ -1282,6 +1287,7 @@ export class Groups {
       return { ...base, name: groupName(invitation.name) ?? "", isAdmin: false, members: [], canSend: false, ...(group.formerNames ? { formerNames: group.formerNames } : {}),
         invitation: { linkId: invitation.linkId, contact: this.host.contactName(invitation.linkId) ?? "", admin: invitation.admin, members: Math.min(Math.max(invitation.n, 0), GROUP_MEMBER_CAP.max), accepted: !!invitation.seedB64,
           ...(this.acceptSaid.get(group.id)?.unanswered ? { unanswered: true } : {}), ...(invitation.takenBack ? { takenBack: true } : {}),
+          ...(!invitation.entry && !invitation.takenBack && this.host.chatBlocked?.(invitation.linkId) ? { blocked: true } : {}),
           ...(group.previous ? { kept: true } : {}),
           ...(invitation.entry ? { viaLink: true, stage: this.joinStage(group), ...(this.gaveUp.has(group.id) && { unanswered: true }),
             ...(full && { full: { n: full.n, max: full.max } }),
@@ -1455,6 +1461,26 @@ export class Groups {
     for (const [linkId] of stale) this.answered(group, linkId);
     await this.store.putGroup(group);
     this.host.emit(undefined, group.id);
+  }
+
+  /**
+   * Admin side: the invitations unanswered over chats whose contact is blocked here are taken back, each with the
+   * `group-decline` a group gone from this app takes its invitations back with (`takeBack`). My app drops their accept
+   * (`BLOCKED_GROUP_FRAMES`), so each held one of the group's places, and the contact's app sat on "Joining…", until it
+   * aged out a week later. On a block, for every group (`only` absent), and on each tick for one blocked on another
+   * device or before. A chat that is down is not told: unblocked, its accept is answered no, as one never invited.
+   */
+  async takeBackBlocked(only?: StoredGroup): Promise<void> {
+    for (const group of only ? [only] : [...this.stored.values()]) {
+      const blocked = Object.keys(group.invited ?? {}).filter(linkId => this.host.chatBlocked?.(linkId));
+      if (!blocked.length) continue;
+      for (const linkId of blocked) {
+        try { this.host.sendOnLink(linkId, { t: "group-decline", g: group.id }); } catch { /* down: see above */ }
+        this.answered(group, linkId);
+      }
+      await this.store.putGroup(group);
+      this.host.emit(undefined, group.id);
+    }
   }
 
   async accept(groupId: string): Promise<void> {
@@ -2392,6 +2418,7 @@ export class Groups {
         if (group.invitation?.seedB64 && !group.state) { this.acceptAgain(group, now); continue; }
         const session = this.sessions.get(group.id);
         if (group.owedBye && session) this.owedBye(group, session, now);
+        if (group.invited) await this.takeBackBlocked(group);
         if (group.invited) await this.ageInvited(group, now);
         if (!group.entry || !session) continue;
         if (!session.isAdmin) { await this.disableLink(group.id); continue; }

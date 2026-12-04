@@ -129,6 +129,7 @@ export class GroupOps {
       return budget - held;
     },
     contactName: linkId => { const stored = this.node.links.get(linkId)?.stored; return stored?.label || stored?.peerNick || undefined; },
+    chatBlocked: linkId => this.node.deviceOps.blockedChat(this.node.links.get(linkId)?.stored),
     edges: groupId => this.groupEdges(groupId),
     entries: groupId => {
       const entries = new Map<string, string>();
@@ -424,12 +425,20 @@ export class GroupOps {
   }
 
   inviteToGroup({ groupId, linkId }: { groupId: string; linkId: string }): Promise<void> {
-    if (!this.node.links.get(linkId)?.stored.profile || this.node.links.get(linkId)?.stored.group) throw new Error("Invite a paired contact");
+    const stored = this.node.links.get(linkId)?.stored;
+    if (!stored?.profile || stored.group) throw new Error("Invite a paired contact");
+    // Its accept never comes in (`BLOCKED_GROUP_FRAMES`): the invitation would hold one of the group's places for nothing,
+    // and tell the contact the group's name and size.
+    if (this.node.deviceOps.blockedChat(stored)) throw engineError("groupContactBlocked");
     return this.groups.invite(groupId, linkId);
   }
 
   /** Offline, every chat's link is down: said as this app's state, not as the inviter's (who may well be online). */
   async acceptGroupInvitation({ groupId }: { groupId: string }): Promise<void> {
+    // An invitation kept from before its contact was blocked: my accept is not sent there (`BLOCKED_GROUP_SENDS`), nor
+    // its welcome taken, so it would wait on "Joining…" for nothing. Decline still clears it.
+    const invitation = this.groups.record(groupId)?.invitation;
+    if (invitation && !invitation.entry && !invitation.takenBack && this.node.deviceOps.blockedChat(this.node.links.get(invitation.linkId)?.stored)) throw engineError("groupInviterBlocked");
     if (!this.node.networkOn) throw new Error("Go online to join a group");
     await this.groups.accept(groupId);
     this.node.deviceOps.companion.onScopeAdded(`group:${groupId}`);

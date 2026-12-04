@@ -31,6 +31,8 @@
     "invitedByUnknown": "連絡先からの招待 · {{members}}",
     "inviterAway": "{{contact}} はまだ接続されていません。少し待ってからもう一度お試しください。",
     "inviterAwayUnknown": "招待した連絡先はまだ接続されていません。少し待ってからもう一度お試しください。",
+    "inviterBlocked": "{{contact}} をブロック中です。承諾するにはブロックを解除してください。辞退することもできます。",
+    "inviterBlockedUnknown": "招待した連絡先をブロック中です。承諾するにはブロックを解除してください。辞退することもできます。",
     "letting": "メンバーが参加を受け入れています…",
     "linkUnanswered": "リンクから応答がありません",
     "others": "同じ ID の別のグループがあります：選んでください",
