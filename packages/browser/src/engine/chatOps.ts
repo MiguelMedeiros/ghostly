@@ -919,6 +919,9 @@ export class ChatOps {
     this.reactionNotes.delete(linkId);
     this.reactionNotesBefore.delete(linkId);
     this.reactionNotesWhole.delete(linkId);
+    // The contact's reactions that waited for their message go too: else the same invite joined again wrote them onto
+    // the new chat's record with the next one that waits.
+    this.reactions.forget(linkId);
     this.chatSearch.forget(linkId);
     this.forgetCardPresses(linkId);
     if (filesEnded) setTimeout(() => void live.link?.stop(true), FILES_END_MS);
