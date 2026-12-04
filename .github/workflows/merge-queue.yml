@@ -1,9 +1,8 @@
 name: Merge queue
-# A run woken by CI carries that run's head in its name: a run that replaced it in the `bases` group serves it too
-# (missedWakes in the script).
+# A run woken by CI (or by queue-label.yml's run, named the same) carries that run's head in its name: a run that
+# replaced it in the `bases` group serves it too (missedWakes in the script).
 run-name: >-
   ${{ github.event_name == 'workflow_run' && format('Merge queue: CI ended on {0}', github.event.workflow_run.head_sha) ||
-  github.event_name == 'pull_request_target' && github.event.pull_request.title ||
   github.event_name == 'push' && format('Merge queue: push to {0}', github.ref_name) || 'Merge queue' }}
 
 # Runs the merge train (tools/scripts/merge-train.mjs): pull requests labelled `queue` land on their base (dev or an
@@ -18,9 +17,9 @@ run-name: >-
 # meanwhile (`node tools/scripts/merge-train.mjs --run --every 300`, with its own gh login).
 #
 # These runs hold the app's key, so they always run the default branch's copy of the script (both checkouts pin it),
-# never a pull request's: there is no pull_request trigger, and pull_request_target (a label added or taken off) and
-# pushes take this file from dev or an epic, which only writers change. The train only merges pull requests' commits
-# with git; it never runs their code.
+# never a pull request's: there is no pull_request trigger, and workflow_run (CI ending, or a label: queue-label.yml)
+# and pushes take this file from dev or an epic, which only writers change. The train only merges pull requests'
+# commits with git; it never runs their code.
 
 on:
   schedule:
@@ -31,11 +30,11 @@ on:
     - cron: "*/15 * * * *"
   push:
     branches: [dev, "epic/**"]
+  # A label that puts a pull request in line comes as queue-label.yml's run ending: GitHub refuses to start
+  # pull_request_target on a public repository without an Actions policy that allows it (since 2026-12-02).
   workflow_run:
-    workflows: [CI]
+    workflows: [CI, Queue label]
     types: [completed]
-  pull_request_target:
-    types: [labeled, unlabeled]
   workflow_dispatch:
     inputs:
       dry_run:
@@ -62,18 +61,17 @@ jobs:
     # fork's: the train never boards a fork's pull request, and anyone whose fork runs need no approval could otherwise
     # start runs here every few seconds, each replacing the one that waits. A label matters only when it puts a pull
     # request in line: `queue:conflict` and `queue:failed` are the train's own, on one it dropped. Or when `queue:hold`
-    # comes off: a held pull request waits in line and boards then, and no other event may come. A push matters
-    # when a person moved the base: the train's own pushes (a batch lands as one squash merge per pull request) come
-    # from the run that goes on by itself.
+    # comes off: a held pull request waits in line and boards then, and no other event may come. queue-label.yml picks
+    # those, and its run is green only then (skipped for any other label). A push matters when a person moved the
+    # base: the train's own pushes (a batch lands as one squash merge per pull request) come from the run that goes on
+    # by itself.
     if: >-
       (github.event_name != 'workflow_run' ||
       ((github.event.workflow_run.event == 'pull_request' ||
       (github.event.workflow_run.event == 'push' && (github.event.workflow_run.head_branch == 'dev' || startsWith(github.event.workflow_run.head_branch, 'epic/')))) &&
       github.event.workflow_run.conclusion != 'cancelled' &&
+      (github.event.workflow_run.name != 'Queue label' || github.event.workflow_run.conclusion == 'success') &&
       github.event.workflow_run.head_repository.full_name == github.repository)) &&
-      (github.event_name != 'pull_request_target' ||
-      (github.event.action == 'labeled' && (github.event.label.name == 'queue' || github.event.label.name == 'queue:priority')) ||
-      (github.event.action == 'unlabeled' && github.event.label.name == 'queue:hold')) &&
       (github.event_name != 'push' || github.event.sender.type != 'Bot')
     # One at a time and one waiting: every CI run that ends and every label added starts a run, and with many pull
     # requests open this job alone filled the runners (2026-10-13: 47 queued ahead of the batches' CI). A newer one
