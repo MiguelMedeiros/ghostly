@@ -208,6 +208,8 @@ export function CashuOnchainWithdrawPanel({
   const validPositiveSats = Number.isSafeInteger(parsedAmount) && parsedAmount > 0;
   const belowMinGuard = amountMode === "receive" && validPositiveSats && parsedAmount < routeMinSats;
   const over = quoteView ? holdsLess("cashu", state, quoteView.quote.totalCashuSats) : undefined;
+  // Never over a withdrawal that is sending: a press in the same instant as the expiry may still have started it.
+  const sayExpired = quoteExpired && running !== "onchain-withdraw";
 
   // Hand focus into the amount field when this panel replaces SendScan (e.g. after pressing the BDK pill).
   useLayoutEffect(() => {
@@ -419,10 +421,10 @@ export function CashuOnchainWithdrawPanel({
         </Button>
       </div>
 
-      {/* Always on the page, so the expiry is said as it appears; above the amount and Review, where to go on. Hidden
-          while empty: between two boxes, it adds no gap to the panel's spacing. */}
-      <div role="status" className="empty:hidden">
-        {quoteExpired && (
+      {/* Always on the page, so the expiry is said as it appears; above the amount and Review, where to go on. While
+          empty it is `sr-only`, not hidden: still in the accessibility tree, and out of the flow, so it adds no gap. */}
+      <div role="status" data-testid="cashu-onchain-quote-expired-region" className={sayExpired ? undefined : "sr-only"}>
+        {sayExpired && (
           <Notice
             testId="cashu-onchain-quote-expired"
             title={t("wallet.cashu.onchain.quoteExpired")}
