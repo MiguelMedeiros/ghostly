@@ -169,6 +169,21 @@ describe("the composer's Translate", () => {
     expect(onSend).toHaveBeenCalledWith("fala com @Bob amanhã", [{ k: "bobkey", o: 9, l: 4 }], { translated: { to: "pt", original: "talk to @Bob tomorrow" } });
   });
 
+  it("a translation refused comes back as the draft with the members it named", async () => {
+    const { user, field, onSend } = setup({ language: "pt", translate: async () => ["fala com", "amanhã"] },
+      { mentions: { candidates: [{ key: "bobkey", name: "Bob", tag: "bobk" }] } });
+    onSend.mockResolvedValueOnce("Too many messages" as never);
+    await user.type(field, "talk to @Bo");
+    await user.click(await screen.findByTestId("mention-option"));
+    await user.type(field, "tomorrow");
+    await user.click(screen.getByTestId("composer-translate"));
+    expect(await screen.findByTestId("translate-text")).toHaveValue("fala com @Bob amanhã");
+    await user.type(field, "{Enter}");
+    await waitFor(() => expect(field).toHaveValue("talk to @Bob tomorrow"));
+    await user.type(field, "{Enter}");
+    expect(onSend).toHaveBeenLastCalledWith("talk to @Bob tomorrow", [{ k: "bobkey", o: 8, l: 4 }]);
+  });
+
   it("asks for the reverse model the first time, and translates once it is downloaded", async () => {
     let installed = false;
     const translate = vi.fn(async (_pair: string, texts: string[]) => {
