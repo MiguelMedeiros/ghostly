@@ -1,4 +1,5 @@
 import { useCallback, useReducer } from "react";
+import type { ChosenMention } from "./parse/mentions";
 
 /*
  * The edit open in each chat's composer, kept while the chat's page is away: the Share to… picker shown instead of it
@@ -11,7 +12,8 @@ import { useCallback, useReducer } from "react";
  * `group:<id>`.
  */
 const edited = new Map<string, unknown>();
-const words = new Map<string, { key: string; text: string }>();
+/** With the words, the members picked with @ in them (a group's edit), so the edit opened again still names them. */
+const words = new Map<string, { key: string; text: string; picks?: readonly ChosenMention[] }>();
 
 /** The message edited in this chat, as its page chose it; null when none is. */
 export function keptEdit<T>(chat: string): T | null {
@@ -30,9 +32,18 @@ export function keptEditWords(chat: string, key: string): string | undefined {
   return kept?.key === key ? kept.text : undefined;
 }
 
-/** The edit field's words now; a null key: the edit ended, nothing to keep. */
-export function keepEditWords(chat: string, key: string | null, text = ""): void {
-  if (key) words.set(chat, { key, text });
+/**
+ * The members picked in those words, placed in them; none for another message's edit. Each is still checked against
+ * the words as the edit is saved (`composeMentions`), so one whose name was typed over names nobody.
+ */
+export function keptEditPicks(chat: string, key: string): ChosenMention[] {
+  const kept = words.get(chat);
+  return kept?.key === key ? [...(kept.picks ?? [])] : [];
+}
+
+/** The edit field's words now, and the members picked in them; a null key: the edit ended, nothing to keep. */
+export function keepEditWords(chat: string, key: string | null, text = "", picks: readonly ChosenMention[] = []): void {
+  if (key) words.set(chat, { key, text, picks: [...picks] });
   else words.delete(chat);
 }
 
