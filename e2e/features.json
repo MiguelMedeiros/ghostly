@@ -1054,6 +1054,7 @@
     "apps/ui/src/lib/motion.ts": ["app.reduce-motion","chat.paired.pairing-progress","chat.replies","chat.scroll","wallet.deck"],
     "apps/ui/src/lib/nameStep.ts": ["profiles.name-step"],
     "apps/ui/src/lib/needsYou.ts": ["wallet.badge","wallet.backup-reminder","profiles.peek"],
+    "apps/ui/src/lib/networkTurnField.ts": ["calls.no-path","settings.network.turn"],
     "apps/ui/src/lib/nostr.ts": ["nostr.*","proofs.nostr"],
     "apps/ui/src/lib/notifications.ts": ["app.attention.notifications"],
     "apps/ui/src/lib/nowPlaying.ts": ["files.voice.*","files.audio.*","calls.*"],
