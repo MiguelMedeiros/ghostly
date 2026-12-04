@@ -449,10 +449,14 @@ function openLink(s: Session, peer: Pick<P2PGroupCallPeer, "key" | "sessionId">,
   return link;
 }
 
-/** How long until this side may make a new connection to `key` (`REOPENS` within `REOPEN_MS`): 0, now. */
+/**
+ * How long until this side may make a new connection to `key` (`REOPENS` within `REOPEN_MS`): 0, now. A connection
+ * made "later than now" (the clock was set back since) does not count, so a clock change never holds one back.
+ */
 function waitToOpen(s: Session, key: string): number {
   const times = s.opened.get(key);
-  return times && times.length >= REOPENS ? Math.max(0, times[0] + REOPEN_MS - Date.now()) : 0;
+  const since = times && times.length >= REOPENS ? Date.now() - times[0] : REOPEN_MS;
+  return since < 0 || since >= REOPEN_MS ? 0 : REOPEN_MS - since;
 }
 
 /** Runs `reconcile` again in `ms`, unless it already runs sooner: whoever waited (`waitToOpen`) is connected then. */

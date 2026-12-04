@@ -987,6 +987,29 @@ describe("useP2PGroupCall", () => {
       expect(last(group.signals.filter((s) => s.from === "aaa" && s.to === "bbb" && s.signalType === "offer"))?.toSessionId).toBe(`bbb-session-${n}`);
     });
 
+    it("connects a rejoin at once after the clock is set back", async () => {
+      vi.useFakeTimers();
+      const group = new Group();
+      let n = 1;
+      const portOf = () => ({ ...group.port("aaa"), peers: [churner("bbb", n)] });
+      const view = renderHook(({ port }) => useP2PGroupCall(port), { initialProps: { port: portOf() } });
+      mountedViews.push({ unmount: () => view.unmount() });
+      await grantAll();
+      await tick();
+      // bbb rejoins once 20 minutes later: the second connection, at once.
+      await tick(20 * 60_000);
+      n = 2;
+      act(() => view.rerender({ port: portOf() }));
+      await tick();
+      expect(last(group.signals.filter((s) => s.to === "bbb" && s.signalType === "offer"))?.toSessionId).toBe("bbb-session-2");
+      // The clock goes back an hour (NTP after it ran ahead), and bbb rejoins again.
+      vi.setSystemTime(Date.now() - 3_600_000);
+      n = 3;
+      act(() => view.rerender({ port: portOf() }));
+      await tick();
+      expect(last(group.signals.filter((s) => s.to === "bbb" && s.signalType === "offer"))?.toSessionId).toBe("bbb-session-3");
+    });
+
     it("answers at most 2 of their new offers every 10 s, and their last one once they stop", async () => {
       vi.useFakeTimers();
       const group = new Group();
