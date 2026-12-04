@@ -265,9 +265,11 @@ export class Reactions {
       if (seen.size > SEEN_PER_MEMBER) seen.delete(seen.keys().next().value!);
       // One already shown (a copy the newest above no longer holds) gives its place back. One that waits for its
       // message, or found no room to, is not shown: said again once its wait is over, it is taken, not called stale.
+      // Nor is a copy of one that waits still (`wait` calls it stale): that one too may be let go unshown.
       return this.take(chat, by, reaction).then(outcome => {
         if (outcome === "stale") pace.giveBack();
-        else if (outcome !== "applied" && seen.get(reaction.id) === reaction.n) seen.delete(reaction.id);
+        const unshown = outcome === "stale" ? this.waits(chat, by, reaction) : outcome !== "applied";
+        if (unshown && seen.get(reaction.id) === reaction.n) seen.delete(reaction.id);
         return outcome;
       });
     }
@@ -461,6 +463,23 @@ export class Reactions {
     this.joined.delete(chat);
     clearTimeout(this.lookups.get(chat)?.timer);
     this.lookups.delete(chat);
+  }
+
+  /**
+   * `receive` for a group member's reaction, as the group's hubs count it taken or not (`MeshHubs.tookReaction`): a
+   * copy of one that still waits, for its message or for room, is `waiting` too, since the one it copies may yet be let
+   * go unshown.
+   */
+  async receiveInGroup(chat: string, by: string, reaction: WireReaction): Promise<ReactionOutcome> {
+    const outcome = await this.receive(chat, by, reaction);
+    return outcome === "stale" && this.waits(chat, by, reaction) ? "waiting" : outcome;
+  }
+
+  /** Whether `by`'s reaction to that message, numbered `reaction.n` or higher, still waits here (`receiveInGroup`). */
+  private waits(chat: string, by: string, reaction: WireReaction): boolean {
+    const now = this.now(), held = this.held.get(chat)?.get(by)?.get(reaction.id);
+    if (held && held.n >= reaction.n) return true;
+    return (this.waiting.get(chat) ?? []).some(w => w.by === by && w.reaction.id === reaction.id && w.reaction.n >= reaction.n && w.until > now);
   }
 
   /** A reaction to a message not here yet waits for it: in a 1:1 chat, on disk before it is confirmed (`keep`). */

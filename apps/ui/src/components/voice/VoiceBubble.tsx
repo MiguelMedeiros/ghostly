@@ -585,8 +585,9 @@ export function VoiceBubble({ file, sender, peerName: named, timestamp }: { file
       )}
       {(canPause || pausedHere || canCancel) && (
         <div className="flex flex-wrap gap-1.5 mt-1 px-1">
-          {canPause && <button type="button" className={pill} data-testid="voice-pause-transfer" onClick={() => act("pause")}>{t("chat.file.pause")}</button>}
-          {pausedHere && <button type="button" className={pill} data-testid="voice-resume-transfer" onClick={() => act("resume")}>{t("chat.file.resume")}</button>}
+          {/* One button that turns from Pause to Resume and back: two, the focus on the one pressed went with it. */}
+          {(canPause || pausedHere) && <button type="button" className={pill} data-testid={pausedHere ? "voice-resume-transfer" : "voice-pause-transfer"}
+            onClick={() => act(pausedHere ? "resume" : "pause")}>{t(pausedHere ? "chat.file.resume" : "chat.file.pause")}</button>}
           {canCancel && <button type="button" className={pill} data-testid="voice-cancel" onClick={() => act("cancel")}>{t("common.cancel")}</button>}
         </div>
       )}

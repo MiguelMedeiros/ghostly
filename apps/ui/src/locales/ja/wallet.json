@@ -237,6 +237,8 @@
       "notEnoughAtOneMint": "この出金に足りる sats を持つミントがありません。",
       "notEnoughAtOneMintMost": "出金は1つのミントから支払われます。支払えるミントが持つ最大額は {{amount}} {{unit}} です。金額を下げてください。",
       "notEnoughAtOneMintNext": "出金は1つのミントから支払われます。金額を下げてください。",
+      "quoteExpired": "見積もりの有効期限が切れました。手数料とレートは変動します。",
+      "quoteExpiredNext": "もう一度出金内容を確認して、新しい見積もりを取得してください。",
       "quoting": "見積もりを取得中…",
       "recover": "再試行 / 復旧",
       "recovering": "復旧中…",

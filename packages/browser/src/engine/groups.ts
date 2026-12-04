@@ -10,6 +10,7 @@ import { isHiddenPlsEscrowProtocolMessage } from "../shared/plsEscrowFilter";
 import type { Removal } from "./removals";
 import { groupReply } from "../shared/replies";
 import { droppedPin, pinOfFormerMember, pinView } from "./pins";
+import type { ReactionOutcome } from "./reactions";
 import { db, type ChatMessageSummary, type MessageSummaryOptions } from "./db";
 import { GroupRows } from "./groupRows";
 import { traceJoin } from "./joinTrace";
@@ -187,8 +188,11 @@ export interface GroupsHost {
   groupEdit?(groupId: string, edit: GroupIncomingEdit): Promise<void> | void;
   /** A private group's edge to `peerKey` came up and both sides said where they are: what is said again on it goes now. */
   edgeUp?(groupId: string, peerKey: string): void;
-  /** A member's reaction in a private group: over its own edge, or signed and passed on by a hub. */
-  groupReaction?(groupId: string, member: string, reaction: WireReaction): Promise<void> | void;
+  /**
+   * A member's reaction in a private group: over its own edge, or signed and passed on by a hub. What became of it: one
+   * `waiting` (for its message, or for room) or `dropped` is not counted as taken (`MeshHubs.tookReaction`).
+   */
+  groupReaction?(groupId: string, member: string, reaction: WireReaction): Promise<ReactionOutcome | void> | ReactionOutcome | void;
   /** A signal for this side's session in a group's call without a call node (WISP 603), from a member in it, its SDP checked. */
   groupCallSignal?(groupId: string, signal: GroupP2PCallSignalIn): void;
   /** "Hide my IP from contacts": a group call's signals carry relay candidates alone. Absent: off. */
@@ -3091,6 +3095,9 @@ export class Groups {
     if (taken.length) this.hubs.passOn(groupId, session, peerKey, taken);
   }
 
+  /** Per group, member and message (`${groupId} ${member} ${id}`): the number of the reaction being taken now. */
+  private readonly reactionsTaking = new Map<string, number>();
+
   /**
    * A reaction: from the member whose edge it came on (`group-react`), or signed by a member and passed on by a hub
    * (`group-reacted`). As a hub, a signed one goes on to the other edges (WISP 902 · Group Mesh § Hubs).
@@ -3104,7 +3111,6 @@ export class Groups {
       member = from; reaction = direct;
       // The edge is pinned to that member's key, so the reaction is its own without the signature: that is read only
       // when a hub passes it on (`wantsReaction`). Read in every group, it was thrown away in all but those on hubs.
-      this.hubs.tookReaction(groupId, from, direct);
       if (this.hubs.wantsReaction(groupId, from, direct)) {
         const signed = session.signedReaction(raw);
         if (signed?.member === from) this.hubs.passReaction(groupId, session, from, signed.frame);
@@ -3112,16 +3118,27 @@ export class Groups {
     } else {
       if (!this.hubs.enabled) return;
       // Each hub I keep an edge with passes the same reaction on: a copy no newer than what I took of that member and
-      // message changes nothing, and is dropped before its signature costs a check. Any other is checked first.
+      // message, or than one being taken now, changes nothing, and is dropped before its signature costs a check. Any
+      // other is checked first.
       const said = readReaction(raw);
       if (!said || typeof raw.k !== "string" || !this.hubs.newerReaction(groupId, raw.k, said)) return;
+      if ((this.reactionsTaking.get(`${groupId} ${raw.k} ${said.id}`) ?? -Infinity) >= said.n) return;
       const signed = session.signedReaction(raw);
       if (!signed) return;
       member = signed.member; reaction = signed.reaction;
-      this.hubs.tookReaction(groupId, member, reaction);
       this.hubs.passReaction(groupId, session, from, signed.frame);
     }
-    await this.host.groupReaction?.(groupId, member, reaction);
+    // Taken once it is shown, or found as a copy. One that waits for its message, or found no room, may never show: a
+    // hub's later copy of it (said again when an edge opens) is what shows it then, so it is not dropped unchecked.
+    const at = `${groupId} ${member} ${reaction.id}`;
+    if ((this.reactionsTaking.get(at) ?? -Infinity) < reaction.n) this.reactionsTaking.set(at, reaction.n);
+    let outcome: ReactionOutcome | void;
+    try {
+      outcome = await this.host.groupReaction?.(groupId, member, reaction);
+    } finally {
+      if (this.reactionsTaking.get(at) === reaction.n) this.reactionsTaking.delete(at);
+    }
+    if (outcome !== "waiting" && outcome !== "dropped") this.hubs.tookReaction(groupId, member, reaction);
   }
 
   /** My pin in a private group, signed for every edge; null when I am not an active member. */

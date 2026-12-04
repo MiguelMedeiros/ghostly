@@ -584,16 +584,17 @@ export function transportOffered(link: LinkView, transport: PairedTransport): vo
 }
 
 /**
- * A chat or a group as `findChatOrGroup` reads it. `linkId` is what the engine calls it. `s`: as for `chatOf`. A chat's
- * id, or a group's as `group:<id>`, is built alone (`byId`, `groupById`).
+ * A chat or a group as `findChatOrGroup` reads it. `linkId` is what the engine calls it. A chat's id, or a group's as
+ * `group:<id>`, is built alone (`byId`, `groupById`); any other ref reads the whole list, from `listed`: a call naming
+ * several (`chat forward`) builds it once for all of them, and none when each is named by its id.
  */
-export function chatOrGroup(ctx: ApiContext, ref: string, s?: EngineState): { id: string; linkId: string; group: boolean } {
-  const chat = s ? undefined : byId(ctx, ref);
+export function chatOrGroup(ctx: ApiContext, ref: string, listed: () => EngineState = () => state(ctx)): { id: string; linkId: string; group: boolean } {
+  const chat = byId(ctx, ref);
   if (chat) return { id: chat.id, linkId: chat.id, group: false };
-  const groupRef = s ? null : groupPrefixed(ref);
+  const groupRef = groupPrefixed(ref);
   const group = groupRef ? groupById(ctx, groupRef) : undefined;
   if (group) return { id: group.id, linkId: `group:${group.id}`, group: true };
-  const { links, groups } = s ?? state(ctx);
+  const { links, groups } = listed();
   const found = findChatOrGroup(links, groups, ref);
   return "group" in found ? { id: found.group.id, linkId: `group:${found.group.id}`, group: true } : { id: found.link.id, linkId: found.link.id, group: false };
 }

@@ -1130,6 +1130,26 @@ describe("legacy data link frames", () => {
     expect(t.b.isDataLinkOpen).toBe(true);
   });
 
+  it("the contact's shared apps changing without end are read a handful of times a minute, and the newest still counts", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"], shouldAdvanceTime: true });
+    try {
+      const onPresence = vi.fn();
+      const t = legacyPair([{}, { events: { onPresence } }]);
+      t.attach();
+      const said = () => onPresence.mock.calls.filter(([p]) => (p as { services?: { id: string }[] }).services?.some(s => s.id === "x" || s.id === "y")).length;
+      for (let i = 0; i < 200; i++) t.toB({ t: "svc", svc: { v: 1, s: [i % 2 ? "y" : "x"] } });
+      await vi.advanceTimersByTimeAsync(0);
+      // Each a new list to show (the chat redraws, every tab is told): six a minute at most, the rest wait as one.
+      expect(said()).toBeLessThanOrEqual(6);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(said()).toBeLessThanOrEqual(7);
+      expect(t.b.presence.services?.map(s => s.id)).toEqual(["y"]);
+      const settled = said();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(said()).toBe(settled);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("offers only Cashu and Lightning and carries payments, but never an ask", async () => {
     const eb = payEvents();
     const t = legacyPair([{}, { events: eb }]);

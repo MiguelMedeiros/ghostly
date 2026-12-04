@@ -316,7 +316,7 @@ export interface IncomingMessage {
 }
 
 /** Frames the contact says of itself and this side saves when they change, each read within its own window. */
-type PeerSaidKind = "paired-nick" | "paired-avatar" | "paired-hold" | "paired-payments" | "paired-adapters" | "paired-services";
+type PeerSaidKind = "paired-nick" | "paired-avatar" | "paired-hold" | "paired-payments" | "paired-adapters" | "paired-services" | "svc";
 function peerSaidWindow() {
   return { window: new RateWindow(6, 60_000), read: null as (() => void | Promise<void>) | null, timer: null as ReturnType<typeof setTimeout> | null };
 }
@@ -1052,7 +1052,8 @@ export class GhostLink {
   /**
    * The contact's name and picture, its word on held items, its ways of paying, its transport descriptors and its shared
    * apps, each saved or shown on this side when it changes: said once a session and when changed, so a handful a minute
-   * each. Past that only the newest waits, read once the window has room again.
+   * each. Past that only the newest waits, read once the window has room again. A legacy chat's shared apps
+   * (`hello`/`svc`) are read the same way.
    */
   private readonly peerSaid = {
     "paired-nick": peerSaidWindow(),
@@ -1061,6 +1062,7 @@ export class GhostLink {
     "paired-payments": peerSaidWindow(),
     "paired-adapters": peerSaidWindow(),
     "paired-services": peerSaidWindow(),
+    svc: peerSaidWindow(),
   };
   /** Identity-proof frames the contact may send per window; the rest are dropped before they are read. */
   private readonly identityReceived = new RateWindow(IDENTITY_FRAME_LIMIT, IDENTITY_FRAME_WINDOW_MS);
@@ -4962,7 +4964,7 @@ export class GhostLink {
           if (frame?.t === "paired-services") {
             if (!this.supportsServices) return;
             const services = servicesFromWire(frame.s);
-            if (services) this.peerSays(channel, "paired-services", () => { this.peerServicesOverride = services; this.options.events?.onPresence?.(this.presence); });
+            if (services) this.peerSays(channel, "paired-services", () => { if (!this.supportsServices) return; this.peerServicesOverride = services; this.options.events?.onPresence?.(this.presence); });
             return;
           }
           if (frame?.t === "paired-payments") {
@@ -5531,10 +5533,7 @@ export class GhostLink {
       case "hello":
       case "svc": {
         const services = servicesFromWire(frame.svc);
-        if (services) {
-          this.peerServicesOverride = services;
-          this.options.events?.onPresence?.(this.presence);
-        }
+        if (services && this.channel) this.peerSays(this.channel, "svc", () => { this.peerServicesOverride = services; this.options.events?.onPresence?.(this.presence); });
         break;
       }
       case "m":

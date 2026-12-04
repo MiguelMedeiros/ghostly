@@ -10,6 +10,7 @@ import { saveSession } from "../../lib/storage";
 import type { ChatMessage } from "../../lib/types";
 import { fakeEngine, groupView, linkView } from "../fakeEngine";
 import { renderApp } from "../render";
+import { plainSpaces } from "../timeSpaces";
 
 // covers: chat.days
 
@@ -70,10 +71,10 @@ describe("the names of a chat's days after the zone changed", () => {
     const rows = [Date.UTC(2026, 10, 23, 12), utc(17)];
     const names = () => read(rows).map(day => dayLabel(day, dayOf(Date.now()), "en", t));
     expect(names()).toEqual(["Monday, November 23", "Today"]);
-    expect(clockTime(utc(17), "en")).toBe("02:00 PM");
+    expect(plainSpaces(clockTime(utc(17), "en"))).toBe("02:00 PM");
     setZone("Europe/Lisbon");
     expect(names()).toEqual(["Monday, November 23", "Today"]);
-    expect(clockTime(utc(17), "en")).toBe("05:00 PM");
+    expect(plainSpaces(clockTime(utc(17), "en"))).toBe("05:00 PM");
   });
 });
 
