@@ -2133,4 +2133,33 @@ describe("ActiveEscrowBar sticky top contract bar, smart selection, 1-click Join
     expect(screen.getByTestId("active-escrow-bar")).toHaveAttribute("data-expanded", "true");
     errBarRender.unmount();
   });
+
+  it("Back (Android's back gesture) closes the open dropdown alone, the chat under it kept", async () => {
+    sessionStorage.clear();
+    history.replaceState(null, "", "#/group/grp_sticky");
+    const { user, engine, unmount } = renderApp(<ActiveEscrowBar linkId="group:grp_sticky" />);
+    engine.on("escrowStatus", () => {
+      throw new Error("not cached");
+    });
+    engine.setState({ escrows: [makeSummary()] });
+
+    const toggle = await screen.findByTestId("active-escrow-toggle");
+    await user.click(toggle);
+    const bar = screen.getByTestId("active-escrow-bar");
+    expect(bar).toHaveAttribute("data-expanded", "true");
+    await waitFor(() =>
+      expect(typeof (history.state as Record<string, unknown> | null)?.ghostlyLayer).toBe("number"),
+    );
+    // The focus on a control inside the dropdown: it unmounts with it, so the focus comes back to the toggle.
+    const inside = screen.getByTestId("active-escrow-dropdown").querySelector("button");
+    expect(inside).not.toBeNull();
+    inside!.focus();
+    expect(document.activeElement).toBe(inside);
+
+    history.back();
+    await waitFor(() => expect(bar).toHaveAttribute("data-expanded", "false"));
+    expect(location.hash).toBe("#/group/grp_sticky");
+    await waitFor(() => expect(document.activeElement).toBe(toggle));
+    unmount();
+  });
 });

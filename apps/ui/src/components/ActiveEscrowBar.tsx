@@ -8,6 +8,7 @@ import {
 import type { EscrowNetwork, EscrowRole, EscrowState } from "@ghostly/core/plsEscrow";
 import type { EscrowView } from "@ghostly/browser/engine/escrowOps";
 import { engine } from "@ghostly/browser/platform/engine";
+import { useBackCloses } from "../hooks/useDismiss";
 import { focusLost } from "../lib/focus";
 import { useEngineValue } from "../lib/engineState";
 import { isolate } from "../lib/ownStatus";
@@ -293,6 +294,15 @@ export function ActiveEscrowBar({ linkId, returnFocus }: ActiveEscrowBarProps) {
       document.removeEventListener("pointerdown", onPointerDown);
     };
   }, [expanded]);
+
+  // Android's back gesture (the browser's Back) closes the open dropdown alone, as every sheet's: the chat stays.
+  useBackCloses(() => {
+    setExpanded(false);
+    // After the dropdown unmounts: a control inside it that held the focus has dropped it to the body by then.
+    requestAnimationFrame(() => {
+      if (focusLost()) toggleBtnRef.current?.focus({ preventScroll: true });
+    });
+  }, expanded && Boolean(featured));
 
   const myRole: EscrowRole | undefined = scopedView?.myRole ?? featured?.myRole;
   const myXonly = myRole && roleKeys
