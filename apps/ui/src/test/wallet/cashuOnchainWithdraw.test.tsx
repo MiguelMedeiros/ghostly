@@ -393,6 +393,36 @@ describe("CashuWallet Layer 1 withdrawal UI, BDK 1-tap target, fee breakdown, an
     }
   });
 
+  it("says a quote that expired after 90 s went, in a live region, until the withdrawal is reviewed again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const quoteSpy = vi.fn(async () => makeBoltzQuote("testnet", TESTNET_BECH32, "explicit", 30_000));
+      const { user } = renderCashuCard("testnet", { quoteCashuToOnchain: quoteSpy });
+      await user.click(screen.getByRole("tab", { name: "Send" }));
+      fireEvent.change(screen.getByTestId("wallet-pay-input"), { target: { value: TESTNET_BECH32 } });
+      await user.type(screen.getByTestId("cashu-onchain-amount"), "30000");
+      await user.click(screen.getByTestId("cashu-onchain-quote-btn"));
+      expect(await screen.findByTestId("cashu-onchain-quote")).toBeInTheDocument();
+      expect(screen.queryByTestId("cashu-onchain-quote-expired")).toBeNull();
+
+      act(() => {
+        vi.advanceTimersByTime(90_000);
+      });
+      expect(screen.queryByTestId("cashu-onchain-quote")).toBeNull();
+      const notice = screen.getByTestId("cashu-onchain-quote-expired");
+      expect(notice).toHaveTextContent("That quote expired: fees and rates move.");
+      expect(notice).toHaveTextContent("Review the withdrawal again for a new one.");
+      // Inside a live region that was already on the page, so a screen reader says it as it appears.
+      expect(notice.closest("[role=status]")).not.toBeNull();
+
+      await user.click(screen.getByTestId("cashu-onchain-quote-btn"));
+      expect(await screen.findByTestId("cashu-onchain-quote")).toBeInTheDocument();
+      expect(screen.queryByTestId("cashu-onchain-quote-expired")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("enforces dust-floor, Boltz route minimum (including Max send-mode), fee_above_cap, BIP-21 bad checksum, and network mismatch guards", async () => {
     const quoteSpy = vi.fn(
       async ({ amountSats, amountMode }: { amountSats: number; amountMode?: "receive" | "send" }) => {

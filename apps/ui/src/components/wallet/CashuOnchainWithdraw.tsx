@@ -190,6 +190,8 @@ export function CashuOnchainWithdrawPanel({
   const [confirming, setConfirming] = useState(false);
   const [panelError, setPanelError] = useState<{ title: string; next?: string; details: string } | null>(null);
   const [settledSwap, setSettledSwap] = useState<PendingOnchainSwapView | null>(null);
+  // A quote that ran out of time while shown: said, so it doesn't just vanish from under the person reading it.
+  const [quoteExpired, setQuoteExpired] = useState(false);
   const autoQuotedKey = useRef<string | null>(null);
 
   const panelRef = useRef<HTMLDivElement>(null);
@@ -257,6 +259,7 @@ export function CashuOnchainWithdrawPanel({
       }
       setQuoteView(null);
       setConfirming(false);
+      setQuoteExpired(true);
     }, QUOTE_EXPIRY_MS);
     return () => clearTimeout(timer);
   }, [quoteView, busy]);
@@ -264,6 +267,7 @@ export function CashuOnchainWithdrawPanel({
   const requestQuote = (satsAmount: number, mode: "receive" | "send") => {
     if (!wallet.quoteCashuToOnchain) return;
     setPanelError(null);
+    setQuoteExpired(false);
     setConfirming(false);
     void run(async () => {
       try {
@@ -415,6 +419,18 @@ export function CashuOnchainWithdrawPanel({
         </Button>
       </div>
 
+      {/* Always on the page, so the expiry is said as it appears; above the amount and Review, where to go on. Hidden
+          while empty: between two boxes, it adds no gap to the panel's spacing. */}
+      <div role="status" className="empty:hidden">
+        {quoteExpired && (
+          <Notice
+            testId="cashu-onchain-quote-expired"
+            title={t("wallet.cashu.onchain.quoteExpired")}
+            next={t("wallet.cashu.onchain.quoteExpiredNext")}
+          />
+        )}
+      </div>
+
       <form
         className="space-y-3"
         onSubmit={(e) => {
@@ -431,6 +447,7 @@ export function CashuOnchainWithdrawPanel({
             setQuoteView(null);
             setConfirming(false);
             setPanelError(null);
+            setQuoteExpired(false);
           }}
           unit={unit}
           testId="cashu-onchain-amount"
@@ -452,6 +469,7 @@ export function CashuOnchainWithdrawPanel({
                 setQuoteView(null);
                 setConfirming(false);
                 setPanelError(null);
+                setQuoteExpired(false);
               }}
               className="min-h-6 max-md:min-h-11 rounded-md px-2.5 py-1 font-bold text-text-primary bg-surface-alt hover:bg-border cursor-pointer disabled:opacity-40"
             >
