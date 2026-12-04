@@ -1148,6 +1148,18 @@ describe("status", () => {
     expect((await callApi(ctx, "status", {}) as { warning: string }).warning).toMatch(/^This device's clock seems to be off by about 75 minutes \(ahead\)\. /);
     clockOffMs = -2 * 3_600_000;
     expect((await callApi(ctx, "status", {}) as { warning: string }).warning).toMatch(/^This device's clock seems to be off by about 2 hours \(behind\)\. /);
+    // The advice names `timedatectl` only where it exists: the daemon's own platform.
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    try {
+      Object.defineProperty(process, "platform", { value: "linux", configurable: true });
+      expect((await callApi(ctx, "status", {}) as { warning: string }).warning).toMatch(/set the date and time to automatic \(timedatectl set-ntp true\)$/);
+      Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
+      const mac = (await callApi(ctx, "status", {}) as { warning: string }).warning;
+      expect(mac).toMatch(/set the date and time to automatic in this device's settings$/);
+      expect(mac).not.toContain("timedatectl");
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+    }
     clockOffMs = undefined;
     const fine = await callApi(ctx, "status", {});
     expect(fine).not.toHaveProperty("clockOffMs");
