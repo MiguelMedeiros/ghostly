@@ -537,6 +537,53 @@ describe("GroupPayments: what a membership said stays in it", () => {
     expect(b.sent.map(s => s.frame).filter(f => f.id === "req-new0001")).toEqual([expect.objectContaining({ st: "sent", f: B, by: B, to: A }), expect.objectContaining({ st: "sent" })]);
   });
 
+  it("a request I paid over Lightning in an earlier membership is not said paid under my new key; one I pay in this one is", async () => {
+    // A request paid over Lightning has no payment record of mine: when this device paid it (`paidHereAt`, its clock) dates it.
+    const { peers, since, noteOf } = world({ A, B, C });
+    const b = peers.get("B")!;
+    since.set("B", 10_000);
+    const lightning = { linkId: "BA", direction: "in" as const, state: "settled" as const, paidHere: true, invoice: "lnbc1ptest" };
+    b.payments.push(
+      // Paid before this version kept the date: A's request is older than this membership.
+      pay({ ...lightning, id: "req-old0002", createdAt: 1_000 }),
+      pay({ ...lightning, id: "req-old0003", createdAt: 1_000, paidHereAt: 2_000 }),
+      // A's request from before (A's clock), paid only now: this membership's.
+      pay({ ...lightning, id: "req-new0002", createdAt: 1_000, paidHereAt: 10_500 }),
+      // Dated after the membership began by A's clock (ahead of B's), paid before it by B's.
+      pay({ ...lightning, id: "req-old0004", createdAt: 12_000, paidHereAt: 9_000 }),
+    );
+    await b.engine.sync();
+    for (const id of ["req-old0002", "req-old0003", "req-old0004"]) {
+      expect(b.sent.filter(s => s.frame.id === id), `${id} said to nobody`).toEqual([]);
+      expect(noteOf("B", id)).toBeUndefined();
+    }
+    expect(b.sent.map(s => s.frame).filter(f => f.id === "req-new0002")).toEqual([expect.objectContaining({ st: "sent", f: B, by: B, to: A, r: "lightning" }), expect.objectContaining({ st: "sent" })]);
+  });
+
+  it("a request paid over Lightning before the date was kept is still said in a first membership, and never taken back", async () => {
+    const { peers, since, noteOf, deliver } = world({ A, B, C });
+    const a = peers.get("A")!, b = peers.get("B")!;
+    const paid = pay({ id: "req-leg0001", linkId: "BA", direction: "in", state: "settled", paidHere: true, invoice: "lnbc1ptest", createdAt: 9_000 });
+    a.payments.push(pay({ id: "req-leg0001", linkId: "AB", invoice: "lnbc1ptest", createdAt: 9_000 }));
+    await a.engine.sync();
+    await deliver();
+    // Said under this key by the version before, with no date kept.
+    b.payments.push(paid);
+    await b.engine.sync();
+    expect(noteOf("B", "req-leg0001")?.mine).toMatchObject({ st: "sent", by: B });
+    // The membership's date as this version reads it (A's clock behind B's): what was said stays said, not taken back.
+    since.set("B", 10_000);
+    b.payments.splice(0, 1, { ...paid });
+    b.sent.length = 0;
+    await b.engine.sync();
+    expect(b.sent.filter(s => s.frame.id === "req-leg0001")).toEqual([]);
+    expect(noteOf("B", "req-leg0001")?.mine).toMatchObject({ st: "sent", by: B });
+    // One never said yet: A's request dated in this membership is said.
+    b.payments.push(pay({ id: "req-leg0002", linkId: "BA", direction: "in", state: "settled", paidHere: true, invoice: "lnbc1ptest", createdAt: 10_200 }));
+    await b.engine.sync();
+    expect(b.sent.map(s => s.frame).filter(f => f.id === "req-leg0002")).toEqual([expect.objectContaining({ st: "sent", by: B }), expect.objectContaining({ st: "sent" })]);
+  });
+
   it("forgotten, the group's notes go: an edge opening says nothing of them, and a pass under way writes none back", async () => {
     const { peers, history } = world({ A, B, C });
     const a = peers.get("A")!;
