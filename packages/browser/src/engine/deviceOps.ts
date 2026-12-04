@@ -1053,6 +1053,9 @@ export class DeviceOps {
     this.node.reactionNotes.delete(linkId);
     this.node.reactionNotesBefore.delete(linkId);
     this.node.reactionNotesWhole.delete(linkId);
+    // And what the reactions kept of it: joined again by its link (the same id, the same member keys), the catch-up
+    // hands back the members' reactions, and each member's newest ones, still counted as taken, came back stale.
+    this.node.reactions.forget(linkId);
     this.node.chatOps.chatSearch.forget(linkId);
     this.node.chatOps.forgetCardPresses(linkId);
     this.node.appOps.appShelf?.forgetScope(linkId);

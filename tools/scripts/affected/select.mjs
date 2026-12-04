@@ -26,6 +26,24 @@ export function globToRegExp(glob) {
   return new RegExp(`^${re}$`);
 }
 
+/**
+ * What each `{a,b}` alternative of a glob names on its own: the glob with that one group narrowed to it, the other
+ * groups kept (`{a,b}/{c,d}` gives a/{c,d}, b/{c,d}, {a,b}/c, {a,b}/d). A group ends at its first `}`, as in
+ * globToRegExp, so groups don't nest. None for a glob without braces.
+ * @param {string} glob
+ * @returns {string[]}
+ */
+export function braceAlternatives(glob) {
+  const out = new Set();
+  for (let i = glob.indexOf("{"); i >= 0; i = glob.indexOf("{", i + 1)) {
+    const end = glob.indexOf("}", i);
+    if (end < 0) break;
+    for (const alt of glob.slice(i + 1, end).split(",")) out.add(glob.slice(0, i) + alt + glob.slice(end + 1));
+    i = end;
+  }
+  return [...out];
+}
+
 /** A feature pattern: an id, `area.*` (the id `area` and everything under it), or `*` (everything). */
 export function featureMatcher(pattern) {
   if (pattern === "*") return () => true;
@@ -905,12 +923,27 @@ export function featureGrep(ids) {
   return `@feature:(?:${ids.map((id) => id.replace(/[.*+?^${}()|[\]\\-]/g, "\\$&")).join("|")})(?![\\w.-])`;
 }
 
-/** Problems in inventory.paths: a glob with no feature pattern list, or a pattern no feature matches. */
-export function checkPaths(inventory) {
+/**
+ * Problems in inventory.paths: a glob with no feature pattern list, or a pattern no feature matches. Given the
+ * repository's files (`files`), also a glob none of them matches: the file it named was renamed or deleted, and the one
+ * that took its place lost those features (a dialog's `nostr.*` stayed on its deleted name for months). The same for
+ * each `{a,b}` alternative of a glob that matches some file: one live alternative must not hide a dead one.
+ * @param {{ features: { id: string }[], paths?: Record<string, unknown> }} inventory
+ * @param {string[]} [files]
+ */
+export function checkPaths(inventory, files) {
   const problems = [];
   const ids = inventory.features.map((f) => f.id);
+  const matchesAny = (re) => files.some((f) => re.test(f));
   for (const [glob, pats] of Object.entries(inventory.paths ?? {})) {
-    try { globToRegExp(glob); } catch (error) { problems.push(error.message); continue; }
+    let re;
+    try { re = globToRegExp(glob); } catch (error) { problems.push(error.message); continue; }
+    if (files && !matchesAny(re)) problems.push(`paths["${glob}"]: matches no file of the repository`);
+    else if (files) {
+      for (const alt of braceAlternatives(glob)) {
+        if (!matchesAny(globToRegExp(alt))) problems.push(`paths["${glob}"]: "${alt}" matches no file of the repository`);
+      }
+    }
     if (!Array.isArray(pats)) { problems.push(`paths["${glob}"]: a list of feature ids, area.* prefixes or "*"`); continue; }
     for (const pat of pats) {
       if (typeof pat !== "string" || !ids.some(featureMatcher(pat))) problems.push(`paths["${glob}"]: "${pat}" matches no feature`);

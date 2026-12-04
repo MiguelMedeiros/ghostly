@@ -1028,6 +1028,7 @@ export class GhostlyNode implements EngineImplementation {
   resendGroupReactions(groupId: string, linkId: string): Promise<void> { return this.groupOps.resendGroupReactions(groupId, linkId); }
   pinMessage(arg0: { linkId: string; messageId?: string; remove?: boolean }): Promise<{ error: string | null; refused?: boolean; n?: number }> { return this.chatOps.pinMessage(arg0); }
   appId(arg0: { linkId: string; ref: string }): { app: string } { return this.appOps.appId(arg0); }
+  appIsOpen(arg0: { linkId: string; ref: string }): boolean { return this.appOps.appIsOpen(arg0); }
   appOpen(arg0: { linkId: string; ref: string; version: string; digest?: string }): Promise<{ app: string }> { return this.appOps.appOpen(arg0); }
   appClose(arg0: { linkId: string; ref: string }): void { return this.appOps.appClose(arg0); }
   appSend(arg0: { linkId: string; ref: string; data: unknown; digest?: string }): Promise<{ error: AppSendError | null }> { return this.appOps.appSend(arg0); }

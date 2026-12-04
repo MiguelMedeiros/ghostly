@@ -239,6 +239,8 @@
       "notEnoughAtOneMint": "Não há sats suficientes em um só mint para este saque.",
       "notEnoughAtOneMintMost": "Um saque é pago por um só mint, e o máximo que um mint capaz de pagá-lo tem é {{amount}} {{unit}}. Diminua o valor.",
       "notEnoughAtOneMintNext": "Um saque é pago por um só mint. Diminua o valor.",
+      "quoteExpired": "Essa cotação expirou: taxas e câmbio mudam.",
+      "quoteExpiredNext": "Revise o saque de novo para obter outra.",
       "quoting": "Consultando cotação…",
       "recover": "Tentar novamente / Recuperar",
       "recovering": "Recuperando…",

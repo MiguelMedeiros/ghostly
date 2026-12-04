@@ -15,6 +15,7 @@ import {
   formatPlsMarketBlock,
   identityFromSeed,
   randomBytes,
+  signEscrowSettled,
   signPlsMarketListing,
   toBase64Url,
   txHash,
@@ -256,7 +257,7 @@ function createFourPeerGroupHarness(chain: MockChainState) {
         getMessage: async (scope: string, id: string) =>
           (messages.get(scope) ?? []).find((m) => m.id === id),
       },
-      emitState: () => {
+      metaChanged: () => {
         peers[role].stateEmits++;
       },
       sendMessage: async (params: { linkId: string; text: string; card?: unknown; replyTo?: string }) => {
@@ -410,7 +411,8 @@ afterEach(async () => {
   }
 });
 
-describe("EscrowOps WISP 208 Engine Manager", () => {
+// Each case drives three or four engines through whole escrows: 0.5-1.5 s alone, past the 5 s default on a busy runner.
+describe("EscrowOps WISP 208 Engine Manager", { timeout: 30_000 }, () => {
   it("completes 3-party Taproot propose -> join -> auto-contractSig -> Esplora funding -> 2-of-2 release -> outspend settled + in-place card updates", async () => {
     const chain: MockChainState = {
       tipHeight: 850_000,
@@ -529,6 +531,94 @@ describe("EscrowOps WISP 208 Engine Manager", () => {
       .find((m) => m.id === proposed.cardMessageId)!;
     expect((cardMsgFinal.card as EscrowCard).state).toBe("settled");
     expect((cardMsgFinal.card as EscrowCard).settlementTxid).toBe(releaseStep2.txid);
+
+    for (const p of Object.values(peers)) p.ops.stop();
+  });
+
+  it("hides a co-signer's escrow.settled that reaches a member after its own Esplora check settled the escrow, and keeps one naming another txid visible", async () => {
+    const chain: MockChainState = {
+      tipHeight: 850_050,
+      utxosByAddress: new Map(),
+      outspends: new Map(),
+      broadcastedTxs: [],
+      failFirstEndpoint: false,
+      abortedCalls: 0,
+    };
+    const { groupLinkId, peers } = createFourPeerGroupHarness(chain);
+
+    const proposed = await peers.buyer.ops.escrowPropose({
+      linkId: groupLinkId,
+      title: "Late settled frame",
+      network: "mutinynet",
+      amountSats: 50_000,
+      terms: "Ship the adapter",
+    });
+    const escrowId = proposed.escrow.id;
+    await peers.seller.ops.escrowJoin({ linkId: groupLinkId, id: escrowId, role: "seller" });
+    await peers.arbitrator.ops.escrowJoin({ linkId: groupLinkId, id: escrowId, role: "arbitrator" });
+    await vi.waitFor(async () => {
+      expect((await peers.arbitrator.ops.escrowStatus({ id: escrowId })).state).toBe("joined");
+    });
+    const lockbox = (await peers.buyer.ops.escrowStatus({ id: escrowId })).recomputedAddress!;
+    chain.utxosByAddress.set(lockbox.toLowerCase(), [
+      { txid: "52".repeat(32), vout: 0, sats: 50_000, confirmations: 1 },
+    ]);
+    for (const p of [peers.buyer, peers.seller, peers.arbitrator]) await p.ops.pollEscrowNow(escrowId);
+    await peers.buyer.ops.escrowRelease({ id: escrowId });
+
+    // The Arbitrator is slow: the Seller's settlement announcement reaches it only after its own Esplora check.
+    const held: StoredMessage[] = [];
+    const arbitratorStore = vi
+      .spyOn(peers.arbitrator.ops, "onStoredMessage")
+      .mockImplementation(async (message) => {
+        held.push(message);
+      });
+    const released = await peers.seller.ops.escrowRelease({ id: escrowId });
+    arbitratorStore.mockRestore();
+    expect(released.status).toBe("completed");
+    await peers.arbitrator.ops.pollEscrowNow(escrowId);
+    expect((await peers.arbitrator.ops.escrowStatus({ id: escrowId })).state).toBe("settled");
+
+    const late = held.find((m) => m.id === released.messageId)!;
+    await peers.arbitrator.ops.onStoredMessage(late);
+    expect(late.escrowProtocol).toBe(true);
+    expect(isHiddenPlsEscrowProtocolMessage(late)).toBe(true);
+
+    // A signed claim of another settlement txid contradicts the chain: it stays visible.
+    const sellerSk = await peers.seller.ops["contractSecretKey"](escrowId, "seller");
+    const otherClaim = signEscrowSettled(sellerSk, {
+      contractId: escrowId,
+      ts: Date.now() + 60_000,
+      by: "seller",
+      proposalId: "",
+      resolution: "release",
+      settlementTxid: "ee".repeat(32),
+    });
+    const sent = await peers.seller.ops["publishChatOrGroupMessage"](
+      groupLinkId,
+      formatPlsEscrowBlock(otherClaim, `✅ Co-signed and broadcast Taproot escrow ${escrowId} settlement (eeeeeeeeeeee...)`),
+    );
+    const otherRow = peers.arbitrator.messages.get(groupLinkId)!.find((m) => m.id === sent.messageId)!;
+    expect(otherRow.escrowProtocol).toBe(false);
+    expect(isHiddenPlsEscrowProtocolMessage(otherRow)).toBe(false);
+
+    // The chain's txid with a claim that fails the reducer's checks (signed by the Seller as the Buyer) stays visible.
+    const rejectedBefore = (await peers.arbitrator.ops.escrowStatus({ id: escrowId })).rejectedFrames;
+    const forged = signEscrowSettled(sellerSk, {
+      contractId: escrowId,
+      ts: Date.now() + 120_000,
+      by: "buyer",
+      proposalId: "",
+      resolution: "release",
+      settlementTxid: (await peers.arbitrator.ops.escrowStatus({ id: escrowId })).settlementTxid!,
+    });
+    const forgedSent = await peers.seller.ops["publishChatOrGroupMessage"](
+      groupLinkId,
+      formatPlsEscrowBlock(forged, `✅ Co-signed and broadcast Taproot escrow ${escrowId} settlement (forged...)`),
+    );
+    const forgedRow = peers.arbitrator.messages.get(groupLinkId)!.find((m) => m.id === forgedSent.messageId)!;
+    expect(forgedRow.escrowProtocol).toBe(false);
+    expect((await peers.arbitrator.ops.escrowStatus({ id: escrowId })).rejectedFrames).toBe(rejectedBefore + 1);
 
     for (const p of Object.values(peers)) p.ops.stop();
   });
@@ -1638,7 +1728,7 @@ describe("EscrowOps WISP 208 Engine Manager", () => {
         getMessages: async (s: string) => [...(buyerMsgs.get(s) ?? [])],
         getMessage: async (s: string, id: string) => (buyerMsgs.get(s) ?? []).find((m) => m.id === id),
       },
-      emitState: () => {},
+      metaChanged: () => {},
       sendMessage: async (p: { linkId: string; text: string; card?: unknown }) =>
         deliver1to1("buyer", p.text, p.card),
       sendGroupMessage: async () => ({ error: "not a group" }),
@@ -1670,7 +1760,7 @@ describe("EscrowOps WISP 208 Engine Manager", () => {
         getMessages: async (s: string) => [...(sellerMsgs.get(s) ?? [])],
         getMessage: async (s: string, id: string) => (sellerMsgs.get(s) ?? []).find((m) => m.id === id),
       },
-      emitState: () => {},
+      metaChanged: () => {},
       sendMessage: async (p: { linkId: string; text: string; card?: unknown }) =>
         deliver1to1("seller", p.text, p.card),
       sendGroupMessage: async () => ({ error: "not a group" }),
@@ -1713,7 +1803,7 @@ describe("EscrowOps WISP 208 Engine Manager", () => {
         getMessages: async (s: string) => [...(arbMsgs.get(s) ?? [])],
         getMessage: async (s: string, id: string) => (arbMsgs.get(s) ?? []).find((m) => m.id === id),
       },
-      emitState: () => {},
+      metaChanged: () => {},
       sendMessage: async () => ({ error: "unused" }),
       sendGroupMessage: async (p: { text: string }) => {
         const messageId = `arb_${++seq}`;

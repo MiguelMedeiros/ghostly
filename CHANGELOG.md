@@ -4,6 +4,111 @@
 
 <!-- Notes for the next release. A new entry goes in docs/changelog/unreleased/ (one file per change, see docs/changelog/unreleased/README.md), not here: tools/scripts/bump-version.mjs adds those files below at release and turns this heading into the version. Editing a line already here is fine. -->
 
+## 1.17.2
+
+### Fixed
+
+**Android**
+
+- Share to Ghostly in the Android app keeps the subject or title an app sends as styled text (as a note app does when it shares a note's title straight from its field), instead of dropping it, so a share of that title alone now opens the Share to… picker.
+
+**Apps**
+
+- On a phone on its side, Apps' Add, an app's install and details screens, a chat's Apps, Open in a chat's list of chats and an app open in a chat keep their words and buttons (the app's Back and Close too) clear of the notch at either end.
+- A chat with many escrow messages opens without a half-second wait, and a new escrow there no longer freezes it again:
+  each escrow message's signatures are checked once, not every time the chat, its row in the chat list or its unread
+  count is drawn.
+- An escrow's settlement message no longer shows up in the chat as a raw `pls-escrow` code block when your app saw the
+  payout on the chain before the message arrived: it stays hidden like the escrow's other messages.
+- PLS Escrow Studio (Developer tools): the Contract Builder counts a contract's title in characters as the escrow card
+  does, so an emoji is one and 120 of them fit, and a title cut at the limit never keeps half an emoji.
+
+**Calls**
+
+- In a call, Share screen when it can't be used (on Linux, or when your contact's app can't show a screen) is now reached with Tab, tells a screen reader why it is off, and says why on screen when pressed. Before, it was skipped, and the reason showed only when the mouse rested on it.
+
+**Wallets**
+
+- Cashu to Bitcoin Layer 1: a withdrawal quote that runs out after 90 seconds now says it expired and to review the
+  withdrawal again, also to a screen reader, instead of vanishing without a word.
+
+**CLI**
+
+- A second `ghostly app open` of an app an earlier one already opened in a chat, whose card could not be sent (for example "You are offline"), no longer closes that app: it still exits with the error, and the app stays open, as in the apps. Only an open the command itself made is taken back when its card fails.
+- `ghostly app publish` no longer puts the previous bundle inside the new one when the app's folder is named through a
+  symlink and `--out` (a file inside it) by its real path, or the other way round: each publish grew by the last bundle.
+- `ghostly routine send|update --next`, `ghostly usage send --resets` and `--also …@<time>` with a year alone
+  (`2027`) or a date without its dashes (`20261225`) are now refused as a usage error (exit 2) that names the forms a
+  time takes. Before, they were read as milliseconds and the card went out dated January 1970. `ghostly status set
+  --until 2027` now names those forms too, not "a time to come".
+- `ghostly chat list` and `ghostly group list` place a chat or group made or joined after another one's last message before it, newest first by its last message or when it was made, as the app does. Before, one with no message yet was listed after every one with a message, however new.
+- `ghostly daemon --detach`, `ghostly daemon restart` and `ghostly daemon stop`, while the daemon starts, now say on a
+  terminal, after a second, that the daemon (with its process id) is starting, what they wait for, how long at most,
+  and that Ctrl-C stops the wait but not the start. A profile with many chats takes seconds to start (12-14 s at 2,000
+  chats), and these commands printed nothing for all of it. Output to a pipe and the JSON answers are unchanged.
+- A `ghostly file send` whose daemon (or one-shot) was killed while it copied the file into the profile, by `kill -9`,
+  the system running out of memory or a power cut, left that partial copy in the profile's folder for good: no message
+  named it and nothing removed it (186 MB of a 768 MiB file killed 1.5 s in). The next start of the profile now removes
+  it. Files that were sent or received are not touched.
+- `ghostly pin` through a daemon reads its chat alone for the note it gives while the contact has not confirmed the pin yet (every pin, as a daemon does not wait by default), not every chat's view: about 30-80 ms of the daemon's thread per pin at 2,000 chats, now about a millisecond. The same for what `message delete --everyone --wait confirmed`, `send --wait` and `chat wait --until live` say when their wait runs out.
+
+**Groups**
+
+- A community left and joined again by its link without restarting the app shows the members' reactions on the messages that come back again, instead of leaving out each member's most recent ones.
+- A group member's connection coming up, and a file announced in a group, now look only at that group's files, not at every file of every group on the device. With 100,000 group files across 50 groups, each connection took about 4.4 ms (3.3 s for the 750 connections at start); now it takes 0.08 ms (58 ms in all).
+- In a Windows Contrast theme (`forced-colors`), joining a group or community by its link now marks the step under way
+  in the system Highlight colour, instead of drawing it as the same empty circle as the steps still to come.
+- A group member whose nickname is the app's word for you ("You", "Você"…) is now quoted in the Members list, the connection panel and Pay's list of members, where they showed as a second "You" beside you.
+- A message of yours in a group that reads like a joined line ("👋 Bob joined") is found again by the chat list's search and by `ghostly` history search, as the group page finds it.
+- In a private group, a member's reaction that came before its message and waited past five minutes for it, or found
+  no room to wait, now shows when that member says it again as an edge to them opens; since 1.17.1 it was taken for a
+  copy already shown and lost until a restart.
+
+**Desktop**
+
+- Searching messages on Desktop no longer returns short or empty pages when hidden escrow protocol frames sit ahead of matching chat messages, and chat-level SQLite search skips chats whose only match is a hidden escrow frame.
+
+**Everywhere**
+
+- On the Desktop app, Storage used in Settings now counts the SQLite message stores on disk alongside the WebView's storage, reclaiming an emptied store's disk space when all of a profile's chats are deleted.
+- A chat joined with Join on the home screen shows in the chat list at once, instead of a second or more later.
+- On a phone, the Install Ghostly hint above the chat list says all of what installing gives in Portuguese, Spanish and Italian too, instead of ending it in "…" at some widths.
+- An option picked in Settings' search is on screen once its section opens: one further down its section (Domain lookups, TURN server, Blocked contacts…) used to stay below the window's end, at the section's top.
+
+**Devices**
+
+- "My other device is lost or broken" on a device waiting for its devices' new secret takes the other device's name
+  typed as it shows, as Take over does: a name with an emoji's variation selector or a Persian joiner in it (`❤️
+  Desktop`, `لپ‌تاپ`) was refused with "Type <device> to confirm" however it was typed.
+- Take over on the web with the right lock password, while the password check cannot be loaded (offline), now says
+  "Go online to take over." instead of "Wrong password.", and no longer uses one of the device's takeover tries.
+
+**Chat**
+
+- A text sent over the DHT while this device's clock ran ahead, still waiting for its receipt when the clock was set right, now reaches the contact. Before, the contact dropped it and everything sent with it (delivery receipts too) until it failed five minutes later.
+- Pause pressed from the keyboard on a file, video, audio file or voice message on its way leaves the focus on Resume, and Resume leaves it on Pause, so Enter again undoes it. Before, the focus fell to the message and a second Enter did nothing.
+- A chat's connection opening or closing (a switch of path mid-transfer, a reconnect) no longer goes over every file the chat ever had: only the files still under way. In a chat with 100,000 files behind it, each switch held the app for about 120 ms while a file was moving; it now costs the same as in a new chat.
+- After a reload, a chat whose first message went out before the contact opened the invite no longer shows the invite card for a moment: the card waits until the chat's messages are read.
+- In an older chat (made before profiles), a contact whose list of shared services changes without end no longer redraws the chat and every open tab each time: the list is read a handful of times a minute, and its newest version still shows.
+- With a skin tone chosen, a kiss picked from More emoji in the Status dialog was dropped on Save without a word (with a tone it is too long for a status). More emoji now offers it in its default form, and leaves such an emoji out of its recent row.
+- On a phone, the Status dialog's availability options, emoji buttons, More emoji button and actions are now at least 44 by 44 px, and opening More emoji keeps the dialog clear of the status bar, notch and home indicator.
+
+**Identities**
+
+- In a light theme, the back of your identity card in a chat's identity picker shows "verified by your contact", "Expires in 1 day", an error and, when the contact's app refused the card, "Stop sharing" (with its hover and keyboard focus ring) in colours you can read on the dark card: they took the light page's darker ones, about 3:1 there, and black in the monochrome theme. The contact's card back shows its errors the same way.
+- A DID or Pubky key written in a message shows its contact's proof as expiring in its last week and as expired at its expiry, even in a quiet chat, instead of saying "Proved by" until something else in the app changed.
+- Removing an identity proof shared in many chats no longer has the app go over every chat again for each chat it is
+  withdrawn from: at 2,000 chats a removal takes 0.4 s instead of 7 s, in the app and in `ghostly identity remove`.
+
+**Relays**
+
+- A self-hosted Pkarr relay with `GHOSTLY_RELAY_ORIGINS` set now lets in the Desktop, Android and the CLI. Before, it refused every request that carried no `Origin` header, and only browsers send one, so these apps could neither publish through the relay nor read from it. Their contacts on the web who read only that relay could not find them. The list still turns away a web page from an origin it does not name.
+
+**Settings**
+
+- "Switch profile" found by Settings' search now opens the profile switcher itself, on a phone and on a wide window, with the keyboard focus in it; before, it opened the Profile section, which has no such option.
+- On a phone with the on-screen keyboard up (such as after picking "Switch profile" in Settings search or pressing Alt+Shift+P), the profile switcher now opens above the keyboard with focus on the next profile instead of sitting behind the keyboard upright or staying hidden with the account bar on its side.
+
 ## 1.17.1
 
 ### Fixed

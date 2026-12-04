@@ -19,7 +19,7 @@ import { TakeoverRefusal, canTakeOver, forceTakeover, takeoverTarget } from "./t
 import { canStartOwnSet, resumeOwnSet, startOwnSet, supersedeOwnTombstone, type OwnSetOutcome, type OwnSetPorts } from "./ownSet";
 import { peekTurn } from "./restoreGuard";
 import { newDeviceSecretDue } from "./rotate";
-import { provesHandoffPassword } from "./handoffPake";
+import { handoffPakeReady, provesHandoffPassword } from "./handoffPake";
 import { filesOn } from "./handoffFiles";
 
 /**
@@ -1255,6 +1255,7 @@ export class DeviceLinks implements DeviceLinkEngine {
           read: () => (this.options.readRecord ?? readDeviceRecord)(this.options.profile),
           amend: (patch) => amendDevice(this.options.profile, patch),
           proves: (verifier, password) => provesHandoffPassword(verifier, password),
+          ready: () => handoffPakeReady(),
           keeper: () => this.turnKeeper(),
           dropStaging: async () => { await this.handoff?.dropStaging?.(); },
         }, { password: typeof p.password === "string" ? p.password : "", name: typeof p.name === "string" ? p.name : "" });
@@ -1300,6 +1301,7 @@ export class DeviceLinks implements DeviceLinkEngine {
       amend: (patch) => amendDevice(profile, patch),
       move: (to, patch) => moveDevice(profile, to, patch),
       proves: (verifier, password) => provesHandoffPassword(verifier, password),
+      ready: () => handoffPakeReady(),
       signer: (bytes) => identity.key.sign(bytes),
       network: this.options.offline ? null : this.turnNetwork(),
       // Its put and its count run alone among the turn's changes; its settle wait does not hold a `set-update` back.

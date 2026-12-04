@@ -45,7 +45,7 @@ function stubNode(groups: Map<string, Member[]> = new Map()) {
       views: () => [],
     },
     storage: { getMessages: async () => [], getMessage: async () => undefined },
-    emitState: () => {},
+    metaChanged: () => {},
     sendMessage: async (params: { linkId: string; text: string; card?: unknown }) => {
       const messageId = `m${++seq}`;
       await ops.onStoredMessage({ id: messageId, wireId: `w${seq}`, linkId: params.linkId, sender: "me", text: params.text, timestamp: Date.now() + seq, ...(params.card ? { card: params.card } : {}) } as never);

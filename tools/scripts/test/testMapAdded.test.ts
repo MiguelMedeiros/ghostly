@@ -24,6 +24,7 @@ const spec = (tags: string) => `import { test } from "@playwright/test";\ntest("
 const BASE = {
   "tools/scripts/test-map.mjs": null,
   "tools/scripts/affected/select.mjs": null,
+  "tools/scripts/affected/files.mjs": null,
   "docs/wisps/numbering.json": "[]",
   "e2e/features.json": inventory([feature("a.old"), feature("a.unit-only")]),
   "e2e/web/old.spec.ts": spec(`"@feature:a.old"`),

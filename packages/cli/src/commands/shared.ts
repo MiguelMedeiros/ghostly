@@ -571,7 +571,9 @@ export function cardTime(value: unknown, flag: string, forms = `a time in millis
   const text = String(value).trim();
   const day = ISO_DAY.exec(text);
   const ms = /^\d+$/.test(text) ? milliseconds(text, flag) : Date.parse(day ? `${text}${day[1] ? "" : "-01"}T00:00` : text);
-  if (!Number.isSafeInteger(ms) || ms <= 0) throw new CliError("usage", `--${flag} takes ${forms}, not ${shownValue(value)}`);
+  // Fewer than 10 digits is no card's time: a year alone (`2027`) or a date without its dashes (`20261225`) went out
+  // as a card dated January 1970.
+  if (!Number.isSafeInteger(ms) || ms <= 0 || (/^\d+$/.test(text) && ms < 1e9)) throw new CliError("usage", `--${flag} takes ${forms}, not ${shownValue(value)}`);
   const written = writtenDay(text);
   if (written) {
     const [year, month, date] = written, days = new Date(Date.UTC(year, month, 0)).getUTCDate();

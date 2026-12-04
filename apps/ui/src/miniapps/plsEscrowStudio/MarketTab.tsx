@@ -9,13 +9,12 @@ import {
   formatPlsMarketBlock,
   hexToBytesStrict,
   isSeededDemoMarketListing,
-  reducePlsMarketListings,
   signPlsMarketListing,
   type PlsMarketListingFrame,
   type PlsMarketListingType,
   type PlsMarketStatus,
 } from "./codec";
-import { isPlsMarketListingVerified } from "./marketVerified";
+import { isPlsMarketListingVerified, reducedPlsMarketListings } from "./marketVerified";
 import type { StudioTranslate } from "./i18n";
 import type { Language } from "../../lib/settings";
 
@@ -79,7 +78,7 @@ export function MarketTab({
   const [signedBlock, setSignedBlock] = useState<string | null>(null);
   const [composerError, setComposerError] = useState<string | null>(null);
 
-  const reduced = useMemo(() => reducePlsMarketListings(entries, { requireSenderPeer: true }), [entries]);
+  const reduced = useMemo(() => reducedPlsMarketListings(entries), [entries]);
   // The Verified badge, checked once per listing (cached by its signed content), never at each render.
   const verified = useMemo(() => new Set(reduced.filter(isPlsMarketListingVerified)), [reduced]);
 

@@ -72,13 +72,14 @@ export function InstallHint({ hasChats }: { hasChats: boolean }) {
   if (!useInstallHint(hasChats)) return null;
   const then = (put: () => void) => () => { put(); requestAnimationFrame(focusAfterHint); };
   return (
-    // The buttons go under the text when the list is too narrow for both (a 280px sidebar, a long language).
+    // The buttons go under the text when the list is too narrow for both (a 280px sidebar, a long language). Beside
+    // them on a phone the words get about 150px: they wrap to a third line there rather than end in an ellipsis.
     <div role="region" aria-label={t("pwa.installLabel")} data-testid="install-hint" className="shrink-0 border-b border-border bg-accent/10 px-4 py-2.5 flex flex-wrap items-center gap-x-3 gap-y-1.5">
       <div className="min-w-44 flex-1 flex items-center gap-3">
         <span aria-hidden="true" className="shrink-0 text-accent"><InstallIcon size={20} /></span>
         <div className="min-w-0 flex-1">
           <p className="text-text-primary text-xs font-semibold m-0 truncate">{t("pwa.installLabel")}</p>
-          <p className="text-text-muted text-[11px] m-0 line-clamp-2">{t("pwa.installHint")}</p>
+          <p className="text-text-muted text-[11px] m-0">{t("pwa.installHint")}</p>
         </div>
       </div>
       <div className="ms-auto shrink-0 flex items-center gap-1">

@@ -35,6 +35,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync, readdirSync, statSync, writeFileSync, existsSync } from "node:fs";
 import { join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { knownFiles } from "./affected/files.mjs";
 import { checkPaths, globToRegExp } from "./affected/select.mjs";
 
 const ROOT = join(fileURLToPath(import.meta.url), "..", "..", "..");
@@ -216,8 +217,9 @@ for (const file of files.filter((p) => isUnit(p) || isRust(p))) {
 }
 
 // ---------- the paths map (npm run test:affected) ----------
-// A bad pattern fails; a source file no glob matches only warns: test:affected runs every spec for it.
-for (const problem of checkPaths(inventory)) errors.push(`${FEATURES}: ${problem}`);
+// A bad pattern, or one no file git knows matches, fails; a source file no glob matches only warns: test:affected runs
+// every spec for it. git's list, not the walk above: that skips folders (gen, website) the paths map names.
+for (const problem of checkPaths(inventory, knownFiles(ROOT))) errors.push(`${FEATURES}: ${problem}`);
 const globs = Object.keys(inventory.paths ?? {}).map((g) => globToRegExp(g));
 const SOURCE = /^(?:apps\/ui\/src|packages\/[^/]+\/src|apps\/extension\/src|apps\/web\/src)\//;
 const unmapped = files.filter((p) => SOURCE.test(p) && !isUnit(p) && !p.endsWith(".md") && !globs.some((re) => re.test(p)));

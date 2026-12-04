@@ -1365,7 +1365,9 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
             <PairingScene id={pairingSceneId} progress={pairing.progress} contact={shownName}
               retry={() => void pairing.retry()} retrying={pairing.retrying} retryError={pairing.retryError} />
           )}
-          {inviteCode && (
+          {/* Only once the chat's history was read too (`loaded`, as the empty-chat hint below): a chat whose first
+              message went out before the contact came had no rows for a moment after a reload, and showed the card. */}
+          {inviteCode && loaded && (
             <InviteCard code={inviteCode} shown={!pairedReady && !invitePast && rawMessages.length === 0} />
           )}
           </div></div>

@@ -263,8 +263,13 @@ export class Reactions {
       seen.delete(reaction.id);
       seen.set(reaction.id, reaction.n);
       if (seen.size > SEEN_PER_MEMBER) seen.delete(seen.keys().next().value!);
-      // One already shown (a copy the newest above no longer holds) gives its place back.
-      return this.take(chat, by, reaction).then(outcome => { if (outcome === "stale") pace.giveBack(); return outcome; });
+      // One already shown (a copy the newest above no longer holds) gives its place back. One that waits for its
+      // message, or found no room to, is not shown: said again once its wait is over, it is taken, not called stale.
+      return this.take(chat, by, reaction).then(outcome => {
+        if (outcome === "stale") pace.giveBack();
+        else if (outcome !== "applied" && seen.get(reaction.id) === reaction.n) seen.delete(reaction.id);
+        return outcome;
+      });
     }
     return this.take(chat, by, reaction);
   }

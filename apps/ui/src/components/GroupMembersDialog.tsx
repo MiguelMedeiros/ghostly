@@ -5,7 +5,7 @@ import { engine } from "@ghostly/browser/platform/engine";
 import type { GroupMemberView, GroupView, LinkView } from "@ghostly/browser/shared/types";
 import { useBackdropDismiss, useBackCloses } from "../hooks/useDismiss";
 import { contactTag, publicKeyLabel } from "../lib/publicKeyLabel";
-import { edgeDot, edgeLabel, groupStatusText, memberName, memberPhoto, sameNamed } from "../lib/groups";
+import { edgeDot, edgeLabel, groupStatusText, memberName, memberPhoto, othersName, sameNamed } from "../lib/groups";
 import { reachDot } from "../lib/connection";
 import { useComposition } from "../hooks/useComposition";
 import { useGroupNameField } from "../hooks/useGroupNameField";
@@ -331,10 +331,11 @@ const MemberRow = memo(function MemberRow({ member: m, focused, out, viaHub, pho
     <MemberAvatar src={photo} name={myNick || memberName(m, t)} />
     {/* The name keeps room for about 16 characters: the badges and an admin's buttons go under it when the row is narrower (a phone, a long word in another language). */}
     <span className="contact-row min-w-[8.5rem] flex-1">
+      {/* Another member named "You" is quoted: beside my own "You" row it read as a second me. */}
       {/* The key is never cut: its start is what a contact with no name goes by, its end what the @ list and two members
           of one name are told apart by. It went from one end or the other (its start in Arabic) beside a long name: it
           goes under the name now, left to right in every language. */}
-      <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-sm"><span dir="auto" data-testid="group-member-name" className="min-w-0 truncate">{memberName(m, t)}</span>{!m.me && <ContactMarks peerKey={peerKey} testId="group-member-marks" />}{/* An unnamed member's name is its key already ("Member 3r69cg...d51a"): the key again was cut to one character on a phone. */}
+      <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-sm"><span dir="auto" data-testid="group-member-name" className="min-w-0 truncate">{m.me ? memberName(m, t) : othersName(memberName(m, t), t)}</span>{!m.me && <ContactMarks peerKey={peerKey} testId="group-member-marks" />}{/* An unnamed member's name is its key already ("Member 3r69cg...d51a"): the key again was cut to one character on a phone. */}
         {(m.me || m.nick) && <span dir="ltr" data-testid="group-member-key" className="shrink-0 font-mono text-[10px] text-text-muted">{publicKeyLabel(m.key)}</span>}</span>
       {status && <span className="block truncate text-[11px] text-text-muted" data-testid="group-member-status">{status}</span>}
       {/* A whole phrase under the status: "2 missing" beside a name read as two members missing, its meaning only in a tooltip. */}

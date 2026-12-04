@@ -4,7 +4,7 @@ import {
 } from "@ghostly/core";
 import { pendingRaise } from "./raise";
 import { MAX_DEVICES, MAX_EARLIER_SETS, type DevicePatch, type DeviceRecord, type DeviceSlot, type OwnSetPlan, type StoredDeviceState } from "./state";
-import { TakeoverRefusal, checkTakeoverPassword, oneTry, takeoverTarget } from "./takeover";
+import { TakeoverRefusal, checkTakeoverPassword, oneTry, sameName, takeoverTarget } from "./takeover";
 
 /*
  * When the remover is gone for good (WISP 06 § Removing a device). A device that reads a tombstone that still lists it
@@ -36,6 +36,8 @@ export interface OwnSetPorts {
   move(to: StoredDeviceState, patch?: DevicePatch): Promise<DeviceRecord>;
   /** Whether `password` is the one the verifier checks (`provesHandoffPassword`). */
   proves(verifier: NonNullable<DeviceRecord["verifier"]>, password: string): Promise<boolean>;
+  /** Loads what `proves` runs (`handoffPakeReady`); throws when it cannot. */
+  ready?(): Promise<void>;
   /** Signs with this device's signing key. */
   signer: TurnSigner;
   /** The turn record's sources; null offline. */
@@ -93,8 +95,7 @@ async function planAndPut(ports: OwnSetPorts, request: { password: string; name:
     if (!canStartOwnSet(record)) throw new TakeoverRefusal("state", "This device cannot start a device set of its own.");
     await checkTakeoverPassword(ports, record, request.password);
     const target = takeoverTarget(record);
-    const same = (a: string, b: string) => a.normalize("NFC").trim().toLocaleLowerCase() === b.normalize("NFC").trim().toLocaleLowerCase();
-    if (target && (typeof request.name !== "string" || !same(request.name, target))) throw new TakeoverRefusal("name", `Type ${target} to confirm.`);
+    if (target && (typeof request.name !== "string" || !sameName(request.name, target))) throw new TakeoverRefusal("name", `Type ${target} to confirm.`);
     if (!ports.network) throw new TakeoverRefusal("offline", "Go online to take over.");
     if (record.takeoverAttempts && (record.takeoverAttempts.total > 0 || record.takeoverAttempts.recent.length)) await ports.amend({ takeoverAttempts: handoffAttemptSucceeded() });
     return record;
