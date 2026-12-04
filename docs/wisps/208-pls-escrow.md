@@ -7,10 +7,10 @@
 | Document kind | Adapter |
 | Editors | Ghostly contributors; maintainer review pending |
 | Dependencies | [03](03-capabilities.md), [100](100-transports.md), [200](200-payments.md), [306](306-bitcoin.md), [401](401-paired-chat.md), [405](405-status-cards.md), [406](406-message-buttons.md), [501](501-paired-files.md), [503](503-group-files.md), [902](902-group-mesh.md), [903](903-group-community.md), [1100](1100-headless.md) |
-| Implementation | In progress for 1.16 in `@ghostly/core`: the `pls-escrow/1` capability, deterministic 2-of-3 Taproot script-tree derivation and address verifier (`taproot-v0` and `taproot-csv-v1`), `hashFromJSON` contract digest, BIP-340 role-binding and BIP-342 Tapscript witness checks, spend fee/reuse guardrails, wire codecs, state reducer, `pls-market/1` signed marketplace listings, and `escrow` status card codecs (`packages/core/src/plsEscrow.ts`, `packages/core/src/statusCards.ts`). Engine Esplora watchers, CLI commands and UI cards follow in subsequent slices |
+| Implementation | Since 1.16. `@ghostly/core`: the `pls-escrow/1` capability, deterministic 2-of-3 Taproot script-tree derivation and address verifier (`taproot-v0` and `taproot-csv-v1`), `hashFromJSON` contract digest, BIP-340 role-binding and BIP-342 Tapscript witness checks, spend fee/reuse guardrails, wire codecs, state reducer, `pls-market/1` signed marketplace listings, and `escrow` status card codecs (`packages/core/src/plsEscrow.ts`, `packages/core/src/statusCards.ts`). The engine's `EscrowOps` with Signet/Mutinynet/Testnet4 Esplora watchers (`packages/browser/src/engine/escrowOps.ts`), the `ghostly escrow` CLI and its `escrow.*` events on `ghostly listen --turns`, escrow cards in 1:1 chats and groups, and the built-in PLS Escrow Studio app |
 | Summary | Lock test sats in a 2-of-3 Bitcoin Taproot escrow card in a chat or group, verify the address locally, and settle or arbitrate. |
-| Availability | Planned |
-| Notes | Planned for 1.16. Restricted to Signet, Mutinynet and Testnet by policy while Mainnet remains off; byte-for-byte compatible with pls-agent 0.1.0 taproot-v0 contracts. |
+| Availability | Available |
+| Notes | Restricted to Signet, Mutinynet and Testnet by policy while Mainnet remains off; byte-for-byte compatible with pls-agent 0.1.0 taproot-v0 contracts. |
 
 > This is a review draft. Candidate numbers and new wire formats are not registered standards. Normative language describes a candidate requirement, not a shipped guarantee. See the [catalogue](README.md), [implementation evidence](IMPLEMENTATION.md), and [interoperability plan](INTEROP.md).
 
