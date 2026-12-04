@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
+import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { type WebSocket, WebSocketServer } from "ws";
 
 /** A service's lines in e2e/infra/docker-compose.yml, up to the next service (read as text: no YAML parser here). */
 function service(name: string): string {
@@ -182,4 +184,115 @@ describe("the NWC hubs (e2e/support/nwc-regtest/regtest.mjs)", () => {
     const failed = hubRunning("bob", { info: async () => ({ running: false, startupError: "LND unreachable" }), restart: () => {}, tries: 3, every: 0 });
     await expect(failed).rejects.toThrow("Timed out waiting for bob's hub to run: LND unreachable");
   });
+});
+
+describe("NWC pairing URIs (e2e/support/nwc-regtest/regtest.mjs)", () => {
+  type Info = { kind: number; pubkey: string };
+  const servers: WebSocketServer[] = [];
+  afterEach(async () => {
+    await Promise.all(servers.splice(0).map((s) => { for (const client of s.clients) client.terminate(); return new Promise((done) => s.close(done)); }));
+  });
+
+  /** A strfry stand-in: stored events, REQ answered with them then EOSE, live events to open subscriptions. */
+  async function fakeRelay({ silent = false } = {}) {
+    const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    servers.push(server);
+    await new Promise((ready) => server.once("listening", ready));
+    const stored: Info[] = [], reqs: unknown[] = [];
+    const subs = new Set<{ socket: WebSocket; id: string; filter: { kinds: number[]; authors: string[] } }>();
+    const matches = (filter: { kinds: number[]; authors: string[] }, event: Info) => filter.kinds.includes(event.kind) && filter.authors.includes(event.pubkey);
+    server.on("connection", (socket) => {
+      socket.on("message", (raw) => {
+        const [type, id, filter] = JSON.parse(String(raw));
+        if (type !== "REQ") return;
+        reqs.push(filter);
+        if (silent) return;
+        const sub = { socket, id, filter };
+        subs.add(sub);
+        socket.on("close", () => subs.delete(sub));
+        for (const event of stored) if (matches(filter, event)) socket.send(JSON.stringify(["EVENT", id, event]));
+        socket.send(JSON.stringify(["EOSE", id]));
+      });
+    });
+    return {
+      url: `ws://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      reqs,
+      open: () => server.clients.size,
+      publish(event: Info) {
+        stored.push(event);
+        for (const { socket, id, filter } of subs) if (matches(filter, event)) socket.send(JSON.stringify(["EVENT", id, event]));
+      },
+      /** strfry back from a crash with an empty database. */
+      wipe: () => { stored.splice(0); },
+      stop: () => new Promise((done) => server.close(done)),
+    };
+  }
+
+  /** An Alby Hub stand-in: each app connection gets its own wallet key, and its info event a moment after the answer. */
+  function fakeHub(relay: Awaited<ReturnType<typeof fakeRelay>>, { publishes = true } = {}) {
+    let posts = 0;
+    return {
+      posts: () => posts,
+      create: async () => {
+        const wallet = (++posts).toString(16).padStart(64, "a");
+        if (publishes) setTimeout(() => relay.publish({ kind: 13194, pubkey: wallet }), 20);
+        return `nostr+walletconnect://${wallet}?relay=${encodeURIComponent(relay.url)}&secret=${"1".repeat(64)}`;
+      },
+    };
+  }
+
+  it("reuses a cached URI while its wallet's info event is on the relay, without a new app connection", async () => {
+    const { pairingUri } = await import("../../../e2e/support/nwc-regtest/regtest.mjs");
+    const relay = await fakeRelay(), hub = fakeHub(relay), cache: Record<string, string> = {};
+    const first = await pairingUri("alice", {}, { create: hub.create, cache, ms: 2000 });
+    expect(cache.alice).toBe(first);
+    expect(await pairingUri("alice", {}, { create: hub.create, cache, ms: 2000 })).toBe(first);
+    expect(hub.posts()).toBe(1);
+    expect(relay.reqs).toEqual([{ kinds: [13194], authors: [new URL(first).host], limit: 1 }, { kinds: [13194], authors: [new URL(first).host], limit: 1 }]);
+    await vi.waitFor(() => expect(relay.open()).toBe(0));
+  });
+
+  it("replaces a cached URI whose info event the relay lost (strfry restarted empty) with one new app connection", async () => {
+    const { pairingUri } = await import("../../../e2e/support/nwc-regtest/regtest.mjs");
+    const relay = await fakeRelay(), hub = fakeHub(relay), cache: Record<string, string> = {};
+    const lost = await pairingUri("alice", {}, { create: hub.create, cache, ms: 2000 });
+    relay.wipe();
+    const renewed = await pairingUri("alice", {}, { create: hub.create, cache, ms: 2000 });
+    expect(renewed).not.toBe(lost);
+    expect(cache.alice).toBe(renewed);
+    expect(hub.posts()).toBe(2);
+    // And that one is reused in turn.
+    expect(await pairingUri("alice", {}, { create: hub.create, cache, ms: 2000 })).toBe(renewed);
+    expect(hub.posts()).toBe(2);
+    // A budget connection is still new each time and never cached.
+    const budget = await pairingUri("alice", { budgetSat: 100 }, { create: hub.create, cache, ms: 2000 });
+    expect(budget).not.toBe(renewed);
+    expect(cache.alice).toBe(renewed);
+    await vi.waitFor(() => expect(relay.open()).toBe(0));
+  });
+
+  it("gives up, naming the relay, when a new app connection's info event never reaches it: once for a lost cache, twice for a new URI", async () => {
+    const { pairingUri } = await import("../../../e2e/support/nwc-regtest/regtest.mjs");
+    const relay = await fakeRelay(), hub = fakeHub(relay, { publishes: false });
+    const cache: Record<string, string> = { alice: `nostr+walletconnect://${"b".repeat(64)}?relay=${encodeURIComponent(relay.url)}` };
+    await expect(pairingUri("alice", {}, { create: hub.create, cache, ms: 200 })).rejects.toThrow(`alice's hub made an app connection, but its NWC info (kind 13194) never reached ${relay.url} within 0.2s`);
+    expect(hub.posts()).toBe(1);
+    expect(cache.alice).toBeUndefined();
+    await expect(pairingUri("alice", { fresh: true }, { create: hub.create, cache, ms: 200 })).rejects.toThrow(relay.url);
+    expect(hub.posts()).toBe(3);
+    await vi.waitFor(() => expect(relay.open()).toBe(0));
+  });
+
+  it("answers within its bound and closes its socket when the relay is silent or unreachable", async () => {
+    const { nwcInfoOn } = await import("../../../e2e/support/nwc-regtest/regtest.mjs");
+    const silent = await fakeRelay({ silent: true });
+    const uri = (relay: string) => `nostr+walletconnect://${"c".repeat(64)}?relay=${encodeURIComponent(relay)}`;
+    expect(await nwcInfoOn(uri(silent.url), { ms: 200 })).toBe(false);
+    expect(silent.reqs).toHaveLength(1);
+    await vi.waitFor(() => expect(silent.open()).toBe(0));
+    // A refused connection answers at once: a bound this long would outlast the test's own.
+    const gone = await fakeRelay();
+    await gone.stop();
+    expect(await nwcInfoOn(uri(gone.url), { ms: 60_000 })).toBe(false);
+  }, 15_000);
 });
