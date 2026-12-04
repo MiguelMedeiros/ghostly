@@ -359,6 +359,8 @@ function usePast(since: number | undefined, ms: number): boolean {
   return past;
 }
 const JOIN_ORDER: JoinStep[] = ["knocking", "knocked", "answered", "admitted", "in"];
+/** The dot of the join step under way in a Contrast theme: filled with Highlight, as a chosen transport's dot is. */
+const CURRENT_STEP_FORCED = "forced-colors:forced-color-adjust-none forced-colors:border-[color:Highlight] forced-colors:bg-[color:Highlight]";
 /** A step at a stage: done once reached, current while it is the next one, else still to come. Full or blocked: the knock is there. */
 function joinStepState(at: GroupJoinStage, step: JoinStep): "done" | "current" | "todo" {
   const stage = at === "full" || at === "blocked" ? "knocked" : at;
@@ -1097,8 +1099,10 @@ export function GroupChat() {
             {joinSteps(group.profile === "community", t).map(step => {
               const state = joinStepState(stage, step.stage);
               const done = state === "done", current = state === "current";
+              // In a Contrast theme (forced colors) the accent is gone, and the step under way drew the same empty ring as
+              // those to come: its dot is filled with the system's Highlight.
               return <li key={step.stage} data-state={state} aria-current={current ? "step" : undefined} className={`flex items-center gap-2 ${done ? "text-text-primary" : current ? "text-accent" : "text-text-muted"}`}>
-                <span aria-hidden="true" className={`flex h-4 w-4 items-center justify-center rounded-full text-[10px] ${done ? "bg-accent text-on-accent" : current ? "border border-accent" : "border border-border"}`}>{done ? "✓" : ""}</span>
+                <span aria-hidden="true" className={`flex h-4 w-4 items-center justify-center rounded-full text-[10px] ${done ? "bg-accent text-on-accent" : current ? `border border-accent ${CURRENT_STEP_FORCED}` : "border border-border"}`}>{done ? "✓" : ""}</span>
                 {step.label}
                 {done && <span className="sr-only"> ({t("pairing.done")})</span>}
               </li>;
