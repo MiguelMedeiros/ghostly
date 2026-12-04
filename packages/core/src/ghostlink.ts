@@ -4736,6 +4736,8 @@ export class GhostLink {
           else this.advertiseTransports();
           this.peerPaymentMethods = null; this.peerNetworks = null;
           this.peerHoldOverride = null;
+          // What the contact said on the session this one replaced and still waits goes with it (a move does not detach).
+          this.dropPeerSaid();
           this.sessionCapabilities.reset();
           this.peerGroupsWereOn = false;
           this.leaveHangUp();

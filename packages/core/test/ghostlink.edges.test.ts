@@ -1302,19 +1302,22 @@ describe("changing transport on an open session", () => {
   /** Two links open over WebRTC that can also reach each other over iroh, through an in-memory "network". */
   function switchable(dialFails = false) {
     const invitation = createLink();
-    const onPairingStateA = vi.fn(), onPairingStateB = vi.fn();
+    const onPairingStateA = vi.fn(), onPairingStateB = vi.fn(), onMessageB = vi.fn(), onPeerNickB = vi.fn();
     const links = [
       makeLink(invitation.mine, { native: { preferred: "webrtc/1", fallback: true }, events: { onMessage: vi.fn(), onPairingState: onPairingStateA } }),
-      makeLink(invitation.invite, { native: { preferred: "webrtc/1", fallback: true }, events: { onMessage: vi.fn(), onPairingState: onPairingStateB } }),
+      makeLink(invitation.invite, { native: { preferred: "webrtc/1", fallback: true }, events: { onMessage: onMessageB, onPairingState: onPairingStateB, onPeerNick: onPeerNickB } }),
     ];
     const endpoints = links.map(() => ({ transport: "iroh/1" as const, descriptor: IROH_N, onConnection: null, onDescriptor: null,
       close: vi.fn(async () => {}) })) as unknown as (NativeEndpoint & { onConnection: (c: BoundChannel) => void })[];
     const dials = [vi.fn(), vi.fn()];
+    /** A's end of each iroh connection: a frame sent on it reaches B. */
+    const irohA: FrameChannel[] = [];
     endpoints.forEach((endpoint, i) => {
       endpoint.connect = async () => {
         dials[i]();
         if (dialFails) throw new Error("iroh: no route");
         const [mine, theirs] = createChannelPair();
+        irohA.push(i === 0 ? mine : theirs);
         queueMicrotask(() => endpoints[1 - i].onConnection({ channel: theirs, binding }));
         return { channel: mine, binding };
       };
@@ -1323,7 +1326,7 @@ describe("changing transport on an open session", () => {
     const [ca, cb] = createChannelPair();
     (links[0] as unknown as Internal).attach(ca);
     (links[1] as unknown as Internal).attach(cb);
-    return { a: links[0], b: links[1], ca, cb, dials, onPairingStateA, onPairingStateB };
+    return { a: links[0], b: links[1], ca, cb, dials, onPairingStateA, onPairingStateB, onMessageB, onPeerNickB, irohA };
   }
   const transportOf = (state: ReturnType<typeof vi.fn>) => state.mock.lastCall?.[0]?.transport;
 
@@ -1407,6 +1410,26 @@ describe("changing transport on an open session", () => {
     // No DHT floor in this harness: nothing carries the text meanwhile.
     expect(await t.a.sendMessage("blocked")).toMatch(/connect before sending/);
   });
+
+  it("a name the contact says on the new session after a move still counts when the old session left one waiting", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"], shouldAdvanceTime: true });
+    const t = switchable();
+    await vi.waitFor(() => { expect(t.a.isDataLinkOpen).toBe(true); expect(t.b.isDataLinkOpen).toBe(true); });
+    // A flood on the WebRTC session: past the window, the newest waits there.
+    for (let i = 0; i < 20; i++) t.ca.send(JSON.stringify({ t: "paired-nick", n: `old ${i}` }));
+    const barrier = newId();
+    t.ca.send(JSON.stringify({ t: "paired-message", id: barrier, ts: 1, m: "barrier" }));
+    await vi.waitFor(() => expect(t.onMessageB).toHaveBeenCalledWith(expect.objectContaining({ id: barrier })));
+    expect(t.onPeerNickB).not.toHaveBeenCalledWith("old 19");
+    await t.a.setTransportPreference("iroh/1", false);
+    await vi.waitFor(() => { expect(transportOf(t.onPairingStateA)).toBe("iroh/1"); expect(transportOf(t.onPairingStateB)).toBe("iroh/1"); }, { timeout: 10_000 });
+    await vi.waitFor(() => expect(t.a.isDataLinkOpen && t.b.isDataLinkOpen).toBe(true));
+    // The newest name, said on the new session only.
+    t.irohA.at(-1)!.send(JSON.stringify({ t: "paired-nick", n: "Alice newest" }));
+    await vi.advanceTimersByTimeAsync(130_000);
+    expect(t.onPeerNickB).toHaveBeenLastCalledWith("Alice newest");
+    expect(t.b.presence.nick).toBe("Alice newest");
+  }, 60_000);
 });
 
 describe("dialling on its own", () => {
