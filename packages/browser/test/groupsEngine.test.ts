@@ -251,7 +251,7 @@ describe("group roster changes: only the admin, and someone removed reads nothin
   });
 
   it("a member removed and invited again keeps the keys it held, so its lines from then are still its own", async () => {
-    // Bug hunt row 4: back with a new member key, my own lines from before ("You renamed the group") named me as another.
+    // Back with a new member key, my own lines from before ("You renamed the group") named me as another.
     const { world, alice, others: [bob], groupId, key } = await groupOf(["bob"]);
     const first = key(bob);
     expect(view(bob, groupId).myFormerKeys).toBeUndefined();
