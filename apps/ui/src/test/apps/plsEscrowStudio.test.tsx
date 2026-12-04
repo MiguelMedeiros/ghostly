@@ -382,7 +382,7 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
           dataLink: "ready",
         } as never,
       ],
-      groups: [{ id: "group-1", name: "Builders" } as never],
+      groups: [{ id: "group-1", name: "Builders", members: [] } as never],
     });
     const customSk = sha256HexUtf8("fresh-non-demo-arb-seed");
     const customSkBytes = new Uint8Array(32);
