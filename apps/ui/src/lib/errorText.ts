@@ -651,6 +651,14 @@ const RULES: readonly Rule[] = [
   exact("companion-bad-name: Device name must be 64 characters or fewer.", "errors.devices.companionLongName"),
   exact("companion-self-key: Cannot pair this device with its own companion key.", "errors.devices.companionSelfKey", "errors.devices.companionBadKeyNext"),
   { match: /^companion-roster-full: A companion roster holds at most (?<max>\d+) devices\.$/, key: "errors.devices.companionFull", next: "errors.devices.companionFullNext" },
+  // Its other codes (engine/companionPeer.ts): the saved settings and a device no longer paired; any code not read here
+  // goes behind the ⓘ, not shown as thrown.
+  { match: /^companion-not-initialized: /, key: "errors.devices.companionNotSetUp", next: "errors.devices.companionNotSetUpNext" },
+  { match: /^companion-(?:not-found|deviceRevoked): /, key: "errors.devices.companionNotPaired" },
+  { match: /^companion-(?:storeUnavailable|notLoaded): /, key: "errors.devices.companionStoreUnread", next: "errors.devices.companionStoreUnreadNext" },
+  { match: /^companion-corrupt: /, key: "errors.devices.companionStoreDamaged", detail: true },
+  { match: /^companion-unsupportedVersion: /, key: "errors.devices.companionStoreNewer", next: "errors.devices.companionStoreNewerNext" },
+  { match: /^companion-[A-Za-z-]+: /, key: "errors.devices.companionRefused", detail: true },
   exact("Give the profile a name", "errors.profile.giveName"),
   exact("That profile already exists", "errors.profile.exists"),
   { match: /^The first profile cannot be (?:removed|deleted)$/, key: "errors.profile.firstStays" },
