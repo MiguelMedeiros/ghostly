@@ -74,6 +74,26 @@ describe("a 1:1 voice message that needs an answer or is on its way", () => {
     await vi.waitFor(() => expect(lastAction()?.action).toBe("resume"));
   });
 
+  it("Pause pressed from the keyboard leaves the focus on Resume, where Enter resumes it", async () => {
+    const message = voice();
+    const id = message.file!.id;
+    const moving = { state: "transferring", direction: "in", transferred: 34 * MB, size: message.file!.size } as const;
+    fakeEngine.update({ links: [linkView({ id: "link-1" })], transfers: { [id]: moving } });
+    const { user } = show(message);
+    const pause = screen.getByTestId("voice-pause-transfer");
+    pause.focus();
+    await user.keyboard("{Enter}");
+    await vi.waitFor(() => expect(lastAction()?.action).toBe("pause"));
+    act(() => {
+      fakeEngine.update({ transfers: { [id]: { ...moving, stage: "paused", pausedBy: "me" } } });
+      // Chromium says the focus left the button as it takes it out, to nothing.
+      if (!pause.isConnected) fireEvent.focusOut(pause);
+    });
+    expect(document.activeElement).toBe(screen.getByTestId("voice-resume-transfer"));
+    await user.keyboard("{Enter}");
+    await vi.waitFor(() => expect(lastAction()?.action).toBe("resume"));
+  });
+
   it("one of mine waiting for the contact's answer can be cancelled", async () => {
     const message = voice("me");
     const id = message.file!.id;

@@ -350,8 +350,9 @@ export function AudioBubble({ file, sender, peerName: named, highlight }: { file
       )}
       {controls && !offered && !group && (canPause || pausedHere || canCancel) && (
         <div className="flex flex-wrap gap-1.5 mt-1 px-1">
-          {canPause && <button type="button" className={pill} data-testid="audio-pause-transfer" onClick={() => act("pause")}>{t("chat.file.pause")}</button>}
-          {pausedHere && <button type="button" className={pill} data-testid="audio-resume-transfer" onClick={() => act("resume")}>{t("chat.file.resume")}</button>}
+          {/* One button that turns from Pause to Resume and back: two, the focus on the one pressed went with it. */}
+          {(canPause || pausedHere) && <button type="button" className={pill} data-testid={pausedHere ? "audio-resume-transfer" : "audio-pause-transfer"}
+            onClick={() => act(pausedHere ? "resume" : "pause")}>{t(pausedHere ? "chat.file.resume" : "chat.file.pause")}</button>}
           {canCancel && <button type="button" className={pill} data-testid="audio-cancel" onClick={() => act("cancel")}>{t("common.cancel")}</button>}
         </div>
       )}
