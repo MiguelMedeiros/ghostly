@@ -1,5 +1,6 @@
 import {
   ESCROW_ROLES,
+  ESCROW_STATES,
   PlsEscrowError,
   type EscrowCollateralType,
   type EscrowEvidenceWire,
@@ -225,6 +226,10 @@ export const ESCROW_METHODS: Record<string, Method> = {
   async "escrow.list"(ctx, params) {
     const linkId = optionalScopeLinkId(ctx, params);
     const stateFilter = str(params, "state");
+    // A state the engine has no escrow in by its spelling (`funded`) is refused: before, it answered no escrows.
+    if (stateFilter !== undefined && !(ESCROW_STATES as readonly string[]).includes(stateFilter)) {
+      throw new CliError("bad_request", `state takes ${ESCROW_STATES.slice(0, -1).join(", ")} or ${ESCROW_STATES.at(-1)}, not ${shownValue(stateFilter)}`);
+    }
     try {
       const escrows = await node(ctx).escrowList({ linkId, state: stateFilter });
       return { escrows };
