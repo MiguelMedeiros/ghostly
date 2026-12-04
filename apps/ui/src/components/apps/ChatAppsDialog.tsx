@@ -133,7 +133,7 @@ export function ChatAppsDialog({ linkId, name, waiting, blocked = false, error: 
     <>
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 sm:p-4 animate-fade-in" {...backdrop}>
       <div ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="chat-apps-title" aria-describedby={waiting ? waitingId : undefined} data-testid="chat-apps"
-        className="focus:outline-none w-full sm:max-w-md bg-panel-header border border-border rounded-t-2xl sm:rounded-2xl shadow-2xl p-5 space-y-4 max-h-[85dvh] overflow-y-auto pb-[calc(1.25rem+env(safe-area-inset-bottom))]">
+        className="focus:outline-none w-full sm:max-w-md bg-panel-header border border-border rounded-t-2xl sm:rounded-2xl shadow-2xl pt-5 pl-[max(1.25rem,env(safe-area-inset-left))] pr-[max(1.25rem,env(safe-area-inset-right))] sm:px-5 space-y-4 max-h-[85dvh] overflow-y-auto pb-[calc(1.25rem+env(safe-area-inset-bottom))]">
         {/* The contact's name (one long word, a nickname of 20 W's) breaks anywhere: unbroken, the sheet scrolled
             sideways on a phone, and in Arabic the name's end was drawn off the screen. */}
         <div className="[overflow-wrap:anywhere]">
