@@ -2,8 +2,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import type { EngineState, GroupView, LinkView, PaymentView } from "@ghostly/browser/shared/types";
+import { fileStore } from "@ghostly/browser/shared/idb";
+import type { EngineState, FileTransferView, GroupView, LinkView, PaymentView } from "@ghostly/browser/shared/types";
 import { callApi, type ApiContext } from "../src/api";
+import { openPersistentIndexedDb } from "../src/runtime/storage";
 import { chatDetailsJson, chatJson } from "../src/views";
 import { paymentJson } from "../src/wallets";
 // covers: headless.api
@@ -182,6 +184,51 @@ describe("file list and chat typing on a chat or group named by its id", () => {
     // By its name, the list is read once.
     expect(await builds("file.list", { chat: "Friend 1" })).toMatchObject({ answer: { chat: "chat1" }, builds: 1 });
     expect(await builds("file.list", { chat: "Crew" })).toMatchObject({ answer: { group: "crew" }, builds: 1 });
+  });
+});
+
+describe("a command on a received file", () => {
+  /**
+   * What a bot runs on a file its events named: `file accept` on the offer, `file save` once it is done, `file wait`.
+   * The file's chat or group is found by the file's id, and its transfer read from the engine's: every chat's view was
+   * built for them 1-4 times per command, 30-80 ms each at 2,000 chats.
+   */
+  it("builds no engine state", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ghostly-state-builds-files-"));
+    await openPersistentIndexedDb(join(dir, "db"));
+    const { ctx, node } = fake();
+    const done = { state: "done", transferred: 5, size: 5, direction: "in" } as FileTransferView;
+    const offered = { state: "transferring", stage: "asking", transferred: 0, size: 40_000_000, direction: "in" } as FileTransferView;
+    const coming = { state: "transferring", stage: "queued", transferred: 1, size: 9, direction: "in" } as FileTransferView;
+    const transfers = new Map([["chat1-in-f1", done], ["chat1-in-f2", offered], ["chat1-in-f3", coming], ["group-crew-in-f4", coming]]);
+    Object.assign(node, { transfers, fileAction: vi.fn(async () => {}) });
+    Object.assign(node.getState(), { transfers: Object.fromEntries(transfers) });
+    (ctx as unknown as { hub: unknown }).hub = { onEvent: () => () => {}, onState: () => () => {} };
+    await fileStore.put({
+      id: "chat1-in-f1", linkId: "chat1", blob: new Blob(["hello"]), createdAt: 1, direction: "in",
+      metadata: { name: "hello.txt", size: 5, mime: "text/plain", timestamp: 1 }, transfer: { state: "done", transferred: 5, size: 5 },
+    } as never);
+    const builds = async (method: string, params: Record<string, unknown>) => {
+      node.getState.mockClear();
+      const answer = await callApi(ctx, method, params).catch((error: unknown) => error);
+      return { answer, builds: node.getState.mock.calls.length };
+    };
+    expect(await builds("file.save", { file: "chat1-in-f1", path: join(dir, "a.txt") })).toMatchObject({ answer: { file: "chat1-in-f1", size: 5 }, builds: 0 });
+    expect(await builds("file.save", { file: "chat1-in-f1", chat: "chat1", path: join(dir, "b.txt") })).toMatchObject({ answer: { size: 5 }, builds: 0 });
+    expect(await builds("file.action", { file: "chat1-in-f2", action: "accept" })).toMatchObject({ answer: { chat: "chat1", action: "accept", transfer: offered }, builds: 0 });
+    expect(await builds("file.action", { file: "chat1-in-f2", chat: "chat1", action: "decline" })).toMatchObject({ answer: { chat: "chat1", action: "decline" }, builds: 0 });
+    expect(await builds("file.action", { file: "chat1-in-f3", action: "cancel" })).toMatchObject({ answer: { chat: "chat1", action: "cancel" }, builds: 0 });
+    expect(await builds("file.action", { file: "group-crew-in-f4", action: "cancel" })).toMatchObject({ answer: { group: "crew", action: "cancel" }, builds: 0 });
+    expect(await builds("file.action", { file: "group-crew-in-f4", chat: "group:crew", action: "pause" })).toMatchObject({ answer: { group: "crew", action: "pause" }, builds: 0 });
+    expect(await builds("file.wait", { file: "chat1-in-f1" })).toMatchObject({ answer: { chat: "chat1", state: "done" }, builds: 0 });
+    expect(await builds("file.wait", { file: "chat1-in-f2" })).toMatchObject({ answer: { code: "confirm" }, builds: 0 });
+    expect(await builds("file.wait", { file: "chat1-in-f3", timeout: 1 })).toMatchObject({ answer: { code: "timeout", details: { transferred: 1, stage: "queued" } }, builds: 0 });
+    // A file of another chat than the one named, or of none: refused as before.
+    expect(await builds("file.action", { file: "chat1-in-f2", chat: "chat2", action: "accept" })).toMatchObject({ answer: { code: "not_found" }, builds: 0 });
+    expect(await builds("file.action", { file: "group-crew-in-f4", chat: "chat1", action: "accept" })).toMatchObject({ answer: { code: "not_found" }, builds: 0 });
+    expect(await builds("file.action", { file: "chat9-in-f9", action: "accept" })).toMatchObject({ answer: { code: "not_found" }, builds: 0 });
+    // By its chat's name, the list is read once.
+    expect(await builds("file.save", { file: "chat1-in-f1", chat: "Friend 1", path: join(dir, "c.txt") })).toMatchObject({ answer: { size: 5 }, builds: 1 });
   });
 });
 
