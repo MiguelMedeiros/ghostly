@@ -39,10 +39,11 @@ export function statusEnd(choice: Exclude<StatusEnd, "custom" | "keep">, languag
   const midnight = new Date(now);
   midnight.setHours(24, 0, 0, 0);
   if (choice === "today") return midnight.getTime();
-  // This week: up to the start of the next one, as the language counts weeks.
+  // This week: up to the start of the next one, as the language counts weeks. Its own midnight: tomorrow's is 01:00
+  // where the clocks skipped it (Cairo, Santiago), and moving the date keeps that hour.
   const day = midnight.getDay() || 7;
   midnight.setDate(midnight.getDate() + ((firstDayOfWeek(language) - day + 7) % 7));
-  return midnight.getTime();
+  return midnight.setHours(0, 0, 0, 0);
 }
 
 /**
