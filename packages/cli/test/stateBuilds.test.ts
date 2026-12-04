@@ -126,7 +126,7 @@ describe("an identity command", () => {
    */
   it("builds no engine state for the profile's proofs or a chat named by its id", async () => {
     const { ctx, node } = fake();
-    const proof = { id: "proof1", provider: "ssh", subject: "bot", verified: true, issuedAt: 1, expiresAt: 2, sharedWith: 0 };
+    const proof = { id: "proof1", provider: "ssh", subject: "bot", verified: true, issuedAt: 1, expiresAt: 4_102_444_800, sharedWith: 0 };
     Object.assign(node.getState(), { identityProofs: [proof] });
     Object.assign(node, {
       identities: { views: vi.fn(() => [proof]) },
