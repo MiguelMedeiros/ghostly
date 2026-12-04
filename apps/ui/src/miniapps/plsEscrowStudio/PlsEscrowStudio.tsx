@@ -268,9 +268,9 @@ export function PlsEscrowStudio({
 
     // Check payout addresses upfront so Mainnet (`bc1...`, `1...`, `3...`) surfaces with field name immediately.
     const addrChecks: [string, string][] = [
-      [draft.buyerPayoutAddress, s("builder.buyerAddressLabel")],
-      [draft.sellerPayoutAddress, s("builder.sellerAddressLabel")],
-      [draft.arbitratorPayoutAddress, s("builder.arbitratorAddressLabel")],
+      [draft.buyerPayoutAddress, s("builder.buyerAddressName")],
+      [draft.sellerPayoutAddress, s("builder.sellerAddressName")],
+      [draft.arbitratorPayoutAddress, s("builder.arbitratorAddressName")],
     ];
     for (const [val, fieldLabel] of addrChecks) {
       const checked = validateStudioPayoutInput(val, draft.network);
