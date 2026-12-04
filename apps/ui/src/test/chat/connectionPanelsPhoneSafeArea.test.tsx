@@ -17,16 +17,19 @@ afterEach(() => {
 const group: GroupView = {
   id: "g1",
   name: "Team",
-  profile: "private",
+  profile: "mesh",
   status: "active",
   isAdmin: true,
   createdAt: 1,
   call: { sfu: "https://sfu.example.test" },
   members: [
-    { key: "me", nick: "Ana", role: "admin", me: true, joinedAt: 1 },
-    { key: "peer", nick: "Bob", role: "member", me: false, joinedAt: 1, edge: { linkId: "l1", state: "open", transport: "webrtc" } },
+    { key: "me", nick: "Ana", role: "admin", me: true, online: true, missing: 0 },
+    { key: "peer", nick: "Bob", role: "member", me: false, online: true, missing: 0, edge: { linkId: "l1", state: "open", transport: "webrtc/1", lastSeenAt: 1 } },
   ],
   invited: [],
+  memberLinks: {},
+  lastMessageAt: 1,
+  canSend: true,
 };
 
 describe("phone header connection and call popovers safe-area bounds", () => {
@@ -34,7 +37,7 @@ describe("phone header connection and call popovers safe-area bounds", () => {
     fakeEngine.update({
       links: [linkView({ id: "l1", peerPubKeyZ32: "peer", profile: "paired-chat/1", dataLink: "open", peerOnline: true })],
     });
-    vi.spyOn(groupCallSupport, "useGroupCallSupport").mockReturnValue("unsupported");
+    vi.spyOn(groupCallSupport, "useGroupCallSupport").mockReturnValue({ supported: false, reason: "Unsupported browser" });
 
     const { user } = renderApp(
       <>
