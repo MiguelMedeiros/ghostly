@@ -133,6 +133,13 @@ export function useMentionPicker({ mentions, text, setText, textareaRef, caretRe
     compose: (value: string): GroupMention[] => mentions ? composeMentions(value, chosen) : [],
     /** The members picked now, as the draft is written. */
     chosen: chosenNow,
+    /** The members picked, as this render has them. */
+    picked: chosen,
+    /**
+     * The field about to show other words, with the members picked in them (an edit opened, or opened again with what
+     * was typed into it): they are placed in those words, not moved by the change from the words before.
+     */
+    restore: (words: string, list: readonly ChosenMention[]) => { seen.current = words; setChosen([...list]); setQuery(null); },
     /** After a send: nothing chosen any more. */
     reset: () => { setChosen([]); setQuery(null); },
     /** Words put back in the field (a send refused): these are what they pick, already placed in them. */
