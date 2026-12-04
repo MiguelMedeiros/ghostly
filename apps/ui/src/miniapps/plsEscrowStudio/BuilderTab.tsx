@@ -1,10 +1,12 @@
 import { useId } from "react";
 import { formatAmount } from "../../lib/amount";
+import { useFittedNameField } from "../../hooks/useGroupNameField";
 import { Button, Notice, Segmented, Switch, chosenInForcedColors, input } from "../../components/wallet/ui";
 import {
   ESCROW_LIMITS,
   STUDIO_NETWORKS,
   STUDIO_TEMPLATES,
+  fitsContractTitle,
   type EscrowCollateralType,
   type EscrowErrorCode,
   type PlsEscrowBlockEnvelope,
@@ -92,6 +94,8 @@ export function BuilderTab({
   language: Language;
 }) {
   const idPrefix = useId();
+  // Kept to the 120 characters the card's title holds, cut between whole characters: maxLength counted UTF-16 units.
+  const titleField = useFittedNameField(draft.title, (title) => onPatch({ title }), fitsContractTitle);
 
   return (
     <div data-testid="pls-studio-panel-builder" className="space-y-4 min-w-0">
@@ -180,9 +184,11 @@ export function BuilderTab({
             id={`${idPrefix}-title`}
             data-testid="pls-input-title"
             type="text"
-            maxLength={ESCROW_LIMITS.maxTitleChars}
+            ref={titleField.ref}
             value={draft.title}
-            onChange={(e) => onPatch({ title: e.target.value })}
+            onChange={titleField.onChange}
+            onCompositionStart={titleField.onCompositionStart}
+            onCompositionEnd={titleField.onCompositionEnd}
             placeholder={s("builder.contractTitlePlaceholder")}
             className={input}
           />
