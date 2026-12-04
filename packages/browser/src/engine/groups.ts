@@ -803,6 +803,13 @@ const keptAdminChat = (kept?: StoredGroup): string | undefined => {
   const admin = kept?.state && rosterAdmin(kept.state.chain[kept.state.chain.length - 1].m);
   return admin ? kept.contacts?.[admin] : undefined;
 };
+/**
+ * Removed and invited back, I come in under a new member key: the keys I held in the group I kept (`kept`), each time
+ * I was in it, so the apps still read the lines its history has under them as mine.
+ */
+function myFormerKeys(kept: StoredGroup | undefined): string[] {
+  return kept?.state ? [...new Set([...kept.myFormerKeys ?? [], identityFromSeedB64(kept.state.seedB64).pubKeyZ32])] : [];
+}
 /** What an invitation says of its group, kept as a claim within what a group can be: an epoch from 0, a roster of 1 to the most a group holds. */
 function invitationClaims(frame: Record<string, unknown>): { e: number; n: number } {
   const e = Number.isSafeInteger(frame.e) ? frame.e as number : 0, n = Number.isSafeInteger(frame.n) ? frame.n as number : 1;
@@ -1288,7 +1295,7 @@ export class Groups {
     const typing = this.typings.view(session), p2pCall = this.meshCalls.view({ id: session.id, active: session.status === "active" });
     // A name outlives its member's place in the roster: the messages stay, and are still theirs.
     const former = Object.entries(nicks).filter(([key]) => !rosterHas(session.roster, key));
-    return { ...base, name: session.name, ...(former.length ? { formerNames: Object.fromEntries(former) } : {}), status: session.status, statusReason: session.state.statusReason, epoch: session.epoch, myKey: session.myKey, isAdmin: session.isAdmin,
+    return { ...base, name: session.name, ...(former.length ? { formerNames: Object.fromEntries(former) } : {}), ...(group.myFormerKeys?.length ? { myFormerKeys: group.myFormerKeys } : {}), status: session.status, statusReason: session.state.statusReason, epoch: session.epoch, myKey: session.myKey, isAdmin: session.isAdmin,
       ...(entry ? { entryLink: encodeGroupEntryLink(entry.link) } : {}), ...(entry && (this.unansweredEntries.get(group.id)?.length ?? 0) >= JAMMED_ENTRIES ? { entryJammed: true as const } : {}), ...(session.picture ? { picture: session.picture } : {}),
       canSend: session.status === "active" && session.readableEpochs.includes(session.epoch),
       ...(onHubs ? { hubs: { hub: this.hubs.isHub(group.id) } } : {}), ...(typing ? { typing } : {}), ...(p2pCall ? { p2pCall } : {}),
@@ -2958,9 +2965,11 @@ export class Groups {
         }
         const viaLink = !!group.invitation.entry;
         this.meet(g, group.invitation.admin);
+        const formerKeys = myFormerKeys(group.previous);
         // An entry session is not a contact chat: once in, the edges carry everything.
         const member: StoredGroup = { id: g, createdAt: group.createdAt, state: joined.state, contacts: viaLink ? {} : { [group.invitation.admin]: linkId },
-          ...(group.owedBye ? { owedBye: group.owedBye } : {}), ...(group.declined ? { declined: group.declined } : {}), ...(group.others ? { others: group.others } : {}) };
+          ...(group.owedBye ? { owedBye: group.owedBye } : {}), ...(group.declined ? { declined: group.declined } : {}), ...(group.others ? { others: group.others } : {}),
+          ...(formerKeys.length ? { myFormerKeys: formerKeys } : {}) };
         // Attached before anything awaits: the list must never see a member row without its session.
         this.stored.set(g, member);
         this.acceptSaid.delete(g);
