@@ -3,7 +3,7 @@ import type { EngineState, LinkView, StoredMessage } from "@ghostly/browser/shar
 import { callApi, type ApiContext } from "../src/api";
 import { noFile } from "../src/apiKit";
 import { noProfile } from "../src/profiles";
-import { chatViewOf, identitiesOf } from "./support/chatView";
+import { chatViewOf, deskOf, identitiesOf } from "./support/chatView";
 // covers: headless.services, headless.identities, headless.chat
 
 /**
@@ -29,6 +29,8 @@ function fake() {
         "elsewhere-1": { id: "elsewhere-1", linkId: "chat-two", kind: "request", direction: "in", state: "pending", amount: 9, createdAt: 4 } },
       wallet: { networks: { testnet: { lightnings: [{ card: "main", name: "Main", receive: true }] } } } }) as unknown as EngineState,
     get identities() { return identitiesOf(this); },
+    // The payments as the state lists them, read without it (`node.desk`).
+    get desk() { return deskOf(this); },
     getMessage: vi.fn(async (linkId: string, id: string) => rows.find((m) => m.linkId === linkId && m.id === id)),
     removeService: vi.fn(), setServiceEnabled: vi.fn(), setServiceShared: vi.fn(),
     removeIdentityProof: vi.fn(async () => {}), withdrawIdentityProof: vi.fn(async () => {}), cancelIdentityProof: vi.fn(),
