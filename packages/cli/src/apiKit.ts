@@ -679,8 +679,8 @@ export async function messageOf(ctx: ApiContext, linkId: string, ref: string, ke
  * "daemon-stopped"`, for a wait whose command did something (`file send --wait`) and answers with what it knows. A
  * wait that changes nothing is left to its connection's end, and its client asks it again (main.ts `READ_WAITS`).
  *
- * `first`: the first look, before any state comes (default: `check` on the state built now); `waitForChat`'s reads one
- * chat's view alone.
+ * `first`: the check made now, before any state comes; by default on a state built for it. A wait that reads one
+ * thing of the engine reads it there and builds no state: a file's transfer, or `waitForChat`'s one chat's view.
  */
 export function waitForState<T>(ctx: ApiContext, check: (state: EngineState) => T | undefined, ms: number, what: string, stopping?: AbortSignal, first: () => T | undefined = () => check(state(ctx))): Promise<T> {
   const now = first();

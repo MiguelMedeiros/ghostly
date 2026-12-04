@@ -8,6 +8,7 @@ import type { EngineState, GroupView } from "@ghostly/browser/shared/types";
 import { callApi, type ApiContext } from "../src/api";
 import { NodeFileBytes } from "../src/runtime/fileBytes";
 import { openPersistentIndexedDb } from "../src/runtime/storage";
+import { groupViewOf, transfersOf } from "./support/chatView";
 // covers: headless.files
 
 /**
@@ -31,6 +32,8 @@ beforeAll(async () => {
 function world() {
   const node = {
     getState: () => ({ links: [], groups: [group], settings: {}, transport: {}, transfers: {} }) as unknown as EngineState,
+    groupView: groupViewOf,
+    get transfers() { return transfersOf(this); },
     fileAction: vi.fn(async () => {}),
     fileMessages: vi.fn(async () => [{ id: "me_5", sender: "me", timestamp: 5, file: { id: OUT, name: "big.bin", size: 95, mime: "application/octet-stream" } }]),
   };

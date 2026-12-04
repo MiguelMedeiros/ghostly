@@ -7,6 +7,7 @@ import { fileStore } from "@ghostly/browser/shared/idb";
 import type { EngineState } from "@ghostly/browser/shared/types";
 import { callApi, type ApiContext } from "../src/api";
 import { openPersistentIndexedDb } from "../src/runtime/storage";
+import { transfersOf } from "./support/chatView";
 // covers: headless.files
 
 /**
@@ -41,7 +42,7 @@ function writesAtMost(room: number) {
   });
 }
 
-const node = { getState: () => ({ links: [], groups: [], settings: {}, transport: {}, transfers: {} }) as unknown as EngineState };
+const node = { getState: () => ({ links: [], groups: [], settings: {}, transport: {}, transfers: {} }) as unknown as EngineState, get transfers() { return transfersOf(this); } };
 const ctx = { runtime: { server: { node }, paths: { name: "default" } }, hub: { onEvent: () => () => {}, onState: () => () => {}, lastSeq: 0, replay: () => [] }, mode: "daemon", version: "test" } as unknown as ApiContext;
 
 describe("file save on a disk that takes part of a write", () => {
