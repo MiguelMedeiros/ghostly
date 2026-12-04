@@ -269,6 +269,103 @@ describe("a note on a 1:1 chat named by its id", () => {
   }, 10_000);
 });
 
+/** What a call answers or refuses, and how many times it built the engine state for it. */
+const counting = (ctx: ApiContext, node: ReturnType<typeof fake>["node"]) => async (method: string, params: Record<string, unknown>) => {
+  node.getState.mockClear();
+  const answer = await callApi(ctx, method, params).catch((error: { code?: string; message?: string; details?: unknown }) => ({ code: error.code, message: error.message, details: error.details }));
+  return { answer, builds: node.getState.mock.calls.length };
+};
+
+describe("chat forward naming its chats and groups by their ids", () => {
+  /**
+   * What a bot forwards with the ids its events give: each chat's and group's view alone, and a 1:1 chat's DHT-only
+   * note from that chat's view. It built every chat's and group's view once, and once more per 1:1 chat forwarded to (5
+   * for 4 chats). Named otherwise, the list is built once for all of them. The answers are the same either way.
+   */
+  it("builds no engine state, and one for any number of names", async () => {
+    const { ctx, node } = fake();
+    const s = node.getState();
+    s.links.push(...[3, 4].map((i) => ({ ...s.links[1]!, id: `chat${i}`, label: `Friend ${i}`, peerPubKeyZ32: `p${i}`, peerParticipationKey: `k${i}`, createdAt: i }) as LinkView));
+    // chat2 is on DHT only: a long text's copy there waits, and its result says why.
+    Object.assign(node.chatView("chat2")!, { deliveryMode: "dht" });
+    Object.assign(node, {
+      getMessage: vi.fn(async (linkId: string, id: string) => ({ linkId, id, text: "x".repeat(300), sender: "me", timestamp: 1, delivery: "waiting" })),
+      forwardMessages: vi.fn(async ({ to }: { to: string[] }) => ({ results: to.map((linkId) => ({ messageIds: [`fw_${linkId}`], sent: [], error: null })) })),
+    });
+    const builds = counting(ctx, node);
+    const chat = (id: string, note?: string) => ({ to: id, kind: "chat", messageIds: [`fw_${id}`], sent: [], error: null, ...(note ? { note } : {}) });
+    const crew = { to: "crew", kind: "group", messageIds: ["fw_group:crew"], sent: [], error: null, edges: 1 };
+    const noteFor = (ref: string) => expect.stringMatching(new RegExp(`DHT only.*${ref}|${ref}.*DHT only`, "s"));
+    expect(await builds("chat.forward", { chat: "chat0", messages: ["me_1"], to: ["chat1"] }))
+      .toEqual({ answer: { from: "chat0", results: [chat("chat1")] }, builds: 0 });
+    expect(await builds("chat.forward", { chat: "chat0", messages: ["me_1"], to: ["chat1", "chat2", "chat3", "chat4"] }))
+      .toEqual({ answer: { from: "chat0", results: [chat("chat1"), chat("chat2", noteFor("chat2")), chat("chat3"), chat("chat4")] }, builds: 0 });
+    expect(await builds("chat.forward", { chat: "chat0", messages: ["me_1"], to: ["chat1", "group:crew"] }))
+      .toEqual({ answer: { from: "chat0", results: [chat("chat1"), crew] }, builds: 0 });
+    expect(await builds("chat.forward", { chat: "group:crew", messages: ["me_1"], to: ["chat2"] }))
+      .toEqual({ answer: { from: "crew", results: [chat("chat2", noteFor("chat2"))] }, builds: 0 });
+    // A chat named by its id and its name too is one of them.
+    expect(await builds("chat.forward", { chat: "chat0", messages: ["me_1"], to: ["chat1", "Friend 1"] }))
+      .toEqual({ answer: { from: "chat0", results: [chat("chat1")] }, builds: 1 });
+    // Named otherwise, the list is built once for all of them, mixed with ids.
+    expect(await builds("chat.forward", { chat: "Friend 0", messages: ["me_1"], to: ["Friend 1", "Friend 2", "chat3", "Crew"] }))
+      .toEqual({ answer: { from: "chat0", results: [chat("chat1"), chat("chat2", noteFor("Friend 2")), chat("chat3"), crew] }, builds: 1 });
+    expect(await builds("chat.forward", { chat: "chat0", messages: ["me_1"], to: ["chat1", "Friend 2", "Crew"] }))
+      .toEqual({ answer: { from: "chat0", results: [chat("chat1"), chat("chat2", noteFor("Friend 2")), crew] }, builds: 1 });
+    // Refused as before: a name nothing has, and a group named as `group:<id>` that is no group.
+    expect(await builds("chat.forward", { chat: "chat0", messages: ["me_1"], to: ["chat1", "Nobody"] }))
+      .toEqual({ answer: { code: "not_found", message: 'No chat or group "Nobody" (ghostly chat list, ghostly group list)', details: undefined }, builds: 1 });
+    expect(await builds("chat.forward", { chat: "chat0", messages: ["me_1"], to: ["group:nope"] }))
+      .toMatchObject({ answer: { code: "not_found", message: expect.stringContaining("nope") }, builds: 1 });
+  });
+});
+
+describe("a payment named by its id", () => {
+  /**
+   * `chat pay-request`, `payment check` and `payment reclaim` read the payment from the engine's payments alone (the
+   * record the state lists, `paymentsOf`) and a chat named by its id alone: each built every chat's and group's view
+   * once (`chat pay-request` twice when it paid), 30-80 ms at 2,000 chats. What they answer and refuse is the same.
+   */
+  it("builds no engine state, and answers and refuses as before", async () => {
+    const { ctx, node } = fake();
+    const s = node.getState();
+    const pay2 = { id: "pay2", linkId: "chat1", kind: "request", direction: "in", amount: 7, createdAt: 3, state: "pending", network: "testnet" } as unknown as PaymentView;
+    const pay5 = { id: "pay5", linkId: "chat1", kind: "request", direction: "out", amount: 9, createdAt: 4, state: "pending", network: "testnet" } as unknown as PaymentView;
+    Object.assign(s.payments, { pay2, pay5 });
+    const paid = { ...pay2, state: "paid" } as unknown as PaymentView;
+    // Paying it changes the engine's record: the answer reads it after.
+    const payRequest = vi.fn(async () => { Object.assign(s.payments, { pay2: paid }); });
+    const checkPayment = vi.fn(async () => {}), reclaimPayment = vi.fn(async () => {});
+    Object.assign(node, { payRequest, checkPayment, reclaimPayment });
+    const builds = counting(ctx, node);
+    const listed = "(ghostly payment list --chat chat1)";
+    expect(await builds("chat.payRequest", { chat: "chat1", payment: "nope" }))
+      .toEqual({ answer: { code: "not_found", message: `No request "nope" in this chat ${listed}`, details: undefined }, builds: 0 });
+    expect(await builds("chat.payRequest", { chat: "chat0", payment: "pay2" }))
+      .toEqual({ answer: { code: "not_found", message: 'No request "pay2" in this chat (ghostly payment list --chat chat0)', details: undefined }, builds: 0 });
+    expect(await builds("chat.payRequest", { chat: "chat0", payment: "pay1" }))
+      .toMatchObject({ answer: { code: "not_found", message: expect.stringContaining('"pay1" is a payment you sent, not a request') }, builds: 0 });
+    expect(await builds("chat.payRequest", { chat: "chat1", payment: "pay5" }))
+      .toEqual({ answer: { code: "bad_request", message: '"pay5" is your own request: the contact pays it', details: undefined }, builds: 0 });
+    expect(await builds("payment.check", { chat: "chat1", payment: "pay2" })).toEqual({ answer: { chat: "chat1", paymentId: "pay2" }, builds: 0 });
+    expect(await builds("payment.check", { chat: "chat1", payment: "pay1" }))
+      .toEqual({ answer: { code: "not_found", message: `No payment "pay1" in this chat ${listed}`, details: undefined }, builds: 0 });
+    expect(await builds("payment.check", { chat: "chat1", payment: "pay5" }))
+      .toEqual({ answer: { code: "bad_request", message: '"pay5" is your own request: payment check is for a request the contact made of you', details: undefined }, builds: 0 });
+    expect(await builds("payment.reclaim", { payment: "pay1" })).toEqual({ answer: paymentJson(s.payments.pay1!), builds: 0 });
+    expect(await builds("payment.reclaim", { payment: "nope" }))
+      .toEqual({ answer: { code: "not_found", message: 'No payment "nope" (ghostly payment list)', details: undefined }, builds: 0 });
+    expect(checkPayment).toHaveBeenCalledTimes(1);
+    expect(reclaimPayment).toHaveBeenCalledTimes(1);
+    // The chat by its name: the list is read once, to find it.
+    expect(await builds("payment.check", { chat: "Friend 1", payment: "pay2" })).toEqual({ answer: { chat: "chat1", paymentId: "pay2" }, builds: 1 });
+    // Paid: the answer is the payment as the engine has it after.
+    expect(await builds("chat.payRequest", { chat: "chat1", payment: "pay2" })).toEqual({ answer: paymentJson(paid), builds: 0 });
+    expect(payRequest).toHaveBeenCalledWith({ linkId: "chat1", paymentId: "pay2", network: "testnet" });
+    expect(await builds("chat.payRequest", { chat: "Friend 1", payment: "pay2" })).toEqual({ answer: paymentJson(paid), builds: 1 });
+  });
+});
+
 describe("a command reading a setting", () => {
   it("builds no engine state", async () => {
     const { ctx, node } = fake();
