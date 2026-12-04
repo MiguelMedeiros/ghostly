@@ -775,7 +775,7 @@ export class PaymentDesk {
     const now = this.current(request);
     if (now.state !== "pending" || now.closed) throw new Error("This request is no longer open");
     // Marked before the mint is asked to pay, so a pending payment is never paid a second time.
-    await this.save({ ...now, lightningPending: true, paidHere: true, error: undefined });
+    await this.save({ ...now, lightningPending: true, paidHere: true, paidHereAt: Date.now(), error: undefined });
     let paid: boolean;
     try {
       paid = await this.lightning[network].pay(quote, request.memo ?? "Paid a contact's request", request.id);
