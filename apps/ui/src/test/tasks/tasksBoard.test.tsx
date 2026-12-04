@@ -409,6 +409,8 @@ describe("the Tasks board", () => {
     await loaded();
     const card = (id: string) => screen.getByTestId("tasks-board").querySelector<HTMLElement>(`[data-card-id="${id}"]`)!;
     expect(within(card("theirs")).getByTestId("board-card-bot")).toHaveTextContent(quoted);
+    // Their face's initial is their name's first letter, not the quote mark.
+    expect(within(card("theirs")).getByTestId("member-face")).toHaveTextContent(new RegExp(`^${word[0]}$`));
     expect(within(card("in-group")).getByTestId("board-card-bot")).toHaveTextContent(quoted);
     expect(within(card("in-group")).getByTestId("board-card-chat")).toHaveTextContent("G");
     expect(within(card("mine")).getByTestId("board-card-bot")).toHaveTextContent(word);
