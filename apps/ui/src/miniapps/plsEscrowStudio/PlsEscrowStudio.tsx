@@ -531,7 +531,7 @@ export function PlsEscrowStudio({
         />
       </div>
       {mode === "advanced" && (
-        <div data-testid="pls-studio-body" className="flex-1 min-h-0 overflow-y-auto px-4 py-3.5 space-y-3.5 min-w-0">
+        <div data-testid="pls-studio-body" className="@container/studio flex-1 min-h-0 overflow-y-auto px-4 py-3.5 space-y-3.5 min-w-0">
           <p className="text-xs text-text-secondary [overflow-wrap:anywhere]">{s("subtitle")}</p>
           {/* Persistent Testnet / Signet Only Policy Banner */}
           <div
@@ -582,12 +582,14 @@ export function PlsEscrowStudio({
             )}
           </div>
 
-          {/* 4-View Navigation Tabs (2x2 on narrow phones, 4-across on >=640px) */}
+          {/* 4-View Navigation Tabs. A column holds a tab's longest word (Italian "Controversia", 4.7rem) and its
+              padding, about 6rem; sized in rem, a larger text size gives fewer columns: 2x2 on a phone, one column
+              there at 32px text, 4 across once the body is 30rem wide. */}
           <div
             role="tablist"
             aria-label={s("tabsLabel")}
             onKeyDown={onTabKeyDown}
-            className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 rounded-xl bg-surface p-1.5 border border-border min-w-0"
+            className="grid grid-cols-1 @min-[13.25rem]/studio:grid-cols-2 @min-[30rem]/studio:grid-cols-4 gap-1.5 rounded-xl bg-surface p-1.5 border border-border min-w-0"
           >
             {(
               [
