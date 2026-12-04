@@ -110,9 +110,10 @@ describe("a member's reaction taken through hubs", () => {
     await pass(early);
     await tooLate(7);
     expect(shown(7)).toBeUndefined();
-    // Let go unshown: a hub's copy after that is still read, not dropped as one already taken.
+    // Let go unshown: a hub's copy after that is still read, not dropped as one already taken, and the reaction shows.
     const checks = vi.spyOn(GroupSession.prototype, "signedReaction");
     await pass(early);
     expect(checks).toHaveBeenCalledTimes(1);
+    expect(shown(7)).toMatchObject({ e: "👍", n: 3 });
   }, 180_000);
 });
