@@ -24,7 +24,7 @@ const icon = { width: 18, height: 18, viewBox: "0 0 24 24", fill: "none", stroke
 /** The popover's width, its tallest, and the space kept from the window's edges and from the button. */
 const WIDTH = 352, TALLEST = 560, MARGIN = 8, GAP = 4;
 
-const rowClass = "flex w-full min-w-0 snap-start flex-col gap-1 px-3 py-1.5 text-start transition-colors hover:bg-surface-hover focus-visible:bg-surface-hover focus-visible:outline-none cursor-pointer max-md:min-h-11 max-md:justify-center";
+const rowClass = "flex w-full min-w-0 snap-start flex-col gap-1 px-3 py-1.5 text-start transition-colors hover:bg-surface-hover focus-visible:bg-surface-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent cursor-pointer max-md:min-h-11 max-md:justify-center";
 
 /**
  * A bot's name and the open Finished line stay at the top of the list while their rows scroll under them: they are all
