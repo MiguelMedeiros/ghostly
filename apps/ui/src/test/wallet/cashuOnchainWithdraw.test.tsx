@@ -480,7 +480,7 @@ describe("CashuWallet Layer 1 withdrawal UI, BDK 1-tap target, fee breakdown, an
       await user.click(screen.getByTestId("cashu-onchain-submit"));
       await waitFor(() => expect(withdrawSpy).toHaveBeenCalledTimes(1));
       act(() => {
-        vi.advanceTimersByTime(2_000);
+        vi.advanceTimersByTime(91_000);
       });
       expect(screen.queryByTestId("cashu-onchain-quote-expired")).toBeNull();
       expect(screen.getByTestId("cashu-onchain-quote")).toBeInTheDocument();
