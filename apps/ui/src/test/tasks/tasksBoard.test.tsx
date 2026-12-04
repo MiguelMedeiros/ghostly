@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { readStatusCard, statusCardText, type RoutineCard, type TaskCard } from "@ghostly/core";
 import type { CardIndexRow, StoredMessage } from "@ghostly/browser/shared/types";
 import { SidebarTasks } from "../../components/tasks/SidebarTasks";
+import { isolate } from "../../lib/ownStatus";
 import { saveSession } from "../../lib/storage";
 import { Tasks } from "../../pages/Tasks";
 import { fakeEngine, groupView, linkView } from "../fakeEngine";
@@ -30,14 +31,14 @@ function Where() {
 }
 
 /** A profile with a 1:1 chat with a bot (Coordinator) and a group (Sala de Máquinas) where Hermes also posts. */
-function profile(rows: CardIndexRow[]) {
+function profile(rows: CardIndexRow[], language?: "ar") {
   saveSession({ id: "chat-1", profile: "paired-chat/1", mySeedB64: "c2VlZA", peerPubKeyB64: PEER, encKeyB64: "a2V5", messages: [], createdAt: 1_700_000_000_000, nick: "Coordinator" });
   const state = {
     links: [linkView({ id: "link-1", peerPubKeyZ32: PEER, peerNick: "Coordinator" })],
     groups: [groupView({ id: "g1", name: "Sala de Máquinas", status: "active", members: [{ key: "me-key", me: true, nick: "Me" }, { key: "hermes-key", me: false, nick: "Hermes One" }] as never })],
   };
   let current = rows;
-  const rendered = renderApp(<><Tasks /><Where /></>, { route: "/tasks" });
+  const rendered = renderApp(<><Tasks /><Where /></>, { route: "/tasks", language });
   rendered.engine.on("statusCardIndex", () => current).setState(state);
   return { ...rendered, set: (next: CardIndexRow[]) => { current = next; } };
 }
@@ -73,7 +74,7 @@ describe("the Tasks board", () => {
     const relay = within(column("running")).getByTestId("board-card");
     const open = within(relay).getByTestId("board-card-open");
     expect(open.tagName).toBe("BUTTON");
-    expect(open).toHaveAccessibleName(/^Fix relay rotation, Running, 2 of 5, in Coordinator, PR #612, updated \d+ min ago$/);
+    expect(open).toHaveAccessibleName(new RegExp(`^Fix relay rotation, Running, 2 of 5, in ${isolate("Coordinator")}, PR #612, updated \\d+ min ago$`));
     // The whole title on hover; one line on the card.
     expect(open).toHaveAttribute("title", "Fix relay rotation");
     expect(within(relay).getByTestId("board-card-title")).toHaveTextContent("Fix relay rotation");
@@ -81,7 +82,7 @@ describe("the Tasks board", () => {
     expect(within(relay).getByTestId("board-card-age")).toHaveTextContent(/min ago/);
     // In a group, the card says which bot and which chat.
     const docs = within(column("queued")).getByTestId("board-card");
-    expect(within(docs).getByTestId("board-card-open")).toHaveAccessibleName(/^Write the WISP, Queued, Hermes One in Sala de Máquinas, updated /);
+    expect(within(docs).getByTestId("board-card-open")).toHaveAccessibleName(new RegExp(`^Write the WISP, Queued, ${isolate("Hermes One")} in ${isolate("Sala de Máquinas")}, updated `));
     expect(within(docs).getByTestId("board-card-bot")).toHaveTextContent("Hermes One");
     expect(within(docs).getByTestId("board-card-chat")).toHaveTextContent("Sala de Máquinas");
   });
@@ -370,11 +371,25 @@ describe("the Tasks board", () => {
     expect(screen.queryByTestId("tasks-board")).not.toBeInTheDocument();
     const line = screen.getByTestId("board-routine");
     expect(line).toHaveTextContent("Nightly bug hunt");
-    expect(line).toHaveTextContent("Hermes One in Sala de Máquinas");
+    expect(line).toHaveTextContent(`${isolate("Hermes One")} in ${isolate("Sala de Máquinas")}`);
     expect(line).toHaveTextContent("Last run: OK");
     await user.click(line);
     await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("/group/g1"));
     expect(screen.getByTestId("where")).toHaveAttribute("data-jump", rows[3].id);
+  });
+
+  it("in Arabic, isolates a Latin bot's and chat's names in a routine's line and a card's name, so the sentence keeps its order", async () => {
+    const { user } = profile([...rowsOfThree(), row("group:g1", routine(), { member: "hermes-key" })], "ar");
+    await loaded();
+    const from = `${isolate("Hermes One")} في ${isolate("Sala de Máquinas")}`;
+    const docs = screen.getByTestId("tasks-board").querySelector<HTMLElement>('[data-card-id="docs"]')!;
+    expect(within(docs).getByTestId("board-card-open").getAttribute("aria-label")).toContain(from);
+    await user.click(screen.getByTestId("tasks-view-routines"));
+    // Not a <bdi>: it took its direction from "Hermes", left to right, and the line read "Sala de Máquinas في Hermes One".
+    const where = screen.getByTestId("board-routine-where");
+    expect(where.textContent).toBe(from);
+    expect(where.tagName).toBe("SPAN");
+    expect(where.closest("bdi")).toBeNull();
   });
 
   it("with no card at all, says what tasks are in a line, with the details behind the info button", async () => {
@@ -576,7 +591,7 @@ describe("a card a bot sent to several chats", () => {
     const chats = within(card).getByTestId("board-card-chat");
     expect(chats).toHaveTextContent("Phone+1");
     expect(chats).toHaveAttribute("title", "Phone, Sala de Máquinas");
-    expect(within(card).getByTestId("board-card-open")).toHaveAccessibleName(expect.stringContaining("Blocked, Coordinator in Phone, Sala de Máquinas, updated"));
+    expect(within(card).getByTestId("board-card-open")).toHaveAccessibleName(expect.stringContaining(`Blocked, ${isolate("Coordinator")} in ${isolate("Phone")}, ${isolate("Sala de Máquinas")}, updated`));
     await user.click(within(card).getByTestId("board-card-details-toggle"));
     expect(within(card).getByTestId("board-card-chats")).toHaveTextContent("Phone, Sala de Máquinas, Coordinator");
 
@@ -599,7 +614,7 @@ describe("a card a bot sent to several chats", () => {
     const card = screen.getByTestId("tasks-board").querySelector<HTMLElement>('[data-card-id="relay"]')!;
     expect(within(card).getByTestId("board-card-chat")).toHaveAttribute("title", "Phone وSala de Máquinas");
     const label = within(card).getByTestId("board-card-open").getAttribute("aria-label")!;
-    expect(label).toContain("Phone وSala de Máquinas");
+    expect(label).toContain(`${isolate("Phone")} و${isolate("Sala de Máquinas")}`);
     expect(label).not.toContain(", ");
     await user.click(within(card).getByTestId("board-card-details-toggle"));
     // Each chat and tag in its own direction, the list's words between them in the page's.
