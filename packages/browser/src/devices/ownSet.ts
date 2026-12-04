@@ -36,6 +36,8 @@ export interface OwnSetPorts {
   move(to: StoredDeviceState, patch?: DevicePatch): Promise<DeviceRecord>;
   /** Whether `password` is the one the verifier checks (`provesHandoffPassword`). */
   proves(verifier: NonNullable<DeviceRecord["verifier"]>, password: string): Promise<boolean>;
+  /** Loads what `proves` runs (`handoffPakeReady`); throws when it cannot. */
+  ready?(): Promise<void>;
   /** Signs with this device's signing key. */
   signer: TurnSigner;
   /** The turn record's sources; null offline. */
