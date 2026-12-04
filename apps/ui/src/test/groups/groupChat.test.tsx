@@ -475,6 +475,14 @@ describe("GroupChat: joining through a link", () => {
     expect(steps()).toEqual(states);
   });
 
+  // In a Contrast theme the accent is gone: the step under way drew the same empty ring as the steps to come.
+  it.each([["knocking", ""], ["knocked", ""], ["answered", ""], ["admitted", ALICE]] as const)("in forced colors the step under way, and only it, is filled with Highlight: %s", (stage, admin) => {
+    openGroup({ ...staged(stage, admin), profile: "community" });
+    const marked = within(screen.getByTestId("group-joining-steps")).getAllByRole("listitem")
+      .map(li => li.querySelector("span[aria-hidden=true]")!).map(dot => ["forced-colors:forced-color-adjust-none", "forced-colors:bg-[color:Highlight]", "forced-colors:border-[color:Highlight]"].every(name => dot.classList.contains(name)));
+    expect(marked).toEqual(steps().map(state => state === "current"));
+  });
+
   it("with others knocking just before, says the admin's app may be busy letting them in, not that it must be opened", () => {
     const view = staged("knocked");
     openGroup({ ...view, invitation: { ...view.invitation!, othersKnocked: true } });
