@@ -313,6 +313,13 @@ export const IDENTITY_METHODS: Record<string, Method> = {
     // The contact keeps the proof: a contact's own name or a prefix of its id never names the chat.
     const link = ownChatOf(ctx, params);
     const id = ownProof(ctx, params);
+    // The engine refuses an expired proof in the app's words ("Make a new proof in your profile") as `engine`, a
+    // Ghostly failure to a script: said here as the refusal it is, with the command that makes a new one.
+    const proof = ownProofs(ctx).find((p) => p.id === id)!;
+    if (proof.expiresAt <= Date.now() / 1000) {
+      const at = new Date(proof.expiresAt * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+      throw new CliError("refused", `This proof expired at ${at}, so it is not shown to a contact: make a new one (ghostly identity add ${proof.provider}) and share that`);
+    }
     await node(ctx).shareIdentityProof({ linkId: link.id, id });
     return { chat: link.id, shared: id };
   },
