@@ -191,3 +191,25 @@ it("a text and a keep-alive look the same in the mailbox: one TTL and one packet
   expect(after[0].bytes).toBeLessThanOrEqual(1000);
   await a.stop(); await b.stop();
 });
+
+it("a text sent while the clock ran ahead, the clock set right since: the contact still takes it, and its receipt comes back", async () => {
+  vi.useFakeTimers(); const h = setup(); let a = h.make(0), b = h.make(1);
+  await a.start(); await b.start(); await vi.advanceTimersByTimeAsync(4500);
+  await b.stop();
+  // Alice's clock 30 minutes ahead when she sends, Bob away; set right (an NTP step) before her app starts again.
+  const ahead = 30 * 60_000, held = new Map(h.packets);
+  vi.setSystemTime(Date.now() + ahead);
+  expect(await a.send("sent ahead", Date.now(), "abcdefghijklmnopqrstuv")).toBeNull();
+  await vi.advanceTimersByTimeAsync(200);
+  await a.stop();
+  // A relay keeps the packet it had over one dated further ahead than PKARR_FUTURE_SKEW_MS: none of hers went.
+  h.packets.clear(); for (const [key, packet] of held) h.packets.set(key, packet);
+  vi.setSystemTime(Date.now() - ahead);
+  a = h.make(0); b = h.make(1);
+  await a.start(); await b.start(); await vi.advanceTimersByTimeAsync(10_000);
+  // Before: her envelopes kept the text's time, past their `issued` (her clock now), and Bob dropped each one whole
+  // until the text failed at five minutes, with the receipts and mode they carried.
+  expect(h.messages[1].get("abcdefghijklmnopqrstuv")).toBe("sent ahead");
+  expect(h.receipts[0]).toHaveBeenCalledWith("abcdefghijklmnopqrstuv");
+  await a.stop(); await b.stop();
+});

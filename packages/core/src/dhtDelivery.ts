@@ -657,11 +657,14 @@ export class DhtDelivery {
    * receipt held every later text of the chat for that hour though the outbox showed the text failed at five minutes,
    * the text was not published again meanwhile and the chat read every 4 s; and a contact away counted as there, its
    * mailbox read every 4 s for most of the hour (bug hunt, 2026-11-08). Kept so in memory; the next save writes them.
+   * The text's own time too: an envelope is dated no later than now (`issued`), and a reader drops one whose text is
+   * dated more than 30 s past it, whole. A text sent while the clock ran ahead, set right since, was never taken, and
+   * every envelope until it failed went with it: the receipts and the mode they carried too.
    */
   private clock(): number {
     const now = Date.now(), { pending, receipt } = this.state;
-    if (pending && (pending.expires > now + DHT_MESSAGE_TTL || pending.next > now + BACKOFF_MAX_MS))
-      this.state = { ...this.state, pending: { ...pending, expires: bounded(pending.expires, now, DHT_MESSAGE_TTL), next: bounded(pending.next, now, BACKOFF_MAX_MS) } };
+    if (pending && (pending.expires > now + DHT_MESSAGE_TTL || pending.next > now + BACKOFF_MAX_MS || pending.message[1] > now))
+      this.state = { ...this.state, pending: { ...pending, message: [pending.message[0], bounded(pending.message[1], now), pending.message[2]], expires: bounded(pending.expires, now, DHT_MESSAGE_TTL), next: bounded(pending.next, now, BACKOFF_MAX_MS) } };
     if (receipt && (receipt.expires > now + DHT_MESSAGE_TTL || (receipt.next ?? 0) > now + BACKOFF_MAX_MS))
       this.state = { ...this.state, receipt: { ...receipt, expires: bounded(receipt.expires, now, DHT_MESSAGE_TTL), ...(receipt.next !== undefined && { next: bounded(receipt.next, now, BACKOFF_MAX_MS) }) } };
     this.peerNewAt = bounded(this.peerNewAt, now); this.lastPublish = bounded(this.lastPublish, now);
