@@ -1,5 +1,5 @@
 import "fake-indexeddb/auto";
-import { screen, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { UpdateProvider } from "../../contexts/UpdateContext";
 import { saveSession } from "../../lib/storage";
@@ -57,5 +57,34 @@ describe("Block contact during a call", () => {
     expect(hook.hangUp).toHaveBeenCalledTimes(1);
     expect(hook.hangUp).toHaveBeenCalledWith(send, send);
     expect(engine.callsTo("setContactBlocked")).toEqual([{ peerPubKeyZ32: KEY, blocked: true }]);
+  });
+
+  // Blocked from elsewhere (another tab of the extension, an engine client): the same, with no Block pressed here.
+  it.each([["connected", true], ["offering", true], ["incoming", false]] as const)("a call %s ends when the contact is blocked elsewhere (signal sent: %s)", async (state, send) => {
+    hook.callState = state;
+    saveSession({ id: "a", profile: "paired-chat/1", mySeedB64: "c2VlZA", peerPubKeyB64: KEY, encKeyB64: "a2V5", label: "Ana", messages: [], createdAt: 1_700_000_000_000 });
+    const { engine } = renderApp(<UpdateProvider><Chat sessionId="a" visible onCallChange={() => {}} callLayer={null} /></UpdateProvider>);
+    engine.on("ensureLink", () => ({ linkId: "link-a" })).on("setActiveLink", () => undefined);
+    engine.update({ links: [linkView({ id: "link-a", peerPubKeyZ32: KEY, label: "Ana" })] });
+    await screen.findByTestId("chat-options");
+    expect(hook.hangUp).not.toHaveBeenCalled();
+    engine.update({ links: [linkView({ id: "link-a", peerPubKeyZ32: KEY, label: "Ana", blocked: true } as never)] });
+    await waitFor(() => expect(hook.hangUp).toHaveBeenCalledTimes(1));
+    expect(hook.hangUp).toHaveBeenCalledWith(send, send);
+    engine.update({ links: [linkView({ id: "link-a", peerPubKeyZ32: KEY, label: "Ana", blocked: true, peerWakes: true } as never)] });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(hook.hangUp).toHaveBeenCalledTimes(1);
+  });
+
+  it("a call waiting for the contact's app to wake is called off when the contact is blocked elsewhere", async () => {
+    saveSession({ id: "a", profile: "paired-chat/1", mySeedB64: "c2VlZA", peerPubKeyB64: KEY, encKeyB64: "a2V5", label: "Ana", messages: [], createdAt: 1_700_000_000_000 });
+    const { user, engine } = renderApp(<UpdateProvider><Chat sessionId="a" visible onCallChange={() => {}} callLayer={null} /></UpdateProvider>);
+    engine.on("ensureLink", () => ({ linkId: "link-a" })).on("setActiveLink", () => undefined).on("wakeForCall", () => true);
+    engine.update({ links: [linkView({ id: "link-a", peerPubKeyZ32: KEY, label: "Ana", peerWakes: true })] });
+    await user.click(screen.getByTestId("call-audio"));
+    expect(await screen.findByTestId("wake-call")).toHaveAttribute("data-state", "waking");
+    engine.update({ links: [linkView({ id: "link-a", peerPubKeyZ32: KEY, label: "Ana", peerWakes: true, blocked: true } as never)] });
+    await waitFor(() => expect(screen.queryByTestId("wake-call")).toBeNull());
+    expect(hook.hangUp).not.toHaveBeenCalled();
   });
 });
