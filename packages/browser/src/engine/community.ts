@@ -914,8 +914,7 @@ export class Communities {
     // member just removed (kept open for its farewell) or one leaving reaches nobody who stays. Counted, an admin who
     // removed the other member and left at once handed the role to a member it had no way to, which never got the
     // commit nor the removal's secret: it could not write, and nobody opening the link got in (agents#1664).
-    const others = new Set(s.others);
-    const edges = [...this.host.edges(groupId).entries()].filter(([key, id]) => others.has(key) && this.host.linkReady(id, 2));
+    const edges = this.readyMembers(groupId, s);
     if (!edges.length) throw new Error("Nobody in the group is connected right now to take your leave. Try again in a moment.");
     let next: string | undefined;
     if (s.isAdmin) {
@@ -1053,7 +1052,19 @@ export class Communities {
   }
 
   async remove(groupId: string, key: string): Promise<void> { await this.require(groupId).remove(key); }
-  async makeAdmin(groupId: string, key: string): Promise<void> { await this.require(groupId).transferAdmin(key); }
+  /**
+   * Hands the role on, as a leave does only with an edge to a member to carry it (`readyMembers`): with none, the `role`
+   * commit waited on this device while it already said I was no longer the admin, and every other member still took me
+   * for it, so nobody could act as the admin until I was back. A refusal the admin can try again on, said as the leave's.
+   */
+  async makeAdmin(groupId: string, key: string): Promise<void> {
+    const s = this.require(groupId);
+    // Only a hand-over that would go: the session's own refusals (not the admin, not a member, managing off) keep their
+    // words, and nothing asks to confirm the admin's turn for a commit that could not leave.
+    if (s.isAdmin && s.adminWork && s.others.includes(key) && !this.readyMembers(groupId, s).length)
+      throw new Error("Nobody in the group is connected right now to take the hand-over. Try again in a moment.");
+    await s.transferAdmin(key);
+  }
   async rotate(groupId: string): Promise<void> { await this.require(groupId).rotate(); }
   // Dated by the engine's clock, as the messages are (`send`): a member catching up gets the statement before the first
   // message dated after it.
@@ -1121,6 +1132,12 @@ export class Communities {
     const s = this.live.get(groupId)?.session;
     if (!s) throw new Error("Group not found");
     return s;
+  }
+
+  /** The ready edges to members still in the group (`others`): only these carry a leave or a hand-over to who stays. */
+  private readyMembers(groupId: string, s: CommunitySession): [string, string][] {
+    const others = new Set(s.others);
+    return [...this.host.edges(groupId).entries()].filter(([key, id]) => others.has(key) && this.host.linkReady(id, 2));
   }
 
   // -- the topology --------------------------------------------------------------------------

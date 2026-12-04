@@ -337,6 +337,7 @@
     "nameNext": "Up to {{max}} characters, on one line.",
     "needsGroupsNext": "Their app needs groups (an updated Ghostly).",
     "noLonger": "You are no longer in this group",
+    "nobodyForAdmin": "Nobody is online to take the hand-over",
     "nobodyForLeave": "Nobody is online to take your leave",
     "nobodyForLeaveNext": "Try again in a moment.",
     "notALink": "This is not a link to a group",

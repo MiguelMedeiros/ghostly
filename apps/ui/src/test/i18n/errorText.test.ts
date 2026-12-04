@@ -388,6 +388,7 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["The contact who invited you is not connected. Try again when they are.", `${BROWSER}/engine/groups.ts`],
   ["You are the admin and nobody else in the group is online to take over. Try again when a member is, or make someone the admin first.", `${BROWSER}/engine/groups.ts`],
   ["Nobody in the group is connected right now to take your leave. Try again in a moment.", `${BROWSER}/engine/community.ts`],
+  ["Nobody in the group is connected right now to take the hand-over. Try again in a moment.", `${BROWSER}/engine/community.ts`],
   ["Only the admin can share a link to the group", `${BROWSER}/engine/groups.ts`],
   ["This is not a link to a group", `${BROWSER}/engine/groups.ts`],
   ["There are no digits to confirm", `${BROWSER}/devices/enroll.ts`],

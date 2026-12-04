@@ -337,6 +337,7 @@
     "nameNext": "1行で{{max}}文字まで。",
     "needsGroupsNext": "相手のアプリはグループ対応（最新の Ghostly）が必要です。",
     "noLonger": "このグループのメンバーではなくなりました",
+    "nobodyForAdmin": "管理者の譲渡を受け取れるメンバーがオンラインにいません",
     "nobodyForLeave": "退出を受け付けるメンバーがオンラインにいません",
     "nobodyForLeaveNext": "しばらくしてから再試行してください。",
     "notALink": "これはグループのリンクではありません",

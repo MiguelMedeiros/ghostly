@@ -349,6 +349,7 @@
     "nameNext": "حتى {{max}} حرفًا، في سطر واحد.",
     "needsGroupsNext": "يحتاج تطبيقه إلى دعم المجموعات (Ghostly محدَّث).",
     "noLonger": "لم تعد في هذه المجموعة",
+    "nobodyForAdmin": "لا أحد متصل لاستلام تسليم الإشراف",
     "nobodyForLeave": "لا أحد متصل لتسجيل مغادرتك",
     "nobodyForLeaveNext": "حاول مجددًا بعد لحظة.",
     "notALink": "هذا ليس رابط مجموعة",

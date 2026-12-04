@@ -337,6 +337,7 @@
     "nameNext": "Hasta {{max}} caracteres, en una línea.",
     "needsGroupsNext": "Su app necesita grupos (un Ghostly actualizado).",
     "noLonger": "Ya no estás en este grupo",
+    "nobodyForAdmin": "Nadie está en línea para recibir la cesión de admin",
     "nobodyForLeave": "Nadie está en línea para registrar tu salida",
     "nobodyForLeaveNext": "Inténtalo en un momento.",
     "notALink": "Esto no es un enlace a un grupo",
