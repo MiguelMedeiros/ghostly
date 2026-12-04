@@ -5,7 +5,7 @@ import type { RoutineCard, TaskCard } from "@ghostly/core";
 import { useI18n } from "../contexts/I18nContext";
 import { faceCandidates, faceChoice, shownContactName, useFaceChoices, type ContactFace } from "../components/identities/contactFace";
 import type { MemberFaceOf } from "../components/chat/SenderAvatar";
-import { authorName, groupPath, memberPhoto } from "../lib/groups";
+import { authorName, groupPath, memberPhoto, othersName } from "../lib/groups";
 import { contactTag } from "../lib/publicKeyLabel";
 import { sameValue } from "../lib/sameValue";
 import { listShownSessions } from "../lib/storage";
@@ -273,7 +273,8 @@ export function useTaskBoard(): TaskBoardData {
       const session = sessions.find((s) => s.peerPubKeyB64 === link.peerPubKeyZ32);
       if (!session) continue;
       const shown = face(link);
-      const name = shownContactName({ nickname: session.label, face: shown, nick: session.nick ?? link.peerNick, fallback: t("common.unnamedContact", { key: contactTag(session.peerPubKeyB64) }) }).name;
+      // A contact who calls themselves "You" is quoted, as a group member is (`authorName`): their cards never read as mine.
+      const name = othersName(shownContactName({ nickname: session.label, face: shown, nick: session.nick ?? link.peerNick, fallback: t("common.unnamedContact", { key: contactTag(session.peerPubKeyB64) }) }).name, t);
       peerOf.set(link.id, { session, key: session.peerPubKeyB64, name, picture: shown?.photo ?? link.peerAvatar });
     }
     const known = new Set([...peerOf.keys(), ...groupOf.keys()]);
