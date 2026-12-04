@@ -107,7 +107,8 @@ export function CreateEscrowModal({ linkId, onClose }: CreateEscrowModalProps) {
     }
 
     const firstLine = trimmedTerms.split(/\r?\n/, 1)[0]?.trim() || trimmedTerms;
-    const derivedTitle = firstLine.slice(0, ESCROW_LIMITS.maxTitleChars);
+    // Cut in characters, as the card counts its title: a UTF-16 slice halves an emoji at the cut and fits half as many.
+    const derivedTitle = [...firstLine].slice(0, ESCROW_LIMITS.maxTitleChars).join("");
 
     setSubmitting(true);
     try {
