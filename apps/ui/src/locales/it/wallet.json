@@ -239,6 +239,8 @@
       "notEnoughAtOneMint": "Non ci sono abbastanza sats in un solo mint per questo prelievo.",
       "notEnoughAtOneMintMost": "Un prelievo è pagato da un solo mint, e il massimo che ne ha uno in grado di pagarlo è {{amount}} {{unit}}. Riduci l'importo.",
       "notEnoughAtOneMintNext": "Un prelievo è pagato da un solo mint. Riduci l'importo.",
+      "quoteExpired": "Quel preventivo è scaduto: commissioni e tassi cambiano.",
+      "quoteExpiredNext": "Controlla di nuovo il prelievo per averne uno nuovo.",
       "quoting": "Richiesta preventivo…",
       "recover": "Riprova / Recupera",
       "recovering": "Recupero in corso…",
