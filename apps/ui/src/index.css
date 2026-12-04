@@ -2025,12 +2025,16 @@ button[data-held] { opacity: 0.4; }
     bottom: calc(100% - var(--app-height, 100%));
     padding-bottom: 0;
   }
+  html[data-keyboard="true"] .chat-app-panel {
+    padding-bottom: 0;
+  }
 }
 @media (pointer: coarse) and (max-width: 767px) {
   /* Its `height: 100%` would win over `bottom`. */
   html[data-keyboard="true"] .chat-app-panel {
     bottom: calc(100% - var(--app-height, 100%));
     height: auto;
+    padding-bottom: 0;
   }
 }
 
