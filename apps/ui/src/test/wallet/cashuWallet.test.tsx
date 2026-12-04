@@ -681,7 +681,7 @@ describe("an engine error, in the app's language", () => {
     await user.click(screen.getByRole("button", { name: /^Pagar 300 sats de teste$/ }));
     await user.click(await screen.findByTestId("wallet-pay-confirm"));
     const notice = await screen.findByTestId("wallet-error");
-    expect(notice).toHaveTextContent("A mint recusou este pagamento Lightning" + "Nenhum sat saiu da sua carteira. Pode tentar de novo com segurança.");
+    expect(notice).toHaveTextContent("A mint recusou este pagamento Lightning" + "Seus sats de teste não saíram da sua carteira. Pode tentar de novo com segurança.");
     expect(notice).not.toHaveTextContent("no route");
     await user.click(screen.getByTestId("wallet-error-info"));
     expect(screen.getByTestId("wallet-error-details")).toHaveTextContent("The mint said: Lightning payment failed: no route");
@@ -690,7 +690,7 @@ describe("an engine error, in the app's language", () => {
   it("a Lightning payment the mint refused, on a chat request: no sats left, in Portuguese", () => {
     fakeEngine.setState({ links: [linkView()], wallet: { mints: [mint(TEST_MINT, 9_500)] }, payments: { "req-1": paymentView({ kind: "request", direction: "in", state: "failed", error: refused }) } });
     renderApp(<PaymentBubble paymentId="req-1" peerPubKey="peer" fallbackText="[a request]" />, { language: "pt" });
-    expect(screen.getByTestId("payment-state")).toHaveTextContent("A mint recusou este pagamento Lightning. Nenhum sat saiu da sua carteira.");
+    expect(screen.getByTestId("payment-state")).toHaveTextContent("A mint recusou este pagamento Lightning. Seus sats não saíram da sua carteira.");
     expect(screen.getByTestId("payment-state")).not.toHaveTextContent("no route");
   });
 

@@ -1200,6 +1200,37 @@ describe("errors in the app's language", () => {
     expect(errorText(lines[3], translators.ar, "testnet")).toContain("الـ sats تجريبية");
   });
 
+  // A Testnet Cashu card's ecash the mint's fee takes whole, its refused or unquoted Lightning payment and its Remove
+  // mint still said "sats" there.
+  it("the sats a Cashu card's ecash, Lightning or Remove mint refusal names are test sats on Testnet, in every language", () => {
+    const lines = [
+      engineText("ecashFeeTakesAll", { amount: "2" }),
+      engineText("ecashFeeTakesAll", { amount: "1" }),
+      engineText("lightningRefused", { reason: "Lightning payment failed: no route" }),
+      engineText("mintFailedQuote", { host: "testnut.cashu.space", reason: "internal error" }),
+      engineText("mintHoldsSats"),
+    ];
+    // The words as each line counts them: two (Arabic's dual), one, or no amount at all.
+    const counts = [2, 1, undefined, undefined, undefined];
+    for (const language of LANGUAGES) {
+      const translate = translators[language];
+      const test = translate("wallet.sats.testnet");
+      for (const [i, line] of lines.entries()) {
+        const words = counts[i] === undefined ? test : translate("wallet.sats.testnet", { count: counts[i] });
+        expect(errorText(line, translate, "testnet"), `${language}: ${line}`).toContain(words);
+        expect(errorText(line, translate, "mainnet"), `${language}: ${line}`).not.toContain(test);
+        expect(errorText(line, translate), `${language}: ${line}`).not.toContain("{{");
+      }
+    }
+    const en = translators.en;
+    expect(errorText(lines[0], en, "testnet")).toMatch(/^The mint keeps all 2 test sats of this ecash as its fee/);
+    expect(errorText(lines[1], en, "testnet")).toMatch(/^The mint keeps this ecash's 1 test sat as its fee/);
+    expect(errorText(lines[1], en)).toMatch(/^The mint keeps this ecash's 1 sat as its fee/);
+    expect(errorText(lines[2], en, "testnet")).toBe("The mint refused this Lightning payment. No test sats left your wallet. It's safe to try again.");
+    expect(errorText(lines[4], en, "testnet")).toBe("Move your test sats out of this mint before removing it");
+    expect(errorText(lines[4], en)).toBe("Move your sats out of this mint before removing it");
+  });
+
   it("the \"Error: \" String(error) adds on the way through the extension goes, and an unknown message stays as it came", () => {
     expect(rawError("Error: The Ghostly peer did not start. Reopen the extension to retry.")).toBe("The Ghostly peer did not start. Reopen the extension to retry.");
     expect(errorText(new Error("Error: Ghostly needs your permission to reach that local address"), translators.pt))
@@ -1260,7 +1291,7 @@ describe("the engine's known errors (@ghostly/core ENGINE_ERRORS)", () => {
 
   it("a mint's refusal of a Lightning payment says, in the language, that no sats left; its own words go behind the ⓘ (agents#2253)", () => {
     const raw = engineText("lightningRefused", { reason: "Lightning payment failed: no route" });
-    expect(problemText(new Error(raw), translators.pt)).toEqual({ tone: "error", title: "A mint recusou este pagamento Lightning", next: "Nenhum sat saiu da sua carteira. Pode tentar de novo com segurança.", detail: raw });
+    expect(problemText(new Error(raw), translators.pt)).toEqual({ tone: "error", title: "A mint recusou este pagamento Lightning", next: "Seus sats não saíram da sua carteira. Pode tentar de novo com segurança.", detail: raw });
     expect(problemText(new Error(raw), english)).toEqual({ tone: "error", title: "The mint refused this Lightning payment", next: "No sats left your wallet. It's safe to try again.", detail: raw });
     for (const language of LANGUAGES) expect(errorText(raw, translators[language]), language).not.toContain("no route");
   });
@@ -1268,7 +1299,7 @@ describe("the engine's known errors (@ghostly/core ENGINE_ERRORS)", () => {
   it("a mint that failed a quote or the faucet is named with the next step, in the language; its own words go behind the ⓘ", () => {
     const values = { host: "testnut.cashu.space", reason: "fetch failed (other side closed, UND_ERR_SOCKET) at https://testnut.cashu.space" };
     const quote = engineText("mintFailedQuote", values), faucet = engineText("mintFailedFaucet", values);
-    expect(problemText(new Error(quote), translators.pt)).toEqual({ tone: "error", title: "testnut.cashu.space não conseguiu aceitar este pagamento agora", next: "Nenhum sat saiu da sua carteira. Tente de novo mais tarde.", detail: quote });
+    expect(problemText(new Error(quote), translators.pt)).toEqual({ tone: "error", title: "testnut.cashu.space não conseguiu aceitar este pagamento agora", next: "Seus sats não saíram da sua carteira. Tente de novo mais tarde.", detail: quote });
     expect(problemText(new Error(faucet), english)).toEqual({ tone: "error", title: "testnut.cashu.space couldn't give test coins right now", next: "Try again later.", detail: faucet });
     for (const language of LANGUAGES) for (const raw of [quote, faucet]) expect(errorText(raw, translators[language]), language).not.toContain("UND_ERR");
   });
