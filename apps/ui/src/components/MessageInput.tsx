@@ -48,6 +48,7 @@ import { TranslatePreview } from "./composer/TranslatePreview";
 import { translationStale, useDraftTranslation, type ComposerTranslation, type DraftTranslationFailure } from "../hooks/useDraftTranslation";
 import { draftDirection, languageName } from "../lib/documentLanguage";
 import { carryMentions } from "../lib/translateDraft";
+import { chosenIn, type ChosenMention } from "../lib/parse/mentions";
 import { translateEnabled } from "../lib/translateFlag";
 import { isConvertibleVideo, prepareVideo, type PreparedVideo } from "../lib/videoSend";
 import { cancelConverting, claimFiles, converted, endConverting, endPreparing, releaseFiles, sayInChat, startConverting, startPreparing, useFilesOnTheirWay } from "../lib/filesOnTheirWay";
@@ -152,7 +153,8 @@ interface MessageInputProps {
 export interface SentTranslation { to: string; original: string }
 
 /** A message sent from the field, waiting for the one before it to go. */
-interface Outgoing { words: string; named: GroupMention[]; preview?: LinkPreview; translated?: SentTranslation }
+/** `originalNamed`: with a translation, the mentions of the draft it was made from, which is what comes back if refused. */
+interface Outgoing { words: string; named: GroupMention[]; preview?: LinkPreview; translated?: SentTranslation; originalNamed?: GroupMention[] }
 
 const DEFAULT_MAX = 500;
 const TOAST_DURATION = 5_000;
@@ -280,6 +282,7 @@ export function MessageInput({
   const editPickerRef = useRef(editPicker); editPickerRef.current = editPicker;
   const editPicks = editPicker.picked;
   const picker = edit ? editPicker : draftPicker;
+  const pickerRef = useRef(picker); pickerRef.current = picker;
   const pickedNow = draftPicker.chosen;
   // Translate what I send, this chat's choice on this device (the Translation sheet).
   const translatesSend = useTranslatesWhatISend(draftId);
@@ -480,13 +483,33 @@ export function MessageInput({
 
   /**
    * What could not go comes back to the field, before what is typed there now: the failed words, then those that waited
-   * behind them. Nothing is dropped. With the chat left meanwhile, it is its draft that gets them.
+   * behind them. Nothing is dropped. With the chat left meanwhile, it is its draft that gets them. The members each
+   * named come back with them, in their places, and so do those picked in what is there now.
    */
-  const giveBack = (words: string[]) => {
-    const back = (now: string) => [...words, now].filter((part) => part.trim()).join("\n");
-    if (mounted.current) { setText(back); return; }
+  const giveBack = (failed: { words: string; named: GroupMention[] }[]) => {
+    const back = (now: string, kept: ChosenMention[]) => {
+      const parts = [...failed, { words: now, named: [] }].filter((part) => part.words.trim());
+      const picks: ChosenMention[] = [];
+      let at = 0;
+      for (const part of parts) {
+        picks.push(...chosenIn(part.words, part.named).map((pick) => ({ ...pick, at: pick.at! + at })));
+        at += part.words.length + 1;
+      }
+      // What is there now was not sent: its picks are kept as they are, moved along by the words put before it.
+      const before = at - now.length - 1;
+      if (now.trim()) picks.push(...kept.map((pick) => pick.at === undefined ? pick : { ...pick, at: pick.at + before }));
+      return { text: parts.map((part) => part.words).join("\n"), picks };
+    };
+    if (mounted.current) {
+      const { text: words, picks } = back(textRef.current, pickerRef.current.chosen());
+      pickerRef.current.restore(words, picks);
+      setText(words);
+      return;
+    }
     const id = draftIdRef.current;
-    if (id) setSessionDraft(id, back(getSessionDraft(id)));
+    if (!id) return;
+    const { text: words, picks } = back(getSessionDraft(id), getSessionDraftMentions(id));
+    setSessionDraft(id, words, picks);
   };
 
   /**
@@ -509,7 +532,7 @@ export function MessageInput({
         }
         if (err) {
           // A translation comes back as the draft it was made from: sent from the field again, it would go as plain text.
-          const failed = outbox.current.splice(0).map((o) => o.translated?.original ?? o.words);
+          const failed = outbox.current.splice(0).map((o) => o.translated ? { words: o.translated.original, named: o.originalNamed ?? [] } : { words: o.words, named: o.named });
           if (mounted.current) showToast(err);
           giveBack(failed);
           return;
@@ -566,7 +589,9 @@ export function MessageInput({
     drafting.close();
     picker.reset();
     linkPreview.reset();
+    // Empty at once: a refusal that answers before the field renders again gives back the words, not them twice.
     setText("");
+    textRef.current = "";
     onTyping?.(false);
     if (draftId) setSessionDraft(draftId, "");
     if (textareaRef.current) textareaRef.current.style.height = "auto";
@@ -590,7 +615,8 @@ export function MessageInput({
     const named = carryMentions(text, picker.compose(text), words);
     // Already in that language: it goes as typed, with nothing to keep beside it. A draft holding a seed or a key is
     // not kept either, as it is not kept as a draft: only ecash is.
-    await queue({ words, named, preview: linkPreview.preview ?? undefined, ...(!shown.same && keepsOriginal(shown.source) && { translated: { to: shown.to, original: shown.source } }) });
+    await queue({ words, named, preview: linkPreview.preview ?? undefined, ...(!shown.same && keepsOriginal(shown.source) && {
+      translated: { to: shown.to, original: shown.source }, originalNamed: carryMentions(text, picker.compose(text), shown.source) }) });
   };
 
   /** Whether a draft sent translated keeps its original: not one holding a seed or a key (ecash is kept, as drafts keep it). */
@@ -627,7 +653,7 @@ export function MessageInput({
       const bytes = new TextEncoder().encode(words.trim()).length;
       if ((maxBytes && bytes > maxBytes) || (textBytes && bytes > textBytes)) return false;
       void queue({ words: words.trim(), named: carryMentions(source, named, words.trim()), preview: linkPreview.preview ?? undefined,
-        ...(keepsOriginal(source) && { translated: { to, original: source } }) });
+        ...(keepsOriginal(source) && { translated: { to, original: source }, originalNamed: named }) });
       return true;
     });
     return true;
