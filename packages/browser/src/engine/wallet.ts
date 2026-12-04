@@ -34,7 +34,7 @@ import { CashuOnchainSwapError, isTerminalOnchainSwapState } from "./cashuOnchai
 import { LazyCashuOnchain, loadCashuOnchain } from "./cashuOnchainLazy";
 import { AskBackoff } from "./askBackoff";
 import { INVOICE_PACE, nextInvoiceAsk } from "./invoicePace";
-import { BITCOIN_INVOICE_ON_TESTNET, fakesLightning, isTestMint, mintNetwork, mintUrlSpelling, paysItsOwnInvoices } from "../shared/mints";
+import { BITCOIN_INVOICE_ON_TESTNET, checkInvoiceNetwork, fakesLightning, isTestMint, mintNetwork, mintUrlSpelling, paysItsOwnInvoices } from "../shared/mints";
 import type {
   CashuInspection,
   MintInfoView,
@@ -1829,6 +1829,8 @@ export class CashuWallet {
     if (decoded.amountSat !== null && chosen !== undefined) throw new Error(MINT_QUOTE_MISMATCH);
     if (chosen !== undefined) assertAmount(chosen);
     const expected = decoded.amountSat ?? chosen!;
+    // A test-chain invoice is never quoted at the real mints, as no other Lightning source on Mainnet pays one.
+    if (network) checkInvoiceNetwork(network, decoded.network);
     // A Bitcoin invoice may be real money: test sats pay one only through a mint whose Lightning is known to be fake.
     if (decoded.network === "bitcoin" && mints.some((mint) => mintNetwork(mint) === "testnet")) {
       mints = mints.filter((mint) => mintNetwork(mint) === "mainnet" || fakesLightning(mint));
