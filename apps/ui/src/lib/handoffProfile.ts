@@ -176,6 +176,18 @@ async function digestOf(source: FileSource): Promise<string> {
   return digestText(hash.digest());
 }
 
+/** How many files' sizes a move's listing asks file storage for at once. */
+const SIZE_READS = 16;
+
+/** `work` on each of `items`, at most `limit` at once; the answers in the items' order. */
+async function atMost<T, R>(limit: number, items: readonly T[], work: (item: T) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  const run = async () => { while (next < items.length) { const i = next++; out[i] = await work(items[i]!); } };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, run));
+  return out;
+}
+
 /** A profile's files with their bytes on this device, and the rest of it as one part. */
 function profileSource(database: string): HandoffSource {
   let db: IDBDatabase | null = null;
@@ -191,10 +203,12 @@ function profileSource(database: string): HandoffSource {
     const [rows, states] = await Promise.all([wrap(tx.objectStore("files").getAll()), wrap(tx.objectStore("fileState").getAll())]) as [StoredFile[], Partial<StoredFile>[]];
     const state = new Map(states.map((value) => [value.id, value]));
     const found = new Map<string, { file: HandoffFile; source: FileSource }>();
-    for (const row of rows) {
-      const file = { ...row, ...state.get(row.id) } as StoredFile;
-      if (!file.blob && !file.bytes) continue;
-      const source = await fileSource(file, database, false, async () => peer).catch(() => null);
+    const withBytes = rows.map((row) => ({ ...row, ...state.get(row.id) }) as StoredFile).filter((file) => file.blob || file.bytes);
+    // Each size is a round trip to file storage (the OPFS worker, Desktop's IPC): one at a time, 1,000 files took about 2 s
+    // in Chromium at Move, at pass 1 and again at pass 2 while this device is frozen; 16 at a time, 0.35 s (bug hunt, 2026-12-04).
+    const sources = await atMost(SIZE_READS, withBytes, (file) => fileSource(file, database, false, async () => peer).catch(() => null));
+    for (const [i, file] of withBytes.entries()) {
+      const source = sources[i];
       if (!source) continue;
       // The stored digest when there is one (checked when the file was received or staged), else read and hashed once. A
       // group file's digest is its author's from the announcement on, before any byte came: until its bytes passed it
