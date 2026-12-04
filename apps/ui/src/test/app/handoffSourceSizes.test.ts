@@ -23,7 +23,8 @@ function slowSizes() {
     append: async (id: string, _offset: number, bytes: Uint8Array) => { files.set(`${space}/${id}`, bytes); },
     size: async (id: string) => {
       reads.now += 1; reads.total += 1; reads.most = Math.max(reads.most, reads.now);
-      await new Promise((resolve) => setTimeout(resolve, 1));
+      // Later records answer first, so a listing that kept the answers in arrival order would show it.
+      await new Promise((resolve) => setTimeout(resolve, 40 - Number(/f(\d+)$/.exec(id)?.[1] ?? 0)));
       reads.now -= 1;
       return files.get(`${space}/${id}`)?.length ?? null;
     },
@@ -83,18 +84,22 @@ describe("a move lists the giver's files", () => {
     expect(opfs.reads.most).toBe(16);
   });
 
-  it("still lists a file whose size read fails as not here, and the rest", async () => {
+  it("still lists the files after one whose size read fails, in their order", async () => {
     const space = opfs.store.forSpace!(GIVER);
-    const bytes = Uint8Array.of(1, 2, 3);
-    await space.append("link1-in-a", 0, bytes);
-    const row = (id: string) => ({ id, linkId: "link1", direction: "in", bytes: "opfs", digest: digestText(sha256(bytes)), createdAt: 1, metadata: { name: "a", size: 3, mime: "image/jpeg", timestamp: 1 } });
-    await profileDatabase(GIVER, [row("link1-in-a"), row("link1-in-gone")]);
+    const rows: object[] = [], expected: { id: string; size: number; sha256: string }[] = [];
+    for (let n = 0; n < 20; n++) {
+      const id = `link1-in-f${String(n).padStart(2, "0")}`, bytes = Uint8Array.from({ length: 3 + n }, (_, i) => (i + n) % 251);
+      await space.append(id, 0, bytes);
+      rows.push({ id, linkId: "link1", direction: "in", bytes: "opfs", digest: digestText(sha256(bytes)), createdAt: n, metadata: { name: `${n}`, size: bytes.length, mime: "image/jpeg", timestamp: n } });
+      if (n > 0) expected.push({ id, size: bytes.length, sha256: digestText(sha256(bytes)) });
+    }
+    await profileDatabase(GIVER, rows);
     const size = opfs.store.forSpace!;
     vi.spyOn(opfs.store, "forSpace").mockImplementation((other: string) => {
       const view = size(other);
-      return { ...view, size: async (id: string) => { if (id === "link1-in-gone") throw new Error("No such file"); return view.size(id); } } as FileBytes;
+      return { ...view, size: async (id: string) => { if (id === "link1-in-f00") throw new Error("No such file"); return view.size(id); } } as FileBytes;
     });
 
-    expect(await handoffProfileHost("1.17.1", "web").source(GIVER).files()).toEqual([{ id: "link1-in-a", size: 3, sha256: digestText(sha256(bytes)) }]);
+    expect(await handoffProfileHost("1.17.1", "web").source(GIVER).files()).toEqual(expected);
   });
 });
