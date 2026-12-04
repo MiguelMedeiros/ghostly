@@ -455,11 +455,15 @@ function liveNeverCame(ctx: ApiContext, linkId: string, ref: string, error: unkn
   return new CliError("timeout", `${error.message}. ${why.charAt(0).toUpperCase()}${why.slice(1)}`);
 }
 
-/** The apps' note that this device's clock seems to be off by `ms` (positive: ahead), to the minute or past ninety the hour. */
+/**
+ * The apps' note that this device's clock seems to be off by `ms` (positive: ahead), to the minute or past ninety the
+ * hour: the rounding of `clockOffAmount` in apps/ui/src/lib/clockOff.ts (the CLI cannot import it; keep the two alike).
+ * Built in the daemon, the device whose clock is off, so its platform picks the advice.
+ */
 function clockOffWords(ms: number): string {
   const minutes = Math.max(1, Math.round(Math.abs(ms) / 60_000));
   const [value, unit] = minutes >= 90 ? [Math.round(minutes / 60), "hour"] : [minutes, "minute"];
-  return `This device's clock seems to be off by about ${value} ${unit}${value === 1 ? "" : "s"} (${ms > 0 ? "ahead" : "behind"}). Chats may be slow to connect: set the date and time to automatic (timedatectl set-ntp true)`;
+  return `This device's clock seems to be off by about ${value} ${unit}${value === 1 ? "" : "s"} (${ms > 0 ? "ahead" : "behind"}). Chats may be slow to connect: set the date and time to automatic${process.platform === "linux" ? " (timedatectl set-ntp true)" : " in this device's settings"}`;
 }
 
 const METHODS: Record<string, Method> = {

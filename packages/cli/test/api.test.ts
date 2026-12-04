@@ -1141,8 +1141,11 @@ describe("status", () => {
     node.getState = () => ({ ...was(), transport: { protocol: "p", relays: [], ...(clockOffMs !== undefined && { clockOffMs }) } }) as unknown as EngineState;
     expect(await callApi(ctx, "status", {})).toMatchObject({
       clockOffMs: 1_799_704,
-      warning: "This device's clock seems to be off by about 30 minutes (ahead). Chats may be slow to connect: set the date and time to automatic (timedatectl set-ntp true)",
+      warning: expect.stringMatching(/^This device's clock seems to be off by about 30 minutes \(ahead\)\. Chats may be slow to connect: set the date and time to automatic/),
     });
+    // Minutes up to ninety, as the apps' `clockOffAmount` says them.
+    clockOffMs = 75 * 60_000;
+    expect((await callApi(ctx, "status", {}) as { warning: string }).warning).toMatch(/^This device's clock seems to be off by about 75 minutes \(ahead\)\. /);
     clockOffMs = -2 * 3_600_000;
     expect((await callApi(ctx, "status", {}) as { warning: string }).warning).toMatch(/^This device's clock seems to be off by about 2 hours \(behind\)\. /);
     clockOffMs = undefined;
