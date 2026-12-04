@@ -66,7 +66,8 @@ const keep = (verb: string) => (verb[0] === verb[0].toUpperCase() ? "Keep" : "ke
  */
 const APP_WORDS: [RegExp, (...m: string[]) => string][] = [
   [/press Check/g, () => "finish it with the last step"],
-  [/\b(paste|copy) (it|the [\w ]+?) into Ghostly/gi, (_, verb, what) => `${keep(verb)} ${what} for the last step`],
+  // What is pasted never runs past an "and": Electrum's "copy the Signature and paste it into Ghostly" keeps its copy.
+  [/\b(paste|copy) (it|the (?:(?! and )[\w ])+?) into Ghostly/gi, (_, verb, what) => `${keep(verb)} ${what} for the last step`],
   [/\b(paste) (?=what it prints|the whole signature it prints|the <file>\.sig it writes)/gi, (_, verb) => `${keep(verb)} `],
 ];
 const inCliWords = (text: string) => APP_WORDS.reduce((t, [pattern, words]) => t.replace(pattern, words), text);
@@ -279,9 +280,22 @@ export const IDENTITY_METHODS: Record<string, Method> = {
     if (!subject) throw noSubject(p);
     const { draftId, binding } = await begin(ctx, p, subject, params);
     const statement = identityStatement(binding);
+    const steps = signer.instructions(statement);
+    // A tool's steps with nothing to run or sign say why it cannot (a wallet and an address type it does not sign for):
+    // the app shows that beside its picker, the CLI refuses with the signers that can, and keeps no draft.
+    const signs = (i: SignerInstructions) => i.steps.some((s) => s.copy);
+    if (signer.kind === "external-tool" && !signs(steps)) {
+      try { await node(ctx).cancelIdentityProof({ draftId }); } catch { /* already gone */ }
+      const can = p.signers.filter((s) => {
+        if (s.kind !== "external-tool" || s.id === signer.id || !headless(s)) return false;
+        try { return signs(s.instructions(statement)); } catch { return false; }
+      });
+      const reason = inCliWords(steps.steps[0]?.text ?? `${signer.label} cannot make this proof`).replace(/\.$/, "");
+      throw new CliError("unavailable", `${reason}${can.length ? ` (here: --signer ${can.map((s) => s.id).join(" or ")})` : ""}`);
+    }
     while (drafts.size >= IDENTITY_MAX_DRAFTS) drafts.delete(drafts.keys().next().value!);
     drafts.set(draftId, { draftId, provider: p.id, signer: signer.id, binding, createdAt: Date.now() });
-    return { done: false, draft: draftId, provider: p.id, signer: signer.id, statement: statement.text, instructions: instructionsJson(signer, signer.instructions(statement), draftId),expiresInSeconds: IDENTITY_DRAFT_TTL_MS / 1000 };
+    return { done: false, draft: draftId, provider: p.id, signer: signer.id, statement: statement.text, instructions: instructionsJson(signer, steps, draftId),expiresInSeconds: IDENTITY_DRAFT_TTL_MS / 1000 };
   },
 
   /** Finishes a two-step proof: what the tool printed (external-tool), or nothing (publish: the engine looks it up). */

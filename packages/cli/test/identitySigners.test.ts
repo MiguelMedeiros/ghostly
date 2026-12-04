@@ -476,7 +476,8 @@ describe("identity signers on Node", () => {
       const SUBJECTS: Record<string, string[]> = {
         ssh: [`SHA256:${"A".repeat(43)}`], "ssh-github": ["octocat"], "ssh-gitlab": ["someone"], openpgp: ["A".repeat(40)], domain: ["example.com"],
         did: ["did:web:example.com", "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK"],
-        bitcoin: ["bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq", "1BvBMSEYstWetqTFn5Au4m4GBg7xJaNVN2"],
+        // A legacy 1… address too: Bitcoin Core, Electrum and Trezor Suite sign only those.
+        bitcoin: ["bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq", "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"],
       };
       const seen: string[] = [];
       for (const p of IDENTITY_PROVIDERS) for (const s of p.signers) {
@@ -493,6 +494,32 @@ describe("identity signers on Node", () => {
       }
       expect(new Set(seen)).toEqual(new Set(["ssh/ssh-keygen", "ssh-github/ssh-keygen", "ssh-gitlab/ssh-keygen", "openpgp/gpg", "openpgp/gpg-keys-openpgp-org", "domain/dns", "domain/https",
         "did/sign", "did/file", "did/service", "bitcoin/sparrow", "bitcoin/bitcoin-core", "bitcoin/electrum", "bitcoin/coldcard", "bitcoin/trezor", "bitcoin/other"]));
+    });
+
+    /**
+     * A wallet that cannot sign for the address (Bitcoin Core, Electrum or Trezor Suite and a bc1q… one) answered a draft, exit 0,
+     * whose last step said to finish it with "what you kept": there was nothing to sign, and the draft held one of the
+     * daemon's four places. The app shows the wallet's reason beside its picker; the CLI has none, so it refuses, with the
+     * signers that can.
+     */
+    it("a wallet that cannot sign for the address is refused before any draft, naming the signers that can", async () => {
+      const { ctx, node } = fake();
+      node.beginIdentityProof.mockImplementation(async ({ provider, subject }: { provider: string; subject: string }) => ({
+        draftId: "cannot", binding: { v: 1, provider, subject, key: "y".repeat(52), issuedAt: 1_800_000_000, expiresAt: 1_800_086_400, nonce: "A".repeat(22) },
+      }));
+      for (const [signer, name] of [["bitcoin-core", "Bitcoin Core"], ["electrum", "Electrum"], ["trezor", "Trezor Suite"]]) {
+        node.cancelIdentityProof.mockClear();
+        await expect(callApi(ctx, "identity.add", { provider: "bitcoin", subject: "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq", signer })).rejects.toMatchObject({
+          code: "unavailable",
+          message: `${name} cannot sign for a native SegWit (bc1q…) address in a format Ghostly accepts. Try Sparrow Wallet or COLDCARD, or another wallet that signs BIP-322 (here: --signer sparrow or coldcard or other)`,
+        });
+        expect(node.cancelIdentityProof, signer).toHaveBeenCalledWith({ draftId: "cannot" });
+      }
+      // The same wallet with an address it signs for goes on as before.
+      await expect(callApi(ctx, "identity.add", { provider: "bitcoin", subject: "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa", signer: "bitcoin-core" })).resolves.toMatchObject({ done: false, signer: "bitcoin-core" });
+      // Its copy stays a copy: the CLI's words ran from "copy" to "into Ghostly" across the "and".
+      const electrum = await callApi(ctx, "identity.add", { provider: "bitcoin", subject: "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa", signer: "electrum" }) as { instructions: { steps: { text: string }[] } };
+      expect(electrum.instructions.steps.map((s) => s.text)).toContain("Paste the statement into Message, click Sign, copy the Signature and keep it for the last step.");
     });
   });
 
