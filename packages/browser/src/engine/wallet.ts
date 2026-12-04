@@ -1822,6 +1822,8 @@ export class CashuWallet {
     let room = 0;
     const decoded = decodeBolt11(invoice);
     if (!decoded) throw new Error("That is not an invoice this wallet can pay");
+    // As a Lightning card's quote: an expired invoice is never quoted, its melt would set coins aside for nothing.
+    if (decoded.expiresAt * 1000 < Date.now()) throw engineError("invoiceExpired");
     if (decoded.amountSat === null && chosen === undefined) throw new Error("Invoices without an amount are not supported");
     // An invoice that names its amount is paid for that amount, whatever is asked.
     if (decoded.amountSat !== null && chosen !== undefined) throw new Error(MINT_QUOTE_MISMATCH);
@@ -1899,6 +1901,8 @@ export class CashuWallet {
     if (!shown || quote.quote !== quoteId || quoteMismatch(quote, shown.request, shown.amount) || (outlay ?? needed) > shown.amount + shown.feeReserve) {
       throw new Error(MINT_QUOTE_MISMATCH);
     }
+    // The invoice expired since its quote was shown: refused as the quote would refuse it, before any coin moves.
+    if ((decodeBolt11(shown.request)?.expiresAt ?? Infinity) * 1000 < Date.now()) throw engineError("invoiceExpired");
     // Coins another payment took since the quote was shown: said as the quote would have said it.
     if (outlay === undefined) {
       const room = roomAt(wallet, proofs, quote.fee_reserve.toNumber());
