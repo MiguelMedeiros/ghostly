@@ -2,6 +2,7 @@ import { appendFileSync, mkdtempSync, readFileSync, statSync, truncateSync, writ
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { refusedRow } from "@ghostly/browser/shared/refusals";
 import type { EngineState, LinkView, StoredMessage } from "@ghostly/browser/shared/types";
 import { EventHub, JOURNAL_KEEP_BYTES, JOURNAL_MAX_BYTES, SEEN_KEEP_MS, type GhostlyEvent } from "../src/events";
 import { Allowlist, toTurn } from "../src/listen";
@@ -181,6 +182,22 @@ describe("the event stream", () => {
       ["chat.announced", "Bot"],
     ]);
     expect(toTurn(events[1]!)).toMatchObject({ untrusted: { text: "👋 I just joined" } });
+  });
+
+  it("the line this app writes when it refused a contact's payment is chat.notice, not their message, and starts no turn", async () => {
+    const { h, events } = await hub("refused.jsonl");
+    h.baseline(state([link("c1")]), new Map([["c1", []]]));
+    const refused = refusedRow({ amount: 21, network: "testnet", reason: "The mint did not answer" });
+    h.sink.post({ kind: "messages", linkId: "c1", messages: [
+      message("c1", "peer_5_refused", refused),
+      message("c1", `peer_spent_${"a".repeat(32)}`, refusedRow({ reason: "This ecash was already spent somewhere else" })),
+      // The contact's own words that read like that line are their message.
+      message("c1", "peer_6", { text: refused.text }),
+    ] });
+    expect(events.map((e) => e.type)).toEqual(["chat.notice", "chat.notice", "message.received"]);
+    expect(events[0]).toMatchObject({ id: "chat.notice:c1:peer_5_refused", chat: "c1", notice: { type: "paymentRefused", amount: 21, network: "testnet", reason: "The mint did not answer" }, message: { id: "peer_5_refused" } });
+    expect(events[1]).toMatchObject({ notice: { type: "paymentRefused", reason: "This ecash was already spent somewhere else" } });
+    expect(events.map(toTurn).map(Boolean)).toEqual([false, false, true]);
   });
 
   it("reports the same events from only what changed as from the whole history, a deletion included", async () => {
