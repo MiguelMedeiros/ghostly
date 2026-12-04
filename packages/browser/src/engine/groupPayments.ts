@@ -127,8 +127,11 @@ function noteFor(notes: ReadonlyMap<string, GroupPayNote>, id: string, initiator
   return { key, current: note && key !== id ? { ...note, id } : note };
 }
 
-/** Where a desk record sits in a group, if it does: the group, and the member at the other end (none for a request to all). */
-export interface Placement { groupId: string; me: string; peer?: string }
+/**
+ * Where a desk record sits in a group, if it does: the group, and the member at the other end (none for a request to all).
+ * `since`: when my membership there began, by this device's clock (`GroupPaymentsHost.membership`), when the host says.
+ */
+export interface Placement { groupId: string; me: string; peer?: string; since?: number }
 
 const federationOf = (p: PaymentView): string | undefined => p.federation ?? p.federations?.[0];
 /** A request's `mint` is where its invoice was paid in (a Cashu mint's Lightning, `onLightningPaid`), not how it was asked. */
@@ -143,6 +146,16 @@ const testOf = (p: PaymentView, federationNetwork: (federation: string) => strin
   if (federation) { const network = federationNetwork(federation); return !!network && network !== "bitcoin"; }
   return p.mint ? isWorthlessMint(p.mint) : p.mints?.length ? p.mints.every(isWorthlessMint) : false;
 };
+
+/**
+ * Whether an invoice this device paid (`paidHere`) was paid in the membership `at` is in: a request I paid in an earlier
+ * one under this id (left, and joined again by the link: the pay chat keeps its id) has no payment record of mine for
+ * `placement` to date, and said now it would name my new key as its payer. When I paid it is this device's clock, as
+ * the membership's date is; the request's own date is its sender's. A record paid before that was kept: paid in this
+ * membership when I said so already under my key now (never taken back), else when its sender dated it in it.
+ */
+const paidHereNow = (p: PaymentView, at: Placement, said: boolean): boolean =>
+  at.since === undefined || (p.paidHereAt !== undefined ? p.paidHereAt >= at.since : said || p.createdAt >= at.since);
 
 /**
  * What this device says about one of its own payments in a group, or null when it says nothing (not a group's,
@@ -169,9 +182,9 @@ export function authoredNote(p: PaymentView, at: Placement, all: readonly Paymen
   if (p.kind === "request" && p.direction === "in") {
     // Someone's request: I say I paid it once my payment is out (ecash sent, a reviewed payment, an invoice paid
     // here), and take that back when it came back. Nothing while I have not paid it.
-    const paid = (p.paidHere && (p.lightningPending || p.state === "settled"))
-      || all.some(x => x.kind === "payment" && x.direction === "out" && x.requestId === p.id && (x.state === "pending" || x.state === "settled"));
     const said = current?.mine?.k === "req" && current.mine.by === at.me && current.mine.st === "sent";
+    const paid = (p.paidHere && (p.lightningPending || p.state === "settled") && paidHereNow(p, at, said))
+      || all.some(x => x.kind === "payment" && x.direction === "out" && x.requestId === p.id && (x.state === "pending" || x.state === "settled"));
     if (!paid && !said) return null;
     return { ...base, k: "req", f: current && current.from === "*" ? "*" : at.me, to: at.peer, st: paid ? "sent" : "closed", by: at.me };
   }
@@ -469,11 +482,12 @@ export class GroupPayments {
     // another group's): said now, it would come back under my new key, to members who never were in it. Only my own
     // records go by this: their date is this device's clock, as the membership's is; a received one bears its sender's.
     const current = (m: ReturnType<GroupPaymentsHost["membership"]>) => !!m && !(p.direction === "out" && m.since !== undefined && p.createdAt < m.since);
-    if (p.group) { const m = membership(p.group); return current(m) ? { groupId: p.group, me: m!.me } : undefined; }
+    const since = (m: NonNullable<ReturnType<GroupPaymentsHost["membership"]>>) => (m.since !== undefined ? { since: m.since } : {});
+    if (p.group) { const m = membership(p.group); return current(m) ? { groupId: p.group, me: m!.me, ...since(m!) } : undefined; }
     const edge = edgeOf(p.linkId);
     if (!edge) return undefined;
     const m = membership(edge.groupId);
-    return current(m) ? { groupId: edge.groupId, me: m!.me, peer: edge.member } : undefined;
+    return current(m) ? { groupId: edge.groupId, me: m!.me, peer: edge.member, ...since(m!) } : undefined;
   }
 
   private async load(groupId: string): Promise<Map<string, GroupPayNote>> {

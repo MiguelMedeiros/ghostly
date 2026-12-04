@@ -878,6 +878,11 @@ export interface StoredPayment {
   /** Requests we pay: this device paid it over Lightning (the payee's wallet cannot say who paid an invoice). */
   paidHere?: boolean;
   /**
+   * Requests we pay: when this device last set out to pay it over Lightning (`paidHere`), by its own clock, so a group
+   * says it paid only in the membership it paid in (`authoredNote`). Absent on a record paid before this was kept.
+   */
+  paidHereAt?: number;
+  /**
    * Requests we pay: the payee said it is paid (its `pay-res` ok), so its wallet has seen the money and our receipts
    * for it (on-chain, Ark, Bark, Spark, USDT) are not said again when the chat reconnects. Absent: not heard yet, or a
    * record from before this was kept (see `PaymentDesk.receiptOwed`).
