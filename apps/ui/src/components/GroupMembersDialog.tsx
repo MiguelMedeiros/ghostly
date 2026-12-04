@@ -346,7 +346,7 @@ const MemberRow = memo(function MemberRow({ member: m, focused, out, viaHub, pho
         {(m.me || m.nick) && <span dir="ltr" data-testid="group-member-key" className="shrink-0 font-mono text-[10px] text-text-muted">{publicKeyLabel(m.key)}</span>}</span>
       {status && <span className="block truncate text-[11px] text-text-muted" data-testid="group-member-status">{status}</span>}
       {/* A whole phrase under the status: "2 missing" beside a name read as two members missing, its meaning only in a tooltip. */}
-      {m.missing > 0 && <span className="block text-[11px] text-warn-ink" data-testid="group-member-missing">{t(m.missing === 1 ? "group.members.missingOne" : "group.members.missing", { count: m.missing })}</span>}
+      {!out && m.missing > 0 && <span className="block text-[11px] text-warn-ink" data-testid="group-member-missing">{t(m.missing === 1 ? "group.members.missingOne" : "group.members.missing", { count: m.missing })}</span>}
     </span>
     {m.role === "admin" && <span className="rounded-full bg-accent/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-accent">{t("group.members.admin")}</span>}
     {m.hub && <span data-testid="group-member-hub" className="rounded-full bg-surface-alt px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-text-secondary">{t("group.hubs.badge")}</span>}
