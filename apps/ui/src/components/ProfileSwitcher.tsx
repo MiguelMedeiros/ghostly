@@ -46,17 +46,29 @@ export function ProfileSwitcherMenu({ variant, glances, onClose }: {
   useLayoutEffect(() => {
     const menu = menuRef.current;
     if (variant !== "popover" || !menu) return;
+    const parent = menu.offsetParent;
     const fit = () => {
       const bar = menu.offsetParent?.getBoundingClientRect();
       if (!bar) return;
       menu.style.maxHeight = `${Math.max(0, Math.floor(bar.top - safeAreaInsets().top - POPOVER_GAP - POPOVER_MARGIN))}px`;
     };
     fit();
+    const observer = typeof ResizeObserver === "function" && parent ? new ResizeObserver(fit) : null;
+    if (parent) observer?.observe(parent);
     window.addEventListener("resize", fit);
-    return () => window.removeEventListener("resize", fit);
+    window.visualViewport?.addEventListener("resize", fit);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", fit);
+      window.visualViewport?.removeEventListener("resize", fit);
+    };
   }, [variant, others.length]);
   // The most likely next step has focus: the first other profile, or adding one (past this profile and its status).
-  useEffect(() => { items()[2]?.focus(); }, []);
+  useEffect(() => {
+    const target = items()[2];
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView?.({ block: "nearest" });
+  }, []);
   // Back (Android's back gesture) closes it alone, as every other menu and sheet.
   useBackCloses(() => onClose());
   useEffect(() => {
@@ -89,9 +101,9 @@ export function ProfileSwitcherMenu({ variant, glances, onClose }: {
   const nickname = settings.defaultNickname || t("common.anonymous");
 
   const menu = (
-    <div ref={menuRef} role="menu" aria-label={t("profileSwitcher.title")} data-testid="profile-switcher" onKeyDown={onKeyDown}
+    <div ref={menuRef} role="menu" aria-label={t("profileSwitcher.title")} data-testid="profile-switcher" data-app-height={variant === "sheet" ? "" : undefined} onKeyDown={onKeyDown}
       className={variant === "sheet"
-        ? "profile-switcher-sheet fixed inset-x-0 bottom-0 z-50 rounded-t-2xl border-t border-border bg-panel-header pt-2 pl-[max(0.5rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] pb-safe shadow-2xl"
+        ? "profile-switcher-sheet fixed inset-x-0 bottom-[calc(100%-var(--app-height,100%))] !max-h-[min(80dvh,calc(var(--app-height,100dvh)-env(safe-area-inset-top)-1rem))] z-50 rounded-t-2xl border-t border-border bg-panel-header pt-2 pl-[max(0.5rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] pb-safe [[data-keyboard=true]_&]:!pb-2 shadow-2xl"
         : "profile-switcher-popover absolute left-2 right-2 bottom-full mb-1 z-50 max-w-80 overflow-y-auto overscroll-contain rounded-xl border border-border bg-panel-header p-1.5 shadow-2xl"}>
       {variant === "sheet" && <div aria-hidden="true" className="mx-auto mb-2 mt-0.5 h-1 w-9 rounded-full bg-border-bright" />}
       <div className="flex items-center justify-between gap-2 px-3 pt-1 pb-1.5">
