@@ -880,6 +880,9 @@ export function GroupChat() {
   const invited = !!group.invitation && !group.invitation.viaLink;
   // A member invited back keeps what was said while they were in (the engine gives such a group no status).
   const invitedFresh = invited && !group.status && rawMessages.length === 0;
+  // Not a member yet (a contact's invitation, a first knock through a link): the engine knows no member, so nothing opens
+  // a member list (it read "0 members" under "Waiting to be let in").
+  const noMembers = invited || joiningByLink;
   const noTimeline = joiningByLink || invitedFresh;
   const knockingAgain = !!group.invitation?.viaLink && !!group.status;
   const waitingWith = group.invitation?.waiting ?? 0;
@@ -967,8 +970,8 @@ export function GroupChat() {
         <div className="flex items-center gap-3 max-md:gap-[6px] min-w-0">
           {back}
           {/* With a picture, the avatar opens it large; without one, the members, as the line under the name does. A contact's
-              invitation has no member yet (the engine knows only the count the card says): its avatar and line open nothing. */}
-          {invited ? <GroupAvatar picture={group.picture} size={40} glyph={20} testId="group-avatar" className="bg-accent/15" />
+              invitation or a first knock through a link has no member yet: its avatar and line open nothing. */}
+          {noMembers ? <GroupAvatar picture={group.picture} size={40} glyph={20} testId="group-avatar" className="bg-accent/15" />
           : <button ref={avatarButton} onClick={() => (group.picture ? setViewingPicture(true) : setShowMembers(true))} data-testid="group-avatar-open"
             className={`relative rounded-full shrink-0 max-md:p-[2px] ${group.picture ? "cursor-zoom-in" : ""}`}
             {...(group.picture ? { "aria-label": t("common.viewPhoto", { name: isolate(group.name || t("group.chat.unnamed")) }) } : { title: t("group.chat.membersButton"), "aria-label": t("group.chat.membersButton") })}>
@@ -980,7 +983,7 @@ export function GroupChat() {
                   screen's heading, as a menu page's title is (layout/Page.tsx), focusable by the page alone, never by Tab. */}
               <h1 ref={headingRef} tabIndex={-1} dir="auto" className="text-[15px] font-normal m-0 leading-tight truncate text-text-primary outline-none" data-testid="group-name">{group.name || t("group.chat.unnamed")}</h1>
             </div>
-            {invited ? <p data-testid="group-members" className="m-0 max-w-full text-xs text-text-muted truncate">{subtitle}</p>
+            {noMembers ? <p data-testid="group-members" className="m-0 max-w-full text-xs text-text-muted truncate">{subtitle}</p>
             // On a phone where a tap lands reaches up over the name: the line alone is 24px tall, under a thumb's 44px. The
             // cut with … is inside it, so it does not clip that taller area.
             : <button onClick={() => setShowMembers(true)} data-testid="group-members" className="relative block max-w-full text-start text-xs text-text-muted hover:text-accent cursor-pointer max-md:min-h-[24px] max-md:min-w-[44px] max-md:before:absolute max-md:before:inset-x-0 max-md:before:bottom-0 max-md:before:-top-[20px] max-md:before:content-['']">
@@ -1012,7 +1015,7 @@ export function GroupChat() {
             <Menu testId="group-options-menu" open={menuOpen} onClose={closeMenu} anchorRef={menuRef} focusFirst>
               {canShare && phoneHeader && <MenuItem testId="group-share" title={t("group.chat.shareHint")} onClick={() => { closeMenu(); void openShare(); }}>{t("group.chat.shareLink")}</MenuItem>}
               {/* Not on a group not joined: it has no member list yet, and nothing comes from it to mute. */}
-              {!invited && <MenuItem onClick={() => { setShowMembers(true); closeMenu(); }}>{t("group.menu.members")}</MenuItem>}
+              {!noMembers && <MenuItem onClick={() => { setShowMembers(true); closeMenu(); }}>{t("group.menu.members")}</MenuItem>}
               {!invited && <MuteMenuItem chat={groupChat(group.id)} onChoose={() => { closeMenu(); setShowMute(true); }} onDone={closeMenu} />}
               {!invited && <TranslateMenuItem chat={groupChat(group.id)} onChoose={() => { closeMenu(); setShowTranslate(true); }} />}
               {!invited && <FolderMenuItem chat={groupChat(group.id)} onChoose={() => { closeMenu(); setShowFolders(true); }} />}
