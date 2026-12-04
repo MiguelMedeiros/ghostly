@@ -135,5 +135,7 @@ export function useMentionPicker({ mentions, text, setText, textareaRef, caretRe
     chosen: chosenNow,
     /** After a send: nothing chosen any more. */
     reset: () => { setChosen([]); setQuery(null); },
+    /** Words put back in the field (a send refused): these are what they pick, already placed in them. */
+    restore: (value: string, picks: ChosenMention[]) => { seen.current = value; setChosen(picks); setQuery(null); },
   };
 }
