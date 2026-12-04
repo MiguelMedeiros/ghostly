@@ -174,6 +174,12 @@ describe("the hop count", () => {
     expect(forwardKind(row({ id: "peer_5", text: refused.text }))).toBe("text");
     expect(forwardKind(row({ text: "👋 Alice joined" }))).toBe("text");
   });
+
+  it("forwards my group message in a joined line's words: a group's page draws it as a message", () => {
+    const row = (fields: Partial<StoredMessage>): StoredMessage => ({ linkId: "group:g", id: "x", text: "hi", sender: "me", timestamp: 1, via: "datalink", ...fields });
+    expect(forwardKind(row({ text: "👋 Bob joined" }))).toBe("text");
+    expect(forwardKind(row({ sender: "peer", text: "👋 Bob joined", joinLine: true }))).toBe("text");
+  });
 });
 
 describe("a group file", () => {
