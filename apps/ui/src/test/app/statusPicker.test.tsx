@@ -226,6 +226,25 @@ describe("the status picker in the account menu", () => {
     expect(statusEndText(new Date(2026, 10, 9, 23, 0).getTime(), "en", NOW)).toMatch(/^11:00\sPM$/);
   });
 
+  it("ends This week at the next week's midnight when the clocks skip tomorrow's", async () => {
+    // Cairo's clocks go from 00:00 to 01:00 on Friday 2026-04-24; an Arabic week starts on Saturday.
+    const zone = process.env.TZ;
+    // Its own copy of the module: the formatters made here write Cairo's times, and one made once is kept.
+    vi.resetModules();
+    const { statusEnd, statusEndText } = await import("../../lib/ownStatus");
+    process.env.TZ = "Africa/Cairo";
+    try {
+      const now = new Date(2026, 3, 23, 11).getTime();
+      const until = statusEnd("week", "ar", now)!;
+      expect(until).toBe(new Date(2026, 3, 25).getTime());
+      expect(new Date(until).getHours()).toBe(0);
+      expect(statusEndText(until, "ar", now)).toMatch(/^الجمعة 11:59/);
+    } finally {
+      if (zone === undefined) delete process.env.TZ;
+      else process.env.TZ = zone;
+    }
+  });
+
   it("in Arabic, keeps the day period on the time's line", () => {
     for (const until of [new Date(2026, 10, 9, 21, 5), new Date(2026, 10, 12, 21, 5), new Date(2026, 10, 30, 21, 5)]) {
       const text = statusEndText(until.getTime(), "ar", NOW);
