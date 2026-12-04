@@ -767,6 +767,7 @@ impl SearchWalk<'_> {
             } else {
                 None
             },
+            scanned: self.scanned,
         }
     }
 }
@@ -855,6 +856,9 @@ pub struct MessageSearchPage {
     pub messages: Vec<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<MessageSearchCursor>,
+    /// Rows this call inspected, so a caller that calls again can keep its whole `max_scan` budget.
+    #[serde(default)]
+    pub scanned: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1967,6 +1971,7 @@ impl SqliteMessageStore {
             return Ok(MessageSearchPage {
                 messages: Vec::new(),
                 next_cursor: None,
+                scanned: 0,
             });
         }
         let scopes = self.resolve_search_scopes(link_id, link_ids, cursor)?;
@@ -1974,6 +1979,7 @@ impl SqliteMessageStore {
             return Ok(MessageSearchPage {
                 messages: Vec::new(),
                 next_cursor: None,
+                scanned: 0,
             });
         }
         let use_fts =
@@ -2748,6 +2754,7 @@ impl SqliteMessageStore {
             return Ok(MessageSearchPage {
                 messages: Vec::new(),
                 next_cursor: None,
+                scanned: 0,
             });
         }
 
@@ -2948,6 +2955,7 @@ impl SqliteMessageStore {
             return Ok(MessageSearchPage {
                 messages: matches,
                 next_cursor: if stopped { last_inspected } else { None },
+                scanned,
             });
         }
 
@@ -2992,6 +3000,7 @@ impl SqliteMessageStore {
         Ok(MessageSearchPage {
             messages: matches,
             next_cursor: if stopped { last_inspected } else { None },
+            scanned,
         })
     }
 
@@ -4552,6 +4561,25 @@ mod tests {
         assert_eq!(page2.messages.len(), 2);
         assert_eq!(page2.messages[0]["id"], "d_0317");
         assert_eq!(page2.messages[1]["id"], "d_0316");
+        assert_eq!((page1.scanned, page2.scanned), (2, 2));
+
+        // `scanned` counts every row inspected, the ones that don't match included (a short query walks every row).
+        let mut sparse_batch = Vec::with_capacity(41);
+        for i in 0..40 {
+            sparse_batch.push(msg("chat-sparse", &format!("s_{i:04}"), 1_000 + i, "nothing here"));
+        }
+        sparse_batch.push(msg("chat-sparse", "s_old", 900, "zq at last"));
+        store.put_messages(&sparse_batch).unwrap();
+        let sparse = store
+            .search_messages("zq", Some("chat-sparse"), None, 5, None, Some(30))
+            .unwrap();
+        assert!(sparse.messages.is_empty());
+        assert_eq!(sparse.scanned, 30);
+        let rest = store
+            .search_messages("zq", Some("chat-sparse"), None, 5, sparse.next_cursor.as_ref(), None)
+            .unwrap();
+        assert_eq!(rest.messages[0]["id"], "s_old");
+        assert_eq!(rest.scanned, 11);
 
         assert_eq!(
             store
