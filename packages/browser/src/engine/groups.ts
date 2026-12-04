@@ -3095,6 +3095,9 @@ export class Groups {
     if (taken.length) this.hubs.passOn(groupId, session, peerKey, taken);
   }
 
+  /** Per group, member and message (`${groupId} ${member} ${id}`): the number of the reaction being taken now. */
+  private readonly reactionsTaking = new Map<string, number>();
+
   /**
    * A reaction: from the member whose edge it came on (`group-react`), or signed by a member and passed on by a hub
    * (`group-reacted`). As a hub, a signed one goes on to the other edges (WISP 902 · Group Mesh § Hubs).
@@ -3115,9 +3118,11 @@ export class Groups {
     } else {
       if (!this.hubs.enabled) return;
       // Each hub I keep an edge with passes the same reaction on: a copy no newer than what I took of that member and
-      // message changes nothing, and is dropped before its signature costs a check. Any other is checked first.
+      // message, or than one being taken now, changes nothing, and is dropped before its signature costs a check. Any
+      // other is checked first.
       const said = readReaction(raw);
       if (!said || typeof raw.k !== "string" || !this.hubs.newerReaction(groupId, raw.k, said)) return;
+      if ((this.reactionsTaking.get(`${groupId} ${raw.k} ${said.id}`) ?? -Infinity) >= said.n) return;
       const signed = session.signedReaction(raw);
       if (!signed) return;
       member = signed.member; reaction = signed.reaction;
@@ -3125,7 +3130,14 @@ export class Groups {
     }
     // Taken once it is shown, or found as a copy. One that waits for its message, or found no room, may never show: a
     // hub's later copy of it (said again when an edge opens) is what shows it then, so it is not dropped unchecked.
-    const outcome = await this.host.groupReaction?.(groupId, member, reaction);
+    const at = `${groupId} ${member} ${reaction.id}`;
+    if ((this.reactionsTaking.get(at) ?? -Infinity) < reaction.n) this.reactionsTaking.set(at, reaction.n);
+    let outcome: ReactionOutcome | void;
+    try {
+      outcome = await this.host.groupReaction?.(groupId, member, reaction);
+    } finally {
+      if (this.reactionsTaking.get(at) === reaction.n) this.reactionsTaking.delete(at);
+    }
     if (outcome !== "waiting" && outcome !== "dropped") this.hubs.tookReaction(groupId, member, reaction);
   }
 

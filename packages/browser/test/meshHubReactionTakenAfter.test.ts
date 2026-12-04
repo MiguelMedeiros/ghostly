@@ -103,7 +103,7 @@ describe("a member's reaction taken through hubs", () => {
   }, 180_000);
 
   it("a second hub's copy of one still waiting for its message does not count it as taken either", async () => {
-    const { taker, message, pass, shown, tooLate } = await setup();
+    const { message, pass, shown, tooLate } = await setup();
     const early = { id: message(7).id, e: "👍", n: 3 };
     // Both hubs' copies come before the message: the first waits, the second is a copy of the one that waits.
     await pass(early);
