@@ -141,6 +141,16 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
     }
   };
 
+  const closePairing = () => {
+    setPairingOpen(false);
+    // A password step still waiting for this pairing would otherwise pair it after all.
+    if (pendingAction === "pair") {
+      setPendingAction(null);
+      setLockPassword("");
+      setLockError(null);
+    }
+  };
+
   const submitPair = async (e: React.FormEvent) => {
     e.preventDefault();
     if (busy) return;
@@ -306,7 +316,8 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
           disabled={busy}
           onClick={() => {
             setError(null);
-            setPairingOpen((was) => !was);
+            if (pairingOpen) closePairing();
+            else setPairingOpen(true);
           }}
         >
           {t("devices.companion.pairButton")}
@@ -528,7 +539,7 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
                 type="button"
                 data-testid="companion-pair-cancel"
                 disabled={busy}
-                onClick={() => setPairingOpen(false)}
+                onClick={closePairing}
               >
                 {t("common.cancel")}
               </Button>
