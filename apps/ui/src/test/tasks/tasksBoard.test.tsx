@@ -394,6 +394,28 @@ describe("the Tasks board", () => {
     expect(document.querySelector("[draggable=true]")).toBeNull();
     expect(screen.getByTestId("tasks-board").querySelector("select, input, [role=combobox]")).toBeNull();
   });
+
+  it.each([["en", "You", "“You”"], ["pt", "Você", "“Você”"]] as const)("in %s, a contact named the app's word for me is quoted on their cards, mine say it plainly", async (language, word, quoted) => {
+    saveSession({ id: "chat-1", profile: "paired-chat/1", mySeedB64: "c2VlZA", peerPubKeyB64: PEER, encKeyB64: "a2V5", messages: [], createdAt: 1_700_000_000_000, nick: word });
+    const { engine } = renderApp(<Tasks />, { route: "/tasks", language });
+    engine.on("statusCardIndex", () => [
+      row("link-1", task({ id: "theirs", title: "Their own task" })),
+      row("group:g1", task({ id: "in-group", title: "Their group task", status: "queued" }), { member: "them-in-g1" }),
+      row("group:g1", task({ id: "mine", title: "My own task", status: "blocked" }), { sender: "me" }),
+    ]).setState({
+      links: [linkView({ id: "link-1", peerPubKeyZ32: PEER, peerNick: word })],
+      groups: [groupView({ id: "g1", name: "G", status: "active", memberLinks: { "link-1": "them-in-g1" }, members: [{ key: "me-key", me: true, nick: "Me" }, { key: "them-in-g1", me: false, nick: word }] as never })],
+    });
+    await loaded();
+    const card = (id: string) => screen.getByTestId("tasks-board").querySelector<HTMLElement>(`[data-card-id="${id}"]`)!;
+    expect(within(card("theirs")).getByTestId("board-card-bot")).toHaveTextContent(quoted);
+    // Their face's initial is their name's first letter, not the quote mark.
+    expect(within(card("theirs")).getByTestId("member-face")).toHaveTextContent(new RegExp(`^${word[0]}$`));
+    expect(within(card("in-group")).getByTestId("board-card-bot")).toHaveTextContent(quoted);
+    expect(within(card("in-group")).getByTestId("board-card-chat")).toHaveTextContent("G");
+    expect(within(card("mine")).getByTestId("board-card-bot")).toHaveTextContent(word);
+    expect(within(card("mine")).getByTestId("board-card-bot")).not.toHaveTextContent("“");
+  });
 });
 
 describe("richer task cards on the board", () => {
