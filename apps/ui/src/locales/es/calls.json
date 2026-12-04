@@ -58,6 +58,8 @@
     "p2p": {
       "full": "Llamada llena ({{n}}/{{max}})",
       "fullInfo": "Esta llamada conecta directamente los dispositivos de todos, así que no cabe nadie más. Vuelve a intentarlo cuando alguien salga.",
+      "hubs": "Las llamadas aún no están disponibles en este grupo",
+      "hubsInfo": "Con más de 16 miembros, tu app solo se conecta con los hubs del grupo, pero una llamada conecta cada dispositivo con todos los demás. Los hubs aún no llevan llamadas.",
       "inCallNames": "En la llamada: {{names}}",
       "info": "Los dispositivos de todos se conectan directamente, así que los demás en la llamada ven tu IP, salvo con Ocultar mi IP activado. Hasta {{max}} personas.",
       "joinCount": "Unirse a la llamada ({{n}})",

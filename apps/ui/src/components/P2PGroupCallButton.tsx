@@ -109,8 +109,14 @@ export function P2PGroupCallButton({ group, occupants, full, elsewhere = false, 
   const [problem, setProblem] = useState<Problem | null>(null);
   const [askEnd, setAskEnd] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
-  const support = useGroupCallSupport();
-  const unsupported: Problem | null = support.reason === null ? null : { tone: "error", title: support.reason };
+  const appSupport = useGroupCallSupport();
+  // A private group on hubs (past 16 members, WISP 902 § Hubs): a member keeps edges with its hubs alone, and the
+  // call's frames go on edges only, so two members that are not hubs would never see each other in it. Off, saying
+  // why, as an app that cannot call; a call joined before the group moved onto hubs goes on.
+  const onHubs: Problem | null = group.hubs && !active && appSupport.supported
+    ? { tone: "warning", title: t("calls.group.p2p.hubs"), next: t("calls.group.p2p.hubsInfo") } : null;
+  const support = onHubs ? { supported: false, reason: null } : appSupport;
+  const unsupported: Problem | null = onHubs ?? (support.reason === null ? null : { tone: "error", title: support.reason });
 
   // "Hide my IP from contacts": the call goes through the profile's TURN servers (Settings, Network) and nothing
   // else. Those servers are this profile's own, so nobody else is told this device's IP and nothing is asked first.
