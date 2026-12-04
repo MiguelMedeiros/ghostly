@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { useLocation } from "react-router-dom";
 import { ESCROW_LIMITS, ESCROW_MAINNET_ENABLED, cardLine, groupName, stripHidden } from "@ghostly/core";
 import { engine } from "@ghostly/browser/platform/engine";
-import type { GroupMemberView, GroupView, LinkView } from "@ghostly/browser/shared/types";
+import type { GroupMemberView as EngineMemberView, GroupView as EngineGroupView, LinkView } from "@ghostly/browser/shared/types";
 import { SecretGuardDialog } from "../../components/SecretGuardDialog";
 import { useI18n } from "../../contexts/I18nContext";
 import { useAmountText } from "../../hooks/useAmountText";
@@ -50,6 +50,27 @@ const pickContactLink = ({
   groups,
   dataLink,
   blocked,
+});
+
+/** What this view reads of a group member: who they are and what they are called, not whether they are online. */
+type GroupMemberView = Pick<EngineMemberView, "key" | "me" | "nick">;
+/**
+ * What this view reads of a group: a member typing, a message or a member coming online changes none of it, so the
+ * form is not drawn again (nor its mediator choices walked again) for every other group's activity.
+ */
+type GroupView = Pick<EngineGroupView, "id" | "name" | "status" | "canSend" | "invitation" | "invited" | "memberLinks"> & {
+  members: GroupMemberView[];
+};
+
+const pickPaymentGroup = ({ id, name, status, canSend, invitation, invited, memberLinks, members }: EngineGroupView): GroupView => ({
+  id,
+  name,
+  status,
+  canSend,
+  invitation,
+  invited,
+  memberLinks,
+  members: members.map(({ key, me, nick }) => ({ key, me, nick })),
 });
 
 const AMOUNT_PRESETS = [25_000, 50_000, 100_000] as const;
@@ -141,7 +162,7 @@ export function ProtectedPaymentView({
   const descCountId = useId();
   const groupSelectId = useId();
 
-  const groups = useEngineValue((st) => st?.groups);
+  const groups = useEngineValue((st) => st?.groups.map(pickPaymentGroup));
   const links = useEngineValue((st) => st?.links.map(pickContactLink));
   const myNick = useEngineValue((st) => st?.settings.nick);
   const peerChats = usePeerChats(Boolean(links?.length), links);
