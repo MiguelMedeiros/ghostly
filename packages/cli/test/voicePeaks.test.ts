@@ -114,6 +114,28 @@ describe("a voice note's waveform, measured from its file", () => {
     expect(Math.abs(voice.duration - 1650)).toBeLessThan(100);
   });
 
+  // An ADTS frame starts with MPEG audio's sync, its layer bits 00 (which MPEG audio reserves). Read as an MP3, the
+  // 1.5 s tone measured 0.1-0.3 s of noise the MP3 decoder found in it, and ffmpeg was never asked.
+  it.skipIf(!hasFfmpeg)("AAC in ADTS (.aac) through ffmpeg, an ID3 tag before it or not", async () => {
+    const tagged = join(dir, "tagged.aac");
+    execFileSync("ffmpeg", ["-v", "error", "-y", "-i", join(fixtures, "tone.aac"), "-c", "copy", "-f", "adts", "-write_id3v2", "1", "-metadata", "title=note", tagged]);
+    expect(readFileSync(tagged).subarray(0, 3).toString()).toBe("ID3");
+    for (const path of [join(fixtures, "tone.aac"), tagged]) {
+      const voice = await measured(path);
+      expectThreeDips(voice.peaks);
+      expect(Math.abs(voice.duration - 1500)).toBeLessThan(100);
+    }
+  });
+
+  it("leaves AAC in ADTS to ffmpeg: without it, it is not measured as an MP3", async () => {
+    vi.stubEnv("GHOSTLY_FFMPEG", join(dir, "no-ffmpeg"));
+    try {
+      expect(await measureVoice(join(fixtures, "tone.aac"))).toEqual({ problem: expect.stringMatching(/^GHOSTLY_FFMPEG \(.*\) is not there/) });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   // The whole sound was decoded into memory first, and only then refused as too long: a 60-minute MP3 took 2.6 GiB in
   // the daemon (agents#878). The meter keeps the analyser's window only, and the decoding stops past the limit.
   it("the meter over pieces of any size reads exactly what the app's meter reads of the whole", () => {
