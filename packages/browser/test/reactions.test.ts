@@ -659,6 +659,35 @@ describe("the reactions store", () => {
     expect(rows[1].reactions).toBeUndefined();
   });
 
+  it("in a group, a member's reaction whose wait for its message ended, or that found no room to wait, is taken when said again", async () => {
+    // A member says its reactions again as an edge to it opens: the copy of one that waited past five minutes for its
+    // message, or was dropped past a sender's room, was called stale for the rest of the run.
+    const [ana, bo] = [createIdentity().pubKeyZ32, createIdentity().pubKeyZ32];
+    const rows: StoredMessage[] = [];
+    const { reactions, tick } = memory(rows);
+    const late = { id: `${ana}:0:late`, e: "👍", n: 1 };
+    expect(await reactions.receive("group:g", bo, late)).toBe("waiting");
+    tick(REACTION_LIMITS.bufferMs + 1_000);
+    rows.push(row({ id: late.id, member: ana }));
+    await reactions.stored(rows[0]);
+    expect(rows[0].reactions).toBeUndefined();
+    expect(await reactions.receive("group:g", bo, { ...late })).toBe("applied");
+    expect(rows[0].reactions?.[bo]).toMatchObject({ e: "👍", n: 1 });
+    for (let i = 0; i < REACTION_LIMITS.buffer; i++) {
+      if (i % REACTION_LIMITS.receive === 0) tick(REACTION_LIMITS.windowMs);
+      expect(await reactions.receive("group:g", bo, { id: `${ana}:0:${i}`, e: "👍", n: 2 })).toBe("waiting");
+    }
+    tick(REACTION_LIMITS.windowMs);
+    const past = { id: `${ana}:0:past`, e: "😂", n: 2 };
+    expect(await reactions.receive("group:g", bo, past)).toBe("dropped");
+    rows.push(row({ id: past.id, member: ana }));
+    await reactions.stored(rows[1]);
+    expect(await reactions.receive("group:g", bo, { ...past })).toBe("applied");
+    expect(rows[1].reactions?.[bo]).toMatchObject({ e: "😂", n: 2 });
+    // A copy of one waiting still is no newer: it waits once, and its message landing shows it once.
+    expect(await reactions.receive("group:g", bo, { id: `${ana}:0:0`, e: "👍", n: 2 })).toBe("stale");
+  });
+
   it("in a group, a reaction to a message not here yet waits after a lookup by id, and its message landing never reads the whole chat", async () => {
     // A member back in a group hears the others' latest reactions as each edge opens, before the catch-up brings the
     // messages they name: each one read the whole history to wait, and again when its message came.
