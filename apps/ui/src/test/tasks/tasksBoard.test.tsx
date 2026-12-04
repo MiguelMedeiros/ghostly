@@ -86,6 +86,25 @@ describe("the Tasks board", () => {
     expect(within(docs).getByTestId("board-card-chat")).toHaveTextContent("Sala de Máquinas");
   });
 
+  it.each([["en", "You", "“You”"], ["pt", "Você", "“Você”"]] as const)("in %s, a contact named %s has their cards quoted, never read as mine", async (language, word, quoted) => {
+    saveSession({ id: "chat-1", profile: "paired-chat/1", mySeedB64: "c2VlZA", peerPubKeyB64: PEER, encKeyB64: "a2V5", messages: [], createdAt: 1_700_000_000_000, nick: word });
+    const { engine } = renderApp(<Tasks />, { route: "/tasks", language });
+    engine.on("statusCardIndex", () => [
+      row("link-1", task({ id: "theirs", title: "Their own task", status: "queued" })),
+      row("group:g1", task({ id: "in-group", title: "Their group task", status: "blocked" }), { member: "them-in-g1" }),
+      row("group:g1", task({ id: "mine", title: "My own task", status: "done" }), { sender: "me" }),
+    ]).setState({
+      links: [linkView({ id: "link-1", peerPubKeyZ32: PEER, peerNick: word })],
+      groups: [groupView({ id: "g1", name: "G", status: "active", memberLinks: { "link-1": "them-in-g1" }, members: [{ key: "me-key", me: true, nick: "Me" }, { key: "them-in-g1", me: false, nick: word }] as never })],
+    });
+    await loaded();
+    const card = (id: string) => screen.getByTestId("tasks-board").querySelector<HTMLElement>(`[data-card-id="${id}"]`)!;
+    // Their face beside their name keeps their initial.
+    expect(within(card("in-group")).getByTestId("board-card-bot")).toHaveTextContent(new RegExp(`^${word[0]}${quoted}$`));
+    expect(within(card("theirs")).getByTestId("board-card-open")).toHaveAccessibleName(new RegExp(`^Their own task, .+ ${quoted}, `));
+    expect(within(card("mine")).getByTestId("board-card-bot")).toHaveTextContent(new RegExp(`^${word}$`));
+  });
+
   it("shows at most three chips; the PR's opens outside the app; the rest is behind Details", async () => {
     const { user } = profile([row("group:g1", task({ id: "full", step: "Running the e2e", branch: "fix/relay", done: 2, total: 5,
       pr: { url: "https://github.com/o/r/pull/612", number: 612, additions: 123, deletions: 45, files: 7 } }), { member: "hermes-key" })]);
