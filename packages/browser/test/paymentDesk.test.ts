@@ -220,6 +220,26 @@ describe("paying a contact's request, never twice", () => {
     expect(state("r1")?.lightningPending).toBeUndefined();
   });
 
+  // The same word while the chat is still being opened for the payment: the contact's app answers what it settled or
+  // closed as soon as the chat is up. Ecash sent anyway paid the request twice, or paid one whose wallet is gone.
+  it.each([
+    ["closed by the contact", { ok: false, closed: true, error: "Removed that wallet" }, { state: "failed", closed: true }],
+    ["paid from another wallet", { ok: true }, { state: "settled" }],
+  ])("sends no ecash once the request was %s while the chat was being opened", async (_name, result, after) => {
+    const { desk, wallet, link, sent, state } = setup([record({ id: "r1", mints: [MINT] })]);
+    await desk.start();
+    let up!: () => void;
+    link.requirePaymentSupport.mockImplementationOnce(() => new Promise<void>((resolve) => (up = resolve)));
+    const paying = desk.payRequest({ linkId: "l", paymentId: "r1", confirmedReal: true });
+    await vi.waitFor(() => expect(link.requirePaymentSupport).toHaveBeenCalledOnce());
+    await desk.onPaymentResult("l", { id: "r1", ...result });
+    up();
+    await expect(paying).rejects.toThrow("no longer open");
+    expect(wallet.createToken).not.toHaveBeenCalled();
+    expect(sent.filter((s) => s.kind === "pay")).toEqual([]);
+    expect(state("r1")).toMatchObject(after);
+  });
+
   it("a Lightning payment that did not go out opens the request again, and it can be paid", async () => {
     const { desk, lightning, allowed, state } = setup([record({ id: "r1", invoice: INVOICE })]);
     await desk.start();
