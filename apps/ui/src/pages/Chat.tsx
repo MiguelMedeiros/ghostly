@@ -1666,10 +1666,12 @@ function TechInfoDialog({ onClose, returnFocus, children }: { onClose: () => voi
   const dialog = useRef<HTMLDivElement>(null);
   useDialogFocus(dialog, onClose, () => true, returnFocus);
   const backdrop = useBackdropDismiss(onClose);
+  // Padded clear of the notch, the home bar and the sides, as Set status is (StatusPicker.tsx), and no taller than that
+  // leaves: 80% of a small phone's height reached under its notch.
   return (
-    <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 animate-fade-in" {...backdrop}>
+    <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] [[data-keyboard=true]_&]:pb-2 animate-fade-in" {...backdrop}>
       <div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="chat-tech-info-title"
-        className="focus:outline-none bg-surface-alt rounded-xl max-w-md w-full max-h-[80vh] overflow-y-auto shadow-2xl animate-fade-in"
+        className="focus:outline-none bg-surface-alt rounded-xl max-w-md w-full max-h-[min(80vh,100%)] overflow-y-auto shadow-2xl animate-fade-in"
         onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between p-4 border-b border-border">
           <h2 id="chat-tech-info-title" className="text-lg font-semibold text-text-primary">{t("chat.menu.techInfo")}</h2>
