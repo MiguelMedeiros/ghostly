@@ -840,8 +840,11 @@ const METHODS: Record<string, Method> = {
    * took it), each file until its transfer is done. What a chat refused comes back per chat; any refusal fails the call.
    */
   async "chat.forward"(ctx, params) {
-    const s = state(ctx);
-    const from = chatOrGroup(ctx, str(params, "chat", true), s);
+    // Each chat or group named by its id is read alone; the whole list, at most once, for those named otherwise. It was
+    // built for every call, and once more per 1:1 chat forwarded to: 5 builds for 4 chats, 30-80 ms each at 2,000 chats.
+    let s: EngineState | undefined;
+    const listed = () => (s ??= state(ctx));
+    const from = chatOrGroup(ctx, str(params, "chat", true), listed);
     // Each id once, and the engine's bounds before any row is read: one id given 50,000 times was read and guarded as
     // often (a minute of the daemon's thread) for the one message the engine forwarded.
     const messageIds = [...new Set(list(params, "messages"))];
@@ -850,7 +853,7 @@ const METHODS: Record<string, Method> = {
     // A chat or group named twice (by its name and its id too) is one of them, as the engine counts.
     const to: (ReturnType<typeof chatOrGroup> & { ref: string })[] = [];
     for (const ref of new Set(list(params, "to"))) {
-      const target = chatOrGroup(ctx, ref, s);
+      const target = chatOrGroup(ctx, ref, listed);
       if (to.some((t) => t.linkId === target.linkId)) continue;
       if (to.length === FORWARD_TARGETS) throw new CliError("bad_request", `Forward to at most ${FORWARD_TARGETS} chats and groups at once`);
       to.push({ ...target, ref });
@@ -881,7 +884,7 @@ const METHODS: Record<string, Method> = {
     // chat's result says why in a `note`, and a `--wait sent` that ends short says it too. It said nothing, and the
     // timeout that the text still goes by itself.
     for (const [i, result] of out.entries()) {
-      const link = to[i]!.group ? undefined : state(ctx).links.find((l) => l.id === to[i]!.id);
+      const link = to[i]!.group ? undefined : node(ctx).chatView(to[i]!.id);
       // Its copies read only in a chat on the DHT only, by either side's choice.
       if (!link || (link.deliveryMode !== "dht" && link.dhtDelivery?.peerMode !== "dht")) continue;
       for (const messageId of result.messageIds) {
