@@ -353,7 +353,7 @@ export function ChatConnection({ peerKey, contact: shownName, paired = true, myK
           a larger text size) made the rows wider than the panel, and the panel cut off their radios and Fallback. */}
       {paired && <fieldset disabled={busy || !ghostlyOnline || !link} className="mt-2 min-w-0">
         <legend className="sr-only">{t("connection.panel.legend")}</legend>
-        {link && <TransportOptions link={link} disabled={busy || !ghostlyOnline} dhtBlocked={callOn ? t("connection.option.dhtCallOn") : undefined} relayOnly={relayOnly}
+        {link && <TransportOptions link={link} live={ready} disabled={busy || !ghostlyOnline} dhtBlocked={callOn ? t("connection.option.dhtCallOn") : undefined} relayOnly={relayOnly}
           onChoose={choice => { if (choice === "dht") declineRingIn?.(); void run(() => engine.call("setChatTransport", { linkId: link.id, transport: choice })); }} />}
         <label className="connection-switch-row mt-1 flex min-h-11 items-center justify-between gap-2 rounded-lg px-2.5"><span className="text-text-primary">{t("connection.panel.fallback")}</span>
           <span className="connection-switch"><input type="checkbox" role="switch" aria-label={t("connection.panel.fallback")} aria-checked={link?.transportFallback??true} checked={link?.transportFallback??true} disabled={!link || dht}
