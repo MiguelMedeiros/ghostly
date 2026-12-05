@@ -125,3 +125,55 @@ describe("a store pin made while a store's revocations are kept on the record", 
     expect(now.store).toBe(keyOf(STORE_KEY));
   });
 });
+
+describe("a store pin made while an Install that keeps the installed version writes the record", () => {
+  /** `act` runs once, right before the first record write `when` picks: after that write read the record. */
+  function before(store: ReturnType<typeof apps>, when: (app: InstalledApp) => boolean, act: () => Promise<void>) {
+    const engine = store as unknown as { putAppIfUnchanged: (app: InstalledApp, ...rest: unknown[]) => Promise<boolean> };
+    const write = engine.putAppIfUnchanged.bind(store);
+    const state = { ran: false };
+    engine.putAppIfUnchanged = async (app, ...rest) => {
+      if (!state.ran && when(app)) {
+        state.ran = true;
+        await act();
+      }
+      return write(app, ...rest);
+    };
+    return state;
+  }
+  /** The pin from the listing's own screen: another screen of the same app may be open. */
+  async function pinFromScreen(store: ReturnType<typeof apps>, v1: { ref: string; digest: string }) {
+    const shown = await store.preview({ store: keyOf(STORE_KEY), ref: v1.ref });
+    await store.install({ stage: shown.stage, digest: v1.digest, grant: ["chat"] });
+    expect((await record()).store).toBe(keyOf(STORE_KEY));
+  }
+
+  it("is kept by the mark of another bundle under the same sequence", async () => {
+    const { v1, store } = await installed();
+    const twin = await bundle({ sources: [BUNDLE_URL], entry: "<!doctype html><p>twin" });
+    const TWIN_URL = `${BUNDLE_URL.replace(/app\.ghostlyapp$/, "")}twin.ghostlyapp`;
+    net.put(TWIN_URL, twin.bytes);
+    const shown = await store.preview({ url: TWIN_URL });
+    const hook = before(store, (app) => app.equivocation !== undefined, () => pinFromScreen(store, v1));
+    await expect(store.install({ stage: shown.stage, digest: twin.digest, grant: ["chat"] })).rejects.toThrow(/^equivocation/);
+
+    expect(hook.ran).toBe(true);
+    const now = await record();
+    expect(now.equivocation?.digest).toBe(twin.digest);
+    expect(now.store).toBe(keyOf(STORE_KEY));
+  });
+
+  it("is kept when the same version by URL brings its files back", async () => {
+    const { v1, store } = await installed();
+    const { fileBytes } = await import("../src/shared/fileBytes");
+    await (await fileBytes()).remove(`app-${v1.digest}`);
+    const shown = await store.preview({ url: BUNDLE_URL });
+    const hook = before(store, (app) => app.store === undefined, () => pinFromScreen(store, v1));
+    await store.install({ stage: shown.stage, digest: v1.digest, grant: ["chat"] });
+
+    expect(hook.ran).toBe(true);
+    const now = await record();
+    expect(now.digest).toBe(v1.digest);
+    expect(now.store).toBe(keyOf(STORE_KEY));
+  });
+});
