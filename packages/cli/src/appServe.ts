@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { appCardUrl, appRef, isAppRef, isAppUrl, type AppPermission } from "@ghostly/core";
 import { list, node, str, type ApiContext, type Method } from "./apiKit";
 import { isAppFetchUrl } from "@ghostly/browser/engine/appFetch";
+import { forgetServedApp } from "./appEvents";
 import { checkedBundle } from "./apps";
 import { CliError, shownValue } from "./errors";
 
@@ -132,7 +133,10 @@ export const APP_SERVE_METHODS: Record<string, Method> = {
     const next = apps.filter((a) => a !== app);
     writeServed(ctx.runtime.paths.dir, next);
     // Open in a chat, it stops there too: `app close` no longer names it, and the contact's frames would still come.
-    if (ctx.mode === "daemon") node(ctx).appsCloseOf(app.ref);
+    if (ctx.mode === "daemon") {
+      forgetServedApp(ctx.hub, app.ref);
+      node(ctx).appsCloseOf(app.ref);
+    }
     return { unserved: app.ref, apps: next.length, ...offered(ctx, next) };
   },
 };

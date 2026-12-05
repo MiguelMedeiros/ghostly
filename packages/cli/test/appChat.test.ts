@@ -38,7 +38,7 @@ function fake({ mode = "daemon", apps = true, served = [CHESS] }: { mode?: strin
   const hub = { onAppFrame: (listener: typeof frames) => { frames = listener; return () => {}; }, emitLive: vi.fn() };
   reportAppFrames(hub as never, node, dir);
   const ctx = { runtime: { server: { node }, paths: { dir }, apps }, hub, mode, version: "test" } as unknown as ApiContext;
-  return { ctx, node, frame: (frame: Record<string, unknown>) => frames("chat-one", frame as never) };
+  return { ctx, node, hub, dir, frame: (frame: Record<string, unknown>) => frames("chat-one", frame as never) };
 }
 
 describe("app open", () => {
@@ -126,6 +126,26 @@ describe("app close", () => {
     const oneShot = fake({ mode: "one-shot" });
     await callApi(oneShot.ctx, "app.unserve", { ref: "chess" });
     expect(oneShot.node.appsCloseOf).not.toHaveBeenCalled();
+  });
+
+  it("clears the peer's open state on app.unserve so serving and opening again sends the app card", async () => {
+    const POLL: ServedApp = { ...CHESS, ref: `${"y".repeat(52)}/poll`, title: "Poll" };
+    const { ctx, node, hub, dir, frame } = fake({ served: [CHESS, POLL] });
+    frame({ app: "id:chat-one:chess", o: "open", v: "2.3.0" });
+    hub.emitLive.mockClear();
+
+    await callApi(ctx, "app.unserve", { ref: "chess" });
+    frame({ app: "id:chat-one:chess", d: "late" });
+    frame({ app: "id:chat-one:poll", o: "open", v: "1.0.0" });
+    frame({ app: "id:chat-one:chess", o: "close" });
+
+    expect(hub.emitLive.mock.calls.map(([type, , payload]) => [type, (payload as { app: string }).app])).toEqual([
+      ["app.opened", POLL.ref],
+    ]);
+
+    writeFileSync(join(dir, "apps.json"), JSON.stringify([CHESS, POLL]));
+    expect(await callApi(ctx, "app.open", { chat: "Alice", ref: "chess" })).toMatchObject({ card: "me_1", peer: null });
+    expect(node.sendMessage).toHaveBeenCalledTimes(1);
   });
 });
 
