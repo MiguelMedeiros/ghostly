@@ -51,11 +51,11 @@ export class CoreLightning implements LightningProvider {
     const network = NETWORKS[info?.network];
     if (!network) throw new Error(`The node is on a network Ghostly does not know (${String(info?.network).slice(0, 20)})`);
     if (this.nodeId && info.id !== this.nodeId) throw new Error("The node answered with another id");
-    return { network, alias: typeof info.alias === "string" && info.alias ? info.alias.slice(0, 64) : `${info.id.slice(0, 12)}…`, balance: await this.balance() };
+    return { network, alias: typeof info.alias === "string" && info.alias ? info.alias.slice(0, 64) : `${info.id.slice(0, 12)}…`, balance: await this.readBalance() };
   }
 
   /** Sats this node can spend over its channels in the normal state (what it holds on its side of them). */
-  private async balance() {
+  async readBalance() {
     const funds = await this.rpc.call<{ channels?: { state?: string; our_amount_msat?: number }[] }>("listfunds", {}, { timeoutMs: CALL_TIMEOUT_MS, filter: { channels: [{ state: true, our_amount_msat: true }] } });
     return (funds?.channels ?? []).filter((c) => c.state === "CHANNELD_NORMAL").reduce((sum, c) => sum + msatToSat(c.our_amount_msat ?? 0), 0);
   }
