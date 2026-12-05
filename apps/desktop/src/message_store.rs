@@ -1293,6 +1293,13 @@ impl SqliteMessageStore {
         Ok(count.max(0) as u64)
     }
 
+    /// Whether any message is left: one row read, where `raw_message_count` walks the whole store.
+    fn has_any_message(&self) -> Result<bool, String> {
+        self.conn
+            .query_row("SELECT EXISTS (SELECT 1 FROM messages)", [], |r| r.get(0))
+            .map_err(|e| e.to_string())
+    }
+
     pub fn is_migrated_from_legacy(&self) -> Result<bool, String> {
         Ok(self.get_meta_i64("migrated_from_legacy")? == Some(1))
     }
@@ -2284,7 +2291,7 @@ impl SqliteMessageStore {
             s.conn
                 .execute("DELETE FROM chat_summaries WHERE link_id = ?1", params![l_col])
                 .map_err(|e| e.to_string())?;
-            Ok(removed > 0 && s.raw_message_count()? == 0)
+            Ok(removed > 0 && !s.has_any_message()?)
         })?;
         if emptied {
             if !self.seal.sealed {
@@ -5431,5 +5438,50 @@ mod tests {
             "after_main_cleared={after_main_cleared} populated={populated}"
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deleting_a_chat_does_not_read_every_other_chats_rows() {
+        // Whether the store became empty is one row's question: the pages SQLite reads to delete a small chat stay
+        // about the same with 20,000 or 40,000 messages in other chats.
+        fn pages_read(store: &SqliteMessageStore, reset: bool) -> i64 {
+            let mut total = 0;
+            for op in [
+                rusqlite::ffi::SQLITE_DBSTATUS_CACHE_HIT,
+                rusqlite::ffi::SQLITE_DBSTATUS_CACHE_MISS,
+            ] {
+                let (mut cur, mut high) = (0, 0);
+                let rc = unsafe {
+                    rusqlite::ffi::sqlite3_db_status(
+                        store.conn.handle(),
+                        op,
+                        &mut cur,
+                        &mut high,
+                        reset as i32,
+                    )
+                };
+                assert_eq!(rc, rusqlite::ffi::SQLITE_OK);
+                total += cur as i64;
+            }
+            total
+        }
+        fn delete_pages(others: usize) -> i64 {
+            let mut store =
+                SqliteMessageStore::open_in_memory(SqliteStoreOptions::default()).unwrap();
+            let rows: Vec<Value> = (0..others).map(|i| filler("c_big", i)).collect();
+            for batch in rows.chunks(2_000) {
+                store.put_messages(batch).unwrap();
+            }
+            let small: Vec<Value> = (0..3).map(|i| filler("c_small", i)).collect();
+            store.put_messages(&small).unwrap();
+            pages_read(&store, true);
+            store.delete_messages_for_link("c_small").unwrap();
+            let pages = pages_read(&store, false);
+            assert!(store.has_message("c_big", "f_c_big_0").unwrap());
+            pages
+        }
+        let many = delete_pages(20_000);
+        let twice = delete_pages(40_000);
+        assert!(twice < many + 40, "many={many} twice={twice}");
     }
 }
