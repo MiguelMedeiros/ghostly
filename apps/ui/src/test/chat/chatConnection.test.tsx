@@ -577,6 +577,26 @@ describe("ChatConnection: what the panel does", () => {
     expect(engine.callsTo("setTransportPreference")).toEqual([{ linkId: "link-1", preferred: "iroh/1", fallback: false }]);
   });
 
+  it("turns Fallback on while the chosen Iroh's listener is down, with no connection issue", async () => {
+    // "On DHT · waiting for Iroh": Iroh runs here but its relay is out of reach. The engine takes the switch now
+    // (it refused it, "Transport unavailable"); the fake answers as it does.
+    const waiting = { textDelivery: "dht", dataLink: "idle", pairing: { status: "connecting" } as Pairing, availableTransports: ["webrtc/1"],
+      runnableTransports: ["webrtc/1", "iroh/1"], preferredTransport: "iroh/1", transportAutomatic: false, transportFallback: false } as Partial<LinkView>;
+    const { user, engine } = banner(waiting);
+    engine.on("setTransportPreference", ({ fallback }) => {
+      engine.update({ links: [linkView({ ...waiting, transportFallback: fallback })] });
+    });
+    await user.click(screen.getByTestId("connection-options"));
+    const fallback = screen.getByRole("switch", { name: "Fallback" });
+    expect(fallback).toBeEnabled();
+    expect(fallback).not.toBeChecked();
+    await user.click(fallback);
+    expect(engine.callsTo("setTransportPreference")).toEqual([{ linkId: "link-1", preferred: "iroh/1", fallback: true }]);
+    await waitFor(() => expect(screen.getByRole("switch", { name: "Fallback" })).toBeChecked());
+    expect(screen.queryByTestId("connection-failure")).not.toBeInTheDocument();
+    expect(header().kind).not.toBe("failure");
+  });
+
   it("shows what the engine refused, as a connection issue, and stays open", async () => {
     const { user, engine } = banner({ pairing: ready() });
     engine.on("setChatTransport", () => { throw new Error("The contact's app cannot do DHT-only"); });
