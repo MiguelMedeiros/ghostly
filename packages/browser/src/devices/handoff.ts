@@ -1528,13 +1528,15 @@ export class HandoffTaker {
     if ((this.phase === "receiving" || this.phase === "verified") && hello.id !== this.id) { await this.giveUp("cancelled"); return; }
     // The giver says hello for the handoff this device gave up before any release: its cancel was lost, or reached the
     // giver as it froze, and the giver went on with pass 2 after its reload. The cancel again, as the giver answers what
-    // a taker holds for a handoff it no longer runs: the giver is the active device at once, not after its own wait.
-    if ((this.phase === "idle" || this.phase === "failed") && this.failure && this.id && hello.id === this.id) await this.cancelAgain(hello.id);
+    // a taker holds for a handoff it no longer runs: the giver is the active device at once, not after its own wait. The
+    // record decides, not this session: a page that reloaded since holds no failure, and its stopped note is enough.
+    if ((this.phase === "idle" || this.phase === "failed") && this.id && hello.id === this.id) await this.cancelAgain(hello.id);
   }
 
   /**
    * `handoff-cancel` for the handoff `id` this device gave up, with why it did. Only while its record still names that
    * handoff, stopped and holding no release: a taker that took a release never cancels (the giver would not count it).
+   * After a reload this session knows no why: `cancelled`.
    */
   private async cancelAgain(id: string): Promise<void> {
     const record = await this.ports.records.read().catch(() => null);

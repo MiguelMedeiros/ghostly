@@ -110,6 +110,19 @@ describe("how full the call is", () => {
     expect(joinedWith()).toEqual([]);
   });
 
+  it("on a phone, why it is off lies clear of the side notches and scrolls above the home bar, as the SFU call's does", async () => {
+    const { user } = button({ occupants: people(8) });
+    await user.click(join());
+    const problem = screen.getByTestId("p2p-group-call-problem");
+    expect(problem).toHaveClass(
+      "max-md:left-[max(0.5rem,env(safe-area-inset-left))]",
+      "max-md:right-[max(0.5rem,env(safe-area-inset-right))]",
+      "max-h-[calc(100dvh_-_4.5rem_-_env(safe-area-inset-top)_-_env(safe-area-inset-bottom))]",
+      "overflow-y-auto",
+    );
+    expect(problem).not.toHaveClass("max-md:inset-x-2");
+  });
+
   it("full when the host says so, or at a lower cap it gives", () => {
     const { again } = button({ occupants: people(3), full: true });
     expect(join()).toHaveAccessibleName("Call is full (3/8)");

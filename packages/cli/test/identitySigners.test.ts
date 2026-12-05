@@ -347,7 +347,8 @@ describe("identity signers on Node", () => {
           throw new IdentityCheckUnavailable("example.com could not be reached");
         });
         expect(outcome).toBeInstanceOf(IdentityCheckUnavailable);
-        expect(asCliError(outcome).toJSON()).toEqual({ code: "engine", message: "example.com could not be reached" });
+        // Try again later, as any check that could not run: not a Ghostly failure.
+        expect(asCliError(outcome).toJSON()).toEqual({ code: "unavailable", message: "example.com could not be reached" });
       } finally { await fixture.close(); }
     });
 

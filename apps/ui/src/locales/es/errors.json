@@ -201,6 +201,8 @@
     "cannotRetry": "No se puede reintentar este archivo",
     "clipboardUnavailable": "No se puede leer el portapapeles",
     "clipboardUnavailableNext": "Adjúntalo con +.",
+    "copyCut": "La app se cerró mientras se copiaba el archivo",
+    "copyCutNext": "Vuelve a elegir el archivo.",
     "declinedHere": "Lo rechazaste. Si lo quieres, pide a tu contacto que lo envíe de nuevo.",
     "declinedThere": "Tu contacto lo rechazó.",
     "dropGone": "Esos archivos soltados ya no están",
