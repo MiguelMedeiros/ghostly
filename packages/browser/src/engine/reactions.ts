@@ -475,8 +475,11 @@ export class Reactions {
     return outcome === "stale" && this.waits(chat, by, reaction) ? "waiting" : outcome;
   }
 
-  /** Whether `by`'s reaction to that message, numbered `reaction.n` or higher, still waits here (`receiveInGroup`). */
-  private waits(chat: string, by: string, reaction: WireReaction): boolean {
+  /**
+   * Whether `by`'s reaction to that message, numbered `reaction.n` or higher, still waits here (`receiveInGroup`); a
+   * hub's copy of it changes nothing until that wait ends (`GroupsHost.groupReactionWaits`).
+   */
+  waits(chat: string, by: string, reaction: WireReaction): boolean {
     const now = this.now(), held = this.held.get(chat)?.get(by)?.get(reaction.id);
     if (held && held.n >= reaction.n) return true;
     return (this.waiting.get(chat) ?? []).some(w => w.by === by && w.reaction.id === reaction.id && w.reaction.n >= reaction.n && w.until > now);
