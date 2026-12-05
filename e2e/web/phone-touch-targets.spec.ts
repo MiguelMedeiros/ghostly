@@ -504,7 +504,8 @@ test.describe("a voice message on a phone", () => {
     await received.getByTestId("voice-play").click();
     await expect(received).toHaveAttribute("data-state", "paused");
     await expect(received.getByTestId("voice-speed")).toBeVisible();
-    await received.scrollIntoViewIfNeeded();
+    // In the middle of the list (or at its bottom, if it is short), as the audio file's below.
+    await received.evaluate((el) => el.scrollIntoView({ block: "center" }));
     await measure("a received note paused mid-way (Play, speed)");
     await page.screenshot({ path: testInfo.outputPath("voice-note-paused.png") });
 
@@ -543,7 +544,10 @@ test("on a phone a received audio file's Play, speed pill and Save are 44 px tar
   await expect(received).toHaveAttribute("data-state", "paused");
   await expect(received.getByTestId("voice-speed")).toBeVisible();
   await expect(received.getByTestId("audio-save")).toBeVisible();
-  await received.scrollIntoViewIfNeeded();
+  // In the middle of the list (or at its bottom, if it is short). A click on a bubble still sliding in is retried with
+  // the button scrolled to the list's bottom edge: the bubble is in view then, so scrollIntoViewIfNeeded left it there,
+  // and the pill's touch area reaching below it was measured cut by the composer.
+  await received.evaluate((el) => el.scrollIntoView({ block: "center" }));
   await page.screenshot({ path: testInfo.outputPath("audio-file-paused.png") });
 
   const small = (await smallTargets(page)).filter((target) => /audio-|voice-speed/.test(target.name)).map((target) => `${target.name} ${target.width}×${target.height} (${target.stops})`);
