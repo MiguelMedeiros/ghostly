@@ -766,6 +766,25 @@ describe("the shares the worker holds and forwards", () => {
     expect(late.heard).toEqual([{ type: "share-none" }]);
   });
 
+  it("a share a tab asked to forward, dropped for one a page gives back with three held: that tab hears there is none", async () => {
+    const work = page("work");
+    const opened = page("opened");
+    const worker = await startWorker(undefined, [work, opened]);
+    await worker.post("one");
+    await worker.post("two");
+    worker.say({ type: "share-forward", profile: "work" }, work);
+    await worker.post("mine");
+    worker.say({ type: "share-forward", profile: "home" }, opened);
+    // No page of either profile yet: both wait (`looked` would wait for the shares posted, held until taken).
+    await vi.advanceTimersByTimeAsync(4 * SHARE_LOCK_LOOK_MS);
+    expect(opened.heard).toEqual([]);
+    // A page goes with a share in its picker: it waited before any posted since, so the newest posted goes in its place.
+    worker.say({ type: "share-keep", item: item("shown") }, page("leaving"));
+    // Without a word, the tab opened for it kept saying "Sharing…", or said "Sent" once another share was handed over.
+    expect(opened.heard).toEqual([{ type: "share-none" }]);
+    expect(work.heard).toEqual([]);
+  });
+
   it("the app's page that went without a word (no pagehide, no share-away) lets go of its lock: the share goes to the live app tab", async () => {
     const gone = page("gone");
     const live = page("live");
