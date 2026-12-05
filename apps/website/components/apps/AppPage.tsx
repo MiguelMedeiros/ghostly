@@ -83,7 +83,7 @@ export function AppPage({ app, store }: { app: StoreApp; store: string }) {
               {t.install.title}
             </h2>
             <ol className="ap-steps">
-              {t.install.steps(app.title, app.fingerprint, app.release).map((step) => (
+              {t.install.steps(app.title, app.fingerprint, app.release, app.view).map((step) => (
                 <li key={step}>{step}</li>
               ))}
             </ol>
