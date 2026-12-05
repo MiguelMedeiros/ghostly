@@ -17,6 +17,7 @@ import { removedLine } from "../components/apps/removedLine";
 import { stoppedSaid } from "../components/apps/stoppedSaid";
 import { AddAppDialog } from "../components/apps/AddAppDialog";
 import { AppChatPicker } from "../components/apps/AppChatPicker";
+import { StudioLoading } from "../components/apps/StudioLoading";
 import { NAME, withName } from "../components/apps/aroundName";
 import { useAppsState } from "../lib/apps/flag";
 import { appStopped, refreshInstalledApps, refreshInstalledAppsAfter, useBuiltInApps, useInstalledApps, useInstalledAppsFailure } from "../lib/apps/installed";
@@ -624,7 +625,7 @@ export function Apps() {
           onInstalled={(app) => setJustInstalled(app.ref)} />
       )}
       {studioOpen && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<StudioLoading onClose={() => setStudioOpen(false)} />}>
           <LazyPlsEscrowStudioHost onClose={() => setStudioOpen(false)} />
         </Suspense>
       )}
