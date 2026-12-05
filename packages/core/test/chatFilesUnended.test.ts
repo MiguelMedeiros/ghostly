@@ -296,3 +296,43 @@ describe("an offer and an end inside a chat with many files behind it", () => {
     expect(many.end).toBeLessThan(60);
   }, 30_000);
 });
+
+/**
+ * Each session opened (a switch of path, a reconnect) and each hour of one swept every file the chat ever had for the
+ * offers whose time ran out: about 5 ms each at 100,000 files. It reads the files not ended, the only ones it ends.
+ */
+it("sweeps the files not ended for offers whose time ran out, not every file the chat ever had", () => {
+  let clock = 1_700_000_000_000;
+  const sent: unknown[] = [];
+  const files = new ChatFiles({
+    send: (frame) => { sent.push(frame); return true; },
+    decide: async () => "accept",
+    openTarget: async () => target(),
+    openSource: async () => { throw new Error("not sending"); },
+    changed: () => {},
+    now: () => clock,
+  });
+  const record = (id: string, direction: "in" | "out", state: TransferState, since = clock): FileTransferRecord =>
+    ({ id: id.padEnd(10, "0"), direction, file: info(id.padEnd(10, "0"), 1000), state, confirmed: state === "done" ? 1000 : 0, since });
+  const old = clock - FILE_LIMITS.offerTtlMs - 1, ended = ["done", "failed", "declined", "cancelled"] as const;
+  const restored: FileTransferRecord[] = [];
+  for (let i = 0; i < 2000; i++) restored.push(record(`d${String(i).padStart(9, "0")}`, i % 2 ? "in" : "out", ended[i % 4]!));
+  restored.push(record("asked", "in", "asking", old), record("offered", "out", "offered", old), record("fresh", "out", "offered"));
+  files.restore(restored);
+  const entries = inside(files).entries;
+  let walked = 0;
+  const values = entries.values.bind(entries);
+  entries.values = () => { walked++; return values(); };
+
+  files.attach();
+  clock += 1000;
+  files.sweep();
+  expect(walked).toBe(0);
+  // The two whose time ran out end, there too; the one offered just now and the files that ended stay as they were.
+  expect(files.get("in", "asked".padEnd(10, "0"))).toMatchObject({ state: "failed", error: "The offer expired" });
+  expect(files.get("out", "offered".padEnd(10, "0"))).toMatchObject({ state: "failed", error: "Not accepted in time" });
+  expect(files.get("out", "fresh".padEnd(10, "0"))?.state).toBe("offered");
+  expect(sent).toEqual(expect.arrayContaining([{ t: "pf-refuse", id: "asked".padEnd(10, "0"), why: "expired" }, { t: "pf-abort", id: "offered".padEnd(10, "0") }]));
+  expect(files.records().filter((r) => r.id.startsWith("d")).map((r) => r.state)).toEqual(restored.slice(0, 2000).map((r) => r.state));
+  files.detach();
+});
