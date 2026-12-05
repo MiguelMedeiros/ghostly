@@ -1096,6 +1096,24 @@ describe("paired connecting", () => {
     await expect(t.a.setDeliveryMode("dht")).rejects.toThrow(/DHT delivery is unavailable/);
   });
 
+  it("takes the Fallback switch on the chosen transport while its endpoint is down, and still refuses choosing it", async () => {
+    // Iroh chosen with Fallback off, its endpoint down (its relay out of reach): the chat waits for it, on the DHT
+    // (WISP 100). Fallback on was refused, so no other transport could carry the chat meanwhile.
+    const link = makeLink(createLink().mine, { native: { preferred: "iroh/1", fallback: false } });
+    const offer = () => (link as unknown as { transportOffer(): string[] }).transportOffer();
+    expect(link.availableTransports).toEqual(["webrtc/1"]);
+    expect(offer()).toEqual([]);
+    await link.setTransportPreference("iroh/1", true, false, false);
+    expect(offer()).toEqual(["webrtc/1"]);
+    await link.setTransportPreference("iroh/1", false, false, false);
+    expect(offer()).toEqual([]);
+    // A choice of it, another transport, or Automatic naming it: refused as before.
+    await expect(link.setTransportPreference("iroh/1", true)).rejects.toThrow("Transport unavailable in this runtime");
+    await expect(link.setTransportPreference("hyperdht/1", true, false, false)).rejects.toThrow("Transport unavailable in this runtime");
+    await expect(link.setTransportPreference("iroh/1", true, true, false)).rejects.toThrow("Transport unavailable in this runtime");
+    expect(offer()).toEqual([]);
+  });
+
   it("a native endpoint is refused by a legacy chat and by a stopped one", async () => {
     const legacy = makeLink(createLink().mine, { profile: false });
     const close = vi.fn(async () => {});

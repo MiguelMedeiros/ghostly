@@ -103,6 +103,9 @@ describe("ChatConnection: what the header says", () => {
     expect(screen.queryByText(/Pkarr|relay/)).not.toBeInTheDocument();
     // Ghostly's own switch is on: the transport stays a choice to make for when the network is back.
     expect(screen.getByRole("radio", { name: "Automatic" })).toBeEnabled();
+    // No row is "In use · N ms" beside Offline, not even while the session is still open.
+    expect(screen.getByTestId("transport-options").querySelector("[data-in-use]")).toBeNull();
+    expect(screen.queryByText(/In use/)).not.toBeInTheDocument();
   });
 
   // The contact chose DHT only: its app closes the live link, and this side learns the choice from its DHT envelope, one
@@ -204,9 +207,11 @@ describe("ChatConnection: what the header says", () => {
     const onLine = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
     banner({ pairing: ready() });
     expect(header()).toMatchObject({ kind: "offline", name: "Offline" });
+    expect(screen.getByRole("radio", { name: "WebRTC" })).not.toHaveAttribute("data-in-use");
     onLine.mockReturnValue(true);
     act(() => { window.dispatchEvent(new Event("online")); });
     expect(header()).toMatchObject({ kind: "connected", name: "Connected · WebRTC" });
+    expect(screen.getByRole("radio", { name: "WebRTC" })).toHaveAttribute("data-in-use", "");
   });
 
   it("ignores a discovery error once the chat is connected", () => {
@@ -575,6 +580,26 @@ describe("ChatConnection: what the panel does", () => {
     expect(screen.getByRole("switch", { name: "Fallback" })).toBeChecked();
     await user.click(screen.getByRole("switch", { name: "Fallback" }));
     expect(engine.callsTo("setTransportPreference")).toEqual([{ linkId: "link-1", preferred: "iroh/1", fallback: false }]);
+  });
+
+  it("turns Fallback on while the chosen Iroh's listener is down, with no connection issue", async () => {
+    // "On DHT · waiting for Iroh": Iroh runs here but its relay is out of reach. The engine takes the switch now
+    // (it refused it, "Transport unavailable"); the fake answers as it does.
+    const waiting = { textDelivery: "dht", dataLink: "idle", pairing: { status: "connecting" } as Pairing, availableTransports: ["webrtc/1"],
+      runnableTransports: ["webrtc/1", "iroh/1"], preferredTransport: "iroh/1", transportAutomatic: false, transportFallback: false } as Partial<LinkView>;
+    const { user, engine } = banner(waiting);
+    engine.on("setTransportPreference", ({ fallback }) => {
+      engine.update({ links: [linkView({ ...waiting, transportFallback: fallback })] });
+    });
+    await user.click(screen.getByTestId("connection-options"));
+    const fallback = screen.getByRole("switch", { name: "Fallback" });
+    expect(fallback).toBeEnabled();
+    expect(fallback).not.toBeChecked();
+    await user.click(fallback);
+    expect(engine.callsTo("setTransportPreference")).toEqual([{ linkId: "link-1", preferred: "iroh/1", fallback: true }]);
+    await waitFor(() => expect(screen.getByRole("switch", { name: "Fallback" })).toBeChecked());
+    expect(screen.queryByTestId("connection-failure")).not.toBeInTheDocument();
+    expect(header().kind).not.toBe("failure");
   });
 
   it("shows what the engine refused, as a connection issue, and stays open", async () => {

@@ -282,3 +282,38 @@ it("DHT only chosen while HyperDHT's listener is still starting stays, and the e
     expect((await s.stored()).deliveryMode).toBe("dht");
   } finally { await s.end(); }
 }, 5000);
+
+it("Fallback turned on while the chosen Iroh's listener is down is taken; Iroh chosen again or a transport this app lacks is not", async () => {
+  // The header says "On DHT · waiting for Iroh" (WISP 100): turning Fallback on to go live over WebRTC meanwhile was
+  // refused, "Transport unavailable", and the chat stayed off live (bug hunt, 2026-12-05).
+  const row: StoredLink = { id: "fallback-while-iroh-waits", profile: "paired-chat/1", createdAt: 1,
+    seedB64: createIdentity().seedB64, encKeyB64: createIdentity().seedB64,
+    participationSeed: createIdentity().seedB64, peerPubKeyZ32: createIdentity().pubKeyZ32, pairedPeerKey: createIdentity().pubKeyZ32,
+    preferredTransport: "iroh/1", transportFallback: false };
+  await db.putSettings({ online: true, nick: "", relays: [], iceServers: [], mints: [], mintsInitialized: true });
+  await db.putLink(row);
+  vi.stubGlobal("RTCPeerConnection", vi.fn(function () { throw new Error("No handshake in this test"); }));
+  const transport = { publish: vi.fn(async () => {}), resolve: vi.fn(async () => null), describe: () => ({ protocol: "local fixture", relays: [] }) };
+  // Iroh's relay out of reach: its listener never comes up. No HyperDHT on this app.
+  const node = new GhostlyNode({ onState: vi.fn(), onMessages: vi.fn(), onCallSignal: vi.fn() },
+    { transport, automaticWallets: false, nativeTransports: { "iroh/1": async () => { throw new Error("Iroh relay out of reach"); } } });
+  const current = () => node.getState().links.find(l => l.id === row.id)!;
+  const stored = async () => (await db.getLinks()).find(l => l.id === row.id)!;
+  try {
+    await node.start();
+    node.setActiveLink({ linkId: row.id });
+    await vi.waitFor(() => expect(current().runnableTransports).toEqual(["webrtc/1", "iroh/1"]));
+    expect(current().availableTransports).toEqual(["webrtc/1"]);
+    expect(current()).toMatchObject({ preferredTransport: "iroh/1", transportFallback: false, transportAutomatic: false });
+    // What the Connection panel's Fallback switch sends.
+    await node.setTransportPreference({ linkId: row.id, preferred: "iroh/1", fallback: true });
+    expect(current()).toMatchObject({ preferredTransport: "iroh/1", transportFallback: true, transportAutomatic: false });
+    expect(await stored()).toMatchObject({ preferredTransport: "iroh/1", transportFallback: true });
+    await node.setTransportPreference({ linkId: row.id, preferred: "iroh/1", fallback: false });
+    expect(await stored()).toMatchObject({ preferredTransport: "iroh/1", transportFallback: false });
+    // Choosing a transport still needs its listener up, and one this app does not run is refused either way.
+    await expect(node.setChatTransport({ linkId: row.id, transport: "iroh/1" })).rejects.toThrow("Transport unavailable");
+    await expect(node.setTransportPreference({ linkId: row.id, preferred: "hyperdht/1", fallback: true })).rejects.toThrow("Transport unavailable");
+    expect(await stored()).toMatchObject({ preferredTransport: "iroh/1", transportFallback: false });
+  } finally { await node.shutdown(); await db.deleteLink(row.id); vi.unstubAllGlobals(); }
+}, 5000);
