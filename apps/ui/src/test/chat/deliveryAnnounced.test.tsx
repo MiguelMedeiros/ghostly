@@ -2,6 +2,7 @@ import { act, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ANNOUNCE_CLEAR_MS, ANNOUNCE_WINDOW_MS, MessageAnnouncer, type Announceable } from "../../components/chat/MessageAnnouncer";
 import type { Language } from "../../lib/settings";
+import { fakeEngine } from "../fakeEngine";
 import { renderApp } from "../render";
 
 // covers: app.accessibility, chat.paired.send, chat.waiting
@@ -130,6 +131,16 @@ describe("a text of mine that needs me, read out to a screen reader", () => {
 
   it("offline, a text that waits is not said (it waits for this device): one not sent still is", async () => {
     setOnline(false);
+    const start = [...HISTORY, mine("m1", "a", "queued"), mine("m2", "b", "sent")];
+    const update = setup(start);
+    await update(turned(turned(start, "m1", "waiting"), "m2", "failed"));
+    await wait(ANNOUNCE_WINDOW_MS + ANNOUNCE_CLEAR_MS * 2);
+    expect(heard).toEqual(["Your message “b” was not sent"]);
+  });
+
+  it("with Ghostly's own network switch off, a text that waits is not said either: one not sent still is", async () => {
+    // The device online and the switch off, it said the text was waiting for the contact, where its mark says offline.
+    fakeEngine.setState({ settings: { online: false } });
     const start = [...HISTORY, mine("m1", "a", "queued"), mine("m2", "b", "sent")];
     const update = setup(start);
     await update(turned(turned(start, "m1", "waiting"), "m2", "failed"));
