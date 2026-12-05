@@ -1,13 +1,16 @@
 import { screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import type { PaymentRefusedNotice } from "@ghostly/browser/shared/types";
 import { LockScreenProvider } from "../../contexts/LockScreenContext";
 import { UpdateProvider } from "../../contexts/UpdateContext";
+import { errorText } from "../../lib/errorText";
+import { refusedLine } from "../../lib/refusedLine";
 import { transportLineDetails, type TransportEntry } from "../../lib/transportEvents";
 import { saveSession } from "../../lib/storage";
 import type { ChatSession } from "../../lib/types";
 import { Services } from "../../pages/Services";
 import { Settings } from "../../pages/Settings";
-import { translateWith } from "../../locales/translate";
+import { fillParams, translateWith } from "../../locales/translate";
 import { profileCounts } from "../../components/identities/profileWords";
 import { fakeEngine } from "../fakeEngine";
 import { renderApp } from "../render";
@@ -122,6 +125,79 @@ describe("a counted string said for 1, in every language", () => {
     const t = translateWith(LOCALES.fr, "fr");
     expect(SAID_FOR_ONE.map(([key, params]) => t(key as "chat.jump.count", { ...params, count: typeof params.count === "string" ? "2" : 2 })))
       .toEqual(SAID_FOR_ONE.map(([, , , two]) => two));
+  });
+
+  // Said in sats written into the string, not `{{unit}}`: a contact's payment this app refused (refusedLine.ts, the
+  // timeline and the chat list) and the wallet errors errorText.ts reads. At 1 they read "Could not receive 1 sats".
+  const SATS_FOR_ONE: readonly [key: string, params: Record<string, string>, one: Record<(typeof LANGUAGES)[number], string>][] = [
+    ["chat.refused.sats", { amount: "1", reason: "R" }, {
+      en: "Could not receive 1 sat: R", es: "No se pudo recibir 1 sat: R", fr: "Impossible de recevoir 1 sat\u00a0: R", it: "Impossibile ricevere 1 sat: R",
+      pt: "Não foi possível receber 1 sat: R", ar: "تعذّر استلام 1 سات: R", ja: "1 sat を受け取れませんでした：R", zh: "无法接收 1 sat：R",
+    }],
+    ["chat.refused.testSats", { amount: "1", reason: "R" }, {
+      en: "Could not receive 1 test sat: R", es: "No se pudo recibir 1 sat de prueba: R", fr: "Impossible de recevoir 1 sat de test\u00a0: R",
+      it: "Impossibile ricevere 1 sat di prova: R", pt: "Não foi possível receber 1 sat de teste: R", ar: "تعذّر استلام 1 سات تجريبي: R",
+      ja: "1 テスト sat を受け取れませんでした：R", zh: "无法接收 1 测试 sat：R",
+    }],
+    ["chat.refused.satsFedimint", { amount: "1", reason: "R" }, {
+      en: "Could not receive 1 sat on Fedimint: R", es: "No se pudo recibir 1 sat por Fedimint: R", fr: "Impossible de recevoir 1 sat via Fedimint\u00a0: R",
+      it: "Impossibile ricevere 1 sat su Fedimint: R", pt: "Não foi possível receber 1 sat pelo Fedimint: R", ar: "تعذّر استلام 1 سات عبر Fedimint: R",
+      ja: "Fedimint で 1 sat を受け取れませんでした：R", zh: "无法通过 Fedimint 接收 1 sat：R",
+    }],
+    ["chat.refused.testSatsFedimint", { amount: "1", reason: "R" }, {
+      en: "Could not receive 1 test sat on Fedimint: R", es: "No se pudo recibir 1 sat de prueba por Fedimint: R",
+      fr: "Impossible de recevoir 1 sat de test via Fedimint\u00a0: R", it: "Impossibile ricevere 1 sat di prova su Fedimint: R",
+      pt: "Não foi possível receber 1 sat de teste pelo Fedimint: R", ar: "تعذّر استلام 1 سات تجريبي عبر Fedimint: R",
+      ja: "Fedimint で 1 テスト sat を受け取れませんでした：R", zh: "无法通过 Fedimint 接收 1 测试 sat：R",
+    }],
+    ["errors.lightning.browserNotEnough", { amount: "1" }, {
+      en: "Not enough in the browser wallet (1 sat)", es: "No hay suficiente en la billetera del navegador (1 sat)",
+      fr: "Pas assez dans le portefeuille du navigateur (1 sat)", it: "Non c'è abbastanza nel portafoglio del browser (1 sat)",
+      pt: "Saldo insuficiente na carteira do navegador (1 sat)", ar: "لا يوجد ما يكفي في محفظة المتصفح (1 sat)",
+      ja: "ブラウザのウォレットの残高が足りません（1 sat）", zh: "浏览器钱包余额不足（1 sat）",
+    }],
+    ["errors.lightning.gatewayFee", { fee: "1" }, {
+      en: "The gateway's fee (1 sat) is above your maximum", es: "La comisión de la pasarela (1 sat) supera tu máximo",
+      fr: "Les frais de la passerelle (1 sat) dépassent votre maximum", it: "La commissione del gateway (1 sat) supera il tuo massimo",
+      pt: "A taxa do gateway (1 sat) passa do seu máximo", ar: "رسوم البوابة (1 sat) أعلى من الحد الأقصى الذي وضعته",
+      ja: "ゲートウェイの手数料（1 sat）が上限を超えています", zh: "网关手续费（1 sat）超出你的上限",
+    }],
+    ["errors.rails.federationHas", { have: "1" }, {
+      en: "Not enough in this federation: 1 sat", es: "No hay suficiente en esta federación: 1 sat", fr: "Pas assez dans cette fédération\u00a0: 1 sat",
+      it: "Non c'è abbastanza in questa federazione: 1 sat", pt: "Saldo insuficiente nesta federação: 1 sat", ar: "لا يوجد ما يكفي في هذا الاتحاد: 1 sat",
+      ja: "このフェデレーションの残高が足りません: 1 sat", zh: "这个联盟里的余额不足：1 sat",
+    }],
+    ["errors.engine.lnurlExactly", { domain: "d.example", amount: "1" }, {
+      en: "d.example asks for exactly 1 sat", es: "d.example pide exactamente 1 sat", fr: "d.example demande exactement 1 sat",
+      it: "d.example chiede esattamente 1 sat", pt: "d.example pede exatamente 1 sat", ar: "يطلب d.example مبلغ 1 sat بالضبط",
+      ja: "d.example はちょうど 1 sat を求めています", zh: "d.example 要求正好 1 sat",
+    }],
+  ];
+
+  it.each(LANGUAGES)("%s: a refused payment of 1 sat and a wallet error short by 1 sat say sat, not sats", (language) => {
+    const t = translateWith(LOCALES[language], language);
+    expect(SATS_FOR_ONE.map(([key, params]) => t(key as "chat.refused.sats", params))).toEqual(SATS_FOR_ONE.map(([, , one]) => one[language]));
+  });
+
+  it.each(LANGUAGES)("%s still says each of them for 2 in its sats string", (language) => {
+    const t = translateWith(LOCALES[language], language);
+    const two = (params: Record<string, string>) => Object.fromEntries(Object.entries(params).map(([k, v]) => [k, v === "1" ? "2" : v]));
+    expect(SATS_FOR_ONE.map(([key, params]) => t(key as "chat.refused.sats", two(params))))
+      .toEqual(SATS_FOR_ONE.map(([key, params]) => fillParams(lookup(language, key)!, two(params))));
+  });
+
+  it("refusedLine says a contact's refused 1-sat payment in the singular", () => {
+    const t = translateWith(LOCALES.en, "en");
+    const notice: PaymentRefusedNotice = { type: "paymentRefused", network: "mainnet", amount: 1, reason: "R" };
+    expect(refusedLine(notice, t)).toMatch(/^Could not receive 1 sat: /);
+    expect(refusedLine({ ...notice, amount: 2 }, t)).toMatch(/^Could not receive 2 sats: /);
+  });
+
+  it("errorText says a wallet short by 1 sat in the singular", () => {
+    const t = translateWith(LOCALES.pt, "pt");
+    expect(errorText(new Error("Not enough in the browser wallet (1 sats)"), t)).toBe("Saldo insuficiente na carteira do navegador (1 sat)");
+    expect(errorText(new Error("Not enough in this federation: 1 sats"), t)).toBe("Saldo insuficiente nesta federação: 1 sat");
+    expect(errorText(new Error("Not enough in this federation: 2 sats"), t)).toBe("Saldo insuficiente nesta federação: 2 sats");
   });
 
   it("Services: an app with one pending request", async () => {

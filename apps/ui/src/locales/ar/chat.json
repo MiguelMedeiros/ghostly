@@ -442,8 +442,12 @@
     "payment": "تعذّر استلام دفعة: {{reason}}",
     "sats": "تعذّر استلام {{amount}} ساتس: {{reason}}",
     "satsFedimint": "تعذّر استلام {{amount}} ساتس عبر Fedimint: {{reason}}",
+    "satsFedimint_one": "تعذّر استلام {{amount}} سات عبر Fedimint: {{reason}}",
+    "sats_one": "تعذّر استلام {{amount}} سات: {{reason}}",
     "testSats": "تعذّر استلام {{amount}} ساتس تجريبية: {{reason}}",
-    "testSatsFedimint": "تعذّر استلام {{amount}} ساتس تجريبية عبر Fedimint: {{reason}}"
+    "testSatsFedimint": "تعذّر استلام {{amount}} ساتس تجريبية عبر Fedimint: {{reason}}",
+    "testSatsFedimint_one": "تعذّر استلام {{amount}} سات تجريبي عبر Fedimint: {{reason}}",
+    "testSats_one": "تعذّر استلام {{amount}} سات تجريبي: {{reason}}"
   },
   "reply": {
     "cancel": "إلغاء الرد",
