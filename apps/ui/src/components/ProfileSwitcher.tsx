@@ -89,7 +89,13 @@ export function ProfileSwitcherMenu({ variant, glances, onClose }: {
     else if (e.key === "Home") move(0);
     else if (e.key === "End") move(list.length - 1);
     else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); onClose(); }
-    else if (e.key === "Tab") onClose(false);
+    // Tab leaves it as from its button (the menu button pattern, Menu.tsx's popover): the focus goes back to what opened
+    // it, Tab goes on from there and Shift+Tab stays on it. Closed with the focus still in it, Tab started from where it
+    // was: after every control from the phone's sheet, the last thing on the page, and the focus fell to the page's body.
+    else if (e.key === "Tab" || e.code === "Tab") {
+      onClose();
+      if (e.shiftKey && !menuRef.current?.contains(document.activeElement)) e.preventDefault();
+    }
   };
   // On a phone the Profile page has no tab: it lives under Settings, whose tab holds this sheet. On a wide
   // screen it is a place of the account bar.
