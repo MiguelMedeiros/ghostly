@@ -577,6 +577,9 @@ export function normalizeRelayUrl(input: string): string | null {
   try {
     const url = new URL(input.trim());
     if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+    // `new URL` keeps a comma and `!$&'()*+;=` in a host, which no DNS name has: two relays pasted on one line
+    // (`https://a.example,https://b.example`) would be one relay that never resolves.
+    if (!/^(?:[a-z\d._-]+|\[[\da-f:.]+\])$/.test(url.hostname)) return null;
     return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
   } catch {
     return null;
@@ -585,12 +588,13 @@ export function normalizeRelayUrl(input: string): string | null {
 
 /**
  * Why a line of a Pkarr relay list is not a relay `normalizeRelayUrl` keeps, with the line as typed; null when it is
- * one. A host alone or another scheme (`relay.example.org`, `wss://…`) was meant as an https:// relay.
+ * one. A host alone or another scheme (`relay.example.org`, `wss://…`) was meant as an https:// relay; an http(s)://
+ * line already says https://, so its host is what is wrong.
  */
 export function relayUrlProblem(input: string): string | null {
   const line = input.trim();
   if (normalizeRelayUrl(line)) return null;
-  const meant = looksLikeHost(line) || looksLikeHost(line.replace(/^[a-z][a-z\d+.-]*:\/\//i, ""));
+  const meant = !/^https?:\/\//i.test(line) && (looksLikeHost(line) || looksLikeHost(line.replace(/^[a-z][a-z\d+.-]*:\/\//i, "")));
   return meant ? `Use an https:// relay address: ${line}` : `Not a relay address: ${line}`;
 }
 
