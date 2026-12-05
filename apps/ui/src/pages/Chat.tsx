@@ -27,6 +27,7 @@ import { ChatServicesDialog } from "../components/ChatServicesDialog";
 const ChatAppsDialog = lazy(() => import("../components/apps/ChatAppsDialog").then((m) => ({ default: m.ChatAppsDialog })));
 const LazyPlsEscrowStudioHost = lazy(() => import("../miniapps/PlsEscrowStudioHost").then((m) => ({ default: m.PlsEscrowStudioHost })));
 import { ChatAppResumeSlot, ChatAppSlot } from "../components/apps/ChatAppSlot";
+import { StudioLoading } from "../components/apps/StudioLoading";
 import { appWithContact, chatAppOver, takeOpenRequest, useChatAppCovers, useOpenRequested } from "../lib/apps/running";
 import { useToast } from "../hooks/useToast";
 import { Toast } from "../components/ui/Toast";
@@ -1579,7 +1580,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
         </Suspense>
       )}
       {showEscrowStudio && paired && chatLink && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<StudioLoading onClose={() => setShowEscrowStudio(false)} />}>
           <LazyPlsEscrowStudioHost
             chat={{ linkId: chatLink.id, contactName: shownName, blocked: !!chatLink.blocked }}
             onClose={() => setShowEscrowStudio(false)}

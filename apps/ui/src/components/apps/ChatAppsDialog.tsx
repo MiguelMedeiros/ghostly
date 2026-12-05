@@ -1,12 +1,13 @@
 import { Suspense, lazy, useEffect, useId, useRef, useState } from "react";
 import type { BuiltInAppOffer, InstalledAppView } from "@ghostly/browser/engine/apps";
-import { useBackCloses, useBackdropDismiss, useDialogFocus } from "../../hooks/useDismiss";
+import { useBackdropDismiss, useDialogFocus } from "../../hooks/useDismiss";
 import { useI18n } from "../../contexts/I18nContext";
 import { fillNames } from "../../lib/fillNodes";
 import { useAppNavigation } from "../../hooks/useAppNavigation";
 import { Button, Notice } from "../wallet/ui";
 import { AppIcon, Fingerprint } from "./AppIcon";
 import { AppInstallDialog } from "./AppInstallDialog";
+import { StudioLoading } from "./StudioLoading";
 import { appStopped, refreshInstalledApps, sendOpenedCard, useBuiltInApps, useInstalledApps, useInstalledAppsFailure } from "../../lib/apps/installed";
 import { openApp } from "../../lib/apps/open";
 import { chatAppOver } from "../../lib/apps/running";
@@ -45,15 +46,6 @@ export function ChatAppsDialog(props: ChatAppsProps) {
     );
   }
   return <ChatAppsList {...props} onStudio={() => setStudioOpen(true)} />;
-}
-
-/**
- * While the studio's code loads (its first open; a fetch on the web), Back closes it: the list's layer is gone and the
- * studio's is not there yet, and that Back left the chat.
- */
-function StudioLoading({ onClose }: { onClose: () => void }) {
-  useBackCloses(onClose);
-  return null;
 }
 
 interface ChatAppsProps {
