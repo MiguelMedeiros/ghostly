@@ -75,7 +75,7 @@ describe("a one-shot of the wallet that names no chat", { timeout: 120_000 }, ()
   let env: NodeJS.ProcessEnv;
   const nowhere = "http://127.0.0.1:9";
   // A token of one proof (its mint not one of this wallet's): refused before the mint is asked.
-  const token = getEncodedToken({ mint: nowhere, unit: "sat", proofs: [{ id: "009a1f293253e41e", amount: 1, secret: "probe", C: "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798" }] });
+  const token = getEncodedToken({ mint: nowhere, unit: "sat", proofs: [{ id: "009a1f293253e41e", amount: 1, secret: "probe", C: "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798" }] } as unknown as Parameters<typeof getEncodedToken>[0]);
 
   beforeAll(async () => {
     relay = await countingRelay();
@@ -85,12 +85,12 @@ describe("a one-shot of the wallet that names no chat", { timeout: 120_000 }, ()
   afterAll(() => relay?.close());
 
   it.each([
-    [["wallet", "receive", "100"], "refused", 1, "You have no Testnet Cashu wallet: ghostly wallet create cashu"],
-    [["wallet", "faucet", "cashu"], "refused", 1, "You have no Testnet Cashu wallet: ghostly wallet create cashu"],
-    [["pay", fakeInvoice(10, new Uint8Array(32).fill(3))], "engine", 1, "Add a mint in Settings first"],
-    [["wallet", "redeem", token], "engine", 1, "Ecash from 127.0.0.1 is not accepted: its mint is not one of yours, and it is on this machine or a local network (add a mint there only if you run it yourself)"],
-    [["wallet", "add-mint", nowhere], "unavailable", 1, "Could not reach 127.0.0.1:9. Check the address: it should be a Cashu mint."],
-  ])("%j starts no chat", async (args, code, exit, message) => {
+    ["wallet receive", ["wallet", "receive", "100"], "refused", 1, "You have no Testnet Cashu wallet: ghostly wallet create cashu"],
+    ["wallet faucet", ["wallet", "faucet", "cashu"], "refused", 1, "You have no Testnet Cashu wallet: ghostly wallet create cashu"],
+    ["pay", ["pay", fakeInvoice(10, new Uint8Array(32).fill(3))], "engine", 1, "Add a mint in Settings first"],
+    ["wallet redeem", ["wallet", "redeem", token], "engine", 1, "Ecash from 127.0.0.1 is not accepted: its mint is not one of yours, and it is on this machine or a local network (add a mint there only if you run it yourself)"],
+    ["wallet add-mint", ["wallet", "add-mint", nowhere], "unavailable", 1, "Could not reach 127.0.0.1:9. Check the address: it should be a Cashu mint."],
+  ])("%s starts no chat", async (_, args, code, exit, message) => {
     relay.requests.length = 0;
     expect(error(await ghostly(["--home", dir, ...args], { env }), code, exit).message).toBe(message);
     expect(relay.requests).toEqual([]);
