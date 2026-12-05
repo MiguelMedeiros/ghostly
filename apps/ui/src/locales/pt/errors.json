@@ -201,6 +201,8 @@
     "cannotRetry": "Não é possível tentar enviar este arquivo de novo",
     "clipboardUnavailable": "Não foi possível ler a área de transferência",
     "clipboardUnavailableNext": "Anexe com +.",
+    "copyCut": "O app fechou enquanto o arquivo era copiado",
+    "copyCutNext": "Escolha o arquivo de novo.",
     "declinedHere": "Você recusou. Se quiser o arquivo, peça ao seu contato para enviar de novo.",
     "declinedThere": "Seu contato recusou.",
     "dropGone": "Esses arquivos soltos expiraram",

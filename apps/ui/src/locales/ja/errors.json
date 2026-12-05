@@ -201,6 +201,8 @@
     "cannotRetry": "このファイルは再試行できません",
     "clipboardUnavailable": "クリップボードを読み取れません",
     "clipboardUnavailableNext": "+ から添付してください。",
+    "copyCut": "ファイルのコピー中にアプリが閉じました",
+    "copyCutNext": "ファイルを選び直してください。",
     "declinedHere": "あなたが拒否しました。必要なら、相手にもう一度送ってもらってください。",
     "declinedThere": "相手が拒否しました。",
     "dropGone": "ドロップしたファイルはもう使えません",

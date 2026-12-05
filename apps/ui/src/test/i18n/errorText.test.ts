@@ -239,6 +239,7 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   // A large file whose copy into this device failed before it was sent: nothing stored, the file is picked again.
   ["Could not read the file: The file changed while it was being copied", `${BROWSER}/platform/services.ts`, "`Could not read the file: ${reason}`"],
   ["Not enough space on this device to send it", `${BROWSER}/platform/services.ts`],
+  ["The app closed before the file was copied", `${BROWSER}/platform/services.ts`],
   ["Held messages need S3 storage (Profile → Backups) and a contact that allows them.", `${BROWSER}/engine/chatOps.ts`],
   ["Not enough space on your contact's device for this file (2.0 MB free).", `${BROWSER}/platform/services.ts`, "Not enough space on your contact's device for this file ("],
   ["That file is too large for your contact's app (max 64 MB). Larger files need an updated Ghostly on their side.", `${BROWSER}/platform/services.ts`, ". Larger files need an updated Ghostly on their side."],
