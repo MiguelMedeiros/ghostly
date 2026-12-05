@@ -137,11 +137,13 @@ function EscrowModalFrame({
   const backdrop = useBackdropDismiss(onClose);
   useDialogFocus(panelRef, onClose);
 
+  // Padded clear of the notch, the home bar and the sides, as Create escrow is (CreateEscrowModal.tsx), and no taller
+  // than what that leaves.
   return createPortal(
     <div
       {...backdrop}
       dir={dir}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 sm:p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:pt-[max(1rem,env(safe-area-inset-top))] sm:pb-[max(1rem,env(safe-area-inset-bottom))] sm:pl-[max(1rem,env(safe-area-inset-left))] sm:pr-[max(1rem,env(safe-area-inset-right))] [[data-keyboard=true]_&]:pb-2"
     >
       <div
         ref={panelRef}
@@ -150,7 +152,7 @@ function EscrowModalFrame({
         aria-labelledby={titleId}
         tabIndex={-1}
         data-testid={testId}
-        className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl border border-border bg-sidebar-bg p-4 sm:p-5 text-text-primary shadow-2xl focus:outline-none"
+        className="w-full max-w-md max-h-[min(90vh,100%)] overflow-y-auto rounded-2xl border border-border bg-sidebar-bg p-4 sm:p-5 text-text-primary shadow-2xl focus:outline-none"
       >
         {children}
       </div>
@@ -187,12 +189,13 @@ function CopyInlineButton({
     );
   };
 
+  // `tap-target` (index.css): a thumb's 44px on a phone, drawn as small as before.
   return (
     <button
       type="button"
       data-testid={testId}
       onClick={handleCopy}
-      className="inline-flex min-h-7 shrink-0 items-center gap-1 rounded-md border border-border bg-surface-alt px-2 py-1 text-[11px] font-medium text-text-secondary hover:bg-surface-hover hover:text-text-primary cursor-pointer focus-visible:outline-2 focus-visible:outline-accent"
+      className="tap-target inline-flex min-h-7 shrink-0 items-center gap-1 rounded-md border border-border bg-surface-alt px-2 py-1 text-[11px] font-medium text-text-secondary hover:bg-surface-hover hover:text-text-primary cursor-pointer focus-visible:outline-2 focus-visible:outline-accent"
     >
       <span>{copied ? copiedLabel : label}</span>
     </button>
@@ -2323,7 +2326,7 @@ export function EscrowCard({
                           prev.filter((_, i) => i !== idx),
                         )
                       }
-                      className="shrink-0 text-[11px] font-medium text-danger-ink hover:underline cursor-pointer"
+                      className="tap-target shrink-0 text-[11px] font-medium text-danger-ink hover:underline cursor-pointer"
                     >
                       {e("dispute.removeEvidence")}
                     </button>

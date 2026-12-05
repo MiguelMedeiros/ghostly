@@ -70,10 +70,12 @@ export function NostrPublishDialog({ request, onClose, onDone }: { request: Nost
 
   const template = draft?.template;
   const published = result ? `${t("identities.nostr.published", { relays: namesText(result.accepted, t) })}${result.rejected.length ? ` ${t("identities.nostr.rejected", { relays: namesText(result.rejected.map(r => `${r.relay} (${r.reason})`), t) })}` : ""}` : "";
+  // Padded clear of the notch, the home bar and the sides, as Set status is (StatusPicker.tsx), and no taller than what
+  // that leaves.
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4 animate-fade-in" {...backdrop}>
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] [[data-keyboard=true]_&]:pb-2 animate-fade-in" {...backdrop}>
       <div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="nostr-publish-title" data-testid="nostr-publish-dialog"
-        className="focus:outline-none w-full max-w-md max-h-[90dvh] overflow-y-auto bg-panel-header border border-border rounded-2xl shadow-2xl p-5 space-y-4">
+        className="focus:outline-none w-full max-w-md max-h-[min(90dvh,100%)] overflow-y-auto bg-panel-header border border-border rounded-2xl shadow-2xl p-5 space-y-4">
         <div className="flex items-start justify-between gap-4">
           <h2 id="nostr-publish-title" className="text-lg font-medium text-text-primary">{draft?.summary ?? t("identities.nostr.publish")}</h2>
           <button type="button" aria-label={t("common.close")} data-testid="nostr-publish-close" onClick={close} className="tap-target grid place-items-center w-10 h-10 shrink-0 rounded-lg text-text-muted hover:text-text-primary hover:bg-surface-alt cursor-pointer">×</button>

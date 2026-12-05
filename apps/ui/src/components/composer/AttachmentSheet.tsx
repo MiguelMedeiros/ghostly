@@ -93,8 +93,9 @@ export function AttachmentSheet({ files, alert, status, returnFocus, onPaste, on
 
   return createPortal(
     // \`keyboard-layer\` (index.css): with a phone's keyboard up the layer ends where the keyboard starts, so the panel is
-    // centred in what is left, and the picture takes only the room the caption and the buttons leave.
-    <div className="keyboard-layer fixed inset-0 z-[70] flex items-center justify-center bg-black/70 p-4 animate-fade-in" {...backdrop}>
+    // centred in what is left, and the picture takes only the room the caption and the buttons leave. With the keyboard
+    // down it is padded clear of the notch, the home bar and the sides, as Set status is (StatusPicker.tsx).
+    <div className="keyboard-layer fixed inset-0 z-[70] flex items-center justify-center bg-black/70 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] [[data-keyboard=true]_&]:pb-2 animate-fade-in" {...backdrop}>
       <div ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-label={t("composer.sendFiles")} data-testid="attachment-sheet"
         onPaste={paste} className="focus:outline-none w-full max-w-md max-h-full flex flex-col bg-panel-header border border-border rounded-2xl shadow-2xl overflow-y-auto">
         {single && picture(0) ? (
