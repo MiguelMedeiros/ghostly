@@ -269,11 +269,14 @@ const NO_HISTORY_READS: ReadonlySet<string> = new Set([
  * 30,000 messages in the profile, about 0.95 s and 200 MB instead of 0.45 s and 140 MB. The wallet's own stores too (an
  * address, a Lightning card's name or default, a wallet removed): each started every chat, 20 relay requests and 0.35 s
  * more with 10 chats and 30,000 messages, a refusal too. A removal tells a contact of a request it closes only on a chat
- * that is open; one away hears when their chat opens.
+ * that is open; one away hears when their chat opens. So do a wallet made, a mint added, an invoice asked for, test
+ * coins, ecash taken and a payment of no chat's (`pay --chat` starts the chat it names): the wallet and its mint only,
+ * nothing a chat is told. Each started every chat: with 10 saved, 32 relay requests, a refusal too.
  */
 const NO_HISTORY_WRITES: ReadonlySet<string> = new Set([
   "status.set", "status.clear", "companion.off", "x401.key.new", "x401.credential.add", "x401.credential.remove", "service.add", "identity.cancel",
   "app.serve", "app.unserve", "call.answer", "call.flush", "wallet.address", "lightning.rename", "lightning.default", "wallet.remove", "wallet.withdrawOnchain",
+  "wallet.create", "wallet.mint.add", "wallet.receive", "wallet.faucet", "wallet.redeem", "pay",
 ]);
 
 /**
