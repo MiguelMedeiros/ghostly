@@ -841,7 +841,9 @@ export class FileDesk {
       else {
         if (progress) {
           const gap = now - last.moved, close = (last.close ?? 0) + gap;
-          if (gap >= MOVE_GAP_MIN_MS) moveGap(last, gap);
+          // Longer than any window, it is a quiet spell (one confirm, then a stall), not the file's pace: it starts over.
+          if (gap > FILE_LIMITS.stallMs / 2) { delete last.gap; last.close = 0; }
+          else if (gap >= MOVE_GAP_MIN_MS) moveGap(last, gap);
           else if (close >= MOVE_GAP_MIN_MS) moveGap(last, close);
           else last.close = close;
           last.moved = now;

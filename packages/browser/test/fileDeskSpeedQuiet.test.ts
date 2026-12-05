@@ -118,6 +118,19 @@ it("a file that was slow chunk by chunk, then sped up and stopped, loses its spe
   t.desk.stop();
 });
 
+it("a file with one confirm, then half a minute of nothing, then a short run at 1 MB/s, loses its speed within 5 s of its bytes stopping", async () => {
+  vi.useFakeTimers();
+  const t = desk();
+  t.moved(FILE_LIMITS.chunkBytes);
+  await vi.advanceTimersByTimeAsync(50_000);
+  let sent = FILE_LIMITS.chunkBytes;
+  for (let n = 0; n < 10; n++) { t.moved(sent += 100_000); await vi.advanceTimersByTimeAsync(100); }
+  expect(t.view().rate).toBeGreaterThan(300_000);
+  await vi.advanceTimersByTimeAsync(5_500);
+  expect(t.view().rate).toBeUndefined();
+  t.desk.stop();
+});
+
 it("a file confirmed a chunk every 16 s keeps its speed between confirms and loses it before the stall minute", async () => {
   vi.useFakeTimers();
   const t = desk();
