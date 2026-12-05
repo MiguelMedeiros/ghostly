@@ -162,8 +162,10 @@
   gap: 0 56px;
 }
 /* A description's line and a license or release notes may hold one long word (a payment address, a code name): it
-   breaks anywhere, or it ran past the screen's edge on a phone, where nothing scrolls sideways to it. */
+   breaks anywhere, or it ran past the screen's edge on a phone, where nothing scrolls sideways to it. A paragraph
+   keeps the publisher's single line breaks (lib/appDescription.ts). */
 .ap-description p {
+  white-space: pre-line;
   font-size: var(--t-body);
   line-height: 1.6;
   color: var(--muted);
