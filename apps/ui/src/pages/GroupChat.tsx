@@ -864,10 +864,10 @@ export function GroupChat() {
   const row = (m: StoredMessage, inStack?: MessageAuthor) => m.event
     ? <div key={m.id} data-testid="group-event" className="flex justify-center mb-3.5 px-6"><span className="min-w-0 rounded-lg bg-surface-alt/90 px-3 py-1.5 text-center chat-text-system text-text-muted [overflow-wrap:anywhere]">{eventLine(m, group, t, mine)}</span></div>
     // A note about a payment this device is part of is shown under its own bubble instead.
-    : m.groupPay ? (ownNotes.has(m.groupPay.id) ? null : <GroupPaymentNote key={m.id} note={m.groupPay} group={group} />)
+    : m.groupPay ? (ownNotes.has(m.groupPay.id) ? null : <GroupPaymentNote key={m.id} note={m.groupPay} group={group} mine={mine} />)
     : m.paymentId ? <div key={m.id} data-testid="group-payment">
       <MessageRow message={shownOf(m)} peerAck={Number.MAX_SAFE_INTEGER} peerPubKey={peerOf(m.paymentId)} linkId={`group:${groupId}`} {...forwarding.rowProps(shownOf(m))} {...authorProps(m, inStack)} />
-      {(() => { const note = captionOf(payments, notes, m, mine); return note && <GroupPaymentCaption note={note} group={group} />; })()}
+      {(() => { const note = captionOf(payments, notes, m, mine); return note && <GroupPaymentCaption note={note} group={group} mine={mine} />; })()}
     </div>
     // No `peerAck`: a group has no receipts (WISP 902), so a message of mine is sent, one tick, never "Delivered".
     : <MessageRow key={m.id} message={shownOf(m)} linkId={`group:${groupId}`} {...forwarding.rowProps(shownOf(m))} highlight={search.highlight(m.id)} {...authorProps(m, inStack)} payee={payeeOf(m)}
@@ -967,7 +967,7 @@ export function GroupChat() {
     <div ref={setColumn} data-file-drop className="flex-1 flex flex-col h-full min-w-0 bg-chat-bg" data-testid="group-chat" data-status={group.status ?? "invitation"}>
       {/* A member's message that comes while the group is open, read out once to a screen reader. A note shown by my own
           bubble instead is not: the bubble's payment says its step. */}
-      <MessageAnnouncer chat={groupId} linkId={`group:${groupId}`} messages={messages} nameOf={m => m.member ? authorName(group, m.member, t) : group.name || t("group.chat.unnamed")} noteLine={note => ownNotes.has(note.id) ? null : groupPayNoteLine(note, group, t)} ready={historyIn} />
+      <MessageAnnouncer chat={groupId} linkId={`group:${groupId}`} messages={messages} nameOf={m => m.member ? authorName(group, m.member, t) : group.name || t("group.chat.unnamed")} noteLine={note => ownNotes.has(note.id) ? null : groupPayNoteLine(note, group, t, mine)} ready={historyIn} />
       <p role="status" data-testid="group-role-live" className="sr-only">{roleSaid}</p>
       {/* On a phone its buttons and gaps are sized in px, as the name is (and as a chat's header, pages/Chat.tsx): in rem
           they grew with the browser's text size and squeezed the name, with the members line under the connection button. */}
@@ -1043,7 +1043,7 @@ export function GroupChat() {
       <OfflineBanner inChat />
       <ReconnectingBanner inChat />
       {!noTimeline && <ChatSearchBar search={search} nameOf={m => m.sender === "me" ? t("chat.reply.you") : m.nick ?? (group.name || t("group.chat.unnamed"))}
-        noteLine={note => ownNotes.has(note.id) ? null : groupPayNoteLine(note, group, t)} />}
+        noteLine={note => ownNotes.has(note.id) ? null : groupPayNoteLine(note, group, t, mine)} />}
       {!noTimeline && <PinnedBar pin={group.pin} index={quoteIndex} onUnpin={canPin ? () => pinMessage(undefined, true) : undefined} returnFocus={optionsRef} />}
       {!noTimeline && <EscrowBarSlot linkId={`group:${groupId}`} returnFocus={optionsRef} />}
 

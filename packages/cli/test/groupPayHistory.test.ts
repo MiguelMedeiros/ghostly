@@ -138,6 +138,10 @@ describe("a group payment note in group history", () => {
     const myPayment: StoredMessage = { linkId: "group:g1", id: "edge-x:me_4", text: "50 test sats", sender: "me", timestamp: 4, via: "datalink", paymentId: "pay1" };
     const paying = { pay1: { kind: "payment" as const, requestId: "req12345", linkId: "edge-bokey" } };
     expect(groupPayTwins([myPayment], notes({ from: "mekey", to: "bokey" }), paying, back)).toEqual(new Map([["edge-x:me_4", "gpay:req12345"]]));
+    // Bo's payment then of my request: its line is the note's twin too.
+    const paidMe: StoredMessage = { linkId: "group:g1", id: "edge-bokey:peer_5", text: "50 test sats", sender: "peer", member: "bokey", timestamp: 5, via: "datalink", paymentId: "pay2" };
+    const came = { pay2: { kind: "payment" as const, requestId: "req12345", linkId: "edge-bokey" } };
+    expect(groupPayTwins([paidMe], notes(), came, back)).toEqual(new Map([["edge-bokey:peer_5", "gpay:req12345"]]));
     // Never a note of another member's.
     expect(groupPayTwins([ownRequest], notes({ to: "anakey" }), asked, back)).toEqual(new Map());
   });
