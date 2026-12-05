@@ -6,6 +6,7 @@ import type { Language } from "../lib/settings";
 import { useBackdropDismiss, useDialogFocus } from "../hooks/useDismiss";
 import { focusLost } from "../lib/focus";
 import { reloadIfServed } from "../lib/reloadIfServed";
+import { useTryAgain } from "../lib/apps/tryAgain";
 import { Button, Spinner } from "../components/wallet/ui";
 import { loadPlsEscrowStudio, studioLauncherCopy, type StudioChatContext, type StudioMode, type StudioTabId } from "./studioRegistry";
 
@@ -95,8 +96,11 @@ export function PlsEscrowStudioHost({
   const [openedIn] = useState(language);
   const studioReady = useSyncExternalStore(subscribeStudio, () => isStudioLoaded(openedIn));
   const [failed, setFailed] = useState(false);
-  const [busy, setBusy] = useState<"retry" | "reload" | null>(null);
   const [failedAgain, setFailedAgain] = useState(false);
+  // Try again as the Apps page's: each try that ends counted, and why it failed keyed on it, a new alert read out again.
+  const tryAgain = useTryAgain(() => requestStudio(openedIn).then(() => setFailed(false), () => setFailedAgain(true)));
+  const [reloading, setReloading] = useState(false);
+  const busy = tryAgain.busy ? "retry" : reloading ? "reload" : null;
 
   useDialogFocus(dialogRef, onClose);
 
@@ -129,24 +133,16 @@ export function PlsEscrowStudioHost({
     }
   }, [studioReady]);
 
-  const retry = async () => {
+  const retry = () => {
     if (busy) return;
-    setBusy("retry");
-    try {
-      await requestStudio(openedIn);
-      setFailed(false);
-      setBusy(null);
-    } catch {
-      setFailedAgain(true);
-      setBusy(null);
-    }
+    tryAgain.again();
   };
 
   const reload = async () => {
     if (busy) return;
-    setBusy("reload");
+    setReloading(true);
     await reloadIfServed(location.hash || undefined);
-    setBusy(null);
+    setReloading(false);
   };
 
   return createPortal(
@@ -167,11 +163,10 @@ export function PlsEscrowStudioHost({
           <LoadedStudioView chat={chat} initialTab={initialTab} initialMode={initialMode} onClose={onClose} />
         ) : failed ? (
           <div
-            role="alert"
             data-testid="pls-studio-not-loaded"
             className="p-5 space-y-3 text-start min-w-0 overflow-y-auto"
           >
-            <div className="space-y-1 min-w-0">
+            <div key={tryAgain.tries} role="alert" data-testid="pls-studio-not-loaded-why" className="space-y-1 min-w-0">
               <p className="text-sm font-semibold text-text-primary break-words">{t("errors.app.partNotLoaded")}</p>
               <p className="text-xs text-text-secondary break-words">{t("app.pageNotLoaded.hint")}</p>
             </div>
@@ -181,7 +176,7 @@ export function PlsEscrowStudioHost({
                 data-testid="pls-studio-retry"
                 loading={busy === "retry"}
                 disabled={busy !== null}
-                onClick={() => void retry()}
+                onClick={retry}
               >
                 {t("app.pageNotLoaded.tryAgain")}
               </Button>

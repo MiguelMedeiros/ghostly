@@ -13,6 +13,7 @@
   "copiedBlock": "تم النسخ إلى الحافظة.",
   "sentToChat": "تم الإرسال إلى المحادثة.",
   "sendFailed": "تعذّر إرسال الرسالة إلى المحادثة.",
+  "sendFailedNext": "تحقّق من اتصالك، ثم حاول مرة أخرى.",
   "builder": {
     "templatesHeading": "قوالب سريعة للعقود",
     "loadGolden": "تحميل المتجه المرجعي WISP 208",

@@ -601,9 +601,11 @@ export interface EngineApi {
   /**
    * "My other device is lost or broken" (and "It wasn't me"), with the lock password and the name of the device that
    * stops. Errors start with `takeover-<reason>:`; nothing is written to the turn on one. `kind` is `start` when this
-   * device is the active one now (the pages start again into the gate).
+   * device is the active one now (the pages start again into the gate). Otherwise `screen` is a standby's screen
+   * (`cannot-check`: the turn read got no good answer, nothing was written), `result` the read's result, `state` the
+   * device's state after a `gated`, and `exhausted` marks an address that takes no further record.
    */
-  deviceTakeover(params: { password: string; name: string; lost?: boolean }): { kind: string; result?: string; state?: string };
+  deviceTakeover(params: { password: string; name: string; lost?: boolean }): { kind: string; screen?: string; result?: string; state?: string; exhausted?: true };
   /**
    * Reads the turn at the address of a device-set secret, as a device that holds no record of it (WISP 06 § A backup
    * restored where a device set exists): what a restore asks before it registers a bundle's profile. `d` is base64url.

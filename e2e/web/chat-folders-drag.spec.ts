@@ -29,9 +29,13 @@ async function drag(page: Page, row: Locator, onto: Locator): Promise<void> {
 test("a chat is dragged onto a folder and back out onto Other chats, which folds; a reload keeps it all", { tag: ["@feature:chats.folders"] }, async ({ peer }) => {
   const { page } = await peer("bob", { viewport: { width: 1100, height: 800 } });
   const sidebar = page.getByTestId("sidebar");
-  // Two chats, each waiting for its contact: rows enough to move.
+  // Two chats, each waiting for its contact: rows enough to move. New pressed again while a chat is being made makes
+  // no second one (lib/newChat.ts), so the second press waits for the first chat to open.
   await page.getByTestId("sidebar-new-chat").click();
+  await expect(page).toHaveURL(/#\/chat\/\w+$/);
+  const first = page.url();
   await page.getByTestId("sidebar-new-chat").click();
+  await expect(page).not.toHaveURL(first);
   await expect(sidebar.getByTestId("chat-row")).toHaveCount(2);
   await newFolder(page, "Friends");
   await newFolder(page, "Work");

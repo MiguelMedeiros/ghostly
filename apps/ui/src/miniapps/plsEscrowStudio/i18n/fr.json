@@ -13,6 +13,7 @@
   "copiedBlock": "Copié dans le presse-papiers.",
   "sentToChat": "Envoyé dans la discussion.",
   "sendFailed": "Impossible d'envoyer le message dans la discussion.",
+  "sendFailedNext": "Vérifiez votre connexion, puis réessayez.",
   "builder": {
     "templatesHeading": "Modèles Rapides de Contrat",
     "loadGolden": "Charger le Vecteur de Référence WISP 208",

@@ -288,10 +288,11 @@ export class CallManager {
       // would ring out there to "No answer" and never connect here.
       this.lastSignal.set(chat, signal.ts);
       void this.yieldTo(call, signal, "missed");
-    } else if (signal.t === "o" && call?.direction === "in" && call.state === "connecting" && call.media && signal.ts > (call.offer?.ts ?? 0)) {
+    } else if (signal.t === "o" && call?.direction === "in" && call.state === "connecting" && signal.ts > (call.offer?.ts ?? 0)) {
       // The contact's side offered again on a new connection (see `redial`): the answered call starts over on one, up
       // to MAX_REDIALS times, as the apps do (MAX_RESTARTS). Past it the offer is ignored, and the call that did not
-      // connect ends as `failed` at its timer. The log says so once.
+      // connect ends as `failed` at its timer. The log says so once. One heard while the last start-over makes its
+      // connection takes over: that connection is closed unanswered (`connect`), as the contact's app has moved on.
       this.lastSignal.set(chat, signal.ts);
       if (call.reanswers < this.maxRedials) void this.reanswer(call, signal);
       else if (!call.ignoring) {
@@ -437,6 +438,9 @@ export class CallManager {
     try {
       const stack = await this.stack();
       if (!(await this.connect(call, (media) => CallMedia.answer(stack, offer, media)))) return;
+      // A newer offer heard while this connection was made has its own `reanswer`, whose connection closes this one:
+      // the contact's app ignores an answer to the older offer.
+      if (call.offer !== offer) return;
       await this.send(call.chat, { t: "a", ts: this.stamp(call.chat), o: offer.ts, ...call.media!.local, v: 0 });
     } catch (error) {
       process.stderr.write(`ghostly: call ${call.id}: answering again failed (${error instanceof Error ? error.message : String(error)})\n`);

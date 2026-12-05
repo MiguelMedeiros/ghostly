@@ -17,6 +17,7 @@ import { removedLine } from "../components/apps/removedLine";
 import { stoppedSaid } from "../components/apps/stoppedSaid";
 import { AddAppDialog } from "../components/apps/AddAppDialog";
 import { AppChatPicker } from "../components/apps/AppChatPicker";
+import { StudioLoading } from "../components/apps/StudioLoading";
 import { NAME, withName } from "../components/apps/aroundName";
 import { useAppsState } from "../lib/apps/flag";
 import { appStopped, refreshInstalledApps, refreshInstalledAppsAfter, useBuiltInApps, useInstalledApps, useInstalledAppsFailure } from "../lib/apps/installed";
@@ -138,7 +139,8 @@ const BuiltInRow = memo(function BuiltInRow({ app, busy, onOpen, onRemove }: { a
         </span>
       </div>
       {!asking && (
-        <div className="flex items-center gap-2 ms-auto">
+        // Open goes under Remove when both don't fit (a large text size on a phone): side by side, it ran past the screen.
+        <div className="flex flex-wrap items-center justify-end gap-2 ms-auto">
           <Button ref={remove} data-testid="built-in-app-remove" disabled={busy} aria-label={t("apps.builtIn.removeNamed", { title: isolate(app.title) })} onClick={() => setAsking(true)}>{t("apps.builtIn.remove")}</Button>
           <Button variant="primary" data-testid="built-in-app-open" disabled={busy} aria-label={t("apps.builtIn.openNamed", { title: isolate(app.title) })} onClick={() => onOpen(app)}>{t("apps.page.open")}</Button>
         </div>
@@ -414,7 +416,7 @@ const StoreBlock = memo(function StoreBlock({ store, alone, installed, onInstall
         <div className="border-t border-border px-4 py-2">
           <input type="search" data-testid="app-store-filter" value={filter} dir={draftDirection(filter)} onChange={(e) => { setFilter(e.target.value); setLimit(LISTING_PAGE); setAdded(null); }}
             placeholder={t("apps.store.filter")} aria-label={t("apps.store.filter")}
-            className="w-full max-md:min-h-11 rounded-lg border-none bg-search-bg px-2.5 py-1.5 text-sm text-text-primary placeholder-text-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-accent" />
+            className="w-full max-md:min-h-11 rounded-lg border border-field-border bg-search-bg px-2.5 py-1.5 text-sm text-text-primary placeholder-text-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-accent" />
           <SearchStatus testId="app-store-found" text={!filter.trim() ? "" : matching.length ? t("apps.store.count", { count: matching.length }) : t("apps.store.noMatch")} />
         </div>
       )}
@@ -624,7 +626,7 @@ export function Apps() {
           onInstalled={(app) => setJustInstalled(app.ref)} />
       )}
       {studioOpen && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<StudioLoading onClose={() => setStudioOpen(false)} />}>
           <LazyPlsEscrowStudioHost onClose={() => setStudioOpen(false)} />
         </Suspense>
       )}

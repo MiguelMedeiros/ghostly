@@ -13,6 +13,7 @@
   "copiedBlock": "Copiado para a área de transferência.",
   "sentToChat": "Enviado na conversa.",
   "sendFailed": "Não foi possível enviar a mensagem na conversa.",
+  "sendFailedNext": "Verifique sua conexão e tente de novo.",
   "builder": {
     "templatesHeading": "Modelos Rápidos de Contrato",
     "loadGolden": "Carregar Vetor Padrão WISP 208",

@@ -1,6 +1,6 @@
 import { decodeBolt11, engineError, requestLnurlInvoice, resolveLightningDestination, type LnurlPayParams, type LnurlSuccessAction } from "@ghostly/core";
 import { STORES, store, transact, wrap } from "../../../shared/idb";
-import { BITCOIN_INVOICE_ON_TESTNET, type WalletMode } from "../../../shared/mints";
+import { BITCOIN_INVOICE_ON_TESTNET, checkInvoiceNetwork, type WalletMode } from "../../../shared/mints";
 import { CASHU_MINT_SOURCE, CashuMintLightning } from "./cashuMint";
 import type { LightningInvoice, LightningProvider, LightningProviderDescriptor } from "./lightning";
 import { ProviderSources, type SourceView } from "./sources";
@@ -337,6 +337,8 @@ export class LightningService {
     if (!quote) throw new Error("This quote is no longer valid: check the invoice again");
     if (this.sources.active !== quote.provider) { this.quotes.delete(quoteId); throw new Error("The Lightning source changed: check the invoice again"); }
     this.quotes.delete(quoteId);
+    // Expired while its quote was shown: refused before the source sees it, as the quote refuses one.
+    if ((decodeBolt11(quote.invoice)?.expiresAt ?? 0) * 1000 < Date.now()) throw engineError("invoiceExpired");
     const existing = await this.get("out", quote.paymentHash);
     if (existing && existing.state !== "failed") throw new Error(existing.state === "paid" ? "This invoice is already paid" : "This invoice is already being paid");
     let op: LightningOp = { direction: "out", providerId: quote.providerId, mode: this.mode, ...this.cardField(), paymentHash: quote.paymentHash, invoice: quote.invoice, amount: quote.amount, paymentId: context.paymentId, note: context.note?.slice(0, 140), expiresAt: 0, createdAt: Date.now(), selfSettled: !!quote.provider.settlesItself, state: "sending", maxFee: quote.maxFee, ref: quote.provider.paymentRef?.(quote.invoice) };
@@ -529,7 +531,7 @@ export class LightningService {
 
   /** A Mainnet source refuses an invoice on a test chain. The reverse (test mints use lnbc) is `quote`'s to refuse. */
   private checkNetwork(network: string) {
-    if (this.mode === "mainnet" && network !== "bitcoin") throw new Error(`That invoice is for ${network}, a test network: pay it from a Testnet wallet`);
+    checkInvoiceNetwork(this.mode, network);
   }
 
   private async get(direction: LightningOp["direction"], hash: string) { return wrap<LightningOp | undefined>((await store(STORES.settings, "readonly")).get(opKey(direction, hash))); }

@@ -43,7 +43,7 @@ import {
   getInviteCode,
   listShownSessions,
 } from "../lib/storage";
-import { createPairedChat } from "../lib/pairedChat";
+import { startNewChat } from "../lib/newChat";
 import { chatPath, decodePart } from "../lib/url";
 import { stopPlayingFrom } from "../lib/nowPlaying";
 import { clearExtensionNotices } from "../lib/notifications";
@@ -374,7 +374,12 @@ export function Sidebar() {
   /** A part of the list a dragged row would go to is marked while the row is over it. */
   const dropMark = (folder: string | null) => (reorder.over === folder ? " bg-accent/10 outline-2 -outline-offset-2 outline-accent" : "");
 
-  const newChat = () => void createPairedChat().then(id => nav.conversation(chatPath(id)), () => {});
+  // Busy while it makes the chat: a second press meanwhile makes no other (`startNewChat`).
+  const [startingChat, setStartingChat] = useState(false);
+  const newChat = () => {
+    setStartingChat(true);
+    void startNewChat(id => nav.conversation(chatPath(id))).finally(() => setStartingChat(false));
+  };
   // The list's New menu; on the rail only the `#/new` shortcut opens it, from the rail's New.
   const newMenu = (rail = false) => (
     <Menu id="sidebar-new-menu" testId="sidebar-new-menu" open={newMenuOpen} onClose={closeNewMenu} anchorRef={newMenuRef} focusFirst {...(rail && { portal: true, align: "start" as const })}>
@@ -500,7 +505,7 @@ export function Sidebar() {
             New keeps the list's test id: the dialogs that lose their opener give the focus to it (NameStep, DeleteChatDialog). */}
         <div data-testid="chat-rail-actions" className="flex shrink-0 flex-col border-b border-border py-1">
           <div ref={newMenuRef}>
-            <RailAction testId="sidebar-new-chat" label={t("sidebar.startChat")} title={t("sidebar.newChat")} accent onClick={newChat}><ActionIcon d={NEW_CHAT_PATH} size={18} /></RailAction>
+            <RailAction testId="sidebar-new-chat" label={t("sidebar.startChat")} title={t("sidebar.newChat")} accent busy={startingChat} onClick={newChat}><ActionIcon d={NEW_CHAT_PATH} size={18} /></RailAction>
             {newMenu(true)}
           </div>
           <RailAction testId="rail-join" label={t("join.submit")} title={t("sidebar.joinChat")} onClick={() => setShowNewChat(true)}><ActionIcon d={JOIN_PATH} size={18} /></RailAction>
@@ -518,7 +523,7 @@ export function Sidebar() {
         <div className="grid shrink-0 grid-cols-2 items-stretch gap-1 whitespace-nowrap" data-testid="sidebar-chat-actions">
           {/* New: one click is a chat, as always; the arrow beside it also offers a group. */}
           <div ref={newMenuRef} role="group" aria-label={t("sidebar.new")} data-testid="sidebar-new" className="sidebar-new-split relative flex min-w-0">
-            <button onClick={newChat} data-testid="sidebar-new-chat" aria-label={t("sidebar.startChat")} title={t("sidebar.newChat")} className="sidebar-header-action inline-flex min-h-10 min-w-10 max-md:min-h-11 max-md:min-w-11 flex-1 items-center justify-center gap-1 rounded-s-lg bg-accent p-2 text-sm font-semibold text-panel-header hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-panel-header"><ActionIcon d={NEW_CHAT_PATH} /><span className="sidebar-action-label">{t("sidebar.newChatShort")}</span></button>
+            <button onClick={newChat} data-testid="sidebar-new-chat" aria-busy={startingChat || undefined} aria-label={t("sidebar.startChat")} title={t("sidebar.newChat")} className="sidebar-header-action inline-flex min-h-10 min-w-10 max-md:min-h-11 max-md:min-w-11 flex-1 items-center justify-center gap-1 rounded-s-lg bg-accent p-2 text-sm font-semibold text-panel-header hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-panel-header"><ActionIcon d={NEW_CHAT_PATH} /><span className="sidebar-action-label">{t("sidebar.newChatShort")}</span></button>
             {/* On a phone 32px wide, and a thumb's 44px where a tap lands: that reaches past its end, over the gap and
                 Join's start, so New keeps all of its own and the words still fit beside the logo on a 375px phone. */}
             <button ref={newMoreRef} onClick={() => setNewMenuOpen(open => !open)} aria-haspopup="true" aria-expanded={newMenuOpen} aria-controls="sidebar-new-menu" aria-label={t("sidebar.newMenu.label")} title={t("sidebar.newMenu.label")} data-testid="sidebar-new-more"

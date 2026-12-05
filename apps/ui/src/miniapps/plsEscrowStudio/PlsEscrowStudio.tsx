@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { engine } from "@ghostly/browser/platform/engine";
-import { useI18n } from "../../contexts/I18nContext";
+import { useI18n, type Translate } from "../../contexts/I18nContext";
 import { textDirection } from "../../lib/documentLanguage";
+import { knownErrorParts } from "../../lib/errorText";
+import { sentences } from "../../lib/problemText";
 import { isolate } from "../../lib/ownStatus";
 import { Notice, chosenInForcedColors } from "../../components/wallet/ui";
 import { AppGlyph } from "../../components/apps/AppIcon";
@@ -45,6 +47,23 @@ export interface StudioChatContext {
 export type StudioMode = "simple" | "advanced";
 export type StudioTabId = "builder" | "inspector" | "market" | "evidence";
 const TABS: readonly StudioTabId[] = ["builder", "inspector", "market", "evidence"];
+
+/** A send to the chat that failed: the engine's reason, and whether it was refused (the same text is refused again). */
+interface SendFailure { reason: string; refused: boolean }
+
+/**
+ * The line under "Could not send message to chat.", from the reason as the app says it (lib/errorText.ts): what went
+ * wrong in the app's language when the reason is a known one, then its own next step or `retry` (check this side's
+ * connection). Never the contact: in a current chat a contact who is offline does not fail a send, the text waits for
+ * them (engine chatOps `sendChatText`); what fails it is this side's ("You are offline", limited mode). A refused text
+ * (over 16 KiB, past the DHT's bytes on a compatibility chat) is refused again: no step to try again, only the why
+ * when the app knows it, the English behind the ⓘ.
+ */
+function sendFailureNext({ reason, refused }: SendFailure, t: Translate, retry: string): string | undefined {
+  const known = knownErrorParts(reason, t);
+  if (refused) return known?.title;
+  return known ? sentences(known.title, known.next ?? retry, t) : retry;
+}
 
 function demoSampleXonly(label: string): string {
   const sk = demoTestSecretKey(label);
@@ -112,7 +131,12 @@ export function PlsEscrowStudio({
   const [draft, setDraft] = useState<BuilderDraftState>(initialBuilderDraft);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [copyErrorDetails, setCopyErrorDetails] = useState<string | null>(null);
+  // A send to the chat that failed: an error with what to do next, never a line in the status that says what went right.
+  const [sendError, setSendError] = useState<SendFailure | null>(null);
   const [sendingToChat, setSendingToChat] = useState(false);
+  // Each line said (a status, a failed Copy or send) counted, and the line keyed on it: a second Copy, or the same send
+  // failure again, is then a new line, read out again. The same words left in place say nothing to a screen reader.
+  const [said, setSaid] = useState(0);
 
   // Market directory sources: seeded BIP-340 demo listings + chat/group message scans + user imports/publications
   const [marketEntries, setMarketEntries] = useState<readonly unknown[]>(() => [...getSeededDemoMarketListings()]);
@@ -208,7 +232,9 @@ export function PlsEscrowStudio({
       arbitratorPayoutAddress: "",
     }));
     setCopyErrorDetails(null);
+    setSendError(null);
     setStatusMessage(s("builder.goldenLoaded"));
+    setSaid((n) => n + 1);
   }, [s]);
 
   const handleFillDemoKeys = useCallback(() => {
@@ -327,11 +353,14 @@ export function PlsEscrowStudio({
         }
         await navigator.clipboard.writeText(text);
         setCopyErrorDetails(null);
+        setSendError(null);
         setStatusMessage(s("copiedBlock"));
       } catch (err) {
         setStatusMessage(null);
+        setSendError(null);
         setCopyErrorDetails(err instanceof Error ? err.message : String(err));
       }
+      setSaid((n) => n + 1);
     },
     [s],
   );
@@ -349,13 +378,20 @@ export function PlsEscrowStudio({
           timestamp: Date.now(),
         });
         setCopyErrorDetails(null);
-        if (res.error) setStatusMessage(s("sendFailed"));
-        else setStatusMessage(s("sentToChat"));
-      } catch {
+        if (res.error) {
+          setStatusMessage(null);
+          setSendError({ reason: res.error, refused: res.refused === true });
+        } else {
+          setSendError(null);
+          setStatusMessage(s("sentToChat"));
+        }
+      } catch (err) {
         setCopyErrorDetails(null);
-        setStatusMessage(s("sendFailed"));
+        setStatusMessage(null);
+        setSendError({ reason: err instanceof Error ? err.message : String(err), refused: false });
       } finally {
         setSendingToChat(false);
+        setSaid((n) => n + 1);
       }
     },
     [chat, s],
@@ -371,7 +407,9 @@ export function PlsEscrowStudio({
       }));
       showTab("builder");
       setCopyErrorDetails(null);
+      setSendError(null);
       setStatusMessage(s("market.selectedToast", { title: isolate(listing.title) }));
+      setSaid((n) => n + 1);
     },
     [s, showTab],
   );
@@ -509,6 +547,7 @@ export function PlsEscrowStudio({
 
           {copyErrorDetails && (
             <Notice
+              key={said}
               tone="error"
               testId="pls-studio-copy-error"
               title={s("copyFailedTitle")}
@@ -517,16 +556,27 @@ export function PlsEscrowStudio({
             />
           )}
 
-          {statusMessage && (
-            <div
-              role="status"
-              aria-live="polite"
-              data-testid="pls-studio-status"
-              className="rounded-lg border border-accent/40 bg-surface px-3 py-2 text-xs font-medium text-text-primary [overflow-wrap:anywhere]"
-            >
-              {statusMessage}
-            </div>
+          {sendError && (
+            <Notice
+              key={said}
+              tone="error"
+              testId="pls-studio-send-error"
+              title={s("sendFailed")}
+              next={sendFailureNext(sendError, t, s("sendFailedNext"))}
+              details={sendError.reason}
+            />
           )}
+
+          {/* Mounted all along, empty until there is something to say: a live region must be there before what it says,
+              or its first line (Copied, Sent to chat) is often not read out. Empty, it draws no box and, between
+              block siblings whose margins collapse through it, adds no gap. */}
+          <div role="status" aria-live="polite" aria-atomic="true" data-testid="pls-studio-status" className="min-w-0">
+            {statusMessage && (
+              <p key={said} className="m-0 rounded-lg border border-accent/40 bg-surface px-3 py-2 text-xs font-medium text-text-primary [overflow-wrap:anywhere]">
+                {statusMessage}
+              </p>
+            )}
+          </div>
 
           {/* 4-View Navigation Tabs (2x2 on narrow phones, 4-across on >=640px) */}
           <div

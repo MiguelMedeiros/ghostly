@@ -249,6 +249,18 @@ describe("GroupChat: what the header says", () => {
 describe("GroupChat: joining through a link", () => {
   const viaLink = (admin: string) => groupView({ canSend: false, invitation: { linkId: "", contact: "", admin, members: 0, accepted: true, viaLink: true } });
 
+  it("opens no member list while knocking: the engine knows no member until the group lets me in", async () => {
+    // The line under the name and the avatar were buttons: they opened "0 members" under "Waiting to be let in".
+    const { user } = openGroup(viaLink(""));
+    await user.click(screen.getByTestId("group-members"));
+    await user.click(screen.getByTestId("group-avatar"));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("group-avatar-open")).not.toBeInTheDocument();
+    expect(screen.getByTestId("group-members").tagName).not.toBe("BUTTON");
+    await user.click(screen.getByTestId("group-options"));
+    expect(screen.getByTestId("group-options-menu")).not.toHaveTextContent("Members");
+  });
+
   it("waits for the admin's app, and says it can be left alone", () => {
     openGroup(viaLink(""));
     expect(screen.getByTestId("group-members")).toHaveTextContent("Joining through a link");

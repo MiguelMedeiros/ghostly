@@ -6,6 +6,8 @@ import {
   type EscrowCollateralType,
   type EscrowNetwork,
 } from "@ghostly/core/plsEscrow";
+import { stripHidden } from "@ghostly/core";
+import { fitText } from "../lib/fitText";
 
 const Z32_KEY_RE = /^[ybndrfg8ejkmcpqxot1uwisza345h769]{52}$/;
 import { engine } from "@ghostly/browser/platform/engine";
@@ -107,7 +109,9 @@ export function CreateEscrowModal({ linkId, onClose }: CreateEscrowModalProps) {
     }
 
     const firstLine = trimmedTerms.split(/\r?\n/, 1)[0]?.trim() || trimmedTerms;
-    const derivedTitle = firstLine.slice(0, ESCROW_LIMITS.maxTitleChars);
+    // As the card counts it (`cardLine`): spaces folded, hidden characters dropped; cut between whole characters.
+    const titleLength = (s: string) => [...stripHidden(s.replace(/\s+/gu, " "))].length;
+    const derivedTitle = fitText(firstLine, (s) => titleLength(s) <= ESCROW_LIMITS.maxTitleChars).trimEnd();
 
     setSubmitting(true);
     try {

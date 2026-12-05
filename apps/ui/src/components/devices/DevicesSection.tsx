@@ -126,6 +126,9 @@ export function DevicesSection() {
   const handoffDevice = handoff ? devices.find((device) => device.key === handoff.key)?.name || handoff.device : "";
   return (
     <Section title={t("devices.section.title")} testId="profile-devices">
+      {/* A new secret, said: its notice has no role. Mounted before it, first in the card (a last child would draw a line
+          under the one before it). */}
+      <p role="status" className="sr-only" data-testid="device-secret-said">{secret.done ? t("devices.secret.done") : ""}</p>
       {/* Four devices, the most a profile has (WISP 06): the button stays, off, and the line says why. */}
       <Row testId={full ? "device-add-full" : undefined} label={t("devices.section.lead")} hint={full ? t("devices.section.full") : t("devices.section.leadHint")}
         info={full ? t("devices.section.fullInfo") : t("devices.section.info")}>

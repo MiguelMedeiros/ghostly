@@ -106,6 +106,7 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["Listener given to a chat in use: this one was quiet. Open this chat to take one back; your messages and transport identity are saved.", "packages/browser/src/engine/transportOps.ts"],
   ["Listener released for another chat. Open this chat to restore it; your messages and transport identity are saved.", "packages/browser/src/engine/transportOps.ts"],
   ["Native adapter could not start. Reopen this chat to retry.", "packages/browser/src/engine/transportOps.ts"],
+  ["Transport unavailable", "packages/browser/src/engine/transportOps.ts", "throw new Error(\"Transport unavailable\")"],
   ["At most 64 items can wait for this contact. Wait until some are picked up.", `${BROWSER}/engine/hold.ts`, " items can wait for this contact. Wait until some are picked up."],
   ["Items waiting for this contact would exceed 64 MB. Wait until some are picked up.", `${BROWSER}/engine/hold.ts`, "Items waiting for this contact would exceed ${"],
   ["Message exceeds 16384 UTF-8 bytes.", "packages/browser/src/engine/chatOps.ts", "Message exceeds ${LIMITS.maxChatMessageBytes} UTF-8 bytes."],
@@ -239,6 +240,7 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   // A large file whose copy into this device failed before it was sent: nothing stored, the file is picked again.
   ["Could not read the file: The file changed while it was being copied", `${BROWSER}/platform/services.ts`, "`Could not read the file: ${reason}`"],
   ["Not enough space on this device to send it", `${BROWSER}/platform/services.ts`],
+  ["The app closed before the file was copied", `${BROWSER}/platform/services.ts`],
   ["Held messages need S3 storage (Profile → Backups) and a contact that allows them.", `${BROWSER}/engine/chatOps.ts`],
   ["Not enough space on your contact's device for this file (2.0 MB free).", `${BROWSER}/platform/services.ts`, "Not enough space on your contact's device for this file ("],
   ["That file is too large for your contact's app (max 64 MB). Larger files need an updated Ghostly on their side.", `${BROWSER}/platform/services.ts`, ". Larger files need an updated Ghostly on their side."],
@@ -436,7 +438,7 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["No answer from the source, and it cannot be asked: check this payment in the wallet itself. It is never paid again.", `${BROWSER}/engine/paymentAdapters/providers/lightningService.ts`],
   ["Interrupted. It is being checked; nothing is paid again.", `${BROWSER}/engine/paymentAdapters/providers/lightningService.ts`],
   ["This invoice is already paid", `${BROWSER}/engine/paymentAdapters/providers/lightningService.ts`],
-  ["That invoice is for regtest, a test network: pay it from a Testnet wallet", `${BROWSER}/engine/paymentAdapters/providers/lightningService.ts`, ", a test network: pay it from a Testnet wallet"],
+  ["That invoice is for regtest, a test network: pay it from a Testnet wallet", `${BROWSER}/shared/mints.ts`, ", a test network: pay it from a Testnet wallet"],
   ["This is a Bitcoin invoice (real money): test sats pay one only through the public test mint. Nothing was sent.", `${BROWSER}/shared/mints.ts`],
   ["This quote is no longer valid: check the invoice again", `${BROWSER}/engine/paymentAdapters/providers/lightningService.ts`],
   ["The Lightning source changed: check the invoice again", `${BROWSER}/engine/paymentAdapters/providers/lightningService.ts`],
@@ -715,6 +717,65 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["This key uses RSA with a 65-bit public exponent, which Ghostly does not accept. Use a key made by GnuPG (exponent 65537).", `${BROWSER}/proofs/openpgp.ts`, "-bit public exponent, which Ghostly does not accept. Use a key made by GnuPG (exponent 65537)."],
   ["This is an OpenPGP v5 key, which Ghostly does not accept. Use a v4 key (gpg makes Ed25519 ones) or a v6 key.", `${BROWSER}/proofs/openpgp.ts`, " key, which Ghostly does not accept. Use a v4 key (gpg makes Ed25519 ones) or a v6 key."],
   ["This copy of the key has no user IDs (keys.openpgp.org leaves them out until you confirm an email there), so it cannot be checked. Paste your public key instead.", `${BROWSER}/proofs/openpgp.ts`, "This copy of the key has no user IDs (keys.openpgp.org leaves them out until you confirm an email there), so it cannot be checked. Paste your public key instead."],
+  // What the OpenPGP signers refuse in what was pasted, the key and its signature (proofs/openpgp.ts).
+  ["Paste only what gpg printed: one signature and your public key.", `${BROWSER}/proofs/openpgp.ts`],
+  ["This is a PRIVATE key. Never paste it anywhere: Ghostly only needs your public key (gpg --armor --export).", `${BROWSER}/proofs/openpgp.ts`],
+  ["This is a PRIVATE key. Ghostly only needs your public key (gpg --armor --export).", `${BROWSER}/proofs/openpgp.ts`],
+  ["Paste an armored public key: it starts with -----BEGIN PGP PUBLIC KEY BLOCK-----.", `${BROWSER}/proofs/openpgp.ts`],
+  ["Paste the whole signed text: it starts with -----BEGIN PGP SIGNED MESSAGE----- (or -----BEGIN PGP SIGNATURE----- for a detached signature).", `${BROWSER}/proofs/openpgp.ts`],
+  ["Paste only one public key.", `${BROWSER}/proofs/openpgp.ts`],
+  ["Paste only one signature.", `${BROWSER}/proofs/openpgp.ts`],
+  ["Paste one public key, not a key ring.", `${BROWSER}/proofs/openpgp.ts`],
+  ["This is too large. Paste only what gpg printed.", `${BROWSER}/proofs/openpgp.ts`],
+  ["Paste the signed statement too: it starts with -----BEGIN PGP SIGNED MESSAGE-----.", `${BROWSER}/proofs/openpgp.ts`],
+  ["This key has been revoked. A revoked key proves nothing.", `${BROWSER}/proofs/openpgp.ts`, "`This key has been revoked${past}. A revoked key proves nothing.`"],
+  ["This key has been revoked when it signed. A revoked key proves nothing.", `${BROWSER}/proofs/openpgp.ts`, "const past = when === 'signing' ? ' when it signed' : '';"],
+  ["This key expired on 2025-01-01. Extend its expiry (gpg --quick-set-expire) and export it again.", `${BROWSER}/proofs/openpgp.ts`, "}${past}. Extend its expiry (gpg --quick-set-expire) and export it again.`"],
+  ["This key expired on 2025-01-01 when it signed. Extend its expiry (gpg --quick-set-expire) and export it again.", `${BROWSER}/proofs/openpgp.ts`, "`This key expired on ${expiry.toISOString().slice(0, 10)}${past}."],
+  ["This key is not valid: Primary key is not valid", `${BROWSER}/proofs/openpgp.ts`, "`This key is not valid${past}: ${message(e)}`"],
+  ["This key is not valid when it signed: Primary key is not valid", `${BROWSER}/proofs/openpgp.ts`, "`This key is not valid${past}: ${message(e)}`"],
+  ["The subkey that signed (0123456789ABCDEF0123456789ABCDEF01234567) has been revoked.", `${BROWSER}/proofs/openpgp.ts`, "`The subkey that signed (${sub.getFingerprint().toUpperCase()}) has been revoked${past}.`"],
+  ["The subkey that signed (0123456789ABCDEF0123456789ABCDEF01234567) has been revoked when it signed.", `${BROWSER}/proofs/openpgp.ts`, "`The subkey that signed (${sub.getFingerprint().toUpperCase()}) has been revoked${past}.`"],
+  ["The subkey that signed expired on 2025-01-01.", `${BROWSER}/proofs/openpgp.ts`, "`The subkey that signed expired on ${expiry.toISOString().slice(0, 10)}${past}.`"],
+  ["The subkey that signed expired on 2025-01-01 when it signed.", `${BROWSER}/proofs/openpgp.ts`, "`The subkey that signed expired on ${expiry.toISOString().slice(0, 10)}${past}.`"],
+  ["The subkey that signed is not a valid signing subkey.", `${BROWSER}/proofs/openpgp.ts`, "`The subkey that signed is not a valid signing subkey${past}.`"],
+  ["The subkey that signed is not a valid signing subkey when it signed.", `${BROWSER}/proofs/openpgp.ts`, "`The subkey that signed is not a valid signing subkey${past}.`"],
+  ["The key that signed is not a valid signing key.", `${BROWSER}/proofs/openpgp.ts`, "`The key that signed is not a valid signing key${past}.`"],
+  ["The key that signed is not a valid signing key when it signed.", `${BROWSER}/proofs/openpgp.ts`, "`The key that signed is not a valid signing key${past}.`"],
+  ["Could not read this public key: Misformed armored text", `${BROWSER}/proofs/openpgp.ts`, "`Could not read this public key: ${message(e)}`"],
+  ["Could not read this signature: Misformed armored text", `${BROWSER}/proofs/openpgp.ts`, "`Could not read this signature: ${message(e)}`"],
+  ["Could not read this signed text: Misformed armored text", `${BROWSER}/proofs/openpgp.ts`, "`Could not read this signed text: ${message(e)}`"],
+  ["Invalid OpenPGP proof", `${BROWSER}/proofs/openpgp.ts`],
+  ["Invalid OpenPGP proof encoding", `${BROWSER}/proofs/openpgp.ts`],
+  ["This key is too large to share, even without third-party certifications. Remove old user IDs or use a smaller key.", `${BROWSER}/proofs/openpgp.ts`],
+  ["This public key is too large. Export it with --export-options export-minimal.", `${BROWSER}/proofs/openpgp.ts`],
+  ["Paste a public key block (gpg --armor --export).", `${BROWSER}/proofs/openpgp.ts`],
+  ["Sign with one key only: this signature has several signers.", `${BROWSER}/proofs/openpgp.ts`],
+  ["This is not a signature over a text or a file.", `${BROWSER}/proofs/openpgp.ts`],
+  ["This signature uses a weak hash (SHA-1 or older). Sign again with gpg's default (SHA-256 or stronger): --digest-algo SHA256.", `${BROWSER}/proofs/openpgp.ts`, "This signature uses a weak hash (SHA-1 or older). Sign again with gpg\\'s default (SHA-256 or stronger): --digest-algo SHA256."],
+  ["This signature has no creation time.", `${BROWSER}/proofs/openpgp.ts`],
+  ["This signature is dated in the future. Check the clock of the machine that signed.", `${BROWSER}/proofs/openpgp.ts`],
+  ["This key is not the one the statement names.", `${BROWSER}/proofs/openpgp.ts`],
+  ["This signature is older than the statement it should sign.", `${BROWSER}/proofs/openpgp.ts`],
+  ["This signature is not over the Ghostly statement (it signs other text, or it was changed).", `${BROWSER}/proofs/openpgp.ts`],
+  ["This signature is too large. Paste only the output of gpg --clearsign.", `${BROWSER}/proofs/openpgp.ts`],
+  ["This is a signed message (gpg --sign). Use gpg --clearsign, or --detach-sign --armor.", `${BROWSER}/proofs/openpgp.ts`],
+  ["This is a public key; paste it in the public key field and the signature here.", `${BROWSER}/proofs/openpgp.ts`],
+  ["This signs different text. Sign exactly the statement shown, without editing it.", `${BROWSER}/proofs/openpgp.ts`],
+  ["Paste the output of gpg --clearsign (or gpg --detach-sign --armor).", `${BROWSER}/proofs/openpgp.ts`],
+  ["This signature is too large to share.", `${BROWSER}/proofs/openpgp.ts`],
+  ["Enter a full fingerprint (40 hex characters) or an email address.", `${BROWSER}/proofs/openpgp.ts`],
+  ["keys.openpgp.org has no key for this. Paste your public key instead.", `${BROWSER}/proofs/openpgp.ts`],
+  ["keys.openpgp.org answered 503. Paste your public key instead.", `${BROWSER}/proofs/openpgp.ts`, "`keys.openpgp.org answered ${response.status}. Paste your public key instead.`"],
+  ["The key from keys.openpgp.org is too large.", `${BROWSER}/proofs/openpgp.ts`],
+  ["keys.openpgp.org returned a different key.", `${BROWSER}/proofs/openpgp.ts`],
+  // An in-app signer's wait running out, the AT Protocol server's refusal, a sign-in provider's keys unread.
+  ["Signer timed out. Your Ghostly identity is unchanged.", `${BROWSER}/proofs/nostr.ts`],
+  ["Nobody approved the request in time. Start again for a new one.", `${BROWSER}/proofs/pubky.ts`],
+  ["Your server did not let Ghostly write its record. Choose \"Your server, full access\" to try again.", `${BROWSER}/proofs/atproto/oauth.ts`, "Your server did not let Ghostly write its record. Choose \\\"Your server, full access\\\" to try again."],
+  ["Your server did not let Ghostly delete its record.", `${BROWSER}/proofs/atproto/oauth.ts`],
+  ["Provider keys could not be fetched: Failed to fetch", `${BROWSER}/proofs/oidc/jwks.ts`, "`Provider keys could not be fetched: ${"],
+  ["Provider keys unavailable (503)", `${BROWSER}/proofs/oidc/jwks.ts`, "`Provider keys unavailable (${response.status})`"],
   // Companion sync's Save companion (Profile): what the code, key, shared secret and name fields can be refused with.
   ["companion-bad-key: peerKey must be a 52-char z-base-32 deviceId or 43-char base64url Ed25519 key.", `${BROWSER}/engine/companionPeer.ts`, "`companion-bad-key: ${label} must be a 52-char z-base-32 deviceId or 43-char base64url Ed25519 key.`"],
   ["companion-bad-key: deviceKey must be a 52-char z-base-32 deviceId or 43-char base64url Ed25519 key.", `${BROWSER}/engine/companionPeer.ts`, "`companion-bad-key: ${label} must be a 52-char z-base-32 deviceId or 43-char base64url Ed25519 key.`"],
@@ -1002,6 +1063,15 @@ describe("errors in the app's language", () => {
     const noRtc = new Error("Peer native address unavailable; the contact's app has not given it yet");
     expect(knownErrorParts(noRtc, english)).toEqual({ title: "Your contact's address for this transport isn't known yet", next: "It comes once your contact opens this chat in their app.", detail: noRtc.message });
     expect(knownErrorParts(noRtc, translators.pt)?.next).toBe("Chega quando o contato abrir esta conversa no app.");
+  });
+
+  it("a transport choice the engine refuses says so and what to do next, in the language, not \"Transport unavailable\"", () => {
+    const refused = new Error("Transport unavailable");
+    expect(knownErrorParts(refused, english)).toEqual({ title: "This transport isn't available right now", next: "Choose another transport, or use Automatic." });
+    expect(knownErrorParts(refused, translators.pt)).toEqual({ title: "Este transporte não está disponível agora", next: "Escolha outro transporte ou use o Automático." });
+    expect(knownErrorParts(refused, translators.ar)?.title).toBe("وسيلة النقل هذه غير متاحة الآن");
+    // Only that exact refusal: the core's longer one is another message.
+    expect(knownErrorParts(new Error("Transport unavailable in this runtime"), english)).toBeNull();
   });
 
   it("a part of Ghostly that did not load is said in the language, not in the browser's English", () => {

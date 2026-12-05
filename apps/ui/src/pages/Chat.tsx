@@ -27,6 +27,7 @@ import { ChatServicesDialog } from "../components/ChatServicesDialog";
 const ChatAppsDialog = lazy(() => import("../components/apps/ChatAppsDialog").then((m) => ({ default: m.ChatAppsDialog })));
 const LazyPlsEscrowStudioHost = lazy(() => import("../miniapps/PlsEscrowStudioHost").then((m) => ({ default: m.PlsEscrowStudioHost })));
 import { ChatAppResumeSlot, ChatAppSlot } from "../components/apps/ChatAppSlot";
+import { StudioLoading } from "../components/apps/StudioLoading";
 import { appWithContact, chatAppOver, takeOpenRequest, useChatAppCovers, useOpenRequested } from "../lib/apps/running";
 import { useToast } from "../hooks/useToast";
 import { Toast } from "../components/ui/Toast";
@@ -851,6 +852,16 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     setChatOnCall(sessionId, callHoldsChat);
   }, [onCallChange, sessionId, onCall, callHoldsChat]);
   useEffect(() => { setChatRingsIn(sessionId, ringsIn ? rejectCall : null); }, [sessionId, ringsIn, rejectCall]);
+  // Blocked during a call: nothing of the contact is heard any more (its hang-up included), so the call ends here. One
+  // that rings in stops with nothing sent, no decline and no line in the chat, as if this app were closed; one that is
+  // on, or rings on their side, ends as a hang-up does. Nor is a call that waits for the contact's app to wake placed.
+  const endCallOfBlocked = useHandler(() => {
+    if (webrtc.callState !== "idle") webrtc.hangUp(!ringsIn, !ringsIn);
+    wakeCall.cancel();
+  });
+  // So also when the block comes from elsewhere: another tab of the extension (one engine), an engine client.
+  const blockedOnCall = !!chatLink?.blocked && onCall;
+  useEffect(() => { if (blockedOnCall) endCallOfBlocked(); }, [blockedOnCall, endCallOfBlocked]);
 
   // What the contact last said on the session wins over a name read out of an older message.
   const contactNick = profileNick !== undefined ? profileNick : peerNick;
@@ -975,12 +986,8 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   const setBlocked = (blocked: boolean) => {
     setConfirmBlock(false);
     if (!blockKey) return;
-    // Blocked during a call (⋮, or the ringing card's Block contact): nothing of the contact is heard any more (its
-    // hang-up included), so the call ends here. One that rings in stops with nothing sent, no decline and no line in the
-    // chat, as if this app were closed; one that is on, or rings on their side, ends as a hang-up does.
-    if (blocked && webrtc.callState !== "idle") webrtc.hangUp(!ringsIn, !ringsIn);
-    // Nor is a call that waits for the contact's app to wake placed once it does.
-    if (blocked) wakeCall.cancel();
+    // Blocked during a call (⋮, or the ringing card's Block contact): it ends at once, before the engine says so.
+    if (blocked) endCallOfBlocked();
     void engine.call("setContactBlocked", { peerPubKeyZ32: blockKey, blocked }).catch(() => {});
   };
 
@@ -1573,7 +1580,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
         </Suspense>
       )}
       {showEscrowStudio && paired && chatLink && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<StudioLoading onClose={() => setShowEscrowStudio(false)} />}>
           <LazyPlsEscrowStudioHost
             chat={{ linkId: chatLink.id, contactName: shownName, blocked: !!chatLink.blocked }}
             onClose={() => setShowEscrowStudio(false)}

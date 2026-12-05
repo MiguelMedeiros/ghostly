@@ -30,6 +30,14 @@ function hostOf(url: string): string {
 }
 
 export function AddAppDialog({ onClose, onStoreAdded, onInstalled }: { onClose: () => void; onStoreAdded: () => void; onInstalled?: (app: InstalledAppView) => void }) {
+  const [app, setApp] = useState<{ url: string; preview: AppPreview } | null>(null);
+  // An app found: its install screen takes Add's place, and Add goes, its Back and Escape with it. Left open under the
+  // install screen, unseen, a second Back went to Add and closed the install screen while it installed.
+  if (app) return <AppInstallDialog source={{ url: app.url }} fetched={app.preview} onClose={onClose} onInstalled={onInstalled} />;
+  return <AddLink onClose={onClose} onStoreAdded={onStoreAdded} onApp={setApp} />;
+}
+
+function AddLink({ onClose, onStoreAdded, onApp: setApp }: { onClose: () => void; onStoreAdded: () => void; onApp: (app: { url: string; preview: AppPreview }) => void }) {
   const { t } = useI18n();
   const titleId = useId();
   const fieldId = useId();
@@ -37,7 +45,6 @@ export function AddAppDialog({ onClose, onStoreAdded, onInstalled }: { onClose: 
   const [busy, setBusy] = useState(false);
   const focusBack = useFocusBack(busy);
   const [error, setError] = useState<AppErrorView | null>(null);
-  const [app, setApp] = useState<{ url: string; preview: AppPreview } | null>(null);
   const [store, setStore] = useState<AppStorePreview | null>(null);
   // While Add store runs, Add stays, as the install screen's: closed, the store was added all the same. A Check may be
   // left: it adds nothing.
@@ -121,7 +128,6 @@ export function AddAppDialog({ onClose, onStoreAdded, onInstalled }: { onClose: 
   // its own direction, as every other line on the Apps page names it: in Arabic its punctuation stayed on the wrong side.
   const found = store ? [isolate(store.name), t("apps.store.count", { count: store.apps }), heldLine].filter(Boolean).join(". ") : "";
 
-  if (app) return <AppInstallDialog source={{ url: app.url }} fetched={app.preview} onClose={onClose} onInstalled={onInstalled} />;
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 sm:p-4 animate-fade-in" {...backdrop}>
       <div ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={titleId} data-testid="apps-add-dialog"

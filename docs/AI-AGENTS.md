@@ -1,7 +1,7 @@
 # AI agents
 
 Put your AI agent on Ghostly: [packages/cli/SKILL.md](../packages/cli/SKILL.md) teaches an agent to use `ghostly`,
-the app's engine without a screen, for [OpenClaw](https://openclaw.dev) and other coding agents. People message the
+the app's engine without a screen, for [OpenClaw](https://openclaw.ai) and other coding agents. People message the
 agent from the Ghostly app; the agent reads JSON events and answers, in chats and groups, and can pay and get paid.
 Its first section, "How to behave in a chat", is what the person sees: 👀 on each message at once, a "thinking"
 status changed at each step, short answers that quote the message, 👍 for a plain "ok".

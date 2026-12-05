@@ -136,6 +136,17 @@ it("the payer records a broadcast as pending, tells the contact the txid, and se
   expect(desk.payment("i4")).toMatchObject({ state: "failed", error: "Another transaction spent these coins" });
 });
 
+it("a request the contact closed while my payment of it waited to confirm reads paid, not closed, once it confirms", async () => {
+  seed("payments", [{ id: "r1", linkId: "l", kind: "request", direction: "in", amount: 300, unit: "sat", state: "pending", createdAt: 1, target: target() }]);
+  const { desk } = setup();
+  await desk.start();
+  await desk.recordBitcoin(review({ requestId: "r1" }));
+  await desk.onPaymentResult("l", { id: "r1", ok: false, closed: true, error: "your contact closed it" });
+  expect(desk.payment("r1")).toMatchObject({ state: "failed", closed: true });
+  await desk.recordBitcoin(review({ requestId: "r1", state: "settled" }));
+  expect(desk.payment("r1")).toMatchObject({ state: "settled", closed: undefined });
+});
+
 it("the payee settles a request from its own wallet: a confirmed receive on the request's address, receipt or not", async () => {
   const createdAt = Date.now(), a = target(), b = target();
   seed("payments", [
