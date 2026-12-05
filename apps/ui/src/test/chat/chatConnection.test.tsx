@@ -103,6 +103,9 @@ describe("ChatConnection: what the header says", () => {
     expect(screen.queryByText(/Pkarr|relay/)).not.toBeInTheDocument();
     // Ghostly's own switch is on: the transport stays a choice to make for when the network is back.
     expect(screen.getByRole("radio", { name: "Automatic" })).toBeEnabled();
+    // No row is "In use · N ms" beside Offline, not even while the session is still open.
+    expect(screen.getByTestId("transport-options").querySelector("[data-in-use]")).toBeNull();
+    expect(screen.queryByText(/In use/)).not.toBeInTheDocument();
   });
 
   // The contact chose DHT only: its app closes the live link, and this side learns the choice from its DHT envelope, one
@@ -204,9 +207,11 @@ describe("ChatConnection: what the header says", () => {
     const onLine = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
     banner({ pairing: ready() });
     expect(header()).toMatchObject({ kind: "offline", name: "Offline" });
+    expect(screen.getByRole("radio", { name: "WebRTC" })).not.toHaveAttribute("data-in-use");
     onLine.mockReturnValue(true);
     act(() => { window.dispatchEvent(new Event("online")); });
     expect(header()).toMatchObject({ kind: "connected", name: "Connected · WebRTC" });
+    expect(screen.getByRole("radio", { name: "WebRTC" })).toHaveAttribute("data-in-use", "");
   });
 
   it("ignores a discovery error once the chat is connected", () => {
