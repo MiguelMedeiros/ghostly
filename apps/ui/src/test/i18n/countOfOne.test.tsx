@@ -16,6 +16,7 @@ import { fakeEngine } from "../fakeEngine";
 import { renderApp } from "../render";
 import { windowIs } from "../viewport";
 import { formatAmount } from "../../lib/amount";
+import { formatBytes } from "../../lib/messageDetails";
 import { LANGUAGES, LOCALES, appSources, lookup } from "./locales";
 
 // covers: services.open, chats.list.delete-all, transport.timeline, proofs.public-profile, proofs.public-activity
@@ -186,6 +187,16 @@ describe("a counted string said for 1, in every language", () => {
       ja: "d.example はちょうど 1 sat を求めています", zh: "d.example 要求正好 1 sat",
     }],
   ];
+
+  // Message details' Text size for a one-character message: "1 bytes", "1 octets" in English, es, fr and pt.
+  it.each([
+    ["en", "1 byte", "2 bytes"], ["es", "1 byte", "2 bytes"], ["fr", "1 octet", "2 octets"], ["it", "1 byte", "2 byte"],
+    ["pt", "1 byte", "2 bytes"], ["ar", "1 بايت", "2 بايت"], ["ja", "1 バイト", "2 バイト"], ["zh", "1 字节", "2 字节"],
+  ] as const)("%s: a message 1 byte long in the singular, 2 bytes in the plural", (language, one, two) => {
+    const t = translateWith(LOCALES[language], language);
+    expect(formatBytes(1, t)).toBe(one);
+    expect(formatBytes(2, t)).toBe(two);
+  });
 
   it.each(LANGUAGES)("%s: a refused payment of 1 sat and a wallet error short by 1 sat say sat, not sats", (language) => {
     const t = translateWith(LOCALES[language], language);
