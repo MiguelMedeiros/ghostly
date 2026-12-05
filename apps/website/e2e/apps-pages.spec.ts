@@ -256,6 +256,22 @@ test.describe("once the released Ghostly has Apps", () => {
     expect(await main.locator(".ap-side p.note").last().textContent()).toBe("Listed by \u2068Test Store\u2069, reviewed by its maintainers.");
   });
 
+  test("a right-to-left title or tagline lines up with the page, beside the icon, not at the far edge", async ({ page }) => {
+    // dir="auto" gives the element its own direction; its alignment follows the page's (text-align: match-parent).
+    const arabic = "شطرنج للاختبار";
+    const gap = (selector: string) =>
+      page.locator(selector).first().evaluate((el, text) => {
+        el.textContent = text;
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        return range.getBoundingClientRect().left - el.getBoundingClientRect().left;
+      }, arabic);
+    await page.goto(`${LIVE}/apps`);
+    for (const selector of [".ap-card-title", ".ap-card-tagline"]) expect(await gap(selector), selector).toBeLessThan(1);
+    await page.goto(`${LIVE}/apps/${CHESS}`);
+    for (const selector of [".ap-app-title", ".ap-head-copy .lead", ".ap-meta dd"]) expect(await gap(selector), selector).toBeLessThan(1);
+  });
+
   test("a full-screen app's last install step opens it from Apps, with no chat to pick", async ({ page }) => {
     // Apps opens a `full` app alone, with no chat picker (apps/ui pages/Apps.tsx `open`); a `chat` one asks for a chat.
     await page.goto(`${LIVE}/apps/${NOTES}`);
