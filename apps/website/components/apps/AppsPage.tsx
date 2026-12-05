@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import { IntentLink } from "@/components/site/IntentLink";
 import { Shell } from "@/components/site/Shell";
 import { APP_URL, SUBMIT_URL, apps as t } from "@/content/apps";
@@ -52,9 +53,22 @@ export function AppsPage({ store, readAt }: { store: StoreView; readAt: number }
                     <IntentLink className="ap-card" href={`/apps/${app.slug}`}>
                       <AppIcon app={app} size={ICON_DRAWN.card} lazy />
                       <span className="ap-card-text">
-                        <span className="ap-card-title">{app.title}</span>
-                        <span className="ap-card-tagline">{app.tagline}</span>
-                        <span className="ap-card-meta mono">{[app.category, app.developer].filter(Boolean).join(" · ")}</span>
+                        {/* The store's words, each in its own direction: an Arabic or Hebrew title read beside "C++" or a
+                            Latin developer came out of order. */}
+                        <span className="ap-card-title" dir="auto">
+                          {app.title}
+                        </span>
+                        <span className="ap-card-tagline" dir="auto">
+                          {app.tagline}
+                        </span>
+                        <span className="ap-card-meta mono">
+                          {[app.category, app.developer].filter(Boolean).map((part, i) => (
+                            <Fragment key={i}>
+                              {i > 0 && " · "}
+                              <bdi>{part}</bdi>
+                            </Fragment>
+                          ))}
+                        </span>
                       </span>
                     </IntentLink>
                   </li>
