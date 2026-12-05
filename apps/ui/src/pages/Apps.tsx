@@ -139,7 +139,8 @@ const BuiltInRow = memo(function BuiltInRow({ app, busy, onOpen, onRemove }: { a
         </span>
       </div>
       {!asking && (
-        <div className="flex items-center gap-2 ms-auto">
+        // Open goes under Remove when both don't fit (a large text size on a phone): side by side, it ran past the screen.
+        <div className="flex flex-wrap items-center justify-end gap-2 ms-auto">
           <Button ref={remove} data-testid="built-in-app-remove" disabled={busy} aria-label={t("apps.builtIn.removeNamed", { title: isolate(app.title) })} onClick={() => setAsking(true)}>{t("apps.builtIn.remove")}</Button>
           <Button variant="primary" data-testid="built-in-app-open" disabled={busy} aria-label={t("apps.builtIn.openNamed", { title: isolate(app.title) })} onClick={() => onOpen(app)}>{t("apps.page.open")}</Button>
         </div>
