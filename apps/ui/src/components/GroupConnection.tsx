@@ -34,7 +34,10 @@ export function GroupConnection({ group }: { group: GroupView }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [tip, setTip] = useState(false);
   const [busy, setBusy] = useState("");
-  const [error, setError] = useState("");
+  // A failed Retry now, and whose: it is over once that member is back by themselves (their edge open, or reached
+  // through a hub) or gone from the list, as a chat's failed Reconnect is once the chat is live again. Kept until the
+  // next Retry, the popover said "2 of 2 reachable" over the old red alert, read again at each open.
+  const [error, setError] = useState(""), [errorFor, setErrorFor] = useState("");
   const root = useRef<HTMLDivElement>(null), trigger = useRef<HTMLButtonElement>(null);
   const id = useId();
   const others = group.members.filter(m => !m.me);
@@ -45,6 +48,8 @@ export function GroupConnection({ group }: { group: GroupView }) {
   const linked = community ? others.filter(m => m.edge) : others;
   // Reachable over an edge of mine, or through a hub (a group past 16 members): as the header line and the dots count it.
   const reachable = linked.filter(m => m.edge?.state === "open" || m.viaHub).length;
+  const failedFor = error ? linked.find(m => m.key === errorFor) : undefined;
+  if (error && (!failedFor || failedFor.edge?.state === "open" || failedFor.viaHub)) setError("");
   // A member the app is waiting on by itself (the relays' budget, a dropped session) is no failure (lib/groups edgeWaits).
   const failing = linked.some(m => m.edge?.state === "error" && !edgeWaits(m.edge));
   const connecting = linked.some(m => m.edge?.state === "connecting");
@@ -82,7 +87,7 @@ export function GroupConnection({ group }: { group: GroupView }) {
   const reconnect = async (linkId: string, key: string) => {
     if (busy) return;
     retried.current = key;
-    setBusy(linkId); setError("");
+    setBusy(linkId); setError(""); setErrorFor(key);
     try { await engine.call("connect", { linkId }); } catch (e) { setError(e instanceof Error ? rawError(e) || t("group.connection.reconnectFailed") : t("group.connection.reconnectFailed")); } finally { setBusy(""); }
   };
   useLayoutEffect(() => {

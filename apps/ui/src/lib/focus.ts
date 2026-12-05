@@ -44,6 +44,15 @@ export function focusOffScreen(): boolean {
 }
 
 /**
+ * `el` can take the focus: in the page, and on screen. One under `[hidden]` or `[inert]` is still in the page (a call's
+ * button moved into the app's hidden holder, a chat kept mounted under the one open), but `focus()` on it does nothing
+ * and the focus stays on the page body.
+ */
+export function canTakeFocus(el: HTMLElement | null | undefined): el is HTMLElement {
+  return !!el?.isConnected && !el.closest("[hidden], [inert]") && (el.checkVisibility?.() ?? true);
+}
+
+/**
  * A step of a dialog replaced the control that had the focus (Next, They match, Add): the focus fell to the page, and
  * the next Tab started from the top of it. It goes to `container`, the step's own content, instead.
  */
