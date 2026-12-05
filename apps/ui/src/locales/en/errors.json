@@ -226,6 +226,8 @@
     "noRoomNext": "{{free}} free.",
     "noRoomToSend": "Not enough space on this device",
     "noRoomToSendNext": "Free some space, then pick the file again.",
+    "copyCut": "The app closed while the file was being copied",
+    "copyCutNext": "Pick the file again.",
     "notArrived": "Not received yet",
     "notArrivedNext": "Wait until it has arrived, then forward it.",
     "notDelivered": "Not delivered in time",

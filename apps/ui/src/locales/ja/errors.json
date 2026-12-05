@@ -226,6 +226,8 @@
     "noRoomNext": "空き {{free}}。",
     "noRoomToSend": "この端末に十分な空き容量がありません",
     "noRoomToSendNext": "空き容量を作ってから、ファイルを選び直してください。",
+    "copyCut": "ファイルのコピー中にアプリが閉じました",
+    "copyCutNext": "ファイルを選び直してください。",
     "notArrived": "まだ受信していません",
     "notArrivedNext": "受信が終わってから転送してください。",
     "notDelivered": "期限内に届けられませんでした",
