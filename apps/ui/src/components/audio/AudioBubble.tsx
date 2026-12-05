@@ -309,7 +309,8 @@ export function AudioBubble({ file, sender, peerName: named, highlight }: { file
             value={known ? position : 0}
             disabled={!known}
             onChange={(event) => seek(Number(event.currentTarget.value))}
-            className="block w-full h-3 my-0.5 accent-accent cursor-pointer disabled:cursor-default disabled:opacity-50"
+            // On a phone 44 px tall (drawn the same: the track stays centred in it); 12 px took a thumb's taps above and below.
+            className="block w-full h-3 my-0.5 max-md:h-[44px] max-md:my-0 accent-accent cursor-pointer disabled:cursor-default disabled:opacity-50"
           />
           {/* At least a line high; the status wraps (cut with …, it lost its end: how far the file is, its size). */}
           <div className="flex items-center gap-1.5 min-h-[18px] chat-text-media-meta text-text-primary/75" data-testid="audio-meta">
@@ -361,7 +362,7 @@ export function AudioBubble({ file, sender, peerName: named, highlight }: { file
         <p className={`chat-text-media-line m-0 mt-1 px-1 ${problem === "not-yet" ? "text-text-primary/75" : "text-danger-ink"}`} role={problem === "not-yet" ? undefined : "alert"} data-testid="audio-problem">
           {problemText}{" "}
           {(problem === "unsupported" || problem === "too-large" || problem === "no-room" || (!playable && ready)) && (
-            <button type="button" data-testid="audio-download" onClick={save} className="underline text-inherit bg-transparent border-none p-0 cursor-pointer">{t("chat.message.download")}</button>
+            <button type="button" data-testid="audio-download" onClick={save} className="underline text-inherit bg-transparent border-none p-0 max-md:min-h-11 cursor-pointer">{t("chat.message.download")}</button>
           )}
         </p>
       )}

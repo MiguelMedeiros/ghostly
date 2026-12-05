@@ -527,9 +527,10 @@ test.describe("a voice message on a phone", () => {
 
 /**
  * An audio file (not a voice note) in the chat, which none of the screens above shows: its Play took taps on 36 × 36 px
- * and its Save on 32 × 32, beside a voice note's Play on 44. Bob's file is played and paused, so the speed pill shows too.
+ * and its Save on 32 × 32, beside a voice note's Play on 44; its seek bar, a range input no button selector finds, on
+ * 12 px tall. Bob's file is played and paused, so the speed pill shows too.
  */
-test("on a phone a received audio file's Play, speed pill and Save are 44 px targets", { tag: ["@feature:app.mobile-layout", "@feature:files.audio.play"] }, async ({ peer }, testInfo) => {
+test("on a phone a received audio file's Play, seek bar, speed pill and Save are 44 px targets", { tag: ["@feature:app.mobile-layout", "@feature:files.audio.play"] }, async ({ peer }, testInfo) => {
   test.setTimeout(3 * 60_000);
   const [alice, bob] = await Promise.all([peer("audio-phone-alice", { mobile: true, viewport: { width: 375, height: 667 } }), peer("audio-phone-bob")]);
   await pair(alice, bob);
@@ -550,7 +551,7 @@ test("on a phone a received audio file's Play, speed pill and Save are 44 px tar
   await received.evaluate((el) => el.scrollIntoView({ block: "center" }));
   await page.screenshot({ path: testInfo.outputPath("audio-file-paused.png") });
 
-  const small = (await smallTargets(page)).filter((target) => /audio-|voice-speed/.test(target.name)).map((target) => `${target.name} ${target.width}×${target.height} (${target.stops})`);
+  const small = (await smallTargets(page, 44, "button, a[href], [role=button], input[type=range]")).filter((target) => /audio-|voice-speed/.test(target.name)).map((target) => `${target.name} ${target.width}×${target.height} (${target.stops})`);
   expect(small, "an audio file's controls under 44 × 44 px on a phone").toEqual([]);
 });
 

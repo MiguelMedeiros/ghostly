@@ -208,6 +208,14 @@ describe("an audio file in the chat", () => {
     await waitFor(() => expect(saveFile).toHaveBeenCalledWith(file.id, "live.flac"));
   });
 
+  it("on a phone its seek bar and the Download after \"can't play\" are a thumb's height, not 12 and 16 px", () => {
+    // happy-dom lays nothing out: these pin the classes; e2e/web/phone-touch-targets.spec.ts measures them in Chromium.
+    canPlay = (type) => (type === "audio/flac" ? "" : "maybe");
+    show(song({ name: "live.flac", mime: "audio/flac" }));
+    expect(screen.getByTestId("audio-seek")).toHaveClass("max-md:h-[44px]");
+    expect(screen.getByTestId("audio-download")).toHaveClass("max-md:min-h-11");
+  });
+
   it("a Download the system refuses (Desktop) says so behind the ⓘ in the language, not in the system's English", async () => {
     canPlay = (type) => (type === "audio/flac" ? "" : "maybe");
     vi.spyOn(servicesPlatform!, "saveFile").mockRejectedValue(new Error("No space left on device (os error 28)"));
