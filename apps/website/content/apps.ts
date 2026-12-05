@@ -39,11 +39,14 @@ export const apps = {
     fromPublisher: "From the publisher",
     install: {
       title: "Install it in Ghostly",
-      steps: (title: string, fingerprint: string, release: string) => [
+      // The last step as Apps opens it (apps/ui pages/Apps.tsx): a `chat` app asks for a chat, a `full` one opens alone.
+      steps: (title: string, fingerprint: string, release: string, view: AppViewMode) => [
         `Open Ghostly ${release} or later: in your browser, or the desktop app on macOS or Linux.`,
         "Go to Apps. The Ghostly Store is there already.",
         `Find ${title}, check that its publisher key starts with ${fingerprint}, and press Install.`,
-        "Press Open and pick a chat, or start it from Apps in a chat. It runs with your contact, live.",
+        view === "full"
+          ? "Press Open: it opens full screen, on its own. From a chat, start it from Apps there."
+          : "Press Open and pick a chat, or start it from Apps in a chat. It runs with your contact, live.",
       ],
       open: "Open Ghostly",
       link: "Or add it by its link: Apps, Add, then paste",
