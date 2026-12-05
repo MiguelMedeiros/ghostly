@@ -186,9 +186,12 @@ export class LndLightning implements LightningProvider {
     if (chain?.chain !== "bitcoin") throw new Error(`The node runs on ${chain?.chain ?? "an unknown chain"}, not Bitcoin`);
     const network = NETWORKS[chain.network ?? ""];
     if (!network) throw new Error(`The node runs on ${chain.network ?? "an unknown network"}, which Ghostly does not support`);
-    let balance: number | undefined;
-    if (this.capabilities.balance) balance = sats((await this.call<{ local_balance?: { sat?: string } }>("GET", "/v1/balance/channels")).local_balance?.sat);
-    return { network, alias: info.alias?.slice(0, 64) || undefined, balance };
+    return { network, alias: info.alias?.slice(0, 64) || undefined, balance: this.capabilities.balance ? await this.readBalance() : undefined };
+  }
+
+  /** What the node holds on its side of its channels. */
+  async readBalance() {
+    return sats((await this.call<{ local_balance?: { sat?: string } }>("GET", "/v1/balance/channels")).local_balance?.sat);
   }
 
   async createInvoice(amount: number, memo?: string): Promise<LightningInvoice> {
