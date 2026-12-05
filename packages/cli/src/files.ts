@@ -6,10 +6,10 @@ import { GROUP_FILE_LIMITS, HOLD_LIMITS, LIMITS, NO_PICTURE_METADATA, NO_AUDIO_M
 import { FILE_BYTES_STEP, fileBytes, fileBytesOf, type FileBytes } from "@ghostly/browser/shared/fileBytes";
 import { fileStore, type StoredFile } from "@ghostly/browser/shared/idb";
 import { removeStored, waitingGroupFile } from "@ghostly/browser/shared/storedFiles";
-import type { EngineState, FileTransferView, GroupView, MessageFile, StoredMessage } from "@ghostly/browser/shared/types";
+import type { EngineState, FileTransferView, GroupView, LinkView, MessageFile, StoredMessage } from "@ghostly/browser/shared/types";
 import { groupFileId } from "@ghostly/browser/engine/groupFiles";
 import { childEnv } from "./childEnv";
-import { bool, chatOf, chatOrGroup, findChatOrGroup, groupById, keptForJoin, list, noFile, nobodyJoined, node, num, oneOf, oneShotWaits, sentAt, state, str, waitForState, type ApiContext, type Method, type Params } from "./apiKit";
+import { bool, chatOf, chatOrGroup, findChatOrGroup, groupById, groupPrefixed, keptForJoin, list, noFile, nobodyJoined, node, num, oneOf, oneShotWaits, sentAt, state, str, waitForState, type ApiContext, type Method, type Params } from "./apiKit";
 import { dhtOnlyOf, groupSendRefused, notHere } from "./api";
 import { writeAll } from "./backup";
 import { CliError } from "./errors";
@@ -141,8 +141,21 @@ export function fileKept(ctx: ApiContext, error: unknown, at: { linkId: string; 
   return new CliError("timeout", `${error.message}. It is kept here${why}`, { ...error.details, chat: at.linkId, messageId: at.messageId, file: at.file.id });
 }
 
-/** The chat or the group a file command names (`findChatOrGroup`). */
-const chatOrGroupOf = (ctx: ApiContext, params: Params, { links, groups }: EngineState = state(ctx)) => findChatOrGroup(links, groups, str(params, "chat", true));
+/**
+ * The chat or the group a file command names (`findChatOrGroup`). A chat's id, or a group's as `group:<id>`, is built
+ * alone, as `chatOrGroup` finds them; any other ref reads the whole list. `file send` built every chat's view for each
+ * file a bot sent by the id its events give (~10 ms at 1,000 chats).
+ */
+function chatOrGroupOf(ctx: ApiContext, params: Params): { link: LinkView } | { group: GroupView } {
+  const ref = str(params, "chat", true);
+  const link = node(ctx).chatView(ref);
+  if (link) return { link };
+  const groupRef = groupPrefixed(ref);
+  const group = groupRef === null ? undefined : groupById(ctx, groupRef);
+  if (group) return { group };
+  const { links, groups } = state(ctx);
+  return findChatOrGroup(links, groups, ref);
+}
 
 /** A file's transfer as the engine holds it (what a state copies as `transfers`), without building every chat's view. */
 const transferOf = (ctx: ApiContext, fileId: string): FileTransferView | undefined => node(ctx).transfers.get(fileId);
