@@ -166,6 +166,32 @@ describe("GroupEdits on its own", () => {
     edits.stop();
   });
 
+  it("a group forgotten takes its members' windows and its send window with it, and only its own: g1 leaves g10's", async () => {
+    // They stayed in memory for the rest of the run, one per member ever heard from, after the rest of the group went.
+    vi.useFakeTimers();
+    const others = [bob, carol, ...Array.from({ length: 10 }, () => createIdentity().pubKeyZ32)];
+    const messages = ["group:g1", "group:g10"].flatMap(linkId => [{ ...mine(0), linkId }, { ...bobs(0), linkId }]);
+    const { edits } = setup(messages, [me, ...others]);
+    const internals = edits as unknown as { receivePace: Map<string, unknown>; sendPace: Map<string, unknown> };
+    const of = (groupId: string) => [...internals.receivePace.keys()].filter(key => key.startsWith(`${groupId}\n`)).length;
+    for (const groupId of ["g1", "g10"]) {
+      for (const sender of others) await edits.receive(groupId, sender, { id: `${sender}:1:0`, e: 1, ts: 1, m: "edited" });
+      await edits.edit(groupId, mine(0).id, "mine, edited");
+      await edits.flush(groupId);
+    }
+    // Bob spends his whole window in g1.
+    for (let e = 2; e <= EDIT_RECEIVE_LIMIT + 1; e++) await edits.receive("g1", bob, { id: bobs(0).id, e, ts: e, m: `bob ${e}` });
+    expect([of("g1"), of("g10"), internals.receivePace.size, [...internals.sendPace.keys()]]).toEqual([12, 12, 24, ["g1", "g10"]]);
+    edits.forget("g1");
+    expect([of("g1"), of("g10"), internals.receivePace.size, [...internals.sendPace.keys()]]).toEqual([0, 12, 12, ["g10"]]);
+    // Joined again under the same id, he starts with a window of his own.
+    expect(await edits.receive("g1", bob, { id: bobs(0).id, e: 1_000, ts: 1_000, m: "back" })).toBe("applied");
+    edits.forget("g10");
+    edits.forget("g1");
+    expect([internals.receivePace.size, internals.sendPace.size]).toEqual([0, 0]);
+    edits.stop();
+  });
+
   describe("with rows read by their id", () => {
     /** As the engine hosts it (`db.getMessage`): one row by its id, and the reads of the whole history counted. */
     function byId(messages: StoredMessage[], hooks: { row?: (id: string) => Promise<void> | void; changed?: () => void } = {}) {

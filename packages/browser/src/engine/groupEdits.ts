@@ -463,11 +463,14 @@ export class GroupEdits {
     for (const key of [...this.keptMine.keys()]) if (of(key)) this.keptMine.delete(key);
   }
 
+  /** A group is gone here: what was kept of it goes, its members' windows too (else kept for the rest of the run). */
   forget(groupId: string): void {
     clearTimeout(this.timers.get(groupId));
     this.timers.delete(groupId);
     this.known.delete(groupId);
     this.learnt.delete(groupId);
+    this.sendPace.delete(groupId);
+    for (const key of this.receivePace.keys()) if (key.startsWith(`${groupId}\n`)) this.receivePace.delete(key);
     this.dropResends(groupId);
     this.dropHeld(groupId);
     this.buffer.forget(chatOf(groupId));
