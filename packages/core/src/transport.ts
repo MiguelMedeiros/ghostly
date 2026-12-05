@@ -147,11 +147,20 @@ export function isDiscoveryBudgetError(error: unknown): error is DiscoveryBudget
  * cooldown), answered that it did not take it (a 4xx), or could not be reached before the request went (a refused
  * connection or a name that does not resolve, where the runtime says so: Node does, a browser does not), or when there
  * is no relay at all. A relay that did not answer in time, dropped the connection, or answered with a server error
- * may have stored it. The message is the publish's usual one.
+ * may have stored it. The message is the publish's usual one. `askedAgainInMs`: every relay refused it here without
+ * being asked (`RelayTransport.refusedEverywhere`), and the first of them is asked again in that long; a try before
+ * then is refused the same way.
  */
 export class PublishFailedError extends Error {
   readonly code = "publish-failed";
-  constructor(message: string, readonly mayBeStored: boolean) { super(message); }
+  constructor(message: string, readonly mayBeStored: boolean, readonly askedAgainInMs?: number) { super(message); }
+}
+
+/** How long until a publish that every relay refused without being asked could go (`PublishFailedError.askedAgainInMs`), also from another copy of this module; 0 when unknown. */
+export function publishAskedAgainIn(error: unknown): number {
+  if (typeof error !== "object" || error === null || (error as { code?: unknown }).code !== "publish-failed") return 0;
+  const wait = (error as { askedAgainInMs?: unknown }).askedAgainInMs;
+  return typeof wait === "number" && Number.isFinite(wait) && wait > 0 ? wait : 0;
 }
 
 /**
