@@ -222,6 +222,36 @@ describe("a device wake-up", () => {
       }
     } finally { vi.unstubAllGlobals(); }
   });
+
+  it("a push service the page could not post to, where the relay forwarded, gets the relay first from then on: no preflight before each wake-up", async () => {
+    const asked: string[] = [];
+    const timesOut = new Set(["updates.push.services.mozilla.com"]);
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const host = hostOf(url);
+      asked.push(host);
+      if (host === "push-relay.example") return new Response(JSON.stringify({ status: 201 }), { status: 200 });
+      if (timesOut.has(host)) throw new DOMException("The operation timed out.", "TimeoutError");
+      if (host.endsWith("push.apple.com") || host === "fcm.googleapis.com") throw new TypeError("Failed to fetch");
+      return new Response(null, { status: 201 });
+    }));
+    try {
+      const post = (url: string, relay?: string) => postPush({ url, headers: { TTL: "60" }, body: new Uint8Array(8) }, { relay });
+      const apple = "https://web.push.apple.com/QOne", mozilla = "https://updates.push.services.mozilla.com/wpush/v2/one";
+      // No relay: the page's own post is all it has, each time.
+      await expect(post(apple)).rejects.toThrow(TypeError);
+      await expect(post(apple)).rejects.toThrow(TypeError);
+      expect(asked).toEqual(["web.push.apple.com", "web.push.apple.com"]);
+      asked.length = 0;
+      // Refused once (no CORS) where the relay forwarded it: the next three go to the relay alone.
+      for (let i = 0; i < 4; i++) expect(await post(apple, "https://push-relay.example/")).toBe(201);
+      expect(asked).toEqual(["web.push.apple.com", "push-relay.example", "push-relay.example", "push-relay.example", "push-relay.example"]);
+      asked.length = 0;
+      // A post that timed out is no refusal: tried again. And with the relay gone, the page posts itself again.
+      for (let i = 0; i < 2; i++) expect(await post(mozilla, "https://push-relay.example/")).toBe(201);
+      await expect(post(apple)).rejects.toThrow(TypeError);
+      expect(asked).toEqual(["updates.push.services.mozilla.com", "push-relay.example", "updates.push.services.mozilla.com", "push-relay.example", "web.push.apple.com"]);
+    } finally { vi.unstubAllGlobals(); }
+  });
 });
 
 // ---------- two devices' links ----------
