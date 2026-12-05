@@ -519,13 +519,14 @@
     "label": "Not confirmed"
   },
   "video": {
-    "arriving": "Arriving",
+    "arrivingOf": "Arriving, {{progress}}",
     "cantPlay": "This device can't play this video ({{format}}). Download it to watch.",
     "exitFullScreen": "Exit full screen",
     "fullScreen": "Full screen",
     "label": "Video, {{length}}",
     "play": "Play video",
     "save": "Save video",
+    "sendingOf": "Sending, {{progress}}",
     "tooLarge": "Too large to play here. Download it to watch."
   },
   "voice": {
