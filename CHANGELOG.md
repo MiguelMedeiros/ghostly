@@ -4,6 +4,181 @@
 
 <!-- Notes for the next release. A new entry goes in docs/changelog/unreleased/ (one file per change, see docs/changelog/unreleased/README.md), not here: tools/scripts/bump-version.mjs adds those files below at release and turns this heading into the version. Editing a line already here is fine. -->
 
+## 1.17.3
+
+### Fixed
+
+**Apps**
+
+- On a phone, a full-screen app opened from Apps keeps its Close button, title and frame clear of a notch at either end (in right-to-left languages too) and above the home bar.
+- On a phone at a large text size, an app that comes with Ghostly keeps Remove and Open inside its row on the Apps page: Open goes under Remove instead of running past the screen's edge.
+- Apps: Back pressed twice in a row on the install screen opened from Add no longer closes it while it installs, and one Back on the PLS Escrow Studio opened from a chat's Apps closes it with nothing left to go back through. In a chat's Apps, Allow and open on an app that comes with Ghostly keeps the keyboard focus in the list when the app fails to open, not on the page.
+- Apps: a file an app shares with the contact stays shared when the app serves it again and stops an earlier share of it at the same time; before, the contact's reads were refused while the app's panel said it was sharing. A share answered just as the app stopped or the contact's app closed no longer makes the panel say Sharing.
+- An app that stopped on its own no longer stays on screen with an Open again that fails after you uninstall it, block its contact or lock the profile: its place closes, as a running app's does.
+- On a phone, an app opened in a chat keeps its frame above the home bar, keeps its Back, connection and Close buttons at 44 px when the phone is held on its side or at a large text size, and gives Back to app a 44 px tap height.
+- PLS Escrow Studio (Developer tools): screen readers now read the first status line too ("Copied to clipboard.",
+  "Sent to chat.", the golden vector loaded, an arbitrator selected), and a message that could not be sent to the chat
+  shows as an error instead of a line styled like a success: it says why in the app's language when Ghostly knows the
+  reason (you are offline, the message is too long), and suggests checking your connection only when trying again can
+  help.
+- Apps: Protected Payment no longer draws its form again, nor works out its mediator choices again, each time someone types or writes in a group or a member comes online. With hundreds of contacts and groups, each of those cost the open form a noticeable pause.
+- Apps: Back pressed while Protected Payment (the PLS Escrow Studio) is still loading, opened from the Apps page or a chat's + menu, closes it and stays on that page or chat instead of leaving it.
+- PLS Escrow Studio: a second Copy, a second send to the chat, and the same failed send or Copy again are each read out by a screen reader. Before, only the first was: the same words stayed in place and nothing was said for the next press.
+- PLS Escrow Studio: when it did not load, each Try again that fails again is read out by a screen reader, as on the Apps page. Before, after the first failed try the same alert stayed in place and nothing was said.
+
+**Everywhere**
+
+- Apps: a big store's search field has a visible edge in every colour theme and in high-contrast mode, like the other text fields.
+- On the Desktop app, deleting a chat or a group no longer counts every message of every other chat to learn whether the store became empty (about 58 ms per delete with a million messages, during which the store waits).
+- Ghostly Browser with the lock screen on: opening another Ghostly tab, which starts locked, no longer closes the tab of a contact's app you opened from a tab that is still unlocked. Neither does a tab left behind that locks after its time away. A contact's app tab now closes once no Ghostly tab is unlocked any more, or when you use Lock Now.
+- On a phone at a larger text size, a choice's long option (PLS Escrow Studio's collateral profile and listing status) wraps its words instead of running past the screen.
+- A status set to end This week now ends at the start of the next week where the clocks skip midnight when summer time starts (Cairo, Santiago, the Azores, Beirut). Set on the day before that midnight, it ended an hour late, at 1:00 on the next week's first day, and read "until Sat 1:00 AM" instead of "until Fri 11:59 PM".
+- A screen reader now says what came of Get test coins on a Testnet wallet, a finished, cancelled or restored profile
+  backup, a new device secret, a companion sync, and Fedimint notes redeemed or taken back. Before, these lines only
+  showed on screen. After a profile backup downloads, the keyboard focus goes to the line that says what was made,
+  instead of to the top of the page.
+
+**Settings**
+
+- A backup on a profile with many files no longer waits on each file's size one at a time, before Settings shows how
+  big it will be and again before it starts: 1,000 files take about 0.35 s instead of 2 s.
+
+**Calls**
+
+- A call with a contact you block from somewhere other than that chat (another tab of the extension, or the engine API) now ends right away, just as Block in the chat's menu ends it. Before, a call ringing in kept ringing for a full minute. A call that was on stayed up until its connection gave up, and you never heard the contact hang up.
+- A video call with the app locked over it no longer keeps drawing your contact's picture and your own camera under the lock screen, nor the call window's clock: both pictures are back when you unlock.
+- A camera prompt refused, or a screen picker that fails, after the call already ended (your contact hung up while it was open) no longer shows "Camera blocked" over a chat with no call, nor "Could not share the screen" in the window of the next call placed within 8 seconds: like a camera or screen granted then, it is let go without a word.
+
+**Wallets**
+
+- Paying a Lightning invoice from the Cashu wallet now refuses an invoice that has already expired, with "That invoice
+  has expired", before any mint is asked for a quote, as a Lightning card does. An invoice that expires after its quote
+  was shown is refused at Pay, before any ecash is set aside, also when the Lightning card is the Cashu mints (the
+  app's Pay, a chat request, `ghostly pay`). Before, an expired invoice was quoted and then paid through the mint,
+  whose Lightning node could refuse it only after the coins were held for the payment.
+- Paying a Lightning invoice from the Cashu wallet on Mainnet now refuses an invoice of a test network (testnet,
+  signet or regtest) with "That invoice is for regtest, a test network: pay it from a Testnet wallet", as every
+  other Lightning source on Mainnet does, before any mint is asked. Before, the real mints were asked for a quote and
+  a fee was shown for an invoice they could not pay.
+- A group's New Escrow Contract takes up to 120 characters of the terms' first line for the contract's title, emoji included, instead of half as many emoji and a broken character where the cut fell inside one.
+- A slow Lightning card or Bitcoin wallet source (LND, NWC, Core Lightning) is asked for its balance once at a time: coming back to the app every few seconds, or Retry, while a read was still waiting started another one each time, up to three at once on a source taking 15 s.
+- A Lightning invoice that expires while its payment is being reviewed is refused at Pay with "That invoice has
+  expired" on every Lightning card (NWC, LND, Core Lightning, WebLN and the others), before the card's wallet is
+  asked to pay it and before the payment is listed. Before, only the Cashu mints refused it at Pay: another card
+  handed it to its wallet, whose refusal could leave the payment listed as "being checked".
+- Approving a reviewed payment of a contact's request no longer pays it when, while the chat was being opened for the payment, the contact's app said the request was already paid from another wallet or closed, or a payment of it was started meanwhile. Approve now says the request is no longer awaiting payment, as it already did when that was known before the chat opened.
+- A contact's request they closed (by removing the wallet it was paid to) while your on-chain, Ark, Bark, Spark, USDT
+  or Fedimint payment of it was still on its way now reads Paid once that payment goes through, instead of Closed.
+- A contact's request they closed (by removing the wallet it was paid to) while your Lightning payment of it was still
+  going through now stays closed if that payment fails, instead of reading open again with Pay, which paid the
+  invoice of the wallet they removed. If the payment goes through, the request reads Paid.
+
+**Chat**
+
+- Turning Fallback on in a chat's Connection panel while the transport chosen for it waits ("On DHT · waiting for
+  Iroh", with Iroh's relay out of reach) works: another transport can carry the chat meanwhile. It was refused with
+  "Transport unavailable" and the chat stayed off live. The CLI's `engine.call` of `setTransportPreference` with the
+  chat's chosen transport and only Fallback changed is taken the same way now, instead of that refusal.
+- A chat with a long history of files no longer slows each new file it receives: an offer and the end of a received file now read only the files still under way, not every file the chat ever had (about 6 ms an offer at 100,000 files before, now a few microseconds).
+- A chat's connection panel no longer marks a transport "In use" while it says Offline or Connecting: with the device off the network, or a browser tab that lost Ghostly, no row says it carries the chat.
+- After a chat moves to another connection, a contact's newest name, picture, held-items setting, payment methods and connection details still show when the contact changed them many times in the minute before. Before, the newest one could be lost until the contact changed it again.
+- When a transport picked in a chat's Connection panel can't be used right now (Iroh chosen while its relay is out of
+  reach, or one this app doesn't run), the panel says so in the app's language, with what to do next (choose another
+  transport, or Automatic), instead of "Transport unavailable" in English.
+- On a phone on its side, a chat's and a group's connection panels and the group call notice stay clear of the notch at either end and above the home bar.
+- With Ghostly's own network switch off (Services), a message of yours that has not gone yet says "You are offline" and that it sends by itself once you are back online, instead of saying it waits for your contact to be online.
+- A chat with many files received no longer slows each action on one of them: accepting, declining, pausing, resuming,
+  cancelling or asking again for a file, and each file message deleted (here, or for everyone by the contact), now find
+  the file at once instead of going through every file the chat ever received (about 9 ms each at 100,000 files, so
+  9 s for a contact deleting 1,000 file messages for everyone).
+- Files: on a slow path (a few kB/s), a file whose bytes stop no longer shows its last speed and time left until it reads as stuck a minute later. Its speed goes after a few of the gaps between its confirms, at most half a minute.
+- New chat pressed twice quickly (a double-click on the chat list's New, or New Chat from the menu or its keys while one is being made) now starts one chat with one invite, as Home's New chat does, instead of two empty chats.
+- A contact whose offered features (reactions, edits, calls, shared apps…) change without end no longer redraws the chat and every open tab, and gets frames sent back, each time: the change is read a handful of times a minute, the newest still applies, and a new connection's first word is still read at once.
+- On the Tasks board, a contact whose name is the app's word for you ("You", "Você"…) is shown in quotes on their task cards, as a group member with that name already is. Before, their cards read "You · <chat>", the same as your own.
+
+**CLI**
+
+- `ghostly app unserve` stops `app.message` and `app.closed` events for the unserved app right away and clears its remembered peer state so serving and opening it again sends its card.
+- A call the CLI answered no longer fails when the contact's app restarts and calls again while the CLI is still setting up the call's new connection: it answers the newest call.
+- A daemon no longer builds every chat's and group's view each time a chat goes live while its "joined" line has not been said (a chat with no name yet, or whose contact's joined notice never came): it reads that chat's view alone. Each such chat cost about 30-80 ms of the daemon's thread at 2,000 chats at every reconnect, and every chat once at a daemon's start; now well under a millisecond. The line is said as before, once per chat.
+- `ghostly status` and `ghostly daemon status` now say when this device's clock seems to be off, as the apps do in a
+  chat's connection panel and in Settings, Network: a new `clockOffMs` field in the JSON answer (this clock minus what
+  the relays and contacts say, positive when it is ahead), and a note on stderr with how far off it is and what to do.
+  A daemon with a clock 30 minutes ahead could not get its chats live and never got its DHT texts, and nothing in the
+  CLI said why.
+- A `send --wait sent|delivered` (and `forward`, `button press`, `task send` waits) that times out on a message that
+  is still waiting now says why it waits, as `chat history` shows it: "No relay took it, so it has not left this
+  device" while every Pkarr relay is out of reach, or "Waits for the messages before it to go". Before, it said only
+  that the message "still goes by itself", which reads like a slow network, so a bot waited again instead of checking
+  its relays. The JSON fields are unchanged.
+- `ghostly chat pay-request` on a contact's Cashu request no longer sends the ecash when, while the chat was being opened for the payment, the contact's app said the request was already paid from another wallet or closed. Before, the request was paid twice, or ecash went to a request whose wallet is gone.
+
+**Groups**
+
+- In a community, a member who paid another member's request over Lightning, then left and joined again by the link, no longer has the other members list them, under their new membership, as a payer of that old request.
+- In a community, a member who paid another member's request, then left and joined again by the link, no longer has the other members list them, under their new membership, as a payer of that old request.
+- A group that is left, removed or deleted no longer keeps a small record per member it heard reactions and edits from in memory until the app or daemon restarts. Joined again under the same id, each member starts with a fresh limit.
+- While you wait to be let into a group through its link, the line under its name, its picture and ⋮ no longer open a members panel that said "0 members": as with an invitation, there is no member to show until the group lets you in.
+- Once you leave a group, are removed from it or it goes on without you, its members list no longer says how many of a member's messages have not arrived yet: they never will, and the list already hid each member's connection.
+- A private group's save after messages arrive (at most about once a second) no longer writes again the name of
+  everyone who was ever in the group, only the current members' names: in a group many people came and left, each such
+  save wrote 2 KB after 32 members and 73 KB after 1,000. Names of people who left are kept with the group's record,
+  as before, and stores written by earlier versions load all their names.
+
+**Identities**
+
+- On a phone, a chat's Identities sheet keeps its words, cards and Close button clear of notches at the top and sides, and sizes its phone buttons to at least 44 px.
+- After Renew on one of your identities, the keyboard focus goes to the new identity's card once it is added, where it fell to the page and the next Tab started from the top. Closing the add flow without adding one still gives the focus back to Renew.
+- Adding an OpenPGP proof now says in the app's language what is wrong with what was pasted, the key or its signature:
+  a private key pasted (and never to paste it anywhere), a signature over other text or a changed statement, a key that
+  expired or was revoked, a weak hash, a signature dated in the future, more than one key or signature, a paste too
+  large, and what keys.openpgp.org answered. The Nostr and Pubky signers' "nobody answered in time", an AT Protocol
+  server that would not let Ghostly write or delete its record, and a sign-in provider whose keys could not be read
+  are said in the language too. They read in English in every language before. Dates and statuses stay as values; a
+  parser's own reason stays behind the ⓘ.
+- Sharing an identity in a chat while you remove it, from another tab or the CLI, no longer shows it to that contact again as verified for up to 12 hours: the share waits for the removal and is refused.
+
+**Devices**
+
+- Moving a profile with many files to another device no longer waits on each file's size one at a time: the device it
+  leaves lists 1,000 files in about 0.35 s instead of 2 s, at Move, at the first copy and again at the last one, while
+  the profile is usable on neither device.
+- Moving a profile to another device: once the old device locks for the last step, its screen still names the device
+  the profile moves to ("Moving to Phone. Waiting for it to finish."), as it did before. It used to say "your other
+  device" from that point on, and after any restart while the move was finishing.
+- Take over on a standby device that cannot reach the network now says "Can't check which device is active", with Try
+  again, instead of "Another device took over at the same moment". A device set closed by something else says so, and
+  the race line shows only when another device really took over at the same moment.
+
+**Website**
+
+- The OpenClaw link in the AI agents guide (docs/AI-AGENTS.md, and ghostly.tools/llms-full.txt that copies it) goes to OpenClaw's site, openclaw.ai. Before, it went to openclaw.dev, a parked domain that is not OpenClaw's.
+- On ghostly.tools, an app's page shows the publisher's description in the paragraphs the publisher wrote: a blank line starts a new paragraph and a single line break stays a line break. Before, every line was its own paragraph, so blank lines made no difference, and a line break at the end or a line of only spaces drew an empty paragraph.
+- On ghostly.tools, an app's page shows the repository the store reviewed under "Source", and the publisher's own homepage under a separate "Website" line. Before, a homepage in the app's manifest took the place of the reviewed repository under "Source".
+- On ghostly.tools, an app's title, tagline, developer, category and release notes, and a store's name, keep their own writing direction on the Apps pages and in the install steps. Before, a right-to-left title, or one ending in punctuation such as "C++", could show its words or its punctuation out of order inside the site's English text.
+- On ghostly.tools, the install steps on a full-screen app's page say that Open starts it full screen on its own. Before, they said to pick a chat, which Ghostly doesn't ask for a full-screen app.
+
+**Files**
+
+- Files: a large file whose page was reloaded or closed while it was being copied into this device (a phone ending the app, a closed tab) now says on its bubble that it was not sent, with the reason, and its unfinished copy is removed from the device. Before, the bubble showed the Sent mark and "No longer available", though the file never left, and the copy (60 MB of a 400 MB file after 1.5 s) stayed on the device until the chat was deleted. A file being copied in another open tab of the same profile is left alone.
+
+**Profiles**
+
+- After you delete another profile from the keyboard on the Profile page, the focus moves to the next profile in the list (or New profile when it was the only other one) instead of falling back to the top of the page.
+- On a phone, Tab in the profile switcher now closes it and moves on from what opened it (such as Settings' switch
+  profile row), and Shift+Tab gives that the focus back, as from any menu's button. Before, Tab dropped the keyboard
+  focus off the page. On a wide window Tab goes on from Profile in the account bar the same way.
+- Profiles: closing "Add this device to another profile" opened from the profile switcher gives the keyboard focus back to the button that opened the switcher, not to the page.
+
+**Relays**
+
+- A Pkarr relay (or a proxy in front of it) that answers a push subscription with "too many requests" and then never sends the rest of that answer no longer stops new messages and status updates from being pushed from that relay until the network changes or the app restarts: the client waits for that answer no longer than for the connection itself, then asks again after the relay's retry delay. Chats kept working meanwhile, read more slowly.
+
+**Tasks**
+
+- On the Tasks board, a routine's line and the name a screen reader says for a card now keep the bot's and the chat's
+  names each in its own direction: in Arabic, "Alice في G" no longer reads "G في Alice".
+
 ## 1.17.2
 
 ### Fixed
