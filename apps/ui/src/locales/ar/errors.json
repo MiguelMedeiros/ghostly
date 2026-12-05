@@ -919,7 +919,9 @@
     "switchFailed": "تعذّر تبديل وسيلة النقل",
     "switchRetryNext": "حاول مرة أخرى، أو اختر وسيلة نقل أخرى.",
     "switchSlow": "لم يتصل {{transport}} في الوقت المحدد",
-    "switchTimedOut": "استغرق التبديل وقتًا طويلًا"
+    "switchTimedOut": "استغرق التبديل وقتًا طويلًا",
+    "unavailable": "وسيلة النقل هذه غير متاحة الآن",
+    "unavailableNext": "اختر وسيلة نقل أخرى، أو استخدم التلقائي."
   },
   "turn": {
     "enterAddress": "أدخل عنوان خادم TURN",
