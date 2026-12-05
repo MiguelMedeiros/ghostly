@@ -189,6 +189,8 @@ export class IdentityProofs {
   private drafts = new Map<string, { binding: IdentityBinding; seed: Uint8Array; at: number }>();
   private exchanges = new Map<string, IdentityExchange>();
   private saving: Promise<void> = Promise.resolve();
+  /** Each proof's share or removal under way, by proof id: `inTurn`. */
+  private turns = new Map<string, Promise<void>>();
   private errors = new Map<string, string>();
   /** Chats whose current connection already got the hello: "ready" is reported more than once per connection. */
   private greeted = new Set<string>();
@@ -310,6 +312,19 @@ export class IdentityProofs {
     this.saving = run.catch(() => {});
     return run;
   }
+
+  /**
+   * A proof's shares and its removal, one after the other. Remove withdraws chat by chat before it drops the proof: a
+   * share meanwhile (another tab, a CLI `identity share`) found it still there and presented it again in a chat already
+   * withdrawn, and that contact read it verified until its next 12 h revocation lookup.
+   */
+  private inTurn(id: string, work: () => Promise<void>): Promise<void> {
+    const run = (this.turns.get(id) ?? Promise.resolve()).then(work);
+    const settled = run.catch(() => {});
+    this.turns.set(id, settled);
+    void settled.then(() => { if (this.turns.get(id) === settled) this.turns.delete(id); });
+    return run;
+  }
   private async seedOf(id: string, sealed: SealedProofKey): Promise<Uint8Array> {
     let seed = this.seeds.get(id);
     if (!seed) { seed = fromBase64Url(await openSecret(sealed, proofKeyAt(id))); this.seeds.set(id, seed); }
@@ -416,7 +431,10 @@ export class IdentityProofs {
    * or when it next connects), and revoked for good, by a record its proof key publishes on Pkarr and this
    * app republishes until the proof would have expired, for contacts it never reconnects to.
    */
-  async remove({ id }: { id: string }): Promise<void> {
+  remove({ id }: { id: string }): Promise<void> {
+    return this.inTurn(id, () => this.removeNow(id));
+  }
+  private async removeNow(id: string): Promise<void> {
     const proof = this.proofs.find(p => identityStatement(p.binding).id === id);
     if (!proof) return;
     for (const linkId of this.host.linkIds()) {
@@ -745,7 +763,10 @@ export class IdentityProofs {
     return x;
   }
 
-  async share({ linkId, id }: { linkId: string; id: string }): Promise<void> {
+  share({ linkId, id }: { linkId: string; id: string }): Promise<void> {
+    return this.inTurn(id, () => this.shareNow(linkId, id));
+  }
+  private async shareNow(linkId: string, id: string): Promise<void> {
     const x = this.exchange(linkId);
     if (!x) throw new Error("Identities can be shared in paired chats only");
     const p = this.proofs.find(q => identityStatement(q.binding).id === id);
