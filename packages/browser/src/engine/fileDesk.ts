@@ -100,8 +100,11 @@ interface Chat {
   rewrite?: ReturnType<typeof setTimeout>;
 }
 
-/** A transfer's speed: its last sample, when its bytes last moved, and the time between their moves (`speedQuietMs`). */
-interface Speed { bytes: number; at: number; rate: number; moved: number; gap?: number }
+/**
+ * A transfer's speed: its last sample, when its bytes last moved, the time between their moves (`speedQuietMs`), and the
+ * time its moves closer than `MOVE_GAP_MIN_MS` have run since its last gap.
+ */
+interface Speed { bytes: number; at: number; rate: number; moved: number; gap?: number; close?: number }
 
 type FileStateFields = Parameters<typeof fileStore.patch>[1];
 
@@ -139,8 +142,12 @@ const elapsed = () => performance.now();
  */
 const SPEED_QUIET_MS = 5_000;
 const speedQuietMs = (speed: Speed) => Math.min(FILE_LIMITS.stallMs / 2, Math.max(SPEED_QUIET_MS, 4 * (speed.gap ?? 0)));
-/** Moves closer than this are one burst: the gap after it counts, not the ones inside it. */
+/**
+ * Moves closer than this are one burst: the gap after it counts, not the ones inside it. Close moves that run this long
+ * count as one gap this long: a path that sped up forgets its slow gaps (5 kB/s, then 1 MB/s, kept the speed 13 s).
+ */
 const MOVE_GAP_MIN_MS = 500;
+const moveGap = (speed: Speed, gap: number) => { speed.gap = speed.gap ? speed.gap * 0.6 + gap * 0.4 : gap; speed.close = 0; };
 
 /** A transfer's state the database refused is written again this often, until it goes (`FileDesk.save`). */
 const REWRITE_AFTER_MS = 5_000;
@@ -832,9 +839,13 @@ export class FileDesk {
       // stands) would make that sample span the quiet time, "6.7 kB/s · ~4 h left" on a 200 kB/s link.
       if (!last) { if (progress) this.speeds.set(id, { bytes: transferred, at: now, rate: 0, moved: now }); }
       else {
-        const gap = now - last.moved;
-        if (progress && gap >= MOVE_GAP_MIN_MS) last.gap = last.gap ? last.gap * 0.6 + gap * 0.4 : gap;
-        if (progress) last.moved = now;
+        if (progress) {
+          const gap = now - last.moved, close = (last.close ?? 0) + gap;
+          if (gap >= MOVE_GAP_MIN_MS) moveGap(last, gap);
+          else if (close >= MOVE_GAP_MIN_MS) moveGap(last, close);
+          else last.close = close;
+          last.moved = now;
+        }
         if (now - last.at >= 500) {
           const rate = Math.max(0, (transferred - last.bytes) * 1000 / (now - last.at));
           this.speeds.set(id, { ...last, bytes: transferred, at: now, rate: last.rate ? last.rate * 0.6 + rate * 0.4 : rate });

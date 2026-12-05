@@ -103,6 +103,21 @@ it("a slow file confirmed chunk by chunk loses its speed a few confirms after it
   t.desk.stop();
 });
 
+it("a file that was slow chunk by chunk, then sped up and stopped, loses its speed within the window of its new pace", async () => {
+  vi.useFakeTimers();
+  const t = desk();
+  // 5 kB/s chunk by chunk: a window of ~13 s is learned.
+  const gap = Math.round(FILE_LIMITS.chunkBytes / 5_000 * 1_000);
+  let sent = 0;
+  for (let n = 0; n <= 6; n++) { t.moved(sent += FILE_LIMITS.chunkBytes); await vi.advanceTimersByTimeAsync(gap); }
+  // Then 1 MB/s for 20 s, a confirm every 100 ms, then nothing.
+  for (let n = 0; n < 200; n++) { t.moved(sent += 100_000); await vi.advanceTimersByTimeAsync(100); }
+  expect(t.view().rate).toBeGreaterThan(500_000);
+  await vi.advanceTimersByTimeAsync(5_500);
+  expect(t.view().rate).toBeUndefined();
+  t.desk.stop();
+});
+
 it("a file confirmed a chunk every 16 s keeps its speed between confirms and loses it before the stall minute", async () => {
   vi.useFakeTimers();
   const t = desk();
