@@ -404,12 +404,21 @@ describe("the chat's connection control and its panel", () => {
     expect(transportEventText({ at: 1, kind: "down", from: "iroh/1", restart: true }, "Bea")).toBe("Live connection not back after this app restarted (Iroh)");
   });
 
-  it("says why a change could not be made, and stays open", async () => {
-    const { user, engine } = control({ availableTransports: all, transportAutomatic: true });
+  it.each([
+    ["en", "This transport isn't available right now", "Choose another transport, or use Automatic."],
+    ["pt", "Este transporte não está disponível agora", "Escolha outro transporte ou use o Automático."],
+    ["ar", "وسيلة النقل هذه غير متاحة الآن", "اختر وسيلة نقل أخرى، أو استخدم التلقائي."],
+  ] as const)("says why a change could not be made in the app's language, with what to do, and stays open (%s)", async (language, title, next) => {
+    // The engine's refusal (transportOps.ts) showed as "Transport unavailable" in every language.
+    const { user, engine } = renderApp(<ChatConnection peerKey="peer" />, { language });
+    act(() => engine.update({ links: [linkView({ pairing: ready(), dataLink: "open", availableTransports: all, transportAutomatic: true })] }));
     engine.on("setChatTransport", () => { throw new Error("Transport unavailable"); });
     await user.click(screen.getByTestId("connection-options"));
     await user.click(screen.getByTestId("connection-option-hyperdht"));
-    expect(await within(panel()).findByRole("alert")).toHaveTextContent("Transport unavailable");
+    const failure = await screen.findByTestId("connection-failure");
+    expect(failure).toHaveTextContent(title);
+    expect(failure).toHaveTextContent(next);
+    expect(failure).not.toHaveTextContent("Transport unavailable");
     expect((screen.getByTestId("connection-menu") as HTMLDetailsElement).open).toBe(true);
   });
 

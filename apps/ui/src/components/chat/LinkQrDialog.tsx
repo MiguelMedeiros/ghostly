@@ -6,6 +6,7 @@ import { useBackdropDismiss, useDialogFocus } from "../../hooks/useDismiss";
 import { useSameValue } from "../../hooks/useSameValue";
 import { copySecret } from "../../lib/shareLink";
 import { cardQuiet } from "./EntityCardFrame";
+import { CopiedStatus } from "../ui/CopiedStatus";
 
 /** How long Copy says Copied. */
 const COPIED_MS = 1500;
@@ -30,14 +31,8 @@ function useCopyLink(url: string) {
   return { copied: state === "copied", failed: state === "failed", copy };
 }
 
-/**
- * Says Copied once, beside a Copy: the button keeps its label as its name, and going back to it is not said again.
- * Always there, so the first Copied is heard.
- */
-export function CopiedStatus({ copied }: { copied: boolean }) {
-  const { t } = useI18n();
-  return <span role="status" className="sr-only">{copied ? t("common.copied") : ""}</span>;
-}
+/** Said beside a Copy (ui/CopiedStatus.tsx); still here for its earlier importers. */
+export { CopiedStatus };
 
 /**
  * A link as a QR, to scan with another device: an invite or a group's link from a card in a chat, or this chat's own

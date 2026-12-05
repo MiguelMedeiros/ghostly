@@ -131,6 +131,7 @@
     "lightningRefused": "La mint rechazó este pago Lightning",
     "lightningRefusedNext": "Ningún sat salió de tu billetera. Puedes intentarlo de nuevo sin riesgo.",
     "lnurlExactly": "{{domain}} pide exactamente {{amount}} sats",
+    "lnurlExactly_one": "{{domain}} pide exactamente {{amount}} sat",
     "lnurlRange": "{{domain}} acepta entre {{min}} y {{max}} sats",
     "lnurlUnreachable": "No se llega a {{host}}",
     "lnurlUnreachableNext": "Puede estar caído o bloquear apps web (CORS).",
@@ -403,6 +404,7 @@
     "breezNotEnough": "No hay suficientes sats en la billetera Breez ({{have}}; se necesitan {{need}})",
     "browserDidNotPay": "La billetera del navegador no pagó",
     "browserNotEnough": "No hay suficiente en la billetera del navegador ({{amount}} sats)",
+    "browserNotEnough_one": "No hay suficiente en la billetera del navegador ({{amount}} sat)",
     "canceled": "El pago se canceló",
     "didNotGoThrough": "El pago no se completó",
     "failed": "El pago falló",
@@ -412,6 +414,7 @@
     "federationNotEnough": "No hay suficiente en esta federación ({{have}} sats; se necesitan {{need}})",
     "feeAboveLimit": "La comisión Lightning ({{fee}} sats) supera tu límite ({{max}})",
     "gatewayFee": "La comisión de la pasarela ({{fee}} sats) supera tu máximo",
+    "gatewayFee_one": "La comisión de la pasarela ({{fee}} sat) supera tu máximo",
     "gaveUp": "El nodo dejó de buscar una ruta",
     "interrupted": "Interrumpido. Se está comprobando; no se vuelve a pagar nada.",
     "noAmount": "No se admiten facturas sin importe",
@@ -795,6 +798,7 @@
     "cashuNeverReachedNext": "No se envió nada y los {{unit}} volvieron. Puedes pagar de nuevo.",
     "conflicted": "Otra transacción gastó estas monedas: este pago nunca se confirmará",
     "federationHas": "No hay suficiente en esta federación: {{have}} sats",
+    "federationHas_one": "No hay suficiente en esta federación: {{have}} sat",
     "federationNotEnoughNow": "Ya no hay suficiente en esta federación",
     "feeAboveLimit": "La comisión de {{rail}} supera tu límite",
     "feeChanged": "La comisión de {{rail}} cambió. Crea una nueva revisión",
@@ -907,7 +911,9 @@
     "switchFailed": "No se pudo cambiar de transporte",
     "switchRetryNext": "Inténtalo de nuevo o elige otro transporte.",
     "switchSlow": "{{transport}} no se conectó a tiempo",
-    "switchTimedOut": "El cambio tardó demasiado"
+    "switchTimedOut": "El cambio tardó demasiado",
+    "unavailable": "Este transporte no está disponible ahora",
+    "unavailableNext": "Elige otro transporte o usa Automático."
   },
   "turn": {
     "enterAddress": "Escribe la dirección del servidor TURN",

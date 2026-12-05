@@ -140,7 +140,11 @@ export class TransportOps {
     if (typeof fallback !== "boolean") throw new Error("Transport unavailable");
     this.resumeTurns.now(linkId);
     const live = this.node.links.get(linkId);
-    if (!live?.stored.profile || !live.link?.availableTransports.includes(preferred)) throw new Error("Transport unavailable");
+    // The transport the chat chose, its listener down for now (Iroh's relay out of reach): the chat waits for it
+    // (WISP 100), and the Fallback switch on it is taken, so another transport may carry the chat meanwhile. Choosing
+    // a transport still needs its listener up; one this app does not run at all is refused either way.
+    const waited = chosen !== true && live?.stored.preferredTransport === preferred && this.runnableTransports(live).includes(preferred);
+    if (!live?.stored.profile || !live.link || (!live.link.availableTransports.includes(preferred) && !waited)) throw new Error("Transport unavailable");
     // What Automatic names with either Fallback (`automaticTransport`): the view the switch read names it with the old
     // one, and may be from before the Iroh endpoint came up (WebRTC, as with Fallback off). Another transport is a choice.
     const available = live.link.availableTransports;

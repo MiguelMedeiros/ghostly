@@ -353,7 +353,7 @@ export function ChatConnection({ peerKey, contact: shownName, paired = true, myK
           a larger text size) made the rows wider than the panel, and the panel cut off their radios and Fallback. */}
       {paired && <fieldset disabled={busy || !ghostlyOnline || !link} className="mt-2 min-w-0">
         <legend className="sr-only">{t("connection.panel.legend")}</legend>
-        {link && <TransportOptions link={link} disabled={busy || !ghostlyOnline} dhtBlocked={callOn ? t("connection.option.dhtCallOn") : undefined} relayOnly={relayOnly}
+        {link && <TransportOptions link={link} live={ready} disabled={busy || !ghostlyOnline} dhtBlocked={callOn ? t("connection.option.dhtCallOn") : undefined} relayOnly={relayOnly}
           onChoose={choice => { if (choice === "dht") declineRingIn?.(); void run(() => engine.call("setChatTransport", { linkId: link.id, transport: choice })); }} />}
         <label className="connection-switch-row mt-1 flex min-h-11 items-center justify-between gap-2 rounded-lg px-2.5"><span className="text-text-primary">{t("connection.panel.fallback")}</span>
           <span className="connection-switch"><input type="checkbox" role="switch" aria-label={t("connection.panel.fallback")} aria-checked={link?.transportFallback??true} checked={link?.transportFallback??true} disabled={!link || dht}
@@ -463,15 +463,19 @@ export function ChatConnection({ peerKey, contact: shownName, paired = true, myK
   </div>;
 }
 
-/** A key in full, copied by a click, as the chat's Tech Info has it. */
+/**
+ * A key in full, copied by a click, as the chat's Tech Info has it. Named by its key until a copy, then by what its
+ * label says (Copied, Not copied), which `status` also says.
+ */
 function KeyRow({ label, value, testId }: { label: string; value: string; testId: string }) {
-  const { copied, failed, copy } = useCopyKey(value);
+  const { copied, failed, copy, status } = useCopyKey(value, { sayFailed: true });
   const { t } = useI18n();
   return (
     <div className="grid grid-cols-[5.5rem_1fr] gap-x-3">
       <dt>{label}</dt>
       <dd className="min-w-0">
-        <button type="button" data-testid={testId} onClick={copy} title={t("chat.message.copyHint")} aria-label={t("connection.panel.copyKey", { label, value })}
+        {status}
+        <button type="button" data-testid={testId} onClick={copy} title={t("chat.message.copyHint")} aria-label={copied || failed ? undefined : t("connection.panel.copyKey", { label, value })}
           className={`break-all rounded bg-transparent p-0 text-start font-mono transition-colors hover:text-accent max-md:min-h-[44px] max-md:min-w-[44px] ${copied ? "text-accent" : "text-text-secondary"} ${focus}`}>
           {copied ? t("common.copied") : failed ? t("common.notCopied") : value}
         </button>

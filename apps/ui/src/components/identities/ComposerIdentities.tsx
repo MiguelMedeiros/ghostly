@@ -277,7 +277,7 @@ function GhostlyBack({ t, card, contact, others, busy, turning, done, error, act
   turning: boolean; done: "shared" | "stopped" | "only" | null; error: string;
   actionRef: RefObject<HTMLButtonElement | null>; onShareOnly: () => void; onCards: () => void;
 }) {
-  const { copied, failed, copy } = useCopyKey(card.subject);
+  const { copied, failed, copy, status: copyStatus } = useCopyKey(card.subject);
   const working = busy === GHOSTLY;
   const named = isolate(contact);
   const state = others === 0 ? t("identities.ghostly.onlyThis", { contact: named }) : others === 1 ? t("identities.ghostly.alsoSeesOne", { contact: named }) : t("identities.ghostly.alsoSees", { contact: named, count: others });
@@ -297,6 +297,7 @@ function GhostlyBack({ t, card, contact, others, busy, turning, done, error, act
           </span>
         </div>
         <code dir="ltr" className="block text-left break-all select-all rounded-lg bg-black/30 p-2 text-[11px] leading-4 text-white/85" data-testid="composer-identity-key">{card.subject}</code>
+        {copyStatus}
         {/* Once done, the line saying so stands for it: the engine's state catches up a moment later. */}
         {!done && <p className="id-card-back-state"><span data-testid="composer-identity-status">{state}</span></p>}
         {done ? <p role="status" className="id-card-back-done" data-testid="composer-identity-done">
