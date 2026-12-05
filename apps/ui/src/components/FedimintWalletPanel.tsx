@@ -86,9 +86,29 @@ export function FedimintWalletPanel({ wallet, state, backupNow = false }: { wall
   // until the person closes them. Not a key in the amount field, nor a look at another federation, drops them.
   const [made, setMade] = useState<Record<string, { notes: string; operation: string }>>({});
   const notesOut = current ? made[current.id] : undefined;
-  const closeNotes = (id: string) => setMade((all) => Object.fromEntries(Object.entries(all).filter(([federation]) => federation !== id)));
+  // Done and Take back go with the notes: the focus goes to Create notes, which takes their place (the amount when it
+  // cannot take it), not to the page.
+  const sendBlock = useRef<HTMLDivElement>(null), spendButton = useRef<HTMLButtonElement>(null), notesClosed = useRef(false);
+  const closeNotes = (id: string) => { notesClosed.current = true; setMade((all) => Object.fromEntries(Object.entries(all).filter(([federation]) => federation !== id))); };
+  useEffect(() => {
+    if (notesOut || !notesClosed.current) return;
+    notesClosed.current = false;
+    if (!focusLost()) return;
+    const spend = spendButton.current;
+    (spend && !spend.disabled ? spend : sendBlock.current?.querySelector("input"))?.focus({ preventScroll: true });
+  }, [notesOut]);
   // What became of notes taken back, said under Send: kept apart from `received`, which Receive shows as notes redeemed.
   const [tookBack, setTookBack] = useState("");
+  // The federation left, said under Join. Its settings go once the wallet's state no longer has it: the focus goes to
+  // the invite code, not to the page.
+  const [left, setLeft] = useState<{ id: string; name: string } | null>(null);
+  const inviteField = useRef<HTMLTextAreaElement>(null), leftPlaced = useRef<typeof left>(null);
+  const leftGone = !!left && !federations.some((f) => f.id === left.id);
+  useEffect(() => {
+    if (!leftGone || leftPlaced.current === left) return;
+    leftPlaced.current = left;
+    if (focusLost()) inviteField.current?.focus({ preventScroll: true });
+  }, [left, leftGone]);
   // The chosen federation's movements: the history holds every federation's.
   const history = (fm?.history ?? []).filter((tx) => federations.length < 2 || tx.federation === current?.id);
   const [restoreInvites, setRestoreInvites] = useState(""), [phrase, setPhrase] = useState(""), [shownPhrase, setShownPhrase] = useState("");
@@ -121,14 +141,15 @@ export function FedimintWalletPanel({ wallet, state, backupNow = false }: { wall
   const join = <Section title={federations.length ? t("wallet.fedimint.joinAnother") : t("wallet.fedimint.join")}>
     <Block>
       <p className="text-xs text-text-muted">{t("wallet.fedimint.about")}</p>
-      <textarea aria-label={t("wallet.fedimint.inviteInput")} data-testid="fedimint-invite" rows={2} {...exactText} placeholder="fed1…" className={`${input} font-mono text-xs resize-none`} value={invite}
+      {left && <Notice tone="success" testId="fedimint-left">{withName(t("wallet.fedimint.left", { name: NAME }), left.name)}</Notice>}
+      <textarea ref={inviteField} aria-label={t("wallet.fedimint.inviteInput")} data-testid="fedimint-invite" rows={2} {...exactText} placeholder="fed1…" className={`${input} font-mono text-xs resize-none`} value={invite}
         onChange={(e) => { setInvite(e.target.value.trim()); setPreview(null); }} />
       {!preview ? <Button ref={look} data-testid="fedimint-preview" disabled={busy || !invite} loading={running === "look"} onClick={() => void run(async () => setPreview(await wallet.fedimintPreview(invite)), "look")}>{running === "look" ? t("wallet.fedimint.asking") : t("wallet.fedimint.look")}</Button>
         : <div className="space-y-3">
           <FederationFacts info={preview} testId="fedimint-preview-facts" />
           {!preview.modules.includes("ln") && <Notice tone="warning">{t("wallet.fedimint.noLightning")}</Notice>}
           <div className="flex gap-2">
-            <Button ref={joinButton} variant="primary" data-testid="fedimint-join" disabled={busy} loading={running === "join"} onClick={() => void run(async () => { const joined = await wallet.fedimintJoin(invite); setSelected(joined.id); setInvite(""); setPreview(null); }, "join")}>{running === "join" ? t("wallet.fedimint.joining") : preview.name ? withName(t("wallet.fedimint.joinName", { name: NAME }), preview.name) : t("wallet.fedimint.joinThis")}</Button>
+            <Button ref={joinButton} variant="primary" data-testid="fedimint-join" disabled={busy} loading={running === "join"} onClick={() => void run(async () => { const joined = await wallet.fedimintJoin(invite); setSelected(joined.id); setInvite(""); setPreview(null); setLeft(null); }, "join")}>{running === "join" ? t("wallet.fedimint.joining") : preview.name ? withName(t("wallet.fedimint.joinName", { name: NAME }), preview.name) : t("wallet.fedimint.joinThis")}</Button>
             <Button onClick={() => setPreview(null)}>{t("common.cancel")}</Button>
           </div>
         </div>}
@@ -142,6 +163,7 @@ export function FedimintWalletPanel({ wallet, state, backupNow = false }: { wall
     <div className="sr-only">
       <p role="status" data-testid="fedimint-redeemed-said">{received}</p>
       <p role="status" data-testid="fedimint-taken-back-said">{action === "send" ? tookBack : ""}</p>
+      <p role="status" data-testid="fedimint-left-said">{left && withName(t("wallet.fedimint.left", { name: NAME }), left.name)}</p>
     </div>
     {!federations.length ? <div className="bg-surface rounded-xl p-6 text-center space-y-2" data-testid="fedimint-empty"><p className="text-text-primary">{t("wallet.fedimint.empty")}</p><Notice>{t("wallet.fedimint.emptyNote")}</Notice></div>
     : <div className="space-y-4">
@@ -167,12 +189,12 @@ export function FedimintWalletPanel({ wallet, state, backupNow = false }: { wall
             {received && <Notice tone="success" testId="fedimint-redeemed">{received}</Notice>}
           </div>
         </div>}
-        {action === "send" && <div className="bg-surface rounded-xl p-4 space-y-3 animate-fade-in">
+        {action === "send" && <div ref={sendBlock} className="bg-surface rounded-xl p-4 space-y-3 animate-fade-in">
           <p className="text-xs text-text-secondary">{t("wallet.fedimint.sendAbout")}</p>
           <Amount value={amount} onChange={(v) => { setAmount(v); setConfirming(false); setTookBack(""); }} unit={unit} testId="fedimint-send-amount" />
           {!notesOut ? (confirming ? <ConfirmRealMoney what={t("wallet.fedimint.asNotes", { amount: formatAmount(Number(amount), t.language) })} busy={busy} onSend={() => spend(true)} onBack={() => setConfirming(false)} />
             // Notes of a Mainnet federation are real money: the second step first, as for every other spend.
-            : <Button variant="primary" className="w-full" data-testid="fedimint-spend" disabled={busy || !ready || !Number(amount) || Number(amount) > current.balance} loading={running === "spend"} onClick={() => (real ? setConfirming(true) : spend(false))}>{Number(amount) > current.balance ? t("wallet.fedimint.tooMuch") : t("wallet.fedimint.createNotes")}</Button>)
+            : <Button ref={spendButton} variant="primary" className="w-full" data-testid="fedimint-spend" disabled={busy || !ready || !Number(amount) || Number(amount) > current.balance} loading={running === "spend"} onClick={() => (real ? setConfirming(true) : spend(false))}>{Number(amount) > current.balance ? t("wallet.fedimint.tooMuch") : t("wallet.fedimint.createNotes")}</Button>)
             : <div className="space-y-2">
               <Address value={notesOut.notes} testId="fedimint-notes-out" note={t("wallet.fedimint.notesOutNote")} />
               <div className="flex flex-wrap gap-2">
@@ -202,7 +224,7 @@ export function FedimintWalletPanel({ wallet, state, backupNow = false }: { wall
         {current.lightning && <Row label="Lightning" hint={lnSource ? t("wallet.fedimint.lnHintUsed") : t("wallet.fedimint.lnHint")}>
           <Button data-testid="fedimint-use-lightning" disabled={busy || !ready} loading={running === "lightning"} onClick={() => void run(() => wallet.lightningSetSource("fedimint", { federation: current.id }), "lightning")}>{lnSource && state.lightning?.alias === current.name ? t("wallet.panel.inUse") : t("wallet.fedimint.useForLightning")}</Button>
         </Row>}
-        <Row label={t("wallet.fedimint.leave")} hint={t("wallet.fedimint.leaveHint")}><Button data-testid="fedimint-leave" disabled={busy || current.balance > 0} loading={running === "leave"} onClick={() => void run(() => wallet.fedimintLeave(current.id), "leave")}>{t("wallet.fedimint.leave")}</Button></Row>
+        <Row label={t("wallet.fedimint.leave")} hint={t("wallet.fedimint.leaveHint")}><Button data-testid="fedimint-leave" disabled={busy || current.balance > 0} loading={running === "leave"} onClick={() => void run(async () => { const { id, name } = current; await wallet.fedimintLeave(id); setLeft({ id, name: name ?? short(id) }); }, "leave")}>{t("wallet.fedimint.leave")}</Button></Row>
       </>}
       <Row label={t("wallet.fedimint.phrase")} hint={t("wallet.fedimint.phraseHint")}><Button ref={showPhrase} disabled={busy} loading={running === "phrase"} onClick={() => shownPhrase ? setShownPhrase("") : void run(async () => setShownPhrase((await wallet.fedimintBackup()).mnemonic), "phrase")}>{shownPhrase ? t("wallet.fedimint.hide") : t("wallet.fedimint.show")}</Button></Row>
       {shownPhrase && <Block><p className="select-all text-sm font-mono text-text-primary break-words" data-testid="fedimint-recovery">{shownPhrase}</p></Block>}
