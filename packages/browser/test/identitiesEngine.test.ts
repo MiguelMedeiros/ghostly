@@ -271,6 +271,37 @@ describe("removing a proof and its revocation", () => {
     await vi.waitFor(() => expect(p.pkarr.get(p.binding.key)?.[0]).toMatchObject({ label: "_ghostly-revoked", value: expect.stringContaining(p.id) }));
   });
 
+  /**
+   * Remove withdraws chat by chat, then drops the proof: a share in a chat it had already withdrawn from (another tab,
+   * a CLI `identity share`) found the proof still there and presented it again. The contact read it verified, with no
+   * withdraw to look its revocation up after, until its 12 h lookup; this side's chat said it was shared.
+   */
+  it("a share while Remove withdraws is refused: the contact keeps it withdrawn, then finds it revoked", async () => {
+    const p = await shared();
+    const base = p.host("a");
+    let again: Promise<unknown> | undefined;
+    const host: IdentityLinkHost = {
+      ...base,
+      updateLedger: async (id, change) => {
+        const ledger = await base.updateLedger(id, change);
+        if (!again && ledger.shared.some(s => s.id === p.id && s.status === "withdrawn")) again = a.share({ linkId: "chat", id: p.id }).catch((error: unknown) => error);
+        return ledger;
+      },
+    };
+    const a = new IdentityProofs(host, () => p.state.providers.a);
+    await a.load();
+    p.engines.a = a;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await a.remove({ id: p.id });
+    expect(await again).toMatchObject({ message: "That identity is no longer in your profile" });
+    expect(a.views()).toEqual([]);
+    expect(p.ledgers.a.shared.find(s => s.id === p.id)?.status, "this side's chat").toBe("withdrawn");
+    await vi.waitFor(() => expect(p.ledgers.b.received.find(r => r.id === p.id)?.status).toBe("withdrawn"));
+    await vi.advanceTimersByTimeAsync(20_000);
+    await vi.waitFor(() => expect(p.ledgers.b.received.find(r => r.id === p.id)?.status).toBe("revoked"));
+    p.engines.b.stop();
+  });
+
   it("a proof never shared is removed without publishing anything; an unknown id changes nothing", async () => {
     const { engines, pkarr } = pair();
     await clearStorage(); await engines.a.load();
