@@ -172,6 +172,19 @@ function relativeExpiry(t: Translate, expiresAt: number, now: number): string {
   if (left < 172800) return t("payments.invoice.expiresHours", { n: Math.round(left / 3600) });
   return t("payments.invoice.expiresDays", { n: Math.round(left / 86400) });
 }
+/**
+ * Seconds until `relativeExpiry`'s text changes, or Infinity once it says Expired. The last 90 seconds are told every
+ * 15 seconds, and the expiry itself on time.
+ */
+function expiryChangesIn(expiresAt: number, now: number): number {
+  const left = expiresAt - now;
+  if (left <= 0) return Infinity;
+  if (left < 90) return Math.min(15, left);
+  // Rounded, a count of n units holds down to (n - 0.5) units, and each step ends where the one below starts.
+  const [unit, below] = left < 5400 ? [60, 90] : left < 172800 ? [3600, 5400] : [86400, 172800];
+  const n = Math.round(left / unit);
+  return left - Math.max(Math.ceil((n - 0.5) * unit) - 1, below - 1);
+}
 
 type JournaledOp = NonNullable<WalletState["lightning"]>["recent"][number];
 /**
@@ -240,12 +253,21 @@ function LightningCard({ invoice, mine, off, peerPubKey }: { invoice: Bolt11Invo
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
   const { copied, failed, copy } = useMoneyCopy(invoice.invoice);
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Math.floor(Date.now() / 1000)), 15_000);
-    return () => clearInterval(timer);
-  }, []);
-
   const expired = invoice.expiresAt <= now;
+  // Drawn again only when the expiry line changes: never once it is paid, pending or expired, when nothing on it does.
+  const clockStill = paid || pending || expired;
+  useEffect(() => {
+    if (clockStill) return;
+    // Back from pending (a payment that failed): the line is worked out from the time it is now.
+    const current = Math.floor(Date.now() / 1000);
+    if (current !== now) {
+      setNow(current);
+      return;
+    }
+    const timer = setTimeout(() => setNow(Math.floor(Date.now() / 1000)), Math.min(expiryChangesIn(invoice.expiresAt, now) * 1000, 2 ** 31 - 1));
+    return () => clearTimeout(timer);
+  }, [clockStill, invoice.expiresAt, now]);
+
   // More than the paying card says it holds is never approved (read live: it can change while the review is open).
   const over = quote ? holdsLess("lightning", wallet?.getState(), quote.amount) : undefined;
   const run = async (task: () => Promise<void>) => {
