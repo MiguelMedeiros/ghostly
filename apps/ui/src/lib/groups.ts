@@ -151,7 +151,13 @@ export const authorName = (group: FormerNamesOf & { formerNames?: GroupView["for
 export function myGroupKeys(group: Pick<GroupView, "myKey" | "myFormerKeys" | "members">, rows: readonly Pick<StoredMessage, "sender" | "member">[]): ReadonlySet<string> {
   const mine = new Set(group.myFormerKeys);
   if (group.myKey) mine.add(group.myKey);
-  for (const row of rows) if (row.sender === "me" && row.member && !group.members.some(m => m.key === row.member && !m.me)) mine.add(row.member);
+  // Run on each draw of the group's page: the roster read once, not again for each of my lines.
+  let others: Set<string> | undefined;
+  for (const row of rows) {
+    if (row.sender !== "me" || !row.member || mine.has(row.member)) continue;
+    others ??= new Set(group.members.flatMap(m => m.me ? [] : [m.key]));
+    if (!others.has(row.member)) mine.add(row.member);
+  }
   return mine;
 }
 
