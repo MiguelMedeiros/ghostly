@@ -395,8 +395,12 @@
     "payment": "支払いを受け取れませんでした：{{reason}}",
     "sats": "{{amount}} sats を受け取れませんでした：{{reason}}",
     "satsFedimint": "Fedimint で {{amount}} sats を受け取れませんでした：{{reason}}",
+    "satsFedimint_one": "Fedimint で {{amount}} sat を受け取れませんでした：{{reason}}",
+    "sats_one": "{{amount}} sat を受け取れませんでした：{{reason}}",
     "testSats": "{{amount}} テスト sats を受け取れませんでした：{{reason}}",
-    "testSatsFedimint": "Fedimint で {{amount}} テスト sats を受け取れませんでした：{{reason}}"
+    "testSatsFedimint": "Fedimint で {{amount}} テスト sats を受け取れませんでした：{{reason}}",
+    "testSatsFedimint_one": "Fedimint で {{amount}} テスト sat を受け取れませんでした：{{reason}}",
+    "testSats_one": "{{amount}} テスト sat を受け取れませんでした：{{reason}}"
   },
   "reply": {
     "cancel": "返信をキャンセル",

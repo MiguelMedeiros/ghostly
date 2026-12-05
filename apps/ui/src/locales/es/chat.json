@@ -397,8 +397,12 @@
     "payment": "No se pudo recibir un pago: {{reason}}",
     "sats": "No se pudieron recibir {{amount}} sats: {{reason}}",
     "satsFedimint": "No se pudieron recibir {{amount}} sats por Fedimint: {{reason}}",
+    "satsFedimint_one": "No se pudo recibir {{amount}} sat por Fedimint: {{reason}}",
+    "sats_one": "No se pudo recibir {{amount}} sat: {{reason}}",
     "testSats": "No se pudieron recibir {{amount}} sats de prueba: {{reason}}",
-    "testSatsFedimint": "No se pudieron recibir {{amount}} sats de prueba por Fedimint: {{reason}}"
+    "testSatsFedimint": "No se pudieron recibir {{amount}} sats de prueba por Fedimint: {{reason}}",
+    "testSatsFedimint_one": "No se pudo recibir {{amount}} sat de prueba por Fedimint: {{reason}}",
+    "testSats_one": "No se pudo recibir {{amount}} sat de prueba: {{reason}}"
   },
   "reply": {
     "cancel": "Cancelar respuesta",
