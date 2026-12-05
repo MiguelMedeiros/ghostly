@@ -10,7 +10,7 @@ import { serve, type Host } from "../src/host";
 import { lockPath } from "../src/profiles";
 import { NodeFileBytes } from "../src/runtime/fileBytes";
 import { openPersistentIndexedDb } from "../src/runtime/storage";
-import { chatViewOf } from "./support/chatView";
+import { chatViewOf, groupViewOf } from "./support/chatView";
 // covers: headless.daemon, headless.files
 
 /**
@@ -46,7 +46,7 @@ describe.skipIf(process.platform === "win32").each([
     writeFileSync(lockPath(dir), String(process.pid));
     const address = { dir, socket: join(dir, "daemon.sock") };
     const node = {
-      chatView: chatViewOf,
+      chatView: chatViewOf, groupView: groupViewOf,
       getState: () => ({ links: [link], groups: [group], settings: {}, transport: {}, transfers: {} }) as unknown as EngineState,
       getMessages: async () => [],
       getMessage: async () => undefined,

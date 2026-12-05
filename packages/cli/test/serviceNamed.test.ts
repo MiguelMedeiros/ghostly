@@ -18,6 +18,7 @@ function fake() {
   ];
   const node = {
     getState: () => ({ links: [], groups: [], settings: {}, transport: {}, services }) as unknown as EngineState,
+    services,
     setServiceEnabled: vi.fn(async () => {}),
     removeService: vi.fn(async () => {}),
   };
