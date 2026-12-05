@@ -105,8 +105,9 @@ function CountUp({ value, children }: { value: number; children: (shown: number)
  * Cashu and Lightning share one balance while Lightning goes through the mints (the default source):
  * ecash held by the mints, filled and emptied over Lightning. The Cashu card also holds the mint
  * settings; the Lightning card is about invoices, and where they are paid into and from (its source).
+ * `onRemoved` once its last mint's Remove took the wallet with it, as the wallet's own Remove does.
  */
-export function CashuWallet({ wallet, state, rail, sharedWith, onOpenCashu, focusAmount = false }: { wallet: WalletPlatform; state: WalletState; rail: "cashu" | "lightning"; sharedWith?: string; onOpenCashu: () => void; focusAmount?: boolean }) {
+export function CashuWallet({ wallet, state, rail, sharedWith, onOpenCashu, onRemoved, focusAmount = false }: { wallet: WalletPlatform; state: WalletState; rail: "cashu" | "lightning"; sharedWith?: string; onOpenCashu: () => void; onRemoved?: () => void; focusAmount?: boolean }) {
   const { t } = useI18n();
   // A card that spends another card's balance (Lightning through the mints, Breez on the Spark wallet): its number
   // stays, it is what it can spend, and a line says whose balance it is.
@@ -662,7 +663,7 @@ export function CashuWallet({ wallet, state, rail, sharedWith, onOpenCashu, focu
                 <Button ref={(button) => { if (button) removeButtons.current.set(mint.url, button); else removeButtons.current.delete(mint.url); }} variant="danger" data-testid="mint-remove" aria-expanded={state.mints.length > 1 ? removingMint === mint.url : undefined} aria-haspopup={state.mints.length === 1 ? "dialog" : undefined}
                   onClick={() => setRemovingMint(mint.url)} aria-label={t("wallet.cashu.removeMint", { name: mint.name })}>{t("wallet.cashu.remove")}</Button>
               </Row>
-              {removingMint === mint.url && <RemoveMintConfirm mint={mint} wallet={wallet} state={state} onClose={(removed) => closeRemoval(mint.url, removed)} />}
+              {removingMint === mint.url && <RemoveMintConfirm mint={mint} wallet={wallet} state={state} onClose={(removed) => closeRemoval(mint.url, removed)} onWalletRemoved={onRemoved} />}
             </Fragment>)}
             <Block>
               <InputGroup as="form" onSubmit={(e) => { e.preventDefault(); void run(async () => {

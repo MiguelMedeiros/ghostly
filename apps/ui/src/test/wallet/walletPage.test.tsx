@@ -975,6 +975,45 @@ describe("Remove, on a mint of the Cashu wallet", () => {
     expect(engine.callsTo("walletRemoveMint")).toEqual([]);
     expect(engine.callsTo("walletRemove")).toEqual([{ type: "cashu", network: "mainnet" }]);
   });
+
+  it("the last mint gone with its wallet, the focus goes to the card shown next, as from the wallet's own Remove", async () => {
+    const { user, engine } = renderApp(<Wallet />);
+    engine.update({ wallet: walletView({ mints: [mint(REAL_MINT, 0)], ark: arkReady({ network: "bitcoin", balance: 0 }) }) });
+    await user.click(await screen.findByTestId("wallet-card-cashu-mainnet"));
+    engine.on("walletRemove", () => { engine.update({ wallet: walletView({ ark: arkReady({ network: "bitcoin", balance: 0 }) }) }); });
+    screen.getByTestId("mint-remove").focus();
+    await user.keyboard("{Enter}");
+    const dialog = screen.getByTestId("wallet-remove-dialog");
+    expect(within(dialog).getByTestId("wallet-remove-cancel")).toHaveFocus();
+    await user.keyboard("{Tab}{Enter}");
+    expect(engine.callsTo("walletRemove")).toEqual([{ type: "cashu", network: "mainnet" }]);
+    await waitFor(() => expect(screen.queryByTestId("wallet-remove-dialog")).not.toBeInTheDocument());
+    const next = await screen.findByTestId("wallet-card-arkade-mainnet");
+    await waitFor(() => expect(next).toHaveFocus());
+    expect(next).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("Cancel on the last mint's removal keeps the wallet: its card stays shown and the focus goes back to the mint's Remove", async () => {
+    const { user, engine } = await cashuWith([mint(REAL_MINT, 0)]);
+    screen.getByTestId("mint-remove").focus();
+    await user.keyboard("{Enter}");
+    await user.click(within(screen.getByTestId("wallet-remove-dialog")).getByTestId("wallet-remove-cancel"));
+    expect(screen.queryByTestId("wallet-remove-dialog")).not.toBeInTheDocument();
+    expect(screen.getByTestId("mint-remove")).toHaveFocus();
+    expect(screen.getByTestId("wallet-card-cashu-mainnet")).toHaveAttribute("aria-selected", "true");
+    expect(engine.callsTo("walletRemove")).toEqual([]);
+  });
+
+  it("a mint removed while another stays keeps the wallet's card shown, and the focus goes to the field that adds one", async () => {
+    const { user, engine, row } = await cashuWith([mint(REAL_MINT, 0), mint(OTHER, 0)]);
+    engine.on("walletRemoveMint", () => { engine.update({ wallet: walletView({ mints: [mint(REAL_MINT, 0)] }) }); });
+    await user.click(within(row(OTHER)).getByTestId("mint-remove"));
+    await user.click(within(screen.getByTestId("mint-remove-confirm")).getByTestId("mint-remove-yes"));
+    await waitFor(() => expect(screen.getAllByTestId("mint-row")).toHaveLength(1));
+    expect(screen.getByTestId("wallet-mint-url")).toHaveFocus();
+    expect(screen.getByTestId("wallet-card-cashu-mainnet")).toHaveAttribute("aria-selected", "true");
+    expect(engine.callsTo("walletRemove")).toEqual([]);
+  });
 });
 
 // covers: wallet.lightning.cards, wallet.instances.create
