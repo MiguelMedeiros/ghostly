@@ -523,13 +523,14 @@
     "label": "Não confirmada"
   },
   "video": {
-    "arriving": "Chegando",
+    "arrivingOf": "Chegando, {{progress}}",
     "cantPlay": "Este aparelho não reproduz este vídeo ({{format}}). Baixe para assistir.",
     "exitFullScreen": "Sair da tela cheia",
     "fullScreen": "Tela cheia",
     "label": "Vídeo, {{length}}",
     "play": "Reproduzir vídeo",
     "save": "Salvar vídeo",
+    "sendingOf": "Enviando, {{progress}}",
     "tooLarge": "Grande demais para tocar aqui. Baixe para assistir."
   },
   "voice": {

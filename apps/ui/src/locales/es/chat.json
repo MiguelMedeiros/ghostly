@@ -523,13 +523,14 @@
     "label": "Sin confirmar"
   },
   "video": {
-    "arriving": "Llegando",
+    "arrivingOf": "Llegando, {{progress}}",
     "cantPlay": "Este dispositivo no puede reproducir este vídeo ({{format}}). Descárgalo para verlo.",
     "exitFullScreen": "Salir de pantalla completa",
     "fullScreen": "Pantalla completa",
     "label": "Vídeo, {{length}}",
     "play": "Reproducir vídeo",
     "save": "Guardar vídeo",
+    "sendingOf": "Enviando, {{progress}}",
     "tooLarge": "Demasiado grande para reproducirlo aquí. Descárgalo para verlo."
   },
   "voice": {
