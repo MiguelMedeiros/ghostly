@@ -2408,7 +2408,9 @@ export class CompanionSyncEngine {
       for (const [scope, seq] of Object.entries(message.cursors)) {
         const prev = cursorMap.get(scope as CompanionScope) ?? 0;
         const nextSeq = seq > prev ? seq : prev;
-        if (seq > prev) cursorMap.set(scope as CompanionScope, seq);
+        // At most as many scopes as a snapshot restores: past that, a saved snapshot would no longer load.
+        const fits = cursorMap.has(scope as CompanionScope) || cursorMap.size < COMPANION_SYNC_LIMITS.maxTrackedScopesPerPeer;
+        if (seq > prev && fits) cursorMap.set(scope as CompanionScope, seq);
         ackCursors[scope] = nextSeq;
       }
       const ack: CompanionAckMessage = {
@@ -2427,15 +2429,22 @@ export class CompanionSyncEngine {
       ackMap = new Map();
       this.ackedByPeer.set(peerDeviceId, ackMap);
     }
+    // Clamped to this device's head, as a hello's cursors are: an ack names only what was sent from here. Before, every
+    // scope a sibling named was kept, and past maxTrackedScopesPerPeer the saved snapshot no longer loaded.
+    const acked: Array<[CompanionScope, number]> = [];
     for (const [scope, seq] of Object.entries(message.cursors)) {
-      const prev = ackMap.get(scope as CompanionScope) ?? 0;
-      if (seq > prev) ackMap.set(scope as CompanionScope, seq);
+      const clamped = Math.min(seq, this.scopes.get(scope as CompanionScope)?.headSeq ?? 0);
+      if (clamped > 0) acked.push([scope as CompanionScope, clamped]);
+    }
+    for (const [scope, seq] of acked) {
+      const prev = ackMap.get(scope) ?? 0;
+      if (seq > prev) ackMap.set(scope, seq);
     }
 
     const catchUp = this.peerCatchUp.get(peerDeviceId);
     if (!catchUp) return ok([]);
 
-    for (const [scope, seq] of Object.entries(message.cursors)) {
+    for (const [scope, seq] of acked) {
       if (seq > (catchUp.cursors[scope] ?? 0)) catchUp.cursors[scope] = seq;
     }
     if (catchUp.inFlight !== undefined && message.batchId !== catchUp.inFlight) return ok([]);
