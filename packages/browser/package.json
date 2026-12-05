@@ -57,7 +57,7 @@
     "@types/ws": "8.18.2",
     "bip39-mnemonic": "2.5.0",
     "fake-indexeddb": "^6.2.8",
-    "hyperdht": "6.36.0",
+    "hyperdht": "6.37.0",
     "noise-curve-ed": "2.1.0",
     "typescript": "^5.9.3",
     "vite": "^8.3.6",
