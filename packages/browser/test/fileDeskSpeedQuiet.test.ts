@@ -67,6 +67,20 @@ it("a slow file whose confirms come seconds apart keeps its speed between them",
   t.desk.stop();
 });
 
+it("a file whose chunks come in bursts seconds apart keeps its speed between the bursts", async () => {
+  vi.useFakeTimers();
+  const t = desk();
+  // 20 kB/s in bursts: 8 chunks confirmed a few ms apart, every ~6.5 s.
+  const gap = Math.round(FILE_LIMITS.ackEveryBytes / 20_000 * 1_000);
+  let sent = 0;
+  for (let n = 0; n <= 4; n++) {
+    for (let c = 0; c < 8; c++) { t.moved(sent += FILE_LIMITS.chunkBytes); await vi.advanceTimersByTimeAsync(5); }
+    await vi.advanceTimersByTimeAsync(gap - 40);
+  }
+  expect(t.view().rate).toBeGreaterThan(15_000);
+  t.desk.stop();
+});
+
 /**
  * A slow path confirms every chunk 10 ms after it is stored (`FILE_LIMITS.ackWaitMs`), not every `ackEveryBytes`: a
  * window taken as four 128 KiB confirms at 5 kB/s was 105 s, so the bubble kept "5 kB/s · N min left" until the file

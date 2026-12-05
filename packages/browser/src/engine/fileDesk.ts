@@ -132,7 +132,7 @@ const elapsed = () => performance.now();
 
 /**
  * A file whose bytes have not moved for this long, or for four of the gaps it showed between their moves when that is
- * longer (never half the stall minute), shows no speed (nor time left) until they move again. Its speed is taken only
+ * longer (at most half the stall minute), shows no speed (nor time left) until they move again. Its speed is taken only
  * when they move: a path gone quiet kept the last one, "9.4 MB/s · 20 s left", until the file read as stuck a minute
  * later. The gaps are measured, not read from the speed: a slow path confirms every chunk (`FILE_LIMITS.ackWaitMs`), not
  * every `ackEveryBytes`, and a window taken from that kept "5 kB/s · 9 min left" up to the stall minute.
