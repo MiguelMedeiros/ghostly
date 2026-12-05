@@ -395,8 +395,12 @@
     "payment": "无法接收一笔付款：{{reason}}",
     "sats": "无法接收 {{amount}} sats：{{reason}}",
     "satsFedimint": "无法通过 Fedimint 接收 {{amount}} sats：{{reason}}",
+    "satsFedimint_one": "无法通过 Fedimint 接收 {{amount}} sat：{{reason}}",
+    "sats_one": "无法接收 {{amount}} sat：{{reason}}",
     "testSats": "无法接收 {{amount}} 测试 sats：{{reason}}",
-    "testSatsFedimint": "无法通过 Fedimint 接收 {{amount}} 测试 sats：{{reason}}"
+    "testSatsFedimint": "无法通过 Fedimint 接收 {{amount}} 测试 sats：{{reason}}",
+    "testSatsFedimint_one": "无法通过 Fedimint 接收 {{amount}} 测试 sat：{{reason}}",
+    "testSats_one": "无法接收 {{amount}} 测试 sat：{{reason}}"
   },
   "reply": {
     "cancel": "取消回复",
