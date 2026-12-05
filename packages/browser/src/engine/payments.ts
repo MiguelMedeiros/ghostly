@@ -2211,6 +2211,8 @@ export class PaymentDesk {
   }
 
   private async save(payment: StoredPayment): Promise<void> {
+    // A request paid after all (a payment out before the contact closed it confirmed since) is paid, not closed.
+    if (payment.state === "settled" && payment.closed) payment = { ...payment, closed: undefined };
     this.payments.set(payment.id, payment);
     // Its token sealed when the profile is encrypted: ecash kept for Take it back can still be spent.
     const row = await sealRow(STORES.payments, payment);
