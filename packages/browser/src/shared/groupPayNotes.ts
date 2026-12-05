@@ -54,7 +54,7 @@ export function groupPayTwin(message: PaymentRow, payment: PaymentOf, noteOf: (i
   if (payment?.kind !== "payment" || !payment.requestId) return undefined;
   const note = noteOf(groupPayNoteId(message.paymentId, payment));
   const member = message.sender === "me" ? payment.linkId && memberOf(payment.linkId) : message.member;
-  if (note?.kind !== "request" || !member || !mine.size) return undefined;
+  if (note?.kind !== "request" || !member) return undefined;
   // I pay, or am paid, under any key I held in the group (`mine`); the member at the other end by theirs.
   const [payer, payee] = message.sender === "me" ? [mine.has(note.from) || note.from === "*", note.to === member] : [note.from === member || note.from === "*", mine.has(note.to)];
   return payer && payee ? note.id : undefined;

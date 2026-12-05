@@ -24,7 +24,8 @@ function mineIn(group: GroupView): (key: string) => boolean {
  */
 function who(group: GroupView, key: string, t: Translate, capital = true): string {
   const member = group.members.find(m => m.key === key);
-  if (!member) return mineIn(group)(key) ? t(capital ? "payments.group.you" : "payments.group.youObject") : t(capital ? "payments.group.formerMember" : "payments.group.formerMemberObject");
+  // Out of the roster: a key I held before I was invited back is still me.
+  if (!member) return myPayKeys(group).has(key) ? t(capital ? "payments.group.you" : "payments.group.youObject") : t(capital ? "payments.group.formerMember" : "payments.group.formerMemberObject");
   return member.me ? t(capital ? "payments.group.you" : "payments.group.youObject") : isolate(othersName(memberName(member, t, sameNamed(group.members)), t));
 }
 

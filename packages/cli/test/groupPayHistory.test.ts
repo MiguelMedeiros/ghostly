@@ -131,14 +131,15 @@ describe("a group payment note in group history", () => {
     const roster = groupOf("anakey").members.filter((m) => m.key !== "mekey").map((m) => (m.me ? { ...m, key: "newkey" } : m));
     const back = { ...groupOf("anakey"), myKey: "newkey", myFormerKeys: ["mekey"], members: roster } as GroupView;
     const notes = (fields: Partial<GroupPayNote> = {}) => new Map([["req12345", note(fields)]]);
+    const asked = { req12345: { kind: "request" as const, linkId: "edge-old" } };
     // My own request then: its line is the note's twin.
-    expect(groupPayTwins([ownRequest], notes(), { req12345: { kind: "request" } }, back)).toEqual(new Map([["me_2", "gpay:req12345"]]));
+    expect(groupPayTwins([ownRequest], notes(), asked, back)).toEqual(new Map([["me_2", "gpay:req12345"]]));
     // My payment then of Bo's request to me: so is it.
     const myPayment: StoredMessage = { linkId: "group:g1", id: "edge-x:me_4", text: "50 test sats", sender: "me", timestamp: 4, via: "datalink", paymentId: "pay1" };
     const paying = { pay1: { kind: "payment" as const, requestId: "req12345", linkId: "edge-bokey" } };
     expect(groupPayTwins([myPayment], notes({ from: "mekey", to: "bokey" }), paying, back)).toEqual(new Map([["edge-x:me_4", "gpay:req12345"]]));
     // Never a note of another member's.
-    expect(groupPayTwins([ownRequest], notes({ to: "anakey" }), { req12345: { kind: "request" } }, back)).toEqual(new Map());
+    expect(groupPayTwins([ownRequest], notes({ to: "anakey" }), asked, back)).toEqual(new Map());
   });
 
   it("in listen's group events", async () => {
