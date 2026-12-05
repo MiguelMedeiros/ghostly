@@ -185,6 +185,9 @@ describe("a one-shot about one chat", { timeout: 180_000 }, () => {
     // The wallet's own stores: an address, a Lightning card's name or default, a wallet removed. Each started every
     // chat and read its history: with 10 chats and 30,000 messages, 20 relay requests and 0.35 s more, a refusal too.
     for (const method of ["wallet.address", "lightning.rename", "lightning.default", "wallet.remove"]) expect(readsNoHistory(method), method).toBe(true);
+    // A wallet made, a mint added, an invoice asked for, test coins, ecash taken, a payment: the wallet and its mint
+    // only. Each started every chat: with 10 saved, 32 relay requests (oneShotBadShape.test.ts counts them).
+    for (const method of ["wallet.create", "wallet.mint.add", "wallet.receive", "wallet.faucet", "wallet.redeem", "pay"]) expect(readsNoHistory(method), method).toBe(true);
     // A change about a message reads the chat it names (`startNamedChats`).
     for (const method of ["saved.add", "saved.remove", "chat.rename"]) expect(readsNoHistory(method), method).toBe(false);
   });

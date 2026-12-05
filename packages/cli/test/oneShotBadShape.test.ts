@@ -1,5 +1,7 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { getEncodedToken } from "@cashu/cashu-ts";
+import { fakeInvoice } from "@ghostly/browser/engine/paymentAdapters/providers/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { error, ghostly, home, ok } from "./support/cli";
 // covers: headless.cli
@@ -56,6 +58,39 @@ describe("a one-shot with a malformed argument", { timeout: 120_000 }, () => {
     [["group", "join", "notalink"], "bad_request", 1, "This is not a link to a group"],
     [["service", "add", "s", "http://example.com:80"], "refused", 1, "Only services on this machine can be shared (localhost, 127.0.0.1 or [::1]): http://example.com/"],
   ])("%j is refused with no chat started", async (args, code, exit, message) => {
+    relay.requests.length = 0;
+    expect(error(await ghostly(["--home", dir, ...args], { env }), code, exit).message).toBe(message);
+    expect(relay.requests).toEqual([]);
+  });
+});
+
+/**
+ * A one-shot of the wallet that names no chat (an invoice asked for, test coins, ecash taken, a mint added, a payment)
+ * leaves every saved chat unstarted: it tells no chat anything. Each started them all first, the same refusal too:
+ * with 10 chats saved, 32 relay requests and 0.2-0.3 s more. Every mint here is on loopback, where nothing listens.
+ */
+describe("a one-shot of the wallet that names no chat", { timeout: 120_000 }, () => {
+  let relay: Awaited<ReturnType<typeof countingRelay>>;
+  const dir = home("one-shot-wallet-no-chat");
+  let env: NodeJS.ProcessEnv;
+  const nowhere = "http://127.0.0.1:9";
+  // A token of one proof (its mint not one of this wallet's): refused before the mint is asked.
+  const token = getEncodedToken({ mint: nowhere, unit: "sat", proofs: [{ id: "009a1f293253e41e", amount: 1, secret: "probe", C: "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798" }] });
+
+  beforeAll(async () => {
+    relay = await countingRelay();
+    env = { GHOSTLY_PKARR_RELAYS: relay.url };
+    for (const label of ["bob", "carol", "dave"]) ok(await ghostly(["--home", dir, "invite", "create", "--label", label], { env }));
+  });
+  afterAll(() => relay?.close());
+
+  it.each([
+    [["wallet", "receive", "100"], "refused", 1, "You have no Testnet Cashu wallet: ghostly wallet create cashu"],
+    [["wallet", "faucet", "cashu"], "refused", 1, "You have no Testnet Cashu wallet: ghostly wallet create cashu"],
+    [["pay", fakeInvoice(10, new Uint8Array(32).fill(3))], "engine", 1, "Add a mint in Settings first"],
+    [["wallet", "redeem", token], "engine", 1, "Ecash from 127.0.0.1 is not accepted: its mint is not one of yours, and it is on this machine or a local network (add a mint there only if you run it yourself)"],
+    [["wallet", "add-mint", nowhere], "unavailable", 1, "Could not reach 127.0.0.1:9. Check the address: it should be a Cashu mint."],
+  ])("%j starts no chat", async (args, code, exit, message) => {
     relay.requests.length = 0;
     expect(error(await ghostly(["--home", dir, ...args], { env }), code, exit).message).toBe(message);
     expect(relay.requests).toEqual([]);
