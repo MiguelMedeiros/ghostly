@@ -191,7 +191,9 @@ test.describe("once the released Ghostly has Apps", () => {
     // The publisher's description, under a heading that says whose words they are, after every block of Ghostly's own:
     // drawn first, a line like "✓ Verified by Ghostly, no internet" read as the site's, above the permissions.
     const description = main.getByRole("region", { name: "From the publisher" });
-    await expect(description.locator("p")).toHaveText(["A test app for the site's store pages.", "Two players, one board, moves sent over the chat."]);
+    // One paragraph: its lines are one line break apart, not a blank line (lib/appDescription.ts).
+    await expect(description.locator("p")).toHaveCount(1);
+    expect(await description.locator("p").innerText()).toBe("A test app for the site's store pages.\nTwo players, one board, moves sent over the chat.");
     await expect(description.locator("p").first()).toHaveAttribute("dir", "auto");
     const blocks = await main.locator(".ap-main > .ap-block").evaluateAll((els) => els.map((el) => el.getAttribute("aria-labelledby")));
     expect(blocks).toEqual(["ap-can", "ap-runs", "ap-install", "ap-from"]);
