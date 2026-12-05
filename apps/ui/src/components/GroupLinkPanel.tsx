@@ -80,18 +80,21 @@ function LinkPanel({ group, large }: { group: GroupView; large: boolean }) {
     setBusy(true); setError(null); follow.current = swaps;
     try { await action(); } catch (e) { follow.current = false; setError(e instanceof Error ? problemText(e, t) : { tone: "error", title: t("group.error.generic") }); } finally { setBusy(false); }
   };
+  // Emptied at each click, so a second Copied is said again.
   const copy = async () => {
-    setError(null);
+    setError(null); setSaid("");
     try { await copySecret(url); flash("copied"); } catch { setError({ tone: "error", title: t("group.link.copyFailed") }); }
   };
   const share = async () => {
-    setError(null);
+    setError(null); setSaid("");
     try {
       // The group's name isolated in the title the share sheet shows, a line in the app's direction.
       const outcome = await shareLink(url, group.name ? t("group.link.shareTitle", { name: isolate(group.name) }) : t("group.link.shareTitleUnnamed"), shareButton.current);
       if (outcome !== "cancelled") flash(outcome);
     } catch { setError({ tone: "error", title: t("group.link.shareFailed") }); }
   };
+  // A screen reader says neither button's new label: Copied and Shared are said here, a refusal by its error's alert.
+  const saidStatus = <span role="status" data-testid="group-link-said" className="sr-only">{said === "copied" ? t("group.link.copied") : said === "shared" ? t("group.link.shared") : ""}</span>;
   const note = full ? t("group.link.full", { count: cap }) : community ? t("group.link.noteCommunity", { count: cap }) : t("group.link.note", { count: cap });
 
   // A community member's panel stays open while the admin turns the link off (the Share dialog): only the admin turns it
@@ -139,7 +142,7 @@ function LinkPanel({ group, large }: { group: GroupView; large: boolean }) {
   if (large) return <div className="flex flex-col gap-3" data-testid="group-link" data-state="on">
     {qr}
     <div className="flex">{field}</div>
-    <div className="flex flex-wrap gap-2">{shareButtonEl}{copyButton}</div>
+    <div className="flex flex-wrap gap-2">{saidStatus}{shareButtonEl}{copyButton}</div>
     <p data-testid="group-link-note" className={`rounded-lg bg-surface-alt/80 p-3 text-xs leading-relaxed ${full ? "text-warn-ink" : "text-text-secondary"}`}>{note}</p>
     {adminControls}
     {error && <Notice problem={error} className="text-center text-xs" />}
@@ -148,7 +151,7 @@ function LinkPanel({ group, large }: { group: GroupView; large: boolean }) {
   return <div className="mt-4 rounded-xl border border-border bg-surface-alt/40 p-3" data-testid="group-link" data-state="on">
     <h3 className="text-xs font-bold uppercase tracking-wider text-accent">{t("group.link.title")}</h3>
     <div className="mt-2 flex">{field}</div>
-    <div className="mt-2 flex flex-wrap items-center gap-1.5">{shareButtonEl}{copyButton}{qrToggle}{adminControls}</div>
+    <div className="mt-2 flex flex-wrap items-center gap-1.5">{saidStatus}{shareButtonEl}{copyButton}{qrToggle}{adminControls}</div>
     <p data-testid="group-link-note" className={`mt-2 text-xs ${full ? "text-warn-ink" : "text-text-muted"}`}>{note}</p>
     {showQr && qr}
     {error && <Notice problem={error} className="mt-2 text-xs" />}
