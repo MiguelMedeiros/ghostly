@@ -801,6 +801,21 @@ describe("ChatConnection: the connection history", () => {
     expect(screen.getAllByTestId("connection-history-event")).toHaveLength(25);
   });
 
+  it("Show all hands the focus to the first entry it shows, so Escape still closes the panel", async () => {
+    const many = Array.from({ length: 25 }, (_, i) => ({ at: t0 + i * 1_000, kind: i % 2 ? "down" as const : "live" as const, transport: "webrtc/1" as const }));
+    const { user } = banner({ pairing: ready(), transportHistory: many });
+    const menu = screen.getByTestId("connection-menu") as HTMLDetailsElement;
+    await user.click(screen.getByTestId("connection-options"));
+    await user.click(screen.getByText("Connection history (25)"));
+    screen.getByTestId("connection-history-more").focus();
+    await user.keyboard("{Enter}");
+    expect(screen.queryByTestId("connection-history-more")).toBeNull();
+    expect(screen.getAllByTestId("connection-history-event")[20]).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(menu.open).toBe(false);
+    expect(screen.getByTestId("connection-options")).toHaveFocus();
+  });
+
   it("is not there before the chat has any", () => {
     banner({ pairing: ready() });
     expect(screen.queryByTestId("connection-history")).toBeNull();

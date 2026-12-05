@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { CONTACT, transportEventText, transportLineDetails, transportLineText, type TransportEntry, type TransportEvent } from "../lib/transportEvents";
 import { focus } from "../lib/connection";
 import { clockTime, formatAt } from "../lib/time";
@@ -64,6 +64,10 @@ const HISTORY_SHOWN = 20;
  */
 export function ConnectionHistory({ events, contact }: { events: readonly TransportEvent[]; contact: string | undefined }) {
   const [all, setAll] = useState(false);
+  // Show all removes itself: the focus goes to the first entry it showed, not to the page (Escape on the panel's
+  // <details> would no longer reach it).
+  const firstMore = useRef<HTMLLIElement>(null);
+  useEffect(() => { if (all) firstMore.current?.focus(); }, [all]);
   const { t, language } = useI18n();
   const newest = [...events].reverse(), shown = all ? newest : newest.slice(0, HISTORY_SHOWN);
   const day = new Date().toDateString();
@@ -75,7 +79,8 @@ export function ConnectionHistory({ events, contact }: { events: readonly Transp
       <summary className={`w-fit cursor-pointer rounded-md py-2 pe-2 max-md:min-h-[44px] max-md:py-[12px] text-text-secondary ${focus}`}>{t("connection.history.title", { count: events.length })}</summary>
       <ol className="space-y-1 pb-2" aria-label={t("connection.history.list")}>
         {shown.map((e, i) => (
-          <li key={`${e.at}-${i}`} className="grid grid-cols-[auto_1fr] gap-x-2" data-testid="connection-history-event" data-kind={e.kind}>
+          <li key={`${e.at}-${i}`} className={`grid grid-cols-[auto_1fr] gap-x-2 ${i === HISTORY_SHOWN ? `rounded-sm ${focus}` : ""}`} data-testid="connection-history-event" data-kind={e.kind}
+            ref={i === HISTORY_SHOWN ? firstMore : undefined} tabIndex={i === HISTORY_SHOWN ? -1 : undefined}>
             <time dateTime={new Date(e.at).toISOString()} className="tabular-nums text-text-muted">{stamp(e.at)}</time>
             <span className="min-w-0 break-words text-text-primary">{fillNames(transportEventText(e, contact && CONTACT, t), { contact: contact ?? "" })}</span>
           </li>
