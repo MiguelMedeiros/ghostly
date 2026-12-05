@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ghostly } from "./support/cli";
@@ -57,32 +57,44 @@ describe("what an agent is taught", { timeout: 180_000 }, async () => {
     return flagsOf.get(name)!;
   }
 
+  /** Checks each `ghostly …` of `doc`'s text against `ghostly help`; how many it checked. */
+  async function check(doc: string, text: string): Promise<number> {
+    const prompt = /<!-- agent-prompt:start -->([\s\S]*?)<!-- agent-prompt:end -->/.exec(text)?.[1] ?? "";
+    const lines = [...code(text), ...prompt.split("\n")];
+    let checked = 0;
+    for (const line of lines) {
+      for (const call of invocations(line)) {
+        const words = call.split(/\s+/);
+        if (!WORD.test(words[0]) || words[0] === "and") continue; // "`ghostly` and …", a flag alone
+        let name = "";
+        for (let n = Math.min(words.length, 3); n > 0 && !name; n--) if (names.has(words.slice(0, n).join(" "))) name = words.slice(0, n).join(" ");
+        expect(name, `${doc}: no command in "ghostly ${call}"`).not.toBe("");
+        const known = await flags(name);
+        for (const [flag] of call.matchAll(/(?<![\w-])--[a-z][a-z-]*/g))
+          expect(known.has(flag) || GLOBAL.includes(flag), `${doc}: ghostly ${name} has no ${flag} ("ghostly ${call}")`).toBe(true);
+        if (ON_STDIN.includes(name)) {
+          const arg = ` ${call.slice(name.length)}`.split(/\s--/)[0].trim();
+          expect(arg === "" || arg === "-", `${doc}: "ghostly ${call}" puts a secret on the command line; teach it on stdin`).toBe(true);
+        }
+        checked++;
+      }
+    }
+    return checked;
+  }
+
   for (const doc of DOCS) {
     it(`${doc} runs only commands and flags ghostly has`, async () => {
-      const text = readFileSync(resolve(ROOT, doc), "utf8");
-      const prompt = /<!-- agent-prompt:start -->([\s\S]*?)<!-- agent-prompt:end -->/.exec(text)?.[1] ?? "";
-      const lines = [...code(text), ...prompt.split("\n")];
-      let checked = 0;
-      for (const line of lines) {
-        for (const call of invocations(line)) {
-          const words = call.split(/\s+/);
-          if (!WORD.test(words[0]) || words[0] === "and") continue; // "`ghostly` and …", a flag alone
-          let name = "";
-          for (let n = Math.min(words.length, 3); n > 0 && !name; n--) if (names.has(words.slice(0, n).join(" "))) name = words.slice(0, n).join(" ");
-          expect(name, `${doc}: no command in "ghostly ${call}"`).not.toBe("");
-          const known = await flags(name);
-          for (const [flag] of call.matchAll(/(?<![\w-])--[a-z][a-z-]*/g))
-            expect(known.has(flag) || GLOBAL.includes(flag), `${doc}: ghostly ${name} has no ${flag} ("ghostly ${call}")`).toBe(true);
-          if (ON_STDIN.includes(name)) {
-            const arg = ` ${call.slice(name.length)}`.split(/\s--/)[0].trim();
-            expect(arg === "" || arg === "-", `${doc}: "ghostly ${call}" puts a secret on the command line; teach it on stdin`).toBe(true);
-          }
-          checked++;
-        }
-      }
+      const checked = await check(doc, readFileSync(resolve(ROOT, doc), "utf8"));
       expect(checked, `${doc}: no ghostly commands found`).toBeGreaterThan(3);
     });
   }
+
+  // The next release's notes (docs/changelog/unreleased) name a command as a person types it: one that does not exist
+  // (`ghostly chat forward` for `ghostly forward`) reads as a command to try.
+  it("the unreleased changelog entries name only commands and flags ghostly has", async () => {
+    const dir = resolve(ROOT, "docs/changelog/unreleased");
+    for (const entry of readdirSync(dir).filter((name) => name.endsWith(".md"))) await check(`docs/changelog/unreleased/${entry}`, readFileSync(resolve(dir, entry), "utf8"));
+  });
 });
 
 /*
