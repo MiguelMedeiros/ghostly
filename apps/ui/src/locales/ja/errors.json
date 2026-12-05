@@ -131,6 +131,7 @@
     "lightningRefused": "mint がこの Lightning 支払いを拒否しました",
     "lightningRefusedNext": "ウォレットから sats は出ていません。安心してもう一度試せます。",
     "lnurlExactly": "{{domain}} はちょうど {{amount}} sats を求めています",
+    "lnurlExactly_one": "{{domain}} はちょうど {{amount}} sat を求めています",
     "lnurlRange": "{{domain}} は {{min}}〜{{max}} sats を受け付けます",
     "lnurlUnreachable": "{{host}} に接続できません",
     "lnurlUnreachableNext": "停止中か、Web アプリをブロックしている可能性があります (CORS)。",
@@ -403,6 +404,7 @@
     "breezNotEnough": "Breez ウォレットの sats が足りません（{{have}}、必要なのは {{need}}）",
     "browserDidNotPay": "ブラウザのウォレットが支払いませんでした",
     "browserNotEnough": "ブラウザのウォレットの残高が足りません（{{amount}} sats）",
+    "browserNotEnough_one": "ブラウザのウォレットの残高が足りません（{{amount}} sat）",
     "canceled": "支払いはキャンセルされました",
     "didNotGoThrough": "支払いは完了しませんでした",
     "failed": "支払いに失敗しました",
@@ -412,6 +414,7 @@
     "federationNotEnough": "このフェデレーションの残高が足りません（{{have}} sats、必要なのは {{need}}）",
     "feeAboveLimit": "Lightning の手数料（{{fee}} sats）が上限（{{max}}）を超えています",
     "gatewayFee": "ゲートウェイの手数料（{{fee}} sats）が上限を超えています",
+    "gatewayFee_one": "ゲートウェイの手数料（{{fee}} sat）が上限を超えています",
     "gaveUp": "ノードがルート探索をあきらめました",
     "interrupted": "中断されました。確認中です。二重に支払われることはありません。",
     "noAmount": "金額のない請求書には対応していません",
@@ -795,6 +798,7 @@
     "cashuNeverReachedNext": "何も送られておらず、{{unit}} は戻りました。もう一度支払えます。",
     "conflicted": "別のトランザクションがこのコインを使いました。この支払いが承認されることはありません",
     "federationHas": "このフェデレーションの残高が足りません: {{have}} sats",
+    "federationHas_one": "このフェデレーションの残高が足りません: {{have}} sat",
     "federationNotEnoughNow": "このフェデレーションの残高が足りなくなりました",
     "feeAboveLimit": "{{rail}} の手数料が上限を超えています",
     "feeChanged": "{{rail}} の手数料が変わりました。新しい確認を作成してください",
@@ -907,7 +911,9 @@
     "switchFailed": "トランスポートを切り替えられませんでした",
     "switchRetryNext": "もう一度試すか、別のトランスポートを選んでください。",
     "switchSlow": "{{transport}} が時間内に接続できませんでした",
-    "switchTimedOut": "切り替えに時間がかかりすぎました"
+    "switchTimedOut": "切り替えに時間がかかりすぎました",
+    "unavailable": "このトランスポートは今は使えません",
+    "unavailableNext": "別のトランスポートを選ぶか、自動を使ってください。"
   },
   "turn": {
     "enterAddress": "TURNサーバーのアドレスを入力してください",

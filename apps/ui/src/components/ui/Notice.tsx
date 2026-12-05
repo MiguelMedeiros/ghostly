@@ -33,8 +33,10 @@ export function Notice({ tone, title, next, details, problem, children, testId, 
   const kind: NoticeTone = tone ?? said.tone ?? "muted";
   const head = title ?? said.title ?? children, then = next ?? said.next, more = details ?? said.details;
   const why = problem?.info;
-  const { copied, failed, copy } = useCopyKey(more ?? "");
-  return (
+  // Its Copy is said beside the notice, not in it: a change inside an error's alert reads the whole alert again.
+  const { copied, failed, copy, status } = useCopyKey(more ?? "", { sayFailed: true });
+  return (<>
+    {more && status}
     <div role={kind === "error" ? "alert" : undefined} data-testid={testId} data-tone={kind} className={`${COLOR[kind]} ${className}`}>
       <div className="flex items-start gap-1.5">
         <p className="m-0 min-w-0 flex-1 break-words">
@@ -47,11 +49,13 @@ export function Notice({ tone, title, next, details, problem, children, testId, 
       {why && open && <p id={id} data-testid={testId ? `${testId}-why` : undefined} className="m-0 mt-1 break-words border-s-2 border-border ps-2 text-text-secondary">{why}</p>}
       {more && open && <div id={why ? undefined : id} data-testid={testId ? `${testId}-details` : undefined} className="mt-1 flex items-start gap-2 border-s-2 border-border ps-2 text-text-secondary">
         <p dir="ltr" lang="en" className="m-0 min-w-0 flex-1 break-words font-mono text-[11px] leading-4">{more}</p>
-        <button type="button" onClick={copy} data-testid={testId ? `${testId}-copy` : undefined}
+        {/* Named Copy throughout, its new label hidden from a screen reader: in an error's alert a new name would read the
+            whole alert again. `status`, outside it, says Copied (or Not copied). */}
+        <button type="button" onClick={copy} data-testid={testId ? `${testId}-copy` : undefined} aria-label={i18n?.t("common.copy") ?? "Copy"}
           className="min-h-6 shrink-0 rounded-md px-1.5 text-[11px] text-accent hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
-          {copied ? i18n?.t("common.copied") ?? "Copied!" : failed ? i18n?.t("common.notCopied") ?? "Not copied" : i18n?.t("common.copy") ?? "Copy"}
+          <span aria-hidden="true">{copied ? i18n?.t("common.copied") ?? "Copied!" : failed ? i18n?.t("common.notCopied") ?? "Not copied" : i18n?.t("common.copy") ?? "Copy"}</span>
         </button>
       </div>}
     </div>
-  );
+  </>);
 }

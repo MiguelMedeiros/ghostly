@@ -252,7 +252,7 @@ function LightningCard({ invoice, mine, off, peerPubKey }: { invoice: Bolt11Invo
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
-  const { copied, failed, copy } = useMoneyCopy(invoice.invoice);
+  const { copied, failed, copy, status: copyStatus } = useMoneyCopy(invoice.invoice);
   const expired = invoice.expiresAt <= now;
   // Drawn again only when the expiry line changes: never once it is paid, pending or expired, when nothing on it does.
   const clockStill = paid || pending || expired;
@@ -264,7 +264,17 @@ function LightningCard({ invoice, mine, off, peerPubKey }: { invoice: Bolt11Invo
       setNow(current);
       return;
     }
-    const timer = setTimeout(() => setNow(Math.floor(Date.now() / 1000)), Math.min(expiryChangesIn(invoice.expiresAt, now) * 1000, 2 ** 31 - 1));
+    // Checked against the wall clock at least once a minute, without drawing: a timer stands still while the computer
+    // sleeps, and the invoice's expiry does not.
+    const due = now + expiryChangesIn(invoice.expiresAt, now);
+    if (!Number.isFinite(due)) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const wait = () => {
+      const left = due * 1000 - Date.now();
+      if (left <= 0) setNow(Math.floor(Date.now() / 1000));
+      else timer = setTimeout(wait, Math.min(left, 60_000));
+    };
+    wait();
     return () => clearTimeout(timer);
   }, [clockStill, invoice.expiresAt, now]);
 
@@ -326,6 +336,8 @@ function LightningCard({ invoice, mine, off, peerPubKey }: { invoice: Bolt11Invo
       lines={[invoice.description, paid || pending ? undefined : relativeExpiry(t, invoice.expiresAt, now), !mine && !paid && !pending && noWallet ? t(`payments.invoice.noWallet.${network}`) : undefined]}
       qr={`lightning:${invoice.invoice}`.toUpperCase()}
     >
+      {/* Out of the branches below: the Copy goes while a payment is confirmed, what it says stays. */}
+      {copyStatus}
       {paid ? (
         <span ref={target} tabIndex={-1} className="text-accent-hover chat-text-card-line font-bold self-center focus:outline-none" data-testid="invoice-paid">{t("payments.invoice.paid")}</span>
       ) : pending ? (
@@ -371,7 +383,7 @@ function LightningAddressCard({ destination, mine, off }: { destination: Lightni
   const lightningPayer = useLightningPayer(all?.forNetwork(network));
   const wallet = lightningPayer.payer;
   const [paying, setPaying] = useState(false);
-  const { copied, failed, copy } = useMoneyCopy(destination.text);
+  const { copied, failed, copy, status: copyStatus } = useMoneyCopy(destination.text);
   // Done takes the payment away with the button pressed: the keys go back to Pay, drawn again, not to the page.
   const payOpen = useRef<HTMLButtonElement>(null);
   const wasPaying = useRef(paying);
@@ -384,6 +396,7 @@ function LightningAddressCard({ destination, mine, off }: { destination: Lightni
       <p className="chat-text-pay-label uppercase tracking-wider text-text-primary/65 m-0">{destination.kind === "address" ? t("payments.invoice.lightningAddress") : "LNURL"}</p>
       <p className="m-0 mt-0.5 leading-tight"><span className="text-accent me-1">⚡</span><span className="chat-text-pay-title font-semibold break-all" data-testid="lnurl-text">{destination.text}</span></p>
       <p className="chat-text-pay-detail leading-snug m-0 mt-1 text-text-primary/80">{t("payments.invoice.paysThrough", { domain: destination.domain })}</p>
+      {copyStatus}
       {paying && wallet ? (
         <div className="mt-2"><LightningAddressPay wallet={wallet} text={destination.text} dense onDone={() => setPaying(false)} /></div>
       ) : (
@@ -416,7 +429,7 @@ function CashuCard({ value, mine, offOn, onNetwork }: { value: string; mine: boo
   const [feeKept, setFeeKept] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Problem | null>(null);
-  const { copied, failed, copy } = useMoneyCopy(value, inspection?.kind === "token");
+  const { copied, failed, copy, status: copyStatus } = useMoneyCopy(value, inspection?.kind === "token");
   // Redeemed (or Already spent) takes the place of the Redeem that was pressed, and its keys: not when the token was
   // redeemed before.
   const redeemedLine = useRef<HTMLSpanElement>(null);
@@ -468,6 +481,7 @@ function CashuCard({ value, mine, offOn, onNetwork }: { value: string; mine: boo
         lines={[inspection.description, inspection.mints.length > 0 ? t("payments.invoice.mints", { mints: namesText(inspection.mints.map(host), t) }) : undefined]}
         qr={value}
       >
+        {copyStatus}
         <button className={quiet} onClick={copy}>{copied ? t("payments.invoice.copied") : t("common.copy")}</button>
         {failed && <MoneyCopyRefused value={value} />}
       </Card>
@@ -489,6 +503,7 @@ function CashuCard({ value, mine, offOn, onNetwork }: { value: string; mine: boo
       lines={[inspection.memo, t("payments.invoice.mint", { mint: host(inspection.mint) }), !inspection.accepted && !mine ? t(otherUnit ? "payments.invoice.onlySat" : "payments.invoice.mintNotAdded") : undefined]}
       qr={value}
     >
+      {copyStatus}
       {redeemed ? (
         <span ref={redeemedLine} tabIndex={-1} className="text-accent-hover chat-text-card-line font-bold self-center focus:outline-none" data-testid="token-redeemed">{feeKept > 0 ? t("payments.invoice.redeemedFee", { fee: formatAmount(feeKept, t.language) }) : t("payments.invoice.redeemed")}</span>
       ) : spent ? (

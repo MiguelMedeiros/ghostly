@@ -632,8 +632,16 @@ async function restoreWith(home: string, name: string, file: string, passphrase?
         if (value.t !== "file" || !Number.isSafeInteger(value.size) || value.size < 0) continue;
         let target: string;
         if (value.kind === "store") { target = join(paths.db, "snapshot.bin"); stored = true; }
-        else { target = inside(paths.files, value.path); await mkdir(dirname(target), { recursive: true, mode: 0o700 }); files += 1; bytes += value.size; }
-        out = { handle: await open(target, "wx", 0o600), left: value.size, store: value.kind === "store", held: [], heldBytes: 0 };
+        else { target = inside(paths.files, value.path); files += 1; bytes += value.size; }
+        let handle: FileHandle;
+        try {
+          if (value.kind !== "store") await mkdir(dirname(target), { recursive: true, mode: 0o700 });
+          handle = await open(target, "wx", 0o600);
+        } catch (error) {
+          // A name given twice, a file inside a file or a name no disk takes: only a changed backup holds one.
+          throw ["EEXIST", "ENOTDIR", "ERR_INVALID_ARG_VALUE"].includes((error as NodeJS.ErrnoException).code ?? "") ? new CliError("refused", "This backup is damaged: it was changed or cut short") : error;
+        }
+        out = { handle, left: value.size, store: value.kind === "store", held: [], heldBytes: 0 };
       }
       if (out || !ended || !stored) throw new CliError("refused", "This backup is damaged: it was changed or cut short");
     } finally { await out?.handle.close().catch(() => {}); }

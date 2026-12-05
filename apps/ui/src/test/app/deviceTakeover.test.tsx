@@ -88,7 +88,7 @@ describe("restoring a backup where a device set exists (WISP 06)", () => {
     expect(await screen.findByTestId("restore-guard-title")).toHaveTextContent("This profile is active on another device");
     expect(screen.getByTestId("restore-guard-title")).not.toHaveTextContent("Desktop");
     await user.click(screen.getByTestId("restore-add-instead"));
-    expect(await screen.findByText(/On your other device, open Profile, then Add a device/)).toBeInTheDocument();
+    expect(await screen.findByTestId("backup-done")).toHaveTextContent(/On your other device, open Profile, then Add a device/);
   });
 
   it("Add this device instead says where to start, and restores nothing", async () => {
@@ -97,7 +97,7 @@ describe("restoring a backup where a device set exists (WISP 06)", () => {
     await user.click(screen.getByTestId("restore-go"));
     await user.click(await screen.findByTestId("restore-add-instead"));
     // The name isolated, as the guard's title says it: "MacBook (old)" kept its brackets apart in an Arabic line.
-    expect(await screen.findByText(/On ⁨MacBook⁩, open Profile, then Add a device/)).toBeInTheDocument();
+    expect(await screen.findByTestId("backup-done")).toHaveTextContent(/On ⁨MacBook⁩, open Profile, then Add a device/);
     expect(restoreOpenedBackup).not.toHaveBeenCalled();
   });
 

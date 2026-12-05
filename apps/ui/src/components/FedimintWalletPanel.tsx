@@ -136,6 +136,13 @@ export function FedimintWalletPanel({ wallet, state, backupNow = false }: { wall
   </Section>;
 
   return <div className="space-y-6" data-testid="fedimint-wallet">
+    {/* Notes redeemed and notes taken back, said: their notices have no role. One region each, so one line never says
+        the other again; each says what is shown (taken back only under Send). Mounted before either, first (a last
+        child would put the space under the one before it). */}
+    <div className="sr-only">
+      <p role="status" data-testid="fedimint-redeemed-said">{received}</p>
+      <p role="status" data-testid="fedimint-taken-back-said">{action === "send" ? tookBack : ""}</p>
+    </div>
     {!federations.length ? <div className="bg-surface rounded-xl p-6 text-center space-y-2" data-testid="fedimint-empty"><p className="text-text-primary">{t("wallet.fedimint.empty")}</p><Notice>{t("wallet.fedimint.emptyNote")}</Notice></div>
     : <div className="space-y-4">
       {federations.length > 1 && <Select aria-label={t("wallet.fedimint.federation")} value={current?.id ?? ""} onChange={(id) => { setSelected(id); setInvoice(""); setTookBack(""); }}

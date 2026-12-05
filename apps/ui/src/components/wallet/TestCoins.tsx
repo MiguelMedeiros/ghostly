@@ -107,6 +107,9 @@ export function TestCoins({ rail, network, wallet, state }: { rail: WalletRail; 
   const label = <span className="inline-flex flex-wrap items-center gap-2">{t("wallet.testCoins.title")} <NetworkTag network="testnet" testId="test-coins-network" /></span>;
   return (
     <Section title={t("wallet.testCoins.title")} testId="test-coins">
+      {/* What came in, said: the success notice has no role, and the keys stay on Get test coins. Mounted before the
+          press, first in the card (a last child would draw a line under the one before it). */}
+      <p role="status" className="sr-only" data-testid="test-coins-said">{got}</p>
       {faucet.kind === "ask" ? <>
         <Row label={label} hint={faucetHint(t, faucet)}>
           {/* Busy, not disabled, while it asks: a disabled button drops the keys to the page, and they stay there when
