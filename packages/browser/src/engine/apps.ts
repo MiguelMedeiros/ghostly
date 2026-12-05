@@ -1183,8 +1183,9 @@ export class Apps {
    * `pinned` is for the update check and the writers that only keep revocations, which do not set the record's store: one
    * changed since `was` (pinned, moved or unpinned meanwhile) is the one written. "version": the write brings a version found under the store as it was, so
    * the record pinned or moved meanwhile is not written at all.
+   * "store": Install's new version, whose store its screen judged against `was`: a store changed since is judged again.
    */
-  private async putAppIfUnchanged(app: InstalledApp, was: InstalledApp | undefined, pinned?: "kept" | "version"): Promise<boolean> {
+  private async putAppIfUnchanged(app: InstalledApp, was: InstalledApp | undefined, pinned?: "kept" | "version" | "store"): Promise<boolean> {
     const stores = await this.records();
     const tx = (await openDb()).transaction([STORES.apps, STORES.settings], "readwrite");
     let put = false;
@@ -1194,7 +1195,7 @@ export class Apps {
       const now = read.result as InstalledApp | undefined;
       if (!sameRecord(now, was)) return;
       if (pinned && now && now.store !== was?.store) {
-        if (pinned === "version" && now.store !== undefined) return;
+        if (pinned === "store" || (pinned === "version" && now.store !== undefined)) return;
         const { store: _s, ...rest } = app;
         app = { ...rest, ...(now.store !== undefined && { store: now.store }) };
       }
@@ -2172,8 +2173,9 @@ export class Apps {
         if (this.runStatus(version, await this.heldViews(), [...(installed?.revocations ?? []), ...known, ...await this.keptRevocationsOf(version.ref)]).status !== "ok") continue;
         // Installed from a store's listing: its updates come from that store from now on; from a URL or a card: from anywhere.
         // It starts with the revocations read for the preview and the ones kept (of other versions: a later one may name one).
+        // A store pinned, moved or unpinned while the files were written: the record is read and judged again, as above.
         const next = withRevocations(this.versionRecord(installed, bundle, files, from, fromStore), known);
-        if (!(await this.putAppIfUnchanged(next, installed))) continue;
+        if (!(await this.putAppIfUnchanged(next, installed, "store"))) continue;
         // The person installed a built-in app they had removed (from a store, a link or a card): it is theirs again.
         if (!installed && this.builtIn(version.ref)) await this.keepBuiltIn(version.ref);
         if (installed && installed.digest !== digest) await this.removeBundle(installed.bytes, installed.digest);
