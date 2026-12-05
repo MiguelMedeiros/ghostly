@@ -201,6 +201,8 @@
     "cannotRetry": "Ce fichier ne peut pas être renvoyé",
     "clipboardUnavailable": "Impossible de lire le presse-papiers",
     "clipboardUnavailableNext": "Joignez-le avec +.",
+    "copyCut": "L'app s'est fermée pendant la copie du fichier",
+    "copyCutNext": "Choisissez à nouveau le fichier.",
     "declinedHere": "Vous l'avez refusé. Si vous le voulez, demandez à votre contact de le renvoyer.",
     "declinedThere": "Votre contact l'a refusé.",
     "dropGone": "Ces fichiers déposés ne sont plus disponibles",
