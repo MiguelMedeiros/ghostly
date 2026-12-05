@@ -564,6 +564,18 @@ export async function writeAll(handle: FileHandle, chunk: Uint8Array, position?:
   }
 }
 
+/**
+ * The answer to a backup's file that can't be made in the restore's hidden folder, never naming that folder. A name
+ * given twice, a file inside a file or a name with a NUL in it: only a changed backup holds one. A name longer than
+ * the disk takes, or a path longer than the system allows with every name in it short: `bad_request`, worded true for
+ * both. Any other error (a full disk, a folder not allowed) is returned as it is, for `localFileError`.
+ */
+function restoreWriteError(error: unknown): unknown {
+  const code = (error as NodeJS.ErrnoException | null)?.code ?? "";
+  if (code === "ENAMETOOLONG") return new CliError("bad_request", "A file name or folder path in this backup is too long for this file system");
+  return ["EEXIST", "ENOTDIR", "ERR_INVALID_ARG_VALUE"].includes(code) ? new CliError("refused", "This backup is damaged: it was changed or cut short") : error;
+}
+
 /** One restore with one passphrase (none for a backup made without one). */
 async function restoreWith(home: string, name: string, file: string, passphrase?: string, stop?: AbortSignal, copy = false): Promise<ProfilePaths> {
   if (profileExists(home, name)) throw new CliError("refused", `Profile ${name} exists: restore into a new name`);
@@ -637,10 +649,7 @@ async function restoreWith(home: string, name: string, file: string, passphrase?
         try {
           if (value.kind !== "store") await mkdir(dirname(target), { recursive: true, mode: 0o700 });
           handle = await open(target, "wx", 0o600);
-        } catch (error) {
-          // A name given twice, a file inside a file or a name no disk takes: only a changed backup holds one.
-          throw ["EEXIST", "ENOTDIR", "ERR_INVALID_ARG_VALUE"].includes((error as NodeJS.ErrnoException).code ?? "") ? new CliError("refused", "This backup is damaged: it was changed or cut short") : error;
-        }
+        } catch (error) { throw restoreWriteError(error); }
         out = { handle, left: value.size, store: value.kind === "store", held: [], heldBytes: 0 };
       }
       if (out || !ended || !stored) throw new CliError("refused", "This backup is damaged: it was changed or cut short");
@@ -672,11 +681,6 @@ async function writeWhole(paths: ProfilePaths, payload: Payload1, stop?: AbortSi
     try {
       await mkdir(dirname(target), { recursive: true, mode: 0o700 });
       await writeFile(target, Buffer.from(entry.data, "base64"), { mode: 0o600, flag: "wx" });
-    } catch (error) {
-      // A name longer than the disk takes: said without the restore's hidden folder.
-      if ((error as NodeJS.ErrnoException).code === "ENAMETOOLONG") throw new CliError("bad_request", "A file name in this backup is too long for this file system (at most 255 bytes)");
-      // A name given twice, a file inside a file or a name with a NUL in it: only a changed backup holds one.
-      throw ["EEXIST", "ENOTDIR", "ERR_INVALID_ARG_VALUE"].includes((error as NodeJS.ErrnoException).code ?? "") ? new CliError("refused", "This backup is damaged: it was changed or cut short") : error;
-    }
+    } catch (error) { throw restoreWriteError(error); }
   }
 }
