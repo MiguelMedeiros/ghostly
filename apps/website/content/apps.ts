@@ -57,6 +57,7 @@ export const apps = {
     details: "Details",
     license: "License",
     source: "Source",
+    website: "Website",
     support: "Support",
     notes: "What's new",
     listed: (store: string) => `Listed by ${store}, reviewed by its maintainers.`,

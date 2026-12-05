@@ -2,6 +2,7 @@ import Link from "next/link";
 import { Shell } from "@/components/site/Shell";
 import { APP_URL, NO_INTERNET, PERMISSIONS, VIEWS, apps, clientLabel } from "@/content/apps";
 import { ICON_DRAWN } from "@/lib/appIcon";
+import { appLinks } from "@/lib/appLinks";
 import { linkText } from "@/lib/linkText";
 import type { StoreApp } from "@/lib/storeRead";
 import { AppIcon } from "./AppIcon";
@@ -23,7 +24,7 @@ export function AppPage({ app, store }: { app: StoreApp; store: string }) {
     { label: t.version, value: app.version },
     app.category && { label: t.category, value: app.category },
   ].filter((m): m is { label: string; value: string } => Boolean(m));
-  const source = app.homepage ?? app.repo;
+  const { source, website } = appLinks(app);
 
   return (
     <Shell>
@@ -156,6 +157,14 @@ export function AppPage({ app, store }: { app: StoreApp; store: string }) {
                   <dt>{t.source}</dt>
                   <dd>
                     <ExternalLink href={source} />
+                  </dd>
+                </div>
+              )}
+              {website && (
+                <div>
+                  <dt>{t.website}</dt>
+                  <dd>
+                    <ExternalLink href={website} />
                   </dd>
                 </div>
               )}
