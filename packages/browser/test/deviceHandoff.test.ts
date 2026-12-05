@@ -2327,6 +2327,25 @@ describe("the taker's Cancel at Ready, while the giver's quiesce runs", () => {
     expect(w.takes).toHaveLength(0);
   });
 
+  it("lost with the link, and the taker's page reloaded since: the record alone answers the giver's hello with the cancel", async () => {
+    const w = world();
+    const open = await atReady(w, "write");
+    await w.taker.cancel();
+    // The reload loses what the taker held in memory: its record still names the handoff, stopped.
+    await reloadTaker(w);
+    expect(w.takerRecords.record.handoff?.step).toBe("stopped");
+    open();
+    await until(() => w.gateReloads.length === 1);
+    await reloadGiver(w);
+    await until(() => w.giver.view()?.step === "failed", 3_000);
+    expect(w.link.sent.filter((s) => s.from === B && s.frame.t === "handoff-cancel").map((s) => s.frame.why)).toEqual(["cancelled"]);
+    expect(w.activeAgain).toBe(1);
+    expect(w.giverRecords.record.state).toBe("active");
+    expect(w.giver.view()).toMatchObject({ step: "failed", failure: "cancelled" });
+    expect(w.link.sent.filter((s) => s.frame.t === "handoff-manifest" && s.frame.pass === 2)).toHaveLength(0);
+    expect(w.takes).toHaveLength(0);
+  });
+
   it("the taker answers only a hello for the handoff it gave up, from that giver, while its record holds no release", async () => {
     const w = world();
     await atReady(w, "reads");
