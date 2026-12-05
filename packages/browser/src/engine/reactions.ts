@@ -1,5 +1,6 @@
 import { REACTION_LIMITS, ReactionWindow, nextReactionNumber, reactionEmoji, reactionIsNewer, replySnippet, withoutAppLink, type WireReaction } from "@ghostly/core";
 import { replyRef } from "../shared/replies";
+import { isSystemLine } from "../shared/systemLines";
 import type { ReactionNote, ReactionNoteKind, StoredMessage, WaitingReaction } from "../shared/types";
 
 /*
@@ -200,7 +201,9 @@ export class Reactions {
       if (e === null) return { error: "A reaction is one emoji" };
       const target = await this.named(chat, messageId);
       const group = isGroup(chat), id = target && replyRef(target, group);
-      if (!target || !id) return { error: `That message is not in this ${group ? "group" : "chat"}, or takes no reaction` };
+      // A line the chat draws as the app's own (its joined line) takes none, as the app offers none on it (`replyTarget`);
+      // one said before it was refused can still be taken back.
+      if (!target || !id || (e && isSystemLine(target))) return { error: `That message is not in this ${group ? "group" : "chat"}, or takes no reaction` };
       const current = target.reactions?.me;
       if (!e && !current?.e) return { error: "No reaction of yours to take back" };
       let history: StoredMessage[] | undefined;
@@ -475,8 +478,11 @@ export class Reactions {
     return outcome === "stale" && this.waits(chat, by, reaction) ? "waiting" : outcome;
   }
 
-  /** Whether `by`'s reaction to that message, numbered `reaction.n` or higher, still waits here (`receiveInGroup`). */
-  private waits(chat: string, by: string, reaction: WireReaction): boolean {
+  /**
+   * Whether `by`'s reaction to that message, numbered `reaction.n` or higher, still waits here (`receiveInGroup`); a
+   * hub's copy of it changes nothing until that wait ends (`GroupsHost.groupReactionWaits`).
+   */
+  waits(chat: string, by: string, reaction: WireReaction): boolean {
     const now = this.now(), held = this.held.get(chat)?.get(by)?.get(reaction.id);
     if (held && held.n >= reaction.n) return true;
     return (this.waiting.get(chat) ?? []).some(w => w.by === by && w.reaction.id === reaction.id && w.reaction.n >= reaction.n && w.until > now);

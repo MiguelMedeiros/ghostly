@@ -953,7 +953,7 @@ export class GhostLink {
   /** The native dial a transport change has in flight, per transport (`prepareSwitch`). */
   private readonly switchDials = new Map<PairedTransport, Promise<void>>();
   /** Channels a switch replaced, closed after `SWITCH_RETIRE_MS` (or at once on disconnect). */
-  private retiring = new Map<FrameChannel, { timer: ReturnType<typeof setTimeout>; close(): void; rtc: boolean; closed: Promise<void> }>();
+  private retiring = new Map<FrameChannel, { timer: ReturnType<typeof setTimeout>; close(): void; rtc: boolean; closed: Promise<void>; agreed: ReadonlySet<SessionCapability> }>();
   private rtcCandidateWaiter: { resolve(): void; reject(error: Error): void } | null = null;
   private transitionTarget?: PairedTransport;
   private transitionError?: string;
@@ -2060,7 +2060,9 @@ export class GhostLink {
     let closed = () => {};
     const done = new Promise<void>(resolve => { closed = resolve; });
     const close = () => { this.retiring.delete(old); old.close(); also(); closed(); };
-    this.retiring.set(old, { close, timer: setTimeout(close, SWITCH_RETIRE_MS), rtc, closed: done });
+    // What the two agreed on that session: the contact's word on the new one can come after its last frames on the old.
+    const agreed = new Set(KNOWN_SESSION_CAPABILITIES.filter(capability => this.sessionCapabilities.agreed(capability)));
+    this.retiring.set(old, { close, timer: setTimeout(close, SWITCH_RETIRE_MS), rtc, closed: done, agreed });
   }
   /**
    * Where the receipt of a frame read on `channel` goes: that session while it carries the chat, the one now when a move
@@ -4790,6 +4792,8 @@ export class GhostLink {
           // Anything from the peer shows the session is alive.
           if (!retired) { this.unansweredPings = 0; this.heardFromPeer(); this.framesHeard++; }
           else if (typeof data !== "string") return;
+          // On a retiring session, what the two had agreed there: the reset at the move would drop its last frames.
+          const agreed = (now: boolean, capability: SessionCapability) => retired ? !!this.retiring.get(channel)?.agreed.has(capability) : now;
           if (typeof data !== "string") {
             // app-ranges/1 beside files/4: a served file's bytes, for a request of this side's.
             if (data[0] === APP_RANGE_DATA_KIND) {
@@ -4839,7 +4843,7 @@ export class GhostLink {
           }
           if (!this.isDataLinkOpen) return;
           if (typeof frame?.t === "string" && FILE_FRAMES.has(frame.t)) {
-            if (this.supportsLargeFiles) await this.options.events?.onFilesFrame?.(frame);
+            if (agreed(this.supportsLargeFiles, FILES_CAPABILITY)) await this.options.events?.onFilesFrame?.(frame);
             return;
           }
           if (typeof frame?.t === "string" && frame.t.startsWith("pf-")) {
@@ -4919,7 +4923,7 @@ export class GhostLink {
           }
           if (frame?.t === REACTION_FRAME) {
             // Counted before it is read: a flood of malformed frames costs as much as one of reactions.
-            if (!this.supportsReactions || !this.reactionsReceived.take()) return;
+            if (!agreed(this.supportsReactions, REACTIONS_CAPABILITY) || !this.reactionsReceived.take()) return;
             const reaction = parseReactionFrame(frame);
             if (!reaction) return;
             const reacted = await this.options.events?.onReaction?.(reaction), live = this.answerOn(channel);
@@ -4933,7 +4937,7 @@ export class GhostLink {
           }
           if (frame?.t === PIN_FRAME) {
             // Counted before it is read, as reactions are.
-            if (!this.supportsPins || !this.pinsReceived.take()) return;
+            if (!agreed(this.supportsPins, PIN_CAPABILITY) || !this.pinsReceived.take()) return;
             const pin = parsePinFrame(frame);
             if (!pin) return;
             const pinned = await this.options.events?.onPin?.(pin), live = this.answerOn(channel);
@@ -4947,7 +4951,7 @@ export class GhostLink {
           }
           if (frame?.t === EDIT_FRAME) {
             // Counted before it is read: a flood of malformed frames costs as much as one of edits.
-            if (!this.supportsEdits || !this.editsReceived.take()) return;
+            if (!agreed(this.supportsEdits, EDIT_CAPABILITY) || !this.editsReceived.take()) return;
             const edit = parseEditFrame(frame);
             if (!edit) return;
             const edited = await this.options.events?.onMessageEdit?.(edit), live = this.answerOn(channel);

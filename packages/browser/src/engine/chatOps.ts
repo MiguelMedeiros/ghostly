@@ -18,6 +18,7 @@ import { groupFileId } from "./groupFiles";
 import type { MessageDetails, MessageDetailsView, MessageFile, CardIndexRow, SavedMessage, MessagePage, MessagePress, MessageReply, ReactionNote, MessageSend, StoredLink, StoredMessage, StoredPin } from "../shared/types";
 import { withoutFrame } from "../shared/messageChanges";
 import { pairedWireReply, replyRef, replyTo as replyToOriginal } from "../shared/replies";
+import { isSystemLine } from "../shared/systemLines";
 import { paymentAlias } from "../shared/paymentIds";
 import { buttonPress, buttonsState, messageButtons } from "../shared/buttons";
 import { canEdit, canRemove, isJoinNotice, takesPeerEdit, withEdit } from "../shared/edits";
@@ -1194,7 +1195,8 @@ export class ChatOps {
       if (row && replyRef(row) === messageId) original = row;
     }
     const ref = original && replyRef(original);
-    if (!original || !ref) return "That message is not in this chat, or cannot be replied to";
+    // A line the chat draws as the app's own (its joined line) is not answered, as the app offers no Reply on it.
+    if (!original || !ref || isSystemLine(original)) return "That message is not in this chat, or cannot be replied to";
     if (group && !original.member) return "That message cannot be replied to";
     return replyToOriginal(original, ref);
   }
