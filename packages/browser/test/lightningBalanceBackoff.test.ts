@@ -5,6 +5,8 @@ import type { CashuWallet } from "../src/engine/wallet";
 import { cashuMint, CASHU_MINT_SOURCE } from "../src/engine/paymentAdapters/providers/cashuMint";
 import { LndLightning, type LndTransport } from "../src/engine/paymentAdapters/providers/lnd";
 import { lnd } from "../src/engine/paymentAdapters/providers/lndProvider";
+import { CoreLightning, type ClnRpc } from "../src/engine/paymentAdapters/providers/coreLightning";
+import { coreLightning } from "../src/engine/paymentAdapters/providers/coreLightningProvider";
 import { LightningService, lightningJournalWritten, type LightningEvents } from "../src/engine/paymentAdapters/providers/lightningService";
 import { FakeLightningProvider, fakeLightning } from "../src/engine/paymentAdapters/providers/testing";
 import type { LightningProviderDescriptor } from "../src/engine/paymentAdapters/providers/lightning";
@@ -87,18 +89,53 @@ async function perHour(requests: string[], hours: number): Promise<number[]> {
   return counts;
 }
 
-describe("the balance of a Lightning card whose node stops answering", () => {
-  it("answering: read every 15 s, 480 requests an hour (unchanged)", async () => {
+describe("the balance of a Lightning card whose node answers", () => {
+  // Each read asked getinfo too (network and alias, checked at connect) before the balance: 480 requests an hour where
+  // 240 do, two round trips one after the other. Now only the balance is asked.
+  it("LND: read every 15 s, one request each (240 an hour)", async () => {
     const at = lndNode();
     await card(at);
     const before = at.requests.length;
     await advance(HOUR);
     const hour = at.requests.slice(before);
     if (process.env.BALANCE_PACE) console.log(`node answers, requests in an hour: ${hour.length}`);
-    expect(hour.filter((p) => p === "/v1/getinfo")).toHaveLength(240);
+    expect(hour.filter((p) => p === "/v1/getinfo")).toHaveLength(0);
     expect(hour.filter((p) => p === "/v1/balance/channels")).toHaveLength(240);
-    expect(hour).toHaveLength(480);
+    expect(hour).toHaveLength(240);
   }, 120_000);
+
+  it("Core Lightning: read every 15 s, one listfunds each (240 an hour), the balance still right", async () => {
+    let msat = 500_000_000;
+    const calls: string[] = [];
+    const rpc: ClnRpc = {
+      call: async <T,>(method: string): Promise<T> => {
+        calls.push(method);
+        if (method === "getinfo") return { id: `02${"ab".repeat(32)}`, alias: "cln", network: "regtest" } as T;
+        if (method === "listfunds") return { channels: [{ state: "CHANNELD_NORMAL", our_amount_msat: msat }] } as T;
+        if (method === "listinvoices" || method === "listpays") return { invoices: [], pays: [] } as T;
+        throw new Error(`unexpected ${method}`);
+      },
+      close: async () => {},
+    };
+    const descriptor: LightningProviderDescriptor = { ...coreLightning, fields: [], validate: undefined, create: async () => new CoreLightning(rpc) };
+    const lightning = new LightningService("testnet", () => [cashuMint, descriptor], host, events(), CASHU_MINT_SOURCE);
+    services.push(lightning);
+    await lightning.start();
+    await lightning.sources.set(coreLightning.id, {});
+    await advance(1000);
+    expect(lightning.view).toMatchObject({ providerId: coreLightning.id, status: "ready", balance: 500_000 });
+    const before = calls.length;
+    msat = 400_000_000;
+    await advance(HOUR);
+    const hour = calls.slice(before);
+    expect(hour.filter((m) => m === "getinfo")).toHaveLength(0);
+    expect(hour.filter((m) => m === "listfunds")).toHaveLength(240);
+    expect(hour).toHaveLength(240);
+    expect(lightning.view.balance).toBe(400_000);
+  }, 120_000);
+});
+
+describe("the balance of a Lightning card whose node stops answering", () => {
 
   it("down: read less and less often, up to every 30 min, and the card says why", async () => {
     const at = lndNode();
@@ -127,7 +164,7 @@ describe("the balance of a Lightning card whose node stops answering", () => {
     expect(lightning.view.error, "read again").toBeUndefined();
     const before = at.requests.length;
     await advance(10 * 60_000);
-    expect(at.requests.length - before, "every 15 s again").toBe(80);
+    expect(at.requests.length - before, "every 15 s again").toBe(40);
   }, 120_000);
 
   it("Retry reads at once whatever the wait, and so does waking up", async () => {
@@ -138,7 +175,7 @@ describe("the balance of a Lightning card whose node stops answering", () => {
     at.net.down = false;
     const retried = at.requests.length;
     await lightning.sources.retryNow();
-    expect(at.requests.length - retried, "Retry: read now").toBe(2);
+    expect(at.requests.length - retried, "Retry: read now").toBe(1);
     expect(lightning.view.error).toBeUndefined();
 
     at.net.down = true;
@@ -147,11 +184,11 @@ describe("the balance of a Lightning card whose node stops answering", () => {
     const woke = at.requests.length;
     lightning.sources.wake();
     await advance(1_000);
-    expect(at.requests.length - woke, "waking: read now").toBe(2);
+    expect(at.requests.length - woke, "waking: read now").toBe(1);
     expect(lightning.view.error).toBeUndefined();
     const after = at.requests.length;
     await advance(60_000);
-    expect(at.requests.length - after, "then every 15 s").toBe(8);
+    expect(at.requests.length - after, "then every 15 s").toBe(4);
   }, 120_000);
 
   it("waking up while it is still down starts the wait again from 15 s", async () => {
