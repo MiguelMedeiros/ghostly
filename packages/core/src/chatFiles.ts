@@ -899,7 +899,8 @@ export class ChatFiles {
   sweep(): void {
     const now = this.now();
     let freed = false;
-    for (const entry of this.entries.values()) {
+    // Only the files not ended: walking every one the chat kept cost each session opened 5 ms at 100,000 files.
+    for (const entry of [...this.unended]) {
       const { record } = entry;
       if (record.direction === "in" && record.state === "active") {
         const incoming = entry.in!;
