@@ -975,6 +975,23 @@ describe("Remove, on a mint of the Cashu wallet", () => {
     expect(engine.callsTo("walletRemoveMint")).toEqual([]);
     expect(engine.callsTo("walletRemove")).toEqual([{ type: "cashu", network: "mainnet" }]);
   });
+
+  it("the last mint gone with its wallet, the focus goes to the card shown next, as from the wallet's own Remove", async () => {
+    const { user, engine } = renderApp(<Wallet />);
+    engine.update({ wallet: walletView({ mints: [mint(REAL_MINT, 0)], ark: arkReady({ network: "bitcoin", balance: 0 }) }) });
+    await user.click(await screen.findByTestId("wallet-card-cashu-mainnet"));
+    engine.on("walletRemove", () => { engine.update({ wallet: walletView({ ark: arkReady({ network: "bitcoin", balance: 0 }) }) }); });
+    screen.getByTestId("mint-remove").focus();
+    await user.keyboard("{Enter}");
+    const dialog = screen.getByTestId("wallet-remove-dialog");
+    expect(within(dialog).getByTestId("wallet-remove-cancel")).toHaveFocus();
+    await user.keyboard("{Tab}{Enter}");
+    expect(engine.callsTo("walletRemove")).toEqual([{ type: "cashu", network: "mainnet" }]);
+    await waitFor(() => expect(screen.queryByTestId("wallet-remove-dialog")).not.toBeInTheDocument());
+    const next = await screen.findByTestId("wallet-card-arkade-mainnet");
+    await waitFor(() => expect(next).toHaveFocus());
+    expect(next).toHaveAttribute("aria-selected", "true");
+  });
 });
 
 // covers: wallet.lightning.cards, wallet.instances.create
