@@ -1,5 +1,6 @@
 import { REACTION_LIMITS, ReactionWindow, nextReactionNumber, reactionEmoji, reactionIsNewer, replySnippet, withoutAppLink, type WireReaction } from "@ghostly/core";
 import { replyRef } from "../shared/replies";
+import { isSystemLine } from "../shared/systemLines";
 import type { ReactionNote, ReactionNoteKind, StoredMessage, WaitingReaction } from "../shared/types";
 
 /*
@@ -200,7 +201,9 @@ export class Reactions {
       if (e === null) return { error: "A reaction is one emoji" };
       const target = await this.named(chat, messageId);
       const group = isGroup(chat), id = target && replyRef(target, group);
-      if (!target || !id) return { error: `That message is not in this ${group ? "group" : "chat"}, or takes no reaction` };
+      // A line the chat draws as the app's own (its joined line) takes none, as the app offers none on it (`replyTarget`);
+      // one said before it was refused can still be taken back.
+      if (!target || !id || (e && isSystemLine(target))) return { error: `That message is not in this ${group ? "group" : "chat"}, or takes no reaction` };
       const current = target.reactions?.me;
       if (!e && !current?.e) return { error: "No reaction of yours to take back" };
       let history: StoredMessage[] | undefined;
