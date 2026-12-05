@@ -32,13 +32,15 @@ export function ChatAppPanelChrome({
   declineRingIn,
   app,
   root,
+  phone,
   withBack,
   wide,
   modal,
 }: ChatAppPanelChromeProps) {
   const { t } = useI18n();
-  // A phone held upright: the header's buttons are the chat header's size there (Chat.tsx).
-  const phoneHeader = usePhoneHeader();
+  // On any phone (< 768px, upright or on its side) or a narrow touch column, the header's icon controls stay 44 x 44 px.
+  const narrowHeader = usePhoneHeader(root.current);
+  const phoneHeader = phone || narrowHeader;
   const appOpener = useAppOpener();
   const back = useRef<HTMLButtonElement>(null);
   const opener = useRef<HTMLElement | null>(null);
@@ -157,7 +159,7 @@ export function ChatAppPanelChrome({
         {withBack && (
           <button ref={back} type="button" data-testid="mini-app-back" onClick={goBack}
             aria-label={t("apps.view.back")} title={t("apps.view.back")} aria-describedby={app.stopped ? stoppedId : undefined}
-            className={`${phoneHeader ? "w-11 max-[340px]:w-9 tap-target" : "w-9"} h-11 flex items-center justify-center text-text-secondary rounded-full active:bg-surface-hover cursor-pointer shrink-0`}>
+            className={`${phoneHeader ? "w-[44px] max-[340px]:w-[36px] tap-target" : "w-9"} h-[44px] flex items-center justify-center text-text-secondary rounded-full active:bg-surface-hover cursor-pointer shrink-0`}>
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="rtl:-scale-x-100"><path d="M15 19l-7-7 7-7" /></svg>
           </button>
         )}
@@ -183,14 +185,14 @@ export function ChatAppPanelChrome({
           {!withBack && (
             <button type="button" data-testid="mini-app-wide" onClick={() => updateChatApp(linkId, { wide: !wide })}
               aria-label={t(wide ? "apps.view.beside" : "apps.view.full")} title={t(wide ? "apps.view.beside" : "apps.view.full")}
-              className="p-2 text-text-secondary hover:text-accent rounded-full hover:bg-surface-hover transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+              className={`${phoneHeader ? "w-[44px] h-[44px] flex items-center justify-center" : "p-2"} text-text-secondary hover:text-accent rounded-full hover:bg-surface-hover transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent`}>
               {wide
                 ? <svg {...iconProps}><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7" /></svg>
                 : <svg {...iconProps}><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" /></svg>}
             </button>
           )}
           <button type="button" data-testid="mini-app-close" onClick={close} aria-label={t("common.close")} title={t("common.close")}
-            className={`${phoneHeader ? "w-11 h-11 flex items-center justify-center" : "p-2 max-md:px-1.5 max-md:py-2.5"} text-text-secondary hover:text-accent rounded-full hover:bg-surface-hover transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent`}>
+            className={`${phoneHeader ? "w-[44px] h-[44px] flex items-center justify-center" : "p-2"} text-text-secondary hover:text-accent rounded-full hover:bg-surface-hover transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent`}>
             <svg {...iconProps} width={phoneHeader ? 20 : 18} height={phoneHeader ? 20 : 18}><path d="M18 6 6 18M6 6l12 12" /></svg>
           </button>
         </div>
