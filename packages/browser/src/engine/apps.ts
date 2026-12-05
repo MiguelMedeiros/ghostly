@@ -1180,7 +1180,8 @@ export class Apps {
    * the record `keepStoreRevocations` read. A store removed since keeps no index: what it revoked of this app is among
    * the ones this profile kept (`APP_REVOCATIONS_KEY`), judged here too. Every revocation of this app the stores hold
    * is kept there at the write.
-   * `pinned` is for the update check and the writers that only keep revocations, which do not set the record's store: one
+   * `pinned` is for the update check, the writers that only keep revocations and Install's writes that keep the installed
+   * version (its mark of another bundle, its files brought back), which do not set the record's store: one
    * changed since `was` (pinned, moved or unpinned meanwhile) is the one written. "version": the write brings a version found under the store as it was, so
    * the record pinned or moved meanwhile is not written at all.
    */
@@ -2141,7 +2142,8 @@ export class Apps {
         const decision = installDecision(installed, version);
         if (decision === "rollback") fail("rollback", "A newer version of this app is installed");
         if (decision === "equivocation") {
-          if (!(await this.putAppIfUnchanged({ ...installed!, equivocation: { sequence: version.sequence, digest, at: this.now() } }, installed))) continue;
+          // The mark keeps the store the record has at the write: a pin made meanwhile is not undone.
+          if (!(await this.putAppIfUnchanged({ ...installed!, equivocation: { sequence: version.sequence, digest, at: this.now() } }, installed, "kept"))) continue;
           fail("equivocation", `Two different versions ${version.sequence} exist. Ghostly kept the one you have.`);
         }
         // It grants only what the screen showed, worked out against the record read now: one opened before the app was
@@ -2159,7 +2161,8 @@ export class Apps {
           const pin = fromStore !== undefined && installed.store !== fromStore;
           if (files || pin) {
             const { pending, ...rest } = installed;
-            if (!(await this.putAppIfUnchanged({ ...(pin ? rest : installed), ...files, ...(pin && { store: fromStore }) }, installed))) continue;
+            // Files only (by URL or card): with the store the record has at the write, as the mark above.
+            if (!(await this.putAppIfUnchanged({ ...(pin ? rest : installed), ...files, ...(pin && { store: fromStore }) }, installed, pin ? undefined : "kept"))) continue;
             // A newer version found under the other rule does not wait any more.
             if (pin && pending) await this.removeBundle(pending.bytes, pending.digest);
           }
