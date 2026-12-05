@@ -1,4 +1,4 @@
-import { groupMemberOfLink, groupPayLineId, groupPayTwin } from "@ghostly/browser/shared/groupPayNotes";
+import { groupMemberOfLink, groupPayLineId, groupPayTwin, myPayKeys } from "@ghostly/browser/shared/groupPayNotes";
 import type { GroupPayNote, GroupView, LinkView, MessageFile, PaymentView, PinView, StoredMessage } from "@ghostly/browser/shared/types";
 import type { StatusCard } from "@ghostly/core";
 import { shellWord } from "./shellWord";
@@ -299,11 +299,12 @@ export function groupMessageJson(message: StoredMessage, group: Pick<GroupView, 
  * it. Only for a note whose line is in `notes` (the group's, by note id): a twin of nothing is no twin.
  */
 export function groupPayTwins(messages: readonly StoredMessage[], notes: ReadonlyMap<string, GroupPayNote>, payments: Readonly<Record<string, Pick<PaymentView, "kind" | "requestId" | "linkId"> | undefined>>,
-  group: Pick<GroupView, "members" | "myKey"> | undefined): Map<string, string> {
-  const twins = new Map<string, string>();
+  group: Pick<GroupView, "members" | "myKey" | "myFormerKeys"> | undefined): Map<string, string> {
+  // Every key I held in the group: invited back, my lines from before are under an older one (`myPayKeys`).
+  const twins = new Map<string, string>(), mine = myPayKeys(group);
   for (const m of messages) {
     if (!m.paymentId || m.groupPay) continue;
-    const note = groupPayTwin(m, payments[m.paymentId], (id) => notes.get(id), group?.myKey, (linkId) => groupMemberOfLink(group, linkId));
+    const note = groupPayTwin(m, payments[m.paymentId], (id) => notes.get(id), mine, (linkId) => groupMemberOfLink(group, linkId));
     if (note && notes.has(note)) twins.set(m.id, groupPayLineId(note));
   }
   return twins;

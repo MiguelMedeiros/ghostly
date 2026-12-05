@@ -1,3 +1,4 @@
+import { myPayKeys } from "@ghostly/browser/shared/groupPayNotes";
 import type { GroupPayNote, GroupView } from "@ghostly/browser/shared/types";
 import type { Translate } from "../contexts/I18nContext";
 import { english } from "./english";
@@ -9,12 +10,21 @@ export const RAIL = { cashu: "Cashu", lightning: "Lightning", arkade: "Ark", bar
 export const railName = (rail: keyof typeof RAIL, t: Translate = english): string => rail === "bitcoin" ? t("payments.group.bitcoinOnchain") : RAIL[rail];
 
 /**
+ * Whether a note's key is mine: the roster's me or, removed and invited back, a key I held here before (`myPayKeys`),
+ * which a note from then names.
+ */
+function mineIn(group: GroupView): (key: string) => boolean {
+  const keys = myPayKeys(group);
+  return key => keys.has(key) || group.members.some(m => m.me && m.key === key);
+}
+
+/**
  * A member as the group knows them now; someone no longer in it, by what is left. `capital`: at the start of a sentence.
  * A member's name is isolated, as in every other group line: put in plainly, "Bob 🚀" read "🚀 Bob" in Arabic.
  */
 function who(group: GroupView, key: string, t: Translate, capital = true): string {
   const member = group.members.find(m => m.key === key);
-  if (!member) return t(capital ? "payments.group.formerMember" : "payments.group.formerMemberObject");
+  if (!member) return mineIn(group)(key) ? t(capital ? "payments.group.you" : "payments.group.youObject") : t(capital ? "payments.group.formerMember" : "payments.group.formerMemberObject");
   return member.me ? t(capital ? "payments.group.you" : "payments.group.youObject") : isolate(othersName(memberName(member, t, sameNamed(group.members)), t));
 }
 
@@ -23,7 +33,7 @@ function who(group: GroupView, key: string, t: Translate, capital = true): strin
  * into "{{from}} is paying {{to}}" reads "You is paying Alice", and "Vous a demandé à Bob" or "Tú pidió a Bob" elsewhere.
  */
 export function groupPayTitle(note: GroupPayNote, group: GroupView, t: Translate = english): string {
-  const mine = (key: string) => group.members.some(m => m.me && m.key === key);
+  const mine = mineIn(group);
   const fromMe = mine(note.from), toMe = mine(note.to);
   if (note.kind === "payment") return fromMe ? t("payments.group.title.sentByMe", { to: who(group, note.to, t, false) })
     : toMe ? t("payments.group.title.sentToMe", { from: who(group, note.from, t) })
@@ -44,7 +54,7 @@ export function groupPayTitle(note: GroupPayNote, group: GroupView, t: Translate
  * or "دفعه أنت".
  */
 export function groupPayStatus(note: GroupPayNote, group: GroupView, t: Translate = english): { state: "open" | "sent" | "paid" | "closed"; text: string } {
-  const mine = (key: string) => group.members.some(m => m.me && m.key === key);
+  const mine = mineIn(group);
   // A request to the group paid through an invoice names nobody: its payee cannot tell who paid (a note an older app
   // kept may still carry a name).
   if (note.state === "paid") return { state: "paid", text: note.by && note.from === "*" && note.rail !== "lightning" ? mine(note.by) ? t("payments.group.status.paidByMe") : t("payments.group.status.paidBy", { name: who(group, note.by, t, false) }) : t("payments.group.status.paid") };
