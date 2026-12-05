@@ -3,6 +3,7 @@ import type { StatusCard } from "@ghostly/core";
 import type { GroupPayNote } from "@ghostly/browser/shared/types";
 import { useI18n, type Translate } from "../../contexts/I18nContext";
 import { useOnline } from "../../hooks/useOnline";
+import { useEngineValue } from "../../lib/engineState";
 import { fileMoment, fileMomentLine, fileOfferLine, type FileMoment } from "../../lib/fileAnnounce";
 import { isGroupFile } from "../../lib/fileStatus";
 import { servicesPlatform, type ChatPayment } from "../../lib/platform";
@@ -91,7 +92,8 @@ const noteOpen = (note: GroupPayNote) => note.state !== "paid" && note.state !==
  * is part of how it arrived (a small file done at once), not news of its own.
  *
  * A text of mine says only the steps that need me: it turned not sent, or it started waiting for the contact to be
- * online (said only while this device is online: offline, every text waits for this device instead). Sent, delivered
+ * online (said only while this device is online and Ghostly's own network switch is on: otherwise every text waits for
+ * this device instead, as its mark says, `useDeliveryWords`). Sent, delivered
  * and read are not said. What the chat had as it opened is not said either; steps that come together are one line,
  * a count when there are several.
  *
@@ -122,7 +124,8 @@ export function MessageAnnouncer({ chat, linkId, messages, nameOf, noteLine, act
   ready?: boolean;
 }) {
   const { t } = useI18n();
-  const online = useOnline();
+  const ghostlyOnline = useEngineValue((state) => state?.settings.online ?? true);
+  const online = useOnline() && ghostlyOnline;
   const [text, setText] = useState("");
   /** `at`: where `last` was, so rows that came or went above it are noticed. */
   const seen = useRef<{ chat: string; ids: Set<string>; last?: string; at: number } | null>(null);
