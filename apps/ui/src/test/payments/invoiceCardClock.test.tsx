@@ -89,4 +89,28 @@ describe("a Lightning invoice card's clock", () => {
     expect(screen.queryByTestId("invoice-pay")).not.toBeInTheDocument();
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it("turns Expired on the second it expires, not at the next 15 s step", () => {
+    draw(fakeInvoice(2_000, new Uint8Array(32).fill(6), "", 80));
+    const card = screen.getByTestId("invoice-bubble");
+    advance(79_000);
+    expect(card).not.toHaveTextContent("Expired");
+    advance(1_000);
+    expect(card).toHaveTextContent("Expired");
+  });
+
+  it("says Expired within a minute of waking from a sleep past its expiry", () => {
+    draw(fakeInvoice(2_000, new Uint8Array(32).fill(5), "", 86_400));
+    // asleep: the wall clock moves on, no timer runs
+    vi.setSystemTime(Date.now() + 2 * 86_400_000);
+    act(() => { vi.advanceTimersByTime(60_000); });
+    expect(screen.getByTestId("invoice-bubble")).toHaveTextContent("Expired");
+  });
+
+  it("leaves no timer behind once the card is gone", () => {
+    const { unmount } = draw(fakeInvoice(2_000, new Uint8Array(32).fill(7)));
+    expect(vi.getTimerCount()).toBe(1);
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
