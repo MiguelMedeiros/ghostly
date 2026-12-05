@@ -15,6 +15,7 @@ import { profileCounts } from "../../components/identities/profileWords";
 import { fakeEngine } from "../fakeEngine";
 import { renderApp } from "../render";
 import { windowIs } from "../viewport";
+import { formatAmount } from "../../lib/amount";
 import { LANGUAGES, LOCALES, appSources, lookup } from "./locales";
 
 // covers: services.open, chats.list.delete-all, transport.timeline, proofs.public-profile, proofs.public-activity
@@ -45,6 +46,10 @@ const ONE = {
     it: "1 nascosto dalla tua lista di silenziati.", pt: "1 oculta pela sua lista de silenciados.", ar: "منشور واحد مخفي بسبب قائمة الكتم لديك.",
     ja: "1 件がミュートリストにより非表示です。", zh: "1 条被你的屏蔽列表隐藏。",
   },
+  // A BOLT 12 offer's amount in millisats (MoneyFormatsBubble), the unit borrowed in every language as `wallet.sats` is.
+  "payments.formats.millisats": {
+    en: "1 millisat", es: "1 millisat", fr: "1 millisat", it: "1 millisat", pt: "1 millisat", ar: "1 millisat", ja: "1 millisat", zh: "1 millisat",
+  },
 } as const;
 
 /** Languages whose counted nouns and adjectives change at 1, where a key said for any count needs its `_one` form. */
@@ -68,6 +73,14 @@ describe("a counted string said for 1, in every language", () => {
     const t = translateWith(LOCALES[language], language);
     expect(profileCounts({ following: 1 }, t)).toBe(ONE["identities.profile.following"][language]);
     expect(t("identities.activity.hidden", { count: 1 })).toBe(ONE["identities.activity.hidden"][language]);
+  });
+
+  // The amount comes written in the language ("1.001" in Portuguese, "1 001" in French): one number, a thousand and one.
+  it.each(LANGUAGES)("%s: a BOLT 12 offer for 1 millisat in the singular, for 1,001 in the plural", (language) => {
+    const t = translateWith(LOCALES[language], language);
+    expect(t("payments.formats.millisats", { amount: "1" })).toBe(ONE["payments.formats.millisats"][language]);
+    const thousandAndOne = formatAmount(1001, language);
+    expect(t("payments.formats.millisats", { amount: thousandAndOne })).toBe(lookup(language, "payments.formats.millisats")!.replace("{{amount}}", thousandAndOne));
   });
 
   it.each([

@@ -19,7 +19,7 @@ import { OpenInWallet } from "./OpenInWallet";
 import { MoneyCopyRefused } from "./MoneyCopy";
 import { useMoneyCopy } from "../hooks/useMoneyCopy";
 import { ONCHAIN_FEE_CAP } from "./walletCardData";
-import { formatAmount, formatTokenAmount } from "../lib/amount";
+import { formatAmount, formatDecimal, formatTokenAmount } from "../lib/amount";
 import { useAmountText } from "../hooks/useAmountText";
 import { problemText, type Problem } from "../lib/problemText";
 import { qrFits } from "../lib/qrFits";
@@ -303,7 +303,7 @@ function Bolt12Card({ offer }: { offer: Bolt12Offer }) {
     ? <Amount sats={offer.amountSat} network={offer.network} />
     : offer.currency && offer.currencyAmount !== undefined
       ? <span className="text-[15px] font-semibold">{offer.currency} {offer.currencyAmount.toString()} <span className="text-xs font-normal">{t("payments.formats.smallestUnit")}</span></span>
-      : offer.amountMsat !== undefined ? <span className="text-[15px] font-semibold">{t("payments.formats.millisats", { amount: offer.amountMsat.toString() })}</span>
+      : offer.amountMsat !== undefined ? <span className="text-[15px] font-semibold">{t("payments.formats.millisats", { amount: formatDecimal(offer.amountMsat.toString(), t.language) })}</span>
       : <span className="text-[15px] font-semibold">{t("payments.invoice.anyAmount")}</span>;
   return (
     <Shell
