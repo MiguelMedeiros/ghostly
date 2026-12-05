@@ -67,6 +67,9 @@ export function asCliError(error: unknown): CliError {
   if (error instanceof Error && (error as { code?: unknown }).code === "unreachable") return new CliError("unavailable", error.message);
   const known = engineKnown(error) ?? contactNoRail(error);
   if (known) return known;
+  // An identity check that could not run (core's IdentityCheckUnavailable: a forge, a resolver, a server not answering,
+  // no network) says nothing of the proof: try again later. Read by its name, as `profileOpenError`. Before, `engine`.
+  if (error instanceof Error && error.name === "IdentityCheckUnavailable") return new CliError("unavailable", error.message);
   const full = noRoomError(error);
   if (full) return full;
   const local = localFileError(error);
