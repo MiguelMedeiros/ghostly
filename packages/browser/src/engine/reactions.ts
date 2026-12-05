@@ -452,10 +452,14 @@ export class Reactions {
     return isGroup(chat) || !this.host.keep ? Promise.resolve() : this.host.keep(chat, [...waiting]);
   }
 
-  /** A chat is gone: nothing waits for it any more, and my highest number in it is read again if it comes back. */
+  /**
+   * A chat is gone: nothing waits for it any more, and my highest number in it is read again if it comes back. Its
+   * members' windows go too: else every member heard from stayed in memory for the rest of the run.
+   */
   forget(chat: string): void {
     this.dropHeld(chat);
     for (const key of this.seen.keys()) if (key.startsWith(`${chat}\n`)) this.seen.delete(key);
+    for (const key of this.memberPace.keys()) if (key.startsWith(`${chat}\n`)) this.memberPace.delete(key);
     this.waiting.delete(chat);
     this.last.delete(chat);
     this.joined.delete(chat);
