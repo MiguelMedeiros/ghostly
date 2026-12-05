@@ -36,13 +36,17 @@ export function AppPage({ app, store }: { app: StoreApp; store: string }) {
           <div className="ap-head">
             <AppIcon app={app} size={ICON_DRAWN.page} />
             <div className="ap-head-copy">
-              <h1 className="h-section ap-app-title">{app.title}</h1>
-              <p className="lead">{app.tagline}</p>
+              <h1 className="h-section ap-app-title" dir="auto">
+                {app.title}
+              </h1>
+              <p className="lead" dir="auto">
+                {app.tagline}
+              </p>
               <dl className="ap-meta">
                 {meta.map((m) => (
                   <div key={m.label}>
                     <dt>{m.label}</dt>
-                    <dd>{m.value}</dd>
+                    <dd dir="auto">{m.value}</dd>
                   </div>
                 ))}
               </dl>
@@ -179,7 +183,7 @@ export function AppPage({ app, store }: { app: StoreApp; store: string }) {
               {app.releaseNotes && (
                 <div>
                   <dt>{t.notes}</dt>
-                  <dd>{app.releaseNotes}</dd>
+                  <dd dir="auto">{app.releaseNotes}</dd>
                 </div>
               )}
             </dl>
