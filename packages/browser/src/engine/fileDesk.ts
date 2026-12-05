@@ -74,8 +74,18 @@ export interface FileDeskDeps {
 
 interface Chat {
   files: ChatFiles;
-  /** Wire id of a received file → its local id. */
-  local: Map<string, string>;
+  /** Wire id of a received file → its local id. Changed only through `link` and `unlink`, which keep `wireOf` with it. */
+  local: ReadonlyMap<string, string>;
+  /**
+   * `local` read backwards: a received file's local id → its wire id, so an action on it finds its file at once. Walking
+   * `local` for it cost each accept, pause, cancel or delete ~9 ms at 100,000 files received in the chat.
+   */
+  wireOf: Map<string, string>;
+  /**
+   * Local ids that several wire ids in `local` name (none should: each is new, random or its stored file's), with how
+   * many: `wireOf` can't say which came first, so `local` is walked for them as before (`wireIdOf`).
+   */
+  sharedLocal: Map<string, number>;
   /** Wire id of an offer not stored yet → the place taken for its message as it came (`place`). */
   places: Map<string, number>;
   /**
@@ -145,6 +155,39 @@ const DONE_VIEWS_KEPT = 16;
 
 export type FileDeskAction = "accept" | "decline" | "pause" | "resume" | "cancel" | "retry" | "resend" | "request";
 
+/** A received file's wire id now names this local id (`Chat.local`), and `wireOf` says so backwards. */
+function link(chat: Chat, wireId: string, localId: string): void {
+  if (chat.local.get(wireId) === localId) return;
+  unlink(chat, wireId);
+  (chat.local as Map<string, string>).set(wireId, localId);
+  if (!chat.wireOf.has(localId)) chat.wireOf.set(localId, wireId);
+  else chat.sharedLocal.set(localId, (chat.sharedLocal.get(localId) ?? 1) + 1);
+}
+
+/** This wire id names no received file any more (`Chat.local`), nor does `wireOf` backwards. */
+function unlink(chat: Chat, wireId: string): void {
+  const localId = chat.local.get(wireId);
+  if (localId === undefined) return;
+  (chat.local as Map<string, string>).delete(wireId);
+  const shared = chat.sharedLocal.get(localId);
+  if (shared === undefined) chat.wireOf.delete(localId);
+  else if (shared > 2) chat.sharedLocal.set(localId, shared - 1);
+  else {
+    // One wire id is left for it: the one walking `local` finds.
+    chat.sharedLocal.delete(localId);
+    chat.wireOf.set(localId, [...chat.local].find(([, local]) => local === localId)![0]);
+  }
+}
+
+/**
+ * The wire id of a received file, by its local id: the first that names it in `local`, as walking it finds. Walked only
+ * for a local id several name; else read from `wireOf` at once.
+ */
+function wireIdOf(chat: Chat, localId: string): string | undefined {
+  if (chat.sharedLocal.has(localId)) return [...chat.local].find(([, local]) => local === localId)?.[0];
+  return chat.wireOf.get(localId);
+}
+
 /**
  * files/3 for every chat of this profile (WISP 501 rev 0.3): each chat's `ChatFiles`, the bytes in file
  * storage, the records in the files store (so a transfer resumes after a restart), the chat message a file
@@ -174,7 +217,7 @@ export class FileDesk {
   private chat(linkId: string): Chat {
     let chat = this.chats.get(linkId);
     if (chat) return chat;
-    const made: Chat = { local: new Map(), places: new Map(), announced: new Map(), withdrawn: new Map(), saving: Promise.resolve(), lastSaved: new Map(), unsaved: new Map(), refused: new Map(), unreported: new Map(), files: undefined as unknown as ChatFiles };
+    const made: Chat = { local: new Map(), wireOf: new Map(), sharedLocal: new Map(), places: new Map(), announced: new Map(), withdrawn: new Map(), saving: Promise.resolve(), lastSaved: new Map(), unsaved: new Map(), refused: new Map(), unreported: new Map(), files: undefined as unknown as ChatFiles };
     made.files = new ChatFiles({
       send: (frame) => { this.refusedHere(made, frame); return this.deps.send(linkId, frame); },
       decide: (file, again) => this.decide(linkId, file, again),
@@ -205,12 +248,12 @@ export class FileDesk {
       // Said on the floor, its offer not come yet: its bubble waits again (one withdrawn keeps the end it was given).
       if (file.announced && !file.wire3 && file.direction === "in") {
         if (!file.transfer) this.announcedHere(chat, file.announced, file.id, file.metadata?.size ?? 0, file.createdAt);
-        else { chat.local.set(file.announced, file.id); chat.withdrawn.set(file.announced, file.id); }
+        else { link(chat, file.announced, file.id); chat.withdrawn.set(file.announced, file.id); }
         continue;
       }
       if (!file.wire3) continue;
       records.push(file.wire3);
-      if (file.wire3.direction === "in") chat.local.set(file.wire3.id, file.id);
+      if (file.wire3.direction === "in") link(chat, file.wire3.id, file.id);
       if (!transferEnded(file.wire3)) this.restored.add(file.id);
       else if (file.wire3.state !== "done" || !unsettled.has(file.id)) {
         this.ended.add(file.id);
@@ -314,13 +357,13 @@ export class FileDesk {
     const chat = this.chats.get(linkId), said = chat?.announced.get(wireId);
     if (!chat || !said) return undefined;
     chat.announced.delete(wireId);
-    chat.local.delete(wireId);
+    unlink(chat, wireId);
     this.deps.transfers.delete(said.local);
     return said.local;
   }
 
   private announcedHere(chat: Chat, wireId: string, localId: string, size: number, at: number): void {
-    chat.local.set(wireId, localId);
+    link(chat, wireId, localId);
     chat.announced.set(wireId, { local: localId, at });
     // No direction: nothing to pause or cancel here before its offer comes.
     this.deps.transfers.set(localId, { state: "transferring", stage: "waiting", transferred: 0, size });
@@ -389,7 +432,7 @@ export class FileDesk {
   act(linkId: string, fileId: string, action: FileDeskAction): boolean {
     const chat = this.chat(linkId);
     const out = fileId.startsWith(`${linkId}-out-`);
-    const wireId = out ? fileId.slice(`${linkId}-out-`.length) : [...chat.local].find(([, local]) => local === fileId)?.[0];
+    const wireId = out ? fileId.slice(`${linkId}-out-`.length) : wireIdOf(chat, fileId);
     const record = wireId && chat.files.get(out ? "out" : "in", wireId);
     if (!wireId || !record) throw new Error("No such file transfer");
     const direction = out ? "out" : "in";
@@ -425,7 +468,7 @@ export class FileDesk {
    */
   async accept(linkId: string, fileId: string): Promise<boolean> {
     const chat = this.chat(linkId);
-    const wireId = fileId.startsWith(`${linkId}-out-`) ? undefined : [...chat.local].find(([, local]) => local === fileId)?.[0];
+    const wireId = fileId.startsWith(`${linkId}-out-`) ? undefined : wireIdOf(chat, fileId);
     if (wireId && chat.files.get("in", wireId)?.state === "asking") {
       const room = await (await fileBytes()).room().catch(() => null);
       const record = chat.files.get("in", wireId);
@@ -449,7 +492,7 @@ export class FileDesk {
     const chat = this.chats.get(linkId);
     if (!chat) return false;
     const out = fileId.startsWith(`${linkId}-out-`);
-    const wireId = out ? fileId.slice(`${linkId}-out-`.length) : [...chat.local].find(([, local]) => local === fileId)?.[0];
+    const wireId = out ? fileId.slice(`${linkId}-out-`.length) : wireIdOf(chat, fileId);
     const record = wireId && chat.files.get(out ? "out" : "in", wireId);
     if (!wireId || !record) return false;
     this.show(linkId, chat, record, chat.files.transferred(record.direction, wireId));
@@ -462,7 +505,7 @@ export class FileDesk {
     const chat = this.chats.get(linkId);
     if (!chat) return false;
     const out = fileId.startsWith(`${linkId}-out-`);
-    const wireId = out ? fileId.slice(`${linkId}-out-`.length) : [...chat.local].find(([, local]) => local === fileId)?.[0];
+    const wireId = out ? fileId.slice(`${linkId}-out-`.length) : wireIdOf(chat, fileId);
     const record = wireId && chat.files.get(out ? "out" : "in", wireId);
     return !!record && !transferEnded(record);
   }
@@ -472,13 +515,13 @@ export class FileDesk {
     const chat = this.chats.get(linkId);
     if (!chat) return;
     const out = fileId.startsWith(`${linkId}-out-`);
-    const wireId = out ? fileId.slice(`${linkId}-out-`.length) : [...chat.local].find(([, local]) => local === fileId)?.[0];
+    const wireId = out ? fileId.slice(`${linkId}-out-`.length) : wireIdOf(chat, fileId);
     if (!wireId) return;
     chat.files.forget(out ? "out" : "in", wireId);
     clearTimeout(chat.unsaved.get(fileId)?.timer);
     chat.unsaved.delete(fileId);
     chat.refused.delete(fileId);
-    if (!out) { chat.local.delete(wireId); chat.announced.delete(wireId); chat.withdrawn.delete(wireId); }
+    if (!out) { unlink(chat, wireId); chat.announced.delete(wireId); chat.withdrawn.delete(wireId); }
     this.speeds.delete(fileId);
     this.unwatch(fileId);
   }
@@ -698,7 +741,7 @@ export class FileDesk {
     if (record.direction === "in" && !chat.local.has(record.id)) {
       // A new offer: its file and its message, then its record.
       const id = `${linkId}-in-${toBase64Url(randomBytes(12))}`;
-      chat.local.set(record.id, id);
+      link(chat, record.id, id);
       this.deps.wireIds(linkId)?.add(record.id);
       const { file } = record;
       const message: MessageFile = { id, name: file.name, size: file.size, mime: file.mime, ...(file.voice && { voice: file.voice }), ...(file.video && { video: file.video }), ...(file.image && { image: file.image }) };
@@ -752,7 +795,7 @@ export class FileDesk {
   private unkept(linkId: string, chat: Chat, wireId: string, id: string, error: unknown, said?: { local: string; at: number }): void {
     if (said) chat.announced.set(wireId, said);
     else {
-      chat.local.delete(wireId);
+      unlink(chat, wireId);
       this.deps.wireIds(linkId)?.delete(wireId);
       this.deps.transfers.delete(id);
       clearTimeout(chat.unsaved.get(id)?.timer);
