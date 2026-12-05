@@ -723,6 +723,17 @@ describe("MessageBubble: delivery", () => {
     } finally { onLine.mockRestore(); }
   });
 
+  it.each(["waiting", "sending", "queued"] as const)("with Ghostly's own network switch off, a %s message says it waits for this device, not the contact", async (delivery) => {
+    // Bug hunt (2026-12-05): the device online and the switch off, it said "Waiting for your contact to be online".
+    fakeEngine.setState({ settings: { online: false } });
+    const { user } = bubble({ sender: "me", delivery });
+    expect(mark()).toHaveAccessibleName("You are offline");
+    await user.hover(mark());
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Sends by itself when you are back online.");
+    act(() => { fakeEngine.update({ settings: { online: true } }); });
+    expect(mark()).not.toHaveAccessibleName("You are offline");
+  });
+
   it("with this device offline, a message the contact's hold keeps still waits for the contact", () => {
     const onLine = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
     try {
