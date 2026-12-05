@@ -367,6 +367,7 @@
     "kindChat": "{{kind}} · 聊天",
     "leave": "退出",
     "leaveHint": "仅当其中没有资金且没有进行中的付款时",
+    "left": "你已退出 {{name}}。",
     "line": "{{name}} · {{network}}",
     "lineTest": "{{name}} · {{network}} · 测试币，没有价值",
     "lnHint": "让 Lightning 卡通过此联盟付款和收款",
