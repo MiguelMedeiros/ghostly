@@ -171,7 +171,8 @@ export function ProfileSwitcherMenu({ variant, glances, onClose }: {
         {t("profileSwitcher.add")}
       </button>
       {/* A profile that lives on another device (WISP 06): a new profile here, which opens on adding this device. */}
-      <button type="button" role="menuitem" data-testid="profile-switcher-join" onClick={() => { onClose(false); openJoinAnother(); }} className={`${itemClass} min-h-11 py-1.5 text-sm text-text-secondary`}>
+      {/* The menu gives the focus back to its button as it closes: the scanner hands it back there, as the status's picker. */}
+      <button type="button" role="menuitem" data-testid="profile-switcher-join" onClick={() => { onClose(); openJoinAnother(); }} className={`${itemClass} min-h-11 py-1.5 text-sm text-text-secondary`}>
         <span aria-hidden="true" className="grid place-items-center w-8 h-8 shrink-0">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><rect x="2" y="4" width="13" height="10" rx="1.5" /><path d="M5 18h7" /><rect x="16" y="8" width="6" height="12" rx="1.5" /><path d="M19 17h.01" /></svg>
         </span>
