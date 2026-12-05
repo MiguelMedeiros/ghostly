@@ -67,6 +67,57 @@ it("a slow file whose confirms come seconds apart keeps its speed between them",
   t.desk.stop();
 });
 
+it("a file whose chunks come in bursts seconds apart keeps its speed between the bursts", async () => {
+  vi.useFakeTimers();
+  const t = desk();
+  // 20 kB/s in bursts: 8 chunks confirmed a few ms apart, every ~6.5 s.
+  const gap = Math.round(FILE_LIMITS.ackEveryBytes / 20_000 * 1_000);
+  let sent = 0;
+  for (let n = 0; n <= 4; n++) {
+    for (let c = 0; c < 8; c++) { t.moved(sent += FILE_LIMITS.chunkBytes); await vi.advanceTimersByTimeAsync(5); }
+    await vi.advanceTimersByTimeAsync(gap - 40);
+  }
+  expect(t.view().rate).toBeGreaterThan(15_000);
+  t.desk.stop();
+});
+
+/**
+ * A slow path confirms every chunk 10 ms after it is stored (`FILE_LIMITS.ackWaitMs`), not every `ackEveryBytes`: a
+ * window taken as four 128 KiB confirms at 5 kB/s was 105 s, so the bubble kept "5 kB/s · N min left" until the file
+ * read as stuck.
+ */
+it("a slow file confirmed chunk by chunk loses its speed a few confirms after its bytes stop, well before it reads as stuck", async () => {
+  vi.useFakeTimers();
+  const t = desk();
+  // 5 kB/s: a 16 KiB chunk confirmed every ~3.3 s.
+  const gap = Math.round(FILE_LIMITS.chunkBytes / 5_000 * 1_000);
+  for (let n = 0; n <= 6; n++) { t.moved(n * FILE_LIMITS.chunkBytes); if (n < 6) await vi.advanceTimersByTimeAsync(gap); }
+  expect(t.view().rate).toBeGreaterThan(4_000);
+  // Between two confirms the speed stays.
+  await vi.advanceTimersByTimeAsync(gap);
+  expect(t.view().rate).toBeGreaterThan(4_000);
+  // Then nothing: gone within a few of its gaps.
+  await vi.advanceTimersByTimeAsync(4 * gap);
+  expect(t.view().rate).toBeUndefined();
+  expect(t.view().stalled).toBeUndefined();
+  t.desk.stop();
+});
+
+it("a file confirmed a chunk every 16 s keeps its speed between confirms and loses it before the stall minute", async () => {
+  vi.useFakeTimers();
+  const t = desk();
+  // 1 kB/s: a 16 KiB chunk confirmed every ~16 s.
+  const gap = Math.round(FILE_LIMITS.chunkBytes / 1_000 * 1_000);
+  for (let n = 0; n <= 4; n++) { t.moved(n * FILE_LIMITS.chunkBytes); if (n < 4) await vi.advanceTimersByTimeAsync(gap); }
+  await vi.advanceTimersByTimeAsync(gap);
+  expect(t.view().rate).toBeGreaterThan(800);
+  // Nothing for half the stall minute: no speed, not stuck yet.
+  await vi.advanceTimersByTimeAsync(FILE_LIMITS.stallMs / 2 - gap);
+  expect(t.view().rate).toBeUndefined();
+  expect(t.view().stalled).toBeUndefined();
+  t.desk.stop();
+});
+
 it("after a quiet spell with a show in it, the speed is measured from the bytes that move again, and goes when they stop", async () => {
   vi.useFakeTimers();
   const t = desk();
