@@ -29,9 +29,11 @@ export const apps = {
     unavailable: "The store could not be read when this page was built. Open Ghostly to see its apps.",
     stale: (readAt: string, expires: string) =>
       `This list is the store as read on ${readAt}, and that copy lapsed on ${expires}. Ghostly reads the store itself.`,
-    signed: "Signed by the store key",
+    signed: (store: string) => `${isolate(store)}. Signed by the store key`,
   },
   app: {
+    /** The page's title and its share card's: an RTL title or one ending in punctuation came out of order beside ours. */
+    title: (title: string) => `${isolate(title)}: Ghostly app`,
     back: "All apps",
     by: "By",
     version: "Version",
