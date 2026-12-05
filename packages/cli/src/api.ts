@@ -1874,7 +1874,8 @@ async function groupPayTwinsOf(ctx: ApiContext, group: GroupView, page: readonly
     const note = (await node(ctx).getMessage(`group:${group.id}`, groupPayLineId(id)))?.groupPay;
     if (note) notes.set(note.id, note);
   }
-  return groupPayTwins(rows, notes, payments, group);
+  // The whole page: its other lines of mine name the keys I held before (`myGroupKeys`).
+  return groupPayTwins(page, notes, payments, group);
 }
 
 /** Each original a page's replies name, by its id: its row as it is now, or undefined when it is gone. */

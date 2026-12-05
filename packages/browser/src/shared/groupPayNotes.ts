@@ -21,6 +21,24 @@ export const myPayKeys = (group: Pick<GroupView, "myKey" | "myFormerKeys"> | und
   new Set([...group?.myFormerKeys ?? [], ...group?.myKey ? [group.myKey] : []]);
 
 /**
+ * Every member key a group's history has my lines under: `myPayKeys` and, in a group I came back to before the engine
+ * kept my former keys, the keys of the messages it stored as mine (`sender: "me"`), when no member of the roster holds
+ * them. Only what a line names me by: what I may still change of those lines is the group's to say (by the key I hold
+ * now). The group page and `group history` read the same set, so both tell my payments from before alike.
+ */
+export function myGroupKeys(group: Pick<GroupView, "myKey" | "myFormerKeys" | "members"> | undefined, rows: readonly Pick<StoredMessage, "sender" | "member">[]): ReadonlySet<string> {
+  const mine = new Set(myPayKeys(group));
+  // Run on each draw of the group's page: the roster read once, not again for each of my lines.
+  let others: Set<string> | undefined;
+  for (const row of rows) {
+    if (row.sender !== "me" || !row.member || mine.has(row.member)) continue;
+    others ??= new Set(group?.members.flatMap(m => m.me ? [] : [m.key]));
+    if (!others.has(row.member)) mine.add(row.member);
+  }
+  return mine;
+}
+
+/**
  * The note that captions a payment bubble: the one about that bubble's own payment, which the member who started it
  * says (the payee of a request, the payer of a payment), never a note of another member that reuses its id. `mine`:
  * every key I held in the group (`myPayKeys`), so my bubble from before I was invited back keeps its note.

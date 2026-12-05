@@ -42,9 +42,9 @@ const edgeRequest: StoredMessage = { linkId: "group:g1", id: "edge1:peer_req1234
   via: "datalink", paymentId: "req12345" };
 const plain: StoredMessage = { linkId: "group:g1", id: "anakey:1:3", text: "hello", sender: "peer", member: "anakey", timestamp: 3, via: "datalink" };
 
-function fake(who: string, messages: StoredMessage[], payments: Record<string, Partial<PaymentView>>) {
+function fake(who: string, messages: StoredMessage[], payments: Record<string, Partial<PaymentView>>, group = groupOf(who)) {
   const node = {
-    getState: () => ({ links: [], groups: [groupOf(who)], settings: {}, transport: {}, payments }) as unknown as EngineState,
+    getState: () => ({ links: [], groups: [group], settings: {}, transport: {}, payments }) as unknown as EngineState,
     groupView: groupViewOf,
     messagePage: vi.fn(async (params: { limit?: number; before?: string | number }) => pageOf(messages, params)),
     getMessage: vi.fn(async (_chat: string, id: string) => messages.find((m) => m.id === id)),
@@ -144,6 +144,18 @@ describe("a group payment note in group history", () => {
     expect(groupPayTwins([paidMe], notes(), came, back)).toEqual(new Map([["edge-bokey:peer_5", "gpay:req12345"]]));
     // Never a note of another member's.
     expect(groupPayTwins([ownRequest], notes({ to: "anakey" }), asked, back)).toEqual(new Map());
+  });
+
+  it("back before the engine kept my keys, reads my old key off my own lines on the page, as the app does", async () => {
+    // No `myFormerKeys`: only my text line from then, under "mekey", says the key was mine.
+    const roster = groupOf("anakey").members.filter((m) => m.key !== "mekey").map((m) => (m.me ? { ...m, key: "newkey" } : m));
+    const legacy = { ...groupOf("anakey"), myKey: "newkey", members: roster } as GroupView;
+    const oldText: StoredMessage = { linkId: "group:g1", id: "mekey:1:1", text: "hi", sender: "me", member: "mekey", timestamp: 1, via: "datalink" };
+    const { ctx } = fake("anakey", [noteLine("anakey"), oldText, ownRequest], { req12345: { id: "req12345", kind: "request", direction: "out" } }, legacy);
+    expect((await history(ctx)).map((m) => [m.id, m.twinOf ?? null])).toEqual([["gpay:req12345", null], ["mekey:1:1", null], ["me_2", "gpay:req12345"]]);
+    // Without that line, nothing says so: no twin.
+    const { ctx: alone } = fake("anakey", [noteLine("anakey"), ownRequest], { req12345: { id: "req12345", kind: "request", direction: "out" } }, legacy);
+    expect((await history(alone)).map((m) => m.twinOf ?? null)).toEqual([null, null]);
   });
 
   it("in listen's group events", async () => {
