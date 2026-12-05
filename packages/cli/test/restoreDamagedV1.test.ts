@@ -34,12 +34,21 @@ async function backup(dir: string, files: string[]): Promise<string> {
 it.each([
   ["the same file twice", ["a", "a"]],
   ["a file inside a file", ["a", "a/b"]],
+  ["a file inside a file's folder", ["a", "a/b/c"]],
   ["a file where a folder is", ["a/b", "a"]],
   ["a file name with a NUL in it", ["a\u0000b"]],
 ])("refuses a version 1 backup with %s as damaged, and leaves no profile", async (_, files) => {
   const dir = mkdtempSync(join(tmpdir(), "restore-damaged-v1-"));
   const made = await backup(dir, files);
   await expect(restoreProfile(dir, "back", made, PASS)).rejects.toMatchObject({ code: "refused", message: "This backup is damaged: it was changed or cut short" });
+  expect(existsSync(profilePaths(dir, "back").dir)).toBe(false);
+  expect(readdirSync(join(dir, "profiles")).filter((entry) => entry.startsWith(".restoring-"))).toEqual([]);
+});
+
+it("answers a version 1 backup's name longer than the disk takes without the restore's hidden folder, and leaves no profile", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "restore-damaged-v1-"));
+  const made = await backup(dir, ["x".repeat(300)]);
+  await expect(restoreProfile(dir, "back", made, PASS)).rejects.toMatchObject({ code: "bad_request", message: "A file name in this backup is too long for this file system (at most 255 bytes)" });
   expect(existsSync(profilePaths(dir, "back").dir)).toBe(false);
   expect(readdirSync(join(dir, "profiles")).filter((entry) => entry.startsWith(".restoring-"))).toEqual([]);
 });
