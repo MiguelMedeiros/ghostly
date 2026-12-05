@@ -907,7 +907,9 @@
     "switchFailed": "トランスポートを切り替えられませんでした",
     "switchRetryNext": "もう一度試すか、別のトランスポートを選んでください。",
     "switchSlow": "{{transport}} が時間内に接続できませんでした",
-    "switchTimedOut": "切り替えに時間がかかりすぎました"
+    "switchTimedOut": "切り替えに時間がかかりすぎました",
+    "unavailable": "このトランスポートは今は使えません",
+    "unavailableNext": "別のトランスポートを選ぶか、自動を使ってください。"
   },
   "turn": {
     "enterAddress": "TURNサーバーのアドレスを入力してください",

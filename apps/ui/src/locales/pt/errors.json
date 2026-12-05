@@ -907,7 +907,9 @@
     "switchFailed": "Não foi possível mudar de transporte",
     "switchRetryNext": "Tente de novo ou escolha outro transporte.",
     "switchSlow": "{{transport}} não conectou a tempo",
-    "switchTimedOut": "A mudança demorou demais"
+    "switchTimedOut": "A mudança demorou demais",
+    "unavailable": "Este transporte não está disponível agora",
+    "unavailableNext": "Escolha outro transporte ou use o Automático."
   },
   "turn": {
     "enterAddress": "Informe o endereço do servidor TURN",
