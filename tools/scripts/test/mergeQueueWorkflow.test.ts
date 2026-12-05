@@ -148,6 +148,12 @@ describe("merge-queue.yml waits in line", () => {
     expect(name({ event_name: "workflow_run", event: { workflow_run: { head_sha: sha } } })).toBe(`Merge queue: CI ended on ${sha}`);
     const runs = [{ id: 2, conclusion: null }, { id: 1, conclusion: "cancelled", display_title: name({ event_name: "workflow_run", event: { workflow_run: { head_sha: sha } } }) }];
     expect(await missedWakes(runs, 2, async () => [])).toEqual([sha]);
+    // A label wakes it as queue-label.yml's run ends: no CI run ended then, so the name says a label, and still carries
+    // the head (2026-12-05, run 47495283793 read "CI ended on" the head a label had just put in line).
+    const labelWake = { event_name: "workflow_run", event: { workflow_run: { name: "Queue label", head_sha: sha } } };
+    expect(name(labelWake)).toBe(`Merge queue: label on ${sha}`);
+    expect(await missedWakes([{ id: 2, conclusion: null }, { id: 1, conclusion: "cancelled", display_title: name(labelWake) }], 2, async () => [])).toEqual([sha]);
+    expect(name({ event_name: "workflow_run", event: { workflow_run: { name: "CI", head_sha: sha } } })).toBe(`Merge queue: CI ended on ${sha}`);
     // missedWakes tells a run replaced while it waited from one served by its bases job's name.
     expect(job("bases")).toMatch(/^ {4}name: Bases with a train$/m);
     expect(name({ event_name: "push", ref_name: "dev", event: {} })).toBe("Merge queue: push to dev");

@@ -1,8 +1,9 @@
 name: Merge queue
-# A run woken by CI (or by queue-label.yml's run, named the same) carries that run's head in its name: a run that
+# A run woken by CI, or by a label (queue-label.yml's run ending), carries that run's head in its name: a run that
 # replaced it in the `bases` group serves it too (missedWakes in the script).
 run-name: >-
-  ${{ github.event_name == 'workflow_run' && format('Merge queue: CI ended on {0}', github.event.workflow_run.head_sha) ||
+  ${{ github.event_name == 'workflow_run' && github.event.workflow_run.name == 'Queue label' && format('Merge queue: label on {0}', github.event.workflow_run.head_sha) ||
+  github.event_name == 'workflow_run' && format('Merge queue: CI ended on {0}', github.event.workflow_run.head_sha) ||
   github.event_name == 'push' && format('Merge queue: push to {0}', github.ref_name) || 'Merge queue' }}
 
 # Runs the merge train (tools/scripts/merge-train.mjs): pull requests labelled `queue` land on their base (dev or an
@@ -119,14 +120,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BASE: ${{ inputs.base }}
-          # The head commit of the CI run that woke this run, when one did. Most CI runs end on a pull request that is
+          # The head commit of the CI run (or the label's run) that woke this run, when one did. Most CI runs end on a pull request that is
           # not in line (a draft still worked on, a ready one before `queue`): the train can do nothing with those, so
           # only the bases where this commit is the head of a queued pull request or of a batch, or the base's own tip
           # (its CI on a push, which a held batch waits on), are listed, and with none the train job is skipped. A head
           # pushed after `queue` waits for its own CI run, or the schedule.
           WOKEN: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
           # This run, among the workflow's runs: the ones that waited in the group and were replaced since the last
-          # one that ran are served here too, the heads their names carry (every base for one not woken by CI).
+          # one that ran are served here too, the heads their names carry (every base for one woken by neither CI nor a label).
           RUN_ID: ${{ github.run_id }}
         # The assignment on its own line, so a failing --list-bases fails this step (inside `echo` it would not).
         run: |

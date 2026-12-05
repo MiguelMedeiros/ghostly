@@ -2335,13 +2335,13 @@ const COMMIT = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 
 /**
  * The bases with a train to run: `dev` and `epic/<name>` branches with a queued pull request or a batch open. `woken`:
- * the head commit of the CI run that woke the workflow, when one did. Then only the bases where that commit is the head
- * of a queued pull request or of a batch, or the base's own tip (`tips`: each base's tip): the only CI runs that move a
- * train. The base's own CI ending is what a red batch or lone pull request held for it waits on (HOLD in `tick`, which
- * holds only on the tip). A run on a pull request that is not in line (a draft still worked on, a ready one before
- * `queue`) or on a head a push has replaced moves nothing, and the `queue` label wakes the train by itself when it is
- * added. Anything that is not a commit id is no `woken`. A batch counts by its shape here (the train's login is not
- * known yet): the run itself ignores one another login opened.
+ * the head commit of the CI run (or the label's run) that woke the workflow, when one did. Then only the bases where
+ * that commit is the head of a queued pull request or of a batch, or the base's own tip (`tips`: each base's tip): the
+ * only CI runs that move a train. The base's own CI ending is what a red batch or lone pull request held for it waits on
+ * (HOLD in `tick`, which holds only on the tip). A run on a pull request that is not in line (a draft still worked on, a
+ * ready one before `queue`) or on a head a push has replaced moves nothing; adding `queue` wakes it with the pull
+ * request's head (the label's run). Anything that is not a commit id is no `woken`. A batch counts by its shape here
+ * (the train's login is not known yet): the run itself ignores one another login opened.
  */
 export const trainBases = (pulls, woken, tips = {}) => {
   const heads = [woken ?? []].flat().filter((w) => COMMIT.test(w));
@@ -2363,16 +2363,16 @@ export const listBases = async (gh, woken, runId) => {
   return trainBases(pulls, heads, tips);
 };
 
-/** The name merge-queue.yml gives a run woken by CI: it carries that CI run's head. */
-const WAKE_NAME = /^Merge queue: CI ended on ([0-9a-f]{40}(?:[0-9a-f]{24})?)$/;
+/** The names merge-queue.yml gives a run woken by CI or by a label (queue-label.yml's run): they carry that run's head. */
+const WAKE_NAME = /^Merge queue: (?:CI ended|label) on ([0-9a-f]{40}(?:[0-9a-f]{24})?)$/;
 
 /**
  * The wakes the run `id` serves besides its own: the runs that waited in the `bases` job's group and were replaced
  * (cancelled) since the last run before it that ran that job. `runs`: the workflow's runs, newest first; `jobsOf(id)`:
  * a run's jobs. A run whose jobs were all skipped (`skipped`) never joined the group. A cancelled run whose bases job
  * ran to its end was served (its train job was replaced in its base's own group): the walk stops there; one whose jobs
- * say nothing counts as replaced, so no wake is lost. The heads of the CI runs that woke them, or null when one was not
- * woken by CI (a `queue` label, a person's push, the schedule, by hand): then every base. None when `id` is not among
+ * say nothing counts as replaced, so no wake is lost. The heads of the CI or label runs that woke them, or null when one
+ * was woken by neither (a person's push, the schedule, by hand): then every base. None when `id` is not among
  * `runs`.
  */
 export const missedWakes = async (runs, id, jobsOf) => {
