@@ -4,6 +4,7 @@ import type { PaymentRefusedNotice } from "@ghostly/browser/shared/types";
 import { LockScreenProvider } from "../../contexts/LockScreenContext";
 import { UpdateProvider } from "../../contexts/UpdateContext";
 import { errorText } from "../../lib/errorText";
+import { timeLeft } from "../../lib/fileStatus";
 import { refusedLine } from "../../lib/refusedLine";
 import { transportLineDetails, type TransportEntry } from "../../lib/transportEvents";
 import { saveSession } from "../../lib/storage";
@@ -133,6 +134,19 @@ describe("a counted string said for 1, in every language", () => {
     const t = translateWith(LOCALES[language], language);
     const said = SAID_FOR_ONE.map(([key, params]) => t(key as "chat.jump.count", params));
     expect(said).toEqual(SAID_FOR_ONE.map(([, , one]) => one[language]));
+  });
+
+  // A file, video or voice note on its way (fileStatus.ts timeLeft): 60-89 s left round to a minute, an hour left is 1 h.
+  const LEFT_FOR_ONE: Record<(typeof SINGULAR_AT_ONE)[number], readonly [minute: string, hour: string, two: string]> = {
+    es: ["queda 1 min", "queda 1 h", "quedan 2 min"],
+    fr: ["1 min restante", "1 h restante", "2 min restantes"],
+    it: ["1 min rimanente", "1 h rimanente", "2 min rimanenti"],
+    pt: ["1 min restante", "1 h restante", "2 min restantes"],
+  };
+
+  it.each(SINGULAR_AT_ONE)("%s: a file with a minute or an hour left says it in the singular, 2 minutes in the plural", (language) => {
+    const t = translateWith(LOCALES[language], language);
+    expect([timeLeft(75, t), timeLeft(3600, t), timeLeft(120, t)]).toEqual(LEFT_FOR_ONE[language]);
   });
 
   it("French still says each of them for 2 in the plural", () => {
