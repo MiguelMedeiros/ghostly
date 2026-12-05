@@ -133,6 +133,23 @@ describe("the balance of a Lightning card whose node answers", () => {
     expect(hour).toHaveLength(240);
     expect(lightning.view.balance).toBe(400_000);
   }, 120_000);
+
+  // LND's readBalance() does not check the macaroon's balance scope (info() did): only the service's guard keeps a card
+  // without it from asking for a balance it may not read, and showing that refusal, every 15 s.
+  it("LND without the balance scope: never asks for the balance", async () => {
+    const at = lndNode();
+    const descriptor = { ...lnd, create: async () => new LndLightning(at.transport, { receive: true, send: true, balance: false }) };
+    const lightning = new LightningService("testnet", () => [cashuMint, descriptor], host, events(), CASHU_MINT_SOURCE);
+    services.push(lightning);
+    await lightning.start();
+    await lightning.sources.set("lnd", { url: "https://127.0.0.1:1", macaroon: MACAROON });
+    await lightning.recover();
+    await advance(1000);
+    expect(lightning.view).toMatchObject({ providerId: "lnd", status: "ready" });
+    await advance(HOUR);
+    expect(at.requests.filter((p) => p === "/v1/balance/channels")).toHaveLength(0);
+    expect(lightning.view.error).toBeUndefined();
+  }, 120_000);
 });
 
 describe("the balance of a Lightning card whose node stops answering", () => {
