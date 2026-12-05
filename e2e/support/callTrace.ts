@@ -30,6 +30,17 @@ export async function watchLink(host: EngineHost): Promise<void> {
   await inEngine(host, `(${recordConnections})(); (${recordLinkTrace})()`);
 }
 
+/**
+ * `watchLink` for a web page, from each of its loads on too (opening a group's link loads the page again), with the
+ * engine's join trace (packages/browser/src/engine/joinTrace.ts) in the same lines: a group's entry session and edges,
+ * step by step. `linkTrace` reads them back.
+ */
+export async function watchPageLink(page: Page): Promise<void> {
+  const source = `globalThis.__ghostlyJoinTrace = true; (${recordConnections})(); (${recordLinkTrace})()`;
+  await page.addInitScript(source);
+  await page.evaluate(source);
+}
+
 /** The chat link's connections and link trace since `watchLink`, as text. */
 export async function linkTrace(host: EngineHost): Promise<string> {
   return inEngine<string>(host, `(async () => [await (${readConnections})(), "link trace:", ...(globalThis.__linkLines ?? ["(none)"])].join("\\n"))()`);
@@ -107,7 +118,7 @@ function recordConnections(): void {
   } as typeof RTCPeerConnection;
 }
 
-/** The engine's link trace lines (`[ghostly:link] …`), kept in memory rather than printed. */
+/** The engine's link trace lines (`[ghostly:link] …`), and its join trace's when on (`join …`), kept in memory rather than printed. */
 function recordLinkTrace(): void {
   const w = globalThis as unknown as { __linkLines?: string[]; __ghostlyLinkTrace?: boolean };
   if (w.__linkLines) return;
@@ -115,8 +126,8 @@ function recordLinkTrace(): void {
   const debug = console.debug.bind(console);
   console.debug = (...args: unknown[]) => {
     const [first] = args;
-    if (typeof first === "string" && first.startsWith("[ghostly:link] ")) {
-      lines.push(first.slice(15));
+    if (typeof first === "string" && (first.startsWith("[ghostly:link] ") || first.startsWith("[ghostly:join] "))) {
+      lines.push(first.startsWith("[ghostly:join] ") ? `join ${first.slice(15)}` : first.slice(15));
       if (lines.length > 3000) lines.splice(0, 1000);
       return;
     }
