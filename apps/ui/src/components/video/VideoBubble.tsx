@@ -464,7 +464,7 @@ export function VideoBubble({ file, sender, peerName: named }: { file: ChatFile;
         <p className={`chat-text-media-line m-0 mt-1 px-1 ${problem === "not-yet" ? "text-text-primary/75" : "text-danger-ink"}`} role={problem === "not-yet" ? undefined : "alert"} data-testid="video-problem">
           {problemText}{" "}
           {(problem === "unsupported" || problem === "too-large" || problem === "no-room" || (!playable && ready)) && (
-            <button type="button" data-testid="video-download" onClick={save} className="underline text-inherit bg-transparent border-none p-0 cursor-pointer">{t("chat.message.download")}</button>
+            <button type="button" data-testid="video-download" onClick={save} className="tap-target underline text-inherit bg-transparent border-none p-0 cursor-pointer">{t("chat.message.download")}</button>
           )}
         </p>
       )}
