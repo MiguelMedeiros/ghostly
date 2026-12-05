@@ -25,7 +25,7 @@ import { forgetPosition, holdPlayback, playingFrom, rememberPosition, remembered
 import { decodeToWav } from "../../lib/voiceDecode";
 import { followSpeaker } from "../../lib/mediaDevices";
 import { claimMediaSession, mediaSessionPosition, mediaSessionState, releaseMediaSession, type MediaSessionPlayer } from "../../lib/mediaSession";
-import { FORCED_EDGE, ProgressRing, RoundRetry, WhyButton, WhyText } from "../chat/RoundRetry";
+import { FORCED_EDGE, ProgressRing, RefusalSaid, RoundRetry, WhyButton, WhyText } from "../chat/RoundRetry";
 import { NAME, withName } from "../apps/aroundName";
 import { PROGRESS_STEP_MS, Waveform } from "./Waveform";
 import "./voice.css";
@@ -489,6 +489,7 @@ export function VoiceBubble({ file, sender, peerName: named, timestamp }: { file
       data-played={played ? "true" : "false"}
       style={{ ["--voice-fill" as string]: sender === "me" ? "var(--color-text-primary)" : "var(--color-accent-hover)" }}
     >
+      <RefusalSaid text={actionError} testId="voice-refusal-said" />
       <div className="flex items-center gap-1.5">
         {canRetry ? (
           <RoundRetry danger busy={busy} testId="voice-retry" label={t("chat.message.retry")} hint={t("chat.file.notSentHint")}
