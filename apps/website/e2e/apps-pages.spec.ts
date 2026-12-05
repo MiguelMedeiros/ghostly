@@ -195,7 +195,9 @@ test.describe("once the released Ghostly has Apps", () => {
     // The publisher's description, under a heading that says whose words they are, after every block of Ghostly's own:
     // drawn first, a line like "✓ Verified by Ghostly, no internet" read as the site's, above the permissions.
     const description = main.getByRole("region", { name: "From the publisher" });
-    await expect(description.locator("p")).toHaveText(["A test app for the site's store pages.", "Two players, one board, moves sent over the chat."]);
+    // One paragraph: its lines are one line break apart, not a blank line (lib/appDescription.ts).
+    await expect(description.locator("p")).toHaveCount(1);
+    expect(await description.locator("p").innerText()).toBe("A test app for the site's store pages.\nTwo players, one board, moves sent over the chat.");
     await expect(description.locator("p").first()).toHaveAttribute("dir", "auto");
     const blocks = await main.locator(".ap-main > .ap-block").evaluateAll((els) => els.map((el) => el.getAttribute("aria-labelledby")));
     expect(blocks).toEqual(["ap-can", "ap-runs", "ap-install", "ap-from"]);
@@ -252,6 +254,14 @@ test.describe("once the released Ghostly has Apps", () => {
     await expect(main.locator(".ap-facts dt", { hasText: "What's new" }).locator("+ dd")).toHaveAttribute("dir", "auto");
     expect(await main.locator(".ap-steps li").nth(2).textContent()).toContain("Find \u2068Test Chess\u2069,");
     expect(await main.locator(".ap-side p.note").last().textContent()).toBe("Listed by \u2068Test Store\u2069, reviewed by its maintainers.");
+  });
+
+  test("a full-screen app's last install step opens it from Apps, with no chat to pick", async ({ page }) => {
+    // Apps opens a `full` app alone, with no chat picker (apps/ui pages/Apps.tsx `open`); a `chat` one asks for a chat.
+    await page.goto(`${LIVE}/apps/${NOTES}`);
+    await expect(page.locator("main .ap-steps li").last()).toHaveText("Press Open: it opens full screen, on its own. From a chat, start it from Apps there.");
+    await page.goto(`${LIVE}/apps/${CHESS}`);
+    await expect(page.locator("main .ap-steps li").last()).toHaveText("Press Open and pick a chat, or start it from Apps in a chat. It runs with your contact, live.");
   });
 
   test("an app with the internet permission says so, and one without an icon shows its letter", async ({ page, request }) => {
@@ -385,7 +395,7 @@ test.describe("once the released Ghostly has Apps", () => {
     // steps' grid to the word, and every step ran past the screen's edge, where the page clips it.
     const title = "W".repeat(40);
     await page.goto(LIVE + `/apps/${CHESS}`);
-    const step = apps.app.install.steps(title, "jmbf dj6x dr6m p3op", APPS_RELEASE)[2];
+    const step = apps.app.install.steps(title, "jmbf dj6x dr6m p3op", APPS_RELEASE, "chat")[2];
     await page.locator(".ap-steps li").nth(2).evaluate((el, text) => { el.textContent = text; }, step);
     // The text's own edge: a block keeps its box while the words in it run past.
     const rights = await page.locator(".ap-steps li").evaluateAll((items) =>
