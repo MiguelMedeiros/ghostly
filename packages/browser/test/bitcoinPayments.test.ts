@@ -195,6 +195,36 @@ it("one transaction is one received payment: the same receipt under new payment 
   expect(sent.map((s) => s.frame), "the contact is told again that it is paid").toEqual(Array(6).fill({ id: "r1", ok: true }));
 });
 
+it("the money of a paid request is claimed for the others, and a request's own txid only for the others", async () => {
+  const createdAt = Date.now(), tx = (c: string) => c.repeat(64);
+  const [a, b, c] = [target(), target(), target()];
+  seed("payments", [
+    { id: "r1", linkId: "l", kind: "request", direction: "out", amount: 1_000, unit: "sat", state: "pending", createdAt, target: a },
+    { id: "r2", linkId: "l", kind: "request", direction: "out", amount: 1_000, unit: "sat", state: "pending", createdAt, target: b, txid: tx("e") },
+    { id: "r3", linkId: "l", kind: "request", direction: "out", amount: 1_000, unit: "sat", state: "pending", createdAt, target: c },
+    { id: "paid", linkId: "l", kind: "request", direction: "out", amount: 1_000, unit: "sat", state: "settled", createdAt, target: target(), txid: tx("f") },
+  ]);
+  const claimed: Record<string, string[]> = {};
+  const { desk } = setup({ received: async (t, _amount, set) => { claimed[t.address] = [...set].sort(); return t.address === a.address ? { txid: tx("a"), confirmations: 1 } : undefined; } });
+  await desk.start();
+  await desk.reconcileBitcoinReceipts();
+  expect(claimed).toEqual({ [a.address]: [tx("e"), tx("f")], [b.address]: [tx("a"), tx("f")], [c.address]: [tx("a"), tx("e"), tx("f")] });
+});
+
+it("a pass over 200 open requests reads the payments a few times, not once per request", async () => {
+  const createdAt = Date.now();
+  seed("payments", Array.from({ length: 200 }, (_, i) => ({ id: `r${i}`, linkId: "l", kind: "request", direction: "out", amount: 1_000, unit: "sat", state: "pending", createdAt, target: target(), ...(i % 2 ? { txid: i.toString(16).padStart(64, "0") } : {}) })));
+  const { desk, received } = setup();
+  await desk.start();
+  const book = (desk as unknown as { payments: Map<string, StoredPayment> }).payments;
+  const values = book.values.bind(book);
+  let walks = 0;
+  vi.spyOn(book, "values").mockImplementation(() => { walks++; return values(); });
+  await desk.reconcileBitcoinReceipts();
+  expect(received).toHaveBeenCalledTimes(200);
+  expect(walks).toBeLessThanOrEqual(2);
+});
+
 it("a contact's txid is no proof: with a Bitcoin Core source, a request settles only on a receive on its own address", async () => {
   const { BitcoinService } = await import("../src/engine/paymentAdapters/providers/bitcoinService");
   const { BitcoindOnchain, bitcoindRpc } = await import("../src/engine/paymentAdapters/providers/bitcoind");
