@@ -8,7 +8,9 @@ import { applySpeaker } from "../lib/mediaDevices";
 import { useI18n, type Translate, type TranslationKey } from "../contexts/I18nContext";
 import { listText } from "../lib/listText";
 import { useBackCloses, useTabTrap } from "../hooks/useDismiss";
+import { useFocusCameFrom } from "../hooks/useFocusCameFrom";
 import { useFocusKept } from "../hooks/useFocusKept";
+import { canTakeFocus } from "../lib/focus";
 import { initial } from "../lib/initial";
 import { fillNames } from "../lib/fillNodes";
 import { errorText } from "../lib/errorText";
@@ -353,7 +355,10 @@ function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggl
   useBackCloses(() => setMiniState(true), !mini);
   // Whole-screen, the focus comes into the call. Either way, what had it (Join call) has it back when the call goes
   // with the focus in it, as in the 1:1 call (CallOverlay): a Leave pressed by keyboard left it on the page's body.
+  // With another chat open, a private group's Join call is in the app's hidden holder and takes nothing: the place the
+  // focus came into the small window from (that chat's message field) has it.
   const opener = useRef<HTMLElement | null>(null);
+  const cameFrom = useFocusCameFrom(box);
   useEffect(() => {
     const active = document.activeElement as HTMLElement | null;
     if (box.current && !box.current.contains(active)) {
@@ -361,10 +366,10 @@ function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggl
       if (!mini) box.current.focus({ preventScroll: true });
     }
     return () => {
-      const before = opener.current;
-      if (before?.isConnected && (!document.activeElement || document.activeElement === document.body)) before.focus({ preventScroll: true });
+      const before = [opener.current, cameFrom.current].find(canTakeFocus);
+      if (before && (!document.activeElement || document.activeElement === document.body)) before.focus({ preventScroll: true });
     };
-  }, [mini, box]);
+  }, [mini, box, cameFrom]);
   // As in the 1:1 call: the device notice goes with the focus maybe on it, which goes to the Devices button it is about.
   useFocusKept(box, () => box.current?.querySelector<HTMLElement>("[data-testid=call-devices]") ?? null);
 
