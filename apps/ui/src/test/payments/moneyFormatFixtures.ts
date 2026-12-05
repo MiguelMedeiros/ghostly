@@ -41,10 +41,10 @@ export const GENESIS = {
 };
 
 const hexBytes = (hex: string) => Uint8Array.from(hex.match(/../g)!.map((b) => parseInt(b, 16)));
-const tu64 = (value: number) => { const out: number[] = []; for (let v = BigInt(value); v > 0n; v >>= 8n) out.unshift(Number(v & 0xffn)); return out; };
+const tu64 = (value: number | bigint) => { const out: number[] = []; for (let v = BigInt(value); v > 0n; v >>= 8n) out.unshift(Number(v & 0xffn)); return out; };
 
 /** A BOLT 12 offer with the fields given, written as a TLV stream in bech32 without a checksum. */
-export function bolt12Offer(fields: { chains?: (keyof typeof GENESIS)[]; amountMsat?: number; currency?: string | Uint8Array; description?: string; issuer?: string } = {}): string {
+export function bolt12Offer(fields: { chains?: (keyof typeof GENESIS)[]; amountMsat?: number | bigint; currency?: string | Uint8Array; description?: string; issuer?: string } = {}): string {
   const records: [number, number[]][] = [];
   if (fields.chains) records.push([2, fields.chains.flatMap((c) => [...hexBytes(GENESIS[c])])]);
   // A string as UTF-8, or the field's raw bytes (an empty or broken one).
