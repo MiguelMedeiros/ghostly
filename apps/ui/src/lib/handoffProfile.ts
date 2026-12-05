@@ -8,6 +8,7 @@ import { databaseName, dropMessageSpace, wrap, type StoredFile } from "@ghostly/
 import { bundleLength } from "@ghostly/browser/shared/appBundleLength";
 import { FILE_BYTES_STEP, SMALL_FILE_BYTES, digestText, dropFileSpace, fileBytes, fileBytesOf, type FileBytes, type FileBytesKind } from "@ghostly/browser/shared/fileBytes";
 import { fileSource, restoreHandoffBundle, writeProfileBackup, type FileSource } from "./profileBackup";
+import { atMost } from "./atMost";
 import { listDeviceRecords } from "@ghostly/browser/devices/store";
 import { databaseOfSpace, newSpace, pointProfile, profileOfDatabase, recoverProfilePointer } from "./profiles";
 import { dropWalletStorageOf, keysOfSpace } from "./profileData";
@@ -178,15 +179,6 @@ async function digestOf(source: FileSource): Promise<string> {
 
 /** How many files' sizes a move's listing asks file storage for at once. */
 const SIZE_READS = 16;
-
-/** `work` on each of `items`, at most `limit` at once; the answers in the items' order. */
-async function atMost<T, R>(limit: number, items: readonly T[], work: (item: T) => Promise<R>): Promise<R[]> {
-  const out = new Array<R>(items.length);
-  let next = 0;
-  const run = async () => { while (next < items.length) { const i = next++; out[i] = await work(items[i]!); } };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, run));
-  return out;
-}
 
 /** A profile's files with their bytes on this device, and the rest of it as one part. */
 function profileSource(database: string): HandoffSource {
