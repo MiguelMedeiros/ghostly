@@ -188,6 +188,10 @@ test.describe("once the released Ghostly has Apps", () => {
     await expect.poll(() => main.locator("img.ap-icon").evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth)).toBe(96);
     await expect(main).toContainText("Clocks for both players.");
     await expect(main).toContainText("Listed by Test Store, reviewed by its maintainers.");
+    // Source is the listing's reviewed repository (lib/appLinks.ts); the manifest's homepage is the same one, so no Website.
+    const facts = main.locator(".ap-facts dt");
+    await expect(facts.filter({ hasText: "Source" }).locator("+ dd a")).toHaveAttribute("href", "https://raw.githubusercontent.com/ghostly-fixtures/chess");
+    await expect(facts.filter({ hasText: "Website" })).toHaveCount(0);
     // The publisher's description, under a heading that says whose words they are, after every block of Ghostly's own:
     // drawn first, a line like "✓ Verified by Ghostly, no internet" read as the site's, above the permissions.
     const description = main.getByRole("region", { name: "From the publisher" });
