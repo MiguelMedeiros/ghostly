@@ -45,10 +45,14 @@ it.each([
   expect(readdirSync(join(dir, "profiles")).filter((entry) => entry.startsWith(".restoring-"))).toEqual([]);
 });
 
-it("answers a version 1 backup's name longer than the disk takes without the restore's hidden folder, and leaves no profile", async () => {
+it.each([
+  ["a file name of 300 bytes", "x".repeat(300)],
+  // Every name under 255 bytes, the whole path over the system's limit (1,024 bytes on macOS, 4,096 on Linux).
+  ["a path of 24 folders of 200 bytes", [...Array.from({ length: 24 }, (_, at) => String.fromCharCode(97 + at).repeat(200)), "f"].join("/")],
+])("answers a version 1 backup with %s without the restore's hidden folder, and leaves no profile", async (_, path) => {
   const dir = mkdtempSync(join(tmpdir(), "restore-damaged-v1-"));
-  const made = await backup(dir, ["x".repeat(300)]);
-  await expect(restoreProfile(dir, "back", made, PASS)).rejects.toMatchObject({ code: "bad_request", message: "A file name in this backup is too long for this file system (at most 255 bytes)" });
+  const made = await backup(dir, [path]);
+  await expect(restoreProfile(dir, "back", made, PASS)).rejects.toMatchObject({ code: "bad_request", message: "A file name or folder path in this backup is too long for this file system" });
   expect(existsSync(profilePaths(dir, "back").dir)).toBe(false);
   expect(readdirSync(join(dir, "profiles")).filter((entry) => entry.startsWith(".restoring-"))).toEqual([]);
 });
