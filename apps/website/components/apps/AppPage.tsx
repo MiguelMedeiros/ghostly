@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { Shell } from "@/components/site/Shell";
 import { APP_URL, NO_INTERNET, PERMISSIONS, VIEWS, apps, clientLabel } from "@/content/apps";
+import { descriptionParagraphs } from "@/lib/appDescription";
 import { ICON_DRAWN } from "@/lib/appIcon";
 import { appLinks } from "@/lib/appLinks";
 import { linkText } from "@/lib/linkText";
@@ -25,6 +26,7 @@ export function AppPage({ app, store }: { app: StoreApp; store: string }) {
     app.category && { label: t.category, value: app.category },
   ].filter((m): m is { label: string; value: string } => Boolean(m));
   const { source, website } = appLinks(app);
+  const description = descriptionParagraphs(app.description ?? "");
 
   return (
     <Shell>
@@ -106,14 +108,14 @@ export function AppPage({ app, store }: { app: StoreApp; store: string }) {
           {/* The publisher's own words, after Ghostly's (what it can do, the key to check), under a heading that says whose
               they are: first, a line like "✓ Verified by Ghostly, no internet" read as the site's, and 2000 characters of
               lines pushed the permissions far down. As the install screen draws it (apps/ui AppDescription). */}
-          {app.description && (
+          {description.length > 0 && (
             <section className="ap-block ap-description" aria-labelledby="ap-from">
               <h2 id="ap-from" className="h-card">
                 {t.fromPublisher}
               </h2>
-              {app.description.split(/\n+/).map((line, i) => (
+              {description.map((paragraph, i) => (
                 <p key={i} dir="auto">
-                  {line}
+                  {paragraph}
                 </p>
               ))}
             </section>
