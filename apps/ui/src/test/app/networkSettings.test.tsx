@@ -73,6 +73,11 @@ describe("Settings, Network: Pkarr relays", () => {
     await user.type(field, `${RELAYS.join("\n")}\nnot a url`);
     await user.click(screen.getByTestId("network-save"));
     expect(screen.getByTestId("network-error").textContent).toBe("Não é um endereço de relay: not a url");
+    // Two relays pasted on one line with a comma: one host that never resolves, the second relay lost.
+    await user.clear(field);
+    await user.type(field, `${RELAYS[0]}\nhttps://relay-a.example.org,https://relay-b.example.org`);
+    await user.click(screen.getByTestId("network-save"));
+    expect(screen.getByTestId("network-error").textContent).toBe("Não é um endereço de relay: https://relay-a.example.org,https://relay-b.example.org");
     expect(screen.queryByTestId("network-saved")).toBeNull();
     expect(engine.callsTo("updateSettings")).toEqual([]);
     // Fixed, it saves.
