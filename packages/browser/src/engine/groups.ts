@@ -193,6 +193,8 @@ export interface GroupsHost {
    * `waiting` (for its message, or for room) or `dropped` is not counted as taken (`MeshHubs.tookReaction`).
    */
   groupReaction?(groupId: string, member: string, reaction: WireReaction): Promise<ReactionOutcome | void> | ReactionOutcome | void;
+  /** Whether a member's reaction to that message, with that number or a higher one, still waits (for its message, or for room). */
+  groupReactionWaits?(groupId: string, member: string, reaction: WireReaction): boolean;
   /** A signal for this side's session in a group's call without a call node (WISP 603), from a member in it, its SDP checked. */
   groupCallSignal?(groupId: string, signal: GroupP2PCallSignalIn): void;
   /** "Hide my IP from contacts": a group call's signals carry relay candidates alone. Absent: off. */
@@ -3127,11 +3129,12 @@ export class Groups {
     } else {
       if (!this.hubs.enabled) return;
       // Each hub I keep an edge with passes the same reaction on: a copy no newer than what I took of that member and
-      // message, or than one being taken now, changes nothing, and is dropped before its signature costs a check. Any
-      // other is checked first.
+      // message, or than one being taken now or still waiting, changes nothing, and is dropped before its signature
+      // costs a check. Any other is checked first.
       const said = readReaction(raw);
       if (!said || typeof raw.k !== "string" || !this.hubs.newerReaction(groupId, raw.k, said)) return;
       if ((this.reactionsTaking.get(`${groupId} ${raw.k} ${said.id}`) ?? -Infinity) >= said.n) return;
+      if (this.host.groupReactionWaits?.(groupId, raw.k, said)) return;
       const signed = session.signedReaction(raw);
       if (!signed) return;
       member = signed.member; reaction = signed.reaction;

@@ -41,6 +41,7 @@ async function setup() {
   const hooks = (p: Peer) => ({
     // As `GroupOps.receiveGroupReaction`.
     groupReaction: (g: string, member: string, r: WireReaction) => stores.get(p)!.receiveInGroup(`group:${g}`, member, r),
+    groupReactionWaits: (g: string, member: string, r: WireReaction) => stores.get(p)!.waits(`group:${g}`, member, r),
   });
   const admin = world.add("admin", hooks, { staysOnline: true });
   const id = await admin.groups.create("Reactions", "mesh");
@@ -115,5 +116,31 @@ describe("a member's reaction taken through hubs", () => {
     await pass(early);
     expect(checks).toHaveBeenCalledTimes(1);
     expect(shown(7)).toMatchObject({ e: "👍", n: 3 });
+  }, 180_000);
+
+  it("a hub's copy of one still waiting for its message, or for room, is dropped before its signature is checked", async () => {
+    const { world, taker, message, pass, shown } = await setup();
+    const checks = vi.spyOn(GroupSession.prototype, "signedReaction");
+    // Reactions to messages not here: each hub says them again as an edge to it opens, while the first copies wait.
+    const early = Array.from({ length: 5 }, (_, i) => ({ id: message(200 + i).id, e: "👍", n: 1 }));
+    for (let copy = 0; copy < 4; copy++) for (const r of early) await pass(r);
+    expect(checks).toHaveBeenCalledTimes(early.length);
+    // One past the window waits for room: its copies change nothing either.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    for (let i = 0; i < REACTION_LIMITS.receive; i++) {
+      taker.messages.push(message(i));
+      await pass({ id: message(i).id, e: "🎉", n: 1 });
+    }
+    checks.mockClear();
+    taker.messages.push(message(300));
+    const held = { id: message(300).id, e: "🎉", n: 2 };
+    for (let copy = 0; copy < 3; copy++) await pass(held);
+    expect(checks).toHaveBeenCalledTimes(1);
+    // A newer number is not a copy: it is checked.
+    await pass({ ...held, n: 3 });
+    expect(checks).toHaveBeenCalledTimes(2);
+    await world.run(REACTION_LIMITS.windowMs + 1_000);
+    await vi.advanceTimersByTimeAsync(REACTION_LIMITS.windowMs + 1_000);
+    expect(shown(300)).toMatchObject({ e: "🎉", n: 3 });
   }, 180_000);
 });
