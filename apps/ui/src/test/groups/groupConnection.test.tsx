@@ -215,6 +215,41 @@ describe("GroupConnection: the popover lists every member's edge", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Go online before reconnecting");
   });
 
+  it("drops a failed Retry now's error once that member is back by themselves, and only then", async () => {
+    const { user, engine, rerender } = await open(active([me, alice({ state: "waiting" }), bob({ state: "waiting" })]));
+    engine.on("connect", () => { throw new Error("You are offline. Go online before reconnecting."); });
+    await user.click(screen.getAllByTestId("group-connection-reconnect")[1]);
+    expect(engine.callsTo("connect")).toEqual([{ linkId: "edge-b" }]);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Go online before reconnecting");
+    // Closed. Another member coming back says nothing of Bob's: his error stays, as he is still down.
+    await user.keyboard("{Escape}");
+    rerender(<GroupConnection group={active([me, alice(), bob({ state: "waiting" })])} />);
+    await user.click(screen.getByTestId("group-connection-options"));
+    expect(screen.getByRole("alert")).toHaveTextContent("Go online before reconnecting");
+    // Bob back by himself, the popover closed: opened again, it says everyone is reachable and no alert.
+    await user.keyboard("{Escape}");
+    rerender(<GroupConnection group={active([me, alice(), bob()])} />);
+    await user.click(screen.getByTestId("group-connection-options"));
+    expect(header()).toMatchObject({ kind: "connected", popover: "2 of 2 reachable" });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("group-connection-error")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["reached through a hub", () => [me, alice(), member({ key: BOB, nick: "Bob", online: true, viaHub: true, edge: edge({ linkId: "edge-b", state: "waiting", lastSeenAt: 0 }) })]],
+    ["gone from the list", () => [me, alice()]],
+  ])("drops a failed Retry now's error once that member is %s", async (_, members) => {
+    const { user, engine, rerender } = await open(active([me, alice(), bob({ state: "waiting" })]));
+    engine.on("connect", () => { throw new Error("You are offline. Go online before reconnecting."); });
+    await user.click(screen.getByTestId("group-connection-reconnect"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Go online before reconnecting");
+    await user.keyboard("{Escape}");
+    rerender(<GroupConnection group={active(members())} />);
+    await user.click(screen.getByTestId("group-connection-options"));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("group-connection-error")).not.toBeInTheDocument();
+  });
+
   it("keeps the keyboard in the panel while Retry now works, and on the member's row once they are back", async () => {
     const group = active([me, alice(), bob({ state: "waiting" })]);
     const { user, engine, rerender } = await open(group);
