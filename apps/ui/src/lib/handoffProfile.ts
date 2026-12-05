@@ -2,12 +2,11 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import type { AppManifest, DeviceKind } from "@ghostly/core";
 import type { HandoffFile, HandoffSource, HandoffStaging, HandoffStagingHost } from "@ghostly/browser/devices/handoff";
 import type { HandoffProfileHost } from "@ghostly/browser/devices/handoffHost";
-import { memorySink } from "@ghostly/browser/backup/stream";
 import { databaseExists } from "@ghostly/browser/backup/database";
 import { databaseName, dropMessageSpace, wrap, type StoredFile } from "@ghostly/browser/shared/idb";
 import { bundleLength } from "@ghostly/browser/shared/appBundleLength";
 import { FILE_BYTES_STEP, SMALL_FILE_BYTES, digestText, dropFileSpace, fileBytes, fileBytesOf, type FileBytes, type FileBytesKind } from "@ghostly/browser/shared/fileBytes";
-import { fileSource, restoreHandoffBundle, writeProfileBackup, type FileSource } from "./profileBackup";
+import type { FileSource } from "./profileBackup";
 import { atMost } from "./atMost";
 import { listDeviceRecords } from "@ghostly/browser/devices/store";
 import { databaseOfSpace, newSpace, pointProfile, profileOfDatabase, recoverProfilePointer } from "./profiles";
@@ -177,6 +176,9 @@ async function digestOf(source: FileSource): Promise<string> {
   return digestText(hash.digest());
 }
 
+/** Loaded when a move reads files, writes a handoff bundle or restores one, so profileBackup stays out of the first load. */
+const loadBackup = () => import("./profileBackup");
+
 /** How many files' sizes a move's listing asks file storage for at once. */
 const SIZE_READS = 16;
 
@@ -198,7 +200,9 @@ function profileSource(database: string): HandoffSource {
     const withBytes = rows.map((row) => ({ ...row, ...state.get(row.id) }) as StoredFile).filter((file) => file.blob || file.bytes);
     // Each size is a round trip to file storage (the OPFS worker, Desktop's IPC): one at a time, 1,000 files took about 2 s
     // in Chromium at Move, at pass 1 and again at pass 2 while this device is frozen; 16 at a time, 0.35 s (bug hunt, 2026-12-04).
-    const sources = await atMost(SIZE_READS, withBytes, (file) => fileSource(file, database, false, async () => peer).catch(() => null));
+    const sources = withBytes.length
+      ? await loadBackup().then(({ fileSource }) => atMost(SIZE_READS, withBytes, (file) => fileSource(file, database, false, async () => peer).catch(() => null)))
+      : [];
     for (const [i, file] of withBytes.entries()) {
       const source = sources[i];
       if (!source) continue;
@@ -243,6 +247,10 @@ function profileSource(database: string): HandoffSource {
     },
     async bundle() {
       if (databaseName() !== database) throw new Error("Only the profile this page runs is handed over");
+      const [{ memorySink }, { writeProfileBackup }] = await Promise.all([
+        import("@ghostly/browser/backup/stream"),
+        loadBackup(),
+      ]);
       const sink = memorySink();
       await writeProfileBackup(sink, { passphrase: null, handoff: true });
       return sink.bytes();
@@ -310,7 +318,7 @@ async function copyHeldFile(db: IDBDatabase, id: string, to: FileBytes, file: Ha
     if (await to.link(db.name, id, file.id).then(same, () => false).catch(() => false)) return false;
     await to.remove(file.id).catch(() => {});
   }
-  const source = stored ? await fileSource(stored, db.name, false, async () => db) : null;
+  const source = stored ? await (await loadBackup()).fileSource(stored, db.name, false, async () => db) : null;
   if (!source) throw new Error("The file is not on this device");
   await copyFrom(source, to, file);
   return false;
@@ -474,7 +482,7 @@ class Staging implements HandoffStaging {
 
   async restore(bundle: Uint8Array, staged: HandoffFile[]): Promise<void> {
     await this.dropRest();
-    await restoreHandoffBundle(bundle, this.ns);
+    await (await loadBackup()).restoreHandoffBundle(bundle, this.ns);
     // Each file's record points at the bytes staged for it: a small one holds them whole, a large one in file storage.
     const store = await spaceFiles(this.database);
     const kind = (await fileBytes()).kind;
