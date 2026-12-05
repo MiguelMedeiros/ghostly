@@ -100,7 +100,8 @@ interface Chat {
   rewrite?: ReturnType<typeof setTimeout>;
 }
 
-interface Speed { bytes: number; at: number; rate: number }
+/** A transfer's speed: its last sample, when its bytes last moved, and the time between their moves (`speedQuietMs`). */
+interface Speed { bytes: number; at: number; rate: number; moved: number; gap?: number }
 
 type FileStateFields = Parameters<typeof fileStore.patch>[1];
 
@@ -130,12 +131,16 @@ const SAVE_EVERY_MS = 2_000;
 const elapsed = () => performance.now();
 
 /**
- * A file whose bytes have not moved for this long, or for four confirms at the speed it showed when that is longer,
- * shows no speed (nor time left) until they move again. Its speed is taken only when they move: a path gone quiet kept
- * the last one, "9.4 MB/s · 20 s left", until the file read as stuck a minute later.
+ * A file whose bytes have not moved for this long, or for four of the gaps it showed between their moves when that is
+ * longer (never half the stall minute), shows no speed (nor time left) until they move again. Its speed is taken only
+ * when they move: a path gone quiet kept the last one, "9.4 MB/s · 20 s left", until the file read as stuck a minute
+ * later. The gaps are measured, not read from the speed: a slow path confirms every chunk (`FILE_LIMITS.ackWaitMs`), not
+ * every `ackEveryBytes`, and a window taken from that kept "5 kB/s · 9 min left" up to the stall minute.
  */
 const SPEED_QUIET_MS = 5_000;
-const speedQuietMs = (rate: number) => Math.max(SPEED_QUIET_MS, 4 * FILE_LIMITS.ackEveryBytes * 1_000 / rate);
+const speedQuietMs = (speed: Speed) => Math.min(FILE_LIMITS.stallMs / 2, Math.max(SPEED_QUIET_MS, 4 * (speed.gap ?? 0)));
+/** Moves closer than this are one burst: the gap after it counts, not the ones inside it. */
+const MOVE_GAP_MIN_MS = 500;
 
 /** A transfer's state the database refused is written again this often, until it goes (`FileDesk.save`). */
 const REWRITE_AFTER_MS = 5_000;
@@ -825,15 +830,20 @@ export class FileDesk {
       const now = elapsed(), last = this.speeds.get(id);
       // Its first sample counts from bytes that moved: a show while it waits (the stall check, a session saying where it
       // stands) would make that sample span the quiet time, "6.7 kB/s · ~4 h left" on a 200 kB/s link.
-      if (!last) { if (progress) this.speeds.set(id, { bytes: transferred, at: now, rate: 0 }); }
-      else if (now - last.at >= 500) {
-        const rate = Math.max(0, (transferred - last.bytes) * 1000 / (now - last.at));
-        this.speeds.set(id, { bytes: transferred, at: now, rate: last.rate ? last.rate * 0.6 + rate * 0.4 : rate });
+      if (!last) { if (progress) this.speeds.set(id, { bytes: transferred, at: now, rate: 0, moved: now }); }
+      else {
+        const gap = now - last.moved;
+        if (progress && gap >= MOVE_GAP_MIN_MS) last.gap = last.gap ? last.gap * 0.6 + gap * 0.4 : gap;
+        if (progress) last.moved = now;
+        if (now - last.at >= 500) {
+          const rate = Math.max(0, (transferred - last.bytes) * 1000 / (now - last.at));
+          this.speeds.set(id, { ...last, bytes: transferred, at: now, rate: last.rate ? last.rate * 0.6 + rate * 0.4 : rate });
+        }
       }
-      const rate = this.speeds.get(id)?.rate ?? 0, movedAt = this.moved.get(id)?.at ?? now;
+      const speed = this.speeds.get(id), movedAt = this.moved.get(id)?.at ?? now;
       // Gone quiet: no speed, and the next one is taken afresh once the bytes move again.
-      if (rate && now - movedAt >= speedQuietMs(rate)) this.speeds.delete(id);
-      else if (rate) { view.rate = rate; this.checkSpeed(linkId, id, movedAt + speedQuietMs(rate) - now); }
+      if (speed?.rate && now - movedAt >= speedQuietMs(speed)) this.speeds.delete(id);
+      else if (speed?.rate) { view.rate = speed.rate; this.checkSpeed(linkId, id, movedAt + speedQuietMs(speed) - now); }
     } else this.speeds.delete(id);
     if (view.stage === "asking" && record.direction === "in") { this.asking.add(id); view.room = this.deps.transfers.get(id)?.room; void this.rooms(); }
     // Taken, asked about or not (first seen under way): the offers still waiting show the room it will use.
@@ -911,9 +921,9 @@ export class FileDesk {
     clearTimeout(armed?.timer);
     const check = setTimeout(() => {
       this.speedChecks.delete(id);
-      const view = this.deps.transfers.get(id), rate = this.speeds.get(id)?.rate, movedAt = this.moved.get(id)?.at;
-      if (!view?.rate || !rate || movedAt === undefined) return;
-      const left = movedAt + speedQuietMs(rate) - elapsed();
+      const view = this.deps.transfers.get(id), speed = this.speeds.get(id), movedAt = this.moved.get(id)?.at;
+      if (!view?.rate || !speed?.rate || movedAt === undefined) return;
+      const left = movedAt + speedQuietMs(speed) - elapsed();
       if (left > 0) return this.checkSpeed(linkId, id, left);
       this.speeds.delete(id);
       const quiet = { ...view };
