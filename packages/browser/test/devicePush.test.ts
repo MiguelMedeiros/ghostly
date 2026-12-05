@@ -250,6 +250,9 @@ describe("a device wake-up", () => {
       for (let i = 0; i < 2; i++) expect(await post(mozilla, "https://push-relay.example/")).toBe(201);
       await expect(post(apple)).rejects.toThrow(TypeError);
       expect(asked).toEqual(["updates.push.services.mozilla.com", "push-relay.example", "updates.push.services.mozilla.com", "push-relay.example", "web.push.apple.com"]);
+      // An endpoint that is no URL still reaches the relay once the page's own post is refused.
+      vi.mocked(fetch).mockImplementationOnce(async () => { throw new TypeError("Failed to parse URL"); });
+      expect(await post("not a url", "https://push-relay.example/")).toBe(201);
     } finally { vi.unstubAllGlobals(); }
   });
 });

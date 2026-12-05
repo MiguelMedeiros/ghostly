@@ -239,6 +239,11 @@ function relayErrorText(body: unknown): string | undefined {
  */
 const relayFirst = new Set<string>();
 
+/** A push endpoint's origin; an endpoint that is no URL is its own (`fetch` refuses it, and the relay is asked as before). */
+function serviceOf(url: string): string {
+  try { return new URL(url).origin; } catch { return url; }
+}
+
 /**
  * Posts a push: the host's way (Desktop and the CLI post it themselves), or `fetch`, then the person's push relay when
  * a page may not post it (the push services answer without CORS); straight to the relay for a service in `relayFirst`.
@@ -250,7 +255,7 @@ export async function postPush(request: PushRequest, options: { pushSend?: (requ
   if (options.pushSend) return options.pushSend(request);
   const quiet = { credentials: "omit", referrerPolicy: "no-referrer", redirect: "error" } as const;
   const { relay } = options;
-  const service = new URL(request.url).origin;
+  const service = serviceOf(request.url);
   // What this page's own post threw (the relay's refusal carries it as its cause); none when it went to the relay first.
   let direct: unknown;
   if (!relay || !relayFirst.has(service)) {
