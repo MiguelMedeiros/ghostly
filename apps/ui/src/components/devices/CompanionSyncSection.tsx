@@ -287,6 +287,9 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
 
   return (
     <Section ref={box} title={t("devices.companion.title")} testId="profile-companion">
+      {/* A sync done, said: its notice has no role. Mounted before it, first in the card (a last child would draw a line
+          under the one before it). */}
+      <p role="status" className="sr-only" data-testid="companion-sync-said">{syncDone ? t("devices.companion.syncDone") : ""}</p>
       <Row
         label={t("devices.companion.lead")}
         hint={t("devices.companion.leadHint")}
