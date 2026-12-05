@@ -52,7 +52,9 @@ export function BitcoinWalletPanel({ wallet, state }: { wallet: WalletPlatform; 
   const ready = bt?.status === "ready";
   // On-chain Bitcoin goes through its network's source: a Testnet wallet's coins are test sats.
   const unit = satsIn(t, state.mode === "testnet" ? "testnet" : "mainnet");
-  const intents = (state.intents ?? []).filter((i) => i.method === "bitcoin" && i.id !== review?.id);
+  // The reviewed payments with something left to do or read, as Cashu's: a settled one is in the on-chain history, and
+  // a cancelled one moved nothing. Reviews are kept for good, so listing every one grew a button per payment ever made.
+  const intents = (state.intents ?? []).filter((i) => i.method === "bitcoin" && i.id !== review?.id && i.state !== "settled" && i.state !== "cancelled");
 
   return (
     <div className="space-y-6" data-testid="bitcoin-wallet">

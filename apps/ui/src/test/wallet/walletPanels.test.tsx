@@ -841,6 +841,13 @@ describe("a payment's words, not the engine's", () => {
       expect(screen.getAllByTestId("wallet-intent").map((b) => b.textContent?.split(" ")[0])).toEqual(["10", "11", "12", "13"]);
     });
 
+    it("the Bitcoin wallet's list keeps what is left to do or read: a settled one is in its on-chain history", () => {
+      const states = ["pending", "submitted", "unknown", "failed", "settled", "cancelled"] as const;
+      const intents = states.map((state, i) => review({ method: "bitcoin", network: "signet", provider: "onchain", id: `r${i}`, state, amount: 10 + i }));
+      renderApp(<BitcoinWalletPanel wallet={wallet} state={onNetwork("testnet", { bitcoin: bitcoinSource({ mode: "testnet" }), intents })} />);
+      expect(screen.getAllByRole("button", { name: / · / }).map((b) => b.textContent?.split(" ")[0])).toEqual(["10", "11", "12", "13"]);
+    });
+
     it("a Lightning card's recent invoices and payments say their state in words, and test sats on Testnet", () => {
       const ln = lightningSource({ mode: "testnet", recent: [
         { direction: "in", providerId: "cln-1", mode: "testnet", paymentHash: "h1", invoice: "lntb1", amount: 50, expiresAt: 0, createdAt: 0, state: "open" },
