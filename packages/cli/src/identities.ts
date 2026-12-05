@@ -1,6 +1,7 @@
 import { identityStatement, type IdentityBinding, type IdentityStatement } from "@ghostly/core";
 import { IDENTITY_PROVIDERS } from "@ghostly/browser/proofs/registry";
 import { parseProofBunker } from "@ghostly/browser/proofs/nostr";
+import { DomainCheckError } from "@ghostly/browser/proofs/domain";
 import { SignerTimeout, type IdentityProofProvider, type IdentitySigner, type SignerField, type SignerInstructions } from "@ghostly/browser/proofs/contract";
 import type { IdentityProofView } from "@ghostly/browser/shared/types";
 import { IDENTITY_DRAFT_TTL_MS, IDENTITY_MAX_DRAFTS } from "@ghostly/browser/engine/identities";
@@ -189,12 +190,34 @@ function ownProofView(ctx: ApiContext, params: Params): IdentityProofView {
 
 /**
  * How a hint says to make a new proof of `proof`'s identity: the `identity add` line that proves it again (its subject
- * given, as a proof made in two steps needs it), or the app when no signer of its provider runs here (a sign-in).
+ * given, as a proof made in two steps needs it), or the app when no signer of its provider runs here (a sign-in). An
+ * in-app signer's fields the subject does not fill are named as `identity add` asks for them: a NIP-46 signer's link
+ * on stdin. Without them the line was refused with a usage error.
  */
 function remakeHint(proof: IdentityProofView): string {
   const p = IDENTITY_PROVIDERS.find((found) => found.id === proof.provider);
-  if (!p?.signers.some(headless)) return "make a new one in the app and share that";
-  return `make a new one (ghostly identity add ${p.id} ${shellWord(proof.subject, "<subject>")}) and share that`;
+  const signer = p?.signers.find(headless);
+  if (!p || !signer) return "make a new one in the app and share that";
+  const line = `ghostly identity add ${p.id} ${shellWord(proof.subject, "<subject>")}`;
+  const needs = signer.kind === "in-app" ? (signer.fields ?? []).filter((f) => !f.optional && !(f.kind !== "secret" && f.label === p.subject?.label)) : [];
+  if (!needs.length) return `make a new one (${line}) and share that`;
+  const secrets = needs.filter((f) => f.kind === "secret");
+  const flags = needs.filter((f) => f.kind !== "secret").map((f) => ` --field ${f.name}=...`).join("");
+  const lines = secrets.map((f) => `the ${f.label.toLowerCase()} as a ${f.name}=... line`).join(" and ");
+  return `make a new one (${line} --signer ${signer.id}${flags}${secrets.length ? ` --stdin, with ${lines}` : ""}) and share that`;
+}
+
+/**
+ * The engine's check and keeping of a new proof (`completeIdentityProof`). Its refusals of the person's proof reached a
+ * bot as `engine`, a Ghostly failure to retry: a domain that does not publish the proof (a record not up yet) and a
+ * profile that holds as many proofs as it can are `refused`. A check that could not run is `unavailable` (errors.ts).
+ */
+async function completed(ctx: ApiContext, draft: { draftId: string; evidence: unknown }): Promise<IdentityProofView> {
+  try { return await node(ctx).completeIdentityProof(draft); } catch (error) {
+    if (error instanceof DomainCheckError) throw new CliError("refused", error.message);
+    if (error instanceof Error && error.message === "Remove an identity first") throw new CliError("refused", `${error.message} (ghostly identity list, then ghostly identity remove <id>)`);
+    throw error;
+  }
 }
 
 /** What a one-shot looks up before any chat starts (api.ts `startOnceFound`). */
@@ -261,7 +284,7 @@ export const IDENTITY_METHODS: Record<string, Method> = {
         try {
           const evidence = await session.sign(identityStatement(binding));
           signed = true;
-          return await node(ctx).completeIdentityProof({ draftId, evidence });
+          return await completed(ctx, { draftId, evidence });
         } catch (error) {
           try { await node(ctx).cancelIdentityProof({ draftId }); } catch { /* already gone */ }
           throw error;
@@ -305,7 +328,7 @@ export const IDENTITY_METHODS: Record<string, Method> = {
       if (error instanceof CliError) throw error;
       throw new CliError("bad_request", error instanceof Error ? error.message : String(error));
     }
-    const proof = await node(ctx).completeIdentityProof({ draftId: draft.draftId, evidence });
+    const proof = await completed(ctx, { draftId: draft.draftId, evidence });
     drafts.delete(draft.draftId);
     return { done: true, proof: proofJson(proof) };
   },
@@ -362,7 +385,11 @@ export const IDENTITY_METHODS: Record<string, Method> = {
     const link = chatOf(ctx, params);
     const id = str(params, "id", true);
     if (!link.identities?.received.some((r) => r.id === id)) throw new CliError("not_found", `No identity proof ${shownValue(id)} from this contact (ghostly identity contact ${link.id})`);
-    await node(ctx).recheckIdentityProof({ linkId: link.id, id });
+    // The engine checks nothing without the network: try again once it is on, not a Ghostly failure.
+    await node(ctx).recheckIdentityProof({ linkId: link.id, id }).catch((error: unknown) => {
+      if (error instanceof Error && error.message.startsWith("Offline: ")) throw new CliError("unavailable", error.message);
+      throw error;
+    });
     return IDENTITY_METHODS["identity.contact"](ctx, { chat: link.id });
   },
 };
