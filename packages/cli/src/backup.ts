@@ -661,7 +661,12 @@ async function writeWhole(paths: ProfilePaths, payload: Payload1, stop?: AbortSi
   for (const entry of payload.files) {
     stop?.throwIfAborted();
     const target = inside(paths.files, entry.path);
-    await mkdir(dirname(target), { recursive: true, mode: 0o700 });
-    await writeFile(target, Buffer.from(entry.data, "base64"), { mode: 0o600 });
+    try {
+      await mkdir(dirname(target), { recursive: true, mode: 0o700 });
+      await writeFile(target, Buffer.from(entry.data, "base64"), { mode: 0o600, flag: "wx" });
+    } catch (error) {
+      // A name given twice, a file inside a file or a name with a NUL in it: only a changed backup holds one.
+      throw ["EEXIST", "ENOTDIR", "ERR_INVALID_ARG_VALUE"].includes((error as NodeJS.ErrnoException).code ?? "") ? new CliError("refused", "This backup is damaged: it was changed or cut short") : error;
+    }
   }
 }
