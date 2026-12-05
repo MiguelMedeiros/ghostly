@@ -222,6 +222,8 @@ const RULES: readonly Rule[] = [
   { match: /^Could not read the file: [\s\S]+$/, key: "errors.files.unreadable", next: "errors.files.unreadableNext", detail: true },
   // A large file this device had no room to copy before sending it (platform/services.ts): nothing was kept to send again.
   exact("Not enough space on this device to send it", "errors.files.noRoomToSend", "errors.files.noRoomToSendNext"),
+  // A large file whose page went while it was copied in (platform/services.ts `settleCutCopies`): nothing kept to send again.
+  exact("The app closed before the file was copied", "errors.files.copyCut", "errors.files.copyCutNext"),
   // A file forwarded that is still arriving here, or whose bytes are gone (engine/forwards.ts `copyForForward`).
   exact("The file has not arrived yet", "errors.files.notArrived", "errors.files.notArrivedNext"),
   exact("The file is not on this device any more", "errors.files.notHere", "errors.files.notHereNext"),

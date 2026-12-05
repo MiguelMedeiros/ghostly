@@ -201,6 +201,8 @@
     "cannotRetry": "This file cannot be retried",
     "clipboardUnavailable": "The clipboard cannot be read",
     "clipboardUnavailableNext": "Attach it with +.",
+    "copyCut": "The app closed while the file was being copied",
+    "copyCutNext": "Pick the file again.",
     "declinedHere": "You declined it. If you want it, ask your contact to send it again.",
     "declinedThere": "Your contact declined it.",
     "dropGone": "That drop is gone",
