@@ -173,6 +173,7 @@ export class GroupOps {
       : this.communityPay.receiveApp(groupId, sender, frame),
     groupEdit: async (groupId, { sender, ...edit }) => { await this.groupEdits.receive(groupId, sender, edit); },
     groupReaction: (groupId, member, reaction) => this.receiveGroupReaction(groupId, member, reaction),
+    groupReactionWaits: (groupId, member, reaction) => this.node.reactions.waits(`group:${groupId}`, member, reaction),
     groupPin: (groupId, from, { member, pin, frame }) => this.receiveGroupPin(groupId, member, pin, { from, frame }),
     // A private group's call (WISP 603): its signals to the page in the call, and its candidates as Hide my IP lets them out.
     groupCallSignal: (groupId, signal) => this.node.events.onGroupP2PCallSignal?.(groupId, signal),
