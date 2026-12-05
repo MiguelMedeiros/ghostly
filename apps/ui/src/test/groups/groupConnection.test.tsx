@@ -235,6 +235,21 @@ describe("GroupConnection: the popover lists every member's edge", () => {
     expect(screen.queryByTestId("group-connection-error")).not.toBeInTheDocument();
   });
 
+  it.each([
+    ["reached through a hub", () => [me, alice(), member({ key: BOB, nick: "Bob", online: true, viaHub: true, edge: edge({ linkId: "edge-b", state: "waiting", lastSeenAt: 0 }) })]],
+    ["gone from the list", () => [me, alice()]],
+  ])("drops a failed Retry now's error once that member is %s", async (_, members) => {
+    const { user, engine, rerender } = await open(active([me, alice(), bob({ state: "waiting" })]));
+    engine.on("connect", () => { throw new Error("You are offline. Go online before reconnecting."); });
+    await user.click(screen.getByTestId("group-connection-reconnect"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Go online before reconnecting");
+    await user.keyboard("{Escape}");
+    rerender(<GroupConnection group={active(members())} />);
+    await user.click(screen.getByTestId("group-connection-options"));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("group-connection-error")).not.toBeInTheDocument();
+  });
+
   it("keeps the keyboard in the panel while Retry now works, and on the member's row once they are back", async () => {
     const group = active([me, alice(), bob({ state: "waiting" })]);
     const { user, engine, rerender } = await open(group);
