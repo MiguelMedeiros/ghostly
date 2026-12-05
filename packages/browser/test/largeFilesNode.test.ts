@@ -732,6 +732,33 @@ it("Cancel sending on a waiting file once its offer reached the contact: gone he
   expect(await row()).toBeUndefined();
 }, 60_000);
 
+/**
+ * A large file is copied into this device's storage before the engine is told of it (services.ts `sendFile`): its bubble
+ * reads Preparing, and its ⋮'s Delete says sending stops and the contact won't get it. Deleted then, its message id is
+ * noted deleted here, but the engine's send that comes once the copy ends stored no row and still offered the file to the
+ * contact, and its copy stayed here.
+ */
+for (const live of [true, false]) {
+  it(`a file deleted while it was still being prepared never goes to the contact${live ? "" : " who is away"}, and its copy goes`, async () => {
+    const t = await setup();
+    if (!live) { t.contact.disconnect(); await vi.waitFor(() => expect(t.files.live).toBe(false)); }
+    const timestamp = Date.now(), wireId = live ? "prep-del-01" : "prep-del-02";
+    // Deleted while its copy is still being made: the engine has no row of it yet.
+    await t.node().deleteMessage({ linkId: t.id, messageId: `me_${timestamp}` });
+    const file = await put(t, wireId, 2 * 1024 * 1024 + 9, timestamp);
+    // A file sent after it: once it is done there, whatever was going to happen to the first has happened.
+    if (!live) void t.contact.connect(5_000).catch(() => {});
+    const after = await put(t, `after-${wireId}`, 20_000, timestamp + 1);
+    await vi.waitFor(() => expect(t.records.get(`in:after-${wireId}`)?.state).toBe("done"), { timeout: 30_000 });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(t.arrivals, "the contact is offered only the file sent after it").toEqual([`file after-${wireId}`]);
+    expect(t.records.get(`in:${wireId}`)).toBeUndefined();
+    expect((await db.getMessages(t.id)).map((m) => m.file?.id).filter(Boolean)).toEqual([after.id]);
+    expect(t.node().getState().transfers[file.id]).toBeUndefined();
+    expect(await fileStore.get(file.id), "its copy is not kept").toBeUndefined();
+  }, 60_000);
+}
+
 it("a received file is placed where its offer came: a text that comes right after it goes below it", async () => {
   const t = await setup();
   t.offer("placed-001", 20_000);

@@ -129,6 +129,10 @@ export class FileOps {
     // turn to resume starts now (`ResumeTurns`).
     this.node.resumeTurns.now(linkId);
     const live = this.node.chatOps.linksAdding.has(linkId) ? await this.node.chatOps.linkWhenAdded(linkId) : this.node.links.get(linkId);
+    // Deleted while it was still being prepared (a large file is copied in before this is called, services.ts): its
+    // Delete said sending stops. Its row would be refused (`deletedIds`), but it was offered, held or queued all the
+    // same, and its copy stayed here. Nothing goes, and the copy goes too.
+    if (live?.stored.deletedIds?.includes(`me_${timestamp}`)) { await removeStored(file.id).catch(() => {}); return; }
     const fail = (error: string) => {
       const transfer = { state: "failed" as const, transferred: 0, size: file.size, error };
       this.transfers.set(file.id, transfer);
