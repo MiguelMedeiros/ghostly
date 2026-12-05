@@ -239,6 +239,9 @@ function relayErrorText(body: unknown): string | undefined {
  */
 const relayFirst = new Set<string>();
 
+/** Tests only. */
+export function forgetRelayFirst(): void { relayFirst.clear(); }
+
 /** A push endpoint's origin; an endpoint that is no URL is its own (`fetch` refuses it, and the relay is asked as before). */
 function serviceOf(url: string): string {
   try { return new URL(url).origin; } catch { return url; }
@@ -258,7 +261,11 @@ export async function postPush(request: PushRequest, options: { pushSend?: (requ
   const service = serviceOf(request.url);
   // What this page's own post threw (the relay's refusal carries it as its cause); none when it went to the relay first.
   let direct: unknown;
-  if (!relay || !relayFirst.has(service)) {
+  // Straight to the relay. A refusal may have been a one-off (a network change on a service that answers with CORS), so
+  // a relay that fails here gives the service back its own post on the next wake-up: the relay alone may be what fails.
+  const relayOnly = !!relay && relayFirst.has(service);
+  const failed = (error: unknown): unknown => { if (relayOnly) relayFirst.delete(service); return error; };
+  if (!relayOnly) {
     try {
       const response = await fetch(request.url, { method: "POST", headers: request.headers, body: request.body as BodyInit, signal: AbortSignal.timeout(10_000), ...quiet });
       return response.status;
@@ -275,13 +282,13 @@ export async function postPush(request: PushRequest, options: { pushSend?: (requ
   } catch (relayError) {
     // A page gets the same TypeError for an answer without CORS (the HyperDHT relay's address, a proxy's error page,
     // any other site) as for no answer (offline): only an address that answers a no-cors GET is said to refuse.
-    if (relayError instanceof TypeError && await answersWithoutCors(relay)) throw new PushRelayRefusal(0, undefined, relayError);
-    throw relayError;
+    if (relayError instanceof TypeError && await answersWithoutCors(relay)) throw failed(new PushRelayRefusal(0, undefined, relayError));
+    throw failed(relayError);
   }
   // Only the push service's status, as the relay reports it, counts: any other answer (a wrong address, a proxy with no
   // route, a captive portal, the relay's own refusal) is the relay failing, never "gone" or "sent".
   const answer = await response.json().catch(() => null) as { status?: unknown } | null;
-  if (!response.ok || typeof answer?.status !== "number") throw new PushRelayRefusal(response.status, relayErrorText(answer), direct);
+  if (!response.ok || typeof answer?.status !== "number") throw failed(new PushRelayRefusal(response.status, relayErrorText(answer), direct));
   // The page's own post was refused (not timed out) where the relay's reached the service: the relay first from now on.
   if (direct instanceof TypeError) relayFirst.add(service);
   options.relayed?.();
