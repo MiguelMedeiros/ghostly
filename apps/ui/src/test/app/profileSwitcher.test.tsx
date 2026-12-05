@@ -163,6 +163,21 @@ describe("the account switcher on the account bar", () => {
     expect(before).toHaveFocus();
   });
 
+  it("Tab closes it and goes on from Profile, Shift+Tab gives Profile the focus back, as from a menu's button", async () => {
+    createProfile("Work");
+    const { user } = renderBar();
+    const opener = screen.getByTestId("account-profile");
+    const next = within(screen.getByRole("navigation")).getAllByRole("button")[1];
+    for (const [keys, lands] of [["{Tab}", next], ["{Shift>}{Tab}{/Shift}", opener]] as const) {
+      opener.focus();
+      await user.keyboard("{Enter}");
+      expect(menu()).toContainElement(document.activeElement as HTMLElement);
+      await user.keyboard(keys);
+      expect(screen.queryByRole("menu"), keys).not.toBeInTheDocument();
+      expect(lands, keys).toHaveFocus();
+    }
+  });
+
   it("opens with the key that types P on any keyboard, as Ctrl+N and Ctrl+F do", () => {
     createProfile("Work");
     renderBar();
@@ -308,6 +323,32 @@ describe("the account switcher on a phone", () => {
 
     await act(async () => { window.history.back(); });
     await waitFor(() => expect(screen.getByTestId("landed")).toHaveTextContent(/^\/$/));
+  });
+
+  // The sheet comes last on the page: closed before the focus moved, Tab started from where it was, after every control,
+  // and the focus left the page (Chromium's body). The menu button pattern: Tab goes on from the opener, Shift+Tab to it.
+  it("Tab closes the sheet and goes on from what opened it, Shift+Tab gives it the focus back: never the page's body", async () => {
+    createProfile("Work");
+    window.history.replaceState(null, "", "#/settings");
+    const user = userEvent.setup();
+    render(
+      <HashRouter><SettingsProvider><I18nProvider>
+        <Routes>
+          <Route path="/settings" element={<><button>Before</button><button onClick={openProfileSwitcher}>Profiles</button><button>After</button></>} />
+        </Routes>
+        <MobileTabBar />
+      </I18nProvider></SettingsProvider></HashRouter>,
+    );
+    const opener = screen.getByRole("button", { name: "Profiles" });
+    for (const [keys, lands] of [["{Tab}", screen.getByRole("button", { name: "After" })], ["{Shift>}{Tab}{/Shift}", opener]] as const) {
+      opener.focus();
+      await user.keyboard("{Enter}");
+      expect(menu()).toHaveClass("profile-switcher-sheet");
+      expect(menu()).toContainElement(document.activeElement as HTMLElement);
+      await user.keyboard(keys);
+      expect(screen.queryByRole("menu"), keys).not.toBeInTheDocument();
+      expect(lands, keys).toHaveFocus();
+    }
   });
 });
 
