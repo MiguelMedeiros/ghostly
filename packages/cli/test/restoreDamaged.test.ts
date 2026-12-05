@@ -44,6 +44,7 @@ const file = (path: string) => ({ t: "file", kind: "file", path, size: 0 });
 it.each([
   ["the same file twice", [file("a"), file("a")]],
   ["a file inside a file", [file("a"), file("a/b")]],
+  ["a file inside a file's folder", [file("a"), file("a/b/c")]],
   ["a file where a folder is", [file("a/b"), file("a")]],
   ["a file name with a NUL in it", [file("a\u0000b")]],
   ["a second store", [{ t: "file", kind: "store", size: 0 }]],
