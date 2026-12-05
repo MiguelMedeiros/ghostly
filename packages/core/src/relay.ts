@@ -1275,9 +1275,39 @@ export class RelayTransport implements PkarrTransport {
       held.push(relay);
       reasons.push(String(new DiscoveryBudgetError(this.heldFor(relay, who))));
     }
+    const askedAgainIn = this.askedAgainIn(pubKeyZ32, who);
     // Refused by its budget, as `put` would be: this write goes first once a request frees.
     for (const relay of held) this.take(relay, who, pubKeyZ32);
-    return new PublishFailedError(`Publish failed on every relay: ${reasons.join("; ")}`, false);
+    return new PublishFailedError(`Publish failed on every relay: ${reasons.join("; ")}`, false, askedAgainIn);
+  }
+
+  /**
+   * How long until `put` asks some relay for a publish of this asker, while each one refuses it here now (`refusal`, or
+   * its budget); undefined when one would be asked now. A link that failed to publish tries again then
+   * (`PublishFailedError.askedAgainInMs`): a try before is refused the same way, and one at that time is what asks the
+   * relays (the probe while every one is left alone) and finds them back.
+   */
+  private askedAgainIn(pubKeyZ32: string, who: Asker): number | undefined {
+    const probe = this.breaker.allDownProbe(this.relays);
+    const now = Date.now();
+    let wait = Infinity;
+    for (const relay of this.relays) {
+      const refused = this.refusal(relay, relay === probe);
+      if (!refused && this.heldFor(relay, who, now, pubKeyZ32) <= 0) return undefined;
+      wait = Math.min(wait, refused ? this.refusedFor(relay, refused, now) : this.heldFor(relay, who));
+    }
+    return Number.isFinite(wait) ? Math.max(0, wait) : undefined;
+  }
+
+  /** How long until `put` asks this relay again, as `refusal` refused it now (Infinity: never, a relay no longer listed). */
+  private refusedFor(relay: string, refused: Error, now: number): number {
+    if (isDiscoveryBudgetError(refused)) return refused.retryInMs;
+    if (!this.relays.includes(relay)) return Infinity;
+    // Its network cooling down, left alone for failing, or both: whichever ends later, unless the probe asked while
+    // every relay is left alone comes first (it skips the cooldown).
+    const cooling = (this.networkCooldown.get(`PUT ${relay}`) ?? now) - now;
+    const askedAgain = this.breaker.askedAgainIn(relay, this.relays);
+    return askedAgain < this.breaker.blockedFor(relay) ? askedAgain : Math.max(cooling, askedAgain);
   }
 
   /** What `put` refuses a request to this relay with before its budget is asked; null when it gets that far. */
@@ -1501,7 +1531,7 @@ export class RelayTransport implements PkarrTransport {
         const reasons = results.map((r) => (r.status === "rejected" ? String(r.reason) : "")).join("; ");
         if (waits.length === results.length) reject(new DiscoveryBudgetError(Math.min(...waits.map((e) => e.retryInMs)), `Publish held back on every relay: ${reasons}`));
         else if (waits.length && results.every((r, i) => held[i] !== null || leftAlone(r))) reject(new DiscoveryBudgetError(Math.min(...waits.map((e) => e.retryInMs)), `Publish held back on every relay not left alone: ${reasons}`));
-        else reject(new PublishFailedError(`Publish failed on every relay: ${reasons}`, !nowhere.every(Boolean)));
+        else reject(new PublishFailedError(`Publish failed on every relay: ${reasons}`, !nowhere.every(Boolean), this.askedAgainIn(pubKeyZ32, asker(options, true))));
       });
     });
   }
