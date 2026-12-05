@@ -275,7 +275,7 @@ export function P2PGroupCallButton({ group, occupants, full, elsewhere = false, 
       {/* Why, read out as it appears (the call taken out, Call is full pressed): the notice goes into a polite live
           region that is there, empty, before it, as a screen reader hears only what changes in one it already knows.
           Its Close and Try again stay out of it. Empty, nothing is drawn. */}
-      <div id={`${id}-problem`} data-testid={problem ? "p2p-group-call-problem" : undefined} className={problem ? "absolute end-0 top-full max-md:fixed max-md:inset-x-2 max-md:top-[calc(3.5rem_+_env(safe-area-inset-top))] max-md:w-auto z-40 mt-2 w-[min(18rem,calc(100vw-1rem))] rounded-xl border border-border bg-panel-header p-3 shadow-xl" : undefined}>
+      <div id={`${id}-problem`} data-testid={problem ? "p2p-group-call-problem" : undefined} className={problem ? "absolute end-0 top-full max-md:fixed max-md:left-[max(0.5rem,env(safe-area-inset-left))] max-md:right-[max(0.5rem,env(safe-area-inset-right))] max-md:top-[calc(3.5rem_+_env(safe-area-inset-top))] max-md:w-auto z-40 mt-2 w-[min(18rem,calc(100vw-1rem))] max-h-[calc(100dvh_-_4.5rem_-_env(safe-area-inset-top)_-_env(safe-area-inset-bottom))] overflow-y-auto rounded-xl border border-border bg-panel-header p-3 shadow-xl" : undefined}>
         <div role="status" data-testid="p2p-group-call-said">{problem && <Notice problem={problem} testId="p2p-group-call-problem-notice" />}</div>
         {problem && <div className="mt-2 flex flex-wrap justify-end gap-2 text-xs">
           <button type="button" onClick={() => { setProblem(null); button.current?.focus(); }} className={`min-h-8 rounded-md px-2 text-text-secondary hover:bg-surface-hover max-md:min-h-11 ${focus}`}>{t("common.close")}</button>
