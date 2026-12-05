@@ -120,14 +120,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BASE: ${{ inputs.base }}
-          # The head commit of the CI run (or the label's run) that woke this run, when one did. Most CI runs end on a pull request that is
-          # not in line (a draft still worked on, a ready one before `queue`): the train can do nothing with those, so
-          # only the bases where this commit is the head of a queued pull request or of a batch, or the base's own tip
-          # (its CI on a push, which a held batch waits on), are listed, and with none the train job is skipped. A head
-          # pushed after `queue` waits for its own CI run, or the schedule.
+          # The head commit of the CI run (or the label's run) that woke this run, when one did. Most CI runs end on a
+          # pull request that is not in line (a draft still worked on, a ready one before `queue`): the train can do
+          # nothing with those, so only the bases where this commit is the head of a queued pull request or of a batch,
+          # or the base's own tip (its CI on a push, which a held batch waits on), are listed, and with none the train
+          # job is skipped. A head pushed after `queue` waits for its own CI run, or the schedule.
           WOKEN: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
           # This run, among the workflow's runs: the ones that waited in the group and were replaced since the last
-          # one that ran are served here too, the heads their names carry (every base for one woken by neither CI nor a label).
+          # one that ran are served here too, the heads their names carry (every base for one woken by neither CI nor
+          # a label).
           RUN_ID: ${{ github.run_id }}
         # The assignment on its own line, so a failing --list-bases fails this step (inside `echo` it would not).
         run: |
