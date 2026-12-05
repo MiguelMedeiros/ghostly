@@ -531,6 +531,29 @@ describe("the reactions store", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("a group forgotten takes its members' windows with it, and only its own: g1 leaves g10's", async () => {
+    // Its members' windows stayed in memory for the rest of the run, one per member ever heard from, after `seen` went.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const members = Array.from({ length: 12 }, () => createIdentity().pubKeyZ32), [first] = members;
+      const rows = ["group:g1", "group:g10"].map(linkId => row({ linkId, id: `${first}:0:1`, member: first, text: "hello group" }));
+      const { reactions } = memory(rows);
+      const pace = () => (reactions as unknown as { memberPace: Map<string, unknown> }).memberPace;
+      const of = (chat: string) => [...pace().keys()].filter(key => key.startsWith(`${chat}\n`)).length;
+      for (const chat of ["group:g1", "group:g10"]) for (const by of members) expect(await reactions.receive(chat, by, { id: `${first}:0:1`, e: "👍", n: 1 })).toBe("applied");
+      // One member spends its whole window in g1.
+      for (let n = 2; n <= REACTION_LIMITS.receive + 1; n++) await reactions.receive("group:g1", first, { id: `${first}:0:1`, e: "👍", n });
+      expect([of("group:g1"), of("group:g10"), pace().size]).toEqual([12, 12, 24]);
+      reactions.forget("group:g1");
+      expect([of("group:g1"), of("group:g10"), pace().size]).toEqual([0, 12, 12]);
+      // Joined again under the same id, it starts with a window of its own.
+      expect(await reactions.receive("group:g1", first, { id: `${first}:0:1`, e: "😂", n: 1_000 })).toBe("applied");
+      reactions.forget("group:g10");
+      reactions.forget("group:g1");
+      expect(pace().size).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("on hubs, the copy of a member's reaction from its second hub spends no place in that member's window", async () => {
     // A member on hubs hears another member's reaction from each hub it has an edge with: 30 reactions came as 60, and
     // the copies took half the window, so 15 of them showed 10 s late.
