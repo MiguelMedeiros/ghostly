@@ -274,7 +274,7 @@ const NO_HISTORY_READS: ReadonlySet<string> = new Set([
  * nothing a chat is told. Each started every chat: with 10 saved, 32 relay requests, a refusal too.
  */
 const NO_HISTORY_WRITES: ReadonlySet<string> = new Set([
-  "status.set", "status.clear", "companion.off", "x401.key.new", "x401.credential.add", "x401.credential.remove", "service.add", "identity.cancel",
+  "status.set", "status.clear", "companion.off", "x401.key.new", "x401.credential.add", "x401.credential.remove", "service.add", "identity.complete", "identity.cancel",
   "app.serve", "app.unserve", "call.answer", "call.flush", "wallet.address", "lightning.rename", "lightning.default", "wallet.remove", "wallet.withdrawOnchain",
   "wallet.create", "wallet.mint.add", "wallet.receive", "wallet.faucet", "wallet.redeem", "pay",
 ]);
@@ -359,7 +359,7 @@ const LIVE_ONLY: ReadonlySet<string> = new Set(["chat.typing", "group.typing"]);
  * no audio to flush and has no service open to close: those said "not found" after 6-12 s online. `call hangup` stays
  * online: a call may ring while a one-shot runs, and be declined.
  */
-const DAEMON_ONLY: ReadonlySet<string> = new Set(["call.start", "call.answer", "call.flush", "service.open", "service.close", "app.open", "app.close", "app.send"]);
+const DAEMON_ONLY: ReadonlySet<string> = new Set(["call.start", "call.answer", "call.flush", "identity.complete", "service.open", "service.close", "app.open", "app.close", "app.send"]);
 
 /** Whether a one-shot for this call opens the profile offline: a read, a change that stays on this device, typing, or what only a daemon does. */
 export function offlineCall(method: string, params: Record<string, unknown>): boolean {
@@ -1884,19 +1884,21 @@ async function identityAddCommand(argv: string[]): Promise<void> {
   requireProfile(g);
   const client = await connectDaemon(g.paths);
   if (client) { await addThroughDaemon(client); return; }
-  const [, { callApi, identityProvider }] = await Promise.all([engineHost(), engineApi()]);
-  // A provider there is none of, refused before the profile opens: it started every saved chat to be refused.
-  identityProvider(provider);
-  const host = await openOneShot(g);
+  const [, { callApi, checkOneShotIdentityAdd }] = await Promise.all([engineHost(), engineApi()]);
+  // Every refusal `identity.add` gives before a signer runs, checked before the profile opens: an app-only or unknown
+  // signer, a missing or malformed bunker link, a bad subject or Pubky's timeout started every saved chat first. A
+  // two-step proof needs a daemon, so it opens offline only to hand off if one is starting; an in-app proof leaves
+  // every saved chat and group unstarted.
+  const { inApp } = checkOneShotIdentityAdd(params);
+  const host = await openOneShot(g, { deferChats: true, deferGroups: true, ...(!inApp ? { offline: true } : {}) });
   if (host instanceof DaemonClient) { await addThroughDaemon(host); return; }
+  if (!inApp) {
+    await host.close();
+    throw new CliError("unavailable", "A proof made in two steps waits in the daemon between them: start `ghostly daemon --detach`, then run this again");
+  }
   const off = host.ctx.hub.onEvent(tell);
   try {
-    const result = await callApi(host.ctx, "identity.add", params) as { done: boolean; draft?: string };
-    if (!result.done) {
-      await callApi(host.ctx, "identity.cancel", { draft: result.draft }).catch(() => {});
-      throw new CliError("unavailable", "A proof made in two steps waits in the daemon between them: start `ghostly daemon --detach`, then run this again");
-    }
-    print(result);
+    print(await callApi(host.ctx, "identity.add", params));
   } finally { off(); await host.close(); }
 }
 

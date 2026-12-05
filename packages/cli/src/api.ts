@@ -1939,7 +1939,7 @@ export async function startOnceFound(ctx: ApiContext, method: string, params: Pa
 }
 
 export { findChat, findGroup, startNamedChats } from "./apiKit";
-export { identityProvider } from "./identities";
+export { checkOneShotIdentityAdd, identityProvider } from "./identities";
 export type { ApiContext } from "./apiKit";
 export const API_METHODS: readonly string[] = Object.keys(METHODS);
 
