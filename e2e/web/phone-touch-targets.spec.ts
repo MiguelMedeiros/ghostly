@@ -573,6 +573,39 @@ test("on a phone a received video's Play and Save are 44 px targets", { tag: ["@
 });
 
 /**
+ * An audio file and a video this device can't play: the Download at the end of the red line took taps on one line of
+ * text, about 16 px, and only as wide as the word (下载 about 24 px, تنزيل 30). Alice's browser says it plays neither
+ * (canPlayType), in English, Arabic and Chinese.
+ */
+test("on a phone the Download after \"can't play\" under an audio file and a video is a 44 px target", { tag: ["@feature:app.mobile-layout", "@feature:files.audio.play", "@feature:files.video.play", "@feature:app.i18n"] }, async ({ peer }, testInfo) => {
+  test.setTimeout(4 * 60_000);
+  const [alice, bob] = await Promise.all([peer("cant-play-phone-alice", { mobile: true, viewport: { width: 375, height: 667 } }), peer("cant-play-phone-bob")]);
+  await alice.page.addInitScript(() => { HTMLMediaElement.prototype.canPlayType = () => ""; });
+  await alice.page.reload();
+  await pair(alice, bob);
+  const { page } = alice;
+
+  await bob.page.getByTestId("file-input").setInputFiles(fileURLToPath(new URL("../support/audio-fixtures/ghost-tune.mp3", import.meta.url)));
+  await expect(chat(alice).getByTestId("audio-download")).toBeVisible({ timeout: 30_000 });
+  await bob.page.getByTestId("file-input").setInputFiles(fileURLToPath(new URL("../support/video-fixtures/ghosts-h264.mp4", import.meta.url)));
+  await expect(chat(alice).getByTestId("video-download")).toBeVisible({ timeout: 30_000 });
+
+  const small: string[] = [];
+  for (const [language, dir] of [["en", "ltr"], ["ar", "rtl"], ["zh", "ltr"]] as const) {
+    if (language !== "en") await speak(alice, language, dir);
+    for (const id of ["audio-download", "video-download"]) {
+      const download = chat(alice).getByTestId(id).last();
+      await expect(download).toBeVisible({ timeout: 30_000 });
+      await download.evaluate((el) => { el.scrollIntoView({ block: "center" }); el.setAttribute("data-measured", ""); });
+      for (const target of await smallTargets(page, 44, "[data-measured]")) small.push(`${language}: ${target.name} ${target.width}×${target.height} (${target.stops})`);
+      await download.evaluate((el) => el.removeAttribute("data-measured"));
+      await page.screenshot({ path: testInfo.outputPath(`${id}-${language}.png`) });
+    }
+  }
+  expect(small, "Download after \"can't play\" under 44 × 44 px on a phone").toEqual([]);
+});
+
+/**
  * Settings' on/off switches, in every section and on the Profile page, on a phone: 48 × 24 px drawn, and a tap landed on
  * 64 × 40 px of it, short of the 44 the rest of the app gives a thumb.
  */

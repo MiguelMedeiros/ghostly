@@ -237,10 +237,11 @@ describe("a video in the chat", () => {
     await waitFor(() => expect(saveFile).toHaveBeenCalledWith(file.id, "clip.webm"));
   });
 
-  it("on a phone the Download after \"can't play\" is a thumb's height, as Decline is, not a 16 px word", () => {
+  it("on a phone the Download after \"can't play\" takes taps on 44 × 44 px, not a 16 px word, and the sentence's line stays as it was", () => {
     canPlay = (type) => (type === "video/webm" ? "" : "maybe");
     show(video({ name: "clip.webm", mime: "video/webm" }));
-    expect(screen.getByTestId("video-download")).toHaveClass("max-md:min-h-11");
+    expect(screen.getByTestId("video-download")).toHaveClass("tap-target");
+    expect(screen.getByTestId("video-download").className).not.toMatch(/min-h/);
   });
 
   it("a .mov is tried where an MP4 plays (Chromium says no to QuickTime, yet plays an H.264 one); with no MP4 either, Download", () => {
