@@ -103,9 +103,10 @@ function cardOf(ctx: ApiContext, params: Params, type: WalletType): string | und
 /**
  * The engine opens the federations joined before in the background as it starts. A daemon has long done so when a call
  * comes; a one-shot command waits for them (at most 30 s) before its balances are read or money moves through one.
+ * A read run opens the profile offline, which opens none (`NodeOptions.offline`): it waited the whole 30 s for them.
  */
 async function federationsOpen(ctx: ApiContext, ms = 30_000): Promise<void> {
-  if (ctx.mode !== "one-shot") return;
+  if (ctx.mode !== "one-shot" || node(ctx).options.offline) return;
   const until = Date.now() + ms;
   const connecting = () => NETWORKS.some((n) => (netView(state(ctx), n)?.fedimint?.federations ?? []).some((f) => f.status === "connecting"));
   while (connecting() && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 250));
