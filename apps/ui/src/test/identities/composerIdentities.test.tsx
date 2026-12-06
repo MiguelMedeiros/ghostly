@@ -263,6 +263,19 @@ describe("ComposerIdentityPicker", () => {
     expect(use()).toHaveTextContent("Use Ghostly");
   });
 
+  it("says a contact's name as it is, one that reads like a place in the line too", async () => {
+    // The contact chose the name: the line's own key, name and handle went where it said "{{key}}", "{{name}}", "{{short}}".
+    const contact = "{{key}} {{name}} {{short}}";
+    const { user, engine } = renderApp(<ComposerIdentityPicker peerKey="peer" contact={contact} onClose={vi.fn()} />);
+    document.documentElement.dataset.reduceMotion = "true";
+    act(() => engine.update({ links: [paired()], identityProofs: [proofView({ id: "a" })] }));
+    expect(hint()).toBe(`⁨${contact}⁩ will see your domain example.com, your own key, valid until ${date(now() + 30 * DAY)}.`);
+    act(() => cards()[0].focus());
+    await user.keyboard("{Home}");
+    expect(chosen()).toBe(ghostly());
+    expect(hint()).toBe(`⁨${contact}⁩ sees your Ghostly identity, Ghost, and this chat's key me.`);
+  });
+
   it("does not turn an expired identity over but leads to Manage, and warns on the back about one expiring soon", async () => {
     const { user } = open({ links: [paired()], identityProofs: [
       proofView({ id: "old", issuedAt: now() - 100 * DAY, expiresAt: now() - DAY }),
