@@ -68,7 +68,7 @@ describe("number flags out of range", () => {
 
   it("pay's --amount and --max-fee and pay-request's --max-fee are usage errors before the profile opens", async () => {
     // Before: the API's words once the profile had opened ("amount must be a number from 1 to 9007199254740991", exit 1),
-    // with an invoice only after its mint had quoted it, and --max-fee -1 as "more than the -1 allowed" after a quote.
+    // with an invoice only after its mint had quoted it, while --max-fee 0.5 was taken as a cap.
     const dir = home("pay-flags");
     const cases: [string[], string][] = [
       [["pay", "bob@example.invalid", "--amount", "0"], "--amount takes a whole number of sats from 1 up, not 0"],

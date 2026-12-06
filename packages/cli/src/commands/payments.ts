@@ -39,7 +39,7 @@ function requestAmount(value: string | undefined, method: unknown): number | str
 /**
  * `pay --amount` and `--max-fee`: whole sats from `min` up, a usage error before the profile opens. Before, the API
  * refused them once it had opened ("amount must be a number from 1 to 9007199254740991", exit 1), with an invoice only
- * after its mint had quoted it, and a --max-fee of -1 as "more than the -1 allowed".
+ * after its mint had quoted it, while --max-fee 0.5 was taken as a cap.
  */
 function satsFlag(options: Record<string, unknown>, flag: string, min: number): number | undefined {
   const value = options[flag];
