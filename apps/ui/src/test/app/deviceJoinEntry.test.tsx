@@ -171,6 +171,15 @@ describe("in a profile that holds something", () => {
     await waitFor(() => expect(reload).toHaveBeenCalled());
   });
 
+  it("keeps the profile's own direction in the one screen's title, in Arabic", async () => {
+    fakeEngine.on("deviceEnrollReady", () => "ready");
+    renderApp(<JoinProfileDialog request={{ code: code(), profile: "Work (2)" }} onClose={() => {}} onRestore={() => {}} />, { language: "ar" });
+    await oneScreen();
+    const title = screen.getByTestId("device-join").querySelector("h2")!;
+    expect([...title.querySelectorAll("bdi")].map((bdi) => bdi.textContent)).toEqual(["Work (2)"]);
+    expect(title).toHaveTextContent("أضف هذا الكمبيوتر إلى «Work (2)»");
+  });
+
   it("an app with one profile only says the profile is in use: there is nowhere else to put the code", async () => {
     fakeEngine.features = { ...fakeEngine.features, profiles: false };
     fakeEngine.on("deviceEnrollReady", () => "in-use");
