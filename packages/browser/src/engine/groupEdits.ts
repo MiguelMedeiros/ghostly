@@ -79,10 +79,11 @@ const said = (m: StoredMessage): GroupEdit => m.removed ? { id: m.id, e: m.edit!
   : { id: m.id, e: m.edit!.seq, ts: m.edit!.at, m: m.text, ...(m.mentions?.length && { k: m.mentions }), ...(m.card && { sc: m.card }) };
 const resendKey = (groupId: string, member: string) => `${groupId}\n${member}`;
 /**
- * A row of mine in a private group written under a member key I no longer hold: removed, then invited back, I came in
- * with a new key, and the group knows my lines from before by the old one. Its session refuses their edits.
+ * A row of mine written under a member key I no longer hold: removed, then invited back to a private group, or let in
+ * again by a community's new link, I came in with a new key, and the group knows my lines from before by the old one.
+ * Its session refuses their edits.
  */
-const underOldKey = (message: StoredMessage, membership: { me: string; community: boolean }) => !membership.community && !message.id.startsWith(`${membership.me}:`);
+const underOldKey = (message: StoredMessage, membership: { me: string }) => !message.id.startsWith(`${membership.me}:`);
 
 export class GroupEdits {
   private readonly now: () => number;
