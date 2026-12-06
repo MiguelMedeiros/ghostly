@@ -89,8 +89,8 @@ function OwnKey({ view, publish, onPublish, onError }: { view: NostrOwnView; pub
       <div className="flex items-start gap-3">
         {p?.avatar ? <img src={p.avatar} alt="" className="w-10 h-10 rounded-full object-cover shrink-0" /> : null}
         <div className="min-w-0 flex-1">
-          <p className="text-sm text-text-primary break-words" data-testid="nostr-own-name">{p?.name ?? (view.profile ? t("identities.nostr.noProfile") : t("identities.nostr.yourKey"))}</p>
-          <p className="text-xs text-text-muted font-mono break-all" title={view.npub}>{short}</p>
+          <p className="text-sm text-text-primary break-words" data-testid="nostr-own-name">{p?.name ? <bdi>{p.name}</bdi> : (view.profile ? t("identities.nostr.noProfile") : t("identities.nostr.yourKey"))}</p>
+          <p className="text-xs text-text-muted font-mono break-all" title={view.npub}><bdi dir="ltr">{short}</bdi></p>
           {view.profile && <p className="text-[11px] text-text-muted">{(() => {
             const from = { relays: namesText(view.profile.relays.map(r => r.replace(/^wss?:\/\//, "")), t), time: ago(view.profile.fetchedAt) };
             return view.profile.stale ? t("identities.nostr.profileStaleFrom", from) : t("identities.nostr.profileFrom", from);
