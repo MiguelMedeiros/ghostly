@@ -7,7 +7,7 @@ import { useOutsideDismiss } from "../../hooks/useDismiss";
 import { useCopyKey } from "../../hooks/useCopyKey";
 import { addableProviders, daysLeft, date, expiringSoon, providerLabel, sharedStatus, useEngineValue, useNewProof } from "../../lib/identities";
 import { useI18n, type Translate } from "../../contexts/I18nContext";
-import { fillNames } from "../../lib/fillNodes";
+import { fillNames, fillNodes } from "../../lib/fillNodes";
 import { isolate } from "../../lib/ownStatus";
 import { ComposerSheet, ComposerSheetHead, ForwardArrow } from "../ComposerSheet";
 import { Deck } from "../deck/Deck";
@@ -51,11 +51,16 @@ export const DONE_MS = 1200;
  * sentence per case, so each language orders it its own way; the category and validity are the card's own words.
  */
 const lower = (s: string) => s.charAt(0).toLowerCase() + s.slice(1);
-function seesLine(card: IdCardContent, contact: string, on: boolean, t: Translate): string {
-  const params = { contact: isolate(contact), label: card.label, short: card.short, category: lower(card.category), validity: lower(card.validity) };
-  if (card.attested) return on ? t("identities.picker.seesAccount", params) : t("identities.picker.willSeeAccount", params);
-  if (card.provider === "domain") return on ? t("identities.picker.seesDomain", params) : t("identities.picker.willSeeDomain", params);
-  return on ? t("identities.picker.sees", params) : t("identities.picker.willSee", params);
+function seesLine(card: IdCardContent, contact: string, on: boolean, t: Translate): ReactNode {
+  const params = { contact: isolate(contact), label: card.label, category: lower(card.category), validity: lower(card.validity) };
+  const text = card.attested
+    ? (on ? t("identities.picker.seesAccount", params) : t("identities.picker.willSeeAccount", params))
+    : card.provider === "domain"
+      ? (on ? t("identities.picker.seesDomain", params) : t("identities.picker.willSeeDomain", params))
+      : (on ? t("identities.picker.sees", params) : t("identities.picker.willSee", params));
+  return fillNodes(text, {
+    short: <bdi dir="ltr">{card.short}</bdi>,
+  });
 }
 
 /**
@@ -251,7 +256,10 @@ export function IdentityPicker({ peerKey, contact, initial, onManage, onAdding, 
         </> : <>
           <p className="composer-sheet-hint" data-testid="composer-identity-hint" data-blocked={blocked ? true : undefined}>
             {blocked ?? (entry.ghostly
-              ? t("identities.ghostly.hintSees", { contact: named, name: entry.card.name ?? "", key: entry.card.short })
+              ? fillNodes(t("identities.ghostly.hintSees", { contact: named }), {
+                name: <bdi>{entry.card.name ?? ""}</bdi>,
+                key: <bdi dir="ltr">{entry.card.short}</bdi>,
+              })
               : seesLine(entry.card, contact, entry.on, t))}
           </p>
           {expired(entry)
@@ -277,7 +285,7 @@ function GhostlyBack({ t, card, contact, others, busy, turning, done, error, act
   turning: boolean; done: "shared" | "stopped" | "only" | null; error: string;
   actionRef: RefObject<HTMLButtonElement | null>; onShareOnly: () => void; onCards: () => void;
 }) {
-  const { copied, failed, copy } = useCopyKey(card.subject);
+  const { copied, failed, copy, status: copyStatus } = useCopyKey(card.subject);
   const working = busy === GHOSTLY;
   const named = isolate(contact);
   const state = others === 0 ? t("identities.ghostly.onlyThis", { contact: named }) : others === 1 ? t("identities.ghostly.alsoSeesOne", { contact: named }) : t("identities.ghostly.alsoSees", { contact: named, count: others });
@@ -297,6 +305,7 @@ function GhostlyBack({ t, card, contact, others, busy, turning, done, error, act
           </span>
         </div>
         <code dir="ltr" className="block text-left break-all select-all rounded-lg bg-black/30 p-2 text-[11px] leading-4 text-white/85" data-testid="composer-identity-key">{card.subject}</code>
+        {copyStatus}
         {/* Once done, the line saying so stands for it: the engine's state catches up a moment later. */}
         {!done && <p className="id-card-back-state"><span data-testid="composer-identity-status">{state}</span></p>}
         {done ? <p role="status" className="id-card-back-done" data-testid="composer-identity-done">

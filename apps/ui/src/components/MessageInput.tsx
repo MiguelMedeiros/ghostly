@@ -1179,7 +1179,7 @@ export function MessageInput({
         onChoose={(code) => guardThen(() => void drafting.translateInto(code, text, picker.compose(text)))} onAgain={translateAgain}
         onSendTranslation={() => void sendTranslation()} onSendOriginal={() => void handleSubmit()}
         onCancel={() => { drafting.close(); textareaRef.current?.focus({ preventScroll: true }); }} />}
-      {linkPreview.draft && <LinkPreviewDraftCard draft={linkPreview.draft} onRemove={linkPreview.remove} />}
+      {linkPreview.draft && <LinkPreviewDraftCard draft={linkPreview.draft} onRemove={() => { linkPreview.remove(); textareaRef.current?.focus({ preventScroll: true }); }} />}
       <div className="composer-row flex items-end gap-2 relative">
         {/* One rounded field: the +, the emoji/GIF panel's smiley and the message. */}
         <div ref={fieldRef} className="composer-field" data-disabled={disabled || undefined}>

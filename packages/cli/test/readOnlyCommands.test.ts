@@ -33,7 +33,7 @@ const LIVE_ONLY = ["group typing", "typing"];
  * Done only by a daemon: a one-shot refuses them whatever the network says ("start `ghostly daemon --detach`"), so it
  * opens offline. Online it waited for the relays first: 10 s to say so with a relay that does not answer.
  */
-const DAEMON_ONLY = ["app close", "app open", "app send", "call answer", "call flush", "call start", "service close", "service open"];
+const DAEMON_ONLY = ["app close", "app open", "app send", "call answer", "call flush", "call start", "identity complete", "service close", "service open"];
 const ONLINE = [
   "profile picture", "companion sync",
   "button press", "button update", "chat connect", "chat disconnect", "chat transport", "chat verify", "chat wait",
@@ -45,7 +45,7 @@ const ONLINE = [
   "chat pay", "chat pay-request", "chat request", "pay", "payment check", "payment reclaim",
   "escrow arbitrate", "escrow cancel", "escrow dispute", "escrow fund", "escrow join", "escrow market close", "escrow market post", "escrow propose", "escrow refund", "escrow release", "escrow sweep",
   "wallet add-mint", "wallet address", "wallet create", "wallet faucet", "wallet receive", "wallet redeem", "wallet remove", "wallet withdraw-onchain",
-  "identity complete", "identity recheck", "identity remove", "identity share", "identity withdraw",
+  "identity recheck", "identity remove", "identity share", "identity withdraw",
   "service enable", "service remove", "service share",
   // A one-shot online may see a call ring, and decline it.
   "call hangup",

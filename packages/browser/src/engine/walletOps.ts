@@ -676,7 +676,9 @@ export class WalletOps {
       await this.desk.start();
     } finally { this.walletsOpening = false; }
     await this.node.refreshWallet();
-    this.wallet.start();
+    // A run that stays off the network (`NodeOptions.offline`: a one-shot that only reads the store) asks the mints
+    // nothing: their info, keysets and keys (three requests a read) and the polls went out, and no answer was waited for.
+    if (!this.node.options.offline) this.wallet.start();
     void this.node.dropStaleReviews();
     this.staleReviewTimer ??= setInterval(() => void this.node.dropStaleReviews(), 60_000);
     this.stopWatchingAdapters ??= onAdaptersChanged(() => { if (!this.node.shuttingDown) for (const network of WALLET_NETWORKS) { this.lightnings[network].refreshOffered(); this.bitcoins[network].refreshOffered(); } });

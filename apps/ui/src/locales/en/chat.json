@@ -395,8 +395,12 @@
     "payment": "Could not receive a payment: {{reason}}",
     "sats": "Could not receive {{amount}} sats: {{reason}}",
     "satsFedimint": "Could not receive {{amount}} sats on Fedimint: {{reason}}",
+    "satsFedimint_one": "Could not receive {{amount}} sat on Fedimint: {{reason}}",
+    "sats_one": "Could not receive {{amount}} sat: {{reason}}",
     "testSats": "Could not receive {{amount}} test sats: {{reason}}",
-    "testSatsFedimint": "Could not receive {{amount}} test sats on Fedimint: {{reason}}"
+    "testSatsFedimint": "Could not receive {{amount}} test sats on Fedimint: {{reason}}",
+    "testSatsFedimint_one": "Could not receive {{amount}} test sat on Fedimint: {{reason}}",
+    "testSats_one": "Could not receive {{amount}} test sat: {{reason}}"
   },
   "reply": {
     "cancel": "Cancel reply",
@@ -515,13 +519,14 @@
     "label": "Not confirmed"
   },
   "video": {
-    "arriving": "Arriving",
+    "arrivingOf": "Arriving, {{progress}}",
     "cantPlay": "This device can't play this video ({{format}}). Download it to watch.",
     "exitFullScreen": "Exit full screen",
     "fullScreen": "Full screen",
     "label": "Video, {{length}}",
     "play": "Play video",
     "save": "Save video",
+    "sendingOf": "Sending, {{progress}}",
     "tooLarge": "Too large to play here. Download it to watch."
   },
   "voice": {

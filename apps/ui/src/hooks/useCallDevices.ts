@@ -175,7 +175,10 @@ export function useCallDevices(webrtc: CallMediaControls): CallDevices | null {
           try {
             await fall.to();
           } catch {
-            if (!failed) setNotice({ kind: fall.kind, type: "gone", name: fall.name });
+            // Refused after the call ended (the Linux Desktop opens the default slowly): no call left to tell, and the
+            // notice would come up in the next one.
+            const now = state.current.webrtc.callState;
+            if (!failed && now !== "idle" && now !== "incoming") setNotice({ kind: fall.kind, type: "gone", name: fall.name });
             failed = true;
           }
         }

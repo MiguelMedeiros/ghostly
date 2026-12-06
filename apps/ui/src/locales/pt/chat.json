@@ -175,7 +175,9 @@
     "gone": "Não está mais disponível",
     "leftHours": "{{hours}} h restantes",
     "leftHoursMinutes": "{{hours}} h {{minutes}} min restantes",
+    "leftHours_one": "{{hours}} h restante",
     "leftMinutes": "{{minutes}} min restantes",
+    "leftMinutes_one": "{{minutes}} min restante",
     "leftUnderMinute": "menos de um minuto restante",
     "noRoomDevice": "Espaço insuficiente: sobram {{size}} neste aparelho",
     "nobodyHas": "Ninguém com quem você está conectado tem este arquivo ainda",
@@ -397,8 +399,12 @@
     "payment": "Não foi possível receber um pagamento: {{reason}}",
     "sats": "Não foi possível receber {{amount}} sats: {{reason}}",
     "satsFedimint": "Não foi possível receber {{amount}} sats pelo Fedimint: {{reason}}",
+    "satsFedimint_one": "Não foi possível receber {{amount}} sat pelo Fedimint: {{reason}}",
+    "sats_one": "Não foi possível receber {{amount}} sat: {{reason}}",
     "testSats": "Não foi possível receber {{amount}} sats de teste: {{reason}}",
-    "testSatsFedimint": "Não foi possível receber {{amount}} sats de teste pelo Fedimint: {{reason}}"
+    "testSatsFedimint": "Não foi possível receber {{amount}} sats de teste pelo Fedimint: {{reason}}",
+    "testSatsFedimint_one": "Não foi possível receber {{amount}} sat de teste pelo Fedimint: {{reason}}",
+    "testSats_one": "Não foi possível receber {{amount}} sat de teste: {{reason}}"
   },
   "reply": {
     "cancel": "Cancelar resposta",
@@ -517,13 +523,14 @@
     "label": "Não confirmada"
   },
   "video": {
-    "arriving": "Chegando",
+    "arrivingOf": "Chegando, {{progress}}",
     "cantPlay": "Este aparelho não reproduz este vídeo ({{format}}). Baixe para assistir.",
     "exitFullScreen": "Sair da tela cheia",
     "fullScreen": "Tela cheia",
     "label": "Vídeo, {{length}}",
     "play": "Reproduzir vídeo",
     "save": "Salvar vídeo",
+    "sendingOf": "Enviando, {{progress}}",
     "tooLarge": "Grande demais para tocar aqui. Baixe para assistir."
   },
   "voice": {

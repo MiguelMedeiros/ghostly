@@ -175,7 +175,9 @@
     "gone": "Non più disponibile",
     "leftHours": "{{hours}} h rimanenti",
     "leftHoursMinutes": "{{hours}} h {{minutes}} min rimanenti",
+    "leftHours_one": "{{hours}} h rimanente",
     "leftMinutes": "{{minutes}} min rimanenti",
+    "leftMinutes_one": "{{minutes}} min rimanente",
     "leftUnderMinute": "meno di un minuto rimanente",
     "noRoomDevice": "Spazio insufficiente: restano {{size}} su questo dispositivo",
     "nobodyHas": "Nessuno a cui sei connesso ha ancora questo file",
@@ -398,8 +400,12 @@
     "payment": "Impossibile ricevere un pagamento: {{reason}}",
     "sats": "Impossibile ricevere {{amount}} sats: {{reason}}",
     "satsFedimint": "Impossibile ricevere {{amount}} sats su Fedimint: {{reason}}",
+    "satsFedimint_one": "Impossibile ricevere {{amount}} sat su Fedimint: {{reason}}",
+    "sats_one": "Impossibile ricevere {{amount}} sat: {{reason}}",
     "testSats": "Impossibile ricevere {{amount}} sats di prova: {{reason}}",
-    "testSatsFedimint": "Impossibile ricevere {{amount}} sats di prova su Fedimint: {{reason}}"
+    "testSatsFedimint": "Impossibile ricevere {{amount}} sats di prova su Fedimint: {{reason}}",
+    "testSatsFedimint_one": "Impossibile ricevere {{amount}} sat di prova su Fedimint: {{reason}}",
+    "testSats_one": "Impossibile ricevere {{amount}} sat di prova: {{reason}}"
   },
   "reply": {
     "cancel": "Annulla risposta",
@@ -518,13 +524,14 @@
     "label": "Non confermato"
   },
   "video": {
-    "arriving": "In arrivo",
+    "arrivingOf": "In arrivo, {{progress}}",
     "cantPlay": "Questo dispositivo non può riprodurre questo video ({{format}}). Scaricalo per guardarlo.",
     "exitFullScreen": "Esci da schermo intero",
     "fullScreen": "Schermo intero",
     "label": "Video, {{length}}",
     "play": "Riproduci video",
     "save": "Salva video",
+    "sendingOf": "Invio in corso, {{progress}}",
     "tooLarge": "Troppo grande per riprodurlo qui. Scaricalo per guardarlo."
   },
   "voice": {

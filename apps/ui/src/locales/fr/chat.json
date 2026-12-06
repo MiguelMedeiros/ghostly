@@ -175,7 +175,9 @@
     "gone": "N'est plus disponible",
     "leftHours": "{{hours}} h restantes",
     "leftHoursMinutes": "{{hours}} h {{minutes}} min restantes",
+    "leftHours_one": "{{hours}} h restante",
     "leftMinutes": "{{minutes}} min restantes",
+    "leftMinutes_one": "{{minutes}} min restante",
     "leftUnderMinute": "moins d'une minute restante",
     "noRoomDevice": "Espace insuffisant : il reste {{size}} sur cet appareil",
     "nobodyHas": "Personne à qui vous êtes connecté n'a encore ce fichier",
@@ -398,8 +400,12 @@
     "payment": "Impossible de recevoir un paiement : {{reason}}",
     "sats": "Impossible de recevoir {{amount}} sats : {{reason}}",
     "satsFedimint": "Impossible de recevoir {{amount}} sats via Fedimint : {{reason}}",
+    "satsFedimint_one": "Impossible de recevoir {{amount}} sat via Fedimint : {{reason}}",
+    "sats_one": "Impossible de recevoir {{amount}} sat : {{reason}}",
     "testSats": "Impossible de recevoir {{amount}} sats de test : {{reason}}",
-    "testSatsFedimint": "Impossible de recevoir {{amount}} sats de test via Fedimint : {{reason}}"
+    "testSatsFedimint": "Impossible de recevoir {{amount}} sats de test via Fedimint : {{reason}}",
+    "testSatsFedimint_one": "Impossible de recevoir {{amount}} sat de test via Fedimint : {{reason}}",
+    "testSats_one": "Impossible de recevoir {{amount}} sat de test : {{reason}}"
   },
   "reply": {
     "cancel": "Annuler la réponse",
@@ -518,13 +524,14 @@
     "label": "Non confirmé"
   },
   "video": {
-    "arriving": "En cours d'arrivée",
+    "arrivingOf": "En cours d'arrivée, {{progress}}",
     "cantPlay": "Cet appareil ne peut pas lire cette vidéo ({{format}}). Téléchargez-la pour la regarder.",
     "exitFullScreen": "Quitter le plein écran",
     "fullScreen": "Plein écran",
     "label": "Vidéo, {{length}}",
     "play": "Lire la vidéo",
     "save": "Enregistrer la vidéo",
+    "sendingOf": "Envoi en cours, {{progress}}",
     "tooLarge": "Trop volumineux pour être lu ici. Téléchargez-le pour le regarder."
   },
   "voice": {

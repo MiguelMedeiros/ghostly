@@ -395,8 +395,12 @@
     "payment": "支払いを受け取れませんでした：{{reason}}",
     "sats": "{{amount}} sats を受け取れませんでした：{{reason}}",
     "satsFedimint": "Fedimint で {{amount}} sats を受け取れませんでした：{{reason}}",
+    "satsFedimint_one": "Fedimint で {{amount}} sat を受け取れませんでした：{{reason}}",
+    "sats_one": "{{amount}} sat を受け取れませんでした：{{reason}}",
     "testSats": "{{amount}} テスト sats を受け取れませんでした：{{reason}}",
-    "testSatsFedimint": "Fedimint で {{amount}} テスト sats を受け取れませんでした：{{reason}}"
+    "testSatsFedimint": "Fedimint で {{amount}} テスト sats を受け取れませんでした：{{reason}}",
+    "testSatsFedimint_one": "Fedimint で {{amount}} テスト sat を受け取れませんでした：{{reason}}",
+    "testSats_one": "{{amount}} テスト sat を受け取れませんでした：{{reason}}"
   },
   "reply": {
     "cancel": "返信をキャンセル",
@@ -515,13 +519,14 @@
     "label": "未確認"
   },
   "video": {
-    "arriving": "受信中",
+    "arrivingOf": "受信中、{{progress}}",
     "cantPlay": "この端末ではこの動画（{{format}}）を再生できません。ダウンロードして観てください。",
     "exitFullScreen": "全画面を終了",
     "fullScreen": "全画面",
     "label": "動画、{{length}}",
     "play": "動画を再生",
     "save": "動画を保存",
+    "sendingOf": "送信中、{{progress}}",
     "tooLarge": "大きすぎてここでは再生できません。ダウンロードして観てください。"
   },
   "voice": {

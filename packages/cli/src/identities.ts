@@ -163,6 +163,62 @@ function withSubject(p: IdentityProofProvider, signer: IdentitySigner<unknown>, 
   return { values: { ...values, [field.name]: subject } };
 }
 
+type CheckedIdentityAdd =
+  | {
+    kind: "in-app";
+    p: IdentityProofProvider;
+    signer: Extract<IdentitySigner<unknown>, { kind: "in-app" }>;
+    values: Record<string, string>;
+    expected?: string;
+    seconds: number;
+    days?: number;
+  }
+  | {
+    kind: "two-step";
+    p: IdentityProofProvider;
+    signer: Exclude<IdentitySigner<unknown>, { kind: "in-app" | "redirect" }>;
+    subject: string;
+    days?: number;
+  };
+
+function checkedIdentityAdd(params: Params): CheckedIdentityAdd {
+  const p = identityProvider(str(params, "provider", true));
+  const signer = signerOf(p, str(params, "signer"));
+  const fields = signerFields(signer, params.fields);
+  if (signer.kind === "in-app") {
+    const { values, expected } = withSubject(p, signer, fields, str(params, "subject"));
+    for (const field of signer.fields ?? []) if (!field.optional && !values[field.name]) throw new CliError("usage", `${signer.label} needs ${field.name} (${field.label}): ${howToGive(field)}`);
+    // A NIP-46 link read as the signer will read it: one it refuses is the user's input, not an engine failure.
+    const bunker = signer.fields?.find((f) => f.name === "bunker");
+    if (bunker && values.bunker) {
+      try { parseProofBunker(values.bunker); } catch (error) {
+        throw new CliError("bad_request", `${bunker.name} (${bunker.label}): ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    // The signer waits as long (a NIP-46 signer's own 2 minutes are the app's), or at most what it can (Pubky's relay).
+    const most = signer.maxWaitMs ? Math.floor(signer.maxWaitMs / 1000) : 3600;
+    if (typeof params.timeout === "number" && params.timeout > most) throw new CliError("bad_request", `timeout must be a number from 5 to ${most}: ${signer.label} waits at most ${most} s for an approval`);
+    const seconds = num(params, "timeout", Math.min(300, most), { min: 5, max: most });
+    const days = params.days === undefined ? undefined : num(params, "days", 0, { min: 1, max: p.validity.maxDays, whole: true });
+    return { kind: "in-app", p, signer, values, expected, seconds, days };
+  }
+  if (signer.kind === "redirect") throw new CliError("unavailable", `${signer.label} needs a browser window: make this proof in the app`);
+  const subject = str(params, "subject");
+  if (!subject) throw noSubject(p);
+  const normalized = canonical(p, subject);
+  const days = params.days === undefined ? undefined : num(params, "days", 0, { min: 1, max: p.validity.maxDays, whole: true });
+  return { kind: "two-step", p, signer, subject: normalized, days };
+}
+
+/**
+ * Every refusal `identity.add` gives before a signer runs, checked before a one-shot opens the profile (main.ts
+ * `identityAddCommand`), and whether the signer finishes in one step (`inApp`): a two-step proof needs a daemon, so
+ * a one-shot opens offline only to hand off if one is starting.
+ */
+export function checkOneShotIdentityAdd(params: Params): { inApp: boolean } {
+  return { inApp: checkedIdentityAdd(params).kind === "in-app" };
+}
+
 async function begin(ctx: ApiContext, p: IdentityProofProvider, subject: string, params: Params) {
   const normalized = canonical(p, subject);
   const days = params.days === undefined ? undefined : num(params, "days", 0, { min: 1, max: p.validity.maxDays, whole: true });
@@ -203,23 +259,10 @@ export const IDENTITY_METHODS: Record<string, Method> = {
   /** Starts a proof. In-app signers finish it here; the others return the statement and what to do with it. */
   async "identity.add"(ctx, params) {
     pruneDrafts();
-    const p = identityProvider(str(params, "provider", true));
-    const signer = signerOf(p, str(params, "signer"));
-    const fields = signerFields(signer, params.fields);
-    if (signer.kind === "in-app") {
-      const { values, expected } = withSubject(p, signer, fields, str(params, "subject"));
-      for (const field of signer.fields ?? []) if (!field.optional && !values[field.name]) throw new CliError("usage", `${signer.label} needs ${field.name} (${field.label}): ${howToGive(field)}`);
-      // A NIP-46 link read as the signer will read it: one it refuses is the user's input, not an engine failure.
-      const bunker = signer.fields?.find((f) => f.name === "bunker");
-      if (bunker && values.bunker) {
-        try { parseProofBunker(values.bunker); } catch (error) {
-          throw new CliError("bad_request", `${bunker.name} (${bunker.label}): ${error instanceof Error ? error.message : String(error)}`);
-        }
-      }
-      // The signer waits as long (a NIP-46 signer's own 2 minutes are the app's), or at most what it can (Pubky's relay).
-      const most = signer.maxWaitMs ? Math.floor(signer.maxWaitMs / 1000) : 3600;
-      if (typeof params.timeout === "number" && params.timeout > most) throw new CliError("bad_request", `timeout must be a number from 5 to ${most}: ${signer.label} waits at most ${most} s for an approval`);
-      const seconds = num(params, "timeout", Math.min(300, most), { min: 5, max: most });
+    const checked = checkedIdentityAdd(params);
+    const { p } = checked;
+    if (checked.kind === "in-app") {
+      const { signer, values, expected, seconds } = checked;
       const signal = AbortSignal.timeout(seconds * 1000);
       // Once the signer's last step answered, nothing waits on the person any more: what fails after it (the engine's
       // check, which runs to its end past the deadline) is said as it is, never as a wait that ran out.
@@ -259,14 +302,16 @@ export const IDENTITY_METHODS: Record<string, Method> = {
       });
       return { done: true, proof: proofJson(proof) };
     }
-    if (signer.kind === "redirect") throw new CliError("unavailable", `${signer.label} needs a browser window: make this proof in the app`);
-    const subject = str(params, "subject");
-    if (!subject) throw noSubject(p);
-    const { draftId, binding } = await begin(ctx, p, subject, params);
+    const { signer } = checked;
+    const { draftId, binding } = await node(ctx).beginIdentityProof({
+      provider: p.id,
+      subject: checked.subject,
+      ...(checked.days ? { validityDays: checked.days } : {}),
+    });
     const statement = identityStatement(binding);
     while (drafts.size >= IDENTITY_MAX_DRAFTS) drafts.delete(drafts.keys().next().value!);
     drafts.set(draftId, { draftId, provider: p.id, signer: signer.id, binding, createdAt: Date.now() });
-    return { done: false, draft: draftId, provider: p.id, signer: signer.id, statement: statement.text, instructions: instructionsJson(signer, signer.instructions(statement), draftId),expiresInSeconds: IDENTITY_DRAFT_TTL_MS / 1000 };
+    return { done: false, draft: draftId, provider: p.id, signer: signer.id, statement: statement.text, instructions: instructionsJson(signer, signer.instructions(statement), draftId), expiresInSeconds: IDENTITY_DRAFT_TTL_MS / 1000 };
   },
 
   /** Finishes a two-step proof: what the tool printed (external-tool), or nothing (publish: the engine looks it up). */

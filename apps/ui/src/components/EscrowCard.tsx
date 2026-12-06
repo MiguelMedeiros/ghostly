@@ -28,11 +28,12 @@ import type {
   EscrowView,
 } from "@ghostly/browser/engine/escrowOps";
 import { engine } from "@ghostly/browser/platform/engine";
+import { useT } from "../contexts/I18nContext";
+import { useCopyKey } from "../hooks/useCopyKey";
 import { useBackdropDismiss, useDialogFocus } from "../hooks/useDismiss";
 import { useHandler } from "../hooks/useHandler";
 import { useEngineValue } from "../lib/engineState";
 import { externalLinkProps } from "../lib/externalLink";
-import { copyText } from "../lib/shareLink";
 import { Button, input as fieldInput } from "./wallet/ui";
 import {
   localizeEscrowError,
@@ -170,33 +171,23 @@ function CopyInlineButton({
   copiedLabel: string;
   testId: string;
 }) {
-  const [copied, setCopied] = useState(false);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(timerRef.current), []);
+  const t = useT();
+  // An address pasted into a wallet next, or a hash compared elsewhere: a refused copy left the clipboard as it was
+  // (maybe another address) and said nothing. It says Not copied now, on its label and to a screen reader, which hears
+  // Copied too from the status beside it (a focused button's new label is not said); the value is shown beside it.
+  const { copied, failed, copy, status } = useCopyKey(value, { sayFailed: true });
 
-  const handleCopy = () => {
-    clearTimeout(timerRef.current);
-    void copyText(value).then(
-      () => {
-        setCopied(true);
-        timerRef.current = setTimeout(() => setCopied(false), 1800);
-      },
-      () => {
-        setCopied(false);
-      },
-    );
-  };
-
-  return (
+  return (<>
+    {status}
     <button
       type="button"
       data-testid={testId}
-      onClick={handleCopy}
+      onClick={copy}
       className="inline-flex min-h-7 shrink-0 items-center gap-1 rounded-md border border-border bg-surface-alt px-2 py-1 text-[11px] font-medium text-text-secondary hover:bg-surface-hover hover:text-text-primary cursor-pointer focus-visible:outline-2 focus-visible:outline-accent"
     >
-      <span>{copied ? copiedLabel : label}</span>
+      <span>{copied ? copiedLabel : failed ? t("common.notCopied") : label}</span>
     </button>
-  );
+  </>);
 }
 
 function OutputBreakdownBox({

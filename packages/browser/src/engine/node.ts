@@ -387,7 +387,8 @@ export class GhostlyNode implements EngineImplementation {
     if (this.shuttingDown) return;
     this.emitState();
     if (this.networkOn) { this.hold.start(); this.startGroupEntries(); this.prepareSpare(STARTUP_QUIET_MS); this.announceOnline(); }
-    if (!this.limitedMode) this.openStartedWallets(fresh);
+    // Off the network (`NodeOptions.offline`): no payment asked about, no source, SDK or first-run wallet opened.
+    if (!this.limitedMode && !this.options.offline) this.openStartedWallets(fresh);
     if (this.appOps.appsOn && !this.appOps.appsWireOnly) void this.appStore.start().catch(() => {});
     if (!this.options.singleDevice && this.networkOn && knownDeviceGate()?.state === "active") void this.startDeviceSet().catch(() => {});
     if (this.options.startCheck) void this.deviceOps.afterStartCheck(this.options.startCheck);
