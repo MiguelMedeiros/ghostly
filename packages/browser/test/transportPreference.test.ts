@@ -280,6 +280,57 @@ it("DHT only chosen while HyperDHT's listener is still starting stays, and the e
     await new Promise(r => setTimeout(r, 50));
     expect(s.current().availableTransports).toEqual(["webrtc/1"]);
     expect((await s.stored()).deliveryMode).toBe("dht");
+    // Nor is it kept: it said HyperDHT was chosen while the link was on Automatic, and after a restart the chat left
+    // DHT only with HyperDHT chosen and told the contact so.
+    expect(s.current().transportAutomatic).toBe(true);
+    expect((await s.stored()).preferredTransport).toBeUndefined();
+    await s.restart();
+    await s.node.setDeliveryMode({ linkId: s.row.id, mode: "stream" });
+    await vi.waitFor(() => expect(s.current().availableTransports).toEqual(["webrtc/1", "iroh/1", "hyperdht/1"]));
+    expect(s.current().transportAutomatic).toBe(true);
+  } finally { await s.end(); }
+}, 5000);
+
+it.each(["hyperdht first", "iroh first"] as const)("HyperDHT then Iroh picked out of DHT only, then DHT only again, keep neither, %s", async order => {
+  const s = await leftDhtOnly(`dht-only-two-picks-${order.split(" ")[0]}`, true);
+  try {
+    // Both while the chat still reads DHT only: the second pick's own "had" was the first pick's choice, and put back,
+    // it left HyperDHT recorded when HyperDHT's listener came up first.
+    const hyper = s.node.setChatTransport({ linkId: s.row.id, transport: "hyperdht/1" });
+    const iroh = s.node.setChatTransport({ linkId: s.row.id, transport: "iroh/1" });
+    expect(await s.settled(Promise.race([hyper, iroh]))).toBe(false);
+    await s.node.setChatTransport({ linkId: s.row.id, transport: "dht" });
+    const [first, second] = order === "hyperdht first" ? [s.hyperUp, s.irohUp] : [s.irohUp, s.hyperUp];
+    first();
+    await expect(order === "hyperdht first" ? hyper : iroh).rejects.toThrow("Transport unavailable");
+    second();
+    await expect(hyper).rejects.toThrow("Transport unavailable");
+    await expect(iroh).rejects.toThrow("Transport unavailable");
+    expect(s.current().deliveryMode).toBe("dht");
+    expect(s.current().transportAutomatic).toBe(true);
+    expect((await s.stored()).preferredTransport).toBeUndefined();
+  } finally { await s.end(); }
+}, 5000);
+
+it("a choice that landed while an earlier pick out of DHT only still waits is the one a later refused pick puts back", async () => {
+  const s = await leftDhtOnly("dht-only-hyperdht-webrtc-then-iroh", true);
+  try {
+    const hyper = s.node.setChatTransport({ linkId: s.row.id, transport: "hyperdht/1" });
+    expect(await s.settled(hyper)).toBe(false);
+    await s.node.setChatTransport({ linkId: s.row.id, transport: "webrtc/1" });
+    expect((await s.stored()).preferredTransport).toBe("webrtc/1");
+    await s.node.setChatTransport({ linkId: s.row.id, transport: "dht" });
+    // HyperDHT's pick still waits: Iroh's read the choice from before WebRTC's as its own, and put back, wiped WebRTC.
+    const iroh = s.node.setChatTransport({ linkId: s.row.id, transport: "iroh/1" });
+    expect(await s.settled(iroh)).toBe(false);
+    await s.node.setChatTransport({ linkId: s.row.id, transport: "dht" });
+    s.irohUp();
+    await expect(iroh).rejects.toThrow("Transport unavailable");
+    s.hyperUp();
+    await expect(hyper).rejects.toThrow("Transport unavailable");
+    expect(s.current().deliveryMode).toBe("dht");
+    expect(s.current().preferredTransport).toBe("webrtc/1");
+    expect((await s.stored()).preferredTransport).toBe("webrtc/1");
   } finally { await s.end(); }
 }, 5000);
 
