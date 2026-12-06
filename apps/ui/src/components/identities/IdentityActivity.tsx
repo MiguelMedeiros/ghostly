@@ -14,6 +14,8 @@ import { contactFace, faceChoice, shownContactName } from "./contactFace";
 import { hostList, profileCounts } from "./profileWords";
 import { useI18n, type Translate } from "../../contexts/I18nContext";
 import { ownDirection } from "../../lib/ownDirection";
+import { textDirection } from "../../lib/documentLanguage";
+import { isolate } from "../../lib/ownStatus";
 import { problemLine } from "../../lib/problemText";
 import type { Language } from "../../lib/settings";
 import { formatAt } from "../../lib/time";
@@ -91,17 +93,19 @@ export function IdentityActivity({ provider, subject, profile, links }: { provid
 
 /** "Follows you", "You follow", and the reader's contacts it follows or is followed by. Only what is true is shown. */
 function Chips({ graph, links }: { graph?: PublicGraphViewLike | null; links: readonly ChipLink[] }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   if (!graph?.compared) return null;
   const any = graph.followsYou || graph.youFollow || graph.contacts.length > 0;
   if (!any) return null;
+  const rtl = textDirection(language) === "rtl";
   return (
     <ul className="identity-activity-chips" data-testid="contact-activity-chips" aria-label={t("identities.activity.peopleYouKnow")}>
       {graph.followsYou && <li className="identity-activity-chip" data-accent="" data-testid="contact-activity-follows-you">{t("identities.activity.followsYou")}</li>}
       {graph.youFollow && <li className="identity-activity-chip" data-testid="contact-activity-you-follow">{t("identities.activity.youFollow")}</li>}
       {graph.contacts.map(c => {
         const name = contactName(c.linkId, links, t);
-        const how = c.follows && c.followedBy ? t("identities.activity.mutual", { name }) : c.follows ? t("identities.activity.follows", { name }) : t("identities.activity.followedBy", { name });
+        const shown = rtl ? isolate(name) : name;
+        const how = c.follows && c.followedBy ? t("identities.activity.mutual", { name: shown }) : c.follows ? t("identities.activity.follows", { name: shown }) : t("identities.activity.followedBy", { name: shown });
         // The arrow points from the follower to the one followed: mirrored where the app reads right to left, since it
         // then sits to the right of the name ("⇄" is the same either way).
         return <li key={c.linkId} className="identity-activity-chip" data-testid="contact-activity-contact" data-link={c.linkId} title={how} aria-label={how}>

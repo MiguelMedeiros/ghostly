@@ -20,8 +20,7 @@ import { deckArrows } from "../deck/arrows";
 import { problemLine } from "../../lib/problemText";
 import { localProvider } from "../../lib/providerWords";
 import { focusLost } from "../../lib/focus";
-import { fillNames } from "../../lib/fillNodes";
-import { listText } from "../../lib/listText";
+import { fillNames, fillNodes, listNodes } from "../../lib/fillNodes";
 import { sourceWords } from "../../lib/providerWords";
 
 type Entry =
@@ -162,7 +161,7 @@ export function IdentityProofsSection({ onAdd }: { onAdd?: (returnTo?: RefObject
             <Row leading={<ProviderMark provider={GHOSTLY} />}
               // A name with no space (64 characters fit) breaks inside it: `anywhere`, unlike the row's `break-words`, counts
               // toward the name's min-content width, so this flex item can get narrower than its longest word.
-              label={<span className="flex flex-wrap items-center gap-2"><span data-testid="identity-ghostly-name" className="[overflow-wrap:anywhere]">{ghostly.name}</span>
+              label={<span className="flex flex-wrap items-center gap-2"><span data-testid="identity-ghostly-name" className="[overflow-wrap:anywhere]"><bdi>{ghostly.name}</bdi></span>
                 <StatusPill ok testId="identity-panel-status">{ghostly.statusLabel}</StatusPill></span>}
               hint={<>{ghostly.category}<span className="block">{ghostly.shared}{ghostly.issued ? ` · ${ghostly.validity}` : ""}</span></>} />
             <Block>
@@ -191,7 +190,7 @@ export function IdentityProofsSection({ onAdd }: { onAdd?: (returnTo?: RefObject
               <p className="text-xs text-text-muted leading-5">
                 <bdi>{sourceWords(p.provider, p.verified.source, t)}</bdi>. {card.attested ? (p.verified.attester ? fillNames(t("identities.mine.attested"), { attester: p.verified.attester }) : t("identities.mine.attestedByProvider")) : t("identities.contact.holderOnly")} {t("identities.mine.checkedWhenMade")}
               </p>
-              {card.refusedBy.length > 0 && <p className="text-xs text-danger" data-testid="identity-proof-refused">{t("identities.mine.refusedBy", { names: listText(card.refusedBy, t) })}</p>}
+              {card.refusedBy.length > 0 && <p className="text-xs text-danger" data-testid="identity-proof-refused">{fillNodes(t("identities.mine.refusedBy"), { names: listNodes(card.refusedBy, t, "long") })}</p>}
               {(card.status === "expired" || card.status === "expiring") && (
                 <div className="flex flex-wrap items-center gap-3">
                   <p className="flex-1 min-w-[12rem] text-xs text-text-muted">{t("identities.mine.renewHint")}</p>
@@ -207,7 +206,7 @@ export function IdentityProofsSection({ onAdd }: { onAdd?: (returnTo?: RefObject
               {sharedIn.length === 0 ? <p className="text-xs text-text-muted">{t("identities.mine.shareHint")}</p>
                 : sharedIn.map(({ link, status, chat }) => (
                   <div key={link.id} data-testid="identity-shared-chat" className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                    <p className="flex-[1_1_10rem] min-w-0 text-sm text-text-primary">{nameOf(link)} <span className="text-xs text-text-muted">· {sharedStatus(status, t)}</span></p>
+                    <p className="flex-[1_1_10rem] min-w-0 text-sm text-text-primary"><bdi>{nameOf(link)}</bdi> <span className="text-xs text-text-muted">· {sharedStatus(status, t)}</span></p>
                     {chat && <Button onClick={() => nav.conversation(chatPath(chat.id))}>{t("identities.openChat")}</Button>}
                     {status !== "withdrawal-pending" && <Button data-testid="identity-shared-stop" loading={busy === link.id} disabled={!!busy} onClick={e => {
                       handOff.current = { from: e.currentTarget, to: ['[data-testid="identity-shared-stop"]', REMOVE] };
