@@ -1464,6 +1464,23 @@ html .toast-place.toast-place-page[data-at="top"] {
 @container message-list (width < 36rem) { .sender-avatar { width: 24px; height: 24px; } }
 @media (width < 22rem) { .sender-avatar { display: none; } }
 @container message-list (width < 22rem) { .sender-avatar { display: none; } }
+/*
+ * On a phone a tap on the picture lands past it, never on the bubble beside it, whose long press opens the message's
+ * bar: out to the row's 10px at the screen's side, up to the 6px before the bubble, 10px over and under it (beside the
+ * bubble, and the 14px under the row). 40 × 44: the row has no more room across without moving the bubbles.
+ */
+@media (width < 768px) {
+  button.sender-avatar::before { content: ""; position: absolute; top: -10px; bottom: -10px; inset-inline-start: -10px; inset-inline-end: -6px; }
+}
+/*
+ * The member's name over the first bubble of their run opens the same: on a phone a tap lands 44px tall on it and at
+ * least 44px wide from its start, grown upward only, over the bubble's top and the 14px between rows (a first bubble's
+ * name is 6px under its top), not over the words under it. Over a card the name is the row's top: there it grows 14px up.
+ */
+@media (width < 768px) {
+  .message-nick-open::before { content: ""; position: absolute; top: -20px; bottom: -2px; inset-inline-start: 0; width: max(100%, 44px); }
+  [data-card-row] .message-nick-open::before { top: -14px; }
+}
 
 /*
  * Settings → Text size (lib/textSize.ts): the chat's words at `--chat-text-scale` times their size, their lines with

@@ -25,8 +25,10 @@ export function LinkPreviewDraftCard({ draft, onRemove }: { draft: LinkPreviewDr
           </>
         )}
       </div>
+      {/* 44px on a phone, as the reply bar's × (ReplyQuote): the row is overflow-hidden, so it grows its box, not a tap area
+          past it; while the preview loads the row is that tall. */}
       <button type="button" data-testid="link-preview-remove" onClick={onRemove} aria-label={t("composer.previewRemove")} title={t("composer.previewWithout")}
-        className="shrink-0 w-9 flex items-start justify-center pt-1.5 text-text-muted hover:text-text-primary cursor-pointer bg-transparent border-0 text-lg leading-none">
+        className="shrink-0 w-9 max-md:w-[44px] max-md:min-h-11 flex items-start justify-center pt-1.5 text-text-muted hover:text-text-primary cursor-pointer bg-transparent border-0 text-lg leading-none">
         &times;
       </button>
     </div>
