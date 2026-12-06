@@ -888,6 +888,9 @@ export function GroupChat() {
   // Not a member yet (a contact's invitation, a first knock through a link): the engine knows no member, so nothing opens
   // a member list (it read "0 members" under "Waiting to be let in").
   const noMembers = invited || joiningByLink;
+  // One left open closes as the page turns into such a group (removed while looking at it, then invited back; a link's
+  // knock opened over it), and does not open again by itself once the members are known.
+  if (showMembers && noMembers) { setShowMembers(false); setFocusMember(undefined); }
   const noTimeline = joiningByLink || invitedFresh;
   const knockingAgain = !!group.invitation?.viaLink && !!group.status;
   const waitingWith = group.invitation?.waiting ?? 0;
