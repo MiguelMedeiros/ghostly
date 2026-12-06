@@ -13,9 +13,12 @@ import { error, ghostly, home, hyperdhtTestnet, localRelay, ok, Running } from "
  * of the core's test vectors: no app runs, the bots speak for it.
  */
 type Segment = { hex: string } | { fill: string; size: number };
-const vector = (JSON.parse(readFileSync(resolve(import.meta.dirname, "../../core/test/vectors/app-bundle.json"), "utf8")) as {
+const validVectors = (JSON.parse(readFileSync(resolve(import.meta.dirname, "../../core/test/vectors/app-bundle.json"), "utf8")) as {
   valid: { name: string; bytes: Segment[]; read: { digest: string; manifest: AppManifest } }[];
-}).valid.find((v) => v.name === "the entry only")!;
+}).valid;
+const vector = validVectors.find((v) => v.name === "the entry only")!;
+const newerVector = validVectors.find((v) => v.name.startsWith("an icon, screenshots"))!;
+const bytesOf = (segments: Segment[]) => Buffer.concat(segments.map((s) => ("hex" in s ? Buffer.from(s.hex, "hex") : Buffer.alloc(s.size, Number.parseInt(s.fill, 16)))));
 const REF = appRef(vector.read.manifest.publisher, vector.read.manifest.name);
 
 let relays: { url: string; server: Server }[] = [];
@@ -99,9 +102,20 @@ describe("two bots that serve the same app", { timeout: 180_000 }, () => {
     error(await as(alice, "app", "send", "bob", "chess", "{not json"), "usage", 2);
   });
 
+  it("serving a newer version on a running daemon tells the contact's side the new version", async () => {
+    const newer = join(alice, "newer.ghostlyapp");
+    writeFileSync(newer, bytesOf(newerVector.bytes));
+    expect(ok(await as(alice, "app", "serve", newer, "--grant", "chat", "--grant", "name"))).toMatchObject({
+      served: { ref: REF, version: newerVector.read.manifest.version, sequence: newerVector.read.manifest.sequence },
+    });
+    expect((await until(() => appEvents(bob), (e) => e.length >= 3, 5_000)).at(-1)).toEqual({
+      type: "app.opened", app: REF, version: newerVector.read.manifest.version,
+    });
+  });
+
   it("a close is heard, and ends the talk", async () => {
     expect(ok(await as(alice, "app", "close", "bob", "chess"))).toMatchObject({ closed: true });
-    expect((await until(() => appEvents(bob), (e) => e.length >= 3)).at(-1)).toEqual({ type: "app.closed", app: REF });
+    expect((await until(() => appEvents(bob), (e) => e.length >= 4)).at(-1)).toEqual({ type: "app.closed", app: REF });
     expect(error(await as(bob, "app", "send", "alice", "chess", "1"), "unavailable", 1)).toMatchObject({ details: { reason: "peer-closed" } });
     // Live only: the journal a replay reads holds none of them.
     for (const dir of [alice, bob]) expect((ok(await as(dir, "events")).events as AppEvent[]).filter((e) => e.type.startsWith("app."))).toEqual([]);
