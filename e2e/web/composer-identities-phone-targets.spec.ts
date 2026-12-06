@@ -48,6 +48,13 @@ test(
     const shotsDir = process.env.E2E_SHOTS_DIR;
     if (shotsDir) {
       mkdirSync(shotsDir, { recursive: true });
+      await page.evaluate(() =>
+        Promise.all(
+          document.getAnimations()
+            .filter(a => a.effect?.getComputedTiming().iterations !== Infinity)
+            .map(a => a.finished.catch(() => {})),
+        ),
+      );
       await page.screenshot({ path: join(shotsDir, "composer-identities-phone-en.png") });
     }
 
