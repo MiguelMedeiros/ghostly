@@ -1,6 +1,6 @@
 import { act, screen, within } from "@testing-library/react";
 import { Route, Routes, useLocation, useNavigate } from "react-router-dom";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { GroupJoinStage, GroupMemberView, GroupView, StoredMessage } from "@ghostly/browser/shared/types";
 import { Sidebar } from "../../components/Sidebar";
 import { UpdateProvider } from "../../contexts/UpdateContext";
@@ -152,6 +152,46 @@ describe("GroupChat: what the header says", () => {
     rows([stored({ id: "old", text: "from before", member: ALICE })]);
     expect(await screen.findByText("from before")).toBeInTheDocument();
     expect(screen.getByTestId("group-invitation")).toHaveClass("border-b");
+  });
+
+  /** Every look the invitation takes while the page is up, in order: "card" (the whole page) or "band" (over the history). */
+  function invitationLooks(): string[] {
+    const looks: string[] = [];
+    const look = () => {
+      const el = document.querySelector("[data-testid=group-invitation]");
+      const now = !el ? undefined : el.classList.contains("border-b") ? "band" : "card";
+      if (now && looks[looks.length - 1] !== now) looks.push(now);
+    };
+    const watcher = new MutationObserver(look);
+    watcher.observe(document.body, { childList: true, subtree: true, attributes: true });
+    onTestFinished(() => watcher.disconnect());
+    return looks;
+  }
+
+  it("keeps the band over a member invited back whose kept history is only membership lines, from the first render", async () => {
+    // Membership lines leave lastMessageAt at 0 (only messages count), so after a reload it opened as the whole-page card
+    // of a fresh invitation, whose Decline goes to the chat list, until the line came and it turned into the band.
+    let rows!: (list: StoredMessage[]) => void;
+    const later = new Promise<StoredMessage[]>(resolve => { rows = resolve; });
+    fakeEngine.on("groupMessages", () => later).on("messagePage", () => later.then(messages => ({ messages })) as never).on("updateSettings", () => undefined);
+    fakeEngine.update({ groups: [groupView({ lastMessageAt: 0, canSend: false, invitation: { linkId: "link-1", contact: "Alice", admin: ALICE, members: 3, accepted: false, kept: true } })] });
+    const looks = invitationLooks();
+    renderApp(<Routes><Route path="/" element={<p>Chat list</p>} /><Route path="/group/:groupId" element={<GroupChat />} /></Routes>, { route: "/group/group-1" });
+    expect(screen.getByTestId("group-invitation")).toHaveClass("border-b");
+    await act(async () => { rows([stored({ id: "event:2:removed:1", event: "removed", text: "You were removed" })]); await later; });
+    expect(await screen.findByTestId("group-event")).toBeInTheDocument();
+    expect(screen.getByTestId("group-invitation")).toHaveClass("border-b");
+    expect(looks).toEqual(["band"]);
+  });
+
+  it("opens a fresh invitation (nothing kept from before) as the whole-page card at once, while its history is read", async () => {
+    fakeEngine.on("groupMessages", () => new Promise(() => {})).on("messagePage", () => new Promise(() => {}) as never).on("updateSettings", () => undefined);
+    fakeEngine.update({ groups: [groupView({ lastMessageAt: 0, canSend: false, invitation: { linkId: "link-1", contact: "Alice", admin: ALICE, members: 3, accepted: false, kept: false } })] });
+    const looks = invitationLooks();
+    renderApp(<Routes><Route path="/" element={<p>Chat list</p>} /><Route path="/group/:groupId" element={<GroupChat />} /></Routes>, { route: "/group/group-1" });
+    expect(screen.getByTestId("group-invitation")).not.toHaveClass("border-b");
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+    expect(looks).toEqual(["card"]);
   });
 
   const takenBack = groupView({ name: "Book club", canSend: false, invitation: { linkId: "link-1", contact: "Alice", admin: ALICE, members: 3, accepted: false, takenBack: true } });

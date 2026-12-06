@@ -887,7 +887,9 @@ export function GroupChat() {
   const invited = !!group.invitation && !group.invitation.viaLink;
   // A member invited back keeps what was said while they were in (the engine gives such a group no status). Its rows
   // not read yet (`reading`, after a reload) are no empty group: the band and the loading line, not the whole-page card.
-  const invitedFresh = invited && !group.status && rawMessages.length === 0 && !reading;
+  // The engine says such a group is kept (`invitation.kept`): a history of membership lines only leaves `lastMessageAt`
+  // at 0, and it still gets the band from the first render, not the card until its rows come.
+  const invitedFresh = invited && !group.status && !group.invitation?.kept && rawMessages.length === 0 && !reading;
   // Not a member yet (a contact's invitation, a first knock through a link): the engine knows no member, so nothing opens
   // a member list (it read "0 members" under "Waiting to be let in").
   const noMembers = invited || joiningByLink;
