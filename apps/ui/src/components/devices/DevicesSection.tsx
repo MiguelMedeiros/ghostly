@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { engine } from "@ghostly/browser/platform/engine";
 import type { DeviceSetView } from "@ghostly/browser/devices/links";
 import { MAX_DEVICES } from "@ghostly/browser/devices/state";
@@ -106,6 +106,7 @@ export function DevicesSection() {
   const devices = (view?.devices ?? []).filter((device) => device.key !== gone);
   const { answers: checked, check } = useConnectionCheck(devices);
   const full = devices.length >= MAX_DEVICES;
+  const fullWhy = useId();
   // The device a takeover stopped, while it is still in the set: what "Remove <device>" after the offer removes. Found by
   // its key: two devices may have the same name.
   const stopped = view?.secretOffer?.key ? devices.find((device) => !device.self && device.key === view.secretOffer!.key) : undefined;
@@ -129,11 +130,13 @@ export function DevicesSection() {
       {/* A new secret, said: its notice has no role. Mounted before it, first in the card (a last child would draw a line
           under the one before it). */}
       <p role="status" className="sr-only" data-testid="device-secret-said">{secret.done ? t("devices.secret.done") : ""}</p>
-      {/* Four devices, the most a profile has (WISP 06): the button stays, off, and the line says why. */}
-      <Row testId={full ? "device-add-full" : undefined} label={t("devices.section.lead")} hint={full ? t("devices.section.full") : t("devices.section.leadHint")}
+      {/* Four devices, the most a profile has (WISP 06): the button stays, off, and the line says why. Off with
+          `aria-disabled`, as during a move: the 4th device just added, its dialog gives the keyboard focus back here, and a
+          disabled button would drop it to the page. */}
+      <Row testId={full ? "device-add-full" : undefined} label={t("devices.section.lead")} hint={full ? <span id={fullWhy}>{t("devices.section.full")}</span> : t("devices.section.leadHint")}
         info={full ? t("devices.section.fullInfo") : t("devices.section.info")}>
-        <Button ref={addButton} data-testid="device-add-open" onClick={() => { if (!running) setAdding(true); }} disabled={!view || full}
-          {...notDuringMove}>{t("devices.add.button")}</Button>
+        <Button ref={addButton} data-testid="device-add-open" onClick={() => { if (!running && !full) setAdding(true); }} disabled={!view}
+          {...notDuringMove} {...(full ? { "aria-disabled": true, "aria-describedby": fullWhy, className: "aria-disabled:opacity-40 aria-disabled:cursor-not-allowed" } as const : {})}>{t("devices.add.button")}</Button>
       </Row>
       {/* The other way round: this device, with a profile from another device. Offered while this profile has no other device. */}
       {canSwitch && view && devices.length <= 1 && !view.foreignSet && (
