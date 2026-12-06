@@ -850,6 +850,43 @@ describe("store-and-forward engine", () => {
     expect(b.stored.hold!.refusedSeqs ?? []).toEqual([]);
   });
 
+  it("a held file whose sealing again for another session failed, picked up already, is delivered on retry and not refused", async () => {
+    const { a, b, buckets } = setup({ ratchet: { alice: true, bob: true } });
+    engines.push(a.engine, b.engine);
+    const seen = new Set<string>();
+    const receiveFile = b.host.receiveFile;
+    b.host.receiveFile = async (linkId, file, bytes, digest, held) => {
+      if (seen.has(file.wireId)) return "duplicate file id";
+      seen.add(file.wireId);
+      return receiveFile(linkId, file, bytes, digest, held);
+    };
+    a.files.set("link-a-out-f1", { bytes: new Uint8Array(500).fill(3), name: "ghost.png", size: 500, mime: "image/png" });
+    a.messages.set("f1", { file: { name: "ghost.png", size: 500, mime: "image/png" }, timestamp: 1 });
+    await a.engine.hold("link-a", { kind: "file", id: "wire-f1-item", messageId: "f1", ref: "link-a-out-f1", bytes: 500, timestamp: 1 });
+    b.engine.start();
+    await vi.waitFor(() => expect(b.received.map((r) => r.id)).toEqual(["wire-f1-item"]));
+    // The chat's ratchet seals in another session now, and sealing f1 again there fails once: f1 fails.
+    const hold = a.stored.hold!;
+    a.stored = { ...a.stored, hold: { ...hold, outbox: hold.outbox.map((e) => ({ ...e, sid: "an-older-session" })) } };
+    const put = buckets.alice.store.put;
+    buckets.alice.store.put = async () => { buckets.alice.store.put = put; throw new Error("S3 refused (503 SlowDown)"); };
+    a.messages.set("m2", { text: "second", timestamp: 2 });
+    await a.engine.hold("link-a", { kind: "text", id: "wire-m2-item", messageId: "m2", bytes: 6, timestamp: 2 });
+    expect(a.delivery.get("f1")?.state).toBe("failed");
+    b.engine.wake("link-b");
+    await vi.waitFor(() => expect(b.received.map((r) => r.id)).toEqual(["wire-f1-item", "wire-m2-item"]));
+    a.engine.start();
+    await vi.waitFor(() => expect(a.delivery.get("m2")?.state).toBe("delivered"));
+
+    // Retry: under the sequence the contact has it, so it is delivered.
+    expect(await a.engine.retry("link-a", "f1")).toBe(true);
+    b.engine.wake("link-b");
+    a.engine.wake("link-a");
+    await vi.waitFor(() => expect(a.delivery.get("f1")?.state).toBe("delivered"));
+    expect(b.received).toHaveLength(2);
+    expect(b.stored.hold!.refusedSeqs ?? []).toEqual([]);
+  });
+
   it("a held item stored here already is taken as picked up, not refused, under whatever sequence it comes again", async () => {
     const { a, b } = setup();
     engines.push(a.engine, b.engine);

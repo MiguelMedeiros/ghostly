@@ -332,7 +332,8 @@ export class HoldEngine {
   private async store(linkId: string, entry: HeldEntry): Promise<void> {
     const storage = this.host.storage(), keys = this.keysFor(linkId), hold = this.state(linkId);
     const update = async (patch: Partial<HeldEntry>) => this.save(linkId, { ...this.state(linkId), outbox: this.state(linkId).outbox.map((e) => (e.seq === entry.seq ? { ...e, ...patch } : e)) });
-    const fail = (error: string) => this.failEntry(linkId, entry, error);
+    // An entry held already (sealed again for another session) was listed and pointed at: the contact may have it.
+    const fail = (error: string) => this.failEntry(linkId, entry, error, entry.state === "held" ? { listed: true } : {});
     if (!storage || !keys || !hold.mailbox) return fail("Held messages need S3 storage (Profile → Backups) and a pinned contact.");
     let body: Uint8Array, meta: unknown;
     try {
