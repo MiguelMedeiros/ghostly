@@ -148,7 +148,7 @@ export function ChatAppResume({ linkId }: { linkId: string }) {
   return (
     <>
     <button type="button" data-testid="mini-app-resume" data-serving={app.serving || undefined} onClick={resume}
-      className="flex w-full min-h-11 items-center gap-2 px-4 py-2 bg-panel-header border-b border-border text-[13px] font-medium text-accent hover:bg-surface-hover cursor-pointer shrink-0 text-start">
+      className="chat-banner flex w-full min-h-11 items-center gap-2 px-4 py-2 bg-panel-header border-b border-border text-[13px] font-medium text-accent hover:bg-surface-hover cursor-pointer shrink-0 text-start">
       <AppGlyph size={16} />
       <span className="min-w-0 flex-1">
         {/* Only the title is cut, in its own direction: a Latin title in Arabic kept its end and lost its first letters,
