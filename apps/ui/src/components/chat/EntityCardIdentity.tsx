@@ -48,9 +48,10 @@ type Lookup = { status: "idle" } | { status: "loading" } | { status: "ok"; facts
  * what the chats already know (a contact's verified proof of it, or yours). Resolving it (a DID document, a Pubky
  * key's homeserver) runs on a tap, or by itself as soon as the card is visible when that needs no network
  * (did:key, did:jwk). Resolving shows what the identifier is; only a proof ties it to a person. `othersChoice`: someone
- * else wrote it (a contact's message, or one I forwarded), so Hide my IP keeps its did:web server uncontacted.
+ * else wrote it (a contact's message, or one I forwarded), so Hide my IP keeps its did:web server uncontacted. `mine`:
+ * the card sits on my own (sent) bubble, forwarded or not, so its pill's words take the bubble's text colour.
  */
-export function IdentityEntityCard({ provider, subject, peerPubKey, othersChoice }: { provider: "pubky" | "did"; subject: string; peerPubKey?: string; othersChoice: boolean }) {
+export function IdentityEntityCard({ provider, subject, peerPubKey, othersChoice, mine = false }: { provider: "pubky" | "did"; subject: string; peerPubKey?: string; othersChoice: boolean; mine?: boolean }) {
   // Its badge only: the engine sends its whole state anew on every change. A contact's proof turns expiring and
   // expired by the clock alone, with nothing from the engine: the proof clock draws the card again then.
   useProofClock();
@@ -97,10 +98,10 @@ export function IdentityEntityCard({ provider, subject, peerPubKey, othersChoice
 
   const label = provider === "pubky" ? t("chat.entity.pubkyKey") : `DID · did:${parseDid(subject).method}`;
   const badge = standing.kind === "own"
-    ? <StatusPill ok testId="entity-identity-badge">{standing.of === "did" ? t("chat.entity.yourDid") : t("chat.entity.yourIdentity")}</StatusPill>
+    ? <StatusPill ok onSentBubble={mine} testId="entity-identity-badge">{standing.of === "did" ? t("chat.entity.yourDid") : t("chat.entity.yourIdentity")}</StatusPill>
     : standing.kind === "contact"
-      ? <StatusPill ok={isGood(standing.state)} warn={standing.state === "expiring" || standing.state === "failed"} testId="entity-identity-badge">{stateWords(t, standing.state, standing.who)}</StatusPill>
-      : <StatusPill testId="entity-identity-badge">{t("chat.entity.notProved")}</StatusPill>;
+      ? <StatusPill ok={isGood(standing.state)} warn={standing.state === "expiring" || standing.state === "failed"} onSentBubble={mine} testId="entity-identity-badge">{stateWords(t, standing.state, standing.who)}</StatusPill>
+      : <StatusPill onSentBubble={mine} testId="entity-identity-badge">{t("chat.entity.notProved")}</StatusPill>;
 
   return (
     <div ref={card}>
