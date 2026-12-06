@@ -1,3 +1,4 @@
+import { StrictMode } from "react";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createLink, encodeInviteCode } from "@ghostly/core";
@@ -15,6 +16,8 @@ import { RemoveHereDialog } from "../../components/devices/RemoveHereDialog";
 import { TakeoverDialog } from "../../components/devices/TakeoverDialog";
 import { Settings } from "../../pages/Settings";
 import { LockScreenProvider } from "../../contexts/LockScreenContext";
+import { useSettings } from "../../contexts/SettingsContext";
+import type { Language } from "../../lib/settings";
 import { UpdateProvider } from "../../contexts/UpdateContext";
 import { activeProfileId, createProfile, namespaceOf, renameProfile } from "../../lib/profiles";
 import { defaultDeviceName } from "../../lib/devices";
@@ -259,6 +262,89 @@ describe("Profile, Devices", () => {
     const running = await screen.findByTestId("handoff-running", {}, { timeout: 3_000 });
     expect(screen.queryByTestId("device-move")).toBeNull();
     await waitFor(() => expect(running).toHaveFocus());
+  });
+
+  it("Move to's Escape and × do nothing until the push is refused, so the refusal is said in its dialog; then × closes it", async () => {
+    const { user, engine } = renderApp(<DevicesSection />);
+    engine.on("deviceSet", () => set());
+    engine.on("deviceHandoffView", () => null);
+    let refuse = () => {};
+    engine.on("deviceHandoffPush", () => new Promise((_, reject) => { refuse = () => reject(new Error("handoff-unreachable: That device must be on, with Ghostly open.")); }));
+    const [, phone] = await screen.findAllByTestId("device-row");
+    await user.click(within(phone).getByTestId("device-move"));
+    const dialog = await screen.findByTestId("handoff-move-dialog");
+    await waitFor(() => expect(engine.callsTo("deviceHandoffPush")).toHaveLength(1));
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    await user.keyboard("{Escape}");
+    dialog.dispatchEvent(new Event("cancel", { cancelable: true }));
+    expect(screen.getByTestId("handoff-move-dialog")).toBe(dialog);
+    expect(dialog).toContainElement(document.activeElement as HTMLElement);
+    act(() => refuse());
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Can't reach iPhone. It must be on, with Ghostly open.");
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    // Once it answered, the × closes it again (the second Close is the one under the refusal).
+    await user.click(within(dialog).getAllByRole("button", { name: "Close" })[0]);
+    await waitFor(() => expect(screen.queryByTestId("handoff-move-dialog")).toBeNull());
+  });
+
+  it("Move to's Escape waits for the push; once the other device has the offer it closes, and the move goes on in the section", async () => {
+    const { user, engine } = renderApp(<DevicesSection />);
+    engine.on("deviceSet", () => set());
+    let handoff: HandoffView | null = null;
+    engine.on("deviceHandoffView", () => handoff);
+    let accept = () => {};
+    engine.on("deviceHandoffPush", () => new Promise((resolve) => {
+      accept = () => resolve(handoff = { role: "giver", device: "iPhone", key: PHONE, step: "connecting", bytes: 0, total: 0 });
+    }));
+    const [, phone] = await screen.findAllByTestId("device-row");
+    await user.click(within(phone).getByTestId("device-move"));
+    const dialog = await screen.findByTestId("handoff-move-dialog");
+    await waitFor(() => expect(engine.callsTo("deviceHandoffPush")).toHaveLength(1));
+    within(dialog).getByRole("button", { name: "Close" }).focus();
+    await user.keyboard("{Escape}");
+    expect(screen.getByTestId("handoff-move-dialog")).toBe(dialog);
+    await act(async () => { accept(); await Promise.resolve(); });
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByTestId("handoff-move-dialog")).toBeNull());
+    expect(await screen.findByTestId("handoff-running", {}, { timeout: 3_000 })).toHaveTextContent("Moving your profile");
+    expect(engine.callsTo("deviceHandoffPush")).toEqual([{ key: PHONE }]);
+  });
+
+  it("Move to sends one push per opening: a language chosen while it is open sends none", async () => {
+    await loadLocale("pt");
+    let choose: (language: Language) => void = () => {};
+    function Chooser() {
+      choose = useSettings().updateLanguage;
+      return null;
+    }
+    const { user, engine } = renderApp(<><Chooser /><DevicesSection /></>);
+    engine.on("deviceSet", () => set());
+    engine.on("deviceHandoffView", () => null);
+    let refuse = () => {};
+    engine.on("deviceHandoffPush", () => new Promise((_, reject) => { refuse = () => reject(new Error("handoff-unreachable: That device must be on, with Ghostly open.")); }));
+    const [, phone] = await screen.findAllByTestId("device-row");
+    await user.click(within(phone).getByTestId("device-move"));
+    const dialog = await screen.findByTestId("handoff-move-dialog");
+    await waitFor(() => expect(engine.callsTo("deviceHandoffPush")).toHaveLength(1));
+    await act(async () => { choose("pt"); await Promise.resolve(); });
+    await waitFor(() => expect(within(dialog).getByRole("heading")).toHaveTextContent("Mover para iPhone"));
+    expect(engine.callsTo("deviceHandoffPush")).toEqual([{ key: PHONE }]);
+    // The refusal is said in the language shown when it comes.
+    act(() => refuse());
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Não foi possível alcançar iPhone.");
+  });
+
+  it("Move to sends one push per opening under strict mode too, whose effects run twice", async () => {
+    const { user, engine } = renderApp(<StrictMode><DevicesSection /></StrictMode>);
+    engine.on("deviceSet", () => set());
+    engine.on("deviceHandoffView", () => null);
+    engine.on("deviceHandoffPush", () => new Promise(() => {}));
+    const [, phone] = await screen.findAllByTestId("device-row");
+    await user.click(within(phone).getByTestId("device-move"));
+    await screen.findByTestId("handoff-move-dialog");
+    await waitFor(() => expect(engine.callsTo("deviceHandoffPush")).toHaveLength(1));
+    await act(async () => { await Promise.resolve(); });
+    expect(engine.callsTo("deviceHandoffPush")).toEqual([{ key: PHONE }]);
   });
 
   it("a move the other device started with Use here: the section shows it on the active device too", async () => {
