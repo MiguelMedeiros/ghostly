@@ -82,6 +82,19 @@ describe("muted, secondary and accent words", () => {
     expect([...under("accent", SURFACES), ...under("accent", PILL_SURFACES, [0.1, 0.15])]).toEqual([]);
   });
 
+  it("a plain status pill's words read at WCAG AA (4.5:1) on its muted tint, in every colour theme", () => {
+    // The plain StatusPill (Add identity's "Your own key", Not published, Not proved) is drawn on a tint of the muted
+    // colour. Muted words on it read 4.36-4.5:1 over a sheet in Classic, Cyan and Purple light.
+    const pill = readFileSync(join(SRC, "components/identities/ProviderMark.tsx"), "utf8").match(/"bg-text-muted\/(\d+) text-([\w-]+)"/);
+    expect(pill).not.toBeNull();
+    const [, tint, ink] = pill!;
+    const failures = list.flatMap(({ name, vars }) => PILL_SURFACES.map((surface) => {
+      const ratio = contrast(vars[`theme-${ink}`], over(vars["theme-text-muted"], Number(tint) / 100, vars[`theme-${surface}`]));
+      return ratio < 4.5 ? `${name}: ${ink} on ${tint} % of text-muted over ${surface} is ${ratio.toFixed(2)}:1` : null;
+    })).filter(Boolean);
+    expect(failures).toEqual([]);
+  });
+
   it("words on the accent (a button, a chosen option) read at WCAG AA (4.5:1), in every colour theme", () => {
     for (const { name, vars } of list) expect(contrast(vars["theme-on-accent"], vars["theme-accent"]), name).toBeGreaterThanOrEqual(4.5);
   });
