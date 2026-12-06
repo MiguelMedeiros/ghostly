@@ -140,7 +140,11 @@ function RestoreBanner({ check }: { check: "checking" | "removed" }) {
   );
 }
 
-/** Limited mode on an active device that could not read the turn. */
+/**
+ * Limited mode on an active device that could not read the turn. The line is said by a live region mounted before it
+ * shows, empty until then: one added with its text already in it is often not read. The line on screen is hidden from
+ * screen readers, which find the same words in the region beside it.
+ */
 function TurnBanner() {
   const { t } = useI18n();
   const limited = useLimited() === "on";
@@ -152,14 +156,22 @@ function TurnBanner() {
     const timer = setTimeout(() => setShown(true), BANNER_AFTER_MS);
     return () => clearTimeout(timer);
   }, [limited]);
-  if (!limited || !(shown || atStart)) return null;
+  const on = limited && (shown || atStart);
+  const line = (
+    <>
+      <span className="font-semibold text-text-primary">{t("devices.limited.banner")}</span>
+      <span className="text-text-muted"> · {t("devices.limited.bannerHint")}</span>
+    </>
+  );
   return (
-    <div role="status" data-testid="limited-banner" className="shrink-0 border-b border-border bg-surface px-4 py-2 flex items-center gap-2.5">
-      <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-yellow-500" />
-      <p className="m-0 min-w-0 text-xs text-text-secondary">
-        <span className="font-semibold text-text-primary">{t("devices.limited.banner")}</span>
-        <span className="text-text-muted"> · {t("devices.limited.bannerHint")}</span>
-      </p>
-    </div>
+    <>
+      <p role="status" data-testid="limited-banner-said" className="sr-only">{on && line}</p>
+      {on && (
+        <div aria-hidden="true" data-testid="limited-banner" className="shrink-0 border-b border-border bg-surface px-4 py-2 flex items-center gap-2.5">
+          <span className="h-2 w-2 shrink-0 rounded-full bg-yellow-500" />
+          <p className="m-0 min-w-0 text-xs text-text-secondary">{line}</p>
+        </div>
+      )}
+    </>
   );
 }
