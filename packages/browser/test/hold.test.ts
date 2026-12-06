@@ -699,6 +699,34 @@ describe("store-and-forward engine", () => {
     expect(a.delivery.get("fat")?.state).toBe("failed");
   });
 
+  it("an item that failed while every relay was down, retried after a later item was picked up, reaches the contact", async () => {
+    const { a, b, buckets, transport } = setup();
+    engines.push(a.engine, b.engine);
+    const publish = transport.publish;
+    transport.publish = async () => { throw new Error("every relay is out of reach"); };
+    a.messages.set("m1", { text: "first, while the relays were down", timestamp: 1 });
+    await expect(a.engine.hold("link-a", { kind: "text", id: "wire-m1-item", messageId: "m1", bytes: 33, timestamp: 1 })).rejects.toThrow(/could not tell the contact/);
+    expect(a.delivery.get("m1")?.state).toBe("failed");
+    transport.publish = publish;
+    a.messages.set("m2", { text: "second, the relays back", timestamp: 2 });
+    await a.engine.hold("link-a", { kind: "text", id: "wire-m2-item", messageId: "m2", bytes: 23, timestamp: 2 });
+    b.engine.start();
+    await vi.waitFor(() => expect(b.received.map((r) => r.id)).toEqual(["wire-m2-item"]));
+    a.engine.start();
+    await vi.waitFor(() => expect(a.delivery.get("m2")?.state).toBe("delivered"));
+
+    // Retry on the first: Bob took everything up to 2, so it goes under 3, not under the 1 he reads past.
+    expect(await a.engine.retry("link-a", "m1")).toBe(true);
+    expect(a.delivery.get("m1")?.state).toBe("held");
+    expect(a.stored.hold!.outbox).toMatchObject([{ messageId: "m1", state: "held" }]);
+    b.engine.wake("link-b");
+    await vi.waitFor(() => expect(b.received.map((r) => r.id)).toEqual(["wire-m2-item", "wire-m1-item"]));
+    expect(b.received[1].text).toBe("first, while the relays were down");
+    a.engine.wake("link-a");
+    await vi.waitFor(() => expect(a.delivery.get("m1")?.state).toBe("delivered"));
+    await vi.waitFor(() => expect(buckets.alice.store.objects.size).toBe(0));
+  });
+
   it("drops an item nobody picked up after seven days, and the contact never sees it", async () => {
     let now = Date.parse("2026-09-23T00:00:00Z");
     const { a, b, buckets } = setup({ now: () => now });

@@ -278,14 +278,25 @@ export class HoldEngine {
     });
   }
 
-  /** A failed item again, under its sequence and name; an item that was dropped (expired) is held anew by the caller. */
+  /**
+   * A failed item again, under its sequence and name while it is the last one held; behind a later one, under the next
+   * sequence, since the contact reads only past what it picked up and that later one may be picked up already. An item
+   * that was dropped (expired) is held anew by the caller.
+   */
   retry(linkId: string, messageId: string): Promise<boolean> {
     let found = false;
     return this.serialize(linkId, async () => {
-      const entry = this.state(linkId).outbox.find((e) => e.messageId === messageId);
+      let entry = this.state(linkId).outbox.find((e) => e.messageId === messageId);
       if (!entry) return;
       found = true;
       if (entry.state === "held") { await this.host.delivery(linkId, messageId, "held"); return; }
+      const hold = this.state(linkId), storage = this.host.storage();
+      if (entry.seq < hold.outSeq && storage && hold.mailbox) {
+        const old = entry, seq = hold.outSeq + 1;
+        entry = { ...old, seq, name: heldName(storage.space, hold.mailbox, seq) };
+        await this.save(linkId, { ...hold, outSeq: seq, outbox: [...hold.outbox.filter((e) => e !== old), entry] });
+        await storage.store.remove(old.name).catch(() => {});
+      }
       await this.resealStale(linkId);
       await this.upload(linkId, entry);
     }).then(() => found);
