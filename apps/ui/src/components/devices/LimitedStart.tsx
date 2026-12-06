@@ -114,11 +114,13 @@ function RestoreBanner({ check }: { check: "checking" | "removed" }) {
     setBusy(true); setError(null);
     void engine.call("deviceRestoreStartOwn").catch((cause: unknown) => setError(problemText(cause, t))).finally(() => setBusy(false));
   };
+  // Only the title and hint are live: the field, the button, the ⓘ text and the refusal's own alert sit beside them, so
+  // a refusal is read once and opening the ⓘ is not news.
   return (
-    <div role="status" data-testid="restore-limited-banner" data-check={check} className="shrink-0 border-b border-border bg-surface px-4 py-2 space-y-2">
+    <div data-testid="restore-limited-banner" data-check={check} className="shrink-0 border-b border-border bg-surface px-4 py-2 space-y-2">
       <div className="flex items-start gap-2.5">
         <span aria-hidden="true" className="mt-1 h-2 w-2 shrink-0 rounded-full bg-yellow-500" />
-        <p className="m-0 min-w-0 flex-1 text-xs text-text-secondary">
+        <p role="status" className="m-0 min-w-0 flex-1 text-xs text-text-secondary">
           <span className="font-semibold text-text-primary">{t("devices.limited.restoreBanner")}</span>
           <span className="text-text-muted"> · {check === "removed" ? t("devices.restore.tombstone") : t("devices.limited.restoreBannerHint")}</span>
         </p>
