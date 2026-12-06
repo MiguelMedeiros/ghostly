@@ -113,15 +113,16 @@ function Option({ ref, label, hint, off, offShown = false, mark, icon, checked, 
       title={hint ? namedReason(label, hint) : undefined}
       className={`flex min-h-9 w-full min-w-0 items-center gap-2.5 rounded-lg px-2.5 py-1 text-start text-xs transition-colors enabled:hover:bg-surface-hover focus-visible:bg-surface-hover ${focus} disabled:cursor-default max-md:min-h-11 ${checked ? "text-text-primary" : "text-text-secondary"} ${disabled && !checked ? "opacity-60" : ""}`}>
       <span aria-hidden="true" className={`flex shrink-0 ${checked ? "text-accent" : ""}`}>{icon}</span>
-      {/* The name never shrinks for a mark: the mark goes beside it when it fits whole, else under it, as an off
-          option's reason does (a long "In use · 13 ms" in Arabic at a larger text size). Sharing one line cut the name
-          to "W…", and in Arabic at 200% to "…RTC". */}
+      {/* The name never shrinks for a mark: the mark goes beside it while its longest word fits there, else under it,
+          as an off option's reason does (a long "In use · 13 ms" in Arabic at a larger text size). Sharing one line cut
+          the name to "W…", and in Arabic at 200% to "…RTC". No min-w-0 on the mark: its longest word is what decides
+          the line, or it would stay beside the name and spill toward it. */}
       <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5">
         <span className={`flex min-w-0 max-w-full flex-col ${mark ? "shrink-0" : "flex-1"}`}>
           <span className="truncate">{label}</span>
           {off && <span aria-hidden="true" className={`text-[11px] text-text-muted ${offShown ? "" : "md:hidden"}`}>{off}</span>}
         </span>
-        {mark && <span data-testid={`${testId}-mark`} className={`flex min-w-0 flex-1 items-center justify-end gap-1 text-end text-[11px] ${inUse ? "text-accent" : "text-text-muted"}`}>
+        {mark && <span data-testid={`${testId}-mark`} className={`flex flex-1 items-center justify-end gap-1 text-end text-[11px] ${inUse ? "text-accent" : "text-text-muted"}`}>
           {inUse && <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />}{mark}
         </span>}
       </span>
