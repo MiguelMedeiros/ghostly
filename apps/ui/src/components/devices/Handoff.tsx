@@ -173,8 +173,11 @@ export function UseHereDialog({ device, onClose, onStarted }: { device: string; 
     }
     finally { setBusy(false); }
   };
+  // While the pull starts × and Escape do nothing, as on Take over: closing would not stop it, and a refusal would be
+  // said nowhere.
+  const close = () => { if (!busy) onClose(); };
   return (
-    <DeviceDialog title={t("devices.handoff.useHereTitle")} onClose={onClose} testId="handoff-use-here-dialog">
+    <DeviceDialog title={t("devices.handoff.useHereTitle")} onClose={close} testId="handoff-use-here-dialog">
       <p className="text-text-secondary">{fillNames(t("devices.handoff.passwordHint"), { device })}</p>
       <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
         <input ref={passwordInput} type="password" autoFocus autoComplete="current-password" data-testid="handoff-password" aria-label={t("devices.password.current")} placeholder={t("devices.password.current")}
