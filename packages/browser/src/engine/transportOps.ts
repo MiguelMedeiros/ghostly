@@ -202,9 +202,16 @@ export class TransportOps {
       await this.switchDeliveryMode(linkId, "stream", native);
       if (this.transportChoices.get(linkId) !== choice) {
         // Put back on DHT only meanwhile: this choice is not where the chat is, as it said before (a hold made then,
-        // `chat disconnect --hold`, stays).
-        if (this.node.links.get(linkId)?.stored.deliveryMode === "dht") throw new Error("Transport unavailable");
-        return;
+        // `chat disconnect --hold`, stays). Refused, it is not kept either: left recorded, the chat said it was chosen
+        // while its link ran on Automatic, and the next start applied it once the chat left DHT only.
+        const now = this.node.links.get(linkId);
+        if (now?.stored.deliveryMode !== "dht") return;
+        if (now.stored.preferredTransport === preferredTransport && preferredTransport !== had) {
+          now.stored = { ...now.stored, preferredTransport: had };
+          await this.node.storage.patchLink(linkId, { preferredTransport: had });
+          this.node.chatChanged(linkId);
+        }
+        throw new Error("Transport unavailable");
       }
       // Its listener failed to start (Iroh's relay out of reach): the choice is refused below, so the chat keeps the
       // one it had. Left recorded, the chat said it was chosen while its link ran on the other, and nothing applied it

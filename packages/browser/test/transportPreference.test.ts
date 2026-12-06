@@ -280,6 +280,14 @@ it("DHT only chosen while HyperDHT's listener is still starting stays, and the e
     await new Promise(r => setTimeout(r, 50));
     expect(s.current().availableTransports).toEqual(["webrtc/1"]);
     expect((await s.stored()).deliveryMode).toBe("dht");
+    // Nor is it kept: it said HyperDHT was chosen while the link was on Automatic, and after a restart the chat left
+    // DHT only with HyperDHT chosen and told the contact so.
+    expect(s.current().transportAutomatic).toBe(true);
+    expect((await s.stored()).preferredTransport).toBeUndefined();
+    await s.restart();
+    await s.node.setDeliveryMode({ linkId: s.row.id, mode: "stream" });
+    await vi.waitFor(() => expect(s.current().availableTransports).toEqual(["webrtc/1", "iroh/1", "hyperdht/1"]));
+    expect(s.current().transportAutomatic).toBe(true);
   } finally { await s.end(); }
 }, 5000);
 
