@@ -762,6 +762,39 @@ describe("edits on headless peers", { timeout: 120_000 }, () => {
     for (const m of [alice, bob, carol]) m.edits.stop();
   });
 
+  it("a community: removed, then in again by the new link under a fresh key, my lines from before are refused an edit and a delete for everyone, as in a private group", async () => {
+    const world = new CommunityWorld();
+    const alice = member(world, "alice"), bob = member(world, "bob");
+    const id = await alice.peer.groups.create("Crew");
+    const link = await alice.peer.groups.enableLink(id);
+    await bob.peer.groups.joinByLink(link);
+    await world.until(() => world.member(bob.peer, id), 10 * 60_000);
+    await world.run(20_000);
+    const said = (await bob.peer.groups.send(id, "see you at 8")).messageId!, other = (await bob.peer.groups.send(id, "bring snacks")).messageId!;
+    await world.until(() => !!textOf(alice.peer, said) && !!textOf(alice.peer, other), 60_000);
+    const before = world.view(bob.peer, id)!.myKey!;
+    await alice.peer.groups.remove(id, before);
+    await world.until(() => world.view(bob.peer, id)?.status === "removed", 60_000);
+    // The usual way back: the admin replaces the link, and Bob's app knocks at it with a fresh key.
+    const next = await alice.peer.groups.enableLink(id, true);
+    await bob.peer.groups.joinByLink(next);
+    await world.until(() => world.member(bob.peer, id), 10 * 60_000);
+    await world.run(20_000);
+    expect(world.view(bob.peer, id)!.myKey).not.toBe(before);
+    expect(bob.peer.messages.find(m => m.id === said)).toMatchObject({ sender: "me", member: before });
+    // The group signs his edits with the key he holds now: one of a line from before would only ever show here.
+    expect(await bob.edits.edit(id, said, "see you at 9")).toEqual({ refused: true, missing: false, error: "This message is from before you were removed and invited back, and can't be edited now" });
+    expect(await bob.edits.removeMine(id, other)).toEqual({ refused: true, error: "This message is from before you were removed and invited back, and can't be deleted for everyone now" });
+    await world.run(60_000);
+    expect([textOf(bob.peer, said), textOf(bob.peer, other)]).toEqual(["see you at 8", "bring snacks"]);
+    expect([textOf(alice.peer, said), textOf(alice.peer, other)]).toEqual(["see you at 8", "bring snacks"]);
+    // What he writes now is his to edit.
+    const now = (await bob.peer.groups.send(id, "on my way")).messageId!;
+    expect(await bob.edits.edit(id, now, "on my way, 5 min")).toMatchObject({ error: null });
+    await world.until(() => textOf(alice.peer, now) === "on my way, 5 min", 60_000);
+    for (const m of [alice, bob]) m.edits.stop();
+  });
+
   it("a private group: the edit goes to every member over the edges; one whose edge was down hears it when it opens, by itself", async () => {
     const world = new CommunityWorld();
     const alice = member(world, "alice"), bob = member(world, "bob"), carol = member(world, "carol");
