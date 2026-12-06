@@ -1,9 +1,10 @@
 // covers: devices.screens, devices.enroll
-import { describe, expect, it, vi } from "vitest";
-import { configure, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, configure, screen, waitFor } from "@testing-library/react";
 import type { DeviceSetView } from "@ghostly/browser/devices/links";
 import type { EnrollView } from "@ghostly/browser/devices/enroll";
 import { DevicesSection } from "../../components/devices/DevicesSection";
+import { DEVICE_SET_EVERY_MS } from "../../lib/devices";
 import { hashPassword } from "../../lib/settings";
 import { renderApp } from "../render";
 
@@ -13,8 +14,7 @@ import { renderApp } from "../render";
  * disabled button, and the focus ended on the page.
  */
 
-// The lock password's hash runs before the code (about 200 ms idle, over a second on a busy runner); the set is read
-// every 3 s.
+// The lock password's hash runs before the code (about 200 ms idle, over a second on a busy runner).
 configure({ asyncUtilTimeout: 10_000 });
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -45,12 +45,17 @@ async function enrolled(from: number) {
   await screen.findByTestId("device-add-code");
   view = { role: "inviter", step: "done", device: names[from], published: true };
   count = from + 1;
+  // The enrollment's and the set's next reads, now rather than up to 3 s of the test's time later.
+  await act(() => vi.advanceTimersByTimeAsync(DEVICE_SET_EVERY_MS));
   await screen.findByTestId("device-add-done");
   await waitFor(() => expect(screen.getAllByTestId("device-row")).toHaveLength(from + 1));
   return { user, engine };
 }
 
 describe("Add a device once the set is full", () => {
+  // The polls' intervals only: the password's hash, the dialog and the test's own waits keep the real clock.
+  beforeEach(() => { vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setInterval", "clearInterval"] }); });
+  afterEach(() => { vi.useRealTimers(); });
   const closes = {
     Done: async (user: Awaited<ReturnType<typeof enrolled>>["user"]) => user.click(screen.getByRole("button", { name: "Done" })),
     "×": async (user: Awaited<ReturnType<typeof enrolled>>["user"]) => user.click(screen.getByRole("button", { name: "Close" })),
