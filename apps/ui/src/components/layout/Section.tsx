@@ -70,9 +70,13 @@ function RowText({ label, hint, info, htmlFor, trailing }: { label: ReactNode; h
   const Label = htmlFor ? "label" : "div";
   return (
     <div className="min-w-0 flex-1">
-      <div className="flex items-center gap-x-2 min-w-0">
-        <Label htmlFor={htmlFor} className="text-text-primary text-sm break-words min-w-0">{label}</Label>
-        {info && <InfoButton open={open} onToggle={() => setOpen(!open)} controls={id} label={more} testId="row-info" className="-my-1" />}
+      {/* `trailing` (a Reset) goes under the label when both do not fit: kept beside it, it squeezed the label until its
+          words broke ("Rel / ais / Pka / rr" at 200% text size on a phone). The ⓘ stays with the label. */}
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
+        <div className="flex items-center gap-x-2 min-w-0">
+          <Label htmlFor={htmlFor} className="text-text-primary text-sm break-words min-w-0">{label}</Label>
+          {info && <InfoButton open={open} onToggle={() => setOpen(!open)} controls={id} label={more} testId="row-info" className="-my-1" />}
+        </div>
         {trailing && <div className="ms-auto shrink-0">{trailing}</div>}
       </div>
       {hint && <div className="text-xs text-text-muted mt-0.5 break-words">{hint}</div>}
