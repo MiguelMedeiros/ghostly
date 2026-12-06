@@ -90,13 +90,20 @@ export function DevicesSection() {
   }, [focusRemoved, removed]);
   // The Move dialog closed while its move goes on: the focus it gives back to Move to is dropped to the page when Move to
   // goes (no second move is offered while one runs). It goes to the move's steps here instead.
+  // So does a move the other device starts with Use here, which takes away the Move to or this device's ⋮ that had the
+  // focus. Only when the focus is on nothing then: never taken from where the person is.
   const [moveClosed, setMoveClosed] = useState(false);
   const runningBox = useRef<HTMLDivElement>(null);
+  const idle = thisActive && !running;
+  const wasIdle = useRef(false);
   useEffect(() => {
-    if (!moveClosed || !running) return;
+    const began = wasIdle.current && !!running;
+    wasIdle.current = idle;
+    if ((!moveClosed && !began) || !running) return;
     setMoveClosed(false);
-    if (!document.activeElement || document.activeElement === document.body) runningBox.current?.focus();
-  }, [moveClosed, running]);
+    const at = document.activeElement;
+    if (!at || at === document.body || !at.isConnected) runningBox.current?.focus({ preventScroll: true });
+  }, [moveClosed, running, idle]);
   // The device a Remove here just took out of the set: its row goes in the render that adds its Removed row, not at the
   // next read of the set seconds later, so the list never offers Move to a device it also says is removed. Forgotten
   // once a read of the set no longer has it.
