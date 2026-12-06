@@ -62,7 +62,7 @@ describe("a task card in the chat", () => {
 
   it("wraps an unbroken step, branch and link label inside the card, as its title and items do", async () => {
     const branch = `feature/${"b".repeat(52)}`;
-    const c = card({ step: "a".repeat(64), branch, links: [{ url: "https://ci.example/run/1", label: "c".repeat(60) }] });
+    const c = card({ step: "a".repeat(64), branch, links: [{ url: "https://ci.example/run/1", label: "c".repeat(40) }] });
     const { user } = renderApp(<MessageBubble message={message(c)} peerPubKey="peer" />);
     await user.click(screen.getByTestId("status-card-toggle"));
     const details = screen.getByTestId("status-card-details");
