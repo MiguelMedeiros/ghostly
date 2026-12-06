@@ -46,6 +46,21 @@ it.each([
 });
 
 it.each([
+  ["a null file entry", null],
+  ["a file whose data is a number", { path: "a", data: 7 }],
+  ["a file whose data is an array", { path: "a", data: [104, 105] }],
+  ["a file whose data is missing", { path: "a" }],
+])("refuses a version 1 backup with %s as damaged, and leaves no profile", async (_, entry) => {
+  const dir = mkdtempSync(join(tmpdir(), "restore-damaged-v1-"));
+  const payload = { format: "ghostly-cli-profile/1", createdAt: 1, store: Buffer.from("STORE").toString("base64"), files: [entry] };
+  const made = join(dir, "old.ghostly-backup");
+  writeFileSync(made, await seal(JSON.stringify(payload), PASS));
+  await expect(restoreProfile(dir, "back", made, PASS)).rejects.toMatchObject({ code: "refused", message: "This backup is damaged: it was changed or cut short" });
+  expect(existsSync(profilePaths(dir, "back").dir)).toBe(false);
+  expect(readdirSync(join(dir, "profiles")).filter((entry) => entry.startsWith(".restoring-"))).toEqual([]);
+});
+
+it.each([
   ["a file name of 300 bytes", "x".repeat(300)],
   // Every name under 255 bytes, the whole path over the system's limit (1,024 bytes on macOS, 4,096 on Linux).
   ["a path of 24 folders of 200 bytes", [...Array.from({ length: 24 }, (_, at) => String.fromCharCode(97 + at).repeat(200)), "f"].join("/")],
