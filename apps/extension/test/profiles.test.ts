@@ -206,6 +206,48 @@ describe("switching", () => {
     expect(log()).toEqual(["start ghostly", "stop ghostly", `start ghostly_${WORK}`, `stop ghostly_${WORK}`, `start ghostly_${HOME}`]);
   });
 
+  it("a second switch made while the first one's peer restores its chats, its links never done: the page gets the second profile's peer", async () => {
+    await ensure();
+    // The peers from here restore their chats once let go; their links are still starting after that, for good.
+    let restored!: () => void;
+    engineControl().restored = new Promise<void>((resolve) => (restored = resolve));
+    engineControl().ready = new Promise<void>(() => {});
+    useProfile(world, WORK);
+    const first = ensure();
+    while (engineControl().servers.length < 2) await settle(1);
+    // Meanwhile another tab switches again, and its page asks for the peer: the registry is read as the chats are restored.
+    useProfile(world, HOME, [WORK]);
+    const second = ensure();
+    await settle();
+    restored();
+    expect(await Promise.all([first, second])).toEqual([{ ok: true }, { ok: true }]);
+    expect(engineControl().servers.at(-1)!.database).toBe(`ghostly_${HOME}`);
+    expect(log()).toEqual(["start ghostly", "stop ghostly", `start ghostly_${WORK}`, `stop ghostly_${WORK}`, `start ghostly_${HOME}`]);
+  });
+
+  it("a switch made after a page connected while the links still start: that page goes, the next one gets the next profile's peer", async () => {
+    await ensure();
+    // Work's peer has its chats restored; its links are still starting, for good.
+    engineControl().ready = new Promise<void>(() => {});
+    engineControl().restored = Promise.resolve();
+    useProfile(world, WORK);
+    expect(await ensure()).toEqual({ ok: true });
+    const page = world.chrome.runtime.connect({ name: "ui" });
+    let dropped = 0;
+    page.onDisconnect.addListener(() => dropped++);
+    await settle();
+    const work = engineControl().servers.at(-1)!;
+    expect(work.database).toBe(`ghostly_${WORK}`);
+    expect(work.attached).toHaveLength(1);
+
+    useProfile(world, HOME, [WORK]);
+    expect(await ensure()).toEqual({ ok: true });
+    await settle();
+    expect(dropped).toBe(1);
+    expect(engineControl().servers.at(-1)!.database).toBe(`ghostly_${HOME}`);
+    expect(log()).toEqual(["start ghostly", "stop ghostly", `start ghostly_${WORK}`, `stop ghostly_${WORK}`, `start ghostly_${HOME}`]);
+  });
+
   it("switches made one after another while each next peer starts: the page of the last profile gets that profile's peer", async () => {
     const reload = vi.fn();
     Object.assign(globalThis, { window: new EventTarget(), location: { reload }, history: { replaceState: vi.fn() } });
