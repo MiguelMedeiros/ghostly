@@ -372,13 +372,12 @@ describe("the handoff's progress", () => {
   it("reads the step aloud once while files are copied: the bytes are beside the live line and on the bar, not in it", () => {
     const copying = (bytes: number) => <HandoffProgress view={view({ step: "copying", bytes, total: 480 * 1024 ** 2 })} onCancel={() => {}} />;
     const { rerender } = renderApp(copying(120 * 1024 ** 2));
-    const line = screen.getByTestId("handoff-line");
-    expect(line).toHaveAttribute("role", "status");
+    const line = screen.getByRole("status");
     expect(line.textContent).toBe("Copying files");
     expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuetext", "120 MB of 480 MB");
     rerender(copying(240 * 1024 ** 2));
     // The next read of the copy: the same element with the same words, so a screen reader has nothing new to say.
-    expect(screen.getByTestId("handoff-line")).toBe(line);
+    expect(screen.getByRole("status")).toBe(line);
     expect(line.textContent).toBe("Copying files");
     expect(screen.getByTestId("handoff-amount")).toHaveTextContent("240 MB of 480 MB");
     expect(liveRegionAround(screen.getByTestId("handoff-amount"))).toBeNull();

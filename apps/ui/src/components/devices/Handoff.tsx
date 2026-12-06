@@ -90,10 +90,14 @@ export function HandoffProgress({ view, onCancel }: { view: HandoffView; onCance
   };
   return (
     <div ref={root} tabIndex={-1} data-testid="handoff-progress" data-step={view.step} data-role={view.role} data-failure={view.failure} data-woken={view.woken ? "true" : undefined} className="space-y-3 text-start focus:outline-none">
+      {/* The step now, and the end, said from one line there the whole move: a status that comes with its text, as each
+          step's line did, is often not read. Not a failure: its notice is an alert. Mounted first (a last child would put
+          the space under the one before it). */}
+      <p role="status" className="sr-only" data-testid="handoff-said">{failed ? "" : line}</p>
       <p className="font-semibold text-text-primary">{t("devices.handoff.title")}</p>
       {failed || done || !current ? (
         failed ? <Notice testId="handoff-line" tone="error" className="" title={line} next={fillNames(nextOf(FAILURES[view.failure ?? "failed"], t, { wallet: walletNameOf(view.wallet), date: view.expiresAt !== undefined ? dayText(view.expiresAt, language) : "" }), { device })} />
-          : <p data-testid="handoff-line" role="status" className="text-text-primary">{line}</p>
+          : <p data-testid="handoff-line" className="text-text-primary">{line}</p>
       ) : (
         <ol className="space-y-1.5" aria-label={t("devices.handoff.title")}>
           {STEPS.map((step, index) => {
@@ -107,7 +111,7 @@ export function HandoffProgress({ view, onCancel }: { view: HandoffView; onCance
                   <span className="min-w-0 flex-1 space-y-1.5">
                     <span className="flex items-start gap-1.5">
                       <span className="min-w-0 break-words text-text-primary">
-                        <span data-testid="handoff-line" role="status">{line}</span>
+                        <span data-testid="handoff-line">{line}</span>
                         {amount && <span data-testid="handoff-amount"> · {amount}</span>}
                       </span>
                       {step === "settling" && <InfoButton open={why} onToggle={() => setWhy(!why)} controls={whyId} testId="handoff-settle-info" className="mt-px" />}
