@@ -232,7 +232,7 @@ export class TransportOps {
           this.node.chatChanged(linkId);
           throw new Error("Transport unavailable");
         }
-      } finally { if (--leaving.waiting === 0) this.leavingDhtOnly.delete(linkId); }
+      } finally { if (--leaving.waiting === 0 && this.leavingDhtOnly.get(linkId) === leaving) this.leavingDhtOnly.delete(linkId); }
     } else if (transport !== "auto" && transport !== "webrtc/1" && live?.link && !live.link.availableTransports.includes(transport)
       && transport in this.nativeFactories) {
       // Just started (it waited its turn): its listeners come up behind it, HyperDHT's in 1 to 6 s. The one it names
@@ -241,6 +241,9 @@ export class TransportOps {
       await this.node.ensureNativeEndpoints(linkId, true, transport);
       if (this.transportChoices.get(linkId) !== choice) return;
     }
+    // A choice that lands is the one a pick out of DHT only made later puts back, not what the chat had before an
+    // earlier pick that still waits.
+    this.leavingDhtOnly.delete(linkId);
     if (transport !== "auto") {
       // A choice on the wire too; out of DHT only, the log leaves the row to the one that says so (it names it).
       await this.node.setTransportPreference({ linkId, preferred: transport, fallback: live?.stored.transportFallback ?? true }, true);

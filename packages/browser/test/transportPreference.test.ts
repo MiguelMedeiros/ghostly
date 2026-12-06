@@ -312,6 +312,28 @@ it.each(["hyperdht first", "iroh first"] as const)("HyperDHT then Iroh picked ou
   } finally { await s.end(); }
 }, 5000);
 
+it("a choice that landed while an earlier pick out of DHT only still waits is the one a later refused pick puts back", async () => {
+  const s = await leftDhtOnly("dht-only-hyperdht-webrtc-then-iroh", true);
+  try {
+    const hyper = s.node.setChatTransport({ linkId: s.row.id, transport: "hyperdht/1" });
+    expect(await s.settled(hyper)).toBe(false);
+    await s.node.setChatTransport({ linkId: s.row.id, transport: "webrtc/1" });
+    expect((await s.stored()).preferredTransport).toBe("webrtc/1");
+    await s.node.setChatTransport({ linkId: s.row.id, transport: "dht" });
+    // HyperDHT's pick still waits: Iroh's read the choice from before WebRTC's as its own, and put back, wiped WebRTC.
+    const iroh = s.node.setChatTransport({ linkId: s.row.id, transport: "iroh/1" });
+    expect(await s.settled(iroh)).toBe(false);
+    await s.node.setChatTransport({ linkId: s.row.id, transport: "dht" });
+    s.irohUp();
+    await expect(iroh).rejects.toThrow("Transport unavailable");
+    s.hyperUp();
+    await expect(hyper).rejects.toThrow("Transport unavailable");
+    expect(s.current().deliveryMode).toBe("dht");
+    expect(s.current().preferredTransport).toBe("webrtc/1");
+    expect((await s.stored()).preferredTransport).toBe("webrtc/1");
+  } finally { await s.end(); }
+}, 5000);
+
 it("Fallback turned on while the chosen Iroh's listener is down is taken; Iroh chosen again or a transport this app lacks is not", async () => {
   // The header says "On DHT · waiting for Iroh" (WISP 100): turning Fallback on to go live over WebRTC meanwhile was
   // refused, "Transport unavailable", and the chat stayed off live (bug hunt, 2026-12-05).
