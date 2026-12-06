@@ -55,6 +55,11 @@ export class TransportOps {
 
   /** Per chat, how many transport choices it was given (`setChatTransport`): one still settling knows a later one came. */
   readonly transportChoices = new Map<string, number>();
+  /**
+   * Per chat leaving DHT only: the choice it had before the first pick still waiting for its listener, and how many
+   * wait. A later pick read its own `had` from the row the earlier one had already written.
+   */
+  private readonly leavingDhtOnly = new Map<string, { had: PairedTransport | undefined; waiting: number }>();
 
   /** Group links: admins read knocks, joiners knock (WISP 902 § Entry link). */
   groupEntryTimer: ReturnType<typeof setInterval> | null = null;
@@ -194,35 +199,40 @@ export class TransportOps {
       // waits, for that one's listener alone: WebRTC, or Automatic on an app with WebRTC, goes live without them, and
       // waiting kept the web's Connection panel greyed out 24 to 44 s with Iroh's relay out of reach, the chat live
       // again in a second.
-      const preferredTransport = transport === "auto" ? undefined : transport, had = live.stored.preferredTransport;
-      const native = transport === "auto" ? (live.link?.availableTransports.includes("webrtc/1") ? undefined : "all")
-        : transport === "webrtc/1" ? undefined : transport;
-      live.stored = { ...live.stored, preferredTransport };
-      await this.node.storage.patchLink(linkId, { preferredTransport });
-      await this.switchDeliveryMode(linkId, "stream", native);
-      if (this.transportChoices.get(linkId) !== choice) {
-        // Put back on DHT only meanwhile: this choice is not where the chat is, as it said before (a hold made then,
-        // `chat disconnect --hold`, stays). Refused, it is not kept either: left recorded, the chat said it was chosen
-        // while its link ran on Automatic, and the next start applied it once the chat left DHT only.
+      const leaving = this.leavingDhtOnly.get(linkId) ?? { had: live.stored.preferredTransport, waiting: 0 };
+      leaving.waiting++;
+      this.leavingDhtOnly.set(linkId, leaving);
+      try {
+        const preferredTransport = transport === "auto" ? undefined : transport, had = leaving.had;
+        const native = transport === "auto" ? (live.link?.availableTransports.includes("webrtc/1") ? undefined : "all")
+          : transport === "webrtc/1" ? undefined : transport;
+        live.stored = { ...live.stored, preferredTransport };
+        await this.node.storage.patchLink(linkId, { preferredTransport });
+        await this.switchDeliveryMode(linkId, "stream", native);
+        if (this.transportChoices.get(linkId) !== choice) {
+          // Put back on DHT only meanwhile: this choice is not where the chat is, as it said before (a hold made then,
+          // `chat disconnect --hold`, stays). Refused, it is not kept either: left recorded, the chat said it was chosen
+          // while its link ran on Automatic, and the next start applied it once the chat left DHT only.
+          const now = this.node.links.get(linkId);
+          if (now?.stored.deliveryMode !== "dht") return;
+          if (now.stored.preferredTransport === preferredTransport && preferredTransport !== had) {
+            now.stored = { ...now.stored, preferredTransport: had };
+            await this.node.storage.patchLink(linkId, { preferredTransport: had });
+            this.node.chatChanged(linkId);
+          }
+          throw new Error("Transport unavailable");
+        }
+        // Its listener failed to start (Iroh's relay out of reach): the choice is refused below, so the chat keeps the
+        // one it had. Left recorded, the chat said it was chosen while its link ran on the other, and nothing applied it
+        // once the listener came back, until the next start did.
         const now = this.node.links.get(linkId);
-        if (now?.stored.deliveryMode !== "dht") return;
-        if (now.stored.preferredTransport === preferredTransport && preferredTransport !== had) {
+        if (preferredTransport && now && !now.link?.availableTransports.includes(preferredTransport)) {
           now.stored = { ...now.stored, preferredTransport: had };
           await this.node.storage.patchLink(linkId, { preferredTransport: had });
           this.node.chatChanged(linkId);
+          throw new Error("Transport unavailable");
         }
-        throw new Error("Transport unavailable");
-      }
-      // Its listener failed to start (Iroh's relay out of reach): the choice is refused below, so the chat keeps the
-      // one it had. Left recorded, the chat said it was chosen while its link ran on the other, and nothing applied it
-      // once the listener came back, until the next start did.
-      const now = this.node.links.get(linkId);
-      if (preferredTransport && now && !now.link?.availableTransports.includes(preferredTransport)) {
-        now.stored = { ...now.stored, preferredTransport: had };
-        await this.node.storage.patchLink(linkId, { preferredTransport: had });
-        this.node.chatChanged(linkId);
-        throw new Error("Transport unavailable");
-      }
+      } finally { if (--leaving.waiting === 0) this.leavingDhtOnly.delete(linkId); }
     } else if (transport !== "auto" && transport !== "webrtc/1" && live?.link && !live.link.availableTransports.includes(transport)
       && transport in this.nativeFactories) {
       // Just started (it waited its turn): its listeners come up behind it, HyperDHT's in 1 to 6 s. The one it names

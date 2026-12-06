@@ -291,6 +291,27 @@ it("DHT only chosen while HyperDHT's listener is still starting stays, and the e
   } finally { await s.end(); }
 }, 5000);
 
+it.each(["hyperdht first", "iroh first"] as const)("HyperDHT then Iroh picked out of DHT only, then DHT only again, keep neither, %s", async order => {
+  const s = await leftDhtOnly(`dht-only-two-picks-${order.split(" ")[0]}`, true);
+  try {
+    // Both while the chat still reads DHT only: the second pick's own "had" was the first pick's choice, and put back,
+    // it left HyperDHT recorded when HyperDHT's listener came up first.
+    const hyper = s.node.setChatTransport({ linkId: s.row.id, transport: "hyperdht/1" });
+    const iroh = s.node.setChatTransport({ linkId: s.row.id, transport: "iroh/1" });
+    expect(await s.settled(Promise.race([hyper, iroh]))).toBe(false);
+    await s.node.setChatTransport({ linkId: s.row.id, transport: "dht" });
+    const [first, second] = order === "hyperdht first" ? [s.hyperUp, s.irohUp] : [s.irohUp, s.hyperUp];
+    first();
+    await expect(order === "hyperdht first" ? hyper : iroh).rejects.toThrow("Transport unavailable");
+    second();
+    await expect(hyper).rejects.toThrow("Transport unavailable");
+    await expect(iroh).rejects.toThrow("Transport unavailable");
+    expect(s.current().deliveryMode).toBe("dht");
+    expect(s.current().transportAutomatic).toBe(true);
+    expect((await s.stored()).preferredTransport).toBeUndefined();
+  } finally { await s.end(); }
+}, 5000);
+
 it("Fallback turned on while the chosen Iroh's listener is down is taken; Iroh chosen again or a transport this app lacks is not", async () => {
   // The header says "On DHT · waiting for Iroh" (WISP 100): turning Fallback on to go live over WebRTC meanwhile was
   // refused, "Transport unavailable", and the chat stayed off live (bug hunt, 2026-12-05).
