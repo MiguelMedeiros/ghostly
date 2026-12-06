@@ -274,7 +274,9 @@ test.describe("once the released Ghostly has Apps", () => {
     await page.goto(`${LIVE}/apps`);
     for (const selector of [".ap-card-title", ".ap-card-tagline"]) expect(await gap(selector), selector).toBeLessThan(1);
     await page.goto(`${LIVE}/apps/${CHESS}`);
-    for (const selector of [".ap-app-title", ".ap-head-copy .lead", ".ap-meta dd"]) expect(await gap(selector), selector).toBeLessThan(1);
+    for (const selector of [".ap-app-title", ".ap-head-copy .lead", ".ap-meta dd", ".ap-description p", ".ap-facts dt:has-text(\"What's new\") + dd"]) {
+      expect(await gap(selector), selector).toBeLessThan(1);
+    }
   });
 
   test("a full-screen app's last install step opens it from Apps, with no chat to pick", async ({ page }) => {
