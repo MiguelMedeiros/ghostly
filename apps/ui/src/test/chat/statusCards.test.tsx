@@ -60,6 +60,18 @@ describe("a task card in the chat", () => {
     expect(screen.queryByTestId("status-card-details")).not.toBeInTheDocument();
   });
 
+  it("wraps an unbroken step, branch and link label inside the card, as its title and items do", async () => {
+    const branch = `feature/${"b".repeat(52)}`;
+    const c = card({ step: "a".repeat(64), branch, links: [{ url: "https://ci.example/run/1", label: "c".repeat(40) }] });
+    const { user } = renderApp(<MessageBubble message={message(c)} peerPubKey="peer" />);
+    await user.click(screen.getByTestId("status-card-toggle"));
+    const details = screen.getByTestId("status-card-details");
+    const wraps = (el: Element) => el.closest("p, li")!.className;
+    expect(wraps(within(details).getByTestId("status-card-step"))).toContain("[overflow-wrap:anywhere]");
+    expect(wraps(within(details).getByText(branch))).toContain("[overflow-wrap:anywhere]");
+    expect(wraps(within(details).getByTestId("status-card-link"))).toContain("[overflow-wrap:anywhere]");
+  });
+
   it("draws its strings as plain text: no Markdown, no links found in a line", () => {
     renderApp(<MessageBubble message={message(card({ title: "**bold** https://evil.example" }))} peerPubKey="peer" />);
     expect(screen.getByTestId("status-card-title")).toHaveTextContent("**bold** https://evil.example");
