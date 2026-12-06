@@ -4,18 +4,40 @@ import { execFileSync } from "node:child_process";
 import { container, endpoints } from "./env.mjs";
 import { docker, remote } from "./remote.mjs";
 
-/** Runs `docker <args>` against the environment's Docker and returns its trimmed output. */
-function dockerRun(args) {
-  const options = { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1 << 22 };
+/**
+ * How long one `docker exec` (or `docker restart`) may take before it is killed. The slowest calls the support
+ * scripts make (an `lncli payinvoice`, a CLN `xpay`) give up on their own within a minute; a call that never
+ * returns (a `bark board` waiting on a captaind that stopped answering) held a seeding for 68 minutes, until the
+ * job's own timeout. Killed, it throws, and the seed's retry starts.
+ */
+export const DOCKER_TIMEOUT_MS = 120_000;
+
+/** A secret's value in a logged command line: what follows a password flag, or its `=value`. */
+const SECRET = /pass(word)?|secret|mnemonic|seed|macaroon|token|key$/i;
+const shown = (args) => args.map((arg, i) => {
+  if (i > 0 && /^--?[\w-]+$/.test(args[i - 1]) && SECRET.test(args[i - 1])) return "***";
+  const flag = /^(--?[\w-]+)=/.exec(arg);
+  return flag && SECRET.test(flag[1]) ? `${flag[1]}=***` : arg;
+}).join(" ");
+
+/**
+ * Runs `docker <args>` against the environment's Docker and returns its trimmed output; throws, naming the command
+ * (secrets masked), when it has not returned within `timeoutMs`. `exec` is the docker CLI itself, but in tests.
+ */
+export function dockerRun(args, { timeoutMs = DOCKER_TIMEOUT_MS, exec = remote ? docker : (a, o) => execFileSync("docker", a, o) } = {}) {
+  const options = { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1 << 22, timeout: timeoutMs, killSignal: "SIGKILL" };
   // On another host (E2E_INFRA_HOST): over the environment's SSH connection, by that host's docker (remote.mjs).
-  return (remote ? docker(args, options) : execFileSync("docker", args, options)).trim();
+  try { return exec(args, options).trim(); } catch (error) {
+    if (error?.code !== "ETIMEDOUT") throw error;
+    throw Object.assign(new Error(`docker ${shown(args)} did not return within ${timeoutMs / 1000}s: killed`), { code: "ETIMEDOUT" });
+  }
 }
 
 /** Runs a command in one of the environment's containers (by service name) and returns its trimmed output. */
-export const run = (service, args) => dockerRun(["exec", container(service), ...args]);
+export const run = (service, args, options) => dockerRun(["exec", container(service), ...args], options);
 
-/** Restarts one of the environment's containers (by service name). */
-export const restart = (service) => { dockerRun(["restart", container(service)]); };
+/** Restarts one of the environment's containers (by service name): its stop grace and its start, so more time. */
+export const restart = (service) => { dockerRun(["restart", container(service)], { timeoutMs: 3 * 60_000 }); };
 
 export const cli = (...args) => run("bitcoind", ["bitcoin-cli", "-regtest", `-rpcuser=${endpoints.bitcoind.user}`, `-rpcpassword=${endpoints.bitcoind.password}`, ...args]);
 export const miner = (...args) => cli("-rpcwallet=miner", ...args);
