@@ -283,7 +283,7 @@ describe("every route lands on the one screen", () => {
     const { user } = renderApp(<DevicesSection />);
     const row = await screen.findByTestId("device-add-full");
     expect(row).toHaveTextContent("This profile has 4 devices, the most it can have.");
-    expect(within(row).getByTestId("device-add-open")).toBeDisabled();
+    expect(within(row).getByTestId("device-add-open")).toHaveAttribute("aria-disabled", "true");
     await user.click(within(row).getByRole("button", { name: "More info" }));
     expect(row).toHaveTextContent("To add another, remove one first: open its menu below and choose Remove.");
   });
