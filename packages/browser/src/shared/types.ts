@@ -637,6 +637,11 @@ export interface HeldEntry {
    * contact moved to another device or restored), it is sealed again there. Absent: plain, or sealed by an older build.
    */
   sid?: string;
+  /**
+   * A pointer that may have landed listed it (its publish failed, but not before every relay: a timeout, a server error):
+   * the contact may have picked it up under this sequence, so a retry keeps it. Absent: it cannot have gone out.
+   */
+  listed?: true;
 }
 
 /** Everything store-and-forward keeps per chat: the switch, what the contact said, sequences and the outbox. */
