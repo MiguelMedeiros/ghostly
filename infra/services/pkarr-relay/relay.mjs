@@ -917,7 +917,9 @@ export function startRelay ({
     if (!proxies && !cloudflare && !hintedProxy && req.headers['x-forwarded-for'] !== undefined) {
       hintedProxy = true
       log('requests carry X-Forwarded-For but GHOSTLY_RELAY_PROXIES is not set: every client counts as the proxy')
-    } else if (!cloudflare && !hintedCloudflare && req.headers['cf-connecting-ip'] !== undefined) {
+    } else if (!proxies && !cloudflare && !hintedCloudflare && req.headers['cf-connecting-ip'] !== undefined) {
+      // Not behind GHOSTLY_RELAY_PROXIES: there each client counts by X-Forwarded-For, and a client writes this header
+      // itself (nginx or Caddy pass it on), so the line would be wrong and its advice would let clients choose their address.
       hintedCloudflare = true
       log('requests carry CF-Connecting-IP but GHOSTLY_RELAY_CLOUDFLARE is not set: every client counts as the proxy')
     } else if (proxies) {
