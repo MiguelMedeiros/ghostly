@@ -307,7 +307,12 @@ export class HoldEngine {
   private async upload(linkId: string, entry: HeldEntry): Promise<void> {
     await this.store(linkId, entry);
     try { await this.publishPointer(linkId, true); }
-    catch (error) { return this.failEntry(linkId, entry, `Stored, but could not tell the contact where: ${error instanceof Error ? error.message : String(error)}`, publishedNowhere(error) ? {} : { listed: true }); }
+    catch (error) {
+      // Listed by a pointer that may have landed, or by the manifest rewritten before the publish failed, which a pointer
+      // already out (presigned for 7 days) still leads the contact to while it lists another item not picked up yet.
+      const unseen = publishedNowhere(error) && !this.state(linkId).outbox.some((e) => e.seq !== entry.seq && (e.state === "held" || e.listed));
+      return this.failEntry(linkId, entry, `Stored, but could not tell the contact where: ${error instanceof Error ? error.message : String(error)}`, unseen ? {} : { listed: true });
+    }
     this.errors.delete(linkId);
     await this.host.delivery(linkId, entry.messageId, "held");
     this.host.changed(linkId);

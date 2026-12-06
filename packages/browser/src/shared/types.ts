@@ -638,8 +638,9 @@ export interface HeldEntry {
    */
   sid?: string;
   /**
-   * A pointer that may have landed listed it (its publish failed, but not before every relay: a timeout, a server error):
-   * the contact may have picked it up under this sequence, so a retry keeps it. Absent: it cannot have gone out.
+   * A pointer that may have landed listed it (its publish failed, but not before every relay: a timeout, a server error),
+   * or an earlier pointer still out led to the manifest that listed it: the contact may have picked it up under this
+   * sequence, so a retry keeps it. Absent: it cannot have gone out.
    */
   listed?: true;
 }
