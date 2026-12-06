@@ -139,6 +139,21 @@ describe("GroupChat: what the header says", () => {
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
   });
 
+  it("keeps the band over a member invited back while the history kept from before is still being read", async () => {
+    // After a reload its rows came a moment after the page: until then it was the whole-page card of a fresh invitation,
+    // whose Decline goes to the chat list, and then turned into the band over the history.
+    let rows!: (list: StoredMessage[]) => void;
+    const later = new Promise<StoredMessage[]>(resolve => { rows = resolve; });
+    fakeEngine.on("groupMessages", () => later).on("messagePage", () => later.then(messages => ({ messages })) as never).on("updateSettings", () => undefined);
+    fakeEngine.update({ groups: [groupView({ lastMessageAt: 1_700_000_000_000, canSend: false, invitation: { linkId: "link-1", contact: "Alice", admin: ALICE, members: 3, accepted: false } })] });
+    renderApp(<Routes><Route path="/group/:groupId" element={<GroupChat />} /></Routes>, { route: "/group/group-1" });
+    expect(screen.getByTestId("group-invitation")).toHaveClass("border-b");
+    expect(screen.getByTestId("group-reading")).toBeInTheDocument();
+    rows([stored({ id: "old", text: "from before", member: ALICE })]);
+    expect(await screen.findByText("from before")).toBeInTheDocument();
+    expect(screen.getByTestId("group-invitation")).toHaveClass("border-b");
+  });
+
   const takenBack = groupView({ name: "Book club", canSend: false, invitation: { linkId: "link-1", contact: "Alice", admin: ALICE, members: 3, accepted: false, takenBack: true } });
   it("says who took an invitation back, and what to do", () => {
     openGroup(takenBack);
