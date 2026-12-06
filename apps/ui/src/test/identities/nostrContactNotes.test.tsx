@@ -1,4 +1,4 @@
-import { act, screen, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { LinkView } from "@ghostly/browser/shared/types";
 import type { NostrContactView, NostrNoteView, NostrOwnView } from "@ghostly/browser/nostr/types";
@@ -55,6 +55,23 @@ describe("a contact's Nostr posts", () => {
     await act(async () => engine.update(chat(notesView({ count: 3, fetchedAt: fetchedAt + 30 }))));
     expect(engine.callsTo("nostrContactNotes")).toHaveLength(2);
     expect(screen.getAllByTestId("nostr-note")).toHaveLength(3);
+  });
+
+  // The last Older notes removes itself once the older notes are in: the focus fell to the page, the next Tab at its top.
+  it("the last Older notes, pressed from the keyboard, hands the focus to the first note it brought in", async () => {
+    fakeEngine.on("nostrContactNotes", () => [note("n1", "hello"), note("n2", "again")]);
+    const { engine, user } = await openCard(notesView({ more: true }));
+    const older = await screen.findByTestId("nostr-notes-more");
+    fakeEngine.on("nostrContactNotes", () => [note("n1", "hello"), note("n2", "again"), note("n3", "older"), note("n4", "oldest")]);
+    fakeEngine.on("nostrLoadContact", () => undefined);
+    older.focus();
+    await user.keyboard("{Enter}");
+    expect(engine.callsTo("nostrLoadContact")).toEqual([{ linkId: "link-1", subject: npub, what: "notes", more: true }]);
+    await act(async () => engine.update(chat({ ...notesView({ more: true }), loading: "notes" })));
+    await act(async () => engine.update(chat(notesView({ count: 4, more: false, fetchedAt: fetchedAt + 30 }))));
+    expect(screen.queryByTestId("nostr-notes-more")).toBeNull();
+    await waitFor(() => expect(screen.getAllByTestId("nostr-note")).toHaveLength(4));
+    expect(screen.getAllByTestId("nostr-note")[2]).toHaveFocus();
   });
 
   it("asks nothing when none are shown, and says why the posts could not be read", async () => {
