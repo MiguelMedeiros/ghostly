@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import type { Locator, Page } from "@playwright/test";
 import { APP_URL, STORE_URL, serveStore, testStore } from "../support/appStore";
 import { copiedBy } from "../support/clipboard";
-import { chat, connect, expect, link, say, test, type Peer } from "../support/fixtures";
+import { chat, connect, expect, link, openProfilePage, say, test, type Peer } from "../support/fixtures";
 import { pair } from "../support/paired";
 import { smallTargets } from "../support/touchTargets";
 
@@ -115,6 +115,68 @@ const speak = async ({ page }: Peer, language: string, dir: "ltr" | "rtl") => {
   await page.reload();
   await expect(page.locator("html")).toHaveAttribute("dir", dir);
 };
+
+/**
+ * Controls inside a group member's messages and over the composer, which none of the screens above shows: the member's
+ * name over their run took taps on 22 px of height and their picture beside it on 24 × 24, a contact's picture link's
+ * Show picture on 20 px, a place's Show map and Open on 19 px. Bob writes a run of three (a line, a picture link, a
+ * place), read by Alice on a 375 px phone. The picture has 40 px across
+ * on a phone (10 px to the screen's side, 6 px to the bubble, whose long press it must not take): measured to that.
+ */
+test("on a phone a group member's name and picture, Show picture and a place's links are 44 px targets", { tag: ["@feature:app.mobile-layout", "@feature:groups.member-colors", "@feature:chat.link-preview.render"] }, async ({ peer }, testInfo) => {
+  test.setTimeout(6 * 60_000);
+  const [alice, bob] = await Promise.all([peer("bubble-targets-alice", { mobile: true, viewport: { width: 375, height: 667 } }), peer("bubble-targets-bob")]);
+  await openProfilePage(bob.page);
+  await bob.page.getByTestId("account-nickname").fill("Bob");
+  await expect(bob.page.getByTestId("account-nickname")).toHaveValue("Bob");
+  await bob.page.goBack();
+  const { page } = alice;
+  await page.getByTestId("sidebar-new-more").click();
+  await page.getByTestId("new-group").click();
+  await page.getByTestId("new-group-name").fill("Bubble targets");
+  await page.getByTestId("new-group-kind-mesh").click();
+  await page.getByTestId("new-group-create").click();
+  const share = page.getByTestId("group-share-dialog");
+  await expect(share.getByTestId("group-link-url")).toHaveValue(/#\/join\/group1\//);
+  const url = await share.getByTestId("group-link-url").inputValue();
+  await share.getByTestId("group-share-done").click();
+  await bob.page.goto(url);
+  await expect(bob.page.getByTestId("group-chat")).toHaveAttribute("data-status", "active", { timeout: 120_000 });
+  await expect(page.getByTestId("group-members")).toContainText("1 of 1 reachable", { timeout: 150_000 });
+
+  // One run of Bob's: his name over the first, his picture beside the last (the place).
+  const list = page.locator("[data-message-list]");
+  for (const text of ["Lunch here?", "https://cdn.example.com/photos/table.png", "geo:38.6936,-9.2057"]) {
+    await say(bob, text);
+    await expect(list.locator("[data-message-row][data-sender=peer]").filter({ hasText: text.startsWith("geo:") ? "38.69" : text.startsWith("https:") ? "cdn.example.com" : text })).toBeVisible({ timeout: 60_000 });
+  }
+  await expect(list.getByTestId("image-reveal")).toBeVisible();
+  await expect(list.getByTestId("location-show-map")).toBeVisible();
+  await expect(list.getByTestId("sender-avatar")).toHaveCount(1);
+  await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== "running" || a.effect?.getComputedTiming().endTime === Infinity));
+
+  const small: string[] = [];
+  const measure = async (place: string, control: Locator, min = 44) => {
+    await control.evaluate((el) => { el.scrollIntoView({ block: "center" }); el.setAttribute("data-measured", ""); });
+    for (const target of await smallTargets(page, min, "[data-measured]")) small.push(`${place}: ${target.name} ${target.width}×${target.height} (${target.stops})`);
+    await control.evaluate((el) => el.removeAttribute("data-measured"));
+  };
+  await measure("the member's name", list.getByTestId("message-nick-open"));
+  await measure("the member's picture", list.getByTestId("sender-avatar"), 40);
+  await measure("Show picture", list.getByTestId("image-reveal"));
+  await measure("Show map", list.getByTestId("location-show-map"));
+  await measure("Open in maps", list.getByTestId("location-open"));
+  // The picture's area stops at the bubble: a tap 1 px inside the bubble's edge, level with the picture, is the bubble's.
+  const edge = await list.getByTestId("sender-avatar").evaluate((avatar) => {
+    const row = avatar.closest("[data-message-row]")!, bubble = row.querySelector("[data-message-bubble]")!.getBoundingClientRect(), box = avatar.getBoundingClientRect();
+    const hit = document.elementFromPoint(bubble.left + 1, box.top + box.height / 2);
+    return !!hit && !avatar.contains(hit) && hit !== avatar;
+  });
+  expect(edge, "the bubble's edge beside the picture is the bubble's").toBe(true);
+  await page.screenshot({ path: testInfo.outputPath("group-bubble-targets.png") });
+
+  expect(small, "controls inside a member's bubbles under 44 × 44 px on a phone (the picture 40)").toEqual([]);
+});
 
 /**
  * The narrowest phone (320 × 568): the composer's + and smiley were 36 px wide, to leave the message more room, and the
@@ -239,7 +301,7 @@ test.describe("on a phone a system line that wraps", () => {
  * JSON are measured there. In the bubble itself, a long key's Show all and Copy and a code block's Copy were 20 px tall
  * (Copy 26 px wide); a spoiler and a written time sit inside a sentence, as a link in text does, and are left out.
  */
-test("on a phone a message's Delete question, reply and edit bars, pin, details, select bar and Forward are 44 px targets", { tag: ["@feature:app.mobile-layout", "@feature:chat.paired.delete-message", "@feature:chat.replies", "@feature:chat.edit", "@feature:chat.pins", "@feature:chat.paired.message-details", "@feature:chat.forward"] }, async ({ peer }, testInfo) => {
+test("on a phone a message's Delete question, reply and edit bars, pin, details, select bar and Forward are 44 px targets", { tag: ["@feature:app.mobile-layout", "@feature:chat.paired.delete-message", "@feature:chat.replies", "@feature:chat.edit", "@feature:chat.pins", "@feature:chat.paired.message-details", "@feature:chat.forward", "@feature:chat.link-preview.compose"] }, async ({ peer }, testInfo) => {
   test.setTimeout(4 * 60_000);
   const alice = await peer("alice", { mobile: true, viewport: { width: 375, height: 667 } });
   const bob = await peer("bob");
@@ -302,6 +364,12 @@ test("on a phone a message's Delete question, reply and edit bars, pin, details,
   await say(bob, "```js\nconst a = 1;\n```");
   await expect(chat(alice).getByTestId("rich-codeblock")).toBeVisible();
   await measure("long key and code block", "[data-testid=rich-blob-toggle], [data-testid=rich-blob-copy], [data-testid=rich-codeblock-copy]");
+
+  // A link typed in the composer: its preview's × was 36 px across. The page is answered here (no public network).
+  await page.route("https://news.example.org/**", (route) => route.fulfill({ contentType: "text/html; charset=utf-8", headers: { "access-control-allow-origin": "*" }, body: "<!doctype html><html><head><meta property=\"og:title\" content=\"A story\"></head><body></body></html>" }));
+  await page.locator("textarea").fill("look https://news.example.org/story");
+  await expect(page.getByTestId("composer-link-preview")).toBeVisible();
+  await measure("composer link preview", "[data-testid=link-preview-remove]");
 
   expect(small, "a message's controls under 44 × 44 px on a phone").toEqual([]);
 });
