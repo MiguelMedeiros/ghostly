@@ -723,6 +723,26 @@ describe("a limited start (WISP 06 § When a device checks)", () => {
     expect(screen.getByTestId("limited-banner")).toHaveTextContent("Messages you write wait until then.");
   });
 
+  it("says the line in a live region that was there before it showed: one added with its text is often not read", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    renderApp(<LimitedBanner />);
+    const before = screen.queryAllByRole("status");
+    act(() => fakeEngine.setState({ limited: true }));
+    await act(async () => { vi.advanceTimersByTime(1_000); });
+    // A moment's check while going online is not said either: the region is there, still empty.
+    for (const region of screen.queryAllByRole("status")) expect(region).not.toHaveTextContent("Offline until Ghostly can check which device is active");
+    await act(async () => { vi.advanceTimersByTime(1_500); });
+    const said = screen.getAllByRole("status").find((region) => region.textContent?.includes("Offline until Ghostly can check which device is active"));
+    expect(said).toHaveTextContent("Messages you write wait until then.");
+    expect(before).toContain(said);
+    // The line on screen is not a second region saying it again.
+    expect(screen.getByTestId("limited-banner")).not.toHaveAttribute("role");
+    expect(screen.getByTestId("limited-banner")).toHaveAttribute("aria-hidden", "true");
+    // Online again: the region empties, so the line is said again the next time it shows.
+    act(() => fakeEngine.setState({}));
+    expect(said).toBeEmptyDOMElement();
+  });
+
   it("while the read at start is out the app opens and asks nothing; if no source answered, the app stays, the line shows at once and the focus stays", async () => {
     fakeEngine.setState({ limited: true, startCheck: true });
     render(<Root />);
