@@ -1,4 +1,4 @@
-import { type ReactNode, useState, useSyncExternalStore } from "react";
+import { type MouseEvent, type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { engine } from "@ghostly/browser/platform/engine";
 import { useI18n } from "../../contexts/I18nContext";
 import { useSettings } from "../../contexts/SettingsContext";
@@ -26,11 +26,22 @@ export function RemoveDeviceDialog({ device, deviceKey, later, onClose, onRemove
   const homes = walletsAtHomeOn(wallet, deviceKey);
   const [fetching, setFetching] = useState(false);
   const [fetchError, setFetchError] = useState<Problem | null>(null);
-  const fetchNow = () => {
+  // Fetched, the next read of the set drops `later` and Get them now goes with its warning: had it the keyboard focus,
+  // the focus fell to the page. Remove, the next step, takes it, unless the focus went somewhere else meanwhile.
+  const go = useRef<HTMLButtonElement>(null);
+  const focusGo = useRef(false);
+  const fetchNow = (event: MouseEvent<HTMLButtonElement>) => {
     if (fetching || busy) return;
+    focusGo.current = document.activeElement === event.currentTarget;
     setFetching(true); setFetchError(null);
-    void engine.call("deviceFetchLeftFiles", { key: deviceKey }).catch((cause: unknown) => { setFetching(false); setFetchError(problemText(cause, t)); });
+    void engine.call("deviceFetchLeftFiles", { key: deviceKey }).catch((cause: unknown) => { focusGo.current = false; setFetching(false); setFetchError(problemText(cause, t)); });
   };
+  useEffect(() => {
+    if (later || !focusGo.current) return;
+    focusGo.current = false;
+    const at = document.activeElement;
+    if (go.current && (!at || at === document.body || at === go.current.closest("dialog"))) go.current.focus();
+  }, [later]);
   const remove = async () => {
     if (busy) return;
     setBusy(true); setError(null);
@@ -73,7 +84,7 @@ export function RemoveDeviceDialog({ device, deviceKey, later, onClose, onRemove
       {error && <Notice problem={error} testId="device-remove-error" className="" />}
       {/* `aria-disabled`, not `disabled`, while it runs: a disabled button drops the keyboard focus to the page, and a
           refusal left it there. A press while busy does nothing. */}
-      <button type="button" data-testid="device-remove-go" aria-disabled={busy || undefined} aria-busy={busy || undefined} onClick={() => void remove()} className={`${dangerButton} ${BUSY}`}>{t("devices.remove.go")}</button>
+      <button ref={go} type="button" data-testid="device-remove-go" aria-disabled={busy || undefined} aria-busy={busy || undefined} onClick={() => void remove()} className={`${dangerButton} ${BUSY}`}>{t("devices.remove.go")}</button>
       <button type="button" data-testid="device-remove-lost" aria-disabled={busy || undefined} onClick={() => { if (!busy) setChecklist(true); }} className={`${quietButton} ${BUSY}`}>{t("devices.remove.lost")}</button>
     </DeviceDialog>
   );

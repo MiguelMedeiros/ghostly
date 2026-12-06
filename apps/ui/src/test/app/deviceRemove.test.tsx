@@ -386,6 +386,32 @@ describe("Remove, on the active device", () => {
     expect(screen.queryByTestId("device-remove-open")).toBeNull();
     expect(screen.queryByTestId("device-secret")).toBeNull();
   });
+
+  it("Get them now pressed from the keyboard: fetched, its warning goes and the keyboard focus goes to Remove, not to the page", async () => {
+    let fetched!: (set: DeviceSetView) => void;
+    const { user, engine, button } = await toLater(() => new Promise((resolve) => { fetched = resolve; }));
+    act(() => button.focus());
+    await user.keyboard("{Enter}");
+    await screen.findByTestId("device-remove-fetching");
+    expect(button).toHaveFocus();
+    // Fetched: the next read of the set no longer lists them, and the warning goes with the focused button.
+    engine.on("deviceSet", () => activeSet());
+    await act(async () => { fetched(activeSet()); });
+    await waitFor(() => expect(screen.queryByTestId("device-remove-later")).toBeNull(), { timeout: 5_000 });
+    expect(screen.getByTestId("device-remove-go")).toHaveFocus();
+  });
+
+  it("Get them now clicked with the focus elsewhere: fetched, the focus is not moved to Remove", async () => {
+    const { engine, button } = await toLater(async () => activeSet());
+    // A click that leaves the focus where it was, as a button's in Safari.
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    act(() => button.click());
+    await waitFor(() => expect(engine.callsTo("deviceFetchLeftFiles")).toEqual([{ key: TABLET }]));
+    engine.on("deviceSet", () => activeSet());
+    await waitFor(() => expect(screen.queryByTestId("device-remove-later")).toBeNull(), { timeout: 5_000 });
+    expect(screen.getByTestId("device-remove-go")).not.toHaveFocus();
+    expect(document.body).toHaveFocus();
+  });
 });
 
 describe("the money checklist", () => {
