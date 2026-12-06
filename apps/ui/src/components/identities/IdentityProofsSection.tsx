@@ -190,7 +190,7 @@ export function IdentityProofsSection({ onAdd }: { onAdd?: (returnTo?: RefObject
               <p className="text-xs text-text-muted leading-5">
                 <bdi>{sourceWords(p.provider, p.verified.source, t)}</bdi>. {card.attested ? (p.verified.attester ? fillNames(t("identities.mine.attested"), { attester: p.verified.attester }) : t("identities.mine.attestedByProvider")) : t("identities.contact.holderOnly")} {t("identities.mine.checkedWhenMade")}
               </p>
-              {card.refusedBy.length > 0 && <p className="text-xs text-danger" data-testid="identity-proof-refused">{fillNodes(t("identities.mine.refusedBy"), { names: listNodes(card.refusedBy, t, "long") })}</p>}
+              {card.refusedBy.length > 0 && <p className="text-xs text-danger" data-testid="identity-proof-refused">{fillNodes(t("identities.mine.refusedBy"), { names: listNodes(card.refusedBy, t) })}</p>}
               {(card.status === "expired" || card.status === "expiring") && (
                 <div className="flex flex-wrap items-center gap-3">
                   <p className="flex-1 min-w-[12rem] text-xs text-text-muted">{t("identities.mine.renewHint")}</p>
