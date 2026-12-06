@@ -143,6 +143,20 @@ function revokedBy(revocations: SignedAppRevocation[], ref: string, digest: stri
 }
 
 /**
+ * Whether the index itself leaves a listing out, as the app does: a version it removed, or one its own `revoked`
+ * revokes. Such a listing takes no place among the `STORE_LIMITS.apps` a page lists; scripts/sync-store.mjs asks the
+ * same of the index it reads unchecked, so the build reads the bundles of the live listings up to that cap.
+ */
+export function leftOutByIndex(
+  index: { removed: readonly { ref: string; digest: string }[]; revoked: SignedAppRevocation[] },
+  listing: { ref: string; digest: string; sequence: number },
+): "removed" | "revoked" | undefined {
+  if (index.removed.some((r) => r.ref === listing.ref && r.digest === listing.digest)) return "removed";
+  if (revokedBy(index.revoked, listing.ref, listing.digest, listing.sequence)) return "revoked";
+  return undefined;
+}
+
+/**
  * The signature checks the publishers' `ghostly-revoke.json` files may take in one read of the store, each a
  * millisecond or so of the server's one thread: one publisher's (a full file the app accepts) and all of them. Past
  * either, a file not checked yet is not checked, and the listing that needs it is left out.
@@ -287,12 +301,9 @@ export function readStore(bytes: StoreBytes, now: number, key: string): StoreVie
       skip("over-limit");
       continue;
     }
-    if (index.removed.some((r) => r.ref === listing.ref && r.digest === listing.digest)) {
-      skip("removed");
-      continue;
-    }
-    if (revokedBy(index.revoked, listing.ref, listing.digest, listing.sequence)) {
-      skip("revoked");
+    const leftOut = leftOutByIndex(index, listing);
+    if (leftOut) {
+      skip(leftOut);
       continue;
     }
     const found = listedBundle(listing, bytes.bundles);

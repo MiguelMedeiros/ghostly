@@ -11,11 +11,14 @@
 // Readers never call GitHub: the site serves what it read, icons included.
 //
 // Writes lib/store-snapshot.json (not committed): `revocations` holds each revocation file read, by its own URL (an
-// older snapshot has none, which revokes nothing). A bundle whose bytes another URL already holds is kept once: `sameAs`
-// names that URL, and the bytes count against the budget once. A read that fails for a reason that may pass is tried
-// twice more (RETRY_DELAYS_MS). A failed read does not fail the build unless GHOSTLY_STORE_REQUIRED
+// older snapshot has none, which revokes nothing). The bundles read are those of the listings the index neither removed
+// nor revokes, up to the LIMITS.apps a page lists. A bundle whose bytes another URL already holds
+// is kept once: `sameAs` names that URL, and the bytes count against the budget once. A read that fails for a reason
+// that may pass is tried twice more (RETRY_DELAYS_MS). A failed read does not fail the build unless GHOSTLY_STORE_REQUIRED
 // is set (the site's Dockerfile sets it, so a production image never ships an empty /apps): the snapshot then says why,
-// and the pages say the store could not be read.
+// and the pages say the store could not be read. Required, the build also stops on a store it read whose pages would
+// list nothing: an index that does not verify against its `.sig` (lib/storeRead.ts checks it, with the key the app
+// holds), or listings none of whose bundles were read or verify.
 //
 //   GHOSTLY_STORE_FIXTURE=1 npm run sync:references     # the committed test store (e2e/fixtures/store), no network
 //   GHOSTLY_STORE_REQUIRED=1 npm run sync:references    # fail when the official store cannot be read (0 or empty: don't)
@@ -23,11 +26,30 @@
 // CI sets GHOSTLY_STORE_FIXTURE, so its builds never ask GitHub. The fixture's README says how it was made.
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
+import { registerHooks } from "node:module";
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const site = fileURLToPath(new URL("../", import.meta.url));
 const out = resolve(site, "lib", "store-snapshot.json");
+
+let hooked = false;
+/**
+ * lib/storeRead.ts, as Node runs it: its TypeScript imports its neighbours without `.ts`, as the bundler reads them
+ * (scripts/app-description.test.mjs does the same). Loaded only to read the official store, never the test store.
+ */
+async function storeRead() {
+  if (!hooked) {
+    hooked = true;
+    registerHooks({
+      resolve: (specifier, context, next) => {
+        const found = specifier.startsWith(".") && !specifier.endsWith(".ts") && context.parentURL?.endsWith(".ts") ? next(`${specifier}.ts`, context) : next(specifier, context);
+        return found.url.endsWith(".ts") ? { ...found, format: "module-typescript" } : found;
+      },
+    });
+  }
+  return import(pathToFileURL(resolve(site, "lib", "storeRead.ts")).href);
+}
 
 /** As lib/storeRead.ts holds them (packages/core/test/websiteStore.test.ts keeps the two the same). */
 export const STORE_URL = "https://raw.githubusercontent.com/MiguelMedeiros/ghostly-store/HEAD/ghostly-store.json";
@@ -203,6 +225,25 @@ function bundleOrder(listings) {
 }
 
 /**
+ * The listings of an index, read unchecked, whose bundles the build reads: as the page lists them, a version the index
+ * removed or revokes takes no place among the LIMITS.apps it shows (lib/storeRead.ts asks the same, `leftOutByIndex`).
+ * A listing the question cannot be asked of counts: the index will not verify.
+ */
+async function liveListings(parsed) {
+  const { leftOutByIndex } = await storeRead();
+  const apps = Array.isArray(parsed?.apps) ? parsed.apps : [];
+  const left = { removed: Array.isArray(parsed?.removed) ? parsed.removed : [], revoked: Array.isArray(parsed?.revoked) ? parsed.revoked : [] };
+  const live = (listing) => {
+    try {
+      return !leftOutByIndex(left, listing);
+    } catch {
+      return true;
+    }
+  };
+  return apps.filter(live).slice(0, LIMITS.apps);
+}
+
+/**
  * Reads the official store and everything its pages show, with `fetcher` (the network's `fetch` unless a test gives its
  * own), each read tried again after each of `retryDelays` (RETRY_DELAYS_MS). A revocation file that is not there is no
  * problem: most publishers have none.
@@ -212,13 +253,14 @@ export async function fromStore(fetcher = fetch, { retryDelays = RETRY_DELAYS_MS
   const index = await get(STORE_URL, LIMITS.indexBytes);
   const sig = await get(STORE_URL.replace(/\.json$/, ".sig"), LIMITS.sigBytes);
   // Only to know which URLs to read: lib/storeRead.ts checks the index for real before it trusts any of it.
-  const apps = JSON.parse(Buffer.from(index).toString("utf8")).apps;
-  const listings = Array.isArray(apps) ? apps.slice(0, LIMITS.apps) : [];
+  const parsed = JSON.parse(Buffer.from(index).toString("utf8"));
+  const apps = Array.isArray(parsed?.apps) ? parsed.apps : [];
+  const listings = await liveListings(parsed);
   const bundles = {};
   const revocations = {};
   const problems = [];
   // The index reader refuses a listing with more URLs than core allows, and with it the whole index: read no bundle.
-  if (listings.some((l) => !Array.isArray(l?.urls) || l.urls.length > LIMITS.urls)) {
+  if (apps.some((l) => !Array.isArray(l?.urls) || l.urls.length > LIMITS.urls)) {
     problems.push(`a listing has no URLs or more than ${LIMITS.urls}: the index will not verify`);
     return { source: "store", index: b64(index), sig: b64(sig), bundles, revocations, problems };
   }
@@ -323,10 +365,34 @@ function fromFixture(dir) {
 export const storeRequired = (env) => Boolean(env.GHOSTLY_STORE_REQUIRED) && env.GHOSTLY_STORE_REQUIRED !== "0";
 
 /**
- * Reads the store (or the fixture GHOSTLY_STORE_FIXTURE names), writes the snapshot to `out` and says what it read.
- * Returns the exit code: 1 when the store could not be read and GHOSTLY_STORE_REQUIRED is set, so the build stops.
+ * Why the /apps pages would list nothing from the store the build read, or undefined: a store that requires it stops
+ * there. The index and its `.sig` checked as lib/storeRead.ts checks them when a page renders (its `readStore`, the key
+ * the app holds), so an index the CDN serves newer or older than its signature stops the build, as does a read whose
+ * listings got none of their bundles.
  */
-export async function sync({ env = process.env, out: file = out, fetcher = fetch, retryDelays = RETRY_DELAYS_MS, log = console } = {}) {
+async function emptied(snapshot, count, { key, now }) {
+  const { STORE_KEY, readStore } = await storeRead();
+  const bytes = (b64) => new Uint8Array(Buffer.from(b64, "base64"));
+  const bundles = Object.fromEntries(Object.entries(snapshot.bundles).map(([url, b]) => [url, bytes(b)]));
+  for (const [url, first] of Object.entries(snapshot.sameAs ?? {})) if (bundles[first]) bundles[url] = bundles[first];
+  const revocations = Object.fromEntries(Object.entries(snapshot.revocations).map(([url, b]) => [url, bytes(b)]));
+  const view = readStore({ index: bytes(snapshot.index), sig: bytes(snapshot.sig), bundles, revocations }, now, key ?? STORE_KEY);
+  if (!view.ok) return `the index does not verify (${view.reason})`;
+  const listed = (await liveListings(JSON.parse(Buffer.from(snapshot.index, "base64").toString("utf8")))).length;
+  if (listed > 0 && count === 0) return `none of the bundles of its ${listed} listings read`;
+  if (view.apps.length === 0 && listed > 0) {
+    return `none of its ${listed} listings verifies (${[...new Set(view.skipped.map((s) => s.reason))].join(", ")})`;
+  }
+  return undefined;
+}
+
+/**
+ * Reads the store (or the fixture GHOSTLY_STORE_FIXTURE names), writes the snapshot to `out` and says what it read.
+ * Returns the exit code: 1 when GHOSTLY_STORE_REQUIRED is set and the store could not be read, or was read and the
+ * pages would list none of it (`emptied`), so the build stops. `key` and `now` stand in for the key the app holds and
+ * the clock, for a test that serves a store signed by its own key.
+ */
+export async function sync({ env = process.env, out: file = out, fetcher = fetch, retryDelays = RETRY_DELAYS_MS, log = console, key, now = Math.floor(Date.now() / 1000) } = {}) {
   const fixture = env.GHOSTLY_STORE_FIXTURE;
   let snapshot;
   try {
@@ -346,6 +412,13 @@ export async function sync({ env = process.env, out: file = out, fetcher = fetch
     log.log(`The store: index, ${count} bundle${count === 1 ? "" : "s"} and ${revoke} revocation file${revoke === 1 ? "" : "s"} read from the ${snapshot.source}.`);
   }
   for (const problem of snapshot.problems) log.warn(`The store: ${problem}`);
+  if (snapshot.source === "store" && storeRequired(env)) {
+    const why = await emptied(snapshot, count, { key, now });
+    if (why) {
+      log.error(`The store: read, but ${why}, and GHOSTLY_STORE_REQUIRED is set: the build stops, so no site ships with an empty /apps.`);
+      return 1;
+    }
+  }
   return 0;
 }
 
