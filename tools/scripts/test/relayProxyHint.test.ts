@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { nearbyAddress, startRelay as startHyperdhtRelay } from "../../../infra/services/hyperdht-relay/relay.mjs";
+import { startRelay as startPkarrRelay } from "../../../infra/services/pkarr-relay/relay.mjs";
 import { nearbyAddress as pushNearbyAddress, startRelay as startPushRelay } from "../../../infra/services/push-relay/relay.mjs";
 
-// covers: push.wake.send, transport.hyperdht-relay
+// covers: push.wake.send, transport.hyperdht-relay, transport.pkarr-relay
 
 const hint = (header: string, setting: string) => `requests carry ${header} but ${setting} is not set: every client counts as the proxy`;
 
@@ -111,6 +112,29 @@ describe("the relays' hint that proxy headers arrive untrusted (infra/services)"
     expect(await run({ proxies: 1 }, [{ "x-forwarded-for": "198.51.100.1" }])).toEqual([]);
     expect(await run({}, [{}, {}])).toEqual([]);
   }, 60_000);
+
+  it("the Pkarr relay told of Cloudflare says once when requests arrive without CF-Connecting-IP", async () => {
+    const run = async (sent: Record<string, string>[]) => {
+      const lines: string[] = [];
+      const statuses: number[] = [];
+      const relay = await startPkarrRelay({ cloudflare: true, limits: { requestsPerMinute: 2 }, log: (...words: unknown[]) => lines.push(words.join(" ")) });
+      try {
+        for (const headers of sent) {
+          const response = await fetch(`http://127.0.0.1:${relay.port}/batch`, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: "{}" });
+          await response.text();
+          statuses.push(response.status);
+        }
+      } finally {
+        await relay.close();
+      }
+      return { statuses, hints: lines.filter((line) => line.startsWith("requests arrive")) };
+    };
+    // A tunnel or proxy that writes no CF-Connecting-IP: every client counts as its address and shares one rate, and the
+    // log held only `refused`. The line names no client address.
+    const forwarded = [1, 2, 3, 4].map((i) => ({ "X-Forwarded-For": `198.51.100.${i}` }));
+    expect(await run(forwarded)).toEqual({ statuses: [400, 400, 429, 429], hints: [missing("CF-Connecting-IP", "GHOSTLY_RELAY_CLOUDFLARE")] });
+    expect((await run(forwarded.map((headers, i) => ({ ...headers, "CF-Connecting-IP": `203.0.113.${i + 1}` })))).hints).toEqual([]);
+  });
 
   // A proxy that writes no header and that the relay was not told about: every browser comes from the proxy's own
   // loopback or private address, no header makes the hints above fire, and the 17th browser was refused with only

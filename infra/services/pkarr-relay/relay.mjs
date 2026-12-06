@@ -843,6 +843,7 @@ export function startRelay ({
   let hintedProxy = false
   let hintedCloudflare = false
   let nearbyHinted = false
+  let hintedMissing = false
   let trusted = proxies
   const allowedOrigins = new Set(origins.map(o => originOf(o) ?? o))
 
@@ -927,7 +928,14 @@ export function startRelay ({
         log(fewerHops(entries, proxies))
       }
     }
-    return rateKey(forwardedAddress(req, trusted, cloudflare) ?? req.socket.remoteAddress ?? '')
+    const forwarded = forwardedAddress(req, trusted, cloudflare)
+    // Told of Cloudflare but the header is not there (a tunnel or proxy that does not write it, or the relay reached
+    // directly): every such client counts as the socket's address and shares its limits. Said once, naming no address.
+    if (cloudflare && forwarded === null && !hintedMissing) {
+      hintedMissing = true
+      log('requests arrive without CF-Connecting-IP though GHOSTLY_RELAY_CLOUDFLARE is set: each counts as the proxy, so have the proxy write it or leave the setting out')
+    }
+    return rateKey(forwarded ?? req.socket.remoteAddress ?? '')
   }
 
   function maybeHintNearby (req) {
