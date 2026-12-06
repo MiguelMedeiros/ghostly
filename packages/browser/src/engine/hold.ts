@@ -309,8 +309,10 @@ export class HoldEngine {
     try { await this.publishPointer(linkId, true); }
     catch (error) {
       // Listed by a pointer that may have landed, or by the manifest rewritten before the publish failed, which a pointer
-      // already out (presigned for 7 days) still leads the contact to while it lists another item not picked up yet.
-      const unseen = publishedNowhere(error) && !this.state(linkId).outbox.some((e) => e.seq !== entry.seq && (e.state === "held" || e.listed));
+      // already out (presigned for 7 days) still leads the contact to while its top is past what the contact picked up:
+      // another item not picked up yet, or one that expired here while the republish after it failed too.
+      const hold = this.state(linkId);
+      const unseen = publishedNowhere(error) && hold.peerAck >= entry.seq - 1 && !hold.outbox.some((e) => e.seq !== entry.seq && (e.state === "held" || e.listed));
       return this.failEntry(linkId, entry, `Stored, but could not tell the contact where: ${error instanceof Error ? error.message : String(error)}`, unseen ? {} : { listed: true });
     }
     this.errors.delete(linkId);

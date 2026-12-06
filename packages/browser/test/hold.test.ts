@@ -801,6 +801,55 @@ describe("store-and-forward engine", () => {
     expect(b.stored.hold!.refusedSeqs ?? []).toEqual([]);
   });
 
+  it("a held file whose pointer reached no relay, picked up through the pointer of an item that expired, is delivered on retry", async () => {
+    let now = Date.parse("2026-09-23T00:00:00Z");
+    const { a, b, transport } = setup({ now: () => now });
+    engines.push(a.engine, b.engine);
+    a.host.ttlMs = () => 60 * 60_000;
+    const seen = new Set<string>();
+    const receiveFile = b.host.receiveFile;
+    b.host.receiveFile = async (linkId, file, bytes, digest, held) => {
+      if (seen.has(file.wireId)) return "duplicate file id";
+      seen.add(file.wireId);
+      return receiveFile(linkId, file, bytes, digest, held);
+    };
+    a.messages.set("m0", { text: "first", timestamp: now });
+    await a.engine.hold("link-a", { kind: "text", id: "wire-m0-item", messageId: "m0", bytes: 5, timestamp: now });
+    // Every relay out of reach: m0 expires here, and the pointer with top 1 stays out.
+    const publish = transport.publish;
+    transport.publish = async () => { throw new PublishFailedError("every relay is out of reach", false); };
+    vi.useFakeTimers({ now });
+    a.engine.start();
+    now += 2 * 60 * 60_000;
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(a.delivery.get("m0")?.state).toBe("failed");
+    expect(a.stored.hold!.outbox).toEqual([]);
+    await a.engine.stop();
+    vi.useRealTimers();
+    a.files.set("link-a-out-f1", { bytes: new Uint8Array(500).fill(3), name: "ghost.png", size: 500, mime: "image/png" });
+    a.messages.set("f1", { file: { name: "ghost.png", size: 500, mime: "image/png" }, timestamp: now });
+    await expect(a.engine.hold("link-a", { kind: "file", id: "wire-f1-item", messageId: "f1", ref: "link-a-out-f1", bytes: 500, timestamp: now })).rejects.toThrow(/could not tell the contact/);
+    transport.publish = publish;
+    // Bob reads the rewritten manifest through the pointer with top 1 and takes the file.
+    b.engine.start();
+    await vi.waitFor(() => expect(b.received.map((r) => r.id)).toEqual(["wire-f1-item"]));
+    a.messages.set("m3", { text: "third", timestamp: now });
+    await a.engine.hold("link-a", { kind: "text", id: "wire-m3-item", messageId: "m3", bytes: 5, timestamp: now });
+    b.engine.wake("link-b");
+    await vi.waitFor(() => expect(b.received.map((r) => r.id)).toEqual(["wire-f1-item", "wire-m3-item"]));
+    now += 60_000;
+    a.engine.start();
+    await vi.waitFor(() => expect(a.delivery.get("m3")?.state).toBe("delivered"));
+
+    // Retry: under the sequence the contact has it, so it is delivered.
+    expect(await a.engine.retry("link-a", "f1")).toBe(true);
+    b.engine.wake("link-b");
+    a.engine.wake("link-a");
+    await vi.waitFor(() => expect(a.delivery.get("f1")?.state).toBe("delivered"));
+    expect(b.received).toHaveLength(2);
+    expect(b.stored.hold!.refusedSeqs ?? []).toEqual([]);
+  });
+
   it("a held item stored here already is taken as picked up, not refused, under whatever sequence it comes again", async () => {
     const { a, b } = setup();
     engines.push(a.engine, b.engine);
