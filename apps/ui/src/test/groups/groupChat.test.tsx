@@ -261,6 +261,22 @@ describe("GroupChat: joining through a link", () => {
     expect(screen.getByTestId("group-options-menu")).not.toHaveTextContent("Members");
   });
 
+  it("closes a members panel left open when the page turns into one with no member list: invited back, a link's knock", async () => {
+    // Removed while looking at it, then invited back: it stayed, saying "0 members" over the invitation.
+    const { user } = openGroup(groupView({ status: "removed", canSend: false, epoch: 2, members }));
+    await user.click(screen.getByTestId("group-members"));
+    expect(screen.getByTestId("group-members-dialog")).toBeInTheDocument();
+    act(() => fakeEngine.update({ groups: [groupView({ canSend: false, invitation: { linkId: "link-1", contact: "Alice", admin: ALICE, members: 3, accepted: false, kept: true } })] }));
+    expect(screen.queryByTestId("group-members-dialog")).not.toBeInTheDocument();
+    // Back in, it does not open again by itself.
+    act(() => fakeEngine.update({ groups: [active()] }));
+    expect(screen.queryByTestId("group-members-dialog")).not.toBeInTheDocument();
+    // Another group's knock through its link opened over it (a link from outside the app) does not show it either.
+    await user.click(screen.getByTestId("group-members"));
+    act(() => fakeEngine.update({ groups: [viaLink("")] }));
+    expect(screen.queryByTestId("group-members-dialog")).not.toBeInTheDocument();
+  });
+
   it("waits for the admin's app, and says it can be left alone", () => {
     openGroup(viaLink(""));
     expect(screen.getByTestId("group-members")).toHaveTextContent("Joining through a link");
