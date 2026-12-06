@@ -18,7 +18,7 @@ import { STORES, newestWalletTx, openDb, store, transact, wrap, committed } from
 import { openRow, openRows, proofKey, RowSeals, sealRow, sealedStore } from "./sealedRows";
 import { hasDataKey } from "./dataKey";
 import { LIMITS, PaymentPreflightError, decodeBolt11, ecashUnitError, engineError, engineText, stripHidden, type PaymentReview, type WalletNetwork } from "@ghostly/core";
-import { CASHU_REQUEST_TIMEOUT_MS, MELT_REQUEST_TIMEOUT_MS, SWAP_SETTLED_MS, keysetRefused, mintFailed, mintRefused } from "./paymentAdapters/cashu";
+import { CASHU_REQUEST_TIMEOUT_MS, MELT_REQUEST_TIMEOUT_MS, SWAP_SETTLED_MS, keysetRefused, mintFailed, mintRefused, mintRefusedPlainly } from "./paymentAdapters/cashu";
 // Types only: the swap engine and core's codecs load with the first withdrawal or a stored one (./cashuOnchainLazy).
 import type {
   CashuOnchainOptions,
@@ -1470,9 +1470,9 @@ export class CashuWallet {
       if (outcome.state === "never" && outcome.final) {
         await this.dropSwap(ended, outcome.gone);
         if (swap.kind === "receive") this.rememberSpent(swap.mint, outcome.gone);
-        // Said as what it is: the mint's own words for it vary from mint to mint, and cashu-ts' for a keyset are its own.
+        // Said as what it is: the mint's own words for it vary from mint to mint, and cashu-ts' for a keyset, or a refusal in plain text ("bad response"), are its own.
         if (outcome.gone.size > 0) throw Object.assign(engineError("ecashAlreadySpent"), { cause: error });
-        throw swap.kind === "receive" && keysetRefused(error) ? Object.assign(new Error(MINT_DID_NOT_CONFIRM), { cause: error }) : error;
+        throw swap.kind === "receive" && (keysetRefused(error) || mintRefusedPlainly(error)) ? Object.assign(new Error(MINT_DID_NOT_CONFIRM), { cause: error }) : error;
       }
       this.swapsAgainIn(SWAP_POLL_MS);
       // What it holds and that it is open show at once.
