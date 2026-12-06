@@ -7,6 +7,7 @@ import { contactFace, faceCandidates, setFaceChoice, suggestedFace, useFaceChoic
 import { loadShownProfiles } from "./markTip";
 import { providerLabel } from "../../lib/identities";
 import { chatNamesForPeer } from "../../lib/storage";
+import { fillNames } from "../../lib/fillNodes";
 import { useI18n } from "../../contexts/I18nContext";
 
 const GHOSTLY_VALUE = "ghostly";
@@ -58,7 +59,7 @@ export function ContactFacePicker({ peerKey, received }: { peerKey: string; rece
         }} />
       <p className="contact-panel-note" data-testid="contact-face-hint">
         {lapsed ? t("identities.face.lapsed")
-          : nickname && face ? t("identities.face.nickname", { nickname })
+          : nickname && face ? fillNames(t("identities.face.nickname"), { nickname })
             : t("identities.face.hint")}
       </p>
     </section>
