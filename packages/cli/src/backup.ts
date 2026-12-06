@@ -677,6 +677,8 @@ async function writeWhole(paths: ProfilePaths, payload: Payload1, stop?: AbortSi
   await writeFile(join(paths.db, "snapshot.bin"), Buffer.from(payload.store, "base64"), { mode: 0o600 });
   for (const entry of payload.files) {
     stop?.throwIfAborted();
+    // Only a changed backup holds an entry that is no file with its bytes as text: `Buffer.from` takes an array too.
+    if (typeof entry !== "object" || entry === null || typeof entry.data !== "string") throw new CliError("refused", "This backup is damaged: it was changed or cut short");
     const target = inside(paths.files, entry.path);
     try {
       await mkdir(dirname(target), { recursive: true, mode: 0o700 });
