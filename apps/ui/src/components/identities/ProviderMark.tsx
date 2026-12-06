@@ -21,13 +21,24 @@ export function ProviderMark({ provider, subject, small = false }: { provider: s
   );
 }
 
-/** A small pill: "Verified" in the accent colour with a tick, a warning (expiring soon) in amber, anything else muted. */
-export function StatusPill({ children, ok = false, warn = false, testId }: { children: React.ReactNode; ok?: boolean; warn?: boolean; testId?: string }) {
-  const tone = ok ? "bg-accent/10 text-accent" : warn ? "bg-amber-500/15 text-warn-ink" : "bg-text-muted/10 text-text-muted";
+/**
+ * A small pill: "Verified" in the accent colour with a tick, a warning (expiring soon) in amber, anything else muted.
+ * Muted is a muted tint with secondary words: muted words on it read under 4.5:1 over a sheet in the light themes.
+ */
+export function StatusPill({ children, ok = false, warn = false, onSentBubble = false, testId }: { children: React.ReactNode; ok?: boolean; warn?: boolean; onSentBubble?: boolean; testId?: string }) {
+  const tone = ok ? "bg-accent/10 text-accent" : warn ? "bg-amber-500/15 text-warn-ink" : "bg-text-muted/10 text-text-secondary";
   return (
-    <span data-testid={testId} className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium ${tone}`}>
+    <span data-testid={testId} data-on-sent-bubble={onSentBubble || undefined} className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium ${onSentBubble ? sentBubbleTone(tone) : tone}`}>
       {ok && <svg aria-hidden="true" width="11" height="11" viewBox="0 0 16 16" fill="none"><path d="m3 8 3 3 7-7" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>}
       {children}
     </span>
   );
 }
+
+/**
+ * The pill inside a card on my own message: the card is a 5 % tint of the words' colour over the sent bubble's (dark
+ * green, teal or violet in the dark themes), where the accent, amber and grey words read at 2.7-4.2:1. There they take
+ * the bubble's own text colour, 5.3:1 or more on each tint in every theme; the tint and the tick still say which pill
+ * it is. Only the words' colour changes, so `tone` stays the one place each pill's tint and colour are named.
+ */
+function sentBubbleTone(tone: string) { return tone.replace(/ text-[\w-]+$/, " text-text-primary"); }
