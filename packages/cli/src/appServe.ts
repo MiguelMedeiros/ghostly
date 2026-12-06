@@ -1,7 +1,7 @@
 import { readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { appCardUrl, appRef, isAppRef, isAppUrl, type AppPermission } from "@ghostly/core";
-import { list, node, str, type ApiContext, type Method } from "./apiKit";
+import { list, node, state, str, type ApiContext, type Method } from "./apiKit";
 import { isAppFetchUrl } from "@ghostly/browser/engine/appFetch";
 import { forgetServedApp } from "./appEvents";
 import { checkedBundle } from "./apps";
@@ -118,6 +118,15 @@ export const APP_SERVE_METHODS: Record<string, Method> = {
     if (held && app.sequence === held.sequence && app.digest !== held.digest) throw new CliError("refused", `Another ${m.title} with sequence ${app.sequence} is served (two different versions ${app.sequence} exist); app unserve it first to take this one`);
     const next = [...apps.filter((a) => a.ref !== ref), app].sort((a, b) => (a.ref < b.ref ? -1 : 1));
     writeServed(ctx.runtime.paths.dir, next);
+    // An app already open in a chat says `open` again on an update (WISP 1200 § In a chat), so the contact's side
+    // learns the new version now and every reconnect re-announces it.
+    if (ctx.mode === "daemon" && ctx.runtime.apps && held && held.version !== app.version) {
+      for (const link of state(ctx).links) {
+        let isOpen = false;
+        try { isOpen = node(ctx).appIsOpen({ linkId: link.id, ref }); } catch { /* not a paired chat */ }
+        if (isOpen) try { await node(ctx).appOpen({ linkId: link.id, ref, version: app.version }); } catch { /* closed meanwhile */ }
+      }
+    }
     return { served: app, ...offered(ctx, next) };
   },
 
