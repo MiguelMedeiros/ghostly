@@ -308,15 +308,16 @@ export function useCallDevices(webrtc: CallMediaControls): CallDevices | null {
     setNotice(null);
     const { webrtc: call } = state.current;
     if (kind === "audioinput" || kind === "videoinput") {
+      const thisCall = callsEnded.current;
       void run(async () => {
         try {
           await (kind === "audioinput" ? call.switchMicrophone(deviceId || null) : call.switchCamera(deviceId || null));
         } catch (error) {
           // Held by another app, or refused: the call keeps the one it had, and so does the profile, unless another
-          // choice was made since. Said, or the menu's click would seem to do nothing.
+          // choice was made since. Said, or the menu's click would seem to do nothing; not in a call placed or
+          // answered since, which never asked for it.
           if ((loadDeviceChoices()[kind]?.id ?? "") === deviceId) save(was);
-          const now = state.current.webrtc.callState;
-          if (now !== "idle" && now !== "incoming") setNotice({ kind, type: "failed", name: device?.label ?? "" });
+          if (callsEnded.current === thisCall) setNotice({ kind, type: "failed", name: device?.label ?? "" });
           throw error;
         }
       });

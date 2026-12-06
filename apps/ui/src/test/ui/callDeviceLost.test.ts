@@ -159,3 +159,47 @@ describe("a call's device unplugged mid-call", () => {
     expect(result.current?.notice).toBeNull();
   });
 });
+
+describe("a device chosen in the call's menu", () => {
+  afterEach(() => {
+    vi.clearAllMocks();
+    localStorage.clear();
+  });
+
+  it("says nothing in a call placed again before the switch to it in the last one was refused", async () => {
+    const { webrtc } = call(false);
+    // The Linux Desktop opens the camera natively, slowly: the call ends, and the next one starts, before it says it can't.
+    let refuse = () => {};
+    webrtc.switchCamera = vi.fn(() => new Promise<void>((_, reject) => { refuse = () => reject(Object.assign(new Error("Could not start video source"), { name: "NotReadableError" })); }));
+    vi.mocked(watchDevices).mockImplementation(() => () => {});
+    vi.mocked(listDevices).mockResolvedValue(devices(["c1", "c2"], ["m1"]));
+    const { result, rerender } = renderHook(() => useCallDevices(webrtc));
+    await act(async () => {});
+    act(() => result.current!.choose("videoinput", "c2"));
+    expect(webrtc.switchCamera).toHaveBeenCalledWith("c2");
+
+    webrtc.callState = "idle";
+    webrtc.localStream = null as unknown as MediaStream;
+    rerender();
+    await act(async () => {});
+
+    // Called again at once.
+    webrtc.callState = "offering";
+    webrtc.localStream = { getAudioTracks: () => [track("m1", "Mic m1")], getVideoTracks: () => [track("c1", "Camera c1")] } as unknown as MediaStream;
+    rerender();
+    await act(async () => {});
+    await act(async () => refuse());
+    expect(result.current?.notice).toBeNull();
+  });
+
+  it("says it could not be opened when the switch is refused in the same call", async () => {
+    const { webrtc } = call(false);
+    webrtc.switchCamera = vi.fn(() => Promise.reject(Object.assign(new Error("Could not start video source"), { name: "NotReadableError" })));
+    vi.mocked(watchDevices).mockImplementation(() => () => {});
+    vi.mocked(listDevices).mockResolvedValue(devices(["c1", "c2"], ["m1"]));
+    const { result } = renderHook(() => useCallDevices(webrtc));
+    await act(async () => {});
+    await act(async () => result.current!.choose("videoinput", "c2"));
+    expect(result.current?.notice).toEqual({ kind: "videoinput", type: "failed", name: "Camera c2" });
+  });
+});
