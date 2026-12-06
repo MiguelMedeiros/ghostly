@@ -237,6 +237,25 @@ describe("a replaced device (WISP 06 § User experience: \"Use here\", \"It wasn
     expect(engine.callsTo("deviceForkDiscard")).toEqual([]);
     expect(screen.getByTestId("settings-fork")).toHaveTextContent("Discard this copy for good?");
   });
+
+  it("while a copy is being discarded, another copy's Discard waits, so a failure is said on the copy that failed", async () => {
+    const a = Date.UTC(2026, 9, 2, 9, 30), b = Date.UTC(2026, 10, 1, 18, 5);
+    const { user, engine } = renderApp(<ForkRows forks={["ghostly_a", "ghostly_b"]} keptAt={{ ghostly_a: a, ghostly_b: b }} />);
+    let fail: (e: Error) => void = () => undefined;
+    engine.on("deviceForkDiscard", () => new Promise((_, reject) => { fail = reject; }));
+    await user.click(screen.getAllByTestId("settings-fork-discard")[0]);
+    await waitFor(() => expect(screen.getByTestId("settings-fork-discard-confirm")).toBeEnabled());
+    await user.click(screen.getByTestId("settings-fork-discard-confirm"));
+    const other = screen.getByTestId("settings-fork-discard");
+    expect(other).toBeDisabled();
+    await user.click(other);
+    act(() => fail(new Error("The copy could not be removed")));
+    const [first, second] = screen.getAllByTestId("settings-fork");
+    await waitFor(() => expect(first).toHaveTextContent("The copy could not be removed"));
+    expect(second).not.toHaveTextContent("The copy could not be removed");
+    expect(second).not.toHaveTextContent("Discard this copy for good?");
+    expect(engine.callsTo("deviceForkDiscard")).toEqual([{ database: "ghostly_a" }]);
+  });
 });
 
 describe("the forced takeover on the standby screen", () => {
