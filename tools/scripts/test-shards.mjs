@@ -122,8 +122,9 @@ function listed(suite, filters = []) {
 /**
  * Units (a package's files, or one ALONE file) to shards. ALONE units first, one per shard, each as its shard's first
  * unit; then heaviest first to the least loaded shard, which runs them after. A package heavier than the fair share
- * cannot fit in one: its files go one by one, heaviest first, and the files of it that land on the same shard run as
- * one part of it (@ghostly/browser was over a third of all the time, and its shard alone set CI's length). Ties go by
+ * cannot fit in one, nor one that would take the least loaded shard over it: its files go one by one, heaviest first,
+ * and the files of it that land on the same shard run as one part of it (@ghostly/browser was over a third of all the
+ * time, and its shard alone set CI's length). Ties go by
  * name, by file and by shard number, so every shard computes the same split.
  * @param {{ id: string, dir: string, files: string[], alone: boolean, whole?: boolean }[]} units
  * @param {Record<string, number>} seconds
@@ -139,9 +140,18 @@ export function split(units, seconds, of) {
   for (const [i, unit] of [...alone].sort(order).entries()) Object.assign(shards[i], { load: weight(unit), units: [unit] });
   const rest = units.filter((u) => !u.alone && u.files.length);
   const share = units.reduce((sum, u) => sum + weight(u), 0) / of;
-  const pieces = rest.flatMap((u) => (weight(u) > share ? u.files.map((f) => ({ ...u, files: [f], of: u })) : [u]));
-  for (const piece of pieces.sort(order)) {
+  const cut = (u) => u.files.map((f) => ({ ...u, files: [f], of: u }));
+  const pieces = rest.flatMap((u) => (weight(u) > share ? cut(u) : [u])).sort(order);
+  while (pieces.length) {
+    const piece = pieces.shift();
     const lightest = shards.reduce((best, s) => (s.load < best.load ? s : best));
+    // A whole package that would take even the least loaded shard over the share is cut too: whole, the browser's
+    // integration files took twoPeers' runner to 896 s while the CLI's took the other to 666.
+    if (!piece.of && piece.files.length > 1 && lightest.load + weight(piece) > share) {
+      pieces.push(...cut(piece));
+      pieces.sort(order);
+      continue;
+    }
     lightest.load += weight(piece);
     const part = piece.of && lightest.units.find((u) => u.of === piece.of);
     if (part) part.files.push(...piece.files);
