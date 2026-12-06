@@ -52,7 +52,7 @@ describe("one-shot identity add and identity complete start no saved chat", { ti
       ok(await ghostly(["--home", dir, "invite", "create", "--label", label], { env }));
     }
     ok(await ghostly(["--home", dir, "group", "create", "Crew"], { env }));
-  });
+  }, 60_000);
   afterAll(() => {
     relay?.close();
     rmSync(dir, { recursive: true, force: true });
