@@ -1,6 +1,8 @@
-import { readFileSync } from "node:fs";
+import { EventEmitter } from "node:events";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
-import { resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type WebSocket, WebSocketServer } from "ws";
 
@@ -105,6 +107,111 @@ describe("the regtest chain (e2e/infra/chain.mjs)", () => {
     expect(freshTip(now, () => now / 1000 - 4 * 24 * 3600, mineOne), "a chain idle for days").toBe(true);
     expect(mined).toEqual([1]);
   });
+
+  it("kills a docker exec that does not return, and throws naming the command with its secrets masked", async () => {
+    const { dockerRun } = await import("../../../e2e/infra/chain.mjs");
+    const { execFileSync } = await import("node:child_process");
+    // A real child that does not answer, under the options dockerRun gives the docker CLI: Node's own ETIMEDOUT. It
+    // ends by itself after 8 s, so a dockerRun that waits for it fails this test instead of hanging the run.
+    const hang = (_args: string[], options: object) => execFileSync(process.execPath, ["-e", "setTimeout(() => {}, 8000)"], options);
+    const args = ["exec", "ghostly-e2e-bitcoind", "bitcoin-cli", "-rpcpassword=hunter2", "--bitcoind-pass", "hunter3", "getblockcount"];
+    const since = Date.now();
+    let thrown: (Error & { code?: string }) | undefined;
+    try { dockerRun(args, { timeoutMs: 300, exec: hang }); } catch (error) { thrown = error as Error; }
+    expect(Date.now() - since, "stopped at its bound, not when the child gave up").toBeLessThan(6_000);
+    expect(thrown?.message).toBe("docker exec ghostly-e2e-bitcoind bitcoin-cli -rpcpassword=*** --bitcoind-pass *** getblockcount did not return within 0.3s: killed");
+    expect(thrown?.code).toBe("ETIMEDOUT");
+  }, 15_000);
+
+  it("bounds every docker call it makes, longer for a restart, and passes any other failure on as it was", async () => {
+    vi.resetModules();
+    // This machine's docker, not another host's over SSH (remote.mjs reads it at load).
+    vi.stubEnv("E2E_INFRA_HOST", "");
+    const calls: { file: string; args: string[]; options: { timeout?: number; killSignal?: string } }[] = [];
+    let answer: () => string = () => " 123\n";
+    vi.doMock("node:child_process", async (actual) => ({
+      ...(await actual<typeof import("node:child_process")>()),
+      execFileSync: (file: string, args: string[], options: { timeout?: number; killSignal?: string }) => { calls.push({ file, args, options }); return answer(); },
+    }));
+    try {
+      const { run, restart, height, DOCKER_TIMEOUT_MS } = await import("../../../e2e/infra/chain.mjs");
+      expect(DOCKER_TIMEOUT_MS).toBe(120_000);
+      expect(height()).toBe(123);
+      expect(run("bark-funder", ["bark", "balance"])).toBe("123");
+      restart("nwc-hub-bob");
+      expect(calls.map((c) => [c.file, c.args.slice(0, 2).join(" "), c.options.timeout, c.options.killSignal])).toEqual([
+        ["docker", "exec ghostly-e2e-bitcoind", 120_000, "SIGKILL"],
+        ["docker", "exec ghostly-e2e-bark-funder", 120_000, "SIGKILL"],
+        ["docker", "restart ghostly-e2e-nwc-hub-bob", 180_000, "SIGKILL"],
+      ]);
+      // As execFileSync throws it when the docker CLI is killed at its timeout.
+      answer = () => { throw Object.assign(new Error("spawnSync docker ETIMEDOUT"), { code: "ETIMEDOUT", signal: "SIGKILL", stderr: "" }); };
+      expect(() => run("bark-funder", ["bark", "board", "900000sat"])).toThrow("docker exec ghostly-e2e-bark-funder bark board 900000sat did not return within 120s: killed");
+      // A command that failed is not a timeout: its stderr stays for retry() to say.
+      const refused = Object.assign(new Error("Command failed: docker exec"), { status: 1, stderr: "bad user input" });
+      answer = () => { throw refused; };
+      let caught: unknown;
+      try { run("bark-funder", ["bark", "board", "900000sat"]); } catch (error) { caught = error; }
+      expect(caught).toBe(refused);
+    } finally {
+      vi.doUnmock("node:child_process");
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
+  });
+});
+
+describe("each wallet's seed, bounded (e2e/infra/seeds.mjs)", () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  /** A seed's child process: what it prints is emitted by the test, and it runs until killed or closed by the test. */
+  function stuckChild() {
+    const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), kills: [] as string[], kill: (signal: string) => { child.kills.push(signal); queueMicrotask(() => child.emit("close", null, signal)); return true; } });
+    return child;
+  }
+
+  it("stops a wallet's seed still running at its deadline, says so, and counts it as failed", async () => {
+    vi.useFakeTimers();
+    const { runSeed, SEED_DEADLINE_MS } = await import("../../../e2e/infra/seeds.mjs");
+    expect(SEED_DEADLINE_MS).toBe(10 * 60_000);
+    const child = stuckChild();
+    const spawned: unknown[][] = [];
+    const result = runSeed(["e2e/support/bark-regtest/regtest.mjs", "ready"], { cwd: "/repo", env: {}, spawn: ((...a: unknown[]) => { spawned.push(a); return child; }) as never });
+    child.stdout.emit("data", "boarding\n");
+    await vi.advanceTimersByTimeAsync(SEED_DEADLINE_MS - 1);
+    expect(child.kills, "not before its deadline").toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(child.kills).toEqual(["SIGKILL"]);
+    await expect(result).resolves.toEqual({ code: 1, output: "boarding\n\nstopped: still running after 600s\n" });
+    expect(spawned[0].slice(1)).toEqual([["e2e/support/bark-regtest/regtest.mjs", "ready"], { cwd: "/repo", env: {}, stdio: ["ignore", "pipe", "pipe"] }]);
+  });
+
+  it("leaves a seed that finishes in time alone, with its own exit code, and no timer behind", async () => {
+    vi.useFakeTimers();
+    const { runSeed } = await import("../../../e2e/infra/seeds.mjs");
+    for (const code of [0, 3]) {
+      const child = stuckChild();
+      const result = runSeed(["x.mjs"], { deadlineMs: 60_000, spawn: (() => child) as never });
+      child.stderr.emit("data", "done\n");
+      await vi.advanceTimersByTimeAsync(59_000);
+      child.emit("close", code);
+      await expect(result).resolves.toEqual({ code, output: "done\n" });
+      expect(vi.getTimerCount()).toBe(0);
+      expect(child.kills).toEqual([]);
+    }
+  });
+
+  it("really kills a node child that hangs", async () => {
+    const { runSeed } = await import("../../../e2e/infra/seeds.mjs");
+    const dir = mkdtempSync(join(tmpdir(), "seed-"));
+    // It ends by itself after 8 s: a deadline that does not kill fails this test instead of leaving it running.
+    writeFileSync(join(dir, "hang.mjs"), "console.log('started'); setTimeout(() => {}, 8000);\n");
+    const since = Date.now();
+    const { code, output } = await runSeed(["hang.mjs"], { cwd: dir, env: process.env, deadlineMs: 500 });
+    expect(Date.now() - since).toBeLessThan(6_000);
+    expect(code).toBe(1);
+    expect(output).toBe("started\n\nstopped: still running after 1s\n");
+  }, 15_000);
 });
 
 describe("the Fedimint federation (e2e/support/fedimint-regtest/regtest.mjs)", () => {
