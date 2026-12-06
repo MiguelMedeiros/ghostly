@@ -27,8 +27,10 @@
     "uninstall": "Uninstall",
     "uninstallText": "Its files and its data in every chat are deleted. Export the data first to keep it.",
     "uninstallTitle": "Uninstall {{title}}?",
+    "uninstalled": "{{title}} uninstalled.",
     "updateAsks": "Update waiting for you",
     "updateWaits": "Version {{version}} is ready.",
+    "updated": "{{title}} updated to {{version}}.",
     "version": "Version {{version}}"
   },
   "builtIn": {
@@ -41,7 +43,8 @@
     "remove": "Remove",
     "removeNamed": "Remove {{title}}",
     "removeText": "It will not be offered again. To get it back, install it from a store.",
-    "removeTitle": "Remove {{title}}?"
+    "removeTitle": "Remove {{title}}?",
+    "removed": "{{title}} removed."
   },
   "card": {
     "ask": "Ask {{name}} for a link to it",
@@ -127,6 +130,7 @@
     "install": "Install",
     "installNamed": "Install {{title}}",
     "installOpen": "Install and open",
+    "installed": "{{title}} installed.",
     "ipInfo": "Ghostly downloads the app from {{host}}, which learns your IP address and when.",
     "ipInfoOffline": "The app has no internet access, but its publisher may still learn your IP address and when you open it.",
     "ipLine": "Downloads from {{host}}, which sees your IP address.",
@@ -180,6 +184,7 @@
     "title": "Open {{title}} in a chat"
   },
   "store": {
+    "added": "Store {{name}} added.",
     "clockLate": "This store's list is dated ahead of this device's clock. Check the date and time on this device.",
     "count": "{{count}} apps",
     "count_one": "{{count}} app",
@@ -206,10 +211,12 @@
     "removeTakenDown": "It took down apps you installed: {{titles}}. Removing the store ends that takedown.",
     "removeTakenDownOne": "It took down an app you installed: {{titles}}. Removing the store ends that takedown.",
     "removeTitle": "Remove {{name}}?",
+    "removed": "Store {{name}} removed.",
     "rollback": "This store's link now holds an older list than yours. Ghostly kept yours.",
     "showMore": "Show more ({{count}})",
     "stale": "Out of date since {{date}}",
-    "tooLarge": "This store's list is too large for Ghostly to read."
+    "tooLarge": "This store's list is too large for Ghostly to read.",
+    "updated": "Store {{name}} updated."
   },
   "title": "Apps",
   "view": {

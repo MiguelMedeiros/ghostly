@@ -27,8 +27,10 @@
     "uninstall": "Desinstalar",
     "uninstallText": "Os arquivos e os dados dele em todas as conversas são apagados. Exporte os dados antes para guardá-los.",
     "uninstallTitle": "Desinstalar {{title}}?",
+    "uninstalled": "{{title}} foi desinstalado.",
     "updateAsks": "Atualização esperando por você",
     "updateWaits": "A versão {{version}} está pronta.",
+    "updated": "{{title}} foi atualizado para a versão {{version}}.",
     "version": "Versão {{version}}"
   },
   "builtIn": {
@@ -41,7 +43,8 @@
     "remove": "Remover",
     "removeNamed": "Remover {{title}}",
     "removeText": "Ele não será oferecido de novo. Para tê-lo de volta, instale-o de uma loja.",
-    "removeTitle": "Remover {{title}}?"
+    "removeTitle": "Remover {{title}}?",
+    "removed": "{{title}} foi removido."
   },
   "card": {
     "ask": "Peça a {{name}} um link para ele",
@@ -127,6 +130,7 @@
     "install": "Instalar",
     "installNamed": "Instalar {{title}}",
     "installOpen": "Instalar e abrir",
+    "installed": "{{title}} foi instalado.",
     "ipInfo": "O Ghostly baixa o app de {{host}}, que fica sabendo do seu endereço IP e de quando.",
     "ipInfoOffline": "O app não tem acesso à internet, mas o publicador ainda pode saber seu endereço IP e quando você o abre.",
     "ipLine": "Baixa de {{host}}, que vê seu endereço IP.",
@@ -180,6 +184,7 @@
     "title": "Abrir {{title}} em uma conversa"
   },
   "store": {
+    "added": "Loja {{name}} adicionada.",
     "clockLate": "A lista desta loja tem uma data à frente do relógio deste dispositivo. Confira a data e a hora deste dispositivo.",
     "count": "{{count}} apps",
     "count_one": "{{count}} app",
@@ -206,10 +211,12 @@
     "removeTakenDown": "Ela tirou do ar apps que você instalou: {{titles}}. Remover a loja encerra essa remoção.",
     "removeTakenDownOne": "Ela tirou do ar um app que você instalou: {{titles}}. Remover a loja encerra essa remoção.",
     "removeTitle": "Remover {{name}}?",
+    "removed": "Loja {{name}} removida.",
     "rollback": "O link desta loja agora tem uma lista mais antiga que a sua. O Ghostly manteve a sua.",
     "showMore": "Mostrar mais ({{count}})",
     "stale": "Desatualizada desde {{date}}",
-    "tooLarge": "A lista desta loja é grande demais para o Ghostly ler."
+    "tooLarge": "A lista desta loja é grande demais para o Ghostly ler.",
+    "updated": "Loja {{name}} atualizada."
   },
   "title": "Apps",
   "view": {

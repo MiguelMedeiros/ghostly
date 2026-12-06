@@ -508,12 +508,17 @@ export function InstalledAppDialog({ app, onClose, onOpen, onUninstalled }: {
   }, [removing]);
   // The waiting update's section goes once the update lands, and the focus its Update had with it: the screen takes it,
   // so the next Tab starts in the screen, not on the page.
+  // The focus landing there reads only its title, and the new version came only in the header: Update says it, in the
+  // screen (it is modal: a line on the page under it may not be read), from there since it opened.
+  // Said once the section is gone and the screen has the focus: said before, the focus moving read the title over it.
+  const [updated, setUpdated] = useState(""), says = useRef("");
   const box = useRef<HTMLDivElement>(null), waits = !!app.pending, waited = useRef(waits);
   useEffect(() => {
     const was = waited.current;
     waited.current = waits;
     const active = document.activeElement;
     if (was && !waits && (!active || active === document.body)) box.current?.focus({ preventScroll: true });
+    if (was && !waits && says.current) { setUpdated(says.current); says.current = ""; }
   }, [waits]);
   // Fetch files goes once the files are back, and the focus it had with it: Open takes its place and the focus, or the
   // screen when the app still cannot run. The files come back while Fetch files is still busy, and Open stays disabled
@@ -594,6 +599,7 @@ export function InstalledAppDialog({ app, onClose, onOpen, onUninstalled }: {
   return (
     <Shell titleId={titleId} describedBy={why ? runId : undefined} onClose={close} testId="app-details" box={box}>
       {stopLine}
+      <p role="status" aria-live="polite" className="sr-only" data-testid="app-update-said">{updated}</p>
       <Head titleId={titleId} title={app.title} version={app.version} tagline={app.tagline} installed={app} />
       <Publisher fingerprint={app.fingerprint} unknown={app.unknownPublisher} listedBy={app.listedBy} builtIn={app.builtIn && "installed"} />
       {why && <Line id={runId} tone={app.run.status === "needs-files" ? "warning" : "danger"} testId="app-run-line">{why}</Line>}
@@ -608,7 +614,13 @@ export function InstalledAppDialog({ app, onClose, onOpen, onUninstalled }: {
           {app.pending.added.length > 0 && <Permissions asks={app.pending.added} update />}
           {/* Update grants only the update listed here: another one found since is refused, and the list read again shows it. */}
           <div className="flex justify-end">
-            <Button variant="primary" data-testid="app-update-accept" disabled={busy} loading={pending === "update"} onClick={() => void act(async () => { const added = [...app.pending!.added]; await engine.call("appUpdateAccept", { ref: app.ref, sequence: app.pending!.sequence, added }); await forgetLinkedFilesOnGrant(app.ref, added); }, false, "update", appUpdateErrorView)}>{t("apps.install.update")}</Button>
+            <Button variant="primary" data-testid="app-update-accept" disabled={busy} loading={pending === "update"} onClick={() => void act(async () => {
+              const added = [...app.pending!.added], version = app.pending!.version;              await engine.call("appUpdateAccept", { ref: app.ref, sequence: app.pending!.sequence, added });
+              await forgetLinkedFilesOnGrant(app.ref, added);
+              const line = t("apps.app.updated", { title: `\u2068${app.title}\u2069`, version: `\u2066${version}\u2069` });
+              // The list read again while it ran (another tab, a check): the section went already, and the focus with it.
+              if (waited.current) says.current = line; else setUpdated(line);
+            }, false, "update", appUpdateErrorView)}>{t("apps.install.update")}</Button>
           </div>
         </div>
       )}
@@ -618,7 +630,7 @@ export function InstalledAppDialog({ app, onClose, onOpen, onUninstalled }: {
       <div className="flex flex-wrap justify-end gap-2">
         {/* While an Update (or Fetch files) runs, nothing here leaves the screen, as Escape doesn't: opening the app mid-update
             ran it while its files were replaced, and the update's error then had no screen to show on. */}
-        <Button ref={uninstall} variant="danger" data-testid="app-uninstall-open" disabled={busy} onClick={() => { setError(null); setRemoving(true); }}>{t("apps.app.uninstall")}</Button>
+        <Button ref={uninstall} variant="danger" data-testid="app-uninstall-open" disabled={busy} onClick={() => { setError(null); setUpdated(""); setRemoving(true); }}>{t("apps.app.uninstall")}</Button>
         {app.run.status === "needs-files" && <Button data-testid="app-fetch-files" disabled={busy} loading={pending === "files"} onClick={() => void act(fetchFiles, false, "files")}>{t("apps.app.fetchFiles")}</Button>}
         {app.run.status === "removed" && <Button data-testid="app-run-anyway" disabled={busy} onClick={() => { onOpen(app, { runAnyway: true }); onClose(); }}>{t("apps.app.runAnyway")}</Button>}
         {!canRun && app.run.status !== "needs-files" && <Button data-testid="app-keep-stopped" disabled={busy} onClick={onClose}>{t("apps.app.keepStopped")}</Button>}

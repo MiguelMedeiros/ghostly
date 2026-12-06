@@ -27,8 +27,10 @@
     "uninstall": "アンインストール",
     "uninstallText": "ファイルとすべてのチャットでのデータが削除されます。残すには先にデータを書き出してください。",
     "uninstallTitle": "{{title}} をアンインストールしますか？",
+    "uninstalled": "{{title}} をアンインストールしました。",
     "updateAsks": "確認待ちのアップデート",
     "updateWaits": "バージョン {{version}} の準備ができました。",
+    "updated": "{{title}} をバージョン {{version}} にアップデートしました。",
     "version": "バージョン {{version}}"
   },
   "builtIn": {
@@ -41,7 +43,8 @@
     "remove": "削除",
     "removeNamed": "{{title}} を削除",
     "removeText": "今後は表示されません。元に戻すには、ストアからインストールしてください。",
-    "removeTitle": "{{title}} を削除しますか?"
+    "removeTitle": "{{title}} を削除しますか?",
+    "removed": "{{title}} を削除しました。"
   },
   "card": {
     "ask": "{{name}} にリンクを頼む",
@@ -127,6 +130,7 @@
     "install": "インストール",
     "installNamed": "{{title}} をインストール",
     "installOpen": "インストールして開く",
+    "installed": "{{title}} をインストールしました。",
     "ipInfo": "Ghostly は {{host}} からアプリをダウンロードし、そのホストにはあなたの IP アドレスと時刻が伝わります。",
     "ipInfoOffline": "このアプリはインターネットにアクセスできませんが、それでも発行者があなたの IP アドレスと開いた時刻を知る可能性があります。",
     "ipLine": "{{host}} からダウンロードします。そのホストにはあなたの IP アドレスが見えます。",
@@ -180,6 +184,7 @@
     "title": "{{title}} をチャットで開く"
   },
   "store": {
+    "added": "ストア {{name}} を追加しました。",
     "clockLate": "このストアのリストは、このデバイスの時計より先の日付になっています。このデバイスの日付と時刻を確認してください。",
     "count": "{{count}} 個のアプリ",
     "count_one": "{{count}} 個のアプリ",
@@ -206,10 +211,12 @@
     "removeTakenDown": "インストール済みのアプリを取り下げています: {{titles}}。ストアを削除すると、その取り下げは終わります。",
     "removeTakenDownOne": "インストール済みのアプリを取り下げています: {{titles}}。ストアを削除すると、その取り下げは終わります。",
     "removeTitle": "{{name}} を削除しますか?",
+    "removed": "ストア {{name}} を削除しました。",
     "rollback": "このストアのリンクには、お使いのものより古いリストがあります。Ghostlyはお使いのものを残しました。",
     "showMore": "さらに表示 ({{count}})",
     "stale": "{{date}} から更新されていません",
-    "tooLarge": "このストアのリストは大きすぎて、Ghostlyでは読めません。"
+    "tooLarge": "このストアのリストは大きすぎて、Ghostlyでは読めません。",
+    "updated": "ストア {{name}} を更新しました。"
   },
   "title": "アプリ",
   "view": {
