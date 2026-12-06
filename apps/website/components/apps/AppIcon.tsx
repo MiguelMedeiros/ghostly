@@ -1,4 +1,4 @@
-import { iconSources } from "@/lib/appIcon";
+import { iconLetter, iconSources } from "@/lib/appIcon";
 import type { StoreApp } from "@/lib/storeRead";
 
 /**
@@ -14,7 +14,7 @@ export function AppIcon({ app, size, lazy = false }: { app: StoreApp; size: numb
   }
   return (
     <span className="ap-icon ap-icon--letter" style={{ width: size, height: size, fontSize: size * 0.46 }} aria-hidden="true">
-      {[...app.title][0]?.toUpperCase()}
+      {iconLetter(app.title)}
     </span>
   );
 }
