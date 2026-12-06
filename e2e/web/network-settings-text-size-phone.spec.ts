@@ -3,8 +3,8 @@ import { expect, test } from "../support/fixtures";
 
 /**
  * Settings → Network on a 375 px phone at 200% of the browser's text size. "Pkarr relays" shares its line with its ⓘ
- * and Reset, which kept its whole width: in French and Spanish the label was squeezed to ~45 px and broke inside its
- * words ("Rel / ais / Pka / rr"). Reset now goes under the label when both do not fit, and the ⓘ stays beside it.
+ * and Reset, which kept its whole width: in French, Spanish and Arabic the label was squeezed to ~45 px and broke
+ * inside its words ("Rel / ais / Pka / rr"). Reset now goes under the label when both do not fit, and the ⓘ stays beside it.
  */
 const PHONE = { width: 375, height: 667 };
 
@@ -15,11 +15,11 @@ async function textSize(page: Page, px: number): Promise<void> {
   await expect.poll(() => page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize))).toBe(px);
 }
 
-test("on a 375px phone at 200% text size, the Pkarr relays label keeps its words whole beside its ⓘ, and Reset stays on the screen, in French and Spanish", { tag: ["@feature:settings.network.relays", "@feature:app.mobile-layout", "@feature:app.accessibility"] }, async ({ peer }) => {
+test("on a 375px phone at 200% text size, the Pkarr relays label keeps its words whole beside its ⓘ, and Reset stays on the screen, in French, Spanish and Arabic", { tag: ["@feature:settings.network.relays", "@feature:app.mobile-layout", "@feature:app.accessibility"] }, async ({ peer }) => {
   const { page } = await peer("alice", { mobile: true, viewport: PHONE });
   await page.goto("/#/settings/network");
   await textSize(page, 32);
-  for (const language of ["fr", "es"]) {
+  for (const language of ["fr", "es", "ar"]) {
     await page.evaluate((language) => {
       const settings = JSON.parse(localStorage.getItem("ghostly_app_settings") ?? "{}");
       localStorage.setItem("ghostly_app_settings", JSON.stringify({ ...settings, language }));
