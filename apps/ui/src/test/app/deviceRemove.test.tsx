@@ -157,6 +157,75 @@ describe("Remove, on the active device", () => {
     expect(go).toHaveFocus();
   });
 
+  /** Remove of the Tablet, which holds 70 MB left for later; Get them now answers as `fetch` says. */
+  const toLater = async (fetch: () => Promise<DeviceSetView>) => {
+    const rendered = renderApp(<DevicesSection />);
+    const devices = activeSet().devices.map((device) => (device.key === TABLET ? { ...device, later: { count: 1, bytes: 70 * 1024 * 1024 } } : device));
+    rendered.engine.on("deviceSet", () => activeSet({ devices }));
+    rendered.engine.on("deviceFetchLeftFiles", fetch);
+    await rendered.user.click((await screen.findAllByTestId("device-menu"))[1]);
+    await rendered.user.click(screen.getByTestId("device-remove-open"));
+    const dialog = screen.getByTestId("device-remove");
+    const live = () => [...dialog.querySelectorAll<HTMLElement>("[role=status], [aria-live]")];
+    return { ...rendered, dialog, live, button: within(dialog).getByTestId("device-remove-fetch") };
+  };
+
+  it("Get them now keeps the keyboard focus while it fetches, and its line is said from a live line there before the press", async () => {
+    const { user, engine, live, button } = await toLater(() => new Promise(() => {}));
+    const before = live();
+    act(() => button.focus());
+    await user.keyboard("{Enter}");
+    expect(engine.callsTo("deviceFetchLeftFiles")).toEqual([{ key: TABLET }]);
+    // Busy, not swapped for its line: gone, it would drop the focus to the page.
+    expect(button).toBeInTheDocument();
+    expect(button).toHaveFocus();
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    const fetching = await screen.findByTestId("device-remove-fetching");
+    expect(fetching).toHaveTextContent("Getting them. Keep Ghostly open on both devices.");
+    const saying = live().filter((region) => region.contains(fetching));
+    expect(saying).toHaveLength(1);
+    expect(before).toContain(saying[0]);
+    // A second press while it fetches does nothing.
+    await user.keyboard("{Enter}");
+    expect(engine.callsTo("deviceFetchLeftFiles")).toHaveLength(1);
+  });
+
+  it("Get them now refused: the button is usable again with the focus still on it, and the refusal is said once", async () => {
+    let refuse!: (error: Error) => void;
+    const { user, engine, dialog, live, button } = await toLater(() => new Promise((_, reject) => { refuse = reject; }));
+    act(() => button.focus());
+    await user.keyboard("{Enter}");
+    await screen.findByTestId("device-remove-fetching");
+    await act(async () => { refuse(new Error("Tablet is not on.")); });
+    const notice = await screen.findByTestId("device-remove-fetch-error");
+    expect(notice).toHaveTextContent("Tablet is not on.");
+    expect(screen.queryByTestId("device-remove-fetching")).toBeNull();
+    expect(button).toHaveFocus();
+    expect(button).not.toHaveAttribute("aria-disabled");
+    expect(button).not.toHaveAttribute("aria-busy");
+    // Its own alert says it; no live line says it a second time.
+    expect(within(dialog).getAllByRole("alert")).toEqual([notice]);
+    expect(live().filter((region) => region.textContent?.includes("Tablet is not on."))).toEqual([]);
+    await user.keyboard("{Enter}");
+    expect(engine.callsTo("deviceFetchLeftFiles")).toHaveLength(2);
+  });
+
+  it("Get them now that has to wait says so from the live line, as no alert does", async () => {
+    let refuse!: (error: Error) => void;
+    const { user, dialog, live, button } = await toLater(() => new Promise((_, reject) => { refuse = reject; }));
+    const before = live();
+    await user.click(button);
+    await screen.findByTestId("device-remove-fetching");
+    await act(async () => { refuse(new Error("Timed out connecting to the peer")); });
+    const notice = await screen.findByTestId("device-remove-fetch-error");
+    expect(notice).toHaveAttribute("data-tone", "wait");
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    const saying = live().filter((region) => region.contains(notice));
+    expect(saying).toHaveLength(1);
+    expect(before).toContain(saying[0]);
+    expect(button).not.toHaveAttribute("aria-disabled");
+  });
+
   it("Lost or stolen shows the checklist first, then removes the device", async () => {
     const { user, engine } = renderApp(<DevicesSection />);
     engine.on("deviceSet", () => activeSet());

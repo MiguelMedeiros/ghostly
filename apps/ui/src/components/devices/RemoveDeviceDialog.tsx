@@ -56,14 +56,20 @@ export function RemoveDeviceDialog({ device, deviceKey, later, onClose, onRemove
       {later && (
         <div data-testid="device-remove-later" className="space-y-2">
           <Notice tone="warning" className="" title={fillNames(t("devices.remove.later", { size: sizeText(later.bytes, t) }), { device })} next={t("devices.remove.laterNext")} />
-          {fetching
-            ? <p role="status" data-testid="device-remove-fetching" className="text-xs text-text-secondary">{t("devices.remove.fetching")}</p>
-            : <button type="button" data-testid="device-remove-fetch" aria-disabled={busy || undefined} onClick={fetchNow} className={`${quietButton} ${BUSY}`}>{t("devices.remove.fetch")}</button>}
-          {fetchError && <Notice problem={fetchError} testId="device-remove-fetch-error" className="" />}
+          {/* Kept while it fetches, `aria-disabled` as Remove's: swapped for its line, the keyboard focus fell to the page
+              and stayed there when the fetch failed. Its line is said from the dialog's live line below. */}
+          <button type="button" data-testid="device-remove-fetch" aria-disabled={busy || fetching || undefined} aria-busy={fetching || undefined} onClick={fetchNow} className={`${quietButton} ${BUSY}`}>{t("devices.remove.fetch")}</button>
+          {fetchError && fetchError.tone !== "wait" && <Notice problem={fetchError} testId="device-remove-fetch-error" className="" />}
         </div>
       )}
-      {/* Said from a line there from the start, as Take over's: one that comes with its text is often not read. */}
-      <div role="status">{busy && <p data-testid="device-remove-busy" className="text-text-secondary">{t("devices.remove.removing")}</p>}</div>
+      {/* Said from a line there from the start, as Take over's: one that comes with its text is often not read. An error's
+          notice is an alert of its own; a wait (no alert) is said here. */}
+      <div role="status">
+        {later && (fetching
+          ? <p data-testid="device-remove-fetching" className="text-xs text-text-secondary">{t("devices.remove.fetching")}</p>
+          : fetchError?.tone === "wait" && <Notice problem={fetchError} testId="device-remove-fetch-error" className="" />)}
+        {busy && <p data-testid="device-remove-busy" className="text-text-secondary">{t("devices.remove.removing")}</p>}
+      </div>
       {error && <Notice problem={error} testId="device-remove-error" className="" />}
       {/* `aria-disabled`, not `disabled`, while it runs: a disabled button drops the keyboard focus to the page, and a
           refusal left it there. A press while busy does nothing. */}
