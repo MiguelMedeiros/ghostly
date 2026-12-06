@@ -78,6 +78,53 @@ it("a ping with nothing back reads the relays at once, for a restarted contact's
   expect(oldPoll).not.toHaveBeenCalled();
 });
 
+/** Every frame the session carried since `from`, by its kind. */
+const sent = (channel: { send: ReturnType<typeof vi.fn> }, from = 0) => channel.send.mock.calls.slice(from).map(([frame]) => JSON.parse(String(frame)).t as string);
+
+it("a text on the session is followed by a ping: nothing back within the wait reads the relays at once, not at the next liveness ping", async () => {
+  vi.useFakeTimers();
+  const link = pairedLink(true), inner = link as unknown as Internals & { paired: unknown };
+  const poll = vi.spyOn(link.session, "pollNow").mockImplementation(() => {});
+  const channel = { send: vi.fn(), close: vi.fn() };
+  // Live over WebRTC, the ping at the open answered: the contact's app then went with the session left half-open here.
+  inner.channel = channel; inner.paired = { state: { status: "ready", transport: "webrtc/1" }, stop() {} };
+  inner.startLiveness(channel, true);
+  inner.heardFromPeer();
+  vi.advanceTimersByTime(1_000);
+  const before = channel.send.mock.calls.length;
+  expect(await link.sendMessage("are you back?")).toBeNull();
+  expect(sent(channel, before)).toEqual(["paired-message", "paired-ping"]);
+  // A second text while the first one's ping waits: no second ping, one wait.
+  expect(await link.sendMessage("hello?")).toBeNull();
+  expect(sent(channel, before)).toEqual(["paired-message", "paired-ping", "paired-message"]);
+  vi.advanceTimersByTime(PONG_WAIT_MS - 1);
+  expect(poll).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  expect(poll, "the contact's packet, read 4 s after the text: a restarted app's new one is there").toHaveBeenCalledOnce();
+  expect(inner.channel, "kept: only what the contact's new packet starts, or the missed pings, let it go").toBe(channel);
+  expect(inner.unansweredPings, "the ping after a text is no missed liveness ping").toBe(0);
+
+  // Answered (the receipt, or the pong): nothing is read.
+  inner.heardFromPeer();
+  poll.mockClear();
+  expect(await link.sendMessage("there you are")).toBeNull();
+  vi.advanceTimersByTime(50);
+  inner.heardFromPeer();
+  vi.advanceTimersByTime(PONG_WAIT_MS * 2);
+  expect(poll).not.toHaveBeenCalled();
+
+  // A contact that never answers pings (an older app) gets none after a text, and nothing is read for it.
+  const old = pairedLink(true), oldInner = old as unknown as Internals & { paired: unknown };
+  const oldPoll = vi.spyOn(old.session, "pollNow").mockImplementation(() => {});
+  const oldChannel = { send: vi.fn(), close: vi.fn() };
+  oldInner.channel = oldChannel; oldInner.paired = { state: { status: "ready", transport: "webrtc/1" }, stop() {} };
+  oldInner.startLiveness(oldChannel);
+  expect(await old.sendMessage("hi")).toBeNull();
+  expect(sent(oldChannel)).toEqual(["paired-message"]);
+  vi.advanceTimersByTime(PONG_WAIT_MS * 2);
+  expect(oldPoll).not.toHaveBeenCalled();
+});
+
 it("waking a chat looks now and starts the wait between attempts over", () => {
   const link = pairedLink(), inner = link as unknown as { autoConnectFailures: number; lastAutoConnectAt: number };
   const poll = vi.spyOn(link.session, "pollNow").mockImplementation(() => {});
