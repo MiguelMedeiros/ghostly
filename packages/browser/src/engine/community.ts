@@ -1102,6 +1102,7 @@ export class Communities {
     this.live.delete(groupId);
     this.stored.delete(groupId);
     dropMarks(this.marks, groupId);
+    this.eventTimes.delete(groupId);
     this.knockingWith.delete(groupId);
     this.knockRead.delete(groupId);
     this.knockingSince.delete(groupId);
